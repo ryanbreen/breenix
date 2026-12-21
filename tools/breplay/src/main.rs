@@ -2,10 +2,6 @@
 #[cfg(test)]
 mod backlog;
 mod capture;
-#[path = "../../../userland/btest/src/compare.rs"]
-mod compare;
-#[path = "../../../userland/btest/src/daemon.rs"]
-mod daemon;
 #[cfg(target_os = "freebsd")]
 #[path = "freebsd.rs"]
 mod host;
@@ -18,25 +14,24 @@ mod host;
 #[cfg(any(target_os = "macos", target_os = "freebsd"))]
 mod job;
 mod options;
-#[path = "../../../userland/btest/src/peer.rs"]
-mod peer;
-#[path = "../../../userland/btest/src/scratch.rs"]
-mod scratch;
-#[cfg(target_os = "linux")]
-#[path = "../../../userland/btest/src/terminal.rs"]
-mod terminal;
+mod selectors;
 mod variants;
 
 use bu_case::{json::Json, Case, Fixture, Stdout, Suite};
+#[cfg(target_os = "linux")]
+use bu_harness::terminal;
+use bu_harness::{
+    compare, daemon, peer, process_fixture,
+    scratch::{self, remove_scratch, Scratch, SCRATCH_LIMIT},
+};
 use bu_sys::{process, signal};
-use scratch::{remove_scratch, Scratch, SCRATCH_LIMIT};
 use std::{
     env,
     ffi::OsString,
     fs::{self, DirBuilder, File},
     io::{self, Seek, Write},
     os::unix::{
-        ffi::OsStrExt,
+        ffi::{OsStrExt, OsStringExt},
         fs::{symlink, DirBuilderExt, PermissionsExt},
         process::{CommandExt, ExitStatusExt},
     },
@@ -261,8 +256,14 @@ fn unsupported(program: &str, case: &Case, variant: &variants::Variant<'_>) -> O
     if case.env.contains_key("BTEST_ROOT") && !variant.unprivileged {
         return Some(Reason::Privileged);
     }
+    let selector = case.env.contains_key("BTEST_PROCESS") && selectors::allowed(program, case);
     for key in case.env.keys() {
-        if key == "BTEST_PROCESS" && private_target(program, case)
+        if selector
+            && matches!(
+                key.as_str(),
+                "BTEST_PROCESS" | "BTEST_EXIT_ON" | "BTEST_STDOUT_LINES"
+            )
+            || key == "BTEST_PROCESS" && private_target(program, case)
             || variant.unprivileged && matches!(key.as_str(), "BTEST_ROOT" | "BTEST_HOST_INITIAL")
         {
             continue;
@@ -275,7 +276,8 @@ fn unsupported(program: &str, case: &Case, variant: &variants::Variant<'_>) -> O
         && program != "logname"
         && case.argv.is_empty()
         && variant.account.is_none()
-        || matches!(program, "whoami" | "groups" | "id" | "pgrep" | "killall")
+        || !selector
+            && matches!(program, "whoami" | "groups" | "id" | "pgrep" | "killall")
             && case.argv.iter().any(|s| s == "btest")
     {
         return Some(Reason::MissingFacility);
@@ -283,7 +285,9 @@ fn unsupported(program: &str, case: &Case, variant: &variants::Variant<'_>) -> O
     // resize consults the shell name for syntax only. Its sandbox keeps
     // the ordinary command profile, without the recorder's exec grant.
     let environment = case.env.iter().filter_map(|(key, value)| {
-        let shell = key == "SHELL" && value == "/bin/sh" && matches!(program, "script" | "scriptlive" | "resize");
+        let shell = key == "SHELL"
+            && value == "/bin/sh"
+            && matches!(program, "script" | "scriptlive" | "resize");
         // which checks executable metadata without launching the result.
         let lookup = program == "which" && key == "PATH" && value == ".:/bin";
         (!shell && !lookup).then_some(value)
@@ -552,6 +556,10 @@ fn run_case(
     let slave = terminal.as_ref().map(|(_, slave)| slave);
     #[cfg(target_os = "linux")]
     let slave = None;
+    // Open the worker image before entering the case's Landlock domain.
+    let image = (case.env.contains_key("BTEST_PROCESS") && selectors::allowed(program, case))
+        .then(|| File::open(env::current_exe()?))
+        .transpose()?;
     let mut cmd = command(binary, dir, case, program, slave).op("prepare case command")?;
     let io_start = Instant::now();
     cmd.current_dir(dir).env_clear();
@@ -621,7 +629,19 @@ fn run_case(
         None
     };
     budget.check()?;
-    let target = Target::start(binary, dir, case)?;
+    let mut tree = None;
+    let mut login = Vec::new();
+    let mut target = None;
+    if let Some(image) = image {
+        let workers =
+            process_fixture::Tree::start(case, dir, image).op("start selector workers")?;
+        login = selectors::localize(program, case, &mut goldens)?;
+        goldens.out = workers.expand(&goldens.out);
+        goldens.err = workers.expand(&goldens.err);
+        tree = Some(workers);
+    } else {
+        target = Target::start(binary, dir, case)?;
+    }
     let mut absolute = None;
     if program == "renice" && goldens.status == "0" {
         // The target is one child, or the 0 that setpriority(2) reads as the
@@ -658,6 +678,12 @@ fn run_case(
     for (index, arg) in variant.args(case).iter().enumerate() {
         if let Some(value) = absolute.as_ref().filter(|_| index == 1) {
             cmd.arg(value);
+        } else if let Some(workers) = &tree {
+            if arg == "btest" {
+                cmd.arg(OsString::from_vec(login.clone()));
+            } else {
+                cmd.arg(OsString::from_vec(workers.expand(arg.as_bytes())));
+            }
         } else if let Some(target) = target
             .as_ref()
             .filter(|_| arg == "{pid}" || arg == "{peer_pid}")
@@ -689,20 +715,33 @@ fn run_case(
     let result = if let Some(script) = &case.script {
         terminal::run(&mut cmd, script, deadline, bytes.as_deref()).op("run Linux PTY script")?
     } else {
-        capture::run(cmd, case, prefix, bytes.as_deref(), deadline, budget)?
+        capture::run(
+            cmd,
+            case,
+            (prefix, bytes.as_deref()),
+            deadline,
+            budget,
+            tree.as_mut(),
+        )?
     };
     #[cfg(any(target_os = "macos", target_os = "freebsd"))]
     let result = capture::run(
         cmd,
         terminal,
         case,
-        prefix,
-        bytes.as_deref(),
+        (prefix, bytes.as_deref()),
         deadline,
         budget,
+        tree.as_mut(),
     )?;
     client.finish()?;
     peer.finish()?;
+    if let Some(workers) = tree {
+        if program == "snice" && case.id == "change" {
+            workers.check_nice(18)?;
+        }
+        workers.finish()?;
+    }
     if let Some(target) = target {
         target.finish()?;
     }
@@ -885,7 +924,7 @@ fn replay(
             unsupported(&suite.program, case, &variant)
                 .filter(|reason| !(rooted && *reason == Reason::Privileged))
         };
-        let mut outcome = match reason {
+        let run_one = |budget: &Scratch<'_>| match reason {
             Some(reason) => Outcome::Unsupported(reason),
             None => {
                 let unprivileged = variant.unprivileged;
@@ -894,7 +933,7 @@ fn replay(
                         path,
                         &suite.program,
                         &exe,
-                        &budget,
+                        budget,
                         case,
                         variant,
                         deadline.min(Instant::now() + case.timeout),
@@ -909,6 +948,21 @@ fn replay(
                 .unwrap_or_else(|e| Outcome::Fail(e.to_string()))
             }
         };
+        // Landlock restrictions last until thread exit. Keep the next
+        // case and the suite's cleanup outside the worker domain.
+        #[cfg(target_os = "linux")]
+        let (mut outcome, budget) = if host::shared_domain(&suite.program, case) {
+            std::thread::scope(|scope| {
+                scope
+                    .spawn(move || (run_one(&budget), budget))
+                    .join()
+                    .unwrap()
+            })
+        } else {
+            (run_one(&budget), budget)
+        };
+        #[cfg(not(target_os = "linux"))]
+        let mut outcome = run_one(&budget);
         if let Err(e) = budget.check() {
             outcome = Outcome::Fail(e);
         }
@@ -996,6 +1050,10 @@ fn unwritable_stdout() -> io::Result<Stdio> {
 }
 
 fn run() -> Result<bool> {
+    if env::args_os().skip(1).eq(["__fixture"]) {
+        process_fixture::worker()?;
+        return Ok(true);
+    }
     let rooted = host::contained_root()?;
     let mut args = env::args_os().skip(1);
     const USAGE: &str = "Usage: breplay [--package NAME] BINARY SUITE NEW_WORK_ROOT [ALIAS ...]";

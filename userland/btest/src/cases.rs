@@ -1,5 +1,6 @@
-use crate::fixture::{self, Tree};
+use crate::fixture;
 use bu_case::{json::Json, Case, Fixture, Goldens, Stdout, MAX_OUTPUT};
+use bu_harness::process_fixture::Tree;
 use std::fs::{self, DirBuilder, File};
 use std::io::{self, Read};
 use std::os::fd::AsFd;
@@ -10,17 +11,12 @@ use std::thread;
 use std::time::{Duration, Instant};
 use std::{ffi::OsString, io::Write, os::fd::OwnedFd, os::unix::ffi::OsStringExt};
 
-#[path = "compare.rs"]
-mod compare;
-#[path = "daemon.rs"]
-mod daemon;
 #[path = "h2.rs"]
 mod h2;
 #[path = "mount_fixture.rs"]
 mod mount_fixture;
-#[path = "scratch.rs"]
-mod scratch;
-use scratch::{remove_scratch, Scratch, SCRATCH_LIMIT};
+use bu_harness::scratch::{remove_scratch, Scratch, SCRATCH_LIMIT};
+use bu_harness::{compare, daemon};
 
 const WORK: &str = "/var/lib/btest/work";
 
@@ -42,25 +38,6 @@ fn verify_refusal(program: &str, offset: u64) -> io::Result<()> {
         }
     }
     Err(io::Error::other("no new loopback refusal"))
-}
-
-#[test]
-fn suite_budget_counts_allocated_blocks_and_never_follows_links() {
-    use std::os::unix::fs::{symlink, MetadataExt};
-    let dir = std::env::temp_dir().join(format!("budget-{}", std::process::id()));
-    fs::create_dir(&dir).unwrap();
-    let file = dir.join("sparse");
-    let mut stream = File::create(&file).unwrap();
-    stream.set_len(1 << 33).unwrap();
-    stream.write_all(b"x").unwrap();
-    fs::hard_link(&file, dir.join("alias")).unwrap();
-    symlink("..", dir.join("up")).unwrap();
-    let mut remaining = stream.metadata().unwrap().blocks() * 512;
-    assert!(remaining > 0 && remaining < 64 * 1024 * 1024);
-    scratch::charge_scratch(&dir, &mut remaining).unwrap();
-    assert_eq!(remaining, 0);
-    assert!(scratch::charge_scratch(&dir, &mut remaining).is_err());
-    remove_scratch(&dir).unwrap();
 }
 
 const RESOURCE_CAPS: [(bu_sys::Resource, u64); 4] = [
@@ -123,9 +100,14 @@ pub fn supervisor(stage: &Path, id: &str, json: bool, command: &[String]) -> Res
             Some(clock) => clock
                 .run(case, run)
                 .unwrap_or_else(|e| Err(format!("clock fixture: {e}"))),
-            None if suite.program == "hostname" && privileged => fixture::hostname(case, run)
-                .map_err(|e| format!("hostname fixture: {e}"))
-                .and_then(|r| r),
+            // dnsdomainname is hostname -d and takes the same fixture.
+            None if matches!(suite.program.as_str(), "hostname" | "dnsdomainname")
+                && privileged =>
+            {
+                fixture::hostname(case, run)
+                    .map_err(|e| format!("hostname fixture: {e}"))
+                    .and_then(|r| r)
+            }
             None => run(),
         };
         let comparison = budget.check().and(comparison);
@@ -185,7 +167,9 @@ fn run_case(
     let scratch = budget.dir;
     let deadline = deadline.min(Instant::now() + case.timeout);
     let mut goldens = Goldens::for_case(suite, case)?;
-    if binary.ends_with("hostname") && goldens.out == b"{interface-addresses}\n" {
+    if (binary.ends_with("hostname") || binary.ends_with("dnsdomainname"))
+        && goldens.out == b"{interface-addresses}\n"
+    {
         goldens.out = fixture::interface_list().map_err(|e| format!("interface fixture: {e}"))?;
         goldens.out.push(b'\n');
     }
@@ -203,7 +187,12 @@ fn run_case(
             .map_err(|e| format!("materialize {fixture}: {e}"))?;
     }
     let input = suite.join("inputs").join(format!("{}.in", case.input_id()));
-    let tree = Tree::start(case, scratch).map_err(|e| format!("process fixture: {e}"))?;
+    let mut tree = case
+        .env
+        .get("BTEST_PROCESS")
+        .map(|_| Tree::start(case, scratch, File::open(std::env::current_exe()?)?))
+        .transpose()
+        .map_err(|e| format!("process fixture: {e}"))?;
     let mut args = case.argv.clone();
     if (binary.ends_with("ping") || binary.ends_with("traceroute")) && case.id == "gateway" {
         let gateway = fixture::gateway().map_err(|e| format!("default route: {e}"))?;
@@ -316,6 +305,8 @@ fn run_case(
                     | "BTEST_HOST_EXPECT"
                     | "BTEST_IPC"
                     | "BTEST_PROCESS"
+                    | "BTEST_EXIT_ON"
+                    | "BTEST_STDOUT_LINES"
                     | "BTEST_TIME"
                     | "BTEST_TERMINAL"
                     | "BTEST_KMSG"
@@ -389,7 +380,7 @@ fn run_case(
                 case.stdout,
                 terminal,
                 &mut log,
-                None,
+                (None, None),
                 budget,
             )
         })?
@@ -402,7 +393,7 @@ fn run_case(
                     case.stdout,
                     terminal,
                     &mut log,
-                    None,
+                    (None, None),
                     budget,
                 )
             })
@@ -423,7 +414,7 @@ fn run_case(
             case.stdout,
             terminal,
             &mut log,
-            keyboard.as_mut(),
+            (keyboard.as_mut(), tree.as_mut()),
             budget,
         )
     };
@@ -553,7 +544,7 @@ fn execute(
     stdout: Stdout,
     terminal: Option<&Path>,
     log: &mut crate::kmsg::Log,
-    mut keyboard: Option<&mut crate::keyboard::Fixture>,
+    (mut keyboard, mut tree): (Option<&mut crate::keyboard::Fixture>, Option<&mut Tree>),
     budget: &Scratch<'_>,
 ) -> Result<(ExitStatus, Vec<u8>, Vec<u8>), String> {
     if Instant::now() >= deadline {
@@ -616,6 +607,10 @@ fn execute(
         err.drain().map_err(|e| format!("stderr: {e}"))?;
         if status.is_none() {
             budget.check()?;
+            if let Some(tree) = tree.as_mut() {
+                tree.observe(&out.bytes)
+                    .map_err(|e| format!("process fixture: {e}"))?;
+            }
             if let Some(fixture) = keyboard.as_mut() {
                 fixture
                     .observe(&err.bytes, &out.bytes, group.child.id())

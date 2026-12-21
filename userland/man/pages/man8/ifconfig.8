@@ -10,5 +10,10 @@ a contiguous netmask, or a prefix in CIDR notation. An address activates
 the device unless down is explicit. The up and down forms keep the other flags.
 .SH LIMITS
 Input files are limited to 1 MiB each and network tables to 4096 rows.
+.SH HOSTS
+On Linux the live tables come from procfs and changes go through the
+kernel's interface requests and rtnetlink. macOS has neither, so a
+live read or change there fails with "network configuration is not
+supported on this host".
 .SH SEE ALSO
 ip(8), proc_pid_net(5)

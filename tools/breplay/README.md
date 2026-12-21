@@ -9,7 +9,11 @@ Cargo tree and refuses a dependency on libbreenix. It compares the staged
 bytes with the current Cargo artifact before creating aliases or launching
 cases. Keep the checkout and Python 3 available. Use the original debug or
 release path so the guard can select the matching profile and target.
-The Linux-only dependencies of this runner use the Linux syscall ABI.
+On macOS, Linux, and FreeBSD the runner builds from Breenix Wonderland's
+packages alone; the case runner it shares with btest is
+`userland/crates/bu-harness`. Only edges gated to Breenix targets reach a
+Breenix package. `tests/userland_workspace_test.py` checks the package
+graph and the files that the runner's own sources include.
 
 For a multi-call link, pass `--package bu` to verify the Cargo artifact
 behind the link. Keep the suite manifest unchanged. Its program selects
@@ -76,6 +80,13 @@ The split filters and zless preprocessor use the shell. The which suite
 looks up executable metadata without launching the named programs. It
 uses the command's default search path unless the fixture supplies PATH.
 
+On Linux and macOS, process selectors use btest's two named workers.
+Each has a private executable, an acknowledgement pipe, and an exit pipe.
+The host supplies its own account and root ancestor for guest-specific
+fields. Commands that can change a worker require a reviewed argument
+sequence. On Linux, commands that inspect protected proc records inherit
+the same Landlock domain as their workers from a dedicated case thread.
+
 The `kill` and `renice` fixtures substitute the PID of a sandboxed `cat` reading from
 a private pipe. After the command exits, the runner requires the specified
 signal or a live child that exits successfully on EOF. On macOS and FreeBSD the nested
@@ -99,7 +110,8 @@ write access.
 
 On Linux the suites of the commands that report on processes and the
 system (ps, top, pgrep, pkill, pidwait, killall, pidof, pstree, pmap, pwdx,
-fuser, skill, snice, free, uptime, vmstat, w, slabtop, iostat, and pidstat) can read
+fuser, skill, snice, free, uptime, vmstat, w, slabtop, iostat, pidstat, and ss)
+can read
 `/proc`, as well as `/etc/passwd` and `/etc/group`. They cannot write
 them. Other suites get only the narrower grants above. In the pinned
 container, the PID namespace limits the process table to the replay's

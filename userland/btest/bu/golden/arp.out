@@ -1,4 +1,0 @@
-Usage: arp [-an] [-i IFACE] [ADDRESS]
-       arp -d ADDRESS [-i IFACE]
-Inspect the IPv4 neighbour cache. Use -a for one sentence per entry,
--n for numeric addresses, and -d to remove a mapping.

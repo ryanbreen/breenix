@@ -1,9 +1,3 @@
-leaf	linux-unsupported	host lacks the facility
-leaf	macos-unsupported	host lacks the facility
 leaf	freebsd-unsupported	host lacks the facility
-args	linux-unsupported	host lacks the facility
-args	macos-unsupported	host lacks the facility
 args	freebsd-unsupported	host lacks the facility
-parents	linux-unsupported	host lacks the facility
-parents	macos-unsupported	host lacks the facility
 parents	freebsd-unsupported	host lacks the facility

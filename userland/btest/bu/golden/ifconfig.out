@@ -1,4 +1,0 @@
-Usage: ifconfig [-a] [IFACE]
-       ifconfig IFACE [ADDRESS [netmask MASK]] [mtu N] [up|down]
-List active interfaces or inspect one by name. Include down links with -a.
-An IPv4 address brings the link up unless down is requested.

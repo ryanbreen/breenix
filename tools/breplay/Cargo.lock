@@ -11,11 +11,10 @@ name = "breplay"
 version = "0.1.0"
 dependencies = [
  "bu-case",
+ "bu-harness",
  "bu-hash",
- "bu-locale",
+ "bu-proc",
  "bu-sys",
- "bu-tls",
- "libbreenix",
  "libvt",
 ]
 
@@ -38,6 +37,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "bu-harness"
+version = "0.1.0"
+dependencies = [
+ "bu-case",
+ "bu-hash",
+ "bu-locale",
+ "bu-proc",
+ "bu-sys",
+ "bu-tls",
+ "libvt",
+]
+
+[[package]]
 name = "bu-hash"
 version = "0.1.0"
 dependencies = [
@@ -48,6 +60,13 @@ dependencies = [
 [[package]]
 name = "bu-locale"
 version = "0.1.0"
+
+[[package]]
+name = "bu-proc"
+version = "0.1.0"
+dependencies = [
+ "bu-sys",
+]
 
 [[package]]
 name = "bu-sys"
