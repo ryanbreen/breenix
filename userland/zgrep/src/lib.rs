@@ -184,10 +184,29 @@ impl Search {
         let status = child.wait()?;
         if let Err(e) = decode {
             if e.kind() != io::ErrorKind::BrokenPipe {
-                if name == "zstdgrep" {
-                    eprintln!("{name}: {}: {e}", file.to_string_lossy());
+                if name != "zstdgrep" {
+                    return Ok(2);
                 }
-                return Ok(2);
+                // Classify from the error itself: only opening a named input
+                // fails with NotFound. zstd reports that input as one it
+                // cannot stat, and the result is grep's on the empty stream
+                // (case `missing`). Any other failure ends with status 2.
+                if file != "-" && e.kind() == io::ErrorKind::NotFound {
+                    let line = bu_zstd::cannot_stat(file, &bu_diag::file_error(&e));
+                    let _ = io::stderr().write_all(&line);
+                } else {
+                    let line = [
+                        name.as_bytes(),
+                        b": ",
+                        file.as_bytes(),
+                        b": ",
+                        e.to_string().as_bytes(),
+                        b"\n",
+                    ]
+                    .concat();
+                    let _ = io::stderr().write_all(&line);
+                    return Ok(2);
+                }
             }
         }
         Ok(match status.code() {

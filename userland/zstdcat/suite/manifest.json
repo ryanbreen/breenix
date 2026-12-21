@@ -18,6 +18,7 @@
         "-q"
       ],
       "source": "gnu"
-    }
+    },
+    {"id": "missing", "argv": ["absent.zst"], "source": "gnu"}
   ]
 }

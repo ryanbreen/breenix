@@ -43,6 +43,7 @@ cat = { path = "../../cat" }
 cfdisk = { path = "../../cfdisk" }
 chage = { path = "../../chage" }
 chfn = { path = "../../chfn" }
+chgpasswd = { path = "../../chgpasswd" }
 chgrp = { path = "../../chgrp" }
 chmod = { path = "../../chmod" }
 chown = { path = "../../chown" }
@@ -100,6 +101,7 @@ ex = { path = "../../ex" }
 expand = { path = "../../expand" }
 expr = { path = "../../expr" }
 factor = { path = "../../factor" }
+faillog = { path = "../../faillog" }
 false = { path = "../../false" }
 fatlabel = { path = "../../fatlabel" }
 fdisk = { path = "../../fdisk" }
@@ -131,9 +133,12 @@ gpasswd = { path = "../../gpasswd" }
 grep = { path = "../../grep" }
 groupadd = { path = "../../groupadd" }
 groupdel = { path = "../../groupdel" }
+groupmems = { path = "../../groupmems" }
 groupmod = { path = "../../groupmod" }
 groups = { path = "../../groups" }
 grpck = { path = "../../grpck" }
+grpconv = { path = "../../grpconv" }
+grpunconv = { path = "../../grpunconv" }
 gunzip = { path = "../../gunzip" }
 gzexe = { path = "../../gzexe" }
 gzip = { path = "../../gzip" }
@@ -212,6 +217,7 @@ nano = { path = "../../nano" }
 nc = { path = "../../nc" }
 netstat = { path = "../../netstat" }
 newgrp = { path = "../../newgrp" }
+newusers = { path = "../../newusers" }
 ngettext = { path = "../../ngettext" }
 nice = { path = "../../nice" }
 nisdomainname = { path = "../../nisdomainname" }
@@ -247,8 +253,10 @@ pstree = { path = "../../pstree" }
 ptx = { path = "../../ptx" }
 pv = { path = "../../pv" }
 pwck = { path = "../../pwck" }
+pwconv = { path = "../../pwconv" }
 pwd = { path = "../../pwd" }
 pwdx = { path = "../../pwdx" }
+pwunconv = { path = "../../pwunconv" }
 ranlib = { path = "../../ranlib" }
 rdate = { path = "../../rdate" }
 readelf = { path = "../../readelf" }
@@ -411,6 +419,7 @@ beep = { path = "../../beep" }
 cron = { path = "../../cron" }
 crond = { path = "../../crond" }
 crontab = { path = "../../crontab" }
+expiry = { path = "../../expiry" }
 fadvise = { path = "../../fadvise" }
 fallocate = { path = "../../fallocate" }
 findfs = { path = "../../findfs" }
@@ -424,10 +433,12 @@ killall5 = { path = "../../killall5" }
 last = { path = "../../last" }
 lastb = { path = "../../lastb" }
 lastlog = { path = "../../lastlog" }
+logoutd = { path = "../../logoutd" }
 lsblk = { path = "../../lsblk" }
 lsclocks = { path = "../../lsclocks" }
 lsfd = { path = "../../lsfd" }
 lslocks = { path = "../../lslocks" }
+lslogins = { path = "../../lslogins" }
 lspci = { path = "../../lspci" }
 lsusb = { path = "../../lsusb" }
 mpstat = { path = "../../mpstat" }
@@ -462,6 +473,7 @@ crontab = { path = "../../crontab" }
 deallocvt = { path = "../../deallocvt" }
 dmesg = { path = "../../dmesg" }
 dumpkeys = { path = "../../dumpkeys" }
+expiry = { path = "../../expiry" }
 fadvise = { path = "../../fadvise" }
 fallocate = { path = "../../fallocate" }
 fbset = { path = "../../fbset" }
@@ -482,10 +494,12 @@ last = { path = "../../last" }
 lastb = { path = "../../lastb" }
 lastlog = { path = "../../lastlog" }
 loadkeys = { path = "../../loadkeys" }
+logoutd = { path = "../../logoutd" }
 lsblk = { path = "../../lsblk" }
 lsclocks = { path = "../../lsclocks" }
 lsfd = { path = "../../lsfd" }
 lslocks = { path = "../../lslocks" }
+lslogins = { path = "../../lslogins" }
 lsof = { path = "../../lsof" }
 lspci = { path = "../../lspci" }
 lsusb = { path = "../../lsusb" }

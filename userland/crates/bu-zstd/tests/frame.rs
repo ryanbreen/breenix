@@ -1,4 +1,4 @@
-use bu_zstd::{decode, encode};
+use bu_zstd::{decode, encode, is_unsupported};
 
 #[test]
 fn compressed_blocks_checksum_and_concatenation() {
@@ -22,4 +22,18 @@ fn reject_truncated_or_impossible_blocks() {
     ] {
         assert!(decode(bytes, std::io::sink()).is_err());
     }
+}
+
+#[test]
+fn input_that_is_not_a_frame_is_an_unsupported_format() {
+    let e = decode(&b"not zstd data\n"[..], std::io::sink()).unwrap_err();
+    assert_eq!(e.to_string(), "unsupported format");
+    assert!(is_unsupported(&e));
+    // A damaged frame after a good one keeps the frame error.
+    let mut two = Vec::new();
+    encode(&b"a"[..], &mut two, 3, true).unwrap();
+    two.extend(b"junk");
+    let e = decode(&two[..], std::io::sink()).unwrap_err();
+    assert_eq!(e.to_string(), "invalid Zstandard frame");
+    assert!(!is_unsupported(&e));
 }
