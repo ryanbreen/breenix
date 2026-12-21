@@ -105,7 +105,13 @@
         "db",
         "-rLf",
         "-l",
-        "alpha"
+        "alpha,beta",
+        "--wtmp-file",
+        "wtmp",
+        "--btmp-file",
+        "btmp",
+        "--lastlog-file",
+        "lastlog"
       ],
       "fixture": "accounts",
       "source": "gnu"
