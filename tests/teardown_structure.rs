@@ -6548,11 +6548,11 @@ fn validate_futex_driver_self_limiting_and_prod_gate(
     );
     check(
         &mut failures,
-        "production gate must pin bsshd reaching its listening state",
+        "production gate must pin sshd reaching its listening state",
         gate.lines()
-            .any(|line| line.trim() == "BSSHD_LITERAL='bsshd: listening'")
-            && gate.contains("BSSHD_COUNT=$(marker_count \"$SERIAL_FILE\" \"$BSSHD_LITERAL\")")
-            && gate.contains("[ \"$BSSHD_COUNT\" -ge 1 ]"),
+            .any(|line| line.trim() == "SSHD_LITERAL='sshd: listening'")
+            && gate.contains("SSHD_COUNT=$(marker_count \"$SERIAL_FILE\" \"$SSHD_LITERAL\")")
+            && gate.contains("[ \"$SSHD_COUNT\" -ge 1 ]"),
     );
 
     failures.is_empty().then_some(()).ok_or(failures)
@@ -12471,18 +12471,18 @@ fn deliberately_broken_variants_fail_the_ratchet() {
         ),
     );
 
-    // Renaming the bsshd accept pin must be rejected, proving a driver exit alone cannot make
+    // Renaming the sshd accept pin must be rejected, proving a driver exit alone cannot make
     // the production-profile boot gate pass before init reaches the service.
-    let broken_bsshd_pin = gate.replacen(
-        "BSSHD_LITERAL='bsshd: listening'",
-        "BSSHD_LITERAL='bsshd: listening_REMOVED'",
+    let broken_sshd_pin = gate.replacen(
+        "SSHD_LITERAL='sshd: listening'",
+        "SSHD_LITERAL='sshd: listening_REMOVED'",
         1,
     );
     report_vacuity(
-        "production gate bsshd accept pin",
+        "production gate sshd accept pin",
         validate_futex_driver_self_limiting_and_prod_gate(
             &driver,
-            &broken_bsshd_pin,
+            &broken_sshd_pin,
             &sources,
         ),
     );

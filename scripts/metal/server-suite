@@ -49,10 +49,10 @@ SSH_KEYS = (
 )
 
 SERVICES = (
-    ('table', 'svc reports bsshd, blogd, the time client and the six gettys from /etc/breenix/services, with their state under /run'),
-    ('entropy-first', 'bsshd starts once the random pool is ready, and the gettys start on the first pass without waiting for it'),
+    ('table', 'svc reports sshd, blogd, the time client and the six gettys from /etc/breenix/services, with their state under /run'),
+    ('entropy-first', 'sshd starts once the random pool is ready, and the gettys start on the first pass without waiting for it'),
     ('network-first', 'The time client starts only once the network is up'),
-    ('kill-restart', 'After kill -9 of bsshd, OpenSSH reconnects with strict host-key checking within the restart window'),
+    ('kill-restart', 'After kill -9 of sshd, OpenSSH reconnects with strict host-key checking within the restart window'),
     ('reconnect-bsh', 'After the restart the operator key logs in to bsh again'),
     ('backoff', 'A service that keeps failing quickly restarts after doubling delays of 1, 2, 4 and 8 seconds'),
     ('graceful-stop', 'svc stop ends a service with SIGTERM, kills one that ignores it at its stop timeout, and neither restarts'),
@@ -143,8 +143,8 @@ FIXTURE_MARK = 'breenix-server-suite-fixture'
 LOG_FIXTURES = ('logs-retained', 'logs-streams', 'logs-root', 'logs-unavailable', 'logs-rotate', 'logs-loss')
 LOG_ARCHIVES = 4
 
-# bsshd restarts 1 s after a run that lasted 10 s exits (libs/libbreenix/src/services.rs); the window
-# allows for the console's typing of the kill and for bsshd's start-up.
+# sshd restarts 1 s after a run that lasted 10 s exits (libs/libbreenix/src/services.rs); the window
+# allows for the console's typing of the kill and for sshd's start-up.
 RESTART_WINDOW_S = 10
 
 
@@ -225,16 +225,16 @@ def score(manifest, effort_path, records, serial, boot, sha, fatal_patterns):
         raise ValueError({'ssh-keys': 'temporary authorized key cleanup did not succeed',
                           'operator': 'the console sessions did not end',
                           'remote-upgrade': 'upgrade cleanup or capture audit did not succeed'}.get(category, 'temporary services were not removed'))
-    if category != 'console-input' and not re.search(r'^\[stdout\] bsshd: host key ED25519 SHA256:[A-Za-z0-9+/]+ \((?:loaded|generated)\)\r?$', serial, re.M):
+    if category != 'console-input' and not re.search(r'^\[stdout\] sshd: host key ED25519 SHA256:[A-Za-z0-9+/]+ \((?:loaded|generated)\)\r?$', serial, re.M):
         raise ValueError('boot captured no protected host-key record')
-    if category == 'ssh-keys' and "bsshd: refused method 'password'" not in serial:
+    if category == 'ssh-keys' and "sshd: refused method 'password'" not in serial:
         raise ValueError('boot captured no actual password request refusal')
     if category == 'services':
         # The crash loop stays on the console; init's routine notices are in its log (#2282).
         if '[init] svc-suite-fail is crash-looping: 5 failures in a row' not in serial:
             raise ValueError('boot captured no crash-loop report on the console')
-        if not re.search(r'^[0-9]+ \[init\] bsshd killed by signal 9\r?$', serial, re.M):
-            raise ValueError("the console capture holds no init log record of bsshd's SIGKILL")
+        if not re.search(r'^[0-9]+ \[init\] sshd killed by signal 9\r?$', serial, re.M):
+            raise ValueError("the console capture holds no init log record of sshd's SIGKILL")
     if category == 'operator':
         for line in OPERATOR_CONSOLE_LINES:
             if line not in serial:
@@ -571,7 +571,7 @@ class QemuTarget:
         candidate = self.select(successor)
         run = candidate.read('run.json', required=False)
         serial = candidate.read('serial.txt', required=False)
-        if run is None or serial is None or 'bsshd: listening on 0.0.0.0:22' not in serial:
+        if run is None or serial is None or 'sshd: listening on 0.0.0.0:22' not in serial:
             return None
         before, after = self.identity(), json.loads(run)
         if (after.get('bootedCommit') != sha or after.get('toolsCommit') != sha or
@@ -650,7 +650,7 @@ class Probe:
             if result.returncode or len(lines) != 1:
                 raise ValueError('OpenSSH keyscan did not return exactly one Ed25519 key')
             fingerprint = command(['ssh-keygen', '-E', 'sha256', '-lf', '-'], input=lines[0] + '\n')
-            printed = set(re.findall(r'^\[stdout\] bsshd: host key ED25519 (SHA256:[A-Za-z0-9+/]+) \((?:loaded|generated)\)\r?$', serial, re.M))
+            printed = set(re.findall(r'^\[stdout\] sshd: host key ED25519 (SHA256:[A-Za-z0-9+/]+) \((?:loaded|generated)\)\r?$', serial, re.M))
             if fingerprint.returncode or set(fingerprint.stdout.split()[1:2]) != printed:
                 raise ValueError('scanned key fingerprint differs from this boot console')
             self.known.write_text(lines[0] + '\n')
@@ -1120,7 +1120,7 @@ class Console:
         script = ('set -e; id=$(cat /run/breenix/boot-id); printf "boot-id=%s\\n" "$id"; '
                   'head -n 1 /var/log/' + name + '.log | '
                   'grep -Fx "BREENIX-LOG 1 boot=$id source=' + name + ' limit=262144 archives=4"; '
-                  'grep -E ' + shlex.quote(r'^\[stdout\] bsshd: (host key ED25519 SHA256:[A-Za-z0-9+/]+ \((loaded|generated)\)|refused method .*for .*)$') +
+                  'grep -E ' + shlex.quote(r'^\[stdout\] sshd: (host key ED25519 SHA256:[A-Za-z0-9+/]+ \((loaded|generated)\)|refused method .*for .*)$') +
                   ' /var/log/' + name + '.log; printf "\\nservice-log-%s\\n" end')
         text = self.run('sh -c ' + shlex.quote(script), done=r'(?m)^service-log-end\r?$')
         ids = re.findall(r'^boot-id=([a-f0-9-]+)\r?$', text, re.M)
@@ -1205,7 +1205,7 @@ class Services:
     """The services category: the shipped table on the persistent boot, then temporary services that run as the
     operator, defined under /run/breenix/services.d by root on the console and removed afterwards."""
 
-    REQUIRED = ['bsshd', 'blogd', 'ntp'] + ['getty-tty' + str(n) for n in range(2, 7)] + ['getty-console']
+    REQUIRED = ['sshd', 'blogd', 'ntp'] + ['getty-tty' + str(n) for n in range(2, 7)] + ['getty-console']
     FIXTURES = ['svc-suite-fail', 'svc-suite-sleep', 'svc-suite-stubborn', 'svc-suite-missing', 'svc-suite-noexec', 'svc-suite-nobody']
 
     def __init__(self, probe, console, capture):
@@ -1324,8 +1324,8 @@ class Services:
 
     def case_entropy_first(self):
         supervisor, services = self.state()
-        if supervisor['entropy'] == 0 or services['bsshd']['first'] < supervisor['entropy']:
-            raise ValueError('bsshd started before the random pool was ready')
+        if supervisor['entropy'] == 0 or services['sshd']['first'] < supervisor['entropy']:
+            raise ValueError('sshd started before the random pool was ready')
         for name in self.REQUIRED:
             if name.startswith('getty-') and services[name]['first'] - supervisor['began'] > 1000:
                 raise ValueError(name + ' did not start on the supervisor\'s first pass')
@@ -1337,7 +1337,7 @@ class Services:
 
     def case_kill_restart(self):
         _, services = self.state()
-        before = services['bsshd']
+        before = services['sshd']
         self.console.login()
         after_records = len(self.init_records())
         kill_offset = self.console.size()
@@ -1371,14 +1371,14 @@ class Services:
                 if remaining <= 0: raise ValueError('restart state was not verified within 10 s of the kill')
                 _, services = self.state(timeout=remaining)
                 if time.monotonic() > deadline: raise ValueError('restart state was not verified within 10 s of the kill')
-                after = services['bsshd']
+                after = services['sshd']
                 if after['state'] == 'running' and after['pid'] not in (0, before['pid']) \
                         and after['starts'] == before['starts'] + 1 and after['exit'] == 'signal:9':
                     break
             time.sleep(min(0.25, max(0, deadline - time.monotonic())))
         self.probe.transcript.append(dict(reconnectSeconds=round(time.monotonic() - sent, 3)))
-        self.await_init_line(after_records, r'^\[init\] bsshd killed by signal 9$', "bsshd's SIGKILL")
-        self.await_init_line(after_records, r'^\[init\] bsshd restarts in 1000 ms$', 'the restart delay')
+        self.await_init_line(after_records, r'^\[init\] sshd killed by signal 9$', "sshd's SIGKILL")
+        self.await_init_line(after_records, r'^\[init\] sshd restarts in 1000 ms$', 'the restart delay')
 
     def case_reconnect_bsh(self):
         self.probe.require(self.probe.ssh('console.log(env("SHELL"));', posix=False), '/bin/bsh')
@@ -1457,13 +1457,13 @@ class Services:
         failed = self.console.run('sh -c ' + shlex.quote(script))
         if 'did not start' not in failed or 'svc-start-status=1' not in failed:
             raise ValueError('an unknown service account did not fail its start request')
-        bsshd = services['bsshd']['pid']
-        for request in ('svc stop bsshd', 'svc reload'):
+        sshd = services['sshd']['pid']
+        for request in ('svc stop sshd', 'svc reload'):
             result = self.probe.ssh(request)
             # Non-PTY exec preserves separate stdout and stderr streams.
             if result.returncode != 1 or 'permission denied' not in result.stdout + result.stderr:
                 raise ValueError(request + ' was not refused for the operator account')
-        if self.state()[1]['bsshd']['pid'] != bsshd: raise ValueError('a refused request changed bsshd')
+        if self.state()[1]['sshd']['pid'] != sshd: raise ValueError('a refused request changed sshd')
 
     def case_crash_loop(self):
         self.ensure_fixtures()
@@ -1620,7 +1620,7 @@ class Logs:
         for name in names:
             if not re.search(r'^-rw-r----- +\d+ +0 +4 +\d+ .* /var/log/' + re.escape(name) + r'\.log\r?$', text, re.M):
                 raise ValueError(name + ' log is not 0640 root:adm')
-        for path in ('/var/log/bsshd.log', '/var/log/kernel.log.1'):
+        for path in ('/var/log/sshd.log', '/var/log/kernel.log.1'):
             self.root_check('test -f ' + path)
             if self.probe.ssh('cat ' + path).returncode == 0:
                 raise ValueError('an account outside adm can read ' + path)
@@ -1630,7 +1630,7 @@ class Logs:
         self.fixture('logs-streams', f'printf "stdout-{n}\\n"; printf "stderr-{n}\\n" >&2')
         self.root_check(f'grep -Fx "[stdout] stdout-{n}" /var/log/logs-streams.log; '
                         f'grep -Fx "[stderr] stderr-{n}" /var/log/logs-streams.log; '
-                        f'! grep -F stdout-{n} /var/log/bsshd.log')
+                        f'! grep -F stdout-{n} /var/log/sshd.log')
 
         # Root daemons use the same log sinks as unprivileged services. In
         # particular, init must not tee startup output onto a getty's terminal.
@@ -2276,7 +2276,7 @@ def probe_upgrade_attempt(args):
                 if (uid is None or uid.returncode) and 'Jumping to kernel entry point at' in serial and 'Breenix login: ' in serial:
                     console = Console(lambda *cmd, **kw: runner['in_metal'](env, *cmd, **kw), args.boot, directory,
                                       site['CONSOLE_USER'], site['CONSOLE_PASSWORD'])
-                    log = console.service_log('bsshd')
+                    log = console.service_log('sshd')
                     probe.run_case('host-key', log)
                     fingerprint = re.search(r'host key ED25519 (SHA256:[A-Za-z0-9+/]+)', log)[1]
                 elif not cache.exists():
@@ -2588,7 +2588,7 @@ def main():
         if category == 'console-input':
             target = ConsoleInput(console)
         else:
-            serial = console.service_log('bsshd')
+            serial = console.service_log('sshd')
         # Trust the fingerprint read over the leased console, never a key learned over SSH.
         if category in ('services', 'logs', 'time', 'operator', 'watchdog'):
             probe.run_case('host-key', serial)
@@ -2644,7 +2644,7 @@ def main():
                 emit_suite(f'SUITE {suite} CASE {category}/{name} {result} ms={elapsed}' + (' msg=' + reason if reason else ''))
         finally:
             if category == 'ssh-keys':
-                cleanup_step(lambda: console.service_log('bsshd'))
+                cleanup_step(lambda: console.service_log('sshd'))
             cleanup.close()
             records['cleanup'] = not records.get('cleanupErrors')
         if category == 'services':

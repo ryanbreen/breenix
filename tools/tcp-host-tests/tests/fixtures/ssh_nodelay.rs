@@ -1,6 +1,11 @@
 #![allow(dead_code, unused_variables)] // Used by the injected production paths after the fix.
 
-use std::{cell::RefCell, net::Ipv4Addr, time::Duration};
+use std::{
+    cell::RefCell,
+    io,
+    net::{Ipv4Addr, SocketAddr},
+    time::Duration,
+};
 
 #[derive(Debug, PartialEq, Eq)]
 enum Event {
@@ -22,6 +27,9 @@ struct Fd(i32);
 impl Fd {
     fn raw(self) -> u64 {
         self.0 as u64
+    }
+    fn from_raw(raw: u64) -> Self {
+        Self(raw as i32)
     }
 }
 const CONNECTED: Fd = Fd(41);
@@ -54,6 +62,29 @@ impl TcpStream {
     }
     fn into_raw_fd(self) -> Fd {
         self.0
+    }
+}
+
+/// The server's side: std's listener and stream, as sshd uses them.
+struct Listener(Fd);
+impl Listener {
+    fn accept(&self) -> io::Result<(ServerStream, SocketAddr)> {
+        record(Event::Accept {
+            listener: self.0,
+            accepted: ACCEPTED,
+        });
+        Ok((ServerStream(ACCEPTED), SocketAddr::from((Ipv4Addr::LOCALHOST, 50022))))
+    }
+}
+
+struct ServerStream(Fd);
+impl ServerStream {
+    fn set_nodelay(&self, on: bool) -> io::Result<()> {
+        record(Event::SetNodelay(self.0, i32::from(on)));
+        Ok(())
+    }
+    fn into_raw_fd(self) -> i32 {
+        self.0 .0
     }
 }
 
@@ -101,6 +132,7 @@ mod account {
 }
 struct Refusals {
     files: account::FileAuthorizer,
+    pubkey: bool,
     user: Option<String>,
 }
 fn record_refusal(_: Ipv4Addr, _: &str) {}
@@ -186,18 +218,17 @@ fn client_uses_the_connected_fd() {
     );
 }
 
-fn handle_connection(fd: Fd, peer: Ipv4Addr, host_key: &HostKey) {
+fn handle_connection(client: ServerStream, peer: Ipv4Addr, host_key: &HostKey, pubkey: bool) {
     // SERVER_SETUP
 }
 
 #[test]
 fn daemon_uses_the_accepted_fd() {
-    let listen_fd = LISTENER;
+    let listener = Listener(LISTENER);
     let lease: Option<()> = None;
     loop {
-        let mut client_addr = SockAddrIn::default();
         // SERVER_ACCEPT
-        handle_connection(client_fd, Ipv4Addr::LOCALHOST, &HostKey);
+        handle_connection(client, *from.ip(), &HostKey, true);
         break;
     }
     assert_eq!(

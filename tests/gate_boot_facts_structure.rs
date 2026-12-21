@@ -239,7 +239,7 @@ fn gate_boot_facts_predicates_are_not_vacuous() {
     // outright, and the census reddens on it by name. Deliberately NOT
     // "scored_pass": this gate assigns ended_by="scored_pass" from TWO
     // distinct branches of the case statement below (the early_pass path,
-    // where the bsshd break fired and the assertion chain still exits 0;
+    // where the sshd break fired and the assertion chain still exits 0;
     // and the mirror empty-ENDED_BY_LOOP path, where neither break fired
     // but the assertion chain exits 0 anyway because the pass landed in
     // the gap between the loop's own classification and the chain

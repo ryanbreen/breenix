@@ -3,7 +3,7 @@
 //! - The account database: the accounts library's strict passwd and group
 //!   records (`crate::accounts`). A login also needs the session checks of
 //!   `crate::accounts::session::validate`: a shadow line, no expiry and a shell
-//!   listed in `/etc/shells`. bsshd refuses root (uid 0); it is administered
+//!   listed in `/etc/shells`. sshd refuses root (uid 0); it is administered
 //!   from an account that logs in.
 //! - Authorized keys: `~/.ssh/authorized_keys` of the account, used only when
 //!   the file, `~/.ssh`, the home directory and each directory above it are
@@ -12,7 +12,7 @@
 //! - The session's credentials: supplementary groups, gid and uid of the
 //!   account, set in that order and then checked, as `login` does.
 //!
-//! Each path is taken under a `root` directory, `/` in bsshd, so the host
+//! Each path is taken under a `root` directory, `/` in sshd, so the host
 //! tests can run the same code on a scratch tree.
 
 use std::fs::{self, File, OpenOptions};
@@ -43,7 +43,7 @@ fn refuse<T>(text: impl Into<String>) -> Result<T, Refusal> {
     Err(Refusal(text.into()))
 }
 
-/// A user name bsshd will look up: a letter, digit or `_` first, then up to 31
+/// A user name sshd will look up: a letter, digit or `_` first, then up to 31
 /// of letters, digits, `.`, `_` and `-` (the POSIX portable user name set).
 pub fn valid_name(name: &str) -> bool {
     let bytes = name.as_bytes();
@@ -87,7 +87,7 @@ fn account_owners(account: &Account) -> [u32; 2] {
     [0, account.uid]
 }
 
-/// Root and this process (root itself in bsshd and init): the owners of files
+/// Root and this process (root itself in sshd and init): the owners of files
 /// that only the system may write.
 pub(crate) fn system_owners() -> [u32; 2] {
     [0, unsafe { geteuid() }]
@@ -168,7 +168,7 @@ pub fn authorized_keys(root: &Path, account: &Account) -> Result<Vec<Vec<u8>>, R
         .collect())
 }
 
-/// The authorizer bsshd uses: the account must exist, must not be root's, and
+/// The authorizer sshd uses: the account must exist, must not be root's, and
 /// its authorized_keys, read under `root`, must hold the key.
 pub struct FileAuthorizer {
     root: PathBuf,
@@ -186,14 +186,14 @@ impl Authorizer for FileAuthorizer {
         let account = match entry.and_then(|entry| may_log_in(&entry.account).map(|_| entry.account)) {
             Ok(account) => account,
             Err(why) => {
-                println!("bsshd: login refused: {}", why);
+                println!("sshd: login refused: {}", why);
                 return false;
             }
         };
         match authorized_keys(&self.root, &account) {
             Ok(blobs) => blobs.iter().any(|blob| ct_eq(blob, key_blob)),
             Err(why) => {
-                println!("bsshd: authorized keys of '{}' refused: {}", user, why);
+                println!("sshd: authorized keys of '{}' refused: {}", user, why);
                 false
             }
         }
@@ -276,7 +276,7 @@ pub fn authorize_key(root: &Path, account: &Account, blob: &[u8], line: &str) ->
 // The session's credentials
 // ==========================================================================
 
-/// The process credential calls a session makes; bsshd's are the system calls.
+/// The process credential calls a session makes; sshd's are the system calls.
 pub trait Credentials {
     fn set_groups(&mut self, groups: &[u32]) -> Result<(), i32>;
     fn set_gid(&mut self, gid: u32) -> Result<(), i32>;

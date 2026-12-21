@@ -262,10 +262,10 @@ fn exchange_after_kexinit(
     let hybrid = kex_init.len() > 5
         && u32::from_be_bytes([kex_init[1], kex_init[2], kex_init[3], kex_init[4]]) == 1216;
     let (exchange_hash, shared_secret) = if hybrid {
-        println!("bsshd: KEX mlkem768x25519-sha256 (post-quantum)");
+        println!("sshd: KEX mlkem768x25519-sha256 (post-quantum)");
         server_kex_hybrid(io, rng, host_key, kex, client_version, server_version, &kex_init)?
     } else {
-        println!("bsshd: KEX curve25519-sha256");
+        println!("sshd: KEX curve25519-sha256");
         server_kex_ecdh(io, rng, host_key, kex, client_version, server_version, &kex_init)?
     };
 

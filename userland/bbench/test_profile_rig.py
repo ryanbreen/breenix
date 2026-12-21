@@ -59,10 +59,10 @@ class GuestPathsTest(unittest.TestCase):
                 "names": {(0, 50): "/bin/named"}}
 
     def test_unnamed_images_are_named_by_the_guest(self):
-        guest = FakeGuest(b"0 42 /usr/sbin/bsshd\n9 9 /not/asked/for\nnoise\n")
+        guest = FakeGuest(b"0 42 /usr/sbin/sshd\n9 9 /not/asked/for\nnoise\n")
         names = profile_rig.guest_paths(guest, "/h/bbench/bin/bprof", self.dump())
         self.assertEqual(guest.argv, ["/h/bbench/bin/bprof", "paths", "0:42", "2:42"])
-        self.assertEqual(names, {(0, 42): "/usr/sbin/bsshd"})
+        self.assertEqual(names, {(0, 42): "/usr/sbin/sshd"})
 
     def test_named_images_need_no_lookup(self):
         dump = self.dump()

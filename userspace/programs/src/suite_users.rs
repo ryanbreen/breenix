@@ -197,7 +197,7 @@ static SUITE: Suite = suite(
         case("openssh-root-refused", "The boot host's OpenSSH is refused root with the operator's key, and the same key logs in as the operator account", openssh_root_refused),
         case("vi-hangup", "An SSH session terminates vi by SIGHUP after init ignored it", ssh_vi_hangup),
         case("ssh-identity", "An SSH command runs as the account with its IDs, groups, environment and home", ssh_identity),
-        case("ssh-root-refused", "bsshd refuses root's key, and the same key logs in as an ordinary account", ssh_root_refused),
+        case("ssh-root-refused", "sshd refuses root's key, and the same key logs in as an ordinary account", ssh_root_refused),
         case("ssh-groups", "An SSH session holds the account's supplementary groups", ssh_groups),
         case("ssh-pty-owner", "An interactive SSH session's PTY belongs to the account, group tty, mode 0620", ssh_pty_owner),
         case("ssh-bad-key-mode-refused", "A group-writable authorized_keys grants no login until its mode is 0600", ssh_bad_key_mode_refused),

@@ -17,7 +17,7 @@ const MAX_REPLY: usize = 256 * 1024;
 const CHUNK: usize = 32 * 1024;
 
 /// WRITE requests in flight before waiting for a status. 16 x 32 KiB is
-/// 512 KiB, half of bsshd's 1 MiB channel window, so the window does not
+/// 512 KiB, half of sshd's 1 MiB channel window, so the window does not
 /// stall the pipeline. Status replies are small, so the pending replies
 /// cannot fill the pipe back from ssh while we are still writing.
 pub(crate) const WINDOW: usize = 16;

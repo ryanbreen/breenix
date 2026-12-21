@@ -225,8 +225,8 @@ if [ "$op" = stage-candidate ]; then
     account_stat=$(debugfs -R 'stat /etc/breenix/operator-account' "$candidate_tmp/image" 2>/dev/null)
     [[ $account_stat =~ Mode:[[:space:]]+0600 ]] && [[ $account_stat =~ User:[[:space:]]+0[[:space:]]+Group:[[:space:]]+0 ]] || { echo 'operator account metadata staging failed' >&2; exit 1; }
     if [ "$inject" = upgrade-service-down ]; then
-        debugfs -w -R 'rm /usr/sbin/bsshd' "$candidate_tmp/image" >/dev/null 2>&1
-        debugfs -R 'stat /usr/sbin/bsshd' "$candidate_tmp/image" > "$candidate_tmp/stat" 2> "$candidate_tmp/error"
+        debugfs -w -R 'rm /usr/sbin/sshd' "$candidate_tmp/image" >/dev/null 2>&1
+        debugfs -R 'stat /usr/sbin/sshd' "$candidate_tmp/image" > "$candidate_tmp/stat" 2> "$candidate_tmp/error"
         ! grep -q 'Inode:' "$candidate_tmp/stat" && grep -q 'File not found' "$candidate_tmp/error" || { echo 'SSH fault did not remove the candidate daemon' >&2; exit 1; }
     fi
     python3 -B "$ROOT/scripts/vm-artifacts.py" seal-candidate "$ROOT" "$run" "$candidate_tmp" "$source_commit" "$inject"

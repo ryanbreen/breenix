@@ -1,0 +1,58 @@
+{
+  "entries": [
+    {
+      "path": "plain",
+      "kind": "file",
+      "mode": "0644",
+      "text": "Port 2222\nListenAddress 127.0.0.1\nPermitRootLogin no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nPubkeyAuthentication yes\n"
+    },
+    {
+      "path": "keyed",
+      "kind": "file",
+      "mode": "0644",
+      "text": "HostKey key\nPort 2222\n"
+    },
+    {
+      "path": "bogus",
+      "kind": "file",
+      "mode": "0644",
+      "text": "Port 2222\nBogus yes\n"
+    },
+    {
+      "path": "badport",
+      "kind": "file",
+      "mode": "0644",
+      "text": "Port twenty-two\n"
+    },
+    {
+      "path": "rootlogin",
+      "kind": "file",
+      "mode": "0644",
+      "text": "PermitRootLogin maybe\n"
+    },
+    {
+      "path": "noarg",
+      "kind": "file",
+      "mode": "0644",
+      "text": "Port\n"
+    },
+    {
+      "path": "x11",
+      "kind": "file",
+      "mode": "0644",
+      "text": "X11Forwarding yes\n"
+    },
+    {
+      "path": "bytes",
+      "kind": "file",
+      "mode": "0644",
+      "hex": "506f727420323232320aff626164207965730a"
+    },
+    {
+      "path": "key",
+      "kind": "file",
+      "mode": "0600",
+      "text": "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW\nQyNTUxOQAAACBGl5Gr4EI4dkXvVjGe2SgQFd3oxcsoJ7t36UVzXEW5wgAAAIhAHJ1IQByd\nSAAAAAtzc2gtZWQyNTUxOQAAACBGl5Gr4EI4dkXvVjGe2SgQFd3oxcsoJ7t36UVzXEW5wg\nAAAEDRkGztYn/wnKJ0pVQIYiA4PSIk5LHQOZFZk6Uq9RSHHEaXkavgQjh2Re9WMZ7ZKBAV\n3ejFyygnu3fpRXNcRbnCAAAAAAECAwQF\n-----END OPENSSH PRIVATE KEY-----\n"
+    }
+  ]
+}

@@ -81,19 +81,19 @@ class Lab:
             raise ValueError('test ended before queue admission')
 
     def pin(self):
-        self.wait(lambda: 'bsshd: listening on ' in self.read(self.current, 'serial.txt'), 600, 'SSH never started')
+        self.wait(lambda: 'sshd: listening on ' in self.read(self.current, 'serial.txt'), 600, 'SSH never started')
         console = self.api['Console'](lambda *c, **kw: self.runner['in_metal'](self.env, *c, **kw),
             self.current, '/var/lib/breenix-metal/boots/' + self.current,
             self.site['CONSOLE_USER'], self.site['CONSOLE_PASSWORD'])
         try:
-            self.probe.run_case('host-key', console.service_log('bsshd'))
+            self.probe.run_case('host-key', console.service_log('sshd'))
         finally:
             console.logout()
 
     def boot_id(self):
         def read():
             result = self.probe.ssh('cat /run/breenix/boot-id')
-            # bsshd binds before DHCP completes. Only initial transport
+            # sshd binds before DHCP completes. Only initial transport
             # readiness is retried; authentication and command failures fail.
             if (result.returncode == 255 and any(message in result.stderr
                     for message in ('Connection refused', 'Connection timed out', 'No route to host'))):
@@ -108,7 +108,7 @@ class Lab:
             lease = self.lease()
             return lease.get('id') if lease.get('id') != source and lease.get('kind') == 'persistent' else None
         self.current = self.wait(candidate, 120, 'empty queue did not start a persistent boot')
-        self.wait(lambda: 'bsshd: listening on ' in self.read(self.current, 'serial.txt'), 600, 'idle SSH never started')
+        self.wait(lambda: 'sshd: listening on ' in self.read(self.current, 'serial.txt'), 600, 'idle SSH never started')
         self.boot_id()
         self.probe.require(self.probe.ssh('id -u'), self.site['OPERATOR_UID'])
         run = json.loads(self.read(self.current, 'run.json'))
@@ -196,7 +196,7 @@ def run(api, args):
                 elif name == 'one-shot':
                     before = lab.slots()
                     once = lab.launch('boot', '--persistent', '--entry', 'previous', '--no-wait')
-                    lab.wait(lambda: 'bsshd: listening on ' in lab.read(once, 'serial.txt'), 600, 'previous slot did not reach SSH')
+                    lab.wait(lambda: 'sshd: listening on ' in lab.read(once, 'serial.txt'), 600, 'previous slot did not reach SSH')
                     if lab.lease().get('id') != once:
                         raise ValueError('one-shot lost the machine lease')
                     lab.current = once

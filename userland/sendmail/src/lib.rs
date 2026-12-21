@@ -170,7 +170,15 @@ fn run(mut args: impl Iterator<Item = OsString>) -> io::Result<()> {
                             b'i' => ignore_dot = true,
                             b'f' => {
                                 sender = Some(if i + 1 == bytes.len() {
-                                    args.next().ok_or_else(invalid)?.as_bytes().to_vec()
+                                    args.next()
+                                        .ok_or_else(|| {
+                                            io::Error::new(
+                                                io::ErrorKind::InvalidInput,
+                                                "option requires an argument -- f",
+                                            )
+                                        })?
+                                        .as_bytes()
+                                        .to_vec()
                                 } else {
                                     bytes[i + 1..].to_vec()
                                 });

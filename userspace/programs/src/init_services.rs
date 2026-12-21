@@ -2,7 +2,7 @@
 //! the restart policy).
 //!
 //! Each pass starts the services whose needs hold, in table order, so a
-//! service that waits (bsshd on the random pool) does not hold up the ones after
+//! service that waits (sshd on the random pool) does not hold up the ones after
 //! it. It reaps init's children, restarts services by policy with backoff, reports
 //! crash loops, stops services on request (SIGTERM, then SIGKILL after the
 //! stop timeout), and publishes the state in `/run/breenix/services`.
@@ -403,7 +403,7 @@ impl Supervisor {
         if !matches!(state, "done" | "failed" | "stopped") {
             return false;
         }
-        let Some(server) = self.entries.iter().find(|e| e.def.name == "bsshd" && e.pid > 0) else {
+        let Some(server) = self.entries.iter().find(|e| e.def.name == "sshd" && e.pid > 0) else {
             return true;
         };
         let Ok(status) = std::fs::read_to_string(format!("/proc/{}/status", server.pid)) else {
@@ -414,7 +414,7 @@ impl Supervisor {
         };
         children.split_whitespace().all(|pid| {
             match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
-                // bsshd can reap on its next accept. A zombie has already
+                // sshd can reap on its next accept. A zombie has already
                 // exited its address space; MEMORY still settles its receipts.
                 Ok(stat) => stat.rsplit_once(") ").is_some_and(|(_, fields)| fields.starts_with("Z ")),
                 Err(error) => error.kind() == ErrorKind::NotFound,
@@ -792,8 +792,8 @@ impl Supervisor {
                             output.lines.feed_observed(&bytes[..n], output.stream, log, |line| {
                                 // Explicit boot receipts still feed serial gates. Ordinary daemon
                                 // output stays in the log and cannot overwrite a getty prompt.
-                                let receipt = "\nbsshd: listening on 0.0.0.0:22\n";
-                                let readiness = entry.def.name == "bsshd"
+                                let receipt = "\nsshd: listening on 0.0.0.0:22\n";
+                                let readiness = entry.def.name == "sshd"
                                     && line == receipt.trim_matches('\n').as_bytes();
                                 let oracle = entry.def.name == "bssh-oracle"
                                     && (line.starts_with(b"[BSSH_PUBKEY_ORACLE:")

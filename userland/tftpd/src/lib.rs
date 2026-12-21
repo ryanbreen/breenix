@@ -49,6 +49,30 @@ fn denied() -> io::Error {
     io::ErrorKind::PermissionDenied.into()
 }
 
+/// A failure reported through syslog, not standard error, with its own
+/// exit status: sysexits(3) EX_USAGE (64) for a bad command line and
+/// EX_NOINPUT (66) for a listener that cannot start, as the reference uses.
+#[derive(Debug)]
+struct Logged {
+    status: u8,
+    message: String,
+}
+
+impl std::fmt::Display for Logged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for Logged {}
+
+fn logged(status: u8, message: impl Into<String>) -> io::Error {
+    io::Error::other(Logged {
+        status,
+        message: message.into(),
+    })
+}
+
 impl Exports {
     fn open(&self, path: &Path, write: bool) -> io::Result<File> {
         for (prefix, root) in &self.directories {
@@ -194,10 +218,13 @@ fn run(args: &[OsString], parsed: bu_opt::Parsed<'_>) -> io::Result<()> {
             bu_diag::version_line("tftpd", env!("CARGO_PKG_VERSION"))
         );
     }
-    if parsed.operands.is_empty() || (has("secure") && parsed.operands.len() != 1) {
+    if parsed.operands.is_empty() {
         return Err(io::Error::other(
             "specify export directories, exactly one with -s",
         ));
+    }
+    if has("secure") && parsed.operands.len() != 1 {
+        return Err(logged(64, "-s exports exactly one directory"));
     }
 
     let foreground = has("foreground");
@@ -213,7 +240,7 @@ fn run(args: &[OsString], parsed: bu_opt::Parsed<'_>) -> io::Result<()> {
         if !standalone {
             return Err(io::Error::other("-a requires -l or -L"));
         }
-        let invalid = || io::Error::other("invalid listen address");
+        let invalid = || logged(66, "invalid listen address");
         let addr = raw.to_str().ok_or_else(invalid)?;
         address = if let Some(number) = addr.strip_prefix(':') {
             SocketAddr::from((
@@ -226,11 +253,12 @@ fn run(args: &[OsString], parsed: bu_opt::Parsed<'_>) -> io::Result<()> {
             addr.parse().map_err(|_| invalid())?
         };
     }
-    // Bind before detaching so bind errors reach the invoking administrator.
+    // Bind before detaching so the exit status reports a bind failure.
     let listener = if !standalone || (foreground && std::env::var_os("TFTPD_BOUND_FD0").is_some()) {
         inherited()?
     } else {
-        UdpSocket::bind(address)?
+        UdpSocket::bind(address)
+            .map_err(|e| logged(66, format!("cannot listen on {address}: {e}")))?
     };
     if standalone && !foreground {
         let mut child = Command::new(std::env::current_exe()?);
@@ -284,7 +312,20 @@ fn run(args: &[OsString], parsed: bu_opt::Parsed<'_>) -> io::Result<()> {
 pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     let args: Vec<_> = argv.skip(1).collect();
     match bu_opt::getopt_native(OPTIONS, &args) {
-        Ok(parsed) => bu_sys::finish("tftpd", run(&args, parsed)),
+        Ok(parsed) => match run(&args, parsed) {
+            Err(e) if e.get_ref().is_some_and(|inner| inner.is::<Logged>()) => {
+                let failure = e
+                    .into_inner()
+                    .and_then(|inner| inner.downcast::<Logged>().ok());
+                let Some(failure) = failure else {
+                    return ExitCode::FAILURE;
+                };
+                // LOG_DAEMON | LOG_ERR
+                let _ = bu_syslog::local(27, b"tftpd", failure.message.as_bytes());
+                ExitCode::from(failure.status)
+            }
+            result => bu_sys::finish("tftpd", result),
+        },
         Err(msg) => {
             let mut err = io::stderr().lock();
             let _ = err.write_all(b"tftpd: ");

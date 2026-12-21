@@ -54,10 +54,10 @@ pub mod std {
     "/run/breenix/ntp-state" if now >= crate::CLOCK_AT.load(crate::Ordering::Relaxed) =>
      Ok("1 200 200 site\n".into()),
     "/run/breenix/ntp-state" | "/proc/12/stat" => Err(ErrorKind::NotFound.into()),
-    "/proc/7/status" => Ok("Name:\tbsshd\nChildren:\t11 12\n".into()),
+    "/proc/7/status" => Ok("Name:\tsshd\nChildren:\t11 12\n".into()),
     "/proc/11/stat" if now >= crate::SSH_AT.load(crate::Ordering::Relaxed) =>
-     Ok("11 (bsshd) Z 7\n".into()),
-    "/proc/11/stat" => Ok("11 (bsshd) S 7\n".into()),
+     Ok("11 (sshd) Z 7\n".into()),
+    "/proc/11/stat" => Ok("11 (sshd) S 7\n".into()),
     _ => panic!("unexpected read {path}"),
    }
   }
@@ -103,7 +103,7 @@ pub mod init_services {
  pub struct Supervisor { entries: [Entry; 1] }
  impl Supervisor {
   pub fn load(_: Scope, _: bool) -> Self {
-   Self { entries: [Entry { def: Definition { name: "bsshd" }, pid: 7 }] }
+   Self { entries: [Entry { def: Definition { name: "sshd" }, pid: 7 }] }
   }
   pub fn tick(&mut self) { crate::NOW.fetch_add(50, crate::Ordering::Relaxed); }
   pub fn service_state(&self, name: &str) -> Option<&str> {

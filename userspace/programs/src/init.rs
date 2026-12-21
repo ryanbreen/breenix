@@ -1,7 +1,7 @@
 //! Breenix init process (/sbin/init) - std version
 //!
 //! PID 1 - runs the boot checks and the boot script, then supervises the services in
-//! `/etc/breenix/services` (`init_services.rs`): bsshd, the gettys on x86 and the rest.
+//! `/etc/breenix/services` (`init_services.rs`): sshd, the gettys on x86 and the rest.
 //! Init confers the init-shell role by passing `--init-shell`; no PID value is part of that
 //! contract.
 
@@ -914,10 +914,10 @@ fn run_spawn_smoke() {
 /// (`[FORK_SMOKE:FORK_FAILED ENOMEM]`) is in the pre-fix negative control,
 /// and the post-fix markers are in the passing run:
 /// planning/745-x86-fork/serials/anti-vacuity-pre-fix-refused-gate-2026-09-02.txt
-/// Placed after `run_spawn_smoke()` and strictly before `start_bsshd()`, so
+/// Placed after `run_spawn_smoke()` and strictly before `start_sshd()`, so
 /// the oracle stays fully independent of init's boot-script chain (#722)
 /// and the production processes that already run sequentially before it
-/// never overlap with bsshd's own ext2 reads (#728).
+/// never overlap with sshd's own ext2 reads (#728).
 ///
 /// Like `run_spawn_smoke()`, `waitpid`'s `Result` is checked honestly: only
 /// a genuine `Ok` reap prints the exited-record literal the gates pin on,
@@ -954,7 +954,7 @@ fn run_tty_oracle() {
 /// Run the fork smoke test (#745) -- proves a real fork()+CoW+forced-
 /// reschedule+exit+reap round trip works end to end in production. Placed
 /// after `run_exec_smoke()` (this file's own launch order, not this
-/// function's cfg block) and strictly before `start_bsshd()`, the same slot
+/// function's cfg block) and strictly before `start_sshd()`, the same slot
 /// convention `run_spawn_smoke()`/`run_tty_oracle()`/`run_exec_smoke()`
 /// already occupy (#713/#721). Waited on directly rather than left to the
 /// end-of-main() reap loop, mirroring `run_exec_smoke()`'s own rationale
@@ -984,7 +984,7 @@ const TEST_IDENTITY: &str = "/etc/breenix/test-ssh/id_ed25519";
 const TEST_ACCOUNT: &[u8] = b"sshtest\0";
 const TEST_ID: &str = "uid=2000(sshtest) gid=2000(sshtest)";
 
-/// Run bssh against the local bsshd as `user`. Returns its exit status and its
+/// Run bssh against the local sshd as `user`. Returns its exit status and its
 /// standard output, which is also passed on to init's.
 fn bssh_arm(user: &[u8], extra: &[&[u8]]) -> (i32, String) {
     use libbreenix::io;
@@ -1036,7 +1036,7 @@ fn bssh_arm(user: &[u8], extra: &[&[u8]]) -> (i32, String) {
 
 // Run the actual CLI arms and require a dedicated USERAUTH_FAILURE status (77)
 // for each refusal: a forged signature, and root, whose authorized keys list the
-// test key but whom bsshd refuses. The account arm's session prints `id`.
+// test key but whom sshd refuses. The account arm's session prints `id`.
 fn run_bssh_pubkey_oracle() {
     if !std::path::Path::new(TEST_IDENTITY).exists() {
         print!("[BSSH_PUBKEY_ORACLE:not-run:no test identity]\n");
@@ -1058,10 +1058,10 @@ fn run_bssh_pubkey_oracle() {
     } else {
         format!("[BSSH_ACCOUNT_ORACLE:FAIL:root={}:id-status={}:id-matches={}]", root, id_status, id_matches)
     };
-    // The refused arms leave bsshd reporting their handshake failures, which can
+    // The refused arms leave sshd reporting their handshake failures, which can
     // interleave with ordinary stdout. Flush first, then write the markers with one
     // system call each, so the serial transcript carries each whole line whatever
-    // bsshd has written so far (#1849).
+    // sshd has written so far (#1849).
     use std::io::Write;
     let mut stdout = std::io::stdout().lock();
     let _ = stdout.flush();
@@ -1071,7 +1071,7 @@ fn run_bssh_pubkey_oracle() {
 
 /// On a persistent install, bring the machine state store (SSH host keys,
 /// account lines and staged authorized keys) into this generation's `/etc`
-/// before bsshd starts. Images without a store skip this.
+/// before sshd starts. Images without a store skip this.
 fn reconcile_machine_state() {
     use std::os::unix::fs::MetadataExt;
     use libbreenix::ssh::machine_state;
