@@ -257,7 +257,8 @@ pub(super) fn seat_assign_unmaps() -> CaseResult {
             }
         };
         let has = |mark: &[u8; 16]| {
-            // SAFETY: MAP_TREE mapped `len` bytes read-only at `addr`, and nothing here unmaps them.
+            // SAFETY: MAP_TREE mapped `len` bytes read-only at `addr`; this helper does not
+            // unmap them (the kernel may take the pages back, which faults, as the case expects).
             let tree = unsafe { core::slice::from_raw_parts(m.addr as *const u8, m.len as usize) };
             tree.windows(mark.len()).any(|bytes| bytes == mark)
         };

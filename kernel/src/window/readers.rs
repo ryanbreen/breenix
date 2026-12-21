@@ -1,16 +1,17 @@
 //! One reader per MAP_TREE, shared by its VMA pieces until the last disappears.
 //!
-//! A reader that maps another account's window only because it holds the compositor claim
-//! records that claim's grant. The grant ends with the claim (`end_claim`): from then on a
+//! A reader admitted to another account's window only by the compositor claim it holds
+//! records that claim's grant (#4279). The grant ends with the claim (`end_claim`): from then on a
 //! fault on the mapping is refused (`ipc::shmem::resolve_page`), and `mem::revoke_claim`
-//! removes the pages it had already faulted in, so the old compositor reads none of the trees
-//! the owner writes afterwards (#4279).
+//! removes the pages it had already faulted in, so the old compositor cannot read the trees
+//! the owner writes afterwards.
 use alloc::sync::Arc;
 use core::sync::atomic::{AtomicU64, Ordering};
 use super::mem::Mem;
 
-/// The next claim's grant. Grants are never reused, even when a claim is given up because
-/// its epoch could not be copied out and that epoch is handed out again.
+/// The next claim's grant. The counter only counts up, so a grant is not reused even when a
+/// claim is given up because its epoch could not be copied out and that epoch is handed out
+/// again.
 static NEXT_GRANT: AtomicU64 = AtomicU64::new(1);
 /// The live claim's grant, 0 while no claim lives. Changed under the registry lock.
 static LIVE_GRANT: AtomicU64 = AtomicU64::new(0);
@@ -45,7 +46,7 @@ impl Reader {
         Self { status, grant }
     }
 
-    /// The claim grant this mapping depends on (0: none).
+    /// The claim grant this mapping depends on, 0 when it depends on no claim.
     pub fn grant(&self) -> u64 {
         self.grant
     }

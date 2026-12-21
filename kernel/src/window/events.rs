@@ -265,7 +265,8 @@ impl PresentationFile {
             COMPLETIONS.load(core::sync::atomic::Ordering::Acquire)), grant })
     }
 
-    /// Whether the claim it was opened through still lives (always, for root's).
+    /// Whether the claim it was opened through still lives; root's descriptor (grant 0)
+    /// depends on no claim.
     fn admitted(&self) -> bool {
         self.grant == 0 || super::readers::grant_live(self.grant)
     }

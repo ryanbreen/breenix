@@ -124,7 +124,7 @@ fn main() {{
     drop(vma);
     let lease = |m: &ShmMapping| m.tree_reader.as_ref().map(|r| (r.grant(), r.ended()));
     assert_eq!((lease(&piece), lease(&replacement)), (Some((grant, false)), Some((grant, false))));
-    // The claim ends: every piece of the mapping refuses its faults from now on.
+    // The claim ends: both pieces of the mapping refuse their faults from now on.
     window::readers::grant_ended();
     assert!(!window::readers::grant_live(grant));
     assert_eq!((lease(&piece), lease(&replacement)), (Some((grant, true)), Some((grant, true))));

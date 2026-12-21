@@ -161,7 +161,7 @@ pub fn unmap(mem: &Mem, start: u64) {
     }
 }
 
-/// Remove every page thread group `holder` has faulted in through a tree mapping made with
+/// Remove the pages thread group `holder` has faulted in through tree mappings made with
 /// claim `grant`, which has ended. Pages are removed a batch at a time with the space's locks
 /// dropped between batches; a fault cannot put one back, because `ipc::shmem::resolve_page`
 /// refuses an ended reader (`readers::Reader::ended`) under the same page-table lock. No
@@ -170,7 +170,7 @@ pub fn revoke_claim(holder: u64, grant: u64) {
     use crate::memory::process_memory::Revoked;
     const BATCH: usize = 64;
     debug_assert!(!super::readers::grant_live(grant));
-    // Every thread of a group runs on one address space.
+    // The threads of a group share one address space.
     let Some(space) = crate::process::with_process_manager(|manager| {
         manager.iter_processes().find_map(|(pid, process)| {
             (process.thread_group_id.unwrap_or(pid.as_u64()) == holder)

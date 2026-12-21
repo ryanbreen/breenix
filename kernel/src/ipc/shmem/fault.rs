@@ -31,7 +31,7 @@ pub(crate) fn resolve_page(
     let mapping = vma.shm.as_ref().expect("shm VMA selected");
     // A tree mapping made through a compositor claim that has ended. Checked under the
     // page-table lock, which `window::mem::revoke_claim` takes after the claim ends, so a page
-    // it removes is never put back.
+    // it removes stays removed.
     if mapping.tree_reader.as_ref().is_some_and(|reader| reader.ended()) {
         return FaultOutcome::Signal(crate::signal::constants::SIGBUS);
     }
