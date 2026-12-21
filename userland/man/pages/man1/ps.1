@@ -42,6 +42,9 @@ Show named signals or include the CPU time of completed children.
 .SH LIMITS
 Security context requests (-Z, M and --context), cgroup fields and
 namespace columns are refused.
+On macOS another account's process is listed without its CPU time,
+memory, or arguments, which only its owner and root may read: those fields
+show as zero, and its command as its bracketed name.
 .SH EXAMPLE
 .EX
 ps -eo pid,ppid,comm --sort=-pid

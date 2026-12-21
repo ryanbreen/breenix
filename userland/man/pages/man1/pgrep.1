@@ -27,7 +27,9 @@ Read IDs from a file. -L requires that file to be locked and fails without
 -F.
 .TP
 .B \-\-env LIST, \-H
-Match environment names or NAME=VALUE entries. -H requires a handler for
+Match environment names or NAME=VALUE entries. --cgroup LIST matches
+the cgroup v2 paths of /proc/PID/cgroup, which Breenix does not provide,
+so there it matches no process. -H requires a handler for
 the signal selected by --signal, normally TERM.
 .TP
 .B \-n, \-o, \-\-inverse
@@ -42,7 +44,7 @@ separator.
 Print a count, omit output, include individual threads or invert
 selection.
 .SH LIMITS
-Breenix refuses --cgroup, --ns, --nslist and -m (--mrelease). Queued
+Breenix refuses --ns, --nslist and -m (--mrelease). Queued
 values (-q) and delivery reports (-e) require pkill.
 .SH EXAMPLE
 .EX

@@ -85,6 +85,15 @@
       "env": {
         "BTEST_PROCESS": "9"
       }
+    },
+    {
+      "id": "bad-pid",
+      "argv": [
+        "-s",
+        "0",
+        "abc"
+      ],
+      "source": "gnu"
     }
   ]
 }

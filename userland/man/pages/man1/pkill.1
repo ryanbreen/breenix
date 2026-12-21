@@ -27,7 +27,9 @@ Read IDs from a file. -L requires that file to be locked and fails without
 -F.
 .TP
 .B \-\-env LIST, \-H
-Match environment names or NAME=VALUE entries. -H requires a handler for
+Match environment names or NAME=VALUE entries. --cgroup LIST matches
+the cgroup v2 paths of /proc/PID/cgroup, which Breenix does not provide,
+so there it matches no process. -H requires a handler for
 the chosen signal, normally TERM.
 .TP
 .B \-n, \-o, \-\-inverse
@@ -35,12 +37,14 @@ Choose the newest match, the oldest match or the complement. These choices
 are mutually exclusive.
 .TP
 .B \-SIGNAL, \-\-signal SIGNAL, \-q INTEGER
-Choose the signal or queue it with a signed integer value.
+Choose the signal or queue it with a signed integer value. The first
+-SIGNAL word counts wherever it stands, even after -- or where an option
+expects a value. A second one is an invalid option.
 .TP
 .B \-e, \-c
 Report deliveries or print a count.
 .SH LIMITS
-Breenix refuses --cgroup, --ns, --nslist and -m (--mrelease). Thread
+Breenix refuses --ns, --nslist and -m (--mrelease). Thread
 selection with -w and pgrep output options -l, -a, -d, -Q and --quiet are
 refused. Use --inverse for inversion.
 .SH EXAMPLE

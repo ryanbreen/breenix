@@ -32,6 +32,25 @@ fn environment_matches_whole_entries_and_preserves_bytes() {
     fs::remove_dir_all(proc.procfs().parent().unwrap()).unwrap();
 }
 
+// cgroups(7): a cgroup v2 membership is the "0::PATH" line of
+// /proc/PID/cgroup. A process without that file (Breenix, or one that has
+// gone) matches no name, as the pinned reference's --cgroup=test does.
+#[test]
+fn cgroup_matches_the_v2_path_only() {
+    let (proc, _) = fixture("cgroup", "worker");
+    let matches = |names: &str| {
+        check(&proc, "pgrep", &["--quiet".as_ref(), "--cgroup".as_ref(), names.as_ref()])
+            .unwrap()
+    };
+    assert!(!matches("/"));
+    let path = proc.process(42).join("cgroup");
+    fs::write(&path, "1:cpu:/legacy\n0::/jobs/a\n").unwrap();
+    assert!(matches("/x,/jobs/a"));
+    assert!(!matches("/jobs"));
+    assert!(!matches("/legacy"));
+    fs::remove_dir_all(proc.procfs().parent().unwrap()).unwrap();
+}
+
 #[test]
 fn thread_selection_uses_own_stat_and_group_cmdline() {
     let (proc, _) = fixture("threads", "worker");

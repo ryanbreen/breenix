@@ -19,7 +19,9 @@ long name matches.
 Confirm each signal, wait for processes to disappear, report delivery or
 hide missing names.
 .SH LIMITS
-Security contexts (-Z, --context) and namespaces (-n, --ns) are refused.
+Breenix processes have no security context, so -Z (--context) selects no
+process: a name then has no process found, and -Z alone exits 0 without
+sending a signal. Namespaces (-n, --ns) are refused.
 .SH EXAMPLE
 .EX
 killall -i -s TERM myjob
