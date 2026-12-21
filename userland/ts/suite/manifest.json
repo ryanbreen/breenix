@@ -18,6 +18,7 @@
         "[%% %H:%M]"
       ],
       "source": "gnu"
-    }
+    },
+    {"id": "closed-stdout", "argv": [], "source": "gnu", "stdout_closed": true}
   ]
 }

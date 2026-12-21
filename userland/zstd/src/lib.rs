@@ -20,7 +20,8 @@ struct Options {
     test: bool,
     force: bool,
     remove: bool,
-    quiet: bool,
+    /// One -q still reports failures; two silence them.
+    quiet: u8,
     recursive: bool,
     level: i32,
     checksum: bool,
@@ -73,7 +74,7 @@ impl Options {
                 b"--rm" => o.remove = true,
                 b"--stdout" | b"--to-stdout" => o.stdout = true,
                 b"--force" => o.force = true,
-                b"--quiet" => o.quiet = true,
+                b"--quiet" => o.quiet = o.quiet.saturating_add(1),
                 b"--test" => o.test = true,
                 b"--check" => o.checksum = true,
                 b"--no-check" => o.checksum = false,
@@ -95,7 +96,7 @@ impl Options {
                             b'k' => o.remove = false,
                             b't' => o.test = true,
                             b'C' => o.checksum = true,
-                            b'q' => o.quiet = true,
+                            b'q' => o.quiet = o.quiet.saturating_add(1),
                             b'f' => o.force = true,
                             b'r' => o.recursive = true,
                             b'o' => {
@@ -147,6 +148,32 @@ impl Options {
         } else {
             bu_zstd::encode(input, out, self.level, self.checksum)
         }
+    }
+    /// Process one operand and return its diagnostic line if it failed.
+    /// A named input is checked with stat before it is opened. The
+    /// reference's layout is used only where a capture shows it (cases
+    /// `missing` and `unsupported`); other failures keep the earlier form.
+    fn failure(&self, name: &str, path: &OsStr) -> Option<Vec<u8>> {
+        if path != "-" {
+            if let Err(e) = fs::metadata(path) {
+                return Some(bu_zstd::cannot_stat(path, &bu_diag::file_error(&e)));
+            }
+        }
+        let e = self.one(path).err()?;
+        if bu_zstd::is_unsupported(&e) {
+            return Some(bu_zstd::failed(path, &bu_diag::file_error(&e)));
+        }
+        Some(
+            [
+                name.as_bytes(),
+                b": ",
+                path.as_bytes(),
+                b": ",
+                e.to_string().as_bytes(),
+                b"\n",
+            ]
+            .concat(),
+        )
     }
     fn one(&self, path: &OsStr) -> Result<()> {
         let stdin = path == "-";
@@ -242,19 +269,9 @@ pub fn run(name: &str, version: &str, argv: impl Iterator<Item = OsString>) -> E
     };
     let mut status = ExitCode::SUCCESS;
     for path in &o.files {
-        if let Err(e) = o.one(path) {
-            if !o.quiet {
-                let _ = io::stderr().write_all(
-                    &[
-                        name.as_bytes(),
-                        b": ",
-                        path.as_bytes(),
-                        b": ",
-                        e.to_string().as_bytes(),
-                        b"\n",
-                    ]
-                    .concat(),
-                );
+        if let Some(line) = o.failure(name, path) {
+            if o.quiet < 2 {
+                let _ = io::stderr().write_all(&line);
             }
             status = ExitCode::FAILURE
         }

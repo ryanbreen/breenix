@@ -59,6 +59,11 @@
         "-dc"
       ],
       "source": "gnu"
-    }
+    },
+    {"id": "missing", "argv": ["-d", "absent.zst"], "source": "gnu"},
+    {"id": "missing-bytes", "argv": ["-d", {"hex": "61ff622e7a7374"}], "source": "gnu"},
+    {"id": "unsupported", "argv": ["-dc"], "source": "gnu"},
+    {"id": "quiet-missing", "argv": ["-q", "-d", "absent.zst"], "source": "gnu"},
+    {"id": "silent-missing", "argv": ["-qq", "-d", "absent.zst"], "source": "gnu"}
   ]
 }
