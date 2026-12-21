@@ -19,6 +19,16 @@ class WonderlandGuardTest(unittest.TestCase):
                                 cwd=ROOT, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_breenix_keeps_nothing_that_names_what_the_cut_deletes(self):
+        # The dry run's D3: a Breenix test and Breenix's copy of host_safety.py named
+        # tools/breplay, which the cut deletes. DEV-600(3)(b) moves such tests to
+        # Wonderland and marks the copy's line for the cut (wonderland-import.py --cut).
+        result = subprocess.run([sys.executable, ROOT / "scripts/wonderland-import.py", "--carve-check"],
+                                cwd=ROOT, capture_output=True, text=True)
+        self.assertIn("carve check:", result.stderr)
+        self.assertEqual([line for line in result.stdout.splitlines()
+                          if line.endswith("which the cut deletes")], [])
+
 
 if __name__ == "__main__":
     unittest.main()

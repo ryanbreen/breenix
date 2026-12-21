@@ -12,6 +12,7 @@
     scripts/wonderland-import.py --cut-paths               print what the cut deletes from Breenix
     scripts/wonderland-import.py --carve-check             list what each side of the cut would
                                                            read from the other
+    scripts/wonderland-import.py --cut                     the cutover's Breenix side
 
 Breenix keeps a copy of Wonderland at the same paths. scripts/wonderland.tsv names the
 import roots, the paths Breenix owns under them, and the two files the import generates.
@@ -62,6 +63,11 @@ lists what would cross the cut: a Wonderland file that names a path only Breenix
 or includes a file Wonderland lacks (Rust gated to Breenix aside), and a file Breenix
 keeps that names a path the cut deletes. It is the cut's checklist, not a host check:
 each finding is fixed or ruled on before the snapshot.
+
+--cut is the cutover's Breenix side, on a clean tree: it deletes the moves and retires
+paths, deletes from Breenix's copies each line that ends in `# wonderland: cut` (a line
+only Wonderland's copy keeps), drops the carve rows, and stages the result for the
+caller to commit. The carve check reads Breenix's copies without the marked lines.
 """
 
 from __future__ import annotations
@@ -671,6 +677,11 @@ RUST_LEXEME = re.compile(r'(//[^\n]*|/\*.*?\*/)|(\bb?r(#*)".*?"\3|b?"(?:\\.|[^\\
 OUTER_ATTRIBUTE, INNER_ATTRIBUTE = re.compile(r"#!?\["), re.compile(r"\s*#!\[")
 # The hosts Wonderland builds and tests on.
 HOSTS = ("macos", "linux", "freebsd")
+# A line of a shared copy that only Wonderland's copy keeps ends in this comment; the
+# cut deletes it from Breenix's copy.
+CUT_MARK = "# wonderland: cut"
+# The rows that hold the carve until the cut.
+CARVE_KINDS = ("moves", "copies", "retires")
 # The names Python code in the tree binds to the repository's top (ROOT, root, REPO,
 # repo, repository, BREENIX, BREENIX_ROOT, and the like), compared in lower case.
 REPOSITORY_NAMES = {"root", "repo", "repo_root", "repository", "breenix", "breenix_root"}
@@ -896,6 +907,42 @@ def rust_includes(path, text):
     return found
 
 
+def cut_lines(text):
+    """Breenix's copy of a shared file after the cut: text without the lines that end in
+    CUT_MARK (Wonderland's own lines, such as host_safety.py's breplay probe). Every
+    other line keeps its place, blank where a marked line was, so line numbers hold."""
+    return "".join("\n" if line.rstrip().endswith(CUT_MARK) else line
+                   for line in text.splitlines(keepends=True))
+
+
+def run_cut(breenix, rules):
+    """The cutover's Breenix side: delete the moves and retires paths, delete the marked
+    lines from Breenix's copies, and drop the carve rows from the rules. It stages the
+    changes and leaves the commit to the caller, as an import does."""
+    if git(breenix, "status", "--porcelain", "--untracked-files=no"):
+        raise Refused("the tree has uncommitted changes; commit or set them aside before the cut")
+    for entry in rules.moves + rules.retires:
+        git(breenix, "rm", "-r", "-q", "--", os.fsdecode(entry.rstrip(b"/")))
+    trimmed = 0
+    for entry in rules.copies:
+        path = Path(breenix, os.fsdecode(entry))
+        text = path.read_text(encoding="utf-8")
+        kept = "".join(line for line in text.splitlines(keepends=True)
+                       if not line.rstrip().endswith(CUT_MARK))
+        if kept != text:
+            path.write_text(kept, encoding="utf-8")
+            git(breenix, "add", "--", os.fsdecode(entry))
+            trimmed += 1
+    lines = (Path(breenix) / RULES).read_bytes().split(b"\n")
+    kept_rows = [line for line in lines
+                 if line.split(b"\t", 1)[0].decode(errors="replace") not in CARVE_KINDS]
+    (Path(breenix) / RULES).write_bytes(b"\n".join(kept_rows))
+    git(breenix, "add", "--", RULES)
+    print(f"wonderland-import: cut {len(rules.moves + rules.retires)} paths, trimmed {trimmed} "
+          f"copies, and dropped {len(lines) - len(kept_rows)} carve rows")
+    return 0
+
+
 def carve_check(breenix, rules):
     """List what each side of the cut would read from the other.
 
@@ -929,6 +976,7 @@ def carve_check(breenix, rules):
             return None
         return next((candidate for candidate in found if candidate in away), None)
 
+    copies = {os.fsdecode(entry) for entry in rules.copies}
     findings = []
     for path in files:
         if not path.endswith(CODE) or (path in deleted and path not in carve):
@@ -936,6 +984,8 @@ def carve_check(breenix, rules):
         body = read(path)
         if body is None:
             continue
+        # Breenix's copy loses the lines marked as Wonderland's at the cut.
+        kept_body = cut_lines(body) if path in copies else body
         if path in carve:
             if path.endswith(".rs"):
                 findings += [f"{path}:{line}: includes {target}, which Wonderland lacks"
@@ -946,7 +996,7 @@ def carve_check(breenix, rules):
                 if target:
                     findings.append(f"{path}:{line}: names {target}, which stays in Breenix")
         if path not in imported and path not in deleted:
-            for line, word in named_paths(path, body):
+            for line, word in named_paths(path, kept_body):
                 target = first(path, word, kept, cut)
                 if target:
                     findings.append(f"{path}:{line}: names {target}, which the cut deletes")
@@ -1128,6 +1178,8 @@ def main(argv=None):
     action.add_argument("--cut-paths", action="store_true", help="print the paths the cut deletes")
     action.add_argument("--carve-check", action="store_true",
                         help="list what each side of the cut would read from the other")
+    action.add_argument("--cut", action="store_true",
+                        help="delete the cut paths and Wonderland's lines of the copies, and stage it")
     parser.add_argument("--repo", type=Path, help="a local clone of Wonderland, fetched beforehand")
     parser.add_argument("--breenix", type=Path, default=Path(__file__).resolve().parents[1],
                         help="the Breenix tree to import into or check (default: this one)")
@@ -1150,6 +1202,8 @@ def main(argv=None):
                 return 0
         if args.carve_check:
             return carve_check(breenix, rules)
+        if args.cut:
+            return run_cut(breenix, rules)
         if args.split:
             overlay = read_text(breenix / os.fsdecode(OVERLAY), show(OVERLAY))
             sys.stdout.write(split(read_text(breenix / os.fsdecode(MANIFEST), show(MANIFEST)), overlay))

@@ -563,11 +563,47 @@ class WonderlandImportTest(unittest.TestCase):
             f"tests/spelling_test.py:6: names tools/tool, {deleted}",
             f"tests/spelling_test.py:7: names tools/tool/Cargo.toml, {deleted}",
         })
-        # The test reads the moving packages from the rules, as the real one now does.
-        write(self.breenix, {"tests/boundary_test.py": "MOVES = 'scripts/wonderland.tsv'\n"})
+        # DEV-600(3)(b): the test moves with the tool, and the copy marks its line for the
+        # cut, which deletes the line from Breenix's copy (test_cut_*).
+        self.carve([("moves", "tools/tool/"), ("copies", "scripts/safety.py"),
+                    ("retires", "scripts/mirror.py"), ("moves", "tests/boundary_test.py")], {
+            "scripts/safety.py": "PROBE = 'tools/tool/Cargo.toml'  # wonderland: cut\n"})
         code, findings, stderr = self.carve_findings()
-        self.assertNotIn(f"tests/boundary_test.py:4: names tools/tool/Cargo.toml, {deleted}", findings)
-        self.assertEqual(len(findings), 6, findings)
+        self.assertEqual(findings, {
+            f"userland/btest/run.py:1: names tools/tool/Cargo.toml, {deleted}",
+            f"tests/spelling_test.py:4: names tools/tool/Cargo.toml, {deleted}",
+            f"tests/spelling_test.py:5: names tools/tool, {deleted}",
+            f"tests/spelling_test.py:6: names tools/tool, {deleted}",
+            f"tests/spelling_test.py:7: names tools/tool/Cargo.toml, {deleted}",
+        })
+
+    def test_cut_deletes_the_cut_paths_and_wonderland_lines_of_the_copies(self):
+        # DEV-600(3)(b): Breenix's copy of host_safety.py stops selecting tools/breplay at
+        # the cut through the tool, not a hand edit. The cut deletes the moves and retires
+        # paths, deletes the lines a copy marks as Wonderland's, and drops the carve rows.
+        self.carve([("moves", "tools/tool/"), ("copies", "scripts/safety.py"),
+                    ("retires", "scripts/mirror.py")], {
+            "tools/tool/Cargo.toml": '[package]\nname = "tool"\nversion = "0.1.0"\n',
+            "scripts/safety.py": ("PROBES = {}\n"
+                                  "PROBES['probe'] = 'tools/tool/Cargo.toml'  # wonderland: cut\n"
+                                  "print(PROBES)\n"),
+            "scripts/mirror.py": "TOOL = 'tools/tool'\n",
+        })
+        commit_all(self.breenix)
+        result = tool(self.breenix, "--cut")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(git(self.breenix, "ls-files", "tools", "scripts/mirror.py"), b"")
+        self.assertEqual((self.breenix / "scripts/safety.py").read_text(),
+                         "PROBES = {}\nprint(PROBES)\n")
+        self.assertEqual((self.breenix / "scripts/wonderland.tsv").read_text(), RULES)
+        self.assertEqual(tool(self.breenix, "--cut-paths").stdout, b"")
+        commit_all(self.breenix)
+        self.assertEqual(self.carve_findings()[:2], (0, set()))
+        # The cut refuses a tree with uncommitted changes.
+        write(self.breenix, {"scripts/safety.py": "edited\n"})
+        result = tool(self.breenix, "--cut")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn(b"uncommitted", result.stderr)
 
     def test_listing_and_digest_keep_path_bytes(self):
         spec = importlib.util.spec_from_file_location("wonderland_import", TOOL)
