@@ -19,6 +19,10 @@
       ],
       "source": "gnu",
       "fixture": "flags"
-    }
+    },
+    {"id": "missing", "argv": ["absent.zst"], "source": "gnu"},
+    {"id": "multi", "argv": ["text.zst", "two.zst"], "source": "gnu", "fixture": "multi"},
+    {"id": "multi-missing", "argv": ["text.zst", "absent.zst", "two.zst"], "source": "gnu", "fixture": "multi"},
+    {"id": "stdin", "argv": [], "source": "gnu"}
   ]
 }

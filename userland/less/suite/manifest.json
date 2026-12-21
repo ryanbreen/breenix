@@ -1294,6 +1294,8 @@
           "exit": true
         }
       ]
-    }
+    },
+    {"id": "missing", "argv": ["absent"], "source": "gnu"},
+    {"id": "directory", "argv": ["sub"], "source": "gnu", "fixture": "directory"}
   ]
 }

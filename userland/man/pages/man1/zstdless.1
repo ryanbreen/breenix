@@ -5,9 +5,15 @@ zstdless \- page Zstandard streams through less
 .B zstdless
 [ option ... ] [ \-\- ] [ file ... ]
 .SH DESCRIPTION
-Decode the files in order into one pager input stream.
+Run less with each file, decoded by zstd as less opens it.
+Data that is not Zstandard passes through unchanged.
 With no names, read standard input.
 Pass pager flags before the names. For example, \-S clips long lines.
 Use two dashes to protect a file name beginning with a dash.
+.PP
+A file that cannot be read is reported by zstd and then by less, which
+moves on to the next file. The exit status is that of less.
+.SH ENVIRONMENT
+zstdless sets LESSOPEN for less, replacing any value in the environment.
 .SH SEE ALSO
-less(1), zstdcat(1)
+less(1), zstd(1), zstdcat(1)

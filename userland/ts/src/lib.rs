@@ -42,7 +42,42 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     }
     match run(parsed) {
         Ok(status) => ExitCode::from(status),
+        // The reference names the stream without the program (case closed-stdout).
+        Err(e) if e.get_ref().is_some_and(|x| x.is::<Flush>()) => {
+            let _ = writeln!(io::stderr(), "{e}");
+            ExitCode::FAILURE
+        }
         Err(e) => diag.error(e, 1),
+    }
+}
+
+/// A failed write or flush of standard output.
+#[derive(Debug)]
+struct Flush(io::Error);
+impl std::fmt::Display for Flush {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Unable to flush stdout: {}",
+            bu_diag::file_error(&self.0)
+        )
+    }
+}
+impl std::error::Error for Flush {}
+
+/// Standard output that reports EBADF, which std's handle hides. Its write
+/// and flush errors are tagged so they are not reported as input errors.
+struct Output(io::BufWriter<bu_sys::Stdout>);
+impl Write for Output {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0
+            .write(bytes)
+            .map_err(|e| io::Error::new(e.kind(), Flush(e)))
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.0
+            .flush()
+            .map_err(|e| io::Error::new(e.kind(), Flush(e)))
     }
 }
 
@@ -88,7 +123,8 @@ fn run(p: Parsed) -> io::Result<u8> {
     let start = Instant::now();
     let epoch = SystemTime::now();
     let monotonic = p.options.iter().any(|o| o.name == "monotonic");
-    timestamp_lines(p, bu_sys::stdin()?, io::stdout().lock(), epoch, || {
+    let out = Output(io::BufWriter::new(bu_sys::Stdout));
+    timestamp_lines(p, bu_sys::stdin()?, out, epoch, || {
         if monotonic {
             epoch + start.elapsed()
         } else {

@@ -195,6 +195,18 @@ impl Meter<'_> {
     }
 }
 
+/// The reference's line for an input it cannot open; the name stays raw bytes.
+fn open_failure(path: &OsStr, e: &io::Error) -> Vec<u8> {
+    [
+        b"pv: failed to read file: ",
+        path.as_bytes(),
+        b": ",
+        bu_diag::file_error(e).as_bytes(),
+        b"\n",
+    ]
+    .concat()
+}
+
 fn run(mut p: Parsed) -> io::Result<u8> {
     if p.operands.is_empty() {
         p.operands.push(OsStr::new("-"))
@@ -244,7 +256,7 @@ fn run(mut p: Parsed) -> io::Result<u8> {
             match File::open(path) {
                 Ok(f) => f,
                 Err(e) => {
-                    bu_diag::Diagnostics("pv").operand(path, bu_diag::file_error(&e));
+                    let _ = io::stderr().write_all(&open_failure(path, &e));
                     status |= 2;
                     continue;
                 }

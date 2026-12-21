@@ -8,9 +8,28 @@ use std::{
 };
 mod inspect;
 mod record;
-use record::{Archive, Input, Item};
+use record::{Archive, Create, Input, Item};
 #[cfg(test)]
 mod tests;
+
+/// The diagnostic is already written in the reference's form; exit with this status.
+#[derive(Debug)]
+struct Exit(u8);
+impl std::fmt::Display for Exit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "exit status {}", self.0)
+    }
+}
+impl std::error::Error for Exit {}
+
+/// Write `lines` to `out` and end the command with `status`.
+fn fail(mut out: impl Write, lines: &[&[u8]], status: u8) -> io::Error {
+    let text = lines.concat();
+    if let Err(e) = out.write_all(&text).and_then(|()| out.flush()) {
+        return e;
+    }
+    io::Error::other(Exit(status))
+}
 
 fn zone() -> Zone {
     Zone::load(std::env::var("TZ").ok().as_deref()).unwrap_or_else(|_| Zone::utc())
@@ -135,11 +154,22 @@ impl Args {
     }
 }
 
-fn extract_first(reader: impl Read) -> Result<()> {
-    let mut r = BufReader::new(reader);
+fn extract_first(mut reader: impl Read) -> Result<()> {
+    // A pipe can deliver the signature in pieces; read up to four bytes first.
+    let mut head = Vec::with_capacity(4);
+    reader.by_ref().take(4).read_to_end(&mut head)?;
+    let gzip = head.starts_with(&[31, 139]);
+    if !gzip && head != b"PK\x03\x04" {
+        return Err(fail(
+            io::stderr(),
+            &[b"funzip error: input not a zip or gzip file\n"],
+            3,
+        ));
+    }
+    let mut r = BufReader::new(io::Cursor::new(head).chain(reader));
     let mut w = io::stdout().lock();
     let mut work = bu_flate::Work::default();
-    if r.fill_buf()?.starts_with(&[31, 139]) {
+    if gzip {
         bu_flate::decode_member(&mut r, &mut w, &mut work)?;
     } else {
         bu_flate::first_member(&mut r, &mut w, &mut work)?;
@@ -329,7 +359,17 @@ _=>"[ARCHIVE]\nWrite the first member of a ZIP or gzip stream.",
             input = args.next()
         }
         return match input {
-            Some(p) if p != b"-" => extract_first(File::open(path(&p))?),
+            Some(p) if p != b"-" => extract_first(File::open(path(&p)).map_err(|e| {
+                if e.kind() == io::ErrorKind::NotFound {
+                    fail(
+                        io::stderr(),
+                        &[b"funzip error: cannot find input file\n"],
+                        2,
+                    )
+                } else {
+                    e
+                }
+            })?),
             _ => extract_first(io::stdin().lock()),
         }
         .map(|()| 0);
@@ -351,7 +391,45 @@ _=>"[ARCHIVE]\nWrite the first member of a ZIP or gzip stream.",
     let mut ar = if cmd == "zip" && (name == b"-" || !dest.try_exists()?) {
         Archive::default()
     } else {
-        Archive::open(File::open(dest)?)?
+        let file = File::open(dest).map_err(|e| {
+            if cmd != "zipinfo" || e.kind() != io::ErrorKind::NotFound {
+                return e;
+            }
+            // The listing forms -1 and -2 keep stdout for names only.
+            let given = a.paths[0].as_slice();
+            let out: Box<dyn Write> = if a.has(b'1') || a.has(b'2') {
+                Box::new(io::stderr())
+            } else {
+                Box::new(io::stdout())
+            };
+            let lines: &[&[u8]] = &[
+                b"zipinfo:  cannot find or open ",
+                given,
+                b", ",
+                given,
+                b".zip or ",
+                given,
+                b".ZIP.\n",
+            ];
+            fail(out, lines, 9)
+        })?;
+        Archive::open(file).map_err(|e| {
+            if cmd != "zipnote"
+                || e.kind() != io::ErrorKind::InvalidData
+                || e.to_string() != super::directory::MISSING_END
+            {
+                return e;
+            }
+            let lines: &[&[u8]] = &[
+                b"zipnote warning: missing end signature--probably not a zip file (did you\n",
+                b"zipnote warning: remember to use binary mode when you transferred it?)\n",
+                b"zipnote warning: (if you are trying to read a damaged archive try -F)\n",
+                b"zipnote error: Zip file structure invalid (",
+                &name,
+                b")\n",
+            ];
+            fail(io::stderr(), lines, 3)
+        })?
     };
     match cmd {
         "zipinfo" => return ar.info(&name, &a).map(|()| 0),
@@ -364,7 +442,14 @@ _=>"[ARCHIVE]\nWrite the first member of a ZIP or gzip stream.",
         }
         _ => {
             if !ar.update(&a)? {
-                return Ok(12);
+                // Messages go to stderr when the archive itself is stdout.
+                let out: Box<dyn Write> = if name == b"-" {
+                    Box::new(io::stderr())
+                } else {
+                    Box::new(io::stdout())
+                };
+                let lines: &[&[u8]] = &[b"\nzip error: Nothing to do! (", &name, b")\n"];
+                return Err(fail(out, lines, 12));
             }
         }
     }
@@ -383,9 +468,12 @@ pub fn run(cmd: &str, version: &str, argv: impl Iterator<Item = OsString>) -> Ex
     }
     match execute(cmd, argv.into_iter()) {
         Ok(status) => status.into(),
-        Err(e) => {
-            eprintln!("{cmd}: {e}");
-            ExitCode::FAILURE
-        }
+        Err(e) => match e.get_ref().and_then(|x| x.downcast_ref::<Exit>()) {
+            Some(exit) => exit.0.into(),
+            None => {
+                eprintln!("{cmd}: {e}");
+                ExitCode::FAILURE
+            }
+        },
     }
 }

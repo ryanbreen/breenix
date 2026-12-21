@@ -1,0 +1,4 @@
+zipnote warning: missing end signature--probably not a zip file (did you
+zipnote warning: remember to use binary mode when you transferred it?)
+zipnote warning: (if you are trying to read a damaged archive try -F)
+zipnote error: Zip file structure invalid (files.zip)
