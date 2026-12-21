@@ -25,11 +25,29 @@
         "-R",
         "db",
         "--disabled-password",
+        "--comment",
+        "Demo",
         "--home",
         "/srv/demo",
         "--shell",
         "/bin/sh",
         "demo"
+      ],
+      "source": "manual",
+      "fixture": "accounts",
+      "tree": [
+        "db/etc/passwd"
+      ]
+    },
+    {
+      "id": "exists",
+      "argv": [
+        "-R",
+        "db",
+        "--disabled-password",
+        "--comment",
+        "Demo",
+        "test"
       ],
       "source": "manual",
       "fixture": "accounts",

@@ -1,7 +1,7 @@
 //! Set-ID entry points never follow a caller-selected database path. Ordinary
 //! fixture binaries have no authority beyond that of the prefix owner.
 use super::*;
-use ac::session::Secret;
+use bu_sys::accounts::session::{self, Secret};
 use std::io::{self, Write};
 mod adduser;
 pub(super) mod deluser;
@@ -33,7 +33,7 @@ fn target<'a>(db: &'a Db, a: &Args, uid: u32) -> Result<&'a [u8]> {
             if let Some(id) = parse::id(login.as_bytes()) {
                 caller(db, id)?
             } else {
-                &db.users[lookup(&db.users, login.as_bytes())?]
+                &db.users[user_row(&db.users, login.as_bytes())?]
             }
         }
         _ => return Err("expected one name".into()),
@@ -61,6 +61,9 @@ pub(super) fn execute(tool: &str, a: &Args) -> Result<()> {
         || bu_sys::real_gid() != bu_sys::effective_gid()
     {
         return Err("elevated invocation refused".into());
+    }
+    if matches!(tool, "newgrp" | "sg") && !offline {
+        groups::require_listed(a)?;
     }
     if tool == "sg" {
         return groups::forward(a);
@@ -120,8 +123,20 @@ pub(super) fn execute(tool: &str, a: &Args) -> Result<()> {
         ac::audit(&root, tool, login, result.is_ok())?
     }
     result?;
+    if tool == "gpasswd" {
+        let group = shown(label);
+        if let Some(user) = a.get("add") {
+            println!("Adding user {} to group {group}", shown(user));
+        } else if let Some(user) = a.get("delete") {
+            println!("Removing user {} from group {group}", shown(user));
+        }
+    }
     if tool == "passwd" && !a.has("quiet") && !a.has("status") {
-        println!("passwd: password updated for {login}");
+        if ["lock", "unlock", "delete"].iter().any(|k| a.has(k)) {
+            println!("passwd: password changed.");
+        } else {
+            println!("passwd: password updated for {login}");
+        }
     }
     Ok(())
 }

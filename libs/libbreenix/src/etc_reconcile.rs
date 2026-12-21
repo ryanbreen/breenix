@@ -8,6 +8,26 @@ use std::path::{Component, Path, PathBuf};
 use crate::{accounts::policy, crypto::sha256::sha256};
 
 const RECORD: &str = ".breenix-factory";
+
+/// What a reconciliation changed that its caller reports.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Report {
+    /// Files kept as local edits, each with a `.factory` sibling beside it.
+    pub conflicts: Vec<String>,
+    /// Factory account rows added back to the live account files, as
+    /// `FILE NAME` (for example `passwd greeter`).
+    pub restored: Vec<String>,
+}
+
+impl Report {
+    /// The one console line init and etc-reconcile print when account rows
+    /// were restored. scripts/suite-verdict.py requires it from a
+    /// password-groundwork boot, so a change here changes that check.
+    pub fn restored_line(&self) -> Option<String> {
+        (!self.restored.is_empty())
+            .then(|| format!("[etc-reconcile] restored factory account rows: {}", self.restored.join(", ")))
+    }
+}
 type Result<T> = std::result::Result<T, String>;
 
 fn io<T>(result: std::io::Result<T>, path: &Path) -> Result<T> {
@@ -124,14 +144,14 @@ fn migrate_sudo_policy(root: &Path) -> Result<()> {
     policy::migrate(root)
 }
 
-pub fn reconcile(root: &Path, generation: &str, checkpoint: &mut dyn FnMut() -> Result<()>) -> Result<Vec<String>> {
+pub fn reconcile(root: &Path, generation: &str, checkpoint: &mut dyn FnMut() -> Result<()>) -> Result<Report> {
     let factory = root.join("usr/share/factory/etc");
     let etc = root.join("etc");
     let record = etc.join(RECORD);
     let previous = if exists(&record)? { parse_record(&regular(&record)?)? } else { (String::new(), BTreeMap::new()) };
     let mut files = BTreeMap::new();
     walk(&factory, "", &mut files)?;
-    crate::accounts::reconcile_system(root, checkpoint)?;
+    let restored = crate::accounts::reconcile_system(root, checkpoint)?;
     // Before the factory default could take the place of a local policy.
     migrate_sudo_policy(root)?;
     let mut writer = Writer(checkpoint);
@@ -171,7 +191,7 @@ pub fn reconcile(root: &Path, generation: &str, checkpoint: &mut dyn FnMut() -> 
     if previous.0 != generation || !exists(&record)? || regular(&record)? != text.as_bytes() {
         writer.write(&record, text.as_bytes(), 0o600)?;
     }
-    Ok(conflicts)
+    Ok(Report { conflicts, restored })
 }
 
 /// Run before any service (also when a suite is PID 1). Only the selected
@@ -233,7 +253,7 @@ fn link_commands(source: &Path, target: &Path, home: &Path, directory: &str, own
     Ok(())
 }
 
-pub fn prepare(root: &Path) -> Result<Vec<String>> {
+pub fn prepare(root: &Path) -> Result<Report> {
     // Writable persistent roots own their configuration. Continue resetting
     // volatile state at boot without applying image factory defaults to /etc.
     if fs::read_to_string(root.join("proc/mounts")).is_ok_and(|mounts| mounts.lines().any(|line| {
@@ -245,7 +265,7 @@ pub fn prepare(root: &Path) -> Result<Vec<String>> {
         clear_volatile(root)?;
         migrate_sudo_policy(root)?;
         link_home_commands(root)?;
-        return Ok(Vec::new());
+        return Ok(Report::default());
     }
     // Existing generations may predate new standard directories and log modes.
     // Account contents remain governed by the machine-owned reconciliation rule.
@@ -267,17 +287,17 @@ pub fn prepare(root: &Path) -> Result<Vec<String>> {
         }
     }
     clear_volatile(root)?;
-    let conflicts = reconcile_selected(root)?;
+    let report = reconcile_selected(root)?;
     link_home_commands(root)?;
-    Ok(conflicts)
+    Ok(report)
 }
 
 /// Reconcile configuration without clearing live runtime state. This is also
 /// the public etc-reconcile command's entry point after an administrator edit.
-pub fn reconcile_selected(root: &Path) -> Result<Vec<String>> {
+pub fn reconcile_selected(root: &Path) -> Result<Report> {
     if !exists(&root.join("usr/share/factory/etc"))? {
         migrate_sudo_policy(root)?;
-        return Ok(Vec::new());
+        return Ok(Report::default());
     }
     let identity = root.join("usr/share/factory/generation");
     // The generation namespace hides .complete; the installer publishes the
@@ -403,6 +423,31 @@ mod tests {
             }).is_err(), "fault={fault}");
             tree.apply("new"); assert_upgrade(&tree);
         }
+    }
+
+    #[test]
+    fn restored_account_rows_are_reported_in_one_line() {
+        let tree = Tree::new();
+        for (name, live, factory) in [
+            ("passwd", "root:x:0:0::/root:/bin/sh\n", "greeter:x:101:101:greeter:/nonexistent:/bin/nologin\n"),
+            ("group", "root:x:0:\n", "greeter:x:101:\n"),
+            ("shadow", "root:*:::::::\n", "greeter:*:::::::\n"),
+        ] {
+            tree.put(&format!("etc/{name}"), live.as_bytes());
+            tree.factory(name, factory.as_bytes());
+        }
+        fs::set_permissions(tree.0.join("etc/shadow"), fs::Permissions::from_mode(0o600)).unwrap();
+        let report = reconcile(&tree.0, "a", &mut || Ok(())).unwrap();
+        assert_eq!(report.restored, ["shadow greeter", "group greeter", "passwd greeter"]);
+        assert_eq!(
+            report.restored_line().as_deref(),
+            Some("[etc-reconcile] restored factory account rows: shadow greeter, group greeter, passwd greeter")
+        );
+        assert!(String::from_utf8(tree.read("etc/passwd")).unwrap().ends_with("greeter:x:101:101:greeter:/nonexistent:/bin/nologin\n"));
+        // Rows already present are not restored again, so the next boot prints no line.
+        let again = reconcile(&tree.0, "a", &mut || Ok(())).unwrap();
+        assert_eq!(again, Report::default());
+        assert_eq!(again.restored_line(), None);
     }
 
     #[test]

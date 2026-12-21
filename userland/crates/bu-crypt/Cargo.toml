@@ -8,6 +8,8 @@ publish.workspace = true
 [dependencies]
 bu-hash = { path = "../bu-hash" }
 bu-sys = { path = "../bu-sys" }
+
+[target.'cfg(target_os = "breenix")'.dependencies]
 libbreenix.workspace = true
 
 [lints]

@@ -1,0 +1,2 @@
+identity	sha256:ecec58f9b6244dca3436f7f6239949ff3a041bdf301da68186b2fb28e6288cad newgrp manual: newgrp tty -c '/bin/id -g'; changing the group needs setgid(2), which bcapture's container does not permit, so the reference ran as root in the pinned image	login 1:4.16.0-2+really2.41.5-0+deb13u1
+missing	sha256:ecec58f9b6244dca3436f7f6239949ff3a041bdf301da68186b2fb28e6288cad newgrp	login 1:4.16.0-2+really2.41.5-0+deb13u1

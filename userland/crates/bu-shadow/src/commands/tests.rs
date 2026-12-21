@@ -311,6 +311,54 @@ fn attempt(root: &Path, line: &str) -> std::process::Output {
         .unwrap()
 }
 
+/// Run an account command with SOURCE_DATE_EPOCH at day 2 and `input` on stdin.
+fn pinned(root: &Path, line: &str, input: &[u8]) -> std::process::Output {
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "commands::tests::a_command_in_its_own_process"])
+        .env(ROOT, root)
+        .env(COMMAND, line)
+        .env("SOURCE_DATE_EPOCH", "172800")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(input).unwrap();
+    child.wait_with_output().unwrap()
+}
+
+/// SOURCE_DATE_EPOCH pins the change day only for a real user ID of 0, so a
+/// caller who is not root cannot move the aging of a password with it.
+#[test]
+fn only_root_pins_the_change_day() {
+    let real = bu_sys::user_ids().0;
+    let root = tree("pinned", false);
+    for (line, input) in [
+        ("chpasswd -s 1000", &b"ann:password1\n"[..]),
+        ("passwd -l ann", b""),
+        ("passwd -u ann", b""),
+        ("passwd -d bob", b""),
+    ] {
+        let before = ac::today();
+        let done = pinned(&root, line, input);
+        let after = ac::today();
+        assert!(done.status.success(), "{line}: {done:?}");
+        let user = if line.starts_with("chpasswd") { "ann" } else { &line[10..] };
+        let shadow = fs::read(root.join("etc/shadow")).unwrap();
+        let row = shadow
+            .split(|b| *b == b'\n')
+            .find(|r| r.starts_with(format!("{user}:").as_bytes()))
+            .unwrap();
+        let day = parse::id(row.split(|b| *b == b':').nth(2).unwrap()).unwrap();
+        if real == 0 {
+            assert_eq!(day, 2, "{line}");
+        } else {
+            assert!(day == before || day == after, "{line}: day {day}");
+        }
+    }
+    fs::remove_dir_all(&root).unwrap();
+}
+
 fn command(root: &Path, line: &str) {
     let done = attempt(root, line);
     assert!(done.status.success(), "{line}: {done:?}");

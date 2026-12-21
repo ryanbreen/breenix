@@ -41,7 +41,7 @@
 #   --until-desktop-ready  stop with a verdict when desktop stages complete (desktop mode only)
 #   --idle-exit SECONDS  stop the VM after this many seconds without new serial output (default 300; 0 turns it off)
 #   --gate-timeout SECONDS  per-suite DONE deadline (default 1800), even with --idle-exit 0
-#                        busybox-on-box defaults to each suite's allowances plus 25%
+#                        c-workload-on-box defaults to each suite's allowances plus 25%
 #   BREENIX_SUITE_HOLD    suite panel hold after a 2 s render delay (default 5 s)
 #   --display            open QEMU's display window (the default on a Mac desktop session; BREENIX_QEMU_NOGUI=1 turns it off)
 #   --no-display         serial only, even for desktop
@@ -611,7 +611,7 @@ PYRECORD
             ${milestone_args[@]+"${milestone_args[@]}"} ${receipt_args[@]+"${receipt_args[@]}"}
         "$ROOT/scripts/create_ext2_disk.sh" --arch aarch64 --stage-from "$DISK" --output "$WRITABLE" \
             --suite "$staging_suites" --toolchain-bundle "$bundle" ${milestone_args[@]+"${milestone_args[@]}"}
-        if [[ "$MILESTONE" = toolchain/busybox-on-box || "$MILESTONE" = toolchain/kernel-assembly ]]; then
+        if [[ "$MILESTONE" = toolchain/c-workload-on-box || "$MILESTONE" = toolchain/kernel-assembly ]]; then
             mv "$bundle/toolchain-scratch.img" "$(dirname "$WRITABLE")/toolchain-scratch.img"
         fi
         if [ "$SELF_HOST" -eq 1 ]; then
@@ -899,7 +899,7 @@ if [ "$MODE" = program ] && [ -n "$TERMINAL_PROFILE" ]; then
     WATCH_MODE=default
 fi
 WATCH_READY_ARGS=()
-if [[ "$MILESTONE" = toolchain/busybox-on-box || "$MILESTONE" = toolchain/kernel-assembly ]] && [ "$GATE_TIMEOUT_EXPLICIT" -eq 0 ]; then
+if [[ "$MILESTONE" = toolchain/c-workload-on-box || "$MILESTONE" = toolchain/kernel-assembly ]] && [ "$GATE_TIMEOUT_EXPLICIT" -eq 0 ]; then
     SUITE_DEADLINES=$(python3 "$ROOT/scripts/suite-deadlines.py" --arch aarch64 "$SUITE")
     WATCH_READY_ARGS+=(--suite-deadlines "$SUITE_DEADLINES")
 fi

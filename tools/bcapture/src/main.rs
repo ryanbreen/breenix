@@ -1,3 +1,5 @@
+// Byte conversions that need unsafe code come from bu-sys (DEV-498).
+#![forbid(unsafe_code)]
 use bu_case::{Case, Fixture, Goldens, Stdout, Suite, MAX_OUTPUT};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -7,6 +9,7 @@ use std::process::{Command, Stdio};
 use std::thread;
 use tempfile::{tempdir, NamedTempFile};
 use wait_timeout::ChildExt;
+mod accounts;
 mod cross;
 use cross::Support;
 
@@ -311,6 +314,28 @@ impl Oracle {
                 ) {
                     cmd.arg("--tmpfs=/run:mode=0755,size=1m");
                 }
+                // The privilege commands change identity only as root. A
+                // BTEST_ROOT case gets the two identity capabilities and the
+                // audit write PAM needs, a private /run for sudo's records,
+                // and a host name that resolves, as the guest's does.
+                // A BTEST_UNPRIVILEGED case runs as an ordinary account, as btest
+                // runs it, without them.
+                let unprivileged =
+                    case.is_some_and(|c| c.env.get("BTEST_UNPRIVILEGED").is_some_and(|v| v == "1"));
+                if matches!(
+                    self.name(),
+                    "su" | "runuser" | "sudo" | "visudo" | "login" | "sulogin"
+                ) && case.is_some_and(|c| c.env.get("BTEST_ROOT").is_some_and(|v| v == "1"))
+                    && !unprivileged
+                {
+                    cmd.args([
+                        "--cap-add=SETUID",
+                        "--cap-add=SETGID",
+                        "--cap-add=AUDIT_WRITE",
+                        "--tmpfs=/run:mode=0755,size=1m",
+                        "--hostname=localhost",
+                    ]);
+                }
                 // ISC cron creates its validation temporary even for -n.
                 if path == "/usr/bin/crontab" {
                     cmd.arg("--tmpfs=/var/spool/cron:mode=0700,size=2m");
@@ -329,6 +354,18 @@ impl Oracle {
                         let file = scratch.join(db).canonicalize()?;
                         if !file.starts_with(scratch.canonicalize()?) || !file.is_file() {
                             return Err("invalid lastlog database fixture".into());
+                        }
+                        mount(&file, &format!("/{db}"));
+                    }
+                }
+                // btest runs a BTEST_ACCOUNTS case in its own directory as the
+                // root directory. The reference reads the same three account
+                // files from the fixture in place of the image's.
+                if case.is_some_and(|c| c.env.get("BTEST_ACCOUNTS").is_some_and(|v| v == "1")) {
+                    for db in ["etc/passwd", "etc/group", "etc/shadow"] {
+                        let file = scratch.join(db).canonicalize()?;
+                        if !file.starts_with(scratch.canonicalize()?) || !file.is_file() {
+                            return Err("invalid account fixture".into());
                         }
                         mount(&file, &format!("/{db}"));
                     }
@@ -365,6 +402,7 @@ impl Oracle {
                 if path == "/usr/bin/chown"
                     || (path == "/usr/bin/man" && scratch.join("whatis").is_file())
                     || matches!(path, "/usr/bin/locate" | "/usr/sbin/sendmail")
+                    || unprivileged
                 {
                     cmd.args(["--user", "65534:65534"]);
                 }
@@ -667,6 +705,10 @@ fn capture(
         _ => Stdio::piped(),
     };
     let mut cmd = oracle.command(&root, Some(case), support)?;
+    let (container_args, prefixes) = match oracle {
+        Oracle::Brew(_) => (case.argv.clone(), Vec::new()),
+        _ => accounts::absolute_prefix(oracle.name(), &case.argv),
+    };
     match oracle {
         Oracle::Brew(_) => {
             cmd.args(&case.argv);
@@ -698,7 +740,7 @@ fn capture(
             // Inetutils ping is IPv4-only, and traceroute prints numeric
             // addresses by default. The board also asks for Linux's explicit
             // spellings. Replay passes them through to our commands.
-            let mut args = case.argv.as_slice();
+            let mut args = container_args.as_slice();
             if case.env.contains_key("LOOPBACK_PEER")
                 && matches!(
                     (
@@ -757,7 +799,8 @@ fn capture(
         Oracle::Debian(_) | Oracle::Linux { .. } => child.wait()?,
     };
     let mut out = out.join().unwrap()?;
-    let raw = err.join().unwrap()?;
+    let mut raw = err.join().unwrap()?;
+    accounts::restore(&mut raw, &prefixes);
     let tree = if tree {
         let end = out.len().checked_sub(8).ok_or("missing tree frame")?;
         let size = u64::from_le_bytes(out[end..].try_into()?) as usize;
@@ -770,6 +813,7 @@ fn capture(
     } else {
         None
     };
+    accounts::restore(&mut out, &prefixes);
     let diagnostic = String::from_utf8_lossy(&raw);
     if diagnostic.contains("Operation not permitted")
         || diagnostic.contains("Read-only file system")

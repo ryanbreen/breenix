@@ -531,14 +531,6 @@ def stage_link_probes():
             "BREENIX_HOST_CHECK_LINK_PROBES": "1"}
 
 
-def stage_busybox(build_libc):
-    arch = "aarch64"
-    build_libc(f"{arch}-breenix", dict(os.environ, CARGO_ENCODED_RUSTFLAGS="-Dwarnings"))
-    run(ROOT / "scripts/build-libc-busybox.sh", "--arch", arch)
-    required(ROOT / "userspace/programs" / arch / "libc-busybox.elf")
-    return {}
-
-
 def stage_selfhost(build_dir):
     from host_fixtures import stage_selfhost_fixture
 
@@ -612,7 +604,6 @@ def stage_all(assemble_k7, llvm_tools, build_libc, stages=()):
         "x2-aarch64": lambda: stage_x2("aarch64"),
         "e6": lambda: stage_e6(build_dir),
         "bundles": lambda: stage_bundles(build_dir, llvm_tools, build_libc),
-        "busybox": lambda: stage_busybox(build_libc),
         "link-probes": stage_link_probes,
         "selfhost": lambda: stage_selfhost(build_dir),
         "reference-clang": stage_reference_clang,

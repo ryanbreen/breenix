@@ -23,11 +23,24 @@
         "-s",
         "1000"
       ],
-      "source": "manual",
+      "source": "gnu",
       "fixture": "accounts",
       "tree": [
         "db/etc/shadow"
       ]
+    },
+    {
+      "id": "method",
+      "argv": [
+        "-P",
+        "db",
+        "-c",
+        "SHA512",
+        "-s",
+        "5000"
+      ],
+      "fixture": "accounts",
+      "source": "gnu"
     }
   ],
   "provenance": "bcapture --linux uses /work/db for the relative db prefix in the guest scratch directory. Invalid input must leave even the first record unchanged."

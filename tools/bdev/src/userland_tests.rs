@@ -46,7 +46,7 @@ fn same_commit_cat_bytes_match() {
 fn same_commit_sync_plan_is_empty() {
     let [image, sync] = &*CAT_IMAGES;
     assert_eq!(
-        select(&sync.tree, &image.tree, &[], &Tree::new()).unwrap(),
+        select(&sync.tree, &image.tree, &BTreeSet::new(), &[], &Tree::new()).unwrap(),
         []
     );
 }
@@ -315,10 +315,12 @@ impl Fixture {
             );
         }
         tool("tools/rm", "exec /bin/rm \"$@\"");
+        // -L, which the box's survey uses, follows symbolic links as Breenix's does.
         tool(
             "tools/stat",
-            "format=$(printf '%s' \"$2\" | sed 's/%a/%Mp%Lp/; s/%s/%z/')\n\
-            /usr/bin/stat -f \"$format\" \"$3\" | sed 's/ 0\\([0-7]\\)/ \\1/'",
+            "follow=\nif [ \"$1\" = -L ]; then follow=-L; shift; fi\n\
+            format=$(printf '%s' \"$2\" | sed 's/%a/%Mp%Lp/; s/%s/%z/')\n\
+            /usr/bin/stat $follow -f \"$format\" \"$3\" | sed 's/ 0\\([0-7]\\)/ \\1/'",
         );
         tool("ssh", &format!(
             "for request do :; done\nPATH={}:/usr/bin:/bin\nexport PATH\nrequest=${{request#\"/usr/bin/sudo '-n' \"}}\n\
@@ -529,7 +531,7 @@ fn a_sync_installs_changed_bytes_records_them_and_rolls_back() {
     let running = fs::File::open(fixture.path("box/bin/cat")).unwrap();
     fixture.with(|live| {
         let look = || live.inventory(&candidates(&wanted)).unwrap();
-        let changes = select(&wanted, &look(), &[], &earlier).unwrap();
+        let changes = select(&wanted, &look(), &BTreeSet::new(), &[], &earlier).unwrap();
         let paths: BTreeSet<_> = changes.iter().map(|change| change.path.as_str()).collect();
         assert_eq!(
             paths,
@@ -611,7 +613,10 @@ fn a_sync_installs_changed_bytes_records_them_and_rolls_back() {
         assert_eq!(placed.get("/bin/cat"), look().get("/bin/cat"));
         assert_eq!(placed.get("/usr/bin/tar"), None);
         // The same commit again selects no change, and another image starts afresh.
-        assert_eq!(select(&wanted, &look(), &[], &earlier).unwrap(), []);
+        assert_eq!(
+            select(&wanted, &look(), &BTreeSet::new(), &[], &earlier).unwrap(),
+            []
+        );
         assert_eq!(live.record(&image("base")).unwrap().0.commit, "next");
         assert_eq!(live.record(&image("flashed")).unwrap().0.commit, "flashed");
         assert!(live.rollback(&image("flashed")).is_err());
@@ -640,18 +645,39 @@ fn one_command_can_be_synced_without_moving_the_boxs_commit() {
     let wanted = before(&fixture);
     fixture.with(|live| {
         let found = live.inventory(&candidates(&wanted)).unwrap();
-        let changes = select(&wanted, &found, &["tar".into()], &tar(&fixture)).unwrap();
+        let changes = select(
+            &wanted,
+            &found,
+            &BTreeSet::new(),
+            &["tar".into()],
+            &tar(&fixture),
+        )
+        .unwrap();
         assert_eq!(
             changes.iter().map(|c| c.path.as_str()).collect::<Vec<_>>(),
             ["/bin/tar", "/usr/bin/tar"]
         );
         // /usr/bu is not on the box, so its cat link waits for a whole sync.
-        let cat = select(&wanted, &found, &["cat".into()], &tar(&fixture)).unwrap();
+        let cat = select(
+            &wanted,
+            &found,
+            &BTreeSet::new(),
+            &["cat".into()],
+            &tar(&fixture),
+        )
+        .unwrap();
         assert_eq!(
             cat.iter().map(|c| c.path.as_str()).collect::<Vec<_>>(),
             ["/bin/cat", "/bin/tar", "/sbin/cat"]
         );
-        assert!(select(&wanted, &found, &["absent".into()], &tar(&fixture)).is_err());
+        assert!(select(
+            &wanted,
+            &found,
+            &BTreeSet::new(),
+            &["absent".into()],
+            &tar(&fixture)
+        )
+        .is_err());
         let (record, _) = live.record(&image("base")).unwrap();
         let record = live
             .install(
@@ -673,42 +699,142 @@ fn a_local_command_with_a_shipped_name_stays() {
     fixture.installed("usr/bin/cat", "mine");
     let wanted = Tree::from([fixture.built("bin/cat", "cat", "755")]);
     let live = fixture.with(|live| live.inventory(&candidates(&wanted)).unwrap());
-    assert_eq!(select(&wanted, &live, &[], &Tree::new()).unwrap(), []);
+    assert_eq!(
+        select(&wanted, &live, &BTreeSet::new(), &[], &Tree::new()).unwrap(),
+        []
+    );
 }
 
 #[test]
-fn a_whole_sync_takes_the_old_busybox_name_off_path() {
+fn a_whole_sync_takes_an_old_image_s_busybox_off_the_box() {
     let fixture = Fixture::new();
     let corpus = "usr/libexec/breenix/libc/bin";
     fs::create_dir_all(fixture.path("box").join(corpus)).unwrap();
-    // Images before psh was the shell had one file under these four names.
+    // Images before psh was the shell had one file under these six names.
     fixture.installed("bin/busybox", "box");
-    for name in ["bin/sh", "bin/ash", &format!("{corpus}/busybox")] {
+    let applets = ["busybox", "cat", "sh"].map(|name| format!("{corpus}/{name}"));
+    let shell_names = ["bin/sh", "bin/ash"].map(str::to_owned);
+    for name in shell_names.iter().chain(&applets) {
         let name = fixture.path("box").join(name);
         fs::hard_link(fixture.path("box/bin/busybox"), name).unwrap();
     }
+    // A file of the box's own in that directory is another file, and stays.
+    fixture.installed(&format!("{corpus}/notes"), "box");
     let wanted = Tree::from([
         ("/bin/sh".into(), link("../usr/bin/psh")),
         ("/bin/ash".into(), link("../usr/bin/psh")),
         fixture.built("usr/bin/psh", "psh", "755"),
-        fixture.built(&format!("{corpus}/busybox"), "box", "755"),
     ]);
     let paths = |only: &[String]| -> Vec<String> {
-        let live = fixture.with(|live| live.inventory(&candidates(&wanted)).unwrap());
-        let changes = select(&wanted, &live, only, &Tree::new()).unwrap();
+        let (live, busybox) = fixture.with(|live| live.survey(&wanted, only).unwrap());
+        let changes = select(&wanted, &live, &busybox, only, &Tree::new()).unwrap();
         changes.into_iter().map(|change| change.path).collect()
     };
     let shell = ["/bin/ash", "/bin/sh", "/usr/bin/psh"];
     assert_eq!(paths(&["sh".into(), "ash".into()]), shell);
+    let mut gone = vec!["/bin/busybox".to_owned()];
+    gone.extend(applets.iter().map(|name| format!("/{name}")));
     assert_eq!(paths(&[])[..3], shell);
-    assert_eq!(paths(&[])[3..], ["/bin/busybox"]);
+    assert_eq!(paths(&[])[3..], gone);
     let original = (fixture.contents(), fixture.inode("bin/sh"));
     install_and_roll_back(&fixture, &wanted, &[], None);
     assert_eq!((fixture.contents(), fixture.inode("bin/busybox")), original);
-    // A file of the box's own stays, even with the same text.
+    assert_eq!(fixture.inode(&applets[1]), original.1);
+    // Once the corpus is gone, /bin/busybox still goes, whatever file it is.
+    for name in &applets {
+        fs::remove_file(fixture.path("box").join(name)).unwrap();
+    }
     fs::remove_file(fixture.path("box/bin/busybox")).unwrap();
+    fixture.installed("bin/busybox", "another");
+    assert_eq!(paths(&[])[3..], ["/bin/busybox"]);
+    fs::remove_file(fixture.path("box/bin/busybox")).unwrap();
+    symlink("../usr/bin/psh", fixture.path("box/bin/busybox")).unwrap();
+    assert_eq!(paths(&[])[3..], ["/bin/busybox"]);
+    assert_eq!(paths(&["sh".into()]), shell[1..]);
+}
+
+#[test]
+fn a_whole_sync_takes_every_command_name_of_busybox_s_file() {
+    let fixture = Fixture::new();
+    let corpus = "usr/libexec/breenix/libc/bin";
+    fs::create_dir_all(fixture.path("box").join(corpus)).unwrap();
     fixture.installed("bin/busybox", "box");
-    assert_eq!(paths(&[]), shell);
+    // Names of BusyBox's own file outside its usual places: one it has no file for, a
+    // hidden one, and a hidden one in the corpus.
+    let hidden = format!("{corpus}/.ash");
+    let links = ["usr/sbin/httpd", "sbin/.hidden", &hidden];
+    for name in links {
+        fs::hard_link(
+            fixture.path("box/bin/busybox"),
+            fixture.path("box").join(name),
+        )
+        .unwrap();
+    }
+    // A name the image installs elsewhere, a symbolic link to the hidden one.
+    symlink(
+        "../libexec/breenix/libc/bin/.ash",
+        fixture.path("box/usr/bin/ash"),
+    )
+    .unwrap();
+    let mut names = links.to_vec();
+    names.push("usr/bin/ash");
+    // The same bytes in another file are not BusyBox's file, and stay.
+    fixture.installed("usr/bin/copy", "box");
+    let wanted = Tree::from([
+        ("/bin/ash".into(), link("../usr/bin/psh")),
+        fixture.built("usr/bin/psh", "psh", "755"),
+    ]);
+    let original = fixture.contents();
+    let identity = |path: &Path| path.metadata().map(|file| (file.dev(), file.ino())).ok();
+    let busybox = identity(&fixture.path("box/bin/busybox"));
+    fixture.with(|live| {
+        let paths = |only: &[String]| -> Vec<String> {
+            let (found, busybox) = live.survey(&wanted, only).unwrap();
+            let changes = select(&wanted, &found, &busybox, only, &Tree::new()).unwrap();
+            changes.into_iter().map(|change| change.path).collect()
+        };
+        assert_eq!(paths(&["ash".into()]), ["/bin/ash", "/usr/bin/psh"]);
+        let everything = paths(&[]);
+        assert_eq!(
+            everything,
+            [
+                "/bin/ash",
+                "/usr/bin/psh",
+                "/bin/busybox",
+                "/sbin/.hidden",
+                "/usr/bin/ash",
+                "/usr/libexec/breenix/libc/bin/.ash",
+                "/usr/sbin/httpd"
+            ]
+        );
+        let (found, busybox) = live.survey(&wanted, &[]).unwrap();
+        let changes = select(&wanted, &found, &busybox, &[], &Tree::new()).unwrap();
+        let (record, _) = live.record(&image("base")).unwrap();
+        live.install(
+            record,
+            sync("next", "base", &[], changes),
+            &fixture.path("built"),
+        )
+        .unwrap();
+    });
+    // No name in a command directory or the corpus leads to BusyBox's file any more.
+    for directory in ["bin", "sbin", "usr/bin", "usr/sbin", corpus] {
+        for entry in fs::read_dir(fixture.path("box").join(directory)).unwrap() {
+            let path = entry.unwrap().path();
+            assert_ne!(
+                identity(&path),
+                busybox,
+                "{} is still BusyBox",
+                path.display()
+            );
+        }
+    }
+    assert!(fixture.path("box/usr/bin/copy").exists());
+    fixture.with(|live| live.rollback(&image("base")).unwrap());
+    assert_eq!(fixture.contents(), original);
+    for name in names {
+        assert_eq!(identity(&fixture.path("box").join(name)), busybox);
+    }
 }
 
 #[test]
@@ -733,7 +859,14 @@ fn a_command_that_is_a_link_brings_the_file_it_runs() {
     symlink("../usr/libexec/breenix/bracket", fixture.path("box/bin/[")).unwrap();
     let paths = || -> Vec<String> {
         let live = fixture.with(|live| live.inventory(&candidates(&wanted)).unwrap());
-        let changes = select(&wanted, &live, &["[".into()], &Tree::new()).unwrap();
+        let changes = select(
+            &wanted,
+            &live,
+            &BTreeSet::new(),
+            &["[".into()],
+            &Tree::new(),
+        )
+        .unwrap();
         changes.into_iter().map(|change| change.path).collect()
     };
     // A box from before the directory existed gets that too.
@@ -750,7 +883,7 @@ fn an_interrupted_sync_is_undone_by_the_same_rollback() {
     let original = fixture.contents();
     fixture.with(|live| {
         let found = live.inventory(&candidates(&wanted)).unwrap();
-        let changes = select(&wanted, &found, &[], &tar(&fixture)).unwrap();
+        let changes = select(&wanted, &found, &BTreeSet::new(), &[], &tar(&fixture)).unwrap();
         let (record, _) = live.record(&image("base")).unwrap();
         // /bin/sh is renamed after /bin/cat. Its failure stops the sync between the two.
         let mv = fixture.first("mv", "case $3 in */bin/sh) exit 1 ;; esac");
@@ -792,7 +925,7 @@ fn a_file_created_during_the_upload_is_not_replaced() {
     fs::write(&bput, works.replacen('\n', &during, 1)).unwrap();
     fixture.with(|live| {
         let found = live.inventory(wanted.keys()).unwrap();
-        let changes = select(&wanted, &found, &[], &Tree::new()).unwrap();
+        let changes = select(&wanted, &found, &BTreeSet::new(), &[], &Tree::new()).unwrap();
         let (record, _) = live.record(&image("base")).unwrap();
         let next = sync("next", "base", &[], changes);
         live.install(record, next, &fixture.path("built"))
@@ -810,7 +943,7 @@ fn a_failed_sync_is_told_apart_from_the_one_before_it() {
     fixture.with(|live| {
         let change = |wanted: &Tree| {
             let found = live.inventory(wanted.keys()).unwrap();
-            select(wanted, &found, &[], &Tree::new()).unwrap()
+            select(wanted, &found, &BTreeSet::new(), &[], &Tree::new()).unwrap()
         };
         let base = live.record(&image("base")).unwrap().0;
         let first = sync("first", "base", &[], change(&two));
@@ -922,7 +1055,7 @@ fn a_file_is_not_put_over_a_directory() {
     };
     let wanted = Tree::from([("/bin/cat".into(), entry("1", file))]);
     let live = Tree::from([("/bin/cat".into(), entry("2", node("755")))]);
-    let error = select(&wanted, &live, &[], &Tree::new())
+    let error = select(&wanted, &live, &BTreeSet::new(), &[], &Tree::new())
         .unwrap_err()
         .to_string();
     assert_eq!(error, "/bin/cat on the box has another file type");
@@ -932,8 +1065,8 @@ fn a_file_is_not_put_over_a_directory() {
 fn install_and_roll_back(fixture: &Fixture, wanted: &Tree, only: &[&str], failing: Option<&str>) {
     let names: Vec<_> = only.iter().map(|name| name.to_string()).collect();
     fixture.with(|live| {
-        let found = live.inventory(&candidates(wanted)).unwrap();
-        let changes = select(wanted, &found, &names, &Tree::new()).unwrap();
+        let (found, busybox) = live.survey(wanted, &names).unwrap();
+        let changes = select(wanted, &found, &busybox, &names, &Tree::new()).unwrap();
         assert!(!changes.is_empty());
         let (record, _) = live.record(&image("base")).unwrap();
         let next = sync("next", "base", only, changes);
@@ -1048,7 +1181,7 @@ fn install_tool(fixture: &Fixture, text: &str, other: &str) -> bsync::Result<Rec
     let wanted = Tree::from([fixture.built("bin/tool", text, "755")]);
     fixture.with(|live| {
         let found = live.inventory(wanted.keys()).unwrap();
-        let changes = select(&wanted, &found, &[], &Tree::new()).unwrap();
+        let changes = select(&wanted, &found, &BTreeSet::new(), &[], &Tree::new()).unwrap();
         let (record, _) = live.record(&image("base")).unwrap();
         if !other.is_empty() {
             fixture.once_before("bin/tool", other);
@@ -1137,7 +1270,7 @@ fn an_expired_sync_takes_only_its_own_directory() {
         for time in 2..=5 {
             let wanted = Tree::from([fixture.built("bin/tool", &time.to_string(), "755")]);
             let found = live.inventory(wanted.keys()).unwrap();
-            let changes = select(&wanted, &found, &[], &Tree::new()).unwrap();
+            let changes = select(&wanted, &found, &BTreeSet::new(), &[], &Tree::new()).unwrap();
             let (record, _) = live.record(&image("base")).unwrap();
             let mut next = sync("next", "base", &[], changes);
             next.time_unix_ms = time;
@@ -1164,7 +1297,7 @@ fn a_whole_sync_joins_links_that_a_selective_one_split() {
     fixture.with(|live| {
         let changes = |only: &[String]| {
             let found = live.inventory(wanted.keys()).unwrap();
-            select(&wanted, &found, only, &Tree::new()).unwrap()
+            select(&wanted, &found, &BTreeSet::new(), only, &Tree::new()).unwrap()
         };
         let install = |time: u64, only: &[&str]| {
             let names: Vec<_> = only.iter().map(|name| name.to_string()).collect();

@@ -42,15 +42,14 @@ Create a group with no members.
 ";
 const DELUSER: &str = "\
 Usage: deluser [OPTION]... USER
-  or:  deluser --group [OPTION]... GROUP
   or:  deluser [OPTION]... USER GROUP
-Remove a user, remove a group, or take a user out of a group.
+Remove a user, or take a user out of a group. Use delgroup to remove a group.
 
-  --group             remove a group
-  --system            remove only a system user or group, and accept that it
-                        does not exist
+  --group             accepted without effect; the name is still a user's
+  --system            remove only a system user, and accept that it does not
+                        exist
   --remove-home       also remove the user's home directory and mail
-  --only-if-empty     with --group, keep a group that has members
+  --only-if-empty     accepted with --group, without effect
   --quiet, --verbose, --debug
                       accepted without effect
   -R, --root DIR      use an offline account tree owned by the caller
@@ -105,15 +104,25 @@ const DELETE: &[Spec] = &[
     Spec::new("version", None, Arg::Flag),
 ];
 
-struct Refusal(u8, String);
+/// A status, the message, and whether the message is adduser(8)'s own
+/// complete text, printed without the program's name.
+struct Refusal(u8, String, bool);
 impl From<String> for Refusal {
     fn from(why: String) -> Self {
-        Self(FAILED, why)
+        Self(FAILED, why, false)
     }
 }
 type Done<T = ()> = std::result::Result<T, Refusal>;
 fn refuse<T>(status: u8, why: impl Into<String>) -> Done<T> {
-    Err(Refusal(status, why.into()))
+    Err(Refusal(status, why.into(), false))
+}
+/// Refuse with the reference's text, as in "fatal: The user `ann' does not exist."
+fn fatal<T>(status: u8, text: impl Into<String>) -> Done<T> {
+    Err(Refusal(status, text.into(), true))
+}
+/// A name as adduser(8) quotes it: `name'.
+fn quoted(name: &[u8]) -> String {
+    format!("`{}'", shown(name))
 }
 fn shown(name: &[u8]) -> impl std::fmt::Display + '_ {
     bu_diag::option_value(OsStr::from_bytes(name))
@@ -138,7 +147,11 @@ pub(crate) fn main(tool: &str, version: &str, argv: &[OsString]) -> ExitCode {
     }
     match run(tool, &args) {
         Ok(()) => ExitCode::SUCCESS,
-        Err(Refusal(status, why)) => diag.error(why, status),
+        Err(Refusal(status, text, true)) => {
+            eprintln!("{text}");
+            ExitCode::from(status)
+        }
+        Err(Refusal(status, why, false)) => diag.error(why, status),
     }
 }
 
@@ -169,7 +182,8 @@ fn run(tool: &str, a: &Args) -> Done {
     let old = snapshot(&root)?;
     let mut db = old.clone();
     let word = names[0].as_bytes();
-    let group = tool == "delgroup" || a.has("group");
+    // adduser 3.152's deluser ignores --group: it removes the user NAME.
+    let group = tool == "delgroup";
     let mut home = None;
     let edited = match names {
         [_] if tool == "addgroup" => add_group(&mut db, a, word),
@@ -208,7 +222,10 @@ fn add_group(db: &mut Db, a: &Args, group: &[u8]) -> Done {
     let gid = id("gid")?;
     if let Some(i) = index(&db.groups, group) {
         if !a.has("system") {
-            return refuse(EXISTS, format!("group '{}' already exists", shown(group)));
+            return fatal(
+                EXISTS,
+                format!("fatal: The group {} already exists.", quoted(group)),
+            );
         }
         let found = number(&db.groups[i][2])?;
         if !SYSTEM.contains(&found) || gid.is_some_and(|gid| gid != found) {
@@ -220,13 +237,15 @@ fn add_group(db: &mut Db, a: &Args, group: &[u8]) -> Done {
         return Ok(());
     }
     let range = if a.has("system") { SYSTEM } else { REGULAR };
-    let mut range = id("firstgid")?.unwrap_or(*range.start())..=id("lastgid")?.unwrap_or(*range.end());
-    let used = |gid: &u32| {
-        *gid == 0 || db.groups.iter().any(|g| parse::id(&g[2]) == Some(*gid))
-    };
+    let mut range =
+        id("firstgid")?.unwrap_or(*range.start())..=id("lastgid")?.unwrap_or(*range.end());
+    let used = |gid: &u32| *gid == 0 || db.groups.iter().any(|g| parse::id(&g[2]) == Some(*gid));
     let gid = match gid {
         Some(gid) if used(&gid) => {
-            return refuse(ID_USED, format!("group ID {gid} is already in use"))
+            return fatal(
+                ID_USED,
+                format!("fatal: The GID `{gid}' is already in use."),
+            )
         }
         Some(gid) => gid,
         None => match range.find(|gid| !used(gid)) {
@@ -237,20 +256,28 @@ fn add_group(db: &mut Db, a: &Args, group: &[u8]) -> Done {
     Ok(edit::insert_group(db, group, gid)?)
 }
 
-/// With --system, a name that does not exist is already removed.
+/// With --system, a name that does not exist is already removed. The
+/// reference warns about a missing group and says nothing about a user.
 fn find(rows: &Table, a: &Args, kind: &str, name: &[u8]) -> Done<Option<usize>> {
     let Some(i) = index(rows, name) else {
-        let why = format!("{kind} '{}' does not exist", shown(name));
         if a.has("system") {
-            eprintln!("warning: {why}");
+            if kind == "group" {
+                eprintln!("warn: The group {} does not exist.", quoted(name));
+            }
             return Ok(None);
         }
-        return refuse(MISSING, why);
+        return fatal(
+            MISSING,
+            format!("fatal: The {kind} {} does not exist.", quoted(name)),
+        );
     };
     if a.has("system") && !SYSTEM.contains(&number(&rows[i][2])?) {
-        return refuse(
+        return fatal(
             WRONG_KIND,
-            format!("{kind} '{}' is not a system {kind}", shown(name)),
+            format!(
+                "warn: The {kind} {} is not a system {kind}. Exiting.",
+                quoted(name)
+            ),
         );
     }
     Ok(Some(i))
@@ -260,18 +287,23 @@ fn delete_group(db: &mut Db, a: &Args, group: &[u8]) -> Done {
     let Some(i) = find(&db.groups, a, "group", group)? else {
         return Ok(());
     };
+    // The reference runs groupdel and relays its refusal and status.
     if let Some(user) = db.users.iter().find(|u| u[3] == db.groups[i][2]) {
-        return refuse(
+        return fatal(
             FAILED,
             format!(
-                "group '{}' is the primary group of '{}'",
-                shown(group),
-                shown(&user[0])
+                "groupdel: cannot remove the primary group of user '{}'\n\
+                 fatal: `/sbin/groupdel {}' returned error code 8. Exiting.",
+                shown(&user[0]),
+                shown(group)
             ),
         );
     }
     if a.has("only-if-empty") && members(&db.groups[i][3]).next().is_some() {
-        return refuse(NOT_EMPTY, format!("group '{}' has members", shown(group)));
+        return fatal(
+            NOT_EMPTY,
+            format!("fatal: The group {} is not empty!", quoted(group)),
+        );
     }
     edit::remove_group(db, i);
     Ok(())
@@ -279,7 +311,7 @@ fn delete_group(db: &mut Db, a: &Args, group: &[u8]) -> Done {
 
 type Home = Option<(Vec<u8>, u32)>;
 fn delete_user(db: &mut Db, a: &Args, root: &Path, user: &[u8], live: bool) -> Done<Home> {
-    if a.has("only-if-empty") {
+    if a.has("only-if-empty") && !a.has("group") {
         return refuse(CONFLICT, "--only-if-empty needs --group");
     }
     let Some(i) = find(&db.users, a, "user", user)? else {
@@ -287,7 +319,13 @@ fn delete_user(db: &mut Db, a: &Args, root: &Path, user: &[u8], live: bool) -> D
     };
     let uid = number(&db.users[i][2])?;
     if uid == 0 {
-        return refuse(IS_ROOT, "root's account stays");
+        return fatal(
+            IS_ROOT,
+            "fatal: WARNING: You are just about to delete the root account (uid 0). Usually \
+             this is never required as it may render the whole system unusable. If you really \
+             want this, call deluser with parameter --no-preserve-root. Stopping now without \
+             having performed any action",
+        );
     }
     let home = db.users[i][5].clone();
     let none = Args(bu_opt::Parsed::default());

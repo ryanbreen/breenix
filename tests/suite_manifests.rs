@@ -1210,8 +1210,8 @@ fn c_case_table(source: &str) -> Result<Vec<String>, String> {
     Err("the table has no { 0, 0 } row".to_string())
 }
 
-/// The libc suite runs each case of every category but busybox as the C function of the
-/// same id in `userspace/libc-suite/<category>.c`; those tables list the manifest's cases.
+/// The libc suite runs each case of each category as the C function of the same id in
+/// `userspace/libc-suite/<category>.c`; those tables list the manifest's cases.
 #[test]
 fn libc_c_case_tables_match_the_manifest() {
     let root = repo_root();
@@ -1219,9 +1219,6 @@ fn libc_c_case_tables_match_the_manifest() {
     let mut errors = Vec::new();
     for category in manifest["categories"].as_array().unwrap() {
         let id = category["id"].as_str().unwrap();
-        if id == "busybox" {
-            continue;
-        }
         let want: Vec<String> = category["cases"].as_array().unwrap().iter()
             .map(|case| case["id"].as_str().unwrap().to_string()).collect();
         let rel = format!("userspace/libc-suite/{}.c", id.replace('-', "_"));
@@ -2362,7 +2359,7 @@ fn arm_selection_unchanged() {
 }
 
 #[test]
-fn toolchain_manifest_registers_busybox_chain() {
+fn toolchain_manifest_registers_c_workload_chain() {
     let root = repo_root();
     let mut errors = Vec::new();
     let manifest = read_manifest(&root.join("docs/suites/toolchain.json"), &mut errors).unwrap();
@@ -2370,12 +2367,10 @@ fn toolchain_manifest_registers_busybox_chain() {
     let (_, files) = suite_files(&root, "toolchain").unwrap();
     let (_, guest) = source_suite_files(&files).unwrap();
     for (id, expected) in [
-        ("gnu-workloads", &["gnu-c-extensions", "gnu-make-features", "kbuild-host-programs"][..]),
-        ("busybox", &[
-            "unpack", "patch", "generators", "configure", "inventory",
-            "build-libbb-1", "build-libbb-2", "build-libbb-3", "build-libbb-4",
-            "build-applets-1", "build-applets-2", "build-applets-3", "build-applets-4",
-            "link-and-list", "required-usage",
+        ("gnu-workloads", &["gnu-c-extensions", "gnu-make-features", "generator-repeatable"][..]),
+        ("c-workload", &[
+            "sources", "generate", "library", "group-1", "group-2", "group-3", "group-4",
+            "commands", "link", "selftest", "usage",
         ][..]),
     ] {
         let category = manifest.categories.iter().find(|category| category.entry.id == id).unwrap();
@@ -2434,9 +2429,9 @@ fn toolchain_registry_matches_accepted_cases_per_target() {
         "tls template-init-zero-fill-aligned errno-per-thread tls-across-fork-exec",
         "c11 declarations-initializers generic-static-assert-alignment floating atomics constraint-diagnostics profile-macros",
         "c17 corrections o2-expect rounding-math",
-        "libc-suite dirent-glob getopt-env locale-wchar math pthread stdio string-stdlib",
-        "busybox unpack patch generators configure inventory build-libbb-1 build-libbb-2 build-libbb-3 build-libbb-4 build-applets-1 build-applets-2 build-applets-3 build-applets-4 link-and-list required-usage",
-        "gnu-workloads gnu-c-extensions gnu-make-features kbuild-host-programs",
+        "libc-suite dirent-glob getopt-env locale-wchar math posix-sys pthread stdio string-stdlib",
+        "c-workload sources generate library group-1 group-2 group-3 group-4 commands link selftest usage",
+        "gnu-workloads gnu-c-extensions gnu-make-features generator-repeatable",
         "kernel-asm four-objects-match-record breakpoint-roundtrip privileged-encodings",
     ].iter().flat_map(|row| {
         let (category, cases) = row.split_once(' ').unwrap();

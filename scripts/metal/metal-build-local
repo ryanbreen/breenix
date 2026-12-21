@@ -46,7 +46,7 @@ def prerequisites():
     brew = shutil.which('brew')
     if not brew:
         raise ValueError('Homebrew required: brew install e2fsprogs llvm nasm make')
-    # BusyBox needs GNU make. Its subprocesses invoke make by name too.
+    # The image build runs make by name; Homebrew's GNU make comes first on PATH.
     make_prefix = run([brew, '--prefix', 'make'], capture_output=True, text=True).stdout.strip()
     os.environ['PATH'] = os.pathsep.join([str(Path(make_prefix) / 'libexec/gnubin'),
                                         str(Path(e2fs[0]).parent), os.environ['PATH']])

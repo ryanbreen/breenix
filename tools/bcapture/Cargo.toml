@@ -8,5 +8,6 @@ publish = false
 
 [dependencies]
 bu-case = { path = "../../userland/crates/bu-case" }
+bu-sys = { path = "../../userland/crates/bu-sys" }
 tempfile = "3"
 wait-timeout = "0.2"

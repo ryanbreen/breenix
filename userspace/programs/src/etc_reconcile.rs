@@ -4,8 +4,12 @@ fn run(root: &Path, args: &[String]) -> Result<(), String> {
     if !args.is_empty() {
         return Err("usage: etc-reconcile".into());
     }
-    for name in libbreenix::etc_reconcile::reconcile_selected(root)? {
+    let report = libbreenix::etc_reconcile::reconcile_selected(root)?;
+    for name in &report.conflicts {
         println!("[etc-reconcile] kept local /etc/{}; wrote .factory sibling", name);
+    }
+    if let Some(line) = report.restored_line() {
+        println!("{line}");
     }
     if let Some(why) = libbreenix::accounts::policy::unusable(root) {
         eprintln!("etc-reconcile: {why}; sudo refuses everyone but root until it is repaired");

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build the pinned Linux measuring instrument on a low-priority Linux build host.
 
-Needs gcc, make, flex, bison, bc, libelf-dev, libssl-dev, xz-utils and busybox-static.
+Needs gcc with static glibc, make, flex, bison, bc, libelf-dev, libssl-dev, and xz-utils.
 Run on shared CPUs, outside the gate VM. Sources and artifacts belong outside the checkout.
 Only configuration/build interfaces are used; donor driver sources are not read or adapted.
 """
@@ -34,7 +34,6 @@ def run(*cmd, cwd, env):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('directory', type=Path)
-    p.add_argument('--busybox', type=Path, default=Path('/bin/busybox'))
     p.add_argument('--jobs', type=int, choices=(1, 2), default=1)
     a = p.parse_args()
     root = a.directory.resolve()
@@ -47,19 +46,17 @@ def main():
     src = root / f'linux-{VERSION}'
     if not src.exists():
         subprocess.run(['tar', '-xf', str(archive), '-C', str(root)], check=True)
-    busybox = a.busybox.resolve()
-    check = subprocess.run(['ldd', str(busybox)], capture_output=True, text=True)
-    if 'not a dynamic executable' not in check.stdout + check.stderr and 'statically linked' not in check.stdout:
-        raise SystemExit('busybox must be statically linked')
-    init = root / 'init'
-    shutil.copyfile(Path(__file__).with_name('metal-linux-init'), init)
-    cpuid = root / 'cpuid'
-    subprocess.run(['nice', '-n', '15', 'gcc', '-static', '-O2', '-Wall', '-Wextra', '-Werror',
-                    str(Path(__file__).with_name('metal-linux-cpuid.c')), '-o', str(cpuid)], check=True)
+    def static_program(name, source):
+        output = root / name
+        subprocess.run(['nice', '-n', '15', 'gcc', '-static', '-O2', '-Wall', '-Wextra', '-Werror',
+                        str(Path(__file__).with_name(source)), '-o', str(output)], check=True)
+        return output
+    init = static_program('init', 'metal-linux-init.c')
+    cpuid = static_program('cpuid', 'metal-linux-cpuid.c')
     spec = root / 'initramfs.list'
     spec.write_text(''.join(f'dir /{d} 0755 0 0\n' for d in ('bin', 'dev', 'proc', 'sys', 'tmp')) +
-                    f'file /init {init} 0755 0 0\nfile /bin/busybox {busybox} 0755 0 0\nfile /bin/cpuid {cpuid} 0755 0 0\n' +
-                    'slink /bin/sh busybox 0777 0 0\nnod /dev/console 0600 0 0 c 5 1\n' +
+                    f'file /init {init} 0755 0 0\nfile /bin/cpuid {cpuid} 0755 0 0\n' +
+                    'nod /dev/console 0600 0 0 c 5 1\n' +
                     'nod /dev/ttyS0 0600 0 0 c 4 64\n')
     env = dict(os.environ, CARGO_BUILD_JOBS='4', KBUILD_BUILD_USER='builder', KBUILD_BUILD_HOST='builder',
                KBUILD_BUILD_TIMESTAMP='2024-11-22 00:00:00 UTC', KCONFIG_NOTIMESTAMP='1')
@@ -82,7 +79,7 @@ def main():
     output = root / 'metal-linux.efi'
     shutil.copyfile(src / 'arch/x86/boot/bzImage', output)
     shutil.copyfile(src / '.config', root / 'config')
-    files = {'linuxSource': archive, 'efi': output, 'config': root / 'config', 'init': init, 'busybox': busybox, 'cpuid': cpuid}
+    files = {'linuxSource': archive, 'efi': output, 'config': root / 'config', 'init': init, 'cpuid': cpuid}
     manifest = {'version': VERSION, 'files': {key: {'sha256': hashlib.sha256(path.read_bytes()).hexdigest(),
                                                   'size': path.stat().st_size} for key, path in files.items()}}
     (root / 'build.json').write_text(json.dumps(manifest, indent=2) + '\n')

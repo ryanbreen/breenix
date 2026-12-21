@@ -389,7 +389,7 @@ if len(images) != 1:
     sys.exit(1)
 programs = repo / 'userspace/programs'
 files = ['target/release/qemu-uefi', str(images[0].relative_to(repo)), 'target/test_binaries.img', 'testdata/ext2.img', *extra]
-files += [str(path.relative_to(repo)) for path in sorted(programs.glob('*.elf')) + sorted(programs.glob('libc-busybox.links'))]
+files += [str(path.relative_to(repo)) for path in sorted(programs.glob('*.elf'))]
 output.write_text(json.dumps({'build_seconds': seconds, 'files': files}) + '\n')
 PYOUTPUTS
   then

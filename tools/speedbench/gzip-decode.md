@@ -58,8 +58,9 @@ or CRC-32. Inflate accounts for most of the native samples.
 
 ## Command timing
 
-These are the 2026-12-18 control results at `dfd886f7f6da`. Run the
-[paired harness](README.md) on `gzip-d.busybox`, `gzip-d.kernel`, and
+These are the 2026-12-18 control results at `dfd886f7f6da`, whose tar
+input was a third-party archive the corpus no longer has. Run the
+[paired harness](README.md) on `gzip-d.tar`, `gzip-d.kernel`, and
 `gzip-d.random` with 15 pairs. Each platform's reference encodes
 its own level 6 stream. Both decoders read that stream and write to
 regular files. The harness checks the decoded bytes against the input.

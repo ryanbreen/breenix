@@ -154,9 +154,14 @@ fn main() {
     // running system's /tmp, /run and /etc, so it leaves them as they are.
     if pid == 1 && !sequence_entry {
         match libbreenix::etc_reconcile::prepare(std::path::Path::new("/")) {
-            Ok(conflicts) => for name in conflicts {
-                println!("[etc-reconcile] kept local /etc/{}; wrote .factory sibling", name);
-            },
+            Ok(report) => {
+                for name in &report.conflicts {
+                    println!("[etc-reconcile] kept local /etc/{}; wrote .factory sibling", name);
+                }
+                if let Some(line) = report.restored_line() {
+                    println!("{line}");
+                }
+            }
             Err(why) => println!("[init] layout preparation failed; continuing boot: {}", why),
         }
     }
@@ -856,7 +861,7 @@ fn start_bounce() {
 }
 
 /// #713: exercise x86 spawn, execution, exit and reap before the boot-script chain.
-/// The dedicated /usr/bin/spawn_smoke_target exits 0; it does not depend on BusyBox.
+/// The dedicated /usr/bin/spawn_smoke_target exits 0; it does not depend on another command.
 /// Wait for this child directly: the default x86 boot script enters the getty
 /// supervisor, so it does not return to main's general reap loop.
 ///

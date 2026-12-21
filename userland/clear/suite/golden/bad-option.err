@@ -1,0 +1,6 @@
+{prog}: invalid option -- 'z'
+Usage: clear [-x] [-T TERM]
+Erase the terminal's display and, without -x, its scrollback.
+  -T TERM  use TERM's description instead of $TERM's
+  -x       leave the scrollback in place
+  -V       show the version

@@ -26,12 +26,12 @@ reference paths, including `/usr/bin/gawk` for awk. Native runs prefer GNU
 tools installed under their g-prefixed names. Other native references are
 informational. The cross-mount move, ps, and df require the container.
 
-Build the v3 cache once per series. The default directory is
-`~/Library/Caches/breenix/speedbench/v3`. Pass `--cache PATH` before the
+Build the cache once per series. The default directory is
+`~/Library/Caches/breenix/speedbench/v4` (v3 caches hold the retired BusyBox input). Pass `--cache PATH` before the
 subcommand to keep a separate series outside the checkout. Supply a cached
 release ELF with `corpus --kernel PATH` to avoid rebuilding it.
 
-The v2 inputs remain the kernel, an opaque decompressed BusyBox tar stream,
+The v2 inputs remain the kernel, an opaque ustar stream of the tracked userland Rust sources,
 16 MiB of random bytes (seed 472), 32 MiB of tracked kernel Rust source,
 and three 24-million-byte inputs (hex, DNA, and decimal pairs, seed 507).
 [corpus_v3.py](corpus_v3.py) uses seed 534 for the access log, CSV, sorted

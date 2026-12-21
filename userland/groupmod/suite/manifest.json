@@ -21,6 +21,18 @@
         "db/etc/passwd",
         "db/etc/gshadow"
       ]
+    },
+    {
+      "id": "unknown",
+      "argv": [
+        "-P",
+        "db",
+        "-n",
+        "crew",
+        "nobody"
+      ],
+      "fixture": "accounts",
+      "source": "gnu"
     }
   ],
   "provenance": "bcapture --linux uses /work/db for the relative db prefix in the guest scratch directory."

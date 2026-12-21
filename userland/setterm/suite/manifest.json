@@ -73,6 +73,18 @@
       "env": {
         "TERM": "xterm"
       }
-    }
+    },
+    {"id": "bad-argument", "argv": ["--cursor", "maybe"], "source": "gnu", "env": {"TERM": "xterm"}},
+    {"id": "bad-argument-bytes", "argv": ["--cursor", {"hex": "61ff62"}], "source": "gnu", "env": {"TERM": "xterm"}},
+    {"id": "unknown-term", "argv": ["--term", "bogus", "--cursor", "on"], "source": "gnu", "env": {"TERM": "xterm"}},
+    {"id": "unknown-term-bytes", "argv": ["--term", {"hex": "61ff62"}, "--cursor", "on"], "source": "gnu", "env": {"TERM": "xterm"}},
+    {"id": "argument-first", "argv": ["--term", "bogus", "--cursor", "maybe"], "source": "gnu", "env": {"TERM": "xterm"}},
+    {"id": "out-of-range", "argv": ["--blank", "99"], "source": "gnu", "env": {"TERM": "linux"}},
+    {"id": "missing-argument", "argv": ["--bold"], "source": "gnu", "env": {"TERM": "xterm"}},
+    {"id": "unknown-option", "argv": ["--bogus"], "source": "gnu", "env": {"TERM": "xterm"}},
+    {"id": "no-settings", "argv": [], "source": "gnu", "env": {"TERM": "xterm"}},
+    {"id": "operand", "argv": ["--cursor", "off", "extra"], "source": "gnu", "env": {"TERM": "xterm"}},
+    {"id": "abbreviated", "argv": ["--cur", "off"], "source": "gnu", "env": {"TERM": "xterm"}},
+    {"id": "clear-operand", "argv": ["--clear", "foo"], "source": "gnu", "env": {"TERM": "xterm"}}
   ]
 }

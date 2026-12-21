@@ -106,7 +106,21 @@ fn measure(sun: bool, request: Option<(u16, u16)>) -> io::Result<Winsize> {
     Ok(size)
 }
 
-fn run(argv: impl Iterator<Item = std::ffi::OsString>) -> io::Result<()> {
+/// The reference's one-line synopsis, which it prints alone for a usage error.
+const SYNOPSIS: &str = "Usage: resize [-v] [-u] [-c] [-s [rows cols]]";
+
+/// A usage error prints the synopsis without the command's name.
+enum Failure {
+    Usage,
+    Error(io::Error),
+}
+impl From<io::Error> for Failure {
+    fn from(e: io::Error) -> Self {
+        Self::Error(e)
+    }
+}
+
+fn run(argv: impl Iterator<Item = std::ffi::OsString>) -> Result<(), Failure> {
     let mut sun = false;
     let mut csh = None;
     let mut args = argv.skip(1).peekable();
@@ -116,20 +130,27 @@ fn run(argv: impl Iterator<Item = std::ffi::OsString>) -> io::Result<()> {
             b"-c" if csh.is_none() => csh = Some(true),
             b"-u" if csh.is_none() => csh = Some(false),
             b"-v" | b"--version" => {
-                return writeln!(
+                return Ok(writeln!(
                     io::stdout(),
                     "{}",
                     bu_diag::version_line("resize", env!("CARGO_PKG_VERSION"))
-                )
+                )?)
             }
-            b"--help" => return writeln!(io::stdout(), "{USAGE}"),
-            _ => return Err(io::Error::other(USAGE)),
+            b"--help" => return Ok(writeln!(io::stdout(), "{USAGE}")?),
+            _ => return Err(Failure::Usage),
         }
     }
     let request = match args.collect::<Vec<_>>().as_slice() {
         [] => None,
-        [r, c] if sun => Some((number(r.as_bytes())?, number(c.as_bytes())?)),
-        _ => return Err(io::Error::other(USAGE)),
+        [r, c] if sun => Some(
+            number(r.as_bytes())
+                .and_then(|r| Ok((r, number(c.as_bytes())?)))
+                .map_err(|_| Failure::Usage)?,
+        ),
+        [_, _] => {
+            return Err(io::Error::other("Can't set window size under VT100 emulation").into())
+        }
+        _ => return Err(Failure::Usage),
     };
     let csh = csh.unwrap_or_else(|| {
         use bu_sys::identity::session::{account_by_uid, real_uid};
@@ -160,20 +181,25 @@ fn run(argv: impl Iterator<Item = std::ffi::OsString>) -> io::Result<()> {
             }
         )?;
     }
-    if csh {
+    Ok(if csh {
         writeln!(
             out,
             "set noglob;\nsetenv COLUMNS '{c}';\nsetenv LINES '{r}';\nunset noglob;"
         )
     } else {
         writeln!(out, "COLUMNS={c};\nLINES={r};\nexport COLUMNS LINES;")
-    }
+    }?)
 }
 pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
-    if let Err(e) = run(argv) {
-        eprintln!("resize: {e}");
-        ExitCode::FAILURE
-    } else {
-        ExitCode::SUCCESS
+    match run(argv) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(Failure::Usage) => {
+            eprintln!("{SYNOPSIS}");
+            ExitCode::FAILURE
+        }
+        Err(Failure::Error(e)) => {
+            eprintln!("resize: {e}");
+            ExitCode::FAILURE
+        }
     }
 }

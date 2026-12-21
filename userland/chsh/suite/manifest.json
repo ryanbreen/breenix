@@ -27,6 +27,21 @@
       "tree": [
         "db/etc/passwd"
       ]
+    },
+    {
+      "id": "unknown",
+      "argv": [
+        "-R",
+        "db",
+        "-s",
+        "/bin/sh",
+        "nobody"
+      ],
+      "source": "manual",
+      "fixture": "accounts",
+      "tree": [
+        "db/etc/passwd"
+      ]
     }
   ],
   "provenance": "The offline shell list and executable are Breenix fixtures."

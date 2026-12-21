@@ -3,7 +3,11 @@
 #![forbid(unsafe_code)]
 const ALPHABET: &[u8; 64] = b"./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 pub const MAX_PASSWORD: usize = 1024;
-pub use libbreenix::accounts::DEFAULT_ROUNDS;
+/// SHA-512-crypt cost for newly set account passwords.
+pub const DEFAULT_ROUNDS: u32 = 500_000;
+// Breenix's own password writers use libbreenix's constant; both must agree.
+#[cfg(target_os = "breenix")]
+const _: () = assert!(DEFAULT_ROUNDS == libbreenix::accounts::DEFAULT_ROUNDS);
 
 struct Scratch(Vec<u8>);
 
@@ -151,7 +155,13 @@ mod tests {
         // Alternate digest, expansion, initial digest, two sequence digests,
         // P, S, and the digest of each round.
         assert_eq!(WIPED.get(), 7 + DEFAULT_ROUNDS as usize);
-        assert!(libbreenix::crypto::sha512_crypt::verify(password, &hash));
+        // Breenix's library verifier checks these hashes in the users suite
+        // (suite_users_accounts); here the specification's own example pins
+        // the algorithm.
+        assert_eq!(
+            crypt(b"Hello world!", "$6$saltstring").unwrap(),
+            "$6$saltstring$svn8UoSVapNtMuq1ukKS4tPQd8iKwSMHWjl/O817G3uBnIFNjnQJuesI68u4OTLiBFdcbYEdFCoEOfaS35inz1"
+        );
         let start = std::time::Instant::now();
         let check = crypt(password, &setting).unwrap();
         eprintln!("one default check took {:?}", start.elapsed());

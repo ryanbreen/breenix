@@ -30,10 +30,10 @@ const ROOTS: [&str; 3] = ["/bin", "/sbin", "/usr"];
 const IMAGE_RECORDS: &str = "/usr/lib/breenix";
 /// A command belongs in one of these. PATH lists several, so a moved command's old copy goes.
 const COMMANDS: [&str; 4] = ["/bin", "/sbin", "/usr/bin", "/usr/sbin"];
-/// Images from before psh was the shell have a second name on PATH for the libc suite's
-/// BusyBox, as a hard link. While it is one, the image put it there, and it goes.
+/// Images from before DEV-559 hold BusyBox: its name on PATH, and the libc suite's corpus
+/// directory, where it has a hard link for each applet. A whole sync removes both.
 const OLD_BUSYBOX: &str = "/bin/busybox";
-const BUSYBOX: &str = "/usr/libexec/breenix/libc/bin/busybox";
+const OLD_CORPUS: &str = "/usr/libexec/breenix/libc/bin";
 
 /// What the boot image holds besides the userland: the kernel, the files it compiles
 /// from outside kernel/, its linker and assembler, the x86 boot configuration, the
@@ -328,11 +328,12 @@ fn split(wanted: &Tree, live: &Tree) -> BTreeSet<String> {
 }
 
 /// The differences to install. Directories are created when missing and otherwise left alone.
-/// An old copy of a moved command goes only if it is still what a recorded sync put there,
-/// or is the old image's link to BusyBox.
+/// An old copy of a moved command goes only if it is still what a recorded sync put there.
+/// A whole sync also removes `busybox`, the names the survey found leading to BusyBox.
 pub(super) fn select(
     wanted: &Tree,
     live: &Tree,
+    busybox: &BTreeSet<String>,
     only: &[String],
     placed: &Tree,
 ) -> Result<Vec<Change>> {
@@ -364,17 +365,24 @@ pub(super) fn select(
         BTreeSet::new()
     };
     let mut changes = Vec::new();
-    let busybox = live.get(BUSYBOX).map(|entry| &entry.inode);
-    let moved = candidates(wanted)
+    let mut removed: BTreeSet<_> = candidates(wanted)
         .into_iter()
         .filter(|path| !wanted.contains_key(path))
         .filter(|path| {
-            live.get(path).is_some_and(|entry| {
-                placed.get(path) == Some(entry)
-                    || path == OLD_BUSYBOX && busybox == Some(&entry.inode)
-            })
+            live.get(path)
+                .is_some_and(|entry| placed.get(path) == Some(entry))
         })
-        .map(|path| (path, None));
+        .collect();
+    if only.is_empty() {
+        // An old image's BusyBox names, from the survey. Directories stay.
+        removed.extend(
+            busybox
+                .iter()
+                .filter(|path| !wanted.contains_key(*path))
+                .cloned(),
+        );
+    }
+    let moved = removed.into_iter().map(|path| (path, None));
     let installed = wanted
         .iter()
         .map(|(path, entry)| (path.clone(), Some(entry)));
@@ -403,13 +411,9 @@ pub(super) fn select(
     Ok(changes)
 }
 
-/// The paths to look at on the box: the wanted ones, their names in each command directory,
-/// and BusyBox's old name.
+/// The paths to look at on the box: the wanted ones and their names in each command directory.
 pub(super) fn candidates(wanted: &Tree) -> BTreeSet<String> {
     let mut paths: BTreeSet<_> = wanted.keys().cloned().collect();
-    if wanted.contains_key(BUSYBOX) {
-        paths.insert(OLD_BUSYBOX.to_owned());
-    }
     for path in wanted.keys() {
         if let Some((parent, name)) = path.rsplit_once('/') {
             if COMMANDS.contains(&parent) {
@@ -576,12 +580,76 @@ impl Live<'_> {
             .into_iter()
             .map(|path| format!("look {}\n", quote(&self.at(path))))
             .collect();
+        self.listing(&body)
+    }
+
+    /// What a sync compares: the candidates, and for a whole sync an old image's BusyBox
+    /// names: /bin/busybox, each name in its corpus directory, and each name in the corpus
+    /// or a command directory that leads to BusyBox's file, itself or through symbolic
+    /// links. Only those are read, so the survey hashes no other command. The second
+    /// result is the BusyBox names, which a whole sync removes.
+    pub fn survey(&self, wanted: &Tree, only: &[String]) -> Result<(Tree, BTreeSet<String>)> {
+        let mut tree = self.inventory(&candidates(wanted))?;
+        if !only.is_empty() {
+            return Ok((tree, BTreeSet::new()));
+        }
+        let busybox = quote(&self.at(OLD_BUSYBOX));
+        let corpus = quote(&self.at(OLD_CORPUS));
+        // The three patterns cover hidden names too. An unmatched pattern stays as it is
+        // and names no file, which the loops skip.
+        let names = |directories: &[&str]| -> String {
+            directories
+                .iter()
+                .flat_map(|directory| {
+                    let directory = quote(&self.at(directory));
+                    ["*", ".[!.]*", "..?*"].map(|pattern| format!(" {directory}/{pattern}"))
+                })
+                .collect()
+        };
+        let in_corpus = names(&[OLD_CORPUS]);
+        let everywhere = names(&[&[OLD_CORPUS][..], &COMMANDS].concat());
+        // The script runs with globbing off. BusyBox is the file at either of its own
+        // names, and a name is BusyBox's when the file it leads to has the same device
+        // and inode.
+        let (found, boxes) = self.lines(&format!(
+            "look {busybox}\nset +f\nfor name in{in_corpus}; do look \"$name\"; done\n\
+             if [ -L {busybox} ] || [ -f {busybox} ]; then printf 'busybox\\t%s\\n' {busybox}; fi\n\
+             boxes=\nfor name in {busybox} {corpus}/busybox; do\n\
+             if [ -f \"$name\" ] && [ ! -L \"$name\" ]; then boxes=\"$boxes $(identity \"$name\")\"; fi\n\
+             done\n\
+             if [ -n \"$boxes\" ]; then\n\
+             for name in{everywhere}; do\n\
+             [ -f \"$name\" ] || continue\n\
+             id=$(stat -L -c '%d:%i' \"$name\" 2> /dev/null) || continue\n\
+             case \" $boxes \" in *\" $id \"*) look \"$name\"; printf 'busybox\\t%s\\n' \"$name\" ;; esac\n\
+             done\nfi\nset -f\n"
+        ))?;
+        tree.extend(found);
+        Ok((tree, boxes))
+    }
+
+    /// The entries that `look` lines from a script describe.
+    fn listing(&self, body: &str) -> Result<Tree> {
+        Ok(self.lines(body)?.0)
+    }
+
+    /// The entries that `look` lines describe, and the paths that `busybox` lines name.
+    fn lines(&self, body: &str) -> Result<(Tree, BTreeSet<String>)> {
         let mut tree = Tree::new();
-        let listing = self.script(&body)?;
+        let mut boxes = BTreeSet::new();
+        let listing = self.script(body)?;
         for line in listing
             .split(|&byte| byte == b'\n')
             .filter(|line| !line.is_empty())
         {
+            if let Some(path) = line.strip_prefix(b"busybox\t") {
+                let path = name_text(path);
+                let path = path
+                    .strip_prefix(self.root)
+                    .ok_or("listing left the root")?;
+                boxes.insert(path.to_owned());
+                continue;
+            }
             let fields: Vec<_> = line
                 .splitn(3, |&byte| byte == b'\t')
                 .map(name_text)
@@ -619,7 +687,7 @@ impl Live<'_> {
             let inode = inode.into();
             tree.insert(path.into(), Entry { inode, node });
         }
-        Ok(tree)
+        Ok((tree, boxes))
     }
 
     /// The record for this image, and whether a sync or rollback stopped before its end.
@@ -1187,8 +1255,8 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
     on_box(&mut |live, image| {
         // The box was free for other work during the build.
         let record = ready(live, repo, &image, &commit)?;
-        let found = live.inventory(&candidates(&wanted))?;
-        let changes = select(&wanted, &found, &only, &placed(&record))?;
+        let (found, busybox) = live.survey(&wanted, &only)?;
+        let changes = select(&wanted, &found, &busybox, &only, &placed(&record))?;
         for change in &changes {
             let label = match (&change.old, &change.new) {
                 (_, None) => "REMOVE",

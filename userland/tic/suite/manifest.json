@@ -57,6 +57,10 @@
       ],
       "source": "gnu",
       "fixture": "wide"
-    }
+    },
+    {"id": "missing", "argv": ["absent"], "source": "gnu"},
+    {"id": "missing-bytes", "argv": [{"hex": "61ff62"}], "source": "gnu"},
+    {"id": "no-source", "argv": [], "source": "gnu"},
+    {"id": "two-sources", "argv": ["absent", "absent2"], "source": "gnu"}
   ]
 }

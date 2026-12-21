@@ -7,7 +7,8 @@ mod commands;
 mod edit;
 mod options;
 mod store;
-use libbreenix::accounts::{self as ac, parse, Result};
+use bu_accounts::{self as ac, parse, Result};
+pub use commands::renew;
 use std::{
     ffi::{OsStr, OsString},
     fs,
@@ -15,7 +16,6 @@ use std::{
     path::{Path, PathBuf},
     process::ExitCode,
 };
-pub use commands::renew;
 use store::*;
 
 fn ioerr(e: std::io::Error) -> String {
@@ -23,6 +23,20 @@ fn ioerr(e: std::io::Error) -> String {
 }
 fn path(v: &[u8]) -> &Path {
     Path::new(OsStr::from_bytes(v))
+}
+/// The day recorded as a password's last change. A caller whose real user ID
+/// is 0 may pin it with SOURCE_DATE_EPOCH (seconds) for reproducible files.
+/// A caller with another real user ID gets today, so a user who is not root
+/// cannot move the aging of their own password with the variable, whether or
+/// not the program runs set-ID.
+fn change_day() -> u32 {
+    let pinned = std::env::var_os("SOURCE_DATE_EPOCH")
+        .filter(|_| bu_sys::user_ids().0 == 0)
+        .and_then(|v| std::str::from_utf8(v.as_bytes()).ok()?.parse::<u64>().ok());
+    match pinned {
+        Some(seconds) => u32::try_from(seconds / 86400).unwrap_or(u32::MAX),
+        None => ac::today(),
+    }
 }
 fn number(v: &[u8]) -> Result<u32> {
     parse::id(v).ok_or_else(|| "invalid number".into())
@@ -58,6 +72,12 @@ fn root_path(tool: &str, args: &Args) -> Result<PathBuf> {
         let [a, b] = args.0.operands.as_slice() else {
             return Err("expected both account files".into());
         };
+        // A file that does not open is reported before the paths are compared.
+        for file in [a, b] {
+            if fs::File::open(file).is_err() {
+                return Err(format!("cannot open {}", bu_diag::option_value(file)));
+            }
+        }
         let dir = Path::new(a)
             .parent()
             .and_then(Path::parent)
@@ -183,11 +203,7 @@ fn execute(tool: &str, version: &str, argv: &[OsString]) -> Result<()> {
 }
 
 /// deluser, addgroup, and delgroup, which have the exit values of their manuals.
-pub fn debian(
-    tool: &str,
-    version: &str,
-    argv: impl Iterator<Item = OsString>,
-) -> ExitCode {
+pub fn debian(tool: &str, version: &str, argv: impl Iterator<Item = OsString>) -> ExitCode {
     commands::deluser::main(tool, version, &argv.skip(1).collect::<Vec<_>>())
 }
 
@@ -196,7 +212,10 @@ pub fn main(tool: &str, version: &str, argv: impl Iterator<Item = OsString>) -> 
     match execute(tool, version, &argv.skip(1).collect::<Vec<_>>()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            if !e.is_empty() {
+            // adduser(8) reports as "fatal: ..." without its name.
+            if e.starts_with("fatal: ") {
+                eprintln!("{e}")
+            } else if !e.is_empty() {
                 eprintln!("{tool}: {e}")
             }
             ExitCode::from(exit_status(tool, &e))
@@ -205,6 +224,12 @@ pub fn main(tool: &str, version: &str, argv: impl Iterator<Item = OsString>) -> 
 }
 
 fn exit_status(tool: &str, error: &str) -> u8 {
+    if tool == "adduser"
+        && error.starts_with("fatal: The user `")
+        && error.ends_with("' already exists.")
+    {
+        return 11;
+    }
     if tool == "passwd" {
         return match error {
             "unlock would leave a passwordless account" => 3,
@@ -216,6 +241,10 @@ fn exit_status(tool: &str, error: &str) -> u8 {
             _ => 1,
         };
     }
+    // The reference names the account in these, so they match by shape.
+    let named = |kind: &str, tail: &str| {
+        error.starts_with(kind) && error.ends_with(tail) && error.contains(" '")
+    };
     match error {
         "invalid option or missing value"
         | "expected one name"
@@ -223,11 +252,21 @@ fn exit_status(tool: &str, error: &str) -> u8 {
         | "append requires groups"
         | "supply a name or ID"
         | "choose one root" => 2,
+        _ if matches!(tool, "pwck" | "grpck") && error.starts_with("cannot open ") => 3,
         _ if matches!(tool, "pwck" | "grpck") => 2,
+        _ if named("user", "' does not exist") || named("group", "' does not exist") => {
+            match tool {
+                "chfn" | "chsh" => 1,
+                "gpasswd" => 3,
+                _ => 6,
+            }
+        }
+        _ if named("user", "' already exists") || named("group", "' already exists") => 9,
+        _ if error.starts_with("cannot remove the primary group of user '") => 8,
         "invalid number" | "invalid name" | "invalid date" => 3,
         "ID reserved or already in use" | "group ID in use" => 4,
         "unknown account or group" | "unknown group" => 6,
-        "primary group is in use" | "user has running processes" => 8,
+        "user has running processes" => 8,
         "account already exists"
         | "group already exists"
         | "group exists"

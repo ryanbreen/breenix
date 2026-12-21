@@ -77,7 +77,7 @@ Coordinator rulings:
 | Services | init starts `bsshd` once, with no restart; only the gettys respawn. `blogd` starts only on ARM64, and no service starts `ntp_client`. |
 | Time | The RTC reads about five hours behind UTC (a boot powered on at 18:54 UTC printed 13:54). |
 | Staying up | Persistent sessions last only while a lab lease holds; there is no reboot or power-off call and no watchdog driver. The FADT offers a reset register. |
-| Toolchain | No compiler, assembler or linker on the box. The SDK cross-builds C and Rust on the Mac against our headers and static `libc.a`; BusyBox already builds against our libc. Linking is static only. |
+| Toolchain | No compiler, assembler or linker on the box. The SDK cross-builds C and Rust on the Mac against our headers and static `libc.a`. Linking is static only. |
 
 ## The four efforts
 
@@ -86,7 +86,7 @@ Coordinator rulings:
 | `server` | `server` | `ssh-keys`, `services`, `logs`, `time`, `reboot`, `watchdog`, `resting-state`, `remote-upgrade` | this document |
 | `users` | `users` | `kernel-checks`, `layout`, `accounts`, `login`, `admin`, `operator-login` | [users](../users/design.md), section 7 |
 | `filesystem` | `filesystem` | `fs-interface`, `buffer-cache`, `format`, `read`, `write`, `enospc`, `crash-host`, `checksums-scrub`, `snapshots`, `test-root`, `power-cut`, `persistent-root`, `ext2-retired` | [breenfs](../fs/breenfs-design.md), section 7 |
-| `toolchain` | `toolchain` | `deliver`, `sysroot-oracle`, `assembler-object`, `static-link`, `cc-hello`, `make-project`, `bootstrap-language-abi`, `self-host`, `c11`, `c17-libc-suite`, `busybox-on-box`, `kernel-assembly` | [toolchain](../toolchain/design.md), section 8 |
+| `toolchain` | `toolchain` | `deliver`, `sysroot-oracle`, `assembler-object`, `static-link`, `cc-hello`, `make-project`, `bootstrap-language-abi`, `self-host`, `c11`, `c17-libc-suite`, `c-workload-on-box`, `kernel-assembly` | [toolchain](../toolchain/design.md), section 8 |
 
 The server's own `users` step is the `users` effort, which replaces it (users design, section 7). The `server`
 effort's `ssh-keys` milestone comes first, and the users effort's milestones follow it before the rest of the server

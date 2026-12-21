@@ -1,1 +1,1 @@
-{prog}: group 'team' has members
+fatal: The group `team' is not empty!

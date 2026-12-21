@@ -38,6 +38,10 @@
       ],
       "source": "gnu",
       "fixture": "uses"
-    }
+    },
+    {"id": "missing-source", "argv": ["-u", "absent"], "source": "gnu"},
+    {"id": "missing-source-bytes", "argv": ["-u", {"hex": "61ff62"}], "source": "gnu"},
+    {"id": "missing-argument", "argv": ["-u"], "source": "manual"},
+    {"id": "absent-dir", "argv": ["absent-dir"], "source": "gnu"}
   ]
 }

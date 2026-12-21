@@ -37,7 +37,7 @@ def build(dest):
     write("source", source)
     write("pair", source.replace(b"plain", b"Plain", 1))
     write("patterns", b"value\nstep\n")
-    for name in ("busybox", "kernel", "random", "hex", "dna", "decimal", "raw", "big"):
+    for name in ("tar", "kernel", "random", "hex", "dna", "decimal", "raw", "big"):
         write(name, hashlib.sha256(name.encode()).hexdigest().encode() * 40 + b"\n")
     write("encoded", base64.encodebytes((dest / "raw").read_bytes()))
     write("tiny", b"tiny file\n")

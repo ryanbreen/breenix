@@ -33,7 +33,7 @@ root_fs_prepare() {
 root_fs_scratch() {
     BREENFS_SCRATCH_ARGS=()
     local scratch
-    if [ "$MODE" = suite ] && [[ "${MILESTONE:-}" = toolchain/busybox-on-box || "${MILESTONE:-}" = toolchain/kernel-assembly ]]; then
+    if [ "$MODE" = suite ] && [[ "${MILESTONE:-}" = toolchain/c-workload-on-box || "${MILESTONE:-}" = toolchain/kernel-assembly ]]; then
         scratch="${WRITABLE%/*}/toolchain-scratch.img"
     elif [ "$MODE" = suite ] && [[ ",$SUITE," == *,self-host,* ]]; then
         scratch="${WRITABLE%/*}/self-host-scratch.img"

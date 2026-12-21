@@ -57,6 +57,11 @@
       "env": {
         "TERM": "xterm"
       }
-    }
+    },
+    {"id": "unknown-term", "argv": ["-T", "bogus"], "source": "gnu", "env": {"TERM": "xterm"}},
+    {"id": "unknown-term-bytes", "argv": [], "source": "gnu", "env": {"TERM": {"hex": "61ff62"}}},
+    {"id": "bad-list", "argv": ["abc"], "source": "gnu", "env": {"TERM": "xterm"}},
+    {"id": "bad-list-bytes", "argv": [{"hex": "312cff"}], "source": "gnu", "env": {"TERM": "xterm"}},
+    {"id": "no-tabs", "argv": [], "source": "gnu", "env": {"TERM": "dumb"}}
   ]
 }
