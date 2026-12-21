@@ -1,0 +1,52 @@
+.TH SETFATTR 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+setfattr \- write, restore, or remove extended attributes
+.SH SYNOPSIS
+.B setfattr
+[\-h] \-n NAME [\-v VALUE] PATH...
+.br
+.B setfattr
+[\-h] \-x NAME PATH...
+.br
+.B setfattr
+[\-hP] \-\-restore=FILE
+.SH DESCRIPTION
+Supply the namespace as part of each name. Changes affect file metadata,
+leaving the file contents intact.
+.SH OPTIONS
+.TP
+.B \-n, \-\-name NAME
+Create or replace an attribute. Omitting its value stores zero bytes.
+.TP
+.B \-v, \-\-value VALUE
+Supply text, hexadecimal byte pairs after 0x, or Base64 data after 0s.
+Double quotes delimit literal text. A backslash quotes another backslash
+or a double quote, and three octal digits after a backslash specify a byte.
+.TP
+.B \-\-raw
+Store the value exactly as passed, including any quotes or encoding prefix.
+.TP
+.B \-x, \-\-remove NAME
+Delete the named attribute.
+.TP
+.B \-h, \-\-no\-dereference
+Apply changes to the symbolic link itself.
+.TP
+.B \-\-restore FILE
+Apply records from a getfattr dump. A dash reads standard input.
+The file headers determine which paths will be changed, so use only trusted dumps.
+.TP
+.B \-P, \-\-physical
+Refuse to traverse symbolic links in restore paths.
+.TP
+.B \-\-help, \-\-version
+Display usage or release information and exit.
+.SH EXAMPLE
+Store the three bytes 65, 0, and 66 in an attribute.
+.PP
+.EX
+setfattr \-n user.tag \-v 0x410042 report
+.EE
+.SH SEE ALSO
+.BR getfattr (1),
+.BR attr (1)

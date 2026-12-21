@@ -1,0 +1,35 @@
+.TH TZSELECT 8 "December 2026" "Breenix Wonderland" "System Administration"
+.SH NAME
+tzselect \- choose a time zone for the TZ variable
+.SH SYNOPSIS
+.B tzselect
+.RB [ \-c " coordinates" ]
+.RB [ \-n " count" ]
+.SH DESCRIPTION
+Choose a continent, a country if needed, and a region by number.
+The first menu also accepts coordinates or a TZ value.
+Confirm the result to print it to standard output.
+The menus use standard error and read answers from standard input.
+.SH OPTIONS
+.TP
+.BI \-c " coordinates"
+Rank locations by distance from the given point.
+Write the signed latitude and longitude together.
+For example, +4815+01622 means 48 degrees 15 minutes north
+and 16 degrees 22 minutes east.
+Decimal degrees and degrees with minutes and seconds are also accepted.
+.TP
+.BI \-n " count"
+Offer up to this many nearby locations. The default is ten.
+.TP
+.BR \-\-help ", " \-\-version
+Print a synopsis or the program version.
+.SH FILES
+The TZDIR environment variable selects the directory containing
+iso3166.tab, zone1970.tab or zone.tab, and the compiled zone files.
+The default directory is /usr/share/zoneinfo.
+.SH EXIT STATUS
+Zero means a selection was confirmed. An error or end of input returns one.
+.SH SEE ALSO
+.BR zdump (8),
+.BR zic (8)

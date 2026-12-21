@@ -1,0 +1,51 @@
+{
+  "format": 1,
+  "program": "getfattr",
+  "binary": "getfattr",
+  "cases": [
+    {
+      "id": "missing",
+      "argv": [
+        "-n",
+        "user.missing",
+        "f"
+      ],
+      "source": "gnu",
+      "fixture": "missing"
+    },
+    {
+      "id": "empty",
+      "argv": [
+        "-d",
+        "-m",
+        "-",
+        "-e",
+        "hex",
+        "f"
+      ],
+      "source": "gnu",
+      "fixture": "empty"
+    },
+    {
+      "id": "value",
+      "argv": [
+        "--only-values",
+        "-n",
+        "user.test",
+        "f"
+      ],
+      "source": "gnu",
+      "fixture": "value"
+    },
+    {
+      "id": "traverse",
+      "argv": [
+        "-R",
+        "-P",
+        "-d",
+        "absent"
+      ],
+      "source": "gnu"
+    }
+  ]
+}
