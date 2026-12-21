@@ -6,6 +6,7 @@
   "cases": [
     {"id":"extended","argv":["e06f","112","59","200"],"source":"manual","env":{"BTEST_ROOT":"1","BTEST_KEYBOARD":"extended"}},
     {"id":"fixed","argv":["1e","43"],"source":"manual","env":{"BTEST_ROOT":"1","BTEST_KEYBOARD":"fixed"}},
-    {"id":"overflow","argv":["59","256"],"source":"manual","env":{"BTEST_ROOT":"1","BTEST_KEYBOARD":"overflow"}}
+    {"id":"overflow","argv":["59","256"],"source":"manual","env":{"BTEST_ROOT":"1","BTEST_KEYBOARD":"overflow"}},
+    {"id": "not-console", "argv": ["-C", "/dev/null", "e06f", "112"], "source": "gnu"}
   ]
 }

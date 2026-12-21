@@ -13,6 +13,7 @@
     {"id":"overlay","argv":["-"],"source":"manual","env":{"BTEST_ROOT":"1","BTEST_KEYBOARD":"overlay"}},
     {"id":"bad-map","argv":["-"],"source":"manual","env":{"BTEST_ROOT":"1","BTEST_KEYBOARD":"bad-map"}},
     {"id":"xkb","argv":["--xkb-layout=us"],"source":"manual","env":{"BTEST_ROOT":"1"}},
-    {"id":"binary","argv":["-b"],"source":"manual","env":{"BTEST_ROOT":"1"}}
+    {"id":"binary","argv":["-b"],"source":"manual","env":{"BTEST_ROOT":"1"}},
+    {"id": "not-console", "argv": ["-C", "/dev/null", "us"], "source": "gnu"}
   ]
 }

@@ -17,5 +17,7 @@ numbers with the assignments from dumpkeys.
 .TP
 .B \-a
 Display numeric values for the characters typed after translation.
+.SH NOTES
+On Linux, showkey sets the same keyboard modes. macOS has no console keyboard. When no console can be found it prints "Couldn't get a file descriptor referring to the console." and exits 1; a \-C device that is not a console is named instead, as "Couldn't open" followed by the device.
 .SH SEE ALSO
 .BR dumpkeys (1), " " setkeycodes (8)

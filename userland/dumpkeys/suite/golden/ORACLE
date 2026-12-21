@@ -1,0 +1,3 @@
+long	sha256:c08d84cd4a68c08a7a38a2fac4a223634459d3f59e82a30ee7a861d018a3eb72 dumpkeys -l	kbd 2.7.1-2; manual: Breenix only: the listing names Breenix's keymap action ranges (0xd800 and up), which the reference's tables do not have; in the image the reference printed `Couldn't get a file descriptor referring to the console.` and exited 1
+compose	sha256:c08d84cd4a68c08a7a38a2fac4a223634459d3f59e82a30ee7a861d018a3eb72 dumpkeys -d	kbd 2.7.1-2; manual: needs a console keyboard and btest's keyboard fixture, and the image has no console; in the image the reference printed `Couldn't get a file descriptor referring to the console.` and exited 1
+not-console	sha256:c08d84cd4a68c08a7a38a2fac4a223634459d3f59e82a30ee7a861d018a3eb72 dumpkeys	kbd 2.7.1-2

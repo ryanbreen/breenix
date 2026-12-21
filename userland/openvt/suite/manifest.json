@@ -39,6 +39,20 @@
       "source": "manual"
     },
     {
+      "id": "switch-login",
+      "argv": [
+        "-s",
+        "--wait",
+        "--login"
+      ],
+      "env": {
+        "BTEST_ROOT": "1",
+        "BTEST_CONSOLE": "first",
+        "SHELL": "{probe}"
+      },
+      "source": "manual"
+    },
+    {
       "id": "occupied",
       "argv": [
         "-c7",

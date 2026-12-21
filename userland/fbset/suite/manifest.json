@@ -83,6 +83,8 @@
         "BTEST_CONSOLE": "display"
       },
       "timeout_ms": 10000
-    }
+    },
+    {"id": "missing-device", "argv": ["-fb", "absent"], "source": "gnu"},
+    {"id": "not-framebuffer", "argv": ["-fb", "/dev/null"], "source": "gnu"}
   ]
 }

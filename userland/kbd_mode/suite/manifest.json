@@ -9,6 +9,9 @@
     {"id":"keycode","argv":["-f","-k"],"source":"manual","env":{"BTEST_ROOT":"1","BTEST_KEYBOARD":"keycode"}},
     {"id":"scancode","argv":["-f","-s"],"source":"manual","env":{"BTEST_ROOT":"1","BTEST_KEYBOARD":"scancode"}},
     {"id":"guard","argv":["-s"],"source":"manual","env":{"BTEST_ROOT":"1","BTEST_KEYBOARD":"guard"}},
-    {"id":"query","argv":[],"source":"manual","env":{"BTEST_ROOT":"1","BTEST_KEYBOARD":"query"}}
+    {"id":"query","argv":[],"source":"manual","env":{"BTEST_ROOT":"1","BTEST_KEYBOARD":"query"}},
+    {"id": "no-console", "argv": [], "source": "gnu"},
+    {"id": "not-console", "argv": ["-C", "/dev/null"], "source": "gnu"},
+    {"id": "bad-path", "argv": ["-C", {"hex": "ff"}], "source": "gnu"}
   ]
 }

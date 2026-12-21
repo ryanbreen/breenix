@@ -34,6 +34,7 @@
         "BTEST_CONSOLE": "unchanged"
       },
       "source": "manual"
-    }
+    },
+    {"id": "not-console", "argv": ["-C", "/dev/null", "7"], "source": "gnu"}
   ]
 }

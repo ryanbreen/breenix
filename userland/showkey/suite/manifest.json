@@ -6,6 +6,7 @@
   "cases": [
     {"id":"keys","argv":["-k"],"source":"manual","env":{"BTEST_ROOT":"1","BTEST_KEYBOARD":"keys"},"timeout_ms":15000},
     {"id":"scan","argv":["-s"],"source":"manual","env":{"BTEST_ROOT":"1","BTEST_KEYBOARD":"scan"},"timeout_ms":15000},
-    {"id":"ascii","argv":["-a"],"source":"manual","env":{"BTEST_ROOT":"1","BTEST_KEYBOARD":"ascii"},"timeout_ms":15000}
+    {"id":"ascii","argv":["-a"],"source":"manual","env":{"BTEST_ROOT":"1","BTEST_KEYBOARD":"ascii"},"timeout_ms":15000},
+    {"id": "no-console", "argv": [], "source": "gnu"}
   ]
 }

@@ -5,6 +5,7 @@
   "provenance": "dumpkeys(1), keymaps(5), docs/console/contract.md sections 4 and 9.3. Layout charts are cited in the maps.",
   "cases": [
     {"id":"long","argv":["-l"],"source":"manual","env":{"BTEST_ROOT":"1"}},
-    {"id":"compose","argv":["-d"],"source":"manual","env":{"BTEST_ROOT":"1","BTEST_KEYBOARD":"compose"}}
+    {"id":"compose","argv":["-d"],"source":"manual","env":{"BTEST_ROOT":"1","BTEST_KEYBOARD":"compose"}},
+    {"id": "not-console", "argv": ["-C", "/dev/null"], "source": "gnu"}
   ]
 }
