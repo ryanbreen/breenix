@@ -85,6 +85,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "badblocks"
+version = "0.1.0"
+dependencies = [
+ "bu-opt",
+ "bu-probe",
+ "bu-sys",
+]
+
+[[package]]
 name = "base32"
 version = "0.1.4"
 dependencies = [
@@ -220,6 +229,7 @@ dependencies = [
  "attr",
  "awk",
  "b2sum",
+ "badblocks",
  "base32",
  "base64",
  "basename",
@@ -238,6 +248,7 @@ dependencies = [
  "cal",
  "captoinfo",
  "cat",
+ "cfdisk",
  "chage",
  "chfn",
  "chgrp",
@@ -270,6 +281,7 @@ dependencies = [
  "dc",
  "dd",
  "deallocvt",
+ "debugfs",
  "delgroup",
  "deluser",
  "df",
@@ -290,7 +302,9 @@ dependencies = [
  "dumpkeys",
  "e2freefrag",
  "e2fsck",
+ "e2image",
  "e2label",
+ "e2undo",
  "echo",
  "ed",
  "egrep",
@@ -389,6 +403,7 @@ dependencies = [
  "login",
  "logname",
  "logrotate",
+ "logsave",
  "look",
  "ls",
  "lsblk",
@@ -478,6 +493,7 @@ dependencies = [
  "renice",
  "reset",
  "resize",
+ "resize2fs",
  "rev",
  "rm",
  "rmdir",
@@ -518,6 +534,7 @@ dependencies = [
  "slabtop",
  "sleep",
  "snice",
+ "socat",
  "sort",
  "split",
  "ss",
@@ -1216,6 +1233,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "cfdisk"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-part",
+ "bu-probe",
+ "bu-screen",
+ "bu-sys",
+ "sfdisk",
+]
+
+[[package]]
 name = "chage"
 version = "0.1.0"
 dependencies = [
@@ -1527,6 +1557,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "debugfs"
+version = "0.1.0"
+dependencies = [
+ "bu-ext2",
+]
+
+[[package]]
 name = "delgroup"
 version = "0.1.0"
 dependencies = [
@@ -1718,7 +1755,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "e2image"
+version = "0.1.0"
+dependencies = [
+ "bu-ext2",
+]
+
+[[package]]
 name = "e2label"
+version = "0.1.0"
+dependencies = [
+ "bu-ext2",
+]
+
+[[package]]
+name = "e2undo"
 version = "0.1.0"
 dependencies = [
  "bu-ext2",
@@ -2685,6 +2736,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "logsave"
+version = "0.1.0"
+dependencies = [
+ "bu-opt",
+ "bu-time",
+]
+
+[[package]]
 name = "look"
 version = "0.1.0"
 dependencies = [
@@ -3532,6 +3591,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "resize2fs"
+version = "0.1.0"
+dependencies = [
+ "bu-ext2",
+]
+
+[[package]]
 name = "rev"
 version = "0.1.4"
 dependencies = [
@@ -3903,6 +3969,15 @@ name = "snice"
 version = "0.1.0"
 dependencies = [
  "skill",
+]
+
+[[package]]
+name = "socat"
+version = "0.1.0"
+dependencies = [
+ "bu-inet",
+ "bu-probe",
+ "bu-sys",
 ]
 
 [[package]]
