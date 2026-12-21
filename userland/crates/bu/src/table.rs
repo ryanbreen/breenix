@@ -110,6 +110,7 @@ const COMMANDS: &[Command] = &[
     ("envsubst", "envsubst", Pipe::Default, envsubst::main),
     ("ex", "vi", Pipe::Ignore, ex::main),
     ("expand", "expand", Pipe::Default, expand::main),
+    #[cfg(target_os = "breenix")]
     ("expiry", "expiry", Pipe::Ignore, expiry::main),
     ("expr", "expr", Pipe::Default, expr::main),
     ("factor", "factor", Pipe::Default, factor::main),
@@ -235,6 +236,7 @@ const COMMANDS: &[Command] = &[
     ("logger", "logger", Pipe::Ignore, logger::main),
     ("login", "login", Pipe::Ignore, login::main),
     ("logname", "id", Pipe::Default, logname::main),
+    #[cfg(target_os = "breenix")]
     ("logoutd", "logoutd", Pipe::Ignore, logoutd::main),
     ("logrotate", "logrotate", Pipe::Ignore, logrotate::main),
     ("logsave", "logsave", Pipe::Ignore, logsave::main),
@@ -251,6 +253,7 @@ const COMMANDS: &[Command] = &[
     ("lsirq", "lsirq", Pipe::Ignore, lsirq::main),
     #[cfg(target_os = "breenix")]
     ("lslocks", "lslocks", Pipe::Default, lslocks::main),
+    #[cfg(target_os = "breenix")]
     ("lslogins", "lslogins", Pipe::Ignore, lslogins::main),
     #[cfg(target_os = "breenix")]
     ("lsof", "lsof", Pipe::Default, lsof::main),
