@@ -1,0 +1,18 @@
+.TH RANLIB 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+ranlib \- refresh the symbol index of an archive
+.SH SYNOPSIS
+.B ranlib [\-D|\-U] [\-t] ARCHIVE ...
+.SH DESCRIPTION
+Rebuild each archive index with the same writer as ar s.
+The index associates defined external names with the archive members that supply them.
+.SH OPTIONS
+.TP
+.B \-D
+Use reproducible metadata. This is the default.
+.TP
+.B \-U
+Use current metadata when writing the index.
+.TP
+.B \-t
+Update just the date of an existing index. An archive without an index fails.

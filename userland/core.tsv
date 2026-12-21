@@ -1,4 +1,5 @@
 # Workspace member paths. Top-level members are commands.
+addr2line
 anacron
 ar
 arch
@@ -39,6 +40,7 @@ cronnext
 csplit
 curl
 cut
+cxxfilt
 date
 dc
 dd
@@ -65,6 +67,7 @@ e2undo
 echo
 ed
 egrep
+elfedit
 env
 envsubst
 ex
@@ -120,6 +123,7 @@ ipcs
 irqtop
 join
 kill
+ldd
 less
 lesskey
 link
@@ -139,6 +143,7 @@ lsirq
 lzcat
 lzma
 lzop
+m4
 man
 mcookie
 md5sum
@@ -167,11 +172,14 @@ ngettext
 nice
 nisdomainname
 nl
+nm
 nohup
 nologin
 nproc
 nslookup
 numfmt
+objcopy
+objdump
 od
 paste
 patch
@@ -187,7 +195,9 @@ pslog
 ptx
 pv
 pwd
+ranlib
 rdate
+readelf
 readlink
 realpath
 rename
@@ -218,6 +228,7 @@ sha384sum
 sha512sum
 shred
 shuf
+size
 slabtop
 sleep
 socat
@@ -225,6 +236,7 @@ sort
 split
 stat
 strings
+strip
 stty
 sum
 sync
@@ -332,9 +344,12 @@ crates/bu-copy
 crates/bu-crc
 crates/bu-cron
 crates/bu-crypt
+crates/bu-demangle
 crates/bu-diag
 crates/bu-diff
 crates/bu-dns
+crates/bu-dwarf
+crates/bu-elf
 crates/bu-ext2
 crates/bu-fat
 crates/bu-flate

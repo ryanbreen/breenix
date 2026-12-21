@@ -1,0 +1,9 @@
+
+String dump of section '.strtab':
+  [     1]  entry
+  [     7]  .rela.text
+  [    12]  other
+  [    18]  $d
+  [    1b]  .strtab
+  [    23]  .symtab
+

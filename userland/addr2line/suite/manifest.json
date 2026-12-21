@@ -1,0 +1,11 @@
+{
+  "format": 1,
+  "program": "addr2line",
+  "binary": "addr2line",
+  "cases": [
+    {"id":"lines","source":"gnu","fixture":"unit","argv":["-e","unit","1000","1004","1007","1008"]},
+    {"id":"pretty","source":"gnu","fixture":"unit","argv":["-a","-f","-p","-C","-i","-s","-e","unit","1000","1004"]},
+    {"id":"section","source":"gnu","fixture":"unit","argv":["-j",".text","-e","unit","-f","0","4"]},
+    {"id":"stdin","source":"gnu","fixture":"unit","argv":["--exe=unit","--functions","--addresses"]}
+  ]
+}
