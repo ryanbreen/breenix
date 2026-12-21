@@ -152,7 +152,7 @@ pub struct Database {
     pub group: String,
     pub shadow: String,
 }
-/// Login-only view. Convert display text only, never paths or identity
+/// Login-only view. Convert display text only, not paths or identity
 /// fields. Keep malformed names in the duplicate check. Writers use read().
 pub fn login_passwd(bytes: &[u8]) -> String {
     let mut out = String::new();
