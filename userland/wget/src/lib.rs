@@ -41,6 +41,8 @@ Retrieve files over HTTP, HTTPS, or FTP.
   -N, --timestamping           skip unchanged files
   -m, --mirror                 recurse without a depth limit and timestamp files
       --spider                 check availability without saving files
+      --post-data=DATA         send DATA with POST to each HTTP URL
+      --post-file=FILE         send the contents of FILE with POST instead
       --no-check-certificate   disable TLS identity checks (unsafe)";
 
 #[derive(Default)]
@@ -64,7 +66,21 @@ struct Options {
     password: Option<OsString>,
     http_user: Option<OsString>,
     http_password: Option<OsString>,
+    /// The body of a POST, given inline or named as a file.
+    post_data: Option<OsString>,
+    post_file: Option<OsString>,
 }
+
+/// A --post-file that cannot be read: GNU's message stands alone, and the
+/// exit status is 3.
+#[derive(Debug)]
+struct PostFile(String);
+impl std::fmt::Display for PostFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for PostFile {}
 
 fn invalid() -> io::Error {
     io::Error::other("invalid option or missing argument\nTry 'wget --help' for usage.")
@@ -120,6 +136,8 @@ impl Options {
             b"--password" => self.password = Some(value),
             b"--http-user" => self.http_user = Some(value),
             b"--http-password" => self.http_password = Some(value),
+            b"--post-data" => self.post_data = Some(value),
+            b"--post-file" => self.post_file = Some(value),
             b"--quota" => {
                 self.quota = size(value.as_bytes()).ok_or_else(|| {
                     io::Error::other(format!("--quota: Invalid byte value {}", quoted(&value)))
@@ -151,6 +169,27 @@ impl Options {
         }
         auth::Login::new(url.login.as_deref(), user, password)
     }
+    /// Both sources of a POST body at once are refused, as GNU refuses them.
+    fn conflict(&self) -> Option<&'static str> {
+        (self.post_data.is_some() && self.post_file.is_some())
+            .then_some("You cannot specify both --post-data and --post-file.")
+    }
+    /// The body to POST, if any. A --post-file is read for each URL.
+    fn post_body(&self) -> Result<Option<Vec<u8>>> {
+        if let Some(data) = &self.post_data {
+            return Ok(Some(data.as_bytes().to_vec()));
+        }
+        let Some(name) = &self.post_file else {
+            return Ok(None);
+        };
+        std::fs::read(name).map(Some).map_err(|e| {
+            io::Error::other(PostFile(format!(
+                "BODY data file {} missing: {}",
+                bu_quote::locale(name),
+                bu_inet::reason(&e)
+            )))
+        })
+    }
     fn parse(mut args: impl Iterator<Item = OsString>) -> Result<(Self, Vec<OsString>)> {
         let mut opt = Self::default();
         let mut urls = Vec::new();
@@ -179,6 +218,8 @@ impl Options {
                     "--password",
                     "--http-user",
                     "--http-password",
+                    "--post-data",
+                    "--post-file",
                 ]
                 .into_iter()
                 .filter(|name| name.as_bytes().starts_with(key));
@@ -512,6 +553,10 @@ impl Job<'_> {
         if !self.opt.quiet {
             eprintln!("wget: {error}")
         }
+        self.note(code)
+    }
+    /// Keep the lowest nonzero status, as the fail paths do.
+    fn note(&mut self, code: u8) {
         if self.status == 0 || code < self.status {
             self.status = code
         }
@@ -568,6 +613,13 @@ impl Job<'_> {
                 None => result,
             };
             if let Err(e) = result {
+                if let Some(PostFile(message)) = e.get_ref().and_then(|d| d.downcast_ref()) {
+                    if !self.opt.quiet {
+                        eprintln!("{message}")
+                    }
+                    self.note(3);
+                    continue;
+                }
                 self.fail(
                     match e.kind() {
                         _ if auth::is_denied(&e) => 6,
@@ -649,6 +701,10 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    if let Some(message) = opt.conflict() {
+        eprintln!("{message}");
+        return ExitCode::FAILURE;
+    }
     let mut job = Job {
         opt: &opt,
         output: None,

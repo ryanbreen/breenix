@@ -1,4 +1,6 @@
-files	sha256:17a4a9bfa34599b66f431133f0d7397bf0b78a1fdd239848706a8aecd25154a1 ftp	inetutils-ftp 2:2.6-3+deb13u3
-verbose	sha256:17a4a9bfa34599b66f431133f0d7397bf0b78a1fdd239848706a8aecd25154a1 ftp	inetutils-ftp 2:2.6-3+deb13u3
-prompt	sha256:17a4a9bfa34599b66f431133f0d7397bf0b78a1fdd239848706a8aecd25154a1 ftp	inetutils-ftp 2:2.6-3+deb13u3
-bad-option	sha256:17a4a9bfa34599b66f431133f0d7397bf0b78a1fdd239848706a8aecd25154a1 ftp	inetutils-ftp 2:2.6-3+deb13u3
+files	sha256:e7ece404d3e0b9517d03da00fe27d495cf1c4a6ec9ccf2454f1f114786facf02 ftp	inetutils-ftp 2:2.6-3+deb13u3
+verbose	sha256:e7ece404d3e0b9517d03da00fe27d495cf1c4a6ec9ccf2454f1f114786facf02 ftp	inetutils-ftp 2:2.6-3+deb13u3
+prompt	sha256:e7ece404d3e0b9517d03da00fe27d495cf1c4a6ec9ccf2454f1f114786facf02 ftp	inetutils-ftp 2:2.6-3+deb13u3
+bad-option	sha256:e7ece404d3e0b9517d03da00fe27d495cf1c4a6ec9ccf2454f1f114786facf02 ftp	inetutils-ftp 2:2.6-3+deb13u3
+remove	sha256:e7ece404d3e0b9517d03da00fe27d495cf1c4a6ec9ccf2454f1f114786facf02 ftp	inetutils-ftp 2:2.6-3+deb13u3
+remove-verbose	sha256:e7ece404d3e0b9517d03da00fe27d495cf1c4a6ec9ccf2454f1f114786facf02 ftp	inetutils-ftp 2:2.6-3+deb13u3

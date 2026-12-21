@@ -21,34 +21,65 @@ pub fn request(
     since: Option<&str>,
     authorization: Option<&[u8]>,
 ) -> io::Result<()> {
-    if authority.is_empty()
-        || !target.starts_with(b"/")
-        || authority
-            .iter()
-            .chain(target)
-            .any(|b| !b.is_ascii_graphic())
-        || since.is_some_and(|s| s.bytes().any(|b| b.is_ascii_control()))
-        || authorization.is_some_and(|s| s.iter().any(u8::is_ascii_control))
-    {
+    if since.is_some_and(|s| s.bytes().any(|b| b.is_ascii_control())) {
         return Err(bad());
     }
-    let mut buf = Vec::new();
-    buf.write_all(if head { b"HEAD " } else { b"GET " })?;
-    buf.write_all(target)?;
-    buf.write_all(b" HTTP/1.1\r\nHost: ")?;
-    buf.write_all(authority)?;
-    buf.write_all(b"\r\nUser-Agent: Wget\r\nAccept: */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n")?;
-    if let Some(credentials) = authorization {
-        buf.write_all(b"Authorization: ")?;
-        buf.write_all(credentials)?;
-        buf.write_all(b"\r\n")?;
-    }
+    let mut buf = fields(
+        if head { b"HEAD" } else { b"GET" },
+        authority,
+        target,
+        authorization,
+    )?;
     if offset != 0 {
         write!(buf, "Range: bytes={offset}-\r\n")?
     } else if let Some(date) = since {
         write!(buf, "If-Modified-Since: {date}\r\n")?
     }
     buf.write_all(b"\r\n")?;
+    stream.write_all(&buf)?;
+    stream.flush()
+}
+/// The request line and the fields every request carries.
+fn fields(
+    method: &[u8],
+    authority: &[u8],
+    target: &[u8],
+    authorization: Option<&[u8]>,
+) -> io::Result<Vec<u8>> {
+    if authority.is_empty()
+        || !target.starts_with(b"/")
+        || authority
+            .iter()
+            .chain(target)
+            .any(|b| !b.is_ascii_graphic())
+        || authorization.is_some_and(|s| s.iter().any(u8::is_ascii_control))
+    {
+        return Err(bad());
+    }
+    let mut buf = [method, b" ", target, b" HTTP/1.1\r\nHost: ", authority].concat();
+    buf.write_all(b"\r\nUser-Agent: Wget\r\nAccept: */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n")?;
+    if let Some(credentials) = authorization {
+        buf.write_all(b"Authorization: ")?;
+        buf.write_all(credentials)?;
+        buf.write_all(b"\r\n")?;
+    }
+    Ok(buf)
+}
+/// A POST of BODY, sent as form data the way wget's --post-data sends it.
+pub fn post(
+    mut stream: impl Write,
+    authority: &[u8],
+    target: &[u8],
+    authorization: Option<&[u8]>,
+    body: &[u8],
+) -> io::Result<()> {
+    let mut buf = fields(b"POST", authority, target, authorization)?;
+    write!(
+        buf,
+        "Content-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    )?;
+    buf.write_all(body)?;
     stream.write_all(&buf)?;
     stream.flush()
 }

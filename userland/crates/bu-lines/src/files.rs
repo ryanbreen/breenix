@@ -293,9 +293,10 @@ impl Editor {
                 Err(e) => {
                     let missing = e.kind() == io::ErrorKind::NotFound;
                     self.io_error(name, e);
-                    if startup && missing {
+                    if startup && missing && self.script_lines.is_none() {
                         // GNU ed keeps the failure for h and H without
-                        // counting it against the exit status.
+                        // counting it against the exit status. A script
+                        // (regular-file standard input) ends instead.
                         if !self.options.ex {
                             self.last_error = Some("Cannot open input file");
                         }

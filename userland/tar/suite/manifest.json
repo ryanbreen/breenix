@@ -1114,6 +1114,9 @@
       ]
     },
     {"id": "paths-c", "argv": ["-tf", "-"], "source": "gnu", "env": {"LC_ALL": "C"}},
-    {"id": "paths-utf8", "argv": ["-tf", "-"], "source": "gnu", "env": {"LC_ALL": "C.UTF-8"}}
+    {"id": "paths-utf8", "argv": ["-tf", "-"], "source": "gnu", "env": {"LC_ALL": "C.UTF-8"}},
+    {"id": "broken-pipe-list", "argv": ["-tf", "a.tar"], "source": "gnu", "fixture": "broken-pipe", "stdout_prefix_bytes": 40},
+    {"id": "broken-pipe-verbose", "argv": ["-tvf", "a.tar"], "source": "gnu", "fixture": "broken-pipe", "stdout_prefix_bytes": 40},
+    {"id": "broken-pipe-gzip", "argv": ["-tzf", "-"], "source": "gnu", "stdout_prefix_bytes": 40}
   ]
 }

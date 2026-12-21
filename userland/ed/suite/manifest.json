@@ -226,6 +226,15 @@
     {"id": "missing-file", "argv": ["absent"], "source": "gnu"},
     {"id": "missing-file-bytes", "argv": [{"hex": "61ff62"}], "source": "gnu"},
     {"id": "bad-option", "argv": ["--bogus"], "source": "gnu"},
-    {"id": "missing-prompt", "argv": ["-p"], "source": "gnu"}
+    {"id": "missing-prompt", "argv": ["-p"], "source": "gnu"},
+    {"id": "script-line", "argv": ["-s", "doc"], "source": "gnu", "fixture": "lines"},
+    {"id": "script-line-global", "argv": ["-s", "doc"], "source": "gnu", "fixture": "lines"},
+    {"id": "command-suffix", "argv": ["-s", "-p", "*", "doc"], "source": "gnu", "fixture": "lines"},
+    {"id": "print-suffixes", "argv": ["-s", "doc"], "source": "gnu", "fixture": "lines"},
+    {"id": "suffix-blank", "argv": ["-s", "doc"], "source": "gnu", "fixture": "lines"},
+    {"id": "help-suffix", "argv": ["-s", "doc"], "source": "gnu", "fixture": "lines"},
+    {"id": "quit-suffix", "argv": ["-s", "doc"], "source": "gnu", "fixture": "lines"},
+    {"id": "scroll-address", "argv": ["-s", "doc"], "source": "gnu", "fixture": "lines"},
+    {"id": "loose-script", "argv": ["-s", "-l", "doc"], "source": "gnu", "fixture": "lines"}
   ]
 }

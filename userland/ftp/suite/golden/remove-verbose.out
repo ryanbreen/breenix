@@ -1,0 +1,11 @@
+Connected to {loopback}.
+220 Ready
+Remote system type is OTHER.
+230 Welcome
+213 5
+550 No such file.
+250 Deleted.
+550 No café here.
+(remote-file) 550 No such file.
+(remote-file) usage: delete remote-file
+221 Goodbye

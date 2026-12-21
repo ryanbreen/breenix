@@ -24,8 +24,9 @@ const HELP: &str = "Usage: ftp [OPTIONS] [HOST [PORT]]
   -g, --no-glob     use mget arguments literally
   -4, -6            select an address family
   --prompt[=TEXT]   show a prompt even on a pipe
-Commands: open, user, cd, pwd, ls, binary, ascii, get, put, mget, size,
-modtime, passive, prompt, close, and quit. Input lines hold up to 4096 bytes.";
+Commands: open, user, cd, pwd, ls, binary, ascii, get, put, mget, delete,
+size, modtime, passive, prompt, close, and quit. Input lines hold up to 4096
+bytes.";
 
 fn usage() -> io::Error {
     io::Error::other(HELP)
@@ -232,6 +233,18 @@ fn words(line: &[u8]) -> io::Result<Vec<Vec<u8>>> {
     }
     Ok(result)
 }
+/// Send a command whose success shows nothing unless replies are shown. A
+/// refusal shows the reply's text without its code, and is not an error.
+fn quiet(ftp: &mut Session, verb: &[u8], arg: &[u8]) -> io::Result<()> {
+    let reply = ftp.command(verb, Some(arg))?;
+    if !ftp.verbose && reply[0] != b'2' {
+        let mut out = io::stdout().lock();
+        out.write_all(reply.get(4..).unwrap_or_default())?;
+        out.write_all(b"\n")?;
+        out.flush()?;
+    }
+    Ok(())
+}
 fn execute(ftp: &mut Session, args: &[&[u8]], opts: &Options) -> io::Result<()> {
     match args {
         [b"user", name, ..] if args.len() <= 3 => login(ftp, name, args.get(2).copied())?,
@@ -254,9 +267,23 @@ fn execute(ftp: &mut Session, args: &[&[u8]], opts: &Options) -> io::Result<()> 
                 transfer::mget(ftp, pattern, !opts.literal, !opts.no_prompt)?;
             }
         }
-        [b"size", _] | [b"modtime", _] | [b"pwd"] => {
+        [b"size", name] => quiet(ftp, b"SIZE", name)?,
+        [b"delete"] => {
+            // Without an operand the name is asked for, and an empty answer
+            // is a usage message; end of input at the question ends it.
+            let Some(answer) = line(b"(remote-file) ")? else {
+                println!();
+                return Ok(());
+            };
+            match words(&answer)?.first() {
+                Some(name) => quiet(ftp, b"DELE", name)?,
+                None => println!("usage: delete remote-file"),
+            }
+        }
+        // Operands after the first are ignored, as the reference does.
+        [b"delete", name, ..] => quiet(ftp, b"DELE", name)?,
+        [b"modtime", _] | [b"pwd"] => {
             let verb: &[u8] = match args[0] {
-                b"size" => b"SIZE",
                 b"modtime" => b"MDTM",
                 _ => b"PWD",
             };

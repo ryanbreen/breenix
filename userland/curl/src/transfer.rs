@@ -9,10 +9,10 @@ use std::{
     rc::Rc,
     time::{Duration, Instant},
 };
-const URL: Error = (3, "invalid URL");
+pub(crate) const URL: Error = (3, "invalid URL");
 const DEFAULT_REDIRECTS: usize = 50;
-const TIME: Error = (28, "Operation timed out");
-fn duration(opt: Option<&[u8]>) -> Result<Option<Duration>> {
+pub(crate) const TIME: Error = (28, "Operation timed out");
+pub(crate) fn duration(opt: Option<&[u8]>) -> Result<Option<Duration>> {
     opt.map(|v| {
         std::str::from_utf8(v)
             .ok()
@@ -23,15 +23,15 @@ fn duration(opt: Option<&[u8]>) -> Result<Option<Duration>> {
     .transpose()
     .map(|d| d.filter(|v| !v.is_zero()))
 }
-fn transport(e: io::Error) -> Error {
+pub(crate) fn transport(e: io::Error) -> Error {
     match e.kind() {
         io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock => TIME,
         io::ErrorKind::UnexpectedEof => (18, "partial file"),
         _ => (56, "failure receiving data"),
     }
 }
-struct Connection {
-    tcp: TcpStream,
+pub(crate) struct Connection {
+    pub(crate) tcp: TcpStream,
     deadline: Rc<Cell<Option<Instant>>>,
 }
 impl Connection {
@@ -61,7 +61,7 @@ impl Write for Connection {
         self.tcp.flush()
     }
 }
-fn connect(opts: &Options, url: &Url, deadline: Option<Instant>) -> Result<Connection> {
+pub(crate) fn connect(opts: &Options, url: &Url, deadline: Option<Instant>) -> Result<Connection> {
     let start = Instant::now();
     let mut addresses = Vec::new();
     for entry in opts.0.options.iter().filter(|o| o.name == "resolve") {
@@ -218,6 +218,9 @@ fn request(
     }
     if let Some(bytes) = body {
         default(b"Content-Length", bytes.len().to_string().as_bytes())?;
+    }
+    // An upload (-T) is sent as it is, without a form type.
+    if body.is_some() && !opts.has("upload-file") {
         default(
             b"Content-Type",
             if opts.has("json") {
@@ -302,7 +305,11 @@ fn check_range(reply: &Response, offset: u64) -> Result<()> {
     Ok(())
 }
 
-fn destination(opts: &Options, path: Option<&OsStr>, offset: u64) -> Result<Box<dyn Write>> {
+pub(crate) fn destination(
+    opts: &Options,
+    path: Option<&OsStr>,
+    offset: u64,
+) -> Result<Box<dyn Write>> {
     if let Some(p) = path {
         if opts.has("create-dirs") {
             if let Some(parent) = std::path::Path::new(p).parent() {
@@ -328,14 +335,16 @@ fn destination(opts: &Options, path: Option<&OsStr>, offset: u64) -> Result<Box<
     output(path)
 }
 #[derive(Default)]
-struct Report {
+pub(crate) struct Report {
     elapsed: Duration,
-    remote: Option<std::net::IpAddr>,
+    pub(crate) remote: Option<std::net::IpAddr>,
     content_type: Vec<u8>,
     exitcode: u8,
-    status: u16,
-    size: u64,
+    pub(crate) status: u16,
+    pub(crate) size: u64,
     hops: usize,
+    /// The scheme of %{url_effective}, with its "://".
+    scheme: &'static [u8],
 }
 
 fn report(mut format: &[u8], url: &Url, info: &Report) -> Result<()> {
@@ -363,18 +372,19 @@ fn report(mut format: &[u8], url: &Url, info: &Report) -> Result<()> {
                     b"size_download" => out.extend(info.size.to_string().bytes()),
                     b"num_redirects" => out.extend(info.hops.to_string().bytes()),
                     b"url_effective" => {
-                        out.extend(if url.scheme == Scheme::Https {
-                            b"https://".as_slice()
-                        } else {
-                            b"http://"
+                        out.extend(match url.scheme {
+                            Scheme::Https => b"https://".as_slice(),
+                            Scheme::Http => b"http://",
+                            Scheme::Ftp => info.scheme,
                         });
                         out.extend(&url.authority);
                         out.extend(&url.target)
                     }
-                    _ => eprintln!(
-                        "curl: unknown --write-out variable: '{}'",
-                        String::from_utf8_lossy(key)
-                    ),
+                    _ => {
+                        let _ = io::stderr().write_all(
+                            &[b"curl: unknown --write-out variable: '", key, b"'\n"].concat(),
+                        );
+                    }
                 }
             }
             (b'%', Some((b'%', s))) => {
@@ -394,6 +404,36 @@ fn report(mut format: &[u8], url: &Url, info: &Report) -> Result<()> {
         }
     }
     io::stdout().write_all(&out).map_err(|_| WRITE)
+}
+const TFTP: &[u8] = b"tftp://";
+/// The URL and its scheme for %{url_effective}. A tftp:// URL is read as an
+/// ftp:// one whose port defaults to 69.
+fn target(raw: &[u8]) -> Result<(&'static [u8], Url)> {
+    let scheme = raw
+        .windows(3)
+        .position(|w| w == b"://")
+        .map(|i| raw[..i].to_ascii_lowercase());
+    if scheme.as_deref() == Some(b"tftp") {
+        let mut url = Url::parse(&[b"ftp", &raw[4..]].concat()).map_err(|_| URL)?;
+        let host_port = url
+            .authority
+            .rsplit(|b| *b == b']')
+            .next()
+            .unwrap_or_default();
+        if !host_port.contains(&b':') {
+            url.port = 69;
+        }
+        return Ok((TFTP, url));
+    }
+    let url = Url::parse(raw).map_err(|_| URL)?;
+    Ok((
+        if url.scheme == Scheme::Ftp {
+            b"ftp://"
+        } else {
+            b""
+        },
+        url,
+    ))
 }
 /// Error 22 names the HTTP status that ended the transfer.
 const HTTP_ERROR: &str = "The requested URL returned error: ";
@@ -429,7 +469,7 @@ fn transfer(
     if raw.iter().any(|b| b"[]{}".contains(b)) {
         return Err((3, "URL globbing is unsupported"));
     }
-    let mut origin = Url::parse(raw).map_err(|_| URL)?;
+    let (scheme, mut origin) = target(raw)?;
     if opts.has("get") {
         if let Some(bytes) = body.take() {
             origin.target.push(if origin.target.contains(&b'?') {
@@ -440,7 +480,31 @@ fn transfer(
             origin.target.extend(bu_http::url::encode(bytes));
         }
     }
+    // -T to a URL that ends in a slash names the remote file after the local one.
+    if let Some(name) = opts.get("upload-file").filter(|n| *n != b"-") {
+        let end = origin.path().len();
+        if origin.path().ends_with(b"/") {
+            let base = name.rsplit(|b| *b == b'/').next().unwrap_or(name);
+            let query = origin.target.split_off(end);
+            origin.target.extend(bu_http::url::encode(base));
+            origin.target.extend(query);
+        }
+    }
     let path = match dest {
+        // The last name of an ftp:// or tftp:// path names the output,
+        // including a directory's, and the reference's default otherwise.
+        Some(None) if origin.scheme == Scheme::Ftp => {
+            let mut trimmed = origin.path();
+            while let Some(rest) = trimmed.strip_suffix(b"/") {
+                trimmed = rest
+            }
+            let file = trimmed.rsplit(|b| *b == b'/').next().unwrap();
+            Some(OsStr::from_bytes(if matches!(file, b"" | b"." | b"..") {
+                b"curl_response"
+            } else {
+                file
+            }))
+        }
         Some(None) => {
             let raw_path = split(split(raw, b'#').0, b'?').0;
             let file = raw_path.rsplit(|b| *b == b'/').next().unwrap();
@@ -458,7 +522,11 @@ fn transfer(
             *dump = Some(output(Some(OsStr::from_bytes(p)))?);
         }
     }
-    let mut auth = opts.auth(&origin)?;
+    let upload = ftp::upload(opts);
+    let mut body = match &upload {
+        Ok(Some(bytes)) => Some(bytes.as_slice()),
+        _ => body,
+    };
     let mut url = origin.clone();
     let head = opts.has("head");
     let include = head || opts.has("include");
@@ -471,8 +539,27 @@ fn transfer(
             .and_then(|s| s.parse().ok())
             .ok_or(BAD)?,
     };
-    let mut info = Report::default();
+    let mut info = Report {
+        scheme,
+        ..Report::default()
+    };
     let result = (|| {
+        let uploaded = upload.as_ref().map_err(|e| *e)?.as_deref();
+        if origin.scheme == Scheme::Ftp {
+            let job = ftp::Job {
+                url: &origin,
+                path,
+                offset,
+                upload: uploaded,
+                deadline,
+            };
+            return if scheme == TFTP {
+                ftp::tftp(opts, &job, &mut info)
+            } else {
+                ftp::ftp(opts, &job, dump, &mut info)
+            };
+        }
+        let mut auth = opts.auth(&origin)?;
         let mut answered = false;
         loop {
             if url.scheme == Scheme::Ftp {
@@ -480,6 +567,8 @@ fn transfer(
             }
             let verb = opts.get("request").unwrap_or(if head {
                 b"HEAD"
+            } else if uploaded.is_some() {
+                b"PUT"
             } else if body.is_some() {
                 b"POST"
             } else {

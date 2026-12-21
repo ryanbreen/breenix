@@ -217,7 +217,10 @@ Fedora's util-linux package because Debian's cal has a different interface.
 
 Capture od, basenc, base32, and base64 on Linux. For cases that seek,
 supply a named fixture file because Docker pipes standard input. For wc,
-the wrapper restores regular-file stdin so column widths match replay.
+the wrapper restores regular-file stdin so column widths match replay. It
+does the same for ed, which reads a regular file as a script: replay and
+the batteries give ed a regular file, and a script names its line in
+explained errors and stops at the first error.
 
 For native argument bytes use the hex object in the btest suite format.
 Docker transports arguments as JSON, so the Debian wrapper decodes octal

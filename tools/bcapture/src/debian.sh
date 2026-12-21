@@ -59,11 +59,15 @@ for word do
     fi
     set -- "$@" "$word"
 done
-# Match btest's regular input file for commands that inspect its size.
-if [ "$0" = /usr/bin/wc ]; then
+# Match btest's regular input file for commands that inspect its size, and
+# for ed, which treats a regular file as a script: it names the script line
+# in explained errors and stops at the first error.
+case $0 in
+/usr/bin/wc | /usr/bin/ed | /bin/ed)
     cat > /tmp/input || exit 125
     exec < /tmp/input
-fi
+    ;;
+esac
 # A closed-stdout case gets a read-only descriptor, as in btest and breplay:
 # a write(2) to it fails with EBADF.
 if [ "$closed" = yes ]; then
