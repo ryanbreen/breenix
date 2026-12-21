@@ -410,9 +410,13 @@ static const char *regex_ere(void) {
     regfree(&re);
     int err = regcomp(&re, "a(", REG_EXTENDED);
     CHECK(err != 0, "regcomp of an unmatched ( succeeded");
-    char text[128];
+    /* regerror returns the size the whole message needs and stores as much as fits, terminated. */
+    char text[128], small[4];
     size_t need = regerror(err, &re, text, sizeof text);
-    CHECK(need > 1 && h_strlen(text) == need - 1, "regerror did not return the length of its message plus one");
+    CHECK(need > 1, "regerror returned no message size");
+    EXPECT_INT("regerror message length", (long)h_strlen(text), (long)((need < sizeof text ? need : sizeof text) - 1));
+    EXPECT_INT("regerror size with a small buffer", (long)regerror(err, &re, small, sizeof small), (long)need);
+    EXPECT_INT("regerror truncated length", (long)h_strlen(small), (long)((need < sizeof small ? need : sizeof small) - 1));
     return PASS;
 }
 
@@ -438,8 +442,11 @@ static const char *ctype_c_locale(void) {
         if (toupper(c) != (lower ? c - 32 : c)) return fail_int("toupper of byte", c, lower ? c - 32 : c);
         if (tolower(c) != (upper ? c + 32 : c)) return fail_int("tolower of byte", c, upper ? c + 32 : c);
     }
-    CHECK(!isspace(EOF) && !isalpha(EOF) && !isprint(EOF), "a class holds EOF");
+    CHECK(!isspace(EOF) && !isupper(EOF) && !islower(EOF) && !isalpha(EOF) && !isdigit(EOF) &&
+          !isxdigit(EOF) && !isalnum(EOF) && !isprint(EOF) && !isgraph(EOF) && !iscntrl(EOF) &&
+          !ispunct(EOF) && !isblank(EOF), "a class holds EOF");
     EXPECT_INT("toupper(EOF)", toupper(EOF), EOF);
+    EXPECT_INT("tolower(EOF)", tolower(EOF), EOF);
     return PASS;
 }
 

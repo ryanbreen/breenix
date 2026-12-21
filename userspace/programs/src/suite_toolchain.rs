@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::Read;
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -21,6 +21,8 @@ mod ssh_lease;
 
 #[path = "suite_support/scratch_mount.rs"]
 mod scratch_mount;
+#[path = "suite_support/line_diff.rs"]
+mod line_diff;
 
 const DEV: &str = "opt/breenix-dev/25.2";
 const CORPUS: &str = "usr/share/breenix/toolchain";
@@ -1900,7 +1902,15 @@ fn workload_mount() -> Result<u64, String> {
     let device = disk.to_str().ok_or("invalid scratch disk path")?;
     unsafe { sysfs::mount(device, WORKLOAD_MOUNT, "breenfs", 0, std::ptr::null()) }
         .map_err(|error| format!("mount {device} at {WORKLOAD_MOUNT}: {error}"))?;
-    io_at(Path::new(WORKLOAD_MOUNT), fs::metadata(WORKLOAD_MOUNT)).map(|mount| mount.dev())
+    match fs::metadata(WORKLOAD_MOUNT) {
+        Ok(mount) => Ok(mount.dev()),
+        // Without its device the teardown cannot tell the mount is ours, so it is undone here.
+        Err(error) => {
+            let detached = sysfs::umount2(WORKLOAD_MOUNT, 0)
+                .map_or_else(|detach| format!("; detach: {detach}"), |_| String::new());
+            Err(format!("{WORKLOAD_MOUNT}: {error}{detached}"))
+        }
+    }
 }
 
 /// The scratch, mounted by the suite's setup; a case mounts it at first use
@@ -2029,7 +2039,7 @@ fn cwork(name: &str, args: &[&str], input: &[u8]) -> Result<Vec<u8>, CaseError> 
     written.map_err(|error| format!("cwork {name}: writing standard input: {error}"))?;
     if !output.status.success() {
         return Err(format!("cwork {name} {args:?}: {}: {}", output.status,
-            String::from_utf8_lossy(&output.stderr).trim_end()).into());
+            output.stderr.trim_ascii_end().escape_ascii()).into());
     }
     Ok(output.stdout)
 }
@@ -2043,21 +2053,19 @@ fn workload_selftest() -> CaseResult {
     if actual == expected {
         return Ok(());
     }
-    let actual = String::from_utf8_lossy(&actual);
-    let expected = String::from_utf8_lossy(&expected);
-    let (index, (got, want)) = actual.lines().chain(std::iter::repeat(""))
-        .zip(expected.lines().chain(std::iter::repeat("")))
-        .enumerate().find(|(_, (got, want))| got != want)
-        .ok_or("selftest output differs only in its line endings")?;
-    Err(format!("selftest line {}: got {got:?}, expected {want:?}", index + 1).into())
+    let (line, got, want) = line_diff::first_difference(&actual, &expected)
+        .ok_or("selftest output differs from itself")?;
+    let show = |line: Option<&[u8]>| line.map_or_else(|| "the end of the output".to_string(),
+                                                     |line| format!("\"{}\"", line.escape_ascii()));
+    Err(format!("selftest line {line}: got {}, expected {}", show(got), show(want)).into())
 }
 
 /// The commands, reached as `cwork NAME` and, for wc, through argv[0].
 fn workload_usage() -> CaseResult {
     let check = |what: &str, got: Vec<u8>, want: &[u8]| -> CaseResult {
         if got != want {
-            return Err(format!("{what}: got {:?}, expected {:?}",
-                String::from_utf8_lossy(&got), String::from_utf8_lossy(want)).into());
+            return Err(format!("{what}: got \"{}\", expected \"{}\"", got.escape_ascii(),
+                want.escape_ascii()).into());
         }
         Ok(())
     };

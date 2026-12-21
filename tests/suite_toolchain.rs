@@ -1,5 +1,22 @@
 #[path = "../userspace/programs/src/suite_support/scratch_mount.rs"]
 mod scratch_mount;
+#[path = "../userspace/programs/src/suite_support/line_diff.rs"]
+mod line_diff;
+
+// The review of the c-workload change, Major 5: a self-test output that
+// lacks only its final newline compared equal line by line, and the
+// comparison padded both sides with empty lines, so its search did not end. A byte
+// outside UTF-8 must also show as itself, not as a replacement character.
+#[test]
+fn the_selftest_diagnostic_names_the_first_differing_line() {
+    use line_diff::first_difference;
+    assert_eq!(first_difference(b"a\nb\n", b"a\nb\n"), None);
+    // "a\nb" splits into a and b; "a\nb\n" into a, b, and the empty piece after the newline.
+    assert_eq!(first_difference(b"a\nb", b"a\nb\n"), Some((3, None, Some(&b""[..]))));
+    assert_eq!(first_difference(b"a\n", b"a\nb\n"), Some((2, Some(&b""[..]), Some(&b"b"[..]))));
+    assert_eq!(first_difference(b"a\nb\n", b"a\n"), Some((2, Some(&b"b"[..]), Some(&b""[..]))));
+    assert_eq!(first_difference(b"x\xfe\n", b"x\xff\n"), Some((1, Some(&b"x\xfe"[..]), Some(&b"x\xff"[..]))));
+}
 
 #[test]
 fn bundle_make_inherits_the_suite_process_group() {
@@ -67,7 +84,13 @@ fn the_toolchain_suite_releases_its_scratch_before_the_after_reading() {
     assert!(owned < unmount, "{release}");
     let mounted = body("workload_scratch_mounted");
     assert!(mounted.contains("WORKLOAD_SCRATCH.get()") && mounted.contains("scratch_mount::owns_mount("), "{mounted}");
-    assert!(body("workload_mount").ends_with(".map(|mount| mount.dev())"), "the mount records its device");
+    // The mount records its device; a mount whose device cannot be read is
+    // undone at once, since the teardown could not tell it is the suite's.
+    let mount = body("workload_mount");
+    let recorded = mount.find("Ok(mount) => Ok(mount.dev())").expect("the mount records its device");
+    let undone = mount[recorded..].find("Err(error) =>").map(|at| &mount[recorded + at..])
+        .expect("a mount without a device is handled");
+    assert!(undone.contains("umount2(WORKLOAD_MOUNT"), "a mount without a device stays mounted: {mount}");
     assert!(release.contains("umount2(WORKLOAD_MOUNT"), "the teardown unmounts the scratch: {release}");
     assert!(!release.contains("sysfs::mount("), "the teardown mounts the scratch again: {release}");
     // A recorded mount point no longer mounted is a changed path, so the

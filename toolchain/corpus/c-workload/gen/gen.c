@@ -35,8 +35,13 @@ static unsigned pick(unsigned lo, unsigned hi) {
     return lo + next() % (hi - lo + 1);
 }
 
+/*
+ * ISO C leaves the order of function arguments and of an operator's operands
+ * unspecified, so each draw from the generator below is its own statement.
+ */
 static unsigned long long wide(void) {
-    return (unsigned long long)next() << 32 | next();
+    unsigned long long hi = next();
+    return hi << 32 | next();
 }
 
 static FILE *create(const char *dir, const char *name) {
@@ -54,7 +59,8 @@ static FILE *create(const char *dir, const char *name) {
 }
 
 static void finish(FILE *f, const char *name) {
-    if (ferror(f) | fclose(f)) {
+    int failed = ferror(f);
+    if (fclose(f) != 0 || failed) {
         fprintf(stderr, "gen: cannot write %s\n", name);
         exit(1);
     }
@@ -63,6 +69,7 @@ static void finish(FILE *f, const char *name) {
 /* Shape 0: 32-bit multiply, add and rotate rounds. */
 static void arith(FILE *f, unsigned m, unsigned k) {
     unsigned r = pick(1, 31);
+    unsigned a = next(), b = next(), n = pick(8, 64), mul = next() | 1, shift = pick(1, 31);
     fprintf(f,
         "static uint64_t k%03u_%u(uint64_t x) {\n"
         "    uint32_t a = (uint32_t)x ^ %uu, b = %uu;\n"
@@ -72,11 +79,13 @@ static void arith(FILE *f, unsigned m, unsigned k) {
         "    }\n"
         "    return (uint64_t)a << 32 | b;\n"
         "}\n\n",
-        m, k, next(), next(), pick(8, 64), next() | 1, pick(1, 31), r, 32 - r);
+        m, k, a, b, n, mul, shift, r, 32 - r);
 }
 
 /* Shape 1: a switch with GNU case ranges and a fallthrough. */
 static void cases(FILE *f, unsigned m, unsigned k) {
+    unsigned long long acc = wide();
+    unsigned n = pick(8, 48), mul = next(), s1 = pick(1, 40), s2 = pick(1, 40);
     fprintf(f,
         "static uint64_t k%03u_%u(uint64_t x) {\n"
         "    uint64_t acc = %lluu;\n"
@@ -101,11 +110,15 @@ static void cases(FILE *f, unsigned m, unsigned k) {
         "    }\n"
         "    return acc;\n"
         "}\n\n",
-        m, k, wide(), pick(8, 48), next(), pick(1, 40), pick(1, 40));
+        m, k, acc, n, mul, s1, s2);
 }
 
 /* Shape 2: dispatch through a table of function pointers. */
 static void pointers(FILE *f, unsigned m, unsigned k) {
+    unsigned long long mul = wide() | 1;
+    unsigned shift = pick(1, 63);
+    unsigned long long add = wide();
+    unsigned n = pick(8, 40), sel = pick(0, 61);
     fprintf(f,
         "static uint64_t k%03u_%u_a(uint64_t v) { return v * %lluu + 1; }\n"
         "static uint64_t k%03u_%u_b(uint64_t v) { return v ^ v >> %u; }\n"
@@ -116,13 +129,12 @@ static void pointers(FILE *f, unsigned m, unsigned k) {
         "        x = ops[x >> %u & 3](x);\n"
         "    return x;\n"
         "}\n\n",
-        m, k, wide() | 1, m, k, pick(1, 63), m, k, wide(), m, k, m, k, m, k, m, k, m, k,
-        pick(8, 40), pick(0, 61));
+        m, k, mul, m, k, shift, m, k, add, m, k, m, k, m, k, m, k, m, k, n, sel);
 }
 
 /* Shape 3: unsigned and signed bit-fields, read back through a union. */
 static void bitfields(FILE *f, unsigned m, unsigned k) {
-    unsigned lo = pick(3, 12), mid = pick(3, 12), hi = pick(3, 8);
+    unsigned lo = pick(3, 12), mid = pick(3, 12), hi = pick(3, 8), n = pick(8, 40);
     fprintf(f,
         "struct bf%03u_%u {\n"
         "    unsigned lo : %u;\n"
@@ -146,11 +158,12 @@ static void bitfields(FILE *f, unsigned m, unsigned k) {
         "        r = r * 257 + w.c[i];\n"
         "    return r;\n"
         "}\n\n",
-        m, k, lo, mid, hi, m, k, m, k, pick(8, 40));
+        m, k, lo, mid, hi, m, k, m, k, n);
 }
 
 /* Shape 4: formatting with the C library's snprintf, strlen and strchr. */
 static void strings(FILE *f, unsigned m, unsigned k) {
+    unsigned alpha = next() % 1000, gamma = next() % 1000, mod = pick(1000, 1000000);
     fprintf(f,
         "static uint64_t k%03u_%u(uint64_t x) {\n"
         "    static const char *const names[4] = { \"alpha%u\", \"beta\", \"gamma%u\", \"delta\" };\n"
@@ -162,11 +175,13 @@ static void strings(FILE *f, unsigned m, unsigned k) {
         "        h = h * 131 + (unsigned char)buf[i];\n"
         "    return h + strlen(buf) * 7 + (uint64_t)(strchr(buf, '-') - buf);\n"
         "}\n\n",
-        m, k, next() % 1000, next() % 1000, pick(1000, 1000000));
+        m, k, alpha, gamma, mod);
 }
 
 /* Shape 5: recursion with a data-dependent depth. */
 static void recursion(FILE *f, unsigned m, unsigned k) {
+    unsigned long long mul = wide() | 1;
+    unsigned depth = pick(4, 30);
     fprintf(f,
         "static uint64_t k%03u_%u_r(unsigned n, uint64_t a) {\n"
         "    return n == 0 ? a : k%03u_%u_r(n - 1, a * %lluu + n) ^ (n & 1 ? a >> 3 : a << 1);\n"
@@ -174,11 +189,12 @@ static void recursion(FILE *f, unsigned m, unsigned k) {
         "static uint64_t k%03u_%u(uint64_t x) {\n"
         "    return k%03u_%u_r(%uu + (unsigned)(x %% 7), x);\n"
         "}\n\n",
-        m, k, m, k, wide() | 1, m, k, m, k, pick(4, 30));
+        m, k, m, k, mul, m, k, m, k, depth);
 }
 
 /* Shape 6: floating point whose every value is exactly representable. */
 static void floating(FILE *f, unsigned m, unsigned k) {
+    unsigned n = pick(4, 30), mul = next() | 1;
     fprintf(f,
         "static uint64_t k%03u_%u(uint64_t x) {\n"
         "    double sum = 0.0, best = -1.0, halves = 0.0;\n"
@@ -192,11 +208,15 @@ static void floating(FILE *f, unsigned m, unsigned k) {
         "    int64_t neg = (int64_t)-sum;\n"
         "    return (uint64_t)(sum * 4.0) * %uu + (uint64_t)(best * 4.0) + (uint64_t)(halves * 4294967296.0) + (uint64_t)neg;\n"
         "}\n\n",
-        m, k, pick(4, 30), next() | 1);
+        m, k, n, mul);
 }
 
 /* Shape 7: 64-bit unsigned and signed division and remainder. */
 static void division(FILE *f, unsigned m, unsigned k) {
+    unsigned long long d = next();
+    unsigned n = pick(4, 24);
+    unsigned long long add = wide();
+    int q = (int)pick(2, 97), r = (int)pick(2, 97);
     fprintf(f,
         "static uint64_t k%03u_%u(uint64_t x) {\n"
         "    uint64_t acc = x | 1, d = %lluu | 1;\n"
@@ -209,11 +229,14 @@ static void division(FILE *f, unsigned m, unsigned k) {
         "    }\n"
         "    return acc;\n"
         "}\n\n",
-        m, k, (unsigned long long)next(), pick(4, 24), wide(), (int)pick(2, 97), (int)pick(2, 97));
+        m, k, d, n, add, q, r);
 }
 
 /* Shape 8: a variadic function reading two argument types. */
 static void variadic(FILE *f, unsigned m, unsigned k) {
+    unsigned s = next(), last = next();
+    unsigned long long first = wide();
+    unsigned second = next();
     fprintf(f,
         "static uint64_t k%03u_%u_v(unsigned n, ...) {\n"
         "    va_list ap;\n"
@@ -231,12 +254,12 @@ static void variadic(FILE *f, unsigned m, unsigned k) {
         "static uint64_t k%03u_%u(uint64_t x) {\n"
         "    return k%03u_%u_v(4, x, (unsigned)x, x >> 7, %uu) + k%03u_%u_v(2, (uint64_t)%lluu, %uu);\n"
         "}\n\n",
-        m, k, next(), m, k, m, k, next(), m, k, wide(), next());
+        m, k, s, m, k, m, k, last, m, k, first, second);
 }
 
 /* Shape 9: qsort over compound literals with distinct keys. */
 static void sorting(FILE *f, unsigned m, unsigned k) {
-    unsigned n = pick(8, 40);
+    unsigned n = pick(8, 40), mul = next() | 1, tag = next() & 0xffff;
     fprintf(f,
         "struct it%03u_%u { uint32_t key; uint16_t tag; };\n"
         "static int k%03u_%u_cmp(const void *a, const void *b) {\n"
@@ -253,11 +276,12 @@ static void sorting(FILE *f, unsigned m, unsigned k) {
         "        h = h * 1000003 + v[i].key + v[i].tag;\n"
         "    return h;\n"
         "}\n\n",
-        m, k, m, k, m, k, m, k, m, k, n, n, m, k, next() | 1, next() & 0xffff, n, m, k, n);
+        m, k, m, k, m, k, m, k, m, k, n, n, m, k, mul, tag, n, m, k, n);
 }
 
 /* Shape 10: a state machine written with goto. */
 static void machine(FILE *f, unsigned m, unsigned k) {
+    unsigned n = pick(16, 80), shift = pick(0, 20);
     fprintf(f,
         "static uint64_t k%03u_%u(uint64_t x) {\n"
         "    uint64_t acc = 0;\n"
@@ -278,11 +302,13 @@ static void machine(FILE *f, unsigned m, unsigned k) {
         "done:\n"
         "    return acc;\n"
         "}\n\n",
-        m, k, pick(16, 80), pick(0, 20));
+        m, k, n, shift);
 }
 
 /* Shape 11: GNU statement expressions and typeof. */
 static void statements(FILE *f, unsigned m, unsigned k) {
+    unsigned n = pick(8, 40);
+    unsigned long long mul = wide();
     fprintf(f,
         "#define K%03u_%u_MAX(a, b) ({ typeof(a) a_ = (a); typeof(b) b_ = (b); a_ > b_ ? a_ : b_; })\n"
         "static uint64_t k%03u_%u(uint64_t x) {\n"
@@ -292,11 +318,12 @@ static void statements(FILE *f, unsigned m, unsigned k) {
         "    return acc;\n"
         "}\n"
         "#undef K%03u_%u_MAX\n\n",
-        m, k, m, k, pick(8, 40), m, k, wide(), m, k);
+        m, k, m, k, n, m, k, mul, m, k);
 }
 
 /* Shape 12: two-dimensional arrays with memset, overlapping memmove and memcpy. */
 static void arrays(FILE *f, unsigned m, unsigned k) {
+    unsigned add = next() & 0xff, to = pick(1, 15), len = pick(16, 64);
     fprintf(f,
         "static uint64_t k%03u_%u(uint64_t x) {\n"
         "    unsigned char g[8][16];\n"
@@ -312,7 +339,7 @@ static void arrays(FILE *f, unsigned m, unsigned k) {
         "            h = h * 33 + g[i][j];\n"
         "    return h;\n"
         "}\n\n",
-        m, k, next() & 0xff, pick(1, 15), pick(16, 64));
+        m, k, add, to, len);
 }
 
 static void (*const SHAPE[SHAPES])(FILE *, unsigned, unsigned) = {

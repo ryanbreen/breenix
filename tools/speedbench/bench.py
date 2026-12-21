@@ -25,7 +25,8 @@ ROOT = WORKER.parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 import host_safety
 
-CACHE = Path.home() / "Library/Caches/breenix/speedbench/v3"
+# v4: the tar input replaced the BusyBox source tree, so v3 caches no longer match.
+CACHE = Path.home() / "Library/Caches/breenix/speedbench/v4"
 KERNEL = ROOT / "target/aarch64-breenix-kernel/release/kernel-aarch64"
 MIB = 1 << 20
 # The speed bar for one input: the upper end of the paired ratio's interval.

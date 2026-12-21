@@ -267,12 +267,14 @@ static void emit_cpuid(void)
     int status = 0;
     int read_failed = child < 0 || read_all(fds[0], &out) != 0;
     close(fds[0]);
-    if (child > 0)
-        waitpid(child, &status, 0);
-    /* As the shell did, the output file is emitted whatever the reader's status. */
-    if (read_failed)
+    int helper_failed = child <= 0 || waitpid(child, &status, 0) != child ||
+                        !WIFEXITED(status) || WEXITSTATUS(status) != 0;
+    /* A helper that fails still has its output emitted for diagnosis; the census fails. */
+    if (helper_failed)
+        printf("cpuid-helper-failed\n");
+    if (read_failed || helper_failed)
         failed = 1;
-    else
+    if (!read_failed)
         emit_bytes("cpu/cpuid", out.data ? out.data : (const unsigned char *)"", out.len);
     free(out.data);
 }
