@@ -41,6 +41,10 @@
       ],
       "fixture": "sample",
       "source": "gnu"
-    }
+    },
+    {"id": "operand", "argv": [], "source": "gnu"},
+    {"id": "modes", "argv": ["-m", "dir/file"], "fixture": "sample", "source": "gnu"},
+    {"id": "long", "argv": ["-l", "/"], "source": "gnu"},
+    {"id": "owners", "argv": ["-o", "/"], "source": "gnu"}
   ]
 }

@@ -1,0 +1,5 @@
+empty	macos-unsupported	host lacks the facility
+excluded	macos-unsupported	host lacks the facility
+held	unsupported	host lacks the facility
+empty	freebsd-unsupported	host lacks the facility
+excluded	freebsd-unsupported	host lacks the facility

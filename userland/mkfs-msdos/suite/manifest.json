@@ -18,6 +18,40 @@
       ],
       "source": "gnu",
       "fixture": "image"
+    },
+    {
+      "id": "missing",
+      "argv": [
+        "absent"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "missing-bytes",
+      "argv": [
+        {
+          "hex": "61ff62"
+        }
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "too-small",
+      "argv": [
+        "disk"
+      ],
+      "source": "gnu",
+      "fixture": "small"
+    },
+    {
+      "id": "long-label",
+      "argv": [
+        "-n",
+        "ABCDEFGHIJKL",
+        "disk"
+      ],
+      "source": "gnu",
+      "fixture": "image"
     }
   ]
 }

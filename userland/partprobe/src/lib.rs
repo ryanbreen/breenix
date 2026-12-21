@@ -98,6 +98,21 @@ fn run(p: &Parsed<'_>, out: &mut impl Write) -> io::Result<u8> {
     }
     let mut failed = false;
     for path in paths {
+        // The reference reports a device it cannot stat in its own form.
+        if let Err(e) = std::fs::metadata(&path) {
+            failed = true;
+            io::stderr().write_all(
+                &[
+                    b"Error: Could not stat device " as &[u8],
+                    path.as_os_str().as_bytes(),
+                    b" - ",
+                    bu_diag::file_error(&e).as_bytes(),
+                    b".\n",
+                ]
+                .concat(),
+            )?;
+            continue;
+        }
         if let Err(e) = inspect(path.as_os_str(), summary, dry, out) {
             failed = true;
             Diagnostics("partprobe").operand(path, bu_diag::file_error(&e));

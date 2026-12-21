@@ -103,6 +103,7 @@ use libgfx::{{surface::{{Surface,Format,Rect}},blit::blit_scaled}};
 // The app's actual work-area sizing, not a duplicated expected size.
 #[path="{ROOT}/userspace/programs/src/guskit/dimensions.rs"] mod dimensions;
 #[allow(dead_code)] #[path="{ROOT}/userspace/programs/src/bwm/look.rs"] mod look;
+#[path="{ROOT}/userspace/programs/src/guskit/room.rs"] mod room;
 #[allow(dead_code)] mod layout {{ use crate::libbui; {layout} }}
 #[allow(dead_code)] mod node {{ {hsv} }}
 fn main() {{

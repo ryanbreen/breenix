@@ -51,6 +51,81 @@
       "env": {
         "FSTAB_FILE": "table"
       }
+    },
+    {
+      "id": "bad-magic",
+      "argv": [
+        "-AT"
+      ],
+      "source": "gnu",
+      "fixture": "zeros-table",
+      "env": {
+        "FSTAB_FILE": "table"
+      }
+    },
+    {
+      "id": "missing",
+      "argv": [
+        "-AT"
+      ],
+      "source": "gnu",
+      "fixture": "absent-table",
+      "env": {
+        "FSTAB_FILE": "table"
+      }
+    },
+    {
+      "id": "missing-bytes",
+      "argv": [
+        "-AT"
+      ],
+      "source": "gnu",
+      "fixture": "bytes-table",
+      "env": {
+        "FSTAB_FILE": "table"
+      }
+    },
+    {
+      "id": "unknown-type",
+      "argv": [
+        "-AT"
+      ],
+      "source": "gnu",
+      "fixture": "nosuch-table",
+      "env": {
+        "FSTAB_FILE": "table"
+      }
+    },
+    {
+      "id": "no-table",
+      "argv": [
+        "-AT"
+      ],
+      "source": "gnu",
+      "env": {
+        "FSTAB_FILE": "absent"
+      }
+    },
+    {
+      "id": "auto-entry",
+      "argv": [
+        "-ATN"
+      ],
+      "source": "gnu",
+      "fixture": "auto-table",
+      "env": {
+        "FSTAB_FILE": "table"
+      }
+    },
+    {
+      "id": "dry-run-missing",
+      "argv": [
+        "-N",
+        "-t",
+        "minix",
+        "/absent-fsck-image"
+      ],
+      "source": "gnu"
     }
   ],
   "provenance": "bcapture --linux. Use the local release identity and display fixture paths relative to the scratch directory."

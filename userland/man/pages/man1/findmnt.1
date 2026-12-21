@@ -35,7 +35,9 @@ Read the filesystem configuration
 Read kernel mount records
 .TP
 .B \-o, \-\-output LIST
-Choose TARGET,SOURCE,FSTYPE,OPTIONS,ID,PARENT,MAJ:MIN,FSROOT,PROPAGATION,VFS-OPTIONS,FS-OPTIONS
+Choose TARGET,SOURCE,FSTYPE,OPTIONS,ID,PARENT,MAJ:MIN,FSROOT,PROPAGATION,VFS-OPTIONS,FS-OPTIONS.
+On macOS and FreeBSD the kernel table gives only SOURCE, TARGET, and FSTYPE, so
+the other columns, FSROOT included, are empty there.
 .TP
 .B \-l, \-\-list
 Omit tree branches

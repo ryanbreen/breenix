@@ -7,14 +7,12 @@ use std::{
 
 mod ipc;
 pub mod klog;
-mod mounts;
 pub mod process;
 mod sched;
 pub mod timex;
 
 #[cfg(target_arch = "x86_64")]
 pub use bu_sys::cpu::cpuid;
-pub use mounts::mounts_at;
 
 fn result(raw: u64) -> io::Result<u64> {
     libbreenix::error::Error::from_syscall(raw as i64).map_err(os_error)

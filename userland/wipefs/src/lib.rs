@@ -54,12 +54,24 @@ fn run(p: &Parsed<'_>, out: &mut impl Write) -> io::Result<u8> {
     let write = erase && !has("no-act");
     let mut offsets = Vec::new();
     for opt in p.options.iter().filter(|o| o.name == "offset") {
-        let s = opt.value.unwrap().to_str().unwrap_or("");
-        offsets.push(
-            s.strip_prefix("0x")
-                .map_or_else(|| s.parse::<u64>(), |v| u64::from_str_radix(v, 16))
-                .map_err(|_| io::Error::other("invalid offset"))?,
-        )
+        let value = opt.value.unwrap();
+        let s = value.to_str().unwrap_or("");
+        match s
+            .strip_prefix("0x")
+            .map_or_else(|| s.parse::<u64>(), |v| u64::from_str_radix(v, 16))
+        {
+            Ok(n) => offsets.push(n),
+            Err(_) => {
+                // The reference quotes the value's bytes (case bad-offset).
+                let message = [
+                    b"wipefs: invalid offset argument: '" as &[u8],
+                    value.as_bytes(),
+                    b"': Invalid argument\n",
+                ];
+                io::stderr().write_all(&message.concat())?;
+                return Ok(1);
+            }
+        }
     }
     let types = p
         .options
@@ -73,7 +85,24 @@ fn run(p: &Parsed<'_>, out: &mut impl Write) -> io::Result<u8> {
     let head = rows.len();
     for name in &p.operands {
         let path = Path::new(name);
-        let mut file = bu_probe::image(path, write)?;
+        let mut file = match bu_probe::image(path, write) {
+            Ok(file) => file,
+            // The reference's line for an image it cannot open (cases missing
+            // and missing-bytes); the name keeps its bytes.
+            Err(e) if e.raw_os_error().is_some() => {
+                let reason = bu_diag::file_error(&e);
+                let message = [
+                    b"wipefs: error: " as &[u8],
+                    name.as_bytes(),
+                    b": probing initialization failed: ",
+                    reason.as_bytes(),
+                    b"\n",
+                ];
+                io::stderr().write_all(&message.concat())?;
+                return Ok(1);
+            }
+            Err(e) => return Err(e),
+        };
         let mut seen = Vec::new();
         loop {
             let signatures = bu_probe::probe(&mut file)?;
@@ -99,7 +128,11 @@ fn run(p: &Parsed<'_>, out: &mut impl Write) -> io::Result<u8> {
                 }
                 if sig.partition {
                     if !has("quiet") {
-                        writeln!(io::stderr(), "wipefs: ignoring nested \"{}\" partition table on image", sig.kind)?;
+                        writeln!(
+                            io::stderr(),
+                            "wipefs: ignoring nested \"{}\" partition table on image",
+                            sig.kind
+                        )?;
                     }
                     continue;
                 }
