@@ -65,6 +65,16 @@
     },
     {"id": "missing", "argv": ["absent"], "source": "gnu"},
     {"id": "bad-width", "argv": ["-w", "x"], "source": "gnu"},
-    {"id": "missing-bytes", "argv": [{"hex": "65ff78"}], "source": "gnu"}
+    {"id": "missing-bytes", "argv": [{"hex": "65ff78"}], "source": "gnu"},
+    {"id": "poem-width", "argv": ["-w", "40"], "source": "gnu"},
+    {"id": "poem-uniform", "argv": ["-u", "-w", "72"], "source": "gnu"},
+    {"id": "prose-default", "argv": [], "source": "gnu"},
+    {"id": "prose-narrow", "argv": ["-w", "50"], "source": "gnu"},
+    {"id": "prose-wide", "argv": ["-w", "100"], "source": "gnu"},
+    {"id": "opening-last", "argv": ["-w", "50"], "source": "gnu"},
+    {"id": "tab-sticky", "argv": [], "source": "gnu"},
+    {"id": "tagged-one-line", "argv": ["-t", "-w", "30"], "source": "gnu"},
+    {"id": "tagged-rest-before", "argv": ["-t", "-w", "30"], "source": "gnu"},
+    {"id": "tagged-prefix-left", "argv": ["-t", "-w", "30", "-p", "#"], "source": "gnu"}
   ]
 }

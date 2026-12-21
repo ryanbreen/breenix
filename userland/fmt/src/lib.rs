@@ -102,7 +102,9 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
         }
     }
     opts.width = width.unwrap_or_else(|| goal.map_or(75, |g| g + 10));
-    opts.goal = goal.unwrap_or(opts.width * 93 / 100);
+    // The manual's "7% shorter" goal. Ties against the reference at widths
+    // 20 to 100 place it at 93.5% of the width, rounded down.
+    opts.goal = goal.unwrap_or(opts.width * 187 / 200);
     if opts.goal > width.unwrap_or(75) {
         return diag.error(
             format_args!(
@@ -200,6 +202,11 @@ struct Word {
     text: Vec<u8>,
     gap: usize,
     final_word: bool,
+    /// Ends in a period, question mark or exclamation mark that does not end
+    /// a sentence, so a break after it would make one.
+    abbreviation: bool,
+    /// Ends in other ASCII punctuation.
+    punctuation: bool,
 }
 
 #[derive(Default)]
@@ -213,7 +220,10 @@ struct Paragraph {
     rest: usize,
     leading: usize,
     lines: usize,
+    /// Whether this file has shown a tab, which output then uses for blanks.
     tabs: bool,
+    /// The indentation of lines after the first in the paragraph before.
+    rest_before: usize,
 }
 
 impl Paragraph {
@@ -226,10 +236,24 @@ impl Paragraph {
         out: &mut impl Write,
     ) -> io::Result<()> {
         self.lines += 1;
+        self.rest = margin;
         if self.lines == 1 {
             self.first = margin;
+            if opts.tagged {
+                // A tagged paragraph of one line has no second line to set
+                // the indentation of the rest. Measured: it keeps that of
+                // the paragraph before in the file, unless that equals the
+                // first line's, when it is 3 for a first line at column 0
+                // and 0 otherwise.
+                self.rest = if self.rest_before != margin {
+                    self.rest_before
+                } else if margin == 0 {
+                    3
+                } else {
+                    0
+                };
+            }
         }
-        self.rest = margin;
         let mut col = margin;
         let mut last = false;
         while !last {
@@ -286,10 +310,15 @@ impl Paragraph {
                 continue;
             }
             self.size += text.len() + 1;
+            let abbreviation = !final_word && matches!(punctuation, Some(b'.' | b'?' | b'!'));
+            let punctuation =
+                !final_word && !abbreviation && text.last().is_some_and(u8::is_ascii_punctuation);
             self.words.push(Word {
                 text,
                 gap,
                 final_word,
+                abbreviation,
+                punctuation,
             });
             if self.size > LIMIT {
                 self.print(opts, out, false, LIMIT / 2)?;
@@ -312,18 +341,44 @@ impl Paragraph {
         }
     }
 
-    // Work backwards so each candidate break can use the best cost of its
-    // entire suffix. Leave the last line ragged and discourage isolated
-    // sentence endings. A single oversize word gets its own line.
-    // With more set, a line break and another line follow the last word.
+    /// Whether word i ends a sentence. The end of the paragraph ends one.
+    fn ends_sentence(&self, i: usize, more: bool) -> bool {
+        self.words[i].final_word || (!more && i + 1 == self.words.len())
+    }
+
+    // Choose the breaks working backwards, so each candidate line can use
+    // the best cost of everything after it. The weights below were measured
+    // against the reference as a black box (bcapture probes and random
+    // corpora); costs are in squared columns:
+    // - each line but the last costs its squared distance from the goal,
+    //   plus LINE, plus half the squared difference from the length of the
+    //   line that the best continuation starts with, unless that one is last;
+    // - the last line is free;
+    // - a break after a sentence end earns SENTENCE, after other ASCII
+    //   punctuation PUNCTUATION; after a period that does not end a
+    //   sentence it costs ABBREVIATION; after the first word of a sentence,
+    //   FIRST / (length + 2);
+    // - a break before a word that opens with a bracket or quote earns
+    //   OPENING; otherwise, before the last word of a sentence it costs
+    //   LAST / (length + 2);
+    // - on equal cost the shorter line wins.
+    // A single oversize word gets its own line. With more set, a line break
+    // and another line follow the last word.
     fn breaks(&self, opts: &Options, more: bool) -> Vec<usize> {
+        const LINE: f64 = 49.0;
+        const SENTENCE: f64 = 25.0;
+        const PUNCTUATION: f64 = 16.0;
+        const OPENING: f64 = 16.0;
+        const ABBREVIATION: f64 = 1000.0;
+        const FIRST: f64 = 400.0;
+        const LAST: f64 = 225.0;
         let n = self.words.len();
-        let mut costs = vec![0u64; n + 1];
-        let mut next = vec![0; n];
+        let mut costs = vec![0f64; n + 1];
+        let mut next = vec![n; n + 1];
+        let mut lengths = vec![0usize; n + 1];
         for i in (0..n).rev() {
-            let before = self.before(i);
             let mut col = self.margin(i);
-            let mut best = u64::MAX;
+            let mut best = f64::INFINITY;
             for (j, w) in self.words.iter().enumerate().skip(i) {
                 col += w.text.len();
                 if j > i && col >= opts.width {
@@ -332,20 +387,37 @@ impl Paragraph {
                 let last = !more && j + 1 == n;
                 let mut cost = costs[j + 1];
                 if !last {
-                    let deviation = col.abs_diff(opts.goal).min(1_000_000) as u64;
-                    // A sentence break is worth three columns of deviation.
-                    let line_cost = if w.final_word { 91 } else { 100 };
-                    cost = cost.saturating_add(deviation * deviation + line_cost);
-                    if i == j && before == Some(true) {
-                        cost = cost.saturating_add(30);
+                    let deviation = col.abs_diff(opts.goal) as f64;
+                    cost += deviation * deviation + LINE;
+                    let starts = match j.checked_sub(1) {
+                        Some(k) => self.ends_sentence(k, more),
+                        None => self.printed == Some(true),
+                    };
+                    if self.ends_sentence(j, more) {
+                        cost -= SENTENCE;
+                    } else if w.abbreviation {
+                        cost += ABBREVIATION;
+                    } else if w.punctuation {
+                        cost -= PUNCTUATION;
+                    } else if starts {
+                        cost += FIRST / (w.text.len() + 2) as f64;
+                    }
+                    if self.words.get(j + 1).is_some_and(|w| {
+                        matches!(w.text.first(), Some(b'(' | b'[' | b'\'' | b'"' | b'`'))
+                    }) {
+                        cost -= OPENING;
+                    } else if j + 1 < n && self.ends_sentence(j + 1, more) {
+                        cost += LAST / (self.words[j + 1].text.len() + 2) as f64;
+                    }
+                    if next[j + 1] < n {
+                        let step = col.abs_diff(lengths[j + 1]) as f64;
+                        cost += 0.5 * step * step;
                     }
                 }
-                if i == j && (last || w.final_word) && before == Some(false) {
-                    cost = cost.saturating_add(160 / w.text.len() as u64);
-                }
-                if cost <= best {
+                if cost < best {
                     best = cost;
                     next[i] = j + 1;
+                    lengths[i] = col;
                 }
                 col += w.gap;
             }
@@ -362,7 +434,9 @@ impl Paragraph {
                 col += 8 - col % 8;
             }
         }
-        bu_io::pad(out, b' ', end - col)
+        // A tagged paragraph's other lines may start left of the prefix's
+        // end; they then start right after it.
+        bu_io::pad(out, b' ', end.saturating_sub(col))
     }
 
     /// Write what precedes the first word of a line.
@@ -405,7 +479,16 @@ impl Paragraph {
     }
     fn flush(&mut self, opts: &Options, out: &mut impl Write) -> io::Result<()> {
         self.print(opts, out, false, usize::MAX)?;
-        *self = Self::default();
+        // Once a file has shown a tab, later output in it uses tabs too.
+        *self = Self {
+            tabs: self.tabs,
+            rest_before: if self.lines > 0 {
+                self.rest
+            } else {
+                self.rest_before
+            },
+            ..Self::default()
+        };
         Ok(())
     }
 }
@@ -478,6 +561,7 @@ impl Options<'_> {
         })?;
         if line_end(input)? {
             p.flush(self, out)?;
+            p.tabs |= tabs;
             let end = head.iter().rposition(|b| !blank(b)).map_or(0, |n| n + 1);
             out.write_all(&head[..end])?;
             out.write_all(b"\n")?;
