@@ -622,6 +622,44 @@ class WonderlandImportTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn(f"scripts/safety.py is not in Wonderland's {gone[:12]}".encode(), result.stderr)
 
+    def test_guard_lets_breenix_delete_marked_lines_only_whole_and_counts_them(self):
+        # DEV-605(2)(a): a marked line is Wonderland's, and Breenix's copy may delete it
+        # whole but may not keep part of it. The guard reports each copy's count of marked
+        # lines, so a reviewer sees a marked line added in Wonderland.
+        shared = ("def probe():\n    return 'tools/tool'  # wonderland: cut\n\n"
+                  "def check():\n    return 1\n")
+        self.carve([("copies", "scripts/safety.py")], {"scripts/safety.py": shared})
+        commit_all(self.breenix)
+
+        def pin(text):
+            write(self.wonderland, {"scripts/safety.py": text})
+            commit = commit_all(self.wonderland)
+            result = tool(self.breenix, "--commit", commit, "--repo", self.wonderland)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            commit_all(self.breenix)
+            return commit, tool(self.breenix, "--check", "--repo", self.wonderland)
+
+        commit, result = pin(shared)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"scripts/safety.py has 1 line marked `# wonderland: cut` at Wonderland's "
+                      f"{commit[:12]}; Breenix's copy keeps it".encode(), result.stdout)
+        # After the cut, Wonderland adds a second marked line: the guard passes, and says so.
+        write(self.breenix, {"scripts/safety.py": "def probe():\n\ndef check():\n    return 1\n"})
+        commit_all(self.breenix)
+        commit, result = pin(shared + "def verify(): return 2  # wonderland: cut\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"scripts/safety.py has 2 lines marked `# wonderland: cut` at Wonderland's "
+                      f"{commit[:12]}; Breenix's copy deletes them".encode(), result.stdout)
+        # A marked line whose first part Breenix's copy keeps, split at a form feed, differs.
+        marked = shared.replace("    return 'tools/tool'", "    return 2\f'tools/tool'")
+        write(self.breenix, {"scripts/safety.py": "def probe():\n    return 2\f\ndef check():\n"
+                                                  "    return 1\n"})
+        commit_all(self.breenix)
+        commit, result = pin(marked)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn(f"scripts/safety.py differs from Wonderland's copy at {commit[:12]}".encode(),
+                      result.stderr)
+
     def test_carve_check_finds_what_breenix_would_read_after_the_cut(self):
         # D3: the cut deletes tools/breplay, and a Breenix test and Breenix's copy of
         # host_safety.py still named it. A retired file and Wonderland's imported files may

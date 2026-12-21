@@ -940,12 +940,24 @@ def rust_includes(path, text):
     return found
 
 
+def newline_lines(data):
+    """str or bytes split after each newline, and only there: a marked line runs from one
+    newline to the next, so no other line break can split it."""
+    newline = "\n" if isinstance(data, str) else b"\n"
+    parts = data.split(newline)
+    return [part + newline for part in parts[:-1]] + ([parts[-1]] if parts[-1] else [])
+
+
+def is_marked(line):
+    """Whether a line (str or bytes) ends in CUT_MARK, as only Wonderland's copy keeps."""
+    return line.rstrip().endswith(CUT_MARK if isinstance(line, str) else CUT_MARK.encode())
+
+
 def cut_lines(text):
     """Breenix's copy of a shared file after the cut: text without the lines that end in
     CUT_MARK (Wonderland's own lines, such as host_safety.py's breplay probe). Every
     other line keeps its place, blank where a marked line was, so line numbers hold."""
-    return "".join("\n" if line.rstrip().endswith(CUT_MARK) else line
-                   for line in text.splitlines(keepends=True))
+    return "".join("\n" if is_marked(line) else line for line in newline_lines(text))
 
 
 def run_cut(breenix, rules):
@@ -960,8 +972,7 @@ def run_cut(breenix, rules):
     for entry in rules.copies:
         path = Path(breenix, os.fsdecode(entry))
         text = path.read_text(encoding="utf-8")
-        kept = "".join(line for line in text.splitlines(keepends=True)
-                       if not line.rstrip().endswith(CUT_MARK))
+        kept = "".join(line for line in newline_lines(text) if not is_marked(line))
         if kept != text:
             path.write_text(kept, encoding="utf-8")
             git(breenix, "add", "--", os.fsdecode(entry))
@@ -1098,21 +1109,33 @@ def breenix_edges(breenix, rules, metadata, has_file):
     return problems
 
 
+def marked_lines(data):
+    """A copy's lines marked as Wonderland's, by the rule --cut deletes them with; none
+    when the copy is not UTF-8, which the cut would refuse."""
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return []
+    return [line for line in newline_lines(text) if is_marked(line)]
+
+
 def without_cut_lines(data):
-    """A copy's bytes less the lines marked as Wonderland's, as --cut leaves Breenix's."""
+    """A copy's bytes less the lines marked as Wonderland's, as --cut leaves Breenix's.
+    Each marked line goes whole, from newline to newline (DEV-605(2)(a))."""
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError:
         return data
-    return "".join(line for line in text.splitlines(keepends=True)
-                   if not line.rstrip().endswith(CUT_MARK)).encode("utf-8")
+    return "".join(line for line in newline_lines(text) if not is_marked(line)).encode("utf-8")
 
 
-def copies_at_pin(breenix, rules, repo, commit):
+def copies_at_pin(breenix, rules, repo, commit, notes):
     """DEV-602(2)(a): every copies row's file at the pinned Wonderland commit against
     Breenix's HEAD. A copy outside the roots must be Wonderland's bytes, or those bytes
-    less the marked lines once the cut has trimmed them; a copy under a root is held to
-    its Breenix source. A change on either side fails until the other takes it."""
+    less every marked line once the cut has trimmed them; a copy under a root is held to
+    its Breenix source. A change on either side fails until the other takes it.
+    DEV-605(2)(a): notes gets each agreeing copy's count of marked lines, so a reviewer
+    sees a marked line come or go."""
 
     def blob(repository, name, path):
         listed = git(repository, "ls-tree", "--full-tree", name, "--", os.fsdecode(path))
@@ -1135,11 +1158,16 @@ def copies_at_pin(breenix, rules, repo, commit):
             problems.append(f"{show(ours_path)} differs from Wonderland's copy at {commit[:12]} "
                             f"({show(theirs_path)}); a shared file changes in both repositories "
                             f"together (DEV-602(2)(a))")
+        elif ours_path == theirs_path and (count := len(marked_lines(theirs))):
+            notes.append(f"{show(theirs_path)} has {count} {'line' if count == 1 else 'lines'} "
+                         f"marked `{CUT_MARK}` at Wonderland's {commit[:12]}; Breenix's copy "
+                         f"{'keeps' if ours == theirs else 'deletes'} "
+                         f"{'it' if count == 1 else 'them'}")
     return problems
 
 
 def check(breenix, rules, repo):
-    problems = []
+    problems, notes = [], []
 
     def attempt(step):
         try:
@@ -1227,7 +1255,7 @@ def check(breenix, rules, repo):
                     if count:
                         problems.append(f"{count} pinned paths differ from {commit[:12]}: "
                                         f"{', '.join(paths)}")
-                    problems.extend(copies_at_pin(breenix, rules, repo, commit))
+                    problems.extend(copies_at_pin(breenix, rules, repo, commit, notes))
                 attempt(against_clone)
     elif PIN not in head:
         if os.path.lexists(os.path.join(os.fsencode(breenix), PIN)):
@@ -1239,6 +1267,8 @@ def check(breenix, rules, repo):
         if repo:
             problems.append(f"--repo needs a pin, and HEAD has no {show(PIN)}")
 
+    for note in notes:
+        print(f"wonderland-import: {note}")
     for problem in problems:
         print(f"wonderland-import: {problem}", file=sys.stderr)
     if problems:
