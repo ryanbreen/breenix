@@ -1,0 +1,9 @@
+{
+  "entries": [
+    {
+      "path": "table",
+      "kind": "file",
+      "text": "absent /some minix defaults 0 2\n"
+    }
+  ]
+}
