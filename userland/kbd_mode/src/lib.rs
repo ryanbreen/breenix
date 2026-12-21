@@ -26,11 +26,7 @@ keycodes (-k), scan bytes (-s), or disabled (-d). Use -f for raw or disabled inp
 }
 
 fn run(args: Args) -> io::Result<()> {
-    let device = if let Some(path) = &args.console {
-        keyboard_at(path)?
-    } else {
-        keyboard_stdin()?
-    };
+    let device = args.device()?;
     let current = device.mode()?;
     let modes = [
         (b's', K_RAW, "RAW"),

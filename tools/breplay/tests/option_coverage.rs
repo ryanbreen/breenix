@@ -250,6 +250,8 @@ fn console_operands_follow_options_and_their_values() {
         ("fbset", r#""mode":["@mode"]"#),
         ("loadkeys", r#""overlay":["@map"]"#),
         ("setconsole", r#""route":["@device"]"#),
+        // The probe's status 23 needs the keys sent to the terminal -s showed.
+        ("openvt", r#""switch-wait":["-c","-s","-w"]"#),
     ] {
         let map = option_map(program);
         assert!(map.contains(evidence), "{program} {map}");

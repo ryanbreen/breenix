@@ -4,4 +4,3 @@ occupied	unsupported	console
 force-exec	unsupported	console
 user-root	unsupported	console
 bad-byte	run	unprivileged
-switch-login	unsupported	console

@@ -506,7 +506,10 @@ impl Inventory {
                     "@device" if program == "setconsole" => true,
                     "@font" if program == "setfont" => true,
                     "@mode" if program == "fbset" => true,
-                    "@scancode-keycode" if program == "setkeycodes" => remaining % 2 == 1,
+                    "@scancode-keycode" if program == "setkeycodes" => {
+                        let tail = &case.argv[case.argv.len() - remaining..];
+                        remaining % 2 == 1 && tail.iter().all(|w| !w.as_bytes().starts_with(b"-"))
+                    }
                     _ => false,
                 };
                 if matched {
@@ -575,6 +578,9 @@ impl Inventory {
                 || answered.contains(case.id.as_str())
                 || program == "timeout" && matches!(status.trim(), "124" | "137")
                 || program == "watch" && status.trim() == "8"
+                // openvt's probe exits 23 only after it reads the keys
+                // injected into the foreground terminal, which -s selected.
+                || program == "openvt" && case.id == "switch-wait" && status.trim() == "23"
                 || program == "yes"
                     && status.trim() == "signal:13"
                     && matches!(case.stdout, Stdout::Prefix(_))

@@ -102,9 +102,16 @@ impl Missing {
     }
 }
 
-/// Open `path` if it is a console: one that answers VT_GETSTATE.
+/// Open `path` if it is a console: one that answers VT_GETSTATE. The open
+/// does not block, so a named FIFO or other device that would wait for a
+/// peer is refused at once; the descriptor carries only requests.
 pub fn console_at(path: &Path, read: bool) -> Option<File> {
-    open(path, read)
+    let access = if read {
+        console::Access::ReadWrite
+    } else {
+        console::Access::Write
+    };
+    console::open(path, access, true)
         .ok()
         .filter(|fd| console::state(fd).is_ok())
 }
@@ -200,5 +207,23 @@ mod tests {
             find(Some(name), false).unwrap_err().message(),
             b"Couldn't open /nonexistent/\xff"
         );
+    }
+
+    #[test]
+    fn a_fifo_without_a_reader_is_refused_at_once() {
+        // A blocking open would wait for a reader that never comes.
+        let dir = std::env::temp_dir().join(format!("bu-vt-fifo-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let fifo = dir.join("device");
+        bu_sys::make_node(&fifo, bu_sys::S_IFIFO | 0o600, 0).unwrap();
+        let (send, receive) = std::sync::mpsc::channel();
+        let path = fifo.clone().into_os_string();
+        std::thread::spawn(move || {
+            let _ = send.send(find(Some(&path), false).map(drop));
+        });
+        let result = receive.recv_timeout(std::time::Duration::from_secs(10));
+        std::fs::remove_file(&fifo).unwrap();
+        std::fs::remove_dir(&dir).unwrap();
+        assert_eq!(result.unwrap(), Err(Missing::Device(fifo.into_os_string())));
     }
 }

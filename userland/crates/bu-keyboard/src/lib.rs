@@ -138,6 +138,33 @@ pub fn keyboard_stdin() -> io::Result<Console> {
         .filter(|dev| dev.mode().is_ok())
         .ok_or_else(|| unreachable(None))
 }
+/// The keyboard a command acts on: the -C device alone when one is named,
+/// or else the first of standard input, the controlling terminal, and the
+/// foreground console that is a keyboard. A user logged in on a console
+/// can reach their own terminal through /dev/tty without access to tty0.
+pub fn keyboard(console: Option<&OsStr>) -> io::Result<Console> {
+    search(
+        console,
+        || keyboard_stdin().ok(),
+        |path| keyboard_at(path).ok(),
+    )
+    .map_err(io::Error::other)
+}
+
+fn search<T>(
+    console: Option<&OsStr>,
+    stdin: impl FnOnce() -> Option<T>,
+    open: impl Fn(&OsStr) -> Option<T>,
+) -> Result<T, Unreachable> {
+    if let Some(path) = console {
+        return open(path).ok_or_else(|| Unreachable(Some(path.to_owned())));
+    }
+    stdin()
+        .or_else(|| open(OsStr::new("/dev/tty")))
+        .or_else(|| open(OsStr::new("/dev/tty0")))
+        .ok_or(Unreachable(None))
+}
+
 pub fn error(msg: &str) -> io::Error {
     io::Error::other(msg.to_owned())
 }
@@ -149,15 +176,10 @@ pub struct Args {
     pub operands: Vec<OsString>,
 }
 impl Args {
-    /// The -C device, or else standard input or /dev/tty0, whichever is a
-    /// keyboard first.
+    /// The -C device, or else the first keyboard among standard input,
+    /// /dev/tty, and /dev/tty0 (see [`keyboard`]).
     pub fn device(&self) -> io::Result<Console> {
-        if let Some(path) = &self.console {
-            return keyboard_at(path);
-        }
-        keyboard_stdin()
-            .or_else(|_| keyboard_at(OsStr::new("/dev/tty0")))
-            .map_err(|_| unreachable(None))
+        keyboard(self.console.as_deref())
     }
     pub fn has(&self, b: u8) -> bool {
         self.flags.contains(&b)
@@ -268,5 +290,34 @@ pub fn command(
             };
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    #[test]
+    fn keyboard_search_order() {
+        // Without -C: standard input, then the controlling terminal, then
+        // the foreground console; the first keyboard wins.
+        let tried = RefCell::new(Vec::new());
+        let open = |path: &OsStr| {
+            tried.borrow_mut().push(path.to_owned());
+            (path == "/dev/tty").then_some(path.to_owned())
+        };
+        assert_eq!(search(None, || None, open).unwrap(), "/dev/tty");
+        assert_eq!(*tried.borrow(), ["/dev/tty"]);
+        tried.borrow_mut().clear();
+        let none = search(None, || None, |p: &OsStr| open(p).filter(|_| false));
+        assert_eq!(none.unwrap_err().message(), Unreachable(None).message());
+        assert_eq!(*tried.borrow(), ["/dev/tty", "/dev/tty0"]);
+        // A named device is the only one tried, and its bytes are kept.
+        tried.borrow_mut().clear();
+        let named = OsStr::from_bytes(b"/dev/\xff");
+        let err = search(Some(named), || Some(OsString::new()), open).unwrap_err();
+        assert_eq!(err.message(), b"Couldn't open /dev/\xff");
+        assert_eq!(*tried.borrow(), [named]);
     }
 }
