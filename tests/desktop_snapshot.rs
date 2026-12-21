@@ -174,6 +174,27 @@ fn a_press_lands_on_the_exposed_part_and_never_on_a_window_over_it() {
 }
 
 #[test]
+fn a_title_press_is_clear_of_the_window_s_controls() {
+    // Under the alternate look the minimize control began at the title bar's middle, so a press
+    // there minimized the window instead of moving it (window-manager geometry/drag-move).
+    for sizes in SIZES {
+        let mut tree = sizes.desktop(&two(), "07:58:11 ET");
+        let at = |tree: &Tree, key: &str| tree.children.iter().position(|node| node.key == key).unwrap();
+        let [left, top, width, _] = tree.children[at(&tree, "title-2")].bounds;
+        let minimize = at(&tree, "minimize-2");
+        tree.children[minimize].bounds[0] = left + width / 2;
+        desktop_snapshot(&tree).unwrap();
+        let (x, y) = desktop_point(&tree, "title-2").unwrap();
+        let (x, y) = (i64::from(x), i64::from(y));
+        assert!(x >= left && x < left + width && y >= top, "({x}, {y}) is off the title bar");
+        for key in ["minimize-2", "close-2"] {
+            let [cx, cy, cw, ch] = tree.children[at(&tree, key)].bounds;
+            assert!(!(x >= cx && x < cx + cw && y >= cy && y < cy + ch), "the title press ({x}, {y}) is on {key}");
+        }
+    }
+}
+
+#[test]
 fn client_pixels_judge_only_what_the_client_shows() {
     for sizes in SIZES {
         let stack = two();

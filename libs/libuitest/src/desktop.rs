@@ -120,7 +120,13 @@ fn covers(tree: &Tree, key: &str) -> Result<Vec<[i64; 4]>, String> {
         None => None,
     };
     let above = |node: &Node| node.value["z"].as_u64().is_some_and(|other| z.is_none_or(|z| other > z));
+    // A part inside this one takes its own presses: a window's controls lie inside its title bar.
+    let [x, y, w, h] = target.bounds;
+    let siblings = tree.children.iter().filter(move |node| target.role != Role::Window && node.key != key
+        && node.parent.is_some() && node.parent == target.parent
+        && { let [nx, ny, nw, nh] = node.bounds; nx >= x && ny >= y && nx + nw <= x + w && ny + nh <= y + h });
     Ok(windows(tree).map(|(_, node)| node).filter(|node| visible(node) && above(node)).map(|node| node.bounds)
+        .chain(siblings.map(|node| node.bounds))
         .chain([node(tree, "appbar")?.bounds]).collect())
 }
 
