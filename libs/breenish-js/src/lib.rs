@@ -1072,6 +1072,37 @@ impl Context {
         self.visible_names.push(AllocString::from(obj_name));
     }
 
+    /// Register a global object with native methods and native property getters.
+    ///
+    /// Reading a getter's property calls its function with no arguments, so the
+    /// value is current at each read (`history.length`). Unlike
+    /// `register_native_object`, the functions are registered as `obj.name`,
+    /// which no identifier can name, so they add no bare globals such as `clear`.
+    pub fn register_native_object_with_getters(
+        &mut self,
+        obj_name: &str,
+        methods: &[(&str, NativeFn)],
+        getters: &[(&str, NativeFn)],
+    ) {
+        use object::JsObject;
+        use value::JsValue;
+
+        let mut obj = JsObject::new();
+        for &(method_name, func) in methods {
+            let native_idx = self.vm.register_native(&alloc::format!("{obj_name}.{method_name}"), func);
+            let obj_idx = self.vm.native_obj_indices[native_idx as usize];
+            obj.set(self.strings.intern(method_name), JsValue::object(obj_idx));
+        }
+        for &(property, func) in getters {
+            let native_idx = self.vm.register_native(&alloc::format!("{obj_name}.{property}"), func);
+            let getter_idx = self.vm.heap.alloc(JsObject::new_native_getter(native_idx));
+            obj.set(self.strings.intern(property), JsValue::object(getter_idx));
+        }
+        let heap_idx = self.vm.heap.alloc(obj);
+        self.vm.set_global_by_name(obj_name, JsValue::object(heap_idx), &mut self.strings);
+        self.visible_names.push(AllocString::from(obj_name));
+    }
+
     /// Evaluate a JavaScript source string.
     pub fn eval(&mut self, source: &str) -> JsResult<JsValue> {
         // Take ownership of the shared string pool so the compiler reuses it.

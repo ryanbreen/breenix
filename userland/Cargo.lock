@@ -209,6 +209,17 @@ name = "breengel-abi"
 version = "0.1.0"
 
 [[package]]
+name = "breenish-js"
+version = "0.1.0"
+
+[[package]]
+name = "bsh"
+version = "0.1.0"
+dependencies = [
+ "libbsh",
+]
+
+[[package]]
 name = "bsshd"
 version = "0.1.2"
 dependencies = [
@@ -3353,6 +3364,16 @@ dependencies = [
  "breengel-abi",
  "gpu-abi",
  "input-abi",
+]
+
+[[package]]
+name = "libbsh"
+version = "0.1.0"
+dependencies = [
+ "breenish-js",
+ "bu-locale",
+ "bu-sys",
+ "libbreenix",
 ]
 
 [[package]]

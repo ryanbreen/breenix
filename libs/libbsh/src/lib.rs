@@ -11,6 +11,9 @@
 mod bsh_completion;
 mod bsh_path;
 mod bsh_words;
+pub mod history;
+pub mod history_js;
+pub mod keys;
 
 use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
@@ -20,6 +23,7 @@ use breenish_js::object::{JsObject, ObjectHeap, ObjectKind};
 use breenish_js::string::StringPool;
 use breenish_js::value::JsValue;
 use breenish_js::Context;
+use keys::Key;
 use libbreenix::audio;
 use libbreenix::synth;
 
@@ -1189,6 +1193,9 @@ fn create_shell_context() -> Context {
         ("info", native_console_log as breenish_js::NativeFn),
     ]);
 
+    // history.length, get, entries, search and clear: the line editor's list
+    history_js::register(&mut ctx);
+
     // Register built-in objects
     ctx.register_promise_builtins();
     ctx.register_json_builtins();
@@ -1207,67 +1214,17 @@ fn print_fn(s: &str) {
 // Line editor with history and cursor movement
 // ---------------------------------------------------------------------------
 
-/// Result of reading a single key press from the terminal.
-enum Key {
-    /// A printable ASCII character or a non-ASCII byte
-    Char(u8),
-    /// Enter / Return
-    Enter,
-    /// Backspace (0x7F or 0x08)
-    Backspace,
-    /// Escape sequence: arrow up
-    Up,
-    /// Escape sequence: arrow down
-    Down,
-    /// Escape sequence: arrow left
-    Left,
-    /// Escape sequence: arrow right
-    Right,
-    /// Home key (ESC [ H)
-    Home,
-    /// End key (ESC [ F)
-    End,
-    /// Delete key (ESC [ 3 ~)
-    Delete,
-    /// Ctrl+A - move to start of line
-    CtrlA,
-    /// Ctrl+C - cancel current line
-    CtrlC,
-    /// Ctrl+D - EOF on empty line
-    CtrlD,
-    /// Ctrl+E - move to end of line
-    CtrlE,
-    /// Ctrl+K - kill to end of line
-    CtrlK,
-    /// Ctrl+U - kill to start of line
-    CtrlU,
-    /// Ctrl+W - delete word before cursor
-    CtrlW,
-    /// Tab key - trigger completion
-    Tab,
-    /// End of file (read returned 0 bytes)
-    Eof,
-    /// Unknown or unhandled key
-    Unknown,
-}
-
 /// Interactive line editor with history support, cursor movement, and editing.
 ///
-/// Handles raw terminal I/O, ANSI escape sequences, and maintains command
-/// history across invocations.
+/// Handles raw terminal I/O and ANSI escape sequences. Up and Down browse the
+/// shell's history list (history_js), which the `history` object also reads.
 struct LineEditor {
     /// Current line buffer
     buffer: Vec<u8>,
     /// Cursor position within the buffer (byte offset)
     cursor: usize,
-    /// Command history (oldest first)
-    history: Vec<Vec<u8>>,
-    /// Current position in history during navigation.
-    /// `history.len()` means we are editing a new line (not in history).
-    history_pos: usize,
-    /// Saved line content when the user navigates into history so we can
-    /// restore it when they come back to the bottom.
-    saved_line: Vec<u8>,
+    /// Position while Up and Down browse the history.
+    browse: history::Browse,
     /// Original terminal attributes, saved on entry to raw mode.
     orig_termios: Option<libbreenix::termios::Termios>,
 }
@@ -1277,9 +1234,7 @@ impl LineEditor {
         LineEditor {
             buffer: Vec::new(),
             cursor: 0,
-            history: Vec::new(),
-            history_pos: 0,
-            saved_line: Vec::new(),
+            browse: history::Browse::default(),
             orig_termios: None,
         }
     }
@@ -1340,82 +1295,7 @@ impl LineEditor {
 
     /// Read a single key press, decoding multi-byte escape sequences.
     fn read_key() -> Key {
-        let byte = match Self::read_byte() {
-            Some(b) => b,
-            None => return Key::Eof,
-        };
-
-        match byte {
-            // Ctrl+A
-            0x01 => Key::CtrlA,
-            // Ctrl+C
-            0x03 => Key::CtrlC,
-            // Ctrl+D
-            0x04 => Key::CtrlD,
-            // Ctrl+E
-            0x05 => Key::CtrlE,
-            // Tab
-            0x09 => Key::Tab,
-            // Ctrl+K
-            0x0B => Key::CtrlK,
-            // Ctrl+U
-            0x15 => Key::CtrlU,
-            // Ctrl+W
-            0x17 => Key::CtrlW,
-            // Enter (carriage return)
-            b'\r' | b'\n' => Key::Enter,
-            // Backspace (DEL or BS)
-            0x7F | 0x08 => Key::Backspace,
-            // Escape - start of escape sequence
-            0x1B => Self::read_escape_sequence(),
-            // Printable ASCII or a byte of a filename
-            0x20..=0x7E | 0x80..=0xff => Key::Char(byte),
-            _ => Key::Unknown,
-        }
-    }
-
-    /// Parse an escape sequence after the initial ESC byte.
-    fn read_escape_sequence() -> Key {
-        let b1 = match Self::read_byte() {
-            Some(b) => b,
-            None => return Key::Unknown,
-        };
-
-        if b1 != b'[' {
-            return Key::Unknown;
-        }
-
-        let b2 = match Self::read_byte() {
-            Some(b) => b,
-            None => return Key::Unknown,
-        };
-
-        match b2 {
-            b'A' => Key::Up,
-            b'B' => Key::Down,
-            b'C' => Key::Right,
-            b'D' => Key::Left,
-            b'H' => Key::Home,
-            b'F' => Key::End,
-            // ESC [ 1 ~ (Home alternate) or ESC [ 3 ~ (Delete) or ESC [ 4 ~ (End alternate)
-            b'1' | b'3' | b'4' => {
-                let b3 = match Self::read_byte() {
-                    Some(b) => b,
-                    None => return Key::Unknown,
-                };
-                if b3 == b'~' {
-                    match b2 {
-                        b'1' => Key::Home,
-                        b'3' => Key::Delete,
-                        b'4' => Key::End,
-                        _ => Key::Unknown,
-                    }
-                } else {
-                    Key::Unknown
-                }
-            }
-            _ => Key::Unknown,
-        }
+        keys::decode(&mut Self::read_byte)
     }
 
     /// Write raw bytes to stdout (used for terminal control).
@@ -1554,50 +1434,27 @@ impl LineEditor {
         self.cursor = self.buffer.len();
     }
 
-    /// Navigate up in history (older entries).
+    /// Up: show the next older history entry.
     fn history_up(&mut self) {
-        if self.history.is_empty() {
-            return;
-        }
-        if self.history_pos == self.history.len() {
-            // Save the current line before entering history
-            self.saved_line.clone_from(&self.buffer);
-        }
-        if self.history_pos > 0 {
-            self.history_pos -= 1;
-            let entry = self.history[self.history_pos].clone();
+        let (browse, line) = (&mut self.browse, &self.buffer);
+        if let Some(entry) = history_js::with(|h| browse.up(h.entries(), line)) {
             self.set_buffer(&entry);
         }
     }
 
-    /// Navigate down in history (newer entries).
+    /// Down: show the next newer entry, and after the newest the edited line.
     fn history_down(&mut self) {
-        if self.history_pos >= self.history.len() {
-            return;
-        }
-        self.history_pos += 1;
-        if self.history_pos == self.history.len() {
-            // Back to the line being edited
-            let saved = self.saved_line.clone();
-            self.set_buffer(&saved);
-        } else {
-            let entry = self.history[self.history_pos].clone();
+        let browse = &mut self.browse;
+        if let Some(entry) = history_js::with(|h| browse.down(h.entries())) {
             self.set_buffer(&entry);
         }
     }
 
-    /// Add a completed line to the history, avoiding consecutive duplicates.
-    fn add_to_history(&mut self, line: &[u8]) {
-        if line.is_empty() {
-            return;
-        }
-        // Don't add if it's the same as the last entry
-        if let Some(last) = self.history.last() {
-            if last == line {
-                return;
-            }
-        }
-        self.history.push(line.to_vec());
+    /// Ctrl+C: drop the line being edited and stop browsing the history.
+    fn cancel_line(&mut self) {
+        self.buffer.clear();
+        self.cursor = 0;
+        self.browse = history::Browse::default();
     }
 
     /// Read a complete line from the user with full editing support.
@@ -1607,8 +1464,7 @@ impl LineEditor {
     fn read_line(&mut self, prompt: &str, global_names: &[String]) -> Option<Vec<u8>> {
         self.buffer.clear();
         self.cursor = 0;
-        self.history_pos = self.history.len();
-        self.saved_line.clear();
+        self.browse = history::Browse::default();
 
         self.enable_raw_mode();
 
@@ -1643,8 +1499,7 @@ impl LineEditor {
                     // Clear current line, print ^C and a new prompt
                     Self::write_out(b"^C\r\n");
                     Self::flush_out();
-                    self.buffer.clear();
-                    self.cursor = 0;
+                    self.cancel_line();
                     Self::write_out(prompt.as_bytes());
                     Self::flush_out();
                 }
@@ -1764,9 +1619,16 @@ fn run_repl() {
     let _ = io::stdout().write_all(b"breenish v0.5.0 -- ECMAScript shell for Breenix\n");
     let _ = io::stdout().flush();
 
+    // Only a person at a terminal saves history; a script piped to bsh does not.
+    if libbreenix::termios::isatty(libbreenix::types::Fd::STDIN) {
+        if let Some(home) = std::env::var_os("HOME") {
+            history_js::with(|h| *h = history::History::open(std::path::Path::new(&home)));
+        }
+    }
     let mut editor = LineEditor::new();
 
     loop {
+        history_js::with(history::History::finish);
         // Show current directory in prompt
         let prompt = match get_short_cwd() {
             Some(cwd) => format!("bsh {}> ", cwd),
@@ -1786,7 +1648,7 @@ fn run_repl() {
         if line.is_empty() {
             continue;
         }
-        editor.add_to_history(line);
+        history_js::with(|h| h.add(line));
         let Ok(line) = std::str::from_utf8(line) else {
             // JavaScript strings cannot represent arbitrary argument bytes.
             if let Err(error) = run_byte_command(line) {
@@ -2469,7 +2331,7 @@ fn native_jobs(_args: &[JsValue], _strings: &mut StringPool, _heap: &mut ObjectH
     Ok(JsValue::undefined())
 }
 
-fn main() {
+pub fn main() {
     let ign = libbreenix::signal::Sigaction::ignore();
     for sig in JOB_STOP_SIGNALS {
         let _ = libbreenix::signal::sigaction(sig, Some(&ign), None);
@@ -2495,5 +2357,33 @@ fn main() {
     } else {
         let _ = io::stderr().write_all(b"Usage: bsh [script.js | -e 'code' | -c 'command']\n");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{history_js, LineEditor};
+
+    #[test]
+    fn ctrl_c_ends_history_browsing() {
+        history_js::with(|h| {
+            for line in [&b"one"[..], b"two", b"three"] {
+                h.add(line);
+                h.finish();
+            }
+        });
+        let mut editor = LineEditor::new();
+        editor.set_buffer(b"draft");
+        editor.history_up();
+        editor.history_up();
+        assert_eq!(editor.buffer, b"two");
+        editor.cancel_line();
+        assert!(editor.buffer.is_empty() && editor.cursor == 0);
+        // Down after Ctrl+C does not bring back the cancelled draft.
+        editor.history_down();
+        assert!(editor.buffer.is_empty(), "Down restored {:?}", editor.buffer);
+        // Up after Ctrl+C starts again from the newest entry.
+        editor.history_up();
+        assert_eq!(editor.buffer, b"three");
     }
 }
