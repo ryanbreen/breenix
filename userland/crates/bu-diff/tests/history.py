@@ -1,4 +1,9 @@
-"""Run from the checkout root with a scratch directory and bcapture."""
+"""Run from the checkout root with a scratch directory and bcapture.
+
+The revisions are the fixture data/history.tar.xz beside this file: 600 Rust file
+pairs, each the contents before and after one modifying commit, as members
+NNN/before and NNN/after (see the crate's README).
+"""
 import json
 import os
 from collections import Counter
@@ -8,33 +13,21 @@ import random
 import re
 import subprocess
 import sys
+import tarfile
 
 root = Path(sys.argv[1])
-base = '758cc80290de'
+fixture = Path(__file__).resolve().parent / 'data' / 'history.tar.xz'
 
 
 def revisions():
-    raw = subprocess.check_output([
-        'git', 'log', base, '--no-merges', '--format=', '--raw', '--no-abbrev',
-        '--diff-filter=M', '--no-renames', '--', 'userland/**/*.rs',
-        'xtask/src/*.rs', 'tools/bdev/src/*.rs', 'tools/bcapture/src/*.rs',
-        'userspace/programs/*.rs'])
-    pairs = []
-    for row in raw.splitlines():
-        if row.startswith(b':'):
-            pairs.append(row.split()[2:4])
-    ids = list(dict.fromkeys(blob for pair in pairs[:600] for blob in pair))
-    batch = subprocess.check_output(['git', 'cat-file', '--batch'],
-                                    input=b'\n'.join(ids) + b'\n')
-    blobs = {}
-    pos = 0
-    for blob in ids:
-        end = batch.index(b'\n', pos)
-        size = int(batch[pos:end].split()[-1])
-        blobs[blob] = batch[end+1:end+1+size]
-        pos = end + size + 2
-    assert len(pairs) >= 600
-    return [(blobs[a], blobs[b]) for a, b in pairs[:600]]
+    files = {}
+    with tarfile.open(fixture, 'r:xz') as tar:
+        for member in tar:
+            if member.isfile():
+                files[member.name] = tar.extractfile(member).read()
+    pairs = [(files[f'{i:03d}/before'], files[f'{i:03d}/after']) for i in range(600)]
+    assert len(files) == 2 * len(pairs)
+    return pairs
 
 
 def capture(tool, cases):

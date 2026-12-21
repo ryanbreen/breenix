@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 use bu_netcfg::*;
 use std::{io::Write, net::IpAddr};
 const HELP: &str = "Usage: ifconfig [-a] [IFACE]

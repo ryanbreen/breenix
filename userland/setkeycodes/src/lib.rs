@@ -1,4 +1,5 @@
 //! setkeycodes(8), E0 encoding and fixed positions per console contract §9.3.
+#![forbid(unsafe_code)]
 use bu_keyboard::*;
 use std::{io, process::ExitCode};
 

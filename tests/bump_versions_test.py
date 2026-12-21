@@ -3,7 +3,6 @@
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import sys
@@ -18,7 +17,9 @@ SCRIPT = Path(__file__).resolve().parents[1] / "scripts/bump-versions.py"
 RECORD = "userland/VERSIONS-BASE"
 
 
-class BumpVersionsTest(unittest.TestCase):
+class Tree(unittest.TestCase):
+    """A small workspace in a scratch repository, and bump-versions.py run on it."""
+
     def setUp(self):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -104,6 +105,8 @@ edition = "2021"
                 found[manifest["package"]["name"]] = manifest["package"]["version"]
         return found
 
+
+class BumpVersionsTest(Tree):
     def test_a_shared_change_raises_only_the_commands_built_from_it(self):
         self.write("userland/crates/bu-shared/src/lib.rs", "pub const A: u8 = 1;\n")
         self.write("docs/notes.md", "No package holds this file.\n")
@@ -143,23 +146,6 @@ edition = "2021"
         self.commit()
         self.assertEqual(self.rows(base), [
             [name, "0.1.0", "0.1.1", "userland/Cargo.toml"] for name in ("alias", "bu", "one")])
-
-    def test_a_font_embedded_in_btest_raises_btest(self):
-        source = (SCRIPT.parents[1] / "userland/btest/src/display.rs").read_text()
-        fonts = re.findall(r'include_bytes!\("\.\./\.\./(setfont/[^"]+)"\)', source)
-        self.assertEqual(len(fonts), 2)
-        root = self.root / "userland/Cargo.toml"
-        root.write_text(root.read_text().replace('"one"', '"one", "btest", "setfont"'))
-        self.package("userland/btest", "main")
-        self.package("userland/setfont", "main")
-        self.cargo("update", "--workspace", "--offline")
-        base = self.commit()
-        for font in fonts:
-            self.write(f"userland/{font}", "new glyphs")
-        self.commit()
-        paths = " ".join(sorted(f"userland/{font}" for font in fonts))
-        self.assertEqual(self.rows(base), [
-            [name, "0.1.0", "0.1.1", paths] for name in ("btest", "setfont")])
 
     def test_a_version_the_tool_did_not_raise_counts_as_a_change(self):
         for directory in ("crates/bu-shared", "two"):

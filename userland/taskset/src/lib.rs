@@ -1,4 +1,5 @@
 //! taskset(1)
+#![forbid(unsafe_code)]
 use bu_opt::{Arg::*, Spec};
 use bu_sched::{execute, number, threads};
 use bu_sys::klog::*;

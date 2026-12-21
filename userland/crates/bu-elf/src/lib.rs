@@ -1,4 +1,5 @@
 //! ELF64 little-endian objects, System V gABI chapters 4 and 5.
+#![forbid(unsafe_code)]
 #[derive(Clone, Debug, Default)]
 pub struct Section<'a> {
     pub name: &'a [u8],

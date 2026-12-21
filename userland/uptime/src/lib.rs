@@ -1,4 +1,5 @@
 //! uptime(1), proc_uptime(5) and proc_loadavg(5).
+#![forbid(unsafe_code)]
 use bu_proc::Proc;
 use bu_time::{Timestamp, Zone};
 use std::time::SystemTime;

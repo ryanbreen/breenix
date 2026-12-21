@@ -1,5 +1,6 @@
 //! openvt(1). The parent retains the original console for -sw and for
 //! failed launches. No descriptor ever requests a session takeover.
+#![forbid(unsafe_code)]
 use bu_run::{fail, Flag, Required, Spec};
 use bu_sys::{identity::session, launch};
 use bu_vt as vt;

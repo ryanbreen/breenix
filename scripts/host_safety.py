@@ -57,10 +57,17 @@ def check_core():
             raise ValueError(f"refusing portable core on {target}: closure includes libbreenix")
 
 
+# The replay probes, by the name breplay stages them under: the package's manifest. Breenix
+# keeps a copy of this file, and its copy loses the marked line at the cut, when
+# tools/breplay moves to Wonderland (scripts/wonderland-import.py --cut).
+PROBES = {}
+PROBES["probe"] = ROOT / "tools/breplay/Cargo.toml"  # wonderland: cut
+
+
 def replay(package, staged, original):
     target = native_target()
-    probe = package == "probe"
-    manifest = ROOT / ("tools/breplay" if probe else "userland") / "Cargo.toml"
+    probe = package in PROBES
+    manifest = PROBES[package] if probe else ROOT / "userland/Cargo.toml"
     selection = ["--manifest-path", str(manifest), "-p", "breplay" if probe else package]
     if linked(target, selection, tests=probe):
         raise ValueError(f"refusing {package} on {target}: closure includes libbreenix")

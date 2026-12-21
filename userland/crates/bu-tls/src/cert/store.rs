@@ -149,7 +149,7 @@ fn empty_store_explains_refusal() {
 fn bundled_anchors() {
     let mut roots = Vec::new();
     import(
-        include_bytes!("../../../../../libs/libbreenix/src/x509/ca-certificates.der"),
+        include_bytes!("../../tests/data/ca-certificates.der"),
         &mut roots,
     );
     let count = |size| {

@@ -115,6 +115,66 @@ fn option_map_respects_clusters_values_aliases_and_raw_bytes() {
 }
 
 #[test]
+fn option_map_takes_a_host_repositorys_rows_on_stdin() {
+    // A repository that builds commands of its own (Breenix's init, setconsole, and
+    // setlogcons) keeps their rows itself and hands them over with --extra-rows. The
+    // operand forms follow the row that declares them, not a list of program names.
+    use std::io::Write;
+    let dir = env::temp_dir().join(format!("option-map-rows-{}", std::process::id()));
+    fs::create_dir_all(dir.join("golden")).unwrap();
+    for case in ["level", "select", "bad"] {
+        let status = if case == "bad" { "1\n" } else { "0\n" };
+        fs::write(dir.join(format!("golden/{case}.status")), status).unwrap();
+    }
+    fs::write(
+        dir.join("manifest.json"),
+        r#"{
+        "format":1,"program":"fixture-console","binary":"fixture-console","cases":[
+        {"id":"level","source":"manual","argv":["q"]},
+        {"id":"select","source":"manual","argv":["-C","{other}","7"]},
+        {"id":"bad","source":"manual","argv":["-r","x"]}]}"#,
+    )
+    .unwrap();
+    let rows = "#witness\tfixture-console\t-r\tbad\t-r\tx\n\
+                fixture-console\t@vt\t-C:,--console: -r,--reset @level @vt @device\n";
+    let run = |extra: bool| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_breplay"));
+        command.arg("--option-map");
+        if extra {
+            command.arg("--extra-rows");
+        }
+        let mut child = command
+            .arg(&dir)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(rows.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let without = run(false);
+    let with = run(true);
+    fs::remove_dir_all(dir).unwrap();
+    assert!(!without.status.success());
+    assert!(String::from_utf8_lossy(&without.stderr).contains("no option inventory"));
+    assert!(
+        with.status.success(),
+        "{}",
+        String::from_utf8_lossy(&with.stderr)
+    );
+    assert_eq!(
+        String::from_utf8(with.stdout).unwrap().trim(),
+        r#"{"bad":["-r"],"level":["@device","@level"],"select":["-C","@device","@vt"]}"#
+    );
+}
+
+#[test]
 fn echo_operands_do_not_count_as_switches() {
     let result = Command::new(env!("CARGO_BIN_EXE_breplay"))
         .args(["--option-map", "../../userland/echo/suite"])
@@ -243,13 +303,11 @@ fn console_operands_follow_options_and_their_values() {
     for (program, evidence) in [
         ("chvt", r#""switch":["@vt"]"#),
         ("deallocvt", r#""release":["-C","@vt"]"#),
-        ("setlogcons", r#""select":["-C","@vt"]"#),
         ("setfont", r#""save-load":["-C","-O","@font"]"#),
         ("setkeycodes", r#""extended":["@scancode-keycode"]"#),
         ("fbset", r#""database":["-db","-x","@mode"]"#),
         ("fbset", r#""mode":["@mode"]"#),
         ("loadkeys", r#""overlay":["@map"]"#),
-        ("setconsole", r#""route":["@device"]"#),
         // The probe's status 23 needs the keys sent to the terminal -s showed.
         ("openvt", r#""switch-wait":["-c","-s","-w"]"#),
     ] {

@@ -1,4 +1,5 @@
 //! util-linux fallocate(1). Keep the allocation operation on the opened inode.
+#![forbid(unsafe_code)]
 use bu_opt::{Arg, Parsed, Spec};
 use std::{
     ffi::OsString,

@@ -54,7 +54,7 @@ def main(image, binary, driver, *args):
     if dirty:
         print("no record: the checkout has changes", file=sys.stderr)
     else:
-        print(f"record: {save_acid(record).relative_to(ROOT)}", file=sys.stderr)
+        print(f"record: {save_acid(record)}", file=sys.stderr)
     return result.returncode
 
 

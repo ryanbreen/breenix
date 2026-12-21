@@ -65,7 +65,9 @@ table at `records/HOST-ARCH-FORM.tsv`, for example
 `records/linux-aarch64-bu/gzip.json`. Review a record before publishing it,
 because failure text can contain local paths.
 
-`speed` takes `results.json` files from [speedbench](../../tools/speedbench/README.md).
+`speed` takes `results.json` files from Breenix's speedbench (its `tools/speedbench`).
+The page scores the default-thread rows of `scripts/speedbench-rows.tsv`, the row table
+both repositories keep.
 The page applies the release bar: the interval's upper end is at most 1.20
 and the output is at most 101% of the reference's size. `artifacts` takes a
 directory of built binaries and records each length and SHA-256.
@@ -114,10 +116,12 @@ them, the exit status is 0 when it has no `.ec` file, and a case has 5 seconds. 
 page says so and links the runner. It refuses a Smoosh score from a record of
 format 1, which followed another rule.
 
-`scripts/shell-acid.py` writes these records to
-`docs/portable/releases/COMMIT/shell-acid/`, where COMMIT is the first eight
-digits of the commit it ran. [The battery's README](../../tests/shell-acid/README.md)
-describes the suites and the scoring.
+The battery is Breenix's: its `scripts/shell-acid.py` writes these records to
+`~/Library/Caches/breenix-wonderland/records/COMMIT/shell-acid/`, through its copy of
+`scripts/release_records.py`. A release copies that folder to
+`docs/portable/releases/COMMIT/shell-acid/` here, where COMMIT is the first eight
+digits of the commit it ran. Breenix's `tests/shell-acid/README.md` describes the
+suites and the scoring.
 
 ## Saving records
 
@@ -136,17 +140,22 @@ an existing record. Keep the pipeline status, since the runner also reports
 failed comparisons in JSON. Saved case details retain only recognized
 unsupported reasons. Inspect the original runner output for diagnostics.
 
-For a guest, use the saved btest summary that bdev collected. To produce a
-five-column case table for the manifest, run
+For a Breenix guest, use the saved btest summary that bdev collected. Breenix
+converts it in its own tree, with a module that imports `release_records.py`.
+To produce a five-column case table for the manifest, run this in Breenix:
 
 ```sh
-nice -n 15 python3 scripts/release_records.py --btest PATH/TO/summary.json > PATH/TO/cases.tsv
+nice -n 15 python3 scripts/release_records_guest.py --btest PATH/TO/summary.json > PATH/TO/cases.tsv
 ```
 
 Add `--arch aarch64` or `--arch x86_64` to also save per-command JSON with
 option evidence. The form must match the summary. This requires
-the guest's source commit checked out locally. The converter builds the
-guarded native breplay and reads the suite declarations. It uses the
+the guest's source commit checked out locally: pass that Breenix checkout as
+`--breenix DIR`. The converter builds this checkout's guarded native breplay,
+which must have no local changes, and reads the suite declarations from the
+Breenix checkout. breplay's inventory leaves out the commands Breenix owns, so
+the converter hands breplay Breenix's own rows for them on standard input, with
+`--option-map --extra-rows`. It uses the
 commit in the guest tree stamp, maps case errors to failures, and rejects
 dirty stamps, cached passes without cases, and inconsistent summaries.
 Use the cached JSON for option coverage. A case table alone has no option data.
@@ -154,7 +163,7 @@ Use the cached JSON for option coverage. A case table alone has no option data.
 Add `--form bu` for a run through the links, which is a summary from
 `bdev test --links DIR`. That run measures an installed file, and the tree
 stamp does not say what it was built from. So the converter also requires
-`--arch`, a checkout without local changes, and that architecture's guest
+`--arch`, a Breenix checkout without local changes, and that architecture's guest
 programs built there with `userspace/programs/build.sh`. It refuses the run
 unless the build record matches the checkout's sources and its `bu.elf` has
 the SHA-256 that the run measured. The cached JSON keeps that digest as `binary`.

@@ -1,4 +1,5 @@
 //! Interactive time zone selection. Only the confirmed TZ value goes to stdout.
+#![forbid(unsafe_code)]
 mod coord;
 use bu_diag::Diagnostics;
 use bu_opt::{Arg, Spec};

@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 use bu_elf::{cli::*, Elf};
 use std::{ffi::OsString, io::Write, process::ExitCode};
 pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {

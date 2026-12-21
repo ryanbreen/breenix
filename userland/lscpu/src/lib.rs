@@ -1,4 +1,5 @@
 //! lscpu(1)
+#![forbid(unsafe_code)]
 mod output;
 use std::io::IsTerminal;
 use std::{collections::BTreeMap, path::Path};

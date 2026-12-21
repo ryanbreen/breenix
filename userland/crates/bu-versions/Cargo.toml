@@ -66,7 +66,9 @@ column = { path = "../../column" }
 comm = { path = "../../comm" }
 cp = { path = "../../cp" }
 cpio = { path = "../../cpio" }
+crond = { path = "../../crond" }
 cronnext = { path = "../../cronnext" }
+crontab = { path = "../../crontab" }
 csplit = { path = "../../csplit" }
 curl = { path = "../../curl" }
 cut = { path = "../../cut" }
@@ -156,6 +158,7 @@ grpunconv = { path = "../../grpunconv" }
 gunzip = { path = "../../gunzip" }
 gzexe = { path = "../../gzexe" }
 gzip = { path = "../../gzip" }
+halt = { path = "../../halt" }
 hardlink = { path = "../../hardlink" }
 hd = { path = "../../hd" }
 head = { path = "../../head" }
@@ -186,6 +189,7 @@ join = { path = "../../join" }
 kbd_mode = { path = "../../kbd_mode" }
 kill = { path = "../../kill" }
 killall = { path = "../../killall" }
+killall5 = { path = "../../killall5" }
 klogd = { path = "../../klogd" }
 last = { path = "../../last" }
 lastb = { path = "../../lastb" }
@@ -277,6 +281,7 @@ ping = { path = "../../ping" }
 pinky = { path = "../../pinky" }
 pkill = { path = "../../pkill" }
 pmap = { path = "../../pmap" }
+poweroff = { path = "../../poweroff" }
 pr = { path = "../../pr" }
 printenv = { path = "../../printenv" }
 printf = { path = "../../printf" }
@@ -297,6 +302,7 @@ rdate = { path = "../../rdate" }
 readelf = { path = "../../readelf" }
 readlink = { path = "../../readlink" }
 realpath = { path = "../../realpath" }
+reboot = { path = "../../reboot" }
 red = { path = "../../red" }
 rename = { path = "../../rename" }
 renice = { path = "../../renice" }
@@ -309,6 +315,7 @@ rmdir = { path = "../../rmdir" }
 rnano = { path = "../../rnano" }
 route = { path = "../../route" }
 run-parts = { path = "../../run-parts" }
+runlevel = { path = "../../runlevel" }
 runuser = { path = "../../runuser" }
 sa1 = { path = "../../sa1" }
 sa2 = { path = "../../sa2" }
@@ -338,6 +345,7 @@ sha512sum = { path = "../../sha512sum" }
 showkey = { path = "../../showkey" }
 shred = { path = "../../shred" }
 shuf = { path = "../../shuf" }
+shutdown = { path = "../../shutdown" }
 size = { path = "../../size" }
 skill = { path = "../../skill" }
 slabtop = { path = "../../slabtop" }
@@ -348,6 +356,7 @@ sort = { path = "../../sort" }
 split = { path = "../../split" }
 ss = { path = "../../ss" }
 sshd = { path = "../../sshd" }
+start-stop-daemon = { path = "../../start-stop-daemon" }
 stat = { path = "../../stat" }
 stdbuf = { path = "../../stdbuf" }
 strings = { path = "../../strings" }
@@ -425,6 +434,7 @@ vmstat = { path = "../../vmstat" }
 w = { path = "../../w" }
 wall = { path = "../../wall" }
 watch = { path = "../../watch" }
+watchdog = { path = "../../watchdog" }
 wc = { path = "../../wc" }
 wget = { path = "../../wget" }
 whereis = { path = "../../whereis" }
@@ -464,55 +474,27 @@ zstdless = { path = "../../zstdless" }
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 battery = { path = "../../battery" }
 cron = { path = "../../cron" }
-crond = { path = "../../crond" }
-crontab = { path = "../../crontab" }
 expiry = { path = "../../expiry" }
 fadvise = { path = "../../fadvise" }
 fixtured = { path = "../../fixtured" }
-halt = { path = "../../halt" }
-init = { path = "../../init" }
 ipcmk = { path = "../../ipcmk" }
-killall5 = { path = "../../killall5" }
 logoutd = { path = "../../logoutd" }
 lsclocks = { path = "../../lsclocks" }
 lslogins = { path = "../../lslogins" }
-poweroff = { path = "../../poweroff" }
 prlimit = { path = "../../prlimit" }
-reboot = { path = "../../reboot" }
-runlevel = { path = "../../runlevel" }
-setconsole = { path = "../../setconsole" }
-setlogcons = { path = "../../setlogcons" }
-shutdown = { path = "../../shutdown" }
-start-stop-daemon = { path = "../../start-stop-daemon" }
 switch_root = { path = "../../switch_root" }
 telinit = { path = "../../telinit" }
-watchdog = { path = "../../watchdog" }
 
 [target.'cfg(any(target_os = "linux", target_os = "breenix"))'.dev-dependencies]
 battery = { path = "../../battery" }
-bbench = { path = "../../bbench" }
-btest = { path = "../../btest" }
 cron = { path = "../../cron" }
-crond = { path = "../../crond" }
-crontab = { path = "../../crontab" }
 expiry = { path = "../../expiry" }
 fadvise = { path = "../../fadvise" }
 fixtured = { path = "../../fixtured" }
-halt = { path = "../../halt" }
-init = { path = "../../init" }
 ipcmk = { path = "../../ipcmk" }
-killall5 = { path = "../../killall5" }
 logoutd = { path = "../../logoutd" }
 lsclocks = { path = "../../lsclocks" }
 lslogins = { path = "../../lslogins" }
-poweroff = { path = "../../poweroff" }
 prlimit = { path = "../../prlimit" }
-reboot = { path = "../../reboot" }
-runlevel = { path = "../../runlevel" }
-setconsole = { path = "../../setconsole" }
-setlogcons = { path = "../../setlogcons" }
-shutdown = { path = "../../shutdown" }
-start-stop-daemon = { path = "../../start-stop-daemon" }
 switch_root = { path = "../../switch_root" }
 telinit = { path = "../../telinit" }
-watchdog = { path = "../../watchdog" }

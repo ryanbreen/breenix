@@ -225,6 +225,17 @@ name = "breenish-js"
 version = "0.1.0"
 
 [[package]]
+name = "breenix-versions"
+version = "0.1.0"
+dependencies = [
+ "bbench",
+ "btest",
+ "init",
+ "setconsole",
+ "setlogcons",
+]
+
+[[package]]
 name = "bsh"
 version = "0.1.0"
 dependencies = [
@@ -1054,7 +1065,6 @@ name = "bu-machine"
 version = "0.1.0"
 dependencies = [
  "bu-sys",
- "libbreenix",
 ]
 
 [[package]]
@@ -1302,14 +1312,12 @@ dependencies = [
  "basename",
  "basenc",
  "battery",
- "bbench",
  "bc",
  "beep",
  "bits",
  "blkid",
  "blockdev",
  "bracket",
- "btest",
  "bunzip2",
  "bzcat",
  "bzip2",
@@ -1453,7 +1461,6 @@ dependencies = [
  "inetd",
  "infocmp",
  "infotocap",
- "init",
  "install",
  "ionice",
  "iostat",
@@ -1612,11 +1619,9 @@ dependencies = [
  "sed",
  "sendmail",
  "seq",
- "setconsole",
  "setfattr",
  "setfont",
  "setkeycodes",
- "setlogcons",
  "setpgid",
  "setsid",
  "setterm",
