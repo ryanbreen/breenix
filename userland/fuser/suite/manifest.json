@@ -22,12 +22,20 @@
     },
     {
       "id": "udp",
-      "argv": ["-n", "udp", "80"],
+      "argv": [
+        "-n",
+        "udp",
+        "80"
+      ],
       "source": "gnu"
     },
     {
       "id": "service",
-      "argv": ["-n", "tcp", "unassigned-fixture-service"],
+      "argv": [
+        "-n",
+        "tcp",
+        "unassigned-fixture-service"
+      ],
       "source": "gnu"
     },
     {
@@ -40,6 +48,43 @@
       "env": {
         "BTEST_PROCESS": "9"
       }
+    },
+    {
+      "id": "mount",
+      "argv": [
+        "-s",
+        "-m",
+        "{fixture_exe}"
+      ],
+      "source": "manual",
+      "env": {
+        "BTEST_PROCESS": "alive"
+      }
+    },
+    {
+      "id": "namespace-file",
+      "argv": [
+        "-s",
+        "-n",
+        "file",
+        "{fixture_exe}"
+      ],
+      "source": "manual",
+      "env": {
+        "BTEST_PROCESS": "alive"
+      }
+    },
+    {
+      "id": "verbose",
+      "argv": [
+        "-v",
+        "{fixture_exe}"
+      ],
+      "source": "manual",
+      "env": {
+        "BTEST_PROCESS": "alive"
+      },
+      "stdout_prefix_bytes": 1
     }
   ]
 }

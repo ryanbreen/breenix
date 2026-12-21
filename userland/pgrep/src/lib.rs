@@ -64,7 +64,9 @@ fn signal(raw: &[u8]) -> Option<i32> {
         b"POLL" => Some(SIGIO),
         b"CLD" => Some(SIGCHLD),
         b"IOT" => Some(SIGABRT),
-        _ => (SIGHUP..=LAST_NAMED).find(|&n| signame(n).as_bytes().strip_prefix(b"SIG") == Some(key)),
+        _ => {
+            (SIGHUP..=LAST_NAMED).find(|&n| signame(n).as_bytes().strip_prefix(b"SIG") == Some(key))
+        }
     }
 }
 
@@ -227,7 +229,7 @@ fn parse_args<'a>(name: &str, args: &'a [OsString]) -> Result<(Parsed<'a>, i32),
     let mut table = if all {
         killall::options()
     } else {
-        select::options()
+        select::options(name == "pgrep")
     };
     table.extend(COMMON);
     if name != "pkill" && !all {

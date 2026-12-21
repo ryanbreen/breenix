@@ -5,9 +5,16 @@
   "cases": [
     {
       "id": "range",
-      "argv": ["-x", "-A", "0,0", "{pid}"],
+      "argv": [
+        "-x",
+        "-A",
+        "0,0",
+        "{pid}"
+      ],
       "source": "manual",
-      "env": {"BTEST_PROCESS": "alive"}
+      "env": {
+        "BTEST_PROCESS": "alive"
+      }
     },
     {
       "id": "missing",
@@ -22,6 +29,15 @@
       "argv": [
         "-XX",
         "99999999"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "bad-range",
+      "argv": [
+        "-A",
+        "zz",
+        "1"
       ],
       "source": "gnu"
     }

@@ -50,7 +50,7 @@ fn fd(word: &[u8]) -> Result<i32> {
 
 /// KERN_PROCARGS2 refuses another account's process with EINVAL. Report
 /// that as the permission failure it is.
-fn arguments(pid: u32) -> Result<(Vec<Vec<u8>>, Vec<Vec<u8>>)> {
+fn arguments(pid: u32) -> Result<(host::Strings, host::Strings)> {
     host::arguments(pid).map_err(|e| {
         if e.kind() == io::ErrorKind::InvalidInput {
             io::ErrorKind::PermissionDenied.into()
@@ -110,7 +110,11 @@ fn stat(task: &host::Task, thread: Option<&host::Thread>) -> Result<Vec<u8>> {
             set(14, ticks(t.user_ns));
             set(15, ticks(t.system_ns));
             // An unnamed thread shows the process name, as on Linux.
-            let name = if t.name.is_empty() { &task.comm } else { &t.name };
+            let name = if t.name.is_empty() {
+                &task.comm
+            } else {
+                &t.name
+            };
             (t.id, name, t.state)
         }
         None => (task.pid.into(), &task.comm, task.state),
@@ -255,7 +259,9 @@ fn system_stat() -> Result<Vec<u8>> {
     // proc_stat(5) order: user, nice, system, idle, then iowait, irq,
     // softirq, steal, guest, and guest_nice, which macOS does not count.
     let cpus = host::processor_ticks()?;
-    let row = |name: &str, t: [u64; 4]| format!("{name} {} {} {} {} 0 0 0 0 0 0\n", t[0], t[3], t[1], t[2]);
+    let row = |name: &str, t: [u64; 4]| {
+        format!("{name} {} {} {} {} 0 0 0 0 0 0\n", t[0], t[3], t[1], t[2])
+    };
     let mut sum = [0u64; 4];
     for t in &cpus {
         for (s, v) in sum.iter_mut().zip(t) {
@@ -372,10 +378,7 @@ pub fn entries(name: &Path) -> Result<Vec<OsString>> {
         }
         [p, b"task"] => {
             let pid = pid(p).ok_or_else(missing)?;
-            host::thread_ids(pid)?
-                .iter()
-                .map(u64::to_string)
-                .collect()
+            host::thread_ids(pid)?.iter().map(u64::to_string).collect()
         }
         _ => return Err(missing()),
     };
@@ -400,8 +403,14 @@ mod tests {
         assert!(status[b"Uid".as_slice()].split(|&b| b == b'\t').nth(1) == Some(uid.as_bytes()));
         let argv: Vec<Vec<u8>> = std::env::args_os().map(OsString::into_vec).collect();
         assert_eq!(p.cmdline(me).unwrap(), argv);
-        assert_eq!(p.read_link(format!("{me}/cwd")).unwrap(), std::env::current_dir().unwrap());
-        assert_eq!(p.read_link("self/exe").unwrap(), std::env::current_exe().unwrap());
+        assert_eq!(
+            p.read_link(format!("{me}/cwd")).unwrap(),
+            std::env::current_dir().unwrap()
+        );
+        assert_eq!(
+            p.read_link("self/exe").unwrap(),
+            std::env::current_exe().unwrap()
+        );
         assert!(p.select(|s| s.pid == me).unwrap().len() == 1);
         assert!(p.maps(me).unwrap().iter().any(|m| m.inode != 0));
         assert!(p.meminfo().unwrap()[b"MemTotal".as_slice()] > 0);
@@ -450,7 +459,10 @@ mod tests {
         let info = p.read(format!("{me}/fdinfo/{n}")).unwrap();
         assert!(info.starts_with(b"pos:\t0\nflags:\t00\n"), "{info:?}");
         use std::os::unix::fs::MetadataExt;
-        assert_eq!(p.metadata(format!("{me}/fd/{n}")).unwrap().ino(), file.metadata().unwrap().ino());
+        assert_eq!(
+            p.metadata(format!("{me}/fd/{n}")).unwrap().ino(),
+            file.metadata().unwrap().ino()
+        );
     }
 
     #[test]

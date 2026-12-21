@@ -36,7 +36,8 @@ impl Process {
                     .clone()
             })
             .unwrap_or_else(|| b"?".to_vec());
-        let pages = p.read(format!("{pid}/statm"))
+        let pages = p
+            .read(format!("{pid}/statm"))
             .unwrap_or_default()
             .split(u8::is_ascii_whitespace)
             .filter(|v| !v.is_empty())

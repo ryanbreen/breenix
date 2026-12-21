@@ -103,6 +103,20 @@
       "env": {
         "BTEST_PROCESS": "alive"
       }
+    },
+    {
+      "id": "list-full",
+      "argv": [
+        "-a",
+        "-x",
+        "-P",
+        "{parent}",
+        "{name}"
+      ],
+      "source": "manual",
+      "env": {
+        "BTEST_PROCESS": "alive"
+      }
     }
   ]
 }

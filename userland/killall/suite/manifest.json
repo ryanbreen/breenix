@@ -75,6 +75,19 @@
         "--ns=1"
       ],
       "source": "manual"
+    },
+    {
+      "id": "ask",
+      "argv": [
+        "-i",
+        "-s",
+        "KILL",
+        "{name}"
+      ],
+      "source": "manual",
+      "env": {
+        "BTEST_PROCESS": "9"
+      }
     }
   ]
 }

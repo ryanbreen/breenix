@@ -72,8 +72,9 @@ fn ids(names: Vec<OsString>) -> Vec<u32> {
 /// use where the system answers each lookup.
 pub struct Names {
     table: std::cell::RefCell<BTreeMap<u32, Option<Vec<u8>>>>,
-    lookup: Option<fn(u32) -> Option<Vec<u8>>>,
+    lookup: Option<Lookup>,
 }
+type Lookup = fn(u32) -> Option<Vec<u8>>;
 impl Names {
     pub fn get(&self, id: u32) -> Option<Vec<u8>> {
         if let Some(found) = self.table.borrow().get(&id) {
@@ -366,16 +367,20 @@ impl Proc {
     pub fn user(&self, uid: u32) -> Result<Vec<u8>> {
         #[cfg(target_os = "macos")]
         if self.native {
-            return Ok(bu_sys::owner_name(uid)
-                .map_or_else(|| uid.to_string().into_bytes(), OsString::into_encoded_bytes));
+            return Ok(bu_sys::owner_name(uid).map_or_else(
+                || uid.to_string().into_bytes(),
+                OsString::into_encoded_bytes,
+            ));
         }
         self.account("etc/passwd", uid)
     }
     pub fn group(&self, gid: u32) -> Result<Vec<u8>> {
         #[cfg(target_os = "macos")]
         if self.native {
-            return Ok(bu_sys::group_name(gid)
-                .map_or_else(|| gid.to_string().into_bytes(), OsString::into_encoded_bytes));
+            return Ok(bu_sys::group_name(gid).map_or_else(
+                || gid.to_string().into_bytes(),
+                OsString::into_encoded_bytes,
+            ));
         }
         self.account("etc/group", gid)
     }

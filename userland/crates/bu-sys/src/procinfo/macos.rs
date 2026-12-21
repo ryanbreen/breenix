@@ -307,9 +307,8 @@ pub fn pids() -> io::Result<Vec<u32>> {
         let room = count as usize + 64;
         let mut list = vec![0i32; room];
         // SAFETY: the buffer holds room integers, and the size is in bytes.
-        let n = unsafe {
-            proc_listallpids(list.as_mut_ptr().cast(), (room * size_of::<i32>()) as i32)
-        };
+        let n =
+            unsafe { proc_listallpids(list.as_mut_ptr().cast(), (room * size_of::<i32>()) as i32) };
         if n < 0 {
             return Err(io::Error::last_os_error());
         }
@@ -367,6 +366,58 @@ fn nanoseconds(ticks: u64) -> u64 {
     (u128::from(ticks) * u128::from(base[0]) / u128::from(base[1])) as u64
 }
 
+/// The BSD record from sysctl(3) KERN_PROC_PID. libproc refuses
+/// PROC_PIDTBSDINFO for another account's process, and sysctl answers for
+/// it. The offsets are struct kinfo_proc's in sys/sysctl.h: 648 bytes, the
+/// extern_proc then the eproc.
+fn kinfo(pid: u32) -> io::Result<BsdInfo> {
+    const CTL_KERN: i32 = 1;
+    const KERN_PROC: i32 = 14;
+    const KERN_PROC_PID: i32 = 1;
+    const SIZE: usize = 648;
+    let k = sysctl_bytes(&[CTL_KERN, KERN_PROC, KERN_PROC_PID, pid as i32], SIZE)?;
+    // A PID with no process returns no record.
+    if k.is_empty() {
+        return Err(io::ErrorKind::NotFound.into());
+    }
+    if k.len() != SIZE {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let word = |at: usize| u32::from_ne_bytes([k[at], k[at + 1], k[at + 2], k[at + 3]]);
+    // p_comm holds 16 characters and a NUL. libproc's comm keeps 15 and
+    // its NUL, so the two paths name a process alike.
+    let mut comm = [0; 16];
+    comm[..15].copy_from_slice(&k[243..258]);
+    Ok(BsdInfo {
+        flags: 0,
+        status: u32::from(k[36]),
+        xstatus: 0,
+        pid: word(40),
+        ppid: word(560),
+        // e_ucred: cr_uid, then cr_groups, whose first entry is the
+        // effective group.
+        uid: word(420),
+        gid: word(428),
+        // e_pcred: p_ruid, p_svuid, p_rgid, and p_svgid.
+        ruid: word(392),
+        rgid: word(400),
+        svuid: word(396),
+        svgid: word(404),
+        rfu: 0,
+        comm,
+        name: [0; 32],
+        nfiles: 0,
+        pgid: word(564),
+        pjobc: 0,
+        tdev: word(572),
+        tpgid: word(576),
+        nice: i32::from(k[242] as i8),
+        // p_starttime, a struct timeval.
+        start_sec: u64::from_ne_bytes(k[..8].try_into().map_err(|_| io::ErrorKind::InvalidData)?),
+        start_usec: u64::from(word(8)),
+    })
+}
+
 pub fn task(pid: u32) -> io::Result<Task> {
     let (bsd, task) = match info::<TaskAllInfo>(pid, PROC_PIDTASKALLINFO, 0) {
         Ok(all) => {
@@ -374,7 +425,11 @@ pub fn task(pid: u32) -> io::Result<Task> {
             (bsd, Some(task))
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(e),
-        Err(_) => (*info::<BsdInfo>(pid, PROC_PIDTBSDINFO, 0)?, None),
+        Err(_) => match info::<BsdInfo>(pid, PROC_PIDTBSDINFO, 0) {
+            Ok(bsd) => (*bsd, None),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(e),
+            Err(_) => (kinfo(pid)?, None),
+        },
     };
     let counters = task.as_ref().map(|t| Counters {
         user_ns: nanoseconds(t.total_user),
@@ -534,9 +589,12 @@ fn sysctl_value<T: Copy>(name: &[u8]) -> io::Result<T> {
     Ok(unsafe { value.assume_init() })
 }
 
+/// A process's argument or environment strings, without their NULs.
+pub type Strings = Vec<Vec<u8>>;
+
 /// Arguments and environment from sysctl(3) KERN_PROCARGS2: argc, the
 /// executable path, padding, then the strings, each terminated by NUL.
-pub fn arguments(pid: u32) -> io::Result<(Vec<Vec<u8>>, Vec<Vec<u8>>)> {
+pub fn arguments(pid: u32) -> io::Result<(Strings, Strings)> {
     const CTL_KERN: i32 = 1;
     const KERN_ARGMAX: i32 = 8;
     const KERN_PROCARGS2: i32 = 49;
@@ -895,7 +953,34 @@ mod tests {
         assert!(pids().unwrap().contains(&me));
         let regions = regions(me).unwrap();
         assert!(regions.windows(2).all(|w| w[0].end <= w[1].start));
-        assert!(regions.iter().any(|r| r.inode != 0 && r.path.starts_with(b"/")));
+        assert!(regions
+            .iter()
+            .any(|r| r.inode != 0 && r.path.starts_with(b"/")));
+    }
+
+    // sysctl's record of this process agrees with libproc's, field by field,
+    // and it answers for launchd, which libproc refuses to another account.
+    #[test]
+    fn kinfo_matches_libproc() {
+        let me = std::process::id();
+        let a = info::<BsdInfo>(me, PROC_PIDTBSDINFO, 0).unwrap();
+        let b = kinfo(me).unwrap();
+        assert_eq!(
+            (a.pid, a.ppid, a.pgid, a.status, a.comm, a.tdev, a.tpgid, a.nice),
+            (b.pid, b.ppid, b.pgid, b.status, b.comm, b.tdev, b.tpgid, b.nice)
+        );
+        assert_eq!(
+            [a.uid, a.gid, a.ruid, a.rgid, a.svuid, a.svgid],
+            [b.uid, b.gid, b.ruid, b.rgid, b.svuid, b.svgid]
+        );
+        assert_eq!((a.start_sec, a.start_usec), (b.start_sec, b.start_usec));
+        assert_eq!(
+            kinfo(u32::MAX >> 1).err().map(|e| e.kind()),
+            Some(io::ErrorKind::NotFound)
+        );
+        let launchd = task(1).unwrap();
+        assert_eq!((launchd.pid, launchd.ppid, launchd.uid), (1, 0, [0; 3]));
+        assert!(launchd.start.0 > 0);
     }
 
     #[test]
@@ -964,7 +1049,10 @@ mod tests {
         let after = thread(me, id).unwrap();
         assert_eq!(after.state, b'R');
         let spent = (after.user_ns + after.system_ns) - (before.user_ns + before.system_ns);
-        assert!(spent <= start.elapsed().as_nanos() as u64 + 5_000_000, "{spent}");
+        assert!(
+            spent <= start.elapsed().as_nanos() as u64 + 5_000_000,
+            "{spent}"
+        );
         assert!(spent >= 20_000_000, "{spent}");
     }
 
@@ -1016,7 +1104,10 @@ mod tests {
         let path = std::env::temp_dir().join(format!("bu-sys-lock-{}", std::process::id()));
         let file = std::fs::File::create_new(&path).unwrap();
         let mut child = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "procinfo::macos::tests::record_lock_reports_the_child"])
+            .args([
+                "--exact",
+                "procinfo::macos::tests::record_lock_reports_the_child",
+            ])
             .args(["--nocapture"])
             .env("BU_SYS_LOCK_FILE", &path)
             .stdin(Stdio::piped())

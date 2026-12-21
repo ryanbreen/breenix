@@ -111,7 +111,9 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
     let mut failed = false;
     for arg in targets {
         let Ok(pid) = std::str::from_utf8(arg).unwrap_or("").parse::<i32>() else {
-            diagnostic("invalid process ID ", arg);
+            let _ = io::stderr()
+                .lock()
+                .write_all(&[b"kill: failed to parse argument: '", arg, b"'\n"].concat());
             failed = true;
             continue;
         };

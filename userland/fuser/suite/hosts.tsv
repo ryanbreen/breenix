@@ -1,0 +1,14 @@
+executable	linux-unsupported	host lacks the facility
+executable	macos-unsupported	host lacks the facility
+executable	freebsd-unsupported	host lacks the facility
+verbose	linux-unsupported	host lacks the facility
+verbose	macos-unsupported	host lacks the facility
+verbose	freebsd-unsupported	host lacks the facility
+tcp	macos-unsupported	host lacks the facility
+udp	macos-unsupported	host lacks the facility
+mount	linux-unsupported	host lacks the facility
+mount	macos-unsupported	host lacks the facility
+mount	freebsd-unsupported	host lacks the facility
+namespace-file	linux-unsupported	host lacks the facility
+namespace-file	macos-unsupported	host lacks the facility
+namespace-file	freebsd-unsupported	host lacks the facility

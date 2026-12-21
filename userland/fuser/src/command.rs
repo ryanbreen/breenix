@@ -190,7 +190,7 @@ pub(super) fn run(
     let mut header = false;
     let mut signalled = HashSet::new();
     let mut found = false;
-    for (name, target, hits) in targets {
+    for (name, _, hits) in targets {
         if hits.is_empty() {
             continue;
         }
@@ -205,8 +205,8 @@ pub(super) fn run(
                     err.write_all(&name)?;
                     write!(err, ":")?
                 }
-                // bcapture --linux, psmisc 23.7: socket labels occupy 20 columns.
-                if matches!(target, Target::Network(_)) && (i == 0 || opts.verbose) {
+                // bcapture --linux, psmisc 23.7: file and socket labels occupy 20 columns.
+                if i == 0 || opts.verbose {
                     let pad = 20usize.saturating_sub(if i == 0 { name.len() + 1 } else { 0 });
                     write!(err, "{:pad$}", "")?;
                 }

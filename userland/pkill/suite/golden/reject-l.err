@@ -1,1 +1,1 @@
-{prog}: -l is only available with pgrep
+{prog}: invalid option -- 'l'

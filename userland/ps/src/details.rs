@@ -41,10 +41,8 @@ impl Details {
                 ) {
                     if let Some(n) = decimal(id) {
                         d.numbers.insert(key, n);
-                        d.text.insert(
-                            name,
-                            map.get(n as u32).unwrap_or_else(|| id.to_vec()),
-                        );
+                        d.text
+                            .insert(name, map.get(n as u32).unwrap_or_else(|| id.to_vec()));
                     }
                 }
             }

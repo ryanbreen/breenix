@@ -447,7 +447,9 @@ fn execute(
 mod tests;
 
 pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> std::process::ExitCode {
-    if let Err(e) = bu_sys::default_sigpipe() {
+    // A reader that closes early, such as head, ends ps with status 0 and no
+    // message, as with the reference.
+    if let Err(e) = bu_sys::ignore_sigpipe() {
         eprintln!("ps: {e}");
         return std::process::ExitCode::FAILURE;
     }
@@ -475,6 +477,7 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> std::process::Exi
     ) {
         Ok(true) => std::process::ExitCode::SUCCESS,
         Ok(false) => std::process::ExitCode::FAILURE,
+        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => std::process::ExitCode::SUCCESS,
         Err(e) => {
             if e.to_string() == "empty PID list" {
                 eprintln!("error: list of process IDs must follow -p\n\nUsage:\n ps [options]\n\n Try 'ps --help <simple|list|output|threads|misc|all>'\n  or 'ps --help <s|l|o|t|m|a>'\n for additional help text.\n\nFor more details see ps(1).");

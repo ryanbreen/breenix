@@ -31,21 +31,29 @@ fn printable(bytes: &[u8]) -> Vec<u8> {
         })
         .collect()
 }
-fn address(s: &[u8]) -> io::Result<u64> {
+fn address(s: &[u8]) -> Option<u64> {
     std::str::from_utf8(s.strip_prefix(b"0x").unwrap_or(s))
         .ok()
         .and_then(|s| u64::from_str_radix(s, 16).ok())
-        .ok_or_else(|| io::Error::other("invalid address"))
 }
 impl Options {
     fn range(&mut self, s: &[u8]) -> io::Result<()> {
+        // The Linux reference quotes the whole -A argument.
+        let unparsed = || {
+            let value = bu_diag::option_value(std::os::unix::ffi::OsStrExt::from_bytes(s));
+            io::Error::other(format!("failed to parse argument: '{value}'"))
+        };
         let mut nums = s.splitn(2, |&b| b == b',');
         let low = nums.next().unwrap_or_default();
-        self.low = if low.is_empty() { 0 } else { address(low)? };
+        self.low = if low.is_empty() {
+            0
+        } else {
+            address(low).ok_or_else(unparsed)?
+        };
         self.high = match nums.next() {
             None => Some(self.low),
             Some(b"") => None,
-            Some(high) => Some(address(high)?),
+            Some(high) => Some(address(high).ok_or_else(unparsed)?),
         };
         Ok(())
     }

@@ -26,13 +26,14 @@ fn write_args(out: &mut impl Write, comm: &[u8], argv: &[Vec<u8>], quote: bool) 
     Ok(())
 }
 
-pub fn options() -> Vec<Spec> {
-    vec![
+/// The selector options. Only pgrep lists names and arguments (pgrep(1)),
+/// so pkill and pidwait reject -l and -a as unknown, as the reference does.
+pub fn options(list: bool) -> Vec<Spec> {
+    let mut table = vec![
         Spec::new("env", None, Required),
         Spec::new("lightweight", Some('w'), Flag),
         Spec::new("logpidfile", Some('L'), Flag),
         Spec::new("queue", Some('q'), Required),
-        Spec::new("list-full", Some('a'), Flag),
         Spec::new("ignore-ancestors", Some('A'), Flag),
         Spec::new("count", Some('c'), Flag),
         Spec::new("delimiter", Some('d'), Required),
@@ -43,7 +44,6 @@ pub fn options() -> Vec<Spec> {
         Spec::new("group", Some('G'), Required),
         Spec::new("require-handler", Some('H'), Flag),
         Spec::new("ignore-case", Some('i'), Flag),
-        Spec::new("list-name", Some('l'), Flag),
         Spec::new("mrelease", Some('m'), Flag),
         Spec::new("newest", Some('n'), Flag),
         Spec::new("oldest", Some('o'), Flag),
@@ -63,7 +63,12 @@ pub fn options() -> Vec<Spec> {
         Spec::new("quiet", None, Flag),
         Spec::new("signal", None, Required),
         Spec::new("ns", None, Required),
-    ]
+    ];
+    if list {
+        table.push(Spec::new("list-full", Some('a'), Flag));
+        table.push(Spec::new("list-name", Some('l'), Flag));
+    }
+    table
 }
 
 pub const HELP: &str =
@@ -240,8 +245,6 @@ pub fn run(proc: &Proc, name: &str, args: Parsed<'_>, sig: i32) -> io::Result<bo
             "ns" | "nslist" => return Err(syntax("namespace selection is unavailable")),
             "cgroup" => return Err(syntax("cgroup selection is unavailable")),
             "mrelease" => return Err(syntax("process_mrelease is unavailable")),
-            "list-name" if !list => return Err(syntax("-l is only available with pgrep")),
-            "list-full" if !list => return Err(syntax("-a is only available with pgrep")),
             "delimiter" | "shell-quote" | "quiet" if !list => {
                 return Err(syntax("output option requires pgrep"))
             }

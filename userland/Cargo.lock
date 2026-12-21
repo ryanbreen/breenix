@@ -537,6 +537,7 @@ dependencies = [
  "timeout",
  "tload",
  "toe",
+ "top",
  "touch",
  "tput",
  "tr",
@@ -3786,6 +3787,7 @@ dependencies = [
 name = "skill"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-holds",
  "bu-proc",
  "bu-sys",

@@ -94,6 +94,22 @@
       "env": {
         "BTEST_PROCESS": "9"
       }
+    },
+    {
+      "id": "users",
+      "argv": [
+        "-9",
+        "-u",
+        "btest",
+        "-x",
+        "-P",
+        "{parent}",
+        "{name}"
+      ],
+      "source": "manual",
+      "env": {
+        "BTEST_PROCESS": "9"
+      }
     }
   ]
 }
