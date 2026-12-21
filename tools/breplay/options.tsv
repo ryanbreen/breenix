@@ -465,3 +465,14 @@ clockdiff	-I -T	-o -o1 -T:,--time-format: -I -h,--help -V,--version
 domainname	-v -F	-v,--verbose -F:,--file: -h,--help -V,--version
 nisdomainname	-v -F	-v,--verbose -F:,--file: -h,--help -V,--version
 ypdomainname	-v -F	-v,--verbose -F:,--file: -h,--help -V,--version
+bits	-l -m -b -g -w	-b,--binary -g,--grouped-mask -e,--expand -l,--list -m,--mask -w:,--width: -f,--fail-width -h,--help -V,--version
+lessecho	-m -e -a	-a -o: -c: -p: -d: -m: -n: -e: -f: --version
+red	-s -p	-E,--extended-regexp -G,--traditional -l,--loose-exit-status -p:,--prompt: -q,--quiet,--silent -r,--restricted -s,--script -v,--verbose --strip-trailing-cr --unsafe-names -h,--help -V,--version
+setpgid	-f	-f,--foreground -h,--help -V,--version
+isosize	-x -d	-x,--sectors -d:,--divisor: -h,--help -V,--version
+prlimit	-p -o -n -c --raw --noheadings	--noheadings -o:,--output: -p:,--pid: --raw --verbose -c?,--core? -d?,--data? -e?,--nice? -f?,--fsize? -i?,--sigpending? -l?,--memlock? -m?,--rss? -n?,--nofile? -q?,--msgqueue? -r?,--rtprio? -s?,--stack? -t?,--cpu? -u?,--nproc? -v?,--as? -x?,--locks? -y?,--rttime? -h,--help -V,--version
+ipcmk	-M -Q -S -p	-M:,--shmem: -m:,--posix-shmem: -Q,--queue -q,--posix-mqueue -S:,--semaphore: -s,--posix-semaphore -n:,--name: -p:,--mode: -h,--help -V,--version
+fadvise	-a -d -o -l	-d:,--fd: -a:,--advice: -o:,--offset: -l:,--length: -h,--help -V,--version
+lsclocks	-t -o -n -r -J	-J,--json -n,--noheadings -o:,--output: --output-all -r,--raw -t:,--time: --no-discover-dynamic -d:,--dynamic-clock: --no-discover-rtc -x:,--rtc: -c:,--cpu-clock: -h,--help -V,--version
+hardlink	-n -c -t -q -v	-c,--content -b:,--io-size: -d,--respect-dir -f,--respect-name -F,--prioritize-trees -i:,--include: -l,--list-duplicates -m,--maximize -M,--minimize --mount -n,--dry-run -o,--ignore-owner -O,--keep-oldest -p,--ignore-mode -q,--quiet -r:,--cache-size: --reflink? --skip-reflinks --real-size -s:,--minimum-size: -S:,--maximum-size: -t,--ignore-time -v,--verbose -x:,--exclude: --exclude-subtree: -X,--respect-xattrs -y:,--method: -z,--zero -h,--help -V,--version
+switch_root	-h -V	-h,--help -V,--version

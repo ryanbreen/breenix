@@ -1,0 +1,32 @@
+{
+  "format": 1,
+  "program": "ipcmk",
+  "binary": "ipcmk",
+  "cases": [
+    {
+      "id": "memory",
+      "argv": [
+        "-M",
+        "bad"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "semaphores",
+      "argv": [
+        "-S",
+        "bad"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "mode",
+      "argv": [
+        "-Q",
+        "-p",
+        "bad"
+      ],
+      "source": "gnu"
+    }
+  ]
+}
