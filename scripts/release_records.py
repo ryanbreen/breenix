@@ -43,13 +43,14 @@ class Inventory:
 
 
 # Keep the raw spelling inventory for validating each individual record.
-# Only the release page combines evidence across names in the same run.
-def inventories():
+# Only the release page combines evidence across names in the same run. The text is
+# options.tsv's, or that with a host repository's own rows after it.
+def inventories(text):
     families = {}
     local = {}
     witnesses = {}
     result = {}
-    for line in BREPLAY["options"].read_text().splitlines():
+    for line in text.splitlines():
         if line.startswith(("#alias\t", "#family\t")):
             kind, command, family, names, *fields = line.split("\t")
             if command in families:
@@ -90,7 +91,7 @@ def inventories():
 
 
 OPTIONS, ALIASES, LOCAL, WITNESSES = {}, {}, {}, {}
-OPTIONS, ALIASES, LOCAL, WITNESSES = inventories()  # wonderland: cut
+OPTIONS, ALIASES, LOCAL, WITNESSES = inventories(BREPLAY["options"].read_text())  # wonderland: cut
 
 
 def workspace_commands():

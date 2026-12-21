@@ -55,19 +55,25 @@ class WonderlandCarveTest(unittest.TestCase):
                     self.assertNotIn(path, paths)
 
     def test_option_inventory_leaves_out_breenix_programs(self):
-        # DEV-602(2)(b): breplay's option inventory moves to Wonderland, whose workspace
-        # lacks the programs Breenix owns, so it has no row for one; Breenix's workspace
-        # reports them through its overlay's members.
+        # DEV-602(2)(b) and DEV-605(2)(b): breplay's option inventory moves to Wonderland,
+        # whose workspace lacks the programs Breenix owns (scripts/wonderland.tsv's owned
+        # packages), so no row, alias, family, or witness of it names one. Their rows are
+        # Breenix's overlay's (tests/release_records_guest_test.py).
         rows = [line.split("\t")[:2] for line in
                 (ROOT / "scripts/wonderland.tsv").read_text(encoding="utf-8").splitlines()
                 if not line.startswith("#") and "\t" in line]
         owned = {path.removeprefix("userland/").rstrip("/") for kind, path in rows
                  if kind == "owned" and path.endswith("/") and path.count("/") == 2}
         self.assertTrue({"init", "setconsole", "setlogcons"} <= owned, owned)
-        sys.path.insert(0, str(ROOT / "scripts"))
-        self.addCleanup(sys.path.remove, str(ROOT / "scripts"))
-        import release_records
-        self.assertEqual(sorted(owned & release_records.OPTIONS.keys()), [])
+        named = set()
+        for line in (ROOT / "tools/breplay/options.tsv").read_text(encoding="utf-8").splitlines():
+            fields = line.split("\t")
+            if line.startswith(("#alias\t", "#family\t", "#witness\t")):
+                # An alias or family line names a command and its family; a witness, one.
+                named.update(fields[1:2] if fields[0] == "#witness" else fields[1:3])
+            elif line and not line.startswith("#"):
+                named.update(fields[0].split(","))
+        self.assertEqual(sorted(owned & named), [])
         overlay = tomllib.loads((ROOT / "userland/Cargo.breenix.toml").read_text())
         self.assertTrue({"init", "setconsole", "setlogcons"} <= set(overlay["workspace"]["members"]))
 

@@ -5,6 +5,11 @@ The guest conversion is Breenix's (DEV-602(2)(c)): it reads the guest's build re
 through scripts/userspace-manifest.py and the suite declarations of the Breenix checkout
 that built the guest. It imports the shared scripts/release_records.py, which Wonderland
 keeps a copy of, for the records cache, the option inventory, and breplay's matcher.
+
+The shared inventory leaves out the commands Breenix owns (DEV-605(2)(b)). Their rows are
+Breenix's overlay, scripts/options-breenix.tsv, which this module reads alongside the
+shared inventory: importing it merges the overlay into release_records' tables, and
+with_overlay does the same for another copy of that module.
 """
 import argparse
 import json
@@ -16,6 +21,22 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import release_records  # noqa: E402
 from release_records import CASE_FIELDS, COMMIT, coverage, save  # noqa: E402
+
+OVERLAY = Path(__file__).resolve().with_name("options-breenix.tsv")
+
+
+def with_overlay(records):
+    """Merge Breenix's overlay rows into a release_records module's option tables, in
+    place, after the shared inventory's (none after the cut). A command in both fails."""
+    shared = records.BREPLAY["options"].read_text() if "options" in records.BREPLAY else ""
+    merged = records.inventories("\n".join(filter(None, (shared.rstrip("\n"), OVERLAY.read_text()))))
+    for table, rows in zip((records.OPTIONS, records.ALIASES, records.LOCAL, records.WITNESSES), merged):
+        table.clear()
+        table.update(rows)
+    return records
+
+
+with_overlay(release_records)
 
 
 def guest(summary):
@@ -81,6 +102,10 @@ def save_guest(commit, suites, arch, binary, checkout):
     suites = {command: cases for command, cases in suites.items() if command in release_records.OPTIONS}
     if not suites:
         return
+    # After the cut breplay is Wonderland's alone (DEV-605(2)(c)): the checks above still
+    # run, and only a suite that needs the matcher is refused.
+    if "manifest" not in release_records.BREPLAY:
+        raise ValueError("option records need breplay's matcher, which this checkout lacks")
     manifest = release_records.BREPLAY["manifest"]
     if subprocess.check_output(["git", "status", "--porcelain", "--", manifest.parent],
                                cwd=release_records.ROOT):
@@ -88,7 +113,10 @@ def save_guest(commit, suites, arch, binary, checkout):
     runner = release_records.build_matcher()
     form = {"form": "bu", "binary": binary} if binary else {"form": "individual"}
     for command, cases in suites.items():
-        output = subprocess.check_output([runner, "--option-map", checkout / "userland" / command / "suite"])
+        # breplay's own inventory lacks Breenix's commands; it reads the overlay's rows first.
+        output = subprocess.check_output([runner, "--option-map", "--extra-rows",
+                                          checkout / "userland" / command / "suite"],
+                                         input=OVERLAY.read_bytes())
         options = coverage(command, cases, json.loads(output))
         rows = [dict(id=case, status=status, detail=None) for case, (status, _) in cases.items()]
         passed = sum(row["status"] == "pass" for row in rows)
@@ -115,8 +143,6 @@ def main():
         parser.error("a run through links needs --arch, to check its binary against that build")
     if args.arch and not args.breenix:
         parser.error("--arch needs --breenix DIR, the Breenix checkout at the guest's commit")
-    if args.arch and not release_records.OPTIONS:
-        parser.error("option records need breplay's option inventory, which this checkout lacks")
     if args.arch:
         save_guest(commit, suites, args.arch, binary, args.breenix.resolve())
     print(*CASE_FIELDS, sep="\t")

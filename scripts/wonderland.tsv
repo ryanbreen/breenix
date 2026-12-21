@@ -80,5 +80,6 @@ stays	docs/shell-acid/	the shell acid battery's notes (DEV-601(2)(a))
 stays	tests/shell_acid_test.py	shell-acid.py's tests (DEV-601(2)(a))
 stays	tests/bump_versions_btest_test.py	bump-versions.py's rule for Breenix's btest, which reads btest's source (DEV-601(2)(e))
 stays	scripts/release_records_guest.py	the guest conversion: it reads the guest build record and the Breenix checkout that built it (DEV-602(2)(c))
+stays	scripts/options-breenix.tsv	the option rows of the commands Breenix owns, which the shared inventory leaves out; the guest conversion reads it alongside that inventory (DEV-605(2)(b))
 stays	tests/release_records_guest_test.py	release_records_guest.py's tests, and the shared copy's check for Breenix paths (DEV-602(2)(c))
 stays	scripts/gen-unicode-tables.py	writes libbreenix-libc's Unicode tables

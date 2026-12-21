@@ -153,7 +153,9 @@ option evidence. The form must match the summary. This requires
 the guest's source commit checked out locally: pass that Breenix checkout as
 `--breenix DIR`. The converter builds this checkout's guarded native breplay,
 which must have no local changes, and reads the suite declarations from the
-Breenix checkout. It uses the
+Breenix checkout. breplay's inventory leaves out the commands Breenix owns, so
+the converter hands breplay Breenix's own rows for them on standard input, with
+`--option-map --extra-rows`. It uses the
 commit in the guest tree stamp, maps case errors to failures, and rejects
 dirty stamps, cached passes without cases, and inconsistent summaries.
 Use the cached JSON for option coverage. A case table alone has no option data.

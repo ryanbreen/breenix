@@ -57,13 +57,21 @@ pub struct Inventory {
 
 impl Inventory {
     pub fn load(program: &str) -> Option<Self> {
-        let mut row = INVENTORY.lines().map(|s| s.split('\t')).find(|r| {
+        Self::load_with(program, "")
+    }
+
+    /// The program's row and witnesses from `extra`, the rows a host repository
+    /// keeps for commands of its own (--option-map --extra-rows), then from the
+    /// built-in inventory.
+    pub fn load_with(program: &str, extra: &'static str) -> Option<Self> {
+        let lines = || extra.lines().chain(INVENTORY.lines());
+        let mut row = lines().map(|s| s.split('\t')).find(|r| {
             r.clone()
                 .next()
                 .is_some_and(|names| names.split(',').any(|n| n == program))
         })?;
         let mut daily: BTreeSet<_> = row.nth(1)?.split_ascii_whitespace().collect();
-        let mode = INVENTORY.lines().find_map(|line| {
+        let mode = lines().find_map(|line| {
             let mut fields = line.strip_prefix("#alias\t")?.split('\t');
             if fields.next()? != program {
                 return None;
@@ -73,8 +81,7 @@ impl Inventory {
             daily.insert(mode.name);
             Some(mode)
         });
-        let failures = INVENTORY
-            .lines()
+        let failures = lines()
             .filter_map(|line| {
                 let mut fields = line.strip_prefix("#witness\t")?.split('\t');
                 (fields.next()? == program).then(|| Witness::parse(fields))?
@@ -184,8 +191,7 @@ impl Inventory {
         for &form in &self.forms {
             let matched = match form {
                 "@level" => {
-                    program == "telinit"
-                        && case.argv.len() == 1
+                    case.argv.len() == 1
                         && matches!(first, [b'0'..=b'6' | b's' | b'S' | b'q' | b'Q'])
                 }
                 "@no-args" => case.argv.is_empty(),
@@ -496,12 +502,15 @@ impl Inventory {
                                 .is_some_and(|i| i > 0 && i + 1 < word.len())
                     }
                     // The console commands' operands: a terminal number (or
-                    // the fixture's spare terminal), a keymap, a
+                    // the fixture's spare terminal), a device, a keymap, a
                     // font, a display mode, and scan code and key code pairs.
-                    "@vt" if matches!(program, "chvt" | "deallocvt") => {
+                    // @vt and @device follow whichever row declares them,
+                    // a host repository's own rows included.
+                    "@vt" => {
                         word == b"{other}"
                             || !word.is_empty() && word.iter().all(u8::is_ascii_digit)
                     }
+                    "@device" => true,
                     "@map" if program == "loadkeys" => true,
                     "@font" if program == "setfont" => true,
                     "@mode" if program == "fbset" => true,

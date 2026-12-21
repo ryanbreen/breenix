@@ -1,0 +1,13 @@
+# Breenix's option inventory overlay (DEV-605(2)(b)): the rows of the commands Breenix owns
+# (scripts/wonderland.tsv's owned packages), which breplay's shared inventory leaves out.
+# Same format as tools/breplay/options.tsv. scripts/release_records_guest.py reads it alongside
+# the shared inventory and hands it to breplay with --option-map --extra-rows. Each owned
+# command with a suite has a row, or a #none line where it has no option inventory;
+# tests/release_records_guest_test.py checks both.
+#none	bsshd	no option inventory
+#none	btest	no option inventory
+#none	demos	no option inventory
+#witness	init	@level	reload	q
+init	@level	@level
+setconsole	@device	-r,--reset @device
+setlogcons	@vt	-C:,--console: -V,--version -h,--help @vt
