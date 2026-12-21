@@ -1,4 +1,4 @@
-use libbreenix::accounts::{replace, Lock};
+use bu_accounts::{replace, Lock};
 use std::{fs, os::unix::fs::PermissionsExt};
 
 #[test]

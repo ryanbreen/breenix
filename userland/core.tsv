@@ -1,5 +1,7 @@
 # Workspace member paths. Top-level members are commands.
+addgroup
 addr2line
+adduser
 anacron
 ar
 arch
@@ -22,10 +24,14 @@ cal
 captoinfo
 cat
 cfdisk
+chage
+chfn
 chgrp
 chmod
 chown
+chpasswd
 chroot
+chsh
 cksum
 clear
 clockdiff
@@ -46,6 +52,8 @@ date
 dc
 dd
 debugfs
+delgroup
+deluser
 df
 diff
 diff3
@@ -101,8 +109,13 @@ getent
 getfattr
 getopt
 gettext
+gpasswd
 grep
+groupadd
+groupdel
+groupmod
 groups
+grpck
 gunzip
 gzexe
 gzip
@@ -174,6 +187,7 @@ mv
 namei
 nano
 nc
+newgrp
 ngettext
 nice
 nisdomainname
@@ -187,6 +201,7 @@ numfmt
 objcopy
 objdump
 od
+passwd
 paste
 patch
 pathchk
@@ -207,6 +222,7 @@ pslog
 pstree
 ptx
 pv
+pwck
 pwd
 pwdx
 ranlib
@@ -237,6 +253,7 @@ setpgid
 setsid
 setterm
 sfdisk
+sg
 sha1sum
 sha224sum
 sha256sum
@@ -302,6 +319,9 @@ unzip
 unzstd
 updatedb
 uptime
+useradd
+userdel
+usermod
 users
 utmpdump
 uudecode
@@ -311,6 +331,8 @@ uuidparse
 vdir
 vi
 view
+vigr
+vipw
 vmstat
 w
 wall
@@ -352,6 +374,7 @@ zstdgrep
 zstdless
 # Dispatcher and support packages
 crates/bu
+crates/bu-accounts
 crates/bu-ar
 crates/bu-archive
 crates/bu-bytes
@@ -399,6 +422,7 @@ crates/bu-regex
 crates/bu-roff
 crates/bu-run
 crates/bu-screen
+crates/bu-shadow
 crates/bu-sys
 crates/bu-syslog
 crates/bu-telnet

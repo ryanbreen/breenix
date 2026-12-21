@@ -425,6 +425,15 @@ def verdict(manifest, records_log, logs, only=None, categories=None, disk=None, 
             if "layout/greeter" not in cases or not groups.issubset(case.split("/", 1)[0] for case in cases):
                 return False, "password-groundwork needs the greeter, accounts, su, sudo, and login cases"
             selected = [case for case in cases if case == "layout/greeter" or case.split("/", 1)[0] in groups]
+            # The image comes from tools/account-staging, which removes the greeter's
+            # live rows, so init must report adding each one back
+            # (etc_reconcile::Report::restored_line).
+            prefix = "[etc-reconcile] restored factory account rows: "
+            restored = {row for log in logs for line in read_lines(log) if prefix in line
+                        for row in line.split(prefix, 1)[1].split(", ")}
+            if not {"passwd greeter", "group greeter", "shadow greeter"} <= restored:
+                return False, ("password-groundwork needs init's line restoring the greeter's passwd, group, "
+                               "and shadow rows; boot an image staged by tools/account-staging")
         else:
             selected = [case for case in cases if case == only or case.split("/", 1)[0] == only]
         if not selected:

@@ -372,6 +372,28 @@ ps = { path = "../../ps" }
 pstree = { path = "../../pstree" }
 pwdx = { path = "../../pwdx" }
 top = { path = "../../top" }
+useradd = { path = "../../useradd" }
+userdel = { path = "../../userdel" }
+usermod = { path = "../../usermod" }
+groupadd = { path = "../../groupadd" }
+groupdel = { path = "../../groupdel" }
+groupmod = { path = "../../groupmod" }
+pwck = { path = "../../pwck" }
+grpck = { path = "../../grpck" }
+chage = { path = "../../chage" }
+adduser = { path = "../../adduser" }
+chfn = { path = "../../chfn" }
+chpasswd = { path = "../../chpasswd" }
+chsh = { path = "../../chsh" }
+gpasswd = { path = "../../gpasswd" }
+newgrp = { path = "../../newgrp" }
+passwd = { path = "../../passwd" }
+sg = { path = "../../sg" }
+vigr = { path = "../../vigr" }
+vipw = { path = "../../vipw" }
+deluser = { path = "../../deluser" }
+addgroup = { path = "../../addgroup" }
+delgroup = { path = "../../delgroup" }
 
 # The guest keeps these commands in bu as well as in standalone binaries.
 [target.'cfg(target_os = "breenix")'.dependencies]
@@ -398,25 +420,6 @@ lsblk = { path = "../../lsblk" }
 mount = { path = "../../mount" }
 partprobe = { path = "../../partprobe" }
 umount = { path = "../../umount" }
-useradd = { path = "../../useradd" }
-userdel = { path = "../../userdel" }
-usermod = { path = "../../usermod" }
-groupadd = { path = "../../groupadd" }
-groupdel = { path = "../../groupdel" }
-groupmod = { path = "../../groupmod" }
-pwck = { path = "../../pwck" }
-grpck = { path = "../../grpck" }
-chage = { path = "../../chage" }
-adduser = { path = "../../adduser" }
-chfn = { path = "../../chfn" }
-chpasswd = { path = "../../chpasswd" }
-chsh = { path = "../../chsh" }
-gpasswd = { path = "../../gpasswd" }
-newgrp = { path = "../../newgrp" }
-passwd = { path = "../../passwd" }
-sg = { path = "../../sg" }
-vigr = { path = "../../vigr" }
-vipw = { path = "../../vipw" }
 agetty = { path = "../../agetty" }
 getty = { path = "../../getty" }
 telnetd = { path = "../../telnetd" }
@@ -428,9 +431,6 @@ sulogin = { path = "../../sulogin" }
 sudo = { path = "../../sudo" }
 visudo = { path = "../../visudo" }
 vlock = { path = "../../vlock" }
-deluser = { path = "../../deluser" }
-addgroup = { path = "../../addgroup" }
-delgroup = { path = "../../delgroup" }
 crond = { path = "../../crond" }
 crontab = { path = "../../crontab" }
 klogd = { path = "../../klogd" }

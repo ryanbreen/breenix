@@ -152,7 +152,7 @@ pub struct Database {
     pub group: String,
     pub shadow: String,
 }
-/// Login-only view. Convert display text only, never paths or identity
+/// Login-only view. Convert display text only, not paths or identity
 /// fields. Keep malformed names in the duplicate check. Writers use read().
 pub fn login_passwd(bytes: &[u8]) -> String {
     let mut out = String::new();
@@ -304,7 +304,7 @@ impl Drop for Scratch {
     }
 }
 
-/// Hold the writer lock throughout. Stage every file before publishing,
+/// Hold the writer lock throughout. Stage each file before publishing,
 /// and restore the original bytes on a reported rename or sync failure.
 pub fn replace_set(
     root: &Path,

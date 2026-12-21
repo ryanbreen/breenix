@@ -49,7 +49,8 @@ fn byte_comment() {
     let f = Fixture::new("comment");
     f.cmd("useradd", &[b"-c", b"Jos\xe9", b"jose"]).unwrap();
     assert!(fs::read(f.0.join("etc/passwd")).unwrap().contains(&0xe9));
-    ac::session::validate(&f.0, "a").unwrap();
+    let db = ac::Database::read_for_login(&f.0).unwrap();
+    assert!(db.account("a").is_some() && db.shadow("a").is_some());
     let factory = f.0.join("usr/share/factory/etc");
     fs::create_dir_all(&factory).unwrap();
     let system = b"svc:x:101:1000::/:/bin/bsh\n";
