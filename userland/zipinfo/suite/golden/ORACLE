@@ -1,3 +1,6 @@
 paths	sha256:fa30e09722abb63903904ab8acc01a63bc43155ba63f84f4be0eb9f40da30f60 zipinfo	unzip 6.0-29+deb13u1
 summary	sha256:fa30e09722abb63903904ab8acc01a63bc43155ba63f84f4be0eb9f40da30f60 zipinfo	unzip 6.0-29+deb13u1
 short	sha256:fa30e09722abb63903904ab8acc01a63bc43155ba63f84f4be0eb9f40da30f60 zipinfo	unzip 6.0-29+deb13u1
+missing	sha256:1c66286aa0f88e4d12f3c10a276cb7a8c6176872ba6b44dd015e495af66df6f8 zipinfo	unzip 6.0-29+deb13u1
+missing-bytes	sha256:1c66286aa0f88e4d12f3c10a276cb7a8c6176872ba6b44dd015e495af66df6f8 zipinfo	unzip 6.0-29+deb13u1
+missing-listing	sha256:1c66286aa0f88e4d12f3c10a276cb7a8c6176872ba6b44dd015e495af66df6f8 zipinfo	unzip 6.0-29+deb13u1

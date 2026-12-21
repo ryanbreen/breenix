@@ -74,9 +74,10 @@ and verification steps. Build the helpers alongside the command as needed.
 | zcmp, zdiff | cmp or diff, respectively |
 | zgrep, zegrep, zfgrep | grep |
 | zless | less and gzip |
+| zstdless | less and zstd |
 | zmore | more or grep, as selected by PAGER |
 
-The split filters and zless preprocessor use the shell. The which suite
+The split filters and the zless and zstdless preprocessors use the shell. The which suite
 looks up executable metadata without launching the named programs. It
 uses the command's default search path unless the fixture supplies PATH.
 

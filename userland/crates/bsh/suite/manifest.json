@@ -1,0 +1,27 @@
+{
+  "format": 1,
+  "program": "bsh",
+  "binary": "bsh",
+  "provenance": "Hand-written: bsh has no reference implementation. Up is sent once as ESC [ A and once as ESC O A (application cursor mode).",
+  "cases": [
+    {"id": "history", "source": "manual", "argv": [], "env": {"TERM": "xterm"},
+     "tree": [".bsh_history"],
+     "steps": [
+       {"wait": "bsh history> ", "row": 3, "col": 1},
+       {"send": "echo one\r"},
+       {"wait": "bsh history> ", "row": 5, "col": 1},
+       {"send": "echo two\r"},
+       {"wait": "bsh history> ", "row": 7, "col": 1},
+       {"send": {"hex": "1b5b41"}},
+       {"wait": "bsh history> echo two", "row": 7, "col": 1},
+       {"send": {"hex": "1b4f41"}},
+       {"wait": "bsh history> echo one", "row": 7, "col": 1},
+       {"send": "\r"},
+       {"wait": "bsh history> ", "row": 9, "col": 1},
+       {"send": "history.get(-1)\r"},
+       {"wait": "bsh history> ", "row": 11, "col": 1},
+       {"send": {"hex": "04"}},
+       {"exit": true}
+     ]}
+  ]
+}

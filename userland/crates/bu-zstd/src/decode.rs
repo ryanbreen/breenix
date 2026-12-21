@@ -106,12 +106,16 @@ pub fn decode(input: impl Read, mut out: impl Write) -> Result<()> {
     let mut r = BufReader::new(input);
     let mut any = false;
     while !r.fill_buf()?.is_empty() {
+        let first = !any;
         any = true;
         let magic = read(&mut r, 4)? as u32;
         if magic >> 4 == 0x184d2a5 {
             let n = read(&mut r, 4)?;
             check(io::copy(&mut r.by_ref().take(n), &mut io::sink())? == n)?;
             continue;
+        }
+        if first && magic != MAGIC {
+            return Err(unsupported());
         }
         check(magic == MAGIC)?;
         let h = read(&mut r, 1)? as usize;

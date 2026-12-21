@@ -5,6 +5,16 @@ use std::io::SeekFrom;
 const LIMIT: u64 = u32::MAX as u64;
 const DESCRIPTOR: u16 = 8;
 
+/// The output archive could not be created. Displays as the cause alone.
+#[derive(Debug)]
+pub(super) struct Create(pub io::Error);
+impl std::fmt::Display for Create {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+impl std::error::Error for Create {}
+
 pub(super) enum Input {
     Original,
     File(PathBuf),
@@ -475,7 +485,8 @@ impl Archive {
             return Err(bad("reserved temporary path"));
         }
         let (guard, mut f) =
-            bu_sys::ScratchFile::create_with_mode(temp, if replace { 0o600 } else { 0o666 })?;
+            bu_sys::ScratchFile::create_with_mode(temp, if replace { 0o600 } else { 0o666 })
+                .map_err(|e| io::Error::new(e.kind(), Create(e)))?;
         self.write(Output::File(&mut f), indices)?;
         if replace {
             if let Some(file) = &self.source {

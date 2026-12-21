@@ -437,8 +437,28 @@ s.split(", ")               // ["Hello", "World!"]
 | Ctrl+W | Delete previous word |
 | Ctrl+C | Cancel current line |
 | Ctrl+D | Exit shell (empty line) |
-| Up/Down | Command history |
+| Up/Down | Earlier and later commands |
 | Tab | Auto-complete |
+
+### History
+
+Up shows the previous command and Down the next one. Down past the newest
+command returns the line you were typing. An interactive bsh keeps the
+newest 1000 commands in `~/.bsh_history` (mode 0600), adds each one as you
+enter it, and loads them when it starts. Two sessions open at once both add
+their commands, and neither loses the other's. Scripts and `bsh -c` neither
+read nor write the file.
+
+JavaScript reads the same list through the `history` object. A line does not
+see itself, so `history.get(-1)` is the command entered before it.
+
+```javascript
+history.length            // number of commands
+history.get(0)            // the oldest; history.get(-1) is the newest
+history.entries()         // every command, oldest first
+history.search("make")    // commands containing "make", newest first
+history.clear()           // forget them all, in the file too
+```
 
 ### Tab Completion
 

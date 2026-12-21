@@ -70,6 +70,39 @@ fn open_notice(name: &std::ffi::OsStr, error: &io::Error) -> Vec<u8> {
     msg
 }
 
+/// Report a file that cannot be opened and move on. Writing to a pipe or a
+/// file, less reports on stdout in sequence with the text, as the reference
+/// does (suite cases `missing` and `directory`). more names itself on stderr.
+fn report_open(
+    mode: Mode,
+    interactive: bool,
+    name: &std::ffi::OsStr,
+    error: &io::Error,
+) -> io::Result<()> {
+    let more = mode == Mode::More;
+    let mut msg = Vec::new();
+    if more {
+        // util-linux more names itself, and a pipe's reader sees status 0.
+        msg.extend_from_slice(mode.name().as_bytes());
+        msg.extend_from_slice(b": cannot open ");
+    }
+    msg.extend_from_slice(name.as_bytes());
+    if !more && error.kind() == io::ErrorKind::IsADirectory {
+        msg.extend_from_slice(b" is a directory\n");
+    } else {
+        msg.extend_from_slice(b": ");
+        msg.extend_from_slice(bu_diag::file_error(error).as_bytes());
+        msg.push(b'\n');
+    }
+    if more || interactive {
+        io::stderr().lock().write_all(&msg)
+    } else {
+        let mut out = io::stdout().lock();
+        out.write_all(&msg)?;
+        out.flush()
+    }
+}
+
 fn page_file(
     opt: &mut Options,
     index: usize,
@@ -771,17 +804,7 @@ fn execute(
         {
             Ok(file) => file,
             Err(e) => {
-                let mut err = io::stderr().lock();
-                if opt.more {
-                    // util-linux more names itself, and a pipe's reader sees status 0.
-                    write!(err, "{}: cannot open ", mode.name())?;
-                }
-                err.write_all(name.as_bytes())?;
-                if !opt.more && e.kind() == io::ErrorKind::IsADirectory {
-                    writeln!(err, " is a directory")?;
-                } else {
-                    writeln!(err, ": {}", bu_diag::file_error(&e))?;
-                }
+                report_open(mode, interactive, name, &e)?;
                 if interactive {
                     status = 1;
                 }
@@ -796,7 +819,15 @@ fn execute(
                 out.write_all(name.as_bytes())?;
                 writeln!(out, "\n::::::::::::::")?;
             }
-            input.copy(&mut out)?;
+            if let Err(e) = input.copy(&mut out) {
+                // The preprocessor wrote no data and the file itself would not
+                // open: report it as any other open failure (zstdless `missing`).
+                let Some(input::Fallback(cause)) = e.get_ref().and_then(|x| x.downcast_ref())
+                else {
+                    return Err(e);
+                };
+                report_open(mode, interactive, name, cause)?;
+            }
             out.flush()?;
             i += 1;
             continue;

@@ -8,6 +8,8 @@ use std::io::SeekFrom;
 const DIRECTORY_LIMIT: u64 = 16 << 20;
 const MEMBER_LIMIT: u64 = 131072;
 const OUTPUT_LIMIT: u64 = 16 << 30;
+/// No end-of-central-directory record: not a ZIP file, or a damaged one.
+pub(super) const MISSING_END: &str = "missing ZIP end record";
 
 // Little-endian fields (§4.3.3). Callers obtain the entire fixed header first.
 fn short(b: &[u8], i: usize) -> u16 {
@@ -59,7 +61,7 @@ impl Directory {
                 tail[i..].starts_with(b"PK\x05\x06")
                     && i + 22 + short(&tail, i + 20) as usize == tail.len()
             })
-            .ok_or_else(|| bad("missing ZIP end record"))?;
+            .ok_or_else(|| bad(MISSING_END))?;
         let h = &tail[pos..];
         let mut end = eof - tail_len + pos as u64;
         check(long(h, 4) == 0)?;
