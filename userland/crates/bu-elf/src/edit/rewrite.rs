@@ -769,4 +769,99 @@ mod tests {
         assert_eq!(parsed.symbols(table).unwrap()[1].name, b"first");
         assert_eq!(parsed.section(b".data").unwrap().data, b"data");
     }
+
+    #[test]
+    fn preserve_references_when_localizing_a_global() {
+        let import = Args::parse(
+            "objcopy",
+            ["-Ibinary", "-Oelf64-x86-64"]
+                .into_iter()
+                .map(OsString::from),
+        )
+        .unwrap();
+        let bytes = from_binary(&[0; 8], b"asset", &import).unwrap();
+        let mut elf = Elf::parse(&bytes).unwrap();
+        let mut rel = [0; 24];
+        rel[8] = 1;
+        rel[12] = 1;
+        elf.sections.push(Section {
+            name: b".rela.data",
+            kind: 4,
+            link: 2,
+            info: 1,
+            data: &rel,
+            entsize: 24,
+            ..Default::default()
+        });
+        elf.sections.push(Section {
+            name: b".group",
+            kind: 17,
+            link: 2,
+            info: 2,
+            data: &[1, 0, 0, 0, 1, 0, 0, 0],
+            entsize: 4,
+            ..Default::default()
+        });
+        let localize = Args::parse(
+            "objcopy",
+            ["--localize-symbol", "_binary_asset_end"]
+                .into_iter()
+                .map(OsString::from),
+        )
+        .unwrap();
+        let output = transform(&elf, &localize, false).unwrap();
+        let image = Elf::parse(&output).unwrap();
+        let syms = image.symbols(image.section(b".symtab").unwrap()).unwrap();
+        let signature = syms[image.section(b".group").unwrap().info as usize];
+        assert_eq!(signature.name, b"_binary_asset_end");
+        assert_eq!(signature.bind(), 0);
+        let rel = image
+            .relocations(image.section(b".rela.data").unwrap())
+            .unwrap();
+        assert_eq!(rel[0].symbol.unwrap().name, b"_binary_asset_start");
+        let remove = Args::parse(
+            "strip",
+            ["-N", "_binary_asset_start"]
+                .into_iter()
+                .map(OsString::from),
+        )
+        .unwrap();
+        assert_eq!(
+            transform(&elf, &remove, true).unwrap_err().to_string(),
+            "symbol still used by a relocation or group"
+        );
+    }
+
+    #[test]
+    fn strip_keeps_loaded_bytes_at_the_same_offset() {
+        let import = Args::parse(
+            "objcopy",
+            ["-Ibinary", "-Oelf64-x86-64"]
+                .into_iter()
+                .map(OsString::from),
+        )
+        .unwrap();
+        // Reserve space before the payload for a single PT_LOAD header.
+        let mut payload = vec![0; 56];
+        payload.extend(b"loaded");
+        let mut bytes = from_binary(&payload, b"asset", &import).unwrap();
+        let data = Elf::parse(&bytes).unwrap().shoff as usize + 64;
+        bytes[16] = 2;
+        bytes[32] = 64;
+        bytes[54] = 56;
+        bytes[56] = 1;
+        bytes[64] = 1;
+        bytes[68] = 6;
+        bytes[72] = 120;
+        bytes[96] = 6;
+        bytes[104] = 6;
+        bytes[data + 24] = 120;
+        bytes[data + 32] = 6;
+        let elf = Elf::parse(&bytes).unwrap();
+        let output = transform(&elf, &Args::default(), true).unwrap();
+        let image = Elf::parse(&output).unwrap();
+        assert!(image.section(b".symtab").is_none());
+        assert_eq!(image.programs[0].data, b"loaded");
+        assert_eq!(image.section(b".data").unwrap().offset, 120);
+    }
 }
