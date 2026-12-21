@@ -1,0 +1,62 @@
+.TH BADBLOCKS 8 "December 2026" "Breenix Wonderland" "System Administration"
+.SH NAME
+badblocks \- find unreadable blocks and check patterns in disk images
+.SH SYNOPSIS
+.B badblocks [OPTIONS] FILE [LAST [FIRST]]
+.SH DESCRIPTION
+By default, read each complete block of FILE and print the numbers of
+failed blocks, one per line. Numbering starts at zero. LAST and FIRST
+both belong to the test range. A block list is meaningful only at the
+block size used when creating it.
+.SH OPTIONS
+.TP
+.B \-b BYTES
+Set the block size to a multiple of 512. The default is 1024.
+.TP
+.B \-c COUNT
+Work on up to COUNT adjacent blocks together. The default is 64.
+Each batch must fit in 16 MiB.
+.TP
+.B \-i LIST
+Skip block numbers from LIST. Use a dash to supply them on standard input.
+.TP
+.B \-o LIST
+Write new block numbers to this regular file. It must be distinct from FILE.
+.TP
+.B \-e LIMIT
+End the scan after reporting LIMIT new failures. Zero removes the limit.
+.TP
+.B \-p COUNT
+Continue until COUNT consecutive scans find no new failures.
+The default is a single scan.
+.TP
+.B \-s
+Show progress on standard error.
+.TP
+.B \-v
+Summarize read failures, write failures, and mismatched data.
+.TP
+.B \-t PATTERN
+Compare each block against a repeating decimal or hexadecimal value.
+Write modes also accept random and allow multiple patterns, one per pass.
+.TP
+.B \-S SEED
+Start random test data from SEED. The default comes from the clock.
+.TP
+.B \-n
+Save the original data in memory, write a pattern, check it, and restore
+the saved bytes. Without a pattern, use random data.
+.TP
+.B \-w
+Erase the selected blocks by writing and verifying patterns. With no
+pattern arguments, use the bytes aa, 55, ff, and 00 in hexadecimal order.
+.TP
+.B \-B
+Use buffered access, which is already the default.
+.SH SAFETY
+Use either write mode only on an offline regular image with a backup.
+A crash or a failed restore can lose data even with \-n.
+The flags \-f and \-X cannot override the restriction to regular images.
+Nonzero read delays (\-d) are unavailable.
+.SH SEE ALSO
+e2fsck(8), mke2fs(8)

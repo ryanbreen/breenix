@@ -1,0 +1,68 @@
+"""Offline tests for changes to classic ext2 images."""
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parent
+TOOLS = ROOT / "target/debug"
+
+
+class Repair(unittest.TestCase):
+    def setUp(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.root = Path(work.name)
+        self.disk = self.root / "disk"
+        fixture = ROOT / "e2label/suite/fixtures/image.json"
+        self.original = bytes.fromhex(json.loads(fixture.read_bytes())["entries"][0]["hex"])
+        self.disk.write_bytes(self.original)
+
+    def command(self, name, *args, success=True):
+        p = subprocess.run([TOOLS / name, *args], cwd=self.root, capture_output=True)
+        self.assertEqual(p.returncode == 0, success, p.stderr)
+        return p.stdout
+
+    def test_undo_and_mismatch(self):
+        self.command("debugfs", "-w", "-z", "log", "-R", b"set_super_value volume_name A\xff", "disk")
+        changed = self.disk.read_bytes()
+        self.assertEqual(changed[1144:1147], b"A\xff\0")
+        self.command("e2undo", "-n", "log", "disk")
+        self.assertEqual(self.disk.read_bytes(), changed)
+        self.disk.write_bytes(self.original)
+        self.command("e2undo", "log", "disk", success=False)
+        self.assertEqual(self.disk.read_bytes(), self.original)
+        self.disk.write_bytes(changed)
+        record = (self.root / "log").read_bytes()
+        (self.root / "broken").write_bytes(record[:-1] + bytes([record[-1] ^ 1]))
+        self.command("e2undo", "broken", "disk", success=False)
+        self.assertEqual(self.disk.read_bytes(), changed)
+        self.command("e2undo", "log", "disk")
+        self.assertEqual(self.disk.read_bytes(), self.original)
+
+    def test_resize_preserves_data_and_rejects_used_tail(self):
+        self.command("resize2fs", "disk", "24K", success=False)
+        self.assertEqual(self.disk.read_bytes(), self.original)
+        self.command("resize2fs", "-f", "disk", "24K")
+        small = self.disk.read_bytes()
+        self.assertEqual(len(small), 24 * 1024)
+        self.assertEqual(int.from_bytes(small[1028:1032], "little"), 24)
+        self.assertEqual(int.from_bytes(small[1036:1040], "little"), 16)
+        self.command("resize2fs", "-f", "disk", "7", success=False)
+        self.assertEqual(self.disk.read_bytes(), small)
+        self.command("resize2fs", "disk", "32")
+        grown = self.disk.read_bytes()
+        self.assertEqual(len(grown), len(self.original))
+        self.assertEqual(grown[2048:8192], self.original[2048:8192])
+
+    def test_sparse_clone(self):
+        self.disk.write_bytes(self.original[:-4] + b"junk")
+        self.command("e2image", "-ra", "disk", "clone")
+        self.assertEqual((self.root / "clone").read_bytes(), self.original)
+        self.command("e2image", "-r", "disk", "disk", success=False)
+        self.assertTrue(self.disk.read_bytes().endswith(b"junk"))
+
+
+if __name__ == "__main__":
+    unittest.main()

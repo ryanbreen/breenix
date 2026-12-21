@@ -301,6 +301,14 @@ bin dosfsck usr/sbin 0755 0
 bin dosfslabel usr/sbin 0755 0
 bin dumpe2fs usr/sbin 0755 0
 bin e2freefrag usr/sbin 0755 0
+bin debugfs usr/sbin 0755 0
+bin resize2fs usr/sbin 0755 0
+bin e2image usr/sbin 0755 0
+bin e2undo usr/sbin 0755 0
+bin badblocks usr/sbin 0755 0
+bin logsave usr/sbin 0755 0
+bin cfdisk usr/sbin 0755 0
+bin socat usr/bin 0755 0
 bin e2label usr/sbin 0755 0
 bin fatlabel usr/sbin 0755 0
 bin fsck-fat usr/sbin 0755 0
@@ -484,6 +492,7 @@ bin * usr/bin 0755 0
 # These are the names in userland/crates/bu/src/table.rs, kept off PATH. The programs
 # above stay the installed commands.
 links usr/libexec/breenix/bu bu blockdev findfs findmnt fsck-ext2 lsblk mount partprobe fsck.ext2
+links usr/libexec/breenix/bu bu debugfs resize2fs e2image e2undo badblocks logsave cfdisk socat
 links usr/libexec/breenix/bu bu tune2fs dumpe2fs e2label e2freefrag mklost-found fsck-fat dosfsck fsck-msdos fsck-vfat fatlabel dosfslabel mkfs-msdos mklost+found fsck.fat fsck.msdos fsck.vfat mkfs.msdos
 links usr/libexec/breenix/bu bu fdisk sfdisk mkfs-fat mkfs-vfat mkdosfs mke2fs mkfs-ext2 e2fsck mkfs.fat mkfs.vfat mkfs.ext2
 links usr/libexec/breenix/bu bu blkid fsck fsck-minix mkfs mkfs-minix mountpoint umount wipefs mkfs.minix fsck.minix

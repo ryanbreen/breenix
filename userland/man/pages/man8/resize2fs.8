@@ -1,0 +1,40 @@
+.TH RESIZE2FS 8 "December 2026" "Breenix Wonderland" "System Administration"
+.SH NAME
+resize2fs \- resize the last group of an offline ext2 image
+.SH SYNOPSIS
+.B resize2fs [\-fFpMP] [\-S STRIDE] [\-z LOG] IMAGE [SIZE]
+.SH DESCRIPTION
+SIZE counts filesystem blocks. Use s for 512-byte sectors or K, M,
+G, or T for binary multiples of a byte. Omit SIZE to use the current
+length of the image. Growth may extend the file. Shrinking truncates it.
+.PP
+Only clean, unmounted, regular classic ext2 images are writable.
+Back up the image and check the filesystem before resizing.
+The operation keeps the group count and all allocated block locations
+fixed. Requests requiring relocation or online changes are refused.
+.SH OPTIONS
+.TP
+.B \-P
+Print the estimated minimum block count for this layout and exit.
+.TP
+.B \-M
+Shrink to that estimate, allowing spare space above the last used block.
+.TP
+.B \-f
+Permit a size below the estimate when the allocated blocks still fit.
+.TP
+.B \-F
+Flush pending image writes before resizing.
+.TP
+.B \-p
+Report metadata update progress.
+.TP
+.B \-S STRIDE
+Record the RAID stride in filesystem blocks.
+.TP
+.B \-z LOG
+Save affected metadata before growth. Undoing growth restores the old
+filesystem size but leaves the outer file extended. Shrinking with
+an undo log is unavailable.
+.SH SEE ALSO
+e2fsck(8), e2undo(8)
