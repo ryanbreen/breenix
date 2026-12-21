@@ -9,6 +9,19 @@ use std::{
 fn invalid() -> io::Error {
     io::Error::other("unexpected TFTP packet")
 }
+/// An ERROR packet from the server (RFC 1350 section 5): its code and its
+/// message, the bytes before the terminating NUL, which need not be UTF-8.
+#[derive(Debug)]
+pub struct Refused {
+    pub code: u16,
+    pub message: Vec<u8>,
+}
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Error code {}: {}", self.code, self.message.escape_ascii())
+    }
+}
+impl std::error::Error for Refused {}
 pub fn request(put: bool, name: &[u8], binary: bool) -> io::Result<Vec<u8>> {
     let mode: &[u8] = if binary { b"octet" } else { b"netascii" };
     if name.is_empty() || name.contains(&0) || name.len() + mode.len() + 4 > 512 {
@@ -144,15 +157,12 @@ impl Transfer {
                 return Err(invalid());
             }
             if buf[..2] == [0, 5] {
-                return Err(io::Error::other(format!(
-                    "Error code {}: {}",
-                    u16::from_be_bytes([buf[2], buf[3]]),
-                    String::from_utf8_lossy(&buf[4..n])
-                        .split('\0')
-                        .next()
-                        .unwrap_or_default()
-                        .escape_default()
-                )));
+                let text = &buf[4..n];
+                let end = text.iter().position(|&b| b == 0).unwrap_or(text.len());
+                return Err(io::Error::other(Refused {
+                    code: u16::from_be_bytes([buf[2], buf[3]]),
+                    message: text[..end].to_vec(),
+                }));
             }
             if self.locked
                 && buf[..2] == [0, opcode]

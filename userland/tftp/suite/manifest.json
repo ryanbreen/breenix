@@ -57,6 +57,40 @@
         "data"
       ],
       "source": "gnu"
+    },
+    {
+      "id": "missing",
+      "argv": [
+        {
+          "hex": "3132372e302e302e31"
+        },
+        "49452",
+        "-c",
+        "get",
+        "gone",
+        "data"
+      ],
+      "source": "gnu",
+      "fixture": "file",
+      "tree": [
+        "data"
+      ],
+      "env": {
+        "LOOPBACK_PEER": "1"
+      }
+    },
+    {
+      "id": "put-missing",
+      "argv": [
+        {
+          "hex": "3132372e302e302e31"
+        },
+        "49380",
+        "-c",
+        "put",
+        "absent"
+      ],
+      "source": "gnu"
     }
   ]
 }

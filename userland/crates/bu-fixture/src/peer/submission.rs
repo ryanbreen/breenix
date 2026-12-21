@@ -100,6 +100,43 @@ pub(super) fn ftp(stream: TcpStream, port: u16) -> io::Result<()> {
     }
 }
 
+/// ftp remove and remove-verbose: SIZE and DELE of a file that exists, one
+/// that does not, and a name that is not UTF-8, whose refusal is not either.
+pub(super) fn ftp_remove(stream: TcpStream) -> io::Result<()> {
+    let mut input = BufReader::new(stream);
+    input.get_mut().write_all(b"220 Ready\r\n")?;
+    let script: [(&[u8], &[u8]); 5] = [
+        (b"SIZE kept", b"213 5\r\n"),
+        (b"SIZE gone", b"550 No such file.\r\n"),
+        (b"DELE kept", b"250 Deleted.\r\n"),
+        (b"DELE caf\xe9", b"550 No caf\xe9 here.\r\n"),
+        (b"DELE gone", b"550 No such file.\r\n"),
+    ];
+    let mut step = 0;
+    loop {
+        let cmd = read(&mut input)?;
+        let out = input.get_mut();
+        match cmd.as_slice() {
+            b"USER sample" => out.write_all(b"230 Welcome\r\n")?,
+            b"SYST" => out.write_all(b"215 OTHER\r\n")?,
+            b"QUIT" => {
+                check(step == script.len())?;
+                return out.write_all(b"221 Goodbye\r\n");
+            }
+            _ => {
+                let &(expected, reply) = script
+                    .get(step)
+                    .ok_or_else(|| io::Error::other("extra FTP command"))?;
+                if cmd != expected {
+                    return Err(io::Error::other(format!("unexpected FTP command {cmd:?}")));
+                }
+                step += 1;
+                out.write_all(reply)?;
+            }
+        }
+    }
+}
+
 pub(super) fn smtp(stream: TcpStream, port: u16) -> io::Result<()> {
     let mut input = BufReader::new(stream);
     input.get_mut().write_all(b"220 ready\r\n")?;

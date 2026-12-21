@@ -1,2 +1,4 @@
-escape	sha256:d14afba6c93d9e35451d6004e7ec1b8b040df4c792fb153f326b70b9f42f2eda telnet	inetutils-telnet 2:2.6-3+deb13u3
-refused	sha256:d14afba6c93d9e35451d6004e7ec1b8b040df4c792fb153f326b70b9f42f2eda telnet	inetutils-telnet 2:2.6-3+deb13u3
+escape	sha256:e7ece404d3e0b9517d03da00fe27d495cf1c4a6ec9ccf2454f1f114786facf02 telnet	inetutils-telnet 2:2.6-3+deb13u3
+refused	sha256:e7ece404d3e0b9517d03da00fe27d495cf1c4a6ec9ccf2454f1f114786facf02 telnet	inetutils-telnet 2:2.6-3+deb13u3
+end-of-input	sha256:e7ece404d3e0b9517d03da00fe27d495cf1c4a6ec9ccf2454f1f114786facf02 telnet	inetutils-telnet 2:2.6-3+deb13u3
+hangup	sha256:e7ece404d3e0b9517d03da00fe27d495cf1c4a6ec9ccf2454f1f114786facf02 telnet	inetutils-telnet 2:2.6-3+deb13u3

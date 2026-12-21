@@ -72,6 +72,35 @@
         "-Z"
       ],
       "source": "gnu"
+    },
+    {
+      "id": "remove",
+      "argv": [
+        "-n",
+        {
+          "hex": "3132372e302e302e31"
+        },
+        "49451"
+      ],
+      "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      }
+    },
+    {
+      "id": "remove-verbose",
+      "argv": [
+        "-n",
+        "-v",
+        {
+          "hex": "3132372e302e302e31"
+        },
+        "49451"
+      ],
+      "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      }
     }
   ]
 }
