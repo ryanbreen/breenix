@@ -11,7 +11,7 @@ pub fn allowed(program: &str, case: &Case) -> bool {
     }
     let args: Vec<_> = case.argv.iter().map(|a| a.as_bytes()).collect();
     match program {
-        "pgrep" | "pidof" | "pidwait" | "pstree" | "pmap" | "pwdx" => true,
+        "pgrep" | "pidof" | "pidwait" | "pstree" | "pmap" | "pwdx" | "lsof" | "lsfd" => true,
         "pkill" => matches!(
             args.as_slice(),
             [b"-KILL", b"-x", b"-P", b"{parent}", b"{name}"]

@@ -39,3 +39,6 @@ Show this guide
 Show the version
 .SH LIMITS
 Mount and filesystem tables are limited to 1 MiB and 16384 entries.
+.SH HOSTS
+On macOS and FreeBSD the mount table comes from the kernel's mount list.
+A plain detach uses unmount(2); \-l and \-f fail there.

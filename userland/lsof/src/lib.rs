@@ -26,6 +26,7 @@ struct Selection {
     devices: HashMap<(u64, u64), Vec<usize>>,
     operands: usize,
     terse: bool,
+    and: bool,
     internet: Vec<network::Filter>,
     display: network::Display,
 }
@@ -42,12 +43,24 @@ impl Selection {
         self.operands += 1;
         let meta = match fs::metadata(path) {
             Ok(meta) => meta,
+            Err(e) if !recurse => {
+                // The reference's form for a named file it cannot stat.
+                write!(err, "lsof: status error on ")?;
+                err.write_all(&escaped(path.as_os_str().as_bytes()))?;
+                return writeln!(err, ": {}", bu_diag::file_error(&e));
+            }
             Err(e) => return warn(err, path, e),
         };
         let id = Id::of(&meta);
         let block = meta.file_type().is_block_device();
         if !recurse && (block || meta.is_dir()) {
-            for mount in bu_machine::mounts_at(&p.procfs().join("mounts"))? {
+            // The live macOS system has no proc(5) table; a fixture root does.
+            let mounts = if p.native() {
+                bu_sys::mounts()?
+            } else {
+                bu_sys::Mount::parse(&fs::read(p.procfs().join("mounts"))?)?
+            };
+            for mount in mounts {
                 if block {
                     if !Path::new(&mount.source).is_absolute()
                         || !fs::metadata(&mount.source).is_ok_and(|m| {
@@ -162,42 +175,60 @@ impl Selection {
             {
                 continue;
             }
-            let selected = all
-                || self.pids.contains(&(s.pid, false))
-                || self.users.iter().any(|&(v, _)| Some(v) == id);
-            if !selected
-                && self.internet.is_empty()
-                && self.objects.is_empty()
-                && self.devices.is_empty()
-            {
+            let pid_hit = self.pids.contains(&(s.pid, false));
+            let user_hit = self.users.iter().any(|&(v, _)| Some(v) == id);
+            // A named file that could not be resolved still forms a list,
+            // one that no open file matches.
+            let files_named = !self.internet.is_empty() || self.operands > 0;
+            // With -a, a process must pass each list it was given. Without
+            // it, any one list selects it.
+            let process_passes = (!self.pids.iter().any(|v| !v.1) || pid_hit)
+                && (!self.users.iter().any(|v| !v.1) || user_hit);
+            let selected = if self.and {
+                process_passes && !files_named
+            } else {
+                all || pid_hit || user_hit
+            };
+            if self.and && !process_passes || !self.and && !selected && !files_named {
                 continue;
             }
             let mut printed = false;
             for f in files(p, s.pid) {
-                let mut include = selected;
                 let socket = sockets.lookup(&f);
+                let mut internet_hits = Vec::new();
                 if let Some(Socket::Inet(s)) = socket {
-                    for (filter, hit) in self.internet.iter().zip(&mut addresses) {
+                    for (i, filter) in self.internet.iter().enumerate() {
                         if filter.matches(s) {
-                            *hit = true;
-                            include = true;
+                            internet_hits.push(i);
                         }
                     }
                 }
+                let mut object_hits: Vec<usize> = Vec::new();
                 if let Some(key) = f.id {
-                    for &index in self
-                        .objects
-                        .get(&key)
-                        .into_iter()
-                        .chain(self.devices.get(&key.device))
-                        .flatten()
-                    {
-                        matched[index] = true;
-                        include = true;
-                    }
+                    object_hits.extend(
+                        self.objects
+                            .get(&key)
+                            .into_iter()
+                            .chain(self.devices.get(&key.device))
+                            .flatten(),
+                    );
                 }
+                let include = if self.and {
+                    selected
+                        || files_named
+                            && (self.internet.is_empty() || !internet_hits.is_empty())
+                            && (self.operands == 0 || !object_hits.is_empty())
+                } else {
+                    selected || !internet_hits.is_empty() || !object_hits.is_empty()
+                };
                 if !include {
                     continue;
+                }
+                for i in internet_hits {
+                    addresses[i] = true;
+                }
+                for index in object_hits {
+                    matched[index] = true;
                 }
                 remaining_pids.remove(&s.pid);
                 if let Some(uid) = id {
@@ -302,7 +333,7 @@ fn run(p: &Proc, args: &[&[u8]], out: &mut dyn Write, err: &mut dyn Write) -> io
             }
             b"-h" | b"-?" | b"--help" => {
                 bu_diag::stdout(|out| {
-                    writeln!(out,"Usage: lsof [-nPt] [-i [ADDRESS]] [-p PID,...] [-u USER,...] [+D DIR] [FILE...]\n-i select Internet sockets, optionally by [4][TCP|UDP][@HOST][:PORT,...]\n-t list process IDs once   +D search a directory tree\n-p select processes   -u select logins or numeric IDs   ^ excludes a list entry\n-n keep numeric addresses   -P keep numeric ports")
+                    writeln!(out,"Usage: lsof [-anPt] [-i [ADDRESS]] [-p PID,...] [-u USER,...] [+D DIR] [FILE...]\n-i select Internet sockets, optionally by [4][TCP|UDP][@HOST][:PORT,...]\n-t list process IDs once   +D search a directory tree\n-p select processes   -u select logins or numeric IDs   ^ excludes a list entry\n-a require every selection list to match   -n keep numeric addresses   -P keep numeric ports")
                 })?;
                 return Ok(0);
             }
@@ -321,6 +352,7 @@ fn run(p: &Proc, args: &[&[u8]], out: &mut dyn Write, err: &mut dyn Write) -> io
         for (i, &flag) in arg.iter().enumerate().skip(1) {
             match (arg[0], flag) {
                 (b'-', b't') => select.terse = true,
+                (b'-', b'a') => select.and = true,
                 (b'-', b'n') => select.display.numeric_hosts = true,
                 (b'-', b'P') => select.display.numeric_ports = true,
                 (b'-', b'i') => {

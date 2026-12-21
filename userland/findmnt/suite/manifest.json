@@ -65,6 +65,8 @@
       ],
       "fixture": "disk",
       "source": "gnu"
-    }
+    },
+    {"id": "unreadable", "argv": ["-F", "missing"], "source": "gnu"},
+    {"id": "unknown-column", "argv": ["-F", "mountinfo", "-o", "TARGET,BOGUS"], "fixture": "disk", "source": "gnu"}
   ]
 }
