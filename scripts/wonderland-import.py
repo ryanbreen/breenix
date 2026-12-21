@@ -56,7 +56,10 @@ those change only through a Wonderland commit and a new pin. It then also refuse
 working tree that differs from HEAD under the roots, so cargo reads HEAD's files: it
 reads every file there itself and compares its bytes and mode with HEAD's blob and mode,
 so no index flag (skip-worktree, assume-unchanged) or core.fileMode=false hides one. With
---repo it also checks that the pinned commit's files and manifest are HEAD's.
+--repo it also checks that the pinned commit's files and manifest are HEAD's, and holds
+every copies row to the pinned commit: Breenix's copy is Wonderland's file at the pin
+(less its marked lines, once the cut has trimmed them), and a copy under a root is its
+Breenix source, so neither repository's copy can change alone.
 
 Until the cut, the moves, copies, and retires rows hold the rest of the carve (plan
 sections 2.2 to 2.4). --carve-check reads the code (.py, .rs, and .sh) on each side and
@@ -1095,6 +1098,46 @@ def breenix_edges(breenix, rules, metadata, has_file):
     return problems
 
 
+def without_cut_lines(data):
+    """A copy's bytes less the lines marked as Wonderland's, as --cut leaves Breenix's."""
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return data
+    return "".join(line for line in text.splitlines(keepends=True)
+                   if not line.rstrip().endswith(CUT_MARK)).encode("utf-8")
+
+
+def copies_at_pin(breenix, rules, repo, commit):
+    """DEV-602(2)(a): every copies row's file at the pinned Wonderland commit against
+    Breenix's HEAD. A copy outside the roots must be Wonderland's bytes, or those bytes
+    less the marked lines once the cut has trimmed them; a copy under a root is held to
+    its Breenix source. A change on either side fails until the other takes it."""
+
+    def blob(repository, name, path):
+        listed = git(repository, "ls-tree", "--full-tree", name, "--", os.fsdecode(path))
+        if not listed:
+            return None
+        oid = listed.split(b"\t", 1)[0].split(b" ")[2].decode()
+        return read_blobs(repository, [oid])[oid]
+
+    pairs = [(path, path) for path in rules.copies] + rules.sources
+    problems = []
+    for theirs_path, ours_path in pairs:
+        theirs = blob(repo, commit, theirs_path)
+        ours = blob(breenix, "HEAD", ours_path)
+        if theirs is None:
+            problems.append(f"{show(theirs_path)} is not in Wonderland's {commit[:12]}; {RULES} "
+                            f"names it in a copies row")
+        elif ours is None:
+            problems.append(f"{show(ours_path)} is not in HEAD; {RULES} names it in a copies row")
+        elif ours != theirs and (ours_path != theirs_path or ours != without_cut_lines(theirs)):
+            problems.append(f"{show(ours_path)} differs from Wonderland's copy at {commit[:12]} "
+                            f"({show(theirs_path)}); a shared file changes in both repositories "
+                            f"together (DEV-602(2)(a))")
+    return problems
+
+
 def check(breenix, rules, repo):
     problems = []
 
@@ -1184,6 +1227,7 @@ def check(breenix, rules, repo):
                     if count:
                         problems.append(f"{count} pinned paths differ from {commit[:12]}: "
                                         f"{', '.join(paths)}")
+                    problems.extend(copies_at_pin(breenix, rules, repo, commit))
                 attempt(against_clone)
     elif PIN not in head:
         if os.path.lexists(os.path.join(os.fsencode(breenix), PIN)):

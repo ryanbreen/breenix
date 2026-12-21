@@ -13,7 +13,8 @@
 # moves and retires rows from Breenix (--cut-paths). --carve-check lists what either
 # side would still read from the other.
 #   moves       Wonderland's file or directory; Breenix deletes it at the cut.
-#   copies      A file both repositories keep a copy of. With a source between the path
+#   copies      A file both repositories keep a copy of; the guard with --repo holds it to
+#               Wonderland's file at the pin (DEV-602(2)(a)). With a source between the path
 #               and the note (kind, path, source, note), the path is Wonderland's copy
 #               under a root of a Breenix file outside the carve, which a Wonderland test
 #               reads; the guard holds the copy equal to the source, and the row outlives

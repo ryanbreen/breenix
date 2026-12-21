@@ -576,6 +576,52 @@ class WonderlandImportTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 1, result.stdout)
                 self.assertIn(message, result.stderr)
 
+    def test_guard_holds_every_copy_to_wonderlands_at_the_pin(self):
+        # DEV-602(2)(a): a copies row's file at the pinned Wonderland commit and Breenix's
+        # file must agree, whichever side changes. Breenix's copy may lack only the lines
+        # marked as Wonderland's (the cut's trim).
+        shared = ("def probe():\n    return 'tools/tool'  # wonderland: cut\n\n"
+                  "def check():\n    return 1\n")
+        source, copy = "libs/libbreenix/src/anchors.der", "userland/cat/tests/data/anchors.der"
+        self.carve([("copies", "scripts/safety.py"), ("copies", copy, source)],
+                   {"scripts/safety.py": shared, source: b"der\n", copy: b"der\n"})
+        commit_all(self.breenix)
+        write(self.wonderland, {"scripts/safety.py": shared, copy: b"der\n"})
+        first = commit_all(self.wonderland)
+
+        def pin(commit):
+            result = tool(self.breenix, "--commit", commit, "--repo", self.wonderland)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            commit_all(self.breenix)
+            return tool(self.breenix, "--check", "--repo", self.wonderland)
+
+        result = pin(first)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # Wonderland renames a function in its copy, and the new pin leaves Breenix's behind.
+        write(self.wonderland, {"scripts/safety.py": shared.replace("def check", "def verify")})
+        renamed = commit_all(self.wonderland)
+        result = pin(renamed)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn(f"scripts/safety.py differs from Wonderland's copy at {renamed[:12]}".encode(),
+                      result.stderr)
+        # The other direction: Breenix renames it in its copy, at the first pin.
+        self.assertEqual(pin(first).returncode, 0)
+        write(self.breenix, {"scripts/safety.py": shared.replace("def check", "def verify")})
+        commit_all(self.breenix)
+        result = tool(self.breenix, "--check", "--repo", self.wonderland)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn(b"scripts/safety.py differs from Wonderland's copy", result.stderr)
+        # After the cut, Breenix's copy lacks Wonderland's marked lines and still agrees.
+        write(self.breenix, {"scripts/safety.py": "def probe():\n\ndef check():\n    return 1\n"})
+        commit_all(self.breenix)
+        self.assertEqual(tool(self.breenix, "--check", "--repo", self.wonderland).returncode, 0)
+        # A copies row whose file the pinned commit lacks fails too.
+        git(self.wonderland, "rm", "-q", "scripts/safety.py")
+        gone = commit_all(self.wonderland)
+        result = pin(gone)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn(f"scripts/safety.py is not in Wonderland's {gone[:12]}".encode(), result.stderr)
+
     def test_carve_check_finds_what_breenix_would_read_after_the_cut(self):
         # D3: the cut deletes tools/breplay, and a Breenix test and Breenix's copy of
         # host_safety.py still named it. A retired file and Wonderland's imported files may
