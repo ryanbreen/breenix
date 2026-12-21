@@ -14,3 +14,5 @@ workspace = true
 
 [dependencies]
 bu-diag = { path = "../crates/bu-diag" }
+bu-opt = { path = "../crates/bu-opt" }
+bu-terminfo = { path = "../crates/bu-terminfo" }

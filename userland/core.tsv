@@ -278,6 +278,7 @@ sort
 split
 ss
 stat
+stdbuf
 strings
 strip
 stty
