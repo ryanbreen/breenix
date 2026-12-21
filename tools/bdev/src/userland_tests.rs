@@ -725,6 +725,73 @@ fn a_whole_sync_takes_an_old_image_s_busybox_off_the_box() {
 }
 
 #[test]
+fn a_whole_sync_takes_every_command_name_of_busybox_s_file() {
+    let fixture = Fixture::new();
+    fixture.installed("bin/busybox", "box");
+    // Names of BusyBox's own file outside the old corpus: one the image installs
+    // elsewhere, one it has no file for, and a hidden one.
+    let names = ["usr/bin/ash", "usr/sbin/httpd", "sbin/.hidden"];
+    for name in names {
+        fs::hard_link(
+            fixture.path("box/bin/busybox"),
+            fixture.path("box").join(name),
+        )
+        .unwrap();
+    }
+    // The same bytes in another file are not BusyBox's file, and stay.
+    fixture.installed("usr/bin/copy", "box");
+    let wanted = Tree::from([
+        ("/bin/ash".into(), link("../usr/bin/psh")),
+        fixture.built("usr/bin/psh", "psh", "755"),
+    ]);
+    let original = fixture.contents();
+    let busybox = fixture.inode("bin/busybox");
+    fixture.with(|live| {
+        let paths = |only: &[String]| -> Vec<String> {
+            let found = live.survey(&wanted, only).unwrap();
+            let changes = select(&wanted, &found, only, &Tree::new()).unwrap();
+            changes.into_iter().map(|change| change.path).collect()
+        };
+        assert_eq!(paths(&["ash".into()]), ["/bin/ash", "/usr/bin/psh"]);
+        let everything = paths(&[]);
+        assert_eq!(
+            everything,
+            [
+                "/bin/ash",
+                "/usr/bin/psh",
+                "/bin/busybox",
+                "/sbin/.hidden",
+                "/usr/bin/ash",
+                "/usr/sbin/httpd"
+            ]
+        );
+        let found = live.survey(&wanted, &[]).unwrap();
+        let changes = select(&wanted, &found, &[], &Tree::new()).unwrap();
+        let (record, _) = live.record(&image("base")).unwrap();
+        live.install(
+            record,
+            sync("next", "base", &[], changes),
+            &fixture.path("built"),
+        )
+        .unwrap();
+    });
+    // No name in a command directory is BusyBox's file any more.
+    for directory in ["bin", "sbin", "usr/bin", "usr/sbin"] {
+        for entry in fs::read_dir(fixture.path("box").join(directory)).unwrap() {
+            let path = entry.unwrap().path();
+            let inode = path.symlink_metadata().unwrap().ino();
+            assert_ne!(inode, busybox, "{} is still BusyBox", path.display());
+        }
+    }
+    assert!(fixture.path("box/usr/bin/copy").exists());
+    fixture.with(|live| live.rollback(&image("base")).unwrap());
+    assert_eq!(fixture.contents(), original);
+    for name in names {
+        assert_eq!(fixture.inode(name), busybox);
+    }
+}
+
+#[test]
 fn a_command_that_is_a_link_brings_the_file_it_runs() {
     let fixture = Fixture::new();
     let directory = entry(

@@ -404,7 +404,8 @@ pub(super) fn select(
 }
 
 /// An old image's BusyBox: /bin/busybox, whatever it is, and each name in the corpus
-/// directory that is the same file as BusyBox there or on PATH. Directories stay.
+/// directory or a command directory that is the same file as BusyBox in either place.
+/// Directories stay.
 fn old_busybox(wanted: &Tree, live: &Tree) -> BTreeSet<String> {
     let corpus_busybox = format!("{OLD_CORPUS}/busybox");
     let file = |entry: &Entry| matches!(entry.node, Node::File { .. });
@@ -413,10 +414,10 @@ fn old_busybox(wanted: &Tree, live: &Tree) -> BTreeSet<String> {
         .filter_map(|path| live.get(path).filter(|entry| file(entry)))
         .map(|entry| &entry.inode)
         .collect();
-    let in_corpus = |path: &str| {
-        path.strip_prefix(OLD_CORPUS)
-            .and_then(|rest| rest.strip_prefix('/'))
-            .is_some_and(|name| !name.is_empty() && !name.contains('/'))
+    let managed = |path: &str| {
+        path.rsplit_once('/').is_some_and(|(parent, name)| {
+            !name.is_empty() && (parent == OLD_CORPUS || COMMANDS.contains(&parent))
+        })
     };
     live.iter()
         .filter(|(path, _)| !wanted.contains_key(*path))
@@ -424,7 +425,7 @@ fn old_busybox(wanted: &Tree, live: &Tree) -> BTreeSet<String> {
             if *path == OLD_BUSYBOX {
                 matches!(entry.node, Node::File { .. } | Node::Link { .. })
             } else {
-                in_corpus(path) && file(entry) && busybox.contains(&entry.inode)
+                managed(path) && file(entry) && busybox.contains(&entry.inode)
             }
         })
         .map(|(path, _)| path.clone())
@@ -604,15 +605,35 @@ impl Live<'_> {
     }
 
     /// What a sync compares: the candidates, and for a whole sync an old image's BusyBox
-    /// names, which are /bin/busybox and each name in its corpus directory.
+    /// names: /bin/busybox, each name in its corpus directory, and each name in a command
+    /// directory that is the same file as BusyBox. Only those are read, so the survey
+    /// hashes no other command.
     pub fn survey(&self, wanted: &Tree, only: &[String]) -> Result<Tree> {
         let mut tree = self.inventory(&candidates(wanted))?;
         if only.is_empty() {
+            let busybox = quote(&self.at(OLD_BUSYBOX));
+            let corpus = quote(&self.at(OLD_CORPUS));
+            // The three patterns cover hidden names too. An unmatched pattern stays as it
+            // is and names no file, which the loop skips.
+            let names: String = COMMANDS
+                .iter()
+                .flat_map(|directory| {
+                    let directory = quote(&self.at(directory));
+                    ["*", ".[!.]*", "..?*"].map(|pattern| format!(" {directory}/{pattern}"))
+                })
+                .collect();
             // The script runs with globbing off.
             tree.extend(self.listing(&format!(
-                "look {}\nset +f\nfor name in {}/*; do look \"$name\"; done\nset -f\n",
-                quote(&self.at(OLD_BUSYBOX)),
-                quote(&self.at(OLD_CORPUS))
+                "look {busybox}\nset +f\nfor name in {corpus}/*; do look \"$name\"; done\n\
+                 boxes=\nfor name in {busybox} {corpus}/busybox; do\n\
+                 if [ -f \"$name\" ] && [ ! -L \"$name\" ]; then boxes=\"$boxes $(identity \"$name\")\"; fi\n\
+                 done\n\
+                 if [ -n \"$boxes\" ]; then\n\
+                 for name in{names}; do\n\
+                 [ -f \"$name\" ] && [ ! -L \"$name\" ] || continue\n\
+                 id=$(identity \"$name\")\n\
+                 case \" $boxes \" in *\" $id \"*) look \"$name\" ;; esac\n\
+                 done\nfi\nset -f\n"
             ))?);
         }
         Ok(tree)

@@ -199,8 +199,10 @@ a recorded sync installed. Otherwise the sync prints `KEEP` and leaves it, as th
 sync after an image does. An image from before BusyBox left Breenix still has it, as
 `/bin/busybox` and as the libc suite's corpus in `/usr/libexec/breenix/libc/bin`, where
 each applet is a hard link to it. A whole sync removes `/bin/busybox`, whatever file it is,
-and each name in that directory that is the same file as BusyBox; the directories stay, and
-a rollback brings the names back. A sync with `--only` leaves them. A sync does not touch `/etc`, `/lib`,
+and each name, hidden ones included, in that directory or in the four command directories
+that is the same file (device and inode) as BusyBox, so a link such as `/usr/bin/ash` goes
+too. A copy with the same bytes is another file and stays. The directories stay, and a
+rollback brings the names back. A sync with `--only` leaves them. A sync does not touch `/etc`, `/lib`,
 or the image's own records in `/usr/lib/breenix`. New services and configuration
 therefore arrive with the next image.
 
