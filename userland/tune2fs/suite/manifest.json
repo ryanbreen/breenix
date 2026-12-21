@@ -85,6 +85,92 @@
       "tree": [
         "disk"
       ]
+    },
+    {
+      "id": "missing",
+      "argv": [
+        "-l",
+        "absent"
+      ],
+      "source": "gnu",
+      "env": {
+        "E2FSPROGS_FAKE_TIME": "1700000000",
+        "TZ": "UTC"
+      }
+    },
+    {
+      "id": "missing-bytes",
+      "argv": [
+        "-l",
+        {
+          "hex": "61ff62"
+        }
+      ],
+      "source": "gnu",
+      "env": {
+        "E2FSPROGS_FAKE_TIME": "1700000000",
+        "TZ": "UTC"
+      }
+    },
+    {
+      "id": "bad-magic",
+      "argv": [
+        "-l",
+        "zeros"
+      ],
+      "source": "gnu",
+      "fixture": "notfs",
+      "env": {
+        "E2FSPROGS_FAKE_TIME": "1700000000",
+        "TZ": "UTC"
+      }
+    },
+    {
+      "id": "reserve-too-big",
+      "argv": [
+        "-r",
+        "999999",
+        "disk"
+      ],
+      "source": "gnu",
+      "fixture": "image",
+      "env": {
+        "E2FSPROGS_FAKE_TIME": "1700000000",
+        "TZ": "UTC"
+      },
+      "tree": [
+        "disk"
+      ]
+    },
+    {
+      "id": "bad-uuid",
+      "argv": [
+        "-U",
+        "bogus",
+        "disk"
+      ],
+      "source": "gnu",
+      "fixture": "image",
+      "env": {
+        "E2FSPROGS_FAKE_TIME": "1700000000",
+        "TZ": "UTC"
+      },
+      "tree": [
+        "disk"
+      ]
+    },
+    {
+      "id": "short-read",
+      "argv": [
+        "-l",
+        "short"
+      ],
+      "source": "gnu",
+      "fixture": "notfs",
+      "env": {
+        "E2FSPROGS_FAKE_TIME": "1700000000",
+        "TZ": "UTC"
+      }
     }
   ]
 }

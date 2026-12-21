@@ -1,0 +1,2 @@
+{prog}: --list and --test can not be used together
+Try `run-parts --help' for more information.
