@@ -36,6 +36,9 @@ class WonderlandGuardTest(unittest.TestCase):
              "userspace/programs/src/vt_script_test/scripts.rs"),
             ("userland/vmstat/src/tests.rs", "../tests/data/reports.rs",
              "userland/vmstat/tests/data/reports.rs", "kernel/src/fs/procfs/reports.rs"),
+            # DEV-601(2)(e): the manual restore runs the shell blocks of the accounts guide.
+            ("userland/crates/bu-shadow/tests/manual_restore.py", "data/accounts.md",
+             "userland/crates/bu-shadow/tests/data/accounts.md", "docs/users/accounts.md"),
         ]:
             with self.subTest(test=test):
                 self.assertIn((copy, source), rows)

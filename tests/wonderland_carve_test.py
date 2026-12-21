@@ -6,6 +6,7 @@ Deleting one of the rows named here fails a test (DEV-600(3)(a) and (e)).
 """
 
 from pathlib import Path
+import re
 import subprocess
 import sys
 import unittest
@@ -26,8 +27,11 @@ class WonderlandCarveTest(unittest.TestCase):
         carve, cut = listed("--carve-paths"), listed("--cut-paths")
         freebsd = ["scripts/freebsd-chroot-jail.sh", "scripts/freebsd-seed.py", "scripts/freebsd-vm.sh",
                    "tests/freebsd-chroot-jail.sh", "tests/freebsd-jail-access.sh"]
+        # DEV-601(2)(b) and (c): the records module and speedbench's row table are copies,
+        # which Breenix's shell-acid.py and speedbench and Wonderland's release page read.
         for path in ["scripts/host_safety.py", "scripts/host_safety.sh", "scripts/bump-versions.py",
-                     "tests/bump_versions_test.py", "docs/userland-versions.md", *freebsd]:
+                     "tests/bump_versions_test.py", "docs/userland-versions.md",
+                     "scripts/release_records.py", "scripts/speedbench-rows.tsv", *freebsd]:
             with self.subTest(path=path):
                 self.assertIn(path, carve)
                 self.assertEqual(path in cut, path in freebsd)
@@ -40,10 +44,42 @@ class WonderlandCarveTest(unittest.TestCase):
         stays = [path for kind, *rest in rows if kind == "stays" for path in rest]
         for option in ("--carve-paths", "--cut-paths"):
             paths = listed(option)
-            for path in ("tools/speedbench/", "scripts/shell-acid.py"):
+            # DEV-601(2)(a): the whole acid battery stays with it, and (e) the bump test
+            # that reads Breenix's btest.
+            for path in ("tools/speedbench/", "scripts/shell-acid.py", "tests/shell-acid/", "docs/shell-acid/",
+                         "tests/shell_acid_test.py", "tests/bump_versions_btest_test.py"):
                 with self.subTest(option=option, path=path):
                     self.assertIn(path, stays)
                     self.assertNotIn(path, paths)
+
+    def test_wonderland_reads_nothing_that_stays_in_breenix(self):
+        # DEV-601(2), the other direction: what Wonderland needs is Wonderland's or a copy.
+        # Each of the 9 pairs left names a Breenix path, and Wonderland does not read it:
+        names = {
+            # bump-versions.py's btest rule: the key matches no Wonderland package.
+            ("scripts/bump-versions.py", "userland/btest"),
+            # host_safety.py stages gfx-refgen only when the selection names that manifest.
+            ("scripts/host_safety.py", "tools/ui-host-tests/Cargo.toml"),
+            ("scripts/host_safety.py", "tools/gfx-refgen"),
+            # Fixture paths, written into a scratch repository.
+            ("tests/bump_versions_test.py", "libs/libbreenix"),
+            ("tests/bump_versions_test.py", "libs/libbreenix/src/lib.rs"),
+            # Read only where the rules file exists, which is Breenix until the cut.
+            ("tests/standalone_tools_test.py", "scripts/wonderland.tsv"),
+            # Pathspecs in the Breenix history that BU_HISTORY_REPO names.
+            ("userland/crates/bu-diff/tests/history.py", "xtask/src"),
+            ("userland/crates/bu-diff/tests/history.py", "tools/bdev/src"),
+            ("userland/crates/bu-diff/tests/history.py", "userspace/programs"),
+        }
+        result = subprocess.run([*TOOL, "--carve-check"], cwd=ROOT, capture_output=True, text=True)
+        self.assertIn("carve check:", result.stderr)
+        found = set()
+        for line in result.stdout.splitlines():
+            match = re.fullmatch(r"(.+?):\d+: (?:names|includes) (.+), which (?:stays in Breenix|Wonderland lacks)",
+                                 line)
+            if match:
+                found.add(match.groups())
+        self.assertEqual(sorted(found - names), [])
 
 
 if __name__ == "__main__":

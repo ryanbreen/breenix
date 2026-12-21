@@ -1,4 +1,9 @@
-"""Run from the checkout root with a scratch directory and bcapture."""
+"""Run from the checkout root with a scratch directory and bcapture.
+
+The revisions come from Breenix's history at base. BU_HISTORY_REPO names a Breenix
+clone that has it; by default the checkout itself, which in Wonderland's own tree
+does not.
+"""
 import json
 import os
 from collections import Counter
@@ -11,11 +16,12 @@ import sys
 
 root = Path(sys.argv[1])
 base = '758cc80290de'
+history = os.environ.get('BU_HISTORY_REPO', '.')
 
 
 def revisions():
     raw = subprocess.check_output([
-        'git', 'log', base, '--no-merges', '--format=', '--raw', '--no-abbrev',
+        'git', '-C', history, 'log', base, '--no-merges', '--format=', '--raw', '--no-abbrev',
         '--diff-filter=M', '--no-renames', '--', 'userland/**/*.rs',
         'xtask/src/*.rs', 'tools/bdev/src/*.rs', 'tools/bcapture/src/*.rs',
         'userspace/programs/*.rs'])
@@ -24,7 +30,7 @@ def revisions():
         if row.startswith(b':'):
             pairs.append(row.split()[2:4])
     ids = list(dict.fromkeys(blob for pair in pairs[:600] for blob in pair))
-    batch = subprocess.check_output(['git', 'cat-file', '--batch'],
+    batch = subprocess.check_output(['git', '-C', history, 'cat-file', '--batch'],
                                     input=b'\n'.join(ids) + b'\n')
     blobs = {}
     pos = 0

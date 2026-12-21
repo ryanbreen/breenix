@@ -50,6 +50,8 @@ for the dense cases.
 
 From the checkout root with Git history and the Debian bcapture images
 available, build the release binaries for bcapture, diff and patch.
+The revisions are Breenix's, so outside a Breenix checkout set
+`BU_HISTORY_REPO` to a Breenix clone that has 758cc80290de.
 Use a new scratch directory. Capture once and reuse it for comparisons.
 
 ```sh
