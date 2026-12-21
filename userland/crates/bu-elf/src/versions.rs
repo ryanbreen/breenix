@@ -73,12 +73,15 @@ impl<'a> Versions<'a> {
         })
     }
     pub fn symbol(&self, table: &Section, i: usize) -> Option<Version<'a>> {
+        self.lookup(self.symbol_index(table, i)?)
+    }
+    pub fn symbol_index(&self, table: &Section, i: usize) -> Option<u16> {
         let (offset, data) = self.symbols?;
         if table.kind != 11 || offset != table.offset as usize {
             return None;
         }
         let row = data.chunks_exact(2).nth(i)?;
-        self.lookup(half(row, 0))
+        Some(half(row, 0))
     }
 }
 

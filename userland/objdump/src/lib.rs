@@ -296,20 +296,7 @@ fn execute(a: &Args, w: &mut dyn Write) -> Result {
                     w.write_all(section)?;
                     write!(w, "\t{:016x} ", s.size)?;
                     if kind == 11 {
-                        let mut label = Vec::new();
-                        match versions.symbol(t, i) {
-                            Some(v) if v.hidden || v.imported => {
-                                label.push(b'(');
-                                label.extend(v.name);
-                                label.push(b')');
-                            }
-                            version => {
-                                label.push(b' ');
-                                label.extend(version.map_or(b"Base".as_slice(), |v| v.name));
-                            }
-                        }
-                        field(w, &label, 12)?;
-                        write!(w, " ")?;
+                        version_column(w, &versions, t, i)?;
                     }
                     let name = if s.kind() == 3 { section } else { s.name };
                     if a.has("demangle") {
@@ -410,4 +397,59 @@ fn execute(a: &Args, w: &mut dyn Write) -> Result {
             Ok(())
         }
     })
+}
+
+fn version_column(
+    w: &mut dyn Write,
+    versions: &bu_elf::versions::Versions,
+    t: &bu_elf::Section,
+    i: usize,
+) -> Result {
+    let mut label = Vec::new();
+    let Some(raw) = versions.symbol_index(t, i) else {
+        return Ok(());
+    };
+    match versions.lookup(raw) {
+        None if raw & 0x7fff == 0 => (),
+        Some(v) if v.hidden || v.imported => {
+            label.push(b'(');
+            label.extend(v.name);
+            label.push(b')');
+        }
+        version => {
+            label.push(b' ');
+            label.extend(version.map_or(b"Base".as_slice(), |v| v.name));
+        }
+    }
+    field(w, &label, 12)?;
+    write!(w, " ")
+}
+
+#[test]
+fn absent_and_local_version_columns() {
+    use bu_elf::{versions::VERSYM, Section};
+    let mut header = [0u8; 64];
+    header[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
+    header[20] = 1;
+    header[52] = 64;
+    let mut e = Elf::parse(&header).unwrap();
+    e.sections.push(Section {
+        kind: 11,
+        size: 48,
+        entsize: 24,
+        ..Section::default()
+    });
+    let mut out = Vec::new();
+    version_column(&mut out, &e.versions().unwrap(), &e.sections[0], 0).unwrap();
+    e.sections.push(Section {
+        kind: VERSYM,
+        size: 4,
+        data: &[0, 0, 1, 0],
+        ..Section::default()
+    });
+    let versions = e.versions().unwrap();
+    for i in 0..2 {
+        version_column(&mut out, &versions, &e.sections[0], i).unwrap();
+    }
+    assert_eq!(out, b"              Base        ");
 }
