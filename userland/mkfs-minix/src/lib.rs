@@ -42,6 +42,18 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     }
     let mut out = io::stdout().lock();
     match run(&parsed, &mut out, diag.0, |path| {
+        if let Err(e) = std::fs::metadata(path) {
+            let reason = bu_diag::file_error(&e);
+            let line = [
+                diag.0.as_bytes(),
+                b": stat of ",
+                path.as_os_str().as_bytes(),
+                b" failed: ",
+                reason.as_bytes(),
+                b"\n",
+            ];
+            return Err(io::Error::other(StatFailed(line.concat())));
+        }
         bu_probe::image(path, true)
     })
     .and_then(|code| {
@@ -49,9 +61,27 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
         Ok(code)
     }) {
         Ok(code) => ExitCode::from(code),
-        Err(e) => diag.error(e, 8),
+        Err(e) => match e.get_ref().and_then(|r| r.downcast_ref::<StatFailed>()) {
+            Some(StatFailed(line)) => {
+                let _ = io::stderr().write_all(line);
+                ExitCode::from(8)
+            }
+            None => diag.error(e, 8),
+        },
     }
 }
+
+/// The reference's complete line for an image it cannot stat, `PROG: stat
+/// of NAME failed: REASON` (mkfs suite case missing), with the name's bytes.
+/// `main` writes the bytes; Display is only a fallback and does not decode them.
+#[derive(Debug)]
+struct StatFailed(Vec<u8>);
+impl std::fmt::Display for StatFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("cannot stat the image")
+    }
+}
+impl std::error::Error for StatFailed {}
 
 use std::{ffi::OsStr, os::unix::ffi::OsStrExt, path::Path};
 fn number(n: &OsStr) -> io::Result<usize> {

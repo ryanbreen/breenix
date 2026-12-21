@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "path": "disk",
+      "kind": "file",
+      "hex": "00",
+      "repeat": 4096
+    }
+  ]
+}

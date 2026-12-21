@@ -25,6 +25,25 @@
       ],
       "source": "gnu",
       "fixture": "image"
+    },
+    {
+      "id": "missing",
+      "argv": [
+        "-t",
+        "minix",
+        "absent"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "bad-type",
+      "argv": [
+        "-t",
+        "nosuch",
+        "disk"
+      ],
+      "source": "gnu",
+      "fixture": "image"
     }
   ],
   "provenance": "bcapture --linux. Use the local release identity and display fixture paths relative to the scratch directory."
