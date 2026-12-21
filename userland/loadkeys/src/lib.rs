@@ -1,4 +1,5 @@
 //! loadkeys(1). Parse the input before changing the keyboard.
+#![forbid(unsafe_code)]
 use bu_keyboard::{
     map::{builtin, Map},
     *,

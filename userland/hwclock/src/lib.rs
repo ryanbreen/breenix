@@ -1,4 +1,5 @@
 //! hwclock(8)
+#![forbid(unsafe_code)]
 mod adj;
 use bu_opt::{Arg::*, Spec};
 use bu_sys::klog::{rtc_read, rtc_set, RtcTime};

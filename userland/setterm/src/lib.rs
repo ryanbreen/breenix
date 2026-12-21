@@ -2,6 +2,7 @@
 //! Options take one or two dashes and may be abbreviated, as setterm(1)
 //! describes. Arguments are checked as they are read, before the terminal
 //! is looked up, so a bad argument is reported even with an unknown --term.
+#![forbid(unsafe_code)]
 use bu_terminfo::Entry;
 use std::{
     env,

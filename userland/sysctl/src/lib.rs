@@ -1,4 +1,5 @@
 //! sysctl(8) and sysctl.conf(5). Keep paths, names and values as bytes.
+#![forbid(unsafe_code)]
 mod config;
 use bu_opt::{Arg::*, Spec};
 use bu_regex::Regex;

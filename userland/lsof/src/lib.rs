@@ -1,4 +1,5 @@
 //! lsof(8). Positive selectors form a union. Exclusions take priority.
+#![forbid(unsafe_code)]
 mod network;
 use bu_holds::{
     escaped, files,

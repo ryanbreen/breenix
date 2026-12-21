@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 use bu_opt::{Arg::*, Spec};
 use bu_utmp::{self as db, cli::number, column, LastLogin};
 use std::{

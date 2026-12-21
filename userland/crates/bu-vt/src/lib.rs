@@ -1,5 +1,6 @@
 //! Text console commands' shared parts, docs/console/contract.md
 //! sections 1.1 to 1.3 and 4.1. The requests are bu_sys::console's.
+#![forbid(unsafe_code)]
 use bu_diag::file_error;
 use bu_opt::{Arg, Parsed, Spec};
 use bu_sys::console;

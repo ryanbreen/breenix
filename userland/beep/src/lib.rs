@@ -1,4 +1,5 @@
 //! beep(1). A terminal bell has its own pitch and duration.
+#![forbid(unsafe_code)]
 use std::{
     ffi::OsString,
     io::{self, Write},

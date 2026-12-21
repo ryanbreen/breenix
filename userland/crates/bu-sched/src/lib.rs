@@ -1,4 +1,5 @@
 //! Shared argument, thread selection and exec handling for taskset and chrt.
+#![forbid(unsafe_code)]
 use std::{ffi::OsStr, os::unix::process::CommandExt, process::Command};
 use std::{ffi::OsString, io::Write};
 pub fn number<T: std::str::FromStr>(s: &OsStr) -> Result<T, OsString> {

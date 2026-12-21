@@ -1,4 +1,5 @@
 //! Process snapshots per ps(1), proc_pid_stat(5) and proc_pid_status(5).
+#![forbid(unsafe_code)]
 mod columns;
 mod details;
 mod options;

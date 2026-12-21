@@ -373,6 +373,10 @@ mod imp {
     }
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     pub fn ids_are(uid: u32, gid: u32) -> bool {
+        // # Safety
+        // `get` is only getresuid(2) or getresgid(2), passed below. Each writes
+        // one ID through each of its three pointers and keeps none of them, so
+        // calling it with three distinct live elements of `v` is sound.
         let read = |get: unsafe extern "C" fn(*mut u32, *mut u32, *mut u32) -> i32| {
             let mut v = [u32::MAX; 3];
             // SAFETY: getresuid(2) and getresgid(2) write one ID through

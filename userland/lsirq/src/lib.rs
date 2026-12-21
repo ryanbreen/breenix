@@ -1,4 +1,5 @@
 //! Shared lsirq(1) and irqtop(1) reader for per-CPU interrupt counters.
+#![forbid(unsafe_code)]
 use bu_screen::{Event, InputMode, Terminal};
 use std::{
     collections::BTreeMap,

@@ -1,4 +1,5 @@
 //! last(1) and lastb(1). Pair records before applying display filters.
+#![forbid(unsafe_code)]
 use bu_opt::{Arg::*, Parsed, Spec};
 use bu_utmp::{self as db, column, Record};
 use std::{

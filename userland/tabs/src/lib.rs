@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 use bu_terminfo::Entry;
 use std::{
     env,

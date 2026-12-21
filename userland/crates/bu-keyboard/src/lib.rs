@@ -1,6 +1,7 @@
 //! Text keyboard commands' shared parts. Modes and wire fields from
 //! ioctl_kd(2); Breenix's action values from docs/console/contract.md
 //! §§4.1, 9.3. The requests are bu_sys::console's.
+#![forbid(unsafe_code)]
 use bu_sys::console;
 use std::{
     ffi::{OsStr, OsString},

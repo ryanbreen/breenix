@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 use bu_inet::echo::{destination, Probe};
 use bu_opt::{Arg, Parsed, Spec};
 use std::{

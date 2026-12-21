@@ -3,6 +3,7 @@
 //! macOS has no proc(5). There the running system's root, "/", reads the
 //! native process table through bu-sys, presented in the same proc(5)
 //! formats, and any other root reads its proc directory as on Linux.
+#![forbid(unsafe_code)]
 use std::{
     collections::BTreeMap,
     ffi::OsString,

@@ -1,4 +1,5 @@
 //! deallocvt(1). Reserve VT 0 for the untargeted release (console contract §4.1).
+#![forbid(unsafe_code)]
 use bu_vt as vt;
 use std::process::ExitCode;
 

@@ -1,4 +1,5 @@
 //! ip(8) and the address, link, route, and neighbour manuals.
+#![forbid(unsafe_code)]
 use bu_netcfg::*;
 use std::io::{self, IsTerminal, Write};
 const HELP: &str = "Usage: ip [-4] [-br] [-j] [-c[=WHEN]] OBJECT [COMMAND]
