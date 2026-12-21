@@ -3,7 +3,7 @@
 //! so only a database can supply dot clocks and sync intervals for X.
 #[cfg(test)]
 mod tests;
-use libbreenix::gpu::{self, abi::Modes};
+use bu_sys::console::{self, Display};
 use std::{
     ffi::{OsStr, OsString},
     fs,
@@ -11,12 +11,13 @@ use std::{
     os::unix::ffi::OsStrExt,
 };
 
-const HELP: &str = "Usage: fbset [-i] [-s] [-x] [-db FILE] [MODE]
+const HELP: &str = "Usage: fbset [-i] [-s] [-x] [-db FILE] [-fb DEVICE] [MODE]
 Select a listed WIDTHxHEIGHT or a mode named in /etc/fb.modes.
   -i, --info     Include the display limits and available modes
   -s, --show     Print the mode after selection (default without MODE)
   -x, --xfree86  Write an X Modeline from database timings, or a Modes entry
   -db FILE       Read names and timings from FILE
+  -fb DEVICE     Report this frame buffer device instead of the display
   -h, --help     Show this summary
 ";
 // Breenix GPU scanout in gpu-abi, B8G8R8A8 and R8G8B8A8.
@@ -123,22 +124,8 @@ fn fail(message: &str, value: &OsStr) -> ! {
     msg.push(value);
     bu_run::fail("fbset", msg, 1)
 }
-fn modes() -> Modes {
-    // The first CAPS starts the native GPU. MODES alone returns ENODEV
-    // before admission (gpu::op_caps and docs/gui/gpu-abi.md).
-    let (rc, caps) = gpu::caps();
-    if rc != 0 || caps.status != gpu::abi::status::ADMITTED {
-        bu_run::fail(
-            "fbset",
-            format!("GPU admission failed (result {rc}, status {})", caps.status),
-            1,
-        )
-    }
-    let (rc, list) = gpu::modes();
-    if rc != 0 || list.current_mode().is_none() {
-        bu_run::fail("fbset", "cannot read display modes", 1)
-    }
-    list
+fn modes() -> Display {
+    console::display().unwrap_or_else(|e| bu_run::fail("fbset", e.to_string(), 1))
 }
 fn output(text: &str) {
     if let Err(e) = io::stdout().lock().write_all(text.as_bytes()) {
@@ -149,9 +136,36 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> std::process::ExitCode {
     run(argv);
     std::process::ExitCode::SUCCESS
 }
+
+/// fb(4): a frame buffer device, as -fb names it. Breenix's display is
+/// reached through the GPU instead.
+fn device(path: &OsStr) -> console::Screen {
+    let file = fs::File::open(path).unwrap_or_else(|e| {
+        let mut msg = OsString::from("open ");
+        msg.push(path);
+        msg.push(": ");
+        msg.push(bu_run::file_error(&e));
+        bare(msg)
+    });
+    console::screen(&file).unwrap_or_else(|e| {
+        bare(format!(
+            "ioctl FBIOGET_VSCREENINFO: {}",
+            bu_run::file_error(&e)
+        ))
+    })
+}
+
+/// The reference prints device failures without its name.
+fn bare(message: impl AsRef<OsStr>) -> ! {
+    let mut line = message.as_ref().as_bytes().to_vec();
+    line.push(b'\n');
+    let _ = io::stderr().lock().write_all(&line);
+    std::process::exit(1)
+}
+
 fn run(argv: impl Iterator<Item = OsString>) {
     let (mut show, mut info, mut xfree) = (false, false, false);
-    let (mut db, mut name) = (None, None);
+    let (mut db, mut fb, mut name) = (None, None, None);
     let mut args = argv.skip(1);
     let mut options = true;
     while let Some(word) = args.next() {
@@ -160,11 +174,17 @@ fn run(argv: impl Iterator<Item = OsString>) {
             b"-i" | b"--info" => info = true,
             b"-s" | b"--show" => show = true,
             b"-x" | b"--xfree86" => xfree = true,
-            b"-db" => {
-                db = Some(
-                    args.next()
-                        .unwrap_or_else(|| bu_run::fail("fbset", "-db needs a file", 1)),
-                )
+            flag @ (b"-db" | b"-fb") => {
+                let value = args.next().unwrap_or_else(|| {
+                    let mut msg = OsString::from(&word);
+                    msg.push(" needs a file");
+                    bu_run::fail("fbset", msg, 1)
+                });
+                if flag == b"-db" {
+                    db = Some(value)
+                } else {
+                    fb = Some(value)
+                }
             }
             b"-h" | b"--help" => {
                 return bu_diag::stdout(|out| out.write_all(HELP.as_bytes()))
@@ -186,6 +206,12 @@ fn run(argv: impl Iterator<Item = OsString>) {
             _ => name = Some(word),
         }
     }
+    // Breenix's display is its GPU's (docs/gui/gpu-abi.md). Other hosts, and
+    // -fb on any host, use a frame buffer device.
+    if fb.is_some() || !cfg!(target_os = "breenix") {
+        let path = fb.unwrap_or_else(|| OsString::from("/dev/fb0"));
+        return framebuffer(&path, device(&path), name, info, xfree);
+    }
     let mut list = modes();
     let mut selected = None;
     if name.is_some() || xfree {
@@ -200,7 +226,7 @@ fn run(argv: impl Iterator<Item = OsString>) {
                 bu_run::fail("fbset", msg, 1)
             }
         };
-        let current = list.current_mode().unwrap();
+        let current = list.current_mode();
         let default = OsString::from(format!("{}x{}", current.width, current.height));
         let key = name.as_deref().unwrap_or(&default);
         selected = match lookup(&data, key.as_bytes()) {
@@ -210,22 +236,18 @@ fn run(argv: impl Iterator<Item = OsString>) {
             Err(e) => bu_run::fail("fbset", e, 1),
         };
         if name.is_some() {
-            let (index, _) = list
-                .mode_list()
-                .find(|(_, m)| {
+            let index = list
+                .modes
+                .iter()
+                .position(|m| {
                     selected.as_ref().map_or_else(
                         || key == OsStr::new(&format!("{}x{}", m.width, m.height)),
                         |mode| mode.size == (m.width, m.height),
                     )
                 })
                 .unwrap_or_else(|| fail(UNKNOWN, key));
-            let rc = gpu::set_mode(index);
-            if rc != 0 {
-                bu_run::fail(
-                    "fbset",
-                    format!("cannot set display mode (errno {})", -rc),
-                    1,
-                )
+            if let Err(e) = console::set_display_mode(index) {
+                bu_run::fail("fbset", e.to_string(), 1)
             }
             list = modes();
             if list.current != index {
@@ -233,7 +255,7 @@ fn run(argv: impl Iterator<Item = OsString>) {
             }
         }
     }
-    let m = list.current_mode().unwrap();
+    let m = list.current_mode();
     let (w, h) = (m.width, m.height);
     if xfree {
         let line = selected
@@ -250,9 +272,48 @@ fn run(argv: impl Iterator<Item = OsString>) {
             "Frame buffer: Breenix GPU\nMaximum: {}x{}\nScale: {}\nModes:",
             list.max_width, list.max_height, m.scale
         ));
-        for (_, mode) in list.mode_list() {
+        for mode in &list.modes {
             output(&format!(" {}x{}", mode.width, mode.height));
         }
         output("\n");
+    }
+}
+
+/// A frame buffer device reports its geometry. It takes no mode selection
+/// from fbset here.
+fn framebuffer(
+    path: &OsStr,
+    screen: console::Screen,
+    name: Option<OsString>,
+    info: bool,
+    xfree: bool,
+) {
+    if let Some(name) = name {
+        let mut msg = OsString::from("cannot select ");
+        msg.push(&name);
+        msg.push(": a frame buffer device's mode is not set here");
+        bu_run::fail("fbset", msg, 1)
+    }
+    let console::Screen {
+        width: w,
+        height: h,
+        virtual_width: vw,
+        virtual_height: vh,
+        depth,
+    } = screen;
+    if xfree {
+        output(&format!("Modes \"{w}x{h}\"\n"));
+    } else {
+        output(&format!(
+            "mode \"{w}x{h}\"\n    geometry {w} {h} {vw} {vh} {depth}\nendmode\n"
+        ));
+    }
+    if info {
+        let mut line = b"Frame buffer: ".to_vec();
+        line.extend_from_slice(path.as_bytes());
+        line.push(b'\n');
+        if let Err(e) = io::stdout().lock().write_all(&line) {
+            bu_run::fail("fbset", bu_run::file_error(&e), 1)
+        }
     }
 }

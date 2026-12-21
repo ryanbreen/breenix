@@ -447,6 +447,17 @@ lastb = { path = "../../lastb" }
 lastlog = { path = "../../lastlog" }
 
 # The guest keeps these commands in bu as well as in standalone binaries.
+chvt = { path = "../../chvt" }
+deallocvt = { path = "../../deallocvt" }
+dumpkeys = { path = "../../dumpkeys" }
+fbset = { path = "../../fbset" }
+fgconsole = { path = "../../fgconsole" }
+kbd_mode = { path = "../../kbd_mode" }
+loadkeys = { path = "../../loadkeys" }
+openvt = { path = "../../openvt" }
+setfont = { path = "../../setfont" }
+setkeycodes = { path = "../../setkeycodes" }
+showkey = { path = "../../showkey" }
 [target.'cfg(target_os = "breenix")'.dependencies]
 fadvise = { path = "../../fadvise" }
 ipcmk = { path = "../../ipcmk" }
@@ -478,17 +489,6 @@ runlevel = { path = "../../runlevel" }
 expiry = { path = "../../expiry" }
 lslogins = { path = "../../lslogins" }
 logoutd = { path = "../../logoutd" }
-chvt = { path = "../../chvt" }
-deallocvt = { path = "../../deallocvt" }
-dumpkeys = { path = "../../dumpkeys" }
-fbset = { path = "../../fbset" }
-fgconsole = { path = "../../fgconsole" }
-kbd_mode = { path = "../../kbd_mode" }
-loadkeys = { path = "../../loadkeys" }
-openvt = { path = "../../openvt" }
-setfont = { path = "../../setfont" }
-setkeycodes = { path = "../../setkeycodes" }
-showkey = { path = "../../showkey" }
 
 [[test]]
 name = "entry"

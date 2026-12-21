@@ -1,12 +1,12 @@
 //! chvt(1) and fgconsole(1). Both address the console independently of stdio.
 use bu_diag::{file_error, Diagnostics};
-use bu_machine::vt;
 use bu_opt::{Arg, Spec};
+use bu_sys::console;
+use bu_vt as vt;
 use std::{
     ffi::OsStr,
     io::{self, Write},
     os::unix::ffi::OsStrExt,
-    path::Path,
     process::ExitCode,
 };
 
@@ -63,6 +63,14 @@ pub fn run_with_args(
     let options = if query { OPTIONS } else { &OPTIONS[1..] };
     let parsed = match bu_opt::getopt_native(options, &args) {
         Ok(parsed) => parsed,
+        // The reference fgconsole follows the diagnostic with its usage on
+        // stderr and exits 64 (fgconsole case bad-option).
+        Err(e) if query => {
+            let usage = [QUERY, COMMON].concat();
+            let text = [name.as_bytes(), b": ", e.as_bytes(), b"\n", usage.as_bytes()];
+            let _ = io::stderr().lock().write_all(&text.concat());
+            return ExitCode::from(64);
+        }
         Err(e) => return diag.usage_os(&e, 1),
     };
     let mut device = None;
@@ -88,41 +96,28 @@ pub fn run_with_args(
         _ => return diag.usage("expected one terminal number", 1),
     };
 
-    // tty0 is group-writable. A user logged in on a VT may instead
-    // have permission only on their controlling terminal. Select once,
-    // before VT_ACTIVATE, so an interrupted wait cannot switch twice.
-    let mut path = Path::new(device.unwrap_or_else(|| OsStr::new("/dev/tty0")));
-    let fd = vt::open(path).or_else(|e| {
-        if device.is_some() || e.kind() != io::ErrorKind::PermissionDenied {
-            return Err(e);
-        }
-        path = Path::new("/dev/tty");
-        vt::open(path)
-    });
+    // Select the console once, before VT_ACTIVATE, so an interrupted wait
+    // cannot switch twice.
+    let (path, fd) = match vt::locate(device, false) {
+        Ok(found) => found,
+        Err(missing) => missing.exit(),
+    };
     let failure = |e: io::Error| {
         let reason = if e.raw_os_error() == Some(bu_sys::errno::ENOTTY) {
             "Not a terminal".to_owned()
         } else {
             file_error(&e)
         };
-        error(
-            name,
-            b"",
-            path.as_os_str(),
-            format!(": {reason}").as_bytes(),
-        )
-    };
-    let fd = match fd {
-        Ok(fd) => fd,
-        Err(e) => return failure(e),
+        error(name, b"", path, format!(": {reason}").as_bytes())
     };
     if let Some(n) = number {
-        return vt::switch(&fd, n).map_or_else(failure, |()| ExitCode::SUCCESS);
+        let switched = console::activate(&fd, n).and_then(|()| console::wait_active(&fd, n));
+        return switched.map_or_else(failure, |()| ExitCode::SUCCESS);
     }
     let result = if next {
-        vt::next_available(&fd)
+        console::free(&fd).map(|n| (n > 0).then_some(n))
     } else {
-        vt::active(&fd).map(|n| Some(i32::from(n)))
+        console::state(&fd).map(|s| Some(i32::from(s.active)))
     };
     match result {
         Ok(Some(n)) => diag.finish(bu_diag::stdout(|out| writeln!(out, "{n}")), 0),

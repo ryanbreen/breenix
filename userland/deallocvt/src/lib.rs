@@ -22,7 +22,7 @@ Free named unused terminals, or every unused terminal when none are named.
     if numbers.is_empty() {
         numbers.push(0)
     }
-    let fd = vt::control("deallocvt", p.options.last().and_then(|o| o.value));
+    let fd = vt::control(p.options.last().and_then(|o| o.value));
     let mut status = ExitCode::SUCCESS;
     for n in numbers {
         if let Err(e) = vt::release(&fd, n) {
