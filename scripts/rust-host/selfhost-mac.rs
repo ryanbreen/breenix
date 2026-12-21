@@ -96,7 +96,21 @@ fn main() -> io::Result<()> {
                 .current_dir(&repo)
                 .args(["archive", "--format=tar", "-o"])
                 .arg(&archive)
-                .args(["HEAD", "toolchain", "userland/crates/bu-ar/src"]),
+                // bar's path dependency bu-ar, its own path dependencies,
+                // and the userland manifest their edition and lints inherit.
+                .args([
+                    "HEAD",
+                    "toolchain",
+                    "userland/Cargo.toml",
+                    "userland/crates/bu-ar/Cargo.toml",
+                    "userland/crates/bu-ar/src",
+                    "userland/crates/bu-bytes/Cargo.toml",
+                    "userland/crates/bu-bytes/src",
+                    "userland/crates/bu-locale/Cargo.toml",
+                    "userland/crates/bu-locale/src",
+                    "userland/crates/bu-quote/Cargo.toml",
+                    "userland/crates/bu-quote/src",
+                ]),
         )?;
         checked(
             Command::new("tar")
