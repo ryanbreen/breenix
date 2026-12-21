@@ -10,6 +10,13 @@
         "b1-none"
       ],
       "source": "gnu"
+    },
+    {
+      "id": "bogus",
+      "argv": [
+        "--bogus"
+      ],
+      "source": "manual"
     }
   ]
 }

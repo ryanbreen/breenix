@@ -24,6 +24,7 @@ dynamic = ["breenix-suite/dynamic"]
 ui-suite-artifacts = ["libuitest/suite-artifacts"]
 
 [dependencies]
+bu-crypt = { path = "../../userland/crates/bu-crypt" }
 bu-locale = { path = "../../userland/crates/bu-locale" }
 bu-sys = { path = "../../userland/crates/bu-sys" }
 bu-initctl = { path = "../../userland/crates/bu-initctl" }
@@ -672,6 +673,12 @@ opt-level = 3
 # The crypto and SSH transport live in libbreenix. Their per-byte loops
 # (ciphers, MACs, hashes, packet framing) are built for speed, not size.
 [profile.release.package.libbreenix]
+opt-level = 3
+
+[profile.release.package.bu-hash]
+opt-level = 3
+
+[profile.release.package.bu-crypt]
 opt-level = 3
 
 # bbench's build recipe for the QEMU bench rig, the same tables as userland/Cargo.toml's

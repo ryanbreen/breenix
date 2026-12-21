@@ -55,7 +55,13 @@ fn symbols(
 ) -> Result<()> {
     let src = out[table].src;
     let old = &elf.sections[src];
-    let names = map_lookup(map, old.link)? as usize;
+    let names = if old.link as usize == elf.shstrndx && out[table].section.link == 0 {
+        // The input shares a string table. The new symbol names have
+        // their own section directly after the static symbol table.
+        table + 1
+    } else {
+        map_lookup(map, old.link)? as usize
+    };
     if names == 0 || out[names].section.kind != 3 || out[names].section.flags & 2 != 0 {
         return Err(bad("missing symbol names"));
     }
@@ -580,6 +586,36 @@ pub(super) fn transform(elf: &Elf, args: &Args, strip: bool) -> Result<Vec<u8>> 
     if args.has("gap-fill") || args.has("pad-to") {
         return Err(bad("padding requires binary output"));
     }
+    let relocatable = strip && elf.kind == 1 && elf.programs.is_empty();
+    if relocatable {
+        // Relocatable objects use separate symbol and section strings.
+        // Keep relocation headers next to their targets, with the static
+        // symbol table and its names at the end of the directory.
+        if let Some(i) = out.iter().position(|o| o.section.kind == 2) {
+            let mut table = out.remove(i);
+            let strings = if table.section.link as usize == elf.shstrndx {
+                table.section.link = 0;
+                Output {
+                    src: 0,
+                    name: b".strtab".to_vec(),
+                    section: Section {
+                        kind: 3,
+                        align: 1,
+                        ..Default::default()
+                    },
+                    content: Vec::new(),
+                }
+            } else {
+                let pos = out
+                    .iter()
+                    .position(|o| o.src != 0 && o.src == table.section.link as usize)
+                    .ok_or_else(|| bad("missing symbol names"))?;
+                out.remove(pos)
+            };
+            let end = out.len() - 1;
+            out.splice(end..end, [table, strings]);
+        }
+    }
     if out.len() >= 0xff00 {
         return Err(bad("too many output sections"));
     }
@@ -657,11 +693,60 @@ pub(super) fn transform(elf: &Elf, args: &Args, strip: bool) -> Result<Vec<u8>> 
     if names.is_empty() {
         names.push(0);
     }
+    let mut relocation_names = vec![None; elf.sections.len()];
+    if relocatable {
+        for (i, obj) in out
+            .iter()
+            .enumerate()
+            .filter(|(_, o)| matches!(o.section.kind, 4 | 9))
+        {
+            relocation_names[obj.section.info as usize] = Some(i);
+        }
+        for i in 1..last {
+            if out[i].section.kind == 2 {
+                offsets[i] = insert(&mut names, &out[i].name)?;
+                offsets[i + 1] = insert(&mut names, &out[i + 1].name)?;
+            }
+        }
+    }
     offsets[last] = insert(&mut names, &out[last].name)?;
     for i in 1..last {
+        if offsets[i] != 0 {
+            continue;
+        }
+        if relocatable {
+            // A relocation name also supplies its target's name as a suffix.
+            if let Some(j) =
+                relocation_names[out[i].src].filter(|&j| out[j].name.ends_with(&out[i].name))
+            {
+                let rel = &out[j];
+                if offsets[j] == 0 {
+                    offsets[j] = insert(&mut names, &rel.name)?;
+                }
+                offsets[i] = offsets[j] + (rel.name.len() - out[i].name.len()) as u32;
+                continue;
+            }
+        }
         offsets[i] = insert(&mut names, &out[i].name)?
     }
     out[last].content = names;
+    // Relocation contents follow symbols and strings on disk even when
+    // the section directory lists them earlier.
+    if relocatable {
+        for relocations in [false, true] {
+            for obj in &mut out[1..last] {
+                let s = &mut obj.section;
+                if matches!(s.kind, 4 | 9) != relocations {
+                    continue;
+                }
+                align(&mut data, s.align)?;
+                s.offset = data.len() as u64;
+                if s.kind != 8 {
+                    data.extend(&obj.content);
+                }
+            }
+        }
+    }
     let mut directory = vec![0; 64];
     for (i, obj) in out.iter_mut().enumerate().skip(1) {
         let s = &mut obj.section;
@@ -679,15 +764,17 @@ pub(super) fn transform(elf: &Elf, args: &Args, strip: bool) -> Result<Vec<u8>> 
                     return Err(bad("invalid mapped section extent"));
                 }
                 data[at..at + obj.content.len()].copy_from_slice(&obj.content);
-            } else {
+            } else if !relocatable || i == last {
                 align(&mut data, s.align)?;
                 s.offset = data.len() as u64;
                 data.extend(&obj.content);
             }
-        } else if !fixed {
+        } else if !fixed && !relocatable {
             s.offset = data.len() as u64;
         }
-        if s.link != 0 {
+        if s.kind == 2 && s.link == 0 && relocatable {
+            s.link = (i + 1) as u32;
+        } else if s.link != 0 {
             s.link = map_lookup(&map, s.link)?;
             if s.link == 0 {
                 return Err(bad("retained section links to removed section"));

@@ -11,8 +11,7 @@
       "source": "gnu",
       "fixture": "snapshot",
       "env": {
-        "TERM": "xterm",
-        "BREENIX_SYSROOT": "."
+        "TERM": "xterm"
       },
       "steps": [
         {
@@ -44,8 +43,7 @@
       "source": "gnu",
       "fixture": "snapshot",
       "env": {
-        "TERM": "xterm",
-        "BREENIX_SYSROOT": "."
+        "TERM": "xterm"
       },
       "steps": [
         {

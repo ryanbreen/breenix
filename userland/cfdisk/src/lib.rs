@@ -31,7 +31,7 @@ Breenix Wonderland editor for MBR or GPT. Only regular files can be saved.
   -L, --color[=WHEN]       highlight the selection (auto, always, or never)
       --lock[=MODE]        request an exclusive lock (yes, no, or nonblock)
   -h, --help         show these instructions
-  -V, --version      show the compatible util-linux release
+  -V, --version      show the command version
 Use h for keys, W to request a write, and q to leave.";
 
 pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
@@ -71,8 +71,7 @@ fn run(args: &[OsString]) -> Result<ExitCode> {
                 return Ok(ExitCode::SUCCESS);
             }
             "version" => {
-                // Compatibility banner from the pinned cfdisk -V capture.
-                writeln!(io::stdout(), "cfdisk from util-linux 2.41.5")?;
+                bu_diag::print_version("cfdisk", env!("CARGO_PKG_VERSION"))?;
                 return Ok(ExitCode::SUCCESS);
             }
             "zero" => blank = true,

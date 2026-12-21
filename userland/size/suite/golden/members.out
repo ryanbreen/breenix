@@ -1,0 +1,15 @@
+long-library-name.o   (ex pair.a):
+section      size   addr
+.text          16      0
+.debug_str      8      0
+Total          24
+
+
+main.o   (ex pair.a):
+section      size   addr
+.text          12      0
+.data           8      0
+.debug_str      7      0
+Total          27
+
+

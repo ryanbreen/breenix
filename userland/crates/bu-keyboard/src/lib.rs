@@ -249,7 +249,7 @@ pub fn command(
                     b'h' => return bu_diag::stdout(|out| writeln!(out, "{help}")),
                     b'V' => {
                         return bu_diag::stdout(|out| {
-                            writeln!(out, "{name} (Breenix Wonderland) {version}")
+                            writeln!(out, "{}", bu_diag::version_line(name, version))
                         })
                     }
                     b'C' if name != "showkey" => {

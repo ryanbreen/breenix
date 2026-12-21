@@ -1,5 +1,5 @@
 use crate::{ns, Metrics, Phases};
-use bbench::bench::visit_tree;
+use crate::bench::visit_tree;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::Path;
@@ -72,7 +72,7 @@ fn make_paths(dir: &Path, count: usize, target: bool) -> io::Result<Vec<std::pat
 /// filesystem, its root. Breenix has no syncfs, and sync waits for BreenFS's
 /// deferred commit work as syncfs would.
 fn settle() {
-    bbench::bench::sync_filesystems();
+    crate::bench::sync_filesystems();
 }
 
 /// Time from the first create through the final sync, with phase boundaries

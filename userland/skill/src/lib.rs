@@ -80,7 +80,9 @@ fn run(nice: bool, version: &str, argv: impl Iterator<Item = OsString>) -> io::R
                     let action = if nice { "[+N|-N]" } else { "[-SIGNAL]" };
                     return writeln!(out, "Usage: {cmd} {action} {HELP}");
                 }
-                b"-V" | b"--version" => return writeln!(out, "{cmd} {version}"),
+                b"-V" | b"--version" => {
+                    return writeln!(out, "{}", bu_diag::version_line(cmd, version))
+                }
                 b"-n" | b"--no-action" if attached.is_none() => {
                     dry = true;
                     continue;
@@ -132,7 +134,12 @@ fn run(nice: bool, version: &str, argv: impl Iterator<Item = OsString>) -> io::R
                     .ok()
                     .and_then(|s| s.parse().ok())
                     .filter(|&n| n > 0 && n <= i32::MAX as u32)
-                    .ok_or_else(bad)?,
+                    .ok_or_else(|| {
+                        let value = bu_diag::option_value(
+                            std::os::unix::ffi::OsStrExt::from_bytes(operand),
+                        );
+                        io::Error::other(format!("failed to parse argument: '{value}'"))
+                    })?,
             ),
             b'u' => selected.users.push(p.user_id(operand)?.ok_or_else(bad)?),
             b't' => selected

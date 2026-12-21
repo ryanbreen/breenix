@@ -1,0 +1,37 @@
+
+Elf file type is DYN (Shared object file)
+Entry point 0x0
+There are 3 program headers, starting at offset 64
+
+Program Headers:
+  Type           Offset             VirtAddr           PhysAddr
+                 FileSiz            MemSiz              Flags  Align
+  LOAD           0x0000000000000000 0x0000000000000000 0x0000000000000000
+                 0x0000000000000200 0x0000000000000200  RW     0x8
+  DYNAMIC        0x0000000000000130 0x0000000000000130 0x0000000000000130
+                 0x0000000000000090 0x0000000000000090  RW     0x8
+  GNU_PROPERTY   0x00000000000000e8 0x00000000000000e8 0x00000000000000e8
+                 0x0000000000000020 0x0000000000000020  R      0x8
+
+ Section to Segment mapping:
+  Segment Sections...
+   00     .note.gnu.property .relr.dyn .dynamic .dynstr 
+   01     .dynamic 
+   02     .note.gnu.property 
+
+Dynamic section at offset 0x130 contains 9 entries:
+  Tag        Type                         Name/Value
+ 0x0000000070000001 (AARCH64_BTI_PLT)    
+ 0x0000000070000003 (AARCH64_PAC_PLT)    
+ 0x0000000070000005 (AARCH64_VARIANT_PCS) 0x0
+ 0x000000006ffffef6 (TLSDESC_PLT)        0x880
+ 0x000000006ffffef7 (TLSDESC_GOT)        0x940
+ 0x0000000000000024 (RELR)               0x108
+ 0x0000000000000023 (RELRSZ)             40 (bytes)
+ 0x0000000000000025 (RELRENT)            8 (bytes)
+ 0x0000000000000000 (NULL)               0x0
+
+Displaying notes found in: .note.gnu.property
+  Owner                Data size 	Description
+  GNU                  0x00000010	NT_GNU_PROPERTY_TYPE_0
+      Properties: AArch64 feature: BTI, PAC, GCS

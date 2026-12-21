@@ -38,9 +38,10 @@ fn redirect() -> io::Result<Option<OwnedFd>> {
         if input {
             message.push(" and ");
         }
-        message.push("appending output to ‘");
-        message.push(path);
-        message.push("’");
+        // The reference quotes the file name shell-style, so 'nohup.out'
+        // takes ASCII apostrophes (coreutils 9.7 in the bcapture image, under a pty).
+        message.push("appending output to ");
+        message.push(bu_quote::diagnostic(&path));
     } else if error {
         if input {
             message.push(" and ");
@@ -77,5 +78,17 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> std::process::Exi
     if let Some(saved) = saved {
         let _ = bu_sys::launch::redirect(&saved, 2);
     }
-    launch_error("nohup", &cmd, error)
+    // Unlike the other prefix commands, the reference quotes the command
+    // shell-style here (coreutils 9.7 in the bcapture image).
+    let message = format!(
+        "failed to run command {}: {}",
+        bu_quote::diagnostic(cmd.get_program()),
+        file_error(&error)
+    );
+    let code = if error.kind() == io::ErrorKind::NotFound {
+        127
+    } else {
+        126
+    };
+    fail("nohup", message, code)
 }

@@ -2511,6 +2511,10 @@ cases, and `proc-dev/home-nodev-device-eacces` makes its device node there.
 reads the lease. `--case net-config` selects the five `net-` cases and `proc-dev/spawn-arguments`.
 `--case net-raw` selects the three `icmp-` cases, `proc-dev/socket-options`, and `proc-dev/tcp-urgent`;
 `--case net-raw-errors` selects `icmp-errors` and `tcp-urgent` alone.
+`--case password-groundwork` selects `layout/greeter` and the cases in
+`accounts`, `su`, `sudo`, and `login`. To exercise the boot reconciler, start
+with a disposable ext2 image missing the greeter rows in the live account
+files while keeping the rows in `/usr/share/factory/etc`.
 `icmp-raw` sends an echo request to the default gateway, and `icmp-errors` sends probes to a
 documentation address (RFC 5737) with a time to live of 1, which the gateway must report.
 `icmp-datagram` and `icmp-errors` set `ping_group_range` and put back what it was.

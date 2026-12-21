@@ -8,8 +8,7 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
         match arg.as_bytes() {
             b"--" if options => options = false,
             b"--version" | b"-V" | b"-v" if options => {
-                println!("ranlib (Wonderland) {}", env!("CARGO_PKG_VERSION"));
-                return ExitCode::SUCCESS;
+                return bu_diag::Diagnostics("ranlib").version(env!("CARGO_PKG_VERSION"), 0);
             }
             b"--help" | b"-h" | b"-H" if options => {
                 println!("Usage: ranlib [-D|-U] [-t] ARCHIVE ...\nRebuild archive indexes with deterministic (-D) or current (-U) metadata.\nUse -t to update the index date.");

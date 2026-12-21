@@ -11,7 +11,7 @@ const HELP: &str = "Usage: ip [-4] [-br] [-j] [-c[=WHEN]] OBJECT [COMMAND]
 Select IPv4 with -4, brief rows with -br, JSON with -j, or colour with -c.
 WHEN may be always, auto, or never. JSON disables colour.";
 pub fn main(args: impl Iterator<Item = std::ffi::OsString>) -> std::process::ExitCode {
-    entry("ip", HELP, args, run)
+    entry("ip", env!("CARGO_PKG_VERSION"), HELP, args, run)
 }
 #[derive(Default)]
 struct View<'a> {

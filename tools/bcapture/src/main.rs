@@ -279,7 +279,12 @@ impl Oracle {
             }
             Self::Debian(path) | Self::Linux { path, .. } => {
                 // A shell's cases also run the scripts in their fixtures.
-                let mut cmd = container(matches!(self.name(), "bash" | "run-parts"));
+                // The loader must be able to map executable segments of the
+                // trusted version fixture even when tracing dependencies.
+                let mut cmd = container(
+                    matches!(self.name(), "bash" | "run-parts")
+                        || self.name() == "ldd" && case.is_some_and(|c| c.id == "versions"),
+                );
                 // GNU traceroute listens for UDP errors on a raw ICMP socket.
                 // Keep this capture in the private loopback-only namespace.
                 if path == "/usr/bin/traceroute"
@@ -295,7 +300,10 @@ impl Oracle {
                     cmd.arg("--cap-add=NET_RAW");
                 }
                 // Both daemons lock their pid file, including in no-action mode.
-                if matches!(path.as_str(), "/usr/sbin/watchdog" | "/opt/records/shutdown") {
+                if matches!(
+                    path.as_str(),
+                    "/usr/sbin/watchdog" | "/opt/records/shutdown"
+                ) {
                     cmd.arg("--tmpfs=/run:mode=0755,size=1m");
                 }
                 // ISC cron creates its validation temporary even for -n.
@@ -399,8 +407,13 @@ impl Oracle {
                         .arg(format!("{key}={}", octal(value.as_encoded_bytes())));
                 }
                 if let Some(case) = case {
+                    // The wrapper reopens stdout read-only, as btest and
+                    // breplay do, so the reference's writes fail with EBADF.
                     if matches!(case.stdout, Stdout::Closed) {
-                        return Err("closed stdout requires direct pipes".into());
+                        if script.is_some() {
+                            return Err("closed stdout requires direct pipes".into());
+                        }
+                        cmd.arg("--bcapture-closed");
                     }
                     if let Some(peer) = peer {
                         cmd.arg("/peer").arg(self.name()).arg(&peer.id);
@@ -827,7 +840,18 @@ fn run() -> Result<()> {
     // Keep recaptures of pinned suites on Linux even when the caller
     // omits the backend flag. Standalone backend probes have no record.
     let record = dir.join("golden/ORACLE");
-    let coreutils = record.try_exists()? && fs::read_to_string(record)?.contains("\tcoreutils ");
+    let previous = if record.try_exists()? {
+        fs::read_to_string(&record)?
+    } else {
+        String::new()
+    };
+    let coreutils = previous.contains("\tcoreutils ");
+    // A manual case's record names the reference command line and why
+    // bcapture cannot run it. Recaptures keep those rows.
+    let mut manual: std::collections::HashMap<&str, &str> = previous
+        .lines()
+        .filter_map(|row| Some((row.split_once('\t')?.0, row)))
+        .collect();
     let oracle = if flag == Some("--linux") || coreutils {
         Oracle::linux(&suite.binary)?
     } else {
@@ -835,7 +859,10 @@ fn run() -> Result<()> {
     };
     let version = oracle.version()?;
     if version.contains("coreutils)")
-        && dir.canonicalize()?.ancestors().any(|p| p.join("COREUTILS-REFERENCE").is_file())
+        && dir
+            .canonicalize()?
+            .ancestors()
+            .any(|p| p.join("COREUTILS-REFERENCE").is_file())
     {
         return Err("capture coreutils suites with --linux".into());
     }
@@ -854,7 +881,7 @@ fn run() -> Result<()> {
         staged.push((file, golden.join(name)));
         Ok(())
     };
-    let mut records = String::new();
+    let mut captured = std::collections::HashMap::new();
     let mut batch = if debian
         && suite.binary == "diff"
         && std::env::var_os("BCAPTURE_DIFF_HISTORY").is_some()
@@ -910,6 +937,25 @@ fn run() -> Result<()> {
             return Err(format!("{id}: missing output tree").into());
         }
         let mut stdout = result.out;
+        if suite.binary == "ldd" && id == "versions" {
+            // Static inspection has no runtime load addresses. Preserve the
+            // complete dependency list and version block, including paths.
+            let mut report = Vec::new();
+            for line in stdout.split_inclusive(|&b| b == b'\n') {
+                if let Some((prefix, address)) = line.split_last_chunk::<22>() {
+                    if address.starts_with(b" (0x")
+                        && address[4..20].iter().all(u8::is_ascii_hexdigit)
+                        && address.ends_with(b")\n")
+                    {
+                        report.extend_from_slice(prefix);
+                        report.push(b'\n');
+                        continue;
+                    }
+                }
+                report.extend_from_slice(line);
+            }
+            stdout = report;
+        }
         if case.env.contains_key("LOOPBACK_PEER") {
             for (key, address) in [
                 ("{loopback}", std::net::Ipv4Addr::LOCALHOST),
@@ -930,7 +976,18 @@ fn run() -> Result<()> {
             format!("{id}.status"),
             format!("{}\n", result.status).as_bytes(),
         )?;
-        records.push_str(&format!("{id}\t{provenance}\n"));
+        captured.insert(id.clone(), format!("{id}\t{provenance}\n"));
+    }
+    let mut records = String::new();
+    for case in &suite.cases {
+        if let Some(row) = captured.remove(&case.id) {
+            records.push_str(&row);
+        } else if let Some(row) = manual.remove(case.id.as_str()) {
+            if case.source == "manual" {
+                records.push_str(row);
+                records.push('\n');
+            }
+        }
     }
     stage("ORACLE".into(), records.as_bytes())?;
     for (file, path) in staged {

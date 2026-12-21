@@ -91,6 +91,14 @@
       "env": {
         "TERM": "xterm"
       }
+    },
+    {
+      "id": "bad-scale",
+      "argv": [
+        "-s",
+        "x"
+      ],
+      "source": "gnu"
     }
   ]
 }

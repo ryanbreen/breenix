@@ -121,7 +121,7 @@ Extract ZIP members selected by name. Quote shell patterns.
   -q  omit progress messages";
 
 impl Options {
-    fn parse(argv: impl Iterator<Item = OsString>) -> Result<Option<Self>> {
+    fn parse(version: &str, argv: impl Iterator<Item = OsString>) -> Result<Option<Self>> {
         let mut opts = Self::default();
         let mut args = argv.skip(1).map(|s| s.into_vec());
         let mut options = true;
@@ -132,6 +132,10 @@ impl Options {
             }
             if options && (arg == b"--help" || arg == b"-h") {
                 bu_diag::stdout(|out| writeln!(out, "{HELP}"))?;
+                return Ok(None);
+            }
+            if options && arg == b"--version" {
+                bu_diag::print_version("unzip", version)?;
                 return Ok(None);
             }
             if options && arg.starts_with(b"-") && arg.len() > 1 {
@@ -394,7 +398,8 @@ fn line(out: &mut impl Write, data: &[u8]) -> Result<()> {
     writeln!(out)
 }
 
-pub fn run_with_args(argv: impl Iterator<Item = OsString>) -> ExitCode {
+/// unzip; `version` is the command's own.
+pub fn run_with_args(version: &str, argv: impl Iterator<Item = OsString>) -> ExitCode {
     let limit = std::env::var("BTEST_STEP_LIMIT")
         .ok()
         .and_then(|s| s.parse().ok());
@@ -402,7 +407,8 @@ pub fn run_with_args(argv: impl Iterator<Item = OsString>) -> ExitCode {
         limit: limit.unwrap_or(u64::MAX),
         steps: 0,
     };
-    let result = Options::parse(argv).and_then(|opts| opts.map_or(Ok(()), |o| o.run(&mut work)));
+    let result =
+        Options::parse(version, argv).and_then(|opts| opts.map_or(Ok(()), |o| o.run(&mut work)));
     let status = match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => bu_diag::Diagnostics("unzip").error(err, bu_diag::TROUBLE),

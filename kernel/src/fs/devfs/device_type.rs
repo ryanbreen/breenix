@@ -37,6 +37,9 @@ pub enum DeviceType {
     Tty,
     /// /dev/rtc0 - read-only platform real-time clock
     Rtc,
+    /// /dev/seat0 - the console seat, whose owner the display, the input
+    /// event reader and sound admit (`seat`)
+    Seat,
     /// /dev/ptmx - pseudo-terminal multiplexor: each open makes a new master
     Ptmx,
     /// /dev/tty0 - the foreground virtual terminal at each operation
@@ -110,6 +113,7 @@ impl DeviceType {
             DeviceType::Console => 4,
             DeviceType::Tty => 5,
             DeviceType::Rtc => 6,
+            DeviceType::Seat => 53,
             DeviceType::Ptmx => 7,
             DeviceType::Tty0 => 8,
             DeviceType::Vt(n) => 10 + *n as u64,

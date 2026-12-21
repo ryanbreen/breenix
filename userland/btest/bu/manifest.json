@@ -10,10 +10,6 @@
     {"id": "sadf", "argv": ["sadf", "--version"], "source": "manual"},
     {"id": "sa1", "argv": ["sa1", "--version"], "source": "manual"},
     {"id": "sa2", "argv": ["sa2", "--version"], "source": "manual"},
-    {"id": "prtstat", "argv": ["prtstat", "--version"], "source": "manual"},
-    {"id": "pslog", "argv": ["pslog", "--version"], "source": "manual"},
-    {"id": "lsirq", "argv": ["lsirq", "--version"], "source": "manual"},
-    {"id": "irqtop", "argv": ["irqtop", "--version"], "source": "manual"},
     {"id": "ntpd", "argv": ["ntpd", "--help"], "source": "manual"},
     {"id": "ftpd", "argv": ["ftpd", "--help"], "source": "manual"},
     {"id": "telnetd", "argv": ["telnetd", "--help"], "source": "manual"},
@@ -75,9 +71,7 @@
     {"id": "chage", "argv": ["chage", "--help"], "source": "manual"},
     {"id": "fallocate", "argv": ["fallocate", "--version"], "source": "manual"},
     {"id": "lslocks", "argv": ["lslocks", "--version"], "source": "manual"},
-    {"id": "slabtop", "argv": ["slabtop", "--version"], "source": "manual"},
     {"id": "beep", "argv": ["beep", "--version"], "source": "manual"},
-    {"id": "lsipc", "argv": ["lsipc", "--version"], "source": "manual"},
     {"id": "lsfd", "argv": ["lsfd", "--version"], "source": "manual"},
     {"id": "mpstat", "argv": ["mpstat", "--version"], "source": "manual"},
     {"id": "snice", "argv": ["snice", "--version"], "source": "manual"},
@@ -149,15 +143,6 @@
       "source": "manual"
     },
     {
-      "id": "free",
-      "argv": [
-        "free",
-        "-s",
-        "zzz"
-      ],
-      "source": "manual"
-    },
-    {
       "id": "fuser",
       "argv": [
         "fuser",
@@ -183,25 +168,6 @@
       "source": "manual"
     },
     {
-      "id": "ipcrm",
-      "argv": [
-        "ipcrm",
-        "-m",
-        "invalid"
-      ],
-      "source": "manual"
-    },
-    {
-      "id": "ipcs",
-      "argv": [
-        "ipcs",
-        "-m",
-        "-i",
-        "999999"
-      ],
-      "source": "manual"
-    },
-    {
       "id": "kbd-mode",
       "argv": [
         "kbd_mode",
@@ -223,15 +189,6 @@
       "id": "loadkeys",
       "argv": [
         "loadkeys",
-        "absent"
-      ],
-      "source": "manual"
-    },
-    {
-      "id": "lscpu",
-      "argv": [
-        "lscpu",
-        "-s",
         "absent"
       ],
       "source": "manual"
@@ -370,39 +327,11 @@
       "source": "manual"
     },
     {
-      "id": "sysctl",
-      "argv": [
-        "sysctl",
-        "zzz"
-      ],
-      "source": "manual"
-    },
-    {
       "id": "taskset",
       "argv": [
         "taskset",
         "zzz",
         "true"
-      ],
-      "source": "manual"
-    },
-    {
-      "id": "uptime",
-      "argv": [
-        "uptime",
-        "-s"
-      ],
-      "source": "manual",
-      "env": {
-        "BTEST_TIME": "1"
-      }
-    },
-    {
-      "id": "vmstat",
-      "argv": [
-        "vmstat",
-        "1",
-        "zzz"
       ],
       "source": "manual"
     },
@@ -434,14 +363,6 @@
       "id": "runlevel",
       "argv": [
         "runlevel",
-        "--version"
-      ],
-      "source": "manual"
-    },
-    {
-      "id": "w",
-      "argv": [
-        "w",
         "--version"
       ],
       "source": "manual"

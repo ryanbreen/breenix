@@ -86,9 +86,19 @@ pub(super) fn dynamic(e: &Elf, w: &mut dyn Write) -> Result {
     writeln!(w,"\nDynamic section at offset {offset:#x} contains {} entries:\n  Tag        Type                         Name/Value",entries.len())?;
     let strings = e.dynstr(&entries);
     for (tag, v) in entries {
-        let kind = bu_elf::dynamic_tag(tag);
+        // System V ABI for AArch64, "AArch64 specific dynamic array tags".
+        // The processor range has different meanings on other machines.
+        let kind = match (e.machine, tag) {
+            (183, 0x70000001) => "AARCH64_BTI_PLT",
+            (183, 0x70000003) => "AARCH64_PAC_PLT",
+            (183, 0x70000005) => "AARCH64_VARIANT_PCS",
+            (_, 0x6ffffef6) => "TLSDESC_PLT",
+            (_, 0x6ffffef7) => "TLSDESC_GOT",
+            _ => bu_elf::dynamic_tag(tag),
+        };
         write!(w, " {tag:#018x} {:20} ", format!("({kind})"))?;
         match tag {
+            0x70000001 | 0x70000003 if e.machine == 183 => writeln!(w)?,
             1 | 14 | 15 | 29 => {
                 write!(
                     w,
@@ -105,10 +115,36 @@ pub(super) fn dynamic(e: &Elf, w: &mut dyn Write) -> Result {
             }
             20 if matches!(v, 7 | 17) => writeln!(w, "{}", bu_elf::dynamic_tag(v))?,
             0x6ffffff9 | 0x6ffffffa | 0x6ffffffd | 0x6fffffff => writeln!(w, "{v}")?,
+            30 => {
+                let mut flags = Vec::new();
+                for (i, name) in ["ORIGIN", "SYMBOLIC", "TEXTREL", "BIND_NOW", "STATIC_TLS"]
+                    .iter()
+                    .enumerate()
+                {
+                    if v & (1 << i) != 0 {
+                        flags.push(*name);
+                    }
+                }
+                writeln!(w, "{}", flags.join(" "))?
+            }
             0x6ffffffb => {
                 write!(w, "Flags:")?;
                 let mut remaining = v;
-                for (bit, flag) in [(1, "NOW"), (0x08000000, "PIE")] {
+                for (bit, flag) in [
+                    (1, "NOW"),
+                    (2, "GLOBAL"),
+                    (4, "GROUP"),
+                    (8, "NODELETE"),
+                    (16, "LOADFLTR"),
+                    (32, "INITFIRST"),
+                    (64, "NOOPEN"),
+                    (128, "ORIGIN"),
+                    (256, "DIRECT"),
+                    (0x400, "INTERPOSE"),
+                    (0x800, "NODEFLIB"),
+                    (0x1000, "NODUMP"),
+                    (0x08000000, "PIE"),
+                ] {
                     if v & bit != 0 {
                         write!(w, " {flag}")?;
                         remaining &= !bit;
@@ -125,7 +161,105 @@ pub(super) fn dynamic(e: &Elf, w: &mut dyn Write) -> Result {
     }
     Ok(())
 }
-pub(super) fn notes(s: &Section, w: &mut dyn Write) -> Result {
+// GNU_PROPERTY_AARCH64_FEATURE_1_AND has a 32-bit payload. ELF64 pads
+// each property to eight bytes, independently of the note header.
+fn properties(mut desc: &[u8], w: &mut dyn Write, wide: bool) -> Result {
+    write!(
+        w,
+        "NT_GNU_PROPERTY_TYPE_0{}      Properties: ",
+        if wide { '\t' } else { '\n' }
+    )?;
+    while !desc.is_empty() {
+        let Some((header, rest)) = desc.split_first_chunk::<8>() else {
+            return Err(bad("short property header"));
+        };
+        let kind = u32::from_le_bytes(header[..4].try_into().unwrap());
+        let size = u32::from_le_bytes(header[4..].try_into().unwrap()) as usize;
+        let (data, next) = rest
+            .split_at_checked(size.next_multiple_of(8))
+            .ok_or_else(|| bad("short property data"))?;
+        match kind {
+            1 if size == 8 => write!(
+                w,
+                "stack size: {:#x}",
+                u64::from_le_bytes(data.try_into().unwrap())
+            )?,
+            2 if size == 0 => write!(w, "no copy on protected")?,
+            3 if size == 0 => write!(w, "memory seal")?,
+            0xb0008000 | 0xc0000000 => {
+                let (label, flags): (_, &[(u32, &str)]) = if kind == 0xb0008000 {
+                    ("1_needed", &[(1, "indirect external access")])
+                } else {
+                    ("AArch64 feature", &[(1, "BTI"), (2, "PAC"), (4, "GCS")])
+                };
+                write!(w, "{label}: ")?;
+                if size != 4 {
+                    write!(w, "<corrupt length: {size:#x}>")?;
+                } else {
+                    let mut bits = u32::from_le_bytes(data[..4].try_into().unwrap());
+                    let mut sep = "";
+                    for &(mask, name) in flags {
+                        if bits & mask != 0 {
+                            write!(w, "{sep}{name}")?;
+                            bits &= !mask;
+                            sep = ", ";
+                        }
+                    }
+                    if bits != 0 {
+                        write!(w, "{sep}<unknown: {bits:x}>")?;
+                    }
+                }
+            }
+            _ => {
+                let category = match kind {
+                    0xc0000000..=0xdfffffff => "processor-specific",
+                    0xe0000000.. => "application-specific",
+                    _ => "unknown",
+                };
+                write!(w, "<{category} type {kind:#x} data: ")?;
+                for byte in &data[..size] {
+                    write!(w, "{byte:02x} ")?;
+                }
+                write!(w, ">")?;
+            }
+        }
+        desc = next;
+        if !desc.is_empty() {
+            write!(w, "{}", if wide { ", " } else { "\n\t" })?;
+        }
+    }
+    writeln!(w)
+}
+
+#[test]
+fn linked_properties() {
+    let mut desc = Vec::new();
+    for (kind, size, value) in [
+        (1u32, 8u32, 0x100000u64),
+        (3, 0, 0),
+        (0xb0008000, 4, 1),
+        (0xc0000000, 8, 1),
+        (0xc0000002, 4, 1),
+    ] {
+        desc.extend(kind.to_le_bytes());
+        desc.extend(size.to_le_bytes());
+        if size != 0 {
+            desc.extend(value.to_le_bytes());
+        }
+    }
+    let mut out = Vec::new();
+    properties(&desc, &mut out, true).unwrap();
+    assert_eq!(
+        String::from_utf8(out).unwrap(),
+        concat!(
+            "NT_GNU_PROPERTY_TYPE_0\t      Properties: stack size: 0x100000, memory seal, ",
+            "1_needed: indirect external access, AArch64 feature: <corrupt length: 0x8>, ",
+            "<processor-specific type 0xc0000002 data: 01 00 00 00 >\n"
+        )
+    );
+}
+
+pub(super) fn notes(machine: u16, s: &Section, w: &mut dyn Write, wide: bool) -> Result {
     let mut b = s.data;
     write!(w, "\nDisplaying notes found in: ")?;
     w.write_all(s.name)?;
@@ -143,6 +277,11 @@ pub(super) fn notes(s: &Section, w: &mut dyn Write) -> Result {
         write!(w, "  ")?;
         field(w, owner, 20)?;
         write!(w, " {d:#010x}\t")?;
+        if machine == 183 && owner == b"GNU" && t == 5 {
+            properties(desc, w, wide)?;
+            b = &b[start + d..];
+            continue;
+        }
         if owner == b"GNU" && t == 1 && d == 16 {
             let os = match word(start) {
                 0 => "Linux",

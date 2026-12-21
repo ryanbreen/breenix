@@ -163,7 +163,13 @@ fn execute(
                 return Ok(true);
             }
             b"-V" | b"--version" => {
-                bu_diag::stdout(|out| writeln!(out, "pstree {}", env!("CARGO_PKG_VERSION")))?;
+                bu_diag::stdout(|out| {
+                    writeln!(
+                        out,
+                        "{}",
+                        bu_diag::version_line("pstree", env!("CARGO_PKG_VERSION"))
+                    )
+                })?;
                 return Ok(true);
             }
             _ if arg.starts_with(b"-") => &arg[1..],

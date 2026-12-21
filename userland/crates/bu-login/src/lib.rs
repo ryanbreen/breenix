@@ -116,7 +116,8 @@ fn log(
 /// Spend the time of a password check for an account that has no password to
 /// check, so the answer's timing does not tell which names exist.
 fn decoy(password: &[u8]) {
-    let _ = bu_crypt::crypt(password, "$6$rounds=100000$wonderlanddecoy.");
+    let setting = format!("$6$rounds={}$wonderlanddecoy.", bu_crypt::DEFAULT_ROUNDS);
+    let _ = bu_crypt::crypt(password, &setting);
 }
 
 /// Ask for a new password twice and store it. `old` has authenticated the

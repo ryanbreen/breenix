@@ -90,6 +90,43 @@
         "-S",
         "demo"
       ]
+    },
+    {
+      "id": "archive",
+      "source": "gnu",
+      "argv": [
+        "-f",
+        "pair.a"
+      ],
+      "fixture": "archive"
+    },
+    {
+      "id": "versions",
+      "source": "gnu",
+      "argv": [
+        "-pT",
+        "demo",
+        "libpair.so"
+      ],
+      "fixture": "versions"
+    },
+    {
+      "id": "attributes",
+      "source": "gnu",
+      "argv": [
+        "-a",
+        "pair.a"
+      ],
+      "fixture": "archive"
+    },
+    {
+      "id": "properties",
+      "source": "gnu",
+      "argv": [
+        "-p",
+        "features.so"
+      ],
+      "fixture": "features"
     }
   ]
 }

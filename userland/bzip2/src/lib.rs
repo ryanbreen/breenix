@@ -476,9 +476,8 @@ impl Options {
                     }
                     b'L' | b'V' => {
                         eprint!(
-                            "{} (Breenix Wonderland) {}\n{}",
-                            self.name,
-                            self.version,
+                            "{}\n{}",
+                            bu_diag::version_line(self.name, self.version),
                             bu_diag::LICENSE
                         );
                         return 0;

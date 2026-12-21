@@ -1,0 +1,1 @@
+{prog}: mutually exclusive arguments: --posix-shmems --posix-mqueues --posix-semaphores --shmems --queues --semaphores

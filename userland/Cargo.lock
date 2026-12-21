@@ -4,14 +4,14 @@ version = 4
 
 [[package]]
 name = "addgroup"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-shadow",
 ]
 
 [[package]]
 name = "addr2line"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-demangle",
  "bu-dwarf",
@@ -20,14 +20,14 @@ dependencies = [
 
 [[package]]
 name = "adduser"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-shadow",
 ]
 
 [[package]]
 name = "adjtimex"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-machine",
@@ -35,14 +35,14 @@ dependencies = [
 
 [[package]]
 name = "agetty"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-login",
 ]
 
 [[package]]
 name = "anacron"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-cron",
  "bu-diag",
@@ -52,21 +52,21 @@ dependencies = [
 
 [[package]]
 name = "ar"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "bu-ar",
 ]
 
 [[package]]
 name = "arch"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "uname",
 ]
 
 [[package]]
 name = "arp"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-netcfg",
  "libbreenix",
@@ -74,29 +74,30 @@ dependencies = [
 
 [[package]]
 name = "attr"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-xattr",
 ]
 
 [[package]]
 name = "awk"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "gawk",
 ]
 
 [[package]]
 name = "b2sum"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "cksum",
 ]
 
 [[package]]
 name = "badblocks"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
+ "bu-diag",
  "bu-opt",
  "bu-probe",
  "bu-sys",
@@ -104,21 +105,21 @@ dependencies = [
 
 [[package]]
 name = "base32"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "basenc",
 ]
 
 [[package]]
 name = "base64"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "basenc",
 ]
 
 [[package]]
 name = "basename"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-io",
@@ -129,7 +130,7 @@ dependencies = [
 
 [[package]]
 name = "basenc"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-io",
@@ -140,14 +141,15 @@ dependencies = [
 
 [[package]]
 name = "bbench"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
+ "bu-diag",
  "libbreenix",
 ]
 
 [[package]]
 name = "bc"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-io",
@@ -158,15 +160,17 @@ dependencies = [
 
 [[package]]
 name = "beep"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
+ "bu-diag",
  "bu-sys",
 ]
 
 [[package]]
 name = "bits"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
+ "bu-diag",
  "bu-opt",
  "bu-run",
  "bu-sys",
@@ -174,7 +178,7 @@ dependencies = [
 
 [[package]]
 name = "blkid"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-diag",
  "bu-mount",
@@ -185,7 +189,7 @@ dependencies = [
 
 [[package]]
 name = "blockdev"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-diag",
  "bu-opt",
@@ -195,7 +199,7 @@ dependencies = [
 
 [[package]]
 name = "bracket"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "test",
 ]
@@ -206,15 +210,16 @@ version = "0.1.0"
 
 [[package]]
 name = "bsshd"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
+ "bu-diag",
  "bu-utmp",
  "libbreenix",
 ]
 
 [[package]]
 name = "btest"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-case",
  "bu-diag",
@@ -234,7 +239,7 @@ dependencies = [
 
 [[package]]
 name = "bu"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "addgroup",
  "addr2line",
@@ -260,6 +265,7 @@ dependencies = [
  "blockdev",
  "bracket",
  "bu-archive",
+ "bu-diag",
  "bu-pager",
  "bu-sys",
  "bunzip2",
@@ -608,6 +614,7 @@ dependencies = [
  "timeout",
  "tload",
  "toe",
+ "top",
  "touch",
  "tput",
  "tr",
@@ -698,6 +705,7 @@ dependencies = [
 name = "bu-activity"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-proc",
  "bu-regex",
  "bu-sys",
@@ -708,6 +716,7 @@ dependencies = [
 name = "bu-ar"
 version = "0.1.0"
 dependencies = [
+ "bu-bytes",
  "bu-quote",
 ]
 
@@ -796,6 +805,7 @@ version = "0.1.0"
 dependencies = [
  "bu-hash",
  "bu-sys",
+ "libbreenix",
 ]
 
 [[package]]
@@ -823,6 +833,7 @@ dependencies = [
 name = "bu-dns"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-inet",
  "bu-time",
 ]
@@ -835,7 +846,9 @@ version = "0.1.0"
 name = "bu-elf"
 version = "0.1.0"
 dependencies = [
+ "bu-ar",
  "bu-crc",
+ "bu-diag",
  "bu-opt",
 ]
 
@@ -843,6 +856,7 @@ dependencies = [
 name = "bu-ext2"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-opt",
  "bu-probe",
  "bu-sys",
@@ -854,6 +868,7 @@ dependencies = [
 name = "bu-fat"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-opt",
  "bu-probe",
  "bu-sys",
@@ -883,13 +898,16 @@ name = "bu-hash"
 version = "0.1.0"
 dependencies = [
  "bu-crc",
+ "bu-sys",
 ]
 
 [[package]]
 name = "bu-holds"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-proc",
+ "bu-sys",
 ]
 
 [[package]]
@@ -1012,6 +1030,7 @@ dependencies = [
 name = "bu-netcfg"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-inet",
  "libbreenix",
 ]
@@ -1066,6 +1085,9 @@ dependencies = [
 [[package]]
 name = "bu-proc"
 version = "0.1.0"
+dependencies = [
+ "bu-sys",
+]
 
 [[package]]
 name = "bu-quote"
@@ -1160,6 +1182,7 @@ version = "0.1.0"
 name = "bu-terminfo"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-screen",
  "bu-sys",
 ]
@@ -1186,6 +1209,9 @@ dependencies = [
 [[package]]
 name = "bu-tzif"
 version = "0.1.0"
+dependencies = [
+ "bu-diag",
+]
 
 [[package]]
 name = "bu-utmp"
@@ -1202,6 +1228,471 @@ name = "bu-uuid"
 version = "0.1.0"
 dependencies = [
  "bu-hash",
+]
+
+[[package]]
+name = "bu-versions"
+version = "0.1.0"
+dependencies = [
+ "addgroup",
+ "addr2line",
+ "adduser",
+ "adjtimex",
+ "agetty",
+ "anacron",
+ "ar",
+ "arch",
+ "arp",
+ "attr",
+ "awk",
+ "b2sum",
+ "badblocks",
+ "base32",
+ "base64",
+ "basename",
+ "basenc",
+ "bbench",
+ "bc",
+ "beep",
+ "bits",
+ "blkid",
+ "blockdev",
+ "bracket",
+ "btest",
+ "bunzip2",
+ "bzcat",
+ "bzip2",
+ "cal",
+ "captoinfo",
+ "cat",
+ "cfdisk",
+ "chage",
+ "chfn",
+ "chgrp",
+ "chmod",
+ "chown",
+ "chpasswd",
+ "chroot",
+ "chrt",
+ "chsh",
+ "chvt",
+ "cksum",
+ "clear",
+ "clockdiff",
+ "cmp",
+ "col",
+ "colcrt",
+ "colrm",
+ "column",
+ "comm",
+ "cp",
+ "cpio",
+ "cron",
+ "crond",
+ "cronnext",
+ "crontab",
+ "csplit",
+ "curl",
+ "cut",
+ "cxxfilt",
+ "date",
+ "dc",
+ "dd",
+ "deallocvt",
+ "debugfs",
+ "delgroup",
+ "deluser",
+ "df",
+ "diff",
+ "diff3",
+ "dig",
+ "dir",
+ "dircolors",
+ "dirname",
+ "dmesg",
+ "dnsdomainname",
+ "domainname",
+ "dos2unix",
+ "dosfsck",
+ "dosfslabel",
+ "du",
+ "dumpe2fs",
+ "dumpkeys",
+ "e2freefrag",
+ "e2fsck",
+ "e2image",
+ "e2label",
+ "e2undo",
+ "echo",
+ "ed",
+ "egrep",
+ "elfedit",
+ "env",
+ "envsubst",
+ "ex",
+ "expand",
+ "expr",
+ "factor",
+ "fadvise",
+ "fallocate",
+ "false",
+ "fatlabel",
+ "fbset",
+ "fdisk",
+ "fgconsole",
+ "fgrep",
+ "file",
+ "fincore",
+ "find",
+ "findfs",
+ "findmnt",
+ "flock",
+ "fmt",
+ "fold",
+ "free",
+ "fsck",
+ "fsck-ext2",
+ "fsck-fat",
+ "fsck-minix",
+ "fsck-msdos",
+ "fsck-vfat",
+ "ftp",
+ "ftpd",
+ "funzip",
+ "fuser",
+ "gawk",
+ "getconf",
+ "getent",
+ "getfattr",
+ "getopt",
+ "gettext",
+ "getty",
+ "gpasswd",
+ "grep",
+ "groupadd",
+ "groupdel",
+ "groupmod",
+ "groups",
+ "grpck",
+ "gunzip",
+ "gzexe",
+ "gzip",
+ "halt",
+ "hardlink",
+ "hd",
+ "head",
+ "hexdump",
+ "hexedit",
+ "host",
+ "hostid",
+ "hostname",
+ "hwclock",
+ "iconv",
+ "id",
+ "ifconfig",
+ "ifdown",
+ "ifup",
+ "inetd",
+ "infocmp",
+ "infotocap",
+ "init",
+ "install",
+ "ionice",
+ "iostat",
+ "ip",
+ "ipcalc",
+ "ipcmk",
+ "ipcrm",
+ "ipcs",
+ "irqtop",
+ "isosize",
+ "join",
+ "kbd_mode",
+ "kill",
+ "killall",
+ "killall5",
+ "klogd",
+ "last",
+ "lastb",
+ "lastlog",
+ "ldd",
+ "less",
+ "lessecho",
+ "lesskey",
+ "link",
+ "ln",
+ "loadkeys",
+ "locale",
+ "localedef",
+ "locate",
+ "logger",
+ "login",
+ "logname",
+ "logrotate",
+ "logsave",
+ "look",
+ "ls",
+ "lsblk",
+ "lsclocks",
+ "lscpu",
+ "lsfd",
+ "lsipc",
+ "lsirq",
+ "lslocks",
+ "lsof",
+ "lspci",
+ "lsusb",
+ "lzcat",
+ "lzma",
+ "lzop",
+ "m4",
+ "man",
+ "mcookie",
+ "md5sum",
+ "mesg",
+ "mkdir",
+ "mkdosfs",
+ "mke2fs",
+ "mkfifo",
+ "mkfs",
+ "mkfs-ext2",
+ "mkfs-fat",
+ "mkfs-minix",
+ "mkfs-msdos",
+ "mkfs-vfat",
+ "mklost-found",
+ "mknod",
+ "mkpasswd",
+ "mktemp",
+ "more",
+ "mount",
+ "mountpoint",
+ "mpstat",
+ "mv",
+ "namei",
+ "nano",
+ "nc",
+ "netstat",
+ "newgrp",
+ "ngettext",
+ "nice",
+ "nisdomainname",
+ "nl",
+ "nm",
+ "nohup",
+ "nologin",
+ "nproc",
+ "nslookup",
+ "ntpd",
+ "numfmt",
+ "objcopy",
+ "objdump",
+ "od",
+ "openvt",
+ "partprobe",
+ "passwd",
+ "paste",
+ "patch",
+ "pathchk",
+ "pgrep",
+ "pidof",
+ "pidstat",
+ "pidwait",
+ "ping",
+ "pinky",
+ "pkill",
+ "pmap",
+ "poweroff",
+ "pr",
+ "printenv",
+ "printf",
+ "prlimit",
+ "prtstat",
+ "ps",
+ "psh",
+ "pslog",
+ "pstree",
+ "ptx",
+ "pv",
+ "pwck",
+ "pwd",
+ "pwdx",
+ "ranlib",
+ "rdate",
+ "readelf",
+ "readlink",
+ "realpath",
+ "reboot",
+ "red",
+ "rename",
+ "renice",
+ "reset",
+ "resize",
+ "resize2fs",
+ "rev",
+ "rm",
+ "rmdir",
+ "rnano",
+ "route",
+ "run-parts",
+ "runlevel",
+ "runuser",
+ "sa1",
+ "sa2",
+ "sadc",
+ "sadf",
+ "sar",
+ "script",
+ "scriptlive",
+ "scriptreplay",
+ "sdiff",
+ "sed",
+ "sendmail",
+ "seq",
+ "setconsole",
+ "setfattr",
+ "setfont",
+ "setkeycodes",
+ "setlogcons",
+ "setpgid",
+ "setsid",
+ "setterm",
+ "sfdisk",
+ "sg",
+ "sha1sum",
+ "sha224sum",
+ "sha256sum",
+ "sha384sum",
+ "sha512sum",
+ "showkey",
+ "shred",
+ "shuf",
+ "shutdown",
+ "size",
+ "skill",
+ "slabtop",
+ "sleep",
+ "snice",
+ "socat",
+ "sort",
+ "split",
+ "ss",
+ "start-stop-daemon",
+ "stat",
+ "stdbuf",
+ "strings",
+ "strip",
+ "stty",
+ "su",
+ "sudo",
+ "sulogin",
+ "sum",
+ "switch_root",
+ "sync",
+ "sysctl",
+ "syslogd",
+ "tabs",
+ "tac",
+ "tail",
+ "tar",
+ "taskset",
+ "tee",
+ "telinit",
+ "telnet",
+ "telnetd",
+ "test",
+ "tftp",
+ "tftpd",
+ "tic",
+ "time",
+ "timeout",
+ "tload",
+ "toe",
+ "top",
+ "touch",
+ "tput",
+ "tr",
+ "tracepath",
+ "traceroute",
+ "tree",
+ "true",
+ "truncate",
+ "ts",
+ "tset",
+ "tsort",
+ "tty",
+ "tune2fs",
+ "tzselect",
+ "ul",
+ "umount",
+ "uname",
+ "uncompress",
+ "unexpand",
+ "uniq",
+ "unix2dos",
+ "unlink",
+ "unlzma",
+ "unxz",
+ "unzip",
+ "unzstd",
+ "updatedb",
+ "uptime",
+ "useradd",
+ "userdel",
+ "usermod",
+ "users",
+ "utmpdump",
+ "uudecode",
+ "uuencode",
+ "uuidgen",
+ "uuidparse",
+ "vdir",
+ "vi",
+ "view",
+ "vigr",
+ "vipw",
+ "visudo",
+ "vlock",
+ "vmstat",
+ "w",
+ "wall",
+ "watch",
+ "watchdog",
+ "wc",
+ "wget",
+ "whereis",
+ "which",
+ "who",
+ "whoami",
+ "whois",
+ "wipefs",
+ "write",
+ "xargs",
+ "xxd",
+ "xz",
+ "xzcat",
+ "yes",
+ "ypdomainname",
+ "zcat",
+ "zcmp",
+ "zdiff",
+ "zdump",
+ "zegrep",
+ "zfgrep",
+ "zforce",
+ "zgrep",
+ "zic",
+ "zip",
+ "zipinfo",
+ "zipnote",
+ "zipsplit",
+ "zless",
+ "zmore",
+ "znew",
+ "zstd",
+ "zstdcat",
+ "zstdgrep",
+ "zstdless",
 ]
 
 [[package]]
@@ -1249,21 +1740,21 @@ version = "0.1.0"
 
 [[package]]
 name = "bunzip2"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bzip2",
 ]
 
 [[package]]
 name = "bzcat"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bzip2",
 ]
 
 [[package]]
 name = "bzip2"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-bzip2",
  "bu-diag",
@@ -1272,7 +1763,7 @@ dependencies = [
 
 [[package]]
 name = "cal"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-io",
@@ -1283,14 +1774,14 @@ dependencies = [
 
 [[package]]
 name = "captoinfo"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-terminfo",
 ]
 
 [[package]]
 name = "cat"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-io",
@@ -1300,7 +1791,7 @@ dependencies = [
 
 [[package]]
 name = "cfdisk"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-diag",
  "bu-opt",
@@ -1313,35 +1804,35 @@ dependencies = [
 
 [[package]]
 name = "chage"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-shadow",
 ]
 
 [[package]]
 name = "chfn"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-shadow",
 ]
 
 [[package]]
 name = "chgrp"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "chown",
 ]
 
 [[package]]
 name = "chmod"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "chown",
 ]
 
 [[package]]
 name = "chown"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-io",
@@ -1353,14 +1844,14 @@ dependencies = [
 
 [[package]]
 name = "chpasswd"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-shadow",
 ]
 
 [[package]]
 name = "chroot"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-run",
  "bu-sys",
@@ -1368,7 +1859,7 @@ dependencies = [
 
 [[package]]
 name = "chrt"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-machine",
@@ -1379,14 +1870,14 @@ dependencies = [
 
 [[package]]
 name = "chsh"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-shadow",
 ]
 
 [[package]]
 name = "chvt"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-machine",
@@ -1396,7 +1887,7 @@ dependencies = [
 
 [[package]]
 name = "cksum"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "basenc",
  "bu-diag",
@@ -1409,11 +1900,14 @@ dependencies = [
 
 [[package]]
 name = "clear"
-version = "0.1.2"
+version = "0.1.3"
+dependencies = [
+ "bu-diag",
+]
 
 [[package]]
 name = "clockdiff"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-diag",
  "bu-inet",
@@ -1424,7 +1918,7 @@ dependencies = [
 
 [[package]]
 name = "cmp"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-human",
@@ -1435,7 +1929,7 @@ dependencies = [
 
 [[package]]
 name = "col"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-bytes",
  "bu-diag",
@@ -1447,15 +1941,16 @@ dependencies = [
 
 [[package]]
 name = "colcrt"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-bytes",
+ "bu-diag",
  "bu-sys",
 ]
 
 [[package]]
 name = "colrm"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-bytes",
  "bu-diag",
@@ -1467,7 +1962,7 @@ dependencies = [
 
 [[package]]
 name = "column"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-case",
  "bu-diag",
@@ -1479,7 +1974,7 @@ dependencies = [
 
 [[package]]
 name = "comm"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-io",
@@ -1491,7 +1986,7 @@ dependencies = [
 
 [[package]]
 name = "cp"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-copy",
  "bu-diag",
@@ -1504,24 +1999,24 @@ dependencies = [
 
 [[package]]
 name = "cpio"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-archive",
 ]
 
 [[package]]
 name = "cron"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
- "bu-diag",
  "crond",
 ]
 
 [[package]]
 name = "crond"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-cron",
+ "bu-diag",
  "bu-opt",
  "bu-sys",
  "bu-syslog",
@@ -1529,7 +2024,7 @@ dependencies = [
 
 [[package]]
 name = "cronnext"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-cron",
  "bu-diag",
@@ -1539,16 +2034,17 @@ dependencies = [
 
 [[package]]
 name = "crontab"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-cron",
+ "bu-diag",
  "bu-opt",
  "bu-sys",
 ]
 
 [[package]]
 name = "csplit"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-diag",
  "bu-io",
@@ -1560,8 +2056,9 @@ dependencies = [
 
 [[package]]
 name = "curl"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
+ "bu-diag",
  "bu-http",
  "bu-inet",
  "bu-opt",
@@ -1571,7 +2068,7 @@ dependencies = [
 
 [[package]]
 name = "cut"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-io",
@@ -1581,15 +2078,16 @@ dependencies = [
 
 [[package]]
 name = "cxxfilt"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-demangle",
+ "bu-diag",
  "bu-opt",
 ]
 
 [[package]]
 name = "date"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-io",
@@ -1601,7 +2099,7 @@ dependencies = [
 
 [[package]]
 name = "dc"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-io",
@@ -1612,7 +2110,7 @@ dependencies = [
 
 [[package]]
 name = "dd"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-fmt",
@@ -1624,7 +2122,7 @@ dependencies = [
 
 [[package]]
 name = "deallocvt"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-vt",
@@ -1632,21 +2130,21 @@ dependencies = [
 
 [[package]]
 name = "debugfs"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-ext2",
 ]
 
 [[package]]
 name = "delgroup"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-shadow",
 ]
 
 [[package]]
 name = "deluser"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-shadow",
 ]
@@ -1657,7 +2155,7 @@ version = "0.1.0"
 
 [[package]]
 name = "df"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-bytes",
  "bu-diag",
@@ -1671,7 +2169,7 @@ dependencies = [
 
 [[package]]
 name = "diff"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-color",
  "bu-diag",
@@ -1687,7 +2185,7 @@ dependencies = [
 
 [[package]]
 name = "diff3"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-diag",
  "bu-diff",
@@ -1697,7 +2195,7 @@ dependencies = [
 
 [[package]]
 name = "dig"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-dns",
  "libbreenix",
@@ -1705,14 +2203,14 @@ dependencies = [
 
 [[package]]
 name = "dir"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "ls",
 ]
 
 [[package]]
 name = "dircolors"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-io",
@@ -1723,7 +2221,7 @@ dependencies = [
 
 [[package]]
 name = "dirname"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-io",
@@ -1733,7 +2231,7 @@ dependencies = [
 
 [[package]]
 name = "dmesg"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-machine",
@@ -1745,7 +2243,7 @@ dependencies = [
 
 [[package]]
 name = "dnsdomainname"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "hostname",
  "libbreenix",
@@ -1753,14 +2251,14 @@ dependencies = [
 
 [[package]]
 name = "domainname"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "hostname",
 ]
 
 [[package]]
 name = "dos2unix"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-io",
@@ -1770,21 +2268,21 @@ dependencies = [
 
 [[package]]
 name = "dosfsck"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-fat",
 ]
 
 [[package]]
 name = "dosfslabel"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-fat",
 ]
 
 [[package]]
 name = "du"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-human",
@@ -1798,28 +2296,28 @@ dependencies = [
 
 [[package]]
 name = "dumpe2fs"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-ext2",
 ]
 
 [[package]]
 name = "dumpkeys"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-keyboard",
 ]
 
 [[package]]
 name = "e2freefrag"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-ext2",
 ]
 
 [[package]]
 name = "e2fsck"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-diag",
  "bu-ext2",
@@ -1830,28 +2328,28 @@ dependencies = [
 
 [[package]]
 name = "e2image"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-ext2",
 ]
 
 [[package]]
 name = "e2label"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-ext2",
 ]
 
 [[package]]
 name = "e2undo"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-ext2",
 ]
 
 [[package]]
 name = "echo"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-fmt",
@@ -1862,7 +2360,7 @@ dependencies = [
 
 [[package]]
 name = "ed"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-lines",
@@ -1871,21 +2369,21 @@ dependencies = [
 
 [[package]]
 name = "egrep"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "grep",
 ]
 
 [[package]]
 name = "elfedit"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-elf",
 ]
 
 [[package]]
 name = "env"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-io",
@@ -1896,7 +2394,7 @@ dependencies = [
 
 [[package]]
 name = "envsubst"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-diag",
  "bu-io",
@@ -1906,14 +2404,14 @@ dependencies = [
 
 [[package]]
 name = "ex"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "vi",
 ]
 
 [[package]]
 name = "expand"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-fmt",
@@ -1925,7 +2423,7 @@ dependencies = [
 
 [[package]]
 name = "expr"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-bytes",
  "bu-diag",
@@ -1939,7 +2437,7 @@ dependencies = [
 
 [[package]]
 name = "factor"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-diag",
  "bu-io",
@@ -1951,8 +2449,9 @@ dependencies = [
 
 [[package]]
 name = "fadvise"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
+ "bu-diag",
  "bu-opt",
  "bu-run",
  "bu-sys",
@@ -1960,7 +2459,7 @@ dependencies = [
 
 [[package]]
 name = "fallocate"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-diag",
  "bu-opt",
@@ -1970,7 +2469,7 @@ dependencies = [
 
 [[package]]
 name = "false"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-opt",
@@ -1979,14 +2478,14 @@ dependencies = [
 
 [[package]]
 name = "fatlabel"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-fat",
 ]
 
 [[package]]
 name = "fbset"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-run",
@@ -1995,7 +2494,7 @@ dependencies = [
 
 [[package]]
 name = "fdisk"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-diag",
  "bu-opt",
@@ -2007,21 +2506,21 @@ dependencies = [
 
 [[package]]
 name = "fgconsole"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "chvt",
 ]
 
 [[package]]
 name = "fgrep"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "grep",
 ]
 
 [[package]]
 name = "file"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-bzip2",
  "bu-diag",
@@ -2037,7 +2536,7 @@ dependencies = [
 
 [[package]]
 name = "fincore"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-diag",
  "bu-opt",
@@ -2046,7 +2545,7 @@ dependencies = [
 
 [[package]]
 name = "find"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-bytes",
  "bu-diag",
@@ -2062,7 +2561,7 @@ dependencies = [
 
 [[package]]
 name = "findfs"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-diag",
  "bu-opt",
@@ -2072,7 +2571,7 @@ dependencies = [
 
 [[package]]
 name = "findmnt"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-diag",
  "bu-mount",
@@ -2082,7 +2581,7 @@ dependencies = [
 
 [[package]]
 name = "flock"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-run",
  "bu-sys",
@@ -2090,7 +2589,7 @@ dependencies = [
 
 [[package]]
 name = "fmt"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-diag",
  "bu-io",
@@ -2101,7 +2600,7 @@ dependencies = [
 
 [[package]]
 name = "fold"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-io",
@@ -2112,7 +2611,7 @@ dependencies = [
 
 [[package]]
 name = "free"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-opt",
@@ -2122,7 +2621,7 @@ dependencies = [
 
 [[package]]
 name = "fsck"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-diag",
  "bu-mount",
@@ -2134,21 +2633,21 @@ dependencies = [
 
 [[package]]
 name = "fsck-ext2"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "e2fsck",
 ]
 
 [[package]]
 name = "fsck-fat"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-fat",
 ]
 
 [[package]]
 name = "fsck-minix"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-diag",
  "bu-minix",
@@ -2159,22 +2658,23 @@ dependencies = [
 
 [[package]]
 name = "fsck-msdos"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-fat",
 ]
 
 [[package]]
 name = "fsck-vfat"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-fat",
 ]
 
 [[package]]
 name = "ftp"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
+ "bu-diag",
  "bu-ftp",
  "bu-inet",
  "bu-sys",
@@ -2183,7 +2683,7 @@ dependencies = [
 
 [[package]]
 name = "ftpd"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-diag",
  "bu-ftp",
@@ -2200,14 +2700,14 @@ dependencies = [
 
 [[package]]
 name = "funzip"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-archive",
 ]
 
 [[package]]
 name = "fuser"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-holds",
@@ -2217,7 +2717,7 @@ dependencies = [
 
 [[package]]
 name = "gawk"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-bytes",
  "bu-diag",
@@ -2232,7 +2732,7 @@ dependencies = [
 
 [[package]]
 name = "getconf"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-io",
@@ -2242,8 +2742,9 @@ dependencies = [
 
 [[package]]
 name = "getent"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
+ "bu-diag",
  "bu-dns",
  "bu-inet",
  "bu-opt",
@@ -2251,14 +2752,14 @@ dependencies = [
 
 [[package]]
 name = "getfattr"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-xattr",
 ]
 
 [[package]]
 name = "getopt"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-io",
@@ -2268,7 +2769,7 @@ dependencies = [
 
 [[package]]
 name = "gettext"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-diag",
  "bu-opt",
@@ -2277,14 +2778,14 @@ dependencies = [
 
 [[package]]
 name = "getty"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-login",
 ]
 
 [[package]]
 name = "gpasswd"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-shadow",
 ]
@@ -2295,7 +2796,7 @@ version = "0.1.0"
 
 [[package]]
 name = "grep"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-bytes",
  "bu-color",
@@ -2312,49 +2813,49 @@ dependencies = [
 
 [[package]]
 name = "groupadd"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-shadow",
 ]
 
 [[package]]
 name = "groupdel"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-shadow",
 ]
 
 [[package]]
 name = "groupmod"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-shadow",
 ]
 
 [[package]]
 name = "groups"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "id",
 ]
 
 [[package]]
 name = "grpck"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-shadow",
 ]
 
 [[package]]
 name = "gunzip"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "gzip",
 ]
 
 [[package]]
 name = "gzexe"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-diag",
  "bu-flate",
@@ -2364,7 +2865,7 @@ dependencies = [
 
 [[package]]
 name = "gzip"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-flate",
@@ -2376,15 +2877,16 @@ dependencies = [
 
 [[package]]
 name = "halt"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "reboot",
 ]
 
 [[package]]
 name = "hardlink"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
+ "bu-diag",
  "bu-hash",
  "bu-human",
  "bu-opt",
@@ -2397,14 +2899,14 @@ dependencies = [
 
 [[package]]
 name = "hd"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "hexdump",
 ]
 
 [[package]]
 name = "head"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-fmt",
@@ -2415,7 +2917,7 @@ dependencies = [
 
 [[package]]
 name = "hexdump"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-fmt",
@@ -2426,15 +2928,16 @@ dependencies = [
 
 [[package]]
 name = "hexedit"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
+ "bu-diag",
  "bu-screen",
  "bu-sys",
 ]
 
 [[package]]
 name = "host"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-dns",
  "libbreenix",
@@ -2442,7 +2945,7 @@ dependencies = [
 
 [[package]]
 name = "hostid"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-diag",
  "bu-io",
@@ -2453,7 +2956,7 @@ dependencies = [
 
 [[package]]
 name = "hostname"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-opt",
@@ -2463,7 +2966,7 @@ dependencies = [
 
 [[package]]
 name = "hwclock"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-machine",
@@ -2474,7 +2977,7 @@ dependencies = [
 
 [[package]]
 name = "iconv"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-diag",
  "bu-io",
@@ -2486,7 +2989,7 @@ dependencies = [
 
 [[package]]
 name = "id"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-io",
@@ -2497,7 +3000,7 @@ dependencies = [
 
 [[package]]
 name = "ifconfig"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-case",
  "bu-inet",
@@ -2507,7 +3010,7 @@ dependencies = [
 
 [[package]]
 name = "ifdown"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ifup",
  "libbreenix",
@@ -2515,7 +3018,7 @@ dependencies = [
 
 [[package]]
 name = "ifup"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-inet",
  "bu-netcfg",
@@ -2525,8 +3028,9 @@ dependencies = [
 
 [[package]]
 name = "inetd"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
+ "bu-diag",
  "bu-inet",
  "bu-opt",
  "bu-sys",
@@ -2537,22 +3041,23 @@ dependencies = [
 
 [[package]]
 name = "infocmp"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-terminfo",
 ]
 
 [[package]]
 name = "infotocap"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-terminfo",
 ]
 
 [[package]]
 name = "init"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
+ "bu-diag",
  "bu-initctl",
 ]
 
@@ -2562,14 +3067,14 @@ version = "0.1.0"
 
 [[package]]
 name = "install"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "cp",
 ]
 
 [[package]]
 name = "ionice"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-machine",
@@ -2579,14 +3084,14 @@ dependencies = [
 
 [[package]]
 name = "iostat"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-activity",
 ]
 
 [[package]]
 name = "ip"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-inet",
  "bu-netcfg",
@@ -2595,7 +3100,7 @@ dependencies = [
 
 [[package]]
 name = "ipcalc"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-diag",
  "bu-inet",
@@ -2605,8 +3110,9 @@ dependencies = [
 
 [[package]]
 name = "ipcmk"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
+ "bu-diag",
  "bu-human",
  "bu-machine",
  "bu-opt",
@@ -2616,20 +3122,18 @@ dependencies = [
 
 [[package]]
 name = "ipcrm"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
- "bu-machine",
  "bu-opt",
  "bu-sys",
 ]
 
 [[package]]
 name = "ipcs"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
- "bu-machine",
  "bu-opt",
  "bu-proc",
  "bu-sys",
@@ -2638,15 +3142,16 @@ dependencies = [
 
 [[package]]
 name = "irqtop"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "lsirq",
 ]
 
 [[package]]
 name = "isosize"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
+ "bu-diag",
  "bu-opt",
  "bu-run",
  "bu-sys",
@@ -2654,7 +3159,7 @@ dependencies = [
 
 [[package]]
 name = "join"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-io",
@@ -2665,14 +3170,14 @@ dependencies = [
 
 [[package]]
 name = "kbd_mode"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-keyboard",
 ]
 
 [[package]]
 name = "kill"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-sys",
@@ -2680,23 +3185,25 @@ dependencies = [
 
 [[package]]
 name = "killall"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "pgrep",
 ]
 
 [[package]]
 name = "killall5"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
+ "bu-diag",
  "bu-proc",
  "bu-sys",
 ]
 
 [[package]]
 name = "klogd"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
+ "bu-diag",
  "bu-machine",
  "bu-opt",
  "bu-sys",
@@ -2705,7 +3212,7 @@ dependencies = [
 
 [[package]]
 name = "last"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-opt",
  "bu-sys",
@@ -2714,14 +3221,14 @@ dependencies = [
 
 [[package]]
 name = "lastb"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "last",
 ]
 
 [[package]]
 name = "lastlog"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-opt",
  "bu-utmp",
@@ -2729,28 +3236,32 @@ dependencies = [
 
 [[package]]
 name = "ldd"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-elf",
 ]
 
 [[package]]
 name = "less"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-pager",
 ]
 
 [[package]]
 name = "lessecho"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
+ "bu-diag",
  "bu-run",
 ]
 
 [[package]]
 name = "lesskey"
-version = "0.1.0"
+version = "0.1.1"
+dependencies = [
+ "bu-diag",
+]
 
 [[package]]
 name = "libbreenix"
@@ -2777,7 +3288,7 @@ dependencies = [
 
 [[package]]
 name = "link"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-opt",
@@ -2787,7 +3298,7 @@ dependencies = [
 
 [[package]]
 name = "ln"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-copy",
  "bu-diag",
@@ -2799,14 +3310,14 @@ dependencies = [
 
 [[package]]
 name = "loadkeys"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-keyboard",
 ]
 
 [[package]]
 name = "locale"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-diag",
  "bu-locale",
@@ -2816,7 +3327,7 @@ dependencies = [
 
 [[package]]
 name = "localedef"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-diag",
  "bu-io",
@@ -2828,7 +3339,7 @@ dependencies = [
 
 [[package]]
 name = "locate"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-bytes",
  "bu-diag",
@@ -2840,8 +3351,9 @@ dependencies = [
 
 [[package]]
 name = "logger"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
+ "bu-diag",
  "bu-opt",
  "bu-sys",
  "bu-syslog",
@@ -2849,21 +3361,21 @@ dependencies = [
 
 [[package]]
 name = "login"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-login",
 ]
 
 [[package]]
 name = "logname"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "id",
 ]
 
 [[package]]
 name = "logrotate"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-cron",
  "bu-diag",
@@ -2873,15 +3385,16 @@ dependencies = [
 
 [[package]]
 name = "logsave"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
+ "bu-diag",
  "bu-opt",
  "bu-time",
 ]
 
 [[package]]
 name = "look"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-bytes",
  "bu-diag",
@@ -2892,7 +3405,7 @@ dependencies = [
 
 [[package]]
 name = "ls"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-bytes",
  "bu-collate",
@@ -2910,7 +3423,7 @@ dependencies = [
 
 [[package]]
 name = "lsblk"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-diag",
  "bu-mount",
@@ -2921,8 +3434,9 @@ dependencies = [
 
 [[package]]
 name = "lsclocks"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
+ "bu-diag",
  "bu-machine",
  "bu-opt",
  "bu-run",
@@ -2932,18 +3446,18 @@ dependencies = [
 
 [[package]]
 name = "lscpu"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
- "bu-machine",
  "bu-opt",
  "bu-sys",
 ]
 
 [[package]]
 name = "lsfd"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
+ "bu-diag",
  "bu-holds",
  "bu-proc",
  "bu-regex",
@@ -2951,24 +3465,26 @@ dependencies = [
 
 [[package]]
 name = "lsipc"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
- "bu-machine",
+ "bu-diag",
  "bu-proc",
+ "bu-sys",
  "bu-time",
 ]
 
 [[package]]
 name = "lsirq"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
+ "bu-diag",
  "bu-screen",
  "bu-sys",
 ]
 
 [[package]]
 name = "lslocks"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-diag",
  "bu-opt",
@@ -2978,7 +3494,7 @@ dependencies = [
 
 [[package]]
 name = "lsof"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-holds",
@@ -2989,7 +3505,7 @@ dependencies = [
 
 [[package]]
 name = "lspci"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-opt",
@@ -2998,7 +3514,7 @@ dependencies = [
 
 [[package]]
 name = "lsusb"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-opt",
@@ -3007,21 +3523,21 @@ dependencies = [
 
 [[package]]
 name = "lzcat"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "xz",
 ]
 
 [[package]]
 name = "lzma"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "xz",
 ]
 
 [[package]]
 name = "lzop"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-diag",
  "bu-lzo",
@@ -3032,15 +3548,16 @@ dependencies = [
 
 [[package]]
 name = "m4"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
+ "bu-diag",
  "bu-opt",
  "bu-regex",
 ]
 
 [[package]]
 name = "man"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-opt",
@@ -3051,7 +3568,7 @@ dependencies = [
 
 [[package]]
 name = "mcookie"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-diag",
  "bu-hash",
@@ -3062,14 +3579,14 @@ dependencies = [
 
 [[package]]
 name = "md5sum"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "cksum",
 ]
 
 [[package]]
 name = "mesg"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-diag",
  "bu-opt",
@@ -3077,7 +3594,7 @@ dependencies = [
 
 [[package]]
 name = "mkdir"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-opt",
@@ -3087,14 +3604,14 @@ dependencies = [
 
 [[package]]
 name = "mkdosfs"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "mkfs-fat",
 ]
 
 [[package]]
 name = "mke2fs"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-diag",
  "bu-ext2",
@@ -3106,14 +3623,14 @@ dependencies = [
 
 [[package]]
 name = "mkfifo"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "mknod",
 ]
 
 [[package]]
 name = "mkfs"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-diag",
  "bu-probe",
@@ -3123,14 +3640,14 @@ dependencies = [
 
 [[package]]
 name = "mkfs-ext2"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "mke2fs",
 ]
 
 [[package]]
 name = "mkfs-fat"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-diag",
  "bu-fat",
@@ -3141,7 +3658,7 @@ dependencies = [
 
 [[package]]
 name = "mkfs-minix"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-diag",
  "bu-minix",
@@ -3152,28 +3669,28 @@ dependencies = [
 
 [[package]]
 name = "mkfs-msdos"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "mkfs-fat",
 ]
 
 [[package]]
 name = "mkfs-vfat"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "mkfs-fat",
 ]
 
 [[package]]
 name = "mklost-found"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-ext2",
 ]
 
 [[package]]
 name = "mknod"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-opt",
@@ -3183,16 +3700,17 @@ dependencies = [
 
 [[package]]
 name = "mkpasswd"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-crypt",
+ "bu-diag",
  "bu-opt",
  "bu-screen",
 ]
 
 [[package]]
 name = "mktemp"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-io",
@@ -3203,14 +3721,14 @@ dependencies = [
 
 [[package]]
 name = "more"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-pager",
 ]
 
 [[package]]
 name = "mount"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-diag",
  "bu-mount",
@@ -3222,7 +3740,7 @@ dependencies = [
 
 [[package]]
 name = "mountpoint"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-diag",
  "bu-mount",
@@ -3232,8 +3750,9 @@ dependencies = [
 
 [[package]]
 name = "mpstat"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
+ "bu-diag",
  "bu-proc",
  "bu-sys",
  "bu-time",
@@ -3241,14 +3760,14 @@ dependencies = [
 
 [[package]]
 name = "mv"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "cp",
 ]
 
 [[package]]
 name = "namei"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-diag",
  "bu-io",
@@ -3258,7 +3777,7 @@ dependencies = [
 
 [[package]]
 name = "nano"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-bytes",
  "bu-diag",
@@ -3271,8 +3790,9 @@ dependencies = [
 
 [[package]]
 name = "nc"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
+ "bu-diag",
  "bu-inet",
  "bu-sys",
  "libbreenix",
@@ -3280,7 +3800,7 @@ dependencies = [
 
 [[package]]
 name = "netstat"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-inet",
  "bu-netcfg",
@@ -3290,14 +3810,14 @@ dependencies = [
 
 [[package]]
 name = "newgrp"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-shadow",
 ]
 
 [[package]]
 name = "ngettext"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-diag",
  "bu-opt",
@@ -3307,7 +3827,7 @@ dependencies = [
 
 [[package]]
 name = "nice"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-sys",
@@ -3315,14 +3835,14 @@ dependencies = [
 
 [[package]]
 name = "nisdomainname"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "hostname",
 ]
 
 [[package]]
 name = "nl"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-io",
@@ -3333,7 +3853,7 @@ dependencies = [
 
 [[package]]
 name = "nm"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-demangle",
  "bu-elf",
@@ -3341,19 +3861,23 @@ dependencies = [
 
 [[package]]
 name = "nohup"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
+ "bu-quote",
  "bu-run",
  "bu-sys",
 ]
 
 [[package]]
 name = "nologin"
-version = "0.1.0"
+version = "0.1.1"
+dependencies = [
+ "bu-diag",
+]
 
 [[package]]
 name = "nproc"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-io",
@@ -3364,7 +3888,7 @@ dependencies = [
 
 [[package]]
 name = "nslookup"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-dns",
  "libbreenix",
@@ -3372,8 +3896,9 @@ dependencies = [
 
 [[package]]
 name = "ntpd"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
+ "bu-diag",
  "bu-inet",
  "bu-opt",
  "bu-quote",
@@ -3384,7 +3909,7 @@ dependencies = [
 
 [[package]]
 name = "numfmt"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-diag",
  "bu-human",
@@ -3398,14 +3923,14 @@ dependencies = [
 
 [[package]]
 name = "objcopy"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-elf",
 ]
 
 [[package]]
 name = "objdump"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-demangle",
  "bu-elf",
@@ -3413,7 +3938,7 @@ dependencies = [
 
 [[package]]
 name = "od"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-io",
@@ -3423,7 +3948,7 @@ dependencies = [
 
 [[package]]
 name = "openvt"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-proc",
  "bu-run",
@@ -3433,7 +3958,7 @@ dependencies = [
 
 [[package]]
 name = "partprobe"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-diag",
  "bu-opt",
@@ -3444,14 +3969,14 @@ dependencies = [
 
 [[package]]
 name = "passwd"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-shadow",
 ]
 
 [[package]]
 name = "paste"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-bytes",
  "bu-diag",
@@ -3462,7 +3987,7 @@ dependencies = [
 
 [[package]]
 name = "patch"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-copy",
  "bu-diag",
@@ -3475,7 +4000,7 @@ dependencies = [
 
 [[package]]
 name = "pathchk"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-bytes",
  "bu-diag",
@@ -3486,10 +4011,9 @@ dependencies = [
 
 [[package]]
 name = "pgrep"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
- "bu-machine",
  "bu-opt",
  "bu-proc",
  "bu-quote",
@@ -3499,7 +4023,7 @@ dependencies = [
 
 [[package]]
 name = "pidof"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-proc",
@@ -3508,22 +4032,23 @@ dependencies = [
 
 [[package]]
 name = "pidstat"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-activity",
 ]
 
 [[package]]
 name = "pidwait"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "pgrep",
 ]
 
 [[package]]
 name = "ping"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
+ "bu-diag",
  "bu-inet",
  "bu-opt",
  "bu-sys",
@@ -3532,7 +4057,7 @@ dependencies = [
 
 [[package]]
 name = "pinky"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-opt",
  "bu-sys",
@@ -3541,14 +4066,14 @@ dependencies = [
 
 [[package]]
 name = "pkill"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "pgrep",
 ]
 
 [[package]]
 name = "pmap"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-proc",
@@ -3557,14 +4082,14 @@ dependencies = [
 
 [[package]]
 name = "poweroff"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "reboot",
 ]
 
 [[package]]
 name = "pr"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-bytes",
  "bu-diag",
@@ -3577,7 +4102,7 @@ dependencies = [
 
 [[package]]
 name = "printenv"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-io",
@@ -3587,7 +4112,7 @@ dependencies = [
 
 [[package]]
 name = "printf"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-fmt",
@@ -3599,8 +4124,9 @@ dependencies = [
 
 [[package]]
 name = "prlimit"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
+ "bu-diag",
  "bu-opt",
  "bu-run",
  "bu-sys",
@@ -3608,14 +4134,15 @@ dependencies = [
 
 [[package]]
 name = "prtstat"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
+ "bu-diag",
  "bu-proc",
 ]
 
 [[package]]
 name = "ps"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-proc",
@@ -3625,7 +4152,7 @@ dependencies = [
 
 [[package]]
 name = "psh"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-bytes",
  "bu-diag",
@@ -3641,14 +4168,15 @@ dependencies = [
 
 [[package]]
 name = "pslog"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
+ "bu-diag",
  "bu-proc",
 ]
 
 [[package]]
 name = "pstree"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-proc",
@@ -3657,7 +4185,7 @@ dependencies = [
 
 [[package]]
 name = "ptx"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-bytes",
  "bu-diag",
@@ -3669,7 +4197,7 @@ dependencies = [
 
 [[package]]
 name = "pv"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-diag",
  "bu-human",
@@ -3679,14 +4207,14 @@ dependencies = [
 
 [[package]]
 name = "pwck"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-shadow",
 ]
 
 [[package]]
 name = "pwd"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-io",
@@ -3696,7 +4224,7 @@ dependencies = [
 
 [[package]]
 name = "pwdx"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-proc",
@@ -3705,15 +4233,17 @@ dependencies = [
 
 [[package]]
 name = "ranlib"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-ar",
+ "bu-diag",
 ]
 
 [[package]]
 name = "rdate"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
+ "bu-diag",
  "bu-inet",
  "bu-sys",
  "bu-time",
@@ -3722,7 +4252,7 @@ dependencies = [
 
 [[package]]
 name = "readelf"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-demangle",
  "bu-elf",
@@ -3730,14 +4260,14 @@ dependencies = [
 
 [[package]]
 name = "readlink"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "realpath",
 ]
 
 [[package]]
 name = "realpath"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-io",
@@ -3748,22 +4278,23 @@ dependencies = [
 
 [[package]]
 name = "reboot"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
+ "bu-diag",
  "bu-initctl",
  "bu-sys",
 ]
 
 [[package]]
 name = "red"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ed",
 ]
 
 [[package]]
 name = "rename"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-bytes",
  "bu-diag",
@@ -3774,7 +4305,7 @@ dependencies = [
 
 [[package]]
 name = "renice"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-sys",
@@ -3782,7 +4313,7 @@ dependencies = [
 
 [[package]]
 name = "reset"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-io",
@@ -3793,22 +4324,23 @@ dependencies = [
 
 [[package]]
 name = "resize"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
+ "bu-diag",
  "bu-screen",
  "bu-sys",
 ]
 
 [[package]]
 name = "resize2fs"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-ext2",
 ]
 
 [[package]]
 name = "rev"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-io",
@@ -3818,7 +4350,7 @@ dependencies = [
 
 [[package]]
 name = "rm"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-opt",
@@ -3829,7 +4361,7 @@ dependencies = [
 
 [[package]]
 name = "rmdir"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-opt",
@@ -3839,14 +4371,14 @@ dependencies = [
 
 [[package]]
 name = "rnano"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "nano",
 ]
 
 [[package]]
 name = "route"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-netcfg",
  "libbreenix",
@@ -3854,8 +4386,9 @@ dependencies = [
 
 [[package]]
 name = "run-parts"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
+ "bu-diag",
  "bu-opt",
  "bu-regex",
  "bu-sys",
@@ -3863,7 +4396,7 @@ dependencies = [
 
 [[package]]
 name = "runlevel"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-opt",
  "bu-sys",
@@ -3872,49 +4405,49 @@ dependencies = [
 
 [[package]]
 name = "runuser"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-login",
 ]
 
 [[package]]
 name = "sa1"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-activity",
 ]
 
 [[package]]
 name = "sa2"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-activity",
 ]
 
 [[package]]
 name = "sadc"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-activity",
 ]
 
 [[package]]
 name = "sadf"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-activity",
 ]
 
 [[package]]
 name = "sar"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-activity",
 ]
 
 [[package]]
 name = "script"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-opt",
@@ -3925,14 +4458,14 @@ dependencies = [
 
 [[package]]
 name = "scriptlive"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "script",
 ]
 
 [[package]]
 name = "scriptreplay"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-opt",
@@ -3942,7 +4475,7 @@ dependencies = [
 
 [[package]]
 name = "sdiff"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-diag",
  "bu-diff",
@@ -3952,7 +4485,7 @@ dependencies = [
 
 [[package]]
 name = "sed"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-bytes",
  "bu-diag",
@@ -3964,8 +4497,9 @@ dependencies = [
 
 [[package]]
 name = "sendmail"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
+ "bu-diag",
  "bu-inet",
  "bu-sys",
  "libbreenix",
@@ -3973,7 +4507,7 @@ dependencies = [
 
 [[package]]
 name = "seq"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-fmt",
@@ -3986,7 +4520,7 @@ dependencies = [
 
 [[package]]
 name = "setconsole"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-run",
  "bu-sys",
@@ -3996,14 +4530,14 @@ dependencies = [
 
 [[package]]
 name = "setfattr"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-xattr",
 ]
 
 [[package]]
 name = "setfont"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-opt",
@@ -4013,22 +4547,23 @@ dependencies = [
 
 [[package]]
 name = "setkeycodes"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-keyboard",
 ]
 
 [[package]]
 name = "setlogcons"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-vt",
 ]
 
 [[package]]
 name = "setpgid"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
+ "bu-diag",
  "bu-opt",
  "bu-run",
  "bu-sys",
@@ -4036,7 +4571,7 @@ dependencies = [
 
 [[package]]
 name = "setsid"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-run",
  "bu-sys",
@@ -4044,8 +4579,9 @@ dependencies = [
 
 [[package]]
 name = "setterm"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
+ "bu-diag",
  "bu-screen",
  "bu-sys",
  "bu-terminfo",
@@ -4053,7 +4589,7 @@ dependencies = [
 
 [[package]]
 name = "sfdisk"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-diag",
  "bu-opt",
@@ -4065,49 +4601,49 @@ dependencies = [
 
 [[package]]
 name = "sg"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-shadow",
 ]
 
 [[package]]
 name = "sha1sum"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "cksum",
 ]
 
 [[package]]
 name = "sha224sum"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "cksum",
 ]
 
 [[package]]
 name = "sha256sum"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "cksum",
 ]
 
 [[package]]
 name = "sha384sum"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "cksum",
 ]
 
 [[package]]
 name = "sha512sum"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "cksum",
 ]
 
 [[package]]
 name = "showkey"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-keyboard",
  "bu-screen",
@@ -4115,7 +4651,7 @@ dependencies = [
 
 [[package]]
 name = "shred"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-diag",
  "bu-human",
@@ -4126,7 +4662,7 @@ dependencies = [
 
 [[package]]
 name = "shuf"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-io",
@@ -4137,8 +4673,9 @@ dependencies = [
 
 [[package]]
 name = "shutdown"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
+ "bu-diag",
  "bu-initctl",
  "bu-sys",
  "bu-utmp",
@@ -4146,15 +4683,16 @@ dependencies = [
 
 [[package]]
 name = "size"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-elf",
 ]
 
 [[package]]
 name = "skill"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
+ "bu-diag",
  "bu-holds",
  "bu-proc",
  "bu-sys",
@@ -4162,7 +4700,7 @@ dependencies = [
 
 [[package]]
 name = "slabtop"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-diag",
  "bu-opt",
@@ -4172,7 +4710,7 @@ dependencies = [
 
 [[package]]
 name = "sleep"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-fmt",
@@ -4191,15 +4729,16 @@ dependencies = [
 
 [[package]]
 name = "snice"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "skill",
 ]
 
 [[package]]
 name = "socat"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
+ "bu-diag",
  "bu-inet",
  "bu-probe",
  "bu-sys",
@@ -4207,7 +4746,7 @@ dependencies = [
 
 [[package]]
 name = "sort"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-collate",
  "bu-diag",
@@ -4220,7 +4759,7 @@ dependencies = [
 
 [[package]]
 name = "split"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-human",
@@ -4232,8 +4771,9 @@ dependencies = [
 
 [[package]]
 name = "ss"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
+ "bu-diag",
  "bu-inet",
  "bu-proc",
  "libbreenix",
@@ -4241,8 +4781,9 @@ dependencies = [
 
 [[package]]
 name = "start-stop-daemon"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
+ "bu-diag",
  "bu-opt",
  "bu-proc",
  "bu-sys",
@@ -4250,7 +4791,7 @@ dependencies = [
 
 [[package]]
 name = "stat"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-bytes",
  "bu-diag",
@@ -4264,7 +4805,7 @@ dependencies = [
 
 [[package]]
 name = "stdbuf"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-run",
  "bu-sys",
@@ -4272,7 +4813,7 @@ dependencies = [
 
 [[package]]
 name = "strings"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-locale",
@@ -4282,14 +4823,14 @@ dependencies = [
 
 [[package]]
 name = "strip"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-elf",
 ]
 
 [[package]]
 name = "stty"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-quote",
@@ -4298,14 +4839,14 @@ dependencies = [
 
 [[package]]
 name = "su"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-login",
 ]
 
 [[package]]
 name = "sudo"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-diag",
  "bu-io",
@@ -4319,14 +4860,14 @@ dependencies = [
 
 [[package]]
 name = "sulogin"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-login",
 ]
 
 [[package]]
 name = "sum"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-diag",
  "bu-io",
@@ -4336,8 +4877,9 @@ dependencies = [
 
 [[package]]
 name = "switch_root"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
+ "bu-diag",
  "bu-opt",
  "bu-run",
  "bu-sys",
@@ -4345,7 +4887,7 @@ dependencies = [
 
 [[package]]
 name = "sync"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-opt",
@@ -4355,7 +4897,7 @@ dependencies = [
 
 [[package]]
 name = "sysctl"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-opt",
@@ -4365,8 +4907,9 @@ dependencies = [
 
 [[package]]
 name = "syslogd"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
+ "bu-diag",
  "bu-opt",
  "bu-sys",
  "bu-syslog",
@@ -4375,14 +4918,15 @@ dependencies = [
 
 [[package]]
 name = "tabs"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
+ "bu-diag",
  "bu-terminfo",
 ]
 
 [[package]]
 name = "tac"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-bytes",
  "bu-diag",
@@ -4395,7 +4939,7 @@ dependencies = [
 
 [[package]]
 name = "tail"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-fmt",
@@ -4406,14 +4950,14 @@ dependencies = [
 
 [[package]]
 name = "tar"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-archive",
 ]
 
 [[package]]
 name = "taskset"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-machine",
@@ -4424,7 +4968,7 @@ dependencies = [
 
 [[package]]
 name = "tee"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-opt",
@@ -4433,7 +4977,7 @@ dependencies = [
 
 [[package]]
 name = "telinit"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-diag",
  "bu-initctl",
@@ -4441,8 +4985,9 @@ dependencies = [
 
 [[package]]
 name = "telnet"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
+ "bu-diag",
  "bu-inet",
  "bu-sys",
  "bu-telnet",
@@ -4451,8 +4996,9 @@ dependencies = [
 
 [[package]]
 name = "telnetd"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
+ "bu-diag",
  "bu-opt",
  "bu-sys",
  "bu-telnet",
@@ -4462,7 +5008,7 @@ dependencies = [
 
 [[package]]
 name = "test"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-opt",
@@ -4472,8 +5018,9 @@ dependencies = [
 
 [[package]]
 name = "tftp"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
+ "bu-diag",
  "bu-inet",
  "bu-tftp",
  "libbreenix",
@@ -4481,8 +5028,9 @@ dependencies = [
 
 [[package]]
 name = "tftpd"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
+ "bu-diag",
  "bu-opt",
  "bu-sys",
  "bu-tftp",
@@ -4490,14 +5038,14 @@ dependencies = [
 
 [[package]]
 name = "tic"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-terminfo",
 ]
 
 [[package]]
 name = "time"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-opt",
@@ -4506,7 +5054,7 @@ dependencies = [
 
 [[package]]
 name = "timeout"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-run",
  "bu-sys",
@@ -4514,25 +5062,26 @@ dependencies = [
 
 [[package]]
 name = "tload"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
+ "bu-diag",
  "bu-screen",
  "bu-sys",
 ]
 
 [[package]]
 name = "toe"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-terminfo",
 ]
 
 [[package]]
 name = "top"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
+ "bu-diag",
  "bu-locale",
- "bu-machine",
  "bu-proc",
  "bu-screen",
  "bu-sys",
@@ -4541,7 +5090,7 @@ dependencies = [
 
 [[package]]
 name = "touch"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-opt",
@@ -4552,7 +5101,7 @@ dependencies = [
 
 [[package]]
 name = "tput"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-io",
@@ -4565,7 +5114,7 @@ dependencies = [
 
 [[package]]
 name = "tr"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-bytes",
  "bu-diag",
@@ -4577,7 +5126,7 @@ dependencies = [
 
 [[package]]
 name = "tracepath"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-diag",
  "bu-dns",
@@ -4588,8 +5137,9 @@ dependencies = [
 
 [[package]]
 name = "traceroute"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
+ "bu-diag",
  "bu-inet",
  "bu-opt",
  "bu-sys",
@@ -4598,7 +5148,7 @@ dependencies = [
 
 [[package]]
 name = "tree"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-human",
@@ -4610,7 +5160,7 @@ dependencies = [
 
 [[package]]
 name = "true"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-opt",
@@ -4619,7 +5169,7 @@ dependencies = [
 
 [[package]]
 name = "truncate"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-fmt",
@@ -4630,7 +5180,7 @@ dependencies = [
 
 [[package]]
 name = "ts"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-diag",
  "bu-opt",
@@ -4640,14 +5190,14 @@ dependencies = [
 
 [[package]]
 name = "tset"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "reset",
 ]
 
 [[package]]
 name = "tsort"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-diag",
  "bu-io",
@@ -4658,7 +5208,7 @@ dependencies = [
 
 [[package]]
 name = "tty"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-io",
@@ -4669,14 +5219,14 @@ dependencies = [
 
 [[package]]
 name = "tune2fs"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-ext2",
 ]
 
 [[package]]
 name = "tzselect"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-diag",
  "bu-opt",
@@ -4689,7 +5239,7 @@ version = "0.1.0"
 
 [[package]]
 name = "ul"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-bytes",
  "bu-diag",
@@ -4701,7 +5251,7 @@ dependencies = [
 
 [[package]]
 name = "umount"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-diag",
  "bu-mount",
@@ -4711,7 +5261,7 @@ dependencies = [
 
 [[package]]
 name = "uname"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-io",
@@ -4722,14 +5272,14 @@ dependencies = [
 
 [[package]]
 name = "uncompress"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "gzip",
 ]
 
 [[package]]
 name = "unexpand"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-fmt",
@@ -4741,7 +5291,7 @@ dependencies = [
 
 [[package]]
 name = "uniq"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-io",
@@ -4752,14 +5302,14 @@ dependencies = [
 
 [[package]]
 name = "unix2dos"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "dos2unix",
 ]
 
 [[package]]
 name = "unlink"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-opt",
@@ -4769,35 +5319,35 @@ dependencies = [
 
 [[package]]
 name = "unlzma"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "xz",
 ]
 
 [[package]]
 name = "unxz"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "xz",
 ]
 
 [[package]]
 name = "unzip"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-archive",
 ]
 
 [[package]]
 name = "unzstd"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "zstd",
 ]
 
 [[package]]
 name = "updatedb"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-diag",
  "bu-opt",
@@ -4808,39 +5358,40 @@ dependencies = [
 
 [[package]]
 name = "uptime"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-opt",
  "bu-proc",
  "bu-sys",
  "bu-time",
+ "bu-utmp",
 ]
 
 [[package]]
 name = "useradd"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-shadow",
 ]
 
 [[package]]
 name = "userdel"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-shadow",
 ]
 
 [[package]]
 name = "usermod"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-shadow",
 ]
 
 [[package]]
 name = "users"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-opt",
  "bu-utmp",
@@ -4848,7 +5399,7 @@ dependencies = [
 
 [[package]]
 name = "utmpdump"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-opt",
  "bu-time",
@@ -4857,14 +5408,14 @@ dependencies = [
 
 [[package]]
 name = "uudecode"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "uuencode",
 ]
 
 [[package]]
 name = "uuencode"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-opt",
@@ -4873,7 +5424,7 @@ dependencies = [
 
 [[package]]
 name = "uuidgen"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-diag",
  "bu-io",
@@ -4884,7 +5435,7 @@ dependencies = [
 
 [[package]]
 name = "uuidparse"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-diag",
  "bu-opt",
@@ -4895,14 +5446,14 @@ dependencies = [
 
 [[package]]
 name = "vdir"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "ls",
 ]
 
 [[package]]
 name = "vi"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-bytes",
  "bu-diag",
@@ -4915,28 +5466,28 @@ dependencies = [
 
 [[package]]
 name = "view"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "vi",
 ]
 
 [[package]]
 name = "vigr"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-shadow",
 ]
 
 [[package]]
 name = "vipw"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-shadow",
 ]
 
 [[package]]
 name = "visudo"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-diag",
  "bu-io",
@@ -4949,14 +5500,14 @@ dependencies = [
 
 [[package]]
 name = "vlock"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-login",
 ]
 
 [[package]]
 name = "vmstat"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-opt",
@@ -4967,16 +5518,17 @@ dependencies = [
 
 [[package]]
 name = "w"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-opt",
  "bu-proc",
+ "bu-sys",
  "bu-utmp",
 ]
 
 [[package]]
 name = "wall"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-bytes",
  "bu-locale",
@@ -4988,7 +5540,7 @@ dependencies = [
 
 [[package]]
 name = "watch"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-bytes",
  "bu-diag",
@@ -5001,15 +5553,16 @@ dependencies = [
 
 [[package]]
 name = "watchdog"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
+ "bu-diag",
  "bu-opt",
  "bu-sys",
 ]
 
 [[package]]
 name = "wc"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-locale",
@@ -5020,8 +5573,9 @@ dependencies = [
 
 [[package]]
 name = "wget"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
+ "bu-diag",
  "bu-ftp",
  "bu-http",
  "bu-inet",
@@ -5034,7 +5588,7 @@ dependencies = [
 
 [[package]]
 name = "whereis"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-case",
  "bu-diag",
@@ -5044,7 +5598,7 @@ dependencies = [
 
 [[package]]
 name = "which"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-io",
@@ -5054,7 +5608,7 @@ dependencies = [
 
 [[package]]
 name = "who"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-opt",
  "bu-sys",
@@ -5063,22 +5617,23 @@ dependencies = [
 
 [[package]]
 name = "whoami"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "id",
 ]
 
 [[package]]
 name = "whois"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
+ "bu-diag",
  "bu-inet",
  "bu-opt",
 ]
 
 [[package]]
 name = "wipefs"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-diag",
  "bu-mount",
@@ -5089,8 +5644,9 @@ dependencies = [
 
 [[package]]
 name = "write"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
+ "bu-diag",
  "bu-opt",
  "bu-sys",
  "bu-utmp",
@@ -5098,7 +5654,7 @@ dependencies = [
 
 [[package]]
 name = "xargs"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-fmt",
@@ -5110,7 +5666,7 @@ dependencies = [
 
 [[package]]
 name = "xxd"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-io",
@@ -5120,7 +5676,7 @@ dependencies = [
 
 [[package]]
 name = "xz"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-sys",
@@ -5129,42 +5685,43 @@ dependencies = [
 
 [[package]]
 name = "xzcat"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "xz",
 ]
 
 [[package]]
 name = "yes"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
+ "bu-diag",
  "bu-sys",
 ]
 
 [[package]]
 name = "ypdomainname"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "hostname",
 ]
 
 [[package]]
 name = "zcat"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "gzip",
 ]
 
 [[package]]
 name = "zcmp"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "zdiff",
 ]
 
 [[package]]
 name = "zdiff"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-sys",
@@ -5173,28 +5730,28 @@ dependencies = [
 
 [[package]]
 name = "zdump"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-tzif",
 ]
 
 [[package]]
 name = "zegrep"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "zgrep",
 ]
 
 [[package]]
 name = "zfgrep"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "zgrep",
 ]
 
 [[package]]
 name = "zforce"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-diag",
  "bu-io",
@@ -5204,7 +5761,7 @@ dependencies = [
 
 [[package]]
 name = "zgrep"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-opt",
@@ -5216,42 +5773,42 @@ dependencies = [
 
 [[package]]
 name = "zic"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-tzif",
 ]
 
 [[package]]
 name = "zip"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-archive",
 ]
 
 [[package]]
 name = "zipinfo"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-archive",
 ]
 
 [[package]]
 name = "zipnote"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-archive",
 ]
 
 [[package]]
 name = "zipsplit"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-archive",
 ]
 
 [[package]]
 name = "zless"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bu-diag",
  "gzip",
@@ -5259,14 +5816,14 @@ dependencies = [
 
 [[package]]
 name = "zmore"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "zless",
 ]
 
 [[package]]
 name = "znew"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bu-diag",
  "bu-flate",
@@ -5277,29 +5834,31 @@ dependencies = [
 
 [[package]]
 name = "zstd"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
+ "bu-diag",
  "bu-sys",
  "bu-zstd",
 ]
 
 [[package]]
 name = "zstdcat"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "zstd",
 ]
 
 [[package]]
 name = "zstdgrep"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "zgrep",
 ]
 
 [[package]]
 name = "zstdless"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
+ "bu-diag",
  "bu-zstd",
 ]

@@ -56,7 +56,19 @@ fn prompt() -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn run(args: &[OsString]) -> Result<String, &'static str> {
+/// Most failures take the program prefix. The reference words a few
+/// (an unknown method) as a bare sentence.
+enum Failure {
+    Prefixed(&'static str),
+    Bare(Vec<u8>),
+}
+impl From<&'static str> for Failure {
+    fn from(message: &'static str) -> Self {
+        Failure::Prefixed(message)
+    }
+}
+
+fn run(args: &[OsString]) -> Result<String, Failure> {
     let opts = [
         Spec::new("method", Some('m'), Arg::Required),
         Spec::new("salt", Some('S'), Arg::Required),
@@ -74,11 +86,15 @@ fn run(args: &[OsString]) -> Result<String, &'static str> {
         let value = || o.value.and_then(|s| s.to_str()).ok_or("invalid setting");
         match o.name {
             "method" => {
-                method = Some(match value()? {
-                    "sha-512" | "sha512" | "sha512crypt" | "$6$" => "$6$",
-                    "sha-256" | "sha256" | "sha256crypt" | "$5$" => "$5$",
-                    "help" => return Ok("sha-512\nsha-256".into()),
-                    _ => return Err("unsupported method"),
+                method = Some(match o.value.unwrap_or_default().as_bytes() {
+                    b"sha-512" | b"sha512" | b"sha512crypt" | b"$6$" => "$6$",
+                    b"sha-256" | b"sha256" | b"sha256crypt" | b"$5$" => "$5$",
+                    b"help" => return Ok("sha-512\nsha-256".into()),
+                    other => {
+                        return Err(Failure::Bare(
+                            [&b"Invalid method '"[..], other, b"'.\n"].concat(),
+                        ))
+                    }
                 })
             }
             "salt" => salt = Some(value()?),
@@ -90,20 +106,16 @@ fn run(args: &[OsString]) -> Result<String, &'static str> {
             }
             "stdin" => stdin = true,
             "help" => return Ok(HELP.into()),
-            "version" => {
-                return Ok(
-                    concat!("mkpasswd (Breenix Wonderland) ", env!("CARGO_PKG_VERSION")).into(),
-                )
-            }
+            "version" => return Ok(bu_diag::version_line("mkpasswd", env!("CARGO_PKG_VERSION"))),
             _ => unreachable!(),
         }
     }
     if parsed.operands.len() > 2 || (stdin && !parsed.operands.is_empty()) {
-        return Err("unexpected operand");
+        return Err("unexpected operand".into());
     }
     if let Some(arg) = parsed.operands.get(1) {
         if salt.is_some() {
-            return Err("duplicate salt");
+            return Err("duplicate salt".into());
         }
         salt = Some(arg.to_str().ok_or("invalid salt")?);
     }
@@ -112,14 +124,14 @@ fn run(args: &[OsString]) -> Result<String, &'static str> {
     if let Some(s) = salt.filter(|s| s.starts_with('$')) {
         let (prefix, tail) = s.split_at_checked(3).ok_or("invalid salt")?;
         if !matches!(prefix, "$5$" | "$6$") || method.is_some_and(|m| m != prefix) {
-            return Err("invalid or conflicting method");
+            return Err("invalid or conflicting method".into());
         }
         method = Some(prefix);
         salt = Some(if tail.starts_with("rounds=") {
             let (cost, raw) = tail.split_once('$').ok_or("missing salt")?;
             let cost = format!("{cost}$");
             if !rounds.is_empty() && rounds != cost {
-                return Err("conflicting rounds");
+                return Err("conflicting rounds".into());
             }
             rounds = cost;
             raw
@@ -129,7 +141,7 @@ fn run(args: &[OsString]) -> Result<String, &'static str> {
     }
     let raw = match salt {
         Some(s) if (8..=16).contains(&s.len()) && !s.contains('$') => s.to_owned(),
-        Some(_) => return Err("salt must have 8 to 16 characters"),
+        Some(_) => return Err("salt must have 8 to 16 characters".into()),
         None => bu_crypt::salt()?,
     };
     let setting = format!("{}{rounds}{raw}", method.unwrap_or("$6$"));
@@ -140,7 +152,7 @@ fn run(args: &[OsString]) -> Result<String, &'static str> {
     } else {
         prompt().map_err(|_| "cannot read terminal password")?
     };
-    bu_crypt::crypt(&password, &setting)
+    Ok(bu_crypt::crypt(&password, &setting)?)
 }
 pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     match run(&argv.skip(1).collect::<Vec<_>>()) {
@@ -151,8 +163,12 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
                 ExitCode::FAILURE
             }
         }
-        Err(e) => {
+        Err(Failure::Prefixed(e)) => {
             eprintln!("mkpasswd: {e}");
+            ExitCode::FAILURE
+        }
+        Err(Failure::Bare(e)) => {
+            let _ = io::stderr().lock().write_all(&e);
             ExitCode::FAILURE
         }
     }

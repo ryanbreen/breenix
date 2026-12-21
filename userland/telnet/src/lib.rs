@@ -36,8 +36,8 @@ fn run(args: &[OsString]) -> io::Result<()> {
     if args.first().is_some_and(|v| v == "--version") {
         return writeln!(
             io::stdout(),
-            "telnet (Breenix Wonderland) {}",
-            env!("CARGO_PKG_VERSION")
+            "{}",
+            bu_diag::version_line("telnet", env!("CARGO_PKG_VERSION"))
         );
     }
     if args.first().is_some_and(|v| v == "--help") {

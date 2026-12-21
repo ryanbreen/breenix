@@ -10,6 +10,11 @@
         "99999999"
       ],
       "source": "gnu"
+    },
+    {
+      "id": "none",
+      "argv": [],
+      "source": "manual"
     }
   ]
 }

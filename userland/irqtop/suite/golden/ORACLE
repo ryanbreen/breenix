@@ -1,0 +1,2 @@
+column	sha256:beb9b96906822d8fb3c74618ab8b8045ce6c71a294b7ed12720118faad05b56b /usr/sbin/irqtop -o BOGUS	manual: Debian's pinned image ships no irqtop; run by hand in bcapture's Fedora util-linux image (cal.Dockerfile), which exits 1 with the same diagnostic	util-linux 2.41.6-1.fc43
+sort-column	sha256:beb9b96906822d8fb3c74618ab8b8045ce6c71a294b7ed12720118faad05b56b /usr/sbin/irqtop -s BOGUS	manual: Debian's pinned image ships no irqtop; run by hand in bcapture's Fedora util-linux image (cal.Dockerfile), which exits 1 with the same diagnostic	util-linux 2.41.6-1.fc43

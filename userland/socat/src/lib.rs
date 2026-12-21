@@ -190,8 +190,8 @@ fn run(
             b"-V" | b"--version" => {
                 return writeln!(
                     io::stdout(),
-                    "socat (Breenix Wonderland) {}\nTCP UDP UNIX PTY FILE",
-                    env!("CARGO_PKG_VERSION")
+                    "{}\nTCP UDP UNIX PTY FILE",
+                    bu_diag::version_line("socat", env!("CARGO_PKG_VERSION"))
                 )
             }
             b"-h" | b"-?" | b"-hh" | b"-??" | b"-hhh" | b"-???" | b"--help" => {

@@ -451,7 +451,7 @@ Try 'grep --help' for more information."
     };
     match o.mode {
         '?' => return diag.help(options::HELP, 0),
-        'V' => return diag.version(version, 0),
+        'V' => return Diagnostics(name).version(version, 0),
         _ => {}
     }
     if o.list != Some(false)

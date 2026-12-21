@@ -25,7 +25,7 @@ def inventory(directory):
     serial = directory / 'serial.txt'
     valid, why = runpy.run_path(str(ROOT / 'scripts/suite-verdict.py'))['verdict'](manifest, serial, [serial])
     if not valid:
-        raise ValueError('inventory requires ARM 401/401: ' + why)
+        raise ValueError('inventory requires every ARM case to pass: ' + why)
     body = serial.read_bytes()
     cases = re.findall(rb'^SUITE breengel CASE ([a-z0-9/-]+) PASS ms=\d+ sha256=[a-f0-9]{64}\r?$', body, re.M)
     if not cases:

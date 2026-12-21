@@ -89,7 +89,7 @@ with tempfile.TemporaryDirectory(dir=".") as temp:
     assert shadow.read_bytes() == before
     run("chpasswd", "-c", "SHA512", data=b"a:secret\xff1\nb:secret\xff1\n")
     hashes = [row.split(b":")[1] for row in shadow.read_bytes().splitlines()[:2]]
-    assert all(h.startswith(b"$6$rounds=100000$") for h in hashes) and hashes[0] != hashes[1]
+    assert all(h.startswith(b"$6$rounds=500000$") for h in hashes) and hashes[0] != hashes[1]
     run("passwd", "-l", "a")
     assert b"a:!" + hashes[0] in shadow.read_bytes()
     run("passwd", "-u", "a")

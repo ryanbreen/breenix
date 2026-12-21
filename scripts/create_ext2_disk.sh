@@ -305,11 +305,13 @@ if [[ "$(uname)" == "Darwin" && "${BREENIX_REPRODUCIBLE_EXT2:-0}" != 1 ]]; then
             cat > /mnt/ext2/etc/passwd << PASSWD
 root:x:0:0:root:/root:/bin/bsh
 nobody:x:65534:65534:nobody:/nonexistent:/bin/false
+greeter:x:101:101:greeter:/nonexistent:/bin/nologin
 sshtest:x:2000:2000:sshtest:/etc/breenix/test-ssh/home:/bin/sh
 PASSWD
             cat > /mnt/ext2/etc/group << GROUP
 root:x:0:
 nobody:x:65534:
+greeter:x:101:
 sshtest:x:2000:
 GROUP
 
@@ -601,11 +603,13 @@ else
     cat > "$MOUNT_DIR/etc/passwd" << PASSWD
 root:x:0:0:root:/root:/bin/bsh
 nobody:x:65534:65534:nobody:/nonexistent:/bin/false
+greeter:x:101:101:greeter:/nonexistent:/bin/nologin
 sshtest:x:2000:2000:sshtest:/etc/breenix/test-ssh/home:/bin/sh
 PASSWD
     cat > "$MOUNT_DIR/etc/group" << GROUP
 root:x:0:
 nobody:x:65534:
+greeter:x:101:
 sshtest:x:2000:
 GROUP
 

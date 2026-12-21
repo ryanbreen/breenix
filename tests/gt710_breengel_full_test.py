@@ -3,7 +3,7 @@ import json
 import subprocess
 import sys
 import unittest
-from gt710_breengel_selection_test import API, ROOT, NAMES, boot
+from gt710_breengel_selection_test import API, ROOT, NAMES, SEAT, TOTAL, boot
 from gt710_breengel_evidence_test import composition_capture
 
 
@@ -17,20 +17,20 @@ class FullAcceptance(unittest.TestCase):
             [sys.executable, str(ROOT / 'scripts/metal/gt710-suite'), '--help'], text=True)
         self.assertIn('--breengel-full', help_text)
 
-    def test_full_gate_rejects_the_three_cases_outside_step_9_3(self):
+    def test_full_gate_rejects_the_cases_outside_step_9_3(self):
         original = composition_capture()
-        self.assertEqual(len(API['breengel_fronts_suite'](original, boot(), 4)), 401)
+        self.assertEqual(len(API['breengel_fronts_suite'](original, boot(), 4)), TOTAL)
         prior = json.loads((ROOT / 'docs/gui/gt710-step-9-3.json').read_text())['cases']
         added = set(NAMES) - set(prior)
         self.assertEqual(added, {'composition/present-rate', 'isolation/retired-ops',
-                                'isolation/test-hooks-absent'})
+                                'isolation/test-hooks-absent'} | SEAT)
         for name in sorted(added):
             failed = original.replace(f'CASE {name} PASS ms=1', f'CASE {name} FAIL ms=1')
             failed = failed.replace(next(line for line in failed.splitlines()
                 if line.startswith(f'SUITE breengel CASE {name} ')),
                 next(line for line in failed.splitlines()
                 if line.startswith(f'SUITE breengel CASE {name} ')) + ' msg=failed')
-            failed = failed.replace('DONE passed=401 failed=0', 'DONE passed=400 failed=1')
+            failed = failed.replace(f'DONE passed={TOTAL} failed=0', f'DONE passed={TOTAL - 1} failed=1')
             producer = {'breengel': dict(serial=failed, boot=boot())}
             with self.subTest(case=name):
                 result = API['cases']('breengel-full', '', producer)[0]

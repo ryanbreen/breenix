@@ -1,4 +1,4 @@
 {pid}:   {fixture_exe} __fixture
 Address           Kbytes     RSS   Dirty Mode  Mapping
----------------- ------- ------- -------
+---------------- ------- ------- ------- 
 total kB               0       0       0

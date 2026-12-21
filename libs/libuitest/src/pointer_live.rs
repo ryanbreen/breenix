@@ -37,7 +37,8 @@ pub(crate) fn outcome(serial: u64) -> Result<Option<(String, u64, String)>, Stri
     let reason = match row.reason {
         0 => "none", 1 => "no-focus", 2 => "minimized", 3 => "not-selected",
         4 => "stale-scene", 5 => "target-gone", 6 => "grab", 7 => "stale-layout",
-        8 => "gesture-cancelled", 9 => "overflow", 10 => "ring-full", _ => "compositor-died",
+        8 => "gesture-cancelled", 9 => "overflow", 10 => "ring-full", 11 => "compositor-died",
+        _ => "seat-revoked",
     };
     Ok(Some((name.into(), row.window, reason.into())))
 }

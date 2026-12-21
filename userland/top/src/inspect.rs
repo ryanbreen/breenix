@@ -122,7 +122,7 @@ fn read_entry(
         return Ok([out.stdout, out.stderr].concat());
     }
     if let Some(name) = bytes.strip_prefix(b"/proc/") {
-        return fs::read(root.procfs().join(OsStr::from_bytes(name)));
+        return root.read(OsStr::from_bytes(name));
     }
     if replay {
         return Err(io::ErrorKind::PermissionDenied.into());

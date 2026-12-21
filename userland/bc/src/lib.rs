@@ -658,8 +658,8 @@ fn run(argv: impl Iterator<Item = std::ffi::OsString>) -> Result<ExitCode> {
     if interactive && !quiet {
         let _ = writeln!(
             io::stdout(),
-            "bc (Breenix Wonderland) {}",
-            env!("CARGO_PKG_VERSION")
+            "{}",
+            bu_diag::version_line("bc", env!("CARGO_PKG_VERSION"))
         );
     }
     for path in opts.operands {

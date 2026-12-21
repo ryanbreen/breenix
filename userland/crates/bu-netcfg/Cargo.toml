@@ -6,6 +6,7 @@ license = "MIT OR Apache-2.0"
 publish.workspace = true
 
 [dependencies]
+bu-diag = { path = "../bu-diag" }
 bu-inet = { path = "../bu-inet" }
 
 [target.'cfg(target_os = "breenix")'.dependencies]

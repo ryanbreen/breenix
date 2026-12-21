@@ -18,6 +18,34 @@ fn option_error_uses_portable_program_name() {
     );
 }
 
+// A manual case's ORACLE row records where its golden came from. A recapture
+// replaces the GNU rows and keeps the manual ones, dropping rows of cases the
+// manifest no longer has.
+#[test]
+fn recapture_keeps_manual_oracle_rows() {
+    let tmp = tempdir().unwrap();
+    fs::write(
+        tmp.path().join("manifest.json"),
+        r#"{"format":1,"program":"cat","binary":"cat","cases":[
+        {"id":"bad","source":"gnu","argv":["-z"]},
+        {"id":"held","source":"manual","argv":["-u"]}]}"#,
+    )
+    .unwrap();
+    fs::create_dir(tmp.path().join("golden")).unwrap();
+    let manual = "held\tmanual: cat -u, image sha256:00, process fixture\n";
+    fs::write(
+        tmp.path().join("golden/ORACLE"),
+        format!("bad\tstale\n{manual}gone\tmanual: removed case\n"),
+    )
+    .unwrap();
+    capture(tmp.path());
+    let oracle = fs::read_to_string(tmp.path().join("golden/ORACLE")).unwrap();
+    let rows: Vec<_> = oracle.lines().collect();
+    assert_eq!(rows.len(), 2, "{oracle}");
+    assert!(rows[0].starts_with("bad\t") && rows[0] != "bad\tstale", "{oracle}");
+    assert_eq!(format!("{}\n", rows[1]), manual);
+}
+
 #[test]
 fn option_help_is_never_published() {
     let tmp = tempdir().unwrap();

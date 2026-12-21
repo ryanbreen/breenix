@@ -62,7 +62,7 @@ mod guest {
 }
 
 #[cfg(target_os = "freebsd")]
-pub use bsd::*;
+pub use bsd::{get, list, remove, set};
 #[cfg(target_os = "freebsd")]
 mod bsd {
     use super::*;

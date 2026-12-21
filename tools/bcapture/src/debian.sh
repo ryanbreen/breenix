@@ -13,11 +13,15 @@ else
 fi
 # Rotate each original word exactly once. The marker follows the executable.
 decode=no
+closed=no
 for word do
     shift
     if [ "$decode" = no ]; then
         if [ "$word" = --bcapture-env ]; then
             decode=env
+            continue
+        elif [ "$word" = --bcapture-closed ]; then
+            closed=yes
             continue
         elif [ "$word" = --bcapture-args ]; then
             decode=moves
@@ -57,5 +61,10 @@ done
 if [ "$0" = /usr/bin/wc ]; then
     cat > /tmp/input || exit 125
     exec < /tmp/input
+fi
+# A closed-stdout case gets a read-only descriptor, as in btest and breplay:
+# a write(2) to it fails with EBADF.
+if [ "$closed" = yes ]; then
+    exec 1< /dev/null
 fi
 exec /usr/bin/env -i "$@"

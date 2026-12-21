@@ -97,6 +97,16 @@ struct Listing<'a> {
     zone: &'a Zone,
 }
 impl Listing<'_> {
+    fn kind(&self, t: i64, max: i64) -> &Kind {
+        // Beyond the final UTC year, the reference can still display
+        // western local times, using the file's last explicit type.
+        if t >= max {
+            if let Some(last) = self.zone.footer_start {
+                return self.zone.at(last);
+            }
+        }
+        self.zone.at(t)
+    }
     fn line(&self, out: &mut impl Write, t: i64, verbose: bool) -> io::Result<()> {
         let (lo, hi) = bounds();
         out.write_all(self.name)?;
@@ -113,7 +123,7 @@ impl Listing<'_> {
                 write!(out, "{t} (gmtime failed) = ")?
             }
         }
-        let k = self.zone.at(t);
+        let k = self.kind(t, hi);
         let (correction, extra) = correction(self.zone, t);
         let local = t.saturating_add(k.offset - correction);
         if (lo..hi).contains(&local) {
@@ -133,7 +143,15 @@ impl Listing<'_> {
     fn extremes(&self, out: &mut impl Write, lower: bool) -> io::Result<()> {
         let (min, max) = bounds();
         let utc = if lower { min } else { max };
-        let local = utc - self.zone.at(utc).offset + correction(self.zone, utc).0;
+        // East of UTC the local limit comes first. West of UTC the
+        // offset may have changed by the time we reach the local limit.
+        let before = self.kind(utc - 1, max).offset;
+        let offset = if before > 0 {
+            before
+        } else {
+            self.kind(utc, max).offset.min(0)
+        };
+        let local = utc - offset + correction(self.zone, utc).0;
         let mut times = vec![
             if lower { i64::MIN } else { i64::MAX },
             utc - 1,
@@ -242,8 +260,7 @@ pub fn zdump(argv: impl Iterator<Item = OsString>, version: &str) -> ExitCode {
             return ExitCode::SUCCESS;
         }
         if arg == "--version" {
-            println!("zdump (Wonderland) {version}");
-            return ExitCode::SUCCESS;
+            return bu_diag::Diagnostics("zdump").version(version, 0);
         }
         if arg == "--" {
             names.extend(args);

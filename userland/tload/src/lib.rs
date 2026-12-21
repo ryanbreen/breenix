@@ -79,7 +79,10 @@ fn run(argv: impl Iterator<Item = OsString>) -> io::Result<()> {
                 return Ok(());
             }
             b"-V" | b"--version" => {
-                println!("tload {}", env!("CARGO_PKG_VERSION"));
+                println!(
+                    "{}",
+                    bu_diag::version_line("tload", env!("CARGO_PKG_VERSION"))
+                );
                 return Ok(());
             }
             b"--" => {
@@ -108,10 +111,13 @@ fn run(argv: impl Iterator<Item = OsString>) -> io::Result<()> {
                     })
                     .ok()
                 };
-                let n = value
-                    .and_then(|t| t.parse::<u32>().ok())
-                    .filter(|n| *n > 0)
-                    .ok_or_else(bad)?;
+                let n = match value.map(|t| (t, t.parse::<u32>())) {
+                    Some((_, Ok(n))) if n > 0 => n,
+                    Some((t, Err(_))) => {
+                        return Err(io::Error::other(format!("failed to parse argument: '{t}'")))
+                    }
+                    _ => return Err(bad()),
+                };
                 if opt == b"-d" || opt == b"--delay" {
                     delay = n
                 } else {

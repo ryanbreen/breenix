@@ -1,5 +1,5 @@
 //! free(1) units, fields and sampling. proc_meminfo(5) supplies KiB.
-use bu_proc::{Counters, Proc};
+use bu_proc::Counters;
 use std::time::Duration;
 #[derive(Default)]
 struct Options {
@@ -107,6 +107,16 @@ fn report(m: &Counters, o: &Options) -> io::Result<String> {
     }
     Ok(text)
 }
+/// proc_meminfo(5), or on macOS the same counters from the host.
+fn meminfo() -> io::Result<Counters> {
+    #[cfg(target_os = "macos")]
+    return Ok(bu_sys::sysinfo::memory()?
+        .into_iter()
+        .map(|(key, kib)| (key.as_bytes().to_vec(), kib))
+        .collect());
+    #[cfg(not(target_os = "macos"))]
+    bu_proc::Proc::new("/").meminfo()
+}
 fn run(parsed: bu_opt::Parsed<'_>) -> io::Result<u8> {
     let mut o = Options::default();
     let mut delay = None;
@@ -179,11 +189,10 @@ fn run(parsed: bu_opt::Parsed<'_>) -> io::Result<u8> {
             }
         }
     }
-    let proc = Proc::new("/");
     let mut out = io::stdout().lock();
     let mut left = count.unwrap_or(if delay.is_some() { u64::MAX } else { 1 });
     loop {
-        out.write_all(report(&proc.meminfo()?, &o)?.as_bytes())?;
+        out.write_all(report(&meminfo()?, &o)?.as_bytes())?;
         left -= 1;
         if left == 0 {
             break;
@@ -246,8 +255,7 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
                 return bu_diag::Diagnostics("free").report_help("Usage: free [options]\n-h human units, -b bytes, -k/-m/-g binary units, --si decimal units\n-w split buffers and cache, -t totals, -l low/high, -L single line, -v commitments\n-s SECONDS between reports, -c COUNT limits reports\n", 0);
             }
             "version" => {
-                return bu_diag::Diagnostics("free")
-                    .report_help(concat!("free ", env!("CARGO_PKG_VERSION"), "\n"), 0);
+                return bu_diag::Diagnostics("free").report_version(env!("CARGO_PKG_VERSION"), 0);
             }
             _ => {}
         }

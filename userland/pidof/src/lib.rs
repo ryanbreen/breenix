@@ -2,7 +2,6 @@
 use bu_proc::Proc;
 use std::{
     collections::BTreeSet,
-    fs,
     io::{self, Write},
     os::unix::fs::MetadataExt,
     process::ExitCode,
@@ -36,7 +35,13 @@ fn run(argv: impl Iterator<Item = std::ffi::OsString>) -> io::Result<bool> {
                 return Ok(true);
             }
             b"--version" | b"-V" => {
-                bu_diag::stdout(|out| writeln!(out, "pidof {}", env!("CARGO_PKG_VERSION")))?;
+                bu_diag::stdout(|out| {
+                    writeln!(
+                        out,
+                        "{}",
+                        bu_diag::version_line("pidof", env!("CARGO_PKG_VERSION"))
+                    )
+                })?;
                 return Ok(true);
             }
             _ if !a.starts_with(b"-") || a == b"-" => {
@@ -63,20 +68,11 @@ fn run(argv: impl Iterator<Item = std::ffi::OsString>) -> io::Result<bool> {
                     };
                     if flag == b'o' {
                         for id in v.split(|&b| b == b',') {
-                            omit.insert(if id == b"%PPID" {
-                                proc.stat(me)?.ppid
-                            } else {
-                                let Some(pid) =
-                                    std::str::from_utf8(id).ok().and_then(|s| s.parse().ok())
-                                else {
-                                    io::stderr().lock().write_all(
-                                        &[b"pidof: invalid omit pid: " as &[u8], id, b"\n"]
-                                            .concat(),
-                                    )?;
-                                    return Ok(false);
-                                };
-                                pid
-                            });
+                            if id == b"%PPID" {
+                                omit.insert(proc.stat(me)?.ppid);
+                            } else if let Some(pid) = omit_id(id) {
+                                omit.insert(pid);
+                            }
                         }
                     } else {
                         sep = if v.is_empty() { b"\0" } else { v }
@@ -112,7 +108,7 @@ fn run(argv: impl Iterator<Item = std::ffi::OsString>) -> io::Result<bool> {
         }
         let program = argv.first().map(Vec::as_slice).unwrap_or_default();
         let use_comm = program.is_empty() || program.contains(&b' ');
-        let exe = fs::read_link(proc.process(stat.pid).join("exe")).ok();
+        let exe = proc.read_link(format!("{}/exe", stat.pid)).ok();
         let script_name = if scripts {
             script(&argv, &stat.comm)
         } else {
@@ -168,10 +164,44 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
     }
 }
 
+// The pinned reference (sysvinit-utils 3.14, bcapture --linux) reads each -o
+// value like atoi(3) and reports no error for it: leading blanks and a sign,
+// then the leading digits. "1x" omits 1; "abc", "" and a lone 0xff byte give
+// 0, the scheduler's ID rather than a process's. A negative or oversized
+// value is skipped.
+fn omit_id(word: &[u8]) -> Option<u32> {
+    let rest = word.trim_ascii_start();
+    let (negative, rest) = match rest.split_first() {
+        Some((b'-', tail)) => (true, tail),
+        Some((b'+', tail)) => (false, tail),
+        _ => (false, rest),
+    };
+    let digits = rest.iter().take_while(|b| b.is_ascii_digit()).count();
+    let value = std::str::from_utf8(&rest[..digits]).ok()?;
+    let value = if value.is_empty() { 0 } else { value.parse().ok()? };
+    (!negative || value == 0).then_some(value)
+}
+
+#[test]
+fn omit_values_read_like_atoi() {
+    for (word, id) in [
+        (&b"\xff"[..], Some(0)),
+        (b"abc", Some(0)),
+        (b"", Some(0)),
+        (b"1x", Some(1)),
+        (b" +7", Some(7)),
+        (b"42", Some(42)),
+        (b"-5", None),
+        (b"99999999999", None),
+    ] {
+        assert_eq!(omit_id(word), id, "{word:?}");
+    }
+}
+
 // pidof(1) ignores -c for non-root. Do not silently widen a privileged
 // search if proc_pid_root(5) is unavailable.
 fn process_root(proc: &Proc, pid: u32) -> io::Result<(u64, u64)> {
-    fs::metadata(proc.process(pid).join("root"))
+    proc.metadata(format!("{pid}/root"))
         .map(|m| (m.dev(), m.ino()))
         .map_err(|e| io::Error::other(format!("-c requires /proc/PID/root for pid {pid}: {e}")))
 }

@@ -37,7 +37,13 @@ fn run(argv: impl Iterator<Item = OsString>) -> io::Result<()> {
         let attached = parts.next();
         let mut flags: &[u8] = match opt {
             b"-h" | b"--help" => return writeln!(out, "{HELP}\nColumns: {COLUMNS}"),
-            b"-V" | b"--version" => return writeln!(out, "lsfd {}", env!("CARGO_PKG_VERSION")),
+            b"-V" | b"--version" => {
+                return writeln!(
+                    out,
+                    "{}",
+                    bu_diag::version_line("lsfd", env!("CARGO_PKG_VERSION"))
+                )
+            }
             b"--pid" => b"p",
             b"--filter" => b"Q",
             b"--output" => b"o",

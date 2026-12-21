@@ -106,7 +106,7 @@ fn symbolic_attribute_error() {
 pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> std::process::ExitCode {
     let mut args = argv.skip(1).peekable();
     let explicit = args.peek().is_some();
-    if args.any(|s| s == "-V") {
+    if args.any(|s| s == "-V" || s == "--version") {
         return bu_diag::Diagnostics("reset").version(env!("CARGO_PKG_VERSION"), 0);
     }
     // An explicit terminal type uses the same descriptor probing as tput reset.
