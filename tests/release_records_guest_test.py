@@ -92,7 +92,7 @@ class GuestRecordsTest(unittest.TestCase):
         # DEV-605(2)(b): breplay's inventory lacks Breenix's commands, so the conversion
         # hands the matcher the overlay's rows with --extra-rows.
         commit = git_checkout(self.base / "checkout", {
-            "userland/init/suite/manifest.json": "{}\n", "tools/breplay/Cargo.toml": "[package]\n"})
+            "userland/init/suite/manifest.json": "{}\n", "matcher/Cargo.toml": "[package]\n"})
         checkout = self.base / "checkout"
         seen = self.base / "matcher.txt"
         matcher = self.base / "matcher.py"
@@ -105,7 +105,7 @@ class GuestRecordsTest(unittest.TestCase):
         with mock.patch.object(records, "build_matcher", return_value=str(matcher)), \
                 mock.patch.object(records, "CACHE", self.base / "cache"), \
                 mock.patch.object(records, "ROOT", checkout), \
-                mock.patch.dict(records.BREPLAY, manifest=checkout / "tools/breplay/Cargo.toml"):
+                mock.patch.dict(records.BREPLAY, manifest=checkout / "matcher/Cargo.toml"):
             guest.save_guest(commit, {"init": {"reload": ("pass", None)}}, "aarch64", None, checkout)
         argv = ["--option-map", "--extra-rows", str(checkout / "userland/init/suite")]
         self.assertEqual(seen.read_text(), repr(argv) + OVERLAY.read_text())
