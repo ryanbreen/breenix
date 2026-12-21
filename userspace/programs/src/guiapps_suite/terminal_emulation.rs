@@ -5,10 +5,12 @@ use serde_json::json;
 fn run<const N: usize>(name: &str, lines: [&str; N], red: bool, cursor: [usize; 2]) -> CaseResult {
     let mut t = App::launch(&[b"/usr/bin/bterm"], "Terminal")?;
     t.type_line(&format!("/usr/libexec/breenix/vt-script_test {name}"))?;
-    t.expect_text(lines[0])?;
+    // One wait, from the command to the whole screen, so a mismatch reports the grid it saw.
     let start = libbreenix::time::now_monotonic().map_err(|e| e.to_string())?.as_nanos();
+    let mut seen = serde_json::Value::Null;
     loop {
     let result = t.expect_node("grid", |v| {
+        seen = v.clone();
         let expected_runs = if red { json!([{"start":6,"end":9,"fg":[224,91,91],"bg":[30,30,40],"bold":false,"underline":false,"inverse":false}]) } else { json!([]) };
         v["cursor"] == json!(cursor) && v["alt"] == false && v["scrollback"] == 0 && v["offset"] == 0
             && (0..N).all(|y| v["lines"][y] == lines[y] && v["runs"][y] == if y == 0 { expected_runs.clone() } else { json!([]) })
@@ -16,8 +18,14 @@ fn run<const N: usize>(name: &str, lines: [&str; N], red: bool, cursor: [usize; 
             && v["runs"].as_array().is_some_and(|rows| rows.iter().skip(N).all(|row| row == &json!([])))
     });
     if result.is_ok() { break; }
-    // Below the runner's 10 s case limit, so a mismatch is reported with the grid it saw.
-    if libbreenix::time::now_monotonic().map_err(|e| e.to_string())?.as_nanos().saturating_sub(start) >= 7_000_000_000 { return Err(result.unwrap_err().into()); }
+    // Below the runner's 10 s case limit, so a mismatch is reported with the grid it saw. The
+    // runner keeps 160 bytes of a message: the deciding fields come first.
+    if libbreenix::time::now_monotonic().map_err(|e| e.to_string())?.as_nanos().saturating_sub(start) >= 7_000_000_000 {
+        if seen.is_null() { return Err(result.unwrap_err().into()); }
+        let rows: Vec<_> = seen["lines"].as_array().into_iter().flatten().take(N + 1).filter_map(|row| row.as_str()).collect();
+        return Err(format!("grid cursor={} scrollback={} offset={} alt={} rows={rows:?} runs0={}",
+            seen["cursor"], seen["scrollback"], seen["offset"], seen["alt"], seen["runs"][0]).into());
+    }
     libbreenix::time::sleep_ms(10).map_err(|e| e.to_string())?;
     }
     Ok(t.finish()?)
