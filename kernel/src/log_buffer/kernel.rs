@@ -70,7 +70,7 @@ pub(crate) fn kernel_record(level: u8, line: &[u8]) {
         .strip_suffix(b"\r\n")
         .or_else(|| line.strip_suffix(b"\n"))
         .unwrap_or(line);
-    records::publish(level.into(), text);
+    records::publish_kernel(level.into(), text, log::max_level() >= log::LevelFilter::Debug);
 }
 
 /// Mirror formatted records without allocating or formatting a second time.

@@ -1,9 +1,16 @@
-//! Kernel log ring buffer for /proc/kmsg
+//! Kernel log ring buffers for /proc/kmsg and /proc/kmsg-sequence
 //!
-//! Captures serial output bytes into a lock-free ring buffer so that userspace
-//! programs can read kernel logs via /proc/kmsg.
+//! Captures serial output bytes into lock-free ring buffers so that userspace
+//! programs can read kernel logs.
 //!
-//! Both architectures feed it from their serial log writers.
+//! Both architectures feed them from their serial log writers. There are two
+//! rings (DEV-587). `LOG` takes the captured bytes, debug records included: `/proc/kmsg`, which
+//! test readers such as `suite_console` read, and the panic and boot screens.
+//! `VIEW` takes the same bytes less the debug records (the per-process exit
+//! lines and the census lines tests read) unless the kernel log level asks for
+//! debug records: `/proc/kmsg-sequence`, which blogd keeps in
+//! /var/log/kernel.log for the desktop's log viewer. A writer says which a
+//! record is by capturing it with [`capture_byte`] or [`capture_debug_byte`].
 
 use alloc::{collections::TryReserveError, string::String, vec::Vec};
 use core::fmt::Write;
@@ -32,20 +39,70 @@ pub use records::{clear_cursor, end_cursor, oldest_cursor, printk, read_record, 
 /// Size of the log ring buffer (32 KB).
 const LOG_BUFFER_SIZE: usize = 32 * 1024;
 
-/// The log ring buffer. Bytes are atomics so readers on other CPUs (/proc/kmsg,
-/// the panic diagnostics screen) never race a writer; relaxed byte loads and
+/// One log ring. Bytes are atomics so readers on other CPUs (/proc/kmsg, the
+/// panic diagnostics screen) do not race a writer; relaxed byte loads and
 /// stores compile to plain ones.
-static LOG_BUFFER: [AtomicU8; LOG_BUFFER_SIZE] = [const { AtomicU8::new(0) }; LOG_BUFFER_SIZE];
+struct Ring {
+    bytes: [AtomicU8; LOG_BUFFER_SIZE],
+    /// Read index (consumer).
+    head: AtomicUsize,
+    /// Write index (producer).
+    tail: AtomicUsize,
+    // Even values count completed bytes twice; odd means a byte is being changed.
+    // The existing serial writers serialize capture_byte, so this needs no lock.
+    sequence: AtomicUsize,
+}
 
-/// Read index (consumer).
-static LOG_HEAD: AtomicUsize = AtomicUsize::new(0);
+impl Ring {
+    const fn new() -> Self {
+        Self {
+            bytes: [const { AtomicU8::new(0) }; LOG_BUFFER_SIZE],
+            head: AtomicUsize::new(0),
+            tail: AtomicUsize::new(0),
+            sequence: AtomicUsize::new(0),
+        }
+    }
 
-/// Write index (producer).
-static LOG_TAIL: AtomicUsize = AtomicUsize::new(0);
+    fn push(&self, byte: u8) {
+        let sequence = self.sequence.load(Ordering::Relaxed);
+        self.sequence.store(sequence.wrapping_add(1), Ordering::SeqCst);
+        let tail = self.tail.load(Ordering::Relaxed);
+        let next_tail = (tail + 1) % LOG_BUFFER_SIZE;
+        let head = self.head.load(Ordering::Acquire);
 
-// Even values count completed bytes twice; odd means a byte is being changed.
-// The existing serial writers serialize capture_byte, so this needs no lock.
-static LOG_SEQUENCE: AtomicUsize = AtomicUsize::new(0);
+        if next_tail == head {
+            // Buffer full — advance head to drop oldest byte
+            self.head.store((head + 1) % LOG_BUFFER_SIZE, Ordering::Release);
+        }
+
+        self.bytes[tail].store(byte, Ordering::Relaxed);
+        self.tail.store(next_tail, Ordering::Release);
+        self.sequence.store(sequence.wrapping_add(2), Ordering::Release);
+    }
+
+    /// The oldest byte's index and how many bytes the ring holds.
+    fn span(&self) -> (usize, usize) {
+        let head = self.head.load(Ordering::Acquire);
+        let tail = self.tail.load(Ordering::Acquire);
+        (head, (tail + LOG_BUFFER_SIZE - head) % LOG_BUFFER_SIZE)
+    }
+
+    fn copy_tail(&self, buf: &mut [u8]) -> usize {
+        let (_, available) = self.span();
+        let tail = self.tail.load(Ordering::Acquire);
+        let count = available.min(buf.len());
+        let start = (tail + LOG_BUFFER_SIZE - count) % LOG_BUFFER_SIZE;
+        for (i, slot) in buf[..count].iter_mut().enumerate() {
+            *slot = self.bytes[(start + i) % LOG_BUFFER_SIZE].load(Ordering::Relaxed);
+        }
+        count
+    }
+}
+
+/// The captured bytes, debug records included (`/proc/kmsg`).
+static LOG: Ring = Ring::new();
+/// The captured bytes less debug records (`/proc/kmsg-sequence`).
+static VIEW: Ring = Ring::new();
 
 /// Whether the buffer is initialized.
 static LOG_READY: AtomicBool = AtomicBool::new(false);
@@ -61,7 +118,7 @@ pub fn is_ready() -> bool {
     LOG_READY.load(Ordering::Relaxed)
 }
 
-/// Capture a single byte into the log ring buffer.
+/// Capture a single byte into both log rings.
 ///
 /// Called from the serial write path. Must be safe with interrupts disabled.
 #[inline]
@@ -71,21 +128,21 @@ pub fn capture_byte(byte: u8) {
     if !is_ready() {
         return;
     }
+    LOG.push(byte);
+    VIEW.push(byte);
+}
 
-    let sequence = LOG_SEQUENCE.load(Ordering::Relaxed);
-    LOG_SEQUENCE.store(sequence.wrapping_add(1), Ordering::SeqCst);
-    let tail = LOG_TAIL.load(Ordering::Relaxed);
-    let next_tail = (tail + 1) % LOG_BUFFER_SIZE;
-    let head = LOG_HEAD.load(Ordering::Acquire);
-
-    if next_tail == head {
-        // Buffer full — advance head to drop oldest byte
-        LOG_HEAD.store((head + 1) % LOG_BUFFER_SIZE, Ordering::Release);
+/// Capture a byte of a debug record: into `/proc/kmsg`'s ring only. The
+/// writer decides, from the kernel log level, whether a debug record is
+/// captured this way or with [`capture_byte`].
+#[inline]
+pub fn capture_debug_byte(byte: u8) {
+    #[cfg(target_arch = "x86_64")]
+    crate::boot_ribbon::byte(byte);
+    if !is_ready() {
+        return;
     }
-
-    LOG_BUFFER[tail].store(byte, Ordering::Relaxed);
-    LOG_TAIL.store(next_tail, Ordering::Release);
-    LOG_SEQUENCE.store(sequence.wrapping_add(2), Ordering::Release);
+    LOG.push(byte);
 }
 
 /// Held by whoever captures through `capture_bytes` or `capture_fmt`: x86 has
@@ -139,16 +196,31 @@ pub fn capture_serial_output<'a>(
 /// so `/proc/kmsg` has a record as soon as its call returns, as on ARM64.
 /// Call with interrupts masked.
 pub fn capture_fmt(args: core::fmt::Arguments) {
-    struct Capture;
+    capture_fmt_as(args, false);
+}
+
+/// [`capture_fmt`] for a debug record (x86's `diag_println!`), into the ring
+/// [`capture_debug_byte`] feeds. Call with interrupts masked.
+#[cfg(target_arch = "x86_64")]
+pub fn capture_debug_fmt(args: core::fmt::Arguments) {
+    capture_fmt_as(args, true);
+}
+
+fn capture_fmt_as(args: core::fmt::Arguments, debug: bool) {
+    struct Capture(bool);
     impl core::fmt::Write for Capture {
         fn write_str(&mut self, s: &str) -> core::fmt::Result {
-            s.bytes().for_each(capture_byte);
+            if self.0 {
+                s.bytes().for_each(capture_debug_byte);
+            } else {
+                s.bytes().for_each(capture_byte);
+            }
             Ok(())
         }
     }
     if is_ready() {
         capturing(|| {
-            let _ = core::fmt::Write::write_fmt(&mut Capture, args);
+            let _ = core::fmt::Write::write_fmt(&mut Capture(debug), args);
         });
     }
 }
@@ -163,14 +235,12 @@ pub fn read_all() -> Result<String, TryReserveError> {
         return Ok(String::new());
     }
 
-    let head = LOG_HEAD.load(Ordering::Acquire);
-    let tail = LOG_TAIL.load(Ordering::Acquire);
-    let available = (tail + LOG_BUFFER_SIZE - head) % LOG_BUFFER_SIZE;
+    let (head, available) = LOG.span();
 
     let mut bytes = Vec::new();
     bytes.try_reserve_exact(available)?;
     for i in 0..available {
-        bytes.push(LOG_BUFFER[(head + i) % LOG_BUFFER_SIZE].load(Ordering::Relaxed));
+        bytes.push(LOG.bytes[(head + i) % LOG_BUFFER_SIZE].load(Ordering::Relaxed));
     }
 
     // Reuse the snapshot allocation for valid UTF-8. Otherwise count the
@@ -202,18 +272,11 @@ pub fn copy_tail(buf: &mut [u8]) -> usize {
     if !is_ready() || buf.is_empty() {
         return 0;
     }
-    let head = LOG_HEAD.load(Ordering::Acquire);
-    let tail = LOG_TAIL.load(Ordering::Acquire);
-    let available = (tail + LOG_BUFFER_SIZE - head) % LOG_BUFFER_SIZE;
-    let count = available.min(buf.len());
-    let start = (tail + LOG_BUFFER_SIZE - count) % LOG_BUFFER_SIZE;
-    for (i, slot) in buf[..count].iter_mut().enumerate() {
-        *slot = LOG_BUFFER[(start + i) % LOG_BUFFER_SIZE].load(Ordering::Relaxed);
-    }
-    count
+    LOG.copy_tail(buf)
 }
 
-/// Root-only proc snapshot: absolute byte offsets let a reader distinguish new
+/// Root-only proc snapshot of the log view (debug records left out, see the
+/// module comment): absolute byte offsets let a reader distinguish new
 /// bytes in a full ring from an unchanged snapshot. Retry a concurrent capture;
 /// a busy ring returns no snapshot and the reader retries on its next pass.
 pub fn sequenced_snapshot() -> Result<String, TryReserveError> {
@@ -227,13 +290,13 @@ pub fn sequenced_snapshot() -> Result<String, TryReserveError> {
     bytes.resize(PAYLOAD, 0);
 
     for _ in 0..8 {
-        let sequence = LOG_SEQUENCE.load(Ordering::SeqCst);
+        let sequence = VIEW.sequence.load(Ordering::SeqCst);
         if sequence & 1 != 0 {
             continue;
         }
-        let count = copy_tail(&mut bytes);
+        let count = if is_ready() { VIEW.copy_tail(&mut bytes) } else { 0 };
         core::sync::atomic::fence(Ordering::SeqCst);
-        if LOG_SEQUENCE.load(Ordering::Acquire) == sequence {
+        if VIEW.sequence.load(Ordering::Acquire) == sequence {
             let end = sequence / 2;
             // Procfs serves text. Hex preserves arbitrary bytes and offsets.
             let _ = writeln!(out, "BREENIX-KMSG 1 start={} end={}", end.wrapping_sub(count), end);

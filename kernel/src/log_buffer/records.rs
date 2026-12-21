@@ -68,6 +68,21 @@ pub fn publish(priority: u16, bytes: &[u8]) {
     commit(index);
 }
 
+/// The syslog(2) level of debug records.
+const LOG_DEBUG: u16 = 7;
+
+/// Publish a record the kernel wrote. One at LOG_DEBUG (the per-process exit
+/// lines and the census lines tests read from `/proc/kmsg` and serial) is kept
+/// only while the kernel log level asks for debug records (`debug`), so plain
+/// dmesg(1), which applies no level filter of its own, shows info and above,
+/// and a burst of exits does not push older records out of the 256 (DEV-587).
+pub fn publish_kernel(priority: u16, bytes: &[u8], debug: bool) {
+    if priority & 7 == LOG_DEBUG && !debug {
+        return;
+    }
+    publish(priority, bytes);
+}
+
 fn commit(index: usize) {
     loop {
         let seq = END.load(Acquire);

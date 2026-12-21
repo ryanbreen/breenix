@@ -24,8 +24,10 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+// DEV-587 added `capture_debug_fmt`, the same capture for x86's debug records.
 const CAPTURES: &[&str] = &[
     "log_buffer::capture_fmt(",
+    "log_buffer::capture_debug_fmt(",
     "log_buffer::capture_bytes(",
     "log_buffer::capture_serial_output(",
 ];

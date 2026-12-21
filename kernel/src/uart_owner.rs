@@ -71,6 +71,11 @@ pub trait Port: Sized + 'static {
     fn write(byte: u8, owner: &Ownership<Self>);
     /// Feed a byte to the log capture rings.
     fn capture(byte: u8);
+    /// Feed a byte of a debug record to the log capture rings, for an owner
+    /// that marked its record so ([`Ownership::capture_debug`]).
+    fn capture_debug(byte: u8) {
+        Self::capture(byte)
+    }
     /// What `writer` writes ahead of `unit` (`serial_writer::lead`).
     fn lead(writer: Self::Writer, unit: &[u8]) -> &'static [u8];
     /// Some writer's line is open (`serial_writer::line_open`).
@@ -191,6 +196,8 @@ pub struct Ownership<P: Port> {
     puts: u64,
     /// Terminate a skipped owner's partial line before writing payload.
     boundary: bool,
+    /// The record being captured is a debug record ([`Port::capture_debug`]).
+    debug: bool,
     port: PhantomData<P>,
 }
 
@@ -211,8 +218,16 @@ impl<P: Port> Ownership<P> {
             release,
             puts: 0,
             boundary: P::state().serving.load(Ordering::SeqCst) & ABANDONED != 0,
+            debug: false,
             port: PhantomData,
         }
+    }
+
+    /// Capture what this owner writes or captures from here on as a debug
+    /// record (`debug`) or an ordinary one. Kept per owner, so another CPU's
+    /// record keeps its own class.
+    pub fn capture_debug(&mut self, debug: bool) {
+        self.debug = debug;
     }
 
     /// Own the UART, waiting for the CPUs ahead.
@@ -330,33 +345,47 @@ fn capturing<P: Port>(tag: u32, write: impl FnOnce()) -> bool {
     true
 }
 
-fn capture<P: Port>(byte: u8, tag: u32) {
-    capturing::<P>(tag, || P::capture(byte));
+/// Capture one byte of a record, as its class (`debug`) asks. Direct calls:
+/// the timer's lockup report reaches this.
+fn capture_byte<P: Port>(byte: u8, debug: bool) {
+    if debug {
+        P::capture_debug(byte);
+    } else {
+        P::capture(byte);
+    }
 }
 
-/// Capture a record without writing the UART. Own the UART to keep ordinary
-/// loggers out, and share their capture exclusion even if this ticket is
-/// skipped or a fault reenters. A busy capture is dropped rather than waited on.
-pub fn capture_only<P: Port>(args: core::fmt::Arguments) -> bool {
-    struct Capture<P>(PhantomData<P>);
+fn capture<P: Port>(byte: u8, ownership: &Ownership<P>) {
+    capturing::<P>(ownership.tag, || capture_byte::<P>(byte, ownership.debug));
+}
+
+/// Capture a record without writing the UART, as a debug record when `debug`.
+/// Own the UART to keep ordinary loggers out, and share their capture
+/// exclusion even if this ticket is skipped or a fault reenters. A busy
+/// capture is dropped rather than waited on.
+pub fn capture_only<P: Port>(args: core::fmt::Arguments, debug: bool) -> bool {
+    struct Capture<P>(bool, PhantomData<P>);
     impl<P: Port> core::fmt::Write for Capture<P> {
         fn write_str(&mut self, text: &str) -> core::fmt::Result {
-            text.bytes().for_each(P::capture);
+            text.bytes().for_each(|byte| capture_byte::<P>(byte, self.0));
             Ok(())
         }
     }
     let ownership = Ownership::<P>::acquire();
     capturing::<P>(ownership.tag, || {
-        let _ = core::fmt::Write::write_fmt(&mut Capture::<P>(PhantomData), args);
+        let _ = core::fmt::Write::write_fmt(&mut Capture::<P>(debug, PhantomData), args);
     })
 }
 
 /// Capture `bytes` as one record in the kernel log under `ownership`, writing
-/// no UART byte. False, having captured no byte, when another writer is in the
+/// no UART byte, of the class [`Ownership::capture_debug`] gave it. False,
+/// having captured no byte, when another writer is in the
 /// capture rings (a CPU whose ticket was skipped, or a fault taken inside them
 /// on this CPU): the caller keeps the record and captures it later.
 pub fn capture_owned<P: Port>(bytes: &[u8], ownership: &Ownership<P>) -> bool {
-    capturing::<P>(ownership.tag, || bytes.iter().copied().for_each(P::capture))
+    capturing::<P>(ownership.tag, || {
+        bytes.iter().for_each(|&byte| capture_byte::<P>(byte, ownership.debug))
+    })
 }
 
 /// Write `byte` if this CPU still owns the UART. False, having written
@@ -377,7 +406,7 @@ fn put<P: Port, const TEE: bool>(writer: P::Writer, byte: u8, ownership: &mut Ow
         state.transmitted.fetch_add(1, Ordering::SeqCst);
         P::wrote(writer, byte);
         if TEE {
-            capture::<P>(byte, ownership.tag);
+            capture::<P>(byte, ownership);
         }
     }
     state.ended.fetch_add(1, Ordering::SeqCst);

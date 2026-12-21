@@ -1275,7 +1275,13 @@ macro_rules! diag_println {
 pub fn _diag_print(args: fmt::Arguments) {
     _print(args);
     crate::log_buffer::formatted_record(crate::log_buffer::severity(log::Level::Debug), args);
-    crate::arch_without_interrupts(|| crate::log_buffer::capture_fmt(args));
+    // A debug record: `/proc/kmsg` alone keeps it unless the kernel log level
+    // asks for debug records, as on ARM64 (DEV-587).
+    if log::max_level() >= log::LevelFilter::Debug {
+        crate::arch_without_interrupts(|| crate::log_buffer::capture_fmt(args));
+    } else {
+        crate::arch_without_interrupts(|| crate::log_buffer::capture_debug_fmt(args));
+    }
 }
 
 /// Print to the kernel log: COM2 under QEMU, separate from user I/O on COM1;

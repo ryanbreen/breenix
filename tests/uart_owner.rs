@@ -29,6 +29,8 @@ static MARKERS: [&str; 2] = [UDP, STAGE];
 static STATE: State = State::new();
 static WIRE: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 static CAPTURED: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+/// What `Port::capture_debug` took: debug records (DEV-587).
+static DEBUG_CAPTURED: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 static OPEN: AtomicU8 = AtomicU8::new(0);
 static NEXT_CPU: AtomicU32 = AtomicU32::new(1);
 /// Bytes the second CPU of a race has written.
@@ -209,6 +211,10 @@ impl Port for Test {
 
     fn capture(byte: u8) {
         CAPTURED.lock().unwrap().push(byte);
+    }
+
+    fn capture_debug(byte: u8) {
+        DEBUG_CAPTURED.lock().unwrap().push(byte);
     }
 
     fn lead(writer: u8, unit: &[u8]) -> &'static [u8] {
@@ -421,7 +427,7 @@ fn a_capture_only_record_excludes_a_logger_even_after_its_ticket_is_skipped() {
         fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
             out.write_str("census ")?;
             // Reentry must not wait on its own capture or append nested bytes.
-            assert!(!uart_owner::capture_only::<Test>(format_args!("nested")));
+            assert!(!uart_owner::capture_only::<Test>(format_args!("nested"), false));
             // The logger skips this stalled ticket while formatting is paused.
             // It reaches the UART while capture excludes its bytes.
             thread::spawn(|| {
@@ -437,7 +443,7 @@ fn a_capture_only_record_excludes_a_logger_even_after_its_ticket_is_skipped() {
             out.write_str("done\n")
         }
     }
-    assert!(uart_owner::capture_only::<Test>(format_args!("{Record}")));
+    assert!(uart_owner::capture_only::<Test>(format_args!("{Record}"), false));
     assert_eq!(&*WIRE.lock().unwrap(), b"logger\n");
     assert_eq!(&*CAPTURED.lock().unwrap(), b"census done\n");
     uart_owner::write::<Test, true>(
@@ -447,6 +453,28 @@ fn a_capture_only_record_excludes_a_logger_even_after_its_ticket_is_skipped() {
         &mut Ownership::acquire(),
     );
     assert_eq!(&*CAPTURED.lock().unwrap(), b"census done\nafter\n");
+}
+
+/// DEV-587: the class an owner gives its record decides which capture its
+/// bytes take, for written, owned and capture-only records alike, and it is
+/// that owner's alone: the next owner's record is captured as an ordinary one.
+#[test]
+fn a_debug_record_is_captured_as_one_and_the_next_record_is_not() {
+    let _one = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    WIRE.lock().unwrap().clear();
+    CAPTURED.lock().unwrap().clear();
+    DEBUG_CAPTURED.lock().unwrap().clear();
+    OPEN.store(0, Ordering::Relaxed);
+    let mut owner = Ownership::<Test>::acquire();
+    owner.capture_debug(true);
+    uart_owner::write::<Test, true>(1, b"census\n", Kind::Line, &mut owner);
+    assert!(uart_owner::capture_owned::<Test>(b"exit\n", &owner));
+    drop(owner);
+    assert!(uart_owner::capture_only::<Test>(format_args!("ticks\n"), true));
+    uart_owner::write::<Test, true>(1, b"info\n", Kind::Line, &mut Ownership::acquire());
+    assert_eq!(&*DEBUG_CAPTURED.lock().unwrap(), b"census\nexit\nticks\n");
+    assert_eq!(&*CAPTURED.lock().unwrap(), b"info\n");
+    assert_eq!(&*WIRE.lock().unwrap(), b"census\ninfo\n");
 }
 
 /// `capture_owned` (F4's exit lines) shares the capture exclusion: while a
@@ -473,7 +501,7 @@ fn an_owned_capture_is_refused_whole_while_another_cpu_is_capturing() {
             out.write_str("done\n")
         }
     }
-    assert!(uart_owner::capture_only::<Test>(format_args!("{Record}")));
+    assert!(uart_owner::capture_only::<Test>(format_args!("{Record}"), false));
     assert_eq!(&*CAPTURED.lock().unwrap(), b"held done\n");
     let ownership = Ownership::<Test>::acquire();
     assert!(uart_owner::capture_owned::<Test>(b"exit line\n", &ownership));
