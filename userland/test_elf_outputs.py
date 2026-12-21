@@ -26,6 +26,7 @@ class DynamicTools(unittest.TestCase):
                             "--build-id=sha1", "-o", name, "input.o", *args],
                            cwd=cls.root, check=True)
 
+        cls.shared = staticmethod(shared)
         shared("libused.so", b"int value = 42;")
         shared("libunused.so", b"int extra;")
         shared("demo.so", b"extern int value, missing, call(void);"
@@ -37,6 +38,14 @@ class DynamicTools(unittest.TestCase):
                                 capture_output=True, text=True)
         self.assertEqual(result.returncode, status, result.stderr)
         return result.stdout
+
+    def test_relr_symbols(self):
+        self.shared("packed.so", b"static int value; int *tab[] = {&value, &value};",
+                    "-z", "pack-relative-relocs")
+        report = subprocess.check_output([BIN / "readelf", "-r", "packed.so"],
+                                         cwd=self.root, text=True)
+        self.assertIn("  tab\n", report)
+        self.assertIn("  tab + 0x8\n", report)
 
     def test_dependencies(self):
         verbose = self.command("ldd", "-v")

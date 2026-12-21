@@ -30,7 +30,8 @@ Show dynamic entries, notes, or relocations.
 On AArch64, the dynamic report identifies PLT and variant calling convention
 tags, and the notes report lists processor features in GNU property notes.
 For RELR, each table word appears beside the locations it relocates.
-An address inside a section also shows the section name and offset.
+An address in an allocated section shows the nearest preceding or matching
+symbol and its offset, falling back to the section name and offset.
 Unrecognized relocation types appear as UNKNOWN.
 .TP
 .B \-x SECTION, \-p SECTION

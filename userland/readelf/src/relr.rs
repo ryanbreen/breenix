@@ -1,5 +1,6 @@
 //! ELF64 relative relocations (System V gABI, Relative Relocation Table).
 use super::*;
+use bu_elf::Symbol;
 
 // Keep the encoded words for the entry column. Count the expanded addresses
 // without allocating an array for up to 63 locations per word.
@@ -40,13 +41,20 @@ pub(super) fn report(e: &Elf, s: &Section, w: &mut dyn Write) -> Result {
         "Index: Entry            Address           Symbolic Address"
     )?;
 
+    let mut symbols = match e.sections.iter().find(|s| s.kind == 2) {
+        Some(table) => e.symbols(table).map_err(bad)?,
+        None => Vec::new(),
+    };
+    symbols.retain(|s| !s.name.is_empty() && !s.mapping() && !matches!(s.info & 15, 3 | 4 | 6));
+    symbols.sort_unstable_by_key(|s| (s.shndx, s.value));
+
     // Track the last slot covered. A bitmap advances by 63 slots,
     // including unset bits. An even word starts a new run.
     let mut base: Option<u64> = None;
     for (index, word) in words.enumerate() {
         write!(w, "{index:04}:  {word:016x} ")?;
         if word & 1 == 0 {
-            address(e, w, word)?;
+            address(e, &symbols, w, word)?;
             base = Some(word);
             continue;
         }
@@ -58,7 +66,7 @@ pub(super) fn report(e: &Elf, s: &Section, w: &mut dyn Write) -> Result {
         );
         let mut bits = word & !1;
         while bits != 0 {
-            address(e, w, start + u64::from(bits.trailing_zeros()) * 8)?;
+            address(e, &symbols, w, start + u64::from(bits.trailing_zeros()) * 8)?;
             bits &= bits - 1;
             if bits != 0 {
                 write!(w, "{:24}", "")?;
@@ -68,14 +76,21 @@ pub(super) fn report(e: &Elf, s: &Section, w: &mut dyn Write) -> Result {
     Ok(())
 }
 
-fn address(e: &Elf, w: &mut dyn Write, addr: u64) -> Result {
+fn address(e: &Elf, symbols: &[Symbol], w: &mut dyn Write, addr: u64) -> Result {
     write!(w, "{addr:016x}  ")?;
     // Section order breaks ties when TLS and ordinary storage overlap.
-    for section in &e.sections {
+    for (index, section) in e.sections.iter().enumerate() {
         if section.flags & 2 != 0 && addr >= section.addr && addr - section.addr < section.size {
-            w.write_all(section.name)?;
-            if addr != section.addr {
-                write!(w, " + {:#x}", addr - section.addr)?;
+            let end = symbols.partition_point(|s| (usize::from(s.shndx), s.value) <= (index, addr));
+            let (name, base) = match symbols[..end].last() {
+                Some(s) if usize::from(s.shndx) == index && s.value >= section.addr => {
+                    (s.name, s.value)
+                }
+                _ => (section.name, section.addr),
+            };
+            w.write_all(name)?;
+            if addr != base {
+                write!(w, " + {:#x}", addr - base)?;
             }
             return writeln!(w);
         }
