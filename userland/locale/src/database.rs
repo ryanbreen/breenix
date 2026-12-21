@@ -4,7 +4,7 @@ use std::{
     collections::BTreeMap,
     ffi::OsStr,
     fs,
-    io::{self, Write},
+    io::{self, Read, Write},
     path::Path,
 };
 
@@ -51,6 +51,7 @@ pub fn encode(db: &Database, big: bool) -> io::Result<Vec<u8>> {
         }
         field(&[])?;
     }
+    check_size(data.len())?;
     Ok(data)
 }
 
@@ -89,8 +90,28 @@ pub fn decode(bytes: &[u8]) -> io::Result<Database> {
     Ok(db)
 }
 
+const MAX_BYTES: u64 = 64 * 1024 * 1024;
+
+fn check_size(len: usize) -> io::Result<()> {
+    if len as u64 > MAX_BYTES {
+        return Err(io::Error::other("locale input too large"));
+    }
+    Ok(())
+}
+
+pub fn bounded(reader: impl Read) -> io::Result<Vec<u8>> {
+    let mut data = Vec::new();
+    reader.take(MAX_BYTES + 1).read_to_end(&mut data)?;
+    check_size(data.len())?;
+    Ok(data)
+}
+
+pub fn read_bytes(path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
+    bounded(fs::File::open(path)?)
+}
+
 pub fn read(path: &Path) -> io::Result<Database> {
-    match fs::read(path) {
+    match read_bytes(path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Database::new()),
         res => decode(&res?),
     }

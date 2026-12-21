@@ -34,3 +34,15 @@ fn host_archive_is_private() {
         Path::new("/usr/lib/locale/locale-archive")
     );
 }
+
+#[test]
+fn oversized_locale_source_is_rejected() {
+    let path = env::temp_dir().join(format!("locale-large-{}", std::process::id()));
+    fs::File::create_new(&path)
+        .unwrap()
+        .set_len(64 * 1024 * 1024 + 1)
+        .unwrap();
+    let result = source(path.as_os_str(), "locales", "locale definition file");
+    fs::remove_file(path).unwrap();
+    assert!(result.is_err());
+}

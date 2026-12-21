@@ -378,11 +378,26 @@ fn set(args: Parsed<'_>) -> io::Result<bool> {
     Ok(success)
 }
 
-fn restore(input: impl BufRead, no_follow: bool, physical: bool) -> io::Result<bool> {
+fn restore(mut input: impl BufRead, no_follow: bool, physical: bool) -> io::Result<bool> {
     let mut path = None;
     let mut success = true;
-    for (i, line) in input.split(b'\n').enumerate() {
-        let line = line?;
+    // Allow four-byte octal escapes for every value byte plus the key.
+    const MAX_LINE: usize = 4 * LIMIT + 4096;
+    let mut line = Vec::new();
+    for i in 0usize.. {
+        line.clear();
+        if input
+            .by_ref()
+            .take(MAX_LINE as u64 + 1)
+            .read_until(b'\n', &mut line)?
+            == 0
+        {
+            break;
+        }
+        if line.len() > MAX_LINE {
+            return Err(io::Error::other("attribute dump line too long"));
+        }
+        let line = line.strip_suffix(b"\n").unwrap_or(&line);
         let invalid = || io::Error::other(format!("invalid dump at line {}", i + 1));
         if let Some(p) = line.strip_prefix(b"# file: ") {
             path = Some(unescape(p));

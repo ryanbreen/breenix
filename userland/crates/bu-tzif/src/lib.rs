@@ -75,10 +75,18 @@ pub fn valid(bytes: &[u8]) -> bool {
 }
 fn input(path: &OsStr) -> io::Result<Vec<u8>> {
     if path != "-" {
-        return fs::read(path);
+        return bounded(fs::File::open(path)?);
     }
+    bounded(io::stdin().lock())
+}
+
+fn bounded(reader: impl Read) -> io::Result<Vec<u8>> {
+    const MAX: u64 = 16 * 1024 * 1024;
     let mut data = vec![];
-    io::stdin().lock().read_to_end(&mut data)?;
+    reader.take(MAX + 1).read_to_end(&mut data)?;
+    if data.len() as u64 > MAX {
+        return Err(io::Error::other("time zone input too large"));
+    }
     Ok(data)
 }
 fn fail(cmd: &str, arg: &OsStr, message: impl std::fmt::Display) -> ExitCode {

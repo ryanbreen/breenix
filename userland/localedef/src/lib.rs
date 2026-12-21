@@ -12,7 +12,7 @@ use std::{
     env,
     ffi::{OsStr, OsString},
     fs,
-    io::{self, Read, Write},
+    io::{self, Write},
     os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
     process::ExitCode,
@@ -72,7 +72,7 @@ fn invalid(reason: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, reason)
 }
 fn source(file: &OsStr, kind: &str, label: &str) -> io::Result<Vec<u8>> {
-    fs::read(locate(file, kind)).map_err(|e| {
+    database::read_bytes(locate(file, kind)).map_err(|e| {
         let _ = io::stderr().write_all(
             &[
                 b"[error] cannot open ",
@@ -124,7 +124,7 @@ fn install(dir: &Path, db: Database, big: bool) -> io::Result<()> {
 fn load_directory(path: &Path) -> io::Result<Values> {
     let mut out = Values::new();
     for &category in CATEGORIES {
-        let bytes = fs::read(path.join(filename(category)))?;
+        let bytes = database::read_bytes(path.join(filename(category)))?;
         if !decode(&bytes)?.contains_key(category.as_bytes()) {
             return Err(invalid("missing locale category"));
         }
@@ -224,11 +224,7 @@ fn execute(p: &Parsed<'_>) -> io::Result<u8> {
         }
         let data = match val("inputfile") {
             Some(file) if file != "-" => source(file, "locales", "locale definition file")?,
-            _ => {
-                let mut v = Vec::new();
-                bu_io::stdin()?.read_to_end(&mut v)?;
-                v
-            }
+            _ => database::bounded(bu_io::stdin()?)?,
         };
         let mut db = compiler.parse(&data, 0)?;
         for &category in CATEGORIES {
@@ -280,7 +276,7 @@ fn execute(p: &Parsed<'_>) -> io::Result<u8> {
         additions.insert(output.as_bytes().to_vec(), entries(db, big)?);
     }
     if let Some(alias) = val("alias-file") {
-        for line in fs::read(alias)?.split(|&b| b == b'\n') {
+        for line in database::read_bytes(alias)?.split(|&b| b == b'\n') {
             let mut fields = line
                 .split(u8::is_ascii_whitespace)
                 .filter(|f| !f.is_empty());

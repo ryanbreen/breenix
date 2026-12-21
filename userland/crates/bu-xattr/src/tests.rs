@@ -86,3 +86,9 @@ fn relative_dump_quotes_empty_value() -> io::Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn restore_limits_even_ignored_lines() {
+    let line = vec![b'#'; 6 * LIMIT];
+    assert!(restore(&line[..], false, false).is_err());
+}

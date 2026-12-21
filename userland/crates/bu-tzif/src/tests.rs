@@ -67,3 +67,15 @@ fn standard_time_advance_coincides_with_move_west() {
     assert!(z.at(t).dst);
     assert_eq!(z.at(t).offset, 4 * 3600);
 }
+
+#[test]
+fn oversized_zone_input_is_rejected() {
+    let path = std::env::temp_dir().join(format!("zone-large-{}", std::process::id()));
+    fs::File::create_new(&path)
+        .unwrap()
+        .set_len(16 * 1024 * 1024 + 1)
+        .unwrap();
+    let result = input(path.as_os_str());
+    fs::remove_file(path).unwrap();
+    assert!(result.is_err());
+}

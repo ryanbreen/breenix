@@ -228,7 +228,8 @@ impl Compiler {
             if word == b"copy" {
                 let path = unquote(value);
                 if !matches!(path, b"C" | b"POSIX" | b"C.UTF-8") {
-                    let contents = fs::read(locate(OsStr::from_bytes(path), "locales"))?;
+                    let contents =
+                        database::read_bytes(locate(OsStr::from_bytes(path), "locales"))?;
                     *fields = self
                         .parse(&contents, depth + 1)?
                         .remove(&section)

@@ -33,7 +33,7 @@ fn identity(value: &[u8], source: &str) -> Result<Option<u32>> {
     if let Some(id) = parse(value) {
         return Ok(Some(id));
     }
-    let bytes = fs::read(source).map_err(|_| "cannot read account database")?;
+    let bytes = input(OsStr::new(source)).map_err(|_| "cannot read account database")?;
     for row in bytes.split(|&c| c == b'\n') {
         let mut f = row.split(|&c| c == b':');
         if f.next() == Some(value) {

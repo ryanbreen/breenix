@@ -10,7 +10,7 @@ fn load(arg: &OsStr, through: i64) -> Result<Zone> {
     let bytes = if name == "-" {
         input(name)
     } else {
-        fs::read(root.join(name))
+        input(root.join(name).as_os_str())
     };
     match bytes {
         Ok(data) => Zone::decode(&data, through),
