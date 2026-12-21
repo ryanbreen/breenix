@@ -6,3 +6,5 @@ resume	sha256:8d9ee2ae4bed753031ea5f6a3d2e2437c5a46f33032c3e312aea17d0bfe7657c w
 mirror	sha256:8d9ee2ae4bed753031ea5f6a3d2e2437c5a46f33032c3e312aea17d0bfe7657c wget	wget 1.25.0-2
 secure	sha256:8d9ee2ae4bed753031ea5f6a3d2e2437c5a46f33032c3e312aea17d0bfe7657c wget	wget 1.25.0-2
 digest	sha256:8d9ee2ae4bed753031ea5f6a3d2e2437c5a46f33032c3e312aea17d0bfe7657c wget	wget 1.25.0-2
+recursive	sha256:8d9ee2ae4bed753031ea5f6a3d2e2437c5a46f33032c3e312aea17d0bfe7657c wget	wget 1.25.0-2
+spider-found	sha256:8d9ee2ae4bed753031ea5f6a3d2e2437c5a46f33032c3e312aea17d0bfe7657c wget	wget 1.25.0-2

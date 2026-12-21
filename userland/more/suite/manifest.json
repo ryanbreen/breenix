@@ -106,6 +106,12 @@
       "id": "bytes",
       "argv": [],
       "source": "gnu"
-    }
+    },
+    {"id": "bad-option", "argv": ["--bogus"], "source": "gnu"},
+    {"id": "invalid-option", "argv": ["-x"], "source": "gnu"},
+    {"id": "missing-argument", "argv": ["-n"], "source": "gnu"},
+    {"id": "bad-count", "argv": ["-n", "x"], "source": "gnu"},
+    {"id": "missing", "argv": ["absent"], "source": "gnu"},
+    {"id": "missing-bytes", "argv": [{"hex": "61ff62"}], "source": "gnu"}
   ]
 }

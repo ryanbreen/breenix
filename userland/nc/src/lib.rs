@@ -9,11 +9,14 @@ use std::{
     process::ExitCode,
     time::Duration,
 };
-const HELP: &str = "Usage: nc [-uv] [-w SECONDS] HOST PORT
-       nc -l [-kuv] [-p PORT] [ADDRESS] [PORT]
+const HELP: &str = "Usage: nc [-nuvz] [-w SECONDS] HOST PORT
+       nc -l [-knuv] [-p PORT] [ADDRESS] [PORT]
 Copy bytes between standard I/O and a TCP stream or UDP socket (-u).
 Listen with -l, serve successive clients with -k, and describe the peer
-with -v. Use -p for the listening port or the local source port.";
+with -v. Use -p for the listening port or the local source port. -z only
+checks that the TCP port accepts a connection, and is refused with -l or
+-u. -n takes numeric addresses only and refuses a host name instead of
+looking it up.";
 fn usage() -> io::Error {
     io::Error::other(HELP)
 }
@@ -23,14 +26,28 @@ struct Options {
     keep: bool,
     udp: bool,
     verbose: bool,
+    zero: bool,
+    numeric: bool,
     port: Option<u16>,
     timeout: Option<Duration>,
+}
+/// Refuse option combinations before any socket is opened.
+fn combination(o: &Options) -> io::Result<()> {
+    if o.keep && !o.listen {
+        return Err(io::Error::other("must use -l with -k"));
+    }
+    // -z probes a TCP port as a client; listening or UDP is a usage error.
+    if o.zero && (o.listen || o.udp) {
+        return Err(usage());
+    }
+    Ok(())
 }
 fn relay(mut socket: TcpStream, opt: &Options) -> io::Result<()> {
     let mut input = File::from(io::stdin().as_fd().try_clone_to_owned()?);
     let mut stdin = true;
     if opt.verbose && opt.listen {
-        eprintln!("Connected to {}", socket.peer_addr()?)
+        let peer = socket.peer_addr()?;
+        eprintln!("Connection received on {} {}", peer.ip(), peer.port())
     }
     let mut out = io::stdout().lock();
     let mut buf = [0; 16384];
@@ -143,6 +160,8 @@ fn run(argv: impl Iterator<Item = OsString>) -> io::Result<()> {
                 b'k' => o.keep = true,
                 b'u' => o.udp = true,
                 b'v' => o.verbose = true,
+                b'z' => o.zero = true,
+                b'n' => o.numeric = true,
                 b'p' | b'w' => {
                     let tail = &flags[i + 1..];
                     let value = if tail.is_empty() {
@@ -165,21 +184,20 @@ fn run(argv: impl Iterator<Item = OsString>) -> io::Result<()> {
             }
         }
     }
-    if o.keep && !o.listen {
-        return Err(usage());
-    }
-    let port = if let Some(p) = o.port.filter(|_| o.listen) {
-        p
+    combination(&o)?;
+    let (port, port_text) = if let Some(p) = o.port.filter(|_| o.listen) {
+        (p, p.to_string().into_bytes())
     } else {
         let operand = operands.pop().ok_or_else(usage)?;
-        bu_inet::service(
-            operand.as_encoded_bytes(),
-            if o.udp { b"udp" } else { b"tcp" },
-        )?
+        let text = operand.as_encoded_bytes();
+        (
+            bu_inet::service(text, if o.udp { b"udp" } else { b"tcp" })?,
+            text.to_vec(),
+        )
     };
     let addresses = match operands.as_slice() {
         [] if o.listen => vec![SocketAddr::new(Ipv4Addr::UNSPECIFIED.into(), port)],
-        [host] => bu_inet::endpoints(host.as_encoded_bytes(), port)?,
+        [host] => address(host.as_encoded_bytes(), &port_text, port, o.numeric)?,
         _ => return Err(usage()),
     };
     if o.udp {
@@ -188,7 +206,8 @@ fn run(argv: impl Iterator<Item = OsString>) -> io::Result<()> {
     if o.listen {
         let listener = TcpListener::bind(addresses.as_slice())?;
         if o.verbose {
-            eprintln!("Listening on {}", listener.local_addr()?)
+            let local = listener.local_addr()?;
+            eprintln!("Listening on {} {}", local.ip(), local.port())
         }
         loop {
             let (s, _) = listener.accept()?;
@@ -236,14 +255,83 @@ fn run(argv: impl Iterator<Item = OsString>) -> io::Result<()> {
             socket.peer_addr()?.ip()
         );
     }
+    if o.zero {
+        return Ok(());
+    }
     relay(socket, &o)
 }
+/// The addresses for HOST. With -n a host that is not a numeric address is
+/// refused, in the reference's words, instead of being looked up.
+fn address(host: &[u8], port_text: &[u8], port: u16, numeric: bool) -> io::Result<Vec<SocketAddr>> {
+    if numeric && bu_inet::parse_ip(host).is_none() && !host.contains(&b':') {
+        return Err(io::Error::other(Unresolved {
+            text: [
+                b"getaddrinfo for host \"",
+                host,
+                b"\" port ",
+                port_text,
+                b": Name or service not known",
+            ]
+            .concat(),
+        }));
+    }
+    bu_inet::endpoints(host, port)
+}
+/// A diagnostic whose bytes (a host or port operand) reach stderr unchanged.
+#[derive(Debug)]
+struct Unresolved {
+    text: Vec<u8>,
+}
+impl std::fmt::Display for Unresolved {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.text.escape_ascii())
+    }
+}
+impl std::error::Error for Unresolved {}
 pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     match run(argv) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
+            if let Some(Unresolved { text }) = e.get_ref().and_then(|d| d.downcast_ref()) {
+                let _ = io::stderr().write_all(&[b"nc: ", &text[..], b"\n"].concat());
+                return ExitCode::FAILURE;
+            }
             eprintln!("nc: {e}");
             ExitCode::FAILURE
         }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::{combination, Options, HELP};
+
+    #[test]
+    fn zero_io_is_refused_with_listen_or_udp() {
+        for o in [
+            Options {
+                zero: true,
+                listen: true,
+                ..Options::default()
+            },
+            Options {
+                zero: true,
+                udp: true,
+                ..Options::default()
+            },
+            Options {
+                zero: true,
+                listen: true,
+                udp: true,
+                ..Options::default()
+            },
+        ] {
+            let e = combination(&o).expect_err("-z with -l or -u");
+            assert_eq!(e.to_string(), HELP);
+        }
+        assert!(combination(&Options {
+            zero: true,
+            ..Options::default()
+        })
+        .is_ok());
     }
 }

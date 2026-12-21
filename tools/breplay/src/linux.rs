@@ -412,8 +412,10 @@ pub fn command(
         }
     }
     // The redirect names localhost, so the second host differs.
+    // getent's loopback case reads the address's first host line.
     if matches!(program, "hostname" | "dnsdomainname")
         || program == "wget" && case.id == "cve-2021-31879-redirect-login"
+        || program == "getent" && case.id == "loopback"
     {
         allow(&rules, Path::new("/etc/hosts"), READ_FILE)?;
     }
