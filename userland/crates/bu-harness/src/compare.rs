@@ -135,35 +135,49 @@ fn replace(text: &mut Vec<u8>, key: &[u8], value: &[u8]) {
 
 /// `{random:N}` in stdout accepts the N letters or digits that mktemp(1)
 /// chose. `{random}` in the tree then requires the file of that name.
-/// A golden may hold several, as the fields of a random UUID do; each takes
-/// the bytes at its own place, and the tree names the first.
+/// `{hex:N}` accepts N lowercase hexadecimal digits, so a UUID's golden is its
+/// five `{hex:N}` fields between literal hyphens and fixed digits.
+/// A golden may hold several, as the fields of a UUID do; each takes the
+/// bytes at its own place, and the tree names the first `{random:N}`.
 fn random(goldens: &mut Goldens, actual: &[u8]) -> Result<(), String> {
-    const OPEN: &[u8] = b"{random:";
+    const RANDOM: &[u8] = b"{random:";
+    const HEX: &[u8] = b"{hex:";
+    let opens = |w: &[u8]| w.starts_with(RANDOM) || w.starts_with(HEX);
     let mut first = None;
     let mut from = 0;
-    while let Some(n) = goldens.out[from..]
-        .windows(OPEN.len())
-        .position(|w| w == OPEN)
-    {
+    while let Some(n) = (from..goldens.out.len()).position(|i| opens(&goldens.out[i..])) {
         let at = from + n;
-        let tail = &goldens.out[at + OPEN.len()..];
+        let hex = goldens.out[at..].starts_with(HEX);
+        let open = if hex { HEX.len() } else { RANDOM.len() };
+        let tail = &goldens.out[at + open..];
         let digits = tail.iter().take_while(|b| b.is_ascii_digit()).count();
         let count: usize = std::str::from_utf8(&tail[..digits])
             .ok()
             .and_then(|s| s.parse().ok())
             .filter(|&n| n > 0 && tail.get(digits) == Some(&b'}'))
-            .ok_or("invalid {random:N} in golden")?;
-        let name = actual
-            .get(at..)
-            .and_then(|s| s.get(..count))
-            .filter(|s| s.iter().all(u8::is_ascii_alphanumeric) && s.iter().any(|&b| b != b'X'))
-            .ok_or("expected a random name")?
-            .to_vec();
+            .ok_or(if hex {
+                "invalid {hex:N} in golden"
+            } else {
+                "invalid {random:N} in golden"
+            })?;
+        let field = actual.get(at..).and_then(|s| s.get(..count));
+        let name = if hex {
+            field
+                .filter(|s| s.iter().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+                .ok_or("expected lowercase hexadecimal digits")?
+        } else {
+            field
+                .filter(|s| s.iter().all(u8::is_ascii_alphanumeric) && s.iter().any(|&b| b != b'X'))
+                .ok_or("expected a random name")?
+        }
+        .to_vec();
         goldens
             .out
-            .splice(at..at + OPEN.len() + digits + 1, name.iter().copied());
+            .splice(at..at + open + digits + 1, name.iter().copied());
         from = at + count;
-        first.get_or_insert(name);
+        if !hex {
+            first.get_or_insert(name);
+        }
     }
     if let (Some(name), Some(tree)) = (first, &mut goldens.tree) {
         let hex: String = name.iter().map(|b| format!("{b:02x}")).collect();
@@ -222,5 +236,28 @@ mod tests {
         // A separator in place of a field's byte is not a random name.
         let mut g = goldens(pattern);
         assert!(random(&mut g, b"ecf3b67b-9c8--48b7-9cb5-107f9e5bdcdf\n").is_err());
+    }
+
+    #[test]
+    fn uuid_fields_take_only_hex_digits() {
+        let pattern = b"{hex:8}-{hex:4}-4{hex:3}-{hex:4}-{hex:12}\n";
+        let uuid = b"ecf3b67b-9c82-48b7-9cb5-107f9e5bdcdf\n";
+        let mut g = goldens(pattern);
+        random(&mut g, uuid).unwrap();
+        assert_eq!(g.out, uuid);
+        // A letter past f, or an uppercase digit, is not part of a UUID.
+        for wrong in [
+            &b"ecf3b67g-9c82-48b7-9cb5-107f9e5bdcdf\n"[..],
+            b"ecf3b67b-9c82-48b7-9cb5-107f9e5bdcdZ\n",
+            b"ECF3B67B-9c82-48b7-9cb5-107f9e5bdcdf\n",
+            b"ecf3b67b-9c8--48b7-9cb5-107f9e5bdcdf\n",
+        ] {
+            let mut g = goldens(pattern);
+            assert!(random(&mut g, wrong).is_err(), "{wrong:?}");
+        }
+        // The hyphens and fixed digits between the fields still have to match.
+        let mut g = goldens(pattern);
+        random(&mut g, b"ecf3b67b09c82048b709cb50107f9e5bdcdf\n").unwrap();
+        assert_ne!(g.out, b"ecf3b67b09c82048b709cb50107f9e5bdcdf\n");
     }
 }

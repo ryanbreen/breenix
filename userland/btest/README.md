@@ -205,9 +205,10 @@ Use `inputs/<id>.in` for optional stdin and
 Use it wherever a command prints its version, so a version bump changes no golden.
 In an `out` file, `{uname:X}` stands for the field that `uname -X` selects, where X is
 `s`, `n`, `r`, `v`, or `m`. `{random:6}` accepts six letters or digits that the command
-chose, and `{random}` in the case's `tree` file then names the same file. An `out` file may hold
-several such fields, as uuidgen's random and time-based UUIDs do. Each matches the bytes at its own
-place, and `{random}` names the first. Stdout and stderr are bytes, with a leading
+chose, and `{random}` in the case's `tree` file then names the same file. `{hex:8}` accepts eight
+lowercase hexadecimal digits, so uuidgen's random and time-based UUIDs are five `{hex:N}` fields
+between literal hyphens and the fixed version digit. An `out` file may hold several such fields.
+Each matches the bytes at its own place, and `{random}` names the first `{random:N}`. Stdout and stderr are bytes, with a leading
 program name before `:` normalized to `{prog}` in stderr. Status is an exit
 code or `signal:N`, followed by a newline. `stdout_prefix_bytes` closes the
 read end of the capture pipe after that many bytes, for producers such as
