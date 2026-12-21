@@ -131,16 +131,24 @@ impl<'a> Elf<'a> {
             }
             let name = |row: &[u8], at| string(link.data, word(row, at) as u64);
             let width = if s.kind == VERDEF { 20 } else { 16 };
+            // lld groups the headers before the auxiliary arrays. Bound total
+            // work even if malformed headers point at the same array.
+            let child_width = if s.kind == VERDEF { 8 } else { 16 };
+            let mut remaining = s.data.len();
             records(s.data, s.info, width, |offset, row| {
                 let revision = half(row, 0);
                 let aux = word(row, width - 8) as usize;
                 if revision != 1 || aux < width {
                     return Err(BAD);
                 }
-                let children = row.get(aux..).ok_or(BAD)?;
+                let count = half(row, if s.kind == VERDEF { 6 } else { 2 });
+                remaining = remaining
+                    .checked_sub(width + usize::from(count) * child_width)
+                    .ok_or(BAD)?;
+                let children = s.data.get(offset + aux..).ok_or(BAD)?;
                 if s.kind == VERDEF {
                     let mut names = Vec::new();
-                    records(children, half(row, 6).into(), 8, |i, item| {
+                    records(children, count.into(), child_width, |i, item| {
                         names.push((offset + aux + i, name(item, 0)?));
                         Ok(())
                     })?;
@@ -158,7 +166,7 @@ impl<'a> Elf<'a> {
                     });
                 } else {
                     let mut requirements = Vec::new();
-                    records(children, half(row, 2).into(), 16, |i, item| {
+                    records(children, count.into(), child_width, |i, item| {
                         let index = half(item, 6) & 0x7fff;
                         let name = name(item, 8)?;
                         versions.indices.insert(index, (name, true));
