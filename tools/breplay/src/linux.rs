@@ -354,6 +354,10 @@ pub fn command(
     if program == "find" && case.id == "proc-status" {
         allow(&rules, Path::new("/proc"), READ_DIR)?;
     }
+    if program == "lscpu" {
+        // lscpu reads the system before it checks columns, as the reference does.
+        allow(&rules, Path::new("/proc/cpuinfo"), READ_FILE)?;
+    }
     if process_table(program) {
         // proc(5): read the container's process table without write access.
         allow(&rules, Path::new("/proc"), READ_FILE | READ_DIR)?;

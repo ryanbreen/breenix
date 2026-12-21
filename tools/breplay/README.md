@@ -88,7 +88,8 @@ of breplay on the private executable volume. After fork, `df` can read
 its own mount table, and the descriptor cases of `ls` can list their own
 `/proc/self/fd`. The `find` case `proc-status` and tar's `x-unsupported`
 can list directories under `/proc`. Only the latter can read `/proc/version`.
-The suites declare these cases unsupported on macOS and FreeBSD, which have
+The `lscpu` suite can read `/proc/cpuinfo`, because lscpu reads the system
+before it checks its columns, as the reference does. The suites declare these cases unsupported on macOS and FreeBSD, which have
 no `/proc` here.
 
 Linux grants read and execute access to the staged helper for those cases.
