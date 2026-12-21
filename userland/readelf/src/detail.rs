@@ -178,23 +178,49 @@ fn properties(mut desc: &[u8], w: &mut dyn Write, wide: bool) -> Result {
         let (data, next) = rest
             .split_at_checked(size.next_multiple_of(8))
             .ok_or_else(|| bad("short property data"))?;
-        if kind == 0xc0000000 && size == 4 {
-            let bits = u32::from_le_bytes(data[..4].try_into().unwrap());
-            write!(w, "AArch64 feature: ")?;
-            let mut sep = "";
-            for (mask, name) in [(1, "BTI"), (2, "PAC"), (4, "GCS")] {
-                if bits & mask != 0 {
-                    write!(w, "{sep}{name}")?;
-                    sep = ", ";
+        match kind {
+            1 if size == 8 => write!(
+                w,
+                "stack size: {:#x}",
+                u64::from_le_bytes(data.try_into().unwrap())
+            )?,
+            2 if size == 0 => write!(w, "no copy on protected")?,
+            3 if size == 0 => write!(w, "memory seal")?,
+            0xb0008000 | 0xc0000000 => {
+                let (label, flags): (_, &[(u32, &str)]) = if kind == 0xb0008000 {
+                    ("1_needed", &[(1, "indirect external access")])
+                } else {
+                    ("AArch64 feature", &[(1, "BTI"), (2, "PAC"), (4, "GCS")])
+                };
+                write!(w, "{label}: ")?;
+                if size != 4 {
+                    write!(w, "<corrupt length: {size:#x}>")?;
+                } else {
+                    let mut bits = u32::from_le_bytes(data[..4].try_into().unwrap());
+                    let mut sep = "";
+                    for &(mask, name) in flags {
+                        if bits & mask != 0 {
+                            write!(w, "{sep}{name}")?;
+                            bits &= !mask;
+                            sep = ", ";
+                        }
+                    }
+                    if bits != 0 {
+                        write!(w, "{sep}<unknown: {bits:x}>")?;
+                    }
                 }
             }
-            if bits & !7 != 0 {
-                write!(w, "{sep}<unknown: {:x}>", bits & !7)?;
-            }
-        } else {
-            write!(w, "type {kind:#x}: ")?;
-            for byte in &data[..size] {
-                write!(w, "{byte:02x}")?;
+            _ => {
+                let category = match kind {
+                    0xc0000000..=0xdfffffff => "processor-specific",
+                    0xe0000000.. => "application-specific",
+                    _ => "unknown",
+                };
+                write!(w, "<{category} type {kind:#x} data: ")?;
+                for byte in &data[..size] {
+                    write!(w, "{byte:02x} ")?;
+                }
+                write!(w, ">")?;
             }
         }
         desc = next;
@@ -203,6 +229,34 @@ fn properties(mut desc: &[u8], w: &mut dyn Write, wide: bool) -> Result {
         }
     }
     writeln!(w)
+}
+
+#[test]
+fn linked_properties() {
+    let mut desc = Vec::new();
+    for (kind, size, value) in [
+        (1u32, 8u32, 0x100000u64),
+        (3, 0, 0),
+        (0xb0008000, 4, 1),
+        (0xc0000000, 8, 1),
+        (0xc0000002, 4, 1),
+    ] {
+        desc.extend(kind.to_le_bytes());
+        desc.extend(size.to_le_bytes());
+        if size != 0 {
+            desc.extend(value.to_le_bytes());
+        }
+    }
+    let mut out = Vec::new();
+    properties(&desc, &mut out, true).unwrap();
+    assert_eq!(
+        String::from_utf8(out).unwrap(),
+        concat!(
+            "NT_GNU_PROPERTY_TYPE_0\t      Properties: stack size: 0x100000, memory seal, ",
+            "1_needed: indirect external access, AArch64 feature: <corrupt length: 0x8>, ",
+            "<processor-specific type 0xc0000002 data: 01 00 00 00 >\n"
+        )
+    );
 }
 
 pub(super) fn notes(machine: u16, s: &Section, w: &mut dyn Write, wide: bool) -> Result {
