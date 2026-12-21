@@ -1,0 +1,15 @@
+.TH SWITCH_ROOT 8 "December 2026" "Breenix Wonderland" "System Administration"
+.SH NAME
+switch_root \- transfer control to a mounted root
+.SH SYNOPSIS
+.B switch_root NEWROOT INIT [ARG]...
+.SH DESCRIPTION
+For initial boot only.
+Move the mounted proc, dev, sys, and run trees under NEWROOT, move that mount over the old root, change root, and execute INIT.
+This implementation leaves the old root contents intact.
+A handoff can leave mounts moved even if INIT fails.
+.SH OPTIONS
+.nf
+\-h, \-\-help
+\-V, \-\-version
+.fi

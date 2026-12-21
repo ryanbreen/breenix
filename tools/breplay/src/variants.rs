@@ -100,6 +100,19 @@ pub fn load<'a>(dir: &Path, suite: &'a Suite) -> Result<BTreeMap<&'a str, Varian
     for line in text.lines() {
         let mut fields = line.split('\t');
         let id = fields.next().unwrap();
+        let declaration = (fields.next(), fields.next(), fields.next());
+        // The handoff needs its own disposable root. Its guest declaration
+        // describes an external check and cannot exempt a manifest case.
+        if let ("switch_root", "handoff", (Some("guest-unsupported"), Some(reason), None)) =
+            (suite.program.as_str(), id, declaration)
+        {
+            reason
+                .strip_prefix("guest lacks the facility (#")
+                .and_then(|s| s.strip_suffix(')'))
+                .and_then(|n| n.parse::<std::num::NonZeroU32>().ok())
+                .ok_or_else(|| format!("hosts.tsv: invalid declaration {line:?}"))?;
+            continue;
+        }
         let case = suite
             .cases
             .iter()
@@ -108,7 +121,7 @@ pub fn load<'a>(dir: &Path, suite: &'a Suite) -> Result<BTreeMap<&'a str, Varian
         let variant = variants
             .entry(case.id.as_str())
             .or_insert_with(Variant::default);
-        match (fields.next(), fields.next(), fields.next()) {
+        match declaration {
             (Some("stdout"), Some(os @ ("linux" | "macos" | "freebsd")), None) => {
                 variant.stdout |= os == env::consts::OS;
             }

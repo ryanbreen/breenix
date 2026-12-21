@@ -164,6 +164,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "bits"
+version = "0.1.0"
+dependencies = [
+ "bu-opt",
+ "bu-run",
+ "bu-sys",
+]
+
+[[package]]
 name = "blkid"
 version = "0.1.0"
 dependencies = [
@@ -246,6 +255,7 @@ dependencies = [
  "basenc",
  "bc",
  "beep",
+ "bits",
  "blkid",
  "blockdev",
  "bracket",
@@ -326,6 +336,7 @@ dependencies = [
  "expand",
  "expr",
  "factor",
+ "fadvise",
  "fallocate",
  "false",
  "fatlabel",
@@ -370,6 +381,7 @@ dependencies = [
  "gzexe",
  "gzip",
  "halt",
+ "hardlink",
  "hd",
  "head",
  "hexdump",
@@ -391,9 +403,11 @@ dependencies = [
  "iostat",
  "ip",
  "ipcalc",
+ "ipcmk",
  "ipcrm",
  "ipcs",
  "irqtop",
+ "isosize",
  "join",
  "kbd_mode",
  "kill",
@@ -405,6 +419,7 @@ dependencies = [
  "lastlog",
  "ldd",
  "less",
+ "lessecho",
  "lesskey",
  "link",
  "ln",
@@ -420,6 +435,7 @@ dependencies = [
  "look",
  "ls",
  "lsblk",
+ "lsclocks",
  "lscpu",
  "lsfd",
  "lsipc",
@@ -492,6 +508,7 @@ dependencies = [
  "pr",
  "printenv",
  "printf",
+ "prlimit",
  "prtstat",
  "ps",
  "psh",
@@ -508,6 +525,7 @@ dependencies = [
  "readlink",
  "realpath",
  "reboot",
+ "red",
  "rename",
  "renice",
  "reset",
@@ -536,6 +554,7 @@ dependencies = [
  "setfattr",
  "setfont",
  "setkeycodes",
+ "setpgid",
  "setsid",
  "setterm",
  "sfdisk",
@@ -568,6 +587,7 @@ dependencies = [
  "sudo",
  "sulogin",
  "sum",
+ "switch_root",
  "sync",
  "sysctl",
  "syslogd",
@@ -1936,6 +1956,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "fadvise"
+version = "0.1.0"
+dependencies = [
+ "bu-opt",
+ "bu-run",
+ "bu-sys",
+]
+
+[[package]]
 name = "fallocate"
 version = "0.1.0"
 dependencies = [
@@ -2359,6 +2388,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "hardlink"
+version = "0.1.0"
+dependencies = [
+ "bu-hash",
+ "bu-human",
+ "bu-opt",
+ "bu-regex",
+ "bu-run",
+ "bu-sys",
+ "bu-walk",
+ "libbreenix",
+]
+
+[[package]]
 name = "hd"
 version = "0.1.4"
 dependencies = [
@@ -2567,6 +2610,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ipcmk"
+version = "0.1.0"
+dependencies = [
+ "bu-human",
+ "bu-machine",
+ "bu-opt",
+ "bu-run",
+ "bu-sys",
+]
+
+[[package]]
 name = "ipcrm"
 version = "0.1.4"
 dependencies = [
@@ -2593,6 +2647,15 @@ name = "irqtop"
 version = "0.1.0"
 dependencies = [
  "lsirq",
+]
+
+[[package]]
+name = "isosize"
+version = "0.1.0"
+dependencies = [
+ "bu-opt",
+ "bu-run",
+ "bu-sys",
 ]
 
 [[package]]
@@ -2682,6 +2745,13 @@ name = "less"
 version = "0.1.4"
 dependencies = [
  "bu-pager",
+]
+
+[[package]]
+name = "lessecho"
+version = "0.1.0"
+dependencies = [
+ "bu-run",
 ]
 
 [[package]]
@@ -2853,6 +2923,17 @@ dependencies = [
  "bu-opt",
  "bu-probe",
  "bu-sys",
+]
+
+[[package]]
+name = "lsclocks"
+version = "0.1.0"
+dependencies = [
+ "bu-machine",
+ "bu-opt",
+ "bu-run",
+ "bu-sys",
+ "bu-time",
 ]
 
 [[package]]
@@ -3522,6 +3603,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "prlimit"
+version = "0.1.0"
+dependencies = [
+ "bu-opt",
+ "bu-run",
+ "bu-sys",
+]
+
+[[package]]
 name = "prtstat"
 version = "0.1.0"
 dependencies = [
@@ -3667,6 +3757,13 @@ version = "0.1.0"
 dependencies = [
  "bu-initctl",
  "bu-sys",
+]
+
+[[package]]
+name = "red"
+version = "0.1.0"
+dependencies = [
+ "ed",
 ]
 
 [[package]]
@@ -3931,6 +4028,15 @@ name = "setlogcons"
 version = "0.1.4"
 dependencies = [
  "bu-vt",
+]
+
+[[package]]
+name = "setpgid"
+version = "0.1.0"
+dependencies = [
+ "bu-opt",
+ "bu-run",
+ "bu-sys",
 ]
 
 [[package]]
@@ -4231,6 +4337,15 @@ dependencies = [
  "bu-diag",
  "bu-io",
  "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
+name = "switch_root"
+version = "0.1.0"
+dependencies = [
+ "bu-opt",
+ "bu-run",
  "bu-sys",
 ]
 

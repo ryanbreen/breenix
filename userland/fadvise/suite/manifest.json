@@ -1,0 +1,29 @@
+{
+  "format": 1,
+  "program": "fadvise",
+  "binary": "fadvise",
+  "cases": [
+    {
+      "id": "range",
+      "argv": [
+        "-a",
+        "sequential",
+        "-o",
+        "1",
+        "-l",
+        "3",
+        "file"
+      ],
+      "source": "gnu",
+      "fixture": "data"
+    },
+    {
+      "id": "descriptor",
+      "argv": [
+        "-d",
+        "9999"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

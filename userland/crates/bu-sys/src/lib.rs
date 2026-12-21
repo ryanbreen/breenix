@@ -15,6 +15,7 @@ pub mod netcfg;
 pub mod nis;
 pub mod procinfo;
 pub mod sysinfo;
+pub mod util;
 #[cfg(any(target_os = "macos", target_os = "freebsd"))]
 pub mod utmpx;
 #[cfg(any(target_os = "breenix", target_os = "linux"))]

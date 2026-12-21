@@ -12,6 +12,7 @@ base64
 basename
 basenc
 bc
+bits
 blkid
 bracket
 bunzip2
@@ -104,6 +105,7 @@ groups
 gunzip
 gzexe
 gzip
+hardlink
 hd
 head
 hexdump
@@ -118,11 +120,13 @@ infocmp
 infotocap
 install
 ipcalc
+isosize
 join
 kill
 killall
 ldd
 less
+lessecho
 lesskey
 link
 ln
@@ -201,6 +205,7 @@ rdate
 readelf
 readlink
 realpath
+red
 rename
 renice
 reset
@@ -219,6 +224,7 @@ sed
 sendmail
 seq
 setfattr
+setpgid
 setsid
 setterm
 sfdisk
