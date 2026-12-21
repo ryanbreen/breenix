@@ -3117,7 +3117,6 @@ name = "ipcrm"
 version = "0.1.5"
 dependencies = [
  "bu-diag",
- "bu-machine",
  "bu-opt",
  "bu-sys",
 ]
@@ -3127,7 +3126,6 @@ name = "ipcs"
 version = "0.1.5"
 dependencies = [
  "bu-diag",
- "bu-machine",
  "bu-opt",
  "bu-proc",
  "bu-sys",
@@ -3443,7 +3441,6 @@ name = "lscpu"
 version = "0.1.5"
 dependencies = [
  "bu-diag",
- "bu-machine",
  "bu-opt",
  "bu-sys",
 ]
@@ -3463,8 +3460,8 @@ name = "lsipc"
 version = "0.1.1"
 dependencies = [
  "bu-diag",
- "bu-machine",
  "bu-proc",
+ "bu-sys",
  "bu-time",
 ]
 
@@ -5362,6 +5359,7 @@ dependencies = [
  "bu-proc",
  "bu-sys",
  "bu-time",
+ "bu-utmp",
 ]
 
 [[package]]
@@ -5518,6 +5516,7 @@ version = "0.1.1"
 dependencies = [
  "bu-opt",
  "bu-proc",
+ "bu-sys",
  "bu-utmp",
 ]
 

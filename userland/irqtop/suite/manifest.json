@@ -4,42 +4,20 @@
   "binary": "irqtop",
   "cases": [
     {
-      "id": "batch",
+      "id": "column",
       "argv": [
-        "-b",
-        "-n",
-        "1",
-        "-c",
-        "never",
-        "-s",
-        "TOTAL",
         "-o",
-        "IRQ,TOTAL"
+        "BOGUS"
       ],
-      "source": "manual",
-      "env": {
-        "BREENIX_SYSROOT": "."
-      },
-      "fixture": "snapshot"
+      "source": "manual"
     },
     {
-      "id": "selected",
+      "id": "sort-column",
       "argv": [
-        "-b",
-        "-n",
-        "1",
-        "-c",
-        "never",
-        "-C",
-        "2",
-        "-o",
-        "IRQ,TOTAL,NAME"
+        "-s",
+        "BOGUS"
       ],
-      "source": "manual",
-      "fixture": "selected",
-      "env": {
-        "BREENIX_SYSROOT": "."
-      }
+      "source": "manual"
     }
   ]
 }

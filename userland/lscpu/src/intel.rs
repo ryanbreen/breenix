@@ -1,22 +1,23 @@
 //! Intel SDM vol. 2A, CPUID 0BH (topology) and 04H (deterministic cache).
 use super::Cpu;
-use bu_machine::{
-    cpuid,
-    process::{sched_getaffinity, sched_setaffinity},
+use bu_sys::{
+    cpu::cpuid,
+    sysinfo::{cpu_affinity, set_cpu_affinity},
 };
 use std::io;
+/// Breenix has no sysfs topology, so read it on each CPU in turn.
 pub(super) fn probe(cpus: &mut [Cpu]) -> io::Result<()> {
     let mut original = [0; 8];
-    sched_getaffinity(0, &mut original)?;
+    cpu_affinity(&mut original)?;
     let result = cpus.iter_mut().try_for_each(|cpu| {
         let bit = 1u64
             .checked_shl(cpu.id)
             .ok_or_else(|| io::Error::other("CPU outside affinity mask"))?;
-        sched_setaffinity(0, &bit.to_ne_bytes())?;
+        set_cpu_affinity(&bit.to_ne_bytes())?;
         decode(cpu);
         Ok(())
     });
-    let restore = sched_setaffinity(0, &original);
+    let restore = set_cpu_affinity(&original);
     result.and(restore)
 }
 fn decode(cpu: &mut Cpu) {

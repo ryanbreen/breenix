@@ -53,6 +53,14 @@
       "env": {
         "BTEST_IPC": "semaphores"
       }
+    },
+    {
+      "id": "exclusive",
+      "argv": [
+        "-m",
+        "-q"
+      ],
+      "source": "gnu"
     }
   ]
 }

@@ -17,8 +17,6 @@ keys. Press q to exit.
 .SH LIMITATIONS
 Breenix exposes /proc/interrupts on ARM64 only. Live reports on x86-64
 require kernel support for that file. Neither architecture exposes
-/proc/softirqs, so \-S requires a saved snapshot on Breenix.
-.SH ENVIRONMENT
-BREENIX_SYSROOT selects a snapshot directory containing proc.
+/proc/softirqs, so \-S fails on Breenix.
 .SH SEE ALSO
 proc_interrupts(5)

@@ -131,23 +131,17 @@ pub fn clock(id: i32) -> io::Result<[[i64; 2]; 2]> {
 }
 #[cfg(not(target_os = "breenix"))]
 pub fn private_ipc(memory: Option<u64>, semaphores: Option<i32>, mode: u32) -> io::Result<i32> {
-    extern "C" {
-        fn msgget(key: i32, flags: u32) -> i32;
-        fn shmget(key: i32, size: u64, flags: u32) -> i32;
-        fn semget(key: i32, n: i32, flags: u32) -> i32;
-    }
-    // SAFETY: all three IPC_PRIVATE creation calls take only scalar arguments.
-    let id = unsafe {
-        match (memory, semaphores) {
-            (Some(size), _) => shmget(0, size, mode),
-            (_, Some(n)) => semget(0, n, mode),
-            _ => msgget(0, mode),
-        }
-    };
-    if id < 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(id)
+    use crate::sysinfo::{ipc_create, Ipc};
+    // The IPC_PRIVATE shmget(2), semget(2), and msgget(2) calls live in
+    // sysinfo's backends, declared once with their POSIX types.
+    match (memory, semaphores) {
+        (Some(size), _) => ipc_create(Ipc::Memory, size, mode),
+        (_, Some(n)) => ipc_create(
+            Ipc::Semaphore,
+            u64::try_from(n).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?,
+            mode,
+        ),
+        _ => ipc_create(Ipc::Queue, 0, mode),
     }
 }
 #[cfg(target_os = "linux")]
