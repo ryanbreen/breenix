@@ -43,6 +43,16 @@
       ],
       "source": "manual",
       "fixture": "history"
+    },
+    {
+      "id": "restart-only",
+      "argv": [
+        "-u",
+        "-f",
+        "restart"
+      ],
+      "source": "manual",
+      "fixture": "restart"
     }
   ]
 }

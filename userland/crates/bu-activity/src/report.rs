@@ -469,14 +469,16 @@ impl<'a, W: Write> Printer<'a, W> {
         self.w.write_all(text)?;
         writeln!(self.w)
     }
-    fn restart(&mut self, r: &Record, cpus: usize) -> Result<()> {
+    /// A restart line, with a CPU count only when one was recorded.
+    fn restart(&mut self, r: &Record, cpus: Option<usize>) -> Result<()> {
         let (text, gap) = if self.format == 0 {
             ("LINUX RESTART", "\n")
         } else {
             ("LINUX-RESTART", "")
         };
         write!(self.w, "{gap}")?;
-        self.note(r, format!("{text}\t({cpus} CPU)").as_bytes())
+        let count = cpus.map_or_else(String::new, |n| format!("\t({n} CPU)"));
+        self.note(r, format!("{text}{count}").as_bytes())
     }
     fn start(&mut self) -> Result<()> {
         match self.format {
@@ -752,18 +754,23 @@ fn playback(o: &Args, path: &Path, printer: &mut Printer<'_, impl Write>) -> Res
     let grouped = matches!(printer.format, 0 | b'd' | b'p');
     let mut headed = false;
     let mut segment = Vec::new();
-    // Restart records carry no counters; the line names the next sample's CPUs.
+    // A restart line names the CPU count its record holds. Restarts written
+    // before they held one take the count of the sample after them, if any.
     let mut restart: Option<Record> = None;
-    let mut seen = 0;
     let mut events = Vec::new();
     printer.start()?;
     while let Some(r) = Record::read(&mut file)? {
-        let sample = !r.fields.is_empty() && !r.fields.contains_key(b"comment".as_slice());
-        if !sample {
-            let restarted = r.fields.is_empty();
+        let restarted = r.is_restart();
+        if restarted || r.fields.contains_key(b"comment".as_slice()) {
             if restarted {
                 if grouped {
-                    heading(printer, &mut headed, &r, seen)?;
+                    // The header comes before the first line printed. A
+                    // restart without its own count leaves the header to the
+                    // next sample unless other lines are waiting to print.
+                    let first = restart.as_ref().unwrap_or(&r);
+                    if first.cpus().is_some() || restart.is_some() || !segment.is_empty() {
+                        heading(printer, &mut headed, first, first.cpus())?;
+                    }
                     flush(
                         o,
                         printer,
@@ -771,7 +778,7 @@ fn playback(o: &Args, path: &Path, printer: &mut Printer<'_, impl Write>) -> Res
                         baseline.as_ref().zip(prev.as_ref()),
                     )?;
                     if let Some(old) = restart.take() {
-                        printer.restart(&old, seen)?
+                        printer.restart(&old, old.cpus())?
                     }
                     restart = Some(r);
                     baseline = None;
@@ -809,10 +816,10 @@ fn playback(o: &Args, path: &Path, printer: &mut Printer<'_, impl Write>) -> Res
             }
             continue;
         }
-        seen = cpus(&r);
-        heading(printer, &mut headed, &r, seen)?;
+        let count = cpus(&r);
+        heading(printer, &mut headed, &r, Some(count))?;
         if let Some(old) = restart.take() {
-            printer.restart(&old, seen)?
+            printer.restart(&old, old.cpus().or(Some(count)))?
         }
         let time = stamp(r.time, "%T")?;
         if time.as_bytes() < o.value(b's').unwrap_or(b"00:00:00")
@@ -863,7 +870,7 @@ fn playback(o: &Args, path: &Path, printer: &mut Printer<'_, impl Write>) -> Res
     }
     if grouped {
         if let Some(old) = &restart {
-            heading(printer, &mut headed, old, seen)?;
+            heading(printer, &mut headed, old, old.cpus())?;
         }
         flush(
             o,
@@ -872,7 +879,7 @@ fn playback(o: &Args, path: &Path, printer: &mut Printer<'_, impl Write>) -> Res
             baseline.as_ref().zip(prev.as_ref()),
         )?;
         if let Some(old) = restart.take() {
-            printer.restart(&old, seen)?
+            printer.restart(&old, old.cpus())?
         }
     }
     printer.finish(&events)
@@ -882,7 +889,7 @@ fn heading(
     printer: &mut Printer<'_, impl Write>,
     headed: &mut bool,
     r: &Record,
-    cpus: usize,
+    cpus: Option<usize>,
 ) -> Result<()> {
     if !*headed && printer.format == 0 {
         let system = printer.system(r)?;
@@ -894,7 +901,7 @@ fn heading(
 fn summarize(o: &Args, path: &Path, now: u64) -> Result<()> {
     // A day with no activity file leaves sa2 no samples to summarize: it
     // then writes no report and succeeds, as the reference does.
-    if !path.exists() {
+    if !path.try_exists()? {
         return Ok(());
     }
     let dir = history::dir();

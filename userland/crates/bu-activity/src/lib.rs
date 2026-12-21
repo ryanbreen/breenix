@@ -70,7 +70,13 @@ fn live_system() -> Result<System> {
     let [os, host, release, _, arch, _] = bu_sys::system_fields()?;
     Ok([os, host, release, arch].map(|s| s.as_bytes().to_vec()))
 }
-fn header(w: &mut impl Write, time: u64, count: usize, system: &System) -> Result<()> {
+/// The system line. It names the CPU count only when one is known.
+fn header(
+    w: &mut impl Write,
+    time: u64,
+    count: impl Into<Option<usize>>,
+    system: &System,
+) -> Result<()> {
     let [os, host, release, arch] = system;
     for part in [os, release] {
         w.write_all(part)?;
@@ -80,7 +86,11 @@ fn header(w: &mut impl Write, time: u64, count: usize, system: &System) -> Resul
     w.write_all(host)?;
     write!(w, ") \t{} \t_", stamp(time, "%m/%d/%y")?)?;
     w.write_all(arch)?;
-    writeln!(w, "_\t({count} CPU)")
+    write!(w, "_")?;
+    if let Some(count) = count.into() {
+        write!(w, "\t({count} CPU)")?
+    }
+    writeln!(w)
 }
 fn uptime(p: &Proc) -> Result<f64> {
     let data = fs::read(p.procfs().join("uptime"))?;
