@@ -34,7 +34,11 @@ fn run(args: &[OsString]) -> io::Result<u8> {
                 return Ok(0);
             }
             "version" => {
-                writeln!(io::stdout(), "mesg {}", env!("CARGO_PKG_VERSION"))?;
+                writeln!(
+                    io::stdout(),
+                    "{}",
+                    bu_diag::version_line("mesg", env!("CARGO_PKG_VERSION"))
+                )?;
                 return Ok(0);
             }
             _ => verbose = true,

@@ -161,7 +161,7 @@ pub fn run_with_args(name: &str, version: &str, argv: impl Iterator<Item = OsStr
                 };
             }
             "version" => {
-                return diag.report_help(&format!("{name} {version}\n"), 0);
+                return diag.report_version(version, 0);
             }
             "signal" => {
                 let Some(n) = signal(opt.value.unwrap().as_bytes()) else {

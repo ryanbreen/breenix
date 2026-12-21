@@ -329,7 +329,7 @@ impl Args {
 pub fn main(name: &str, version: &str, argv: impl Iterator<Item = OsString>) -> ExitCode {
     let args: Vec<_> = argv.skip(1).collect();
     if args.first().is_some_and(|v| v == "--version" || v == "-V") {
-        println!("{name} {version}");
+        println!("{}", bu_diag::version_line(name, version));
         return ExitCode::SUCCESS;
     }
     if args.first().is_some_and(|v| v == "--help") {

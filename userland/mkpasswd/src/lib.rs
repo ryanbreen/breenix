@@ -106,11 +106,7 @@ fn run(args: &[OsString]) -> Result<String, Failure> {
             }
             "stdin" => stdin = true,
             "help" => return Ok(HELP.into()),
-            "version" => {
-                return Ok(
-                    concat!("mkpasswd (Breenix Wonderland) ", env!("CARGO_PKG_VERSION")).into(),
-                )
-            }
+            "version" => return Ok(bu_diag::version_line("mkpasswd", env!("CARGO_PKG_VERSION"))),
             _ => unreachable!(),
         }
     }

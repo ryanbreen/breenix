@@ -115,11 +115,11 @@ fn run(argv: impl Iterator<Item = std::ffi::OsString>) -> io::Result<()> {
             b"-s" => sun = true,
             b"-c" if csh.is_none() => csh = Some(true),
             b"-u" if csh.is_none() => csh = Some(false),
-            b"-v" => {
+            b"-v" | b"--version" => {
                 return writeln!(
                     io::stdout(),
-                    "resize (Breenix Wonderland) {}",
-                    env!("CARGO_PKG_VERSION")
+                    "{}",
+                    bu_diag::version_line("resize", env!("CARGO_PKG_VERSION"))
                 )
             }
             b"--help" => return writeln!(io::stdout(), "{USAGE}"),

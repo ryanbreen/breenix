@@ -44,7 +44,11 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
             "version" => {
                 return bu_sys::finish(
                     "run-parts",
-                    writeln!(io::stdout(), "run-parts {}", env!("CARGO_PKG_VERSION")),
+                    writeln!(
+                        io::stdout(),
+                        "{}",
+                        bu_diag::version_line("run-parts", env!("CARGO_PKG_VERSION"))
+                    ),
                 )
             }
             _ => (),

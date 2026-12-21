@@ -3,6 +3,7 @@ use std::{ffi::OsString, io::Write, process::ExitCode};
 pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     run(
         "ldd",
+        env!("CARGO_PKG_VERSION"),
         argv,
         &[
             Spec::new("verbose", Some('v'), Arg::Flag),
@@ -72,6 +73,8 @@ struct Library {
     inherited: Search,
     imports: Vec<Vec<u8>>,
     exports: Vec<Vec<u8>>,
+    versions: Vec<(Vec<u8>, Vec<u8>)>,
+    provides: HashSet<Vec<u8>>,
 }
 fn inspect(e: &Elf, path: &Path, parents: &[PathBuf], a: &Args) -> Result<Library> {
     let entries = e.dynamic().map_err(bad)?;
@@ -147,7 +150,20 @@ fn inspect(e: &Elf, path: &Path, parents: &[PathBuf], a: &Args) -> Result<Librar
             }
         }
     }
+    let mut versions = Vec::new();
+    let mut provides = HashSet::new();
+    if a.has("verbose") {
+        let info = e.versions().map_err(bad)?;
+        for need in info.needs {
+            for item in need.requirements {
+                versions.push((need.file.to_vec(), item.name.to_vec()));
+            }
+        }
+        provides.extend(info.definitions.iter().map(|d| d.name.to_vec()));
+    }
     Ok(Library {
+        versions,
+        provides,
         needed,
         paths,
         inherited,
@@ -179,16 +195,34 @@ fn execute(a: &Args, w: &mut dyn Write) -> Result {
         if root.needed.is_empty() && interpreter.is_none() && !a.has("unused") {
             writeln!(w, "\tstatically linked")?
         }
+        if !a.has("unused")
+            && interpreter.is_some_and(|p| {
+                p.rsplit(|&b| b == b'/')
+                    .next()
+                    .is_some_and(|name| name.starts_with(b"ld-linux-"))
+            })
+        {
+            writeln!(w, "\tlinux-vdso.so.1")?;
+        }
+        let mut reports = Vec::new();
+        let mut libraries = HashMap::new();
         let mut seen = HashSet::new();
         let mut definitions = HashMap::new();
         let mut refs = vec![];
         let mut direct = vec![];
         let mut queue = VecDeque::from([(path, root)]);
         while let Some((owner, lib)) = queue.pop_front() {
-            if a.has("verbose") {
-                write!(w, "\n\t")?;
-                w.write_all(owner.as_os_str().as_bytes())?;
-                writeln!(w, ":")?
+            if !lib.versions.is_empty() {
+                let label = if seen.is_empty() {
+                    if file.contains(&b'/') {
+                        file.to_vec()
+                    } else {
+                        [b"./".as_slice(), file].concat()
+                    }
+                } else {
+                    owner.as_os_str().as_bytes().to_vec()
+                };
+                reports.push((label, lib.versions));
             }
             for name in lib.exports {
                 definitions.entry(name).or_insert_with(|| owner.clone());
@@ -203,7 +237,12 @@ fn execute(a: &Args, w: &mut dyn Write) -> Result {
                 }
                 let dep = Path::new(OsStr::from_bytes(&name));
                 let mut found = None;
-                let candidates = if name.contains(&b'/') {
+                let loader = interpreter.filter(|path| {
+                    name == *path || Some(name.as_slice()) == path.rsplit(|&b| b == b'/').next()
+                });
+                let candidates = if let Some(path) = loader {
+                    vec![PathBuf::from(OsStr::from_bytes(path))]
+                } else if name.contains(&b'/') {
                     vec![dep.to_owned()]
                 } else {
                     lib.paths.iter().map(|p| p.join(dep)).collect()
@@ -221,7 +260,13 @@ fn execute(a: &Args, w: &mut dyn Write) -> Result {
                     if child.machine != e.machine || child.kind != 3 {
                         continue;
                     }
-                    let childlib = inspect(&child, &path, &lib.inherited, a)?;
+                    let mut childlib = inspect(&child, &path, &lib.inherited, a)?;
+                    if a.has("verbose") {
+                        libraries.insert(
+                            name.clone(),
+                            (path.clone(), std::mem::take(&mut childlib.provides)),
+                        );
+                    }
                     queue.push_back((path.clone(), childlib));
                     if first {
                         direct.push(path.clone())
@@ -229,10 +274,7 @@ fn execute(a: &Args, w: &mut dyn Write) -> Result {
                     found = Some(path);
                     break;
                 }
-                let loader = interpreter.is_some_and(|path| {
-                    name == path || Some(name.as_slice()) == path.rsplit(|&b| b == b'/').next()
-                });
-                if !a.has("unused") && !loader {
+                if !a.has("unused") && loader.is_none() {
                     write!(w, "\t")?;
                     w.write_all(&name)?;
                     write!(w, " => ")?;
@@ -249,6 +291,28 @@ fn execute(a: &Args, w: &mut dyn Write) -> Result {
             write!(w, "\t")?;
             w.write_all(path)?;
             writeln!(w)?;
+        }
+        if !a.has("unused") && !reports.is_empty() {
+            writeln!(w, "\n\tVersion information:")?;
+            for (owner, requirements) in reports {
+                write!(w, "\t")?;
+                w.write_all(&owner)?;
+                writeln!(w, ":")?;
+                for (name, version) in requirements {
+                    write!(w, "\t\t")?;
+                    w.write_all(&name)?;
+                    write!(w, " (")?;
+                    w.write_all(&version)?;
+                    write!(w, ") => ")?;
+                    match libraries.get(&name) {
+                        Some((path, provided)) if provided.contains(&version) => {
+                            w.write_all(path.as_os_str().as_bytes())?
+                        }
+                        _ => write!(w, "not found")?,
+                    }
+                    writeln!(w)?;
+                }
+            }
         }
         let mut used = HashSet::new();
         for (owner, name) in refs {

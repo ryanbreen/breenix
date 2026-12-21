@@ -1,0 +1,9 @@
+In archive pair.a:
+
+long-library-name.o:     file format elf64-littleaarch64
+rw-r--r-- 0/0    584 Jan  1 00:00 1970 long-library-name.o
+
+
+main.o:     file format elf64-littleaarch64
+rw-r--r-- 0/0    928 Jan  1 00:00 1970 main.o
+

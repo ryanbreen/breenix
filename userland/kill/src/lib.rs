@@ -88,7 +88,10 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
             }
             b"--version" | b"-V" => {
                 let mut out = bu_diag::Reports::default();
-                out.line(format_args!("kill {}", env!("CARGO_PKG_VERSION")));
+                out.line(format_args!(
+                    "{}",
+                    bu_diag::version_line("kill", env!("CARGO_PKG_VERSION"))
+                ));
                 return out.finish(&bu_diag::Diagnostics("kill"), ExitCode::SUCCESS);
             }
             b"-s" | b"--signal" => words.next().unwrap_or_default(),

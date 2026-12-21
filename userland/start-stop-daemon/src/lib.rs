@@ -48,8 +48,8 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
                     "start-stop-daemon",
                     writeln!(
                         io::stdout(),
-                        "start-stop-daemon {}",
-                        env!("CARGO_PKG_VERSION")
+                        "{}",
+                        bu_diag::version_line("start-stop-daemon", env!("CARGO_PKG_VERSION"))
                     ),
                 )
             }

@@ -1,11 +1,12 @@
 [package]
 name = "bits"
-version = "0.1.0"
+version = "0.1.1"
 edition.workspace = true
 license = "MIT OR Apache-2.0"
 publish.workspace = true
 
 [dependencies]
+bu-diag = { path = "../crates/bu-diag" }
 bu-run = { path = "../crates/bu-run" }
 bu-opt = { path = "../crates/bu-opt" }
 bu-sys = { path = "../crates/bu-sys" }

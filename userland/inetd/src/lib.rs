@@ -271,7 +271,11 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     let result = if has("help") || has("usage") {
         writeln!(io::stdout(), "{HELP}")
     } else if has("version") {
-        writeln!(io::stdout(), "inetd {}", env!("CARGO_PKG_VERSION"))
+        writeln!(
+            io::stdout(),
+            "{}",
+            bu_diag::version_line("inetd", env!("CARGO_PKG_VERSION"))
+        )
     } else if has("debug") || has("once") {
         serve(&p.operands, has("debug"), has("once"))
     } else {

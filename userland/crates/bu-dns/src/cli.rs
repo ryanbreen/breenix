@@ -411,7 +411,7 @@ pub fn lookup(tool: Tool, version: &str, argv: impl Iterator<Item = OsString>) -
             Host => "host",
             Nslookup => "nslookup",
         };
-        let result = writeln!(io::stdout(), "{name} (Breenix Wonderland) {version}");
+        let result = writeln!(io::stdout(), "{}", bu_diag::version_line(name, version));
         return ExitCode::from(u8::from(result.is_err()));
     }
     if args.peek().is_some_and(|a| a == "--help") {

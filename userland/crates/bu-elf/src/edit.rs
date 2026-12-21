@@ -6,7 +6,7 @@ use std::{
     io::{Error, Read, Result, Write},
     os::unix::{
         ffi::{OsStrExt, OsStringExt},
-        fs::{MetadataExt, OpenOptionsExt, PermissionsExt, fchown},
+        fs::{fchown, MetadataExt, OpenOptionsExt, PermissionsExt},
     },
     path::Path,
     process::ExitCode,
@@ -38,7 +38,7 @@ fn path(bytes: &[u8]) -> &Path {
 
 fn publish(
     target: &Path,
-    data: &[u8],
+    write: impl FnOnce(&mut fs::File) -> Result<()>,
     meta: &fs::Metadata,
     preserve: bool,
     in_place: bool,
@@ -60,7 +60,7 @@ fn publish(
         .mode(0o600)
         .open(&temp)?;
     let result = (|| {
-        file.write_all(data)?;
+        write(&mut file)?;
 
         if preserve {
             file.set_times(
@@ -101,6 +101,25 @@ fn process(cmd: &str, args: &Args, input: &[u8], dest: &[u8]) -> Result<()> {
     if !meta.is_file() {
         return Err(bad("input is not a regular file"));
     }
+    if cmd == "strip" {
+        match bu_ar::Archive::detect(source, path(input))? {
+            bu_ar::Input::Archive(archive) => {
+                return publish(
+                    path(dest),
+                    |file| {
+                        archive.rewrite(file, |bytes| {
+                            let elf = object(bytes, args)?;
+                            rewrite::transform(&elf, args, true)
+                        })
+                    },
+                    &meta,
+                    args.has("preserve-dates"),
+                    dest == input,
+                )
+            }
+            bu_ar::Input::Object(file) => source = file,
+        }
+    }
     let mut data = Vec::new();
     source.read_to_end(&mut data)?;
     let result = if cmd == "elfedit" {
@@ -108,22 +127,7 @@ fn process(cmd: &str, args: &Args, input: &[u8], dest: &[u8]) -> Result<()> {
     } else if cmd == "objcopy" && args.get("input-target") == Some(b"binary") {
         rewrite::from_binary(&data, input, args)?
     } else {
-        let elf = Elf::parse(&data).map_err(bad)?;
-        let target = match elf.machine {
-            183 => b"elf64-littleaarch64".as_slice(),
-            62 => b"elf64-x86-64",
-            _ => return Err(bad("unsupported ELF target")),
-        };
-        for key in ["input-target", "target", "output-target"] {
-            if let Some(t) = args.get(key) {
-                if t != target
-                    && t != b"elf64-little"
-                    && !(t == b"binary" && key == "output-target")
-                {
-                    return Err(bad("unsupported object format"));
-                }
-            }
-        }
+        let elf = object(&data, args)?;
         let bytes = rewrite::transform(&elf, args, cmd == "strip")?;
         for item in args.values("dump-section") {
             let (section, out) = rewrite::pair(item)?;
@@ -133,7 +137,7 @@ fn process(cmd: &str, args: &Args, input: &[u8], dest: &[u8]) -> Result<()> {
             if out == input || out == dest {
                 return Err(bad("dump path is also an object operand"));
             }
-            publish(path(out), sec.data, &meta, false, false)?;
+            publish(path(out), |f| f.write_all(sec.data), &meta, false, false)?;
         }
         bytes
     };
@@ -144,11 +148,28 @@ fn process(cmd: &str, args: &Args, input: &[u8], dest: &[u8]) -> Result<()> {
     }
     publish(
         path(dest),
-        &result,
+        |f| f.write_all(&result),
         &meta,
         args.has("preserve-dates"),
         cmd == "strip" && dest == input,
     )
+}
+
+fn object<'a>(data: &'a [u8], args: &Args) -> Result<Elf<'a>> {
+    let elf = Elf::parse(data).map_err(bad)?;
+    let target = match elf.machine {
+        183 => b"elf64-littleaarch64".as_slice(),
+        62 => b"elf64-x86-64",
+        _ => return Err(bad("unsupported ELF target")),
+    };
+    for key in ["input-target", "target", "output-target"] {
+        if let Some(t) = args.get(key) {
+            if t != target && t != b"elf64-little" && !(t == b"binary" && key == "output-target") {
+                return Err(bad("unsupported object format"));
+            }
+        }
+    }
+    Ok(elf)
 }
 
 fn execute(cmd: &str, version: &str, argv: impl Iterator<Item = OsString>) -> Result<()> {
@@ -168,7 +189,7 @@ fn execute(cmd: &str, version: &str, argv: impl Iterator<Item = OsString>) -> Re
         return writeln!(std::io::stdout().lock(), "Usage: {cmd} {usage}");
     }
     if args.has("version") {
-        return writeln!(std::io::stdout().lock(), "{cmd} (Wonderland) {version}");
+        return bu_diag::print_version(cmd, version);
     }
     if args.has("info") {
         return writeln!(

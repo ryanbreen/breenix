@@ -36,7 +36,13 @@ fn run(args: impl Iterator<Item = OsString>) -> io::Result<()> {
         };
         match key {
             "help" => return writeln!(io::stdout(), "{HELP}"),
-            "version" => return writeln!(io::stdout(), "setterm {}", env!("CARGO_PKG_VERSION")),
+            "version" => {
+                return writeln!(
+                    io::stdout(),
+                    "{}",
+                    bu_diag::version_line("setterm", env!("CARGO_PKG_VERSION"))
+                )
+            }
             "term" => term = Some(value.ok_or_else(invalid)?),
             _ => options.push((key.to_owned(), value)),
         }

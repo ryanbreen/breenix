@@ -47,6 +47,24 @@
         "symbol.o"
       ],
       "fixture": "input"
+    },
+    {
+      "id": "archive",
+      "source": "gnu",
+      "argv": [
+        "-t",
+        "pair.a"
+      ],
+      "fixture": "archive"
+    },
+    {
+      "id": "members",
+      "source": "gnu",
+      "argv": [
+        "-A",
+        "pair.a"
+      ],
+      "fixture": "archive"
     }
   ]
 }

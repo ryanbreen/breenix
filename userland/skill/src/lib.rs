@@ -80,7 +80,9 @@ fn run(nice: bool, version: &str, argv: impl Iterator<Item = OsString>) -> io::R
                     let action = if nice { "[+N|-N]" } else { "[-SIGNAL]" };
                     return writeln!(out, "Usage: {cmd} {action} {HELP}");
                 }
-                b"-V" | b"--version" => return writeln!(out, "{cmd} {version}"),
+                b"-V" | b"--version" => {
+                    return writeln!(out, "{}", bu_diag::version_line(cmd, version))
+                }
                 b"-n" | b"--no-action" if attached.is_none() => {
                     dry = true;
                     continue;

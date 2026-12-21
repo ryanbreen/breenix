@@ -3,8 +3,10 @@ use std::{ffi::OsString, io::Write, process::ExitCode};
 pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     run(
         "readelf",
+        env!("CARGO_PKG_VERSION"),
         argv,
         &[
+            Spec::new("archive-index", Some('c'), Arg::Flag),
             Spec::new("file-header", Some('h'), Arg::Flag),
             Spec::new("program-headers", Some('l'), Arg::Flag),
             Spec::new("segments", None, Arg::Flag),
@@ -36,24 +38,47 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
   -h, -l, -S, -e   file, program, section, or all headers
   -s, --dyn-syms   symbol tables or dynamic symbols
   -d, -r, -n       dynamic entries, relocations, or notes
+  -c               list the archive index and member offsets
+  -V               symbol versions, definitions, and requirements
   -x SEC, -p SEC   hexadecimal bytes or strings by section name or number
   -W, -C           wide columns or decoded C++ names"#,
         execute,
     )
 }
 
-use bu_elf::{string, Section};
+use bu_elf::{string, versions::Versions, Section};
+mod version;
 fn execute(a: &Args, w: &mut dyn Write) -> Result {
     if a.0.operands.is_empty() || a.0.options.is_empty() {
         return Err(bad("select an operation and a file"));
     }
-    each(a, w, |e, path, w| {
-        if a.0.operands.len() > 1 {
+    let report = if a.has("archive-index") {
+        ArchiveReport::Index
+    } else {
+        ArchiveReport::None
+    };
+    objects(a, w, report, |e, path, archive, w| {
+        if archive.is_some() || a.0.operands.len() > 1 {
             write!(w, "\nFile: ")?;
-            w.write_all(path)?;
-            writeln!(w)?
+            if let Some((outer, _)) = archive {
+                w.write_all(outer)?;
+                write!(w, "(")?;
+                w.write_all(path)?;
+                writeln!(w, ")")?
+            } else {
+                w.write_all(path)?;
+                writeln!(w)?
+            }
         }
         let all = a.has("all");
+        let versions = if all
+            || a.last(&["relocs", "syms", "symbols", "dyn-syms", "version-info"])
+                .is_some()
+        {
+            e.versions().map_err(bad)?
+        } else {
+            Default::default()
+        };
         let headers = all || a.has("headers");
         let wide = a.has("wide");
         if headers || a.has("file-header") {
@@ -83,7 +108,7 @@ fn execute(a: &Args, w: &mut dyn Write) -> Result {
             let mut found = false;
             for s in e.sections.iter().filter(|s| matches!(s.kind, 4 | 9)) {
                 found = true;
-                relocs(e, s, w, wide)?
+                relocs(e, s, w, wide, &versions)?
             }
             if !found {
                 writeln!(w, "\nThere are no relocations in this file.")?
@@ -103,24 +128,12 @@ fn execute(a: &Args, w: &mut dyn Write) -> Result {
         if all || a.has("symbols") || a.has("syms") || a.has("dyn-syms") {
             for s in &e.sections {
                 if s.kind == 11 || s.kind == 2 && (all || a.has("symbols") || a.has("syms")) {
-                    symbols(a, e, s, w)?
+                    symbols(a, e, s, w, &versions)?
                 }
             }
         }
         if all || a.has("version-info") {
-            if let Some(s) = e.section(b".gnu.version") {
-                writeln!(
-                    w,
-                    "\nVersion symbols section '.gnu.version' contains {} entries:",
-                    s.size / 2
-                )?;
-                for v in s.data.chunks_exact(2) {
-                    write!(w, " {:4x}", u16::from_le_bytes([v[0], v[1]]))?
-                }
-                writeln!(w)?
-            } else {
-                writeln!(w, "\nNo version information found in this file.")?
-            }
+            version::report(e, &versions, w)?;
         }
         for opt in &a.0.options {
             if matches!(opt.name, "string-dump" | "hex-dump") {
@@ -268,9 +281,9 @@ fn sections(e: &Elf, w: &mut dyn Write, wide: bool, headers: bool) -> Result {
             18 => "SYMTAB SECTION INDICES",
             19 => "RELR",
             0x6ffffff6 => "GNU_HASH",
-            0x6fffffff => "VERSYM",
-            0x6ffffffe => "VERNEED",
-            0x6ffffffd => "VERDEF",
+            bu_elf::versions::VERSYM => "VERSYM",
+            bu_elf::versions::VERNEED => "VERNEED",
+            bu_elf::versions::VERDEF => "VERDEF",
             _ => "UNKNOWN",
         };
         let fl: String = [
@@ -311,7 +324,7 @@ fn sections(e: &Elf, w: &mut dyn Write, wide: bool, headers: bool) -> Result {
   D (mbind), p (processor specific)"
     )
 }
-fn symbols(a: &Args, e: &Elf, s: &Section, w: &mut dyn Write) -> Result {
+fn symbols(a: &Args, e: &Elf, s: &Section, w: &mut dyn Write, versions: &Versions) -> Result {
     let syms = e.symbols(s).map_err(bad)?;
     write!(w, "\nSymbol table '")?;
     w.write_all(s.name)?;
@@ -368,17 +381,37 @@ fn symbols(a: &Args, e: &Elf, s: &Section, w: &mut dyn Write) -> Result {
         } else {
             raw
         };
-        if !a.has("wide") && name.len() > 21 {
-            w.write_all(&name[..16])?;
-            w.write_all(b"[...]")?
-        } else {
-            w.write_all(name)?
+        let mut suffix = Vec::new();
+        if let Some(v) = versions.symbol(s, i) {
+            if sym.shndx != 0xfff1 || v.name != raw {
+                v.suffix(&mut suffix, true);
+            }
         }
+        symbol_name(w, name, &suffix, a.has("wide"))?;
         writeln!(w)?
     }
     Ok(())
 }
-fn relocs(e: &Elf, s: &Section, w: &mut dyn Write, wide: bool) -> Result {
+fn symbol_name(w: &mut dyn Write, name: &[u8], suffix: &[u8], wide: bool) -> Result {
+    let available = 21usize.saturating_sub(suffix.len());
+    if !wide && name.len() > available {
+        w.write_all(&name[..available.saturating_sub(5)])?;
+        w.write_all(b"[...]")?
+    } else {
+        w.write_all(name)?
+    }
+    w.write_all(suffix)?;
+    Ok(())
+}
+
+#[test]
+fn long_version_suffix_limits_short_names() {
+    let mut out = Vec::new();
+    symbol_name(&mut out, b"errno", b"@GLIBC_PRIVATE (18)", false).unwrap();
+    assert_eq!(out, b"[...]@GLIBC_PRIVATE (18)");
+}
+
+fn relocs(e: &Elf, s: &Section, w: &mut dyn Write, wide: bool, versions: &Versions) -> Result {
     let rows = e.relocations(s).map_err(bad)?;
     write!(w, "\nRelocation section '")?;
     w.write_all(s.name)?;
@@ -410,7 +443,16 @@ fn relocs(e: &Elf, s: &Section, w: &mut dyn Write, wide: bool) -> Result {
                 e.section_name(sym.shndx)
             } else {
                 sym.name
-            })?
+            })?;
+            if let Some(v) = versions.symbol(&e.sections[s.link as usize], (r.info >> 32) as usize)
+            {
+                let mut suffix = Vec::new();
+                v.suffix(&mut suffix, false);
+                w.write_all(&suffix)?;
+            }
+        } else if let Some(n) = r.addend {
+            writeln!(w, "{:width$}{n:x}", "", width = if wide { 19 } else { 18 })?;
+            continue;
         }
         if let Some(n) = r.addend {
             write!(

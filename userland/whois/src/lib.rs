@@ -145,7 +145,10 @@ fn run(args: &[OsString]) -> io::Result<()> {
     for opt in parsed.options {
         match opt.name {
             "version" => {
-                println!("whois (Breenix Wonderland) {}", env!("CARGO_PKG_VERSION"));
+                println!(
+                    "{}",
+                    bu_diag::version_line("whois", env!("CARGO_PKG_VERSION"))
+                );
                 return Ok(());
             }
             "help" | "usage" => {

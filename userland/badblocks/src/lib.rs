@@ -255,8 +255,8 @@ fn run(args: &[OsString], stdout: &mut impl Write) -> Result<()> {
     if args.first().is_some_and(|arg| arg == "--version") {
         return writeln!(
             stdout,
-            "badblocks (Breenix Wonderland) {}",
-            env!("CARGO_PKG_VERSION")
+            "{}",
+            bu_diag::version_line("badblocks", env!("CARGO_PKG_VERSION"))
         );
     }
     // Do not let long-option abbreviation turn a typo into a write test.

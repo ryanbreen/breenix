@@ -35,7 +35,13 @@ fn run(argv: impl Iterator<Item = std::ffi::OsString>) -> io::Result<bool> {
                 return Ok(true);
             }
             b"--version" | b"-V" => {
-                bu_diag::stdout(|out| writeln!(out, "pidof {}", env!("CARGO_PKG_VERSION")))?;
+                bu_diag::stdout(|out| {
+                    writeln!(
+                        out,
+                        "{}",
+                        bu_diag::version_line("pidof", env!("CARGO_PKG_VERSION"))
+                    )
+                })?;
                 return Ok(true);
             }
             _ if !a.starts_with(b"-") || a == b"-" => {

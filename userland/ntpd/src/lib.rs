@@ -277,6 +277,7 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
             Spec::new("panicgate", Some('g'), Arg::Flag),
             Spec::new("nofork", Some('n'), Arg::Flag),
             Spec::new("help", None, Arg::Flag),
+            Spec::new("version", None, Arg::Flag),
         ],
         &args,
     );
@@ -298,6 +299,7 @@ fn run(args: &[OsString], options: bu_opt::Parsed<'_>) -> io::Result<()> {
     for opt in options.options {
         match opt.name {
             "help" => return writeln!(io::stdout(), "{HELP}"),
+            "version" => return bu_diag::print_version("ntpd", env!("CARGO_PKG_VERSION")),
             "configfile" => path = opt.value.unwrap(),
             "quit" => quit = true,
             "panicgate" => gate = true,

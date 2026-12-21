@@ -85,6 +85,35 @@
         "symbol.o"
       ],
       "fixture": "input"
+    },
+    {
+      "id": "archive",
+      "source": "gnu",
+      "argv": [
+        "-s",
+        "pair.a"
+      ],
+      "fixture": "archive"
+    },
+    {
+      "id": "versions",
+      "source": "gnu",
+      "argv": [
+        "-dWrV",
+        "--dyn-syms",
+        "demo",
+        "libpair.so"
+      ],
+      "fixture": "versions"
+    },
+    {
+      "id": "index",
+      "source": "gnu",
+      "argv": [
+        "-c",
+        "pair.a"
+      ],
+      "fixture": "archive"
     }
   ]
 }

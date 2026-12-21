@@ -35,6 +35,9 @@ pub struct Options {
     filters: Vec<(u8, Vec<u8>)>,
 }
 
+static VERSION: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| bu_diag::version_line("ps", env!("CARGO_PKG_VERSION")));
+
 const HELP: &str = "Usage: ps [aux | -ef | -eo FIELDS] [SELECTION] [--sort KEY,...]
 -L or -T list tasks    m or -m include process summaries    H show each task
 -q PID,... read only these processes, in order
@@ -245,7 +248,7 @@ impl Options {
             if key.starts_with(b"--") {
                 match key {
                     b"--help" => opt.info = Some(HELP),
-                    b"--version" => opt.info = Some(concat!("ps ", env!("CARGO_PKG_VERSION"))),
+                    b"--version" => opt.info = Some(VERSION.as_str()),
                     b"--quick-pid" => opt.quick_list(take()?)?,
                     b"--date-format" => opt.date = Some(take()?.to_vec()),
                     b"--signames" => opt.signames = true,
@@ -416,7 +419,7 @@ impl Options {
                         opt.filter(kind, list)?;
                         break;
                     }
-                    (_, b'V') => opt.info = Some(concat!("ps ", env!("CARGO_PKG_VERSION"))),
+                    (_, b'V') => opt.info = Some(VERSION.as_str()),
                     (true, b'L' | b'T') => {
                         opt.threads = true;
                         task_column = Some(if flag == b'T' { "spid" } else { "lwp" });

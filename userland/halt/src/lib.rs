@@ -1,3 +1,3 @@
 pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> std::process::ExitCode {
-    reboot::run("halt", argv)
+    reboot::run("halt", env!("CARGO_PKG_VERSION"), argv)
 }
