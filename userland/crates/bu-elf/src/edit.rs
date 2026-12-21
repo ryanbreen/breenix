@@ -92,6 +92,10 @@ fn publish(
 }
 
 fn process(cmd: &str, args: &Args, input: &[u8], dest: &[u8]) -> Result<()> {
+    // Reject FIFOs before opening them, then bind ownership to the actual input.
+    if !fs::metadata(path(input))?.is_file() {
+        return Err(bad("input is not a regular file"));
+    }
     let mut source = fs::File::open(path(input))?;
     let meta = source.metadata()?;
     if !meta.is_file() {
