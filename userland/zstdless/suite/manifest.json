@@ -19,6 +19,7 @@
       ],
       "source": "gnu",
       "fixture": "flags"
-    }
+    },
+    {"id": "missing", "argv": ["absent.zst"], "source": "gnu"}
   ]
 }

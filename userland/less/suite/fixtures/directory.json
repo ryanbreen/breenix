@@ -1,0 +1,9 @@
+{
+  "entries": [
+    {
+      "kind": "directory",
+      "path": "sub",
+      "mode": "0755"
+    }
+  ]
+}

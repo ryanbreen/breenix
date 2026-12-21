@@ -52,6 +52,8 @@
         "text.zst"
       ],
       "fixture": "file"
-    }
+    },
+    {"id": "missing", "argv": ["absent.zst"], "source": "gnu"},
+    {"id": "unsupported", "argv": ["-c"], "source": "gnu"}
   ]
 }

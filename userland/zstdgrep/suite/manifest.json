@@ -52,6 +52,7 @@
       ],
       "source": "gnu",
       "fixture": "find"
-    }
+    },
+    {"id": "missing", "argv": ["x", "absent.zst"], "source": "gnu"}
   ]
 }
