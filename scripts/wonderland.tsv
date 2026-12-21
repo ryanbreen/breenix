@@ -7,12 +7,28 @@
 #               import never writes it, and Wonderland must not contain it. Each owned
 #               package directory is a member in userland/Cargo.breenix.toml.
 #   generated   A file the import writes from Wonderland's copy and Breenix's overlay.
+# The carve, outside the roots, until the cut (the cutover removes these rows with the
+# paths they name). Wonderland's first commit takes the roots, less the owned and
+# generated rows, and the moves and copies rows (--carve-paths). The cut deletes the
+# moves and retires rows from Breenix (--cut-paths). --carve-check lists what either
+# side would still read from the other.
+#   moves       Wonderland's file or directory; Breenix deletes it at the cut.
+#   copies      A file both repositories keep a copy of; the guard with --repo holds it to
+#               Wonderland's file at the pin (DEV-602(2)(a)). With a source between the path
+#               and the note (kind, path, source, note), the path is Wonderland's copy
+#               under a root of a Breenix file outside the carve, which a Wonderland test
+#               reads; the guard holds the copy equal to the source, and the row outlives
+#               the cut. --cut deletes the lines of Breenix's copies that end in
+#               `# wonderland: cut`.
+#   retires     A Breenix file or directory the cut deletes without moving it.
+#   stays       A Breenix file or directory outside the roots that stays in Breenix
+#               alone (plan section 2.4), named so that no moves row takes it.
 repository	https://github.com/ryanbreen/wonderland	Breenix Wonderland, consumed at a pinned commit
 root	userland/	the commands, their crates, man pages, and suites
 root	libs/libvt/	the terminal emulator breplay plays records through
 owned	userland/bbench/	Breenix's benchmark rig
-owned	userland/bsshd/	Breenix's SSH server
 owned	userland/btest/	Breenix's guest test runner
+owned	userland/crates/breenix-versions/	Breenix's own programs' version check (its overlay version table)
 owned	userland/crates/bsh/	the shell's suite adapter
 owned	userland/demos/	the demos' adapter
 owned	userland/init/	Breenix's PID 1
@@ -23,3 +39,46 @@ owned	userland/Cargo.breenix.toml	Breenix's overlay: owned members and Breenix's
 owned	userland/WONDERLAND	the pin: Wonderland's commit and the digest of the imported files
 generated	userland/Cargo.toml	Wonderland's manifest, with the overlay merged in
 generated	userland/Cargo.lock	cargo generate-lockfile --offline
+moves	tools/breplay/	replays the suites on macOS, Linux, and FreeBSD
+moves	tools/bcapture/	captures the reference tools' output
+moves	docs/portable/	building, testing, and releasing the portable userland
+moves	scripts/release-page.py	the release page
+moves	scripts/freebsd-chroot-jail.sh	the FreeBSD replay jail that docs/portable/freebsd-vm.md sets up
+moves	scripts/freebsd-seed.py	seeds the FreeBSD replay VM
+moves	scripts/freebsd-vm.sh	starts the FreeBSD replay VM
+moves	tests/outside/	outside test data
+moves	tests/fixtures/release-page/	release page fixtures
+moves	tests/release_page_test.py	release-page.py's tests
+moves	tests/release_records_test.py	release_records.py's tests
+moves	tests/outside_sources_test.py	the outside data's sources
+moves	tests/userland_spill_sample.py	a spill sample of the userland
+moves	tests/clear_command_test.py	clear's tests
+moves	tests/freebsd-chroot-jail.sh	scripts/freebsd-chroot-jail.sh's test
+moves	tests/freebsd-jail-access.sh	the FreeBSD jail's access test
+moves	tests/standalone_tools_test.py	what breplay and bcapture reach outside Wonderland
+copies	scripts/host_safety.py	guards native execution; breplay runs it on every macOS and FreeBSD replay
+copies	scripts/host_safety.sh	host_safety.py's shell entry
+copies	scripts/bump-versions.py	raises versions before a pin; Breenix's copy compares box drift
+copies	tests/bump_versions_test.py	bump-versions.py's tests
+copies	docs/userland-versions.md	versions and the bump
+copies	scripts/release_records.py	the saved replay and acid records: Breenix's shell-acid.py and Wonderland's release-page.py import it (DEV-601(2)(b))
+copies	scripts/speedbench-rows.tsv	speedbench's row table: Breenix's speedbench runs it and Wonderland's release-page.py scores it (DEV-601(2)(c))
+copies	userland/crates/bu-tls/tests/data/ca-certificates.der	libs/libbreenix/src/x509/ca-certificates.der	bu-tls's bundled_anchors test reads the guest's CA bundle
+copies	userland/crates/bu-sudoers/tests/data/install-layout.sh	scripts/install-layout.sh	bu-sudoers's policy test reads the stock policy the image installs
+copies	libs/libvt/tests/data/vt_scripts.rs	userspace/programs/src/vt_script_test/scripts.rs	libvt's vt_scripts test plays the guest's VT scripts
+copies	userland/vmstat/tests/data/reports.rs	kernel/src/fs/procfs/reports.rs	vmstat's tests parse the kernel's procfs report format
+copies	userland/crates/bu-shadow/tests/data/accounts.md	docs/users/accounts.md	bu-shadow's manual_restore.py runs the guide's restore blocks (DEV-601(2)(e))
+retires	scripts/portable-mirror.py	the retired mirror; Wonderland is upstream
+retires	scripts/portable-mirror/	the retired mirror's files
+retires	tests/portable_mirror_test.py	the retired mirror's tests
+retires	tests/wonderland_carve_test.py	the carve's checks on these rows, which hold only until the cut
+stays	tools/speedbench/	the speed rows; it builds and reads the Breenix kernel (DEV-600(3)(a))
+stays	scripts/shell-acid.py	runs the shell acid battery against psh, on Breenix through bdev (DEV-600(3)(a))
+stays	tests/shell-acid/	the shell acid battery, which drives psh on the Breenix guest (DEV-601(2)(a))
+stays	docs/shell-acid/	the shell acid battery's notes (DEV-601(2)(a))
+stays	tests/shell_acid_test.py	shell-acid.py's tests (DEV-601(2)(a))
+stays	tests/bump_versions_btest_test.py	bump-versions.py's rule for Breenix's btest, which reads btest's source (DEV-601(2)(e))
+stays	scripts/release_records_guest.py	the guest conversion: it reads the guest build record and the Breenix checkout that built it (DEV-602(2)(c))
+stays	scripts/options-breenix.tsv	the option rows of the commands Breenix owns, which the shared inventory leaves out; the guest conversion reads it alongside that inventory (DEV-605(2)(b))
+stays	tests/release_records_guest_test.py	release_records_guest.py's tests, and the shared copy's check for Breenix paths (DEV-602(2)(c))
+stays	scripts/gen-unicode-tables.py	writes libbreenix-libc's Unicode tables

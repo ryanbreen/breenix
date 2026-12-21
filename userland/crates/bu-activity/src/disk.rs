@@ -205,6 +205,7 @@ pub(super) fn run(o: &Args, w: &mut impl Write) -> Result<()> {
                     .filter(|(k, _)| k.starts_with(b"cpu"))
                     .count()
                     .saturating_sub(1),
+                &live_system()?,
             )?
         }
         if i > 0 || !skip {

@@ -1,4 +1,5 @@
 //! vmstat(8) reports from proc_stat(5), proc_vmstat(5) and proc_meminfo(5).
+#![forbid(unsafe_code)]
 use bu_proc::{Counters, Proc};
 use bu_time::{Timestamp, Zone};
 use std::{

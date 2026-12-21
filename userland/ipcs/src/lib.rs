@@ -1,4 +1,5 @@
 //! ipcs(1)
+#![forbid(unsafe_code)]
 use bu_sys::sysinfo::{ipc_ctl, ipc_entries, Ipc, Query};
 fn kind(tag: &str) -> Ipc {
     match tag {

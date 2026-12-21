@@ -77,6 +77,27 @@ impl Client {
                     Ok(())
                 })
             }
+            ("tftpd", "upload") => {
+                // RFC 1350: a write request for a file that does not exist,
+                // one short DATA block, and the file holding its bytes.
+                let dir = cmd.get_current_dir().ok_or(io::ErrorKind::InvalidInput)?;
+                let target = dir.join("new");
+                let server = UdpSocket::bind((LOCAL, 0))?;
+                let addr = server.local_addr()?;
+                cmd.stdin(OwnedFd::from(server));
+                thread::spawn(move || {
+                    let client = UdpSocket::bind((LOCAL, 0))?;
+                    client.set_read_timeout(Some(LIMIT))?;
+                    client.send_to(b"\0\x02new\0octet\0", addr)?;
+                    let mut buf = [0; 516];
+                    let (n, peer) = client.recv_from(&mut buf)?;
+                    check(peer.ip() == LOCAL && peer != addr && buf[..n] == [0, 4, 0, 0])?;
+                    client.send_to(b"\0\x03\0\x01up\xff\n", peer)?;
+                    let (n, source) = client.recv_from(&mut buf)?;
+                    check(peer == source && buf[..n] == [0, 4, 0, 1])?;
+                    check(fs::read(&target)? == b"up\xff\n")
+                })
+            }
             ("ftpd" | "telnetd", "refusal") => {
                 let ftp = program == "ftpd";
                 let listener = TcpListener::bind((LOCAL, 0))?;

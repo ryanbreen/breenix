@@ -1,4 +1,5 @@
 //! slabtop(1) on slabinfo(5) 2.1 records.
+#![forbid(unsafe_code)]
 use bu_opt::{Arg, Parsed, Spec};
 use bu_screen::{Event, InputMode, Screen, Terminal};
 use std::{

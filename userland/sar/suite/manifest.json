@@ -22,6 +22,37 @@
       ],
       "source": "gnu",
       "fixture": "snapshot"
+    },
+    {
+      "id": "cpu-memory",
+      "argv": [
+        "-u",
+        "-r",
+        "-f",
+        "sample"
+      ],
+      "source": "manual",
+      "fixture": "history"
+    },
+    {
+      "id": "devices",
+      "argv": [
+        "-d",
+        "-f",
+        "sample"
+      ],
+      "source": "manual",
+      "fixture": "history"
+    },
+    {
+      "id": "restart-only",
+      "argv": [
+        "-u",
+        "-f",
+        "restart"
+      ],
+      "source": "manual",
+      "fixture": "restart"
     }
   ]
 }

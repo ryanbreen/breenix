@@ -1,5 +1,6 @@
 //! lspci(8), pcilib(7). K20 supplies raw configuration bytes and a
 //! separate address-to-driver map (kernel/src/fs/procfs/bus.rs).
+#![forbid(unsafe_code)]
 mod config;
 use bu_opt::{Arg::Flag, Spec};
 use std::{

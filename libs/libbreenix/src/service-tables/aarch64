@@ -7,16 +7,17 @@
 command = /usr/bin/bwm
 give-up = 5 10
 
-# SSH key exchange reads the random pool, so bsshd starts once it is ready.
-[bsshd]
-command = /usr/sbin/bsshd
+# SSH key exchange reads the random pool, so sshd starts once it is ready.
+# -D keeps it in the foreground, where init supervises it.
+[sshd]
+command = /usr/sbin/sshd -D
 needs = entropy
 
 # The loopback SSH check on test images (it reports not-run elsewhere).
 [bssh-oracle]
 command = /sbin/init bssh-oracle
 restart = never
-needs = entropy, bsshd
+needs = entropy, sshd
 
 [blogd]
 command = /usr/sbin/blogd

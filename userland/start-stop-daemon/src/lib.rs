@@ -1,4 +1,7 @@
 //! start-stop-daemon
+#![forbid(unsafe_code)]
+#[cfg(test)]
+mod tests;
 use bu_opt::{Arg, Parsed, Spec};
 use std::{
     ffi::{OsStr, OsString},
@@ -26,6 +29,37 @@ const OPTIONS: &[Spec] = &[
 const HELP:&str="Usage: start-stop-daemon -S|-K [MATCHES] [OPTIONS] [-- ARGS ...]\nRequire every specified match. Use -p PIDFILE, -x EXECUTABLE, -u USER, or -n NAME.\n-S starts a missing service. -K sends TERM. -b detaches, and -m writes the PID.\n-a specifies a separate start program. -t previews, -q quiets, and -o accepts no action.";
 fn bad(s: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, s.to_owned())
+}
+/// A usage error, which the reference follows with a pointer to --help.
+#[derive(Debug)]
+struct Usage(&'static str);
+impl std::fmt::Display for Usage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+impl std::error::Error for Usage {}
+/// The report of a stop that matched no process, naming the most specific selector.
+fn nothing_to_stop(
+    name: Option<&OsStr>,
+    exec: Option<&OsStr>,
+    file: Option<&OsStr>,
+    user: Option<&OsStr>,
+) -> Vec<u8> {
+    let mut line = b"No ".to_vec();
+    if let Some(what) = name.or(exec) {
+        line.extend_from_slice(what.as_bytes());
+    } else if let Some(file) = file {
+        line.extend_from_slice(b"process in pidfile '");
+        line.extend_from_slice(file.as_bytes());
+        line.push(b'\'');
+    } else if let Some(user) = user {
+        line.extend_from_slice(b"process(es) owned by '");
+        line.extend_from_slice(user.as_bytes());
+        line.push(b'\'');
+    }
+    line.extend_from_slice(b" found running; none killed.\n");
+    line
 }
 pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     let args: Vec<_> = argv.skip(1).collect();
@@ -59,7 +93,14 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     match run(parsed) {
         Ok(n) => ExitCode::from(n),
         Err(e) => {
+            let usage = e.get_ref().is_some_and(|e| e.is::<Usage>());
             let _ = writeln!(io::stderr(), "start-stop-daemon: {e}");
+            if usage {
+                let _ = writeln!(
+                    io::stderr(),
+                    "Try 'start-stop-daemon --help' for more information."
+                );
+            }
             ExitCode::from(3)
         }
     }
@@ -124,7 +165,9 @@ fn run(p: Parsed<'_>) -> io::Result<u8> {
         .transpose()?;
     let alone = uid.is_none() && name.is_none() && exec.is_none();
     if alone && file.is_none() {
-        return Err(bad("a match is required"));
+        return Err(io::Error::other(Usage(
+            "need at least one of --exec, --pid, --ppid, --pidfile, --user or --name",
+        )));
     }
     if has("make-pidfile") && file.is_none() {
         return Err(bad("--make-pidfile requires --pidfile"));
@@ -175,15 +218,16 @@ fn run(p: Parsed<'_>) -> io::Result<u8> {
     };
     if start != found.is_empty() {
         if !has("quiet") {
-            writeln!(
-                io::stdout(),
-                "{}",
-                if start {
-                    "already running"
-                } else {
-                    "no matching process found"
-                }
-            )?
+            if start {
+                writeln!(io::stdout(), "already running")?
+            } else {
+                io::stdout().write_all(&nothing_to_stop(
+                    val("name"),
+                    val("exec"),
+                    val("pidfile"),
+                    val("user"),
+                ))?
+            }
         }
         return Ok(u8::from(!has("oknodo")));
     }

@@ -6,7 +6,7 @@ use std::{env, fs, process::Command};
 #[test]
 fn ssh_sets_nodelay_on_the_transport_fd_before_its_first_write() {
     let client = include_str!("../../../userspace/programs/src/bssh.rs");
-    let daemon = include_str!("../../../userland/bsshd/src/bsshd.rs");
+    let daemon = include_str!("../../../userland/sshd/src/server.rs");
     let fixture = include_str!("fixtures/ssh_nodelay.rs")
         .replace(
             "// CLIENT_SETUP",
@@ -20,15 +20,15 @@ fn ssh_sets_nodelay_on_the_transport_fd_before_its_first_write() {
             "// SERVER_ACCEPT",
             between(
                 daemon,
-                "        let mut client_addr = SockAddrIn::default();",
-                "        let client_fd = if let Some(lease)",
+                "        // Take the next connection. A lease then refuses any other peer.\n",
+                "        let client = match &mut lease {",
             ),
         )
         .replace(
             "// SERVER_SETUP",
             between(
                 daemon,
-                "fn handle_connection(fd: Fd, peer: Ipv4Addr, host_key: &HostKey) {",
+                "fn handle_connection(client: TcpStream, peer: Ipv4Addr, host_key: &HostKey, pubkey: bool) {",
                 "    let account = match",
             ),
         );

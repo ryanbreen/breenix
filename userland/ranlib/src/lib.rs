@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 use std::{ffi::OsString, os::unix::ffi::OsStrExt, process::ExitCode};
 pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     let mut files = vec![];

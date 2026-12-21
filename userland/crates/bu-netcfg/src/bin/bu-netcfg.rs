@@ -1,4 +1,5 @@
 //! Exercise both record boundaries and byte order on the guest.
+#![forbid(unsafe_code)]
 use bu_netcfg::*;
 fn main() {
     let r = Route::parse(b"en\xff 000200C0 010200C0 0003 0 7 33 00FFFFFF 0 0 0").unwrap();

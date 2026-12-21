@@ -115,7 +115,7 @@ class UpgradeSuite:
                                        self.active, self.root + self.active,
                                        self.site['CONSOLE_USER'], self.site['CONSOLE_PASSWORD'])
         try:
-            log = console.service_log('bsshd')
+            log = console.service_log('sshd')
             fingerprint = re.search(r'host key ED25519 (SHA256:[A-Za-z0-9+/]+)', log)[1]
             # Each login gets its own directory: the probe generates its temporary keys there.
             directory = Path(tempfile.mkdtemp(prefix=self.active + '-', dir=self.scratch.name))

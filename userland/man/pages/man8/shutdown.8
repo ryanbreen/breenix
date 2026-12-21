@@ -15,5 +15,9 @@ Use shutdown \-c [MESSAGE...] to cancel a pending countdown.
 During the last five minutes a real countdown creates /run/nologin
 unless it already exists. Cancellation removes only the file it created.
 PID 1 writes the shutdown record when the system stops.
+.PP
+Only root may schedule a transition. Other callers may send an immediate
+warning with \-k and cancel with \-c. A refused request, and \-H or \-P
+without \-h, print the reason and the usage on standard error and exit 1.
 .SH SEE ALSO
 wall(1), halt(8), and init(8)

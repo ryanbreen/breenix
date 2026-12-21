@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 mod command;
 use bu_proc::Proc;
 use bu_sys::signal::SIGKILL;

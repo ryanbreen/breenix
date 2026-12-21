@@ -1,4 +1,5 @@
 //! watchdog(8) device feeder and watchdog.conf(5) timing settings.
+#![forbid(unsafe_code)]
 use bu_opt::{
     Arg::{Flag, Required},
     Spec,
@@ -13,13 +14,14 @@ use std::{
 };
 #[cfg(test)]
 mod tests;
-const HELP:&str="Usage: watchdog [-Fq] [-c FILE] [-t INTERVAL] [-T TIMEOUT] [-X COUNT]\nFeed /dev/watchdog, using seconds for both timers. -F stays in the foreground.\n-c selects the configuration file, -q leaves the device alone, and -X limits feeds.";
+const HELP:&str="Usage: watchdog [-Fq] [-c FILE] [-X COUNT]\nFeed the device named in the configuration file, at its interval and timeout in seconds.\n-F stays in the foreground, -c selects the configuration file, -q leaves the device alone,\nand -X limits feeds.";
+const DEFAULT_CONFIG: &str = "/etc/watchdog.conf";
 const OPTIONS: &[Spec] = &[
     Spec::new("foreground", Some('F'), Flag),
     Spec::new("no-action", Some('q'), Flag),
     Spec::new("config-file", Some('c'), Required),
-    Spec::new("interval", Some('t'), Required),
-    Spec::new("watchdog-timeout", Some('T'), Required),
+    // Kept only to be refused, as the reference refuses it; -T is no option at all.
+    Spec::short_value("interval", 't'),
     Spec::new("loop-exit", Some('X'), Required),
     Spec::new("help", None, Flag),
     Spec::new("version", None, Flag),
@@ -110,11 +112,19 @@ fn drive(
     // Opening arms the counter. Even a refused SETTIMEOUT needs a magic close.
     result.and(issue(Event::Close).map(|_| ()))
 }
+/// The device refused the request itself: ENOTTY on Linux and Breenix, and
+/// ENODEV for a character device's unknown request on macOS and FreeBSD.
+fn unsupported(error: &io::Error) -> bool {
+    let code = error.raw_os_error();
+    code == Some(bu_sys::errno::ENOTTY)
+        || cfg!(any(target_os = "macos", target_os = "freebsd"))
+            && code == Some(bu_sys::errno::ENODEV)
+}
 fn device(file: &mut File, event: Event) -> io::Result<i32> {
     use std::os::fd::AsFd;
     match event {
         Event::Set(n) => bu_sys::watchdog_ioctl(file.as_fd(), Some(n)).map_err(|error| {
-            if error.raw_os_error() == Some(bu_sys::errno::ENOTTY) {
+            if unsupported(&error) {
                 io::Error::other("device does not support watchdog requests")
             } else {
                 error
@@ -137,8 +147,6 @@ fn run(args: bu_opt::Parsed<'_>, mut opts: Settings) -> io::Result<()> {
     for option in args.options {
         let value = option.value.unwrap_or_default().as_bytes();
         match option.name {
-            "interval" => opts.interval = seconds(value)?,
-            "watchdog-timeout" => opts.timeout = seconds(value)?,
             "loop-exit" => opts.loops = Some(seconds(value)?),
             "foreground" => foreground = true,
             "no-action" => disabled = true,
@@ -197,14 +205,36 @@ fn run(args: bu_opt::Parsed<'_>, mut opts: Settings) -> io::Result<()> {
 }
 pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     let args: Vec<_> = argv.skip(1).collect();
-    let parsed = match bu_opt::getopt_native(OPTIONS, &args) {
-        Ok(p) => p,
-        Err(text) => {
-            let _ = io::stderr()
-                .write_all(&[b"watchdog: ".as_slice(), text.as_bytes(), b"\n"].concat());
-            return ExitCode::FAILURE;
+    // The reference reads its options in order: -t is refused where it
+    // appears, naming the configuration file chosen so far, and any getopt
+    // error before it wins. Both refusals are followed by the usage.
+    let (parsed, result) = bu_opt::getopt_partial(OPTIONS, &args);
+    let mut config = OsStr::new(DEFAULT_CONFIG);
+    let mut refusal = None;
+    for option in &parsed.options {
+        match (option.name, option.value) {
+            ("config-file", Some(path)) => config = path,
+            ("interval", _) => {
+                refusal = Some(
+                    [
+                        b"Option -t is no longer valid, please specify it in ".as_slice(),
+                        config.as_bytes(),
+                        b".",
+                    ]
+                    .concat(),
+                );
+                break;
+            }
+            _ => (),
         }
-    };
+    }
+    if let Some(text) = refusal.or(result
+        .err()
+        .map(|e| [b"watchdog: ".as_slice(), e.as_bytes()].concat()))
+    {
+        let _ = io::stderr().write_all(&[text.as_slice(), b"\n", HELP.as_bytes(), b"\n"].concat());
+        return ExitCode::FAILURE;
+    }
     if parsed.options.iter().any(|o| o.name == "help") {
         return bu_sys::finish("watchdog", writeln!(io::stdout(), "{HELP}"));
     }
@@ -220,7 +250,7 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
         .rev()
         .find(|o| o.name == "config-file")
         .and_then(|o| o.value);
-    let path = config.unwrap_or(OsStr::new("/etc/watchdog.conf"));
+    let path = config.unwrap_or(OsStr::new(DEFAULT_CONFIG));
     let mut opts = Settings::default();
     match File::open(path) {
         Ok(file) => {

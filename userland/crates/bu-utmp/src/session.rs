@@ -1,5 +1,5 @@
 //! The records a session leaves, as utmp(5) describes them: getty marks its
-//! line LOGIN, login and bsshd mark it USER, and the next getty (or bsshd)
+//! line LOGIN, login and sshd mark it USER, and the next getty (or sshd)
 //! marks it DEAD. A refused authentication goes to btmp.
 use super::*;
 

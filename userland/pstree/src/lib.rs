@@ -1,4 +1,5 @@
 //! Process relationships and display modes from pstree(1).
+#![forbid(unsafe_code)]
 use bu_proc::Proc;
 use std::{
     collections::{BTreeMap, BTreeSet},

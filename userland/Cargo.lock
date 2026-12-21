@@ -225,19 +225,21 @@ name = "breenish-js"
 version = "0.1.0"
 
 [[package]]
+name = "breenix-versions"
+version = "0.1.0"
+dependencies = [
+ "bbench",
+ "btest",
+ "init",
+ "setconsole",
+ "setlogcons",
+]
+
+[[package]]
 name = "bsh"
 version = "0.1.0"
 dependencies = [
  "libbsh",
-]
-
-[[package]]
-name = "bsshd"
-version = "0.1.2"
-dependencies = [
- "bu-diag",
- "bu-utmp",
- "libbreenix",
 ]
 
 [[package]]
@@ -615,6 +617,7 @@ dependencies = [
  "sort",
  "split",
  "ss",
+ "sshd",
  "start-stop-daemon",
  "stat",
  "stdbuf",
@@ -1062,7 +1065,6 @@ name = "bu-machine"
 version = "0.1.0"
 dependencies = [
  "bu-sys",
- "libbreenix",
 ]
 
 [[package]]
@@ -1310,14 +1312,12 @@ dependencies = [
  "basename",
  "basenc",
  "battery",
- "bbench",
  "bc",
  "beep",
  "bits",
  "blkid",
  "blockdev",
  "bracket",
- "btest",
  "bunzip2",
  "bzcat",
  "bzip2",
@@ -1461,7 +1461,6 @@ dependencies = [
  "inetd",
  "infocmp",
  "infotocap",
- "init",
  "install",
  "ionice",
  "iostat",
@@ -1620,11 +1619,9 @@ dependencies = [
  "sed",
  "sendmail",
  "seq",
- "setconsole",
  "setfattr",
  "setfont",
  "setkeycodes",
- "setlogcons",
  "setpgid",
  "setsid",
  "setterm",
@@ -1648,6 +1645,7 @@ dependencies = [
  "sort",
  "split",
  "ss",
+ "sshd",
  "start-stop-daemon",
  "stat",
  "stdbuf",
@@ -4837,6 +4835,7 @@ dependencies = [
  "bu-initctl",
  "bu-sys",
  "bu-utmp",
+ "wall",
 ]
 
 [[package]]
@@ -4926,6 +4925,16 @@ dependencies = [
  "bu-diag",
  "bu-inet",
  "bu-proc",
+ "libbreenix",
+]
+
+[[package]]
+name = "sshd"
+version = "0.1.2"
+dependencies = [
+ "bu-diag",
+ "bu-sys",
+ "bu-utmp",
  "libbreenix",
 ]
 
@@ -5149,11 +5158,11 @@ name = "telnetd"
 version = "0.1.1"
 dependencies = [
  "bu-diag",
+ "bu-login",
  "bu-opt",
  "bu-sys",
  "bu-telnet",
  "bu-utmp",
- "libbreenix",
 ]
 
 [[package]]
@@ -5183,6 +5192,7 @@ dependencies = [
  "bu-diag",
  "bu-opt",
  "bu-sys",
+ "bu-syslog",
  "bu-tftp",
 ]
 

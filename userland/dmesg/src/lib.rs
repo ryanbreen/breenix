@@ -1,4 +1,5 @@
 //! dmesg(1), syslog(2) and the Breenix K6 device contract.
+#![forbid(unsafe_code)]
 mod options;
 mod output;
 mod record;

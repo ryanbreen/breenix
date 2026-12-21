@@ -187,7 +187,7 @@ pub fn command(
         // The files service reads the address's first host line.
         profile.push_str(r#"(allow file-read-data (literal "/private/etc/hosts"))"#);
     }
-    if program == "tftpd" && case.id == "download" {
+    if program == "tftpd" && matches!(case.id.as_str(), "download" | "upload") {
         profile.push_str(r#"(allow network-bind network-inbound (local udp "localhost:*"))"#);
         profile.push_str(r#"(allow network-outbound (remote udp "localhost:*"))"#);
     }

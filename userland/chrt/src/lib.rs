@@ -1,4 +1,5 @@
 //! chrt(1)
+#![forbid(unsafe_code)]
 use bu_sched::{execute, number, threads};
 use bu_sys::klog::*;
 // sched_setscheduler(2), libc crate SCHED_* and SCHED_RESET_ON_FORK.

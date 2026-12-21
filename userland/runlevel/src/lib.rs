@@ -1,4 +1,5 @@
 //! sysvinit runlevel(8). RUN_LVL stores the two level characters in ut_pid.
+#![forbid(unsafe_code)]
 use bu_opt::{Arg::Flag, Spec};
 use bu_utmp as db;
 use std::{

@@ -1,0 +1,3 @@
+# The reference ends -k's cancellation notice with carriage returns.
+golden/warn.out binary
+golden/reboot-warning.out binary

@@ -6,6 +6,8 @@ pub fn get() -> io::Result<Vec<u8>> {
 }
 #[cfg(any(target_os = "macos", target_os = "freebsd"))]
 pub fn get() -> io::Result<Vec<u8>> {
+    // SAFETY: macOS and FreeBSD declare getdomainname(3) with a buffer and its
+    // int length, and it writes at most that many bytes.
     unsafe extern "C" {
         fn getdomainname(buf: *mut u8, len: i32) -> i32;
     }
@@ -34,6 +36,8 @@ pub fn set(name: &[u8]) -> io::Result<()> {
         type Length = usize;
         #[cfg(not(target_os = "linux"))]
         type Length = i32;
+        // SAFETY: setdomainname(2) reads len bytes of name; Linux takes the
+        // length as size_t, macOS and FreeBSD as int.
         unsafe extern "C" {
             fn setdomainname(name: *const u8, len: Length) -> i32;
         }

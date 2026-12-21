@@ -285,3 +285,19 @@ fn followup_spaced_downloads() {
     }
     c.finish();
 }
+
+// The reference refuses no missing directory, so this diagnostic stays the
+// one tftpd printed before the conventions round, not a new uncaptured one.
+#[test]
+fn missing_directory_keeps_its_diagnostic() {
+    let done = Command::new(env!("CARGO_BIN_EXE_tftpd"))
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(done.status.code(), Some(1));
+    assert!(done.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8_lossy(&done.stderr),
+        "tftpd: specify export directories, exactly one with -s\n"
+    );
+}

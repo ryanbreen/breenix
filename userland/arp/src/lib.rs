@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 use bu_netcfg::*;
 use std::io::Write;
 const HELP: &str = "Usage: arp [-an] [-i IFACE] [ADDRESS]

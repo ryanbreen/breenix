@@ -1,4 +1,5 @@
 //! dumpkeys(1). The action ranges and dimensions are the Breenix ABI (§9.3).
+#![forbid(unsafe_code)]
 use bu_keyboard::{
     map::{self, Map},
     *,

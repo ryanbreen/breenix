@@ -1,4 +1,5 @@
 //! SysV shutdown(8). A foreground countdown owns the cancellation socket.
+#![forbid(unsafe_code)]
 use std::{
     ffi::{OsStr, OsString},
     fs::{self, File},
@@ -12,7 +13,7 @@ use std::{
         },
     },
     path::Path,
-    process::{Command, ExitCode},
+    process::ExitCode,
     time::{Duration, Instant},
 };
 #[cfg(test)]
@@ -22,6 +23,19 @@ const HELP:&str="Usage: shutdown [-k] [-r | -h [-H | -P]] TIME [MESSAGE...]\n   
 const DIR: &str = "/run/breenix/shutdown";
 const SOCKET: &str = "/run/breenix/shutdown/cancel";
 const NOLOGIN: &str = "/run/nologin";
+/// A refusal that the reference follows with its usage; ours follows it with
+/// the help text.
+#[derive(Debug)]
+struct Usage(&'static str);
+impl std::fmt::Display for Usage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+impl std::error::Error for Usage {}
+fn usage(message: &'static str) -> io::Error {
+    io::Error::other(Usage(message))
+}
 fn number(s: &[u8]) -> Option<u32> {
     if s.is_empty() || !s.iter().all(u8::is_ascii_digit) {
         return None;
@@ -86,7 +100,9 @@ impl Options {
             }
         }
         if opts.power.is_some() && opts.action != Some(b'h') {
-            return Err(io::Error::other("-P and -H require -h"));
+            return Err(usage(
+                "-H and -P flags can only be used along with -h flag.",
+            ));
         }
         if !opts.cancel {
             let time = words.next().ok_or(io::Error::other("time required"))?;
@@ -121,15 +137,15 @@ impl Options {
         } else {
             format!("in {left} minutes")
         };
-        // Separate operands keep wall from treating a message as a file.
-        match Command::new("/usr/bin/wall")
-            .args(["-t", "1", "--", "System shutdown"])
-            .arg(when)
-            .arg(OsStr::from_bytes(&self.message))
-            .status()
-        {
-            Ok(s) if s.success() => (),
-            _ => eprintln!("shutdown: could not broadcast warning"),
+        // Separate operands keep wall from treating a message as a file. wall
+        // runs in this process, so the broadcast is the same on Breenix, Linux, and macOS
+        // and does not depend on another system's wall(1) or its options.
+        let argv = ["wall", "-t", "1", "--", "System shutdown", when.as_str()]
+            .into_iter()
+            .map(OsString::from)
+            .chain([OsStr::from_bytes(&self.message).to_owned()]);
+        if wall::main(argv) != ExitCode::SUCCESS {
+            eprintln!("shutdown: could not broadcast warning")
         }
     }
     fn run(&self) -> io::Result<()> {
@@ -142,7 +158,7 @@ impl Options {
             return Ok(());
         }
         if (!self.warn || self.delay != 0) && bu_sys::user_ids().1 != 0 {
-            return Err(io::Error::other("permission denied"));
+            return Err(usage("you must be root to do that!"));
         }
         if self.delay != 0
             && wait_for_cancel(
@@ -261,5 +277,15 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
             bu_diag::print_version("shutdown", env!("CARGO_PKG_VERSION")),
         );
     }
-    bu_sys::finish("shutdown", Options::parse(args).and_then(|o| o.run()))
+    let result = Options::parse(args).and_then(|o| o.run());
+    if let Some(Usage(message)) = result
+        .as_ref()
+        .err()
+        .and_then(|e| e.get_ref())
+        .and_then(|e| e.downcast_ref::<Usage>())
+    {
+        let _ = writeln!(io::stderr(), "shutdown: {message}\n{HELP}");
+        return ExitCode::FAILURE;
+    }
+    bu_sys::finish("shutdown", result)
 }

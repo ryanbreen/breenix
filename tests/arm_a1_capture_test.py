@@ -14,16 +14,16 @@ SPEC.loader.exec_module(SCORER)
 SERIAL = """[init] Breenix init starting (PID 1)
 [init] test controls absent
 [init] Boot script completed
-[init] bsshd started (PID 22)
+[init] sshd started (PID 22)
 [init] blogd started (PID 24)
 [init] ntp started (PID 25)
 A1_DEFAULT_SERVICE_SNAPSHOT_BEGIN
 SERVICE              STATE         PID STARTS  LAST-EXIT  USER     NOTE
-bsshd                running        22      1  -          root     up 2s
+sshd                running        22      1  -          root     up 2s
 blogd                running        24      1  -          root     up 2s
 ntp                  running        25      1  -          root     up 2s
 supervisor pid=1 began=1 entropy=1 network-up=1
-service bsshd state=running user=root restart=always needs=entropy pid=22 starts=1
+service sshd state=running user=root restart=always needs=entropy pid=22 starts=1
 service blogd state=running user=root restart=always needs=- pid=24 starts=1
 service ntp state=running user=root restart=on-failure needs=network-up pid=25 starts=1
   sl  local_address rem_address   st

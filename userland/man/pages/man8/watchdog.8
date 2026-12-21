@@ -2,7 +2,7 @@
 .SH NAME
 watchdog \- feed a watchdog device
 .SH SYNOPSIS
-.B watchdog [\-Fq] [\-c FILE] [\-t INTERVAL] [\-T TIMEOUT] [\-X COUNT]
+.B watchdog [\-Fq] [\-c FILE] [\-X COUNT]
 .SH DESCRIPTION
 Use \-F or \-\-foreground to stay attached and \-q or \-\-no-action
 to run without opening the device. Use \-X or \-\-loop-exit to limit
@@ -16,7 +16,11 @@ Other settings produce a warning and are ignored. The feeder does not
 change scheduling priority or perform system health checks.
 Use \-c or \-\-config-file to require a specific file.
 .PP
-The Breenix options \-t and \-T override the interval and timeout
-in seconds. Use positive integers. The interval must be shorter than
-the actual timeout returned by the driver. A process killed without
-closing the device can leave the reset timer armed.
+The interval and timeout are positive integers in seconds. The interval
+must be shorter than the actual timeout returned by the driver. A process
+killed without closing the device can leave the reset timer armed.
+.PP
+As the reference refuses them, \-t is refused with a message naming the
+configuration file to set the interval in, and \-T, \-\-interval, and
+\-\-watchdog-timeout are unknown options. Each refusal and every other
+option error prints the usage on stderr and exits 1.

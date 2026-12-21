@@ -7,8 +7,8 @@
 //!
 //! ```text
 //! # comment
-//! [bsshd]
-//! command = /usr/sbin/bsshd
+//! [sshd]
+//! command = /usr/sbin/sshd -D
 //! user = root
 //! restart = always
 //! needs = entropy
@@ -665,14 +665,14 @@ mod tests {
     #[test]
     fn stanzas_take_defaults_and_settings() {
         let (services, problems) = parse(
-            "# table\n[bsshd]\ncommand = /usr/sbin/bsshd\nneeds = entropy\n\n[ntp]\ncommand=/usr/sbin/ntp_client\n\
-             restart = on-failure\nneeds = network-up, bsshd\nuser = nobody\nstop-timeout = 2\n",
+            "# table\n[sshd]\ncommand = /usr/sbin/sshd\nneeds = entropy\n\n[ntp]\ncommand=/usr/sbin/ntp_client\n\
+             restart = on-failure\nneeds = network-up, sshd\nuser = nobody\nstop-timeout = 2\n",
         );
         assert!(problems.is_empty(), "{:?}", problems);
-        assert_eq!(services[0].command, ["/usr/sbin/bsshd"]);
+        assert_eq!(services[0].command, ["/usr/sbin/sshd"]);
         assert_eq!((services[0].user.as_str(), services[0].restart), ("root", Restart::Always));
         assert_eq!(services[0].stop_timeout_ms, DEFAULT_STOP_TIMEOUT_MS);
-        assert_eq!(services[1].needs, [Need::NetworkUp, Need::Service("bsshd".into())]);
+        assert_eq!(services[1].needs, [Need::NetworkUp, Need::Service("sshd".into())]);
         assert_eq!((services[1].user.as_str(), services[1].restart, services[1].stop_timeout_ms), ("nobody", Restart::OnFailure, 2000));
     }
 
@@ -735,7 +735,7 @@ mod tests {
     fn state_round_trips() {
         let supervisor = Supervisor { pid: 1, began_ms: 10, entropy_ms: 11, network_ms: 0 };
         let statuses = vec![Status {
-            name: "bsshd".into(),
+            name: "sshd".into(),
             state: "running".into(),
             user: "root".into(),
             restart: "always".into(),
@@ -774,7 +774,7 @@ mod tests {
             .map(|s| s.name.as_str()).collect();
         assert!(system.contains(&"bwm"));
         assert!(system.contains(&"ntp"));
-        assert!(system.contains(&"bsshd"));
+        assert!(system.contains(&"sshd"));
         assert!(!system.iter().any(|name| name.starts_with("getty")));
         let (arm, problems) = parse(include_str!("service-tables/aarch64"));
         assert!(problems.is_empty());
@@ -806,7 +806,7 @@ mod tests {
         for (arch, text) in [("x86_64", include_str!("service-tables/x86_64")), ("aarch64", include_str!("service-tables/aarch64"))] {
             let (services, problems) = parse(text);
             assert!(problems.is_empty(), "{}: {:?}", arch, problems);
-            assert!(services.iter().any(|s| s.name == "bsshd" && s.needs == [Need::Entropy]), "{}", arch);
+            assert!(services.iter().any(|s| s.name == "sshd" && s.needs == [Need::Entropy]), "{}", arch);
         }
     }
     #[test]

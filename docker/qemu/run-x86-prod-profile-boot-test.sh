@@ -90,15 +90,15 @@ BREENIX_HOST_ARGS=("$@")
 #      serial output, no locks) that already exists for the test framework's
 #      own stage-advance bookkeeping; #673 does not add it, only asserts on
 #      it in a profile that had never reached Ring 3 before.
-#   4. init's own first line, followed by bsshd actually starting AND
+#   4. init's own first line, followed by sshd actually starting AND
 #      reaching its listening state, PLUS a dedicated spawn-smoke child
 #      (/bin/spawn_smoke_target) observed exiting 0, reaped DIRECTLY by
-#      run_spawn_smoke() before start_bsshd() runs -- NOT through init's
+#      run_spawn_smoke() before start_sshd() runs -- NOT through init's
 #      ordinary end-of-main() reap loop (#713, fixed -- x86 SPAWN syscall).
 #      Before #713, SPAWN was unconditionally ENOSYS on x86, so this block
 #      used to pin only a graceful-failure warning line; that is now
 #      replaced with real survival/execution evidence, matching what the
-#      aarch64 production gate has always pinned for bsshd. The signal
+#      aarch64 production gate has always pinned for sshd. The signal
 #      this ORIGINALLY replaced (pre-#673) -- "init was never reported
 #      killed by signal" -- could never fire either way (it is init.rs's
 #      reaped-CHILD message; PID 1 never reaps itself) and stayed removed
@@ -556,26 +556,26 @@ RING3_SYSCALL_LITERAL='RING3_SYSCALL: First syscall from userspace'
 # kept as an unfalsifiable pin.
 #
 # INIT SURVIVAL EVIDENCE (#713, fixed -- was: "why this does NOT also pin
-# bsshd, unlike the aarch64 production gate"): SPAWN (syscall nr 440) is no
+# sshd, unlike the aarch64 production gate"): SPAWN (syscall nr 440) is no
 # longer unconditionally stubbed to ENOSYS on x86_64 in
 # kernel/src/syscall/handler.rs -- it now dispatches to a real x86
 # implementation (handlers.rs's sys_spawn, backed by
 # ProcessManager::spawn_process/create_process_with_argv/
 # build_process_with_argv_at in manager.rs), mirroring aarch64's
-# sys_spawn_aarch64. init's x86 main() still calls start_bsshd()
+# sys_spawn_aarch64. init's x86 main() still calls start_sshd()
 # unconditionally right after its own startup print, exactly like
 # aarch64 -- and now that call succeeds:
-#   [init] bsshd started (PID <pid>)
-#   bsshd: listening on 0.0.0.0:<port>
+#   [init] sshd started (PID <pid>)
+#   sshd: listening on 0.0.0.0:<port>
 # The QEMU launch below was also given a NIC (-netdev user,id=net0 -device
-# e1000,netdev=net0,...) so bsshd's socket()/bind_inet()/listen() sequence
-# (userspace/programs/src/bsshd.rs) has something to bind to -- e1000, not
+# e1000,netdev=net0,...) so sshd's socket()/bind_inet()/listen() sequence
+# (userspace/programs/src/sshd.rs) has something to bind to -- e1000, not
 # virtio-net-pci, because that is what x86's own net::init()
 # (kernel/src/net/mod.rs) actually probes for
 # (e1000::mac_address()); the aarch64 driver stack uses a different NIC
 # family (net_pci, Parallels-specific) and its production gate's netdev
 # line is not directly portable by device type, only by intent (give the
-# kernel something to bind bsshd to). This matches the proven QEMU syntax
+# kernel something to bind sshd to). This matches the proven QEMU syntax
 # already used elsewhere in this project (docker/qemu/run-dns-test.sh).
 #
 # What this gate deliberately does NOT pin, even now that SPAWN works:
@@ -591,7 +591,7 @@ RING3_SYSCALL_LITERAL='RING3_SYSCALL: First syscall from userspace'
 # proven independently via a dedicated, minimal spawned child:
 # run_spawn_smoke() (userspace/programs/src/init.rs) spawns
 # /bin/spawn_smoke_target (a tiny userspace binary that just exits 0)
-# before start_bsshd(), waits on it directly, and prints:
+# before start_sshd(), waits on it directly, and prints:
 #   [init] spawn smoke: exited (code 0)
 # This deliberately waits on the child directly rather than leaving it for
 # the ordinary end-of-main() reap loop: that loop does not run until AFTER
@@ -604,19 +604,19 @@ RING3_SYSCALL_LITERAL='RING3_SYSCALL: First syscall from userspace'
 # Ok") without depending on the boot-script chain's own completion time,
 # which stays out of scope per #722.
 #
-# INIT_BSSHD_WARNING_LITERAL, BSSHD_STARTED_LITERAL, BSSHD_LISTENING_LITERAL
+# INIT_SSHD_WARNING_LITERAL, SSHD_STARTED_LITERAL, SSHD_LISTENING_LITERAL
 # and INIT_SPAWN_SMOKE_REAP_LITERAL together are the actual survival pins
 # now (#713): the warning literal must be ABSENT (a regression back to
 # ENOSYS would make it reappear), and the other three must each be present
 # exactly once.
 # ---------------------------------------------------------------------------
 INIT_FIRST_LINE_LITERAL='[init] Breenix init starting (PID 1)'
-INIT_BSSHD_WARNING_LITERAL='[init] Warning: failed to start bsshd'
-# #713: SPAWN now works on x86, so bsshd should start cleanly -- the warning
+INIT_SSHD_WARNING_LITERAL='[init] Warning: failed to start sshd'
+# #713: SPAWN now works on x86, so sshd should start cleanly -- the warning
 # above must now be ABSENT (see the assertion further down), and these three
 # new literals are the actual survival/execution evidence in its place.
-BSSHD_STARTED_LITERAL='[init] bsshd started (PID'
-BSSHD_LISTENING_LITERAL='bsshd: listening'
+SSHD_STARTED_LITERAL='[init] sshd started (PID'
+SSHD_LISTENING_LITERAL='sshd: listening'
 INIT_SPAWN_SMOKE_REAP_LITERAL='[init] spawn smoke: exited (code 0)'
 # The distinct failure literal run_spawn_smoke() now prints on a genuine
 # waitpid() error (as opposed to a successful reap of a nonzero exit code,
@@ -656,7 +656,7 @@ INIT_TTY_ORACLE_EXIT_LITERAL='[init] tty_oracle exited pid='
 INIT_TTY_ORACLE_REAP_FAILED_LITERAL='[init] Warning: tty_oracle reap failed'
 TTY_ORACLE_FAIL_LITERAL='[TTY_ORACLE:FAIL'
 # #721, fixed: x86 exec() production wiring. exec_smoke (userspace/programs/src/init.rs's
-# run_exec_smoke(), positioned after run_tty_oracle() and before start_bsshd(), matching
+# run_exec_smoke(), positioned after run_tty_oracle() and before start_sshd(), matching
 # #713's own call-site convention) is the boot path's only execve caller on x86 too now --
 # it execs into /bin/exec_smoke_target, which sleeps and yields at least once before
 # printing its success marker (the exact scenario ExecSchedCommit exists to make correct:
@@ -681,7 +681,7 @@ EXEC_LOCK_ORDER_PM_HELD_LITERAL='[EXEC_LOCK_ORDER:VIOLATION:PM_HELD]'
 EXEC_LOCK_ORDER_UNPINNED_LITERAL='[EXEC_LOCK_ORDER:VIOLATION:UNPINNED]'
 EXEC_LOCK_ORDER_NO_SCHED_THREAD_LITERAL='[EXEC_LOCK_ORDER:VIOLATION:NO_SCHED_THREAD]'
 # #745, fixed: x86 fork() production wiring. fork_smoke (userspace/programs/src/init.rs's
-# run_fork_smoke(), positioned after run_exec_smoke() and before start_bsshd(), matching
+# run_fork_smoke(), positioned after run_exec_smoke() and before start_sshd(), matching
 # #713/#721's own call-site convention) is the boot path's only fork() caller on x86 too now
 # -- it fork()s, the child forces at least one voluntary yield before exiting (the exact
 # "descheduled and redispatched at least once" scenario a masked-interrupt regression in the
@@ -739,7 +739,7 @@ FORK_SMOKE_COW_FAULT_FIRST_LITERAL='[FORK_SMOKE:COW_FAULT_OBSERVED count='
 # #722 — x86 prod-profile gate does not yet exercise init's full
 # boot-script chain (`bsh --init-shell` -> `/etc/init.js`'s further spawns);
 # deferred out of #713's scope. #745 precheck C13: that chain includes
-# bsshd/bcheck/bterm, each of which now also has newly-reachable fork()
+# sshd/bcheck/bterm, each of which now also has newly-reachable fork()
 # call sites once fork_smoke proves the syscall itself works -- still not
 # pinned here, same deferral.
 
@@ -774,7 +774,7 @@ POLL_BOUND_SECONDS=240
 # strengthened from a bare presence pin into a before/after delta.
 #
 # #721: this window doubles as the wall-clock budget for every marker assertion
-# below it (spawn-smoke, tty-oracle, exec-smoke, fork-smoke, bsshd-started) --
+# below it (spawn-smoke, tty-oracle, exec-smoke, fork-smoke, sshd-started) --
 # the script kills QEMU and reads final counts the moment this sleep returns.
 # The window opens once steady state is reached, so what has to fit inside it is
 # the span from `Serial command task started` to the LAST pinned marker.
@@ -795,7 +795,7 @@ POLL_BOUND_SECONDS=240
 #   23.11s  [TTY_ORACLE:COMPLETE
 #   27.37s  [EXEC_SMOKE:LAUNCH]      29.07s  [EXEC_SMOKE:TARGET_OK]
 #   32.67s  [FORK_SMOKE:LAUNCH]      33.50s  [FORK_SMOKE:PARENT_REAPED child=
-#   38.49s  bsshd: listening         (the last pinned marker)
+#   38.49s  sshd: listening         (the last pinned marker)
 # Span from steady state to the last pinned marker: 27.3s, i.e. the added fork
 # work did not measurably widen the 28s span #721 recorded. 60s keeps ~2.2x
 # margin over it, without the "order of magnitude" POLL_BOUND_SECONDS margin
@@ -1014,9 +1014,9 @@ print_observed_values() {
     echo "  init designation (#673):      $(marker_count "$INIT_DESIGNATION_X86_PREFIX")"
     echo "  ring3 syscall confirmed (#673): $(marker_count "$RING3_SYSCALL_LITERAL")"
     echo "  init first line (#673 M6):    $(marker_count "$INIT_FIRST_LINE_LITERAL")"
-    echo "  init bsshd-launch warning (must be absent, #713): $(marker_count "$INIT_BSSHD_WARNING_LITERAL")"
-    echo "  bsshd started (#713):          $(marker_count "$BSSHD_STARTED_LITERAL")"
-    echo "  bsshd listening (#713):        $(marker_count "$BSSHD_LISTENING_LITERAL")"
+    echo "  init sshd-launch warning (must be absent, #713): $(marker_count "$INIT_SSHD_WARNING_LITERAL")"
+    echo "  sshd started (#713):          $(marker_count "$SSHD_STARTED_LITERAL")"
+    echo "  sshd listening (#713):        $(marker_count "$SSHD_LISTENING_LITERAL")"
     echo "  spawn-smoke child reaped exit 0 (#713): $(marker_count "$INIT_SPAWN_SMOKE_REAP_LITERAL")"
     echo "  spawn-smoke reap failed (must be absent, #713 fix-round-2): $(marker_count "$INIT_SPAWN_SMOKE_REAP_FAILED_LITERAL")"
     echo "  tty oracle exit record (TTY-x86 port): $(marker_count "$INIT_TTY_ORACLE_EXIT_LITERAL")"
@@ -1423,10 +1423,10 @@ test "$(marker_count "$INIT_DESIGNATION_X86_PREFIX")" -eq 1
 test "$(marker_count "$RING3_SYSCALL_LITERAL")" -eq 1
 
 # #713, fixed: init survival/execution evidence. init reached its own
-# first line, bsshd started AND reached listening (no longer just a
+# first line, sshd started AND reached listening (no longer just a
 # graceful-failure warning -- SPAWN works on x86 now), and a dedicated
 # spawn-smoke child (/bin/spawn_smoke_target) was observed exiting 0,
-# reaped DIRECTLY by run_spawn_smoke() before start_bsshd() runs -- not
+# reaped DIRECTLY by run_spawn_smoke() before start_sshd() runs -- not
 # through init's ordinary end-of-main() reap loop, which does not run
 # until after run_boot_script()'s much slower chain completes (#722) --
 # proving the full create+exec+run+exit+reap path end to end. The reap
@@ -1437,9 +1437,9 @@ test "$(marker_count "$RING3_SYSCALL_LITERAL")" -eq 1
 # boot-script chain (bsh --init-shell -> /etc/init.js) is still NOT pinned
 # here -- see "INIT SURVIVAL EVIDENCE" above and #722.
 test "$(marker_count "$INIT_FIRST_LINE_LITERAL")" -eq 1
-test "$(marker_count "$INIT_BSSHD_WARNING_LITERAL")" -eq 0
-test "$(marker_count "$BSSHD_STARTED_LITERAL")" -eq 1
-test "$(marker_count "$BSSHD_LISTENING_LITERAL")" -eq 1
+test "$(marker_count "$INIT_SSHD_WARNING_LITERAL")" -eq 0
+test "$(marker_count "$SSHD_STARTED_LITERAL")" -eq 1
+test "$(marker_count "$SSHD_LISTENING_LITERAL")" -eq 1
 test "$(marker_count "$INIT_SPAWN_SMOKE_REAP_LITERAL")" -eq 1
 test "$(marker_count "$INIT_SPAWN_SMOKE_REAP_FAILED_LITERAL")" -eq 0
 

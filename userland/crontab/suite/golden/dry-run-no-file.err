@@ -1,0 +1,5 @@
+{prog}: usage error: file name must be specified for replace
+Usage: crontab [-u USER] [-e | -l | -r | [-n] [FILE]]
+Install a personal schedule from FILE, defaulting to stdin. -n checks syntax only.
+-e opens VISUAL or EDITOR, -l lists the table, and -r removes it.
+-c DIR operates without installed privileges on a private scratch spool.

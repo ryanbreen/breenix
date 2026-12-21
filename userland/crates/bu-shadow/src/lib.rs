@@ -1,5 +1,6 @@
 //! Account administration. Reads and updates share the
 //! lckpwdf record lock, including operations on an offline prefix.
+#![forbid(unsafe_code)]
 mod age;
 mod cleanup;
 mod command_options;

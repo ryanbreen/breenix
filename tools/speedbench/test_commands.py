@@ -1,13 +1,13 @@
 import json
 import os
 from pathlib import Path
-import runpy
 import subprocess
 import tempfile
 import unittest
 
 import bench
 from test_bench import pair
+from workloads import Row
 
 
 class CommandTest(unittest.TestCase):
@@ -104,19 +104,22 @@ class CommandTest(unittest.TestCase):
         self.assertEqual([owners[n] for n in ("sha256sum-big", "grep-literal", "grep-patterns")],
                          ["bu-hash", "bu-regex", "grep"])
 
-    def test_release_evidence(self):
-        load = runpy.run_path(str(bench.ROOT / "scripts/release-page.py"))["load_speed"]
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            report = {"head": "a" * 40, "rows": [
-                dict(host="linux", name=name, status="verified", **bench.summary([pair(1, 1)] * 15, 0, 0))
-                for name in ("rm-tree", "xz-6-T1.kernel")]}
-            spec = {"arch": "aarch64", "results": "results.json"}
-            (root / "results.json").write_text(json.dumps(report))
-            self.assertEqual([r["state"] for r in load(spec, root, set())], ["pass"])
-            report["smoke"] = True
-            (root / "results.json").write_text(json.dumps(report))
-            self.assertEqual(load(spec, root, set()), [])
+    def test_rows_come_from_the_shared_table(self):
+        # The release page (Wonderland's) reads the same copy (DEV-601(2)(c)); its own
+        # test checks that the rows it scores are this table's.
+        self.assertEqual(bench.ROW_TABLE, bench.ROOT / "scripts/speedbench-rows.tsv")
+        rows = bench.ALL_ROWS
+        self.assertEqual(rows["xz-6-T1.kernel"], Row("xz", "kernel", ("-6", "-T1", "-c"), "codec", "roundtrip",
+                                                     threads="single"))
+        self.assertEqual(rows["gzip-d.hex"], Row("gzip", "hex", ("-6", "-c"), "codec", "roundtrip", decode=True))
+        self.assertEqual(rows["grep-fold.utf8"], Row("grep", "source", ("-i", "-e", "unsafe"), "filter",
+                                                     locale="C.UTF-8"))
+        self.assertEqual(rows["sort-words.single"], Row("sort", "words", ("--parallel=1", "words"),
+                                                        threads="single"))
+        self.assertEqual(rows["awk-report"].args, (r'{printf "%s %06d\n", $1, $10}', "log"))
+        self.assertEqual((rows["diff-pair"].status, rows["sed-replace"].owner), (1, "bu-regex"))
+        self.assertEqual((rows["true-startup"].args, rows["mkdir-many"].data), ((), ""))
+        self.assertEqual(list(bench.ROWS), [name for name, row in rows.items() if row.threads == "default"])
 
     def test_sorted_preserves_duplicates_and_raw_names(self):
         with tempfile.TemporaryDirectory() as tmp:

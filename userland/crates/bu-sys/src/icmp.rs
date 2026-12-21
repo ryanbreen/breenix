@@ -2,6 +2,8 @@
 //! The caller owns the packet storage. No pointers escape a syscall.
 use std::{io, net::UdpSocket, os::fd::FromRawFd};
 
+// SAFETY: setsockopt(2) takes a descriptor, a level, an option name, and a
+// pointer to the option's len bytes, which it only reads.
 unsafe extern "C" {
     fn setsockopt(fd: i32, level: i32, opt: i32, ptr: *const std::ffi::c_void, len: u32) -> i32;
 }
@@ -9,6 +11,7 @@ unsafe extern "C" {
 /// Timestamp messages require a raw IPv4 ICMP socket.
 pub fn timestamp_socket(options: &[u8]) -> io::Result<UdpSocket> {
     use std::os::fd::AsRawFd;
+    // SAFETY: socket(2) takes three integers.
     unsafe extern "C" {
         fn socket(domain: i32, kind: i32, protocol: i32) -> i32;
     }

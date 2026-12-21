@@ -4,6 +4,7 @@ from pathlib import Path
 import re
 import runpy
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -189,48 +190,54 @@ class RecordTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 release_records.check_acid(record)
 
-    def test_the_page_shows_a_saved_record(self):
-        page = runpy.run_path(str(ROOT / "scripts/release-page.py"))
-        with tempfile.TemporaryDirectory() as directory, mock.patch.object(release_records, "ROOT", Path(directory)):
-            saved = release_records.save_acid(self.record())
-            self.assertTrue(saved.match("docs/portable/releases/11111111/shell-acid/linux-aarch64.json"))
-            with self.assertRaises(FileExistsError):
-                release_records.save_acid(self.record())
-            rows = page["load_acid"](saved.parent)
-            self.assertEqual(page["load_acid"](Path(directory)), [])
-        self.assertEqual(rows, [["Linux ARM64", shell, "Smoosh", f"{passed} of 3", str(2 - passed), "1", "1" * 12]
-                                for shell, passed in (("psh", 1), ("dash", 0), ("bash --posix", 1))])
-        data = {"commit": "1" * 40, "mirror": None, "runs": [], "speed": [], "artifacts": [], "acid": rows}
-        sections = list(page["tables"](data, page["Core"](ROOT / "userland")))
-        text = page["render_markdown"](data, sections)
-        self.assertIn("| Linux ARM64 | dash | Smoosh | 0 of 3 |", text)
-        self.assertIn(f"]({release_records.SMOOSH_RUNNER})", text)
-        self.assertIn(f'<a href="{release_records.SMOOSH_RUNNER}">', page["render_html"](data, sections))
-
-    def test_generated_seeds_and_shell_cases_share_a_release(self):
-        page = runpy.run_path(str(ROOT / "scripts/release-page.py"))
+    def test_a_record_is_saved_once_in_the_records_cache(self):
+        # The release page is Wonderland's, and reads the records it is given (DEV-601(2)(d)),
+        # so a run's record goes to the records cache, not into a Breenix path the cut deletes.
         run = self.record()
         seeds = dict(run, format=1, binary="4" * 64, references={},
                      suites={"fuzz": {"cases": {"seed-0": {"result": "pass"}},
                                       "passed": 1, "failed": 0, "unspecified": 0}})
-        with tempfile.TemporaryDirectory() as directory, mock.patch.object(release_records, "ROOT", Path(directory)):
-            saved = release_records.save_acid(run)
-            release_records.save_acid(seeds)
-            with self.assertRaises(FileExistsError):
-                release_records.save_acid(seeds)
-            rows = page["load_acid"](saved.parent)
-            self.assertEqual([row[2] for row in rows], ["Smoosh", "Smoosh", "Smoosh", "Fuzz seeds"])
-            self.assertEqual(rows[-1][3:6], ["1 of 1", "0", "0"])
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(release_records, "CACHE", Path(directory)):
+            folder = Path(directory) / ("1" * 40) / "shell-acid"
+            self.assertEqual(release_records.save_acid(run), folder / "linux-aarch64.json")
+            self.assertEqual(release_records.save_acid(seeds), folder / "seeds/linux-aarch64.json")
+            for record in (run, seeds):
+                with self.assertRaises(FileExistsError):
+                    release_records.save_acid(record)
+            self.assertEqual(json.loads((folder / "linux-aarch64.json").read_text()), run)
+            with self.assertRaises(ValueError):
+                release_records.save_acid(dict(run, shell="dash"))
 
-    def test_the_page_refuses_a_score_by_the_withdrawn_rule(self):
-        page = runpy.run_path(str(ROOT / "scripts/release-page.py"))
-        with self.assertRaisesRegex(ValueError, "withdrawn"):
-            page["load_acid"](ROOT / "docs/portable/releases/654ca396/shell-acid")
-
-    def test_every_saved_record_is_valid(self):
-        for path in (ROOT / "docs/portable/releases").glob("*/shell-acid/*.json"):
-            record = release_records.check_acid(json.loads(path.read_text()))
-            self.assertTrue(re.fullmatch(rf"{record['host']}-{record['arch']}", path.stem))
+    def test_breenix_copy_saves_without_breplay(self):
+        # Breenix's copy of release_records.py loses its `# wonderland: cut` lines at the
+        # cut, when tools/breplay leaves (DEV-601(2)(b)). What is left must still import and
+        # save a record in a tree without breplay, and refuse option records.
+        with tempfile.TemporaryDirectory() as directory:
+            tree = Path(directory)
+            (tree / "scripts").mkdir()
+            source = (ROOT / "scripts/release_records.py").read_text()
+            kept = "".join("\n" if line.rstrip().endswith("# wonderland: cut") else line
+                           for line in source.splitlines(keepends=True))
+            (tree / "scripts/release_records.py").write_text(kept)
+            # Breenix's own guest conversion (DEV-602(2)(c)) imports the trimmed copy, with
+            # Breenix's overlay inventory (DEV-605(2)(b)).
+            for name in ("release_records_guest.py", "options-breenix.tsv"):
+                shutil.copy(ROOT / "scripts" / name, tree / "scripts")
+            copy = runpy.run_path(str(tree / "scripts/release_records.py"))
+            self.assertEqual((copy["OPTIONS"], copy["BREPLAY"]), ({}, {}))
+            with mock.patch.dict(copy["save_acid"].__globals__, CACHE=tree / "cache"):
+                self.assertTrue(copy["save_acid"](self.record()).is_file())
+            summary = {"kind": "summary", "selection": ["echo"], "unknown": [],
+                       "tree": {"commit": "1" * 40, "dirty": False},
+                       "suites": [{"pkg": "echo", "build": {"status": "ok"}, "passed": 1, "failed": 0,
+                                   "cases": [{"id": "literal", "status": "pass"}]}]}
+            (tree / "guest.json").write_text(json.dumps(summary))
+            # It still converts a guest run; tests/release_records_guest_test.py shows it
+            # refuses option records there once the checkout checks pass (DEV-605(2)(c)).
+            result = subprocess.run([sys.executable, tree / "scripts/release_records_guest.py", "--btest",
+                                     tree / "guest.json"], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(f"echo\tliteral\tpass\t-\t{'1' * 40}\n", result.stdout)
 
 
 if __name__ == "__main__":

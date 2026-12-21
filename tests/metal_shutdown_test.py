@@ -52,10 +52,10 @@ class ShutdownTest(sessions.existing.StateTest):
         self.assertIsNone(d.shutdown_action)
         d.event.assert_any_call('requested-reset-observed', observed_at=120)
         d.kernel_started = 130
-        d.on_line('bsshd: listening on 0.0.0.0:22', observed_at=131)
+        d.on_line('sshd: listening on 0.0.0.0:22', observed_at=131)
         self.assertEqual(d.requested_reset_at, 120)
         d.seen.add('manager-slot')
-        d.on_line('bsshd: listening on 0.0.0.0:22', observed_at=132)
+        d.on_line('sshd: listening on 0.0.0.0:22', observed_at=132)
         self.assertIsNone(d.requested_reset_at)
         d.event.assert_any_call('requested-reboot-ready', observed_at=132, commit=d.args.commit)
 
@@ -73,7 +73,7 @@ class ShutdownTest(sessions.existing.StateTest):
         d.on_reset(120)
         self.assertIn('manager-slot', d.seen)
         d.kernel_started = 121
-        d.on_line('bsshd: listening on 0.0.0.0:22', observed_at=122)
+        d.on_line('sshd: listening on 0.0.0.0:22', observed_at=122)
         self.assertIsNone(d.requested_reset_at)
 
     def test_receipt_is_scoped_to_the_kernel_boot(self):

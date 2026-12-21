@@ -1,0 +1,17 @@
+[package]
+name = "sshd"
+version = "0.1.2"
+edition.workspace = true
+license = "MIT OR Apache-2.0"
+publish.workspace = true
+
+[dependencies]
+bu-diag = { path = "../crates/bu-diag" }
+bu-sys = { path = "../crates/bu-sys" }
+bu-utmp = { path = "../crates/bu-utmp" }
+
+[target.'cfg(target_os = "breenix")'.dependencies]
+libbreenix.workspace = true
+
+[lints]
+workspace = true

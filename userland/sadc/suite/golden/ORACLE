@@ -1,2 +1,3 @@
-invalid	sha256:febfc1d96593b3feaecce8b97b9b4bef085222520f58cbe43012139bfda58c19 sadc	sysstat 12.7.5-2+b2
-metrics	sha256:febfc1d96593b3feaecce8b97b9b4bef085222520f58cbe43012139bfda58c19 sadc	sysstat 12.7.5-2+b2
+invalid	sha256:fa333c675675bc8a6e5159212237139d9ae10a1fc988c303ee8d5e31afb148d3 sadc	sysstat 12.7.5-2+b2
+metrics	sha256:fa333c675675bc8a6e5159212237139d9ae10a1fc988c303ee8d5e31afb148d3 sadc	sysstat 12.7.5-2+b2
+comment	sha256:fa333c675675bc8a6e5159212237139d9ae10a1fc988c303ee8d5e31afb148d3 sadc	sysstat 12.7.5-2+b2

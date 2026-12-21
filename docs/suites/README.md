@@ -1583,7 +1583,7 @@ swift run breenix-runs run x86 --mode suite --boots 1 --suite utilities --sha <p
 
 The `transfer-fixture` suite stages `/sbin/suite-transfer-fixture` on its selected
 test root. The fixture creates a disposable, keys-only account with `/bin/bsh`,
-starts bsshd on port 22 with `--allow-peer`, and prints a fresh nonce and the
+starts sshd on port 22 with `--allow-peer`, and prints a fresh nonce and the
 Ed25519 host-key fingerprint to the boot capture. The listener closes on the
 authenticated host completion or after 45 seconds. Connections from other peers
 are closed before SSH key exchange and counted in the lease-end record.
@@ -1636,11 +1636,11 @@ python3 ~/.local/share/breenix-metal/metal-run stop ID
 Wait for each boot through `metal-run follow ID` before starting the next. The
 persistent session used by the host runner stays up until `stop`; start the runner
 once its console has reached the login prompt, network readiness and the
-`bsshd: listening on 0.0.0.0:22` receipt. The private
+`sshd: listening on 0.0.0.0:22` receipt. The private
 site field `SERVER_SSH_HOST` supplies its destination; the existing operator fields
 supply the account and public key. The boot host must hold the matching private key.
 The runner uses OpenSSH with an isolated known_hosts file: keyscan must match the
-fingerprint in that boot's protected bsshd log before strict host-key logins proceed.
+fingerprint in that boot's protected sshd log before strict host-key logins proceed.
 The runner reads the log through a root login over the leased SOL console, requiring
 its header to match `/run/breenix/boot-id`; the trusted key comes from SOL rather than SSH.
 Only host-key and authentication-refusal records are copied into the boot capture;
@@ -1686,13 +1686,13 @@ command and its computed exit-status receipt share one submission; no following
 input is sent while the child runs. A nonzero status fails the command even when
 bsh's interactive shorthand would silently return to its prompt. Its cases:
 
-- `table`: `/etc/breenix/services` lists bsshd, blogd, `ntp` (the time client) and the
+- `table`: `/etc/breenix/services` lists sshd, blogd, `ntp` (the time client) and the
   six gettys; each but `ntp` is running in `/run/breenix/services` (root's, 0644) and in
   `svc status`; `ntp` has started at least once; the control socket is root's and 0666.
-- `entropy-first` and `network-first`: bsshd's first start follows the moment init found
+- `entropy-first` and `network-first`: sshd's first start follows the moment init found
   the random pool ready, each getty started within one second of the supervisor's first
   pass, and the time client's first start follows network-up.
-- `kill-restart`: root types `kill -9` of bsshd's process on the console; OpenSSH with strict
+- `kill-restart`: root types `kill -9` of sshd's process on the console; OpenSSH with strict
   host-key checking must log in as the operator within 10 seconds of the typed kill, the state
   shows a new process, one more start and `exit=signal:9`, and init's log records the SIGKILL
   and the 1000 ms restart delay.
@@ -1708,11 +1708,11 @@ bsh's interactive shorthand would silently return to its prompt. Its cases:
   after the fifth failure, whose crash-loop report the console shows; `svc stop` must report
   signal 15 for sleep and signal 9 for the shell, with init's SIGKILL report for the shell only,
   no sooner than its timeout, and neither may restart; the sleeping service's
-  `/proc/<pid>/status` shows uid and gid 1000; and the operator's `svc stop bsshd` and
+  `/proc/<pid>/status` shows uid and gid 1000; and the operator's `svc stop sshd` and
   `svc reload` are refused.
 
 Its records are `server-services.json`, scored as above, and also need the temporary
-services removed, init's log record of bsshd's SIGKILL (kept in the records as `initLog`) and
+services removed, init's log record of sshd's SIGKILL (kept in the records as `initLog`) and
 the crash loop's console line.
 
 For `server/logs`, prepare a small service log in one persistent boot at the
@@ -1832,7 +1832,7 @@ On the R240's writable root each upgrade case is a whole-system paired deploy
 the deploys' reboots stay within that session. The runner creates
 nonce-named sentinels in `/root` and the operator's home, records their SHA-256 values and the protected host-key
 fingerprint, then performs a good upgrade (`good`), an upgrade whose candidate slot has an invalid loader
-(`broken`, `--inject upgrade-no-ssh`), and a bootable upgrade whose candidate `/usr/sbin/bsshd` cannot run
+(`broken`, `--inject upgrade-no-ssh`), and a bootable upgrade whose candidate `/usr/sbin/sshd` cannot run
 (`probe-failure`, `--inject upgrade-service-down`). The latter requires captured kernel entry and a console login
 prompt in the trial boot as well as failed SSH attempts before automatic rollback. The runner's own strict SSH
 probe, with the baseline's pinned host key, must pass within 600 seconds of the deploy's reboot request (the
@@ -2463,7 +2463,7 @@ Its `kernel-checks` milestone's categories have cases: `credentials` (7), `files
 layout category has 5 cases, and accounts has 18 cases covering the library and
 installed administration tools ([account protocol](../users/accounts.md)).
 The login milestone's `login` (9) and `ssh` (7) and the admin milestone's `su` (7) and `sudo`
-(10) categories run the installed getty, login, su, sudo, passwd, bsshd and bssh as per-case
+(10) categories run the installed getty, login, su, sudo, passwd, sshd and bssh as per-case
 accounts ([logins and administration](../users/login.md), "The users suite's categories").
 The operator-login milestone's `operator` category (6) is host-run on the persistent install
 (design section 5); its cases are below.
@@ -2548,7 +2548,7 @@ python3 ~/.local/share/breenix-metal/metal-run stop ID
 
 The runner reads the site's `OPERATOR_USER`, `OPERATOR_UID`, `OPERATOR_SSH_PUBLIC_KEY` and `OPERATOR_PASSWORD`
 (the operator's own password, host-only, whose hash `install-persistent` stages as `OPERATOR_PASSWORD_HASH`), and the
-console account for root's steps. As root on the SOL console it reads this boot's protected bsshd log and pins the
+console account for root's steps. As root on the SOL console it reads this boot's protected sshd log and pins the
 host key from it, as the server suite does. Its cases:
 
 - `account`: over OpenSSH as the operator, `/etc/passwd` names the site's uid as uid and gid, `/home/<name>` and
@@ -2580,7 +2580,7 @@ starts again from the new contents, and after three attempts it reports and leav
 runner does not hold visudo's lock, which would have to last across two SSH commands. A policy that still holds the
 fixture comment refuses the run. <!-- claim-lint:ok: tests/server_operator_sudo_test.py covers the rule and its removal. -->
 
-Its records are `users-operator.json`; the score also needs the bsshd host-key record and the challenge's lines in
+Its records are `users-operator.json`; the score also needs the sshd host-key record and the challenge's lines in
 the capture.
 
 ### Server console input

@@ -18,12 +18,14 @@ import time
 
 import container_run
 import corpus_v3
-from workloads import Row, add_commands
+from workloads import load_rows
 
 WORKER = Path(__file__).resolve().with_name("row.sh")
 ROOT = WORKER.parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 import host_safety
+# The rows. Wonderland's release page scores the same copy of this table.
+ROW_TABLE = ROOT / "scripts/speedbench-rows.tsv"
 
 # v4: the tar input replaced the BusyBox source tree, so v3 caches no longer match.
 CACHE = Path.home() / "Library/Caches/breenix/speedbench/v4"
@@ -32,34 +34,7 @@ MIB = 1 << 20
 # The speed bar for one input: the upper end of the paired ratio's interval.
 BAR = 1.20
 GAP = 1.10
-CODECS = {
-    "gzip-1": ["-1"], "gzip-6": ["-6"], "gzip-9": ["-9"], "gzip-d": ["-6"],
-    "bzip2-9": ["-9"], "bzip2-d": ["-9"],
-    "xz-6-T1": ["-6", "-T1"], "xz-6-T0": ["-6", "-T0"], "xz-d": ["-6", "-T1"],
-}
-GREP = {
-    "literal": ["-e", "unsafe"],
-    "fold": ["-i", "-e", "unsafe"],
-    "alternation": ["-E", "-e", "(error|warning|panic)[:!]"],
-    "class": ["-E", "-e", r"fn [a-z_]+\(&mut self"],
-    "repeat": ["-E", "-e", "[0-9]{4}"],
-    "word": ["-w", "-e", "unsafe"],
-    "invert": ["-v", "-e", "unsafe"],
-    "count": ["-c", "-e", "unsafe"],
-    "backref": ["-e", r"\([a-z]\)\1\1"],
-}
-ROWS = {
-    f"{name}.{data}": Row(name.split("-")[0], data, (*args, "-c"), "codec", "roundtrip",
-                         threads="single" if name.endswith("-T1") else "default",
-                         decode=name.endswith("-d"))
-    for name, args in CODECS.items() for data in ("tar", "kernel", "random")
-}
-ROWS.update({f"gzip-d.{data}": Row("gzip", data, ("-6", "-c"), "codec", "roundtrip", decode=True)
-             for data in ("hex", "dna", "decimal")})
-ROWS.update({f"grep-{name}": Row("grep", "source", tuple(args), "filter") for name, args in GREP.items()})
-ROWS["grep-fold.utf8"] = Row("grep", "source", tuple(GREP["fold"]), "filter", locale="C.UTF-8")
-add_commands(ROWS)
-ALL_ROWS = ROWS
+ALL_ROWS = load_rows(ROW_TABLE)
 ROWS = {name: spec for name, spec in ALL_ROWS.items() if spec.threads == "default"}
 
 

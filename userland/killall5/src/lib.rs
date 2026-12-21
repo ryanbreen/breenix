@@ -1,4 +1,5 @@
 //! System V killall5(8). Read one proc_pid_stat(5) record at a time.
+#![forbid(unsafe_code)]
 use bu_proc::Proc;
 use std::{
     collections::BTreeSet,

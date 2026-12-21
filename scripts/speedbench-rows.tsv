@@ -1,0 +1,191 @@
+# speedbench's rows, in the order a run takes them: Breenix's tools/speedbench/bench.py
+# runs them, and Wonderland's scripts/release-page.py scores them. Both repositories
+# keep this copy (scripts/wonderland.tsv, DEV-601(2)(c)).
+# One row per line, tab-separated: name, tool, data, options, then the command's
+# arguments, one per field. data names the inputs (space-separated, empty for none).
+# options is `-` or space-separated key=value pairs that differ from the defaults:
+#   mode=args (also codec, filter, tree, startup), verify=exact, locale=C, names=,
+#   setup=, status=0, threads=default (a single-thread twin is recorded but not
+#   scored), decode=false, and owner, the crate whose code the row spends its time in,
+#   which defaults to tools/speedbench/workloads.py's OWNERS (MAINS for startup rows).
+# The codecs, each on the tar, kernel, and random inputs. -T1 runs one thread.
+gzip-1.tar	gzip	tar	mode=codec verify=roundtrip	-1	-c
+gzip-1.kernel	gzip	kernel	mode=codec verify=roundtrip	-1	-c
+gzip-1.random	gzip	random	mode=codec verify=roundtrip	-1	-c
+gzip-6.tar	gzip	tar	mode=codec verify=roundtrip	-6	-c
+gzip-6.kernel	gzip	kernel	mode=codec verify=roundtrip	-6	-c
+gzip-6.random	gzip	random	mode=codec verify=roundtrip	-6	-c
+gzip-9.tar	gzip	tar	mode=codec verify=roundtrip	-9	-c
+gzip-9.kernel	gzip	kernel	mode=codec verify=roundtrip	-9	-c
+gzip-9.random	gzip	random	mode=codec verify=roundtrip	-9	-c
+gzip-d.tar	gzip	tar	mode=codec verify=roundtrip decode=true	-6	-c
+gzip-d.kernel	gzip	kernel	mode=codec verify=roundtrip decode=true	-6	-c
+gzip-d.random	gzip	random	mode=codec verify=roundtrip decode=true	-6	-c
+bzip2-9.tar	bzip2	tar	mode=codec verify=roundtrip	-9	-c
+bzip2-9.kernel	bzip2	kernel	mode=codec verify=roundtrip	-9	-c
+bzip2-9.random	bzip2	random	mode=codec verify=roundtrip	-9	-c
+bzip2-d.tar	bzip2	tar	mode=codec verify=roundtrip decode=true	-9	-c
+bzip2-d.kernel	bzip2	kernel	mode=codec verify=roundtrip decode=true	-9	-c
+bzip2-d.random	bzip2	random	mode=codec verify=roundtrip decode=true	-9	-c
+xz-6-T1.tar	xz	tar	mode=codec verify=roundtrip threads=single	-6	-T1	-c
+xz-6-T1.kernel	xz	kernel	mode=codec verify=roundtrip threads=single	-6	-T1	-c
+xz-6-T1.random	xz	random	mode=codec verify=roundtrip threads=single	-6	-T1	-c
+xz-6-T0.tar	xz	tar	mode=codec verify=roundtrip	-6	-T0	-c
+xz-6-T0.kernel	xz	kernel	mode=codec verify=roundtrip	-6	-T0	-c
+xz-6-T0.random	xz	random	mode=codec verify=roundtrip	-6	-T0	-c
+xz-d.tar	xz	tar	mode=codec verify=roundtrip decode=true	-6	-T1	-c
+xz-d.kernel	xz	kernel	mode=codec verify=roundtrip decode=true	-6	-T1	-c
+xz-d.random	xz	random	mode=codec verify=roundtrip decode=true	-6	-T1	-c
+gzip-d.hex	gzip	hex	mode=codec verify=roundtrip decode=true	-6	-c
+gzip-d.dna	gzip	dna	mode=codec verify=roundtrip decode=true	-6	-c
+gzip-d.decimal	gzip	decimal	mode=codec verify=roundtrip decode=true	-6	-c
+# grep's pattern rows, on the source input.
+grep-literal	grep	source	mode=filter	-e	unsafe
+grep-fold	grep	source	mode=filter	-i	-e	unsafe
+grep-alternation	grep	source	mode=filter	-E	-e	(error|warning|panic)[:!]
+grep-class	grep	source	mode=filter	-E	-e	fn [a-z_]+\(&mut self
+grep-repeat	grep	source	mode=filter	-E	-e	[0-9]{4}
+grep-word	grep	source	mode=filter	-w	-e	unsafe
+grep-invert	grep	source	mode=filter	-v	-e	unsafe
+grep-count	grep	source	mode=filter	-c	-e	unsafe
+grep-backref	grep	source	mode=filter	-e	\([a-z]\)\1\1
+grep-fold.utf8	grep	source	mode=filter locale=C.UTF-8	-i	-e	unsafe
+# owner=grep: the literal set and the per-file scan are grep's own.
+grep-tree	grep	tree	verify=sorted owner=grep	-r	value	tree
+grep-patterns	grep	patterns source	owner=grep	-F	-f	patterns	source
+grep-unicode	grep	utf8	mode=filter	-i	a
+grep-unicode.utf8	grep	utf8	mode=filter locale=C.UTF-8	-i	a
+cat-big	cat	big	-	big
+cat-many	cat	tree	names=largest
+cat-number	cat	source	-	-n	source
+cat-visible	cat	source	-	-A	source
+ls-tree	ls	tree	-	-R	tree
+ls-tree.utf8	ls	tree	locale=C.UTF-8	-R	tree
+ls-wide	ls	wide	-	-l	wide
+ls-wide.utf8	ls	wide	locale=C.UTF-8	-l	wide
+ls-medium	ls	medium	-	-la	medium
+ls-medium.utf8	ls	medium	locale=C.UTF-8	-la	medium
+cp-big	cp	big	mode=tree verify=tree-digest	big	dst
+cp-tree	cp	tree	mode=tree verify=tree-digest	-r	tree	dst
+cp-archive	cp	tree	mode=tree verify=tree-digest setup=archive	-a	tree	dst
+mv-cross	mv	tree	mode=tree verify=tree-digest setup=cross	tree	/other/dst
+rm-tree	rm	tree	mode=tree verify=tree-digest	-r	tree
+rm-wide	rm	wide	mode=tree verify=tree-digest	-r	wide
+mkdir-many	mkdir		mode=tree verify=tree-digest names=nested	-p
+find-all	find	tree	verify=sorted	tree
+find-name	find	tree	verify=sorted	tree	-name	*.rs
+find-newer	find	tree	verify=sorted setup=older	tree	-type	f	-size	+8k	-newer	REF
+find-wide	find	wide	verify=sorted	wide	-print0
+# Each child prints its name, and the worker counts the new processes.
+xargs-fork	xargs	fork	mode=filter setup=fork	-0	-n	1	/bin/echo
+# wc prints a total per child, so the default batch boundaries must agree.
+xargs-batch	xargs	paths tree	mode=filter	-0	/usr/bin/wc	-c
+sed-replace	sed	source	mode=filter owner=bu-regex	s/a/b/g
+sed-select	sed	source	mode=filter	-n	/re/p
+sed-swap	sed	log	mode=filter owner=bu-regex	-E	s/^([^ ]+) (.*)$/\2 \1/
+sed-step	sed	source	mode=filter	1~3d
+sed-inplace	sed	tree	mode=tree verify=tree-digest names=first owner=bu-regex	-i	s/value/result/g
+# owner=bu-regex for awk: splitting on blanks runs the regex matcher. A single byte does not.
+awk-sum	awk	log	owner=bu-regex	{s+=$10} END {print s}	log
+awk-count	awk	csv	verify=sorted	-F,	{a[$4]++} END {for (k in a) print k,a[k]}	csv
+awk-length	awk	source	owner=bu-regex	length > 80	source
+awk-fields	awk	log	owner=bu-regex	{print $1, $7}	log
+awk-report	awk	log	owner=bu-regex	{printf "%s %06d\n", $1, $10}	log
+sort-words	sort	words	-	words
+sort-words.single	sort	words	threads=single	--parallel=1	words
+sort-words.utf8	sort	words	locale=C.UTF-8	words
+sort-words.utf8.single	sort	words	locale=C.UTF-8 threads=single	--parallel=1	words
+sort-numeric	sort	nums	-	-n	nums
+sort-numeric.single	sort	nums	threads=single	--parallel=1	-n	nums
+sort-numeric.utf8	sort	nums	locale=C.UTF-8	-n	nums
+sort-numeric.utf8.single	sort	nums	locale=C.UTF-8 threads=single	--parallel=1	-n	nums
+sort-fields	sort	csv	-	-t,	-k3,3	-k1,1n	csv
+sort-fields.single	sort	csv	threads=single	--parallel=1	-t,	-k3,3	-k1,1n	csv
+sort-fields.utf8	sort	csv	locale=C.UTF-8	-t,	-k3,3	-k1,1n	csv
+sort-fields.utf8.single	sort	csv	locale=C.UTF-8 threads=single	--parallel=1	-t,	-k3,3	-k1,1n	csv
+sort-unique	sort	words	-	-u	words
+sort-unique.single	sort	words	threads=single	--parallel=1	-u	words
+sort-unique.utf8	sort	words	locale=C.UTF-8	-u	words
+sort-unique.utf8.single	sort	words	locale=C.UTF-8 threads=single	--parallel=1	-u	words
+uniq-count	uniq	words.sorted	-	-c	words.sorted
+uniq-duplicates	uniq	words.sorted	-	-d	words.sorted
+wc-source	wc	source	-	source
+wc-lines	wc	log	-	-l	log
+wc-chars	wc	utf8	-	-m	utf8
+wc-chars.utf8	wc	utf8	locale=C.UTF-8	-m	utf8
+wc-bytes	wc	big	-	-c	big
+head-lines	head	log	-	-n	1000000	log
+head-bytes	head	big	-	-c	100M	big
+tail-lines	tail	log	-	-n	100	log
+tail-csv	tail	csv	-	-n	+2	csv
+tail-bytes	tail	big	-	-c	1M	big
+cut-csv	cut	csv	-	-d,	-f2,5	csv
+cut-csv.utf8	cut	csv	locale=C.UTF-8	-d,	-f2,5	csv
+cut-chars	cut	log	-	-c1-20	log
+cut-chars.utf8	cut	log	locale=C.UTF-8	-c1-20	log
+cut-field	cut	log	-	-f1	-d 	log
+cut-field.utf8	cut	log	locale=C.UTF-8	-f1	-d 	log
+tr-upper	tr	source	mode=filter	a-z	A-Z
+tr-upper.utf8	tr	source	mode=filter locale=C.UTF-8	a-z	A-Z
+tr-delete	tr	source	mode=filter	-d	\r
+tr-delete.utf8	tr	source	mode=filter locale=C.UTF-8	-d	\r
+tr-squeeze	tr	source	mode=filter	-s	 
+tr-squeeze.utf8	tr	source	mode=filter locale=C.UTF-8	-s	 
+tr-alnum	tr	source	mode=filter	-cd	[:alnum:]\n
+tr-alnum.utf8	tr	source	mode=filter locale=C.UTF-8	-cd	[:alnum:]\n
+tee-big	tee	big	mode=filter setup=tee	out1	out2
+diff-pair	diff	source pair	status=1 owner=bu-diff	source	pair
+diff-unified	diff	source pair	status=1 owner=bu-diff	-u	source	pair
+diff-tree	diff	tree tree.b	status=1	-r	tree	tree.b
+sha256sum-big	sha256sum	big	-	big
+sha256sum-many	sha256sum	tree	names=paths
+sha256sum-check	sha256sum	tree checks	-	-c	checks
+tar-create	tar	tree	verify=roundtrip	cf	-	tree
+tar-compress	tar	tree	verify=roundtrip owner=bu-flate	czf	-	tree
+tar-extract	tar	tree.tar	mode=tree verify=tree-digest	xf	tree.tar
+tar-decompress	tar	tree.tar.gz	mode=tree verify=tree-digest	xzf	tree.tar.gz
+tar-list	tar	tree.tar	-	tf	tree.tar
+du-tree	du	tree	-	-s	tree
+du-all	du	tree	verify=sorted	-ah	tree
+du-wide	du	wide	-	-s	wide
+# Equal files print no evidence. A difference in the last byte needs a full read.
+cmp-last	cmp	big	setup=copy status=1	big	big.copy
+cmp-list	cmp	source pair	status=1	-l	source	pair
+md5sum-big	md5sum	big	-	big
+stat-many	stat	tree	names=paths	-c	%n %s %Y
+stat-default	stat	tree	verify=live names=first
+touch-create	touch		mode=tree verify=tree-digest names=new setup=create
+touch-update	touch	tree	mode=tree verify=tree-digest names=paths setup=update	-t	202001010000
+chmod-tree	chmod	tree	mode=tree verify=tree-digest	-R	u+w,go-w	tree
+ln-many	ln	tree	mode=tree verify=tree-digest names=paths setup=destination	-s	-t	dst
+seq-many	seq		-	10000000
+seq-decimal	seq		-	-f	%.3f	0	0.001	1000
+seq-padded	seq		-	-w	1	1000000
+date-many	date	dates	-	-f	dates
+paste-columns	paste	left right	-	left	right
+paste-serial	paste	nums	-	-sd,	nums
+join-columns	join	left right	-	-t,	left	right
+base64-encode	base64	raw	-	raw
+base64-decode	base64	encoded	-	-d	encoded
+od-hex	od	random	-	-An	-tx1	-v	random
+# Startup rows time the command's own main on a tiny input.
+basename-startup	basename	tiny	mode=startup setup=basename	dir/file
+dirname-startup	dirname	tiny	mode=startup setup=dirname	dir/file
+true-startup	true	tiny	mode=startup setup=true
+echo-startup	echo	tiny	mode=startup setup=echo	hello
+printf-startup	printf	tiny	mode=startup setup=printf	%s	hello
+mkdir-startup	mkdir	tiny	mode=startup verify=tree-digest setup=mkdir	-p
+mktemp-startup	mktemp	tiny	mode=startup verify=structural setup=mktemp	temp.XXXXXXXXXX
+date-startup	date	tiny	mode=startup verify=structural setup=date	+%s
+uname-startup	uname	tiny	mode=startup setup=uname	-a
+env-startup	env	tiny	mode=startup setup=env	-u	_
+id-startup	id	tiny	mode=startup setup=id
+ls-startup	ls	tiny	mode=startup setup=ls
+cat-startup	cat	tiny	mode=startup setup=cat	tiny
+wc-startup	wc	tiny	mode=startup setup=wc	tiny
+sort-startup	sort	tiny	mode=startup setup=sort	tiny
+sed-startup	sed	tiny	mode=startup setup=sed	p	tiny
+awk-startup	awk	tiny	mode=startup setup=awk	BEGIN{print 42}
+ps-startup	ps	tiny	mode=startup verify=structural setup=ps	-ef
+df-startup	df	tiny	mode=startup setup=df	-P	/dev/shm
+mv-startup	mv	tiny	mode=startup verify=tree-digest setup=mv

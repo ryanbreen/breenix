@@ -50,7 +50,7 @@ class SshSession(unittest.TestCase):
         transport = source("libs/libbreenix/src/ssh/transport.rs")
         channel = source("libs/libbreenix/src/ssh/channel.rs")
         wire = source("libs/libbreenix/src/ssh/mod.rs")
-        daemon = source("userland/bsshd/src/bsshd.rs")
+        daemon = source("userland/sshd/src/server.rs")
         check(
             "relay", *args,
             CONSTANTS="\n".join(line for line in wire.splitlines() if "const SSH_MSG_" in line),
@@ -75,10 +75,14 @@ class SshSession(unittest.TestCase):
             HANGUP=function(ctty, "hangup_ref"),
             LEADER_EXIT=function(ctty, "finish_session_exit"),
         )
-        daemon = source("userland/bsshd/src/bsshd.rs")
+        daemon = source("userland/sshd/src/server.rs")
         shell = daemon[daemon.index("// Fork a child for the shell"):daemon.index("// Parent: shuttle")]
-        self.assertIn("signal::SIGHUP", shell, "login must reset init's inherited SIGHUP ignore")
-        self.assertIn("Sigaction::default_action()", shell)
+        # The shell child resets init's inherited SIGHUP ignore through
+        # reset_login_signals, which restores the default action.
+        reset = function(daemon, "reset_login_signals")
+        self.assertIn("reset_login_signals();", shell, "login must reset init's inherited SIGHUP ignore")
+        self.assertIn("signal::SIGHUP", reset)
+        self.assertIn("Sigaction::default_action()", reset)
 
 
 if __name__ == "__main__":

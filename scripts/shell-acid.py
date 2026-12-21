@@ -346,7 +346,7 @@ def main():
     elif status:
         print("no record: the checkout has changes")
     else:
-        print(f"record: {save_acid(record).relative_to(ROOT)}")
+        print(f"record: {save_acid(record)}")
 
 
 if __name__ == "__main__":

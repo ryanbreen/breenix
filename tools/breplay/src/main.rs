@@ -204,7 +204,8 @@ fn shell(program: &str, case: &Case) -> bool {
             "dc" | "ed" | "gawk" => case.id == "shell",
             "top" => case.id == "inspect-shell",
             "run-parts" => case.id == "report",
-            "cron" => case.id == "startup",
+            "cron" | "crond" => case.id == "startup",
+            "crontab" => case.id == "edit",
             "anacron" => matches!(case.id.as_str(), "run" | "serial"),
             "sed" => matches!(case.id.as_str(), "mode" | "permissions" | "shell"),
             "split" => case
@@ -329,7 +330,7 @@ fn unsupported(program: &str, case: &Case, variant: &variants::Variant<'_>) -> O
         ) {
             return false;
         }
-        !(matches!(program, "env" | "xargs" | "which") && *arg == "/bin/sh"
+        !(matches!(program, "env" | "xargs" | "which" | "start-stop-daemon") && *arg == "/bin/sh"
             || program == "flock" && *arg == "/proc/self/exe")
     });
     // An account tool given a root directory reads its path arguments (homes,
@@ -1101,13 +1102,26 @@ fn run() -> Result<bool> {
         if rooted {
             return Err("option mapping requires an unprivileged account".into());
         }
-        let path = PathBuf::from(args.next().ok_or(USAGE)?);
+        let mut next = args.next().ok_or(USAGE)?;
+        // A host repository's own rows, for commands it builds and this
+        // inventory leaves out, arrive on stdin.
+        let extra: &'static str = if next == "--extra-rows" {
+            use std::io::Read;
+            next = args.next().ok_or(USAGE)?;
+            let mut rows = String::new();
+            std::io::stdin().read_to_string(&mut rows)?;
+            rows.leak()
+        } else {
+            ""
+        };
+        let path = PathBuf::from(next);
         let system = args.next();
         if args.next().is_some() {
             return Err("expected a suite directory and an optional host".into());
         }
         let suite = Suite::parse(&fs::read_to_string(path.join("manifest.json"))?)?;
-        let inventory = options::Inventory::load(&suite.program).ok_or("no option inventory")?;
+        let inventory =
+            options::Inventory::load_with(&suite.program, extra).ok_or("no option inventory")?;
         // Only a host run has host answers. The guest keeps the goldens.
         let answered = if system.is_some_and(|s| s != "breenix") {
             variants::answered(&suite, &variants::load(&path, &suite)?)

@@ -234,7 +234,7 @@ class QemuUpgrade(UpgradeSuite):
         if not self.machine.identity().get('evidenceEligible') or not self.machine.holds_lease():
             raise ValueError('upgrade baseline needs an eligible live VM')
         self.console = self.machine.console(self.site['CONSOLE_USER'], self.site['CONSOLE_PASSWORD'])
-        log = self.console.service_log('bsshd')
+        log = self.console.service_log('sshd')
         fingerprint = re.search(r'host key ED25519 (SHA256:[A-Za-z0-9+/]+)', log)
         if not fingerprint: raise ValueError('console has no protected host-key fingerprint')
         if self.fingerprint and fingerprint[1] != self.fingerprint: raise ValueError('host-key fingerprint changed')

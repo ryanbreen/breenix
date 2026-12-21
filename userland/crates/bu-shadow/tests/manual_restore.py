@@ -1,8 +1,9 @@
-"""Run the manual restore in docs/users/accounts.md as an administrator would.
+"""Run the manual restore in Breenix's accounts guide as an administrator would.
 
 Takes the directory of standalone binaries, with cp, pwck, and grpck. The shell
 blocks come from the document: the first saves and rehearses, and the second
-changes the live files.
+changes the live files. The guide is Breenix's docs/users/accounts.md; this
+crate's tests/data/accounts.md is the copy Breenix's import guard holds equal to it.
 """
 import os
 from pathlib import Path
@@ -12,7 +13,7 @@ import sys
 import tempfile
 
 bins = Path(sys.argv[1]).resolve()
-guide = Path(__file__).resolve().parents[4] / "docs/users/accounts.md"
+guide = Path(__file__).resolve().parent / "data/accounts.md"
 blocks = re.findall(r"^```sh\n(.*?)^```$", guide.read_text(encoding="utf-8"), re.M | re.S)
 blocks = [b for b in blocks if "original-" in b]
 assert len(blocks) == 2, f"{len(blocks)} restore blocks in {guide.name}"

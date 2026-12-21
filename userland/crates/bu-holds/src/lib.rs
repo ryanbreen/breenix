@@ -1,5 +1,6 @@
 //! File references for fuser(1) and lsof(8). Keep the proc link text for
 //! display and the object's device/inode for selection, even after unlink.
+#![forbid(unsafe_code)]
 use bu_proc::Proc;
 pub mod net;
 use std::{

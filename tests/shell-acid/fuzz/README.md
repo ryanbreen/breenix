@@ -52,9 +52,10 @@ Absent streams are empty and an absent status means success. Conflicting
 expectations stop the run. Existing cases remain for the shared harness.
 
 From a clean checkout the launcher also writes the Linux ARM64 score
-through `scripts/release_records.py` to the [release page's record
-directory](../../../docs/portable/release-page.md#shell-acid-battery)
-under `shell-acid/seeds/`, alongside the battery for the same commit.
+through `scripts/release_records.py` to the records cache,
+`~/Library/Caches/breenix-wonderland/records/COMMIT/shell-acid/seeds/`,
+alongside the battery for the same commit. Breenix Wonderland's release page
+reads that folder when a release copies it beside its manifest.
 Choose one seed count per commit. The writer refuses to replace a host's
 record. The denominator is seeds, including unspecified seeds, even if
 several reduce to one script or no scripts are saved. For an unspecified
@@ -62,10 +63,9 @@ seed, `differs` compares the two references. For a failure, it compares
 psh with their consensus. A timeout differs on status.
 
 The [10,000-seed baseline](scores/ef3598c3/linux-aarch64.json) is the
-writer's output for commit `ef3598c3`. To display this snapshot from a
-manifest under `docs/portable/releases/COMMIT/`, set `shell_acid` to
-`../../../../tests/shell-acid/fuzz/scores/ef3598c3`. This selects the
-fuzz measurement for that page. The page accepts one record per host.
+writer's output for commit `ef3598c3`. To display this snapshot, a release
+copies the folder beside its manifest and sets `shell_acid` to that copy. This
+selects the fuzz measurement for that page. The page accepts one record per host.
 
 Run the focused host checks with
 

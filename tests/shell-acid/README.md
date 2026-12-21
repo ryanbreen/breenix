@@ -57,9 +57,11 @@ with [bdev](../../tools/bdev/README.md), then builds and runs on the guest. Use
 
 A run writes the expected and actual bytes of each case to
 `target/shell-acid/HOST.json`. A full run from a clean checkout also writes its
-score to `docs/portable/releases/COMMIT/shell-acid/HOST-ARCH.json`, and refuses
-to replace one. [The release page](../../docs/portable/release-page.md) shows
-those scores.
+score to the records cache,
+`~/Library/Caches/breenix-wonderland/records/COMMIT/shell-acid/HOST-ARCH.json`,
+and refuses to replace one. Breenix Wonderland's release page shows those scores
+when a release copies the folder beside its manifest (`docs/portable/release-page.md`
+in Wonderland).
 
 `linux` also scores the image's own `dash` and `bash --posix`, in the same run and
 by the same rules. Their scores go into the Linux record under `references`, and

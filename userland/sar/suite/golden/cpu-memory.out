@@ -1,0 +1,21 @@
+Breenix 0.1 (sample) 	01/01/70 	_aarch64_	(1 CPU)
+
+00:00:10        CPU     %user     %nice   %system   %iowait    %steal     %idle
+00:00:20        all      3.00      0.00      1.00      0.00      0.00     96.00
+00:00:30        all      5.00      0.00      1.00      0.00      0.00     94.00
+Average:        all      4.00      0.00      1.00      0.00      0.00     95.00
+
+00:00:10    kbmemfree   kbavail kbmemused  %memused kbbuffers  kbcached  kbcommit   %commit  kbactive   kbinact   kbdirty
+00:00:20          380       600       320     32.00        50       150       300     30.00       200       100         2
+00:00:30          370       600       330     33.00        50       150       300     30.00       200       100         3
+Average:          375       600       325     32.50        50       150       300     30.00       200       100         2
+
+00:00:35     LINUX RESTART	(1 CPU)
+
+00:00:40        CPU     %user     %nice   %system   %iowait    %steal     %idle
+00:00:50        all      3.00      0.00      1.00      0.00      0.00     96.00
+Average:        all      3.00      0.00      1.00      0.00      0.00     96.00
+
+00:00:40    kbmemfree   kbavail kbmemused  %memused kbbuffers  kbcached  kbcommit   %commit  kbactive   kbinact   kbdirty
+00:00:50          380       600       320     32.00        50       150       300     30.00       200       100         2
+Average:          380       600       320     32.00        50       150       300     30.00       200       100         2

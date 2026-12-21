@@ -37,7 +37,7 @@ class CandidateTest(unittest.TestCase):
             tree = root / 'tree'
             (tree / 'etc/breenix').mkdir(parents=True)
             (tree / 'usr/sbin').mkdir(parents=True)
-            (tree / 'usr/sbin/bsshd').write_text('daemon')
+            (tree / 'usr/sbin/sshd').write_text('daemon')
             image = root / 'fixture.img'
             with image.open('wb') as f:
                 f.truncate(16 * 1024 * 1024)
@@ -87,7 +87,7 @@ class CandidateTest(unittest.TestCase):
                 account = subprocess.check_output([DEBUGFS, '-R', 'cat /etc/breenix/operator-account', str(run / 'candidate.img')], stderr=subprocess.DEVNULL)
                 self.assertTrue(account)
                 listing = subprocess.check_output([DEBUGFS, '-R', 'ls -p /usr/sbin', str(run / 'candidate.img')], stderr=subprocess.DEVNULL, text=True)
-                self.assertEqual('/bsshd/' in listing, fault != 'upgrade-service-down')
+                self.assertEqual('/sshd/' in listing, fault != 'upgrade-service-down')
                 self.assertEqual((run / 'candidate-kernel').read_bytes() == b'kernel', fault != 'upgrade-no-ssh')
                 self.assertEqual(hashlib.sha256((run / 'system.img').read_bytes()).hexdigest(), before)
             (run / 'kernel').write_bytes(b'replaced')

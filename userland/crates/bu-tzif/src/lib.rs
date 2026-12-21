@@ -1,4 +1,5 @@
 //! Time zone compilation and inspection from zic(8), zdump(8), and RFC 8536.
+#![forbid(unsafe_code)]
 mod binary;
 mod calendar;
 mod compiler;

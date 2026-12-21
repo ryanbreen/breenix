@@ -1,5 +1,6 @@
 //! pmap(1) formats and exit statuses. Addresses and offsets are hexadecimal
 //! per proc_pid_maps(5). Memory figures use proc_pid_smaps(5) KiB units.
+#![forbid(unsafe_code)]
 use bu_proc::{Mapping, Proc};
 use std::io::{self, Write};
 

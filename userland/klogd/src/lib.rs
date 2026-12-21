@@ -1,4 +1,5 @@
 //! klogd
+#![forbid(unsafe_code)]
 use bu_opt::{Arg, Parsed, Spec};
 use std::{
     ffi::{OsStr, OsString},

@@ -16,6 +16,14 @@
         "-w"
       ],
       "source": "manual"
+    },
+    {
+      "id": "operand",
+      "argv": [
+        "-wd",
+        "extra"
+      ],
+      "source": "manual"
     }
   ]
 }

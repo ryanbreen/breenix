@@ -1,4 +1,5 @@
 //! lslocks(8). Resolve paths by device and inode, never by inode alone.
+#![forbid(unsafe_code)]
 use bu_opt::{Arg, Parsed, Spec};
 use bu_proc::Proc;
 use std::{

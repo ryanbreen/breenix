@@ -1,4 +1,5 @@
 //! mpstat(1) CPU utilization from proc_stat(5).
+#![forbid(unsafe_code)]
 use std::{
     collections::BTreeMap,
     ffi::OsString,

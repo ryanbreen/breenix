@@ -1,5 +1,6 @@
 //! ionice(1), ioprio_set(2). Breenix stores the priority without
 //! weighting block requests yet.
+#![forbid(unsafe_code)]
 use bu_opt::{Arg::*, Spec};
 use std::{
     ffi::{OsStr, OsString},

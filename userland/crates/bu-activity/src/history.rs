@@ -8,6 +8,10 @@ const DISK: u8 = 1;
 const INT: u8 = 2;
 const SNMP: u8 = 4;
 const IPV6: u8 = 8;
+/// Names cannot hold NUL, so the four system names are NUL-separated.
+const SYSTEM: &[u8] = b"system";
+/// A restart's CPU count, in decimal.
+const CPUS: &[u8] = b"cpus";
 
 #[derive(Debug)]
 pub(super) struct FileError(PathBuf, bool);
@@ -37,6 +41,7 @@ impl FileError {
 fn failure(path: &Path, corrupt: bool) -> io::Error {
     io::Error::other(FileError(path.into(), corrupt))
 }
+#[derive(Clone)]
 pub(super) struct Record {
     pub time: u64,
     pub fields: BTreeMap<Vec<u8>, Vec<u8>>,
@@ -56,9 +61,58 @@ impl Record {
     pub fn get(&self, key: &[u8]) -> &[u8] {
         self.fields.get(key).map_or(&[], Vec::as_slice)
     }
+    /// The system that took the sample, which a replay reports instead of
+    /// the system reading the file. Samples written before this field
+    /// existed return no system.
+    pub fn system(&self) -> Option<System> {
+        let mut parts = self.fields.get(SYSTEM)?.split(|&b| b == 0);
+        let system = [(); 4].map(|_| parts.next().map(<[u8]>::to_vec));
+        match (system, parts.next()) {
+            ([Some(os), Some(host), Some(release), Some(arch)], None) => {
+                Some([os, host, release, arch])
+            }
+            _ => None,
+        }
+    }
+    /// Samples hold counters and comments hold text. Any other record marks
+    /// a restart, including the empty ones written before restarts held
+    /// their system and CPU count.
+    pub fn is_restart(&self) -> bool {
+        !self.fields.contains_key(b"stat".as_slice())
+            && !self.fields.contains_key(b"comment".as_slice())
+    }
+    /// The CPU count a restart recorded, if it holds one. Restarts written
+    /// before they held a count, and those from hosts without one, do not.
+    pub fn cpus(&self) -> Option<usize> {
+        std::str::from_utf8(self.fields.get(CPUS)?)
+            .ok()?
+            .parse()
+            .ok()
+    }
+    /// A restart names the system and its CPU count, so a report can show
+    /// them with no sample after it, as the reference's restart records do.
+    /// A host with no proc(5) stat file (macOS) records no count, and a
+    /// report then omits the count from that restart's line.
+    pub fn restart(time: u64) -> Result<Self> {
+        let mut rec = Self::new(time);
+        rec.fields.insert(SYSTEM.to_vec(), live_system()?.join(&0));
+        let stat = match fs::read(root().procfs().join("stat")) {
+            Ok(stat) => stat,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(rec),
+            Err(e) => return Err(e),
+        };
+        let cpus = lines(&stat)
+            .filter(|l| l.starts_with(b"cpu"))
+            .count()
+            .saturating_sub(1);
+        rec.fields
+            .insert(CPUS.to_vec(), cpus.to_string().into_bytes());
+        Ok(rec)
+    }
     pub fn sample(flags: u8) -> Result<Self> {
         let p = root();
         let mut rec = Self::new(seconds()?);
+        rec.fields.insert(SYSTEM.to_vec(), live_system()?.join(&0));
         for (file, bit) in [
             ("stat", 0),
             ("uptime", 0),
@@ -268,13 +322,14 @@ pub(super) fn collect(name: &str, o: &Args, w: &mut impl Write) -> Result<()> {
             if !marker {
                 return Record::sample(bits);
             }
-            let mut rec = Record::new(now);
-            if let Some(v) = o
+            let Some(v) = o
                 .value(b'C')
                 .or_else(|| o.has(b's').then_some(b"Sleep mode".as_slice()))
-            {
-                rec.fields.insert(b"comment".to_vec(), v.to_vec());
-            }
+            else {
+                return Record::restart(now);
+            };
+            let mut rec = Record::new(now);
+            rec.fields.insert(b"comment".to_vec(), v.to_vec());
             Ok(rec)
         };
         if let Some(ref dst) = dest {
