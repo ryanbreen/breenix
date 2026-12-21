@@ -9,6 +9,13 @@
         "-wdfp"
       ],
       "source": "gnu"
+    },
+    {
+      "id": "invalid",
+      "argv": [
+        "-x"
+      ],
+      "source": "manual"
     }
   ]
 }

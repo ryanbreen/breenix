@@ -106,6 +106,7 @@ fn launch_paths_are_scoped() {
         ("xargs", "abort", "/bin/sh"),
         ("env", "chdir", "/bin/sh"),
         ("flock", "conflict", "/proc/self/exe"),
+        ("start-stop-daemon", "missing", "/bin/sh"),
     ] {
         let (_, suite) = suite(program);
         let mut case = suite.cases.into_iter().find(|c| c.id == id).unwrap();

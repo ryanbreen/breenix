@@ -196,7 +196,7 @@ def site(m):
 
 
 def disable_daemon(image, stage):
-    """Replace the candidate's /usr/sbin/bsshd with root-owned bytes exec refuses.
+    """Replace the candidate's /usr/sbin/sshd with root-owned bytes exec refuses.
 
     Its kernel, init and console still boot. The new digest makes the paired apply
     replace the box's unchanged copy; the previous generation is untouched.
@@ -206,11 +206,11 @@ def disable_daemon(image, stage):
     source = stage / 'service-down'
     source.write_bytes(SERVICE_DOWN)
     commands = stage / 'service-down.debugfs'
-    commands.write_text(f'cd /usr/sbin\nrm bsshd\nwrite {source} bsshd\n'
-                        'sif bsshd mode 0100755\nsif bsshd uid 0\nsif bsshd gid 0\n')
+    commands.write_text(f'cd /usr/sbin\nrm sshd\nwrite {source} sshd\n'
+                        'sif sshd mode 0100755\nsif sshd uid 0\nsif sshd gid 0\n')
     subprocess.run([debugfs, '-w', '-f', str(commands), str(image)], check=True, capture_output=True)
-    data = subprocess.run([debugfs, '-R', 'cat /usr/sbin/bsshd', str(image)], check=True, capture_output=True)
-    stat = subprocess.run([debugfs, '-R', 'stat /usr/sbin/bsshd', str(image)], check=True, capture_output=True)
+    data = subprocess.run([debugfs, '-R', 'cat /usr/sbin/sshd', str(image)], check=True, capture_output=True)
+    stat = subprocess.run([debugfs, '-R', 'stat /usr/sbin/sshd', str(image)], check=True, capture_output=True)
     if (data.stdout != SERVICE_DOWN or not re.search(rb'Type: regular\s+Mode:\s+0755\b', stat.stdout)
             or not re.search(rb'User:\s+0\s+Group:\s+0\b', stat.stdout)):
         raise ValueError('the SSH fault did not replace the candidate daemon')

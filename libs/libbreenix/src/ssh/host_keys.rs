@@ -4,7 +4,7 @@
 //! source and writes it in the OpenSSH private-key format, readable by root
 //! only, beside its `.pub` line. Later starts read it back. A key file that is
 //! a symbolic link, is not root's, can be read by anyone else, or does not
-//! parse is refused, not replaced: bsshd does not start with it.
+//! parse is refused, not replaced: sshd does not start with it.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
@@ -28,7 +28,7 @@ fn refuse<T>(text: impl Into<String>) -> Result<T, Refusal> {
     Err(Refusal(text.into()))
 }
 
-/// Owned by root (or this process, which is root in bsshd).
+/// Owned by root (or this process, which is root in sshd).
 fn system_owned(meta: &fs::Metadata) -> bool {
     meta.uid() == 0 || meta.uid() == unsafe { geteuid() }
 }
@@ -108,7 +108,7 @@ mod tests {
     use std::path::PathBuf;
 
     fn scratch(name: &str) -> PathBuf {
-        let root = std::env::temp_dir().join(format!("bsshd-hostkey-{}-{}", name, std::process::id()));
+        let root = std::env::temp_dir().join(format!("sshd-hostkey-{}-{}", name, std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("etc")).unwrap();
         root

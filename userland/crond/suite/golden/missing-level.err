@@ -1,0 +1,4 @@
+{prog}: option requires an argument -- 'L'
+Usage: crond [-f] [-L MASK] [-c DIR] [--once]
+Run personal schedules. -f keeps the daemon attached. Add log bits 1 for start, 2 for end, 4 for failure, and 8 for PID.
+-c DIR reads DIR/crontab as the invoking account. --once runs its startup jobs and exits.

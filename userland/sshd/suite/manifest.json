@@ -1,0 +1,197 @@
+{
+  "format": 1,
+  "program": "sshd",
+  "binary": "sshd",
+  "cases": [
+    {
+      "id": "check",
+      "argv": [
+        "-t",
+        "-f",
+        "plain",
+        "-h",
+        "key"
+      ],
+      "source": "gnu",
+      "fixture": "config"
+    },
+    {
+      "id": "foreground",
+      "argv": [
+        "-D",
+        "-e",
+        "-t",
+        "-f",
+        "plain",
+        "-h",
+        "key"
+      ],
+      "source": "gnu",
+      "fixture": "config"
+    },
+    {
+      "id": "port",
+      "argv": [
+        "-t",
+        "-p",
+        "2200",
+        "-f",
+        "plain",
+        "-h",
+        "key"
+      ],
+      "source": "gnu",
+      "fixture": "config"
+    },
+    {
+      "id": "host-key-line",
+      "argv": [
+        "-t",
+        "-f",
+        "keyed"
+      ],
+      "source": "gnu",
+      "fixture": "config"
+    },
+    {
+      "id": "bad-keyword",
+      "argv": [
+        "-t",
+        "-f",
+        "bogus",
+        "-h",
+        "key"
+      ],
+      "source": "manual",
+      "fixture": "config"
+    },
+    {
+      "id": "absent-config",
+      "argv": [
+        "-t",
+        "-f",
+        "absent",
+        "-h",
+        "key"
+      ],
+      "source": "gnu",
+      "fixture": "config"
+    },
+    {
+      "id": "absent-key",
+      "argv": [
+        "-t",
+        "-f",
+        "plain",
+        "-h",
+        "/nonexistent/key"
+      ],
+      "source": "gnu",
+      "fixture": "config"
+    },
+    {
+      "id": "bad-port-line",
+      "argv": [
+        "-t",
+        "-f",
+        "badport",
+        "-h",
+        "key"
+      ],
+      "source": "manual",
+      "fixture": "config"
+    },
+    {
+      "id": "bad-root-login",
+      "argv": [
+        "-t",
+        "-f",
+        "rootlogin",
+        "-h",
+        "key"
+      ],
+      "source": "manual",
+      "fixture": "config"
+    },
+    {
+      "id": "no-argument",
+      "argv": [
+        "-t",
+        "-f",
+        "noarg",
+        "-h",
+        "key"
+      ],
+      "source": "manual",
+      "fixture": "config"
+    },
+    {
+      "id": "other-bytes",
+      "argv": [
+        "-t",
+        "-f",
+        "bytes",
+        "-h",
+        "key"
+      ],
+      "source": "manual",
+      "fixture": "config"
+    },
+    {
+      "id": "bad-port",
+      "argv": [
+        "-t",
+        "-p",
+        "0",
+        "-f",
+        "plain",
+        "-h",
+        "key"
+      ],
+      "source": "gnu",
+      "fixture": "config"
+    },
+    {
+      "id": "extra-operand",
+      "argv": [
+        "-t",
+        "-f",
+        "plain",
+        "-h",
+        "key",
+        "extra"
+      ],
+      "source": "gnu",
+      "fixture": "config"
+    },
+    {
+      "id": "unknown-option",
+      "argv": [
+        "-Z"
+      ],
+      "source": "manual",
+      "fixture": "config"
+    },
+    {
+      "id": "missing-argument",
+      "argv": [
+        "-t",
+        "-p"
+      ],
+      "source": "manual",
+      "fixture": "config"
+    },
+    {
+      "id": "unsupported-keyword",
+      "argv": [
+        "-t",
+        "-f",
+        "x11",
+        "-h",
+        "key"
+      ],
+      "source": "manual",
+      "fixture": "config"
+    }
+  ]
+}

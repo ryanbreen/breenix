@@ -73,6 +73,8 @@ ifdown	-a -v	-a,--all -v,--verbose
 #alias	sha512sum	cksum	@sha512sum	binary	-b	data	empty
 # Each #witness row gives a command, an option, and a reviewed case with its exact argv.
 # The case exits nonzero because the option took effect. Only that option is credited.
+#witness	tftpd	-l	listen-elsewhere	-l	-a	192.0.2.1:6969	.
+#witness	tftpd	-s	secure-one	-s	.	extra
 #witness	e2fsck	-y	repair	-fy	disk
 #witness	e2fsck	-p	preen	-fp	disk
 fdisk	-l	-l,--list -b:,--sector-size: -B,--protect-boot -c?,--compatibility? -L?,--color? -x,--list-details --lock? -n,--noauto-pt --nocheck-collisions -o:,--output: --bytes -s,--getsz -t:,--type: -u?,--units? -C:,--cylinders: -H:,--heads: -S:,--sectors: -w:,--wipe: -W:,--wipe-partitions: -V,--version
@@ -101,6 +103,9 @@ e2fsck,fsck-ext2,fsck.ext2	-f -y -n -p	-f -y -n -p -a -b: -B: -c -C: -d -D -E: -
 #witness	ypdomainname	-F	missing	-v	-F	absent
 #witness	shutdown	-c	cancel	-c
 #witness	watchdog	-F	foreground	-F	-c	null.conf
+#witness	watchdog	-t	interval-config	-c	/dev/null	-t	5
+#witness	watchdog	-T	timeout	-T	4	-t	5
+#witness	crontab	-u	privileged-user	-u	root	-l
 #witness	getopt	-n	name	-n	demo	-o	a	--	-z
 #witness	install	-g	group-denied	-d	-g	1	new
 #witness	install	-o	owner-denied	-o	0	src/f	new
@@ -360,7 +365,7 @@ reboot	-f -p	-f -p -w -d -n -i -h
 halt	-f -p	-f -p -w -d -n -i -h
 poweroff	-f -p	-f -p -w -d -n -i -h
 killall5	-15 -o	-15 -o:
-watchdog	-t -T -F	-t:,--interval: -T:,--watchdog-timeout: -F,--foreground
+watchdog	-t -T -F	-t: -T -F,--foreground
 lslocks	-p -o	-p:,--pid: -o:,--output: -b,--bytes -i,--noinaccessible -n,--noheadings -r,--raw -u,--notruncate --output-all
 slabtop	-o -s	-o,--once -s:,--sort: -d:,--delay: --human -h,--help -V,--version
 fallocate	-l -d -p -o	-l:,--length: -d,--dig-holes -p,--punch-hole -o:,--offset: -n,--keep-size -z,--zero-range -c,--collapse-range -i,--insert-range
@@ -394,6 +399,7 @@ inetd	-d	-d,--debug
 tftpd	-l -s -c	-l,--listen -s,--secure -c,--create
 telnetd	-a -D -h	-a:,--authmode: -D?,--debug? -h,--no-hostinfo
 ftpd	-D -A -l	-D,--daemon -A,--anonymous-only -l,--logging
+sshd	-D -f -h -p -t	-D -e -f: -h: -p: -t -V
 ntpd	-q -g -n -c	-q,--quit -g,--panicgate -n,--nofork -c:,--configfile:
 # Keep every spelling in the daily usage row. The board caps daily credit at eight.
 # The 150 groups exclude Metalink, FTPS, and the EGD entropy source.
@@ -532,3 +538,6 @@ logoutd	-R	-R:,--root: -h,--help
 #witness	ntpd	-c	minsane	-q	-c	sane.conf
 #witness	ntpd	-g	ignored	-qg	-c	full.conf
 #witness	ntpd	-n	foreground	-n	-c	full.conf
+# The integration battery runner and its fixture server (userland/batteries).
+battery	-p --sh -n -r --check	-p:,--path: --sh: --fixtured: --reference-path: --reference-sh: -n:,--runs: -r:,--record: --step-limit: --check --coverage: --json -k,--keep --help --version
+fixtured	-l -c	-l:,--listen: -c,--check --help --version

@@ -50,7 +50,7 @@ def score(capture: Path) -> dict:
         snapshot = snapshots[0]
         if not re.search(r"^supervisor pid=1 ", snapshot, re.M):
             reasons.append("PID-1 supervisor snapshot missing")
-        for name in ("bsshd", "blogd", "ntp"):
+        for name in ("sshd", "blogd", "ntp"):
             if not re.search(rf"\[init\] {name} started \(PID [1-9][0-9]*\)", serial):
                 reasons.append(f"{name} start missing")
             rows = re.findall(rf"^service {name} state=(\S+) .*?pid=([0-9]+)\b", snapshot, re.M)

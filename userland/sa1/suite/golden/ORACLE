@@ -1,0 +1,1 @@
+usage	sha256:fa333c675675bc8a6e5159212237139d9ae10a1fc988c303ee8d5e31afb148d3 /usr/libexec/sysstat/sa1 --bogus	sysstat 12.7.5-2+b2; manual: the reference prints its usage text, which bcapture leaves to a manual case; run in the image as 65534, its status matches, and the diagnostic is this command's own

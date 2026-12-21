@@ -14,7 +14,7 @@ import unittest
 WORKSPACE = Path(__file__).resolve().parents[1] / "userland"
 # Breenix's own programs in the workspace. The other members are Wonderland
 # packages, and the test below refuses their edges to these.
-BREENIX_OWNED = {"bbench", "bsshd", "btest", "demos", "init", "setconsole", "setlogcons"}
+BREENIX_OWNED = {"bbench", "sshd", "btest", "demos", "init", "setconsole", "setlogcons"}
 
 
 def cargo_metadata(root, *flags):

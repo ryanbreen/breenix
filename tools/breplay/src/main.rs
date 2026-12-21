@@ -21,9 +21,10 @@ use bu_case::{json::Json, Case, Fixture, Stdout, Suite};
 #[cfg(target_os = "linux")]
 use bu_harness::terminal;
 use bu_harness::{
-    compare, daemon, peer, process_fixture,
+    compare, daemon, process_fixture,
     scratch::{self, remove_scratch, Scratch, SCRATCH_LIMIT},
 };
+use bu_fixture::peer;
 use bu_sys::{process, signal};
 use std::{
     env,
@@ -203,7 +204,8 @@ fn shell(program: &str, case: &Case) -> bool {
             "dc" | "ed" | "gawk" => case.id == "shell",
             "top" => case.id == "inspect-shell",
             "run-parts" => case.id == "report",
-            "cron" => case.id == "startup",
+            "cron" | "crond" => case.id == "startup",
+            "crontab" => case.id == "edit",
             "anacron" => matches!(case.id.as_str(), "run" | "serial"),
             "sed" => matches!(case.id.as_str(), "mode" | "permissions" | "shell"),
             "split" => case
@@ -328,7 +330,7 @@ fn unsupported(program: &str, case: &Case, variant: &variants::Variant<'_>) -> O
         ) {
             return false;
         }
-        !(matches!(program, "env" | "xargs" | "which") && *arg == "/bin/sh"
+        !(matches!(program, "env" | "xargs" | "which" | "start-stop-daemon") && *arg == "/bin/sh"
             || program == "flock" && *arg == "/proc/self/exe")
     });
     // An account tool given a root directory reads its path arguments (homes,

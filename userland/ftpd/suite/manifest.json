@@ -24,6 +24,17 @@
       "env": {
         "BTEST_ROOT": "1"
       }
+    },
+    {
+      "id": "daemon",
+      "argv": [
+        "-D"
+      ],
+      "source": "gnu",
+      "env": {
+        "BTEST_ROOT": "1",
+        "BTEST_UNPRIVILEGED": "1"
+      }
     }
   ],
   "provenance": "The loopback client in btest/src/daemon.rs checks the service exchange. The command must exit successfully with no additional output."

@@ -7,7 +7,7 @@ BREENIX_HOST_ARGS=("$@")
 # The x86 port of docker/qemu/run-aarch64-tty-oracle-gate.sh. Scores
 # /bin/tty_oracle, which init now launches on every x86_64 production boot
 # (userspace/programs/src/init.rs's x86_64-gated run_tty_oracle(), called
-# right before start_bsshd(), same placement as the aarch64 launcher and
+# right before start_sshd(), same placement as the aarch64 launcher and
 # strictly before init's boot-script chain -- see #722). The point of this
 # gate is the profile: it builds qemu-uefi with NO --features, exactly as
 # the image ships, so the TTY, PTY, line-discipline and termios surface is
@@ -120,7 +120,7 @@ INIT_EXIT_LITERAL='[init] tty_oracle exited pid='
 INIT_REAP_FAILED_LITERAL='[init] Warning: tty_oracle reap failed'
 # Liveness after the leg. The oracle's own final line is not accepted as
 # evidence that the kernel is still usable.
-BSSHD_LITERAL='bsshd: listening'
+SSHD_LITERAL='sshd: listening'
 # boot_tests-only markers that must be wholly absent from a shipped profile.
 BOOT_TESTS_LITERAL='[BOOT_TESTS:'
 CRASH_MARKERS_PATTERN='KERNEL PANIC|panic!|DOUBLE FAULT|TRIPLE FAULT|soft lockup detected'
@@ -274,12 +274,12 @@ while [ "$boot" -le "$BOOTS" ]; do
 
     # This gate boots the identical profile run-x86-prod-profile-boot-test.sh
     # measures (steady state at 14s under TCG on beast) plus one extra spawn
-    # (tty_oracle) ahead of bsshd, so its own bound matches that sibling
+    # (tty_oracle) ahead of sshd, so its own bound matches that sibling
     # gate's 240s -- an order of magnitude of headroom above the measured
     # steady state, not an unrationalized round number.
     POLL=0
     while [ "$POLL" -lt 240 ]; do
-        if grep -aqF "$BSSHD_LITERAL" "$RUN_DIR"/serial_*.txt 2>/dev/null; then break; fi
+        if grep -aqF "$SSHD_LITERAL" "$RUN_DIR"/serial_*.txt 2>/dev/null; then break; fi
         if grep -aqE "$CRASH_MARKERS_PATTERN" "$RUN_DIR"/serial_*.txt 2>/dev/null; then break; fi
         kill -0 "$QEMU_PID" 2>/dev/null || break
         POLL=$((POLL + 1))
@@ -353,12 +353,12 @@ while [ "$boot" -le "$BOOTS" ]; do
     fi
 
     # --- Liveness AFTER the leg: the kernel is still usable. ---
-    if [ "$(marker_count "$BSSHD_LITERAL")" -eq 0 ]; then
-        echo "FAIL: boot $boot - kernel did not reach bsshd after the TTY leg"
+    if [ "$(marker_count "$SSHD_LITERAL")" -eq 0 ]; then
+        echo "FAIL: boot $boot - kernel did not reach sshd after the TTY leg"
         false
     fi
 
-    echo "  boot $boot: $EXPECTED_ARM_COUNT/$EXPECTED_ARM_COUNT arms PASS, kernel live (bsshd reached)"
+    echo "  boot $boot: $EXPECTED_ARM_COUNT/$EXPECTED_ARM_COUNT arms PASS, kernel live (sshd reached)"
     boot=$((boot + 1))
 done
 

@@ -203,7 +203,7 @@ mkdir -p "$PROJECT_ROOT/testdata"
 # A test-only SSH key pair for the loopback SSH oracle (init's run_bssh_pubkey_oracle):
 # made for each image build (or taken from BREENIX_TEST_SSH_KEY_DIR, so two builds that
 # must be byte-identical share one), authorized in this image only, for its test account
-# sshtest and for root (whose login bsshd refuses). It is not committed, and the
+# sshtest and for root (whose login sshd refuses). It is not committed, and the
 # persistent install leaves the key, the account and root's authorized keys behind.
 TEST_SSH_DIR="${BREENIX_TEST_SSH_KEY_DIR:-}"
 TEST_SSH_TEMP=
@@ -315,7 +315,7 @@ greeter:x:101:
 sshtest:x:2000:
 GROUP
 
-            # SSH: bsshd generates the host key into /etc/ssh on its first start. The
+            # SSH: sshd generates the host key into /etc/ssh on its first start. The
             # test-only client key logs in as sshtest, whose home is beside the key (/home
             # is a separate disk), and is listed for root so the oracle sees root refused.
             T=/mnt/ext2/etc/breenix/test-ssh
@@ -613,7 +613,7 @@ greeter:x:101:
 sshtest:x:2000:
 GROUP
 
-    # SSH: bsshd generates the host key into /etc/ssh on its first start. The
+    # SSH: sshd generates the host key into /etc/ssh on its first start. The
     # test-only client key logs in as sshtest, whose home is beside the key (/home
     # is a separate disk), and is listed for root so the oracle sees root refused.
     TEST_SSH_ROOT="$MOUNT_DIR/etc/breenix/test-ssh"

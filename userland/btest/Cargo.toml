@@ -12,6 +12,7 @@ bu-keyboard = { path = "../crates/bu-keyboard" }
 libbreenix = { workspace = true }
 bu-proc = { path = "../crates/bu-proc" }
 bu-case = { path = "../crates/bu-case" }
+bu-fixture = { path = "../crates/bu-fixture" }
 bu-harness = { path = "../crates/bu-harness" }
 bu-machine = { path = "../crates/bu-machine" }
 bu-sys = { path = "../crates/bu-sys" }

@@ -1,0 +1,112 @@
+.TH SSHD 8 "December 2026" "Breenix Wonderland"
+.SH NAME
+sshd \- serve SSH logins, commands, and file transfers
+.SH SYNOPSIS
+.B sshd
+.RB [ \-DetV ]
+.RB [ \-f " CONFIG" ]
+.RB [ \-h " HOST_KEY" ]
+.RB [ \-p " PORT" ]
+.SH DESCRIPTION
+sshd accepts SSH version 2 connections and runs a shell, a command, or
+the sftp subsystem for each one as the account that logged in.
+It reads its settings from /etc/ssh/sshd_config, or from the file
+named with \-f, and then the options on its command line, which win.
+.PP
+Logins use public keys only. The client must prove it holds an Ed25519
+or RSA key listed in the account's ~/.ssh/authorized_keys. There is no
+password or keyboard-interactive login, unknown users are refused, and
+root does not log in. The account must also pass the checks login makes:
+the account must not be expired, and its shell must be listed in /etc/shells.
+.PP
+A session with a terminal gets a pseudoterminal owned by the account,
+and it is recorded in utmp, wtmp, and lastlog while it runs.
+A connection that ends without a key the account authorizes is recorded
+in btmp. Each session start is logged in /var/log/auth.log.
+.PP
+Without \-D, sshd binds its listener, prepares its host key, and then
+detaches into a new session, so the command returns once the listener is
+ready. The detached server works in / with /dev/null for its standard
+input, output, and error, so its log is discarded.
+A service manager that supervises the server runs it with \-D.
+.PP
+Serving connections needs Breenix, whose SSH transport, accounts, and
+terminals the server uses. On other systems sshd reads its options,
+configuration, and host keys, and only \-t is useful.
+.SH OPTIONS
+.TP
+.B \-D
+Stay in the foreground instead of detaching.
+.TP
+.B \-e
+Write the log to standard error. The log always goes there, so this
+option has no further effect.
+.TP
+.B \-f CONFIG
+Read CONFIG instead of /etc/ssh/sshd_config. A missing CONFIG is an
+error. A missing default file leaves every setting at its default.
+.TP
+.B \-h HOST_KEY
+Read the host key from HOST_KEY, an unencrypted Ed25519 key in the
+OpenSSH private key format. To serve with it, the file must be a regular
+file, not a symbolic link, owned by root or the account sshd runs as, and
+no other user may read or write it; its directory must be owned by one of
+those two and writable by no one else. \-t checks only that the caller's
+own key is not readable by others. Each \-h replaces the HostKey lines of
+the configuration.
+.TP
+.B \-p PORT
+Listen on PORT instead of the configured port. sshd listens on one port.
+.TP
+.B \-t
+Check the configuration and the host keys, then exit. The status is 0
+when both are usable.
+.TP
+.B \-V, \-\-version
+Display the program version.
+.TP
+.B \-\-help
+Display usage information.
+.SH CONFIGURATION
+Each line of the file holds a keyword and its arguments. Keywords are
+case-insensitive. Blank lines and lines starting with # are ignored.
+.TP
+.B Port N
+The port to listen on (default 22).
+.TP
+.B ListenAddress ADDRESS[:PORT]
+The IPv4 address to listen on (default 0.0.0.0, every address), and
+optionally its port.
+.TP
+.B HostKey FILE
+A host key file, as for \-h. With no HostKey line and no \-h, the server
+uses /etc/ssh/ssh_host_ed25519_key and generates it from the kernel's
+random pool on the first start that finds none.
+.TP
+.B PermitRootLogin VALUE
+Accepts yes, no, prohibit\-password, without\-password, and
+forced\-commands\-only. Root never logs in, whatever the value.
+.TP
+.B PasswordAuthentication, KbdInteractiveAuthentication, ChallengeResponseAuthentication
+Accept yes or no. Neither method is offered, whatever the value.
+.TP
+.B PubkeyAuthentication yes|no
+With no, no login can succeed.
+.TP
+.B Subsystem sftp COMMAND
+The sftp subsystem is always the server's own, whatever COMMAND names,
+and it is offered with no Subsystem line as well. It takes no arguments:
+a line that passes COMMAND an option, such as \-R, is refused.
+.PP
+A keyword sshd_config(5) defines for a feature this server lacks, such as
+X11Forwarding, is refused with an "Unsupported option" diagnostic rather
+than ignored. An unknown keyword is refused as a bad configuration option.
+.SH EXIT STATUS
+0 when \-t finds the configuration and host keys usable, or when a
+detaching server's listener is ready; 1 for an option, host key, or
+listener error; 255 for a configuration file error.
+.SH FILES
+/etc/ssh/sshd_config, /etc/ssh/ssh_host_ed25519_key,
+~/.ssh/authorized_keys, /var/log/auth.log
+.SH SEE ALSO
+ssh(1), login(1), sftp(1), utmp(5)

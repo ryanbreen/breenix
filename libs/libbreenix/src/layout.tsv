@@ -265,6 +265,8 @@ bin rdate usr/bin 0755 0
 bin curl usr/bin 0755 0
 bin getent usr/bin 0755 0
 bin whois usr/bin 0755 0
+bin fixtured usr/bin 0755 0
+bin battery usr/bin 0755 0
 bin wget usr/bin 0755 0
 bin ss usr/bin 0755 0
 bin arp usr/sbin 0755 0
@@ -495,7 +497,7 @@ bin etc-reconcile sbin 0755 0
 bin probe sbin 0755 0
 bin suite-* sbin 0755 0
 bin bput bin 0755 0
-bin bsshd usr/sbin 0755 0
+bin sshd usr/sbin 0755 0
 bin blogd usr/sbin 0755 0
 bin ntp_client usr/sbin 0755 0
 bin ftpd usr/sbin 0755 0
@@ -546,7 +548,7 @@ links usr/libexec/breenix/bu bu pmap printenv printf ps psh pstree pwd pwdx read
 links usr/libexec/breenix/bu bu renice reset resize rev rm rmdir script scriptreplay sed seq
 links usr/libexec/breenix/bu bu setfont setkeycodes setsid sha1sum sha224sum sha256sum
 links usr/libexec/breenix/bu bu sha384sum sha512sum showkey shuf sleep sort split stat stdbuf
-links usr/libexec/breenix/bu bu curl dig dnsdomainname ftp ftpd getent host inetd nc nslookup ntpd ping rdate sendmail ss telnet telnetd tftp tftpd traceroute wget whois
+links usr/libexec/breenix/bu bu curl dig dnsdomainname ftp ftpd getent host inetd nc nslookup ntpd ping rdate sendmail ss sshd telnet telnetd tftp tftpd traceroute wget whois
 links usr/libexec/breenix/bu bu shutdown reboot halt poweroff killall5 watchdog
 links usr/libexec/breenix/bu bu logrotate anacron cron cronnext telinit tracepath clockdiff domainname nisdomainname ypdomainname
 links usr/libexec/breenix/bu bu crond crontab klogd logger run-parts start-stop-daemon syslogd

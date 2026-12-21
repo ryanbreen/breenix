@@ -536,7 +536,7 @@ trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 (
     enter "$stage_path"
-    exec /usr/sbin/bsshd --sftp-server
+    exec /usr/sbin/sshd --sftp-server
 ) || fail "SFTP worker failed"
 "#;
 

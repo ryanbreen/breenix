@@ -9,6 +9,7 @@ publish = false
 [dependencies]
 bu-proc = { path = "../../userland/crates/bu-proc" }
 bu-case = { path = "../../userland/crates/bu-case" }
+bu-fixture = { path = "../../userland/crates/bu-fixture" }
 bu-harness = { path = "../../userland/crates/bu-harness" }
 bu-hash = { path = "../../userland/crates/bu-hash" }
 libvt = { path = "../../libs/libvt" }

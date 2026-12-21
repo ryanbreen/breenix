@@ -18,7 +18,7 @@ def run_fixture(body):
 
 class Sessions(unittest.TestCase):
     def test_ssh_login(self):
-        source = (ROOT / "userland/bsshd/src/bsshd.rs").read_text()
+        source = (ROOT / "userland/sshd/src/server.rs").read_text()
         reset = source[source.index("fn reset_login_signals()"):].split("\n}", 1)[0] + "\n}"
         child = source.split("// Fork a child for the shell", 1)[1]
         setup = child.split("let _ = io::close(output_write);", 1)[1].split("}", 1)[1]

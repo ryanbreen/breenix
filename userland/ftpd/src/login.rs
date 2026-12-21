@@ -25,8 +25,8 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
         let stream = TcpStream::from(io::stdin().as_fd().try_clone_to_owned()?);
         return login(stream, opts);
     }
-    let port = bu_inet::service(b"ftp", b"tcp").unwrap_or(21);
-    let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, port))?;
+    // Detach first, as the reference does: the command returns at once, and
+    // the server reports a failure to listen through syslog.
     if let Fork::Parent(_) = shell::fork()? {
         return Ok(());
     }
@@ -36,6 +36,15 @@ pub(super) fn run(opts: Options) -> io::Result<()> {
     for fd in 0..3 {
         bu_sys::launch::redirect(&null, fd)?
     }
+    let port = bu_inet::service(b"ftp", b"tcp").unwrap_or(21);
+    let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)).inspect_err(|e| {
+        // LOG_FTP | LOG_ERR
+        let _ = bu_syslog::local(
+            91,
+            b"ftpd",
+            format!("cannot listen on port {port}: {e}").as_bytes(),
+        );
+    })?;
     signal::sigaction(SIGCHLD, Some(&Sigaction::default_action()), None)?;
     login(
         super::accept_session(listener, shell::fork, |hang| {

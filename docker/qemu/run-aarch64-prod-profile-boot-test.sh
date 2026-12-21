@@ -6,7 +6,7 @@ BREENIX_HOST_ARGS=("$@")
 # This proves the production aarch64 profile shipped by
 # scripts/parallels/build-efi.sh is not wedged by boot_tests-only futex oracle
 # plumbing: the unarmed driver must time out its probe, init must resume, and
-# bsshd must start.
+# sshd must start.
 #
 # Before building that profile, this gate runs each tests/*_structure.rs
 # suite (docker/qemu/lib/gate-structure-preflight.sh) and fails if any is
@@ -141,7 +141,7 @@ POLL_TCP_TIMEOUT_LITERAL='[POLL_TCP_TIMEOUT]'
 TTY_ORACLE_LITERAL='[TTY_ORACLE:COMPLETE:'
 TTY_ORACLE_FAIL_LITERAL='[TTY_ORACLE:FAIL'
 # This proves init progressed through to the production SSH service.
-BSSHD_LITERAL='bsshd: listening'
+SSHD_LITERAL='sshd: listening'
 # Any one of these literals means the production boot crashed or locked up.
 # claim-lint:ok: 0 of 3 boots at this head match any of them --
 # planning/green-program/aarch64-testing/serials/asid-ratchet/04-prod-boot1.txt
@@ -276,7 +276,7 @@ print_observed_values() {
     echo "Observed kernel lost-readiness report count: $(marker_count "$serial_file" "$POLL_TCP_READY_LOST_LITERAL")"
     echo "Observed TTY oracle marker count: $(marker_count "$serial_file" "$TTY_ORACLE_LITERAL")"
     echo "Observed TTY oracle failure count: $(marker_count "$serial_file" "$TTY_ORACLE_FAIL_LITERAL")"
-    echo "Observed bsshd marker count: $(marker_count "$serial_file" "$BSSHD_LITERAL")"
+    echo "Observed sshd marker count: $(marker_count "$serial_file" "$SSHD_LITERAL")"
     echo "Observed TTBR0 ASID census marker count: $(pattern_count "$serial_file" "$ASID_CENSUS_PATTERN")"
     echo "Observed TTBR0 ASID census untagged-publish line count: $(pattern_count "$serial_file" "$ASID_CENSUS_UNTAGGED_PATTERN")"
     echo "Observed pinned-placement census marker count: $(pattern_count "$serial_file" "$PINNED_CENSUS_PATTERN")"
@@ -340,11 +340,11 @@ cleanup() {
         # ended_by, from the same control flow the assertion chain above
         # already ran -- no new stop condition, no changed deadline:
         #   crash_marker   -- the crash-marker break fired
-        #   scored_pass    -- either the bsshd break fired and the full
+        #   scored_pass    -- either the sshd break fired and the full
         #                     assertion chain (unchanged, above) still
         #                     exits 0, OR neither break fired (the loop's
         #                     own kill -0 check ended the loop, or its 120
-        #                     iterations ran out) but bsshd's listening
+        #                     iterations ran out) but sshd's listening
         #                     line landed in the gap between this
         #                     function's pre-kill sampling calls and the
         #                     assertion chain that reads $status -- the
@@ -356,7 +356,7 @@ cleanup() {
         #                     poll_exhausted/hard_timeout, so a $status
         #                     of 0 lands on scored_pass, matching the
         #                     PASS line the assertion chain already printed
-        #   scored_fail    -- the bsshd break fired, but a later assertion in
+        #   scored_fail    -- the sshd break fired, but a later assertion in
         #                     that chain rejected the boot anyway (status=1)
         #   hard_timeout   -- neither break fired, $status is not 0, and
         #                     QEMU was already dead when this point was
@@ -385,7 +385,7 @@ cleanup() {
                     # review finding
                     # aarch64-gates-drain-decision-uses-provisional-not-final-verdict,
                     # half (a): PROD_ENDED_BY_LOOP="early_pass" chose the
-                    # 0-cost gcd_pass_report path (bsshd had reached), but
+                    # 0-cost gcd_pass_report path (sshd had reached), but
                     # the assertion chain below it went on to reject the
                     # boot anyway -- a genuine scored_fail. QEMU is already
                     # dead here (the main flow's own kill, above, already
@@ -562,7 +562,7 @@ QEMU_PID=$!
 POLL=0
 while [ "$POLL" -lt 120 ]; do
     if [ -f "$SERIAL_FILE" ]; then
-        if grep -F -q "$BSSHD_LITERAL" "$SERIAL_FILE" 2>/dev/null; then
+        if grep -F -q "$SSHD_LITERAL" "$SERIAL_FILE" 2>/dev/null; then
             break
         fi
         if grep -qiE "$CRASH_MARKERS_PATTERN" "$SERIAL_FILE" 2>/dev/null; then
@@ -578,25 +578,25 @@ done
 
 # #827: reclassifies which of the loop's own guarded breaks explains why
 # polling stopped, using the SAME two content checks the loop above uses
-# (bsshd reached, a crash pattern present), evaluated once more against
+# (sshd reached, a crash pattern present), evaluated once more against
 # the file's state right as the loop exits. This is not a new stop
 # condition -- the loop body above is unchanged -- it is a read taken
 # immediately after the loop already stopped. "early_pass" is this gate's
-# own primary target (bsshd reached) but NOT the full verdict, since the
+# own primary target (sshd reached) but NOT the full verdict, since the
 # assertion chain below still has to run; left empty when neither content
 # check is true, which covers both "QEMU exited on its own" (the loop's
 # own kill -0 break) and "the loop ran out its 120 iterations" -- the
 # QEMU-aliveness check just below tells those two apart the same way the
 # strict gate's poll_exhausted/hard_timeout split does.
 PROD_ENDED_BY_LOOP=""
-if [ -f "$SERIAL_FILE" ] && grep -F -q "$BSSHD_LITERAL" "$SERIAL_FILE" 2>/dev/null; then
+if [ -f "$SERIAL_FILE" ] && grep -F -q "$SSHD_LITERAL" "$SERIAL_FILE" 2>/dev/null; then
     PROD_ENDED_BY_LOOP="early_pass"
 elif [ -f "$SERIAL_FILE" ] && grep -qiE "$CRASH_MARKERS_PATTERN" "$SERIAL_FILE" 2>/dev/null; then
     PROD_ENDED_BY_LOOP="crash"
 fi
 # failure-trace-capture PR-5's own forced-fail knob (unset by default, so an
 # ordinary run is unaffected): forces the drain path below to run even on a
-# boot that reached bsshd, so a live boot can exercise it deterministically.
+# boot that reached sshd, so a live boot can exercise it deterministically.
 if [ -n "${BREENIX_PROD_FORCE_FAIL:-}" ]; then
     PROD_ENDED_BY_LOOP="forced_fail"
 fi
@@ -690,7 +690,7 @@ POLL_TCP_READY_LOST_COUNT=$(marker_count "$SERIAL_FILE" "$POLL_TCP_READY_LOST_LI
 POLL_TCP_TIMEOUT_COUNT=$(marker_count "$SERIAL_FILE" "$POLL_TCP_TIMEOUT_LITERAL")
 TTY_ORACLE_COUNT=$(marker_count "$SERIAL_FILE" "$TTY_ORACLE_LITERAL")
 TTY_ORACLE_FAIL_COUNT=$(marker_count "$SERIAL_FILE" "$TTY_ORACLE_FAIL_LITERAL")
-BSSHD_COUNT=$(marker_count "$SERIAL_FILE" "$BSSHD_LITERAL")
+SSHD_COUNT=$(marker_count "$SERIAL_FILE" "$SSHD_LITERAL")
 ASID_CENSUS_COUNT=$(pattern_count "$SERIAL_FILE" "$ASID_CENSUS_PATTERN")
 ASID_CENSUS_UNTAGGED_COUNT=$(pattern_count "$SERIAL_FILE" "$ASID_CENSUS_UNTAGGED_PATTERN")
 ASID_CENSUS_PUBLISHED_COUNT=$(pattern_count "$SERIAL_FILE" "$ASID_CENSUS_PUBLISHED_PATTERN")
@@ -797,8 +797,8 @@ python3 "$BREENIX_ROOT/scripts/score-input-inject-negative-control.py" "$SERIAL_
     echo "FAIL: TTY oracle reported failure: $(grep -aF "$TTY_ORACLE_FAIL_LITERAL" "$SERIAL_FILE" | tail -1)"
     exit 1
 }
-[ "$BSSHD_COUNT" -ge 1 ] || {
-    echo "FAIL: bsshd never reached its listening state"
+[ "$SSHD_COUNT" -ge 1 ] || {
+    echo "FAIL: sshd never reached its listening state"
     exit 1
 }
 [ "$ASID_CENSUS_COUNT" -ge 1 ] || {
@@ -834,10 +834,10 @@ python3 "$BREENIX_ROOT/scripts/score-input-inject-negative-control.py" "$SERIAL_
     exit 1
 }
 
-echo "PASS: production profile reached bsshd with the futex oracle seam absent"
+echo "PASS: production profile reached sshd with the futex oracle seam absent"
 echo "Observed: $(grep -F -m 1 "$PROD_SEAM_ABSENT_LITERAL" "$SERIAL_FILE")"
 echo "Observed: $(grep -F -m 1 "$INIT_EXIT_LITERAL" "$SERIAL_FILE")"
-echo "Observed: $(grep -F -m 1 "$BSSHD_LITERAL" "$SERIAL_FILE")"
+echo "Observed: $(grep -F -m 1 "$SSHD_LITERAL" "$SERIAL_FILE")"
 echo "Observed kernel oracle marker count: $KERNEL_ORACLE_COUNT"
 echo "Observed fcntl contention oracle marker count: $FCNTL_PM_ORACLE_COUNT"
 echo "Observed IRQ-hold oracle marker count: $IRQ_HOLD_ORACLE_COUNT"

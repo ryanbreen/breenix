@@ -60,11 +60,11 @@ impl<'a> ServerSession<'a> {
             Ok(v) => v,
             Err(e) => {
                 let err = ssh_io_error(e);
-                println!("bsshd: read_line failed: {:?}", err);
+                println!("sshd: read_line failed: {:?}", err);
                 return Err(err);
             }
         };
-        println!("bsshd: client version: '{}'", self.client_version.escape_debug());
+        println!("sshd: client version: '{}'", self.client_version.escape_debug());
 
         if !self.client_version.starts_with("SSH-2.0-") {
             return Err(SshError::Protocol("unsupported SSH version"));
