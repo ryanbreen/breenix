@@ -221,7 +221,11 @@
         "-s",
         "-l"
       ],
-      "source": "manual"
-    }
+      "source": "gnu"
+    },
+    {"id": "missing-file", "argv": ["absent"], "source": "gnu"},
+    {"id": "missing-file-bytes", "argv": [{"hex": "61ff62"}], "source": "gnu"},
+    {"id": "bad-option", "argv": ["--bogus"], "source": "gnu"},
+    {"id": "missing-prompt", "argv": ["-p"], "source": "gnu"}
   ]
 }

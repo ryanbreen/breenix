@@ -227,6 +227,8 @@
       "tree": [
         "ro/doc"
       ]
-    }
+    },
+    {"id": "bad-tabsize", "argv": ["-T", "0"], "source": "gnu"},
+    {"id": "bad-tabsize-bytes", "argv": ["-T", {"hex": "61ff62"}], "source": "gnu"}
   ]
 }

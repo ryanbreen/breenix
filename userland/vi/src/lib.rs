@@ -9,7 +9,7 @@ mod tests;
 use bu_diag::Diagnostics;
 use bu_lines::{Editor, Options};
 use bu_opt::{Arg, Spec};
-use bu_screen::{Decoder, Input, InputMode, Key, Screen, Terminal};
+use bu_screen::{Decoder, Event, Input, InputMode, Key, Screen, Terminal};
 use bu_sys::signal::{SIGINT, SIGQUIT};
 use edit::Visual;
 use std::{
@@ -27,22 +27,33 @@ view starts read-only. Use :w! for an explicit write.
   -t TAG       open the definition named by TAG
   -R           require an explicit override to write the current file
   -s           suppress prompts and notices (ex)
+  -s SCRIPT    read typed keys from SCRIPT first (vi, view)
   -v           start in screen mode (ex)
   -w ROWS      set the scrolling window
+  -w FILE      append typed keys to FILE
+  -W FILE      write typed keys to FILE
   --help       show this guide
   --version    identify this build
 ";
-const OPTIONS: &[Spec] = &[
-    Spec::short_only("readonly", 'R'),
-    Spec::short_only("silent", 's'),
-    Spec::new("", Some('c'), Arg::Required),
-    Spec::new("window", Some('w'), Arg::Required),
-    Spec::short_only("visual", 'v'),
-    Spec::short_only("recover", 'r'),
-    Spec::new("tag", Some('t'), Arg::Required),
-    Spec::new("help", None, Arg::Flag),
-    Spec::new("version", None, Arg::Flag),
-];
+// Vim reads -s as a script of typed keys in screen mode and as silent mode in ex.
+macro_rules! options {
+    ($s:expr) => {
+        &[
+            Spec::short_only("readonly", 'R'),
+            $s,
+            Spec::short_value("scriptout", 'W'),
+            Spec::new("", Some('c'), Arg::Required),
+            Spec::new("window", Some('w'), Arg::Required),
+            Spec::short_only("visual", 'v'),
+            Spec::short_only("recover", 'r'),
+            Spec::new("tag", Some('t'), Arg::Required),
+            Spec::new("help", None, Arg::Flag),
+            Spec::new("version", None, Arg::Flag),
+        ]
+    };
+}
+const EX_OPTIONS: &[Spec] = options!(Spec::short_only("silent", 's'));
+const VI_OPTIONS: &[Spec] = options!(Spec::short_value("scriptin", 's'));
 pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
     run_with_args("vi", env!("CARGO_PKG_VERSION"), argv)
 }
@@ -57,8 +68,11 @@ pub fn run_with_args(
     let mut silent = false;
     let mut recover = false;
     let mut tag = None;
+    let mut keys = Vec::new();
+    let mut record = None;
     let args: Vec<_> = argv.skip(1).collect();
-    let parsed = match bu_opt::getopt_native(OPTIONS, &args) {
+    let table = if name == "ex" { EX_OPTIONS } else { VI_OPTIONS };
+    let parsed = match bu_opt::getopt_native(table, &args) {
         Ok(p) => p,
         Err(err) => return diag.usage_os(&err, 1),
     };
@@ -72,15 +86,46 @@ pub fn run_with_args(
     for opt in parsed.options {
         match opt.name {
             "help" => {
-                let flags = if name == "ex" { "[-s|-v] " } else { "" };
+                let flags = if name == "ex" {
+                    "[-s|-v] "
+                } else {
+                    "[-s SCRIPT] "
+                };
                 return diag.help(
-                    &format!("Usage: {name} [-rR] {flags}[-c COMMAND] [-t TAG] [-w ROWS] [FILE ...]\n{HELP}"),
+                    &format!("Usage: {name} [-rR] {flags}[-c COMMAND] [-t TAG] [-w ROWS|-w FILE] [-W FILE] [FILE ...]\n{HELP}"),
                     0,
                 );
             }
             "version" => return diag.version(version, 0),
             "readonly" => opts.readonly = true,
-            "silent" if name == "ex" => silent = true,
+            "silent" => silent = true,
+            "scriptin" => {
+                let path = opt.value.unwrap();
+                match std::fs::read(path) {
+                    Ok(bytes) => keys.extend(bytes),
+                    Err(_) => return refuse(b"Cannot open for reading: \"", path),
+                }
+            }
+            // Vim takes -w with digits as the window, and otherwise as a
+            // script output that it appends to, where -W replaces it.
+            "window" if !opt.value.unwrap().as_bytes().iter().all(u8::is_ascii_digit) => {
+                let path = opt.value.unwrap();
+                match std::fs::File::options()
+                    .append(true)
+                    .create(true)
+                    .open(path)
+                {
+                    Ok(file) => record = Some(file),
+                    Err(_) => return refuse(b"Cannot open for script output: \"", path),
+                }
+            }
+            "scriptout" => {
+                let path = opt.value.unwrap();
+                match std::fs::File::create(path) {
+                    Ok(file) => record = Some(file),
+                    Err(_) => return refuse(b"Cannot open for script output: \"", path),
+                }
+            }
             "window" => {
                 opts.window = opt
                     .value
@@ -93,7 +138,6 @@ pub fn run_with_args(
             "" => initial.push(opt.value.unwrap().as_bytes().to_vec()),
             "visual" if name == "ex" => visual = true,
             "visual" => return diag.error("-v is an ex option", 1),
-            "silent" => return diag.error("-s is an ex option", 1),
             "recover" => recover = true,
             "tag" if tag.is_none() => tag = opt.value,
             "tag" => return diag.error("Only one -t tag is allowed", 1),
@@ -117,6 +161,12 @@ pub fn run_with_args(
     let script = opts.script;
     let window = opts.window;
     let mut editor = Editor::new(opts);
+    if let Some(file) = &record {
+        match file.try_clone() {
+            Ok(copy) => editor.record_input(copy),
+            Err(e) => return diag.error(bu_diag::file_error(&e), 1),
+        }
+    }
     if recover && files.is_empty() && tag.is_none() {
         return match editor.list_recovery(&mut io::stdout()) {
             Ok(()) => ExitCode::SUCCESS,
@@ -181,7 +231,7 @@ pub fn run_with_args(
             }
             vi.sync();
         }
-        let result = screen(&mut vi, window);
+        let result = screen(&mut vi, window, &mut keys, record.as_ref());
         if !matches!(result, Ok(None)) && vi.editor.buffer.modified() {
             if let Err(e) = vi.editor.preserve() {
                 let _ = writeln!(io::stderr(), "{e}");
@@ -237,10 +287,19 @@ fn resume() -> io::Result<Display> {
     enter()
 }
 
-fn screen(vi: &mut Visual, window: Option<usize>) -> io::Result<Option<i32>> {
+fn screen(
+    vi: &mut Visual,
+    window: Option<usize>,
+    keys: &mut Vec<u8>,
+    record: Option<&std::fs::File>,
+) -> io::Result<Option<i32>> {
     let mut tty = Terminal::open_in(InputMode::Editor)?;
     let mut screen = Some(enter()?);
     let mut decoder = Decoder::default();
+    // Keys read from a -s script come before the terminal's.
+    if !keys.is_empty() {
+        decoder.push(&std::mem::take(keys));
+    }
     let mut previous = Vec::<Vec<u8>>::new();
     vi.line_mode = false;
     while !vi.editor.done() && !vi.line_mode {
@@ -264,7 +323,7 @@ fn screen(vi: &mut Visual, window: Option<usize>) -> io::Result<Option<i32>> {
             }
             active.draw_at(rows, cols, &lines, row, col)?;
         }
-        match decoder.read(&mut tty, Duration::MAX)? {
+        match read_input(&mut decoder, &mut tty, record)? {
             Input::Key(_) if screen.is_none() => screen = Some(resume()?),
             Input::Key(key) => {
                 let mut out = ExOutput {
@@ -327,4 +386,49 @@ fn screen(vi: &mut Visual, window: Option<usize>) -> io::Result<Option<i32>> {
         }
     }
     Ok(None)
+}
+
+// Vim names a script file it cannot open in the quoted form, with status 2.
+fn refuse(prefix: &[u8], path: &std::ffi::OsStr) -> ExitCode {
+    let mut text = prefix.to_vec();
+    text.extend_from_slice(path.as_bytes());
+    text.extend_from_slice(b"\"\n");
+    let _ = io::stderr().write_all(&text);
+    ExitCode::from(2)
+}
+
+// With -w FILE or -W FILE, each byte read from the terminal is also written
+// to the script output before it is decoded. The 50 ms Escape wait matches
+// Decoder::read.
+fn read_input(
+    decoder: &mut Decoder,
+    tty: &mut Terminal,
+    record: Option<&std::fs::File>,
+) -> io::Result<Input> {
+    let Some(mut file) = record else {
+        return decoder.read(tty, Duration::MAX);
+    };
+    let mut expired = false;
+    loop {
+        if let Some(key) = decoder.take(expired) {
+            return Ok(Input::Key(key));
+        }
+        let wait = if decoder.is_waiting() {
+            Duration::from_millis(50)
+        } else {
+            Duration::MAX
+        };
+        match tty.wait(wait)? {
+            Event::Key(b) => {
+                file.write_all(&[b])?;
+                decoder.push(&[b]);
+                expired = false;
+            }
+            Event::Timeout => expired = true,
+            Event::Resize => return Ok(Input::Resize),
+            Event::Suspend => return Ok(Input::Suspend),
+            Event::Signal(n) => return Ok(Input::Signal(n)),
+            Event::Eof => return Ok(decoder.take(true).map_or(Input::Eof, Input::Key)),
+        }
+    }
 }

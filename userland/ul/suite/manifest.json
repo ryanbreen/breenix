@@ -27,6 +27,10 @@
         "dumb"
       ],
       "source": "gnu"
-    }
+    },
+    {"id": "missing", "argv": ["-t", "dumb", "absent"], "source": "gnu"},
+    {"id": "missing-bytes", "argv": ["-t", "dumb", {"hex": "61ff62"}], "source": "gnu"},
+    {"id": "missing-terminal", "argv": ["-t"], "source": "gnu"},
+    {"id": "unknown-terminal", "argv": ["-t", "nonterm"], "source": "gnu"}
   ]
 }

@@ -74,7 +74,7 @@ fn config(
         Spec::new("version", Some('V'), Flag),
     ];
     let p = bu_opt::getopt_native(&specs, args)
-        .map_err(|_| io::Error::other("unknown option or missing argument"))?;
+        .map_err(|reason| io::Error::other(Startup::Option(reason.as_bytes().to_vec())))?;
     let mut o = Config {
         restricted,
         tab: 8,
@@ -122,12 +122,12 @@ fn config(
             "backup" => o.backup = true,
             "tabstospaces" => o.spaces = true,
             "tabsize" => {
-                o.tab = a
-                    .value
-                    .and_then(OsStr::to_str)
+                let value = a.value.unwrap_or_default();
+                o.tab = value
+                    .to_str()
                     .and_then(|s| s.parse().ok())
                     .filter(|n| (1..=10000).contains(n))
-                    .ok_or_else(|| io::Error::other("invalid tab size"))?
+                    .ok_or_else(|| io::Error::other(Startup::TabSize(value.as_bytes().to_vec())))?
             }
             "autoindent" => o.indent = true,
             "linenumbers" => o.numbers = true,
@@ -840,13 +840,56 @@ fn run(argv: impl Iterator<Item = OsString>, restricted: bool, version: &str) ->
     Ok(())
 }
 /// Run nano, or rnano when `restricted`; `version` is the command's own.
-pub fn entry(argv: impl Iterator<Item = OsString>, restricted: bool, version: &str) -> ExitCode {
-    if let Err(e) = run(argv, restricted, version) {
-        eprintln!("nano: {e}");
-        ExitCode::FAILURE
-    } else {
-        ExitCode::SUCCESS
+/// Command-line refusals, which the reference words in the argument's own bytes.
+#[derive(Debug)]
+enum Startup {
+    /// getopt's reason for an unknown option or a missing argument.
+    Option(Vec<u8>),
+    /// The value given to -T.
+    TabSize(Vec<u8>),
+}
+impl std::fmt::Display for Startup {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Startup::Option(reason) => write!(f, "{}", reason.diagnostic()),
+            Startup::TabSize(value) => {
+                write!(
+                    f,
+                    "Requested tab size \"{}\" is invalid",
+                    value.diagnostic()
+                )
+            }
+        }
     }
+}
+impl std::error::Error for Startup {}
+pub fn entry(argv: impl Iterator<Item = OsString>, restricted: bool, version: &str) -> ExitCode {
+    let argv: Vec<OsString> = argv.collect();
+    let program = argv.first().cloned().unwrap_or_default();
+    let Err(e) = run(argv.into_iter(), restricted, version) else {
+        return ExitCode::SUCCESS;
+    };
+    let name = if restricted { "rnano" } else { "nano" };
+    let mut err = io::stderr().lock();
+    let _ = match e.get_ref().and_then(|e| e.downcast_ref::<Startup>()) {
+        // nano 8.4 names the program on stderr and points to -h on stdout.
+        Some(Startup::Option(reason)) => write!(err, "{name}: ")
+            .and_then(|_| err.write_all(reason))
+            .and_then(|_| writeln!(err))
+            .and_then(|_| {
+                let mut out = io::stdout().lock();
+                out.write_all(b"Type '")
+                    .and_then(|_| out.write_all(program.as_bytes()))
+                    .and_then(|_| writeln!(out, " -h' for a list of available options."))
+                    .and_then(|_| out.flush())
+            }),
+        Some(Startup::TabSize(value)) => err
+            .write_all(b"Requested tab size \"")
+            .and_then(|_| err.write_all(value))
+            .and_then(|_| writeln!(err, "\" is invalid")),
+        None => writeln!(err, "{name}: {e}"),
+    };
+    ExitCode::FAILURE
 }
 pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     entry(

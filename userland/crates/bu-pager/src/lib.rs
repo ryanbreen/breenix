@@ -772,13 +772,17 @@ fn execute(
             Ok(file) => file,
             Err(e) => {
                 let mut err = io::stderr().lock();
+                if opt.more {
+                    // util-linux more names itself, and a pipe's reader sees status 0.
+                    write!(err, "{}: cannot open ", mode.name())?;
+                }
                 err.write_all(name.as_bytes())?;
                 if !opt.more && e.kind() == io::ErrorKind::IsADirectory {
                     writeln!(err, " is a directory")?;
                 } else {
                     writeln!(err, ": {}", bu_diag::file_error(&e))?;
                 }
-                if interactive || opt.more {
+                if interactive {
                     status = 1;
                 }
                 i += 1;
@@ -843,8 +847,22 @@ pub fn run_with_args(
 ) -> ExitCode {
     match execute(mode, version, argv) {
         Ok(status) => ExitCode::from(status),
-        Err(e) => {
-            bu_diag::Diagnostics(mode.name()).error(bu_diag::file_error(&e), bu_diag::FAILURE)
-        }
+        Err(e) => match e.get_ref().and_then(|e| e.downcast_ref::<options::Usage>()) {
+            Some(usage) => {
+                let name = mode.name();
+                let mut err = io::stderr().lock();
+                let _ = write!(err, "{name}: ")
+                    .and_then(|_| err.write_all(&usage.text))
+                    .and_then(|_| writeln!(err))
+                    .and_then(|_| match usage.hint {
+                        true => writeln!(err, "Try '{name} --help' for more information."),
+                        false => Ok(()),
+                    });
+                ExitCode::FAILURE
+            }
+            None => {
+                bu_diag::Diagnostics(mode.name()).error(bu_diag::file_error(&e), bu_diag::FAILURE)
+            }
+        },
     }
 }

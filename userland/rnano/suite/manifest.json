@@ -78,6 +78,7 @@
           "terminal_only": true
         }
       ]
-    }
+    },
+    {"id": "bad-tabsize", "argv": ["-T", "x"], "source": "gnu"}
   ]
 }
