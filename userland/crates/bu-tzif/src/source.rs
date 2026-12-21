@@ -68,7 +68,7 @@ impl When {
             basis,
         })
     }
-    fn nominal(&self, y: i64) -> i64 {
+    pub(super) fn nominal(&self, y: i64) -> i64 {
         self.on.date(y, self.month) + self.time
     }
     pub fn subtract(&self, base: i64, save: i64) -> i64 {
@@ -222,6 +222,7 @@ impl Database {
                 })
             };
             let mut horizon = through;
+            let mut last_exception = i64::MIN;
             if let Some((y, _)) = era.until {
                 horizon = y + 1
             } else {
@@ -232,8 +233,10 @@ impl Database {
                         r.to + 1
                     })
                 }
-                z.tail = posix::footer(era, rules);
-                if z.tail.is_empty() {
+                if let Some((text, missing)) = posix::footer(era, rules) {
+                    z.tail = text;
+                    last_exception = missing;
+                } else {
                     horizon = horizon.max(2501)
                 }
             }
@@ -266,8 +269,36 @@ impl Database {
                 {
                     t = start
                 }
+                if r.to != i64::MAX {
+                    // A finite rule interrupts the annual cycle. Keep
+                    // the next recurring transition as an explicit anchor.
+                    last_exception = last_exception.max(t);
+                    z.footer_start = None;
+                } else if !z.tail.is_empty() && z.footer_start.is_none() && t > last_exception {
+                    // A later era can enter the cycle between two rules.
+                    // Only use its start if the preceding type agrees.
+                    let in_cycle = start > last_exception
+                        && rules.iter().any(|prev| {
+                            prev.to == i64::MAX
+                                && prev.save.dst != r.save.dst
+                                && era.kind(&prev.save) == era.kind(save)
+                        });
+                    z.footer_start = Some(if in_cycle { start } else { t.max(start) });
+                }
                 save = &r.save;
                 z.change(t.max(start), era.kind(save));
+            }
+            // The last finite rule can determine both the offset and
+            // the letters. Only fall back to a fixed TZ string if no
+            // open-ended rule can change that type again.
+            if era.until.is_none() && z.tail.is_empty() {
+                let final_type = era.kind(save);
+                if rules
+                    .iter()
+                    .all(|r| r.to != i64::MAX || era.kind(&r.save) == final_type)
+                {
+                    z.tail = posix::fixed(&final_type).unwrap_or_default();
+                }
             }
             let end = until(save);
             if end <= start {

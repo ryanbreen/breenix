@@ -1,7 +1,7 @@
 //! top(1) §4b. Fall back to logical CPUs on incomplete topology records.
 use super::number;
 use bu_proc::Proc;
-use std::{collections::BTreeMap, fs};
+use std::collections::BTreeMap;
 type Core = (u32, u32);
 pub(super) struct Topology {
     pub groups: BTreeMap<Core, Vec<usize>>,
@@ -10,7 +10,7 @@ pub(super) struct Topology {
 
 impl Topology {
     pub fn read(p: &Proc, shift: Option<u32>, ids: impl Iterator<Item = usize>) -> Option<Self> {
-        let raw = fs::read(p.procfs().join("cpuinfo")).ok()?;
+        let raw = p.read("cpuinfo").ok()?;
         let mut records = BTreeMap::new();
         let mut values = BTreeMap::<&[u8], u32>::new();
         for line in raw.split(|&b| b == b'\n').chain([b"".as_slice()]) {

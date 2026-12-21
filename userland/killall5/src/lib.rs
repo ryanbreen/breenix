@@ -95,6 +95,12 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     if args.peek().is_some_and(|a| a == "--help") {
         return bu_sys::finish("killall5",writeln!(io::stdout(),"Usage: killall5 [-SIGNAL] [-o PID[,PID...]]...\nSignal user processes outside this session except init and the listed PIDs."));
     }
+    if args.peek().is_some_and(|a| a == "--version") {
+        return bu_sys::finish(
+            "killall5",
+            bu_diag::print_version("killall5", env!("CARGO_PKG_VERSION")),
+        );
+    }
     let Ok(options) = Options::parse(args) else {
         return ExitCode::FAILURE;
     };

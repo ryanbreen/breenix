@@ -1,0 +1,17 @@
+unknown	unsupported	privileged
+unknown-write	unsupported	privileged
+ignore	unsupported	privileged
+names	unsupported	privileged
+compat	unsupported	privileged
+alias	unsupported	privileged
+bare-write	unsupported	privileged
+bytes	unsupported	privileged
+values	unsupported	privileged
+binary	unsupported	privileged
+load	unsupported	privileged
+file	unsupported	privileged
+system	unsupported	privileged
+roundtrip	unsupported	privileged
+quiet	unsupported	privileged
+config	unsupported	privileged
+help	unsupported	privileged

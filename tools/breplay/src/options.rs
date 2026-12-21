@@ -195,6 +195,17 @@ impl Inventory {
                             !s.is_empty() && s.as_bytes().iter().all(u8::is_ascii_digit)
                         })
                 }
+                // pwdx(1) takes PIDs. A fixture PID is one too.
+                "@pid" if program == "pwdx" => {
+                    !case.argv.is_empty()
+                        && case.argv.iter().all(|s| {
+                            s == "{pid}"
+                                || !s.is_empty() && s.as_bytes().iter().all(u8::is_ascii_digit)
+                        })
+                }
+                // ps(1) BSD syntax: a selects other users' processes, x adds
+                // those without a terminal, and u adds the user column.
+                "@aux" if program == "ps" => first == b"aux",
                 "@sar-options" if program == "sadf" => case
                     .argv
                     .windows(2)

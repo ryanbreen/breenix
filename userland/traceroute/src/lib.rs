@@ -197,8 +197,8 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
             "traceroute",
             writeln!(
                 io::stdout(),
-                "traceroute (Breenix Wonderland) {}",
-                env!("CARGO_PKG_VERSION")
+                "{}",
+                bu_diag::version_line("traceroute", env!("CARGO_PKG_VERSION"))
             ),
         );
     }

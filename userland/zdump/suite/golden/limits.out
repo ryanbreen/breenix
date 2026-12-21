@@ -1,0 +1,28 @@
+North  -9223372036854775808 (gmtime failed) = -9223372036854775808 (localtime failed)
+North  -67768040609740801 (gmtime failed) = -67768040609740801 (localtime failed)
+North  Thu Jan  1 00:00:00 -2147481748 UT = -67768040609740800 (localtime failed)
+North  Thu Jan  1 04:59:59 -2147481748 UT = -67768040609722801 (localtime failed)
+North  Thu Jan  1 05:00:00 -2147481748 UT = Thu Jan  1 00:00:00 -2147481748 WST isdst=0 gmtoff=-18000
+North  Sun Mar  9 06:59:59 2025 UT = Sun Mar  9 01:59:59 2025 WST isdst=0 gmtoff=-18000
+North  Sun Mar  9 07:00:00 2025 UT = Sun Mar  9 03:00:00 2025 WDT isdst=1 gmtoff=-14400
+North  Sun Nov  2 05:59:59 2025 UT = Sun Nov  2 01:59:59 2025 WDT isdst=1 gmtoff=-14400
+North  Sun Nov  2 06:00:00 2025 UT = Sun Nov  2 01:00:00 2025 WST isdst=0 gmtoff=-18000
+North  Wed Dec 31 23:59:59 2147485547 UT = Wed Dec 31 18:59:59 2147485547 WST isdst=0 gmtoff=-18000
+North  67768036191676800 (gmtime failed) = Wed Dec 31 20:00:00 2147485547 WDT isdst=1 gmtoff=-14400
+North  67768036191691199 (gmtime failed) = Wed Dec 31 23:59:59 2147485547 WDT isdst=1 gmtoff=-14400
+North  67768036191691200 (gmtime failed) = 67768036191691200 (localtime failed)
+North  9223372036854775807 (gmtime failed) = 9223372036854775807 (localtime failed)
+South  -9223372036854775808 (gmtime failed) = -9223372036854775808 (localtime failed)
+South  -67768040609740801 (gmtime failed) = -67768040609740801 (localtime failed)
+South  Thu Jan  1 00:00:00 -2147481748 UT = -67768040609740800 (localtime failed)
+South  Thu Jan  1 04:59:59 -2147481748 UT = -67768040609722801 (localtime failed)
+South  Thu Jan  1 05:00:00 -2147481748 UT = Thu Jan  1 00:00:00 -2147481748 WST isdst=0 gmtoff=-18000
+South  Sun Apr  6 05:59:59 2025 UT = Sun Apr  6 01:59:59 2025 WDT isdst=1 gmtoff=-14400
+South  Sun Apr  6 06:00:00 2025 UT = Sun Apr  6 01:00:00 2025 WST isdst=0 gmtoff=-18000
+South  Sun Oct  5 06:59:59 2025 UT = Sun Oct  5 01:59:59 2025 WST isdst=0 gmtoff=-18000
+South  Sun Oct  5 07:00:00 2025 UT = Sun Oct  5 03:00:00 2025 WDT isdst=1 gmtoff=-14400
+South  Wed Dec 31 23:59:59 2147485547 UT = Wed Dec 31 19:59:59 2147485547 WDT isdst=1 gmtoff=-14400
+South  67768036191676800 (gmtime failed) = Wed Dec 31 19:00:00 2147485547 WST isdst=0 gmtoff=-18000
+South  67768036191694799 (gmtime failed) = Wed Dec 31 23:59:59 2147485547 WST isdst=0 gmtoff=-18000
+South  67768036191694800 (gmtime failed) = 67768036191694800 (localtime failed)
+South  9223372036854775807 (gmtime failed) = 9223372036854775807 (localtime failed)

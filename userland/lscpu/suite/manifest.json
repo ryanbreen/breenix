@@ -77,6 +77,33 @@
       ],
       "source": "manual",
       "fixture": "cpu"
+    },
+    {
+      "id": "missing-root-extended",
+      "argv": [
+        "-s",
+        "no-such-root",
+        "-e=BOGUS"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "missing-root-parse",
+      "argv": [
+        "-s",
+        "no-such-root",
+        "-p=BOGUS"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "missing-root-caches",
+      "argv": [
+        "-s",
+        "no-such-root",
+        "-C=BOGUS"
+      ],
+      "source": "manual"
     }
   ]
 }

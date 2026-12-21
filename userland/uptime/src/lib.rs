@@ -3,7 +3,37 @@ use bu_proc::Proc;
 use bu_time::{Timestamp, Zone};
 use std::time::SystemTime;
 
-fn report(proc: &Proc, mode: &str, now: i64, zone: &Zone) -> io::Result<String> {
+/// kern.boottime in epoch seconds and getloadavg(3), where there is no proc(5).
+#[cfg(target_os = "macos")]
+fn host_boot() -> io::Result<i64> {
+    Ok(bu_sys::sysinfo::boot_time()?.0)
+}
+#[cfg(target_os = "macos")]
+fn host_load() -> io::Result<[f64; 3]> {
+    bu_sys::load_averages()
+}
+#[cfg(not(target_os = "macos"))]
+fn host_boot() -> io::Result<i64> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+#[cfg(not(target_os = "macos"))]
+fn host_load() -> io::Result<[f64; 3]> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+/// Login sessions: utmp(5) USER_PROCESS records that name a user, as w counts them.
+fn users(records: &[bu_utmp::Record]) -> usize {
+    records.iter().filter(|r| r.active()).count()
+}
+
+/// Read the clock and load from `proc`, or, when it is absent, from the host itself.
+fn report(
+    proc: Option<&Proc>,
+    mode: &str,
+    now: i64,
+    zone: &Zone,
+    users: usize,
+) -> io::Result<String> {
     let date = |s, fmt| {
         Timestamp::new(s, 0)
             .and_then(|v| zone.format(v, fmt))
@@ -12,21 +42,26 @@ fn report(proc: &Proc, mode: &str, now: i64, zone: &Zone) -> io::Result<String> 
     if mode == "since" {
         // proc_stat(5) btime gives epoch seconds directly. Sampling wall
         // time and elapsed seconds independently can cross a second boundary.
-        let boot = proc
-            .system_stat()?
-            .into_iter()
-            .find(|(key, _)| key == b"btime")
-            .and_then(|(_, values)| i64::try_from(*values.first()?).ok())
-            .ok_or_else(|| io::Error::other("missing boot time"))?;
+        let boot = match proc {
+            Some(proc) => proc
+                .system_stat()?
+                .into_iter()
+                .find(|(key, _)| key == b"btime")
+                .and_then(|(_, values)| i64::try_from(*values.first()?).ok())
+                .ok_or_else(|| io::Error::other("missing boot time"))?,
+            None => host_boot()?,
+        };
         return date(boot, "%Y-%m-%d %T");
     }
-    let text = std::fs::read_to_string(proc.procfs().join("uptime"))?;
-    let seconds = text
-        .split_whitespace()
-        .next()
-        .and_then(|v| v.split('.').next()?.parse::<i64>().ok())
-        .filter(|n| *n >= 0)
-        .ok_or_else(|| io::Error::other("invalid uptime"))?;
+    let seconds = match proc {
+        Some(proc) => std::fs::read_to_string(proc.procfs().join("uptime"))?
+            .split_whitespace()
+            .next()
+            .and_then(|v| v.split('.').next()?.parse::<i64>().ok()),
+        None => Some(now - host_boot()?),
+    }
+    .filter(|n| *n >= 0)
+    .ok_or_else(|| io::Error::other("invalid uptime"))?;
     let minutes = seconds / 60;
     let hours = minutes / 60;
     let days = hours / 24;
@@ -57,11 +92,14 @@ fn report(proc: &Proc, mode: &str, now: i64, zone: &Zone) -> io::Result<String> 
     } else {
         up.push_str(&format!("{} min", minutes % 60))
     }
-    let [a, b, c] = proc.loadavg()?.averages;
-    // Breenix has no utmp login records. A process or a tty is not a login.
+    let [a, b, c] = match proc {
+        Some(proc) => proc.loadavg()?.averages,
+        None => host_load()?,
+    };
     Ok(format!(
-        " {} up {up},  0 users,  load average: {a:.2}, {b:.2}, {c:.2}",
-        date(now, "%T")?
+        " {} up {up},  {users} user{},  load average: {a:.2}, {b:.2}, {c:.2}",
+        date(now, "%T")?,
+        if users == 1 { "" } else { "s" }
     ))
 }
 fn run(parsed: bu_opt::Parsed<'_>) -> io::Result<u8> {
@@ -74,10 +112,19 @@ fn run(parsed: bu_opt::Parsed<'_>) -> io::Result<u8> {
         .map_err(io::Error::other)?
         .as_secs();
     let mode = parsed.options.last().map_or("", |o| o.name);
+    // macOS has no proc(5). Its counters come from the host.
+    let procfs = (!cfg!(target_os = "macos")).then(|| Proc::new("/"));
+    // The host's login records (bu-utmp reads utmpx on macOS). A missing
+    // file means no logins; any other read error refuses the report.
+    let users = if mode.is_empty() {
+        users(&bu_utmp::current(None)?)
+    } else {
+        0
+    };
     writeln!(
         io::stdout().lock(),
         "{}",
-        report(&Proc::new("/"), mode, now as i64, &zone)?
+        report(procfs.as_ref(), mode, now as i64, &zone, users)?
     )?;
     Ok(0)
 }
@@ -113,8 +160,7 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
                 return bu_diag::Diagnostics("uptime").report_help("Usage: uptime [-p | -s]\nShow the clock, uptime and load. Use -p for duration or -s for boot time.\n", 0);
             }
             "version" => {
-                return bu_diag::Diagnostics("uptime")
-                    .report_help(concat!("uptime ", env!("CARGO_PKG_VERSION"), "\n"), 0);
+                return bu_diag::Diagnostics("uptime").report_version(env!("CARGO_PKG_VERSION"), 0);
             }
             _ => {}
         }

@@ -194,4 +194,5 @@ pub(super) fn compress(state: &mut [u64; 8], block: &[u8; 128]) {
     state[5] = state[5].wrapping_add(f);
     state[6] = state[6].wrapping_add(g);
     state[7] = state[7].wrapping_add(h);
+    bu_sys::wipe(&mut w);
 }

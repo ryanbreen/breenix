@@ -1,5 +1,5 @@
 //! lsipc(1). Use the same IPC_INFO and STAT_ANY enumeration as ipcs.
-use bu_machine::process::{ipc_ctl, ipc_entries, Ipc, Query};
+use bu_sys::sysinfo::{ipc_ctl, ipc_entries, Ipc, Query};
 use std::{
     ffi::OsString,
     io::{self, Write},
@@ -71,7 +71,13 @@ fn run(argv: impl Iterator<Item = OsString>) -> io::Result<()> {
     for arg in argv.skip(1) {
         let kind = match arg.as_encoded_bytes() {
             b"-h" | b"--help" => return writeln!(out, "{HELP}"),
-            b"-V" | b"--version" => return writeln!(out, "lsipc {}", env!("CARGO_PKG_VERSION")),
+            b"-V" | b"--version" => {
+                return writeln!(
+                    out,
+                    "{}",
+                    bu_diag::version_line("lsipc", env!("CARGO_PKG_VERSION"))
+                )
+            }
             b"-b" | b"--bytes" => {
                 bytes = true;
                 continue;
@@ -86,7 +92,9 @@ fn run(argv: impl Iterator<Item = OsString>) -> io::Result<()> {
             _ => return Err(io::Error::other("invalid option")),
         };
         if choice.replace(kind).is_some() {
-            return Err(io::Error::other("select one resource type"));
+            return Err(io::Error::other(
+                "mutually exclusive arguments: --posix-shmems --posix-mqueues --posix-semaphores --shmems --queues --semaphores",
+            ));
         }
     }
     let Some(kind) = choice else {

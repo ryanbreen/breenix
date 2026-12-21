@@ -46,6 +46,25 @@ fn elapsed(ticks: u64) -> String {
         format!("{}days", s / 86400)
     }
 }
+/// Minutes since boot and the load averages: proc_uptime(5) and
+/// proc_loadavg(5), or kern.boottime and getloadavg(3) on macOS.
+#[cfg(not(target_os = "macos"))]
+fn clock(proc: &Proc, _now: i64) -> io::Result<(u64, [f64; 3])> {
+    let up = std::fs::read_to_string(proc.procfs().join("uptime"))?;
+    let minutes = up
+        .split('.')
+        .next()
+        .and_then(|s| s.parse::<u64>().ok())
+        .ok_or_else(|| io::Error::other("invalid uptime"))?
+        / 60;
+    Ok((minutes, proc.loadavg()?.averages))
+}
+#[cfg(target_os = "macos")]
+fn clock(_proc: &Proc, now: i64) -> io::Result<(u64, [f64; 3])> {
+    let up = u64::try_from(now - bu_sys::sysinfo::boot_time()?.0)
+        .map_err(|_| io::Error::other("invalid uptime"))?;
+    Ok((up / 60, bu_sys::load_averages()?))
+}
 fn run(p: Parsed<'_>) -> io::Result<()> {
     if p.operands.len() > 1 {
         return Err(db::cli::extra());
@@ -61,14 +80,7 @@ fn run(p: Parsed<'_>) -> io::Result<()> {
     let zone = db::zone();
     let date = |s, fmt| db::date(&zone, s, fmt);
     if !has("no-header") {
-        let up = std::fs::read_to_string(proc.procfs().join("uptime"))?;
-        let minutes = up
-            .split('.')
-            .next()
-            .and_then(|s| s.parse::<u64>().ok())
-            .ok_or_else(|| io::Error::other("invalid uptime"))?
-            / 60;
-        let [a, b, c] = proc.loadavg()?.averages;
+        let (minutes, [a, b, c]) = clock(&proc, now)?;
         write!(out, " {} up ", date(now, "%T"))?;
         if minutes >= 1440 {
             write!(
@@ -105,18 +117,21 @@ fn run(p: Parsed<'_>) -> io::Result<()> {
             }
         )?;
     }
+    // Read the process table only for sessions that the user operand keeps.
+    let sessions: Vec<_> = sessions
+        .into_iter()
+        .filter(|r| {
+            p.operands
+                .first()
+                .is_none_or(|s| s.as_encoded_bytes() == r.user)
+        })
+        .collect();
     let rows = if sessions.is_empty() {
         Vec::new()
     } else {
         proc.select(|s| s.tty != 0)?
     };
     for r in sessions {
-        if p.operands
-            .first()
-            .is_some_and(|s| s.as_encoded_bytes() != r.user)
-        {
-            continue;
-        }
         let mut line = Vec::new();
         column(&mut line, &r.user[..r.user.len().min(8)], 8);
         line.push(b' ');

@@ -186,6 +186,14 @@ pub fn var(key: impl AsRef<OsStr>) -> Option<ByteString> {
     env::var_os(key).map(ByteString::from)
 }
 
+/// The first line a Wonderland command prints for its version option,
+/// without the newline. Commands whose reference prints more lines (license,
+/// features) print them after this one. It lives here, below bu-diag, so the
+/// toolchain's bar can share it without bu-diag's system dependencies.
+pub fn version_line(name: &str, version: &str) -> String {
+    format!("{name} (Breenix Wonderland) {version}")
+}
+
 #[test]
 fn malformed_sequences_have_symmetric_boundaries() {
     let bytes = b"\xe2\x82\xf0\x9f\x90\x88\x80\xed\xa0\x80\xff\xef\xbf\xbd";

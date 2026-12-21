@@ -246,5 +246,12 @@ fn run(a: &Args, out: &mut dyn Write) -> io::Result<()> {
     Ok(())
 }
 pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
-    cli::run("addr2line", argv, TABLE, HELP, run)
+    cli::run(
+        "addr2line",
+        env!("CARGO_PKG_VERSION"),
+        argv,
+        TABLE,
+        HELP,
+        run,
+    )
 }

@@ -353,7 +353,10 @@ fn run(argv: impl Iterator<Item = OsString>) -> io::Result<()> {
                     return Ok(());
                 }
                 b"--version" | b"-V" => {
-                    println!("lesskey {}", env!("CARGO_PKG_VERSION"));
+                    println!(
+                        "{}",
+                        bu_diag::version_line("lesskey", env!("CARGO_PKG_VERSION"))
+                    );
                     return Ok(());
                 }
                 b"--" => {

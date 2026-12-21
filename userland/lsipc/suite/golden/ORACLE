@@ -1,3 +1,7 @@
 memory	sha256:a1779173a92794f4d64891cff3025a54870844d71a9d063c122627b65b0b4cfe lsipc	util-linux 2.41.5-0+deb13u1
 queues	sha256:a1779173a92794f4d64891cff3025a54870844d71a9d063c122627b65b0b4cfe lsipc	util-linux 2.41.5-0+deb13u1
 semaphores	sha256:a1779173a92794f4d64891cff3025a54870844d71a9d063c122627b65b0b4cfe lsipc	util-linux 2.41.5-0+deb13u1
+exclusive	sha256:85a56bff0014fa857853bf92c2243aacc26e64d6d8d854a3dd74aad63bc63518 lsipc	util-linux 2.41.5-0+deb13u1
+segment	sha256:85a56bff0014fa857853bf92c2243aacc26e64d6d8d854a3dd74aad63bc63518 /usr/bin/lsipc -m	manual: BTEST_IPC creates the segment in the runner; the reference container has none and prints nothing (exit 0)	util-linux 2.41.5-0+deb13u1
+queue	sha256:85a56bff0014fa857853bf92c2243aacc26e64d6d8d854a3dd74aad63bc63518 /usr/bin/lsipc -q	manual: BTEST_IPC creates the queue in the runner; the reference container has none and prints nothing (exit 0)	util-linux 2.41.5-0+deb13u1
+semaphore-set	sha256:85a56bff0014fa857853bf92c2243aacc26e64d6d8d854a3dd74aad63bc63518 /usr/bin/lsipc -s	manual: BTEST_IPC creates the set in the runner; the reference container has none and prints nothing (exit 0)	util-linux 2.41.5-0+deb13u1

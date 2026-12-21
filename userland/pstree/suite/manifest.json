@@ -46,6 +46,18 @@
         "-S"
       ],
       "source": "manual"
+    },
+    {
+      "id": "parents",
+      "argv": [
+        "-s",
+        "{pid}"
+      ],
+      "source": "manual",
+      "env": {
+        "BTEST_PROCESS": "alive"
+      },
+      "stdout_prefix_bytes": 4
     }
   ]
 }

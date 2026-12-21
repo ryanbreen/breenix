@@ -1,9 +1,6 @@
 //! pwdx(1), proc_pid_cwd(5). Keep symlink contents as bytes.
 use bu_proc::Proc;
-use std::{
-    fs,
-    io::{self, Write},
-};
+use std::io::{self, Write};
 fn run(p: &Proc, args: &[&[u8]], out: &mut dyn Write, err: &mut dyn Write) -> io::Result<u8> {
     let mut status = 0;
     let mut operands = false;
@@ -25,7 +22,13 @@ fn run(p: &Proc, args: &[&[u8]], out: &mut dyn Write, err: &mut dyn Write) -> io
                     return Ok(0);
                 }
                 b"--version" | b"-V" => {
-                    bu_diag::stdout(|out| writeln!(out, "pwdx {}", env!("CARGO_PKG_VERSION")))?;
+                    bu_diag::stdout(|out| {
+                        writeln!(
+                            out,
+                            "{}",
+                            bu_diag::version_line("pwdx", env!("CARGO_PKG_VERSION"))
+                        )
+                    })?;
                     return Ok(0);
                 }
                 _ => (),
@@ -43,7 +46,7 @@ fn run(p: &Proc, args: &[&[u8]], out: &mut dyn Write, err: &mut dyn Write) -> io
             writeln!(err)?;
             return Ok(1);
         };
-        match fs::read_link(p.process(pid).join("cwd")) {
+        match p.read_link(format!("{pid}/cwd")) {
             Ok(path) => {
                 write!(out, "{pid}: ")?;
                 out.write_all(path.as_os_str().as_encoded_bytes())?;

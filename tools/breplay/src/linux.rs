@@ -274,6 +274,34 @@ fn limit_processes() -> io::Result<()> {
     set([limit, limit])
 }
 
+/// Suites whose commands report on processes and the system from proc(5).
+/// Each one reads /proc and the account files, read-only. Other suites
+/// keep /proc closed.
+fn process_table(program: &str) -> bool {
+    matches!(
+        program,
+        "ps" | "top"
+            | "pgrep"
+            | "pkill"
+            | "pidwait"
+            | "killall"
+            | "pidof"
+            | "pstree"
+            | "pmap"
+            | "pwdx"
+            | "fuser"
+            | "skill"
+            | "snice"
+            | "free"
+            | "uptime"
+            | "vmstat"
+            | "w"
+            | "slabtop"
+            | "iostat"
+            | "pidstat"
+    )
+}
+
 pub fn command(
     binary: &Path,
     dir: &Path,
@@ -328,7 +356,15 @@ pub fn command(
     if program == "find" && case.id == "proc-status" {
         allow(&rules, Path::new("/proc"), READ_DIR)?;
     }
-    if crate::identity(program) {
+    if program == "lscpu" {
+        // lscpu reads the system before it checks columns, as the reference does.
+        allow(&rules, Path::new("/proc/cpuinfo"), READ_FILE)?;
+    }
+    if process_table(program) {
+        // proc(5): read the container's process table without write access.
+        allow(&rules, Path::new("/proc"), READ_FILE | READ_DIR)?;
+    }
+    if crate::identity(program) || process_table(program) {
         for path in ["/etc/passwd", "/etc/group"] {
             allow(&rules, Path::new(path), READ_FILE)?;
         }

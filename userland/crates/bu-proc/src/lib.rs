@@ -1,13 +1,26 @@
 //! Byte-oriented proc(5) snapshots. Pass the filesystem root (normally "/").
+//!
+//! macOS has no proc(5). There the running system's root, "/", reads the
+//! native process table through bu-sys, presented in the same proc(5)
+//! formats, and any other root reads its proc directory as on Linux.
 use std::{
     collections::BTreeMap,
+    ffi::OsString,
     fs,
     io::{self, Result},
     path::{Path, PathBuf},
     str::FromStr,
 };
 
-pub struct Proc(PathBuf);
+#[cfg(target_os = "macos")]
+mod native;
+
+pub struct Proc {
+    root: PathBuf,
+    /// The running macOS system, read natively.
+    #[cfg(target_os = "macos")]
+    native: bool,
+}
 pub type Fields = BTreeMap<Vec<u8>, Vec<u8>>;
 pub type Counters = BTreeMap<Vec<u8>, u64>;
 fn invalid() -> io::Error {
@@ -46,16 +59,31 @@ fn property(line: &[u8]) -> Result<(Vec<u8>, Vec<u8>)> {
     let (k, v) = pair(line, b':')?;
     Ok((k.to_vec(), v.trim_ascii().to_vec()))
 }
-fn ids(path: &Path) -> Result<Vec<u32>> {
-    let mut values = Vec::new();
-    for entry in fs::read_dir(path)? {
-        let name = entry?.file_name();
-        if let Ok(id) = number(name.as_encoded_bytes()) {
-            values.push(id);
-        }
-    }
+fn ids(names: Vec<OsString>) -> Vec<u32> {
+    let mut values: Vec<u32> = names
+        .iter()
+        .filter_map(|name| number(name.as_encoded_bytes()).ok())
+        .collect();
     values.sort_unstable();
-    Ok(values)
+    values
+}
+
+/// Names by ID from a passwd or group file, or looked up and kept on first
+/// use where the system answers each lookup.
+pub struct Names {
+    table: std::cell::RefCell<BTreeMap<u32, Option<Vec<u8>>>>,
+    lookup: Option<Lookup>,
+}
+type Lookup = fn(u32) -> Option<Vec<u8>>;
+impl Names {
+    pub fn get(&self, id: u32) -> Option<Vec<u8>> {
+        if let Some(found) = self.table.borrow().get(&id) {
+            return found.clone();
+        }
+        let found = self.lookup.and_then(|lookup| lookup(id));
+        self.table.borrow_mut().insert(id, found.clone());
+        found
+    }
 }
 
 /// proc_pid_stat(5). Preserve unsigned counters and signed sentinel values.
@@ -147,11 +175,12 @@ fn mappings(data: &[u8], mut columns: Option<&mut Vec<Vec<u8>>>) -> Result<Vec<M
     }
     Ok(out)
 }
+/// proc_loadavg(5). macOS reports only the averages.
 pub struct Load {
     pub averages: [f64; 3],
-    pub runnable: u32,
-    pub total: u32,
-    pub newest: u32,
+    pub runnable: Option<u32>,
+    pub total: Option<u32>,
+    pub newest: Option<u32>,
 }
 pub enum Net {
     Tcp,
@@ -169,28 +198,74 @@ pub struct Socket {
 }
 impl Proc {
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self(root.into())
+        let root = root.into();
+        Self {
+            #[cfg(target_os = "macos")]
+            native: root == Path::new("/"),
+            root,
+        }
+    }
+    /// Whether this reads the running macOS system through bu-sys rather
+    /// than proc(5) files.
+    pub fn native(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        return self.native;
+        #[cfg(not(target_os = "macos"))]
+        false
     }
     pub fn procfs(&self) -> PathBuf {
-        self.0.join("proc")
+        self.root.join("proc")
     }
     pub fn process(&self, pid: u32) -> PathBuf {
         self.procfs().join(pid.to_string())
     }
+    /// The bytes of a file under the proc directory, such as `uptime` or
+    /// `42/environ`.
+    pub fn read(&self, name: impl AsRef<Path>) -> Result<Vec<u8>> {
+        #[cfg(target_os = "macos")]
+        if self.native {
+            return native::read(name.as_ref());
+        }
+        fs::read(self.procfs().join(name))
+    }
+    /// The target of a link under the proc directory, such as `42/cwd`.
+    pub fn read_link(&self, name: impl AsRef<Path>) -> Result<PathBuf> {
+        #[cfg(target_os = "macos")]
+        if self.native {
+            return native::read_link(name.as_ref());
+        }
+        fs::read_link(self.procfs().join(name))
+    }
+    /// The status of the file a link under the proc directory refers to.
+    pub fn metadata(&self, name: impl AsRef<Path>) -> Result<fs::Metadata> {
+        #[cfg(target_os = "macos")]
+        if self.native {
+            return native::metadata(name.as_ref());
+        }
+        fs::metadata(self.procfs().join(name))
+    }
+    /// The names in a directory under the proc directory, such as `42/fd`.
+    pub fn entries(&self, name: impl AsRef<Path>) -> Result<Vec<OsString>> {
+        #[cfg(target_os = "macos")]
+        if self.native {
+            return native::entries(name.as_ref());
+        }
+        fs::read_dir(self.procfs().join(name))?
+            .map(|entry| Ok(entry?.file_name()))
+            .collect()
+    }
     pub fn stat(&self, pid: u32) -> Result<Stat> {
-        Stat::parse(&fs::read(self.process(pid).join("stat"))?)
+        Stat::parse(&self.read(format!("{pid}/stat"))?)
     }
     pub fn task_stat(&self, pid: u32, tid: u32) -> Result<Stat> {
-        Stat::parse(&fs::read(
-            self.process(pid).join(format!("task/{tid}/stat")),
-        )?)
+        Stat::parse(&self.read(format!("{pid}/task/{tid}/stat"))?)
     }
     pub fn tasks(&self, pid: u32) -> Result<Vec<u32>> {
-        ids(&self.process(pid).join("task"))
+        Ok(ids(self.entries(format!("{pid}/task"))?))
     }
     pub fn select(&self, mut matches: impl FnMut(&Stat) -> bool) -> Result<Vec<Stat>> {
         let mut list = Vec::new();
-        for pid in ids(&self.procfs())? {
+        for pid in ids(self.entries("")?) {
             match self.stat(pid) {
                 Ok(s) if s.pid == pid && matches(&s) => list.push(s),
                 Ok(_) => (),
@@ -205,7 +280,7 @@ impl Proc {
         Ok(list)
     }
     pub fn status(&self, pid: u32) -> Result<Fields> {
-        let data = fs::read(self.process(pid).join("status"))?;
+        let data = self.read(format!("{pid}/status"))?;
         // Breenix writes Name verbatim, including newlines. Only the last
         // Pid marker can end it, even if the name itself contains one.
         let marker = b"\nPid:\t";
@@ -221,7 +296,7 @@ impl Proc {
         lines(&data).map(property).collect()
     }
     pub fn cmdline(&self, pid: u32) -> Result<Vec<Vec<u8>>> {
-        let data = fs::read(self.process(pid).join("cmdline"))?;
+        let data = self.read(format!("{pid}/cmdline"))?;
         if data.is_empty() {
             return Ok(Vec::new());
         }
@@ -233,20 +308,19 @@ impl Proc {
             .collect())
     }
     pub fn maps(&self, pid: u32) -> Result<Vec<Mapping>> {
-        mappings(&fs::read(self.process(pid).join("maps"))?, None)
+        mappings(&self.read(format!("{pid}/maps"))?, None)
     }
     pub fn smaps(&self, pid: u32) -> Result<Vec<Mapping>> {
-        mappings(&fs::read(self.process(pid).join("smaps"))?, None)
+        mappings(&self.read(format!("{pid}/smaps"))?, None)
     }
     /// Preserve first-seen field order for tabular smaps output.
     pub fn smaps_columns(&self, pid: u32, columns: &mut Vec<Vec<u8>>) -> Result<Vec<Mapping>> {
-        mappings(&fs::read(self.process(pid).join("smaps"))?, Some(columns))
+        mappings(&self.read(format!("{pid}/smaps"))?, Some(columns))
     }
     pub fn fd(&self, pid: u32) -> Result<BTreeMap<u32, PathBuf>> {
-        let dir = self.process(pid).join("fd");
         let mut links = BTreeMap::new();
-        for n in ids(&dir)? {
-            match fs::read_link(dir.join(n.to_string())) {
+        for n in ids(self.entries(format!("{pid}/fd"))?) {
+            match self.read_link(format!("{pid}/fd/{n}")) {
                 Ok(path) => {
                     links.insert(n, path);
                 }
@@ -260,7 +334,29 @@ impl Proc {
         if name.iter().all(u8::is_ascii_digit) {
             return number(name).map(Some);
         }
-        for line in lines(&fs::read(self.0.join("etc/passwd"))?) {
+        // The running macOS system keeps its accounts in a directory
+        // service. getpwnam(3) reads it.
+        #[cfg(target_os = "macos")]
+        if self.native {
+            return Ok(bu_sys::identity::user_by_name(name).map(|a| a.uid));
+        }
+        for line in lines(&fs::read(self.root.join("etc/passwd"))?) {
+            let mut fields = line.split(|&b| b == b':');
+            if fields.next() == Some(name) {
+                return fields.nth(1).map(number).transpose();
+            }
+        }
+        Ok(None)
+    }
+    pub fn group_id(&self, name: &[u8]) -> Result<Option<u32>> {
+        if name.iter().all(u8::is_ascii_digit) {
+            return number(name).map(Some);
+        }
+        #[cfg(target_os = "macos")]
+        if self.native {
+            return Ok(bu_sys::identity::group_id(name));
+        }
+        for line in lines(&fs::read(self.root.join("etc/group"))?) {
             let mut fields = line.split(|&b| b == b':');
             if fields.next() == Some(name) {
                 return fields.nth(1).map(number).transpose();
@@ -269,13 +365,54 @@ impl Proc {
         Ok(None)
     }
     pub fn user(&self, uid: u32) -> Result<Vec<u8>> {
+        #[cfg(target_os = "macos")]
+        if self.native {
+            return Ok(bu_sys::owner_name(uid).map_or_else(
+                || uid.to_string().into_bytes(),
+                OsString::into_encoded_bytes,
+            ));
+        }
         self.account("etc/passwd", uid)
     }
     pub fn group(&self, gid: u32) -> Result<Vec<u8>> {
+        #[cfg(target_os = "macos")]
+        if self.native {
+            return Ok(bu_sys::group_name(gid).map_or_else(
+                || gid.to_string().into_bytes(),
+                OsString::into_encoded_bytes,
+            ));
+        }
         self.account("etc/group", gid)
     }
+    /// Account or group names by ID, for listings that name many owners.
+    pub fn names(&self, group: bool) -> Names {
+        let mut table = BTreeMap::new();
+        #[cfg(target_os = "macos")]
+        if self.native {
+            return Names {
+                table: table.into(),
+                lookup: Some(if group {
+                    |id| bu_sys::group_name(id).map(OsString::into_encoded_bytes)
+                } else {
+                    |id| bu_sys::owner_name(id).map(OsString::into_encoded_bytes)
+                }),
+            };
+        }
+        let file = if group { "etc/group" } else { "etc/passwd" };
+        for line in lines(&fs::read(self.root.join(file)).unwrap_or_default()) {
+            let mut fields = line.split(|&b| b == b':');
+            let name = fields.next().unwrap();
+            if let Some(id) = fields.nth(1).and_then(|v| number(v).ok()) {
+                table.entry(id).or_insert_with(|| Some(name.to_vec()));
+            }
+        }
+        Names {
+            table: table.into(),
+            lookup: None,
+        }
+    }
     fn account(&self, file: &str, id: u32) -> Result<Vec<u8>> {
-        for line in lines(&fs::read(self.0.join(file))?) {
+        for line in lines(&fs::read(self.root.join(file))?) {
             let mut f = line.split(|&b| b == b':');
             let name = f.next().unwrap();
             if f.nth(1).and_then(|v| number(v).ok()) == Some(id) {
@@ -286,7 +423,7 @@ impl Proc {
     }
     /// proc_stat(5), including repeated rows and the older two-counter cpuN format.
     pub fn system_stat(&self) -> Result<Vec<(Vec<u8>, Vec<u64>)>> {
-        lines(&fs::read(self.procfs().join("stat"))?)
+        lines(&self.read("stat")?)
             .map(|mut s| {
                 let key = word(&mut s)?.to_vec();
                 let values = s
@@ -299,7 +436,7 @@ impl Proc {
             .collect()
     }
     fn counters(&self, file: &str) -> Result<Counters> {
-        lines(&fs::read(self.procfs().join(file))?)
+        lines(&self.read(file)?)
             .map(|mut s| {
                 let key = word(&mut s)?;
                 Ok((
@@ -317,19 +454,25 @@ impl Proc {
         self.counters("vmstat")
     }
     pub fn loadavg(&self) -> Result<Load> {
-        let data = fs::read(self.procfs().join("loadavg"))?;
+        let data = self.read("loadavg")?;
         let mut s = data.as_slice();
         let averages = [
             number(word(&mut s)?)?,
             number(word(&mut s)?)?,
             number(word(&mut s)?)?,
         ];
-        let (r, t) = pair(word(&mut s)?, b'/')?;
+        let (mut runnable, mut total, mut newest) = (None, None, None);
+        if !s.trim_ascii().is_empty() {
+            let (r, t) = pair(word(&mut s)?, b'/')?;
+            runnable = Some(number(r)?);
+            total = Some(number(t)?);
+            newest = Some(number(word(&mut s)?)?);
+        }
         Ok(Load {
             averages,
-            runnable: number(r)?,
-            total: number(t)?,
-            newest: number(word(&mut s)?)?,
+            runnable,
+            total,
+            newest,
         })
     }
     pub fn net(&self, table: Net) -> Result<Vec<Socket>> {
@@ -340,7 +483,7 @@ impl Proc {
             Net::Udp6 => "udp6",
             Net::Unix => "unix",
         };
-        lines(&fs::read(self.procfs().join("net").join(name))?)
+        lines(&self.read(Path::new("net").join(name))?)
             .skip(1)
             .map(|mut s| {
                 let unix = matches!(table, Net::Unix);
@@ -365,10 +508,13 @@ impl Proc {
     }
 }
 /// proc_pid_stat(5) device encoding and Breenix procfs terminal assignments.
+/// On macOS, major 16 is the pseudo-terminal slaves, /dev/ttysNNN.
 pub fn terminal(dev: u32) -> String {
     let minor = (dev & 255) | ((dev >> 12) & 0xfff00);
     match ((dev >> 8) & 0xfff, minor) {
         (0, 0) => "?".into(),
+        #[cfg(target_os = "macos")]
+        (16, n) => format!("ttys{n:03}"),
         (5, 1) => "console".into(),
         (4, n) => format!("tty{n}"),
         (136, n) => format!("pts/{n}"),

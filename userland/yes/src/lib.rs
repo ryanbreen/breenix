@@ -13,7 +13,6 @@ Repeat the STRINGs as one line. With no STRING, repeat y.
   --version  Show the version and exit
   --         End option processing
 ";
-const VERSION: &str = concat!("yes (Breenix Wonderland) ", env!("CARGO_PKG_VERSION"), "\n");
 
 fn write_output(
     argv: impl Iterator<Item = std::ffi::OsString>,
@@ -35,7 +34,12 @@ fn write_output(
                     return stdout.write_all(HELP.as_bytes()).map(|()| true);
                 }
                 prefix if b"--version".starts_with(prefix) => {
-                    return stdout.write_all(VERSION.as_bytes()).map(|()| true);
+                    return writeln!(
+                        stdout,
+                        "{}",
+                        bu_diag::version_line("yes", env!("CARGO_PKG_VERSION"))
+                    )
+                    .map(|()| true);
                 }
                 _ => {
                     let (reason, word) = if bytes.starts_with(b"--") {

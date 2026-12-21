@@ -1,12 +1,13 @@
 //! `toolchain_workspace::lock_has_only_path_packages` (plan section 2).
 //!
-//! The toolchain workspace takes no dependency outside itself and std, so the
+//! The toolchain workspace takes no dependency outside this repository and std, so the
 //! same sources build offline on any host, the box included (25.8). This
 //! reads toolchain/Cargo.lock and the member manifests and requires:
 //! - each locked package has no `source` and no `checksum` (a path package);
-//! - the locked packages are exactly the workspace members, so no path
-//!   dependency reaches outside the workspace;
-//! - no member has a build script or is a proc macro.
+//! - the locked packages are exactly the workspace members plus the in-repo
+//!   userland crates bar shares with the PATH ar (`SHARED`, DEV-571), so no
+//!   other path dependency reaches outside the workspace;
+//! - no member or shared crate has a build script or is a proc macro.
 //!
 //! It lives in the elfcheck crate because a virtual workspace manifest cannot
 //! hold tests; it checks the whole workspace, not elfcheck alone.
@@ -14,6 +15,9 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+
+/// bar's GNU ar front end (bu-ar) and its three path dependencies.
+const SHARED: [&str; 4] = ["bu-ar", "bu-bytes", "bu-locale", "bu-quote"];
 
 fn toolchain() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -72,8 +76,15 @@ fn lock_has_only_path_packages() {
         fs::read_to_string(root.join("Cargo.lock")).expect("toolchain/Cargo.lock is committed");
     let mut problems = Vec::new();
 
+    let shared = SHARED
+        .iter()
+        .map(|name| (format!("../userland/crates/{name}"), Some(*name)));
     let mut member_names = BTreeSet::new();
-    for member in members(&manifest) {
+    for (member, expected) in members(&manifest)
+        .into_iter()
+        .map(|member| (member, None))
+        .chain(shared)
+    {
         let dir = root.join(&member);
         let text = fs::read_to_string(dir.join("Cargo.toml"))
             .unwrap_or_else(|e| panic!("read member {member}'s Cargo.toml: {e}"));
@@ -84,6 +95,9 @@ fn lock_has_only_path_packages() {
             .find(|t| t.starts_with("package]"))
             .unwrap_or("");
         match string_value(package, "name") {
+            Some(name) if expected.is_some_and(|expected| expected != name) => {
+                problems.push(format!("shared crate {member} names package {name}"))
+            }
             Some(name) => {
                 member_names.insert(name.to_string());
             }
@@ -117,7 +131,7 @@ fn lock_has_only_path_packages() {
     }
     if locked != member_names {
         problems.push(format!(
-            "locked packages {locked:?} are not exactly the workspace members {member_names:?}"
+            "locked packages {locked:?} are not exactly the workspace members and shared crates {member_names:?}"
         ));
     }
     assert!(problems.is_empty(), "{}", problems.join("\n"));

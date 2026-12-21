@@ -57,24 +57,28 @@ fn date(seconds: i64) -> String {
     )
 }
 
+pub(super) fn header(m: &Member, out: &mut dyn Write) -> io::Result<()> {
+    let mut mode = *b"rwxrwxrwx";
+    for (i, c) in mode.iter_mut().enumerate() {
+        if m.attrs.mode & (0o400 >> i) == 0 {
+            *c = b'-';
+        }
+    }
+    out.write_all(&mode)?;
+    write!(
+        out,
+        " {}/{} {:>6} {} ",
+        m.attrs.uid,
+        m.attrs.gid,
+        m.size,
+        date(m.attrs.date)
+    )
+}
+
 fn list(m: &Member, name: &[u8], verbose: bool, offsets: bool) -> Result<()> {
     let mut out = io::stdout().lock();
     if verbose {
-        let mut mode = *b"rwxrwxrwx";
-        for (i, c) in mode.iter_mut().enumerate() {
-            if m.attrs.mode & (0o400 >> i) == 0 {
-                *c = b'-';
-            }
-        }
-        out.write_all(&mode)?;
-        write!(
-            out,
-            " {}/{} {:>6} {} ",
-            m.attrs.uid,
-            m.attrs.gid,
-            m.size,
-            date(m.attrs.date)
-        )?;
+        header(m, &mut out)?;
     }
     out.write_all(&shown(name))?;
     if offsets {

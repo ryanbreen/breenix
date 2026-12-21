@@ -39,6 +39,8 @@ Require existing parent directories.
 .B \-b slim|fat
 Use a minimal compatibility block (slim, the default), or include transitions
 representable with signed 32-bit seconds (fat).
+When the final rules fit a TZ string, the footer describes future changes
+or gives the final fixed abbreviation and offset.
 .TP
 .B \-l zone
 Create localtime in the output tree. A dash removes the link.
@@ -50,7 +52,9 @@ Set the localtime destination explicitly.
 Create the historical posixrules alias. A dash removes it.
 .TP
 .B \-L file
-Read Leap records from this file.
+Read Leap records from this file. Explicit transition times include the
+accumulated correction. A stationary leap uses universal time, and a
+rolling leap uses local wall time.
 .TP
 .B \-m mode
 Set the output file permissions in octal.

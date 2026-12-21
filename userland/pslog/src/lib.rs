@@ -19,12 +19,19 @@ fn logs(w: &mut impl Write, p: &bu_proc::Proc, id: u32) -> io::Result<()> {
     Ok(())
 }
 pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
+    // Only a test build (feature `fixture-root`) reads a recorded tree.
+    #[cfg(feature = "fixture-root")]
     let p = bu_proc::Proc::new(std::env::var_os("BREENIX_SYSROOT").unwrap_or_else(|| "/".into()));
+    #[cfg(not(feature = "fixture-root"))]
+    let p = bu_proc::Proc::new("/");
     let mut any = false;
     for a in argv.skip(1) {
         match a.as_encoded_bytes() {
             b"--version" | b"-V" => {
-                println!("pslog {}", env!("CARGO_PKG_VERSION"));
+                println!(
+                    "{}",
+                    bu_diag::version_line("pslog", env!("CARGO_PKG_VERSION"))
+                );
                 return ExitCode::SUCCESS;
             }
             b"--help" | b"-h" => {

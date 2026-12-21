@@ -104,7 +104,7 @@ fn unix(mut line: &[u8]) -> Option<(u64, Socket)> {
 }
 impl Sockets {
     pub fn load_inet(&mut self, p: &Proc, proto: Protocol) -> io::Result<()> {
-        let data = fs::read(p.procfs().join("net").join(proto.name()))?;
+        let data = p.read(format!("net/{}", proto.name()))?;
         self.0.extend(
             data.split(|&b| b == b'\n')
                 .filter_map(|line| inet(line, proto)),
@@ -114,7 +114,7 @@ impl Sockets {
         Ok(())
     }
     pub fn load_unix(&mut self, p: &Proc) -> io::Result<()> {
-        let data = fs::read(p.procfs().join("net/unix"))?;
+        let data = p.read("net/unix")?;
         self.0.extend(data.split(|&b| b == b'\n').filter_map(unix));
         Ok(())
     }

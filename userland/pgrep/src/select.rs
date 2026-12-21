@@ -26,13 +26,14 @@ fn write_args(out: &mut impl Write, comm: &[u8], argv: &[Vec<u8>], quote: bool) 
     Ok(())
 }
 
-pub fn options() -> Vec<Spec> {
-    vec![
+/// The selector options. Only pgrep lists names and arguments (pgrep(1)),
+/// so pkill and pidwait reject -l and -a as unknown, as the reference does.
+pub fn options(list: bool) -> Vec<Spec> {
+    let mut table = vec![
         Spec::new("env", None, Required),
         Spec::new("lightweight", Some('w'), Flag),
         Spec::new("logpidfile", Some('L'), Flag),
         Spec::new("queue", Some('q'), Required),
-        Spec::new("list-full", Some('a'), Flag),
         Spec::new("ignore-ancestors", Some('A'), Flag),
         Spec::new("count", Some('c'), Flag),
         Spec::new("delimiter", Some('d'), Required),
@@ -43,7 +44,6 @@ pub fn options() -> Vec<Spec> {
         Spec::new("group", Some('G'), Required),
         Spec::new("require-handler", Some('H'), Flag),
         Spec::new("ignore-case", Some('i'), Flag),
-        Spec::new("list-name", Some('l'), Flag),
         Spec::new("mrelease", Some('m'), Flag),
         Spec::new("newest", Some('n'), Flag),
         Spec::new("oldest", Some('o'), Flag),
@@ -63,7 +63,12 @@ pub fn options() -> Vec<Spec> {
         Spec::new("quiet", None, Flag),
         Spec::new("signal", None, Required),
         Spec::new("ns", None, Required),
-    ]
+    ];
+    if list {
+        table.push(Spec::new("list-full", Some('a'), Flag));
+        table.push(Spec::new("list-name", Some('l'), Flag));
+    }
+    table
 }
 
 pub const HELP: &str =
@@ -73,7 +78,8 @@ pub const HELP: &str =
 -u effective user  -U real user  -G real group  -r states  -O minimum age in seconds
 -H require a handler for --signal (default TERM)  -c print a count
 pgrep: -l show names, -a show arguments, -Q quote them, -d set a separator, --quiet omit output
---env NAME[=VALUE],... selects by environment. -L requires a locked -F file.
+--env NAME[=VALUE],... selects by environment, --cgroup PATH,... by cgroup v2 path.
+-L requires a locked -F file.
 pgrep and pidwait: -w selects individual threads.
 pkill: -q INTEGER queues a value. -SIGNAL or --signal selects the signal, -e reports deliveries
 Use --inverse for the complement (-v also works outside pkill).";
@@ -81,6 +87,7 @@ Use --inverse for the complement (-v also works outside pkill).";
 #[derive(Default)]
 struct Filter<'a> {
     env: Vec<&'a [u8]>,
+    cgroup: Vec<&'a [u8]>,
     parent: Vec<u32>,
     pid: Vec<u32>,
     group: Vec<u32>,
@@ -119,6 +126,16 @@ impl Filter<'_> {
             && (self.uid.is_empty() || includes(&self.uid, owner(proc, pid, b"Uid", 0)))
             && (self.euid.is_empty() || includes(&self.euid, owner(proc, pid, b"Uid", 1)))
             && (self.gid.is_empty() || includes(&self.gid, owner(proc, pid, b"Gid", 0)))
+            && (self.cgroup.is_empty() || self.in_cgroup(proc, pid))
+    }
+    // cgroups(7): the cgroup v2 line of /proc/PID/cgroup is "0::PATH". An
+    // unreadable file names no cgroup, so the process is not selected.
+    fn in_cgroup(&self, proc: &Proc, pid: u32) -> bool {
+        proc.read(format!("{pid}/cgroup")).is_ok_and(|data| {
+            data.split(|&b| b == b'\n')
+                .filter_map(|line| line.strip_prefix(b"0::"))
+                .any(|path| self.cgroup.contains(&path))
+        })
     }
 }
 
@@ -132,9 +149,7 @@ impl std::fmt::Display for Unlocked {
 impl std::error::Error for Unlocked {}
 
 fn locked(file: &fs::File) -> io::Result<bool> {
-    // The raw Breenix record-lock ABI isn't available on the Mac host.
-    #[cfg(not(target_os = "macos"))]
-    if bu_machine::process::record_locked(std::os::fd::AsFd::as_fd(file))? {
+    if bu_sys::procinfo::record_locked(std::os::fd::AsFd::as_fd(file))? {
         return Ok(true);
     }
     // Shared probes coexist, so concurrent readers cannot validate a stale PID.
@@ -151,8 +166,16 @@ fn pidfile(path: &OsStr, require_lock: bool) -> io::Result<Vec<u32>> {
     if path == "-" {
         if require_lock {
             // Probe a separate description so the caller's stdin lock and
-            // current file position are unchanged (proc_pid_fd(5)).
+            // current file position are unchanged (proc_pid_fd(5)). macOS
+            // has no proc(5), and its /dev/stdin shares the description, so
+            // reopen the file stdin names.
+            #[cfg(not(target_os = "macos"))]
             let probe = fs::File::open(format!("/proc/{}/fd/0", std::process::id()))?;
+            #[cfg(target_os = "macos")]
+            let probe = match Proc::new("/").read_link("self/fd/0") {
+                Ok(path) if path.is_absolute() => fs::File::open(path)?,
+                _ => return Err(io::Error::other(Unlocked)),
+            };
             if !probe.metadata()?.is_file() || !locked(&probe)? {
                 return Err(io::Error::other(Unlocked));
             }
@@ -178,7 +201,7 @@ fn pidfile(path: &OsStr, require_lock: bool) -> io::Result<Vec<u32>> {
 
 fn cutoff(proc: &Proc, secs: &[u8]) -> io::Result<i128> {
     let age = number(secs).ok_or_else(|| syntax("invalid age"))?;
-    let uptime = fs::read_to_string(proc.procfs().join("uptime"))?;
+    let uptime = String::from_utf8_lossy(&proc.read("uptime")?).into_owned();
     let seconds = uptime
         .split_whitespace()
         .next()
@@ -232,10 +255,8 @@ pub fn run(proc: &Proc, name: &str, args: Parsed<'_>, sig: i32) -> io::Result<bo
                 continue;
             }
             "ns" | "nslist" => return Err(syntax("namespace selection is unavailable")),
-            "cgroup" => return Err(syntax("cgroup selection is unavailable")),
+            "cgroup" => filter.cgroup.extend(words),
             "mrelease" => return Err(syntax("process_mrelease is unavailable")),
-            "list-name" if !list => return Err(syntax("-l is only available with pgrep")),
-            "list-full" if !list => return Err(syntax("-a is only available with pgrep")),
             "delimiter" | "shell-quote" | "quiet" if !list => {
                 return Err(syntax("output option requires pgrep"))
             }
@@ -283,7 +304,7 @@ pub fn run(proc: &Proc, name: &str, args: Parsed<'_>, sig: i32) -> io::Result<bo
             }
             "euid" | "uid" | "group" => {
                 for word in words {
-                    let id = account(word, opt.name == "group")?;
+                    let id = account(proc, word, opt.name == "group")?;
                     match opt.name {
                         "uid" => filter.uid.push(id),
                         "euid" => filter.euid.push(id),
@@ -330,7 +351,7 @@ pub fn run(proc: &Proc, name: &str, args: Parsed<'_>, sig: i32) -> io::Result<bo
         let env_match = if filter.env.is_empty() {
             true
         } else {
-            let Ok(data) = fs::read(proc.process(pid).join("environ")) else {
+            let Ok(data) = proc.read(format!("{pid}/environ")) else {
                 continue;
             };
             data.split(|&b| b == 0).any(|entry| {
@@ -420,7 +441,7 @@ pub fn run(proc: &Proc, name: &str, args: Parsed<'_>, sig: i32) -> io::Result<bo
             has("echo") && !count,
             &mut out,
             |pid, sig| match queue {
-                Some(value) => bu_machine::process::sigqueue(pid, sig, value),
+                Some(value) => bu_sys::procinfo::sigqueue(pid, sig, value),
                 None => kill(pid, sig),
             },
         )?;

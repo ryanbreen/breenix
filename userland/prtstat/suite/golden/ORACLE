@@ -1,1 +1,2 @@
 missing	sha256:febfc1d96593b3feaecce8b97b9b4bef085222520f58cbe43012139bfda58c19 prtstat	psmisc 23.7-2
+none	sha256:85a56bff0014fa857853bf92c2243aacc26e64d6d8d854a3dd74aad63bc63518 /usr/bin/prtstat	manual: bcapture refuses usage text; the reference exits 1 with "You must provide at least one PID." and then its usage on stderr, which prtstat writes in its own words	psmisc 23.7-2

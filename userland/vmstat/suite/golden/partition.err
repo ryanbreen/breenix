@@ -1,1 +1,1 @@
-{prog}: disk counters unavailable (/proc/diskstats)
+{prog}: Disk/Partition missing not found

@@ -67,7 +67,15 @@
       "argv": [
         "--context=test"
       ],
-      "source": "manual"
+      "source": "gnu"
+    },
+    {
+      "id": "context-name",
+      "argv": [
+        "--context=test",
+        "bt1c_missing"
+      ],
+      "source": "gnu"
     },
     {
       "id": "namespace",
@@ -75,6 +83,19 @@
         "--ns=1"
       ],
       "source": "manual"
+    },
+    {
+      "id": "ask",
+      "argv": [
+        "-i",
+        "-s",
+        "KILL",
+        "{name}"
+      ],
+      "source": "manual",
+      "env": {
+        "BTEST_PROCESS": "9"
+      }
     }
   ]
 }

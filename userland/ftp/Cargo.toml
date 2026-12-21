@@ -1,11 +1,12 @@
 [package]
 name = "ftp"
-version = "0.1.0"
+version = "0.1.1"
 edition.workspace = true
 license = "MIT OR Apache-2.0"
 publish.workspace = true
 
 [dependencies]
+bu-diag = { path = "../crates/bu-diag" }
 bu-sys = { path = "../crates/bu-sys" }
 bu-inet = { path = "../crates/bu-inet" }
 bu-ftp = { path = "../crates/bu-ftp" }

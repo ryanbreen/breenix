@@ -254,9 +254,22 @@ fn slabs(proc: &Proc, out: &mut dyn Write) -> io::Result<()> {
     }
     Ok(())
 }
+/// proc_diskstats(5): the third field of each line names a device. The
+/// diagnostic for a name no line carries, in the reference's words.
+fn missing_partition(stats: &[u8], name: &std::ffi::OsStr) -> Option<Vec<u8>> {
+    let name = name.as_bytes();
+    let known = stats.split(|&b| b == b'\n').any(|line| {
+        line.split(u8::is_ascii_whitespace)
+            .filter(|f| !f.is_empty())
+            .nth(2)
+            == Some(name)
+    });
+    (!known).then(|| [b"Disk/Partition ", name, b" not found"].concat())
+}
 fn run(parsed: bu_opt::Parsed<'_>) -> io::Result<u8> {
     let mut unit = b'K';
     let mut mode = "";
+    let mut partition = None;
     let mut wide = false;
     let mut once = false;
     let mut timestamp = false;
@@ -279,7 +292,8 @@ fn run(parsed: bu_opt::Parsed<'_>) -> io::Result<u8> {
                 if !mode.is_empty() {
                     return Err(io::Error::other("conflicting report modes"));
                 }
-                mode = name
+                mode = name;
+                partition = opt.value
             }
         }
     }
@@ -307,7 +321,18 @@ fn run(parsed: bu_opt::Parsed<'_>) -> io::Result<u8> {
     let proc = Proc::new("/");
     let mut out = io::stdout().lock();
     match mode {
-        "disk" | "disk-sum" | "partition" => {
+        "partition" => {
+            let stats = fs::read(proc.procfs().join("diskstats")).map_err(|_| {
+                io::Error::other("disk counters unavailable (/proc/diskstats)")
+            })?;
+            let name = partition.ok_or_else(|| io::Error::other("missing partition"))?;
+            if let Some(message) = missing_partition(&stats, name) {
+                io::stderr().write_all(&[b"vmstat: ", message.as_slice(), b"\n"].concat())?;
+                return Ok(1);
+            }
+            return Err(io::Error::other("partition statistics are not supported"));
+        }
+        "disk" | "disk-sum" => {
             return Err(io::Error::other(
                 "disk counters unavailable (/proc/diskstats)",
             ))
@@ -452,8 +477,7 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
                 return bu_diag::Diagnostics("vmstat").report_help("Usage: vmstat [options] [SECONDS [COUNT]]\n-a active memory, -s summary, -f forks, -m slabs, -S k|K|m|M units\n-w widen columns, -t timestamp, -n one header, -y omit boot average\n-d, -D and -p DEVICE require disk counters.\n", 0);
             }
             "version" => {
-                return bu_diag::Diagnostics("vmstat")
-                    .report_help(concat!("vmstat ", env!("CARGO_PKG_VERSION"), "\n"), 0);
+                return bu_diag::Diagnostics("vmstat").report_version(env!("CARGO_PKG_VERSION"), 0);
             }
             _ => {}
         }

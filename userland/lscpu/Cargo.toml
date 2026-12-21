@@ -1,6 +1,6 @@
 [package]
 name = "lscpu"
-version = "0.1.4"
+version = "0.1.5"
 edition.workspace = true
 license = "MIT OR Apache-2.0"
 publish.workspace = true
@@ -9,7 +9,6 @@ publish.workspace = true
 bu-sys = { path = "../crates/bu-sys" }
 bu-diag = { path = "../crates/bu-diag" }
 bu-opt = { path = "../crates/bu-opt" }
-bu-machine = { path = "../crates/bu-machine" }
 
 [lints]
 workspace = true

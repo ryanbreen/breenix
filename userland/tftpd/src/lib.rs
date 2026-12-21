@@ -188,7 +188,11 @@ fn run(args: &[OsString], parsed: bu_opt::Parsed<'_>) -> io::Result<()> {
         return writeln!(io::stdout(), "{HELP}");
     }
     if has("version") {
-        return writeln!(io::stdout(), "tftpd {}", env!("CARGO_PKG_VERSION"));
+        return writeln!(
+            io::stdout(),
+            "{}",
+            bu_diag::version_line("tftpd", env!("CARGO_PKG_VERSION"))
+        );
     }
     if parsed.operands.is_empty() || (has("secure") && parsed.operands.len() != 1) {
         return Err(io::Error::other(

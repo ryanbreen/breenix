@@ -153,8 +153,8 @@ fn run(mut args: impl Iterator<Item = OsString>) -> io::Result<()> {
                 b"--version" => {
                     return writeln!(
                         io::stdout(),
-                        "sendmail (Breenix Wonderland) {}",
-                        env!("CARGO_PKG_VERSION")
+                        "{}",
+                        bu_diag::version_line("sendmail", env!("CARGO_PKG_VERSION"))
                     )
                 }
                 b"--help" => {

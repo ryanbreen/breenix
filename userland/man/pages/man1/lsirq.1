@@ -14,8 +14,6 @@ Use \-n to omit headings, \-J for JSON, or \-P for quoted pairs.
 .SH LIMITATIONS
 Breenix exposes /proc/interrupts on ARM64 only. Live reports on x86-64
 require kernel support for that file. Neither architecture exposes
-/proc/softirqs, so \-S requires a saved snapshot on Breenix.
-.SH ENVIRONMENT
-BREENIX_SYSROOT selects a snapshot directory containing proc.
+/proc/softirqs, so on Breenix \-S needs a saved table named with \-i.
 .SH SEE ALSO
 proc_interrupts(5)

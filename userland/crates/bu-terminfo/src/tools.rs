@@ -38,6 +38,10 @@ impl Options {
                 o.flags.push(b'?');
                 continue;
             }
+            if a == "--version" {
+                o.flags.push(b'V');
+                continue;
+            }
             if a == "-" || !a.as_bytes().starts_with(b"-") {
                 o.files.push(a);
                 continue;
@@ -282,7 +286,7 @@ fn install(root: &Path, e: &Entry) -> io::Result<()> {
     }
     Ok(())
 }
-fn run(name: &str, o: Options, out: &mut dyn Write) -> io::Result<()> {
+fn run(name: &str, version: &str, o: Options, out: &mut dyn Write) -> io::Result<()> {
     if o.has(b'?') {
         let usage = match name {
             "toe" => "[-ahs] [directory ...] or toe -u|-U source",
@@ -297,7 +301,7 @@ fn run(name: &str, o: Options, out: &mut dyn Write) -> io::Result<()> {
         return writeln!(out, "Usage: {name} {usage}\n{purpose}");
     }
     if o.has(b'V') {
-        return writeln!(out, "{name} {}", env!("CARGO_PKG_VERSION"));
+        return writeln!(out, "{}", bu_diag::version_line(name, version));
     }
     if o.has(b'D') {
         for p in roots() {
@@ -357,11 +361,12 @@ fn run(name: &str, o: Options, out: &mut dyn Write) -> io::Result<()> {
     }
     Ok(())
 }
-pub fn command(name: &str, argv: impl Iterator<Item = OsString>) -> ExitCode {
+/// Run tic, toe, infocmp, captoinfo or infotocap; `version` is the command's own.
+pub fn command(name: &str, version: &str, argv: impl Iterator<Item = OsString>) -> ExitCode {
     let mut out = io::stdout().lock();
     match bu_sys::default_sigpipe()
         .and_then(|_| Options::read(name, argv.skip(1)))
-        .and_then(|o| run(name, o, &mut out))
+        .and_then(|o| run(name, version, o, &mut out))
         .and_then(|_| out.flush())
     {
         Ok(()) => ExitCode::SUCCESS,

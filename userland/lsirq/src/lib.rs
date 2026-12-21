@@ -191,12 +191,15 @@ fn render(w: &mut impl Write, o: &Options, rows: &[Row<'_>], cpus: &Counts) -> R
     }
     w.flush()
 }
-fn column(s: &str, top: bool) -> Result<String> {
+/// An output column, or with `sort` the sort key, named as the reference does.
+fn column(s: &str, top: bool, sort: bool) -> Result<String> {
     let c = s.to_ascii_uppercase();
     if matches!(c.as_str(), "IRQ" | "TOTAL" | "NAME") || top && c == "DELTA" {
         Ok(c)
+    } else if sort {
+        Err(io::Error::other("unsupported column name to sort output"))
     } else {
-        Err(bad())
+        Err(io::Error::other(format!("unknown column: {s}")))
     }
 }
 fn parse(top: bool, mut args: impl Iterator<Item = OsString>) -> Result<Options> {
@@ -276,13 +279,13 @@ fn parse(top: bool, mut args: impl Iterator<Item = OsString>) -> Result<Options>
                         b'c' if top && matches!(s, "never" | "auto" | "always") => {
                             o.stats = s.into()
                         }
-                        b's' => o.sort = column(s, top)?,
+                        b's' => o.sort = column(s, top, true)?,
                         b'o' => {
                             if !s.starts_with('+') {
                                 o.columns.clear()
                             }
                             for c in s.trim_start_matches('+').split(',') {
-                                o.columns.push(column(c, top)?)
+                                o.columns.push(column(c, top, false)?)
                             }
                         }
                         b'C' => {
@@ -325,8 +328,14 @@ fn parse(top: bool, mut args: impl Iterator<Item = OsString>) -> Result<Options>
     Ok(o)
 }
 fn run(mut o: Options) -> Result<()> {
+    // A table comes through -i. Only a test build (feature `fixture-root`)
+    // also reads a recorded tree from the environment.
+    #[cfg(feature = "fixture-root")]
+    let root = PathBuf::from(std::env::var_os("BREENIX_SYSROOT").unwrap_or_else(|| "/".into()));
+    #[cfg(not(feature = "fixture-root"))]
+    let root = PathBuf::from("/");
     let path = o.path.take().unwrap_or_else(|| {
-        PathBuf::from(std::env::var_os("BREENIX_SYSROOT").unwrap_or_else(|| "/".into())).join(
+        root.join(
             if o.soft {
                 "proc/softirqs"
             } else {
@@ -382,7 +391,7 @@ fn entry(name: &str, argv: impl Iterator<Item = OsString>) -> ExitCode {
     let args: Vec<_> = argv.skip(1).collect();
     let top = name == "irqtop";
     if args.iter().any(|v| v == "-V" || v == "--version") {
-        println!("{name} {}", env!("CARGO_PKG_VERSION"));
+        println!("{}", bu_diag::version_line(name, env!("CARGO_PKG_VERSION")));
         return ExitCode::SUCCESS;
     }
     if args.iter().any(|v| v == "-h" || v == "--help") {

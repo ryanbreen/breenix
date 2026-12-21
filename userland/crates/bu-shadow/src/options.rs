@@ -15,6 +15,7 @@ Create a locked account.
   -P, --prefix DIR  Edit a caller-owned offline database.
   -U, --user-group  Create a same-named private group.
   -R, --root DIR  Resolve account paths under DIR.
+      --version  Print the program version.
   -h, --help  Show usage.
 "#;
 const USERADD: &[Spec] = &[
@@ -32,6 +33,7 @@ const USERADD: &[Spec] = &[
     Spec::new("user-group", Some('U'), Arg::Flag),
     Spec::new("root", Some('R'), Arg::Required),
     Spec::new("help", Some('h'), Arg::Flag),
+    Spec::new("version", None, Arg::Flag),
 ];
 
 const USERDEL_HELP: &str = r#"Usage: userdel [OPTIONS] LOGIN
@@ -40,6 +42,7 @@ Remove an account and its memberships.
   -f, --force  Allow removal despite running processes.
   -R, --root DIR  Resolve account paths under DIR.
   -P, --prefix DIR  Edit a caller-owned offline database.
+      --version  Print the program version.
   -h, --help  Show usage.
 "#;
 const USERDEL: &[Spec] = &[
@@ -48,6 +51,7 @@ const USERDEL: &[Spec] = &[
     Spec::new("root", Some('R'), Arg::Required),
     Spec::new("prefix", Some('P'), Arg::Required),
     Spec::new("help", Some('h'), Arg::Flag),
+    Spec::new("version", None, Arg::Flag),
 ];
 
 const USERMOD_HELP: &str = r#"Usage: usermod [OPTIONS] LOGIN
@@ -65,6 +69,7 @@ Change an account.
   -e, --expiredate DATE  Set the expiry day or clear with -1.
   -R, --root DIR  Resolve account paths under DIR.
   -P, --prefix DIR  Edit a caller-owned offline database.
+      --version  Print the program version.
   -h, --help  Show usage.
 "#;
 const USERMOD: &[Spec] = &[
@@ -82,6 +87,7 @@ const USERMOD: &[Spec] = &[
     Spec::new("root", Some('R'), Arg::Required),
     Spec::new("prefix", Some('P'), Arg::Required),
     Spec::new("help", Some('h'), Arg::Flag),
+    Spec::new("version", None, Arg::Flag),
 ];
 
 const GROUPADD_HELP: &str = r#"Usage: groupadd [OPTIONS] GROUP
@@ -91,6 +97,7 @@ Allocate a group.
   -R, --root DIR  Resolve account paths under DIR.
   -P, --prefix DIR  Edit a caller-owned offline database.
   -f, --force  Accept an existing name or allocate if the ID is taken.
+      --version  Print the program version.
   -h, --help  Show usage.
 "#;
 const GROUPADD: &[Spec] = &[
@@ -100,18 +107,21 @@ const GROUPADD: &[Spec] = &[
     Spec::new("prefix", Some('P'), Arg::Required),
     Spec::new("force", Some('f'), Arg::Flag),
     Spec::new("help", Some('h'), Arg::Flag),
+    Spec::new("version", None, Arg::Flag),
 ];
 
 const GROUPDEL_HELP: &str = r#"Usage: groupdel [OPTIONS] GROUP
 Remove a group without primary users.
   -R, --root DIR  Resolve account paths under DIR.
   -P, --prefix DIR  Edit a caller-owned offline database.
+      --version  Print the program version.
   -h, --help  Show usage.
 "#;
 const GROUPDEL: &[Spec] = &[
     Spec::new("root", Some('R'), Arg::Required),
     Spec::new("prefix", Some('P'), Arg::Required),
     Spec::new("help", Some('h'), Arg::Flag),
+    Spec::new("version", None, Arg::Flag),
 ];
 
 const GROUPMOD_HELP: &str = r#"Usage: groupmod [OPTIONS] GROUP
@@ -120,6 +130,7 @@ Rename a group or change its numeric id.
   -g, --gid ID  Select an unused group ID.
   -R, --root DIR  Resolve account paths under DIR.
   -P, --prefix DIR  Edit a caller-owned offline database.
+      --version  Print the program version.
   -h, --help  Show usage.
 "#;
 const GROUPMOD: &[Spec] = &[
@@ -128,6 +139,7 @@ const GROUPMOD: &[Spec] = &[
     Spec::new("root", Some('R'), Arg::Required),
     Spec::new("prefix", Some('P'), Arg::Required),
     Spec::new("help", Some('h'), Arg::Flag),
+    Spec::new("version", None, Arg::Flag),
 ];
 
 const PWCK_HELP: &str = r#"Usage: pwck [OPTIONS] [PASSWD SHADOW]
@@ -136,6 +148,7 @@ Check account records or sort by user id.
   -s, --sort  Sort both files by numeric ID.
   -R, --root DIR  Resolve account paths under DIR.
   -q, --quiet  Suppress warnings.
+      --version  Print the program version.
   -h, --help  Show usage.
 "#;
 const PWCK: &[Spec] = &[
@@ -144,6 +157,7 @@ const PWCK: &[Spec] = &[
     Spec::new("root", Some('R'), Arg::Required),
     Spec::new("quiet", Some('q'), Arg::Flag),
     Spec::new("help", Some('h'), Arg::Flag),
+    Spec::new("version", None, Arg::Flag),
 ];
 
 const GRPCK_HELP: &str = r#"Usage: grpck [OPTIONS] [GROUP GSHADOW]
@@ -152,6 +166,7 @@ Check group records or sort by group id.
   -s, --sort  Sort both files by numeric ID.
   -R, --root DIR  Resolve account paths under DIR.
   -S, --silence-warnings  Suppress warnings.
+      --version  Print the program version.
   -h, --help  Show usage.
 "#;
 const GRPCK: &[Spec] = &[
@@ -160,6 +175,7 @@ const GRPCK: &[Spec] = &[
     Spec::new("root", Some('R'), Arg::Required),
     Spec::new("silence-warnings", Some('S'), Arg::Flag),
     Spec::new("help", Some('h'), Arg::Flag),
+    Spec::new("version", None, Arg::Flag),
 ];
 
 const CHAGE_HELP: &str = r#"Usage: chage [OPTIONS] LOGIN
@@ -174,6 +190,7 @@ Display or set account aging dates.
   -W, --warndays N  Set the expiration warning interval.
   -R, --root DIR  Resolve account paths under DIR.
   -P, --prefix DIR  Edit a caller-owned offline database.
+      --version  Print the program version.
   -h, --help  Show usage.
 "#;
 const CHAGE: &[Spec] = &[
@@ -188,6 +205,7 @@ const CHAGE: &[Spec] = &[
     Spec::new("root", Some('R'), Arg::Required),
     Spec::new("prefix", Some('P'), Arg::Required),
     Spec::new("help", Some('h'), Arg::Flag),
+    Spec::new("version", None, Arg::Flag),
 ];
 pub fn options(tool: &str) -> (&'static str, &'static [Spec]) {
     match tool {

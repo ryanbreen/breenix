@@ -37,8 +37,15 @@ fn words(line: &[u8]) -> impl Iterator<Item = &[u8]> {
 fn lines(data: &[u8]) -> impl Iterator<Item = &[u8]> {
     data.split(|&b| b == 10).filter(|s| !s.is_empty())
 }
+/// The reporters read proc(5) from /. Only a build with the test-only
+/// `fixture-root` feature reads a recorded tree from BREENIX_SYSROOT, for
+/// tests/userland_activity.py; no workspace member enables that feature.
 fn root() -> Proc {
-    Proc::new(env::var_os("BREENIX_SYSROOT").unwrap_or_else(|| "/".into()))
+    #[cfg(feature = "fixture-root")]
+    if let Some(root) = env::var_os("BREENIX_SYSROOT") {
+        return Proc::new(root);
+    }
+    Proc::new("/")
 }
 fn seconds() -> Result<u64> {
     Ok(SystemTime::now()
@@ -329,7 +336,7 @@ impl Args {
 pub fn main(name: &str, version: &str, argv: impl Iterator<Item = OsString>) -> ExitCode {
     let args: Vec<_> = argv.skip(1).collect();
     if args.first().is_some_and(|v| v == "--version" || v == "-V") {
-        println!("{name} {version}");
+        println!("{}", bu_diag::version_line(name, version));
         return ExitCode::SUCCESS;
     }
     if args.first().is_some_and(|v| v == "--help") {

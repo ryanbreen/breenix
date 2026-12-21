@@ -12,6 +12,7 @@
     {"id":"quote","source":"gnu","argv":["-g","-L32"]},
     {"id":"strings","source":"gnu","argv":["-Q"]},
     {"id":"trace","source":"gnu","argv":["-t","incr","-E"]},
-    {"id":"recursive","source":"gnu","argv":[]}
+    {"id":"recursive","source":"gnu","argv":[]},
+    {"id":"stream","source":"gnu","argv":[],"env":{"TERM":"xterm"},"steps":[{"send":"define(`x',`ready')dnl\nx\n"},{"wait":"ready","row":3,"col":1},{"screen":true},{"send":"m4exit(0)\n"},{"exit":true}]}
   ]
 }

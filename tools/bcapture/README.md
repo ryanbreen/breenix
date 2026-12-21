@@ -145,7 +145,9 @@ reporting operation denials, read-only filesystems or failed command
 launches. Write such expectations manually. Exit codes above 123 are
 reserved for execution errors and signals. The Linux prefix reader
 closes the pipe inside the container and reports SIGPIPE separately.
-Closed-stdout cases require direct pipes.
+For a closed-stdout case the container wrapper reopens stdout read-only,
+as btest and breplay do, so the reference's writes fail with EBADF.
+Scripted PTY cases cannot close stdout.
 
 Use `--debian` for util-linux rev and column. For column, build a local
 image from the pinned Debian base with the bsdextrautils binary package
@@ -166,7 +168,16 @@ Each run stages the suite's GNU cases before replacing files in
 newline-terminated status and `ORACLE` together. The latter maps each
 case ID to the oracle and version in tab-separated fields.
 Manual files stay untouched. A suite with only manual cases has
-nothing to capture and returns an error.
+no case to capture and returns an error. A manual case that bcapture
+cannot drive still gets an ORACLE row, written by hand: the reference
+command line, the image ID, and why bcapture could not capture it.
+Recaptures keep the rows of manual cases still in the manifest.
+
+A manual case still gets an `ORACLE` row, written by hand after running
+the reference in the pinned image. The row starts with the case ID and
+ends with the package version. Between them it names the image and the
+reference command line, and after `manual:` it says why bcapture could not
+record the case. A recapture keeps the rows of the manifest's manual cases.
 
 Run `cargo test --locked --manifest-path tools/bcapture/Cargo.toml`
 with Homebrew coreutils, Docker and the built Linux image available. The yes comparison opts
