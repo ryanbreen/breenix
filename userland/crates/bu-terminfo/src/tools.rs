@@ -188,8 +188,8 @@ fn toe(o: &Options, out: &mut dyn Write) -> io::Result<()> {
         if !dir.is_dir() && o.files.is_empty() {
             continue;
         }
-        // The reference lists nothing for a directory it cannot read, and
-        // that is not an error.
+        // A directory that cannot be read is skipped without an error, as
+        // the reference does in the suite's absent-dir case.
         let Ok(subs) = fs::read_dir(&dir) else {
             continue;
         };

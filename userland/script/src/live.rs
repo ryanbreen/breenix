@@ -171,7 +171,7 @@ fn open(name: &OsStr) -> Result<BufReader<File>, Failure> {
     })
 }
 /// Arguments are checked as they are read; the files are opened only after
-/// every operand, the divisor included, has been accounted for.
+/// the operands, the divisor included, have been parsed.
 fn run(args: &[OsString], version: &str) -> Result<(), Failure> {
     let p = bu_opt::getopt_native(OPTIONS, args).map_err(|e| {
         Failure(
