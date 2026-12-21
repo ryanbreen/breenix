@@ -37,6 +37,12 @@
         "result"
       ],
       "fixture": "sample"
-    }
+    },
+    {"id": "missing", "argv": ["mine", "absent"], "source": "gnu", "fixture": "sample"},
+    {"id": "missing-operand", "argv": ["mine"], "source": "gnu", "fixture": "sample"},
+    {"id": "missing-stdin", "argv": ["absent", "-"], "source": "gnu", "fixture": "sample"},
+    {"id": "missing-both", "argv": ["absent", "absent2"], "source": "gnu", "fixture": "sample"},
+    {"id": "stdin-both", "argv": ["-", "-"], "source": "gnu", "fixture": "sample"},
+    {"id": "extra-operand", "argv": ["mine", "base", {"hex": "65ff78"}], "source": "gnu", "fixture": "sample"}
   ]
 }

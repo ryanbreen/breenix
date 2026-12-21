@@ -198,7 +198,14 @@ fn run(args: &[OsString]) -> Result<ExitCode, ExitCode> {
                     Err(e) => {
                         failed = true;
                         if !quiet {
-                            DIAG.operand(path, bu_diag::file_error(&e));
+                            DIAG.error(
+                                format_args!(
+                                    "{}: {}",
+                                    bu_diag::input_name(path),
+                                    bu_diag::file_error(&e)
+                                ),
+                                1,
+                            );
                         }
                     }
                 }

@@ -7110,20 +7110,17 @@ pub fn take_display(vt: usize) -> SyscallResult {
     };
     let identity = crate::process::with_process_manager(|m| {
         m.find_process_by_thread(tid).map(|(pid, p)| {
-            (
-                pid.as_u64(),
-                p.thread_group_id.unwrap_or(pid.as_u64()),
-                p.cred.euid,
-            )
+            (pid.as_u64(), p.thread_group_id.unwrap_or(pid.as_u64()))
         })
     })
     .flatten();
-    let Some((pid, group, uid)) = identity else {
+    let Some((pid, group)) = identity else {
         return result(Err(EINVAL));
     };
-    if uid != 0 {
+    // Root, or the seat's owner (`fs::devfs::seat`).
+    let Some(admission) = crate::fs::devfs::seat::admit_current() else {
         return result(Err(abi::errno::EPERM));
-    }
+    };
     #[cfg(target_arch = "x86_64")]
     if with_core(|c| c.display.stack.is_empty()).unwrap_or(false) {
         if let Err(error) = arch::with_interrupts(|| screen::await_binding()) {
@@ -7139,8 +7136,40 @@ pub fn take_display(vt: usize) -> SyscallResult {
         });
         // The screen console stops drawing until the display comes back (`screen::restore`).
         crate::console::take_display();
+        // The owner is on the stack, so an assignment from here on pops it; one since the
+        // admission raised the seat's generation, and the owner gives the display up.
+        if !admission.holds() {
+            crate::fs::devfs::seat::revoke_display_of(group);
+            return result(Err(abi::errno::EPERM));
+        }
     }
     result(outcome.map(|()| 0))
+}
+
+/// The thread groups that own the display, on the GPU core's ownership stack or in the
+/// console's custody, each once, stored in the slice `out`; returns how many it stored. A full
+/// slice leaves the rest for the caller's next call (`fs::devfs::seat`).
+pub fn display_groups(out: &mut [u64]) -> usize {
+    let mut count = crate::console::vt::display_owners(out);
+    with_core(|c| {
+        for owner in &c.display.stack {
+            if count < out.len() && !out[..count].contains(&owner.group) {
+                out[count] = owner.group;
+                count += 1;
+            }
+        }
+    });
+    count
+}
+
+/// The seat changed hands: thread group `tgid` leaves the ownership stack as if it had exited,
+/// and the display is restored to the owner below or to the console. Its other GPU objects
+/// stay its own.
+pub fn display_revoked(tgid: u64) {
+    let _path = GpuPath::enter();
+    if with_core(|c| display::ended(c, tgid)).is_some() {
+        notify();
+    }
 }
 pub fn give_display() -> SyscallResult {
     let _path = GpuPath::enter();

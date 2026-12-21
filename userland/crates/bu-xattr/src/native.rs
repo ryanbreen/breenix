@@ -7,8 +7,6 @@ pub use bu_sys::xattr::path::{get, list, remove, set};
 #[cfg(not(target_os = "breenix"))]
 pub use bu_sys::xattr::set as set_fd;
 
-// Name the imports: lib.rs's get and set subcommands reach this module
-// through `use super::*`, and a second glob would make them ambiguous.
 #[cfg(target_os = "breenix")]
 pub use guest::{get, list, remove, set, set_fd};
 #[cfg(target_os = "breenix")]

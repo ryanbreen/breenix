@@ -14,11 +14,16 @@ ROOT = Path(__file__).resolve().parents[1]
 API = runpy.run_path(str(ROOT / 'scripts/metal/gt710-suite'))
 MANIFEST = json.loads((ROOT / 'docs/suites/breengel.json').read_text())
 NAMES = [c['id'] + '/' + t['id'] for c in MANIFEST['categories'] for t in c['cases']]
+TOTAL = len(NAMES)
+# The seat cases joined the manifest after steps 9.1 to 9.3 were fixed; they enter at 9.4.
+SEAT = {'isolation/seat-unowned-refused', 'isolation/seat-owner-admitted',
+        'isolation/seat-assign-revokes', 'isolation/seat-assign-root-only',
+        'isolation/window-owner-uid'}
 WHOLE = {'font-parser', 'inflate', 'bmp', 'png-decode', 'png-encode', 'raster',
          'text', 'widgets', 'text-entry', 'icons'}
 EXCLUDED = {'windows/every-target', 'windows/distinct-content', 'windows/commit-waits-render',
             'windows/release-order', 'isolation/compositor-authorized', 'isolation/efault-readback',
-            'isolation/efault-mouse', 'isolation/retired-ops', 'isolation/test-hooks-absent'}
+            'isolation/efault-mouse', 'isolation/retired-ops', 'isolation/test-hooks-absent'} | SEAT
 PANEL = {'stage-layout', 'tile-stamps', 'tile-thumbnail', 'spotlight-picture', 'spotlight-timing',
          'milestone-ribbon', 'finale', 'deterministic', 'stage-hidpi'}
 SELECTED = [n for n in NAMES if n.split('/')[0] in WHOLE or
@@ -37,10 +42,10 @@ def pictured_cases():
 
 
 def capture():
-    rows = ['SUITE breengel START cases=401',
+    rows = [f'SUITE breengel START cases={TOTAL}',
             'SUITE breengel MEMORY before free=1000 heap_free_kb=500 user_pages=100']
     rows += [f'SUITE breengel CASE {n} PASS ms=1' + (' sha256=' + 'a' * 64 if n in pictured_cases() else '') for n in NAMES]
-    rows += ['SUITE breengel DONE passed=401 failed=0 skipped=0 total=401',
+    rows += [f'SUITE breengel DONE passed={TOTAL} failed=0 skipped=0 total={TOTAL}',
              'SUITE breengel MEMORY after free=1000 heap_free_kb=500 user_pages=100',
              'SUITE breengel MEMORY reclaimed=PASS free_before=1000 free_after=1000 allowance=48',
              'SUITE breengel ELAPSED ms=1000', 'SUITE_SEQUENCE READY breengel']
@@ -71,7 +76,7 @@ class BreengelSelection(unittest.TestCase):
             ordinary = next(n for n in NAMES if n not in pictured_cases())
             for changed in [original.replace(f'CASE {pictured} PASS ms=1 sha256='+'a'*64,f'CASE {pictured} PASS ms=1'),
                             original.replace(f'CASE {ordinary} PASS ms=1',f'CASE {ordinary} PASS ms=1 sha256='+'a'*64),
-                            original.replace('DONE passed=401 failed=0','DONE passed=400 failed=1')]:
+                            original.replace(f'DONE passed={TOTAL} failed=0',f'DONE passed={TOTAL - 1} failed=1')]:
                 (p/'serial.txt').write_text(changed)
                 self.assertNotEqual(subprocess.run(command,capture_output=True).returncode,0)
             (p/'serial.txt').write_text(original)
@@ -101,7 +106,7 @@ class BreengelSelection(unittest.TestCase):
         for name in outside:
             original = original.replace(f'CASE {name} PASS ms=1', f'CASE {name} FAIL ms=1')
             original = re.sub(r'(CASE '+re.escape(name)+r' FAIL ms=1(?: sha256=[a-f0-9]{64})?)(?=\n)', r'\1 msg=not-implemented', original)
-        original = original.replace('DONE passed=401 failed=0',
+        original = original.replace(f'DONE passed={TOTAL} failed=0',
                                     f'DONE passed=304 failed={len(outside)}')
         producer = {'breengel': {'serial': original, 'boot': boot()}}
         self.assertEqual(API['cases']('breengel-fronts', '', producer)[0]['result'], 'PASS')
@@ -133,7 +138,7 @@ class BreengelSelection(unittest.TestCase):
                 accepted = API['breengel_fronts_suite'](valid, boot(), step)
                 self.assertEqual([(k, m.groups()) for k, m, _ in accepted],
                                  [(k, m.groups()) for k, m, _ in baseline])
-                self.assertEqual(len(accepted), 401)
+                self.assertEqual(len(accepted), TOTAL)
                 for bad in (valid.replace('mode=2x1', 'mode=0x1'),
                             valid.replace(line, line + line),
                             original.replace(marker, line + marker),
@@ -206,7 +211,7 @@ class BreengelSelection(unittest.TestCase):
                 producer['breengel']['serial'] = original.replace(line + '\n', replacement + ('\n' if replacement else ''))
                 if replacement:
                     producer['breengel']['serial'] = producer['breengel']['serial'].replace(
-                        'DONE passed=401 failed=0', 'DONE passed=400 failed=1')
+                        f'DONE passed={TOTAL} failed=0', f'DONE passed={TOTAL - 1} failed=1')
                 with self.subTest(case=name, failed=bool(replacement)):
                     self.assertEqual(score(), 'FAIL')
 
@@ -224,7 +229,7 @@ class BreengelSelection(unittest.TestCase):
                 producer['breengel']['serial'] = original.replace(line + '\n', replacement + ('\n' if replacement else ''))
                 if replacement:
                     producer['breengel']['serial'] = producer['breengel']['serial'].replace(
-                        'DONE passed=401 failed=0', 'DONE passed=400 failed=1')
+                        f'DONE passed={TOTAL} failed=0', f'DONE passed={TOTAL - 1} failed=1')
                 with self.subTest(case=name, failed=bool(replacement)):
                     self.assertEqual(score(), 'FAIL')
 
@@ -240,7 +245,7 @@ class BreengelSelection(unittest.TestCase):
                 producer['breengel']['serial'] = original.replace(line + '\n', replacement + ('\n' if replacement else ''))
                 with self.subTest(case=name, replacement=bool(replacement)):
                     self.assertEqual(score(), 'FAIL')
-        for line in ('SUITE breengel DONE passed=401 failed=0 skipped=0 total=401\n',
+        for line in (f'SUITE breengel DONE passed={TOTAL} failed=0 skipped=0 total={TOTAL}\n',
                      'SUITE breengel MEMORY reclaimed=PASS free_before=1000 free_after=1000 allowance=48\n'):
             producer['breengel']['serial'] = original.replace(line, '')
             self.assertEqual(score(), 'FAIL')
