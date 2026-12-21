@@ -1,0 +1,51 @@
+{
+  "format": 1,
+  "program": "setfattr",
+  "binary": "setfattr",
+  "cases": [
+    {
+      "id": "set",
+      "argv": [
+        "-n",
+        "user.test",
+        "-v",
+        "0x00ff",
+        "f"
+      ],
+      "source": "gnu",
+      "fixture": "set"
+    },
+    {
+      "id": "remove",
+      "argv": [
+        "-x",
+        "user.test",
+        "f"
+      ],
+      "source": "gnu",
+      "fixture": "remove"
+    },
+    {
+      "id": "restore",
+      "argv": [
+        "--restore=-"
+      ],
+      "source": "gnu",
+      "fixture": "restore"
+    },
+    {
+      "id": "path",
+      "argv": [
+        "-h",
+        "-n",
+        "user.test",
+        "-v",
+        "a",
+        {
+          "hex": "66ff"
+        }
+      ],
+      "source": "gnu"
+    }
+  ]
+}

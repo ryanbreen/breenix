@@ -1,6 +1,7 @@
-//! Extended attributes of an open file: listxattr(2), getxattr(2),
+//! Extended attributes of a file: listxattr(2), getxattr(2),
 //! setxattr(2), and removexattr(2). Std has no extended attribute API.
 //! A list holds each name followed by a NUL.
+pub mod path;
 use std::{
     ffi::{c_char, CString},
     fs::File,

@@ -1,0 +1,59 @@
+{
+  "format": 1,
+  "program": "attr",
+  "binary": "attr",
+  "cases": [
+    {
+      "id": "set",
+      "argv": [
+        "-s",
+        "x",
+        "-V",
+        "val",
+        "f"
+      ],
+      "source": "gnu",
+      "fixture": "set"
+    },
+    {
+      "id": "list",
+      "argv": [
+        "-l",
+        "f"
+      ],
+      "source": "gnu",
+      "fixture": "list"
+    },
+    {
+      "id": "get",
+      "argv": [
+        "-q",
+        "-g",
+        "x",
+        "f"
+      ],
+      "source": "gnu",
+      "fixture": "get"
+    },
+    {
+      "id": "remove",
+      "argv": [
+        "-r",
+        "x",
+        "f"
+      ],
+      "source": "gnu",
+      "fixture": "remove"
+    },
+    {
+      "id": "binary",
+      "argv": [
+        "-qs",
+        "x",
+        "f"
+      ],
+      "source": "gnu",
+      "fixture": "binary"
+    }
+  ]
+}

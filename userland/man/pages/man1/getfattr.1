@@ -1,0 +1,56 @@
+.TH GETFATTR 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+getfattr \- inspect extended attributes on files and directories
+.SH SYNOPSIS
+.B getfattr
+[OPTION]... PATH...
+.SH DESCRIPTION
+List names in the user namespace, grouped by file.
+Each nonempty group begins with a file header and ends with a blank line.
+Use a dump to save values for setfattr, or request raw bytes for a pipeline.
+.SH OPTIONS
+.TP
+.B \-n, \-\-name NAME
+Read one attribute by its full name, including the namespace.
+.TP
+.B \-d, \-\-dump
+Include values with the matching names.
+.TP
+.B \-m, \-\-match PATTERN
+Select full names with an extended regular expression.
+A single dash selects all namespaces.
+.TP
+.B \-e, \-\-encoding FORMAT
+Choose text for quoted strings, hex for hexadecimal pairs with a 0x prefix,
+or base64 for Base64 data with a 0s prefix.
+.TP
+.B \-\-only\-values
+Concatenate the stored bytes without headers, quotes, or separators.
+.TP
+.B \-\-absolute\-names
+Preserve initial slashes in file headers.
+.TP
+.B \-h, \-\-no\-dereference
+Examine a symbolic link itself.
+.TP
+.B \-R, \-\-recursive
+Include descendants. By default, only links named as operands can lead
+the walk into another directory.
+.TP
+.B \-L, \-\-logical
+Allow links at every level to lead into directories.
+.TP
+.B \-P, \-\-physical
+Do not enter linked directories.
+.TP
+.B \-\-help, \-\-version
+Display usage or release information and exit.
+.SH EXAMPLE
+Save all user attributes in a tree for a later restore.
+.PP
+.EX
+getfattr \-Rhd documents > saved.attrs
+.EE
+.SH SEE ALSO
+.BR setfattr (1),
+.BR attr (1)
