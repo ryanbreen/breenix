@@ -365,6 +365,14 @@
         "-itv"
       ],
       "source": "gnu"
+    },
+    {
+      "id": "broken-pipe",
+      "argv": [
+        "-it"
+      ],
+      "source": "gnu",
+      "stdout_prefix_bytes": 40
     }
   ]
 }

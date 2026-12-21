@@ -23,3 +23,4 @@ replace	sha256:e7ece404d3e0b9517d03da00fe27d495cf1c4a6ec9ccf2454f1f114786facf02 
 reproducible-dirs	sha256:e7ece404d3e0b9517d03da00fe27d495cf1c4a6ec9ccf2454f1f114786facf02 cpio	cpio 2.15+dfsg-2
 ignore-dirnlink	sha256:e7ece404d3e0b9517d03da00fe27d495cf1c4a6ec9ccf2454f1f114786facf02 cpio	cpio 2.15+dfsg-2
 list-symlink	sha256:e7ece404d3e0b9517d03da00fe27d495cf1c4a6ec9ccf2454f1f114786facf02 cpio	cpio 2.15+dfsg-2
+broken-pipe	sha256:e7ece404d3e0b9517d03da00fe27d495cf1c4a6ec9ccf2454f1f114786facf02 cpio	cpio 2.15+dfsg-2

@@ -292,6 +292,22 @@ pub fn run_with_args(
     let mut meter = None;
     let result = run(is_tar, version, argv, &mut meter);
     let prog = if is_tar { "tar" } else { "cpio" };
+    if result
+        .as_ref()
+        .is_err_and(|e| e.kind() == io::ErrorKind::BrokenPipe)
+    {
+        // The reader went away. The reference ends by SIGPIPE without a
+        // message, so end the same way unless SIGPIPE was inherited ignored;
+        // then fail quietly. SIGPIPE stays ignored while the archive is read,
+        // because the decompression worker writes into a pipe whose reader
+        // may stop early on a damaged archive.
+        if let Some(n) = meter {
+            let _ = writeln!(io::stderr(), "BTEST_STEPS={n}");
+        }
+        bu_sys::restore_sigpipe();
+        let _ = bu_sys::process::kill(std::process::id() as i32, bu_sys::signal::SIGPIPE);
+        return ExitCode::FAILURE;
+    }
     if let Err(e) = &result {
         let _ = writeln!(io::stderr(), "{prog}: {e}");
         if is_tar
