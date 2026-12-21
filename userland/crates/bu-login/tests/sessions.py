@@ -231,7 +231,7 @@ def test_aged_password():
     t = Terminal("/bin/login", "ua").password().password(NEW, b"New password: ").password(NEW)
     t.send(b"exit\n").end(0)
     row = next(r for r in Path("/etc/shadow").read_text().splitlines() if r.startswith("ua:")).split(":")
-    assert row[1].startswith("$6$rounds=100000$") and int(row[2]) == int(time.time() // 86400)
+    assert row[1].startswith("$6$rounds=500000$") and int(row[2]) == int(time.time() // 86400)
     assert sorted(p.name for p in Path("/etc").glob("*.lock")) == [".pwd.lock"]
     assert os.stat("/etc/shadow").st_mode & 0o777 == 0o600
     Terminal("/bin/su", "ua", "-c", "true", uid=2002).password(GOOD).end(1)

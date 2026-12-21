@@ -46,6 +46,28 @@ EXPECTATIONS = {
 }
 
 
+class PasswordSelectionTests(unittest.TestCase):
+    def test_requires_greeter_and_each_account_category(self):
+        cases = ["layout/greeter", "accounts/add", "su/env", "sudo/cache", "login/tty"]
+        manifest = dict(id="users", categories=[
+            dict(id="layout", cases=[dict(id="paths"), dict(id="greeter")]),
+            *(dict(id=group, cases=[dict(id=name)])
+              for group, name in (case.split("/") for case in cases[1:])),
+            dict(id="ssh", cases=[dict(id="session")]),
+        ])
+        with tempfile.TemporaryDirectory() as directory:
+            serial = Path(directory) / "serial.txt"
+            for recorded in (cases, cases[1:], cases[:-1], cases + ["ssh/session"]):
+                count = len(recorded)
+                serial.write_text("\n".join([
+                    f"SUITE users START cases={count} only=password-groundwork",
+                    *(f"SUITE users CASE {case} PASS ms=1" for case in recorded),
+                    f"SUITE users DONE passed={count} failed=0 skipped=0 total={count} only=password-groundwork",
+                ]) + "\n")
+                ok, reason = SCORER.verdict(manifest, serial, [serial], only="password-groundwork")
+                self.assertEqual(ok, recorded == cases, reason)
+
+
 class ToolchainTargetVerdictTests(unittest.TestCase):
     def test_single_and_sequence_scorers_require_the_target_registry(self):
         manifest = json.loads((ROOT / "docs/suites/toolchain.json").read_text())

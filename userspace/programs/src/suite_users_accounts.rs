@@ -494,11 +494,33 @@ fn accounts_password() -> CaseResult {
     let s = db.shadow(&f.name).ok_or("shadow missing")?;
     let hash = std::str::from_utf8(s.fields[1]).map_err(|e| e.to_string())?;
     check(
-        hash.starts_with("$6$rounds=100000$")
+        hash.starts_with("$6$rounds=500000$")
             && libbreenix::crypto::sha512_crypt::verify(b"replacement fixture password", hash)
             && !libbreenix::crypto::sha512_crypt::verify(b"initial fixture password", hash),
         "replacement password did not authenticate exclusively",
     )
+}
+fn password_budget() -> CaseResult {
+    use std::time::{Duration, Instant};
+
+    let limit = Duration::from_secs(1);
+    let password = b"fixture password";
+    let setting = format!("$6$rounds={}$abcdefghijklmnop", bu_crypt::DEFAULT_ROUNDS);
+    // Password writers and the login decoy use bu-crypt. Account checks
+    // use the library verifier. Each must fit the budget independently.
+    let start = Instant::now();
+    let hash = bu_crypt::crypt(password, &setting)?;
+    let hashing = start.elapsed();
+    check(hash.starts_with("$6$rounds=500000$"), "wrong password cost")?;
+    let start = Instant::now();
+    let valid = libbreenix::crypto::sha512_crypt::verify(password, &hash);
+    let elapsed = start.elapsed();
+    for (name, time) in [("hash", hashing), ("verify", elapsed)] {
+        breenix_suite::suite::value(name, time.as_micros() as i64, "us", Some((0, 1_000_000)));
+    }
+    check(valid, "default password did not verify")?;
+    check(hashing <= limit, "password hashing exceeded one second")?;
+    check(elapsed <= limit, "password check exceeded one second")
 }
 fn accounts_password_refused() -> CaseResult {
     let a = password_fixture("pw_a")?;
