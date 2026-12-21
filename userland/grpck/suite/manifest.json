@@ -30,6 +30,30 @@
         "db/etc/group",
         "db/etc/gshadow"
       ]
+    },
+    {
+      "id": "clean",
+      "argv": [
+        "-r",
+        "db/etc/group",
+        "db/etc/gshadow"
+      ],
+      "fixture": "empty",
+      "source": "gnu",
+      "tree": [
+        "db/etc/group",
+        "db/etc/gshadow"
+      ]
+    },
+    {
+      "id": "missing",
+      "argv": [
+        "-r",
+        "db/etc/absent",
+        "db/etc/gshadow"
+      ],
+      "fixture": "accounts",
+      "source": "gnu"
     }
   ]
 }

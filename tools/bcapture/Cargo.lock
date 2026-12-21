@@ -7,6 +7,7 @@ name = "bcapture"
 version = "0.1.0"
 dependencies = [
  "bu-case",
+ "bu-sys",
  "tempfile",
  "wait-timeout",
 ]

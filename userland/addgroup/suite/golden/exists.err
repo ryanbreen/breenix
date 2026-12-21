@@ -1,1 +1,1 @@
-{prog}: group 'team' already exists
+fatal: The group `team' already exists.
