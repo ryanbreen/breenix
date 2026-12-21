@@ -1053,7 +1053,6 @@ name = "bu-machine"
 version = "0.1.0"
 dependencies = [
  "bu-sys",
- "libbreenix",
 ]
 
 [[package]]

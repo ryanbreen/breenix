@@ -149,6 +149,22 @@ class UserlandWorkspaceTest(unittest.TestCase):
         self.assertEqual(missing, [], "Breenix-owned packages that are not members")
         self.assertEqual(sorted(edges), [], "Wonderland members that depend on a Breenix package")
 
+    def test_wonderland_members_take_libbreenix_only_on_breenix(self):
+        # The dry run's held set: a Wonderland member that takes libbreenix outside a
+        # cfg(target_os = "breenix") table cannot build on Wonderland's hosts. DEV-600(3)(f)
+        # removes bu-machine's unused edge; telnetd stays held for its lane (lane 18).
+        held = {"telnetd"}
+        metadata = cargo_metadata(WORKSPACE)
+        members = set(metadata["workspace_members"])
+        owned = {WORKSPACE / name for name in BREENIX_OWNED}
+        ungated = sorted(package["name"] for package in metadata["packages"]
+                         if package["id"] in members
+                         and Path(package["manifest_path"]).parent not in owned
+                         and any(dependency["name"] == "libbreenix"
+                                 and dependency["target"] != 'cfg(target_os = "breenix")'
+                                 for dependency in package["dependencies"]))
+        self.assertEqual([name for name in ungated if name not in held], [])
+
     def test_breenix_programs_have_version_rows(self):
         # DEV-600(3)(d), the dry run's D1: Wonderland's bu-versions table leaves out
         # Breenix's own programs, so Breenix's overlay table checks their --version
