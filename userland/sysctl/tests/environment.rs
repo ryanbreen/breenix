@@ -1,4 +1,4 @@
-//! The environment never chooses the tree sysctl reads or writes. A
+//! The environment does not choose the tree sysctl reads or writes. A
 //! variable that redirected -w could aim a privileged write at any file.
 use std::{fs, path::PathBuf, process::Command};
 

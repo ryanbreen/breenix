@@ -1,5 +1,5 @@
 //! macOS reports no shared memory, buffer, or reclaimable slab counter.
-//! free refuses rather than printing a figure the host never gave.
+//! free refuses rather than printing a figure the host did not give.
 #[cfg(target_os = "macos")]
 #[test]
 fn macos_refuses_counters_it_cannot_read() {

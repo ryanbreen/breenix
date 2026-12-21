@@ -1,4 +1,4 @@
-//! The environment never chooses the proc(5) tree vmstat reports.
+//! The environment does not choose the proc(5) tree vmstat reports.
 use std::{fs, path::PathBuf, process::Command};
 
 #[test]
