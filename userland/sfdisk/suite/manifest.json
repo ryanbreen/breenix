@@ -80,6 +80,15 @@
       ],
       "source": "gnu",
       "fixture": "blank"
+    },
+    {
+      "id": "json-no-table",
+      "argv": [
+        "-J",
+        "disk"
+      ],
+      "source": "gnu",
+      "fixture": "blank"
     }
   ]
 }

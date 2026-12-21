@@ -31,6 +31,13 @@
       ],
       "source": "gnu",
       "fixture": "image"
+    },
+    {
+      "id": "missing",
+      "argv": [
+        "absent"
+      ],
+      "source": "gnu"
     }
   ]
 }

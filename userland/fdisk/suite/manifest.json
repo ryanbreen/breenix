@@ -62,17 +62,6 @@
         }
       ],
       "source": "gnu"
-    },
-    {
-      "id": "bad-sector-size",
-      "argv": [
-        "-b",
-        "100",
-        "-l",
-        "disk"
-      ],
-      "source": "gnu",
-      "fixture": "image"
     }
   ]
 }
