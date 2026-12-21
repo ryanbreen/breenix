@@ -86,9 +86,19 @@ pub(super) fn dynamic(e: &Elf, w: &mut dyn Write) -> Result {
     writeln!(w,"\nDynamic section at offset {offset:#x} contains {} entries:\n  Tag        Type                         Name/Value",entries.len())?;
     let strings = e.dynstr(&entries);
     for (tag, v) in entries {
-        let kind = bu_elf::dynamic_tag(tag);
+        // System V ABI for AArch64, "AArch64 specific dynamic array tags".
+        // The processor range has different meanings on other machines.
+        let kind = match (e.machine, tag) {
+            (183, 0x70000001) => "AARCH64_BTI_PLT",
+            (183, 0x70000003) => "AARCH64_PAC_PLT",
+            (183, 0x70000005) => "AARCH64_VARIANT_PCS",
+            (_, 0x6ffffef6) => "TLSDESC_PLT",
+            (_, 0x6ffffef7) => "TLSDESC_GOT",
+            _ => bu_elf::dynamic_tag(tag),
+        };
         write!(w, " {tag:#018x} {:20} ", format!("({kind})"))?;
         match tag {
+            0x70000001 | 0x70000003 if e.machine == 183 => writeln!(w)?,
             1 | 14 | 15 | 29 => {
                 write!(
                     w,
@@ -151,7 +161,51 @@ pub(super) fn dynamic(e: &Elf, w: &mut dyn Write) -> Result {
     }
     Ok(())
 }
-pub(super) fn notes(s: &Section, w: &mut dyn Write) -> Result {
+// GNU_PROPERTY_AARCH64_FEATURE_1_AND has a 32-bit payload. ELF64 pads
+// each property to eight bytes, independently of the note header.
+fn properties(mut desc: &[u8], w: &mut dyn Write, wide: bool) -> Result {
+    write!(
+        w,
+        "NT_GNU_PROPERTY_TYPE_0{}      Properties: ",
+        if wide { '\t' } else { '\n' }
+    )?;
+    while !desc.is_empty() {
+        let Some((header, rest)) = desc.split_first_chunk::<8>() else {
+            return Err(bad("short property header"));
+        };
+        let kind = u32::from_le_bytes(header[..4].try_into().unwrap());
+        let size = u32::from_le_bytes(header[4..].try_into().unwrap()) as usize;
+        let (data, next) = rest
+            .split_at_checked(size.next_multiple_of(8))
+            .ok_or_else(|| bad("short property data"))?;
+        if kind == 0xc0000000 && size == 4 {
+            let bits = u32::from_le_bytes(data[..4].try_into().unwrap());
+            write!(w, "AArch64 feature: ")?;
+            let mut sep = "";
+            for (mask, name) in [(1, "BTI"), (2, "PAC"), (4, "GCS")] {
+                if bits & mask != 0 {
+                    write!(w, "{sep}{name}")?;
+                    sep = ", ";
+                }
+            }
+            if bits & !7 != 0 {
+                write!(w, "{sep}<unknown: {:x}>", bits & !7)?;
+            }
+        } else {
+            write!(w, "type {kind:#x}: ")?;
+            for byte in &data[..size] {
+                write!(w, "{byte:02x}")?;
+            }
+        }
+        desc = next;
+        if !desc.is_empty() {
+            write!(w, "{}", if wide { ", " } else { "\n\t" })?;
+        }
+    }
+    writeln!(w)
+}
+
+pub(super) fn notes(machine: u16, s: &Section, w: &mut dyn Write, wide: bool) -> Result {
     let mut b = s.data;
     write!(w, "\nDisplaying notes found in: ")?;
     w.write_all(s.name)?;
@@ -169,6 +223,11 @@ pub(super) fn notes(s: &Section, w: &mut dyn Write) -> Result {
         write!(w, "  ")?;
         field(w, owner, 20)?;
         write!(w, " {d:#010x}\t")?;
+        if machine == 183 && owner == b"GNU" && t == 5 {
+            properties(desc, w, wide)?;
+            b = &b[start + d..];
+            continue;
+        }
         if owner == b"GNU" && t == 1 && d == 16 {
             let os = match word(start) {
                 0 => "Linux",
