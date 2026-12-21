@@ -88,8 +88,8 @@ pub struct Editor {
     record: Option<std::fs::File>,
 }
 
-/// Copy each byte the session consumes to the script output. Write errors
-/// to the script are not reported, so they never interrupt the edit.
+/// Copy the bytes the session consumes to the script output. A failed write
+/// to the script is dropped so that the edit goes on.
 struct Recorder<'a, R> {
     inner: R,
     file: &'a std::fs::File,
@@ -149,7 +149,7 @@ impl Editor {
             ..Default::default()
         }
     }
-    /// Append every byte that line sessions read to `file` (vim's -w and -W).
+    /// Append the bytes that line sessions read to `file` (vim's -w and -W).
     pub fn record_input(&mut self, file: std::fs::File) {
         self.record = Some(file);
     }
