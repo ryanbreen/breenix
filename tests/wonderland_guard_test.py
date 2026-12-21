@@ -19,21 +19,6 @@ class WonderlandGuardTest(unittest.TestCase):
                                 cwd=ROOT, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_speedbench_and_shell_acid_stay_in_breenix(self):
-        # DEV-600(3)(a), the dry run's D5: both drive Breenix's kernel, bdev, and guest, so
-        # they stay in Breenix (plan section 2.4): stays rows, in neither the carve nor the cut.
-        tool = [sys.executable, ROOT / "scripts/wonderland-import.py"]
-        rows = [line.split("\t")[:2] for line in
-                (ROOT / "scripts/wonderland.tsv").read_text(encoding="utf-8").splitlines()]
-        stays = [path for kind, *rest in rows if kind == "stays" for path in rest]
-        for option in ("--carve-paths", "--cut-paths"):
-            listed = subprocess.run([*tool, option], cwd=ROOT, capture_output=True, text=True,
-                                    check=True).stdout.splitlines()
-            for path in ("tools/speedbench/", "scripts/shell-acid.py"):
-                with self.subTest(option=option, path=path):
-                    self.assertIn(path, stays)
-                    self.assertNotIn(path, listed)
-
     def test_wonderland_tests_read_guarded_copies_of_breenix_data(self):
         # DEV-600(3)(c), the dry run's D6: each test reads a copy inside its own crate,
         # from a copies row that names the Breenix source, so the guard above holds the

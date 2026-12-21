@@ -72,6 +72,7 @@ copies	userland/vmstat/tests/data/reports.rs	kernel/src/fs/procfs/reports.rs	vms
 retires	scripts/portable-mirror.py	the retired mirror; Wonderland is upstream
 retires	scripts/portable-mirror/	the retired mirror's files
 retires	tests/portable_mirror_test.py	the retired mirror's tests
+retires	tests/wonderland_carve_test.py	the carve's checks on these rows, which hold only until the cut
 stays	tools/speedbench/	the speed rows; it builds and reads the Breenix kernel (DEV-600(3)(a))
 stays	scripts/shell-acid.py	runs the shell acid battery against psh, on Breenix through bdev (DEV-600(3)(a))
 stays	scripts/gen-unicode-tables.py	writes libbreenix-libc's Unicode tables

@@ -468,18 +468,6 @@ class WonderlandImportTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.decode().splitlines(),
                          ["tools/tool/", "scripts/report.py", "scripts/mirror.py"])
-        # DEV-600(3)(e): the real rules, so that deleting one of these rows fails here.
-        # 2.3's copies cross with Wonderland's first commit and stay in Breenix; the
-        # FreeBSD replay scripts and their tests move.
-        real = {option: tool(ROOT, option).stdout.decode().splitlines()
-                for option in ("--carve-paths", "--cut-paths")}
-        freebsd = ["scripts/freebsd-chroot-jail.sh", "scripts/freebsd-seed.py", "scripts/freebsd-vm.sh",
-                   "tests/freebsd-chroot-jail.sh", "tests/freebsd-jail-access.sh"]
-        for path in ["scripts/host_safety.py", "scripts/host_safety.sh", "scripts/bump-versions.py",
-                     "tests/bump_versions_test.py", "docs/userland-versions.md", *freebsd]:
-            with self.subTest(path=path):
-                self.assertIn(path, real["--carve-paths"])
-                self.assertEqual(path in real["--cut-paths"], path in freebsd)
         # A stays row (section 2.4) is in neither list, and a path cannot both move and stay.
         self.carve([("moves", "tools/tool/"), ("stays", "tools/bench/")])
         self.assertEqual(tool(self.breenix, "--carve-paths").stdout.decode().splitlines(),
