@@ -64,6 +64,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "attr"
+version = "0.1.0"
+dependencies = [
+ "bu-xattr",
+]
+
+[[package]]
 name = "awk"
 version = "0.1.4"
 dependencies = [
@@ -210,6 +217,7 @@ dependencies = [
  "ar",
  "arch",
  "arp",
+ "attr",
  "awk",
  "b2sum",
  "base32",
@@ -321,6 +329,7 @@ dependencies = [
  "gawk",
  "getconf",
  "getent",
+ "getfattr",
  "getopt",
  "gettext",
  "getty",
@@ -343,6 +352,7 @@ dependencies = [
  "hostid",
  "hostname",
  "hwclock",
+ "iconv",
  "id",
  "ifconfig",
  "ifdown",
@@ -372,6 +382,8 @@ dependencies = [
  "link",
  "ln",
  "loadkeys",
+ "locale",
+ "localedef",
  "locate",
  "logger",
  "login",
@@ -486,6 +498,7 @@ dependencies = [
  "sed",
  "sendmail",
  "seq",
+ "setfattr",
  "setfont",
  "setkeycodes",
  "setsid",
@@ -550,6 +563,7 @@ dependencies = [
  "tsort",
  "tty",
  "tune2fs",
+ "tzselect",
  "ul",
  "umount",
  "uname",
@@ -603,10 +617,12 @@ dependencies = [
  "zcat",
  "zcmp",
  "zdiff",
+ "zdump",
  "zegrep",
  "zfgrep",
  "zforce",
  "zgrep",
+ "zic",
  "zip",
  "zipinfo",
  "zipnote",
@@ -1094,6 +1110,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "bu-tzif"
+version = "0.1.0"
+
+[[package]]
 name = "bu-utmp"
 version = "0.1.0"
 dependencies = [
@@ -1126,6 +1146,19 @@ version = "0.1.0"
 dependencies = [
  "bu-bytes",
  "bu-locale",
+]
+
+[[package]]
+name = "bu-xattr"
+version = "0.1.0"
+dependencies = [
+ "basenc",
+ "bu-diag",
+ "bu-opt",
+ "bu-regex",
+ "bu-sys",
+ "bu-walk",
+ "libbreenix",
 ]
 
 [[package]]
@@ -2085,6 +2118,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "getfattr"
+version = "0.1.0"
+dependencies = [
+ "bu-xattr",
+]
+
+[[package]]
 name = "getopt"
 version = "0.1.4"
 dependencies = [
@@ -2284,6 +2324,18 @@ dependencies = [
  "bu-opt",
  "bu-sys",
  "bu-time",
+]
+
+[[package]]
+name = "iconv"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-io",
+ "bu-locale",
+ "bu-opt",
+ "bu-sys",
+ "locale",
 ]
 
 [[package]]
@@ -2570,6 +2622,28 @@ name = "loadkeys"
 version = "0.1.4"
 dependencies = [
  "bu-keyboard",
+]
+
+[[package]]
+name = "locale"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-locale",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
+name = "localedef"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-io",
+ "bu-locale",
+ "bu-opt",
+ "bu-sys",
+ "locale",
 ]
 
 [[package]]
@@ -3653,6 +3727,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "setfattr"
+version = "0.1.0"
+dependencies = [
+ "bu-xattr",
+]
+
+[[package]]
 name = "setfont"
 version = "0.1.4"
 dependencies = [
@@ -4285,6 +4366,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "tzselect"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-tzif",
+]
+
+[[package]]
 name = "ufs-abi"
 version = "0.1.0"
 
@@ -4773,6 +4863,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "zdump"
+version = "0.1.0"
+dependencies = [
+ "bu-tzif",
+]
+
+[[package]]
 name = "zegrep"
 version = "0.1.4"
 dependencies = [
@@ -4806,6 +4903,13 @@ dependencies = [
  "bu-zstd",
  "grep",
  "gzip",
+]
+
+[[package]]
+name = "zic"
+version = "0.1.0"
+dependencies = [
+ "bu-tzif",
 ]
 
 [[package]]
