@@ -3,8 +3,8 @@
 /// Overwrite secret bytes or words even when the buffer is about to be freed.
 pub fn wipe<T: Copy + Default>(buffer: &mut [T]) {
     for slot in buffer {
-        // SAFETY: each slot is an aligned, exclusively borrowed T. Copy
-        // rules out destructors that a volatile store would bypass.
+        // SAFETY: the mutable slice yields a valid, aligned &mut T.
+        // Copy rules out destructors that a volatile store would bypass.
         unsafe { std::ptr::write_volatile(slot, T::default()) };
     }
 }
