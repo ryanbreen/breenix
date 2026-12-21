@@ -1,4 +1,4 @@
-# Where Breenix Wonderland ends and Breenix begins, for scripts/wonderland-import.py.
+# Where Wonderland ends and Breenix begins, for scripts/wonderland-import.py.
 # One row per line: kind, path, and note, separated by tabs.
 #   repository  Wonderland's public repository, recorded in userland/WONDERLAND.
 #   root        A directory Breenix imports from Wonderland. Every path under it is
@@ -24,7 +24,7 @@
 #   retires     A Breenix file or directory the cut deletes without moving it.
 #   stays       A Breenix file or directory outside the roots that stays in Breenix
 #               alone (plan section 2.4), named so that no moves row takes it.
-repository	https://github.com/ryanbreen/wonderland	Breenix Wonderland, consumed at a pinned commit
+repository	https://github.com/ryanbreen/wonderland	Wonderland, consumed at a pinned commit
 root	userland/	the commands, their crates, man pages, and suites
 root	libs/libvt/	the terminal emulator breplay plays records through
 owned	userland/bbench/	Breenix's benchmark rig

@@ -1,6 +1,6 @@
 """The Wonderland import guard on this tree: scripts/wonderland-import.py --check.
 
-userland/Cargo.toml must be Breenix Wonderland's part followed by Breenix's overlay,
+userland/Cargo.toml must be Wonderland's part followed by Breenix's overlay,
 userland/Cargo.lock must be current, and, once userland/WONDERLAND pins a commit, every
 imported path must be that commit's.
 """
