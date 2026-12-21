@@ -105,7 +105,7 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
         fail("reflinks are not supported")
     }
     let method = arg("method")
-        .unwrap_or(OsStr::new("sha256"))
+        .unwrap_or(OsStr::new("memcmp"))
         .to_str()
         .unwrap_or("");
     if !matches!(method, "sha1" | "sha256" | "memcmp" | "crc32c") {
@@ -170,6 +170,7 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
                     if !m.is_file() {
                         return Ok(());
                     }
+                    total += 1;
                     let n = if has("real-size") {
                         m.blocks().saturating_mul(512)
                     } else {
@@ -207,7 +208,6 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
                         .entry((entry.m.dev(), entry.m.len()))
                         .or_insert_with(Vec::new)
                         .push(entry);
-                    total += 1;
                     Ok(())
                 })();
             },
@@ -216,7 +216,8 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     result.unwrap_or_else(|e| fail(bu_run::file_error(&e)));
     let mut linked = 0;
     let mut saved = 0u64;
-    let mut compared = 0;
+    let mut compared = 0u64;
+    let mut xattrs = 0u64;
     let mut groups = 0u64;
     let mut out = io::BufWriter::new(io::stdout().lock());
     let mut run = || -> io::Result<()> {
@@ -284,7 +285,11 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
                             .concat(),
                         )?
                     }
-                    if !equal(keep, item, block, has("respect-xattrs"))? {
+                    let check_attrs = has("respect-xattrs");
+                    if check_attrs {
+                        xattrs += 1;
+                    }
+                    if !equal(keep, item, block, check_attrs)? {
                         continue;
                     }
                     if list {
@@ -303,12 +308,12 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
                         if !dry {
                             replace(keep, item)?
                         }
-                        if !quiet && (verbose != 0 || dry) {
+                        if !quiet && verbose != 0 {
                             if dry {
                                 write!(out, "[DryRun] ")?
                             }
                             out.write_all(
-                                &[b"Linking " as &[u8], item.bytes(), b" to ", keep.bytes()]
+                                &[b"Linking " as &[u8], keep.bytes(), b" to ", item.bytes()]
                                     .concat(),
                             )?;
                             writeln!(out, " (-{} B)", item.m.len())?
@@ -327,7 +332,7 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
             }
         }
         if !quiet && !list {
-            writeln!(out,"Mode:                     {}\nMethod:                   {method}\nFiles:                    {total}\nLinked:                   {linked} files\nCompared:                 {compared} files\nSaved:                    {saved} B\nDuration:                 {:.6} seconds",if dry{"dry-run"}else{"real"},start.elapsed().as_secs_f64())?
+            writeln!(out,"Mode:                     {}\nMethod:                   {method}\nFiles:                    {total}\nLinked:                   {linked} files\nCompared:                 {xattrs} xattrs\nCompared:                 {compared} files\nSaved:                    {saved} B\nDuration:                 {:.6} seconds",if dry{"dry-run"}else{"real"},start.elapsed().as_secs_f64())?
         }
         out.flush()
     };

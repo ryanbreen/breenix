@@ -1,0 +1,35 @@
+"""Run with the command binaries in target/debug or the directory in BIN."""
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+
+BIN = Path(os.environ.get("BIN", Path(__file__).parent / "target/debug")).resolve()
+
+
+def run(command, *args, cwd=None):
+    return subprocess.run([BIN / command, *args], cwd=cwd, capture_output=True,
+                          text=True, timeout=10)
+
+
+class Commands(unittest.TestCase):
+    def test_summary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            (root / "sub").mkdir()
+            for i, name in enumerate(["a", "sub/a", "b", "c"]):
+                (root / name).write_bytes(b"sand" if name == "c" else b"same")
+                os.utime(root / name, (100 + i, 100 + i))
+            dry = run("hardlink", "-cn", ".", cwd=root)
+            self.assertEqual(dry.returncode, 0, dry.stderr)
+            self.assertNotIn("Linking", dry.stdout)
+            self.assertIn("Compared:                 0 xattrs\n"
+                          "Compared:                 5 files\n", dry.stdout)
+            filtered = run("hardlink", "-c", "-s", "5", ".", cwd=root)
+            self.assertIn("Files:                    4\n", filtered.stdout)
+            kept = (root / "b").stat().st_ino
+            real = run("hardlink", "-cv", ".", cwd=root)
+            self.assertIn(f"Linking {root}/b to {root}/a (-4 B)", real.stdout)
+            self.assertEqual((root / "a").stat().st_ino, kept)
