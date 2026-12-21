@@ -217,8 +217,10 @@ pub(super) fn run(
                     let pad = 8usize.saturating_sub(login.len());
                     write!(err, "{:pad$}", "")?;
                 }
-                write!(out, "{:6}", s.pid)?;
-                out.flush()?;
+                // bcapture --linux, psmisc 23.7: with stdout closed the
+                // reference still prints its stderr table and exits 0. A
+                // reader that goes away still raises SIGPIPE.
+                let _ = write!(out, "{:6}", s.pid).and_then(|()| out.flush());
                 if opts.verbose {
                     write!(err, " ")?
                 }

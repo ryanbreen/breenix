@@ -41,6 +41,32 @@ fn hard_link_and_signal() {
         b"27"
     );
 }
+// A closed stdout loses the PIDs but keeps the verbose table and status 0.
+#[test]
+fn closed_stdout_keeps_the_table() {
+    struct Closed;
+    impl std::io::Write for Closed {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::from_raw_os_error(9))
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Err(std::io::Error::from_raw_os_error(9))
+        }
+    }
+    let f = Fixture::new("closed");
+    let file = f.1.join("tree/sub/file");
+    let (_, _, table) = check(&f.0, &[b"-v", file.as_os_str().as_bytes()]);
+    let mut err = vec![];
+    let status = run(
+        &f.0,
+        &[b"-v", file.as_os_str().as_bytes()],
+        &mut Closed,
+        &mut err,
+        |_, _| panic!("unexpected signal"),
+    )
+    .unwrap();
+    assert_eq!((status, err), (0, table));
+}
 #[path = "../../crates/bu-holds/socket_fixture.rs"]
 mod socket_fixture;
 

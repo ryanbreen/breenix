@@ -84,7 +84,7 @@
       "env": {
         "BTEST_PROCESS": "alive"
       },
-      "stdout_prefix_bytes": 1
+      "stdout_closed": true
     }
   ]
 }
