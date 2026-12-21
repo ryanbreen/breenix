@@ -278,12 +278,20 @@ before exec. Use `"source":"manual"` for dynamic fixture expectations.
 
 * `"BTEST_PROCESS":"alive"` starts two uniquely named children of the
   supervisor. Each acknowledges readiness through a pipe. The supervisor
-  checks the name, PID and parent in procfs before launching the program.
-  Use `{pid}`, `{name}`, `{peer_pid}`, `{peer}` and `{parent}` in argv,
-  stdout or stderr. For example, `["-s","{name}"]` expects `{pid}` and
+  checks the name, PID, and parent before launching the program.
+  Use `{pid}`, `{name}`, `{peer_pid}`, `{peer}`, `{parent}`, `{uid}`, and
+  `{fixture_exe}` in argv, stdout, or stderr. For example, `["-s","{name}"]` expects `{pid}` and
   a newline. Select only these children for signals or priority changes.
   Set the value to a terminating signal number such as `"9"` to require
   that signal as the first child's exit cause. The peer must exit normally.
+  The supervisor reaps a signalled worker while capturing the command.
+  Use `"exit"` for the first worker or `"exit-peer"` for the second.
+  Set `BTEST_EXIT_ON` to the complete first stdout line, including its
+  newline. For example, pidwait's count of one releases the selected
+  worker while the other stays alive. A missing cue fails the case.
+* `BTEST_STDOUT_LINES` compares the first specified number of complete
+  lines after placeholder expansion. Capture still drains stdout and
+  checks the output limit, stderr, and exit status.
 * `"BTEST_IPC":"segment"` creates a private 12 KiB shared memory segment with
   mode 0640 for the case, and removes it afterwards. `queue` creates a message
   queue, and `semaphores` a set of five. The runner compares the heading and the
