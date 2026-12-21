@@ -16,8 +16,12 @@ pub struct TextField {
     focused: bool,
     enabled: bool,
     redraw: bool,
+    /// What places the caret, scrolls, and maps a click to a character: the theme the field is
+    /// drawn with, whose font sets the glyphs' advances.
+    theme: Theme,
 }
 impl TextField {
+    /// A field measured with the look this process draws with.
     pub fn new(rect: Rect, max_chars: usize) -> Self {
         Self {
             rect,
@@ -29,7 +33,14 @@ impl TextField {
             focused: false,
             enabled: true,
             redraw: false,
+            theme: *Theme::active(),
         }
+    }
+    /// Measure with `theme`, the one a scene draws this field with when it is not the
+    /// process's look, as a fixture scene's is not.
+    pub fn set_theme(&mut self, theme: &Theme) {
+        self.theme = *theme;
+        self.reveal();
     }
     pub fn is_focused(&self) -> bool {
         self.focused
@@ -44,7 +55,7 @@ impl TextField {
         self.scroll
     }
     pub fn cursor_x(&self) -> i32 {
-        self.rect.x + 4 + self.width_between(self.scroll, self.cursor)
+        self.rect.x + 4 + self.width_between(&self.theme, self.scroll, self.cursor)
     }
     pub fn set_focused(&mut self, focused: bool) {
         self.focused = focused;
@@ -69,13 +80,13 @@ impl TextField {
         self.selection()
             .map_or("", |(a, b)| &self.text[self.byte(a)..self.byte(b)])
     }
-    fn width_between(&self, first:usize, end:usize)->i32 {
-        text::text_width(self.text[self.byte(first)..self.byte(end)].as_bytes(), &Theme::dark())
+    fn width_between(&self, theme: &Theme, first:usize, end:usize)->i32 {
+        text::text_width(self.text[self.byte(first)..self.byte(end)].as_bytes(), theme)
     }
     fn reveal(&mut self) {
         let before = self.scroll;
         self.scroll = self.scroll.min(self.cursor);
-        while self.scroll < self.cursor && self.width_between(self.scroll,self.cursor) >= (self.rect.w-8).max(0) {self.scroll+=1;}
+        while self.scroll < self.cursor && self.width_between(&self.theme,self.scroll,self.cursor) >= (self.rect.w-8).max(0) {self.scroll+=1;}
         if before != self.scroll { crate::layout::layout_changed(); }
     }
     /// Refuse the entire insertion if its resulting scalar count exceeds the limit.
@@ -159,7 +170,7 @@ impl TextField {
             if focused {
                 let mut col=0;
                 let local=(input.mouse_x-self.rect.x-4).max(0);
-                while self.scroll+col<self.text.chars().count() && self.width_between(self.scroll,self.scroll+col+1)<=local {col+=1;}
+                while self.scroll+col<self.text.chars().count() && self.width_between(&self.theme,self.scroll,self.scroll+col+1)<=local {col+=1;}
                 let cursor = (self.scroll + col).min(self.text.chars().count());
                 self.redraw |= self.cursor != cursor || self.anchor != cursor;
                 self.cursor = cursor;
@@ -189,8 +200,8 @@ impl TextField {
         let y = self.rect.y + (self.rect.h - 16) / 2;
         crate::drawing::push_clip(fb, libgfx::surface::Rect::new(self.rect.x+4,self.rect.y+1,(self.rect.w-8).max(0),(self.rect.h-2).max(0)));
         for (i,ch) in self.text.chars().enumerate().skip(self.scroll) {
-            let x = self.rect.x + 4 + self.width_between(self.scroll,i);
-            let width=self.width_between(self.scroll,i+1)-self.width_between(self.scroll,i);
+            let x = self.rect.x + 4 + self.width_between(theme,self.scroll,i);
+            let width=self.width_between(theme,self.scroll,i+1)-self.width_between(theme,self.scroll,i);
             if x+width>self.rect.x+self.rect.w-4 {break;}
             if self.selection().is_some_and(|(a,b)|i>=a && i<b) { shapes::fill_rect(fb,x,y,width,16,theme.accent); }
             let mut buf=[0;4];
@@ -199,7 +210,7 @@ impl TextField {
         }
         fb.pop_clip();
         if self.focused && self.enabled {
-            shapes::fill_rect(fb, self.cursor_x(), y, 1, 16, theme.text_primary);
+            shapes::fill_rect(fb, self.rect.x + 4 + self.width_between(theme, self.scroll, self.cursor), y, 1, 16, theme.text_primary);
             widget::draw_focus_ring(fb, &self.rect, theme);
         }
     }

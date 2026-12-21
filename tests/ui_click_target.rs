@@ -4,6 +4,9 @@ extern crate self as libbui;
 pub mod tree;
 #[path = "../libs/libuitest/src/input.rs"]
 pub mod input;
+#[allow(dead_code)] // Only the sizes are read here.
+#[path = "../userspace/programs/src/bwm/look.rs"]
+mod look;
 use input::{click_target, home_then_move};
 use quote::ToTokens;
 use tree::{Flag, Node, Role};
@@ -95,7 +98,8 @@ fn reader_probe_reaches_content_instead_of_resize_chrome() {
     }).expect("production Window implementation");
     let methods = [
         "content_x", "content_y", "content_width", "content_height",
-        "total_height", "hit_content", "hit_resize_edge",
+        "total_height", "frame", "hit_content", "input", "hit_resize_edge", "control_at",
+        "control_rect", "close_btn_rect", "minimize_btn_rect", "hit_close_button", "hit_minimize_button",
     ].into_iter().map(|name| {
         let mut method = methods.iter().find_map(|item| match item {
             syn::ImplItem::Fn(method) if method.sig.ident == name => Some(method.clone()),
@@ -104,23 +108,40 @@ fn reader_probe_reaches_content_instead_of_resize_chrome() {
         method.vis = syn::Visibility::Inherited;
         method.into_token_stream().to_string()
     }).collect::<Vec<_>>().join("\n");
+    // The title bar's controls, which take their clicks ahead of the resize margin.
+    let control = syn::parse_file(include_str!("../userspace/programs/src/bwm/desk.rs")).unwrap().items.into_iter()
+        .filter_map(|item| match item {
+            syn::Item::Enum(mut item) if item.ident == "Control" => {
+                item.vis = syn::Visibility::Inherited;
+                Some(item.into_token_stream().to_string())
+            }
+            syn::Item::Impl(mut item) if matches!(item.self_ty.as_ref(), syn::Type::Path(ty) if ty.path.is_ident("Control")) => {
+                for member in &mut item.items {
+                    if let syn::ImplItem::Const(constant) = member { constant.vis = syn::Visibility::Inherited; }
+                }
+                Some(item.into_token_stream().to_string())
+            }
+            _ => None,
+        }).collect::<Vec<_>>().join("\n");
     let config = include_str!("../userspace/programs/src/bwm/config.rs");
     let constant = |name: &str| -> usize {
         config.lines().find_map(|line| line.strip_prefix(&format!("pub(super) const {name}: usize = ")))
             .unwrap().trim_end_matches(';').parse().unwrap()
     };
-    let border_width = constant("BORDER_WIDTH");
-    let title_height = constant("TITLE_BAR_HEIGHT");
-    let border = border_width * 2;
-    let title = title_height * 2;
+    let border = look::active().border_width * 2;
+    let title = look::active().title_bar_height * 2;
     let grab = constant("RESIZE_GRAB");
     let fixture = format!(r#"
 const RESIZE_GRAB: usize = {grab};
-const BORDER_WIDTH: usize = {border_width};
-const TITLE_BAR_HEIGHT: usize = {title_height};
+fn look() -> &'static look::Look {{ look::active() }}
 fn px(n: usize) -> usize {{ n * 2 }}
+fn pxi(n: i32) -> i32 {{ n * 2 }}
+#[allow(dead_code)]
+#[path = "{look}"]
+mod look;
 #[derive(Debug, PartialEq)]
 enum ResizeEdge {{ TopLeft, TopRight, BottomLeft, BottomRight, Left, Right, Top, Bottom }}
+{control}
 struct Window {{ x: i32, y: i32, width: usize, height: usize, chromeless: bool }}
 impl Window {{ {methods} }}
 fn main() {{
@@ -133,7 +154,8 @@ fn main() {{
 }}
 "#, 64 - border as i32, 136 - title as i32 - border as i32,
         1280 + border * 2, 800 + title + border * 2,
-        clear.0, clear.1, exposed.0, exposed.1);
+        clear.0, clear.1, exposed.0, exposed.1,
+        look = concat!(env!("CARGO_MANIFEST_DIR"), "/userspace/programs/src/bwm/look.rs"));
     let dir = std::env::temp_dir().join(format!("ui-reader-probe-{}", std::process::id()));
     std::fs::create_dir(&dir).unwrap();
     let source = dir.join("probe.rs");

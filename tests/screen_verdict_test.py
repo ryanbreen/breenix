@@ -79,6 +79,31 @@ class ScreenVerdictTest(unittest.TestCase):
         self.assertIn('SCREENS PASS approved=1 matched=1 unapproved=1', result.stdout)
         self.assertIn('draw/two intent', result.stdout)
 
+    def test_a_look_picture_is_judged_only_in_its_look(self):
+        row = dict(self.entry, targets=['arm64'], look='current')
+        other = self.line.replace(DIGEST, 'b' * 64)
+
+        def score(lines, entries=(row,)):
+            serial = '\n'.join(['SUITE gpu START cases=2', 'SUITE gpu CASE draw/one PASS ms=1', *lines])
+            differs = []
+            result = scorer.score(self.manifest, serial, {'version': 2, 'entries': list(entries)},
+                                  target='arm64', look_differs=differs)
+            return result, differs
+        look = lambda name: f'SUITE gpu VALUE draw/one look-{name}=1bool'
+        # In its look the picture is judged, and another picture fails.
+        self.assertEqual(score([look('current'), self.line]), ((1, []), []))
+        with self.assertRaisesRegex(ValueError, 'digest or mode mismatch'):
+            score([look('current'), other])
+        # In another look it is reported and not judged, whatever the picture.
+        self.assertEqual(score([look('alt'), other]), ((0, []), [('draw/one', 'end', 'alt', 'current')]))
+        # A case that does not say its look, or says two, fails; a row without a look is judged as before.
+        with self.assertRaisesRegex(ValueError, 'reports no look'):
+            score([self.line])
+        with self.assertRaisesRegex(ValueError, 'two looks'):
+            score([look('current'), look('alt'), self.line])
+        plain = {k: v for k, v in row.items() if k != 'look'}
+        self.assertEqual(score([self.line], [plain]), ((1, []), []))
+
     def test_target_references_require_their_own_mode_and_digest(self):
         arm = dict(self.entry, targets=['arm64'])
         gt = dict(self.entry, targets=['gt710'], mode='1280x1024', sha256='b' * 64)

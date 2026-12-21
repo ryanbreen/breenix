@@ -10,6 +10,8 @@
 
 #[path = "bwm/compositor.rs"]
 mod compositor;
+#[path = "bwm/look.rs"]
+mod look;
 #[path = "bwm/startup_prepare.rs"]
 mod startup_prepare;
 #[path = "bwm/render_requirements.rs"]
@@ -114,6 +116,12 @@ fn main() {
     libuitest::startup::mark("compositor-exec");
     let paths = settings::Paths::environment();
     let loaded = settings::Settings::load(&paths.bwm).unwrap_or_else(|e| { eprintln!("[bwm] config: {e}"); process::exit(1); });
+    if let Some(name) = &loaded.look {
+        match look::Look::named(name) {
+            Some(chosen) => look::select(chosen),
+            None => eprintln!("[bwm] settings: no look is called {name}; using current"),
+        }
+    }
     let _ = SETTINGS.set(loaded);
     let session_root = std::env::var_os("BREENIX_CONFIG_ROOT");
     let visible = cursor::load(session_root.as_deref().map(std::path::Path::new))
@@ -153,7 +161,7 @@ fn main() {
     print!(
         "[bwm] UI scale {}: font {} px ({}x{} cells, text grid {}x{}), taskbar {} px, app bar {} px; the GPU core's mode {} ({}x{}) publishes scale {}\n",
         ui().scale, ui().font.val(), ui().cell_w, ui().cell_h, screen_w / ui().cell_w, screen_h / ui().cell_h,
-        px(TASKBAR_HEIGHT), px(APPBAR_HEIGHT), mode_index, mode.width, mode.height, mode.scale
+        px(look().taskbar_height), px(look().appbar_height), mode_index, mode.width, mode.height, mode.scale
     );
 
     // Clock state
@@ -196,8 +204,8 @@ fn main() {
                 print!("[bwm] no display font, using bitmap fallback\n");
             }
             if let Some(font) = font.as_mut() {
-                let texts = startup_prepare::coverage(&clock_text, &startup_titles);
-                if let Err(error) = font.prepare_subpixel(&texts, ttf_font_size() * ui().scale as f32) {
+                let texts = startup_prepare::coverage(&look::CHROME_TEXT, &clock_text, &startup_titles);
+                if let Err(error) = prepare_text(font, &texts, &startup_titles) {
                     eprintln!("[bwm] taskbar coverage warm-up unavailable: {error}");
                 }
             }
@@ -208,7 +216,7 @@ fn main() {
         // claim warms the reserved renderer, then transfer that context once ready.
         let claim = scope.spawn(session::claim);
         let (opened, claim_epoch) = Compositor::open_during(
-            screen_w as u32, screen_h as u32, px(APPBAR_HEIGHT) as u32, ui().scale as u32,
+            screen_w as u32, screen_h as u32, px(look().appbar_height) as u32, ui().scale as u32,
             || match claim.join().expect("compositor claim worker panicked") {
                 Ok(epoch) => {
                     print!("[bwm] compositor claim: epoch {}\n", epoch);
@@ -332,11 +340,10 @@ fn main() {
     let (prepared, presented) = startup_prepare::during(|| {
         libuitest::startup::mark("title-plan-begin");
         let result = if let Some(font) = ui_font.as_mut() {
-            let mut titles: Vec<&[u8]> = ordered_windows(&windows, &stack)
+            let titles: Vec<&[u8]> = ordered_windows(&windows, &stack)
                 .filter(|win| !stack.minimized(win.window_id) && !win.chromeless)
                 .map(|win| &win.title[..win.title_len]).collect();
-            titles.push(b"x-");
-            font.prepare_subpixel(&titles, ttf_font_size() * ui().scale as f32)
+            prepare_text(font, &titles, &titles)
                 .map_err(|error| format!("initial title coverage: {error:?}"))
         } else { Ok(()) };
         libuitest::startup::mark("title-plan-return");
@@ -723,7 +730,7 @@ fn main() {
                     if let Some((win_idx, (x, y))) = dragging.as_mut().filter(|_| chrome_active)
                         .and_then(|d| d.motion(&windows.iter().map(|w| w.window_id).collect::<Vec<_>>(), (mouse_x, mouse_y))) {
                         let new_x = x.clamp(px(32) as i32 - windows[win_idx].width as i32, screen_w as i32 - px(32) as i32);
-                        let new_y = y.max(px(TASKBAR_HEIGHT) as i32);
+                        let new_y = y.max(px(look().taskbar_height) as i32);
                         if new_x != windows[win_idx].x || new_y != windows[win_idx].y {
                             // Capture old bounds before moving
                             let (ox0, oy0, ox1, oy1) = windows[win_idx].bounds();
@@ -788,12 +795,12 @@ fn main() {
                 // A content grab owns further presses from its device, including over chrome.
                 if new_click && !was_grabbed {
                     // Check taskbar area — ignore clicks
-                    if mouse_y < px(TASKBAR_HEIGHT) as i32 {
+                    if mouse_y < px(look().taskbar_height) as i32 {
                         // Taskbar click — no action
                     }
                     // Check appbar area
-                    else if mouse_y >= (screen_h - px(APPBAR_HEIGHT)) as i32 {
-                        if let Some(idx) = appbar_hit_test(&windows, screen_w, screen_h, mouse_x, mouse_y) {
+                    else if mouse_y >= (screen_h - px(look().appbar_height)) as i32 {
+                        if let Some(idx) = appbar_hit_test(&windows, screen_w, screen_h, mouse_x, mouse_y, &mut ui_font) {
                             let id = windows[idx].window_id;
                             let transition = if stack.focus() == Some(id) {
                                 stack.minimize(id)
@@ -903,6 +910,7 @@ fn main() {
         // f48a2564: scene geometry can change under a stationary pointer.
         if dragging.is_none() && resizing.is_none() {
             let mut hover_shape = cursor_shape::ARROW;
+            let mut over = None;
             for id in stack.order().iter().rev() {
                 let Some(i) = windows.iter().position(|w| w.window_id == *id) else { continue; };
                 if stack.minimized(*id) { continue; }
@@ -916,8 +924,14 @@ fn main() {
                     break;
                 }
                 if windows[i].hit_any(mouse_x, mouse_y) {
+                    over = windows[i].control_at(mouse_x, mouse_y).map(|control| (*id, control));
                     break; // Inside window but not on edge
                 }
+            }
+            if let Some([x0, y0, x1, y1]) = hover_control(&mut gpu, &mut windows, &stack, &clock_text, over, &mut ui_font) {
+                (dirty_x0, dirty_y0) = (dirty_x0.min(x0), dirty_y0.min(y0));
+                (dirty_x1, dirty_y1) = (dirty_x1.max(x1), dirty_y1.max(y1));
+                content_dirty = true;
             }
             cursor_dirty |= active_cursor_shape != hover_shape;
             active_cursor_shape = hover_shape;
@@ -968,7 +982,7 @@ fn main() {
                     damage.push([dirty_x0.max(0), dirty_y0.max(0), dirty_x1.min(screen_w as i32), dirty_y1.min(screen_h as i32)]);
                 }
                 if clock_dirty {
-                    damage.push([0, 0, screen_w as i32, px(TASKBAR_HEIGHT) as i32]);
+                    damage.push([0, 0, screen_w as i32, px(look().taskbar_height) as i32]);
                 }
                 // The pointer where the last frame drew it and where this one draws it.
                 if drawn_pointer.is_none_or(|p| (p.x, p.y, p.shape) != (pointer.x, pointer.y, pointer.shape)) {
@@ -1038,7 +1052,8 @@ fn main() {
             }
         }
         if let Some(publisher) = &mut desktop_tree {
-            if let Err(error) = publisher.publish(&windows, &stack, [screen_w as i64, screen_h as i64]) {
+            if let Err(error) = publisher.publish(&windows, &stack, [screen_w as i64, screen_h as i64],
+                &clock_text, drawn_pointer, &mut ui_font) {
                 eprintln!("[bwm] compositor tree publication failed: {}", error);
             }
         }
@@ -1147,8 +1162,8 @@ fn switch_display(index: u32, gpu: &mut Compositor, windows: &mut [Window],
     if let Some(font) = font.as_mut() {
         let titles: Vec<_> = windows.iter().filter(|w| !w.chromeless)
             .map(|w| &w.title[..w.title_len]).collect();
-        let texts = startup_prepare::coverage(clock, &titles);
-        if let Err(error) = font.prepare_subpixel(&texts, ttf_font_size() * ui().scale as f32) {
+        let texts = startup_prepare::coverage(&look::CHROME_TEXT, clock, &titles);
+        if let Err(error) = prepare_text(font, &texts, &titles) {
             eprintln!("[bwm] display: chrome text preparation unavailable: {error:?}");
         }
     }
@@ -1228,7 +1243,7 @@ fn pointer_contents(windows: &[Window]) -> Vec<pointer_route::Content> {
 }
 
 fn pointer_content_enabled(windows: &[Window], stack: &Stack, (x, y): (i32, i32), screen_h: usize) -> bool {
-    if y < px(TASKBAR_HEIGHT) as i32 || y >= screen_h.saturating_sub(px(APPBAR_HEIGHT)) as i32 {
+    if y < px(look().taskbar_height) as i32 || y >= screen_h.saturating_sub(px(look().appbar_height)) as i32 {
         return false;
     }
     // Chrome and its resize margin occlude lower content as in the existing hit path.

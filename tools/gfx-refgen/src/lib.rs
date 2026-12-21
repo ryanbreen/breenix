@@ -30,6 +30,12 @@ pub mod surface {
         pub fn from_frame(frame: FrameBuf) -> Self {
             Self { frame, scale: 1 }
         }
+        /// A `width` x `height` device-pixel target that draws logical geometry at `scale`,
+        /// as a BreenGL widget case's surface does.
+        pub fn sized(width: usize, height: usize, scale: u32) -> Self {
+            assert!((1..=2).contains(&scale));
+            Self { frame: FrameBuf::new(width, height, Format::BGRX).unwrap(), scale }
+        }
         pub fn into_frame(self) -> FrameBuf {
             self.frame
         }
@@ -54,6 +60,15 @@ pub mod surface {
         fn deref_mut(&mut self) -> &mut FrameBuf {
             &mut self.frame
         }
+    }
+}
+/// libgfx's anti-aliased shapes. The CPU raster lacks them. Pill tabs use them, and a
+/// reference that drew one would stop here.
+pub mod smooth {
+    use crate::{color::Color, surface::Surface};
+    #[allow(clippy::too_many_arguments)]
+    pub fn rounded_rect(_: &mut Surface, _: i32, _: i32, _: i32, _: i32, _: i32, _: Color) {
+        panic!("the CPU raster draws no anti-aliased rounded rectangle");
     }
 }
 #[path = "../../../libs/libbui/src/drawing.rs"]

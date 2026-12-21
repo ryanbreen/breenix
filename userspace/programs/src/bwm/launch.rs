@@ -14,13 +14,14 @@ fn show_error(path: &[u8], kind: children::LaunchError) {
         let mut slot = slot.borrow_mut();
         let result = (|| -> Result<(), libbreenix::error::Error> {
             if let Some(error) = slot.as_mut() { window::set_title(error.id(), title.as_bytes())?; }
-            else { *slot = Some(breengel::Window::new_without_fonts(title.as_bytes(), 640, 140)?); }
+            else { *slot = Some(breengel::Window::new_without_fonts(title.as_bytes(), look().error.size[0], look().error.size[1])?); }
             let error = slot.as_mut().unwrap();
             error.acquire(0)?;
             let surface = error.surface()?;
-            fill_rect(surface, 0, 0, 640, 140, Color::rgb(45, 24, 30));
-            draw_text_at(surface, reason.as_bytes(), 16, 16, Color::rgb(255, 225, 225), None);
-            draw_text_at(surface, path, 16, 64, Color::rgb(255, 255, 255), None);
+            let panel = &look().error;
+            fill_rect(surface, 0, 0, panel.size[0] as usize, panel.size[1] as usize, rgb(panel.back));
+            draw_text_at(surface, reason.as_bytes(), panel.inset, panel.inset, rgb(panel.reason), None);
+            draw_text_at(surface, path, panel.inset, panel.path_top, rgb(panel.path), None);
             error.present()
         })();
         if let Err(error) = result { eprintln!("[bwm] cannot show launch error: {error}"); }

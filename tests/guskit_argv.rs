@@ -1,5 +1,9 @@
 #[path = "../userspace/programs/src/guskit/dimensions.rs"]
 mod dimensions;
+// bwm's look, for the room its chrome takes.
+#[allow(dead_code)]
+#[path = "../userspace/programs/src/bwm/look.rs"]
+mod look;
 #[path = "../userspace/programs/src/guskit/options.rs"]
 mod options;
 use options::Options;
@@ -31,7 +35,7 @@ fn canvas_limits_follow_the_largest_window_content_and_startup_uses_the_work_are
     assert!(!default.explicit_canvas && default.file.is_none() && default.session.is_none());
     assert_eq!((default.width,default.height),(800,424));
     for scale in [1,2] {
-        let (w,h)=dimensions::initial_window(2560,1600,scale);
+        let (w,h)=dimensions::initial_window(2560,1600,scale,look::active().chrome_room());
         assert!(w/scale>=800 && h/scale>=600);
         assert!(w>2560*8/10 && h>1600*7/10,"most of the work area");
     }

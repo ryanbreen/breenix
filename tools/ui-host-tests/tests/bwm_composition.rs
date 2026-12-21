@@ -8,6 +8,9 @@ include!("bwm_composition/runtime.rs");
 #[allow(dead_code)] // The path-included modules also implement rendering and input policy outside this workload.
 #[path = "../../../userspace/programs/src/bwm/compositor.rs"]
 mod compositor;
+#[allow(dead_code)] // The chrome's colours are drawn elsewhere.
+#[path = "../../../userspace/programs/src/bwm/look.rs"]
+mod look;
 #[allow(dead_code)] // The complete pacing policy is exercised in bwm_latency_pacing.rs.
 #[path = "../../../userspace/programs/src/bwm/pace.rs"]
 mod pace;
@@ -102,13 +105,20 @@ fn epochs(mut step: impl FnMut(usize)) {
 }
 
 #[test]
+fn the_run_takes_the_look_its_build_was_given() {
+    // This crate's tests run in a Linux image. scripts/gui-style-guard.sh sets BREENIX_LOOK for
+    // the build and the run; an image that drops it would test the product's look instead.
+    let built = option_env!("BREENIX_LOOK").and_then(look::Look::named).unwrap_or(&look::Look::CURRENT); // look-guard:ok: the default an unset BREENIX_LOOK means
+    assert_eq!(look::active().name, built.name, "the run's look is not the build's");
+}
+
+#[test]
 fn memory_bound_sampled_eight_window_frames_reuse_retained_capacity() {
     let mut gpu = compositor::Compositor::open(800, 600, 36, 1).unwrap_or_else(|e| panic!("{e}"));
     let layers: Vec<_> = (1..=8)
         .map(|id| compositor::Layer {
             window_id: id,
-            frame: [[0; 4]; 3],
-            frame_len: 0,
+            frame: None,
             content: [0, 0, 32, 32],
         })
         .collect();
@@ -192,8 +202,7 @@ fn layer(id: u64) -> compositor::Layer {
     let (width, height) = dimensions(id);
     compositor::Layer {
         window_id: id,
-        frame: [[0; 4]; 3],
-        frame_len: 0,
+        frame: None,
         content: [0, 0, width as i32, height as i32],
     }
 }

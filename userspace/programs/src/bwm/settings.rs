@@ -13,9 +13,9 @@ impl Paths {
     }
 }
 #[derive(Clone, Debug, PartialEq)]
-pub struct Settings { pub font_size: f32, pub clock_visible: bool, pub display_mode: Option<(u32, u32)>, pub display_scale: Option<u32>, pub warnings: Vec<String> }
+pub struct Settings { pub font_size: f32, pub clock_visible: bool, pub display_mode: Option<(u32, u32)>, pub display_scale: Option<u32>, pub look: Option<String>, pub warnings: Vec<String> }
 impl Default for Settings {
-    fn default() -> Self { Self { font_size: 14.0, clock_visible: true, display_mode: None, display_scale: None, warnings: Vec::new() } }
+    fn default() -> Self { Self { font_size: 14.0, clock_visible: true, display_mode: None, display_scale: None, look: None, warnings: Vec::new() } }
 }
 impl Settings {
     /// Optional unique keys, key=value lines, # comments, final newline required.
@@ -50,6 +50,8 @@ impl Settings {
                     value.display_scale = match data { "1" => Some(1), "2" => Some(2), _ => None };
                     if value.display_scale.is_none() { value.warnings.push(format!("invalid display.scale: {data}")); }
                 }
+                // The name is `look`'s to know; bwm reports one that it does not.
+                "look" if value.look.is_none() => value.look = Some(data.into()),
                 _ => return Err(format!("unknown or duplicate bwm.conf key: {key}")),
             }
         }

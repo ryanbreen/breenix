@@ -179,18 +179,21 @@ fn scaled_drawing_publication_and_tool_centres() {
             (palette.points.iter().map(|p|p.1).max().unwrap()+1) as i64];
         let hue=t2.children.iter().find(|n|n.key=="hue").unwrap();
         let sv=t2.children.iter().find(|n|n.key=="sv").unwrap();
-        assert_eq!(hue.bounds,[bar[0],116+bar[1],bar[2]-bar[0],bar[3]-bar[1]],"hue publishes drawn stripe extent");
-        assert_eq!(sv.bounds,[square[0],116+square[1],square[2]-square[0],square[3]-square[1]],"SV publishes written pixel extent");
+        let (px,py)=(app.layout.palette.x as i64,app.layout.palette.y as i64);
+        assert_eq!(hue.bounds,[px+bar[0],py+bar[1],bar[2]-bar[0],bar[3]-bar[1]],"hue publishes drawn stripe extent");
+        assert_eq!(sv.bounds,[px+square[0],py+square[1],square[2]-square[0],square[3]-square[1]],"SV publishes written pixel extent");
         for (i,name) in NAMES.iter().enumerate() {
             let n=t2.children.iter().find(|n|n.key==format!("tool-{name}")).unwrap();
             app.tool=(i+1)%7;app.press((n.bounds[0]+n.bounds[2]/2) as i32,(n.bounds[1]+n.bounds[3]/2) as i32);
             assert_eq!(app.tool,i,"scaled tool centre selects {name}");
         }
-        assert_eq!(app.point(35,352+39),Some((17,19)));
-        assert_eq!(app.point(17,351),None);
-        app.press(520,124);app.press(160,152+39);
+        let l=app.layout;
+        assert_eq!(app.point(l.canvas_x+35,l.canvas_y+39),Some((17,19)));
+        assert_eq!(app.point(l.canvas_x+17,l.canvas_y-1),None);
+        let (hx,hy,sx,sy)=(l.hue.x+520,l.hue.y+8,l.sv.x+160,l.sv.y+39);
+        app.press(hx,hy);app.press(sx,sy);
         assert_eq!(app.color(),[40,204,40],"scaled colour target keeps the same HSV colour");
-        assert_eq!(two.pixels[124*two.width+520],Color::rgb(0,255,0));
-        assert_eq!(two.pixels[191*two.width+160],Color::rgb(40,204,40));
+        assert_eq!(two.pixels[hy as usize*two.width+hx as usize],Color::rgb(0,255,0));
+        assert_eq!(two.pixels[sy as usize*two.width+sx as usize],Color::rgb(40,204,40));
     }
 }

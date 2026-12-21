@@ -2,16 +2,17 @@
 from pathlib import Path
 import unittest
 from gt710_gr_live_unwind_test import item
+from bwm_look_source import LOOK
 from suite_collection_test import run_rust
 ROOT=Path(__file__).resolve().parents[1]
 class ClockRegion(unittest.TestCase):
  def test_only_the_clock_region_is_repainted_and_clip_is_restored(self):
   s=(ROOT/'userspace/programs/src/bwm/chrome.rs').read_text()
   body=item(s,'pub(super) fn redraw_clock(') if 'fn redraw_clock(' in s else 'pub(super) fn redraw_clock(fb:&mut Surface,text:&[u8],font:&mut Option<CachedFont>){draw_taskbar(fb,text,font)}'
-  run_rust(self,r'''
+  run_rust(self,LOOK+r'''
 #[derive(Clone,Copy,Debug,PartialEq)]struct Rect{x:i32,y:i32,w:i32,h:i32}impl Rect{fn new(x:i32,y:i32,w:i32,h:i32)->Self{Self{x,y,w,h}}}
 pub mod libgfx{pub mod surface{pub use super::super::Rect;}}
-const TASKBAR_HEIGHT:usize=28;fn px(n:usize)->usize{n*2}
+fn px(n:usize)->usize{n*2}
 struct Surface{width:usize,clip:Rect,saved:Vec<Rect>,pixels:Vec<u8>,label_draws:usize,clock_draws:usize}
 impl Surface{fn width(&self)->usize{self.width}fn push_clip(&mut self,r:Rect){self.saved.push(self.clip);self.clip=r}fn pop_clip(&mut self){self.clip=self.saved.pop().unwrap()}}
 struct CachedFont;
@@ -19,7 +20,7 @@ fn draw_taskbar(fb:&mut Surface,text:&[u8],_:&mut Option<CachedFont>){assert_eq!
 mod production{use super::*;@BODY@pub fn run(fb:&mut Surface){redraw_clock(fb,b"07:58:11 ET",&mut None)}}
 #[test]fn stable_label_is_not_repainted_on_each_second(){
  let original=Rect::new(0,0,2560,1600);let mut fb=Surface{width:2560,clip:original,saved:vec![],pixels:vec![7;2560],label_draws:0,clock_draws:0};
- let _=TASKBAR_HEIGHT;let _=px;let _=Surface::width;let _=Surface::push_clip;let _=Surface::pop_clip;
+ let _=px;let _=Surface::width;let _=Surface::push_clip;let _=Surface::pop_clip;
  production::run(&mut fb);
  assert_eq!(fb.label_draws,0,"a clock tick redrew the unchanged Breenix label");assert_eq!(fb.clock_draws,1);
  assert!(fb.pixels[..1280].iter().all(|p|*p==7));assert!(fb.pixels[1280..].iter().all(|p|*p==9));assert_eq!(fb.clip,original);assert!(fb.saved.is_empty());

@@ -81,28 +81,61 @@ pub(super) struct Window {
     /// Detected by title prefix \x01.
     pub(super) chromeless: bool,
     pub(super) published_stack: Option<(u32, bool, bool)>,
+    /// The control the pointer is over.
+    pub(super) hovered: Option<Control>,
+}
+
+/// A button in a window's title bar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Control { Minimize, Close }
+
+impl Control {
+    /// The controls from the title bar's right end.
+    pub(super) const ALL: [Control; 2] = [Control::Close, Control::Minimize];
 }
 
 impl Window {
     pub(super) fn content_x(&self) -> i32 {
-        if self.chromeless { self.x } else { self.x + px(BORDER_WIDTH) as i32 }
+        if self.chromeless { self.x } else { self.x + px(look().border_width) as i32 }
     }
     pub(super) fn content_y(&self) -> i32 {
-        if self.chromeless { self.y } else { self.y + px(TITLE_BAR_HEIGHT) as i32 + px(BORDER_WIDTH) as i32 }
+        if self.chromeless { self.y } else { self.y + px(look().title_bar_height) as i32 + px(look().border_width) as i32 }
     }
     pub(super) fn content_width(&self) -> usize {
-        if self.chromeless { self.width } else { self.width.saturating_sub(px(BORDER_WIDTH) * 2) }
+        if self.chromeless { self.width } else { self.width.saturating_sub(px(look().border_width) * 2) }
     }
     pub(super) fn content_height(&self) -> usize {
-        if self.chromeless { self.height } else { self.height.saturating_sub(px(TITLE_BAR_HEIGHT) + px(BORDER_WIDTH) * 2) }
+        if self.chromeless { self.height } else { self.height.saturating_sub(px(look().title_bar_height) + px(look().border_width) * 2) }
     }
 
     pub(super) fn total_height(&self) -> usize { self.height }
 
+    /// The frame's rectangle: what the window covers, without its shadow.
+    pub(super) fn frame(&self) -> look::Rect {
+        [self.x, self.y, self.x + self.width as i32, self.y + self.total_height() as i32]
+    }
+
+    /// The client's pixels, before the frame's rounded corners cut them.
+    pub(super) fn content_rect(&self) -> look::Rect {
+        let (x, y) = (self.content_x(), self.content_y());
+        [x, y, x + self.content_width() as i32, y + self.content_height() as i32]
+    }
+
+    /// The side in pixels of the squares at the frame's corners that its curve cuts.
+    pub(super) fn corners(&self) -> i32 {
+        if self.chromeless || !look().rounded(self.frame(), pxi(1)) { 0 } else { pxi(look().radius) }
+    }
+
+    /// The title bar: what takes a press that moves the window.
+    pub(super) fn title_rect(&self) -> look::Rect {
+        let [x0, y0, x1, _] = self.frame();
+        [x0, y0, x1, y0 + px(look().title_bar_height) as i32]
+    }
+
     pub(super) fn hit_title(&self, mx: i32, my: i32) -> bool {
         if self.chromeless { return false; }
-        mx >= self.x && mx < self.x + self.width as i32
-            && my >= self.y && my < self.y + px(TITLE_BAR_HEIGHT) as i32
+        let [x0, y0, x1, y1] = self.title_rect();
+        mx >= x0 && mx < x1 && my >= y0 && my < y1
     }
 
     pub(super) fn hit_any(&self, mx: i32, my: i32) -> bool {
@@ -113,30 +146,40 @@ impl Window {
     pub(super) fn hit_content(&self, mx: i32, my: i32) -> bool {
         mx >= self.content_x() && mx < self.content_x() + self.content_width() as i32
             && my >= self.content_y() && my < self.content_y() + self.content_height() as i32
+            // The window's rounded corners cut the client's bottom corners: no client pixel
+            // shows there, so the corner resizes.
+            && (self.chromeless || look().contains(self.frame(), pxi(1), mx, my))
     }
 
+    /// What the window paints: its frame and the shadow around it. The shadow only darkens
+    /// what lies under it; no hit test reaches it.
     pub(super) fn bounds(&self) -> (i32, i32, i32, i32) {
-        if self.chromeless {
-            (self.x, self.y, self.x + self.width as i32, self.y + self.height as i32)
-        } else {
-            // The drop shadow is drawn SHADOW_OFFSET right of and below the frame (draw_window_frame)
-            let shadow = px(SHADOW_OFFSET) as i32;
-            (self.x, self.y, self.x + self.width as i32 + shadow, self.y + self.total_height() as i32 + shadow)
-        }
+        let frame = self.frame();
+        let [x0, y0, x1, y1] = if self.chromeless { frame } else { look().reach(frame, pxi(1)) };
+        (x0, y0, x1, y1)
     }
 
-    pub(super) fn close_btn_rect(&self) -> (i32, i32, usize, usize) {
-        let bx = self.x + self.width as i32 - px(BORDER_WIDTH) as i32
-            - px(CHROME_BTN_PAD) as i32 - px(CHROME_BTN_SIZE) as i32;
-        let by = self.y + px(BORDER_WIDTH) as i32
-            + ((px(TITLE_BAR_HEIGHT) - px(BORDER_WIDTH) - px(CHROME_BTN_SIZE)) / 2) as i32;
-        (bx, by, px(CHROME_BTN_SIZE), px(CHROME_BTN_SIZE))
+    /// What takes the window's clicks: its frame and, for a framed window, the resize margin
+    /// around it.
+    pub(super) fn input(&self) -> [i32; 4] {
+        let [x0, y0, x1, y1] = self.frame();
+        let g = if self.chromeless { 0 } else { px(RESIZE_GRAB) as i32 };
+        [x0 - g, y0 - g, x1 + g, y1 + g]
     }
 
-    pub(super) fn minimize_btn_rect(&self) -> (i32, i32, usize, usize) {
-        let (cx, cy, _, _) = self.close_btn_rect();
-        (cx - px(CHROME_BTN_PAD) as i32 - px(CHROME_BTN_SIZE) as i32, cy, px(CHROME_BTN_SIZE), px(CHROME_BTN_SIZE))
+    /// The square that takes a control's clicks: one size, evenly spaced from the right,
+    /// centred in the title bar.
+    pub(super) fn control_rect(&self, control: Control) -> (i32, i32, usize, usize) {
+        let place = Control::ALL.iter().position(|c| *c == control).unwrap_or(0) as i32;
+        let (size, step) = (px(look().control_size), px(look().control_size + look().control_gap) as i32);
+        let x = self.x + self.width as i32 - px(look().border_width) as i32 - (place + 1) * step;
+        let y = self.y + (px(look().title_bar_height + look().border_width) - size) as i32 / 2;
+        (x, y, size, size)
     }
+
+    pub(super) fn close_btn_rect(&self) -> (i32, i32, usize, usize) { self.control_rect(Control::Close) }
+
+    pub(super) fn minimize_btn_rect(&self) -> (i32, i32, usize, usize) { self.control_rect(Control::Minimize) }
 
     pub(super) fn hit_close_button(&self, mx: i32, my: i32) -> bool {
         let (bx, by, bw, bh) = self.close_btn_rect();
@@ -148,20 +191,27 @@ impl Window {
         mx >= bx && mx < bx + bw as i32 && my >= by && my < by + bh as i32
     }
 
+    pub(super) fn control_at(&self, mx: i32, my: i32) -> Option<Control> {
+        if self.chromeless { return None; }
+        if self.hit_close_button(mx, my) { Some(Control::Close) }
+        else if self.hit_minimize_button(mx, my) { Some(Control::Minimize) }
+        else { None }
+    }
+
     pub(super) fn hit_resize_edge(&self, mx: i32, my: i32) -> Option<ResizeEdge> {
         // The grab margin expands outside the frame; it must never steal a
         // client's pixels, even when the chrome is scaled and the client isn't.
         // claim-lint:ok: tests/bwm_resize_content_test.py checks client corners at scales 1 and 2.
-        if self.chromeless || self.hit_content(mx, my) { return None; }
+        // The controls lie inside the margin's reach at the frame's top: a press on one is the
+        // control's.
+        if self.chromeless || self.hit_content(mx, my) || self.control_at(mx, my).is_some() { return None; }
 
-        let x0 = self.x;
-        let y0 = self.y;
-        let x1 = self.x + self.width as i32;
-        let y1 = self.y + self.total_height() as i32;
+        let [x0, y0, x1, y1] = self.frame();
         let g = px(RESIZE_GRAB) as i32;
 
         // Must be within or near the window bounds
-        if mx < x0 - g || mx >= x1 + g || my < y0 - g || my >= y1 + g {
+        let [ix0, iy0, ix1, iy1] = self.input();
+        if mx < ix0 || mx >= ix1 || my < iy0 || my >= iy1 {
             return None;
         }
 
@@ -219,8 +269,8 @@ pub(super) fn sync_windows(
     let mut resized = false;
     for info in win_infos {
         if let Some(w) = windows.iter_mut().find(|w| w.window_id == info.id) {
-            let width = info.width as usize + if w.chromeless { 0 } else { px(BORDER_WIDTH) * 2 };
-            let height = info.height as usize + if w.chromeless { 0 } else { px(TITLE_BAR_HEIGHT) + px(BORDER_WIDTH) * 2 };
+            let width = info.width as usize + if w.chromeless { 0 } else { px(look().border_width) * 2 };
+            let height = info.height as usize + if w.chromeless { 0 } else { px(look().title_bar_height) + px(look().border_width) * 2 };
             if (w.width, w.height) != (width, height) {
                 if let Some(right) = w.resize_right { w.x = right - width as i32; }
                 if let Some(bottom) = w.resize_bottom { w.y = bottom - height as i32; }
@@ -250,12 +300,12 @@ pub(super) fn sync_windows(
         let total_w = if chromeless {
             info.width as usize
         } else {
-            info.width as usize + px(BORDER_WIDTH) * 2
+            info.width as usize + px(look().border_width) * 2
         };
         let total_h = if chromeless {
             info.height as usize
         } else {
-            info.height as usize + px(TITLE_BAR_HEIGHT) + px(BORDER_WIDTH) * 2
+            info.height as usize + px(look().title_bar_height) + px(look().border_width) * 2
         };
 
         // Adopt published positions before saved defaults or initial placement.
@@ -275,8 +325,8 @@ pub(super) fn sync_windows(
                     (cx.max(0), cy.max(0), total_w, total_h)
                 } else {
                     let (x, y) = placement::cascade_position(
-                        [0, px(TASKBAR_HEIGHT), screen_w,
-                         screen_h.saturating_sub(px(TASKBAR_HEIGHT) + px(APPBAR_HEIGHT))],
+                        [0, px(look().taskbar_height), screen_w,
+                         screen_h.saturating_sub(px(look().taskbar_height) + px(look().appbar_height))],
                         [total_w, total_h], ui().scale, n,
                     );
                     (x, y, total_w, total_h)
@@ -304,6 +354,7 @@ pub(super) fn sync_windows(
             check_moved: 0,
             creation_order: order,
             chromeless,
+            hovered: None,
             published_stack: {
                 use libbreenix::window::abi::win_flags;
                 (info.flags & (win_flags::VISIBLE | win_flags::MINIMIZED) != 0).then_some((

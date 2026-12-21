@@ -18,8 +18,12 @@ class EventDamage(unittest.TestCase):
 use canvas::Canvas;
 #[derive(Clone,Copy,Debug)] struct Clip {x:i32,y:i32,w:i32,h:i32}
 impl Clip {fn new(x:i32,y:i32,w:i32,h:i32)->Self {Self{x,y,w,h}}}
-#[derive(Clone,Copy)] struct Layout {scale:i32,canvas_y:i32,status:Clip}
-impl Layout {fn canvas(&self,w:usize,h:usize)->Clip {Clip::new(0,self.canvas_y,w as i32*self.scale,h as i32*self.scale)}}
+#[derive(Clone,Copy)] struct Layout {scale:i32,canvas_x:i32,canvas_y:i32,status:Clip}
+impl Layout {
+ fn canvas(&self,w:usize,h:usize)->Clip {self.canvas_part(0,0,w as i32,h as i32)}
+ fn canvas_part(&self,x:i32,y:i32,w:i32,h:i32)->Clip {Clip::new(self.canvas_x+x*self.scale,self.canvas_y+y*self.scale,w*self.scale,h*self.scale)}
+}
+const MENU_BAR_HEIGHT:i32=22;
 struct Model {status:String,canvas:Canvas}
 impl Model {fn width(&self)->usize {self.canvas.dimensions().0} fn height(&self)->usize {self.canvas.dimensions().1}}
 struct Core {model:Model} struct Session {core:Core}
@@ -53,7 +57,7 @@ fn handle(app:&mut App,_:&mut MenuBar,d:&breengel::Delivered)->Handled {
 HELPERS
 #[test] fn event_damage() {
  let base=Canvas::new(1148,454);
- let mut app=App{layout:Layout{scale:2,canvas_y:352,status:Clip::new(220,300,1380,52)},damage:None,width:1148,height:454,
+ let mut app=App{layout:Layout{scale:2,canvas_x:16,canvas_y:366,status:Clip::new(220,300,1380,52)},damage:None,width:1148,height:454,
   image:base.clone(),old:base.clone(),canvas_surface:Some((base,())),stroke:None,picker:None,session_dialog:None,
   confirm:false,session:None,message:String::new(),tool:0,size:0,hue:0,sat:0,val:0,selected_color:None,recent:[[0;3];8]};
  for event in [Event::Start,Event::MouseMove{x:10,y:80},Event::End,Event::Undo,Event::RefusedUndo,Event::Palette,Event::Start,Event::PointerCancel] {
@@ -66,7 +70,7 @@ HELPERS
  app.image.pencil(&[(1000,400)],[9,8,7]);app.canvas_surface=Some((app.image.clone(),()));
  app.session=Some(Session{core:Core{model:Model{status:String::new(),canvas:Canvas::new(200,120)}}});
  let r=app.content_damage();
- assert!(r.x<=2000 && r.y<=1152 && r.x+r.w>=2002 && r.y+r.h>=1154,"old document extent was not erased");
+ assert!(r.x<=2016 && r.y<=1166 && r.x+r.w>=2018 && r.y+r.h>=1168,"old document extent was not erased");
  app.session=None;app.image=Canvas::new(1148,454);app.canvas_surface=Some((app.image.clone(),()));
  let mut redraw=false;assert_eq!(dispatch_input(&mut app,&mut MenuBar,&breengel::Delivered{event:Event::Idle},&mut redraw),Handled::NoChange);
  for undo in [false,true] {
@@ -86,7 +90,7 @@ fn verify(app:&App,before:&Canvas,redraw:bool) {
  println!("event damage {}x{} = {} pixels vs full {}",r.w,r.h,pixels,2296*1260);
  assert!(pixels<800_000,"event still scales with the full window: {r:?}");
  app.canvas().render_changes(before,|x,y,w,_|{
-  let x=x as i32*2;let y=y as i32*2+352;
+  let x=x as i32*2+16;let y=y as i32*2+366;
   assert!(r.x<=x&&r.y<=y&&r.x+r.w>=x+w as i32*2&&r.y+r.h>=y+2,"changed pixel omitted from {r:?}");
  });
 }

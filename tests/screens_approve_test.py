@@ -94,12 +94,14 @@ class ApproveTest(unittest.TestCase):
     def save_decisions(self):
         self.approval.write_text(json.dumps(self.decisions) + '\n')
 
-    def run_import(self, native=None, good=True, target=None, verdicts=None):
+    def run_import(self, native=None, good=True, target=None, verdicts=None, look=None):
         before = self.table.read_bytes()
         saved = {p.name: p.read_bytes() for p in (self.root / 'approvals').glob('*')}
         cmd = [sys.executable, str(SCRIPT), '--table', str(self.table)]
         if target is not None:
             cmd += ['--target', target]
+        if look is not None:
+            cmd += ['--look', look]
         if verdicts is not None:
             cmd += ['--verdicts', str(verdicts)]
         cmd += ['--native', str(native)] if native else [str(self.manifest), str(self.approval)]
@@ -270,6 +272,15 @@ class ApproveTest(unittest.TestCase):
         self.manifest.write_text(json.dumps({'version': 1, 'candidates_id': approve.candidates_id(rows), 'rows': rows}))
         with self.assertRaisesRegex(ValueError, 'missing or unknown fields'):
             approve.candidates(self.manifest)
+
+    def test_look_marks_the_approved_rows_and_must_be_a_known_look(self):
+        row = self.run_import(look='current')[0]
+        self.assertEqual(row['look'], 'current')
+        self.assertNotIn('look', self.run_import()[0])
+        table = json.loads(self.table.read_text())
+        table['entries'][0]['look'] = 'neon'
+        self.table.write_text(json.dumps(table))
+        self.run_import(good=False)
 
     def test_agent_import_preserves_evidence_and_forbids_rejection(self):
         delegation = ('can you have an agent do most of these approvals and validations? '

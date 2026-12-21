@@ -8,6 +8,11 @@ python3 scripts/screens/approve.py --target arm64 /path/to/candidates/manifest.j
 python3 scripts/screens/approve.py --native /path/to/stopped-native-run
 ```
 
+`--look current|fixture|alt` marks each picture the import approves with the desktop look it
+shows. `scripts/screen-verdict.py` judges such a row only in a run whose case reports that look
+(a `look-NAME=1bool` VALUE record), and prints `LOOK-DIFFERS` for a run in another look.
+`scripts/ui-refs record` uses it for the two whole-desktop references.
+
 `--table PATH` selects another table, primarily for host tests. The default is
 `docs/suites/frames/screens.json`. Pillow is required to decode candidate PNGs.
 This command does not run a guest, contact a target or author decisions.

@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+"""Re-record and approve the two whole-desktop reference pictures (ruling DEV-543(2)(a)).
+
+    scripts/ui-refs record [--out DIR] [--gallery DIR] [--no-build]
+    scripts/ui-refs approve CANDIDATES DECISIONS --look NAME
+
+`record` boots ARM64 QEMU once with the window-manager suite's `reference` cases
+(`desktop-scale-1` and `desktop-scale-2`), the GL display, and a new SCR1 capture disk. It
+requires both cases to pass and to report one look, then exports their end pictures with
+tools/screen-gallery/export.py as gallery candidates (by default into Vigil's candidates
+folder, where the operator decides them) and prints the look and the approve command.
+BREENIX_LOOK at build time selects the look the image draws with; unset, it is the product's.
+
+`approve` imports the decision file for those candidates into docs/suites/frames/screens.json
+for the ARM64 target with scripts/screens/approve.py, marking each row with the look it shows,
+so scripts/screen-verdict.py judges it only in a run in that look.
+
+After a restyle these two pictures are the only stored ones that change: the suites' other
+checks read chrome geometry from bwm's desktop tree and colours from the look, and the
+toolkit's pixel references draw with the fixture theme.
+"""
+import argparse
+import datetime
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SUITE = 'window-manager'
+CASES = ('reference/desktop-scale-1', 'reference/desktop-scale-2')
+VIGIL_CANDIDATES = Path.home() / 'Library/Application Support/Vigil/breenix/screens/candidates'
+
+
+def looks(serial):
+    """The look each reference case reports."""
+    found = {}
+    for case, name in re.findall(rf'^SUITE {SUITE} VALUE ({"|".join(map(re.escape, CASES))}) look-([a-z]+)=1bool$',
+                                 serial, re.M):
+        if found.setdefault(case, name) != name:
+            raise ValueError(f'{case} reports two looks')
+    return found
+
+
+def verdict(serial):
+    """Both reference cases passed, and the look they agree on."""
+    for case in CASES:
+        if not re.search(rf'^SUITE {SUITE} CASE {re.escape(case)} PASS ', serial, re.M):
+            failed = re.search(rf'^SUITE {SUITE} CASE {re.escape(case)} (?:FAIL|SKIP) .*$', serial, re.M)
+            raise ValueError(f'{case} did not pass: {failed.group(0) if failed else "no result"}')
+    reported = looks(serial)
+    names = {reported.get(case) for case in CASES}
+    if None in names or len(names) != 1:
+        raise ValueError(f'the reference cases do not report one look: {reported}')
+    for case in CASES:
+        if not re.search(rf'^SUITE {SUITE} SCREEN {re.escape(case)} end sha256=[0-9a-f]{{64}} ', serial, re.M):
+            raise ValueError(f'{case} took no end picture')
+    return names.pop()
+
+
+def record(args):
+    stamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')
+    out = (args.out or Path(os.environ.get('TMPDIR', '/tmp')) / 'breenix-ui-refs' / stamp).resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    serial, disk = out / 'serial.txt', out / 'capture.img'
+    commit = subprocess.check_output(['git', '-C', str(ROOT), 'rev-parse', 'HEAD'], text=True).strip()
+    dirty = subprocess.check_output(['git', '-C', str(ROOT), 'status', '--porcelain', '--untracked-files=no'],
+                                    text=True).strip()
+    if dirty:
+        raise ValueError('commit the tree first: the candidates name the commit they were captured at')
+    boot = [str(ROOT / 'scripts/boot-interactive.sh'), '--mode', 'suite', '--suite', SUITE,
+            '--case', 'reference', '--gpu-gl', '--no-display', '--screen-capture', str(disk),
+            '--serial-log', str(serial)]
+    if args.no_build:
+        boot.append('--no-build')
+    print(f'==> ui-refs: booting the reference cases at {commit[:12]} into {out}', flush=True)
+    with open(out / 'boot.log', 'wb') as log:
+        code = subprocess.run(boot, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT).returncode
+    text = serial.read_text(encoding='utf-8', errors='replace') if serial.exists() else ''
+    look = verdict(text)
+    print(f'==> ui-refs: boot exit {code}; both cases passed in look {look}', flush=True)
+    gallery = args.gallery or VIGIL_CANDIDATES
+    exported = subprocess.run([sys.executable, str(ROOT / 'tools/screen-gallery/export.py'), str(disk), str(serial),
+                               '--boot-id', f'ui-refs-{stamp}', '--commit', commit,
+                               '--cases', ','.join(f'{SUITE}:{case}:end' for case in CASES),
+                               '--output', str(gallery)], capture_output=True, text=True)
+    if exported.returncode != 0:
+        raise ValueError(f'export failed: {exported.stderr.strip()}')
+    candidates = Path(exported.stdout.strip().splitlines()[-1])
+    (out / 'look.txt').write_text(look + '\n', encoding='utf-8')
+    (out / 'candidates.txt').write_text(f'{candidates}\n', encoding='utf-8')
+    print(f'candidates {candidates}')
+    print(f'look {look}')
+    print(f'next: decide them, then scripts/ui-refs approve {candidates / "manifest.json"} DECISIONS --look {look}')
+    return 0
+
+
+def approve(args):
+    return subprocess.run([sys.executable, str(ROOT / 'scripts/screens/approve.py'), '--target', 'arm64',
+                           '--look', args.look, str(args.candidates), str(args.decisions)]).returncode
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest='command', required=True)
+    rec = sub.add_parser('record', help='boot the reference cases and export their pictures as candidates')
+    rec.add_argument('--out', type=Path, help='run folder (default: a new folder under $TMPDIR/breenix-ui-refs)')
+    rec.add_argument('--gallery', type=Path, help="candidates folder (default: Vigil's)")
+    rec.add_argument('--no-build', action='store_true', help='boot the kernel and disk already built')
+    app = sub.add_parser('approve', help='import decisions on recorded candidates into the screens table')
+    app.add_argument('candidates', type=Path, help="the candidates' manifest.json")
+    app.add_argument('decisions', type=Path, help='the decision file for those candidates')
+    app.add_argument('--look', required=True, choices=('current', 'fixture', 'alt'))
+    args = parser.parse_args()
+    try:
+        return record(args) if args.command == 'record' else approve(args)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        print(f'ui-refs: {error}', file=sys.stderr)
+        return 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

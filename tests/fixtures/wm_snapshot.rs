@@ -50,7 +50,7 @@ mod wm_checks {
     FRONT
     pub fn desktop(_: &(), _: [u64;2], _: [u64;2], _:u32, _: [u32;2], _:usize)->Result<(),String> { Ok(()) }
     pub fn entry(_: &super::libbui::tree::Tree, _: &str, _:u32)->Result<(),String> { Ok(()) }
-    pub fn screen(_: super::Frame, _:u32, _:usize)->Result<(),String> { Ok(()) }
+    pub fn screen(_: super::Frame, _: &(), _: [u64;2], _:u32, _:usize)->Result<(),String> { Ok(()) }
 }
 struct Window { pixel_gen:u64 }
 fn generation(id:u64)->u64 { STATE.with(|s| if id==143 {s.borrow().generation} else {5}) }

@@ -53,15 +53,6 @@ const WIN_H: u32 = 400;
 const TAB_BAR_H: i32 = 20;
 const READ_CHUNK: usize = 4096;
 
-// Colors
-const BG: Color = Color::rgb(30, 30, 40);
-const TEXT_NORMAL: Color = Color::rgb(204, 204, 204);
-const TEXT_LINE_NUM: Color = Color::rgb(100, 100, 120);
-const STATUS_BG: Color = Color::rgb(50, 50, 60);
-const STATUS_FG: Color = Color::rgb(180, 180, 200);
-const FOLLOW_COLOR: Color = Color::rgb(100, 200, 100);
-const NOT_FOUND_COLOR: Color = Color::rgb(200, 100, 100);
-
 // Linux key codes for arrow keys and navigation
 const KEY_UP: u32 = breengel::keys::UP;
 const KEY_DOWN: u32 = breengel::keys::DOWN;
@@ -197,9 +188,10 @@ fn render(
         }
     };
     let w = fb.width() as i32;
+    let colors = &Theme::active().log;
     let mut text = Text { lines: Vec::new() };
 
-    fb.clear(BG);
+    fb.clear(colors.back);
     tab_bar.draw(fb, theme);
 
     let layout = &fonts.layout;
@@ -207,12 +199,12 @@ fn render(
     let char_w = layout.text.cell_w as usize;
     let pad = layout.text.px(2) as usize;
 
-    let content_y = layout.content_y;
-    let content_h = (layout.status_y - content_y).max(0);
+    let content = layout.content;
+    let (left, right) = (content.x as usize, (content.x + content.w) as usize);
     let visible_lines = layout.visible;
 
-    // Line number gutter width: 5 chars + 1 space
-    let gutter_w = 6 * char_w;
+    // The lines start past the line numbers: 5 chars + 1 space
+    let line_x = left + 6 * char_w;
 
     let selected = tab_bar.selected();
     let tab = &tabs[selected];
@@ -221,13 +213,13 @@ fn render(
         let msg = format!("Waiting for {}", tab.path);
         let msg = msg.as_bytes();
         let msg_x = (w as usize).saturating_sub(msg.len() * char_w) / 2;
-        let msg_y = content_y as usize + content_h as usize / 2;
-        text.draw_text(msg, msg_x, msg_y, NOT_FOUND_COLOR);
+        let msg_y = (content.y + content.h / 2) as usize;
+        text.draw_text(msg, msg_x, msg_y, colors.missing);
     } else if tab.line_count() == 0 {
         let msg = b"(empty)";
         let msg_x = (w as usize).saturating_sub(msg.len() * char_w) / 2;
-        let msg_y = content_y as usize + content_h as usize / 2;
-        text.draw_text(msg, msg_x, msg_y, TEXT_LINE_NUM);
+        let msg_y = (content.y + content.h / 2) as usize;
+        text.draw_text(msg, msg_x, msg_y, colors.line_number);
     } else {
         for i in 0..visible_lines {
             let line_idx = tab.view.offset + i;
@@ -239,26 +231,26 @@ fn render(
             // Line number
             let mut num_buf = [b' '; 5];
             format_line_number(&mut num_buf, tab.tail.line_number(line_idx));
-            text.draw_text(&num_buf, pad, y, TEXT_LINE_NUM);
+            text.draw_text(&num_buf, left, y, colors.line_number);
 
             // Line content, truncated to fit
-            if tab.view.matched == Some(line_idx) { shapes::fill_rect(fb, 0, y as i32, w, line_h as i32, Color::rgb(80, 70, 35)); }
+            if tab.view.matched == Some(line_idx) { shapes::fill_rect(fb, content.x, y as i32, content.w, line_h as i32, colors.matched); }
             let line = tab.line_bytes(line_idx);
-            let max_chars = ((w as usize).saturating_sub(gutter_w)) / char_w;
+            let max_chars = right.saturating_sub(line_x) / char_w;
             let display_len = line.len().min(max_chars);
             if display_len > 0 {
-                text.draw_text(&line[..display_len], gutter_w, y, TEXT_NORMAL);
+                text.draw_text(&line[..display_len], line_x, y, colors.text);
             }
         }
     }
 
     // Status bar
     let status_y = layout.status_y;
-    shapes::fill_rect(fb, 0, status_y, w, layout.status_h, STATUS_BG);
+    shapes::fill_rect(fb, 0, status_y, w, layout.status_h, colors.status_back);
 
     let search_text = format!("/{}", tab.view.draft());
     let path_bytes = if tab.view.editing { search_text.as_bytes() } else { tab.path.as_bytes() };
-    text.draw_text(path_bytes, 2 * pad, status_y as usize + pad, STATUS_FG);
+    text.draw_text(path_bytes, left, status_y as usize + pad, colors.status_text);
 
     let mut info_buf = [0u8; 40];
     let info_len = format_line_info(
@@ -267,12 +259,12 @@ fn render(
         tab.tail.line_number(tab.line_count()).saturating_sub(1),
     );
     let info_x = (w as usize / 2).saturating_sub(info_len * char_w / 2);
-    text.draw_text(&info_buf[..info_len], info_x, status_y as usize + pad, STATUS_FG);
+    text.draw_text(&info_buf[..info_len], info_x, status_y as usize + pad, colors.status_text);
 
     if tab.view.follow {
         let label = b"[FOLLOW]";
-        let label_x = (w as usize).saturating_sub(label.len() * char_w + 2 * pad);
-        text.draw_text(label, label_x, status_y as usize + pad, FOLLOW_COLOR);
+        let label_x = right.saturating_sub(label.len() * char_w);
+        text.draw_text(label, label_x, status_y as usize + pad, colors.follow);
     }
     text.finish(fb, fonts);
 }
@@ -360,7 +352,7 @@ fn main() {
     let layout = Layout::new(ttf_font.as_ref(), font_size, ui_scale as u32, win.width() as i32, win.height() as i32);
     let mut fonts = FontState { ttf: ttf_font, size: font_size, layout };
 
-    let mut theme = Theme::dark();
+    let mut theme = *Theme::active();
     theme.use_bitmap_font = true;
 
     let tab_rect = Rect::new(0, 0, win.width() as i32 / ui_scale, TAB_BAR_H);
