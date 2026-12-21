@@ -17,7 +17,7 @@ import unittest
 
 
 REPOSITORY = Path(__file__).resolve().parents[1]
-# Breenix's rules until the cut; Wonderland's tree has none.
+# Breenix's rules until the cut. Wonderland's tree has no rules file.
 RULES = REPOSITORY / "scripts/wonderland.tsv"
 TRACKED = set(subprocess.check_output(["git", "ls-files", "-z", "--", "*Cargo.lock"],
                                       cwd=REPOSITORY, text=True).split("\0"))
@@ -58,7 +58,7 @@ SOURCE_INCLUDE = re.compile(
 # Comments and literals, whose braces and brackets are not Rust's.
 UNCODE = re.compile(r'//[^\n]*|/\*.*?\*/|\bb?r(#*)".*?"\1|b?"(?:\\.|[^\\"])*"'
                     r"|b?'(?:\\.|[^\\'\n])'", re.S)
-# The hosts that build a standalone tool's dependencies, never with cfg(test).
+# The hosts that build a standalone tool's dependencies, without cfg(test).
 HOSTS = ("macos", "linux", "freebsd")
 
 
@@ -296,7 +296,7 @@ class StandaloneToolsTest(unittest.TestCase):
 
     def test_dependency_includes_outside_host_builds_are_left_out(self):
         # breplay builds a dependency's library for macOS, Linux, and FreeBSD,
-        # never its tests, examples, or Breenix code. A gate the scan cannot
+        # but not its tests, examples, or Breenix code. A gate the scan cannot
         # read counts as built.
         x = "../../../../libs/x/"
         harness = (
