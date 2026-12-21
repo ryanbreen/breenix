@@ -8,3 +8,4 @@ overlay	unsupported	keyboard
 bad-map	unsupported	keyboard
 xkb	run	unprivileged
 binary	run	unprivileged
+not-console	run	unprivileged

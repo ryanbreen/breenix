@@ -7,3 +7,4 @@ reset	unsupported	console
 byte-map	unsupported	console
 double	unsupported	console
 bad-map	unsupported	console
+not-console	run	unprivileged

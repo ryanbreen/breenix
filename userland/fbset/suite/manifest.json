@@ -84,7 +84,7 @@
       },
       "timeout_ms": 10000
     },
-    {"id": "missing-device", "argv": ["-fb", "absent"], "source": "gnu"},
-    {"id": "not-framebuffer", "argv": ["-fb", "/dev/null"], "source": "gnu"}
+    {"id": "missing-device", "argv": ["-fb", "absent"], "source": "gnu", "env": {"BTEST_ROOT": "1"}},
+    {"id": "not-framebuffer", "argv": ["-fb", "/dev/null"], "source": "gnu", "env": {"BTEST_ROOT": "1"}}
   ]
 }

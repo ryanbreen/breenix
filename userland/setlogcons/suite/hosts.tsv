@@ -1,3 +1,4 @@
 select	unsupported	console
 follow	unsupported	console
 overflow	unsupported	console
+not-console	run	unprivileged

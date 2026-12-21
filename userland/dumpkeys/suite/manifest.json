@@ -6,6 +6,6 @@
   "cases": [
     {"id":"long","argv":["-l"],"source":"manual","env":{"BTEST_ROOT":"1"}},
     {"id":"compose","argv":["-d"],"source":"manual","env":{"BTEST_ROOT":"1","BTEST_KEYBOARD":"compose"}},
-    {"id": "not-console", "argv": ["-C", "/dev/null"], "source": "gnu"}
+    {"id": "not-console", "argv": ["-C", "/dev/null"], "source": "gnu", "env": {"BTEST_ROOT": "1"}}
   ]
 }

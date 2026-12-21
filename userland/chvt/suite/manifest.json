@@ -11,6 +11,6 @@
     {"id": "chvt-switches", "argv": [], "source": "manual", "env": {"BTEST_ROOT": "1", "BTEST_VT": "console"}, "timeout_ms": 15000},
     {"id": "chvt-waits", "argv": [], "source": "manual", "env": {"BTEST_ROOT": "1", "BTEST_VT": "console"}, "timeout_ms": 15000},
     {"id": "chvt-bad-number", "argv": [], "source": "manual", "env": {"BTEST_ROOT": "1", "BTEST_VT": "console"}, "timeout_ms": 15000},
-    {"id": "not-console", "argv": ["-C", "/dev/null", "2"], "source": "gnu"}
+    {"id": "not-console", "argv": ["-C", "/dev/null", "2"], "source": "gnu", "env": {"BTEST_ROOT": "1"}}
   ]
 }

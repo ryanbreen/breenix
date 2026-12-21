@@ -5,3 +5,4 @@ extra	unsupported	console
 chvt-switches	unsupported	console
 chvt-waits	unsupported	console
 chvt-bad-number	unsupported	console
+not-console	run	unprivileged

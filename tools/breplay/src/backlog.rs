@@ -170,6 +170,27 @@ fn core_suites_declare_their_reasons() {
 }
 
 #[test]
+fn privileged_suites_mark_every_case() {
+    // btest refuses a suite in which BTEST_ROOT=1 covers only some cases,
+    // so a host case added to a privileged suite must carry it too.
+    let mut mixed = Vec::new();
+    for entry in fs::read_dir("../../userland").unwrap() {
+        let name = entry.unwrap().file_name().into_string().unwrap();
+        if !Path::new("../../userland").join(&name).join("suite/manifest.json").is_file() {
+            continue;
+        }
+        let (_, suite) = suite(&name);
+        let root = |c: &&Case| c.env.get("BTEST_ROOT").is_some_and(|v| v == "1");
+        let count = suite.cases.iter().filter(root).count();
+        if count != 0 && count != suite.cases.len() {
+            mixed.extend(suite.cases.iter().filter(|c| !root(c)).map(|c| format!("{name} {}", c.id)));
+        }
+    }
+    mixed.sort();
+    assert!(mixed.is_empty(), "unprivileged cases in privileged suites:\n{}", mixed.join("\n"));
+}
+
+#[test]
 fn root_suite_case_keeps_the_host_name() {
     // The query stands in for uname(2), so this test renames no host.
     let name = std::cell::RefCell::new(OsString::from("before"));

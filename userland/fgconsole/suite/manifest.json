@@ -8,6 +8,6 @@
     {"id": "next", "argv": ["-n", "-C", "/dev/tty0"], "source": "manual", "env": {"BTEST_ROOT": "1", "BTEST_VT": "next"}},
     {"id": "bad-option", "argv": [{"hex": "2d2dfe"}], "source": "manual", "env": {"BTEST_ROOT": "1", "BTEST_VT": "unchanged"}},
     {"id": "bad-path", "argv": [{"hex": "2d43ff"}], "source": "gnu", "env": {"BTEST_ROOT": "1", "BTEST_VT": "unchanged"}},
-    {"id": "not-console", "argv": ["-C", "/dev/null"], "source": "gnu"}
+    {"id": "not-console", "argv": ["-C", "/dev/null"], "source": "gnu", "env": {"BTEST_ROOT": "1"}}
   ]
 }
