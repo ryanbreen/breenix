@@ -56,6 +56,19 @@ class Repair(unittest.TestCase):
         self.assertIn(b"Size of extra inode fields: 32", stat)
         self.assertIn(b"(0-11):8-19, (IND):20, (12-19):21-28\nTOTAL: 21", stat)
 
+    def test_plain_listing(self):
+        image = bytearray(self.original)
+        pos = 7 * 1024
+        for name, length in [(b".", 12), (b"..", 12), (b"lost+found", 20),
+                             (b"file", 12), (b"link", 12), (b"sub", 956)]:
+            image[pos:pos + 8] = bytes([2, 0, 0, 0, length % 256, length // 256, len(name), 2])
+            image[pos + 8:pos + 8 + len(name)] = name
+            pos += length
+        self.disk.write_bytes(image)
+        self.assertEqual(self.command("debugfs", "-R", "ls /", "disk"),
+                         b" 2  (12) .    2  (12) ..    2  (20) lost+found    2  (12) file   \n"
+                         b" 2  (12) link    2  (956) sub   \n")
+
     def test_undo_and_mismatch(self):
         self.command("debugfs", "-w", "-z", "log", "-R", b"set_super_value volume_name A\xff", "disk")
         changed = self.disk.read_bytes()

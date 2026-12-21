@@ -62,7 +62,7 @@ impl Disk {
         }
         Ok(blocks)
     }
-    fn entries(&self, f: &mut File, n: usize) -> Result<Vec<(usize, Vec<u8>)>> {
+    fn entries(&self, f: &mut File, n: usize) -> Result<Vec<(usize, Vec<u8>, usize)>> {
         let inode = self.inode(f, n)?;
         if word(&inode, 0) >> 12 != 4 {
             return Err(Error::other("not a directory"));
@@ -85,7 +85,7 @@ impl Disk {
                 }
                 let ino = long(&b, i);
                 if ino > 0 {
-                    result.push((ino, b[i + 8..i + 8 + len].to_vec()))
+                    result.push((ino, b[i + 8..i + 8 + len].to_vec(), rec))
                 }
                 i += rec;
             }
@@ -101,7 +101,7 @@ impl Disk {
             n = self
                 .entries(f, n)?
                 .into_iter()
-                .find(|(_, v)| v == name)
+                .find(|(_, v, _)| v == name)
                 .ok_or_else(|| Error::other("file not found"))?
                 .0;
         }
@@ -249,17 +249,25 @@ impl Session {
             b"ls"=>{
                 let path=rest.iter().find(|s|!s.starts_with(b"-")).copied().unwrap_or(b"");
                 let n=d.resolve(f,self.cwd,path)?;
-                for (ino,name) in d.entries(f,n)?{
-                    let b=d.inode(f,ino)?;
-                    let mode=word(&b,0);
+                let mut column=0;
+                for (ino,name,rec) in d.entries(f,n)?{
                     if rest.contains(&b"-p".as_slice()){
+                        let b=d.inode(f,ino)?;
+                        let mode=word(&b,0);
                         write!(out,"/{ino}/{mode:06o}/{}/{}/",word(&b,2),word(&b,24))?;
                         out.write_all(&name)?;
                         write!(out,"/")?;
                         if mode>>12!=4{write!(out,"{}",long(&b,4))?}
                         writeln!(out,"/")?;
                     }else{
-                        write!(out," {ino}  ({}) ",match mode>>12{4=>2,8=>1,10=>7,_=>0})?;
+                        let prefix=format!(" {ino}  ({rec}) ");
+                        let width=prefix.len()+name.len()+3;
+                        if column!=0 && column+width>80{
+                            writeln!(out)?;
+                            column=0;
+                        }
+                        column+=width;
+                        out.write_all(prefix.as_bytes())?;
                         out.write_all(&name)?;
                         write!(out,"   ")?;
                     }
