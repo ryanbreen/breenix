@@ -597,15 +597,15 @@ class WonderlandImportTest(unittest.TestCase):
 
         result = pin(first)
         self.assertEqual(result.returncode, 0, result.stderr)
-        # Wonderland renames a function in its copy, and the new pin leaves Breenix's behind.
+        # Wonderland renames a function in its copy: the import refuses that pin (D10), so
+        # Breenix stays at the first.
         write(self.wonderland, {"scripts/safety.py": shared.replace("def check", "def verify")})
         renamed = commit_all(self.wonderland)
-        result = pin(renamed)
+        result = tool(self.breenix, "--commit", renamed, "--repo", self.wonderland)
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn(f"scripts/safety.py differs from Wonderland's copy at {renamed[:12]}".encode(),
                       result.stderr)
         # The other direction: Breenix renames it in its copy, at the first pin.
-        self.assertEqual(pin(first).returncode, 0)
         write(self.breenix, {"scripts/safety.py": shared.replace("def check", "def verify")})
         commit_all(self.breenix)
         result = tool(self.breenix, "--check", "--repo", self.wonderland)
@@ -615,12 +615,52 @@ class WonderlandImportTest(unittest.TestCase):
         write(self.breenix, {"scripts/safety.py": "def probe():\n\ndef check():\n    return 1\n"})
         commit_all(self.breenix)
         self.assertEqual(tool(self.breenix, "--check", "--repo", self.wonderland).returncode, 0)
-        # A copies row whose file the pinned commit lacks fails too.
+        # A copies row whose file the commit lacks fails too.
         git(self.wonderland, "rm", "-q", "scripts/safety.py")
         gone = commit_all(self.wonderland)
-        result = pin(gone)
+        result = tool(self.breenix, "--commit", gone, "--repo", self.wonderland)
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn(f"scripts/safety.py is not in Wonderland's {gone[:12]}".encode(), result.stderr)
+
+    def test_commit_refuses_a_wonderland_commit_whose_copy_differs(self):
+        # D10: --commit checked no shared copy, so a copy changed on one side passed the
+        # pin step and the guard without --repo. The import compares each copies row's file
+        # at the commit it pins with Breenix's HEAD and refuses before writing anything.
+        shared = "PROBES = {}\nPROBES['probe'] = 'tools/tool'  # wonderland: cut\nprint(PROBES)\n"
+        source, copy = "libs/libbreenix/src/anchors.der", "userland/cat/tests/data/anchors.der"
+        self.carve([("copies", "scripts/safety.py"), ("copies", copy, source)],
+                   {"scripts/safety.py": shared, source: b"der\n", copy: b"der\n"})
+        commit_all(self.breenix)
+        write(self.wonderland, {"scripts/safety.py": shared, copy: b"der\n"})
+        agreed = commit_all(self.wonderland)
+        result = tool(self.breenix, "--commit", agreed, "--repo", self.wonderland)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(b"scripts/safety.py has 1 line marked `wonderland: cut`", result.stdout)
+        pinned = commit_all(self.breenix)
+
+        def refused(commit, message):
+            result = tool(self.breenix, "--commit", commit, "--repo", self.wonderland)
+            self.assertEqual(result.returncode, 1, result.stdout)
+            self.assertIn(message, result.stderr)
+            self.assertEqual(self.status(), "")
+            self.assertEqual(git(self.breenix, "rev-parse", "HEAD").decode().strip(), pinned)
+
+        # Wonderland edits its copy outside the roots, with a change to an imported file
+        # beside it, so a refusal that came after the writes would show.
+        git(self.wonderland, "switch", "-q", "-c", "edit-copy", agreed)
+        write(self.wonderland, {"scripts/safety.py": shared + "print(2)\n",
+                                "userland/NOTICE": "changed\n"})
+        edited = commit_all(self.wonderland)
+        refused(edited, f"scripts/safety.py differs from Wonderland's copy at {edited[:12]}".encode())
+        # Wonderland edits its copy under a root, which must equal its Breenix source.
+        git(self.wonderland, "switch", "-q", "-c", "edit-source-copy", agreed)
+        write(self.wonderland, {copy: b"new\n"})
+        edited = commit_all(self.wonderland)
+        refused(edited, f"{source} differs from Wonderland's copy at {edited[:12]} ({copy})".encode())
+        # Breenix edits its copy alone: the pin it already has no longer imports.
+        write(self.breenix, {"scripts/safety.py": shared + "print(3)\n"})
+        pinned = commit_all(self.breenix)
+        refused(agreed, f"scripts/safety.py differs from Wonderland's copy at {agreed[:12]}".encode())
 
     def test_guard_lets_breenix_delete_marked_lines_only_whole_and_counts_them(self):
         # DEV-605(2)(a): a marked line is Wonderland's, and Breenix's copy may delete it
@@ -650,12 +690,15 @@ class WonderlandImportTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(f"scripts/safety.py has 2 lines marked `wonderland: cut` at Wonderland's "
                       f"{commit[:12]}; Breenix's copy deletes them".encode(), result.stdout)
-        # A marked line whose first part Breenix's copy keeps, split at a form feed, differs.
+        # A marked line whose first part Breenix's copy keeps, split at a form feed, differs,
+        # and the import refuses that pin (D10).
         marked = shared.replace("    return 'tools/tool'", "    return 2\f'tools/tool'")
         write(self.breenix, {"scripts/safety.py": "def probe():\n    return 2\f\ndef check():\n"
                                                   "    return 1\n"})
         commit_all(self.breenix)
-        commit, result = pin(marked)
+        write(self.wonderland, {"scripts/safety.py": marked})
+        commit = commit_all(self.wonderland)
+        result = tool(self.breenix, "--commit", commit, "--repo", self.wonderland)
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn(f"scripts/safety.py differs from Wonderland's copy at {commit[:12]}".encode(),
                       result.stderr)
