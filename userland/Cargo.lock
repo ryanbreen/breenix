@@ -3349,6 +3349,7 @@ dependencies = [
 name = "nohup"
 version = "0.1.4"
 dependencies = [
+ "bu-quote",
  "bu-run",
  "bu-sys",
 ]

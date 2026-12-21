@@ -51,12 +51,12 @@
         "/bin/sh",
         "-s"
       ],
-      "source": "manual"
+      "source": "gnu"
     },
     {
       "id": "inherit-ignore",
       "argv": ["--ignore-signal=PIPE", "env", "nice", "-n0", "nohup", "/bin/sh", "-s"],
-      "source": "manual"
+      "source": "gnu"
     },
     {
       "id": "inherit-default",
@@ -71,6 +71,8 @@
       ],
       "source": "gnu"
     },
-    {"id": "raw-bytes", "argv": ["-i", {"hex": "583d61ff62e9"}], "source": "gnu"}
+    {"id": "raw-bytes", "argv": ["-i", {"hex": "583d61ff62e9"}], "source": "gnu"},
+    {"id": "missing-command", "argv": ["no-such-command"], "source": "manual"},
+    {"id": "bad-option", "argv": ["--bogus"], "source": "manual"}
   ]
 }

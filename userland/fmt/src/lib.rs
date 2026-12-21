@@ -118,12 +118,28 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     let mut failed = false;
     let result = bu_diag::stdout(|out| {
         for path in parsed.operands {
-            if let Some(input) = diag.input_result(path, bu_io::input(path), &mut failed) {
-                let result = opts.fill(input, out);
-                if result.as_ref().is_err_and(bu_diag::is_write_error) {
-                    return result;
+            let input = match bu_io::input(path) {
+                Ok(input) => input,
+                Err(e) => {
+                    failed = true;
+                    diag.error(
+                        format_args!(
+                            "cannot open {} for reading: {}",
+                            bu_quote::diagnostic(path),
+                            bu_diag::file_error(&e)
+                        ),
+                        1,
+                    );
+                    continue;
                 }
-                diag.input_result(path, result, &mut failed);
+            };
+            let result = opts.fill(input, out);
+            if result.as_ref().is_err_and(bu_diag::is_write_error) {
+                return result;
+            }
+            if result.is_err() {
+                failed = true;
+                diag.error("read error", 1);
             }
         }
         Ok(())

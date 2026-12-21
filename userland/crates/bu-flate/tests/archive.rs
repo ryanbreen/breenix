@@ -1,4 +1,17 @@
 use bu_flate::{unzip, Work};
+
+#[test]
+fn first_member_consumes_the_whole_zip64_descriptor() {
+    let mut input = &include_bytes!("../../../zip/suite/golden/stream.out")[..];
+    let mut out = Vec::new();
+    bu_flate::first_member(&mut input, &mut out, &mut Work::default()).unwrap();
+    assert_eq!(
+        out,
+        include_bytes!("../../../zip/suite/inputs/stream.in").as_slice()
+    );
+    assert!(input.starts_with(b"PK\x01\x02"));
+}
+
 #[test]
 fn zip_descriptor_and_directory_must_match_the_stream() {
     // APPNOTE 4.3.9 and 4.3.12. Change a compressed length byte,

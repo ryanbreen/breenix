@@ -58,9 +58,31 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     }
     match run(parsed) {
         Ok(status) => ExitCode::from(status),
-        Err(e) => diag.error(e, 2),
+        Err(e) => match e.get_ref().and_then(|e| e.downcast_ref::<Usage>()) {
+            Some(Usage(reason)) => {
+                let mut err = io::stderr().lock();
+                let _ = err
+                    .write_all(b"sdiff: ")
+                    .and_then(|_| err.write_all(reason.as_encoded_bytes()))
+                    .and_then(|_| {
+                        err.write_all(b"\nsdiff: Try 'sdiff --help' for more information.\n")
+                    });
+                ExitCode::from(2)
+            }
+            None => diag.error(e, 2),
+        },
     }
 }
+
+/// A usage error. The operand keeps its exact bytes.
+#[derive(Debug)]
+struct Usage(OsString);
+impl std::fmt::Display for Usage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", bu_diag::option_value(&self.0))
+    }
+}
+impl std::error::Error for Usage {}
 
 use std::{
     ffi::OsStr,
@@ -164,20 +186,65 @@ fn run(p: Parsed) -> io::Result<u8> {
             _ => unreachable!(),
         }
     }
+    let usage = |reason: &str, operand: &OsStr| {
+        let mut message = OsString::from(reason);
+        message.push(" '");
+        message.push(operand);
+        message.push("'");
+        io::Error::other(Usage(message))
+    };
     let [a, b] = p.operands.as_slice() else {
-        return Err(io::Error::other("expected two files"));
+        return Err(match p.operands.as_slice() {
+            [] => usage("missing operand after", OsStr::new("sdiff")),
+            [only] => usage("missing operand after", only),
+            [_, _, extra, ..] => usage("extra operand", extra),
+            _ => unreachable!(),
+        });
     };
-    let read = |path: &OsStr| -> io::Result<Vec<u8>> {
-        if path == "-" {
-            let mut v = Vec::new();
-            bu_sys::stdin()?.read_to_end(&mut v)?;
-            Ok(v)
-        } else {
-            fs::read(path)
+    let complain = |path: &OsStr, e: &io::Error| {
+        let mut err = io::stderr().lock();
+        let _ = err
+            .write_all(b"diff: ")
+            .and_then(|_| err.write_all(path.as_encoded_bytes()))
+            .and_then(|_| writeln!(err, ": {}", bu_diag::file_error(e)));
+    };
+    // The reference's diff opens both files before reading either, and names
+    // each one it cannot open, so a missing file leaves stdin unread. '-'
+    // on both sides is one input compared with itself.
+    let mut opened = Vec::new();
+    for path in [a, b] {
+        if *path == "-" {
+            opened.push(None);
+            continue;
         }
-    };
-    let a_data = read(a)?;
-    let b_data = read(b)?;
+        match File::open(path) {
+            Ok(file) => opened.push(Some(file)),
+            Err(e) => complain(path, &e),
+        }
+    }
+    if opened.len() < 2 {
+        return Ok(2);
+    }
+    let mut data = [Vec::new(), Vec::new()];
+    let mut stdin_read = false;
+    for (i, (path, file)) in [a, b].into_iter().zip(opened).enumerate() {
+        let result = match file {
+            Some(mut file) => file.read_to_end(&mut data[i]).map(drop),
+            None if stdin_read => {
+                data[i] = data[0].clone();
+                Ok(())
+            }
+            None => {
+                stdin_read = true;
+                bu_sys::stdin().and_then(|mut input| input.read_to_end(&mut data[i]).map(drop))
+            }
+        };
+        if let Err(e) = result {
+            complain(path, &e);
+            return Ok(2);
+        }
+    }
+    let [a_data, b_data] = data;
     let mut out = io::stdout().lock();
     if !text && (a_data.contains(&0) || b_data.contains(&0)) {
         if a_data == b_data {

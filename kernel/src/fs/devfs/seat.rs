@@ -1,0 +1,180 @@
+//! `/dev/seat0`, the console seat (`docs/users/design.md`, section 2).
+//!
+//! The display, the first mode set, the compositor claim, the input event
+//! reader and sound admit root, as they did before the seat, and a caller that may
+//! read and write this node under its current owner and mode. Only root
+//! changes the owner and mode, as for a virtual terminal. `input_abi::seat::ASSIGN`
+//! gives the seat to an account and, in the same call, takes back the rights
+//! non-root processes hold through it: the compositor claim ends, each
+//! non-root display owner is popped, each input reader opened before it
+//! reads end of file, and the sound stream is stopped.
+//!
+//! A right is checked when it is taken, and checked again once it is held
+//! (`Admission::holds`): an assignment raises the generation before it takes
+//! anything back, so a caller admitted before the assignment either is found
+//! by the revocation or finds the new generation and gives the right up.
+
+use crate::fs::permissions::Credentials;
+use crate::syscall::errno::{EINVAL, EPERM};
+use core::sync::atomic::{AtomicU64, Ordering};
+use crate::sync::SpinLock;
+
+/// The seat's owner, group and permission bits: root's at 0600 until root
+/// assigns it.
+static METADATA: SpinLock<(u32, u32, u32)> = SpinLock::new((0, 0, 0o600));
+
+/// Raised by each change of owner, before the revocation runs.
+static GENERATION: AtomicU64 = AtomicU64::new(0);
+
+/// What the seat granted a caller when it took a right.
+#[derive(Clone, Copy, Debug)]
+pub struct Admission {
+    root: bool,
+    generation: u64,
+}
+
+impl Admission {
+    /// Whether the right is still the caller's: root's stays root's, and the
+    /// seat owner's lasts until the seat changes hands.
+    pub fn holds(&self) -> bool {
+        self.root || GENERATION.load(Ordering::SeqCst) == self.generation
+    }
+
+    /// Whether root granted it.
+    pub fn root(&self) -> bool {
+        self.root
+    }
+}
+
+/// The node's attributes, which open, stat and access checks read.
+pub fn attrs() -> crate::fs::attrs::InodeAttrs {
+    let (uid, gid, mode) = *METADATA.lock();
+    crate::fs::attrs::InodeAttrs::new(0o020000 | mode, uid, gid)
+}
+
+/// Whether `cred` may use the seat's devices: root, or a caller that may read
+/// and write `/dev/seat0`.
+pub fn admit(cred: &Credentials) -> Option<Admission> {
+    let metadata = METADATA.lock();
+    let generation = GENERATION.load(Ordering::SeqCst);
+    let (uid, gid, mode) = *metadata;
+    let attrs = crate::fs::attrs::InodeAttrs::new(0o020000 | mode, uid, gid);
+    if cred.privileged() {
+        Some(Admission { root: true, generation })
+    } else if cred.may(attrs, 6) {
+        Some(Admission { root: false, generation })
+    } else {
+        None
+    }
+}
+
+/// `admit` for the calling process's effective credentials.
+pub fn admit_current() -> Option<Admission> {
+    Credentials::current(false).ok().and_then(|cred| admit(&cred))
+}
+
+/// chmod and chown on the seat: root only. A change of owner or group takes
+/// back what the seat granted, as `ASSIGN` does; a change of mode decides who
+/// may take a right next.
+pub fn change_metadata(mode: Option<u32>, owner: Option<(u32, u32)>, cred: &Credentials) -> Result<(), u64> {
+    if !cred.privileged() {
+        return Err(EPERM as u64);
+    }
+    if let Some(mode) = mode {
+        METADATA.lock().2 = mode & 0o7777;
+    }
+    if let Some((uid, gid)) = owner {
+        let (old_uid, old_gid, mode) = *METADATA.lock();
+        let uid = if uid == u32::MAX { old_uid } else { uid };
+        let gid = if gid == u32::MAX { old_gid } else { gid };
+        if (uid, gid) != (old_uid, old_gid) {
+            reassign(uid, gid, mode);
+        }
+    }
+    Ok(())
+}
+
+/// ioctl on `/dev/seat0`.
+pub fn ioctl(request: u64, arg: u64) -> Result<u64, u64> {
+    if request != input_abi::seat::ASSIGN {
+        return Err(crate::syscall::errno::ENOTTY as u64);
+    }
+    let cred = Credentials::current(false)?;
+    if !cred.privileged() {
+        return Err(EPERM as u64);
+    }
+    let assign: input_abi::seat::Assign = crate::syscall::userptr::copy_from_user(arg as *const _)?;
+    if assign.uid == u32::MAX || assign.gid == u32::MAX {
+        return Err(EINVAL as u64);
+    }
+    reassign(assign.uid, assign.gid, 0o600);
+    Ok(0)
+}
+
+/// Give the seat to `uid` and `gid` at `mode`, then take back the rights
+/// non-root processes hold through it.
+fn reassign(uid: u32, gid: u32, mode: u32) {
+    {
+        let mut metadata = METADATA.lock();
+        *metadata = (uid, gid, mode);
+        GENERATION.fetch_add(1, Ordering::SeqCst);
+    }
+    crate::window::ops::seat_revoked();
+    revoke_display();
+    crate::input::stream::seat_revoked();
+    stop_sound();
+}
+
+/// Pop each display owner whose thread group is not root's, as if it had
+/// exited; the display returns to the next owner or to the console.
+fn revoke_display() {
+    let mut groups = [0u64; 16];
+    loop {
+        let count = crate::gpu::display_groups(&mut groups);
+        let mut revoked = 0;
+        for &group in &groups[..count] {
+            if !group_is_root(group) {
+                revoke_display_of(group);
+                revoked += 1;
+            }
+        }
+        // A full list may have left owners out; a revoked owner is no longer listed.
+        if count < groups.len() || revoked == 0 {
+            break;
+        }
+    }
+}
+
+/// Take the display from thread group `group`, which keeps its other GPU objects.
+pub fn revoke_display_of(group: u64) {
+    crate::gpu::display_revoked(group);
+    crate::syscall::handlers::console_owner_exited(group);
+    crate::process::with_process_manager(|manager| {
+        for (pid, process) in manager.iter_processes_mut() {
+            if process.thread_group_id.unwrap_or(pid.as_u64()) == group {
+                process.has_display_ownership = false;
+            }
+        }
+    });
+}
+
+/// Whether thread group `group` has a live member and it acts as root.
+/// Credential changes commit for the whole group.
+pub fn group_is_root(group: u64) -> bool {
+    crate::process::with_process_manager(|manager| {
+        manager.iter_processes().any(|(pid, process)| {
+            process.thread_group_id.unwrap_or(pid.as_u64()) == group
+                && !process.is_terminated()
+                && process.cred.euid == 0
+        })
+    })
+    .unwrap_or(false)
+}
+
+/// Stop the PCM stream; the next initialization sets it up again.
+pub fn stop_sound() {
+    #[cfg(target_arch = "aarch64")]
+    let _ = crate::drivers::virtio::sound_mmio::stop_stream();
+    #[cfg(target_arch = "x86_64")]
+    let _ = crate::drivers::virtio::sound::stop_stream();
+}
