@@ -7,6 +7,14 @@
 #               import never writes it, and Wonderland must not contain it. Each owned
 #               package directory is a member in userland/Cargo.breenix.toml.
 #   generated   A file the import writes from Wonderland's copy and Breenix's overlay.
+# The carve, outside the roots, until the cut (the cutover removes these rows with the
+# paths they name). Wonderland's first commit takes the roots, less the owned and
+# generated rows, and the moves and copies rows (--carve-paths). The cut deletes the
+# moves and retires rows from Breenix (--cut-paths). --carve-check lists what either
+# side would still read from the other.
+#   moves       Wonderland's file or directory; Breenix deletes it at the cut.
+#   copies      A file both repositories keep a copy of.
+#   retires     A Breenix file or directory the cut deletes without moving it.
 repository	https://github.com/ryanbreen/wonderland	Breenix Wonderland, consumed at a pinned commit
 root	userland/	the commands, their crates, man pages, and suites
 root	libs/libvt/	the terminal emulator breplay plays records through
@@ -23,3 +31,34 @@ owned	userland/Cargo.breenix.toml	Breenix's overlay: owned members and Breenix's
 owned	userland/WONDERLAND	the pin: Wonderland's commit and the digest of the imported files
 generated	userland/Cargo.toml	Wonderland's manifest, with the overlay merged in
 generated	userland/Cargo.lock	cargo generate-lockfile --offline
+moves	tools/breplay/	replays the suites on macOS, Linux, and FreeBSD
+moves	tools/bcapture/	captures the reference tools' output
+moves	tools/speedbench/	the speed rows; release-page.py imports it
+moves	docs/portable/	building, testing, and releasing the portable userland
+moves	docs/shell-acid/	the shell acid battery's notes
+moves	scripts/release-page.py	the release page
+moves	scripts/release_records.py	the saved replay and acid records
+moves	scripts/gen-unicode-tables.py	the Unicode tables from userland/data/unicode
+moves	scripts/shell-acid.py	runs the shell acid battery against psh
+moves	scripts/freebsd-chroot-jail.sh	the FreeBSD replay jail that docs/portable/freebsd-vm.md sets up
+moves	scripts/freebsd-seed.py	seeds the FreeBSD replay VM
+moves	scripts/freebsd-vm.sh	starts the FreeBSD replay VM
+moves	tests/outside/	outside test data
+moves	tests/shell-acid/	the shell acid battery
+moves	tests/fixtures/release-page/	release page fixtures
+moves	tests/release_page_test.py	release-page.py's tests
+moves	tests/release_records_test.py	release_records.py's tests
+moves	tests/outside_sources_test.py	the outside data's sources
+moves	tests/shell_acid_test.py	shell-acid.py's tests
+moves	tests/userland_spill_sample.py	a spill sample of the userland
+moves	tests/clear_command_test.py	clear's tests
+moves	tests/freebsd-chroot-jail.sh	scripts/freebsd-chroot-jail.sh's test
+moves	tests/freebsd-jail-access.sh	the FreeBSD jail's access test
+copies	scripts/host_safety.py	guards native execution; breplay runs it on every macOS and FreeBSD replay
+copies	scripts/host_safety.sh	host_safety.py's shell entry
+copies	scripts/bump-versions.py	raises versions before a pin; Breenix's copy compares box drift
+copies	tests/bump_versions_test.py	bump-versions.py's tests
+copies	docs/userland-versions.md	versions and the bump
+retires	scripts/portable-mirror.py	the retired mirror; Wonderland is upstream
+retires	scripts/portable-mirror/	the retired mirror's files
+retires	tests/portable_mirror_test.py	the retired mirror's tests

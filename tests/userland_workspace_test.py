@@ -12,9 +12,22 @@ import unittest
 
 
 WORKSPACE = Path(__file__).resolve().parents[1] / "userland"
-# Breenix's own programs in the workspace. The other members are Wonderland
-# packages, and the test below refuses their edges to these.
-BREENIX_OWNED = {"bbench", "bsshd", "btest", "demos", "init", "setconsole", "setlogcons"}
+BOUNDARY = WORKSPACE.parent / "scripts/wonderland.tsv"
+TRACKED = set(subprocess.check_output(["git", "ls-files", "-z", "--", "*Cargo.lock"],
+                                      cwd=WORKSPACE.parent, text=True).split("\0"))
+
+
+def boundary_rows(boundary, kind):
+    """The paths of one kind of row in scripts/wonderland.tsv."""
+    return [fields[1] for fields in (line.split("\t") for line in
+                                     boundary.read_text(encoding="utf-8").splitlines())
+            if len(fields) == 3 and fields[0] == kind]
+
+
+# Breenix's own packages in the workspace, from the owned rows. The other members
+# are Wonderland packages, and the test below refuses their edges to these.
+BREENIX_OWNED = {path.removeprefix("userland/").rstrip("/") for path in boundary_rows(BOUNDARY, "owned")
+                 if path.endswith("/") and (WORKSPACE.parent / path / "Cargo.toml").is_file()}
 
 
 def cargo_metadata(root, *flags):
@@ -128,12 +141,12 @@ def breenix_owned_edges(root, owned):
 
 
 def wonderland_paths(boundary, extra=()):
-    """A test for paths in Wonderland: the root rows of the boundary file, less its
-    owned rows, plus the extra directories."""
+    """A test for paths in Wonderland: the root, moves, and copies rows of the boundary
+    file, less its owned rows, plus the extra directories."""
     repository = boundary.parent.parent
     rows = [line.split("\t") for line in boundary.read_text(encoding="utf-8").splitlines()
             if line and not line.startswith("#")]
-    roots = [repository / path for kind, path, *_ in rows if kind == "root"]
+    roots = [repository / path for kind, path, *_ in rows if kind in ("root", "moves", "copies")]
     owned = [repository / path for kind, path, *_ in rows if kind == "owned"]
     roots += [repository / path for path in extra]
     return lambda path: (any(path.is_relative_to(root) for root in roots)
@@ -306,13 +319,25 @@ class UserlandWorkspaceTest(unittest.TestCase):
         self.assertEqual(missing, [], "Breenix-owned packages that are not members")
         self.assertEqual(sorted(edges), [], "Wonderland members that depend on a Breenix package")
 
-    def test_breplay_depends_on_no_breenix_package(self):
-        # breplay moves to Wonderland whole, so on macOS, Linux, and FreeBSD it
-        # builds and runs from Wonderland's packages and files alone.
+    def test_moving_packages_depend_on_no_breenix_package(self):
+        # Each locked Cargo package under a moves row (breplay and bcapture) moves to
+        # Wonderland whole, so on macOS, Linux, and FreeBSD it builds and runs from
+        # Wonderland's packages and files alone. The rows name them, not this test: the
+        # cut deletes them, and the cutover removes their rows with them. Cargo resolves
+        # each offline against its committed lock. The shell acid battery's runner and
+        # fuzz packages have no committed lock, so wonderland-import.py --carve-check
+        # reads their sources instead.
         repository = WORKSPACE.parent
-        foreign = foreign_packages(repository / "tools/breplay/Cargo.toml",
-                                   repository / "scripts/wonderland.tsv", ["tools/breplay"])
-        self.assertEqual(foreign, [], "breplay edges outside Wonderland")
+        manifests = sorted(manifest for row in boundary_rows(BOUNDARY, "moves") if row.endswith("/")
+                           for manifest in (repository / row).rglob("Cargo.toml")
+                           if "target" not in manifest.relative_to(repository / row).parts
+                           and (manifest.parent / "Cargo.lock").relative_to(repository).as_posix()
+                           in TRACKED)
+        self.assertIn(repository / "tools/breplay/Cargo.toml", manifests)
+        for manifest in manifests:
+            with self.subTest(manifest.parent.relative_to(repository).as_posix()):
+                self.assertEqual(foreign_packages(manifest, BOUNDARY), [],
+                                 "edges outside Wonderland")
 
     def test_included_sources_outside_wonderland_are_found(self):
         with TemporaryDirectory() as directory:

@@ -458,7 +458,6 @@ expiry = { path = "../../expiry" }
 fadvise = { path = "../../fadvise" }
 ftpd = { path = "../../ftpd" }
 halt = { path = "../../halt" }
-init = { path = "../../init" }
 iostat = { path = "../../iostat" }
 ipcmk = { path = "../../ipcmk" }
 killall5 = { path = "../../killall5" }
@@ -476,8 +475,6 @@ sa2 = { path = "../../sa2" }
 sadc = { path = "../../sadc" }
 sadf = { path = "../../sadf" }
 sar = { path = "../../sar" }
-setconsole = { path = "../../setconsole" }
-setlogcons = { path = "../../setlogcons" }
 shutdown = { path = "../../shutdown" }
 start-stop-daemon = { path = "../../start-stop-daemon" }
 switch_root = { path = "../../switch_root" }
@@ -485,8 +482,6 @@ telinit = { path = "../../telinit" }
 watchdog = { path = "../../watchdog" }
 
 [target.'cfg(any(target_os = "linux", target_os = "breenix"))'.dev-dependencies]
-bbench = { path = "../../bbench" }
-btest = { path = "../../btest" }
 cron = { path = "../../cron" }
 crond = { path = "../../crond" }
 crontab = { path = "../../crontab" }
@@ -494,7 +489,6 @@ expiry = { path = "../../expiry" }
 fadvise = { path = "../../fadvise" }
 ftpd = { path = "../../ftpd" }
 halt = { path = "../../halt" }
-init = { path = "../../init" }
 iostat = { path = "../../iostat" }
 ipcmk = { path = "../../ipcmk" }
 killall5 = { path = "../../killall5" }
@@ -512,8 +506,6 @@ sa2 = { path = "../../sa2" }
 sadc = { path = "../../sadc" }
 sadf = { path = "../../sadf" }
 sar = { path = "../../sar" }
-setconsole = { path = "../../setconsole" }
-setlogcons = { path = "../../setlogcons" }
 shutdown = { path = "../../shutdown" }
 start-stop-daemon = { path = "../../start-stop-daemon" }
 switch_root = { path = "../../switch_root" }

@@ -424,6 +424,136 @@ class WonderlandImportTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("worktree", (self.breenix / "userland/WONDERLAND").read_text())
 
+    def lock(self):
+        run("cargo", "generate-lockfile", "--offline", cwd=self.breenix / "userland")
+
+    def test_guard_refuses_a_wonderland_edge_to_a_breenix_package(self):
+        # The dry run's D1: a Wonderland member dev-depended on Breenix's packages. Breenix's
+        # tree resolves the edge, so the lock passed, but Wonderland's tree cannot. A
+        # target-specific dev-dependency counts as much as a normal one.
+        cat = self.breenix / "userland/cat/Cargo.toml"
+        saved = cat.read_text()
+        cat.write_text(saved + "\n[target.'cfg(target_os = \"linux\")'.dev-dependencies]\n"
+                       'btest = { path = "../btest" }\n')
+        self.lock()
+        commit_all(self.breenix)
+        result = tool(self.breenix, "--check")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn(b"userland/cat depends on Breenix's package userland/btest", result.stderr)
+        cat.write_text(saved)
+        self.lock()
+        commit_all(self.breenix)
+        self.assertEqual(tool(self.breenix, "--check").returncode, 0)
+
+    def carve(self, rows, files=None):
+        """Add carve rows (kind, path) to the fixture's rules, and files to its tree."""
+        write(self.breenix, {**(files or {}), "scripts/wonderland.tsv": RULES + "".join(
+            f"{kind}\t{path}\tfixture\n" for kind, path in rows)})
+
+    def carve_findings(self):
+        result = tool(self.breenix, "--carve-check")
+        return result.returncode, set(result.stdout.decode().splitlines()), result.stderr
+
+    def test_carve_and_cut_paths_come_from_the_rules(self):
+        # The dry run's D2 and D4: the snapshot's path set was a list copied out of the
+        # plan, and it lost 2.3's copies and the FreeBSD scripts. The rules hold it now.
+        self.carve([("moves", "tools/tool/"), ("copies", "scripts/safety.py"),
+                    ("moves", "scripts/report.py"), ("retires", "scripts/mirror.py")])
+        result = tool(self.breenix, "--carve-paths")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.decode().splitlines(), [
+            "userland/", "libs/libvt/", "tools/tool/", "scripts/report.py", "scripts/safety.py"])
+        result = tool(self.breenix, "--cut-paths")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.decode().splitlines(),
+                         ["tools/tool/", "scripts/report.py", "scripts/mirror.py"])
+        for rows, message in [([("moves", "userland/cat/")], b"userland/cat/ is under an import root"),
+                              ([("moves", "tools/tool/"), ("copies", "tools/tool/run.py")],
+                               b"tools/tool/run.py is inside tools/tool/")]:
+            with self.subTest(rows):
+                self.carve(rows)
+                result = tool(self.breenix, "--carve-paths")
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn(message, result.stderr)
+
+    def test_carve_check_finds_what_wonderland_would_read_from_breenix(self):
+        # D2, D4, and D5: a moving tool names a script that stays in Breenix, from Python,
+        # from Rust through CARGO_MANIFEST_DIR (breplay's form), and from shell. D6: a
+        # Wonderland test includes a file Wonderland lacks. A comment, a path under another
+        # base, an include gated to Breenix, and an include inside the carve are not reads.
+        self.carve([("moves", "tools/tool/")], {
+            "scripts/safety.py": "print('safe')\n",
+            "scripts/jail.sh": "true\n",
+            "libs/libbreenix/src/anchors.der": "der\n",
+            "userspace/programs/src/screens.rs": "pub fn script() {}\n",
+            "tools/tool/run.py": (
+                "from pathlib import Path\nimport subprocess\n"
+                "ROOT = Path(__file__).resolve().parents[2]\n"
+                "# scripts/safety.py guards the run.\n"
+                "subprocess.run(['python3', ROOT / 'scripts/safety.py', 'check'])\n"
+                "scratch = Path('scratch') / 'scripts/safety.py'\n"),
+            "tools/tool/src/main.rs": (
+                'const SAFETY: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/safety.py");\n'
+                "fn main() {}\n"),
+            "tools/tool/check.sh": "#!/bin/sh\nsed -n 1p scripts/jail.sh\n",
+            "userland/cat/tests/anchors.rs": (
+                "#[cfg(target_os = \"breenix\")]\n"
+                'const GATED: &[u8] = include_bytes!("../../../libs/libbreenix/src/anchors.der");\n'
+                "#[test]\nfn anchors() {\n"
+                '    assert!(!include_bytes!("../../../libs/libbreenix/src/anchors.der").is_empty());\n'
+                '    assert!(!include_str!("../suite/plain.in").is_empty());\n'
+                "}\n"),
+            "libs/libvt/tests/screens.rs": (
+                '#[path = "../../../userspace/programs/src/screens.rs"]\nmod screens;\n'),
+        })
+        code, findings, stderr = self.carve_findings()
+        self.assertEqual(code, 1, stderr)
+        stays, lacks = "which stays in Breenix", "which Wonderland lacks"
+        self.assertEqual(findings, {
+            f"tools/tool/run.py:5: names scripts/safety.py, {stays}",
+            f"tools/tool/src/main.rs:1: names scripts/safety.py, {stays}",
+            f"tools/tool/check.sh:2: names scripts/jail.sh, {stays}",
+            f"userland/cat/tests/anchors.rs:5: includes libs/libbreenix/src/anchors.der, {lacks}",
+            f"libs/libvt/tests/screens.rs:1: includes userspace/programs/src/screens.rs, {lacks}",
+        })
+        # The fixes: copy the script (2.3), move the jail script with its test (2.2), and
+        # make the contract tests Breenix's own files.
+        self.carve([("moves", "tools/tool/"), ("copies", "scripts/safety.py"),
+                    ("moves", "scripts/jail.sh"), ("owned", "userland/cat/tests/anchors.rs"),
+                    ("owned", "libs/libvt/tests/screens.rs")])
+        code, findings, stderr = self.carve_findings()
+        self.assertEqual((code, findings), (0, set()), stderr)
+
+    def test_carve_check_finds_what_breenix_would_read_after_the_cut(self):
+        # D3: the cut deletes tools/breplay, and a Breenix test and Breenix's copy of
+        # host_safety.py still named it. A retired file and Wonderland's imported files may
+        # name what the cut deletes; a file Breenix keeps, its own or a copy, may not.
+        self.carve([("moves", "tools/tool/"), ("copies", "scripts/safety.py"),
+                    ("retires", "scripts/mirror.py")], {
+            "tools/tool/Cargo.toml": '[package]\nname = "tool"\nversion = "0.1.0"\n',
+            "tests/boundary_test.py": (
+                "from pathlib import Path\nROOT = Path(__file__).resolve().parents[1]\n"
+                "# tools/tool moves to Wonderland.\n"
+                "MANIFEST = ROOT / 'tools/tool/Cargo.toml'\n"),
+            "scripts/safety.py": "PROBE = 'tools/tool/Cargo.toml'\n",
+            "scripts/mirror.py": "TOOL = 'tools/tool'\n",
+            "userland/btest/run.py": "TOOL = 'tools/tool/Cargo.toml'\n",
+            "userland/cat/notes.py": "TOOL = 'tools/tool/Cargo.toml'\n",
+        })
+        deleted = "which the cut deletes"
+        code, findings, stderr = self.carve_findings()
+        self.assertEqual(code, 1, stderr)
+        self.assertEqual(findings, {
+            f"tests/boundary_test.py:4: names tools/tool/Cargo.toml, {deleted}",
+            f"scripts/safety.py:1: names tools/tool/Cargo.toml, {deleted}",
+            f"userland/btest/run.py:1: names tools/tool/Cargo.toml, {deleted}",
+        })
+        # The test reads the moving packages from the rules, as the real one now does.
+        write(self.breenix, {"tests/boundary_test.py": "MOVES = 'scripts/wonderland.tsv'\n"})
+        code, findings, stderr = self.carve_findings()
+        self.assertNotIn(f"tests/boundary_test.py:4: names tools/tool/Cargo.toml, {deleted}", findings)
+        self.assertEqual(len(findings), 2, findings)
+
     def test_listing_and_digest_keep_path_bytes(self):
         spec = importlib.util.spec_from_file_location("wonderland_import", TOOL)
         module = importlib.util.module_from_spec(spec)

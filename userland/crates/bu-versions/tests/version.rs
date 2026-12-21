@@ -5,8 +5,10 @@
 //!
 //! The portable core runs on every host. macOS also checks system commands
 //! that build without libbreenix or Linux-only dependencies.
-//! bsshd forks through libbreenix, whose fork needs the guest's libc, so no
-//! host builds it here; its version is checked on the box.
+//!
+//! Breenix's tree adds its own programs to the workspace through its overlay,
+//! userland/Cargo.breenix.toml. They are not Wonderland commands, and
+//! Wonderland's workspace must resolve without them, so this test leaves them out.
 use std::ffi::OsString;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
@@ -97,25 +99,32 @@ const SHORT: &[(&str, &str)] = &[
     ("tracepath", "-V"),
     ("ypdomainname", "-V"),
 ];
-// Members that build no installed command.
-const NOT_INSTALLED: &[&str] = &["demos"];
 
 fn userland() -> &'static Path {
     Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
 }
 
-/// The names the image installs: each command package, `[` for bracket, and
-/// bu's public names without a package, such as mkfs.ext2 and mklost+found.
+/// The members of a manifest's one-line `members = [...]`, if it has one.
+fn members(manifest: &str) -> Option<Vec<&str>> {
+    let list = manifest
+        .lines()
+        .find_map(|line| line.strip_prefix("members = ["))?;
+    Some(list.split('"').skip(1).step_by(2).collect())
+}
+
+/// The names the image installs: each Wonderland command package, `[` for
+/// bracket, and bu's public names without a package, such as mkfs.ext2 and
+/// mklost+found. Breenix's overlay members are Breenix's own, and Wonderland's
+/// tree has no overlay.
 fn installed() -> Vec<String> {
     let manifest = std::fs::read_to_string(userland().join("Cargo.toml")).unwrap();
-    let members = manifest
-        .lines()
-        .find_map(|line| line.strip_prefix("members = ["))
-        .expect("workspace members");
+    let overlay =
+        std::fs::read_to_string(userland().join("Cargo.breenix.toml")).unwrap_or_default();
+    let breenix = members(&overlay).unwrap_or_default();
     let mut names = vec!["[".to_owned()];
     names.extend(PUBLIC.iter().map(|name| name.to_string()));
-    for member in members.split('"').skip(1).step_by(2) {
-        if member.contains('/') || member == "bracket" || NOT_INSTALLED.contains(&member) {
+    for member in members(&manifest).expect("workspace members") {
+        if member.contains('/') || member == "bracket" || breenix.contains(&member) {
             continue;
         }
         names.push(member.to_owned());
