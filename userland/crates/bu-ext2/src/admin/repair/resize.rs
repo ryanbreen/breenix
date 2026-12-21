@@ -57,9 +57,10 @@ pub(super) fn run(d: &mut Disk, f: &mut File, p: &Parsed<'_>, out: &mut impl Wri
         .rfind(|&i| bit(&map, i))
         .map_or(start, |i| start + i + 1);
     let limit = high.max(bm + 1).max(im + 1).max(table + d.table);
-    // The reference estimated 57 blocks on the 512-block fixture with
-    // block 7 last in use. Keep that margin above our no-relocation floor.
-    let minimum = (limit + 49).min(d.blocks);
+    // Binary captures with varying file sizes put the 50-block minimum
+    // data area after the group's metadata. Occupied data counts toward it.
+    let metadata_end = first + 2 + d.table;
+    let minimum = limit.max(metadata_end + 50).min(d.blocks);
     if flag(p, "P") {
         return writeln!(out, "Estimated minimum size of the filesystem: {minimum}");
     }

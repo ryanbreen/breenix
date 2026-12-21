@@ -78,6 +78,19 @@ class Repair(unittest.TestCase):
         self.assertIn(b"Inode 2 is marked in use", p.stdout)
         self.assertEqual(self.disk.read_bytes()[1144:1148], b"NEW\0")
 
+    def test_minimum(self):
+        self.command("resize2fs", "disk", "512")
+        self.assertEqual(self.command("resize2fs", "-P", "disk"),
+                         b"Estimated minimum size of the filesystem: 57\n")
+        # Allocate blocks 8 through 28, as for a 20-block file and its indirect block.
+        image = bytearray(self.disk.read_bytes())
+        image[3072:3076] = ((1 << 28) - 1).to_bytes(4, "little")
+        image[1036:1040] = (512 - 29).to_bytes(4, "little")
+        image[2060:2062] = (512 - 29).to_bytes(2, "little")
+        self.disk.write_bytes(image)
+        self.command("resize2fs", "-M", "disk")
+        self.assertEqual(self.disk.stat().st_size, 57 * 1024)
+
     def test_undo_and_mismatch(self):
         self.command("debugfs", "-w", "-z", "log", "-R", b"set_super_value volume_name A\xff", "disk")
         changed = self.disk.read_bytes()
