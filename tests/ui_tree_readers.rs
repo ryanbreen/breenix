@@ -51,12 +51,20 @@ fn a_claim_grant_ends_with_its_claim_and_is_never_live_again() {
     let first = readers::grant_began();
     let through_claim = readers::Reader::attach(status.clone(), first);
     assert!(readers::grant_live(first) && !through_claim.ended() && !own.ended());
+    // Only a claim something was mapped through needs the address-space walk when it ends.
+    assert!(!readers::grant_used(first));
+    readers::grant_use(first);
+    assert!(readers::grant_used(first) && !readers::grant_used(0));
     readers::grant_ended();
     assert!(!readers::grant_live(first) && through_claim.ended());
     // The next claim, even one given the same epoch again, does not revive the old mapping.
     let second = readers::grant_began();
     assert_ne!(second, first);
-    assert!(readers::grant_live(second) && through_claim.ended());
+    assert!(readers::grant_live(second) && through_claim.ended() && !readers::grant_used(second));
+    // A maker that read the first grant and stores its use late does not hide the second's.
+    readers::grant_use(second);
+    readers::grant_use(first);
+    assert!(readers::grant_used(second) && readers::grant_used(first));
     readers::grant_ended();
     // A mapping its owner or root made depends on no claim.
     assert!(!readers::grant_live(0) && !own.ended());
@@ -118,6 +126,8 @@ fn main() {{
     let mut vma = ShmMapping::with_origin(&object, MappingOrigin::Window, false);
     // A compositor's mapping of another window, made through its claim (#4279).
     let grant = window::readers::grant_began();
+    window::readers::grant_use(grant);
+    assert!(window::readers::grant_used(grant));
     vma.tree_reader = Some(Arc::new(window::readers::Reader::attach(state.clone(), grant)));
     let piece = vma.clone();
     let replacement = vma.replacement();

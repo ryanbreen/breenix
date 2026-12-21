@@ -15,6 +15,9 @@ use super::mem::Mem;
 static NEXT_GRANT: AtomicU64 = AtomicU64::new(1);
 /// The live claim's grant, 0 while no claim lives. Changed under the registry lock.
 static LIVE_GRANT: AtomicU64 = AtomicU64::new(0);
+/// The newest grant a mapping was made through (`grant_use`), so a claim with no mapping made
+/// through it or a later claim ends without a walk of the address spaces.
+static USED_GRANT: AtomicU64 = AtomicU64::new(0);
 
 /// A new claim begins: its grant, now live. Registry lock held.
 pub fn grant_began() -> u64 {
@@ -26,6 +29,19 @@ pub fn grant_began() -> u64 {
 /// The claim ended: its grant is no longer live. Registry lock held.
 pub fn grant_ended() {
     LIVE_GRANT.store(0, Ordering::SeqCst);
+}
+
+/// A mapping is about to be made through `grant`. Called before the mapping exists and before
+/// its maker checks `grant_live` again, so either `mem::revoke_claim` sees the use or the maker
+/// sees the claim ended. Grants only grow, and the newest use is kept: a maker that read an
+/// older grant and stores it late does not hide a later claim's use.
+pub fn grant_use(grant: u64) {
+    USED_GRANT.fetch_max(grant, Ordering::SeqCst);
+}
+
+/// Whether a mapping may have been made through `grant`: it, or a later grant, was used.
+pub fn grant_used(grant: u64) -> bool {
+    grant != 0 && USED_GRANT.load(Ordering::SeqCst) >= grant
 }
 
 /// Whether `grant` belongs to the live claim.

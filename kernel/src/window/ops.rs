@@ -1388,6 +1388,9 @@ pub fn map_tree(caller: &Caller, m: &mut MapTree, out: u64) -> Result<u64, i32> 
         let grant = if w.owner == caller.tgid || caller.is_root() { 0 } else { claim };
         (w.tree.clone(), w.tree_readers.clone(), grant)
     };
+    if grant != 0 {
+        super::readers::grant_use(grant);
+    }
     m.addr = tree.map_reader(readers, grant)?;
     if grant != 0 && !super::readers::grant_live(grant) {
         // The claim ended while the mapping was made; its pages fault.
@@ -1474,9 +1477,11 @@ pub fn claim(caller: &Caller, c: &mut Claim, out: u64) -> Result<u64, i32> {
             }
             held
         };
-        // Another thread of the group may have mapped a tree through the claim meanwhile.
+        // Another thread of the group may have mapped a tree or opened a presentation
+        // descriptor through the claim meanwhile.
         if let Some(held) = ended {
-            super::mem::revoke_claim(held.holder, held.grant);
+            super::mem::revoke_claim(held.grant);
+            super::events::completed();
         }
         return Err(e);
     }
@@ -1520,7 +1525,7 @@ pub fn seat_revoked() {
         }
         end_claim(&mut reg)
     };
-    super::mem::revoke_claim(held.holder, held.grant);
+    super::mem::revoke_claim(held.grant);
     super::scene::invalidate(held.holder);
     claim_ended(woken);
 }
@@ -1534,7 +1539,7 @@ pub fn release(caller: &Caller) -> Result<u64, i32> {
         };
         (end_claim(&mut reg), held.grant)
     };
-    super::mem::revoke_claim(caller.tgid, grant);
+    super::mem::revoke_claim(grant);
     super::scene::invalidate(caller.tgid);
     claim_ended(woken);
     Ok(0)
@@ -1610,6 +1615,7 @@ pub fn group_gone(tgid: u64, at_exit: bool) {
     let mut gone: [Option<Window>; limits::MAX_WINDOWS_PER_PROCESS] = [const { None }; limits::MAX_WINDOWS_PER_PROCESS];
     let mut freed: [Option<Remnant>; limits::MAX_REMNANTS] = [const { None }; limits::MAX_REMNANTS];
     let mut readers = None;
+    let mut ended_grant = 0;
     // The room each evidence holder has under its `RLIMIT_AS`, read before the registry is
     // taken (the process manager is never taken under it). A remnant that does not fit is not
     // kept.
@@ -1671,8 +1677,9 @@ pub fn group_gone(tgid: u64, at_exit: bool) {
                 *slots.next().expect("per-owner window limit") = Some(w);
             }
         }
-        if reg.claim.is_some_and(|c| c.holder == tgid) {
+        if let Some(held) = reg.claim.filter(|c| c.holder == tgid) {
             readers = Some(end_claim(&mut reg));
+            ended_grant = held.grant;
         }
         if at_exit {
             let mut slots = freed.iter_mut();
@@ -1689,6 +1696,11 @@ pub fn group_gone(tgid: u64, at_exit: bool) {
     for w in gone.iter().flatten() {
         w.waits.acquire.wake_up();
         w.waits.events.wake_up();
+    }
+    // A process sharing the holder's address space outside its thread group keeps that space
+    // after the holder exits or execs.
+    if ended_grant != 0 {
+        super::mem::revoke_claim(ended_grant);
     }
     if let Some(readers) = readers { claim_ended(readers); }
     crate::gpu::window_targets::release_context(tgid);

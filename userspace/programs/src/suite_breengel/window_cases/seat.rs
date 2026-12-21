@@ -256,18 +256,20 @@ pub(super) fn seat_assign_unmaps() -> CaseResult {
                 Err(e) => -errno_of(&e),
             }
         };
+        // How many times `mark` appears in the mapping. The scan reads the whole mapping, so
+        // before the assignment it faults in both buffers' tree pages, wherever the marks land.
         let has = |mark: &[u8; 16]| {
             // SAFETY: MAP_TREE mapped `len` bytes read-only at `addr`; this helper does not
             // unmap them (the kernel may take the pages back, which faults, as the case expects).
             let tree = unsafe { core::slice::from_raw_parts(m.addr as *const u8, m.len as usize) };
-            tree.windows(mark.len()).any(|bytes| bytes == mark)
+            tree.windows(mark.len()).filter(|bytes| *bytes == mark).count()
         };
-        let _ = io::write(Fd::STDOUT, format!("held {} {}\n", u8::from(has(MARK_BEFORE)), read()).as_bytes());
+        let _ = io::write(Fd::STDOUT, format!("held {} {}\n", has(MARK_BEFORE), read()).as_bytes());
         let mut go = [0u8; 16];
         let _ = io::read(Fd::STDIN, &mut go);
         // The descriptor first: a read of a mapping taken back ends this process.
         let _ = io::write(Fd::STDOUT, format!("presentation {}\n", read()).as_bytes());
-        let _ = io::write(Fd::STDOUT, format!("tree {}\n", u8::from(has(MARK_AFTER))).as_bytes());
+        let _ = io::write(Fd::STDOUT, format!("tree {}\n", has(MARK_AFTER)).as_bytes());
         let mut hold = [0u8; 1];
         let _ = io::read(Fd::STDIN, &mut hold);
         0
@@ -283,12 +285,12 @@ pub(super) fn seat_assign_unmaps() -> CaseResult {
         .ok_or_else(|| format!("the old compositor said `{said}`, not `presentation N`")).cite("24")?;
     let mut wrong = Vec::new();
     if presentation != -(EPERM as i64) {
-        wrong.push(format!("its presentation descriptor's read {}; the ended claim refuses it with EPERM", outcome(presentation)));
+        wrong.push(format!("presentation read {} (want EPERM)", outcome(presentation)));
     }
     match compositor.try_line(3_000) {
         Ok(Some(line)) => wrong.push(format!(
-            "it read its tree mapping of root's window and said `{line}` (1: the tree root committed after the assignment); the read faults with SIGBUS")),
-        Ok(None) => wrong.push(String::from("it neither read its tree mapping nor ended within 3000 ms")),
+            "tree mapping still readable, `{line}` (count of the later mark; want SIGBUS)")),
+        Ok(None) => wrong.push(String::from("no tree read and no exit within 3000 ms")),
         Err(_) => {
             let pid = compositor.pid;
             compositor.pid = 0;
@@ -296,14 +298,14 @@ pub(super) fn seat_assign_unmaps() -> CaseResult {
             process::waitpid(pid, &mut status, 0).map_err(|e| format!("waitpid({pid}): {e}")).cite("24")?;
             if !(process::wifsignaled(status) && process::wtermsig(status) == signal::SIGBUS) {
                 wrong.push(if process::wifsignaled(status) {
-                    format!("its read of the tree mapping ended it with signal {}, not SIGBUS", process::wtermsig(status))
+                    format!("tree read ended it with signal {} (want SIGBUS)", process::wtermsig(status))
                 } else {
-                    format!("it exited with status {} instead of faulting on its tree mapping", process::wexitstatus(status))
+                    format!("exited {} without faulting on its tree mapping (want SIGBUS)", process::wexitstatus(status))
                 });
             }
         }
     }
-    ensure(wrong.is_empty(), SECTION, format!("after root assigned the seat to uid 1001, the old compositor (uid 1000): {}", wrong.join("; ")))?;
+    ensure(wrong.is_empty(), SECTION, format!("old compositor after the seat moved: {}", wrong.join("; ")))?;
     if compositor.pid > 0 { compositor.kill_checked().cite("24") } else { Ok(()) }
 }
 
