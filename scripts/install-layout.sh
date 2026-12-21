@@ -74,6 +74,9 @@ for name in mkfs-minix fsck-minix mkfs-fat mkfs-vfat mkfs-ext2 fsck-ext2 mkfs-ms
         ln -s "$name" "$root/usr/sbin/${name%-*}.${name#*-}"
     fi
 done
+if [ -f "$root/usr/bin/cxxfilt" ]; then
+    ln -s cxxfilt "$root/usr/bin/c++filt"
+fi
 if [ -f "$root/usr/sbin/mklost-found" ]; then
     ln -s mklost-found "$root/usr/sbin/mklost+found"
 fi

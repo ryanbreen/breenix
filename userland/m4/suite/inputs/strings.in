@@ -1,0 +1,1 @@
+translit(`box',`a-z',`A-Z') index(`abc',`bc') patsubst(`x1y2', `[0-9]', `!')

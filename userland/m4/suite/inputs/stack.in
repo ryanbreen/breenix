@@ -1,0 +1,1 @@
+pushdef(`name', `inner')name popdef(`name')name ifdef(`__gnu__',`yes',`no')
