@@ -63,6 +63,7 @@ gzip	8	16	20	25	Daily forms -d -k -c -1 -r -l -t -n -2 -3 -4 -5 -6 -7 -8 -9. Ful
 hd	5	5	8	12	Full roster -b -X -c -C -d -o -x -e -f -n -s -v
 head	5	3	7	5	Distinct daily forms -n -c -q. Negative counts are values of -n. Aliases --silent=-q. 6 prior named groups
 hexdump	5	5	8	12	Full roster -b -X -c -C -d -o -x -e -f -n -s -v
+host	3	1	60	22	The board copies dig's forms (+short +trace -x), which host does not offer: the reference reads a + word as a name and rejects -x. Daily form -t. Full roster -a -A -C -d -l -n -r -s -T -U -w -v -c: -N: -p: -R: -t: -W: -m: -4 -6 -V
 id	5	5	9	8	Full roster -Z -g -G -n -r -u -z -a
 install	7	7	17	15	Daily forms -d -m -o -g -D -t -C. Full roster --backup -S -t -T -v --preserve-context -d -m -o -g -C -p -Z -c -D
 ipcalc	4	4	4	25	Full roster -c -r -S -d -i --all-info --reverse-dns -a -b -m -n -p --minaddr --maxaddr --addresses --addrspace -h -o -g -4 -6 --class-prefix --no-decorate -j -s

@@ -65,6 +65,13 @@
           "exit": true
         }
       ]
+    },
+    {
+      "id": "bad-option",
+      "argv": [
+        "-Z"
+      ],
+      "source": "gnu"
     }
   ]
 }

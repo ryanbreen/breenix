@@ -329,6 +329,21 @@ fn process_table(program: &str) -> bool {
     )
 }
 
+pub fn shared_domain(program: &str, case: &Case) -> bool {
+    case.env.contains_key("BTEST_PROCESS")
+        && matches!(program, "pgrep" | "pmap" | "pwdx" | "fuser" | "pidof")
+}
+
+fn restrict(rules: &OwnedFd) -> io::Result<()> {
+    // SAFETY: the descriptor is live, and both calls take only integers.
+    if unsafe { prctl(NO_NEW_PRIVS, 1usize, 0usize, 0usize, 0usize) } < 0
+        || unsafe { syscall(RESTRICT, rules.as_raw_fd(), 0u32) } < 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 pub fn command(
     binary: &Path,
     dir: &Path,
@@ -397,8 +412,10 @@ pub fn command(
         }
     }
     // The redirect names localhost, so the second host differs.
+    // getent's loopback case reads the address's first host line.
     if matches!(program, "hostname" | "dnsdomainname")
         || program == "wget" && case.id == "cve-2021-31879-redirect-login"
+        || program == "getent" && case.id == "loopback"
     {
         allow(&rules, Path::new("/etc/hosts"), READ_FILE)?;
     }
@@ -431,6 +448,13 @@ pub fn command(
             allow(&rules, Path::new(path), READ_FILE | READ_DIR | EXECUTE)?;
         }
     }
+    if shared_domain(program, case) {
+        // landlock(7) subjects protected proc records to ptrace checks.
+        // Restrict the case thread here so both the command and the two
+        // workers inherit one domain.
+        restrict(&rules)?;
+        return Ok(cmd);
+    }
     let proc_entry = match (program, case.id.as_str()) {
         ("df", _) => Some((c"/proc/self/mounts", READ_FILE)),
         ("ls", "proc-self-fd" | "fd-color" | "fd-classify" | "fd-recursive") => {
@@ -453,12 +477,7 @@ pub fn command(
                 let table = OwnedFd::from_raw_fd(fd);
                 add_rule(&rules, table.as_raw_fd(), access)?;
             }
-            if prctl(NO_NEW_PRIVS, 1usize, 0usize, 0usize, 0usize) < 0
-                || syscall(RESTRICT, rules.as_raw_fd(), 0u32) < 0
-            {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(())
+            restrict(&rules)
         });
     }
     Ok(cmd)

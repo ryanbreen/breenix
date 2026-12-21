@@ -84,6 +84,35 @@ pub struct Editor {
     quit: bool,
     visual: bool,
     failed: bool,
+    /// Vim's script output: the input bytes as the session consumes them.
+    record: Option<std::fs::File>,
+}
+
+/// Copy the bytes the session consumes to the script output. A failed write
+/// to the script is dropped so that the edit goes on.
+struct Recorder<'a, R> {
+    inner: R,
+    file: &'a std::fs::File,
+}
+impl<R: BufRead> io::Read for Recorder<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let available = self.fill_buf()?;
+        let n = available.len().min(buf.len());
+        buf[..n].copy_from_slice(&available[..n]);
+        self.consume(n);
+        Ok(n)
+    }
+}
+impl<R: BufRead> BufRead for Recorder<'_, R> {
+    fn fill_buf(&mut self) -> io::Result<&[u8]> {
+        self.inner.fill_buf()
+    }
+    fn consume(&mut self, amt: usize) {
+        if let Ok(bytes) = self.inner.fill_buf() {
+            let _ = self.file.write_all(&bytes[..amt.min(bytes.len())]);
+        }
+        self.inner.consume(amt)
+    }
 }
 
 fn read_line(input: &mut dyn BufRead) -> Result<Option<Vec<u8>>> {
@@ -119,6 +148,10 @@ impl Editor {
             options,
             ..Default::default()
         }
+    }
+    /// Append the bytes that line sessions read to `file` (vim's -w and -W).
+    pub fn record_input(&mut self, file: std::fs::File) {
+        self.record = Some(file);
     }
     fn diagnose(&mut self, error: &'static str, out: &mut dyn Write) -> Result<()> {
         self.failed = true;
@@ -235,7 +268,22 @@ impl Editor {
         };
         let tty = Rc::new(tty);
         self.terminal = Some(tty.clone());
-        let status = self.line_session(file, initial, &mut BufReader::new(tty.as_ref()));
+        let mut reader = BufReader::new(tty.as_ref());
+        let status = match self.record.take() {
+            Some(record) => {
+                let status = self.line_session(
+                    file,
+                    initial,
+                    &mut Recorder {
+                        inner: &mut reader,
+                        file: &record,
+                    },
+                );
+                self.record = Some(record);
+                status
+            }
+            None => self.line_session(file, initial, &mut reader),
+        };
         // Release the signal actions before vi acquires the same terminal.
         self.terminal = None;
         status

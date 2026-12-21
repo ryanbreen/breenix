@@ -1,0 +1,2 @@
+{prog}: missing host operand
+Try '{prog} --help' or 'traceroute --usage' for more information.

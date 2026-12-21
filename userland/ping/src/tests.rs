@@ -22,3 +22,10 @@ fn late_duplicate_cannot_count_twice_or_replace_a_newer_send() {
     assert_eq!(pending.take(5), None);
     assert_eq!(pending.take(5 + WINDOW as u16), Some(33));
 }
+
+#[test]
+fn usage_option_is_not_help() {
+    assert!(help(&["--help".into()]));
+    assert!(help(&["-?".into()]));
+    assert!(!help(&["--usage".into()]));
+}

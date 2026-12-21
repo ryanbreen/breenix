@@ -294,6 +294,11 @@ impl Editor {
                     let missing = e.kind() == io::ErrorKind::NotFound;
                     self.io_error(name, e);
                     if startup && missing {
+                        // GNU ed keeps the failure for h and H without
+                        // counting it against the exit status.
+                        if !self.options.ex {
+                            self.last_error = Some("Cannot open input file");
+                        }
                         return Ok(Vec::new());
                     }
                     return Err("Cannot open input file");

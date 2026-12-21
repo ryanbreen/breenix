@@ -87,6 +87,28 @@ pub fn endpoints(host: &[u8], port: u16) -> io::Result<Vec<SocketAddr>> {
         Ok(addresses)
     }
 }
+/// The strerror(3) text of a socket error, without std's "(os error N)"
+/// suffix. The kinds a connection reports are named here so the guest's
+/// libc wording cannot leak into client diagnostics.
+pub fn reason(error: &io::Error) -> String {
+    use io::ErrorKind::*;
+    match error.kind() {
+        ConnectionRefused => "Connection refused",
+        ConnectionReset => "Connection reset by peer",
+        TimedOut => "Connection timed out",
+        HostUnreachable => "No route to host",
+        NetworkUnreachable => "Network is unreachable",
+        AddrInUse => "Address already in use",
+        _ => {
+            let text = error.to_string();
+            return match text.split_once(" (os error ") {
+                Some((reason, _)) => reason.to_owned(),
+                None => text,
+            };
+        }
+    }
+    .to_owned()
+}
 pub fn try_addresses<T>(
     addresses: &[SocketAddr],
     mut attempt: impl FnMut(SocketAddr) -> io::Result<T>,

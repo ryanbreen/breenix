@@ -23,6 +23,9 @@ Trace IPv4 hops using UDP or echo requests.
   -q, --tries=N       send N probes at each hop (default 3)
   -I, --icmp          send ICMP echo requests instead of UDP";
 
+const MISSING: &str =
+    "missing host operand\nTry 'traceroute --help' or 'traceroute --usage' for more information.";
+
 struct Options<'a> {
     host: &'a OsStr,
     tries: u8,
@@ -43,7 +46,12 @@ impl<'a> Options<'a> {
             args,
         )?;
         let [host] = parsed.operands.as_slice() else {
-            return Err("expected one destination".into());
+            return Err(if parsed.operands.is_empty() {
+                MISSING
+            } else {
+                "expected one destination"
+            }
+            .into());
         };
         let mut o = Self {
             host,
@@ -190,6 +198,11 @@ fn trace(
     Ok(ExitCode::FAILURE)
 }
 
+/// A lone --help or -? prints the help text.
+fn help(args: &[OsString]) -> bool {
+    matches!(args, [arg] if arg == "--help" || arg == "-?")
+}
+
 pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     let args: Vec<_> = argv.skip(1).collect();
     if matches!(args.as_slice(), [arg] if arg == "--version") {
@@ -202,7 +215,7 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
             ),
         );
     }
-    if matches!(args.as_slice(),[arg] if arg=="--help" || arg=="-?") {
+    if help(&args) {
         println!("{HELP}");
         return ExitCode::SUCCESS;
     }
@@ -213,7 +226,12 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
             let _ = err.write_all(b"traceroute: ");
             let _ = err.write_all(e.as_encoded_bytes());
             let _ = writeln!(err);
-            ExitCode::FAILURE
+            // A missing operand is a usage error.
+            if e == MISSING {
+                ExitCode::from(64)
+            } else {
+                ExitCode::FAILURE
+            }
         }
     }
 }

@@ -904,6 +904,7 @@ dependencies = [
  "bu-case",
  "bu-hash",
  "bu-locale",
+ "bu-proc",
  "bu-sys",
  "bu-tls",
  "libvt",
@@ -5098,6 +5099,7 @@ version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-locale",
+ "bu-machine",
  "bu-proc",
  "bu-screen",
  "bu-sys",

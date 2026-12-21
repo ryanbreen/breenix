@@ -38,6 +38,12 @@
       "id": "raw",
       "argv": [],
       "source": "manual"
-    }
+    },
+    {"id": "missing", "argv": ["absent"], "source": "gnu"},
+    {"id": "missing-bytes", "argv": [{"hex": "61ff62"}], "source": "gnu"},
+    {"id": "invalid-option", "argv": ["-x"], "source": "gnu"},
+    {"id": "bad-option", "argv": ["--bogus"], "source": "gnu"},
+    {"id": "grouped", "argv": ["-22"], "source": "gnu"},
+    {"id": "grouped-help", "argv": ["-2h"], "source": "manual"}
   ]
 }

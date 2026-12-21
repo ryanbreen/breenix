@@ -1,0 +1,2 @@
+Usage: colcrt [-2] [-] [file ...]
+Show half-line text on separate rows. Use - to omit underlining and -2 to retain empty rows.

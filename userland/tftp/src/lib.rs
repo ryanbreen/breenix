@@ -120,7 +120,10 @@ fn run(args: &[OsString]) -> io::Result<()> {
                 println!("{HELP}");
                 return Ok(());
             }
-            b"-m" => client.binary = mode(a.next().ok_or_else(usage)?)?,
+            b"-m" => {
+                let name = a.next().ok_or_else(usage)?;
+                client.binary = mode(name).map_err(|_| io::Error::other(BadMode(name.to_vec())))?
+            }
             b"-c" => {
                 if !peer.is_empty() {
                     client.connect(&peer)?
@@ -165,10 +168,24 @@ fn run(args: &[OsString]) -> io::Result<()> {
     }
     Ok(())
 }
+/// An unknown transfer mode named by -m: a usage error with status 64.
+#[derive(Debug)]
+struct BadMode(Vec<u8>);
+impl std::fmt::Display for BadMode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "invalid mode: {}", self.0.escape_ascii())
+    }
+}
+impl std::error::Error for BadMode {}
 pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     match run(&argv.skip(1).collect::<Vec<_>>()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
+            if let Some(BadMode(name)) = e.get_ref().and_then(|d| d.downcast_ref()) {
+                // The mode's bytes reach stderr unchanged.
+                let _ = io::stderr().write_all(&[b"tftp: invalid mode: ", &name[..], b"\n"].concat());
+                return ExitCode::from(64);
+            }
             eprintln!("tftp: {e}");
             ExitCode::FAILURE
         }
