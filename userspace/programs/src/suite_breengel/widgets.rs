@@ -1366,6 +1366,7 @@ fn widgets_focus_ring() -> CaseResult {
     let mut slider = Slider::new(rect, 0.0, 1.0);
     let mut tabs = TabBar::new(rect, vec![b"One", b"Two"], &Theme::fixture());
     let mut field = TextField::new(rect, 30);
+    field.set_theme(&Theme::fixture());
     let mut g = ui_frame(150, 70);
     for focused in [false, true] {
         b.set_focused(focused);
@@ -2559,6 +2560,7 @@ const SPRING_TABLE: &[(u32, f64, f64)] = &[
 
 fn entry_field(max: usize) -> TextField {
     let mut f = TextField::new(Rect::new(10, 10, 60, 20), max);
+    f.set_theme(&Theme::fixture());
     f.set_focused(true);
     f
 }

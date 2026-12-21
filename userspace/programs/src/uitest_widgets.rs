@@ -226,7 +226,7 @@ impl Widgets {
             wrong_color: false,
             drop_key: false,
             frozen: None,
-            entry: TextField::new(rect(layout::ENTRY), 256),
+            entry: { let mut entry = TextField::new(rect(layout::ENTRY), 256); entry.set_theme(&theme); entry },
             submit: Button::new(rect(layout::SUBMIT), b"Submit"),
             disabled,
             accept: Checkbox::new(rect(layout::CHECKBOX), b"Accept"),

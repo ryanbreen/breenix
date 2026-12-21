@@ -155,6 +155,7 @@ fn entry_reference(width: u32, height: u32, text: &str) -> Result<Vec<u8>, Strin
     .map_err(|e| e.to_string())?;
     let mut field =
         libbui::widget::text_field::TextField::new(libbui::Rect::new(20, 42, 240, 28), 256);
+    field.set_theme(&libbui::Theme::fixture());
     field.set_focused(true);
     if !field.insert_str(text) && !text.is_empty() {
         return Err("reference text refused".into());
