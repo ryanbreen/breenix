@@ -332,17 +332,18 @@ fn defaults_apply_in_order() {
     assert_eq!(d.shown[2], b"env_keep+=\"EDITOR A_*\"");
 }
 
-/// The Defaults lines of a distribution's stock sudoers read, and use_pty is
-/// honored; a setting this sudo does not know still refuses the file.
+/// mail_badpass reads. use_pty refuses the file, as any setting this sudo
+/// does not carry out does: accepting it would run the command on the
+/// caller's own terminal after the policy asked for a pseudoterminal.
 #[test]
 fn a_distribution_policy_reads() {
     let rules = policy(
         "Defaults\tenv_reset\nDefaults\tmail_badpass\n\
          Defaults\tsecure_path=\"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\"\n\
-         Defaults\tuse_pty\nroot\tALL=(ALL:ALL) ALL\n",
+         root\tALL=(ALL:ALL) ALL\n",
     );
-    assert!(rules.defaults.use_pty && rules.defaults.mail_badpass);
-    assert!(!policy("root ALL=(ALL:ALL) ALL\n").defaults.use_pty);
+    assert!(rules.defaults.mail_badpass);
+    assert!(read(b"Defaults\tuse_pty\nroot\tALL=(ALL:ALL) ALL\n").is_err());
     assert!(read(b"Defaults insults\n").is_err());
 }
 
