@@ -210,17 +210,17 @@ extern "C" {
     ) -> i32;
     fn sysctlbyname(
         name: *const c_char,
-        old: *mut c_void,
-        old_length: *mut usize,
-        new: *const c_void,
-        new_length: usize,
+        out: *mut u8,
+        len: *mut usize,
+        new: *const u8,
+        size: usize,
     ) -> i32;
     fn getsid(pid: i32) -> i32;
     fn mach_timebase_info(info: *mut [u32; 2]) -> i32;
     fn mach_host_self() -> u32;
     static mach_task_self_: u32;
     fn mach_port_deallocate(task: u32, port: u32) -> i32;
-    fn host_statistics64(host: u32, flavor: i32, info: *mut i32, count: *mut u32) -> i32;
+    fn host_statistics64(host: u32, flavor: i32, info: *mut u32, count: *mut u32) -> i32;
     fn host_processor_info(
         host: u32,
         flavor: i32,
@@ -825,7 +825,7 @@ pub fn memory() -> io::Result<Memory> {
     // vm.swapusage, struct xsw_usage: total, available, used, page size.
     let swap = sysctl_value::<[u64; 4]>(b"vm.swapusage\0")?;
     // mach/vm_statistics.h vm_statistics64, read as 32-bit words.
-    let mut words = [0i32; 64];
+    let mut words = [0u32; 64];
     let mut count = words.len() as u32;
     // SAFETY: mach_host_self(3) returns a send right that is released below.
     let host = unsafe { mach_host_self() };
@@ -837,7 +837,7 @@ pub fn memory() -> io::Result<Memory> {
     if r != 0 || count < 36 {
         return Err(io::Error::other("host memory statistics unavailable"));
     }
-    let pages = |i: usize| u64::from(words[i] as u32) * page;
+    let pages = |i: usize| u64::from(words[i]) * page;
     let (free, active, inactive, wired) = (pages(0), pages(1), pages(2), pages(3));
     let (purgeable, speculative) = (pages(22), pages(23));
     let (compressed, file_backed, anonymous) = (pages(32), pages(34), pages(35));
