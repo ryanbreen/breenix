@@ -21,8 +21,19 @@ fn host_load() -> io::Result<[f64; 3]> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
+/// Login sessions: utmp(5) USER_PROCESS records that name a user, as w counts them.
+fn users(records: &[bu_utmp::Record]) -> usize {
+    records.iter().filter(|r| r.active()).count()
+}
+
 /// Read the clock and load from `proc`, or, when it is absent, from the host itself.
-fn report(proc: Option<&Proc>, mode: &str, now: i64, zone: &Zone) -> io::Result<String> {
+fn report(
+    proc: Option<&Proc>,
+    mode: &str,
+    now: i64,
+    zone: &Zone,
+    users: usize,
+) -> io::Result<String> {
     let date = |s, fmt| {
         Timestamp::new(s, 0)
             .and_then(|v| zone.format(v, fmt))
@@ -85,10 +96,10 @@ fn report(proc: Option<&Proc>, mode: &str, now: i64, zone: &Zone) -> io::Result<
         Some(proc) => proc.loadavg()?.averages,
         None => host_load()?,
     };
-    // Breenix has no utmp login records. A process or a tty is not a login.
     Ok(format!(
-        " {} up {up},  0 users,  load average: {a:.2}, {b:.2}, {c:.2}",
-        date(now, "%T")?
+        " {} up {up},  {users} user{},  load average: {a:.2}, {b:.2}, {c:.2}",
+        date(now, "%T")?,
+        if users == 1 { "" } else { "s" }
     ))
 }
 fn run(parsed: bu_opt::Parsed<'_>) -> io::Result<u8> {
@@ -103,10 +114,17 @@ fn run(parsed: bu_opt::Parsed<'_>) -> io::Result<u8> {
     let mode = parsed.options.last().map_or("", |o| o.name);
     // macOS has no proc(5). Its counters come from the host.
     let procfs = (!cfg!(target_os = "macos")).then(|| Proc::new("/"));
+    // The host's login records (bu-utmp reads utmpx on macOS). A missing
+    // file means no logins; any other read error refuses the report.
+    let users = if mode.is_empty() {
+        users(&bu_utmp::current(None)?)
+    } else {
+        0
+    };
     writeln!(
         io::stdout().lock(),
         "{}",
-        report(procfs.as_ref(), mode, now as i64, &zone)?
+        report(procfs.as_ref(), mode, now as i64, &zone, users)?
     )?;
     Ok(0)
 }

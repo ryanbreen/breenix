@@ -4697,6 +4697,7 @@ dependencies = [
  "bu-proc",
  "bu-sys",
  "bu-time",
+ "bu-utmp",
 ]
 
 [[package]]
