@@ -394,6 +394,14 @@ vipw = { path = "../../vipw" }
 deluser = { path = "../../deluser" }
 addgroup = { path = "../../addgroup" }
 delgroup = { path = "../../delgroup" }
+ss = { path = "../../ss" }
+arp = { path = "../../arp" }
+ifconfig = { path = "../../ifconfig" }
+ifdown = { path = "../../ifdown" }
+ifup = { path = "../../ifup" }
+ip = { path = "../../ip" }
+netstat = { path = "../../netstat" }
+route = { path = "../../route" }
 
 # The guest keeps these commands in bu as well as in standalone binaries.
 [target.'cfg(target_os = "breenix")'.dependencies]
@@ -405,14 +413,6 @@ switch_root = { path = "../../switch_root" }
 telinit = { path = "../../telinit" }
 cron = { path = "../../cron" }
 ntpd = { path = "../../ntpd" }
-ss = { path = "../../ss" }
-arp = { path = "../../arp" }
-ifconfig = { path = "../../ifconfig" }
-ifdown = { path = "../../ifdown" }
-ifup = { path = "../../ifup" }
-ip = { path = "../../ip" }
-netstat = { path = "../../netstat" }
-route = { path = "../../route" }
 blockdev = { path = "../../blockdev" }
 findfs = { path = "../../findfs" }
 findmnt = { path = "../../findmnt" }

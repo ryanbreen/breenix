@@ -299,6 +299,8 @@ fn process_table(program: &str) -> bool {
             | "slabtop"
             | "iostat"
             | "pidstat"
+            // Socket tables under /proc/net, and their owners for -p.
+            | "ss"
     )
 }
 
@@ -374,7 +376,9 @@ pub fn command(
         allow(&rules, Path::new("/etc/group"), READ_FILE)?;
     }
     // The redirect names localhost, so the second host differs.
-    if program == "hostname" || program == "wget" && case.id == "cve-2021-31879-redirect-login" {
+    if matches!(program, "hostname" | "dnsdomainname")
+        || program == "wget" && case.id == "cve-2021-31879-redirect-login"
+    {
         allow(&rules, Path::new("/etc/hosts"), READ_FILE)?;
     }
     if cmd.get_program() != binary {
@@ -407,9 +411,6 @@ pub fn command(
         }
     }
     let proc_entry = match (program, case.id.as_str()) {
-        // The UDP leaf is regenerated. Grant file reads beneath this
-        // child's network view, without directory enumeration.
-        ("ss", "bound") => Some((c"/proc/self/net", READ_FILE)),
         ("df", _) => Some((c"/proc/self/mounts", READ_FILE)),
         ("ls", "proc-self-fd" | "fd-color" | "fd-classify" | "fd-recursive") => {
             Some((c"/proc/self/fd", READ_DIR))

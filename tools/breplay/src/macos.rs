@@ -184,7 +184,7 @@ pub fn command(
         // The group is looked up in the group file before any privilege check.
         profile.push_str(r#"(allow file-read-data (literal "/private/etc/group"))"#);
     }
-    if program == "hostname" {
+    if matches!(program, "hostname" | "dnsdomainname") {
         // getaddrinfo(3) asks the system resolver, mDNSResponder(8).
         profile.push_str(
             r#"(allow file-read-data (literal "/private/etc/hosts"))

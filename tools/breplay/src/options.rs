@@ -243,6 +243,21 @@ impl Inventory {
                     .argv
                     .last()
                     .is_some_and(|a| !a.as_bytes().starts_with(b"-")),
+                // ifconfig(8): an interface alone shows it; after it, up,
+                // down, or an address with its netmask configure it.
+                "@iface" if program == "ifconfig" => plain && case.argv.len() == 1,
+                "@up" | "@down" if program == "ifconfig" => {
+                    plain && case.argv.len() > 1 && case.argv[1..].iter().any(|w| w == &form[1..])
+                }
+                "@address-netmask" if program == "ifconfig" => {
+                    plain && case.argv.len() == 4 && case.argv[2] == "netmask"
+                }
+                // ss(8): a state filter names a state or a group after state.
+                "@state" if program == "ss" => case
+                    .argv
+                    .iter()
+                    .position(|w| w == "state")
+                    .is_some_and(|i| i + 1 < case.argv.len()),
                 _ => false,
             };
             if matched {

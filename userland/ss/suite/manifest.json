@@ -15,6 +15,55 @@
       "env": {
         "LOOPBACK_PEER": "1"
       }
+    },
+    {
+      "id": "port",
+      "argv": [
+        "-Hn",
+        "sport",
+        "=",
+        "bogus"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "listeners",
+      "argv": [
+        "-H",
+        "-tulpn",
+        "sport",
+        "=",
+        ":49362"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "all",
+      "argv": [
+        "-Huan",
+        "sport",
+        "=",
+        ":49361"
+      ],
+      "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      }
+    },
+    {
+      "id": "state",
+      "argv": [
+        "-Hun",
+        "state",
+        "closed",
+        "sport",
+        "=",
+        ":49361"
+      ],
+      "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      }
     }
   ]
 }

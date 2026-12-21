@@ -1,1 +1,4 @@
-numbers	sha256:ac6d32fef357a7383dcff64a55fa880e93d62aadb44673d7e9e7c2ebfdfda1a1 route	net-tools 2.10-1.3
+numbers	sha256:2311c9eba5a0a33c418e10e7df9e5395f46015d988fa71adbf70fa77d52d47d2 route	net-tools 2.10-1.3
+family	sha256:2311c9eba5a0a33c418e10e7df9e5395f46015d988fa71adbf70fa77d52d47d2 route	net-tools 2.10-1.3
+gateway	sha256:2311c9eba5a0a33c418e10e7df9e5395f46015d988fa71adbf70fa77d52d47d2 route add default gw GATEWAY	net-tools 2.10-1.3; manual: bcapture has no CAP_NET_ADMIN and no test interface, so a replay fixture stands in for the kernel; run in the image as root with NET_ADMIN on a dummy test0 (lladdr 02:00:00:00:00:03, mtu 1400) holding ADDR/24; it printed nothing and exited 0, as the golden does
+kernel-gateway	sha256:2311c9eba5a0a33c418e10e7df9e5395f46015d988fa71adbf70fa77d52d47d2 route -n add default gw GATEWAY	net-tools 2.10-1.3; manual: bcapture has no CAP_NET_ADMIN and no test interface, so a replay fixture stands in for the kernel; run in the image as root with NET_ADMIN on a dummy test0 (lladdr 02:00:00:00:00:03, mtu 1400) holding ADDR/24; it printed nothing and exited 0, as the golden does

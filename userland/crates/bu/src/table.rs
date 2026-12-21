@@ -12,7 +12,6 @@ const COMMANDS: &[Command] = &[
     ("anacron", "anacron", Pipe::Ignore, anacron::main),
     ("ar", "ar", Pipe::Ignore, ar::main),
     ("arch", "uname", Pipe::Default, arch::main),
-    #[cfg(target_os = "breenix")]
     ("arp", "arp", Pipe::Ignore, arp::main),
     ("attr", "attr", Pipe::Ignore, attr::main),
     ("awk", "gawk", Pipe::Default, awk::main),
@@ -184,11 +183,8 @@ const COMMANDS: &[Command] = &[
     ("hwclock", "hwclock", Pipe::Inherit, hwclock::main),
     ("iconv", "iconv", Pipe::Default, iconv::main),
     ("id", "id", Pipe::Default, id::main),
-    #[cfg(target_os = "breenix")]
     ("ifconfig", "ifconfig", Pipe::Ignore, ifconfig::main),
-    #[cfg(target_os = "breenix")]
     ("ifdown", "ifup", Pipe::Ignore, ifdown::main),
-    #[cfg(target_os = "breenix")]
     ("ifup", "ifup", Pipe::Ignore, ifup::main),
     ("inetd", "inetd", Pipe::Ignore, inetd::main),
     ("infocmp", "infocmp", Pipe::Ignore, infocmp::main),
@@ -198,7 +194,6 @@ const COMMANDS: &[Command] = &[
     ("ionice", "ionice", Pipe::Inherit, ionice::main),
     #[cfg(target_os = "breenix")]
     ("iostat", "iostat", Pipe::Ignore, iostat::main),
-    #[cfg(target_os = "breenix")]
     ("ip", "ip", Pipe::Ignore, ip::main),
     ("ipcalc", "ipcalc", Pipe::Default, ipcalc::main),
     #[cfg(target_os = "breenix")]
@@ -296,7 +291,6 @@ const COMMANDS: &[Command] = &[
     ("namei", "namei", Pipe::Default, namei::main),
     ("nano", "nano", Pipe::Ignore, nano::main),
     ("nc", "nc", Pipe::Ignore, nc::main),
-    #[cfg(target_os = "breenix")]
     ("netstat", "netstat", Pipe::Ignore, netstat::main),
     ("newgrp", "newgrp", Pipe::Ignore, newgrp::main),
     ("ngettext", "ngettext", Pipe::Default, ngettext::main),
@@ -365,7 +359,6 @@ const COMMANDS: &[Command] = &[
     ("rm", "rm", Pipe::Default, rm::main),
     ("rmdir", "rmdir", Pipe::Default, rmdir::main),
     ("rnano", "nano", Pipe::Ignore, rnano::main),
-    #[cfg(target_os = "breenix")]
     ("route", "route", Pipe::Ignore, route::main),
     ("run-parts", "run-parts", Pipe::Ignore, run_parts::main),
     #[cfg(target_os = "breenix")]
@@ -418,7 +411,6 @@ const COMMANDS: &[Command] = &[
     ("socat", "socat", Pipe::Ignore, socat::main),
     ("sort", "sort", Pipe::Default, sort::main),
     ("split", "split", Pipe::Default, split::main),
-    #[cfg(target_os = "breenix")]
     ("ss", "ss", Pipe::Ignore, ss::main),
     #[cfg(target_os = "breenix")]
     ("start-stop-daemon", "start-stop-daemon", Pipe::Ignore, start_stop_daemon::main),

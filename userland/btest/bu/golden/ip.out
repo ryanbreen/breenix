@@ -1,9 +1,0 @@
-Usage: ip [-4] [-br] [-j] [-c[=WHEN]] OBJECT [COMMAND]
-  addr [show] [dev IFACE] [up]      List interface addresses
-  link [show] [dev IFACE]           List links
-  link set [dev] IFACE up|down      Change link state
-  route [show] [dev IFACE]          List IPv4 routes
-  route add PREFIX [via IP] [dev IFACE] [metric N]
-  neigh [show] [dev IFACE]          List IPv4 neighbours
-Select IPv4 with -4, brief rows with -br, JSON with -j, or colour with -c.
-WHEN may be always, auto, or never. JSON disables colour.
