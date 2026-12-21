@@ -17,7 +17,8 @@ NAMES = [c['id'] + '/' + t['id'] for c in MANIFEST['categories'] for t in c['cas
 TOTAL = len(NAMES)
 # The seat cases joined the manifest after steps 9.1 to 9.3 were fixed; they enter at 9.4.
 SEAT = {'isolation/seat-unowned-refused', 'isolation/seat-owner-admitted',
-        'isolation/seat-assign-revokes', 'isolation/seat-assign-root-only',
+        'isolation/seat-assign-revokes', 'isolation/seat-assign-unmaps',
+        'isolation/seat-assign-root-only',
         'isolation/window-owner-uid'}
 WHOLE = {'font-parser', 'inflate', 'bmp', 'png-decode', 'png-encode', 'raster',
          'text', 'widgets', 'text-entry', 'icons'}

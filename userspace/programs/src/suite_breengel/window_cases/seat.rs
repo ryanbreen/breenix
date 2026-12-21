@@ -218,6 +218,94 @@ pub(super) fn seat_assign_revokes() -> CaseResult {
     owner.kill_checked().cite("24")
 }
 
+const MARK_BEFORE: &[u8; 16] = b"seat-tree-before";
+const MARK_AFTER: &[u8; 16] = b"seat-tree-after!";
+
+/// Commit root's window `w` with `mark` at the start of the committed buffer's tree.
+fn commit_mark(w: &W, mark: &[u8; 16]) -> Result<(), String> {
+    let a = w.acquire(2_000_000_000).map_err(|r| format!("root's ACQUIRE {}", outcome(r)))?;
+    fill(w.target(a.buffer), w.c.width, w.c.height, 40)?;
+    w.tree(a.buffer)[..16].copy_from_slice(mark);
+    w.commit(a.buffer, &[full(&w.c)]).map(|_| ()).map_err(|r| format!("root's COMMIT {}", outcome(r)))
+}
+
+/// #4279: what a compositor took through its claim ends with the claim. After root assigns the
+/// seat again, the old owner's read-only `MAP_TREE` mapping of root's window faults instead of
+/// showing the trees root commits later, and its presentation descriptor is refused.
+pub(super) fn seat_assign_unmaps() -> CaseResult {
+    interface()?;
+    let w = W::new(4, 4, 2)?;
+    want_ok(w.register(b"seat-unmaps"), "17.1", "REGISTER")?;
+    commit_mark(&w, MARK_BEFORE).cite("17.3")?;
+    let seat = Assigned::to(1000, 1000).cite(SECTION)?;
+    let id = w.id();
+    let mut body = || {
+        if setuid(1000) != 0 { return stop(String::from("setuid(1000) failed")); }
+        if let Err(r) = claim() { return stop(format!("CLAIM_COMPOSITOR {}", outcome(r))); }
+        let mut m = abi::MapTree::ZERO;
+        m.id = id;
+        let r = call(op::MAP_TREE, &mut m);
+        if r < 0 { return stop(format!("MAP_TREE of root's window {id} {}", outcome(r))); }
+        let fd = call_id(op::PRESENTATION_FD, 0);
+        if fd < 0 { return stop(format!("PRESENTATION_FD {}", outcome(fd))); }
+        let presentation = Fd::from_raw(fd as u64);
+        let read = || {
+            let mut generation = [0u8; 8];
+            match io::read(presentation, &mut generation) {
+                Ok(n) => n as i64,
+                Err(e) => -errno_of(&e),
+            }
+        };
+        let has = |mark: &[u8; 16]| {
+            // SAFETY: MAP_TREE mapped `len` bytes read-only at `addr`, and nothing here unmaps them.
+            let tree = unsafe { core::slice::from_raw_parts(m.addr as *const u8, m.len as usize) };
+            tree.windows(mark.len()).any(|bytes| bytes == mark)
+        };
+        let _ = io::write(Fd::STDOUT, format!("held {} {}\n", u8::from(has(MARK_BEFORE)), read()).as_bytes());
+        let mut go = [0u8; 16];
+        let _ = io::read(Fd::STDIN, &mut go);
+        // The descriptor first: a read of a mapping taken back ends this process.
+        let _ = io::write(Fd::STDOUT, format!("presentation {}\n", read()).as_bytes());
+        let _ = io::write(Fd::STDOUT, format!("tree {}\n", u8::from(has(MARK_AFTER))).as_bytes());
+        let mut hold = [0u8; 1];
+        let _ = io::read(Fd::STDIN, &mut hold);
+        0
+    };
+    let mut compositor = Helper::call(&mut body).cite("24")?;
+    let held = compositor.line(5_000).cite("24")?;
+    ensure(held == "held 1 8", SECTION, format!(
+        "the seat's owner, as compositor, answered `{held}`; mapping root's tree and reading its presentation descriptor give `held 1 8`"))?;
+    seat.assign(1001, 1001).cite(SECTION)?;
+    commit_mark(&w, MARK_AFTER).cite("17.3")?;
+    let said = compositor.ask("go").cite("24")?;
+    let presentation: i64 = said.strip_prefix("presentation ").and_then(|v| v.parse().ok())
+        .ok_or_else(|| format!("the old compositor said `{said}`, not `presentation N`")).cite("24")?;
+    let mut wrong = Vec::new();
+    if presentation != -(EPERM as i64) {
+        wrong.push(format!("its presentation descriptor's read {}; the ended claim refuses it with EPERM", outcome(presentation)));
+    }
+    match compositor.try_line(3_000) {
+        Ok(Some(line)) => wrong.push(format!(
+            "it read its tree mapping of root's window and said `{line}` (1: the tree root committed after the assignment); the read faults with SIGBUS")),
+        Ok(None) => wrong.push(String::from("it neither read its tree mapping nor ended within 3000 ms")),
+        Err(_) => {
+            let pid = compositor.pid;
+            compositor.pid = 0;
+            let mut status = 0;
+            process::waitpid(pid, &mut status, 0).map_err(|e| format!("waitpid({pid}): {e}")).cite("24")?;
+            if !(process::wifsignaled(status) && process::wtermsig(status) == signal::SIGBUS) {
+                wrong.push(if process::wifsignaled(status) {
+                    format!("its read of the tree mapping ended it with signal {}, not SIGBUS", process::wtermsig(status))
+                } else {
+                    format!("it exited with status {} instead of faulting on its tree mapping", process::wexitstatus(status))
+                });
+            }
+        }
+    }
+    ensure(wrong.is_empty(), SECTION, format!("after root assigned the seat to uid 1001, the old compositor (uid 1000): {}", wrong.join("; ")))?;
+    if compositor.pid > 0 { compositor.kill_checked().cite("24") } else { Ok(()) }
+}
+
 pub(super) fn seat_assign_root_only() -> CaseResult {
     interface()?;
     let seat = Assigned::to(1000, 1000).cite(SECTION)?;
