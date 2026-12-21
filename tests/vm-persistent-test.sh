@@ -262,7 +262,7 @@ if scenario in ('migrate', 'cutover', 'rescue', 'return'):
     else:
         kind = 'ext2' if scenario == 'rescue' else 'breenfs'
         serial.sendall(f'[boot] {kind} root filesystem mounted\n'.encode())
-        serial.sendall(b'bsshd: listening on 0.0.0.0:22\n')
+        serial.sendall(b'sshd: listening on 0.0.0.0:22\n')
         if os.environ.get('VERIFY_SSH'):
             key = Path(os.environ['BREENIX_VM_SITE']).with_name('operator-key')
             probe = [root / 'scripts/vm-persistent.sh', 'qemu', 'probe-migration', '--run-dir', run,

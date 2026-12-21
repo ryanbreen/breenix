@@ -22,6 +22,16 @@
       "env": {
         "SA_DIR": "."
       }
+    },
+    {
+      "id": "usage",
+      "argv": [
+        "--bogus"
+      ],
+      "source": "manual",
+      "env": {
+        "SA_DIR": "."
+      }
     }
   ]
 }

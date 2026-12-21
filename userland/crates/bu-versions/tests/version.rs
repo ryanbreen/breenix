@@ -5,8 +5,6 @@
 //!
 //! The portable core runs on every host. macOS also checks system commands
 //! that build without libbreenix or Linux-only dependencies.
-//! bsshd forks through libbreenix, whose fork needs the guest's libc, so no
-//! host builds it here; its version is checked on the box.
 use std::ffi::OsString;
 use std::os::unix::process::CommandExt;
 use std::path::Path;

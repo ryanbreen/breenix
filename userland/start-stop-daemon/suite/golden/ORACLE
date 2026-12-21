@@ -1,2 +1,7 @@
-missing	sha256:1d83214de8acf91d65a095e5ecf9843767d8ff8373a245a1e7a8a915c2a9f7d9 start-stop-daemon	dpkg 1.22.22
-test	sha256:1d83214de8acf91d65a095e5ecf9843767d8ff8373a245a1e7a8a915c2a9f7d9 start-stop-daemon	dpkg 1.22.22
+missing	sha256:6cc7b797aa9a23efa95d6abd387dec97a5a13fcde11999ddc5d3b6e48d7806ee start-stop-daemon	dpkg 1.22.22
+test	sha256:6cc7b797aa9a23efa95d6abd387dec97a5a13fcde11999ddc5d3b6e48d7806ee start-stop-daemon	dpkg 1.22.22
+stop-oknodo	sha256:6cc7b797aa9a23efa95d6abd387dec97a5a13fcde11999ddc5d3b6e48d7806ee start-stop-daemon	dpkg 1.22.22
+no-match	sha256:6cc7b797aa9a23efa95d6abd387dec97a5a13fcde11999ddc5d3b6e48d7806ee start-stop-daemon	dpkg 1.22.22
+stop-exec	sha256:6cc7b797aa9a23efa95d6abd387dec97a5a13fcde11999ddc5d3b6e48d7806ee start-stop-daemon	dpkg 1.22.22
+stop-pidfile	sha256:6cc7b797aa9a23efa95d6abd387dec97a5a13fcde11999ddc5d3b6e48d7806ee start-stop-daemon	dpkg 1.22.22
+stop-user	sha256:6cc7b797aa9a23efa95d6abd387dec97a5a13fcde11999ddc5d3b6e48d7806ee start-stop-daemon	dpkg 1.22.22

@@ -13,14 +13,11 @@
     {"id": "ftpd", "argv": ["ftpd", "--help"], "source": "manual"},
     {"id": "telnetd", "argv": ["telnetd", "--help"], "source": "manual"},
     {"id": "blockdev", "argv": ["blockdev", "--help"], "source": "manual"},
-    {"id": "crond", "argv": ["crond", "--help"], "source": "manual"},
-    {"id": "crontab", "argv": ["crontab", "--help"], "source": "manual"},
     {"id": "findfs", "argv": ["findfs", "--help"], "source": "manual"},
     {"id": "findmnt", "argv": ["findmnt", "--help"], "source": "manual"},
     {"id": "lsblk", "argv": ["lsblk", "--help"], "source": "manual"},
     {"id": "mount", "argv": ["mount", "--help"], "source": "manual"},
     {"id": "partprobe", "argv": ["partprobe", "--help"], "source": "manual"},
-    {"id": "start-stop-daemon", "argv": ["start-stop-daemon", "--help"], "source": "manual"},
     {"id": "umount", "argv": ["umount", "--help"], "source": "manual"},
     {"id": "agetty", "argv": ["agetty", "--help"], "source": "manual"},
     {"id": "getty", "argv": ["getty", "--help"], "source": "manual"},
@@ -34,12 +31,6 @@
     {"id": "deluser", "argv": ["deluser", "--help"], "source": "manual"},
     {"id": "addgroup", "argv": ["addgroup", "--help"], "source": "manual"},
     {"id": "delgroup", "argv": ["delgroup", "--help"], "source": "manual"},
-    {"id": "shutdown", "argv": ["shutdown", "--help"], "source": "manual"},
-    {"id": "reboot", "argv": ["reboot", "--help"], "source": "manual"},
-    {"id": "halt", "argv": ["halt", "--help"], "source": "manual"},
-    {"id": "poweroff", "argv": ["poweroff", "--help"], "source": "manual"},
-    {"id": "killall5", "argv": ["killall5", "--help"], "source": "manual"},
-    {"id": "watchdog", "argv": ["watchdog", "--help"], "source": "manual"},
     {"id": "adduser", "argv": ["adduser", "--help"], "source": "manual"},
     {"id": "vigr", "argv": ["vigr", "--help"], "source": "manual"},
     {"id": "vipw", "argv": ["vipw", "--help"], "source": "manual"},
@@ -182,14 +173,6 @@
       "id": "lastlog",
       "argv": [
         "lastlog",
-        "--version"
-      ],
-      "source": "manual"
-    },
-    {
-      "id": "runlevel",
-      "argv": [
-        "runlevel",
         "--version"
       ],
       "source": "manual"

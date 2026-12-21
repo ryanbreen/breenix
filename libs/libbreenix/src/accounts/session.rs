@@ -1,4 +1,4 @@
-//! Starting a session as an account, shared by login, su, sudo and bsshd
+//! Starting a session as an account, shared by login, su, sudo and sshd
 //! (`docs/users/design.md`, section 3, "Identity, PAM-free"). There is no
 //! pluggable module layer: each program authenticates its own way (a password,
 //! an SSH key), then calls `validate` and `become_account` here.
@@ -32,7 +32,7 @@ pub struct LoginDefs {
     pub umask: u32,
     /// Whether login accepts uid 0 on a remote line, a pseudo-terminal
     /// (`ROOT_LOGIN yes`; default no). Root logs in on the local console and
-    /// virtual terminals with its own password whatever this says, and bsshd
+    /// virtual terminals with its own password whatever this says, and sshd
     /// refuses uid 0 whatever it says (D4, ruling S14; `root_may_log_in`).
     pub root_login: bool,
     /// Seconds a refused authentication waits before it answers (`FAIL_DELAY`; default 2).
@@ -243,7 +243,7 @@ pub fn grant_terminal(fd: i32, account: &Account) -> Result<()> {
 }
 
 /// Return the terminal on `fd` to root (getty does this when it serves the
-/// terminal again, and bsshd when a PTY session ends).
+/// terminal again, and sshd when a PTY session ends).
 pub fn return_terminal(fd: i32) -> Result<()> {
     match terminal_name(fd).as_deref() {
         None | Some("console") => Ok(()),
@@ -336,7 +336,7 @@ pub fn set_umask(defs: &LoginDefs) {
     raw(crate::syscall::nr::UMASK, defs.umask as u64, 0, 0);
 }
 
-/// Steps 2 to 4 together: what login, su, sudo and bsshd each call once the
+/// Steps 2 to 4 together: what login, su, sudo and sshd each call once the
 /// caller is authenticated. `terminal` is the descriptor whose terminal the
 /// session gets, when it has one.
 pub fn become_account(account: &Account, defs: &LoginDefs, terminal: Option<i32>) -> Result<()> {

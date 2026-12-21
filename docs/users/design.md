@@ -39,7 +39,7 @@ shadow(5) format descriptions. No other system's source is read.
 | Other objects | SysV IPC, message queues, `/dev/shm`, FIFOs, ptys and AF_UNIX socket files check modes; device mknod is root-only. `/proc/kmsg` is root-only and `<pid>/exe` is checked (`procfs/mod.rs:1827`). ext2 stores 32-bit owners (`ext2/inode.rs:200`). |
 | Suites | processes: 26 credential and set-ID cases; directories: 18 permission cases; signals: `kill-eperm`. |
 | Login | login verifies sha512-crypt from `/etc/shadow` (staged 0600 by `scripts/metal/metal_root.py:182`), drops to the account and execs its shell. |
-| SSH (ssh-doors, in progress) | `auth.rs` is publickey-only through an `Authorizer` trait, with Ed25519. The lane covers host keys in `/etc/ssh`, per-account `authorized_keys`, the bsshd privilege drop, the `operator` account and the end of telnetd. |
+| SSH (ssh-doors, in progress) | `auth.rs` is publickey-only through an `Authorizer` trait, with Ed25519. The lane covers host keys in `/etc/ssh`, per-account `authorized_keys`, the sshd privilege drop, the `operator` account and the end of telnetd. |
 
 **Kernel gaps:**
 - **K1:** `Credentials::current` starts at euid 0 (`permissions.rs:16`), so a user thread whose process lookup
@@ -52,7 +52,7 @@ shadow(5) format descriptions. No other system's source is read.
 - **K7:** devfs has no owners or modes. stat reports 0666 for devices (`fs.rs:1256`), and open makes no class
   check, so a user can open `/dev/console`, the 6 VTs and `/dev/vcs*`, and read another session's screen.
 - **K8:** TCP bind lacks the below-1024 rule that UDP has (`udp.rs:440`, `tcp.rs:189`). A user could take port 22
-  while bsshd is down.
+  while sshd is down.
 - **K9:** I found no credential check on `/proc/<pid>/task/<tid>/kernel_output`, and `/proc/trace/*` is readable
   by any user.
 - **K10:** there is no audited list of privileged operations. In the framebuffer, audio and GPU syscalls, only
@@ -136,7 +136,7 @@ Rules:
   method. An empty hash is refused.
 - Names match `[a-z_][a-z0-9_-]{0,31}`. System IDs are 0–999 and users start at 1000.
 
-**One library.** `libs/libbreenix/src/accounts` parses and writes these files for login, bsshd, su, sudo, passwd
+**One library.** `libs/libbreenix/src/accounts` parses and writes these files for login, sshd, su, sudo, passwd
 and the tools, and libc's getpw* and getgr* move onto it.
 
 A change follows these steps:
@@ -188,7 +188,7 @@ supported options and the part of the grammar that is an error here, such as ali
 `<ISO time> <program>[pid] user= target= tty= result=<ok|refused:reason> cmd=` to `/var/log/auth.log` (0640
 root:adm, O_APPEND, fsync) and to `/dev/kmsg`. No password or hash is written.
 
-**Identity, PAM-free.** login, su, sudo and bsshd share `accounts::session::become(account, tty)`:
+**Identity, PAM-free.** login, su, sudo and sshd share `accounts::session::become(account, tty)`:
 1. Validate the account: a shadow line, not expired, a shell listed in `/etc/shells`.
 2. Give the user the tty at 0620.
 3. initgroups, setresgid, setresuid.
@@ -200,9 +200,9 @@ root:adm, O_APPEND, fsync) and to `/dev/kmsg`. No password or hash is written.
 
 `/etc/login.defs` also holds `ROOT_LOGIN no` and `FAIL_DELAY 2`. `ROOT_LOGIN` governs remote logins only (ruling
 S14): login refuses uid 0 on a pseudo-terminal line unless it says `yes`, root logs in on the local console and
-virtual terminals with its own password (S9), and bsshd refuses uid 0 whatever it says (D4).
+virtual terminals with its own password (S9), and sshd refuses uid 0 whatever it says (D4).
 
-On the ssh-doors base, bsshd's `Authorizer` resolves accounts through the library. It reads `~/.ssh/authorized_keys`
+On the ssh-doors base, sshd's `Authorizer` resolves accounts through the library. It reads `~/.ssh/authorized_keys`
 only when the file, `~/.ssh` and the home are owned by the account and not group- or world-writable, calls
 `become`, and gives the user the PTY. The users effort adds the library and `ROOT_LOGIN` to that lane's work.
 
@@ -213,7 +213,7 @@ only when the file, `~/.ssh` and the home are owned by the account and not group
 | `/bin` | root 0755 | The commands of userland/, sh and ash (psh), bsh, getty, login, su |
 | `/sbin` | root 0755 | init, persistent-install; `suite-<id>` on test roots, since the manifests name that path |
 | `/usr/bin` | root 0755 | Other Breenix commands: bssh, bterm, bwm, passwd, sudo, later cc, as, ld, make |
-| `/usr/sbin` | root 0755 | bsshd, blogd, ntp_client, the account tools |
+| `/usr/sbin` | root 0755 | sshd, blogd, ntp_client, the account tools |
 | `/usr/lib`, `/usr/include` | root 0755 | SDK `libc.a`, linker script, headers (the toolchain effort) |
 | `/usr/libexec/breenix` | root 0755 | Test binaries (from `/usr/local/test/bin`) and the `/test` and `/deep` fixtures; `/usr/local` is left to the administrator |
 | `/usr/share` | root 0755 | fonts, `factory/etc`, doc |
@@ -288,7 +288,7 @@ Example only: `operator:x:1000:1000:Operator:/home/operator:/bin/bsh` (S12), gro
 
 **Logging in.**
 - **Console:** getty and login as `operator` with its password; root logs in there with its own password (S9, S14).
-- **SSH:** port 22, keys only, as `operator`. Root has no SSH login (D4): bsshd refuses uid 0 whatever keys it has,
+- **SSH:** port 22, keys only, as `operator`. Root has no SSH login (D4): sshd refuses uid 0 whatever keys it has,
   and no install gives root an `authorized_keys` (the installer leaves a test image's `/root/.ssh` behind). The
   `operator` category's `root-ssh-refused` checks both on the persistent install.
 - **Root** is available through the stock wheel `sudo` rule or `su -` with root's password.
@@ -317,7 +317,7 @@ desktop still runs as root; a graphical login is later main-path work.
   reports through a pipe.
 - **Targets:** ARM64 QEMU for iteration (S2); acceptance is `metal-run boot --suite users --milestone users/<milestone-id>` on the R240. The `ssh`
   category's acceptance on the R240 is the boot host's OpenSSH (strict host key, the operator's key, root refused),
-  answered by `scripts/metal/users-hostssh` beside the boot; loopback bsshd and bssh cases run beside it on each
+  answered by `scripts/metal/users-hostssh` beside the boot; loopback sshd and bssh cases run beside it on each
   target (ruling S14). The catch-up gives the VMs their host client.
 
 | Category | Representative cases |
@@ -352,7 +352,7 @@ arrive with the lane that implements it.
 | 1 | `kernel-checks`: K1–K12 and evidence for #1089 | suite `users`: `credentials`, `files`, `sticky`, `setid-exec`, `signals`, `proc-dev`, `umask` | A users suite boot on the test root. |
 | 2 | `layout`: the FHS table, shared state, `etc-reconcile` | suite `users`: `layout` | A v2 install, a rollback to the v1 slot and a return. The host-key fingerprint and the `/root` and `/home` sentinels are unchanged, and a local `/etc` edit survives with its `.factory` sibling. |
 | 3 | `accounts`: the library, the write protocol, the tools | suite `users`: `accounts` | A suite boot. Then `useradd` in a persistent session, an upgrade, and the account still present. |
-| 4 | `login`: `become`, any-account login, bsshd on the library, tty owners, `ROOT_LOGIN` | suite `users`: `login`, `ssh` | Console login as a fixture user on the test root. |
+| 4 | `login`: `become`, any-account login, sshd on the library, tty owners, `ROOT_LOGIN` | suite `users`: `login`, `ssh` | Console login as a fixture user on the test root. |
 | 5 | `admin`: su, sudo, policy, auth.log | suite `users`: `su`, `sudo` | A suite boot, with the auth.log lines in the serial capture. |
 | 6 | `operator-login`: operator from the site, root login off | suite `users`: `operator` (host-driven, from the boot host's OpenSSH and the console challenge) | `install-persistent`, then OpenSSH from the boot host with strict host-key checking. `id` shows `uid=1000(operator) gid=1000(operator) groups=1000(operator),10(wheel)`; the operator's `sudo -n id -u` prints 0 under the wheel rule; for a non-wheel account with a password rule, `sudo -n true` is refused and `sudo id` with its password shows uid 0; SSH as root is refused; the console challenge passes for both accounts. |
 
@@ -365,7 +365,7 @@ in `docs/metal/boot-path.json` for the metal stream.
   - `ssh-keys` (the ssh-doors lane) goes first.
   - This effort replaces the server effort's own `users` milestone.
   - Milestones 1 and 2 can start now, alongside ssh-doors, since they touch the kernel, the image builders and the
-    installer rather than bsshd.
+    installer rather than sshd.
   - Milestone 2 precedes `services` and `logs`, which need shared `/var` and `/run`.
   - Milestone 6 precedes `resting-state` (S25 retires the 24-hour session) (D4: daily non-root login, root SSH off).
 - **toolchain:** `deliver` uploads into `/home/operator` as operator, after milestone 4. `sdk-on-box` installs into

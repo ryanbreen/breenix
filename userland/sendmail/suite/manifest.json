@@ -43,6 +43,13 @@
         "LOOPBACK_PEER": "1",
         "SMTPPORT": "49368"
       }
+    },
+    {
+      "id": "missing-sender",
+      "argv": [
+        "-f"
+      ],
+      "source": "gnu"
     }
   ]
 }

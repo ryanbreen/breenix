@@ -37,7 +37,7 @@ class Guest:
             return SimpleNamespace(returncode=0, stdout=TABLE, stderr='')
         if command == 'cat /run/breenix/services':
             return SimpleNamespace(returncode=0, stdout=self.state(), stderr='')
-        if command in ('cat /var/log/bsshd.log', 'cat /var/log/kernel.log.1'):
+        if command in ('cat /var/log/sshd.log', 'cat /var/log/kernel.log.1'):
             return SimpleNamespace(returncode=1, stdout='', stderr='Permission denied')
         raise AssertionError('unexpected ssh command: ' + command)
 

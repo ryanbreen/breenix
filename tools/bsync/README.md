@@ -25,7 +25,7 @@ directory under `/tmp`) and runs its listing and each plan step as a channel
 on it. It inventories the destination in one SSH exec using Breenix's
 `sha256sum`, then prints the full plan before making changes. An unchanged
 file is skipped. A mode-only file change sends no file bytes over SSH.
-Ordinary uploads stage bytes through the SFTP v3 worker in `bsshd`, with up
+Ordinary uploads stage bytes through the SFTP v3 worker in `sshd`, with up
 to 16 writes of 32 KiB in flight, and `bput --adopt` publishes the staged
 file itself, so its bytes are written once. bput holds the staging directory
 open from verification to rename and refuses one that anyone but the user

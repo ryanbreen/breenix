@@ -18,10 +18,6 @@
       "argv": [
         "-F",
         "-q",
-        "-t",
-        "2",
-        "-T",
-        "5",
         "-X",
         "1",
         "-c",
@@ -40,6 +36,26 @@
         "4",
         "-c",
         "/dev/null"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "interval-config",
+      "argv": [
+        "-c",
+        "/dev/null",
+        "-t",
+        "5"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "timeout",
+      "argv": [
+        "-T",
+        "4",
+        "-t",
+        "5"
       ],
       "source": "manual"
     },

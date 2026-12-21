@@ -297,7 +297,7 @@ class ToolchainStageTest(unittest.TestCase):
         version = self.out / self.stage_elf_runtime()
         digest = self.put(self.root / 'btest', b'\x7fELF btest')
         (self.root / 'btest.sha256').write_text(f'{dev_base.inputs()} {digest}\n')
-        for name in ('bbench', 'bsshd', 'clear', 'reset', 'yes'):
+        for name in ('bbench', 'sshd', 'clear', 'reset', 'yes'):
             digest = self.put(self.root / name, b'\x7fELF ' + name.encode())
             (self.root / f'{name}.sha256').write_text(f'{dev_base.inputs()} {digest}\n')
         mke2fs, debugfs = toolchain.require_e2fsprogs('mke2fs', 'debugfs')
@@ -319,8 +319,8 @@ class ToolchainStageTest(unittest.TestCase):
         source = self.root / 'paired-image'
         source.mkdir()
         subprocess.run([debugfs, '-R', f'rdump /usr {source}', image], check=True, capture_output=True)
-        for name in ('clear', 'reset', 'yes', 'bsshd', 'bbench'):
-            directory = 'sbin' if name == 'bsshd' else 'bin'
+        for name in ('clear', 'reset', 'yes', 'sshd', 'bbench'):
+            directory = 'sbin' if name == 'sshd' else 'bin'
             self.assertEqual((source / 'usr' / directory / name).read_bytes(), (self.root / name).read_bytes())
         installer = self.root / 'installer'
         subprocess.run(['rustc', '--edition=2021', toolchain.ROOT / 'tests/metal_replace_usr_host.rs',

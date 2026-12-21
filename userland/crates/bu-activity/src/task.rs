@@ -369,7 +369,7 @@ pub(super) fn run(o: &Args, w: &mut impl Write) -> Result<()> {
         cpus,
         mem,
     };
-    header(w, seconds()?, cpus)?;
+    header(w, seconds()?, cpus, &live_system()?)?;
     let first = if o.interval() > 0 {
         get()?
     } else {

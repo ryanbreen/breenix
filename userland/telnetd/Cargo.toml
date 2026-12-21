@@ -7,11 +7,11 @@ publish.workspace = true
 
 [dependencies]
 bu-diag = { path = "../crates/bu-diag" }
+bu-login = { path = "../crates/bu-login" }
 bu-opt = { path = "../crates/bu-opt" }
 bu-sys = { path = "../crates/bu-sys" }
 bu-telnet = { path = "../crates/bu-telnet" }
 bu-utmp = { path = "../crates/bu-utmp" }
-libbreenix.workspace = true
 
 [lints]
 workspace = true
