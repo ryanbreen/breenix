@@ -42,9 +42,29 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     }
     match run(parsed) {
         Ok(status) => ExitCode::from(status),
-        Err(e) => diag.error(e, 1),
+        Err(e) => match e.get_ref().and_then(|e| e.downcast_ref::<UnknownColumn>()) {
+            Some(UnknownColumn(name)) => {
+                let mut err = io::stderr().lock();
+                let _ = err
+                    .write_all(b"uuidparse: unknown column: ")
+                    .and_then(|_| err.write_all(name))
+                    .and_then(|_| err.write_all(b"\n"));
+                ExitCode::from(1)
+            }
+            None => diag.error(e, 1),
+        },
     }
 }
+
+/// An --output name that no column has, kept as its exact bytes.
+#[derive(Debug)]
+struct UnknownColumn(Vec<u8>);
+impl std::fmt::Display for UnknownColumn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "unknown column: {}", self.0.escape_ascii())
+    }
+}
+impl std::error::Error for UnknownColumn {}
 
 use bu_time::{Timestamp, Zone};
 use bu_uuid::{Uuid, Variant};
@@ -126,7 +146,7 @@ fn run(p: Parsed) -> io::Result<u8> {
                         header
                             .iter()
                             .position(|name| name.eq_ignore_ascii_case(col))
-                            .ok_or_else(|| io::Error::other("unknown column"))?,
+                            .ok_or_else(|| io::Error::other(UnknownColumn(col.to_vec())))?,
                     )
                 }
             }

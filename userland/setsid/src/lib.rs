@@ -18,6 +18,9 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
         HELP,
     );
     let has = |s| p.options.iter().any(|o| o.name == s);
+    if p.operands.is_empty() {
+        usage("setsid", "no command specified")
+    }
     let mut cmd = command("setsid", &p.operands);
 
     if has("fork")

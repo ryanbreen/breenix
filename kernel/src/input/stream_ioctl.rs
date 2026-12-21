@@ -2,6 +2,10 @@ impl InputFile {
     pub fn ioctl(&self, request: u64, arg: u64) -> Result<u64, u64> {
         retire_descriptors();
         let reader = self.reader.ok_or(ENOTTY as u64)?;
+        // A reader taken back with the seat takes no more controls.
+        if STATE.lock().readers.get(&reader).is_some_and(|r| r.revoked) {
+            return Err(EIO as u64);
+        }
         if request == ioctl::OUTCOME {
             let query = userptr::copy_from_user::<Disposition>(arg as *const _)?;
             let result = outcome(query.serial).unwrap_or(Disposition {

@@ -14,6 +14,8 @@ struct Reader {
     events: usize,
     dropped: Option<Event>,
     wake: Arc<WaitQueueHead>,
+    /// The seat changed hands since: the reader is at end of file and gets no further events.
+    revoked: bool,
 }
 struct Device {
     capabilities: Vec<Capability>,
@@ -361,7 +363,7 @@ impl State {
         }
         for (id, reader) in &mut self.readers.0 {
             let id = *id;
-            if holder == Some(id) && !selected {
+            if reader.revoked || (holder == Some(id) && !selected) {
                 continue;
             }
             let b = if holder == Some(id) {

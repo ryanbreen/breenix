@@ -835,7 +835,18 @@ fn run() -> Result<()> {
     // Keep recaptures of pinned suites on Linux even when the caller
     // omits the backend flag. Standalone backend probes have no record.
     let record = dir.join("golden/ORACLE");
-    let coreutils = record.try_exists()? && fs::read_to_string(record)?.contains("\tcoreutils ");
+    let previous = if record.try_exists()? {
+        fs::read_to_string(&record)?
+    } else {
+        String::new()
+    };
+    let coreutils = previous.contains("\tcoreutils ");
+    // A manual case's record names the reference command line and why
+    // bcapture cannot run it. Recaptures keep those rows.
+    let mut manual: std::collections::HashMap<&str, &str> = previous
+        .lines()
+        .filter_map(|row| Some((row.split_once('\t')?.0, row)))
+        .collect();
     let oracle = if flag == Some("--linux") || coreutils {
         Oracle::linux(&suite.binary)?
     } else {
@@ -865,7 +876,7 @@ fn run() -> Result<()> {
         staged.push((file, golden.join(name)));
         Ok(())
     };
-    let mut records = String::new();
+    let mut captured = std::collections::HashMap::new();
     let mut batch = if debian
         && suite.binary == "diff"
         && std::env::var_os("BCAPTURE_DIFF_HISTORY").is_some()
@@ -960,7 +971,18 @@ fn run() -> Result<()> {
             format!("{id}.status"),
             format!("{}\n", result.status).as_bytes(),
         )?;
-        records.push_str(&format!("{id}\t{provenance}\n"));
+        captured.insert(id.clone(), format!("{id}\t{provenance}\n"));
+    }
+    let mut records = String::new();
+    for case in &suite.cases {
+        if let Some(row) = captured.remove(&case.id) {
+            records.push_str(&row);
+        } else if let Some(row) = manual.remove(case.id.as_str()) {
+            if case.source == "manual" {
+                records.push_str(row);
+                records.push('\n');
+            }
+        }
     }
     stage("ORACLE".into(), records.as_bytes())?;
     for (file, path) in staged {

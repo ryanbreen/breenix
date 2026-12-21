@@ -2194,7 +2194,7 @@ STEP_SELECTIONS = {'resources': 'gt710-step-8-2.json', 'alpha': 'gt710-step-8-3.
 
 
 # Coordinator 06:00 EST correction: pictured! is only opt-in. The retained
-# ARM 401/401 judged set is generated/checked by gt710-picture-inventory.py.
+# ARM judged set is generated/checked by gt710-picture-inventory.py.
 @functools.cache
 def breengel_picture_cases():
     return frozenset(json.loads(
@@ -2205,13 +2205,21 @@ def breengel_pictured(name):
     return name in breengel_picture_cases()
 
 
+@functools.cache
+def breengel_names():
+    """The BreenGL cases in manifest order; the suite runs every one of them."""
+    manifest = json.loads(
+        (Path(__file__).resolve().parents[2] / 'docs/suites/breengel.json').read_text())
+    return tuple(cat['id'] + '/' + case['id'] for cat in manifest['categories'] for case in cat['cases'])
+
+
 def breengel_allocations(serial):
     records = re.findall(r'^GT710_BREENGL_ALLOCATIONS (.*)$', serial, re.M)
     if len(records) != 1:
         raise ValueError('retained-reason accounting requires one allocation census')
     row = json.loads(records[0])
     if (set(row) != {'schema', 'phase', 'dropped', 'count', 'entries'} or row['schema'] != 1
-            or type(row['phase']) is not int or row['phase'] != 401
+            or type(row['phase']) is not int or row['phase'] != len(breengel_names())
             or type(row['dropped']) is not int or not 0 <= row['dropped'] < 1 << 64
             or type(row['count']) is not int or not 0 <= row['count'] <= 4096
             or not isinstance(row['entries'], list) or len(row['entries']) != row['count']):
@@ -2224,7 +2232,7 @@ def breengel_allocations(serial):
         pointer, size, align, birth, prefix = entry
         if (not 0 < pointer < 1 << 47 or pointer % 4096 != 16 or pointer in seen
                 or not 0 < size <= 2048 or align not in (1, 2, 4, 8, 16) or align > size or pointer % align
-                or not 0 <= birth <= 401 or not isinstance(prefix, str)
+                or not 0 <= birth <= len(breengel_names()) or not isinstance(prefix, str)
                 or len(prefix) != min(size, 160) * 2 or re.fullmatch('[a-f0-9]*', prefix) is None):
             raise ValueError('allocation is not a distinct native small-malloc mapping')
         seen.add(pointer)
@@ -2285,15 +2293,14 @@ def breengel_memory_accounting(serial):
     if not why.startswith('memory not reclaimed:'):
         raise ValueError('BreenGL ' + why)
     records = [(kind, match, line) for kind, match, line in parsed if kind in ('PASS', 'FAIL')]
-    root = Path(__file__).resolve().parents[2]
-    manifest = json.loads((root / 'docs/suites/breengel.json').read_text())
-    names = [cat['id']+'/'+case['id'] for cat in manifest['categories'] for case in cat['cases']]
+    names = list(breengel_names())
+    total = len(names)
     done = [m for kind, m, _ in parsed if kind == 'DONE']
     start = [m for kind, m, _ in parsed if kind == 'START']
     failed = [(index, m[1], m[2]) for index, (kind, m, _) in enumerate(records) if kind == 'FAIL']
-    if (len(start) != 1 or start[0][1] != '401' or len(done) != 1
-            or len(records) != 401 or [m[1] for _, m, _ in records] != names
-            or tuple(map(int, done[0].groups())) != (401-len(failed), len(failed), 0, 401)
+    if (len(start) != 1 or start[0][1] != str(total) or len(done) != 1
+            or len(records) != total or [m[1] for _, m, _ in records] != names
+            or tuple(map(int, done[0].groups())) != (total-len(failed), len(failed), 0, total)
             or not failed):
         raise ValueError('memory exception requires the completed intermediate failing suite')
     census = breengel_allocations(serial)
@@ -2414,10 +2421,12 @@ def breengel_fronts_suite(serial, boot, step_number=1):
     resources_identity(boot, 'breengel')
     root = Path(__file__).resolve().parents[2]
     manifest = json.loads((root / 'docs/suites/breengel.json').read_text())
-    names = [c['id'] + '/' + case['id'] for c in manifest['categories'] for case in c['cases']]
+    names = list(breengel_names())
+    total = len(names)
     step = json.loads((root / f'docs/gui/gt710-step-9-{step_number}.json').read_text())
     required = step['cases']
-    if (len(names) != 401 or step.get('suite') != 'breengel' or len(required) != {1: 304, 2: 385, 3: 398, 4: 401}[step_number]
+    # Steps 9.1 to 9.3 are fixed selections; step 9.4 is every case in the manifest.
+    if (step.get('suite') != 'breengel' or len(required) != {1: 304, 2: 385, 3: 398, 4: total}[step_number]
             or required != [name for name in names if name in required]):
         raise ValueError('invalid BreenGL selection or manifest order')
     fatal = json.loads((root / 'docs/boot-path.json').read_text())['fatal']
@@ -2451,20 +2460,20 @@ def breengel_fronts_suite(serial, boot, step_number=1):
         else:
             raise ValueError('malformed BreenGL record: ' + line[:180])
     records = [(k, m, line) for k, m, line in parsed if k in ('START', 'PASS', 'FAIL', 'DONE', 'ELAPSED')]
-    if (len(records) != 404 or records[0][0] != 'START' or records[0][1][1] != '401'
-            or [k for k, _, _ in records[1:401+1] if k not in ('PASS', 'FAIL')]
-            or [m[1] for _, m, _ in records[1:401+1]] != names
-            or records[402][0] != 'DONE' or records[403][0] != 'ELAPSED'):
-        raise ValueError('BreenGL requires manifest-ordered START/401 CASE/DONE/ELAPSED')
-    cases = records[1:402]
+    if (len(records) != total + 3 or records[0][0] != 'START' or records[0][1][1] != str(total)
+            or [k for k, _, _ in records[1:total+1] if k not in ('PASS', 'FAIL')]
+            or [m[1] for _, m, _ in records[1:total+1]] != names
+            or records[total+1][0] != 'DONE' or records[total+2][0] != 'ELAPSED'):
+        raise ValueError(f'BreenGL requires manifest-ordered START/{total} CASE/DONE/ELAPSED')
+    cases = records[1:total+1]
     if any(k == 'PASS' and breengel_pictured(m[1]) and m['sha256'] is None for k, m, _ in cases):
         raise ValueError('pictured BreenGL case lacks SHA-256')
     if any(k != 'PASS' for k, m, _ in cases if m[1] in required):
         raise ValueError('selected BreenGL case failed')
-    tally = (sum(k == 'PASS' for k, _, _ in cases), sum(k == 'FAIL' for k, _, _ in cases), 0, 401)
-    if tuple(map(int, records[402][1].groups())) != tally:
+    tally = (sum(k == 'PASS' for k, _, _ in cases), sum(k == 'FAIL' for k, _, _ in cases), 0, total)
+    if tuple(map(int, records[total+1][1].groups())) != tally:
         raise ValueError('BreenGL DONE disagrees with cases')
-    if not 0 < int(records[403][1][1]) <= 900000:
+    if not 0 < int(records[total+2][1][1]) <= 900000:
         raise ValueError('BreenGL elapsed time exceeds 900 seconds')
     lines = serial.splitlines()
     ready = [i for i, line in enumerate(lines) if line == 'SUITE_SEQUENCE READY breengel']
@@ -3467,7 +3476,7 @@ def breengel_picture_evidence(directory, serial, records, startup_bytes, final_b
     anchors = list(re.finditer(r'^GT710_BREENGL_CHUNK (0|[1-9]\d*) ([1-9]\d*) ([a-f0-9]{64})$', serial, re.M))
     starts = list(re.finditer(r'^SUITE breengel START cases=(\d+)(?: pace_ms=[1-9][0-9]*)?(?: screen_proof=on)?$', serial, re.M))
     final = one(r'^GT710_FINAL_BULK \d+ [a-f0-9]{64}$', serial, 'BreenGL final upload missing')
-    if len(starts) != 1 or len(anchors) > 401 * 32:
+    if len(starts) != 1 or len(anchors) > len(breengel_names()) * 32:
         raise ValueError('invalid picture upload sequence')
     total = startup_bytes + final_bytes
     chunks = []
@@ -3499,7 +3508,7 @@ def breengel_picture_evidence(directory, serial, records, startup_bytes, final_b
         categories.add(category)
     entries = [json.loads(line.removeprefix('GT710_BREENGL_PICTURE ')) for line in records]
     if ([(e.get('case'), e.get('sha256')) for e in entries] != required
-            or len(entries) > 401 or len(set(name for name, _, _ in cases)) != len(cases)):
+            or len(entries) > len(breengel_names()) or len(set(name for name, _, _ in cases)) != len(cases)):
         raise ValueError('picture manifest differs from G28 samples and failing CASE records')
     seen = {}; offset = 0
     for index, entry in enumerate(entries):
@@ -4018,7 +4027,7 @@ def capture_serial_body(directory, serial, inherited_probes=None, original_probe
     if suite == 'breengel':
         if ('breengel-pictures',) not in groups or group_slots[('breengel-pictures',)] != 1:
             raise ValueError('BreenGL final picture manifest missing')
-        if len(case_rows) == 401 and ('case-heap',) not in groups:
+        if len(case_rows) == len(breengel_names()) and ('case-heap',) not in groups:
             raise ValueError('BreenGL case heap evidence missing')
         breengel_picture_evidence(directory, serial, groups[('breengel-pictures',)], startup_bytes, len(final_data))
     joined = ''.join(result)
@@ -4951,7 +4960,7 @@ def main():
     breengel.add_argument('--breengel-fronts', action='store_true', help='score a completed BreenGL boot against step 9.1')
     breengel.add_argument('--breengel-composition', action='store_true', help='score a completed BreenGL boot against step 9.2')
     breengel.add_argument('--breengel-stage', action='store_true', help='score a completed BreenGL boot against step 9.3')
-    breengel.add_argument('--breengel-full', action='store_true', help='score full 401-case acceptance against step 9.4')
+    breengel.add_argument('--breengel-full', action='store_true', help='score full-manifest acceptance against step 9.4')
     breengel.add_argument('--wm-step', type=int, choices=range(1, 8), help='score a cumulative window-manager step (21.1 through 21.7)')
     breengel.add_argument('--ui-step', type=int, choices=range(1, 8), help='score a cumulative ui-testing step (22.1 through 22.7)')
     breengel.add_argument('--apps-step', type=int, choices=range(1, 9), help='score a cumulative gui-apps step (23.1 through 23.8)')
