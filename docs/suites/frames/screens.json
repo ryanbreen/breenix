@@ -18656,6 +18656,48 @@
       "targets": [
         "gt710"
       ]
+    },
+    {
+      "approval": {
+        "by": "agent",
+        "candidates": "1f8ed5a3c5427ff77745ba30331e0a754763d3ef3d4af2b2fec7b420629eb389",
+        "capture_commit": "068f71b15ed057ddcfd6eade445f9425ff97665a",
+        "capture_run": "ui-refs-20261221T033749Z",
+        "delegation": "can you have an agent do most of these approvals and validations? most of these seem like they would be super easy for you to verify without my help.",
+        "evidence": "window-manager reference/desktop-scale-1 end, 1280x800, sha256 ba32f8ef732c0dc5cfc30c240ed6e3289159a1f4508578abb92d0d6249d041d3: re-recorded by scripts/ui-refs record at 068f71b15ed0 (boot ui-refs-20261221T033749Z, ARM64 QEMU with the GL GPU), in look current, the look the operator approved (\"Love the new chrome\"; ruling DEV-544(1): their approval of the look is the approval of these pictures). The case passed: the desktop tree held two windows, WM client 11 under WM client 23 with 23 focused, both app bar buttons, no clock, and the pointer at rest, and the picture was taken once two composites 100 ms apart were equal. Inspected by the agent: rounded frames with soft shadows, the focused window lighter, round minimize and close controls, the slim top bar and app bar over the gridded wallpaper, and the focused app bar button underlined, as in the approved look. At scale 2 the title bars show no title: bwm draws a title only between margins as wide as its controls (chrome.rs), and a 320-pixel client at scale 2 is 160 units wide, too narrow for the label.",
+        "file": "approvals/approval-76a574482f8c48611fea6968600774d50df6500ea4b46737ef14fd3fdde0e1bf.json"
+      },
+      "case": "reference/desktop-scale-1",
+      "checkpoint": "end",
+      "intent": "Two windows, the upper focused, both bars, and the pointer at rest at UI scale 1 match the approved desktop picture of their look",
+      "look": "current",
+      "mode": "1280x800",
+      "sha256": "ba32f8ef732c0dc5cfc30c240ed6e3289159a1f4508578abb92d0d6249d041d3",
+      "suite": "window-manager",
+      "targets": [
+        "arm64"
+      ]
+    },
+    {
+      "approval": {
+        "by": "agent",
+        "candidates": "1f8ed5a3c5427ff77745ba30331e0a754763d3ef3d4af2b2fec7b420629eb389",
+        "capture_commit": "068f71b15ed057ddcfd6eade445f9425ff97665a",
+        "capture_run": "ui-refs-20261221T033749Z",
+        "delegation": "can you have an agent do most of these approvals and validations? most of these seem like they would be super easy for you to verify without my help.",
+        "evidence": "window-manager reference/desktop-scale-2 end, 2560x1600, sha256 0fde98e316e33bd6754320d6e19dd059795eab3305d922d25221a5832a3b535c: re-recorded by scripts/ui-refs record at 068f71b15ed0 (boot ui-refs-20261221T033749Z, ARM64 QEMU with the GL GPU), in look current, the look the operator approved (\"Love the new chrome\"; ruling DEV-544(1): their approval of the look is the approval of these pictures). The case passed: the desktop tree held two windows, WM client 11 under WM client 23 with 23 focused, both app bar buttons, no clock, and the pointer at rest, and the picture was taken once two composites 100 ms apart were equal. Inspected by the agent: rounded frames with soft shadows, the focused window lighter, round minimize and close controls, the slim top bar and app bar over the gridded wallpaper, and the focused app bar button underlined, as in the approved look. At scale 2 the title bars show no title: bwm draws a title only between margins as wide as its controls (chrome.rs), and a 320-pixel client at scale 2 is 160 units wide, too narrow for the label.",
+        "file": "approvals/approval-76a574482f8c48611fea6968600774d50df6500ea4b46737ef14fd3fdde0e1bf.json"
+      },
+      "case": "reference/desktop-scale-2",
+      "checkpoint": "end",
+      "intent": "Two windows, the upper focused, both bars, and the pointer at rest at UI scale 2 match the approved desktop picture of their look",
+      "look": "current",
+      "mode": "2560x1600",
+      "sha256": "0fde98e316e33bd6754320d6e19dd059795eab3305d922d25221a5832a3b535c",
+      "suite": "window-manager",
+      "targets": [
+        "arm64"
+      ]
     }
   ],
   "hardwareAbsent": [
