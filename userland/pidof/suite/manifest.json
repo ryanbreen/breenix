@@ -99,7 +99,7 @@
         },
         "absent"
       ],
-      "source": "manual"
+      "source": "gnu"
     },
     {
       "id": "scripts-found",

@@ -62,20 +62,11 @@ fn run(argv: impl Iterator<Item = std::ffi::OsString>) -> io::Result<bool> {
                     };
                     if flag == b'o' {
                         for id in v.split(|&b| b == b',') {
-                            omit.insert(if id == b"%PPID" {
-                                proc.stat(me)?.ppid
-                            } else {
-                                let Some(pid) =
-                                    std::str::from_utf8(id).ok().and_then(|s| s.parse().ok())
-                                else {
-                                    io::stderr().lock().write_all(
-                                        &[b"pidof: invalid omit pid: " as &[u8], id, b"\n"]
-                                            .concat(),
-                                    )?;
-                                    return Ok(false);
-                                };
-                                pid
-                            });
+                            if id == b"%PPID" {
+                                omit.insert(proc.stat(me)?.ppid);
+                            } else if let Some(pid) = omit_id(id) {
+                                omit.insert(pid);
+                            }
                         }
                     } else {
                         sep = if v.is_empty() { b"\0" } else { v }
@@ -164,6 +155,39 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
         Err(e) => bu_diag::Diagnostics("pidof").error(e, bu_diag::FAILURE),
+    }
+}
+
+// The pinned reference (sysvinit-utils 3.14, bcapture --linux) reads each -o
+// value like atoi(3) and never reports one: leading blanks and a sign, then
+// the leading digits, so "1x" omits 1 and "abc", "" and a lone 0xff byte omit
+// 0, which no process has. A negative or oversized value omits nothing.
+fn omit_id(word: &[u8]) -> Option<u32> {
+    let rest = word.trim_ascii_start();
+    let (negative, rest) = match rest.split_first() {
+        Some((b'-', tail)) => (true, tail),
+        Some((b'+', tail)) => (false, tail),
+        _ => (false, rest),
+    };
+    let digits = rest.iter().take_while(|b| b.is_ascii_digit()).count();
+    let value = std::str::from_utf8(&rest[..digits]).ok()?;
+    let value = if value.is_empty() { 0 } else { value.parse().ok()? };
+    (!negative || value == 0).then_some(value)
+}
+
+#[test]
+fn omit_values_read_like_atoi() {
+    for (word, id) in [
+        (&b"\xff"[..], Some(0)),
+        (b"abc", Some(0)),
+        (b"", Some(0)),
+        (b"1x", Some(1)),
+        (b" +7", Some(7)),
+        (b"42", Some(42)),
+        (b"-5", None),
+        (b"99999999999", None),
+    ] {
+        assert_eq!(omit_id(word), id, "{word:?}");
     }
 }
 
