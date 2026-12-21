@@ -4763,8 +4763,10 @@ dependencies = [
 name = "showkey"
 version = "0.1.5"
 dependencies = [
+ "bu-diag",
  "bu-keyboard",
  "bu-screen",
+ "bu-sys",
 ]
 
 [[package]]

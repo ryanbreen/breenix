@@ -173,7 +173,14 @@ impl Fixture {
         if self.program != "showkey" {
             return Ok(());
         }
-        if !self.sent && err.ends_with(b"Reading keyboard input\n") {
+        // -a prints the reference's banner on stdout; -k and -s print
+        // their prompt on stderr.
+        let ready = if self.id == "ascii" {
+            out.ends_with(b"Ctrl-D will terminate this program\n\n")
+        } else {
+            err.ends_with(b"Reading keyboard input\n")
+        };
+        if !self.sent && ready {
             check(self.dev.state()?[0] == SPARE, "lost foreground")?;
             // PC set 1 position 32 is D. key::A, key::UP and LEFT_CTRL
             // come from the input ABI. Use one press/release batch.

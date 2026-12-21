@@ -2,7 +2,8 @@
 use bu_keyboard::*;
 use bu_screen::{Event, InputMode, Terminal};
 use std::{
-    io::{self, IsTerminal, Write},
+    io::{self, IsTerminal, Read, Write},
+    os::fd::AsFd,
     process::ExitCode,
     time::{Duration, Instant},
 };
@@ -45,16 +46,14 @@ or translated bytes (-a). Stop after ten idle seconds or, for -a, Ctrl-D.",
 }
 fn run(args: Args) -> io::Result<()> {
     let mode = args.single(b"ksa")?.unwrap_or(b'k');
+    if mode == b'a' {
+        return ascii();
+    }
     let dev = keyboard_stdin()?;
     let saved = dev.mode()?;
     let mut tty = Terminal::open_input(InputMode::Raw)?;
     let result = (|| {
-        match mode {
-            b'k' => dev.set_mode(K_MEDIUMRAW)?,
-            b's' => dev.set_mode(K_RAW)?,
-            _ if !matches!(saved, K_XLATE | K_UNICODE) => dev.set_mode(K_XLATE)?,
-            _ => (),
-        }
+        dev.set_mode(if mode == b'k' { K_MEDIUMRAW } else { K_RAW })?;
         let end = line_ending(&io::stderr());
         write!(io::stderr(), "Reading keyboard input{end}")?;
         show(&mut tty, mode, &mut io::stdout().lock())
@@ -79,9 +78,7 @@ fn show(tty: &mut Terminal, mode: u8, out: &mut (impl Write + IsTerminal)) -> io
     let mut line = false;
     let mut decoder = Decoder::default();
     loop {
-        let timeout = if mode == b'a' {
-            Duration::MAX
-        } else if line {
+        let timeout = if line {
             Duration::from_millis(100)
         } else {
             Duration::from_secs(10)
@@ -90,12 +87,6 @@ fn show(tty: &mut Terminal, mode: u8, out: &mut (impl Write + IsTerminal)) -> io
             Event::Key(b) => {
                 last = Instant::now();
                 match mode {
-                    b'a' => {
-                        write!(out, "{b} 0{b:03o} 0x{b:02x}{end}")?;
-                        if b == 4 {
-                            break;
-                        }
-                    }
                     b's' => {
                         if line {
                             write!(out, " ")?
@@ -127,6 +118,64 @@ fn show(tty: &mut Terminal, mode: u8, out: &mut (impl Write + IsTerminal)) -> io
         out.write_all(end.as_bytes())?
     }
     Ok(())
+}
+
+const BANNER: &str = "\nPress any keys - Ctrl-D will terminate this program\n\n";
+
+// One translated byte, in the reference's -a layout (case ascii-pipe).
+fn ascii_line(out: &mut impl Write, b: u8, end: &str) -> io::Result<()> {
+    write!(out, " \t{b:3} 0{b:03o} 0x{b:02x}{end}")
+}
+
+/// -a reads the terminal on standard input as the keymap translates it and
+/// leaves the keyboard mode alone, so it needs no console.
+fn ascii() -> io::Result<()> {
+    let mut out = io::stdout().lock();
+    out.write_all(BANNER.as_bytes())?;
+    out.flush()?;
+    if let Err(e) = bu_sys::terminal_attributes(io::stdin().as_fd()) {
+        return ascii_without_terminal(e, &mut out);
+    }
+    let mut tty = Terminal::open_input(InputMode::Raw)?;
+    let end = line_ending(&out);
+    let result = (|| loop {
+        match tty.wait(Duration::MAX)? {
+            Event::Key(b) => {
+                ascii_line(&mut out, b, end)?;
+                out.flush()?;
+                if b == 4 {
+                    return Ok(());
+                }
+            }
+            Event::Resize => (),
+            _ => return Ok(()),
+        }
+    })();
+    tty.restore()?;
+    result
+}
+
+/// Without a terminal on standard input the reference reports the failed
+/// attribute read three times, shows the bytes it reads up to Ctrl-D or
+/// end of input, reports the failed restore, and exits 0 (cases
+/// ascii-no-terminal and ascii-pipe). Restoring needs saved attributes,
+/// which the failed read never produced, so the restore is reported with
+/// that read's error rather than attempted.
+fn ascii_without_terminal(e: io::Error, out: &mut impl Write) -> io::Result<()> {
+    let reason = bu_diag::file_error(&e);
+    let mut err = io::stderr().lock();
+    for _ in 0..3 {
+        writeln!(err, "showkey: tcgetattr: {reason}")?;
+    }
+    for byte in io::stdin().lock().bytes() {
+        let b = byte?;
+        ascii_line(out, b, "\n")?;
+        out.flush()?;
+        if b == 4 {
+            break;
+        }
+    }
+    writeln!(err, "showkey: tcsetattr: {reason}")
 }
 #[test]
 fn mixed_key_lengths() {
