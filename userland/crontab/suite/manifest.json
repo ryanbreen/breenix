@@ -39,6 +39,21 @@
       "source": "manual"
     },
     {
+      "id": "two-operations",
+      "argv": [
+        "-l",
+        "-r"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "dry-run-no-file",
+      "argv": [
+        "-n"
+      ],
+      "source": "manual"
+    },
+    {
       "id": "remove",
       "argv": [
         "-c",

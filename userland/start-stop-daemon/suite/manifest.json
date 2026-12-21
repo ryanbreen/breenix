@@ -57,6 +57,35 @@
         "-K"
       ],
       "source": "gnu"
+    },
+    {
+      "id": "stop-exec",
+      "argv": [
+        "-K",
+        "-x",
+        "/bin/sh",
+        "-p",
+        "absent.pid"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "stop-pidfile",
+      "argv": [
+        "-K",
+        "-p",
+        "absent.pid"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "stop-user",
+      "argv": [
+        "-K",
+        "-u",
+        "4000000"
+      ],
+      "source": "gnu"
     }
   ]
 }
