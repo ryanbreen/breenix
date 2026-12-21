@@ -20,7 +20,8 @@
     {"id": "no-pty", "argv": ["-T", "-s", "/bin/sh", "-c", "echo plain", "nobody"], "source": "gnu", "env": {"BTEST_ROOT": "1"}},
     {"id": "exit-status", "argv": ["-s", "/bin/sh", "-c", "exit 3", "nobody"], "source": "gnu", "env": {"BTEST_ROOT": "1"}},
     {"id": "unknown-user", "argv": ["nosuchuser"], "source": "gnu", "env": {"BTEST_ROOT": "1"}},
-    {"id": "command-bytes", "argv": ["-s", "/bin/sh", "-c", {"hex": "6563686f2061ff62"}, "nobody"], "source": "gnu", "env": {"BTEST_ROOT": "1"}}
+    {"id": "command-bytes", "argv": ["-s", "/bin/sh", "-c", {"hex": "6563686f2061ff62"}, "nobody"], "source": "gnu", "env": {"BTEST_ROOT": "1"}},
+    {"id": "no-set-id", "argv": ["root", "-c", "id"], "source": "manual", "env": {"BTEST_ROOT": "1", "BTEST_UNPRIVILEGED": "1"}}
   ],
   "provenance": "A privileged suite: each case runs as root, so su needs no set-user-ID bit. The targets are root and nobody, whose entries Breenix and the reference image share. Password prompts for callers other than root are covered by the users suite and bu-login/tests/sessions.py."
 }

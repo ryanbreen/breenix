@@ -219,6 +219,18 @@
       }
     },
     {
+      "id": "no-set-id",
+      "argv": [
+        "-n",
+        "true"
+      ],
+      "source": "manual",
+      "env": {
+        "BTEST_ROOT": "1",
+        "BTEST_UNPRIVILEGED": "1"
+      }
+    },
+    {
       "id": "as-user",
       "argv": [
         "-u",

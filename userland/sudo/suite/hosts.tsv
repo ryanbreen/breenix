@@ -30,3 +30,4 @@ preserve-env	unsupported	privileged
 set-home	unsupported	privileged
 stdin-password	unsupported	privileged
 background	unsupported	privileged
+no-set-id	run	unprivileged

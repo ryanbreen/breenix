@@ -1,4 +1,5 @@
 bad-timeout	run	unprivileged
+only-root	run	unprivileged
 locked	unsupported	privileged
 locked-enter	unsupported	privileged
 force-timeout	unsupported	privileged

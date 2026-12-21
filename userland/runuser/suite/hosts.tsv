@@ -16,3 +16,4 @@ whitelist	unsupported	privileged
 no-pty	unsupported	privileged
 exit-status	unsupported	privileged
 command-bytes	unsupported	privileged
+only-root	run	unprivileged

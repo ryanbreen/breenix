@@ -20,7 +20,8 @@
     {"id": "whitelist", "argv": ["-w", "FOO", "-l", "-s", "/bin/sh", "-c", "echo \"[$FOO]\"", "root"], "source": "gnu", "env": {"BTEST_ROOT": "1", "FOO": "kept"}},
     {"id": "no-pty", "argv": ["-T", "-s", "/bin/sh", "-c", "echo plain", "nobody"], "source": "gnu", "env": {"BTEST_ROOT": "1"}},
     {"id": "exit-status", "argv": ["-u", "nobody", "--", "/bin/sh", "-c", "exit 3"], "source": "gnu", "env": {"BTEST_ROOT": "1"}},
-    {"id": "command-bytes", "argv": ["-u", "nobody", "--", "/bin/sh", "-c", {"hex": "6563686f2061ff62"}], "source": "gnu", "env": {"BTEST_ROOT": "1"}}
+    {"id": "command-bytes", "argv": ["-u", "nobody", "--", "/bin/sh", "-c", {"hex": "6563686f2061ff62"}], "source": "gnu", "env": {"BTEST_ROOT": "1"}},
+    {"id": "only-root", "argv": ["root", "-c", "id"], "source": "gnu", "env": {"BTEST_ROOT": "1", "BTEST_UNPRIVILEGED": "1"}}
   ],
   "provenance": "A privileged suite: runuser serves root only. The targets are root and nobody, whose entries Breenix and the reference image share."
 }

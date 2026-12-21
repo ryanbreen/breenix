@@ -16,3 +16,4 @@ whitelist	sha256:494e035ff993e1670bcd8463f95d8bcb33e77a5a7d4599b6c1ef0d2dd63a8e1
 no-pty	sha256:494e035ff993e1670bcd8463f95d8bcb33e77a5a7d4599b6c1ef0d2dd63a8e1c runuser	util-linux 2.41.5-0+deb13u1
 exit-status	sha256:494e035ff993e1670bcd8463f95d8bcb33e77a5a7d4599b6c1ef0d2dd63a8e1c runuser	util-linux 2.41.5-0+deb13u1
 command-bytes	sha256:494e035ff993e1670bcd8463f95d8bcb33e77a5a7d4599b6c1ef0d2dd63a8e1c runuser	util-linux 2.41.5-0+deb13u1
+only-root	sha256:494e035ff993e1670bcd8463f95d8bcb33e77a5a7d4599b6c1ef0d2dd63a8e1c runuser	util-linux 2.41.5-0+deb13u1

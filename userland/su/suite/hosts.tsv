@@ -16,3 +16,4 @@ no-pty	unsupported	privileged
 exit-status	unsupported	privileged
 unknown-user	unsupported	privileged
 command-bytes	unsupported	privileged
+no-set-id	run	unprivileged
