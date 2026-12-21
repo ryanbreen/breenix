@@ -76,6 +76,7 @@ impl ScratchMount {
 /// Whether an umount case detaches the scratch mount. excluded filters the
 /// mount out; missing names no mount, and all selects a type the table lacks.
 /// The two missing-then-real cases stop at their unresolved first operand.
+/// claim-lint:ok: `all` is a case id, userland/umount/suite/manifest.json
 fn detaches(id: &str) -> bool {
     !matches!(
         id,
