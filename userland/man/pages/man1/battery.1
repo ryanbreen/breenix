@@ -24,7 +24,17 @@ battery has a fixture, which runs under fixtured(1) for the whole run.
 .PP
 The header block lists every command the steps run, sorted. The run fails
 when the block and the steps disagree, and \-\-check reports the block the
-steps call for.
+steps call for. A command that another command runs counts too: the command
+of find's \-exec, \-execdir, \-ok, and \-okdir, of xargs (echo when it names
+none), env, nice, nohup, timeout, and time, and each command of an sh \-c or
+bsh \-c string.
+.PP
+A step that runs a command named only at run time is refused as a setup
+error: awk's system() or a pipe, sed's e command or s///e flag, an ! in the
+commands ed or ex reads, split \-\-filter, sort \-\-compress\-program, env \-S,
+and a shell that reads a script file or its standard input. The commands ed
+and ex read, and the scripts of sed \-f and awk \-f, must come from files of
+BATTERY/input.
 .SH OPTIONS
 .TP
 .B \-p, \-\-path PATH
@@ -70,6 +80,6 @@ Display a summary of the options and exit.
 Output version information and exit.
 .SH EXIT STATUS
 Zero when every run matches the goldens, one when a step differs or the header
-disagrees with the steps, and two for a setup error.
+disagrees with the steps, and two for a setup error, a refused step included.
 .SH SEE ALSO
 fixtured(1), sh(1)

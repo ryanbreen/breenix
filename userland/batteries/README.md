@@ -43,6 +43,18 @@ builtins, subshells, command substitution, here-documents, and background
 jobs are refused, so each command a step runs is one the battery tests.
 Steps read no standard input except through a redirection from the work tree.
 
+A command that another command runs belongs in the block too: the command
+of `find -exec`, `-execdir`, `-ok`, and `-okdir`, of `xargs` (`echo` when it
+names none), `env`, `nice`, `nohup`, `timeout`, and `time`, and each command
+in an `sh -c` or `bsh -c` string. A step whose command runs a command named
+only at run time is refused as a runner error (exit 2), because the block
+could not name it: awk's `system()` or a pipe, sed's `e` command or `s///e`
+flag, an `!` in the commands ed or ex reads (ex's `q!` included), `split
+--filter`, `sort --compress-program`, `env -S`, and a shell that reads a
+script file or its standard input. The commands ed and ex read, and the
+scripts of `sed -f` and `awk -f`, come from files of `input/`, so the runner
+can read them.
+
 ## Running
 
 `battery` (userland/battery) runs the steps one at a time with `SH -c STEP`

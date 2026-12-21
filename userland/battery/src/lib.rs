@@ -151,15 +151,11 @@ pub fn main(args: impl IntoIterator<Item = OsString>) -> ExitCode {
         None => return diag.usage("missing battery directory", 2),
     };
     let load = |battery: &Path| -> Result<Script, (String, u8)> {
-        let script = fs::read(battery.join("battery.sh"))
-            .map_err(|e| format!("{}: {e}", battery.join("battery.sh").display()))
-            .and_then(|text| Script::parse(&text))
-            .map_err(|e| (e, 2))?;
-        if let Err(e) = script.check() {
-            return Err(match script.derived() {
-                Ok(derived) => (format!("{e}\nthe steps call for:\n{}", Script::header_for(&derived)), 1),
-                Err(_) => (e, 1),
-            });
+        let script = Script::load(battery).map_err(|e| (e, 2))?;
+        // A step the runner refuses is a setup error, not a difference.
+        let derived = script.derived().map_err(|e| (e, 2))?;
+        if let Err(e) = script.compare(&derived) {
+            return Err((format!("{e}\nthe steps call for:\n{}", Script::header_for(&derived)), 1));
         }
         Ok(script)
     };

@@ -5,7 +5,7 @@
 //! option is matched whole or by a unique prefix, a word such as `-type=MX`
 //! or `-nv` is tried whole, and anything else starting with one dash is a
 //! cluster of short options, ending at the first one that takes an argument.
-use crate::script::{commands, Script};
+use crate::script::Script;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// One inventory row: the names it covers, its option groups (each a list of
@@ -115,7 +115,7 @@ pub fn table(inventory: &str, batteries: &[Script]) -> Result<String, String> {
     let mut totals: BTreeMap<String, (BTreeSet<usize>, usize, usize, usize)> = BTreeMap::new();
     for script in batteries {
         for (number, step) in &script.steps {
-            for (name, words) in commands(step).map_err(|e| format!("{}: line {number}: {e}", script.name))? {
+            for (name, words) in script.step_commands(step).map_err(|e| format!("{}: line {number}: {e}", script.name))? {
                 let entry = seen.entry(name.clone()).or_default();
                 entry.entry("-".into()).or_default().insert(script.name.clone());
                 let Some(row) = rows.get(&name) else {
