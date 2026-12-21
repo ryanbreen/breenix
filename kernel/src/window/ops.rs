@@ -1224,9 +1224,13 @@ fn all_waits(reg: &super::Registry) -> Vec<Arc<Waits>> {
     v
 }
 
-/// Publish claim loss before waking readers; clients need not wait for a replacement.
+/// Publish claim loss before waking readers; clients need not wait for a replacement. The
+/// claim's grant ends with it: the holder's tree mappings made through the claim fault from now
+/// on, and its presentation descriptors are refused (`mem::revoke_claim` removes the pages
+/// already faulted in, once the registry lock is dropped).
 fn end_claim(reg: &mut super::Registry) -> Vec<Arc<Waits>> {
     reg.claim = None;
+    super::readers::grant_ended();
     reg.compositor_tree = None;
     reg.epoch += 1;
     for window in reg.windows.values_mut() {
@@ -1254,10 +1258,16 @@ pub fn event_fd(caller: &Caller, id: u64) -> Result<u64, i32> {
     install_event_file(caller, file)
 }
 
+/// `PRESENTATION_FD` (root or the compositor). A descriptor the compositor opens as anyone but
+/// root works only while its claim lives (#4279).
 pub fn presentation_fd(caller: &Caller, id: u64) -> Result<u64, i32> {
     if id != 0 { return Err(EINVAL); }
-    if !caller.is_root() && !REGISTRY.lock().is_compositor(caller) { return Err(EPERM); }
-    let file = Arc::try_new(super::events::PresentationFile::new()?).map_err(|_| ENOMEM)?;
+    let grant = if caller.is_root() {
+        0
+    } else {
+        REGISTRY.lock().claim.filter(|c| c.holder == caller.tgid).ok_or(EPERM)?.grant
+    };
+    let file = Arc::try_new(super::events::PresentationFile::new(grant)?).map_err(|_| ENOMEM)?;
     install_event_file(caller, file)
 }
 
@@ -1360,7 +1370,7 @@ pub fn map_tree(caller: &Caller, m: &mut MapTree, out: u64) -> Result<u64, i32> 
         };
         m.addr = match access {
             super::compositor_tree::Access::Write => mem::map(&tree, true)?,
-            super::compositor_tree::Access::Read => tree.map_reader(readers)?,
+            super::compositor_tree::Access::Read => tree.map_reader(readers, 0)?,
         };
         m.len = tree.len();
         if let Err(e) = crate::syscall::window::copy_out(out, &*m) {
@@ -1369,12 +1379,24 @@ pub fn map_tree(caller: &Caller, m: &mut MapTree, out: u64) -> Result<u64, i32> 
         }
         return Ok(0);
     }
-    let (tree, readers) = {
+    let (tree, readers, grant) = {
         let mut reg = REGISTRY.lock();
+        let claim = reg.claim.filter(|c| c.holder == caller.tgid).map_or(0, |c| c.grant);
         let w = reg.window(m.id, caller, who::owner_compositor_or_root)?;
-        (w.tree.clone(), w.tree_readers.clone())
+        // Neither the owner nor root: admitted only as the compositor, so the mapping lasts
+        // only as long as this claim (#4279).
+        let grant = if w.owner == caller.tgid || caller.is_root() { 0 } else { claim };
+        (w.tree.clone(), w.tree_readers.clone(), grant)
     };
-    m.addr = tree.map_reader(readers)?;
+    if grant != 0 {
+        super::readers::grant_use(grant);
+    }
+    m.addr = tree.map_reader(readers, grant)?;
+    if grant != 0 && !super::readers::grant_live(grant) {
+        // The claim ended while the mapping was made; its pages fault.
+        mem::unmap(&tree, m.addr);
+        return Err(EPERM);
+    }
     m.len = tree.len();
     if let Err(e) = crate::syscall::window::copy_out(out, &*m) {
         mem::unmap(&tree, m.addr);
@@ -1436,18 +1458,30 @@ pub fn claim(caller: &Caller, c: &mut Claim, out: u64) -> Result<u64, i32> {
             ack: breengel_abi::CompositorAck::ZERO,
             first_serial: reg.present.serial,
             composites_base: super::status::completed(),
+            grant: super::readers::grant_began(),
         });
         reg.epoch
     };
     c.epoch = epoch;
     if let Err(e) = crate::syscall::window::copy_out(out, &*c) {
-        let mut reg = REGISTRY.lock();
-        if reg.claim.is_some_and(|h| h.holder == caller.tgid && h.epoch == epoch) {
-            reg.claim = None;
-            reg.compositor_tree = None;
-            if reg.epoch == epoch {
-                reg.epoch -= 1;
+        let ended = {
+            let mut reg = REGISTRY.lock();
+            let held = reg.claim.filter(|h| h.holder == caller.tgid && h.epoch == epoch);
+            if held.is_some() {
+                reg.claim = None;
+                reg.compositor_tree = None;
+                super::readers::grant_ended();
+                if reg.epoch == epoch {
+                    reg.epoch -= 1;
+                }
             }
+            held
+        };
+        // Another thread of the group may have mapped a tree or opened a presentation
+        // descriptor through the claim meanwhile.
+        if let Some(held) = ended {
+            super::mem::revoke_claim(held.grant);
+            super::events::completed();
         }
         return Err(e);
     }
@@ -1478,32 +1512,34 @@ pub fn claim(caller: &Caller, c: &mut Claim, out: u64) -> Result<u64, i32> {
 /// `RELEASE_COMPOSITOR` ends it, so each window is told `COMPOSITOR_CHANGED`.
 pub fn seat_revoked() {
     // The registry lock is dropped before the process manager is taken.
-    let Some((holder, epoch)) = REGISTRY.lock().claim.map(|c| (c.holder, c.epoch)) else {
+    let Some(held) = REGISTRY.lock().claim else {
         return;
     };
-    if crate::fs::devfs::seat::group_is_root(holder) {
+    if crate::fs::devfs::seat::group_is_root(held.holder) {
         return;
     }
     let woken = {
         let mut reg = REGISTRY.lock();
-        if !reg.claim.is_some_and(|c| c.holder == holder && c.epoch == epoch) {
+        if !reg.claim.is_some_and(|c| c.holder == held.holder && c.epoch == held.epoch) {
             return;
         }
         end_claim(&mut reg)
     };
-    super::scene::invalidate(holder);
+    super::mem::revoke_claim(held.grant);
+    super::scene::invalidate(held.holder);
     claim_ended(woken);
 }
 
 /// `RELEASE_COMPOSITOR` (the compositor).
 pub fn release(caller: &Caller) -> Result<u64, i32> {
-    let woken = {
+    let (woken, grant) = {
         let mut reg = REGISTRY.lock();
-        if !reg.is_compositor(caller) {
+        let Some(held) = reg.claim.filter(|c| c.holder == caller.tgid) else {
             return Err(EPERM);
-        }
-        end_claim(&mut reg)
+        };
+        (end_claim(&mut reg), held.grant)
     };
+    super::mem::revoke_claim(grant);
     super::scene::invalidate(caller.tgid);
     claim_ended(woken);
     Ok(0)
@@ -1579,6 +1615,7 @@ pub fn group_gone(tgid: u64, at_exit: bool) {
     let mut gone: [Option<Window>; limits::MAX_WINDOWS_PER_PROCESS] = [const { None }; limits::MAX_WINDOWS_PER_PROCESS];
     let mut freed: [Option<Remnant>; limits::MAX_REMNANTS] = [const { None }; limits::MAX_REMNANTS];
     let mut readers = None;
+    let mut ended_grant = 0;
     // The room each evidence holder has under its `RLIMIT_AS`, read before the registry is
     // taken (the process manager is never taken under it). A remnant that does not fit is not
     // kept.
@@ -1640,8 +1677,9 @@ pub fn group_gone(tgid: u64, at_exit: bool) {
                 *slots.next().expect("per-owner window limit") = Some(w);
             }
         }
-        if reg.claim.is_some_and(|c| c.holder == tgid) {
+        if let Some(held) = reg.claim.filter(|c| c.holder == tgid) {
             readers = Some(end_claim(&mut reg));
+            ended_grant = held.grant;
         }
         if at_exit {
             let mut slots = freed.iter_mut();
@@ -1658,6 +1696,11 @@ pub fn group_gone(tgid: u64, at_exit: bool) {
     for w in gone.iter().flatten() {
         w.waits.acquire.wake_up();
         w.waits.events.wake_up();
+    }
+    // A process sharing the holder's address space outside its thread group keeps that space
+    // after the holder exits or execs.
+    if ended_grant != 0 {
+        super::mem::revoke_claim(ended_grant);
     }
     if let Some(readers) = readers { claim_ended(readers); }
     crate::gpu::window_targets::release_context(tgid);

@@ -21,9 +21,10 @@ use bu_case::{json::Json, Case, Fixture, Stdout, Suite};
 #[cfg(target_os = "linux")]
 use bu_harness::terminal;
 use bu_harness::{
-    compare, daemon, peer, process_fixture,
+    compare, daemon, process_fixture,
     scratch::{self, remove_scratch, Scratch, SCRATCH_LIMIT},
 };
+use bu_fixture::peer;
 use bu_sys::{process, signal};
 use std::{
     env,

@@ -1,0 +1,11 @@
+user anonymous guest
+pwd
+ls
+cd data
+pwd
+ls
+get words.txt
+get numbers.txt
+cd ..
+get readme.txt
+quit

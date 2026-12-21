@@ -1,0 +1,9 @@
+libc kernel
+libm libc
+shell libc
+coreutils libc
+coreutils libm
+editor shell
+editor coreutils
+build editor
+build shell

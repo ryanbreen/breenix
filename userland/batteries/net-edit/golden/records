@@ -1,0 +1,1233 @@
+battery-records 1
+step 1
+line 45
+curl -sS http://$FIXTURE_HOST:18080/notes.txt
+status 0
+stdout 447
+Garden notes, week one
+======================
+
+Monday: turned the north bed and raked out the stones.
+Tuesday: rain from dawn to dusk; sorted seed packets by sowing month.
+Wednesday: planted two rows of peas along the fence.
+Thursday: the slugs found the lettuce before we did.
+Friday: built a cold frame from the old window sash.
+Saturday: market day; traded rhubarb for a jar of honey.
+Sunday: rest, mostly, and a long look at the compost heap.
+
+stderr 0
+
+end
+step 2
+line 58
+curl -sS -o notes.txt http://$FIXTURE_HOST:18080/notes.txt
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 ca1a3cd08ec390342424caa89df366d46c4fd157cba19f28c877a43a1eb516da notes.txt
+end
+step 3
+line 15
+wc -l notes.txt
+status 0
+stdout 13
+10 notes.txt
+
+stderr 0
+
+end
+step 4
+line 47
+curl -sS -i http://$FIXTURE_HOST:18080/todo.txt
+status 0
+stdout 255
+HTTP/1.1 200 OK
+Content-Type: text/plain; charset=utf-8
+Content-Length: 155
+Connection: close
+
+TODO
+- order café chairs for the shed
+- mend the trellis
+- label jars: jalapeño, crème, naïve pickles
+- sharpen the hoe
+- ask about the allotment rota
+
+stderr 0
+
+end
+step 5
+line 49
+curl -sS -I http://$FIXTURE_HOST:18080/index.html
+status 0
+stdout 84
+HTTP/1.1 200 OK
+Content-Type: text/html
+Content-Length: 240
+Connection: close
+
+
+stderr 0
+
+end
+step 6
+line 65
+curl -sS -D headers.txt -o index.html http://$FIXTURE_HOST:18080/
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 e93c74a5193e84b22d344a508151de043e5b2519dc9800a2ed828fcf312cc09d headers.txt
+file 0644 06139cb48346fe6fe8558385f93f8cfe05d192729765d7c29f603a62164aea8e index.html
+end
+step 7
+line 15
+cat headers.txt
+status 0
+stdout 84
+HTTP/1.1 200 OK
+Content-Type: text/html
+Content-Length: 240
+Connection: close
+
+
+stderr 0
+
+end
+step 8
+line 25
+grep -c '<li>' index.html
+status 0
+stdout 2
+3
+
+stderr 0
+
+end
+step 9
+line 111
+curl -sS -w '%{http_code} %{content_type} %{size_download}\n' -o /dev/null http://$FIXTURE_HOST:18080/stock.csv
+status 0
+stdout 17
+200 text/csv 100
+
+stderr 0
+
+end
+step 10
+line 48
+curl -sS -O http://$FIXTURE_HOST:18080/stock.csv
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 3ab673b22b81672080c92ef1814574e66873bfe0e060c80042b6420f2af18036 stock.csv
+end
+step 11
+line 23
+cut -d, -f1,3 stock.csv
+status 0
+stdout 80
+seed,sow
+beans,May
+carrots,April
+leeks,March
+peas,March
+radish,April
+squash,May
+
+stderr 0
+
+end
+step 12
+line 45
+curl -sS http://$FIXTURE_HOST:18080/old/notes
+status 0
+stdout 0
+
+stderr 0
+
+end
+step 13
+line 60
+curl -sS -L http://$FIXTURE_HOST:18080/old/notes | head -n 3
+status 0
+stdout 47
+Garden notes, week one
+======================
+
+
+stderr 0
+
+end
+step 14
+line 102
+curl -sS -L -w '%{num_redirects} %{url_effective}\n' -o /dev/null http://$FIXTURE_HOST:18080/old/notes
+status 0
+stdout 36
+1 http://{loopback}:18080/notes.txt
+
+stderr 0
+
+end
+step 15
+line 40
+curl -sS http://$FIXTURE_HOST:18080/gone
+status 0
+stdout 30
+This page has been composted.
+
+stderr 0
+
+end
+step 16
+line 43
+curl -sS -f http://$FIXTURE_HOST:18080/gone
+status 22
+stdout 0
+
+stderr 49
+curl: (22) The requested URL returned error: 410
+
+end
+step 17
+line 63
+curl -sS -w '%{http_code}\n' http://$FIXTURE_HOST:18080/missing
+status 0
+stdout 4
+404
+
+stderr 0
+
+end
+step 18
+line 69
+curl -sS -d 'title=peas' -d 'rows=2' http://$FIXTURE_HOST:18080/notes
+status 0
+stdout 31
+{"id": 7, "status": "created"}
+
+stderr 0
+
+end
+step 19
+line 105
+curl -sS -i -H 'Content-Type: application/json' --data-binary @hello.txt http://$FIXTURE_HOST:18080/notes
+status 0
+stdout 146
+HTTP/1.1 201 Created
+Content-Type: application/json
+Location: /notes/7
+Content-Length: 31
+Connection: close
+
+{"id": 7, "status": "created"}
+
+stderr 0
+
+end
+step 20
+line 83
+curl -sS -X PUT -T hello.txt -w '%{http_code}\n' http://$FIXTURE_HOST:18080/notes/7
+status 0
+stdout 4
+204
+
+stderr 0
+
+end
+step 21
+line 73
+curl -sS -X DELETE -w '%{http_code}\n' http://$FIXTURE_HOST:18080/notes/7
+status 0
+stdout 4
+204
+
+stderr 0
+
+end
+step 22
+line 89
+curl -sS http://$FIXTURE_HOST:18080/todo.txt http://$FIXTURE_HOST:18080/notes.txt | wc -l
+status 0
+stdout 3
+16
+
+stderr 0
+
+end
+step 23
+line 53
+curl -sS -r 0-15 http://$FIXTURE_HOST:18080/notes.txt
+status 0
+stdout 447
+Garden notes, week one
+======================
+
+Monday: turned the north bed and raked out the stones.
+Tuesday: rain from dawn to dusk; sorted seed packets by sowing month.
+Wednesday: planted two rows of peas along the fence.
+Thursday: the slugs found the lettuce before we did.
+Friday: built a cold frame from the old window sash.
+Saturday: market day; traded rhubarb for a jar of honey.
+Sunday: rest, mostly, and a long look at the compost heap.
+
+stderr 0
+
+end
+step 24
+line 48
+wget -q -O - http://$FIXTURE_HOST:18080/todo.txt
+status 0
+stdout 155
+TODO
+- order café chairs for the shed
+- mend the trellis
+- label jars: jalapeño, crème, naïve pickles
+- sharpen the hoe
+- ask about the allotment rota
+
+stderr 0
+
+end
+step 25
+line 43
+wget -q http://$FIXTURE_HOST:18080/todo.txt
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 b16a40758e3d019c01c67c21c3b6b06702c9786d678dd5be498fcd3e41df1c29 todo.txt
+end
+step 26
+line 14
+wc -c todo.txt
+status 0
+stdout 13
+155 todo.txt
+
+stderr 0
+
+end
+step 27
+line 65
+wget -q -O fetched-notes.txt http://$FIXTURE_HOST:18080/old/notes
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 ca1a3cd08ec390342424caa89df366d46c4fd157cba19f28c877a43a1eb516da fetched-notes.txt
+end
+step 28
+line 31
+cmp fetched-notes.txt notes.txt
+status 0
+stdout 0
+
+stderr 0
+
+end
+step 29
+line 60
+wget -q -S -O /dev/null http://$FIXTURE_HOST:18080/stock.csv
+status 0
+stdout 0
+
+stderr 85
+  HTTP/1.1 200 OK
+  Content-Type: text/csv
+  Content-Length: 100
+  Connection: close
+
+end
+step 30
+line 44
+wget -q -O - http://$FIXTURE_HOST:18080/gone
+status 8
+stdout 0
+
+stderr 0
+
+end
+step 31
+line 54
+wget -q --spider http://$FIXTURE_HOST:18080/index.html
+status 0
+stdout 0
+
+stderr 0
+
+end
+step 32
+line 51
+wget -q --spider http://$FIXTURE_HOST:18080/missing
+status 8
+stdout 0
+
+stderr 0
+
+end
+step 33
+line 81
+wget -q -O posted.json --post-data 'title=beans' http://$FIXTURE_HOST:18080/notes
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 b634e31498945ba70657692f56682d086995339e17aacee8a5c79be66f81c650 posted.json
+end
+step 34
+line 15
+cat posted.json
+status 0
+stdout 31
+{"id": 7, "status": "created"}
+
+stderr 0
+
+end
+step 35
+line 26
+ed -s notes.txt < notes.ed
+status 0
+stdout 480
+1	- Monday: turned the north bed and raked out the stones.
+2	- Tuesday: rain from dawn to dusk; sorted seed packets by sowing month.
+3	- Wednesday: planted two rows of peas along the fence.
+4	- Thursday: the snails found the lettuce before we did.
+5	- Friday: built a cold frame from the old window sash.
+6	- Saturday: market day; traded rhubarb for a jar of honey.
+7	- Sunday: rest, mostly, and a long look at the compost heap.
+8	Next week: thin the carrots and stake the beans.
+
+stderr 0
+
+file 0644 415c2902ed19a4c94bf2f6b8c6ec652e2ab2a1f0be740bcb21348f058e0cedea notes.txt
+end
+step 36
+line 13
+cat notes.txt
+status 0
+stdout 464
+- Monday: turned the north bed and raked out the stones.
+- Tuesday: rain from dawn to dusk; sorted seed packets by sowing month.
+- Wednesday: planted two rows of peas along the fence.
+- Thursday: the snails found the lettuce before we did.
+- Friday: built a cold frame from the old window sash.
+- Saturday: market day; traded rhubarb for a jar of honey.
+- Sunday: rest, mostly, and a long look at the compost heap.
+Next week: thin the carrots and stake the beans.
+
+stderr 0
+
+end
+step 37
+line 24
+ed -s todo.txt < todo.ed
+status 0
+stdout 133
+- label jars: jalape\303\261o, cr\303\250me, na\303\257ve pickles$
+* ask about the allotment rota
+* order cafe chairs for the shed
+6
+
+stderr 0
+
+file 0644 bada93b0814c76e5a203f1ef672a1e91f75d026ac7f80fb1f9a29f488a24419a todo-edited.txt
+end
+step 38
+line 29
+diff todo.txt todo-edited.txt
+status 1
+stdout 331
+2,6c2,6
+< - order café chairs for the shed
+< - mend the trellis
+< - label jars: jalapeño, crème, naïve pickles
+< - sharpen the hoe
+< - ask about the allotment rota
+---
+> * mend the trellis
+> * label jars: jalapeño, crème, naïve pickles
+> * sharpen the hoe
+> * ask about the allotment rota
+> * order cafe chairs for the shed
+
+stderr 0
+
+end
+step 39
+line 26
+ed -s stock.csv < stock.ed
+status 0
+stdout 100
+seed	packets	sow
+peas	5	March
+leeks	2	March
+beans	4	May
+carrots	6	April
+radish	9	April
+squash	1	May
+
+stderr 0
+
+file 0644 606345c57e08628d03277f2acea160cb9cc09334ab17233925f66fcc3e7aa1b4 stock.tsv
+end
+step 40
+line 16
+cat -A stock.tsv
+status 0
+stdout 121
+seed^Ipackets^Isow$
+peas^I5^IMarch$
+leeks^I2^IMarch$
+beans^I4^IMay$
+carrots^I6^IApril$
+radish^I9^IApril$
+squash^I1^IMay$
+
+stderr 0
+
+end
+step 41
+line 26
+ed -s index.html < html.ed
+status 1
+stdout 82
+Notes /notes.txt
+To do /todo.txt
+Seed stock /stock.csv
+?
+script, line 7: No match
+
+stderr 0
+
+end
+step 42
+line 25
+grep -n Garden index.html
+status 0
+stdout 63
+3:<head><title>Garden log</title></head>
+5:<h1>Garden log</h1>
+
+stderr 0
+
+end
+step 43
+line 34
+ed -s -p '*' notes.txt < hello.txt
+status 1
+stdout 3
+*?
+
+stderr 0
+
+end
+step 44
+line 23
+ed notes.txt < notes.ed
+status 1
+stdout 6
+464
+?
+
+stderr 0
+
+end
+step 45
+line 45
+sha256sum notes.txt todo-edited.txt stock.tsv
+status 0
+stdout 234
+415c2902ed19a4c94bf2f6b8c6ec652e2ab2a1f0be740bcb21348f058e0cedea  notes.txt
+bada93b0814c76e5a203f1ef672a1e91f75d026ac7f80fb1f9a29f488a24419a  todo-edited.txt
+606345c57e08628d03277f2acea160cb9cc09334ab17233925f66fcc3e7aa1b4  stock.tsv
+
+stderr 0
+
+end
+step 46
+line 46
+ftp -n -p $FIXTURE_HOST 18021 < ftp-browse.txt
+status 0
+stdout 282
+257 "/" is the current directory.
+drwxr-xr-x 1 ftp ftp     4096 Jan 01  2026 data
+-rw-r--r-- 1 ftp ftp       92 Jan 01  2026 readme.txt
+257 "/data" is the current directory.
+-rw-r--r-- 1 ftp ftp       29 Jan 01  2026 numbers.txt
+-rw-r--r-- 1 ftp ftp       54 Jan 01  2026 words.txt
+
+stderr 0
+
+file 0644 4e4995b6c57068aca8673d8ec34901aa1e9127c7bbd9fcf14ce36d615291c36b numbers.txt
+file 0644 a149f85c0bba922719ee1029ab78ea98b16f9d5878e909e19b062a233ac69237 readme.txt
+file 0644 e2e7e89248a0d39ab7ce6d739f5ddae45a0c9f97bfe429d312c16465136b7ad2 words.txt
+end
+step 47
+line 44
+cat words.txt numbers.txt readme.txt | wc -l
+status 0
+stdout 3
+19
+
+stderr 0
+
+end
+step 48
+line 31
+sort -n numbers.txt | tail -n 3
+status 0
+stdout 9
+79
+89
+92
+
+stderr 0
+
+end
+step 49
+line 46
+ftp -n -p $FIXTURE_HOST 18021 < ftp-upload.txt
+status 0
+stdout 376
+drwxr-xr-x 1 ftp ftp     4096 Jan 01  2026 data
+-rw-r--r-- 1 ftp ftp      464 Jan 01  2026 garden-notes.txt
+-rw-r--r-- 1 ftp ftp       92 Jan 01  2026 readme.txt
+-rw-r--r-- 1 ftp ftp      155 Jan 01  2026 todo.txt
+drwxr-xr-x 1 ftp ftp     4096 Jan 01  2026 data
+-rw-r--r-- 1 ftp ftp      464 Jan 01  2026 garden-notes.txt
+-rw-r--r-- 1 ftp ftp       92 Jan 01  2026 readme.txt
+
+stderr 0
+
+file 0644 415c2902ed19a4c94bf2f6b8c6ec652e2ab2a1f0be740bcb21348f058e0cedea back.txt
+end
+step 50
+line 22
+cmp back.txt notes.txt
+status 0
+stdout 0
+
+stderr 0
+
+end
+step 51
+line 35
+curl -sS ftp://$FIXTURE_HOST:18021/
+status 0
+stdout 162
+drwxr-xr-x 1 ftp ftp     4096 Jan 01  2026 data
+-rw-r--r-- 1 ftp ftp      464 Jan 01  2026 garden-notes.txt
+-rw-r--r-- 1 ftp ftp       92 Jan 01  2026 readme.txt
+
+stderr 0
+
+end
+step 52
+line 43
+curl -sS -l ftp://$FIXTURE_HOST:18021/data/
+status 0
+stdout 22
+numbers.txt
+words.txt
+
+stderr 0
+
+end
+step 53
+line 49
+curl -sS ftp://$FIXTURE_HOST:18021/data/words.txt
+status 0
+stdout 54
+marigold
+borage
+yarrow
+nasturtium
+calendula
+chamomile
+
+stderr 0
+
+end
+step 54
+line 71
+curl -sS -o fetched-back.txt ftp://$FIXTURE_HOST:18021/garden-notes.txt
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 415c2902ed19a4c94bf2f6b8c6ec652e2ab2a1f0be740bcb21348f058e0cedea fetched-back.txt
+end
+step 55
+line 30
+cmp fetched-back.txt notes.txt
+status 0
+stdout 0
+
+stderr 0
+
+end
+step 56
+line 57
+curl -sS -T stock.tsv ftp://$FIXTURE_HOST:18021/stock.tsv
+status 0
+stdout 0
+
+stderr 0
+
+end
+step 57
+line 63
+curl -sS ftp://$FIXTURE_HOST:18021/stock.tsv | diff - stock.tsv
+status 0
+stdout 0
+
+stderr 0
+
+end
+step 58
+line 48
+curl -sS -I ftp://$FIXTURE_HOST:18021/readme.txt
+status 0
+stdout 66
+Last-Modified: Thu, 01 Jan 2026 00:00:00 GMT
+Content-Length: 92
+
+stderr 0
+
+end
+step 59
+line 46
+curl -sS ftp://$FIXTURE_HOST:18021/missing.txt
+status 78
+stdout 0
+
+stderr 35
+curl: (78) The file does not exist
+
+end
+step 60
+line 67
+wget -q -O - ftp://$FIXTURE_HOST:18021/data/numbers.txt | head -n 2
+status 0
+stdout 5
+3
+14
+
+stderr 0
+
+end
+step 61
+line 68
+tftp $FIXTURE_HOST 18069 -m binary -c get readme.txt tftp-readme.txt
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 a149f85c0bba922719ee1029ab78ea98b16f9d5878e909e19b062a233ac69237 tftp-readme.txt
+end
+step 62
+line 30
+cmp tftp-readme.txt readme.txt
+status 0
+stdout 0
+
+stderr 0
+
+end
+step 63
+line 69
+tftp $FIXTURE_HOST 18069 -m binary -c put todo-edited.txt todo-up.txt
+status 0
+stdout 0
+
+stderr 0
+
+end
+step 64
+line 67
+tftp $FIXTURE_HOST 18069 -m binary -c get todo-up.txt todo-down.txt
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 bada93b0814c76e5a203f1ef672a1e91f75d026ac7f80fb1f9a29f488a24419a todo-down.txt
+end
+step 65
+line 33
+cmp todo-down.txt todo-edited.txt
+status 0
+stdout 0
+
+stderr 0
+
+end
+step 66
+line 71
+tftp $FIXTURE_HOST 18069 -m ascii -c get data/words.txt ascii-words.txt
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 e2e7e89248a0d39ab7ce6d739f5ddae45a0c9f97bfe429d312c16465136b7ad2 ascii-words.txt
+end
+step 67
+line 29
+cmp ascii-words.txt words.txt
+status 0
+stdout 0
+
+stderr 0
+
+end
+step 68
+line 48
+tftp $FIXTURE_HOST 18069 -c get nothing-here.txt
+status 0
+stdout 29
+Error code 1: File not found
+
+stderr 0
+
+file 0644 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 nothing-here.txt
+end
+step 69
+line 60
+curl -sS tftp://$FIXTURE_HOST:18069/data/numbers.txt | wc -l
+status 0
+stdout 3
+10
+
+stderr 0
+
+end
+step 70
+line 26
+telnet $FIXTURE_HOST 18023
+status 0
+stdout 152
+Trying {loopback}...
+Connected to {loopback}.
+Escape character is '^]'.
+Welcome to the garden shed.
+Today's forecast: showers, clearing later.
+Goodbye.
+
+stderr 35
+Connection closed by foreign host.
+
+end
+step 71
+line 38
+telnet $FIXTURE_HOST 18023 < hello.txt
+status 0
+stdout 152
+Trying {loopback}...
+Connected to {loopback}.
+Escape character is '^]'.
+Welcome to the garden shed.
+Today's forecast: showers, clearing later.
+Goodbye.
+
+stderr 35
+Connection closed by foreign host.
+
+end
+step 72
+line 22
+nc $FIXTURE_HOST 18023
+status 0
+stdout 80
+Welcome to the garden shed.
+Today's forecast: showers, clearing later.
+Goodbye.
+
+stderr 0
+
+end
+step 73
+line 37
+nc -N $FIXTURE_HOST 18099 < hello.txt
+status 0
+stdout 43
+received; the shed door is open until six.
+
+stderr 0
+
+end
+step 74
+line 54
+nc -N $FIXTURE_HOST 18099 < notes.txt | tee nc-out.txt
+status 0
+stdout 43
+received; the shed door is open until six.
+
+stderr 0
+
+file 0644 ed63c90d7178a0bfda3bd087516571136ec4103f5a326995a58a80b42650cbe0 nc-out.txt
+end
+step 75
+line 25
+nc -z $FIXTURE_HOST 18080
+status 0
+stdout 0
+
+stderr 55
+Connection to {loopback} 18080 port [tcp/*] succeeded!
+
+end
+step 76
+line 21
+nc -z $FIXTURE_HOST 1
+status 1
+stdout 0
+
+stderr 0
+
+end
+step 77
+line 50
+dig @$FIXTURE_HOST -p 18053 +short example.test MX
+status 0
+stdout 46
+10 mail.example.test.
+20 backup.example.test.
+
+stderr 0
+
+end
+step 78
+line 51
+dig @$FIXTURE_HOST -p 18053 +short example.test TXT
+status 0
+stdout 21
+"v=fixture1 battery"
+
+stderr 0
+
+end
+step 79
+line 55
+dig @$FIXTURE_HOST -p 18053 +short www.example.test TXT
+status 0
+stdout 33
+web.example.test.
+"the web host"
+
+stderr 0
+
+end
+step 80
+line 58
+dig @$FIXTURE_HOST -p 18053 +noall +answer example.test NS
+status 0
+stdout 45
+example.test.		86400	IN	NS	ns1.example.test.
+
+stderr 0
+
+end
+step 81
+line 58
+dig @$FIXTURE_HOST -p 18053 +short missing.example.test MX
+status 0
+stdout 0
+
+stderr 0
+
+end
+step 82
+line 92
+dig @$FIXTURE_HOST -p 18053 +noall +comments missing.example.test | grep -o 'status: [A-Z]*'
+status 0
+stdout 17
+status: NXDOMAIN
+
+stderr 0
+
+end
+step 83
+line 46
+host -t MX -p 18053 example.test $FIXTURE_HOST
+status 0
+stdout 185
+Using domain server:
+Name: {loopback}
+Address: {loopback}#18053
+Aliases: 
+
+example.test mail is handled by 10 mail.example.test.
+example.test mail is handled by 20 backup.example.test.
+
+stderr 0
+
+end
+step 84
+line 47
+host -t TXT -p 18053 example.test $FIXTURE_HOST
+status 0
+stdout 126
+Using domain server:
+Name: {loopback}
+Address: {loopback}#18053
+Aliases: 
+
+example.test descriptive text "v=fixture1 battery"
+
+stderr 0
+
+end
+step 85
+line 46
+host -t NS -p 18053 example.test $FIXTURE_HOST
+status 0
+stdout 118
+Using domain server:
+Name: {loopback}
+Address: {loopback}#18053
+Aliases: 
+
+example.test name server ns1.example.test.
+
+stderr 0
+
+end
+step 86
+line 51
+host -t TXT -p 18053 www.example.test $FIXTURE_HOST
+status 0
+stdout 175
+Using domain server:
+Name: {loopback}
+Address: {loopback}#18053
+Aliases: 
+
+www.example.test is an alias for web.example.test.
+web.example.test descriptive text "the web host"
+
+stderr 0
+
+end
+step 87
+line 54
+host -t MX -p 18053 missing.example.test $FIXTURE_HOST
+status 1
+stdout 124
+Using domain server:
+Name: {loopback}
+Address: {loopback}#18053
+Aliases: 
+
+Host missing.example.test not found: 3(NXDOMAIN)
+
+stderr 0
+
+end
+step 88
+line 56
+nslookup -type=MX -port=18053 example.test $FIXTURE_HOST
+status 0
+stdout 154
+Server:		{loopback}
+Address:	{loopback}#18053
+
+example.test	mail exchanger = 10 mail.example.test.
+example.test	mail exchanger = 20 backup.example.test.
+
+
+stderr 0
+
+end
+step 89
+line 57
+nslookup -type=TXT -port=18053 example.test $FIXTURE_HOST
+status 0
+stdout 89
+Server:		{loopback}
+Address:	{loopback}#18053
+
+example.test	text = "v=fixture1 battery"
+
+
+stderr 0
+
+end
+step 90
+line 63
+nslookup -type=CNAME -port=18053 www.example.test $FIXTURE_HOST
+status 0
+stdout 100
+Server:		{loopback}
+Address:	{loopback}#18053
+
+www.example.test	canonical name = web.example.test.
+
+
+stderr 0
+
+end
+step 91
+line 64
+nslookup -type=MX -port=18053 missing.example.test $FIXTURE_HOST
+status 1
+stdout 100
+Server:		{loopback}
+Address:	{loopback}#18053
+
+** server can't find missing.example.test: NXDOMAIN
+
+
+stderr 0
+
+end
+step 92
+line 44
+whois -h $FIXTURE_HOST -p 18043 example.test
+status 0
+stdout 113
+Domain Name: EXAMPLE.TEST
+Registrar: Fixture Registry
+Name Server: NS1.EXAMPLE.TEST
+Status: reserved for testing
+
+stderr 0
+
+end
+step 93
+line 61
+whois -h $FIXTURE_HOST -p 18043 example.invalid | grep Status
+status 0
+stdout 22
+Status: not delegated
+
+stderr 0
+
+end
+step 94
+line 44
+whois -h $FIXTURE_HOST -p 18043 unknown.test
+status 0
+stdout 19
+% No entries found
+
+stderr 0
+
+end
+step 95
+line 55
+whois -H -h $FIXTURE_HOST -p 18043 example.test | wc -l
+status 0
+stdout 2
+4
+
+stderr 0
+
+end
+step 96
+line 26
+ex -s words.txt < words.ex
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 869f297bc205916c2263c100da0887890534723de5bc4b2f9dcc5ce33e68e46e words.txt
+end
+step 97
+line 13
+cat words.txt
+status 0
+stdout 54
+fl0wers
+marig0ld
+b0rage
+yarr0w
+nasturtium
+end 0f list
+
+stderr 0
+
+end
+step 98
+line 49
+ex -s -c '%s/created/stored/' -c 'wq' posted.json
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 c29f297bfd9595ed7ae12ac5822d49ca5106986f681609f33e15b42bd3ff93ae posted.json
+end
+step 99
+line 15
+cat posted.json
+status 0
+stdout 30
+{"id": 7, "status": "stored"}
+
+stderr 0
+
+end
+step 100
+line 5
+ls -1
+status 0
+stdout 324
+ascii-words.txt
+back.txt
+fetched-back.txt
+fetched-notes.txt
+ftp-browse.txt
+ftp-upload.txt
+headers.txt
+hello.txt
+html.ed
+index.html
+nc-out.txt
+notes.ed
+notes.txt
+nothing-here.txt
+numbers.txt
+posted.json
+readme.txt
+stock.csv
+stock.ed
+stock.tsv
+tftp-readme.txt
+todo-down.txt
+todo-edited.txt
+todo.ed
+todo.txt
+words.ex
+words.txt
+
+stderr 0
+
+end
+step 101
+line 76
+sha256sum back.txt fetched-back.txt todo-down.txt ascii-words.txt nc-out.txt
+status 0
+stdout 397
+415c2902ed19a4c94bf2f6b8c6ec652e2ab2a1f0be740bcb21348f058e0cedea  back.txt
+415c2902ed19a4c94bf2f6b8c6ec652e2ab2a1f0be740bcb21348f058e0cedea  fetched-back.txt
+bada93b0814c76e5a203f1ef672a1e91f75d026ac7f80fb1f9a29f488a24419a  todo-down.txt
+e2e7e89248a0d39ab7ce6d739f5ddae45a0c9f97bfe429d312c16465136b7ad2  ascii-words.txt
+ed63c90d7178a0bfda3bd087516571136ec4103f5a326995a58a80b42650cbe0  nc-out.txt
+
+stderr 0
+
+end

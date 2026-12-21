@@ -1,0 +1,1623 @@
+battery-records 1
+step 1
+line 62
+seq 0 255 | awk '{ printf "%c", $1 }' > project/data/bytes.bin
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 40aff2e9d2d8922e47afd4648e6967497158785fbd1da870e7110266bf944880 project/data/bytes.bin
+end
+step 2
+line 119
+cat project/data/bytes.bin project/data/bytes.bin project/data/bytes.bin project/data/bytes.bin > project/data/blob.bin
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 785b0751fc2c53dc14a4ce3d800e69ef9ce1009eb327ccf458afe09c242c26c9 project/data/blob.bin
+end
+step 3
+line 42
+od -A x -t x1z -N 48 project/data/blob.bin
+status 0
+stdout 232
+000000 00 01 02 03 04 05 06 07 08 09 0a 0b 0c 0d 0e 0f  >................<
+000010 10 11 12 13 14 15 16 17 18 19 1a 1b 1c 1d 1e 1f  >................<
+000020 20 21 22 23 24 25 26 27 28 29 2a 2b 2c 2d 2e 2f  > !"#$%&'()*+,-./<
+000030
+
+stderr 0
+
+end
+step 4
+line 50
+wc -c project/data/bytes.bin project/data/blob.bin
+status 0
+stdout 66
+ 256 project/data/bytes.bin
+1024 project/data/blob.bin
+1280 total
+
+stderr 0
+
+end
+step 5
+line 42
+mkdir -p project/empty project/src/include
+status 0
+stdout 0
+
+stderr 0
+
+dir 0755 project/empty
+dir 0755 project/src/include
+end
+step 6
+line 58
+cp -p project/src/count.c project/src/include/count-copy.c
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 efa15481dcace5c57f424cbec4ed53800c3787ded0922b391092af7cfc7263fe project/src/include/count-copy.c
+end
+step 7
+line 44
+ln -s ../docs/README project/src/README.link
+status 0
+stdout 0
+
+stderr 0
+
+link ../docs/README project/src/README.link
+end
+step 8
+line 31
+chmod 0755 project/src/Makefile
+status 0
+stdout 0
+
+stderr 0
+
+file 0755 1e78b59d58a39fef1f9827d15a11b343106767179e4c979dd16fd468b30cb1e8 project/src/Makefile
+end
+step 9
+line 34
+chmod 0600 project/data/people.csv
+status 0
+stdout 0
+
+stderr 0
+
+file 0600 e806c52bd58e1fcb43baf04430bfe92f6acd0200b4b72df59a1a1342a802fc30 project/data/people.csv
+end
+step 10
+line 52
+touch -d '2026-01-03 04:05:06' project/data/blob.bin
+status 0
+stdout 0
+
+stderr 0
+
+end
+step 11
+line 57
+touch -h -d '2026-01-02 00:00:00' project/src/README.link
+status 0
+stdout 0
+
+stderr 0
+
+end
+step 12
+line 120
+touch -d '2026-01-01 00:00:00' project project/data project/empty project/src project/src/include project/data/bytes.bin
+status 0
+stdout 0
+
+stderr 0
+
+end
+step 13
+line 19
+find project | sort
+status 0
+stdout 313
+project
+project/data
+project/data/access.log
+project/data/blob.bin
+project/data/bytes.bin
+project/data/people.csv
+project/docs
+project/docs/README
+project/docs/poem.txt
+project/empty
+project/src
+project/src/Makefile
+project/src/README.link
+project/src/count.c
+project/src/include
+project/src/include/count-copy.c
+
+stderr 0
+
+end
+step 14
+line 54
+find project -type f -newer project/docs/README | sort
+status 0
+stdout 22
+project/data/blob.bin
+
+stderr 0
+
+end
+step 15
+line 27
+find project -type l -print
+status 0
+stdout 24
+project/src/README.link
+
+stderr 0
+
+end
+step 16
+line 27
+find project -empty -type d
+status 0
+stdout 14
+project/empty
+
+stderr 0
+
+end
+step 17
+line 88
+stat -c '%n %s %a %F' project/data/blob.bin project/src/Makefile project/src/README.link
+status 0
+stdout 130
+project/data/blob.bin 1024 644 regular file
+project/src/Makefile 61 755 regular file
+project/src/README.link 14 777 symbolic link
+
+stderr 0
+
+end
+step 18
+line 17
+ls -1 project/src
+status 0
+stdout 37
+Makefile
+README.link
+count.c
+include
+
+stderr 0
+
+end
+step 19
+line 13
+ls -R project
+status 0
+stdout 218
+project:
+data
+docs
+empty
+src
+
+project/data:
+access.log
+blob.bin
+bytes.bin
+people.csv
+
+project/docs:
+README
+poem.txt
+
+project/empty:
+
+project/src:
+Makefile
+README.link
+count.c
+include
+
+project/src/include:
+count-copy.c
+
+stderr 0
+
+end
+step 20
+line 94
+sha256sum project/data/* project/docs/* project/src/*.c project/src/Makefile > manifest.sha256
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 e070dd81a8f435d47a983aab0a0f5119032e269a54edd73110ede93addcf1488 manifest.sha256
+end
+step 21
+line 19
+cat manifest.sha256
+status 0
+stdout 704
+9e7e816059f6459eb3315b3324b53a9a9d62457682bbbc69fb0ffbffa110da29  project/data/access.log
+785b0751fc2c53dc14a4ce3d800e69ef9ce1009eb327ccf458afe09c242c26c9  project/data/blob.bin
+40aff2e9d2d8922e47afd4648e6967497158785fbd1da870e7110266bf944880  project/data/bytes.bin
+e806c52bd58e1fcb43baf04430bfe92f6acd0200b4b72df59a1a1342a802fc30  project/data/people.csv
+363ae1f186992fe591c4871452a8927f753087f1243c016b05425bc6965f2829  project/docs/README
+e83acf861858704849374cd1f9da585a4247b2af6a94e9c4a6765d0c7963c123  project/docs/poem.txt
+efa15481dcace5c57f424cbec4ed53800c3787ded0922b391092af7cfc7263fe  project/src/count.c
+1e78b59d58a39fef1f9827d15a11b343106767179e4c979dd16fd468b30cb1e8  project/src/Makefile
+
+stderr 0
+
+end
+step 22
+line 90
+tar --format=ustar --owner=0 --group=0 --numeric-owner --sort=name -cf project.tar project
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 5b7b8f1b6433749cde6cbce34208d305460685fae5e06ae304ff5311a236043f project.tar
+end
+step 23
+line 19
+tar -tf project.tar
+status 0
+stdout 319
+project/
+project/data/
+project/data/access.log
+project/data/blob.bin
+project/data/bytes.bin
+project/data/people.csv
+project/docs/
+project/docs/README
+project/docs/poem.txt
+project/empty/
+project/src/
+project/src/Makefile
+project/src/README.link
+project/src/count.c
+project/src/include/
+project/src/include/count-copy.c
+
+stderr 0
+
+end
+step 24
+line 20
+tar -tvf project.tar
+status 0
+stdout 1105
+drwxr-xr-x 0/0               0 2026-01-01 00:00 project/
+drwxr-xr-x 0/0               0 2026-01-01 00:00 project/data/
+-rw-r--r-- 0/0            1762 2026-01-01 00:00 project/data/access.log
+-rw-r--r-- 0/0            1024 2026-01-03 04:05 project/data/blob.bin
+-rw-r--r-- 0/0             256 2026-01-01 00:00 project/data/bytes.bin
+-rw------- 0/0             683 2026-01-01 00:00 project/data/people.csv
+drwxr-xr-x 0/0               0 2026-01-01 00:00 project/docs/
+-rw-r--r-- 0/0             213 2026-01-01 00:00 project/docs/README
+-rw-r--r-- 0/0             422 2026-01-01 00:00 project/docs/poem.txt
+drwxr-xr-x 0/0               0 2026-01-01 00:00 project/empty/
+drwxr-xr-x 0/0               0 2026-01-01 00:00 project/src/
+-rwxr-xr-x 0/0              61 2026-01-01 00:00 project/src/Makefile
+lrwxrwxrwx 0/0               0 2026-01-02 00:00 project/src/README.link -> ../docs/README
+-rw-r--r-- 0/0             196 2026-01-01 00:00 project/src/count.c
+drwxr-xr-x 0/0               0 2026-01-01 00:00 project/src/include/
+-rw-r--r-- 0/0             196 2026-01-01 00:00 project/src/include/count-copy.c
+
+stderr 0
+
+end
+step 25
+line 21
+sha256sum project.tar
+status 0
+stdout 78
+5b7b8f1b6433749cde6cbce34208d305460685fae5e06ae304ff5311a236043f  project.tar
+
+stderr 0
+
+end
+step 26
+line 10
+mkdir out1
+status 0
+stdout 0
+
+stderr 0
+
+dir 0755 out1
+end
+step 27
+line 27
+tar -xf project.tar -C out1
+status 0
+stdout 0
+
+stderr 0
+
+dir 0755 out1/project
+dir 0755 out1/project/data
+file 0644 9e7e816059f6459eb3315b3324b53a9a9d62457682bbbc69fb0ffbffa110da29 out1/project/data/access.log
+file 0644 785b0751fc2c53dc14a4ce3d800e69ef9ce1009eb327ccf458afe09c242c26c9 out1/project/data/blob.bin
+file 0644 40aff2e9d2d8922e47afd4648e6967497158785fbd1da870e7110266bf944880 out1/project/data/bytes.bin
+file 0600 e806c52bd58e1fcb43baf04430bfe92f6acd0200b4b72df59a1a1342a802fc30 out1/project/data/people.csv
+dir 0755 out1/project/docs
+file 0644 363ae1f186992fe591c4871452a8927f753087f1243c016b05425bc6965f2829 out1/project/docs/README
+file 0644 e83acf861858704849374cd1f9da585a4247b2af6a94e9c4a6765d0c7963c123 out1/project/docs/poem.txt
+dir 0755 out1/project/empty
+dir 0755 out1/project/src
+file 0755 1e78b59d58a39fef1f9827d15a11b343106767179e4c979dd16fd468b30cb1e8 out1/project/src/Makefile
+link ../docs/README out1/project/src/README.link
+file 0644 efa15481dcace5c57f424cbec4ed53800c3787ded0922b391092af7cfc7263fe out1/project/src/count.c
+dir 0755 out1/project/src/include
+file 0644 efa15481dcace5c57f424cbec4ed53800c3787ded0922b391092af7cfc7263fe out1/project/src/include/count-copy.c
+end
+step 28
+line 28
+diff -r project out1/project
+status 0
+stdout 0
+
+stderr 0
+
+end
+step 29
+line 64
+sed 's| project/| out1/project/|' manifest.sha256 | sha256sum -c
+status 0
+stdout 248
+out1/project/data/access.log: OK
+out1/project/data/blob.bin: OK
+out1/project/data/bytes.bin: OK
+out1/project/data/people.csv: OK
+out1/project/docs/README: OK
+out1/project/docs/poem.txt: OK
+out1/project/src/count.c: OK
+out1/project/src/Makefile: OK
+
+stderr 0
+
+end
+step 30
+line 70
+stat -c '%n %a' out1/project/src/Makefile out1/project/data/people.csv
+status 0
+stdout 63
+out1/project/src/Makefile 755
+out1/project/data/people.csv 600
+
+stderr 0
+
+end
+step 31
+line 37
+readlink out1/project/src/README.link
+status 0
+stdout 15
+../docs/README
+
+stderr 0
+
+end
+step 32
+line 129
+tar --format=ustar --owner=0 --group=0 --numeric-owner --sort=name --transform 's,^project,renamed,' -cf renamed.tar project/docs
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 bbf58b65c4d4afd19dab8d5417ae6c35d4f20524c72c4ffb5c2289be876f85d7 renamed.tar
+end
+step 33
+line 19
+tar -tf renamed.tar
+status 0
+stdout 56
+renamed/docs/
+renamed/docs/README
+renamed/docs/poem.txt
+
+stderr 0
+
+end
+step 34
+line 10
+mkdir out2
+status 0
+stdout 0
+
+stderr 0
+
+dir 0755 out2
+end
+step 35
+line 61
+tar -xf project.tar -C out2 --strip-components=2 project/docs
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 363ae1f186992fe591c4871452a8927f753087f1243c016b05425bc6965f2829 out2/README
+file 0644 e83acf861858704849374cd1f9da585a4247b2af6a94e9c4a6765d0c7963c123 out2/poem.txt
+end
+step 36
+line 10
+ls -1 out2
+status 0
+stdout 16
+README
+poem.txt
+
+stderr 0
+
+end
+step 37
+line 94
+tar --format=ustar --owner=0 --group=0 --numeric-owner -rf renamed.tar project/data/people.csv
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 37eb49118ca994582ea9c7a3278862d4af1d2dea38db123dc878ae6f9338c487 renamed.tar
+end
+step 38
+line 20
+tar -tvf renamed.tar
+status 0
+stdout 272
+drwxr-xr-x 0/0               0 2026-01-01 00:00 renamed/docs/
+-rw-r--r-- 0/0             213 2026-01-01 00:00 renamed/docs/README
+-rw-r--r-- 0/0             422 2026-01-01 00:00 renamed/docs/poem.txt
+-rw------- 0/0             683 2026-01-01 00:00 project/data/people.csv
+
+stderr 0
+
+end
+step 39
+line 74
+tar --format=ustar --sort=name -cf - project/docs | tar -df - project/docs
+status 0
+stdout 0
+
+stderr 0
+
+end
+step 40
+line 64
+tar -tvf project.tar project/docs/README project/src/README.link
+status 0
+stdout 158
+-rw-r--r-- 0/0             213 2026-01-01 00:00 project/docs/README
+lrwxrwxrwx 0/0               0 2026-01-02 00:00 project/src/README.link -> ../docs/README
+
+stderr 0
+
+end
+step 41
+line 42
+touch -d '2026-01-01 00:00:00' project.tar
+status 0
+stdout 0
+
+stderr 0
+
+end
+step 42
+line 42
+gzip -n -9 -c project.tar > project.tar.gz
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 encoded project.tar.gz
+end
+step 43
+line 22
+gzip -t project.tar.gz
+status 0
+stdout 0
+
+stderr 0
+
+end
+step 44
+line 39
+zcat project.tar.gz | cmp - project.tar
+status 0
+stdout 0
+
+stderr 0
+
+end
+step 45
+line 36
+gunzip -c project.tar.gz | sha256sum
+status 0
+stdout 68
+5b7b8f1b6433749cde6cbce34208d305460685fae5e06ae304ff5311a236043f  -
+
+stderr 0
+
+end
+step 46
+line 29
+cp project.tar.gz copy.tar.gz
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 encoded copy.tar.gz
+end
+step 47
+line 19
+gzip -d copy.tar.gz
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 5b7b8f1b6433749cde6cbce34208d305460685fae5e06ae304ff5311a236043f copy.tar
+gone copy.tar.gz
+end
+step 48
+line 24
+cmp copy.tar project.tar
+status 0
+stdout 0
+
+stderr 0
+
+end
+step 49
+line 75
+gzip -1 -n < project/docs/poem.txt | gzip -d | diff - project/docs/poem.txt
+status 0
+stdout 0
+
+stderr 0
+
+end
+step 50
+line 32
+cp -p project/docs/README readme
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 363ae1f186992fe591c4871452a8927f753087f1243c016b05425bc6965f2829 readme
+end
+step 51
+line 17
+gzip -n -k readme
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 encoded readme.gz
+end
+step 52
+line 19
+gunzip -f readme.gz
+status 0
+stdout 0
+
+stderr 0
+
+gone readme.gz
+end
+step 53
+line 30
+cmp readme project/docs/README
+status 0
+stdout 0
+
+stderr 0
+
+end
+step 54
+line 67
+gzip -c project/docs/poem.txt project/docs/README | gzip -d | wc -l
+status 0
+stdout 3
+22
+
+stderr 0
+
+end
+step 55
+line 41
+bzip2 -9 -c project.tar > project.tar.bz2
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 encoded project.tar.bz2
+end
+step 56
+line 24
+bzip2 -t project.tar.bz2
+status 0
+stdout 0
+
+stderr 0
+
+end
+step 57
+line 41
+bzcat project.tar.bz2 | cmp - project.tar
+status 0
+stdout 0
+
+stderr 0
+
+end
+step 58
+line 38
+bunzip2 -c project.tar.bz2 | sha256sum
+status 0
+stdout 68
+5b7b8f1b6433749cde6cbce34208d305460685fae5e06ae304ff5311a236043f  -
+
+stderr 0
+
+end
+step 59
+line 40
+cp -p project/data/access.log access.log
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 9e7e816059f6459eb3315b3324b53a9a9d62457682bbbc69fb0ffbffa110da29 access.log
+end
+step 60
+line 22
+bzip2 -k -1 access.log
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 encoded access.log.bz2
+end
+step 61
+line 38
+bzip2 -d -c access.log.bz2 | tail -n 2
+status 0
+stdout 170
+beta.example.test - - [01/Jan/2026:10:13:00 +0000] "GET /index.html HTTP/1.1" 200 5120
+gamma.example.test - - [01/Jan/2026:10:14:14 +0000] "GET /missing HTTP/1.1" 404 64
+
+stderr 0
+
+end
+step 62
+line 37
+xz -6 -c project.tar > project.tar.xz
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 encoded project.tar.xz
+end
+step 63
+line 20
+xz -t project.tar.xz
+status 0
+stdout 0
+
+stderr 0
+
+end
+step 64
+line 33
+xz -dc project.tar.xz | sha256sum
+status 0
+stdout 68
+5b7b8f1b6433749cde6cbce34208d305460685fae5e06ae304ff5311a236043f  -
+
+stderr 0
+
+end
+step 65
+line 50
+xz --format=lzma -c project.tar > project.tar.lzma
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 encoded project.tar.lzma
+end
+step 66
+line 30
+lzcat project.tar.lzma | wc -c
+status 0
+stdout 6
+20480
+
+stderr 0
+
+end
+step 67
+line 42
+unxz -c project.tar.xz | cmp - project.tar
+status 0
+stdout 0
+
+stderr 0
+
+end
+step 68
+line 44
+xzcat project.tar.xz | tar -tf - | head -n 4
+status 0
+stdout 69
+project/
+project/data/
+project/data/access.log
+project/data/blob.bin
+
+stderr 0
+
+end
+step 69
+line 44
+zstd -q -19 -c project.tar > project.tar.zst
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 encoded project.tar.zst
+end
+step 70
+line 26
+zstd -t -q project.tar.zst
+status 0
+stdout 0
+
+stderr 0
+
+end
+step 71
+line 44
+zstd -dc project.tar.zst | cmp - project.tar
+status 0
+stdout 0
+
+stderr 0
+
+end
+step 72
+line 35
+zstdcat project.tar.zst | sha256sum
+status 0
+stdout 68
+5b7b8f1b6433749cde6cbce34208d305460685fae5e06ae304ff5311a236043f  -
+
+stderr 0
+
+end
+step 73
+line 33
+cp project/docs/poem.txt poem.txt
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 e83acf861858704849374cd1f9da585a4247b2af6a94e9c4a6765d0c7963c123 poem.txt
+end
+step 74
+line 33
+zstd -q --rm -o poem.zst poem.txt
+status 0
+stdout 0
+
+stderr 0
+
+gone poem.txt
+file 0644 encoded poem.zst
+end
+step 75
+line 30
+unzstd -q poem.zst -o poem.txt
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 e83acf861858704849374cd1f9da585a4247b2af6a94e9c4a6765d0c7963c123 poem.txt
+end
+step 76
+line 34
+cmp poem.txt project/docs/poem.txt
+status 0
+stdout 0
+
+stderr 0
+
+end
+step 77
+line 37
+lzop -c project.tar > project.tar.lzo
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 encoded project.tar.lzo
+end
+step 78
+line 23
+lzop -t project.tar.lzo
+status 0
+stdout 0
+
+stderr 27
+testing project.tar.lzo OK
+
+end
+step 79
+line 44
+lzop -dc project.tar.lzo | cmp - project.tar
+status 0
+stdout 0
+
+stderr 0
+
+end
+step 80
+line 46
+unlzma -c project.tar.lzma | cmp - project.tar
+status 0
+stdout 0
+
+stderr 0
+
+end
+step 81
+line 124
+tar --format=ustar --owner=0 --group=0 --numeric-owner --sort=name --mtime=@1767225600 -cf - project | gzip -n > project.tgz
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 encoded project.tgz
+end
+step 82
+line 28
+tar -tzf project.tgz | wc -l
+status 0
+stdout 3
+16
+
+stderr 0
+
+end
+step 83
+line 10
+mkdir out3
+status 0
+stdout 0
+
+stderr 0
+
+dir 0755 out3
+end
+step 84
+line 32
+tar -xjf project.tar.bz2 -C out3
+status 0
+stdout 0
+
+stderr 0
+
+dir 0755 out3/project
+dir 0755 out3/project/data
+file 0644 9e7e816059f6459eb3315b3324b53a9a9d62457682bbbc69fb0ffbffa110da29 out3/project/data/access.log
+file 0644 785b0751fc2c53dc14a4ce3d800e69ef9ce1009eb327ccf458afe09c242c26c9 out3/project/data/blob.bin
+file 0644 40aff2e9d2d8922e47afd4648e6967497158785fbd1da870e7110266bf944880 out3/project/data/bytes.bin
+file 0600 e806c52bd58e1fcb43baf04430bfe92f6acd0200b4b72df59a1a1342a802fc30 out3/project/data/people.csv
+dir 0755 out3/project/docs
+file 0644 363ae1f186992fe591c4871452a8927f753087f1243c016b05425bc6965f2829 out3/project/docs/README
+file 0644 e83acf861858704849374cd1f9da585a4247b2af6a94e9c4a6765d0c7963c123 out3/project/docs/poem.txt
+dir 0755 out3/project/empty
+dir 0755 out3/project/src
+file 0755 1e78b59d58a39fef1f9827d15a11b343106767179e4c979dd16fd468b30cb1e8 out3/project/src/Makefile
+link ../docs/README out3/project/src/README.link
+file 0644 efa15481dcace5c57f424cbec4ed53800c3787ded0922b391092af7cfc7263fe out3/project/src/count.c
+dir 0755 out3/project/src/include
+file 0644 efa15481dcace5c57f424cbec4ed53800c3787ded0922b391092af7cfc7263fe out3/project/src/include/count-copy.c
+end
+step 85
+line 51
+tar -xJf project.tar.xz -C out3 project/src/count.c
+status 0
+stdout 0
+
+stderr 0
+
+end
+step 86
+line 28
+diff -r project out3/project
+status 0
+stdout 0
+
+stderr 0
+
+end
+step 87
+line 33
+od -A d -t x1 -N 8 project.tar.xz
+status 0
+stdout 40
+0000000 fd 37 7a 58 5a 00 00 04
+0000008
+
+stderr 0
+
+end
+step 88
+line 34
+od -A d -t x1 -N 4 project.tar.zst
+status 0
+stdout 28
+0000000 28 b5 2f fd
+0000004
+
+stderr 0
+
+end
+step 89
+line 17
+cksum project.tar
+status 0
+stdout 29
+2088479103 20480 project.tar
+
+stderr 0
+
+end
+step 90
+line 81
+file -b project.tar project.tar.gz project.tar.bz2 project.tar.xz project.tar.zst
+status 0
+stdout 231
+POSIX tar archive
+gzip compressed data, max compression, from Unix, original size modulo 2^32 20480
+bzip2 compressed data, block size = 900k
+XZ compressed data, checksum CRC64
+Zstandard compressed data (v0.8+), Dictionary ID: None
+
+stderr 0
+
+end
+step 91
+line 74
+find project | sort | cpio -o -H newc --reproducible -R 0:0 > project.cpio
+status 0
+stdout 0
+
+stderr 10
+14 blocks
+
+file 0644 da7a615f0e0bb1a174f4085397a026dec92e6169c11a0295e04a653f17c09911 project.cpio
+end
+step 92
+line 23
+cpio -it < project.cpio
+status 0
+stdout 313
+project
+project/data
+project/data/access.log
+project/data/blob.bin
+project/data/bytes.bin
+project/data/people.csv
+project/docs
+project/docs/README
+project/docs/poem.txt
+project/empty
+project/src
+project/src/Makefile
+project/src/README.link
+project/src/count.c
+project/src/include
+project/src/include/count-copy.c
+
+stderr 10
+14 blocks
+
+end
+step 93
+line 32
+cpio -itv --quiet < project.cpio
+status 0
+stdout 1211
+drwxr-xr-x   2 root     root            0 Jan  1  2026 project
+drwxr-xr-x   2 root     root            0 Jan  1  2026 project/data
+-rw-r--r--   1 root     root         1762 Jan  1  2026 project/data/access.log
+-rw-r--r--   1 root     root         1024 Jan  3  2026 project/data/blob.bin
+-rw-r--r--   1 root     root          256 Jan  1  2026 project/data/bytes.bin
+-rw-------   1 root     root          683 Jan  1  2026 project/data/people.csv
+drwxr-xr-x   2 root     root            0 Jan  1  2026 project/docs
+-rw-r--r--   1 root     root          213 Jan  1  2026 project/docs/README
+-rw-r--r--   1 root     root          422 Jan  1  2026 project/docs/poem.txt
+drwxr-xr-x   2 root     root            0 Jan  1  2026 project/empty
+drwxr-xr-x   2 root     root            0 Jan  1  2026 project/src
+-rwxr-xr-x   1 root     root           61 Jan  1  2026 project/src/Makefile
+lrwxrwxrwx   1 root     root           14 Jan  2  2026 project/src/README.link -> ../docs/README
+-rw-r--r--   1 root     root          196 Jan  1  2026 project/src/count.c
+drwxr-xr-x   2 root     root            0 Jan  1  2026 project/src/include
+-rw-r--r--   1 root     root          196 Jan  1  2026 project/src/include/count-copy.c
+
+stderr 0
+
+end
+step 94
+line 10
+mkdir out4
+status 0
+stdout 0
+
+stderr 0
+
+dir 0755 out4
+end
+step 95
+line 40
+cpio -idm --quiet -D out4 < project.cpio
+status 0
+stdout 0
+
+stderr 0
+
+dir 0755 out4/project
+dir 0755 out4/project/data
+file 0644 9e7e816059f6459eb3315b3324b53a9a9d62457682bbbc69fb0ffbffa110da29 out4/project/data/access.log
+file 0644 785b0751fc2c53dc14a4ce3d800e69ef9ce1009eb327ccf458afe09c242c26c9 out4/project/data/blob.bin
+file 0644 40aff2e9d2d8922e47afd4648e6967497158785fbd1da870e7110266bf944880 out4/project/data/bytes.bin
+file 0600 e806c52bd58e1fcb43baf04430bfe92f6acd0200b4b72df59a1a1342a802fc30 out4/project/data/people.csv
+dir 0755 out4/project/docs
+file 0644 363ae1f186992fe591c4871452a8927f753087f1243c016b05425bc6965f2829 out4/project/docs/README
+file 0644 e83acf861858704849374cd1f9da585a4247b2af6a94e9c4a6765d0c7963c123 out4/project/docs/poem.txt
+dir 0755 out4/project/empty
+dir 0755 out4/project/src
+file 0755 1e78b59d58a39fef1f9827d15a11b343106767179e4c979dd16fd468b30cb1e8 out4/project/src/Makefile
+link ../docs/README out4/project/src/README.link
+file 0644 efa15481dcace5c57f424cbec4ed53800c3787ded0922b391092af7cfc7263fe out4/project/src/count.c
+dir 0755 out4/project/src/include
+file 0644 efa15481dcace5c57f424cbec4ed53800c3787ded0922b391092af7cfc7263fe out4/project/src/include/count-copy.c
+end
+step 96
+line 28
+diff -r project out4/project
+status 0
+stdout 0
+
+stderr 0
+
+end
+step 97
+line 83
+find project/docs | sort | cpio -o -H odc --reproducible -R 0:0 --quiet | sha256sum
+status 0
+stdout 68
+f689fd42c7135e15ac4d2c00f8dfed219f928b71f44b6d90058f51a764189042  -
+
+stderr 0
+
+end
+step 98
+line 46
+find project | sort | zip -X -q -@ project.zip
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 encoded project.zip
+end
+step 99
+line 20
+unzip -l project.zip
+status 0
+stdout 968
+Archive:  project.zip
+  Length      Date    Time    Name
+---------  ---------- -----   ----
+        0  2026-01-01 00:00   project/
+        0  2026-01-01 00:00   project/data/
+     1762  2026-01-01 00:00   project/data/access.log
+     1024  2026-01-03 04:05   project/data/blob.bin
+      256  2026-01-01 00:00   project/data/bytes.bin
+      683  2026-01-01 00:00   project/data/people.csv
+        0  2026-01-01 00:00   project/docs/
+      213  2026-01-01 00:00   project/docs/README
+      422  2026-01-01 00:00   project/docs/poem.txt
+        0  2026-01-01 00:00   project/empty/
+        0  2026-01-01 00:00   project/src/
+       61  2026-01-01 00:00   project/src/Makefile
+      213  2026-01-01 00:00   project/src/README.link
+      196  2026-01-01 00:00   project/src/count.c
+        0  2026-01-01 00:00   project/src/include/
+      196  2026-01-01 00:00   project/src/include/count-copy.c
+---------                     -------
+     5026                     16 files
+
+stderr 0
+
+end
+step 100
+line 10
+mkdir out5
+status 0
+stdout 0
+
+stderr 0
+
+dir 0755 out5
+end
+step 101
+line 28
+unzip -q -d out5 project.zip
+status 0
+stdout 0
+
+stderr 0
+
+dir 0755 out5/project
+dir 0755 out5/project/data
+file 0644 9e7e816059f6459eb3315b3324b53a9a9d62457682bbbc69fb0ffbffa110da29 out5/project/data/access.log
+file 0644 785b0751fc2c53dc14a4ce3d800e69ef9ce1009eb327ccf458afe09c242c26c9 out5/project/data/blob.bin
+file 0644 40aff2e9d2d8922e47afd4648e6967497158785fbd1da870e7110266bf944880 out5/project/data/bytes.bin
+file 0600 e806c52bd58e1fcb43baf04430bfe92f6acd0200b4b72df59a1a1342a802fc30 out5/project/data/people.csv
+dir 0755 out5/project/docs
+file 0644 363ae1f186992fe591c4871452a8927f753087f1243c016b05425bc6965f2829 out5/project/docs/README
+file 0644 e83acf861858704849374cd1f9da585a4247b2af6a94e9c4a6765d0c7963c123 out5/project/docs/poem.txt
+dir 0755 out5/project/empty
+dir 0755 out5/project/src
+file 0755 1e78b59d58a39fef1f9827d15a11b343106767179e4c979dd16fd468b30cb1e8 out5/project/src/Makefile
+file 0644 363ae1f186992fe591c4871452a8927f753087f1243c016b05425bc6965f2829 out5/project/src/README.link
+file 0644 efa15481dcace5c57f424cbec4ed53800c3787ded0922b391092af7cfc7263fe out5/project/src/count.c
+dir 0755 out5/project/src/include
+file 0644 efa15481dcace5c57f424cbec4ed53800c3787ded0922b391092af7cfc7263fe out5/project/src/include/count-copy.c
+end
+step 102
+line 28
+diff -r project out5/project
+status 0
+stdout 0
+
+stderr 0
+
+end
+step 103
+line 52
+unzip -p project.zip project/docs/README | head -n 3
+status 0
+stdout 17
+project
+=======
+
+
+stderr 0
+
+end
+step 104
+line 22
+zipinfo -1 project.zip
+status 0
+stdout 319
+project/
+project/data/
+project/data/access.log
+project/data/blob.bin
+project/data/bytes.bin
+project/data/people.csv
+project/docs/
+project/docs/README
+project/docs/poem.txt
+project/empty/
+project/src/
+project/src/Makefile
+project/src/README.link
+project/src/count.c
+project/src/include/
+project/src/include/count-copy.c
+
+stderr 0
+
+end
+step 105
+line 35
+zip -d project.zip 'project/data/*'
+status 0
+stdout 157
+deleting: project/data/
+deleting: project/data/access.log
+deleting: project/data/blob.bin
+deleting: project/data/bytes.bin
+deleting: project/data/people.csv
+
+stderr 0
+
+end
+step 106
+line 30
+zipinfo -1 project.zip | wc -l
+status 0
+stdout 3
+11
+
+stderr 0
+
+end
+step 107
+line 63
+zip -X -j -q flat.zip project/docs/poem.txt project/src/count.c
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 encoded flat.zip
+end
+step 108
+line 29
+unzip -l flat.zip | tail -n 1
+status 0
+stdout 38
+      618                     2 files
+
+stderr 0
+
+end
+step 109
+line 47
+uuencode project.tar.gz project.tar.gz > tgz.uu
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 encoded tgz.uu
+end
+step 110
+line 16
+head -n 1 tgz.uu
+status 0
+stdout 25
+begin 644 project.tar.gz
+
+stderr 0
+
+end
+step 111
+line 30
+uudecode -o decoded.tgz tgz.uu
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 encoded decoded.tgz
+end
+step 112
+line 30
+cmp decoded.tgz project.tar.gz
+status 0
+stdout 0
+
+stderr 0
+
+end
+step 113
+line 52
+uuencode -m project/data/bytes.bin bytes > bytes.b64
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 0e4cb13ff2e311b09fadaae2e30ac870dc33bc735c73582e901e70a9a6372b3b bytes.b64
+end
+step 114
+line 19
+tail -n 2 bytes.b64
+status 0
+stdout 50
+4eLj5OXm5+jp6uvs7e7v8PHy8/T19vf4+fr7/P3+/w==
+====
+
+stderr 0
+
+end
+step 115
+line 72
+base64 project/data/bytes.bin | base64 -d | cmp - project/data/bytes.bin
+status 0
+stdout 0
+
+stderr 0
+
+end
+step 116
+line 38
+base32 project/docs/README | head -n 2
+status 0
+stdout 154
+OBZG62TFMN2AUPJ5HU6T2PJ5BIFECIDTNVQWY3BAORZGKZJAMZXXEIDUNBSSAYLSMNUGS5TFEBRG
+C5DUMVZHSORAORSXQ5BMEBQSA5DBMJWGKLBAMEQGY33HFQQEGIDTN52XEY3FFQFGC3TEEBQSAYTJ
+
+stderr 0
+
+end
+step 117
+line 34
+split -b 4096 -d project.tar part.
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 504dda42186f038d1ed1177fb97fc02ffe50529a654c0fe80f4cae5b40c015f0 part.00
+file 0644 b3de7d74e2d0967d03f3b3b6e9a8e1f1db1d471fc2cccda588dad3fcb360494c part.01
+file 0644 d5a39e2b6145f6b397b1c57e475c9abbaba4a7121210e13ed93a37b0ec68377d part.02
+file 0644 2debbed9c88a7f7c1836795f1206ad6a149d27063f823d223a941125c66f2263 part.03
+file 0644 ad7facb2586fc6e966c004d7d1d16b024f5805ff7cb47c7a85dabd8b48892ca7 part.04
+end
+step 118
+line 12
+ls -1 part.*
+status 0
+stdout 40
+part.00
+part.01
+part.02
+part.03
+part.04
+
+stderr 0
+
+end
+step 119
+line 31
+cat part.0* | cmp - project.tar
+status 0
+stdout 0
+
+stderr 0
+
+end
+step 120
+line 38
+split -n 3 project/data/blob.bin blob.
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 d4a396de6a65e5af43896f586bd0974578c4f41a9f6008937305d239d55a15f4 blob.aa
+file 0644 e30b845bbeb17d01bc85afb8ae00e226956376880a3fae94e54ad89bb958644d blob.ab
+file 0644 29ad674aada6c302ea26fa1078f06ee00434f870196d5a429f6c53bed92a31ef blob.ac
+end
+step 121
+line 29
+wc -c blob.aa blob.ab blob.ac
+status 0
+stdout 50
+ 342 blob.aa
+ 341 blob.ab
+ 341 blob.ac
+1024 total
+
+stderr 0
+
+end
+step 122
+line 39
+cat blob.aa blob.ab blob.ac | sha256sum
+status 0
+stdout 68
+785b0751fc2c53dc14a4ce3d800e69ef9ce1009eb327ccf458afe09c242c26c9  -
+
+stderr 0
+
+end
+step 123
+line 30
+rm -r out1 out2 out3 out4 out5
+status 0
+stdout 0
+
+stderr 0
+
+gone out1
+gone out1/project
+gone out1/project/data
+gone out1/project/data/access.log
+gone out1/project/data/blob.bin
+gone out1/project/data/bytes.bin
+gone out1/project/data/people.csv
+gone out1/project/docs
+gone out1/project/docs/README
+gone out1/project/docs/poem.txt
+gone out1/project/empty
+gone out1/project/src
+gone out1/project/src/Makefile
+gone out1/project/src/README.link
+gone out1/project/src/count.c
+gone out1/project/src/include
+gone out1/project/src/include/count-copy.c
+gone out2
+gone out2/README
+gone out2/poem.txt
+gone out3
+gone out3/project
+gone out3/project/data
+gone out3/project/data/access.log
+gone out3/project/data/blob.bin
+gone out3/project/data/bytes.bin
+gone out3/project/data/people.csv
+gone out3/project/docs
+gone out3/project/docs/README
+gone out3/project/docs/poem.txt
+gone out3/project/empty
+gone out3/project/src
+gone out3/project/src/Makefile
+gone out3/project/src/README.link
+gone out3/project/src/count.c
+gone out3/project/src/include
+gone out3/project/src/include/count-copy.c
+gone out4
+gone out4/project
+gone out4/project/data
+gone out4/project/data/access.log
+gone out4/project/data/blob.bin
+gone out4/project/data/bytes.bin
+gone out4/project/data/people.csv
+gone out4/project/docs
+gone out4/project/docs/README
+gone out4/project/docs/poem.txt
+gone out4/project/empty
+gone out4/project/src
+gone out4/project/src/Makefile
+gone out4/project/src/README.link
+gone out4/project/src/count.c
+gone out4/project/src/include
+gone out4/project/src/include/count-copy.c
+gone out5
+gone out5/project
+gone out5/project/data
+gone out5/project/data/access.log
+gone out5/project/data/blob.bin
+gone out5/project/data/bytes.bin
+gone out5/project/data/people.csv
+gone out5/project/docs
+gone out5/project/docs/README
+gone out5/project/docs/poem.txt
+gone out5/project/empty
+gone out5/project/src
+gone out5/project/src/Makefile
+gone out5/project/src/README.link
+gone out5/project/src/count.c
+gone out5/project/src/include
+gone out5/project/src/include/count-copy.c
+end
+step 124
+line 18
+rm part.0* blob.a?
+status 0
+stdout 0
+
+stderr 0
+
+gone blob.aa
+gone blob.ab
+gone blob.ac
+gone part.00
+gone part.01
+gone part.02
+gone part.03
+gone part.04
+end
+step 125
+line 29
+mv project.tar.gz kept.tar.gz
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 encoded kept.tar.gz
+gone project.tar.gz
+end
+step 126
+line 19
+rmdir project/empty
+status 0
+stdout 0
+
+stderr 0
+
+gone project/empty
+end
+step 127
+line 48
+find . -maxdepth 1 -type f -name '*.tar*' | sort
+status 0
+stdout 143
+./copy.tar
+./kept.tar.gz
+./project.tar
+./project.tar.bz2
+./project.tar.lzma
+./project.tar.lzo
+./project.tar.xz
+./project.tar.zst
+./renamed.tar
+
+stderr 0
+
+end
+step 128
+line 28
+zcat kept.tar.gz | sha256sum
+status 0
+stdout 68
+5b7b8f1b6433749cde6cbce34208d305460685fae5e06ae304ff5311a236043f  -
+
+stderr 0
+
+end
+step 129
+line 18
+sha256sum copy.tar
+status 0
+stdout 75
+5b7b8f1b6433749cde6cbce34208d305460685fae5e06ae304ff5311a236043f  copy.tar
+
+stderr 0
+
+end
+step 130
+line 27
+cmp decoded.tgz kept.tar.gz
+status 0
+stdout 0
+
+stderr 0
+
+end

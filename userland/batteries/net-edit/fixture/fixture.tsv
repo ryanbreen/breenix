@@ -1,0 +1,23 @@
+# The services the net-edit battery talks to, all on the fixture address.
+http	18080	GET	/notes.txt	200	text/plain	www/notes.txt
+http	18080	GET	/todo.txt	200	text/plain; charset=utf-8	www/todo.txt
+http	18080	GET	/index.html	200	text/html	www/index.html
+http	18080	GET	/	200	text/html	www/index.html
+http	18080	GET	/stock.csv	200	text/csv	www/stock.csv
+http	18080	GET	/old/notes	301	-	-	Location: /notes.txt
+http	18080	GET	/gone	410	text/plain	www/gone.txt
+http	18080	POST	/notes	201	application/json	www/created.json	Location: /notes/7
+http	18080	PUT	/notes/7	204	-	-
+http	18080	DELETE	/notes/7	204	-	-
+ftp	18021	pub
+tftp	18069	pub
+telnet	18023	banner.txt
+dns	18053	example.test	MX	3600	10 mail.example.test
+dns	18053	example.test	MX	3600	20 backup.example.test
+dns	18053	example.test	TXT	3600	v=fixture1 battery
+dns	18053	example.test	NS	86400	ns1.example.test
+dns	18053	www.example.test	CNAME	300	web.example.test
+dns	18053	web.example.test	TXT	300	the web host
+whois	18043	example.test	whois-example.txt
+whois	18043	example.invalid	whois-invalid.txt
+nc	18099	nc-reply.txt

@@ -7,11 +7,9 @@ publish.workspace = true
 
 [dependencies]
 bu-case = { path = "../bu-case" }
-bu-hash = { path = "../bu-hash" }
 bu-locale = { path = "../bu-locale" }
 bu-proc = { path = "../bu-proc" }
 bu-sys = { path = "../bu-sys" }
-bu-tls = { path = "../bu-tls", features = ["fixture"] }
 libvt = { path = "../../../libs/libvt" }
 
 [lints]

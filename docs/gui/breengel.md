@@ -1185,7 +1185,11 @@ The compositor's keyboard state, once version 1's ops 26 (modifiers) and 31
 - **Claims and epochs.** `CLAIM_COMPOSITOR` gives root, or the owner of the console seat `/dev/seat0`,
   the compositor role with an epoch that increases at every claim; a second claim while one lives is
   EBUSY; any other uid is EPERM. When root assigns the seat again, a claim held by a process that is not
-  root ends at once, as `RELEASE_COMPOSITOR` would end it. When the holder dies or releases,
+  root ends at once, as `RELEASE_COMPOSITOR` would end it. What a holder that is not root took through
+  the claim ends with it, however the claim ends: its read-only `MAP_TREE` mappings of windows it does not
+  own lose their pages, and a later read of them raises SIGBUS; its `PRESENTATION_FD` descriptors refuse a
+  read with EPERM and poll as POLLHUP. Mappings and descriptors that root, or a window's owner, made are
+  unaffected. When the holder dies or releases,
   the role can be claimed again with a higher epoch. Windows outlive the compositor with their last geometry,
   stacking and visibility. Each claim delivers `CompositorChanged { epoch }` to every window (section 19).
 - **Composition.** `COMPOSITE` composes every visible window at its geometry, in increasing `(z, window_id)` (later over <!-- claim-lint:ok: Normative requirement in docs/gui/gpu.md section 2 and docs/gui/breengel-gpu-rulings.md; not measured lane acceptance. -->
@@ -1424,7 +1428,9 @@ render-failure event: late EIO is delivered once by ACQUIRE, with WindowEvent st
 
 `PRESENTATION_FD` is available to root or the compositor, with `WinId.id=0`.
 It returns a pollable completion descriptor whose initial generation is sampled
-at creation. After a composite releases its in-flight reservation, the descriptor
+at creation. One the compositor opens while it is not root checks its claim on
+each use: after that claim ends, a read fails with EPERM and poll reports
+POLLHUP (section 18). After a composite releases its in-flight reservation, the descriptor
 reports POLLIN until an eight-byte read acknowledges the current completion
 generation. A failed composite also advances that generation; readiness is a
 reason to retry observation, not evidence of successful presentation. Open the

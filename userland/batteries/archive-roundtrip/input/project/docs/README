@@ -1,0 +1,7 @@
+project
+=======
+
+A small tree for the archive battery: text, a table, a log, C source,
+and a binary blob that the battery generates from seq and od.
+
+Every file here is packed, compressed, unpacked, and compared.

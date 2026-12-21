@@ -1430,6 +1430,10 @@
           "title": "Reassigning the seat ends the old owner's claim, pops its display ownership, ends its input reader, and refuses its next sound write"
         },
         {
+          "id": "seat-assign-unmaps",
+          "title": "Reassigning the seat takes back the old compositor's tree mappings of other windows, whose reads then fault, and refuses its presentation descriptor"
+        },
+        {
           "id": "seat-assign-root-only",
           "title": "Only root assigns the seat or changes its owner and mode, and its mode decides who opens it"
         },
