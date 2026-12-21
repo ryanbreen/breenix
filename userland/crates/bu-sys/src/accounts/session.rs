@@ -59,10 +59,12 @@ pub fn read_password(fd: BorrowedFd<'_>, prompt: &str) -> Result<Secret, String>
     use crate::terminal::{lflag, TCSAFLUSH, TCSANOW};
     let failed = |e: io::Error| format!("terminal: {e}");
     let saved = crate::terminal_attributes(fd).map_err(failed)?;
+    // Copy the descriptor before echo goes off, so no failure after that
+    // returns with it off.
+    let mut file = File::from(fd.try_clone_to_owned().map_err(|e| e.to_string())?);
     let mut hidden = saved;
     hidden.c_lflag &= !(lflag::ECHO | lflag::ECHONL);
     crate::set_terminal_attributes(fd, TCSAFLUSH, &hidden).map_err(failed)?;
-    let mut file = File::from(fd.try_clone_to_owned().map_err(|e| e.to_string())?);
     let _ = file.write_all(prompt.as_bytes());
     // The whole buffer exists up front: growing it would leave a copy of the
     // password in freed memory.

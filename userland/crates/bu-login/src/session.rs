@@ -173,6 +173,24 @@ pub fn inspect(root: &Path, name: &str) -> Result<Status> {
     })
 }
 
+/// Whether a row of the shadow file names `name` with a password in it,
+/// whether or not `inspect` can check it: a second field that is not empty
+/// and does not start with `!` or `*` (shadow(5)). The file is read as bytes,
+/// whatever its mode, so a hash of another method still counts. A file that
+/// that cannot be read holds no password.
+pub fn holds_password(root: &Path, name: &str) -> bool {
+    let Ok(text) = fs::read(root.join("etc/shadow")) else {
+        return false;
+    };
+    text.split(|&b| b == b'\n').any(|row| {
+        let mut fields = row.split(|&b| b == b':');
+        fields.next() == Some(name.as_bytes())
+            && fields.next().is_some_and(|field| {
+                !field.is_empty() && !field.starts_with(b"!") && !field.starts_with(b"*")
+            })
+    })
+}
+
 /// The account `name` may start a session at all. Each refusal says why, for
 /// the authentication log; programs show the user only a generic message.
 pub fn validate(root: &Path, name: &str) -> Result<Entry> {

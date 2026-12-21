@@ -455,6 +455,11 @@ def test_sulogin():
     assert records("/var/log/btmp")[-1][2] == "root"
     Terminal(BINS / "sulogin", "-t", "1").end(0)
     Terminal(BINS / "sulogin", uid=2001).end(1)
+    # A root password of a hash method sulogin cannot check is no reason for
+    # --force to skip it: sulogin refuses as it does without --force.
+    shadow("root", 1, "$y$j9T$0123456789abcdef$0123456789abcdefghijklmnopqrstuvwxyzABCDE")
+    t = Terminal(BINS / "sulogin", "-e").expect(b"cannot be read").send(b"\n")
+    assert b"# " not in t.end(1)
     shadow("root", 1, "!")
     t = Terminal(BINS / "sulogin").expect(b"locked").send(b"\n")
     assert b"# " not in t.end(1)

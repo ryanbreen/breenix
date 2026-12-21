@@ -113,8 +113,12 @@ fn run(parsed: &bu_opt::Parsed) -> Result<u8, Vec<u8>> {
     let usable = found
         .as_ref()
         .is_ok_and(|status| !status.entry.password_locked());
+    // --force skips the password only when root has no password: its field is off,
+    // or the files are missing or damaged. A root password this command
+    // cannot check, such as another hash method, refuses as without --force.
+    let unchecked = found.is_err() && session::holds_password(root(), "root");
     if !usable {
-        if !force {
+        if !force || unchecked {
             let why: &[u8] = if found.is_ok() {
                 b"\nCannot open access to console, the root account is locked.\n"
             } else {

@@ -8,19 +8,19 @@ sulogin protects a maintenance shell that init starts when the system cannot fin
 .PP
 When root's account is locked or cannot be read there is no shell unless \-\-force is given. sulogin says so, waits for Enter, and exits with status 1, or with status 0 when the timeout passes first.
 .PP
-With \-\-force and such an account, sulogin asks for Enter to start the shell or Control-D to leave. The shell runs on the console, with its standard output and standard error there too, and sulogin exits with the shell's status.
+With \-\-force and such an account, sulogin asks for Enter to start the shell or Control-D to leave. The shell runs on the console, with its standard output and standard error there too, and sulogin exits with the shell's status. A root password that sulogin cannot check, such as one hashed with another method, is not such an account: \-\-force does not skip it.
 .PP
 $SUSHELL or $sushell names the shell. When it cannot run, sulogin tries root's login shell and then /bin/sh.
 .SH OPTIONS
 .TP
 .B \-e, \-\-force
-Start the shell without a password when root's account is locked or cannot be read.
+Start the shell without a password when root's account is locked or cannot be read. A password of a hash method sulogin cannot check refuses as it does without \-\-force.
 .TP
 .B \-p, \-\-login\-shell
 Start a login shell.
 .TP
 .B \-t, \-\-timeout=SECONDS
-Leave when nothing is typed in this time.
+Leave when no key is typed in this time.
 .TP
 .B \-h, \-\-help
 Show this help and exit.
