@@ -44,7 +44,6 @@
     {
       "id": "column",
       "argv": [
-        "-b",
         "-o",
         "BOGUS"
       ],

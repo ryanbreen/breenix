@@ -6,3 +6,4 @@ human	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 fr
 mebi	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 free	procps 2:4.0.4-9
 gibi	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 free	procps 2:4.0.4-9
 seconds	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 free	procps 2:4.0.4-9
+wide	sha256:85a56bff0014fa857853bf92c2243aacc26e64d6d8d854a3dd74aad63bc63518 free	procps 2:4.0.4-9
