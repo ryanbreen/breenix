@@ -84,6 +84,18 @@ fn read_zip(
         if crc == 0x08074b50 {
             crc = u32::from_le_bytes(read(input)?);
         }
+        // APPNOTE §§4.3.9 and 4.5.3. A streamed ZIP64 local header
+        // reserves both sizes. funzip must consume both 64-bit fields
+        // before looking for the next local signature.
+        if first_only && compressed == u32::MAX && length == u32::MAX {
+            let packed = u64::from_le_bytes(read(input)?);
+            let size = u64::from_le_bytes(read(input)?);
+            if packed != consumed || size != checked.stats.size {
+                return Err(corrupt());
+            }
+            checked.stats.verify(crc, size as u32)?;
+            return Ok(checked.stats);
+        }
         // gzip 1.13 interprets a streaming descriptor as 32-bit even
         // with ZIP64 sentinels (gzip/suite/inputs/zip.in).
         let fields = read::<8>(input)?;
