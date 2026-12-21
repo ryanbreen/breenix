@@ -1,6 +1,6 @@
-#[path = "../userspace/programs/src/bsh_words.rs"]
+#[path = "../libs/libbsh/src/bsh_words.rs"]
 mod bsh_words;
-#[path = "../userspace/programs/src/bsh_completion.rs"]
+#[path = "../libs/libbsh/src/bsh_completion.rs"]
 mod completion;
 
 use std::ffi::OsStr;

@@ -76,6 +76,9 @@ libs/*
 !libs/libc/**
 !libs/breenish-js/
 !libs/breenish-js/**
+!libs/libbsh/
+!libs/libbsh/**
+/libs/libbsh/target/
 !libs/libimg/
 !libs/libimg/**
 !libs/libbui/

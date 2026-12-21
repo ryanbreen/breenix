@@ -752,6 +752,7 @@ impl Vm {
                     let key = self.pop();
                     let obj_val = self.pop();
                     let value = self.get_property_value(obj_val, key, strings)?;
+                    let value = self.resolve_getter(value, strings)?;
                     self.push(value)?;
                 }
 
@@ -782,6 +783,7 @@ impl Vm {
                     };
                     let obj_val = self.pop();
                     let value = self.get_named_property(obj_val, key_sid, strings)?;
+                    let value = self.resolve_getter(value, strings)?;
                     self.push(value)?;
                 }
 
@@ -2105,6 +2107,19 @@ impl Vm {
         self.get_named_property(obj_val, key_sid, strings)
     }
 
+    /// Replace a native getter read from a property with the value its function returns.
+    fn resolve_getter(&mut self, value: JsValue, strings: &mut StringPool) -> JsResult<JsValue> {
+        if !value.is_object() {
+            return Ok(value);
+        }
+        let native_idx = match self.heap.get(value.as_object_index()).map(|obj| &obj.kind) {
+            Some(ObjectKind::NativeGetter(native_idx)) => *native_idx,
+            _ => return Ok(value),
+        };
+        let func = self.native_functions[native_idx as usize].func;
+        func(&[], strings, &mut self.heap)
+    }
+
     /// Get a named property, handling built-in properties.
     fn get_named_property(
         &self,
@@ -2285,6 +2300,7 @@ impl Vm {
                     ObjectKind::NativeFunction(_) => {
                         String::from("[Function: native]")
                     }
+                    ObjectKind::NativeGetter(_) => String::from("[Getter]"),
                     ObjectKind::CommandFunction(name_sid) => {
                         alloc::format!("[Function: {}]", strings.get(*name_sid))
                     }
