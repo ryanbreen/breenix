@@ -5191,7 +5191,6 @@ version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-locale",
- "bu-machine",
  "bu-proc",
  "bu-screen",
  "bu-sys",
