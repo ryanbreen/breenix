@@ -1,0 +1,46 @@
+.TH STRIP 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+strip \- remove symbolic or debugging information from ELF files
+.SH SYNOPSIS
+.B strip
+[OPTION ...] FILE ...
+.SH DESCRIPTION
+Without options, remove the static symbol table and debugging sections.
+The dynamic symbol table remains available to the loader.
+The command stages each result beside its destination and installs it by
+rename. Other hard links still refer to the original contents.
+.SH OPTIONS
+.TP
+.B \-s, \-\-strip\-all
+Discard static symbols, relocations that use them, and debugging data.
+.TP
+.B \-g, \-S, \-d, \-\-strip\-debug
+Remove debugging sections and file symbols.
+.TP
+.B \-\-strip\-unneeded
+Also remove symbols no longer needed for linking.
+.TP
+.B \-K NAME, \-N NAME
+Retain or delete a named symbol. Add \-w for wildcard matching.
+.TP
+.B \-x, \-X
+Discard local symbols with \-x or compiler temporaries with \-X.
+.TP
+.B \-R PATTERN, \-\-keep\-section=PATTERN
+Remove or keep matching sections. Quote patterns to protect them
+from the shell. An initial exclamation mark cancels an earlier match.
+.TP
+.B \-\-only\-keep\-debug
+Produce a debugging companion with section addresses but no program text.
+.TP
+.B \-o OUTPUT
+Use a separate destination for a single input.
+.TP
+.B \-p
+Copy access and modification times from the input.
+.SH LIMITS
+The editor handles individual little-endian ELF64 objects for AArch64 and
+x86-64. The file must fit in memory. Archive editing, plugin loading,
+and note coalescing are unavailable.
+.SH SEE ALSO
+objcopy(1), readelf(1)

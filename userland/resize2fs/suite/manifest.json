@@ -1,0 +1,81 @@
+{
+  "format": 1,
+  "program": "resize2fs",
+  "binary": "resize2fs",
+  "cases": [
+    {
+      "id": "estimate",
+      "argv": [
+        "-P",
+        "disk"
+      ],
+      "source": "gnu",
+      "fixture": "image",
+      "env": {
+        "E2FSPROGS_FAKE_TIME": "1700000000",
+        "TZ": "UTC"
+      }
+    },
+    {
+      "id": "unchanged",
+      "argv": [
+        "-f",
+        "disk",
+        "32K"
+      ],
+      "source": "gnu",
+      "tree": [
+        "disk"
+      ],
+      "fixture": "image",
+      "env": {
+        "E2FSPROGS_FAKE_TIME": "1700000000",
+        "TZ": "UTC"
+      }
+    },
+    {
+      "id": "minimum",
+      "argv": [
+        "-M",
+        "disk"
+      ],
+      "source": "gnu",
+      "fixture": "image",
+      "env": {
+        "E2FSPROGS_FAKE_TIME": "1700000000",
+        "TZ": "UTC"
+      }
+    },
+    {
+      "id": "shrink",
+      "argv": [
+        "-p",
+        "disk",
+        "24"
+      ],
+      "source": "gnu",
+      "fixture": "image",
+      "env": {
+        "E2FSPROGS_FAKE_TIME": "1700000000",
+        "TZ": "UTC"
+      }
+    },
+    {
+      "id": "forced",
+      "argv": [
+        "-f",
+        "disk",
+        "24K"
+      ],
+      "source": "gnu",
+      "tree": [
+        "disk"
+      ],
+      "fixture": "image",
+      "env": {
+        "E2FSPROGS_FAKE_TIME": "1700000000",
+        "TZ": "UTC"
+      }
+    }
+  ]
+}

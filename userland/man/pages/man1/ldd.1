@@ -1,0 +1,25 @@
+.TH LDD 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+ldd \- resolve shared library names without running a program
+.SH SYNOPSIS
+.B ldd [OPTIONS] FILE ...
+.SH DESCRIPTION
+Read the ELF dynamic segment and follow dependencies in breadth-first order.
+Neither the inspected file nor its interpreter is started.
+A name containing a slash names a path directly.
+Other names use the applicable RPATH, LD_LIBRARY_PATH, RUNPATH, and standard library directories.
+ORIGIN expands relative to the object containing the name.
+.SH OPTIONS
+.TP
+.B \-v
+Identify the object whose dependencies follow.
+.TP
+.B \-d, \-r
+Check data references or include function references in the check.
+.TP
+.B \-u
+Report direct libraries that supplied no referenced symbol.
+.SH LIMITS
+Results describe a static search. There are no runtime addresses.
+The search omits the loader cache and hardware-specific directories.
+Symbol checks use dynamic symbol names and cannot account for versioned resolution, runtime loading, or constructor side effects.

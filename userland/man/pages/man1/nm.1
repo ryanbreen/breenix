@@ -1,0 +1,25 @@
+.TH NM 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+nm \- list symbols in ELF objects
+.SH SYNOPSIS
+.B nm [OPTIONS] [FILE ...]
+.SH DESCRIPTION
+Read the ordinary symbol table of each file in name order.
+With no file operands, read a.out.
+A lower-case letter usually indicates a local symbol.
+.SH OPTIONS
+.TP
+.B \-D, \-g, \-u, \-U, \-W
+Select dynamic symbols, external names, undefined references, definitions, or nonweak symbols.
+.TP
+.B \-n, \-r, \-p, \-\-size-sort
+Order by value, reverse the sort, preserve table order, or sort by size.
+.TP
+.B \-A, \-S, \-C
+Include file names, include nonzero sizes, or decode Itanium C++ names.
+.TP
+.B \-P, \-j
+Use portable columns or emit only names.
+.TP
+.B \-t d|o|x
+Print values in decimal, octal, or hexadecimal.

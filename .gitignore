@@ -58,6 +58,9 @@ libs/*
 !libs/breengel-abi/**
 !libs/gpu-abi/
 !libs/gpu-abi/**
+# Imported from Breenix Wonderland (scripts/wonderland.tsv), new files included.
+!libs/libvt/
+!libs/libvt/**
 !libs/libbreenix/
 !libs/libbreenix/**
 /libs/libbreenix/suite/Cargo.lock
@@ -77,6 +80,8 @@ libs/*
 !libs/libimg/**
 !libs/libbui/
 !libs/libbui/**
+!libs/libvt/
+!libs/libvt/**
 !libs/breengel/
 !libs/breengel/**
 !libs/libcollab/

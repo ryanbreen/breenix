@@ -452,7 +452,7 @@ impl Supervisor {
             shutdown_restart: Vec::new(),
         };
         if publish {
-            if let Err(error) = init_client::records().level(0, supervisor.level) {
+            if let Err(error) = bu_initctl::records().level(0, supervisor.level) {
                 eprintln!("[init] run level accounting: {error}");
             }
             supervisor.listener = match open_control() {
@@ -735,7 +735,7 @@ impl Supervisor {
             self.notices.alert("[shutdown] services stopped and processes reaped");
             let final_level = if command == 0x01234567 { b'6' } else { b'0' };
             if self.shutdown_record {
-                let records = init_client::records();
+                let records = bu_initctl::records();
                 if let Err(error) = records.level(self.level, final_level).and_then(|_| records.shutdown()) {
                     self.notices.alert(&format!("[shutdown] accounting: {error}"));
                 }
@@ -748,7 +748,7 @@ impl Supervisor {
             let result = unsafe { raw::syscall3(number, 0xfee1dead, 672274793, command) } as i64;
             self.notices.alert(&format!("[shutdown] kernel refused transition: {}", result));
             if self.shutdown_record {
-                if let Err(error) = init_client::records().level(final_level, self.level) {
+                if let Err(error) = bu_initctl::records().level(final_level, self.level) {
                     self.notices.alert(&format!("[shutdown] resume accounting: {error}"));
                 }
             }
@@ -1167,7 +1167,7 @@ impl Supervisor {
                     if previous == b'S' || level == b'S' {
                         self.reload(now);
                     }
-                    if let Err(error) = init_client::records().level(previous, level) {
+                    if let Err(error) = bu_initctl::records().level(previous, level) {
                         self.notices.alert(&format!("[init] run level accounting: {error}"));
                     }
                 }

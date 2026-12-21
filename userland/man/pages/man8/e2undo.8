@@ -1,0 +1,35 @@
+.TH E2UNDO 8 "December 2026" "Breenix Wonderland" "System Administration"
+.SH NAME
+e2undo \- replay saved filesystem blocks in a regular image
+.SH SYNOPSIS
+.B e2undo [\-fnv] [\-o OFFSET] [\-z LOG] UNDO IMAGE
+.SH DESCRIPTION
+Read a completed E2UNDO02 log. Verify its checksums, record boundaries,
+and target superblock before writing. Replay in ascending target order.
+Keep the original image safe until the restored copy has been checked.
+A log is intended for one image and one point in time.
+.SH OPTIONS
+.TP
+.B \-n
+Validate without writing.
+.TP
+.B \-v
+Print the size and location of each replayed region.
+.TP
+.B \-o OFFSET
+Locate the filesystem at this byte offset in IMAGE.
+.TP
+.B \-f
+Allow a superblock mismatch. A wrong target can lose data.
+.TP
+.B \-z LOG
+Record replaced blocks in a new log for reversing this replay.
+Requires a filesystem starting at byte zero.
+.TP
+.B \-h
+Print usage.
+.SH LIMITS
+Only complete blocks of 1024, 2048, or 4096 bytes are accepted.
+Replay buffers at most 64 MiB. A newly saved log uses one key block.
+.SH SEE ALSO
+debugfs(8), resize2fs(8)

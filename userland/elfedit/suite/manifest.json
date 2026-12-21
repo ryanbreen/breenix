@@ -1,0 +1,38 @@
+{
+  "format": 1,
+  "program": "elfedit",
+  "binary": "elfedit",
+  "cases": [
+    {
+      "id": "abi",
+      "source": "gnu",
+      "fixture": "obj",
+      "argv": [
+        "--input-type",
+        "rel",
+        "--output-osabi",
+        "Linux",
+        "--output-abiversion=3",
+        "in.o"
+      ],
+      "tree": [
+        "in.o"
+      ]
+    },
+    {
+      "id": "type",
+      "source": "gnu",
+      "fixture": "obj",
+      "argv": [
+        "--input-osabi=none",
+        "--input-abiversion=0",
+        "--output-type",
+        "exec",
+        "in.o"
+      ],
+      "tree": [
+        "in.o"
+      ]
+    }
+  ]
+}
