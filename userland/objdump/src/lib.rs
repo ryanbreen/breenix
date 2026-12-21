@@ -247,15 +247,19 @@ fn execute(a: &Args, w: &mut dyn Write) -> Result {
                         (0, _) => "l ",
                         _ => "g ",
                     };
-                    let ty = match s.kind() {
-                        1 => 'O',
-                        2 => 'F',
-                        3 => 'd',
-                        4 => 'f',
-                        6 => 'T',
-                        _ => ' ',
+                    let flags = match s.kind() {
+                        3 => "d ",
+                        4 => "df",
+                        _ => match (kind == 11, s.kind()) {
+                            (true, 1) => "DO",
+                            (true, 2) => "DF",
+                            (true, _) => "D ",
+                            (false, 1) => " O",
+                            (false, 2) => " F",
+                            _ => "  ",
+                        },
                     };
-                    write!(w, "{:016x} {bind}    {ty} ", s.value)?;
+                    write!(w, "{:016x} {bind}   {flags} ", s.value)?;
                     w.write_all(section)?;
                     write!(w, "\t{:016x} ", s.size)?;
                     let name = if s.kind() == 3 { section } else { s.name };
