@@ -99,9 +99,12 @@ pub fn supervisor(stage: &Path, id: &str, json: bool, command: &[String]) -> Res
             Some(clock) => clock
                 .run(case, run)
                 .unwrap_or_else(|e| Err(format!("clock fixture: {e}"))),
-            None if suite.program == "hostname" && privileged => fixture::hostname(case, run)
-                .map_err(|e| format!("hostname fixture: {e}"))
-                .and_then(|r| r),
+            // dnsdomainname is hostname -d and takes the same fixture.
+            None if matches!(suite.program.as_str(), "hostname" | "dnsdomainname") && privileged => {
+                fixture::hostname(case, run)
+                    .map_err(|e| format!("hostname fixture: {e}"))
+                    .and_then(|r| r)
+            }
             None => run(),
         };
         let comparison = budget.check().and(comparison);
@@ -161,7 +164,9 @@ fn run_case(
     let scratch = budget.dir;
     let deadline = deadline.min(Instant::now() + case.timeout);
     let mut goldens = Goldens::for_case(suite, case)?;
-    if binary.ends_with("hostname") && goldens.out == b"{interface-addresses}\n" {
+    if (binary.ends_with("hostname") || binary.ends_with("dnsdomainname"))
+        && goldens.out == b"{interface-addresses}\n"
+    {
         goldens.out = fixture::interface_list().map_err(|e| format!("interface fixture: {e}"))?;
         goldens.out.push(b'\n');
     }

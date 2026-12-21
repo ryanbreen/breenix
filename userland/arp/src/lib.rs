@@ -7,12 +7,24 @@ Inspect the IPv4 neighbour cache. Use -a for one sentence per entry,
 pub fn main(args: impl Iterator<Item = std::ffi::OsString>) -> std::process::ExitCode {
     entry("arp", env!("CARGO_PKG_VERSION"), HELP, args, run)
 }
+/// arp(8): the cache holds Ethernet entries only, the default type.
+fn hardware(kind: &[u8]) -> Result<()> {
+    if kind == b"ether" {
+        return Ok(());
+    }
+    Err(refuse(
+        [b"arp: ", kind, b": unknown hardware type.\n"].concat(),
+        255,
+    ))
+}
 fn run(n: &mut Net, a: Args, w: &mut dyn Write) -> Result<()> {
     let (mut all, mut numeric, mut del, mut dev, mut host) = (false, false, false, None, None);
     let mut args = a.iter().copied();
     while let Some(s) = args.next() {
         match s {
             b"-i" | b"--device" => dev = Some(name(args.next().ok_or_else(invalid)?)?),
+            b"-H" | b"--hw-type" | b"-t" => hardware(args.next().ok_or_else(invalid)?)?,
+            _ if s.starts_with(b"--hw-type=") => hardware(&s[10..])?,
             b"-d" | b"--delete" => del = true,
             b"--numeric" => numeric = true,
             b"--display" => all = true,

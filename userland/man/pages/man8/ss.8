@@ -3,6 +3,23 @@
 ss \- inspect Internet sockets
 .SH SYNOPSIS
 .B ss
-[\-tulpnasH46] [state STATE] [sport = :PORT]
+[\-tulpnasH46] [state STATE]... [sport = :PORT]
 .SH DESCRIPTION
-Read TCP and UDP endpoints, queues, and states from procfs. Each row is limited to 8192 bytes. Select TCP with \-t, UDP with \-u, listening sockets with \-l, or all states with \-a. Use \-n for numeric ports, \-p for visible processes and descriptors (at most 65536), \-s for totals, and \-H to suppress headings. Use state established to select active connections.
+Read TCP and UDP endpoints, queues, and states from procfs. Each row is limited to 8192 bytes. Select TCP with \-t, UDP with \-u, listening sockets with \-l, or all states with \-a. Use \-n for numeric ports, \-p for visible processes and descriptors (at most 65536), \-s for totals, and \-H to suppress headings.
+.PP
+Each state filter keeps the sockets in one state: established, syn-sent,
+syn-recv, fin-wait-1, fin-wait-2, time-wait, closed, close-wait, last-ack,
+listening, or closing. The groups all, connected (all but listening and
+closed), synchronized (connected, less syn-sent), bucket (syn-recv and
+time-wait), and big (all but bucket) name several states. Repeated filters
+add up. When the filters select a single state, the State column is left
+out. An unknown state name is an error with status 255.
+.PP
+PORT is a number, or a service name or alias from services(5) for a
+selected transport (\-t, \-u, or either when neither is given), with or
+without its leading colon. A port that is neither is an error with
+status 1.
+.SH HOSTS
+On a host without procfs (macOS), ss has no socket tables to read.
+.SH SEE ALSO
+netstat(8), services(5)

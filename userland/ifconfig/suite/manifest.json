@@ -57,6 +57,17 @@
       "env": {
         "BU_NETCFG_ROOT": "."
       }
+    },
+    {
+      "id": "missing",
+      "argv": [
+        "nosuch"
+      ],
+      "source": "gnu",
+      "fixture": "unassigned",
+      "env": {
+        "BU_NETCFG_ROOT": "."
+      }
     }
   ]
 }

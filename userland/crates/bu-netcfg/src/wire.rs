@@ -75,47 +75,6 @@ pub(super) fn route(
     Ok(b)
 }
 
-#[cfg(any(target_os = "linux", target_os = "breenix"))]
-pub(super) fn ioctl(op: u32, buf: &mut [u8]) -> Result<()> {
-    use std::os::fd::AsRawFd;
-    let socket = std::net::UdpSocket::bind((Ip::UNSPECIFIED, 0))?;
-    #[cfg(target_os = "linux")]
-    {
-        unsafe extern "C" {
-            fn ioctl(fd: i32, op: usize, ...) -> i32;
-        }
-        // SAFETY: private callers pair each operation with a writable ifreq
-        // or arpreq and retain the buffer until the synchronous call returns.
-        if unsafe { ioctl(socket.as_raw_fd(), op as usize, buf.as_mut_ptr()) } < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(())
-    }
-    #[cfg(target_os = "breenix")]
-    {
-        use libbreenix::{
-            error::Error,
-            syscall::{nr, raw},
-        };
-        // SAFETY: same buffer contract as the Linux call above.
-        let rc = unsafe {
-            raw::syscall3(
-                nr::IOCTL,
-                socket.as_raw_fd() as u64,
-                op.into(),
-                buf.as_mut_ptr() as u64,
-            )
-        };
-        Error::from_syscall(rc as i64)
-            .map(|_| ())
-            .map_err(|Error::Os(e)| io::Error::from_raw_os_error(e as i32))
-    }
-}
-#[cfg(not(any(target_os = "linux", target_os = "breenix")))]
-pub(super) fn ioctl(_: u32, _: &mut [u8]) -> Result<()> {
-    Err(io::ErrorKind::Unsupported.into())
-}
-
 // ioctl_list(2) names rtentry, route(8) defines the flags and metric.
 // K16 is LP64. Keep the unused compatibility slots zero and store addresses
 // as sockaddr_in. A zero metric means unspecified in the ioctl interface.
@@ -142,57 +101,4 @@ pub(super) fn route_entry(dst: Cidr, gw: Option<Ip>, metric: Option<u32>) -> Res
         buf[80..82].copy_from_slice(&value.to_ne_bytes());
     }
     Ok(buf)
-}
-#[cfg(target_os = "linux")]
-pub(super) fn change_route(req: &[u8]) -> Result<()> {
-    use std::os::fd::{FromRawFd, OwnedFd};
-    unsafe extern "C" {
-        fn socket(domain: i32, kind: i32, proto: i32) -> i32;
-        fn sendto(fd: i32, b: *const u8, n: usize, flags: i32, dst: *const u32, len: u32) -> isize;
-        fn recvfrom(
-            fd: i32,
-            b: *mut u8,
-            n: usize,
-            flags: i32,
-            src: *mut u32,
-            len: *mut u32,
-        ) -> isize;
-    }
-    // SAFETY: AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_ROUTE.
-    let fd = unsafe { socket(16, 0x80003, 0) };
-    if fd < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: socket returned a new descriptor, owned here until the ACK.
-    let _owner = unsafe { OwnedFd::from_raw_fd(fd) };
-    let kernel = [16u32, 0, 0];
-    // SAFETY: req and the 12-byte sockaddr_nl are readable for this call.
-    if unsafe { sendto(fd, req.as_ptr(), req.len(), 0, kernel.as_ptr(), 12) } < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let mut buf = [0; 512];
-    let mut from = [0u32; 3];
-    let mut len = 12;
-    // SAFETY: both output arrays are writable for the specified sizes.
-    let n = unsafe {
-        recvfrom(
-            fd,
-            buf.as_mut_ptr(),
-            buf.len(),
-            0,
-            from.as_mut_ptr(),
-            &mut len,
-        )
-    };
-    if n < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    if len != 12 || from != kernel {
-        return Err(invalid());
-    }
-    ack(&buf[..n as usize])
-}
-#[cfg(not(target_os = "linux"))]
-pub(super) fn change_route(_: &[u8]) -> Result<()> {
-    Err(io::ErrorKind::Unsupported.into())
 }

@@ -8,13 +8,7 @@ publish.workspace = true
 [dependencies]
 bu-diag = { path = "../bu-diag" }
 bu-inet = { path = "../bu-inet" }
+bu-sys = { path = "../bu-sys" }
 
-[target.'cfg(target_os = "breenix")'.dependencies]
-libbreenix.workspace = true
-
-[lints.rust]
-unsafe_op_in_unsafe_fn = "deny"
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("breenix"))'] }
-
-[lints.clippy]
-undocumented_unsafe_blocks = "deny"
+[lints]
+workspace = true

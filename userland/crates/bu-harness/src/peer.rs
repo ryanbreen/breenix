@@ -33,7 +33,7 @@ pub fn port(program: &str, id: &str) -> Option<u16> {
         ("tftp", "download") => 49358,
         ("tftp", "upload") => 49359,
         ("telnet", "escape") => 49360,
-        ("ss", "bound") => 49361,
+        ("ss", "bound" | "all" | "state") => 49361,
         // A bound socket gives fuser a holder in each of the three harnesses:
         // the peer driver in the reference container, btest, and breplay.
         ("fuser", "closed-stdout") => 49431,
