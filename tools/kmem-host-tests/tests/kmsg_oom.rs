@@ -5,6 +5,9 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::process::Command;
 
+// The refusal reaches the snapshot paths; the screens' `copy_tail` and the
+// debug capture entry points are exercised in tests/kernel_log_snapshot.rs.
+#[allow(dead_code)]
 #[path = "../../../kernel/src/log_buffer.rs"]
 mod log_buffer;
 

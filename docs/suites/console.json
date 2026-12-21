@@ -48,6 +48,10 @@
           "title": "Kernel records, warnings and errors included, stay off tty1 once a login session holds it"
         },
         {
+          "id": "log-view-quiet",
+          "title": "Process exit and census lines reach /proc/kmsg in order and stay out of plain dmesg and the log view"
+        },
+        {
           "id": "display-taken-stops-drawing",
           "title": "The console does not draw while a process owns the display"
         },

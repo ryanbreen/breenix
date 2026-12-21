@@ -46,7 +46,7 @@ pub(super) fn audit(line: &str) {
     #[cfg(target_arch = "x86_64")]
     {
         crate::output_accounting::count("[ INFO] audit: \n".len() + line.len(), true);
-        crate::serial::SerialLogger::_log_print(None, format_args!("[ INFO] audit: {line}\n"));
+        crate::serial::SerialLogger::_log_print(None, false, format_args!("[ INFO] audit: {line}\n"));
     }
     #[cfg(target_arch = "aarch64")]
     crate::serial_line::audit(line);
@@ -62,7 +62,10 @@ pub(crate) fn severity(level: log::Level) -> u8 {
     }
 }
 
-pub(crate) fn kernel_record(level: u8, line: &[u8]) {
+/// Publish one kernel line at `level`. `debug_record` marks a debug record
+/// (`records::publish_kernel`), which the caller names; callers pass false for
+/// an unleveled line, whatever printk level it takes.
+pub(crate) fn kernel_record(level: u8, line: &[u8], debug_record: bool) {
     if !super::is_ready() {
         return;
     }
@@ -70,22 +73,23 @@ pub(crate) fn kernel_record(level: u8, line: &[u8]) {
         .strip_suffix(b"\r\n")
         .or_else(|| line.strip_suffix(b"\n"))
         .unwrap_or(line);
-    records::publish(level.into(), text);
+    records::publish_kernel(level.into(), text, debug_record, log::max_level() >= log::LevelFilter::Debug);
 }
 
 /// Mirror formatted records without allocating or formatting a second time.
-pub(crate) fn formatted_record(level: u8, args: core::fmt::Arguments) -> usize {
+pub(crate) fn formatted_record(level: u8, args: core::fmt::Arguments, debug_record: bool) -> usize {
     use core::fmt::{self, Write};
     struct Message {
         bytes: [u8; records::MAX_USER_WRITE],
         used: usize,
         total: usize,
         level: u8,
+        debug_record: bool,
     }
     impl Message {
         fn finish(&mut self) {
             if self.used != 0 {
-                kernel_record(self.level, &self.bytes[..self.used]);
+                kernel_record(self.level, &self.bytes[..self.used], self.debug_record);
                 self.used = 0;
             }
         }
@@ -108,6 +112,7 @@ pub(crate) fn formatted_record(level: u8, args: core::fmt::Arguments) -> usize {
         used: 0,
         total: 0,
         level,
+        debug_record,
     };
     let _ = msg.write_fmt(args);
     msg.finish();
