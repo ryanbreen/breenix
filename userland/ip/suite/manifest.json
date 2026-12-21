@@ -131,6 +131,21 @@
         "BU_NETCFG_ROOT": ".",
         "LOOPBACK_PEER": "1"
       }
+    },
+    {
+      "id": "missing",
+      "argv": [
+        "-4",
+        "addr",
+        "show",
+        "dev",
+        "nosuch"
+      ],
+      "source": "gnu",
+      "fixture": "net",
+      "env": {
+        "BU_NETCFG_ROOT": "."
+      }
     }
   ]
 }

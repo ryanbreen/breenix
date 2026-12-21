@@ -1,6 +1,10 @@
-addr	sha256:ac6d32fef357a7383dcff64a55fa880e93d62aadb44673d7e9e7c2ebfdfda1a1 ip	iproute2 6.15.0-1
-brief	sha256:ac6d32fef357a7383dcff64a55fa880e93d62aadb44673d7e9e7c2ebfdfda1a1 ip	iproute2 6.15.0-1
-json	sha256:ac6d32fef357a7383dcff64a55fa880e93d62aadb44673d7e9e7c2ebfdfda1a1 ip	iproute2 6.15.0-1
-color	sha256:ac6d32fef357a7383dcff64a55fa880e93d62aadb44673d7e9e7c2ebfdfda1a1 ip	iproute2 6.15.0-1
-neighbours	sha256:ac6d32fef357a7383dcff64a55fa880e93d62aadb44673d7e9e7c2ebfdfda1a1 ip	iproute2 6.15.0-1
-routes	sha256:ac6d32fef357a7383dcff64a55fa880e93d62aadb44673d7e9e7c2ebfdfda1a1 ip	iproute2 6.15.0-1
+addr	sha256:2311c9eba5a0a33c418e10e7df9e5395f46015d988fa71adbf70fa77d52d47d2 ip	iproute2 6.15.0-1
+brief	sha256:2311c9eba5a0a33c418e10e7df9e5395f46015d988fa71adbf70fa77d52d47d2 ip	iproute2 6.15.0-1
+json	sha256:2311c9eba5a0a33c418e10e7df9e5395f46015d988fa71adbf70fa77d52d47d2 ip	iproute2 6.15.0-1
+color	sha256:2311c9eba5a0a33c418e10e7df9e5395f46015d988fa71adbf70fa77d52d47d2 ip	iproute2 6.15.0-1
+neighbours	sha256:2311c9eba5a0a33c418e10e7df9e5395f46015d988fa71adbf70fa77d52d47d2 ip	iproute2 6.15.0-1
+routes	sha256:2311c9eba5a0a33c418e10e7df9e5395f46015d988fa71adbf70fa77d52d47d2 ip	iproute2 6.15.0-1
+missing	sha256:2311c9eba5a0a33c418e10e7df9e5395f46015d988fa71adbf70fa77d52d47d2 ip	iproute2 6.15.0-1
+gateway	sha256:2311c9eba5a0a33c418e10e7df9e5395f46015d988fa71adbf70fa77d52d47d2 ip route add default via GATEWAY	iproute2 6.15.0-1; manual: bcapture has no CAP_NET_ADMIN and no test interface, so a replay fixture stands in for the kernel; run in the image as root with NET_ADMIN on a dummy test0 (lladdr 02:00:00:00:00:03, mtu 1400) holding ADDR/24; it printed nothing and exited 0, as the golden does
+raise	sha256:2311c9eba5a0a33c418e10e7df9e5395f46015d988fa71adbf70fa77d52d47d2 ip link set dev test0 up	iproute2 6.15.0-1; manual: bcapture has no CAP_NET_ADMIN and no test interface, so a replay fixture stands in for the kernel; run in the image as root with NET_ADMIN on a dummy test0 (lladdr 02:00:00:00:00:03, mtu 1400); it printed nothing and exited 0, as the golden does
+cache	sha256:2311c9eba5a0a33c418e10e7df9e5395f46015d988fa71adbf70fa77d52d47d2 ip -j neigh	iproute2 6.15.0-1; manual: bcapture has no CAP_NET_ADMIN and no test interface, so a replay fixture stands in for the kernel; run in the image as root with NET_ADMIN on a dummy test0 (lladdr 02:00:00:00:00:03, mtu 1400) with a permanent neighbour entry on test0; the golden keeps the reference's layout, with the fixture's values in place of the host's

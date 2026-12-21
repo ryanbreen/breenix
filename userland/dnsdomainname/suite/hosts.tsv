@@ -1,0 +1,9 @@
+fqdn	run	inherited-name
+fqdn	query	inherited
+domain	run	inherited-name
+domain	query	inherited
+addresses	run	unprivileged
+addresses	query	inherited
+refuse	run	unprivileged
+short	run	unprivileged
+short	query	inherited

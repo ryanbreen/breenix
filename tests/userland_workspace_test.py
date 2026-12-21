@@ -1,7 +1,9 @@
 """Check that userland can build with the target sysroot alone."""
 
 import json
+import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -125,6 +127,70 @@ def breenix_owned_edges(root, owned):
     return missing, edges
 
 
+def wonderland_paths(boundary, extra=()):
+    """A test for paths in Wonderland: the root rows of the boundary file, less its
+    owned rows, plus the extra directories."""
+    repository = boundary.parent.parent
+    rows = [line.split("\t") for line in boundary.read_text(encoding="utf-8").splitlines()
+            if line and not line.startswith("#")]
+    roots = [repository / path for kind, path, *_ in rows if kind == "root"]
+    owned = [repository / path for kind, path, *_ in rows if kind == "owned"]
+    roots += [repository / path for path in extra]
+    return lambda path: (any(path.is_relative_to(root) for root in roots)
+                         and not any(path.is_relative_to(directory) for directory in owned))
+
+
+# Rust reads these source files outside the module tree, and Cargo metadata does
+# not list them.
+SOURCE_INCLUDE = re.compile(r'#\[path\s*=\s*"([^"]+)"\s*\]|\binclude_(?:str|bytes)!\(\s*"([^"]+)"')
+
+
+def foreign_sources(directory, repository, wonderland):
+    """(source, included file) pairs that a package's sources read from outside Wonderland."""
+    found = []
+    for source in sorted(directory.rglob("*.rs")):
+        if "target" in source.relative_to(directory).parts:
+            continue
+        for match in SOURCE_INCLUDE.finditer(source.read_text(encoding="utf-8")):
+            included = Path(os.path.normpath(source.parent / (match[1] or match[2])))
+            if not wonderland(included):
+                found.append((os.path.relpath(source, repository),
+                              os.path.relpath(included, repository)))
+    return found
+
+
+def foreign_packages(manifest, boundary, extra=()):
+    """What a standalone tool reaches outside Wonderland, as (package, path) pairs for
+    path packages and (source, file) pairs for files that its own sources include.
+
+    Edges gated to Breenix are left out: Wonderland resolves them to its placeholder
+    library and never builds them. The source scan reads only the tool's own files:
+    a text scan cannot see the cfg and test attributes that keep a dependency's
+    Breenix includes out of the tool's build.
+    """
+    repository = boundary.parent.parent
+    wonderland = wonderland_paths(boundary, extra)
+    # Without --filter-platform, Cargo lists target-specific edges too.
+    metadata = cargo_metadata(manifest.parent)
+    packages = {Path(package["manifest_path"]).parent: package for package in metadata["packages"]}
+    start = manifest.parent.resolve()
+    seen, pending = {start}, [start]
+    foreign = set(foreign_sources(start, repository, wonderland))
+    while pending:
+        directory = pending.pop()
+        for dependency in packages[directory]["dependencies"]:
+            path = dependency.get("path")
+            if not path or dependency["target"] == 'cfg(target_os = "breenix")':
+                continue
+            path = Path(path)
+            if not wonderland(path):
+                foreign.add((packages[directory]["name"], path.relative_to(repository).as_posix()))
+            elif path not in seen and path in packages:
+                seen.add(path)
+                pending.append(path)
+    return sorted(foreign)
+
+
 class UserlandWorkspaceTest(unittest.TestCase):
     def test_core_dependency_closure(self):
         problems = core_dependency_problems(WORKSPACE)
@@ -134,6 +200,35 @@ class UserlandWorkspaceTest(unittest.TestCase):
         missing, edges = breenix_owned_edges(WORKSPACE, BREENIX_OWNED)
         self.assertEqual(missing, [], "Breenix-owned packages that are not members")
         self.assertEqual(sorted(edges), [], "Wonderland members that depend on a Breenix package")
+
+    def test_breplay_depends_on_no_breenix_package(self):
+        # breplay moves to Wonderland whole, so on macOS, Linux, and FreeBSD it
+        # builds and runs from Wonderland's packages and files alone.
+        repository = WORKSPACE.parent
+        foreign = foreign_packages(repository / "tools/breplay/Cargo.toml",
+                                   repository / "scripts/wonderland.tsv", ["tools/breplay"])
+        self.assertEqual(foreign, [], "breplay edges outside Wonderland")
+
+    def test_included_sources_outside_wonderland_are_found(self):
+        with TemporaryDirectory() as directory:
+            repository = Path(directory).resolve()
+            boundary = repository / "scripts/wonderland.tsv"
+            boundary.parent.mkdir()
+            boundary.write_text("root\tuserland/\tcommands\nowned\tuserland/btest/\trunner\n",
+                                encoding="utf-8")
+            tool = repository / "tools/tool/src"
+            tool.mkdir(parents=True)
+            (tool / "main.rs").write_text(
+                '#[path = "../../../userland/btest/src/pty.rs"]\nmod pty;\n'
+                '#[path = "../../../userland/crates/x/src/ok.rs"]\nmod ok;\n'
+                'const A: &str = include_str!("../../../libs/x/data");\n'
+                'const B: &[u8] = include_bytes!("../../../userland/data/b");\n',
+                encoding="utf-8")
+            wonderland = wonderland_paths(boundary, ["tools/tool"])
+            self.assertEqual(foreign_sources(tool.parent, repository, wonderland), [
+                ("tools/tool/src/main.rs", "userland/btest/src/pty.rs"),
+                ("tools/tool/src/main.rs", "libs/x/data"),
+            ])
 
     def test_direct_libbreenix_path_is_rejected_in_each_spelling(self):
         # Cargo also accepts underscores in the 2021 edition's table names.

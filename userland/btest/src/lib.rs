@@ -8,12 +8,11 @@ mod ipc;
 mod keyboard;
 mod kmsg;
 mod links;
-mod peer;
 mod selection;
-mod terminal;
 mod vt;
 
 use bu_case::{identifier, json::Json, package_name, Suite};
+use bu_harness::{peer, terminal};
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::ffi::OsString;

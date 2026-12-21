@@ -223,18 +223,15 @@ version = "0.1.5"
 dependencies = [
  "bu-case",
  "bu-diag",
- "bu-hash",
+ "bu-harness",
  "bu-keyboard",
- "bu-locale",
  "bu-machine",
  "bu-proc",
  "bu-screen",
  "bu-sys",
- "bu-tls",
  "bu-utmp",
  "bu-vt",
  "libbreenix",
- "libvt",
 ]
 
 [[package]]
@@ -894,6 +891,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "bu-harness"
+version = "0.1.0"
+dependencies = [
+ "bu-case",
+ "bu-hash",
+ "bu-locale",
+ "bu-sys",
+ "bu-tls",
+ "libvt",
+]
+
+[[package]]
 name = "bu-hash"
 version = "0.1.0"
 dependencies = [
@@ -1032,7 +1041,7 @@ version = "0.1.0"
 dependencies = [
  "bu-diag",
  "bu-inet",
- "libbreenix",
+ "bu-sys",
 ]
 
 [[package]]
