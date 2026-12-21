@@ -216,6 +216,8 @@ fn shell(program: &str, case: &Case) -> bool {
                 .iter()
                 .any(|a| a.as_bytes().starts_with(b"--filter=")),
             "zless" => true,
+            // The fixture editors are shell scripts.
+            "vipw" | "vigr" => true,
             "env" | "xargs" => case.argv.iter().any(|a| a == "/bin/sh"),
             "less" => {
                 case.env.contains_key("LESSOPEN")

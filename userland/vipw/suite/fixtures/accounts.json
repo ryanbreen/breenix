@@ -77,19 +77,19 @@
       "path": "edit-delete",
       "kind": "file",
       "mode": "0700",
-      "text": "#!/bin/sh\nsed '/^base:/d' \"$1\" > new && cat new > \"$1\"\n"
+      "text": "#!/bin/sh\nout=\nwhile IFS= read -r l; do\n\tcase $l in\n\tbase:*) continue ;;\n\tesac\n\tout=\"$out$l\n\"\ndone < \"$1\"\nprintf '%s' \"$out\" > \"$1\"\n"
     },
     {
       "path": "edit-rename",
       "kind": "file",
       "mode": "0700",
-      "text": "#!/bin/sh\nsed 's/^base:/next:/' \"$1\" > new && cat new > \"$1\"\n"
+      "text": "#!/bin/sh\nout=\nwhile IFS= read -r l; do\n\tcase $l in\n\tbase:*) l=\"next:${l#base:}\" ;;\n\tesac\n\tout=\"$out$l\n\"\ndone < \"$1\"\nprintf '%s' \"$out\" > \"$1\"\n"
     },
     {
       "path": "edit-killed",
       "kind": "file",
       "mode": "0700",
-      "text": "#!/bin/sh\nsed '/^base:/d' \"$1\" > new && cat new > \"$1\"\n[ \"$1\" = passwd ] || kill -KILL $PPID\n"
+      "text": "#!/bin/sh\nout=\nwhile IFS= read -r l; do\n\tcase $l in\n\tbase:*) continue ;;\n\tesac\n\tout=\"$out$l\n\"\ndone < \"$1\"\nprintf '%s' \"$out\" > \"$1\"\n[ \"$1\" = passwd ] || kill -KILL $PPID\n"
     },
     {
       "path": "edit-held",
