@@ -1,0 +1,26 @@
+West  -9223372036854775808 (gmtime failed) = -9223372036854775808 (localtime failed)
+West  -67768040609740801 (gmtime failed) = -67768040609740801 (localtime failed)
+West  Thu Jan  1 00:00:00 -2147481748 UT = -67768040609740800 (localtime failed)
+West  Thu Jan  1 04:59:59 -2147481748 UT = -67768040609722801 (localtime failed)
+West  Thu Jan  1 05:00:00 -2147481748 UT = Thu Jan  1 00:00:00 -2147481748 WST isdst=0 gmtoff=-18000
+West  Sun Mar  8 06:59:59 2015 UT = Sun Mar  8 01:59:59 2015 WST isdst=0 gmtoff=-18000
+West  Sun Mar  8 07:00:00 2015 UT = Sun Mar  8 03:00:00 2015 WDT isdst=1 gmtoff=-14400
+West  Tue Jun 30 23:59:60 2015 UT = Tue Jun 30 19:59:60 2015 WDT isdst=1 gmtoff=-14400
+West  Wed Jul  1 00:00:00 2015 UT = Tue Jun 30 20:00:00 2015 WDT isdst=1 gmtoff=-14400
+West  Sun Nov  1 05:59:58 2015 UT = Sun Nov  1 01:59:58 2015 WDT isdst=1 gmtoff=-14400
+West  Sun Nov  1 05:59:59 2015 UT = Sun Nov  1 00:59:59 2015 WST isdst=0 gmtoff=-18000
+West  Sun Mar 13 06:59:58 2016 UT = Sun Mar 13 01:59:58 2016 WST isdst=0 gmtoff=-18000
+West  Sun Mar 13 06:59:59 2016 UT = Sun Mar 13 02:59:59 2016 WDT isdst=1 gmtoff=-14400
+West  Sun Nov  6 05:59:58 2016 UT = Sun Nov  6 01:59:58 2016 WDT isdst=1 gmtoff=-14400
+West  Sun Nov  6 05:59:59 2016 UT = Sun Nov  6 00:59:59 2016 WST isdst=0 gmtoff=-18000
+West  Sat Dec 31 23:59:60 2016 UT = Sat Dec 31 18:59:60 2016 WST isdst=0 gmtoff=-18000
+West  Sun Jan  1 00:00:00 2017 UT = Sat Dec 31 19:00:00 2016 WST isdst=0 gmtoff=-18000
+West  Sun Mar 12 06:59:57 2017 UT = Sun Mar 12 01:59:57 2017 WST isdst=0 gmtoff=-18000
+West  Sun Mar 12 06:59:58 2017 UT = Sun Mar 12 02:59:58 2017 WDT isdst=1 gmtoff=-14400
+West  Sun Nov  5 05:59:57 2017 UT = Sun Nov  5 01:59:57 2017 WDT isdst=1 gmtoff=-14400
+West  Sun Nov  5 05:59:58 2017 UT = Sun Nov  5 00:59:58 2017 WST isdst=0 gmtoff=-18000
+West  Wed Dec 31 23:59:59 2147485547 UT = Wed Dec 31 19:59:59 2147485547 WDT isdst=1 gmtoff=-14400
+West  67768036191676802 (gmtime failed) = Wed Dec 31 20:00:00 2147485547 WDT isdst=1 gmtoff=-14400
+West  67768036191691201 (gmtime failed) = Wed Dec 31 23:59:59 2147485547 WDT isdst=1 gmtoff=-14400
+West  67768036191691202 (gmtime failed) = 67768036191691202 (localtime failed)
+West  9223372036854775807 (gmtime failed) = 9223372036854775807 (localtime failed)
