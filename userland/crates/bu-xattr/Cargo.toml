@@ -1,0 +1,20 @@
+[package]
+name = "bu-xattr"
+version = "0.1.0"
+edition.workspace = true
+license = "MIT OR Apache-2.0"
+publish.workspace = true
+
+[dependencies]
+basenc = { path = "../../basenc" }
+bu-diag = { path = "../bu-diag" }
+bu-opt = { path = "../bu-opt" }
+bu-regex = { path = "../bu-regex" }
+bu-sys = { path = "../bu-sys" }
+bu-walk = { path = "../bu-walk" }
+
+[target.'cfg(target_os = "breenix")'.dependencies]
+libbreenix.workspace = true
+
+[lints]
+workspace = true
