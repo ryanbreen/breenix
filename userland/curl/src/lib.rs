@@ -1,5 +1,7 @@
-//! IPv4 HTTP transfers. Only a command-line URL selects credentials.
+//! IPv4 transfers over HTTP, HTTPS, FTP, and TFTP. Only a command-line URL
+//! selects credentials.
 #![forbid(unsafe_code)]
+mod ftp;
 mod transfer;
 use bu_http::{
     auth::{Auth, Login},
@@ -18,7 +20,8 @@ type Result<T> = std::result::Result<T, Error>;
 const BAD: Error = (2, "invalid option argument");
 const WRITE: Error = (23, "Failed writing received data");
 const HELP: &str = "Usage: curl [OPTIONS] URL ...
-Transfer over HTTP or HTTPS using IPv4. Write the body to stdout by default.
+Transfer over HTTP, HTTPS, FTP, or TFTP using IPv4. Write what arrives to
+stdout by default.
  -o FILE, -O     save as FILE or the last path component
  --create-dirs   make missing output directories
  -C -            resume from the local file size
@@ -27,6 +30,10 @@ Transfer over HTTP or HTTPS using IPv4. Write the body to stdout by default.
  -I, -i, -D FILE request headers only, include headers, or save them
  -X VERB, -H H   select a method or supply a request header
  -d DATA, -G     submit data (use @FILE to read it) or put it in the query
+ -T FILE         send FILE (- for stdin): HTTP PUT, FTP STOR, or a TFTP
+                 write; a URL ending in / gets the file's name
+ -l              list only the names in an FTP directory
+ -r A-B          fetch only bytes A to B
  -u USER:PASS    send credentials only to the original origin
  -n, --netrc     read the initial login from .netrc
  --digest        require a Digest challenge before sending credentials
@@ -54,6 +61,8 @@ const OPTIONS: &[Spec] = &[
     Spec::new("json", None, Required),
     Spec::new("get", Some('G'), Flag),
     Spec::new("range", Some('r'), Required),
+    Spec::new("upload-file", Some('T'), Required),
+    Spec::new("list-only", Some('l'), Flag),
     Spec::new("user", Some('u'), Required),
     Spec::new("user-agent", Some('A'), Required),
     Spec::new("referer", Some('e'), Required),
@@ -343,12 +352,32 @@ fn run(args: &[OsString]) -> Result<u8> {
     }
     if opts.has("version") {
         println!(
-            "{}\nProtocols: http https\nFeatures: IPv4 TLS1.3",
+            "{}\nProtocols: ftp http https tftp\nFeatures: IPv4 TLS1.3",
             bu_diag::version_line("curl", env!("CARGO_PKG_VERSION"))
         );
         return Ok(0);
     }
     let data = opts.data()?;
+    // An upload is a PUT, so -d (POST) or -I (HEAD) beside it is refused,
+    // with the reference's warning, which -s silences.
+    if opts.has("upload-file") {
+        let other = if data.is_some() {
+            Some("POST (-d, --data)")
+        } else if opts.has("head") {
+            Some("HEAD (-I, --head)")
+        } else {
+            None
+        };
+        if let Some(other) = other {
+            if !opts.has("silent") {
+                eprintln!(
+                    "Warning: You can only select one HTTP request method! You asked for both PUT \n\
+                     Warning: (-T, --upload-file) and {other}."
+                );
+            }
+            return Ok(2);
+        }
+    }
     let mut outputs = opts
         .0
         .options

@@ -15,10 +15,18 @@ fn exchange(
     offset: u64,
     since: Option<&str>,
     head: bool,
+    post: Option<&[u8]>,
 ) -> Result<(Response, Body)> {
     for answers in 0.. {
         let credentials = auth.field(url, head);
-        let (reply, input) = send(url, opt, offset, since, head, credentials.as_deref())?;
+        let (reply, input) = send(
+            url,
+            opt,
+            (offset, since),
+            head,
+            credentials.as_deref(),
+            post,
+        )?;
         if reply.status != 401 {
             return Ok((reply, input));
         }
@@ -30,15 +38,18 @@ fn exchange(
 fn send(
     url: &Url,
     opt: &Options,
-    offset: u64,
-    since: Option<&str>,
+    (offset, since): (u64, Option<&str>),
     head: bool,
     credentials: Option<&[u8]>,
+    post: Option<&[u8]>,
 ) -> Result<(Response, Body)> {
     let tcp = connect(url)?;
     let request = |stream: &mut dyn Write| {
         let (host, target) = (&url.authority, &url.target);
-        bu_http::request(stream, host, target, head, offset, since, credentials)
+        match post.filter(|_| !head) {
+            Some(body) => bu_http::post(stream, host, target, credentials, body),
+            None => bu_http::request(stream, host, target, head, offset, since, credentials),
+        }
     };
     let stream: Box<dyn Read> = if url.scheme == Scheme::Https {
         if opt.insecure && !opt.quiet {
@@ -87,7 +98,7 @@ fn limited(reply: Response, mut input: impl BufRead, limit: u64) -> Result<Vec<u
 pub(super) fn robots(base: &Url, opt: &Options, auth: &mut auth::Auth) -> Result<Vec<u8>> {
     let mut url = base.resolve(b"/robots.txt")?;
     for _ in 0..=5 {
-        let (reply, input) = match exchange(&url, opt, auth, 0, None, false) {
+        let (reply, input) = match exchange(&url, opt, auth, 0, None, false, None) {
             // RFC 9309 section 2.3.1.3: any 4xx reply means there are no rules.
             Err(e) if auth::is_denied(&e) => return Ok(Vec::new()),
             result => result?,
@@ -147,7 +158,7 @@ fn page(reply: &Response) -> Option<Kind> {
 /// means no links, as in a first download.
 fn ask(url: &Url, opt: &Options, auth: &mut auth::Auth) -> Result<Kind> {
     for head in [true, false] {
-        match exchange(url, opt, auth, 0, None, head) {
+        match exchange(url, opt, auth, 0, None, head, None) {
             Ok((reply, _)) if (200..300).contains(&reply.status) => match page(&reply) {
                 None if head => {}
                 kind => return Ok(kind.unwrap_or(Kind::Other)),
@@ -243,6 +254,7 @@ pub(super) fn get(
     let mut url = original.clone();
     let mut since = target.modified.and_then(format_date);
     let head = opt.spider && !opt.recursive;
+    let mut post = opt.post_body()?;
     for _ in 0..=20 {
         let (reply, mut input) = exchange(
             &url,
@@ -251,10 +263,16 @@ pub(super) fn get(
             target.offset,
             since.as_deref(),
             head,
+            post.as_deref(),
         )?;
         let partial = reply.status == 206;
         match reply.status {
             301 | 302 | 303 | 307 | 308 => {
+                // The wget manual: a POST stays a POST after a redirect,
+                // except that 303 asks for a GET.
+                if reply.status == 303 {
+                    post = None
+                }
                 url = redirect(&url, &reply)?;
                 if opt.recursive
                     && opt.output.is_none()
