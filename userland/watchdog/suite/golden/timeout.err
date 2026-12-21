@@ -1,0 +1,5 @@
+{prog}: invalid option -- 'T'
+Usage: watchdog [-Fq] [-c FILE] [-X COUNT]
+Feed the device named in the configuration file, at its interval and timeout in seconds.
+-F stays in the foreground, -c selects the configuration file, -q leaves the device alone,
+and -X limits feeds.
