@@ -79,6 +79,16 @@
       ],
       "source": "gnu",
       "fixture": "jobs"
+    },
+    {
+      "id": "test-list",
+      "argv": [
+        "--test",
+        "--list",
+        "jobs"
+      ],
+      "source": "gnu",
+      "fixture": "jobs"
     }
   ]
 }

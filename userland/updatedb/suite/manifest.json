@@ -53,6 +53,14 @@
         "extra"
       ],
       "source": "manual"
+    },
+    {
+      "id": "operand-help",
+      "argv": [
+        "extra",
+        "--help"
+      ],
+      "source": "manual"
     }
   ]
 }

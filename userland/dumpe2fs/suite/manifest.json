@@ -113,6 +113,18 @@
         "E2FSPROGS_FAKE_TIME": "1700000000",
         "TZ": "UTC"
       }
+    },
+    {
+      "id": "denied",
+      "argv": [
+        "locked"
+      ],
+      "source": "manual",
+      "fixture": "locked",
+      "env": {
+        "E2FSPROGS_FAKE_TIME": "1700000000",
+        "TZ": "UTC"
+      }
     }
   ]
 }

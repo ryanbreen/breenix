@@ -50,6 +50,10 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     if parsed.operands.is_empty() {
         return usage(b"missing operand");
     }
+    let mode = |key| parsed.options.iter().any(|o| o.name == key);
+    if mode("test") && mode("list") {
+        return usage(b"--list and --test can not be used together");
+    }
     match run(parsed) {
         Ok(n) => ExitCode::from(n),
         Err(e) => {
@@ -69,21 +73,14 @@ fn usage(reason: &[u8]) -> ExitCode {
     ExitCode::from(1)
 }
 
-/// regerror's wording, as the reference reports a pattern it cannot build.
+/// The line reporting a --regex pattern that does not build. Only the
+/// unmatched parenthesis has a capture (suite case bad-regex), so only it
+/// takes the reference's wording, which carries no program name.
 fn regex_error(e: bu_regex::Error) -> String {
-    use bu_regex::Error::*;
     match e {
-        Bracket => "Unmatched [, [^, [:, [., or [=",
-        Parenthesis => r"Unmatched ( or \(",
-        Escape => "Trailing backslash",
-        Reference => "Invalid back reference",
-        Range => "Invalid range end",
-        Class => "Invalid character class name",
-        Bounds => "Invalid content of \\{\\}",
-        Repetition => "Invalid preceding regular expression",
-        _ => return e.to_string(),
+        bu_regex::Error::Parenthesis => r"Unable to build regexp: Unmatched ( or \(".into(),
+        _ => "run-parts: invalid regular expression".into(),
     }
-    .into()
 }
 
 use std::{
@@ -135,9 +132,6 @@ fn run(p: Parsed<'_>) -> io::Result<u8> {
             .find(|o| o.name == key)
             .and_then(|o| o.value)
     };
-    if has("test") && has("list") {
-        return Err(bad("specify only one listing mode"));
-    }
     let mask = u32::from_str_radix(
         value("umask")
             .unwrap_or(OsStr::new("22"))
@@ -155,8 +149,7 @@ fn run(p: Parsed<'_>) -> io::Result<u8> {
     {
         Ok(regex) => regex,
         Err(e) => {
-            // The reference reports this without its name.
-            writeln!(io::stderr(), "Unable to build regexp: {}", regex_error(e))?;
+            writeln!(io::stderr(), "{}", regex_error(e))?;
             return Ok(1);
         }
     };
@@ -242,4 +235,22 @@ fn run(p: Parsed<'_>) -> io::Result<u8> {
         }
     }
     Ok(u8::from(failed))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::regex_error;
+
+    fn wording(expr: &[u8]) -> String {
+        let e = bu_regex::Regex::new_bytes(expr, Default::default()).err();
+        regex_error(e.expect("the pattern does not build"))
+    }
+
+    /// Only the unmatched parenthesis has a capture (suite case bad-regex).
+    #[test]
+    fn only_the_captured_regex_error_takes_the_reference_wording() {
+        assert_eq!(wording(b"("), r"Unable to build regexp: Unmatched ( or \(");
+        assert_eq!(wording(b"["), "run-parts: invalid regular expression");
+        assert_eq!(wording(b"a\\"), "run-parts: invalid regular expression");
+    }
 }
