@@ -1,5 +1,4 @@
 //! Task monitor from top(1), sections 1 through 6.
-mod command;
 mod config;
 mod fields;
 mod frame;
@@ -7,11 +6,6 @@ mod inspect;
 mod run;
 mod topology;
 mod window;
-/// Runs top with argv, whose first item is the program name.
-pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> std::process::ExitCode {
-    command::run(argv)
-}
-
 pub use frame::{clip, Frame, History};
 pub use run::main;
 use inspect::Inspect;
