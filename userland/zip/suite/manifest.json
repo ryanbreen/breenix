@@ -73,6 +73,7 @@
     },
     {"id": "missing", "argv": ["-", "absent"], "source": "gnu"},
     {"id": "missing-bytes", "argv": ["-", {"hex": "61ff62"}], "source": "gnu"},
-    {"id": "named-missing", "argv": ["out.zip", "absent"], "source": "gnu"}
+    {"id": "named-missing", "argv": ["out.zip", "absent"], "source": "gnu"},
+    {"id": "names-without-archive", "argv": ["-X", "-q", "-@"], "source": "gnu", "fixture": "names"}
   ]
 }

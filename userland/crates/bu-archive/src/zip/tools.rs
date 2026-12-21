@@ -49,6 +49,8 @@ struct Args {
     dir: PathBuf,
     level: u8,
     limit: u64,
+    /// -@: read the names to add from stdin.
+    names_stdin: bool,
 }
 impl Args {
     fn has(&self, b: u8) -> bool {
@@ -128,14 +130,7 @@ impl Args {
                         }
                         break;
                     }
-                    ("zip", b'@') => {
-                        for line in io::stdin().lock().split(b'\n') {
-                            let line = line?;
-                            if !line.is_empty() {
-                                a.paths.push(line)
-                            }
-                        }
-                    }
+                    ("zip", b'@') => a.names_stdin = true,
                     (
                         "zip",
                         b'r' | b'j' | b'q' | b'd' | b'u' | b'f' | b'y' | b'D' | b'X' | b'z' | b'g',
@@ -376,7 +371,30 @@ _=>"[ARCHIVE]\nWrite the first member of a ZIP or gzip stream.",
     }
     let mut a = Args::parse(cmd, args)?;
     if cmd == "zip" && a.paths.is_empty() && !io::stdout().is_terminal() {
+        if a.names_stdin {
+            // Without an archive operand the archive is stdout and the data
+            // stdin, which the names would also need.
+            let lines: &[&[u8]] =
+                &[b"\nzip error: Invalid command arguments (can't use - and -@ together)\n"];
+            return Err(fail(io::stderr(), lines, 16));
+        }
         a.paths.extend([b"-".to_vec(), b"-".to_vec()]);
+    }
+    if a.names_stdin && !a.paths.is_empty() {
+        // The archive is always the first operand, wherever -@ stands, and
+        // the names read come before the names given as operands. A line's
+        // carriage return is dropped; other blanks are part of the name.
+        let mut names = Vec::new();
+        for line in io::stdin().lock().split(b'\n') {
+            let mut line = line?;
+            if line.last() == Some(&b'\r') {
+                line.pop();
+            }
+            if !line.is_empty() {
+                names.push(line)
+            }
+        }
+        a.paths.splice(1..1, names);
     }
     let mut name = a
         .paths
