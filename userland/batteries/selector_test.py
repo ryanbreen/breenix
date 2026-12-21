@@ -1,5 +1,8 @@
 """Tests of selector.py: the four cases of ruling DEV-585 on the committed
-batteries' headers, with a small workspace graph and with the real one."""
+batteries' headers, with a small workspace graph and with the real one. A
+fifth test checks that the batteries' files are tracked."""
+import pathlib
+import subprocess
 import unittest
 
 import selector
@@ -52,6 +55,19 @@ class SelectTest(unittest.TestCase):
     def test_change_outside_wonderland_selects_nothing(self):
         self.assertEqual(self.pick("kernel/src/main.rs", "docs/boot-path.md", "tools/breplay/src/main.rs"), [])
         self.assertEqual(self.pick("userland/batteries/README.md"), [])
+
+
+class CommittedTest(unittest.TestCase):
+    def test_battery_files_are_tracked(self):
+        """A battery's inputs, fixture, and goldens must reach the repository and
+        bdev's sync, which carry tracked files alone. An ignored file (the root
+        .gitignore has *.log) stays behind without a word from git add."""
+        here = pathlib.Path(__file__).resolve().parent
+        out = subprocess.run(
+            ["git", "ls-files", "--others", "--", "."],
+            cwd=here, capture_output=True, text=True, check=True).stdout
+        untracked = [p for p in out.splitlines() if "__pycache__" not in p]
+        self.assertEqual(untracked, [])
 
 
 if __name__ == "__main__":

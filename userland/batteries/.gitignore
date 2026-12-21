@@ -1,0 +1,2 @@
+# Battery inputs are data: a web server log is an input here, not build output.
+!*.log
