@@ -16,10 +16,14 @@ fn frame(x: i32, y: i32, content: [usize; 2], decoration: [usize; 2]) -> Frame {
 #[test]
 fn scale_changes_resize_content_and_chrome_and_fit_all_windows() {
     let old = Mode { width: 1280, height: 1024, scale: 1 };
-    let windows = [frame(30, 38, [300, 200], [4, 36]), frame(1100, 900, [750, 550], [4, 36]),
+    // The first window starts inside the work area, whatever the look's bars leave of it, so
+    // doubling the scale doubles its place.
+    let work = placement::Layout::for_mode(1280, 1024, 1).work;
+    let (x, y) = (work.x + 30, work.y + 10);
+    let windows = [frame(x, y, [300, 200], [4, 36]), frame(1100, 900, [750, 550], [4, 36]),
                    frame(-500, -500, [100, 100], [0, 0])];
     let doubled = switch_plan(old, Ok(Mode { width: 2560, height: 2048, scale: 2 }), &windows);
-    assert_eq!(doubled.windows[0].frame, frame(60, 76, [600, 400], [8, 72]));
+    assert_eq!(doubled.windows[0].frame, frame(2 * x, 2 * y, [600, 400], [8, 72]));
     assert_eq!(doubled.windows[0].resize, Some([600, 400]));
     assert_eq!(doubled.windows[2].frame.decoration, [0, 0]);
     assert_eq!(doubled.windows[2].resize, Some([200, 200]));
@@ -42,7 +46,8 @@ fn scale_changes_resize_content_and_chrome_and_fit_all_windows() {
 #[test]
 fn unchanged_sizes_send_no_resize_and_refusal_preserves_even_offscreen_windows() {
     let old = Mode { width: 1280, height: 800, scale: 1 };
-    let windows = [frame(30, 38, [300, 200], [4, 36]), frame(1800, -500, [2000, 1500], [4, 36])];
+    let work = placement::Layout::for_mode(1280, 800, 1).work;
+    let windows = [frame(work.x + 30, work.y + 10, [300, 200], [4, 36]), frame(1800, -500, [2000, 1500], [4, 36])];
     let fitted = switch_plan(old, Ok(old), &windows);
     assert_eq!(fitted.windows[0].frame, windows[0]);
     assert_eq!(fitted.windows[0].resize, None);
