@@ -205,11 +205,8 @@ const COMMANDS: &[Command] = &[
     #[cfg(target_os = "breenix")]
     ("killall5", "killall5", Pipe::Ignore, killall5::main),
     ("klogd", "klogd", Pipe::Ignore, klogd::main),
-    #[cfg(target_os = "breenix")]
     ("last", "last", Pipe::Ignore, last::main),
-    #[cfg(target_os = "breenix")]
     ("lastb", "last", Pipe::Ignore, lastb::main),
-    #[cfg(target_os = "breenix")]
     ("lastlog", "lastlog", Pipe::Ignore, lastlog::main),
     ("ldd", "ldd", Pipe::Ignore, ldd::main),
     ("less", "less", Pipe::Ignore, less::main),

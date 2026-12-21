@@ -6,7 +6,9 @@ mkfs \- make a filesystem image
 .SH DESCRIPTION
 .TP
 .B \-t, \-\-type TYPE
-Select mkfs.TYPE (default ext2)
+Select mkfs.TYPE (default ext2): minix, ext2, fat, or vfat. For another
+type, mkfs reports that it failed to execute mkfs.TYPE when no such file
+is on PATH, and refuses the type otherwise.
 .TP
 .B \-V, \-\-verbose
 Show the command. Twice prints it without running it.

@@ -58,7 +58,16 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
             let now = db::now();
             let cutoff = |key| -> io::Result<Option<i64>> {
                 get(key)
-                    .map(|s| number::<u32>(s).map(|n| now - i64::from(n) * 86400))
+                    .map(|s| {
+                        number::<u32>(s)
+                            .map(|n| now - i64::from(n) * 86400)
+                            .map_err(|_| {
+                                db::cli::fail(
+                                    [b"invalid numeric argument '".as_slice(), s.as_bytes(), b"'"]
+                                        .concat(),
+                                )
+                            })
+                    })
                     .transpose()
             };
             let before = cutoff("before")?;
@@ -113,8 +122,10 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
                 writeln!(buf, "{time}")?;
                 out.write_all(&buf)?;
             }
-            if !found && key.is_some() {
-                return Err(io::Error::other("unknown user"));
+            if let Some(key) = key.filter(|_| !found) {
+                return Err(db::cli::fail(
+                    [b"Unknown user or range: ".as_slice(), key.as_bytes()].concat(),
+                ));
             }
             Ok(())
         },

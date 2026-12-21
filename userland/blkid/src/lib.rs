@@ -126,7 +126,9 @@ fn run(p: &Parsed<'_>, out: &mut impl Write) -> io::Result<u8> {
     };
     let mode = opt("output").unwrap_or(OsStr::new("full")).as_bytes();
     if !matches!(mode, b"full" | b"value" | b"device" | b"export") {
-        return Err(io::Error::other("unknown output format"));
+        // The reference names the rejected format (case bad-format).
+        io::stderr().write_all(&[b"blkid: unsupported output format ", mode, b"\n"].concat())?;
+        return Ok(4);
     }
     let low = has("probe");
     let mut found = false;

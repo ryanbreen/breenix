@@ -172,6 +172,9 @@ isosize = { path = "../../isosize" }
 join = { path = "../../join" }
 kill = { path = "../../kill" }
 killall = { path = "../../killall" }
+last = { path = "../../last" }
+lastb = { path = "../../lastb" }
+lastlog = { path = "../../lastlog" }
 ldd = { path = "../../ldd" }
 less = { path = "../../less" }
 lessecho = { path = "../../lessecho" }
@@ -438,9 +441,6 @@ init = { path = "../../init" }
 iostat = { path = "../../iostat" }
 ipcmk = { path = "../../ipcmk" }
 killall5 = { path = "../../killall5" }
-last = { path = "../../last" }
-lastb = { path = "../../lastb" }
-lastlog = { path = "../../lastlog" }
 logoutd = { path = "../../logoutd" }
 lsclocks = { path = "../../lsclocks" }
 lslogins = { path = "../../lslogins" }
@@ -491,9 +491,6 @@ ipcmk = { path = "../../ipcmk" }
 kbd_mode = { path = "../../kbd_mode" }
 killall5 = { path = "../../killall5" }
 klogd = { path = "../../klogd" }
-last = { path = "../../last" }
-lastb = { path = "../../lastb" }
-lastlog = { path = "../../lastlog" }
 loadkeys = { path = "../../loadkeys" }
 logoutd = { path = "../../logoutd" }
 lsclocks = { path = "../../lsclocks" }

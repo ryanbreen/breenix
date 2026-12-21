@@ -164,6 +164,9 @@ join
 kill
 killall
 klogd
+last
+lastb
+lastlog
 ldd
 less
 lessecho

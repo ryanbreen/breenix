@@ -35,6 +35,41 @@
       ],
       "source": "gnu",
       "fixture": "records"
+    },
+    {
+      "id": "unknown-user",
+      "argv": [
+        "-R",
+        ".",
+        "-u",
+        "absent-user"
+      ],
+      "source": "gnu",
+      "fixture": "records"
+    },
+    {
+      "id": "user-bytes",
+      "argv": [
+        "-R",
+        ".",
+        "-u",
+        {
+          "hex": "61ff"
+        }
+      ],
+      "source": "gnu",
+      "fixture": "records"
+    },
+    {
+      "id": "bad-days",
+      "argv": [
+        "-R",
+        ".",
+        "-b",
+        "x"
+      ],
+      "source": "gnu",
+      "fixture": "records"
     }
   ],
   "provenance": "For bcapture --linux omit -R . to use the same databases mounted read-only at the container root."
