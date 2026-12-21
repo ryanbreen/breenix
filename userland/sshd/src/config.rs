@@ -499,10 +499,17 @@ pub fn parse(settings: &mut Settings, path: &Path, text: &[u8]) -> Result<(), Ex
                 }
             },
             // The SFTP server is built in, whatever command the line names.
+            // It takes no arguments, so one such as -R (read-only) is refused
+            // rather than ignored.
             _ => {
                 if value != b"sftp" {
                     return fatal(
                         &[b"unsupported subsystem \"", &visible(value)[..], b"\"."].concat(),
+                    );
+                }
+                if let Some(argument) = values.get(2) {
+                    return fatal(
+                        &[b"unsupported option \"", &visible(argument)[..], b"\"."].concat(),
                     );
                 }
                 if values.len() < 2 {
@@ -573,6 +580,8 @@ mod tests {
             b"Port\n",
             b"Port 0\n",
             b"Port 22 23\n",
+            b"Subsystem sftp internal-sftp -R\n",
+            b"Subsystem sftp /usr/lib/sftp-server -u 077\n",
         ] {
             let mut s = settings();
             assert!(matches!(

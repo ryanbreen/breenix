@@ -424,4 +424,7 @@ fn long_names_keep_the_name_bytes() {
     let scratch = Scratch::new("long-name");
     let metadata = fs::metadata(&scratch.0).unwrap();
     assert!(super::long_name(b"file-\xff", &metadata).ends_with(b" file-\xff"));
+    assert!(
+        super::long_name(b"\x1b]0;x\x07\x7f-\xc3\xa9", &metadata).ends_with(b" ?]0;x??-\xc3\xa9")
+    );
 }

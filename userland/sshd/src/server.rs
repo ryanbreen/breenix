@@ -37,7 +37,6 @@ use libbreenix::io;
 use libbreenix::process;
 use libbreenix::pty;
 use libbreenix::signal;
-use libbreenix::termios;
 use libbreenix::ssh::account::{self, Account};
 use libbreenix::ssh::auth::Authorizer;
 use libbreenix::ssh::channel::SessionCommand;
@@ -46,6 +45,7 @@ use libbreenix::ssh::keys::{fingerprint_text, HostKey};
 use libbreenix::ssh::machine_state;
 use libbreenix::ssh::transport::ServerSession;
 use libbreenix::ssh::SshError;
+use libbreenix::termios;
 use libbreenix::types::Fd;
 
 use crate::config::{self, Settings};
@@ -215,13 +215,30 @@ fn enter_account(account: &Account, term: Option<&str>) -> Result<Vec<CString>, 
         .collect()
 }
 
-/// Leave the foreground: the parent exits once the listener is bound, and
-/// the server continues in a new session.
+/// Leave the foreground: the parent exits once the listener is bound and
+/// the host key is ready, and the server continues in a new session at /,
+/// with /dev/null for its standard input, output, and error, so it holds
+/// none of its starter's files open and a closed reader cannot stop it.
 fn detach() -> Result<(), Exit> {
+    let null = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/null")
+        .map_err(|error| report(&[format!("sshd: /dev/null: {error}").as_bytes()], 1))?;
     match process::fork() {
         Ok(process::ForkResult::Child) => {
             process::setsid()
                 .map_err(|error| report(&[format!("sshd: setsid: {error:?}").as_bytes()], 1))?;
+            let null = Fd::from_raw(null.into_raw_fd() as u64);
+            for stdio in 0..3 {
+                io::dup2(null, Fd::from_raw(stdio))
+                    .map_err(|error| report(&[format!("sshd: dup2: {error:?}").as_bytes()], 1))?;
+            }
+            if null.raw() > 2 {
+                let _ = io::close(null);
+            }
+            process::chdir(b"/\0")
+                .map_err(|error| report(&[format!("sshd: chdir: {error:?}").as_bytes()], 1))?;
             Ok(())
         }
         Ok(process::ForkResult::Parent(_)) => process::exit(0),
@@ -248,35 +265,26 @@ pub fn run(settings: Settings, keys: Loaded) -> Result<(), Exit> {
             1,
         )
     })?;
+    // The listener is bound before the host key is read or generated, which
+    // can wait for the random pool: early clients queue in the backlog
+    // rather than being refused. A detaching server prepares the key first,
+    // so a refused key fails the command that started it.
+    let host_key = prepare(&keys)?;
+    drop(keys);
+    // A leased listener must be able to close even if accept blocks.
+    if let Some(lease) = lease.as_mut() {
+        lease.deadline = Instant::now() + Duration::from_secs(45);
+        listener.set_nonblocking(true).map_err(|error| {
+            report(
+                &[format!("sshd: nonblocking listener: {error}").as_bytes()],
+                1,
+            )
+        })?;
+    }
+    println!("sshd: listening on {address}:{port}");
     if !settings.foreground && lease.is_none() {
         detach()?;
     }
-
-    // A leased listener must be able to close even if entropy or accept blocks.
-    let leased_key = match lease.as_mut() {
-        Some(lease) => {
-            let key = prepare(&keys)?;
-            lease.deadline = Instant::now() + Duration::from_secs(45);
-            listener.set_nonblocking(true).map_err(|error| {
-                report(
-                    &[format!("sshd: nonblocking listener: {error}").as_bytes()],
-                    1,
-                )
-            })?;
-            Some(key)
-        }
-        None => None,
-    };
-
-    // The listener is bound before the host key is read or generated, which
-    // can wait for the random pool: early clients queue in the backlog
-    // rather than being refused.
-    let host_key = match leased_key {
-        Some(key) => key,
-        None => prepare(&keys)?,
-    };
-    drop(keys);
-    println!("sshd: listening on {address}:{port}");
 
     loop {
         if let Some(lease) = &mut lease {

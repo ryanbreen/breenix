@@ -5,7 +5,11 @@
 use crate::{config::Settings, log, Exit};
 use std::{
     fs,
-    os::unix::{ffi::OsStrExt, fs::MetadataExt},
+    io::Read,
+    os::unix::{
+        ffi::OsStrExt,
+        fs::{MetadataExt, OpenOptionsExt},
+    },
     path::{Path, PathBuf},
 };
 
@@ -155,9 +159,85 @@ fn unable(path: &Path, reason: Option<&[u8]>) {
     log(&[&[b"Unable to load host key: ", name].concat()], 0);
 }
 
-/// Read one key file, reporting why it cannot serve as a host key.
-fn load(path: &Path) -> Option<Key> {
+/// Why a server refuses a key file it holds open, or the directory that
+/// holds it: the rules the default key meets. The file must be a regular
+/// file that root or the server's own account owns, which no other user may
+/// read or write; the directory must be one that only root or that account
+/// can write.
+fn refusal(
+    file: (bool, u32, u32),
+    directory: (bool, u32, u32),
+    euid: u32,
+) -> Option<&'static [u8]> {
+    let owned = |owner| owner == 0 || owner == euid;
+    let (regular, owner, mode) = file;
+    if !regular {
+        return Some(b"not a regular file");
+    }
+    if !owned(owner) {
+        return Some(b"bad ownership");
+    }
+    if mode & 0o077 != 0 {
+        return Some(b"bad permissions");
+    }
+    let (is_directory, owner, mode) = directory;
+    if !is_directory || !owned(owner) || mode & 0o022 != 0 {
+        return Some(b"bad directory permissions");
+    }
+    None
+}
+
+/// Read a key the server is to use. The file is opened once, without
+/// following a symbolic link, and checked and read through that one
+/// descriptor, so no other file can take its place between the two.
+fn load_serving(path: PathBuf) -> Option<Key> {
+    let opened = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(bu_sys::OpenFlags::NOFOLLOW as i32)
+        .open(&path);
+    let (Ok(mut file), Some(parent)) = (opened, path.parent()) else {
+        unable(&path, None);
+        return None;
+    };
+    let (Ok(metadata), Ok(holder)) = (file.metadata(), fs::metadata(parent)) else {
+        unable(&path, None);
+        return None;
+    };
+    let facts = |m: &fs::Metadata, kind: bool| (kind, m.uid(), m.mode());
+    if let Some(reason) = refusal(
+        facts(&metadata, metadata.file_type().is_file()),
+        facts(&holder, holder.is_dir()),
+        bu_sys::user_ids().1,
+    ) {
+        unable(&path, Some(reason));
+        return None;
+    }
+    // Room for the whole file, so reading never leaves an unwiped copy of
+    // the key behind in a reallocated buffer.
+    let size = usize::try_from(metadata.len()).unwrap_or(0);
+    let mut key = Key {
+        path,
+        text: Vec::with_capacity(size.saturating_add(1)),
+    };
+    if file.read_to_end(&mut key.text).is_err() {
+        unable(&key.path, None);
+        return None;
+    }
+    if !check(&key.text) {
+        unable(&key.path, Some(b"invalid format"));
+        return None;
+    }
+    Some(key)
+}
+
+/// Read one key file, reporting why it cannot serve as a host key. A server
+/// that is to use the key holds it to the default key's rules; -t reports
+/// what the reference reports.
+fn load(path: &Path, serving: bool) -> Option<Key> {
     let path = absolute(path);
+    if serving {
+        return load_serving(path);
+    }
     let Ok(metadata) = fs::metadata(&path) else {
         unable(&path, None);
         return None;
@@ -209,12 +289,12 @@ pub fn load_all(settings: &Settings) -> Result<Loaded, Exit> {
         // -t with no key named checks the key the server would use, if it
         // was made. A missing one is no error until no key is left.
         if Path::new(DEFAULT_HOST_KEY).exists() {
-            loaded.keys.extend(load(Path::new(DEFAULT_HOST_KEY)));
+            loaded.keys.extend(load(Path::new(DEFAULT_HOST_KEY), false));
         }
     } else {
         loaded
             .keys
-            .extend(named.iter().filter_map(|path| load(path)));
+            .extend(named.iter().filter_map(|path| load(path, !settings.test)));
     }
     if loaded.keys.is_empty() {
         return Err(log(&[b"sshd: no hostkeys available -- exiting."], 1));
@@ -295,5 +375,70 @@ mod tests {
         damaged[at] = if damaged[at] == b'A' { b'B' } else { b'A' };
         assert!(!check(&damaged));
         assert!(!check(b"garbage\n"));
+    }
+
+    #[test]
+    fn a_server_refuses_keys_the_default_key_rules_refuse() {
+        let euid = 1000;
+        let safe_directory = (true, 0, 0o40755);
+        let refused = |file, directory| refusal(file, directory, euid);
+        assert_eq!(refused((true, 0, 0o100600), safe_directory), None);
+        assert_eq!(refused((true, euid, 0o100400), (true, euid, 0o40700)), None);
+        // Another account's key, even one only that account can read.
+        assert_eq!(
+            refused((true, 1001, 0o100600), safe_directory),
+            Some(&b"bad ownership"[..])
+        );
+        assert_eq!(
+            refused((true, 0, 0o100644), safe_directory),
+            Some(&b"bad permissions"[..])
+        );
+        assert_eq!(
+            refused((true, 0, 0o100660), safe_directory),
+            Some(&b"bad permissions"[..])
+        );
+        assert_eq!(
+            refused((false, 0, 0o20600), safe_directory),
+            Some(&b"not a regular file"[..])
+        );
+        // A directory another account can write, or owns, lets it replace the key.
+        for directory in [
+            (true, 0, 0o41777),
+            (true, 0, 0o40775),
+            (true, 1001, 0o40700),
+        ] {
+            assert_eq!(
+                refused((true, 0, 0o100600), directory),
+                Some(&b"bad directory permissions"[..])
+            );
+        }
+    }
+
+    #[test]
+    fn a_server_reads_a_named_key_only_through_a_safe_open() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let mode = |path: &Path, mode| fs::set_permissions(path, fs::Permissions::from_mode(mode));
+        let root = std::env::temp_dir().join(format!("sshd-keys-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let directory = root.join("keys");
+        fs::create_dir_all(&directory).unwrap();
+        mode(&directory, 0o700).unwrap();
+        let file = directory.join("host_key");
+        fs::write(&file, key()).unwrap();
+        mode(&file, 0o600).unwrap();
+        assert!(load(&file, true).is_some_and(|loaded| loaded.text == key()));
+
+        let link = directory.join("link");
+        symlink(&file, &link).unwrap();
+        assert!(load(&link, true).is_none());
+        // -t still reads through the link, as the reference does.
+        assert!(load(&link, false).is_some());
+
+        mode(&file, 0o640).unwrap();
+        assert!(load(&file, true).is_none());
+        mode(&file, 0o600).unwrap();
+        mode(&directory, 0o770).unwrap();
+        assert!(load(&file, true).is_none());
+        fs::remove_dir_all(&root).unwrap();
     }
 }

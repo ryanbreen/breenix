@@ -24,8 +24,10 @@ and it is recorded in utmp, wtmp, and lastlog while it runs.
 A connection that ends without a key the account authorizes is recorded
 in btmp. Each session start is logged in /var/log/auth.log.
 .PP
-Without \-D, sshd binds its listener and then detaches into a new session,
-and the command returns once the listener is ready.
+Without \-D, sshd binds its listener, prepares its host key, and then
+detaches into a new session, so the command returns once the listener is
+ready. The detached server works in / with /dev/null for its standard
+input, output, and error, so its log is discarded.
 A service manager that supervises the server runs it with \-D.
 .PP
 Serving connections needs Breenix, whose SSH transport, accounts, and
@@ -46,8 +48,12 @@ error. A missing default file leaves every setting at its default.
 .TP
 .B \-h HOST_KEY
 Read the host key from HOST_KEY, an unencrypted Ed25519 key in the
-OpenSSH private key format. The file must not be readable by any other
-user. Each \-h replaces the HostKey lines of the configuration.
+OpenSSH private key format. To serve with it, the file must be a regular
+file, not a symbolic link, owned by root or the account sshd runs as, and
+no other user may read or write it; its directory must be owned by one of
+those two and writable by no one else. \-t checks only that the caller's
+own key is not readable by others. Each \-h replaces the HostKey lines of
+the configuration.
 .TP
 .B \-p PORT
 Listen on PORT instead of the configured port. sshd listens on one port.
@@ -88,7 +94,9 @@ Accept yes or no. Neither method is offered, whatever the value.
 With no, no login can succeed.
 .TP
 .B Subsystem sftp COMMAND
-The sftp subsystem is always the server's own, whatever COMMAND names.
+The sftp subsystem is always the server's own, whatever COMMAND names,
+and it is offered with no Subsystem line as well. It takes no arguments:
+a line that passes COMMAND an option, such as \-R, is refused.
 .PP
 A keyword sshd_config(5) defines for a feature this server lacks, such as
 X11Forwarding, is refused with an "Unsupported option" diagnostic rather

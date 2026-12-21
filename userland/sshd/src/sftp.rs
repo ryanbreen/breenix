@@ -101,7 +101,6 @@ impl Session {
                     .remove(&handle_id(id)?)
                     .ok_or_else(invalid_handle)?;
                 if let Handle::File { file, .. } = handle {
-                    // SAFETY: into_raw_fd transfers ownership to this close call.
                     bu_sys::server::close_checked(file)?;
                 }
                 Ok(Reply::Status(Status::Ok))
@@ -397,7 +396,11 @@ fn read_directory(entries: &mut ReadDir) -> io::Result<Reply> {
     }
 }
 
-/// The ls -l style line for READDIR, ending in the name's own bytes.
+/// The ls -l style line for READDIR, ending in the name's own bytes. The
+/// line is only for display, and clients print it as it comes, so control
+/// bytes show as ? (as ls shows them on a terminal): a name cannot send
+/// escape sequences to the terminal of whoever lists its directory. The
+/// reply's file name field keeps every byte.
 fn long_name(name: &[u8], metadata: &Metadata) -> Vec<u8> {
     let mode = metadata.mode();
     let mut permissions = String::from(match mode & 0o170000 {
@@ -429,6 +432,12 @@ fn long_name(name: &[u8], metadata: &Metadata) -> Vec<u8> {
         metadata.mtime(),
     )
     .into_bytes();
-    line.extend_from_slice(name);
+    line.extend(name.iter().map(|&byte| {
+        if byte < 0x20 || byte == 0x7f {
+            b'?'
+        } else {
+            byte
+        }
+    }));
     line
 }
