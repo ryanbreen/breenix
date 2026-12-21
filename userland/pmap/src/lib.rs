@@ -148,7 +148,8 @@ impl Options {
                     "mapped: {size}K    writeable/private: {writable}K    shared: {shared}K"
                 )?,
                 Mode::Extended => {
-                    writeln!(out, "---------------- ------- ------- -------")?;
+                    // procps 4.0.4 in the pinned image ends this line with a space.
+                    writeln!(out, "---------------- ------- ------- ------- ")?;
                     writeln!(out, "total kB         {size:7} {rss:7} {dirty:7}")?
                 }
                 _ => unreachable!(),

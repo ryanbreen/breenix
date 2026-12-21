@@ -15,6 +15,10 @@ fn extended_totals() {
     assert_eq!(s, 42);
     assert!(out.starts_with(b"27:   worker arg\xff\n"));
     assert!(out.windows(7).any(|w| w == b"/a b/c\xff"));
+    // procps 4.0.4 pmap -x (bcapture --linux and the range stand-in run in
+    // the pinned image) ends its separator line with a space.
+    let rule = b"\n---------------- ------- ------- ------- \ntotal kB";
+    assert!(out.windows(rule.len()).any(|w| w == rule));
     assert_eq!(
         out.trim_ascii()
             .rsplit(|&b| b == b'\n')
