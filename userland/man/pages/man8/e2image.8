@@ -1,0 +1,23 @@
+.TH E2IMAGE 8 "December 2026" "Breenix Wonderland" "System Administration"
+.SH NAME
+e2image \- save ext2 metadata or clone allocated blocks
+.SH SYNOPSIS
+.B e2image [\-B BYTES] [\-r [\-acnp]] IMAGE DEST
+.SH DESCRIPTION
+Read a classic ext2 filesystem. The default compact file contains the
+superblock, group descriptors, inode tables, and allocation maps.
+Keep it private. Metadata may identify files or reveal their contents.
+Use \-B to verify the block size.
+.PP
+With \-r, write a sparse raw image with metadata at the original
+offsets, including directories and indirect blocks. Add \-a to include
+regular file data. Unallocated blocks are omitted. Use a dash for DEST
+to stream the raw bytes with holes expanded to zeros.
+.PP
+Use \-c to compare selected blocks before writing an existing regular
+file. Use \-n to report block numbers without copying data. A new
+preview file has the length of the filesystem. Use \-p to report the
+block count. Raw output can replace a file. Never use a mounted
+filesystem as the source of a consistent backup.
+.SH SEE ALSO
+debugfs(8), dumpe2fs(8)

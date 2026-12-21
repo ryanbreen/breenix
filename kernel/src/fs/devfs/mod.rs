@@ -15,6 +15,7 @@
 //! - `/dev/disk0` .. and `/dev/disk0p1` .. - The disks and their partitions, for root
 //! - `/dev/vcs`, `/dev/vcsa` and their numbered forms - The terminals' screens
 //!   (`docs/console/contract.md` section 3)
+//! - `/dev/seat0` - The console seat, which root assigns (`seat.rs`)
 //!
 //! # Architecture
 //!
@@ -43,6 +44,7 @@ pub mod disk_file;
 pub use device_type::DeviceType;
 mod screen_capture;
 pub mod input;
+pub mod seat;
 pub use entries::{SHM_DIRECTORY_INO, SHM_DIRECTORY_MODE};
 
 use alloc::string::String;
@@ -128,6 +130,7 @@ impl DeviceType {
             DeviceType::Console => "console",
             DeviceType::Tty => "tty",
             DeviceType::Rtc => "rtc0",
+            DeviceType::Seat => "seat0",
             DeviceType::Ptmx => "ptmx",
             DeviceType::Tty0 => VT_NAMES[0],
             DeviceType::Vt(n) => VT_NAMES[*n as usize],
@@ -166,6 +169,7 @@ impl DeviceType {
             DeviceType::ScreenEvidence | DeviceType::ConsoleSerial => (0o200, 0),
             DeviceType::InputEvents | DeviceType::Uinput | DeviceType::Ufs => (0o600, 0),
             DeviceType::Tty0 | DeviceType::Vt(_) => return vt_attrs(self.terminal().unwrap_or(0)),
+            DeviceType::Seat => return seat::attrs(),
             DeviceType::Rtc => (0o444, 0),
         };
         crate::fs::attrs::InodeAttrs::new(0o020000 | permissions, 0, gid)
@@ -250,6 +254,7 @@ pub fn init() {
     devfs.devices.push(DeviceNode::new(DeviceType::InputEvents, 13, 0));
     devfs.devices.push(DeviceNode::new(DeviceType::Uinput, 13, 1));
     devfs.devices.push(DeviceNode::new(DeviceType::Ufs, 240, 1));
+    devfs.devices.push(DeviceNode::new(DeviceType::Seat, 240, 3));
 
     // Major 5 = TTY devices
     devfs
@@ -384,6 +389,7 @@ pub fn device_read(device_type: DeviceType, buf: &mut [u8]) -> Result<usize, i32
         DeviceType::Kmsg => Err(-crate::syscall::errno::EBADF),
         DeviceType::ScreenEvidence | DeviceType::ConsoleSerial => Err(-13), // Write-only sinks.
         DeviceType::InputEvents | DeviceType::Uinput | DeviceType::Ufs => Err(-22),
+        DeviceType::Seat => Err(-22), // The seat has only its ioctl.
         DeviceType::Rtc => Err(-22), // RTC data is read through RTC_RD_TIME.
         DeviceType::Ptmx => Err(-6), // Opening /dev/ptmx gives a master, never this device.
         DeviceType::Null => {
@@ -418,7 +424,7 @@ pub fn device_read(device_type: DeviceType, buf: &mut [u8]) -> Result<usize, i32
 pub fn device_write(device_type: DeviceType, buf: &[u8]) -> Result<usize, i32> {
     match device_type {
         DeviceType::Disk(_) | DeviceType::Partition(..) => Err(crate::syscall::errno::ENXIO),
-        DeviceType::InputEvents | DeviceType::Uinput | DeviceType::Ufs => Err(22),
+        DeviceType::InputEvents | DeviceType::Uinput | DeviceType::Ufs | DeviceType::Seat => Err(22),
         DeviceType::Random | DeviceType::Urandom => {
             crate::random::mix_input(buf);
             Ok(buf.len())

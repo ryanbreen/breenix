@@ -14,6 +14,7 @@ use std::{
 };
 
 const VERSION: &str = "1.47.2 (1-Jan-2025)";
+mod repair;
 pub fn admin(name: &str, version: &str, mut argv: impl Iterator<Item = OsString>) -> ExitCode {
     let mut out = io::stdout().lock();
     // The version line names the command as invoked (mklost-found);
@@ -51,6 +52,9 @@ pub fn admin(name: &str, version: &str, mut argv: impl Iterator<Item = OsString>
 }
 
 fn run(name: &str, version_line: &str, args: &[OsString], out: &mut impl Write) -> Result<()> {
+    if matches!(name, "debugfs" | "resize2fs" | "e2image" | "e2undo") {
+        return repair::run(name, args, out);
+    }
     let (usage, flags, values) = match name {
         "tune2fs" => (
             "[-l] [-L NAME] [-c MAX] [-C COUNT] [-m PERCENT | -r BLOCKS] [-i INTERVAL] [-e POLICY] [-u UID] [-g GID] [-M PATH] [-U UUID] [-T TIME] IMAGE\nList or update classic ext2 settings.",

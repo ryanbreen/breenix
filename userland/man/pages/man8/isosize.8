@@ -1,0 +1,16 @@
+.TH ISOSIZE 8 "December 2026" "Breenix Wonderland" "System Administration"
+.SH NAME
+isosize \- measure an ISO 9660 volume
+.SH SYNOPSIS
+.B isosize [\-x] [\-d NUMBER] IMAGE...
+.SH DESCRIPTION
+Read the primary volume descriptor and multiply its block count by its logical block size.
+Trailing padding does not contribute.
+Use \-d to divide the byte count or \-x to show both factors.
+.SH OPTIONS
+.nf
+\-x, \-\-sectors
+\-d ARG, \-\-divisor ARG
+\-h, \-\-help
+\-V, \-\-version
+.fi

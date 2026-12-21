@@ -7,7 +7,7 @@ publish.workspace = true
 
 [dependencies]
 bu-diag = { path = "../crates/bu-diag" }
-init = { path = "../init" }
+bu-initctl = { path = "../crates/bu-initctl" }
 bu-sys = { path = "../crates/bu-sys" }
 bu-utmp = { path = "../crates/bu-utmp" }
 

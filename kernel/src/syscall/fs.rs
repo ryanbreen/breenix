@@ -2580,7 +2580,7 @@ fn handle_devfs_open(
     }
 
     if device_name == "input" {
-        return open_input(None, flags, namespace_node, reserved);
+        return open_input(None, None, flags, namespace_node, reserved);
     }
     // Check for /dev/pts directory itself
     if device_name == "pts" {
@@ -2605,13 +2605,21 @@ fn handle_devfs_open(
         O_WRONLY => 2,
         _ => 6,
     };
-    match current_file_credentials() {
-        Ok(cred) if cred.may(device.device_type.attrs(), wanted) => {}
-        Ok(_) => return SyscallResult::Err(13), // EACCES
+    let cred = match current_file_credentials() {
+        Ok(cred) => cred,
         Err(errno) => return SyscallResult::Err(errno),
+    };
+    // The input event reader admits root, as its root 0600 node does, and the
+    // seat's owner (`devfs::seat`); /dev/uinput stays root's, so only root injects.
+    if device.device_type == devfs::DeviceType::InputEvents {
+        let Some(admission) = devfs::seat::admit(&cred) else { return SyscallResult::Err(13) }; // EACCES
+        return open_input(Some(false), Some(admission), flags, namespace_node, reserved);
     }
-    if matches!(device.device_type, devfs::DeviceType::InputEvents | devfs::DeviceType::Uinput) {
-        return open_input(Some(device.device_type == devfs::DeviceType::Uinput), flags, namespace_node, reserved);
+    if !cred.may(device.device_type.attrs(), wanted) {
+        return SyscallResult::Err(13); // EACCES
+    }
+    if device.device_type == devfs::DeviceType::Uinput {
+        return open_input(Some(true), None, flags, namespace_node, reserved);
     }
     if matches!(device.device_type, devfs::DeviceType::Disk(_) | devfs::DeviceType::Partition(..)) {
         return open_disk(device.device_type, flags, namespace_node, reserved);
@@ -2921,9 +2929,11 @@ fn open_ptmx(
 }
 
 /// Each input open creates one independently queued reader or virtual device.
+/// A reader is taken back when the seat is next assigned; `seat` is the
+/// admission an event reader was opened under.
 fn open_input(
-    injector: Option<bool>, flags: u32, namespace_node: Option<crate::ipc::fd::MountedNode>,
-    reserved: Option<ReservedSlot>,
+    injector: Option<bool>, seat: Option<crate::fs::devfs::seat::Admission>, flags: u32,
+    namespace_node: Option<crate::ipc::fd::MountedNode>, reserved: Option<ReservedSlot>,
 ) -> SyscallResult {
     use crate::ipc::fd::FileDescriptor;
     if injector.is_none() && flags & (3 | O_CREAT | O_TRUNC) != 0 {
@@ -2933,10 +2943,18 @@ fn open_input(
         return SyscallResult::Err(super::errno::ENOTDIR as u64);
     }
     let object: alloc::sync::Arc<dyn crate::ipc::object::IpcFile> = match injector {
-        Some(injector) => match crate::input::stream::InputFile::open(injector) {
-            Ok(file) => file,
-            Err(e) => return SyscallResult::Err(e),
-        },
+        Some(injector) => {
+            let file = match crate::input::stream::InputFile::open(injector) {
+                Ok(file) => file,
+                Err(e) => return SyscallResult::Err(e),
+            };
+            // The reader is registered, so an assignment from here on takes it
+            // back; one since the admission has raised the generation instead.
+            if seat.is_some_and(|admission| !admission.holds()) {
+                return SyscallResult::Err(super::errno::EACCES as u64);
+            }
+            file
+        }
         None => match alloc::sync::Arc::try_new(crate::fs::devfs::input::Directory::default()) {
             Ok(directory) => directory,
             Err(_) => return SyscallResult::Err(super::errno::ENOMEM as u64),

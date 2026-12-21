@@ -3,8 +3,8 @@
 //! manifest (DEV-556(3)). The test binary is its own multi-call program: it runs
 //! each command's entry in a child process named after the command.
 //!
-//! The portable core runs on every host. The other commands link libbreenix,
-//! which only Linux and Breenix can run, so other hosts list them as not built.
+//! The portable core runs on every host. macOS also checks system commands
+//! that build without libbreenix or Linux-only dependencies.
 //! bsshd forks through libbreenix, whose fork needs the guest's libc, so no
 //! host builds it here; its version is checked on the box.
 use std::ffi::OsString;
@@ -22,17 +22,17 @@ macro_rules! portable {
     };
 }
 #[cfg(any(target_os = "linux", target_os = "breenix"))]
-macro_rules! system {
-    ($entry:path) => {
-        Some($entry as Entry)
-    };
-}
+use portable as system;
 #[cfg(not(any(target_os = "linux", target_os = "breenix")))]
 macro_rules! system {
     ($entry:path) => {
         None
     };
 }
+#[cfg(target_os = "macos")]
+use portable as native;
+#[cfg(not(target_os = "macos"))]
+use system as native;
 include!("version/table.rs");
 
 const CHILD: &str = "BU_VERSIONS_COMMAND";

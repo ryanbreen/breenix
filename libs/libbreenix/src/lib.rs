@@ -100,3 +100,4 @@ pub use signal::{
 };
 
 pub mod input;
+pub mod seat;

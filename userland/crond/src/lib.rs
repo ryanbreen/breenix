@@ -19,13 +19,32 @@ const HELP:&str="Usage: crond [-f] [-L MASK] [-c DIR] [--once]\nRun personal sch
 fn bad(s: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, s.to_owned())
 }
+const CRON_HELP:&str="Usage: cron [-n|-f] [-iP] [--spool DIR --once]\nRun personal schedules. -n and -f stay attached, -i selects polling, and -P inherits PATH.";
+const CRON: &[Spec] = &[
+    Spec::new("foreground", Some('n'), Arg::Flag),
+    Spec::short_only("foreground", 'f'),
+    Spec::short_only("poll", 'i'),
+    Spec::new("spool", None, Arg::Required),
+    Spec::new("once", None, Arg::Flag),
+    Spec::new("dispatch", None, Arg::Required),
+    Spec::new("loglevel", Some('L'), Arg::Required),
+    Spec::short_only("path", 'P'),
+    Spec::new("help", Some('h'), Arg::Flag),
+    Spec::new("version", Some('V'), Arg::Flag),
+];
 pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
+    command("crond", argv)
+}
+pub fn cron(argv: impl Iterator<Item = OsString>) -> ExitCode {
+    command("cron", argv)
+}
+fn command(name: &str, argv: impl Iterator<Item = OsString>) -> ExitCode {
     let args: Vec<_> = argv.skip(1).collect();
-    let parsed = match bu_opt::getopt_native(OPTIONS, &args) {
+    let parsed = match bu_opt::getopt_native(if name == "cron" { CRON } else { OPTIONS }, &args) {
         Ok(p) => p,
         Err(e) => {
             let mut out = io::stderr().lock();
-            let _ = out.write_all(b"crond: ");
+            let _ = write!(out, "{name}: ");
             let _ = out.write_all(e.as_bytes());
             let _ = writeln!(out);
 
@@ -34,24 +53,29 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     };
     for o in &parsed.options {
         match o.name {
-            "help" => return bu_sys::finish("crond", writeln!(io::stdout(), "{HELP}")),
-            "version" => {
+            "help" => {
                 return bu_sys::finish(
-                    "crond",
+                    name,
                     writeln!(
                         io::stdout(),
                         "{}",
-                        bu_diag::version_line("crond", env!("CARGO_PKG_VERSION"))
+                        if name == "cron" { CRON_HELP } else { HELP }
                     ),
+                )
+            }
+            "version" => {
+                return bu_sys::finish(
+                    name,
+                    bu_diag::print_version(name, env!("CARGO_PKG_VERSION")),
                 )
             }
             _ => (),
         }
     }
-    match run(parsed, &args) {
+    match run(parsed, &args, name) {
         Ok(n) => ExitCode::from(n),
         Err(e) => {
-            let _ = writeln!(io::stderr(), "crond: {e}");
+            let _ = writeln!(io::stderr(), "{name}: {e}");
             ExitCode::from(1)
         }
     }
@@ -101,14 +125,19 @@ fn send_output(output: io::PipeReader, recipient: &OsStr) -> io::Result<()> {
     }
     delivery
 }
-fn execute(job: Job, level: u8, scratch: bool) -> io::Result<bool> {
+fn execute(job: Job, level: u8, scratch: bool, inherit: bool) -> io::Result<bool> {
     let user = bu_sys::identity::session::account_by_uid(Path::new("/"), bu_sys::user_ids().0);
     let var = |name: &[u8]| job.env.get(name).map(|x| OsStr::from_bytes(x));
     let shell = var(b"SHELL").unwrap_or(OsStr::new("/bin/sh"));
     let mut c = Command::new(shell);
-    c.env_clear()
-        .env("SHELL", shell)
-        .env("PATH", "/usr/bin:/bin");
+    c.env_clear().env("SHELL", shell).env(
+        "PATH",
+        if inherit {
+            std::env::var_os("PATH").unwrap_or_default()
+        } else {
+            OsString::from("/usr/bin:/bin")
+        },
+    );
     for (key, value) in &job.env {
         c.env(OsStr::from_bytes(key), OsStr::from_bytes(value));
     }
@@ -182,18 +211,27 @@ fn execute(job: Job, level: u8, scratch: bool) -> io::Result<bool> {
     delivery?;
     Ok(success)
 }
-fn jobs(data: &[u8], times: &[i64], level: u8, scratch: bool, wait: bool) -> io::Result<u8> {
+fn jobs(
+    data: &[u8],
+    times: &[i64],
+    level: u8,
+    scratch: bool,
+    wait: bool,
+    inherit: bool,
+) -> io::Result<u8> {
     let mut tasks = Vec::new();
     let mut failed = false;
     for job in bu_cron::parse(data)? {
         if !job.scheduled(times)? {
             continue;
         }
-        match std::thread::Builder::new().spawn(move || match execute(job, level, scratch) {
-            Ok(success) => success,
-            Err(e) => {
-                log(e.to_string().as_bytes());
-                false
+        match std::thread::Builder::new().spawn(move || {
+            match execute(job, level, scratch, inherit) {
+                Ok(success) => success,
+                Err(e) => {
+                    log(e.to_string().as_bytes());
+                    false
+                }
             }
         }) {
             Ok(handle) => tasks.push(handle),
@@ -210,7 +248,7 @@ fn jobs(data: &[u8], times: &[i64], level: u8, scratch: bool, wait: bool) -> io:
     }
     Ok(u8::from(failed))
 }
-fn dispatch(name: &OsStr, times: &[i64], level: u8) -> io::Result<u8> {
+fn dispatch(name: &OsStr, times: &[i64], level: u8, inherit: bool) -> io::Result<u8> {
     use bu_sys::process::{setgroups, setresgid, setresuid};
     if bu_sys::user_ids() != (0, 0) {
         return Err(spool::denied());
@@ -229,7 +267,7 @@ fn dispatch(name: &OsStr, times: &[i64], level: u8) -> io::Result<u8> {
     if bu_sys::user_ids() != (uid, uid) {
         return Err(spool::denied());
     }
-    jobs(&data, times, level, false, true)
+    jobs(&data, times, level, false, true, inherit)
 }
 fn now() -> io::Result<u64> {
     Ok(SystemTime::now()
@@ -237,7 +275,7 @@ fn now() -> io::Result<u64> {
         .map_err(io::Error::other)?
         .as_secs())
 }
-fn run(p: Parsed<'_>, args: &[OsString]) -> io::Result<u8> {
+fn run(p: Parsed<'_>, args: &[OsString], program: &str) -> io::Result<u8> {
     let has = |key| p.options.iter().any(|o| o.name == key);
     let value = |key| {
         p.options
@@ -262,14 +300,14 @@ fn run(p: Parsed<'_>, args: &[OsString]) -> io::Result<u8> {
                     .ok_or_else(|| bad("invalid minute"))
             })
             .collect::<io::Result<Vec<i64>>>()?;
-        return dispatch(name, &times, level);
+        return dispatch(name, &times, level, has("path"));
     }
     let scratch = value("spool").map(Path::new);
     if !p.operands.is_empty() || has("once") && scratch.is_none() {
         return Err(bad("expected a private spool"));
     }
     if !has("foreground") && !has("once") {
-        detach(args)?;
+        detach(args, program)?;
         return Ok(0);
     }
     let mut children = Vec::<Child>::new();
@@ -284,6 +322,7 @@ fn run(p: Parsed<'_>, args: &[OsString]) -> io::Result<u8> {
                 level,
                 true,
                 has("once"),
+                has("path"),
             )?;
             if has("once") {
                 return Ok(status);
@@ -301,12 +340,17 @@ fn run(p: Parsed<'_>, args: &[OsString]) -> io::Result<u8> {
                 use std::os::unix::process::CommandExt;
                 let mut worker = Command::new(std::env::current_exe()?);
                 worker
-                    .arg0("crond")
+                    .arg0(program)
                     .env_clear()
                     .arg("-L")
                     .arg(level.to_string())
                     .arg("--dispatch")
                     .arg(name);
+                if has("path") {
+                    worker
+                        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+                        .arg("-P");
+                }
                 worker.args(times.iter().map(i64::to_string));
                 match worker.spawn() {
                     Ok(child) => children.push(child),
@@ -325,11 +369,11 @@ fn run(p: Parsed<'_>, args: &[OsString]) -> io::Result<u8> {
         times.push(now()? as i64);
     }
 }
-fn detach(args: &[OsString]) -> io::Result<()> {
+fn detach(args: &[OsString], program: &str) -> io::Result<()> {
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
     let mut c = Command::new(std::env::current_exe()?);
-    c.arg0("crond")
+    c.arg0(program)
         .arg("-f")
         .args(args)
         .stdin(Stdio::null())

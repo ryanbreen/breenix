@@ -1,0 +1,101 @@
+.TH LOCALEDEF 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+localedef \- compile a locale or maintain a Wonderland locale archive
+.SH SYNOPSIS
+.B localedef
+[OPTION ...] [\-i SOURCE] [\-f MAP] OUTPUT
+.br
+.B localedef
+[OPTION ...] \-\-add\-to\-archive DIR ...
+.br
+.B localedef
+[OPTION ...] \-\-delete\-from\-archive NAME ...
+.br
+.B localedef
+[OPTION ...] \-\-list\-archive
+.SH DESCRIPTION
+Read a locale definition and write byte\-counted category records for
+Wonderland. OUTPUT containing a slash names a directory. Other names
+select entries in /usr/lib/locale/locale\-archive.
+The parent directory must exist.
+.PP
+Start each category with its LC_ name and end it with END followed by
+that name. Supply a keyword and its value on each line, or copy a category
+with a quoted locale name after copy. Quoted strings accept symbolic
+characters such as <U002C>, escaped bytes, and escaped delimiters.
+Separate list elements with semicolons.
+.SH OPTIONS
+.TP
+.B \-i SOURCE, \-\-inputfile=SOURCE
+Read SOURCE. A dash or an omitted source selects standard input.
+.TP
+.B \-f MAP, \-\-charmap=MAP
+Use a built\-in encoding name or a file of symbolic character mappings.
+The default is ASCII.
+.TP
+.B \-u FILE, \-\-repertoire\-map=FILE
+Associate symbolic names with Unicode scalars using a CHARIDS section.
+.TP
+.B \-A FILE, \-\-alias\-file=FILE
+Add aliases from pairs of alias and locale names when installing archive entries.
+.TP
+.B \-c, \-\-force
+Write output despite warnings. Missing categories use C defaults.
+.TP
+.B \-v, \-\-verbose, \-\-posix
+Report duplicate keywords. POSIXLY_CORRECT also selects this behavior.
+.TP
+.B \-\-warnings=LIST, \-\-no\-warnings=LIST
+Enable or disable ascii and intcurrsym checks. Separate names with commas.
+.TP
+.B \-\-quiet
+Omit warnings from the diagnostic stream.
+.TP
+.B \-\-big\-endian, \-\-little\-endian
+Set the byte order for record lengths.
+.TP
+.B \-\-no\-archive
+Install a simple name as a directory under /usr/lib/locale.
+.TP
+.B \-\-no\-hard\-links
+Keep category files independent. This is the default.
+.TP
+.B \-\-prefix=DIR
+Use DIR as the installation root for named locales and archive operations.
+.TP
+.B \-\-add\-to\-archive
+Import each compiled directory under its final path component.
+.TP
+.B \-\-delete\-from\-archive
+Remove named entries.
+.TP
+.B \-\-list\-archive
+Print the names in the archive.
+.TP
+.B \-\-replace
+Allow an archive entry to be overwritten.
+.TP
+.B \-?, \-\-help, \-\-usage, \-V, \-\-version
+Show the option summary, synopsis, or release.
+.SH ENVIRONMENT
+.B I18NPATH
+lists directories separated by colons. A simple file name is sought in
+the current directory, each search directory and its relevant subdirectory,
+and the corresponding directory under /usr/share/i18n. Subdirectories
+are locales, charmaps, and repertoiremaps.
+.SH LIMITS
+Compiled files use the native Wonderland format. Foreign locale archives
+are incompatible. The compiler handles category fields and individual
+character mappings. It does not compile collation orders, character
+class rules, or ranges of symbolic character names.
+.SH EXIT STATUS
+A clean compilation returns zero. Output with warnings returns 1.
+A compilation error returns 4.
+.SH EXAMPLE
+.EX
+localedef \-f UTF\-8 \-i regional.src ./regional
+LOCPATH=. LC_ALL=regional locale \-k LC_NUMERIC
+.EE
+.SH SEE ALSO
+.BR iconv (1),
+.BR locale (1)

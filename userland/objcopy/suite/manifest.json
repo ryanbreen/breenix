@@ -1,0 +1,92 @@
+{
+  "format": 1,
+  "program": "objcopy",
+  "binary": "objcopy",
+  "cases": [
+    {
+      "id": "binary",
+      "source": "gnu",
+      "fixture": "obj",
+      "argv": [
+        "-O",
+        "binary",
+        "-j",
+        ".text",
+        "in.o",
+        "out"
+      ],
+      "tree": [
+        "out"
+      ]
+    },
+    {
+      "id": "strip",
+      "source": "gnu",
+      "fixture": "obj",
+      "argv": [
+        "-S",
+        "in.o",
+        "out"
+      ],
+      "tree": [
+        "out"
+      ]
+    },
+    {
+      "id": "remove",
+      "source": "gnu",
+      "fixture": "obj",
+      "argv": [
+        "-R",
+        ".debug_str",
+        "in.o",
+        "out"
+      ],
+      "tree": [
+        "out"
+      ]
+    },
+    {
+      "id": "dump",
+      "source": "gnu",
+      "fixture": "obj",
+      "argv": [
+        "--dump-section",
+        ".debug_str=src",
+        "in.o",
+        "out"
+      ],
+      "tree": [
+        "src"
+      ]
+    },
+    {
+      "id": "add",
+      "source": "gnu",
+      "fixture": "obj",
+      "argv": [
+        "--add-section",
+        ".meta=meta",
+        "in.o",
+        "out"
+      ],
+      "tree": [
+        "out"
+      ]
+    },
+    {
+      "id": "rename",
+      "source": "gnu",
+      "fixture": "obj",
+      "argv": [
+        "--rename-section",
+        ".text=.code",
+        "in.o",
+        "out"
+      ],
+      "tree": [
+        "out"
+      ]
+    }
+  ]
+}

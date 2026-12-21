@@ -199,13 +199,24 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
         None => DATABASE.as_bytes().to_vec(),
         Some(path) => {
             let mut s = Vec::new();
+            let name = bu_diag::input_name(path);
+            // An open failure names the file; a failed read says so first.
             let result = if *path == "-" {
-                io::stdin().read_to_end(&mut s)
+                Ok(Box::new(io::stdin()) as Box<dyn Read>)
             } else {
-                fs::File::open(path).and_then(|mut f| f.read_to_end(&mut s))
+                fs::File::open(path).map(|f| Box::new(f) as Box<dyn Read>)
             };
-            if let Err(e) = result {
-                return diag.operand(path, bu_diag::file_error(&e));
+            let mut input = match result {
+                Ok(input) => input,
+                Err(e) => {
+                    return diag.error(format_args!("{name}: {}", bu_diag::file_error(&e)), 1)
+                }
+            };
+            if let Err(e) = input.read_to_end(&mut s) {
+                return diag.error(
+                    format_args!("{name}: read error: {}", bu_diag::file_error(&e)),
+                    1,
+                );
             }
             s
         }

@@ -35,3 +35,34 @@ fn linux_records_exact_image_and_preserves_native_environment() {
         include_str!("../../../userland/COREUTILS-REFERENCE").trim()
     );
 }
+
+#[test]
+fn recapture_keeps_manual_records_and_drops_stale_ones() {
+    let suite = tempfile::tempdir().unwrap();
+    fs::write(
+        suite.path().join("manifest.json"),
+        r#"{"format":1,"program":"printenv","binary":"printenv","cases":[
+        {"id":"hand","source":"manual","argv":[]},
+        {"id":"plain","source":"gnu","argv":["HOME"]}]}"#,
+    )
+    .unwrap();
+    let golden = suite.path().join("golden");
+    fs::create_dir(&golden).unwrap();
+    let manual = "hand\tsha256:0 printenv manual: printenv (reason)\tcoreutils 9.7-3\n";
+    fs::write(
+        golden.join("ORACLE"),
+        format!("gone\tsha256:0 printenv\tcoreutils 9.7-3\n{manual}"),
+    )
+    .unwrap();
+    assert!(Command::new(env!("CARGO_BIN_EXE_bcapture"))
+        .arg("--linux")
+        .arg(suite.path())
+        .status()
+        .unwrap()
+        .success());
+    let record = fs::read_to_string(golden.join("ORACLE")).unwrap();
+    let (first, rest) = record.split_once('\n').unwrap();
+    assert_eq!(first, manual.trim_end(), "{record}");
+    assert!(rest.starts_with("plain\tsha256:"), "{record}");
+    assert_eq!(rest.lines().count(), 1, "{record}");
+}

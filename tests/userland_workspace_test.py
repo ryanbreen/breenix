@@ -10,6 +10,9 @@ import unittest
 
 
 WORKSPACE = Path(__file__).resolve().parents[1] / "userland"
+# Breenix's own programs in the workspace. The other members are Wonderland
+# packages, and the test below refuses their edges to these.
+BREENIX_OWNED = {"bbench", "bsshd", "btest", "demos", "init", "setconsole", "setlogcons"}
 
 
 def cargo_metadata(root, *flags):
@@ -105,10 +108,32 @@ def core_dependency_problems(root):
     return problems
 
 
+def breenix_owned_edges(root, owned):
+    # Cargo metadata lists normal, dev, build, optional, and target-specific edges.
+    metadata = cargo_metadata(root)
+    members = {Path(package["manifest_path"]).parent: package
+               for package in metadata["packages"] if package["id"] in metadata["workspace_members"]}
+    owned = {root / name for name in owned}
+    missing = sorted(path.name for path in owned - set(members))
+    edges = set()
+    for directory, package in members.items():
+        if directory in owned:
+            continue
+        for dependency in package["dependencies"]:
+            if dependency.get("path") and Path(dependency["path"]) in owned:
+                edges.add((directory.relative_to(root).as_posix(), Path(dependency["path"]).name))
+    return missing, edges
+
+
 class UserlandWorkspaceTest(unittest.TestCase):
     def test_core_dependency_closure(self):
         problems = core_dependency_problems(WORKSPACE)
         self.assertFalse(problems, "\n".join(problems))
+
+    def test_wonderland_members_depend_on_no_breenix_package(self):
+        missing, edges = breenix_owned_edges(WORKSPACE, BREENIX_OWNED)
+        self.assertEqual(missing, [], "Breenix-owned packages that are not members")
+        self.assertEqual(sorted(edges), [], "Wonderland members that depend on a Breenix package")
 
     def test_direct_libbreenix_path_is_rejected_in_each_spelling(self):
         # Cargo also accepts underscores in the 2021 edition's table names.

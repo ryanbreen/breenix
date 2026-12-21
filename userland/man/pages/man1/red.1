@@ -1,0 +1,25 @@
+.TH RED 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+red \- edit lines in restricted mode
+.SH SYNOPSIS
+.B red [OPTION]... [FILE]
+.SH DESCRIPTION
+Use ed commands without shell escapes or pathnames containing a slash.
+The restriction applies from startup.
+Use \-s for scripts, \-p TEXT for a prompt, and \-v for explanations.
+See ed(1) for the editing language and the remaining options.
+.SH OPTIONS
+.nf
+\-E, \-\-extended\-regexp
+\-G, \-\-traditional
+\-l, \-\-loose\-exit\-status
+\-p ARG, \-\-prompt ARG
+\-q, \-\-quiet, \-\-silent
+\-r, \-\-restricted
+\-s, \-\-script
+\-v, \-\-verbose
+\-\-strip\-trailing\-cr
+\-\-unsafe\-names
+\-h, \-\-help
+\-V, \-\-version
+.fi

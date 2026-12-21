@@ -1,0 +1,51 @@
+{
+  "format": 1,
+  "program": "bits",
+  "binary": "bits",
+  "cases": [
+    {
+      "id": "combine",
+      "argv": [
+        "-l",
+        "0xff",
+        "~1,6",
+        "&0x7f",
+        "^7"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "mask",
+      "argv": [
+        "-m",
+        "-w",
+        "16",
+        "0,4-6,18"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "binary",
+      "argv": [
+        "-b",
+        "2,9"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "group",
+      "argv": [
+        "-g",
+        "0,37"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "expand",
+      "argv": [
+        "-e"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

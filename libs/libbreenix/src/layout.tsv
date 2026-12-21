@@ -56,6 +56,17 @@ bin timeout usr/bin 0755 0
 bin chroot usr/bin 0755 0
 bin stdbuf usr/bin 0755 0
 bin setsid usr/bin 0755 0
+bin setpgid usr/bin 0755 0
+bin bits usr/bin 0755 0
+bin fadvise usr/bin 0755 0
+bin hardlink usr/bin 0755 0
+bin ipcmk usr/bin 0755 0
+bin isosize usr/sbin 0755 0
+bin lessecho usr/bin 0755 0
+bin lsclocks usr/bin 0755 0
+bin prlimit usr/bin 0755 0
+bin red bin 0755 0
+bin switch_root sbin 0755 0
 bin flock usr/bin 0755 0
 bin nice bin 0755 0
 bin kill bin 0755 0
@@ -187,6 +198,18 @@ bin sleep bin 0755 0
 bin test bin 0755 0
 bin arch bin 0755 0
 bin ar usr/bin 0755 0
+bin addr2line usr/bin 0755 0
+bin cxxfilt usr/bin 0755 0
+bin elfedit usr/bin 0755 0
+bin ldd usr/bin 0755 0
+bin m4 usr/bin 0755 0
+bin nm usr/bin 0755 0
+bin objcopy usr/bin 0755 0
+bin objdump usr/bin 0755 0
+bin ranlib usr/bin 0755 0
+bin readelf usr/bin 0755 0
+bin size usr/bin 0755 0
+bin strip usr/bin 0755 0
 bin groups bin 0755 0
 bin id bin 0755 0
 bin link bin 0755 0
@@ -301,6 +324,14 @@ bin dosfsck usr/sbin 0755 0
 bin dosfslabel usr/sbin 0755 0
 bin dumpe2fs usr/sbin 0755 0
 bin e2freefrag usr/sbin 0755 0
+bin debugfs usr/sbin 0755 0
+bin resize2fs usr/sbin 0755 0
+bin e2image usr/sbin 0755 0
+bin e2undo usr/sbin 0755 0
+bin badblocks usr/sbin 0755 0
+bin logsave usr/sbin 0755 0
+bin cfdisk usr/sbin 0755 0
+bin socat usr/bin 0755 0
 bin e2label usr/sbin 0755 0
 bin fatlabel usr/sbin 0755 0
 bin fsck-fat usr/sbin 0755 0
@@ -339,6 +370,15 @@ bin diff3 usr/bin 0755 0
 bin fincore usr/bin 0755 0
 bin file usr/bin 0755 0
 bin envsubst usr/bin 0755 0
+bin iconv usr/bin 0755 0
+bin locale usr/bin 0755 0
+bin localedef usr/bin 0755 0
+bin zic usr/sbin 0755 0
+bin zdump usr/bin 0755 0
+bin tzselect usr/bin 0755 0
+bin getfattr usr/bin 0755 0
+bin setfattr usr/bin 0755 0
+bin attr usr/bin 0755 0
 bin gettext usr/bin 0755 0
 bin ngettext usr/bin 0755 0
 bin ipcalc usr/bin 0755 0
@@ -417,6 +457,16 @@ bin deluser usr/sbin 0755 0
 bin delgroup usr/sbin 0755 0
 bin sudo usr/bin 4755 0
 bin crontab usr/bin 4755 0
+bin logrotate usr/sbin 0755 0
+bin anacron usr/sbin 0755 0
+bin cron usr/sbin 0755 0
+bin cronnext usr/bin 0755 0
+bin telinit sbin 0755 0
+bin tracepath usr/bin 0755 0
+bin clockdiff usr/bin 0755 0
+bin domainname bin 0755 0
+bin nisdomainname bin 0755 0
+bin ypdomainname bin 0755 0
 bin crond usr/sbin 0755 0
 bin logger usr/bin 0755 0
 bin run-parts usr/bin 0755 0
@@ -465,13 +515,15 @@ bin * usr/bin 0755 0
 # These are the names in userland/crates/bu/src/table.rs, kept off PATH. The programs
 # above stay the installed commands.
 links usr/libexec/breenix/bu bu blockdev findfs findmnt fsck-ext2 lsblk mount partprobe fsck.ext2
+links usr/libexec/breenix/bu bu debugfs resize2fs e2image e2undo badblocks logsave cfdisk socat
 links usr/libexec/breenix/bu bu tune2fs dumpe2fs e2label e2freefrag mklost-found fsck-fat dosfsck fsck-msdos fsck-vfat fatlabel dosfslabel mkfs-msdos mklost+found fsck.fat fsck.msdos fsck.vfat mkfs.msdos
 links usr/libexec/breenix/bu bu fdisk sfdisk mkfs-fat mkfs-vfat mkdosfs mke2fs mkfs-ext2 e2fsck mkfs.fat mkfs.vfat mkfs.ext2
 links usr/libexec/breenix/bu bu blkid fsck fsck-minix mkfs mkfs-minix mountpoint umount wipefs mkfs.minix fsck.minix
 links usr/libexec/breenix/bu bu mkpasswd useradd userdel usermod groupadd groupdel groupmod pwck grpck chage
 links usr/libexec/breenix/bu bu passwd chpasswd chsh chfn gpasswd newgrp sg vipw vigr adduser
+links usr/libexec/breenix/bu bu addr2line c++filt cxxfilt elfedit ldd m4 nm objcopy objdump ranlib readelf size strip
 links usr/libexec/breenix/bu bu [ adjtimex ar arch awk b2sum base32 base64 basename basenc bc
-links usr/libexec/breenix/bu bu bracket btest bunzip2 bzcat bzip2 cal cat chgrp chmod chown chroot
+links usr/libexec/breenix/bu bu bracket bunzip2 bzcat bzip2 cal cat chgrp chmod chown chroot
 links usr/libexec/breenix/bu bu chrt chvt cksum clear cmp column comm cp cpio cut date dc dd
 links usr/libexec/breenix/bu bu deallocvt df diff dir dircolors dirname dmesg dos2unix du dumpkeys
 links usr/libexec/breenix/bu bu echo ed egrep env ex expand expr false fbset fgconsole fgrep find
@@ -481,14 +533,16 @@ links usr/libexec/breenix/bu bu kbd_mode kill killall less link ln loadkeys logn
 links usr/libexec/breenix/bu bu lspci lsusb lzcat lzma lzop man md5sum mkdir mkfifo mknod mktemp more mv
 links usr/libexec/breenix/bu bu nice nl nohup nproc od openvt paste patch pgrep pidof pidwait pkill
 links usr/libexec/breenix/bu bu pmap printenv printf ps psh pstree pwd pwdx readlink realpath
-links usr/libexec/breenix/bu bu renice reset resize rev rm rmdir script scriptreplay sed seq setconsole
-links usr/libexec/breenix/bu bu setfont setkeycodes setlogcons setsid sha1sum sha224sum sha256sum
+links usr/libexec/breenix/bu bu renice reset resize rev rm rmdir script scriptreplay sed seq
+links usr/libexec/breenix/bu bu setfont setkeycodes setsid sha1sum sha224sum sha256sum
 links usr/libexec/breenix/bu bu sha384sum sha512sum showkey shuf sleep sort split stat stdbuf
 links usr/libexec/breenix/bu bu curl dig dnsdomainname ftp ftpd getent host inetd nc nslookup ntpd ping rdate sendmail ss telnet telnetd tftp tftpd traceroute wget whois
-links usr/libexec/breenix/bu bu init shutdown reboot halt poweroff killall5 watchdog
+links usr/libexec/breenix/bu bu shutdown reboot halt poweroff killall5 watchdog
+links usr/libexec/breenix/bu bu logrotate anacron cron cronnext telinit tracepath clockdiff domainname nisdomainname ypdomainname
 links usr/libexec/breenix/bu bu crond crontab klogd logger run-parts start-stop-daemon syslogd
 links usr/libexec/breenix/bu bu arp ifconfig ifdown ifup ip netstat route
 links usr/libexec/breenix/bu bu fallocate lslocks slabtop
+links usr/libexec/breenix/bu bu bits fadvise hardlink ipcmk isosize lessecho lsclocks prlimit red setpgid switch_root
 links usr/libexec/breenix/bu bu iostat irqtop lsirq pidstat prtstat pslog sa1 sa2 sadc sadf sar
 links usr/libexec/breenix/bu bu beep hexedit lesskey lsfd lsipc mpstat skill snice tload
 links usr/libexec/breenix/bu bu addgroup agetty delgroup deluser getty login runuser su sudo sulogin visudo vlock
@@ -502,6 +556,7 @@ links usr/libexec/breenix/bu bu col colrm factor gzexe hostid look mcookie
 links usr/libexec/breenix/bu bu pathchk sum tsort ul zforce znew
 links usr/libexec/breenix/bu bu csplit fmt namei numfmt pr ptx rename shred uuidgen whereis
 links usr/libexec/breenix/bu bu diff3 fincore ipcalc locate pv sdiff ts updatedb uuidparse
+links usr/libexec/breenix/bu bu iconv locale localedef zic zdump tzselect getfattr setfattr attr
 links usr/libexec/breenix/bu bu envsubst file gettext ngettext
 links usr/libexec/breenix/bu bu zip zipinfo funzip zipnote zipsplit
 links usr/libexec/breenix/bu bu zstd unzstd zstdcat zstdgrep zstdless

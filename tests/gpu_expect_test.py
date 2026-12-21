@@ -146,7 +146,7 @@ class GpuExpect(unittest.TestCase):
         manifest = json.loads((ROOT / "docs/suites/breengel.json").read_text())
         cases = {f"{cat['id']}/{case['id']}": case
                  for cat in manifest["categories"] for case in cat["cases"]}
-        self.assertEqual(len(cases), 401)
+        self.assertEqual(len(cases), 406)
         self.assertTrue(wanted <= cases.keys())
         for name, case in cases.items():
             with self.subTest(case=name):

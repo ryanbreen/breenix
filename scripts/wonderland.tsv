@@ -1,0 +1,24 @@
+# Where Breenix Wonderland ends and Breenix begins, for scripts/wonderland-import.py.
+# One row per line: kind, path, and note, separated by tabs.
+#   repository  Wonderland's public repository, recorded in userland/WONDERLAND.
+#   root        A directory Breenix imports from Wonderland. Every path under it is
+#               Wonderland's unless an owned or generated row names it.
+#   owned       Breenix's own file or package directory (ending in /) under a root. The
+#               import never writes it, and Wonderland must not contain it. Each owned
+#               package directory is a member in userland/Cargo.breenix.toml.
+#   generated   A file the import writes from Wonderland's copy and Breenix's overlay.
+repository	https://github.com/ryanbreen/wonderland	Breenix Wonderland, consumed at a pinned commit
+root	userland/	the commands, their crates, man pages, and suites
+root	libs/libvt/	the terminal emulator breplay plays records through
+owned	userland/bbench/	Breenix's benchmark rig
+owned	userland/bsshd/	Breenix's SSH server
+owned	userland/btest/	Breenix's guest test runner
+owned	userland/demos/	the demos' adapter
+owned	userland/init/	Breenix's PID 1
+owned	userland/setconsole/	Breenix console routing
+owned	userland/setlogcons/	Breenix console routing
+owned	userland/BUILD-TIMES.md	Breenix's guest build times
+owned	userland/Cargo.breenix.toml	Breenix's overlay: owned members and Breenix's profiles
+owned	userland/WONDERLAND	the pin: Wonderland's commit and the digest of the imported files
+generated	userland/Cargo.toml	Wonderland's manifest, with the overlay merged in
+generated	userland/Cargo.lock	cargo generate-lockfile --offline

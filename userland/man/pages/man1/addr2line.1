@@ -1,0 +1,57 @@
+.TH ADDR2LINE 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+addr2line \- map an ELF address to a source location
+.SH SYNOPSIS
+.B addr2line
+.RI [ OPTIONS ]
+.RI [ ADDRESS ...]
+.SH DESCRIPTION
+Supply hexadecimal addresses, symbol names, or symbols followed by a plus
+sign and an offset. Without arguments, enter one address per line on
+standard input. Each answer gives the source path and line number.
+An unknown path appears as two question marks. An unknown line appears as zero.
+.SH OPTIONS
+.TP
+.BR \-e " FILE, " \-\-exe= FILE
+Read FILE instead of a.out.
+.TP
+.BR \-j " NAME, " \-\-section= NAME
+Start counting at the beginning of section NAME.
+.TP
+.BR \-a ", " \-\-addresses
+Print each input address in hexadecimal.
+.TP
+.BR \-f ", " \-\-functions
+Include the function name when available.
+.TP
+.BR \-C ", " \-\-demangle [=STYLE]
+Decode Itanium C++ names with auto or gnu-v3.
+.TP
+.BR \-i ", " \-\-inlines
+Follow an inline call back through its enclosing functions.
+.TP
+.BR \-s ", " \-\-basenames
+Remove directories from file names.
+.TP
+.BR \-p ", " \-\-pretty\-print
+Keep the address, function, and location together on one line.
+.TP
+.BR \-b " FORMAT, " \-\-target= FORMAT
+Require elf64-little, elf64-littleaarch64, or elf64-x86-64.
+.TP
+.BR \-r ", " \-R
+Raise or restore the C++ nesting limit.
+.TP
+.BR \-H ", " \-V
+Print usage or the version.
+.SH LIMITS
+The reader handles little-endian ELF64 with embedded, uncompressed
+DWARF line programs. Function and inline ranges use contiguous PC intervals.
+Split debug files, range lists, and response files are unsupported.
+.SH EXAMPLES
+.EX
+addr2line -afCpi -e app 1200 1270
+addr2line -j .text -e item.o 4
+.EE
+.SH SEE ALSO
+c++filt(1), nm(1), readelf(1)

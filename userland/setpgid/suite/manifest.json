@@ -1,0 +1,26 @@
+{
+  "format": 1,
+  "program": "setpgid",
+  "binary": "setpgid",
+  "cases": [
+    {
+      "id": "execute",
+      "argv": [
+        "echo",
+        {
+          "hex": "61ff62"
+        }
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "foreground",
+      "argv": [
+        "-f",
+        "echo",
+        "hello"
+      ],
+      "source": "manual"
+    }
+  ]
+}

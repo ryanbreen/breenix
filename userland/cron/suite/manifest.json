@@ -1,0 +1,30 @@
+{
+  "format": 1,
+  "program": "cron",
+  "binary": "cron",
+  "cases": [
+    {
+      "id": "startup",
+      "argv": [
+        "-n",
+        "-i",
+        "-P",
+        "--spool",
+        "spool",
+        "--once",
+        "-L",
+        "0"
+      ],
+      "source": "manual",
+      "fixture": "startup"
+    },
+    {
+      "id": "foreground",
+      "argv": [
+        "-f",
+        "--once"
+      ],
+      "source": "manual"
+    }
+  ]
+}

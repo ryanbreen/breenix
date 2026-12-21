@@ -1,0 +1,39 @@
+{
+  "format": 1,
+  "program": "prlimit",
+  "binary": "prlimit",
+  "cases": [
+    {
+      "id": "query",
+      "argv": [
+        "-p",
+        "0",
+        "--nofile",
+        "--noheadings",
+        "--raw",
+        "-o",
+        "RESOURCE,UNITS"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "both",
+      "argv": [
+        "--core=0",
+        "--",
+        "echo",
+        {
+          "hex": "61ff62"
+        }
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "invalid",
+      "argv": [
+        "--nofile=9:3"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

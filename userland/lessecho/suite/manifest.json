@@ -1,0 +1,53 @@
+{
+  "format": 1,
+  "program": "lessecho",
+  "binary": "lessecho",
+  "cases": [
+    {
+      "id": "escape",
+      "argv": [
+        "-m ",
+        "-m*",
+        "-e!",
+        "a b",
+        "*"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "quoted",
+      "argv": [
+        "-a",
+        "-e-",
+        "-o[",
+        "-c]",
+        "a",
+        "two words"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "number",
+      "argv": [
+        "-n255",
+        "-f33",
+        {
+          "hex": "61ff62"
+        }
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "mixed",
+      "argv": [
+        "-e-",
+        "-n32",
+        "-p60",
+        "-d62",
+        "a b",
+        "c"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

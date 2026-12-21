@@ -1,0 +1,6 @@
+symbol.o  :
+section   size   addr
+.text   0x10    0x0
+Total   0x10
+
+

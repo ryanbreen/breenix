@@ -2,6 +2,7 @@
 name = "top"
 version = "0.1.5"
 edition.workspace = true
+license = "MIT OR Apache-2.0"
 publish.workspace = true
 
 [dependencies]
@@ -15,6 +16,5 @@ bu-screen = { path = "../crates/bu-screen" }
 bu-machine = { path = "../crates/bu-machine" }
 bu-sys = { path = "../crates/bu-sys" }
 
-[lints.rust]
-unsafe_code = "forbid"
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("breenix"))'] }
+[lints]
+workspace = true
