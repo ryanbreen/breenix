@@ -3,9 +3,11 @@
 
 Usage: selector.py [--base REF] [PATH...]
 
-Prints the names of the batteries to run, one per line, for the changed
-repository paths given as operands, or for `git diff --name-only REF...HEAD`
-with --base. The mapping:
+Prints the batteries to run, one per line, for the changed repository paths
+given as operands, or for `git diff --name-only REF...HEAD` with --base. Each
+line is the battery's name, a tab, and why it was picked: for each changed
+path that picks it, the path and the package or command that ties the path
+to the battery, separated by "; ". The mapping:
 
   userland/batteries/NAME/...        that battery
   userland/battery/...               every battery (the runner)
@@ -84,27 +86,57 @@ def dependents(name, workspace):
     return found
 
 
-def select(paths, workspace, batteries):
-    chosen = set()
+def listed(words):
+    """WORDS sorted and joined as a list in prose."""
+    words = sorted(words)
+    if len(words) < 3:
+        return " and ".join(words)
+    return ", ".join(words[:-1]) + ", and " + words[-1]
+
+
+def reasons(paths, workspace, batteries):
+    """Each selected battery and why: a line per changed path that picks it,
+    naming the path and the package or command that ties it to the battery."""
+    why = {}
+
+    def pick(names, reason):
+        for name in sorted(names):
+            if reason not in why.setdefault(name, []):
+                why[name].append(reason)
+
     with_fixture = {name for name, (_, fixture) in batteries.items() if fixture}
     for path in paths:
         parts = path.split("/")
         if parts[:2] == ["userland", "batteries"] and len(parts) > 3 and parts[2] in batteries:
-            chosen.add(parts[2])
+            pick([parts[2]], f"{path} is the battery's own file")
             continue
         package = owner(path, workspace) if parts[0] == "userland" else None
         if package is None:
             continue
         if package == "battery":
-            chosen |= set(batteries)
+            pick(batteries, f"{path} changes the runner")
             continue
         affected = dependents(package, workspace)
-        if affected & {"fixtured", "bu-fixture"}:
-            chosen |= with_fixture
-        if "psh" in affected:
-            chosen |= set(batteries)
-        chosen |= {name for name, (commands, _) in batteries.items() if commands & affected}
-    return sorted(chosen)
+        if package == "fixtured":
+            pick(with_fixture, f"{path} changes fixtured, the fixture server")
+        elif affected & {"fixtured", "bu-fixture"}:
+            pick(with_fixture, f"{path} changes {package}, which the fixture server uses")
+        if package == "psh":
+            pick(batteries, f"{path} changes psh, the step shell")
+        elif "psh" in affected:
+            pick(batteries, f"{path} changes {package}, which psh, the step shell, uses")
+        for name, (commands, _) in sorted(batteries.items()):
+            used = commands & affected
+            if package in used:
+                pick([name], f"{path} changes {package}, which the header names")
+            elif used:
+                verb = "uses" if len(used) == 1 else "use"
+                pick([name], f"{path} changes {package}, which {listed(used)} {verb}")
+    return why
+
+
+def select(paths, workspace, batteries):
+    return sorted(reasons(paths, workspace, batteries))
 
 
 def main(argv):
@@ -116,8 +148,8 @@ def main(argv):
         diff = subprocess.run(["git", "-C", str(ROOT), "diff", "--name-only", f"{args[1]}...HEAD"],
                               check=True, capture_output=True, text=True).stdout
         args = diff.split() + args[2:]
-    for name in select(args, packages(metadata()), headers()):
-        print(name)
+    for name, why in sorted(reasons(args, packages(metadata()), headers()).items()):
+        print(f"{name}\t{'; '.join(why)}")
     return 0
 
 

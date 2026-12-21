@@ -93,8 +93,12 @@ server selects the batteries with a fixture, and a file in a userland package
 selects the batteries whose header names a command depending on that package
 (the Cargo metadata closure; psh runs each step, so a package psh depends on
 selects each battery). A path outside the userland workspace selects no battery.
+Each line it prints is a battery, a tab, and why it was picked: each changed
+path that picks it, with the package or command that ties the two.
 
-    python3 userland/batteries/selector.py --base origin/main
+    $ python3 userland/batteries/selector.py userland/fmt/src/lib.rs
+    text-pipeline	userland/fmt/src/lib.rs changes fmt, which the header names
+    $ python3 userland/batteries/selector.py --base origin/main
 
 `coverage.tsv` lists each (command, option group) the steps use, counted
 against `tools/breplay/options.tsv`. Regenerate it after changing a battery:
