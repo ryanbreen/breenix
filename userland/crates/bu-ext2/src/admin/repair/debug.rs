@@ -122,19 +122,20 @@ impl Disk {
             mode & 4095,
             long(&b, 32)
         )?;
-        writeln!(
-            out,
-            "Generation: {}    Version: 0x{:08x}",
-            long(&b, 100),
-            long(&b, 36)
-        )?;
-        writeln!(
-            out,
-            "User: {:5}   Group: {:5}   Size: {}",
-            word(&b, 2),
-            word(&b, 24),
-            long(&b, 4)
-        )?;
+        let extra = if b.len() > 128 { word(&b, 128) } else { 0 };
+        if 128 + extra > b.len() {
+            return Err(bad());
+        }
+        write!(out, "Generation: {}    Version: 0x", long(&b, 100))?;
+        if extra >= 28 {
+            write!(out, "{:08x}:", long(&b, 152))?;
+        }
+        writeln!(out, "{:08x}", long(&b, 36))?;
+        write!(out, "User: {:5}   Group: {:5}", word(&b, 2), word(&b, 24))?;
+        if extra >= 32 {
+            write!(out, "   Project: {:5}", long(&b, 156))?;
+        }
+        writeln!(out, "   Size: {}", long(&b, 4))?;
         writeln!(
             out,
             "File ACL: {}\nLinks: {}   Blockcount: {}",
@@ -150,12 +151,26 @@ impl Disk {
             b[117]
         )?;
         let zone = zone();
-        for (key, at) in [("ctime", 12), ("atime", 8), ("mtime", 16)] {
+        for (key, at, sub) in [("ctime", 12, 132), ("atime", 8, 140), ("mtime", 16, 136), ("crtime", 144, 148)] {
+            if at + 4 > 128 + extra {
+                continue;
+            }
             let sec = long(&b, at);
-            let date = Timestamp::new(sec as i64, 0)
+            let mut seconds = sec as i64;
+            if sub + 4 <= 128 + extra {
+                let raw = long(&b, sub);
+                seconds = sec as i32 as i64 + (((raw & 3) as i64) << 32);
+                write!(out, "{key:>6}: 0x{sec:08x}:{raw:08x}")?;
+            } else {
+                write!(out, "{key}: 0x{sec:08x}")?;
+            }
+            let date = Timestamp::new(seconds, 0)
                 .and_then(|t| zone.format(t, "%a %b %e %T %Y"))
                 .map_err(|_| bad())?;
-            writeln!(out, "{key}: 0x{sec:08x} -- {date}")?;
+            writeln!(out, " -- {date}")?;
+        }
+        if b.len() > 128 {
+            writeln!(out, "Size of extra inode fields: {extra}")?;
         }
         if let Some(target) = self.fast_link(&b) {
             out.write_all(b"Fast link dest: \"")?;
@@ -163,13 +178,31 @@ impl Disk {
             return writeln!(out, "\"");
         }
         let blocks = self.pointers(f, &b)?;
-        let list: Vec<_> = blocks
-            .iter()
-            .enumerate()
-            .filter(|(_, v)| **v > 0)
-            .map(|(i, b)| format!("({i}):{b}"))
-            .collect();
-        writeln!(out, "BLOCKS:\n{}\nTOTAL: {}\n", list.join(", "), list.len())
+        let mut list = Vec::new();
+        let mut total = 0;
+        let mut i = 0;
+        while i < blocks.len() {
+            if i == 12 && long(&b, 88) != 0 {
+                list.push(format!("(IND):{}", long(&b, 88)));
+                total += 1;
+            }
+            let start = i;
+            i += 1;
+            if blocks[start] == 0 {
+                continue;
+            }
+            while i < blocks.len() && i != 12 && blocks[i] == blocks[i - 1] + 1 {
+                i += 1;
+            }
+            total += i - start;
+            let end = i - 1;
+            list.push(if start == end {
+                format!("({start}):{}", blocks[start])
+            } else {
+                format!("({start}-{end}):{}-{}", blocks[start], blocks[end])
+            });
+        }
+        writeln!(out, "BLOCKS:\n{}\nTOTAL: {total}\n", list.join(", "))
     }
 }
 

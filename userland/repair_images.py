@@ -36,6 +36,26 @@ class Repair(unittest.TestCase):
         self.assertEqual((self.root / "dest").read_bytes(), b"target")
         self.assertEqual(self.command("debugfs", "-R", "blocks <11>", "disk"), b"\n")
 
+    def test_indirect_stat(self):
+        image = bytearray(self.original)
+        image[1112:1114] = (256).to_bytes(2, "little")
+        inode = 5 * 1024 + 2 * 256
+        image[inode:inode + 8] = bytes.fromhex("a481000000500000")
+        image[inode + 128] = 32
+        image[inode + 156] = 7
+        for i in range(13):
+            pos = inode + 40 + i * 4
+            image[pos] = 8 + i
+        for i in range(8):
+            image[20 * 1024 + i * 4] = 21 + i
+        self.disk.write_bytes(image)
+        stat = self.command("debugfs", "-R", "stat <3>", "disk")
+        self.assertIn(b"Version: 0x00000000:00000000", stat)
+        self.assertIn(b"Project:     7", stat)
+        self.assertIn(b"crtime: 0x00000000:00000000", stat)
+        self.assertIn(b"Size of extra inode fields: 32", stat)
+        self.assertIn(b"(0-11):8-19, (IND):20, (12-19):21-28\nTOTAL: 21", stat)
+
     def test_undo_and_mismatch(self):
         self.command("debugfs", "-w", "-z", "log", "-R", b"set_super_value volume_name A\xff", "disk")
         changed = self.disk.read_bytes()
