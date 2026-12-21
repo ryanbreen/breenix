@@ -63,7 +63,7 @@ impl Ring {
         }
     }
 
-    fn push(&self, byte: u8) {
+    fn put(&self, byte: u8) {
         let sequence = self.sequence.load(Ordering::Relaxed);
         self.sequence.store(sequence.wrapping_add(1), Ordering::SeqCst);
         let tail = self.tail.load(Ordering::Relaxed);
@@ -128,8 +128,8 @@ pub fn capture_byte(byte: u8) {
     if !is_ready() {
         return;
     }
-    LOG.push(byte);
-    VIEW.push(byte);
+    LOG.put(byte);
+    VIEW.put(byte);
 }
 
 /// Capture a byte of a debug record: into `/proc/kmsg`'s ring only. The
@@ -142,7 +142,7 @@ pub fn capture_debug_byte(byte: u8) {
     if !is_ready() {
         return;
     }
-    LOG.push(byte);
+    LOG.put(byte);
 }
 
 /// Held by whoever captures through `capture_bytes` or `capture_fmt`: x86 has

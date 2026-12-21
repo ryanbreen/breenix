@@ -413,15 +413,21 @@ fn put<P: Port, const TEE: bool>(writer: P::Writer, byte: u8, ownership: &mut Ow
     held
 }
 
-/// Write `bytes` until one is refused, then report whether all went.
-fn put_all<P: Port, const TEE: bool>(
+/// Write a record's lead (`\r\n` or nothing) until a byte is refused, then
+/// report whether all went. A lead ends another writer's open line, which the
+/// kernel log view holds as well, so it is captured as an ordinary byte
+/// whatever class this owner gave its own record (DEV-587).
+fn put_lead<P: Port, const TEE: bool>(
     writer: P::Writer,
-    bytes: &[u8],
+    lead: &[u8],
     ownership: &mut Ownership<P>,
 ) -> bool {
-    bytes
+    let debug = core::mem::replace(&mut ownership.debug, false);
+    let all = lead
         .iter()
-        .all(|&byte| put::<P, TEE>(writer, byte, ownership))
+        .all(|&byte| put::<P, TEE>(writer, byte, ownership));
+    ownership.debug = debug;
+    all
 }
 
 /// The byte counts when an owner began writing a record.
@@ -524,7 +530,7 @@ pub fn write<P: Port, const TEE: bool>(
         } else {
             b""
         };
-        if !put_all::<P, TEE>(writer, lead, ownership) {
+        if !put_lead::<P, TEE>(writer, lead, ownership) {
             ownership.regain();
             ownership.boundary = false;
             // A late CR from the lost lead can leave our own line open.
@@ -557,7 +563,7 @@ pub fn write<P: Port, const TEE: bool>(
                 } else {
                     P::lead(writer, &bytes[index..])
                 };
-                if put_all::<P, TEE>(writer, lead, ownership) {
+                if put_lead::<P, TEE>(writer, lead, ownership) {
                     break;
                 }
                 ownership.regain();

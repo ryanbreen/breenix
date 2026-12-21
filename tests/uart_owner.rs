@@ -477,6 +477,27 @@ fn a_debug_record_is_captured_as_one_and_the_next_record_is_not() {
     assert_eq!(&*WIRE.lock().unwrap(), b"census\ninfo\n");
 }
 
+/// The `\r\n` a debug record writes ahead of itself ends another writer's open
+/// line, which the log view holds too, so it is captured as an ordinary byte:
+/// the view's next record starts a line of its own.
+#[test]
+fn a_debug_record_ends_an_open_ordinary_line_in_the_view() {
+    let _one = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    WIRE.lock().unwrap().clear();
+    CAPTURED.lock().unwrap().clear();
+    DEBUG_CAPTURED.lock().unwrap().clear();
+    OPEN.store(0, Ordering::Relaxed);
+    uart_owner::write::<Test, true>(2, b"part", Kind::Plain, &mut Ownership::acquire());
+    let mut owner = Ownership::<Test>::acquire();
+    owner.capture_debug(true);
+    uart_owner::write::<Test, true>(1, b"census\n", Kind::Line, &mut owner);
+    drop(owner);
+    uart_owner::write::<Test, true>(1, b"info\n", Kind::Line, &mut Ownership::acquire());
+    assert_eq!(&*WIRE.lock().unwrap(), b"part\r\ncensus\ninfo\n");
+    assert_eq!(&*DEBUG_CAPTURED.lock().unwrap(), b"census\n");
+    assert_eq!(&*CAPTURED.lock().unwrap(), b"part\r\ninfo\n");
+}
+
 /// `capture_owned` (F4's exit lines) shares the capture exclusion: while a
 /// stalled CPU is in the capture rings, a CPU that skipped its ticket is
 /// refused whole and captures no byte; once the rings are free the same
