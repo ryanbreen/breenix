@@ -156,7 +156,8 @@ impl Settings {
         }
     }
 
-    /// The host key files: -h, else HostKey, else none (the default key).
+    /// The host key files: -h, else HostKey, else an empty list (the
+    /// default key).
     pub fn key_files(&self) -> &[PathBuf] {
         if self.command_keys.is_empty() {
             &self.host_keys
@@ -467,8 +468,8 @@ pub fn parse(settings: &mut Settings, path: &Path, text: &[u8]) -> Result<(), Ex
             b"hostkey" => settings
                 .host_keys
                 .push(PathBuf::from(OsString::from_vec(value.to_vec()))),
-            // Root never logs in, and no password is ever accepted, whatever
-            // these say; each value is still checked.
+            // These settings cannot let root log in or offer a password
+            // method, which the server lacks; each value is still checked.
             b"permitrootlogin" => {
                 if !matches!(
                     value,

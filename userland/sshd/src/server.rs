@@ -217,8 +217,9 @@ fn enter_account(account: &Account, term: Option<&str>) -> Result<Vec<CString>, 
 
 /// Leave the foreground: the parent exits once the listener is bound and
 /// the host key is ready, and the server continues in a new session at /,
-/// with /dev/null for its standard input, output, and error, so it holds
-/// none of its starter's files open and a closed reader cannot stop it.
+/// with /dev/null for its standard input, output, and error, so it keeps
+/// its starter's pipes and terminal open no longer, and a closed reader
+/// cannot stop it.
 fn detach() -> Result<(), Exit> {
     let null = std::fs::OpenOptions::new()
         .read(true)

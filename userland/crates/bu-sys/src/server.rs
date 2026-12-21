@@ -29,8 +29,8 @@ fn c_path(path: &Path) -> io::Result<CString> {
 /// Close `file` and report the error close(2) returns, which dropping it
 /// discards.
 pub fn close_checked(file: File) -> io::Result<()> {
-    // SAFETY: into_raw_fd hands over the only owner of the descriptor, and
-    // nothing uses it after this call.
+    // SAFETY: into_raw_fd consumes the File that owned the descriptor, so
+    // the descriptor has no other owner to use or close it after this call.
     checked(unsafe { close(file.into_raw_fd()) })
 }
 
@@ -53,8 +53,8 @@ pub fn set_path_times(path: &Path, accessed: i64, modified: i64) -> io::Result<(
     checked(unsafe { utime(path.as_ptr(), &times) })
 }
 
-/// Rename `old` to `new`, refusing with an error when `new` exists. A system
-/// without such a rename refuses every rename instead of replacing.
+/// Rename `old` to `new`, refusing with an error when `new` exists. On a
+/// system without such a rename it returns Unsupported instead of replacing.
 pub fn rename_exclusive(old: &Path, new: &Path) -> io::Result<()> {
     rename_no_replace(&c_path(old)?, &c_path(new)?)
 }

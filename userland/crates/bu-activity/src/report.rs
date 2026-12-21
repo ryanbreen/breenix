@@ -417,7 +417,8 @@ impl<'a, W: Write> Printer<'a, W> {
         }
     }
     /// The system that recorded the latest sample. Restart and comment
-    /// records carry none, and a file with no recorded system names this one.
+    /// records do not name one, and a file with no recorded system names
+    /// this one.
     fn system(&mut self, r: &Record) -> Result<System> {
         if let Some(s) = r.system() {
             self.recorded = Some(s)
@@ -891,8 +892,8 @@ fn heading(
     Ok(())
 }
 fn summarize(o: &Args, path: &Path, now: u64) -> Result<()> {
-    // A day with no activity file has nothing to summarize: sa2 then writes
-    // no report and succeeds, as the reference does.
+    // A day with no activity file leaves sa2 no samples to summarize: it
+    // then writes no report and succeeds, as the reference does.
     if !path.exists() {
         return Ok(());
     }

@@ -1,6 +1,7 @@
 //! sshd(8), the SSH server.
 //!
-//! The command line and sshd_config(5) are read on every system, and `-t`
+//! The command line and sshd_config(5) are read on macOS, Linux, and
+//! Breenix, and `-t`
 //! checks them and the host keys there. Serving connections needs Breenix,
 //! whose SSH transport, accounts, and terminals the server uses
 //! (`server.rs`); elsewhere sshd stops after the check with a diagnostic.

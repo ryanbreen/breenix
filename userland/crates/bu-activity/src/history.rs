@@ -60,7 +60,8 @@ impl Record {
         self.fields.get(key).map_or(&[], Vec::as_slice)
     }
     /// The system that took the sample, which a replay reports instead of
-    /// the system reading the file. Older samples carry none.
+    /// the system reading the file. Samples written before this field
+    /// existed return no system.
     pub fn system(&self) -> Option<System> {
         let mut parts = self.fields.get(SYSTEM)?.split(|&b| b == 0);
         let system = [(); 4].map(|_| parts.next().map(<[u8]>::to_vec));

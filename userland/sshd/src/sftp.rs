@@ -400,7 +400,7 @@ fn read_directory(entries: &mut ReadDir) -> io::Result<Reply> {
 /// line is only for display, and clients print it as it comes, so control
 /// bytes show as ? (as ls shows them on a terminal): a name cannot send
 /// escape sequences to the terminal of whoever lists its directory. The
-/// reply's file name field keeps every byte.
+/// reply's file name field keeps the name's bytes unchanged.
 fn long_name(name: &[u8], metadata: &Metadata) -> Vec<u8> {
     let mode = metadata.mode();
     let mut permissions = String::from(match mode & 0o170000 {

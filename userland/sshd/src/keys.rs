@@ -1,5 +1,6 @@
 //! Host key files: unencrypted Ed25519 keys in the OpenSSH private-key
-//! format. Every system checks the file's permissions and structure; on
+//! format. macOS, Linux, and Breenix check the file's permissions and
+//! structure; on
 //! Breenix the server also derives the public key from the seed and checks
 //! that it matches (`libbreenix::ssh::keys::HostKey::from_openssh`).
 use crate::{config::Settings, log, Exit};
@@ -212,8 +213,8 @@ fn load_serving(path: PathBuf) -> Option<Key> {
         unable(&path, Some(reason));
         return None;
     }
-    // Room for the whole file, so reading never leaves an unwiped copy of
-    // the key behind in a reallocated buffer.
+    // Room for the file at its checked size, so reading it does not grow
+    // the buffer and leave an unwiped copy of the key behind.
     let size = usize::try_from(metadata.len()).unwrap_or(0);
     let mut key = Key {
         path,
