@@ -69,6 +69,15 @@ class Repair(unittest.TestCase):
                          b" 2  (12) .    2  (12) ..    2  (20) lost+found    2  (12) file   \n"
                          b" 2  (12) link    2  (956) sub   \n")
 
+    def test_request_error(self):
+        for args, script in [(["-R", "stat /missing"], b""),
+                             (["-w", "-f", "-"], b"ssv volume_name NEW\nstat /missing\ntesti <2>\n")]:
+            p = subprocess.run([TOOLS / "debugfs", *args, self.disk], input=script, capture_output=True)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertTrue(p.stderr.endswith(b"/missing: File not found by ext2_lookup \n"))
+        self.assertIn(b"Inode 2 is marked in use", p.stdout)
+        self.assertEqual(self.disk.read_bytes()[1144:1148], b"NEW\0")
+
     def test_undo_and_mismatch(self):
         self.command("debugfs", "-w", "-z", "log", "-R", b"set_super_value volume_name A\xff", "disk")
         changed = self.disk.read_bytes()

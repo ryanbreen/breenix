@@ -92,20 +92,25 @@ impl Disk {
         }
         Ok(result)
     }
-    fn resolve(&self, f: &mut File, cwd: usize, s: &[u8]) -> Result<usize> {
+    fn resolve(&self, f: &mut File, cwd: usize, s: &[u8]) -> Result<Option<usize>> {
         if let Some(ino) = s.strip_prefix(b"<").and_then(|s| s.strip_suffix(b">")) {
-            return num(ino);
+            return num(ino).map(Some);
         }
         let mut n = if s.starts_with(b"/") { 2 } else { cwd };
         for name in s.split(|&v| v == b'/').filter(|v| !v.is_empty()) {
-            n = self
+            let Some((ino, _, _)) = self
                 .entries(f, n)?
                 .into_iter()
                 .find(|(_, v, _)| v == name)
-                .ok_or_else(|| Error::other("file not found"))?
-                .0;
+            else {
+                let mut err = io::stderr().lock();
+                err.write_all(s)?;
+                writeln!(err, ": File not found by ext2_lookup ")?;
+                return Ok(None);
+            };
+            n = ino;
         }
-        Ok(n)
+        Ok(Some(n))
     }
     fn stat(&self, f: &mut File, n: usize, out: &mut impl Write) -> Result<()> {
         let b = self.inode(f, n)?;
@@ -240,7 +245,7 @@ impl Session {
             }
             b"cd"=>{
                 let path=arg(0)?;
-                let n=d.resolve(f,self.cwd,path)?;
+                let Some(n)=d.resolve(f,self.cwd,path)? else{return Ok(true)};
                 if word(&d.inode(f,n)?,0)>>12!=4{return Err(bad())}
                 self.cwd=n;
                 if path.starts_with(b"/"){self.path.clear()}else if !self.path.ends_with(b"/"){self.path.push(b'/')}
@@ -248,7 +253,7 @@ impl Session {
             }
             b"ls"=>{
                 let path=rest.iter().find(|s|!s.starts_with(b"-")).copied().unwrap_or(b"");
-                let n=d.resolve(f,self.cwd,path)?;
+                let Some(n)=d.resolve(f,self.cwd,path)? else{return Ok(true)};
                 let mut column=0;
                 for (ino,name,rec) in d.entries(f,n)?{
                     if rest.contains(&b"-p".as_slice()){
@@ -276,7 +281,7 @@ impl Session {
             }
             b"stats"|b"show_super_stats"=>{d.header(out)?;if !rest.contains(&b"-h".as_slice()){d.groups(f,out,false,false)?}}
             b"stat"|b"cat"|b"dump"|b"blocks"|b"testi"|b"set_inode_field"|b"sif"=>{
-                let n=d.resolve(f,self.cwd,arg(0)?)?;
+                let Some(n)=d.resolve(f,self.cwd,arg(0)?)? else{return Ok(true)};
                 let b=d.inode(f,n)?;
                 match cmd {
                     b"stat"=>d.stat(f,n,out)?,
@@ -355,8 +360,17 @@ pub(super) fn run(d: &mut Disk, f: &mut File, p: &Parsed<'_>, out: &mut impl Wri
         writable: flag(p, "w") && !flag(p, "c"),
         changes: undo::Changes::new(),
     };
+    let mut execute = |line: &[u8], out: &mut _| {
+        match session.request(d, f, line, out) {
+            Err(e) if e.kind() == io::ErrorKind::Other && e.raw_os_error().is_none() => {
+                writeln!(io::stderr(), "debugfs: {e}")?;
+                Ok(true)
+            }
+            result => result,
+        }
+    };
     if let Some(request) = value(p, "R") {
-        session.request(d, f, request.as_bytes(), out)?;
+        execute(request.as_bytes(), out)?;
     } else {
         let script = value(p, "f");
         let input: Box<dyn Read> = match script {
@@ -377,7 +391,7 @@ pub(super) fn run(d: &mut Disk, f: &mut File, p: &Parsed<'_>, out: &mut impl Wri
                 write!(out, "debugfs: ")?;
                 out.write_all(&line)?
             }
-            if !session.request(d, f, &line, out)? {
+            if !execute(&line, out)? {
                 break;
             }
         }
