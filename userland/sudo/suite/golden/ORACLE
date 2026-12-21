@@ -1,0 +1,13 @@
+as-user	sha256:494e035ff993e1670bcd8463f95d8bcb33e77a5a7d4599b6c1ef0d2dd63a8e1c sudo	sudo 1.9.16p2-3+deb13u5
+as-group	sha256:494e035ff993e1670bcd8463f95d8bcb33e77a5a7d4599b6c1ef0d2dd63a8e1c sudo	sudo 1.9.16p2-3+deb13u5
+login-shell	sha256:494e035ff993e1670bcd8463f95d8bcb33e77a5a7d4599b6c1ef0d2dd63a8e1c sudo	sudo 1.9.16p2-3+deb13u5
+shell	sha256:494e035ff993e1670bcd8463f95d8bcb33e77a5a7d4599b6c1ef0d2dd63a8e1c sudo	sudo 1.9.16p2-3+deb13u5
+list-command	sha256:494e035ff993e1670bcd8463f95d8bcb33e77a5a7d4599b6c1ef0d2dd63a8e1c sudo	sudo 1.9.16p2-3+deb13u5
+validate	sha256:494e035ff993e1670bcd8463f95d8bcb33e77a5a7d4599b6c1ef0d2dd63a8e1c sudo	sudo 1.9.16p2-3+deb13u5
+reset	sha256:494e035ff993e1670bcd8463f95d8bcb33e77a5a7d4599b6c1ef0d2dd63a8e1c sudo	sudo 1.9.16p2-3+deb13u5
+remove	sha256:494e035ff993e1670bcd8463f95d8bcb33e77a5a7d4599b6c1ef0d2dd63a8e1c sudo	sudo 1.9.16p2-3+deb13u5
+non-interactive	sha256:494e035ff993e1670bcd8463f95d8bcb33e77a5a7d4599b6c1ef0d2dd63a8e1c sudo	sudo 1.9.16p2-3+deb13u5
+preserve-env	sha256:494e035ff993e1670bcd8463f95d8bcb33e77a5a7d4599b6c1ef0d2dd63a8e1c sudo	sudo 1.9.16p2-3+deb13u5
+set-home	sha256:494e035ff993e1670bcd8463f95d8bcb33e77a5a7d4599b6c1ef0d2dd63a8e1c sudo	sudo 1.9.16p2-3+deb13u5
+stdin-password	sha256:494e035ff993e1670bcd8463f95d8bcb33e77a5a7d4599b6c1ef0d2dd63a8e1c sudo	sudo 1.9.16p2-3+deb13u5
+background	sha256:494e035ff993e1670bcd8463f95d8bcb33e77a5a7d4599b6c1ef0d2dd63a8e1c sudo	sudo 1.9.16p2-3+deb13u5

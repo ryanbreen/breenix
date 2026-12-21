@@ -332,6 +332,20 @@ fn defaults_apply_in_order() {
     assert_eq!(d.shown[2], b"env_keep+=\"EDITOR A_*\"");
 }
 
+/// The Defaults lines of a distribution's stock sudoers read, and use_pty is
+/// honored; a setting this sudo does not know still refuses the file.
+#[test]
+fn a_distribution_policy_reads() {
+    let rules = policy(
+        "Defaults\tenv_reset\nDefaults\tmail_badpass\n\
+         Defaults\tsecure_path=\"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\"\n\
+         Defaults\tuse_pty\nroot\tALL=(ALL:ALL) ALL\n",
+    );
+    assert!(rules.defaults.use_pty && rules.defaults.mail_badpass);
+    assert!(!policy("root ALL=(ALL:ALL) ALL\n").defaults.use_pty);
+    assert!(read(b"Defaults insults\n").is_err());
+}
+
 /// The first matching rule decided in the old policy, and without one there
 /// was no grant.
 #[test]

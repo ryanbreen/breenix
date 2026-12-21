@@ -26,6 +26,11 @@ pub struct Defaults {
     /// Minutes. At 0 sudo asks each time, and a negative number has no end.
     pub timestamp_timeout: f64,
     pub passwd_tries: u32,
+    /// From a terminal, run the command on a pseudoterminal of its own.
+    pub use_pty: bool,
+    /// Accepted for the sudoers files distributions ship. This sudo sends no
+    /// mail; a wrong password goes to the auth log either way.
+    pub mail_badpass: bool,
     /// The global entries as a listing shows them, in order.
     pub shown: Vec<Vec<u8>>,
 }
@@ -41,6 +46,8 @@ impl Default for Defaults {
             editor: b"/bin/vi".to_vec(),
             timestamp_timeout: 5.0,
             passwd_tries: 3,
+            use_pty: false,
+            mail_badpass: false,
             shown: Vec::new(),
         }
     }
@@ -65,6 +72,8 @@ impl Defaults {
             "env_reset" => Some(&mut self.env_reset),
             "env_editor" => Some(&mut self.env_editor),
             "setenv" => Some(&mut self.setenv),
+            "use_pty" => Some(&mut self.use_pty),
+            "mail_badpass" => Some(&mut self.mail_badpass),
             _ => None,
         };
         let shown = show(name, on, value.as_ref());

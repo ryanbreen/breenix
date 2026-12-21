@@ -8,7 +8,10 @@
       "argv": [
         "--bad"
       ],
-      "source": "manual"
+      "source": "manual",
+      "env": {
+        "BTEST_ROOT": "1"
+      }
     },
     {
       "id": "unknown-option-bytes",
@@ -17,28 +20,40 @@
           "hex": "2d2dff"
         }
       ],
-      "source": "manual"
+      "source": "manual",
+      "env": {
+        "BTEST_ROOT": "1"
+      }
     },
     {
       "id": "help-short",
       "argv": [
         "-h"
       ],
-      "source": "manual"
+      "source": "manual",
+      "env": {
+        "BTEST_ROOT": "1"
+      }
     },
     {
       "id": "version",
       "argv": [
         "-V"
       ],
-      "source": "manual"
+      "source": "manual",
+      "env": {
+        "BTEST_ROOT": "1"
+      }
     },
     {
       "id": "no-command",
       "argv": [
         "-n"
       ],
-      "source": "manual"
+      "source": "manual",
+      "env": {
+        "BTEST_ROOT": "1"
+      }
     },
     {
       "id": "both-shells",
@@ -46,7 +61,10 @@
         "-i",
         "-s"
       ],
-      "source": "manual"
+      "source": "manual",
+      "env": {
+        "BTEST_ROOT": "1"
+      }
     },
     {
       "id": "login-keeps-nothing",
@@ -54,7 +72,10 @@
         "-i",
         "-E"
       ],
-      "source": "manual"
+      "source": "manual",
+      "env": {
+        "BTEST_ROOT": "1"
+      }
     },
     {
       "id": "one-user-only",
@@ -65,7 +86,10 @@
         "b",
         "true"
       ],
-      "source": "manual"
+      "source": "manual",
+      "env": {
+        "BTEST_ROOT": "1"
+      }
     },
     {
       "id": "remove-takes-no-command",
@@ -73,7 +97,10 @@
         "-K",
         "true"
       ],
-      "source": "manual"
+      "source": "manual",
+      "env": {
+        "BTEST_ROOT": "1"
+      }
     },
     {
       "id": "validate-takes-no-command",
@@ -81,7 +108,10 @@
         "-v",
         "true"
       ],
-      "source": "manual"
+      "source": "manual",
+      "env": {
+        "BTEST_ROOT": "1"
+      }
     },
     {
       "id": "list-or-validate",
@@ -89,7 +119,10 @@
         "-l",
         "-v"
       ],
-      "source": "manual"
+      "source": "manual",
+      "env": {
+        "BTEST_ROOT": "1"
+      }
     },
     {
       "id": "other-user-lists",
@@ -98,7 +131,10 @@
         "a",
         "true"
       ],
-      "source": "manual"
+      "source": "manual",
+      "env": {
+        "BTEST_ROOT": "1"
+      }
     },
     {
       "id": "host-lists",
@@ -107,7 +143,10 @@
         "box",
         "true"
       ],
-      "source": "manual"
+      "source": "manual",
+      "env": {
+        "BTEST_ROOT": "1"
+      }
     },
     {
       "id": "refuses-edit",
@@ -115,7 +154,10 @@
         "-e",
         "file"
       ],
-      "source": "manual"
+      "source": "manual",
+      "env": {
+        "BTEST_ROOT": "1"
+      }
     },
     {
       "id": "refuses-askpass",
@@ -123,7 +165,10 @@
         "-A",
         "true"
       ],
-      "source": "manual"
+      "source": "manual",
+      "env": {
+        "BTEST_ROOT": "1"
+      }
     },
     {
       "id": "refuses-close-from",
@@ -132,7 +177,10 @@
         "5",
         "true"
       ],
-      "source": "manual"
+      "source": "manual",
+      "env": {
+        "BTEST_ROOT": "1"
+      }
     },
     {
       "id": "refuses-chdir",
@@ -141,7 +189,10 @@
         "/",
         "true"
       ],
-      "source": "manual"
+      "source": "manual",
+      "env": {
+        "BTEST_ROOT": "1"
+      }
     },
     {
       "id": "refuses-chroot",
@@ -150,7 +201,10 @@
         "/",
         "true"
       ],
-      "source": "manual"
+      "source": "manual",
+      "env": {
+        "BTEST_ROOT": "1"
+      }
     },
     {
       "id": "refuses-timeout",
@@ -159,16 +213,163 @@
         "5",
         "true"
       ],
-      "source": "manual"
+      "source": "manual",
+      "env": {
+        "BTEST_ROOT": "1"
+      }
     },
     {
-      "id": "no-set-id",
+      "id": "as-user",
+      "argv": [
+        "-u",
+        "nobody",
+        "id",
+        "-un"
+      ],
+      "source": "gnu",
+      "env": {
+        "BTEST_ROOT": "1"
+      }
+    },
+    {
+      "id": "as-group",
+      "argv": [
+        "-g",
+        "adm",
+        "id",
+        "-gn"
+      ],
+      "source": "gnu",
+      "env": {
+        "BTEST_ROOT": "1"
+      }
+    },
+    {
+      "id": "login-shell",
+      "argv": [
+        "-i",
+        "id",
+        "-un"
+      ],
+      "source": "gnu",
+      "env": {
+        "BTEST_ROOT": "1"
+      }
+    },
+    {
+      "id": "shell",
+      "argv": [
+        "-s",
+        "id",
+        "-un"
+      ],
+      "source": "gnu",
+      "env": {
+        "BTEST_ROOT": "1"
+      }
+    },
+    {
+      "id": "list-command",
+      "argv": [
+        "-l",
+        "true"
+      ],
+      "source": "gnu",
+      "env": {
+        "BTEST_ROOT": "1"
+      }
+    },
+    {
+      "id": "validate",
+      "argv": [
+        "-v"
+      ],
+      "source": "gnu",
+      "env": {
+        "BTEST_ROOT": "1"
+      }
+    },
+    {
+      "id": "reset",
+      "argv": [
+        "-k",
+        "true"
+      ],
+      "source": "gnu",
+      "env": {
+        "BTEST_ROOT": "1"
+      }
+    },
+    {
+      "id": "remove",
+      "argv": [
+        "-K"
+      ],
+      "source": "gnu",
+      "env": {
+        "BTEST_ROOT": "1"
+      }
+    },
+    {
+      "id": "non-interactive",
       "argv": [
         "-n",
         "true"
       ],
-      "source": "manual"
+      "source": "gnu",
+      "env": {
+        "BTEST_ROOT": "1"
+      }
+    },
+    {
+      "id": "preserve-env",
+      "argv": [
+        "-E",
+        "sh",
+        "-c",
+        "echo $FOO"
+      ],
+      "source": "gnu",
+      "env": {
+        "BTEST_ROOT": "1",
+        "FOO": "kept"
+      }
+    },
+    {
+      "id": "set-home",
+      "argv": [
+        "-H",
+        "sh",
+        "-c",
+        "echo $HOME"
+      ],
+      "source": "gnu",
+      "env": {
+        "BTEST_ROOT": "1"
+      }
+    },
+    {
+      "id": "stdin-password",
+      "argv": [
+        "-S",
+        "true"
+      ],
+      "source": "gnu",
+      "env": {
+        "BTEST_ROOT": "1"
+      }
+    },
+    {
+      "id": "background",
+      "argv": [
+        "-b",
+        "true"
+      ],
+      "source": "gnu",
+      "env": {
+        "BTEST_ROOT": "1"
+      }
     }
   ],
-  "provenance": "sudo(8) and sudoers(5). Everything behind the command line needs the set-user-ID bit, which a build lacks. The users suite and sudo/tests/policy.py cover it."
+  "provenance": "sudo(8) and sudoers(5). The suite runs as root. The gnu cases come from the reference through bcapture. The manual cases are usage errors and the options this sudo refuses; the users suite and sudo/tests/policy.py cover the rest."
 }

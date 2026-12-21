@@ -518,6 +518,15 @@ impl Call<'_> {
             args,
             greet: None,
         };
+        // sudoers(5) use_pty: from a terminal, the command gets a
+        // pseudoterminal of its own, so it cannot push input into the
+        // caller's. A background command keeps the plain path.
+        if self.policy.defaults.use_pty
+            && !request.background
+            && bu_sys::isatty(io::stdin().as_fd())
+        {
+            return Ok(start.run(Session::Pty));
+        }
         // This returns only when the command could not start.
         start.run(Session::Same);
         Ok(1)

@@ -70,6 +70,12 @@ Directories separated by colons. sudo looks for commands there, and gives comman
 .B setenv
 Let every caller choose the environment, as the SETENV tag does. Off by default.
 .TP
+.B use_pty
+When sudo runs on a terminal, run the command on a pseudoterminal of its own, so that it cannot push input into the caller's terminal. Not with \-b. Off by default.
+.TP
+.B mail_badpass
+Accepted, for the sudoers files that distributions ship. This sudo sends no mail; a wrong password goes to the authentication log either way.
+.TP
 .B timestamp_timeout
 The minutes for which a password is remembered. A fraction such as 2.5 is possible. 0 asks every time, and a negative number remembers until the system restarts. The default is 5.
 .TP
