@@ -83,7 +83,10 @@ fn apply(t: &mut App, entries: &[&str], tick: bool) -> Result<Tree, String> {
         if i != 0 {
             t.key(TAB, &[])?;
         }
-        t.type_text(entry)?;
+        // An empty field is one left untyped; the harness types no empty text.
+        if !entry.is_empty() {
+            t.type_text(entry)?;
+        }
     }
     if tick {
         tab_to(t, "check")?;
