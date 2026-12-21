@@ -1,0 +1,19 @@
+.TH FADVISE 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+fadvise \- advise the kernel about file access
+.SH SYNOPSIS
+.B fadvise [\-a ADVICE] [\-o OFFSET] [\-l LENGTH] FILE | \-d FD
+.SH DESCRIPTION
+Pass normal, random, sequential, willneeded, dontneed (the default), or noreuse to the kernel.
+Offsets and lengths accept byte counts with suffixes such as K, KiB, and KB.
+A zero length extends through the end of the file.
+Use \-d for an inherited descriptor.
+.SH OPTIONS
+.nf
+\-d ARG, \-\-fd ARG
+\-a ARG, \-\-advice ARG
+\-o ARG, \-\-offset ARG
+\-l ARG, \-\-length ARG
+\-h, \-\-help
+\-V, \-\-version
+.fi

@@ -1,0 +1,39 @@
+{
+  "format": 1,
+  "program": "hardlink",
+  "binary": "hardlink",
+  "cases": [
+    {
+      "id": "dry",
+      "argv": [
+        "-ncv",
+        "-q",
+        "-F",
+        "a",
+        "b",
+        "c"
+      ],
+      "source": "gnu",
+      "fixture": "tree"
+    },
+    {
+      "id": "preview",
+      "argv": ["-nqc", "a", "b", "c"],
+      "tree": ["a", "b", "c"],
+      "source": "gnu",
+      "fixture": "tree"
+    },
+    {
+      "id": "dedup",
+      "tree": ["a", "b", "c"],
+      "argv": [
+        "-qct",
+        "a",
+        "b",
+        "c"
+      ],
+      "source": "gnu",
+      "fixture": "tree"
+    }
+  ]
+}

@@ -1,0 +1,30 @@
+{
+  "format": 1,
+  "program": "red",
+  "binary": "red",
+  "cases": [
+    {
+      "id": "shell",
+      "argv": [
+        "-s"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "path",
+      "argv": [
+        "-s"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "edit",
+      "argv": [
+        "-p",
+        ">",
+        "-s"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

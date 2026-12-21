@@ -130,7 +130,10 @@ The `resize` suite uses the same `SHELL=/bin/sh` value to select output
 syntax. It keeps the ordinary sandbox profile without shell access.
 
 Host replay accepts an optional `SUITE/hosts.tsv`. Each row has three
-tab-separated fields. Case IDs refer to the shared manifest.
+tab-separated fields. Case IDs refer to the shared manifest except for
+the external `switch_root` handoff. That check requires a disposable root.
+Its guest declaration records the tracking issue and leaves the manifest
+cases and their results unchanged.
 
 | Case ID | Field | Value | Meaning |
 |---|---|---|---|
@@ -148,6 +151,7 @@ tab-separated fields. Case IDs refer to the shared manifest.
 | `addresses` | `query` | `inherited` | For `hostname`, require what the host's own tools print instead of the guest golden. |
 | `set` | `unsupported` | `privileged` | The case needs root on macOS, Linux, and FreeBSD. |
 | `x-refused` | `macos-unsupported` | `host lacks the facility` | Only macOS lacks it. `linux-unsupported` and `freebsd-unsupported` work the same way. |
+| `handoff` | `guest-unsupported` | `guest lacks the facility (#4290)` | The guest cannot isolate the root for the `switch_root` handoff. |
 | `native` | `refused-name` | `macos` | The file system on macOS refuses a name this case needs. |
 
 An unsupported case takes one of the five reasons listed below. The test
