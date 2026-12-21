@@ -446,9 +446,10 @@ class WonderlandImportTest(unittest.TestCase):
         self.assertEqual(tool(self.breenix, "--check").returncode, 0)
 
     def carve(self, rows, files=None):
-        """Add carve rows (kind, path) to the fixture's rules, and files to its tree."""
+        """Add carve rows (kind, path) or (kind, path, source) to the fixture's rules, and
+        files to its tree."""
         write(self.breenix, {**(files or {}), "scripts/wonderland.tsv": RULES + "".join(
-            f"{kind}\t{path}\tfixture\n" for kind, path in rows)})
+            "\t".join([*row, "fixture"]) + "\n" for row in rows)})
 
     def carve_findings(self):
         result = tool(self.breenix, "--carve-check")
@@ -467,6 +468,18 @@ class WonderlandImportTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.decode().splitlines(),
                          ["tools/tool/", "scripts/report.py", "scripts/mirror.py"])
+        # DEV-600(3)(e): the real rules, so that deleting one of these rows fails here.
+        # 2.3's copies cross with Wonderland's first commit and stay in Breenix; the
+        # FreeBSD replay scripts and their tests move.
+        real = {option: tool(ROOT, option).stdout.decode().splitlines()
+                for option in ("--carve-paths", "--cut-paths")}
+        freebsd = ["scripts/freebsd-chroot-jail.sh", "scripts/freebsd-seed.py", "scripts/freebsd-vm.sh",
+                   "tests/freebsd-chroot-jail.sh", "tests/freebsd-jail-access.sh"]
+        for path in ["scripts/host_safety.py", "scripts/host_safety.sh", "scripts/bump-versions.py",
+                     "tests/bump_versions_test.py", "docs/userland-versions.md", *freebsd]:
+            with self.subTest(path=path):
+                self.assertIn(path, real["--carve-paths"])
+                self.assertEqual(path in real["--cut-paths"], path in freebsd)
         # A stays row (section 2.4) is in neither list, and a path cannot both move and stay.
         self.carve([("moves", "tools/tool/"), ("stays", "tools/bench/")])
         self.assertEqual(tool(self.breenix, "--carve-paths").stdout.decode().splitlines(),
@@ -525,12 +538,55 @@ class WonderlandImportTest(unittest.TestCase):
             f"libs/libvt/tests/screens.rs:1: includes userspace/programs/src/screens.rs, {lacks}",
         })
         # The fixes: copy the script (2.3), move the jail script with its test (2.2), and
-        # make the contract tests Breenix's own files.
+        # (DEV-600(3)(c)) give each test a copy of its data inside its own crate, from a
+        # copies row that names the Breenix source. The copies are data, not scanned.
         self.carve([("moves", "tools/tool/"), ("copies", "scripts/safety.py"),
-                    ("moves", "scripts/jail.sh"), ("owned", "userland/cat/tests/anchors.rs"),
-                    ("owned", "libs/libvt/tests/screens.rs")])
+                    ("moves", "scripts/jail.sh"),
+                    ("copies", "userland/cat/tests/data/anchors.der", "libs/libbreenix/src/anchors.der"),
+                    ("copies", "libs/libvt/tests/data/screens.rs", "userspace/programs/src/screens.rs")], {
+            "userland/cat/tests/data/anchors.der": "der\n",
+            "libs/libvt/tests/data/screens.rs": "const S: &str = include_str!(\"../../../x/y.txt\");\n",
+            "userland/cat/tests/anchors.rs": (
+                "#[cfg(target_os = \"breenix\")]\n"
+                'const GATED: &[u8] = include_bytes!("../../../libs/libbreenix/src/anchors.der");\n'
+                "#[test]\nfn anchors() {\n"
+                '    assert!(!include_bytes!("data/anchors.der").is_empty());\n'
+                "}\n"),
+            "libs/libvt/tests/screens.rs": '#[path = "data/screens.rs"]\nmod screens;\n',
+        })
         code, findings, stderr = self.carve_findings()
         self.assertEqual((code, findings), (0, set()), stderr)
+
+    def test_guard_holds_each_copy_to_its_breenix_source(self):
+        # DEV-600(3)(c): a Wonderland test reads a copy of Breenix data inside its crate,
+        # and the guard fails when the copy differs from its Breenix source.
+        source, copy = "libs/libbreenix/src/anchors.der", "userland/cat/tests/data/anchors.der"
+        self.carve([("copies", copy, source)], {source: b"der\x00\xff\n", copy: b"der\x00\xff\n"})
+        commit_all(self.breenix)
+        result = tool(self.breenix, "--check")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        result = tool(self.breenix, "--carve-paths")
+        self.assertNotIn(copy.encode(), result.stdout)
+        write(self.breenix, {copy: b"der\n"})
+        commit_all(self.breenix)
+        result = tool(self.breenix, "--check")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn(f"{copy} differs from its Breenix source {source}".encode(), result.stderr)
+        (self.breenix / copy).unlink()
+        commit_all(self.breenix)
+        result = tool(self.breenix, "--check")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn(f"{copy} is not in HEAD".encode(), result.stderr)
+        # A copy lands in Wonderland under a root, from a Breenix source outside the carve.
+        for rows, message in [([("copies", "scripts/x.der", source)], b"scripts/x.der is not under"),
+                              ([("copies", copy, "userland/cat/x.der")], b"userland/cat/x.der is under"),
+                              ([("moves", "libs/libbreenix/"), ("copies", copy, source)],
+                               b"libs/libbreenix/src/anchors.der is in the carve")]:
+            with self.subTest(rows):
+                self.carve(rows)
+                result = tool(self.breenix, "--carve-paths")
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn(message, result.stderr)
 
     def test_carve_check_finds_what_breenix_would_read_after_the_cut(self):
         # D3: the cut deletes tools/breplay, and a Breenix test and Breenix's copy of

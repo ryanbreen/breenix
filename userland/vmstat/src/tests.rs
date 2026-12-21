@@ -1,7 +1,7 @@
 use super::*;
 use std::ffi::OsStr;
 
-#[path = "../../../kernel/src/fs/procfs/reports.rs"]
+#[path = "../tests/data/reports.rs"]
 #[expect(
     dead_code,
     reason = "vmstat only consumes the slab report, not the lock report"

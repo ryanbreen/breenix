@@ -48,7 +48,8 @@ working tree. It checks that userland/Cargo.toml is Wonderland's part followed b
 overlay, that the overlay's members are the owned packages, that Cargo.lock is current
 (`cargo metadata --locked`), and that no Wonderland member depends on an owned package
 for any target or kind, dev dependencies included: Breenix's tree resolves such an edge,
-but Wonderland's cannot. Once HEAD has userland/WONDERLAND, it also
+but Wonderland's cannot. It holds each copies row that names a source to it: HEAD's copy
+under the root has the same blob as HEAD's Breenix source. Once HEAD has userland/WONDERLAND, it also
 recomputes the digest from HEAD's imported files and Wonderland's part of HEAD's
 manifest, so a commit that edits an imported path or Wonderland's manifest fails;
 those change only through a Wonderland commit and a new pin. It then also refuses a
@@ -135,6 +136,10 @@ class Rules:
     copies: list[bytes] = dataclasses.field(default_factory=list)
     retires: list[bytes] = dataclasses.field(default_factory=list)
     stays: list[bytes] = dataclasses.field(default_factory=list)
+    # Copies of Breenix files that Wonderland's tests read, as (copy, source): the copy
+    # is Wonderland's, under a root; the source is Breenix's, outside the carve. The guard
+    # holds each copy equal to its source, before and after the cut.
+    sources: list[tuple[bytes, bytes]] = dataclasses.field(default_factory=list)
 
     def root_of(self, path):
         return next((root for root in self.roots if path.startswith(root)), None)
@@ -193,22 +198,36 @@ def under(path, entries):
                for entry in entries)
 
 
+def relative_path(value):
+    """Whether a rules path is relative and inside the tree."""
+    return not (value.startswith(b"/") or b"//" in value or any(
+        part in (b".", b"..") for part in value.rstrip(b"/").split(b"/")))
+
+
 def load_rules(breenix):
     path = Path(breenix) / RULES
     repository, roots, owned, generated = [], [], [], []
     carve = {kind: [] for kind in CARVE_KINDS}
+    sources = []
     for number, line in enumerate(path.read_bytes().split(b"\n"), 1):
         if not line or line.startswith(b"#"):
             continue
         fields = line.split(b"\t")
+        kind = fields[0].decode(errors="replace")
+        if kind == "copies" and len(fields) == 4 and fields[1] and fields[2]:
+            for value in fields[1:3]:
+                if not relative_path(value):
+                    raise Refused(f"{RULES}:{number}: {show(value)} is not a relative path in the tree")
+            sources.append((fields[1], fields[2]))
+            continue
         if len(fields) != 3 or not fields[1]:
-            raise Refused(f"{RULES}:{number}: expected a kind, a path, and a note, separated by tabs")
-        kind, value = fields[0].decode(errors="replace"), fields[1]
+            raise Refused(f"{RULES}:{number}: expected a kind, a path, and a note, separated by tabs "
+                          f"(a copies row may name its Breenix source after the path)")
+        value = fields[1]
         if kind == "repository":
             repository.append(value.decode())
             continue
-        if value.startswith(b"/") or b"//" in value or any(
-                part in (b".", b"..") for part in value.rstrip(b"/").split(b"/")):
+        if not relative_path(value):
             raise Refused(f"{RULES}:{number}: {show(value)} is not a relative path in the tree")
         if kind == "root":
             if not value.endswith(b"/"):
@@ -223,7 +242,7 @@ def load_rules(breenix):
         else:
             raise Refused(f"{RULES}:{number}: unknown kind {kind}")
     rules = Rules(repository[0] if len(repository) == 1 else "", roots, owned, generated,
-                  carve["moves"], carve["copies"], carve["retires"], carve["stays"])
+                  carve["moves"], carve["copies"], carve["retires"], carve["stays"], sources)
     if len(repository) != 1:
         raise Refused(f"{RULES}: expected one repository row, found {len(repository)}")
     for entry in owned + generated:
@@ -243,7 +262,17 @@ def load_rules(breenix):
                              (OVERLAY, "owned", owned), (PIN, "owned", owned)):
         if name not in rows:
             raise Refused(f"{RULES}: {show(name)} must be a {kind} row")
-    every = roots + owned + generated + outside
+    for copy, source in sources:
+        if rules.root_of(copy) is None or rules.is_owned(copy) or copy in generated:
+            raise Refused(f"{RULES}: the copy {show(copy)} is not under an import root, outside "
+                          f"the owned and generated rows; it lands in Wonderland's tree")
+        if under(source, roots):
+            raise Refused(f"{RULES}: the source {show(source)} is under an import root; a copy's "
+                          f"source is Breenix's own file")
+        if under(source, rules.moves + rules.copies + rules.retires):
+            raise Refused(f"{RULES}: the source {show(source)} is in the carve; a copy's source "
+                          f"stays in Breenix")
+    every = roots + owned + generated + outside + [copy for copy, _ in sources]
     if len(set(every)) != len(every):
         raise Refused(f"{RULES}: a path appears twice")
     return rules
@@ -936,7 +965,8 @@ def run_cut(breenix, rules):
             trimmed += 1
     lines = (Path(breenix) / RULES).read_bytes().split(b"\n")
     kept_rows = [line for line in lines
-                 if line.split(b"\t", 1)[0].decode(errors="replace") not in CARVE_KINDS]
+                 if line.split(b"\t", 1)[0].decode(errors="replace") not in CARVE_KINDS
+                 or line.count(b"\t") == 3]
     (Path(breenix) / RULES).write_bytes(b"\n".join(kept_rows))
     git(breenix, "add", "--", RULES)
     print(f"wonderland-import: cut {len(rules.moves + rules.retires)} paths, trimmed {trimmed} "
@@ -978,9 +1008,10 @@ def carve_check(breenix, rules):
         return next((candidate for candidate in found if candidate in away), None)
 
     copies = {os.fsdecode(entry) for entry in rules.copies}
+    data = {os.fsdecode(copy) for copy, _ in rules.sources}
     findings = []
     for path in files:
-        if not path.endswith(CODE) or (path in deleted and path not in carve):
+        if not path.endswith(CODE) or (path in deleted and path not in carve) or path in data:
             continue
         body = read(path)
         if body is None:
@@ -1097,6 +1128,14 @@ def check(breenix, rules, repo):
                    else entry in head)
         if entry != PIN and not present:
             problems.append(f"{RULES} names {show(entry)}, which HEAD does not have")
+    for copy, source in rules.sources:
+        listed = git(breenix, "ls-tree", "--full-tree", "HEAD", "--", os.fsdecode(source))
+        if copy not in head or not listed:
+            missing = copy if copy not in head else source
+            problems.append(f"{show(missing)} is not in HEAD; {RULES} names it in a copies row")
+        elif head[copy][1] != listed.split(b"\t", 1)[0].split(b" ")[2].decode():
+            problems.append(f"{show(copy)} differs from its Breenix source {show(source)}; "
+                            f"Wonderland's copy changes with the source (DEV-600(3)(c))")
     overlay = attempt(lambda: committed_text(OVERLAY))
     manifest = attempt(lambda: committed_text(MANIFEST))
     wonderland = None

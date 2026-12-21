@@ -13,7 +13,12 @@
 # moves and retires rows from Breenix (--cut-paths). --carve-check lists what either
 # side would still read from the other.
 #   moves       Wonderland's file or directory; Breenix deletes it at the cut.
-#   copies      A file both repositories keep a copy of.
+#   copies      A file both repositories keep a copy of. With a source between the path
+#               and the note (kind, path, source, note), the path is Wonderland's copy
+#               under a root of a Breenix file outside the carve, which a Wonderland test
+#               reads; the guard holds the copy equal to the source, and the row outlives
+#               the cut. --cut deletes the lines of Breenix's copies that end in
+#               `# wonderland: cut`.
 #   retires     A Breenix file or directory the cut deletes without moving it.
 #   stays       A Breenix file or directory outside the roots that stays in Breenix
 #               alone (plan section 2.4), named so that no moves row takes it.
@@ -59,6 +64,10 @@ copies	scripts/host_safety.sh	host_safety.py's shell entry
 copies	scripts/bump-versions.py	raises versions before a pin; Breenix's copy compares box drift
 copies	tests/bump_versions_test.py	bump-versions.py's tests
 copies	docs/userland-versions.md	versions and the bump
+copies	userland/crates/bu-tls/tests/data/ca-certificates.der	libs/libbreenix/src/x509/ca-certificates.der	bu-tls's bundled_anchors test reads the guest's CA bundle
+copies	userland/crates/bu-sudoers/tests/data/install-layout.sh	scripts/install-layout.sh	bu-sudoers's policy test reads the stock policy the image installs
+copies	libs/libvt/tests/data/vt_scripts.rs	userspace/programs/src/vt_script_test/scripts.rs	libvt's vt_scripts test plays the guest's VT scripts
+copies	userland/vmstat/tests/data/reports.rs	kernel/src/fs/procfs/reports.rs	vmstat's tests parse the kernel's procfs report format
 retires	scripts/portable-mirror.py	the retired mirror; Wonderland is upstream
 retires	scripts/portable-mirror/	the retired mirror's files
 retires	tests/portable_mirror_test.py	the retired mirror's tests

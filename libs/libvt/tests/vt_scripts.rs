@@ -1,4 +1,4 @@
-#[path = "../../../userspace/programs/src/vt_script_test/scripts.rs"]
+#[path = "data/vt_scripts.rs"]
 mod scripts;
 use libvt::{Color, TermEmu};
 

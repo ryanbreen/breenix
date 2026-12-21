@@ -34,6 +34,29 @@ class WonderlandGuardTest(unittest.TestCase):
                     self.assertIn(path, stays)
                     self.assertNotIn(path, listed)
 
+    def test_wonderland_tests_read_guarded_copies_of_breenix_data(self):
+        # DEV-600(3)(c), the dry run's D6: each test reads a copy inside its own crate,
+        # from a copies row that names the Breenix source, so the guard above holds the
+        # copy to the source. vmstat's is the fourth include --carve-check found.
+        rows = {tuple(line.split("\t")[1:3]) for line in
+                (ROOT / "scripts/wonderland.tsv").read_text(encoding="utf-8").splitlines()
+                if line.startswith("copies\t") and line.count("\t") == 3}
+        for test, include, copy, source in [
+            ("userland/crates/bu-tls/src/cert/store.rs", "../../tests/data/ca-certificates.der",
+             "userland/crates/bu-tls/tests/data/ca-certificates.der",
+             "libs/libbreenix/src/x509/ca-certificates.der"),
+            ("userland/crates/bu-sudoers/tests/policy.rs", "data/install-layout.sh",
+             "userland/crates/bu-sudoers/tests/data/install-layout.sh", "scripts/install-layout.sh"),
+            ("libs/libvt/tests/vt_scripts.rs", "data/vt_scripts.rs", "libs/libvt/tests/data/vt_scripts.rs",
+             "userspace/programs/src/vt_script_test/scripts.rs"),
+            ("userland/vmstat/src/tests.rs", "../tests/data/reports.rs",
+             "userland/vmstat/tests/data/reports.rs", "kernel/src/fs/procfs/reports.rs"),
+        ]:
+            with self.subTest(test=test):
+                self.assertIn((copy, source), rows)
+                text = (ROOT / test).read_text(encoding="utf-8")
+                self.assertIn(f'"{include}"', text)
+
     def test_breenix_keeps_nothing_that_names_what_the_cut_deletes(self):
         # The dry run's D3: a Breenix test and Breenix's copy of host_safety.py named
         # tools/breplay, which the cut deletes. DEV-600(3)(b) moves such tests to
