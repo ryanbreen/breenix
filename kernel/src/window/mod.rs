@@ -259,6 +259,8 @@ pub struct Claim {
     pub ack: breengel_abi::CompositorAck,
     pub first_serial: u64,
     pub composites_base: u64,
+    /// What the holder maps and opens through this claim depends on (`readers::grant_began`).
+    pub grant: u64,
 }
 
 /// A dead owner's last front and tree, kept for its evidence holder (section 17.3).
