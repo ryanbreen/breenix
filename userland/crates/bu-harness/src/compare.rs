@@ -19,6 +19,19 @@ pub fn check(
     // Drain stdout normally so a variable-length map cannot trigger SIGPIPE.
     // Compare whole lines, including their terminators, after fixture expansion.
     let out = if let Some(lines) = case.env.get("BTEST_STDOUT_LINES") {
+        // Column widths and optional counters vary by process and kernel.
+        // Both Linux and Breenix expose these fields only in the -XX view.
+        if case.id == "all-fields" && binary.ends_with("pmap") {
+            let heading = out.split(|&b| b == b'\n').nth(1).unwrap_or_default();
+            for field in ["Shared_Clean", "VmFlags"] {
+                if !heading
+                    .split(u8::is_ascii_whitespace)
+                    .any(|w| w == field.as_bytes())
+                {
+                    return Ok(Some(format!("pmap -XX heading lacks {field}")));
+                }
+            }
+        }
         let count = lines
             .to_str()
             .and_then(|s| s.parse::<usize>().ok())
