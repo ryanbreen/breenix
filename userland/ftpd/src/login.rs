@@ -6,12 +6,8 @@ use bu_sys::{
     signal::{self, Sigaction, SIGCHLD},
 };
 use bu_utmp::session::{Origin, Store};
-use libbreenix::accounts::{
-    self,
-    parse::PasswordAge,
-    session::{self, LoginDefs, Secret},
-    Account,
-};
+use bu_accounts::{self as accounts, parse::PasswordAge, Account};
+use bu_login::session::{self, LoginDefs, Secret};
 use std::{
     env,
     ffi::CString,
@@ -131,7 +127,7 @@ fn authenticate(
 fn audit(origin: &Origin<'_>, name: &str, success: bool, logging: usize) {
     let _ = accounts::log(
         Path::new("/"),
-        &session::Record {
+        &accounts::session::Record {
             program: "ftpd",
             user: name,
             target: name,
@@ -242,7 +238,8 @@ fn supervise(
                 bu_sys::process::chroot(&CString::new(account.home.as_bytes())?)?;
                 env::set_current_dir("/")?;
             }
-            session::become_account(account, defs, None).map_err(io::Error::other)?;
+            session::take_identity(account).map_err(io::Error::other)?;
+            bu_sys::replace_umask(defs.umask);
             if !login.anonymous {
                 env::set_current_dir(&account.home)?;
             }

@@ -16,6 +16,7 @@ bu-opt = { path = "../crates/bu-opt" }
 bu-diag = { path = "../crates/bu-diag" }
 
 [target.'cfg(target_os = "breenix")'.dependencies]
+bu-accounts = { path = "../crates/bu-accounts" }
 bu-login = { path = "../crates/bu-login" }
 bu-utmp = { path = "../crates/bu-utmp" }
 libbreenix.workspace = true
