@@ -27,8 +27,8 @@ fn gate_counts_only_attached_commits_and_mapping_lifetimes() {
     };
     const N: u64 = 19;
     for _ in 0..N { assert_eq!(commit(), (0, 0)); }
-    let reader_a = Arc::new(readers::Reader::attach(status.clone()));
-    let reader_b = Arc::new(readers::Reader::attach(status.clone()));
+    let reader_a = Arc::new(readers::Reader::attach(status.clone(), 0));
+    let reader_b = Arc::new(readers::Reader::attach(status.clone(), 0));
     assert_eq!(status.reader_state().readers.load(Ordering::Acquire), 2);
     for i in 1..=N { assert_eq!(commit(), (i, i)); }
     // A partial unmap leaves a piece of the same MAP_TREE mapping alive.
@@ -42,6 +42,34 @@ fn gate_counts_only_attached_commits_and_mapping_lifetimes() {
     drop(process_vmas);
     assert_eq!(status.reader_state().readers.load(Ordering::Acquire), 0);
     for _ in 0..N { assert_eq!(commit(), (N, N)); }
+}
+
+#[test]
+fn a_claim_grant_ends_with_its_claim_and_is_never_live_again() {
+    let status = Arc::new(mem::Mem::default());
+    let own = readers::Reader::attach(status.clone(), 0);
+    let first = readers::grant_began();
+    let through_claim = readers::Reader::attach(status.clone(), first);
+    assert!(readers::grant_live(first) && !through_claim.ended() && !own.ended());
+    // Only a claim something was mapped through needs the address-space walk when it ends.
+    assert!(!readers::grant_used(first));
+    readers::grant_use(first);
+    assert!(readers::grant_used(first) && !readers::grant_used(0));
+    readers::grant_ended();
+    assert!(!readers::grant_live(first) && through_claim.ended());
+    // The next claim, even one given the same epoch again, does not revive the old mapping.
+    let second = readers::grant_began();
+    assert_ne!(second, first);
+    assert!(readers::grant_live(second) && through_claim.ended() && !readers::grant_used(second));
+    // A maker that read the first grant and stores its use late does not hide the second's.
+    readers::grant_use(second);
+    readers::grant_use(first);
+    assert!(readers::grant_used(second) && readers::grant_used(first));
+    readers::grant_ended();
+    // A mapping its owner or root made depends on no claim.
+    assert!(!readers::grant_live(0) && !own.ended());
+    assert_eq!((own.grant(), through_claim.grant()), (0, first));
+    assert_eq!(status.reader_state().readers.load(Ordering::Acquire), 2);
 }
 
 #[test]
@@ -96,10 +124,20 @@ fn main() {{
     let state = Arc::new(window::mem::Mem::default());
     let object = Arc::new(ShmObject::default());
     let mut vma = ShmMapping::with_origin(&object, MappingOrigin::Window, false);
-    vma.tree_reader = Some(Arc::new(window::readers::Reader::attach(state.clone())));
+    // A compositor's mapping of another window, made through its claim (#4279).
+    let grant = window::readers::grant_began();
+    window::readers::grant_use(grant);
+    assert!(window::readers::grant_used(grant));
+    vma.tree_reader = Some(Arc::new(window::readers::Reader::attach(state.clone(), grant)));
     let piece = vma.clone();
     let replacement = vma.replacement();
     drop(vma);
+    let lease = |m: &ShmMapping| m.tree_reader.as_ref().map(|r| (r.grant(), r.ended()));
+    assert_eq!((lease(&piece), lease(&replacement)), (Some((grant, false)), Some((grant, false))));
+    // The claim ends: both pieces of the mapping refuse their faults from now on.
+    window::readers::grant_ended();
+    assert!(!window::readers::grant_live(grant));
+    assert_eq!((lease(&piece), lease(&replacement)), (Some((grant, true)), Some((grant, true))));
     assert_eq!(state.0.readers.load(Ordering::Acquire), 1);
     drop(piece);
     assert_eq!(state.0.readers.load(Ordering::Acquire), 1);
