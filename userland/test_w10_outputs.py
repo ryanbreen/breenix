@@ -83,3 +83,10 @@ class Commands(unittest.TestCase):
                     self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), 0)
                 finally:
                     os.close(master)
+
+    def test_width(self):
+        self.assertEqual(run("bits", "-l", "-w", "131072", "131071").stdout, "131071\n")
+        result = run("bits", "-w", "131073", "0")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stderr,
+                         "bits: invalid --width: '131073': Numerical result out of range\n")

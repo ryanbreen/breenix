@@ -34,7 +34,7 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     for o in &p.options {
         match o.name {
             "help" => {
-                println!("Usage: bits [-blgm] [-w WIDTH] [SET]...\nWrite the union of decimal ranges and hexadecimal masks.\nPrefix a set with &, ^, or ~ to intersect, toggle, or clear its bits.\nWith no sets, read one per input line.\nSelect binary (-b), grouped hex (-g), ranges (-l), or hex (-m).\nThe width defaults to 8192.\nThe reference release rejects -e and -f.\n-b,--binary\n-g,--grouped-mask\n-l,--list\n-m,--mask\n-w ARG,--width ARG\n-h,--help\n-V,--version");
+                println!("Usage: bits [-blgm] [-w WIDTH] [SET]...\nWrite the union of decimal ranges and hexadecimal masks.\nPrefix a set with &, ^, or ~ to intersect, toggle, or clear its bits.\nWith no sets, read one per input line.\nSelect binary (-b), grouped hex (-g), ranges (-l), or hex (-m).\nThe width defaults to 8192 and cannot exceed 131072.\nThe reference release rejects -e and -f.\n-b,--binary\n-g,--grouped-mask\n-l,--list\n-m,--mask\n-w ARG,--width ARG\n-h,--help\n-V,--version");
                 return ExitCode::SUCCESS;
             }
             "version" => {
@@ -54,7 +54,12 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
                     .value
                     .and_then(|v| v.to_str()?.parse::<usize>().ok())
                     .filter(|&n| n > 0)
-                    .unwrap_or_else(|| fail("invalid width"))
+                    .unwrap_or_else(|| fail("invalid width"));
+                if width > 131072 {
+                    fail(format!(
+                        "invalid --width: '{width}': Numerical result out of range"
+                    ))
+                }
             }
             _ => {
                 if mode.replace(o.name).is_some() {
