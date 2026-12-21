@@ -126,9 +126,9 @@ class CacheTests(unittest.TestCase):
 
     def test_content_key_tracks_source_script_toolchain_and_external_library(self):
         names = ['Cargo.lock', 'userspace/programs/Cargo.lock', 'userspace/source.rs', 'scripts/create_ext2_disk.sh', 'scripts/libc-clean-archive.py', 'rust-toolchain.toml']
-        names += ['userland/bsshd/src/main.rs', 'userland/Cargo.toml', 'userland/Cargo.lock']
+        names += ['userland/sshd/src/main.rs', 'userland/Cargo.toml', 'userland/Cargo.lock']
         names += ['scripts/userland_programs.py', 'userspace/programs/userland-image.py',
-                  'userland/bsshd/Cargo.toml', 'libs/libbreenix/src/layout.tsv']
+                  'userland/sshd/Cargo.toml', 'libs/libbreenix/src/layout.tsv']
         console = ROOT / 'userspace/programs/src/suite_breengel/console_picture.rs'
         names += [str((console.parent / name).resolve().relative_to(ROOT))
                   for name in re.findall(r'#\[path = "([^"]+)"\]', console.read_text())]
@@ -284,7 +284,7 @@ class CacheTests(unittest.TestCase):
         source = self.repo / 'userspace/programs/src/main.rs'
         source.parent.mkdir(parents=True)
         source.write_text('first version')
-        package = self.repo / 'userland/bsshd/src/main.rs'
+        package = self.repo / 'userland/sshd/src/main.rs'
         package.parent.mkdir(parents=True)
         package.write_text('first version')
         subprocess.run(['git', '-C', str(self.repo), 'add', '.'], check=True)

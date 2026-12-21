@@ -78,7 +78,7 @@ class VmExt2Retirement(unittest.TestCase):
             lines = INSTALL_LINES
             events = [dict(event='SHUTDOWN', data=dict(reason='host-qmp-quit'))]
         else:
-            lines = ['[boot] breenfs root filesystem mounted', 'bsshd: listening on 0.0.0.0:22']
+            lines = ['[boot] breenfs root filesystem mounted', 'sshd: listening on 0.0.0.0:22']
             events = [dict(event='requested-shutdown', action='poweroff'),
                       dict(event='SHUTDOWN', data=dict(reason='guest-shutdown'))]
             if probe:

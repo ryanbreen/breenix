@@ -260,7 +260,7 @@ fn x86_tty_oracle_runs_with_no_persistent_background_process() {
     assert_eq!(
         count, 0,
         "WORKLOAD-ENVELOPES.md \u{a7}2 declares x86's TTY oracle runs with no \
-         background daemon alive yet (bsshd/heartbeat-equivalent both start later); \
+         background daemon alive yet (sshd/heartbeat-equivalent both start later); \
          the tree now starts {count} before run_tty_oracle() is called on x86 -- the \
          TTY-x86/blended concurrency envelope no longer matches the tree."
     );
@@ -410,12 +410,12 @@ fn boot_tests_registry_stays_kthread_only() {
 // commit a60b8855, a one-line kernel/src/syscall/handler.rs dispatch-table edit
 // (`Some(SyscallNumber::Spawn) => SyscallResult::Err(NoSys)` became
 // `=> super::handlers::sys_spawn(args.0, args.1)`) that no init.rs-reading census
-// can ever see: init.rs's own call sites for start_bsshd()/run_boot_script()
+// can ever see: init.rs's own call sites for start_sshd()/run_boot_script()
 // already existed as TEXT before #713 (their spawns just returned ENOSYS at
 // runtime) -- only kernel *capability* changed, not any userspace call-site text.
 // This is the axis the FS envelope was actually proven against and actually lost:
 // a text census of init.rs at the #713 merge scores identically before and after
-// (both 1 persistent x86 launcher, `start_bsshd`) even though the real world went
+// (both 1 persistent x86 launcher, `start_sshd`) even though the real world went
 // from zero other processes ever having executed to `run_boot_script()`'s full
 // process chain (#722) actually running.
 //

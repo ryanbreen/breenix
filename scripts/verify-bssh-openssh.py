@@ -2,10 +2,10 @@
 """Record raw SSH output plus revision, command, exit status and timing sidecars."""
 import subprocess,time,json,shlex,os,argparse
 from pathlib import Path
-parser=argparse.ArgumentParser(description="Capture bounded OpenSSH acceptance probes for bsshd.")
+parser=argparse.ArgumentParser(description="Capture bounded OpenSSH acceptance probes for sshd.")
 parser.add_argument("--port",required=True)
 parser.add_argument("--host",default="127.0.0.1")
-parser.add_argument("--user",required=True,help="an account with the identity in its ~/.ssh/authorized_keys; bsshd refuses root")
+parser.add_argument("--user",required=True,help="an account with the identity in its ~/.ssh/authorized_keys; sshd refuses root")
 parser.add_argument("--prompt",default="$ ",help="the account shell's prompt, after which the interactive probe types")
 parser.add_argument("--identity",type=Path,required=True)
 parser.add_argument("--known-hosts",type=Path,required=True)

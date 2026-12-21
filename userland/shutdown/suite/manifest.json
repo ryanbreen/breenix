@@ -33,6 +33,14 @@
         "now"
       ],
       "source": "manual"
+    },
+    {
+      "id": "reboot-warning",
+      "argv": [
+        "-kr",
+        "now"
+      ],
+      "source": "gnu"
     }
   ]
 }

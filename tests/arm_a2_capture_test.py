@@ -42,10 +42,10 @@ class ArmA2Capture(unittest.TestCase):
                 path.write_bytes((ROOT / name).read_bytes())
         self.directory = self.run / 'boots' / BOOT
         (self.directory / 'serial.txt').write_text(
-            '[stdout] bsshd: host key ED25519 SHA256:fixture (loaded)\n'
-            "bsshd: refused method 'password'\n"
+            '[stdout] sshd: host key ED25519 SHA256:fixture (loaded)\n'
+            "sshd: refused method 'password'\n"
             '[init] svc-suite-fail is crash-looping: 5 failures in a row\n'
-            '1000 [init] bsshd killed by signal 9\n')
+            '1000 [init] sshd killed by signal 9\n')
         for category in ('ssh-keys', 'services', 'logs', 'time', 'console-input'):
             records = dict(boot=BOOT, commit=SHA, milestone='server/' + category,
                 cases=[dict(id=category + '/' + case, result='PASS', ms=1)

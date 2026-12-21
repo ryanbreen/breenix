@@ -25,6 +25,20 @@
       ],
       "source": "gnu",
       "fixture": "snapshot"
+    },
+    {
+      "id": "comment",
+      "argv": [
+        "-C",
+        "note",
+        "-S",
+        "DISK",
+        "-L",
+        "1",
+        "1",
+        "out1"
+      ],
+      "source": "gnu"
     }
   ]
 }

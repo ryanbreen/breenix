@@ -99,11 +99,11 @@
       "cases": [
         {
           "id": "table",
-          "title": "svc reports bsshd, blogd, the time client and the six gettys from /etc/breenix/services, with their state under /run"
+          "title": "svc reports sshd, blogd, the time client and the six gettys from /etc/breenix/services, with their state under /run"
         },
         {
           "id": "entropy-first",
-          "title": "bsshd starts once the random pool is ready, and the gettys start on the first pass without waiting for it"
+          "title": "sshd starts once the random pool is ready, and the gettys start on the first pass without waiting for it"
         },
         {
           "id": "network-first",
@@ -111,7 +111,7 @@
         },
         {
           "id": "kill-restart",
-          "title": "After kill -9 of bsshd, OpenSSH reconnects with strict host-key checking within the restart window"
+          "title": "After kill -9 of sshd, OpenSSH reconnects with strict host-key checking within the restart window"
         },
         {
           "id": "reconnect-bsh",

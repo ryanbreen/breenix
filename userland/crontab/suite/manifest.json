@@ -20,6 +20,61 @@
       ],
       "source": "manual",
       "fixture": "list"
+    },
+    {
+      "id": "privileged-user",
+      "argv": [
+        "-u",
+        "root",
+        "-l"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "extra",
+      "argv": [
+        "-l",
+        "extra"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "two-operations",
+      "argv": [
+        "-l",
+        "-r"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "dry-run-no-file",
+      "argv": [
+        "-n"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "remove",
+      "argv": [
+        "-c",
+        "spool",
+        "-r"
+      ],
+      "source": "manual",
+      "fixture": "list"
+    },
+    {
+      "id": "edit",
+      "argv": [
+        "-c",
+        "spool",
+        "-e"
+      ],
+      "source": "manual",
+      "fixture": "list",
+      "env": {
+        "VISUAL": "true"
+      }
     }
   ]
 }

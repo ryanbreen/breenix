@@ -2,7 +2,7 @@
 // makes its accounts through the accounts library (useradd -m, then a random password
 // set as root), runs the installed programs as they run for a person: getty and login
 // on a fresh pseudo-terminal line, su, sudo and passwd typed into a terminal as the
-// caller's account, bsshd and the bssh client over loopback. The accounts' login shell
+// caller's account, sshd and the bssh client over loopback. The accounts' login shell
 // is the probe (`users_login_probe.rs`), which prints one `PROBE` line describing the
 // session it was given. A refusal case also shows the same step succeeding once the one
 // condition it tests is lifted, so the refusal has that cause.
@@ -537,7 +537,7 @@ impl Lines {
 // ---------------------------------------------------------------------------
 // ssh
 
-/// A bsshd on the loopback port, killed when the case ends.
+/// A sshd on the loopback port, killed when the case ends.
 struct Sshd { pid: i32 }
 
 impl Sshd {
@@ -551,8 +551,9 @@ impl Sshd {
         let pid = match process::fork().map_err(|e| format!("fork: {e}"))? {
             ForkResult::Child => {
                 if prepare().is_err() { process::exit(126); }
-                let argv = [cpath("/usr/sbin/bsshd"), cpath(&port.to_string())];
-                let _ = ses::exec("/usr/sbin/bsshd", &argv, &[]);
+                // -D keeps sshd in the foreground, so the case's pid is the server's.
+                let argv = [cpath("/usr/sbin/sshd"), cpath("-D"), cpath("-p"), cpath(&port.to_string())];
+                let _ = ses::exec("/usr/sbin/sshd", &argv, &[]);
                 process::exit(127)
             }
             ForkResult::Parent(child) => child.raw() as i32,
@@ -563,7 +564,7 @@ impl Sshd {
             if libbreenix::socket::TcpStream::connect(&addr).is_ok() { return Ok(sshd); }
             let _ = libbreenix::time::sleep_ms(50);
         }
-        Err("bsshd did not listen on the loopback port".into())
+        Err("sshd did not listen on the loopback port".into())
     }
 }
 
@@ -588,7 +589,7 @@ fn authorize_key(user: &User, key: &str, mode: u32) -> Checked {
     ok("chmod", chmod(&keys, mode)).map(|_| ())
 }
 
-/// bssh to the loopback bsshd as `name`, running `command` (an interactive shell with a
+/// bssh to the loopback sshd as `name`, running `command` (an interactive shell with a
 /// PTY without one). Its own stdout and stderr are the run's output.
 fn bssh(name: &str, command: Option<&str>) -> Result<Run, String> {
     let known = format!("/tmp/users-{}-known_hosts", pid());
@@ -682,7 +683,7 @@ fn ssh_identity() -> CaseResult {
     expected.extend([("HOME", user.home.clone()), ("USER", user.name.clone()), ("cwd", user.home.clone()),
         ("args", "-c_id".to_string())]);
     report_has(&run.probe()?, &expected)?;
-    Ok(logged("bsshd", &user.name, &user.name, "ok")?)
+    Ok(logged("sshd", &user.name, &user.name, "ok")?)
 }
 
 fn ssh_root_refused() -> CaseResult {
@@ -733,7 +734,7 @@ fn ssh_bad_key_mode_refused() -> CaseResult {
 }
 
 // The boot host's OpenSSH (on the R240). The bare-metal boot loop stages the
-// operator's account name and public key on the test root; a case starts bsshd on
+// operator's account name and public key on the test root; a case starts sshd on
 // port 22 with this machine's host key and asks the boot host, through a HOSTSSH
 // record carrying the address and the key's fingerprint, to log in with its own
 // client and the operator's key, pinning that fingerprint with strict host-key
@@ -810,9 +811,9 @@ fn fill_random(buffer: &mut [u8]) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// bsshd on port 22 for the boot host, the fingerprint of its host key and the
+/// sshd on port 22 for the boot host, the fingerprint of its host key and the
 /// address the boot host reaches it at. The key is loaded (or made) before
-/// bsshd starts, so bsshd loads the same key.
+/// sshd starts, so sshd loads the same key.
 struct HostSshd { _sshd: Sshd, fingerprint: String, addr: [u8; 4] }
 
 impl HostSshd {
@@ -865,7 +866,7 @@ fn openssh_operator() -> CaseResult {
     expected.extend([("HOME", user.home.clone()), ("USER", user.name.clone()), ("cwd", user.home.clone()),
         ("SHELL", PROBE.to_string()), ("args", "-c_report_wrong-host-key_refused".to_string())]);
     report_has(&report, &expected)?;
-    logged("bsshd", &user.name, &user.name, "ok")?;
+    logged("sshd", &user.name, &user.name, "ok")?;
     Ok(sessions_ended(user.uid)?)
 }
 
@@ -879,7 +880,7 @@ fn openssh_root_refused() -> CaseResult {
     authorize_key(&user, &operator.key, 0o600)?;
     let host = HostSshd::start()?;
     let root_sessions = || fs::read_to_string(AUTH_LOG).map(|log| log.lines()
-        .filter(|l| l.contains(" bsshd[") && l.contains(" user=root ")).count()).unwrap_or(0);
+        .filter(|l| l.contains(" sshd[") && l.contains(" user=root ")).count()).unwrap_or(0);
     let before = root_sessions();
     breenix_suite::suite::hostssh("root", host.addr, 22, &user.name, &host.fingerprint)?;
     // The host tried root first; the same key then logged in as the account.

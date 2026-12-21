@@ -1,1 +1,7 @@
-{prog}: permission denied
+{prog}: you must be root to do that!
+Usage: shutdown [-k] [-r | -h [-H | -P]] TIME [MESSAGE...]
+       shutdown -c [MESSAGE...]
+Use now, +minutes, +hours:mm, or local hh:mm. Default to maintenance.
+-r restarts, -h halts, -H keeps power on, and -P turns it off.
+-k only broadcasts warnings. -c cancels a countdown.
+-q reduces notices and -Q leaves only the last one.

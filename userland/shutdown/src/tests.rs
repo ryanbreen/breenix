@@ -46,3 +46,18 @@ fn cancellation_releases_login_block() {
     assert!(!block.exists() && !socket.exists());
     std::fs::remove_dir_all(base).unwrap();
 }
+
+#[test]
+fn modifier_without_halt_is_a_usage_error() {
+    let err = Options::parse(["-kP", "now"].into_iter().map(OsString::from))
+        .err()
+        .unwrap();
+    let usage = err
+        .get_ref()
+        .and_then(|e| e.downcast_ref::<Usage>())
+        .unwrap();
+    assert_eq!(
+        usage.0,
+        "-H and -P flags can only be used along with -h flag."
+    );
+}

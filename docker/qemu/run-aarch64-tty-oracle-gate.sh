@@ -92,7 +92,7 @@ INIT_EXIT_LITERAL='[init] tty_oracle exited pid='
 INIT_REAP_FAILED_LITERAL='[init] Warning: tty_oracle reap failed'
 # Liveness after the leg. The oracle's own final line is not accepted as
 # evidence that the kernel is still usable.
-BSSHD_LITERAL='bsshd: listening'
+SSHD_LITERAL='sshd: listening'
 # boot_tests-only markers that must be wholly absent from a shipped profile.
 BOOT_TESTS_LITERAL='[BOOT_TESTS:'
 CRASH_MARKERS_PATTERN='KERNEL PANIC|panic!|DATA_ABORT|INSTRUCTION_ABORT|Unhandled sync exception|soft lockup detected'
@@ -206,7 +206,7 @@ while [ "$boot" -le "$BOOTS" ]; do
 
     POLL=0
     while [ "$POLL" -lt 120 ]; do
-        if grep -aqF "$BSSHD_LITERAL" "$SERIAL" 2>/dev/null; then break; fi
+        if grep -aqF "$SSHD_LITERAL" "$SERIAL" 2>/dev/null; then break; fi
         if grep -aqiE "$CRASH_MARKERS_PATTERN" "$SERIAL" 2>/dev/null; then break; fi
         kill -0 "$QEMU_PID" 2>/dev/null || break
         POLL=$((POLL + 1))
@@ -279,12 +279,12 @@ while [ "$boot" -le "$BOOTS" ]; do
     fi
 
     # --- Liveness AFTER the leg: the kernel is still usable. ---
-    if [ "$(marker_count "$SERIAL" "$BSSHD_LITERAL")" -eq 0 ]; then
-        echo "FAIL: boot $boot - kernel did not reach bsshd after the TTY leg"
+    if [ "$(marker_count "$SERIAL" "$SSHD_LITERAL")" -eq 0 ]; then
+        echo "FAIL: boot $boot - kernel did not reach sshd after the TTY leg"
         false
     fi
 
-    echo "  boot $boot: $EXPECTED_ARM_COUNT/$EXPECTED_ARM_COUNT arms PASS, kernel live (bsshd reached)"
+    echo "  boot $boot: $EXPECTED_ARM_COUNT/$EXPECTED_ARM_COUNT arms PASS, kernel live (sshd reached)"
     boot=$((boot + 1))
 done
 

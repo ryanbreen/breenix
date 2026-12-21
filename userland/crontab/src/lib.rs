@@ -20,6 +20,26 @@ const HELP:&str="Usage: crontab [-u USER] [-e | -l | -r | [-n] [FILE]]\nInstall 
 fn bad(s: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, s.to_owned())
 }
+/// Refusals worded as the reference words them: a usage error, which the
+/// help text follows, or a bare line with no program name.
+#[derive(Debug)]
+enum Refusal {
+    Usage(&'static str),
+    Plain(&'static str),
+}
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Usage(s) | Self::Plain(s) => f.write_str(s),
+        }
+    }
+}
+impl std::error::Error for Refusal {}
+impl From<Refusal> for io::Error {
+    fn from(refusal: Refusal) -> Self {
+        io::Error::other(refusal)
+    }
+}
 pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     let args: Vec<_> = argv.skip(1).collect();
     let parsed = match bu_opt::getopt_native(OPTIONS, &args) {
@@ -52,7 +72,13 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     match run(parsed) {
         Ok(n) => ExitCode::from(n),
         Err(e) => {
-            let _ = writeln!(io::stderr(), "crontab: {e}");
+            let _ = match e.get_ref().and_then(|e| e.downcast_ref::<Refusal>()) {
+                Some(Refusal::Usage(s)) => {
+                    writeln!(io::stderr(), "crontab: usage error: {s}\n{HELP}")
+                }
+                Some(Refusal::Plain(s)) => writeln!(io::stderr(), "{s}"),
+                None => writeln!(io::stderr(), "crontab: {e}"),
+            };
             ExitCode::from(1)
         }
     }
@@ -113,7 +139,10 @@ fn publish(path: &Path, data: &[u8]) -> io::Result<()> {
     result
 }
 fn edit(uid: u32, old: &[u8], saved: &mut Option<PathBuf>) -> io::Result<Vec<u8>> {
-    let dir = random(Path::new("/tmp"))?;
+    // As the reference does, the editor gets its file under TMPDIR. This runs
+    // with the caller's own identity, after any spool privilege is set aside.
+    let tmp = std::env::var_os("TMPDIR").filter(|t| !t.is_empty());
+    let dir = random(tmp.as_deref().map_or(Path::new("/tmp"), Path::new))?;
     fs::DirBuilder::new().mode(0o700).create(&dir)?;
     let path = dir.join("table");
     let result = (|| {
@@ -179,18 +208,26 @@ fn manage(p: Parsed<'_>, saved: &mut Option<PathBuf>) -> io::Result<u8> {
     let mut mode = "install";
     let mut scratch = None;
     let mut user = None;
+    let operation = |name| matches!(name, "edit" | "list" | "remove");
     for o in p.options {
         match o.name {
             "user" if uid == 0 => user = o.value,
-            "user" => return Err(denied()),
+            "user" => return Err(Refusal::Plain("must be privileged to use -u").into()),
             "spool" => scratch = o.value,
             _ if mode == "install" => mode = o.name,
+            name if operation(name) && operation(mode) => {
+                return Err(Refusal::Usage("only one operation permitted").into())
+            }
             _ => return Err(bad("conflicting actions")),
         }
     }
-    if p.operands.len() > usize::from(matches!(mode, "install" | "dry-run"))
-        || (mode == "dry-run" && p.operands.is_empty())
-    {
+    if operation(mode) && !p.operands.is_empty() {
+        return Err(Refusal::Usage("no arguments permitted after this option").into());
+    }
+    if mode == "dry-run" && p.operands.is_empty() {
+        return Err(Refusal::Usage("file name must be specified for replace").into());
+    }
+    if p.operands.len() > 1 {
         return Err(bad("wrong number of files"));
     }
     bu_sys::replace_umask(0o077);
@@ -254,6 +291,7 @@ fn manage(p: Parsed<'_>, saved: &mut Option<PathBuf>) -> io::Result<u8> {
         spool::bounded(File::open(p.operands[0])?)?
     };
     if mode == "edit" && data == old {
+        writeln!(io::stderr(), "No modification made")?;
         return Ok(0);
     }
     bu_cron::parse(&data)?;

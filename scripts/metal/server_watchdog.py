@@ -83,7 +83,7 @@ def score_case(value, baseline, sha, fatal_patterns):
     if (len(old_ids) != 1 or len(new_ids) != 1 or old_ids[0] == new_ids[0] or
             receipt.get('bootId') != new_ids[0] or receipt.get('boot') != after.get('id') or
             receipt.get('commit') != sha or receipt.get('exit') != 0 or receipt.get('strictHostKey') is not True or
-            'bsshd: listening on 0.0.0.0:22' not in returned):
+            'sshd: listening on 0.0.0.0:22' not in returned):
         raise ValueError('successor has no fresh strict-key SSH boot-id read')
     if any(re.search(pattern, text) for pattern in fatal_patterns + [r'KERNEL PANIC:'] for text in (serial, returned)):
         raise ValueError('fatal output during watchdog recovery')
@@ -143,7 +143,7 @@ class QemuWatchdog:
                     current = fault.select(resets[0]['successor'])
                     if not current.holds_lease(): raise ValueError('watchdog successor lost its lease')
                     serial = current.read('serial.txt')
-                    if 'bsshd: listening on 0.0.0.0:22' in serial:
+                    if 'sshd: listening on 0.0.0.0:22' in serial:
                         site = current.reboot_site()
                         # Readdress the original console-pinned key, without a new
                         # keyscan: each launch can have a different forwarded port.
@@ -209,7 +209,7 @@ def run(api, args):
         console = machine.console(site['CONSOLE_USER'], site['CONSOLE_PASSWORD'])
         target = QemuWatchdog(machine, probe, site, args.sha, fatal)
         try:
-            probe.run_case('host-key', console.service_log('bsshd'))
+            probe.run_case('host-key', console.service_log('sshd'))
             console.logout()
             target.poweroff(machine)
             emit('SUITE server START cases=2')

@@ -46,7 +46,8 @@ fn command(name: &str, version: &str, argv: impl Iterator<Item = OsString>) -> E
             let mut out = io::stderr().lock();
             let _ = write!(out, "{name}: ");
             let _ = out.write_all(e.as_bytes());
-            let _ = writeln!(out);
+            // The reference follows the diagnostic with its usage.
+            let _ = writeln!(out, "\n{}", if name == "cron" { CRON_HELP } else { HELP });
 
             return ExitCode::from(1);
         }

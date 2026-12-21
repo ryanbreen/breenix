@@ -8,7 +8,7 @@
       "argv": [
         "-A"
       ],
-      "source": "manual",
+      "source": "gnu",
       "env": {
         "SA_DIR": "."
       }
