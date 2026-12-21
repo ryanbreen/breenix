@@ -75,7 +75,7 @@ pub fn set_window_size(fd: BorrowedFd<'_>, w: &Winsize) -> io::Result<()> {
 }
 
 /// Wait until a reader has input, hangs up, or fails, or a writer accepts
-/// output, or the timeout passes (never when negative). A descriptor in both
+/// output, or the timeout passes (no timeout when negative). A descriptor in both
 /// lists is one poll entry.
 #[cfg(target_os = "breenix")]
 pub fn poll_any(

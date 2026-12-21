@@ -252,7 +252,7 @@ pub fn poll_inputs(input: &[BorrowedFd<'_>], timeout_ms: i32) -> io::Result<Vec<
 }
 
 /// Wait until a reader has input, hangs up, or fails, or a writer accepts
-/// output, or the timeout passes (never when negative). A descriptor in both
+/// output, or the timeout passes (no timeout when negative). A descriptor in both
 /// lists is one poll(2) entry.
 pub fn poll_any(
     readers: &[BorrowedFd<'_>],

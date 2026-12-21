@@ -117,7 +117,7 @@ pub fn job(mut args: impl Iterator<Item = std::ffi::OsString>) -> io::Result<()>
     let child = Session(cmd.spawn()?, None);
     let pid = child.0.id() as i32;
     loop {
-        // A hanging wait always returns a status.
+        // A hanging wait returns a status or an error.
         let Some((_, status)) = wait(pid, true, true)? else {
             continue;
         };
@@ -431,7 +431,7 @@ pub fn run(
     }
 }
 
-// poll(2) counts whole milliseconds. Round up so that a wait never ends
+// poll(2) counts whole milliseconds. Round up so that a wait does not end
 // before the deadline.
 fn milliseconds(left: Duration) -> i32 {
     i32::try_from(left.as_nanos().div_ceil(1_000_000)).unwrap_or(i32::MAX)
