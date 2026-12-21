@@ -2,25 +2,22 @@
 //! command runs on. The caller keeps its terminal to itself, so the command
 //! cannot push input into the caller's session.
 use bu_sys::{
+    accounts::session::{wait_ready, Ready},
     handlers::caught,
     shell,
     signal::{sigaction, Sigaction, SIGINT, SIGQUIT, SIGTERM, SIGWINCH},
     terminal::{lflag, set_window_size, window_size, Termios, TCSANOW},
 };
-use libbreenix::{
-    errno::Errno,
-    io::{
-        poll_events::{POLLIN, POLLOUT},
-        poll_ns, PollFd,
-    },
-    types::Fd,
-};
 use std::{
     fs::File,
     io::{self, Read, Write},
-    os::fd::{AsFd, AsRawFd},
+    os::fd::AsFd,
     process::ExitStatus,
+    time::Duration,
 };
+
+/// EIO: the other side of the pseudoterminal has closed.
+const EIO: i32 = 5;
 
 pub enum End {
     Exited(ExitStatus),
@@ -57,6 +54,10 @@ impl Outer {
 
     pub fn relay(self, mut master: File, child: i32) -> io::Result<End> {
         if let Some(mut raw) = self.saved {
+            // The BSD backends report a failed conversion; the others cannot fail.
+            #[cfg(any(target_os = "macos", target_os = "freebsd"))]
+            bu_sys::terminal::cfmakeraw(&mut raw)?;
+            #[cfg(not(any(target_os = "macos", target_os = "freebsd")))]
             bu_sys::terminal::cfmakeraw(&mut raw);
             bu_sys::set_terminal_attributes(io::stdin().as_fd(), TCSANOW, &raw)?;
         }
@@ -83,7 +84,7 @@ impl Outer {
                     stdout.write_all(&buffer[..n])?;
                     continue;
                 }
-                Err(e) if e.raw_os_error() == Some(Errno::EIO as i32) => break,
+                Err(e) if e.raw_os_error() == Some(EIO) => break,
                 Err(e) if transient(&e) => {}
                 Err(e) => return Err(e),
             }
@@ -94,22 +95,16 @@ impl Outer {
                 }
                 return Ok(End::Exited(status));
             }
-            let fd = |file: &File| Fd::from_raw(file.as_raw_fd() as u64);
-            let events = if pending.is_empty() {
-                POLLIN
-            } else {
-                POLLIN | POLLOUT
-            };
             let mut fds = [
-                PollFd::new(fd(&master), events),
-                PollFd::new(fd(&stdin), POLLIN),
+                Ready::new(master.as_fd(), true, !pending.is_empty()),
+                Ready::new(stdin.as_fd(), true, false),
             ];
             let count = if open && pending.is_empty() { 2 } else { 1 };
             // The bound covers a signal or an exit that beats the wait.
-            if poll_ns(&mut fds[..count], Some(100_000_000)).is_err() {
+            if wait_ready(&mut fds[..count], Some(Duration::from_millis(100))).is_err() {
                 continue;
             }
-            if count == 2 && fds[1].revents != 0 {
+            if count == 2 && fds[1].ready {
                 match stdin.read(&mut buffer) {
                     Ok(0) => {
                         open = false;
@@ -124,7 +119,7 @@ impl Outer {
                 match master.write(&pending) {
                     Ok(n) => drop(pending.drain(..n)),
                     Err(e) if transient(&e) => {}
-                    Err(e) if e.raw_os_error() == Some(Errno::EIO as i32) => break,
+                    Err(e) if e.raw_os_error() == Some(EIO) => break,
                     Err(e) => return Err(e),
                 }
             }

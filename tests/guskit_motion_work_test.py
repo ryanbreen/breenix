@@ -69,7 +69,7 @@ unsafe impl std::alloc::GlobalAlloc for CountingAllocator {
         let mut total=0;
         for motion in 1..=59 {
             app.stroke.as_mut().unwrap().push((10+motion,40));
-            app.damage=Some(Clip::new(8*scale as i32,app.layout.canvas_y+38*scale as i32,(motion+5)*scale as i32,5*scale as i32));
+            app.damage=Some(Clip::new(app.layout.canvas_x+8*scale as i32,app.layout.canvas_y+38*scale as i32,(motion+5)*scale as i32,5*scale as i32));
             WRITES.store(0,Ordering::Relaxed); CANVAS_ALLOCS.store(0,Ordering::Relaxed); COUNT.store(true,Ordering::Relaxed);
             render(&mut fb,&mut app,&MenuBar,&mut None,14.0).unwrap();
             COUNT.store(false,Ordering::Relaxed);
@@ -81,8 +81,8 @@ unsafe impl std::alloc::GlobalAlloc for CountingAllocator {
         }
         let mut expected=app.image.clone();expected.brush(app.stroke.as_ref().unwrap(),Radius::Small,[0;3]);
         for y in 0..fb.height {for x in 0..fb.width {
-            let want=if x<200*scale as usize && y>=app.layout.canvas_y as usize && y<app.layout.canvas_y as usize+120*scale as usize {
-                let i=(((y-app.layout.canvas_y as usize)/scale as usize)*200+x/scale as usize)*3;
+            let want=if let Some((x,y))=app.layout.point(x as i32,y as i32,200,120) {
+                let i=(y as usize*200+x as usize)*3;
                 Color::rgb(expected.pixels()[i],expected.pixels()[i+1],expected.pixels()[i+2])
             } else {original[y*fb.width+x]};
             assert_eq!(fb.pixels[y*fb.width+x],want,"scale={scale} pixel={x},{y}");
@@ -113,8 +113,11 @@ unsafe impl std::alloc::GlobalAlloc for CountingAllocator {
         println!("native completed gesture undo={undo} pixel_writes={writes} full_window_pixels={}",2296*1260);
         assert!(writes<=3*800_000,"completed gesture still draws the whole window: {writes} writes");
         for y in 0..fb.height {for x in 0..fb.width {
-            let want=if y>=352 {
-                let i=(((y-352)/2)*1148+x/2)*3;
+            // The image is larger than the window's view of it, which clips it.
+            let view=app.layout.view(2296,1260);
+            let want=if view.contains(x as i32,y as i32) {
+                let (x,y)=app.layout.point(x as i32,y as i32,1148,454).unwrap();
+                let i=(y as usize*1148+x as usize)*3;
                 Color::rgb(app.image.pixels()[i],app.image.pixels()[i+1],app.image.pixels()[i+2])
             } else {original[y*fb.width+x]};
             assert_eq!(fb.pixels[y*fb.width+x],want,"undo={undo} pixel={x},{y}");

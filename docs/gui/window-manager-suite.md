@@ -8,8 +8,9 @@ no compositor instructions. Only bwm calls SET_GEOMETRY, WRITE_EVENTS and COMPOS
 The suite defers its scored panel until the end. Each case takes display custody before
 starting bwm. The case observes the complete physical scanout with window operation 22,
 using the 1,024-byte GPU observation record v2, its actual binding and completed readback
-and present fences. Client checks compare the full client rectangle against four literal
-quadrant formulas, with opaque X normalization. The expected colours are independently
+and present fences. Client checks compare the client rectangle against four literal
+quadrant formulas, with opaque X normalization, except where the window's rounded bottom
+corners cut it: past an arc around each corner square's centre. The expected colours are independently
 written in the case; the case imports no bwm code. A client-buffer capture alone cannot
 pass a composition check.
 
@@ -21,13 +22,16 @@ window entries; both altered observations must fail the same content predicate.
 
 ## Policy expectations
 
-Sizes here are logical pixels multiplied by the display scale. The suite's literal
-decoration probes use a 32-pixel titlebar, 2-pixel borders, 20-pixel chrome buttons,
-4-pixel button spacing, 28-pixel top bar and 36-pixel appbar. A new window cascades by
-50 pixels in each axis. Minimum outer width is 120 pixels. Focused titlebar RGB is
-`(40,100,220)`, focused border `(60,130,255)`, close button `(200,50,50)`, taskbar
-`(20,22,30)` and appbar `(25,28,38)`. These literals judge bwm's output, not a renderer
-or geometry helper imported from bwm.
+Sizes here are logical pixels multiplied by the display scale. The decoration probes read
+the sizes and colours of the product's look, whose values are in one place,
+`Look::CURRENT` in `userspace/programs/src/bwm/look.rs`: the title bar, the borders, the
+controls and their spacing, the top bar, and the app bar. The cases still hold their own
+copies of those values, so a change to the look changes the cases too. A new window cascades by
+50 pixels in each axis. Minimum outer width is 120 pixels. On a focused window the cases
+probe a row of the title bar's gradient, the border, and the close button, with and without
+the pointer over it. The outer corners are rounded, so the corner pixel of the window's
+rectangle shows neither border nor title bar. Each bar's probe expects its tint over the
+wallpaper. The probes judge bwm's output, not a renderer or geometry helper imported from bwm.
 
 Resize cases use the current owner-mediated v2 protocol: bwm sends ResizeRequested,
 the client calls RESIZE and commits new content, and bwm frames the LIST size. A client
@@ -42,6 +46,26 @@ discarded. CPU accounting includes bwm and the three clients. Stepped stress use
 clients and 300 epochs; memory uses eight clients, 60 warmup epochs and 600 measured
 epochs. The runner's named allowances are plan section 19's 20, 30 and 40 seconds;
 they do not change a latency, rate or memory bound.
+
+## Whole-desktop references
+
+The `reference` cases are the only whole-desktop pictures the suites compare (ruling
+DEV-543(2)(a)). `desktop-scale-1` and `desktop-scale-2` each start bwm with the clock hidden,
+switch to the listed mode that shows the same monitor at that UI scale when the current one
+does not, open two clients (seeds 11 and 23, the upper one focused), and rest the pointer.
+They check the desktop tree's structure: both windows, their titles, owners and focus, both
+app-bar buttons, and an empty clock. Each reports the look bwm drew with as a
+`look-<name>=1bool` VALUE. Once two composites 100 ms apart agree, the case takes its end
+picture, then puts the original mode back.
+
+These are the only window-manager cases with screen checkpoints. Their rows in
+`docs/suites/frames/screens.json` name the look they show, and `scripts/screen-verdict.py`
+judges a row only in a run that reports that look. A run in another look, such as the
+alternate-look guard boot, prints `LOOK-DIFFERS` for them instead. After a restyle,
+`scripts/ui-refs record` boots these two cases and exports their pictures as gallery
+candidates, and `scripts/ui-refs approve` imports the decision. The suites' other checks
+take chrome geometry from the desktop tree and colours from the look, so a restyle is meant to
+change only these two pictures; one boot of the GUI suites under the alternate look checks that.
 
 ## E18 interfaces required by the cases
 
@@ -183,8 +207,10 @@ The outstanding plan case ids are listed below; they are not runtime skips.
 
 Shared routing setup waits for registry geometry, without requiring client scanout;
 composition cases keep their explicit device observation. The `desktop-control` case
-checks a completed empty desktop against a literal taskbar pixel to demonstrate a
-positive native-readback path independent of the failing client-presentation cases.
+checks that a completed empty desktop reports no window and draws both bars at the screen's
+edges, a positive native-readback path independent of the failing client-presentation cases.
+No case holds a size or colour of bwm's chrome: cases press the parts bwm's desktop tree
+reports, and judge a client's pixels inside the content it reports (ruling DEV-541(4)).
 A prerequisite failure reports its actual reason rather than diagnosing a distinct
 routing defect. Presentation failures remain tracked in #2365.
 

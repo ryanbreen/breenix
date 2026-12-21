@@ -177,6 +177,12 @@ struct SessionDialog {
 const LABELS: [&[u8]; 7] = [b"Pen", b"Brsh", b"Line", b"Rect", b"Circ", b"Fill", b"Ers"];
 const WIDTH: usize = 800;
 const HEIGHT: usize = 424;
+/// A window that shows the whole image.
+fn window_size() -> (usize, usize) {
+    let layout = Layout::new(1);
+    let (x, y) = (layout.canvas_x as usize, layout.canvas_y as usize);
+    (WIDTH + 2 * x, HEIGHT + y + x)
+}
 struct App {
     layout: Layout,
     damage: Option<Clip>,
@@ -233,22 +239,20 @@ impl App {
 }
 
 fn window() -> Surface {
-    Surface::new(
-        WIDTH,
-        HEIGHT + dimensions::CANVAS_TOP,
-        libgfx::surface::Format::BGRX,
-    )
-    .unwrap()
+    let (width, height) = window_size();
+    Surface::new(width, height, libgfx::surface::Format::BGRX).unwrap()
 }
 fn render(surface: &mut Surface, app: &mut App) {
     paint::render(surface, app, &MenuBar, &mut None, 14.0).unwrap();
 }
 
 fn assert_canvas(surface: &Surface, canvas: &Canvas) {
+    let layout = Layout::new(1);
+    let (left, top) = (layout.canvas_x as usize, layout.canvas_y as usize);
     for (y, row) in canvas.pixels().chunks_exact(WIDTH * 3).enumerate() {
         for (x, rgb) in row.chunks_exact(3).enumerate() {
             assert_eq!(
-                surface.pixels[(y + dimensions::CANVAS_TOP) * WIDTH + x],
+                surface.pixels[(y + top) * surface.width + left + x],
                 Color::rgb(rgb[0], rgb[1], rgb[2]),
                 "canvas pixel ({x},{y})"
             );
@@ -330,10 +334,12 @@ fn picker_pixels_and_reuse_cover_every_bar_and_square_pixel() {
         app.hue = hue;
         render(&mut surface, &mut app);
         surface.wait().unwrap();
-        for y in 58..76 {
+        let Layout { hue: bar, sv, .. } = app.layout;
+        assert_eq!((bar.w, bar.h, sv.w, sv.h), (780, 18, 100, 100));
+        for y in 0..18 {
             for x in 0..780 {
                 assert_eq!(
-                    surface.pixels[y * WIDTH + x],
+                    surface.pixels[(bar.y as usize + y) * surface.width + bar.x as usize + x],
                     rgb((x * 360 / 780) as u16, 255, 255)
                 );
             }
@@ -341,7 +347,7 @@ fn picker_pixels_and_reuse_cover_every_bar_and_square_pixel() {
         for y in 0..100 {
             for x in 0..100 {
                 assert_eq!(
-                    surface.pixels[(y + 76) * WIDTH + x],
+                    surface.pixels[(sv.y as usize + y) * surface.width + sv.x as usize + x],
                     rgb(hue, (x * 255 / 100) as u32, ((99 - y) * 255 / 100) as u32)
                 );
             }

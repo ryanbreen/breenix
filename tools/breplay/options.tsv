@@ -92,6 +92,7 @@ e2fsck,fsck-ext2,fsck.ext2	-f -y -n -p	-f -y -n -p -a -b: -B: -c -C: -d -D -E: -
 #witness	fsck-minix	-r	repair	-r	disk
 #witness	init	@level	reload	q
 #witness	telinit	@level	reload	q
+#witness	nologin	@no-args	no-args
 #witness	tracepath	-l	length	-4	-n	-m	2	-p	44444	-l	-1	invalid
 #witness	tracepath	-m	hops	-b	-m	-1	invalid
 #witness	clockdiff	-T	format	-T	unknown	invalid
@@ -509,3 +510,14 @@ hardlink	-n -c -t -q -v	-c,--content -b:,--io-size: -d,--respect-dir -f,--respec
 switch_root	-h -V	-h,--help -V,--version
 #witness	pidwait	-x	partial-name	-c	-x	-P	{parent}	^bt
 #witness	pidwait	-u	wrong-user	-c	-u	2147483647	-P	{parent}	{name}
+chgpasswd	-e -c	-c:,--crypt-method: -e,--encrypted -m,--md5 -s:,--sha-rounds: -R:,--root: -h,--help
+newusers	-r -R	-r,--system --badname -R:,--root: -h,--help
+groupmems	-g -a -d -l -p	-a:,--add: -d:,--delete: -g:,--group: -l,--list -p,--purge -R:,--root: -h,--help
+pwconv	-R	-R:,--root: -h,--help
+pwunconv	-R	-R:,--root: -h,--help
+grpconv	-R	-R:,--root: -h,--help
+grpunconv	-R	-R:,--root: -h,--help
+expiry	-c -f	-c,--check -f,--force -R:,--root: -h,--help
+faillog	-a -u -r -m -l -t	-a,--all -l:,--lock-secs: -m:,--maximum: -r,--reset -t:,--time: -u:,--user: -R:,--root: -h,--help
+lslogins	-l -g -o -u -r -e -c --noheadings	-a,--acc-expiration --btmp-file: -c,--colon-separate -e,--export -f,--failed -G,--supp-groups -g:,--groups: -L,--last -l:,--logins: -n,--newline --noheadings --notruncate -o:,--output: --output-all -H,--list-columns -p,--pwd -r,--raw -J,--json -s,--system-accs --time-format: -u,--user-accs --wtmp-file: --lastlog-file: -y,--shell -Z,--context -z,--print0 -R:,--root: -h,--help -V,--version
+logoutd	-R	-R:,--root: -h,--help

@@ -1164,7 +1164,7 @@
       "name": "Exec ext2 /bin/ls OK",
       "marker": "EXEC_EXT2_LS_OK",
       "failureMeaning": "exec /bin/ls failed",
-      "checkHint": "Check kernel exec path resolution and ls (BusyBox) in ext2"
+      "checkHint": "Check kernel exec path resolution and the userland ls command in ext2"
     },
     {
       "name": "Exec ext2 test passed",
@@ -1182,49 +1182,49 @@
       "name": "true coreutil test passed",
       "marker": "TRUE_TEST_PASSED",
       "failureMeaning": "/sbin/true did not exit with code 0",
-      "checkHint": "Check BusyBox true applet and true_test.rs"
+      "checkHint": "Check the userland true command and true_test.rs"
     },
     {
       "name": "false coreutil test passed",
       "marker": "FALSE_TEST_PASSED",
       "failureMeaning": "/bin/false did not exit with code 1",
-      "checkHint": "Check BusyBox false applet and false_test.rs"
+      "checkHint": "Check the userland false command and false_test.rs"
     },
     {
       "name": "head coreutil test passed",
       "marker": "HEAD_TEST_PASSED",
       "failureMeaning": "/bin/head failed to process files correctly",
-      "checkHint": "Check BusyBox head applet and head_test.rs"
+      "checkHint": "Check the userland head command and head_test.rs"
     },
     {
       "name": "tail coreutil test passed",
       "marker": "TAIL_TEST_PASSED",
       "failureMeaning": "/bin/tail failed to process files correctly",
-      "checkHint": "Check BusyBox tail applet and tail_test.rs"
+      "checkHint": "Check the userland tail command and tail_test.rs"
     },
     {
       "name": "wc coreutil test passed",
       "marker": "WC_TEST_PASSED",
       "failureMeaning": "/bin/wc failed to count lines/words/bytes correctly",
-      "checkHint": "Check BusyBox wc applet and wc_test.rs"
+      "checkHint": "Check the userland wc command and wc_test.rs"
     },
     {
       "name": "which coreutil test passed",
       "marker": "WHICH_TEST_PASSED",
       "failureMeaning": "/bin/which failed to locate commands in PATH",
-      "checkHint": "Check BusyBox which applet and which_test.rs"
+      "checkHint": "Check the userland which command and which_test.rs"
     },
     {
       "name": "cat coreutil test passed",
       "marker": "CAT_TEST_PASSED",
       "failureMeaning": "/bin/cat failed to output file contents correctly",
-      "checkHint": "Check BusyBox cat applet and cat_test.rs"
+      "checkHint": "Check the userland cat command and cat_test.rs"
     },
     {
       "name": "ls coreutil test passed",
       "marker": "LS_TEST_PASSED",
       "failureMeaning": "/bin/ls failed to list directory contents correctly",
-      "checkHint": "Check BusyBox ls applet and ls_test.rs"
+      "checkHint": "Check the userland ls command and ls_test.rs"
     },
     {
       "name": "Rust std println! works",

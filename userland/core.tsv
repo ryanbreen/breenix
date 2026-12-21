@@ -1,5 +1,8 @@
 # Workspace member paths. Top-level members are commands.
+addgroup
 addr2line
+adduser
+agetty
 anacron
 ar
 arch
@@ -23,10 +26,15 @@ cal
 captoinfo
 cat
 cfdisk
+chage
+chfn
+chgpasswd
 chgrp
 chmod
 chown
+chpasswd
 chroot
+chsh
 cksum
 clear
 clockdiff
@@ -47,6 +55,8 @@ date
 dc
 dd
 debugfs
+delgroup
+deluser
 df
 diff
 diff3
@@ -76,6 +86,7 @@ ex
 expand
 expr
 factor
+faillog
 false
 fatlabel
 fdisk
@@ -102,8 +113,17 @@ getent
 getfattr
 getopt
 gettext
+getty
+gpasswd
 grep
+groupadd
+groupdel
+groupmems
+groupmod
 groups
+grpck
+grpconv
+grpunconv
 gunzip
 gzexe
 gzip
@@ -143,6 +163,7 @@ locale
 localedef
 locate
 logger
+login
 logname
 logrotate
 logsave
@@ -180,6 +201,8 @@ namei
 nano
 nc
 netstat
+newgrp
+newusers
 ngettext
 nice
 nisdomainname
@@ -193,6 +216,7 @@ numfmt
 objcopy
 objdump
 od
+passwd
 paste
 patch
 pathchk
@@ -213,8 +237,11 @@ pslog
 pstree
 ptx
 pv
+pwck
+pwconv
 pwd
 pwdx
+pwunconv
 ranlib
 rdate
 readelf
@@ -232,6 +259,7 @@ rmdir
 rnano
 route
 run-parts
+runuser
 script
 scriptlive
 scriptreplay
@@ -244,6 +272,7 @@ setpgid
 setsid
 setterm
 sfdisk
+sg
 sha1sum
 sha224sum
 sha256sum
@@ -265,6 +294,9 @@ stdbuf
 strings
 strip
 stty
+su
+sudo
+sulogin
 sum
 sync
 sysctl
@@ -311,6 +343,9 @@ unzip
 unzstd
 updatedb
 uptime
+useradd
+userdel
+usermod
 users
 utmpdump
 uudecode
@@ -320,6 +355,10 @@ uuidparse
 vdir
 vi
 view
+vigr
+vipw
+visudo
+vlock
 vmstat
 w
 wall
@@ -361,6 +400,7 @@ zstdgrep
 zstdless
 # Dispatcher and support packages
 crates/bu
+crates/bu-accounts
 crates/bu-ar
 crates/bu-archive
 crates/bu-bytes
@@ -391,6 +431,7 @@ crates/bu-inet
 crates/bu-io
 crates/bu-lines
 crates/bu-locale
+crates/bu-login
 crates/bu-lzo
 crates/bu-lzw
 crates/bu-magic
@@ -409,6 +450,8 @@ crates/bu-regex
 crates/bu-roff
 crates/bu-run
 crates/bu-screen
+crates/bu-shadow
+crates/bu-sudoers
 crates/bu-sys
 crates/bu-syslog
 crates/bu-telnet

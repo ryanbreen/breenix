@@ -11,7 +11,6 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 PROGRAMS = ROOT / 'userspace/programs'
 TABLE = ROOT / 'libs/libbreenix/src/layout.tsv'
-APPLETS = ROOT / 'vendor/busybox/required-applets'
 sys.path.insert(0, str(ROOT / 'scripts'))
 from devbox.dev_base import programs
 
@@ -37,7 +36,6 @@ def expected():
     metadata = json.loads(subprocess.check_output([
         'cargo', 'metadata', '--locked', '--no-deps', '--format-version=1',
         '--manifest-path', ROOT / 'userland/Cargo.toml'], cwd=ROOT))
-    applets = set(APPLETS.read_text().splitlines())
     rules = [row.split() for row in TABLE.read_text().splitlines() if row.startswith('bin ')]
     for package in metadata['packages']:
         # Binary targets in the library crates are test adapters.
@@ -48,8 +46,8 @@ def expected():
                    for target in package['targets']):
             continue
         name = package['name']
-        if name in applets and next(row[1] for row in rules if fnmatchcase(name, row[1])) != name:
-            raise SystemExit(f'missing explicit layout row for {name}')
+        if not any(fnmatchcase(name, row[1]) for row in rules):
+            raise SystemExit(f'missing layout row for {name}')
         yield name, Path(DESTINATIONS.get(name, 'usr/bin')) / name
     yield 'bu', BU / 'bu'
 
@@ -94,7 +92,6 @@ def main():
             work = Path(tmp)
             root = work / 'image'
             (root / 'etc/breenix').mkdir(parents=True)
-            (work / 'libc-busybox.links').write_bytes(APPLETS.read_bytes())
             recipe(work, arch)
             subprocess.run(['sh', ROOT / 'scripts/install-layout.sh', root, work, TABLE],
                            env=dict(os.environ, BREENIX_EXT2_OWNERS=str(work / 'owners')), check=True)

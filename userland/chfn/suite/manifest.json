@@ -21,6 +21,21 @@
       "tree": [
         "db/etc/passwd"
       ]
+    },
+    {
+      "id": "unknown",
+      "argv": [
+        "-R",
+        "db",
+        "-f",
+        "A B",
+        "nobody"
+      ],
+      "source": "manual",
+      "fixture": "accounts",
+      "tree": [
+        "db/etc/passwd"
+      ]
     }
   ],
   "provenance": "The board room and phone spellings map to the second and third GECOS fields."

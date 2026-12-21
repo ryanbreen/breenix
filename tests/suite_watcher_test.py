@@ -101,14 +101,12 @@ class SuiteWatcherTest(unittest.TestCase):
                     output.assert_called_once_with(f"FAIL: suite runner failed: {marker}", flush=True)
                     fake_time.sleep.assert_not_called()
 
-    def test_arm_busybox_sequence_gate_covers_case_allowances(self):
+    def test_workload_sequence_gate_covers_case_allowances(self):
         runner = (ROOT / "libs/libbreenix/src/suite.rs").read_text()
         default = int(re.search(r"DEFAULT_CASE_LIMIT_MS: u64 = ([\d_]+);", runner)[1].replace("_", ""))
-        tables = []
-        for name in ("NAMED_CASE_ALLOWANCES", "ARM_BUSYBOX_CASE_ALLOWANCES"):
-            table = runner.split("pub const " + name, 1)[1].split("];", 1)[0]
-            tables.append({(suite, case): int(ms.replace("_", "")) for suite, case, ms in
-                           re.findall(r'\("([^"]+)", "([^"]+)", ([\d_]+)\)', table)})
+        table = runner.split("pub const NAMED_CASE_ALLOWANCES", 1)[1].split("];", 1)[0]
+        allowances = {(suite, case): int(ms.replace("_", "")) for suite, case, ms in
+                      re.findall(r'\("([^"]+)", "([^"]+)", ([\d_]+)\)', table)}
         suites = ["toolchain", "libc", "utilities"]
         helper_path = ROOT / "scripts/suite-deadlines.py"
         launcher = (ROOT / "scripts/boot-interactive.sh").read_text()
@@ -116,18 +114,17 @@ class SuiteWatcherTest(unittest.TestCase):
         sequence_deadlines = runpy.run_path(str(helper_path))["suite_deadlines"]
         deadlines = sequence_deadlines(suites, "aarch64")
         for arch, by_suite, expected in (
-            ("aarch64", deadlines, [1794, 3250, 2425]),
-            ("x86_64", sequence_deadlines(suites, "x86_64"), [1769, 3250, 2425]),
+            ("aarch64", deadlines, [1569, 3013, 2425]),
+            ("x86_64", sequence_deadlines(suites, "x86_64"), [1569, 3013, 2425]),
         ):
             with self.subTest(arch=arch):
-                allowances = tables[0] | tables[1] if arch == "aarch64" else tables[0]
                 for suite in suites:
                     manifest = json.loads((ROOT / f"docs/suites/{suite}.json").read_text())
                     cases = [f'{category["id"]}/{case["id"]}' for category in manifest["categories"]
                              for case in category["cases"] if "targets" not in case or arch in case["targets"]]
                     total = sum(allowances.get((suite, case), default) for case in cases)
-                    if arch == "aarch64" and suite == "toolchain":
-                        self.assertEqual(total, 1_435_000)
+                    if suite == "toolchain":
+                        self.assertEqual(total, 1_255_000)
                     self.assertGreaterEqual(by_suite[suite], (total * 5 + 3999) // 4000, suite)
                 self.assertEqual([by_suite[suite] for suite in suites], expected)
         self.assertEqual(old_deadline, 1800)  # Previous per-suite gate.
@@ -138,7 +135,7 @@ class SuiteWatcherTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             serial = Path(tmp) / "serial"
             serial.write_text("SUITE toolchain START cases=70\n")
-            ticks = iter((0, 0, 2000, 4001, 5250))
+            ticks = iter((0, 0, 2000, 4001, 5013))
             fake_time = Mock(monotonic=lambda: next(ticks))
             def advance(_):
                 if serial.read_text().count(" START ") == 1:
@@ -156,8 +153,8 @@ class SuiteWatcherTest(unittest.TestCase):
         self.assertIn('--suite-deadlines', launcher)
         selection = launcher.split('WATCH_READY_ARGS=()', 1)[1].split(
             '[ "$UNTIL_DESKTOP_READY"', 1)[0]
-        for milestone, explicit, expected in (("toolchain/busybox-on-box", "0", True),
-                                              ("toolchain/busybox-on-box", "1", False),
+        for milestone, explicit, expected in (("toolchain/c-workload-on-box", "0", True),
+                                              ("toolchain/c-workload-on-box", "1", False),
                                               ("toolchain/c17-libc-suite", "0", False)):
             result = subprocess.run(
                 ["bash", "-c", 'ROOT="$1"; MILESTONE="$2"; GATE_TIMEOUT_EXPLICIT="$3"; '
@@ -188,7 +185,7 @@ class SuiteWatcherTest(unittest.TestCase):
             else:
                 self.assertNotIn("--suite-deadlines", lines)
 
-    def test_arm_kernel_assembly_uses_busybox_scratch(self):
+    def test_arm_kernel_assembly_uses_workload_scratch(self):
         script = ROOT / "scripts/lib/root-fs.sh"
         result = subprocess.run(["bash", "-c", 'source "$1"; MODE=suite; SUITE=toolchain; '
                                  'MILESTONE=toolchain/kernel-assembly; WRITABLE=/tmp/run/root.img; '

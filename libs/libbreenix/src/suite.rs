@@ -533,27 +533,6 @@ impl Category {
 /// A named allowance overrides both this default and the suite's own limit.
 pub const DEFAULT_CASE_LIMIT_MS: u64 = 10_000;
 
-// ARM64 QEMU 20261124T035533Z-qemu-55077: twice the case time, rounded up
-// to 10 seconds and capped at 60. New groups use averages from the measured groups.
-#[cfg(target_arch = "aarch64")]
-pub const ARM_BUSYBOX_CASE_ALLOWANCES: &[(&str, &str, u64)] = &[
-    ("toolchain", "busybox/unpack", 10_000),
-    ("toolchain", "busybox/patch", 10_000),
-    ("toolchain", "busybox/generators", 40_000),
-    ("toolchain", "busybox/configure", 40_000),
-    ("toolchain", "busybox/inventory", 20_000),
-    ("toolchain", "busybox/build-libbb-1", 60_000),
-    ("toolchain", "busybox/build-libbb-2", 60_000),
-    ("toolchain", "busybox/build-libbb-3", 60_000),
-    ("toolchain", "busybox/build-libbb-4", 60_000),
-    ("toolchain", "busybox/build-applets-1", 60_000),
-    ("toolchain", "busybox/build-applets-2", 60_000),
-    ("toolchain", "busybox/build-applets-3", 50_000),
-    ("toolchain", "busybox/build-applets-4", 50_000),
-    ("toolchain", "busybox/link-and-list", 20_000),
-    ("toolchain", "busybox/required-usage", 10_000),
-];
-
 /// Named exceptions to case limits, checked by host tests against the stall deadline.
 /// RTC edge selection can span sixteen seconds plus three starting edges;
 /// allow reporter headroom without extending any other time-suite case.
@@ -585,24 +564,19 @@ pub const NAMED_CASE_ALLOWANCES: &[(&str, &str, u64)] = &[
     ("toolchain", "libc-suite/pthread", 30_000),
     ("toolchain", "libc-suite/stdio", 30_000),
     ("toolchain", "libc-suite/string-stdlib", 30_000),
-    // E25 ruling 68: twice the accepted R240 time, rounded up to 10 s, at most 60 s.
-    ("toolchain", "busybox/unpack", 20_000),
-    ("toolchain", "busybox/patch", 10_000),
-    ("toolchain", "busybox/generators", 50_000),
-    // Serial timestamp bounds for the two steps of the measured configure case.
-    ("toolchain", "busybox/configure", 40_000),
-    ("toolchain", "busybox/inventory", 30_000),
-    ("toolchain", "busybox/build-libbb-1", 50_000),
-    ("toolchain", "busybox/build-libbb-2", 50_000),
-    ("toolchain", "busybox/build-libbb-3", 50_000),
-    ("toolchain", "busybox/build-libbb-4", 60_000),
-    ("toolchain", "busybox/build-applets-1", 50_000),
-    ("toolchain", "busybox/build-applets-2", 50_000),
-    // Budget each half using two thirds of the measured 34.280 s group.
-    ("toolchain", "busybox/build-applets-3", 50_000),
-    ("toolchain", "busybox/build-applets-4", 50_000),
-    ("toolchain", "busybox/link-and-list", 20_000),
-    ("toolchain", "busybox/required-usage", 10_000),
+    ("toolchain", "libc-suite/posix-sys", 30_000),
+    // The C workload: 208 generated modules, their table, and 11 hand-written files,
+    // built by the bundle's make at -j 4. Host bcc compiles the 220 in 3 s. Each
+    // quarter of the modules gets the 60 s cap of the toolchain build cases.
+    ("toolchain", "c-workload/generate", 30_000),
+    ("toolchain", "c-workload/library", 30_000),
+    ("toolchain", "c-workload/group-1", 60_000),
+    ("toolchain", "c-workload/group-2", 60_000),
+    ("toolchain", "c-workload/group-3", 60_000),
+    ("toolchain", "c-workload/group-4", 60_000),
+    ("toolchain", "c-workload/commands", 30_000),
+    ("toolchain", "c-workload/link", 30_000),
+    ("toolchain", "gnu-workloads/generator-repeatable", 20_000),
     // E25 ruling 81: measure the staged fixture comparison on the R240.
     ("rust-host", "libc-surface/file-mmap", 60_000),
     // E25 gives the restricted SSH listener 45 s plus setup and cleanup time.
@@ -1243,12 +1217,8 @@ impl Suite {
 
     /// The time limit of case `name` (`category/case`): its named allowance, else the suite's.
     fn limit_ms(&self, name: &str) -> u64 {
-        let shared_allowances = NAMED_CASE_ALLOWANCES.iter();
-        #[cfg(target_arch = "aarch64")]
-        let mut allowances = ARM_BUSYBOX_CASE_ALLOWANCES.iter().chain(shared_allowances);
-        #[cfg(not(target_arch = "aarch64"))]
-        let mut allowances = shared_allowances;
-        allowances
+        NAMED_CASE_ALLOWANCES
+            .iter()
             .find(|&&(suite, case, _)| suite == self.id && case == name)
             .map_or(self.case_limit_ms, |&(_, _, limit)| limit)
     }
@@ -2410,7 +2380,7 @@ fn run_case_body(case: &Case, limit_ms: u64, suite: &str, name: &str, gui: bool,
     // A prior interrupted boot may have left this PID/sequence on a reused disk.
     JUDGED_ENABLED.store(screen.gui, Ordering::Relaxed);
     READBACK_ENABLED.store(suite == "gpu", Ordering::Relaxed);
-    let _screen_clock = screen::begin(suite);
+    let _screen_clock = screen::begin(suite, name);
     // G1-G6 retain the runner owner they were checked against. G7's console
     // cases explicitly start above the kernel console, with no runner owner.
     if screen.gpu.is_some() && name.starts_with("present/") { let _ = graphics::give_back_display(); }

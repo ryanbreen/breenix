@@ -12,6 +12,7 @@ import tempfile
 import unittest
 
 from gt710_gr_live_unwind_test import item
+from libbui_source import libbui
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -86,19 +87,18 @@ libbreenix={path="../libbreenix"}
                 'fn gradient_color(', 'fn border_perimeter_pos(', 'fn color_of(',
                 'fn draw_sinuous_border('))
             constants = '\n'.join(re.findall(
-                r'^const (?:PANEL_W|PADDING|SEARCH_H|ITEM_H|MAX_VISIBLE|PANEL_BG|'
-                r'CORNER_RADIUS|BORDER_WIDTH|INNER_RADIUS|BORDER_SEGMENT):[^\n]+', app, re.M))
+                r'^const (?:PANEL_W|PADDING|SEARCH_H|ITEM_H|MAX_VISIBLE|BORDER_SEGMENT):[^\n]+', app, re.M))
             sizes = app[app.index('    let panel_w ='):app.index('    // Create chromeless window')]
             sizes += app[app.index('    let device_w ='):app.index('    if win.width()')]
             render = item(app, 'fn render(')
-            background = render[render.index('    // Panel background color'):render.index('    // Search field border')]
+            background = render[render.index('    let launcher ='):render.index('    // Search field border')]
             metrics = (ROOT / 'libs/libbui/src/text/metrics.rs').read_text().replace('use super::scaled_font;', '')
             scaled_font = item((ROOT / 'libs/libbui/src/text.rs').read_text(), 'pub fn scaled_font(')
             (path / 'app/main.rs').write_text(f'''
 use libgfx::{{ttf_font::{{self,CachedFont}},surface::{{Surface,Rect as Clip}},color::Color,shapes}};
-extern crate self as libbui;
-pub mod text {{ {scaled_font} {metrics} }}
-#[path="{ROOT}/userspace/programs/src/blauncher/layout.rs"] pub mod layout;
+{libbui(f"pub mod text {{ {scaled_font} {metrics} }}")}
+use libbui::Theme;
+#[allow(dead_code)] mod layout {{ use crate::libbui; {(ROOT / 'userspace/programs/src/blauncher/layout.rs').read_text()} }}
 use layout::Layout;
 {constants}
 {helpers}

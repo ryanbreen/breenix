@@ -5,7 +5,7 @@ screen 6x40 cursor 6 6 visible true
 style 1 1 (Color { r: 204, g: 204, b: 204 }, Color { r: 30, g: 30, b: 40 }, false, false, false)
 style 1 7 (Color { r: 204, g: 204, b: 204 }, Color { r: 30, g: 30, b: 40 }, true, false, false)
 style 1 8 (Color { r: 204, g: 204, b: 204 }, Color { r: 30, g: 30, b: 40 }, false, false, false)
-style 1 9 (Color { r: 205, g: 49, b: 49 }, Color { r: 30, g: 30, b: 40 }, false, false, false)
+style 1 9 (Color { r: 224, g: 91, b: 91 }, Color { r: 30, g: 30, b: 40 }, false, false, false)
 style 1 12 (Color { r: 204, g: 204, b: 204 }, Color { r: 30, g: 30, b: 40 }, false, false, false)
 2|      2 0123456789012345678901234567890>
 style 2 1 (Color { r: 204, g: 204, b: 204 }, Color { r: 30, g: 30, b: 40 }, false, false, false)

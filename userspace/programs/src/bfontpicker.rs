@@ -36,20 +36,6 @@ const WIN_W: u32 = 560;
 const WIN_H: u32 = 540;
 const FONT_DIR: &str = "/usr/share/fonts";
 
-const BG: Color = Color::rgb(30, 30, 40);
-const FG: Color = Color::rgb(204, 204, 204);
-const SELECTED_BG: Color = Color::rgb(60, 60, 100);
-const ACTIVE_FG: Color = Color::rgb(100, 200, 100);
-const HEADER_FG: Color = Color::rgb(140, 140, 180);
-const SECTION_FG: Color = Color::rgb(180, 180, 220);
-const SECTION_LINE: Color = Color::rgb(80, 80, 120);
-const SIZE_FG: Color = Color::rgb(160, 160, 200);
-const STATUS_BG: Color = Color::rgb(50, 50, 60);
-const PREVIEW_BG: Color = Color::rgb(38, 38, 50);
-const PREVIEW_BORDER: Color = Color::rgb(60, 60, 80);
-const PREVIEW_LABEL: Color = Color::rgb(120, 120, 160);
-const PREVIEW_TEXT: Color = Color::rgb(220, 220, 230);
-
 const KEY_UP: u32 = breengel::keys::UP;
 const KEY_DOWN: u32 = breengel::keys::DOWN;
 const KEY_ENTER: u32 = breengel::keys::ENTER;
@@ -329,9 +315,11 @@ fn render(
     let display_size = sizes[1];
     let px = |n| layout.text.px(n);
     let cw = layout.text.cell_w as usize;
-    fb.clear(BG);
+    let colors = &libbui::Theme::active().fonts;
+    let left = layout.content.x;
+    fb.clear(colors.back);
 
-    draw_label(fb, b"System Font Picker", px(10) as usize, px(8) as usize, HEADER_FG);
+    draw_label(fb, b"System Font Picker", left as usize, layout.content.y as usize, colors.header);
 
     let visible = layout.visible();
 
@@ -347,16 +335,16 @@ fn render(
         match &list[idx] {
             ListItem::SectionHeader { label, is_mono } => {
                 let line_y = y as i32 + layout.row_h / 2;
-                draw_label(fb, label.as_bytes(), px(10) as usize, y + px(4) as usize, SECTION_FG);
+                draw_label(fb, label.as_bytes(), left as usize, y + px(4) as usize, colors.section);
 
                 // Show current size and +/- controls
                 let size = if *is_mono { mono_size } else { display_size };
                 let size_str = format_size_display(size);
                 let size_label = format!("  [- {} +]", size_str);
-                let label_end = label.len() * cw + px(10) as usize;
+                let label_end = label.len() * cw + left as usize;
                 draw_label(
                     fb, size_label.as_bytes(),
-                    label_end + px(8) as usize, y + px(4) as usize, SIZE_FG,
+                    label_end + px(8) as usize, y + px(4) as usize, colors.size,
                 );
 
                 let total_label_w = label_end + px(8) as usize + size_label.len() * cw + px(8) as usize;
@@ -364,9 +352,9 @@ fn render(
                     fb,
                     total_label_w as i32,
                     line_y,
-                    layout.width - total_label_w as i32 - px(4),
+                    left + layout.content.w - total_label_w as i32,
                     px(1),
-                    SECTION_LINE,
+                    colors.section_line,
                 );
             }
             ListItem::Font(font_idx) => {
@@ -374,7 +362,7 @@ fn render(
 
                 if idx == selected {
                     shapes::fill_rect(
-                        fb, rect[0], rect[1], rect[2], rect[3], SELECTED_BG,
+                        fb, rect[0], rect[1], rect[2], rect[3], colors.selected,
                     );
                 }
 
@@ -383,18 +371,18 @@ fn render(
                 } else {
                     fonts[font_idx].path == current_display
                 };
-                let name_color = if is_active { ACTIVE_FG } else { FG };
+                let name_color = if is_active { colors.active } else { colors.text };
 
                 draw_label(
-                    fb, fonts[font_idx].name.as_bytes(), px(20) as usize, y + px(3) as usize, name_color,
+                    fb, fonts[font_idx].name.as_bytes(), (left + px(10)) as usize, y + px(3) as usize, name_color,
                 );
                 if let Some(error) = &fonts[font_idx].error {
                     let label = format!(" - {}", error);
-                    draw_label(fb, label.as_bytes(), px(20) as usize + fonts[font_idx].name.len() * cw, y + px(3) as usize, FG);
+                    draw_label(fb, label.as_bytes(), (left + px(10)) as usize + fonts[font_idx].name.len() * cw, y + px(3) as usize, colors.text);
                 }
 
                 if is_active {
-                    draw_label(fb, b"*", px(10) as usize, y + px(3) as usize, ACTIVE_FG);
+                    draw_label(fb, b"*", left as usize, y + px(3) as usize, colors.active);
                 }
             }
         }
@@ -402,9 +390,9 @@ fn render(
 
     // ── Preview area ────────────────────────────────────────────────────────
     let preview_y = layout.preview_y;
-    shapes::fill_rect(fb, 0, preview_y, layout.width, px(1), PREVIEW_BORDER);
+    shapes::fill_rect(fb, 0, preview_y, layout.width, px(1), colors.preview_border);
     shapes::fill_rect(
-        fb, 0, preview_y + px(1), layout.width, layout.preview_h, PREVIEW_BG,
+        fb, 0, preview_y + px(1), layout.width, layout.preview_h, colors.preview_back,
     );
 
     let selected_font_idx = match list.get(selected) {
@@ -418,7 +406,7 @@ fn render(
         let preview_size = preview_size.max(MIN_FONT_SIZE);
         let label = format!("Preview: {} @ {}", fonts[font_idx].name, format_size_display(preview_size));
         draw_label(
-            fb, label.as_bytes(), px(10) as usize, (preview_y + px(6)) as usize, PREVIEW_LABEL,
+            fb, label.as_bytes(), left as usize, (preview_y + px(6)) as usize, colors.preview_label,
         );
 
         ensure_cached_font(&mut fonts[font_idx]);
@@ -429,10 +417,10 @@ fn render(
             // Both sample lines, each as `ttf_font::draw_text` draws it, sharing draws.
             let clip = libgfx::surface::Rect::new(0, 0, fb.width() as i32, fb.height() as i32);
             let runs = [
-                ttf_font::TextRun { bytes: PREVIEW_SAMPLE.as_bytes(), x: px(10), y: preview_y + px(24),
-                    size: preview_size, fg: PREVIEW_TEXT, clip },
-                ttf_font::TextRun { bytes: PREVIEW_SAMPLE_2.as_bytes(), x: px(10), y: preview_y + px(24) + line_h + px(4),
-                    size: preview_size, fg: PREVIEW_TEXT, clip },
+                ttf_font::TextRun { bytes: PREVIEW_SAMPLE.as_bytes(), x: left, y: preview_y + px(24),
+                    size: preview_size, fg: colors.preview_text, clip },
+                ttf_font::TextRun { bytes: PREVIEW_SAMPLE_2.as_bytes(), x: left, y: preview_y + px(24) + line_h + px(4),
+                    size: preview_size, fg: colors.preview_text, clip },
             ];
             ttf_font::draw_runs(fb, cached, &runs);
         }
@@ -440,18 +428,18 @@ fn render(
 
     // Status bar
     let status_y = layout.status_y;
-    shapes::fill_rect(fb, 0, status_y, layout.width, fb.height() as i32 - status_y, STATUS_BG);
+    shapes::fill_rect(fb, 0, status_y, layout.width, fb.height() as i32 - status_y, colors.status_back);
     if !status_msg.is_empty() {
         draw_label(
-            fb, status_msg.as_bytes(), px(8) as usize, status_y as usize + px(3) as usize, ACTIVE_FG,
+            fb, status_msg.as_bytes(), left as usize, status_y as usize + px(3) as usize, colors.active,
         );
     } else {
         draw_label(
             fb,
             b"Enter: apply  +/-: size  Up/Down: navigate  q: quit",
-            px(8) as usize,
+            left as usize,
             status_y as usize + px(3) as usize,
-            HEADER_FG,
+            colors.header,
         );
     }
 }

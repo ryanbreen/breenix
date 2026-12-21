@@ -84,10 +84,18 @@ pub fn cursor_excluded() -> CaseResult {
     };
     check(capture::screen_windows(&record)?.contains(&(ready.id,commit)),"cursor screen omits client commit")?;
     check(x as usize+WIDTH <= record.width as usize && y as usize+HEIGHT <= record.height as usize,"cursor client clipped")?;
+    // Compare the client's pixels outside the squares where bwm says the frame's rounded
+    // corners cut it. The pointer's place is compared too: this case checks that it is hidden.
+    let tree = libuitest::input::LivePointer::new(&mut session)?.desktop_tree()?;
+    let content = crate::tree::node(&tree, &format!("content-{}", ready.id))?.bounds;
+    check(content == [x, y, WIDTH as i32, HEIGHT as i32].map(i64::from),
+        &format!("desktop tree places the client at {content:?}, LIST at {x},{y}"))?;
+    let cut = libuitest::desktop::cut_corners(&tree, ready.id)?;
+    let hidden = |px: i64, py: i64| cut.iter().any(|[cx, cy, w, h]| px >= *cx && px < cx + w && py >= *cy && py < cy + h);
     for row in 0..HEIGHT {
         let at = ((y as usize+row)*record.width as usize+x as usize)*4;
         // X is padding in scanout; compare the canonical colors.
-        for col in 0..WIDTH {
+        for col in (0..WIDTH).filter(|&col| !hidden(i64::from(x) + col as i64, i64::from(y) + row as i64)) {
             check(screen[at+col*4..at+col*4+3] == expected[(row*WIDTH+col)*4..(row*WIDTH+col)*4+3],
                 &format!("hidden cursor changed client pixel {col},{row}"))?;
         }

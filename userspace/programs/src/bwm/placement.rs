@@ -39,8 +39,9 @@ pub struct Layout {
 #[allow(dead_code)] // The mode-change integration will consume this layout API.
 impl Layout {
     pub fn for_mode(width: usize, height: usize, ui_scale: usize) -> Self {
-        let top = super::config::TASKBAR_HEIGHT * ui_scale;
-        let bottom = super::config::APPBAR_HEIGHT * ui_scale;
+        let look = super::look::active();
+        let top = look.taskbar_height * ui_scale;
+        let bottom = look.appbar_height * ui_scale;
         Self {
             taskbar: Rect { x: 0, y: 0, width, height: top },
             appbar: Rect { x: 0, y: height.saturating_sub(bottom) as i32, width, height: bottom },

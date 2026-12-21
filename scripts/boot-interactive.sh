@@ -32,7 +32,7 @@
 #                        with --gpu-gl); --gate-timeout bounds each suite's wait for DONE
 #                        claim-lint:ok: scripts/suite-sequence.py (resolve) expands the word.
 #   --screen-checkpoints on|off  enable end/named scanout checkpoints (default on)
-#   --screen-capture DISK  create a new sparse 8 GiB SCR1 disk (needs --screen-proof)
+#   --screen-capture DISK  create a new sparse 8 GiB SCR1 disk (needs --screen-proof, or --suite window-manager)
 #   --screen-proof       show text-free intent frames after pictured cases (default pace 1000 ms)
 #   --pace MS            hold each completed case on screen, outside its measured window (default 0)
 #   --qmp SOCKET         open a QMP socket so another process can screenshot the VM screen:
@@ -41,7 +41,7 @@
 #   --until-desktop-ready  stop with a verdict when desktop stages complete (desktop mode only)
 #   --idle-exit SECONDS  stop the VM after this many seconds without new serial output (default 300; 0 turns it off)
 #   --gate-timeout SECONDS  per-suite DONE deadline (default 1800), even with --idle-exit 0
-#                        busybox-on-box defaults to each suite's allowances plus 25%
+#                        c-workload-on-box defaults to each suite's allowances plus 25%
 #   BREENIX_SUITE_HOLD    suite panel hold after a 2 s render delay (default 5 s)
 #   --display            open QEMU's display window (the default on a Mac desktop session; BREENIX_QEMU_NOGUI=1 turns it off)
 #   --no-display         serial only, even for desktop
@@ -287,7 +287,10 @@ if [ "$SCREEN_PROOF" -eq 1 ]; then
     PACE=${PACE:-1000}
 fi
 if [ -n "$SCREEN_CAPTURE" ]; then
-    [ "$SCREEN_PROOF" -eq 1 ] || { echo "--screen-capture needs --screen-proof" >&2; exit 2; }
+    # The window manager's reference cases capture their end pictures without intent frames.
+    [ "$SCREEN_PROOF" -eq 1 ] || [ "$MODE/$SUITE" = suite/window-manager ] || {
+        echo "--screen-capture needs --screen-proof, or --suite window-manager" >&2; exit 2;
+    }
     case "$SCREEN_CAPTURE" in /*) ;; *) SCREEN_CAPTURE="$PWD/$SCREEN_CAPTURE" ;; esac
     [ ! -e "$SCREEN_CAPTURE" ] && [ ! -L "$SCREEN_CAPTURE" ] || { echo "capture disk already exists" >&2; exit 2; }
     MODE_ARGS_CAPTURE=(-fw_cfg "name=opt/breenix/screen-capture,string=on")
@@ -608,7 +611,7 @@ PYRECORD
             ${milestone_args[@]+"${milestone_args[@]}"} ${receipt_args[@]+"${receipt_args[@]}"}
         "$ROOT/scripts/create_ext2_disk.sh" --arch aarch64 --stage-from "$DISK" --output "$WRITABLE" \
             --suite "$staging_suites" --toolchain-bundle "$bundle" ${milestone_args[@]+"${milestone_args[@]}"}
-        if [[ "$MILESTONE" = toolchain/busybox-on-box || "$MILESTONE" = toolchain/kernel-assembly ]]; then
+        if [[ "$MILESTONE" = toolchain/c-workload-on-box || "$MILESTONE" = toolchain/kernel-assembly ]]; then
             mv "$bundle/toolchain-scratch.img" "$(dirname "$WRITABLE")/toolchain-scratch.img"
         fi
         if [ "$SELF_HOST" -eq 1 ]; then
@@ -896,7 +899,7 @@ if [ "$MODE" = program ] && [ -n "$TERMINAL_PROFILE" ]; then
     WATCH_MODE=default
 fi
 WATCH_READY_ARGS=()
-if [[ "$MILESTONE" = toolchain/busybox-on-box || "$MILESTONE" = toolchain/kernel-assembly ]] && [ "$GATE_TIMEOUT_EXPLICIT" -eq 0 ]; then
+if [[ "$MILESTONE" = toolchain/c-workload-on-box || "$MILESTONE" = toolchain/kernel-assembly ]] && [ "$GATE_TIMEOUT_EXPLICIT" -eq 0 ]; then
     SUITE_DEADLINES=$(python3 "$ROOT/scripts/suite-deadlines.py" --arch aarch64 "$SUITE")
     WATCH_READY_ARGS+=(--suite-deadlines "$SUITE_DEADLINES")
 fi

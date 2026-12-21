@@ -1,0 +1,14 @@
+{
+  "entries": [
+    {"kind": "directory", "path": "etc", "mode": "0755"},
+    {"kind": "file", "path": "etc/passwd", "mode": "0644", "text": "root:x:0:0:root:/root:/bin/sh\n"},
+    {"kind": "file", "path": "etc/group", "mode": "0644", "text": "root:x:0:\n"},
+    {"kind": "file", "path": "etc/shadow", "mode": "0600", "text": "root:*:20000:0:99999:7:::\n"},
+    {"kind": "directory", "path": "root", "mode": "0700"},
+    {"kind": "directory", "path": "var", "mode": "0755"},
+    {"kind": "directory", "path": "var/log", "mode": "0755"},
+    {"kind": "file", "path": "var/log/auth.log", "mode": "0640"},
+    {"kind": "directory", "path": "dev", "mode": "0755"},
+    {"kind": "file", "path": "dev/kmsg", "mode": "0600"}
+  ]
+}

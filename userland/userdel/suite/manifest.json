@@ -20,6 +20,16 @@
         "db/etc/group",
         "db/etc/gshadow"
       ]
+    },
+    {
+      "id": "unknown",
+      "argv": [
+        "-P",
+        "db",
+        "nobody"
+      ],
+      "fixture": "accounts",
+      "source": "gnu"
     }
   ],
   "provenance": "bcapture --linux uses /work/db for the relative db prefix in the guest scratch directory. The absolute prefix in stderr is reduced to the fixture path."

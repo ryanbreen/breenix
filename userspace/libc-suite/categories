@@ -6,6 +6,7 @@ dirent-glob complete
 getopt-env complete
 locale-wchar complete
 math
+posix-sys complete
 pthread complete
 stdio complete
 string-stdlib

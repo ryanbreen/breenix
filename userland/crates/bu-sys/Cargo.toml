@@ -9,6 +9,10 @@ publish.workspace = true
 name = "freebsd_wait"
 harness = false
 
+[[test]]
+name = "pwd_lock"
+harness = false
+
 [dependencies]
 bu-bytes = { path = "../bu-bytes" }
 

@@ -71,12 +71,7 @@ class ResolverImageTests(unittest.TestCase):
             # The Docker fixture only records argv, so its output has no filesystem to inspect.
             (repo / 'scripts/check-layout.py').write_text('# layout is exercised by the disk read-back case\n')
             (repo / 'scripts/userspace-manifest.py').write_text('# fixture: manifest verified\n')
-            shutil.copy2(ROOT / 'scripts/install-libc-busybox.sh', repo / 'scripts')
-            (repo / 'vendor/busybox').mkdir(parents=True)
-            shutil.copy2(ROOT / 'vendor/busybox/required-applets', repo / 'vendor/busybox')
             binaries = repo / 'userspace/programs/aarch64'
-            (binaries / 'libc-busybox.elf').write_bytes(b'fixture ELF')
-            shutil.copy2(ROOT / 'vendor/busybox/required-applets', binaries / 'libc-busybox.links')
             capture = repo / 'docker-args.json'
             docker = repo / 'stubs/docker'
             docker.write_text('#!/usr/bin/env python3\nimport json,os,pathlib,sys\n'

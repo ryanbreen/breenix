@@ -19,7 +19,7 @@ MANIFEST = HERE / "Cargo.toml"
 TABLE = HERE / "tests/version/table.rs"
 SYSTEM = "cfg(any(target_os = \"linux\", target_os = \"breenix\"))"
 # Installed commands that bu does not dispatch.
-EXTRA = ["bbench", "btest", "init", "setconsole", "setlogcons", "top"]
+EXTRA = ["bbench", "btest", "init", "setconsole", "setlogcons"]
 # bsshd forks through libbreenix, which links only against the guest's libc.
 GUEST = ["bsshd"]
 
@@ -83,9 +83,8 @@ def macos_commands(names):
     def safe(pkg):
         return pkg != packages["libbreenix"] and all(map(safe, edges[pkg]))
 
-    # bu-sys provides disk and unmount only on Linux and Breenix. top's
-    # terminal and machine dependencies are also limited to those targets.
-    linux_only = {"blockdev", "mount", "partprobe", "top", "umount"}
+    # bu-sys provides disk and unmount only on Linux and Breenix.
+    linux_only = {"blockdev", "mount", "partprobe", "umount"}
     return {name for name in names - linux_only if safe(packages[name])}
 
 

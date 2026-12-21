@@ -11,6 +11,15 @@ pub fn layout_changed() { LAYOUT_VERSION.fetch_add(1, Ordering::Relaxed); }
 use alloc::vec::Vec;
 
 use crate::rect::Rect;
+use crate::theme::Theme;
+
+/// The part of `area` an app lays its content out in: `area` without the look's content inset
+/// on its four sides, at `scale` pixels to the logical unit (ruling DEV-545). An app's
+/// backgrounds still reach its window's edges.
+pub fn content_rect(area: Rect, scale: u32) -> Rect {
+    let inset = Theme::active().content_inset * scale as i32;
+    Rect::new(area.x + inset, area.y + inset, (area.w - 2 * inset).max(0), (area.h - 2 * inset).max(0))
+}
 
 /// Lay out `count` items horizontally within `container`.
 ///

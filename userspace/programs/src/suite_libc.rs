@@ -2,20 +2,13 @@
 //! C programs compiled against it, as ISO C17 and POSIX.1-2024 specify it, with Linux's
 //! ABI where POSIX leaves a choice open.
 //!
-//! A non-BusyBox case is a C function in userspace/libc-suite/<category>.c.
+//! Each case is a C function in userspace/libc-suite/<category>.c.
 //! Each category builds into one program, /usr/libexec/breenix/libc-<category>_test, that
 //! this suite runs once per case as `libc-<category>_test <case> <fd>` in a scratch
-//! directory of its own, with the environment PATH=/usr/libexec/breenix/libc/bin, HOME=/tmp,
+//! directory of its own, with the environment PATH=/usr/libexec/breenix, HOME=/tmp,
 //! LIBC_SUITE=1. The program writes `PASS`, `FAIL <why>` or `SKIP <why>` to descriptor
 //! <fd>; case.h describes the contract. Until a category's program is built against
 //! Breenix's libc and installed, each of its cases fails saying so.
-//!
-//! By default the busybox cases run applets of a BusyBox built against Breenix's libc, installed as
-//! /usr/libexec/breenix/libc/bin/busybox with its applets linked beside it. That directory is the suite's
-//! whole PATH, and no other directory of the image has a BusyBox name.
-//! Until that BusyBox is installed, each busybox case fails saying so; an applet the
-//! build left out fails with what BusyBox printed.
-//! The under-test record can select a different BusyBox, shell and applet PATH.
 //!
 //! Each case runs in its own forked child under the runner's default 10-second limit.
 //! The program it starts gets until 1.5 seconds before that limit; one still running
@@ -27,17 +20,12 @@ use libbreenix::signal;
 use breenix_suite::suite::{case, case_ms_left, category, fail, running_case, suite, CaseError, CaseResult, Suite};
 use libbreenix::time;
 use libbreenix::types::Fd;
-use libbreenix::error::Error;
-use libbreenix::Errno;
 use std::ffi::CString;
-
-#[path = "suite_support/under_test.rs"]
-pub mod under_test;
 
 /// Where the C case programs are installed.
 const CASE_DIR: &str = "/usr/libexec/breenix";
-/// The C case environment with the installed libc applet directory.
-const ENV: &[&str] = &["PATH=/usr/libexec/breenix/libc/bin", "HOME=/tmp", "LIBC_SUITE=1"];
+/// The C case environment; PATH names the directory the case programs are installed in.
+const ENV: &[&str] = &["PATH=/usr/libexec/breenix", "HOME=/tmp", "LIBC_SUITE=1"];
 /// An argument replaced by the number of the descriptor the C program reports on.
 const RESULT_FD: &str = "{result-fd}";
 /// How much of the case's limit is kept back for killing and reporting a program that hangs.
@@ -281,44 +269,25 @@ static SUITE: Suite = suite("libc", "C library", &[
         case("sigmask-per-thread", "pthread_sigmask changes only the calling thread's signal mask", c_case),
         case("sched-affinity", "sched_setaffinity narrows and restores the CPU_* set sched_getaffinity reports, with ESRCH for a negative pid and EINVAL for a short or empty set", c_case),
     ]),
-    category("busybox", "BusyBox built on our libc", &[
-        case("sh-arith", "sh expands $((6*7)) to 42", sh_arith),
-        case("sh-pipeline", "sh runs printf piped into sort", sh_pipeline),
-        case("sh-status", "sh reports $? of false as 1 and exits with the status given to exit", sh_status),
-        case("sh-control", "sh runs a for loop with an if and test inside", sh_control),
-        case("sh-redirect", "sh redirects with >, >> and <", sh_redirect),
-        case("echo", "echo prints its arguments separated by spaces with a newline", echo),
-        case("cat", "cat concatenates files and - for standard input", cat),
-        case("ls", "ls lists a directory's names sorted, one per line when not on a terminal", ls),
-        case("ls-long", "ls -l shows a file's mode, size and name", ls_long),
-        case("cp", "cp copies a file's contents", cp),
-        case("mv", "mv renames a file", mv),
-        case("rm", "rm removes a file and exits 1 for a missing one", rm),
-        case("mkdir", "mkdir -p creates a nested path", mkdir),
-        case("sed", "sed s/// substitutes and sed -n 2p prints one line", sed),
-        case("awk-sum", "awk sums a field across lines in an END block", awk_sum),
-        case("awk-printf", "awk printf formats %05.1f, %-3s and %x", awk_printf),
-        case("grep-match", "grep prints the matching lines and exits 0", grep_match),
-        case("grep-status", "grep -E -c counts matches, and grep exits 1 when nothing matches", grep_status),
-        case("sort", "sort -n orders numerically and sort -r -u reverses and drops duplicates", sort),
-        case("uniq", "uniq -c counts adjacent repeated lines", uniq),
-        case("wc", "wc -l -w -c counts lines, words and bytes", wc),
-        case("head", "head -n 2 prints the first two lines", head),
-        case("tail", "tail -n 1 prints the last line", tail),
-        case("cut", "cut -d: -f2 selects a field", cut),
-        case("tr", "tr a-z A-Z translates a range", tr),
-        case("find", "find . -name '*.txt' finds files in subdirectories", find),
-        case("tar", "tar creates an archive, extracts it and lists it", tar),
-        case("bunzip2", "bunzip2 decompresses a fixed bzip2 fixture", bunzip2),
-        case("patch", "patch applies two hunks and rejects a conflict", patch),
-        case("xargs", "xargs passes standard input as arguments to echo", xargs),
-        case("printf", "printf formats %s, %d and %5.2f", printf),
-        case("expr", "expr evaluates 6 * 7", expr),
-        case("test", "test 1 -lt 2 exits 0 and test 2 -lt 1 exits 1", test),
-        case("md5sum", "md5sum of \"abc\" on standard input is 900150983cd24fb0d6963f7d28e17f72", md5sum),
-        case("basename", "basename strips the directory and a suffix", basename),
-        case("dirname", "dirname strips the last component", dirname),
-        case("date", "date -u -d @0 formats the epoch as 1970-01-01 00:00:00", date),
+    category("posix-sys", "processes, files, regex, ctype, libgen, and time", &[
+        case("pipe-fork-exec", "execvp finds a program through PATH and fails with ENOENT when no PATH directory has it; its output reaches the parent through a pipe dup2'd onto its standard output", c_case),
+        case("wait-status", "waitpid reports _exit's status, the signal that killed a child, 0 under WNOHANG for a running child, and ECHILD with no children", c_case),
+        case("open-append-trunc", "O_APPEND writes at the end after lseek to 0, O_CREAT|O_EXCL fails with EEXIST, and O_TRUNC empties the file", c_case),
+        case("dup2-stdin", "dup2 onto descriptor 0 redirects reads, clears FD_CLOEXEC on the new descriptor, returns its argument for the same descriptor, and fails with EBADF for a closed one", c_case),
+        case("read-write-copy", "A read and write loop copies 70001 bytes of every byte value exactly, and read returns 0 at end of file", c_case),
+        case("stat-mode-size", "stat reports the type, the permission bits under umask 022, the size, and the link count; lstat reports a symbolic link and stat follows it", c_case),
+        case("rename-replaces", "rename replaces an existing file, is a no-op for the same name, fails with ENOENT for a missing file, and fails with ENOTEMPTY or EEXIST onto a non-empty directory", c_case),
+        case("rename-absent-target", "rename to an absent name keeps the same regular file and its contents at the new name, and the old name is gone", c_case),
+        case("printf-float-pad", "snprintf and fprintf pad %f to its field width with spaces, or with zeros after the sign under the 0 flag: %05.1f gives 003.1 and %5.2f gives \" 3.14\"", c_case),
+        case("unlink-rmdir", "unlink removes the name while an open descriptor still reads the data, fails with ENOENT for a missing name, and rmdir refuses a non-empty directory", c_case),
+        case("mkdir-errors", "mkdir creates nested directories one level at a time and fails with EEXIST, ENOENT, or ENOTDIR as POSIX lists", c_case),
+        case("mkstemp-unique", "mkstemp replaces XXXXXX with a unique name, creates the file with mode 0600, and fails with EINVAL for a short template", c_case),
+        case("fchmod-futimens", "fchmod and chmod set permission bits, futimens and utimensat set the times, UTIME_OMIT keeps one, and NULL means now", c_case),
+        case("regex-bre", "regcomp and regexec match basic regular expressions with subexpression offsets, a literal +, back-references, REG_ICASE, and REG_NOTBOL", c_case),
+        case("regex-ere", "Extended regular expressions match leftmost-longest with +, alternation, intervals, and bracket classes, and regerror describes a compile error", c_case),
+        case("ctype-c-locale", "Every <ctype.h> class and toupper and tolower match the POSIX locale's definitions for all 256 byte values and EOF", c_case),
+        case("libgen-paths", "basename and dirname follow POSIX for ordinary, trailing-slash, root, empty, dot-dot, and null paths", c_case),
+        case("gmtime-strftime", "gmtime_r and gmtime break times before, at, and after the epoch and in a leap year into fields that strftime formats, and strftime returns 0 when the buffer is too small", c_case),
     ]),
 ]);
 
@@ -338,22 +307,6 @@ impl Scratch {
         remove_tree(std::path::Path::new(&dir));
         fs::mkdir(&dir, 0o755).map_err(|e| format!("could not create the scratch directory {dir}: {e}"))?;
         Ok(Scratch { dir })
-    }
-
-    fn path(&self, name: &str) -> String {
-        format!("{}/{name}", self.dir)
-    }
-
-    fn write(&self, name: &str, text: &str) -> CaseResult {
-        let path = self.path(name);
-        if let Some(parent) = std::path::Path::new(&path).parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("could not create {}: {e}", parent.display()))?;
-        }
-        std::fs::write(&path, text).map_err(|e| format!("could not write {path}: {e}").into())
-    }
-
-    fn read(&self, name: &str) -> Option<String> {
-        std::fs::read_to_string(self.path(name)).ok()
     }
 }
 
@@ -383,7 +336,6 @@ fn remove_tree(path: &std::path::Path) {
 /// What a program the suite started left behind.
 struct Ran {
     status: i32,
-    stdout: Vec<u8>,
     stderr: Vec<u8>,
     result: Vec<u8>,
 }
@@ -397,10 +349,6 @@ impl Ran {
         } else {
             format!("wait status {:#x}", self.status)
         }
-    }
-
-    fn out(&self) -> String {
-        String::from_utf8_lossy(&self.stdout).into_owned()
     }
 
     fn err_text(&self) -> String {
@@ -429,9 +377,9 @@ fn nonblocking(fd: Fd) {
 }
 
 /// Run `path` with `args` (an argument equal to RESULT_FD names the result pipe) in
-/// `dir`, feeding it `input` and collecting its stdout, stderr and result pipe until it
+/// `dir`, with end of file on its stdin, collecting its stdout, stderr and result pipe until it
 /// exits, or killing it 1.5 seconds before the case's limit.
-fn run(path: &str, args: &[&str], dir: &str, input: &[u8], env: &[&str]) -> Result<Ran, CaseError> {
+fn run(path: &str, args: &[&str], dir: &str, env: &[&str]) -> Result<Ran, CaseError> {
     let (in_r, in_w) = pipe()?;
     let (out_r, out_w) = pipe()?;
     let (err_r, err_w) = pipe()?;
@@ -472,10 +420,10 @@ fn run(path: &str, args: &[&str], dir: &str, input: &[u8], env: &[&str]) -> Resu
             return Err(format!("fork failed: {e}").into());
         }
     };
-    for fd in [in_r, out_w, err_w, res_w, exec_w] {
+    for fd in [in_r, in_w, out_w, err_w, res_w, exec_w] {
         let _ = io::close(fd);
     }
-    for fd in [in_w, out_r, err_r, res_r, exec_r] {
+    for fd in [out_r, err_r, res_r, exec_r] {
         nonblocking(fd);
     }
 
@@ -483,8 +431,6 @@ fn run(path: &str, args: &[&str], dir: &str, input: &[u8], env: &[&str]) -> Resu
     let deadline = now_ms() + allowed;
     let mut readers = [(out_r, Vec::new()), (err_r, Vec::new()), (res_r, Vec::new()), (exec_r, Vec::new())];
     let mut open = [true; 4];
-    let mut writer = if input.is_empty() { let _ = io::close(in_w); None } else { Some(in_w) };
-    let mut sent = 0;
     let mut status = None;
     let mut exited_at = 0;
     loop {
@@ -493,9 +439,6 @@ fn run(path: &str, args: &[&str], dir: &str, input: &[u8], env: &[&str]) -> Resu
             if open[i] {
                 fds.push(PollFd::new(*fd, poll_events::POLLIN));
             }
-        }
-        if let Some(w) = writer {
-            fds.push(PollFd::new(w, poll_events::POLLOUT));
         }
         if !fds.is_empty() {
             let _ = io::poll(&mut fds, 10);
@@ -524,17 +467,6 @@ fn run(path: &str, args: &[&str], dir: &str, input: &[u8], env: &[&str]) -> Resu
                 }
             }
         }
-        if let Some(w) = writer {
-            match io::write(w, &input[sent..]) {
-                Ok(n) => sent += n,
-                Err(Error::Os(Errno::EAGAIN)) => {}
-                Err(_) => sent = input.len(),
-            }
-            if sent >= input.len() {
-                let _ = io::close(w);
-                writer = None;
-            }
-        }
         if status.is_none() {
             let mut s = 0;
             if let Ok(pid) = process::waitpid(child, &mut s, process::WNOHANG) {
@@ -552,14 +484,12 @@ fn run(path: &str, args: &[&str], dir: &str, input: &[u8], env: &[&str]) -> Resu
                         let _ = io::close(*fd);
                     }
                 }
-                if let Some(w) = writer {
-                    let _ = io::close(w);
-                }
-                let [(_, stdout), (_, stderr), (_, result), (_, exec_err)] = readers;
+                // Standard output is drained so a full pipe cannot stall the program; the cases do not read it.
+                let [_, (_, stderr), (_, result), (_, exec_err)] = readers;
                 if !exec_err.is_empty() {
                     return Err(String::from_utf8_lossy(&exec_err).into_owned().into());
                 }
-                return Ok(Ran { status: s, stdout, stderr, result });
+                return Ok(Ran { status: s, stderr, result });
             }
         } else if now_ms() > deadline {
             let _ = signal::kill(child, signal::SIGKILL);
@@ -569,9 +499,6 @@ fn run(path: &str, args: &[&str], dir: &str, input: &[u8], env: &[&str]) -> Resu
                 if open[i] {
                     let _ = io::close(*fd);
                 }
-            }
-            if let Some(w) = writer {
-                let _ = io::close(w);
             }
             return Err(format!("{path} did not finish within {allowed} ms and was killed").into());
         }
@@ -588,7 +515,7 @@ fn c_case() -> CaseResult {
         return fail(format!("{path} is not installed: the C cases are not yet built against Breenix's own C library"));
     }
     let scratch = Scratch::new()?;
-    let ran = run(&path, &[&program, id, RESULT_FD], &scratch.dir, b"", ENV)?;
+    let ran = run(&path, &[&program, id, RESULT_FD], &scratch.dir, ENV)?;
     let report = String::from_utf8_lossy(&ran.result).into_owned();
     let line = report.lines().find(|line| !line.starts_with("OBS ")).unwrap_or("");
     if line == "PASS" {
@@ -601,271 +528,9 @@ fn c_case() -> CaseResult {
         return fail(why);
     }
     if line.is_empty() {
-        return fail(format!("the C case ended with {} without reporting a result", ran.ended()));
+        return fail(format!("the C case ended with {} without reporting a result ({})", ran.ended(), ran.err_text()));
     }
     fail(format!("the C case reported {line:?}, which is not PASS or FAIL"))
 }
-
-/// Run a BusyBox applet in `scratch` with `args` and `input` on stdin.
-fn busybox(scratch: &Scratch, args: &[&str], input: &str) -> Result<Ran, CaseError> {
-    let paths = under_test::Paths::load_for_fixture(
-        under_test::RECORD.as_ref(), under_test::FIXTURE.as_ref(), under_test::Suite::Libc,
-    )?;
-    if !paths.selected && fs::access(paths.busybox.as_bytes(), fs::X_OK).is_err() {
-        return Err(format!("{} is not installed: BusyBox is not yet built against Breenix's own C library", paths.busybox).into());
-    }
-    let path_env = format!("PATH={}", paths.path);
-    let env = &[&path_env, "HOME=/tmp", "LIBC_SUITE=1"];
-    if paths.selected && args.first() == Some(&"sh") {
-        return run(&paths.sh, args, &scratch.dir, input.as_bytes(), env);
-    }
-    let mut argv = vec!["busybox"];
-    argv.extend_from_slice(args);
-    run(&paths.busybox, &argv, &scratch.dir, input.as_bytes(), env)
-}
-
-/// Pass when the applet exited with `status` and printed exactly `stdout`.
-fn expect(what: &str, ran: &Ran, stdout: &str, status: i32) -> CaseResult {
-    let exited = process::wifexited(ran.status) && process::wexitstatus(ran.status) == status;
-    if !exited {
-        return fail(format!("{what} ended with {}, expected exit status {status} ({})", ran.ended(), ran.err_text()));
-    }
-    if ran.out() != stdout {
-        return fail(format!("{what} printed {:?}, expected {stdout:?}", ran.out()));
-    }
-    Ok(())
-}
-
-fn bb(args: &[&str], input: &str, stdout: &str, status: i32) -> CaseResult {
-    let scratch = Scratch::new()?;
-    let ran = busybox(&scratch, args, input)?;
-    expect(&args.join(" "), &ran, stdout, status)
-}
-
-fn sh_arith() -> CaseResult { bb(&["sh", "-c", "echo $((6*7))"], "", "42\n", 0) }
-
-fn sh_pipeline() -> CaseResult { bb(&["sh", "-c", "printf 'b\\na\\n' | sort"], "", "a\nb\n", 0) }
-
-fn sh_status() -> CaseResult { bb(&["sh", "-c", "false; echo $?; exit 3"], "", "1\n", 3) }
-
-fn sh_control() -> CaseResult {
-    bb(&["sh", "-c", "for i in 1 2 3; do if [ $i -ne 2 ]; then echo $i; fi; done"], "", "1\n3\n", 0)
-}
-
-fn sh_redirect() -> CaseResult { bb(&["sh", "-c", "echo x > f; echo y >> f; cat < f"], "", "x\ny\n", 0) }
-
-fn echo() -> CaseResult { bb(&["echo", "a", "b  c"], "", "a b  c\n", 0) }
-
-fn cat() -> CaseResult {
-    let scratch = Scratch::new()?;
-    scratch.write("a", "1\n")?;
-    scratch.write("b", "2\n")?;
-    let ran = busybox(&scratch, &["cat", "a", "-", "b"], "s\n")?;
-    expect("cat a - b", &ran, "1\ns\n2\n", 0)
-}
-
-fn ls() -> CaseResult {
-    let scratch = Scratch::new()?;
-    for name in ["b", "a", "c"] {
-        scratch.write(name, "")?;
-    }
-    let ran = busybox(&scratch, &["ls"], "")?;
-    expect("ls", &ran, "a\nb\nc\n", 0)
-}
-
-fn ls_long() -> CaseResult {
-    let scratch = Scratch::new()?;
-    scratch.write("f", "hello")?;
-    let ran = busybox(&scratch, &["ls", "-l", "f"], "")?;
-    expect("ls -l f", &ran, &ran.out(), 0)?;
-    let out = ran.out();
-    let fields: Vec<&str> = out.split_whitespace().collect();
-    if !out.starts_with("-rw") || fields.get(4) != Some(&"5") || fields.last() != Some(&"f") {
-        return fail(format!("ls -l f printed {out:?}, expected a line starting -rw with size 5 and name f"));
-    }
-    Ok(())
-}
-
-fn cp() -> CaseResult {
-    let scratch = Scratch::new()?;
-    scratch.write("a", "data\n")?;
-    let ran = busybox(&scratch, &["cp", "a", "b"], "")?;
-    expect("cp a b", &ran, "", 0)?;
-    match scratch.read("b") {
-        Some(text) if text == "data\n" => Ok(()),
-        other => fail(format!("after cp a b, b holds {other:?}, expected \"data\\n\"")),
-    }
-}
-
-fn mv() -> CaseResult {
-    let scratch = Scratch::new()?;
-    scratch.write("a", "data\n")?;
-    let ran = busybox(&scratch, &["mv", "a", "b"], "")?;
-    expect("mv a b", &ran, "", 0)?;
-    if scratch.read("a").is_some() {
-        return fail("after mv a b, a still exists");
-    }
-    match scratch.read("b") {
-        Some(text) if text == "data\n" => Ok(()),
-        other => fail(format!("after mv a b, b holds {other:?}, expected \"data\\n\"")),
-    }
-}
-
-fn rm() -> CaseResult {
-    let scratch = Scratch::new()?;
-    scratch.write("a", "x")?;
-    let ran = busybox(&scratch, &["rm", "a"], "")?;
-    expect("rm a", &ran, "", 0)?;
-    if scratch.read("a").is_some() {
-        return fail("after rm a, a still exists");
-    }
-    let ran = busybox(&scratch, &["rm", "missing"], "")?;
-    expect("rm missing", &ran, "", 1)
-}
-
-fn mkdir() -> CaseResult {
-    let scratch = Scratch::new()?;
-    let ran = busybox(&scratch, &["mkdir", "-p", "x/y/z"], "")?;
-    expect("mkdir -p x/y/z", &ran, "", 0)?;
-    match std::fs::metadata(scratch.path("x/y/z")) {
-        Ok(meta) if meta.is_dir() => Ok(()),
-        _ => fail("after mkdir -p x/y/z, x/y/z is not a directory"),
-    }
-}
-
-fn sed() -> CaseResult {
-    bb(&["sed", "s/world/there/"], "hello world\n", "hello there\n", 0)?;
-    bb(&["sed", "-n", "2p"], "1\n2\n3\n", "2\n", 0)
-}
-
-fn awk_sum() -> CaseResult { bb(&["awk", "{s+=$2} END {print s}"], "a 1\nb 2\n", "3\n", 0) }
-
-fn awk_printf() -> CaseResult {
-    bb(&["awk", "BEGIN{printf \"%05.1f|%-3s|%x\\n\", 3.14159, \"a\", 255}"], "", "003.1|a  |ff\n", 0)
-}
-
-fn grep_match() -> CaseResult { bb(&["grep", "foo"], "foo\nbar\nfood\n", "foo\nfood\n", 0) }
-
-fn grep_status() -> CaseResult {
-    bb(&["grep", "-E", "-c", "a+b"], "ab\naab\nb\n", "2\n", 0)?;
-    bb(&["grep", "zzz"], "foo\n", "", 1)
-}
-
-fn sort() -> CaseResult {
-    bb(&["sort", "-n"], "10\n9\n100\n", "9\n10\n100\n", 0)?;
-    bb(&["sort", "-r", "-u"], "b\na\nb\n", "b\na\n", 0)
-}
-
-fn uniq() -> CaseResult {
-    let scratch = Scratch::new()?;
-    let ran = busybox(&scratch, &["uniq", "-c"], "a\na\nb\n")?;
-    expect("uniq -c", &ran, &ran.out(), 0)?;
-    let lines: Vec<String> = ran.out().lines().map(|l| l.split_whitespace().collect::<Vec<_>>().join(" ")).collect();
-    if lines != ["2 a", "1 b"] {
-        return fail(format!("uniq -c printed {:?}, expected counts 2 a and 1 b", ran.out()));
-    }
-    Ok(())
-}
-
-fn wc() -> CaseResult {
-    let scratch = Scratch::new()?;
-    let ran = busybox(&scratch, &["wc", "-l", "-w", "-c"], "one two\nthree\n")?;
-    expect("wc -l -w -c", &ran, &ran.out(), 0)?;
-    let fields: Vec<String> = ran.out().split_whitespace().map(String::from).collect();
-    if fields != ["2", "3", "14"] {
-        return fail(format!("wc -l -w -c printed {:?}, expected 2 lines, 3 words and 14 bytes", ran.out()));
-    }
-    Ok(())
-}
-
-fn head() -> CaseResult { bb(&["head", "-n", "2"], "1\n2\n3\n4\n", "1\n2\n", 0) }
-
-fn tail() -> CaseResult { bb(&["tail", "-n", "1"], "1\n2\n3\n", "3\n", 0) }
-
-fn cut() -> CaseResult { bb(&["cut", "-d:", "-f2"], "a:b:c\n", "b\n", 0) }
-
-fn tr() -> CaseResult { bb(&["tr", "a-z", "A-Z"], "Hello\n", "HELLO\n", 0) }
-
-fn find() -> CaseResult {
-    let scratch = Scratch::new()?;
-    scratch.write("x.txt", "")?;
-    scratch.write("d/y.txt", "")?;
-    scratch.write("z.c", "")?;
-    let ran = busybox(&scratch, &["find", ".", "-name", "*.txt"], "")?;
-    expect("find . -name *.txt", &ran, &ran.out(), 0)?;
-    let mut lines: Vec<&str> = Vec::new();
-    let out = ran.out();
-    lines.extend(out.lines());
-    lines.sort_unstable();
-    if lines != ["./d/y.txt", "./x.txt"] {
-        return fail(format!("find . -name *.txt printed {out:?}, expected ./x.txt and ./d/y.txt"));
-    }
-    Ok(())
-}
-
-fn tar() -> CaseResult {
-    let scratch = Scratch::new()?;
-    scratch.write("f", "tar me\n")?;
-    let ran = busybox(&scratch, &["sh", "-c", "tar cf a.tar f && rm f && tar xf a.tar && cat f && tar tf a.tar"], "")?;
-    expect("tar cf, xf and tf", &ran, "tar me\nf\n", 0)
-}
-
-// Generated with the Mac bzip2 executable from "Breenix bunzip2 fixture\nsecond line\n".
-const BZIP2_FIXTURE: &[u8] = &[
-    0x42, 0x5a, 0x68, 0x39, 0x31, 0x41, 0x59, 0x26, 0x53, 0x59, 0x6d, 0x0c,
-    0xa5, 0x83, 0x00, 0x00, 0x03, 0x5d, 0x80, 0x00, 0x10, 0x40, 0x00, 0x10,
-    0x00, 0x10, 0x00, 0x1f, 0x25, 0xde, 0x50, 0x20, 0x00, 0x22, 0x21, 0x93,
-    0x20, 0x69, 0xa6, 0x21, 0x4c, 0x26, 0x9a, 0x03, 0x4c, 0x44, 0x08, 0x2c,
-    0x76, 0xe6, 0x6a, 0x0d, 0xea, 0x89, 0x34, 0x9b, 0x13, 0xba, 0x4c, 0x0d,
-    0x9d, 0x5e, 0x24, 0xc3, 0x9f, 0x17, 0x72, 0x45, 0x38, 0x50, 0x90, 0x6d,
-    0x0c, 0xa5, 0x83,
-];
-
-fn bunzip2() -> CaseResult {
-    let scratch = Scratch::new()?;
-    std::fs::write(scratch.path("fixture.bz2"), BZIP2_FIXTURE)
-        .map_err(|e| format!("could not write bzip2 fixture: {e}"))?;
-    let ran = busybox(&scratch, &["bunzip2", "-c", "fixture.bz2"], "")?;
-    expect("bunzip2", &ran, "Breenix bunzip2 fixture\nsecond line\n", 0)
-}
-
-fn patch() -> CaseResult {
-    let scratch = Scratch::new()?;
-    let original = "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\n";
-    let diff = "--- a/file\n+++ b/file\n@@ -1,3 +1,3 @@\n one\n-two\n+TWO\n three\n@@ -7,3 +7,3 @@\n seven\n-eight\n+EIGHT\n nine\n";
-    scratch.write("file", original)?;
-    let ran = busybox(&scratch, &["patch", "-p1"], diff)?;
-    if !process::wifexited(ran.status) || process::wexitstatus(ran.status) != 0 {
-        return fail(format!("patch ended with {} ({})", ran.ended(), ran.err_text()));
-    }
-    if scratch.read("file").as_deref() != Some("one\nTWO\nthree\nfour\nfive\nsix\nseven\nEIGHT\nnine\n") {
-        return fail("patch produced unexpected file contents");
-    }
-    scratch.write("file", "conflict\n")?;
-    let conflict = busybox(&scratch, &["patch", "-p1"], diff)?;
-    if !process::wifexited(conflict.status) || process::wexitstatus(conflict.status) == 0 {
-        return fail(format!("conflicting patch ended with {}", conflict.ended()));
-    }
-    Ok(())
-}
-
-fn xargs() -> CaseResult { bb(&["xargs", "echo"], "a\nb\n", "a b\n", 0) }
-
-fn printf() -> CaseResult { bb(&["printf", "%s-%d-%5.2f\\n", "x", "5", "3.14159"], "", "x-5- 3.14\n", 0) }
-
-fn expr() -> CaseResult { bb(&["expr", "6", "*", "7"], "", "42\n", 0) }
-
-fn test() -> CaseResult {
-    bb(&["test", "1", "-lt", "2"], "", "", 0)?;
-    bb(&["test", "2", "-lt", "1"], "", "", 1)
-}
-
-fn md5sum() -> CaseResult { bb(&["md5sum"], "abc", "900150983cd24fb0d6963f7d28e17f72  -\n", 0) }
-
-fn basename() -> CaseResult { bb(&["basename", "/a/b/c.txt", ".txt"], "", "c\n", 0) }
-
-fn dirname() -> CaseResult { bb(&["dirname", "/a/b/c.txt"], "", "/a/b\n", 0) }
-
-fn date() -> CaseResult { bb(&["date", "-u", "-d", "@0", "+%Y-%m-%d %H:%M:%S"], "", "1970-01-01 00:00:00\n", 0) }
 
 fn main() { SUITE.run() }

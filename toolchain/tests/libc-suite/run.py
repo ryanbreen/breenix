@@ -215,7 +215,7 @@ def linked_functions_come_from_breenix(config, work):
     categories = [line.split()[0] for line in (SUITE / "categories").read_text().splitlines()
                   if line.strip() and not line.lstrip().startswith("#")]
     assert categories == ["dirent-glob", "getopt-env", "locale-wchar", "math",
-                          "pthread", "stdio", "string-stdlib"], categories
+                          "posix-sys", "pthread", "stdio", "string-stdlib"], categories
     out = work / "real"
     for category in categories:
         make(config, SUITE, category, out, config.libc, declarations)

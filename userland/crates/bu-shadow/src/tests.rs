@@ -49,7 +49,8 @@ fn byte_comment() {
     let f = Fixture::new("comment");
     f.cmd("useradd", &[b"-c", b"Jos\xe9", b"jose"]).unwrap();
     assert!(fs::read(f.0.join("etc/passwd")).unwrap().contains(&0xe9));
-    ac::session::validate(&f.0, "a").unwrap();
+    let db = ac::Database::read_for_login(&f.0).unwrap();
+    assert!(db.account("a").is_some() && db.shadow("a").is_some());
     let factory = f.0.join("usr/share/factory/etc");
     fs::create_dir_all(&factory).unwrap();
     let system = b"svc:x:101:1000::/:/bin/bsh\n";
@@ -100,6 +101,23 @@ fn pwck_reports_all() {
         message.contains("/home/a") && message.contains("shadow") && message.contains("extra"),
         "{message}"
     );
+}
+
+/// login.defs(5) takes -1, no limit, for an aging key it does not set, so
+/// the new shadow row leaves those fields empty, as the reference does.
+#[test]
+fn unset_aging_keys_stay_empty() {
+    let f = Fixture::new("aging");
+    f.cmd("useradd", &[b"b"]).unwrap();
+    fs::write(f.0.join("etc/login.defs"), b"PASS_MAX_DAYS 90\n").unwrap();
+    f.cmd("useradd", &[b"c"]).unwrap();
+    let shadow = fs::read(f.0.join("etc/shadow")).unwrap();
+    let aging = |user: &[u8]| {
+        let row = shadow.split(|b| *b == b'\n').find(|r| r.starts_with(user)).unwrap();
+        row.split(|b| *b == b':').skip(3).take(3).map(<[u8]>::to_vec).collect::<Vec<_>>()
+    };
+    assert_eq!(aging(b"b:"), [&b""[..], b"", b""]);
+    assert_eq!(aging(b"c:"), [&b""[..], b"90", b""]);
 }
 
 #[test]

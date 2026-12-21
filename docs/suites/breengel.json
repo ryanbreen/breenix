@@ -814,7 +814,7 @@
         {
           "id": "button-draw",
           "title": "A button draws its label and frame in the theme's literal colours and positions",
-          "expect": "A dark grey (#3C3C3C) 120x40 button with geometric anchor x=20, y=16, grey (#787878) border and centred white (#FFFFFF) 'OK', on a navy (#0A141E) 200x80 background."
+          "expect": "A dark green (#006020) 120x40 button with geometric anchor x=20, y=16, violet (#A000FF) border and centred yellow (#FFFF00) 'OK', on a navy (#0A141E) 200x80 background."
         },
         {
           "id": "button-click",
@@ -827,12 +827,12 @@
         {
           "id": "button-disabled",
           "title": "A disabled button draws dimmed and reports no click",
-          "expect": "A dark grey (#3C3C3C) 120x40 button with geometric anchor x=20, y=16, grey (#787878) border and centred light grey (#B4B4B4) 'OK', on a navy (#0A141E) 200x80 background."
+          "expect": "A dark green (#006020) 120x40 button with geometric anchor x=20, y=16, violet (#A000FF) border and centred mint (#00FFA0) 'OK', on a navy (#0A141E) 200x80 background."
         },
         {
           "id": "checkbox-toggle",
           "title": "Clicking a checkbox toggles it and redraws the mark",
-          "expect": "A blue (#4682DC) 28x28 checkbox with geometric anchor x=20, y=26, with white (#FFFFFF) check mark and 'Opt' with geometric anchor x=56, y=24, grey (#787878) border, on a navy (#0A141E) 280x80 background."
+          "expect": "An orange (#FF8000) 28x28 checkbox with geometric anchor x=20, y=26, with yellow (#FFFF00) check mark and 'Opt' with geometric anchor x=54, y=24, violet (#A000FF) border, on a navy (#0A141E) 280x80 background."
         },
         {
           "id": "checkbox-space",
@@ -853,7 +853,7 @@
         {
           "id": "label-clip",
           "title": "A label wider than its bounds is clipped at the bounds with an ellipsis",
-          "expect": "A 160x80 picture on navy (#0A141E) background; a clipped white (#FFFFFF) label starts near x=20, y=16 in a 70 by 32 box, showing the fitting prefix of ABCDEFGHIJKLM followed by an ellipsis; physical font size 32."
+          "expect": "A 160x80 picture on navy (#0A141E) background; a clipped yellow (#FFFF00) label starts near x=20, y=16 in a 70 by 32 box, showing the fitting prefix of ABCDEFGHIJKLM followed by an ellipsis; physical font size 32."
         },
         {
           "id": "tabbar-select",
@@ -862,7 +862,7 @@
         {
           "id": "tabbar-overflow",
           "title": "More tabs than fit scroll, and every tab stays reachable",
-          "expect": "A clipped tab strip at (20,16), size 140x48, on navy (#0A141E); the selected 'First' tab has a periwinkle (#648CDC) fill and blue (#4682DC) underline, with white (#FFFFFF) text."
+          "expect": "A clipped tab strip at (20,16), size 140x48, on navy (#0A141E); the selected 'First' tab has a pink (#FF0080) fill and orange (#FF8000) underline, with dark blue (#002040) text."
         },
         {
           "id": "scrollbar-drag",
@@ -875,12 +875,12 @@
         {
           "id": "scrollbar-thumb",
           "title": "The thumb's length is proportional to visible over total",
-          "expect": "A dark slate (#282A30) vertical track at physical x=8..31 in a navy (#0A141E) 40x400 picture, with a slate-grey (#505564) thumb near the top, 40 pixels high including its inset; no text."
+          "expect": "A maroon (#400020) vertical track at physical x=8..31 in a navy (#0A141E) 40x400 picture, with a lime (#80FF00) thumb near the top, 40 pixels high including its inset; no text."
         },
         {
           "id": "menubar-open",
           "title": "Clicking a menu title opens its menu below it",
-          "expect": "A dark grey (#3C3C3C) File menu drops below the bar with geometric anchor x=20, y=54, with grey (#787878) borders, white (#FFFFFF) 'New', 'Save As', 'Quit' and shortcuts, and disabled light grey (#B4B4B4) 'Save', on navy (#0A141E)."
+          "expect": "A dark green (#006020) File menu drops below the bar with geometric anchor x=20, y=54, with violet (#A000FF) borders, yellow (#FFFF00) 'New', 'Save As', 'Quit' and shortcuts, and disabled mint (#00FFA0) 'Save', on navy (#0A141E)."
         },
         {
           "id": "menubar-shortcut",
@@ -893,7 +893,7 @@
         {
           "id": "menu-disabled",
           "title": "A disabled item draws dimmed and cannot be chosen",
-          "expect": "An open dark grey (#3C3C3C) File menu below geometric anchor x=20, y=54, grey (#787878) border, white (#FFFFFF) enabled labels and light grey (#B4B4B4) disabled 'Save' with geometric anchor x=56, y=104, on navy (#0A141E)."
+          "expect": "An open dark green (#006020) File menu below geometric anchor x=20, y=54, violet (#A000FF) border, yellow (#FFFF00) enabled labels and mint (#00FFA0) disabled 'Save' with geometric anchor x=56, y=104, on navy (#0A141E)."
         },
         {
           "id": "menu-dismiss",
@@ -906,7 +906,7 @@
         {
           "id": "focus-ring",
           "title": "Each focusable widget draws the theme's focus ring when focused and none otherwise",
-          "expect": "A dark grey (#3C3C3C) 200x48 button with geometric anchor x=40, y=40, grey (#787878) border and centred white (#FFFFFF) 'OK', surrounded by a gold (#FFC83C) focus outline with geometric anchor x=36, y=36, on navy (#0A141E)."
+          "expect": "A dark green (#006020) 200x48 button with geometric anchor x=40, y=40, violet (#A000FF) border and centred yellow (#FFFF00) 'OK', surrounded by a cyan (#00FFFF) focus outline with geometric anchor x=36, y=36, on navy (#0A141E)."
         },
         {
           "id": "no-change-ack",
@@ -915,7 +915,7 @@
         {
           "id": "scale-2",
           "title": "Scale-2 widgets double logical geometry and rasterize TrueType labels at twice the size",
-          "expect": "A dark grey (#3C3C3C) 240x80 button with geometric anchor x=40, y=32, two-pixel grey (#787878) border and centred white (#FFFFFF) 32-pixel 'OK', on a navy (#0A141E) 400x160 background."
+          "expect": "A dark green (#006020) 240x80 button with geometric anchor x=40, y=32, two-pixel violet (#A000FF) border and centred yellow (#FFFF00) 32-pixel 'OK', on a navy (#0A141E) 400x160 background."
         }
       ]
     },
@@ -950,7 +950,7 @@
         {
           "id": "scroll-to-cursor",
           "title": "Text wider than the field scrolls to keep the cursor visible",
-          "expect": "A dark grey (#3C3C3C) text field at physical (20,20), size 120x40, with grey (#787878) border, gold (#FFC83C) focus ring, white (#FFFFFF) beginning of 'abcdefghijklmnopqrstuvwxyz' and caret at x=28, on navy (#0A141E)."
+          "expect": "A dark green (#006020) text field at physical (20,20), size 120x40, with violet (#A000FF) border, cyan (#00FFFF) focus ring, yellow (#FFFF00) beginning of 'abcdefghijklmnopqrstuvwxyz' and caret at x=28, on navy (#0A141E)."
         },
         {
           "id": "selection-text",
@@ -999,7 +999,7 @@
         {
           "id": "filepicker-errors",
           "title": "A directory that cannot be read shows its error in the picker",
-          "expect": "A charcoal (#2D2D2D) file picker at the top left of a 640x500 navy (#0A141E) picture, with '/data' in its path bar; white (#FFFFFF) text 'Permission denied' starts near x=10, y=58, physical font size 32; no file rows."
+          "expect": "A dark blue (#000060) file picker at the top left of a 640x500 navy (#0A141E) picture, with '/data' in its path bar; yellow (#FFFF00) text 'Permission denied' starts near x=10, y=58, physical font size 32; no file rows."
         }
       ]
     },

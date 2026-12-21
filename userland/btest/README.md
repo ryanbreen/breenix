@@ -311,6 +311,21 @@ before exec. Use `"source":"manual"` for dynamic fixture expectations.
   under the btest state directory. Mixed-privilege manifests are rejected.
   Use the ordinary account for other suites. Clock cases must save and
   restore the original time even on failure.
+* In a privileged suite, `"BTEST_UNPRIVILEGED":"1"` runs one case's command
+  as the btest account, with no supplementary groups, in a case directory
+  that account owns. Use it for the refusal a privileged command gives
+  other callers. Declare it `run unprivileged` in the suite's `hosts.tsv`;
+  bcapture runs the reference as user and group 65534.
+* In a privileged suite, `"BTEST_ACCOUNTS":"1"` runs one case's command as
+  root with its case directory as the root directory (chroot(2)), so the
+  command reads the fixture's `etc/passwd`, `etc/group`, and `etc/shadow`
+  and not the box's. The case needs a fixture with those three files. The
+  supervisor copies the program to its own path inside the directory and
+  the box's `/bin/sh` to `bin/sh`; both copies count against the suite's
+  scratch budget. The directory has no `/dev`, so a fixture supplies any
+  file the command writes there, such as a regular `dev/kmsg`, and the
+  command reaches its terminal only through descriptors it already holds.
+  bcapture mounts the same three files over the reference image's.
   For a remote run, set `BTEST_ALLOW_ROOT=PACKAGE` on the local
   `bdev test PACKAGE` invocation. Each approved package must be named
   explicitly. For several privileged suites, list their exact names

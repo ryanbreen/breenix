@@ -6,13 +6,13 @@ license = "MIT OR Apache-2.0"
 publish.workspace = true
 
 [dependencies]
+bu-accounts = { path = "../crates/bu-accounts" }
 bu-diag = { path = "../crates/bu-diag" }
 bu-io = { path = "../crates/bu-io" }
 bu-login = { path = "../crates/bu-login" }
 bu-opt = { path = "../crates/bu-opt" }
 bu-sudoers = { path = "../crates/bu-sudoers" }
 bu-sys = { path = "../crates/bu-sys" }
-libbreenix.workspace = true
 
 [lints]
 workspace = true

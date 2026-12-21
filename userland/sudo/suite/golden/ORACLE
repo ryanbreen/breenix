@@ -1,0 +1,14 @@
+as-user	sha256:494e035ff993e1670bcd8463f95d8bcb33e77a5a7d4599b6c1ef0d2dd63a8e1c sudo	sudo 1.9.16p2-3+deb13u5
+as-group	sha256:494e035ff993e1670bcd8463f95d8bcb33e77a5a7d4599b6c1ef0d2dd63a8e1c sudo	sudo 1.9.16p2-3+deb13u5
+login-shell	sha256:494e035ff993e1670bcd8463f95d8bcb33e77a5a7d4599b6c1ef0d2dd63a8e1c sudo	sudo 1.9.16p2-3+deb13u5
+shell	sha256:494e035ff993e1670bcd8463f95d8bcb33e77a5a7d4599b6c1ef0d2dd63a8e1c sudo	sudo 1.9.16p2-3+deb13u5
+list-command	sha256:494e035ff993e1670bcd8463f95d8bcb33e77a5a7d4599b6c1ef0d2dd63a8e1c sudo	sudo 1.9.16p2-3+deb13u5
+validate	sha256:494e035ff993e1670bcd8463f95d8bcb33e77a5a7d4599b6c1ef0d2dd63a8e1c sudo	sudo 1.9.16p2-3+deb13u5
+reset	sha256:494e035ff993e1670bcd8463f95d8bcb33e77a5a7d4599b6c1ef0d2dd63a8e1c sudo	sudo 1.9.16p2-3+deb13u5
+remove	sha256:494e035ff993e1670bcd8463f95d8bcb33e77a5a7d4599b6c1ef0d2dd63a8e1c sudo	sudo 1.9.16p2-3+deb13u5
+non-interactive	sha256:494e035ff993e1670bcd8463f95d8bcb33e77a5a7d4599b6c1ef0d2dd63a8e1c sudo	sudo 1.9.16p2-3+deb13u5
+preserve-env	sha256:494e035ff993e1670bcd8463f95d8bcb33e77a5a7d4599b6c1ef0d2dd63a8e1c sudo	sudo 1.9.16p2-3+deb13u5
+set-home	sha256:494e035ff993e1670bcd8463f95d8bcb33e77a5a7d4599b6c1ef0d2dd63a8e1c sudo	sudo 1.9.16p2-3+deb13u5
+stdin-password	sha256:494e035ff993e1670bcd8463f95d8bcb33e77a5a7d4599b6c1ef0d2dd63a8e1c sudo	sudo 1.9.16p2-3+deb13u5
+background	sha256:494e035ff993e1670bcd8463f95d8bcb33e77a5a7d4599b6c1ef0d2dd63a8e1c sudo	sudo 1.9.16p2-3+deb13u5
+no-set-id	sha256:494e035ff993e1670bcd8463f95d8bcb33e77a5a7d4599b6c1ef0d2dd63a8e1c sudo -n true	sudo 1.9.16p2-3+deb13u5; manual: the case covers a build without the set-user-ID bit run by an ordinary account; bcapture runs the image's sudo, installed set-user-ID root, under no-new-privileges, where it refuses for that flag instead; a copy of it without the bit, run in the image as user 65534 without no-new-privileges, printed "sudo: /tmp/sudo must be owned by uid 0 and have the setuid bit set" and exited 1; the golden keeps the name sudo in place of the copy's path, which differs between hosts

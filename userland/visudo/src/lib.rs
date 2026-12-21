@@ -9,7 +9,7 @@ use bu_sys::{
     handlers::caught,
     signal::{self, Sigaction, SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIG_IGN},
 };
-use libbreenix::accounts::policy;
+use bu_accounts::policy;
 use std::{
     ffi::{OsStr, OsString},
     fs::{self, File, Permissions},

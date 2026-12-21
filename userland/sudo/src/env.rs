@@ -2,7 +2,7 @@
 use super::request::{Request, Shell};
 use bu_login::launch::Env;
 use bu_sudoers::{listed, Defaults};
-use libbreenix::accounts::Account;
+use bu_accounts::Account;
 use std::{
     ffi::{OsStr, OsString},
     os::unix::ffi::{OsStrExt, OsStringExt},

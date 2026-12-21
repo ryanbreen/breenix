@@ -70,7 +70,8 @@ pub mod host_input {
         if 'pub fn until_from(' in desktop:
             deadline += '\n' + item(desktop, 'pub fn until_from(')
         program = fixture.replace('// HELPERS', helpers).replace('// DEADLINE', deadline)
-        program = program.replace('// PARKED', item(cases, 'fn parked('))
+        # The resting place is the desktop module's; parking moves the pointer there.
+        program = program.replace('// PARKED', item(desktop, 'pub fn rest(') + '\n' + item(cases, 'fn parked('))
         text_case = item(cases, 'pub fn text_exact(')
         program = program.replace('// TEXT_EXACT', text_case)
         if 'hostkeys_acked(' in text_case:

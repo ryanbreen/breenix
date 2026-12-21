@@ -290,8 +290,8 @@ def build(arch, work, dev, corpus, milestone=None, assembly_record=None):
 
         build_linker_objects(arch, clang, work, corpus)
 
-    if milestone in image.BUSYBOX_MILESTONES:
-        image.stage_busybox(corpus)
+    if milestone in image.WORKLOAD_MILESTONES:
+        image.stage_workload(corpus)
 
     (work / "tools.json").write_text(json.dumps(tools) + "\n", encoding="utf-8")
 

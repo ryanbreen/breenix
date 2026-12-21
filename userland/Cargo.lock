@@ -274,6 +274,7 @@ dependencies = [
  "cfdisk",
  "chage",
  "chfn",
+ "chgpasswd",
  "chgrp",
  "chmod",
  "chown",
@@ -337,9 +338,11 @@ dependencies = [
  "envsubst",
  "ex",
  "expand",
+ "expiry",
  "expr",
  "factor",
  "fadvise",
+ "faillog",
  "fallocate",
  "false",
  "fatlabel",
@@ -377,9 +380,12 @@ dependencies = [
  "grep",
  "groupadd",
  "groupdel",
+ "groupmems",
  "groupmod",
  "groups",
  "grpck",
+ "grpconv",
+ "grpunconv",
  "gunzip",
  "gzexe",
  "gzip",
@@ -433,6 +439,7 @@ dependencies = [
  "logger",
  "login",
  "logname",
+ "logoutd",
  "logrotate",
  "logsave",
  "look",
@@ -444,6 +451,7 @@ dependencies = [
  "lsipc",
  "lsirq",
  "lslocks",
+ "lslogins",
  "lsof",
  "lspci",
  "lsusb",
@@ -479,6 +487,7 @@ dependencies = [
  "nc",
  "netstat",
  "newgrp",
+ "newusers",
  "ngettext",
  "nice",
  "nisdomainname",
@@ -520,8 +529,10 @@ dependencies = [
  "ptx",
  "pv",
  "pwck",
+ "pwconv",
  "pwd",
  "pwdx",
+ "pwunconv",
  "ranlib",
  "rdate",
  "readelf",
@@ -696,6 +707,13 @@ dependencies = [
  "zstdcat",
  "zstdgrep",
  "zstdless",
+]
+
+[[package]]
+name = "bu-accounts"
+version = "0.1.0"
+dependencies = [
+ "bu-sys",
 ]
 
 [[package]]
@@ -988,15 +1006,13 @@ version = "0.1.0"
 name = "bu-login"
 version = "0.1.0"
 dependencies = [
+ "bu-accounts",
  "bu-crypt",
  "bu-diag",
  "bu-opt",
  "bu-shadow",
  "bu-sys",
- "bu-time",
  "bu-utmp",
- "bu-vt",
- "libbreenix",
 ]
 
 [[package]]
@@ -1153,20 +1169,21 @@ dependencies = [
 name = "bu-shadow"
 version = "0.1.0"
 dependencies = [
+ "bu-accounts",
  "bu-crypt",
  "bu-diag",
  "bu-opt",
  "bu-sys",
  "bu-time",
- "libbreenix",
+ "bu-utmp",
 ]
 
 [[package]]
 name = "bu-sudoers"
 version = "0.1.0"
 dependencies = [
+ "bu-accounts",
  "bu-walk",
- "libbreenix",
 ]
 
 [[package]]
@@ -1278,6 +1295,7 @@ dependencies = [
  "cfdisk",
  "chage",
  "chfn",
+ "chgpasswd",
  "chgrp",
  "chmod",
  "chown",
@@ -1341,9 +1359,11 @@ dependencies = [
  "envsubst",
  "ex",
  "expand",
+ "expiry",
  "expr",
  "factor",
  "fadvise",
+ "faillog",
  "fallocate",
  "false",
  "fatlabel",
@@ -1381,9 +1401,12 @@ dependencies = [
  "grep",
  "groupadd",
  "groupdel",
+ "groupmems",
  "groupmod",
  "groups",
  "grpck",
+ "grpconv",
+ "grpunconv",
  "gunzip",
  "gzexe",
  "gzip",
@@ -1438,6 +1461,7 @@ dependencies = [
  "logger",
  "login",
  "logname",
+ "logoutd",
  "logrotate",
  "logsave",
  "look",
@@ -1449,6 +1473,7 @@ dependencies = [
  "lsipc",
  "lsirq",
  "lslocks",
+ "lslogins",
  "lsof",
  "lspci",
  "lsusb",
@@ -1484,6 +1509,7 @@ dependencies = [
  "nc",
  "netstat",
  "newgrp",
+ "newusers",
  "ngettext",
  "nice",
  "nisdomainname",
@@ -1525,8 +1551,10 @@ dependencies = [
  "ptx",
  "pv",
  "pwck",
+ "pwconv",
  "pwd",
  "pwdx",
+ "pwunconv",
  "ranlib",
  "rdate",
  "readelf",
@@ -1822,6 +1850,13 @@ dependencies = [
 [[package]]
 name = "chfn"
 version = "0.1.1"
+dependencies = [
+ "bu-shadow",
+]
+
+[[package]]
+name = "chgpasswd"
+version = "0.1.0"
 dependencies = [
  "bu-shadow",
 ]
@@ -2434,6 +2469,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "expiry"
+version = "0.1.0"
+dependencies = [
+ "bu-shadow",
+]
+
+[[package]]
 name = "expr"
 version = "0.1.5"
 dependencies = [
@@ -2467,6 +2509,13 @@ dependencies = [
  "bu-opt",
  "bu-run",
  "bu-sys",
+]
+
+[[package]]
+name = "faillog"
+version = "0.1.0"
+dependencies = [
+ "bu-shadow",
 ]
 
 [[package]]
@@ -2697,6 +2746,7 @@ dependencies = [
 name = "ftpd"
 version = "0.1.1"
 dependencies = [
+ "bu-accounts",
  "bu-diag",
  "bu-ftp",
  "bu-inet",
@@ -2838,6 +2888,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "groupmems"
+version = "0.1.0"
+dependencies = [
+ "bu-shadow",
+]
+
+[[package]]
 name = "groupmod"
 version = "0.1.1"
 dependencies = [
@@ -2854,6 +2911,20 @@ dependencies = [
 [[package]]
 name = "grpck"
 version = "0.1.1"
+dependencies = [
+ "bu-shadow",
+]
+
+[[package]]
+name = "grpconv"
+version = "0.1.0"
+dependencies = [
+ "bu-shadow",
+]
+
+[[package]]
+name = "grpunconv"
+version = "0.1.0"
 dependencies = [
  "bu-shadow",
 ]
@@ -3386,6 +3457,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "logoutd"
+version = "0.1.0"
+dependencies = [
+ "bu-shadow",
+]
+
+[[package]]
 name = "logrotate"
 version = "0.1.1"
 dependencies = [
@@ -3502,6 +3580,13 @@ dependencies = [
  "bu-opt",
  "bu-proc",
  "bu-sys",
+]
+
+[[package]]
+name = "lslogins"
+version = "0.1.0"
+dependencies = [
+ "bu-shadow",
 ]
 
 [[package]]
@@ -3828,6 +3913,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "newusers"
+version = "0.1.0"
+dependencies = [
+ "bu-shadow",
+]
+
+[[package]]
 name = "ngettext"
 version = "0.1.1"
 dependencies = [
@@ -3885,6 +3977,7 @@ name = "nologin"
 version = "0.1.1"
 dependencies = [
  "bu-diag",
+ "bu-opt",
 ]
 
 [[package]]
@@ -4225,6 +4318,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "pwconv"
+version = "0.1.0"
+dependencies = [
+ "bu-shadow",
+]
+
+[[package]]
 name = "pwd"
 version = "0.1.5"
 dependencies = [
@@ -4241,6 +4341,13 @@ dependencies = [
  "bu-diag",
  "bu-proc",
  "bu-sys",
+]
+
+[[package]]
+name = "pwunconv"
+version = "0.1.0"
+dependencies = [
+ "bu-shadow",
 ]
 
 [[package]]
@@ -4861,6 +4968,7 @@ dependencies = [
 name = "sudo"
 version = "0.1.1"
 dependencies = [
+ "bu-accounts",
  "bu-diag",
  "bu-io",
  "bu-login",
@@ -4868,7 +4976,6 @@ dependencies = [
  "bu-proc",
  "bu-sudoers",
  "bu-sys",
- "libbreenix",
 ]
 
 [[package]]
@@ -5095,7 +5202,6 @@ version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-locale",
- "bu-machine",
  "bu-proc",
  "bu-screen",
  "bu-sys",
@@ -5503,13 +5609,13 @@ dependencies = [
 name = "visudo"
 version = "0.1.1"
 dependencies = [
+ "bu-accounts",
  "bu-diag",
  "bu-io",
  "bu-login",
  "bu-opt",
  "bu-sudoers",
  "bu-sys",
- "libbreenix",
 ]
 
 [[package]]

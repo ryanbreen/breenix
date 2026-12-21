@@ -111,9 +111,9 @@ pub fn check(db: &mut Db, tool: &str, a: &Args, root: &Path) -> Result<()> {
 }
 
 #[derive(Default)]
-struct Defaults(BTreeMap<Vec<u8>, Vec<u8>>);
+pub(super) struct Defaults(BTreeMap<Vec<u8>, Vec<u8>>);
 impl Defaults {
-    fn load(root: &Path) -> Result<Self> {
+    pub(super) fn load(root: &Path) -> Result<Self> {
         let mut config = Self::default();
         for file in ["login.defs", "default/useradd"] {
             if file.contains('/') {
@@ -127,34 +127,42 @@ impl Defaults {
                 }
             }
             if let Some(bytes) = read(root, file, 0o644)? {
-                for line in bytes.split(|b| *b == b'\n') {
-                    let line = line.split(|b| *b == b'#').next().unwrap().trim_ascii();
-                    if let Some(i) = line
-                        .iter()
-                        .position(|b| b.is_ascii_whitespace() || *b == b'=')
-                    {
-                        config
-                            .0
-                            .insert(line[..i].to_vec(), line[i + 1..].trim_ascii().to_vec());
-                    }
-                }
+                config.parse(&bytes);
             }
         }
         Ok(config)
     }
-    fn value<'a>(&'a self, key: &str, fallback: &'a [u8]) -> &'a [u8] {
+    pub(super) fn parse(&mut self, bytes: &[u8]) {
+        for line in bytes.split(|b| *b == b'\n') {
+            let line = line.split(|b| *b == b'#').next().unwrap().trim_ascii();
+            if let Some(i) = line
+                .iter()
+                .position(|b| b.is_ascii_whitespace() || *b == b'=')
+            {
+                self.0
+                    .insert(line[..i].to_vec(), line[i + 1..].trim_ascii().to_vec());
+            }
+        }
+    }
+    pub(super) fn value<'a>(&'a self, key: &str, fallback: &'a [u8]) -> &'a [u8] {
         self.0
             .get(key.as_bytes())
             .map(Vec::as_slice)
             .unwrap_or(fallback)
     }
-    fn number(&self, key: &str, default: u32) -> Result<u32> {
+    pub(super) fn number(&self, key: &str, default: u32) -> Result<u32> {
         self.0
             .get(key.as_bytes())
             .map(|v| number(v))
             .unwrap_or(Ok(default))
     }
-    fn id(&self, rows: &Table, kind: &str, system: bool, explicit: Option<u32>) -> Result<u32> {
+    pub(super) fn id(
+        &self,
+        rows: &Table,
+        kind: &str,
+        system: bool,
+        explicit: Option<u32>,
+    ) -> Result<u32> {
         let used: BTreeSet<_> = rows.iter().map(|r| number(&r[2])).collect::<Result<_>>()?;
         if let Some(id) = explicit {
             if id == 0 || used.contains(&id) {
@@ -172,7 +180,7 @@ impl Defaults {
             let next = used
                 .range(..=max)
                 .next_back()
-                .map_or(1, |id| id + 1)
+                .map_or(1, |id| id.saturating_add(1))
                 .max(min);
             (next <= max && next != u32::MAX).then_some(next)
         };
@@ -215,7 +223,7 @@ pub fn group(db: &mut Db, tool: &str, a: &Args, root: &Path, old: &[u8]) -> Resu
             return if a.has("force") {
                 Ok(())
             } else {
-                Err("group already exists".into())
+                Err(present("group", old))
             };
         }
         let id = id
@@ -224,14 +232,17 @@ pub fn group(db: &mut Db, tool: &str, a: &Args, root: &Path, old: &[u8]) -> Resu
         add_group(db, old, gid);
         return Ok(());
     }
-    let i = lookup(&db.groups, old)?;
+    let i = group_row(&db.groups, old)?;
     let gid = db.groups[i][2].clone();
     if number(&gid)? == 0 {
         return Err("protected group".into());
     }
     if tool == "groupdel" {
-        if db.users.iter().any(|r| r[3] == gid) {
-            return Err("primary group is in use".into());
+        if let Some(user) = db.users.iter().find(|r| r[3] == gid) {
+            return Err(format!(
+                "cannot remove the primary group of user '{}'",
+                shown(&user[0])
+            ));
         }
         remove_group(db, i);
         return Ok(());
@@ -333,7 +344,7 @@ fn membership(db: &mut Db, a: &Args, old: &[u8], new: Option<&[u8]>) -> Result<(
 }
 fn add(db: &mut Db, a: &Args, root: &Path, user: &[u8]) -> Result<()> {
     if index(&db.users, user).is_some() {
-        return Err("account already exists".into());
+        return Err(present("user", user));
     }
     db.reserve_login(user)?;
     if a.has("create-home") && a.has("no-create-home") || a.has("user-group") && a.has("gid") {
@@ -381,20 +392,22 @@ fn add(db: &mut Db, a: &Args, root: &Path, user: &[u8]) -> Result<()> {
         home.to_vec(),
         shell.to_vec(),
     ]);
-    let age = |key, fallback: &[u8]| {
+    // login.defs(5) takes -1, no limit, for an aging key it does not set,
+    // and the shadow field is then empty.
+    let age = |key| {
         if system {
             vec![]
         } else {
-            c.value(key, fallback).to_vec()
+            c.value(key, b"").to_vec()
         }
     };
     db.passwords.push(vec![
         user.to_vec(),
         b"!".to_vec(),
-        ac::today().to_string().into_bytes(),
-        age("PASS_MIN_DAYS", b"0"),
-        age("PASS_MAX_DAYS", b"99999"),
-        age("PASS_WARN_AGE", b"7"),
+        change_day().to_string().into_bytes(),
+        age("PASS_MIN_DAYS"),
+        age("PASS_MAX_DAYS"),
+        age("PASS_WARN_AGE"),
         vec![],
         age::date(
             a.get("expiredate")
@@ -467,7 +480,7 @@ pub fn user(db: &mut Db, tool: &str, a: &Args, root: &Path, user: &[u8], live: b
     if tool == "useradd" {
         return add(db, a, root, user);
     }
-    let i = lookup(&db.users, user)?;
+    let i = user_row(&db.users, user)?;
     let j = lookup(&db.passwords, user)?;
     let uid = number(&db.users[i][2])?;
     let home = db.users[i][5].clone();
@@ -487,6 +500,17 @@ pub fn user(db: &mut Db, tool: &str, a: &Args, root: &Path, user: &[u8], live: b
         db.passwords.remove(j);
         membership(db, a, user, None)?;
         if let Some(k) = index(&db.groups, user) {
+            // The user group stays while it has members, as the reference says.
+            if db.groups[k][2] == row[3] && !db.groups[k][3].is_empty() {
+                warning(
+                    tool,
+                    &[
+                        b"group ",
+                        user,
+                        b" not removed because it has other members.",
+                    ],
+                )
+            }
             if db.groups[k][2] == row[3]
                 && db.groups[k][3].is_empty()
                 && !db.users.iter().any(|u| u[3] == row[3])

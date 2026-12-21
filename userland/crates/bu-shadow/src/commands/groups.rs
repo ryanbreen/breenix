@@ -13,7 +13,7 @@ fn checked_list(users: &Table, value: &[u8]) -> Result<Vec<u8>> {
     let mut seen = std::collections::BTreeSet::new();
     if !value.is_empty() {
         for member in value.split(|b| *b == b',') {
-            lookup(users, name(member)?)?;
+            user_row(users, name(member)?)?;
             if !seen.insert(member) {
                 return Err("duplicate member".into());
             }
@@ -49,7 +49,7 @@ pub(super) fn manage(db: &mut Db, a: &Args, uid: u32, group: &[u8]) -> Result<()
         secret[3] = checked_list(&db.users, v)?;
     }
     if let Some(v) = a.get("add").or(a.get("delete")) {
-        lookup(&db.users, name(v)?)?;
+        user_row(&db.users, name(v)?)?;
         let mut current: Vec<_> = members(&secret[3]).collect();
         if a.has("delete") {
             if !current.contains(&v) {
@@ -80,6 +80,25 @@ fn operands<'a>(a: &'a Args) -> (bool, &'a [&'a OsStr]) {
         (true, &words[1..])
     } else {
         (false, words)
+    }
+}
+
+/// The reference names an unknown group before it checks privilege, from the
+/// system's group file, which every user may read.
+pub(super) fn require_listed(a: &Args) -> Result<()> {
+    let Some(group) = operands(a).1.first() else {
+        return Ok(());
+    };
+    let file = fs::read("/etc/group").map_err(ioerr)?;
+    let mut prefix = group.as_bytes().to_vec();
+    prefix.push(b':');
+    if file
+        .split(|b| *b == b'\n')
+        .any(|line| line.starts_with(&prefix))
+    {
+        Ok(())
+    } else {
+        Err("no such group".into())
     }
 }
 
@@ -142,29 +161,19 @@ pub(super) fn enter(a: &Args, uid: u32, sg: Option<(&OsStr, Option<&[u8]>)>) -> 
         }
         passwords::verify(hash, &passwords::prompt("Password: ")?)?;
     }
-    let mut groups = ac::session::groups();
+    let mut groups = session::groups();
     for id in [bu_sys::real_gid(), gid] {
         if !groups.contains(&id) {
             groups.push(id)
         }
     }
-    let account = ac::Account {
-        name: std::str::from_utf8(&user[0])
-            .map_err(|_| "invalid login")?
-            .into(),
-        uid,
-        gid,
-        groups,
-        gecos: String::new(),
-        home: String::new(),
-        shell: String::new(),
-    };
+    let user_name = std::str::from_utf8(&user[0]).map_err(|_| "invalid login")?;
     {
         let _lock = ac::Lock::acquire(root)?;
         if Db::load(root)? != db {
             return Err("account database changed".into());
         }
-        ac::session::take_identity(&account)?;
+        session::take_identity(user_name, uid, gid, &groups)?;
     }
     // The identity change checks all saved IDs. No program lookup, home
     // traversal, or interpretation of the command happens before that point.
@@ -183,8 +192,8 @@ pub(super) fn enter(a: &Args, uid: u32, sg: Option<(&OsStr, Option<&[u8]>)>) -> 
             .env_clear()
             .env("HOME", path(&user[5]))
             .env("SHELL", path(&user[6]))
-            .env("USER", &account.name)
-            .env("LOGNAME", &account.name)
+            .env("USER", user_name)
+            .env("LOGNAME", user_name)
             .env("PATH", "/usr/bin:/bin")
             .current_dir(path(&user[5]));
         if let Some(term) = std::env::var_os("TERM") {

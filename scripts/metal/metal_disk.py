@@ -166,7 +166,7 @@ def stage(directory, inputs, boot_id, commit, site, build, mode='console', suite
     the_layout = the_layout or metal_persist.layout()
     previous = metal_persist.test_root()
     built_fixtures = build.get('filesystemFixtures')
-    toolchain_scratch = bool(build.get('toolchain', {}).get('busyboxScratch'))
+    toolchain_scratch = bool(build.get('toolchain', {}).get('workloadScratch'))
     names = (suite or '').split(',')
     sparse = (('self-host-scratch.dat', build['selfHost']) if 'self-host' in names else
               ('d1-scratch.dat', build['d1']) if 'd1' in names else None)

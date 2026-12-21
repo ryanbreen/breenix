@@ -1,0 +1,23 @@
+.TH NEWUSERS 8 "December 2026" "Breenix Wonderland"
+.SH NAME
+newusers \- create or update accounts in a batch
+.SH SYNOPSIS
+.B newusers [OPTIONS] [FILE]
+.SH DESCRIPTION
+Supply seven colon-separated fields per row for login, password, user ID, group, comment, home, and shell. An empty password preserves an existing value or locks a new account. Empty IDs request allocation. New homes require an existing parent. Login names and IDs must remain valid and unique in the account database.
+.SH OPTIONS
+.TP
+.B \-r, \-\-system
+Allocate system IDs and omit aging limits.
+.TP
+.B \-\-badname
+Request relaxed naming. Database safety rules still apply.
+.TP
+.B \-R, \-\-root DIR
+Select an offline account tree owned by the caller.
+.TP
+.B \-h, \-\-help
+Display this summary.
+.TP
+.B \-\-version
+Print the program version.

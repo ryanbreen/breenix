@@ -63,7 +63,8 @@ def validate(table_path):
     coordinator_check = None
     for row in table['entries']:
         required = {'suite', 'case', 'checkpoint', 'mode', 'sha256', 'intent', 'approval'}
-        fields(row, required | ({'targets'} if version == 2 else set()), {'native'})
+        fields(row, required | ({'targets'} if version == 2 else set()), {'native', 'look'})
+        require(row.get('look', 'current') in ('current', 'fixture', 'alt'), 'invalid look')
         require(matches(NAME, row['suite']) and matches(CASE, row['case']) and
                 matches(NAME, row['checkpoint']), 'invalid checkpoint identity')
         require(matches(MODE, row['mode']) and matches(HEX64, row['sha256']) and

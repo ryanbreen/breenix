@@ -5,9 +5,9 @@ style 1 1 (Color { r: 204, g: 204, b: 204 }, Color { r: 30, g: 30, b: 40 }, fals
 style 2 1 (Color { r: 204, g: 204, b: 204 }, Color { r: 30, g: 30, b: 40 }, false, false, false)
 style 3 1 (Color { r: 204, g: 204, b: 204 }, Color { r: 30, g: 30, b: 40 }, false, false, false)
 4|red^Amore
-style 4 1 (Color { r: 205, g: 49, b: 49 }, Color { r: 30, g: 30, b: 40 }, false, false, false)
-style 4 4 (Color { r: 205, g: 49, b: 49 }, Color { r: 30, g: 30, b: 40 }, false, false, true)
-style 4 6 (Color { r: 205, g: 49, b: 49 }, Color { r: 30, g: 30, b: 40 }, false, false, false)
+style 4 1 (Color { r: 224, g: 91, b: 91 }, Color { r: 30, g: 30, b: 40 }, false, false, false)
+style 4 4 (Color { r: 224, g: 91, b: 91 }, Color { r: 30, g: 30, b: 40 }, false, false, true)
+style 4 6 (Color { r: 224, g: 91, b: 91 }, Color { r: 30, g: 30, b: 40 }, false, false, false)
 style 4 10 (Color { r: 204, g: 204, b: 204 }, Color { r: 30, g: 30, b: 40 }, false, false, false)
 5|plain
 style 5 1 (Color { r: 204, g: 204, b: 204 }, Color { r: 30, g: 30, b: 40 }, false, false, false)

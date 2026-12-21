@@ -1,17 +1,33 @@
 //! Set-ID entry points never follow a caller-selected database path. Ordinary
 //! fixture binaries have no authority beyond that of the prefix owner.
 use super::*;
-use ac::session::Secret;
+use bu_sys::accounts::session::{self, Secret};
 use std::io::{self, Write};
 mod adduser;
+mod batch;
+mod convert;
 pub(super) mod deluser;
 mod editor;
+mod faillog;
 mod groups;
 mod locks;
+mod logins;
 mod passwords;
+mod porttime;
 mod profile;
 #[cfg(test)]
 mod tests;
+
+// Offline account commands must never consult the host's /etc/localtime.
+fn zone(root: &Path) -> bu_time::Zone {
+    if root == Path::new("/") {
+        return bu_utmp::zone();
+    }
+    fs::read(root.join("etc/localtime"))
+        .ok()
+        .and_then(|data| bu_time::Zone::tzif(&data).ok())
+        .unwrap_or_else(bu_time::Zone::utc)
+}
 
 fn one<'a>(a: &'a Args) -> Result<&'a [u8]> {
     match a.0.operands.as_slice() {
@@ -33,7 +49,7 @@ fn target<'a>(db: &'a Db, a: &Args, uid: u32) -> Result<&'a [u8]> {
             if let Some(id) = parse::id(login.as_bytes()) {
                 caller(db, id)?
             } else {
-                &db.users[lookup(&db.users, login.as_bytes())?]
+                &db.users[user_row(&db.users, login.as_bytes())?]
             }
         }
         _ => return Err("expected one name".into()),
@@ -57,13 +73,22 @@ pub(super) fn execute(tool: &str, a: &Args) -> Result<()> {
     if (real != effective
         && (offline
             || effective != 0
-            || !matches!(tool, "passwd" | "chfn" | "chsh" | "newgrp" | "gpasswd")))
+            || !matches!(
+                tool,
+                "passwd" | "chfn" | "chsh" | "newgrp" | "gpasswd" | "expiry"
+            )))
         || bu_sys::real_gid() != bu_sys::effective_gid()
     {
         return Err("elevated invocation refused".into());
     }
+    if matches!(tool, "newgrp" | "sg") && !offline {
+        groups::require_listed(a)?;
+    }
     if tool == "sg" {
         return groups::forward(a);
+    }
+    if tool == "lslogins" {
+        return logins::run(&root_path(tool, a)?, a);
     }
     if !offline && effective != 0 {
         return Err("root required".into());
@@ -75,6 +100,27 @@ pub(super) fn execute(tool: &str, a: &Args) -> Result<()> {
         return Err("root required".into());
     }
     let uid = if live { real } else { 0 };
+    if matches!(
+        tool,
+        "pwconv"
+            | "pwunconv"
+            | "grpconv"
+            | "grpunconv"
+            | "faillog"
+            | "logoutd"
+            | "groupmems"
+            | "expiry"
+            | "chgpasswd"
+    ) && !a.0.operands.is_empty()
+    {
+        return Err("unexpected operand".into());
+    }
+    match tool {
+        "logoutd" => return porttime::run(&root, offline),
+        "faillog" => return faillog::run(&root, a),
+        "pwconv" | "pwunconv" | "grpconv" | "grpunconv" => return convert::run(&root, tool, live),
+        _ => {}
+    }
     if tool == "newgrp" {
         return groups::enter(a, uid, None);
     }
@@ -82,7 +128,14 @@ pub(super) fn execute(tool: &str, a: &Args) -> Result<()> {
         return profile::list(&root, a);
     }
     bu_sys::replace_umask(0o077);
-    let old = snapshot(&root)?;
+    // groupmems can supply a missing protected row for its target. Keep the
+    // original snapshot intact for the write lock's comparison.
+    let old = if tool == "groupmems" && !a.has("list") {
+        let _lock = ac::Lock::acquire_prefix(&root)?;
+        Db::load(&root)?
+    } else {
+        snapshot(&root)?
+    };
     if matches!(tool, "vipw" | "vigr") {
         return guarded(&root, &old, |dir| editor::edit(&root, tool, a, &old, dir));
     }
@@ -90,28 +143,50 @@ pub(super) fn execute(tool: &str, a: &Args) -> Result<()> {
     let label = match tool {
         "passwd" if a.has("all") => return passwords::all(&db, a, uid),
         "passwd" | "chfn" | "chsh" => target(&old, a, uid)?,
-        "chpasswd" => b"-",
+        "chpasswd" | "chgpasswd" | "newusers" => b"-",
+        "expiry" => &caller(&old, uid)?[0],
+        "groupmems" => match a.get("group") {
+            Some(group) => name(group)?,
+            None => {
+                let gid = &caller(&old, uid)?[3];
+                &old.groups
+                    .iter()
+                    .find(|g| g[2] == *gid)
+                    .ok_or("unknown group")?[0]
+            }
+        },
         "adduser" => name(a.0.operands.first().ok_or("expected one name")?.as_bytes())?,
         _ => one(a)?,
     };
     // No terminal, pipe input, or password derivation under the write lock.
     let mut action = || {
+        let mut homes = Vec::new();
         match tool {
             "passwd" => passwords::change(&mut db, a, uid, label)?,
             "chpasswd" => passwords::batch(&mut db, a)?,
+            "chgpasswd" => batch::groups(&mut db, a)?,
+            "newusers" => homes = batch::users(&root, &mut db, a)?,
+            "groupmems" => batch::membership(&mut db, a, label)?,
+            "expiry" => batch::expiry(&mut db, a, uid, label)?,
             "chsh" | "chfn" => profile::change(&root, &mut db, tool, a, uid, label)?,
             "gpasswd" => groups::manage(&mut db, a, uid, label)?,
             "adduser" => adduser::prepare(&mut db, a, label)?,
             _ => return Err("unknown account operation".into()),
         }
-        if old == db {
+        if old == db && homes.is_empty() {
             return Ok(());
         }
         guarded(&root, &old, |_| {
             if tool == "adduser" {
                 adduser::create(&root, &db, a, label)?;
             }
-            publish(&root, &old, &db)
+            if old != db {
+                publish(&root, &old, &db)?;
+            }
+            for i in homes {
+                batch::home(&root, &db.users[i]);
+            }
+            Ok(())
         })
     };
     let result = action();
@@ -120,8 +195,20 @@ pub(super) fn execute(tool: &str, a: &Args) -> Result<()> {
         ac::audit(&root, tool, login, result.is_ok())?
     }
     result?;
+    if tool == "gpasswd" {
+        let group = shown(label);
+        if let Some(user) = a.get("add") {
+            println!("Adding user {} to group {group}", shown(user));
+        } else if let Some(user) = a.get("delete") {
+            println!("Removing user {} from group {group}", shown(user));
+        }
+    }
     if tool == "passwd" && !a.has("quiet") && !a.has("status") {
-        println!("passwd: password updated for {login}");
+        if ["lock", "unlock", "delete"].iter().any(|k| a.has(k)) {
+            println!("passwd: password changed.");
+        } else {
+            println!("passwd: password updated for {login}");
+        }
     }
     Ok(())
 }

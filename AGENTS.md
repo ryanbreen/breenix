@@ -39,7 +39,7 @@ scripts/           # Build, disk-image, gate, VM and lint scripts
 docker/qemu/       # QEMU gate scripts and their shell libraries
 tools/             # Run Inspector, gdb-chat, MCP server, host-test crates, Linux probes
 tests/             # Host tests, structural guards and fixtures
-vendor/            # Pinned BusyBox and Unicode sources
+vendor/            # Pinned third-party reference material (vendor/kepler)
 fonts/             # TrueType fonts installed into guest images
 docs/              # boot-path, efforts, suites, gui, sdk, user guide
 .agents/skills/    # Agent skills (see .agents/skills/README.md)

@@ -100,12 +100,17 @@ fn end_is_observed_before_teardown_and_errors_are_separate_from_verdict() {
 #[test]
 fn runtime_switch_defaults_on_and_disables_all_checkpoint_work() {
     for option in ["", "on", "on\n"] {
-        assert!(screen::configured("gpu", option));
-        assert!(screen::configured("breengel", option));
+        assert!(screen::configured("gpu", "pipelines/copy", option));
+        assert!(screen::configured("breengel", "raster/rect", option));
+        assert!(screen::configured("window-manager", "reference/desktop-scale-2", option));
     }
-    assert!(!screen::configured("gpu", "off\n"));
-    assert!(!screen::configured("breengel", "off"));
-    assert!(!screen::configured("time", "on"));
+    assert!(!screen::configured("gpu", "pipelines/copy", "off\n"));
+    assert!(!screen::configured("breengel", "raster/rect", "off"));
+    assert!(!screen::configured("time", "clock/now", "on"));
+    // The window manager's other cases, its timing cases among them, take no checkpoint work.
+    assert!(!screen::configured("window-manager", "performance/frame-floor", "on"));
+    assert!(!screen::configured("window-manager", "composition/chrome-geometry", "on"));
+    assert!(!screen::configured("window-manager", "reference/desktop-scale-1", "off"));
 }
 
 #[test]
