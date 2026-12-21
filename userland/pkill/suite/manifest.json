@@ -15,6 +15,15 @@
       "source": "gnu"
     },
     {
+      "id": "signal-after-terminator",
+      "argv": [
+        "--",
+        "-9",
+        "bt1c_missing"
+      ],
+      "source": "gnu"
+    },
+    {
       "id": "reject-l",
       "argv": [
         "-l"
@@ -82,7 +91,7 @@
       "id": "queued-send",
       "argv": [
         "-q",
-        "-42",
+        "42",
         "--signal",
         "KILL",
         "-ex",
