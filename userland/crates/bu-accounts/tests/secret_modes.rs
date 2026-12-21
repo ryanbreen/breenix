@@ -1,5 +1,6 @@
 //! Reading the password files as distributions install them: shadow(5) and
-//! gshadow(5) may be group-readable (0640, group shadow). Nothing else relaxes.
+//! gshadow(5) may be group-readable (0640, group shadow); passwd and group
+//! keep their exact mode.
 use bu_accounts::{journal, Database};
 use std::{
     fs,

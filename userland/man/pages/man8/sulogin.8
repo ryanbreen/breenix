@@ -6,7 +6,11 @@ sulogin \- Ask for the root password before a maintenance shell
 .SH DESCRIPTION
 sulogin protects a maintenance shell that init starts when the system cannot finish booting. It asks for root's password until it is right. Control-D leaves, so that the boot goes on.
 .PP
-When root's account is locked or cannot be read there is no shell unless \-\-force is given.
+When root's account is locked or cannot be read there is no shell unless \-\-force is given. sulogin says so, waits for Enter, and exits with status 1, or with status 0 when the timeout passes first.
+.PP
+With \-\-force and such an account, sulogin asks for Enter to start the shell or Control-D to leave. The shell runs on the console, with its standard output and standard error there too, and sulogin exits with the shell's status.
+.PP
+$SUSHELL or $sushell names the shell. When it cannot run, sulogin tries root's login shell and then /bin/sh.
 .SH OPTIONS
 .TP
 .B \-e, \-\-force

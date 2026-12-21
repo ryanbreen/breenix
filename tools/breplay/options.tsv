@@ -92,6 +92,7 @@ e2fsck,fsck-ext2,fsck.ext2	-f -y -n -p	-f -y -n -p -a -b: -B: -c -C: -d -D -E: -
 #witness	fsck-minix	-r	repair	-r	disk
 #witness	init	@level	reload	q
 #witness	telinit	@level	reload	q
+#witness	nologin	@no-args	no-args
 #witness	tracepath	-l	length	-4	-n	-m	2	-p	44444	-l	-1	invalid
 #witness	tracepath	-m	hops	-b	-m	-1	invalid
 #witness	clockdiff	-T	format	-T	unknown	invalid

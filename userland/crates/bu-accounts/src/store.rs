@@ -264,8 +264,8 @@ fn read_file(root: &Path, name: &str, mode: u32) -> Result<String> {
 /// shadow(5) and gshadow(5) to a `shadow` group with mode 0640, so for these
 /// two a read accepts any group that can only read, beside the 0600 that
 /// Breenix writes. The owner, the type, the single link, and the absence of
-/// any write, execute, or other-user bit stay required. Writers and every
-/// other file keep the exact check.
+/// any write, execute, or other-user bit stay required. Writers, passwd,
+/// and group keep the exact check.
 pub(crate) fn readable_secret(name: &str, mode: u32, m: &fs::Metadata, owner: u32) -> bool {
     matches!(name, "shadow" | "gshadow")
         && mode == 0o600

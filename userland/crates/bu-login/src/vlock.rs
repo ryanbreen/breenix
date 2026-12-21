@@ -143,19 +143,20 @@ fn run(parsed: &bu_opt::Parsed) -> Result<(), Vec<u8>> {
     if has(parsed, "disable-sysrq") && !all {
         return Err("--disable-sysrq needs --all".into());
     }
-    let keys = Keys::find()?;
-    if all && matches!(keys, Keys::Su(_)) {
+    // Both refusals come before the account files are read.
+    if all && session::real_uid() != 0 {
         return Err("only root can stop console switching".into());
     }
+    if !bu_sys::isatty(std::io::stdin().as_fd()) {
+        return Err("standard input is not a terminal".into());
+    }
+    let keys = Keys::find()?;
     let mut terminal = File::from(
         std::io::stdin()
             .as_fd()
             .try_clone_to_owned()
             .map_err(|e| e.to_string())?,
     );
-    if session::stdin_terminal().is_none() {
-        return Err("standard input is not a terminal".into());
-    }
     let mut console = None;
     if all {
         let number =

@@ -1,0 +1,1 @@
+{prog}: ignoring --preserve-environment, it's mutually exclusive with --login

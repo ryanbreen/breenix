@@ -12,12 +12,19 @@ use super::{
 };
 use bu_accounts::Account;
 use bu_opt::{Arg, Spec};
-use bu_sys::signal::{Sigaction, SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGTSTP};
+use bu_sys::{
+    signal::{Sigaction, SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGTSTP},
+    terminal::{iflag, lflag, oflag, TCSANOW},
+    Termios,
+};
 use bu_utmp::session::{Origin, Store};
 use std::{
     ffi::{OsStr, OsString},
     fs::File,
-    os::{fd::AsFd, unix::ffi::OsStrExt},
+    os::{
+        fd::{AsFd, BorrowedFd},
+        unix::ffi::OsStrExt,
+    },
     path::Path,
     process::ExitCode,
     time::{Duration, Instant},
@@ -92,28 +99,43 @@ fn run(parsed: &bu_opt::Parsed) -> Result<u8, Vec<u8>> {
         Stop::Failed(why) => Err(why.into()),
         Stop::End => Ok(0),
         Stop::Timeout => {
-            input.print(b"\nTimed out.\n");
+            input.print(TIMED_OUT);
             Ok(0)
         }
     };
+    // The console's modes for a maintenance session, as the reference sets
+    // them before its first prompt, or no modes when standard input is no
+    // terminal.
+    let sane = Sane::set(stdin.as_fd());
 
     let force = has(parsed, "force");
     let found = session::inspect(root(), "root");
     let usable = found
         .as_ref()
         .is_ok_and(|status| !status.entry.password_locked());
-    if !usable && !force {
-        let why: &[u8] = if found.is_ok() {
-            b"root's account is locked, so there is no maintenance shell.\n"
-        } else {
-            b"root's account cannot be read, so there is no maintenance shell.\n"
-        };
-        input.print(why);
-        input.print(b"Press Enter to continue.\n");
-        return match input.line(1024) {
-            Err(Stop::Signal(sig)) => input::die(sig),
-            _ => Ok(1),
-        };
+    if !usable {
+        if !force {
+            let why: &[u8] = if found.is_ok() {
+                b"\nCannot open access to console, the root account is locked.\n"
+            } else {
+                b"\nCannot open access to console, the root account cannot be read.\n"
+            };
+            input.print(why);
+            input.print(b"See sulogin(8) man page for more details.\n\nPress Enter to continue.\n");
+            return match key(&input, sane.as_ref()) {
+                Err(Stop::Signal(sig)) => input::die(sig),
+                Err(Stop::Timeout) => {
+                    input.print(TIMED_OUT);
+                    Ok(0)
+                }
+                _ => Ok(1),
+            };
+        }
+        // --force: someone at the console still has to ask for the shell.
+        input.print(b"Press Enter for system maintenance\n(or press Control-D to continue): ");
+        if let Err(stop) = key(&input, sane.as_ref()) {
+            return stopped(stop);
+        }
     }
     if let Some(status) = found.as_ref().ok().filter(|_| usable) {
         if let Err(stop) = authenticate(&input, status, &tty) {
@@ -130,6 +152,18 @@ fn run(parsed: &bu_opt::Parsed) -> Result<u8, Vec<u8>> {
     )
     .unwrap_or_else(|why| complain(NAME, &[b"auth log: ", why.as_bytes()]));
     drop((ignored, ending));
+    // The maintenance shell talks to the console on its three standard streams, so its
+    // prompt and errors reach the person at it.
+    if sane.is_some() {
+        let console = stdin.as_fd().try_clone_to_owned().map_err(text)?;
+        for target in [1, 2] {
+            bu_sys::launch::redirect(&console, target).map_err(text)?;
+        }
+        // A copy that landed on a closed standard stream stays open as it.
+        if std::os::fd::AsRawFd::as_raw_fd(&console) <= 2 {
+            let _ = std::os::fd::IntoRawFd::into_raw_fd(console);
+        }
+    }
 
     let account = match found {
         Ok(status) => status.entry.account,
@@ -174,6 +208,70 @@ fn run(parsed: &bu_opt::Parsed) -> Result<u8, Vec<u8>> {
         .run(Session::Same);
     }
     Ok(status)
+}
+
+const TIMED_OUT: &[u8] = b"sulogin: Timed out\n\n\n";
+
+/// termios(3) flags that the terminal module does not name.
+#[cfg(any(target_os = "linux", target_os = "breenix"))]
+mod flag {
+    pub const IXOFF: u32 = 0x1000;
+    pub const ECHOKE: u32 = 0x800;
+    pub const HUPCL: u32 = 0x400;
+}
+#[cfg(not(any(target_os = "linux", target_os = "breenix")))]
+mod flag {
+    pub const IXOFF: u32 = 0x400;
+    pub const ECHOKE: u32 = 1;
+    pub const HUPCL: u32 = 0x4000;
+}
+
+/// The modes a maintenance prompt starts from: flow control both ways, line
+/// editing with echo, and a hangup when the last descriptor closes.
+struct Sane {
+    modes: Termios,
+}
+impl Sane {
+    fn set(fd: BorrowedFd<'_>) -> Option<Self> {
+        let mut modes = bu_sys::terminal_attributes(fd).ok()?;
+        modes.c_iflag = iflag::IXON | flag::IXOFF;
+        modes.c_oflag = oflag::OPOST | oflag::ONLCR;
+        modes.c_cflag |= flag::HUPCL;
+        modes.c_lflag =
+            lflag::ISIG | lflag::ICANON | lflag::ECHO | lflag::ECHOE | lflag::ECHOK | flag::ECHOKE;
+        bu_sys::set_terminal_attributes(fd, TCSANOW, &modes).ok()?;
+        Some(Self { modes })
+    }
+}
+
+/// Wait for Enter, one key at a time with the echo off. Control-D ends the
+/// wait without it. A carriage return from the terminal turns on its mapping
+/// to a newline for the shell that follows.
+fn key(input: &Input<'_>, sane: Option<&Sane>) -> Result<(), Stop> {
+    if let Some(sane) = sane {
+        let mut raw = sane.modes;
+        raw.c_iflag = 0;
+        raw.c_lflag = 0;
+        let _ = bu_sys::set_terminal_attributes(input.fd, TCSANOW, &raw);
+    }
+    let read = loop {
+        match input.byte() {
+            Ok(b'\r') => break Ok(true),
+            Ok(b'\n') => break Ok(false),
+            Ok(4) => break Err(Stop::End),
+            Ok(_) => {}
+            Err(stop) => break Err(stop),
+        }
+    };
+    input.print(b"\r\n");
+    if let Some(sane) = sane {
+        let mut modes = sane.modes;
+        if matches!(read, Ok(true)) {
+            modes.c_iflag |= iflag::ICRNL;
+        }
+        let _ = bu_sys::set_terminal_attributes(input.fd, TCSANOW, &modes);
+    }
+    read.map(|_| ())
 }
 
 fn authenticate(input: &Input<'_>, root_status: &Status, tty: &str) -> Result<(), Stop> {

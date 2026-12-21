@@ -3,21 +3,12 @@
   "program": "sulogin",
   "binary": "sulogin",
   "cases": [
-    {
-      "id": "bad-timeout",
-      "argv": [
-        "-t",
-        "x"
-      ],
-      "source": "gnu"
-    },
-    {
-      "id": "only-root",
-      "argv": [
-        "-e"
-      ],
-      "source": "manual"
-    }
+    {"id": "bad-timeout", "argv": ["-t", "x"], "source": "gnu", "env": {"BTEST_ROOT": "1"}},
+    {"id": "locked", "argv": ["-t", "1"], "source": "gnu", "env": {"BTEST_ROOT": "1", "TERM": "xterm"}, "steps": [{"exit": true}]},
+    {"id": "locked-enter", "argv": ["--timeout=5"], "source": "gnu", "env": {"BTEST_ROOT": "1", "TERM": "xterm"}, "steps": [{"wait": "Press Enter to continue.", "row": 5, "col": 1}, {"send": "\r"}, {"exit": true}]},
+    {"id": "force-timeout", "argv": ["-e", "-t", "1"], "source": "gnu", "env": {"BTEST_ROOT": "1", "TERM": "xterm"}, "steps": [{"exit": true}]},
+    {"id": "force-end", "argv": ["--force"], "source": "gnu", "env": {"BTEST_ROOT": "1", "TERM": "xterm"}, "steps": [{"wait": "(or press Control-D to continue):", "row": 2, "col": 1}, {"send": {"hex": "04"}}, {"exit": true}]},
+    {"id": "force-shell", "argv": ["-e", "-t", "5"], "source": "gnu", "env": {"BTEST_ROOT": "1", "TERM": "xterm", "SUSHELL": "/bin/sh"}, "steps": [{"wait": "(or press Control-D to continue):", "row": 2, "col": 1}, {"send": "\r"}, {"wait": "#", "row": 3, "col": 1}, {"send": "exit 4\r"}, {"exit": true, "terminal_only": true}]}
   ],
-  "provenance": "The shell needs root. bu-login/tests/sessions.py covers it."
+  "provenance": "A privileged suite on a terminal. Root's password is locked in the reference image and on Breenix, so the cases cover the locked account, with and without --force."
 }

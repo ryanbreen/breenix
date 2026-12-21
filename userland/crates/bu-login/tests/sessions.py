@@ -387,8 +387,8 @@ def test_large_files_are_refused():
     rows = Path("/etc/passwd").read_text().splitlines()
     padding = "\n" * 1_100_000
     put("/etc/passwd", padding + next(row for row in rows if row.startswith("ub:")) + "\n")
-    done = subprocess.run([BINS / "vlock", "-c"], user=2002, group=2002, capture_output=True, stdin=subprocess.DEVNULL)
-    assert done.returncode == 1 and b"/etc/passwd: " in done.stderr, done
+    # vlock checks for a terminal before it reads the account files.
+    assert b"/etc/passwd: " in Terminal(BINS / "vlock", "-c", uid=2002).end(1)
     reset()
     put("/etc/hushlogins", padding + "ua\n")
     Terminal("/bin/login", "ua").password().send(b"exit\n").end(0)
@@ -458,7 +458,10 @@ def test_sulogin():
     shadow("root", 1, "!")
     t = Terminal(BINS / "sulogin").expect(b"locked").send(b"\n")
     assert b"# " not in t.end(1)
-    Terminal(BINS / "sulogin", "-e").expect(b"# ").send(b"exit\n").end(0)
+    # --force still waits for Enter at the console before the shell.
+    t = Terminal(BINS / "sulogin", "-e").expect(b"continue): ").send(b"\r")
+    t.expect(b"# ").send(b"exit\n").end(0)
+    Terminal(BINS / "sulogin", "-e").expect(b"continue): ").send(b"\x04").end(0)
 
 
 def test_vlock():

@@ -129,7 +129,7 @@ impl Entry {
         let Ok(made) = bu_crypt::crypt(password, &self.hash[..end]) else {
             return false;
         };
-        // Compare every byte, so the time does not tell where they differ.
+        // Compare each byte, so the time does not tell where they differ.
         made.len() == self.hash.len()
             && made
                 .bytes()
@@ -229,9 +229,18 @@ pub fn terminal_name(fd: BorrowedFd<'_>) -> Option<String> {
     if let Some(n) = (1..=6).find(|n| same(Path::new(&format!("/dev/tty{n}")))) {
         return Some(format!("tty{n}"));
     }
-    fs::read_dir("/dev/pts").ok()?.flatten().find_map(|entry| {
+    let mut pts = fs::read_dir("/dev/pts").into_iter().flatten().flatten();
+    if let Some(name) = pts.find_map(|entry| {
         let name = entry.file_name().into_string().ok()?;
         same(&entry.path()).then(|| format!("pts/{name}"))
+    }) {
+        return Some(name);
+    }
+    // macOS names its terminals /dev/ttysNNN. The generic /dev/tty names
+    // the caller's terminal, not a device of its own, so it is skipped.
+    fs::read_dir("/dev").ok()?.flatten().find_map(|entry| {
+        let name = entry.file_name().into_string().ok()?;
+        (name.starts_with("tty") && name != "tty" && same(&entry.path())).then_some(name)
     })
 }
 

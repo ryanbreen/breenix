@@ -1,6 +1,6 @@
 //! nologin(8): refuse a login politely. The shell options that a login
 //! program or su may pass are accepted and ignored; any other option is a
-//! usage error. Every outcome exits 1.
+//! usage error. Each outcome exits 1.
 #![forbid(unsafe_code)]
 use bu_opt::{Arg, Spec};
 use std::{

@@ -31,7 +31,7 @@ pub enum Stop {
 pub struct Input<'a> {
     pub fd: BorrowedFd<'a>,
     /// A second descriptor for the same open file, for unbuffered reads and
-    /// writes. Without one, every read fails.
+    /// writes. Without one, the reads fail.
     file: Option<File>,
     pub deadline: Option<Instant>,
     /// Signals with a counting handler that end a wait.
