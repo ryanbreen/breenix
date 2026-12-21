@@ -712,7 +712,7 @@ pub fn scene_epoch(owner: u64, context: u64) -> Result<SceneEpoch, i32> {
             width: mode.width, height: mode.height, scale: mode.scale })
     }).unwrap_or(Err(ENODEV));
     if let Some((id, state, dropped, alive, errors, warm)) = refused {
-        log::warn!("GPU_SCENE_EPOCH_FAIL owner={} context={} state={:?} dropped={} alive={} errors={} warm_failures={}", owner, id, state, dropped, alive, errors, warm);
+        log::warn!("GPU_SCENE_EPOCH_FAIL owner={owner} context={id} state={state:?} dropped={dropped} alive={alive} errors={errors} warm_failures={warm}");
     }
     result.map_err(|e| e as i32)
 }
