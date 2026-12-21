@@ -213,9 +213,9 @@ fn query(
             }
             out.write_all(b"\n")?;
         }
-        break;
+        return Ok(());
     }
-    Ok(())
+    Err(io::Error::other(format!("unknown name {name:?}")))
 }
 
 pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
@@ -260,4 +260,17 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
         }),
         0,
     )
+}
+
+#[test]
+fn unknown_keyword_is_an_error() {
+    let error = query(
+        &mut Vec::new(),
+        OsStr::new("bogus"),
+        &Database::new(),
+        false,
+        true,
+    )
+    .unwrap_err();
+    assert_eq!(error.to_string(), "unknown name \"bogus\"");
 }
