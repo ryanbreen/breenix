@@ -125,10 +125,8 @@ pub fn command(
         profile.push_str(r#"(allow file-read-data (literal "/bin/sh"))"#);
     }
     if matches!(program, "ping" | "traceroute") && case.env.contains_key("LOOPBACK_PEER") {
-        profile.push_str(
-            r#"(allow network-outbound (remote ip "localhost:*"))
-            (allow network-inbound (local ip "localhost:*"))"#,
-        );
+        profile.push_str(r#"(allow network-outbound (remote ip "localhost:*"))
+            (allow network-inbound (local ip "localhost:*"))"#);
         if program == "traceroute" && case.id == "udp" {
             profile.push_str(r#"(allow network-bind (local udp "*:*"))"#);
         }

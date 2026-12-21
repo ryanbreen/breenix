@@ -70,5 +70,6 @@ pub fn cpu_affinity(mask: &mut [u8]) -> Result<usize> {
 /// sched_setaffinity(2) for the calling thread.
 pub fn set_cpu_affinity(mask: &[u8]) -> Result<()> {
     // SAFETY: the kernel reads exactly mask.len() bytes from the slice.
-    result(unsafe { syscall3(SETAFFINITY, 0, mask.len() as u64, mask.as_ptr() as u64) }).map(|_| ())
+    result(unsafe { syscall3(SETAFFINITY, 0, mask.len() as u64, mask.as_ptr() as u64) })
+        .map(|_| ())
 }

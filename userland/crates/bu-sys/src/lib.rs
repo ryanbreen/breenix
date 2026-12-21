@@ -267,11 +267,7 @@ pub fn reboot_probe() -> i64 {
 pub fn watchdog_ioctl(fd: std::os::fd::BorrowedFd<'_>, timeout: Option<i32>) -> io::Result<i32> {
     use std::os::fd::AsRawFd;
     let mut seconds = timeout.unwrap_or_default();
-    let request: u64 = if timeout.is_some() {
-        0xc0045706
-    } else {
-        0x80045705
-    };
+    let request: u64 = if timeout.is_some() { 0xc0045706 } else { 0x80045705 };
     #[cfg(target_os = "breenix")]
     {
         use libbreenix::syscall::{nr, raw};

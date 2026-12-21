@@ -390,9 +390,7 @@ fn unprivileged_case_of_a_privileged_suite() {
     let suite = Suite::parse(r#"{"format":1,"program":"su","binary":"su","cases":[{"id":"caller","source":"manual","argv":[],"env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}}]}"#).unwrap();
     let mut variant = variants::Variant::default();
     assert_eq!(
-        unsupported("su", &suite.cases[0], &variant)
-            .unwrap()
-            .as_str(),
+        unsupported("su", &suite.cases[0], &variant).unwrap().as_str(),
         "privileged"
     );
     variant.unprivileged = true;

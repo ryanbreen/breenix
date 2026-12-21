@@ -191,10 +191,9 @@ impl Inventory {
                 "@no-args" => case.argv.is_empty(),
                 "@pid" if program == "pslog" => {
                     !case.argv.is_empty()
-                        && case
-                            .argv
-                            .iter()
-                            .all(|s| !s.is_empty() && s.as_bytes().iter().all(u8::is_ascii_digit))
+                        && case.argv.iter().all(|s| {
+                            !s.is_empty() && s.as_bytes().iter().all(u8::is_ascii_digit)
+                        })
                 }
                 // pwdx(1) takes PIDs. A fixture PID is one too.
                 "@pid" if program == "pwdx" => {
