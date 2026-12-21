@@ -5,7 +5,8 @@ use std::{
     net::{TcpListener, TcpStream, UdpSocket},
 };
 
-/// The end of the question name and the question type.
+/// The end of the question name and the question type. The type and
+/// class (four bytes) must follow the name, since callers echo both.
 fn question(q: &[u8]) -> io::Result<(usize, u16)> {
     let mut end = 12;
     loop {
@@ -17,7 +18,7 @@ fn question(q: &[u8]) -> io::Result<(usize, u16)> {
         end += len as usize;
     }
     let ty = q
-        .get(end..end + 2)
+        .get(end..end + 4)
         .ok_or_else(|| io::Error::other("short query"))?;
     Ok((end, u16::from_be_bytes([ty[0], ty[1]])))
 }
@@ -59,7 +60,21 @@ pub(super) fn probe(stream: TcpStream) -> io::Result<()> {
 pub(super) fn spider(stream: TcpStream, _listener: TcpListener) -> io::Result<()> {
     let mut stream = stream;
     super::download::fields(&stream, b"HEAD", b"/here")?;
-    stream.write_all(
-        b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\r\n",
-    )
+    stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\r\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::question;
+
+    #[test]
+    fn question_needs_its_type_and_class() {
+        let mut q = vec![0; 12];
+        q.extend([4, b't', b'e', b's', b't', 0, 0, 15]);
+        assert!(question(&q).is_err(), "class missing");
+        q.push(0);
+        assert!(question(&q).is_err(), "class truncated");
+        q.push(1);
+        assert_eq!(question(&q).unwrap(), (18, 15));
+    }
 }

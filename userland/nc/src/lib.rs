@@ -14,8 +14,9 @@ const HELP: &str = "Usage: nc [-nuvz] [-w SECONDS] HOST PORT
 Copy bytes between standard I/O and a TCP stream or UDP socket (-u).
 Listen with -l, serve successive clients with -k, and describe the peer
 with -v. Use -p for the listening port or the local source port. -z only
-checks that the TCP port accepts a connection. -n takes numeric addresses
-only and refuses a host name instead of looking it up.";
+checks that the TCP port accepts a connection, and is refused with -l or
+-u. -n takes numeric addresses only and refuses a host name instead of
+looking it up.";
 fn usage() -> io::Error {
     io::Error::other(HELP)
 }
@@ -29,6 +30,17 @@ struct Options {
     numeric: bool,
     port: Option<u16>,
     timeout: Option<Duration>,
+}
+/// Refuse option combinations before any socket is opened.
+fn combination(o: &Options) -> io::Result<()> {
+    if o.keep && !o.listen {
+        return Err(io::Error::other("must use -l with -k"));
+    }
+    // -z probes a TCP port as a client; listening or UDP is a usage error.
+    if o.zero && (o.listen || o.udp) {
+        return Err(usage());
+    }
+    Ok(())
 }
 fn relay(mut socket: TcpStream, opt: &Options) -> io::Result<()> {
     let mut input = File::from(io::stdin().as_fd().try_clone_to_owned()?);
@@ -172,15 +184,16 @@ fn run(argv: impl Iterator<Item = OsString>) -> io::Result<()> {
             }
         }
     }
-    if o.keep && !o.listen {
-        return Err(io::Error::other("must use -l with -k"));
-    }
+    combination(&o)?;
     let (port, port_text) = if let Some(p) = o.port.filter(|_| o.listen) {
         (p, p.to_string().into_bytes())
     } else {
         let operand = operands.pop().ok_or_else(usage)?;
         let text = operand.as_encoded_bytes();
-        (bu_inet::service(text, if o.udp { b"udp" } else { b"tcp" })?, text.to_vec())
+        (
+            bu_inet::service(text, if o.udp { b"udp" } else { b"tcp" })?,
+            text.to_vec(),
+        )
     };
     let addresses = match operands.as_slice() {
         [] if o.listen => vec![SocketAddr::new(Ipv4Addr::UNSPECIFIED.into(), port)],
@@ -286,5 +299,39 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
             eprintln!("nc: {e}");
             ExitCode::FAILURE
         }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::{combination, Options, HELP};
+
+    #[test]
+    fn zero_io_is_refused_with_listen_or_udp() {
+        for o in [
+            Options {
+                zero: true,
+                listen: true,
+                ..Options::default()
+            },
+            Options {
+                zero: true,
+                udp: true,
+                ..Options::default()
+            },
+            Options {
+                zero: true,
+                listen: true,
+                udp: true,
+                ..Options::default()
+            },
+        ] {
+            let e = combination(&o).expect_err("-z with -l or -u");
+            assert_eq!(e.to_string(), HELP);
+        }
+        assert!(combination(&Options {
+            zero: true,
+            ..Options::default()
+        })
+        .is_ok());
     }
 }

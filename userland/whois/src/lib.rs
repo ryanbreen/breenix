@@ -55,8 +55,7 @@ fn query(
     }
     let addresses = bu_inet::endpoints(host, *port)?;
     let mut stream = bu_inet::try_addresses(&addresses, |a| {
-        bu_inet::connect(a, Some(Duration::from_secs(30)))
-            .map_err(|e| io::Error::new(e.kind(), Unreachable(bu_inet::reason(&e))))
+        bu_inet::connect(a, Some(Duration::from_secs(30))).map_err(refused)
     })?;
     stream.write_all(request)?;
     let mut input = BufReader::new(stream).take(16 * 1024 * 1024);
@@ -201,20 +200,27 @@ fn run(args: &[OsString]) -> io::Result<()> {
     }
     Err(io::Error::other("too many referrals"))
 }
-/// A failed connect to the server. The reference
-/// reports it as `connect: REASON` with status 2.
+/// A refused connect to the server. The reference
+/// reports it as `connect: Connection refused` with status 2.
 #[derive(Debug)]
-struct Unreachable(String);
-impl std::fmt::Display for Unreachable {
+struct Refused(String);
+impl std::fmt::Display for Refused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "connect: {}", self.0)
     }
 }
-impl std::error::Error for Unreachable {}
+impl std::error::Error for Refused {}
+/// Name a refused connect as the reference does; other errors are unchanged.
+fn refused(e: io::Error) -> io::Error {
+    match e.kind() {
+        io::ErrorKind::ConnectionRefused => io::Error::new(e.kind(), Refused(bu_inet::reason(&e))),
+        _ => e,
+    }
+}
 pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     match run(&argv.skip(1).collect::<Vec<_>>()) {
         Ok(()) => ExitCode::SUCCESS,
-        Err(e) if e.get_ref().is_some_and(|d| d.is::<Unreachable>()) => {
+        Err(e) if e.get_ref().is_some_and(|d| d.is::<Refused>()) => {
             eprintln!("{e}");
             ExitCode::from(2)
         }
@@ -242,5 +248,16 @@ mod tests {
         );
         assert_eq!(referral(b"note: query another server"), None);
         assert_eq!(referral(b"whois: bad name"), None);
+    }
+    #[test]
+    fn only_a_refused_connect_is_renamed() {
+        let e = refused(io::ErrorKind::ConnectionRefused.into());
+        assert!(e.get_ref().is_some_and(|d| d.is::<Refused>()));
+        assert_eq!(e.to_string(), "connect: Connection refused");
+        for kind in [io::ErrorKind::TimedOut, io::ErrorKind::NetworkUnreachable] {
+            let e = refused(kind.into());
+            assert!(e.get_ref().is_none(), "{kind:?} keeps its own error");
+            assert_eq!(e.kind(), kind);
+        }
     }
 }

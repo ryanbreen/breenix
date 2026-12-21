@@ -29,7 +29,8 @@ Measure IPv4 echo delivery and round-trip times.
   -q, --quiet           omit individual replies
 Interrupt to print the totals and stop.";
 
-const MISSING: &str = "missing host operand\nTry 'ping --help' or 'ping --usage' for more information.";
+const MISSING: &str =
+    "missing host operand\nTry 'ping --help' or 'ping --usage' for more information.";
 
 struct Options<'a> {
     host: &'a OsStr,
@@ -241,6 +242,11 @@ fn run(o: Options) -> io::Result<ExitCode> {
     })
 }
 
+/// A lone --help or -? prints the help text.
+fn help(args: &[OsString]) -> bool {
+    matches!(args, [arg] if arg == "--help" || arg == "-?")
+}
+
 pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     let args: Vec<_> = argv.skip(1).collect();
     if matches!(args.as_slice(), [arg] if arg == "--version") {
@@ -253,7 +259,7 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
             ),
         );
     }
-    if matches!(args.as_slice(),[arg] if arg=="--help" || arg=="-?" || arg=="--usage") {
+    if help(&args) {
         println!("{HELP}");
         return ExitCode::SUCCESS;
     }

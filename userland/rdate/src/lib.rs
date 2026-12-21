@@ -48,12 +48,7 @@ fn run(mut args: impl Iterator<Item = OsString>) -> io::Result<()> {
     let addresses = bu_inet::endpoints(host.ok_or_else(usage)?.as_encoded_bytes(), port)?;
     let mut bytes = [0; 4];
     bu_inet::try_addresses(&addresses, |addr| {
-        bu_inet::connect(addr, Some(Duration::from_secs(5))).map_err(|e| {
-            io::Error::new(
-                e.kind(),
-                format!("Could not connect socket: {}", bu_inet::reason(&e)),
-            )
-        })
+        bu_inet::connect(addr, Some(Duration::from_secs(5))).map_err(refused)
     })?
     .read_exact(&mut bytes)?;
     let seconds = i64::from(u32::from_be_bytes(bytes)) - 2_208_988_800;
@@ -80,6 +75,16 @@ fn run(mut args: impl Iterator<Item = OsString>) -> io::Result<()> {
     }
     Ok(())
 }
+/// Word a refused connect as the reference does; other errors are unchanged.
+fn refused(e: io::Error) -> io::Error {
+    match e.kind() {
+        io::ErrorKind::ConnectionRefused => io::Error::new(
+            e.kind(),
+            format!("Could not connect socket: {}", bu_inet::reason(&e)),
+        ),
+        _ => e,
+    }
+}
 pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     match run(argv.skip(1)) {
         Ok(()) => ExitCode::SUCCESS,
@@ -87,5 +92,22 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
             eprintln!("rdate: {e}");
             ExitCode::FAILURE
         }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::refused;
+    use std::io;
+
+    #[test]
+    fn only_a_refused_connect_is_reworded() {
+        let e = refused(io::ErrorKind::ConnectionRefused.into());
+        assert_eq!(
+            e.to_string(),
+            "Could not connect socket: Connection refused"
+        );
+        let timeout = io::Error::from(io::ErrorKind::TimedOut);
+        let text = timeout.to_string();
+        assert_eq!(refused(timeout).to_string(), text);
     }
 }

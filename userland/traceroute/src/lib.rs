@@ -23,7 +23,8 @@ Trace IPv4 hops using UDP or echo requests.
   -q, --tries=N       send N probes at each hop (default 3)
   -I, --icmp          send ICMP echo requests instead of UDP";
 
-const MISSING: &str = "missing host operand\nTry 'traceroute --help' or 'traceroute --usage' for more information.";
+const MISSING: &str =
+    "missing host operand\nTry 'traceroute --help' or 'traceroute --usage' for more information.";
 
 struct Options<'a> {
     host: &'a OsStr,
@@ -197,6 +198,11 @@ fn trace(
     Ok(ExitCode::FAILURE)
 }
 
+/// A lone --help or -? prints the help text.
+fn help(args: &[OsString]) -> bool {
+    matches!(args, [arg] if arg == "--help" || arg == "-?")
+}
+
 pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     let args: Vec<_> = argv.skip(1).collect();
     if matches!(args.as_slice(), [arg] if arg == "--version") {
@@ -209,7 +215,7 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
             ),
         );
     }
-    if matches!(args.as_slice(),[arg] if arg=="--help" || arg=="-?" || arg=="--usage") {
+    if help(&args) {
         println!("{HELP}");
         return ExitCode::SUCCESS;
     }

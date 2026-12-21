@@ -55,15 +55,7 @@ fn run(args: &[OsString]) -> io::Result<()> {
     let mut socket = bu_inet::try_addresses(&addresses, |addr| {
         writeln!(out, "Trying {}...", addr.ip())?;
         out.flush()?;
-        bu_inet::connect(addr, None).map_err(|e| {
-            io::Error::new(
-                e.kind(),
-                format!(
-                    "telnet: Unable to connect to remote host: {}",
-                    bu_inet::reason(&e)
-                ),
-            )
-        })
+        bu_inet::connect(addr, None).map_err(refused)
     })?;
     let addr = socket.peer_addr()?;
     out.write_all(b"Connected to ")?;
@@ -155,6 +147,19 @@ fn run(args: &[OsString]) -> io::Result<()> {
     drop(tty);
     writeln!(out, "Connection closed.")
 }
+/// Word a refused connect as the reference does; other errors are unchanged.
+fn refused(e: io::Error) -> io::Error {
+    match e.kind() {
+        io::ErrorKind::ConnectionRefused => io::Error::new(
+            e.kind(),
+            format!(
+                "telnet: Unable to connect to remote host: {}",
+                bu_inet::reason(&e)
+            ),
+        ),
+        _ => e,
+    }
+}
 pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     match run(&argv.skip(1).collect::<Vec<_>>()) {
         Ok(()) => ExitCode::SUCCESS,
@@ -162,5 +167,22 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
             eprintln!("{e}");
             ExitCode::FAILURE
         }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::refused;
+    use std::io;
+
+    #[test]
+    fn only_a_refused_connect_is_reworded() {
+        let e = refused(io::ErrorKind::ConnectionRefused.into());
+        assert_eq!(
+            e.to_string(),
+            "telnet: Unable to connect to remote host: Connection refused"
+        );
+        let timeout = io::Error::from(io::ErrorKind::TimedOut);
+        let text = timeout.to_string();
+        assert_eq!(refused(timeout).to_string(), text);
     }
 }

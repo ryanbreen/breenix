@@ -46,7 +46,22 @@ fn server(tool: Tool, s: &[u8], port: u16) -> Result<Vec<SocketAddr>> {
         [] => Err(io::ErrorKind::NotFound.into()),
         _ => bu_inet::endpoints(s, port),
     }
-    .map_err(|_| diagnostic(tool, &[b"couldn't get address for '", s, b"': failure\n"], 1))
+    .map_err(|_| {
+        diagnostic(
+            tool,
+            &[b"couldn't get address for '", s, b"': failure\n"],
+            1,
+        )
+    })
+}
+/// The name +trace resolves for a glue-less NS target. A target is an
+/// absolute name and stays one; only a numeric address written with the
+/// root's trailing dot loses the dot, so that it parses as an address.
+fn ns_target(data: &[u8]) -> &[u8] {
+    match bare(data) {
+        b if bu_inet::parse_ip(b).is_some() => b,
+        _ => data,
+    }
 }
 struct Options {
     tool: Tool,
@@ -418,7 +433,7 @@ impl Options {
                         servers.push(SocketAddr::new(ip, self.port));
                     }
                     if servers.len() == before {
-                        if let Ok(addrs) = bu_inet::endpoints(bare(&rr.data), self.port) {
+                        if let Ok(addrs) = bu_inet::endpoints(ns_target(&rr.data), self.port) {
                             servers.extend(addrs.into_iter().take(16));
                         }
                     }
@@ -482,5 +497,18 @@ pub fn lookup(tool: Tool, version: &str, argv: impl Iterator<Item = OsString>) -
                 ExitCode::FAILURE
             }
         }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::ns_target;
+
+    #[test]
+    fn ns_targets_stay_absolute_unless_numeric() {
+        assert_eq!(ns_target(b"ns1.example."), b"ns1.example.");
+        assert_eq!(ns_target(b"a.root-servers.net."), b"a.root-servers.net.");
+        assert_eq!(ns_target(b"\xffns."), b"\xffns.");
+        assert_eq!(ns_target(b"127.0.0.1."), b"127.0.0.1");
+        assert_eq!(ns_target(b"::1."), b"::1");
     }
 }
