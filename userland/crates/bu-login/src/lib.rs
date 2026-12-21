@@ -15,6 +15,21 @@ pub mod su;
 pub mod sulogin;
 pub mod vlock;
 
+/// termios(3) flags that bu_sys::terminal does not name, in the Linux layout
+/// that Breenix shares and the BSD layout of macOS and FreeBSD.
+#[cfg(any(target_os = "linux", target_os = "breenix"))]
+mod tflag {
+    pub const IXOFF: u32 = 0x1000;
+    pub const ECHOKE: u32 = 0x800;
+    pub const HUPCL: u32 = 0x400;
+}
+#[cfg(not(any(target_os = "linux", target_os = "breenix")))]
+mod tflag {
+    pub const IXOFF: u32 = 0x400;
+    pub const ECHOKE: u32 = 1;
+    pub const HUPCL: u32 = 0x4000;
+}
+
 use bu_opt::{Parsed, Spec};
 use bu_accounts as accounts;
 use std::{

@@ -402,7 +402,7 @@ def test_getty_issue_operand():
     put("/tmp/test.issue", "banner-text\n")
     show = subprocess.run([BINS / "agetty", "--show-issue", "-f", "test.issue"], cwd="/tmp", capture_output=True,
                           stdin=subprocess.DEVNULL)
-    assert show.stdout == b"\nbanner-text\n", show
+    assert show.stdout == b"banner-text\n", show
 
 
 def test_getty_speeds():

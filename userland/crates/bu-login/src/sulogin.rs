@@ -212,19 +212,7 @@ fn run(parsed: &bu_opt::Parsed) -> Result<u8, Vec<u8>> {
 
 const TIMED_OUT: &[u8] = b"sulogin: Timed out\n\n\n";
 
-/// termios(3) flags that the terminal module does not name.
-#[cfg(any(target_os = "linux", target_os = "breenix"))]
-mod flag {
-    pub const IXOFF: u32 = 0x1000;
-    pub const ECHOKE: u32 = 0x800;
-    pub const HUPCL: u32 = 0x400;
-}
-#[cfg(not(any(target_os = "linux", target_os = "breenix")))]
-mod flag {
-    pub const IXOFF: u32 = 0x400;
-    pub const ECHOKE: u32 = 1;
-    pub const HUPCL: u32 = 0x4000;
-}
+use crate::tflag as flag;
 
 /// The modes a maintenance prompt starts from: flow control both ways, line
 /// editing with echo, and a hangup when the last descriptor closes.

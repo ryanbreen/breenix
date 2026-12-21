@@ -327,7 +327,7 @@ fn run(name: &str, parsed: &Parsed, logs: &mut Logs) -> Result<(), Vec<u8>> {
     };
     if has(parsed, "show-issue") {
         let tty = session::stdin_terminal().unwrap_or_default();
-        let text = screen_text(parsed, tty.as_bytes(), None);
+        let text = issue_text(parsed, tty.as_bytes(), None);
         return Ok(check(std::io::stdout().write_all(&text))?);
     }
     let mut setup = arguments(name, &parsed.operands)?;
@@ -408,6 +408,16 @@ fn run(name: &str, parsed: &Parsed, logs: &mut Logs) -> Result<(), Vec<u8>> {
         Err(Stop::End | Stop::Timeout | Stop::Signal(_)) => return Ok(()),
         Err(Stop::Failed(why)) => return Err(why.into()),
     };
+    // The reference hands login a line with flow control both ways and
+    // ECHOKE, and without the extended input functions (IEXTEN).
+    change(|t| {
+        t.c_iflag |= iflag::ICRNL | iflag::IXON | crate::tflag::IXOFF;
+        t.c_lflag = t.c_lflag & !lflag::IEXTEN | crate::tflag::ECHOKE;
+    })
+    .map_err(|stop| match stop {
+        Stop::Failed(why) => why.into_bytes(),
+        _ => b"terminal: modes not set".to_vec(),
+    })?;
     let program = value(parsed, "login-program").unwrap_or(OsStr::new("/bin/login"));
     let mut command = Command::new(program);
     command
@@ -628,8 +638,17 @@ fn change(edit: impl FnOnce(&mut Termios)) -> Result<(), Stop> {
     bu_sys::set_terminal_attributes(stdin.as_fd(), TCSADRAIN, &t).map_err(failed)
 }
 
-/// The issue text with the newline that agetty(8) puts before it.
+/// The issue text with the newline that agetty(8) puts before it on the line.
+/// The reference writes that newline unless --nonewline, even when there is
+/// no issue text to show.
 fn screen_text(parsed: &Parsed, tty: &[u8], baud: Option<u32>) -> Vec<u8> {
+    let newline: &[u8] = if has(parsed, "nonewline") { b"" } else { b"\n" };
+    [newline, &issue_text(parsed, tty, baud)].concat()
+}
+
+/// The expanded issue text alone, as --show-issue prints it; empty with
+/// --noissue.
+fn issue_text(parsed: &Parsed, tty: &[u8], baud: Option<u32>) -> Vec<u8> {
     if has(parsed, "noissue") {
         return Vec::new();
     }
@@ -644,11 +663,7 @@ fn screen_text(parsed: &Parsed, tty: &[u8], baud: Option<u32>) -> Vec<u8> {
             .flat_map(|path| issue::files(path, ".issue"))
             .collect(),
     };
-    if text.is_empty() {
-        return text;
-    }
-    let newline: &[u8] = if has(parsed, "nonewline") { b"" } else { b"\n" };
-    [newline, &issue::expand(&text, &issue::Line { tty, baud })].concat()
+    issue::expand(&text, &issue::Line { tty, baud })
 }
 
 struct Dialog<'a> {
@@ -691,6 +706,11 @@ impl Dialog<'_> {
             screen = b"\n".to_vec();
         }
         if user.is_some() || self.set("skip-login") {
+            // With no name to read, the line ends here, where a typed name's
+            // Enter would have ended it.
+            if self.set("skip-login") {
+                screen.push(b'\n');
+            }
             self.input.print(&screen);
             return Ok(user);
         }
