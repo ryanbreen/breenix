@@ -49,3 +49,12 @@ class Commands(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn(str(locked if os.geteuid() else root / "missing"), result.stderr)
             self.assertTrue((root / "a").samefile(root / "b"))
+
+    def test_advice(self):
+        for suffix in ("K", "KiB", "KB"):
+            with self.subTest(suffix=suffix):
+                result = run("fadvise", "-a", "willneeded", "-o", "1" + suffix,
+                             "-l", "1" + suffix, __file__)
+                self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(run("fadvise", "-a", "willneed", __file__).returncode, 1)
+        self.assertEqual(run("fadvise", "-l", "9007199254740992K", __file__).returncode, 1)

@@ -7,6 +7,26 @@ const NAME: &str = "fadvise";
 fn fail(msg: impl AsRef<std::ffi::OsStr>) -> ! {
     bu_run::fail(NAME, msg, 1)
 }
+fn byte_count(value: &str) -> Option<i64> {
+    let value = value.strip_prefix('+').unwrap_or(value);
+    let end = value
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(value.len());
+    let (digits, suffix) = value.split_at(end);
+    let count = digits.parse::<i64>().ok()?;
+    if suffix.is_empty() {
+        return Some(count);
+    }
+    let mut unit = suffix.chars();
+    let power = "KMGTPEZY".find(unit.next()?.to_ascii_uppercase())? + 1;
+    let base: i64 = match unit.as_str() {
+        "" | "iB" => 1024,
+        "B" => 1000,
+        _ => return None,
+    };
+    count.checked_mul(base.checked_pow(power as u32)?)
+}
+
 pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     bu_sys::restore_sigpipe();
     let args: Vec<_> = argv.skip(1).collect();
@@ -30,7 +50,7 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     for o in &p.options {
         match o.name {
             "help" => {
-                println!("Usage: fadvise [-a ADVICE] [-o OFFSET] [-l LENGTH] FILE | -d FD\nPass normal, random, sequential, willneed, dontneed (the default), or noreuse to the kernel.\nOffset and length count bytes.\nA zero length extends through the end of the file.\nUse -d for an inherited descriptor.\n-d ARG,--fd ARG\n-a ARG,--advice ARG\n-o ARG,--offset ARG\n-l ARG,--length ARG\n-h,--help\n-V,--version");
+                println!("Usage: fadvise [-a ADVICE] [-o OFFSET] [-l LENGTH] FILE | -d FD\nPass normal, random, sequential, willneeded, dontneed (the default), or noreuse to the kernel.\nOffsets and lengths accept byte counts with suffixes such as K, KiB, and KB.\nA zero length extends through the end of the file.\nUse -d for an inherited descriptor.\n-d ARG,--fd ARG\n-a ARG,--advice ARG\n-o ARG,--offset ARG\n-l ARG,--length ARG\n-h,--help\n-V,--version");
                 return ExitCode::SUCCESS;
             }
             "version" => {
@@ -47,17 +67,15 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
             .value
             .and_then(|v| v.to_str())
             .unwrap_or_else(|| fail("invalid argument"));
-        let number = || {
-            value
-                .parse::<i64>()
-                .ok()
-                .filter(|&n| n >= 0)
-                .unwrap_or_else(|| fail("invalid number"))
-        };
+        let number = || byte_count(value).unwrap_or_else(|| fail("invalid number"));
         match o.name {
             "fd" => {
                 fd = Some(
-                    i32::try_from(number()).unwrap_or_else(|_| fail("invalid file descriptor")),
+                    value
+                        .parse::<i32>()
+                        .ok()
+                        .filter(|&n| n >= 0)
+                        .unwrap_or_else(|| fail("invalid file descriptor")),
                 )
             }
             "advice" => {
@@ -65,7 +83,7 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
                     "normal",
                     "random",
                     "sequential",
-                    "willneed",
+                    "willneeded",
                     "dontneed",
                     "noreuse",
                 ]
