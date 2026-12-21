@@ -38,6 +38,19 @@
         "unknown"
       ],
       "source": "gnu"
+    },
+    {
+      "id": "loopback",
+      "argv": [
+        "-s",
+        "files",
+        "-i",
+        "hosts",
+        {
+          "hex": "3132372e302e302e31"
+        }
+      ],
+      "source": "gnu"
     }
   ]
 }

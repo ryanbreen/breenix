@@ -17,6 +17,14 @@
       "env": {
         "LOOPBACK_PEER": "1"
       }
+    },
+    {
+      "id": "server-name",
+      "argv": [
+        "x",
+        "."
+      ],
+      "source": "gnu"
     }
   ]
 }

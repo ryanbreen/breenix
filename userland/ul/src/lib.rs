@@ -37,24 +37,24 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
 
     let indicated = parsed.options.iter().any(|o| o.name == "indicated");
     let env = std::env::var_os("TERM").unwrap_or_else(|| "dumb".into());
-    let term = parsed
-        .options
-        .iter()
-        .filter_map(|o| o.value)
-        .next_back()
-        .unwrap_or(&env)
-        .to_str()
-        .unwrap_or("dumb");
-    if bu_screen::entry(term).is_none()
-        && !matches!(
-            term,
-            "vt220" | "vt102" | "rxvt" | "rxvt-unicode" | "cygwin" | "pcansi"
-        )
-    {
-        diag.error(
-            format_args!("terminal `{term}' is not known, defaulting to `dumb'"),
-            0,
-        );
+    let given = parsed.options.iter().filter_map(|o| o.value).next_back();
+    let named = given.unwrap_or(&env);
+    let known = named.to_str().filter(|term| {
+        bu_screen::entry(term).is_some()
+            || matches!(
+                *term,
+                "vt220" | "vt102" | "rxvt" | "rxvt-unicode" | "cygwin" | "pcansi"
+            )
+    });
+    let term = known.unwrap_or("dumb");
+    // The reference warns only about a terminal named with -t, in the name's
+    // own bytes. An unknown TERM quietly becomes dumb.
+    if let (None, Some(given)) = (known, given) {
+        report(&[
+            b"terminal `",
+            given.as_encoded_bytes(),
+            b"' is not known, defaulting to `dumb'",
+        ]);
     }
     let mut files = parsed.operands;
     if files.is_empty() {
@@ -66,7 +66,12 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
             let mut input = match bu_io::input(file) {
                 Ok(f) => f,
                 Err(e) => {
-                    diag.operand(file, bu_diag::file_error(&e));
+                    report(&[
+                        b"cannot open ",
+                        file.as_encoded_bytes(),
+                        b": ",
+                        bu_diag::file_error(&e).as_bytes(),
+                    ]);
                     failed = true;
                     continue;
                 }
@@ -80,6 +85,14 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
         Ok(())
     });
     diag.finish(result, failed.into())
+}
+/// Write `ul: ` and the pieces to stderr, keeping operand bytes as given.
+fn report(pieces: &[&[u8]]) {
+    let mut err = io::stderr().lock();
+    let _ = err
+        .write_all(b"ul: ")
+        .and_then(|_| pieces.iter().try_for_each(|p| err.write_all(p)))
+        .and_then(|_| err.write_all(b"\n"));
 }
 use bu_bytes::ByteSlice;
 use std::{

@@ -7,3 +7,4 @@ context	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 
 context-name	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 killall	psmisc 23.7-2
 namespace	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 killall --ns=1	psmisc 23.7-2; manual: with no name the reference prints its usage text, which bcapture refuses to publish (usage text is written fresh, never copied); Breenix has no namespaces, so killall refuses --ns and the golden pins that refusal
 ask	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 killall -i -s KILL NAME, answered y	psmisc 23.7-2; manual: bcapture cannot start btest's process fixture; run in the image against a stand-in (a copy of cat named like the worker, blocked opening a FIFO named __fixture, under the command's own account, from a 25-byte scratch path)
+wait	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 killall	psmisc 23.7-2

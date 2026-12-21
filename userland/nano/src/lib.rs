@@ -122,12 +122,12 @@ fn config(
             "backup" => o.backup = true,
             "tabstospaces" => o.spaces = true,
             "tabsize" => {
-                o.tab = a
-                    .value
-                    .and_then(OsStr::to_str)
+                let value = a.value.unwrap_or_default();
+                o.tab = value
+                    .to_str()
                     .and_then(|s| s.parse().ok())
                     .filter(|n| (1..=10000).contains(n))
-                    .ok_or_else(|| io::Error::other("invalid tab size"))?
+                    .ok_or_else(|| io::Error::other(TabSize(value.as_bytes().to_vec())))?
             }
             "autoindent" => o.indent = true,
             "linenumbers" => o.numbers = true,
@@ -839,14 +839,33 @@ fn run(argv: impl Iterator<Item = OsString>, restricted: bool, version: &str) ->
     }
     Ok(())
 }
+/// The value given to -T, which the reference names in its own bytes.
+#[derive(Debug)]
+struct TabSize(Vec<u8>);
+impl std::fmt::Display for TabSize {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Requested tab size \"{}\" is invalid",
+            self.0.diagnostic()
+        )
+    }
+}
+impl std::error::Error for TabSize {}
 /// Run nano, or rnano when `restricted`; `version` is the command's own.
 pub fn entry(argv: impl Iterator<Item = OsString>, restricted: bool, version: &str) -> ExitCode {
-    if let Err(e) = run(argv, restricted, version) {
-        eprintln!("nano: {e}");
-        ExitCode::FAILURE
-    } else {
-        ExitCode::SUCCESS
-    }
+    let Err(e) = run(argv, restricted, version) else {
+        return ExitCode::SUCCESS;
+    };
+    let mut err = io::stderr().lock();
+    let _ = match e.get_ref().and_then(|e| e.downcast_ref::<TabSize>()) {
+        Some(TabSize(value)) => err
+            .write_all(b"Requested tab size \"")
+            .and_then(|_| err.write_all(value))
+            .and_then(|_| writeln!(err, "\" is invalid")),
+        None => writeln!(err, "nano: {e}"),
+    };
+    ExitCode::FAILURE
 }
 pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     entry(

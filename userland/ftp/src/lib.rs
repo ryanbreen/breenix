@@ -313,6 +313,7 @@ fn run(args: &[OsString]) -> io::Result<()> {
                 opts.prompt = Some(a[9..].to_vec());
                 continue;
             }
+            a if a.starts_with(b"--") => return Err(usage()),
             a => &a[1..],
         };
         for flag in flags {
@@ -324,7 +325,7 @@ fn run(args: &[OsString]) -> io::Result<()> {
                 b'4' | b'6' => opts.family = Some(*flag == b'4'),
                 b'i' => opts.no_prompt = true,
                 b'g' => opts.literal = true,
-                _ => return Err(usage()),
+                &other => return Err(io::Error::other(BadFlag(other))),
             }
         }
     }
@@ -385,10 +386,29 @@ fn run(args: &[OsString]) -> io::Result<()> {
     }
 }
 
+/// An unknown short option, reported as a usage error with status 64.
+#[derive(Debug)]
+struct BadFlag(u8);
+impl std::fmt::Display for BadFlag {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "invalid option -- '{}'", self.0.escape_ascii())
+    }
+}
+impl std::error::Error for BadFlag {}
 pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     match run(&argv.skip(1).collect::<Vec<_>>()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
+            if let Some(BadFlag(flag)) = e.get_ref().and_then(|d| d.downcast_ref()) {
+                // The option byte reaches stderr unchanged.
+                let mut err = io::stderr().lock();
+                let _ = err.write_all(b"ftp: invalid option -- '");
+                let _ = err.write_all(&[*flag]);
+                let _ = err.write_all(
+                    b"'\nTry 'ftp --help' or 'ftp --usage' for more information.\n",
+                );
+                return ExitCode::from(64);
+            }
             eprintln!("ftp: {e}");
             ExitCode::FAILURE
         }

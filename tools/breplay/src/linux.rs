@@ -4,6 +4,7 @@ use bu_case::Case;
 use bu_sys::Resource;
 pub use bu_sys::{kill_process_group, nonblocking};
 use std::{
+    ffi::CStr,
     fs::File,
     io,
     os::{
@@ -153,6 +154,30 @@ const WRITE_FILE: u64 = 1 << 1;
 const READ_FILE: u64 = 1 << 2;
 const READ_DIR: u64 = 1 << 3;
 
+/// Name a file for a Landlock rule without opening it for I/O.
+fn path_only(path: &CStr) -> io::Result<OwnedFd> {
+    // Linux open(2) O_PATH on arm64 and x86-64, checked by
+    // path_only_refuses_reads. Std's custom_flags cannot pass it: on
+    // aarch64 musl std masked it out with the access mode bits, and the
+    // descriptor read /dev/null.
+    const O_PATH: u32 = 0x200000;
+    bu_sys::shell::open(path, O_PATH)
+}
+
+#[test]
+fn path_only_refuses_reads() {
+    use std::io::Read;
+    // open(2): read(2) on an O_PATH descriptor fails with EBADF, where a
+    // read-only open of /dev/null reads end of file.
+    const EBADF: i32 = 9;
+    let mut byte = [0];
+    assert_eq!(File::open("/dev/null").unwrap().read(&mut byte).unwrap(), 0);
+    let error = File::from(path_only(c"/dev/null").unwrap())
+        .read(&mut byte)
+        .unwrap_err();
+    assert_eq!(error.raw_os_error(), Some(EBADF), "{error:?}");
+}
+
 fn allow(rules: &OwnedFd, path: &Path, access: u64) -> io::Result<()> {
     let file = File::open(path)
         .map_err(|e| io::Error::other(format!("open Landlock path {path:?}: {e}")))?;
@@ -299,7 +324,24 @@ fn process_table(program: &str) -> bool {
             | "slabtop"
             | "iostat"
             | "pidstat"
+            // Socket tables under /proc/net, and their owners for -p.
+            | "ss"
     )
+}
+
+pub fn shared_domain(program: &str, case: &Case) -> bool {
+    case.env.contains_key("BTEST_PROCESS")
+        && matches!(program, "pgrep" | "pmap" | "pwdx" | "fuser" | "pidof")
+}
+
+fn restrict(rules: &OwnedFd) -> io::Result<()> {
+    // SAFETY: the descriptor is live, and both calls take only integers.
+    if unsafe { prctl(NO_NEW_PRIVS, 1usize, 0usize, 0usize, 0usize) } < 0
+        || unsafe { syscall(RESTRICT, rules.as_raw_fd(), 0u32) } < 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 pub fn command(
@@ -370,7 +412,11 @@ pub fn command(
         }
     }
     // The redirect names localhost, so the second host differs.
-    if program == "hostname" || program == "wget" && case.id == "cve-2021-31879-redirect-login" {
+    // getent's loopback case reads the address's first host line.
+    if matches!(program, "hostname" | "dnsdomainname")
+        || program == "wget" && case.id == "cve-2021-31879-redirect-login"
+        || program == "getent" && case.id == "loopback"
+    {
         allow(&rules, Path::new("/etc/hosts"), READ_FILE)?;
     }
     if cmd.get_program() != binary {
@@ -386,13 +432,13 @@ pub fn command(
     }
     // open(2): O_PATH names the device without opening it. The runner
     // may have no controlling terminal when it registers /dev/tty.
-    for device in ["/dev/null", "/dev/tty"] {
-        let file = libbreenix::fs::File::open(device, libbreenix::fs::O_PATH)
-            .map_err(|e| io::Error::other(format!("open Landlock path {device}: {e}")))?;
+    for (device, name) in [(c"/dev/null", "/dev/null"), (c"/dev/tty", "/dev/tty")] {
+        let file = path_only(device)
+            .map_err(|e| io::Error::other(format!("open Landlock path {name}: {e}")))?;
         allow_fd(
             &rules,
-            Path::new(device),
-            file.fd().raw() as i32,
+            Path::new(name),
+            file.as_raw_fd(),
             READ_FILE | WRITE_FILE,
         )?;
     }
@@ -402,10 +448,14 @@ pub fn command(
             allow(&rules, Path::new(path), READ_FILE | READ_DIR | EXECUTE)?;
         }
     }
+    if shared_domain(program, case) {
+        // landlock(7) subjects protected proc records to ptrace checks.
+        // Restrict the case thread here so both the command and the two
+        // workers inherit one domain.
+        restrict(&rules)?;
+        return Ok(cmd);
+    }
     let proc_entry = match (program, case.id.as_str()) {
-        // The UDP leaf is regenerated. Grant file reads beneath this
-        // child's network view, without directory enumeration.
-        ("ss", "bound") => Some((c"/proc/self/net", READ_FILE)),
         ("df", _) => Some((c"/proc/self/mounts", READ_FILE)),
         ("ls", "proc-self-fd" | "fd-color" | "fd-classify" | "fd-recursive") => {
             Some((c"/proc/self/fd", READ_DIR))
@@ -427,12 +477,7 @@ pub fn command(
                 let table = OwnedFd::from_raw_fd(fd);
                 add_rule(&rules, table.as_raw_fd(), access)?;
             }
-            if prctl(NO_NEW_PRIVS, 1usize, 0usize, 0usize, 0usize) < 0
-                || syscall(RESTRICT, rules.as_raw_fd(), 0u32) < 0
-            {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(())
+            restrict(&rules)
         });
     }
     Ok(cmd)

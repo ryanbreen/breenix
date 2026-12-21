@@ -1,0 +1,4 @@
+Active Internet connections (only servers)
+Proto Recv-Q Send-Q Local Address           Foreign Address         State       PID/Program name    
+tcp        2      0 {loopback}:8080          {wildcard}:*               LISTEN      55/demo             
+udp        0      0 {wildcard}:53              {wildcard}:*                           -                   

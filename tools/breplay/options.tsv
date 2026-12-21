@@ -152,7 +152,7 @@ echo	-n -e -E	-n -e -E
 ed	-s -p	-E,--extended-regexp -G,--traditional -l,--loose-exit-status -p:,--prompt: -q,--quiet,--silent -r,--restricted -s,--script -v,--verbose --strip-trailing-cr --unsafe-names
 egrep,fgrep,grep	-r -n -i -E -F -P -v -c -l -L -o -w -x -A -B -C -q -s -z --include --exclude --exclude-dir --color @-NUM	-E,--extended-regexp -F,--fixed-strings -G,--basic-regexp -P,--perl-regexp -e:,--regexp: -f:,--file: -i,--ignore-case,-y,--y --no-ignore-case -v,--invert-match -w,--word-regexp -x,--line-regexp -c,--count --color?,--colour? -L,--files-without-match -l,--files-with-matches -m:,--max-count: -o,--only-matching -q,--quiet,--silent -s,--no-messages -b,--byte-offset -H,--with-filename -h,--no-filename --label: -n,--line-number -T,--initial-tab -Z,--null -z,--null-data -A:,--after-context: -B:,--before-context: -C:,--context: --group-separator: --no-group-separator -a,--text --binary-files: -I,--I -D:,--devices: -d:,--directories: -r,--recursive -R,--dereference-recursive --include: --exclude: --exclude-dir: --exclude-from: --line-buffered -U,--binary @-NUM
 env	-i -u -S -C	-i,--ignore-environment -0,--null -u:,--unset: -C:,--chdir: -a:,--argv0: -S:,--split-string: -v,--debug --env0-from: --block-signal? --default-signal? --ignore-signal? --list-signal-handling
-ex	@file @editing @substitution @write-quit @visual	-c: -w:,--window: -t:,--tag: -R -s -v -r @file @editing @substitution @write-quit @visual
+ex	@file @editing @substitution @write-quit @visual	-c: -w: -t:,--tag: -R -s -v -r @file @editing @substitution @write-quit @visual
 fsck	-A -y -n -t	-A -y -n -t: -N -T -R -s -V -M -P -C?
 fsck-minix,fsck.minix	-a -r -f	-a,--auto -r,--repair -f,--force
 mkfs	-t	-t:,--type: -V,--verbose --version
@@ -173,7 +173,7 @@ partprobe	-s	-s,--summary
 envsubst	-v @input	-v,--variables @input
 mountpoint	-q -d	-q,--quiet -d,--fs-devno -x,--devno
 umount	-l -f -R -a -t	-l,--lazy -f,--force -R,--recursive -a,--all -t:,--types: -c,--no-canonicalize -q,--quiet -v,--verbose --fake -A,--all-targets -d,--detach-loop -i,--internal-only -n,--no-mtab -O:,--test-opts: -r,--read-only
-vi,view	@file @editing @substitution @write-quit @visual	-c: -w:,--window: -t:,--tag: -R -r @file @editing @substitution @write-quit @visual
+vi,view	@file @editing @substitution @write-quit @visual	-c: -w: -t:,--tag: -R -r @file @editing @substitution @write-quit @visual
 expand	-t -i @-NUM	-t:,--tabs: -i,--initial @-NUM
 expr	match substr index length + - * / %	match,: substr index length + - * / % = != < <= > >= & |
 factor	-h @input	-h,--exponents @input
@@ -321,7 +321,7 @@ grpck	-r -s	-r,--read-only -s,--sort -R:,--root: -S,--silence-warnings
 chage	-l -M -E -d	-l,--list -M:,--maxdays: -E:,--expiredate: -d:,--lastday: -i,--iso8601 -m:,--mindays: -I:,--inactive: -W:,--warndays: -R:,--root: -P:,--prefix:
 dig	+short +trace -x	+short +trace -x: -4 -6 -b: -c: -f: -k: -m -p: -q: -t: -v -y: +aaflag +additional +adflag +all +answer +authority +besteffort +bufsize: +cdflag +class +cmd +comments +cookie +crypto +defname +dnssec +domain: +edns +ednsflags +ednsnegotiation +ednsopt: +expire +fail +header-only +identify +ignore +keepalive +multiline +ndots: +nsid +nssearch +opcode: +qr +question +recurse +retry: +search +showsearch +stats +subnet: +tcp +timeout: +tries: +ttlid +vc
 dnsdomainname	-f -s -d -I	-s,--short -f,--fqdn,--long -d,--domain -a,--alias -i,--ip-address -I,--all-ip-addresses -A,--all-fqdns -b,--boot -F:,--file: -v,--verbose
-host	+short +trace -x	+short +trace -x: -a -A -C -d -l -n -r -s -T -U -w -v -c: -N: -p: -R: -t: -W: -m: -4 -6 -V
+host	-t	-a -A -C -d -l -n -r -s -T -U -w -v -c: -N: -p: -R: -t: -W: -m: -4 -6 -V
 nc	-l -p -z -v -w -u -k	-l -p: -z -v -w: -u -k -4 -6 -b -C -D -d -I: -i: -N -n -O: -q: -s: -T: -t -U -V: -X:
 nslookup	-type	-type:,-querytype:
 rdate	-p -s	-p -s
@@ -507,3 +507,5 @@ fadvise	-a -d -o -l	-d:,--fd: -a:,--advice: -o:,--offset: -l:,--length: -h,--hel
 lsclocks	-t -o -n -r -J	-J,--json -n,--noheadings -o:,--output: --output-all -r,--raw -t:,--time: --no-discover-dynamic -d:,--dynamic-clock: --no-discover-rtc -x:,--rtc: -c:,--cpu-clock: -h,--help -V,--version
 hardlink	-n -c -t -q -v	-c,--content -b:,--io-size: -d,--respect-dir -f,--respect-name -F,--prioritize-trees -i:,--include: -l,--list-duplicates -m,--maximize -M,--minimize --mount -n,--dry-run -o,--ignore-owner -O,--keep-oldest -p,--ignore-mode -q,--quiet -r:,--cache-size: --reflink? --skip-reflinks --real-size -s:,--minimum-size: -S:,--maximum-size: -t,--ignore-time -v,--verbose -x:,--exclude: --exclude-subtree: -X,--respect-xattrs -y:,--method: -z,--zero -h,--help -V,--version
 switch_root	-h -V	-h,--help -V,--version
+#witness	pidwait	-x	partial-name	-c	-x	-P	{parent}	^bt
+#witness	pidwait	-u	wrong-user	-c	-u	2147483647	-P	{parent}	{name}

@@ -441,6 +441,10 @@ pub fn run(proc: &Proc, name: &str, args: Parsed<'_>, sig: i32) -> io::Result<bo
             has("echo") && !count,
             &mut out,
             |pid, sig| match queue {
+                // macOS lacks sigqueue. SIGKILL cannot have a handler
+                // that observes the payload, so deliver it directly.
+                #[cfg(target_os = "macos")]
+                Some(_) if sig == SIGKILL => kill(pid, sig),
                 Some(value) => bu_sys::procinfo::sigqueue(pid, sig, value),
                 None => kill(pid, sig),
             },

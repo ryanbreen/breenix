@@ -13,6 +13,13 @@ Also use Linux for platform-specific results such as errno text, syscall
 names, account lookup failures, and locale data. Reserve Homebrew for
 portable results from other packages.
 
+In the Linux image, `process.pl` starts two named workers for the pidwait,
+killall, and pmap captures. It waits for each executable to acknowledge
+startup, expands the selectors, and verifies both exit statuses. For
+pidwait it requests line buffering and releases one worker on the case's
+`BTEST_EXIT_ON` line. For pmap it records the header with the observed
+PID and executable path replaced by their fixture tokens.
+
 Install with `cargo install --locked --path tools/bcapture`. Build the
 reference from the repository root and select it with
 

@@ -40,6 +40,18 @@
         "1"
       ],
       "source": "gnu"
+    },
+    {
+      "id": "all-fields",
+      "argv": [
+        "-XX",
+        "{pid}"
+      ],
+      "source": "gnu",
+      "env": {
+        "BTEST_PROCESS": "alive",
+        "BTEST_STDOUT_LINES": "1"
+      }
     }
   ]
 }

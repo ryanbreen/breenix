@@ -172,6 +172,13 @@ pub fn command(
     if program == "inetd" && case.id == "dispatch" {
         profile.push_str(r#"(allow network-bind network-inbound (local tcp "localhost:*"))"#);
     }
+    if program == "nc" && case.id == "listen" {
+        profile.push_str(r#"(allow network-bind network-inbound (local tcp "localhost:49388"))"#);
+    }
+    if program == "getent" && case.id == "loopback" {
+        // The files service reads the address's first host line.
+        profile.push_str(r#"(allow file-read-data (literal "/private/etc/hosts"))"#);
+    }
     if program == "tftpd" && case.id == "download" {
         profile.push_str(r#"(allow network-bind network-inbound (local udp "localhost:*"))"#);
         profile.push_str(r#"(allow network-outbound (remote udp "localhost:*"))"#);
@@ -180,7 +187,7 @@ pub fn command(
         // The fixture sends to its own pathname inside the case directory.
         profile.push_str(r#"(allow network-bind network-outbound (subpath (param "CASE")))"#);
     }
-    if program == "hostname" {
+    if matches!(program, "hostname" | "dnsdomainname") {
         // getaddrinfo(3) asks the system resolver, mDNSResponder(8).
         profile.push_str(
             r#"(allow file-read-data (literal "/private/etc/hosts"))

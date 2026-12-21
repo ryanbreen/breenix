@@ -19,5 +19,10 @@ and neighbour reachability are inferred from the interface and ARP records.
 Route changes use IPv4.
 .SH LIMITS
 Input files are limited to 1 MiB each and network tables to 4096 rows.
+.SH HOSTS
+On Linux the live tables come from procfs and changes go through the
+kernel's interface requests and rtnetlink. macOS has neither, so a
+live read or change there fails with "network configuration is not
+supported on this host".
 .SH SEE ALSO
 ifconfig(8), route(8), arp(8), netdevice(7)

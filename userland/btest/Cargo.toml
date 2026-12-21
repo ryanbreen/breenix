@@ -6,16 +6,13 @@ license = "MIT OR Apache-2.0"
 publish.workspace = true
 
 [dependencies]
-bu-hash = { path = "../crates/bu-hash" }
-bu-tls = { path = "../crates/bu-tls", features = ["fixture"] }
 bu-utmp = { path = "../crates/bu-utmp" }
 bu-diag = { path = "../crates/bu-diag" }
 bu-keyboard = { path = "../crates/bu-keyboard" }
-bu-locale = { path = "../crates/bu-locale" }
-libvt = { path = "../../libs/libvt" }
 libbreenix = { workspace = true }
 bu-proc = { path = "../crates/bu-proc" }
 bu-case = { path = "../crates/bu-case" }
+bu-harness = { path = "../crates/bu-harness" }
 bu-machine = { path = "../crates/bu-machine" }
 bu-sys = { path = "../crates/bu-sys" }
 bu-vt = { path = "../crates/bu-vt" }
