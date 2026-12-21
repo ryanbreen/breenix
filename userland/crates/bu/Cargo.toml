@@ -359,6 +359,19 @@ zgrep = { path = "../../zgrep" }
 zless = { path = "../../zless" }
 zmore = { path = "../../zmore" }
 znew = { path = "../../znew" }
+snice = { path = "../../snice" }
+skill = { path = "../../skill" }
+fuser = { path = "../../fuser" }
+killall = { path = "../../killall" }
+pgrep = { path = "../../pgrep" }
+pidof = { path = "../../pidof" }
+pidwait = { path = "../../pidwait" }
+pkill = { path = "../../pkill" }
+pmap = { path = "../../pmap" }
+ps = { path = "../../ps" }
+pstree = { path = "../../pstree" }
+pwdx = { path = "../../pwdx" }
+top = { path = "../../top" }
 
 # The guest keeps these commands in bu as well as in standalone binaries.
 [target.'cfg(target_os = "breenix")'.dependencies]
@@ -434,8 +447,6 @@ sadc = { path = "../../sadc" }
 sadf = { path = "../../sadf" }
 sar = { path = "../../sar" }
 mpstat = { path = "../../mpstat" }
-snice = { path = "../../snice" }
-skill = { path = "../../skill" }
 last = { path = "../../last" }
 lastb = { path = "../../lastb" }
 shutdown = { path = "../../shutdown" }
@@ -454,24 +465,14 @@ dmesg = { path = "../../dmesg" }
 dumpkeys = { path = "../../dumpkeys" }
 fbset = { path = "../../fbset" }
 fgconsole = { path = "../../fgconsole" }
-fuser = { path = "../../fuser" }
 hwclock = { path = "../../hwclock" }
 ionice = { path = "../../ionice" }
 kbd_mode = { path = "../../kbd_mode" }
-killall = { path = "../../killall" }
 loadkeys = { path = "../../loadkeys" }
 lsof = { path = "../../lsof" }
 lspci = { path = "../../lspci" }
 lsusb = { path = "../../lsusb" }
 openvt = { path = "../../openvt" }
-pgrep = { path = "../../pgrep" }
-pidof = { path = "../../pidof" }
-pidwait = { path = "../../pidwait" }
-pkill = { path = "../../pkill" }
-pmap = { path = "../../pmap" }
-ps = { path = "../../ps" }
-pstree = { path = "../../pstree" }
-pwdx = { path = "../../pwdx" }
 setfont = { path = "../../setfont" }
 setkeycodes = { path = "../../setkeycodes" }
 showkey = { path = "../../showkey" }

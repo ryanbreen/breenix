@@ -134,6 +134,7 @@ static SUITE: Suite = suite(
     category("layout", "The standard filesystem layout with its owners and modes", &[
         case("fhs-paths", "Standard layout paths have their specified owners and modes", fhs_paths),
         case("shadow-0600", "The shadow database is a root-owned regular file at mode 0600", shadow),
+        case("greeter", "The greeter has a private system identity and no password login", greeter),
         case("sudo-policy-0440", "The admin policy is a root-owned regular file at mode 0440", sudo_policy),
         case("setuid-set", "Image set-ID files are limited to the design table", setuid_set),
         case("run-cleared", "Startup removes stale runtime and temporary state", run_cleared),
@@ -152,7 +153,8 @@ static SUITE: Suite = suite(
         case("lock-serializes", "Concurrent useradds wait for the password lock and retain both new accounts", accounts_serializes),
         case("libc-lock-shared", "libc lckpwdf and the library contend on the same POSIX record lock", accounts_libc_lock),
         case("interrupted-write-intact", "Exit at every write boundary leaves complete old or new files and publishes shadow before passwd", accounts_interrupted),
-        case("passwd-own", "passwd library verifies the old password and writes a fresh 100000-round hash for the caller", accounts_password),
+        case("passwd-own", "passwd library verifies the old password and writes a fresh 500000-round hash for the caller", accounts_password),
+        case("password-budget", "One default password check takes at most one second", password_budget),
         case("passwd-other-refused", "passwd library refuses another account, a wrong old password and a short replacement", accounts_password_refused),
         case("id-output", "id and groups resolve a newly created account through libc", accounts_id),
         case("malformed-isolated", "A malformed account is disabled while a valid neighbour remains usable", accounts_malformed),
@@ -227,6 +229,21 @@ fn fhs_paths() -> CaseResult {
         && !Path::new("/usr/local/libc").exists(), "test fixtures remain in administrator paths")
 }
 fn shadow() -> CaseResult { attrs(Path::new("/etc/shadow"), 0o600, 0, 0, false) }
+fn greeter() -> CaseResult {
+    let db = ac::Database::read(Path::new("/"))?;
+    for (path, mode, rows, expected) in [
+        ("/etc/passwd", 0o644, db.passwd, "greeter:x:101:101:greeter:/nonexistent:/bin/nologin"),
+        ("/etc/group", 0o644, db.group, "greeter:x:101:"),
+        ("/etc/shadow", 0o600, db.shadow, "greeter:*:::::::"),
+    ] {
+        attrs(Path::new(path), mode, 0, 0, false)?;
+        let mut records = rows.lines().filter(|row| row.starts_with("greeter:")
+            || (path != "/etc/shadow" && row.split(':').nth(2) == Some("101")));
+        check(records.next() == Some(expected) && records.next().is_none(),
+            &format!("{path}: missing, conflicting, or incorrect greeter entry"))?;
+    }
+    Ok(())
+}
 fn sudo_policy() -> CaseResult { attrs(Path::new("/etc/sudoers"), 0o440, 0, 0, false) }
 fn setuid_set() -> CaseResult {
     libbreenix::layout::check_setid(Path::new("/"), true)?;

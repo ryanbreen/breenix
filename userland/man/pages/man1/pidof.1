@@ -10,7 +10,8 @@ by spaces.
 .TP
 .B \-s, \-q, \-o LIST
 Keep one result per name, return only status or omit comma-separated IDs.
-%PPID stands for the parent ID.
+%PPID stands for the parent ID. An ID is read from its leading digits,
+so a value without any omits no process.
 .TP
 .B \-c, \-t, \-w, \-x
 With -c a privileged caller sees only processes with the same root. Other

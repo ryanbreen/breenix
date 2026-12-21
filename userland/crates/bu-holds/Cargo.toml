@@ -8,5 +8,10 @@ publish.workspace = true
 [dependencies]
 bu-proc = { path = "../bu-proc" }
 
+[dev-dependencies]
+bu-diag = { path = "../bu-diag" }
+# fuser's command module names errno values from bu-sys.
+bu-sys = { path = "../bu-sys" }
+
 [lints]
 workspace = true

@@ -614,6 +614,7 @@ dependencies = [
  "timeout",
  "tload",
  "toe",
+ "top",
  "touch",
  "tput",
  "tr",
@@ -804,6 +805,7 @@ version = "0.1.0"
 dependencies = [
  "bu-hash",
  "bu-sys",
+ "libbreenix",
 ]
 
 [[package]]
@@ -896,13 +898,16 @@ name = "bu-hash"
 version = "0.1.0"
 dependencies = [
  "bu-crc",
+ "bu-sys",
 ]
 
 [[package]]
 name = "bu-holds"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-proc",
+ "bu-sys",
 ]
 
 [[package]]
@@ -1080,6 +1085,9 @@ dependencies = [
 [[package]]
 name = "bu-proc"
 version = "0.1.0"
+dependencies = [
+ "bu-sys",
+]
 
 [[package]]
 name = "bu-quote"
@@ -4006,7 +4014,6 @@ name = "pgrep"
 version = "0.1.5"
 dependencies = [
  "bu-diag",
- "bu-machine",
  "bu-opt",
  "bu-proc",
  "bu-quote",
@@ -5075,7 +5082,6 @@ version = "0.1.5"
 dependencies = [
  "bu-diag",
  "bu-locale",
- "bu-machine",
  "bu-proc",
  "bu-screen",
  "bu-sys",

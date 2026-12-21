@@ -3,7 +3,7 @@ use bu_proc::Proc;
 use bu_screen::{Event, InputMode, Screen, Terminal};
 use bu_sys::{
     process::{kill, setpriority, Scope},
-    signal::{signame, SIGHUP, SIGSYS, SIGTERM},
+    signal::{signame, LAST_NAMED, SIGHUP, SIGTERM},
 };
 use std::{
     io::{self, IsTerminal, Write},
@@ -26,7 +26,7 @@ fn signal(raw: &[u8]) -> io::Result<i32> {
     }
     let name = raw.to_ascii_uppercase();
     let name = name.strip_prefix(b"SIG").unwrap_or(&name);
-    (SIGHUP..=SIGSYS)
+    (SIGHUP..=LAST_NAMED)
         .find(|&n| signame(n).trim_start_matches("SIG").as_bytes() == name)
         .ok_or(io::ErrorKind::InvalidInput.into())
 }
@@ -198,7 +198,7 @@ fn apic_shift() -> Option<u32> {
     ((r.ecx >> 8) & 0xff == 1 && r.ebx & 0xffff != 0).then_some(r.eax & 31)
 }
 
-pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
+pub(crate) fn run(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
     // A reader such as head closing the pipe ends top successfully.
     if let Err(e) = bu_sys::ignore_sigpipe() {
         eprintln!("top: {e}");

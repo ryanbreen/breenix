@@ -5,7 +5,7 @@ pub mod net;
 use std::{
     collections::HashSet,
     ffi::OsString,
-    fs::{self, Metadata},
+    fs::Metadata,
     os::unix::{
         ffi::OsStringExt,
         fs::{FileTypeExt, MetadataExt},
@@ -187,19 +187,19 @@ pub fn files(p: &Proc, pid: u32) -> Vec<File> {
     let dir = p.process(pid);
     let mut files = vec![];
     let mut seen = HashSet::new();
-    for (link, fd, access) in [
+    for (name, fd, access) in [
         ("cwd", "cwd", b'c'),
         ("root", "rtd", b'r'),
         ("exe", "txt", b'e'),
     ] {
-        let link = dir.join(link);
-        match fs::read_link(&link) {
+        let link = format!("{pid}/{name}");
+        match p.read_link(&link) {
             Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
-                files.push(denied(fd, link, "readlink", e));
+                files.push(denied(fd, dir.join(name), "readlink", e));
             }
             Err(_) => (),
             Ok(path) => {
-                let file = File::new(fd.into(), path, fs::metadata(link).ok(), access);
+                let file = File::new(fd.into(), path, p.metadata(link).ok(), access);
                 if let (b'e', Some(id)) = (access, file.id) {
                     seen.insert(id);
                 }
@@ -207,7 +207,15 @@ pub fn files(p: &Proc, pid: u32) -> Vec<File> {
             }
         }
     }
-    for map in p.maps(pid).unwrap_or_default() {
+    // macOS reports a process's mappings one region per call. A walk of 962
+    // processes took 4.8 s of CPU, so there a mapped file is found only as
+    // the executable.
+    let maps = if p.native() {
+        vec![]
+    } else {
+        p.maps(pid).unwrap_or_default()
+    };
+    for map in maps {
         let id = if cfg!(target_os = "linux") {
             Id {
                 device: map.device,
@@ -236,9 +244,9 @@ pub fn files(p: &Proc, pid: u32) -> Vec<File> {
         }
     };
     for (n, path) in descriptors {
-        let meta = fs::metadata(dir.join(format!("fd/{n}"))).ok();
+        let meta = p.metadata(format!("{pid}/fd/{n}")).ok();
         let mut file = File::new(n.to_string(), path, meta, b'f');
-        if let Ok(info) = fs::read(dir.join(format!("fdinfo/{n}"))) {
+        if let Ok(info) = p.read(format!("{pid}/fdinfo/{n}")) {
             file.info(&info)
         }
         files.push(file)

@@ -40,6 +40,14 @@
       "env": {
         "BTEST_PROCESS": "alive"
       }
+    },
+    {
+      "id": "bad-pid",
+      "argv": [
+        "-p",
+        "bogus"
+      ],
+      "source": "gnu"
     }
   ]
 }

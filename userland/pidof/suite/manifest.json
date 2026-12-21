@@ -99,7 +99,18 @@
         },
         "absent"
       ],
-      "source": "manual"
+      "source": "gnu"
+    },
+    {
+      "id": "scripts-found",
+      "argv": [
+        "-x",
+        "{name}"
+      ],
+      "source": "manual",
+      "env": {
+        "BTEST_PROCESS": "alive"
+      }
     }
   ]
 }

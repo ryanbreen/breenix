@@ -37,10 +37,13 @@ pub(super) fn hash(pw: &[u8], rounds: u32) -> Result<Vec<u8>> {
 }
 pub(super) fn new_password() -> Result<Vec<u8>> {
     let first = prompt("New password: ")?;
-    if first.0 != prompt("Retype new password: ")?.0 {
+    confirmed(&first, &prompt("Retype new password: ")?)
+}
+pub(super) fn confirmed(first: &Secret, second: &Secret) -> Result<Vec<u8>> {
+    if first.0 != second.0 {
         return Err("the passwords do not match".into());
     }
-    hash(&first.0, 100000)
+    hash(&first.0, bu_crypt::DEFAULT_ROUNDS)
 }
 fn report(row: &Row) -> Result<()> {
     let state = match row[1].first() {
@@ -157,6 +160,9 @@ pub(super) fn change(db: &mut Db, a: &Args, uid: u32, user: &[u8]) -> Result<()>
 }
 
 pub(super) fn batch(db: &mut Db, a: &Args) -> Result<()> {
+    batch_from(db, a, io::stdin().lock())
+}
+pub(super) fn batch_from(db: &mut Db, a: &Args, mut stdin: impl Read) -> Result<()> {
     if !a.0.operands.is_empty()
         || a.has("encrypted") && (a.has("crypt-method") || a.has("sha-rounds"))
     {
@@ -170,11 +176,10 @@ pub(super) fn batch(db: &mut Db, a: &Args) -> Result<()> {
         .get("sha-rounds")
         .map(number)
         .transpose()?
-        .unwrap_or(100000);
+        .unwrap_or(bu_crypt::DEFAULT_ROUNDS);
     const LIMIT: usize = 1 << 20;
     let mut input = Secret(vec![0; LIMIT + 1]);
     let mut used = 0;
-    let mut stdin = io::stdin().lock();
     loop {
         let n = stdin.read(&mut input.0[used..]).map_err(ioerr)?;
         if n == 0 {

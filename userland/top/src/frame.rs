@@ -4,7 +4,7 @@ use super::{
 };
 use bu_proc::Proc;
 use bu_time::{Timestamp, Zone};
-use std::{collections::BTreeMap, fs, io, rc::Rc, time::SystemTime};
+use std::{collections::BTreeMap, io, rc::Rc, time::SystemTime};
 
 // proc_stat(5): guest and guest_nice are already charged to user and nice.
 type Cpu = [u64; 8];
@@ -172,7 +172,7 @@ impl History {
             ],
             [swap, free, swap.saturating_sub(free), available],
         ];
-        let uptime = fs::read_to_string(p.procfs().join("uptime"))?
+        let uptime = String::from_utf8_lossy(&p.read("uptime")?)
             .split_ascii_whitespace()
             .next()
             .and_then(|s| s.parse::<f64>().ok())

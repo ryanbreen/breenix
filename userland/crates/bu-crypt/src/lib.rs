@@ -3,6 +3,28 @@
 #![forbid(unsafe_code)]
 const ALPHABET: &[u8; 64] = b"./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 pub const MAX_PASSWORD: usize = 1024;
+pub use libbreenix::accounts::DEFAULT_ROUNDS;
+
+struct Scratch(Vec<u8>);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        bu_sys::wipe(&mut self.0);
+        #[cfg(test)]
+        {
+            assert!(self.0.iter().all(|&b| b == 0));
+            tests::WIPED.set(tests::WIPED.get() + 1);
+        }
+    }
+}
+
+impl std::ops::Deref for Scratch {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
 pub fn salt() -> Result<String, &'static str> {
     let mut bytes = [0; 16];
     if bu_sys::random_bytes(&mut bytes).ok() != Some(bytes.len()) {
@@ -48,8 +70,8 @@ pub fn crypt(password: &[u8], setting: &str) -> Result<String, &'static str> {
     for bytes in [password, salt, password] {
         b.update(bytes)
     }
-    let alternate = b.finish();
-    let expand = |v: &[u8], n| v.iter().copied().cycle().take(n).collect::<Vec<u8>>();
+    let alternate = Scratch(b.finish());
+    let expand = |v: &[u8], n| Scratch(v.iter().copied().cycle().take(n).collect());
     a.update(&expand(&alternate, password.len()));
     let mut length = password.len();
     while length != 0 {
@@ -60,13 +82,14 @@ pub fn crypt(password: &[u8], setting: &str) -> Result<String, &'static str> {
         });
         length >>= 1;
     }
-    let mut digest = a.finish();
+    drop(alternate);
+    let mut digest = Scratch(a.finish());
     let sequence = |bytes: &[u8], times: usize| {
         let mut d = start();
         for _ in 0..times {
             d.update(bytes)
         }
-        expand(&d.finish(), bytes.len())
+        expand(&Scratch(d.finish()), bytes.len())
     };
     let p = sequence(password, password.len());
     let s = sequence(salt, 16 + usize::from(digest[0]));
@@ -80,7 +103,7 @@ pub fn crypt(password: &[u8], setting: &str) -> Result<String, &'static str> {
             c.update(&p)
         }
         c.update(if i & 1 == 1 { &digest } else { &p });
-        digest = c.finish();
+        digest = Scratch(c.finish());
     }
     let mut result = format!("{setting}$");
     // Step 22 uses three columns. Successive rows rotate in opposite
@@ -100,6 +123,7 @@ pub fn crypt(password: &[u8], setting: &str) -> Result<String, &'static str> {
             triple.rotate_left(row % 3)
         }
         emit(u32::from_be_bytes([0, triple[0], triple[1], triple[2]]), 4);
+        bu_sys::wipe(&mut triple);
     }
     if bits == 256 {
         emit(u16::from_le_bytes([digest[30], digest[31]]) as u32, 3)
@@ -107,4 +131,30 @@ pub fn crypt(password: &[u8], setting: &str) -> Result<String, &'static str> {
         emit(u32::from(digest[63]), 2)
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    thread_local! {
+        pub(super) static WIPED: Cell<usize> = const { Cell::new(0) };
+    }
+
+    #[test]
+    fn default_hash_verifies_and_wipes_intermediates() {
+        let password = b"fixture\xffpassword";
+        let setting = format!("$6$rounds={DEFAULT_ROUNDS}$abcdefghijklmnop");
+        let hash = crypt(password, &setting).unwrap();
+        assert!(hash.starts_with("$6$rounds=500000$"));
+        // Alternate digest, expansion, initial digest, two sequence digests,
+        // P, S, and the digest of each round.
+        assert_eq!(WIPED.get(), 7 + DEFAULT_ROUNDS as usize);
+        assert!(libbreenix::crypto::sha512_crypt::verify(password, &hash));
+        let start = std::time::Instant::now();
+        let check = crypt(password, &setting).unwrap();
+        eprintln!("one default check took {:?}", start.elapsed());
+        assert_eq!(check, hash);
+    }
 }

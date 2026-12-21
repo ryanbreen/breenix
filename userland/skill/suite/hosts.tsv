@@ -1,0 +1,6 @@
+select	linux-unsupported	host lacks the facility
+select	macos-unsupported	host lacks the facility
+select	freebsd-unsupported	host lacks the facility
+signal	linux-unsupported	host lacks the facility
+signal	macos-unsupported	host lacks the facility
+signal	freebsd-unsupported	host lacks the facility

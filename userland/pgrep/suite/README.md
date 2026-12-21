@@ -7,13 +7,14 @@ before any action. The remaining daily selectors apply to all three.
 
 Shared additions are `-c -g -G -i -r -s -t -U --inverse -A -F -H -O --signal`.
 Only pgrep adds `-d -Q`, only pkill adds `-e`. The short form of inverse
-is unavailable in pkill. All three commands use `--env` for initial
+is unavailable in pkill. pgrep, pkill and pidwait use `--env` for initial
 environment entries and `-L` for locked PID files. The thread selector
 `-w` applies to pgrep and pidwait. Only pkill queues a value with `-q`.
 The pinned Linux pidwait rejects `-w`, so thread selection follows the
 current pgrep(1) manual and uses host fixtures. Newer manual options
-`-p` and `--quiet` are outside this tally. Namespace, cgroup and memory
-release diagnostics do not count.
+`-p` and `--quiet` are outside this tally. `--cgroup` matches cgroup v2
+paths, so it selects no process where /proc/PID/cgroup is absent.
+Namespace and memory release diagnostics do not count.
 
 The Linux reference supplies deterministic static cases. Dynamic cases
 use btest's verified parent and child names. The parent holds the children
