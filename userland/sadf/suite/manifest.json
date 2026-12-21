@@ -29,10 +29,7 @@
         "-u"
       ],
       "source": "manual",
-      "fixture": "replay",
-      "env": {
-        "BREENIX_SYSROOT": "."
-      }
+      "fixture": "replay"
     }
   ]
 }

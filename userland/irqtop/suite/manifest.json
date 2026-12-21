@@ -4,44 +4,6 @@
   "binary": "irqtop",
   "cases": [
     {
-      "id": "batch",
-      "argv": [
-        "-b",
-        "-n",
-        "1",
-        "-c",
-        "never",
-        "-s",
-        "TOTAL",
-        "-o",
-        "IRQ,TOTAL"
-      ],
-      "source": "manual",
-      "env": {
-        "BREENIX_SYSROOT": "."
-      },
-      "fixture": "snapshot"
-    },
-    {
-      "id": "selected",
-      "argv": [
-        "-b",
-        "-n",
-        "1",
-        "-c",
-        "never",
-        "-C",
-        "2",
-        "-o",
-        "IRQ,TOTAL,NAME"
-      ],
-      "source": "manual",
-      "fixture": "selected",
-      "env": {
-        "BREENIX_SYSROOT": "."
-      }
-    },
-    {
       "id": "column",
       "argv": [
         "-o",

@@ -328,8 +328,14 @@ fn parse(top: bool, mut args: impl Iterator<Item = OsString>) -> Result<Options>
     Ok(o)
 }
 fn run(mut o: Options) -> Result<()> {
+    // A table comes through -i. Only a test build (feature `fixture-root`)
+    // also reads a recorded tree from the environment.
+    #[cfg(feature = "fixture-root")]
+    let root = PathBuf::from(std::env::var_os("BREENIX_SYSROOT").unwrap_or_else(|| "/".into()));
+    #[cfg(not(feature = "fixture-root"))]
+    let root = PathBuf::from("/");
     let path = o.path.take().unwrap_or_else(|| {
-        PathBuf::from(std::env::var_os("BREENIX_SYSROOT").unwrap_or_else(|| "/".into())).join(
+        root.join(
             if o.soft {
                 "proc/softirqs"
             } else {

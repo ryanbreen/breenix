@@ -297,6 +297,8 @@ fn process_table(program: &str) -> bool {
             | "vmstat"
             | "w"
             | "slabtop"
+            | "iostat"
+            | "pidstat"
     )
 }
 

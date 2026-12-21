@@ -123,7 +123,11 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
         eprintln!("You must provide at least one PID.\nUsage: prtstat [-r] PID...");
         return ExitCode::FAILURE;
     }
+    // Only a test build (feature `fixture-root`) reads a recorded tree.
+    #[cfg(feature = "fixture-root")]
     let p = Proc::new(std::env::var_os("BREENIX_SYSROOT").unwrap_or_else(|| "/".into()));
+    #[cfg(not(feature = "fixture-root"))]
+    let p = Proc::new("/");
     for id in ids {
         match p.stat(id) {
             Ok(s) => {
