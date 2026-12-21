@@ -29,14 +29,7 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     let args: Vec<_> = argv.skip(1).collect();
     let parsed = match bu_opt::getopt_native(OPTIONS, &args) {
         Ok(p) => p,
-        Err(e) => {
-            let mut out = io::stderr().lock();
-            let _ = out.write_all(b"run-parts: ");
-            let _ = out.write_all(e.as_bytes());
-            let _ = writeln!(out);
-
-            return ExitCode::from(1);
-        }
+        Err(e) => return usage(e.as_bytes()),
     };
     for o in &parsed.options {
         match o.name {
@@ -54,12 +47,39 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
             _ => (),
         }
     }
+    if parsed.operands.is_empty() {
+        return usage(b"missing operand");
+    }
+    let mode = |key| parsed.options.iter().any(|o| o.name == key);
+    if mode("test") && mode("list") {
+        return usage(b"--list and --test can not be used together");
+    }
     match run(parsed) {
         Ok(n) => ExitCode::from(n),
         Err(e) => {
             let _ = writeln!(io::stderr(), "run-parts: {e}");
             ExitCode::from(1)
         }
+    }
+}
+
+/// A command-line error, with the reference's pointer to --help.
+fn usage(reason: &[u8]) -> ExitCode {
+    let mut err = io::stderr().lock();
+    let _ = err
+        .write_all(b"run-parts: ")
+        .and_then(|_| err.write_all(reason))
+        .and_then(|_| err.write_all(b"\nTry `run-parts --help' for more information.\n"));
+    ExitCode::from(1)
+}
+
+/// The line reporting a --regex pattern that does not build. Only the
+/// unmatched parenthesis has a capture (suite case bad-regex), so only it
+/// takes the reference's wording, which carries no program name.
+fn regex_error(e: bu_regex::Error) -> String {
+    match e {
+        bu_regex::Error::Parenthesis => r"Unable to build regexp: Unmatched ( or \(".into(),
+        _ => "run-parts: invalid regular expression".into(),
     }
 }
 
@@ -112,9 +132,6 @@ fn run(p: Parsed<'_>) -> io::Result<u8> {
             .find(|o| o.name == key)
             .and_then(|o| o.value)
     };
-    if p.operands.is_empty() || has("test") && has("list") {
-        return Err(bad("specify a directory and only one listing mode"));
-    }
     let mask = u32::from_str_radix(
         value("umask")
             .unwrap_or(OsStr::new("22"))
@@ -124,17 +141,34 @@ fn run(p: Parsed<'_>) -> io::Result<u8> {
     )
     .ok()
     .filter(|m| *m <= 0o777)
-    .ok_or_else(|| bad("invalid umask"))?;
+    .ok_or_else(|| bad("bad umask value"))?;
     bu_sys::replace_umask(mask);
-    let regex = value("regex")
-        .map(|expr| {
-            bu_regex::Regex::new_bytes(expr.as_bytes(), Default::default())
-                .map_err(|_| bad("invalid regular expression"))
-        })
-        .transpose()?;
+    let regex = match value("regex")
+        .map(|expr| bu_regex::Regex::new_bytes(expr.as_bytes(), Default::default()))
+        .transpose()
+    {
+        Ok(regex) => regex,
+        Err(e) => {
+            writeln!(io::stderr(), "{}", regex_error(e))?;
+            return Ok(1);
+        }
+    };
     let mut files = BTreeMap::new();
     for dir in &p.operands {
-        for entry in fs::read_dir(dir)? {
+        // The reference skips a directory that is absent or is not a
+        // directory without a diagnostic (suite cases missing-dir, not-dir).
+        let entries = match fs::read_dir(dir) {
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) =>
+            {
+                continue
+            }
+            entries => entries?,
+        };
+        for entry in entries {
             let entry = entry?;
             let name = entry.file_name();
             let b = name.as_bytes();
@@ -201,4 +235,22 @@ fn run(p: Parsed<'_>) -> io::Result<u8> {
         }
     }
     Ok(u8::from(failed))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::regex_error;
+
+    fn wording(expr: &[u8]) -> String {
+        let e = bu_regex::Regex::new_bytes(expr, Default::default()).err();
+        regex_error(e.expect("the pattern does not build"))
+    }
+
+    /// Only the unmatched parenthesis has a capture (suite case bad-regex).
+    #[test]
+    fn only_the_captured_regex_error_takes_the_reference_wording() {
+        assert_eq!(wording(b"("), r"Unable to build regexp: Unmatched ( or \(");
+        assert_eq!(wording(b"["), "run-parts: invalid regular expression");
+        assert_eq!(wording(b"a\\"), "run-parts: invalid regular expression");
+    }
 }

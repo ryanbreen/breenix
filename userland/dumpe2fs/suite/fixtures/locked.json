@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "path": "locked",
+      "kind": "file",
+      "text": "secret\n",
+      "mode": "0000"
+    }
+  ]
+}

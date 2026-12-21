@@ -49,6 +49,60 @@
       "tree": [
         "disk"
       ]
+    },
+    {
+      "id": "missing",
+      "argv": [
+        "absent"
+      ],
+      "source": "gnu",
+      "env": {
+        "E2FSPROGS_FAKE_TIME": "1700000000",
+        "TZ": "UTC"
+      }
+    },
+    {
+      "id": "missing-bytes",
+      "argv": [
+        {
+          "hex": "61ff62"
+        }
+      ],
+      "source": "gnu",
+      "env": {
+        "E2FSPROGS_FAKE_TIME": "1700000000",
+        "TZ": "UTC"
+      }
+    },
+    {
+      "id": "bad-magic",
+      "argv": [
+        "zeros"
+      ],
+      "source": "gnu",
+      "fixture": "notfs",
+      "env": {
+        "E2FSPROGS_FAKE_TIME": "1700000000",
+        "TZ": "UTC"
+      },
+      "tree": [
+        "zeros"
+      ]
+    },
+    {
+      "id": "short-read",
+      "argv": [
+        "short"
+      ],
+      "source": "gnu",
+      "fixture": "notfs",
+      "env": {
+        "E2FSPROGS_FAKE_TIME": "1700000000",
+        "TZ": "UTC"
+      },
+      "tree": [
+        "short"
+      ]
     }
   ]
 }
