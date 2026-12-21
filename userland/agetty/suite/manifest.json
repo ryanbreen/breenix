@@ -32,6 +32,22 @@
       }
     },
     {
+      "id": "show-issue",
+      "argv": ["--show-issue", "--issue-file", "issue"],
+      "source": "gnu",
+      "fixture": "issue",
+      "env": {"BTEST_ROOT": "1", "TERM": "xterm"},
+      "steps": [{"exit": true, "output": true}]
+    },
+    {
+      "id": "show-issue-empty",
+      "argv": ["--show-issue", "--issue-file", "empty"],
+      "source": "gnu",
+      "fixture": "issue",
+      "env": {"BTEST_ROOT": "1", "TERM": "xterm"},
+      "steps": [{"exit": true, "output": true}]
+    },
+    {
       "id": "autologin",
       "argv": [
         "-8",
