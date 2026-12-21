@@ -122,30 +122,40 @@ fn log_contract() {
     );
     assert_eq!(end_cursor(), lost + 33);
 
-    // DEV-587: the kernel's LOG_DEBUG records (per-process exit lines, census
-    // lines) are kept only while the kernel log level asks for debug records;
-    // levels 0 to 6 are kept either way, and user records are untouched.
+    // DEV-587: the kernel's debug records (per-process exit lines, census
+    // lines) are kept only while the kernel log level asks for debug records.
+    // DEV-607: a record without the flag is kept at priorities 0 to 7, here
+    // an unleveled fault line at the printk default root raised to 7.
     cursor = end_cursor();
-    publish_kernel(7, b"[syscall] exit(0) pid=9 name=/bin/ls", false);
+    publish_kernel(7, b"[syscall] exit(0) pid=9 name=/bin/ls", true, false);
     assert_eq!(end_cursor(), cursor, "a debug record was kept at the default level");
+    set_printk([4, 7, 1, 7]);
+    publish_kernel(printk()[1].into(), b"[exception] Breakpoint", false, false);
     for (priority, text) in [(6, "info"), (4, "warn"), (3, "err"), (0, "emerg")] {
-        publish_kernel(priority, text.as_bytes(), false);
+        publish_kernel(priority, text.as_bytes(), false, false);
     }
-    publish_kernel(7, b"debug", true);
+    publish_kernel(7, b"debug", true, true);
     write_user(b"<7>user debug").unwrap();
-    let kept: Vec<String> = (0..6)
+    let kept: Vec<String> = (0..7)
         .map(|_| {
             let n = read_record(&mut cursor, &mut buf).unwrap();
             String::from_utf8(buf[..n].to_vec()).unwrap()
         })
         .collect();
-    let first = cursor - 6;
-    let expected: Vec<String> =
-        [(6, "info"), (4, "warn"), (3, "err"), (0, "emerg"), (7, "debug"), (15, "user debug")]
-            .iter()
-            .enumerate()
-            .map(|(i, (priority, text))| format!("{priority},{},1234567,-;{text}\n", first + i as u64))
-            .collect();
+    let first = cursor - 7;
+    let expected: Vec<String> = [
+        (7, "[exception] Breakpoint"),
+        (6, "info"),
+        (4, "warn"),
+        (3, "err"),
+        (0, "emerg"),
+        (7, "debug"),
+        (15, "user debug"),
+    ]
+    .iter()
+    .enumerate()
+    .map(|(i, (priority, text))| format!("{priority},{},1234567,-;{text}\n", first + i as u64))
+    .collect();
     assert_eq!(kept, expected);
     assert_eq!(read_record(&mut cursor, &mut buf), Err(errno::EAGAIN));
 }

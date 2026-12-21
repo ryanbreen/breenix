@@ -4,6 +4,7 @@ extern crate alloc;
 #[path="ROOT/kernel/src/gpu/rows.rs"] mod rows;
 use rows::Rows;
 #[macro_export] macro_rules! diag_println { ($($arg:tt)*) => { eprintln!($($arg)*); } }
+mod log { macro_rules! log_warn { ($($arg:tt)*) => { eprintln!($($arg)*) } } pub(crate) use log_warn as warn; }
 mod platform_config { pub fn is_qemu()->bool { false } }
 use std::{cell::RefCell, collections::{BTreeMap, VecDeque}, sync::{Arc, Mutex, MutexGuard, atomic::Ordering}};
 use gpu_abi::{self as abi, fence_status, format, stream::{self, Resolver, TargetInfo}};

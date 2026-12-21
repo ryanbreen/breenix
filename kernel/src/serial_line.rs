@@ -136,15 +136,21 @@ impl Port for Uart {
 /// exclusion as UART log capture. The formatter feeds capture directly.
 pub fn capture_fmt(args: core::fmt::Arguments) {
     #[cfg(any(target_os = "none", target_os = "breenix"))]
-    crate::log_buffer::formatted_record(crate::log_buffer::severity(log::Level::Debug), args);
+    crate::log_buffer::formatted_record(crate::log_buffer::severity(log::Level::Debug), args, true);
     uart_owner::capture_only::<Uart>(args, kmsg_only(Some(log::Level::Debug)));
+}
+
+/// A Debug or Trace record. An unleveled one is not, whatever printk level it
+/// takes (DEV-607).
+fn debug_record(level: Option<log::Level>) -> bool {
+    matches!(level, Some(log::Level::Debug | log::Level::Trace))
 }
 
 /// A record at `level` goes to `/proc/kmsg` but not to the kernel log view
 /// (`log_buffer`, DEV-587): a debug record, while the kernel log level does not
 /// ask for debug records.
 fn kmsg_only(level: Option<log::Level>) -> bool {
-    matches!(level, Some(log::Level::Debug | log::Level::Trace)) && !debug_records()
+    debug_record(level) && !debug_records()
 }
 
 /// Write one record from `writer` to the UART while owning it, on a fresh
@@ -198,7 +204,7 @@ fn emit<const TEE: bool, const TERMINAL: bool, const UNATTRIBUTED: bool, const A
         #[cfg(any(target_os = "none", target_os = "breenix"))]
         if writer == Writer::Kernel && !AUDIT {
             let priority = level.map(crate::log_buffer::severity).unwrap_or_else(|| crate::log_buffer::printk()[1]);
-            crate::log_buffer::kernel_record(priority, bytes);
+            crate::log_buffer::kernel_record(priority, bytes, debug_record(level));
         }
     }
     // Ordinary output must not revoke a stalled terminal record: replay would
@@ -260,7 +266,7 @@ pub fn write_notices() {
             crate::log_notice::take(|line| {
                 uart_owner::write::<Uart, true>(Writer::Kernel, line, Kind::Line, &mut ownership);
                 #[cfg(any(target_os = "none", target_os = "breenix"))]
-                crate::log_buffer::kernel_record(crate::log_buffer::severity(log::Level::Warn), line);
+                crate::log_buffer::kernel_record(crate::log_buffer::severity(log::Level::Warn), line, false);
                 crate::console::log_bytes_at(log::Level::Warn, line);
             });
         }
@@ -726,7 +732,7 @@ fn capture_exit_lines(ownership: &mut Ownership) {
         }
         #[cfg(any(target_os = "none", target_os = "breenix"))]
         if let Some(record) = line.get(..slot.len.load(Ordering::Relaxed)) {
-            crate::log_buffer::kernel_record(crate::log_buffer::severity(log::Level::Debug), record);
+            crate::log_buffer::kernel_record(crate::log_buffer::severity(log::Level::Debug), record, true);
         }
         slot.state.store(SLOT_FREE, Ordering::Release);
         EXIT_WAITING.fetch_sub(1, Ordering::AcqRel);
@@ -795,7 +801,7 @@ fn write_due_census<const TEE: bool>(ownership: &mut Ownership) {
         // A debug record, as the census `emit_asid_census` writes is (DEV-587).
         #[cfg(any(target_os = "none", target_os = "breenix"))]
         if TEE {
-            crate::log_buffer::kernel_record(crate::log_buffer::severity(log::Level::Debug), record);
+            crate::log_buffer::kernel_record(crate::log_buffer::severity(log::Level::Debug), record, true);
         }
         ownership.capture_debug(kmsg_only(Some(log::Level::Debug)));
         uart_owner::write::<Uart, TEE>(Writer::Kernel, record, Kind::Line, ownership);

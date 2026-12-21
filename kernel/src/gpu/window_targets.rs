@@ -384,9 +384,9 @@ impl Target {
             Ok((r.epoch, r.generation, r.last.map_or(0, |w| w.fence)))
         }).unwrap_or(Err(ENODEV));
         if let Some((lost, invalid, by, last)) = refused {
-            crate::diag_println!("GPU_WINDOW_IDENTITY_FAIL target={} lost={} invalid={} invalidated_by={} last={}", self.id, lost, invalid, by, last);
+            log::warn!("GPU_WINDOW_IDENTITY_FAIL target={} lost={} invalid={} invalidated_by={} last={}", self.id, lost, invalid, by, last);
         } else if matches!(result, Err(EIO)) {
-            crate::diag_println!("GPU_WINDOW_IDENTITY_FAIL target={} missing=1", self.id);
+            log::warn!("GPU_WINDOW_IDENTITY_FAIL target={} missing=1", self.id);
         }
         result.map_err(|e| e as i32)
     }
@@ -712,7 +712,7 @@ pub fn scene_epoch(owner: u64, context: u64) -> Result<SceneEpoch, i32> {
             width: mode.width, height: mode.height, scale: mode.scale })
     }).unwrap_or(Err(ENODEV));
     if let Some((id, state, dropped, alive, errors, warm)) = refused {
-        crate::diag_println!("GPU_SCENE_EPOCH_FAIL owner={} context={} state={:?} dropped={} alive={} errors={} warm_failures={}", owner, id, state, dropped, alive, errors, warm);
+        log::warn!("GPU_SCENE_EPOCH_FAIL owner={} context={} state={:?} dropped={} alive={} errors={} warm_failures={}", owner, id, state, dropped, alive, errors, warm);
     }
     result.map_err(|e| e as i32)
 }
