@@ -187,6 +187,15 @@ impl Dump<'_> {
                         p = &p[1..]
                     }
                 }
+                while let Some(rest) = p.strip_prefix(b"./") {
+                    p = rest;
+                    while let Some(rest) = p.strip_prefix(b"/") {
+                        p = rest;
+                    }
+                    if p.is_empty() {
+                        p = b".";
+                    }
+                }
                 out.write_all(b"# file: ")?;
                 codec::name(p, out)?;
                 out.write_all(b"\n")?;

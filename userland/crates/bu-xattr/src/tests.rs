@@ -66,3 +66,23 @@ fn physical_restore_stays_on_the_named_file() -> io::Result<()> {
     drop(file);
     std::fs::remove_dir_all(dir)
 }
+
+#[test]
+fn relative_dump_quotes_empty_value() -> io::Result<()> {
+    let name = format!("bu-empty-{}", std::process::id());
+    let path = format!(".//{name}");
+    std::fs::File::create_new(&path)?;
+    native::set(Path::new(&path), false, b"user.empty", b"")?;
+    let mut out = Vec::new();
+    Dump {
+        values: true,
+        ..Default::default()
+    }
+    .show(Path::new(&path), &mut out)?;
+    std::fs::remove_file(path)?;
+    assert_eq!(
+        out,
+        format!("# file: {name}\nuser.empty=\"\"\n\n").as_bytes()
+    );
+    Ok(())
+}

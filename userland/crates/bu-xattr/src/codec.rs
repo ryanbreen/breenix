@@ -21,9 +21,6 @@ pub fn name(bytes: &[u8], out: &mut impl Write) -> io::Result<()> {
 }
 
 pub fn encode(value: &[u8], encoding: Encoding, out: &mut impl Write) -> io::Result<()> {
-    if value.is_empty() {
-        return Ok(());
-    }
     let encoding = if matches!(encoding, Encoding::Auto)
         && value.iter().filter(|&&b| !(32..127).contains(&b)).count() * 8 > value.len()
     {
