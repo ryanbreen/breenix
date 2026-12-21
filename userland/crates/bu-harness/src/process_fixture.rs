@@ -86,7 +86,7 @@ pub struct Tree {
     first: Worker,
     peer: Worker,
     expected: Option<i32>,
-    exit_peer: Option<bool>,
+    release: Option<(bool, Vec<u8>)>,
 }
 impl Tree {
     pub fn start(case: &Case, dir: &Path, mut image: fs::File) -> io::Result<Self> {
@@ -99,7 +99,23 @@ impl Tree {
             b"exit-peer" => Some(true),
             _ => None,
         };
-        let expected = if mode == "alive" || exit_peer.is_some() {
+        let release = match (exit_peer, case.env.get("BTEST_EXIT_ON")) {
+            (Some(peer), Some(line))
+                if line
+                    .as_encoded_bytes()
+                    .strip_suffix(b"\n")
+                    .is_some_and(|s| !s.contains(&b'\n')) =>
+            {
+                Some((peer, line.as_encoded_bytes().to_vec()))
+            }
+            (None, None) => None,
+            _ => {
+                return Err(io::Error::other(
+                    "expected a single stdout line for worker exit",
+                ))
+            }
+        };
+        let expected = if mode == "alive" || release.is_some() {
             None
         } else {
             Some(
@@ -113,7 +129,7 @@ impl Tree {
             first: Worker::start(dir, 'a', &mut image)?,
             peer: Worker::start(dir, 'b', &mut image)?,
             expected,
-            exit_peer,
+            release,
         };
         if case
             .argv
@@ -132,9 +148,9 @@ impl Tree {
     // the specified worker exit without racing the process table scan.
     // A signal case may itself be waiting for us to reap (killall -w).
     pub fn observe(&mut self, stdout: &[u8]) -> io::Result<()> {
-        if let Some(peer) = self.exit_peer {
-            if stdout.starts_with(b"1\n") {
-                let worker = if peer {
+        if let Some((peer, line)) = &self.release {
+            if stdout.starts_with(line) {
+                let worker = if *peer {
                     &mut self.peer
                 } else {
                     &mut self.first
@@ -143,7 +159,7 @@ impl Tree {
                     return Err(io::Error::other("worker exited before selection"));
                 }
                 drop(worker.child.stdin.take());
-                self.exit_peer = None;
+                self.release = None;
             }
         }
         if self.expected.is_some() || self.first.child.stdin.is_none() {
@@ -202,7 +218,7 @@ impl Tree {
         Ok(())
     }
     pub fn finish(mut self) -> io::Result<()> {
-        if self.exit_peer.is_some() {
+        if self.release.is_some() {
             return Err(io::Error::other("missing process exit cue"));
         }
         self.first.finish(self.expected)?;

@@ -1,6 +1,6 @@
 use crate::fixture;
-use bu_harness::process_fixture::Tree;
 use bu_case::{json::Json, Case, Fixture, Goldens, Stdout, MAX_OUTPUT};
+use bu_harness::process_fixture::Tree;
 use std::fs::{self, DirBuilder, File};
 use std::io::{self, Read};
 use std::os::fd::AsFd;
@@ -305,6 +305,7 @@ fn run_case(
                     | "BTEST_HOST_EXPECT"
                     | "BTEST_IPC"
                     | "BTEST_PROCESS"
+                    | "BTEST_EXIT_ON"
                     | "BTEST_STDOUT_LINES"
                     | "BTEST_TIME"
                     | "BTEST_TERMINAL"

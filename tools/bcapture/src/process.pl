@@ -22,6 +22,7 @@ sub worker {
 
 sub run {
     my $mode = delete $ENV{BTEST_PROCESS};
+    my $cue = delete $ENV{BTEST_EXIT_ON};
     my $lines = delete $ENV{BTEST_STDOUT_LINES};
     my ($name, $peer) = ("bt$$" . "a", "bt$$" . "b");
     open my $script, '>', '__fixture' or die "create: $!";
@@ -44,9 +45,9 @@ sub run {
     # Keep the survivor alive through the comparison. Reap the selected
     # worker before waiting for a reference that needs its PID to disappear.
     if ($exit) {
-        my $count = <$output>;
-        defined $count && $count eq "1\n" or die "expected one selected process";
-        print $count;
+        my $line = <$output>;
+        defined $line && defined $cue && $line eq $cue or die "missing exit cue";
+        print $line;
         close($mode eq 'exit' ? $a : $b) or die "release: $!";
     }
     if ($mode ne 'alive') {

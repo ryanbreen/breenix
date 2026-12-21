@@ -258,7 +258,11 @@ fn unsupported(program: &str, case: &Case, variant: &variants::Variant<'_>) -> O
     }
     let selector = case.env.contains_key("BTEST_PROCESS") && selectors::allowed(program, case);
     for key in case.env.keys() {
-        if selector && matches!(key.as_str(), "BTEST_PROCESS" | "BTEST_STDOUT_LINES")
+        if selector
+            && matches!(
+                key.as_str(),
+                "BTEST_PROCESS" | "BTEST_EXIT_ON" | "BTEST_STDOUT_LINES"
+            )
             || key == "BTEST_PROCESS" && private_target(program, case)
             || variant.unprivileged && matches!(key.as_str(), "BTEST_ROOT" | "BTEST_HOST_INITIAL")
         {

@@ -63,7 +63,8 @@
       ],
       "source": "gnu",
       "env": {
-        "BTEST_PROCESS": "exit"
+        "BTEST_PROCESS": "exit",
+        "BTEST_EXIT_ON": "1\n"
       }
     },
     {
@@ -78,7 +79,8 @@
       ],
       "source": "gnu",
       "env": {
-        "BTEST_PROCESS": "exit-peer"
+        "BTEST_PROCESS": "exit-peer",
+        "BTEST_EXIT_ON": "1\n"
       }
     }
   ]
