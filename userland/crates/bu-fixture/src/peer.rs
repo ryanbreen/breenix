@@ -43,6 +43,10 @@ pub fn port(program: &str, id: &str) -> Option<u16> {
         ("ftp", "files") => 49363,
         ("ftp", "verbose") => 49364,
         ("ftp", "prompt") => 49365,
+        ("ftp", "remove" | "remove-verbose") => 49451,
+        ("tftp", "missing") => 49452,
+        ("telnet", "end-of-input") => 49453,
+        ("telnet", "hangup") => 49454,
         ("sendmail", "headers") => 49366,
         ("sendmail", "keep") => 49367,
         ("sendmail", "stop") => 49368,
@@ -101,7 +105,7 @@ impl Peer {
             return Ok(p);
         };
         let addr = (Ipv4Addr::LOCALHOST, port);
-        if matches!(port, 49355 | 49357 | 49360 | 49363..=49368 | 49386 | 49387 | 49401..=49407 | 49409..=49415 | 49421..=49430)
+        if matches!(port, 49355 | 49357 | 49360 | 49363..=49368 | 49386 | 49387 | 49401..=49407 | 49409..=49415 | 49421..=49430 | 49451 | 49453 | 49454)
         {
             let listener = TcpListener::bind(addr)?;
             p.listener = Some(listener.try_clone()?);
@@ -131,6 +135,9 @@ impl Peer {
                     49405 => bu_tls::fixture::serve(stream),
                     49410 => bu_tls::fixture::serve_retry(stream, 32).map(drop),
                     49363..=49365 => submission::ftp(stream, port),
+                    49451 => submission::ftp_remove(stream),
+                    49453 => clients::telnet_silent(stream),
+                    49454 => clients::telnet_hangup(stream),
                     49366..=49368 => submission::smtp(stream, port),
                     49355 => {
                         check(source.port() == 49362)?;
@@ -190,6 +197,9 @@ fn datagram(s: UdpSocket, port: u16) -> io::Result<()> {
     let q = &packet[..n];
     if port == 49369 {
         return ntp::respond(&s, q, client);
+    }
+    if port == 49452 {
+        return clients::tftp_missing(q, client);
     }
     if port == 49356 {
         check(q == b"hi\xff")?;

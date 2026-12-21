@@ -7,6 +7,7 @@ use std::{
     io::{self, Read, Write},
     os::fd::AsFd,
     process::ExitCode,
+    time::Duration,
 };
 struct Tty(bu_sys::Termios);
 impl Tty {
@@ -80,7 +81,7 @@ fn run(args: &[OsString]) -> io::Result<()> {
         if remote {
             let n = socket.read(&mut buf)?;
             if n == 0 {
-                return Err(io::Error::other("Connection closed by foreign host."));
+                return closed(tty);
             }
             let before = session.character_mode();
             let (text, reply) = session.receive(&buf[..n]);
@@ -96,7 +97,18 @@ fn run(args: &[OsString]) -> io::Result<()> {
         if local {
             let n = input.read(&mut buf)?;
             if n == 0 {
-                break;
+                // End of input closes the connection at once, as the
+                // reference does, after showing what the server has
+                // already sent; it does not wait for more.
+                while bu_inet::ready(&socket, false, Some(Duration::ZERO))?.0 {
+                    let n = socket.read(&mut buf)?;
+                    if n == 0 {
+                        break;
+                    }
+                    out.write_all(&session.receive(&buf[..n]).0)?;
+                }
+                out.flush()?;
+                return closed(tty);
             }
             let mut data = &buf[..n];
             if let Some(i) = data.iter().position(|&c| c == 29) {
@@ -146,6 +158,12 @@ fn run(args: &[OsString]) -> io::Result<()> {
     }
     drop(tty);
     writeln!(out, "Connection closed.")
+}
+/// The connection ended other than by the quit command: the terminal is
+/// restored, the notice goes to standard error, and the exit status is 0.
+fn closed(tty: Option<Tty>) -> io::Result<()> {
+    drop(tty);
+    io::stderr().write_all(b"Connection closed by foreign host.\n")
 }
 /// Word a refused connect as the reference does; other errors are unchanged.
 fn refused(e: io::Error) -> io::Error {

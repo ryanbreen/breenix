@@ -1,12 +1,12 @@
 //! TFTP command mode and interactive transfers.
 #![forbid(unsafe_code)]
+use bu_tftp::Refused;
 use std::{
     ffi::{OsStr, OsString},
     fs::File,
     io::{self, BufRead, IsTerminal, Read, Write},
     net::SocketAddr,
     os::unix::ffi::OsStrExt,
-    path::Path,
     process::ExitCode,
 };
 const HELP: &str = "Usage: tftp [-m binary|ascii] [HOST [PORT]] [-c COMMAND ...]
@@ -60,47 +60,44 @@ impl Client {
                 if self.remote.is_empty() {
                     return Err(io::Error::other("not connected"));
                 }
-                let addr = &self.remote;
-                if *verb == b"get" {
-                    let path = Path::new(OsStr::from_bytes(dest));
-                    // Do not truncate an existing file on a rejected request.
-                    let mut output = None;
-                    bu_tftp::get(
-                        addr,
-                        src,
-                        self.binary,
-                        LazyFile {
-                            path,
-                            output: &mut output,
-                        },
-                    )?;
+                // The local file is opened first, so a get the server
+                // refuses still leaves it created and emptied, as the
+                // reference does. Neither a refusal nor a local file error
+                // changes the exit status.
+                let (local, file) = if *verb == b"get" {
+                    (dest, File::create(OsStr::from_bytes(dest)))
                 } else {
-                    bu_tftp::put(addr, dest, self.binary, File::open(OsStr::from_bytes(src))?)?
+                    (*src, File::open(OsStr::from_bytes(src)))
+                };
+                let file = match file {
+                    Ok(file) => file,
+                    Err(e) => {
+                        let reason = bu_diag::file_error(&e);
+                        let line = [b"tftp: ", local, b": ", reason.as_bytes(), b"\n"].concat();
+                        io::stderr().write_all(&line)?;
+                        return Ok(true);
+                    }
+                };
+                let result = if *verb == b"get" {
+                    bu_tftp::get(&self.remote, src, self.binary, file)
+                } else {
+                    bu_tftp::put(&self.remote, dest, self.binary, file)
+                };
+                if let Err(e) = result {
+                    let Some(refused) = e.get_ref().and_then(|d| d.downcast_ref::<Refused>())
+                    else {
+                        return Err(e);
+                    };
+                    let code = refused.code.to_string();
+                    let line = [b"Error code ", code.as_bytes(), b": ", &refused.message, b"\n"];
+                    let mut out = io::stdout().lock();
+                    out.write_all(&line.concat())?;
+                    out.flush()?;
                 }
             }
             _ => return Err(usage()),
         }
         Ok(true)
-    }
-}
-struct LazyFile<'a> {
-    path: &'a Path,
-    output: &'a mut Option<File>,
-}
-impl LazyFile<'_> {
-    fn file(&mut self) -> io::Result<&mut File> {
-        if self.output.is_none() {
-            *self.output = Some(File::create(self.path)?)
-        }
-        Ok(self.output.as_mut().unwrap())
-    }
-}
-impl Write for LazyFile<'_> {
-    fn write(&mut self, b: &[u8]) -> io::Result<usize> {
-        self.file()?.write(b)
-    }
-    fn flush(&mut self) -> io::Result<()> {
-        self.file()?.flush()
     }
 }
 fn run(args: &[OsString]) -> io::Result<()> {

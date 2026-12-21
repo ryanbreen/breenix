@@ -49,6 +49,42 @@
       "env": {
         "LOOPBACK_PEER": "1"
       }
+    },
+    {
+      "id": "end-of-input",
+      "argv": [
+        {
+          "hex": "3132372e302e302e31"
+        },
+        "49453"
+      ],
+      "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      }
+    },
+    {
+      "id": "hangup",
+      "argv": [
+        {
+          "hex": "3132372e302e302e31"
+        },
+        "49454"
+      ],
+      "source": "gnu",
+      "steps": [
+        {
+          "wait": "welcome",
+          "row": 4,
+          "any_col": true
+        },
+        {
+          "exit": true
+        }
+      ],
+      "env": {
+        "LOOPBACK_PEER": "1"
+      }
     }
   ]
 }

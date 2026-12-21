@@ -1,8 +1,8 @@
 //! Loopback peers for the network client suites' daily and failing cases.
 use super::{check, TIME};
 use std::{
-    io::{self, Write},
-    net::{TcpListener, TcpStream, UdpSocket},
+    io::{self, Read, Write},
+    net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream, UdpSocket},
 };
 
 /// The end of the question name and the question type. The type and
@@ -53,6 +53,30 @@ pub(super) fn trace(s: UdpSocket) -> io::Result<()> {
 /// nc -z: accept the probe and close.
 pub(super) fn probe(stream: TcpStream) -> io::Result<()> {
     drop(stream);
+    Ok(())
+}
+
+/// telnet end-of-input: say nothing and read until the client closes,
+/// which it must do without sending anything.
+pub(super) fn telnet_silent(stream: TcpStream) -> io::Result<()> {
+    let mut data = Vec::new();
+    stream.take(1024).read_to_end(&mut data)?;
+    check(data.is_empty())
+}
+
+/// telnet hangup: one line, then the server closes its side first.
+pub(super) fn telnet_hangup(mut stream: TcpStream) -> io::Result<()> {
+    stream.write_all(b"welcome\r\n")?;
+    stream.shutdown(Shutdown::Write)?;
+    io::copy(&mut stream.take(1024), &mut io::sink()).map(drop)
+}
+
+/// tftp missing: refuse a netascii read of `gone` with error 1, from a new
+/// transfer ID as RFC 1350 section 4 has it. The message is not UTF-8.
+pub(super) fn tftp_missing(q: &[u8], client: SocketAddr) -> io::Result<()> {
+    check(q == b"\0\x01gone\0netascii\0")?;
+    let tid = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
+    tid.send_to(b"\0\x05\0\x01File \xffnot found\0", client)?;
     Ok(())
 }
 
