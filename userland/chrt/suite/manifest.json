@@ -41,6 +41,24 @@
         "true"
       ],
       "source": "manual"
+    },
+    {
+      "id": "fifo",
+      "argv": [
+        "-f",
+        "1",
+        "true"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "rr",
+      "argv": [
+        "-r",
+        "1",
+        "true"
+      ],
+      "source": "manual"
     }
   ]
 }

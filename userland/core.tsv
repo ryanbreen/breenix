@@ -2,6 +2,7 @@
 addgroup
 addr2line
 adduser
+adjtimex
 agetty
 anacron
 ar
@@ -16,6 +17,7 @@ base64
 basename
 basenc
 bc
+beep
 bits
 blkid
 blockdev
@@ -35,6 +37,7 @@ chmod
 chown
 chpasswd
 chroot
+chrt
 chsh
 cksum
 clear
@@ -65,6 +68,7 @@ dig
 dir
 dircolors
 dirname
+dmesg
 dnsdomainname
 domainname
 dos2unix
@@ -139,6 +143,7 @@ hexedit
 host
 hostid
 hostname
+hwclock
 iconv
 id
 ifconfig
@@ -148,6 +153,7 @@ inetd
 infocmp
 infotocap
 install
+ionice
 ip
 ipcalc
 ipcrm
@@ -157,6 +163,7 @@ isosize
 join
 kill
 killall
+klogd
 last
 lastb
 lastlog
@@ -183,6 +190,8 @@ lsipc
 lsirq
 lslocks
 lsof
+lspci
+lsusb
 lzcat
 lzma
 lzop
@@ -224,6 +233,7 @@ nohup
 nologin
 nproc
 nslookup
+ntpd
 numfmt
 objcopy
 objdump
@@ -318,6 +328,7 @@ tabs
 tac
 tail
 tar
+taskset
 tee
 telnet
 test
@@ -463,6 +474,7 @@ crates/bu-quote
 crates/bu-regex
 crates/bu-roff
 crates/bu-run
+crates/bu-sched
 crates/bu-screen
 crates/bu-shadow
 crates/bu-sudoers

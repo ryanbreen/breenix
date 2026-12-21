@@ -10,7 +10,6 @@
     {"id": "sadf", "argv": ["sadf", "--version"], "source": "manual"},
     {"id": "sa1", "argv": ["sa1", "--version"], "source": "manual"},
     {"id": "sa2", "argv": ["sa2", "--version"], "source": "manual"},
-    {"id": "ntpd", "argv": ["ntpd", "--help"], "source": "manual"},
     {"id": "ftpd", "argv": ["ftpd", "--help"], "source": "manual"},
     {"id": "telnetd", "argv": ["telnetd", "--help"], "source": "manual"},
     {"id": "blockdev", "argv": ["blockdev", "--help"], "source": "manual"},
@@ -18,7 +17,6 @@
     {"id": "crontab", "argv": ["crontab", "--help"], "source": "manual"},
     {"id": "findfs", "argv": ["findfs", "--help"], "source": "manual"},
     {"id": "findmnt", "argv": ["findmnt", "--help"], "source": "manual"},
-    {"id": "klogd", "argv": ["klogd", "--help"], "source": "manual"},
     {"id": "lsblk", "argv": ["lsblk", "--help"], "source": "manual"},
     {"id": "mount", "argv": ["mount", "--help"], "source": "manual"},
     {"id": "partprobe", "argv": ["partprobe", "--help"], "source": "manual"},
@@ -63,27 +61,10 @@
     {"id": "chage", "argv": ["chage", "--help"], "source": "manual"},
     {"id": "fallocate", "argv": ["fallocate", "--version"], "source": "manual"},
     {"id": "lslocks", "argv": ["lslocks", "--version"], "source": "manual"},
-    {"id": "beep", "argv": ["beep", "--version"], "source": "manual"},
     {"id": "lsfd", "argv": ["lsfd", "--version"], "source": "manual"},
     {"id": "mpstat", "argv": ["mpstat", "--version"], "source": "manual"},
     {"id": "snice", "argv": ["snice", "--version"], "source": "manual"},
     {"id": "skill", "argv": ["skill", "--version"], "source": "manual"},
-    {
-      "id": "adjtimex",
-      "argv": [
-        "adjtimex",
-        "zzz"
-      ],
-      "source": "manual"
-    },
-    {
-      "id": "chrt",
-      "argv": [
-        "chrt",
-        "zzz"
-      ],
-      "source": "manual"
-    },
     {
       "id": "chvt",
       "argv": [
@@ -97,15 +78,6 @@
       "argv": [
         "deallocvt",
         "zzz"
-      ],
-      "source": "manual"
-    },
-    {
-      "id": "dmesg",
-      "argv": [
-        "dmesg",
-        "-F",
-        "absent"
       ],
       "source": "manual"
     },
@@ -143,23 +115,6 @@
       "source": "manual"
     },
     {
-      "id": "hwclock",
-      "argv": [
-        "hwclock",
-        "-f",
-        "absent"
-      ],
-      "source": "manual"
-    },
-    {
-      "id": "ionice",
-      "argv": [
-        "ionice",
-        "--version"
-      ],
-      "source": "manual"
-    },
-    {
       "id": "kbd-mode",
       "argv": [
         "kbd_mode",
@@ -192,28 +147,6 @@
         "absent"
       ],
       "source": "manual"
-    },
-    {
-      "id": "lspci",
-      "argv": [
-        "lspci",
-        "-nn"
-      ],
-      "source": "manual",
-      "env": {
-        "BREENIX_BUS_ROOT": "."
-      }
-    },
-    {
-      "id": "lsusb",
-      "argv": [
-        "lsusb",
-        "-t"
-      ],
-      "source": "manual",
-      "env": {
-        "BREENIX_BUS_ROOT": "."
-      }
     },
     {
       "id": "openvt",
@@ -315,15 +248,6 @@
       "argv": [
         "stdbuf",
         "--version"
-      ],
-      "source": "manual"
-    },
-    {
-      "id": "taskset",
-      "argv": [
-        "taskset",
-        "zzz",
-        "true"
       ],
       "source": "manual"
     },

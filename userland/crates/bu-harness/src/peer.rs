@@ -49,7 +49,7 @@ pub fn port(program: &str, id: &str) -> Option<u16> {
         ("sendmail", "headers") => 49366,
         ("sendmail", "keep") => 49367,
         ("sendmail", "stop") => 49368,
-        ("ntpd", "clock" | "panic" | "ignored") => 49369,
+        ("ntpd", "clock" | "panic" | "ignored" | "minsane" | "foreground") => 49369,
         ("wget", "chunk") => 49401,
         ("wget", "spider") => 49402,
         ("wget", "resume") => 49403,
