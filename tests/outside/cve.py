@@ -44,11 +44,12 @@ BAIT = b"attacker\n"
 
 
 def case(command, name, text, argv, *, files=None, stdin=None, out=b"", err=b"", status=0,
-         tree=None, env=None, steps=None, timeout=None, times=None, issue=""):
-    """Add one case. `name` starts with the advisory, as in cve-2001-1267-parent."""
+         tree=None, env=None, steps=None, timeout=None, times=None, issue="", source="manual"):
+    """Add one case. `name` starts with the advisory, as in cve-2001-1267-parent. Its
+    source is `gnu` only where the pinned reference was captured and gave this result."""
     CASES.append(dict(command=command, id=name, text=text, argv=argv, files=files, stdin=stdin,
                       out=out, err=err, status=status, tree=tree, env=env, steps=steps,
-                      timeout=timeout, times=times or {}, issue=issue))
+                      timeout=timeout, times=times or {}, issue=issue, source=source))
 
 
 def visible(item):
@@ -626,7 +627,7 @@ edit("cve-2016-10713-bare-newline", "a hunk starts with the marker for a missing
 case("ed", "cve-2008-3916-long-name", "the f command takes a name of 20,000 bytes", ["-s"],
      stdin=b"f " + b"a" * 20_000 + b"\nf\n", out=(b"a" * 20_000 + b"\n") * 2)
 case("ed", "cve-2017-5357-bad-expression", "a search and a substitution repeat an expression that was refused", ["-s", "-l"],
-     stdin=b"a\none\n.\n/\\(/\n//\ns//x/\n,p\nQ\n", out=b"?\n?\n?\none\n")
+     stdin=b"a\none\n.\n/\\(/\n//\ns//x/\n,p\nQ\n", out=b"?\n?\n?\none\n", source="gnu")
 case("grep", "cve-2015-1345-short-text", "fixed strings meet input shorter than they are",
      ["-F", "-e", "aaaaaaaaaaaaaaab", "-e", "cab"], stdin=b"aaab\ncaab\nxcab", out=b"xcab\n")
 case("awk", "cve-2021-42378-reused-field", "an expression changes the record while it reads a field", ["{ $0 = $1 = $2 $(NF = 1); print }"],
@@ -772,7 +773,7 @@ def render():
             name = item["id"]
             if None in (item["out"], item["err"], item["status"]):
                 sys.exit(f"{command} {name}: the expected result has not been written")
-            row = {"id": name, "argv": [native(a) for a in item["argv"]], "source": "manual"}
+            row = {"id": name, "argv": [native(a) for a in item["argv"]], "source": item["source"]}
             if item["files"] is not None:
                 row["fixture"] = name
                 files[suite / f"fixtures/{name}.json"] = fixture(item["files"], item["times"]).encode()
@@ -802,15 +803,30 @@ def render():
 
 
 def append(text, rows):
-    """Replace the cve- rows, which always come last. Leave the rest as written."""
-    end = "\n    }\n  ]\n}\n"
-    first = text.find('"id": "cve-')
-    if first >= 0:
-        text = text[:text.rindex("}", 0, text.rindex("{", 0, first)) + 1] + end[6:]
-    if not text.endswith(end[5:]):
-        sys.exit("a suite manifest does not end with its case list")
+    """Replace the cve- rows, which this table writes as one block, where they stand. Leave
+    the rest as written, the cases added after the block included. A suite with no cve-
+    rows yet gets the block at the end of its case list."""
+    end = "\n  ]\n}\n"
     body = json.dumps(rows, indent=2)[2:-2].replace("\n", "\n  ")
-    return text[:-len(end[6:])] + ",\n  " + body + end[6:]
+    first = text.find('"id": "cve-')
+    if first < 0:
+        if not text.endswith("}" + end):
+            sys.exit("a suite manifest does not end with its case list")
+        new = text[:-len(end)] + ",\n  " + body + end
+    else:
+        start = text.rindex("{", 0, first)
+        # The table's rows close at the case list's indent; a hand-written row after the
+        # block, in any layout, is no part of it.
+        last = text.rindex('"id": "cve-')
+        close = text.index("\n    }", last) + len("\n    }")
+        new = text[:start] + body.lstrip() + text[close:]
+    # The hand-written cases come out unchanged and in order, and the cve- cases are the table's.
+    before, after = json.loads(text)["cases"], json.loads(new)["cases"]
+    if ([c for c in after if not c["id"].startswith("cve-")]
+            != [c for c in before if not c["id"].startswith("cve-")]
+            or [c for c in after if c["id"].startswith("cve-")] != rows):
+        sys.exit("a suite manifest's cve- rows are not one block")
+    return new
 
 
 if __name__ == "__main__":
