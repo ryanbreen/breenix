@@ -38,6 +38,8 @@ impl Kind {
 struct Zone {
     initial: Kind,
     changes: Vec<(i64, Kind)>,
+    // Last explicit transition before the recurring footer takes over.
+    footer_start: Option<i64>,
     tail: String,
     leaps: Vec<(i64, i32)>,
 }
@@ -46,6 +48,7 @@ impl Zone {
         Self {
             initial,
             changes: vec![],
+            footer_start: None,
             tail: String::new(),
             leaps: vec![],
         }
