@@ -67,7 +67,15 @@
       "argv": [
         "--context=test"
       ],
-      "source": "manual"
+      "source": "gnu"
+    },
+    {
+      "id": "context-name",
+      "argv": [
+        "--context=test",
+        "bt1c_missing"
+      ],
+      "source": "gnu"
     },
     {
       "id": "namespace",

@@ -92,15 +92,23 @@ fn confirm(row: &Stat, sig: i32, out: &mut dyn Write, input: &mut dyn BufRead) -
 pub fn run(proc: &Proc, args: Parsed<'_>, sig: i32) -> io::Result<bool> {
     let has = |name: &str| args.options.iter().any(|o| o.name == name);
     let mut uid = None;
+    // psmisc 23.7 in the pinned image (bcapture --linux, a host without
+    // SELinux): -Z is a selector that no process meets there, so a name
+    // gets "no process found" and -Z alone exits 0 without signalling.
+    // Breenix processes have no security context either.
+    let mut context = false;
     for opt in &args.options {
         match opt.name {
-            "context" => return Err(syntax("SELinux is unavailable")),
+            "context" => context = true,
             "ns" => return Err(syntax("namespace selection is unavailable")),
             "user" => uid = Some(account(proc, opt.value.unwrap().as_bytes(), false)?),
             _ => (),
         }
     }
     if uid.is_none() && args.operands.is_empty() {
+        if context {
+            return Ok(true);
+        }
         return Err(syntax("specify a name or user"));
     }
     let icase = has("ignore-case");
@@ -120,7 +128,7 @@ pub fn run(proc: &Proc, args: Parsed<'_>, sig: i32) -> io::Result<bool> {
     let mut sent = Vec::new();
     let me = std::process::id();
     for row in proc.select(|s| s.pid != me && s.pid > 0 && s.pid <= i32::MAX as u32)? {
-        if uid.is_some() && owner(proc, row.pid, b"Uid", 0) != uid {
+        if context || (uid.is_some() && owner(proc, row.pid, b"Uid", 0) != uid) {
             continue;
         }
         let mut matched = Vec::new();
