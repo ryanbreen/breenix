@@ -140,6 +140,8 @@ fn execute(a: &Args, w: &mut dyn Write) -> Result {
                     0x6474e550 => "EH_FRAME",
                     0x6474e551 => "STACK",
                     0x6474e552 => "RELRO",
+                    // The pinned objdump prints PT_GNU_PROPERTY numerically.
+                    0x6474e553 => "0x6474e553",
                     _ => "UNKNOWN",
                 };
                 let flags: String = "rwx"
@@ -157,7 +159,10 @@ fn execute(a: &Args, w: &mut dyn Write) -> Result {
                 if tag == 0 {
                     break;
                 }
-                write!(w, "  {:20} ", bu_elf::dynamic_tag(tag))?;
+                match bu_elf::dynamic_tag(tag) {
+                    "UNKNOWN" => write!(w, "  {tag:<#20x} ")?,
+                    name => write!(w, "  {name:20} ")?,
+                }
                 if matches!(tag, 1 | 14 | 15 | 29) {
                     w.write_all(
                         bu_elf::string(e.dynstr(&entries).map_err(bad)?, val).map_err(bad)?,
@@ -172,9 +177,12 @@ fn execute(a: &Args, w: &mut dyn Write) -> Result {
                 for d in &versions.definitions {
                     write!(w, "{} {:#04x} {:#010x} ", d.index, d.flags, d.hash)?;
                     w.write_all(d.name)?;
-                    for (_, parent) in &d.parents {
-                        write!(w, " ")?;
-                        w.write_all(parent)?
+                    if !d.parents.is_empty() {
+                        write!(w, "\n\t")?;
+                        for (_, parent) in &d.parents {
+                            w.write_all(parent)?;
+                            write!(w, " ")?;
+                        }
                     }
                     writeln!(w)?;
                 }

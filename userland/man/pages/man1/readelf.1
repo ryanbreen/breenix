@@ -26,7 +26,13 @@ List symbols, or select the dynamic symbol table alone.
 Use \-C for Itanium C++ names.
 .TP
 .B \-d, \-n, \-r
-Show dynamic entries, notes, or relocations. Unrecognized relocation types appear as UNKNOWN.
+Show dynamic entries, notes, or relocations.
+On AArch64, the dynamic report identifies PLT and variant calling convention
+tags, and the notes report lists processor features in GNU property notes.
+For RELR, each table word appears beside the locations it relocates.
+An address in an allocated section shows the nearest preceding or matching
+symbol and its offset, falling back to the section name and offset.
+Unrecognized relocation types appear as UNKNOWN.
 .TP
 .B \-x SECTION, \-p SECTION
 Dump bytes in hexadecimal or list strings with their offsets.
