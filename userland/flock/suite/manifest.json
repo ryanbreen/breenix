@@ -77,6 +77,7 @@
       ]
     },
     {"id": "nonblocking", "argv": ["-xn", "lock", "-c", "flock -sn lock echo no || echo busy"], "source": "gnu"},
-    {"id": "wait", "argv": ["-w", "1", "lock", "-c", "exec 9>gate\nflock 9\nflock -w 0.05 gate echo no || echo expired\n(sleep 0.3; flock -u 9) &\nflock -w 5 gate echo acquired"], "source": "gnu"}
+    {"id": "wait", "argv": ["-w", "1", "lock", "-c", "exec 9>gate\nflock 9\nflock -w 0.05 gate echo no || echo expired\n(sleep 0.3; flock -u 9) &\nflock -w 5 gate echo acquired"], "source": "gnu"},
+    {"id": "unopenable", "argv": ["missingdir/lock", "true"], "source": "gnu"}
   ]
 }

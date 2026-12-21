@@ -8,10 +8,11 @@ With no operands, list mounted filesystems.
 Use ro, nosuid, nodev, noexec, remount, or bind in the option list.
 Later settings override earlier settings. An automatic pass skips noauto
 and swap entries. A single operand selects an entry in /etc/fstab.
-Breenix also supports SMB shares through its daemon and reads /etc/shares
-on the default automatic pass. A listing prefers /proc/self/mountinfo
-and falls back to /proc/mounts. LIBMOUNT_MTAB selects a mountinfo fixture
-for listings. Tables are limited to 1 MiB and 16384 records each.
+On Breenix, an smb mount and the default automatic pass over /etc/shares
+run /sbin/smbfsd, which exits with mount's status.
+A listing prefers /proc/self/mountinfo and falls back to /proc/mounts.
+LIBMOUNT_MTAB selects a mountinfo fixture for listings.
+Tables are limited to 1 MiB and 16384 records each.
 The daemon handshake is limited to 4096 bytes.
 Mount flags, bind, move, and tmpfs depend on kernel support (KI-1).
 .SH OPTIONS
@@ -57,3 +58,7 @@ Show this guide
 .TP
 .B \-V, \-\-version
 Show the version
+.SH HOSTS
+On macOS and FreeBSD a listing reads the kernel's mount list, without
+options or mount IDs. Attaching a filesystem there fails with
+"Operation not supported" and status 32.

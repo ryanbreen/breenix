@@ -29,6 +29,15 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
 }
 
 use std::{ffi::OsStr, os::unix::ffi::OsStrExt, path::Path, process::Command};
+/// Whether a file named `tool` is in a directory of PATH.
+fn on_path(tool: &OsStr) -> bool {
+    std::env::var_os("PATH").is_some_and(|dirs| {
+        dirs.as_bytes()
+            .split(|&b| b == b':')
+            .map(|dir| if dir.is_empty() { b".".as_slice() } else { dir })
+            .any(|dir| Path::new(OsStr::from_bytes(dir)).join(tool).is_file())
+    })
+}
 fn run(args: &[OsString], out: &mut impl Write) -> io::Result<u8> {
     let mut kind = OsStr::new("ext2");
     let mut verbose = 0;
@@ -60,11 +69,23 @@ fn run(args: &[OsString], out: &mut impl Write) -> io::Result<u8> {
             _ => break,
         }
     }
-    if !matches!(kind.as_bytes(), b"minix" | b"ext2" | b"fat" | b"vfat") {
-        return Err(io::Error::other("unsupported filesystem type"));
-    }
     let mut tool = OsString::from("mkfs.");
     tool.push(kind);
+    if !matches!(kind.as_bytes(), b"minix" | b"ext2" | b"fat" | b"vfat") {
+        // With no helper of that name to run, report it as the reference
+        // does (case bad-type). A helper outside the four image formats
+        // above is still refused rather than run on the operand.
+        if !on_path(&tool) {
+            let line = [
+                b"mkfs: failed to execute " as &[u8],
+                tool.as_bytes(),
+                b": No such file or directory\n",
+            ];
+            io::stderr().write_all(&line.concat())?;
+            return Ok(1);
+        }
+        return Err(io::Error::other("unsupported filesystem type"));
+    }
     let rest = words.cloned().collect::<Vec<_>>();
     if rest.is_empty() {
         return Err(io::Error::other("missing image"));

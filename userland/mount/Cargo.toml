@@ -12,8 +12,5 @@ bu-sys = { path = "../crates/bu-sys" }
 bu-mount = { path = "../crates/bu-mount" }
 bu-probe = { path = "../crates/bu-probe" }
 
-[target.'cfg(target_os = "breenix")'.dependencies]
-smbfs = { path = "../../libs/smbfs" }
-
 [lints]
 workspace = true

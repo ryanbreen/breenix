@@ -81,7 +81,27 @@ fn run(p: &Parsed<'_>, out: &mut impl Write) -> io::Result<u8> {
         )?;
         return Ok(8);
     }
-    let mut f = bu_probe::image(Path::new(path), repair != Repair::Never)?;
+    // The reference heads its fatal errors with its banner (fsck suite cases
+    // missing, missing-bytes, and bad-magic).
+    let fatal = |message: &[&[u8]]| -> io::Result<u8> {
+        let mut line =
+            format!("fsck.minix from Wonderland {}\n", env!("CARGO_PKG_VERSION")).into_bytes();
+        message.iter().for_each(|part| line.extend_from_slice(part));
+        line.push(b'\n');
+        io::stderr().write_all(&line)?;
+        Ok(8)
+    };
+    let mut f = match bu_probe::image(Path::new(path), repair != Repair::Never) {
+        Ok(f) => f,
+        Err(e) if e.raw_os_error().is_some() => {
+            let reason = bu_diag::file_error(&e);
+            return fatal(&[b"cannot open ", path.as_bytes(), b": ", reason.as_bytes()]);
+        }
+        Err(e) => return Err(e),
+    };
+    if !minix_magic(&mut f)? {
+        return fatal(&[b"bad magic number in super-block"]);
+    }
     let x = Layout::read(&mut f)?;
     if has("force") {
         out.write_all(b"Forcing filesystem check on ")?;
@@ -95,4 +115,29 @@ fn run(p: &Parsed<'_>, out: &mut impl Write) -> io::Result<u8> {
         writeln!(out, " is dirty, needs checking.")?;
     }
     bu_minix::check(&mut f, repair, out)
+}
+
+/// Whether the superblock (block 1) carries one of the four MINIX v1 and v2
+/// magic numbers. An image too short to hold it counts as having it, so
+/// `Layout::read` reports the short image.
+fn minix_magic(f: &mut (impl io::Read + io::Seek)) -> io::Result<bool> {
+    let mut magic = [0; 2];
+    f.seek(io::SeekFrom::Start(1024 + 16))?;
+    match f.read_exact(&mut magic) {
+        Ok(()) => Ok(matches!(
+            u16::from_le_bytes(magic),
+            0x137f | 0x138f | 0x2468 | 0x2478
+        )),
+        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => Ok(true),
+        Err(e) => Err(e),
+    }
+}
+
+#[test]
+fn magic_is_read_from_the_superblock() {
+    let mut image = vec![0u8; 2048];
+    assert!(!minix_magic(&mut io::Cursor::new(&image)).unwrap());
+    image[1024 + 16..1024 + 18].copy_from_slice(&0x138fu16.to_le_bytes());
+    assert!(minix_magic(&mut io::Cursor::new(&image)).unwrap());
+    assert!(minix_magic(&mut io::Cursor::new(&image[..1030])).unwrap());
 }

@@ -301,6 +301,7 @@ which	-a --skip-dot --show-tilde	-a,--all --skip-dot --show-dot --skip-tilde --s
 who	-a -b -H -m -q -u	-a,--all -b,--boot -d,--dead -H,--heading -l,--login --lookup -m -p,--process -q,--count -r,--runlevel -s,--short -t,--time -T,-w,--mesg,--message,--writable -u,--users
 wipefs	-a -n	-a,--all -n,--no-act -o:,--offset: -i,--noheadings -q,--quiet -t:,--types: -b?,--backup? -f,--force
 write	@user	@user
+#witness	write	@user	no-terminal	absent-login
 xargs	-0 -n -P -I -r -d -a -t	-0,--null -d:,--delimiter: -a:,--arg-file: -e?,--eof?,-E:,--E: -I:,--I:,-i?,--replace? -l?,--max-lines?,-L:,--L: -n:,--max-args: -s:,--max-chars: -x,--exit -P:,--max-procs: --process-slot-var: -r,--no-run-if-empty -t,--verbose -p,--interactive -o,--open-tty --show-limits
 xxd	-r -p -l -s -c -i	-r,--revert -p,--plain,-P,--postscript -i,--include -c:,--cols: -l:,--len: -s:,--seek: -g:,--groupsize: -o:,--offset: -n:,--name: -C,--capitalize -u,--upper -b,--bits -e,--little
 yes	@strings	@strings

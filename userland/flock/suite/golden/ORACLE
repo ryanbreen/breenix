@@ -6,3 +6,4 @@ descriptor	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4
 deadline	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 flock	util-linux 2.41.5-0+deb13u1
 nonblocking	sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a7099568c76ea2a flock	util-linux 2.41.5-0+deb13u1
 wait	sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a7099568c76ea2a flock	util-linux 2.41.5-0+deb13u1
+unopenable	sha256:f3c413266bccfa7cc059e87ecd79428f06bccdfd27df480c524f17f028f51a26 flock	util-linux 2.41.5-0+deb13u1

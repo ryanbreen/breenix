@@ -18,6 +18,21 @@
         "b1-missing"
       ],
       "source": "gnu"
+    },
+    {
+      "id": "long-empty",
+      "argv": [
+        "-l"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "bad-option",
+      "argv": [
+        "-s",
+        "-z"
+      ],
+      "source": "gnu"
     }
   ]
 }

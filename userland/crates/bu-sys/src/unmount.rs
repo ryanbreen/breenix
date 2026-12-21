@@ -26,5 +26,20 @@ pub fn unmount(path: &OsStr, flags: u32) -> io::Result<()> {
             return Err(io::Error::last_os_error());
         }
     }
+    // unmount(2) takes its own flag values, so only Linux's plain request,
+    // with no flags, maps onto it.
+    #[cfg(any(target_os = "macos", target_os = "freebsd"))]
+    {
+        if flags != 0 {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        extern "C" {
+            fn unmount(path: *const std::ffi::c_char, flags: i32) -> i32;
+        }
+        // SAFETY: unmount borrows the terminated name only during this call.
+        if unsafe { unmount(name.as_ptr(), 0) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
     Ok(())
 }

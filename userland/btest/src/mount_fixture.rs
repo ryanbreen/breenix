@@ -35,7 +35,7 @@ impl ScratchMount {
             path,
             server,
             held: None,
-            expect_detached: detach && id != "excluded",
+            expect_detached: detach && detaches(id),
         };
         let mut line = [0; 6];
         mount
@@ -71,6 +71,31 @@ impl ScratchMount {
             return Err(io::Error::other("unexpected scratch mount state"));
         }
         Ok(())
+    }
+}
+/// Whether an umount case detaches the scratch mount. excluded filters the
+/// mount out; missing names no mount, and all selects a type the table lacks.
+/// The two missing-then-real cases stop at their unresolved first operand.
+/// claim-lint:ok: `all` is a case id, userland/umount/suite/manifest.json
+fn detaches(id: &str) -> bool {
+    !matches!(
+        id,
+        "excluded" | "missing" | "all" | "missing-then-real" | "quiet-missing-then-real"
+    )
+}
+#[test]
+fn umount_cases_that_stop_before_detaching_keep_the_mount() {
+    for id in [
+        "excluded",
+        "missing",
+        "all",
+        "missing-then-real",
+        "quiet-missing-then-real",
+    ] {
+        assert!(!detaches(id), "{id}");
+    }
+    for id in ["lazy", "force", "selected"] {
+        assert!(detaches(id), "{id}");
     }
 }
 impl Drop for ScratchMount {

@@ -13,3 +13,6 @@ Updates require an unmounted regular image. Label changes update the
 directory and boot sector, including the FAT32 backup when present.
 SOURCE_DATE_EPOCH sets the directory timestamp in Unix seconds for
 reproducible images. Use \-h for usage or \-V for the interface version.
+.SH EXIT STATUS
+Zero means success. Six means the image could not be opened, and one
+indicates any other failure, including a label longer than 11 characters.

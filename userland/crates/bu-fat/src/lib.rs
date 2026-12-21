@@ -83,8 +83,13 @@ pub fn format(
     label: &[u8],
     serial: u32,
 ) -> Result<Volume> {
-    if !(64..=u32::MAX as usize).contains(&total)
-        || total as u64 > f.metadata()?.len() / 512
+    if !(64..=u32::MAX as usize).contains(&total) {
+        // The reference's message (mkfs-msdos case too-small).
+        return Err(Error::other(
+            "Attempting to create a too small or a too large filesystem",
+        ));
+    }
+    if total as u64 > f.metadata()?.len() / 512
         || label.len() > 11
         || label
             .iter()

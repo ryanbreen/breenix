@@ -124,7 +124,25 @@ fn run(p: &Parsed<'_>, out: &mut impl Write, name: &str) -> Result<u8> {
     let [path, rest @ ..] = p.operands.as_slice() else {
         return Err(Error::other("missing image"));
     };
-    let mut file = bu_probe::image(Path::new(path), true)?;
+    let mut file = match bu_probe::image(Path::new(path), true) {
+        Ok(file) => file,
+        // The reference's line, with the name's bytes (mkfs-msdos cases
+        // missing and missing-bytes).
+        Err(e) if e.raw_os_error().is_some() => {
+            let reason = bu_diag::file_error(&e);
+            let line = [
+                name.as_bytes(),
+                b": unable to open ",
+                path.as_bytes(),
+                b": ",
+                reason.as_bytes(),
+                b"\n",
+            ];
+            io::stderr().write_all(&line.concat())?;
+            return Ok(1);
+        }
+        Err(e) => return Err(e),
+    };
     let total = match rest {
         [] => file.metadata()?.len() as usize / 512,
         [n] => n

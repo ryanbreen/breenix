@@ -1,6 +1,31 @@
 //! Bounded, byte-preserving tables for findmnt and lsblk.
 use std::io::{self, Write};
 pub type Row = Vec<Vec<u8>>;
+
+/// A column name no table offers, kept as the bytes the caller gave.
+#[derive(Debug)]
+pub struct UnknownColumn(pub Vec<u8>);
+impl std::fmt::Display for UnknownColumn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("unknown column: ")?;
+        for &b in &self.0 {
+            if b.is_ascii_graphic() || b == b' ' {
+                write!(f, "{}", char::from(b))?;
+            } else {
+                write!(f, "\\x{b:02x}")?;
+            }
+        }
+        Ok(())
+    }
+}
+impl std::error::Error for UnknownColumn {}
+
+/// The diagnostic line for an unknown column, with the name's bytes as given.
+pub fn unknown_column(program: &str, error: &io::Error) -> Option<Vec<u8>> {
+    let UnknownColumn(name) = error.get_ref()?.downcast_ref()?;
+    Some([program.as_bytes(), b": unknown column: ", name, b"\n"].concat())
+}
+
 pub fn names(list: &[u8], default: &str, valid: &str) -> io::Result<Vec<String>> {
     let mut cols = Vec::new();
     let mut add = |s: &[u8]| {
@@ -8,7 +33,7 @@ pub fn names(list: &[u8], default: &str, valid: &str) -> io::Result<Vec<String>>
             let key = valid
                 .split_ascii_whitespace()
                 .find(|k| k.as_bytes().eq_ignore_ascii_case(c))
-                .ok_or_else(|| io::Error::other("unknown column"))?;
+                .ok_or_else(|| io::Error::other(UnknownColumn(c.to_vec())))?;
             if cols.len() >= 32 {
                 return Err(io::Error::other("too many columns"));
             }

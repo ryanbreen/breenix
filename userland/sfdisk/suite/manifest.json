@@ -53,6 +53,42 @@
       "tree": [
         "disk"
       ]
+    },
+    {
+      "id": "missing",
+      "argv": [
+        "-l",
+        "absent"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "missing-bytes",
+      "argv": [
+        "-d",
+        {
+          "hex": "61ff62"
+        }
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "no-table",
+      "argv": [
+        "-d",
+        "disk"
+      ],
+      "source": "gnu",
+      "fixture": "blank"
+    },
+    {
+      "id": "json-no-table",
+      "argv": [
+        "-J",
+        "disk"
+      ],
+      "source": "gnu",
+      "fixture": "blank"
     }
   ]
 }

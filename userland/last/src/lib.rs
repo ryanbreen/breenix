@@ -1,6 +1,6 @@
 //! last(1) and lastb(1). Pair records before applying display filters.
 use bu_opt::{Arg::*, Parsed, Spec};
-use bu_utmp::{self as db, Record, column};
+use bu_utmp::{self as db, column, Record};
 use std::{
     collections::HashMap,
     ffi::{OsStr, OsString},
@@ -38,7 +38,7 @@ pub fn history(bad: bool, version: &str, argv: impl Iterator<Item = OsString>) -
             *arg = limit;
         }
     }
-    db::cli::command(
+    db::cli::command_with_hint(
         if bad { "lastb" } else { "last" },
         version,
         &args,
@@ -100,10 +100,21 @@ fn report(path: &OsStr, p: &Parsed<'_>, bad: bool) -> io::Result<()> {
         .rev()
         .find(|o| o.name == "limit")
         .and_then(|o| o.value)
-        .map(db::cli::number::<usize>)
+        .map(|value| {
+            db::cli::number::<usize>(value).map_err(|_| {
+                db::cli::fail(
+                    [
+                        b"failed to parse number: '".as_slice(),
+                        value.as_bytes(),
+                        b"'",
+                    ]
+                    .concat(),
+                )
+            })
+        })
         .transpose()?
         .unwrap_or(0);
-    let mut file = std::fs::File::open(path)?;
+    let mut file = std::fs::File::open(path).map_err(|e| db::cli::cannot_open(path, &e))?;
     let layout = db::Layout::for_file(&mut file)?;
     let mut remaining = file.metadata()?.len();
     let mut block = [0; db::Layout::BLOCK];

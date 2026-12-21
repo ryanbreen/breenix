@@ -62,7 +62,9 @@ fn run(p: Parsed<'_>) -> io::Result<()> {
     let mut out = io::stdout().lock();
     if long {
         if p.operands.is_empty() {
-            return Err(io::Error::other("no username specified"));
+            return Err(db::cli::usage(
+                "no username specified; at least one must be specified when using -l",
+            ));
         }
         for login in p.operands {
             let mut buf = b"Login name: ".to_vec();
@@ -177,7 +179,7 @@ const HELP: &str = "[-sfwiq] [USER]... | -l [-bhp] USER...
   -q   Also omit idle time";
 
 pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
-    db::cli::command(
+    db::cli::command_with_hint(
         "pinky",
         env!("CARGO_PKG_VERSION"),
         &argv.skip(1).collect::<Vec<_>>(),

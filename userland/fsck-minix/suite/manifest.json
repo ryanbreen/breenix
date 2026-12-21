@@ -40,6 +40,21 @@
       ],
       "source": "gnu",
       "fixture": "ok"
+    },
+    {
+      "id": "missing",
+      "argv": [
+        "absent"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "bad-magic",
+      "argv": [
+        "disk"
+      ],
+      "source": "gnu",
+      "fixture": "zeros"
     }
   ],
   "provenance": "bcapture --linux. Use the local release identity and display fixture paths relative to the scratch directory."

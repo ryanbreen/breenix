@@ -61,7 +61,13 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
         Ok(code)
     }) {
         Ok(code) => ExitCode::from(code),
-        Err(e) => diag.error(e, 1),
+        Err(e) => match bu_mount::columns::unknown_column("lsblk", &e) {
+            Some(line) => {
+                let _ = io::stderr().write_all(&line);
+                ExitCode::from(1)
+            }
+            None => diag.error(e, 1),
+        },
     }
 }
 
