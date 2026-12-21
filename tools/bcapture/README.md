@@ -145,7 +145,9 @@ reporting operation denials, read-only filesystems or failed command
 launches. Write such expectations manually. Exit codes above 123 are
 reserved for execution errors and signals. The Linux prefix reader
 closes the pipe inside the container and reports SIGPIPE separately.
-Closed-stdout cases require direct pipes.
+For a closed-stdout case the container wrapper reopens stdout read-only,
+as btest and breplay do, so the reference's writes fail with EBADF.
+Scripted PTY cases cannot close stdout.
 
 Use `--debian` for util-linux rev and column. For column, build a local
 image from the pinned Debian base with the bsdextrautils binary package

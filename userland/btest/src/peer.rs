@@ -34,6 +34,9 @@ pub fn port(program: &str, id: &str) -> Option<u16> {
         ("tftp", "upload") => 49359,
         ("telnet", "escape") => 49360,
         ("ss", "bound") => 49361,
+        // A bound socket gives fuser a holder in every harness: the peer
+        // driver in the reference container, btest, or breplay.
+        ("fuser", "closed-stdout") => 49431,
         ("ftp", "files") => 49363,
         ("ftp", "verbose") => 49364,
         ("ftp", "prompt") => 49365,
@@ -136,7 +139,7 @@ impl Peer {
             }));
         } else {
             let socket = UdpSocket::bind(addr)?;
-            if port == 49361 {
+            if matches!(port, 49361 | 49431) {
                 p.bound = Some(socket)
             } else {
                 socket.set_read_timeout(Some(TIME))?;

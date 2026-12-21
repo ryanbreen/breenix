@@ -227,11 +227,11 @@ pub(super) fn run(
                     let pad = 8usize.saturating_sub(login.len());
                     write!(err, "{:pad$} ", "")?;
                 }
-                // psmisc 23.7 in the pinned image: with stdout closed (EBADF),
-                // or its reader gone under an ignored SIGPIPE (EPIPE), the
-                // reference keeps its stderr table and status. Any other
-                // failure, a full disk included, is reported after the table
-                // and the signals.
+                // psmisc 23.7 in the pinned image: with stdout closed (EBADF,
+                // the suite's bcapture record closed-stdout), or its reader
+                // gone under an ignored SIGPIPE (EPIPE), the reference keeps
+                // its stderr table and status. Any other failure, a full disk
+                // included, is reported after the table and the signals.
                 if lost.is_none() {
                     if let Err(e) = write!(out, "{:6}", s.pid).and_then(|()| out.flush()) {
                         if e.kind() != io::ErrorKind::BrokenPipe

@@ -399,8 +399,13 @@ impl Oracle {
                         .arg(format!("{key}={}", octal(value.as_encoded_bytes())));
                 }
                 if let Some(case) = case {
+                    // The wrapper reopens stdout read-only, as btest and
+                    // breplay do, so the reference's writes fail with EBADF.
                     if matches!(case.stdout, Stdout::Closed) {
-                        return Err("closed stdout requires direct pipes".into());
+                        if script.is_some() {
+                            return Err("closed stdout requires direct pipes".into());
+                        }
+                        cmd.arg("--bcapture-closed");
                     }
                     if let Some(peer) = peer {
                         cmd.arg("/peer").arg(self.name()).arg(&peer.id);

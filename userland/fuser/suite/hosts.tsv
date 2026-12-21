@@ -12,3 +12,4 @@ mount	freebsd-unsupported	host lacks the facility
 namespace-file	linux-unsupported	host lacks the facility
 namespace-file	macos-unsupported	host lacks the facility
 namespace-file	freebsd-unsupported	host lacks the facility
+closed-stdout	macos-unsupported	host lacks the facility
