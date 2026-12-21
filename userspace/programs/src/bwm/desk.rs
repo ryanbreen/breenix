@@ -159,6 +159,14 @@ impl Window {
         (x0, y0, x1, y1)
     }
 
+    /// What takes the window's clicks: its frame and, for a framed window, the resize margin
+    /// around it.
+    pub(super) fn input(&self) -> [i32; 4] {
+        let [x0, y0, x1, y1] = self.frame();
+        let g = if self.chromeless { 0 } else { px(RESIZE_GRAB) as i32 };
+        [x0 - g, y0 - g, x1 + g, y1 + g]
+    }
+
     /// The square that takes a control's clicks: one size, evenly spaced from the right,
     /// centred in the title bar.
     pub(super) fn control_rect(&self, control: Control) -> (i32, i32, usize, usize) {
@@ -194,16 +202,16 @@ impl Window {
         // The grab margin expands outside the frame; it must never steal a
         // client's pixels, even when the chrome is scaled and the client isn't.
         // claim-lint:ok: tests/bwm_resize_content_test.py checks client corners at scales 1 and 2.
-        if self.chromeless || self.hit_content(mx, my) { return None; }
+        // The controls lie inside the margin's reach at the frame's top: a press on one is the
+        // control's.
+        if self.chromeless || self.hit_content(mx, my) || self.control_at(mx, my).is_some() { return None; }
 
-        let x0 = self.x;
-        let y0 = self.y;
-        let x1 = self.x + self.width as i32;
-        let y1 = self.y + self.total_height() as i32;
+        let [x0, y0, x1, y1] = self.frame();
         let g = px(RESIZE_GRAB) as i32;
 
         // Must be within or near the window bounds
-        if mx < x0 - g || mx >= x1 + g || my < y0 - g || my >= y1 + g {
+        let [ix0, iy0, ix1, iy1] = self.input();
+        if mx < ix0 || mx >= ix1 || my < iy0 || my >= iy1 {
             return None;
         }
 

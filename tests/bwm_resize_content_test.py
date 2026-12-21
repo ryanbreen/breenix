@@ -43,7 +43,8 @@ class ResizeContent(unittest.TestCase):
 
     def test_content_edges_deliver_to_client_and_frame_still_resizes(self):
         self.run_window(["content_x", "content_y", "content_width", "content_height",
-                         "total_height", "frame", "hit_content", "hit_resize_edge"], r'''
+                         "total_height", "frame", "hit_content", "input", "hit_resize_edge", "control_at",
+                         "control_rect", "close_btn_rect", "minimize_btn_rect", "hit_close_button", "hit_minimize_button"], r'''
 #[test]
 fn client_edges_and_frame() {
     for scale in [1, 2] {
@@ -70,8 +71,8 @@ fn client_edges_and_frame() {
     def test_rounded_corners_resize_and_the_shadow_is_never_hit(self):
         """The client has no pixels past the curve, and a click on the shadow falls through."""
         self.run_window(["content_x", "content_y", "content_width", "content_height", "total_height",
-                         "frame", "content_rect", "corners", "title_rect", "bounds", "hit_title", "hit_any", "hit_content", "hit_resize_edge",
-                         "control_rect", "close_btn_rect", "minimize_btn_rect", "hit_close_button", "hit_minimize_button"], r'''
+                         "frame", "content_rect", "corners", "title_rect", "bounds", "hit_title", "hit_any", "hit_content", "input",
+                         "hit_resize_edge", "control_at", "control_rect", "close_btn_rect", "minimize_btn_rect", "hit_close_button", "hit_minimize_button"], r'''
 #[test]
 fn corners_and_shadow() {
     for scale in [1, 2] {
@@ -97,10 +98,12 @@ fn corners_and_shadow() {
             let corner = (x < w.x + side || x >= right - side) && (y < w.y + side || y >= bottom - side);
             assert!(w.hit_content(x, y) || corner, "scale={scale}: ({x}, {y}) is cut outside the corner squares");
         }
-        // The shadow reaches well past the resize margin, and only that margin is hit.
+        // Only the resize margin is hit: nothing past it takes a click, wherever this look's
+        // shadow ends. The ring scanned reaches past the margin on every side whatever the
+        // shadow's depth, and covers all of the shadow.
         let (x0, y0, x1, y1) = w.bounds();
         let g = px(RESIZE_GRAB) as i32;
-        assert!(x0 < w.x - g && x1 > right + g && y0 < w.y - g && y1 > bottom + g, "scale={scale}: no soft shadow to test");
+        let (x0, y0, x1, y1) = (x0.min(w.x - 3 * g), y0.min(w.y - 3 * g), x1.max(right + 3 * g), y1.max(bottom + 3 * g));
         for y in (y0..y1).step_by(3) {
             for x in (x0..x1).step_by(3) {
                 let near = x >= w.x - g && x < right + g && y >= w.y - g && y < bottom + g;
@@ -109,9 +112,15 @@ fn corners_and_shadow() {
                 assert!(near || !hit, "scale={scale}: the shadow at ({x}, {y}) took a click");
             }
         }
-        // The controls keep the look's targets, clear of the corner's curve.
+        // The controls keep the look's targets, clear of the corner's curve, and every pixel of
+        // them is the control's, not the resize margin's, which bwm's press and hover loops
+        // ask first.
         for (bx, by, bw, bh) in [w.close_btn_rect(), w.minimize_btn_rect()] {
             assert_eq!((bw, bh), (px(look().control_size), px(look().control_size)));
+            for (x, y) in (by..by + bh as i32).flat_map(|y| (bx..bx + bw as i32).map(move |x| (x, y))) {
+                assert!(w.control_at(x, y).is_some(), "scale={scale}: ({x}, {y}) is no control's");
+                assert_eq!(w.hit_resize_edge(x, y), None, "scale={scale}: the margin takes the control at ({x}, {y})");
+            }
             for (x, y) in [(bx, by), (bx + bw as i32 - 1, by), (bx, by + bh as i32 - 1), (bx + bw as i32 - 1, by + bh as i32 - 1)] {
                 assert!(w.hit_title(x, y) && (w.hit_close_button(x, y) || w.hit_minimize_button(x, y)));
                 assert!(look().contains(w.frame(), scale as i32, x, y));
