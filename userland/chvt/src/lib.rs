@@ -63,6 +63,14 @@ pub fn run_with_args(
     let options = if query { OPTIONS } else { &OPTIONS[1..] };
     let parsed = match bu_opt::getopt_native(options, &args) {
         Ok(parsed) => parsed,
+        // The reference fgconsole follows the diagnostic with its usage on
+        // stderr and exits 64 (fgconsole case bad-option).
+        Err(e) if query => {
+            let usage = [QUERY, COMMON].concat();
+            let text = [name.as_bytes(), b": ", e.as_bytes(), b"\n", usage.as_bytes()];
+            let _ = io::stderr().lock().write_all(&text.concat());
+            return ExitCode::from(64);
+        }
         Err(e) => return diag.usage_os(&e, 1),
     };
     let mut device = None;

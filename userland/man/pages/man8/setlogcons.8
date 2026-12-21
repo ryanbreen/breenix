@@ -16,6 +16,10 @@ Issue the log request through DEV. The destination must be allocated.
 .TP
 .B \-h, \-\-help, \-V, \-\-version
 Print usage or the version and exit.
+.SH EXIT STATUS
+A number of 256 or more is refused as "Argument is too big" with status 65,
+before any console is opened. A number above the last terminal, or any
+other failure, exits 1.
 .SH EXAMPLE
 .EX
 setlogcons 0
