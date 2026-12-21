@@ -20,7 +20,10 @@
       "argv": [
         "nosuch"
       ],
-      "source": "gnu"
+      "source": "gnu",
+      "env": {
+        "BTEST_ROOT": "1"
+      }
     }
   ],
   "provenance": "util-linux's newgrp takes GROUP [[-c] COMMAND]. The identity case changes the group, so it needs root."

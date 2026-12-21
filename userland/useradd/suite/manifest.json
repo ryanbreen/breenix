@@ -29,7 +29,10 @@
         "db/etc/passwd",
         "db/etc/group",
         "db/etc/gshadow"
-      ]
+      ],
+      "env": {
+        "BTEST_ROOT": "1"
+      }
     },
     {
       "id": "allocate",
@@ -49,7 +52,10 @@
       ],
       "tree": [
         "db/etc/passwd"
-      ]
+      ],
+      "env": {
+        "BTEST_ROOT": "1"
+      }
     },
     {
       "id": "home",
@@ -82,7 +88,10 @@
         "base"
       ],
       "fixture": "accounts",
-      "source": "gnu"
+      "source": "gnu",
+      "env": {
+        "BTEST_ROOT": "1"
+      }
     }
   ],
   "provenance": "bcapture --linux uses /work/db for the relative db prefix in the guest scratch directory."
