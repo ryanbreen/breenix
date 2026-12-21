@@ -62,7 +62,7 @@ fn filter(mut input: impl BufRead, out: &mut impl Write, opts: &Options) -> io::
     out.write_all(&opts.decode(&word))
 }
 
-fn run(args: &[OsString], out: &mut impl Write) -> io::Result<ExitCode> {
+fn run(name: &str, args: &[OsString], out: &mut impl Write) -> io::Result<ExitCode> {
     let parsed = match bu_opt::getopt_native(TABLE, args) {
         Ok(value) => value,
         Err(e) => {
@@ -97,7 +97,11 @@ fn run(args: &[OsString], out: &mut impl Write) -> io::Result<ExitCode> {
                 }
             }
             "version" => {
-                writeln!(out, "c++filt (Wonderland) {}", env!("CARGO_PKG_VERSION"))?;
+                writeln!(
+                    out,
+                    "{}",
+                    bu_diag::version_line(name, env!("CARGO_PKG_VERSION"))
+                )?;
                 return Ok(ExitCode::SUCCESS);
             }
             "help" => {
@@ -117,9 +121,17 @@ fn run(args: &[OsString], out: &mut impl Write) -> io::Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
+pub fn main(mut argv: impl Iterator<Item = OsString>) -> ExitCode {
+    let name = match argv
+        .next()
+        .as_deref()
+        .and_then(|path| std::path::Path::new(path).file_name())
+    {
+        Some(n) if n == "c++filt" => "c++filt",
+        _ => "cxxfilt",
+    };
     let mut out = io::BufWriter::new(io::stdout().lock());
-    match run(&argv.skip(1).collect::<Vec<_>>(), &mut out)
+    match run(name, &argv.collect::<Vec<_>>(), &mut out)
         .and_then(|status| out.flush().map(|_| status))
     {
         Ok(status) => status,

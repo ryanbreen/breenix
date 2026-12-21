@@ -33,12 +33,12 @@ const CRON: &[Spec] = &[
     Spec::new("version", Some('V'), Arg::Flag),
 ];
 pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
-    command("crond", argv)
+    command("crond", env!("CARGO_PKG_VERSION"), argv)
 }
-pub fn cron(argv: impl Iterator<Item = OsString>) -> ExitCode {
-    command("cron", argv)
+pub fn cron(version: &str, argv: impl Iterator<Item = OsString>) -> ExitCode {
+    command("cron", version, argv)
 }
-fn command(name: &str, argv: impl Iterator<Item = OsString>) -> ExitCode {
+fn command(name: &str, version: &str, argv: impl Iterator<Item = OsString>) -> ExitCode {
     let args: Vec<_> = argv.skip(1).collect();
     let parsed = match bu_opt::getopt_native(if name == "cron" { CRON } else { OPTIONS }, &args) {
         Ok(p) => p,
@@ -63,12 +63,7 @@ fn command(name: &str, argv: impl Iterator<Item = OsString>) -> ExitCode {
                     ),
                 )
             }
-            "version" => {
-                return bu_sys::finish(
-                    name,
-                    bu_diag::print_version(name, env!("CARGO_PKG_VERSION")),
-                )
-            }
+            "version" => return bu_sys::finish(name, bu_diag::print_version(name, version)),
             _ => (),
         }
     }

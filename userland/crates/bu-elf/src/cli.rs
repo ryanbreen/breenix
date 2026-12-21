@@ -43,6 +43,7 @@ impl<'a> Args<'a> {
 }
 pub fn run(
     name: &str,
+    version: &str,
     argv: impl Iterator<Item = OsString>,
     table: &[Spec],
     help: &str,
@@ -62,7 +63,7 @@ pub fn run(
     let result = if a.has("help") {
         writeln!(out, "{help}")
     } else if a.has("version") {
-        writeln!(out, "{name} (Wonderland) {}", env!("CARGO_PKG_VERSION"))
+        writeln!(out, "{}", bu_diag::version_line(name, version))
     } else {
         f(&a, &mut out)
     };

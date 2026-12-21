@@ -168,7 +168,7 @@ fn execute(cmd: &str, version: &str, argv: impl Iterator<Item = OsString>) -> Re
         return writeln!(std::io::stdout().lock(), "Usage: {cmd} {usage}");
     }
     if args.has("version") {
-        return writeln!(std::io::stdout().lock(), "{cmd} (Wonderland) {version}");
+        return bu_diag::print_version(cmd, version);
     }
     if args.has("info") {
         return writeln!(

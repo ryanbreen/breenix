@@ -97,11 +97,7 @@ fn run(mut args: &[OsString]) -> Result<u8> {
                     return Ok(0);
                 }
                 "version" => {
-                    writeln!(
-                        io::stdout(),
-                        "m4 (Wonderland) {}",
-                        env!("CARGO_PKG_VERSION")
-                    )?;
+                    bu_diag::print_version("m4", env!("CARGO_PKG_VERSION"))?;
                     return Ok(0);
                 }
                 "prefix-builtins" => prefix = true,

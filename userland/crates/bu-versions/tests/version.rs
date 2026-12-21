@@ -38,26 +38,64 @@ include!("version/table.rs");
 const CHILD: &str = "BU_VERSIONS_COMMAND";
 // POSIX makes test's arguments operands, so `test --version` is true and silent.
 const NO_VERSION: &[&str] = &["test"];
-// bzip2 (with its license) and dumpe2fs (with its library line) write their
-// versions to standard error, as their references do.
-const ON_STDERR: &[&str] = &["bunzip2", "bzcat", "bzip2", "dumpe2fs"];
+// The bzip2 commands, debugfs, and dumpe2fs report versions on standard error.
+const ON_STDERR: &[&str] = &["bunzip2", "bzcat", "bzip2", "debugfs", "dumpe2fs"];
 // Short options whose reference manual gives them the same meaning.
 const SHORT: &[(&str, &str)] = &[
+    ("addr2line", "-V"),
+    ("anacron", "-V"),
+    ("bits", "-V"),
+    ("c++filt", "-v"),
+    ("cfdisk", "-V"),
     ("chfn", "-V"),
     ("chsh", "-V"),
     ("clear", "-V"),
+    ("clockdiff", "-V"),
+    ("cron", "-V"),
+    ("crond", "-V"),
+    ("cronnext", "-V"),
+    ("cxxfilt", "-v"),
+    ("debugfs", "-V"),
+    ("domainname", "-V"),
     ("dosfslabel", "-V"),
     ("dumpe2fs", "-V"),
+    ("elfedit", "-v"),
+    ("fadvise", "-V"),
     ("fatlabel", "-V"),
+    ("hardlink", "-V"),
+    ("iconv", "-V"),
     ("ip", "-V"),
     ("ip", "-Version"),
+    ("ipcmk", "-V"),
+    ("isosize", "-V"),
+    ("locale", "-V"),
+    ("localedef", "-V"),
+    ("logrotate", "-V"),
+    ("lsclocks", "-V"),
     ("netstat", "-V"),
+    ("nisdomainname", "-V"),
+    ("nm", "-V"),
+    ("objcopy", "-V"),
+    ("objdump", "-V"),
+    ("prlimit", "-V"),
     ("ps", "-V"),
+    ("ranlib", "-V"),
+    ("ranlib", "-v"),
+    ("readelf", "-v"),
+    ("red", "-V"),
     ("reset", "-V"),
     ("resize", "-v"),
     ("route", "-V"),
     ("setfont", "-V"),
+    ("setpgid", "-V"),
+    ("size", "-V"),
+    ("size", "-v"),
+    ("socat", "-V"),
     ("ss", "-V"),
+    ("strip", "-V"),
+    ("switch_root", "-V"),
+    ("tracepath", "-V"),
+    ("ypdomainname", "-V"),
 ];
 // Members that build no installed command.
 const NOT_INSTALLED: &[&str] = &["demos"];

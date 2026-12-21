@@ -10,7 +10,12 @@ mod undo;
 fn flag(p: &Parsed<'_>, name: &str) -> bool {
     p.options.iter().any(|o| o.name == name)
 }
-pub(super) fn run(name: &str, args: &[OsString], out: &mut impl Write) -> Result<()> {
+pub(super) fn run(
+    name: &str,
+    version_line: &str,
+    args: &[OsString],
+    out: &mut impl Write,
+) -> Result<()> {
     let (usage,flags,values)=match name {
         "debugfs"=>("[-w] [-R REQUEST | -f SCRIPT] [-z LOG] IMAGE\nInspect inodes and directories, or edit image metadata with -w.","Vwcn","bRfz"),
         "resize2fs"=>("[-fFpMP] [-S STRIDE] [-z LOG] IMAGE [BLOCKS]\nResize an offline filesystem or estimate its minimum with -P.","fFpMP","Sz"),
@@ -24,7 +29,7 @@ pub(super) fn run(name: &str, args: &[OsString], out: &mut impl Write) -> Result
     {
         return writeln!(out, "Usage: {name} {usage}");
     }
-    if name != "e2undo" {
+    if !matches!(name, "e2undo" | "debugfs") {
         writeln!(io::stderr(), "{name} {VERSION}")?;
     }
     let short = |keys: &'static str, arg: Arg| {
@@ -36,8 +41,14 @@ pub(super) fn run(name: &str, args: &[OsString], out: &mut impl Write) -> Result
         .collect();
     let p = bu_opt::getopt_native(&specs, args)
         .map_err(|_| Error::other("invalid or unsupported option"))?;
-    if name == "debugfs" && flag(&p, "V") {
-        return writeln!(io::stderr(), "Using EXT2FS Library version 1.47.2");
+    if name == "debugfs" {
+        if flag(&p, "V") {
+            return writeln!(
+                io::stderr(),
+                "{version_line}\nUsing EXT2FS Library version 1.47.2"
+            );
+        }
+        writeln!(io::stderr(), "{name} {VERSION}")?;
     }
     if name == "e2undo" {
         return undo::replay(&p, out);

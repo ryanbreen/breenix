@@ -3,6 +3,7 @@ use std::{ffi::OsString, io::Write, process::ExitCode};
 pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     run(
         "readelf",
+        env!("CARGO_PKG_VERSION"),
         argv,
         &[
             Spec::new("file-header", Some('h'), Arg::Flag),

@@ -28,8 +28,8 @@ pub fn admin(name: &str, version: &str, mut argv: impl Iterator<Item = OsString>
     let line = bu_diag::version_line(shown, version);
     let mut args = argv.collect::<Vec<_>>();
     if args.len() == 1 && args[0] == "--version" {
-        // dumpe2fs reports its version with -V, on standard error.
-        if name == "dumpe2fs" {
+        // These commands report their version with -V, on standard error.
+        if matches!(name, "dumpe2fs" | "debugfs") {
             args[0] = "-V".into();
         } else {
             return if writeln!(out, "{line}").and_then(|_| out.flush()).is_ok() {
@@ -53,7 +53,7 @@ pub fn admin(name: &str, version: &str, mut argv: impl Iterator<Item = OsString>
 
 fn run(name: &str, version_line: &str, args: &[OsString], out: &mut impl Write) -> Result<()> {
     if matches!(name, "debugfs" | "resize2fs" | "e2image" | "e2undo") {
-        return repair::run(name, args, out);
+        return repair::run(name, version_line, args, out);
     }
     let (usage, flags, values) = match name {
         "tune2fs" => (

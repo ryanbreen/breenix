@@ -1,8 +1,7 @@
 """Regenerate the version check's manifest and command table from bu's.
 
-bu's dispatch table already names every installed command and its entry; the
-commands outside the portable core are in it for the guest only. Check those
-wherever the host can run them, including the standalone commands outside bu.
+Use bu's dispatch table for the installed names and entry points it handles.
+Check guest entries and standalone commands wherever the host can run them.
 Run with --check to compare instead of writing.
 """
 import importlib.util
