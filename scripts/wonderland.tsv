@@ -38,7 +38,6 @@ moves	docs/portable/	building, testing, and releasing the portable userland
 moves	docs/shell-acid/	the shell acid battery's notes
 moves	scripts/release-page.py	the release page
 moves	scripts/release_records.py	the saved replay and acid records
-moves	scripts/gen-unicode-tables.py	the Unicode tables from userland/data/unicode
 moves	scripts/shell-acid.py	runs the shell acid battery against psh
 moves	scripts/freebsd-chroot-jail.sh	the FreeBSD replay jail that docs/portable/freebsd-vm.md sets up
 moves	scripts/freebsd-seed.py	seeds the FreeBSD replay VM
