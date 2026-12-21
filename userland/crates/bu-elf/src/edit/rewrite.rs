@@ -95,14 +95,18 @@ fn symbols(
             || (kind == 3 && args.has("keep-section-symbols"))
             || (kind == 4 && args.has("keep-file-symbols"));
         let unneeded = args.has("strip-unneeded");
+        let mapping = elf.machine == 183 && binding == 0 && kind == 0 && sym.mapping();
         let remove = all
             || args.matches("strip-symbol", name)
             || (kind == 4 && args.has("strip-debug"))
             || (!needed[i]
                 && (args.matches("strip-unneeded-symbol", name)
-                    || (unneeded && (elf.kind != 1 || binding == 0 || sym.shndx == 0))
+                    || (kind == 3 && args.has("strip-debug"))
+                    || (unneeded
+                        && !mapping
+                        && (elf.kind != 1 || binding == 0 || sym.shndx == 0))
                     || (binding == 0
-                        && (args.has("discard-all")
+                        && ((args.has("discard-all") && !mapping && !matches!(kind, 3 | 4))
                             || (args.has("discard-locals") && name.starts_with(b".L"))))));
         if i > 0 && ((sym.shndx != 0 && section == 0) || (remove && !keep)) {
             if needed[i] {
@@ -565,7 +569,10 @@ pub(super) fn transform(elf: &Elf, args: &Args, strip: bool) -> Result<Vec<u8>> 
         .iter()
         .any(|k| args.has(k));
     let all = implicit || args.has("strip-all") || args.has("strip-section-headers");
-    let debug = all || args.has("strip-debug") || args.has("strip-unneeded");
+    let debug = all
+        || args.has("strip-debug")
+        || args.has("strip-unneeded")
+        || (strip && args.has("discard-all"));
     let mut out = plan(elf, args, all, debug)?;
     if args.get("output-target") == Some(b"binary") {
         return binary(elf, &out, args);
