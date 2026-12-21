@@ -260,9 +260,28 @@ fn read_file(root: &Path, name: &str, mode: u32) -> Result<String> {
     String::from_utf8(read_bytes(root, name, mode)?).map_err(|e| e.to_string())
 }
 
+/// Whether a password file may be read as it stands. Distributions give
+/// shadow(5) and gshadow(5) to a `shadow` group with mode 0640, so for these
+/// two a read accepts any group that can only read, beside the 0600 that
+/// Breenix writes. The owner, the type, the single link, and the absence of
+/// any write, execute, or other-user bit stay required. Writers and every
+/// other file keep the exact check.
+pub(crate) fn readable_secret(name: &str, mode: u32, m: &fs::Metadata, owner: u32) -> bool {
+    matches!(name, "shadow" | "gshadow")
+        && mode == 0o600
+        && m.is_file()
+        && m.nlink() == 1
+        && m.uid() == owner
+        && m.mode() & 0o7777 & !0o640 == 0
+        && m.mode() & 0o400 != 0
+}
+
 fn read_bytes(root: &Path, name: &str, mode: u32) -> Result<Vec<u8>> {
     let path = root.join("etc").join(name);
-    let m = checked(&path, false, mode)?;
+    let m = match io(fs::symlink_metadata(&path)) {
+        Ok(m) if readable_secret(name, mode, &m, owner()) => m,
+        _ => checked(&path, false, mode)?,
+    };
     if m.len() > MAX_DATABASE {
         return Err("account database too large".into());
     }
