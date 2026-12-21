@@ -458,6 +458,16 @@ openvt = { path = "../../openvt" }
 setfont = { path = "../../setfont" }
 setkeycodes = { path = "../../setkeycodes" }
 showkey = { path = "../../showkey" }
+crond = { path = "../../crond" }
+crontab = { path = "../../crontab" }
+start-stop-daemon = { path = "../../start-stop-daemon" }
+shutdown = { path = "../../shutdown" }
+reboot = { path = "../../reboot" }
+halt = { path = "../../halt" }
+poweroff = { path = "../../poweroff" }
+killall5 = { path = "../../killall5" }
+watchdog = { path = "../../watchdog" }
+runlevel = { path = "../../runlevel" }
 [target.'cfg(target_os = "breenix")'.dependencies]
 fadvise = { path = "../../fadvise" }
 ipcmk = { path = "../../ipcmk" }
@@ -468,9 +478,6 @@ telinit = { path = "../../telinit" }
 cron = { path = "../../cron" }
 telnetd = { path = "../../telnetd" }
 ftpd = { path = "../../ftpd" }
-crond = { path = "../../crond" }
-crontab = { path = "../../crontab" }
-start-stop-daemon = { path = "../../start-stop-daemon" }
 iostat = { path = "../../iostat" }
 pidstat = { path = "../../pidstat" }
 sa1 = { path = "../../sa1" }
@@ -479,13 +486,6 @@ sadc = { path = "../../sadc" }
 sadf = { path = "../../sadf" }
 sar = { path = "../../sar" }
 mpstat = { path = "../../mpstat" }
-shutdown = { path = "../../shutdown" }
-reboot = { path = "../../reboot" }
-halt = { path = "../../halt" }
-poweroff = { path = "../../poweroff" }
-killall5 = { path = "../../killall5" }
-watchdog = { path = "../../watchdog" }
-runlevel = { path = "../../runlevel" }
 expiry = { path = "../../expiry" }
 lslogins = { path = "../../lslogins" }
 logoutd = { path = "../../logoutd" }

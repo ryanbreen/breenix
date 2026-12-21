@@ -10,6 +10,7 @@ bu-diag = { path = "../crates/bu-diag" }
 bu-initctl = { path = "../crates/bu-initctl" }
 bu-sys = { path = "../crates/bu-sys" }
 bu-utmp = { path = "../crates/bu-utmp" }
+wall = { path = "../wall" }
 
 [lints]
 workspace = true

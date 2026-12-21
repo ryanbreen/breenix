@@ -4,7 +4,7 @@
       "path": "local.conf",
       "kind": "file",
       "mode": "0600",
-      "text": "watchdog-device = missing-device\ninterval = 10\nwatchdog-timeout = 1\n"
+      "text": "watchdog-device = missing-device\ninterval = 2\nwatchdog-timeout = 5\n"
     }
   ]
 }

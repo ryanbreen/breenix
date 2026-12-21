@@ -101,6 +101,9 @@ e2fsck,fsck-ext2,fsck.ext2	-f -y -n -p	-f -y -n -p -a -b: -B: -c -C: -d -D -E: -
 #witness	ypdomainname	-F	missing	-v	-F	absent
 #witness	shutdown	-c	cancel	-c
 #witness	watchdog	-F	foreground	-F	-c	null.conf
+#witness	watchdog	-t	interval-config	-c	/dev/null	-t	5
+#witness	watchdog	-T	timeout	-T	4	-t	5
+#witness	crontab	-u	privileged-user	-u	root	-l
 #witness	getopt	-n	name	-n	demo	-o	a	--	-z
 #witness	install	-g	group-denied	-d	-g	1	new
 #witness	install	-o	owner-denied	-o	0	src/f	new
@@ -360,7 +363,7 @@ reboot	-f -p	-f -p -w -d -n -i -h
 halt	-f -p	-f -p -w -d -n -i -h
 poweroff	-f -p	-f -p -w -d -n -i -h
 killall5	-15 -o	-15 -o:
-watchdog	-t -T -F	-t:,--interval: -T:,--watchdog-timeout: -F,--foreground
+watchdog	-t -T -F	-t: -T -F,--foreground
 lslocks	-p -o	-p:,--pid: -o:,--output: -b,--bytes -i,--noinaccessible -n,--noheadings -r,--raw -u,--notruncate --output-all
 slabtop	-o -s	-o,--once -s:,--sort: -d:,--delay: --human -h,--help -V,--version
 fallocate	-l -d -p -o	-l:,--length: -d,--dig-holes -p,--punch-hole -o:,--offset: -n,--keep-size -z,--zero-range -c,--collapse-range -i,--insert-range
