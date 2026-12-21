@@ -20,6 +20,8 @@
       "id": "own",
       "argv": [],
       "source": "gnu"
-    }
+    },
+    {"id": "missing", "argv": ["absent.zip"], "source": "gnu"},
+    {"id": "damaged", "argv": [], "source": "gnu"}
   ]
 }

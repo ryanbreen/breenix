@@ -39,6 +39,8 @@
         "2"
       ],
       "source": "gnu"
-    }
+    },
+    {"id": "missing", "argv": ["absent"], "source": "gnu"},
+    {"id": "missing-bytes", "argv": [{"hex": "61ff62"}], "source": "gnu"}
   ]
 }

@@ -35,6 +35,7 @@
       ],
       "source": "gnu",
       "fixture": "split"
-    }
+    },
+    {"id": "no-dir", "argv": ["-n", "1024", "-b", "absent", "files.zip"], "source": "gnu", "fixture": "split"}
   ]
 }

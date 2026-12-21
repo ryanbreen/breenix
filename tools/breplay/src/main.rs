@@ -159,7 +159,7 @@ fn helpers(program: &str, case: &Case) -> Vec<&'static str> {
         ("split", "filter" | "verbose-filter") => names.push("cat"),
         ("zcmp", _) => names.push("cmp"),
         ("zdiff", _) => names.push("diff"),
-        ("zstdless", _) => names.push("less"),
+        ("zstdless", _) => names.extend(["less", "zstd"]),
         ("zstdgrep" | "zgrep" | "zegrep" | "zfgrep", _) | ("zmore", "pager") => names.push("grep"),
         ("zless", _) => names.extend(["less", "gzip"]),
         ("zmore", _) => names.push("more"),
@@ -211,7 +211,7 @@ fn shell(program: &str, case: &Case) -> bool {
                 .argv
                 .iter()
                 .any(|a| a.as_bytes().starts_with(b"--filter=")),
-            "zless" => true,
+            "zless" | "zstdless" => true,
             // The fixture editors are shell scripts.
             "vipw" | "vigr" => true,
             "env" | "xargs" => case.argv.iter().any(|a| a == "/bin/sh"),

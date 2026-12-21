@@ -7,7 +7,6 @@ publish.workspace = true
 
 [dependencies]
 bu-diag = { path = "../crates/bu-diag" }
-bu-zstd = { path = "../crates/bu-zstd" }
 
 [lints]
 workspace = true
