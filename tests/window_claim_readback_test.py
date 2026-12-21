@@ -28,7 +28,7 @@ pub mod spin {
         pub fn call_once(&self, f: impl FnOnce() -> T) -> &T { self.0.get_or_init(f) }
     }
 }
-pub mod breengel_abi { pub mod errno { pub const ENOMEM: i32=12; pub const EINVAL: i32=22; pub const EFAULT: i32=14; pub const EAGAIN: i32=11; } }
+pub mod breengel_abi { pub mod errno { pub const EPERM: i32=1; pub const ENOMEM: i32=12; pub const EINVAL: i32=22; pub const EFAULT: i32=14; pub const EAGAIN: i32=11; } }
 pub mod errno { #[derive(Debug, PartialEq)] pub enum Errno { EAGAIN, EINTR, ETIMEDOUT } }
 pub mod error { #[derive(Debug, PartialEq)] pub enum Error { Os(super::errno::Errno) } }
 pub struct WaitQueueHead(AtomicUsize);
@@ -41,7 +41,7 @@ impl WaitQueueHead {
     }
 }
 pub mod ipc {
-    pub mod poll { pub mod events { pub const POLLIN: i16=1; } }
+    pub mod poll { pub mod events { pub const POLLIN: i16=1; pub const POLLHUP: i16=16; } }
     pub mod object { pub trait IpcFile {
         fn as_any(&self) -> &dyn core::any::Any;
         fn fill_stat(&self, st: &mut crate::syscall::fs::Stat);
@@ -55,6 +55,10 @@ pub mod syscall {
     pub mod userptr { pub fn copy_to_user(dst: *mut u64, src: &u64) -> Result<(),u64> {
         unsafe { dst.write(*src); } Ok(())
     } }
+}
+pub mod readers {
+    pub fn grant_ended() {}
+    pub fn grant_live(_: u64) -> bool { false }
 }
 pub mod events { use super::*; @DESCRIPTOR@ }
 #[derive(Clone, Copy)] pub struct Held { pub first_serial: u64 }
@@ -143,7 +147,7 @@ pub mod window {
     }
     pub fn call<T>(op: u32, _: &mut T) -> Result<u64,error::Error> {
         match op {
-            abi::op::PRESENTATION_FD => { *FILE.lock().unwrap()=Some(events::PresentationFile::new().unwrap()); Ok(7) }
+            abi::op::PRESENTATION_FD => { *FILE.lock().unwrap()=Some(events::PresentationFile::new(0).unwrap()); Ok(7) }
             abi::op::SCANOUT_READBACK => {
                 CALLS.fetch_add(1,Ordering::SeqCst);
                 match observe() {

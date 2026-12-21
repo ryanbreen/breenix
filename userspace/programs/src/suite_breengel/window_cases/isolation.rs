@@ -45,11 +45,12 @@ pub(crate) const ISOLATION: &[Case] = &[
     pictured!("seat-unowned-refused", "A process that does not own the seat is refused the display take-over, the first mode set, the compositor claim, the input event reader, and sound", seat_unowned_refused),
     pictured!("seat-owner-admitted", "The seat's owner takes the display, sets the first mode, claims the compositor, opens the input event reader, and reaches sound", seat_owner_admitted),
     pictured!("seat-assign-revokes", "Reassigning the seat ends the old owner's claim, pops its display ownership, ends its input reader, and refuses its next sound write", seat_assign_revokes),
+    pictured!("seat-assign-unmaps", "Reassigning the seat takes back the old compositor's tree mappings of other windows, whose reads then fault, and refuses its presentation descriptor", seat_assign_unmaps),
     pictured!("seat-assign-root-only", "Only root assigns the seat or changes its owner and mode, and its mode decides who opens it", seat_assign_root_only),
     pictured!("window-owner-uid", "LIST reports each window's owner uid", window_owner_uid),
 ];
 
-use super::seat::{seat_assign_revokes, seat_assign_root_only, seat_owner_admitted, seat_unowned_refused, window_owner_uid};
+use super::seat::{seat_assign_revokes, seat_assign_root_only, seat_assign_unmaps, seat_owner_admitted, seat_unowned_refused, window_owner_uid};
 
 // ---------------------------------------------------------------------------------------
 // isolation: window authority & EFAULT safety (contract sections 17.4 to 17.6, 21, 22)
