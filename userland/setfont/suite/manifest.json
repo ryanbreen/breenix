@@ -121,6 +121,7 @@
         "BTEST_CONSOLE": "display"
       },
       "timeout_ms": 10000
-    }
+    },
+    {"id": "not-console", "argv": ["-C", "/dev/null"], "source": "gnu", "env": {"BTEST_ROOT": "1"}}
   ]
 }

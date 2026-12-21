@@ -9,7 +9,6 @@ publish.workspace = true
 bu-run = { path = "../crates/bu-run" }
 bu-sys = { path = "../crates/bu-sys" }
 bu-vt = { path = "../crates/bu-vt" }
-libbreenix = { workspace = true }
 
 [lints]
 workspace = true

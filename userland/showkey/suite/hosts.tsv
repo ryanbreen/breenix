@@ -1,0 +1,7 @@
+keys	unsupported	keyboard
+scan	unsupported	keyboard
+ascii	unsupported	keyboard
+no-console	run	unprivileged
+ascii-no-terminal	run	unprivileged
+ascii-pipe	run	unprivileged
+ascii-no-terminal	stderr	macos

@@ -1,0 +1,3 @@
+long	unsupported	console
+compose	unsupported	keyboard
+not-console	run	unprivileged

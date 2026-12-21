@@ -66,59 +66,9 @@
     {"id": "snice", "argv": ["snice", "--version"], "source": "manual"},
     {"id": "skill", "argv": ["skill", "--version"], "source": "manual"},
     {
-      "id": "chvt",
-      "argv": [
-        "chvt",
-        "zzz"
-      ],
-      "source": "manual"
-    },
-    {
-      "id": "deallocvt",
-      "argv": [
-        "deallocvt",
-        "zzz"
-      ],
-      "source": "manual"
-    },
-    {
-      "id": "dumpkeys",
-      "argv": [
-        "dumpkeys",
-        "-C",
-        "absent"
-      ],
-      "source": "manual"
-    },
-    {
-      "id": "fbset",
-      "argv": [
-        "fbset",
-        "zzz"
-      ],
-      "source": "manual"
-    },
-    {
-      "id": "fgconsole",
-      "argv": [
-        "fgconsole",
-        "zzz"
-      ],
-      "source": "manual"
-    },
-    {
       "id": "fuser",
       "argv": [
         "fuser",
-        "absent"
-      ],
-      "source": "manual"
-    },
-    {
-      "id": "kbd-mode",
-      "argv": [
-        "kbd_mode",
-        "-C",
         "absent"
       ],
       "source": "manual"
@@ -133,26 +83,10 @@
       "source": "manual"
     },
     {
-      "id": "loadkeys",
-      "argv": [
-        "loadkeys",
-        "absent"
-      ],
-      "source": "manual"
-    },
-    {
       "id": "lsof",
       "argv": [
         "lsof",
         "absent"
-      ],
-      "source": "manual"
-    },
-    {
-      "id": "openvt",
-      "argv": [
-        "openvt",
-        "--version"
       ],
       "source": "manual"
     },
@@ -217,29 +151,6 @@
       "argv": [
         "pwdx",
         "zzz"
-      ],
-      "source": "manual"
-    },
-    {
-      "id": "setfont",
-      "argv": [
-        "setfont",
-        "absent"
-      ],
-      "source": "manual"
-    },
-    {
-      "id": "setkeycodes",
-      "argv": [
-        "setkeycodes",
-        "1"
-      ],
-      "source": "manual"
-    },
-    {
-      "id": "showkey",
-      "argv": [
-        "showkey"
       ],
       "source": "manual"
     },
