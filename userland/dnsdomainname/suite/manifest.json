@@ -8,14 +8,20 @@
       "argv": [
         "invalid-name"
       ],
-      "source": "manual"
+      "source": "manual",
+      "env": {
+        "BTEST_ROOT": "1"
+      }
     },
     {
       "id": "short",
       "argv": [
         "-s"
       ],
-      "source": "manual"
+      "source": "manual",
+      "env": {
+        "BTEST_ROOT": "1"
+      }
     },
     {
       "id": "fqdn",
