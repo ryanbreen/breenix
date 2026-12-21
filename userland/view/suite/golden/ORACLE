@@ -1,2 +1,4 @@
 readonly	sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a7099568c76ea2a view	vim 2:9.1.1230-2+deb13u2
 named	sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a7099568c76ea2a view	vim 2:9.1.1230-2+deb13u2
+script-missing	sha256:858f19de7ba66cbfe72ef9e3bec20416ec394a537e4e6c96276529de747850ec view	vim 2:9.1.1230-2+deb13u2
+scriptout-missing	sha256:858f19de7ba66cbfe72ef9e3bec20416ec394a537e4e6c96276529de747850ec view	vim 2:9.1.1230-2+deb13u2

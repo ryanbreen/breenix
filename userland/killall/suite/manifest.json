@@ -96,6 +96,19 @@
       "env": {
         "BTEST_PROCESS": "9"
       }
+    },
+    {
+      "id": "wait",
+      "argv": [
+        "-w",
+        "-s",
+        "KILL",
+        "{name}"
+      ],
+      "source": "gnu",
+      "env": {
+        "BTEST_PROCESS": "9"
+      }
     }
   ]
 }

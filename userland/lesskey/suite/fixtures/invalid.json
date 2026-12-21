@@ -1,0 +1,9 @@
+{
+  "entries": [
+    {
+      "kind": "file",
+      "path": "doc",
+      "text": "one\ntwo\n"
+    }
+  ]
+}

@@ -238,6 +238,14 @@
           "exit": true
         }
       ]
-    }
+    },
+    {"id": "script-missing", "argv": ["-s", "absent"], "source": "gnu"},
+    {"id": "script-missing-bytes", "argv": ["-s", {"hex": "61ff62"}], "source": "gnu"},
+    {"id": "scriptout-missing", "argv": ["-W", "absent/x"], "source": "gnu"},
+    {"id": "scriptout-append-missing", "argv": ["-w", "absent/x"], "source": "gnu"},
+    {"id": "script-in", "argv": ["-s", "keys", "doc"], "fixture": "script", "source": "gnu", "env": {"TERM": "xterm", "VIMINIT": "set nocompatible"}, "steps": [{"wait": "two", "row": 1, "col": 1}, {"send": ":q!"}, {"wait": ":q!", "row": 24, "col": 1}, {"screen": true}, {"send": "\r"}, {"exit": true}]},
+    {"id": "window-long", "argv": ["--window=rec"], "fixture": "record", "source": "manual", "tree": ["rec"]},
+    {"id": "scriptout-again", "argv": ["-W", "one", "-W", "rec"], "fixture": "record", "source": "gnu", "tree": ["one", "rec"]},
+    {"id": "scriptout-joined", "argv": ["-Wrec"], "fixture": "record", "source": "manual", "tree": ["rec"]}
   ]
 }

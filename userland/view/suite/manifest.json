@@ -23,6 +23,8 @@
         {"send": "\r:q!\r"},
         {"exit": true}
       ]
-    }
+    },
+    {"id": "script-missing", "argv": ["-s", "absent"], "source": "gnu"},
+    {"id": "scriptout-missing", "argv": ["-W", "absent/x"], "source": "gnu"}
   ]
 }

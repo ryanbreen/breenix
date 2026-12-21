@@ -228,10 +228,13 @@ fn lookup_with_dns(
     let mut status = 0;
     for &key in keys {
         let mut found = false;
+        // A hosts name keeps scanning after a match; a hosts address and the
+        // keys of the other databases stop at the first matching line.
+        let every = db == "hosts" && bu_inet::parse_ip(key).is_none();
         for line in lines.clone() {
             if print_record(db, line, Some(key), out)? {
                 found = true;
-                if db != "hosts" {
+                if !every {
                     break;
                 }
             }
@@ -424,6 +427,16 @@ mod tests {
             out,
             format!("net                   {address} alias\n").as_bytes()
         );
+    }
+    #[test]
+    fn host_addresses_stop_at_the_first_line_and_names_collect_all() {
+        let data = b"127.0.0.1 localhost\n127.0.0.2 a\n127.0.0.1 other\n127.0.0.3 a\n";
+        let mut out = Vec::new();
+        assert_eq!(lookup("hosts", data, &[b"127.0.0.1"], &mut out).unwrap(), 0);
+        assert_eq!(out, b"127.0.0.1       localhost\n");
+        out.clear();
+        assert_eq!(lookup("hosts", data, &[b"a"], &mut out).unwrap(), 0);
+        assert_eq!(out, b"127.0.0.2       a\n127.0.0.3       a\n");
     }
     #[test]
     fn keys_in_order_including_misses_and_raw_bytes() {

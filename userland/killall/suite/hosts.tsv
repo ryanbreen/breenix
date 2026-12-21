@@ -1,12 +1,5 @@
-send	linux-unsupported	host lacks the facility
-send	macos-unsupported	host lacks the facility
 send	freebsd-unsupported	host lacks the facility
-regexp	linux-unsupported	host lacks the facility
-regexp	macos-unsupported	host lacks the facility
 regexp	freebsd-unsupported	host lacks the facility
-decline	linux-unsupported	host lacks the facility
-decline	macos-unsupported	host lacks the facility
 decline	freebsd-unsupported	host lacks the facility
-ask	linux-unsupported	host lacks the facility
-ask	macos-unsupported	host lacks the facility
 ask	freebsd-unsupported	host lacks the facility
+wait	freebsd-unsupported	host lacks the facility

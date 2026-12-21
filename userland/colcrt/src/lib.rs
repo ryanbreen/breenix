@@ -155,25 +155,33 @@ fn run(argv: impl Iterator<Item = OsString>) -> io::Result<()> {
                     hide = true;
                     continue;
                 }
-                b"-h" | b"--help" => {
-                    return writeln!(
-                        io::stdout(),
-                        "Usage: colcrt [-2] [-] [file ...]
-Show half-line text on separate rows. Use - to omit underlining and -2 to retain empty rows."
-                    )
-                }
-                b"-V" | b"--version" => {
-                    return writeln!(
-                        io::stdout(),
-                        "{}",
-                        bu_diag::version_line("colcrt", env!("CARGO_PKG_VERSION"))
-                    )
-                }
+                b"-h" | b"--help" => return help(),
+                b"-V" | b"--version" => return version(),
                 b"--" => {
                     operands = true;
                     continue;
                 }
-                [b'-', ..] => return Err(io::Error::other("unknown option")),
+                [b'-', b'-', ..] => {
+                    return Err(usage(&[
+                        b"unrecognized option '",
+                        a.as_encoded_bytes(),
+                        b"'",
+                    ]))
+                }
+                [b'-', flags @ ..] => {
+                    // Grouped short options, as getopt reads them.
+                    if let Some(&bad) = flags.iter().find(|f| !b"2hV".contains(f)) {
+                        return Err(usage(&[b"invalid option -- '", &[bad], b"'"]));
+                    }
+                    for flag in flags {
+                        match flag {
+                            b'2' => all = true,
+                            b'h' => return help(),
+                            _ => return version(),
+                        }
+                    }
+                    continue;
+                }
                 _ => (),
             }
         }
@@ -184,13 +192,61 @@ Show half-line text on separate rows. Use - to omit underlining and -2 to retain
         filter(io::stdin().lock(), all, hide, &mut out)?
     }
     for file in files {
-        filter(std::fs::File::open(file)?, all, hide, &mut out)?
+        let input = std::fs::File::open(&file).map_err(|e| {
+            Failure(
+                [
+                    b"cannot open ",
+                    file.as_encoded_bytes(),
+                    b": ",
+                    bu_diag::file_error(&e).as_bytes(),
+                ]
+                .concat(),
+            )
+        });
+        filter(input.map_err(io::Error::other)?, all, hide, &mut out)?
     }
     out.flush()
 }
+fn help() -> io::Result<()> {
+    writeln!(
+        io::stdout(),
+        "Usage: colcrt [-2] [-] [file ...]
+Show half-line text on separate rows. Use - to omit underlining and -2 to retain empty rows."
+    )
+}
+fn version() -> io::Result<()> {
+    writeln!(
+        io::stdout(),
+        "{}",
+        bu_diag::version_line("colcrt", env!("CARGO_PKG_VERSION"))
+    )
+}
+/// A diagnostic in the operand's own bytes, which need not be UTF-8.
+#[derive(Debug)]
+struct Failure(Vec<u8>);
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0.diagnostic())
+    }
+}
+impl std::error::Error for Failure {}
+fn usage(pieces: &[&[u8]]) -> io::Error {
+    let mut text = pieces.concat();
+    text.extend_from_slice(b"\nTry 'colcrt --help' for more information.");
+    io::Error::other(Failure(text))
+}
 pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     if let Err(e) = run(argv) {
-        eprintln!("colcrt: {e}");
+        let mut err = io::stderr().lock();
+        let _ = err.write_all(b"colcrt: ");
+        let _ = match e
+            .get_ref()
+            .and_then(|inner| inner.downcast_ref::<Failure>())
+        {
+            Some(Failure(bytes)) => err.write_all(bytes),
+            None => write!(err, "{}", bu_diag::file_error(&e)),
+        };
+        let _ = err.write_all(b"\n");
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS

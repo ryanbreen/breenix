@@ -1,6 +1,2 @@
-select	linux-unsupported	host lacks the facility
-select	macos-unsupported	host lacks the facility
 select	freebsd-unsupported	host lacks the facility
-change	linux-unsupported	host lacks the facility
-change	macos-unsupported	host lacks the facility
 change	freebsd-unsupported	host lacks the facility

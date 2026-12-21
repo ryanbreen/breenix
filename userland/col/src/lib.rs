@@ -54,14 +54,20 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
             "spaces" => page.spaces = true,
             "pass" => pass = true,
             "lines" => {
-                let Some(n) = o
-                    .value
-                    .unwrap()
+                let value = o.value.unwrap();
+                let Some(n) = value
                     .to_str()
                     .and_then(|s| s.parse::<i32>().ok())
                     .filter(|n| *n > 0)
                 else {
-                    return diag.error("invalid line count", 1);
+                    // The value keeps its bytes, as the reference prints them.
+                    use std::os::unix::ffi::OsStrExt;
+                    let mut err = std::io::stderr().lock();
+                    let _ = err
+                        .write_all(b"col: bad -l argument: '")
+                        .and_then(|_| err.write_all(value.as_bytes()))
+                        .and_then(|_| err.write_all(b"'\n"));
+                    return ExitCode::FAILURE;
                 };
                 limit = i64::from(n) * 2;
             }
@@ -69,7 +75,7 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
         }
     }
     if !parsed.operands.is_empty() {
-        return diag.usage("unexpected operand", 1);
+        return diag.usage("bad usage", 1);
     }
     diag.finish(
         bu_io::stdout(|out| {

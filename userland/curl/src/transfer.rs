@@ -395,12 +395,32 @@ fn report(mut format: &[u8], url: &Url, info: &Report) -> Result<()> {
     }
     io::stdout().write_all(&out).map_err(|_| WRITE)
 }
+/// Error 22 names the HTTP status that ended the transfer.
+const HTTP_ERROR: &str = "The requested URL returned error: ";
+/// Fetch one URL. The message of an error is ready to print.
 pub(super) fn fetch(
+    opts: &Options,
+    raw: &[u8],
+    dest: Option<Option<&OsStr>>,
+    body: Option<&[u8]>,
+    dump: &mut Option<Box<dyn Write>>,
+) -> std::result::Result<(), (u8, String)> {
+    let mut status = 0;
+    transfer(opts, raw, dest, body, dump, &mut status).map_err(|(code, msg)| {
+        if msg == HTTP_ERROR {
+            (code, format!("{msg}{status}"))
+        } else {
+            (code, msg.to_string())
+        }
+    })
+}
+fn transfer(
     opts: &Options,
     raw: &[u8],
     dest: Option<Option<&OsStr>>,
     mut body: Option<&[u8]>,
     dump: &mut Option<Box<dyn Write>>,
+    last_status: &mut u16,
 ) -> Result<()> {
     let start = Instant::now();
     let deadline = duration(opts.get("max-time"))?
@@ -535,7 +555,7 @@ pub(super) fn fetch(
                 }
             }
 
-            let http_error = (22, "The requested URL returned an error");
+            let http_error = (22, HTTP_ERROR);
             if offset > 0 && status == 416 && check_range(&reply, offset).is_ok() {
                 // The requested range starts at EOF. Discard any error body.
                 return (resume_offset(opts, path)? == offset)
@@ -564,6 +584,7 @@ pub(super) fn fetch(
             };
         }
     })();
+    *last_status = info.status;
     if let Some(format) = opts.get("write-out") {
         info.elapsed = start.elapsed();
         info.exitcode = result.as_ref().err().map_or(0, |e| e.0);

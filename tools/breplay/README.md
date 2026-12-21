@@ -80,6 +80,13 @@ The split filters and zless preprocessor use the shell. The which suite
 looks up executable metadata without launching the named programs. It
 uses the command's default search path unless the fixture supplies PATH.
 
+On Linux and macOS, process selectors use btest's two named workers.
+Each has a private executable, an acknowledgement pipe, and an exit pipe.
+The host supplies its own account and root ancestor for guest-specific
+fields. Commands that can change a worker require a reviewed argument
+sequence. On Linux, commands that inspect protected proc records inherit
+the same Landlock domain as their workers from a dedicated case thread.
+
 The `kill` and `renice` fixtures substitute the PID of a sandboxed `cat` reading from
 a private pipe. After the command exits, the runner requires the specified
 signal or a live child that exits successfully on EOF. On macOS and FreeBSD the nested
@@ -181,6 +188,10 @@ there prints and trims the node name.
 Apple's `-f` prints the node name, and Debian's prints the resolver's name.
 The macOS profile lets this suite read `/etc/hosts` and reach the system
 resolver. On Linux it can read `/etc/hosts`.
+getent's `loopback` case reads `/etc/hosts` on both hosts, because
+`-s files` looks up the address there. nc's `listen` case may bind and
+accept on its loopback port under the macOS profile; the client that drives
+it waits for nc's `Listening on` line before it connects.
 
 `{uname:s}` and the fields `n`, `r`, `v`, and `m` in an expected stdout are
 filled in from the host's uname(1). btest fills them from uname(2).

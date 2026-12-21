@@ -4,7 +4,7 @@ use bu_screen::{Decoder, Input, InputMode, Key, Prompt, Screen, Terminal};
 use std::{
     ffi::OsString,
     fs::File,
-    io,
+    io::{self, Write},
     os::fd::AsFd,
     process::ExitCode,
     time::{Duration, Instant},
@@ -365,22 +365,70 @@ fn run(argv: impl Iterator<Item = OsString>) -> io::Result<()> {
             return Ok(());
         }
         Some(b"--") => file = args.next(),
+        // The reference's sector, maximize, line length and color options
+        // are refused with its usage line, like any other option.
+        Some([b'-', _, ..]) => return Err(io::Error::other(Usage)),
         _ => (),
     }
-    let path = file
-        .filter(|_| args.next().is_none())
-        .ok_or_else(|| io::Error::other("expected one file"))?;
+    let Some(path) = file else {
+        return Err(io::Error::other("expected one file"));
+    };
+    if args.next().is_some() {
+        return Err(io::Error::other(Usage));
+    }
     let (f, ro) = match File::options().read(true).write(true).open(&path) {
         Ok(f) => (f, false),
-        Err(_) => (File::open(&path)?, true),
+        Err(_) => match File::open(&path) {
+            Ok(f) => (f, true),
+            Err(e) => return Err(io::Error::other(Unopened(path, e))),
+        },
     };
     session(f, path.as_encoded_bytes(), ro)
+}
+const USAGE: &str = "usage: hexedit [-s | --sector] [-m | --maximize] [-l<n> | --linelength <n>] [--color] [-h | --help] filename";
+#[derive(Debug)]
+struct Usage;
+impl std::fmt::Display for Usage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(USAGE)
+    }
+}
+impl std::error::Error for Usage {}
+/// A file that could not be opened, named in its own bytes.
+#[derive(Debug)]
+struct Unopened(OsString, io::Error);
+impl std::fmt::Display for Unopened {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // main writes the name's bytes before this reason.
+        f.write_str(&self.reason())
+    }
+}
+impl std::error::Error for Unopened {}
+impl Unopened {
+    fn reason(&self) -> String {
+        // The reference reports a name that does not exist as "Not a file.".
+        if self.1.kind() == io::ErrorKind::NotFound || self.1.raw_os_error() == Some(2) {
+            "Not a file.".into()
+        } else {
+            bu_diag::file_error(&self.1)
+        }
+    }
 }
 pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     match run(argv) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("hexedit: {e}");
+            let mut err = io::stderr().lock();
+            let inner = e.get_ref();
+            let _ = if inner.is_some_and(|i| i.is::<Usage>()) {
+                writeln!(err, "{USAGE}")
+            } else if let Some(file) = inner.and_then(|i| i.downcast_ref::<Unopened>()) {
+                err.write_all(b"hexedit: ")
+                    .and_then(|_| err.write_all(file.0.as_encoded_bytes()))
+                    .and_then(|_| writeln!(err, ": {}", file.reason()))
+            } else {
+                writeln!(err, "hexedit: {}", bu_diag::file_error(&e))
+            };
             ExitCode::FAILURE
         }
     }

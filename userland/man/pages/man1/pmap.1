@@ -5,7 +5,9 @@ pmap \- inspect the memory mappings of processes
 .B pmap [OPTION]... PID...
 .SH DESCRIPTION
 Read each process map and list address ranges. Detailed modes need access
-to the corresponding memory counters.
+to the corresponding memory counters. On macOS, \-X and \-XX list the
+available region fields. The \-x view requires resident and dirty counts
+that are unavailable for individual regions there.
 .SH OPTIONS
 .TP
 .B \-x, \-X, \-XX, \-d

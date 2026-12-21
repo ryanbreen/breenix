@@ -38,6 +38,33 @@
       "env": {
         "LOOPBACK_PEER": "1"
       }
+    },
+    {
+      "id": "trace",
+      "argv": [
+        {
+          "hex": "403132372e302e302e31"
+        },
+        "-p",
+        "49385",
+        "+short",
+        "+trace",
+        "test.",
+        "MX"
+      ],
+      "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1",
+        "BTEST_TIME": "1"
+      }
+    },
+    {
+      "id": "server-name",
+      "argv": [
+        "@.",
+        "x"
+      ],
+      "source": "gnu"
     }
   ]
 }

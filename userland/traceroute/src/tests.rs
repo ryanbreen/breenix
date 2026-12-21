@@ -57,3 +57,10 @@ fn time_exceeded_then_silence_stops_at_max_hop() {
     let output = String::from_utf8(output).unwrap();
     assert_eq!(output.lines().last().unwrap().trim(), "2   *");
 }
+
+#[test]
+fn usage_option_is_not_help() {
+    assert!(help(&["--help".into()]));
+    assert!(help(&["-?".into()]));
+    assert!(!help(&["--usage".into()]));
+}

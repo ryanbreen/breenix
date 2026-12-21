@@ -282,8 +282,13 @@ impl Oracle {
                 // A shell's cases also run the scripts in their fixtures.
                 // The loader must be able to map executable segments of the
                 // trusted version fixture even when tracing dependencies.
+                let process = case.is_some_and(|c| c.env.contains_key("BTEST_PROCESS"));
+                if process && !matches!(self, Self::Linux { .. }) {
+                    return Err("process fixtures require --linux".into());
+                }
                 let mut cmd = container(
-                    matches!(self.name(), "bash" | "run-parts")
+                    process
+                        || matches!(self.name(), "bash" | "run-parts")
                         || self.name() == "ldd" && case.is_some_and(|c| c.id == "versions"),
                 );
                 // GNU traceroute listens for UDP errors on a raw ICMP socket.
@@ -328,6 +333,11 @@ impl Oracle {
                         }
                         mount(&file, &format!("/{db}"));
                     }
+                }
+                if process {
+                    let driver = scratch.with_file_name("process.pl");
+                    fs::write(&driver, include_bytes!("process.pl"))?;
+                    mount(&driver, "/process.pl");
                 }
                 let tree = case.is_some_and(|c| !c.tree.is_empty());
                 if tree {
@@ -426,6 +436,9 @@ impl Oracle {
                     } else {
                         cmd.args(["/usr/bin/timeout", "-s", "KILL"])
                             .arg(format!("{}s", case.timeout.as_secs_f64()));
+                        if process {
+                            cmd.args(["/usr/bin/perl", "/process.pl"]);
+                        }
                         if let Stdout::Prefix(n) = case.stdout {
                             cmd.args(["/usr/bin/perl", "/prefix.pl"]).arg(n.to_string());
                         }

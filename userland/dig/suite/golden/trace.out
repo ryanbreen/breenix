@@ -1,0 +1,2 @@
+NS {loopback}. from server {loopback} in {time} ms.
+MX 5 . from server {loopback} in {time} ms.
