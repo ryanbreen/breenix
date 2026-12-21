@@ -214,7 +214,16 @@ pub fn revoke_claim(grant: u64) {
 
     /// Remove up to `limit` pages of `space` mapped through `grant`: the count removed.
     fn revoke_in(space: &AddressSpace, grant: u64, limit: usize) -> usize {
-        let mapping = space.read();
+        // Taken ahead of waiting writers, as a fault that cannot yield takes it: the exit
+        // paths that end a claim may run where this CPU cannot be given up, and a writer
+        // parked on it would not run while a reader waited for it here. A writer that
+        // holds the lock holds it at a raised preemption depth and releases it.
+        let mapping = loop {
+            if let Some(mapping) = space.fault_mapping() {
+                break mapping;
+            }
+            core::hint::spin_loop();
+        };
         let mut tables = space.tables();
         let Some(table) = tables.table.as_deref_mut() else {
             return 0;
