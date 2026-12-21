@@ -229,7 +229,7 @@ pub(super) fn run(
                 }
                 // psmisc 23.7 in the pinned image: with stdout closed (EBADF),
                 // or its reader gone under an ignored SIGPIPE (EPIPE), the
-                // reference keeps its stderr table and status. Every other
+                // reference keeps its stderr table and status. Any other
                 // failure, a full disk included, is reported after the table
                 // and the signals.
                 if lost.is_none() {

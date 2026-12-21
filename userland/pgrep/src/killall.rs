@@ -156,8 +156,8 @@ pub fn run(proc: &Proc, args: Parsed<'_>, sig: i32) -> io::Result<bool> {
         }
         sent.push((pid, start(&row)));
     }
-    // psmisc 23.7 in the pinned image reports a name whose every process
-    // was declined at the -i prompt, too.
+    // psmisc 23.7 in the pinned image reports a name with no process
+    // accepted at the -i prompt, too.
     if !has("quiet") {
         let mut err = io::stderr().lock();
         for (arg, found) in args.operands.iter().zip(&hit) {
