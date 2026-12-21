@@ -985,6 +985,22 @@ pub fn display_owner() -> Option<(u64, usize)> {
     with_terminals(|terminals, _| terminals.sw.display_owner.map(|(pid, vt)| (pid, vt + 1)))
 }
 
+/// The process groups in display custody, the owner and those stacked under it, each once,
+/// stored in the slice `out`; returns how many it stored.
+pub fn display_owners(out: &mut [u64]) -> usize {
+    with_terminals(|terminals, _| {
+        let mut count = 0;
+        let owners = terminals.sw.display_owner.iter().chain(terminals.sw.display_stack.iter());
+        for &(owner, _) in owners {
+            if count < out.len() && !out[..count].contains(&owner) {
+                out[count] = owner;
+                count += 1;
+            }
+        }
+        count
+    })
+}
+
 /// GPU takeover with nested VT custody retained until give-back.
 pub fn take_display_nested(pid: u64, vt: usize) -> Result<(), i32> {
     with_terminals(|terminals, effects| terminals.take_display_nested(pid, vt - 1, effects))

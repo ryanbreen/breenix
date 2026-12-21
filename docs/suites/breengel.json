@@ -1416,6 +1416,26 @@
         {
           "id": "controls-latched",
           "title": "In this suite boot the test controls are enabled because PID 1 is a suite binary, no op can clear or set the latch, and a child running `/sbin/init desktop` reports it is not PID 1 and makes no absence claim"
+        },
+        {
+          "id": "seat-unowned-refused",
+          "title": "A process that does not own the seat is refused the display take-over, the first mode set, the compositor claim, the input event reader, and sound"
+        },
+        {
+          "id": "seat-owner-admitted",
+          "title": "The seat's owner takes the display, sets the first mode, claims the compositor, opens the input event reader, and reaches sound"
+        },
+        {
+          "id": "seat-assign-revokes",
+          "title": "Reassigning the seat ends the old owner's claim, pops its display ownership, ends its input reader, and refuses its next sound write"
+        },
+        {
+          "id": "seat-assign-root-only",
+          "title": "Only root assigns the seat or changes its owner and mode, and its mode decides who opens it"
+        },
+        {
+          "id": "window-owner-uid",
+          "title": "LIST reports each window's owner uid"
         }
       ]
     },

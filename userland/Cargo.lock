@@ -10,6 +10,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "addr2line"
+version = "0.1.0"
+dependencies = [
+ "bu-demangle",
+ "bu-dwarf",
+ "bu-elf",
+]
+
+[[package]]
 name = "adduser"
 version = "0.1.0"
 dependencies = [
@@ -155,6 +164,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "bits"
+version = "0.1.0"
+dependencies = [
+ "bu-opt",
+ "bu-run",
+ "bu-sys",
+]
+
+[[package]]
 name = "blkid"
 version = "0.1.0"
 dependencies = [
@@ -219,6 +237,7 @@ name = "bu"
 version = "0.1.4"
 dependencies = [
  "addgroup",
+ "addr2line",
  "adduser",
  "adjtimex",
  "agetty",
@@ -236,6 +255,7 @@ dependencies = [
  "basenc",
  "bc",
  "beep",
+ "bits",
  "blkid",
  "blockdev",
  "bracket",
@@ -277,6 +297,7 @@ dependencies = [
  "csplit",
  "curl",
  "cut",
+ "cxxfilt",
  "date",
  "dc",
  "dd",
@@ -308,12 +329,14 @@ dependencies = [
  "echo",
  "ed",
  "egrep",
+ "elfedit",
  "env",
  "envsubst",
  "ex",
  "expand",
  "expr",
  "factor",
+ "fadvise",
  "fallocate",
  "false",
  "fatlabel",
@@ -358,6 +381,7 @@ dependencies = [
  "gzexe",
  "gzip",
  "halt",
+ "hardlink",
  "hd",
  "head",
  "hexdump",
@@ -379,9 +403,11 @@ dependencies = [
  "iostat",
  "ip",
  "ipcalc",
+ "ipcmk",
  "ipcrm",
  "ipcs",
  "irqtop",
+ "isosize",
  "join",
  "kbd_mode",
  "kill",
@@ -391,7 +417,9 @@ dependencies = [
  "last",
  "lastb",
  "lastlog",
+ "ldd",
  "less",
+ "lessecho",
  "lesskey",
  "link",
  "ln",
@@ -407,6 +435,7 @@ dependencies = [
  "look",
  "ls",
  "lsblk",
+ "lsclocks",
  "lscpu",
  "lsfd",
  "lsipc",
@@ -418,6 +447,7 @@ dependencies = [
  "lzcat",
  "lzma",
  "lzop",
+ "m4",
  "man",
  "mcookie",
  "md5sum",
@@ -450,12 +480,15 @@ dependencies = [
  "nice",
  "nisdomainname",
  "nl",
+ "nm",
  "nohup",
  "nologin",
  "nproc",
  "nslookup",
  "ntpd",
  "numfmt",
+ "objcopy",
+ "objdump",
  "od",
  "openvt",
  "partprobe",
@@ -475,6 +508,7 @@ dependencies = [
  "pr",
  "printenv",
  "printf",
+ "prlimit",
  "prtstat",
  "ps",
  "psh",
@@ -485,10 +519,13 @@ dependencies = [
  "pwck",
  "pwd",
  "pwdx",
+ "ranlib",
  "rdate",
+ "readelf",
  "readlink",
  "realpath",
  "reboot",
+ "red",
  "rename",
  "renice",
  "reset",
@@ -517,6 +554,7 @@ dependencies = [
  "setfattr",
  "setfont",
  "setkeycodes",
+ "setpgid",
  "setsid",
  "setterm",
  "sfdisk",
@@ -530,6 +568,7 @@ dependencies = [
  "shred",
  "shuf",
  "shutdown",
+ "size",
  "skill",
  "slabtop",
  "sleep",
@@ -542,11 +581,13 @@ dependencies = [
  "stat",
  "stdbuf",
  "strings",
+ "strip",
  "stty",
  "su",
  "sudo",
  "sulogin",
  "sum",
+ "switch_root",
  "sync",
  "sysctl",
  "syslogd",
@@ -758,6 +799,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "bu-demangle"
+version = "0.1.0"
+
+[[package]]
 name = "bu-diag"
 version = "0.1.0"
 dependencies = [
@@ -780,6 +825,18 @@ version = "0.1.0"
 dependencies = [
  "bu-inet",
  "bu-time",
+]
+
+[[package]]
+name = "bu-dwarf"
+version = "0.1.0"
+
+[[package]]
+name = "bu-elf"
+version = "0.1.0"
+dependencies = [
+ "bu-crc",
+ "bu-opt",
 ]
 
 [[package]]
@@ -1523,6 +1580,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "cxxfilt"
+version = "0.1.0"
+dependencies = [
+ "bu-demangle",
+ "bu-opt",
+]
+
+[[package]]
 name = "date"
 version = "0.1.4"
 dependencies = [
@@ -1812,6 +1877,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "elfedit"
+version = "0.1.0"
+dependencies = [
+ "bu-elf",
+]
+
+[[package]]
 name = "env"
 version = "0.1.4"
 dependencies = [
@@ -1874,6 +1946,15 @@ dependencies = [
  "bu-num",
  "bu-opt",
  "bu-quote",
+ "bu-sys",
+]
+
+[[package]]
+name = "fadvise"
+version = "0.1.0"
+dependencies = [
+ "bu-opt",
+ "bu-run",
  "bu-sys",
 ]
 
@@ -2301,6 +2382,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "hardlink"
+version = "0.1.0"
+dependencies = [
+ "bu-hash",
+ "bu-human",
+ "bu-opt",
+ "bu-regex",
+ "bu-run",
+ "bu-sys",
+ "bu-walk",
+ "libbreenix",
+]
+
+[[package]]
 name = "hd"
 version = "0.1.4"
 dependencies = [
@@ -2509,6 +2604,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ipcmk"
+version = "0.1.0"
+dependencies = [
+ "bu-human",
+ "bu-machine",
+ "bu-opt",
+ "bu-run",
+ "bu-sys",
+]
+
+[[package]]
 name = "ipcrm"
 version = "0.1.4"
 dependencies = [
@@ -2535,6 +2641,15 @@ name = "irqtop"
 version = "0.1.0"
 dependencies = [
  "lsirq",
+]
+
+[[package]]
+name = "isosize"
+version = "0.1.0"
+dependencies = [
+ "bu-opt",
+ "bu-run",
+ "bu-sys",
 ]
 
 [[package]]
@@ -2613,10 +2728,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "ldd"
+version = "0.1.0"
+dependencies = [
+ "bu-elf",
+]
+
+[[package]]
 name = "less"
 version = "0.1.4"
 dependencies = [
  "bu-pager",
+]
+
+[[package]]
+name = "lessecho"
+version = "0.1.0"
+dependencies = [
+ "bu-run",
 ]
 
 [[package]]
@@ -2791,6 +2920,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "lsclocks"
+version = "0.1.0"
+dependencies = [
+ "bu-machine",
+ "bu-opt",
+ "bu-run",
+ "bu-sys",
+ "bu-time",
+]
+
+[[package]]
 name = "lscpu"
 version = "0.1.4"
 dependencies = [
@@ -2888,6 +3028,14 @@ dependencies = [
  "bu-opt",
  "bu-sys",
  "bu-time",
+]
+
+[[package]]
+name = "m4"
+version = "0.1.0"
+dependencies = [
+ "bu-opt",
+ "bu-regex",
 ]
 
 [[package]]
@@ -3184,9 +3332,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "nm"
+version = "0.1.0"
+dependencies = [
+ "bu-demangle",
+ "bu-elf",
+]
+
+[[package]]
 name = "nohup"
 version = "0.1.4"
 dependencies = [
+ "bu-quote",
  "bu-run",
  "bu-sys",
 ]
@@ -3238,6 +3395,21 @@ dependencies = [
  "bu-quote",
  "bu-screen",
  "bu-sys",
+]
+
+[[package]]
+name = "objcopy"
+version = "0.1.0"
+dependencies = [
+ "bu-elf",
+]
+
+[[package]]
+name = "objdump"
+version = "0.1.0"
+dependencies = [
+ "bu-demangle",
+ "bu-elf",
 ]
 
 [[package]]
@@ -3427,6 +3599,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "prlimit"
+version = "0.1.0"
+dependencies = [
+ "bu-opt",
+ "bu-run",
+ "bu-sys",
+]
+
+[[package]]
 name = "prtstat"
 version = "0.1.0"
 dependencies = [
@@ -3524,6 +3705,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ranlib"
+version = "0.1.0"
+dependencies = [
+ "bu-ar",
+]
+
+[[package]]
 name = "rdate"
 version = "0.1.0"
 dependencies = [
@@ -3531,6 +3719,14 @@ dependencies = [
  "bu-sys",
  "bu-time",
  "libbreenix",
+]
+
+[[package]]
+name = "readelf"
+version = "0.1.0"
+dependencies = [
+ "bu-demangle",
+ "bu-elf",
 ]
 
 [[package]]
@@ -3557,6 +3753,13 @@ version = "0.1.0"
 dependencies = [
  "bu-initctl",
  "bu-sys",
+]
+
+[[package]]
+name = "red"
+version = "0.1.0"
+dependencies = [
+ "ed",
 ]
 
 [[package]]
@@ -3824,6 +4027,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "setpgid"
+version = "0.1.0"
+dependencies = [
+ "bu-opt",
+ "bu-run",
+ "bu-sys",
+]
+
+[[package]]
 name = "setsid"
 version = "0.1.4"
 dependencies = [
@@ -3931,6 +4143,13 @@ dependencies = [
  "bu-initctl",
  "bu-sys",
  "bu-utmp",
+]
+
+[[package]]
+name = "size"
+version = "0.1.0"
+dependencies = [
+ "bu-elf",
 ]
 
 [[package]]
@@ -4063,6 +4282,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "strip"
+version = "0.1.0"
+dependencies = [
+ "bu-elf",
+]
+
+[[package]]
 name = "stty"
 version = "0.1.4"
 dependencies = [
@@ -4106,6 +4332,15 @@ dependencies = [
  "bu-diag",
  "bu-io",
  "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
+name = "switch_root"
+version = "0.1.0"
+dependencies = [
+ "bu-opt",
+ "bu-run",
  "bu-sys",
 ]
 

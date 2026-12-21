@@ -1,0 +1,23 @@
+{
+  "entries": [
+    {
+      "kind": "directory",
+      "path": "defs"
+    },
+    {
+      "kind": "file",
+      "path": "defs/pair",
+      "text": "define(`pair',`$2:$1')dnl\n"
+    },
+    {
+      "kind": "file",
+      "path": "main",
+      "text": "include(`pair')dnl\npair(`A,B',C)\n"
+    },
+    {
+      "kind": "file",
+      "path": "paint",
+      "text": "color\n"
+    }
+  ]
+}

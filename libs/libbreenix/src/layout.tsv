@@ -56,6 +56,17 @@ bin timeout usr/bin 0755 0
 bin chroot usr/bin 0755 0
 bin stdbuf usr/bin 0755 0
 bin setsid usr/bin 0755 0
+bin setpgid usr/bin 0755 0
+bin bits usr/bin 0755 0
+bin fadvise usr/bin 0755 0
+bin hardlink usr/bin 0755 0
+bin ipcmk usr/bin 0755 0
+bin isosize usr/sbin 0755 0
+bin lessecho usr/bin 0755 0
+bin lsclocks usr/bin 0755 0
+bin prlimit usr/bin 0755 0
+bin red bin 0755 0
+bin switch_root sbin 0755 0
 bin flock usr/bin 0755 0
 bin nice bin 0755 0
 bin kill bin 0755 0
@@ -187,6 +198,18 @@ bin sleep bin 0755 0
 bin test bin 0755 0
 bin arch bin 0755 0
 bin ar usr/bin 0755 0
+bin addr2line usr/bin 0755 0
+bin cxxfilt usr/bin 0755 0
+bin elfedit usr/bin 0755 0
+bin ldd usr/bin 0755 0
+bin m4 usr/bin 0755 0
+bin nm usr/bin 0755 0
+bin objcopy usr/bin 0755 0
+bin objdump usr/bin 0755 0
+bin ranlib usr/bin 0755 0
+bin readelf usr/bin 0755 0
+bin size usr/bin 0755 0
+bin strip usr/bin 0755 0
 bin groups bin 0755 0
 bin id bin 0755 0
 bin link bin 0755 0
@@ -498,6 +521,7 @@ links usr/libexec/breenix/bu bu fdisk sfdisk mkfs-fat mkfs-vfat mkdosfs mke2fs m
 links usr/libexec/breenix/bu bu blkid fsck fsck-minix mkfs mkfs-minix mountpoint umount wipefs mkfs.minix fsck.minix
 links usr/libexec/breenix/bu bu mkpasswd useradd userdel usermod groupadd groupdel groupmod pwck grpck chage
 links usr/libexec/breenix/bu bu passwd chpasswd chsh chfn gpasswd newgrp sg vipw vigr adduser
+links usr/libexec/breenix/bu bu addr2line c++filt cxxfilt elfedit ldd m4 nm objcopy objdump ranlib readelf size strip
 links usr/libexec/breenix/bu bu [ adjtimex ar arch awk b2sum base32 base64 basename basenc bc
 links usr/libexec/breenix/bu bu bracket bunzip2 bzcat bzip2 cal cat chgrp chmod chown chroot
 links usr/libexec/breenix/bu bu chrt chvt cksum clear cmp column comm cp cpio cut date dc dd
@@ -518,6 +542,7 @@ links usr/libexec/breenix/bu bu logrotate anacron cron cronnext telinit tracepat
 links usr/libexec/breenix/bu bu crond crontab klogd logger run-parts start-stop-daemon syslogd
 links usr/libexec/breenix/bu bu arp ifconfig ifdown ifup ip netstat route
 links usr/libexec/breenix/bu bu fallocate lslocks slabtop
+links usr/libexec/breenix/bu bu bits fadvise hardlink ipcmk isosize lessecho lsclocks prlimit red setpgid switch_root
 links usr/libexec/breenix/bu bu iostat irqtop lsirq pidstat prtstat pslog sa1 sa2 sadc sadf sar
 links usr/libexec/breenix/bu bu beep hexedit lesskey lsfd lsipc mpstat skill snice tload
 links usr/libexec/breenix/bu bu addgroup agetty delgroup deluser getty login runuser su sudo sulogin visudo vlock

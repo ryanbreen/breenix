@@ -1,0 +1,14 @@
+.TH SETPGID 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+setpgid \- run a command in a new process group
+.SH SYNOPSIS
+.B setpgid [\-f] PROGRAM [ARG]...
+.SH DESCRIPTION
+Become a process group leader before executing PROGRAM.
+With \-f or \-\-foreground, also give the group control of the controlling terminal when present.
+.SH OPTIONS
+.nf
+\-f, \-\-foreground
+\-h, \-\-help
+\-V, \-\-version
+.fi

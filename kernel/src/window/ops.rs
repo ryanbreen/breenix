@@ -361,21 +361,19 @@ pub fn list(caller: &Caller, l: &List) -> Result<u64, i32> {
     sweep_dead_owners();
     // Read current credentials outside the registry lock; a window does not retain the
     // uid its owner had at creation. Credential commits cover the thread group.
-    let sees_all = caller.is_root() || REGISTRY.lock().claim.is_some_and(|c| c.holder == caller.tgid);
-    let same_uid: Vec<u64> = if sees_all {
-        Vec::new()
-    } else {
-        crate::process::with_process_manager(|m| {
-            let mut ids = Vec::new();
-            for (pid, process) in m.iter_processes() {
-                if !process.is_terminated() && process.cred.euid == caller.euid {
-                    ids.try_reserve(1).map_err(|_| ENOMEM)?;
-                    ids.push(process.thread_group_id.unwrap_or(pid.as_u64()));
-                }
+    // Each live thread group and its effective uid, which filters the list and fills each
+    // entry's owner_uid.
+    let uids: Vec<(u64, u32)> = crate::process::with_process_manager(|m| {
+        let mut uids = Vec::new();
+        for (pid, process) in m.iter_processes() {
+            if !process.is_terminated() {
+                uids.try_reserve(1).map_err(|_| ENOMEM)?;
+                uids.push((process.thread_group_id.unwrap_or(pid.as_u64()), process.cred.euid));
             }
-            Ok::<_, i32>(ids)
-        }).transpose()?.unwrap_or_default()
-    };
+        }
+        Ok::<_, i32>(uids)
+    }).transpose()?.unwrap_or_default();
+    let uid_of = |owner: u64| uids.iter().find(|&&(group, _)| group == owner).map(|&(_, uid)| uid);
     let backend = crate::gpu::window_targets::backend_code();
     let entries: Vec<WinInfo> = {
         let reg = REGISTRY.lock();
@@ -383,8 +381,12 @@ pub fn list(caller: &Caller, l: &List) -> Result<u64, i32> {
         v.try_reserve_exact(reg.windows.len()).map_err(|_| ENOMEM)?;
         let any = caller.is_root() || reg.claim.is_some_and(|c| c.holder == caller.tgid);
         v.extend(reg.windows.values()
-            .filter(|w| w.registered && (any || same_uid.contains(&w.owner)))
-            .map(|w| info(w, backend)));
+            .filter(|w| w.registered && (any || uid_of(w.owner) == Some(caller.euid)))
+            .map(|w| {
+                let mut i = info(w, backend);
+                i.owner_uid = uid_of(w.owner).unwrap_or(u32::MAX);
+                i
+            }));
         v
     };
     let n = entries.len().min(l.capacity as usize);
@@ -1401,13 +1403,13 @@ pub fn map_tree_readers(caller: &Caller, m: &mut MapTree, out: u64) -> Result<u6
     Ok(0)
 }
 
-/// `CLAIM_COMPOSITOR` (root, with no live claim): a new epoch, told to every window. The claim
-/// is held while its epoch is copied to `out`, and given up, epoch and all, when that fails;
-/// only then is it told.
+/// `CLAIM_COMPOSITOR` (root or the seat's owner, with no live claim): a new epoch, which each
+/// window is told. The claim is held while its epoch is copied to `out`, and given up with its epoch
+/// when that fails; only then is it told.
 pub fn claim(caller: &Caller, c: &mut Claim, out: u64) -> Result<u64, i32> {
-    if !caller.is_root() {
+    let Some(admission) = crate::fs::devfs::seat::admit_current() else {
         return Err(EPERM);
-    }
+    };
     let required = gpu_abi::context_flags::requirements(c.flags).ok_or(EINVAL as i32)?;
     if c.reserved != 0 {
         return Err(EINVAL);
@@ -1420,6 +1422,11 @@ pub fn claim(caller: &Caller, c: &mut Claim, out: u64) -> Result<u64, i32> {
         let mut reg = REGISTRY.lock();
         if reg.claim.is_some() {
             return Err(EBUSY);
+        }
+        // An assignment raises the seat's generation before it looks for the claim under this
+        // lock, so a claim admitted before it either is found or is refused here.
+        if !admission.holds() {
+            return Err(EPERM);
         }
         reg.epoch += 1;
         reg.compositor_tree = Some(super::compositor_tree::ClaimTree::new(caller.tgid, tree, tree_readers));
@@ -1465,6 +1472,27 @@ pub fn claim(caller: &Caller, c: &mut Claim, out: u64) -> Result<u64, i32> {
     // Metadata authority and notifications do not depend on a renderer cache allocation.
     let _ = crate::gpu::prepare_window_renderer_for(caller.tgid, true, required);
     Ok(0)
+}
+
+/// The seat changed hands (`fs::devfs::seat`): a claim whose holder does not act as root ends, as
+/// `RELEASE_COMPOSITOR` ends it, so each window is told `COMPOSITOR_CHANGED`.
+pub fn seat_revoked() {
+    // The registry lock is dropped before the process manager is taken.
+    let Some((holder, epoch)) = REGISTRY.lock().claim.map(|c| (c.holder, c.epoch)) else {
+        return;
+    };
+    if crate::fs::devfs::seat::group_is_root(holder) {
+        return;
+    }
+    let woken = {
+        let mut reg = REGISTRY.lock();
+        if !reg.claim.is_some_and(|c| c.holder == holder && c.epoch == epoch) {
+            return;
+        }
+        end_claim(&mut reg)
+    };
+    super::scene::invalidate(holder);
+    claim_ended(woken);
 }
 
 /// `RELEASE_COMPOSITOR` (the compositor).

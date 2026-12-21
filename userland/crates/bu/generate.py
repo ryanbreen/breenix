@@ -34,6 +34,7 @@ mkfs-fat mkfs-vfat mkdosfs mkfs-msdos mkfs.msdos mkfs.fat mkfs.vfat
 fsck-fat fsck-msdos fsck-vfat dosfsck fsck.fat fsck.msdos fsck.vfat
 fatlabel dosfslabel
 mklost-found mklost+found
+cxxfilt c++filt
 e2fsck fsck-ext2 fsck.ext2
 mke2fs mkfs-ext2 mkfs.ext2
 pgrep killall pidwait pkill
@@ -45,6 +46,7 @@ test bracket [
 uname arch
 uuencode uudecode
 nano rnano
+ed red
 tic captoinfo infotocap
 vi ex view
 xz lzcat lzma unlzma unxz xzcat
@@ -53,7 +55,7 @@ zgrep zegrep zfgrep
 zless zmore
 zstd unzstd zstdcat
 """
-PUBLIC = {"mkfs.minix", "fsck.minix", "mkfs.fat", "mkfs.vfat", "mkfs.ext2", "fsck.ext2",
+PUBLIC = {"c++filt", "mkfs.minix", "fsck.minix", "mkfs.fat", "mkfs.vfat", "mkfs.ext2", "fsck.ext2",
           "mkfs.msdos", "fsck.fat", "fsck.msdos", "fsck.vfat", "mklost+found"}
 # These families leave std's ignored disposition in place for option parsing.
 # Their entries switch to the default only when starting ordinary output.
@@ -63,7 +65,7 @@ DEFERRED = {"basenc", "cal", "dos2unix", "hexdump", "od", "strings", "xargs", "x
 def row(name, families):
     package = "bracket" if name == "[" else name
     if name in PUBLIC:
-        package = name.replace(".", "-").replace("+", "-")
+        package = "cxxfilt" if name == "c++filt" else name.replace(".", "-").replace("+", "-")
     family = families.get(name, package if "." in name else name)
     source = (ROOT / package / "src/lib.rs").read_text()
     if "pub fn main(" not in source:
