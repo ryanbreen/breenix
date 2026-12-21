@@ -65,8 +65,20 @@ fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "invalid Zstandard frame")
 }
 /// The input does not start with a frame.
+#[derive(Debug)]
+struct Unsupported;
+impl std::fmt::Display for Unsupported {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("unsupported format")
+    }
+}
+impl std::error::Error for Unsupported {}
 fn unsupported() -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, "unsupported format")
+    io::Error::new(io::ErrorKind::InvalidData, Unsupported)
+}
+/// True when `e` reports input that does not start with a Zstandard frame.
+pub fn is_unsupported(e: &io::Error) -> bool {
+    e.get_ref().is_some_and(|inner| inner.is::<Unsupported>())
 }
 fn check(ok: bool) -> Result<()> {
     if ok {

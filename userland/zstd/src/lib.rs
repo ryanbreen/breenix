@@ -150,15 +150,30 @@ impl Options {
         }
     }
     /// Process one operand and return its diagnostic line if it failed.
-    /// A named input is checked with stat before it is opened.
-    fn failure(&self, path: &OsStr) -> Option<Vec<u8>> {
+    /// A named input is checked with stat before it is opened. The
+    /// reference's layout is used only where a capture shows it (cases
+    /// `missing` and `unsupported`); other failures keep the earlier form.
+    fn failure(&self, name: &str, path: &OsStr) -> Option<Vec<u8>> {
         if path != "-" {
             if let Err(e) = fs::metadata(path) {
                 return Some(bu_zstd::cannot_stat(path, &bu_diag::file_error(&e)));
             }
         }
         let e = self.one(path).err()?;
-        Some(bu_zstd::failed(path, &bu_diag::file_error(&e)))
+        if bu_zstd::is_unsupported(&e) {
+            return Some(bu_zstd::failed(path, &bu_diag::file_error(&e)));
+        }
+        Some(
+            [
+                name.as_bytes(),
+                b": ",
+                path.as_bytes(),
+                b": ",
+                e.to_string().as_bytes(),
+                b"\n",
+            ]
+            .concat(),
+        )
     }
     fn one(&self, path: &OsStr) -> Result<()> {
         let stdin = path == "-";
@@ -254,7 +269,7 @@ pub fn run(name: &str, version: &str, argv: impl Iterator<Item = OsString>) -> E
     };
     let mut status = ExitCode::SUCCESS;
     for path in &o.files {
-        if let Some(line) = o.failure(path) {
+        if let Some(line) = o.failure(name, path) {
             if o.quiet < 2 {
                 let _ = io::stderr().write_all(&line);
             }
