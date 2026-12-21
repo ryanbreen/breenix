@@ -162,8 +162,8 @@ fn run(p: Parsed<'_>) -> io::Result<u8> {
     };
     let mut files = BTreeMap::new();
     for dir in &p.operands {
-        // The reference runs nothing, silently, from a directory that is
-        // absent or is not a directory.
+        // The reference skips a directory that is absent or is not a
+        // directory without a diagnostic (suite cases missing-dir, not-dir).
         let entries = match fs::read_dir(dir) {
             Err(e)
                 if matches!(
