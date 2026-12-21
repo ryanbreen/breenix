@@ -15,8 +15,10 @@ time-wait), and big (all but bucket) name several states. Repeated filters
 add up. When the filters select a single state, the State column is left
 out. An unknown state name is an error with status 255.
 .PP
-PORT is a number or a service name from services(5), with or without its
-leading colon. A port that is neither is an error with status 1.
+PORT is a number, or a service name or alias from services(5) for a
+selected transport (\-t, \-u, or either when neither is given), with or
+without its leading colon. A port that is neither is an error with
+status 1.
 .SH HOSTS
 On a host without procfs (macOS), ss has no socket tables to read.
 .SH SEE ALSO

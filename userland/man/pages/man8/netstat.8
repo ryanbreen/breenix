@@ -8,8 +8,8 @@ List Internet sockets. Use \-t for TCP, \-u for UDP, \-l for listening
 sockets, and \-a for all states. Use \-n to skip local name and service
 lookups. Use \-p for the first visible process holding the socket.
 Use \-A FAMILY (or \-\-protocol=FAMILY) to select the address family:
-inet is the only one supported, another known family is refused, and an
-unknown name fails with status 1.
+inet is the only one supported and leaves out IPv6 sockets, another known
+family is refused, and an unknown name fails with status 1.
 .PP
 Use \-r for IPv4 routes, \-i for device counters, and \-s for protocol
 statistics. The statistics view uses the field name when a counter has

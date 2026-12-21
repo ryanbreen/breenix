@@ -306,7 +306,12 @@ fn resolved(table: &str, domain: bool) -> Option<String> {
     } else {
         name
     };
-    Some(format!("{name}\n"))
+    // hostname(1) prints no line for an empty domain.
+    Some(if name.is_empty() {
+        String::new()
+    } else {
+        format!("{name}\n")
+    })
 }
 
 #[test]
@@ -314,7 +319,7 @@ fn resolver_name_and_domain() {
     let table = "192.0.2.4      node.a.example node\n192.0.2.5      other.example\n";
     assert_eq!(resolved(table, false).unwrap(), "node.a.example\n");
     assert_eq!(resolved(table, true).unwrap(), "a.example\n");
-    assert_eq!(resolved("::1\t\tlocalhost\n", true).unwrap(), "\n");
+    assert_eq!(resolved("::1\t\tlocalhost\n", true).unwrap(), "");
     assert_eq!(resolved("192.0.2.4\n", false), None);
     assert_eq!(resolved("", false), None);
 }

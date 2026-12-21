@@ -14,19 +14,24 @@ pub fn main(args: impl Iterator<Item = std::ffi::OsString>) -> std::process::Exi
 }
 fn run(n: &mut Net, a: Args, w: &mut dyn Write) -> Result<()> {
     let mut f = [false; 256];
+    // -A inet (the one family family() accepts) leaves out IPv6 sockets.
+    let mut inet = false;
     let mut words = a.iter().copied();
     while let Some(s) = words.next() {
         let flags: &[u8] = match s {
             b"-A" | b"--protocol" => {
                 family(words.next().ok_or_else(invalid)?)?;
+                inet = true;
                 continue;
             }
             _ if s.starts_with(b"--protocol=") => {
                 family(&s[11..])?;
+                inet = true;
                 continue;
             }
             _ if s.len() > 2 && s.starts_with(b"-A") => {
                 family(&s[2..])?;
+                inet = true;
                 continue;
             }
             b"--tcp" => b"t",
@@ -127,7 +132,7 @@ fn run(n: &mut Net, a: Args, w: &mut dyn Write) -> Result<()> {
     writeln!(w)?;
     for proto in ["tcp", "tcp6", "udp", "udp6"] {
         let tcp = proto.starts_with('t');
-        if (t || u) && !(if tcp { t } else { u }) {
+        if ((t || u) && !(if tcp { t } else { u })) || (inet && proto.ends_with('6')) {
             continue;
         }
         let data = match n.table(proto) {

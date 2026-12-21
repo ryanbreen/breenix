@@ -460,10 +460,16 @@ fn run(n: &mut Net, a: Args, up: bool, cmd: &str) -> Result<()> {
                 .unwrap_or(dev),
         )?;
 
-        // ifup(8) names an interface without a stanza before it reads state.
-        if !all && !config.by_name.contains_key(logical) {
+        // ifup(8) names an interface without a stanza before it reads state;
+        // with -a it goes on to the next one and fails at the end.
+        if (!all || up) && !config.by_name.contains_key(logical) {
             let text = [cmd.as_bytes(), b": unknown interface ", dev, b"\n"].concat();
-            return Err(refuse(text, 1));
+            if !all {
+                return Err(refuse(text, 1));
+            }
+            io::stderr().lock().write_all(&text)?;
+            failed = true;
+            continue;
         }
         let marker = dir.join(OsStr::from_bytes(&[b"ifstate.".as_slice(), dev].concat()));
         let configured = previous.is_some() && marker.is_file();
@@ -493,7 +499,11 @@ fn run(n: &mut Net, a: Args, up: bool, cmd: &str) -> Result<()> {
             if !all {
                 return Err(e);
             }
-            eprintln!("{cmd}: {}: {e}", String::from_utf8_lossy(dev));
+            // The interface name's bytes pass through unchanged.
+            let mut err = io::stderr().lock();
+            write!(err, "{cmd}: ")?;
+            err.write_all(dev)?;
+            writeln!(err, ": {e}")?;
             failed = true;
             continue;
         }
@@ -534,7 +544,8 @@ fn run(n: &mut Net, a: Args, up: bool, cmd: &str) -> Result<()> {
         )?
     }
     if failed {
-        return Err(io::Error::other("one or more interfaces failed"));
+        // Each failure has its own line; ifup(8) adds no summary.
+        return Err(refuse(Vec::new(), 1));
     }
     Ok(())
 }

@@ -65,6 +65,21 @@
       "env": {
         "BU_NETCFG_ROOT": "."
       }
+    },
+    {
+      "id": "auto-bytes",
+      "argv": [
+        "-a",
+        "--no-loopback",
+        "-i",
+        "interfaces",
+        "--state-dir=."
+      ],
+      "source": "gnu",
+      "fixture": "bytes",
+      "env": {
+        "BU_NETCFG_ROOT": "."
+      }
     }
   ]
 }

@@ -234,9 +234,16 @@ impl Net {
             .map_or(cfg!(target_os = "breenix"), |r| r.netlink.is_empty())
         {
             // bu-sys sets the rtentry's device pointer for a live call, so
-            // a replayed record holds zero there.
+            // a replayed record holds zero there and carries the device's
+            // name after the rtentry instead.
             let mut entry = wire::route_entry(dest, gateway, metric)?;
             let op = if add { 0x890b } else { 0x890c };
+            if let (Some(d), true) = (dev, self.replay.is_some()) {
+                let mut record = [0u8; 120 + 16];
+                record[..120].copy_from_slice(&entry);
+                record[120..120 + name(d)?.len()].copy_from_slice(d);
+                return self.send(op, &mut record, |_| Err(invalid()));
+            }
             return self.send(op, &mut entry, |e| bu_sys::netcfg::route(add, e, dev));
         }
         let req = wire::route(add, dest, gateway, index, metric)?;

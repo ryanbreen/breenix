@@ -74,28 +74,18 @@ fn states(name: &[u8]) -> io::Result<u16> {
         }
     })
 }
-/// A port in a filter: a number or a service name from services(5), with
-/// or without the leading colon.
-fn port(word: &OsString) -> io::Result<u16> {
+/// A port in a filter: a number, or a services(5) name or alias for one of
+/// the selected transports, with or without the leading colon.
+fn port(word: &OsString, tcp: bool, udp: bool) -> io::Result<u16> {
     let word = word.as_encoded_bytes();
     let word = word.strip_prefix(b":").unwrap_or(word);
-    if let Some(n) = std::str::from_utf8(word).ok().and_then(|s| s.parse().ok()) {
+    let protocols = [(tcp, b"tcp"), (udp, b"udp")];
+    if let Some(n) = protocols
+        .iter()
+        .filter(|(selected, _)| *selected)
+        .find_map(|(_, proto)| bu_inet::service(word, *proto).ok())
+    {
         return Ok(n);
-    }
-    let services = bu_inet::config("/etc/services").unwrap_or_default();
-    for line in services.split(|&b| b == b'\n') {
-        let mut f = bu_inet::fields(line);
-        if let (Some(name), Some(spec)) = (f.next(), f.next()) {
-            if name == word {
-                if let Some(n) = spec
-                    .split(|&b| b == b'/')
-                    .next()
-                    .and_then(|n| std::str::from_utf8(n).ok()?.parse().ok())
-                {
-                    return Ok(n);
-                }
-            }
-        }
     }
     let text = [
         b"Error: \"",
@@ -214,7 +204,8 @@ fn run(mut argv: impl Iterator<Item = OsString>) -> io::Result<()> {
                 if argv.next().as_deref() != Some("=".as_ref()) {
                     return Err(error());
                 }
-                sport = Some(port(&argv.next().ok_or_else(error)?)?);
+                // Resolved once the transports are known.
+                sport = Some(argv.next().ok_or_else(error)?);
             }
             [b'-', rest @ ..] if rest.iter().all(|b| b"tulpnasH46".contains(b)) => {
                 flags.extend_from_slice(rest)
@@ -228,6 +219,7 @@ fn run(mut argv: impl Iterator<Item = OsString>) -> io::Result<()> {
     let summary = has(b's');
     let tcp = summary || has(b't') || !has(b'u');
     let udp = summary || has(b'u') || !has(b't');
+    let sport = sport.map(|word| port(&word, tcp, udp)).transpose()?;
     let processes = if has(b'p') { owners()? } else { HashMap::new() };
     let services = if has(b'n') || summary {
         vec![]
