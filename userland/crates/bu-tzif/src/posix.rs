@@ -2,7 +2,7 @@
 //! each change, even when the source names a universal or standard clock.
 use super::*;
 
-fn spec(k: &Kind) -> Option<String> {
+fn spec(k: &Kind, default_offset: Option<i64>) -> Option<String> {
     let name = std::str::from_utf8(&k.name).ok()?;
     if name.len() < 3
         || !name
@@ -17,10 +17,14 @@ fn spec(k: &Kind) -> Option<String> {
     } else {
         format!("<{name}>")
     };
-    Some(format!("{n}{}", signed(-k.offset)))
+    if Some(k.offset) == default_offset {
+        Some(n)
+    } else {
+        Some(format!("{n}{}", signed(-k.offset)))
+    }
 }
 pub(super) fn fixed(k: &Kind) -> Option<String> {
-    let text = spec(k)?;
+    let text = spec(k, None)?;
     if k.dst {
         // RFC 8536 §3.3.1 allows year-round daylight time. Use the
         // same offset for both types so the two boundaries coincide.
@@ -55,7 +59,12 @@ fn date(when: When, base: i64, before: i64) -> Option<String> {
     if time.abs() >= 168 * 3600 {
         return None;
     }
-    Some(format!("{day}/{}", signed(time)))
+    // The default applies to wall time, after any clock or date shift.
+    if time == 2 * 3600 {
+        Some(day)
+    } else {
+        Some(format!("{day}/{}", signed(time)))
+    }
 }
 pub(super) fn footer(era: &Era, rules: &[Rule]) -> Option<(String, i64)> {
     let active: Vec<_> = rules.iter().filter(|r| r.to == i64::MAX).collect();
@@ -68,8 +77,8 @@ pub(super) fn footer(era: &Era, rules: &[Rule]) -> Option<(String, i64)> {
     let dst = era.kind(&start.save);
     let text = format!(
         "{}{},{},{}",
-        spec(&std)?,
-        spec(&dst)?,
+        spec(&std, None)?,
+        spec(&dst, Some(std.offset + 3600))?,
         date(start.when, era.base, std.offset)?,
         date(end.when, era.base, dst.offset)?
     );

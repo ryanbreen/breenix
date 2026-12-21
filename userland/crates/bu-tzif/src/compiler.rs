@@ -91,7 +91,7 @@ impl Options {
         }
         Ok(())
     }
-    fn adjust(&self, z: &mut Zone, leaps: &[(i64, i32, bool)]) {
+    fn adjust(&self, z: &mut Zone, leaps: &[(i64, i32, bool)], fat_until: i64) {
         // Rolling leaps need the wall offset from the full rule expansion.
         let mut total = 0;
         for &(time, delta, rolling) in leaps {
@@ -111,7 +111,7 @@ impl Options {
                 // do not, so the handoff also affects the displayed seconds.
                 z.changes.retain(|(t, _)| {
                     *t <= start
-                        || self.fat && *t <= i64::from(i32::MAX)
+                        || self.fat && *t < fat_until
                         || self.redundant.is_some_and(|end| *t < end)
                 });
                 // Even an unchanged type can mark a new era. Dropping
@@ -234,7 +234,11 @@ impl Options {
                 leap_file(&input(path).map_err(|e| fail("zic", path, e))?).map_err(bad)?
             }
         };
-        let mut through = 2038;
+        // Fat files keep the full calendar year following the last leap.
+        // A December 31 23:59:60 entry normalizes to January 1 midnight.
+        let leap_through = leaps.last().map_or(0, |&(t, _, _)| civil(t - 1).0 + 1);
+        let fat_until = midnight(leap_through + 1, 1, 1).max(i64::from(i32::MAX) + 1);
+        let mut through = 2038.max(leap_through);
         for t in [self.lo, self.hi, self.redundant].into_iter().flatten() {
             if t > midnight(10000, 1, 1) {
                 return Err(bad("time range too large"));
@@ -247,7 +251,7 @@ impl Options {
         for name in db.zones.keys() {
             let invalid = |s| fail("zic", OsStr::from_bytes(name), s);
             let mut zone = db.compile(name, through).map_err(invalid)?;
-            self.adjust(&mut zone, &leaps);
+            self.adjust(&mut zone, &leaps, fat_until);
             if self.verbose
                 && std::iter::once(&zone.initial)
                     .chain(zone.changes.iter().map(|p| &p.1))

@@ -23,6 +23,46 @@ pub fn invalid() -> io::Error {
         "invalid network record or argument",
     )
 }
+/// A diagnostic in the reference's own words, which entry prints as these
+/// bytes with no `cmd: ` prefix, then exits with this status.
+#[derive(Debug)]
+pub struct Refusal {
+    pub text: Vec<u8>,
+    pub status: u8,
+}
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        // Only entry prints a refusal; this form escapes any byte that is
+        // not printable ASCII instead of replacing it.
+        write!(f, "{}", self.text.trim_ascii_end().escape_ascii())
+    }
+}
+impl std::error::Error for Refusal {}
+/// Refuse with `text`, a complete line or lines, and exit `status`.
+pub fn refuse(text: impl Into<Vec<u8>>, status: u8) -> io::Error {
+    io::Error::other(Refusal {
+        text: text.into(),
+        status,
+    })
+}
+/// The address families route(8) and netstat(8) name after -A. Only inet
+/// is implemented; the others are refused as unsupported.
+pub fn family(word: &[u8]) -> Result<()> {
+    const KNOWN: [&[u8]; 8] = [
+        b"inet6", b"ax25", b"netrom", b"rose", b"ipx", b"ddp", b"x25", b"unix",
+    ];
+    match word {
+        b"inet" => Ok(()),
+        _ if KNOWN.contains(&word) => Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "only the inet address family is supported",
+        )),
+        _ => Err(refuse(
+            [b"Unknown address family `", word, b"'.\n"].concat(),
+            1,
+        )),
+    }
+}
 pub fn read(p: impl AsRef<Path>) -> Result<Vec<u8>> {
     let mut v = vec![];
     std::fs::File::open(p)?
@@ -121,6 +161,10 @@ pub fn entry(
     }
     .and_then(|_| out.flush());
     if let Err(e) = result {
+        if let Some(r) = e.get_ref().and_then(|x| x.downcast_ref::<Refusal>()) {
+            let _ = io::stderr().lock().write_all(&r.text);
+            return std::process::ExitCode::from(r.status);
+        }
         eprintln!("{cmd}: {e}");
         return std::process::ExitCode::from(if cmd == "ip" && e.raw_os_error().is_some() {
             2

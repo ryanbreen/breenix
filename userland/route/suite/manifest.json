@@ -46,6 +46,18 @@
       "env": {
         "BU_NETCFG_ROOT": "."
       }
+    },
+    {
+      "id": "family",
+      "argv": [
+        "-A",
+        "bogus"
+      ],
+      "source": "gnu",
+      "fixture": "net",
+      "env": {
+        "BU_NETCFG_ROOT": "."
+      }
     }
   ]
 }

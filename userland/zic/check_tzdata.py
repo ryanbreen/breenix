@@ -37,12 +37,12 @@ def check_slim(suite):
         raise ValueError(f"West: unexpected TZif counts {counts}")
     block = header + 44
     transition = struct.unpack_from(">qBiBBiBB8s", data, block)
-    if transition != (1173596400, 1, -18000, 0, 0, -14400, 1, 4, b"WST\0WDT\0"):
+    if transition != (1173596400, 1, -18000, 0, 4, -14400, 1, 0, b"WDT\0WST\0"):
         raise ValueError("West: expected the March 2007 transition to WDT")
     records = block + 9 + 2 * 6 + 8  # Transition, two local types, and names.
     if struct.unpack_from(">qiqi", data, records) != (1435708800, 1, 1483228801, 2):
         raise ValueError("West: unexpected leap times or corrections")
-    if data[records + 24:] != b"\nWST5WDT4,M3.2.0/2,M11.1.0/2\n":
+    if data[records + 24:] != b"\nWST5WDT,M3.2.0,M11.1.0\n":
         raise ValueError("West: unexpected recurring footer")
 
 
@@ -68,17 +68,42 @@ def prepare(work):
             (work / region).write_bytes(data.extractfile(region).read())
 
 
-def compile_zones(root, work, flags):
+def compile_zones(root, work, flags, regions=REGIONS):
     suite = work / "compiler"
     (suite / "fixtures").mkdir(parents=True)
     script = Path(__file__).with_name("reference.sh")
     entries = [dict(kind="file", path=p.name, hex=p.read_bytes().hex())
-               for p in [script, *(root / region for region in REGIONS), root / "leapseconds"]]
+               for p in [script, *(root / region for region in regions), root / "leapseconds"]]
     (suite / "fixtures/data.json").write_text(json.dumps(dict(entries=entries)))
     capture(suite, "bash", [dict(id="zic", source="gnu", fixture="data",
-                                 argv=[script.name, *flags, *REGIONS])])
+                                 argv=[script.name, *flags, *regions])])
     with tarfile.open(suite / "golden/zic.out") as data:
         return {str(Path(p.name)): data.extractfile(p).read() for p in data if p.isfile()}
+
+
+def check_late_leaps(root):
+    def times(data):
+        header = data.index(b"TZif", 4)
+        count, = struct.unpack_from(">I", data, header + 32)
+        return struct.unpack_from(f">{count}q", data, header + 44)
+
+    # Exercise both the 32-bit cutoff and a leap beyond the usual expansion.
+    source = Path(__file__).with_name("suite") / "inputs/slim.in"
+    flags = ["-b", "fat", "-L", "leapseconds"]
+    for date in ("2037 Dec 31", "2042 Jun 30"):
+        work = root / ("late-" + date[:4])
+        work.mkdir()
+        (work / "zone").write_bytes(source.read_bytes())
+        (work / "leapseconds").write_text(
+            f"Leap 2015 Jun 30 23:59:60 + S\nLeap {date} 23:59:60 + S\n")
+        expected = times(compile_zones(work, work, flags, ["zone"])["West"])
+        subprocess.run([Path("userland/target/debug/zic").resolve(), "-d", "out", *flags, "zone"],
+                       cwd=work, check=True)
+        actual = times((work / "out/West").read_bytes())
+        if not expected or actual != expected:
+            raise ValueError(f"{date}: got {len(actual)} transitions ending {actual[-1:]}, "
+                             f"expected {len(expected)} ending {expected[-1:]}")
+        print(f"{date}: {len(actual)} explicit transitions matched", flush=True)
 
 
 def capture_dumps(files, suite, size, modes):
@@ -150,7 +175,7 @@ def check(root, style, leaps):
     for name, data in reference.items():
         tail = data.rsplit(b"\n", 2)[-2]
         actual = ours[name].rsplit(b"\n", 2)[-2]
-        if tail and (not actual or b"," not in tail and actual != tail):
+        if actual != tail:
             raise ValueError(f"{name}: unexpected footer {actual!r}, reference {tail!r}")
 
     # Three verbose histories fit under bcapture's 1 MiB output limit.
@@ -171,6 +196,7 @@ if __name__ == "__main__":
     check_slim(Path(__file__).with_name("suite"))
     root = Path(tempfile.mkdtemp(prefix="tzdata-", dir="target"))
     print(root, flush=True)
+    check_late_leaps(root)
     prepare(root)
     for style in ("slim", "fat"):
         for leaps in (False, True):

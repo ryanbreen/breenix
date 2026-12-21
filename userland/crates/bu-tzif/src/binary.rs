@@ -1,4 +1,4 @@
-//! RFC 8536 §§3.1–3.3. Version 3 uses network byte order and a
+//! RFC 8536 §§3.1–3.3. Versions 2 and 3 use network byte order and a
 //! compatibility section before its authoritative 64-bit data.
 use super::*;
 
@@ -6,7 +6,7 @@ fn push_time(out: &mut Vec<u8>, t: i64, wide: bool) {
     out.extend_from_slice(&t.to_be_bytes()[if wide { 0 } else { 4 }..]);
 }
 impl Zone {
-    fn block(&self, out: &mut Vec<u8>, wide: bool) -> Result<()> {
+    fn block(&self, out: &mut Vec<u8>, wide: bool, version: u8) -> Result<()> {
         let fits = |t: i64| wide || i32::try_from(t).is_ok();
         let mut types = vec![if wide {
             &self.initial
@@ -27,17 +27,25 @@ impl Zone {
             indices.push(u8::try_from(i).map_err(|_| "too many local time types")?)
         }
         let mut names = vec![];
+        // The reference stores abbreviations in transition order, even
+        // when the pre-transition type has to occupy record zero.
+        let mut offsets = vec![None; types.len()];
+        for i in indices.iter().copied().map(usize::from).chain([0]) {
+            if offsets[i].is_none() {
+                offsets[i] =
+                    Some(u8::try_from(names.len()).map_err(|_| "abbreviation table too large")?);
+                names.extend_from_slice(&types[i].name);
+                names.push(0);
+            }
+        }
         let mut records = vec![];
-        for k in &types {
-            let name_index =
-                u8::try_from(names.len()).map_err(|_| "abbreviation table too large")?;
+        for (k, name_index) in types.iter().zip(offsets) {
             records.extend_from_slice(&(k.offset as i32).to_be_bytes());
-            records.extend_from_slice(&[u8::from(k.dst), name_index]);
-            names.extend_from_slice(&k.name);
-            names.push(0)
+            records.extend_from_slice(&[u8::from(k.dst), name_index.ok_or(BAD)?]);
         }
         let leaps: Vec<_> = self.leaps.iter().filter(|(t, _)| fits(*t)).collect();
-        out.extend_from_slice(b"TZif3");
+        out.extend_from_slice(b"TZif");
+        out.push(version);
         out.extend_from_slice(&[0; 15]);
         for count in [0, 0, leaps.len(), indices.len(), types.len(), names.len()] {
             out.extend_from_slice(&(count as u32).to_be_bytes())
@@ -54,12 +62,27 @@ impl Zone {
     }
     pub(super) fn encode(&self, fat: bool) -> Result<Vec<u8>> {
         let mut out = vec![];
+        // RFC 8536 §3.3.1 reserves signed or extended hours and
+        // year-round daylight time for version 3.
+        let extended = self.tail.ends_with(",0/0,J365/24")
+            || self
+                .tail
+                .split(',')
+                .filter_map(|s| s.split_once('/'))
+                .any(|(_, time)| {
+                    time.starts_with('-') || clock(time).is_ok_and(|t| t >= 25 * 3600)
+                });
+        let version = if extended { b'3' } else { b'2' };
         if fat {
-            self.block(&mut out, false)?
+            self.block(&mut out, false, version)?
         } else {
-            Self::new(Kind::unknown()).block(&mut out, false)?
+            let placeholder = Kind {
+                name: Vec::new(),
+                ..Kind::unknown()
+            };
+            Self::new(placeholder).block(&mut out, false, version)?
         }
-        self.block(&mut out, true)?;
+        self.block(&mut out, true, version)?;
         out.push(b'\n');
         out.extend_from_slice(self.tail.as_bytes());
         out.push(b'\n');

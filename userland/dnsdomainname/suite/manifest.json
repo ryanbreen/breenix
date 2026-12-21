@@ -8,14 +8,52 @@
       "argv": [
         "invalid-name"
       ],
-      "source": "manual"
+      "source": "manual",
+      "env": {
+        "BTEST_ROOT": "1"
+      }
     },
     {
       "id": "short",
       "argv": [
         "-s"
       ],
-      "source": "manual"
+      "source": "manual",
+      "env": {
+        "BTEST_ROOT": "1"
+      }
+    },
+    {
+      "id": "fqdn",
+      "argv": [
+        "-f"
+      ],
+      "source": "manual",
+      "env": {
+        "BTEST_ROOT": "1",
+        "BTEST_HOST_INITIAL": "LOCALHOST"
+      }
+    },
+    {
+      "id": "domain",
+      "argv": [
+        "-d"
+      ],
+      "source": "manual",
+      "env": {
+        "BTEST_ROOT": "1",
+        "BTEST_HOST_INITIAL": "localhost"
+      }
+    },
+    {
+      "id": "addresses",
+      "argv": [
+        "-I"
+      ],
+      "source": "manual",
+      "env": {
+        "BTEST_ROOT": "1"
+      }
     }
   ],
   "provenance": "The capture tool excludes usage text. The short form compares with the first label of uname -n."
