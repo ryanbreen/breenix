@@ -412,6 +412,9 @@ impl Theme {
     /// The look this process draws with.
     pub fn active() -> &'static Theme { LOOKS[ACTIVE.load(Ordering::Relaxed)] }
 
+    /// The name of the look this process draws with, as `look=` in bwm.conf gives it.
+    pub fn active_name() -> &'static str { NAMES[ACTIVE.load(Ordering::Relaxed)] }
+
     /// Draw with the look called `name` from here on. Returns false, and keeps the
     /// look in use, for an unknown name.
     pub fn select(name: &str) -> bool {

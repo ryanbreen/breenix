@@ -102,12 +102,13 @@ use libgfx::{{surface::{{Surface,Format,Rect}},blit::blit_scaled}};
 {libbui()}
 // The app's actual work-area sizing, not a duplicated expected size.
 #[path="{ROOT}/userspace/programs/src/guskit/dimensions.rs"] mod dimensions;
+#[allow(dead_code)] #[path="{ROOT}/userspace/programs/src/bwm/look.rs"] mod look;
 #[allow(dead_code)] mod layout {{ use crate::libbui; {layout} }}
 #[allow(dead_code)] mod node {{ {hsv} }}
 fn main() {{
     for scale in [2,1] {{
         libbreenix::SCALE.store(scale,std::sync::atomic::Ordering::Relaxed);
-        let (w,h)=dimensions::initial_window(2560,1600,scale);
+        let (w,h)=dimensions::initial_window(2560,1600,scale,look::active().chrome_room());
         let layout=layout::Layout::new(scale);
         let (left,top)=(layout.canvas_x,layout.canvas_y as u32);
         let size=layout.content_size(w,h);
