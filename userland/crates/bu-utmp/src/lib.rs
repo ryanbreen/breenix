@@ -236,6 +236,15 @@ pub fn current(file: Option<&OsStr>) -> io::Result<Vec<Record>> {
         Err(e) => Err(e),
     }
 }
+/// who and users treat a named FILE they cannot read as holding no sessions:
+/// the reference prints nothing and exits 0 for a missing file, a directory,
+/// and a file shorter than one record. Only a named FILE is forgiven.
+pub fn current_or_empty(file: Option<&OsStr>) -> io::Result<Vec<Record>> {
+    match current(file) {
+        Err(_) if file.is_some() => Ok(Vec::new()),
+        result => result,
+    }
+}
 fn writable(path: &Path) -> io::Result<File> {
     let f = OpenOptions::new()
         .read(true)

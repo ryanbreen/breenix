@@ -34,6 +34,13 @@
           "exit": true
         }
       ]
+    },
+    {
+      "id": "bad-option",
+      "argv": [
+        "--bogus"
+      ],
+      "source": "gnu"
     }
   ]
 }

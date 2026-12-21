@@ -28,6 +28,30 @@
       ],
       "source": "gnu",
       "fixture": "raw"
+    },
+    {
+      "id": "extra-operand",
+      "argv": [
+        "a",
+        {
+          "hex": "62ff"
+        }
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "bad-option",
+      "argv": [
+        "--bogus"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "absent-file",
+      "argv": [
+        "absent"
+      ],
+      "source": "gnu"
     }
   ]
 }
