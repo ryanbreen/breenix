@@ -52,6 +52,22 @@
         "db/etc/group",
         "db/etc/gshadow"
       ]
+    },
+    {
+      "id": "unknown",
+      "argv": [
+        "-Q",
+        "db",
+        "-a",
+        "nobody",
+        "staff"
+      ],
+      "source": "manual",
+      "fixture": "accounts",
+      "tree": [
+        "db/etc/group",
+        "db/etc/gshadow"
+      ]
     }
   ],
   "provenance": "An offline root avoids chroot privileges. Both files must name the same members."

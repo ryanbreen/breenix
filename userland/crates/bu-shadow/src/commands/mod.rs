@@ -120,6 +120,14 @@ pub(super) fn execute(tool: &str, a: &Args) -> Result<()> {
         ac::audit(&root, tool, login, result.is_ok())?
     }
     result?;
+    if tool == "gpasswd" {
+        let group = shown(label);
+        if let Some(user) = a.get("add") {
+            println!("Adding user {} to group {group}", shown(user));
+        } else if let Some(user) = a.get("delete") {
+            println!("Removing user {} from group {group}", shown(user));
+        }
+    }
     if tool == "passwd" && !a.has("quiet") && !a.has("status") {
         if ["lock", "unlock", "delete"].iter().any(|k| a.has(k)) {
             println!("passwd: password changed.");

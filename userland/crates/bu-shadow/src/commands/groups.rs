@@ -13,7 +13,7 @@ fn checked_list(users: &Table, value: &[u8]) -> Result<Vec<u8>> {
     let mut seen = std::collections::BTreeSet::new();
     if !value.is_empty() {
         for member in value.split(|b| *b == b',') {
-            lookup(users, name(member)?)?;
+            user_row(users, name(member)?)?;
             if !seen.insert(member) {
                 return Err("duplicate member".into());
             }
@@ -49,7 +49,7 @@ pub(super) fn manage(db: &mut Db, a: &Args, uid: u32, group: &[u8]) -> Result<()
         secret[3] = checked_list(&db.users, v)?;
     }
     if let Some(v) = a.get("add").or(a.get("delete")) {
-        lookup(&db.users, name(v)?)?;
+        user_row(&db.users, name(v)?)?;
         let mut current: Vec<_> = members(&secret[3]).collect();
         if a.has("delete") {
             if !current.contains(&v) {

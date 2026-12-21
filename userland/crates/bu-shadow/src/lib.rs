@@ -256,7 +256,13 @@ fn exit_status(tool: &str, error: &str) -> u8 {
         | "choose one root" => 2,
         _ if matches!(tool, "pwck" | "grpck") && error.starts_with("cannot open ") => 3,
         _ if matches!(tool, "pwck" | "grpck") => 2,
-        _ if named("user", "' does not exist") || named("group", "' does not exist") => 6,
+        _ if named("user", "' does not exist") || named("group", "' does not exist") => {
+            match tool {
+                "chfn" | "chsh" => 1,
+                "gpasswd" => 3,
+                _ => 6,
+            }
+        }
         _ if named("user", "' already exists") || named("group", "' already exists") => 9,
         _ if error.starts_with("cannot remove the primary group of user '") => 8,
         "invalid number" | "invalid name" | "invalid date" => 3,
