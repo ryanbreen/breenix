@@ -1,2 +1,2 @@
-#[path = "../userspace/programs/src/bsh_path.rs"]
+#[path = "../libs/libbsh/src/bsh_path.rs"]
 mod bsh_path;
