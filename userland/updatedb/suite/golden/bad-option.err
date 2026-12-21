@@ -1,0 +1,2 @@
+{prog}: invalid option --bogus
+Try '{prog} --help' for more information.
