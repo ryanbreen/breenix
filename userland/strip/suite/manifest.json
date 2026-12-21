@@ -1,0 +1,59 @@
+{
+  "format": 1,
+  "program": "strip",
+  "binary": "strip",
+  "cases": [
+    {
+      "id": "all",
+      "source": "gnu",
+      "fixture": "obj",
+      "argv": [
+        "-s",
+        "-o",
+        "out",
+        "in.o"
+      ],
+      "tree": [
+        "out"
+      ]
+    },
+    {
+      "id": "debug",
+      "source": "gnu",
+      "fixture": "obj",
+      "argv": [
+        "-g",
+        "-p",
+        "in.o"
+      ],
+      "tree": [
+        "in.o"
+      ]
+    },
+    {
+      "id": "remove",
+      "source": "gnu",
+      "fixture": "obj",
+      "argv": [
+        "-R",
+        ".debug_str",
+        "in.o"
+      ],
+      "tree": [
+        "in.o"
+      ]
+    },
+    {
+      "id": "needed",
+      "source": "gnu",
+      "fixture": "obj",
+      "argv": [
+        "--strip-unneeded",
+        "in.o"
+      ],
+      "tree": [
+        "in.o"
+      ]
+    }
+  ]
+}

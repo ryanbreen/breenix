@@ -1,0 +1,30 @@
+{
+  "format": 1,
+  "program": "ranlib",
+  "binary": "ranlib",
+  "cases": [
+    {
+      "id": "index",
+      "source": "gnu",
+      "argv": [
+        "-D",
+        "lib.a"
+      ],
+      "fixture": "input",
+      "tree": [
+        "lib.a"
+      ]
+    },
+    {
+      "id": "default",
+      "source": "gnu",
+      "argv": [
+        "lib.a"
+      ],
+      "fixture": "input",
+      "tree": [
+        "lib.a"
+      ]
+    }
+  ]
+}

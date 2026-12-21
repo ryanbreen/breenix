@@ -123,6 +123,7 @@ impl Oracle {
             "fsck-vfat" => "fsck.vfat",
             "mkfs-msdos" => "mkfs.msdos",
             "mklost-found" => "mklost+found",
+            "cxxfilt" => "c++filt",
             "mkfs-vfat" => "mkfs.vfat",
             "mkfs-ext2" => "mkfs.ext2",
             "fsck-ext2" => "fsck.ext2",
