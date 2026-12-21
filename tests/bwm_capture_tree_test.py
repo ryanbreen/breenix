@@ -58,7 +58,7 @@ struct Sample{ id:u64,width:u32,height:u32,commit_id:u64 }
 struct Layer{window_id:u64,frame:Option<Frame>}
 #[derive(Clone,Copy)]struct Frame{rect:[i32;4],focused:bool,shadow_top:i32}
 #[derive(Clone,Copy)]struct Pointer{x:i32,y:i32,shape:u32}
-const CURSOR_WHITE:u32=0xffffffff;const CURSOR_BLACK:u32=0xff000000;
+fn pointer_colours()->[u32;2]{[0xffffffff,0xff000000]}
 fn pointer_bitmap(_:u32)->&'static[&'static[u8]]{&[b"#o",b"o#"]}
 fn hotspot(_:u32)->(i32,i32){HOTSPOTS.fetch_add(1,std::sync::atomic::Ordering::Relaxed);(0,0)}
 fn intersect(a:[i32;4],b:[i32;4])->Option<[i32;4]>{let r=[a[0].max(b[0]),a[1].max(b[1]),a[2].min(b[2]),a[3].min(b[3])];(r[0]<r[2]&&r[1]<r[3]).then_some(r)}

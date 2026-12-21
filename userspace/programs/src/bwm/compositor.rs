@@ -42,8 +42,10 @@ const MAX_VISIBLE_PARTS: usize = 32;
 /// How long one composite retries a snapshot that went stale or busy.
 const RETRY_MS: u64 = 2000;
 
-const CURSOR_WHITE: u32 = 0xFFFF_FFFF;
-const CURSOR_BLACK: u32 = 0xFF00_0000;
+/// The pointer's fill and outline as the look gives them, as opaque words.
+fn pointer_colours() -> [u32; 2] {
+    look::active().pointer.map(|[r, g, b]| 0xFF00_0000 | u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b))
+}
 const BLACK: u32 = 0xFF00_0000;
 
 /// Exact byte equality for a desktop-only row. Use bounded word loads rather
@@ -570,14 +572,15 @@ impl Compositor {
             // The app bar stays above the windows.
             copy(out, desktop, [0, 0], [0, self.appbar_top, w, h], d);
             if let Some(p) = pointer {
+                let [fill, outline] = pointer_colours();
                 let (white, black) = pointer_rects(p, self.scale);
                 let white: Vec<[i32; 4]> = white.into_iter().filter_map(|r| intersect(r, d)).collect();
                 let black: Vec<[i32; 4]> = black.into_iter().filter_map(|r| intersect(r, d)).collect();
                 if !white.is_empty() {
-                    encode::draw(out, abi::pipeline::SOLID, CURSOR_WHITE, &white);
+                    encode::draw(out, abi::pipeline::SOLID, fill, &white);
                 }
                 if !black.is_empty() {
-                    encode::draw(out, abi::pipeline::SOLID, CURSOR_BLACK, &black);
+                    encode::draw(out, abi::pipeline::SOLID, outline, &black);
                 }
             }
         }
@@ -1018,7 +1021,7 @@ impl Compositor {
             let (left, top) = (p.x - hx * s, p.y - hy * s);
             if let Some(cells) = usize::try_from((y - top).div_euclid(s)).ok().and_then(|row| bitmap.get(row)) {
                 for (cell, left) in cells.iter().zip((left..).step_by(s as usize)) {
-                    let colour = match cell { b'#' => CURSOR_BLACK, b'o' => CURSOR_WHITE, _ => continue };
+                    let colour = match cell { b'#' => pointer_colours()[1], b'o' => pointer_colours()[0], _ => continue };
                     for pixel in want[bytes(left, left + s)].chunks_exact_mut(4) { pixel.copy_from_slice(&colour.to_le_bytes()); }
                 }
             }

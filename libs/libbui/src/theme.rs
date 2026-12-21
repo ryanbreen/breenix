@@ -84,6 +84,9 @@ pub struct Launcher {
     pub radius: i32,
     pub border_width: i32,
     pub inner_radius: i32,
+    /// The search field's radius inside its one-pixel border, and a highlighted row's.
+    pub search_radius: i32,
+    pub row_radius: i32,
 }
 
 /// A strip of pill tabs (`TabBar::with_pills`). Its tones continue the window manager's title
@@ -116,6 +119,8 @@ pub struct Theme {
     pub accent: Color,
     pub text_primary: Color,
     pub text_secondary: Color,
+    /// Text an animation draws over its own scene, such as bounce's rate and speed.
+    pub overlay_text: Color,
     /// Text on `widget_bg_active`.
     pub text_active: Color,
     pub border: Color,
@@ -152,6 +157,7 @@ static CURRENT: Theme = Theme {
     accent: Color::rgb(70, 130, 220),
     text_primary: Color::WHITE,
     text_secondary: Color::rgb(180, 180, 180),
+    overlay_text: Color::rgb(200, 200, 200),
     text_active: Color::WHITE,
     border: Color::rgb(120, 120, 120),
     focus_ring: Color::rgb(255, 200, 60),
@@ -193,6 +199,8 @@ static CURRENT: Theme = Theme {
         radius: 12,
         border_width: 8,
         inner_radius: 4,
+        search_radius: 7,
+        row_radius: 6,
     },
     paint: PAINT,
     icons: ICONS,
@@ -273,6 +281,7 @@ static FIXTURE: Theme = Theme {
     accent: Color::rgb(255, 128, 0),
     text_primary: Color::rgb(255, 255, 0),
     text_secondary: Color::rgb(0, 255, 160),
+    overlay_text: Color::rgb(200, 200, 200),
     text_active: Color::rgb(0, 32, 64),
     border: Color::rgb(160, 0, 255),
     focus_ring: Color::rgb(0, 255, 255),
@@ -314,6 +323,8 @@ static FIXTURE: Theme = Theme {
         radius: 9,
         border_width: 5,
         inner_radius: 3,
+        search_radius: 7,
+        row_radius: 6,
     },
     paint: PAINT.tinted(Tint::Vivid),
     icons: ICONS.tinted(Tint::Vivid),
@@ -326,6 +337,7 @@ static ALT: Theme = Theme {
     accent: Color::rgb(200, 90, 20),
     text_primary: Color::rgb(30, 24, 14),
     text_secondary: Color::rgb(104, 96, 80),
+    overlay_text: Color::rgb(200, 200, 200),
     text_active: Color::rgb(255, 250, 240),
     border: Color::rgb(150, 138, 116),
     focus_ring: Color::rgb(20, 110, 150),
@@ -367,6 +379,8 @@ static ALT: Theme = Theme {
         radius: 16,
         border_width: 10,
         inner_radius: 6,
+        search_radius: 7,
+        row_radius: 6,
     },
     paint: PAINT.tinted(Tint::Negative),
     icons: ICONS.tinted(Tint::Negative),

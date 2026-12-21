@@ -268,9 +268,9 @@ fn render(
 
     // Search field border (1px) and background
     shapes::rounded_rect(fb, layout.search_x - px(1), layout.search_y - px(1),
-        layout.search_w + px(2), layout.search_h + px(2), px(8), colors.search_border);
+        layout.search_w + px(2), layout.search_h + px(2), px(launcher.search_radius + 1), colors.search_border);
     shapes::rounded_rect(fb, layout.search_x, layout.search_y,
-        layout.search_w, layout.search_h, px(7), colors.search_back);
+        layout.search_w, layout.search_h, px(launcher.search_radius), colors.search_back);
 
     // Blinking cursor in search field — compute text height and query width
     let char_h = layout.text.line_h;
@@ -289,9 +289,9 @@ fn render(
         let row_y = rect[1];
 
         if idx == state.selected {
-            shapes::rounded_rect(fb, rect[0], rect[1], rect[2], rect[3] - px(2), px(6), colors.selected);
+            shapes::rounded_rect(fb, rect[0], rect[1], rect[2], rect[3] - px(2), px(launcher.row_radius), colors.selected);
         } else if state.hovered == Some(idx) {
-            shapes::rounded_rect(fb, rect[0], rect[1], rect[2], rect[3] - px(2), px(6), colors.hover);
+            shapes::rounded_rect(fb, rect[0], rect[1], rect[2], rect[3] - px(2), px(launcher.row_radius), colors.hover);
         }
 
         // App type badge dot

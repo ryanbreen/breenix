@@ -12,7 +12,7 @@ pub mod wabi {
 mod op {pub const COMPOSITE_SNAPSHOT:u32=29;pub const COMPOSITE:u32=19;}
 mod cmd {pub const SCISSOR:u32=99;}
 mod abi {pub mod pipeline {pub const SOLID:u32=1;}}
-const RETRY_MS:u64=2000;const CURSOR_WHITE:u32=0xffffff;const CURSOR_BLACK:u32=0;
+const RETRY_MS:u64=2000;fn pointer_colours()->[u32;2]{[0xffffff,0]}
 #[derive(Clone,Copy)]pub struct Pointer;
 pub struct Layer {pub window_id:u64,pub content:[i32;4],pub frame:Option<Frame>}
 #[derive(Clone,Copy)]pub struct Frame;

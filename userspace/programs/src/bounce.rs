@@ -148,9 +148,9 @@ impl FpsOverlay {
         }
         if let Some(ref mut f) = self.ttf_font {
             let text = core::str::from_utf8(&buf[..len]).unwrap_or("FPS: ?");
-            ttf_font::draw_text(fb, f, text, left as i32, y as i32, self.font_size * 2.0, Color::GRAY);
+            ttf_font::draw_text(fb, f, text, left as i32, y as i32, self.font_size * 2.0, libbui::Theme::active().overlay_text);
         } else {
-            font::draw_text(fb, &buf[..len], left, y, Color::GRAY, 2);
+            font::draw_text(fb, &buf[..len], left, y, libbui::Theme::active().overlay_text, 2);
         }
 
         // Speed percentage in bottom-right
@@ -160,11 +160,11 @@ impl FpsOverlay {
             let text = core::str::from_utf8(&sbuf[..slen]).unwrap_or("?%");
             let tw = ttf_font::text_width(f, text, self.font_size * 2.0);
             let sx = (right as i32 - tw).max(0);
-            ttf_font::draw_text(fb, f, text, sx, y as i32, self.font_size * 2.0, Color::GRAY);
+            ttf_font::draw_text(fb, f, text, sx, y as i32, self.font_size * 2.0, libbui::Theme::active().overlay_text);
         } else {
             let tw = font::text_width(&sbuf[..slen], 2);
             let sx = right.saturating_sub(tw);
-            font::draw_text(fb, &sbuf[..slen], sx, y, Color::GRAY, 2);
+            font::draw_text(fb, &sbuf[..slen], sx, y, libbui::Theme::active().overlay_text, 2);
         }
     }
 }
