@@ -3873,6 +3873,7 @@ name = "nologin"
 version = "0.1.1"
 dependencies = [
  "bu-diag",
+ "bu-opt",
 ]
 
 [[package]]

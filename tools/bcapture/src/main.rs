@@ -306,6 +306,23 @@ impl Oracle {
                 ) {
                     cmd.arg("--tmpfs=/run:mode=0755,size=1m");
                 }
+                // The privilege commands change identity only as root. A
+                // BTEST_ROOT case gets the two identity capabilities and the
+                // audit write PAM needs, a private /run for sudo's records,
+                // and a host name that resolves, as the guest's does.
+                if matches!(
+                    self.name(),
+                    "su" | "runuser" | "sudo" | "visudo" | "login" | "sulogin"
+                ) && case.is_some_and(|c| c.env.get("BTEST_ROOT").is_some_and(|v| v == "1"))
+                {
+                    cmd.args([
+                        "--cap-add=SETUID",
+                        "--cap-add=SETGID",
+                        "--cap-add=AUDIT_WRITE",
+                        "--tmpfs=/run:mode=0755,size=1m",
+                        "--hostname=localhost",
+                    ]);
+                }
                 // ISC cron creates its validation temporary even for -n.
                 if path == "/usr/bin/crontab" {
                     cmd.arg("--tmpfs=/var/spool/cron:mode=0700,size=2m");
