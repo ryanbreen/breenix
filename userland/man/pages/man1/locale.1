@@ -1,0 +1,57 @@
+.TH LOCALE 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+locale \- inspect locale settings and category values
+.SH SYNOPSIS
+.B locale
+[\-ck] [NAME ...]
+.br
+.B locale
+[\-v] \-a
+.br
+.B locale \-m
+.SH DESCRIPTION
+Without operands, print the language variables and the effective locale
+of each category. Quotes mark inherited category settings. For each
+category, the first nonempty value among LC_ALL, the category variable,
+and LANG wins. The fallback is C.
+.PP
+A NAME such as LC_NUMERIC requests a category. A keyword such as
+decimal_point requests only that field. Multiple requests appear in
+argument order.
+.SH OPTIONS
+.TP
+.B \-a, \-\-all\-locales
+List the built\-in C, C.utf8, and POSIX locales together with installed
+Wonderland locales.
+.TP
+.B \-m, \-\-charmaps
+List the built\-in character maps.
+.TP
+.B \-v, \-\-verbose
+With \-a, include available identification fields.
+.TP
+.B \-c, \-\-category\-name
+Print the category on a line before the requested values.
+.TP
+.B \-k, \-\-keyword\-name
+Prefix each value with its field name and an equals sign. String values
+appear in double quotes.
+.TP
+.B \-?, \-\-help, \-\-usage, \-V, \-\-version
+Show the option summary, synopsis, or release.
+.SH ENVIRONMENT
+.B LOCPATH
+lists directories of compiled locales, separated by colons.
+Without LOCPATH, the command also consults the Wonderland locale archive
+in /usr/lib/locale.
+.SH NOTES
+The command reports common formatting fields. Missing fields inherit
+the C defaults. For compatibility, the empty C.UTF\-8 era table reports
+S for time\-era\-entries and zero for time\-era\-num\-entries.
+.SH EXAMPLE
+.EX
+locale \-ck charmap decimal_point thousands_sep
+.EE
+.SH SEE ALSO
+.BR iconv (1),
+.BR localedef (1)

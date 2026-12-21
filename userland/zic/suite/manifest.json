@@ -1,0 +1,29 @@
+{
+  "format": 1,
+  "program": "zic",
+  "binary": "zic",
+  "cases": [
+    {
+      "id": "rules",
+      "argv": [
+        "-b",
+        "fat",
+        "-d",
+        "out",
+        "-"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "fixed",
+      "argv": [
+        "-d",
+        "out",
+        "-p",
+        "Test/West",
+        "-"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

@@ -31,6 +31,15 @@ ranlib = { path = "../../ranlib" }
 readelf = { path = "../../readelf" }
 size = { path = "../../size" }
 strip = { path = "../../strip" }
+iconv = { path = "../../iconv" }
+locale = { path = "../../locale" }
+localedef = { path = "../../localedef" }
+zic = { path = "../../zic" }
+zdump = { path = "../../zdump" }
+tzselect = { path = "../../tzselect" }
+getfattr = { path = "../../getfattr" }
+setfattr = { path = "../../setfattr" }
+attr = { path = "../../attr" }
 anacron = { path = "../../anacron" }
 clockdiff = { path = "../../clockdiff" }
 cronnext = { path = "../../cronnext" }

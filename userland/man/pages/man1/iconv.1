@@ -1,0 +1,58 @@
+.TH ICONV 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+iconv \- convert text between character encodings
+.SH SYNOPSIS
+.B iconv
+[\-cs] [\-f FROM] [\-t TO] [\-o OUTPUT] [FILE ...]
+.br
+.B iconv \-l
+.SH DESCRIPTION
+Read each FILE in turn, decode its bytes, and write the characters in
+the requested encoding. A dash or an empty list of files selects standard
+input. By default the result goes to standard output.
+.PP
+An omitted encoding comes from LC_CTYPE. LC_ALL overrides that setting,
+and LANG supplies its default. The C locale uses ASCII.
+.SH OPTIONS
+.TP
+.B \-f FROM, \-\-from\-code=FROM
+Decode the input in FROM. For UTF\-16 and UTF\-32, a leading byte order
+mark sets the order. Without one, use little endian. An explicit LE or
+BE suffix makes any mark part of the input text.
+.TP
+.B \-t TO, \-\-to\-code=TO
+Encode the result in TO. UTF\-16 and UTF\-32 output begins with a byte
+order mark unless an LE or BE suffix specifies the order.
+Append //TRANSLIT to approximate common Latin letters and punctuation,
+using a question mark when no approximation is available. Append //IGNORE
+to drop characters that cannot be represented and report the loss at the end.
+.TP
+.B \-c
+Continue past illegal input and unrepresentable characters without a
+diagnostic. The exit status still indicates lost data.
+.TP
+.B \-o OUTPUT, \-\-output=OUTPUT
+Write to OUTPUT. An input file cannot also be the output.
+.TP
+.B \-l, \-\-list
+List canonical encoding names. The built\-in tables include ISO 8859,
+Windows code pages, and KOI8. Conversion uses no external modules.
+.TP
+.B \-s, \-\-silent
+Accepted for compatibility.
+.TP
+.B \-\-verbose
+Identify inputs on standard error.
+.TP
+.B \-?, \-\-help, \-\-usage, \-V, \-\-version
+Show the option summary, synopsis, or release.
+.SH EXIT STATUS
+Zero indicates success. Failure includes an incomplete character at end
+of input and a conversion that discarded data.
+.SH EXAMPLE
+.EX
+iconv \-f WINDOWS\-1252 \-t UTF\-8 \-o notes.utf8 notes.txt
+.EE
+.SH SEE ALSO
+.BR locale (1),
+.BR localedef (1)

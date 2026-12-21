@@ -351,6 +351,15 @@ bin diff3 usr/bin 0755 0
 bin fincore usr/bin 0755 0
 bin file usr/bin 0755 0
 bin envsubst usr/bin 0755 0
+bin iconv usr/bin 0755 0
+bin locale usr/bin 0755 0
+bin localedef usr/bin 0755 0
+bin zic usr/sbin 0755 0
+bin zdump usr/bin 0755 0
+bin tzselect usr/bin 0755 0
+bin getfattr usr/bin 0755 0
+bin setfattr usr/bin 0755 0
+bin attr usr/bin 0755 0
 bin gettext usr/bin 0755 0
 bin ngettext usr/bin 0755 0
 bin ipcalc usr/bin 0755 0
@@ -526,6 +535,7 @@ links usr/libexec/breenix/bu bu col colrm factor gzexe hostid look mcookie
 links usr/libexec/breenix/bu bu pathchk sum tsort ul zforce znew
 links usr/libexec/breenix/bu bu csplit fmt namei numfmt pr ptx rename shred uuidgen whereis
 links usr/libexec/breenix/bu bu diff3 fincore ipcalc locate pv sdiff ts updatedb uuidparse
+links usr/libexec/breenix/bu bu iconv locale localedef zic zdump tzselect getfattr setfattr attr
 links usr/libexec/breenix/bu bu envsubst file gettext ngettext
 links usr/libexec/breenix/bu bu zip zipinfo funzip zipnote zipsplit
 links usr/libexec/breenix/bu bu zstd unzstd zstdcat zstdgrep zstdless

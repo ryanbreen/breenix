@@ -39,3 +39,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends gettext locales
     && dpkg-query -W -f='${Package}\t${Version}\n' gettext locales >> /usr/share/bcapture-versions \
     && localedef -i fr_FR -f UTF-8 fr_FR.UTF-8 \
     && rm -rf /var/lib/apt/lists/*
+
+# Linux extended attribute commands for the userland suites.
+RUN apt-get update && apt-get install -y --no-install-recommends attr \
+    && rm -rf /var/lib/apt/lists/*

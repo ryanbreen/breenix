@@ -478,3 +478,12 @@ elfedit	--input-type --output-type --output-osabi --output-abiversion	--input-ma
 addr2line	-e -f -C -s -p -a -i -j	-a,--addresses -b:,--target: -C,--demangle? -r,--no-recurse-limit,--no-recursion-limit -R,--recurse-limit,--recursion-limit -e:,--exe: -f,--functions -s,--basenames,--basename -i,--inlines -p,--pretty-print -j:,--section: -H,--help -V,--version @file
 cxxfilt,c++filt	-n -p -t -s -_	-_,--strip-underscore -n,--no-strip-underscore -p,--no-params -t,--types -i,--no-verbose -r,--no-recurse-limit,--no-recursion-limit -R,--recurse-limit,--recursion-limit -s:,--format: --help --version @file
 m4	-D -U -I -P -g -L -Q -t -E	--help --version -E,--fatal-warnings -i,-e,--interactive -P,--prefix-builtins -Q,--quiet,--silent --warn-macro-sequence? -W:,--word-regexp: -D:,--define: -I:,--include: -s,--synclines -U:,--undefine: -g,--gnu -G,--traditional -H:,--hashsize: -L:,--nesting-limit: -B: -N:,--diversions: -S: -T: -F:,--freeze-state: -R:,--reload-state: -d?,--debug? --debugfile?,-o:,--error-output: -l:,--arglength: -t:,--trace:
+iconv	-f -t -c -o	-f:,--from-code: -t:,--to-code: -l,--list -c -o:,--output: -s,--silent --verbose --help,-? --usage -V,--version
+locale	-a -c -k	-a,--all-locales -m,--charmaps -c,--category-name -k,--keyword-name -v,--verbose --help,-? --usage -V,--version
+localedef	-i -f -c --no-archive --list-archive	-f:,--charmap: -i:,--inputfile: -u:,--repertoire-map: -A:,--alias-file: -c,--force -v,--verbose --big-endian --little-endian --no-archive --no-hard-links --no-warnings: --posix --prefix: --quiet --replace --warnings: --add-to-archive --delete-from-archive --list-archive --help,-? --usage -V,--version
+zic	-d -b -p	-b: -D -d: -l: -L: -p: -m: -r: -R: -t: -u: -v --help --version
+zdump	-v -V -i -c -t	-i -v -V -c: -t: --help --version
+tzselect	-c -n	-c: -n: --help --version
+getfattr	-n -d -m -e -R --only-values	-n:,--name: -d,--dump -e:,--encoding: -h,--no-dereference -m:,--match: --absolute-names --only-values -R,--recursive -L,--logical -P,--physical --version --help
+setfattr	-n -v -x --restore	-n:,--name: -v:,--value: -x:,--remove: -h,--no-dereference -P,--physical --restore: --raw --version --help
+attr	-s -V -g -r -l -q	-s: -V: -g: -r: -l -q -L -R -S
