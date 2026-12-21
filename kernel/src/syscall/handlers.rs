@@ -3238,18 +3238,19 @@ pub fn sys_take_over_display() -> SyscallResult {
                 Some(crate::tty::ctty::TtyId::Vt(n)) => usize::from(n),
                 _ => 1,
             };
-            Some((group, vt, row.cred.euid))
+            Some((group, vt))
         })
     };
-    let Some((group, vt, euid)) = owner else {
+    let Some((group, vt)) = owner else {
         return SyscallResult::Err(3);
     };
     // Display ownership grants cross-window access, including other
-    // accounts' pixels and input. Apply the GPU core's root rule to the legacy
-    // framebuffer/VirGL path as well, before any ownership or screen change.
-    if euid != 0 {
+    // accounts' pixels and input. Apply the GPU core's rule, root or the
+    // seat's owner (`fs::devfs::seat`), to the legacy framebuffer/VirGL path
+    // as well, before any ownership or screen change.
+    let Some(admission) = crate::fs::devfs::seat::admit_current() else {
         return SyscallResult::Err(super::errno::EPERM as u64);
-    }
+    };
     // The boot splash gives way before the new owner's first frame (bounded).
     #[cfg(target_arch = "aarch64")]
     crate::console::await_splash();
@@ -3288,6 +3289,12 @@ pub fn sys_take_over_display() -> SyscallResult {
             }
         }
 
+    }
+    // Published: an assignment from here on takes the display back; one since
+    // the admission raised the seat's generation, and the caller gives it up.
+    if !admission.holds() {
+        crate::fs::devfs::seat::revoke_display_of(group);
+        return SyscallResult::Err(super::errno::EPERM as u64);
     }
     SyscallResult::Ok(0)
 }

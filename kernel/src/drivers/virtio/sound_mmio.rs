@@ -202,7 +202,9 @@ static TX_COMPLETION: SoundMmioQueueCompletion = SoundMmioQueueCompletion::new()
 mod cmd {
     pub const SET_PARAMS: u32 = 0x0101;
     pub const PREPARE: u32 = 0x0102;
+    pub const RELEASE: u32 = 0x0103;
     pub const START: u32 = 0x0104;
+    pub const STOP: u32 = 0x0105;
 }
 
 /// VirtIO Sound response status
@@ -674,6 +676,46 @@ pub fn setup_stream() -> Result<(), &'static str> {
     }
 
     crate::serial_println!("[virtio-sound] Stream started (S16_LE, 44100 Hz, stereo)");
+    Ok(())
+}
+
+/// Stop the PCM stream and release it (PCM STOP, then RELEASE); the next
+/// `setup_stream` sets it up again. A stream that is not started is left as it is.
+pub fn stop_stream() -> Result<(), &'static str> {
+    if !irq_completion_available() {
+        return Err("Sound MMIO IRQ completion unavailable before interrupts are enabled");
+    }
+    let mut request_guard = CTRL_GATE.lock()?;
+    let base = {
+        let state = sound_device_state()?;
+        if !state.stream_started {
+            return Ok(());
+        }
+        state.base
+    };
+    let device = VirtioMmioDevice::probe(base).ok_or("Device disappeared")?;
+    let cmd_phys = crate::memory::dma::bus_of(&raw const CMD_BUF as u64);
+    let resp_phys = crate::memory::dma::bus_of(&raw const RESP_BUF as u64);
+    for (code, name) in [(cmd::STOP, "STOP"), (cmd::RELEASE, "RELEASE")] {
+        unsafe {
+            let cmd_ptr = &raw mut CMD_BUF;
+            let ctrl = &mut *((*cmd_ptr).data.as_mut_ptr() as *mut VirtioSndPcmCtrl);
+            *ctrl = VirtioSndPcmCtrl {
+                hdr: VirtioSndHdr { code },
+                stream_id: 0,
+            };
+        }
+        send_ctrl_command(
+            &device,
+            &mut request_guard,
+            cmd_phys,
+            core::mem::size_of::<VirtioSndPcmCtrl>() as u32,
+            resp_phys,
+            core::mem::size_of::<VirtioSndHdr>() as u32,
+        )?;
+        check_response(name)?;
+    }
+    sound_device_state_mut()?.stream_started = false;
     Ok(())
 }
 

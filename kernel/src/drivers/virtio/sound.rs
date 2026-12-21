@@ -201,7 +201,9 @@ impl SoundQueueCompletion {
 mod cmd {
     pub const SET_PARAMS: u32 = 0x0101;
     pub const PREPARE: u32 = 0x0102;
+    pub const RELEASE: u32 = 0x0103;
     pub const START: u32 = 0x0104;
+    pub const STOP: u32 = 0x0105;
 }
 
 /// VirtIO Sound response status
@@ -518,6 +520,36 @@ impl VirtioSoundDevice {
         Ok(())
     }
 
+    /// PCM STOP, then RELEASE; the next setup starts from SET_PARAMS again.
+    fn do_stop_stream(&self) -> Result<(), &'static str> {
+        if !self.stream_started.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        if !self.irq_completion_available() {
+            return Err("Sound IRQ completion unavailable before interrupts are enabled");
+        }
+        let mut request_guard = self.ctrl_gate.lock()?;
+        if !self.stream_started.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let (_, cmd_virt) = self.dma.cmd;
+        let hdr_size = core::mem::size_of::<VirtioSndHdr>() as u32;
+        for code in [cmd::STOP, cmd::RELEASE] {
+            unsafe {
+                let ctrl = cmd_virt as *mut VirtioSndPcmCtrl;
+                (*ctrl).hdr.code = code;
+                (*ctrl).stream_id = 0;
+            }
+            self.send_ctrl_locked(
+                &mut request_guard,
+                core::mem::size_of::<VirtioSndPcmCtrl>() as u32,
+                hdr_size,
+            )?;
+        }
+        self.stream_started.store(false, Ordering::Release);
+        Ok(())
+    }
+
     fn do_write_pcm(&self, data: &[u8]) -> Result<usize, &'static str> {
         if !self.stream_started.load(Ordering::Acquire) {
             return Err("Stream not started");
@@ -721,6 +753,12 @@ pub fn test_silence() -> Result<(), &'static str> {
 pub fn setup_stream() -> Result<(), &'static str> {
     let dev = get_device().ok_or("Sound device not initialized")?;
     dev.do_setup_stream()
+}
+
+/// Stop and release the PCM stream, when one is started
+pub fn stop_stream() -> Result<(), &'static str> {
+    let dev = get_device().ok_or("Sound device not initialized")?;
+    dev.do_stop_stream()
 }
 
 /// Write PCM data to the sound device

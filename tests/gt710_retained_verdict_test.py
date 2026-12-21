@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from gt710_breengel_selection_test import API, ROOT, boot
+from gt710_breengel_selection_test import API, ROOT, TOTAL, boot
 from gt710_breengel_evidence_test import composition_capture
 
 sys.path.insert(0, str(ROOT / 'scripts/metal'))
@@ -100,7 +100,7 @@ class RetainedVerdict(unittest.TestCase):
                 l.startswith('SUITE breengel CASE composition/present-rate ')),
                 next(l for l in failed.splitlines() if
                 l.startswith('SUITE breengel CASE composition/present-rate ')) + ' msg=59fps')
-            failed = failed.replace('DONE passed=401 failed=0', 'DONE passed=400 failed=1')
+            failed = failed.replace(f'DONE passed={TOTAL} failed=0', f'DONE passed={TOTAL - 1} failed=1')
             for serial, expected in [(original, 0), (failed, 1)]:
                 with self.subTest(expected=expected), patch.dict(
                         API['cases'].__globals__, capture_serial=lambda p, *args: serial):
@@ -126,7 +126,7 @@ class RetainedVerdict(unittest.TestCase):
                                       f'CASE {name} FAIL ms=1')
             line = next(l for l in failed.splitlines() if l.startswith(f'SUITE breengel CASE {name} '))
             failed = failed.replace(line, line + ' msg=pending')
-            failed = failed.replace('DONE passed=401 failed=0', 'DONE passed=400 failed=1')
+            failed = failed.replace(f'DONE passed={TOTAL} failed=0', f'DONE passed={TOTAL - 1} failed=1')
             events = [dict(event='final-marker'), dict(event='decided', status=0),
                       dict(event='power-off', off=True), dict(event='suite-verdict', status=1),
                       dict(event='closed', status=1, endedBy='driver')]
