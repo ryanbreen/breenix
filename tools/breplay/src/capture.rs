@@ -168,10 +168,10 @@ pub fn run(
     mut cmd: Command,
     #[cfg(any(target_os = "macos", target_os = "freebsd"))] terminal: Option<(File, File)>,
     case: &Case,
-    prefix: Option<usize>,
-    input: Option<&[u8]>,
+    (prefix, input): (Option<usize>, Option<&[u8]>),
     deadline: Instant,
     budget: &Scratch<'_>,
+    mut tree: Option<&mut crate::process_fixture::Tree>,
 ) -> io::Result<(ExitStatus, Vec<u8>, Vec<u8>)> {
     let mut master = None;
     let mut pending = input.unwrap_or_default();
@@ -236,6 +236,9 @@ pub fn run(
         let previous = out.len();
         let drained = drain(&mut stdout, &mut out, prefix, pty).op("read stdout")?;
         drain(&mut stderr, &mut err, None, false).op("read stderr")?;
+        if let Some(workers) = tree.as_mut() {
+            workers.observe(&out)?;
+        }
         let done = status.is_some() && drained && stderr.is_none();
         #[cfg(any(target_os = "macos", target_os = "freebsd"))]
         if let Some(p) = &mut playback {

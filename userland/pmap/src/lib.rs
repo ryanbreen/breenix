@@ -70,10 +70,22 @@ impl Options {
         let mut columns = Vec::new();
         let mut maps = match self.mode {
             Mode::Basic | Mode::Device => p.maps(pid)?,
+            // macOS exposes regions without smaps counters. Detailed
+            // output can still show all available mapping fields.
+            _ if p.native() => {
+                p.stat(pid)?;
+                p.maps(pid)?
+            }
             Mode::Extended => p.smaps(pid)?,
             _ => p.smaps_columns(pid, &mut columns)?,
         };
         maps.retain(|m| m.end > self.low && self.high.is_none_or(|h| m.start <= h));
+        if p.native() && self.mode == Mode::Extended && !maps.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "per-region resident and dirty counts are unavailable",
+            ));
+        }
         let cmd = p.cmdline(pid).unwrap_or_default().join(&b' ');
         write!(out, "{pid}:   ")?;
         if cmd.is_empty() {

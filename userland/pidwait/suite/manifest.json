@@ -48,6 +48,69 @@
       ],
       "fixture": "unlocked",
       "source": "gnu"
+    },
+    {
+      "id": "oldest",
+      "argv": [
+        "-c",
+        "-o",
+        "-x",
+        "-u",
+        "{uid}",
+        "-P",
+        "{parent}",
+        "{name}|{peer}"
+      ],
+      "source": "gnu",
+      "env": {
+        "BTEST_PROCESS": "exit",
+        "BTEST_EXIT_ON": "1\n"
+      }
+    },
+    {
+      "id": "newest",
+      "argv": [
+        "-c",
+        "-n",
+        "-f",
+        "-P",
+        "{parent}",
+        "/({name}|{peer}) __fixture$"
+      ],
+      "source": "gnu",
+      "env": {
+        "BTEST_PROCESS": "exit-peer",
+        "BTEST_EXIT_ON": "1\n"
+      }
+    },
+    {
+      "id": "partial-name",
+      "argv": [
+        "-c",
+        "-x",
+        "-P",
+        "{parent}",
+        "^bt"
+      ],
+      "source": "gnu",
+      "env": {
+        "BTEST_PROCESS": "alive"
+      }
+    },
+    {
+      "id": "wrong-user",
+      "argv": [
+        "-c",
+        "-u",
+        "2147483647",
+        "-P",
+        "{parent}",
+        "{name}"
+      ],
+      "source": "gnu",
+      "env": {
+        "BTEST_PROCESS": "alive"
+      }
     }
   ]
 }

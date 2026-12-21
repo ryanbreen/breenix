@@ -507,3 +507,5 @@ fadvise	-a -d -o -l	-d:,--fd: -a:,--advice: -o:,--offset: -l:,--length: -h,--hel
 lsclocks	-t -o -n -r -J	-J,--json -n,--noheadings -o:,--output: --output-all -r,--raw -t:,--time: --no-discover-dynamic -d:,--dynamic-clock: --no-discover-rtc -x:,--rtc: -c:,--cpu-clock: -h,--help -V,--version
 hardlink	-n -c -t -q -v	-c,--content -b:,--io-size: -d,--respect-dir -f,--respect-name -F,--prioritize-trees -i:,--include: -l,--list-duplicates -m,--maximize -M,--minimize --mount -n,--dry-run -o,--ignore-owner -O,--keep-oldest -p,--ignore-mode -q,--quiet -r:,--cache-size: --reflink? --skip-reflinks --real-size -s:,--minimum-size: -S:,--maximum-size: -t,--ignore-time -v,--verbose -x:,--exclude: --exclude-subtree: -X,--respect-xattrs -y:,--method: -z,--zero -h,--help -V,--version
 switch_root	-h -V	-h,--help -V,--version
+#witness	pidwait	-x	partial-name	-c	-x	-P	{parent}	^bt
+#witness	pidwait	-u	wrong-user	-c	-u	2147483647	-P	{parent}	{name}
