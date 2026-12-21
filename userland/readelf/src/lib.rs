@@ -361,10 +361,18 @@ fn symbols(a: &Args, e: &Elf, s: &Section, w: &mut dyn Write) -> Result {
         } else {
             sym.name
         };
-        if a.last(&["demangle", "no-demangle"]) == Some("demangle") {
-            w.write_all(&bu_demangle::demangle(raw, true))?
+        let decoded;
+        let name = if a.last(&["demangle", "no-demangle"]) == Some("demangle") {
+            decoded = bu_demangle::demangle(raw, true);
+            decoded.as_slice()
         } else {
-            w.write_all(raw)?
+            raw
+        };
+        if !a.has("wide") && name.len() > 21 {
+            w.write_all(&name[..16])?;
+            w.write_all(b"[...]")?
+        } else {
+            w.write_all(name)?
         }
         writeln!(w)?
     }

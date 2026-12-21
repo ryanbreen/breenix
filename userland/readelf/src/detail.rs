@@ -53,6 +53,9 @@ pub(super) fn segments(e: &Elf, w: &mut dyn Write, wide: bool, headers: bool) ->
             write!(w, "   {i:02}     ")?;
             for s in &e.sections {
                 if s.flags & 2 != 0
+                    // TLS NOBITS takes space only in the per-thread image.
+                    && (p.kind != 7 || s.flags & 0x400 != 0)
+                    && (p.kind == 7 || s.flags & 0x400 == 0 || s.kind != 8)
                     && s.addr >= p.addr
                     && (s.addr - p.addr)
                         .checked_add(s.size)
@@ -159,6 +162,24 @@ pub(super) fn notes(s: &Section, w: &mut dyn Write) -> Result {
         write!(w, "  ")?;
         field(w, owner, 20)?;
         write!(w, " {d:#010x}\t")?;
+        if owner == b"GNU" && t == 1 && d == 16 {
+            let os = match word(start) {
+                0 => "Linux",
+                1 => "Hurd",
+                2 => "Solaris",
+                3 => "FreeBSD",
+                _ => "Unknown",
+            };
+            writeln!(
+                w,
+                "NT_GNU_ABI_TAG (ABI version tag)\n    OS: {os}, ABI: {}.{}.{}",
+                word(start + 4),
+                word(start + 8),
+                word(start + 12)
+            )?;
+            b = &b[start + d..];
+            continue;
+        }
         if owner == b"GNU" && t == 3 {
             write!(
                 w,
