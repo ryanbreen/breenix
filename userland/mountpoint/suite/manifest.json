@@ -59,7 +59,8 @@
       "env": {
         "BTEST_ROOT": "1"
       }
-    }
+    },
+    {"id": "missing", "argv": ["missing"], "source": "gnu", "env": {"BTEST_ROOT": "1"}}
   ],
   "provenance": "The guest supervisor mounts a private memory filesystem, checks its device or detachment, and removes it. Ordinary subdirectory results come from bcapture --linux."
 }

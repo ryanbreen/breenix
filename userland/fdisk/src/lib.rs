@@ -310,13 +310,16 @@ fn edit(f: &mut std::fs::File, path: &[u8], mut t: Table, out: &mut impl Write) 
         }
     }
 }
-fn run(p: &Parsed<'_>, out: &mut impl Write, _name: &str) -> Result<u8> {
+fn run(p: &Parsed<'_>, out: &mut impl Write, name: &str) -> Result<u8> {
     let list = !p.options.is_empty();
     if !list && p.operands.len() != 1 {
         return Err(Error::other("expected one image"));
     }
     for &path in &p.operands {
-        let mut f = bu_probe::image(Path::new(path), !list)?;
+        let mut f = match sfdisk::open(name, path, !list)? {
+            Some(f) => f,
+            None => return Ok(1),
+        };
         let len = f.metadata()?.len() as usize;
         let t = Table::load(&mut f)?;
         if t.as_ref().is_some_and(|t| t.sectors != len / 512) {

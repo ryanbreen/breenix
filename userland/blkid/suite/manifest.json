@@ -43,6 +43,34 @@
       ],
       "source": "gnu",
       "fixture": "blank"
+    },
+    {
+      "id": "missing",
+      "argv": [
+        "-p",
+        "absent"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "missing-bytes",
+      "argv": [
+        "-p",
+        {
+          "hex": "61ff62"
+        }
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "bad-format",
+      "argv": [
+        "-o",
+        "nosuch",
+        "disk"
+      ],
+      "source": "gnu",
+      "fixture": "ext"
     }
   ]
 }

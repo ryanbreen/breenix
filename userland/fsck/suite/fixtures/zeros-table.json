@@ -1,0 +1,15 @@
+{
+  "entries": [
+    {
+      "path": "disk",
+      "kind": "file",
+      "hex": "00",
+      "repeat": 65536
+    },
+    {
+      "path": "table",
+      "kind": "file",
+      "text": "disk /some minix defaults 0 2\n"
+    }
+  ]
+}

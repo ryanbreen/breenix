@@ -15,6 +15,31 @@ mod check;
 fn bad() -> Error {
     Error::other("invalid or unsupported FAT metadata")
 }
+/// A failure the reference reports with this exact line and exit status.
+#[derive(Debug)]
+struct Fail(u8, String);
+impl std::fmt::Display for Fail {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.1)
+    }
+}
+impl std::error::Error for Fail {}
+fn fail(status: u8, line: impl Into<String>) -> Error {
+    Error::other(Fail(status, line.into()))
+}
+/// Open the image. The reference reports one it cannot open as
+/// `open: REASON` with status 6 (cases missing and missing-bytes).
+fn open(path: &OsStr, write: bool) -> Result<File> {
+    let opened = if write {
+        bu_probe::image(Path::new(path), true)
+    } else {
+        File::open(path)
+    };
+    opened.map_err(|e| match e.raw_os_error() {
+        Some(_) => fail(6, format!("open: {}", bu_diag::file_error(&e))),
+        None => e,
+    })
+}
 fn word(b: &[u8], p: usize) -> usize {
     u16::from_le_bytes([b[p], b[p + 1]]) as usize
 }
@@ -45,6 +70,10 @@ impl Disk {
     fn load(f: &mut File) -> Result<Self> {
         let boot = read(f, 0, 512)?;
         let sector = word(&boot, 11);
+        if sector == 0 {
+            // Case zeros.
+            return Err(fail(1, "Logical sector size is zero."));
+        }
         let spc = boot[13] as usize;
         let reserved = word(&boot, 14);
         let copies = boot[16] as usize;
@@ -245,7 +274,9 @@ pub fn admin(name: &str, version: &str, mut argv: impl Iterator<Item = OsString>
         Ok(status) => ExitCode::from(status),
         Err(e) => {
             let _ = writeln!(io::stderr(), "{e}");
-            if check && e.kind() == io::ErrorKind::InvalidInput {
+            if let Some(Fail(status, _)) = e.get_ref().and_then(|r| r.downcast_ref::<Fail>()) {
+                ExitCode::from(*status)
+            } else if check && e.kind() == io::ErrorKind::InvalidInput {
                 ExitCode::from(2)
             } else {
                 ExitCode::FAILURE
@@ -261,7 +292,11 @@ fn encode(arg: &OsStr) -> Result<[u8; 11]> {
     let mut i = 0;
     while !bytes.is_empty() {
         if i == 11 {
-            return Err(Error::other("Label can be no longer than 11 characters"));
+            // Case too-long; dosfslabel prints the same line.
+            return Err(fail(
+                1,
+                "fatlabel: labels can be no longer than 11 characters",
+            ));
         }
         let c = match std::str::from_utf8(bytes) {
             Ok(text) => text.chars().next(),
@@ -349,11 +384,7 @@ fn label(version_line: &str, args: &[OsString], out: &mut impl Write) -> Result<
         _ => return Err(Error::other("expected an image and an optional new value")),
     };
     let modify = reset || value.is_some();
-    let mut f = if modify {
-        bu_probe::image(Path::new(path), true)?
-    } else {
-        File::open(path)?
-    };
+    let mut f = open(path, modify)?;
     let disk = Disk::load(&mut f)?;
     let mut boot = disk.boot.clone();
     let ext = if disk.bits == 32 { 64 } else { 36 };
