@@ -47,11 +47,13 @@ Run each step as SHELL \-c STEP. The default is sh in PATH.
 The fixture server. The default is fixtured in PATH.
 .TP
 .B \-\-reference\-path PATH, \-\-reference\-sh SHELL
-Also run with this PATH and shell, alternating with the first, and report
-the ratio of the two median times.
+Also run with this PATH and shell, alternating with the first. The battery
+fails when the candidate's median time is over 1.2 times the reference's,
+with a message of its own, whether or not the outputs match.
 .TP
 .B \-n, \-\-runs N
-Run N times and report the median of the summed step times.
+Run N times and report the median of the summed step times. The default is
+1, or 5 with \-\-reference\-path.
 .TP
 .B \-r, \-\-record DIR
 Write DIR/records and DIR/final.out instead of comparing. Every run must
@@ -79,7 +81,7 @@ Display a summary of the options and exit.
 .B \-\-version
 Output version information and exit.
 .SH EXIT STATUS
-Zero when every run matches the goldens, one when a step differs or the header
-disagrees with the steps, and two for a setup error, a refused step included.
+Zero when every run matches the goldens, one when a step differs, the time
+ratio is over 1.2, or the header disagrees with the steps, and two for a setup error, a refused step included.
 .SH SEE ALSO
 fixtured(1), sh(1)

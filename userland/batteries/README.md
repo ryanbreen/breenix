@@ -65,9 +65,12 @@ other differing steps:
     battery --path DIR --sh DIR/psh --fixtured PROGRAM BATTERY WORK_ROOT
 
 Add `--reference-path` and `--reference-sh` to run the reference alongside,
-alternating, and `--runs 5` for the median of five timed runs and the ratio
-of the two medians. The time is the sum of the steps' wall times, so the
-runner's own recording is not counted.
+alternating, for the timing gate. Each side then runs five times unless
+`--runs` gives another count, and the battery fails when the candidate's
+median time is over 1.2 times the reference's, with a `TIME FAIL` line of
+its own (`"timing": "fail"` in `--json`), whether or not the outputs match.
+The time is the sum of the steps' wall times, so the runner's own recording
+is not counted.
 
 ## Goldens
 

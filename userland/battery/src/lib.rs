@@ -31,10 +31,12 @@ and compare each step with BATTERY/golden/records. With --coverage, print the
       --sh=SHELL           run each step as SHELL -c STEP (default: sh in PATH)
       --fixtured=PROGRAM   the fixture server, for a battery with a fixture
                            (default: fixtured in PATH)
-      --reference-path=PATH  also run with this PATH, alternating, and report
-                           the time ratio of the two
+      --reference-path=PATH  also run with this PATH, alternating; the battery
+                           fails when the candidate's median time is over
+                           1.2 times the reference's
       --reference-sh=SHELL   the step interpreter for --reference-path
-  -n, --runs=N             run N times (default 1) and report the median time
+  -n, --runs=N             run N times and report the median time (default 1,
+                           or 5 with --reference-path)
   -r, --record=DIR         write DIR/records and DIR/final.out instead of
                            comparing; every run must record the same bytes
       --step-limit=SECONDS stop a step after SECONDS (default 60)
@@ -46,9 +48,27 @@ and compare each step with BATTERY/golden/records. With --coverage, print the
       --help               display this help and exit
       --version            output version information and exit
 
-Exit status is 0 when every run matches the goldens, 1 when a step differs,
-and 2 for a setup error.
+Exit status is 0 when every run matches the goldens, 1 when a step differs
+or the time ratio is over 1.2, and 2 for a setup error.
 ";
+
+/// The most the candidate's median time may be, as a multiple of the
+/// reference's (ruling DEV-583(4)).
+pub const TIME_BOUND: f64 = 1.2;
+/// Timed runs of each side when a reference is given and --runs is not.
+const GATED_RUNS: usize = 5;
+
+/// The candidate's median time over the reference's, and whether it is
+/// within TIME_BOUND.
+pub fn timing(candidate: &[u128], reference: &[u128]) -> (f64, bool) {
+    let (ours, theirs) = (median(candidate), median(reference));
+    let ratio = match (ours, theirs) {
+        (0, 0) => 1.0,
+        (_, 0) => f64::INFINITY,
+        _ => ours as f64 / theirs as f64,
+    };
+    (ratio, ratio <= TIME_BOUND)
+}
 
 fn find(path: &OsString, name: &str) -> Option<PathBuf> {
     std::env::split_paths(path)
@@ -115,7 +135,7 @@ pub fn main(args: impl IntoIterator<Item = OsString>) -> ExitCode {
     let mut fixtured = None;
     let mut reference: Option<OsString> = None;
     let mut reference_sh = None;
-    let mut runs = 1usize;
+    let mut runs: Option<usize> = None;
     let mut record_dir = None;
     let mut limit = Duration::from_secs(60);
     let (mut check, mut json, mut keep) = (false, false, false);
@@ -137,7 +157,7 @@ pub fn main(args: impl IntoIterator<Item = OsString>) -> ExitCode {
             "json" => json = true,
             "keep" => keep = true,
             "runs" => match number() {
-                Some(n) => runs = n as usize,
+                Some(n) => runs = Some(n as usize),
                 None => return diag.usage("--runs needs a positive count", 2),
             },
             _ => match number() {
@@ -195,6 +215,9 @@ pub fn main(args: impl IntoIterator<Item = OsString>) -> ExitCode {
     if record_dir.is_some() && reference.is_some() {
         return diag.usage("--record and --reference-path exclude each other", 2);
     }
+    // With a reference, the time bound is part of the verdict, taken over
+    // the median of five runs of each side unless --runs says otherwise.
+    let runs = runs.unwrap_or(if reference.is_some() { GATED_RUNS } else { 1 });
     let mut sides = Vec::new();
     for (label, path, sh) in [("candidate", Some(path), sh), ("reference", reference, reference_sh)] {
         let Some(path) = path else { continue };
@@ -278,19 +301,27 @@ pub fn main(args: impl IntoIterator<Item = OsString>) -> ExitCode {
             return diag.error(format_args!("{}: {e}", dir.display()), 2);
         }
     }
-    let pass = sides.iter().all(|s| s.difference.is_none());
-    let ratio = match sides.as_slice() {
-        [ours, theirs] if median(&theirs.walls) > 0 => {
-            Some(median(&ours.walls) as f64 / median(&theirs.walls) as f64)
-        }
+    let outputs_pass = sides.iter().all(|s| s.difference.is_none());
+    let time = match sides.as_slice() {
+        [ours, theirs] => Some(timing(&ours.walls, &theirs.walls)),
         _ => None,
     };
+    let time_pass = time.is_none_or(|(_, within)| within);
+    let pass = outputs_pass && time_pass;
+    let verdict = |ok: bool| Json::from(if ok { "pass" } else { "fail" });
     let report = if json {
         let mut fields = vec![
             ("battery".to_string(), Json::from(script.name.as_str())),
             ("steps".to_string(), Json::number(script.steps.len())),
-            ("result".to_string(), Json::from(if pass { "pass" } else { "fail" })),
+            ("result".to_string(), verdict(pass)),
+            ("outputs".to_string(), verdict(outputs_pass)),
         ];
+        if let Some((ratio, within)) = time {
+            fields.push(("timing".into(), verdict(within)));
+            let ratio = if ratio.is_finite() { Json::number(format!("{ratio:.3}")) } else { Json::Null };
+            fields.push(("ratio".into(), ratio));
+            fields.push(("bound".into(), Json::number(TIME_BOUND)));
+        }
         for side in &sides {
             fields.push((
                 side.label.to_string(),
@@ -310,9 +341,6 @@ pub fn main(args: impl IntoIterator<Item = OsString>) -> ExitCode {
                     ("median_us", Json::number(median(&side.walls))),
                 ]),
             ));
-        }
-        if let Some(ratio) = ratio {
-            fields.push(("ratio".into(), Json::number(format!("{ratio:.3}"))));
         }
         format!("{}\n", Json::Object(fields.into_iter().collect()))
     } else {
@@ -344,8 +372,14 @@ pub fn main(args: impl IntoIterator<Item = OsString>) -> ExitCode {
                 text.push_str(&format!("{} steps differ: {}\n", all.len(), all.join(", ")));
             }
         }
-        if let Some(ratio) = ratio {
-            text.push_str(&format!("time ratio (candidate / reference): {ratio:.3}\n"));
+        match time {
+            Some((ratio, true)) => {
+                text.push_str(&format!("time ratio (candidate / reference): {ratio:.3}, within {TIME_BOUND}\n"))
+            }
+            Some((ratio, false)) => text.push_str(&format!(
+                "TIME FAIL: time ratio (candidate / reference) {ratio:.3} is over the bound of {TIME_BOUND}\n"
+            )),
+            None => {}
         }
         text
     };
@@ -354,4 +388,21 @@ pub fn main(args: impl IntoIterator<Item = OsString>) -> ExitCode {
         return ExitCode::from(2);
     }
     ExitCode::from(if pass { 0 } else { 1 })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The ratio of the medians decides: 1.2 passes, anything over fails, and
+    /// one slow outlier among five runs does not.
+    #[test]
+    fn the_time_bound_compares_medians() {
+        let reference = [100, 100, 100, 100, 100];
+        assert_eq!(timing(&[110, 90, 500, 110, 100], &reference), (1.1, true));
+        assert_eq!(timing(&[120, 120, 120, 100, 100], &reference), (1.2, true));
+        assert_eq!(timing(&[121, 121, 121, 100, 100], &reference), (1.21, false));
+        assert_eq!(timing(&[1], &[0]), (f64::INFINITY, false));
+        assert_eq!(timing(&[0], &[0]), (1.0, true));
+    }
 }
