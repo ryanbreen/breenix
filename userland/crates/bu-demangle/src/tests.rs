@@ -1,6 +1,22 @@
 use super::demangle;
 
 #[test]
+fn local_entities_and_member_functions() {
+    for (input, expected) in [
+        ("_ZZ4mainE1x", "main::x"),
+        ("_ZGVZ4mainE1x", "guard variable for main::x"),
+        ("_ZZ4mainENKUlvE_clEv", "main::{lambda()#1}::operator()() const"),
+        ("_ZN12_GLOBAL__N_13fooEv", "(anonymous namespace)::foo()"),
+        ("_ZThn8_N1D1fEv", "non-virtual thunk to D::f()"),
+        ("_Z1fM1AKFvvE", "f(void (A::*)() const)"),
+        ("_ZStlsISt11char_traitsIcEERSt13basic_ostreamIcT_ES5_PKc",
+         "std::basic_ostream<char, std::char_traits<char> >& std::operator<< <std::char_traits<char> >(std::basic_ostream<char, std::char_traits<char> >&, char const*)"),
+    ] {
+        assert_eq!(demangle(input.as_bytes(), true), expected.as_bytes(), "{input}");
+    }
+}
+
+#[test]
 fn template_substitutions_and_qualifiers() {
     assert_eq!(
         demangle(b"_ZNK3BoxIiE3getERKS0_", true),

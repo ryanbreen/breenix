@@ -151,7 +151,29 @@ impl<'a> Parser<'a> {
     }
     fn component(&mut self, last: &[u8]) -> Option<Bytes> {
         if self.input.first()?.is_ascii_digit() {
-            return Some(self.identifier()?.to_vec());
+            let id = self.identifier()?;
+            return Some(if id == b"_GLOBAL__N_1" {
+                b"(anonymous namespace)".to_vec()
+            } else {
+                id.to_vec()
+            });
+        }
+        if self.eat(b"Ul") {
+            let args = self.function_args()?;
+            let ordinal = if self.eat(b"_") {
+                1
+            } else {
+                let n = self.number()?.checked_add(2)?;
+                self.eat(b"_").then_some(n)?
+            };
+            return Some(
+                [
+                    b"{lambda".as_slice(),
+                    &args,
+                    format!("#{ordinal}}}").as_bytes(),
+                ]
+                .concat(),
+            );
         }
         if self.eat(b"S") {
             return self.substitution();
@@ -214,6 +236,17 @@ impl<'a> Parser<'a> {
         Some(format!("operator{symbol}").into_bytes())
     }
     fn name(&mut self) -> Option<Name> {
+        if self.eat(b"Z") {
+            self.depth = self.depth.checked_sub(1)?;
+            let mut scope = self.encoding(true)?;
+            self.eat(b"E").then_some(())?;
+            let mut entity = self.name()?;
+            self.depth += 1;
+            scope.extend(b"::");
+            scope.extend(entity.text);
+            entity.text = scope;
+            return Some(entity);
+        }
         let nested = self.eat(b"N");
         let mut qualifiers = vec![];
         if nested {
@@ -267,6 +300,9 @@ impl<'a> Parser<'a> {
                     };
                     args.push(arg);
                 }
+                if text.ends_with(b"<") {
+                    text.push(b' ');
+                }
                 text.push(b'<');
                 text.extend(args.join(b", ".as_slice()));
                 if text.last() == Some(&b'>') {
@@ -285,6 +321,13 @@ impl<'a> Parser<'a> {
                 self.remember(&text)?
             }
         }
+    }
+    fn function_args(&mut self) -> Option<Bytes> {
+        let mut args = vec![];
+        while !self.eat(b"E") {
+            args.push(self.ty()?)
+        }
+        Some(parameters(&args))
     }
     fn ty(&mut self) -> Option<Bytes> {
         self.depth = self.depth.checked_sub(1)?;
@@ -334,6 +377,24 @@ impl<'a> Parser<'a> {
             }
         }
         let text = match b {
+            b'M' => {
+                self.pop()?;
+                let class = self.ty()?;
+                let is_const = self.eat(b"KF");
+                let function = is_const || self.eat(b"F");
+                let mut member = self.ty()?;
+                member.extend(if function { b" (".as_slice() } else { b" " });
+                member.extend(class);
+                member.extend(b"::*");
+                if function {
+                    member.push(b')');
+                    member.extend(self.function_args()?);
+                }
+                if is_const {
+                    member.extend(b" const");
+                }
+                member
+            }
             b'P' | b'R' | b'O' | b'K' | b'V' | b'r' => {
                 self.pop()?;
                 let suffix = match b {
@@ -346,16 +407,12 @@ impl<'a> Parser<'a> {
                 };
                 if self.eat(b"F") {
                     let ret = self.ty()?;
-                    let mut args = vec![];
-                    while !self.eat(b"E") {
-                        args.push(self.ty()?)
-                    }
                     [
                         ret,
                         b" (".to_vec(),
                         suffix.as_bytes().to_vec(),
                         b")".to_vec(),
-                        parameters(&args),
+                        self.function_args()?,
                     ]
                     .concat()
                 } else {
@@ -411,11 +468,18 @@ impl<'a> Parser<'a> {
                 return Some([description.as_bytes(), &self.ty()?].concat());
             }
         }
-        let name = self.name()?;
-        if self.input.is_empty() {
-            return Some(name.text);
-        }
         let mut text = vec![];
+        if self.eat(b"Th") {
+            self.eat(b"n");
+            self.number()?;
+            self.eat(b"_").then_some(())?;
+            text.extend(b"non-virtual thunk to ");
+        }
+        let name = self.name()?;
+        if self.input.is_empty() || self.input.starts_with(b"E") {
+            text.extend(name.text);
+            return Some(text);
+        }
         if !name.args.is_empty() {
             self.params = name.args;
             let ret = self.ty()?;
@@ -426,7 +490,7 @@ impl<'a> Parser<'a> {
         }
         text.extend(name.text);
         let mut args = vec![];
-        while !self.input.is_empty() {
+        while !self.input.is_empty() && !self.input.starts_with(b"E") {
             args.push(self.ty()?)
         }
         if params {
