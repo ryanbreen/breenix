@@ -41,6 +41,7 @@ name = "bu-hash"
 version = "0.1.0"
 dependencies = [
  "bu-crc",
+ "bu-sys",
 ]
 
 [[package]]
