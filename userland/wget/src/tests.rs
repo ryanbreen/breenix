@@ -303,3 +303,95 @@ fn directory_redirect() -> Result<()> {
     again?;
     Ok(())
 }
+/// Read one request from a test peer: the head, and a body of the length
+/// it gives.
+fn take_request(stream: &std::net::TcpStream) -> Result<Vec<u8>> {
+    let mut input = BufReader::new(stream.take(65536));
+    let mut request = Vec::new();
+    let mut length = 0;
+    loop {
+        let start = request.len();
+        if input.read_until(10, &mut request)? == 0 {
+            return Ok(request);
+        }
+        let line = request[start..].to_ascii_lowercase();
+        if let Some(value) = line.strip_prefix(b"content-length:") {
+            length = std::str::from_utf8(value.trim_ascii())
+                .unwrap()
+                .parse()
+                .unwrap();
+        }
+        if line == b"\r\n" {
+            break;
+        }
+    }
+    let mut body = vec![0; length];
+    input.read_exact(&mut body)?;
+    request.extend(body);
+    Ok(request)
+}
+// --post-data sends a POST with the data (#4342). A 303 changes the method
+// to GET, as the wget manual describes.
+#[test]
+fn post_data_and_see_other() -> Result<()> {
+    use std::net::{Ipv4Addr, TcpListener};
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let url = format!("http://{}/notes", listener.local_addr()?);
+    let worker = std::thread::spawn(move || -> Result<Vec<Vec<u8>>> {
+        let mut seen = Vec::new();
+        for reply in [
+            b"HTTP/1.1 303 See Other\r\nLocation: /notes/7\r\nContent-Length: 0\r\n\r\n".as_slice(),
+            b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nstored",
+        ] {
+            let (mut stream, _) = listener.accept()?;
+            stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+            seen.push(take_request(&stream)?);
+            stream.write_all(reply)?;
+        }
+        Ok(seen)
+    });
+    let name = std::env::temp_dir().join(format!("wget-post-{}.json", std::process::id()));
+    let (opt, urls) = Options::parse(
+        [
+            OsString::from("-q"),
+            "--post-data".into(),
+            "title=b\u{e9}ans".into(),
+            "-O".into(),
+            name.clone().into(),
+            url.into(),
+        ]
+        .into_iter(),
+    )?;
+    let mut job = Job {
+        opt: &opt,
+        output: None,
+        status: 0,
+        received: 0,
+    };
+    job.run(urls)?;
+    let seen = worker.join().unwrap()?;
+    let saved = std::fs::read(&name)?;
+    std::fs::remove_file(&name)?;
+    assert_eq!(job.status, 0);
+    assert_eq!(saved, b"stored");
+    assert!(seen[0].starts_with(b"POST /notes HTTP/1.1\r\n"));
+    assert!(seen[0].ends_with(
+        b"Content-Type: application/x-www-form-urlencoded\r\nContent-Length: 12\r\n\r\ntitle=b\xc3\xa9ans"
+    ));
+    assert!(seen[1].starts_with(b"GET /notes/7 HTTP/1.1\r\n"));
+    assert!(seen[1].ends_with(b"\r\n\r\n"));
+    Ok(())
+}
+#[test]
+fn post_data_and_post_file_conflict() {
+    let words = |list: &[&str]| list.iter().map(OsString::from).collect::<Vec<_>>();
+    let (opt, _) =
+        Options::parse(words(&["--post-data=x", "--post-file", "f", "u"]).into_iter()).unwrap();
+    assert_eq!(
+        opt.conflict(),
+        Some("You cannot specify both --post-data and --post-file.")
+    );
+    let (opt, _) = Options::parse(words(&["--post-f=f", "u"]).into_iter()).unwrap();
+    assert_eq!(opt.post_file.as_deref(), Some(OsStr::new("f")));
+    assert_eq!(opt.conflict(), None);
+}
