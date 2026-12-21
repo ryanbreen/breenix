@@ -1862,13 +1862,15 @@ back before a case: the case's own takeover nests above the stage on the ownersh
 the stage's frame stays on the screen until the case presents, and when the case's process
 ends the stack restores the stage's frame. An owner that took the display without presenting
 was shown the frame below it, so that frame is what the restore binds. The console does not
-show between cases. Three cases start above the kernel's screen instead, and for them alone
+show between cases. Five cases start above the kernel's screen instead, and for them alone
 the stage gives the display back before the case: `composition/ownership-stack`, whose
-property is the stack's four-owner depth, and `panel/kernel-screens` and `panel/boot-ribbon`,
-whose property is the kernel's screen itself. A case that presents a full-screen scanout (the
+property is the stack's four-owner depth, `panel/kernel-screens` and `panel/boot-ribbon`,
+whose property is the kernel's screen itself, and `isolation/seat-unowned-refused` and
+`isolation/seat-owner-admitted`, whose property includes the first mode set, which only an
+empty stack admits. A case that presents a full-screen scanout (the
 composition and scanout cases, whose readback judges the device pixels of the whole mode,
 section 20) shows it while it owns the display, and the stage's next frame follows when it
-ends. After the three cases above the kernel's screen the stage takes the display back and
+ends. After the five cases above the kernel's screen the stage takes the display back and
 shows its last frame as soon as the case's process ends, before collecting its result.
 
 <!-- claim-lint:ok: Normative contract, not lane acceptance; docs/gui/breengel-gpu-rulings.md B35 specifies these requirements. -->
