@@ -24,8 +24,8 @@
       "argv": [
         "-wt"
       ],
-      "source": "manual",
-      "stdout_prefix_bytes": 93
+      "stdout_prefix_bytes": 93,
+      "source": "gnu"
     },
     {
       "id": "c",
@@ -46,6 +46,41 @@
         }
       ],
       "source": "gnu"
+    },
+    {
+      "id": "human",
+      "argv": [
+        "-h"
+      ],
+      "source": "gnu",
+      "stdout_prefix_bytes": 81
+    },
+    {
+      "id": "mebi",
+      "argv": [
+        "-m"
+      ],
+      "source": "gnu",
+      "stdout_prefix_bytes": 81
+    },
+    {
+      "id": "gibi",
+      "argv": [
+        "-g"
+      ],
+      "source": "gnu",
+      "stdout_prefix_bytes": 81
+    },
+    {
+      "id": "seconds",
+      "argv": [
+        "-s",
+        "1",
+        "-c",
+        "1"
+      ],
+      "source": "gnu",
+      "stdout_prefix_bytes": 81
     }
   ]
 }

@@ -1,4 +1,9 @@
-"""Positive command checks. Set BU_BIN to the directory of host binaries."""
+"""Positive command checks against a recorded proc(5) tree.
+
+Shipped builds read proc(5) from / only. The tree here reaches the reporters
+through BREENIX_SYSROOT, which only a test build with the `fixture-root`
+feature reads, so the module builds them that way into its own target
+directory. Set BU_BIN to a directory of such builds to skip the build."""
 import json
 import os
 from pathlib import Path
@@ -7,7 +12,22 @@ import tempfile
 import unittest
 
 LAND = Path(__file__).resolve().parents[1] / "userland"
-BIN = Path(os.environ.get("BU_BIN", LAND / "target/release")).resolve()
+PACKAGES = ("iostat", "pidstat", "prtstat", "irqtop", "lsirq", "pslog", "sa1", "sa2", "sadc", "sadf", "sar")
+FEATURES = "bu-activity/fixture-root,lsirq/fixture-root,prtstat/fixture-root,pslog/fixture-root"
+BIN = None
+
+
+def setUpModule():
+    global BIN
+    if "BU_BIN" in os.environ:
+        BIN = Path(os.environ["BU_BIN"]).resolve()
+        return
+    target = LAND / "target/fixture-root"
+    argv = ["cargo", "build", "--locked", "--features", FEATURES, "--target-dir", str(target)]
+    for package in PACKAGES:
+        argv += ["-p", package]
+    subprocess.run(argv, cwd=LAND, check=True, capture_output=True)
+    BIN = target / "debug"
 
 
 class Activity(unittest.TestCase):

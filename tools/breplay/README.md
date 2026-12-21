@@ -88,7 +88,8 @@ of breplay on the private executable volume. After fork, `df` can read
 its own mount table, and the descriptor cases of `ls` can list their own
 `/proc/self/fd`. The `find` case `proc-status` and tar's `x-unsupported`
 can list directories under `/proc`. Only the latter can read `/proc/version`.
-The suites declare these cases unsupported on macOS and FreeBSD, which have
+The `lscpu` suite can read `/proc/cpuinfo`, because lscpu reads the system
+before it checks its columns, as the reference does. The suites declare these cases unsupported on macOS and FreeBSD, which have
 no `/proc` here.
 
 Linux grants read and execute access to the staged helper for those cases.
@@ -98,7 +99,7 @@ write access.
 
 On Linux the suites of the commands that report on processes and the
 system (ps, top, pgrep, pkill, pidwait, killall, pidof, pstree, pmap, pwdx,
-fuser, skill, snice, free, uptime, vmstat, w, and slabtop) can read
+fuser, skill, snice, free, uptime, vmstat, w, slabtop, iostat, and pidstat) can read
 `/proc`, as well as `/etc/passwd` and `/etc/group`. They cannot write
 them. Other suites get only the narrower grants above. In the pinned
 container, the PID namespace limits the process table to the replay's

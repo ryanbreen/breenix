@@ -173,6 +173,12 @@ cannot drive still gets an ORACLE row, written by hand: the reference
 command line, the image ID, and why bcapture could not capture it.
 Recaptures keep the rows of manual cases still in the manifest.
 
+A manual case still gets an `ORACLE` row, written by hand after running
+the reference in the pinned image. The row starts with the case ID and
+ends with the package version. Between them it names the image and the
+reference command line, and after `manual:` it says why bcapture could not
+record the case. A recapture keeps the rows of the manifest's manual cases.
+
 Run `cargo test --locked --manifest-path tools/bcapture/Cargo.toml`
 with Homebrew coreutils, Docker and the built Linux image available. The yes comparison opts
 its portable prefix cases into capture in a temporary manifest.

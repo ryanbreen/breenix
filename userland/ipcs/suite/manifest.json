@@ -58,6 +58,14 @@
         "--summary"
       ],
       "source": "gnu"
+    },
+    {
+      "id": "id",
+      "argv": [
+        "-i",
+        "abc"
+      ],
+      "source": "gnu"
     }
   ]
 }

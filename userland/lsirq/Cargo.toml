@@ -5,6 +5,11 @@ edition.workspace = true
 license = "MIT OR Apache-2.0"
 publish.workspace = true
 
+[features]
+# Test builds only (tests/userland_activity.py): read proc(5) from the
+# tree BREENIX_SYSROOT names. No workspace member enables it.
+fixture-root = []
+
 [dependencies]
 bu-diag = { path = "../crates/bu-diag" }
 bu-screen = { path = "../crates/bu-screen" }

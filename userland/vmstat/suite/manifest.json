@@ -46,7 +46,7 @@
         "-p",
         "missing"
       ],
-      "source": "manual"
+      "source": "gnu"
     }
   ]
 }

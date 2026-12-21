@@ -85,6 +85,7 @@ find
 flock
 fmt
 fold
+free
 fsck
 fsck-ext2
 fsck-fat
@@ -120,6 +121,9 @@ infocmp
 infotocap
 install
 ipcalc
+ipcrm
+ipcs
+irqtop
 isosize
 join
 kill
@@ -139,6 +143,9 @@ logrotate
 logsave
 look
 ls
+lscpu
+lsipc
+lsirq
 lzcat
 lzma
 lzop
@@ -193,8 +200,10 @@ pmap
 pr
 printenv
 printf
+prtstat
 ps
 psh
+pslog
 pstree
 ptx
 pv
@@ -237,6 +246,7 @@ shred
 shuf
 size
 skill
+slabtop
 sleep
 snice
 socat
@@ -248,6 +258,7 @@ strip
 stty
 sum
 sync
+sysctl
 syslogd
 tabs
 tac
@@ -290,6 +301,7 @@ unxz
 unzip
 unzstd
 updatedb
+uptime
 users
 utmpdump
 uudecode
@@ -299,6 +311,8 @@ uuidparse
 vdir
 vi
 view
+vmstat
+w
 wall
 watch
 wc

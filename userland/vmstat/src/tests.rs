@@ -1,4 +1,5 @@
 use super::*;
+use std::ffi::OsStr;
 
 #[path = "../../../kernel/src/fs/procfs/reports.rs"]
 #[expect(
@@ -48,4 +49,25 @@ fn rates_and_missing_active() {
         a.values(None, 10., false, b'K').join(" "),
         "0 0 64 512 32 72 0 0 2 3 10 20 10 20 70 0 0 0"
     );
+}
+
+/// vmstat -p looks the name up in the kernel's diskstats report. bcapture's
+/// record of the reference (the partition case in suite/golden/ORACLE) answers
+/// `vmstat -p missing` with "Disk/Partition missing not found" and status 1.
+#[test]
+fn partition_lookup_matches_whole_names_as_bytes() {
+    let mut stats = String::new();
+    reports::disk(&mut stats, 8, 0, "vda", &[1, 2, 3]).unwrap();
+    reports::disk(&mut stats, 8, 1, "vda1", &[4, 5, 6]).unwrap();
+    let mut stats = stats.into_bytes();
+    stats.extend_from_slice(b"   8       2 vd\xff 0 0 0\n");
+    for name in [b"vda".as_slice(), b"vda1", b"vd\xff"] {
+        assert_eq!(missing_partition(&stats, OsStr::from_bytes(name)), None);
+    }
+    for name in [b"missing".as_slice(), b"vd", b"vda2", b"\xfe"] {
+        let mut want = b"Disk/Partition ".to_vec();
+        want.extend_from_slice(name);
+        want.extend_from_slice(b" not found");
+        assert_eq!(missing_partition(&stats, OsStr::from_bytes(name)), Some(want));
+    }
 }

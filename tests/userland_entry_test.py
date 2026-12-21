@@ -42,9 +42,12 @@ class UserlandEntryTest(unittest.TestCase):
             self.assertEqual(cases.pop(name.replace("_", "-"), [None])[0], name)
         # These act on processes and segments the suite does not own, so their
         # arguments must be refused before either command looks for a target.
+        # ipcrm is a core command now, so its own suite carries that case.
         argv = {case["id"]: case["argv"] for case in manifest["cases"]}
         self.assertEqual(argv["killall"], ["killall", "-s", "0"])
-        self.assertEqual(argv["ipcrm"], ["ipcrm", "-m", "invalid"])
+        ipcrm = json.loads((WORKSPACE / "ipcrm/suite/manifest.json").read_text())
+        argv = {case["id"]: case["argv"] for case in ipcrm["cases"]}
+        self.assertEqual(argv["bad"], ["-m", "invalid"])
         # Breenix's own programs run as their own binaries, not through bu.
         self.assertEqual(cases, {})
         golden = {f"{case['id']}.{kind}" for case in manifest["cases"]
