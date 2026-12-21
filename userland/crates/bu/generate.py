@@ -46,6 +46,7 @@ test bracket [
 uname arch
 uuencode uudecode
 nano rnano
+ed red
 tic captoinfo infotocap
 vi ex view
 xz lzcat lzma unlzma unxz xzcat

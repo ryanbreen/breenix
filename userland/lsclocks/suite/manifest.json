@@ -1,0 +1,32 @@
+{
+  "format": 1,
+  "program": "lsclocks",
+  "binary": "lsclocks",
+  "cases": [
+    {
+      "id": "unknown",
+      "argv": [
+        "-t",
+        "BOGUS"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "column",
+      "argv": [
+        "-nro",
+        "BAD"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "json",
+      "argv": [
+        "-J",
+        "-o",
+        "BAD"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

@@ -56,6 +56,17 @@ bin timeout usr/bin 0755 0
 bin chroot usr/bin 0755 0
 bin stdbuf usr/bin 0755 0
 bin setsid usr/bin 0755 0
+bin setpgid usr/bin 0755 0
+bin bits usr/bin 0755 0
+bin fadvise usr/bin 0755 0
+bin hardlink usr/bin 0755 0
+bin ipcmk usr/bin 0755 0
+bin isosize usr/sbin 0755 0
+bin lessecho usr/bin 0755 0
+bin lsclocks usr/bin 0755 0
+bin prlimit usr/bin 0755 0
+bin red bin 0755 0
+bin switch_root sbin 0755 0
 bin flock usr/bin 0755 0
 bin nice bin 0755 0
 bin kill bin 0755 0
@@ -531,6 +542,7 @@ links usr/libexec/breenix/bu bu logrotate anacron cron cronnext telinit tracepat
 links usr/libexec/breenix/bu bu crond crontab klogd logger run-parts start-stop-daemon syslogd
 links usr/libexec/breenix/bu bu arp ifconfig ifdown ifup ip netstat route
 links usr/libexec/breenix/bu bu fallocate lslocks slabtop
+links usr/libexec/breenix/bu bu bits fadvise hardlink ipcmk isosize lessecho lsclocks prlimit red setpgid switch_root
 links usr/libexec/breenix/bu bu iostat irqtop lsirq pidstat prtstat pslog sa1 sa2 sadc sadf sar
 links usr/libexec/breenix/bu bu beep hexedit lesskey lsfd lsipc mpstat skill snice tload
 links usr/libexec/breenix/bu bu addgroup agetty delgroup deluser getty login runuser su sudo sulogin visudo vlock
