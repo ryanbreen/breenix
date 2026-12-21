@@ -1,0 +1,22 @@
+
+File: pair.a(long-library-name.o)
+
+Symbol table '.symtab' contains 5 entries:
+   Num:    Value          Size Type    Bind   Vis      Ndx Name
+     0: 0000000000000000     0 NOTYPE  LOCAL  DEFAULT  UND 
+     1: 0000000000000000     0 NOTYPE  LOCAL  DEFAULT    2 $x
+     2: 0000000000000000     0 NOTYPE  LOCAL  DEFAULT    3 $d
+     3: 0000000000000000     0 FUNC    GLOBAL DEFAULT    2 twice
+     4: 0000000000000008     0 FUNC    GLOBAL DEFAULT    2 nextval
+
+File: pair.a(main.o)
+
+Symbol table '.symtab' contains 7 entries:
+   Num:    Value          Size Type    Bind   Vis      Ndx Name
+     0: 0000000000000000     0 NOTYPE  LOCAL  DEFAULT  UND 
+     1: 0000000000000000     0 NOTYPE  LOCAL  DEFAULT    2 $x
+     2: 0000000000000000     0 NOTYPE  LOCAL  DEFAULT    4 $d
+     3: 0000000000000000     0 NOTYPE  LOCAL  DEFAULT    6 $d
+     4: 0000000000000000     0 NOTYPE  GLOBAL DEFAULT    2 _start
+     5: 0000000000000000     0 NOTYPE  GLOBAL DEFAULT  UND twice
+     6: 0000000000000000     0 NOTYPE  GLOBAL DEFAULT  UND nextval

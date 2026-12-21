@@ -1,0 +1,8 @@
+
+demo:
+                 U nextval@API_2
+                 U twice@API_1
+
+libpair.so:
+00000000000102e4 T nextval@@API_2
+00000000000102dc T twice@@API_1

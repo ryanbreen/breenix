@@ -105,10 +105,36 @@ pub(super) fn dynamic(e: &Elf, w: &mut dyn Write) -> Result {
             }
             20 if matches!(v, 7 | 17) => writeln!(w, "{}", bu_elf::dynamic_tag(v))?,
             0x6ffffff9 | 0x6ffffffa | 0x6ffffffd | 0x6fffffff => writeln!(w, "{v}")?,
+            30 => {
+                let mut flags = Vec::new();
+                for (i, name) in ["ORIGIN", "SYMBOLIC", "TEXTREL", "BIND_NOW", "STATIC_TLS"]
+                    .iter()
+                    .enumerate()
+                {
+                    if v & (1 << i) != 0 {
+                        flags.push(*name);
+                    }
+                }
+                writeln!(w, "{}", flags.join(" "))?
+            }
             0x6ffffffb => {
                 write!(w, "Flags:")?;
                 let mut remaining = v;
-                for (bit, flag) in [(1, "NOW"), (0x08000000, "PIE")] {
+                for (bit, flag) in [
+                    (1, "NOW"),
+                    (2, "GLOBAL"),
+                    (4, "GROUP"),
+                    (8, "NODELETE"),
+                    (16, "LOADFLTR"),
+                    (32, "INITFIRST"),
+                    (64, "NOOPEN"),
+                    (128, "ORIGIN"),
+                    (256, "DIRECT"),
+                    (0x400, "INTERPOSE"),
+                    (0x800, "NODEFLIB"),
+                    (0x1000, "NODUMP"),
+                    (0x08000000, "PIE"),
+                ] {
                     if v & bit != 0 {
                         write!(w, " {flag}")?;
                         remaining &= !bit;

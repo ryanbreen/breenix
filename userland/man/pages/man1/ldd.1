@@ -12,7 +12,9 @@ ORIGIN expands relative to the object containing the name.
 .SH OPTIONS
 .TP
 .B \-v
-Identify the object whose dependencies follow.
+After the dependency list, group version requirements by requesting object.
+Each row names a library, the required version, and the file providing it.
+An unresolved requirement appears as not found.
 .TP
 .B \-d, \-r
 Check data references or include function references in the check.
@@ -21,5 +23,8 @@ Check data references or include function references in the check.
 Report direct libraries that supplied no referenced symbol.
 .SH LIMITS
 Results describe a static search. There are no runtime addresses.
+For the Linux dynamic interpreter, the virtual shared object name is inferred.
+Version reporting uses the ELF section directory.
 The search omits the loader cache and hardware-specific directories.
-Symbol checks use dynamic symbol names and cannot account for versioned resolution, runtime loading, or constructor side effects.
+Relocation checks use dynamic symbol names. They do not simulate
+loader binding rules, runtime loading, or constructor side effects.

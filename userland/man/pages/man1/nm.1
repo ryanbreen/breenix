@@ -5,9 +5,16 @@ nm \- list symbols in ELF objects
 .B nm [OPTIONS] [FILE ...]
 .SH DESCRIPTION
 Read the ordinary symbol table of each file in name order.
-With no file operands, read a.out.
+Archive members have separate symbol lists. With no file operands, read a.out.
+A single @ marks a required or hidden version. Two mark a default definition.
 A lower-case letter usually indicates a local symbol.
 .SH OPTIONS
+.TP
+.B \-s, \-\-print\-armap
+List symbols and their owning members from the archive index first.
+.TP
+.B \-\-with\-symbol\-versions, \-\-without\-symbol\-versions
+Show or suppress dynamic symbol version suffixes. The default is to show them.
 .TP
 .B \-D, \-g, \-u, \-U, \-W
 Select dynamic symbols, external names, undefined references, definitions, or nonweak symbols.

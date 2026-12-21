@@ -5,7 +5,13 @@ objdump \- display ELF headers, tables, and bytes
 .B objdump [OPTIONS] [FILE ...]
 .SH DESCRIPTION
 Use one or more report options. With no file, read a.out.
+Report archive members in order under their archive name.
+Private headers include version definitions and the requirements of each dependency.
+Dynamic symbol rows put required and hidden versions in parentheses.
 .SH OPTIONS
+.TP
+.B \-a, \-\-archive\-headers
+Include member permissions, ownership, size, and modification time.
 .TP
 .B \-f, \-h, \-p, \-x
 Display the file summary, section list, private headers, or combined header reports.

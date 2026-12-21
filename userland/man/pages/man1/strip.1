@@ -7,6 +7,8 @@ strip \- remove symbolic or debugging information from ELF files
 .SH DESCRIPTION
 Without options, remove the static symbol table and debugging sections.
 The dynamic symbol table remains available to the loader.
+For a regular archive, edit each object in order and rebuild the symbol
+index from the retained definitions. A member error prevents publication.
 The command stages each result beside its destination and installs it by
 rename. Other hard links still refer to the original contents.
 .SH OPTIONS
@@ -39,8 +41,8 @@ Use a separate destination for a single input.
 .B \-p
 Copy access and modification times from the input.
 .SH LIMITS
-The editor handles individual little-endian ELF64 objects for AArch64 and
-x86-64. The file must fit in memory. Archive editing, plugin loading,
+The editor handles little-endian ELF64 objects for AArch64 and x86-64.
+The result must fit in memory. Thin archive editing, plugin loading,
 and note coalescing are unavailable.
 .SH SEE ALSO
 objcopy(1), readelf(1)

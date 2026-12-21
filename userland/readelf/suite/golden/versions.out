@@ -1,0 +1,87 @@
+
+File: demo
+
+Dynamic section at offset 0x3e0 contains 23 entries:
+  Tag        Type                         Name/Value
+ 0x000000000000001d (RUNPATH)            Library runpath: [.]
+ 0x0000000000000001 (NEEDED)             Shared library: [libpair.so]
+ 0x000000000000001e (FLAGS)              BIND_NOW
+ 0x000000006ffffffb (FLAGS_1)            Flags: NOW PIE
+ 0x0000000000000015 (DEBUG)              0x0
+ 0x0000000000000007 (RELA)               0x340
+ 0x0000000000000008 (RELASZ)             24 (bytes)
+ 0x0000000000000009 (RELAENT)            24 (bytes)
+ 0x000000006ffffff9 (RELACOUNT)          1
+ 0x0000000000000017 (JMPREL)             0x358
+ 0x0000000000000002 (PLTRELSZ)           48 (bytes)
+ 0x0000000000000003 (PLTGOT)             0x20550
+ 0x0000000000000014 (PLTREL)             RELA
+ 0x0000000000000006 (SYMTAB)             0x258
+ 0x000000000000000b (SYMENT)             24 (bytes)
+ 0x0000000000000005 (STRTAB)             0x314
+ 0x000000000000000a (STRSZ)              40 (bytes)
+ 0x000000006ffffef5 (GNU_HASH)           0x2d8
+ 0x0000000000000004 (HASH)               0x2f4
+ 0x000000006ffffff0 (VERSYM)             0x2a0
+ 0x000000006ffffffe (VERNEED)            0x2a8
+ 0x000000006fffffff (VERNEEDNUM)         1
+ 0x0000000000000000 (NULL)               0x0
+
+Relocation section '.rela.dyn' at offset 0x340 contains 1 entry:
+    Offset             Info             Type               Symbol's Value  Symbol's Name + Addend
+0000000000030578  0000000000000403 R_AARCH64_RELATIVE                        10388
+
+Relocation section '.rela.plt' at offset 0x358 contains 2 entries:
+    Offset             Info             Type               Symbol's Value  Symbol's Name + Addend
+0000000000020568  0000000100000402 R_AARCH64_JUMP_SLOT    0000000000000000 twice@API_1 + 0
+0000000000020570  0000000200000402 R_AARCH64_JUMP_SLOT    0000000000000000 nextval@API_2 + 0
+
+Symbol table '.dynsym' contains 3 entries:
+   Num:    Value          Size Type    Bind   Vis      Ndx Name
+     0: 0000000000000000     0 NOTYPE  LOCAL  DEFAULT  UND 
+     1: 0000000000000000     0 FUNC    GLOBAL DEFAULT  UND twice@API_1 (2)
+     2: 0000000000000000     0 FUNC    GLOBAL DEFAULT  UND nextval@API_2 (3)
+
+Version symbols section '.gnu.version' contains 3 entries:
+ Addr: 0x00000000000002a0  Offset: 0x000002a0  Link: 2 (.dynsym)
+  000:   0 (*local*)       2 (API_1)         3 (API_2)      
+
+Version needs section '.gnu.version_r' contains 1 entry:
+ Addr: 0x00000000000002a8  Offset: 0x000002a8  Link: 7 (.dynstr)
+  000000: Version: 1  File: libpair.so  Cnt: 2
+  0x0010:   Name: API_1  Flags: none  Version: 2
+  0x0020:   Name: API_2  Flags: none  Version: 3
+
+File: libpair.so
+
+Dynamic section at offset 0x2f0 contains 11 entries:
+  Tag        Type                         Name/Value
+ 0x000000000000000e (SONAME)             Library soname: [libpair.so]
+ 0x0000000000000006 (SYMTAB)             0x1c8
+ 0x000000000000000b (SYMENT)             24 (bytes)
+ 0x0000000000000005 (STRTAB)             0x2b4
+ 0x000000000000000a (STRSZ)              38 (bytes)
+ 0x000000006ffffef5 (GNU_HASH)           0x270
+ 0x0000000000000004 (HASH)               0x294
+ 0x000000006ffffff0 (VERSYM)             0x210
+ 0x000000006ffffffc (VERDEF)             0x218
+ 0x000000006ffffffd (VERDEFNUM)          3
+ 0x0000000000000000 (NULL)               0x0
+
+There are no relocations in this file.
+
+Symbol table '.dynsym' contains 3 entries:
+   Num:    Value          Size Type    Bind   Vis      Ndx Name
+     0: 0000000000000000     0 NOTYPE  LOCAL  DEFAULT  UND 
+     1: 00000000000102dc     0 FUNC    GLOBAL DEFAULT    7 twice@@API_1
+     2: 00000000000102e4     0 FUNC    GLOBAL DEFAULT    7 nextval@@API_2
+
+Version symbols section '.gnu.version' contains 3 entries:
+ Addr: 0x0000000000000210  Offset: 0x00000210  Link: 1 (.dynsym)
+  000:   0 (*local*)       2 (API_1)         3 (API_2)      
+
+Version definition section '.gnu.version_d' contains 3 entries:
+ Addr: 0x0000000000000218  Offset: 0x00000218  Link: 6 (.dynstr)
+  000000: Rev: 1  Flags: BASE  Index: 1  Cnt: 1  Name: libpair.so
+  0x001c: Rev: 1  Flags: none  Index: 2  Cnt: 1  Name: API_1
+  0x0038: Rev: 1  Flags: none  Index: 3  Cnt: 1  Name: API_2

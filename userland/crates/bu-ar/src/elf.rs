@@ -13,8 +13,11 @@ pub(super) struct Index {
     names: Vec<u8>,
 }
 
+trait Input: std::io::Read + Seek {}
+impl<T: std::io::Read + Seek> Input for T {}
+
 struct Object<'a> {
-    file: &'a mut File,
+    file: &'a mut dyn Input,
     start: u64,
     size: u64,
     little: bool,
@@ -53,13 +56,17 @@ impl Index {
             return Ok(());
         }
         let mut external;
-        let (file, start) = match &m.source {
+        let mut inline;
+        let (file, start): (&mut dyn Input, u64) = match &m.source {
             Source::Archive(pos) => (input.as_mut().ok_or("missing archive")?, *pos),
             Source::File(path) => {
                 external = File::open(path).map_err(|e| Error::file(path, e))?;
                 (&mut external, 0)
             }
-            Source::Inline(_) => return Ok(()),
+            Source::Inline(bytes) => {
+                inline = std::io::Cursor::new(bytes);
+                (&mut inline, 0)
+            }
         };
         let mut obj = Object {
             file,
