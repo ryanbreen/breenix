@@ -156,6 +156,17 @@ For a closed-stdout case the container wrapper reopens stdout read-only,
 as btest and breplay do, so the reference's writes fail with EBADF.
 Scripted PTY cases cannot close stdout.
 
+The Linux container drops Docker's default capabilities. A `BTEST_ROOT` case of su,
+runuser, sudo, visudo, login, or sulogin gets SETUID, SETGID, and
+AUDIT_WRITE back, a private `/run`, and the host name `localhost`, so the
+reference can change identity, keep sudo's records, and resolve its own
+name as the guest does. Root cases of other commands keep the dropped set.
+A `BTEST_UNPRIVILEGED` case runs the reference as user and group 65534
+without those three capabilities, in a fixture directory that user owns. A
+`BTEST_ACCOUNTS` case mounts the fixture's `etc/passwd`, `etc/group`, and
+`etc/shadow` read-only over the image's, as btest's root directory for the
+case supplies them on the guest (see `userland/btest/README.md`).
+
 Use `--debian` for util-linux rev and column. For column, build a local
 image from the pinned Debian base with the bsdextrautils binary package
 installed. Set `BCAPTURE_COLUMN_IMAGE` to its full sha256 image ID when

@@ -699,6 +699,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "bu-accounts"
+version = "0.1.0"
+dependencies = [
+ "bu-sys",
+]
+
+[[package]]
 name = "bu-activity"
 version = "0.1.0"
 dependencies = [
@@ -988,15 +995,13 @@ version = "0.1.0"
 name = "bu-login"
 version = "0.1.0"
 dependencies = [
+ "bu-accounts",
  "bu-crypt",
  "bu-diag",
  "bu-opt",
  "bu-shadow",
  "bu-sys",
- "bu-time",
  "bu-utmp",
- "bu-vt",
- "libbreenix",
 ]
 
 [[package]]
@@ -1153,20 +1158,20 @@ dependencies = [
 name = "bu-shadow"
 version = "0.1.0"
 dependencies = [
+ "bu-accounts",
  "bu-crypt",
  "bu-diag",
  "bu-opt",
  "bu-sys",
  "bu-time",
- "libbreenix",
 ]
 
 [[package]]
 name = "bu-sudoers"
 version = "0.1.0"
 dependencies = [
+ "bu-accounts",
  "bu-walk",
- "libbreenix",
 ]
 
 [[package]]
@@ -2697,6 +2702,7 @@ dependencies = [
 name = "ftpd"
 version = "0.1.1"
 dependencies = [
+ "bu-accounts",
  "bu-diag",
  "bu-ftp",
  "bu-inet",
@@ -3885,6 +3891,7 @@ name = "nologin"
 version = "0.1.1"
 dependencies = [
  "bu-diag",
+ "bu-opt",
 ]
 
 [[package]]
@@ -4861,6 +4868,7 @@ dependencies = [
 name = "sudo"
 version = "0.1.1"
 dependencies = [
+ "bu-accounts",
  "bu-diag",
  "bu-io",
  "bu-login",
@@ -4868,7 +4876,6 @@ dependencies = [
  "bu-proc",
  "bu-sudoers",
  "bu-sys",
- "libbreenix",
 ]
 
 [[package]]
@@ -5503,13 +5510,13 @@ dependencies = [
 name = "visudo"
 version = "0.1.1"
 dependencies = [
+ "bu-accounts",
  "bu-diag",
  "bu-io",
  "bu-login",
  "bu-opt",
  "bu-sudoers",
  "bu-sys",
- "libbreenix",
 ]
 
 [[package]]

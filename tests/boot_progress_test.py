@@ -244,7 +244,8 @@ class ProgressTest(unittest.TestCase):
         monitor = runpy.run_path(str(ROOT / 'scripts/boot_progress.py'))
         for case in ('linker/links-reference-objects', 'libc-suite/dirent-glob',
                      'libc-suite/getopt-env', 'libc-suite/locale-wchar', 'libc-suite/math',
-                     'libc-suite/pthread', 'libc-suite/stdio', 'libc-suite/string-stdlib'):
+                     'libc-suite/posix-sys', 'libc-suite/pthread', 'libc-suite/stdio',
+                     'libc-suite/string-stdlib'):
             with self.subTest(case=case):
                 limits = [int(limit.replace('_', '')) for suite, name, limit in entries
                           if (suite, name) == ('toolchain', case)]

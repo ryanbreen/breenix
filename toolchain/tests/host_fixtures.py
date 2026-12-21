@@ -175,18 +175,6 @@ def repin_interop(build_dir):
     return {"sha256": sha256}
 
 
-def stage_busybox_reference(llvm_bin):
-    clang = pinned(Path(os.environ["BREENIX_TOOLCHAIN_CLANG"]), os.environ["BREENIX_TOOLCHAIN_CLANG_SHA256"])
-    tools = ROOT / "target/libc-busybox-reference/tools"
-    retain(clang, tools / "clang")
-    for name in ("ar", "nm", "strip", "objcopy", "objdump"):
-        entry = f"llvm-{name}"
-        retain(llvm_bin / entry, tools / entry)
-    sdk = output("xcrun", "--sdk", "macosx", "--show-sdk-path")
-    run(ROOT / "scripts/build-libc-busybox.sh", "--arch", "x86_64", "--workload-reference",
-        BREENIX_CC_CLANG=tools / "clang", SDKROOT=sdk)
-
-
 def retain_k6(arch, fixture, destination):
     sys.path.insert(0, str(ROOT / "scripts/rust-host"))
     checker = importlib.import_module("check-k6-fixture")

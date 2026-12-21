@@ -1,0 +1,6 @@
+{
+  "entries": [
+    {"path": "issue", "kind": "file", "mode": "0644", "text": "Wonderland console\n"},
+    {"path": "empty", "kind": "file", "mode": "0644"}
+  ]
+}

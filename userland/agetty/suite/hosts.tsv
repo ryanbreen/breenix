@@ -1,0 +1,6 @@
+speeds	run	unprivileged
+no-line	run	unprivileged
+unknown-option	run	unprivileged
+autologin	unsupported	privileged
+show-issue	run	unprivileged
+show-issue-empty	run	unprivileged

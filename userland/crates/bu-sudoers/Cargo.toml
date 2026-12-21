@@ -6,8 +6,8 @@ license = "MIT OR Apache-2.0"
 publish.workspace = true
 
 [dependencies]
+bu-accounts = { path = "../bu-accounts" }
 bu-walk = { path = "../bu-walk" }
-libbreenix.workspace = true
 
 [lints]
 workspace = true

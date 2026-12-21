@@ -37,7 +37,7 @@ class ImageInputsTests(unittest.TestCase):
         # its upstream CI are not Breenix build recipes.
         names = subprocess.check_output([
             'git', '-C', str(ROOT), 'ls-files', '-z', '--', 'scripts', '.cargo',
-            'run.sh', 'xtask', 'sdk', 'vendor/busybox/*.config', 'userspace/**/build.sh',
+            'run.sh', 'xtask', 'sdk', 'userspace/**/build.sh',
             'userspace/**/Makefile', 'userspace/**/*.ld']).split(b'\0')
         self.assertIn(SCANNER.encode(), names)
         for name in filter(None, names):
@@ -62,9 +62,8 @@ class ImageInputsTests(unittest.TestCase):
         check = source.index('userspace-manifest.py" check --arch "$ARCH"')
         self.assertLess(check, source.index('docker run'))
         self.assertLess(check, source.index('MOUNT_DIR=$(mktemp -d)'))
-        self.assertIn('sh /install-libc-busybox.sh /binaries /required-applets /mnt/ext2', source)
-        self.assertIn('"$SCRIPT_DIR/install-libc-busybox.sh" "$USERSPACE_DIR"', source)
-        self.assertNotIn('busybox.elf belongs', (ROOT / 'userspace/programs/build.sh').read_text())
+        self.assertIn('sh /install-layout.sh /mnt/ext2 /binaries', source)
+        self.assertNotIn('busybox', source.lower())
 
 
 if __name__ == '__main__':

@@ -20,7 +20,7 @@
 //!   4. Child `exec()`s `simple_exit0` by bare name. Bare-name resolution
 //!      first tries `/bin/<name>` on ext2, then falls back to the raw test
 //!      disk's `get_test_binary(<name>)`; `simple_exit0` is packed into that
-//!      disk unconditionally, so the test does not depend on BusyBox/ext2
+//!      disk unconditionally, so the test does not depend on ext2
 //!      coreutils such as `/sbin/true` being present. It exits 0 after doing
 //!      nothing, matching the issue's own "suggested fix" wording ("exec a
 //!      child that does nothing but exit"; claim-lint:ok: direct quote of
@@ -75,7 +75,7 @@ use libbreenix::socket::{self, SockAddrIn, AF_INET, SOCK_STREAM};
 
 const PORT: u16 = 9112;
 /// `simple_exit0` exits successfully after doing nothing and is available
-/// through the bare-name raw-test-disk fallback even when BusyBox/ext2
+/// through the bare-name raw-test-disk fallback even when ext2
 /// coreutils are absent -- the child the issue's own suggested-fix wording
 /// asks for ("exec a child that does nothing but exit") -- claim-lint:ok:
 /// direct quote of issue #707's own suggested-fix text.
@@ -145,7 +145,7 @@ fn main() {
     match fork_result {
         ForkResult::Child => {
             // Child: exec() simple_exit0 by bare name, allowing the raw
-            // test-disk fallback to find it even when BusyBox/ext2
+            // test-disk fallback to find it even when ext2
             // coreutils are absent. It exits successfully without other
             // I/O. The cloned listener fd is still FD_CLOEXEC (the flag is
             // part of the cloned fd table entry), so this exec must retire

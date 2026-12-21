@@ -54,7 +54,7 @@ def compile_suite(bcc, work, target):
         line.split() for line in (SUITE / "categories").read_text().splitlines()
         if line.strip() and not line.startswith("#")
     ]
-    assert len(categories) == 7 and len({row[0] for row in categories}) == 7
+    assert len(categories) == 8 and len({row[0] for row in categories}) == 8
     failures = []
     objects = work / target
     objects.mkdir()

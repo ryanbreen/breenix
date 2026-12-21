@@ -46,7 +46,7 @@ scripts/           # Build, disk-image, gate, VM and lint scripts
 docker/qemu/       # QEMU gate scripts and their shell libraries
 tools/             # Run Inspector, gdb-chat, MCP server, host-test crates, Linux probes
 tests/             # Host tests, structural guards and fixtures
-vendor/            # Pinned BusyBox and Unicode sources
+vendor/            # Pinned third-party reference material (vendor/kepler)
 fonts/             # TrueType fonts installed into guest images
 docs/              # boot-path, efforts, suites, gui, sdk, user guide
 .agents/skills/    # Agent skills (see .agents/skills/README.md)
@@ -378,16 +378,12 @@ Breenix will not port, vendor or link musl, glibc, newlib, bionic or any other e
 - Linux syscall numbers and struct layouts are interface facts and may come from the published ABI headers
   or kernel documentation; implementations may not.
 - `libs/libbreenix-libc` is the seed. Rust std on Breenix and the SDK will sit on this library.
-- `/bin/sh` and `/bin/ash` are psh, and the commands come from `userland/`. The image builder installs
-  BusyBox built against clean-room `libbreenix-libc` only in `/usr/libexec/breenix/libc/bin`, off PATH, as
-  the libc suite's test corpus. The musl stand-in is retired by this effort;
+- `/bin/sh` and `/bin/ash` are psh, and the commands come from `userland/`. The musl stand-in is retired;
   no new work may take a dependency on musl or glibc.
-- Acceptance includes BusyBox (operator, 2026-10-07): the libc suite's `busybox` category (the libc effort's
-  "BusyBox built on our libc" milestone) compiles BusyBox applets against Breenix's own libc and runs a usage
-  test for each one on every target. The applet list starts small and grows over time, and every applet's
-  result is tracked separately: compiles, links, and passes its usage tests. An applet that does not compile is
-  a recorded failing case, not a silently dropped one. Installed applets come from this build;
-  the retired musl stand-in must not return as a fallback.
+- BusyBox is not part of Breenix (ruling DEV-559): no build, image, test, fixture, or oracle uses it. The libc
+  suite tests the library with C programs of our own written from POSIX (its `posix-sys` category covers
+  processes, files, regular expressions, ctype, libgen, and broken-down time), and the toolchain suite's
+  on-box milestone builds Breenix's own C workload (`toolchain/corpus/c-workload`).
 
 ### Stage 4: Shell - 📋 Planned
 Requires: Stage 3, filesystem syscalls, pipe/dup

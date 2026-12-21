@@ -30,10 +30,10 @@ const ROOTS: [&str; 3] = ["/bin", "/sbin", "/usr"];
 const IMAGE_RECORDS: &str = "/usr/lib/breenix";
 /// A command belongs in one of these. PATH lists several, so a moved command's old copy goes.
 const COMMANDS: [&str; 4] = ["/bin", "/sbin", "/usr/bin", "/usr/sbin"];
-/// Images from before psh was the shell have a second name on PATH for the libc suite's
-/// BusyBox, as a hard link. While it is one, the image put it there, and it goes.
+/// Images from before DEV-559 hold BusyBox: its name on PATH, and the libc suite's corpus
+/// directory, where it has a hard link for each applet. A whole sync removes both.
 const OLD_BUSYBOX: &str = "/bin/busybox";
-const BUSYBOX: &str = "/usr/libexec/breenix/libc/bin/busybox";
+const OLD_CORPUS: &str = "/usr/libexec/breenix/libc/bin";
 
 /// What the boot image holds besides the userland: the kernel, the files it compiles
 /// from outside kernel/, its linker and assembler, the x86 boot configuration, the
@@ -328,8 +328,7 @@ fn split(wanted: &Tree, live: &Tree) -> BTreeSet<String> {
 }
 
 /// The differences to install. Directories are created when missing and otherwise left alone.
-/// An old copy of a moved command goes only if it is still what a recorded sync put there,
-/// or is the old image's link to BusyBox.
+/// An old copy of a moved command goes only if it is still what a recorded sync put there.
 pub(super) fn select(
     wanted: &Tree,
     live: &Tree,
@@ -364,17 +363,18 @@ pub(super) fn select(
         BTreeSet::new()
     };
     let mut changes = Vec::new();
-    let busybox = live.get(BUSYBOX).map(|entry| &entry.inode);
-    let moved = candidates(wanted)
+    let mut removed: BTreeSet<_> = candidates(wanted)
         .into_iter()
         .filter(|path| !wanted.contains_key(path))
         .filter(|path| {
-            live.get(path).is_some_and(|entry| {
-                placed.get(path) == Some(entry)
-                    || path == OLD_BUSYBOX && busybox == Some(&entry.inode)
-            })
+            live.get(path)
+                .is_some_and(|entry| placed.get(path) == Some(entry))
         })
-        .map(|path| (path, None));
+        .collect();
+    if only.is_empty() {
+        removed.extend(old_busybox(wanted, live));
+    }
+    let moved = removed.into_iter().map(|path| (path, None));
     let installed = wanted
         .iter()
         .map(|(path, entry)| (path.clone(), Some(entry)));
@@ -403,13 +403,38 @@ pub(super) fn select(
     Ok(changes)
 }
 
-/// The paths to look at on the box: the wanted ones, their names in each command directory,
-/// and BusyBox's old name.
+/// An old image's BusyBox: /bin/busybox, whatever it is, and each name in the corpus
+/// directory or a command directory that is the same file as BusyBox in either place.
+/// Directories stay.
+fn old_busybox(wanted: &Tree, live: &Tree) -> BTreeSet<String> {
+    let corpus_busybox = format!("{OLD_CORPUS}/busybox");
+    let file = |entry: &Entry| matches!(entry.node, Node::File { .. });
+    let busybox: BTreeSet<_> = [OLD_BUSYBOX, &corpus_busybox]
+        .into_iter()
+        .filter_map(|path| live.get(path).filter(|entry| file(entry)))
+        .map(|entry| &entry.inode)
+        .collect();
+    let managed = |path: &str| {
+        path.rsplit_once('/').is_some_and(|(parent, name)| {
+            !name.is_empty() && (parent == OLD_CORPUS || COMMANDS.contains(&parent))
+        })
+    };
+    live.iter()
+        .filter(|(path, _)| !wanted.contains_key(*path))
+        .filter(|(path, entry)| {
+            if *path == OLD_BUSYBOX {
+                matches!(entry.node, Node::File { .. } | Node::Link { .. })
+            } else {
+                managed(path) && file(entry) && busybox.contains(&entry.inode)
+            }
+        })
+        .map(|(path, _)| path.clone())
+        .collect()
+}
+
+/// The paths to look at on the box: the wanted ones and their names in each command directory.
 pub(super) fn candidates(wanted: &Tree) -> BTreeSet<String> {
     let mut paths: BTreeSet<_> = wanted.keys().cloned().collect();
-    if wanted.contains_key(BUSYBOX) {
-        paths.insert(OLD_BUSYBOX.to_owned());
-    }
     for path in wanted.keys() {
         if let Some((parent, name)) = path.rsplit_once('/') {
             if COMMANDS.contains(&parent) {
@@ -576,8 +601,48 @@ impl Live<'_> {
             .into_iter()
             .map(|path| format!("look {}\n", quote(&self.at(path))))
             .collect();
+        self.listing(&body)
+    }
+
+    /// What a sync compares: the candidates, and for a whole sync an old image's BusyBox
+    /// names: /bin/busybox, each name in its corpus directory, and each name in a command
+    /// directory that is the same file as BusyBox. Only those are read, so the survey
+    /// hashes no other command.
+    pub fn survey(&self, wanted: &Tree, only: &[String]) -> Result<Tree> {
+        let mut tree = self.inventory(&candidates(wanted))?;
+        if only.is_empty() {
+            let busybox = quote(&self.at(OLD_BUSYBOX));
+            let corpus = quote(&self.at(OLD_CORPUS));
+            // The three patterns cover hidden names too. An unmatched pattern stays as it
+            // is and names no file, which the loop skips.
+            let names: String = COMMANDS
+                .iter()
+                .flat_map(|directory| {
+                    let directory = quote(&self.at(directory));
+                    ["*", ".[!.]*", "..?*"].map(|pattern| format!(" {directory}/{pattern}"))
+                })
+                .collect();
+            // The script runs with globbing off.
+            tree.extend(self.listing(&format!(
+                "look {busybox}\nset +f\nfor name in {corpus}/*; do look \"$name\"; done\n\
+                 boxes=\nfor name in {busybox} {corpus}/busybox; do\n\
+                 if [ -f \"$name\" ] && [ ! -L \"$name\" ]; then boxes=\"$boxes $(identity \"$name\")\"; fi\n\
+                 done\n\
+                 if [ -n \"$boxes\" ]; then\n\
+                 for name in{names}; do\n\
+                 [ -f \"$name\" ] && [ ! -L \"$name\" ] || continue\n\
+                 id=$(identity \"$name\")\n\
+                 case \" $boxes \" in *\" $id \"*) look \"$name\" ;; esac\n\
+                 done\nfi\nset -f\n"
+            ))?);
+        }
+        Ok(tree)
+    }
+
+    /// The entries that `look` lines from a script describe.
+    fn listing(&self, body: &str) -> Result<Tree> {
         let mut tree = Tree::new();
-        let listing = self.script(&body)?;
+        let listing = self.script(body)?;
         for line in listing
             .split(|&byte| byte == b'\n')
             .filter(|line| !line.is_empty())
@@ -1187,7 +1252,7 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
     on_box(&mut |live, image| {
         // The box was free for other work during the build.
         let record = ready(live, repo, &image, &commit)?;
-        let found = live.inventory(&candidates(&wanted))?;
+        let found = live.survey(&wanted, &only)?;
         let changes = select(&wanted, &found, &only, &placed(&record))?;
         for change in &changes {
             let label = match (&change.old, &change.new) {

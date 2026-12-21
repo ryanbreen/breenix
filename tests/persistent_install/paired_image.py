@@ -10,7 +10,7 @@
   paired_image.py fixture IMAGE           write the committed fixture image (below)
 
 The fixture image holds, in a few KiB, the parts of the real system root that the installer
-has had to handle: a BusyBox hard-link group spanning /bin and /sbin, a second group, set-ID
+has had to handle: a multi-call hard-link group spanning /bin and /sbin, a second group, set-ID
 su, relative and absolute symlinks, a symlink whose target the image lacks, a slow symlink,
 two independent files with one SHA-256, an empty file, a name ending in byte 0xff linked to
 its ASCII twin, and the Rust toolchain selection file. It is built with mke2fs and debugfs,
@@ -48,12 +48,12 @@ FIXTURE = [
     (b'/usr/share', 'dir', 0o755, 0, 0, None),
     (b'/usr/share/factory', 'dir', 0o755, 0, 0, None),
     (b'/usr/share/doc', 'dir', 0o755, 0, 0, None),
-    (b'/bin/busybox', 'reg', 0o755, 0, 0, b'busybox applets\n' * 64),
-    (b'/bin/cat', 'link', 0, 0, 0, b'/bin/busybox'),
-    (b'/bin/ls', 'link', 0, 0, 0, b'/bin/busybox'),
-    (b'/sbin/ifconfig', 'link', 0, 0, 0, b'/bin/busybox'),
-    (b'/sbin/mount', 'link', 0, 0, 0, b'/bin/busybox'),
-    (b'/usr/bin/env', 'link', 0, 0, 0, b'/bin/busybox'),
+    (b'/bin/bu', 'reg', 0o755, 0, 0, b'multicall commands\n' * 64),
+    (b'/bin/cat', 'link', 0, 0, 0, b'/bin/bu'),
+    (b'/bin/ls', 'link', 0, 0, 0, b'/bin/bu'),
+    (b'/sbin/ifconfig', 'link', 0, 0, 0, b'/bin/bu'),
+    (b'/sbin/mount', 'link', 0, 0, 0, b'/bin/bu'),
+    (b'/usr/bin/env', 'link', 0, 0, 0, b'/bin/bu'),
     (b'/bin/su', 'reg', 0o4755, 0, 0, b'clean-room su\n'),
     (b'/usr/bin/passwd', 'reg', 0o4755, 0, 0, b'clean-room passwd\n'),
     (b'/bin/sh', 'symlink', 0o777, 0, 0, b'bsh'),

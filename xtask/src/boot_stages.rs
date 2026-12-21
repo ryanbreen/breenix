@@ -1488,7 +1488,7 @@ fn shared_userspace_stages() -> Vec<BootStage> {
             name: "Exec ext2 /bin/ls OK",
             marker: "EXEC_EXT2_LS_OK",
             failure_meaning: "exec /bin/ls failed",
-            check_hint: "Check kernel exec path resolution and ls (BusyBox) in ext2",
+            check_hint: "Check kernel exec path resolution and the userland ls command in ext2",
         },
         BootStage {
             name: "Exec ext2 test passed",
@@ -1503,54 +1503,54 @@ fn shared_userspace_stages() -> Vec<BootStage> {
             check_hint: "Check fs_block_alloc_test.rs and fs/ext2/block_group.rs",
         },
 
-        // Coreutil tests (BusyBox applets)
+        // Coreutil tests (userland commands)
         BootStage {
             name: "true coreutil test passed",
             marker: "TRUE_TEST_PASSED",
             failure_meaning: "/sbin/true did not exit with code 0",
-            check_hint: "Check BusyBox true applet and true_test.rs",
+            check_hint: "Check the userland true command and true_test.rs",
         },
         BootStage {
             name: "false coreutil test passed",
             marker: "FALSE_TEST_PASSED",
             failure_meaning: "/bin/false did not exit with code 1",
-            check_hint: "Check BusyBox false applet and false_test.rs",
+            check_hint: "Check the userland false command and false_test.rs",
         },
         BootStage {
             name: "head coreutil test passed",
             marker: "HEAD_TEST_PASSED",
             failure_meaning: "/bin/head failed to process files correctly",
-            check_hint: "Check BusyBox head applet and head_test.rs",
+            check_hint: "Check the userland head command and head_test.rs",
         },
         BootStage {
             name: "tail coreutil test passed",
             marker: "TAIL_TEST_PASSED",
             failure_meaning: "/bin/tail failed to process files correctly",
-            check_hint: "Check BusyBox tail applet and tail_test.rs",
+            check_hint: "Check the userland tail command and tail_test.rs",
         },
         BootStage {
             name: "wc coreutil test passed",
             marker: "WC_TEST_PASSED",
             failure_meaning: "/bin/wc failed to count lines/words/bytes correctly",
-            check_hint: "Check BusyBox wc applet and wc_test.rs",
+            check_hint: "Check the userland wc command and wc_test.rs",
         },
         BootStage {
             name: "which coreutil test passed",
             marker: "WHICH_TEST_PASSED",
             failure_meaning: "/bin/which failed to locate commands in PATH",
-            check_hint: "Check BusyBox which applet and which_test.rs",
+            check_hint: "Check the userland which command and which_test.rs",
         },
         BootStage {
             name: "cat coreutil test passed",
             marker: "CAT_TEST_PASSED",
             failure_meaning: "/bin/cat failed to output file contents correctly",
-            check_hint: "Check BusyBox cat applet and cat_test.rs",
+            check_hint: "Check the userland cat command and cat_test.rs",
         },
         BootStage {
             name: "ls coreutil test passed",
             marker: "LS_TEST_PASSED",
             failure_meaning: "/bin/ls failed to list directory contents correctly",
-            check_hint: "Check BusyBox ls applet and ls_test.rs",
+            check_hint: "Check the userland ls command and ls_test.rs",
         },
 
         // Rust std library tests (from hello_std_real / hello_world.elf)
