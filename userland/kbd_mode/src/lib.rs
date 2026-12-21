@@ -1,6 +1,7 @@
 //! kbd_mode(1). Mode values and authority per console contract §9.3.
 use bu_keyboard::*;
 use std::{
+    ffi::OsStr,
     io::{self, Write},
     process::ExitCode,
 };
@@ -25,8 +26,23 @@ keycodes (-k), scan bytes (-s), or disabled (-d). Use -f for raw or disabled inp
     )
 }
 
+/// The -C device, or else standard input alone. Raw or disabled input
+/// leaves a console unusable, so without -C kbd_mode never reaches for the
+/// controlling terminal or the foreground console the way the other
+/// keyboard commands do.
+fn keyboard<T>(
+    console: Option<&OsStr>,
+    stdin: impl FnOnce() -> io::Result<T>,
+    open: impl Fn(&OsStr) -> io::Result<T>,
+) -> io::Result<T> {
+    match console {
+        Some(path) => open(path),
+        None => stdin(),
+    }
+}
+
 fn run(args: Args) -> io::Result<()> {
-    let device = args.device()?;
+    let device = keyboard(args.console.as_deref(), keyboard_stdin, keyboard_at)?;
     let current = device.mode()?;
     let modes = [
         (b's', K_RAW, "RAW"),
@@ -46,4 +62,21 @@ fn run(args: Args) -> io::Result<()> {
         return Err(error("use -f to leave text input"));
     }
     device.set_mode(target)
+}
+
+#[test]
+fn redirected_stdin_reaches_no_other_terminal() {
+    // `kbd_mode -f -s </dev/null` must fail, not change the keyboard of
+    // the controlling terminal or of the foreground console.
+    let tried = std::cell::RefCell::new(Vec::new());
+    let open = |path: &OsStr| {
+        tried.borrow_mut().push(path.to_owned());
+        Ok(path.to_owned())
+    };
+    let none = keyboard(None, || Err(error("not a keyboard")), open);
+    assert_eq!(none.unwrap_err().to_string(), "not a keyboard");
+    assert!(tried.borrow().is_empty());
+    let named = keyboard(Some(OsStr::new("/dev/tty3")), || Err(error("unused")), open);
+    assert_eq!(named.unwrap(), "/dev/tty3");
+    assert_eq!(*tried.borrow(), ["/dev/tty3"]);
 }
