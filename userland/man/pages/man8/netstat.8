@@ -7,11 +7,19 @@ netstat \- show sockets, routes, interfaces, and protocol counters
 List Internet sockets. Use \-t for TCP, \-u for UDP, \-l for listening
 sockets, and \-a for all states. Use \-n to skip local name and service
 lookups. Use \-p for the first visible process holding the socket.
+Use \-A FAMILY (or \-\-protocol=FAMILY) to select the address family:
+inet is the only one supported, another known family is refused, and an
+unknown name fails with status 1.
 .PP
 Use \-r for IPv4 routes, \-i for device counters, and \-s for protocol
 statistics. The statistics view uses the field name when a counter has
 no descriptive label. The owner map holds up to 65536 socket identifiers.
 .SH LIMITS
 Input files are limited to 1 MiB each and network tables to 4096 rows.
+.SH HOSTS
+On Linux the live tables come from procfs and changes go through the
+kernel's interface requests and rtnetlink. macOS has neither, so a
+live read or change there fails with "network configuration is not
+supported on this host".
 .SH SEE ALSO
 ip(8), proc_pid_net(5)

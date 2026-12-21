@@ -50,6 +50,21 @@
       "env": {
         "BU_NETCFG_ROOT": "."
       }
+    },
+    {
+      "id": "unknown",
+      "argv": [
+        "-n",
+        "-i",
+        "interfaces",
+        "--state-dir=.",
+        "nosuch"
+      ],
+      "source": "gnu",
+      "fixture": "net",
+      "env": {
+        "BU_NETCFG_ROOT": "."
+      }
     }
   ]
 }

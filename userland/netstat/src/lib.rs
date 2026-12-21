@@ -14,8 +14,21 @@ pub fn main(args: impl Iterator<Item = std::ffi::OsString>) -> std::process::Exi
 }
 fn run(n: &mut Net, a: Args, w: &mut dyn Write) -> Result<()> {
     let mut f = [false; 256];
-    for &s in a {
+    let mut words = a.iter().copied();
+    while let Some(s) = words.next() {
         let flags: &[u8] = match s {
+            b"-A" | b"--protocol" => {
+                family(words.next().ok_or_else(invalid)?)?;
+                continue;
+            }
+            _ if s.starts_with(b"--protocol=") => {
+                family(&s[11..])?;
+                continue;
+            }
+            _ if s.len() > 2 && s.starts_with(b"-A") => {
+                family(&s[2..])?;
+                continue;
+            }
             b"--tcp" => b"t",
             b"--udp" => b"u",
             b"--listening" => b"l",
@@ -146,7 +159,8 @@ fn run(n: &mut Net, a: Args, w: &mut dyn Write) -> Result<()> {
             if has(b'p') {
                 write!(w, " ")?;
                 let ino: u64 = num(f[9])?;
-                w.write_all(owners.get(&ino).map_or(&b"-"[..], Vec::as_slice))?
+                // The column is 20 wide, as its heading is.
+                padded(w, owners.get(&ino).map_or(&b"-"[..], Vec::as_slice), 20)?
             }
             writeln!(w)?;
         }

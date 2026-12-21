@@ -1030,7 +1030,7 @@ version = "0.1.0"
 dependencies = [
  "bu-diag",
  "bu-inet",
- "libbreenix",
+ "bu-sys",
 ]
 
 [[package]]

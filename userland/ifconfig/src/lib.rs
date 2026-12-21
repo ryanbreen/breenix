@@ -90,8 +90,11 @@ fn run(n: &mut Net, a: Args, w: &mut dyn Write) -> Result<()> {
             c[10], c[11], c[12], c[14], c[13]
         )?;
     }
-    if !found && !args.is_empty() {
-        return Err(std::io::Error::from_raw_os_error(19));
+    if let (false, Some(dev)) = (found, args.first()) {
+        return Err(refuse(
+            [dev, b": error fetching interface information: Device not found\n".as_slice()].concat(),
+            1,
+        ));
     }
     Ok(())
 }

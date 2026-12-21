@@ -58,6 +58,18 @@
         "BU_NETCFG_ROOT": ".",
         "LOOPBACK_PEER": "1"
       }
+    },
+    {
+      "id": "family",
+      "argv": [
+        "-A",
+        "bogus"
+      ],
+      "source": "gnu",
+      "fixture": "net",
+      "env": {
+        "BU_NETCFG_ROOT": "."
+      }
     }
   ]
 }

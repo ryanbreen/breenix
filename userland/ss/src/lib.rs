@@ -28,6 +28,83 @@ const STATES: [&str; 12] = [
 fn error() -> io::Error {
     io::Error::other("invalid socket record or filter")
 }
+/// A diagnostic in the reference's words, printed as these bytes, and the
+/// status ss exits with.
+#[derive(Debug)]
+struct Refusal(Vec<u8>, u8);
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{}", self.0.trim_ascii_end().escape_ascii())
+    }
+}
+impl std::error::Error for Refusal {}
+/// The TCP states of ss(8)'s state filter, as bits of their proc_pid_net(5)
+/// codes, and its groups of states.
+fn states(name: &[u8]) -> io::Result<u16> {
+    const ALL: u16 = 0xffe;
+    let code = |label: &str| STATES.iter().position(|s| *s == label).unwrap();
+    let bit = |label| 1u16 << code(label);
+    Ok(match name {
+        b"established" => bit("ESTAB"),
+        b"syn-sent" => bit("SYN-SENT"),
+        b"syn-recv" => bit("SYN-RECV"),
+        b"fin-wait-1" => bit("FIN-WAIT-1"),
+        b"fin-wait-2" => bit("FIN-WAIT-2"),
+        b"time-wait" => bit("TIME-WAIT"),
+        b"closed" => bit("UNCONN"),
+        b"close-wait" => bit("CLOSE-WAIT"),
+        b"last-ack" => bit("LAST-ACK"),
+        b"listening" => bit("LISTEN"),
+        b"closing" => bit("CLOSING"),
+        b"all" => ALL,
+        b"connected" => ALL & !bit("LISTEN") & !bit("UNCONN"),
+        b"synchronized" => ALL & !bit("LISTEN") & !bit("UNCONN") & !bit("SYN-SENT"),
+        b"bucket" => bit("SYN-RECV") | bit("TIME-WAIT"),
+        b"big" => ALL & !bit("SYN-RECV") & !bit("TIME-WAIT"),
+        _ => {
+            // Earlier releases took the column labels; keep them.
+            let label = std::str::from_utf8(name).unwrap_or_default();
+            match STATES[1..].iter().position(|s| s.eq_ignore_ascii_case(label)) {
+                Some(i) => 1 << (i + 1),
+                None => {
+                    let text = [b"ss: wrong state name: ", name, b"\n"].concat();
+                    return Err(io::Error::other(Refusal(text, 255)));
+                }
+            }
+        }
+    })
+}
+/// A port in a filter: a number or a service name from services(5), with
+/// or without the leading colon.
+fn port(word: &OsString) -> io::Result<u16> {
+    let word = word.as_encoded_bytes();
+    let word = word.strip_prefix(b":").unwrap_or(word);
+    if let Some(n) = std::str::from_utf8(word).ok().and_then(|s| s.parse().ok()) {
+        return Ok(n);
+    }
+    let services = bu_inet::config("/etc/services").unwrap_or_default();
+    for line in services.split(|&b| b == b'\n') {
+        let mut f = bu_inet::fields(line);
+        if let (Some(name), Some(spec)) = (f.next(), f.next()) {
+            if name == word {
+                if let Some(n) = spec
+                    .split(|&b| b == b'/')
+                    .next()
+                    .and_then(|n| std::str::from_utf8(n).ok()?.parse().ok())
+                {
+                    return Ok(n);
+                }
+            }
+        }
+    }
+    let text = [
+        b"Error: \"",
+        word,
+        b"\" does not look like a port.\nCannot parse dst/src address.\n",
+    ]
+    .concat();
+    Err(io::Error::other(Refusal(text, 1)))
+}
 fn address(text: &str) -> io::Result<(IpAddr, u16)> {
     let (ip, port) = text.split_once(':').ok_or_else(error)?;
     let port = u16::from_str_radix(port, 16).map_err(|_| error())?;
@@ -115,7 +192,7 @@ fn portname(ip: IpAddr, port: u16, proto: &str, services: &[u8]) -> String {
 }
 fn run(mut argv: impl Iterator<Item = OsString>) -> io::Result<()> {
     let mut flags = Vec::new();
-    let mut state = None;
+    let mut state: Option<u16> = None;
     let mut sport = None;
     while let Some(arg) = argv.next() {
         match arg.as_encoded_bytes() {
@@ -131,25 +208,13 @@ fn run(mut argv: impl Iterator<Item = OsString>) -> io::Result<()> {
             b"--all" => flags.push(b'a'),
             b"state" => {
                 let s = argv.next().ok_or_else(error)?;
-                let s = s.to_str().ok_or_else(error)?;
-                state = Some(match s {
-                    "established" => 1,
-                    "listening" => 10,
-                    _ => STATES
-                        .iter()
-                        .position(|v| v.eq_ignore_ascii_case(s))
-                        .ok_or_else(error)?,
-                });
+                *state.get_or_insert(0) |= states(s.as_encoded_bytes())?;
             }
             b"sport" => {
                 if argv.next().as_deref() != Some("=".as_ref()) {
                     return Err(error());
                 }
-                sport = Some(
-                    argv.next()
-                        .and_then(|v| v.to_str()?.trim_start_matches(':').parse::<u16>().ok())
-                        .ok_or_else(error)?,
-                );
+                sport = Some(port(&argv.next().ok_or_else(error)?)?);
             }
             [b'-', rest @ ..] if rest.iter().all(|b| b"tulpnasH46".contains(b)) => {
                 flags.extend_from_slice(rest)
@@ -158,6 +223,8 @@ fn run(mut argv: impl Iterator<Item = OsString>) -> io::Result<()> {
         }
     }
     let has = |c| flags.contains(&c);
+    // ss(8) drops the State column when the filter names one state.
+    let column = state.is_none_or(|m: u16| m.count_ones() != 1);
     let summary = has(b's');
     let tcp = summary || has(b't') || !has(b'u');
     let udp = summary || has(b'u') || !has(b't');
@@ -176,7 +243,7 @@ fn run(mut argv: impl Iterator<Item = OsString>) -> io::Result<()> {
             out,
             "{}{}Recv-Q Send-Q Local Address:Port Peer Address:Port{}",
             if tcp && udp { "Netid " } else { "" },
-            if state.is_none() { "State  " } else { "" },
+            if column { "State  " } else { "" },
             if has(b'p') { " Process" } else { "" }
         )?
     }
@@ -231,7 +298,7 @@ fn run(mut argv: impl Iterator<Item = OsString>) -> io::Result<()> {
                 || sport.is_some_and(|p| p != lp)
                 || state.map_or(
                     !has(b'a') && (passive != has(b'l') || is_tcp && code == 6),
-                    |s| s != code,
+                    |s| s & (1 << code) == 0,
                 )
             {
                 continue;
@@ -246,7 +313,7 @@ fn run(mut argv: impl Iterator<Item = OsString>) -> io::Result<()> {
             if tcp && udp {
                 write!(out, "{proto:<6}")?
             }
-            if state.is_none() {
+            if column {
                 write!(out, "{label:<6} ")?;
             }
             write!(
@@ -315,6 +382,10 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     match run(argv.skip(1)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
+            if let Some(Refusal(text, status)) = e.get_ref().and_then(|x| x.downcast_ref()) {
+                let _ = io::stderr().lock().write_all(text);
+                return ExitCode::from(*status);
+            }
             eprintln!("ss: {e}");
             ExitCode::FAILURE
         }

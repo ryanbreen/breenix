@@ -51,6 +51,9 @@ impl Net {
         Ok(())
     }
     pub fn table(&self, file: &str) -> Result<Vec<u8>> {
+        if !self.fixture() {
+            live()?;
+        }
         let v = read(self.root.join("proc/net").join(file))?;
         if lines(&v).take(4097).count() > 4096 {
             return Err(io::Error::other("too many network records"));
@@ -103,9 +106,10 @@ impl Net {
             }
             return Err(io::Error::from_raw_os_error(19));
         }
+        live()?;
         let get = |op| -> Result<[u8; 40]> {
             let mut buf = ifreq(dev)?;
-            wire::ioctl(op, &mut buf)?;
+            bu_sys::netcfg::interface(op, &mut buf)?;
             Ok(buf)
         };
         let int =
@@ -135,10 +139,16 @@ impl Net {
             queue: int(0x8942)?,
         })
     }
-    fn send(&mut self, op: u32, buf: &mut [u8]) -> Result<()> {
+    /// Replay one request, or make it live through `call`.
+    fn send<const N: usize>(
+        &mut self,
+        op: u32,
+        buf: &mut [u8; N],
+        call: impl FnOnce(&mut [u8; N]) -> Result<()>,
+    ) -> Result<()> {
         if let Some(r) = &mut self.replay {
             let mut expected = op.to_le_bytes().to_vec();
-            expected.extend((buf.len() as u32).to_le_bytes());
+            expected.extend((N as u32).to_le_bytes());
             expected.extend_from_slice(buf);
             let rest = r
                 .requests
@@ -151,24 +161,28 @@ impl Net {
             }
             return Ok(());
         }
-        wire::ioctl(op, buf)
+        live()?;
+        call(buf)
+    }
+    fn interface(&mut self, op: u32, buf: &mut [u8; 40]) -> Result<()> {
+        self.send(op, buf, |b| bu_sys::netcfg::interface(op, b))
     }
     pub fn up(&mut self, dev: &[u8], on: bool) -> Result<()> {
         let mut buf = ifreq(dev)?;
         let flags = (self.link(dev)?.flags as u16 & !1) | u16::from(on);
         buf[16..18].copy_from_slice(&flags.to_ne_bytes());
-        self.send(0x8914, &mut buf)
+        self.interface(0x8914, &mut buf)
     }
     pub fn mtu(&mut self, dev: &[u8], mtu: u32) -> Result<()> {
         let mut buf = ifreq(dev)?;
         buf[16..20].copy_from_slice(&mtu.to_ne_bytes());
-        self.send(0x8922, &mut buf)
+        self.interface(0x8922, &mut buf)
     }
     pub fn set_address(&mut self, dev: &[u8], ip: Ip, mask: Option<Ip>) -> Result<()> {
         let mut buf = ifreq(dev)?;
         buf[16..18].copy_from_slice(&2u16.to_ne_bytes());
         buf[20..24].copy_from_slice(&ip.octets());
-        self.send(0x8916, &mut buf)?;
+        self.interface(0x8916, &mut buf)?;
         if let Some(m) = mask {
             self.set_mask(dev, m)?;
         }
@@ -178,14 +192,15 @@ impl Net {
         let mut buf = ifreq(dev)?;
         buf[16..18].copy_from_slice(&2u16.to_ne_bytes());
         buf[20..24].copy_from_slice(&mask.octets());
-        self.send(0x891c, &mut buf)
+        self.interface(0x891c, &mut buf)
     }
     pub fn dhcp(&mut self, dev: &[u8], renew: bool) -> Result<()> {
-        // K33 device-private requests must never go to another OS.
+        // K33 device-private requests must never go to another OS. bu-sys
+        // refuses them elsewhere too.
         if !cfg!(target_os = "breenix") && !self.fixture() {
             return Err(io::ErrorKind::Unsupported.into());
         }
-        self.send(if renew { 0x89f1 } else { 0x89f0 }, &mut ifreq(dev)?)
+        self.interface(if renew { 0x89f1 } else { 0x89f0 }, &mut ifreq(dev)?)
     }
     pub fn delete(&mut self, ip: Ip, dev: Option<&[u8]>) -> Result<()> {
         // arp(7), arpreq with an Ethernet hardware family.
@@ -196,7 +211,7 @@ impl Net {
         if let Some(d) = dev {
             buf[52..52 + name(d)?.len()].copy_from_slice(d)
         }
-        self.send(0x8953, &mut buf)
+        self.send(0x8953, &mut buf, bu_sys::netcfg::delete_neighbor)
     }
     pub fn route(
         &mut self,
@@ -218,13 +233,11 @@ impl Net {
             .as_ref()
             .map_or(cfg!(target_os = "breenix"), |r| r.netlink.is_empty())
         {
+            // bu-sys sets the rtentry's device pointer for a live call, so
+            // a replayed record holds zero there.
             let mut entry = wire::route_entry(dest, gateway, metric)?;
-            let mut device = [0u8; 16];
-            if let Some(d) = dev {
-                device[..d.len()].copy_from_slice(d);
-                entry[88..96].copy_from_slice(&(device.as_ptr() as u64).to_ne_bytes());
-            }
-            return self.send(if add { 0x890b } else { 0x890c }, &mut entry);
+            let op = if add { 0x890b } else { 0x890c };
+            return self.send(op, &mut entry, |e| bu_sys::netcfg::route(add, e, dev));
         }
         let req = wire::route(add, dest, gateway, index, metric)?;
         if let Some(r) = &mut self.replay {
@@ -237,7 +250,21 @@ impl Net {
             r.netlink.drain(..req.len() + end);
             return Ok(());
         }
-        wire::change_route(&req)
+        live()?;
+        let reply = bu_sys::netcfg::rtnetlink(&req)?;
+        ack(&reply[..wire::length(&reply)?])
+    }
+}
+/// Refuse live network work on a host whose kernel takes none of these
+/// requests and publishes no proc(5) network tables.
+fn live() -> Result<()> {
+    if bu_sys::netcfg::supported() {
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "network configuration is not supported on this host",
+        ))
     }
 }
 fn ifreq(dev: &[u8]) -> Result<[u8; 40]> {

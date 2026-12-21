@@ -460,6 +460,11 @@ fn run(n: &mut Net, a: Args, up: bool, cmd: &str) -> Result<()> {
                 .unwrap_or(dev),
         )?;
 
+        // ifup(8) names an interface without a stanza before it reads state.
+        if !all && !config.by_name.contains_key(logical) {
+            let text = [cmd.as_bytes(), b": unknown interface ", dev, b"\n"].concat();
+            return Err(refuse(text, 1));
+        }
         let marker = dir.join(OsStr::from_bytes(&[b"ifstate.".as_slice(), dev].concat()));
         let configured = previous.is_some() && marker.is_file();
         if !force && configured == up {

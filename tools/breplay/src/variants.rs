@@ -229,7 +229,8 @@ pub fn load<'a>(dir: &Path, suite: &'a Suite) -> Result<BTreeMap<&'a str, Varian
             }
             // The host's own tools answer these in place of the guest golden.
             (Some("query"), Some("inherited"), None)
-                if suite.program == "hostname" && case.env.contains_key("BTEST_ROOT") =>
+                if matches!(suite.program.as_str(), "hostname" | "dnsdomainname")
+                    && case.env.contains_key("BTEST_ROOT") =>
             {
                 variant.query = true;
             }

@@ -1,0 +1,1 @@
+domain	sha256:2311c9eba5a0a33c418e10e7df9e5395f46015d988fa71adbf70fa77d52d47d2 hostname -d	hostname 3.25; manual: bcapture cannot set the host name per case; run in the image with the host name localhost, which prints nothing and exits 0
