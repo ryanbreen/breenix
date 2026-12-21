@@ -2,9 +2,40 @@ use super::*;
 use std::io::Cursor;
 
 #[test]
+fn funzip_reads_stored_file_on_stdout() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../zip/suite/inputs/stream.in");
+    let expected = fs::read(&path).unwrap();
+    assert!(expected.len() > 65536);
+    let item = Item::new(b"data".to_vec(), Input::File(path), 0o100644, 946684800, 0).unwrap();
+    let mut archive = Archive {
+        items: vec![item],
+        ..Default::default()
+    };
+    let mut bytes = Vec::new();
+    archive
+        .write(record::Output::Stream(&mut bytes), &[0])
+        .unwrap();
+    let mut decoded = Vec::new();
+    bu_flate::first_member(
+        &mut bytes.as_slice(),
+        &mut decoded,
+        &mut bu_flate::Work::default(),
+    )
+    .unwrap();
+    assert_eq!(decoded, expected);
+}
+
+#[test]
 fn edit_and_extract_binary_member() {
     let input = b"test\xff\0".repeat(300);
-    let item = Item::new(b"bin\xfe".to_vec(), input.clone(), 0o100644, 946684800, 6).unwrap();
+    let item = Item::new(
+        b"bin\xfe".to_vec(),
+        Input::Bytes(input.clone()),
+        0o100644,
+        946684800,
+        6,
+    )
+    .unwrap();
     assert_eq!(item.entry.method, 8);
     let mut archive = Archive {
         items: vec![item],
@@ -12,7 +43,9 @@ fn edit_and_extract_binary_member() {
     };
     archive.edit(b"@ bin\xfe\n@=new\xff\nline\n@ (comment above this line)\n@ (zip file comment below this line)\nnote\n").unwrap();
     let mut buffer = Vec::new();
-    archive.write(&mut buffer, &[0]).unwrap();
+    archive
+        .write(record::Output::Stream(&mut buffer), &[0])
+        .unwrap();
     let mut source = Cursor::new(buffer);
     let mut work = Work {
         limit: u64::MAX,
@@ -21,6 +54,7 @@ fn edit_and_extract_binary_member() {
     let dir = directory::Directory::read(&mut source, &mut work).unwrap();
     assert_eq!(dir.comment, b"note");
     let member = &dir.entries[0];
+    assert_eq!(member.method, 8);
     assert_eq!(member.name, b"new\xff");
     assert_eq!(member.comment, b"line");
     let mut output = Vec::new();

@@ -17,7 +17,9 @@ Walk directories. Add \-D to leave out directory records.
 Store only the last component of each path.
 .TP
 .B \-0
-Store bytes without compression. Levels \-1 through \-9 try DEFLATE and keep the smaller representation.
+Store bytes without compression. Levels \-1 through \-9 use DEFLATE.
+For a regular file in a named archive, zip stores the original bytes
+if compression would not save space.
 .TP
 .B \-u, \-f
 Update members from newer files. Only \-u also adds new names.
@@ -40,7 +42,10 @@ Read an archive comment up to a line containing a single dot.
 .B \-q
 Omit progress messages.
 .SH LIMITS
-New entries are buffered in memory. Output uses single\-disk, classic ZIP sizes.
-Encryption and ZIP64 output are unavailable.
+File contents pass through fixed-size buffers. Memory for names and
+directory records grows with the number of members.
+Large files, large offsets, and long streams of unknown size use ZIP64.
+Use a ZIP64 reader for these archives.
+Output is single\-disk and unencrypted.
 .SH SEE ALSO
 unzip(1), zipinfo(1), zipnote(1), zipsplit(1)
