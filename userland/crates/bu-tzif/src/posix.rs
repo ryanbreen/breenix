@@ -47,25 +47,28 @@ fn date(when: When, base: i64, before: i64) -> Option<String> {
     }
     Some(format!("{day}/{}", signed(time)))
 }
-pub(super) fn footer(era: &Era, rules: &[Rule]) -> String {
+pub(super) fn footer(era: &Era, rules: &[Rule]) -> Option<(String, i64)> {
     let active: Vec<_> = rules.iter().filter(|r| r.to == i64::MAX).collect();
     if active.len() != 2 {
-        return String::new();
+        return None;
     }
-    let seasonal = || {
-        let end = active.iter().find(|r| !r.save.dst)?;
-        let start = active.iter().find(|r| r.save.dst)?;
-        let std = era.kind(&end.save);
-        let dst = era.kind(&start.save);
-        Some(format!(
-            "{}{},{}{}",
-            spec(&std)?,
-            spec(&dst)?,
-            date(start.when, era.base, std.offset)?,
-            format_args!(",{}", date(end.when, era.base, dst.offset)?)
-        ))
+    let end = active.iter().find(|r| !r.save.dst)?;
+    let start = active.iter().find(|r| r.save.dst)?;
+    let std = era.kind(&end.save);
+    let dst = era.kind(&start.save);
+    let text = format!(
+        "{}{},{},{}",
+        spec(&std)?,
+        spec(&dst)?,
+        date(start.when, era.base, std.offset)?,
+        date(end.when, era.base, dst.offset)?
+    );
+    // The footer repeats both rules every year. It cannot cover
+    // the last year in which either occurrence was missing.
+    let missing = |r: &Rule, prior: &Rule| {
+        r.when.nominal(r.from - 1) - r.when.subtract(era.base, prior.save.seconds)
     };
-    seasonal().unwrap_or_default()
+    Some((text, missing(start, end).max(missing(end, start))))
 }
 fn kind(text: &mut &str, dst: bool, default: i64) -> Result<Kind> {
     let name = if let Some(s) = text.strip_prefix('<') {
@@ -121,6 +124,7 @@ impl Zone {
         let (mut names, dates) = spec.split_once(',').unwrap_or((spec, "M3.2.0,M11.1.0"));
         let std = kind(&mut names, false, 0)?;
         let last = self.changes.last().map(|p| p.0);
+        self.footer_start = last;
         if last.is_none() {
             self.initial = std.clone()
         }

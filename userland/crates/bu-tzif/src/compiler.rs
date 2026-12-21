@@ -92,6 +92,18 @@ impl Options {
         Ok(())
     }
     fn adjust(&self, z: &mut Zone, leaps: &[(i64, i32, bool)]) {
+        if !self.fat && self.lo.is_none() && self.hi.is_none() && leaps.is_empty() {
+            if let Some(start) = z.footer_start {
+                let kind = z.at(start).clone();
+                z.changes
+                    .retain(|(t, _)| *t <= start || self.redundant.is_some_and(|end| *t < end));
+                // Even an unchanged type can mark a new era. Dropping
+                // that marker would apply the footer to earlier years.
+                if z.changes.last().is_none_or(|(t, _)| *t < start) {
+                    z.changes.push((start, kind));
+                }
+            }
+        }
         let mut total = 0;
         for &(time, delta, rolling) in leaps {
             let t = if rolling {
