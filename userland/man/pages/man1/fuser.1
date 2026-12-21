@@ -30,6 +30,13 @@ executable, and the socket tables for
 and
 .B \-n udp
 are unavailable.
+.PP
+A closed standard output, or a reader that has gone away while SIGPIPE is
+ignored, loses the process IDs but keeps the report and the exit status.
+Any other failure to write them, such as a full disk, is reported after the
+report and makes the exit status 1.
+.SH EXIT STATUS
+0 when a name is in use, 1 when none is or an error occurred.
 .SH EXAMPLE
 .EX
 fuser -v report

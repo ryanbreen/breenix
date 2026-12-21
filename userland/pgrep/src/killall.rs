@@ -79,14 +79,13 @@ fn full_name(proc: &Proc, row: &Stat) -> Option<Vec<u8>> {
     })
 }
 
-fn confirm(row: &Stat) -> io::Result<bool> {
-    let mut err = io::stderr().lock();
-    err.write_all(b"Kill ")?;
-    err.write_all(&printable(&row.comm, false))?;
-    writeln!(err, "({}) ? (y/N)", row.pid)?;
-    err.flush()?;
+fn confirm(row: &Stat, sig: i32, out: &mut dyn Write, input: &mut dyn BufRead) -> io::Result<bool> {
+    out.write_all(if sig == SIGTERM { b"Kill " } else { b"Signal " })?;
+    out.write_all(&printable(&row.comm, false))?;
+    write!(out, "({}) ? (y/N) ", row.pid)?;
+    out.flush()?;
     let mut response = Vec::new();
-    io::stdin().lock().read_until(b'\n', &mut response)?;
+    input.read_until(b'\n', &mut response)?;
     Ok(matches!(response.first(), Some(b'y' | b'Y')))
 }
 
@@ -133,7 +132,9 @@ pub fn run(proc: &Proc, args: Parsed<'_>, sig: i32) -> io::Result<bool> {
         if !targets.is_empty() && matched.is_empty() {
             continue;
         }
-        if has("interactive") && !confirm(&row)? {
+        if has("interactive")
+            && !confirm(&row, sig, &mut io::stdout().lock(), &mut io::stdin().lock())?
+        {
             continue;
         }
         if !still_selected(proc, &row) {
@@ -155,7 +156,9 @@ pub fn run(proc: &Proc, args: Parsed<'_>, sig: i32) -> io::Result<bool> {
         }
         sent.push((pid, start(&row)));
     }
-    if !has("quiet") && !has("interactive") {
+    // psmisc 23.7 in the pinned image reports a name whose every process
+    // was declined at the -i prompt, too.
+    if !has("quiet") {
         let mut err = io::stderr().lock();
         for (arg, found) in args.operands.iter().zip(&hit) {
             if !found {
@@ -169,6 +172,23 @@ pub fn run(proc: &Proc, args: Parsed<'_>, sig: i32) -> io::Result<bool> {
         wait_for(proc, sent, false)?
     }
     Ok(success)
+}
+
+// psmisc 23.7 in the pinned image asks on stdout, with no newline, and names
+// the action "Kill" only for the default SIGTERM.
+#[test]
+fn prompt_names_the_signal_on_stdout() {
+    let (proc, row) = fixture("prompt", "worker");
+    for (sig, answer, prompt, accepted) in [
+        (SIGTERM, &b"y\n"[..], "Kill worker(42) ? (y/N) ", true),
+        (SIGKILL, &b"n\n"[..], "Signal worker(42) ? (y/N) ", false),
+        (SIGKILL, &b""[..], "Signal worker(42) ? (y/N) ", false),
+    ] {
+        let mut out = Vec::new();
+        assert_eq!(confirm(&row, sig, &mut out, &mut &answer[..]).unwrap(), accepted);
+        assert_eq!(String::from_utf8(out).unwrap(), prompt);
+    }
+    fs::remove_dir_all(proc.procfs().parent().unwrap()).unwrap();
 }
 
 #[test]

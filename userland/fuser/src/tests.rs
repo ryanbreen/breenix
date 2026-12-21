@@ -67,6 +67,72 @@ fn closed_stdout_keeps_the_table() {
     .unwrap();
     assert_eq!((status, err), (0, table));
 }
+// psmisc 23.7 in the pinned image: under -v a label wider than 20 columns
+// ends its line, and the row starts on the next one after 20 spaces.
+#[test]
+fn verbose_long_label_breaks_the_line() {
+    let f = Fixture::new("label");
+    let file = f.1.join("tree/sub/file");
+    let name = file.as_os_str().as_bytes();
+    assert!(name.len() >= 20);
+    let (status, _, err) = check(&f.0, &[b"-v", name]);
+    let mut expected = b"                     USER        PID ACCESS COMMAND\n".to_vec();
+    expected.extend_from_slice(name);
+    expected.extend_from_slice(b":\n                     runner    F.... worker\n");
+    assert_eq!(status, 0);
+    assert_eq!(String::from_utf8_lossy(&err), String::from_utf8_lossy(&expected));
+}
+struct Failing(std::io::ErrorKind);
+impl std::io::Write for Failing {
+    fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+        Err(self.0.into())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Err(self.0.into())
+    }
+}
+// Returns the status, stderr, and signals with a failing stdout, and the
+// stderr of the same run with a working one.
+fn with_stdout(
+    name: &str,
+    kind: std::io::ErrorKind,
+    args: &[&[u8]],
+) -> (u8, Vec<u8>, Vec<(i32, i32)>, Vec<u8>) {
+    let f = Fixture::new(name);
+    let file = f.1.join("tree/sub/file");
+    let mut argv = args.to_vec();
+    argv.push(file.as_os_str().as_bytes());
+    let (mut err, mut sent) = (vec![], vec![]);
+    let status = run(&f.0, &argv, &mut Failing(kind), &mut err, |pid, sig| {
+        sent.push((pid, sig));
+        Ok(())
+    })
+    .unwrap();
+    let (mut out, mut table) = (vec![], vec![]);
+    run(&f.0, &argv, &mut out, &mut table, |_, _| Ok(())).unwrap();
+    (status, err, sent, table)
+}
+// psmisc 23.7 ignores a reader that went away under an ignored SIGPIPE.
+#[test]
+fn gone_reader_keeps_status() {
+    let (status, err, _, table) = with_stdout("gone", std::io::ErrorKind::BrokenPipe, &[]);
+    assert_eq!((status, err), (0, table));
+}
+// A full disk loses the PIDs: report it once, after the table and the
+// signals, with status 1.
+#[test]
+fn full_stdout_is_reported() {
+    let (status, err, sent, _) = with_stdout("full", std::io::ErrorKind::StorageFull, &[b"-vk"]);
+    assert_eq!(status, 1);
+    assert_eq!(sent, [(27, 9)]);
+    let text = String::from_utf8(err).unwrap();
+    assert!(text.contains("worker"), "{text}");
+    assert!(
+        text.ends_with("\nfuser: write error: No space left on device\n"),
+        "{text}"
+    );
+    assert_eq!(text.matches("write error").count(), 1, "{text}");
+}
 #[path = "../../crates/bu-holds/socket_fixture.rs"]
 mod socket_fixture;
 

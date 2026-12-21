@@ -1,2 +1,4 @@
 absent	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 pidwait	procps 2:4.0.4-9
 unlocked	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 pidwait	procps 2:4.0.4-9
+reject-l	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 pidwait -l	procps 2:4.0.4-9; manual: the reference follows this line with its usage text on stderr; usage text is written fresh, never copied, and bcapture refuses to publish it, so the golden keeps the reference's diagnostic line, empty stdout, and status
+reject-a	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 pidwait -a	procps 2:4.0.4-9; manual: the reference follows this line with its usage text on stderr; usage text is written fresh, never copied, and bcapture refuses to publish it, so the golden keeps the reference's diagnostic line, empty stdout, and status

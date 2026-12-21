@@ -1,3 +1,4 @@
 absent	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 pidof	sysvinit-utils 3.14-4
 quiet	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 pidof	sysvinit-utils 3.14-4
 scripts	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 pidof	sysvinit-utils 3.14-4
+scripts-found	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 pidof -x NAME	sysvinit-utils 3.14-4; manual: bcapture cannot start btest's process fixture; run in the image against a stand-in (a copy of cat named like the worker, blocked opening a FIFO named __fixture, under the command's own account, from a 25-byte scratch path)

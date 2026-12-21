@@ -166,7 +166,10 @@ Each run stages the suite's GNU cases before replacing files in
 newline-terminated status and `ORACLE` together. The latter maps each
 case ID to the oracle and version in tab-separated fields.
 Manual files stay untouched. A suite with only manual cases has
-nothing to capture and returns an error.
+nothing to capture and returns an error. A manual case that bcapture
+cannot drive still gets an ORACLE row, written by hand: the reference
+command line, the image ID, and why bcapture could not capture it.
+Recaptures keep the rows of manual cases still in the manifest.
 
 Run `cargo test --locked --manifest-path tools/bcapture/Cargo.toml`
 with Homebrew coreutils, Docker and the built Linux image available. The yes comparison opts
