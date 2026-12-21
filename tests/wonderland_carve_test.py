@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tomllib
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -51,6 +52,23 @@ class WonderlandCarveTest(unittest.TestCase):
                 with self.subTest(option=option, path=path):
                     self.assertIn(path, stays)
                     self.assertNotIn(path, paths)
+
+    def test_option_inventory_leaves_out_breenix_programs(self):
+        # DEV-602(2)(b): breplay's option inventory moves to Wonderland, whose workspace
+        # lacks the programs Breenix owns, so it has no row for one; Breenix's workspace
+        # reports them through its overlay's members.
+        rows = [line.split("\t")[:2] for line in
+                (ROOT / "scripts/wonderland.tsv").read_text(encoding="utf-8").splitlines()
+                if not line.startswith("#") and "\t" in line]
+        owned = {path.removeprefix("userland/").rstrip("/") for kind, path in rows
+                 if kind == "owned" and path.endswith("/") and path.count("/") == 2}
+        self.assertTrue({"init", "setconsole", "setlogcons"} <= owned, owned)
+        sys.path.insert(0, str(ROOT / "scripts"))
+        self.addCleanup(sys.path.remove, str(ROOT / "scripts"))
+        import release_records
+        self.assertEqual(sorted(owned & release_records.OPTIONS.keys()), [])
+        overlay = tomllib.loads((ROOT / "userland/Cargo.breenix.toml").read_text())
+        self.assertTrue({"init", "setconsole", "setlogcons"} <= set(overlay["workspace"]["members"]))
 
     def test_wonderland_reads_nothing_that_stays_in_breenix(self):
         # DEV-601(2), the other direction: what Wonderland needs is Wonderland's or a copy.

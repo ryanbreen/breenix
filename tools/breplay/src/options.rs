@@ -184,7 +184,7 @@ impl Inventory {
         for &form in &self.forms {
             let matched = match form {
                 "@level" => {
-                    matches!(program, "init" | "telinit")
+                    program == "telinit"
                         && case.argv.len() == 1
                         && matches!(first, [b'0'..=b'6' | b's' | b'S' | b'q' | b'Q'])
                 }
@@ -496,14 +496,13 @@ impl Inventory {
                                 .is_some_and(|i| i > 0 && i + 1 < word.len())
                     }
                     // The console commands' operands: a terminal number (or
-                    // the fixture's spare terminal), a keymap, a device, a
+                    // the fixture's spare terminal), a keymap, a
                     // font, a display mode, and scan code and key code pairs.
-                    "@vt" if matches!(program, "chvt" | "deallocvt" | "setlogcons") => {
+                    "@vt" if matches!(program, "chvt" | "deallocvt") => {
                         word == b"{other}"
                             || !word.is_empty() && word.iter().all(u8::is_ascii_digit)
                     }
                     "@map" if program == "loadkeys" => true,
-                    "@device" if program == "setconsole" => true,
                     "@font" if program == "setfont" => true,
                     "@mode" if program == "fbset" => true,
                     "@scancode-keycode" if program == "setkeycodes" => {

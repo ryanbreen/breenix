@@ -243,13 +243,11 @@ fn console_operands_follow_options_and_their_values() {
     for (program, evidence) in [
         ("chvt", r#""switch":["@vt"]"#),
         ("deallocvt", r#""release":["-C","@vt"]"#),
-        ("setlogcons", r#""select":["-C","@vt"]"#),
         ("setfont", r#""save-load":["-C","-O","@font"]"#),
         ("setkeycodes", r#""extended":["@scancode-keycode"]"#),
         ("fbset", r#""database":["-db","-x","@mode"]"#),
         ("fbset", r#""mode":["@mode"]"#),
         ("loadkeys", r#""overlay":["@map"]"#),
-        ("setconsole", r#""route":["@device"]"#),
         // The probe's status 23 needs the keys sent to the terminal -s showed.
         ("openvt", r#""switch-wait":["-c","-s","-w"]"#),
     ] {
