@@ -641,14 +641,14 @@ class WonderlandImportTest(unittest.TestCase):
 
         commit, result = pin(shared)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn(f"scripts/safety.py has 1 line marked `# wonderland: cut` at Wonderland's "
+        self.assertIn(f"scripts/safety.py has 1 line marked `wonderland: cut` at Wonderland's "
                       f"{commit[:12]}; Breenix's copy keeps it".encode(), result.stdout)
         # After the cut, Wonderland adds a second marked line: the guard passes, and says so.
         write(self.breenix, {"scripts/safety.py": "def probe():\n\ndef check():\n    return 1\n"})
         commit_all(self.breenix)
         commit, result = pin(shared + "def verify(): return 2  # wonderland: cut\n")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn(f"scripts/safety.py has 2 lines marked `# wonderland: cut` at Wonderland's "
+        self.assertIn(f"scripts/safety.py has 2 lines marked `wonderland: cut` at Wonderland's "
                       f"{commit[:12]}; Breenix's copy deletes them".encode(), result.stdout)
         # A marked line whose first part Breenix's copy keeps, split at a form feed, differs.
         marked = shared.replace("    return 'tools/tool'", "    return 2\f'tools/tool'")
@@ -717,21 +717,35 @@ class WonderlandImportTest(unittest.TestCase):
         # DEV-600(3)(b): Breenix's copy of host_safety.py stops selecting tools/breplay at
         # the cut through the tool, not a hand edit. The cut deletes the moves and retires
         # paths, deletes the lines a copy marks as Wonderland's, and drops the carve rows.
+        # A markdown copy marks its lines with an HTML comment, which a renderer hides
+        # (DEV-609(2)(a): docs/userland-versions.md's trim).
         self.carve([("moves", "tools/tool/"), ("copies", "scripts/safety.py"),
-                    ("retires", "scripts/mirror.py")], {
+                    ("copies", "docs/notes.md"), ("retires", "scripts/mirror.py"),
+                    ("stays", "tools/bench/")], {
             "tools/tool/Cargo.toml": '[package]\nname = "tool"\nversion = "0.1.0"\n',
+            "tools/bench/run.py": "BENCH = 1\n",
             "scripts/safety.py": ("PROBES = {}\n"
                                   "PROBES['probe'] = 'tools/tool/Cargo.toml'  # wonderland: cut\n"
                                   "print(PROBES)\n"),
+            "docs/notes.md": ("# Notes\n\nBoth keep this.\n<!-- wonderland: cut -->\n"
+                              "## Raise <!-- wonderland: cut -->\n"
+                              "Only Wonderland keeps this. <!-- wonderland: cut -->\n"),
             "scripts/mirror.py": "TOOL = 'tools/tool'\n",
         })
         commit_all(self.breenix)
         result = tool(self.breenix, "--cut")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(git(self.breenix, "ls-files", "tools", "scripts/mirror.py"), b"")
+        self.assertEqual(git(self.breenix, "ls-files", "tools/tool", "scripts/mirror.py"), b"")
+        self.assertEqual(git(self.breenix, "ls-files", "tools/bench"), b"tools/bench/run.py\n")
         self.assertEqual((self.breenix / "scripts/safety.py").read_text(),
                          "PROBES = {}\nprint(PROBES)\n")
-        self.assertEqual((self.breenix / "scripts/wonderland.tsv").read_text(), RULES)
+        self.assertEqual((self.breenix / "docs/notes.md").read_text(),
+                         "# Notes\n\nBoth keep this.\n")
+        # D7: the copies rows outlive the cut, so the guard still holds each copy; the
+        # moves, retires, and stays rows go.
+        self.assertEqual((self.breenix / "scripts/wonderland.tsv").read_text(),
+                         RULES + "copies\tscripts/safety.py\tfixture\n"
+                         "copies\tdocs/notes.md\tfixture\n")
         self.assertEqual(tool(self.breenix, "--cut-paths").stdout, b"")
         commit_all(self.breenix)
         self.assertEqual(self.carve_findings()[:2], (0, set()))
@@ -740,6 +754,45 @@ class WonderlandImportTest(unittest.TestCase):
         result = tool(self.breenix, "--cut")
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn(b"uncommitted", result.stderr)
+
+    def test_guard_holds_every_copy_after_the_cut(self):
+        # D7: the cut dropped the copies rows with the moves, so after the cutover commit
+        # the guard checked no shared copy and passed on a drifted one.
+        source, copy = "libs/libbreenix/src/anchors.der", "userland/cat/tests/data/anchors.der"
+        shared = "PROBES = {}\nPROBES['probe'] = 'tools/tool'  # wonderland: cut\nprint(PROBES)\n"
+        self.carve([("moves", "tools/tool/"), ("copies", "scripts/safety.py"),
+                    ("copies", copy, source)], {
+            "tools/tool/Cargo.toml": '[package]\nname = "tool"\nversion = "0.1.0"\n',
+            "scripts/safety.py": shared, source: b"der\n", copy: b"der\n"})
+        commit_all(self.breenix)
+        write(self.wonderland, {"scripts/safety.py": shared, copy: b"der\n"})
+        commit = commit_all(self.wonderland)
+        result = tool(self.breenix, "--commit", commit, "--repo", self.wonderland)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        commit_all(self.breenix)
+        result = tool(self.breenix, "--cut")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        cutover = commit_all(self.breenix)
+        # Breenix's copy changes alone after the cut: the guard fails.
+        write(self.breenix, {"scripts/safety.py": "PROBES = {}\nprint(PROBES)\nprint(1)\n"})
+        commit_all(self.breenix)
+        result = tool(self.breenix, "--check", "--repo", self.wonderland)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn(f"scripts/safety.py differs from Wonderland's copy at {commit[:12]}".encode(),
+                      result.stderr)
+        # At the cutover commit, Breenix's copy is Wonderland's less the marked line.
+        git(self.breenix, "revert", "--no-edit", "HEAD")
+        self.assertEqual(git(self.breenix, "diff", cutover, "HEAD"), b"")
+        result = tool(self.breenix, "--check", "--repo", self.wonderland)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(b"scripts/safety.py has 1 line marked `wonderland: cut`", result.stdout)
+        self.assertIn(b"Breenix's copy deletes it", result.stdout)
+        # A copy under a root still answers to its Breenix source.
+        write(self.breenix, {source: b"new\n"})
+        commit_all(self.breenix)
+        result = tool(self.breenix, "--check")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn(f"{copy} differs from its Breenix source {source}".encode(), result.stderr)
 
     def test_listing_and_digest_keep_path_bytes(self):
         spec = importlib.util.spec_from_file_location("wonderland_import", TOOL)

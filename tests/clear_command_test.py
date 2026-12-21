@@ -1,7 +1,8 @@
-"""Check clear's exact stdout bytes using a native build."""
+"""Check clear's exact stdout bytes using a native build of its package."""
+import os
 from pathlib import Path
 import subprocess
-import tempfile
+import sys
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -9,13 +10,16 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class ClearCommandTest(unittest.TestCase):
     def test_writes_home_display_and_scrollback_sequences(self):
-        source = ROOT / 'userland/clear/src/main.rs'
-        self.assertTrue(source.is_file(), 'clear command is missing')
-        with tempfile.TemporaryDirectory() as staging:
-            command = Path(staging) / 'clear'
-            subprocess.run(['rustc', '--edition=2021', '-Dwarnings', source, '-o', command],
-                           cwd=ROOT, check=True, timeout=30)
-            result = subprocess.run([command], capture_output=True, check=True, timeout=5)
+        self.assertTrue((ROOT / 'userland/clear/Cargo.toml').is_file(), 'clear command is missing')
+        # Cargo builds the clear package with its library and dependencies, as the
+        # host checks do, and host_safety refuses a closure that includes libbreenix.
+        # clear reads $TERM's description; the suite's cases name the same terminal.
+        result = subprocess.run(
+            [sys.executable, '../scripts/host_safety.py', 'run', '-p', 'clear', '--bin', 'clear',
+             '--offline', '--locked', '--quiet', '-j', '8'],
+            cwd=ROOT / 'userland', env={**os.environ, 'TERM': 'xterm-256color'},
+            capture_output=True, timeout=600)
+        self.assertEqual(result.returncode, 0, result.stderr.decode(errors='replace'))
         self.assertEqual(result.stdout, b'\x1b[H\x1b[2J\x1b[3J')
 
 

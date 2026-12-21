@@ -7,19 +7,19 @@
 #               import never writes it, and Wonderland must not contain it. Each owned
 #               package directory is a member in userland/Cargo.breenix.toml.
 #   generated   A file the import writes from Wonderland's copy and Breenix's overlay.
-# The carve, outside the roots, until the cut (the cutover removes these rows with the
-# paths they name). Wonderland's first commit takes the roots, less the owned and
-# generated rows, and the moves and copies rows (--carve-paths). The cut deletes the
-# moves and retires rows from Breenix (--cut-paths). --carve-check lists what either
-# side would still read from the other.
+# The carve, outside the roots. The cutover removes the moves, retires, and stays rows
+# with the paths they name; the copies rows outlive it. Wonderland's first commit takes
+# the roots, less the owned and generated rows, and the moves and copies rows
+# (--carve-paths). The cut deletes the moves and retires rows from Breenix
+# (--cut-paths). --carve-check lists what either side would still read from the other.
 #   moves       Wonderland's file or directory; Breenix deletes it at the cut.
 #   copies      A file both repositories keep a copy of; the guard with --repo holds it to
-#               Wonderland's file at the pin (DEV-602(2)(a)). With a source between the path
-#               and the note (kind, path, source, note), the path is Wonderland's copy
-#               under a root of a Breenix file outside the carve, which a Wonderland test
-#               reads; the guard holds the copy equal to the source, and the row outlives
-#               the cut. --cut deletes the lines of Breenix's copies that end in
-#               `# wonderland: cut`.
+#               Wonderland's file at the pin (DEV-602(2)(a)), before and after the cut.
+#               With a source between the path and the note (kind, path, source, note),
+#               the path is Wonderland's copy under a root of a Breenix file outside the
+#               carve, which a Wonderland test reads; the guard holds the copy equal to
+#               the source. --cut deletes the lines of Breenix's copies that end in
+#               `# wonderland: cut` (in markdown, `<!-- wonderland: cut -->`).
 #   retires     A Breenix file or directory the cut deletes without moving it.
 #   stays       A Breenix file or directory outside the roots that stays in Breenix
 #               alone (plan section 2.4), named so that no moves row takes it.
