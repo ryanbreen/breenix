@@ -160,6 +160,7 @@ impl Log for CombinedLogger {
             let level = record.level();
             let target = record.target();
             let args = record.args();
+            let debug_record = matches!(level, Level::Debug | Level::Trace);
 
             // Use try_lock to avoid deadlocks from interrupt context, and copy
             // the state out with interrupts masked, as the framebuffer sink
@@ -177,6 +178,7 @@ impl Log for CombinedLogger {
                     // This prevents deadlocks when logging from interrupt handlers
                     crate::serial::SerialLogger::_log_print(
                         crate::log_buffer::severity(level),
+                        debug_record,
                         format_args!("[INTR] {}: {}\n", target, args),
                     );
                     return;
@@ -195,6 +197,7 @@ impl Log for CombinedLogger {
                             // Fall back to log serial (COM2) if buffer is locked
                             crate::serial::SerialLogger::_log_print(
                                 crate::log_buffer::severity(level),
+                                debug_record,
                                 format_args!("[BUFF] {}: {}\n", target, args),
                             );
                         }
@@ -203,6 +206,7 @@ impl Log for CombinedLogger {
                 LoggerState::SerialReady | LoggerState::FullyInitialized => {
                     crate::serial::SerialLogger::_log_print(
                         crate::log_buffer::severity(level),
+                        debug_record,
                         format_args!("[{:>5}] {}: {}\n", level, target, args),
                     );
                     if matches!(state, LoggerState::FullyInitialized) {

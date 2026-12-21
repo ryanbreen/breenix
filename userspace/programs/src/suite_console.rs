@@ -30,6 +30,7 @@ pub(crate) static SUITE: Suite = suite("console", "Screen console & virtual term
         case("cursor-drawn", "The cursor band is drawn in the cursor cell and in no other cell", screen_cursor_drawn),
         case("log-on-tty1", "Kernel records at INFO and above appear on tty1 while no login session holds it", screen_log_on_tty1),
         case("log-quiet-in-session", "Kernel records, warnings and errors included, stay off tty1 once a login session holds it", screen_log_quiet_in_session),
+        case("log-view-quiet", "Process exit and census lines reach /proc/kmsg in order and stay out of plain dmesg and the log view", screen_log_view_quiet),
         case("display-taken-stops-drawing", "The console does not draw while a process owns the display", screen_display_taken_stops_drawing),
         case("display-released-redraws", "Giving the display back redraws the foreground terminal", screen_display_released_redraws),
     ]),
@@ -456,6 +457,71 @@ fn screen_scanout_grid() -> CaseResult {
         }
         Ok(())
     })
+}
+
+/// DEV-587: process exits and the census lines are debug records. `/proc/kmsg`, which the
+/// tests read, keeps each exit line in the order the exits came; plain `dmesg` and the log
+/// view blogd keeps for the desktop's log viewer (`/proc/kmsg-sequence`) leave them out, and
+/// still show an INFO record written after them.
+fn screen_log_view_quiet() -> CaseResult {
+    measured(|| {
+        use std::process::{Command, Stdio};
+        let mut children = Vec::new();
+        for _ in 0..10 {
+            let mut ls = Command::new("/bin/ls").arg("/").stdout(Stdio::null()).spawn()
+                .map_err(|e| format!("ls: {e}"))?;
+            children.push(ls.id());
+            require(ls.wait().map_err(|e| format!("wait ls: {e}"))?.success(), "ls failed")?;
+        }
+        // Both architectures log the root and tombstone census on this read.
+        std::fs::read_to_string("/proc/trace/counters").map_err(|e| format!("trace counters: {e}"))?;
+        let marker = marker("log-view")?;
+        std::fs::write("/dev/kmsg", format!("<6>{marker}\n")).map_err(|e| format!("write /dev/kmsg: {e}"))?;
+
+        let kmsg = std::fs::read_to_string("/proc/kmsg").map_err(|e| format!("kmsg: {e}"))?;
+        #[cfg(target_arch = "aarch64")]
+        {
+            let mut after = 0;
+            for pid in &children {
+                let line = format!("[syscall] exit(0) pid={pid} ");
+                let at = kmsg[after..].find(&line)
+                    .ok_or_else(|| format!("/proc/kmsg has no {line}line after the exits before it"))?;
+                after += at + line.len();
+            }
+        }
+        #[cfg(target_arch = "x86_64")]
+        let _ = &children;
+        require(kmsg.contains("[PT_ROOT_CUSTODY:"), "/proc/kmsg has no census line from the counters read")?;
+
+        let dmesg = Command::new("/bin/dmesg").output().map_err(|e| format!("dmesg: {e}"))?;
+        require(dmesg.status.success(), &format!("dmesg: {}", dmesg.status))?;
+        let shown = String::from_utf8_lossy(&dmesg.stdout);
+        let view = log_view()?;
+        for (name, text) in [("dmesg", &*shown), ("/proc/kmsg-sequence", &*view)] {
+            require(text.contains(&marker), &format!("{name} does not show the INFO record {marker}"))?;
+            let debug = ["[syscall] exit(", "[TTBR0_ASID_CENSUS:", "[PT_ROOT_CUSTODY:", "[TOMBSTONE_CENSUS:"];
+            if let Some(line) = text.lines().find(|line| debug.iter().any(|record| line.contains(record))) {
+                return Err(format!("{name} shows a debug record: {line}"));
+            }
+        }
+        Ok(())
+    })
+}
+
+/// The kernel log view, `/proc/kmsg-sequence`'s hex payload decoded (its header names the
+/// offsets, then one line of two hex digits per byte).
+fn log_view() -> Verdict<String> {
+    let text = std::fs::read_to_string("/proc/kmsg-sequence").map_err(|e| format!("kmsg-sequence: {e}"))?;
+    let (header, hex) = text.split_once('\n').ok_or("kmsg-sequence has no header")?;
+    require(header.starts_with("BREENIX-KMSG 1 "), &format!("kmsg-sequence header: {header}"))?;
+    let hex = hex.trim_end().as_bytes();
+    require(hex.len() % 2 == 0, "kmsg-sequence payload has an odd digit count")?;
+    let digit = |d: u8| (d as char).to_digit(16).ok_or("kmsg-sequence payload is not hex");
+    let mut bytes = Vec::with_capacity(hex.len() / 2);
+    for pair in hex.chunks_exact(2) {
+        bytes.push((digit(pair[0])? * 16 + digit(pair[1])?) as u8);
+    }
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 fn screen_cursor_drawn() -> CaseResult {

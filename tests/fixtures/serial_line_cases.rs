@@ -11,7 +11,7 @@ fn scenario(full: bool) {
         assert!(queue_terminal(&old));
     }
     let new = vec![b'b'; if full { 1000 } else { 2049 }];
-    emit::<false, true, false>(Writer::Tty, &new, log::Level::Info, true);
+    emit::<false, true, false, false>(Writer::Tty, &new, log::Level::Info, true);
     assert_eq!(
         ORDERED.load(Ordering::Relaxed),
         1,
@@ -35,7 +35,7 @@ fn serial_arm_order() {
     for attributed in [true, false] {
         ORDERED.store(0, Ordering::Relaxed);
         WIRE.lock().unwrap().clear();
-        emit::<true, false, false>(Writer::Kernel, b"exit\n", log::Level::Info, attributed);
+        emit::<true, false, false, false>(Writer::Kernel, b"exit\n", log::Level::Info, attributed);
         assert_eq!(
             ORDERED.load(Ordering::Relaxed),
             usize::from(attributed),
@@ -161,7 +161,7 @@ fn serial_tx_drain_inflight_or_stopped() {
 
 // F4: process lifecycle records (`breadcrumb`, `lifecycle_diagnostic`, `census_due`).
 
-use crate::uart_owner::{BLOCKED, CAPTURED, CAPTURE_BUSY, CENSUS_STALL, UART_HELD};
+use crate::uart_owner::{BLOCKED, CAPTURED, CAPTURE_BUSY, CENSUS_STALL, UART_HELD, VIEW};
 
 /// Start a case with the UART free, the census written and the exit lines
 /// captured: an ordinary record writes out what an earlier case left.
@@ -172,9 +172,10 @@ fn lifecycle_reset(level: crate::LevelFilter) {
     crate::MAX_LEVEL.store(crate::LevelFilter::Info as usize, Ordering::Relaxed);
     crate::IRQ_ENABLED.store(true, Ordering::Relaxed);
     TX_TID.store(1, Ordering::Release);
-    emit::<true, false, false>(Writer::Kernel, b"reset\n", log::Level::Info, true);
+    emit::<true, false, false, false>(Writer::Kernel, b"reset\n", log::Level::Info, true);
     WIRE.lock().unwrap().clear();
     CAPTURED.lock().unwrap().clear();
+    VIEW.lock().unwrap().clear();
     BLOCKED.store(0, Ordering::Relaxed);
     crate::MAX_LEVEL.store(level as usize, Ordering::Relaxed);
 }
@@ -220,9 +221,9 @@ fn serial_lifecycle_census_precedes_the_next_record() {
     assert_eq!(wire(), "");
 
     // Two exits, one line, sampled when written.
-    emit::<true, false, false>(Writer::Kernel, b"next\n", log::Level::Info, true);
+    emit::<true, false, false, false>(Writer::Kernel, b"next\n", log::Level::Info, true);
     assert_eq!(wire(), census(5) + "next\n");
-    emit::<true, false, false>(Writer::Kernel, b"again\n", log::Level::Info, true);
+    emit::<true, false, false, false>(Writer::Kernel, b"again\n", log::Level::Info, true);
     assert_eq!(wire(), census(5) + "next\nagain\n", "a census written twice for one mark");
 
     // Ahead of queued terminal output, as the transmit thread writes it.
@@ -293,7 +294,7 @@ fn serial_lifecycle_idle_loop_writes_a_due_census() {
     // A record still writes a due census ahead of itself without waiting.
     tagged.store(13, Ordering::Relaxed);
     census_due();
-    emit::<true, false, false>(Writer::Kernel, b"next\n", log::Level::Info, true);
+    emit::<true, false, false, false>(Writer::Kernel, b"next\n", log::Level::Info, true);
     assert_eq!(wire(), census(12) + &census(13) + "next\n");
 }
 
@@ -309,11 +310,11 @@ fn serial_lifecycle_census_survives_an_owner_takeover() {
     let (resume_tx, resume_rx) = mpsc::channel();
     *CENSUS_STALL.lock().unwrap() = Some((stalled_tx, resume_rx));
     let first = std::thread::spawn(|| {
-        emit::<true, false, false>(Writer::Kernel, b"first\n", log::Level::Info, true);
+        emit::<true, false, false, false>(Writer::Kernel, b"first\n", log::Level::Info, true);
     });
     stalled_rx.recv_timeout(Duration::from_secs(5)).unwrap();
     SKIP.store(true, Ordering::Relaxed);
-    emit::<true, false, false>(Writer::Kernel, b"second\n", log::Level::Info, true);
+    emit::<true, false, false, false>(Writer::Kernel, b"second\n", log::Level::Info, true);
     resume_tx.send(()).unwrap();
     first.join().unwrap();
     SKIP.store(false, Ordering::Relaxed);
@@ -347,7 +348,7 @@ fn serial_lifecycle_exit_waits_on_no_uart_owner() {
     exit_line(14);
     assert_eq!(BLOCKED.load(Ordering::Relaxed), 0, "an exit waited for another CPU's UART ownership");
     UART_HELD.store(false, Ordering::Relaxed);
-    emit::<true, false, false>(Writer::Kernel, b"next\n", log::Level::Info, true);
+    emit::<true, false, false, false>(Writer::Kernel, b"next\n", log::Level::Info, true);
     assert_eq!(captured(), exit_text(14));
     assert_eq!(wire(), "next\n");
 }
@@ -371,6 +372,47 @@ fn serial_lifecycle_full_exit_queue_waits_once() {
     let expected: String = (100..133).map(exit_text).collect();
     assert_eq!(captured(), expected, "an exit line was lost or reordered");
     assert_eq!(wire(), "");
+}
+
+/// DEV-587: the exit lines, the census and the other debug records stay out of
+/// the kernel log view (blogd's /var/log/kernel.log, the desktop's log viewer)
+/// at the default level, while `/proc/kmsg` keeps the exit lines, in order, and
+/// serial keeps the census; at the debug level the view has them as well.
+#[test]
+fn serial_lifecycle_debug_records_stay_out_of_the_log_view() {
+    lifecycle_reset(crate::LevelFilter::Info);
+    let tagged = &crate::arch_impl::aarch64::ttbr0::TAGGED;
+    tagged.store(21, Ordering::Relaxed);
+    exit_line(21);
+    exit_line(22);
+    census_due();
+    emit::<true, false, false, false>(Writer::Kernel, b"[ INFO] info\n", log::Level::Info, true);
+    TeeLine::with_level(log::Level::Debug).text("[spawn] path='/bin/ls'\n");
+    capture_fmt(format_args!("[cpu-ticks] uptime_ms=1\n"));
+    TeeLine::with_level(log::Level::Warn).text("[ WARN] warn\n");
+    assert_eq!(VIEW.lock().unwrap().clone(), "[ INFO] info\n[ WARN] warn\n", "a debug record reached the log view");
+    assert_eq!(
+        captured(),
+        exit_text(21) + &exit_text(22) + "[cpu-ticks] uptime_ms=1\n",
+        "an exit line left /proc/kmsg or moved"
+    );
+    assert_eq!(
+        wire(),
+        census(21) + "[ INFO] info\n[spawn] path='/bin/ls'\n[ WARN] warn\n",
+        "serial lost the census the gates read"
+    );
+
+    lifecycle_reset(crate::LevelFilter::Debug);
+    exit_line(23);
+    census_due();
+    emit::<true, false, false, false>(Writer::Kernel, b"next\n", log::Level::Info, true);
+    capture_fmt(format_args!("[cpu-ticks] uptime_ms=2\n"));
+    assert_eq!(
+        VIEW.lock().unwrap().clone(),
+        exit_text(23) + &census(21) + "next\n[cpu-ticks] uptime_ms=2\n",
+        "the debug level left a debug record out of the log view"
+    );
+    lifecycle_reset(crate::LevelFilter::Info);
 }
 
 #[test]

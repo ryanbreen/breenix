@@ -52,5 +52,29 @@ fn full_ring_has_absolute_offsets_and_byte_exact_payload() -> Result<(), TryRese
     let next = log_buffer::sequenced_snapshot()?;
     assert!(next.starts_with("BREENIX-KMSG 1 start=37243 end=70010\n"));
     assert!(next.ends_with("6e65770a\n"));
+
+    // DEV-587: a debug record (an exit line) reaches /proc/kmsg, in order, and
+    // stays out of the view /proc/kmsg-sequence serves to blogd, whose offsets
+    // count the view's own bytes.
+    let exit = b"[syscall] exit(0) pid=7 name=/bin/ls\n";
+    #[cfg(target_arch = "x86_64")]
+    log_buffer::capture_debug_fmt(format_args!("[syscall] exit(0) pid=7 name=/bin/ls\n"));
+    #[cfg(not(target_arch = "x86_64"))]
+    exit.iter().copied().for_each(log_buffer::capture_debug_byte);
+    log_buffer::capture_bytes(b"info\n");
+    let view = log_buffer::sequenced_snapshot()?;
+    assert!(view.starts_with("BREENIX-KMSG 1 start=37248 end=70015\n"), "{}", &view[..60]);
+    assert!(view.ends_with("6e65770a696e666f0a\n"), "a debug record reached the view");
+    assert!(log_buffer::read_all()?.ends_with("new\n[syscall] exit(0) pid=7 name=/bin/ls\ninfo\n"));
+    // A burst of debug records larger than a ring leaves the view as it was.
+    for _ in 0..1000 {
+        exit.iter().copied().for_each(log_buffer::capture_debug_byte);
+    }
+    assert_eq!(log_buffer::sequenced_snapshot()?, view);
+    assert!(log_buffer::read_all()?.ends_with("\n[syscall] exit(0) pid=7 name=/bin/ls\n"));
+    // The panic and boot screens read what /proc/kmsg reads.
+    let mut tail = [0; 38];
+    assert_eq!(log_buffer::copy_tail(&mut tail), tail.len());
+    assert_eq!(&tail, b"\n[syscall] exit(0) pid=7 name=/bin/ls\n");
     Ok(())
 }

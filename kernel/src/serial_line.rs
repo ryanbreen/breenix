@@ -111,6 +111,10 @@ impl Port for Uart {
         crate::log_buffer::capture_byte(byte);
     }
 
+    fn capture_debug(byte: u8) {
+        crate::log_buffer::capture_debug_byte(byte);
+    }
+
     fn lead(writer: Writer, unit: &[u8]) -> &'static [u8] {
         crate::serial_writer::lead(writer, unit)
     }
@@ -128,12 +132,25 @@ impl Port for Uart {
     }
 }
 
-/// Capture a formatted record in the kernel log only, under the same
+/// Capture a formatted debug record in the kernel log only, under the same
 /// exclusion as UART log capture. The formatter feeds capture directly.
 pub fn capture_fmt(args: core::fmt::Arguments) {
     #[cfg(any(target_os = "none", target_os = "breenix"))]
-    crate::log_buffer::formatted_record(crate::log_buffer::severity(log::Level::Debug), args);
-    uart_owner::capture_only::<Uart>(args);
+    crate::log_buffer::formatted_record(crate::log_buffer::severity(log::Level::Debug), args, true);
+    uart_owner::capture_only::<Uart>(args, kmsg_only(Some(log::Level::Debug)));
+}
+
+/// A Debug or Trace record. An unleveled one is not, whatever printk level it
+/// takes (DEV-607).
+fn debug_record(level: Option<log::Level>) -> bool {
+    matches!(level, Some(log::Level::Debug | log::Level::Trace))
+}
+
+/// A record at `level` goes to `/proc/kmsg` but not to the kernel log view
+/// (`log_buffer`, DEV-587): a debug record, while the kernel log level does not
+/// ask for debug records.
+fn kmsg_only(level: Option<log::Level>) -> bool {
+    debug_record(level) && !debug_records()
 }
 
 /// Write one record from `writer` to the UART while owning it, on a fresh
@@ -187,7 +204,7 @@ fn emit<const TEE: bool, const TERMINAL: bool, const UNATTRIBUTED: bool, const A
         #[cfg(any(target_os = "none", target_os = "breenix"))]
         if writer == Writer::Kernel && !AUDIT {
             let priority = level.map(crate::log_buffer::severity).unwrap_or_else(|| crate::log_buffer::printk()[1]);
-            crate::log_buffer::kernel_record(priority, bytes);
+            crate::log_buffer::kernel_record(priority, bytes, debug_record(level));
         }
     }
     // Ordinary output must not revoke a stalled terminal record: replay would
@@ -206,6 +223,7 @@ fn emit<const TEE: bool, const TERMINAL: bool, const UNATTRIBUTED: bool, const A
     // the exits before it asked for.
     write_due_census::<TEE>(&mut ownership);
     let kind = if writer == Writer::Tty { terminal_kind(bytes) } else { Kind::Plain };
+    ownership.capture_debug(kmsg_only(level));
     uart_owner::write::<Uart, TEE>(writer, bytes, kind, &mut ownership);
     drop(ownership);
     // The kernel log, as the log rings keep it, also goes to the screen console.
@@ -248,7 +266,7 @@ pub fn write_notices() {
             crate::log_notice::take(|line| {
                 uart_owner::write::<Uart, true>(Writer::Kernel, line, Kind::Line, &mut ownership);
                 #[cfg(any(target_os = "none", target_os = "breenix"))]
-                crate::log_buffer::kernel_record(crate::log_buffer::severity(log::Level::Warn), line);
+                crate::log_buffer::kernel_record(crate::log_buffer::severity(log::Level::Warn), line, false);
                 crate::console::log_bytes_at(log::Level::Warn, line);
             });
         }
@@ -533,6 +551,10 @@ pub fn set_output_stopped(stopped: bool) {
 // byte times on hardware. What tests and gates read is kept: the exit line in
 // the kernel log, which `suite_console` reads from /proc/kmsg, and the ASID
 // census on serial, which the strict and production-profile gates read.
+//
+// Both are debug records (DEV-587): at the default level they reach
+// /proc/kmsg and not the log a person reads, the dmesg(1) records (K6) and
+// `/proc/kmsg-sequence`, which blogd keeps for the desktop's log viewer.
 
 /// The kernel log level asks for debug records (`log::set_max_level`).
 pub fn debug_records() -> bool {
@@ -699,16 +721,18 @@ fn capture_exit_lines(ownership: &mut Ownership) {
         }
         // SAFETY: CAPTURING gives this drain the line alone (see `Sync`).
         let line = unsafe { &*slot.line.get() };
+        ownership.capture_debug(kmsg_only(Some(log::Level::Debug)));
         let captured = line
             .get(..slot.len.load(Ordering::Relaxed))
             .is_some_and(|record| uart_owner::capture_owned(record, ownership));
+        ownership.capture_debug(false);
         if !captured {
             slot.state.store(SLOT_POSTED, Ordering::Release);
             return;
         }
         #[cfg(any(target_os = "none", target_os = "breenix"))]
         if let Some(record) = line.get(..slot.len.load(Ordering::Relaxed)) {
-            crate::log_buffer::kernel_record(crate::log_buffer::severity(log::Level::Debug), record);
+            crate::log_buffer::kernel_record(crate::log_buffer::severity(log::Level::Debug), record, true);
         }
         slot.state.store(SLOT_FREE, Ordering::Release);
         EXIT_WAITING.fetch_sub(1, Ordering::AcqRel);
@@ -774,11 +798,14 @@ fn write_due_census<const TEE: bool>(ownership: &mut Ownership) {
     if let Some(record) = line.get(..n) {
         // Written on behalf of the exits that asked, not the current thread.
         crate::tracing::providers::output::count_unattributed(record.len() as u64);
+        // A debug record, as the census `emit_asid_census` writes is (DEV-587).
         #[cfg(any(target_os = "none", target_os = "breenix"))]
         if TEE {
-            crate::log_buffer::kernel_record(crate::log_buffer::printk()[1], record);
+            crate::log_buffer::kernel_record(crate::log_buffer::severity(log::Level::Debug), record, true);
         }
+        ownership.capture_debug(kmsg_only(Some(log::Level::Debug)));
         uart_owner::write::<Uart, TEE>(Writer::Kernel, record, Kind::Line, ownership);
+        ownership.capture_debug(false);
     }
     CENSUS_WRITTEN.fetch_max(asked, Ordering::AcqRel);
     // An ask made while this line was written found a census due already

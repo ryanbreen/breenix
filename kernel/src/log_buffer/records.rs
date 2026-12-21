@@ -68,6 +68,22 @@ pub fn publish(priority: u16, bytes: &[u8]) {
     commit(index);
 }
 
+/// Publish a record the kernel wrote. A debug record (`debug_record`: a Debug
+/// or Trace record, a per-process exit line, the ASID census, `capture_fmt`;
+/// tests read them from `/proc/kmsg` and serial) is kept only while the kernel
+/// log level asks for debug records (`debug_level`), so plain dmesg(1), which
+/// applies no level filter of its own, shows info and above, and a burst of
+/// exits does not push older records out of the 256 (DEV-587).
+///
+/// A record without the flag is kept whatever its priority: an unleveled
+/// record takes the printk default level, which root may set to 7 (DEV-607).
+pub fn publish_kernel(priority: u16, bytes: &[u8], debug_record: bool, debug_level: bool) {
+    if debug_record && !debug_level {
+        return;
+    }
+    publish(priority, bytes);
+}
+
 fn commit(index: usize) {
     loop {
         let seq = END.load(Acquire);

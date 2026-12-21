@@ -911,7 +911,7 @@ pub fn write_bytes_atomic(writer: Writer, bytes: &[u8]) {
     // Terminal text belongs to its reader, not the persistent kernel log.
     if writer == Writer::Kernel {
         crate::output_accounting::count(bytes.len(), true);
-        crate::log_buffer::kernel_record(crate::log_buffer::printk()[1], bytes);
+        crate::log_buffer::kernel_record(crate::log_buffer::printk()[1], bytes, false);
     }
     crate::log_buffer::capture_serial_output(writer, lead.iter().chain(bytes));
     if let Some(&last) = bytes.last() {
@@ -1274,8 +1274,14 @@ macro_rules! diag_println {
 #[doc(hidden)]
 pub fn _diag_print(args: fmt::Arguments) {
     _print(args);
-    crate::log_buffer::formatted_record(crate::log_buffer::severity(log::Level::Debug), args);
-    crate::arch_without_interrupts(|| crate::log_buffer::capture_fmt(args));
+    crate::log_buffer::formatted_record(crate::log_buffer::severity(log::Level::Debug), args, true);
+    // A debug record: `/proc/kmsg` alone keeps it unless the kernel log level
+    // asks for debug records, as on ARM64 (DEV-587).
+    if log::max_level() >= log::LevelFilter::Debug {
+        crate::arch_without_interrupts(|| crate::log_buffer::capture_fmt(args));
+    } else {
+        crate::arch_without_interrupts(|| crate::log_buffer::capture_debug_fmt(args));
+    }
 }
 
 /// Print to the kernel log: COM2 under QEMU, separate from user I/O on COM1;
@@ -1289,11 +1295,12 @@ pub fn _diag_print(args: fmt::Arguments) {
 /// (`drain_log_while`). Until an idle loop drains the log every caller waits.
 #[doc(hidden)]
 pub fn _log_print(args: fmt::Arguments) {
-    SerialLogger::_log_print(crate::log_buffer::printk()[1], args);
+    SerialLogger::_log_print(crate::log_buffer::printk()[1], false, args);
 }
 
 impl SerialLogger {
-    pub(crate) fn _log_print(level: impl Into<Option<u8>>, args: fmt::Arguments) {
+    /// `debug_record` marks a Debug or Trace record (`log_buffer::kernel_record`).
+    pub(crate) fn _log_print(level: impl Into<Option<u8>>, debug_record: bool, args: fmt::Arguments) {
         use core::sync::atomic::Ordering;
 
         if crate::panic_serial::closed() {
@@ -1316,7 +1323,7 @@ impl SerialLogger {
             }
         }
         let end = match level.into() {
-            Some(level) => enqueue_at(level, args),
+            Some(level) => enqueue_at(level, debug_record, args),
             // /dev/kmsg already published and accounted for this record.
             None => enqueue_log_unaccounted(args),
         };
@@ -1337,11 +1344,11 @@ impl SerialLogger {
 /// can, waiting on the UART with interrupts as the caller has them. The
 /// reserve makes that a last resort.
 pub(crate) fn enqueue_log(args: fmt::Arguments) -> u64 {
-    enqueue_at(crate::log_buffer::printk()[1], args)
+    enqueue_at(crate::log_buffer::printk()[1], false, args)
 }
 
-fn enqueue_at(level: u8, args: fmt::Arguments) -> u64 {
-    let count = crate::log_buffer::formatted_record(level, args);
+fn enqueue_at(level: u8, debug_record: bool, args: fmt::Arguments) -> u64 {
+    let count = crate::log_buffer::formatted_record(level, args, debug_record);
     crate::output_accounting::count(count, true);
     enqueue_log_unaccounted(args)
 }
@@ -1376,7 +1383,7 @@ pub fn write_notices() {
     crate::arch_without_interrupts(|| {
         crate::log_notice::take(|line| {
             let text = core::str::from_utf8(line).unwrap_or("[log: notice is not UTF-8]\n");
-            crate::log_buffer::kernel_record(crate::log_buffer::severity(log::Level::Warn), line);
+            crate::log_buffer::kernel_record(crate::log_buffer::severity(log::Level::Warn), line, false);
             enqueue_log_unaccounted(format_args!("{}", text));
         })
     });

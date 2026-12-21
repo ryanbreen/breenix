@@ -13,6 +13,7 @@ pub enum Level {
     Info,
     Warn,
     Debug,
+    Trace,
 }
 /// The kernel log level, as `log::max_level` gives it (Info as the kernel sets it).
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -104,16 +105,21 @@ mod uart_owner {
     pub struct Ownership<P>(
         Option<MutexGuard<'static, ()>>,
         core::marker::PhantomData<P>,
+        /// As `uart_owner::Ownership::capture_debug` sets it.
+        bool,
     );
     impl<P> Ownership<P> {
+        pub fn capture_debug(&mut self, debug: bool) {
+            self.2 = debug;
+        }
         pub fn acquire() -> Self {
             if UART_HELD.load(Ordering::Relaxed) {
                 BLOCKED.fetch_add(1, Ordering::Relaxed);
             }
-            Self(None, core::marker::PhantomData)
+            Self(None, core::marker::PhantomData, false)
         }
         pub fn try_acquire() -> Option<Self> {
-            (!UART_HELD.load(Ordering::Relaxed)).then(|| Self(None, core::marker::PhantomData))
+            (!UART_HELD.load(Ordering::Relaxed)).then(|| Self(None, core::marker::PhantomData, false))
         }
         pub fn acquire_ordered() -> Self {
             if UART_HELD.load(Ordering::Relaxed) {
@@ -124,32 +130,45 @@ mod uart_owner {
                 tx.send(()).unwrap();
             }
             let owner = (!SKIP.load(Ordering::Relaxed)).then(|| UART.lock().unwrap());
-            Self(owner, core::marker::PhantomData)
+            Self(owner, core::marker::PhantomData, false)
         }
     }
     /// The kernel log (`/proc/kmsg`): what capture alone put there.
     pub static CAPTURED: StdMutex<String> = StdMutex::new(String::new());
+    /// The kernel log view (`/proc/kmsg-sequence`, blogd's source): the
+    /// captures and the records written with TEE, less the debug records.
+    pub static VIEW: StdMutex<String> = StdMutex::new(String::new());
+    fn view(bytes: &[u8], debug: bool) {
+        if !debug {
+            VIEW.lock().unwrap().push_str(std::str::from_utf8(bytes).unwrap());
+        }
+    }
     /// As `uart_owner::capture_only`: own the UART, then capture the whole
     /// record unless the capture exclusion is busy, which drops it.
-    pub fn capture_only<P>(args: core::fmt::Arguments) -> bool {
-        use core::fmt::Write;
+    pub fn capture_only<P>(args: core::fmt::Arguments, debug: bool) -> bool {
         let _ownership = Ownership::<P>::acquire();
         if CAPTURE_BUSY.load(Ordering::Relaxed) {
             return false;
         }
-        CAPTURED.lock().unwrap().write_fmt(args).unwrap();
+        let text = args.to_string();
+        CAPTURED.lock().unwrap().push_str(&text);
+        view(text.as_bytes(), debug);
         true
     }
     /// As `uart_owner::capture_owned`: capture the whole record under the
     /// caller's ownership unless the capture exclusion is busy, which refuses it.
-    pub fn capture_owned<P>(bytes: &[u8], _: &Ownership<P>) -> bool {
+    pub fn capture_owned<P>(bytes: &[u8], ownership: &Ownership<P>) -> bool {
         if CAPTURE_BUSY.load(Ordering::Relaxed) {
             return false;
         }
         CAPTURED.lock().unwrap().push_str(std::str::from_utf8(bytes).unwrap());
+        view(bytes, ownership.2);
         true
     }
-    pub fn write<P, const TEE: bool>(_: Writer, bytes: &[u8], _: Kind, _: &mut Ownership<P>) {
+    pub fn write<P, const TEE: bool>(_: Writer, bytes: &[u8], _: Kind, ownership: &mut Ownership<P>) {
+        if TEE {
+            view(bytes, ownership.2);
+        }
         if bytes.starts_with(b"[TTBR0_ASID_CENSUS") {
             let stall = CENSUS_STALL.lock().unwrap().take();
             if let Some((stalled, resume)) = stall {
