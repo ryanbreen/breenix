@@ -1618,6 +1618,7 @@ dependencies = [
  "sort",
  "split",
  "ss",
+ "sshd",
  "start-stop-daemon",
  "stat",
  "stdbuf",
