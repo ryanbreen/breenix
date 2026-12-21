@@ -34,7 +34,11 @@ impl<'a> Elf<'a> {
         if !s.data.len().is_multiple_of(n) {
             return Err(BAD);
         }
-        let symbols = self.symbols(self.sections.get(s.link as usize).ok_or(BAD)?)?;
+        let symbols = if s.link == 0 {
+            Vec::new()
+        } else {
+            self.symbols(self.sections.get(s.link as usize).ok_or(BAD)?)?
+        };
         s.data
             .chunks_exact(n)
             .map(|r| {
@@ -138,5 +142,43 @@ fn relocation_name(machine: u16, r: u32) -> &'static str {
         (62, 41) => "R_X86_64_GOTPCRELX",
         (62, 42) => "R_X86_64_REX_GOTPCRELX",
         _ => "UNKNOWN",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn static_rela_requires_zero_symbol_without_link() {
+        let elf = Elf {
+            bytes: &[],
+            kind: 2,
+            machine: 183,
+            entry: 0,
+            shoff: 0,
+            phoff: 0,
+            shstrndx: 0,
+            sections: vec![Section::default()],
+            programs: vec![],
+        };
+        let mut row = [0; 24];
+        row[8..12].copy_from_slice(&1032u32.to_le_bytes());
+        let section = Section {
+            kind: 4,
+            data: &row,
+            ..Section::default()
+        };
+        let rows = elf.relocations(&section).unwrap();
+        assert_eq!(rows[0].kind, "R_AARCH64_IRELATIVE");
+        assert!(rows[0].symbol.is_none());
+        row[12] = 1;
+        assert!(elf
+            .relocations(&Section {
+                kind: 4,
+                data: &row,
+                ..Section::default()
+            })
+            .is_err());
     }
 }
