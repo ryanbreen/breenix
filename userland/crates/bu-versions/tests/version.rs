@@ -25,7 +25,11 @@ macro_rules! portable {
 }
 #[cfg(any(target_os = "linux", target_os = "breenix"))]
 use portable as system;
+// generate.py writes system! for a command that builds only for Linux and
+// Breenix. Wonderland's table has no such row at this commit, so on macOS the
+// macro can go unused until one returns.
 #[cfg(not(any(target_os = "linux", target_os = "breenix")))]
+#[allow(unused_macros)]
 macro_rules! system {
     ($entry:path) => {
         None
