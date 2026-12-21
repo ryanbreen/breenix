@@ -6,7 +6,7 @@ license = "MIT OR Apache-2.0"
 publish.workspace = true
 
 [dependencies]
-bu-diag = { path = "../bu-diag" }
+bu-bytes = { path = "../bu-bytes" }
 bu-quote = { path = "../bu-quote" }
 
 [lints]

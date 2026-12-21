@@ -716,7 +716,7 @@ dependencies = [
 name = "bu-ar"
 version = "0.1.0"
 dependencies = [
- "bu-diag",
+ "bu-bytes",
  "bu-quote",
 ]
 
