@@ -7,6 +7,11 @@
     {"id": "clear-scrollback", "argv": [], "env": {"TERM": "xterm-256color"}, "source": "gnu"},
     {"id": "keep-scrollback", "argv": ["-x"], "env": {"TERM": "xterm-256color"}, "source": "gnu"},
     {"id": "raw-environment", "argv": ["-x"], "source": "gnu", "env": {"A2": {"hex": "61ff62e9"}, "TERM": "xterm-256color"}},
-    {"id": "short-version", "source": "manual", "argv": ["-V"]}
+    {"id": "short-version", "source": "manual", "argv": ["-V"]},
+    {"id": "unknown-term", "argv": [], "source": "gnu", "env": {"TERM": "bogus"}},
+    {"id": "unknown-term-bytes", "argv": [], "source": "gnu", "env": {"TERM": {"hex": "61ff62"}}},
+    {"id": "no-term", "argv": [], "source": "gnu"},
+    {"id": "term-option", "argv": ["-x", "-T", "bogus"], "source": "gnu", "env": {"TERM": "xterm-256color"}},
+    {"id": "bad-option", "argv": ["-z"], "source": "manual", "env": {"TERM": "xterm-256color"}}
   ]
 }

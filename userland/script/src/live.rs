@@ -146,8 +146,42 @@ fn transfer(
         }
     }
 }
-fn run(args: &[OsString], version: &str) -> io::Result<()> {
-    let p = bu_opt::getopt_native(OPTIONS, args).map_err(|_| bad())?;
+/// A diagnostic in the reference's words, as bytes so that file names and
+/// arguments that are not UTF-8 reach stderr unchanged.
+struct Failure(Vec<u8>);
+impl From<io::Error> for Failure {
+    fn from(e: io::Error) -> Self {
+        Self(e.to_string().into_bytes())
+    }
+}
+fn quoted(what: &[u8], v: &OsStr) -> Failure {
+    Failure([what, b": '", v.as_bytes(), b"'"].concat())
+}
+fn open(name: &OsStr) -> Result<BufReader<File>, Failure> {
+    File::open(name).map(BufReader::new).map_err(|e| {
+        Failure(
+            [
+                b"cannot open ",
+                name.as_bytes(),
+                b": ",
+                bu_diag::file_error(&e).as_bytes(),
+            ]
+            .concat(),
+        )
+    })
+}
+/// Arguments are checked as they are read; the files are opened only after
+/// every operand, the divisor included, has been accounted for.
+fn run(args: &[OsString], version: &str) -> Result<(), Failure> {
+    let p = bu_opt::getopt_native(OPTIONS, args).map_err(|e| {
+        Failure(
+            [
+                e.as_bytes(),
+                b"\nTry 'scriptlive --help' for more information.",
+            ]
+            .concat(),
+        )
+    })?;
     let (mut time, mut log, mut command, mut div) = (None, None, None, None);
     let (mut echo, mut combined, mut limit) = (true, false, f64::INFINITY);
     for option in p.options {
@@ -156,15 +190,19 @@ fn run(args: &[OsString], version: &str) -> io::Result<()> {
             "timing" | "log-timing" => time = Some(v),
             "log-in" | "log-io" => {
                 if log.is_some() {
-                    return Err(bad());
+                    return Err(bad().into());
                 }
                 log = Some(v);
                 combined = option.name == "log-io";
             }
             "command" => command = Some(v),
-            "divisor" => div = Some(v),
+            "divisor" => {
+                number(v.as_bytes()).map_err(|_| quoted(b"failed to parse number", v))?;
+                div = Some(v)
+            }
             "maxdelay" => {
-                let n = number(v.as_bytes())?;
+                let n = number(v.as_bytes())
+                    .map_err(|_| quoted(b"failed to parse maximal delay argument", v))?;
                 if n > 0. {
                     limit = n
                 }
@@ -173,29 +211,36 @@ fn run(args: &[OsString], version: &str) -> io::Result<()> {
                 echo = match v.as_bytes() {
                     b"auto" | b"always" => true,
                     b"never" => false,
-                    _ => return Err(bad()),
+                    _ => return Err(quoted(b"unsupported echo mode", v)),
                 }
             }
-            "help" => return writeln!(io::stdout(), "{HELP}"),
+            "help" => return Ok(writeln!(io::stdout(), "{HELP}")?),
             "version" => {
-                return writeln!(
+                return Ok(writeln!(
                     io::stdout(),
                     "{}",
                     bu_diag::version_line("scriptlive", version)
-                )
+                )?)
             }
             _ => unreachable!(),
         }
     }
     let mut words = p.operands.into_iter();
-    let timing = BufReader::new(File::open(time.or_else(|| words.next()).ok_or_else(bad)?)?);
-    let log = BufReader::new(File::open(log.or_else(|| words.next()).ok_or_else(bad)?)?);
-    let divisor = div
+    let time = time
         .or_else(|| words.next())
-        .map_or(Ok(1.), |v| number(v.as_bytes()))?;
+        .ok_or_else(|| Failure(b"timing file not specified".to_vec()))?;
+    let log = log
+        .or_else(|| words.next())
+        .ok_or_else(|| Failure(b"stdin typescript file not specified".to_vec()))?;
+    let divisor = match div.or_else(|| words.next()) {
+        Some(v) => number(v.as_bytes()).map_err(|_| quoted(b"failed to parse number", v))?,
+        None => 1.,
+    };
     if divisor == 0. || words.next().is_some() {
-        return Err(bad());
+        return Err(bad().into());
     }
+    let timing = open(time)?;
+    let log = open(log)?;
     let replay = Replay {
         timing,
         log,
@@ -238,12 +283,14 @@ fn run(args: &[OsString], version: &str) -> io::Result<()> {
     }
     child.wait()?;
     result?;
-    writeln!(out, "\n>>> scriptlive: done.")
+    Ok(writeln!(out, "\n>>> scriptlive: done.")?)
 }
 /// scriptlive; `version` is the command's own.
 pub fn main(version: &str, argv: impl Iterator<Item = OsString>) -> ExitCode {
-    if let Err(e) = run(&argv.skip(1).collect::<Vec<_>>(), version) {
-        eprintln!("scriptlive: {e}");
+    if let Err(Failure(message)) = run(&argv.skip(1).collect::<Vec<_>>(), version) {
+        let _ = io::stderr()
+            .lock()
+            .write_all(&[&b"scriptlive: "[..], &message, b"\n"].concat());
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS
