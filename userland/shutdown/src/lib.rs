@@ -1,4 +1,5 @@
 //! SysV shutdown(8). A foreground countdown owns the cancellation socket.
+#![forbid(unsafe_code)]
 use std::{
     ffi::{OsStr, OsString},
     fs::{self, File},

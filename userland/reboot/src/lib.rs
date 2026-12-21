@@ -2,6 +2,7 @@
 //! On hosts other than Breenix there is no supervisor to ask, so after the
 //! options are parsed and the caller is checked, a request fails to connect
 //! and the system keeps running.
+#![forbid(unsafe_code)]
 use std::{
     ffi::OsString,
     io::{self, Write},
