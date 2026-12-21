@@ -7,6 +7,7 @@ name = "bar"
 version = "0.1.0"
 dependencies = [
  "bobj",
+ "bu-ar",
 ]
 
 [[package]]
@@ -52,6 +53,30 @@ version = "0.1.0"
 [[package]]
 name = "brt"
 version = "0.1.0"
+
+[[package]]
+name = "bu-ar"
+version = "0.1.0"
+dependencies = [
+ "bu-bytes",
+ "bu-quote",
+]
+
+[[package]]
+name = "bu-bytes"
+version = "0.1.0"
+
+[[package]]
+name = "bu-locale"
+version = "0.1.0"
+
+[[package]]
+name = "bu-quote"
+version = "0.1.0"
+dependencies = [
+ "bu-bytes",
+ "bu-locale",
+]
 
 [[package]]
 name = "elfcheck"

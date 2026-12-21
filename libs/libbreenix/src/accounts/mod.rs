@@ -35,3 +35,6 @@ pub use store::*;
 pub mod session;
 #[cfg(feature = "std")]
 pub mod policy;
+
+/// SHA-512-crypt cost for newly set account passwords.
+pub const DEFAULT_ROUNDS: u32 = 500_000;

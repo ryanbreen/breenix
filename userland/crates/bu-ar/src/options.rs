@@ -132,7 +132,7 @@ impl Options {
                 break word;
             }
             if version {
-                super::line(bu_diag::version_line("ar", release).as_bytes())?;
+                super::line(bu_bytes::version_line("ar", release).as_bytes())?;
                 return Ok(None);
             }
         };

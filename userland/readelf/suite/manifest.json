@@ -114,6 +114,33 @@
         "pair.a"
       ],
       "fixture": "archive"
+    },
+    {
+      "id": "properties",
+      "source": "gnu",
+      "argv": [
+        "-ldn",
+        "features.so"
+      ],
+      "fixture": "features"
+    },
+    {
+      "id": "relr",
+      "source": "gnu",
+      "argv": [
+        "-r",
+        "features.so"
+      ],
+      "fixture": "features"
+    },
+    {
+      "id": "relr-wide",
+      "source": "gnu",
+      "argv": [
+        "-rW",
+        "features.so"
+      ],
+      "fixture": "features"
     }
   ]
 }

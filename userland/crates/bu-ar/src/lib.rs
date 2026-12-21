@@ -9,7 +9,7 @@ mod format;
 mod options;
 mod show;
 
-pub(crate) use format::Member;
+pub use format::Member;
 use format::Source;
 use options::Options;
 use std::ffi::OsString;
@@ -21,11 +21,11 @@ use std::path::Path;
 use std::process::{self, ExitCode};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-pub(crate) struct Error(pub(crate) Vec<u8>);
+pub struct Error(pub(crate) Vec<u8>);
 type Result<T> = std::result::Result<T, Error>;
 
 impl Error {
-    pub(crate) fn at(name: &[u8], message: &str) -> Self {
+    pub fn at(name: &[u8], message: &str) -> Self {
         Self([name, b": ", message.as_bytes()].concat())
     }
     fn file(path: &Path, e: io::Error) -> Self {
@@ -117,7 +117,7 @@ fn publish(
 
 // Only the toolchain knows the E25 output layout. Keep its encoder as
 // a callback so both front ends share parsing, selection, and publication.
-type Encoder = fn(&Path, &mut Option<File>, &[Member]) -> Result<Vec<u8>>;
+pub type Encoder = fn(&Path, &mut Option<File>, &[Member]) -> Result<Vec<u8>>;
 
 impl Options {
     fn key<'a>(&self, name: &'a [u8]) -> &'a [u8] {
@@ -216,7 +216,7 @@ pub fn run(version: &str, args: impl IntoIterator<Item = OsString>) -> ExitCode 
     run_with(version, args, None)
 }
 
-pub(crate) fn run_with(
+pub fn run_with(
     version: &str,
     args: impl IntoIterator<Item = OsString>,
     encoder: Option<Encoder>,

@@ -420,7 +420,13 @@ def verdict(manifest, records_log, logs, only=None, categories=None, disk=None, 
         if unavailable:
             return False, f"measured categories have no cases on {arch}: {', '.join(sorted(unavailable))}"
     if only:
-        selected = [case for case in cases if case == only or case.split("/", 1)[0] == only]
+        if suite == "users" and only == "password-groundwork":
+            groups = {"accounts", "su", "sudo", "login"}
+            if "layout/greeter" not in cases or not groups.issubset(case.split("/", 1)[0] for case in cases):
+                return False, "password-groundwork needs the greeter, accounts, su, sudo, and login cases"
+            selected = [case for case in cases if case == "layout/greeter" or case.split("/", 1)[0] in groups]
+        else:
+            selected = [case for case in cases if case == only or case.split("/", 1)[0] == only]
         if not selected:
             return False, f"unknown case {only}; valid ids: {', '.join(cases)}"
         cases = selected
