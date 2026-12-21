@@ -4,7 +4,8 @@
 //! is written `\\`, a newline `\n` and a carriage return `\r`, so an entry with
 //! a line break stays one line. Each entry is appended under an exclusive
 //! flock(2) as it is entered, so sessions sharing the file keep each other's
-//! lines. The file keeps the newest [`LIMIT`] entries.
+//! lines. The file keeps the newest [`LIMIT`] entries: past that, a new file
+//! with the newest entries is written beside it and renamed into its place.
 //!
 //! Only an interactive shell opens the file, and only in a home directory the
 //! shell's effective user owns. A file that is missing, unreadable, not a
@@ -215,21 +216,7 @@ fn open_existing(path: &Path, euid: u32) -> io::Result<File> {
 /// the newest [`LIMIT`] entries when `lines` (the lines it now holds, as far
 /// as this session knows) exceeds that. Returns the lines it then holds.
 fn append(path: &Path, entry: &[u8], lines: usize) -> io::Result<usize> {
-    let euid = bu_sys::user_ids().1;
-    // O_EXCL creates no file through a symbolic link. When another session
-    // created the file first, append to that one.
-    let created = OpenOptions::new().read(true).write(true).create_new(true).mode(0o600).open(path);
-    let file = match created {
-        Ok(file) => file,
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => open_existing(path, euid)?,
-        Err(e) => return Err(e),
-    };
-    let meta = file.metadata()?;
-    if meta.permissions().mode() & 0o077 != 0 {
-        file.set_permissions(fs::Permissions::from_mode(0o600))?;
-    }
-    lock(&file)?;
-    let mut file = file;
+    let mut file = open_locked(path)?;
     // One write after the lock: another session's append lands before or after it.
     file.seek(SeekFrom::End(0))?;
     file.write_all(&escape(entry))?;
@@ -242,10 +229,70 @@ fn append(path: &Path, entry: &[u8], lines: usize) -> io::Result<usize> {
     let entries = parse(&data);
     let keep = &entries[entries.len().saturating_sub(LIMIT)..];
     let text: Vec<u8> = keep.iter().flat_map(|entry| escape(entry)).collect();
-    file.set_len(0)?;
-    file.seek(SeekFrom::Start(0))?;
-    file.write_all(&text)?;
+    // The lock is held until `file` closes, after the new file is in place.
+    replace(path, &text)?;
     Ok(keep.len())
+}
+
+/// Open the history file for appending, creating it with mode 0600, and lock
+/// it. A trim renames a new file over the path, so a file that is no longer
+/// the one at the path once the lock is held is closed and the path opened again.
+fn open_locked(path: &Path) -> io::Result<File> {
+    let euid = bu_sys::user_ids().1;
+    loop {
+        // O_EXCL creates no file through a symbolic link. When another session
+        // created the file first, append to that one.
+        let created = OpenOptions::new().read(true).write(true).create_new(true).mode(0o600).open(path);
+        let file = match created {
+            Ok(file) => file,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => open_existing(path, euid)?,
+            Err(e) => return Err(e),
+        };
+        let meta = file.metadata()?;
+        if meta.permissions().mode() & 0o077 != 0 {
+            file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        }
+        lock(&file)?;
+        match fs::symlink_metadata(path) {
+            Ok(now) if now.dev() == meta.dev() && now.ino() == meta.ino() => return Ok(file),
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Put `text` in place of the file at `path` without emptying it first: write
+/// a new file, mode 0600, in the same directory, and rename it over `path`.
+/// A crash leaves the old file or the new one.
+fn replace(path: &Path, text: &[u8]) -> io::Result<()> {
+    let Some(name) = path.file_name() else {
+        return Err(io::Error::other("history path has no file name"));
+    };
+    let mut temp_name = name.to_os_string();
+    temp_name.push(format!(".{}.tmp", std::process::id()));
+    let temp = path.with_file_name(temp_name);
+    // Left by an earlier session with this process ID that crashed here.
+    if let Err(e) = fs::remove_file(&temp) {
+        if e.kind() != io::ErrorKind::NotFound {
+            return Err(e);
+        }
+    }
+    let result = write_new(&temp, text).and_then(|()| fs::rename(&temp, path));
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    result
+}
+
+/// Create `path` with O_EXCL, which does not follow a symbolic link, and mode
+/// 0600, write `text` to it, and flush it to the disk.
+fn write_new(path: &Path, text: &[u8]) -> io::Result<()> {
+    let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?;
+    // Exactly 0600, whatever the umask removed.
+    file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    file.write_all(text)?;
+    file.sync_all()
 }
 
 /// Hold an exclusive flock(2) on `file` until it is closed.

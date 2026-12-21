@@ -3,6 +3,7 @@ use libbsh::history::{self, Browse, History, FILE_NAME, LIMIT};
 use libbsh::history_js;
 use libbsh::keys::{decode, Key};
 use std::fs;
+use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
@@ -85,6 +86,31 @@ fn the_file_keeps_the_newest_limit_entries() {
     let kept = file_entries(&dir);
     assert_eq!(kept.len(), LIMIT);
     assert_eq!((kept[0].as_slice(), kept[LIMIT - 1].as_slice()), (&b"cmd 6"[..], &b"newest"[..]));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn the_trim_replaces_the_file_without_emptying_it() {
+    let dir = home("replace");
+    let path = dir.join(FILE_NAME);
+    let old: Vec<u8> = (0..LIMIT).flat_map(|i| history::escape(format!("cmd {i}").as_bytes())).collect();
+    fs::write(&path, &old).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    // A reader of the file as it was, open across the trim.
+    let mut live = fs::File::open(&path).unwrap();
+    let mut session = History::open(&dir);
+    session.add(b"newest");
+    let mut seen = Vec::new();
+    live.read_to_end(&mut seen).unwrap();
+    let mut whole = old.clone();
+    whole.extend_from_slice(b"newest\n");
+    assert!(seen == whole, "the file was emptied or rewritten in place");
+    let kept = file_entries(&dir);
+    assert_eq!(kept.len(), LIMIT);
+    assert_eq!((kept[0].as_slice(), kept[LIMIT - 1].as_slice()), (&b"cmd 1"[..], &b"newest"[..]));
+    assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+    let names: Vec<_> = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(names, [FILE_NAME], "no temporary file is left");
     fs::remove_dir_all(dir).unwrap();
 }
 

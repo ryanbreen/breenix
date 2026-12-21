@@ -1450,6 +1450,13 @@ impl LineEditor {
         }
     }
 
+    /// Ctrl+C: drop the line being edited and stop browsing the history.
+    fn cancel_line(&mut self) {
+        self.buffer.clear();
+        self.cursor = 0;
+        self.browse = history::Browse::default();
+    }
+
     /// Read a complete line from the user with full editing support.
     ///
     /// Returns `Some(line)` when the user presses Enter, or `None` on
@@ -1492,8 +1499,7 @@ impl LineEditor {
                     // Clear current line, print ^C and a new prompt
                     Self::write_out(b"^C\r\n");
                     Self::flush_out();
-                    self.buffer.clear();
-                    self.cursor = 0;
+                    self.cancel_line();
                     Self::write_out(prompt.as_bytes());
                     Self::flush_out();
                 }
@@ -2351,5 +2357,33 @@ pub fn main() {
     } else {
         let _ = io::stderr().write_all(b"Usage: bsh [script.js | -e 'code' | -c 'command']\n");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{history_js, LineEditor};
+
+    #[test]
+    fn ctrl_c_ends_history_browsing() {
+        history_js::with(|h| {
+            for line in [&b"one"[..], b"two", b"three"] {
+                h.add(line);
+                h.finish();
+            }
+        });
+        let mut editor = LineEditor::new();
+        editor.set_buffer(b"draft");
+        editor.history_up();
+        editor.history_up();
+        assert_eq!(editor.buffer, b"two");
+        editor.cancel_line();
+        assert!(editor.buffer.is_empty() && editor.cursor == 0);
+        // Down after Ctrl+C does not bring back the cancelled draft.
+        editor.history_down();
+        assert!(editor.buffer.is_empty(), "Down restored {:?}", editor.buffer);
+        // Up after Ctrl+C starts again from the newest entry.
+        editor.history_up();
+        assert_eq!(editor.buffer, b"three");
     }
 }
