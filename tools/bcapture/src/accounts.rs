@@ -24,9 +24,30 @@ const PREFIXED: &[&str] = &[
 /// An absolute spelling and the case's relative one, as bytes.
 pub(crate) type Pair = (Vec<u8>, Vec<u8>);
 
+pub(crate) fn rooted(program: &str) -> bool {
+    matches!(
+        program,
+        "chgpasswd" | "pwconv" | "pwunconv" | "grpconv" | "grpunconv" | "faillog"
+    )
+}
+
+pub(crate) fn fixture_root(args: &[OsString]) -> bool {
+    matches!(args, [key, dir, ..] if (key == "-R" || key == "--root") && dir == "db")
+}
+
 /// Each rewritten argument, and the `(absolute, relative)` byte pairs to map
 /// back in the captured streams.
 pub(crate) fn absolute_prefix(program: &str, args: &[OsString]) -> (Vec<OsString>, Vec<Pair>) {
+    if fixture_root(args) {
+        if matches!(program, "expiry" | "lslogins" | "newusers" | "groupmems") {
+            return (args[2..].to_vec(), Vec::new());
+        }
+        if rooted(program) {
+            let mut words = args.to_vec();
+            words[1] = "/work/db".into();
+            return (words, vec![(b"/work/db".to_vec(), b"db".to_vec())]);
+        }
+    }
     let mut out = Vec::with_capacity(args.len());
     let mut restore = Vec::new();
     if !PREFIXED.contains(&program) {
@@ -125,7 +146,10 @@ mod tests {
         ];
         let (out, pairs) = absolute_prefix("useradd", &args);
         let bytes: Vec<&[u8]> = out.iter().map(|a| a.as_bytes()).collect();
-        assert_eq!(bytes, [&b"-P"[..], b"/work/d\xffb", b"--prefix=/work/x\xfe"]);
+        assert_eq!(
+            bytes,
+            [&b"-P"[..], b"/work/d\xffb", b"--prefix=/work/x\xfe"]
+        );
         let mut stream = b"/work/d\xffb /work/x\xfe".to_vec();
         restore(&mut stream, &pairs);
         assert_eq!(stream, b"d\xffb x\xfe");

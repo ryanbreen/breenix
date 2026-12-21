@@ -158,6 +158,7 @@ without a shadow line cannot log in.
 | `gpasswd` | `/usr/bin`, 4755 root | Root assigns administrators. Group administrators manage individual members and the group password. |
 | `newgrp` | `/usr/bin`, 4755 root | Check membership or the group password and drop all root IDs before exec. `sg` is an unprivileged front end. |
 | `chpasswd`, `vipw`, `vigr`, `adduser`, `addgroup`, `deluser`, `delgroup` | `/usr/sbin`, 0755 | Only root may administer the live database. |
+| `expiry [-c|-f]` | `/usr/bin`, 4755 root | Check only the real caller’s shadow record. A forced change requires the current password for non-root callers. Reject offline roots when elevated. |
 | `passwd [name]` | `/usr/bin`, 4755 root | Your own password after the old one; root may set anyone's. At least 8 characters. |
 | `runuser`, `sulogin`, `agetty` | `/sbin`, 0755 | Root only, with no set-ID bit. [Logins](login.md) describes them. |
 | `vlock` | `/usr/bin`, 0755 | su checks the password of a caller other than root. |

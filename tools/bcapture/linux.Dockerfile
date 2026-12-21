@@ -4,9 +4,11 @@ RUN apk add --no-cache sysklogd=1.5.1-r5 && cp "/$(apk info -L sysklogd | grep /
 
 # The current distribution retired the classic wtmp and lastlog readers.
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS records
-RUN apt-get update && apt-get install -y --no-install-recommends util-linux login bsdextrautils \
+RUN apt-get update && apt-get install -y --no-install-recommends util-linux login passwd bsdextrautils \
     && apt-get download sysvinit-core && dpkg-deb -x sysvinit-core_*.deb /init-tools \
     && mkdir /records \
+    && cp /usr/bin/faillog /usr/sbin/groupmems /records/ \
+    && dpkg-query -W -f='${Package} ${Version}\n' passwd > /records/shadow-version \
     && cp /usr/bin/last /usr/bin/lastb /usr/bin/lastlog /usr/bin/mesg /usr/bin/utmpdump /records/ \
     && cp /usr/bin/write /init-tools/sbin/runlevel /init-tools/sbin/init /init-tools/sbin/shutdown /init-tools/sbin/halt /init-tools/sbin/reboot /init-tools/sbin/poweroff /records/ \
     && dpkg-query -W -f='${Package} ${Version}\n' util-linux login bsdextrautils > /records/versions \
