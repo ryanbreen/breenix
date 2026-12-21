@@ -1,0 +1,4 @@
+Rule W 2020 max - Mar lastSun 1:00u 1:00 D
+Rule W 2020 max - Oct lastSun 1:00u 0 S
+Zone Test/City 1:00 W T%sT
+Link Test/City Test/Alias

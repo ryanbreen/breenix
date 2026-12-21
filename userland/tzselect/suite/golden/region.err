@@ -1,0 +1,11 @@
+Select a continent or ocean.
+1) Test
+2) Enter coordinates
+3) Enter a TZ value
+#? Select a region.
+1) Test/West (West)
+2) Test/East (East)
+#? Use Test/West?
+1) Yes
+2) No
+#? 

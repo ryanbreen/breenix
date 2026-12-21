@@ -1,0 +1,27 @@
+{
+  "format": 1,
+  "program": "logsave",
+  "binary": "logsave",
+  "cases": [
+    {
+      "id": "stream",
+      "argv": [
+        "log",
+        "-"
+      ],
+      "source": "gnu",
+      "fixture": "image"
+    },
+    {
+      "id": "append",
+      "argv": [
+        "-a",
+        "-s",
+        "log",
+        "-"
+      ],
+      "source": "gnu",
+      "fixture": "image"
+    }
+  ]
+}

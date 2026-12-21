@@ -1,0 +1,4 @@
+forward	sha256:a7bdf7de7a370cc242ac81f3fe8903d736fbd518d1678eebe969d092fb98a555 socat	socat 1.8.0.3-1+deb13u1
+backward	sha256:a7bdf7de7a370cc242ac81f3fe8903d736fbd518d1678eebe969d092fb98a555 socat	socat 1.8.0.3-1+deb13u1
+copy	sha256:a7bdf7de7a370cc242ac81f3fe8903d736fbd518d1678eebe969d092fb98a555 socat	socat 1.8.0.3-1+deb13u1
+reverse	sha256:a7bdf7de7a370cc242ac81f3fe8903d736fbd518d1678eebe969d092fb98a555 socat	socat 1.8.0.3-1+deb13u1

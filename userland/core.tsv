@@ -1,8 +1,11 @@
 # Workspace member paths. Top-level members are commands.
+anacron
 ar
 arch
+attr
 awk
 b2sum
+badblocks
 base32
 base64
 basename
@@ -16,12 +19,14 @@ bzip2
 cal
 captoinfo
 cat
+cfdisk
 chgrp
 chmod
 chown
 chroot
 cksum
 clear
+clockdiff
 cmp
 col
 colcrt
@@ -30,12 +35,14 @@ column
 comm
 cp
 cpio
+cronnext
 csplit
 curl
 cut
 date
 dc
 dd
+debugfs
 df
 diff
 diff3
@@ -44,6 +51,7 @@ dir
 dircolors
 dirname
 dnsdomainname
+domainname
 dos2unix
 dosfsck
 dosfslabel
@@ -51,7 +59,9 @@ du
 dumpe2fs
 e2freefrag
 e2fsck
+e2image
 e2label
+e2undo
 echo
 ed
 egrep
@@ -82,6 +92,7 @@ funzip
 gawk
 getconf
 getent
+getfattr
 getopt
 gettext
 grep
@@ -96,6 +107,7 @@ hexedit
 host
 hostid
 hostname
+iconv
 id
 inetd
 infocmp
@@ -108,9 +120,13 @@ less
 lesskey
 link
 ln
+locale
+localedef
 locate
 logger
 logname
+logrotate
+logsave
 look
 ls
 lzcat
@@ -142,6 +158,7 @@ nano
 nc
 ngettext
 nice
+nisdomainname
 nl
 nohup
 nologin
@@ -168,6 +185,7 @@ rename
 renice
 reset
 resize
+resize2fs
 rev
 rm
 rmdir
@@ -180,6 +198,7 @@ sdiff
 sed
 sendmail
 seq
+setfattr
 setsid
 setterm
 sfdisk
@@ -191,6 +210,7 @@ sha512sum
 shred
 shuf
 sleep
+socat
 sort
 split
 stat
@@ -216,6 +236,7 @@ toe
 touch
 tput
 tr
+tracepath
 traceroute
 tree
 true
@@ -225,6 +246,7 @@ tset
 tsort
 tty
 tune2fs
+tzselect
 ul
 uname
 uncompress
@@ -262,13 +284,16 @@ xxd
 xz
 xzcat
 yes
+ypdomainname
 zcat
 zcmp
 zdiff
+zdump
 zegrep
 zfgrep
 zforce
 zgrep
+zic
 zip
 zipinfo
 zipnote
@@ -331,8 +356,10 @@ crates/bu-terminfo
 crates/bu-tftp
 crates/bu-time
 crates/bu-tls
+crates/bu-tzif
 crates/bu-utmp
 crates/bu-uuid
 crates/bu-walk
+crates/bu-xattr
 crates/bu-xz
 crates/bu-zstd

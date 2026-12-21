@@ -1,0 +1,37 @@
+{
+  "format": 1,
+  "program": "tzselect",
+  "binary": "tzselect",
+  "cases": [
+    {
+      "id": "extra",
+      "argv": [
+        "unexpected"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "nearest",
+      "argv": [
+        "-c",
+        "+01.0+003.2",
+        "-n",
+        "1"
+      ],
+      "source": "manual",
+      "fixture": "nearest",
+      "env": {
+        "TZDIR": "."
+      }
+    },
+    {
+      "id": "region",
+      "argv": [],
+      "source": "manual",
+      "fixture": "region",
+      "env": {
+        "TZDIR": "."
+      }
+    }
+  ]
+}
