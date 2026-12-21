@@ -92,14 +92,14 @@ fn run(p: &Parsed<'_>, extra: &[OsString], out: &mut impl Write) -> io::Result<u
         writeln!(out, "fsck from Wonderland {}", env!("CARGO_PKG_VERSION"))?
     }
     let mut jobs = Vec::new();
-    let table = std::env::var_os("FSTAB_FILE").unwrap_or_else(|| "/etc/fstab".into());
-    // A missing table lists nothing, as for the reference (case no-table).
-    let rows = match bu_mount::read(&table, false) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
-        rows => rows,
-    };
     if all {
-        let mut rows = rows?;
+        // FSTAB_FILE steers only this walk, never an explicit operand.
+        let table = std::env::var_os("FSTAB_FILE").unwrap_or_else(|| "/etc/fstab".into());
+        // A missing table lists nothing, as for the reference (case no-table).
+        let mut rows = match bu_mount::read(&table, false) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
+            rows => rows?,
+        };
         rows.sort_by_key(|r| (r.target != "/", r.pass));
         for row in rows {
             if row.pass == 0
@@ -108,8 +108,8 @@ fn run(p: &Parsed<'_>, extra: &[OsString], out: &mut impl Write) -> io::Result<u
                 || row.kind == "ignore"
                 || types.is_some_and(|t| !bu_mount::matches(t, &row.kind))
                 // The walk passes over a type with no checker here (case
-                // unknown-type).
-                || !checked(row.kind.as_bytes())
+                // unknown-type). The probe resolves auto (case auto-entry).
+                || row.kind != "auto" && !checked(row.kind.as_bytes())
             {
                 continue;
             }
@@ -125,23 +125,16 @@ fn run(p: &Parsed<'_>, extra: &[OsString], out: &mut impl Write) -> io::Result<u
             jobs.push((row.source, row.target, row.kind));
         }
     } else {
-        // An operand the table lists takes its type and mount point from
-        // there (case bad-magic). An unreadable table lists nothing here.
-        let rows = rows.unwrap_or_default();
+        // An operand's checker comes from -t or the probe, never from a table.
         for path in &p.operands {
-            let listed = rows
-                .iter()
-                .find(|r| r.source.as_os_str() == *path || r.target.as_os_str() == *path);
             let hint = types
                 .filter(|s| {
                     !s.as_bytes().contains(&b',')
                         && !s.as_bytes().starts_with(b"no")
                         && !s.as_bytes().starts_with(b"!")
                 })
-                .or(listed.map(|r| r.kind.as_os_str()))
                 .unwrap_or(OsStr::new("auto"));
-            let mount = listed.map_or(*path, |r| r.target.as_os_str());
-            jobs.push((path.to_os_string(), mount.to_os_string(), hint.to_owned()))
+            jobs.push((path.to_os_string(), path.to_os_string(), hint.to_owned()))
         }
     }
     let flags: Vec<_> = p

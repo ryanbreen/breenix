@@ -7,13 +7,14 @@ fsck \- check filesystem images
 .TP
 .B \-A
 Walk the filesystem table in pass order. Skip missing images marked nofail,
-and entries whose type has no checker here. A missing table lists nothing.
+and entries whose type has no checker here. An entry of type auto is read to
+find its type. A missing table lists nothing.
 The table is /etc/fstab, or the file FSTAB_FILE names.
 .TP
 .B IMAGE
-An image the table lists takes its type and mount point from there unless
--t names one type. Otherwise fsck reads the image to find its type.
-The checker opens the image and reports an image it cannot open.
+-t naming one type selects the checker. Otherwise fsck reads the image to find
+its type. The table never selects the checker for an image named here.
+With a type known, the checker opens the image and reports an image it cannot open.
 .TP
 .B \-p
 Request automatic safe repairs. After --, pass -b NUMBER, -B NUMBER, -f, -v, or -c to the helper.
