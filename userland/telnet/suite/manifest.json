@@ -79,6 +79,9 @@
           "any_col": true
         },
         {
+          "send": "bye\r"
+        },
+        {
           "exit": true
         }
       ],

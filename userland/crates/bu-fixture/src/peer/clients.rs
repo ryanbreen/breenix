@@ -64,9 +64,20 @@ pub(super) fn telnet_silent(stream: TcpStream) -> io::Result<()> {
     check(data.is_empty())
 }
 
-/// telnet hangup: one line, then the server closes its side first.
+/// telnet hangup: one line, then, once the client sends a line of its own
+/// (after the case has seen the terminal in session mode), the server closes
+/// its side first.
 pub(super) fn telnet_hangup(mut stream: TcpStream) -> io::Result<()> {
     stream.write_all(b"welcome\r\n")?;
+    let mut byte = [0];
+    let mut seen = 0;
+    while seen < 1024 {
+        check(stream.read(&mut byte)? == 1)?;
+        seen += 1;
+        if matches!(byte[0], b'\r' | b'\n') {
+            break;
+        }
+    }
     stream.shutdown(Shutdown::Write)?;
     io::copy(&mut stream.take(1024), &mut io::sink()).map(drop)
 }

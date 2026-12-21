@@ -11,14 +11,19 @@ use std::{
 };
 struct Tty(bu_sys::Termios);
 impl Tty {
-    fn mode(&self, connected: bool, character: bool) -> io::Result<()> {
+    /// The terminal while connected, or as it was (None). The terminal keeps
+    /// echoing and mapping newlines unless the server echoes, as the
+    /// reference's terminal does.
+    fn mode(&self, session: Option<&bu_telnet::Session>) -> io::Result<()> {
         let mut t = self.0;
-        if connected {
+        if let Some(session) = session {
             t.c_iflag &= !iflag::IXON;
-            t.c_oflag &= !oflag::ONLCR;
-            t.c_lflag &= !lflag::ECHO;
             t.c_cc[cc::VEOL] = 29;
-            if character {
+            if session.echo() {
+                t.c_oflag &= !oflag::ONLCR;
+                t.c_lflag &= !lflag::ECHO;
+            }
+            if session.character_mode() {
                 t.c_lflag &= !(lflag::ICANON | lflag::ISIG | lflag::IEXTEN);
                 t.c_iflag &= !iflag::ICRNL;
                 t.c_cc[cc::VMIN] = 1;
@@ -30,7 +35,7 @@ impl Tty {
 }
 impl Drop for Tty {
     fn drop(&mut self) {
-        let _ = self.mode(false, false);
+        let _ = self.mode(None);
     }
 }
 fn run(args: &[OsString]) -> io::Result<()> {
@@ -70,7 +75,7 @@ fn run(args: &[OsString]) -> io::Result<()> {
     let mut input = File::from(io::stdin().as_fd().try_clone_to_owned()?);
     let tty = bu_sys::terminal_attributes(input.as_fd()).ok().map(Tty);
     if let Some(t) = &tty {
-        t.mode(true, session.character_mode())?;
+        t.mode(Some(&session))?;
         session.size = bu_sys::terminal::window_size(input.as_fd())
             .ok()
             .map(|s| (s.ws_col, s.ws_row));
@@ -83,11 +88,11 @@ fn run(args: &[OsString]) -> io::Result<()> {
             if n == 0 {
                 return closed(tty);
             }
-            let before = session.character_mode();
+            let before = (session.echo(), session.character_mode());
             let (text, reply) = session.receive(&buf[..n]);
-            if before != session.character_mode() {
+            if before != (session.echo(), session.character_mode()) {
                 if let Some(t) = &tty {
-                    t.mode(true, session.character_mode())?;
+                    t.mode(Some(&session))?;
                 }
             }
             socket.write_all(&reply)?;
@@ -114,7 +119,7 @@ fn run(args: &[OsString]) -> io::Result<()> {
             if let Some(i) = data.iter().position(|&c| c == 29) {
                 socket.write_all(&session.send(&data[..i]))?;
                 if let Some(t) = &tty {
-                    t.mode(false, false)?
+                    t.mode(None)?
                 }
                 out.write_all(b"\ntelnet> ")?;
                 out.flush()?;
@@ -142,13 +147,9 @@ fn run(args: &[OsString]) -> io::Result<()> {
                     _ => writeln!(out, "Commands: close, quit, status, and send escape")?,
                 }
                 if let Some(t) = &tty {
-                    t.mode(true, session.character_mode())?
+                    t.mode(Some(&session))?
                 }
                 continue;
-            }
-            if !session.echo() && tty.is_some() {
-                out.write_all(data)?;
-                out.flush()?
             }
             if data.ends_with(b"\r\n") {
                 data = &data[..data.len() - 1]
