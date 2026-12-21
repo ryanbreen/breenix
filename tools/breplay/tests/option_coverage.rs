@@ -239,6 +239,24 @@ fn daily_operands_follow_options_and_their_values() {
 }
 
 #[test]
+fn console_operands_follow_options_and_their_values() {
+    for (program, evidence) in [
+        ("chvt", r#""switch":["@vt"]"#),
+        ("deallocvt", r#""release":["-C","@vt"]"#),
+        ("setlogcons", r#""select":["-C","@vt"]"#),
+        ("setfont", r#""save-load":["-C","-O","@font"]"#),
+        ("setkeycodes", r#""extended":["@scancode-keycode"]"#),
+        ("fbset", r#""database":["-db","-x","@mode"]"#),
+        ("fbset", r#""mode":["@mode"]"#),
+        ("loadkeys", r#""overlay":["@map"]"#),
+        ("setconsole", r#""route":["@device"]"#),
+    ] {
+        let map = option_map(program);
+        assert!(map.contains(evidence), "{program} {map}");
+    }
+}
+
+#[test]
 fn diagnostics_do_not_prove_no_argument_defaults() {
     for (name, refused, shown) in [
         ("logname", "detached", "login"),
