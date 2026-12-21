@@ -1,0 +1,2 @@
+{prog}: garbage after option argument: "-Wrec"
+Try '{prog} --help' for more information.

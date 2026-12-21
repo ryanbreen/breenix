@@ -162,6 +162,31 @@ fn positive(value: &[u8]) -> io::Result<usize> {
         .ok_or_else(|| io::Error::other("expected a positive line count"))
 }
 
+/// An argument error in the argument's own bytes. `hint` adds getopt's
+/// "Try 'more --help'" line, which util-linux more prints for option errors.
+#[derive(Debug)]
+pub(crate) struct Usage {
+    pub text: Vec<u8>,
+    pub hint: bool,
+}
+impl std::fmt::Display for Usage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use bu_bytes::ByteSlice;
+        write!(f, "{}", self.text.diagnostic())
+    }
+}
+impl std::error::Error for Usage {}
+fn usage(pieces: &[&[u8]], hint: bool) -> io::Error {
+    io::Error::other(Usage {
+        text: pieces.concat(),
+        hint,
+    })
+}
+/// more's page length: util-linux reports the value it could not read.
+fn more_count(value: &[u8]) -> io::Result<usize> {
+    positive(value).map_err(|_| usage(&[b"argument error: '", value, b"'"], false))
+}
+
 fn bad() -> io::Error {
     io::Error::other("invalid option argument")
 }
@@ -655,9 +680,10 @@ impl Options {
             b"-plain" => b"u",
             b"-lines" => b"n",
             s if s.starts_with(b"-lines=") => {
-                self.lines = Some(positive(&s[b"-lines=".len()..])?);
+                self.lines = Some(more_count(&s[b"-lines=".len()..])?);
                 return Ok(());
             }
+            [b'-', ..] => return Err(usage(&[b"unrecognized option '-", flags, b"'"], true)),
             _ => flags,
         };
         for (i, &flag) in flags.iter().enumerate() {
@@ -672,13 +698,15 @@ impl Options {
                 b'u' => (),
                 b'n' => {
                     self.lines = Some(if i + 1 < flags.len() {
-                        positive(&flags[i + 1..])?
+                        more_count(&flags[i + 1..])?
+                    } else if let Some(value) = args.next() {
+                        more_count(value.as_bytes())?
                     } else {
-                        positive(args.next().unwrap_or_default().as_bytes())?
+                        return Err(usage(&[b"option requires an argument -- 'n'"], true));
                     });
                     break;
                 }
-                _ => return Err(io::Error::other("unknown option")),
+                _ => return Err(usage(&[b"invalid option -- '", &[flag], b"'"], true)),
             }
         }
         Ok(())

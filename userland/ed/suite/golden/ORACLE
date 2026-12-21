@@ -19,3 +19,9 @@ unsafe	sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a7099568c76ea2a e
 sigint	sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a7099568c76ea2a ed	ed 1.21.1-1
 sigquit	sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a7099568c76ea2a ed	ed 1.21.1-1
 hangup	sha256:2ebb339fb1200ef3c48f1793889e013bba1fb8ab1cef00f54a7099568c76ea2a ed	ed 1.21.1-1
+missing-file	sha256:858f19de7ba66cbfe72ef9e3bec20416ec394a537e4e6c96276529de747850ec ed	ed 1.21.1-1
+missing-file-bytes	sha256:858f19de7ba66cbfe72ef9e3bec20416ec394a537e4e6c96276529de747850ec ed	ed 1.21.1-1
+bad-option	sha256:858f19de7ba66cbfe72ef9e3bec20416ec394a537e4e6c96276529de747850ec ed	ed 1.21.1-1
+missing-prompt	sha256:858f19de7ba66cbfe72ef9e3bec20416ec394a537e4e6c96276529de747850ec ed	ed 1.21.1-1
+cve-2017-5357-bad-expression	sha256:858f19de7ba66cbfe72ef9e3bec20416ec394a537e4e6c96276529de747850ec ed	ed 1.21.1-1
+cve-2008-3916-long-name	none ed manual: Breenix only; no reference golden: the pinned ed (sha256:858f19de7ba66cbfe72ef9e3bec20416ec394a537e4e6c96276529de747850ec) answers '?' to the long file name and exits 1, where this golden prints the name and exits 0	none

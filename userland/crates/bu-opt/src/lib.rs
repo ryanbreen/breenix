@@ -36,6 +36,15 @@ impl Spec {
             long: false,
         }
     }
+    /// A short option that takes a value, with no long spelling.
+    pub const fn short_value(name: &'static str, short: char) -> Self {
+        Self {
+            name,
+            short: Some(short),
+            arg: Arg::Required,
+            long: false,
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -64,9 +73,10 @@ fn long(table: &[Spec], word: &[u8]) -> Result<usize, OsString> {
     {
         return Ok(index);
     }
-    let mut matches = table.iter().enumerate().filter(|(_, s)| {
-        s.long && s.name.is_ascii() && s.name.as_bytes().starts_with(prefix)
-    });
+    let mut matches = table
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.long && s.name.is_ascii() && s.name.as_bytes().starts_with(prefix));
     let Some((index, first)) = matches.next() else {
         return Err(quoted("unrecognized option '--", word, "'"));
     };
