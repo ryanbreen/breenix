@@ -83,17 +83,16 @@ fn stage(from: &Path, to: &Path) -> Result<(), String> {
 
 #[derive(Clone, PartialEq, Eq)]
 enum Entry {
-    File { mode: u32, sha: String, stamp: (u64, i64, i64, u64) },
+    File { mode: u32, sha: String },
     Dir { mode: u32 },
     Link { target: Vec<u8> },
 }
 
 impl Entry {
-    /// The record line, without the stamp used only to skip rehashing.
     fn record(&self, path: &[u8]) -> String {
         let path = escape(path);
         match self {
-            Self::File { mode, sha, .. } => format!("file {mode:04o} {sha} {path}"),
+            Self::File { mode, sha } => format!("file {mode:04o} {sha} {path}"),
             Self::Dir { mode } => format!("dir {mode:04o} {path}"),
             Self::Link { target } => format!("link {} {path}", escape(target)),
         }
@@ -116,10 +115,12 @@ fn sha256(path: &Path) -> io::Result<String> {
 
 type Tree = BTreeMap<Vec<u8>, Entry>;
 
-/// Walk the work directory. A file whose size, times, and inode are
-/// unchanged keeps its earlier digest. A file whose name ends in one of
-/// `encoded` gets the digest `encoded`.
-fn snapshot(root: &Path, before: &Tree, encoded: &[String]) -> Result<Tree, String> {
+/// Walk the work directory, hashing every file. No digest is reused from
+/// an earlier walk: a step can rewrite a file and restore its size and
+/// times (`cp -p`, `touch -r`, an extractor), so metadata cannot show that
+/// the contents are unchanged. A file whose name ends in one of `encoded`
+/// gets the digest `encoded`.
+fn snapshot(root: &Path, encoded: &[String]) -> Result<Tree, String> {
     let mut tree = Tree::new();
     let mut pending = vec![(root.to_path_buf(), Vec::new())];
     while let Some((dir, prefix)) = pending.pop() {
@@ -140,13 +141,12 @@ fn snapshot(root: &Path, before: &Tree, encoded: &[String]) -> Result<Tree, Stri
                 pending.push((path, key.clone()));
                 Entry::Dir { mode }
             } else {
-                let stamp = (meta.len(), meta.mtime_nsec() + meta.mtime() * 1_000_000_000, meta.ctime(), meta.ino());
-                let sha = match before.get(&key) {
-                    _ if encoded.iter().any(|s| key.ends_with(s.as_bytes())) => "encoded".into(),
-                    Some(Entry::File { sha, stamp: old, .. }) if *old == stamp => sha.clone(),
-                    _ => sha256(&path).map_err(context(path.display()))?,
+                let sha = if encoded.iter().any(|s| key.ends_with(s.as_bytes())) {
+                    "encoded".into()
+                } else {
+                    sha256(&path).map_err(context(path.display()))?
                 };
-                Entry::File { mode, sha, stamp }
+                Entry::File { mode, sha }
             };
             tree.insert(key, value);
         }
@@ -268,7 +268,7 @@ pub fn run(battery: &Path, script: &Script, setup: &Setup, root: &Path) -> Resul
     if script.fixture.is_some() {
         env.push(("FIXTURE_HOST", host.clone().into()));
     }
-    let mut tree = snapshot(&work, &Tree::new(), &script.encoded)?;
+    let mut tree = snapshot(&work, &script.encoded)?;
     let mut steps = Vec::new();
     let mut elapsed = Duration::ZERO;
     for (_, line) in &script.steps {
@@ -329,7 +329,7 @@ pub fn run(battery: &Path, script: &Script, setup: &Setup, root: &Path) -> Resul
             replace_all(&mut stdout, host.as_bytes(), b"{loopback}");
             replace_all(&mut stderr, host.as_bytes(), b"{loopback}");
         }
-        let after = snapshot(&work, &tree, &script.encoded)?;
+        let after = snapshot(&work, &script.encoded)?;
         steps.push(Step {
             line: line.clone(),
             status: status_text(status),
@@ -348,10 +348,10 @@ mod tests {
 
     #[test]
     fn changes_name_new_changed_and_removed_paths() {
-        let file = |sha: &str| Entry::File { mode: 0o644, sha: sha.into(), stamp: (0, 0, 0, 0) };
+        let file = |sha: &str| Entry::File { mode: 0o644, sha: sha.into() };
         let before: Tree = [(b"a".to_vec(), file("1")), (b"b".to_vec(), file("2"))].into();
         let after: Tree = [
-            (b"a".to_vec(), Entry::File { mode: 0o644, sha: "1".into(), stamp: (9, 9, 9, 9) }),
+            (b"a".to_vec(), file("1")),
             (b"c\n".to_vec(), Entry::Dir { mode: 0o755 }),
             (b"d".to_vec(), Entry::Link { target: b"a".to_vec() }),
         ]
@@ -362,13 +362,39 @@ mod tests {
         assert_eq!(bytes, b"at {loopback}:5 and {loopback}");
     }
 
+    /// `cp -p a b` rewrites b in place at b's own size and mtime; the step's
+    /// record must still show b's new digest.
+    #[test]
+    fn an_overwrite_that_keeps_size_and_mtime_is_recorded() {
+        let root = std::env::temp_dir().join(format!("battery-overwrite-{}", std::process::id()));
+        let input = root.join("battery/input");
+        fs::create_dir_all(&input).unwrap();
+        fs::write(input.join("a"), b"aaaa").unwrap();
+        fs::write(input.join("b"), b"bbbb").unwrap();
+        let script = Script {
+            locale: "C".into(),
+            steps: vec![(1, b"cp -p a b".to_vec())],
+            ..Default::default()
+        };
+        let setup = Setup {
+            path: "/bin:/usr/bin".into(),
+            sh: "/bin/sh".into(),
+            fixtured: None,
+            step_limit: Duration::from_secs(30),
+        };
+        let outcome = run(&root.join("battery"), &script, &setup, &root.join("run"));
+        fs::remove_dir_all(&root).unwrap();
+        let aaaa = "61be55a8e2f6b4e172338bddf184d6dbee29c98853e0a0485ecee7f27b9af0b4";
+        assert_eq!(outcome.unwrap().steps[0].files, [format!("file 0644 {aaaa} b")]);
+    }
+
     #[test]
     fn encoded_files_are_recorded_without_a_digest() {
         let root = std::env::temp_dir().join(format!("battery-snapshot-{}", std::process::id()));
         fs::create_dir(&root).unwrap();
         fs::write(root.join("a.gz"), b"x").unwrap();
         fs::write(root.join("b.txt"), b"x").unwrap();
-        let tree = snapshot(&root, &Tree::new(), &[".gz".into()]);
+        let tree = snapshot(&root, &[".gz".into()]);
         fs::remove_dir_all(&root).unwrap();
         let tree = tree.unwrap();
         let x = "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881";
