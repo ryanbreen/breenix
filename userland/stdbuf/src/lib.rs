@@ -45,10 +45,12 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> std::process::Exi
     let mut cmd = command("stdbuf", &p.operands);
     for opt in p.options {
         let value = opt.value.unwrap();
+        // The reference quotes the mode for the locale, escaping bytes that
+        // are not printable characters as octal (‘a\377b’).
         let m = mode(value).unwrap_or_else(|| {
-            let mut msg = std::ffi::OsString::from("invalid mode ‘");
-            msg.push(value);
-            msg.push("’");
+            let quoted = bu_quote::Style::Locale.quote_bytes(value.as_encoded_bytes());
+            let mut msg = std::ffi::OsString::from("invalid mode ");
+            msg.push(<OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(&quoted));
             fail("stdbuf", msg, 125)
         });
         let name = match opt.name {
