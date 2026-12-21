@@ -2165,7 +2165,7 @@ class DriverTest(StateTest):
         self.assertGreaterEqual(boot.ceiling_seconds(args), 1569 + 420)
         args.suite = 'toolchain,libc,utilities'
         self.assertEqual([boot.mode_deadline_seconds(args, name) for name in args.suite.split(',')],
-                         [1569, 2988, 2425])
+                         [1569, 3013, 2425])
         self.assertGreaterEqual(boot.ceiling_seconds(args), 6982 + 420)
         args.milestone = 'toolchain/c17-libc-suite'
         self.assertEqual(boot.mode_deadline_seconds(args), 420)

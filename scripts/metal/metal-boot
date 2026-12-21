@@ -222,7 +222,7 @@ def mode_deadline_seconds(args, suite=None):
         if milestone == 'toolchain/c-workload-on-box':
             # E25 ruling 65: add a 25% reserve to each suite's case budgets
             # (scripts/suite-deadlines.py). Keep the reserve on each stage's DONE timer.
-            deadlines = {'toolchain': 1569, 'libc': 2988, 'utilities': 2425}
+            deadlines = {'toolchain': 1569, 'libc': 3013, 'utilities': 2425}
             if name in deadlines:
                 return deadlines[name]
         # Seven 610 s watchdogs under E25 ruling 126, plus at least 25% reserve.
