@@ -196,7 +196,8 @@ pub(super) fn run(
     let mut header = false;
     let mut signalled = HashSet::new();
     let mut found = false;
-    for (name, target, hits) in targets {
+    let mut lost: Option<io::Error> = None;
+    for (name, _, hits) in targets {
         if hits.is_empty() {
             continue;
         }
@@ -211,20 +212,41 @@ pub(super) fn run(
                     err.write_all(&name)?;
                     write!(err, ":")?
                 }
-                // bcapture --linux, psmisc 23.7: socket labels occupy 20 columns.
-                if matches!(target, Target::Network(_)) && (i == 0 || opts.verbose) {
-                    let pad = 20usize.saturating_sub(if i == 0 { name.len() + 1 } else { 0 });
-                    write!(err, "{:pad$}", "")?;
+                // bcapture --linux, psmisc 23.7: file and socket labels occupy
+                // 20 columns. Under -v a wider label ends its line, and the
+                // row starts after 20 spaces on the next (pinned image).
+                if i == 0 || opts.verbose {
+                    let label = if i == 0 { name.len() + 1 } else { 0 };
+                    if opts.verbose && label > 20 {
+                        writeln!(err)?;
+                        write!(err, "{:20}", "")?;
+                    } else {
+                        write!(err, "{:pad$}", "", pad = 20usize.saturating_sub(label))?;
+                    }
                 }
                 if opts.verbose {
+                    // The user column is 8 wide and a space follows it, so
+                    // the PID on stdout ends under the header's PID.
                     write!(err, " ")?;
                     let login = escaped(&user(p, uid(p, s.pid)));
                     err.write_all(&login)?;
                     let pad = 8usize.saturating_sub(login.len());
-                    write!(err, "{:pad$}", "")?;
+                    write!(err, "{:pad$} ", "")?;
                 }
-                write!(out, "{:6}", s.pid)?;
-                out.flush()?;
+                // psmisc 23.7 in the pinned image: with stdout closed (EBADF,
+                // the suite's bcapture record closed-stdout), or its reader
+                // gone under an ignored SIGPIPE (EPIPE), the reference keeps
+                // its stderr table and status. Any other failure, a full disk
+                // included, is reported after the table and the signals.
+                if lost.is_none() {
+                    if let Err(e) = write!(out, "{:6}", s.pid).and_then(|()| out.flush()) {
+                        if e.kind() != io::ErrorKind::BrokenPipe
+                            && e.raw_os_error() != Some(bu_sys::errno::EBADF)
+                        {
+                            lost = Some(e)
+                        }
+                    }
+                }
                 if opts.verbose {
                     write!(err, " ")?
                 }
@@ -265,6 +287,10 @@ pub(super) fn run(
         if !opts.silent && !opts.verbose {
             writeln!(err)?
         }
+    }
+    if let Some(e) = lost {
+        writeln!(err, "fuser: write error: {}", bu_diag::file_error(&e))?;
+        return Ok(1);
     }
     Ok(u8::from(!found || failed))
 }

@@ -43,7 +43,7 @@ fn snapshot() -> std::io::Result<()> {
     assert_eq!(rows[0].inode, None);
     assert_eq!(rows[1].inode, Some(42));
     fs::write(p.join("loadavg"), "0.12 0.34 1.2 1/7 42\n")?;
-    assert_eq!(r.loadavg()?.total, 7);
+    assert_eq!(r.loadavg()?.total, Some(7));
     fs::write(p.join("meminfo"), "MemFree: 80 kB\n")?;
     fs::write(p.join("vmstat"), "pgfault 100\n")?;
     assert_eq!(r.meminfo()?[b"MemFree".as_slice()], 80);

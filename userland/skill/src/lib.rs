@@ -134,7 +134,12 @@ fn run(nice: bool, version: &str, argv: impl Iterator<Item = OsString>) -> io::R
                     .ok()
                     .and_then(|s| s.parse().ok())
                     .filter(|&n| n > 0 && n <= i32::MAX as u32)
-                    .ok_or_else(bad)?,
+                    .ok_or_else(|| {
+                        let value = bu_diag::option_value(
+                            std::os::unix::ffi::OsStrExt::from_bytes(operand),
+                        );
+                        io::Error::other(format!("failed to parse argument: '{value}'"))
+                    })?,
             ),
             b'u' => selected.users.push(p.user_id(operand)?.ok_or_else(bad)?),
             b't' => selected

@@ -71,7 +71,7 @@
       "argv": [
         "--cgroup=test"
       ],
-      "source": "manual"
+      "source": "gnu"
     },
     {
       "id": "namespace",
@@ -95,6 +95,20 @@
         "-cx",
         "--env",
         "PATH",
+        "-P",
+        "{parent}",
+        "{name}"
+      ],
+      "source": "manual",
+      "env": {
+        "BTEST_PROCESS": "alive"
+      }
+    },
+    {
+      "id": "list-full",
+      "argv": [
+        "-a",
+        "-x",
         "-P",
         "{parent}",
         "{name}"
