@@ -6,7 +6,8 @@
 //! userspace: within each damaged rectangle of its persistent scene target C, the desktop,
 //! then each window bottom to top (its shadow blended over what lies beneath, its frame's
 //! rounded outline from D, its content from the alias inside that outline, and the curve of
-//! its border), the app bar from D and the pointer on top. The stream ends with the copy of C into
+//! its border), the app bar from D and the pointer on top. Each of those is encoded only where
+//! no opaque part of a window above it, or the app bar, covers it. The stream ends with the copy of C into
 //! whichever of the two scanout targets A and B is not shown. COMPOSITE (window op 19)
 //! validates and submits that stream, waits for it and presents the target. No client pixel
 //! passes through the CPU.
@@ -34,6 +35,8 @@ const ADMISSION_WAIT_MS: u32 = 5000;
 /// Bound each of the two independent readback buffers, while amortizing transfer
 /// setup over larger rectangles than the former 32-row calls.
 const CHECK_BAND_BYTES: u32 = 4 * 1024 * 1024;
+/// The most pieces a layer's visible region may split into before it is drawn whole.
+const MAX_VISIBLE_PARTS: usize = 32;
 
 /// How long one composite retries a snapshot that went stale or busy.
 const RETRY_MS: u64 = 2000;
@@ -547,15 +550,20 @@ impl Compositor {
         if !rects.is_empty() {
             encode::begin(out, self.scene);
         }
+        let contents: Vec<_> = layers.iter().map(|layer| content_rect(layer, windows)).collect();
         for &d in rects {
             out.extend([cmd::SCISSOR, 6, d[0] as u32, d[1] as u32, d[2] as u32, d[3] as u32]);
-            copy(out, desktop, [0, 0], [0, 0, w, h], d);
-            for layer in layers {
-                let content = content_rect(layer, windows);
-                match layer.frame {
-                    Some(frame) => self.encode_window(out, frame, content, d),
-                    None => if let Some((sample, r)) = content {
-                        copy(out, sample, [r[0], r[1]], r, d);
+            let (shown, desktop_shown) = self.visible(d, layers, &contents);
+            for &v in &desktop_shown {
+                copy(out, desktop, [0, 0], [0, 0, w, h], v);
+            }
+            for ((layer, content), parts) in layers.iter().zip(&contents).zip(&shown) {
+                for &v in parts {
+                    match layer.frame {
+                        Some(frame) => self.encode_window(out, frame, *content, v),
+                        None => if let Some((sample, r)) = *content {
+                            copy(out, sample, [r[0], r[1]], r, v);
+                        }
                     }
                 }
             }
@@ -575,6 +583,38 @@ impl Compositor {
         }
         encode::begin(out, self.scanout[self.next]);
         encode::copy(out, self.scene, [0, 0, self.width, self.height], self.scanout[self.next], [0, 0]);
+    }
+
+    /// What of `d` each layer, and the desktop beneath them, can still show: `d` less the app
+    /// bar and the opaque parts of the layers above. On virgl a piece of a shadow, a border
+    /// curve or a corner run is a draw of its own, so a layer is encoded where it shows. A
+    /// region split past `MAX_VISIBLE_PARTS` is drawn whole; drawing more is safe.
+    fn visible(&self, d: [i32; 4], layers: &[Layer], contents: &[Option<(u64, [i32; 4])>]) -> (Vec<Vec<[i32; 4]>>, Vec<[i32; 4]>) {
+        let mut open = vec![d];
+        subtract_rect(&mut open, [0, self.appbar_top, self.width as i32, self.height as i32]);
+        let mut shown = vec![Vec::new(); layers.len()];
+        for (index, (layer, content)) in layers.iter().zip(contents).enumerate().rev() {
+            shown[index] = if open.len() > MAX_VISIBLE_PARTS { vec![d] } else { open.clone() };
+            for cover in self.opaque(layer, *content) {
+                subtract_rect(&mut open, cover);
+            }
+        }
+        if open.len() > MAX_VISIBLE_PARTS { open = vec![d]; }
+        (shown, open)
+    }
+
+    /// The parts of a layer a frame paints opaquely, whatever lies beneath: a frame's outline
+    /// less its corner squares (the border's curves blend in those, the shadow outside it),
+    /// or a chromeless window's content.
+    fn opaque(&self, layer: &Layer, content: Option<(u64, [i32; 4])>) -> Vec<[i32; 4]> {
+        match layer.frame {
+            None => content.map(|(_, r)| r).into_iter().collect(),
+            Some(frame) if !look::active().rounded(frame.rect, self.scale) => vec![frame.rect],
+            Some(frame) => {
+                let ([x0, y0, x1, y1], r) = (frame.rect, look::active().radius * self.scale);
+                vec![[x0, y0 + r, x1, y1 - r], [x0 + r, y0, x1 - r, y0 + r], [x0 + r, y1 - r, x1 - r, y1]]
+            }
+        }
     }
 
     /// One framed window within `d`: its shadow over what lies beneath, its outline from the
