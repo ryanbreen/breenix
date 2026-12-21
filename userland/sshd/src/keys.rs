@@ -1,8 +1,8 @@
 //! Host key files: unencrypted Ed25519 keys in the OpenSSH private-key
 //! format. macOS, Linux, and Breenix check the file's permissions and
-//! structure; on
-//! Breenix the server also derives the public key from the seed and checks
-//! that it matches (`libbreenix::ssh::keys::HostKey::from_openssh`).
+//! structure; on Breenix the server also derives the public key from the
+//! seed and checks that it matches
+//! (`libbreenix::ssh::keys::HostKey::from_openssh`).
 use crate::{config::Settings, log, Exit};
 use std::{
     fs,
@@ -190,11 +190,13 @@ fn refusal(
 
 /// Read a key the server is to use. The file is opened once, without
 /// following a symbolic link, and checked and read through that one
-/// descriptor, so no other file can take its place between the two.
+/// descriptor, so no other file can take its place between the two. The
+/// open does not wait, so a FIFO put in the key's place is refused as not a
+/// regular file rather than holding the server's start.
 fn load_serving(path: PathBuf) -> Option<Key> {
     let opened = fs::OpenOptions::new()
         .read(true)
-        .custom_flags(bu_sys::OpenFlags::NOFOLLOW as i32)
+        .custom_flags((bu_sys::OpenFlags::NOFOLLOW | bu_sys::OpenFlags::NONBLOCK) as i32)
         .open(&path);
     let (Ok(mut file), Some(parent)) = (opened, path.parent()) else {
         unable(&path, None);
@@ -434,6 +436,16 @@ mod tests {
         assert!(load(&link, true).is_none());
         // -t still reads through the link, as the reference does.
         assert!(load(&link, false).is_some());
+
+        // A FIFO is refused at once, not waited on for a writer.
+        let fifo = directory.join("fifo");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        mode(&fifo, 0o600).unwrap();
+        assert!(load(&fifo, true).is_none());
 
         mode(&file, 0o640).unwrap();
         assert!(load(&file, true).is_none());

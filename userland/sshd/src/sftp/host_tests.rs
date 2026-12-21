@@ -427,4 +427,6 @@ fn long_names_keep_the_name_bytes() {
     assert!(
         super::long_name(b"\x1b]0;x\x07\x7f-\xc3\xa9", &metadata).ends_with(b" ?]0;x??-\xc3\xa9")
     );
+    // C1 controls, encoded and as stray bytes; other invalid bytes stay.
+    assert!(super::long_name(b"a\xc2\x9b2J\x9b\xff\xc3", &metadata).ends_with(b" a?2J?\xff\xc3"));
 }

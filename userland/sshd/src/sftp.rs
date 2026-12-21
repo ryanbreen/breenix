@@ -432,12 +432,24 @@ fn long_name(name: &[u8], metadata: &Metadata) -> Vec<u8> {
         metadata.mtime(),
     )
     .into_bytes();
-    line.extend(name.iter().map(|&byte| {
-        if byte < 0x20 || byte == 0x7f {
-            b'?'
-        } else {
-            byte
+    // Control characters in valid UTF-8 (C0, DEL, and C1) show as ?, and so
+    // do stray bytes 0x80-0x9f, which an 8-bit terminal reads as C1 controls.
+    // Other bytes pass through as they are.
+    for chunk in name.utf8_chunks() {
+        for c in chunk.valid().chars() {
+            if c.is_control() {
+                line.push(b'?');
+            } else {
+                line.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
+            }
         }
-    }));
+        line.extend(chunk.invalid().iter().map(|&byte| {
+            if (0x80..0xa0).contains(&byte) {
+                b'?'
+            } else {
+                byte
+            }
+        }));
+    }
     line
 }
