@@ -5,6 +5,7 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
         "objdump",
         argv,
         &[
+            Spec::new("archive-headers", Some('a'), Arg::Flag),
             Spec::new("file-headers", Some('f'), Arg::Flag),
             Spec::new("section-headers", Some('h'), Arg::Flag),
             Spec::new("headers", None, Arg::Flag),
@@ -30,6 +31,7 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
             Spec::new("version", Some('V'), Arg::Flag),
         ],
         r#"Usage: objdump [OPTIONS] FILE ...
+  -a               show member attributes in archives
   -f, -h, -p, -x   file, section, private, or all headers
   -t, -T, -C       symbols, dynamic symbols, or decoded C++ names
   -r, -R           relocations or dynamic relocations
@@ -73,7 +75,13 @@ fn execute(a: &Args, w: &mut dyn Write) -> Result {
                 .any(|o| o.name == "section" && o.value.unwrap().as_encoded_bytes() == name)
     };
     let all = a.has("all-headers");
-    each(a, w, |e: &Elf, file, w| {
+    let report = ArchiveReport::Members;
+    objects(a, w, report, |e: &Elf, file, archive, w| {
+        let versions = if all || a.has("private-headers") || a.has("dynamic-syms") {
+            e.versions().map_err(bad)?
+        } else {
+            Default::default()
+        };
         let (format, arch) = match e.machine {
             183 => ("elf64-littleaarch64", "aarch64"),
             62 => ("elf64-x86-64", "i386:x86-64"),
@@ -82,6 +90,9 @@ fn execute(a: &Args, w: &mut dyn Write) -> Result {
         writeln!(w)?;
         w.write_all(file)?;
         writeln!(w, ":     file format {format}")?;
+        if let Some((_, header)) = archive.filter(|_| a.has("archive-headers") || all) {
+            header.write(w)?;
+        }
         let mut failed = false;
         if all || a.has("file-headers") {
             let mut flags = 0;
@@ -153,6 +164,31 @@ fn execute(a: &Args, w: &mut dyn Write) -> Result {
                     writeln!(w)?
                 } else {
                     writeln!(w, "{val:#018x}")?
+                }
+            }
+            if !versions.definitions.is_empty() {
+                writeln!(w, "\nVersion definitions:")?;
+                for d in &versions.definitions {
+                    write!(w, "{} {:#04x} {:#010x} ", d.index, d.flags, d.hash)?;
+                    w.write_all(d.name)?;
+                    for (_, parent) in &d.parents {
+                        write!(w, " ")?;
+                        w.write_all(parent)?
+                    }
+                    writeln!(w)?;
+                }
+            }
+            if !versions.needs.is_empty() {
+                writeln!(w, "\nVersion References:")?;
+                for need in &versions.needs {
+                    write!(w, "  required from ")?;
+                    w.write_all(need.file)?;
+                    writeln!(w, ":")?;
+                    for v in &need.requirements {
+                        write!(w, "    {:#010x} {:#04x} {:02} ", v.hash, v.flags, v.index)?;
+                        w.write_all(v.name)?;
+                        writeln!(w)?;
+                    }
                 }
             }
             if e.machine == 183 {
@@ -233,7 +269,7 @@ fn execute(a: &Args, w: &mut dyn Write) -> Result {
                 if kind == 11 { "DYNAMIC " } else { "" }
             )?;
             if let Some(t) = e.sections.iter().find(|s| s.kind == kind) {
-                for s in e.symbols(t).map_err(bad)?.iter().skip(1) {
+                for (i, s) in e.symbols(t).map_err(bad)?.iter().enumerate().skip(1) {
                     if e.machine == 183 && s.mapping() && !a.has("special-syms") {
                         continue;
                     }
@@ -259,6 +295,22 @@ fn execute(a: &Args, w: &mut dyn Write) -> Result {
                     write!(w, "{:016x} {bind}   {flags} ", s.value)?;
                     w.write_all(section)?;
                     write!(w, "\t{:016x} ", s.size)?;
+                    if kind == 11 {
+                        let mut label = Vec::new();
+                        match versions.symbol(t, i) {
+                            Some(v) if v.hidden || v.imported => {
+                                label.push(b'(');
+                                label.extend(v.name);
+                                label.push(b')');
+                            }
+                            version => {
+                                label.push(b' ');
+                                label.extend(version.map_or(b"Base".as_slice(), |v| v.name));
+                            }
+                        }
+                        field(w, &label, 12)?;
+                        write!(w, " ")?;
+                    }
                     let name = if s.kind() == 3 { section } else { s.name };
                     if a.has("demangle") {
                         w.write_all(&bu_demangle::demangle(name, true))?

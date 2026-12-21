@@ -835,6 +835,7 @@ version = "0.1.0"
 name = "bu-elf"
 version = "0.1.0"
 dependencies = [
+ "bu-ar",
  "bu-crc",
  "bu-opt",
 ]

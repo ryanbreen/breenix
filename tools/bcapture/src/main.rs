@@ -279,7 +279,12 @@ impl Oracle {
             }
             Self::Debian(path) | Self::Linux { path, .. } => {
                 // A shell's cases also run the scripts in their fixtures.
-                let mut cmd = container(matches!(self.name(), "bash" | "run-parts"));
+                // The loader must be able to map executable segments of the
+                // trusted version fixture even when tracing dependencies.
+                let mut cmd = container(
+                    matches!(self.name(), "bash" | "run-parts")
+                        || self.name() == "ldd" && case.is_some_and(|c| c.id == "versions"),
+                );
                 // GNU traceroute listens for UDP errors on a raw ICMP socket.
                 // Keep this capture in the private loopback-only namespace.
                 if path == "/usr/bin/traceroute"
@@ -295,7 +300,10 @@ impl Oracle {
                     cmd.arg("--cap-add=NET_RAW");
                 }
                 // Both daemons lock their pid file, including in no-action mode.
-                if matches!(path.as_str(), "/usr/sbin/watchdog" | "/opt/records/shutdown") {
+                if matches!(
+                    path.as_str(),
+                    "/usr/sbin/watchdog" | "/opt/records/shutdown"
+                ) {
                     cmd.arg("--tmpfs=/run:mode=0755,size=1m");
                 }
                 // ISC cron creates its validation temporary even for -n.
@@ -835,7 +843,10 @@ fn run() -> Result<()> {
     };
     let version = oracle.version()?;
     if version.contains("coreutils)")
-        && dir.canonicalize()?.ancestors().any(|p| p.join("COREUTILS-REFERENCE").is_file())
+        && dir
+            .canonicalize()?
+            .ancestors()
+            .any(|p| p.join("COREUTILS-REFERENCE").is_file())
     {
         return Err("capture coreutils suites with --linux".into());
     }
@@ -910,6 +921,25 @@ fn run() -> Result<()> {
             return Err(format!("{id}: missing output tree").into());
         }
         let mut stdout = result.out;
+        if suite.binary == "ldd" && id == "versions" {
+            // Static inspection has no runtime load addresses. Preserve the
+            // complete dependency list and version block, including paths.
+            let mut report = Vec::new();
+            for line in stdout.split_inclusive(|&b| b == b'\n') {
+                if let Some((prefix, address)) = line.split_last_chunk::<22>() {
+                    if address.starts_with(b" (0x")
+                        && address[4..20].iter().all(u8::is_ascii_hexdigit)
+                        && address.ends_with(b")\n")
+                    {
+                        report.extend_from_slice(prefix);
+                        report.push(b'\n');
+                        continue;
+                    }
+                }
+                report.extend_from_slice(line);
+            }
+            stdout = report;
+        }
         if case.env.contains_key("LOOPBACK_PEER") {
             for (key, address) in [
                 ("{loopback}", std::net::Ipv4Addr::LOCALHOST),

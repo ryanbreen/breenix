@@ -1,0 +1,6 @@
+Index of archive pair.a: (3 entries, 0x16 bytes in the symbol table)
+Contents of binary pair.a(long-library-name.o) at offset 0xbc
+	twice
+	nextval
+Contents of binary pair.a(main.o) at offset 0x340
+	_start
