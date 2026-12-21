@@ -9,11 +9,13 @@ use std::{
     process::ExitCode,
     time::Duration,
 };
-const HELP: &str = "Usage: nc [-uv] [-w SECONDS] HOST PORT
-       nc -l [-kuv] [-p PORT] [ADDRESS] [PORT]
+const HELP: &str = "Usage: nc [-nuvz] [-w SECONDS] HOST PORT
+       nc -l [-knuv] [-p PORT] [ADDRESS] [PORT]
 Copy bytes between standard I/O and a TCP stream or UDP socket (-u).
 Listen with -l, serve successive clients with -k, and describe the peer
-with -v. Use -p for the listening port or the local source port.";
+with -v. Use -p for the listening port or the local source port. -z only
+checks that the TCP port accepts a connection. Addresses are never looked
+up by name, so -n changes nothing.";
 fn usage() -> io::Error {
     io::Error::other(HELP)
 }
@@ -23,6 +25,7 @@ struct Options {
     keep: bool,
     udp: bool,
     verbose: bool,
+    zero: bool,
     port: Option<u16>,
     timeout: Option<Duration>,
 }
@@ -30,7 +33,8 @@ fn relay(mut socket: TcpStream, opt: &Options) -> io::Result<()> {
     let mut input = File::from(io::stdin().as_fd().try_clone_to_owned()?);
     let mut stdin = true;
     if opt.verbose && opt.listen {
-        eprintln!("Connected to {}", socket.peer_addr()?)
+        let peer = socket.peer_addr()?;
+        eprintln!("Connection received on {} {}", peer.ip(), peer.port())
     }
     let mut out = io::stdout().lock();
     let mut buf = [0; 16384];
@@ -143,6 +147,8 @@ fn run(argv: impl Iterator<Item = OsString>) -> io::Result<()> {
                 b'k' => o.keep = true,
                 b'u' => o.udp = true,
                 b'v' => o.verbose = true,
+                b'z' => o.zero = true,
+                b'n' => {}
                 b'p' | b'w' => {
                     let tail = &flags[i + 1..];
                     let value = if tail.is_empty() {
@@ -166,7 +172,7 @@ fn run(argv: impl Iterator<Item = OsString>) -> io::Result<()> {
         }
     }
     if o.keep && !o.listen {
-        return Err(usage());
+        return Err(io::Error::other("must use -l with -k"));
     }
     let port = if let Some(p) = o.port.filter(|_| o.listen) {
         p
@@ -188,7 +194,8 @@ fn run(argv: impl Iterator<Item = OsString>) -> io::Result<()> {
     if o.listen {
         let listener = TcpListener::bind(addresses.as_slice())?;
         if o.verbose {
-            eprintln!("Listening on {}", listener.local_addr()?)
+            let local = listener.local_addr()?;
+            eprintln!("Listening on {} {}", local.ip(), local.port())
         }
         loop {
             let (s, _) = listener.accept()?;
@@ -235,6 +242,9 @@ fn run(argv: impl Iterator<Item = OsString>) -> io::Result<()> {
             "Connection to {} {port} port [tcp/*] succeeded!",
             socket.peer_addr()?.ip()
         );
+    }
+    if o.zero {
+        return Ok(());
     }
     relay(socket, &o)
 }

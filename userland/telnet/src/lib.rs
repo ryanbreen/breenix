@@ -55,7 +55,15 @@ fn run(args: &[OsString]) -> io::Result<()> {
     let mut socket = bu_inet::try_addresses(&addresses, |addr| {
         writeln!(out, "Trying {}...", addr.ip())?;
         out.flush()?;
-        bu_inet::connect(addr, None)
+        bu_inet::connect(addr, None).map_err(|e| {
+            io::Error::new(
+                e.kind(),
+                format!(
+                    "telnet: Unable to connect to remote host: {}",
+                    bu_inet::reason(&e)
+                ),
+            )
+        })
     })?;
     let addr = socket.peer_addr()?;
     out.write_all(b"Connected to ")?;

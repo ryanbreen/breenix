@@ -48,7 +48,12 @@ fn run(mut args: impl Iterator<Item = OsString>) -> io::Result<()> {
     let addresses = bu_inet::endpoints(host.ok_or_else(usage)?.as_encoded_bytes(), port)?;
     let mut bytes = [0; 4];
     bu_inet::try_addresses(&addresses, |addr| {
-        bu_inet::connect(addr, Some(Duration::from_secs(5)))
+        bu_inet::connect(addr, Some(Duration::from_secs(5))).map_err(|e| {
+            io::Error::new(
+                e.kind(),
+                format!("Could not connect socket: {}", bu_inet::reason(&e)),
+            )
+        })
     })?
     .read_exact(&mut bytes)?;
     let seconds = i64::from(u32::from_be_bytes(bytes)) - 2_208_988_800;

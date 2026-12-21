@@ -35,6 +35,42 @@
       "env": {
         "LOOPBACK_PEER": "1"
       }
+    },
+    {
+      "id": "zero",
+      "argv": [
+        "-zv",
+        {
+          "hex": "3132372e302e302e31"
+        },
+        "49387"
+      ],
+      "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      }
+    },
+    {
+      "id": "keep",
+      "argv": [
+        "-k",
+        {
+          "hex": "3132372e302e302e31"
+        },
+        "49380"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "listen",
+      "argv": [
+        "-lnv",
+        {
+          "hex": "3132372e302e302e31"
+        },
+        "49388"
+      ],
+      "source": "manual"
     }
   ]
 }

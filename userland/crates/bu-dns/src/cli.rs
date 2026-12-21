@@ -15,6 +15,39 @@ fn usage(tool: Tool) -> &'static str {
  Nslookup=>"Usage: nslookup [-type=TYPE] [-port=PORT] NAME [SERVER]\nQuery the selected resolver for a record or the name belonging to an address."
  }
 }
+/// A complete diagnostic with its exit status, kept as bytes so names
+/// that are not UTF-8 reach stderr unchanged.
+#[derive(Debug)]
+struct Diagnostic {
+    text: Vec<u8>,
+    status: u8,
+}
+impl std::fmt::Display for Diagnostic {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&String::from_utf8_lossy(&self.text))
+    }
+}
+impl std::error::Error for Diagnostic {}
+fn name(tool: Tool) -> &'static str {
+    match tool {
+        Dig => "dig",
+        Host => "host",
+        Nslookup => "nslookup",
+    }
+}
+fn diagnostic(tool: Tool, parts: &[&[u8]], status: u8) -> io::Error {
+    let mut text = [name(tool).as_bytes(), b": "].concat();
+    parts.iter().for_each(|p| text.extend_from_slice(p));
+    io::Error::other(Diagnostic { text, status })
+}
+/// Resolve a server named on the command line. The root name has no address.
+fn server(tool: Tool, s: &[u8], port: u16) -> Result<Vec<SocketAddr>> {
+    match bare(s) {
+        [] => Err(io::ErrorKind::NotFound.into()),
+        _ => bu_inet::endpoints(s, port),
+    }
+    .map_err(|_| diagnostic(tool, &[b"couldn't get address for '", s, b"': failure\n"], 1))
+}
 struct Options {
     tool: Tool,
     name: Vec<u8>,
@@ -64,6 +97,17 @@ impl Options {
         let bad = || io::Error::other(usage(tool));
         while let Some(s) = args.next() {
             let b = s.as_encoded_bytes();
+            // host has no +keywords: a leading plus starts an operand.
+            if tool == Host && b.first() == Some(&b'+') {
+                if o.name.is_empty() {
+                    o.name = b.to_vec()
+                } else if o.server.is_none() {
+                    o.server = Some(b.to_vec())
+                } else {
+                    return Err(bad());
+                }
+                continue;
+            }
             let mut value = || {
                 args.next()
                     .map(OsString::into_encoded_bytes)
@@ -78,6 +122,12 @@ impl Options {
                 b"+search" => o.search = true,
                 b"+nosearch" | b"-nosearch" => o.search = false,
                 b"-v" if tool == Host => o.verbose = true,
+                b"-t" if tool == Host => {
+                    let t = value()?;
+                    let ty = kind(&t)
+                        .ok_or_else(|| diagnostic(tool, &[b"invalid type: ", &t, b"\n\n"], 2))?;
+                    o.ty = Some(ty)
+                }
                 b"-t" => o.ty = Some(kind(&value()?).ok_or_else(bad)?),
                 b"-x" => {
                     o.ty = Some(12);
@@ -289,7 +339,7 @@ impl Options {
             Resolver::default()
         };
         let mut servers = match &self.server {
-            Some(s) => bu_inet::endpoints(s, self.port)?,
+            Some(s) => server(self.tool, s, self.port)?,
             None if config.servers.is_empty() => vec![SocketAddr::new(
                 std::net::Ipv4Addr::LOCALHOST.into(),
                 self.port,
@@ -368,7 +418,7 @@ impl Options {
                         servers.push(SocketAddr::new(ip, self.port));
                     }
                     if servers.len() == before {
-                        if let Ok(addrs) = bu_inet::endpoints(&rr.data, self.port) {
+                        if let Ok(addrs) = bu_inet::endpoints(bare(&rr.data), self.port) {
                             servers.extend(addrs.into_iter().take(16));
                         }
                     }
@@ -421,6 +471,10 @@ pub fn lookup(tool: Tool, version: &str, argv: impl Iterator<Item = OsString>) -
     match Options::parse(tool, args).and_then(|o| o.run()) {
         Ok(code) => code,
         Err(e) => {
+            if let Some(d) = e.get_ref().and_then(|d| d.downcast_ref::<Diagnostic>()) {
+                let _ = io::stderr().write_all(&d.text);
+                return ExitCode::from(d.status);
+            }
             eprintln!("{e}");
             if tool == Dig && e.kind() == io::ErrorKind::TimedOut {
                 ExitCode::from(9)

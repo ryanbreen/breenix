@@ -56,6 +56,7 @@ fn query(
     let addresses = bu_inet::endpoints(host, *port)?;
     let mut stream = bu_inet::try_addresses(&addresses, |a| {
         bu_inet::connect(a, Some(Duration::from_secs(30)))
+            .map_err(|e| io::Error::new(e.kind(), Unreachable(bu_inet::reason(&e))))
     })?;
     stream.write_all(request)?;
     let mut input = BufReader::new(stream).take(16 * 1024 * 1024);
@@ -200,9 +201,23 @@ fn run(args: &[OsString]) -> io::Result<()> {
     }
     Err(io::Error::other("too many referrals"))
 }
+/// A failed connect to the server. The reference
+/// reports it as `connect: REASON` with status 2.
+#[derive(Debug)]
+struct Unreachable(String);
+impl std::fmt::Display for Unreachable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "connect: {}", self.0)
+    }
+}
+impl std::error::Error for Unreachable {}
 pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     match run(&argv.skip(1).collect::<Vec<_>>()) {
         Ok(()) => ExitCode::SUCCESS,
+        Err(e) if e.get_ref().is_some_and(|d| d.is::<Unreachable>()) => {
+            eprintln!("{e}");
+            ExitCode::from(2)
+        }
         Err(e) => {
             eprintln!("whois: {e}");
             ExitCode::FAILURE

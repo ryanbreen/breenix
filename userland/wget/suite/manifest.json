@@ -346,6 +346,41 @@
         }
       ],
       "source": "manual"
+    },
+    {
+      "id": "recursive",
+      "argv": [
+        "-q",
+        "-r",
+        "-np",
+        "-O",
+        "combined",
+        {
+          "hex": "687474703a2f2f3132372e302e302e313a34393430342f6469722f"
+        }
+      ],
+      "tree": [
+        "combined"
+      ],
+      "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      }
+    },
+    {
+      "id": "spider-found",
+      "argv": [
+        "-q",
+        "-S",
+        "--spider",
+        {
+          "hex": "687474703a2f2f3132372e302e302e313a34393338362f68657265"
+        }
+      ],
+      "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      }
     }
   ]
 }

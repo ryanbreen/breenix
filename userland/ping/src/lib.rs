@@ -29,6 +29,8 @@ Measure IPv4 echo delivery and round-trip times.
   -q, --quiet           omit individual replies
 Interrupt to print the totals and stop.";
 
+const MISSING: &str = "missing host operand\nTry 'ping --help' or 'ping --usage' for more information.";
+
 struct Options<'a> {
     host: &'a OsStr,
     count: Option<u64>,
@@ -51,7 +53,12 @@ impl<'a> Options<'a> {
             args,
         )?;
         let [host] = parsed.operands.as_slice() else {
-            return Err("expected one destination".into());
+            return Err(if parsed.operands.is_empty() {
+                MISSING
+            } else {
+                "expected one destination"
+            }
+            .into());
         };
         let mut o = Self {
             host,
@@ -246,7 +253,7 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
             ),
         );
     }
-    if matches!(args.as_slice(),[arg] if arg=="--help" || arg=="-?") {
+    if matches!(args.as_slice(),[arg] if arg=="--help" || arg=="-?" || arg=="--usage") {
         println!("{HELP}");
         return ExitCode::SUCCESS;
     }
@@ -257,7 +264,12 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
             let _ = err.write_all(b"ping: ");
             let _ = err.write_all(e.as_encoded_bytes());
             let _ = writeln!(err);
-            ExitCode::FAILURE
+            // A missing operand is a usage error.
+            if e == MISSING {
+                ExitCode::from(64)
+            } else {
+                ExitCode::FAILURE
+            }
         }
     }
 }

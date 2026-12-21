@@ -1,5 +1,5 @@
 //! Loopback clients for servers. Bind inherited sockets before spawn. For
-//! inetd, consume the foreground bind announcement before making a connection.
+//! inetd and nc -l, consume the foreground bind announcement before connecting.
 use std::{
     fs,
     io::{self, BufRead, BufReader, Read, Write},
@@ -50,6 +50,33 @@ impl Client {
                     let mut got = Vec::new();
                     stream.take(16).read_to_end(&mut got)?;
                     check(got == b"dispatch\xff")
+                })
+            }
+            ("nc", "listen") => {
+                // nc -lnv announces its socket on stderr before it accepts.
+                // Connect from a fixed port only then, and check both lines.
+                let (reader, writer) = io::pipe()?;
+                cmd.stderr(writer);
+                thread::spawn(move || {
+                    check(bu_sys::screen::poll_input(Some(reader.as_fd()), LIMIT)?)?;
+                    let mut err = BufReader::new(reader.take(256));
+                    let mut line = String::new();
+                    err.read_line(&mut line)?;
+                    check(line == "Listening on 127.0.0.1 49388\n")?;
+                    let server = SocketAddr::from((LOCAL, 49388));
+                    let mut stream = bu_sys::connect_bound(server, 49389, Some(LIMIT))?;
+                    stream.set_read_timeout(Some(LIMIT))?;
+                    let mut got = [0; 3];
+                    stream.read_exact(&mut got)?;
+                    check(got == *b"ok\xff")?;
+                    stream.write_all(b"hi\xff")?;
+                    stream.shutdown(Shutdown::Write)?;
+                    let mut rest = Vec::new();
+                    stream.take(16).read_to_end(&mut rest)?;
+                    check(rest.is_empty())?;
+                    line.clear();
+                    err.read_to_string(&mut line)?;
+                    check(line == "Connection received on 127.0.0.1 49389\n")
                 })
             }
             ("tftpd", "download") => {
