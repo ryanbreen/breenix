@@ -250,7 +250,7 @@ class MetalSuiteStageTest(unittest.TestCase):
             self.assertTrue(files['suite-disk.cfg'].read_bytes().startswith(disk.MAGIC_3))
 
     def test_toolchain_scratch_keeps_its_recorded_length_in_slot_four(self):
-        # The toolchain stage sizes its BusyBox scratch past the E24 slot
+        # The toolchain stage sizes its C workload scratch past the E24 slot
         # length; the delivery carries it whole in the scratch slot.
         disk = existing.boot.metal_disk
         facts_of = existing.boot.metal_prebuilt.facts
@@ -267,7 +267,7 @@ class MetalSuiteStageTest(unittest.TestCase):
                     handle.truncate(scratch_bytes if role == 'scratch' else disk.FIXTURE_BYTES)
                 built[path.name] = facts_of(path)
             build = {'ext2': facts_of(image), 'filesystemFixtures': built,
-                     'toolchain': {'busyboxScratch': built['breenfs-scratch.img']}}
+                     'toolchain': {'workloadScratch': built['breenfs-scratch.img']}}
             partition = '00000000-0000-0000-0000-000000000001'
             with patch.object(disk.metal_persist, 'test_root', return_value=None), \
                  patch.object(disk, 'test_partition_bytes', return_value=1 << 30), \

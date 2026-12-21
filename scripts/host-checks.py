@@ -196,8 +196,6 @@ EXCLUDED = {
     "toolchain/tests/host-check.py": "supplies the inputs for toolchain checks",
     "toolchain/tests/cconf/fake_cc.py": "fixture compiler driven by toolchain/tests/cconf/run.py",
     "toolchain/tests/elfcheck/write_fixtures.py": "fixture writer driven by the elfcheck Cargo tests",
-    "toolchain/tests/busybox_sh/check_image_parity.py": "takes six positional inputs; driven by toolchain/tests/busybox_sh/run_image_checks.sh",
-    "toolchain/tests/busybox_sh/audit.py": "takes a mode and two directories; driven by toolchain/tests/busybox_sh/check_receipts.sh",
     "toolchain/tests/bcc/aggregates.py": "takes a case list; driven by toolchain/tests/bcc/c17_corpus.py",
     "tests/persistent_install/paired_image.py": "helper driven by tests/persistent_install/paired_image.rs",
     "libs/libbreenix-libc": "no host Cargo test entry point; exercised through the tests/libc_* harnesses",
@@ -223,7 +221,6 @@ HOST_TEST_TOOL_USERS = {
 
 PORT_INPUTS = {
     "tests/boot_interactive_qmp_test.py": ("images",),
-    "tests/busybox_diff_oracle_test.py": ("busybox",),
     "tests/cargo_image_stage_test.py": ("images", "k7"),
     "tests/cargo_port_test.py": ("k7", "x1"),
     "tests/cargo_suite_test.py": ("k5-compilers", "k7-twins"),
@@ -265,7 +262,6 @@ PORT_STAGE_DEPS = {
     "x2-aarch64": (),
     "e6": ("fork",),
     "bundles": ("e6",),
-    "busybox": ("fork",),
     "link-probes": ("fork",),
     "selfhost": ("k5-compilers", "k7-twins"),
     "reference-clang": ("fork",),
@@ -284,7 +280,6 @@ TOOLCHAIN_INPUT_CHECKS = {
     "tests/libc_host_test.py", "tests/rust_host_libc_abi_test.py", "tests/rust_host_link_test.py",
     "tests/toolchain_bundle_test.py", "tests/toolchain_sysroot_test.py",
     "tests/toolchain_cc_corpus_test.py", "tests/toolchain_suite_linker_test.py",
-    "tests/toolchain_inventory_test.py",
     "toolchain/tests/bar/run.py", "toolchain/tests/bas/run.py", "toolchain/tests/bcc/c17_corpus.py",
     "toolchain/tests/bcc/interop.py", "toolchain/tests/bcc/linux_dev.py", "toolchain/tests/bcc/records.py",
     "toolchain/tests/bcc/varargs.py", "toolchain/tests/bcc/x87.py", "toolchain/tests/bmake/project_host.py",

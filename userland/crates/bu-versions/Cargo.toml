@@ -17,6 +17,7 @@ harness = false
 addgroup = { path = "../../addgroup" }
 addr2line = { path = "../../addr2line" }
 adduser = { path = "../../adduser" }
+agetty = { path = "../../agetty" }
 anacron = { path = "../../anacron" }
 ar = { path = "../../ar" }
 arch = { path = "../../arch" }
@@ -125,6 +126,7 @@ getent = { path = "../../getent" }
 getfattr = { path = "../../getfattr" }
 getopt = { path = "../../getopt" }
 gettext = { path = "../../gettext" }
+getty = { path = "../../getty" }
 gpasswd = { path = "../../gpasswd" }
 grep = { path = "../../grep" }
 groupadd = { path = "../../groupadd" }
@@ -171,6 +173,7 @@ locale = { path = "../../locale" }
 localedef = { path = "../../localedef" }
 locate = { path = "../../locate" }
 logger = { path = "../../logger" }
+login = { path = "../../login" }
 logname = { path = "../../logname" }
 logrotate = { path = "../../logrotate" }
 logsave = { path = "../../logsave" }
@@ -263,6 +266,7 @@ rmdir = { path = "../../rmdir" }
 rnano = { path = "../../rnano" }
 route = { path = "../../route" }
 run-parts = { path = "../../run-parts" }
+runuser = { path = "../../runuser" }
 script = { path = "../../script" }
 scriptlive = { path = "../../scriptlive" }
 scriptreplay = { path = "../../scriptreplay" }
@@ -293,9 +297,13 @@ sort = { path = "../../sort" }
 split = { path = "../../split" }
 ss = { path = "../../ss" }
 stat = { path = "../../stat" }
+stdbuf = { path = "../../stdbuf" }
 strings = { path = "../../strings" }
 strip = { path = "../../strip" }
 stty = { path = "../../stty" }
+su = { path = "../../su" }
+sudo = { path = "../../sudo" }
+sulogin = { path = "../../sulogin" }
 sum = { path = "../../sum" }
 sync = { path = "../../sync" }
 sysctl = { path = "../../sysctl" }
@@ -356,6 +364,8 @@ vi = { path = "../../vi" }
 view = { path = "../../view" }
 vigr = { path = "../../vigr" }
 vipw = { path = "../../vipw" }
+visudo = { path = "../../visudo" }
+vlock = { path = "../../vlock" }
 vmstat = { path = "../../vmstat" }
 w = { path = "../../w" }
 wall = { path = "../../wall" }
@@ -434,14 +444,12 @@ sadf = { path = "../../sadf" }
 sar = { path = "../../sar" }
 shutdown = { path = "../../shutdown" }
 start-stop-daemon = { path = "../../start-stop-daemon" }
-stdbuf = { path = "../../stdbuf" }
 switch_root = { path = "../../switch_root" }
 telinit = { path = "../../telinit" }
 watchdog = { path = "../../watchdog" }
 
 [target.'cfg(any(target_os = "linux", target_os = "breenix"))'.dev-dependencies]
 adjtimex = { path = "../../adjtimex" }
-agetty = { path = "../../agetty" }
 bbench = { path = "../../bbench" }
 beep = { path = "../../beep" }
 blockdev = { path = "../../blockdev" }
@@ -461,7 +469,6 @@ fgconsole = { path = "../../fgconsole" }
 findfs = { path = "../../findfs" }
 findmnt = { path = "../../findmnt" }
 ftpd = { path = "../../ftpd" }
-getty = { path = "../../getty" }
 halt = { path = "../../halt" }
 hwclock = { path = "../../hwclock" }
 init = { path = "../../init" }
@@ -475,7 +482,6 @@ last = { path = "../../last" }
 lastb = { path = "../../lastb" }
 lastlog = { path = "../../lastlog" }
 loadkeys = { path = "../../loadkeys" }
-login = { path = "../../login" }
 lsblk = { path = "../../lsblk" }
 lsclocks = { path = "../../lsclocks" }
 lsfd = { path = "../../lsfd" }
@@ -493,7 +499,6 @@ poweroff = { path = "../../poweroff" }
 prlimit = { path = "../../prlimit" }
 reboot = { path = "../../reboot" }
 runlevel = { path = "../../runlevel" }
-runuser = { path = "../../runuser" }
 sa1 = { path = "../../sa1" }
 sa2 = { path = "../../sa2" }
 sadc = { path = "../../sadc" }
@@ -506,16 +511,9 @@ setlogcons = { path = "../../setlogcons" }
 showkey = { path = "../../showkey" }
 shutdown = { path = "../../shutdown" }
 start-stop-daemon = { path = "../../start-stop-daemon" }
-stdbuf = { path = "../../stdbuf" }
-su = { path = "../../su" }
-sudo = { path = "../../sudo" }
-sulogin = { path = "../../sulogin" }
 switch_root = { path = "../../switch_root" }
 taskset = { path = "../../taskset" }
 telinit = { path = "../../telinit" }
 telnetd = { path = "../../telnetd" }
-top = { path = "../../top" }
 umount = { path = "../../umount" }
-visudo = { path = "../../visudo" }
-vlock = { path = "../../vlock" }
 watchdog = { path = "../../watchdog" }

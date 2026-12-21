@@ -87,9 +87,7 @@ and syncs the Rust fork and its pinned LLVM gitlink. It checks
 the retained compiler inputs, runs the C++ and LLVM producers in sequence when
 their builds are missing, and links the image fixtures. It also produces the
 E6 sysroots and runtimes, both toolchain bundles, the KD archive, the hosted
-link probes, the ARM64 libc BusyBox fixture and the Mac self-host receipts.
-The BusyBox fixture uses `scripts/build-libc-busybox.sh --arch aarch64`
-with the ARM64 libc archive. The Python group verifies the
+link probes and the Mac self-host receipts. The Python group verifies the
 fork and reads the staging manifests for the current commit. Missing
 manifests fail and name the staging command.
 

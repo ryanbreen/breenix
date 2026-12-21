@@ -59,10 +59,12 @@ pub fn read_password(fd: BorrowedFd<'_>, prompt: &str) -> Result<Secret, String>
     use crate::terminal::{lflag, TCSAFLUSH, TCSANOW};
     let failed = |e: io::Error| format!("terminal: {e}");
     let saved = crate::terminal_attributes(fd).map_err(failed)?;
+    // Copy the descriptor before echo goes off, so no failure after that
+    // returns with it off.
+    let mut file = File::from(fd.try_clone_to_owned().map_err(|e| e.to_string())?);
     let mut hidden = saved;
     hidden.c_lflag &= !(lflag::ECHO | lflag::ECHONL);
     crate::set_terminal_attributes(fd, TCSAFLUSH, &hidden).map_err(failed)?;
-    let mut file = File::from(fd.try_clone_to_owned().map_err(|e| e.to_string())?);
     let _ = file.write_all(prompt.as_bytes());
     // The whole buffer exists up front: growing it would leave a copy of the
     // password in freed memory.
@@ -86,7 +88,7 @@ pub fn read_password(fd: BorrowedFd<'_>, prompt: &str) -> Result<Secret, String>
 }
 
 /// Make the terminal on `fd` the caller's controlling terminal (TIOCSCTTY).
-/// The caller leads a session that has none.
+/// The caller leads a session without a controlling terminal.
 pub fn set_controlling_terminal(fd: BorrowedFd<'_>) -> io::Result<()> {
     imp::set_controlling_terminal(fd.as_raw_fd())
 }
@@ -101,7 +103,7 @@ pub fn set_foreground_group(fd: BorrowedFd<'_>, group: i32) -> io::Result<()> {
     imp::set_foreground_group(fd.as_raw_fd(), group)
 }
 
-/// Revoke the controlling terminal from every open file description on it,
+/// Revoke the controlling terminal from each open file description on it,
 /// the caller's own included (vhangup). Root only. A host without the call
 /// reports `Unsupported`.
 pub fn hang_up() -> io::Result<()> {
@@ -110,7 +112,7 @@ pub fn hang_up() -> io::Result<()> {
 
 /// Breenix's console input-provenance report: begin a window (0), report a
 /// refused authentication (1), or an accepted one (2). Only Breenix's console
-/// has it; elsewhere there is nothing to report.
+/// has it; elsewhere the call does no work.
 pub fn console_input_proof(fd: BorrowedFd<'_>, action: i32) -> io::Result<()> {
     imp::console_input_proof(fd.as_raw_fd(), action)
 }
@@ -141,7 +143,7 @@ pub fn wait_ready(fds: &mut [Ready<'_>], timeout: Option<Duration>) -> io::Resul
     imp::wait_ready(fds, timeout)
 }
 
-/// Close every descriptor from `lowest` up, so that a command gets only the
+/// Close each open descriptor from `lowest` up, so that a command gets only the
 /// standard streams.
 pub fn close_from(lowest: u32) -> io::Result<()> {
     imp::close_from(lowest)
@@ -211,7 +213,7 @@ mod imp {
             shell: String::new(),
             groups: list.to_vec(),
         };
-        // libbreenix reads every ID back and refuses a regained uid 0 itself.
+        // libbreenix reads each ID back and refuses a regained uid 0 itself.
         session::take_identity(&account).map_err(io::Error::other)
     }
     pub fn ids_are(_: u32, _: u32) -> bool {
@@ -307,7 +309,7 @@ mod imp {
         fn setgid(gid: u32) -> i32;
     }
 
-    /// struct pollfd from poll(2), the same on every host here.
+    /// struct pollfd from poll(2), one layout on the hosts this file builds for.
     #[repr(C)]
     struct PollFd {
         fd: i32,
@@ -483,7 +485,7 @@ mod imp {
             .filter(|&fd: &i32| fd >= lowest as i32)
             .collect();
         for fd in open {
-            // SAFETY: nothing in this process uses these descriptors after
+            // SAFETY: no code in this process uses these descriptors after
             // this point; the listing's own descriptor is already closed,
             // so its EBADF is ignored.
             unsafe { close(fd) };

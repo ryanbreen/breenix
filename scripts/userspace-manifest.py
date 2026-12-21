@@ -36,11 +36,9 @@ ROOT = Path(__file__).resolve().parent.parent
 MANIFEST = '.userspace-manifest.json'
 # Ignored by git, but still inputs of the build.
 LOCKFILES = ('userspace/programs/Cargo.lock', 'libs/libbreenix-libc/Cargo.lock')
-# The build of C programs against Breenix's own C library (libc suite, BusyBox).
-C_BUILD = ('scripts/breenix-cc', 'scripts/libc-symbol-audit.py', 'scripts/libc-clean-archive.py', 'scripts/build-libc-busybox.sh',
-           'vendor/busybox/breenix-libc.config', 'vendor/busybox/busybox-1.37.0.tar.bz2',
-           'x86_64-breenix-c.json', 'vendor/busybox/patches',
-           'vendor/busybox/required-applets', 'scripts/install-libc-busybox.sh')
+# The build of C programs against Breenix's own C library (the libc suite and utilities).
+C_BUILD = ('scripts/breenix-cc', 'scripts/libc-symbol-audit.py', 'scripts/libc-clean-archive.py',
+           'x86_64-breenix-c.json')
 E6_TARGETS = 'toolchain/targets/e6'
 
 
@@ -64,7 +62,7 @@ def fingerprint(arch):
     result = hashlib.sha256(f'breenix-userspace-v1\0{arch}\0'.encode())
     for name in sorted(names):
         path = ROOT / name
-        if name.endswith('.elf') or Path(name).name in (MANIFEST, 'libc-busybox.links') or not path.is_file():
+        if name.endswith('.elf') or Path(name).name == MANIFEST or not path.is_file():
             continue
         result.update(name.encode() + b'\0' + path.read_bytes() + b'\0')
     return result.hexdigest()
@@ -72,7 +70,7 @@ def fingerprint(arch):
 
 def inventory(arch):
     directory = elf_dir(arch)
-    inputs = sorted([*directory.glob('*.elf'), *directory.glob('libc-busybox.links')])
+    inputs = sorted(directory.glob('*.elf'))
     require_legacy(directory, *inputs)
     return {path.name: digest(path) for path in inputs}
 
@@ -82,7 +80,7 @@ def target_names(arch):
 
 
 def libc_archives(arch):
-    # Rust programs link the ordinary archive. x86 C programs and BusyBox link the C target's.
+    # Rust programs link the ordinary archive. x86 C programs link the C target's.
     return [f'libs/libbreenix-libc/target/{name}/release/libc.a'
             for name in [f'{arch}-breenix', *(['x86_64-breenix-c'] if arch == 'x86_64' else [])]]
 

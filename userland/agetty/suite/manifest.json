@@ -8,19 +8,75 @@
       "argv": [
         "--list-speeds"
       ],
-      "source": "gnu"
+      "source": "gnu",
+      "env": {
+        "BTEST_ROOT": "1"
+      }
     },
     {
       "id": "no-line",
       "argv": [],
-      "source": "gnu"
+      "source": "gnu",
+      "env": {
+        "BTEST_ROOT": "1"
+      }
     },
     {
       "id": "unknown-option",
       "argv": [
         "--bad"
       ],
-      "source": "gnu"
+      "source": "gnu",
+      "env": {
+        "BTEST_ROOT": "1"
+      }
+    },
+    {
+      "id": "show-issue",
+      "argv": ["--show-issue", "--issue-file", "issue"],
+      "source": "gnu",
+      "fixture": "issue",
+      "env": {"BTEST_ROOT": "1", "TERM": "xterm"},
+      "steps": [{"exit": true, "output": true}]
+    },
+    {
+      "id": "show-issue-empty",
+      "argv": ["--show-issue", "--issue-file", "empty"],
+      "source": "gnu",
+      "fixture": "issue",
+      "env": {"BTEST_ROOT": "1", "TERM": "xterm"},
+      "steps": [{"exit": true, "output": true}]
+    },
+    {
+      "id": "autologin",
+      "argv": [
+        "-8",
+        "-L",
+        "-J",
+        "-i",
+        "-n",
+        "-a",
+        "root",
+        "-l",
+        "/bin/echo",
+        "-"
+      ],
+      "source": "gnu",
+      "env": {
+        "BTEST_ROOT": "1",
+        "TERM": "xterm"
+      },
+      "steps": [
+        {
+          "wait": "-f -- root",
+          "row": 3,
+          "col": 1
+        },
+        {
+          "exit": true,
+          "terminal_only": true
+        }
+      ]
     }
   ],
   "provenance": "Cases that need a terminal line run in the console suite and in bu-login/tests/sessions.py."

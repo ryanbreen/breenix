@@ -23,8 +23,9 @@ pub struct Stamp {
 }
 
 fn now() -> io::Result<u64> {
-    let time = libbreenix::time::now_monotonic().map_err(|e| io::Error::other(e.to_string()))?;
-    Ok(time.tv_sec as u64 * 1_000_000_000 + time.tv_nsec as u64)
+    // CLOCK_MONOTONIC: the time since boot, which no caller can set.
+    let [[seconds, nanoseconds], _] = bu_sys::util::clock(1)?;
+    Ok(seconds as u64 * 1_000_000_000 + nanoseconds as u64)
 }
 
 fn all(uid: u32) -> PathBuf {

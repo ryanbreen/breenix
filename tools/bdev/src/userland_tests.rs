@@ -677,38 +677,118 @@ fn a_local_command_with_a_shipped_name_stays() {
 }
 
 #[test]
-fn a_whole_sync_takes_the_old_busybox_name_off_path() {
+fn a_whole_sync_takes_an_old_image_s_busybox_off_the_box() {
     let fixture = Fixture::new();
     let corpus = "usr/libexec/breenix/libc/bin";
     fs::create_dir_all(fixture.path("box").join(corpus)).unwrap();
-    // Images before psh was the shell had one file under these four names.
+    // Images before psh was the shell had one file under these six names.
     fixture.installed("bin/busybox", "box");
-    for name in ["bin/sh", "bin/ash", &format!("{corpus}/busybox")] {
+    let applets = ["busybox", "cat", "sh"].map(|name| format!("{corpus}/{name}"));
+    let shell_names = ["bin/sh", "bin/ash"].map(str::to_owned);
+    for name in shell_names.iter().chain(&applets) {
         let name = fixture.path("box").join(name);
         fs::hard_link(fixture.path("box/bin/busybox"), name).unwrap();
     }
+    // A file of the box's own in that directory is another file, and stays.
+    fixture.installed(&format!("{corpus}/notes"), "box");
     let wanted = Tree::from([
         ("/bin/sh".into(), link("../usr/bin/psh")),
         ("/bin/ash".into(), link("../usr/bin/psh")),
         fixture.built("usr/bin/psh", "psh", "755"),
-        fixture.built(&format!("{corpus}/busybox"), "box", "755"),
     ]);
     let paths = |only: &[String]| -> Vec<String> {
-        let live = fixture.with(|live| live.inventory(&candidates(&wanted)).unwrap());
+        let live = fixture.with(|live| live.survey(&wanted, only).unwrap());
         let changes = select(&wanted, &live, only, &Tree::new()).unwrap();
         changes.into_iter().map(|change| change.path).collect()
     };
     let shell = ["/bin/ash", "/bin/sh", "/usr/bin/psh"];
     assert_eq!(paths(&["sh".into(), "ash".into()]), shell);
+    let mut gone = vec!["/bin/busybox".to_owned()];
+    gone.extend(applets.iter().map(|name| format!("/{name}")));
     assert_eq!(paths(&[])[..3], shell);
-    assert_eq!(paths(&[])[3..], ["/bin/busybox"]);
+    assert_eq!(paths(&[])[3..], gone);
     let original = (fixture.contents(), fixture.inode("bin/sh"));
     install_and_roll_back(&fixture, &wanted, &[], None);
     assert_eq!((fixture.contents(), fixture.inode("bin/busybox")), original);
-    // A file of the box's own stays, even with the same text.
+    assert_eq!(fixture.inode(&applets[1]), original.1);
+    // Once the corpus is gone, /bin/busybox still goes, whatever file it is.
+    for name in &applets {
+        fs::remove_file(fixture.path("box").join(name)).unwrap();
+    }
     fs::remove_file(fixture.path("box/bin/busybox")).unwrap();
+    fixture.installed("bin/busybox", "another");
+    assert_eq!(paths(&[])[3..], ["/bin/busybox"]);
+    fs::remove_file(fixture.path("box/bin/busybox")).unwrap();
+    symlink("../usr/bin/psh", fixture.path("box/bin/busybox")).unwrap();
+    assert_eq!(paths(&[])[3..], ["/bin/busybox"]);
+    assert_eq!(paths(&["sh".into()]), shell[1..]);
+}
+
+#[test]
+fn a_whole_sync_takes_every_command_name_of_busybox_s_file() {
+    let fixture = Fixture::new();
     fixture.installed("bin/busybox", "box");
-    assert_eq!(paths(&[]), shell);
+    // Names of BusyBox's own file outside the old corpus: one the image installs
+    // elsewhere, one it has no file for, and a hidden one.
+    let names = ["usr/bin/ash", "usr/sbin/httpd", "sbin/.hidden"];
+    for name in names {
+        fs::hard_link(
+            fixture.path("box/bin/busybox"),
+            fixture.path("box").join(name),
+        )
+        .unwrap();
+    }
+    // The same bytes in another file are not BusyBox's file, and stay.
+    fixture.installed("usr/bin/copy", "box");
+    let wanted = Tree::from([
+        ("/bin/ash".into(), link("../usr/bin/psh")),
+        fixture.built("usr/bin/psh", "psh", "755"),
+    ]);
+    let original = fixture.contents();
+    let busybox = fixture.inode("bin/busybox");
+    fixture.with(|live| {
+        let paths = |only: &[String]| -> Vec<String> {
+            let found = live.survey(&wanted, only).unwrap();
+            let changes = select(&wanted, &found, only, &Tree::new()).unwrap();
+            changes.into_iter().map(|change| change.path).collect()
+        };
+        assert_eq!(paths(&["ash".into()]), ["/bin/ash", "/usr/bin/psh"]);
+        let everything = paths(&[]);
+        assert_eq!(
+            everything,
+            [
+                "/bin/ash",
+                "/usr/bin/psh",
+                "/bin/busybox",
+                "/sbin/.hidden",
+                "/usr/bin/ash",
+                "/usr/sbin/httpd"
+            ]
+        );
+        let found = live.survey(&wanted, &[]).unwrap();
+        let changes = select(&wanted, &found, &[], &Tree::new()).unwrap();
+        let (record, _) = live.record(&image("base")).unwrap();
+        live.install(
+            record,
+            sync("next", "base", &[], changes),
+            &fixture.path("built"),
+        )
+        .unwrap();
+    });
+    // No name in a command directory is BusyBox's file any more.
+    for directory in ["bin", "sbin", "usr/bin", "usr/sbin"] {
+        for entry in fs::read_dir(fixture.path("box").join(directory)).unwrap() {
+            let path = entry.unwrap().path();
+            let inode = path.symlink_metadata().unwrap().ino();
+            assert_ne!(inode, busybox, "{} is still BusyBox", path.display());
+        }
+    }
+    assert!(fixture.path("box/usr/bin/copy").exists());
+    fixture.with(|live| live.rollback(&image("base")).unwrap());
+    assert_eq!(fixture.contents(), original);
+    for name in names {
+        assert_eq!(fixture.inode(name), busybox);
+    }
 }
 
 #[test]
@@ -932,7 +1012,7 @@ fn a_file_is_not_put_over_a_directory() {
 fn install_and_roll_back(fixture: &Fixture, wanted: &Tree, only: &[&str], failing: Option<&str>) {
     let names: Vec<_> = only.iter().map(|name| name.to_string()).collect();
     fixture.with(|live| {
-        let found = live.inventory(&candidates(wanted)).unwrap();
+        let found = live.survey(wanted, &names).unwrap();
         let changes = select(wanted, &found, &names, &Tree::new()).unwrap();
         assert!(!changes.is_empty());
         let (record, _) = live.record(&image("base")).unwrap();

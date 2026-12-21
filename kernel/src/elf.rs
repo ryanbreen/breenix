@@ -578,7 +578,7 @@ fn load_segment_into_page_table(
         };
 
         // Limit copy to the remaining space in this page to prevent buffer overflow.
-        // Without this, non-page-aligned segments (e.g., BusyBox data at 0x4005ff78)
+        // Without this, non-page-aligned segments (e.g., a data segment at 0x4005ff78)
         // would write past the end of the physical frame, corrupting adjacent memory.
         let bytes_available_in_page = (4096 - page_offset) as u64;
         let copy_start_in_file = page_file_offset;

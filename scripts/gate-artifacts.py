@@ -41,13 +41,12 @@ def digest(path):
 def key(repo):
     result = hashlib.sha256(b'breenix-x86-userspace-v1\0')
     paths = subprocess.check_output(['git', '-C', str(repo), 'ls-files', '-z', '--',
-        'userspace', 'userland', 'libs', 'toolchain/corpus/cases', 'fonts', 'vendor/busybox', 'xtask',
-        'rust-fork.toml', 'scripts/rust-fork.sh', 'scripts/gate-artifacts.py', 'scripts/create_ext2_disk.sh', 'scripts/install-libc-busybox.sh',
+        'userspace', 'userland', 'libs', 'toolchain/corpus/cases', 'fonts', 'xtask',
+        'rust-fork.toml', 'scripts/rust-fork.sh', 'scripts/gate-artifacts.py', 'scripts/create_ext2_disk.sh',
         'scripts/install-layout.sh', 'scripts/check-layout.py', 'scripts/userland_programs.py',
         '.cargo', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'x86_64-breenix.json',
         'x86_64-breenix-c.json', 'x86_64-breenix-hosted.json', 'toolchain/targets/e6', 'scripts/breenix-cc', 'scripts/libc-symbol-audit.py',
-        'scripts/libc-clean-archive.py',
-        'scripts/build-libc-busybox.sh', *CONSOLE_PICTURE_SOURCES]).split(b'\0')
+        'scripts/libc-clean-archive.py', *CONSOLE_PICTURE_SOURCES]).split(b'\0')
     for name in sorted(filter(None, paths)):
         path = repo / os.fsdecode(name)
         result.update(name + b'\0' + path.read_bytes() + b'\0')
@@ -199,8 +198,7 @@ fi
             command = [str(repo / 'userspace/programs/build.sh')]
         checked(command, repo, logs / f'{label}-userspace.log')
     with tree_cache.timing('disk-repack', f'build={label}'):
-        # The preceding standalone build installed these ELFs, libc-busybox.elf
-        # included, and create_ext2_disk.sh links BusyBox; pack them unchanged.
+        # The preceding standalone build installed these ELFs; pack them unchanged.
         checked(['cargo', 'run', '-p', 'xtask', '--', 'create-test-disk'], repo,
                 logs / f'{label}-test-disk.log', userspace_prebuilt=True)
         # Root contents, including inline boot scripts and layout helpers, belong
@@ -212,7 +210,7 @@ fi
 
 
 def artifacts(repo):
-    return sorted((repo / 'userspace/programs').glob('*.elf')) + sorted((repo / 'userspace/programs').glob('libc-busybox.links')) + [repo / 'target/test_binaries.img', repo / 'testdata/ext2.img']
+    return sorted((repo / 'userspace/programs').glob('*.elf')) + [repo / 'target/test_binaries.img', repo / 'testdata/ext2.img']
 
 
 def inventory(directory):
@@ -221,7 +219,7 @@ def inventory(directory):
 
 def install(entry, repo, manifest):
     # Remove leftovers first; deletions in build.sh must retire stale binaries.
-    for path in list((repo / 'userspace/programs').glob('*.elf')) + list((repo / 'userspace/programs').glob('libc-busybox.links')):
+    for path in (repo / 'userspace/programs').glob('*.elf'):
         if str(path.relative_to(repo)) not in manifest:
             path.unlink()
     for name in manifest:

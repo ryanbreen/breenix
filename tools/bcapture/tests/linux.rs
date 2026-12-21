@@ -93,3 +93,39 @@ fn recapture_keeps_manual_records_and_drops_stale_ones() {
     assert!(rest.starts_with("plain\tsha256:"), "{record}");
     assert_eq!(rest.lines().count(), 1, "{record}");
 }
+
+// btest runs a BTEST_UNPRIVILEGED case as an ordinary account and a
+// BTEST_ACCOUNTS case with the fixture's account files. The reference gets
+// the same: id reports a non-root user, and then the fixture's name for
+// user 0.
+#[test]
+fn account_keys_reach_the_linux_reference() {
+    let suite = tempfile::tempdir().unwrap();
+    fs::create_dir(suite.path().join("fixtures")).unwrap();
+    fs::write(
+        suite.path().join("fixtures/accounts.json"),
+        r#"{"entries":[{"kind":"directory","path":"etc"},
+        {"kind":"file","path":"etc/passwd","text":"wonder:x:0:0::/:/bin/sh\n"},
+        {"kind":"file","path":"etc/group","text":"land:x:0:\n"},
+        {"kind":"file","path":"etc/shadow","mode":"0600","text":"wonder:*:20000::::::\n"}]}"#,
+    )
+    .unwrap();
+    fs::write(
+        suite.path().join("manifest.json"),
+        r#"{"format":1,"program":"id","binary":"id","cases":[
+        {"id":"unprivileged","source":"gnu","argv":["-u"],
+         "env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+        {"id":"accounts","source":"gnu","argv":["-un"],"fixture":"accounts",
+         "env":{"BTEST_ROOT":"1","BTEST_ACCOUNTS":"1"}}]}"#,
+    )
+    .unwrap();
+    assert!(Command::new(env!("CARGO_BIN_EXE_bcapture"))
+        .arg("--linux")
+        .arg(suite.path())
+        .status()
+        .unwrap()
+        .success());
+    let golden = suite.path().join("golden");
+    assert_eq!(fs::read_to_string(golden.join("unprivileged.out")).unwrap(), "65534\n");
+    assert_eq!(fs::read_to_string(golden.join("accounts.out")).unwrap(), "wonder\n");
+}

@@ -8,14 +8,30 @@ pub mod getty;
 pub mod input;
 mod issue;
 pub mod launch;
+pub mod session;
 pub mod login;
 mod proxy;
 pub mod su;
 pub mod sulogin;
 pub mod vlock;
 
+/// termios(3) flags that bu_sys::terminal does not name, in the Linux layout
+/// that Breenix shares and the BSD layout of macOS and FreeBSD.
+#[cfg(any(target_os = "linux", target_os = "breenix"))]
+mod tflag {
+    pub const IXOFF: u32 = 0x1000;
+    pub const ECHOKE: u32 = 0x800;
+    pub const HUPCL: u32 = 0x400;
+}
+#[cfg(not(any(target_os = "linux", target_os = "breenix")))]
+mod tflag {
+    pub const IXOFF: u32 = 0x400;
+    pub const ECHOKE: u32 = 1;
+    pub const HUPCL: u32 = 0x4000;
+}
+
 use bu_opt::{Parsed, Spec};
-use libbreenix::accounts::{self, session};
+use bu_accounts as accounts;
 use std::{
     ffi::{OsStr, OsString},
     io::{self, Read, Write},
@@ -102,7 +118,7 @@ fn log(
 ) -> accounts::Result<()> {
     accounts::log(
         root(),
-        &session::Record {
+        &accounts::session::Record {
             program,
             user,
             target,
@@ -127,14 +143,11 @@ fn renew(
     account: &accounts::Account,
     old: &session::Secret,
 ) -> Result<(), input::Stop> {
-    let mut first = input.secret(b"New password: ")?;
+    let first = input.secret(b"New password: ")?;
     if first.0 != input.secret(b"Retype new password: ")?.0 {
         return Err(input::Stop::Failed("the passwords do not match".into()));
     }
-    // bu-shadow takes the portable secret; both copies are wiped on drop.
-    use bu_sys::accounts::session::Secret;
-    let (old, new) = (Secret(old.0.clone()), Secret(std::mem::take(&mut first.0)));
-    bu_shadow::renew(&account.name, &old, &new).map_err(input::Stop::Failed)
+    bu_shadow::renew(&account.name, old, &first).map_err(input::Stop::Failed)
 }
 
 fn bytes(text: &OsStr) -> &[u8] {

@@ -1,6 +1,6 @@
 //! Reading the policy files: whom they may belong to, and includes.
 use super::{parse::parse, rules::Spec, Defaults, Error, Policy};
-use libbreenix::accounts::policy;
+use bu_accounts::policy;
 use std::{
     ffi::OsString,
     fs, io,

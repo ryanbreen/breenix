@@ -33,8 +33,9 @@ use libbreenix::Errno;
 use std::ffi::CString;
 use std::os::unix::fs::PermissionsExt;
 
-#[path = "suite_support/under_test.rs"]
-pub mod under_test;
+/// The shell the shell cases run, and the PATH each case runs with.
+const SHELL: &str = "/bin/sh";
+const SEARCH_PATH: &str = "/bin:/usr/bin";
 
 /// How much of the case's limit is kept back for killing and reporting a program that hangs.
 const RESERVE_MS: u64 = 1500;
@@ -1333,18 +1334,8 @@ fn proc_getconf_names() -> CaseResult {
 }
 
 fn proc_command_v() -> CaseResult {
-    let paths = under_test::Paths::load_for_fixture(
-        under_test::RECORD.as_ref(), under_test::FIXTURE.as_ref(), under_test::Suite::Utilities,
-    )?;
-    let expected = if paths.selected {
-        let sh = on_path("sh", &paths.path)
-            .ok_or_else(|| format!("{}: sh is not on PATH {}", under_test::RECORD, paths.path))?;
-        format!("{sh}\ncd\nf\nnone\n")
-    } else {
-        String::from("/bin/sh\ncd\nf\nnone\n")
-    };
     sh("command -v sh; command -v cd; f() { :; }; command -v f; command -v nonexistent_zz || echo none")
-        .expect_with_paths(&paths, &expected, 0, Empty)
+        .expect("/bin/sh\ncd\nf\nnone\n", 0, Empty)
 }
 
 fn proc_time() -> CaseResult {
@@ -1884,25 +1875,18 @@ impl Run {
     /// Pass when the program exits with `status` (or any non-zero status for NONZERO),
     /// prints exactly `stdout`, and writes to stderr exactly when `stderr` says so.
     fn expect(self, stdout: &str, status: i32, stderr: Stderr) -> CaseResult {
-        let paths = under_test::Paths::load_for_fixture(
-            under_test::RECORD.as_ref(), under_test::FIXTURE.as_ref(), under_test::Suite::Utilities,
-        )?;
-        self.expect_with_paths(&paths, stdout, status, stderr)
-    }
-
-    fn expect_with_paths(self, paths: &under_test::Paths, stdout: &str, status: i32, stderr: Stderr) -> CaseResult {
         let missing: Vec<&str> = self.needs.iter().copied()
-            .filter(|name| on_path(name, &paths.path).is_none()).collect();
-        if self.shell && !paths.selected && fs::access(paths.sh.as_bytes(), fs::X_OK).is_err() {
-            return fail(format!("{} is not installed", paths.sh));
+            .filter(|name| on_path(name, SEARCH_PATH).is_none()).collect();
+        if self.shell && fs::access(SHELL.as_bytes(), fs::X_OK).is_err() {
+            return fail(format!("{SHELL} is not installed"));
         }
         if !missing.is_empty() {
-            return fail(format!("not on PATH {}: {}", paths.path, missing.join(", ")));
+            return fail(format!("not on PATH {SEARCH_PATH}: {}", missing.join(", ")));
         }
-        let path = if self.shell || (paths.selected && self.argv[0] == "sh") {
-            paths.sh.to_string()
+        let path = if self.shell {
+            SHELL.to_string()
         } else {
-            on_path(self.argv[0], &paths.path).unwrap_or_default()
+            on_path(self.argv[0], SEARCH_PATH).unwrap_or_default()
         };
         let scratch = Scratch::new()?;
         for dir in &self.dirs {
@@ -1920,7 +1904,7 @@ impl Run {
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(*mode))
                 .map_err(|e| format!("could not set the mode of {path}: {e}"))?;
         }
-        let path_env = format!("PATH={}", paths.path);
+        let path_env = format!("PATH={SEARCH_PATH}");
         let ran = run(&path, &self.argv, &scratch.dir, self.input.as_bytes(), &[&path_env, "HOME=/tmp"])?;
         let status_ok = match status {
             NONZERO => process::wifexited(ran.status) && process::wexitstatus(ran.status) != 0,

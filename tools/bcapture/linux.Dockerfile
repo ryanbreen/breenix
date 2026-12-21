@@ -47,3 +47,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends attr \
 # Disk maintenance tools and the stream relay.
 RUN apt-get update && apt-get install -y --no-install-recommends logsave socat \
     && rm -rf /var/lib/apt/lists/*
+
+# The privilege commands: sudo and visudo, and the console lock.
+RUN apt-get update && apt-get install -y --no-install-recommends sudo vlock \
+    && dpkg-query -W -f='${Package}\t${Version}\n' sudo vlock >> /usr/share/bcapture-versions \
+    && rm -rf /var/lib/apt/lists/*

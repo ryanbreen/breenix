@@ -155,7 +155,7 @@ impl Options {
                 Some("-O2") => options.optimize = true,
                 Some("-ffunction-sections") => options.function_sections = true,
                 Some("-fno-function-sections") => options.function_sections = false,
-                // Exact spellings from the staged BusyBox command receipts.
+                // Exact spellings of the Kbuild-style options the ledger lists.
                 // The scope and effects of these no-ops are in the spec ledger.
                 Some(
                     "-Wshadow"

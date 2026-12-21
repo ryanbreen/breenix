@@ -12,16 +12,12 @@ ROOT = Path(__file__).resolve().parents[1]
 def suite_deadlines(suites, arch):
     runner = (ROOT / "libs/libbreenix/src/suite.rs").read_text()
     default = int(re.search(r"DEFAULT_CASE_LIMIT_MS: u64 = ([\d_]+);", runner)[1].replace("_", ""))
-    names = ["NAMED_CASE_ALLOWANCES"]
-    if arch == "aarch64":
-        names.insert(0, "ARM_BUSYBOX_CASE_ALLOWANCES")
-    elif arch != "x86_64":
+    if arch not in ("aarch64", "x86_64"):
         raise ValueError(f"unknown architecture {arch}")
     allowances = {}
-    for name in names:
-        table = runner.split("pub const " + name, 1)[1].split("];", 1)[0]
-        for suite, case, ms in re.findall(r'\("([^\"]+)", "([^\"]+)", ([\d_]+)\)', table):
-            allowances.setdefault((suite, case), int(ms.replace("_", "")))
+    table = runner.split("pub const NAMED_CASE_ALLOWANCES", 1)[1].split("];", 1)[0]
+    for suite, case, ms in re.findall(r'\("([^\"]+)", "([^\"]+)", ([\d_]+)\)', table):
+        allowances.setdefault((suite, case), int(ms.replace("_", "")))
     result = {}
     for suite in suites:
         manifest = json.loads((ROOT / "docs/suites" / f"{suite}.json").read_text())

@@ -2,6 +2,7 @@
 addgroup
 addr2line
 adduser
+agetty
 anacron
 ar
 arch
@@ -110,6 +111,7 @@ getent
 getfattr
 getopt
 gettext
+getty
 gpasswd
 grep
 groupadd
@@ -156,6 +158,7 @@ locale
 localedef
 locate
 logger
+login
 logname
 logrotate
 logsave
@@ -248,6 +251,7 @@ rmdir
 rnano
 route
 run-parts
+runuser
 script
 scriptlive
 scriptreplay
@@ -282,6 +286,9 @@ stdbuf
 strings
 strip
 stty
+su
+sudo
+sulogin
 sum
 sync
 sysctl
@@ -342,6 +349,8 @@ vi
 view
 vigr
 vipw
+visudo
+vlock
 vmstat
 w
 wall
@@ -414,6 +423,7 @@ crates/bu-inet
 crates/bu-io
 crates/bu-lines
 crates/bu-locale
+crates/bu-login
 crates/bu-lzo
 crates/bu-lzw
 crates/bu-magic
@@ -433,6 +443,7 @@ crates/bu-roff
 crates/bu-run
 crates/bu-screen
 crates/bu-shadow
+crates/bu-sudoers
 crates/bu-sys
 crates/bu-syslog
 crates/bu-telnet

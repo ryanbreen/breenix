@@ -278,9 +278,7 @@ lowering in 25.7b3. AArch64 aggregates, variadics, binary128 and C TLS follow in
 
 ## bcc 25.11b Kbuild driver flags
 
-The staged command spellings are recorded by kind in
-[`busybox-c-inventory.json`](busybox-c-inventory.json). bcc accepts the
-listed spellings for this workload and rejects unrecognized options.
+bcc accepts the spellings listed below and rejects unrecognized options.
 
 | Options | bcc behavior | GCC 16.2.0 option page |
 | --- | --- | --- |
@@ -336,7 +334,7 @@ lane operations and intrinsics are outside this subset.
 | Suffix inference | POSIX.1-2024 make, “Inference Rules” and “Default Rules”. `.SUFFIXES` appends to or clears the ordered search list. The built-in rules cover `.c`, `.sh`, `.c.o`, `.y.o`, `.l.o`, `.y.c` and `.l.c`. The 25.6c `.c.a` rule compiles the member's `.c` source, inserts the object into the archive, then removes the standalone object. XSI/SCCS rules are outside the serial subset. Breenix adds `.s.o` with overrideable `AS` and `ASFLAGS`. |
 | Special targets | POSIX.1-2024 make, “Target Rules”. `.PHONY` opts targets into a rebuild on each invocation, `.DEFAULT` supplies a fallback recipe, and `.IGNORE` and `.SILENT` scope recipe error handling and echo. `.POSIX` declares the serial semantics bmake uses by default. `.PRECIOUS` preserves output when a recipe shell reports an interruption. |
 | Recipe options | POSIX.1-2024 make, “Options”, “Makefile Execution” and “Exit Status”. `-n` prints pending recipes, with the `+` prefix still forcing execution. `-k` skips dependents of failures and attempts independent work before returning 2. `-i` continues after command errors and `-s` suppresses recipe echo. |
-| Kbuild source inventory | GNU make 4.4.1 manual §§3.1–3.3 (lines, comments and includes), 4.8 and 4.11 (special targets and static patterns), 5.1 and 5.4.1 (recipes and `.WAIT`), 6.2 and 6.5–6.13 (assignments and variable definition context), 7.2 (conditionals), 8.1–8.15 (functions), 10.5 (implicit patterns) and 12.2.1 (loading). `bmake --inventory -f FILE` reports source occurrences. `scripts/toolchain-kbuild-inventory.py` reads the pinned patch and config digests from the C inventory and runs a separate `-n` probe. |
+| Kbuild source inventory | GNU make 4.4.1 manual §§3.1–3.3 (lines, comments and includes), 4.8 and 4.11 (special targets and static patterns), 5.1 and 5.4.1 (recipes and `.WAIT`), 6.2 and 6.5–6.13 (assignments and variable definition context), 7.2 (conditionals), 8.1–8.15 (functions), 10.5 (implicit patterns) and 12.2.1 (loading). `bmake --inventory -f FILE` reports source occurrences. |
 
 Ordinary makefiles default to `CC=cc` and empty `CFLAGS` so the built-in C
 rules use the compiler shipped in the bundle. A leading `.POSIX:` selects

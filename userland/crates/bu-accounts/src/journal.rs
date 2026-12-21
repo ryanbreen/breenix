@@ -486,12 +486,12 @@ pub fn read(root: &Path, name: &str, mode: u32) -> Result<Option<Vec<u8>>> {
         Err(e) => return Err(failure(e)),
     };
     let uid = bu_sys::user_ids().1;
-    if !m.is_file()
-        || m.uid() != uid
-        || (uid == 0 && m.gid() != 0)
-        || m.nlink() != 1
-        || m.mode() & 0o7777 != mode
-    {
+    let exact = m.is_file()
+        && m.uid() == uid
+        && (uid != 0 || m.gid() == 0)
+        && m.nlink() == 1
+        && m.mode() & 0o7777 == mode;
+    if !exact && !crate::store::readable_secret(name, mode, &m, uid) {
         return Err(format!(
             "unsafe {name} ownership, type, link count, or mode"
         ));
