@@ -54,6 +54,10 @@ impl Outer {
 
     pub fn relay(self, mut master: File, child: i32) -> io::Result<End> {
         if let Some(mut raw) = self.saved {
+            // The BSD backends report a failed conversion; the others cannot fail.
+            #[cfg(any(target_os = "macos", target_os = "freebsd"))]
+            bu_sys::terminal::cfmakeraw(&mut raw)?;
+            #[cfg(not(any(target_os = "macos", target_os = "freebsd")))]
             bu_sys::terminal::cfmakeraw(&mut raw);
             bu_sys::set_terminal_attributes(io::stdin().as_fd(), TCSANOW, &raw)?;
         }

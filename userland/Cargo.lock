@@ -1160,8 +1160,8 @@ dependencies = [
 name = "bu-sudoers"
 version = "0.1.0"
 dependencies = [
+ "bu-accounts",
  "bu-walk",
- "libbreenix",
 ]
 
 [[package]]
@@ -4854,6 +4854,7 @@ dependencies = [
 name = "sudo"
 version = "0.1.1"
 dependencies = [
+ "bu-accounts",
  "bu-diag",
  "bu-io",
  "bu-login",
@@ -4861,7 +4862,6 @@ dependencies = [
  "bu-proc",
  "bu-sudoers",
  "bu-sys",
- "libbreenix",
 ]
 
 [[package]]
@@ -5495,13 +5495,13 @@ dependencies = [
 name = "visudo"
 version = "0.1.1"
 dependencies = [
+ "bu-accounts",
  "bu-diag",
  "bu-io",
  "bu-login",
  "bu-opt",
  "bu-sudoers",
  "bu-sys",
- "libbreenix",
 ]
 
 [[package]]

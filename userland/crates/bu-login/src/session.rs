@@ -160,7 +160,7 @@ pub fn inspect(root: &Path, name: &str) -> Result<Status> {
     let account = db.account(name).ok_or("unknown or malformed account")?;
     let shadow = db.shadow(name).ok_or("no usable shadow entry")?;
     let today = today();
-    let shell_listed = shells(root).iter().any(|shell| *shell == account.shell);
+    let shell_listed = shells(root).contains(&account.shell);
     Ok(Status {
         expired: shadow.expired(today),
         shell_listed,
