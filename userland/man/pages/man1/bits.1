@@ -1,0 +1,24 @@
+.TH BITS 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+bits \- combine bit lists and masks
+.SH SYNOPSIS
+.B bits [\-blgm] [\-w WIDTH] [SET]...
+.SH DESCRIPTION
+Write the union of decimal ranges and hexadecimal masks.
+Prefix a set with &, ^, or ~ to intersect, toggle, or clear its bits.
+With no sets, read one per input line.
+Select binary (\-b), grouped hex (\-g), ranges (\-l), or hex (\-m).
+The width defaults to 8192 and cannot exceed 131072.
+The reference release rejects \-e and \-f.
+.SH OPTIONS
+.nf
+\-b, \-\-binary
+\-g, \-\-grouped\-mask
+\-e, \-\-expand
+\-l, \-\-list
+\-m, \-\-mask
+\-w ARG, \-\-width ARG
+\-f, \-\-fail\-width
+\-h, \-\-help
+\-V, \-\-version
+.fi

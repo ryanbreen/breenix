@@ -1,0 +1,26 @@
+{
+  "format": 1,
+  "program": "switch_root",
+  "binary": "switch_root",
+  "cases": [
+    {
+      "id": "usage",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "help",
+      "argv": [
+        "-h"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "version",
+      "argv": [
+        "-V"
+      ],
+      "source": "manual"
+    }
+  ]
+}

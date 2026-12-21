@@ -48,6 +48,12 @@ tzselect = { path = "../../tzselect" }
 getfattr = { path = "../../getfattr" }
 setfattr = { path = "../../setfattr" }
 attr = { path = "../../attr" }
+bits = { path = "../../bits" }
+hardlink = { path = "../../hardlink" }
+isosize = { path = "../../isosize" }
+lessecho = { path = "../../lessecho" }
+red = { path = "../../red" }
+setpgid = { path = "../../setpgid" }
 anacron = { path = "../../anacron" }
 clockdiff = { path = "../../clockdiff" }
 cronnext = { path = "../../cronnext" }
@@ -341,6 +347,11 @@ znew = { path = "../../znew" }
 
 # The guest keeps these commands in bu as well as in standalone binaries.
 [target.'cfg(target_os = "breenix")'.dependencies]
+fadvise = { path = "../../fadvise" }
+ipcmk = { path = "../../ipcmk" }
+lsclocks = { path = "../../lsclocks" }
+prlimit = { path = "../../prlimit" }
+switch_root = { path = "../../switch_root" }
 telinit = { path = "../../telinit" }
 cron = { path = "../../cron" }
 ntpd = { path = "../../ntpd" }

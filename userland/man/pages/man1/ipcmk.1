@@ -1,0 +1,25 @@
+.TH IPCMK 1 "December 2026" "Breenix Wonderland" "User Commands"
+.SH NAME
+ipcmk \- create interprocess communication objects
+.SH SYNOPSIS
+.B ipcmk [\-M SIZE] [\-Q] [\-S COUNT] [\-p MODE]
+.SH DESCRIPTION
+Request a shared memory segment (\-M), a message queue (\-Q), or a semaphore set (\-S).
+Use octal permissions with \-p.
+The default is 0644.
+Named POSIX objects (\-m, \-q, and \-s) require \-n NAME.
+Objects outlive this command.
+Remove unneeded ones with ipcrm.
+.SH OPTIONS
+.nf
+\-M ARG, \-\-shmem ARG
+\-m ARG, \-\-posix\-shmem ARG
+\-Q, \-\-queue
+\-q, \-\-posix\-mqueue
+\-S ARG, \-\-semaphore ARG
+\-s, \-\-posix\-semaphore
+\-n ARG, \-\-name ARG
+\-p ARG, \-\-mode ARG
+\-h, \-\-help
+\-V, \-\-version
+.fi
