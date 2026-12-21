@@ -985,15 +985,13 @@ version = "0.1.0"
 name = "bu-login"
 version = "0.1.0"
 dependencies = [
+ "bu-accounts",
  "bu-crypt",
  "bu-diag",
  "bu-opt",
  "bu-shadow",
  "bu-sys",
- "bu-time",
  "bu-utmp",
- "bu-vt",
- "libbreenix",
 ]
 
 [[package]]

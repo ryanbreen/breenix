@@ -14,9 +14,11 @@ mod list;
 mod request;
 mod stamp;
 
+use bu_accounts::{self as accounts, parse::PasswordAge, policy, Account, Database};
 use bu_login::{
     input::{self, Held, Input, Stop},
     launch::{self, Limits, Session, Start},
+    session::{self, LoginDefs},
     su,
 };
 use bu_sudoers::{Grant, Person, Policy, Wish};
@@ -24,13 +26,6 @@ use bu_sys::{
     handlers::caught,
     shell::{self, Fork},
     signal::{Sigaction, SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGTSTP},
-};
-use libbreenix::accounts::{
-    self,
-    parse::PasswordAge,
-    policy,
-    session::{self, LoginDefs},
-    Account, Database,
 };
 use request::{Mode, Refusal, Request, Shell};
 use stamp::Stamp;
@@ -222,7 +217,7 @@ fn run(request: &Request, umask: u32, limits: &Limits) -> Result<u8, u8> {
             .user
             .as_deref()
             .map_or("root".into(), |user| user.to_string_lossy().into_owned()),
-        tty: session::terminal_name(0),
+        tty: session::stdin_terminal(),
         defs: LoginDefs::read(root()),
         stamp: Stamp::new(uid),
         caller,
@@ -251,7 +246,7 @@ impl Call<'_> {
     fn log(&self, refused: Option<&str>) -> accounts::Result<()> {
         accounts::log(
             root(),
-            &session::Record {
+            &accounts::session::Record {
                 program: NAME,
                 user: &self.caller.account.name,
                 target: &self.target,
@@ -508,7 +503,7 @@ impl Call<'_> {
             }
         }
         // The command gets the standard streams only.
-        libbreenix::io::close_range(3, u32::MAX)
+        bu_sys::accounts::session::close_from(3)
             .map_err(|e| fail(&[b"close files: ", e.to_string().as_bytes()]))?;
         let start = Start {
             name: NAME,

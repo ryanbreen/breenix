@@ -6,15 +6,14 @@ use super::{
     decimal, failed, has,
     input::{self, Held, Input, Stop},
     launch::{self, Session, Start},
-    log, parse, quoted, root, value,
+    log, parse, quoted, root,
+    session::{self, LoginDefs, Status},
+    value,
 };
+use bu_accounts::Account;
 use bu_opt::{Arg, Spec};
 use bu_sys::signal::{Sigaction, SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGTSTP};
 use bu_utmp::session::{Origin, Store};
-use libbreenix::accounts::{
-    session::{self, LoginDefs, Status},
-    Account,
-};
 use std::{
     ffi::{OsStr, OsString},
     fs::File,
@@ -79,7 +78,7 @@ fn run(parsed: &bu_opt::Parsed) -> Result<u8, Vec<u8>> {
     if let Some(tty) = parsed.operands.first() {
         attach(tty)?;
     }
-    let tty = session::terminal_name(0).unwrap_or_else(|| "-".into());
+    let tty = session::stdin_terminal().unwrap_or_else(|| "-".into());
     let stdin = std::io::stdin();
     let signals = [SIGHUP, SIGTERM];
     let deadline = timeout
@@ -210,6 +209,6 @@ fn attach(tty: &OsStr) -> Result<(), Vec<u8>> {
         bu_sys::launch::redirect(&file, target).map_err(fail)?;
     }
     // A session that already has a terminal keeps it. The prompt still works.
-    let _ = libbreenix::termios::set_controlling_terminal(libbreenix::types::Fd::STDIN);
+    let _ = bu_sys::accounts::session::set_controlling_terminal(std::io::stdin().as_fd());
     Ok(())
 }

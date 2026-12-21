@@ -7,26 +7,39 @@
 use super::{
     complain, database, decimal, has,
     input::{self, Held, Input, Modes, Stop},
-    log, parse, quoted, root, value,
+    log, parse, quoted, root,
+    session::{self, Entry, LoginDefs},
+    value,
 };
+use bu_accounts as accounts;
 use bu_opt::{Arg, Spec};
-use bu_sys::signal::{Sigaction, SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGTSTP};
-use bu_utmp::session::{Origin, Store};
-use libbreenix::{
-    accounts::{
-        self,
-        session::{self, Entry, LoginDefs},
-    },
-    termios::{self, lflag},
-    types::Fd,
+use bu_sys::{
+    accounts::session::console as vt,
+    signal::{Sigaction, SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGTSTP},
+    terminal::{lflag, O_NOCTTY, TCSAFLUSH},
 };
+use bu_utmp::session::{Origin, Store};
 use std::{
     ffi::OsString,
     fs::File,
-    os::{fd::AsFd, unix::ffi::OsStrExt},
+    os::{
+        fd::AsFd,
+        unix::{ffi::OsStrExt, fs::OpenOptionsExt},
+    },
+    path::Path,
     process::{Command, ExitCode},
     time::{Duration, Instant},
 };
+
+/// A virtual console, opened so that it does not become this process's
+/// controlling terminal.
+fn open_console(path: impl AsRef<Path>) -> std::io::Result<File> {
+    File::options()
+        .read(true)
+        .write(true)
+        .custom_flags(O_NOCTTY)
+        .open(path)
+}
 
 const NAME: &str = "vlock";
 const HELP: &str = "\
@@ -140,13 +153,13 @@ fn run(parsed: &bu_opt::Parsed) -> Result<(), Vec<u8>> {
             .try_clone_to_owned()
             .map_err(|e| e.to_string())?,
     );
-    if session::terminal_name(0).is_none() {
+    if session::stdin_terminal().is_none() {
         return Err("standard input is not a terminal".into());
     }
     let mut console = None;
     if all {
         let number =
-            session::terminal_name(0).and_then(|name| name.strip_prefix("tty")?.parse().ok());
+            session::stdin_terminal().and_then(|name| name.strip_prefix("tty")?.parse().ok());
         let locked = Console::lock(&terminal, number, new)?;
         terminal = locked.terminal.try_clone().map_err(|e| e.to_string())?;
         console = Some(locked);
@@ -187,16 +200,16 @@ impl Console {
             back: None,
         };
         if new {
-            target = bu_vt::free(current)
+            target = vt::free(current)
                 .map_err(text)?
                 .ok_or("no unused virtual console")?;
-            console.terminal = bu_vt::open(format!("/dev/tty{target}"), true).map_err(text)?;
+            console.terminal = open_console(format!("/dev/tty{target}")).map_err(text)?;
             console.back = Some((number, target));
-            bu_vt::switch(&console.terminal, target).map_err(text)?;
+            vt::switch(&console.terminal, target).map_err(text)?;
         }
-        bu_vt::lock_switch(&console.terminal, true).map_err(text)?;
+        vt::lock_switch(&console.terminal, true).map_err(text)?;
         // A switch just before the lock would hide the prompt for good.
-        let (shown, _) = bu_vt::state(&console.terminal).map_err(text)?;
+        let (shown, _) = vt::state(&console.terminal).map_err(text)?;
         if shown != target {
             return Err("this virtual console is not on the screen".into());
         }
@@ -205,12 +218,12 @@ impl Console {
 }
 impl Drop for Console {
     fn drop(&mut self) {
-        let _ = bu_vt::lock_switch(&self.terminal, false);
+        let _ = vt::lock_switch(&self.terminal, false);
         if let Some((old, new)) = self.back {
-            let _ = bu_vt::switch(&self.terminal, old);
-            if let Ok(control) = bu_vt::open(format!("/dev/tty{old}"), true) {
+            let _ = vt::switch(&self.terminal, old);
+            if let Ok(control) = open_console(format!("/dev/tty{old}")) {
                 self.terminal = control;
-                let _ = bu_vt::release(&self.terminal, new);
+                let _ = vt::release(&self.terminal, new);
             }
         }
     }
@@ -235,8 +248,8 @@ fn wait(
         .and_then(|text| text.parse().ok())
         .filter(|&n| n > 0)
         .map(Duration::from_secs);
-    let tty = session::terminal_name(0).unwrap_or_else(|| "-".into());
-    let _modes = match Modes::change(input.fd, termios::TCSAFLUSH, |t| {
+    let tty = session::stdin_terminal().unwrap_or_else(|| "-".into());
+    let _modes = match Modes::change(input.fd, TCSAFLUSH, |t| {
         t.c_lflag &= !(lflag::ISIG | lflag::ECHO | lflag::ECHONL);
     }) {
         Ok(modes) => modes,
@@ -272,7 +285,7 @@ fn wait(
             Err(Stop::Timeout) => continue,
             // Control-D ends a read and leaves the lock on. With the terminal
             // gone, the lock is over.
-            Err(Stop::End | Stop::Failed(_)) if !termios::isatty(input.fd) => {
+            Err(Stop::End | Stop::Failed(_)) if !bu_sys::isatty(input.fd) => {
                 return Ok(Some(SIGHUP));
             }
             Err(_) => {}
@@ -292,7 +305,7 @@ fn wait_su(terminal: &File, message: &[u8], user: &str) -> Result<(), String> {
         input.print(b"\nPress Enter to unlock it.\n");
         match input.line(usize::MAX) {
             Ok(_) => {}
-            Err(_) if !termios::isatty(Fd::STDIN) => return Ok(()),
+            Err(_) if !bu_sys::isatty(std::io::stdin().as_fd()) => return Ok(()),
             Err(_) => {
                 // Control-D. Do not spin if the terminal keeps ending reads.
                 std::thread::sleep(Duration::from_secs(1));

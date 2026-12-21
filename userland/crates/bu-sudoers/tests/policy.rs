@@ -1,7 +1,7 @@
 //! The policy language: what parses, which rule decides, and that the one
 //! migration of the old policy keeps its decisions.
 use bu_sudoers::{load, Error, Person, Policy, Wish};
-use libbreenix::accounts::policy::{parse_policy, translate, Who};
+use bu_accounts::policy::{parse_policy, translate, Who};
 use std::{
     ffi::OsString,
     fs,

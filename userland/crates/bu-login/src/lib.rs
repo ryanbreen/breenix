@@ -8,6 +8,7 @@ pub mod getty;
 pub mod input;
 mod issue;
 pub mod launch;
+pub mod session;
 pub mod login;
 mod proxy;
 pub mod su;
@@ -15,7 +16,7 @@ pub mod sulogin;
 pub mod vlock;
 
 use bu_opt::{Parsed, Spec};
-use libbreenix::accounts::{self, session};
+use bu_accounts as accounts;
 use std::{
     ffi::{OsStr, OsString},
     io::{self, Read, Write},
@@ -102,7 +103,7 @@ fn log(
 ) -> accounts::Result<()> {
     accounts::log(
         root(),
-        &session::Record {
+        &accounts::session::Record {
             program,
             user,
             target,

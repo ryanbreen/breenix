@@ -7,16 +7,14 @@ use super::{
     decoy, has,
     input::{self, Held, Input, Stop},
     launch::{self, Env, Limits, Session, Start},
-    log, parse, renew, root, value,
+    log, parse, renew, root,
+    session::{self, LoginDefs, Secret, Status},
+    value,
 };
+use bu_accounts::{parse::PasswordAge, Account};
 use bu_opt::{Arg, Parsed, Spec};
 use bu_sys::signal::{Sigaction, SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGTSTP};
 use bu_utmp::session::{Origin, Store};
-use libbreenix::accounts::{
-    parse::PasswordAge,
-    session::{self, LoginDefs, Secret, Status},
-    Account,
-};
 use std::{
     ffi::{OsStr, OsString},
     fs::File,
@@ -277,7 +275,7 @@ impl Caller {
     /// Decide whether this caller may become the account, and log the answer.
     fn authorize(&self, request: &Request<'_>, defs: &LoginDefs) -> Result<Status, u8> {
         let caller = session::caller_name(root());
-        let tty = session::terminal_name(0).unwrap_or_else(|| "-".into());
+        let tty = session::stdin_terminal().unwrap_or_else(|| "-".into());
         let shown = request.target.to_string_lossy();
         // A name that is not text cannot be an account's.
         let found = request

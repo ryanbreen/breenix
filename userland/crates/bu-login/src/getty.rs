@@ -12,25 +12,25 @@ use super::{
     config::Config,
     decimal, failed, has,
     input::{Held, Input, Stop},
-    issue, parse, quoted, root, value,
+    issue, parse, quoted, root, session, value,
 };
 use bu_opt::{Arg, Parsed, Spec};
-use bu_sys::signal::{Sigaction, SIGHUP, SIGINT, SIGQUIT, SIGTSTP};
-use bu_utmp::session::{Origin, Store};
-use libbreenix::{
-    accounts::{self, session},
-    fs, io, process, termios,
-    types::Fd,
+use bu_sys::{
+    accounts::session as sys,
+    signal::{Sigaction, SIGHUP, SIGINT, SIGQUIT, SIGTSTP},
+    terminal::{cc, iflag, lflag, oflag, O_NOCTTY, TCSADRAIN, TCSAFLUSH, TCSANOW},
+    Termios,
 };
+use bu_utmp::session::{Origin, Store};
 use std::{
     ffi::{CString, OsStr, OsString},
     fs::File,
     io::Write,
     os::{
-        fd::{AsFd, BorrowedFd},
+        fd::{AsFd, AsRawFd, BorrowedFd, IntoRawFd},
         unix::{
             ffi::{OsStrExt, OsStringExt},
-            fs::PermissionsExt,
+            fs::{OpenOptionsExt, PermissionsExt},
             process::CommandExt,
         },
     },
@@ -39,7 +39,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-const O_NOCTTY: u32 = 0o400;
 const PROMPT: &[u8] = b"Breenix login: ";
 /// The first prompt starts on a blank screen in the terminal's initial state.
 /// ECMA-48 CAN ends a control string or sequence the last session left
@@ -141,7 +140,8 @@ const SPECS: &[Spec] = &[
     Spec::new("version", None, Arg::Flag),
 ];
 
-/// termios(3) speeds and their c_cflag codes in the Linux ABI.
+/// termios(3) speeds and their c_cflag codes in the Linux ABI. Elsewhere the
+/// speed fields hold the rate itself.
 const SPEEDS: [(u32, u32); 30] = [
     (50, 1),
     (75, 2),
@@ -174,7 +174,9 @@ const SPEEDS: [(u32, u32); 30] = [
     (3500000, 0x100e),
     (4000000, 0x100f),
 ];
-/// termios(3) flags in the Linux ABI that libbreenix does not name.
+/// termios(3) control and case flags that the terminal module does not name,
+/// in the Linux ABI (which Breenix shares).
+#[cfg(any(target_os = "linux", target_os = "breenix"))]
 mod flag {
     pub const CBAUD: u32 = 0x100f;
     pub const CS7: u32 = 0x20;
@@ -189,6 +191,24 @@ mod flag {
     pub const IUCLC: u32 = 0x200;
     pub const OLCUC: u32 = 2;
     pub const XCASE: u32 = 4;
+}
+/// The same flags in the BSD termios(4) layout of macOS and FreeBSD. The
+/// speed is kept outside c_cflag, and there are no upper-case-only modes.
+#[cfg(not(any(target_os = "linux", target_os = "breenix")))]
+mod flag {
+    pub const CBAUD: u32 = 0;
+    pub const CS7: u32 = 0x200;
+    pub const CS8: u32 = 0x300;
+    pub const CSIZE: u32 = 0x300;
+    pub const CREAD: u32 = 0x800;
+    pub const PARENB: u32 = 0x1000;
+    pub const PARODD: u32 = 0x2000;
+    pub const HUPCL: u32 = 0x4000;
+    pub const CLOCAL: u32 = 0x8000;
+    pub const CRTSCTS: u32 = 0x30000;
+    pub const IUCLC: u32 = 0;
+    pub const OLCUC: u32 = 0;
+    pub const XCASE: u32 = 0;
 }
 /// What to do after a 7-bit name, as its typist's terminal showed it.
 #[derive(Default, Debug, PartialEq, Eq)]
@@ -306,7 +326,7 @@ fn run(name: &str, parsed: &Parsed, logs: &mut Logs) -> Result<(), Vec<u8>> {
         Some(_) => return Err("invalid argument of --local-line".into()),
     };
     if has(parsed, "show-issue") {
-        let tty = session::terminal_name(0).unwrap_or_default();
+        let tty = session::stdin_terminal().unwrap_or_default();
         let text = screen_text(parsed, tty.as_bytes(), None);
         return Ok(check(std::io::stdout().write_all(&text))?);
     }
@@ -316,11 +336,10 @@ fn run(name: &str, parsed: &Parsed, logs: &mut Logs) -> Result<(), Vec<u8>> {
     }
     let name;
     if setup.line == b"-" {
-        name = session::terminal_name(0).ok_or("standard input is not a terminal")?;
+        name = session::stdin_terminal().ok_or("standard input is not a terminal")?;
         setup.line = name.as_bytes();
-        for target in [Fd::STDOUT, Fd::STDERR] {
-            check(io::dup2(Fd::STDIN, target))?;
-        }
+        let line = check(std::io::stdin().as_fd().try_clone_to_owned())?;
+        check(install(File::from(line), 1..=2))?;
     } else {
         acquire(setup.line, logs)?;
     }
@@ -343,7 +362,7 @@ fn run(name: &str, parsed: &Parsed, logs: &mut Logs) -> Result<(), Vec<u8>> {
             .extend(speed.filter(|speed| !setup.speeds.contains(speed)));
     }
     if local_name {
-        check(termios::console_input_proof(Fd::STDIN, 0))?;
+        check(sys::console_input_proof(std::io::stdin().as_fd(), 0))?;
     }
     // The acquisition marker is for the service log only. The terminal gets
     // the login prompt.
@@ -461,51 +480,66 @@ fn code(speed: u32) -> Option<u32> {
 fn acquire(line: &[u8], logs: &mut Logs) -> Result<(), Vec<u8>> {
     let name = std::str::from_utf8(line).map_err(|_| quoted("invalid line", line))?;
     let path = format!("/dev/{name}");
-    let open = || fs::open(&path, fs::O_RDWR | O_NOCTTY).map_err(|e| format!("{path}: {e}"));
+    let open = || {
+        File::options()
+            .read(true)
+            .write(true)
+            .custom_flags(O_NOCTTY)
+            .open(&path)
+            .map_err(|e| format!("{path}: {e}"))
+    };
     // Init detached its session before spawning us. Repeating this on a
     // respawn also acquires the terminal after the previous session leader
     // exits. A leader keeps the session it has.
     let sid = std::process::id() as i32;
-    if let Err(e) = process::setsid() {
+    if let Err(e) = bu_sys::process::setsid() {
         if !bu_sys::launch::group_leader().unwrap_or(false) {
             return Err(e.to_string().into());
         }
     }
-    let fd = open()?;
-    if !termios::isatty(fd) {
+    let line = open()?;
+    if !bu_sys::isatty(line.as_fd()) {
         return Err(format!("{path}: not a tty").into());
     }
-    check(termios::set_controlling_terminal(fd))?;
+    check(sys::set_controlling_terminal(line.as_fd()))?;
     // Give the line back to root first, so the last session's account cannot
     // open it again, then revoke it from the descriptions still open on it, so
     // a process left from that session can neither read the next login's input
     // nor write to its screen, and open it again for this session.
-    return_terminal(fd.raw() as i32, logs)?;
+    return_terminal(line.as_fd(), logs)?;
     // The hangup also sends SIGHUP to this session.
     let ignored = check(Held::set(&[SIGHUP], Sigaction::ignore()))?;
-    check(termios::vhangup().map_err(|e| format!("revoke {path}: {e}")))?;
-    check(io::close(fd))?;
-    let fd = open()?;
+    check(sys::hang_up().map_err(|e| format!("revoke {path}: {e}")))?;
+    drop(line);
+    let line = open()?;
     drop(ignored);
-    for target in [Fd::STDIN, Fd::STDOUT, Fd::STDERR] {
-        check(io::dup2(fd, target))?;
+    check(install(line, 0..=2))?;
+    let stdin = std::io::stdin();
+    if sys::foreground_group(stdin.as_fd()).is_err() {
+        check(sys::set_controlling_terminal(stdin.as_fd()))?;
     }
-    if fd.raw() > 2 {
-        check(io::close(fd))?;
-    }
-    if termios::tcgetpgrp(Fd::STDIN).is_err() {
-        check(termios::set_controlling_terminal(Fd::STDIN))?;
-    }
-    check(termios::tcsetpgrp(Fd::STDIN, sid))?;
-    if check(termios::tcgetpgrp(Fd::STDIN))? != sid {
+    check(sys::set_foreground_group(stdin.as_fd(), sid))?;
+    if check(sys::foreground_group(stdin.as_fd()))? != sid {
         return Err("console foreground group differs".into());
+    }
+    Ok(())
+}
+
+/// Make the standard descriptors in `targets` copies of `line`. A line opened
+/// on one of them stays open as it.
+fn install(line: File, targets: std::ops::RangeInclusive<u32>) -> std::io::Result<()> {
+    for target in targets {
+        bu_sys::launch::redirect(&line, target)?;
+    }
+    if line.as_raw_fd() <= 2 {
+        let _ = line.into_raw_fd();
     }
     Ok(())
 }
 
 /// The previous session's account still owns the terminal: give it back to
 /// root and record the logout.
-fn return_terminal(fd: i32, logs: &mut Logs) -> Result<(), String> {
+fn return_terminal(fd: BorrowedFd<'_>, logs: &mut Logs) -> Result<(), String> {
     let Some(owner) = session::terminal_owner(fd).filter(|uid| *uid != 0) else {
         return Ok(());
     };
@@ -513,7 +547,7 @@ fn return_terminal(fd: i32, logs: &mut Logs) -> Result<(), String> {
     let name = session::account_by_uid(root(), owner).map(|a| a.name);
     let name = name.unwrap_or_else(|| owner.to_string());
     let tty = session::terminal_name(fd).unwrap_or_else(|| "-".into());
-    let record = session::Record {
+    let record = bu_accounts::session::Record {
         program: "getty",
         user: &name,
         target: &name,
@@ -521,7 +555,7 @@ fn return_terminal(fd: i32, logs: &mut Logs) -> Result<(), String> {
         refused: None,
         cmd: "logout",
     };
-    if let Err(why) = accounts::log(root(), &record) {
+    if let Err(why) = bu_accounts::log(root(), &record) {
         logs.warn("auth log", &why);
     }
     Ok(())
@@ -529,30 +563,23 @@ fn return_terminal(fd: i32, logs: &mut Logs) -> Result<(), String> {
 
 /// Put the line in the state a login starts from. The result is its speed.
 fn modes(parsed: &Parsed, setup: &Setup<'_>, local: Option<bool>) -> Result<Option<u32>, String> {
-    let mut t = termios::Termios::default();
-    check(termios::tcgetattr(Fd::STDIN, &mut t))?;
-    t.c_iflag = termios::iflag::ICRNL;
-    t.c_oflag = termios::oflag::OPOST | termios::oflag::ONLCR;
-    t.c_lflag = termios::lflag::ICANON
-        | termios::lflag::ISIG
-        | termios::lflag::IEXTEN
-        | termios::lflag::ECHO
-        | termios::lflag::ECHOE
-        | termios::lflag::ECHOK;
-    t.c_cc[0] = 3;
-    t.c_cc[1] = 28;
-    t.c_cc[2] = 127;
-    t.c_cc[3] = 21;
-    t.c_cc[4] = 4;
-    t.c_cc[10] = 26;
+    let stdin = std::io::stdin();
+    let mut t = check(bu_sys::terminal_attributes(stdin.as_fd()))?;
+    t.c_iflag = iflag::ICRNL;
+    t.c_oflag = oflag::OPOST | oflag::ONLCR;
+    t.c_lflag =
+        lflag::ICANON | lflag::ISIG | lflag::IEXTEN | lflag::ECHO | lflag::ECHOE | lflag::ECHOK;
+    t.c_cc[cc::VINTR] = 3;
+    t.c_cc[cc::VQUIT] = 28;
+    t.c_cc[cc::VERASE] = 127;
+    t.c_cc[cc::VKILL] = 21;
+    t.c_cc[cc::VEOF] = 4;
+    t.c_cc[cc::VSUSP] = 26;
     // Login defaults for a subsequent noncanonical read (console contract 1.1).
-    t.c_cc[termios::cc::VMIN] = 1;
-    t.c_cc[termios::cc::VTIME] = 0;
-    check(termios::tcsetattr(Fd::STDIN, termios::TCSAFLUSH, &t))?;
-    let current = SPEEDS
-        .iter()
-        .find(|s| s.1 == t.c_cflag & flag::CBAUD)
-        .map(|s| s.0);
+    t.c_cc[cc::VMIN] = 1;
+    t.c_cc[cc::VTIME] = 0;
+    check(bu_sys::set_terminal_attributes(stdin.as_fd(), TCSAFLUSH, &t))?;
+    let current = current_speed(&t);
     if !setup.serial && setup.speeds.is_empty() && local.is_none() && !has(parsed, "flow-control") {
         return Ok(current);
     }
@@ -574,21 +601,31 @@ fn modes(parsed: &Parsed, setup: &Setup<'_>, local: Option<bool>) -> Result<Opti
     if has(parsed, "flow-control") {
         t.c_cflag |= flag::CRTSCTS;
     }
-    check(termios::tcsetattr(Fd::STDIN, termios::TCSANOW, &t))?;
+    check(bu_sys::set_terminal_attributes(stdin.as_fd(), TCSANOW, &t))?;
     Ok(Some(speed))
 }
-fn set_speed(t: &mut termios::Termios, speed: u32) {
+/// The line's speed, when it is one of `SPEEDS`.
+fn current_speed(t: &Termios) -> Option<u32> {
+    if flag::CBAUD == 0 {
+        return SPEEDS.iter().find(|s| s.0 == t.c_ospeed).map(|s| s.0);
+    }
+    SPEEDS
+        .iter()
+        .find(|s| s.1 == t.c_cflag & flag::CBAUD)
+        .map(|s| s.0)
+}
+fn set_speed(t: &mut Termios, speed: u32) {
     if let Some(code) = code(speed) {
-        t.c_cflag = t.c_cflag & !flag::CBAUD | code;
+        t.c_cflag = t.c_cflag & !flag::CBAUD | code & flag::CBAUD;
         (t.c_ispeed, t.c_ospeed) = (speed, speed);
     }
 }
-fn change(edit: impl FnOnce(&mut termios::Termios)) -> Result<(), Stop> {
-    let mut t = termios::Termios::default();
-    let failed = |e| Stop::Failed(format!("terminal: {e}"));
-    termios::tcgetattr(Fd::STDIN, &mut t).map_err(failed)?;
+fn change(edit: impl FnOnce(&mut Termios)) -> Result<(), Stop> {
+    let stdin = std::io::stdin();
+    let failed = |e: std::io::Error| Stop::Failed(format!("terminal: {e}"));
+    let mut t = bu_sys::terminal_attributes(stdin.as_fd()).map_err(failed)?;
     edit(&mut t);
-    termios::tcsetattr(Fd::STDIN, termios::TCSADRAIN, &t).map_err(failed)
+    bu_sys::set_terminal_attributes(stdin.as_fd(), TCSADRAIN, &t).map_err(failed)
 }
 
 /// The issue text with the newline that agetty(8) puts before it.
@@ -678,7 +715,7 @@ impl Dialog<'_> {
                 .iter()
                 .any(|option| self.set(option));
         if raw {
-            change(|t| t.c_lflag &= !(termios::lflag::ICANON | termios::lflag::ECHO))?;
+            change(|t| t.c_lflag &= !(lflag::ICANON | lflag::ECHO))?;
         }
         let mut seen = Seen::default();
         let name = loop {
@@ -703,7 +740,7 @@ impl Dialog<'_> {
         if raw {
             let parity = self.setup.serial && !self.set("8bits");
             change(|t| {
-                t.c_lflag |= termios::lflag::ICANON | termios::lflag::ECHO;
+                t.c_lflag |= lflag::ICANON | lflag::ECHO;
                 if parity && seen.even != seen.odd {
                     let odd = if seen.odd { flag::PARODD } else { 0 };
                     t.c_cflag = t.c_cflag & !flag::CSIZE | flag::CS7 | flag::PARENB | odd;
