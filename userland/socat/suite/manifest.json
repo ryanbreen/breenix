@@ -1,0 +1,62 @@
+{
+  "format": 1,
+  "program": "socat",
+  "binary": "socat",
+  "cases": [
+    {
+      "id": "forward",
+      "argv": [
+        "-u",
+        "-4",
+        "-b2",
+        "-T3",
+        "STDIN",
+        "STDOUT"
+      ],
+      "source": "gnu",
+      "fixture": "image"
+    },
+    {
+      "id": "backward",
+      "argv": [
+        "-U",
+        "-t0.5",
+        "STDOUT",
+        "STDIN"
+      ],
+      "source": "gnu",
+      "fixture": "image"
+    },
+    {
+      "id": "copy",
+      "argv": [
+        "-u",
+        "-r",
+        "forward",
+        "-",
+        "OPEN:copy,creat,trunc"
+      ],
+      "source": "gnu",
+      "tree": [
+        "forward",
+        "copy"
+      ],
+      "fixture": "image"
+    },
+    {
+      "id": "reverse",
+      "argv": [
+        "-U",
+        "-R",
+        "reverse",
+        "STDOUT",
+        "OPEN:input"
+      ],
+      "source": "gnu",
+      "tree": [
+        "reverse"
+      ],
+      "fixture": "image"
+    }
+  ]
+}

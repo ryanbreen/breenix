@@ -1,4 +1,8 @@
 //! SysV run levels over the Breenix supervisor's authenticated control socket.
+//! init(8)'s run-level client, halt(8), reboot(8), and shutdown(8) ask the
+//! supervisor through this crate, and the supervisor records boots and level
+//! changes with it.
+#![forbid(unsafe_code)]
 use bu_utmp::{self as db, Record};
 use std::{
     ffi::OsString,

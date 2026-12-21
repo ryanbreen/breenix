@@ -157,7 +157,7 @@ impl Options {
         }
         self.broadcast(0);
         match self.request() {
-            Some(line) => init::send(line),
+            Some(line) => bu_initctl::send(line),
             None => io::stdout().write_all(b"\r\nShutdown cancelled.\r\n"),
         }
     }
