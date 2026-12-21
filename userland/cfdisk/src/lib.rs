@@ -113,12 +113,7 @@ fn run(args: &[OsString]) -> Result<ExitCode> {
             let mut err = io::stderr().lock();
             err.write_all(b"cfdisk: cannot open ")?;
             err.write_all(path.as_os_str().as_bytes())?;
-            let message = e.to_string();
-            writeln!(
-                err,
-                ": {}",
-                message.split(" (os error ").next().unwrap_or_default()
-            )?;
+            writeln!(err, ": {}", bu_diag::file_error(&e))?;
             return Ok(ExitCode::FAILURE);
         }
     };
