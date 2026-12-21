@@ -265,6 +265,8 @@ bin rdate usr/bin 0755 0
 bin curl usr/bin 0755 0
 bin getent usr/bin 0755 0
 bin whois usr/bin 0755 0
+bin fixtured usr/bin 0755 0
+bin battery usr/bin 0755 0
 bin wget usr/bin 0755 0
 bin ss usr/bin 0755 0
 bin arp usr/sbin 0755 0

@@ -140,6 +140,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "battery"
+version = "0.1.0"
+dependencies = [
+ "bu-case",
+ "bu-diag",
+ "bu-diff",
+ "bu-hash",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
 name = "bbench"
 version = "0.1.2"
 dependencies = [
@@ -225,6 +237,7 @@ version = "0.1.5"
 dependencies = [
  "bu-case",
  "bu-diag",
+ "bu-fixture",
  "bu-harness",
  "bu-keyboard",
  "bu-machine",
@@ -894,6 +907,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "bu-fixture"
+version = "0.1.0"
+dependencies = [
+ "bu-hash",
+ "bu-sys",
+ "bu-tls",
+]
+
+[[package]]
 name = "bu-flate"
 version = "0.1.0"
 dependencies = [
@@ -916,11 +938,9 @@ name = "bu-harness"
 version = "0.1.0"
 dependencies = [
  "bu-case",
- "bu-hash",
  "bu-locale",
  "bu-proc",
  "bu-sys",
- "bu-tls",
  "libvt",
 ]
 
@@ -1281,6 +1301,7 @@ dependencies = [
  "base64",
  "basename",
  "basenc",
+ "battery",
  "bbench",
  "bc",
  "beep",
@@ -1379,6 +1400,7 @@ dependencies = [
  "find",
  "findfs",
  "findmnt",
+ "fixtured",
  "flock",
  "fmt",
  "fold",
@@ -2640,6 +2662,15 @@ dependencies = [
  "bu-mount",
  "bu-opt",
  "bu-sys",
+]
+
+[[package]]
+name = "fixtured"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-fixture",
+ "bu-opt",
 ]
 
 [[package]]

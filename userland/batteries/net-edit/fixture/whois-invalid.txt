@@ -1,0 +1,2 @@
+Domain Name: EXAMPLE.INVALID
+Status: not delegated

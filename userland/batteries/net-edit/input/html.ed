@@ -1,0 +1,9 @@
+H
+g/<li>/s/.*href="\([^"]*\)">\(.*\)<\/a>.*/\2 \1/p
+/<title>/s/Garden log/Garden diary/
+/^<h1>/c
+<h1>Garden diary</h1>
+.
+/nonexistent/
+w
+q

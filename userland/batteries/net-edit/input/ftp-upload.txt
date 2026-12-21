@@ -1,0 +1,10 @@
+user anonymous guest
+binary
+put notes.txt garden-notes.txt
+put todo.txt
+ls
+get garden-notes.txt back.txt
+size garden-notes.txt
+delete todo.txt
+ls
+quit

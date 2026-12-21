@@ -1,0 +1,7 @@
+ftp	tcp	18121	1 file, 0 directories
+telnet	tcp	18123	7 bytes
+whois	tcp	18143	1 query
+dns	udp	18153	1 record
+tftp	udp	18169	1 file, 0 directories
+http	tcp	18180	2 targets
+nc	tcp	18199	7 bytes

@@ -1,0 +1,7 @@
+{"entries": [
+  {"path": "site", "kind": "directory"},
+  {"path": "site/fixture.tsv", "kind": "file", "text": "# one row of each kind\nhttp\t18180\tGET\t/\t200\ttext/plain\tpage.txt\nhttp\t18180\tGET\t/old\t301\t-\t-\tLocation: /\nftp\t18121\tpub\ntftp\t18169\tpub\ntelnet\t18123\tpage.txt\ndns\t18153\texample.test\tMX\t60\t10 mail.example.test\nwhois\t18143\texample.test\tpage.txt\nnc\t18199\tpage.txt\n"},
+  {"path": "site/page.txt", "kind": "file", "text": "a page\n"},
+  {"path": "site/pub", "kind": "directory"},
+  {"path": "site/pub/file.txt", "kind": "file", "text": "a file\n"}
+]}

@@ -1,0 +1,8 @@
+/café/s/café/cafe/
+/crème/l
+g/^- /s//* /
+2m$
+$-1,$p
+=
+w todo-edited.txt
+q

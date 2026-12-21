@@ -10,6 +10,7 @@ use std::thread;
 use tempfile::{tempdir, NamedTempFile};
 use wait_timeout::ChildExt;
 mod accounts;
+mod battery;
 mod cross;
 use cross::Support;
 
@@ -25,6 +26,29 @@ enum Oracle {
         image: String,
         version: String,
     },
+}
+
+/// The pinned Linux reference image's immutable ID: `BCAPTURE_LINUX_IMAGE`
+/// when set (it must already be a complete ID), else the local tag's.
+fn linux_image() -> Result<String> {
+    let pinned = std::env::var_os("BCAPTURE_LINUX_IMAGE");
+    let reference = pinned
+        .as_deref()
+        .unwrap_or_else(|| std::ffi::OsStr::new("breenix-bcapture-linux"));
+    let output = Command::new("docker")
+        .args(["image", "inspect", "--format", "{{.Id}}"])
+        .arg(reference)
+        .output()?;
+    let image = std::str::from_utf8(&output.stdout)?.trim();
+    if !output.status.success()
+        || (pinned.is_some() && reference != image)
+        || !image
+            .strip_prefix("sha256:")
+            .is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return Err("build breenix-bcapture-linux from linux.Dockerfile first".into());
+    }
+    Ok(image.into())
 }
 
 /// docker(1) mounts tmpfs with noexec unless told otherwise.
@@ -98,23 +122,8 @@ impl Oracle {
     }
 
     fn linux(binary: &str) -> Result<Self> {
-        let pinned = std::env::var_os("BCAPTURE_LINUX_IMAGE");
-        let reference = pinned
-            .as_deref()
-            .unwrap_or_else(|| std::ffi::OsStr::new("breenix-bcapture-linux"));
-        let output = Command::new("docker")
-            .args(["image", "inspect", "--format", "{{.Id}}"])
-            .arg(reference)
-            .output()?;
-        let image = std::str::from_utf8(&output.stdout)?.trim();
-        if !output.status.success()
-            || (pinned.is_some() && reference != image)
-            || !image
-                .strip_prefix("sha256:")
-                .is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
-        {
-            return Err("build breenix-bcapture-linux from linux.Dockerfile first".into());
-        }
+        let image = linux_image()?;
+        let image = image.as_str();
         let name = match binary {
             "awk" => "gawk",
             "bracket" => "[",
@@ -904,6 +913,11 @@ fn capture(
 mod revisions;
 fn run() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if let [linux, battery, dir] = args.as_slice() {
+        if linux == "--linux" && battery == "--battery" {
+            return battery::capture(Path::new(dir));
+        }
+    }
     let (flag, decoder, dir) = match args.as_slice() {
         [dir] => (None, None, dir),
         [flag, dir] if flag == "--debian" || flag == "--linux" => (flag.to_str(), None, dir),
@@ -914,7 +928,7 @@ fn run() -> Result<()> {
         ),
         _ => {
             return Err(
-                "usage: bcapture [--linux [--cross-decode DECODER]|--debian] SUITE_DIR".into(),
+                "usage: bcapture [--linux [--cross-decode DECODER]|--debian] SUITE_DIR\n       bcapture --linux --battery BATTERY_DIR".into(),
             )
         }
     };

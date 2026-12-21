@@ -1,4 +1,4 @@
-use bu_harness::peer;
+use bu_fixture::peer;
 fn run() -> std::io::Result<()> {
     let mut args = std::env::args_os().skip(1);
     let program = args.next().unwrap();
