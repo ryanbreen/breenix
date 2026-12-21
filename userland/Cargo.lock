@@ -859,6 +859,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "bu-initctl"
+version = "0.1.0"
+dependencies = [
+ "bu-sys",
+ "bu-utmp",
+ "libbreenix",
+]
+
+[[package]]
 name = "bu-io"
 version = "0.1.0"
 dependencies = [
@@ -2449,9 +2458,7 @@ dependencies = [
 name = "init"
 version = "0.1.0"
 dependencies = [
- "bu-sys",
- "bu-utmp",
- "libbreenix",
+ "bu-initctl",
 ]
 
 [[package]]
@@ -3548,8 +3555,8 @@ dependencies = [
 name = "reboot"
 version = "0.1.0"
 dependencies = [
+ "bu-initctl",
  "bu-sys",
- "init",
 ]
 
 [[package]]
@@ -3921,9 +3928,9 @@ dependencies = [
 name = "shutdown"
 version = "0.1.0"
 dependencies = [
+ "bu-initctl",
  "bu-sys",
  "bu-utmp",
- "init",
 ]
 
 [[package]]
@@ -4195,7 +4202,7 @@ name = "telinit"
 version = "0.1.0"
 dependencies = [
  "bu-diag",
- "init",
+ "bu-initctl",
 ]
 
 [[package]]
