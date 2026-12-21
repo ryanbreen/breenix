@@ -411,7 +411,6 @@ const COMMANDS: &[Command] = &[
     #[cfg(target_os = "breenix")]
     ("start-stop-daemon", "start-stop-daemon", Pipe::Ignore, start_stop_daemon::main),
     ("stat", "stat", Pipe::Default, stat::main),
-    #[cfg(target_os = "breenix")]
     ("stdbuf", "stdbuf", Pipe::Inherit, stdbuf::main),
     ("strings", "strings", Pipe::Ignore, strings::main),
     ("strip", "strip", Pipe::Ignore, strip::main),

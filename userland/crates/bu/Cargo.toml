@@ -285,7 +285,8 @@ sleep = { path = "../../sleep" }
 sort = { path = "../../sort" }
 split = { path = "../../split" }
 stat = { path = "../../stat" }
-strings = { path = "../../strings" }
+stdbuf = { path = "../../stdbuf" }
+strings ={ path = "../../strings" }
 stty = { path = "../../stty" }
 sum = { path = "../../sum" }
 sync = { path = "../../sync" }
@@ -476,7 +477,6 @@ openvt = { path = "../../openvt" }
 setfont = { path = "../../setfont" }
 setkeycodes = { path = "../../setkeycodes" }
 showkey = { path = "../../showkey" }
-stdbuf = { path = "../../stdbuf" }
 taskset = { path = "../../taskset" }
 
 [[test]]
