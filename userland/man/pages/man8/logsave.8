@@ -1,0 +1,28 @@
+.TH LOGSAVE 8 "December 2026" "Breenix Wonderland" "System Administration"
+.SH NAME
+logsave \- copy command output to a timestamped log
+.SH SYNOPSIS
+.B logsave [\-asv] LOG COMMAND [ARG ...]
+.SH DESCRIPTION
+Run COMMAND with its arguments, combining standard output and standard
+error into one stream. Write that stream to standard output and to LOG.
+Use a single dash as COMMAND to read standard input instead.
+.PP
+The log contains a heading identifying the input, the time at which
+recording began, the output, and the finishing time. LOG must be a
+regular file. If its directory is absent at launch, output stays in
+memory until the command finishes. The directory must exist by then.
+.SH OPTIONS
+.TP
+.B \-a
+Keep existing log contents and append the new record.
+.TP
+.B \-s
+Hide progress messages in the log. A control-A begins a hidden region
+and a control-B ends it. The console still receives every byte.
+.TP
+.B \-v
+Include the heading and the closing timestamp on standard output.
+.SH EXIT STATUS
+Return the command's exit status, zero after copying standard input,
+or one on a recording error.

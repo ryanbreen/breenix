@@ -13,9 +13,6 @@ WORKSPACE = Path(__file__).resolve().parents[1] / "userland"
 # Breenix's own programs in the workspace. The other members are Wonderland
 # packages, and the test below refuses their edges to these.
 BREENIX_OWNED = {"bbench", "bsshd", "btest", "demos", "init", "setconsole", "setlogcons"}
-# reboot and shutdown still reach init's client. It moves to a crate of its
-# own, and these edges go with it.
-PENDING_EDGES = {("reboot", "init"), ("shutdown", "init")}
 
 
 def cargo_metadata(root, *flags):
@@ -136,7 +133,7 @@ class UserlandWorkspaceTest(unittest.TestCase):
     def test_wonderland_members_depend_on_no_breenix_package(self):
         missing, edges = breenix_owned_edges(WORKSPACE, BREENIX_OWNED)
         self.assertEqual(missing, [], "Breenix-owned packages that are not members")
-        self.assertEqual(sorted(edges), sorted(PENDING_EDGES))
+        self.assertEqual(sorted(edges), [], "Wonderland members that depend on a Breenix package")
 
     def test_direct_libbreenix_path_is_rejected_in_each_spelling(self):
         # Cargo also accepts underscores in the 2021 edition's table names.
