@@ -6,6 +6,7 @@ Bounce	Physics demo	gui	/usr/bin/bounce
 Breenix Log	System log viewer	gui	/usr/bin/blog
 Font Picker	Configure fonts	gui	/usr/bin/bfontpicker
 Gus Kit	Paint pictures	gui	/usr/bin/guskit
+Preferences	System preferences	gui	/usr/bin/bprefs
 Shell	Breenix shell	terminal	/bin/bsh
 URL Fetch	Fetch URLs	terminal	/usr/bin/curl	--help
 cat	Display file contents	terminal	/bin/cat

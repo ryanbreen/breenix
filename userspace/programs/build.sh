@@ -1122,6 +1122,8 @@ STD_BINARIES=(
     "collab-lan-join"
     "guskit"
     "blauncher"
+    "bprefs"
+    "bprefs-helper"
     "bssh"
 )
 

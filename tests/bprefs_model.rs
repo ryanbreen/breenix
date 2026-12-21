@@ -1,0 +1,195 @@
+//! Preferences' model: the About parsers, the Users rows, which buttons each
+//! caller is offered, and how a sheet validates and builds the helper request.
+// The modules are the app's own; the drawing, the tree, and the live reads
+// that use the rest of them are in bprefs.rs, which this test does not build.
+#![allow(dead_code)]
+#[path = "../userspace/programs/src/bprefs/about.rs"]
+mod about;
+#[path = "../userspace/programs/src/bprefs/app.rs"]
+mod app;
+#[path = "../userspace/programs/src/bprefs_helper/rules.rs"]
+mod rules;
+#[path = "../userspace/programs/src/bprefs/secret_dialog.rs"]
+mod secret_dialog;
+#[path = "../userspace/programs/src/bprefs_helper/wire.rs"]
+mod wire;
+
+use app::{App, Button, Focus, Key, Loaded, Pane, Users};
+use rules::Refusal;
+use wire::Op;
+
+const PASSWD: &[u8] = b"root:x:0:0:root:/root:/bin/sh\n\
+sam:x:1000:1000:Sam Q,Room 2:/home/sam:/bin/bsh\n\
+ua:x:2001:2001::/home/ua:/bin/bsh\n\
+odd\xff:x:2002:2002::/home/odd:/bin/bsh\n\
+daemon:x:2:2::/:/bin/false\n";
+const GROUP_ONE_ADMIN: &[u8] = b"root:x:0:\nwheel:x:10:sam\n";
+const GROUP_TWO_ADMINS: &[u8] = b"root:x:0:\nwheel:x:10:sam,ua\n";
+
+fn app(uid: u32, group: &[u8]) -> App {
+    let users = Loaded::Ready(Users::new(uid, PASSWD.to_vec(), group.to_vec()));
+    let mut app = App::new(uid, Pane::Users, Loaded::Failed("not read".into()), users);
+    app.settle_focus();
+    app
+}
+
+fn select(app: &mut App, login: &str) {
+    app.selected = match &app.users {
+        Loaded::Ready(users) => users.rows.iter().position(|r| r.login == login).expect("listed"),
+        Loaded::Failed(e) => panic!("{e}"),
+    };
+}
+
+#[test]
+fn about_reads_the_memory_total_and_processors_exactly() {
+    let meminfo = "MemTotal:        2015232 kB\nMemFree:  10 kB\n";
+    assert_eq!(about::memory_total_kb(meminfo), Some(2_015_232));
+    assert_eq!(about::memory_total_kb("MemTotal: 12 MB\n"), None);
+    assert_eq!(about::memory_total_kb("MemFree: 1 kB\n"), None);
+    assert_eq!(about::processor_count("processor\t: 0\nmodel: x\n\nprocessor\t: 1\n"), 2);
+    assert_eq!(about::first_line("Breenix version 1\nmore\n"), "Breenix version 1");
+}
+
+#[test]
+fn users_lists_user_accounts_with_their_raw_names() {
+    let app = app(1000, GROUP_ONE_ADMIN);
+    let Loaded::Ready(users) = &app.users else { panic!("users read") };
+    let logins: Vec<&str> = users.rows.iter().map(|r| r.login.as_str()).collect();
+    assert_eq!(logins, ["sam", "ua", "odd\u{fffd}"]);
+    assert_eq!(users.rows[0].full_name, "Sam Q");
+    assert!(users.rows[0].admin && !users.rows[1].admin);
+    // A name that is not UTF-8 reaches the helper as passwd holds it.
+    assert_eq!(users.rows[2].name, b"odd\xff");
+    assert!(users.me_admin);
+}
+
+#[test]
+fn a_standard_user_is_offered_only_their_own_password() {
+    let mut app = app(2001, GROUP_ONE_ADMIN);
+    assert_eq!(app.disabled(Button::ChangePassword), None);
+    for button in [Button::AddUser, Button::SetPassword, Button::Admin, Button::Remove] {
+        assert_eq!(app.disabled(button), Some(Refusal::NotAdmin), "{button:?}");
+    }
+    let chain = app.chain();
+    assert_eq!(chain, [Focus::Panes, Focus::Users, Focus::Button(Button::ChangePassword)]);
+    app.focus = Focus::Button(Button::Remove);
+    app.key(Key::Enter);
+    assert!(app.sheet.is_none(), "a disabled button opens nothing");
+}
+
+#[test]
+fn the_last_administrator_and_yourself_are_protected() {
+    let mut app = app(1000, GROUP_ONE_ADMIN);
+    select(&mut app, "sam");
+    assert_eq!(app.disabled(Button::Remove), Some(Refusal::Yourself));
+    assert_eq!(app.disabled(Button::Admin), Some(Refusal::LastAdmin));
+    assert_eq!(app.disabled(Button::SetPassword), None);
+    select(&mut app, "ua");
+    assert_eq!(app.disabled(Button::Remove), None);
+    assert_eq!(app.disabled(Button::Admin), None);
+
+    let mut app = self::app(0, GROUP_ONE_ADMIN);
+    select(&mut app, "sam");
+    assert_eq!(app.disabled(Button::Remove), Some(Refusal::LastAdmin));
+    let mut app = self::app(0, GROUP_TWO_ADMINS);
+    select(&mut app, "sam");
+    assert_eq!(app.disabled(Button::Remove), None);
+    assert_eq!(app.disabled(Button::Admin), None);
+}
+
+#[test]
+fn root_is_an_administrator_without_a_password_field() {
+    let mut app = app(0, GROUP_ONE_ADMIN);
+    select(&mut app, "ua");
+    app.focus = Focus::Button(Button::Remove);
+    app.key(Key::Enter);
+    let sheet = app.sheet.as_ref().expect("sheet");
+    assert!(sheet.fields.is_empty());
+    assert_eq!(app.focus, Focus::Ok);
+    app.key(Key::Enter);
+    assert!(app.submit);
+    let run = app.run().expect("request");
+    assert_eq!(run.op, Op::RemoveUser);
+    assert_eq!(run.fields, [b"" as &[u8], b"ua"]);
+}
+
+#[test]
+fn a_sheet_checks_its_entries_and_builds_the_request_in_wire_order() {
+    let mut app = app(1000, GROUP_ONE_ADMIN);
+    app.focus = Focus::Button(Button::AddUser);
+    app.key(Key::Enter);
+    let keys: Vec<&str> = app.sheet.as_ref().unwrap().fields.iter().map(|f| f.key).collect();
+    assert_eq!(keys, ["full-name", "login", "new", "confirm", "your-password"]);
+    let type_into = |app: &mut App, i: usize, text: &str| {
+        app.focus = Focus::Field(i);
+        app.text(text);
+    };
+    type_into(&mut app, 0, "New Person");
+    type_into(&mut app, 1, "np");
+    type_into(&mut app, 2, "longpass1");
+    type_into(&mut app, 3, "longpass2");
+    type_into(&mut app, 4, "mine-pw");
+    app.key(Key::Enter);
+    let sheet = app.sheet.as_ref().unwrap();
+    assert_eq!(sheet.error.as_deref(), Some("The passwords do not match"));
+    assert!(!app.submit);
+    assert!(sheet.fields.iter().filter(|f| f.is_secret()).all(|f| f.bytes().is_empty()), "secrets are wiped");
+    assert_eq!(sheet.fields[1].bytes(), b"np", "text fields are kept");
+
+    type_into(&mut app, 2, "short");
+    type_into(&mut app, 3, "short");
+    app.key(Key::Enter);
+    assert_eq!(app.sheet.as_ref().unwrap().error.as_deref(), Some("Use at least 8 characters"));
+
+    type_into(&mut app, 2, "pässwörd");
+    type_into(&mut app, 3, "pässwörd");
+    type_into(&mut app, 4, "mine-pw");
+    app.focus = Focus::Check;
+    app.key(Key::Space);
+    app.key(Key::Enter);
+    assert!(app.submit);
+    let run = app.run().expect("request");
+    assert_eq!(run.op, Op::AddUser);
+    assert_eq!(run.fields.len(), Op::AddUser.fields());
+    assert_eq!(run.fields, [b"mine-pw" as &[u8], b"np", b"New Person", "pässwörd".as_bytes(), b"1"]);
+
+    app.started();
+    assert!(app.sheet.as_ref().unwrap().pending);
+    assert!(app.sheet.as_ref().unwrap().fields.iter().filter(|f| f.is_secret()).all(|f| f.bytes().is_empty()));
+    app.key(Key::Escape);
+    assert!(app.sheet.is_some(), "a running change cannot be dismissed");
+    app.finished(Err("Authentication failure".into()));
+    let sheet = app.sheet.as_ref().unwrap();
+    assert_eq!(sheet.error.as_deref(), Some("Authentication failure"));
+    assert_eq!(app.focus, Focus::Field(2), "the first secret field takes the focus");
+    app.finished(Ok(()));
+    assert!(app.sheet.is_none() && app.reload);
+    assert_eq!(app.status, "Added np");
+}
+
+#[test]
+fn the_selected_account_goes_to_the_helper_unchanged() {
+    let mut app = app(0, GROUP_ONE_ADMIN);
+    select(&mut app, "odd\u{fffd}");
+    app.focus = Focus::Button(Button::Admin);
+    app.key(Key::Enter);
+    app.key(Key::Enter);
+    let run = app.run().expect("request");
+    assert_eq!(run.op, Op::SetAdmin);
+    assert_eq!(run.fields, [b"" as &[u8], b"odd\xff", b"1"]);
+}
+
+#[test]
+fn secret_fields_edit_by_character_and_show_dots() {
+    let mut field = secret_dialog::Field::secret("new", "New password");
+    field.push_str("aé\u{7}b");
+    assert_eq!(field.bytes(), "aéb".as_bytes(), "control characters are dropped");
+    assert_eq!(field.shown(), "\u{2022}\u{2022}\u{2022}");
+    field.pop();
+    field.pop();
+    assert_eq!(field.bytes(), b"a");
+    field.push_str(&"x".repeat(wire::MAX_SECRET + 5));
+    assert_eq!(field.bytes(), b"a", "a paste past the limit is refused whole");
+    field.clear_secret();
+    assert!(field.bytes().is_empty());
+}
