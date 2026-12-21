@@ -12,6 +12,7 @@
     {"id":"bad-class","argv":["-c","bogus","-p","0"],"source":"gnu"},
     {"id":"bad-level","argv":["-n","bad","-p","0"],"source":"gnu"},
     {"id":"bytes","argv":["-p",{"hex":"ff"}],"source":"gnu"},
-    {"id":"mixed","argv":["-p","0","-P","0"],"source":"gnu"}
+    {"id":"mixed","argv":["-p","0","-P","0"],"source":"gnu"},
+    {"id":"level","argv":["-c","2","-n","7","-p","0"],"source":"gnu"}
   ]
 }

@@ -74,7 +74,7 @@ impl Clock {
             .duration_since(std::time::UNIX_EPOCH)
             .map_err(|_| "invalid system time")?
             .as_micros() as i128;
-        let mono = bu_machine::klog::monotonic().map_err(|_| "cannot read monotonic clock")?;
+        let mono = bu_sys::klog::monotonic().map_err(|_| "cannot read monotonic clock")?;
         clock.boot = wall - i128::from(mono.tv_sec) * 1_000_000 - i128::from(mono.tv_nsec) / 1000;
         let tz = std::env::var_os("TZ");
         clock.zone = Zone::load(

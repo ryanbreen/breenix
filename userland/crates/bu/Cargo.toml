@@ -431,6 +431,17 @@ ifup = { path = "../../ifup" }
 ip = { path = "../../ip" }
 netstat = { path = "../../netstat" }
 route = { path = "../../route" }
+ntpd = { path = "../../ntpd" }
+klogd = { path = "../../klogd" }
+beep = { path = "../../beep" }
+adjtimex = { path = "../../adjtimex" }
+chrt = { path = "../../chrt" }
+dmesg = { path = "../../dmesg" }
+hwclock = { path = "../../hwclock" }
+ionice = { path = "../../ionice" }
+lspci = { path = "../../lspci" }
+lsusb = { path = "../../lsusb" }
+taskset = { path = "../../taskset" }
 last = { path = "../../last" }
 lastb = { path = "../../lastb" }
 lastlog = { path = "../../lastlog" }
@@ -455,14 +466,11 @@ prlimit = { path = "../../prlimit" }
 switch_root = { path = "../../switch_root" }
 telinit = { path = "../../telinit" }
 cron = { path = "../../cron" }
-ntpd = { path = "../../ntpd" }
 telnetd = { path = "../../telnetd" }
 ftpd = { path = "../../ftpd" }
 crond = { path = "../../crond" }
 crontab = { path = "../../crontab" }
-klogd = { path = "../../klogd" }
 start-stop-daemon = { path = "../../start-stop-daemon" }
-beep = { path = "../../beep" }
 iostat = { path = "../../iostat" }
 pidstat = { path = "../../pidstat" }
 sa1 = { path = "../../sa1" }
@@ -481,14 +489,6 @@ runlevel = { path = "../../runlevel" }
 expiry = { path = "../../expiry" }
 lslogins = { path = "../../lslogins" }
 logoutd = { path = "../../logoutd" }
-adjtimex = { path = "../../adjtimex" }
-chrt = { path = "../../chrt" }
-dmesg = { path = "../../dmesg" }
-hwclock = { path = "../../hwclock" }
-ionice = { path = "../../ionice" }
-lspci = { path = "../../lspci" }
-lsusb = { path = "../../lsusb" }
-taskset = { path = "../../taskset" }
 
 [[test]]
 name = "entry"

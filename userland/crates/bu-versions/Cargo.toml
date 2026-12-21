@@ -17,6 +17,7 @@ harness = false
 addgroup = { path = "../../addgroup" }
 addr2line = { path = "../../addr2line" }
 adduser = { path = "../../adduser" }
+adjtimex = { path = "../../adjtimex" }
 agetty = { path = "../../agetty" }
 anacron = { path = "../../anacron" }
 ar = { path = "../../ar" }
@@ -31,6 +32,7 @@ base64 = { path = "../../base64" }
 basename = { path = "../../basename" }
 basenc = { path = "../../basenc" }
 bc = { path = "../../bc" }
+beep = { path = "../../beep" }
 bits = { path = "../../bits" }
 blkid = { path = "../../blkid" }
 blockdev = { path = "../../blockdev" }
@@ -50,6 +52,7 @@ chmod = { path = "../../chmod" }
 chown = { path = "../../chown" }
 chpasswd = { path = "../../chpasswd" }
 chroot = { path = "../../chroot" }
+chrt = { path = "../../chrt" }
 chsh = { path = "../../chsh" }
 chvt = { path = "../../chvt" }
 cksum = { path = "../../cksum" }
@@ -82,6 +85,7 @@ dig = { path = "../../dig" }
 dir = { path = "../../dir" }
 dircolors = { path = "../../dircolors" }
 dirname = { path = "../../dirname" }
+dmesg = { path = "../../dmesg" }
 dnsdomainname = { path = "../../dnsdomainname" }
 domainname = { path = "../../domainname" }
 dos2unix = { path = "../../dos2unix" }
@@ -159,6 +163,7 @@ hexedit = { path = "../../hexedit" }
 host = { path = "../../host" }
 hostid = { path = "../../hostid" }
 hostname = { path = "../../hostname" }
+hwclock = { path = "../../hwclock" }
 iconv = { path = "../../iconv" }
 id = { path = "../../id" }
 ifconfig = { path = "../../ifconfig" }
@@ -168,6 +173,7 @@ inetd = { path = "../../inetd" }
 infocmp = { path = "../../infocmp" }
 infotocap = { path = "../../infotocap" }
 install = { path = "../../install" }
+ionice = { path = "../../ionice" }
 ip = { path = "../../ip" }
 ipcalc = { path = "../../ipcalc" }
 ipcrm = { path = "../../ipcrm" }
@@ -178,6 +184,7 @@ join = { path = "../../join" }
 kbd_mode = { path = "../../kbd_mode" }
 kill = { path = "../../kill" }
 killall = { path = "../../killall" }
+klogd = { path = "../../klogd" }
 last = { path = "../../last" }
 lastb = { path = "../../lastb" }
 lastlog = { path = "../../lastlog" }
@@ -205,6 +212,8 @@ lsipc = { path = "../../lsipc" }
 lsirq = { path = "../../lsirq" }
 lslocks = { path = "../../lslocks" }
 lsof = { path = "../../lsof" }
+lspci = { path = "../../lspci" }
+lsusb = { path = "../../lsusb" }
 lzcat = { path = "../../lzcat" }
 lzma = { path = "../../lzma" }
 lzop = { path = "../../lzop" }
@@ -246,6 +255,7 @@ nohup = { path = "../../nohup" }
 nologin = { path = "../../nologin" }
 nproc = { path = "../../nproc" }
 nslookup = { path = "../../nslookup" }
+ntpd = { path = "../../ntpd" }
 numfmt = { path = "../../numfmt" }
 objcopy = { path = "../../objcopy" }
 objdump = { path = "../../objdump" }
@@ -344,6 +354,7 @@ tabs = { path = "../../tabs" }
 tac = { path = "../../tac" }
 tail = { path = "../../tail" }
 tar = { path = "../../tar" }
+taskset = { path = "../../taskset" }
 tee = { path = "../../tee" }
 telnet = { path = "../../telnet" }
 test = { path = "../../test" }
@@ -440,7 +451,6 @@ zstdgrep = { path = "../../zstdgrep" }
 zstdless = { path = "../../zstdless" }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
-beep = { path = "../../beep" }
 cron = { path = "../../cron" }
 crond = { path = "../../crond" }
 crontab = { path = "../../crontab" }
@@ -455,10 +465,7 @@ killall5 = { path = "../../killall5" }
 logoutd = { path = "../../logoutd" }
 lsclocks = { path = "../../lsclocks" }
 lslogins = { path = "../../lslogins" }
-lspci = { path = "../../lspci" }
-lsusb = { path = "../../lsusb" }
 mpstat = { path = "../../mpstat" }
-ntpd = { path = "../../ntpd" }
 pidstat = { path = "../../pidstat" }
 poweroff = { path = "../../poweroff" }
 prlimit = { path = "../../prlimit" }
@@ -478,33 +485,23 @@ telinit = { path = "../../telinit" }
 watchdog = { path = "../../watchdog" }
 
 [target.'cfg(any(target_os = "linux", target_os = "breenix"))'.dev-dependencies]
-adjtimex = { path = "../../adjtimex" }
 bbench = { path = "../../bbench" }
-beep = { path = "../../beep" }
 btest = { path = "../../btest" }
-chrt = { path = "../../chrt" }
 cron = { path = "../../cron" }
 crond = { path = "../../crond" }
 crontab = { path = "../../crontab" }
-dmesg = { path = "../../dmesg" }
 expiry = { path = "../../expiry" }
 fadvise = { path = "../../fadvise" }
 ftpd = { path = "../../ftpd" }
 halt = { path = "../../halt" }
-hwclock = { path = "../../hwclock" }
 init = { path = "../../init" }
-ionice = { path = "../../ionice" }
 iostat = { path = "../../iostat" }
 ipcmk = { path = "../../ipcmk" }
 killall5 = { path = "../../killall5" }
-klogd = { path = "../../klogd" }
 logoutd = { path = "../../logoutd" }
 lsclocks = { path = "../../lsclocks" }
 lslogins = { path = "../../lslogins" }
-lspci = { path = "../../lspci" }
-lsusb = { path = "../../lsusb" }
 mpstat = { path = "../../mpstat" }
-ntpd = { path = "../../ntpd" }
 pidstat = { path = "../../pidstat" }
 poweroff = { path = "../../poweroff" }
 prlimit = { path = "../../prlimit" }
@@ -520,7 +517,6 @@ setlogcons = { path = "../../setlogcons" }
 shutdown = { path = "../../shutdown" }
 start-stop-daemon = { path = "../../start-stop-daemon" }
 switch_root = { path = "../../switch_root" }
-taskset = { path = "../../taskset" }
 telinit = { path = "../../telinit" }
 telnetd = { path = "../../telnetd" }
 watchdog = { path = "../../watchdog" }

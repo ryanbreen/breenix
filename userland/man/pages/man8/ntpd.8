@@ -17,10 +17,22 @@ After the first update, corrections over 128 milliseconds must persist
 for 900 seconds before the clock changes. Each reply adds the time since the
 previous one, but at most 256 seconds. Lost replies delay the correction and
 do not restart the wait. A reply within 128 milliseconds ends it.
-It steps the realtime clock using
+The first update, and a correction that has waited, step the realtime clock
+using
 .BR clock_settime (2).
-This requires permission to change system time. A correction can move
-the clock backwards. Use trusted servers on a trusted network. The client
+After the first update, a correction within 128 milliseconds slews the clock
+instead: it moves gradually through a single-shot
+.BR adjtimex (2)
+offset, or
+.BR adjtime (2)
+on hosts without one, and never jumps.
+Both require permission to change system time. A step can move the clock
+backwards.
+.PP
+After each step, and at most every eleven minutes while slewing, the client
+waits for the next whole second and writes that time to the battery clock,
+/dev/rtc0, in UTC. A host without that device is skipped; another failure is
+reported on standard error and the client continues. Use trusted servers on a trusted network. The client
 accepts the basic 48-byte NTPv4 packet without authentication.
 .SH OPTIONS
 .TP
@@ -55,6 +67,16 @@ A server uses the first resolved address. A pool uses all resolved
 addresses. Address resolution occurs at startup.
 The client accepts up to 64 KiB of configuration, 16 of these directives, and
 16 distinct server addresses. Pools fill the places that servers leave.
+.PP
+When the configuration names no server, pool, or peer, the client uses the
+NTP servers that DHCP offered (option 42), which the kernel lists in
+/proc/net/pnp as
+.BI "ntpserver " address
+lines, with iburst at port 123. Without
+.BR \-q ,
+it keeps waiting for an offer and reads the list again each poll; with
+.BR \-q ,
+no offer is an error.
 .PP
 Append
 .B iburst

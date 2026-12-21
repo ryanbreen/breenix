@@ -30,7 +30,7 @@ name = "adjtimex"
 version = "0.1.5"
 dependencies = [
  "bu-diag",
- "bu-machine",
+ "bu-sys",
 ]
 
 [[package]]
@@ -1163,7 +1163,6 @@ dependencies = [
 name = "bu-sched"
 version = "0.1.0"
 dependencies = [
- "bu-machine",
  "bu-proc",
  "bu-sys",
 ]
@@ -1919,7 +1918,6 @@ name = "chrt"
 version = "0.1.5"
 dependencies = [
  "bu-diag",
- "bu-machine",
  "bu-opt",
  "bu-sched",
  "bu-sys",
@@ -2293,7 +2291,6 @@ name = "dmesg"
 version = "0.1.5"
 dependencies = [
  "bu-diag",
- "bu-machine",
  "bu-opt",
  "bu-screen",
  "bu-sys",
@@ -3064,7 +3061,6 @@ name = "hwclock"
 version = "0.1.5"
 dependencies = [
  "bu-diag",
- "bu-machine",
  "bu-opt",
  "bu-sys",
  "bu-time",
@@ -3172,7 +3168,6 @@ name = "ionice"
 version = "0.1.5"
 dependencies = [
  "bu-diag",
- "bu-machine",
  "bu-opt",
  "bu-sys",
 ]
@@ -3299,7 +3294,6 @@ name = "klogd"
 version = "0.1.1"
 dependencies = [
  "bu-diag",
- "bu-machine",
  "bu-opt",
  "bu-sys",
  "bu-syslog",
@@ -4023,7 +4017,6 @@ dependencies = [
  "bu-quote",
  "bu-sys",
  "bu-syslog",
- "libbreenix",
 ]
 
 [[package]]
@@ -5087,7 +5080,6 @@ name = "taskset"
 version = "0.1.5"
 dependencies = [
  "bu-diag",
- "bu-machine",
  "bu-opt",
  "bu-sched",
  "bu-sys",
