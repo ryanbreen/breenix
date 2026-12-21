@@ -16,6 +16,8 @@ class DynamicTools(unittest.TestCase):
         sysroot = subprocess.check_output(["rustc", "--print", "target-libdir"], text=True)
         linker = Path(sysroot.strip()).parent / "bin/rust-lld"
 
+        cls.linker = linker
+
         def shared(name, source, *args):
             subprocess.run(["clang", "-target", "aarch64-linux-gnu", "-fPIC",
                             "-c", "-x", "c", "-", "-o", "input.o"],
@@ -57,3 +59,12 @@ class DynamicTools(unittest.TestCase):
         self.assertRegex(self.command("readelf", "-n"), r"Build ID: [0-9a-f]{40}")
         self.assertRegex(self.command("nm", "-D"), r" T demo\n")
         self.assertRegex(self.command("objdump", "-T"), r"g    DF .text\s+[0-9a-f]+ demo\n")
+
+    def test_interpreter_once(self):
+        subprocess.run([self.linker, "-flavor", "gnu", "--threads=2", "-pie",
+                        "-e", "demo", "--dynamic-linker=/lib/libused.so",
+                        "-o", "app", "input.o", "-L.", "-lused", "-rpath", "$ORIGIN",
+                        "--unresolved-symbols=ignore-all"], cwd=self.root, check=True)
+        result = subprocess.run([BIN / "ldd", "app"], cwd=self.root,
+                                capture_output=True, check=True)
+        self.assertEqual(result.stdout, b"\t/lib/libused.so\n")

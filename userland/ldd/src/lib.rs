@@ -170,7 +170,13 @@ fn execute(a: &Args, w: &mut dyn Write) -> Result {
         }
         let path = Path::new(OsStr::from_bytes(file)).canonicalize()?;
         let root = inspect(e, &path, &[], a)?;
-        if root.needed.is_empty() && !a.has("unused") {
+        let interpreter = e
+            .programs
+            .iter()
+            .find(|p| p.kind == 3)
+            .map(|p| string(p.data, 0).map_err(bad))
+            .transpose()?;
+        if root.needed.is_empty() && interpreter.is_none() && !a.has("unused") {
             writeln!(w, "\tstatically linked")?
         }
         let mut seen = HashSet::new();
@@ -223,7 +229,10 @@ fn execute(a: &Args, w: &mut dyn Write) -> Result {
                     found = Some(path);
                     break;
                 }
-                if !a.has("unused") {
+                let loader = interpreter.is_some_and(|path| {
+                    name == path || Some(name.as_slice()) == path.rsplit(|&b| b == b'/').next()
+                });
+                if !a.has("unused") && !loader {
                     write!(w, "\t")?;
                     w.write_all(&name)?;
                     write!(w, " => ")?;
@@ -235,6 +244,11 @@ fn execute(a: &Args, w: &mut dyn Write) -> Result {
                     writeln!(w)?
                 }
             }
+        }
+        if let Some(path) = interpreter.filter(|_| !a.has("unused")) {
+            write!(w, "\t")?;
+            w.write_all(path)?;
+            writeln!(w)?;
         }
         let mut used = HashSet::new();
         for (owner, name) in refs {
