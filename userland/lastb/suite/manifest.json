@@ -32,6 +32,21 @@
       ],
       "source": "gnu",
       "fixture": "bytes"
+    },
+    {
+      "id": "missing",
+      "argv": [
+        "-f",
+        "absent"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "bad-option",
+      "argv": [
+        "-z"
+      ],
+      "source": "gnu"
     }
   ]
 }

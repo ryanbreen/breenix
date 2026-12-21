@@ -587,7 +587,7 @@ pub fn list(out: &mut impl Write, path: &[u8], bytes: usize, table: Option<&Tabl
     }
     Ok(())
 }
-fn run(p: &Parsed<'_>, out: &mut impl Write, _name: &str) -> Result<u8> {
+fn run(p: &Parsed<'_>, out: &mut impl Write, name: &str) -> Result<u8> {
     let mut action = "";
     let mut quiet = false;
     for o in &p.options {
@@ -606,12 +606,48 @@ fn run(p: &Parsed<'_>, out: &mut impl Write, _name: &str) -> Result<u8> {
         return Err(Error::other("expected one image"));
     }
     for &path in &p.operands {
-        process(path, action, quiet, out)?
+        let status = process(name, path, action, quiet, out)?;
+        if status != 0 {
+            return Ok(status);
+        }
     }
     Ok(0)
 }
-fn process(path: &OsStr, action: &str, quiet: bool, out: &mut impl Write) -> Result<()> {
-    let mut f = bu_probe::image(Path::new(path), action.is_empty())?;
+/// Write the reference's diagnostic, `NAME: MESSAGE`, keeping the bytes of
+/// the image name inside MESSAGE.
+fn report(name: &str, message: &[&[u8]]) -> Result<()> {
+    let mut line = format!("{name}: ").into_bytes();
+    message.iter().for_each(|part| line.extend_from_slice(part));
+    line.push(b'\n');
+    io::stderr().write_all(&line)
+}
+/// Open an image as fdisk and sfdisk do. An image the system cannot open is
+/// reported as the reference reports it (`cannot open NAME: REASON`, cases
+/// missing and missing-bytes) and gives `None`; the caller exits with status 1.
+pub fn open(name: &str, path: &OsStr, write: bool) -> Result<Option<std::fs::File>> {
+    match bu_probe::image(Path::new(path), write) {
+        Ok(f) => Ok(Some(f)),
+        Err(e) if e.raw_os_error().is_some() => {
+            let reason = bu_diag::file_error(&e);
+            report(
+                name,
+                &[b"cannot open ", path.as_bytes(), b": ", reason.as_bytes()],
+            )?;
+            Ok(None)
+        }
+        Err(e) => Err(e),
+    }
+}
+fn process(
+    name: &str,
+    path: &OsStr,
+    action: &str,
+    quiet: bool,
+    out: &mut impl Write,
+) -> Result<u8> {
+    let Some(mut f) = open(name, path, action.is_empty())? else {
+        return Ok(1);
+    };
     let len = f.metadata()?.len() as usize;
     let table = Table::load(&mut f)?;
     if table.as_ref().is_some_and(|t| t.sectors != len / 512) {
@@ -622,13 +658,18 @@ fn process(path: &OsStr, action: &str, quiet: bool, out: &mut impl Write) -> Res
     }
     let path = path.as_bytes();
     match action {
-        "list" => list(out, path, len, table.as_ref()),
-        "dump" | "json" => dump(
-            out,
-            table.as_ref().ok_or_else(invalid)?,
-            path,
-            action == "json",
-        ),
+        "list" => list(out, path, len, table.as_ref()).map(|_| 0),
+        "dump" | "json" => match &table {
+            Some(t) => dump(out, t, path, action == "json").map(|_| 0),
+            // Cases no-table and json-no-table.
+            None => {
+                report(
+                    name,
+                    &[path, b": does not contain a recognized partition table"],
+                )?;
+                Ok(1)
+            }
+        },
         _ => {
             let t = script(
                 len / 512,
@@ -639,10 +680,9 @@ fn process(path: &OsStr, action: &str, quiet: bool, out: &mut impl Write) -> Res
             t.save(&mut f)?;
             if !quiet {
                 list(out, path, len, Some(&t))?;
-                writeln!(out, "The partition table has been altered.")
-            } else {
-                Ok(())
+                writeln!(out, "The partition table has been altered.")?;
             }
+            Ok(0)
         }
     }
 }

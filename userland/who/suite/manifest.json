@@ -76,6 +76,67 @@
       "env": {
         "LC_ALL": "C"
       }
+    },
+    {
+      "id": "extra-operand",
+      "argv": [
+        "a",
+        "b",
+        {
+          "hex": "63ff"
+        }
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "bad-option",
+      "argv": [
+        "--bogus"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "absent-file",
+      "argv": [
+        "absent"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "directory-file",
+      "argv": [
+        "-q",
+        "dir"
+      ],
+      "source": "gnu",
+      "fixture": "broken"
+    },
+    {
+      "id": "short-file",
+      "argv": [
+        "-q",
+        "short"
+      ],
+      "source": "gnu",
+      "fixture": "broken"
+    },
+    {
+      "id": "partial-record",
+      "argv": [
+        "-q",
+        "partial"
+      ],
+      "source": "gnu",
+      "fixture": "broken"
+    },
+    {
+      "id": "unreadable-file",
+      "argv": [
+        "-q",
+        "locked"
+      ],
+      "source": "manual",
+      "fixture": "locked"
     }
   ]
 }

@@ -1,0 +1,6 @@
+{prog}: line 1: driftfile has no effect here, ignored
+{prog}: line 2: minclock has no effect here, ignored
+{prog}: line 3: prefer has no effect here, ignored
+{prog}: line 3: minpoll has no effect here, ignored
+{prog}: line 4: restrict has no effect here, ignored
+{prog}: clock offset exceeds 1000 seconds

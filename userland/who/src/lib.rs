@@ -23,7 +23,7 @@ List login sessions, optionally from FILE. Two words imply -m.
   -T, -w, --mesg   Mark terminals that accept messages
   -u, --users      Include idle time and process ID";
 pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
-    db::cli::command(
+    db::cli::command_with_hint(
         "who",
         env!("CARGO_PKG_VERSION"),
         &argv.skip(1).collect::<Vec<_>>(),
@@ -55,13 +55,13 @@ fn run(p: Parsed<'_>) -> io::Result<()> {
     let file = match p.operands.as_slice() {
         [f] => Some(*f),
         [] | [_, _] => None,
-        _ => return Err(db::cli::extra()),
+        [_, _, extra, ..] => return Err(db::cli::extra_operand(extra)),
     };
     let mine = has("mine") || p.operands.len() == 2;
     let tty = mine
         .then(|| bu_sys::identity::session::terminal_name(0))
         .flatten();
-    let records = db::current(file)?;
+    let records = db::listing(file)?;
     let selected = records.iter().filter(|r| {
         !mine
             || tty

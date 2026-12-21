@@ -35,6 +35,7 @@
       "env": {
         "BTEST_PROCESS": "alive"
       }
-    }
+    },
+    {"id": "column", "argv": ["-o", "BOGUS"], "source": "gnu"}
   ]
 }

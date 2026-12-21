@@ -44,6 +44,7 @@
     {"id":"console","argv":["-n","err"],"source":"manual","env":{"BTEST_ROOT":"1","BTEST_KMSG":"console"}},
     {"id":"follow","argv":["-wt","-f","local7"],"source":"manual","env":{"BTEST_ROOT":"1","BTEST_KMSG":"follow"}},
     {"id":"read-clear","argv":["-ct","-f","local7"],"source":"manual","env":{"BTEST_ROOT":"1","BTEST_KMSG":"read-clear"}},
-    {"id":"cleared","argv":["-St","-s","65536","-f","local7"],"source":"manual","env":{"BTEST_ROOT":"1","BTEST_KMSG":"cleared"}}
+    {"id":"cleared","argv":["-St","-s","65536","-f","local7"],"source":"manual","env":{"BTEST_ROOT":"1","BTEST_KMSG":"cleared"}},
+    {"id":"follow-file","argv":["-w","-F","log"],"source":"gnu","fixture":"logs","env":{"BTEST_ROOT":"1"}}
   ]
 }

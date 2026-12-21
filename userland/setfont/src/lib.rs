@@ -124,7 +124,7 @@ fn run(argv: impl Iterator<Item = std::ffi::OsString>) {
     }
     // tty0 follows VT switches (§1.1). Pin the foreground
     // number so a VT switch cannot put the map on a different terminal.
-    let mut fd = bu_vt::control("setfont", device);
+    let mut fd = bu_vt::control(device);
     if device.is_none_or(|path| path == "/dev/tty0") {
         let n = checked("setfont", "foreground", bu_vt::state(&fd)).0;
         let path = format!("/dev/tty{n}");

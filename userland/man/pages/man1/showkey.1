@@ -16,6 +16,13 @@ Display key codes and distinguish presses from releases. Compare the
 numbers with the assignments from dumpkeys.
 .TP
 .B \-a
-Display numeric values for the characters typed after translation.
+Display numeric values for the characters typed after translation: each
+byte's decimal, octal, and hexadecimal values on one line. This mode reads
+any terminal on standard input and leaves the keyboard mode alone, so it
+needs no console.
+.SH NOTES
+On Linux, showkey sets the same keyboard modes. macOS has no console keyboard. When no console can be found, \-k and \-s print "Couldn't get a file descriptor referring to the console." and exit 1.
+.PP
+When standard input is not a terminal, \-a reports that it cannot read or restore the terminal settings, shows the bytes it reads up to Ctrl-D or the end of input, and exits 0. Linux names the reason "Inappropriate ioctl for device"; macOS answers "No such device" for /dev/null.
 .SH SEE ALSO
 .BR dumpkeys (1), " " setkeycodes (8)

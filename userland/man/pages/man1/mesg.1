@@ -9,7 +9,8 @@ With no operand, report its group write setting.
 Use y to enable group writes or n to clear group and other writes.
 The verbose option (\-v) reports the result.
 .SH EXIT STATUS
-Return zero when enabled, one when disabled, and two on error or without a terminal.
+Return zero when enabled, one when disabled, for an invalid option, or for an invalid
+operand on a terminal, and two on other errors or without a terminal.
 .SH EXAMPLE
 .EX
 mesg n

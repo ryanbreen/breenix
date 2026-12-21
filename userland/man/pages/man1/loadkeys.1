@@ -33,6 +33,8 @@ Parse the map without installing it.
 Suppress routine progress messages.
 .PP
 XKB conversion needs libxkbcommon. Binary BusyBox keymaps are unsupported.
+.SH NOTES
+The keymap tables hold Breenix's own action codes, so loadkeys reads and writes them on Breenix only; on Linux it reports the request as unsupported, and macOS has no console. When no console can be found it prints "Couldn't get a file descriptor referring to the console." and exits 1; a \-C device that is not a console is named instead, as "Couldn't open" followed by the device.
 .SH EXAMPLE
 Check a map before loading it.
 .EX

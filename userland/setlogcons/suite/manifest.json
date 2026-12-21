@@ -3,37 +3,9 @@
   "program": "setlogcons",
   "binary": "setlogcons",
   "cases": [
-    {
-      "id": "select",
-      "argv": [
-        "--console=/dev/tty0",
-        "7"
-      ],
-      "env": {
-        "BTEST_ROOT": "1",
-        "BTEST_CONSOLE": "log"
-      },
-      "source": "manual"
-    },
-    {
-      "id": "follow",
-      "argv": [],
-      "env": {
-        "BTEST_ROOT": "1",
-        "BTEST_CONSOLE": "follow"
-      },
-      "source": "manual"
-    },
-    {
-      "id": "overflow",
-      "argv": [
-        "257"
-      ],
-      "env": {
-        "BTEST_ROOT": "1",
-        "BTEST_CONSOLE": "unchanged"
-      },
-      "source": "manual"
-    }
+    {"id": "select", "argv": ["--console=/dev/tty0", "7"], "env": {"BTEST_ROOT": "1", "BTEST_CONSOLE": "log"}, "source": "manual"},
+    {"id": "follow", "argv": [], "env": {"BTEST_ROOT": "1", "BTEST_CONSOLE": "follow"}, "source": "manual"},
+    {"id": "overflow", "argv": ["257"], "env": {"BTEST_ROOT": "1"}, "source": "gnu"},
+    {"id": "not-console", "argv": ["-C", "/dev/null", "7"], "source": "gnu", "env": {"BTEST_ROOT": "1"}}
   ]
 }

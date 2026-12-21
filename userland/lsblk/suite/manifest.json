@@ -35,6 +35,7 @@
       ],
       "fixture": "disk",
       "source": "gnu"
-    }
+    },
+    {"id": "column", "argv": ["--sysroot", "root", "-o", "BOGUS"], "fixture": "disk", "source": "gnu"}
   ]
 }

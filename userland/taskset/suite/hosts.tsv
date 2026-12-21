@@ -1,0 +1,4 @@
+set	unsupported	host lacks the facility
+pin	macos-unsupported	host lacks the facility
+mask	macos-unsupported	host lacks the facility
+group	macos-unsupported	host lacks the facility

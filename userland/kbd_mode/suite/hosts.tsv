@@ -1,0 +1,9 @@
+ascii	unsupported	keyboard
+unicode	unsupported	keyboard
+keycode	unsupported	keyboard
+scancode	unsupported	keyboard
+guard	unsupported	keyboard
+query	unsupported	keyboard
+no-console	run	unprivileged
+not-console	run	unprivileged
+bad-path	run	unprivileged
