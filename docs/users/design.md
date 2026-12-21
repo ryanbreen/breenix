@@ -165,6 +165,7 @@ without a shadow line cannot log in.
 | `su [-] [name]` | `/bin`, 4755 root | The target's password unless the caller is root. Becoming uid 0 is limited to `wheel`. `-` gives a login environment. |
 | `crontab [-u user]` | `/usr/bin`, 4755 root | Only root can select an account. Access the private root spool with privilege. Read files, validate tables, and run editors as the caller. The multi-call executable stays unprivileged. |
 | `sudo [options] [cmd]` | `/usr/bin`, 4755 root | The policy below. |
+| `bprefs-helper OPERATION` | `/usr/libexec/breenix`, 4755 root | Preferences' account changes, from a fixed list of operations (`password`, `set-password`, `add-user`, `remove-user`, and `set-admin`), with the operands and the caller's own password on standard input. Changing your own password is open to each account; the other four operations need wheel. The caller's password is checked under su's rules, and the helper runs useradd, userdel, usermod, gpasswd, and chpasswd with an argument vector and a cleared environment. It changes only accounts with uids 1000 to 65533, and refuses to remove the caller, or to remove or demote the last wheel member. [bprefs-helper(8)](../../userland/man/pages/man8/bprefs-helper.8). |
 | `write user [tty]` | `/usr/bin`, 2755 root:tty | Send a message to a login terminal that permits messages. |
 | `wall [-n] [message or file]` | `/usr/bin`, 2755 root:tty | Broadcast to writable login terminals. A non-root caller cannot read a file using the installed tty privilege. |
 
@@ -331,7 +332,7 @@ desktop still runs as root; a graphical login is later main-path work.
 | `umask` | `umask-file`, `umask-dir`, `umask-fork`, `umask-threads` |
 | `layout` | `fhs-paths` (each table row's owner and mode), `shadow-0600`, `sudo-policy-0440`, `setuid-set` (no set-ID inode outside the design table), `run-cleared` |
 | `accounts` | `useradd-entries`, `useradd-home-0700`, `useradd-duplicate-refused`, `userdel-removes`, `usermod-groups`, `lock-serializes` (two concurrent useradds keep both), `interrupted-write-intact`, `passwd-own`, `passwd-other-refused`, `id-output` |
-| `su` | `setuid-set` (su, passwd, chsh, chfn, newgrp, gpasswd, sudo, and crontab set-user-ID root, plus wall and write set-group-ID tty), `su-wrong-password-refused`, `su-root-ok`, `su-nonwheel-refused`, `su-dash-env`, `su-logged` |
+| `su` | `setuid-set` (su, passwd, chsh, chfn, newgrp, gpasswd, sudo, crontab, and bprefs-helper set-user-ID root, plus wall and write set-group-ID tty), `su-wrong-password-refused`, `su-root-ok`, `su-nonwheel-refused`, `su-dash-env`, `su-logged` |
 | `sudo` | `sudo-wheel-ok`, `sudo-nonwheel-refused`, `sudo-wrong-password`, `sudo-env-reset`, `sudo-bad-policy-mode-refused`, `sudo-last-match` (two overlapping rules, each order), `sudo-argv-no-shell`, `sudo-logged` |
 | `login` | `login-user` (IDs, groups, HOME, cwd, shell), `login-root-refused`, `login-locked-refused`, `login-expired-refused`, `login-tty-owned`, `login-umask`, `logout-tty-restored`, `logout-revokes-terminal` |
 | `ssh` | `openssh-operator`, `openssh-root-refused` (the boot host's OpenSSH on the R240), `ssh-identity`, `ssh-root-refused`, `ssh-groups`, `ssh-pty-owner`, `ssh-bad-key-mode-refused` |

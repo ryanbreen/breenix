@@ -57,6 +57,18 @@ name = "blauncher_node"
 path = "../../tests/blauncher_node.rs"
 
 [[test]]
+name = "bprefs_helper_request"
+path = "../../tests/bprefs_helper_request.rs"
+
+[[test]]
+name = "bprefs_helper_rules"
+path = "../../tests/bprefs_helper_rules.rs"
+
+[[test]]
+name = "bprefs_model"
+path = "../../tests/bprefs_model.rs"
+
+[[test]]
 name = "guskit_collab"
 path = "../../tests/guskit_collab.rs"
 

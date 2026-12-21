@@ -1,0 +1,41 @@
+.TH BPREFS-HELPER 8 "December 2026" "Breenix"
+.SH NAME
+bprefs-helper \- Make Preferences' account changes for the user who asks
+.SH SYNOPSIS
+.B /usr/libexec/breenix/bprefs-helper OPERATION
+.SH DESCRIPTION
+Preferences runs this helper, installed set-user-ID root, for each account change it makes. The real user ID is the caller. The operation is the only argument; its operands and the caller's own password arrive on standard input, so no password is ever in an argument vector or the environment.
+.PP
+Standard input is a sequence of fields, each a 4-byte little-endian length followed by that many bytes. The first field is always the caller's password, empty for root. A request whose field count, lengths, or characters are wrong is refused before the helper reads any account file.
+.PP
+Changing your own password is open to each account. The other four operations need an administrator: root, or a member of wheel (primary group 10, or listed in /etc/group). That rule is checked first, so a standard user's request for an administrator's operation is refused without asking for a password. Then the caller's password is checked under su's rules: a failure waits FAIL_DELAY seconds, is written to the authentication log, and is recorded in /var/log/btmp. Root needs no password.
+.PP
+The helper clears the environment, sets PATH to /usr/sbin:/usr/bin:/sbin:/bin and the umask to 022, closes every descriptor above 2, and resets signal handling. It serializes requests with a lock on /run/bprefs-helper.lock, and runs the account tools with an argument vector, never a shell. It writes one line to the authentication log for each well-formed request:
+.PP
+.B bprefs-helper[PID] user=CALLER target=ACCOUNT tty=- result=ok|refused:REASON cmd=OPERATION
+.SH OPERATIONS
+.TP
+.B password
+Fields: password, new password. Change the caller's own password.
+.TP
+.B set-password
+Fields: password, account, new password. Set another account's password with chpasswd(8).
+.TP
+.B add-user
+Fields: password, account, full name, new password, administrator ("0" or "1"). Run useradd -m -s /bin/bsh -c NAME ACCOUNT, set the password with chpasswd(8), and add the account to wheel with usermod -aG when administrator is "1". When a later step fails, the new account is removed again.
+.TP
+.B remove-user
+Fields: password, account. Run userdel -r ACCOUNT.
+.TP
+.B set-admin
+Fields: password, account, administrator ("0" or "1"). Run usermod -aG wheel ACCOUNT, or gpasswd -d ACCOUNT wheel.
+.SH LIMITS
+Passwords are at most 1024 bytes and hold no line break or NUL; a new password is at least 8 bytes. An account name is 1 to 32 characters from letters, digits, '.', '_', and '-', and does not start with '-'. A full name is UTF-8, at most 256 bytes, with no control character and no ':'.
+.PP
+Only accounts with user IDs from 1000 up to 65533 can be changed. The helper refuses to remove the caller, and refuses to remove or demote the last member of wheel.
+.SH EXIT STATUS
+0 when the change was made, 1 when it was refused or failed (the reason is the last line on standard error), and 2 for a malformed request.
+.SH FILES
+/etc/passwd, /etc/group, /etc/shadow, /var/log/auth.log, /var/log/btmp, /run/bprefs-helper.lock
+.SH SEE ALSO
+su(1), chpasswd(8), useradd(8), userdel(8), usermod(8), gpasswd(1)

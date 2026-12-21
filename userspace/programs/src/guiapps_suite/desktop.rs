@@ -138,6 +138,7 @@ pub fn launch_each() -> CaseResult {
         ("Breenix Log", "gui", "Log Viewer", ""),
         ("Font Picker", "gui", "Font Picker", ""),
         ("Gus Kit", "gui", "Gus Kit", ""),
+        ("Preferences", "gui", "Preferences", ""),
         ("Shell", "terminal", "Terminal", "shell"),
         ("URL Fetch", "terminal", "Terminal", "curl"),
         ("cat", "terminal", "Terminal", "cat"),

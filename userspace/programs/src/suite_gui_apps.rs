@@ -19,6 +19,8 @@ mod demos;
 mod guskit_collab;
 #[path = "guiapps_suite/desktop.rs"]
 mod desktop;
+#[path = "guiapps_suite/preferences.rs"]
+mod preferences;
 use breenix_suite::suite::{case, category, suite, Suite};
 
 static SUITE: Suite = suite("gui-apps", "GUI applications", &[
@@ -115,6 +117,15 @@ static SUITE: Suite = suite("gui-apps", "GUI applications", &[
         case("font-everywhere", "Font changes reach every application", desktop::font_everywhere).session(libuitest::supervisor::serve),
         case("crash-isolated", "A crashed app leaves the desktop responsive", desktop::crash_isolated).session(libuitest::supervisor::serve),
         case("close-all-baseline", "Closing apps restores the desktop baseline", desktop::close_all_baseline).session(libuitest::supervisor::serve),
+    ]),
+    category("preferences", "Preferences", &[
+        case("about", "About shows the kernel version and memory total", preferences::about).session(libuitest::supervisor::serve),
+        case("users-list", "Users lists the user accounts and administrators", preferences::users_list).session(libuitest::supervisor::serve),
+        case("change-password", "A wrong old password is refused and the right one changes the hash", preferences::change_password).session(libuitest::supervisor::serve),
+        case("add-admin-remove", "An administrator adds a user, sets administrator, and removes the user", preferences::add_admin_remove).session(libuitest::supervisor::serve),
+        case("non-admin-refused", "A standard user's administrator request is refused before any command runs", preferences::non_admin_refused).session(libuitest::supervisor::serve),
+        case("last-admin-kept", "The last administrator cannot be removed or demoted", preferences::last_admin_kept).session(libuitest::supervisor::serve),
+        case("helper-set-id", "bprefs-helper is set-user-ID root and refuses malformed requests", preferences::helper_set_id).session(libuitest::supervisor::serve),
     ]),
 ]).gui().defer_display();
 
