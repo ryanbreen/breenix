@@ -159,9 +159,10 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
 }
 
 // The pinned reference (sysvinit-utils 3.14, bcapture --linux) reads each -o
-// value like atoi(3) and never reports one: leading blanks and a sign, then
-// the leading digits, so "1x" omits 1 and "abc", "" and a lone 0xff byte omit
-// 0, which no process has. A negative or oversized value omits nothing.
+// value like atoi(3) and reports no error for it: leading blanks and a sign,
+// then the leading digits. "1x" omits 1; "abc", "" and a lone 0xff byte give
+// 0, the scheduler's ID rather than a process's. A negative or oversized
+// value is skipped.
 fn omit_id(word: &[u8]) -> Option<u32> {
     let rest = word.trim_ascii_start();
     let (negative, rest) = match rest.split_first() {

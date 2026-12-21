@@ -129,7 +129,7 @@ impl Filter<'_> {
             && (self.cgroup.is_empty() || self.in_cgroup(proc, pid))
     }
     // cgroups(7): the cgroup v2 line of /proc/PID/cgroup is "0::PATH". An
-    // unreadable file names no cgroup, so the process matches none.
+    // unreadable file names no cgroup, so the process is not selected.
     fn in_cgroup(&self, proc: &Proc, pid: u32) -> bool {
         proc.read(format!("{pid}/cgroup")).is_ok_and(|data| {
             data.split(|&b| b == b'\n')
