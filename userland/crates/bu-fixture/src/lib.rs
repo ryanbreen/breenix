@@ -1,5 +1,5 @@
 //! Breenix Wonderland's network fixtures: servers that answer the same way
-//! on every run and never reach the real network.
+//! on each run and listen only on the address they are given.
 //!
 //! `fixture` serves a fixture directory (HTTP, FTP, TFTP, telnet, DNS,
 //! whois, and raw TCP for nc) for the integration batteries and for

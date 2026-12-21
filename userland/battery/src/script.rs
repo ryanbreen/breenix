@@ -9,7 +9,7 @@
 //! # end
 //! ```
 //!
-//! Every later line that is neither blank nor a `#` comment is one step.
+//! Each later line that is neither blank nor a `#` comment is one step.
 //! A step is a list of simple commands joined by `|`, `||`, `&&`, or `;`,
 //! with redirections. The command words are read from the steps, so the
 //! header cannot drift from what the battery runs.
@@ -139,7 +139,7 @@ fn tokens(line: &[u8]) -> Result<Vec<Token>, String> {
     Ok(out)
 }
 
-/// The command name and option words of every simple command in a step.
+/// The command name and option words of each simple command in a step.
 /// Options are words that start with `-` (and `+` for dig) before `--`;
 /// a long option drops its `=value`.
 pub fn commands(line: &[u8]) -> Result<Vec<(String, Vec<String>)>, String> {

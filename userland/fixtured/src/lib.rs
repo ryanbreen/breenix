@@ -1,5 +1,5 @@
 //! fixtured: serve a fixture directory over HTTP, FTP, TFTP, telnet, DNS,
-//! whois, and raw TCP, answering the same way on every run. The protocols
+//! whois, and raw TCP, answering the same way on each run. The protocols
 //! come from their RFCs; see bu_fixture::fixture for the fixture format.
 #![forbid(unsafe_code)]
 use bu_opt::{Arg::*, Spec};

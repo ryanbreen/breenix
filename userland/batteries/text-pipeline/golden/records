@@ -687,7 +687,7 @@ stdout 0
 
 stderr 0
 
-file 0644 b21f701351f3f2a8f37395804253dc3738a8675b67cf9556f73b97373ede589d poem-fmt.txt
+file 0644 bbaf3583d42e9626281b1cc9da9bb2bddd3f5bbed909ca3aea9d08233de78f16 poem-fmt.txt
 end
 step 59
 line 16
@@ -704,7 +704,7 @@ and somewhere north it starts to rain.
 A ledger waits beside the bread:
 columns of numbers, neat and small.
 The pencil, blunt, the margins red,
-the totals never add at all.
+the totals drift and sprawl.
 
 We fold the paper, crease by crease,
     and file it where the others lie.
@@ -730,15 +730,15 @@ step 61
 line 94
 tr -cs 'A-Za-z' '\n' < poem.txt | tr 'A-Z' 'a-z' | sort | uniq -c | sort -k1,1nr -k2 | head -8
 status 0
-stdout 98
+stdout 102
      12 the
-      4 and
+      5 and
       2 crease
       2 is
       2 it
       2 kettle
       1 a
-      1 add
+      1 another
 
 stderr 0
 
@@ -748,7 +748,7 @@ line 43
 tr -cs 'A-Za-z' '\n' < poem.txt | grep -c .
 status 0
 stdout 3
-76
+75
 
 stderr 0
 
@@ -794,7 +794,7 @@ stdout 0
 
 stderr 0
 
-file 0644 882fe583ccbbe12b7d1cf68d2338f93f0b6f974803622826c9b0f7bbe624afaa poem-dense.txt
+file 0644 51ffc134ec9c03917f91317634001ac07a9dfaa230602877bd1c6f48450b04f7 poem-dense.txt
 end
 step 67
 line 20
@@ -812,7 +812,7 @@ pr -2 -t -w 72 poem-dense.txt | head -5
 status 0
 stdout 338
 The kettle sings before the dawn,   The pencil, blunt, the margins red,
-	and steam climbs up the win the totals never add at all.
+	and steam climbs up the win the totals drift and sprawl.
 the cat is curled, the lamp is on,  We fold the paper, crease by crease
 and somewhere north it starts to ra 	and file it where the others li
 A ledger waits beside the bread:    Tomorrow brings another piece;
@@ -843,7 +843,7 @@ stderr 0
 
 file 0644 f2f8439549a8324bf84f264f9a1b8e4415d2af46420a0b5ca7352891e37ca33e part00
 file 0644 01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b part01
-file 0644 5200887a2187f885006caeafd18a40017ee2cc18acb64da125ff29d031254b5d part02
+file 0644 cc72e9c9d7dc6ec27223d5666704b8eb674357f3419779a7f60e68d65fe41889 part02
 end
 step 71
 line 26
@@ -907,7 +907,7 @@ stdout 0
 
 stderr 0
 
-file 0644 d589229eac7376399f77eb6a687840aa799e9fb32f596c7228bf93476bd3f371 poem2.txt
+file 0644 8fa03733573c43a0b1f3b0c15a8ba271416cb68dbb73fb1290fc908ca69485ba poem2.txt
 end
 step 76
 line 39
@@ -944,8 +944,8 @@ line 28
 sha256sum poem.txt poem2.txt
 status 0
 stdout 151
-f7241ad7b875c3a1240fea9c137eac6f7f81cef6c977cdabc80e1c3c6c6111fb  poem.txt
-d589229eac7376399f77eb6a687840aa799e9fb32f596c7228bf93476bd3f371  poem2.txt
+e83acf861858704849374cd1f9da585a4247b2af6a94e9c4a6765d0c7963c123  poem.txt
+8fa03733573c43a0b1f3b0c15a8ba271416cb68dbb73fb1290fc908ca69485ba  poem2.txt
 
 stderr 0
 
@@ -958,7 +958,7 @@ stdout 0
 
 stderr 0
 
-file 0644 5a54837b65d26a0e9e0100eb75f3f3caa963fb886b2f04210ff6a4cac3c816ab poem.md5
+file 0644 8c17f4ceac633aad6a946edaca5c919d1a72ecbe57afb583b6e9e6176c538dbc poem.md5
 end
 step 79
 line 18
@@ -974,8 +974,8 @@ step 80
 line 14
 cksum poem.txt
 status 0
-stdout 24
-2491275367 422 poem.txt
+stdout 23
+166569498 422 poem.txt
 
 stderr 0
 

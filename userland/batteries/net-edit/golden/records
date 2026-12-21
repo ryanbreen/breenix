@@ -3,12 +3,12 @@ step 1
 line 45
 curl -sS http://$FIXTURE_HOST:18080/notes.txt
 status 0
-stdout 437
+stdout 447
 Garden notes, week one
 ======================
 
 Monday: turned the north bed and raked out the stones.
-Tuesday: rain all day; sorted seed packets by sowing month.
+Tuesday: rain from dawn to dusk; sorted seed packets by sowing month.
 Wednesday: planted two rows of peas along the fence.
 Thursday: the slugs found the lettuce before we did.
 Friday: built a cold frame from the old window sash.
@@ -26,7 +26,7 @@ stdout 0
 
 stderr 0
 
-file 0644 183f9ef61783b86526860fdda7e299f9c1fd38b2659cc7626460a91d27570aa4 notes.txt
+file 0644 ca1a3cd08ec390342424caa89df366d46c4fd157cba19f28c877a43a1eb516da notes.txt
 end
 step 3
 line 15
@@ -264,12 +264,12 @@ step 23
 line 53
 curl -sS -r 0-15 http://$FIXTURE_HOST:18080/notes.txt
 status 0
-stdout 437
+stdout 447
 Garden notes, week one
 ======================
 
 Monday: turned the north bed and raked out the stones.
-Tuesday: rain all day; sorted seed packets by sowing month.
+Tuesday: rain from dawn to dusk; sorted seed packets by sowing month.
 Wednesday: planted two rows of peas along the fence.
 Thursday: the slugs found the lettuce before we did.
 Friday: built a cold frame from the old window sash.
@@ -322,7 +322,7 @@ stdout 0
 
 stderr 0
 
-file 0644 183f9ef61783b86526860fdda7e299f9c1fd38b2659cc7626460a91d27570aa4 fetched-notes.txt
+file 0644 ca1a3cd08ec390342424caa89df366d46c4fd157cba19f28c877a43a1eb516da fetched-notes.txt
 end
 step 28
 line 31
@@ -397,9 +397,9 @@ step 35
 line 26
 ed -s notes.txt < notes.ed
 status 0
-stdout 470
+stdout 480
 1	- Monday: turned the north bed and raked out the stones.
-2	- Tuesday: rain all day; sorted seed packets by sowing month.
+2	- Tuesday: rain from dawn to dusk; sorted seed packets by sowing month.
 3	- Wednesday: planted two rows of peas along the fence.
 4	- Thursday: the snails found the lettuce before we did.
 5	- Friday: built a cold frame from the old window sash.
@@ -409,15 +409,15 @@ stdout 470
 
 stderr 0
 
-file 0644 f42ab97ee3955a14158f56268210f48a56f3586970c2fbdca0e676c9cbbb1573 notes.txt
+file 0644 415c2902ed19a4c94bf2f6b8c6ec652e2ab2a1f0be740bcb21348f058e0cedea notes.txt
 end
 step 36
 line 13
 cat notes.txt
 status 0
-stdout 454
+stdout 464
 - Monday: turned the north bed and raked out the stones.
-- Tuesday: rain all day; sorted seed packets by sowing month.
+- Tuesday: rain from dawn to dusk; sorted seed packets by sowing month.
 - Wednesday: planted two rows of peas along the fence.
 - Thursday: the snails found the lettuce before we did.
 - Friday: built a cold frame from the old window sash.
@@ -536,7 +536,7 @@ line 23
 ed notes.txt < notes.ed
 status 1
 stdout 6
-454
+464
 ?
 
 stderr 0
@@ -547,7 +547,7 @@ line 45
 sha256sum notes.txt todo-edited.txt stock.tsv
 status 0
 stdout 234
-f42ab97ee3955a14158f56268210f48a56f3586970c2fbdca0e676c9cbbb1573  notes.txt
+415c2902ed19a4c94bf2f6b8c6ec652e2ab2a1f0be740bcb21348f058e0cedea  notes.txt
 bada93b0814c76e5a203f1ef672a1e91f75d026ac7f80fb1f9a29f488a24419a  todo-edited.txt
 606345c57e08628d03277f2acea160cb9cc09334ab17233925f66fcc3e7aa1b4  stock.tsv
 
@@ -600,16 +600,16 @@ ftp -n -p $FIXTURE_HOST 18021 < ftp-upload.txt
 status 0
 stdout 376
 drwxr-xr-x 1 ftp ftp     4096 Jan 01  2026 data
--rw-r--r-- 1 ftp ftp      454 Jan 01  2026 garden-notes.txt
+-rw-r--r-- 1 ftp ftp      464 Jan 01  2026 garden-notes.txt
 -rw-r--r-- 1 ftp ftp       92 Jan 01  2026 readme.txt
 -rw-r--r-- 1 ftp ftp      155 Jan 01  2026 todo.txt
 drwxr-xr-x 1 ftp ftp     4096 Jan 01  2026 data
--rw-r--r-- 1 ftp ftp      454 Jan 01  2026 garden-notes.txt
+-rw-r--r-- 1 ftp ftp      464 Jan 01  2026 garden-notes.txt
 -rw-r--r-- 1 ftp ftp       92 Jan 01  2026 readme.txt
 
 stderr 0
 
-file 0644 f42ab97ee3955a14158f56268210f48a56f3586970c2fbdca0e676c9cbbb1573 back.txt
+file 0644 415c2902ed19a4c94bf2f6b8c6ec652e2ab2a1f0be740bcb21348f058e0cedea back.txt
 end
 step 50
 line 22
@@ -626,7 +626,7 @@ curl -sS ftp://$FIXTURE_HOST:18021/
 status 0
 stdout 162
 drwxr-xr-x 1 ftp ftp     4096 Jan 01  2026 data
--rw-r--r-- 1 ftp ftp      454 Jan 01  2026 garden-notes.txt
+-rw-r--r-- 1 ftp ftp      464 Jan 01  2026 garden-notes.txt
 -rw-r--r-- 1 ftp ftp       92 Jan 01  2026 readme.txt
 
 stderr 0
@@ -666,7 +666,7 @@ stdout 0
 
 stderr 0
 
-file 0644 f42ab97ee3955a14158f56268210f48a56f3586970c2fbdca0e676c9cbbb1573 fetched-back.txt
+file 0644 415c2902ed19a4c94bf2f6b8c6ec652e2ab2a1f0be740bcb21348f058e0cedea fetched-back.txt
 end
 step 55
 line 30
@@ -1110,8 +1110,8 @@ step 93
 line 61
 whois -h $FIXTURE_HOST -p 18043 example.invalid | grep Status
 status 0
-stdout 24
-Status: never delegated
+stdout 22
+Status: not delegated
 
 stderr 0
 
@@ -1222,8 +1222,8 @@ line 76
 sha256sum back.txt fetched-back.txt todo-down.txt ascii-words.txt nc-out.txt
 status 0
 stdout 397
-f42ab97ee3955a14158f56268210f48a56f3586970c2fbdca0e676c9cbbb1573  back.txt
-f42ab97ee3955a14158f56268210f48a56f3586970c2fbdca0e676c9cbbb1573  fetched-back.txt
+415c2902ed19a4c94bf2f6b8c6ec652e2ab2a1f0be740bcb21348f058e0cedea  back.txt
+415c2902ed19a4c94bf2f6b8c6ec652e2ab2a1f0be740bcb21348f058e0cedea  fetched-back.txt
 bada93b0814c76e5a203f1ef672a1e91f75d026ac7f80fb1f9a29f488a24419a  todo-down.txt
 e2e7e89248a0d39ab7ce6d739f5ddae45a0c9f97bfe429d312c16465136b7ad2  ascii-words.txt
 ed63c90d7178a0bfda3bd087516571136ec4103f5a326995a58a80b42650cbe0  nc-out.txt

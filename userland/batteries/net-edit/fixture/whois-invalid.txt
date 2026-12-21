@@ -1,2 +1,2 @@
 Domain Name: EXAMPLE.INVALID
-Status: never delegated
+Status: not delegated

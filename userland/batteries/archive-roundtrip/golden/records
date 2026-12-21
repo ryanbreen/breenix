@@ -245,7 +245,7 @@ stdout 0
 
 stderr 0
 
-file 0644 9eed0846d4966012462e434d1e58a1fc6abab4c1171856eb2e2b74f31ab6b362 manifest.sha256
+file 0644 e070dd81a8f435d47a983aab0a0f5119032e269a54edd73110ede93addcf1488 manifest.sha256
 end
 step 21
 line 19
@@ -257,7 +257,7 @@ stdout 704
 40aff2e9d2d8922e47afd4648e6967497158785fbd1da870e7110266bf944880  project/data/bytes.bin
 e806c52bd58e1fcb43baf04430bfe92f6acd0200b4b72df59a1a1342a802fc30  project/data/people.csv
 363ae1f186992fe591c4871452a8927f753087f1243c016b05425bc6965f2829  project/docs/README
-f7241ad7b875c3a1240fea9c137eac6f7f81cef6c977cdabc80e1c3c6c6111fb  project/docs/poem.txt
+e83acf861858704849374cd1f9da585a4247b2af6a94e9c4a6765d0c7963c123  project/docs/poem.txt
 efa15481dcace5c57f424cbec4ed53800c3787ded0922b391092af7cfc7263fe  project/src/count.c
 1e78b59d58a39fef1f9827d15a11b343106767179e4c979dd16fd468b30cb1e8  project/src/Makefile
 
@@ -272,7 +272,7 @@ stdout 0
 
 stderr 0
 
-file 0644 4dee5445d3f1743b3988735e51bdadff9c355f265b685b61d5aaa5a417c9bf31 project.tar
+file 0644 5b7b8f1b6433749cde6cbce34208d305460685fae5e06ae304ff5311a236043f project.tar
 end
 step 23
 line 19
@@ -329,7 +329,7 @@ line 21
 sha256sum project.tar
 status 0
 stdout 78
-4dee5445d3f1743b3988735e51bdadff9c355f265b685b61d5aaa5a417c9bf31  project.tar
+5b7b8f1b6433749cde6cbce34208d305460685fae5e06ae304ff5311a236043f  project.tar
 
 stderr 0
 
@@ -360,7 +360,7 @@ file 0644 40aff2e9d2d8922e47afd4648e6967497158785fbd1da870e7110266bf944880 out1/
 file 0600 e806c52bd58e1fcb43baf04430bfe92f6acd0200b4b72df59a1a1342a802fc30 out1/project/data/people.csv
 dir 0755 out1/project/docs
 file 0644 363ae1f186992fe591c4871452a8927f753087f1243c016b05425bc6965f2829 out1/project/docs/README
-file 0644 f7241ad7b875c3a1240fea9c137eac6f7f81cef6c977cdabc80e1c3c6c6111fb out1/project/docs/poem.txt
+file 0644 e83acf861858704849374cd1f9da585a4247b2af6a94e9c4a6765d0c7963c123 out1/project/docs/poem.txt
 dir 0755 out1/project/empty
 dir 0755 out1/project/src
 file 0755 1e78b59d58a39fef1f9827d15a11b343106767179e4c979dd16fd468b30cb1e8 out1/project/src/Makefile
@@ -424,7 +424,7 @@ stdout 0
 
 stderr 0
 
-file 0644 b1b3bef05fc472a3b0eb08e3cc12e102bcbc0e632fe3b4dd780c675b343599a1 renamed.tar
+file 0644 bbf58b65c4d4afd19dab8d5417ae6c35d4f20524c72c4ffb5c2289be876f85d7 renamed.tar
 end
 step 33
 line 19
@@ -457,7 +457,7 @@ stdout 0
 stderr 0
 
 file 0644 363ae1f186992fe591c4871452a8927f753087f1243c016b05425bc6965f2829 out2/README
-file 0644 f7241ad7b875c3a1240fea9c137eac6f7f81cef6c977cdabc80e1c3c6c6111fb out2/poem.txt
+file 0644 e83acf861858704849374cd1f9da585a4247b2af6a94e9c4a6765d0c7963c123 out2/poem.txt
 end
 step 36
 line 10
@@ -478,7 +478,7 @@ stdout 0
 
 stderr 0
 
-file 0644 ff9df895be3e348d43018a8435e21459cdaec1f65a89308e1b467bd97fc63ebf renamed.tar
+file 0644 37eb49118ca994582ea9c7a3278862d4af1d2dea38db123dc878ae6f9338c487 renamed.tar
 end
 step 38
 line 20
@@ -555,7 +555,7 @@ line 36
 gunzip -c project.tar.gz | sha256sum
 status 0
 stdout 68
-4dee5445d3f1743b3988735e51bdadff9c355f265b685b61d5aaa5a417c9bf31  -
+5b7b8f1b6433749cde6cbce34208d305460685fae5e06ae304ff5311a236043f  -
 
 stderr 0
 
@@ -578,7 +578,7 @@ stdout 0
 
 stderr 0
 
-file 0644 4dee5445d3f1743b3988735e51bdadff9c355f265b685b61d5aaa5a417c9bf31 copy.tar
+file 0644 5b7b8f1b6433749cde6cbce34208d305460685fae5e06ae304ff5311a236043f copy.tar
 gone copy.tar.gz
 end
 step 48
@@ -681,7 +681,7 @@ line 38
 bunzip2 -c project.tar.bz2 | sha256sum
 status 0
 stdout 68
-4dee5445d3f1743b3988735e51bdadff9c355f265b685b61d5aaa5a417c9bf31  -
+5b7b8f1b6433749cde6cbce34208d305460685fae5e06ae304ff5311a236043f  -
 
 stderr 0
 
@@ -741,7 +741,7 @@ line 33
 xz -dc project.tar.xz | sha256sum
 status 0
 stdout 68
-4dee5445d3f1743b3988735e51bdadff9c355f265b685b61d5aaa5a417c9bf31  -
+5b7b8f1b6433749cde6cbce34208d305460685fae5e06ae304ff5311a236043f  -
 
 stderr 0
 
@@ -821,7 +821,7 @@ line 35
 zstdcat project.tar.zst | sha256sum
 status 0
 stdout 68
-4dee5445d3f1743b3988735e51bdadff9c355f265b685b61d5aaa5a417c9bf31  -
+5b7b8f1b6433749cde6cbce34208d305460685fae5e06ae304ff5311a236043f  -
 
 stderr 0
 
@@ -834,7 +834,7 @@ stdout 0
 
 stderr 0
 
-file 0644 f7241ad7b875c3a1240fea9c137eac6f7f81cef6c977cdabc80e1c3c6c6111fb poem.txt
+file 0644 e83acf861858704849374cd1f9da585a4247b2af6a94e9c4a6765d0c7963c123 poem.txt
 end
 step 74
 line 33
@@ -855,7 +855,7 @@ stdout 0
 
 stderr 0
 
-file 0644 f7241ad7b875c3a1240fea9c137eac6f7f81cef6c977cdabc80e1c3c6c6111fb poem.txt
+file 0644 e83acf861858704849374cd1f9da585a4247b2af6a94e9c4a6765d0c7963c123 poem.txt
 end
 step 76
 line 34
@@ -950,7 +950,7 @@ file 0644 40aff2e9d2d8922e47afd4648e6967497158785fbd1da870e7110266bf944880 out3/
 file 0600 e806c52bd58e1fcb43baf04430bfe92f6acd0200b4b72df59a1a1342a802fc30 out3/project/data/people.csv
 dir 0755 out3/project/docs
 file 0644 363ae1f186992fe591c4871452a8927f753087f1243c016b05425bc6965f2829 out3/project/docs/README
-file 0644 f7241ad7b875c3a1240fea9c137eac6f7f81cef6c977cdabc80e1c3c6c6111fb out3/project/docs/poem.txt
+file 0644 e83acf861858704849374cd1f9da585a4247b2af6a94e9c4a6765d0c7963c123 out3/project/docs/poem.txt
 dir 0755 out3/project/empty
 dir 0755 out3/project/src
 file 0755 1e78b59d58a39fef1f9827d15a11b343106767179e4c979dd16fd468b30cb1e8 out3/project/src/Makefile
@@ -1003,8 +1003,8 @@ step 89
 line 17
 cksum project.tar
 status 0
-stdout 26
-7574317 20480 project.tar
+stdout 29
+2088479103 20480 project.tar
 
 stderr 0
 
@@ -1032,7 +1032,7 @@ stdout 0
 stderr 10
 14 blocks
 
-file 0644 bad00bf69ddfefdff4535901d86da69abfdc588fc14d5a5c7e41c9f2907e8e66 project.cpio
+file 0644 da7a615f0e0bb1a174f4085397a026dec92e6169c11a0295e04a653f17c09911 project.cpio
 end
 step 92
 line 23
@@ -1111,7 +1111,7 @@ file 0644 40aff2e9d2d8922e47afd4648e6967497158785fbd1da870e7110266bf944880 out4/
 file 0600 e806c52bd58e1fcb43baf04430bfe92f6acd0200b4b72df59a1a1342a802fc30 out4/project/data/people.csv
 dir 0755 out4/project/docs
 file 0644 363ae1f186992fe591c4871452a8927f753087f1243c016b05425bc6965f2829 out4/project/docs/README
-file 0644 f7241ad7b875c3a1240fea9c137eac6f7f81cef6c977cdabc80e1c3c6c6111fb out4/project/docs/poem.txt
+file 0644 e83acf861858704849374cd1f9da585a4247b2af6a94e9c4a6765d0c7963c123 out4/project/docs/poem.txt
 dir 0755 out4/project/empty
 dir 0755 out4/project/src
 file 0755 1e78b59d58a39fef1f9827d15a11b343106767179e4c979dd16fd468b30cb1e8 out4/project/src/Makefile
@@ -1134,7 +1134,7 @@ line 83
 find project/docs | sort | cpio -o -H odc --reproducible -R 0:0 --quiet | sha256sum
 status 0
 stdout 68
-28b9750d41fb762f7726275e4e19189ad1d4b9a5d54081c3d01ef19874576754  -
+f689fd42c7135e15ac4d2c00f8dfed219f928b71f44b6d90058f51a764189042  -
 
 stderr 0
 
@@ -1205,7 +1205,7 @@ file 0644 40aff2e9d2d8922e47afd4648e6967497158785fbd1da870e7110266bf944880 out5/
 file 0600 e806c52bd58e1fcb43baf04430bfe92f6acd0200b4b72df59a1a1342a802fc30 out5/project/data/people.csv
 dir 0755 out5/project/docs
 file 0644 363ae1f186992fe591c4871452a8927f753087f1243c016b05425bc6965f2829 out5/project/docs/README
-file 0644 f7241ad7b875c3a1240fea9c137eac6f7f81cef6c977cdabc80e1c3c6c6111fb out5/project/docs/poem.txt
+file 0644 e83acf861858704849374cd1f9da585a4247b2af6a94e9c4a6765d0c7963c123 out5/project/docs/poem.txt
 dir 0755 out5/project/empty
 dir 0755 out5/project/src
 file 0755 1e78b59d58a39fef1f9827d15a11b343106767179e4c979dd16fd468b30cb1e8 out5/project/src/Makefile
@@ -1394,7 +1394,7 @@ stderr 0
 
 file 0644 504dda42186f038d1ed1177fb97fc02ffe50529a654c0fe80f4cae5b40c015f0 part.00
 file 0644 b3de7d74e2d0967d03f3b3b6e9a8e1f1db1d471fc2cccda588dad3fcb360494c part.01
-file 0644 f12d6ddf1f236186bba03606d875c0be4fdf59fd3ac49256ab15f7bc5caf2539 part.02
+file 0644 d5a39e2b6145f6b397b1c57e475c9abbaba4a7121210e13ed93a37b0ec68377d part.02
 file 0644 2debbed9c88a7f7c1836795f1206ad6a149d27063f823d223a941125c66f2263 part.03
 file 0644 ad7facb2586fc6e966c004d7d1d16b024f5805ff7cb47c7a85dabd8b48892ca7 part.04
 end
@@ -1597,7 +1597,7 @@ line 28
 zcat kept.tar.gz | sha256sum
 status 0
 stdout 68
-4dee5445d3f1743b3988735e51bdadff9c355f265b685b61d5aaa5a417c9bf31  -
+5b7b8f1b6433749cde6cbce34208d305460685fae5e06ae304ff5311a236043f  -
 
 stderr 0
 
@@ -1607,7 +1607,7 @@ line 18
 sha256sum copy.tar
 status 0
 stdout 75
-4dee5445d3f1743b3988735e51bdadff9c355f265b685b61d5aaa5a417c9bf31  copy.tar
+5b7b8f1b6433749cde6cbce34208d305460685fae5e06ae304ff5311a236043f  copy.tar
 
 stderr 0
 

@@ -1,5 +1,6 @@
 //! HTTP/1.1 from RFC 9110 and RFC 9112: one request per connection, and
-//! every answer closes. No Date or Server field, so answers never vary.
+//! each answer closes the connection. No Date or Server field, so the answers
+//! do not vary between runs.
 use crate::fixture::HttpRow;
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
@@ -139,7 +140,7 @@ pub(crate) fn exchange(stream: TcpStream, rows: &[HttpRow]) -> io::Result<()> {
     let row = choose(rows, &method, origin_form(&target));
     (&stream).write_all(&answer(row, method == b"HEAD"))?;
     stream.shutdown(Shutdown::Write)?;
-    // Read until the client closes, so the close never resets the answer.
+    // Read until the client closes, so the close does not reset the answer.
     io::copy(&mut (&stream).take(1 << 20), &mut io::sink())?;
     Ok(())
 }

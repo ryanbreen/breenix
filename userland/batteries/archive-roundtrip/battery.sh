@@ -1,7 +1,7 @@
 #!/bin/sh
 # battery: archive-roundtrip. A project tree is packed with tar, cpio, and zip,
-# squeezed by every compressor, encoded as text, split, rejoined, unpacked,
-# and compared with the original at each stage.
+# squeezed by gzip, bzip2, xz, lzma, zstd, and lzop, encoded as text, split,
+# rejoined, unpacked, and compared with the original at each stage.
 # Run by userland/battery (see userland/batteries/README.md), one line a step.
 # locale: C
 # mask: encoded .gz,.tgz,.bz2,.xz,.lzma,.zst,.lzo,.zip,.uu compressed formats allow many encodings of one input; steps check them by round trip and listing

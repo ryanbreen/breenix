@@ -1,4 +1,4 @@
-//! The committed batteries: every header matches its steps, every battery has
+//! The committed batteries: each header matches its steps, each battery has
 //! goldens, and coverage.tsv is what `battery --coverage` generates today.
 use battery::{coverage, record, script::Script};
 use std::{fs, path::PathBuf};

@@ -36,7 +36,7 @@ class SelectTest(unittest.TestCase):
     def test_shared_crate_change_follows_the_dependency_closure(self):
         self.assertEqual(self.pick("userland/crates/bu-lzo/src/lib.rs"), ["archive-roundtrip"])
         self.assertEqual(self.pick("userland/crates/bu-io/src/lib.rs"), ["text-pipeline"])
-        # psh runs every step, so what it depends on selects every battery.
+        # psh runs each step, so a crate psh depends on selects each battery.
         self.assertEqual(self.pick("userland/crates/bu-diag/src/lib.rs"), sorted(self.batteries))
         # The same answer from the real workspace graph.
         real = selector.packages(selector.metadata())

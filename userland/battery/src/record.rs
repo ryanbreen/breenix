@@ -18,7 +18,7 @@
 //! ```
 //!
 //! Paths and link targets write bytes outside printable ASCII, and the
-//! backslash, as `\xNN`, so every byte survives.
+//! backslash, as `\xNN`, so each byte survives.
 use std::fmt::Write;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -173,8 +173,8 @@ pub fn first_difference(expected: &[Step], actual: &[Step]) -> Option<Difference
     differences(expected, actual).into_iter().next()
 }
 
-/// Every step that differs, in order. Later steps read earlier outputs, so
-/// only the first is certain to be its own fault.
+/// The steps that differ, in order. Later steps read earlier outputs, so
+/// the first is the one certain to be its own fault.
 pub fn differences(expected: &[Step], actual: &[Step]) -> Vec<Difference> {
     let mut all = Vec::new();
     let count = expected.len().max(actual.len());
@@ -193,7 +193,7 @@ pub fn differences(expected: &[Step], actual: &[Step]) -> Vec<Difference> {
             }
         };
         let text = |files: &[String]| files.iter().map(|f| format!("{f}\n")).collect::<String>();
-        // Name the first field that differs, and show every one that does.
+        // Name the first field that differs, and show each one that does.
         let fields: [(&'static str, bool, String); 5] = [
             ("line", e.line != a.line, diff(&e.line, &a.line)),
             ("status", e.status != a.status, format!("-{}\n+{}\n", e.status, a.status)),

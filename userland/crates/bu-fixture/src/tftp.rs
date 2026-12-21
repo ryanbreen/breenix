@@ -1,6 +1,6 @@
 //! TFTP from RFC 1350. Each transfer runs from its own port (the server's
 //! transfer ID); option requests (RFC 2347) are ignored, as the RFC allows.
-//! Loopback loses nothing, so a lost packet ends the transfer instead of
+//! There is no retransmission: a lost packet ends the transfer instead of
 //! being sent again.
 use crate::fixture::{Tree, IDLE};
 use std::{

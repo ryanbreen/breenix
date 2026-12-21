@@ -1,7 +1,7 @@
 //! FTP from RFC 959, with EPSV and EPRT from RFC 2428 and SIZE and MDTM
 //! from RFC 3659. Any user and password log in. The tree is read-only;
 //! uploads stay in memory, visible to later sessions, for the server's
-//! lifetime. Passive data always uses the control port plus one.
+//! lifetime. Passive data uses the control port plus one.
 use crate::fixture::Tree;
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
@@ -52,7 +52,8 @@ pub(crate) fn glob(pattern: &[u8], name: &[u8]) -> bool {
     }
 }
 
-/// The entries directly inside DIR, sorted, each with its size or None.
+/// The entries directly inside DIR, sorted, each with its size (a
+/// directory has no size).
 pub(crate) fn children(tree: &Tree, dir: &str) -> Vec<(String, Option<usize>)> {
     let prefix = if dir.is_empty() {
         String::new()
@@ -139,7 +140,7 @@ enum Data {
     Active(SocketAddr),
 }
 
-/// Close every data connection already waiting on the passive listener.
+/// Close each data connection already waiting on the passive listener.
 /// Sessions run one at a time, and a client that asked for passive mode and
 /// connected without transferring (curl -I does) leaves its connection
 /// queued; the next transfer would otherwise accept that dead connection
@@ -277,7 +278,7 @@ pub(crate) fn session(stream: TcpStream, shared: &Shared) -> io::Result<()> {
     }
 }
 
-/// The bytes to send for LIST, NLST, and RETR; None to receive for STOR.
+/// The bytes to send for LIST, NLST, and RETR, or a request to receive, for STOR.
 fn transfer(
     verb: &str,
     arg: &str,
@@ -349,7 +350,7 @@ mod tests {
         assert_eq!(from_crlf(b"a\r\nb\r"), b"a\nb\r");
     }
 
-    /// A client that opens a passive data connection and never transfers
+    /// A client that opens a passive data connection and does not transfer
     /// (curl -I does) must not leave it for the next transfer.
     #[test]
     fn an_unused_data_connection_is_discarded() {
@@ -385,7 +386,7 @@ mod tests {
                 }
             }
             // Read the remaining replies until the server closes, so closing
-            // with unread replies never resets the server's last write.
+            // with unread replies does not reset the server's last write.
             reader.read_to_end(&mut Vec::new()).unwrap();
             body
         };

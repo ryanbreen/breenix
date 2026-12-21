@@ -18,7 +18,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-/// Every input file and directory starts at 2026-01-01 00:00:00 UTC.
+/// Each input file and directory starts at 2026-01-01 00:00:00 UTC.
 pub const EPOCH: u64 = 1_767_225_600;
 /// The most a step may print on each stream.
 const STREAM_LIMIT: u64 = 16 << 20;
@@ -43,7 +43,7 @@ fn context(what: impl std::fmt::Display) -> impl FnOnce(io::Error) -> String {
 }
 
 /// Copy the battery's input tree, keeping only the execute bits of each
-/// file's mode, and give every copy the fixed time.
+/// file's mode, and give each copy the fixed time.
 fn stage(from: &Path, to: &Path) -> Result<(), String> {
     let times = FileTimes::new()
         .set_accessed(SystemTime::UNIX_EPOCH + Duration::from_secs(EPOCH))
@@ -216,7 +216,7 @@ fn start_server(program: &Path, fixture: &Path, limit: Duration) -> Result<Serve
         let mut lines = BufReader::new(stdout).lines();
         let ready = lines.any(|l| l.is_ok_and(|l| l == "ready"));
         let _ = tx.send(ready);
-        // Keep reading so the server never blocks on a full pipe.
+        // Keep reading so the server cannot block on a full pipe.
         lines.for_each(drop);
     });
     match rx.recv_timeout(limit) {
@@ -322,7 +322,7 @@ pub fn run(battery: &Path, script: &Script, setup: &Setup, root: &Path) -> Resul
         }
         let status = child.wait().map_err(context("wait"))?;
         elapsed += started.elapsed();
-        // Nothing a step starts may outlive it.
+        // Stop what the step left running in its process group.
         let _ = bu_sys::kill_process_group(pid);
         let [mut stdout, mut stderr] = streams;
         if script.masks.contains("loopback") {

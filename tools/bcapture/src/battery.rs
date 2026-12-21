@@ -3,7 +3,7 @@
 //!
 //! The battery runner and the fixture server come from the directory named by
 //! `BCAPTURE_BATTERY_BIN`, built statically for Linux. The runner executes
-//! every step twice in the isolated container, as an unprivileged user, with
+//! the steps twice in the isolated container, as an unprivileged user, with
 //! the image's own commands first on PATH and `/bin/sh` as the step shell. It
 //! refuses to write records unless both runs agree. bcapture then writes
 //! `golden/records`, `golden/final.out`, and `golden/ORACLE`, which names the

@@ -1,9 +1,9 @@
 //! A fixture directory and the servers that answer from it.
 //!
 //! `DIR/fixture.tsv` has one service row per line, with tab-separated fields.
-//! Lines that are empty or start with `#` are ignored. Every named file is
+//! Lines that are empty or start with `#` are ignored. Each named file is
 //! relative to DIR, and the whole fixture is read into memory before any
-//! socket is bound, so the servers never read the file system afterwards.
+//! socket is bound, so the servers do not read the file system afterwards.
 //!
 //! | Row | Answer |
 //! |---|---|
@@ -46,7 +46,7 @@ pub(crate) struct DnsRow {
     pub data: Vec<u8>,
 }
 
-/// A read-only tree with an upload overlay shared by every session.
+/// A read-only tree with an upload overlay shared by the sessions.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Tree {
     pub files: BTreeMap<String, Vec<u8>>,
@@ -219,7 +219,7 @@ fn dns_row(fields: &[&str], line: usize) -> io::Result<DnsRow> {
 }
 
 impl Fixture {
-    /// Read DIR/fixture.tsv and every file it names.
+    /// Read DIR/fixture.tsv and each file it names.
     pub fn load(dir: &Path) -> io::Result<Self> {
         let text = fs::read_to_string(dir.join("fixture.tsv"))?;
         let mut fixture = Self::default();
@@ -346,7 +346,7 @@ pub struct Running {
     pub bound: Vec<(&'static str, SocketAddr)>,
 }
 
-/// Bind every service on ADDRESS, then serve each on its own thread.
+/// Bind each service on ADDRESS, then serve each on its own thread.
 /// Binding finishes before this returns, so a client may connect at once.
 pub fn start(fixture: Fixture, address: IpAddr) -> io::Result<Running> {
     let mut bound = Vec::new();
@@ -407,7 +407,7 @@ pub fn start(fixture: Fixture, address: IpAddr) -> io::Result<Running> {
 }
 
 /// Serve connections one at a time, in arrival order, so a battery's steps
-/// see the same sequence on every run. A failed exchange ends only itself.
+/// see the same sequence on each run. A failed exchange ends only itself.
 fn accept(listener: TcpListener, mut serve: impl FnMut(TcpStream) -> io::Result<()>) {
     for stream in listener.incoming() {
         let Ok(stream) = stream else { continue };
@@ -418,7 +418,7 @@ fn accept(listener: TcpListener, mut serve: impl FnMut(TcpStream) -> io::Result<
 }
 
 /// Send the whole reply, then read until the client closes, so the close
-/// never races data the client is still sending.
+/// does not race data the client is still sending.
 fn say_and_close(mut stream: TcpStream, reply: &[u8]) -> io::Result<()> {
     stream.write_all(reply)?;
     stream.shutdown(Shutdown::Write)?;
