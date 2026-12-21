@@ -77,6 +77,8 @@ libs/*
 !libs/libimg/**
 !libs/libbui/
 !libs/libbui/**
+!libs/libvt/
+!libs/libvt/**
 !libs/breengel/
 !libs/breengel/**
 !libs/libcollab/

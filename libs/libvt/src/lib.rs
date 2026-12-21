@@ -17,16 +17,29 @@ pub struct Scrollback { pub lines: VecDeque<Vec<Cell>> }
 pub const BG_COLOR: Color = Color::rgb(30, 30, 40);
 pub const FG_COLOR: Color = Color::rgb(204, 204, 204);
 
-// ANSI color palette (standard 8 colors)
+// The eight base ANSI colors (SGR 30-37 and 40-47, indexed colors 0-7), our own
+// palette (ruling DEV-561(3)). The rule:
+// - Black, yellow, blue, and white take the desktop theme's own tone in that hue
+//   (libbui `Theme::dark()`, kept by the look approved in DEV-544): `Color::BLACK`,
+//   `focus_ring` (255, 200, 60), `accent` (70, 130, 220), and `text_secondary`
+//   (180, 180, 180).
+// - Red, green, cyan, and magenta take the accent's HSL saturation (0.682) and
+//   lightness (0.569) at the slot's own hue: 0, 120, 180, and 300 degrees.
+// - A color other than black that is under 4.5:1 against BG_COLOR is lightened in
+//   steps of 0.01 HSL lightness, keeping hue and saturation, until it reaches
+//   4.5:1. Red took 5 steps, from (220, 70, 70), and blue 2, from the accent.
+// Each comment gives the WCAG 2 contrast ratio against BG_COLOR (30, 30, 40).
+// Black is the one color under 4.5:1: it is meant as a background, not as text.
+// The bright colors (SGR 90-97, indexed 8-15) add 60 to each channel, saturating.
 const ANSI_COLORS: [Color; 8] = [
-    Color::rgb(0, 0, 0),       // 0: black
-    Color::rgb(205, 49, 49),   // 1: red
-    Color::rgb(13, 188, 121),  // 2: green
-    Color::rgb(229, 229, 16),  // 3: yellow
-    Color::rgb(36, 114, 200),  // 4: blue
-    Color::rgb(188, 63, 188),  // 5: magenta
-    Color::rgb(17, 168, 205),  // 6: cyan
-    Color::rgb(229, 229, 229), // 7: white
+    Color::rgb(0, 0, 0),       // 0: black    1.27:1
+    Color::rgb(224, 91, 91),   // 1: red      4.57:1
+    Color::rgb(70, 220, 70),   // 2: green    9.11:1
+    Color::rgb(255, 200, 60),  // 3: yellow  10.68:1
+    Color::rgb(79, 136, 222),  // 4: blue     4.65:1
+    Color::rgb(220, 70, 220),  // 5: magenta  4.68:1
+    Color::rgb(70, 220, 220),  // 6: cyan     9.86:1
+    Color::rgb(180, 180, 180), // 7: white    7.97:1
 ];
 
 // Unicode Mn and Me ranges from userland/data/unicode/UnicodeData.txt.
