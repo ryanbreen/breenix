@@ -3,9 +3,9 @@
 //! ntpd, hwclock, chrt, ionice, and taskset.
 //!
 //! Breenix and Linux share syslog(2), adjtimex(2), the sched_* calls,
-//! ioprio_get(2), ioprio_set(2), and rtc(4). macOS has none of them, so its
-//! backend reports each one as unsupported, and the suites declare those
-//! cases in their hosts.tsv.
+//! ioprio_get(2), ioprio_set(2), and rtc(4). macOS and FreeBSD lack them, so
+//! their backend reports those calls as unsupported, and the suites declare
+//! the affected cases in their hosts.tsv. A slew uses adjtime(2) there.
 
 #[cfg(target_os = "breenix")]
 mod breenix;
@@ -196,9 +196,10 @@ pub fn rtc_set(fd: BorrowedFd<'_>, t: &RtcTime) -> io::Result<()> {
     backend::rtc(fd, RTC_SET_TIME, &mut copy)
 }
 
-/// Write a zero into one byte of each page `buffer` spans, so its pages are
-/// resident before a reader times or measures it. A volatile store, which the
-/// compiler keeps though freshly allocated zero pages already read as zero.
+/// Store 0 to one byte per page of `buffer`, so its pages are resident before
+/// a reader times or measures it. Callers pass a newly allocated buffer of 0
+/// bytes; the store is volatile, so the compiler keeps it although the byte
+/// already holds 0.
 pub fn make_resident(buffer: &mut [u8]) {
     const PAGE: usize = 4096;
     let base = buffer.as_mut_ptr();

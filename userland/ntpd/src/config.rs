@@ -1,5 +1,5 @@
-//! Client associations from ntp.conf. Only explicit unicast sources are used,
-//! or, when the file names none, the servers DHCP offered.
+//! Client associations from ntp.conf: its explicit unicast sources, or the
+//! servers DHCP offered when the file names no source.
 //!
 //! A configuration written for a full NTP server still starts this client.
 //! Three kinds of words are kept apart:
@@ -41,8 +41,8 @@ pub(super) struct Config {
 /// `ntpserver ADDRESS` line each.
 pub(super) const PNP: &str = "/proc/net/pnp";
 
-/// The unicast servers DHCP offered, at the NTP port, at most 16. A missing
-/// or unreadable list offers none yet.
+/// The unicast servers DHCP offered, at the NTP port, up to 16. A missing or
+/// unreadable list gives an empty result for now.
 pub(super) fn dhcp(pnp: &Path) -> Vec<Association> {
     let text = std::fs::read(pnp).unwrap_or_default();
     let mut peers = Vec::new();

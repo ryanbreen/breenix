@@ -2,7 +2,7 @@
 //!
 //! `klogd --state CURSOR -f FILE` reads the kernel's non-destructive snapshots
 //! (`BREENIX-KMSG 1 start=S end=E`, a newline, and two hex digits per byte) and
-//! appends each complete line to FILE as `[kernel] LINE`. FILE never grows past
+//! appends each complete line to FILE as `[kernel] LINE`. FILE stays within
 //! LIMIT bytes: it rotates to FILE.1 through FILE.4. The cursor commits the input
 //! offset, the partial line, and each file's identity and length together, and
 //! hard links under `.NAME-cursor` pin the files it names, so a restart after a
@@ -239,8 +239,9 @@ fn hex_digit(digit: u8) -> io::Result<u8> {
 }
 
 /// Decode a snapshot where it lies: its offsets, and how many bytes now open
-/// `buffer`. Byte `i` is written at `i`, before its digits at `first + 2i` and
-/// after every digit before them, so no digit is overwritten before it is read.
+/// the buffer. Byte i goes to index i, which lies below its own two digits and
+/// at or above the digits already read, so each digit is read before the
+/// decoded bytes reach it.
 fn decode_in_place(buffer: &mut [u8]) -> io::Result<(u64, u64, usize)> {
     let newline = buffer
         .iter()
@@ -456,7 +457,7 @@ impl Follower {
                         remove(&temporary)?;
                         fs::hard_link(&source, &temporary)?;
                         fs::rename(&temporary, &target)?;
-                        // rename does nothing when both names link one inode.
+                        // rename(2) keeps both names when they link one inode.
                         remove(&temporary)?;
                     }
                 }

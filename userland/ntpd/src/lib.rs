@@ -184,7 +184,7 @@ fn adjust(
         return Err(io::Error::other(message));
     }
     // RFC 5905 Figure 28. The first update steps; later ones within the step
-    // threshold slew, and never break the time scale's monotonicity.
+    // threshold slew, which keeps the time scale monotonic.
     if !first && offset.abs() <= STEPT {
         *spike = None;
         set(Correction::Slew(offset as i64))?;
@@ -277,7 +277,7 @@ fn correct(c: Correction, saved: &mut Option<Instant>) -> io::Result<()> {
         }
         Correction::Slew(ns) => bu_sys::klog::slew(ns).map_err(|e| denied("adjtimex", e))?,
     }
-    // A step always reaches the RTC; slews do so every eleven minutes.
+    // Each step reaches the RTC; while slewing, it is written once in eleven minutes.
     if step || saved.is_none_or(|at| at.elapsed() >= RTC_INTERVAL) {
         if let Err(e) = rtc::write(std::path::Path::new(RTC)) {
             let _ = writeln!(io::stderr(), "ntpd: {RTC}: {e}");

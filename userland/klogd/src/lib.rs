@@ -185,7 +185,7 @@ fn sequenced(file: &Path, state: &Path, input: Option<&OsStr>) -> io::Result<u8>
             follower.as_mut().unwrap().follow(&mut snapshot, source)
         })();
         match result {
-            // A kernel that publishes no snapshot never will.
+            // A kernel without the snapshot file does not gain one later.
             Err(e) if e.kind() == io::ErrorKind::NotFound && !source.exists() => {
                 return Err(io::Error::new(e.kind(), format!("{}: {e}", cursor::SOURCE)))
             }

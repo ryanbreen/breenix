@@ -5,7 +5,7 @@ use std::{fs::OpenOptions, io, os::fd::AsFd, path::Path, time::Duration};
 
 /// Seconds since the epoch as rtc(4) broken-down UTC: second, minute, hour,
 /// day of the month, month from 0, year since 1900, weekday from Sunday,
-/// day of the year from 0, and a zero daylight flag.
+/// day of the year from 0, and the daylight flag, cleared.
 pub(super) fn calendar(seconds: i64) -> Option<bu_sys::klog::RtcTime> {
     let days = seconds.div_euclid(86_400);
     let time = seconds.rem_euclid(86_400);
@@ -38,8 +38,8 @@ pub(super) fn calendar(seconds: i64) -> Option<bu_sys::klog::RtcTime> {
     ])
 }
 
-/// Write the next whole second of the system clock to `device`. A host with
-/// no such device has nothing to keep.
+/// Write the next whole second of the system clock to `device`. On a host
+/// without that device, the write is skipped.
 pub(super) fn write(device: &Path) -> io::Result<()> {
     let file = match OpenOptions::new().write(true).open(device) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),

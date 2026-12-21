@@ -26,6 +26,7 @@ bytes-level	run	unprivileged
 bad-two	run	unprivileged
 human-page	run	unprivileged
 pager-lines	run	unprivileged
+follow-file	run	unprivileged
 clear	unsupported	privileged
 console	unsupported	privileged
 follow	unsupported	privileged
