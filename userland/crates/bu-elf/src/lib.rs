@@ -47,6 +47,7 @@ pub struct Elf<'a> {
 pub mod cli;
 pub mod edit;
 mod tables;
+pub mod versions;
 pub use tables::*;
 
 type Result<T> = std::result::Result<T, &'static str>;

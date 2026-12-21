@@ -54,6 +54,20 @@
       "tree": [
         "in.o"
       ]
+    },
+    {
+      "id": "archive",
+      "source": "gnu",
+      "argv": [
+        "-g",
+        "-o",
+        "out.a",
+        "pair.a"
+      ],
+      "fixture": "archive",
+      "tree": [
+        "out.a"
+      ]
     }
   ]
 }

@@ -1,0 +1,13 @@
+In archive pair.a:
+
+long-library-name.o:     file format elf64-littleaarch64
+architecture: aarch64, flags 0x00000010:
+HAS_SYMS
+start address 0x0000000000000000
+
+
+main.o:     file format elf64-littleaarch64
+architecture: aarch64, flags 0x00000011:
+HAS_RELOC, HAS_SYMS
+start address 0x0000000000000000
+

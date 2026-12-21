@@ -6,6 +6,8 @@ m4 \- expand macros in a stream of text
 .RI [ OPTION " | " FILE ]...
 .SH DESCRIPTION
 Read files in order and write expanded text to standard output.
+The scanner flushes completed output before reading more input.
+A macro call, quoted string, or comment can span several reads.
 A single dash selects standard input, which is also the default.
 Definitions remain in effect across files.
 A macro name followed immediately by an opening parenthesis collects
@@ -86,7 +88,7 @@ pair(sky,blue)
 .SH CAUTIONS
 Only process trusted input. The syscmd and esyscmd builtins can run
 shell commands, and include can read files.
-Input files and diversions are kept in memory.
+Unfinished tokens, macro arguments, and diversions can grow in memory.
 .SH LIMITS
 Interactive mode and custom word expressions are unavailable.
 Format conversions cover strings, characters, and integers.

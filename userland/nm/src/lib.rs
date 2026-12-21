@@ -21,6 +21,9 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
             Spec::new("no-sort", Some('p'), Arg::Flag),
             Spec::new("portability", Some('P'), Arg::Flag),
             Spec::new("reverse-sort", Some('r'), Arg::Flag),
+            Spec::new("print-armap", Some('s'), Arg::Flag),
+            Spec::new("with-symbol-versions", None, Arg::Flag),
+            Spec::new("without-symbol-versions", None, Arg::Flag),
             Spec::new("print-size", Some('S'), Arg::Flag),
             Spec::new("radix", Some('t'), Arg::Required),
             Spec::new("undefined-only", Some('u'), Arg::Flag),
@@ -34,7 +37,9 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
             Spec::new("target", None, Arg::Required),
         ],
         r#"Usage: nm [OPTIONS] [FILE ...]
-  -D             use the dynamic symbol table
+  -D             show dynamic names and symbol versions
+  -s             print the stored archive index before its members
+  --without-symbol-versions   omit version suffixes
   -g, -u, -U     external, undefined, or defined symbols
   -C             decode C++ names
   -n, -r, -p     sort by value, reverse, or preserve file order
@@ -98,9 +103,14 @@ fn execute(a: &Args, w: &mut dyn Write) -> Result {
         b"o" => format!("{v:0width$o}"),
         _ => format!("{v:0width$x}"),
     };
-    each(a, w, |elf, file, w| {
+    let report = if a.has("print-armap") {
+        ArchiveReport::Map
+    } else {
+        ArchiveReport::None
+    };
+    objects(a, w, report, |elf, file, archive, w| {
         let prefix = a.has("print-file-name");
-        if !prefix && a.0.operands.len() > 1 {
+        if !prefix && (archive.is_some() || a.0.operands.len() > 1) {
             writeln!(w)?;
             w.write_all(file)?;
             writeln!(w, ":")?
@@ -116,8 +126,21 @@ fn execute(a: &Args, w: &mut dyn Write) -> Result {
             writeln!(err, ": no symbols")?;
             return Ok(());
         };
-        let mut symbols = elf.symbols(table).map_err(bad)?;
-        symbols.retain(|s| {
+        let versions = if table.kind == 11
+            && a.last(&["with-symbol-versions", "without-symbol-versions"])
+                != Some("without-symbol-versions")
+        {
+            elf.versions().map_err(bad)?
+        } else {
+            Default::default()
+        };
+        let mut symbols: Vec<_> = elf
+            .symbols(table)
+            .map_err(bad)?
+            .into_iter()
+            .enumerate()
+            .collect();
+        symbols.retain(|(_, s)| {
             (!s.name.is_empty() || s.kind() == 3)
                 && (a.has("debug-syms") || !matches!(s.kind(), 3 | 4))
                 && (a.has("special-syms") || elf.machine != 183 || !s.mapping())
@@ -128,7 +151,7 @@ fn execute(a: &Args, w: &mut dyn Write) -> Result {
                 && (!a.has("size-sort") || s.size != 0)
         });
         if !a.has("no-sort") {
-            symbols.sort_by_key(|s| {
+            symbols.sort_by_key(|(_, s)| {
                 if a.has("size-sort") {
                     (false, s.size, s.name)
                 } else if a.has("numeric-sort") {
@@ -141,21 +164,39 @@ fn execute(a: &Args, w: &mut dyn Write) -> Result {
                 symbols.reverse()
             }
         }
-        for s in symbols {
+        for (i, s) in symbols {
             if prefix {
-                w.write_all(file)?;
-                write!(w, ": ")?
+                if let Some((path, _)) = &archive {
+                    w.write_all(path)?;
+                    if mode == "portability" {
+                        write!(w, "[")?;
+                        w.write_all(file)?;
+                        write!(w, "]: ")?;
+                    } else {
+                        write!(w, ":")?;
+                        w.write_all(file)?;
+                        write!(w, ":")?;
+                    }
+                } else {
+                    w.write_all(file)?;
+                    write!(w, "{}", if mode == "portability" { ": " } else { ":" })?
+                }
             }
             let raw = if s.kind() == 3 {
                 elf.section_name(s.shndx)
             } else {
                 s.name
             };
-            let name = if a.last(&["demangle", "no-demangle"]) == Some("demangle") {
+            let mut name = if a.last(&["demangle", "no-demangle"]) == Some("demangle") {
                 bu_demangle::demangle(raw, true)
             } else {
                 raw.to_vec()
             };
+            if let Some(v) = versions.symbol(table, i) {
+                if s.shndx != 0xfff1 || v.name != raw {
+                    v.suffix(&mut name, false)
+                }
+            }
             let mut c = class(elf, &s);
             if s.kind() == 10 {
                 if let Some(chars) = a.get("ifunc-chars") {

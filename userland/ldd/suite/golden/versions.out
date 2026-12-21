@@ -1,0 +1,8 @@
+	linux-vdso.so.1
+	libpair.so => ./libpair.so
+	/lib/ld-linux-aarch64.so.1
+
+	Version information:
+	./demo:
+		libpair.so (API_1) => ./libpair.so
+		libpair.so (API_2) => ./libpair.so
