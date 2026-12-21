@@ -211,7 +211,7 @@ mod tests {
 
     #[test]
     fn a_fifo_without_a_reader_is_refused_at_once() {
-        // A blocking open would wait for a reader that never comes.
+        // A blocking open would wait until some process opens the FIFO to read.
         let dir = std::env::temp_dir().join(format!("bu-vt-fifo-{}", std::process::id()));
         std::fs::create_dir(&dir).unwrap();
         let fifo = dir.join("device");
