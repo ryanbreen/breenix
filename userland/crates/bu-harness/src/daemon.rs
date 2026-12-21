@@ -53,34 +53,9 @@ impl Client {
                 })
             }
             ("nc", "listen") => {
-                // nc -lnv announces its socket on stderr before it accepts.
-                // Connect only then, and check both lines. The client sends
-                // the first FIN, so its port waits in TIME_WAIT after the
-                // case; an ephemeral port keeps a rerun from colliding.
                 let (reader, writer) = io::pipe()?;
                 cmd.stderr(writer);
-                thread::spawn(move || {
-                    check(bu_sys::screen::poll_input(Some(reader.as_fd()), LIMIT)?)?;
-                    let mut err = BufReader::new(reader.take(256));
-                    let mut line = String::new();
-                    err.read_line(&mut line)?;
-                    check(line == "Listening on 127.0.0.1 49388\n")?;
-                    let server = SocketAddr::from((LOCAL, 49388));
-                    let mut stream = TcpStream::connect_timeout(&server, LIMIT)?;
-                    let client = stream.local_addr()?.port();
-                    stream.set_read_timeout(Some(LIMIT))?;
-                    let mut got = [0; 3];
-                    stream.read_exact(&mut got)?;
-                    check(got == *b"ok\xff")?;
-                    stream.write_all(b"hi\xff")?;
-                    stream.shutdown(Shutdown::Write)?;
-                    let mut rest = Vec::new();
-                    stream.take(16).read_to_end(&mut rest)?;
-                    check(rest.is_empty())?;
-                    line.clear();
-                    err.read_to_string(&mut line)?;
-                    check(line == format!("Connection received on 127.0.0.1 {client}\n"))
-                })
+                thread::spawn(move || listen(reader, 49388))
             }
             ("tftpd", "download") => {
                 let server = UdpSocket::bind((LOCAL, 0))?;
@@ -161,6 +136,33 @@ impl Client {
         Ok(())
     }
 }
+/// The client for nc -lnv on PORT. nc announces its socket on stderr before
+/// it accepts; connect only then, and check both lines. The client sends the
+/// first FIN, so its port waits in TIME_WAIT after the case; an ephemeral
+/// port keeps a rerun from colliding. btest holds its copy of the pipe's
+/// write end until the client finishes, so read each line, not to the end.
+fn listen(reader: io::PipeReader, port: u16) -> io::Result<()> {
+    check(bu_sys::screen::poll_input(Some(reader.as_fd()), LIMIT)?)?;
+    let mut err = BufReader::new(reader.take(256));
+    let mut line = String::new();
+    err.read_line(&mut line)?;
+    check(line == format!("Listening on 127.0.0.1 {port}\n"))?;
+    let server = SocketAddr::from((LOCAL, port));
+    let mut stream = TcpStream::connect_timeout(&server, LIMIT)?;
+    let client = stream.local_addr()?.port();
+    stream.set_read_timeout(Some(LIMIT))?;
+    let mut got = [0; 3];
+    stream.read_exact(&mut got)?;
+    check(got == *b"ok\xff")?;
+    stream.write_all(b"hi\xff")?;
+    stream.shutdown(Shutdown::Write)?;
+    let mut rest = Vec::new();
+    stream.take(16).read_to_end(&mut rest)?;
+    check(rest.is_empty())?;
+    line.clear();
+    err.read_line(&mut line)?;
+    check(line == format!("Connection received on 127.0.0.1 {client}\n"))
+}
 fn until(stream: &mut BufReader<&TcpStream>, token: &[u8]) -> io::Result<()> {
     let mut line = Vec::new();
     for byte in stream.take(4096).bytes() {
@@ -170,4 +172,37 @@ fn until(stream: &mut BufReader<&TcpStream>, token: &[u8]) -> io::Result<()> {
         }
     }
     Err(io::Error::other("missing server response"))
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    /// btest keeps the case's Command, and with it the stderr pipe's write
+    /// end, until after the client finishes, so the client cannot wait for
+    /// end of file on nc's stderr.
+    #[test]
+    fn listen_client_finishes_while_the_runner_holds_the_pipe() -> io::Result<()> {
+        let (reader, writer) = io::pipe()?;
+        let held = writer.try_clone()?;
+        let server = TcpListener::bind((LOCAL, 0))?;
+        let port = server.local_addr()?.port();
+        let (done, result) = mpsc::channel();
+        thread::spawn(move || done.send(listen(reader, port)));
+        let mut nc = writer;
+        writeln!(nc, "Listening on 127.0.0.1 {port}")?;
+        let (mut socket, peer) = server.accept()?;
+        writeln!(nc, "Connection received on 127.0.0.1 {}", peer.port())?;
+        drop(nc);
+        socket.write_all(b"ok\xff")?;
+        let mut got = Vec::new();
+        socket.read_to_end(&mut got)?;
+        assert_eq!(got, b"hi\xff");
+        drop(socket);
+        let outcome = result
+            .recv_timeout(Duration::from_secs(20))
+            .expect("the client finishes while the runner holds its copy");
+        drop(held);
+        outcome
+    }
 }
