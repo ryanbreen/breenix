@@ -30,6 +30,16 @@
         "db/etc/passwd",
         "db/etc/shadow"
       ]
+    },
+    {
+      "id": "missing",
+      "argv": [
+        "-r",
+        "db/etc/absent",
+        "db/etc/shadow"
+      ],
+      "fixture": "accounts",
+      "source": "gnu"
     }
   ]
 }

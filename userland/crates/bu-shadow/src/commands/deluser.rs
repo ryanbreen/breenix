@@ -220,10 +220,9 @@ fn add_group(db: &mut Db, a: &Args, group: &[u8]) -> Done {
         return Ok(());
     }
     let range = if a.has("system") { SYSTEM } else { REGULAR };
-    let mut range = id("firstgid")?.unwrap_or(*range.start())..=id("lastgid")?.unwrap_or(*range.end());
-    let used = |gid: &u32| {
-        *gid == 0 || db.groups.iter().any(|g| parse::id(&g[2]) == Some(*gid))
-    };
+    let mut range =
+        id("firstgid")?.unwrap_or(*range.start())..=id("lastgid")?.unwrap_or(*range.end());
+    let used = |gid: &u32| *gid == 0 || db.groups.iter().any(|g| parse::id(&g[2]) == Some(*gid));
     let gid = match gid {
         Some(gid) if used(&gid) => {
             return refuse(ID_USED, format!("group ID {gid} is already in use"))

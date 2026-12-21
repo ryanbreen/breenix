@@ -33,7 +33,7 @@ fn target<'a>(db: &'a Db, a: &Args, uid: u32) -> Result<&'a [u8]> {
             if let Some(id) = parse::id(login.as_bytes()) {
                 caller(db, id)?
             } else {
-                &db.users[lookup(&db.users, login.as_bytes())?]
+                &db.users[user_row(&db.users, login.as_bytes())?]
             }
         }
         _ => return Err("expected one name".into()),
@@ -121,7 +121,11 @@ pub(super) fn execute(tool: &str, a: &Args) -> Result<()> {
     }
     result?;
     if tool == "passwd" && !a.has("quiet") && !a.has("status") {
-        println!("passwd: password updated for {login}");
+        if ["lock", "unlock", "delete"].iter().any(|k| a.has(k)) {
+            println!("passwd: password changed.");
+        } else {
+            println!("passwd: password updated for {login}");
+        }
     }
     Ok(())
 }

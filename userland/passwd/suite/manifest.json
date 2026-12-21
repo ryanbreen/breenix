@@ -27,6 +27,68 @@
       "tree": [
         "db/etc/shadow"
       ]
+    },
+    {
+      "id": "lock",
+      "argv": [
+        "-P",
+        "db",
+        "-l",
+        "base"
+      ],
+      "fixture": "accounts",
+      "source": "gnu",
+      "tree": [
+        "db/etc/shadow"
+      ],
+      "env": {
+        "SOURCE_DATE_EPOCH": "1555200000"
+      }
+    },
+    {
+      "id": "unlock",
+      "argv": [
+        "-P",
+        "db",
+        "-u",
+        "test"
+      ],
+      "fixture": "hashed",
+      "source": "gnu",
+      "tree": [
+        "db/etc/shadow"
+      ],
+      "env": {
+        "SOURCE_DATE_EPOCH": "1555200000"
+      }
+    },
+    {
+      "id": "delete",
+      "argv": [
+        "-P",
+        "db",
+        "-d",
+        "test"
+      ],
+      "fixture": "accounts",
+      "source": "gnu",
+      "tree": [
+        "db/etc/shadow"
+      ],
+      "env": {
+        "SOURCE_DATE_EPOCH": "1555200000"
+      }
+    },
+    {
+      "id": "unknown",
+      "argv": [
+        "-P",
+        "db",
+        "-S",
+        "nobody"
+      ],
+      "fixture": "accounts",
+      "source": "gnu"
     }
   ],
   "provenance": "bcapture --linux uses /work/db for the relative db prefix in the guest scratch directory."

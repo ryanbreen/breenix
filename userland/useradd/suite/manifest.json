@@ -50,6 +50,39 @@
       "tree": [
         "db/etc/passwd"
       ]
+    },
+    {
+      "id": "home",
+      "argv": [
+        "-P",
+        "db",
+        "-m",
+        "-d",
+        "/home/demo",
+        "demo"
+      ],
+      "fixture": "accounts",
+      "source": "gnu",
+      "tree": [
+        "db/etc/passwd",
+        "db/etc/shadow",
+        "db/etc/group",
+        "db/etc/gshadow"
+      ],
+      "env": {
+        "SOURCE_DATE_EPOCH": "1555200000",
+        "BTEST_ROOT": "1"
+      }
+    },
+    {
+      "id": "exists",
+      "argv": [
+        "-P",
+        "db",
+        "base"
+      ],
+      "fixture": "accounts",
+      "source": "gnu"
     }
   ],
   "provenance": "bcapture --linux uses /work/db for the relative db prefix in the guest scratch directory."

@@ -238,6 +238,11 @@ impl Inventory {
                         && first[1..].iter().all(u8::is_ascii_digit)
                 }
                 "@+/pattern" => first.starts_with(b"+/") && first.len() > 2,
+                // groupdel's and newgrp's group name is the last word.
+                "@group" if matches!(program, "groupdel" | "newgrp") => case
+                    .argv
+                    .last()
+                    .is_some_and(|a| !a.as_bytes().starts_with(b"-")),
                 _ => false,
             };
             if matched {

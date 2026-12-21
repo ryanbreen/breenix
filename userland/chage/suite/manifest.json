@@ -32,6 +32,17 @@
       ],
       "source": "gnu",
       "fixture": "accounts"
+    },
+    {
+      "id": "unknown",
+      "argv": [
+        "-P",
+        "db",
+        "-l",
+        "nobody"
+      ],
+      "fixture": "accounts",
+      "source": "gnu"
     }
   ],
   "provenance": "bcapture --linux uses /work/db for the relative db prefix in the guest scratch directory."

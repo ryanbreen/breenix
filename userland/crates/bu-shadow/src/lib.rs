@@ -8,6 +8,7 @@ mod edit;
 mod options;
 mod store;
 use bu_accounts::{self as ac, parse, Result};
+pub use commands::renew;
 use std::{
     ffi::{OsStr, OsString},
     fs,
@@ -15,7 +16,6 @@ use std::{
     path::{Path, PathBuf},
     process::ExitCode,
 };
-pub use commands::renew;
 use store::*;
 
 fn ioerr(e: std::io::Error) -> String {
@@ -23,6 +23,22 @@ fn ioerr(e: std::io::Error) -> String {
 }
 fn path(v: &[u8]) -> &Path {
     Path::new(OsStr::from_bytes(v))
+}
+/// The day recorded as a password's last change. As the reference does, a
+/// caller may pin it with SOURCE_DATE_EPOCH (seconds) for reproducible
+/// files. A set-ID run always gets today, so its invoking user cannot move the
+/// aging of their own password.
+fn change_day() -> u32 {
+    let pinned = std::env::var_os("SOURCE_DATE_EPOCH")
+        .filter(|_| {
+            let (real, effective) = bu_sys::user_ids();
+            real == effective
+        })
+        .and_then(|v| std::str::from_utf8(v.as_bytes()).ok()?.parse::<u64>().ok());
+    match pinned {
+        Some(seconds) => u32::try_from(seconds / 86400).unwrap_or(u32::MAX),
+        None => ac::today(),
+    }
 }
 fn number(v: &[u8]) -> Result<u32> {
     parse::id(v).ok_or_else(|| "invalid number".into())
@@ -58,6 +74,12 @@ fn root_path(tool: &str, args: &Args) -> Result<PathBuf> {
         let [a, b] = args.0.operands.as_slice() else {
             return Err("expected both account files".into());
         };
+        // A file that does not open is reported before the paths are compared.
+        for file in [a, b] {
+            if fs::File::open(file).is_err() {
+                return Err(format!("cannot open {}", bu_diag::option_value(file)));
+            }
+        }
         let dir = Path::new(a)
             .parent()
             .and_then(Path::parent)
@@ -183,11 +205,7 @@ fn execute(tool: &str, version: &str, argv: &[OsString]) -> Result<()> {
 }
 
 /// deluser, addgroup, and delgroup, which have the exit values of their manuals.
-pub fn debian(
-    tool: &str,
-    version: &str,
-    argv: impl Iterator<Item = OsString>,
-) -> ExitCode {
+pub fn debian(tool: &str, version: &str, argv: impl Iterator<Item = OsString>) -> ExitCode {
     commands::deluser::main(tool, version, &argv.skip(1).collect::<Vec<_>>())
 }
 
@@ -216,6 +234,10 @@ fn exit_status(tool: &str, error: &str) -> u8 {
             _ => 1,
         };
     }
+    // The reference names the account in these, so they match by shape.
+    let named = |kind: &str, tail: &str| {
+        error.starts_with(kind) && error.ends_with(tail) && error.contains(" '")
+    };
     match error {
         "invalid option or missing value"
         | "expected one name"
@@ -223,11 +245,15 @@ fn exit_status(tool: &str, error: &str) -> u8 {
         | "append requires groups"
         | "supply a name or ID"
         | "choose one root" => 2,
+        _ if matches!(tool, "pwck" | "grpck") && error.starts_with("cannot open ") => 3,
         _ if matches!(tool, "pwck" | "grpck") => 2,
+        _ if named("user", "' does not exist") || named("group", "' does not exist") => 6,
+        _ if named("user", "' already exists") || named("group", "' already exists") => 9,
+        _ if error.starts_with("cannot remove the primary group of user '") => 8,
         "invalid number" | "invalid name" | "invalid date" => 3,
         "ID reserved or already in use" | "group ID in use" => 4,
         "unknown account or group" | "unknown group" => 6,
-        "primary group is in use" | "user has running processes" => 8,
+        "user has running processes" => 8,
         "account already exists"
         | "group already exists"
         | "group exists"

@@ -68,6 +68,14 @@ fn list(row: &Row, iso: bool) -> Result<()> {
     Ok(())
 }
 pub fn change(db: &mut Db, args: &Args, user: &[u8]) -> Result<()> {
+    if index(&db.users, user).is_none() {
+        // The reference names the file it searched: with -P db, db//etc/passwd.
+        let file = match args.get("prefix") {
+            Some(prefix) => format!("{}//etc/passwd", shown(prefix)),
+            None => "/etc/passwd".to_owned(),
+        };
+        return Err(format!("user '{}' does not exist in {file}", shown(user)));
+    }
     let i = lookup(&db.passwords, user)?;
     let row = &mut db.passwords[i];
     let mut changed = false;
