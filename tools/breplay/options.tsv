@@ -521,3 +521,6 @@ expiry	-c -f	-c,--check -f,--force -R:,--root: -h,--help
 faillog	-a -u -r -m -l -t	-a,--all -l:,--lock-secs: -m:,--maximum: -r,--reset -t:,--time: -u:,--user: -R:,--root: -h,--help
 lslogins	-l -g -o -u -r -e -c --noheadings	-a,--acc-expiration --btmp-file: -c,--colon-separate -e,--export -f,--failed -G,--supp-groups -g:,--groups: -L,--last -l:,--logins: -n,--newline --noheadings --notruncate -o:,--output: --output-all -H,--list-columns -p,--pwd -r,--raw -J,--json -s,--system-accs --time-format: -u,--user-accs --wtmp-file: --lastlog-file: -y,--shell -Z,--context -z,--print0 -R:,--root: -h,--help -V,--version
 logoutd	-R	-R:,--root: -h,--help
+# The integration battery runner and its fixture server (userland/batteries).
+battery	-p --sh -n -r --check	-p:,--path: --sh: --fixtured: --reference-path: --reference-sh: -n:,--runs: -r:,--record: --step-limit: --check --coverage: --json -k,--keep --help --version
+fixtured	-l -c	-l:,--listen: -c,--check --help --version

@@ -1,13 +1,10 @@
-//! The parent binds before launching the client. Replies stay on loopback.
-#[path = "advisory.rs"]
+//! The scripted peers of the network client suites, one per case. The parent
+//! binds before launching the client. Replies stay on loopback.
 mod advisory;
-#[path = "clients.rs"]
 mod clients;
-#[path = "download.rs"]
 mod download;
 #[path = "../../../ntpd/suite/peer.rs"]
 mod ntp;
-#[path = "submission.rs"]
 mod submission;
 use std::{
     io::{self, Read, Write},

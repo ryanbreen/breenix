@@ -1,0 +1,10 @@
+1d
+g/March/m0
+v/,[0-9],/d
+,s/,/	/g
+0a
+seed	packets	sow
+.
+,p
+w stock.tsv
+q

@@ -1,0 +1,9 @@
+/Thursday/s/slugs/snails/
+$a
+Next week: thin the carrots and stake the beans.
+.
+1,3d
+g/day:/s/^/- /
+,n
+w
+q

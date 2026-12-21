@@ -19,7 +19,7 @@ MANIFEST = HERE / "Cargo.toml"
 TABLE = HERE / "tests/version/table.rs"
 SYSTEM = "cfg(any(target_os = \"linux\", target_os = \"breenix\"))"
 # Installed commands that bu does not dispatch.
-EXTRA = ["bbench", "btest", "init", "setconsole", "setlogcons"]
+EXTRA = ["battery", "bbench", "btest", "fixtured", "init", "setconsole", "setlogcons"]
 # bsshd forks through libbreenix, which links only against the guest's libc.
 GUEST = ["bsshd"]
 

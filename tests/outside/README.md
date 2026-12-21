@@ -16,7 +16,7 @@ python3 tests/outside/cve.py --write  # rewrite them after a change to it
 Do not edit the `cve-` rows, fixtures, inputs, or goldens in a suite. Change the
 table and write them again. `hostile.py` builds the damaged archives and streams
 from the published format descriptions. The replies that the `wget` cases
-receive are in `userland/crates/bu-harness/src/advisory.rs`.
+receive are in `userland/crates/bu-fixture/src/peer/advisory.rs`.
 
 `SOURCES.tsv` maps each case to its advisory. A value in `expected-failure` is
 the issue for a case that fails. With `breenix` before it, the case fails only

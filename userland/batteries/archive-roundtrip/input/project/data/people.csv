@@ -1,0 +1,17 @@
+id,name,dept,city,salary,start
+101,Ada Park,eng,Lisbon,9200,2019-03-04
+102,Bram Ortiz,ops,Oslo,6100,2020-11-23
+103,Cleo Varga,eng,Lisbon,8800,2018-07-15
+104,Dev Moran,sales,Quito,5400,2021-01-11
+105,Esme Hall,eng,Oslo,9900,2016-02-29
+106,Finn Reyes,ops,Quito,6100,2022-05-02
+107,Gita Novak,sales,Lisbon,7300,2017-09-18
+108,Hugo Sato,eng,Quito,8100,2023-04-30
+109,Iris Bauer,hr,Oslo,5900,2015-12-01
+110,Jon Okafor,sales,Oslo,5400,2020-06-06
+111,Kira Lund,hr,Lisbon,6400,2019-10-10
+112,Leo Marsh,eng,Oslo,9200,2021-08-21
+113,Mona Diaz,ops,Lisbon,7000,2018-03-13
+114,Nils Haas,sales,Quito,6900,2016-11-05
+115,Opal Grey,eng,Lisbon,10400,2014-01-20
+116,Pia Wolfe,hr,Quito,6100,2022-02-14
