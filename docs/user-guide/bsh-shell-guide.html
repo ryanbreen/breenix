@@ -520,9 +520,27 @@ s.<span class="hl-title">split</span>(<span class="hl-string">&quot;, &quot;</sp
 <tr><td>Ctrl+W</td><td>Delete previous word</td></tr>
 <tr><td>Ctrl+C</td><td>Cancel current line</td></tr>
 <tr><td>Ctrl+D</td><td>Exit shell (empty line)</td></tr>
-<tr><td>Up/Down</td><td>Command history</td></tr>
+<tr><td>Up/Down</td><td>Earlier and later commands</td></tr>
 <tr><td>Tab</td><td>Auto-complete</td></tr>
 </table>
+
+<h3>History</h3>
+
+<p>Up shows the previous command and Down the next one. Down past the newest
+command returns the line you were typing. An interactive bsh keeps the
+newest 1000 commands in <code>~/.bsh_history</code> (mode 0600), adds each one as you
+enter it, and loads them when it starts. Two sessions open at once both add
+their commands, and neither loses the other's. Scripts and <code>bsh -c</code> neither
+read nor write the file.</p>
+
+<p>JavaScript reads the same list through the <code>history</code> object. A line does not
+see itself, so <code>history.get(-1)</code> is the command entered before it.</p>
+
+<pre><code>history.length            <span class="hl-comment">// number of commands</span>
+history.<span class="hl-title">get</span>(<span class="hl-number">0</span>)            <span class="hl-comment">// the oldest; history.get(-1) is the newest</span>
+history.<span class="hl-title">entries</span>()         <span class="hl-comment">// every command, oldest first</span>
+history.<span class="hl-title">search</span>(<span class="hl-string">&quot;make&quot;</span>)    <span class="hl-comment">// commands containing &quot;make&quot;, newest first</span>
+history.<span class="hl-title">clear</span>()           <span class="hl-comment">// forget them all, in the file too</span></code></pre>
 
 <h3>Tab Completion</h3>
 

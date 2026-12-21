@@ -54,7 +54,7 @@ libbui = { path = "../../libs/libbui" }
 libimg = { path = "../../libs/libimg" }
 # PNG encoding for suite expectations (B26) and Gus Kit file saves (DEV-116(3)).
 libimg-encode = { path = "../../libs/libimg-encode" }
-breenish-js = { path = "../../libs/breenish-js" }
+libbsh = { path = "../../libs/libbsh" }
 libicon = { path = "../../libs/libicon" }
 
 [[bin]]
@@ -612,7 +612,7 @@ path = "src/tones.rs"
 
 [[bin]]
 name = "bsh"
-path = "src/bsh.rs"
+path = "src/bsh_main.rs"
 
 [[bin]]
 name = "bwm"
