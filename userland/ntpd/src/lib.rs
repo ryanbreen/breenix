@@ -302,8 +302,8 @@ fn synchronize(config: Config, quit: bool, gate: bool) -> io::Result<()> {
     let mut saved = None;
     loop {
         let next = Instant::now() + Duration::from_secs(64);
-        if dhcp && peers.is_empty() {
-            peers = config::dhcp(std::path::Path::new(config::PNP));
+        if dhcp {
+            config::lease(&mut peers, std::path::Path::new(config::PNP));
         }
         // Until DHCP offers a server, the daemon waits for one.
         let result = if peers.is_empty() {

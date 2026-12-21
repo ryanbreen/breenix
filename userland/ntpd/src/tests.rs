@@ -100,6 +100,40 @@ fn dhcp_offers_servers_only_when_the_file_names_none() {
     assert!(!named.unwrap().dhcp);
 }
 
+#[test]
+fn every_lease_change_reaches_the_servers() {
+    let dir = std::env::temp_dir().join(format!("ntpd-lease-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let pnp = dir.join("pnp");
+    let hosts = |peers: &[config::Association]| -> Vec<String> {
+        peers.iter().map(|p| p.address.to_string()).collect()
+    };
+    let mut peers = Vec::new();
+    std::fs::write(&pnp, b"ntpserver 10.0.0.2\n").unwrap();
+    config::lease(&mut peers, &pnp);
+    let first = hosts(&peers);
+    // A renewed lease that adds a server: the kept one keeps its schedule.
+    peers[0].poll = 7;
+    peers[0].skip = 1;
+    std::fs::write(&pnp, b"ntpserver 10.0.0.2\nntpserver 10.0.0.4\n").unwrap();
+    config::lease(&mut peers, &pnp);
+    let added = hosts(&peers);
+    let kept = (peers[0].poll, peers[0].skip);
+    // An unchanged lease leaves every server as it was.
+    config::lease(&mut peers, &pnp);
+    let same = (hosts(&peers), peers[0].poll, peers[0].skip);
+    // A lease naming other servers replaces them all.
+    std::fs::write(&pnp, b"ntpserver 10.0.0.5\n").unwrap();
+    config::lease(&mut peers, &pnp);
+    let replaced = hosts(&peers);
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(first, ["10.0.0.2:123"]);
+    assert_eq!(added, ["10.0.0.2:123", "10.0.0.4:123"]);
+    assert_eq!(kept, (7, 1));
+    assert_eq!(same, (added, 7, 1));
+    assert_eq!(replaced, ["10.0.0.5:123"]);
+}
+
 /// Polls at intervals of `step` seconds for a day with a clock that is 10 s
 /// wrong.
 /// Returns when the clock was corrected.

@@ -73,6 +73,29 @@ pub(super) fn dhcp(pnp: &Path) -> Vec<Association> {
     peers
 }
 
+/// Takes the servers DHCP offers at `pnp` this poll. A renewed lease that
+/// names other servers replaces the list; a server it keeps keeps its state.
+pub(super) fn lease(peers: &mut Vec<Association>, pnp: &Path) {
+    let offered = dhcp(pnp);
+    if offered
+        .iter()
+        .map(|p| p.address)
+        .eq(peers.iter().map(|p| p.address))
+    {
+        return;
+    }
+    let mut old = std::mem::take(peers);
+    *peers = offered
+        .into_iter()
+        .map(
+            |new| match old.iter().position(|p| p.address == new.address) {
+                Some(i) => old.swap_remove(i),
+                None => new,
+            },
+        )
+        .collect();
+}
+
 /// Directives for serving time, monitoring, reference clocks, and parts of
 /// the clock discipline that this client does not have.
 const IGNORED: &[&str] = &[
