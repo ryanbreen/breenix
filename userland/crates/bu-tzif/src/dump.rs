@@ -98,8 +98,8 @@ struct Listing<'a> {
 }
 impl Listing<'_> {
     fn kind(&self, t: i64, max: i64) -> &Kind {
-        // Beyond the final UTC year, the reference can still display
-        // western local times, using the file's last explicit type.
+        // Footer rules use the uncorrected year limit. Leap corrections
+        // and western offsets can leave printable times beyond it.
         if t >= max {
             if let Some(last) = self.zone.footer_start {
                 return self.zone.at(last);
@@ -116,15 +116,16 @@ impl Listing<'_> {
             "",
             width = self.width - self.name.len() + 2
         )?;
+        let (correction, extra) = correction(self.zone, t);
+        let utc = t.saturating_sub(correction);
         if verbose {
-            if (lo..hi).contains(&t) {
-                write!(out, "{} UT = ", stamp(t, 0))?
+            if (lo..hi).contains(&utc) {
+                write!(out, "{} UT = ", stamp(utc, extra))?
             } else {
                 write!(out, "{t} (gmtime failed) = ")?
             }
         }
         let k = self.kind(t, hi);
-        let (correction, extra) = correction(self.zone, t);
         let local = t.saturating_add(k.offset - correction);
         if (lo..hi).contains(&local) {
             write!(out, "{}", stamp(local, extra))?;
@@ -142,16 +143,17 @@ impl Listing<'_> {
     }
     fn extremes(&self, out: &mut impl Write, lower: bool) -> io::Result<()> {
         let (min, max) = bounds();
-        let utc = if lower { min } else { max };
+        let limit = if lower { min } else { max };
+        let utc = limit + correction(self.zone, limit).0;
         // East of UTC the local limit comes first. West of UTC the
         // offset may have changed by the time we reach the local limit.
-        let before = self.kind(utc - 1, max).offset;
+        let before = self.kind(limit - 1, max).offset;
         let offset = if before > 0 {
             before
         } else {
             self.kind(utc, max).offset.min(0)
         };
-        let local = utc - offset + correction(self.zone, utc).0;
+        let local = utc - offset;
         let mut times = vec![
             if lower { i64::MIN } else { i64::MAX },
             utc - 1,
@@ -190,11 +192,14 @@ impl Listing<'_> {
                 }
             })
             .collect();
-        for &(t, _) in &self.zone.leaps {
-            events.push(t);
-            if correction(self.zone, t).1 != 0 {
-                events.push(t.saturating_add(1))
+        let mut previous = 0;
+        for &(t, count) in &self.zone.leaps {
+            // A positive leap ends the old interval at :60. A negative
+            // leap skips a second at the record's own timestamp.
+            if count != previous {
+                events.push(t.saturating_add(i64::from(count > previous)))
             }
+            previous = count;
         }
         events.sort_unstable();
         events.dedup();
