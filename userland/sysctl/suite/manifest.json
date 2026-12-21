@@ -204,7 +204,8 @@
       ],
       "source": "manual",
       "env": {
-        "BREENIX_SYSROOT": "."
+        "BREENIX_SYSROOT": ".",
+        "BTEST_ROOT": "1"
       },
       "fixture": "tree"
     },
@@ -216,7 +217,8 @@
       ],
       "source": "manual",
       "env": {
-        "BREENIX_SYSROOT": "."
+        "BREENIX_SYSROOT": ".",
+        "BTEST_ROOT": "1"
       },
       "fixture": "tree"
     },
@@ -228,7 +230,8 @@
       ],
       "source": "manual",
       "env": {
-        "BREENIX_SYSROOT": "."
+        "BREENIX_SYSROOT": ".",
+        "BTEST_ROOT": "1"
       },
       "fixture": "tree"
     },
@@ -240,7 +243,8 @@
       ],
       "source": "manual",
       "env": {
-        "BREENIX_SYSROOT": "."
+        "BREENIX_SYSROOT": ".",
+        "BTEST_ROOT": "1"
       },
       "fixture": "tree"
     }

@@ -15,3 +15,7 @@ roundtrip	unsupported	privileged
 quiet	unsupported	privileged
 config	unsupported	privileged
 help	unsupported	privileged
+tree-all	run	unprivileged
+tree-values	run	unprivileged
+tree-write	run	unprivileged
+tree-load	run	unprivileged
