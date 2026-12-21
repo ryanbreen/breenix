@@ -2,8 +2,8 @@
 //! ioctl_console(2), fb(4)'s screen query, and Breenix's display modes.
 //!
 //! Each public function names one request and builds its record here, at
-//! the exact size the request reads or writes, so the kernel never reaches
-//! past a buffer. Where a record carries a pointer (a font's glyphs or a
+//! the exact size the request reads or writes, so the kernel stays inside
+//! the buffer. Where a record carries a pointer (a font's glyphs or a
 //! Unicode map), this module sets it to a buffer it keeps alive through the
 //! call.
 //!
@@ -36,11 +36,8 @@ use std::{
 };
 
 /// One request's argument: a number, or the record the request reads or
-/// writes. The macOS backend refuses every request without reading it.
-#[cfg_attr(
-    not(any(target_os = "linux", target_os = "breenix")),
-    allow(dead_code)
-)]
+/// writes. The macOS backend refuses each request unread.
+#[cfg_attr(not(any(target_os = "linux", target_os = "breenix")), allow(dead_code))]
 enum Arg<'a> {
     Value(u64),
     Record(&'a mut [u8]),
@@ -150,7 +147,7 @@ pub fn state(fd: &File) -> Result<State> {
     })
 }
 
-/// VT_OPENQRY: the first console nobody has open, or -1 when none is free.
+/// VT_OPENQRY: the first console nobody has open, or -1 if there is no such console.
 pub fn free(fd: &File) -> Result<i32> {
     let mut record = (-1i32).to_ne_bytes();
     request(fd, VT_OPENQRY, Arg::Record(&mut record))?;
@@ -167,7 +164,7 @@ pub fn wait_active(fd: &File, n: u64) -> Result<()> {
     value(fd, VT_WAITACTIVE, n)
 }
 
-/// VT_DISALLOCATE: free console `n`, or every unused console for 0.
+/// VT_DISALLOCATE: free console `n`, or, for 0, each unused console.
 pub fn release(fd: &File, n: u16) -> Result<()> {
     value(fd, VT_DISALLOCATE, n.into())
 }
@@ -221,7 +218,7 @@ pub fn set_key(fd: &File, table: u8, index: u8, value: u16) -> Result<()> {
     request(fd, KDSKBENT, Arg::Record(&mut record)).map(drop)
 }
 
-/// The longest function key string, without its terminating zero.
+/// The longest function key string, not counting its terminating NUL.
 pub const STRING_MAX: usize = 511;
 
 /// KDGKBSENT: the string of function key `function`.
@@ -229,11 +226,15 @@ pub fn key_string(fd: &File, function: u8) -> Result<Vec<u8>> {
     let mut record = [0u8; 513];
     record[0] = function;
     request(fd, KDGKBSENT, Arg::Record(&mut record))?;
-    Ok(record[1..].iter().copied().take_while(|b| *b != 0).collect())
+    Ok(record[1..]
+        .iter()
+        .copied()
+        .take_while(|b| *b != 0)
+        .collect())
 }
 
-/// KDSKBSENT: set the string of function key `function`. The text holds no
-/// zero byte and at most STRING_MAX bytes.
+/// KDSKBSENT: set the string of function key `function`. The text may not
+/// contain NUL, and its length is at most STRING_MAX bytes.
 pub fn set_key_string(fd: &File, function: u8, text: &[u8]) -> Result<()> {
     if text.len() > STRING_MAX || text.contains(&0) {
         return Err(ErrorKind::InvalidInput.into());
@@ -460,7 +461,10 @@ mod tests {
     #[test]
     fn breenix_tables_stay_on_breenix() {
         let null = open(Path::new("/dev/null"), Access::ReadWrite, false).unwrap();
-        assert_eq!(key(&null, 0, 30).unwrap_err().kind(), ErrorKind::Unsupported);
+        assert_eq!(
+            key(&null, 0, 30).unwrap_err().kind(),
+            ErrorKind::Unsupported
+        );
         assert_eq!(font(&null).unwrap_err().kind(), ErrorKind::Unsupported);
         assert_eq!(display().unwrap_err().kind(), ErrorKind::Unsupported);
     }

@@ -499,7 +499,8 @@ impl Inventory {
                     // the fixture's spare terminal), a keymap, a device, a
                     // font, a display mode, and scan code and key code pairs.
                     "@vt" if matches!(program, "chvt" | "deallocvt" | "setlogcons") => {
-                        word == b"{other}" || !word.is_empty() && word.iter().all(u8::is_ascii_digit)
+                        word == b"{other}"
+                            || !word.is_empty() && word.iter().all(u8::is_ascii_digit)
                     }
                     "@map" if program == "loadkeys" => true,
                     "@device" if program == "setconsole" => true,

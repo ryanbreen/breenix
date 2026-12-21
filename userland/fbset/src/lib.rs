@@ -17,7 +17,7 @@ Select a listed WIDTHxHEIGHT or a mode named in /etc/fb.modes.
   -s, --show     Print the mode after selection (default without MODE)
   -x, --xfree86  Write an X Modeline from database timings, or a Modes entry
   -db FILE       Read names and timings from FILE
-  -fb DEVICE     Report a frame buffer device (default /dev/fb0 off Breenix)
+  -fb DEVICE     Report this frame buffer device instead of the display
   -h, --help     Show this summary
 ";
 // Breenix GPU scanout in gpu-abi, B8G8R8A8 and R8G8B8A8.
@@ -137,8 +137,8 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> std::process::ExitCode {
     std::process::ExitCode::SUCCESS
 }
 
-/// fb(4): a frame buffer device, as -fb names it. Breenix has none, so
-/// there every device refuses the screen query.
+/// fb(4): a frame buffer device, as -fb names it. Breenix's display is
+/// reached through the GPU instead.
 fn device(path: &OsStr) -> console::Screen {
     let file = fs::File::open(path).unwrap_or_else(|e| {
         let mut msg = OsString::from("open ");

@@ -49,6 +49,7 @@ chown = { path = "../../chown" }
 chpasswd = { path = "../../chpasswd" }
 chroot = { path = "../../chroot" }
 chsh = { path = "../../chsh" }
+chvt = { path = "../../chvt" }
 cksum = { path = "../../cksum" }
 clear = { path = "../../clear" }
 clockdiff = { path = "../../clockdiff" }
@@ -68,6 +69,7 @@ cxxfilt = { path = "../../cxxfilt" }
 date = { path = "../../date" }
 dc = { path = "../../dc" }
 dd = { path = "../../dd" }
+deallocvt = { path = "../../deallocvt" }
 debugfs = { path = "../../debugfs" }
 delgroup = { path = "../../delgroup" }
 deluser = { path = "../../deluser" }
@@ -85,6 +87,7 @@ dosfsck = { path = "../../dosfsck" }
 dosfslabel = { path = "../../dosfslabel" }
 du = { path = "../../du" }
 dumpe2fs = { path = "../../dumpe2fs" }
+dumpkeys = { path = "../../dumpkeys" }
 e2freefrag = { path = "../../e2freefrag" }
 e2fsck = { path = "../../e2fsck" }
 e2image = { path = "../../e2image" }
@@ -102,7 +105,9 @@ expr = { path = "../../expr" }
 factor = { path = "../../factor" }
 false = { path = "../../false" }
 fatlabel = { path = "../../fatlabel" }
+fbset = { path = "../../fbset" }
 fdisk = { path = "../../fdisk" }
+fgconsole = { path = "../../fgconsole" }
 fgrep = { path = "../../fgrep" }
 file = { path = "../../file" }
 fincore = { path = "../../fincore" }
@@ -161,6 +166,7 @@ ipcs = { path = "../../ipcs" }
 irqtop = { path = "../../irqtop" }
 isosize = { path = "../../isosize" }
 join = { path = "../../join" }
+kbd_mode = { path = "../../kbd_mode" }
 kill = { path = "../../kill" }
 killall = { path = "../../killall" }
 ldd = { path = "../../ldd" }
@@ -169,6 +175,7 @@ lessecho = { path = "../../lessecho" }
 lesskey = { path = "../../lesskey" }
 link = { path = "../../link" }
 ln = { path = "../../ln" }
+loadkeys = { path = "../../loadkeys" }
 locale = { path = "../../locale" }
 localedef = { path = "../../localedef" }
 locate = { path = "../../locate" }
@@ -225,6 +232,7 @@ numfmt = { path = "../../numfmt" }
 objcopy = { path = "../../objcopy" }
 objdump = { path = "../../objdump" }
 od = { path = "../../od" }
+openvt = { path = "../../openvt" }
 passwd = { path = "../../passwd" }
 paste = { path = "../../paste" }
 patch = { path = "../../patch" }
@@ -275,6 +283,8 @@ sed = { path = "../../sed" }
 sendmail = { path = "../../sendmail" }
 seq = { path = "../../seq" }
 setfattr = { path = "../../setfattr" }
+setfont = { path = "../../setfont" }
+setkeycodes = { path = "../../setkeycodes" }
 setpgid = { path = "../../setpgid" }
 setsid = { path = "../../setsid" }
 setterm = { path = "../../setterm" }
@@ -285,6 +295,7 @@ sha224sum = { path = "../../sha224sum" }
 sha256sum = { path = "../../sha256sum" }
 sha384sum = { path = "../../sha384sum" }
 sha512sum = { path = "../../sha512sum" }
+showkey = { path = "../../showkey" }
 shred = { path = "../../shred" }
 shuf = { path = "../../shuf" }
 size = { path = "../../size" }
@@ -442,6 +453,8 @@ sa2 = { path = "../../sa2" }
 sadc = { path = "../../sadc" }
 sadf = { path = "../../sadf" }
 sar = { path = "../../sar" }
+setconsole = { path = "../../setconsole" }
+setlogcons = { path = "../../setlogcons" }
 shutdown = { path = "../../shutdown" }
 start-stop-daemon = { path = "../../start-stop-daemon" }
 switch_root = { path = "../../switch_root" }
@@ -455,17 +468,12 @@ beep = { path = "../../beep" }
 blockdev = { path = "../../blockdev" }
 btest = { path = "../../btest" }
 chrt = { path = "../../chrt" }
-chvt = { path = "../../chvt" }
 cron = { path = "../../cron" }
 crond = { path = "../../crond" }
 crontab = { path = "../../crontab" }
-deallocvt = { path = "../../deallocvt" }
 dmesg = { path = "../../dmesg" }
-dumpkeys = { path = "../../dumpkeys" }
 fadvise = { path = "../../fadvise" }
 fallocate = { path = "../../fallocate" }
-fbset = { path = "../../fbset" }
-fgconsole = { path = "../../fgconsole" }
 findfs = { path = "../../findfs" }
 findmnt = { path = "../../findmnt" }
 ftpd = { path = "../../ftpd" }
@@ -475,13 +483,11 @@ init = { path = "../../init" }
 ionice = { path = "../../ionice" }
 iostat = { path = "../../iostat" }
 ipcmk = { path = "../../ipcmk" }
-kbd_mode = { path = "../../kbd_mode" }
 killall5 = { path = "../../killall5" }
 klogd = { path = "../../klogd" }
 last = { path = "../../last" }
 lastb = { path = "../../lastb" }
 lastlog = { path = "../../lastlog" }
-loadkeys = { path = "../../loadkeys" }
 lsblk = { path = "../../lsblk" }
 lsclocks = { path = "../../lsclocks" }
 lsfd = { path = "../../lsfd" }
@@ -492,7 +498,6 @@ lsusb = { path = "../../lsusb" }
 mount = { path = "../../mount" }
 mpstat = { path = "../../mpstat" }
 ntpd = { path = "../../ntpd" }
-openvt = { path = "../../openvt" }
 partprobe = { path = "../../partprobe" }
 pidstat = { path = "../../pidstat" }
 poweroff = { path = "../../poweroff" }
@@ -505,10 +510,7 @@ sadc = { path = "../../sadc" }
 sadf = { path = "../../sadf" }
 sar = { path = "../../sar" }
 setconsole = { path = "../../setconsole" }
-setfont = { path = "../../setfont" }
-setkeycodes = { path = "../../setkeycodes" }
 setlogcons = { path = "../../setlogcons" }
-showkey = { path = "../../showkey" }
 shutdown = { path = "../../shutdown" }
 start-stop-daemon = { path = "../../start-stop-daemon" }
 switch_root = { path = "../../switch_root" }

@@ -3,7 +3,7 @@
 use bu_case::{Case, Goldens};
 use std::time::{Duration, Instant};
 
-mod vt {
+mod terminal {
     use bu_sys::console;
     use std::{fs::File, io, path::Path};
 
@@ -25,9 +25,9 @@ mod vt {
 use std::{ffi::OsString, fs::File, io, path::Path, process::Command};
 
 pub fn restore(number: &str) -> io::Result<()> {
-    let fd = vt::open(Path::new("/dev/tty0"))?;
+    let fd = terminal::open(Path::new("/dev/tty0"))?;
     let number = number.parse().map_err(|_| io::ErrorKind::InvalidInput)?;
-    vt::switch(&fd, number)
+    terminal::switch(&fd, number)
 }
 
 pub struct Console {
@@ -54,8 +54,8 @@ impl Console {
         if case.script.is_some() || case.env.contains_key("BTEST_TERMINAL") {
             return Err(io::Error::other("BTEST_VT cannot use a pseudo-terminal"));
         }
-        let fd = vt::open(Path::new("/dev/tty0"))?;
-        let saved = vt::active(&fd)?;
+        let fd = terminal::open(Path::new("/dev/tty0"))?;
+        let saved = terminal::active(&fd)?;
         let other = if saved == 2 { 3 } else { 2 };
         let mut console = Self {
             fd,
@@ -76,7 +76,7 @@ impl Console {
                 console.expected = other;
             }
             Some("next") if golden.out == b"{next}\n" => {
-                if let Some(n) = vt::next_available(&console.fd)? {
+                if let Some(n) = terminal::next_available(&console.fd)? {
                     golden.out = format!("{n}\n").into_bytes();
                 } else {
                     golden.out.clear();
@@ -109,10 +109,10 @@ impl Console {
     pub fn run<T>(&self, case: &Case, execute: impl FnOnce() -> T) -> io::Result<T> {
         let result = (|| {
             if case.env["BTEST_VT"] == "active" {
-                vt::switch(&self.fd, self.expected.into())?;
+                terminal::switch(&self.fd, self.expected.into())?;
             }
             let output = execute();
-            let actual = vt::active(&self.fd)?;
+            let actual = terminal::active(&self.fd)?;
             if actual != self.expected {
                 return Err(io::Error::other(format!(
                     "foreground tty{actual}, expected tty{}",
@@ -122,7 +122,7 @@ impl Console {
             Ok(output)
         })();
         self.restore_foreground()?;
-        if vt::active(&self.fd)? != self.saved {
+        if terminal::active(&self.fd)? != self.saved {
             return Err(io::Error::other("foreground restoration failed"));
         }
         result

@@ -82,7 +82,7 @@ pub fn open(path: impl AsRef<Path>, read: bool) -> io::Result<File> {
 pub enum Missing {
     /// The named device did not open, or is not a console.
     Device(OsString),
-    /// None of the default devices is a console.
+    /// The default devices are not consoles.
     Any,
 }
 
@@ -156,7 +156,7 @@ pub fn lock_switch(fd: &File, lock: bool) -> io::Result<()> {
     console::lock_switch(fd, lock)
 }
 
-/// Free console `n`, or every unused one for 0 (VT_DISALLOCATE).
+/// Free console `n`, or, for 0, each unused one (VT_DISALLOCATE).
 pub fn release(fd: &File, n: u8) -> io::Result<()> {
     console::release(fd, n.into())
 }

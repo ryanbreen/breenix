@@ -176,18 +176,32 @@ fn privileged_suites_mark_every_case() {
     let mut mixed = Vec::new();
     for entry in fs::read_dir("../../userland").unwrap() {
         let name = entry.unwrap().file_name().into_string().unwrap();
-        if !Path::new("../../userland").join(&name).join("suite/manifest.json").is_file() {
+        if !Path::new("../../userland")
+            .join(&name)
+            .join("suite/manifest.json")
+            .is_file()
+        {
             continue;
         }
         let (_, suite) = suite(&name);
         let root = |c: &&Case| c.env.get("BTEST_ROOT").is_some_and(|v| v == "1");
         let count = suite.cases.iter().filter(root).count();
         if count != 0 && count != suite.cases.len() {
-            mixed.extend(suite.cases.iter().filter(|c| !root(c)).map(|c| format!("{name} {}", c.id)));
+            mixed.extend(
+                suite
+                    .cases
+                    .iter()
+                    .filter(|c| !root(c))
+                    .map(|c| format!("{name} {}", c.id)),
+            );
         }
     }
     mixed.sort();
-    assert!(mixed.is_empty(), "unprivileged cases in privileged suites:\n{}", mixed.join("\n"));
+    assert!(
+        mixed.is_empty(),
+        "unprivileged cases in privileged suites:\n{}",
+        mixed.join("\n")
+    );
 }
 
 #[test]
