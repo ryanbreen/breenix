@@ -236,9 +236,10 @@ pub fn current(file: Option<&OsStr>) -> io::Result<Vec<Record>> {
         Err(e) => Err(e),
     }
 }
-/// who and users treat a named FILE they cannot read as holding no sessions:
-/// the reference prints nothing and exits 0 for a missing file, a directory,
-/// and a file shorter than one record. Only a named FILE is forgiven.
+/// who and users read a named FILE they cannot read as an empty database.
+/// In the pinned image the reference printed no output and exited 0 for a
+/// missing file (the suites' absent-file cases), a directory, and a one-byte
+/// file. Only a named FILE is forgiven.
 pub fn current_or_empty(file: Option<&OsStr>) -> io::Result<Vec<Record>> {
     match current(file) {
         Err(_) if file.is_some() => Ok(Vec::new()),
