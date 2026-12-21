@@ -81,7 +81,10 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     let status = match words.first().map(Vec::as_slice) {
         Some(b"--help") => return print(&shell, HELP),
         Some(b"--version") => {
-            let version = format!("psh (Breenix Wonderland) {}\n", env!("CARGO_PKG_VERSION"));
+            let version = format!(
+                "{}\n",
+                bu_diag::version_line("psh", env!("CARGO_PKG_VERSION"))
+            );
             return print(&shell, &version);
         }
         _ => start(&mut shell, words),

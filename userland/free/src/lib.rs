@@ -255,8 +255,7 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
                 return bu_diag::Diagnostics("free").report_help("Usage: free [options]\n-h human units, -b bytes, -k/-m/-g binary units, --si decimal units\n-w split buffers and cache, -t totals, -l low/high, -L single line, -v commitments\n-s SECONDS between reports, -c COUNT limits reports\n", 0);
             }
             "version" => {
-                return bu_diag::Diagnostics("free")
-                    .report_help(concat!("free ", env!("CARGO_PKG_VERSION"), "\n"), 0);
+                return bu_diag::Diagnostics("free").report_version(env!("CARGO_PKG_VERSION"), 0);
             }
             _ => {}
         }

@@ -355,7 +355,7 @@ impl Options {
                     }
                     b"version" => {
                         let name = if tar { "tar" } else { "cpio" };
-                        out.line(format_args!("{name} (Breenix Wonderland) {version}"));
+                        out.line(format_args!("{}", bu_diag::version_line(name, version)));
                         return Ok(None);
                     }
                     b"create" => o.operation(b'c')?,

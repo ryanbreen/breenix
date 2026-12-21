@@ -1,28 +1,39 @@
 # Userland command versions
 
 Each command in `userland/` has its own version. `COMMAND --version` prints the
-version in that command's `Cargo.toml`. Three commands have only a short option
-for it: `clear -V`, `reset -V`, and `resize -v`. The version goes up only when
-the command changes, so it tells you whether a box runs the bytes you expect.
+version in that command's `Cargo.toml`, with this first line:
 
-## Commands that do not print a version
+```text
+NAME (Breenix Wonderland) VERSION
+```
 
-Six packages have a version in `Cargo.toml` that the installed command does not
-print:
+NAME is the name the command was run as, such as `egrep`, `mkfs.ext2`, or `[`.
+The line comes from `bu_diag::version_line`. A command whose reference prints
+more lines, such as a license or a feature list, prints them after this one.
+`bzip2`, `bunzip2`, `bzcat`, `debugfs`, and `dumpe2fs` write it to standard error.
+The others write it to standard output.
 
-| Command | What `--version` does |
-| --- | --- |
-| `test` | Returns 0 without output. The word is an operand, and a lone nonempty string is true. `[ --version` prints the version of `bracket`, which is its own package. |
-| `adjtimex`, `fbset`, `setfont`, and `unzip` | Reports an unknown option. They have no version option. |
-| `btest` | Prints its usage. It is the suite runner, with subcommands instead of options. |
+Where a command's manual gives `-V` the same meaning, `-V` prints the same line:
+for example `ip`, `netstat`, `route`, `ss`, `setfont`, `ps`, `chsh`, `chfn`,
+`fatlabel`, and `dumpe2fs`.
+`clear -V`, `reset -V`, and `resize -v` are their references' version options;
+`--version` works for them as well. The version goes up only when the command
+changes, so it tells you whether a box runs the bytes you expect.
 
-Their arguments keep that meaning, so do not look for the version string in
-these binaries. To find the version of an installed one, read the commit that
-the box's userland is at, and then the manifest at that commit:
+`crates/bu-versions` checks the first line of every installed name's
+`--version` against its manifest. Run `python3 crates/bu-versions/generate.py`
+in `userland/` after adding, removing, or renaming a command.
+
+## The command that does not print a version
+
+`test` returns 0 without output for `--version`. The word is an operand, and a
+lone nonempty string is true. `[ --version` prints the version of `bracket`,
+which is its own package. To find the version of an installed `test`, read the
+commit that the box's userland is at, and then the manifest at that commit:
 
 ```sh
 bdev --host arm64-dev sync-userland --status
-git show COMMIT:userland/unzip/Cargo.toml
+git show COMMIT:userland/test/Cargo.toml
 ```
 
 The commit covers the whole userland. After `sync-userland --only NAME`, the

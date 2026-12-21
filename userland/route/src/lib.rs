@@ -5,7 +5,7 @@ const HELP: &str = "Usage: route [-n] [-e] [-4]
 Display IPv4 routes, or change one path. DEST can be default or a prefix.
 Use -n for numbers and -e for the netstat columns.";
 pub fn main(args: impl Iterator<Item = std::ffi::OsString>) -> std::process::ExitCode {
-    entry("route", HELP, args, run)
+    entry("route", env!("CARGO_PKG_VERSION"), HELP, args, run)
 }
 fn run(n: &mut Net, mut a: Args, w: &mut dyn Write) -> Result<()> {
     let (mut numeric, mut extended) = (false, false);

@@ -53,7 +53,10 @@ fn run(argv: impl Iterator<Item = OsString>, out: &mut bu_diag::Reports) -> Resu
                 return Ok(());
             }
             "version" => {
-                out.line(format_args!("ipcs {}", env!("CARGO_PKG_VERSION")));
+                out.line(format_args!(
+                    "{}",
+                    bu_diag::version_line("ipcs", env!("CARGO_PKG_VERSION"))
+                ));
                 return Ok(());
             }
             _ => {}

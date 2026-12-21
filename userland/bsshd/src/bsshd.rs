@@ -210,6 +210,10 @@ fn enter_account(account: &Account, term: Option<&str>) -> Result<Vec<CString>, 
 }
 
 fn main() {
+    if std::env::args().skip(1).eq(["--version"]) {
+        println!("{}", bu_diag::version_line("bsshd", env!("CARGO_PKG_VERSION")));
+        return;
+    }
     match std::env::args().nth(1).as_deref() {
         Some("--sftp-server") => process::exit(run_sftp_worker(false)),
         Some("--sftp-server-openssh") => process::exit(run_sftp_worker(true)),

@@ -261,7 +261,10 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
         if o.name == "help" {
             reports.line(format_args!("Usage: time [options] COMMAND [ARG...]\n-v detailed resources, -p portable summary, -f FORMAT custom fields\n-o FILE write report, -a append, -q omit exit diagnostic"));
         } else {
-            reports.line(format_args!("time {}", env!("CARGO_PKG_VERSION")));
+            reports.line(format_args!(
+                "{}",
+                bu_diag::version_line("time", env!("CARGO_PKG_VERSION"))
+            ));
         }
         return reports.finish(&bu_diag::Diagnostics("time"), ExitCode::SUCCESS);
     }

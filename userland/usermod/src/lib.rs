@@ -1,4 +1,4 @@
 #![forbid(unsafe_code)]
 pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> std::process::ExitCode {
-    bu_shadow::main("usermod", argv)
+    bu_shadow::main("usermod", env!("CARGO_PKG_VERSION"), argv)
 }

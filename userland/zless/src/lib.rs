@@ -26,7 +26,7 @@ fn page(name: &str, version: &str, argv: impl Iterator<Item = OsString>) -> io::
             return Ok(0);
         }
         if arg == "--version" {
-            bu_diag::stdout(|out| writeln!(out, "{name} (Breenix Wonderland) {version}"))?;
+            bu_diag::stdout(|out| writeln!(out, "{}", bu_diag::version_line(name, version)))?;
             return Ok(0);
         }
         if more && arg == "--" {

@@ -477,8 +477,7 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
                 return bu_diag::Diagnostics("vmstat").report_help("Usage: vmstat [options] [SECONDS [COUNT]]\n-a active memory, -s summary, -f forks, -m slabs, -S k|K|m|M units\n-w widen columns, -t timestamp, -n one header, -y omit boot average\n-d, -D and -p DEVICE require disk counters.\n", 0);
             }
             "version" => {
-                return bu_diag::Diagnostics("vmstat")
-                    .report_help(concat!("vmstat ", env!("CARGO_PKG_VERSION"), "\n"), 0);
+                return bu_diag::Diagnostics("vmstat").report_version(env!("CARGO_PKG_VERSION"), 0);
             }
             _ => {}
         }

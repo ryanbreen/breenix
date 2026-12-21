@@ -307,7 +307,13 @@ fn run(p: &Proc, args: &[&[u8]], out: &mut dyn Write, err: &mut dyn Write) -> io
                 return Ok(0);
             }
             b"-v" | b"--version" => {
-                bu_diag::stdout(|out| writeln!(out, "lsof {}", env!("CARGO_PKG_VERSION")))?;
+                bu_diag::stdout(|out| {
+                    writeln!(
+                        out,
+                        "{}",
+                        bu_diag::version_line("lsof", env!("CARGO_PKG_VERSION"))
+                    )
+                })?;
                 return Ok(0);
             }
             _ => (),

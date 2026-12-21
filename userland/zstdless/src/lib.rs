@@ -18,6 +18,14 @@ fn page(args: impl Iterator<Item = OsString>) -> io::Result<u8> {
                 writeln!(io::stdout(),"Usage: zstdless [LESS-OPTION ...] [--] [FILE ...]\nRead Zstandard data through less.")?;
                 return Ok(0);
             }
+            if arg == "--version" {
+                writeln!(
+                    io::stdout(),
+                    "{}",
+                    bu_diag::version_line("zstdless", env!("CARGO_PKG_VERSION"))
+                )?;
+                return Ok(0);
+            }
             cmd.arg(arg);
         } else {
             files.push(arg)

@@ -146,7 +146,7 @@ fn transfer(
         }
     }
 }
-fn run(args: &[OsString]) -> io::Result<()> {
+fn run(args: &[OsString], version: &str) -> io::Result<()> {
     let p = bu_opt::getopt_native(OPTIONS, args).map_err(|_| bad())?;
     let (mut time, mut log, mut command, mut div) = (None, None, None, None);
     let (mut echo, mut combined, mut limit) = (true, false, f64::INFINITY);
@@ -177,7 +177,13 @@ fn run(args: &[OsString]) -> io::Result<()> {
                 }
             }
             "help" => return writeln!(io::stdout(), "{HELP}"),
-            "version" => return writeln!(io::stdout(), "scriptlive {}", env!("CARGO_PKG_VERSION")),
+            "version" => {
+                return writeln!(
+                    io::stdout(),
+                    "{}",
+                    bu_diag::version_line("scriptlive", version)
+                )
+            }
             _ => unreachable!(),
         }
     }
@@ -234,8 +240,9 @@ fn run(args: &[OsString]) -> io::Result<()> {
     result?;
     writeln!(out, "\n>>> scriptlive: done.")
 }
-pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
-    if let Err(e) = run(&argv.skip(1).collect::<Vec<_>>()) {
+/// scriptlive; `version` is the command's own.
+pub fn main(version: &str, argv: impl Iterator<Item = OsString>) -> ExitCode {
+    if let Err(e) = run(&argv.skip(1).collect::<Vec<_>>(), version) {
         eprintln!("scriptlive: {e}");
         ExitCode::FAILURE
     } else {

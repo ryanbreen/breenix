@@ -32,8 +32,7 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
         match a.as_encoded_bytes() {
             b"--" => break,
             b"--version" => {
-                println!("lessecho {}", env!("CARGO_PKG_VERSION"));
-                return ExitCode::SUCCESS;
+                return bu_diag::Diagnostics("lessecho").version(env!("CARGO_PKG_VERSION"), 0);
             }
             b"--help" => {
                 println!("Usage: lessecho [-a] [-mBYTE] [-eBYTE] [-oOPEN] [-cCLOSE] WORD...\nUse -e- for quotes. Numeric forms are -n, -f, -p, and -d.");

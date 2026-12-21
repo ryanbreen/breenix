@@ -11,6 +11,7 @@ publish.workspace = true
 fixture-root = []
 
 [dependencies]
+bu-diag = { path = "../bu-diag" }
 bu-proc = { path = "../bu-proc" }
 bu-regex = { path = "../bu-regex" }
 bu-sys = { path = "../bu-sys" }

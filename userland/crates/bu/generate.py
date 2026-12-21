@@ -93,7 +93,7 @@ def generate():
     core = {s for s in (ROOT / "core.tsv").read_text().splitlines()
             if s and not s.startswith("#") and "/" not in s}
     cargo = tomllib.loads((HERE / "Cargo.toml").read_text())
-    common = set(cargo["dependencies"]) - {"bu-sys"}
+    common = set(cargo["dependencies"]) - {"bu-diag", "bu-sys"}
     guest = cargo.get("target", {}).get('cfg(target_os = "breenix")', {})
     restricted = set(guest.get("dependencies", {}))
     if common != core or core & restricted:

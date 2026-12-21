@@ -282,7 +282,13 @@ fn run(p: &Proc, args: &[&[u8]], out: &mut dyn Write, err: &mut dyn Write) -> io
                 return Ok(0);
             }
             b"-V" | b"--version" => {
-                bu_diag::stdout(|out| writeln!(out, "pmap {}", env!("CARGO_PKG_VERSION")))?;
+                bu_diag::stdout(|out| {
+                    writeln!(
+                        out,
+                        "{}",
+                        bu_diag::version_line("pmap", env!("CARGO_PKG_VERSION"))
+                    )
+                })?;
                 return Ok(0);
             }
             b"--extended" => b"x",

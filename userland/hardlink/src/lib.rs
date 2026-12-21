@@ -70,8 +70,7 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
                 return ExitCode::SUCCESS;
             }
             "version" => {
-                println!("{NAME} {}", env!("CARGO_PKG_VERSION"));
-                return ExitCode::SUCCESS;
+                return bu_diag::Diagnostics(NAME).version(env!("CARGO_PKG_VERSION"), 0);
             }
             _ => (),
         }

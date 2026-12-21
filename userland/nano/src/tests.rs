@@ -150,6 +150,7 @@ fn review_position() {
         let (_, v) = config(
             &["-I".into(), arg.into(), "suite/inputs/position".into()],
             false,
+            "0.0.0",
         )
         .unwrap()
         .unwrap();

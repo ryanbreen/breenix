@@ -255,5 +255,11 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     if args.peek().is_some_and(|a| a == "--help") {
         return bu_sys::finish("shutdown", writeln!(io::stdout(), "{HELP}"));
     }
+    if args.peek().is_some_and(|a| a == "--version") {
+        return bu_sys::finish(
+            "shutdown",
+            bu_diag::print_version("shutdown", env!("CARGO_PKG_VERSION")),
+        );
+    }
     bu_sys::finish("shutdown", Options::parse(args).and_then(|o| o.run()))
 }

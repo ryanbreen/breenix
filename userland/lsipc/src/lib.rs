@@ -71,7 +71,13 @@ fn run(argv: impl Iterator<Item = OsString>) -> io::Result<()> {
     for arg in argv.skip(1) {
         let kind = match arg.as_encoded_bytes() {
             b"-h" | b"--help" => return writeln!(out, "{HELP}"),
-            b"-V" | b"--version" => return writeln!(out, "lsipc {}", env!("CARGO_PKG_VERSION")),
+            b"-V" | b"--version" => {
+                return writeln!(
+                    out,
+                    "{}",
+                    bu_diag::version_line("lsipc", env!("CARGO_PKG_VERSION"))
+                )
+            }
             b"-b" | b"--bytes" => {
                 bytes = true;
                 continue;

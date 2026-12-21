@@ -105,6 +105,10 @@ fn run(
     if args.len() == 1 && args[0] == "--help" {
         return bu_diag::stdout(|out| writeln!(out, "{HELP}")).map_err(|e| e.to_string().into());
     }
+    if args.len() == 1 && args[0] == "--version" {
+        return bu_diag::print_version("adjtimex", env!("CARGO_PKG_VERSION"))
+            .map_err(|e| e.to_string().into());
+    }
     let Options {
         quiet,
         frequency,

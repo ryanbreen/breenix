@@ -17,7 +17,11 @@ fn run(argv: impl Iterator<Item = OsString>) -> io::Result<()> {
         match s {
             b"--help" | b"-h" => return writeln!(out, "{HELP}"),
             b"-V" | b"-v" | b"--version" => {
-                return writeln!(out, "beep {}", env!("CARGO_PKG_VERSION"))
+                return writeln!(
+                    out,
+                    "{}",
+                    bu_diag::version_line("beep", env!("CARGO_PKG_VERSION"))
+                )
             }
             [b'-', k @ (b'f' | b'l' | b'r' | b'd' | b'D'), rest @ ..] => {
                 let next;

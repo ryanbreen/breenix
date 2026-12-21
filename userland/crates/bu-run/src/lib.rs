@@ -51,7 +51,9 @@ pub fn options<'a, const N: usize>(
     for o in &parsed.options {
         let result = match o.name {
             "help" => bu_diag::stdout(|out| writeln!(out, "Usage: {name} {help}")),
-            "version" => bu_diag::stdout(|out| writeln!(out, "{name} {version}")),
+            "version" => {
+                bu_diag::stdout(|out| writeln!(out, "{}", bu_diag::version_line(name, version)))
+            }
             _ => continue,
         };
         result.unwrap_or_else(|e| fail(name, e.to_string(), 1));

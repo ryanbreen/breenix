@@ -391,7 +391,7 @@ fn entry(name: &str, argv: impl Iterator<Item = OsString>) -> ExitCode {
     let args: Vec<_> = argv.skip(1).collect();
     let top = name == "irqtop";
     if args.iter().any(|v| v == "-V" || v == "--version") {
-        println!("{name} {}", env!("CARGO_PKG_VERSION"));
+        println!("{}", bu_diag::version_line(name, env!("CARGO_PKG_VERSION")));
         return ExitCode::SUCCESS;
     }
     if args.iter().any(|v| v == "-h" || v == "--help") {
