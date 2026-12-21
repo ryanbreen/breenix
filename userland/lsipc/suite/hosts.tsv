@@ -1,0 +1,6 @@
+segment	unsupported	host lacks the facility
+queue	unsupported	host lacks the facility
+semaphore-set	unsupported	host lacks the facility
+memory	macos-unsupported	host lacks the facility
+queues	macos-unsupported	host lacks the facility
+semaphores	macos-unsupported	host lacks the facility

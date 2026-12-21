@@ -85,6 +85,7 @@ find
 flock
 fmt
 fold
+free
 fsck
 fsck-ext2
 fsck-fat
@@ -119,6 +120,9 @@ infocmp
 infotocap
 install
 ipcalc
+ipcrm
+ipcs
+irqtop
 isosize
 join
 kill
@@ -137,6 +141,9 @@ logrotate
 logsave
 look
 ls
+lscpu
+lsipc
+lsirq
 lzcat
 lzma
 lzop
@@ -186,7 +193,9 @@ pinky
 pr
 printenv
 printf
+prtstat
 psh
+pslog
 ptx
 pv
 pwd
@@ -226,6 +235,7 @@ sha512sum
 shred
 shuf
 size
+slabtop
 sleep
 socat
 sort
@@ -236,6 +246,7 @@ strip
 stty
 sum
 sync
+sysctl
 syslogd
 tabs
 tac
@@ -277,6 +288,7 @@ unxz
 unzip
 unzstd
 updatedb
+uptime
 users
 utmpdump
 uudecode
@@ -286,6 +298,8 @@ uuidparse
 vdir
 vi
 view
+vmstat
+w
 wall
 watch
 wc
@@ -365,6 +379,7 @@ crates/bu-pager
 crates/bu-part
 crates/bu-pcre
 crates/bu-probe
+crates/bu-proc
 crates/bu-quote
 crates/bu-regex
 crates/bu-roff

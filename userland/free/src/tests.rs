@@ -1,4 +1,5 @@
 use super::*;
+use bu_proc::Proc;
 #[test]
 fn memory_columns() {
     let p = Proc::new(concat!(env!("CARGO_MANIFEST_DIR"), "/fixture"));

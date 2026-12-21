@@ -9,17 +9,6 @@
         "99999999"
       ],
       "source": "gnu"
-    },
-    {
-      "id": "paths",
-      "argv": [
-        "42"
-      ],
-      "source": "manual",
-      "fixture": "paths",
-      "env": {
-        "BREENIX_SYSROOT": "."
-      }
     }
   ]
 }

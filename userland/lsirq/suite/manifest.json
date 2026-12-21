@@ -30,6 +30,22 @@
       ],
       "source": "manual",
       "fixture": "snapshot"
+    },
+    {
+      "id": "column",
+      "argv": [
+        "-o",
+        "BOGUS"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "sort-column",
+      "argv": [
+        "-s",
+        "BOGUS"
+      ],
+      "source": "gnu"
     }
   ]
 }

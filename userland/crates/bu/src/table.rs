@@ -143,7 +143,6 @@ const COMMANDS: &[Command] = &[
     ("flock", "flock", Pipe::Inherit, flock::main),
     ("fmt", "fmt", Pipe::Default, fmt::main),
     ("fold", "fold", Pipe::Default, fold::main),
-    #[cfg(target_os = "breenix")]
     ("free", "free", Pipe::Default, free::main),
     ("fsck", "fsck", Pipe::Default, fsck::main),
     ("fsck-ext2", "e2fsck", Pipe::Default, fsck_ext2::main),
@@ -218,11 +217,8 @@ const COMMANDS: &[Command] = &[
     ("ipcalc", "ipcalc", Pipe::Default, ipcalc::main),
     #[cfg(target_os = "breenix")]
     ("ipcmk", "ipcmk", Pipe::Inherit, ipcmk::main),
-    #[cfg(target_os = "breenix")]
     ("ipcrm", "ipcrm", Pipe::Inherit, ipcrm::main),
-    #[cfg(target_os = "breenix")]
     ("ipcs", "ipcs", Pipe::Inherit, ipcs::main),
-    #[cfg(target_os = "breenix")]
     ("irqtop", "irqtop", Pipe::Ignore, irqtop::main),
     ("isosize", "isosize", Pipe::Inherit, isosize::main),
     ("join", "join", Pipe::Default, join::main),
@@ -264,13 +260,10 @@ const COMMANDS: &[Command] = &[
     ("lsblk", "lsblk", Pipe::Default, lsblk::main),
     #[cfg(target_os = "breenix")]
     ("lsclocks", "lsclocks", Pipe::Inherit, lsclocks::main),
-    #[cfg(target_os = "breenix")]
     ("lscpu", "lscpu", Pipe::Inherit, lscpu::main),
     #[cfg(target_os = "breenix")]
     ("lsfd", "lsfd", Pipe::Ignore, lsfd::main),
-    #[cfg(target_os = "breenix")]
     ("lsipc", "lsipc", Pipe::Ignore, lsipc::main),
-    #[cfg(target_os = "breenix")]
     ("lsirq", "lsirq", Pipe::Ignore, lsirq::main),
     #[cfg(target_os = "breenix")]
     ("lslocks", "lslocks", Pipe::Default, lslocks::main),
@@ -367,12 +360,10 @@ const COMMANDS: &[Command] = &[
     ("printf", "printf", Pipe::Default, printf::main),
     #[cfg(target_os = "breenix")]
     ("prlimit", "prlimit", Pipe::Inherit, prlimit::main),
-    #[cfg(target_os = "breenix")]
     ("prtstat", "prtstat", Pipe::Ignore, prtstat::main),
     #[cfg(target_os = "breenix")]
     ("ps", "ps", Pipe::Default, ps::main),
     ("psh", "psh", Pipe::Inherit, psh::main),
-    #[cfg(target_os = "breenix")]
     ("pslog", "pslog", Pipe::Ignore, pslog::main),
     #[cfg(target_os = "breenix")]
     ("pstree", "pstree", Pipe::Default, pstree::main),
@@ -449,7 +440,6 @@ const COMMANDS: &[Command] = &[
     ("size", "size", Pipe::Ignore, size::main),
     #[cfg(target_os = "breenix")]
     ("skill", "skill", Pipe::Ignore, skill::main),
-    #[cfg(target_os = "breenix")]
     ("slabtop", "slabtop", Pipe::Default, slabtop::main),
     ("sleep", "sleep", Pipe::Default, sleep::main),
     #[cfg(target_os = "breenix")]
@@ -477,7 +467,6 @@ const COMMANDS: &[Command] = &[
     #[cfg(target_os = "breenix")]
     ("switch_root", "switch_root", Pipe::Inherit, switch_root::main),
     ("sync", "sync", Pipe::Default, sync::main),
-    #[cfg(target_os = "breenix")]
     ("sysctl", "sysctl", Pipe::Inherit, sysctl::main),
     ("syslogd", "syslogd", Pipe::Ignore, syslogd::main),
     ("tabs", "tabs", Pipe::Ignore, tabs::main),
@@ -528,7 +517,6 @@ const COMMANDS: &[Command] = &[
     ("unzip", "unzip", Pipe::Ignore, unzip::main),
     ("unzstd", "zstd", Pipe::Ignore, unzstd::main),
     ("updatedb", "updatedb", Pipe::Default, updatedb::main),
-    #[cfg(target_os = "breenix")]
     ("uptime", "uptime", Pipe::Default, uptime::main),
     #[cfg(target_os = "breenix")]
     ("useradd", "useradd", Pipe::Ignore, useradd::main),
@@ -553,9 +541,7 @@ const COMMANDS: &[Command] = &[
     ("visudo", "visudo", Pipe::Ignore, visudo::main),
     #[cfg(target_os = "breenix")]
     ("vlock", "vlock", Pipe::Ignore, vlock::main),
-    #[cfg(target_os = "breenix")]
     ("vmstat", "vmstat", Pipe::Default, vmstat::main),
-    #[cfg(target_os = "breenix")]
     ("w", "w", Pipe::Ignore, w::main),
     ("wall", "wall", Pipe::Ignore, wall::main),
     ("watch", "watch", Pipe::Ignore, watch::main),

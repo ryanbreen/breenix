@@ -26,6 +26,13 @@
         "2147483647"
       ],
       "source": "gnu"
+    },
+    {
+      "id": "all",
+      "argv": [
+        "--all=msg"
+      ],
+      "source": "gnu"
     }
   ]
 }

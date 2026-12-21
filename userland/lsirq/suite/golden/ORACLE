@@ -1,0 +1,4 @@
+column	sha256:85a56bff0014fa857853bf92c2243aacc26e64d6d8d854a3dd74aad63bc63518 lsirq	util-linux-extra 2.41.5-0+deb13u1
+sort-column	sha256:85a56bff0014fa857853bf92c2243aacc26e64d6d8d854a3dd74aad63bc63518 lsirq	util-linux-extra 2.41.5-0+deb13u1
+order	sha256:85a56bff0014fa857853bf92c2243aacc26e64d6d8d854a3dd74aad63bc63518 /usr/bin/lsirq -i interrupts -n -s TOTAL -o IRQ,TOTAL	manual: the pinned util-linux 2.41.5 has no -i option ("invalid option -- 'i'"); the case reads a recorded interrupts file	util-linux-extra 2.41.5-0+deb13u1
+pairs	sha256:85a56bff0014fa857853bf92c2243aacc26e64d6d8d854a3dd74aad63bc63518 /usr/bin/lsirq -i interrupts -P -t 43 -o IRQ,TOTAL	manual: the pinned util-linux 2.41.5 has no -i option ("invalid option -- 'i'"); the case reads a recorded interrupts file	util-linux-extra 2.41.5-0+deb13u1
