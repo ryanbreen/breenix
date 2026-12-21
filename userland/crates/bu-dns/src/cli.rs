@@ -92,6 +92,74 @@ fn owner(name: &[u8]) -> &[u8] {
         bare(name)
     }
 }
+fn rcode(flags: u16) -> &'static str {
+    match flags & 15 {
+        0 => "NOERROR",
+        1 => "FORMERR",
+        2 => "SERVFAIL",
+        3 => "NXDOMAIN",
+        4 => "NOTIMP",
+        5 => "REFUSED",
+        _ => "UNKNOWN",
+    }
+}
+/// nslookup's words before a record's data.
+fn nslookup_label(out: &mut impl Write, rr: &Record) -> Result<()> {
+    if matches!(rr.ty, 1 | 28) {
+        out.write_all(b"Name:\t")?;
+        out.write_all(owner(&rr.name))?;
+        return out.write_all(b"\nAddress: ");
+    }
+    out.write_all(owner(&rr.name))?;
+    write!(
+        out,
+        "\t{} = ",
+        match rr.ty {
+            15 => "mail exchanger",
+            12 => "name",
+            2 => "nameserver",
+            5 => "canonical name",
+            16 => "text",
+            _ => "record",
+        }
+    )
+}
+/// nslookup's report on the replies to each queried type, in order. The
+/// first reply decides "Non-authoritative answer:", and a later reply adds
+/// only records of its own type, so an alias prints once. A name with no
+/// answer to any type says so, and the report ends with a blank line.
+/// Returns false when a reply carries an error status.
+fn nslookup_report(out: &mut impl Write, name: &[u8], replies: &[(u16, Message)]) -> Result<bool> {
+    let mut answered = false;
+    for (i, (ty, m)) in replies.iter().enumerate() {
+        if m.flags & 15 != 0 {
+            out.write_all(b"** server can't find ")?;
+            out.write_all(owner(name))?;
+            writeln!(out, ": {}\n", rcode(m.flags))?;
+            return Ok(false);
+        }
+        if i == 0 && m.flags & 0x400 == 0 {
+            writeln!(out, "Non-authoritative answer:")?
+        }
+        for rr in m
+            .records
+            .iter()
+            .filter(|r| r.section == 0 && r.ty != 41 && (i == 0 || r.ty == *ty))
+        {
+            answered = true;
+            nslookup_label(out, rr)?;
+            out.write_all(&rr.data)?;
+            out.write_all(b"\n")?;
+        }
+    }
+    if !answered {
+        out.write_all(b"*** Can't find ")?;
+        out.write_all(owner(name))?;
+        out.write_all(b": No answer\n")?;
+    }
+    writeln!(out)?;
+    Ok(true)
+}
 impl Options {
     fn parse(tool: Tool, mut args: impl Iterator<Item = OsString>) -> Result<Self> {
         let mut o = Self {
@@ -193,21 +261,16 @@ impl Options {
         m: &Message,
         server: SocketAddr,
     ) -> Result<()> {
-        let status = match m.flags & 15 {
-            0 => "NOERROR",
-            1 => "FORMERR",
-            2 => "SERVFAIL",
-            3 => "NXDOMAIN",
-            4 => "NOTIMP",
-            5 => "REFUSED",
-            _ => "UNKNOWN",
-        };
+        let status = rcode(m.flags);
         if m.flags & 15 != 0 && self.tool != Dig {
-            let label = String::from_utf8_lossy(owner(name));
             if self.tool == Host {
-                writeln!(out, "Host {label} not found: {}({status})", m.flags & 15)?
+                out.write_all(b"Host ")?;
+                out.write_all(owner(name))?;
+                writeln!(out, " not found: {}({status})", m.flags & 15)?
             } else {
-                writeln!(out, "** server can't find {label}: {status}")?
+                out.write_all(b"** server can't find ")?;
+                out.write_all(owner(name))?;
+                writeln!(out, ": {status}")?
             }
             return Ok(());
         }
@@ -281,24 +344,8 @@ impl Options {
                             _ => "has record",
                         }
                     )?;
-                } else if matches!(rr.ty, 1 | 28) {
-                    out.write_all(b"Name:\t")?;
-                    out.write_all(owner(&rr.name))?;
-                    out.write_all(b"\nAddress: ")?;
                 } else {
-                    out.write_all(owner(&rr.name))?;
-                    write!(
-                        out,
-                        "\t{} = ",
-                        match rr.ty {
-                            15 => "mail exchanger",
-                            12 => "name",
-                            2 => "nameserver",
-                            5 => "canonical name",
-                            16 => "text",
-                            _ => "record",
-                        }
-                    )?
+                    nslookup_label(out, rr)?
                 }
             }
             if self.trace && self.short {
@@ -443,6 +490,9 @@ impl Options {
             }
             return Err(io::Error::other("too many referrals"));
         }
+        // nslookup reports once all of its queries are answered.
+        let collect = self.tool == Nslookup && !self.short && !self.verbose;
+        let mut replies = Vec::new();
         for (i, &ty) in types.iter().enumerate() {
             let mut response = None;
             if i == 0 && self.search && !name.contains(&b'.') {
@@ -460,10 +510,21 @@ impl Options {
                 Some(m) => m,
                 None => c.ask_servers(&servers, &name, ty, self.rd)?,
             };
+            if collect {
+                let failed = message.flags & 15 != 0;
+                replies.push((ty, message));
+                if failed {
+                    break;
+                }
+                continue;
+            }
             self.print(&mut out, &name, ty, &message, c.server)?;
             if message.flags & 15 != 0 && self.tool != Dig {
                 return Ok(ExitCode::FAILURE);
             }
+        }
+        if collect && !nslookup_report(&mut out, &name, &replies)? {
+            return Ok(ExitCode::FAILURE);
         }
         Ok(ExitCode::SUCCESS)
     }
@@ -501,7 +562,81 @@ pub fn lookup(tool: Tool, version: &str, argv: impl Iterator<Item = OsString>) -
 }
 #[cfg(test)]
 mod tests {
-    use super::ns_target;
+    use super::{ns_target, nslookup_report, Message, Record};
+
+    fn reply(flags: u16, records: &[(u16, &[u8], &[u8])]) -> Message {
+        Message {
+            id: 1,
+            counts: [records.len() as u16, 0, 0],
+            elapsed: std::time::Duration::ZERO,
+            flags,
+            records: records
+                .iter()
+                .map(|&(ty, name, data)| Record {
+                    name: name.to_vec(),
+                    ty,
+                    ttl: 300,
+                    data: data.to_vec(),
+                    section: 0,
+                })
+                .collect(),
+            size: 0,
+        }
+    }
+    fn report(name: &[u8], replies: &[(u16, Message)]) -> (Vec<u8>, bool) {
+        let mut out = Vec::new();
+        let ok = nslookup_report(&mut out, name, replies).unwrap();
+        (out, ok)
+    }
+
+    // The reference ends each report with one blank line (#4352), whether
+    // the server answered NXDOMAIN, nothing, or records.
+    #[test]
+    fn nslookup_reports_end_with_a_blank_line() {
+        let (out, ok) = report(b"missing.test.", &[(15, reply(0x8483, &[]))]);
+        assert_eq!(out, b"** server can't find missing.test: NXDOMAIN\n\n");
+        assert!(!ok);
+        let (out, ok) = report(b"web.test.", &[(15, reply(0x8480, &[]))]);
+        assert_eq!(out, b"*** Can't find web.test: No answer\n\n");
+        assert!(ok);
+        let (out, _) = report(
+            b"bare.test.",
+            &[(1, reply(0x8180, &[])), (28, reply(0x8180, &[]))],
+        );
+        assert_eq!(
+            out,
+            b"Non-authoritative answer:\n*** Can't find bare.test: No answer\n\n"
+        );
+    }
+
+    // With the default A and AAAA queries, an alias shows once and each
+    // later query adds only its own type.
+    #[test]
+    fn nslookup_prints_an_alias_once_across_types() {
+        let cname: (u16, &[u8], &[u8]) = (5, b"www.test.", b"web.test.");
+        let a: (u16, &[u8], &[u8]) = (1, b"web.test.", b"192.0.2.1");
+        let aaaa: (u16, &[u8], &[u8]) = (28, b"web.test.", b"2001:db8::1");
+        let (out, ok) = report(
+            b"www.test.",
+            &[
+                (1, reply(0x8480, &[cname, a])),
+                (28, reply(0x8480, &[cname, aaaa])),
+            ],
+        );
+        assert!(ok);
+        assert_eq!(
+            out,
+            &b"www.test\tcanonical name = web.test.\nName:\tweb.test\nAddress: 192.0.2.1\n\
+               Name:\tweb.test\nAddress: 2001:db8::1\n\n"[..]
+        );
+    }
+
+    // Name bytes that are not UTF-8 reach the report unchanged.
+    #[test]
+    fn nslookup_keeps_name_bytes() {
+        let (out, _) = report(b"\xff.test.", &[(1, reply(0x8483, &[]))]);
+        assert_eq!(out, b"** server can't find \xff.test: NXDOMAIN\n\n");
+    }
 
     #[test]
     fn ns_targets_stay_absolute_unless_numeric() {
