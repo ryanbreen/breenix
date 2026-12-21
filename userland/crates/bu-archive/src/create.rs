@@ -311,7 +311,11 @@ impl<W: Write> Writer<'_, W> {
             mode: m.mode(),
             uid: self.o.uid.unwrap_or(m.uid()),
             gid: self.o.gid.unwrap_or(m.gid()),
-            nlink: m.nlink(),
+            nlink: if kind == DIR && self.o.ignore_dirnlink {
+                2
+            } else {
+                m.nlink()
+            },
             id,
             mtime: (m.mtime(), m.mtime_nsec()),
             // FreeBSD stat(2) returns NODEV for ordinary files. Only

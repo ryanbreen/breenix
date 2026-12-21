@@ -1,0 +1,4 @@
+drwxr-xr-x   5 4242     4243            0 Jan  2  2026 d
+-rw-r--r--   1 4242     4243            3 Jan  2  2026 d/f
+lrwxrwxrwx   1 4242     4243           14 Jan  2  2026 d/l -> ../docs/README
+lrwxrwxrwx   1 4242     4243            1 Jan  2  2026 d/m -> x

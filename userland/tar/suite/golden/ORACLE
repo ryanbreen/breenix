@@ -281,3 +281,6 @@ checked-links	Breenix tar aarch64-unknown-linux-musl	decoded by sha256:a7c679d58
 sparse	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 tar	tar 1.35+dfsg-3.1
 paths-c	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 tar	tar 1.35+dfsg-3.1
 paths-utf8	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 tar	tar 1.35+dfsg-3.1
+broken-pipe-list	sha256:e7ece404d3e0b9517d03da00fe27d495cf1c4a6ec9ccf2454f1f114786facf02 tar	tar 1.35+dfsg-3.1
+broken-pipe-verbose	sha256:e7ece404d3e0b9517d03da00fe27d495cf1c4a6ec9ccf2454f1f114786facf02 tar	tar 1.35+dfsg-3.1
+broken-pipe-gzip	sha256:e7ece404d3e0b9517d03da00fe27d495cf1c4a6ec9ccf2454f1f114786facf02 tar	tar 1.35+dfsg-3.1

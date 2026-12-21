@@ -225,6 +225,17 @@ fn mode(e: &Entry) -> Vec<u8> {
     }
     s
 }
+/// Whether a cpio listing shows this time of day rather than the year:
+/// measured, for times within half an average Gregorian year before now,
+/// and not for times after now.
+fn recent(mtime: i64) -> bool {
+    const HALF_YEAR: i64 = 31_556_952 / 2;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+    mtime <= now && mtime > now.saturating_sub(HALF_YEAR)
+}
+
 pub fn listing(o: &Options, e: &Entry, block: u64, name: &[u8]) -> Result<()> {
     describe(o, e, block, name, false)
 }
@@ -270,6 +281,8 @@ pub(super) fn describe(
                     "%Y-%m-%d %H:%M:%S"
                 } else if o.tar {
                     "%Y-%m-%d %H:%M"
+                } else if recent(e.mtime.0) {
+                    "%b %e %H:%M"
                 } else {
                     "%b %e  %Y"
                 },
@@ -306,11 +319,18 @@ pub(super) fn describe(
                 width = 9usize.saturating_sub(user.len())
             )?;
             out.write_all(&group)?;
+            // A cpio record's size field holds a symbolic link's target,
+            // which the reader moves into the entry's link.
+            let size = if e.kind() == SYM {
+                e.link.len() as u64
+            } else {
+                e.size
+            };
             write!(
                 out,
-                " {:size$} {time} ",
-                e.size,
-                size = 16usize.saturating_sub(group.len())
+                " {:width$} {time} ",
+                size,
+                width = 16usize.saturating_sub(group.len())
             )?
         }
     }

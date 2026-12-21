@@ -17,6 +17,28 @@ fn suffix(s: &[u8]) -> Result<Option<u8>> {
         _ => Err("Invalid command suffix"),
     }
 }
+/// The print mode of a line printed both numbered and unambiguously.
+pub(crate) const NUMBERED_LIST: u8 = b'L';
+/// ed's print suffix, measured against the reference: any run of l, n, and
+/// p, with no blanks, combining their effects. `first` is a print command's
+/// own letter, which counts as one of the run.
+fn ed_suffix(first: Option<u8>, s: &[u8]) -> Result<Option<u8>> {
+    let (mut list, mut numbered) = (false, false);
+    for &c in first.iter().chain(s) {
+        match c {
+            b'l' => list = true,
+            b'n' => numbered = true,
+            b'p' => {}
+            _ => return Err("Invalid command suffix"),
+        }
+    }
+    Ok((first.is_some() || !s.is_empty()).then_some(match (list, numbered) {
+        (true, true) => NUMBERED_LIST,
+        (true, false) => b'l',
+        (false, true) => b'n',
+        (false, false) => b'p',
+    }))
+}
 fn ex_command(s: &mut &[u8]) -> Result<u8> {
     // Unique short forms for the line commands in POSIX ex.
     let n = s.iter().take_while(|c| c.is_ascii_alphabetic()).count();
@@ -114,6 +136,14 @@ fn separator(editor: &Editor, cmd: u8, args: &[u8]) -> Result<Option<usize>> {
 }
 
 impl Editor {
+    /// The print suffix after a command: ed's strict form, or ex's.
+    fn print_suffix(&self, s: &[u8]) -> Result<Option<u8>> {
+        if self.options.ex {
+            suffix(s)
+        } else {
+            ed_suffix(None, s)
+        }
+    }
     pub(crate) fn print(
         &mut self,
         lo: usize,
@@ -125,7 +155,7 @@ impl Editor {
         for i in lo..=hi {
             self.checkpoint()?;
             let text = &self.buffer.lines[i - 1].text;
-            if self.numbered || matches!(how, b'n' | b'#') {
+            if self.numbered || matches!(how, b'n' | b'#' | NUMBERED_LIST) {
                 // Number field observed in the ex number capture.
                 if self.options.ex {
                     write!(out, "{i:7} ")
@@ -134,7 +164,7 @@ impl Editor {
                 }
                 .map_err(|_| WRITE)?;
             }
-            if how == b'l' || self.options.ex && self.flag("list") {
+            if matches!(how, b'l' | NUMBERED_LIST) || self.options.ex && self.flag("list") {
                 // POSIX ed List uses C escapes and three-digit octal.
                 for &b in text.iter() {
                     match b {
@@ -379,6 +409,10 @@ impl Editor {
         }
         let mut print = None;
         match cmd {
+            b'p' | b'l' | b'n' if !ex => {
+                let how = ed_suffix(Some(cmd), s)?.unwrap_or(cmd);
+                return self.print(lo, hi, how, out);
+            }
             b'p' | b'l' | b'n' | b'#' => {
                 if !s.trim_ascii().is_empty() {
                     return Err("Invalid command suffix");
@@ -386,11 +420,11 @@ impl Editor {
                 return self.print(lo, hi, cmd, out);
             }
             b'=' => {
-                print = suffix(s)?;
+                print = self.print_suffix(s)?;
                 writeln!(out, "{}", range.map_or(len, |r| r.1)).map_err(|_| WRITE)?;
             }
             b'a' | b'i' | b'c' => {
-                print = suffix(s)?;
+                print = self.print_suffix(s)?;
                 let (at, remove) = match cmd {
                     b'c' => {
                         self.buffer.check(lo, hi)?;
@@ -442,7 +476,7 @@ impl Editor {
                 self.buffer.replace(at, remove, data);
             }
             b'd' | b'y' => {
-                print = suffix(s)?;
+                print = self.print_suffix(s)?;
                 self.buffer.check(lo, hi)?;
                 if cmd == b'y' || self.options.ed_compat || ex {
                     self.buffer.yank(lo, hi, reg, ex && cmd == b'd')
@@ -452,7 +486,7 @@ impl Editor {
                 }
             }
             b'x' => {
-                print = suffix(s)?;
+                print = self.print_suffix(s)?;
                 if hi > len {
                     return Err(ADDRESS);
                 }
@@ -465,7 +499,7 @@ impl Editor {
                 self.buffer.replace(hi, 0, data)
             }
             b'j' => {
-                print = suffix(s)?;
+                print = self.print_suffix(s)?;
                 if lo == hi && (range.is_none() || ex) {
                     hi += 1
                 }
@@ -493,18 +527,20 @@ impl Editor {
             }
             b'k' => {
                 self.buffer.check(lo, hi)?;
-                s = s.trim_ascii_start();
+                if ex {
+                    s = s.trim_ascii_start();
+                }
                 let key = take(&mut s)?;
                 if !key.is_ascii_lowercase() {
                     return Err("Invalid mark character");
                 }
-                print = suffix(s)?;
+                print = self.print_suffix(s)?;
                 self.buffer.mark(key, hi, 0)?;
             }
             b'm' | b't' => {
                 self.buffer.check(lo, hi)?;
                 let mut dest = self.address(&mut s)?.unwrap_or(dot);
-                print = suffix(s)?;
+                print = self.print_suffix(s)?;
                 if cmd == b'm' {
                     if (lo..hi).contains(&dest) {
                         return Err("Invalid destination");
@@ -524,7 +560,7 @@ impl Editor {
                 }
             }
             b'u' | b'R' => {
-                print = suffix(s)?;
+                print = self.print_suffix(s)?;
                 // GNU ed and compatible ex toggle a change on consecutive u.
                 // The engine's undo and redo operations remain independent.
                 if cmd == b'R' || (self.options.ed_compat || ex) && self.toggle {
@@ -632,8 +668,12 @@ impl Editor {
                 let rows = self.num("scroll").max(1);
                 self.print(hi + 1, (hi + rows).min(len), b'p', out)?;
             }
-            b'P' => self.prompt = !self.prompt,
+            b'P' => {
+                print = self.print_suffix(s)?;
+                self.prompt = !self.prompt
+            }
             b'h' | b'H' => {
+                print = self.print_suffix(s)?;
                 if cmd == b'H' {
                     self.options.verbose = !self.options.verbose
                 }
@@ -644,8 +684,12 @@ impl Editor {
                 }
             }
             b'q' | b'Q' => {
-                if !s.trim_ascii().is_empty() {
+                // GNU ed takes a print suffix on q and Q without printing a line.
+                if ex && !s.trim_ascii().is_empty() {
                     return Err("Invalid command suffix");
+                }
+                if !ex {
+                    self.print_suffix(s)?;
                 }
                 if cmd == b'q' && !force && self.buffer.modified() && (!self.warned || ex) {
                     return Err(MODIFIED);
@@ -686,7 +730,12 @@ impl Editor {
                 let end = start
                     .saturating_add(rows.saturating_sub(usize::from(!ex)))
                     .min(len);
-                self.print(start, end, suffix(s)?.unwrap_or(b'p'), out)?;
+                // GNU ed rejects the scroll's first line before its suffix.
+                if !ex && (start == 0 || start > len) {
+                    return Err(ADDRESS);
+                }
+                let how = self.print_suffix(s)?.unwrap_or(b'p');
+                self.print(start, end, how, out)?;
             }
             _ => return Err(UNKNOWN),
         }
