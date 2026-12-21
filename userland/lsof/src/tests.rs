@@ -224,3 +224,32 @@ fn device_and_mapping_columns() {
     assert_eq!(header.find("NAME"), mem.find('/'));
     assert_eq!(header.find("NAME"), chr.find('/'));
 }
+
+#[test]
+fn and_requires_every_list() {
+    let f = Fixture::new("and");
+    let held = f.1.join("tree/sub/file");
+    let file = held.as_os_str().as_bytes();
+    // Without -a either list selects the process; with it both must.
+    assert_eq!(check(&f.0, &[b"-t", b"-p27", b"-u", b"14"]).1, b"27\n");
+    assert_eq!(
+        check(&f.0, &[b"-t", b"-a", b"-p27", b"-u", b"14"]),
+        (1, vec![], vec![])
+    );
+    assert_eq!(
+        check(&f.0, &[b"-t", b"-a", b"-p27", b"-u", b"runner"]),
+        (0, b"27\n".to_vec(), vec![])
+    );
+    assert_eq!(
+        check(&f.0, &[b"-t", b"-a", b"-u", b"runner", file]).1,
+        b"27\n"
+    );
+    assert_eq!(check(&f.0, &[b"-t", b"-a", b"-p28", file]).1, b"");
+    // A file that cannot be found still forms a list that nothing matches.
+    let missing = f.1.join("missing");
+    let (status, out, _) = check(
+        &f.0,
+        &[b"-t", b"-a", b"-p27", missing.as_os_str().as_bytes()],
+    );
+    assert_eq!((status, out), (1, vec![]));
+}

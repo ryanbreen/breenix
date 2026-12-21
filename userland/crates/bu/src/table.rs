@@ -23,7 +23,6 @@ const COMMANDS: &[Command] = &[
     ("beep", "beep", Pipe::Ignore, beep::main),
     ("bits", "bits", Pipe::Inherit, bits::main),
     ("blkid", "blkid", Pipe::Default, blkid::main),
-    #[cfg(target_os = "breenix")]
     ("blockdev", "blockdev", Pipe::Default, blockdev::main),
     ("bracket", "test", Pipe::Default, bracket::main),
     ("bunzip2", "bzip2", Pipe::Ignore, bunzip2::main),
@@ -113,7 +112,6 @@ const COMMANDS: &[Command] = &[
     #[cfg(target_os = "breenix")]
     ("fadvise", "fadvise", Pipe::Inherit, fadvise::main),
     ("faillog", "faillog", Pipe::Ignore, faillog::main),
-    #[cfg(target_os = "breenix")]
     ("fallocate", "fallocate", Pipe::Ignore, fallocate::main),
     ("false", "false", Pipe::Default, r#false::main),
     ("fatlabel", "fatlabel", Pipe::Default, fatlabel::main),
@@ -126,9 +124,7 @@ const COMMANDS: &[Command] = &[
     ("file", "file", Pipe::Default, file::main),
     ("fincore", "fincore", Pipe::Default, fincore::main),
     ("find", "find", Pipe::Default, find::main),
-    #[cfg(target_os = "breenix")]
     ("findfs", "findfs", Pipe::Default, findfs::main),
-    #[cfg(target_os = "breenix")]
     ("findmnt", "findmnt", Pipe::Default, findmnt::main),
     ("flock", "flock", Pipe::Inherit, flock::main),
     ("fmt", "fmt", Pipe::Default, fmt::main),
@@ -235,20 +231,16 @@ const COMMANDS: &[Command] = &[
     ("logsave", "logsave", Pipe::Ignore, logsave::main),
     ("look", "look", Pipe::Default, look::main),
     ("ls", "ls", Pipe::Default, ls::main),
-    #[cfg(target_os = "breenix")]
     ("lsblk", "lsblk", Pipe::Default, lsblk::main),
     #[cfg(target_os = "breenix")]
     ("lsclocks", "lsclocks", Pipe::Inherit, lsclocks::main),
     ("lscpu", "lscpu", Pipe::Inherit, lscpu::main),
-    #[cfg(target_os = "breenix")]
     ("lsfd", "lsfd", Pipe::Ignore, lsfd::main),
     ("lsipc", "lsipc", Pipe::Ignore, lsipc::main),
     ("lsirq", "lsirq", Pipe::Ignore, lsirq::main),
-    #[cfg(target_os = "breenix")]
     ("lslocks", "lslocks", Pipe::Default, lslocks::main),
     #[cfg(target_os = "breenix")]
     ("lslogins", "lslogins", Pipe::Ignore, lslogins::main),
-    #[cfg(target_os = "breenix")]
     ("lsof", "lsof", Pipe::Default, lsof::main),
     ("lspci", "lspci", Pipe::Inherit, lspci::main),
     ("lsusb", "lsusb", Pipe::Inherit, lsusb::main),
@@ -281,7 +273,6 @@ const COMMANDS: &[Command] = &[
     ("mkpasswd", "mkpasswd", Pipe::Ignore, mkpasswd::main),
     ("mktemp", "mktemp", Pipe::Default, mktemp::main),
     ("more", "more", Pipe::Ignore, more::main),
-    #[cfg(target_os = "breenix")]
     ("mount", "mount", Pipe::Default, mount::main),
     ("mountpoint", "mountpoint", Pipe::Default, mountpoint::main),
     #[cfg(target_os = "breenix")]
@@ -309,7 +300,6 @@ const COMMANDS: &[Command] = &[
     ("od", "od", Pipe::Ignore, od::main),
     #[cfg(target_os = "breenix")]
     ("openvt", "openvt", Pipe::Ignore, openvt::main),
-    #[cfg(target_os = "breenix")]
     ("partprobe", "partprobe", Pipe::Default, partprobe::main),
     ("passwd", "passwd", Pipe::Ignore, passwd::main),
     ("paste", "paste", Pipe::Default, paste::main),
@@ -463,7 +453,6 @@ const COMMANDS: &[Command] = &[
     ("tune2fs", "tune2fs", Pipe::Default, tune2fs::main),
     ("tzselect", "tzselect", Pipe::Ignore, tzselect::main),
     ("ul", "ul", Pipe::Default, ul::main),
-    #[cfg(target_os = "breenix")]
     ("umount", "umount", Pipe::Default, umount::main),
     ("uname", "uname", Pipe::Default, uname::main),
     ("uncompress", "gzip", Pipe::Default, uncompress::main),
