@@ -1,0 +1,63 @@
+.TH CFDISK 8 "December 2026" "Breenix Wonderland" "System Administration"
+.SH NAME
+cfdisk \- inspect disk layouts and edit partition tables in images
+.SH SYNOPSIS
+.B cfdisk
+.RB [ \-rz ]
+.RB [ \-L [ WHEN ]]
+.RB [ \-\-lock [= MODE ]]
+.RB [ \-b " 512" ]
+.RI [ IMAGE ]
+.SH DESCRIPTION
+Open the selected disk or image and list its partitions and free space
+in sector order. The default path is /dev/sda. Real devices are read only.
+Use a regular file to save changes.
+.PP
+Choose dos or gpt for a new table. Changes stay in memory until you
+request a write with uppercase W and confirm by typing yes and Enter.
+Quitting discards outstanding edits. Saving can destroy data.
+Changing a partition boundary does not resize its file system.
+.SH OPTIONS
+.TP
+.BR \-r ", " \-\-read-only
+Open even regular files for reading alone.
+.TP
+.BR \-z ", " \-\-zero
+Begin with an empty layout. The old disk label remains intact until a
+confirmed write.
+.TP
+.BR \-L ", " \-\-color [= WHEN ]
+Highlight the current row. Choose always, never, or auto. The default
+auto setting honors NO_COLOR.
+.TP
+.BR \-\-lock [= MODE ]
+Use an exclusive lock. Set MODE to yes or 1 to wait, nonblock to
+fail on contention, or no or 0 to proceed without a lock.
+The option overrides LOCK_BLOCK_DEVICE. Without either setting, no lock
+is taken.
+.TP
+.BR \-b ", " \-\-sector-size " SIZE"
+Select the logical sector size. This editor supports 512 bytes.
+.TP
+.BR \-h ", " \-\-help
+Show command syntax and exit.
+.TP
+.BR \-V ", " \-\-version
+Print the compatible util-linux release banner and exit.
+.SH KEYS
+Use the up and down arrows to select a row. The left and right arrows
+select a menu entry. Enter runs it. Escape cancels a prompt.
+.PP
+Use n on a free row to add a partition, r to resize one, or d to delete
+one. Enter a size in bytes or append a binary suffix such as K, MiB, or G.
+Sizes round up to a sector. An empty response accepts the displayed size.
+Use t to set the partition type, b to toggle the DOS boot flag, and s
+to number entries in start order.
+.PP
+Use x for details, h for help, u to export the staged layout to a new
+sfdisk script, W to save, and q to exit.
+.SH LIMITS
+Supported labels are four-slot DOS and mirrored GPT with 128 entries.
+Script import and logical DOS partitions are unavailable.
+.SH SEE ALSO
+fdisk(8), sfdisk(8)

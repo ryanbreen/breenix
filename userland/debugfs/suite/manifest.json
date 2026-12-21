@@ -1,0 +1,67 @@
+{
+  "format": 1,
+  "program": "debugfs",
+  "binary": "debugfs",
+  "cases": [
+    {
+      "id": "list",
+      "argv": [
+        "-R",
+        "ls -p /",
+        "disk"
+      ],
+      "source": "gnu",
+      "fixture": "image",
+      "env": {
+        "E2FSPROGS_FAKE_TIME": "1700000000",
+        "TZ": "UTC"
+      }
+    },
+    {
+      "id": "batch",
+      "argv": [
+        "-f",
+        "-",
+        "disk"
+      ],
+      "source": "gnu",
+      "fixture": "image",
+      "env": {
+        "E2FSPROGS_FAKE_TIME": "1700000000",
+        "TZ": "UTC"
+      }
+    },
+    {
+      "id": "label",
+      "argv": [
+        "-w",
+        "-R",
+        "set_super_value volume_name NEW",
+        "disk"
+      ],
+      "source": "gnu",
+      "tree": [
+        "disk"
+      ],
+      "fixture": "image",
+      "env": {
+        "E2FSPROGS_FAKE_TIME": "1700000000",
+        "TZ": "UTC"
+      }
+    },
+    {
+      "id": "inode",
+      "argv": [
+        "-R",
+        "stat <2>",
+        "disk"
+      ],
+      "source": "gnu",
+      "fixture": "image",
+      "env": {
+        "E2FSPROGS_FAKE_TIME": "1700000000",
+        "TZ": "UTC"
+      }
+    }
+  ]
+}

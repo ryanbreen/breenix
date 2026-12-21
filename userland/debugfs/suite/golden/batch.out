@@ -1,0 +1,9 @@
+debugfs: pwd
+[pwd]   INODE:      2  PATH: /
+[root]  INODE:      2  PATH: /
+debugfs: blocks <2>
+7 
+debugfs: testb 7
+Block 7 marked in use
+debugfs: testi <2>
+Inode 2 is marked in use
