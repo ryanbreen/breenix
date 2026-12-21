@@ -106,9 +106,13 @@ fn execute(a: &Args, w: &mut dyn Write) -> Result {
         }
         if all || a.has("relocs") {
             let mut found = false;
-            for s in e.sections.iter().filter(|s| matches!(s.kind, 4 | 9)) {
+            for s in e.sections.iter().filter(|s| matches!(s.kind, 4 | 9 | 19)) {
                 found = true;
-                relocs(e, s, w, wide, &versions)?
+                if s.kind == 19 {
+                    relr::report(e, s, w)?
+                } else {
+                    relocs(e, s, w, wide, &versions)?
+                }
             }
             if !found {
                 writeln!(w, "\nThere are no relocations in this file.")?
@@ -176,7 +180,7 @@ fn execute(a: &Args, w: &mut dyn Write) -> Result {
         }
         if all || a.has("notes") {
             for s in e.sections.iter().filter(|s| s.kind == 7) {
-                notes(s, w)?
+                notes(e.machine, s, w, wide)?
             }
         }
         Ok(())
@@ -186,7 +190,15 @@ fn file_kind(e: &Elf) -> &'static str {
     match e.kind {
         1 => "REL (Relocatable file)",
         2 => "EXEC (Executable file)",
-        3 if e.programs.iter().any(|p| p.kind == 3) => "DYN (Position-Independent Executable file)",
+        // A shared library can carry PT_INTERP too. DF_1_PIE identifies a PIE.
+        3 if e.dynamic().is_ok_and(|entries| {
+            entries
+                .iter()
+                .any(|&(t, v)| t == 0x6ffffffb && v & 0x08000000 != 0)
+        }) =>
+        {
+            "DYN (Position-Independent Executable file)"
+        }
         3 => "DYN (Shared object file)",
         4 => "CORE (Core file)",
         _ => "NONE (None)",
@@ -435,15 +447,21 @@ fn relocs(e: &Elf, s: &Section, w: &mut dyn Write, wide: bool, versions: &Versio
         if wide {
             write!(w, "{:016x}  {:016x} {:22} ", r.offset, r.info, r.kind)?
         } else {
-            write!(w, "{:012x}  {:012x} {:15.15} ", r.offset, r.info, r.kind)?
+            write!(w, "{:012x}  {:012x} {:17.17} ", r.offset, r.info, r.kind)?
         }
         if let Some(sym) = r.symbol {
             write!(w, "{:016x} ", sym.value)?;
-            w.write_all(if sym.kind() == 3 {
+            let name = if sym.kind() == 3 {
                 e.section_name(sym.shndx)
             } else {
                 sym.name
-            })?;
+            };
+            if !wide && name.len() > 22 {
+                w.write_all(&name[..17])?;
+                w.write_all(b"[...]")?;
+            } else {
+                w.write_all(name)?;
+            }
             if let Some(v) = versions.symbol(&e.sections[s.link as usize], (r.info >> 32) as usize)
             {
                 let mut suffix = Vec::new();
@@ -451,7 +469,7 @@ fn relocs(e: &Elf, s: &Section, w: &mut dyn Write, wide: bool, versions: &Versio
                 w.write_all(&suffix)?;
             }
         } else if let Some(n) = r.addend {
-            writeln!(w, "{:width$}{n:x}", "", width = if wide { 19 } else { 18 })?;
+            writeln!(w, "{:19}{n:x}", "")?;
             continue;
         }
         if let Some(n) = r.addend {
@@ -467,4 +485,5 @@ fn relocs(e: &Elf, s: &Section, w: &mut dyn Write, wide: bool, versions: &Versio
     Ok(())
 }
 mod detail;
+mod relr;
 use detail::*;

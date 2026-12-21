@@ -10,6 +10,11 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[2]
 MAC_REFERENCE = ROOT / "toolchain/rust-host/selfhost/x86_64-mac.json"
+# bar's path dependency bu-ar, its own path dependencies, and the userland
+# workspace manifest their edition and lints inherit from.
+SHARED = ["userland/Cargo.toml", *(f"userland/crates/{name}/{part}"
+          for name in ("bu-ar", "bu-bytes", "bu-locale", "bu-quote")
+          for part in ("Cargo.toml", "src"))]
 MIB = 1 << 20
 BLOCK = 4096
 
@@ -27,7 +32,7 @@ def main(tree, mkfs, disk, arch="x86_64"):
     reference = MAC_REFERENCE if arch == "x86_64" else ROOT / f"toolchain/rust-host/selfhost/{arch}-mac.json"
     receipt = json.loads(reference.read_text())
     commit = git("rev-parse", "HEAD")
-    workspace = ["userland/crates/bu-ar/src"]
+    workspace = list(SHARED)
     for name, expected in receipt["workspace"].items():
         path = f"toolchain/{name}"
         if git("rev-parse", f"{commit}:{path}") != expected:

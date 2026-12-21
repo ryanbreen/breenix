@@ -1,0 +1,10 @@
+
+Relocation section '.relr.dyn' at offset 0x108 contains 5 entries which relocate 7 locations:
+Index: Entry            Address           Symbolic Address
+0000:  0000000000001080 0000000000001080  <no sym>
+0001:  800000000000000b 0000000000001088  <no sym>
+                        0000000000001098  <no sym>
+                        0000000000001278  <no sym>
+0002:  0000000000000005 0000000000001288  <no sym>
+0003:  123456789abcdef0 123456789abcdef0  <no sym>
+0004:  0000000000000003 123456789abcdef8  <no sym>

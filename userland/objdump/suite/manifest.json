@@ -118,6 +118,15 @@
         "pair.a"
       ],
       "fixture": "archive"
+    },
+    {
+      "id": "properties",
+      "source": "gnu",
+      "argv": [
+        "-p",
+        "features.so"
+      ],
+      "fixture": "features"
     }
   ]
 }

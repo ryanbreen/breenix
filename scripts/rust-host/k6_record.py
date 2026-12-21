@@ -226,8 +226,15 @@ def prepare(args, root, tools):
 
     workspace = root / "src/toolchain"
     shutil.copytree(WORKSPACE, workspace, ignore=shutil.ignore_patterns("target", "rust-host"))
-    shared = Path("userland/crates/bu-ar/src")
-    shutil.copytree(ROOT / shared, workspace.parent / shared)
+    # bar's path dependency bu-ar, its own path dependencies, and the userland
+    # workspace manifest their edition and lints inherit from.
+    userland = workspace.parent / "userland"
+    (userland / "crates").mkdir(parents=True)
+    shutil.copyfile(ROOT / "userland/Cargo.toml", userland / "Cargo.toml")
+    for name in ("bu-ar", "bu-bytes", "bu-locale", "bu-quote"):
+        crate = Path("userland/crates") / name
+        shutil.copytree(ROOT / crate / "src", workspace.parent / crate / "src")
+        shutil.copyfile(ROOT / crate / "Cargo.toml", workspace.parent / crate / "Cargo.toml")
     k5 = json.loads((K5 / f"{args.arch}.json").read_text())
     if sha256(args.rustc) != k5["mac_rustc_sha256"]:
         raise ValueError("rustc is not the recorded K5 Mac twin")
