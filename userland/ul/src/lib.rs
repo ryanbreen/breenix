@@ -37,12 +37,8 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
 
     let indicated = parsed.options.iter().any(|o| o.name == "indicated");
     let env = std::env::var_os("TERM").unwrap_or_else(|| "dumb".into());
-    let named = parsed
-        .options
-        .iter()
-        .filter_map(|o| o.value)
-        .next_back()
-        .unwrap_or(&env);
+    let given = parsed.options.iter().filter_map(|o| o.value).next_back();
+    let named = given.unwrap_or(&env);
     let known = named.to_str().filter(|term| {
         bu_screen::entry(term).is_some()
             || matches!(
@@ -51,11 +47,12 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
             )
     });
     let term = known.unwrap_or("dumb");
-    if known.is_none() {
-        // The warning names the terminal in its own bytes.
+    // The reference warns only about a terminal named with -t, in the name's
+    // own bytes. An unknown TERM quietly becomes dumb.
+    if let (None, Some(given)) = (known, given) {
         report(&[
             b"terminal `",
-            named.as_encoded_bytes(),
+            given.as_encoded_bytes(),
             b"' is not known, defaulting to `dumb'",
         ]);
     }

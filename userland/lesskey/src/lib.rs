@@ -368,8 +368,8 @@ const USAGE: &str = "usage: lesskey [-o output] [input]";
 enum Failure {
     /// An option or operand the command line cannot take: the usage line.
     Usage,
-    /// The source file could not be read.
-    Input(PathBuf, io::Error),
+    /// The source file could not be opened, which the reference counts as -1 errors.
+    Input,
     /// Lines of the source were refused.
     Source(PathBuf, LineErrors),
     /// The compiled file could not be written.
@@ -432,7 +432,11 @@ fn run(argv: impl Iterator<Item = OsString>) -> Result<(), Failure> {
         io::stdin().read_to_end(&mut v)?;
         v
     } else {
-        std::fs::read(&path).map_err(|e| Failure::Input(path.clone(), e))?
+        let mut v = Vec::new();
+        std::fs::File::open(&path)
+            .map_err(|_| Failure::Input)?
+            .read_to_end(&mut v)?;
+        v
     };
     let result = compile(&data).map_err(|e| {
         match e.get_ref().is_some_and(|inner| inner.is::<LineErrors>()) {
@@ -465,12 +469,7 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     match run(argv) {
         Ok(()) => return ExitCode::SUCCESS,
         Err(Failure::Usage) => report(&[USAGE.as_bytes()]),
-        Err(Failure::Input(path, e)) => report(&[
-            b"lesskey: ",
-            path.as_os_str().as_bytes(),
-            b": ",
-            bu_diag::file_error(&e).as_bytes(),
-        ]),
+        Err(Failure::Input) => report(&[b"-1 errors; no output produced"]),
         Err(Failure::Source(path, errors)) => {
             for (line, reason) in &errors.0 {
                 let line = line.to_string();

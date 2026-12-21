@@ -43,7 +43,8 @@ macro_rules! options {
             $s,
             Spec::short_value("scriptout", 'W'),
             Spec::new("", Some('c'), Arg::Required),
-            Spec::new("window", Some('w'), Arg::Required),
+            // Vim has no long spelling for -w.
+            Spec::short_value("window", 'w'),
             Spec::short_only("visual", 'v'),
             Spec::short_only("recover", 'r'),
             Spec::new("tag", Some('t'), Arg::Required),
@@ -84,6 +85,33 @@ pub fn run_with_args(
     };
     let mut initial = Vec::new();
     for opt in parsed.options {
+        // A script file name must be its own argument, and a session records
+        // to one script output: vim refuses the second before opening it.
+        // Digits joined to -w still set the window.
+        let script = match (opt.name, opt.value) {
+            ("scriptin" | "scriptout", Some(value)) => Some(value),
+            ("window", Some(value)) if !value.as_bytes().iter().all(u8::is_ascii_digit) => {
+                Some(value)
+            }
+            _ => None,
+        };
+        if let Some(value) = script {
+            if let Some(word) = joined(&args, value) {
+                let mut reason = b"garbage after option argument: \"".to_vec();
+                reason.extend_from_slice(word.as_bytes());
+                reason.push(b'"');
+                return diag.usage_os(std::ffi::OsStr::from_bytes(&reason), 1);
+            }
+            if opt.name != "scriptin" && record.is_some() {
+                let letter = if opt.name == "scriptout" {
+                    b"W "
+                } else {
+                    b"w "
+                };
+                let prefix = [b"Attempt to open script file again: \"-", &letter[..]].concat();
+                return refuse(&prefix, value);
+            }
+        }
         match opt.name {
             "help" => {
                 let flags = if name == "ex" {
@@ -386,6 +414,19 @@ fn screen(
         }
     }
     Ok(None)
+}
+
+// bu_opt returns each value as a slice of argv, so a value that is part of a
+// longer word was joined to its option letter. Returns that word.
+fn joined<'a>(
+    args: &'a [std::ffi::OsString],
+    value: &std::ffi::OsStr,
+) -> Option<&'a std::ffi::OsStr> {
+    let value = value.as_bytes();
+    args.iter().map(|word| word.as_os_str()).find(|word| {
+        let bytes = word.as_bytes();
+        bytes.as_ptr_range().contains(&value.as_ptr()) && !std::ptr::eq(bytes, value)
+    })
 }
 
 // Vim names a script file it cannot open in the quoted form, with status 2.
