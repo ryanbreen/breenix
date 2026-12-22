@@ -2,10 +2,12 @@
 //! and what each key does. This module neither draws nor touches the system;
 //! the main loop reads the live state into it and runs the helper for what it returns.
 use crate::about::About;
+use crate::datetime::DateTime;
 use crate::netconf::{self, MAX_HOSTNAME, MAX_SERVERS_FIELD};
 use crate::network::{Iface, Network};
 use crate::rules::{self, Account, Change, Refusal};
 use crate::secret_dialog::Field;
+use crate::timeconf::{self, MAX_SERVERS_TEXT, MAX_ZONE, TIME_TEXT};
 use crate::wire::{Op, MAX_FULL_NAME, MAX_LOGIN, MIN_NEW_SECRET};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -13,9 +15,10 @@ pub enum Pane {
     About,
     Users,
     Network,
+    DateTime,
 }
 
-pub const PANES: [Pane; 3] = [Pane::About, Pane::Users, Pane::Network];
+pub const PANES: [Pane; 4] = [Pane::About, Pane::Users, Pane::Network, Pane::DateTime];
 
 impl Pane {
     pub fn title(self) -> &'static str {
@@ -23,6 +26,7 @@ impl Pane {
             Pane::About => "About",
             Pane::Users => "Users",
             Pane::Network => "Network",
+            Pane::DateTime => "Date & Time",
         }
     }
     pub fn key(self) -> &'static str {
@@ -30,6 +34,7 @@ impl Pane {
             Pane::About => "about",
             Pane::Users => "users",
             Pane::Network => "network",
+            Pane::DateTime => "datetime",
         }
     }
     pub fn from_key(key: &str) -> Option<Pane> {
@@ -63,6 +68,12 @@ pub enum Button {
     SetStatic,
     SetDns,
     SetHostname,
+    /// Set the time zone.
+    SetZone,
+    /// Turn network time on or off, whichever it is not.
+    NetworkTime,
+    /// Set the clock by hand.
+    SetTime,
 }
 
 /// In the order they are drawn, which Tab follows: + and − under the list, then the selected
@@ -70,6 +81,11 @@ pub enum Button {
 pub const BUTTONS: [Button; 5] = [Button::AddUser, Button::Remove, Button::ChangePassword, Button::SetPassword, Button::Admin];
 /// The network pane's buttons, in focus order.
 pub const NET_BUTTONS: [Button; 4] = [Button::UseDhcp, Button::SetStatic, Button::SetDns, Button::SetHostname];
+/// The date and time pane's buttons, in focus order.
+pub const TIME_BUTTONS: [Button; 3] = [Button::SetZone, Button::NetworkTime, Button::SetTime];
+/// `date -s` sets the system clock only; the real-time clock keeps its own
+/// time (plan K8), so the next boot starts from it.
+pub const MANUAL_TIME_LASTS: &str = "A time set here lasts until the next boot.";
 
 impl Button {
     pub fn key(self) -> &'static str {
@@ -83,6 +99,9 @@ impl Button {
             Button::SetStatic => "set-static",
             Button::SetDns => "set-dns",
             Button::SetHostname => "set-hostname",
+            Button::SetZone => "set-zone",
+            Button::NetworkTime => "network-time",
+            Button::SetTime => "set-time",
         }
     }
     fn op(self) -> Op {
@@ -95,6 +114,9 @@ impl Button {
             Button::UseDhcp | Button::SetStatic => Op::Interface,
             Button::SetDns => Op::Dns,
             Button::SetHostname => Op::Hostname,
+            Button::SetZone => Op::Zone,
+            Button::NetworkTime => Op::NetworkTime,
+            Button::SetTime => Op::Time,
         }
     }
     /// Whether it acts on the selected interface.
@@ -223,6 +245,10 @@ pub enum SheetKind {
     Static,
     Dns,
     Hostname,
+    Zone,
+    /// Turn network time on (true) or off (false).
+    NetworkTime(bool),
+    Time,
 }
 
 impl SheetKind {
@@ -237,6 +263,9 @@ impl SheetKind {
             SheetKind::Static => "set-static",
             SheetKind::Dns => "set-dns",
             SheetKind::Hostname => "set-hostname",
+            SheetKind::Zone => "set-zone",
+            SheetKind::NetworkTime(_) => "network-time",
+            SheetKind::Time => "set-time",
         }
     }
     fn op(self) -> Op {
@@ -249,6 +278,9 @@ impl SheetKind {
             SheetKind::Dhcp | SheetKind::Static => Op::Interface,
             SheetKind::Dns => Op::Dns,
             SheetKind::Hostname => Op::Hostname,
+            SheetKind::Zone => Op::Zone,
+            SheetKind::NetworkTime(_) => Op::NetworkTime,
+            SheetKind::Time => Op::Time,
         }
     }
 }
@@ -307,6 +339,8 @@ pub struct App {
     pub users: Loaded<Users>,
     /// The network pane's state; the main loop reads it after `new`.
     pub network: Loaded<Network>,
+    /// The date and time pane's state; the main loop reads it after `new`.
+    pub datetime: Loaded<DateTime>,
     pub selected: usize,
     /// The interface chosen in the network pane.
     pub iface_selected: usize,
@@ -338,6 +372,7 @@ impl App {
             about,
             users,
             network: Loaded::Failed("not read yet".into()),
+            datetime: Loaded::Failed("not read yet".into()),
             selected,
             iface_selected: 0,
             sheet: None,
@@ -391,6 +426,7 @@ impl App {
             Button::SetPassword => row.is_some_and(|r| r.uid != self.uid),
             Button::Admin => row.is_some(),
             Button::UseDhcp | Button::SetStatic | Button::SetDns | Button::SetHostname => true,
+            Button::SetZone | Button::NetworkTime | Button::SetTime => true,
         }
     }
 
@@ -406,6 +442,25 @@ impl App {
             Loaded::Ready(network) => Some(network),
             Loaded::Failed(_) => None,
         }
+    }
+
+    pub fn datetime(&self) -> Option<&DateTime> {
+        match &self.datetime {
+            Loaded::Ready(datetime) => Some(datetime),
+            Loaded::Failed(_) => None,
+        }
+    }
+
+    /// Why a date and time pane button cannot be used; it can be used when
+    /// this is empty. A manual time waits for network time to be off.
+    pub fn time_disabled(&self, button: Button) -> Option<Refusal> {
+        if let Some(why) = self.disabled(button) {
+            return Some(why);
+        }
+        if button != Button::SetTime {
+            return None;
+        }
+        rules::check_manual_time(self.datetime()?.network_time).err()
     }
 
     pub fn selected_row(&self) -> Option<&UserRow> {
@@ -429,6 +484,8 @@ impl App {
     pub fn available(&self, button: Button) -> bool {
         if NET_BUTTONS.contains(&button) {
             self.net_disabled(button).is_none()
+        } else if TIME_BUTTONS.contains(&button) {
+            self.time_disabled(button).is_none()
         } else {
             self.disabled(button).is_none()
         }
@@ -451,8 +508,15 @@ impl App {
         let change = match button {
             // The login a password change names must carry your ID, as the helper checks.
             Button::ChangePassword => return rules::own_account(self.uid, &self.own_login().unwrap_or_default(), &users.passwd).err(),
-            // The network changes act on no account.
-            Button::AddUser | Button::UseDhcp | Button::SetStatic | Button::SetDns | Button::SetHostname => return None,
+            // The network, date, and time changes act on no account.
+            Button::AddUser
+            | Button::UseDhcp
+            | Button::SetStatic
+            | Button::SetDns
+            | Button::SetHostname
+            | Button::SetZone
+            | Button::NetworkTime
+            | Button::SetTime => return None,
             Button::SetPassword => Change::SetPassword,
             Button::Admin => Change::Admin(!self.selected_row()?.admin),
             Button::Remove => Change::Remove,
@@ -493,6 +557,10 @@ impl App {
                     }
                     chain.extend(NET_BUTTONS.into_iter().filter(|b| self.available(*b)).map(Focus::Button));
                 }
+            },
+            Pane::DateTime => match &self.datetime {
+                Loaded::Failed(_) => chain.push(Focus::Retry),
+                Loaded::Ready(_) => chain.extend(TIME_BUTTONS.into_iter().filter(|b| self.available(*b)).map(Focus::Button)),
             },
         }
         chain
@@ -607,6 +675,9 @@ impl App {
         if NET_BUTTONS.contains(&button) {
             return self.open_network(button);
         }
+        if TIME_BUTTONS.contains(&button) {
+            return self.open_time(button);
+        }
         let needs_password = self.uid != 0;
         let row = self.selected_row().cloned();
         let target = row.as_ref().map(|r| r.login.clone()).unwrap_or_default();
@@ -649,7 +720,7 @@ impl App {
                 your(&mut fields);
                 (SheetKind::Remove, "Remove User".to_string(), format!("Remove {target} and their home folder?"), "Remove")
             }
-            Button::UseDhcp | Button::SetStatic | Button::SetDns | Button::SetHostname => return,
+            Button::UseDhcp | Button::SetStatic | Button::SetDns | Button::SetHostname | Button::SetZone | Button::NetworkTime | Button::SetTime => return,
         };
         let (login, target) = match kind {
             SheetKind::AddUser => (String::new(), Vec::new()),
@@ -695,13 +766,51 @@ impl App {
         self.focus = self.chain()[0];
     }
 
+    /// The date and time pane's sheets, each asking for the caller's password
+    /// unless the caller is root. Turning network time on offers the servers
+    /// the site file lists now, to keep or change.
+    fn open_time(&mut self, button: Button) {
+        let Some(datetime) = self.datetime() else { return };
+        let mut fields = Vec::new();
+        let (kind, title, message, confirm) = match button {
+            Button::SetZone => {
+                fields.push(Field::text("zone", "Time zone", MAX_ZONE));
+                (SheetKind::Zone, "Time Zone", "A name under /usr/share/zoneinfo, such as Europe/Paris, or UTC.", "Apply")
+            }
+            Button::NetworkTime if datetime.network_time => {
+                (SheetKind::NetworkTime(false), "Turn Off Network Time", "Stop setting the clock from time servers?", "Turn Off")
+            }
+            Button::NetworkTime => {
+                fields.push(Field::text("servers", "Time servers", MAX_SERVERS_TEXT).filled(&datetime.servers.join(" ")));
+                (SheetKind::NetworkTime(true), "Turn On Network Time", "Up to four servers, separated by spaces; none uses the servers DHCP gives.", "Turn On")
+            }
+            Button::SetTime => {
+                fields.push(Field::text("time", "Date and time", TIME_TEXT));
+                (SheetKind::Time, "Set Date & Time", "Enter the local time as YYYY-MM-DD HH:MM:SS.", "Set")
+            }
+            _ => return,
+        };
+        if self.uid != 0 {
+            fields.push(Field::secret("your-password", "Your password"));
+        }
+        let (title, mut message) = (title.to_string(), message.to_string());
+        if matches!(kind, SheetKind::Time) {
+            message = format!("{message} {MANUAL_TIME_LASTS}");
+        }
+        self.sheet = Some(Sheet { kind, title, message, login: String::new(), target: Vec::new(), fields, admin: None, confirm, error: None, pending: false, scroll: 0 });
+        self.focus = self.chain()[0];
+    }
+
     /// Check the sheet's entries; when they pass, ask the main loop to run it.
     fn validate(&mut self) {
         let Some(sheet) = self.sheet.as_mut() else { return };
-        let network_error = match sheet.kind {
+        let value_error = match sheet.kind {
             SheetKind::Static => netconf::method(b"static", sheet.field("address"), sheet.field("netmask"), sheet.field("gateway")).err(),
             SheetKind::Dns => netconf::nameservers(sheet.field("servers")).err(),
             SheetKind::Hostname => netconf::hostname(sheet.field("hostname")).err(),
+            SheetKind::Zone => timeconf::zone_name(sheet.field("zone")).err(),
+            SheetKind::NetworkTime(true) => timeconf::servers(sheet.field("servers")).err(),
+            SheetKind::Time => timeconf::local_time(sheet.field("time")).err(),
             _ => None,
         };
         let error = if sheet.fields.iter().any(|f| f.key == "new") && sheet.field("new") != sheet.field("confirm") {
@@ -711,7 +820,7 @@ impl App {
         } else if sheet.kind == SheetKind::AddUser && sheet.field("login").is_empty() {
             Some("Enter an account name".to_string())
         } else {
-            network_error.map(sentence)
+            value_error.map(sentence)
         };
         match error {
             Some(error) => {
@@ -738,6 +847,10 @@ impl App {
             SheetKind::Static => vec![password, &sheet.target, b"static", sheet.field("address"), sheet.field("netmask"), sheet.field("gateway")],
             SheetKind::Dns => vec![password, sheet.field("servers")],
             SheetKind::Hostname => vec![password, sheet.field("hostname")],
+            SheetKind::Zone => vec![password, sheet.field("zone")],
+            SheetKind::NetworkTime(true) => vec![password, b"on", sheet.field("servers")],
+            SheetKind::NetworkTime(false) => vec![password, b"off", b""],
+            SheetKind::Time => vec![password, sheet.field("time")],
         };
         let op = sheet.kind.op();
         (fields.len() == op.fields()).then_some(Run { op, fields })
@@ -770,6 +883,10 @@ impl App {
                     SheetKind::Static => format!("{login} uses a static address"),
                     SheetKind::Dns => "Name servers set".into(),
                     SheetKind::Hostname => format!("Host name set to {}", String::from_utf8_lossy(sheet.field("hostname"))),
+                    SheetKind::Zone => format!("Time zone set to {}", String::from_utf8_lossy(sheet.field("zone"))),
+                    SheetKind::NetworkTime(true) => "Network time is on".into(),
+                    SheetKind::NetworkTime(false) => "Network time is off".into(),
+                    SheetKind::Time => "Date and time set".into(),
                 };
                 sheet.clear_secrets();
                 self.reload = true;
@@ -794,6 +911,12 @@ impl App {
                 self.selected = i;
             }
         }
+        self.settle_focus();
+    }
+
+    /// Replace the date and time pane's state after a read.
+    pub fn replace_datetime(&mut self, datetime: Loaded<DateTime>) {
+        self.datetime = datetime;
         self.settle_focus();
     }
 

@@ -70,11 +70,30 @@ gives no grants and waits: after its repair the next reconciliation migrates it.
 from running again, and the old file stays for a rollback. Until the migration
 has run, sudo and visudo read the old file as its translation. <!-- claim-lint:ok: userland/sudo/tests/policy.py test_the_old_policy_is_migrated, and libs/libbreenix/src/etc_reconcile.rs -->
 
-A first v2 boot has no factory record for the old v1 configuration. Existing
-files that differ from the new defaults are therefore preserved with a
-`.factory` sibling. This includes old defaults for which the installer has
-no evidence of local modification. The administrator can review those
-siblings; the installer does not infer an old pristine hash from live bytes.
+A file's row in the factory record (`/etc/.breenix-factory`) is its
+baseline: bytes equal to that row take the new default, and any other bytes
+are a local edit. A file the record does not list, and any file when there
+is no record or it cannot be read, is decided from shipped history instead:
+it takes the new default only if its bytes are a default an earlier image
+shipped. That history is the v1 `bshrc` and `hotkeys.conf` below, and the 11
+distinct service tables main shipped before the record existed on persistent
+roots (`libs/libbreenix/src/legacy_etc/shipped`, SHA-256 rows taken from the
+7 commits that changed `libs/libbreenix/src/service-tables/`). A local edit
+is preserved with a `.factory` sibling. A sibling name that holds anything
+but the previous recorded default stays as it is, and the new default goes
+to the first free `.factory.N`. Scratch copies take fresh names too. The
+administrator can review the siblings; the installer does not infer an old
+pristine hash from live bytes.
+
+A writable persistent root (a BreenFS generation mounted read-write as `/`)
+keeps its own layout metadata and account databases, so init's boot work
+there leaves out the layout table and the account rows. Its factory files
+follow the rule above: an unchanged default takes the new image's bytes, and
+a local edit stays, with a `.factory` sibling and an
+`[etc-reconcile] kept local /etc/<file>` line on the console. A paired
+flash's uncommitted trial stages those changes under `/run/breenix/etc` and
+leaves `/etc` untouched until its pair commits
+(`docs/metal/paired-generations.md`, section 5).
 
 The standalone `/sbin/etc-reconcile` command reconciles configuration without
 clearing live `/tmp` or `/run` contents. The users suite performs the same

@@ -8,6 +8,15 @@ use std::path::{Component, Path, PathBuf};
 use crate::{accounts::policy, crypto::sha256::sha256};
 
 const RECORD: &str = ".breenix-factory";
+const SERVICES: &str = "breenix/services";
+/// Where a paired flash's trial keeps the /etc changes it would make until
+/// its pair commits (docs/metal/paired-generations.md section 5). Init's boot
+/// work empties /run (`clear_volatile`), so a rollback finds /etc as CURRENT
+/// left it.
+pub const STAGE: &str = "/run/breenix/etc";
+/// Written by a trial whose kept configuration names a program its image
+/// lacks; `persistent-install paired verify --booted` then refuses the trial.
+pub const REFUSED: &str = "/run/breenix/etc-refused";
 
 /// What a reconciliation changed that its caller reports.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -17,9 +26,27 @@ pub struct Report {
     /// Factory account rows added back to the live account files, as
     /// `FILE NAME` (for example `passwd greeter`).
     pub restored: Vec<String>,
+    /// Stanzas of a kept service table whose program this image lacks, as
+    /// `/etc/breenix/services [NAME] PROGRAM`. A trial with any does not commit.
+    pub missing: Vec<String>,
+    /// This boot is an uncommitted trial: the changes went to [`STAGE`].
+    pub staged: bool,
 }
 
 impl Report {
+    /// The console lines for kept files, staging and missing programs.
+    pub fn lines(&self) -> Vec<String> {
+        let mut lines = Vec::new();
+        if self.staged {
+            lines.push(format!("[etc-reconcile] trial: /etc changes staged in {STAGE} until the pair commits"));
+        }
+        let sibling = if self.staged { "staged its .factory sibling" } else { "wrote .factory sibling" };
+        lines.extend(self.conflicts.iter().map(|name| format!("[etc-reconcile] kept local /etc/{name}; {sibling}")));
+        let outcome = if self.staged { "; this trial will not commit" } else { "" };
+        lines.extend(self.missing.iter().map(|line| format!("[etc-reconcile] {line}: this image has no such program{outcome}")));
+        lines
+    }
+
     /// The one console line init and etc-reconcile print when account rows
     /// were restored. scripts/suite-verdict.py requires it from a
     /// password-groundwork boot, so a change here changes that check.
@@ -60,6 +87,13 @@ fn legacy_default(name: &str) -> Option<&'static [u8]> {
         _ => None,
     }
 }
+/// Whether an image installed exactly these bytes as `name` before the record
+/// could say so: the v1 defaults above, or a row of legacy_etc/shipped.
+fn shipped(name: &str, bytes: &[u8], hash: &str) -> bool {
+    legacy_default(name) == Some(bytes)
+        || include_str!("legacy_etc/shipped").lines().filter(|line| !line.starts_with('#'))
+            .any(|line| line.split('\t').take(2).eq([hash, name]))
+}
 fn machine_owned(name: &str) -> bool {
     matches!(name, "passwd" | "group" | "shadow" | "sudo.policy" | "sudoers" | "login.defs")
         || name.starts_with("ssh/")
@@ -93,13 +127,17 @@ impl Writer<'_> {
         (self.0)()?;
         Ok(result)
     }
-    fn parents(&mut self, root: &Path, name: &str) -> Result<PathBuf> {
+    /// `name` under `root`, refusing a parent that is not a real directory.
+    /// Missing parents are made when `create`; otherwise the path is returned
+    /// as it is, and no file exists there.
+    fn parents(&mut self, root: &Path, name: &str, create: bool) -> Result<PathBuf> {
         let mut path = root.to_path_buf();
         let parts: Vec<_> = Path::new(name).components().collect();
         if parts.iter().any(|p| !matches!(p, Component::Normal(_))) { return Err("unsafe factory path".into()); }
         for part in &parts[..parts.len().saturating_sub(1)] {
             path.push(part.as_os_str());
             if !exists(&path)? {
+                if !create { break; }
                 self.change(|| io(fs::create_dir(&path), &path))?;
                 self.change(|| io(fs::set_permissions(&path, fs::Permissions::from_mode(0o755)), &path))?;
                 self.change(|| sync(path.parent().unwrap()))?;
@@ -108,16 +146,65 @@ impl Writer<'_> {
         }
         Ok(root.join(name))
     }
+    /// A complete, synced copy of `bytes` at a scratch name beside `path`
+    /// that this call creates with O_EXCL. A name already taken is left alone.
+    fn scratch(&mut self, path: &Path, bytes: &[u8], mode: u32) -> Result<PathBuf> {
+        let leaf = path.file_name().unwrap().to_string_lossy();
+        for n in 0..64 {
+            let scratch = path.with_file_name(if n == 0 { format!(".{leaf}.reconcile-new") } else { format!(".{leaf}.reconcile-new.{n}") });
+            let mut file = match self.change(|| Ok(OpenOptions::new().write(true).create_new(true).mode(0o600).open(&scratch)))? {
+                Ok(file) => file,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return io(Err(e), &scratch),
+            };
+            let filled = self.change(|| io(file.write_all(bytes), &scratch))
+                .and_then(|_| self.change(|| io(file.set_permissions(fs::Permissions::from_mode(mode)), &scratch)))
+                .and_then(|_| self.change(|| io(file.sync_all(), &scratch)));
+            // This call made the name, so an incomplete copy goes again.
+            if filled.is_err() { let _ = fs::remove_file(&scratch); }
+            return filled.map(|_| scratch);
+        }
+        Err(format!("{}: no free scratch name", path.display()))
+    }
+    /// Put `bytes` at `path`, replacing what is there.
     fn write(&mut self, path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
-        let scratch = path.with_file_name(format!(".{}.reconcile-new", path.file_name().unwrap().to_string_lossy()));
-        if exists(&scratch)? { self.change(|| io(fs::remove_file(&scratch), &scratch))?; }
-        let mut file = self.change(|| io(OpenOptions::new().write(true).create_new(true).mode(0o600).open(&scratch), &scratch))?;
-        self.change(|| io(file.write_all(bytes), &scratch))?;
-        self.change(|| io(file.set_permissions(fs::Permissions::from_mode(mode)), &scratch))?;
-        self.change(|| io(file.sync_all(), &scratch))?;
-        drop(file);
-        self.change(|| io(fs::rename(&scratch, path), path))?;
+        let scratch = self.scratch(path, bytes, mode)?;
+        let moved = self.change(|| io(fs::rename(&scratch, path), path));
+        if moved.is_err() { let _ = fs::remove_file(&scratch); }
+        moved?;
         self.change(|| sync(path.parent().unwrap()))
+    }
+    /// Put `bytes` at `path` only if the name is free: a hard link, which
+    /// fails on an occupied name. Returns whether `path` now holds them.
+    fn create(&mut self, path: &Path, bytes: &[u8], mode: u32) -> Result<bool> {
+        let scratch = self.scratch(path, bytes, mode)?;
+        let linked = self.change(|| Ok(fs::hard_link(&scratch, path)));
+        // The link, if made, keeps the bytes; the scratch name was this call's.
+        let _ = fs::remove_file(&scratch);
+        match linked? {
+            Ok(()) => { self.change(|| sync(path.parent().unwrap()))?; Ok(true) }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+            Err(e) => io(Err(e), path),
+        }
+    }
+    /// Write the factory default for a kept file `name` beside it: at
+    /// `name.factory`, or `name.factory.N` when that name holds something
+    /// else. A sibling holding the previous recorded default is this code's
+    /// output and takes the new one; any other occupant stays.
+    fn sibling(&mut self, dir: &Path, name: &str, bytes: &[u8], mode: u32, recorded: Option<&String>) -> Result<()> {
+        for n in 0..100 {
+            let path = dir.join(if n == 0 { format!("{name}.factory") } else { format!("{name}.factory.{n}") });
+            if !exists(&path)? {
+                if self.create(&path, bytes, mode)? { return Ok(()); }
+                continue;
+            }
+            let meta = io(fs::symlink_metadata(&path), &path)?;
+            if !meta.is_file() || meta.len() > 1024 * 1024 { continue; }
+            let occupant = io(fs::read(&path), &path)?;
+            if occupant == bytes { return Ok(()); }
+            if recorded == Some(&digest(&occupant)) { return self.write(&path, bytes, mode); }
+        }
+        Err(format!("{}: no free .factory name", dir.join(name).display()))
     }
 }
 
@@ -145,42 +232,64 @@ fn migrate_sudo_policy(root: &Path) -> Result<()> {
 }
 
 pub fn reconcile(root: &Path, generation: &str, checkpoint: &mut dyn FnMut() -> Result<()>) -> Result<Report> {
+    reconcile_root(root, generation, true, None, checkpoint)
+}
+
+/// `accounts` restores missing factory account rows. A writable persistent
+/// root's account databases are the machine's, so its boots pass false.
+/// With a `stage`, /etc is only read: what this run would write goes under
+/// the stage instead; obsolete files stay, and the record is not written.
+fn reconcile_root(root: &Path, generation: &str, accounts: bool, stage: Option<&Path>,
+                  checkpoint: &mut dyn FnMut() -> Result<()>) -> Result<Report> {
     let factory = root.join("usr/share/factory/etc");
     let etc = root.join("etc");
+    let out = stage.unwrap_or(&etc);
     let record = etc.join(RECORD);
-    let previous = if exists(&record)? { parse_record(&regular(&record)?)? } else { (String::new(), BTreeMap::new()) };
+    // A record that cannot be read is no record: decide as on a first boot.
+    let previous = if exists(&record)? { regular(&record).and_then(|bytes| parse_record(&bytes)).unwrap_or_default() }
+        else { Default::default() };
     let mut files = BTreeMap::new();
     walk(&factory, "", &mut files)?;
-    let restored = crate::accounts::reconcile_system(root, checkpoint)?;
+    let restored = if accounts { crate::accounts::reconcile_system(root, checkpoint)? } else { Vec::new() };
     // Before the factory default could take the place of a local policy.
     migrate_sudo_policy(root)?;
     let mut writer = Writer(checkpoint);
     let mut conflicts = Vec::new();
     for (name, (bytes, mode)) in &files {
         if previous.0 == generation && !machine_owned(name) { continue; }
-        let path = writer.parents(&etc, name)?;
+        let path = writer.parents(&etc, name, stage.is_none())?;
         if matches!(name.as_str(), "passwd" | "group" | "shadow") { continue; }
         // The default could grant what the waiting policy does not.
         if name == "sudoers" && policy::unusable(root).is_some() { continue; }
-        if !exists(&path)? { writer.write(&path, bytes, *mode)?; continue; }
+        let target = |writer: &mut Writer| writer.parents(out, name, true);
+        if !exists(&path)? { let target = target(&mut writer)?; writer.write(&target, bytes, *mode)?; continue; }
         if machine_owned(name) { continue; }
         // A symlink or another kind is a local edit. Do not follow it.
         let existing = if io(fs::symlink_metadata(&path), &path)?.is_file() { Some(regular(&path)?) } else { None };
         let hash = existing.as_deref().map(digest);
         if hash.as_deref() == Some(digest(bytes).as_str()) { continue; }
-        if hash.as_ref().is_some_and(|h| previous.1.get(name) == Some(h))
-            || existing.as_deref().is_some_and(|b| legacy_default(name) == Some(b)) {
-            writer.write(&path, bytes, *mode)?;
+        // The record's row is the file's baseline. Shipped history speaks
+        // only for a file the record does not list.
+        let unchanged = match (existing.as_deref().zip(hash.as_deref()), previous.1.get(name)) {
+            (Some((_, hash)), Some(recorded)) => hash == recorded,
+            (Some((existing, hash)), None) => shipped(name, existing, hash),
+            (None, _) => false,
+        };
+        let target = target(&mut writer)?;
+        if unchanged {
+            writer.write(&target, bytes, *mode)?;
         } else {
-            let sibling = path.with_file_name(format!("{}.factory", path.file_name().unwrap().to_string_lossy()));
-            writer.write(&sibling, bytes, *mode)?;
+            let leaf = target.file_name().unwrap().to_string_lossy().into_owned();
+            writer.sibling(target.parent().unwrap(), &leaf, bytes, *mode, previous.1.get(name))?;
             conflicts.push(name.clone());
         }
     }
+    let missing = if conflicts.iter().any(|name| name == SERVICES) { missing_programs(root, &path_text(&etc.join(SERVICES))) } else { Vec::new() };
+    if stage.is_some() { return Ok(Report { conflicts, restored, missing, staged: true }); }
     for (name, hash) in &previous.1 {
         if previous.0 == generation { break; }
         if files.contains_key(name) || machine_owned(name) { continue; }
-        let path = writer.parents(&etc, name)?;
+        let path = writer.parents(&etc, name, true)?;
         if exists(&path)? && io(fs::symlink_metadata(&path), &path)?.is_file() && digest(&regular(&path)?) == *hash {
             writer.change(|| io(fs::remove_file(&path), &path))?;
             writer.change(|| sync(path.parent().unwrap()))?;
@@ -188,10 +297,22 @@ pub fn reconcile(root: &Path, generation: &str, checkpoint: &mut dyn FnMut() -> 
     }
     let mut text = format!("BREENIX-ETC 1\n{}\n", generation);
     for (name, (bytes, _)) in &files { text.push_str(&format!("{}\t{}\n", digest(bytes), name)); }
-    if previous.0 != generation || !exists(&record)? || regular(&record)? != text.as_bytes() {
+    if previous.0 != generation || !exists(&record)? || regular(&record).ok().as_deref() != Some(text.as_bytes()) {
         writer.write(&record, text.as_bytes(), 0o600)?;
     }
-    Ok(Report { conflicts, restored })
+    Ok(Report { conflicts, restored, missing, staged: false })
+}
+
+fn path_text(path: &Path) -> String { fs::read_to_string(path).unwrap_or_default() }
+
+/// The stanzas of a kept service `table` whose program is not in this image.
+fn missing_programs(root: &Path, table: &str) -> Vec<String> {
+    let (mut services, mut problems) = (Vec::new(), Vec::new());
+    crate::services::parse_into(table, crate::services::TABLE, &mut services, &mut problems);
+    services.iter()
+        .filter(|service| !root.join(service.command[0].trim_start_matches('/')).is_file())
+        .map(|service| format!("{} [{}] {}", crate::services::TABLE, service.name, service.command[0]))
+        .collect()
 }
 
 /// Run before any service (also when a suite is PID 1). Only the selected
@@ -253,19 +374,45 @@ fn link_commands(source: &Path, target: &Path, home: &Path, directory: &str, own
     Ok(())
 }
 
+/// The booted root's name when `/` is a writable persistent BreenFS root.
+fn persistent_root(root: &Path) -> Option<String> {
+    fs::read_to_string(root.join("proc/mounts")).ok()?.lines().find_map(|line| {
+        let fields: Vec<_> = line.split_ascii_whitespace().collect();
+        (fields.len() >= 4 && fields[0].starts_with("gen-") && fields[1..3] == ["/", "breenfs"]
+            && fields[3].split(',').next() == Some("rw")).then(|| fields[0].to_string())
+    })
+}
+
+/// Whether this boot is a paired flash's uncommitted trial: the flash
+/// manifest in /root/.breenix-flash names the booted root, and the
+/// `committed` receipt does not carry its token. The boot manager boots that
+/// root after a durable receipt only as the promoted pair. A manifest that
+/// cannot be read counts as a trial, so /etc does not change on a guess.
+fn trial(root: &Path, booted: &str) -> bool {
+    let flash = root.join("root/.breenix-flash");
+    let manifest = match fs::read(flash.join("manifest")) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return false,
+        Err(_) => return true,
+    };
+    let text = String::from_utf8_lossy(&manifest);
+    let token = match text.lines().collect::<Vec<_>>()[..] {
+        ["BREENIX-FLASH 2", token, _, _, _, _, generation] if generation == booted => token,
+        _ => return false,
+    };
+    fs::read(flash.join("committed")).ok().as_deref() != Some(format!("{token}\n").as_bytes())
+}
+
 pub fn prepare(root: &Path) -> Result<Report> {
-    // Writable persistent roots own their configuration. Continue resetting
-    // volatile state at boot without applying image factory defaults to /etc.
-    if fs::read_to_string(root.join("proc/mounts")).is_ok_and(|mounts| mounts.lines().any(|line| {
-        let mut fields = line.split_ascii_whitespace();
-        fields.next().is_some_and(|source| source.starts_with("gen-"))
-            && fields.next() == Some("/") && fields.next() == Some("breenfs")
-            && fields.next().is_some_and(|options| options.split(',').next() == Some("rw"))
-    })) {
+    // A writable persistent root keeps its own layout metadata and accounts,
+    // and its /etc outlives each image. Its factory files follow the same
+    // rule as any root: unchanged defaults take the new image's, and local
+    // edits stay, reported with a .factory sibling. A trial stages them.
+    if persistent_root(root).is_some() {
         clear_volatile(root)?;
-        migrate_sudo_policy(root)?;
+        let report = selected(root, false)?;
         link_home_commands(root)?;
-        return Ok(Report::default());
+        return Ok(report);
     }
     // Existing generations may predate new standard directories and log modes.
     // Account contents remain governed by the machine-owned reconciliation rule.
@@ -295,6 +442,10 @@ pub fn prepare(root: &Path) -> Result<Report> {
 /// Reconcile configuration without clearing live runtime state. This is also
 /// the public etc-reconcile command's entry point after an administrator edit.
 pub fn reconcile_selected(root: &Path) -> Result<Report> {
+    selected(root, true)
+}
+
+fn selected(root: &Path, accounts: bool) -> Result<Report> {
     if !exists(&root.join("usr/share/factory/etc"))? {
         migrate_sudo_policy(root)?;
         return Ok(Report::default());
@@ -308,7 +459,20 @@ pub fn reconcile_selected(root: &Path) -> Result<Report> {
             walk(&root.join("usr/share/factory/etc"), "", &mut files)?;
             digest(format!("{:?}", files).as_bytes())
         };
-    reconcile(root, generation.trim(), &mut || Ok(()))
+    // A trial stages afresh on each run; once its pair commits, /etc holds
+    // what it staged. Both paths are this code's alone.
+    let (stage, refused) = (root.join(STAGE.trim_start_matches('/')), root.join(REFUSED.trim_start_matches('/')));
+    if exists(&stage)? { io(fs::remove_dir_all(&stage), &stage)?; }
+    if exists(&refused)? { io(fs::remove_file(&refused), &refused)?; }
+    let staged = persistent_root(root).is_some_and(|booted| trial(root, &booted));
+    if staged {
+        io(fs::create_dir_all(&stage), &stage)?;
+    }
+    let report = reconcile_root(root, generation.trim(), accounts && !staged, staged.then_some(stage.as_path()), &mut || Ok(()))?;
+    if staged && !report.missing.is_empty() {
+        io(fs::write(&refused, report.missing.iter().map(|line| format!("{line}\n")).collect::<String>()), &refused)?;
+    }
+    Ok(report)
 }
 
 #[cfg(test)]
@@ -363,12 +527,14 @@ mod tests {
         tree.apply("v2");
         for name in ["bshrc", "hotkeys.conf"] {
             assert_eq!(tree.read(&format!("etc/{}", name)), b"new locations");
-            // An earlier v2 boot may have recorded new defaults but kept v1 bytes.
             tree.put(&format!("etc/{}", name), legacy_default(name).unwrap());
         }
-        tree.apply("v2-repair");
+        // Once a record lists a file, its row decides: v1 bytes that differ
+        // from it are a local edit, even though an image once shipped them.
+        tree.apply("v2-later");
         for name in ["bshrc", "hotkeys.conf"] {
-            assert_eq!(tree.read(&format!("etc/{}", name)), b"new locations");
+            assert_eq!(tree.read(&format!("etc/{}", name)), legacy_default(name).unwrap());
+            assert_eq!(tree.read(&format!("etc/{}.factory", name)), b"new locations");
         }
         let edited = Tree::new();
         edited.put("etc/bshrc", b"local PATH settings");
@@ -497,6 +663,217 @@ mod tests {
         assert_eq!(tree.read("home/bin/mine"), b"edited");
         assert_eq!(listed("fresh/bin"), ["mine", "new"]);
         assert_eq!(fs::read_link(tree.0.join("home/bin/new")).unwrap(), target.join("new"));
+    }
+
+    /// The R240's /etc/breenix/services when flash 10's trial booted: the
+    /// x86_64 table main shipped at 3d670edc, which starts /usr/sbin/bsshd.
+    const R240_SERVICES: &[u8] = include_bytes!("../../../tests/fixtures/etc-reconcile/r240-services");
+
+    /// A writable persistent root as init sees it: BreenFS generation `/`,
+    /// mounted read-write, with the image's factory tree and identity.
+    fn persistent_tree(generation: &str, table: &[u8]) -> Tree {
+        let tree = Tree::new();
+        for name in ["proc", "etc/breenix", "usr/share/factory/etc/breenix"] { fs::create_dir_all(tree.0.join(name)).unwrap(); }
+        tree.put("proc/mounts", format!("gen-{generation} / breenfs rw,relatime 0 0\n").as_bytes());
+        tree.put("usr/share/factory/generation", format!("{generation}\n").as_bytes());
+        tree.factory(SERVICES, table);
+        tree
+    }
+    fn service(tree: &Tree, name: &str) -> Option<crate::services::Service> {
+        let (services, problems) = crate::services::load(&tree.0);
+        assert!(problems.is_empty(), "{problems:?}");
+        services.into_iter().find(|s| s.name == name)
+    }
+
+    #[test]
+    fn the_r240_service_table_becomes_the_new_factory_table_on_a_persistent_root() {
+        let tree = persistent_tree("next", include_bytes!("service-tables/x86_64"));
+        tree.put(&format!("etc/{SERVICES}"), R240_SERVICES);
+        assert_eq!(service(&tree, "bsshd").unwrap().command, ["/usr/sbin/bsshd"]);
+        let report = prepare(&tree.0).unwrap();
+        assert_eq!(report, Report::default());
+        assert_eq!(tree.read(&format!("etc/{SERVICES}")), include_bytes!("service-tables/x86_64"));
+        assert_eq!(service(&tree, "sshd").unwrap().command, ["/usr/sbin/sshd", "-D"]);
+        assert!(service(&tree, "bsshd").is_none());
+        assert!(service(&tree, "bssh-oracle").unwrap().needs.iter().any(|need| need.name() == "sshd"));
+        assert!(!tree.0.join(format!("etc/{SERVICES}.factory")).exists());
+    }
+
+    #[test]
+    fn an_operator_edit_on_a_persistent_root_is_kept_and_reported() {
+        let tree = persistent_tree("next", include_bytes!("service-tables/x86_64"));
+        let mut edited = R240_SERVICES.to_vec();
+        edited.extend_from_slice(b"\n[site-agent]\ncommand = /opt/site/agent\n");
+        tree.put(&format!("etc/{SERVICES}"), &edited);
+        let report = prepare(&tree.0).unwrap();
+        assert_eq!(report.conflicts, [SERVICES]);
+        assert_eq!(tree.read(&format!("etc/{SERVICES}")), edited);
+        assert_eq!(tree.read(&format!("etc/{SERVICES}.factory")), include_bytes!("service-tables/x86_64"));
+        // The next generation's table does not replace the edit either.
+        tree.factory(SERVICES, b"[sshd]\ncommand = /usr/sbin/sshd -D\n");
+        tree.put("usr/share/factory/generation", b"later\n");
+        assert_eq!(prepare(&tree.0).unwrap().conflicts, [SERVICES]);
+        assert_eq!(tree.read(&format!("etc/{SERVICES}")), edited);
+    }
+
+    #[test]
+    fn a_first_persistent_boot_without_a_record_decides_from_shipped_history() {
+        let tree = persistent_tree("next", include_bytes!("service-tables/x86_64"));
+        tree.put(&format!("etc/{SERVICES}"), R240_SERVICES);
+        // A file no image shipped is the operator's, whatever its name.
+        tree.factory("bshrc", b"factory shell settings\n");
+        tree.put("etc/bshrc", b"operator shell settings\n");
+        assert!(!tree.0.join("etc/.breenix-factory").exists());
+        assert_eq!(prepare(&tree.0).unwrap().conflicts, ["bshrc"]);
+        assert_eq!(tree.read(&format!("etc/{SERVICES}")), include_bytes!("service-tables/x86_64"));
+        assert_eq!(tree.read("etc/bshrc"), b"operator shell settings\n");
+        assert_eq!(parse_record(&tree.read("etc/.breenix-factory")).unwrap().0, "next");
+    }
+
+    #[test]
+    fn a_second_upgrade_replaces_a_default_only_the_record_knows() {
+        // The first persistent boot installs a table no history lists.
+        let mut intermediate = include_bytes!("service-tables/x86_64").to_vec();
+        intermediate.extend_from_slice(b"\n# An intermediate default that no image in legacy_etc/shipped installed.\n");
+        assert!(!shipped(SERVICES, &intermediate, &digest(&intermediate)));
+        let tree = persistent_tree("next", &intermediate);
+        tree.put(&format!("etc/{SERVICES}"), R240_SERVICES);
+        assert!(prepare(&tree.0).unwrap().conflicts.is_empty());
+        assert_eq!(tree.read(&format!("etc/{SERVICES}")), intermediate);
+        // The record is the one place that says the operator left it as installed.
+        tree.factory(SERVICES, b"[sshd]\ncommand = /usr/sbin/sshd -D\n");
+        tree.put("usr/share/factory/generation", b"later\n");
+        assert!(prepare(&tree.0).unwrap().conflicts.is_empty());
+        assert_eq!(tree.read(&format!("etc/{SERVICES}")), b"[sshd]\ncommand = /usr/sbin/sshd -D\n");
+    }
+
+    /// The files, directories and links under `dir`, with file bytes and link targets.
+    fn snapshot(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+        let mut found = BTreeMap::new();
+        let mut pending = vec![dir.to_path_buf()];
+        while let Some(path) = pending.pop() {
+            for entry in fs::read_dir(&path).unwrap() {
+                let path = entry.unwrap().path();
+                let meta = fs::symlink_metadata(&path).unwrap();
+                let bytes = if meta.is_dir() { pending.push(path.clone()); b"dir".to_vec() }
+                    else if meta.is_symlink() { fs::read_link(&path).unwrap().into_os_string().into_encoded_bytes() }
+                    else { fs::read(&path).unwrap() };
+                found.insert(path.strip_prefix(dir).unwrap().to_path_buf(), bytes);
+            }
+        }
+        found
+    }
+    /// The paired flash's records in /root/.breenix-flash: the manifest that
+    /// names the trial's root, and the receipt the host writes at commit.
+    fn arm(tree: &Tree, root: &str, committed: bool) {
+        let token = "d".repeat(32);
+        fs::create_dir_all(tree.0.join("root/.breenix-flash")).unwrap();
+        tree.put("root/.breenix-flash/manifest", format!(
+            "BREENIX-FLASH 2\n{token}\n{}\n10000000\n{}\n{}\n{root}\n", "b".repeat(40), "e".repeat(64), "f".repeat(64)).as_bytes());
+        tree.put("root/.breenix-flash/committed", format!("{}\n", if committed { token } else { "a".repeat(32) }).as_bytes());
+    }
+    /// The boot of another root on the same volume and shared /etc.
+    fn boot_root(tree: &Tree, root: &str) {
+        tree.put("proc/mounts", format!("{root} / breenfs rw,relatime 0 0\n").as_bytes());
+    }
+
+    #[test]
+    fn a_trial_keeps_its_etc_changes_private_until_its_pair_commits() {
+        let tree = persistent_tree("next", include_bytes!("service-tables/x86_64"));
+        tree.put(&format!("etc/{SERVICES}"), R240_SERVICES);
+        tree.factory("bshrc", b"new shell settings\n");
+        let current = snapshot(&tree.0.join("etc"));
+        arm(&tree, "gen-next", false);
+        // The trial runs the new table, from its stage.
+        let report = prepare(&tree.0).unwrap();
+        assert!(report.conflicts.is_empty());
+        assert_eq!(service(&tree, "sshd").unwrap().command, ["/usr/sbin/sshd", "-D"]);
+        assert_eq!(tree.read(&format!("run/breenix/etc/{SERVICES}")), include_bytes!("service-tables/x86_64"));
+        // The table is staged and the trial is done with /etc, record
+        // included: a rollback now boots CURRENT on /etc as CURRENT left it.
+        assert_eq!(snapshot(&tree.0.join("etc")), current);
+        boot_root(&tree, "gen-current");
+        clear_volatile(&tree.0).unwrap();
+        assert_eq!(service(&tree, "bsshd").unwrap().command, ["/usr/sbin/bsshd"]);
+        // A committed receipt that the boot manager has not promoted boots
+        // CURRENT too, on the same /etc.
+        arm(&tree, "gen-next", true);
+        assert_eq!(snapshot(&tree.0.join("etc")), current);
+        // Promotion: the committed pair's boot writes what the trial staged.
+        boot_root(&tree, "gen-next");
+        assert!(prepare(&tree.0).unwrap().conflicts.is_empty());
+        assert_eq!(tree.read(&format!("etc/{SERVICES}")), include_bytes!("service-tables/x86_64"));
+        assert_eq!(tree.read("etc/bshrc"), b"new shell settings\n");
+        assert_eq!(parse_record(&tree.read("etc/.breenix-factory")).unwrap().0, "next");
+        assert!(!tree.0.join("run/breenix/etc").exists());
+        assert_eq!(service(&tree, "sshd").unwrap().command, ["/usr/sbin/sshd", "-D"]);
+        // After promotion each boot of that pair leaves /etc as it is.
+        let promoted = snapshot(&tree.0.join("etc"));
+        assert_eq!(prepare(&tree.0).unwrap(), Report::default());
+        assert_eq!(snapshot(&tree.0.join("etc")), promoted);
+    }
+
+    #[test]
+    fn an_unreadable_record_is_no_record() {
+        for record in [&b"BREENIX-ETC 1\n"[..], b"BREENIX-ETC 1\nold\nnot a row\n", b"\xff\xfe"] {
+            let tree = persistent_tree("next", include_bytes!("service-tables/x86_64"));
+            tree.put(&format!("etc/{SERVICES}"), R240_SERVICES);
+            tree.put("etc/.breenix-factory", record);
+            assert_eq!(prepare(&tree.0).unwrap(), Report::default());
+            assert_eq!(tree.read(&format!("etc/{SERVICES}")), include_bytes!("service-tables/x86_64"));
+            assert_eq!(parse_record(&tree.read("etc/.breenix-factory")).unwrap().0, "next");
+        }
+    }
+
+    #[test]
+    fn a_trial_whose_kept_table_names_a_program_its_image_lacks_does_not_commit() {
+        let tree = persistent_tree("next", include_bytes!("service-tables/x86_64"));
+        for program in ["usr/bin/bwm", "usr/sbin/sshd", "sbin/init", "usr/sbin/blogd", "usr/sbin/ntp_client",
+                        "sbin/mount", "bin/getty", "opt/site/agent"] {
+            fs::create_dir_all(tree.0.join(program).parent().unwrap()).unwrap();
+            tree.put(program, b"program");
+        }
+        let mut edited = R240_SERVICES.to_vec();
+        edited.extend_from_slice(b"\n[site-agent]\ncommand = /opt/site/agent\n");
+        tree.put(&format!("etc/{SERVICES}"), &edited);
+        let current = snapshot(&tree.0.join("etc"));
+        arm(&tree, "gen-next", false);
+        assert_eq!(prepare(&tree.0).unwrap().conflicts, [SERVICES]);
+        assert_eq!(fs::read_to_string(tree.0.join("run/breenix/etc-refused")).unwrap(),
+                   "/etc/breenix/services [bsshd] /usr/sbin/bsshd\n");
+        // The rollback that follows finds CURRENT's working table.
+        assert_eq!(snapshot(&tree.0.join("etc")), current);
+        // A kept table naming only programs the image has does not stop the trial.
+        let merged = String::from_utf8(edited).unwrap().replace("bsshd", "sshd");
+        tree.put(&format!("etc/{SERVICES}"), merged.as_bytes());
+        assert_eq!(prepare(&tree.0).unwrap().conflicts, [SERVICES]);
+        assert!(!tree.0.join("run/breenix/etc-refused").exists());
+    }
+
+    #[test]
+    fn the_record_outranks_shipped_history_and_factory_outputs_never_replace_occupied_paths() {
+        // The record names the R240's table. Removing its shares block makes
+        // aed2a0da's table, which shipped history lists, but it is an edit.
+        let tree = persistent_tree("next", include_bytes!("service-tables/x86_64"));
+        let text = String::from_utf8(R240_SERVICES.to_vec()).unwrap();
+        let edited = text.replace("# claim-lint:ok: restart is a setting parsed by libs/libbreenix/src/services.rs.\n[shares]\ncommand = /sbin/mount -a\nrestart = never\nneeds = network-up\n\n", "");
+        assert!(shipped(SERVICES, edited.as_bytes(), &digest(edited.as_bytes())));
+        tree.put(&format!("etc/{SERVICES}"), edited.as_bytes());
+        tree.put("etc/.breenix-factory", format!("BREENIX-ETC 1\ncurrent\n{}\t{SERVICES}\n", digest(R240_SERVICES)).as_bytes());
+        // The operator's merge copy from an earlier conflict, and files at the
+        // names this code writes its scratch copies under.
+        tree.put(&format!("etc/{SERVICES}.factory"), b"operator merge notes\n");
+        for scratch in ["etc/breenix/.services.factory.reconcile-new", "etc/..breenix-factory.reconcile-new"] {
+            tree.put(scratch, b"not this code's\n");
+        }
+        assert_eq!(prepare(&tree.0).unwrap().conflicts, [SERVICES]);
+        assert_eq!(tree.read(&format!("etc/{SERVICES}")), edited.as_bytes());
+        assert_eq!(tree.read(&format!("etc/{SERVICES}.factory")), b"operator merge notes\n");
+        assert_eq!(tree.read(&format!("etc/{SERVICES}.factory.1")), include_bytes!("service-tables/x86_64"));
+        for scratch in ["etc/breenix/.services.factory.reconcile-new", "etc/..breenix-factory.reconcile-new"] {
+            assert_eq!(tree.read(scratch), b"not this code's\n");
+        }
+        assert_eq!(parse_record(&tree.read("etc/.breenix-factory")).unwrap().0, "next");
     }
 
     #[test]

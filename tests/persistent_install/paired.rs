@@ -157,6 +157,14 @@ fn retires_replaced_btest_history_after_publication() {
     f.write("root/.breenix-flash/manifest", manifest.as_bytes(), 0o600);
     let receipt = "root/.breenix-flash/committed";
     f.write(receipt, format!("{}\n", "a".repeat(32)).as_bytes(), 0o600);
+    // A trial whose kept service table names a program the image lacks
+    // (etc_reconcile's refusal in /run) is not confirmed, so the host does not commit it.
+    fs::create_dir_all(f.0.join("run/breenix")).unwrap();
+    let refusal = "/etc/breenix/services [bsshd] /usr/sbin/bsshd\n";
+    f.write("run/breenix/etc-refused", refusal.as_bytes(), 0o644);
+    let error = installer::paired::verify_fixture(&f.0, &inventory).unwrap_err();
+    assert!(error.contains(refusal.trim()), "{error}");
+    fs::remove_file(f.0.join("run/breenix/etc-refused")).unwrap();
     installer::paired::verify_fixture(&f.0, &inventory).unwrap();
     // A verified trial can still roll back to the old root with this same /var.
     assert!(

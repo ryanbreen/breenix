@@ -160,8 +160,8 @@ fn main() {
     if pid == 1 && !sequence_entry {
         match libbreenix::etc_reconcile::prepare(std::path::Path::new("/")) {
             Ok(report) => {
-                for name in &report.conflicts {
-                    println!("[etc-reconcile] kept local /etc/{}; wrote .factory sibling", name);
+                for line in report.lines() {
+                    println!("{line}");
                 }
                 if let Some(line) = report.restored_line() {
                     println!("{line}");

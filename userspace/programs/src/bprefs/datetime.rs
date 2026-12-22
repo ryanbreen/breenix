@@ -1,0 +1,174 @@
+//! The Date & Time pane's live state: the clock as `date` shows it in the
+//! system's zone, the zone /etc/localtime names, whether network time is on
+//! (/etc/breenix/network-time), the time servers the site file lists, the
+//! time client's service as init publishes it (/run/breenix/services), and
+//! its last synchronization this boot (/run/breenix/ntp-state). Each read is
+//! of the system as it is now; a read that fails fails the pane, which then
+//! shows the error. A file that does not exist is a state, not a failure.
+use crate::network_time;
+use crate::timeconf::{self, is_comment_or_blank};
+use std::process::{Command, Stdio};
+
+const DATE: &str = "/bin/date";
+const SERVICES: &str = "/run/breenix/services";
+const NTP_STATE: &str = "/run/breenix/ntp-state";
+/// The time client's service in init's table.
+const NTP_SERVICE: &str = "ntp";
+/// The clock as the pane shows it: date, time, the zone's abbreviation, and
+/// its offset from UTC.
+const CLOCK_FORMAT: &str = "+%Y-%m-%d %H:%M:%S %Z %z";
+
+/// The system's time zone, as /etc/localtime gives it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Zone {
+    /// No /etc/localtime: UTC.
+    Utc,
+    /// A link to a zone under /usr/share/zoneinfo, by its name there.
+    Named(String),
+    /// A link to somewhere else.
+    Link(String),
+    /// A file in place of a link: a zone, but not one with a name.
+    File,
+}
+
+impl Zone {
+    /// The zone's name, when it has one the pane can set again.
+    pub fn name(&self) -> Option<&str> {
+        match self {
+            Zone::Utc => Some(timeconf::UTC),
+            Zone::Named(name) => Some(name),
+            Zone::Link(_) | Zone::File => None,
+        }
+    }
+    /// What the pane shows for it.
+    pub fn shown(&self) -> String {
+        match self {
+            Zone::Link(target) => format!("Linked to {target}"),
+            Zone::File => "Set by the file /etc/localtime".into(),
+            named => named.name().unwrap_or_default().to_string(),
+        }
+    }
+}
+
+/// /etc/localtime's link target (absent when there is no file) as a zone.
+pub fn zone_of(link: Option<&str>) -> Zone {
+    let Some(target) = link else { return Zone::Utc };
+    let prefix = format!("{}/", timeconf::ZONEINFO);
+    match target.strip_prefix(&prefix) {
+        Some(name) if timeconf::zone_name(name.as_bytes()).is_ok() => Zone::Named(name.to_string()),
+        _ => Zone::Link(target.to_string()),
+    }
+}
+
+/// The time client's service, from init's published state.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Service {
+    /// `running`, `stopped`, `done`, `waiting`, `backoff`, and the other
+    /// states init names.
+    pub state: String,
+    /// Its process while it runs; 0 otherwise.
+    pub pid: u32,
+    /// How many times init has started it this boot.
+    pub starts: u64,
+}
+
+/// The time client's synchronizations this boot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sync {
+    pub syncs: u64,
+    /// When the last one was, in milliseconds of the monotonic clock.
+    pub last_ms: u64,
+    /// Where its servers came from: `site`, `dhcp`, or `manual`.
+    pub source: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DateTime {
+    pub clock: String,
+    pub zone: Zone,
+    pub network_time: bool,
+    /// The site's time servers; an empty list means the servers DHCP gives.
+    pub servers: Vec<String>,
+    /// Absent when init does not supervise the time client.
+    pub service: Option<Service>,
+    /// Absent before the first synchronization this boot.
+    pub sync: Option<Sync>,
+    /// The monotonic clock at the read, in milliseconds.
+    pub now_ms: u64,
+}
+
+/// The servers the time client reads from the site file: each word of each
+/// line that is not a comment.
+pub fn listed_servers(file: &[u8]) -> Vec<String> {
+    file.split(|&b| b == b'\n')
+        .filter(|line| !is_comment_or_blank(line))
+        .flat_map(|line| line.split(u8::is_ascii_whitespace))
+        .filter(|word| !word.is_empty())
+        .map(|word| String::from_utf8_lossy(word).into_owned())
+        .collect()
+}
+
+/// The `service NAME key=value ...` line for `name` in init's published state.
+pub fn parse_service(text: &str, name: &str) -> Option<Service> {
+    for line in text.lines() {
+        let mut words = line.split(' ');
+        if words.next() != Some("service") || words.next() != Some(name) {
+            continue;
+        }
+        let mut service = Service::default();
+        for (key, value) in words.filter_map(|w| w.split_once('=')) {
+            match key {
+                "state" => service.state = value.to_string(),
+                "pid" => service.pid = value.parse().unwrap_or(0),
+                "starts" => service.starts = value.parse().unwrap_or(0),
+                _ => {}
+            }
+        }
+        return Some(service);
+    }
+    None
+}
+
+/// The time client's state file: synchronizations, first and last (in
+/// milliseconds of the monotonic clock), and the servers' source.
+pub fn parse_sync(text: &str) -> Option<Sync> {
+    let fields: Vec<&str> = text.split_whitespace().collect();
+    let [syncs, _first, last, source] = fields[..] else { return None };
+    Some(Sync { syncs: syncs.parse().ok()?, last_ms: last.parse().ok()?, source: source.to_string() })
+}
+
+/// A file that may not exist, and its bytes if it does.
+fn optional(path: &str) -> Result<Option<Vec<u8>>, String> {
+    match std::fs::read(path) {
+        Ok(data) => Ok(Some(data)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{path}: {e}")),
+    }
+}
+
+/// The clock in the system's zone, as `date` shows it.
+fn clock() -> Result<String, String> {
+    // The system's zone, not one the session's environment names.
+    let out = Command::new(DATE).arg(CLOCK_FORMAT).env_remove("TZ").stdin(Stdio::null()).stderr(Stdio::piped()).output().map_err(|e| format!("{DATE}: {e}"))?;
+    if !out.status.success() {
+        let text = String::from_utf8_lossy(&out.stderr);
+        return Err(text.lines().map(str::trim).rfind(|l| !l.is_empty()).map_or_else(|| format!("{DATE}: {}", out.status), str::to_string));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+/// Read the live state; `now_ms` is the monotonic clock now.
+pub fn read(now_ms: u64) -> Result<DateTime, String> {
+    let clock = clock()?;
+    let zone = match std::fs::read_link(timeconf::LOCALTIME) {
+        Ok(target) => zone_of(Some(&target.to_string_lossy())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => zone_of(None),
+        // A file that is not a link.
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidInput => Zone::File,
+        Err(e) => return Err(format!("{}: {e}", timeconf::LOCALTIME)),
+    };
+    let servers = listed_servers(&optional(timeconf::SNTP_SERVERS)?.unwrap_or_default());
+    let service = optional(SERVICES)?.and_then(|text| parse_service(&String::from_utf8_lossy(&text), NTP_SERVICE));
+    let sync = optional(NTP_STATE)?.and_then(|text| parse_sync(&String::from_utf8_lossy(&text)));
+    Ok(DateTime { clock, zone, network_time: network_time::is_on(), servers, service, sync, now_ms })
+}
