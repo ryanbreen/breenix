@@ -462,8 +462,8 @@ history.clear()           // forget them all, in the file too
 
 ### Tab Completion
 
-Press Tab on the first word to complete a builtin, a JavaScript alias, or an
-executable on `PATH`. In arguments or after a slash, Tab completes a path.
+Press Tab on the first word to complete a builtin, a JavaScript global, an
+alias, or an executable on `PATH`. In arguments or after a slash, Tab completes a path.
 It escapes spaces and shell punctuation and adds `/` to directories. Use
 `~` for your home directory, `~user` for another account's home directory,
 or `$` to complete an environment variable's name.
@@ -485,20 +485,69 @@ bsh /> [1,2,3].map(x => x * 2)
 [2, 4, 6]
 ```
 
-### Startup Script
+### Startup Files
 
-bsh loads `/etc/bshrc` on startup. Put your aliases, environment setup, and helpers there:
+bsh evaluates two ECMAScript files when it starts:
+
+1. `/etc/bshrc`, the system's file, in each REPL.
+2. `~/.bshrc`, your own, in an interactive bsh (one reading a terminal).
+   Home is your account's home directory in `/etc/passwd`; bsh sets `HOME`
+   to it when the session has not set `HOME`.
+
+A missing file is skipped silently. An error names the file and line, and
+the shell still starts:
+
+```
+bsh: /home/you/.bshrc:3: ReferenceError: setup is not defined
+```
+
+bsh skips a `~/.bshrc` that someone other than you or root owns, or that
+others may write, and says why:
+
+```
+bsh: not loading /home/you/.bshrc: writable by others
+```
+
+A new account made with `useradd -m` gets a commented example from
+`/etc/skel/.bshrc`. For example:
 
 ```javascript
-// /etc/bshrc
-env("PATH", "/bin:/usr/bin");
+// ~/.bshrc
+alias("ls", "ls -Fh --color=auto");
 env("EDITOR", "vi");
-
-function ll() { return exec("ls", "-la"); }
+function today() { return exec("date").stdout.trim(); }
 ```
 
 An interactive bsh then adds `~/bin` to the end of `PATH`, if you have that directory.
 A system command wins over a file of the same name there.
+
+### Aliases
+
+An alias names a command line. `alias("ls", "ls -Fh --color=auto")` makes a
+line whose first word is `ls` run `ls -Fh --color=auto` with the rest of the
+line after it, so `ls /tmp` runs `ls -Fh --color=auto /tmp`. The command
+gets the terminal exactly as if you had typed the whole line, so it keeps its
+colors and can be stopped with Ctrl+Z. A `pipe()` stage is a command line
+too: `pipe("ls /bin", "wc -l")` runs the alias in its first stage.
+
+```javascript
+alias("ls", "ls -Fh --color=auto")   // define
+alias("ll", "ls -l")                 // ll runs ls -Fh --color=auto -l
+alias()                              // list every alias
+alias("ls")                          // show one
+unalias("ll")                        // remove one
+```
+
+The shell forms `alias`, `alias ll='ls -l'`, `alias ll` and `unalias ll` do the
+same. After a replacement bsh looks at the new first word again, but expands
+each alias at most once on a line, so `ls` above runs the `ls` program rather
+than looping. An alias name starts with a letter and holds
+letters, digits, `_`, `-` and `+`.
+
+Aliases change only command lines you type in the REPL and `pipe()` stages.
+`/bin/ls`, a quoted `'ls'` or `\ls`, `exec("ls")`, `run("ls")`, and scripts
+run with `bsh file.js`, `bsh -e` or `bsh -c` use the command itself. Tab
+completes alias names with the other commands.
 
 ### Script Execution
 

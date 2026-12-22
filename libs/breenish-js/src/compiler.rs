@@ -136,6 +136,7 @@ impl<'a> Compiler<'a> {
     }
 
     fn compile_statement(&mut self) -> JsResult<()> {
+        self.code.mark_line(self.lexer.peek().span.line);
         match &self.lexer.peek().kind {
             TokenKind::Let | TokenKind::Const => self.compile_variable_declaration()?,
             TokenKind::Var => self.compile_var_declaration()?,

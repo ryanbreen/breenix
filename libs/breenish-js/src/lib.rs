@@ -3057,4 +3057,15 @@ mod tests {
         }
         assert_eq!(take_output(), "a 1 b 2\n");
     }
+
+    #[test]
+    fn runtime_errors_carry_their_statement_line() {
+        let mut ctx = Context::new();
+        let err = ctx.eval("let a = 1;\n\nmissing();\nlet b = 2;\n").unwrap_err();
+        assert_eq!((err.line, err.to_string().as_str()), (3, "TypeError: not a function"));
+        let err = ctx.eval("function f() {\n  let x = 1;\n  return x();\n}\nf();\n").unwrap_err();
+        assert_eq!(err.line, 3);
+        let err = ctx.eval("let c = 1;\nlet d = ;\n").unwrap_err();
+        assert_eq!((err.kind, err.line), (error::ErrorKind::SyntaxError, 2));
+    }
 }
