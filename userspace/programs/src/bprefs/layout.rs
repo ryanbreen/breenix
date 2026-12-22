@@ -245,6 +245,42 @@ pub fn network(t: &Theme, f: Frame, interfaces: usize) -> NetworkLayout {
     NetworkLayout { interfaces_caption, interfaces, actions, settings_caption, settings, bottom: bottom(settings) }
 }
 
+/// The Date & Time pane: the captioned clock card, the captioned network time card, and the
+/// line under them that says how long a manual time lasts or why a change is unavailable.
+pub struct DateTimeLayout {
+    pub clock_caption: Area,
+    pub clock: Area,
+    pub network_caption: Area,
+    pub network: Area,
+    pub hint: Area,
+    pub bottom: i32,
+}
+
+/// The clock card's rows: the date and time, and the zone.
+pub const CLOCK_ROWS: usize = 2;
+/// The network time card's rows: the setting, the servers, the client, and its last synchronization.
+pub const NETWORK_TIME_ROWS: usize = 4;
+
+impl DateTimeLayout {
+    /// Row `i` of the pane, counting the clock card's rows and then the network time card's.
+    pub fn row(&self, t: &Theme, i: usize) -> Area {
+        let h = t.group.row_height;
+        let (card, i) = if i < CLOCK_ROWS { (self.clock, i) } else { (self.network, i - CLOCK_ROWS) };
+        [card[0], card[1] + i as i32 * h, card[2], h]
+    }
+}
+
+pub fn datetime(t: &Theme, f: Frame) -> DateTimeLayout {
+    let g = t.group;
+    let (left, width) = column(t, f);
+    let (clock_caption, top) = caption(t, f, content_top(t, f));
+    let clock = card(t, f, top, CLOCK_ROWS, g.row_height);
+    let (network_caption, below) = caption(t, f, bottom(clock) + g.gap);
+    let network = card(t, f, below, NETWORK_TIME_ROWS, g.row_height);
+    let hint = [left, bottom(network) + t.space.s, width, t.row_height];
+    DateTimeLayout { clock_caption, clock, network_caption, network, hint, bottom: bottom(hint) }
+}
+
 /// A sheet's lines, top to bottom; the drawing sizes its width to its text. A sheet that fits
 /// the window is centred in it; a taller one starts near the top and scrolls by `scroll`.
 pub struct SheetLayout {
@@ -318,6 +354,10 @@ pub fn column_bottom(t: &Theme, f: Frame, app: &App) -> i32 {
             Loaded::Ready(n) => network(t, f, n.interfaces.len()).bottom,
             Loaded::Failed(_) => failed_bottom,
         },
+        Pane::DateTime => match &app.datetime {
+            Loaded::Ready(_) => datetime(t, f).bottom,
+            Loaded::Failed(_) => failed_bottom,
+        },
     }
 }
 
@@ -352,6 +392,15 @@ pub fn focus_band(t: &Theme, f: Frame, app: &App) -> Option<(i32, i32)> {
                 Focus::Button(Button::UseDhcp | Button::SetStatic) => band(l.actions),
                 Focus::Button(Button::SetDns) => band(l.settings_row(t, 0)),
                 Focus::Button(Button::SetHostname) => band(l.settings_row(t, 1)),
+                _ => None,
+            }
+        }
+        (focus, Pane::DateTime) => {
+            let l = datetime(t, f);
+            match focus {
+                Focus::Button(Button::SetTime) => band(l.row(t, 0)),
+                Focus::Button(Button::SetZone) => band(l.row(t, 1)),
+                Focus::Button(Button::NetworkTime) => band(l.row(t, CLOCK_ROWS)),
                 _ => None,
             }
         }

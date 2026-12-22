@@ -1,0 +1,10 @@
+{
+  "mac_rustc_closure_sha256": "3991c272dc931a2e5a6ba0129dc366f1c76322474e76c6c0b004afd41fe70d7f",
+  "mac_rustc_closure": {
+    "rustc_sha256": "b3e90b74fd944e6812a0e4a23ad89f98cdc4887c17faf82e8f6e767300be10d6",
+    "driver": "lib/librustc_driver-8e0999ee3e1a6530.dylib",
+    "driver_sha256": "0460a3c5f30d4813d080be494640c81931484709f88fcb3fa56873d5318444f6",
+    "mac_std": "lib/rustlib/aarch64-apple-darwin/lib, the 28 files of the stage-1 std stamp",
+    "format": "ustar archive with sorted names and no owners or times (toolchain/tests/port_inputs.py archive_tree)"
+  }
+}

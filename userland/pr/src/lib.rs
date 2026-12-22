@@ -17,6 +17,14 @@ Usage: pr [OPTION]... [FILE]...
 Prepare pages from each FILE, reading standard input for - or no files.
   -COLUMNS, --columns=N        fill N columns down the page
   -a, --across                 fill columns from left to right
+  -d, --double-space          insert a blank line after each row
+  -o, --indent=N              indent output by N spaces
+  -s, --separator[=CHAR]      separate columns with CHAR (default tab)
+  -J, --join-lines            print full lines across columns
+  -e, --expand-tabs[=CHAR[N]] expand input tabs
+  -i, --output-tabs[=CHAR[N]] replace spaces with tabs
+  -v, --show-nonprinting      escape nonprinting bytes in octal
+      --pages=FIRST[:LAST]    print only the selected pages
   -m, --merge                  place input files side by side
   -l, --length=N               lines per page including margins (66)
   -w, --width=N                set header and multi-column width (72)
@@ -33,6 +41,14 @@ Prepare pages from each FILE, reading standard input for - or no files.
       --version                display the release
 ";
 const OPTIONS: &[Spec] = &[
+    Spec::new("double-space", Some('d'), Arg::Flag),
+    Spec::new("indent", Some('o'), Arg::Required),
+    Spec::new("separator", Some('s'), Arg::Optional),
+    Spec::new("join-lines", Some('J'), Arg::Flag),
+    Spec::new("expand-tabs", Some('e'), Arg::Optional),
+    Spec::new("output-tabs", Some('i'), Arg::Optional),
+    Spec::new("show-nonprinting", Some('v'), Arg::Flag),
+    Spec::new("pages", None, Arg::Required),
     Spec::new("columns", None, Arg::Required),
     Spec::new("across", Some('a'), Arg::Flag),
     Spec::new("merge", Some('m'), Arg::Flag),
@@ -52,7 +68,27 @@ const OPTIONS: &[Spec] = &[
     Spec::new("version", None, Arg::Flag),
 ];
 
+#[derive(Default)]
+struct Layout {
+    indent: usize,
+    double: bool,
+    join: bool,
+    /// Whether -s or -J joins the columns with `separator` instead of gaps.
+    separated: bool,
+    /// The character between columns when they are separated; none for -s
+    /// alone with a page width.
+    separator: Option<u8>,
+    /// Whether separated columns keep their widths, as with -s and a width.
+    align: bool,
+    input_tab: Option<(u8, usize)>,
+    output_tab: Option<(u8, usize)>,
+    octal: bool,
+    first: usize,
+    last: Option<usize>,
+}
+
 struct Style<'a> {
+    layout: Layout,
     length: usize,
     width: usize,
     columns: usize,
@@ -97,6 +133,7 @@ fn run(args: &[OsString]) -> Result<ExitCode, ExitCode> {
     })
     .map_err(|e| DIAG.usage_os(&e, 1))?;
     let mut style = Style {
+        layout: Layout::default(),
         length: 66,
         width: 72,
         columns: 1,
@@ -112,17 +149,71 @@ fn run(args: &[OsString]) -> Result<ExitCode, ExitCode> {
         start: 1,
     };
     let mut quiet = false;
+    let (mut width_given, mut page_width) = (false, false);
     for opt in &p.options {
         let val = opt.value.unwrap_or_default().as_bytes();
         match opt.name {
             "help" => return Ok(DIAG.help(HELP, 0)),
             "version" => return Ok(DIAG.version(env!("CARGO_PKG_VERSION"), 0)),
+            "double-space" => style.layout.double = true,
+            "indent" => {
+                style.layout.indent = if val == b"0" {
+                    0
+                } else {
+                    positive(val, "invalid indentation")?
+                }
+            }
+            "join-lines" => style.layout.join = true,
+            "separator" => {
+                style.layout.separated = true;
+                style.layout.separator = match val {
+                    [] => None,
+                    [c] => Some(*c),
+                    _ => return Err(DIAG.error("invalid separator", 1)),
+                }
+            }
+            "show-nonprinting" => style.layout.octal = true,
+            "expand-tabs" | "output-tabs" => {
+                let (ch, stop) = match val.split_first() {
+                    Some((&c, rest)) if !c.is_ascii_digit() => (c, rest),
+                    _ => (b'\t', val),
+                };
+                let tab = Some((
+                    ch,
+                    if stop.is_empty() {
+                        8
+                    } else {
+                        positive(stop, "invalid tab width")?
+                    },
+                ));
+                if opt.name == "expand-tabs" {
+                    style.layout.input_tab = tab;
+                } else {
+                    style.layout.output_tab = tab;
+                }
+            }
+            "pages" => {
+                let mut range = val.splitn(2, |&c| c == b':');
+                style.layout.first = positive(range.next().unwrap(), "invalid first page")?;
+                style.layout.last = range
+                    .next()
+                    .map(|v| positive(v, "invalid last page"))
+                    .transpose()?;
+                if style.layout.last.is_some_and(|n| n < style.layout.first) {
+                    return Err(DIAG.error("invalid page range", 1));
+                }
+            }
             "merge" => style.merge = true,
             "across" => style.across = true,
             "columns" => style.columns = positive(val, "invalid number of columns")?,
             "width" | "page-width" => {
-                style.width = positive(val, "'-w PAGE_WIDTH' invalid number of characters")?;
-                style.clip |= opt.name == "page-width"
+                let width = positive(val, "'-w PAGE_WIDTH' invalid number of characters")?;
+                // -W sets the width whichever comes last.
+                if opt.name == "page-width" || !page_width {
+                    style.width = width;
+                }
+                page_width |= opt.name == "page-width";
+                width_given = true;
             }
             "length" => style.length = positive(val, "'-l PAGE_LENGTH' invalid number of lines")?,
             "number-lines" => {
@@ -174,7 +265,23 @@ fn run(args: &[OsString]) -> Result<ExitCode, ExitCode> {
         ));
     }
     style.margins &= style.length > 10;
-    style.clip |= style.columns > 1 || style.merge;
+    let multi = style.columns > 1 || style.merge;
+    style.clip = page_width;
+    if style.layout.join || style.layout.separated {
+        // pr(1): -s alone separates with a tab without -w and with no
+        // character with it, and keeps truncating columns when -w is set.
+        // -J turns truncation off.
+        let bare = style.layout.separated && style.layout.separator.is_none();
+        if !(bare && width_given) {
+            style.layout.separator.get_or_insert(b'\t');
+        }
+        style.layout.separated = true;
+        style.clip &= !style.layout.join;
+        style.clip |= width_given && multi && !style.layout.join;
+        style.layout.align = style.clip && multi;
+    } else {
+        style.clip |= multi;
+    }
     let mut failed = false;
     let result = bu_io::stdout(|out| {
         for group in files.chunks(if style.merge { files.len() } else { 1 }) {
@@ -382,22 +489,28 @@ struct Cell {
 struct Row<'a, W> {
     out: &'a mut W,
     tabs: bool,
+    layout: &'a Layout,
     pos: usize,
     sent: usize,
 }
 impl<W: Write> Row<'_, W> {
+    /// Write the blank run up to `pos`: a single column as a space, a longer
+    /// run with a tab at each stop it reaches.
     fn spaces(&mut self) -> io::Result<()> {
-        while self.tabs && self.sent < self.pos {
-            let next = self.sent + 8 - self.sent % 8;
+        let single = self.pos == self.sent + 1;
+        while self.tabs && !single && self.sent < self.pos {
+            let (ch, stop) = self.layout.output_tab.unwrap_or((b'\t', 8));
+            let next = self.sent + stop - self.sent % stop;
             if next > self.pos {
                 break;
             }
-            self.out
-                .write_all(if next == self.sent + 1 { b" " } else { b"\t" })?;
+            self.out.write_all(&[ch])?;
             self.sent = next;
         }
-        bu_io::pad(self.out, b' ', self.pos - self.sent)?;
-        self.sent = self.pos;
+        // The output can be past `pos` when a separated column overflowed;
+        // then what follows is written where the output is.
+        bu_io::pad(self.out, b' ', self.pos.saturating_sub(self.sent))?;
+        self.sent = self.sent.max(self.pos);
         Ok(())
     }
     fn number(&mut self, number: usize, (sep, digits): (u8, usize)) -> io::Result<()> {
@@ -406,14 +519,20 @@ impl<W: Write> Row<'_, W> {
         self.spaces()?;
         self.out
             .write_all(&text.as_bytes()[text.len().saturating_sub(digits)..])?;
-        self.pos += digits.min(text.len());
-        self.sent = self.pos;
+        let shown = digits.min(text.len());
+        self.pos += shown;
+        self.sent += shown;
         if sep == b'\t' && self.tabs {
             self.pos += 8 - digits % 8;
         } else {
             self.out.write_all(&[sep])?;
-            self.pos += if sep == b'\t' { 8 - self.pos % 8 } else { 1 };
-            self.sent = self.pos;
+            if sep == b'\t' {
+                self.pos += 8 - self.pos % 8;
+                self.sent += 8 - self.sent % 8;
+            } else {
+                self.pos += 1;
+                self.sent += 1;
+            }
         }
         Ok(())
     }
@@ -427,7 +546,11 @@ impl<W: Write> Row<'_, W> {
         })
     }
     fn text(&mut self, cell: &mut Cell, piece: &[u8], last: bool) -> io::Result<()> {
-        if !self.tabs && cell.width == usize::MAX {
+        if !self.tabs
+            && cell.width == usize::MAX
+            && self.layout.input_tab.is_none()
+            && !self.layout.octal
+        {
             return self.out.write_all(piece);
         }
         if cell.full {
@@ -436,7 +559,29 @@ impl<W: Write> Row<'_, W> {
         let bytes = whole(&mut cell.partial, piece, last);
         for (i, u) in bytes.unit_indices() {
             let raw = &bytes[i..i + u.width()];
-            let n = advance(u.scalar(), raw, self.pos.saturating_sub(cell.start));
+            let used = self.pos.saturating_sub(cell.start);
+            if let Some((_, stop)) = self.layout.input_tab.filter(|(ch, _)| raw == [*ch]) {
+                let spaces = stop - used % stop;
+                self.pos += spaces.min(cell.width.saturating_sub(used));
+                if !self.tabs {
+                    self.spaces()?;
+                }
+                continue;
+            }
+            if self.layout.octal && raw != b"\t" && u.scalar().is_none_or(char::is_control) {
+                if used + 4 * raw.len() > cell.width {
+                    cell.full = true;
+                    break;
+                }
+                self.spaces()?;
+                for b in raw {
+                    write!(self.out, "\\{b:03o}")?;
+                }
+                self.pos += 4 * raw.len();
+                self.sent += 4 * raw.len();
+                continue;
+            }
+            let n = advance(u.scalar(), raw, used);
             if u.scalar() == Some('\x08') {
                 self.pos = self.pos.saturating_sub(1);
                 self.sent = self.sent.min(self.pos);
@@ -451,7 +596,7 @@ impl<W: Write> Row<'_, W> {
                 self.spaces()?;
                 self.out.write_all(raw)?;
                 self.pos += n;
-                self.sent = self.pos;
+                self.sent += n;
             }
         }
         Ok(())
@@ -537,11 +682,13 @@ impl Style<'_> {
         } else {
             Vec::new()
         };
-        let height = if self.margins {
+        let body = if self.margins {
             self.length - 10
         } else {
             self.length
         };
+        let spacing = if self.layout.double { 2 } else { 1 };
+        let height = (body / spacing).max(1);
         let count = if self.merge {
             files.len()
         } else {
@@ -551,8 +698,19 @@ impl Style<'_> {
             .number
             .map_or(0, |(sep, d)| d + if sep == b'\t' { 8 - d % 8 } else { 1 });
         let left = if self.merge { num_width } else { 0 };
-        let cell = self.width.saturating_sub(left + count - 1) / count;
-        if count > 1 && cell == 0 {
+        // Columns are a space apart, or a separator apart, or adjoin when -s
+        // has no character.
+        let gap = if self.layout.separated {
+            usize::from(self.layout.separator.is_some())
+        } else {
+            1
+        };
+        let cell = self.width.saturating_sub(left + (count - 1) * gap) / count;
+        // Several columns place themselves from the indent, which becomes
+        // part of the row; a single column keeps its own positions.
+        let multi = count > 1 || self.merge;
+        let origin = if multi { self.layout.indent } else { 0 };
+        if count > 1 && cell == 0 && self.clip {
             return Err(io::Error::other("page width too narrow"));
         }
         let limit = if self.merge { height } else { height * count };
@@ -563,7 +721,7 @@ impl Style<'_> {
             usize::MAX
         };
         let mut first = self.start;
-        for page in 1usize.. {
+        for page in 1..=self.layout.last.unwrap_or(usize::MAX) {
             let mut started = false;
             for source in &mut sources {
                 source.next_page();
@@ -571,6 +729,20 @@ impl Style<'_> {
             }
             if !started {
                 break;
+            }
+            if page < self.layout.first {
+                for source in &mut sources {
+                    while source.line(&mut inputs)? {
+                        source.read(&mut inputs, |_| Ok(()))?;
+                        if !self.merge {
+                            first += 1;
+                        }
+                    }
+                }
+                if self.merge {
+                    first += sources.iter().map(|s| s.lines).max().unwrap_or(0);
+                }
+                continue;
             }
             if self.margins {
                 let label = format!("Page {page}");
@@ -581,6 +753,7 @@ impl Style<'_> {
                     )
                     .max(2);
                 out.write_all(b"\n\n")?;
+                bu_io::pad(out, b' ', self.layout.indent)?;
                 out.write_all(&date)?;
                 bu_io::pad(out, b' ', spaces / 2)?;
                 out.write_all(title)?;
@@ -614,11 +787,16 @@ impl Style<'_> {
                 if !more {
                     break;
                 }
+                if !multi {
+                    bu_io::pad(out, b' ', self.layout.indent)?;
+                }
                 let mut row = Row {
+                    layout: &self.layout,
                     out,
-                    pos: 0,
+                    pos: origin,
                     sent: 0,
-                    tabs: count > 1 || self.merge,
+                    tabs: self.layout.output_tab.is_some()
+                        || (multi && (!self.layout.separated || self.layout.align)),
                 };
                 if let (true, Some(num)) = (self.merge, self.number) {
                     row.number(first + rows, num)?
@@ -638,7 +816,31 @@ impl Style<'_> {
                     } else if !self.merge && !sources[0].line(&mut inputs)? {
                         break;
                     }
-                    row.pos = row.pos.max(left + x * (cell + 1));
+                    let start = origin + left + x * (cell + gap);
+                    if !self.layout.separated {
+                        row.pos = row.pos.max(start);
+                    } else if self.layout.align && x != 0 {
+                        // Fill the last column to its width; the separator,
+                        // if any, follows it.
+                        row.pos = row.pos.max(start - gap);
+                    }
+                    if x != 0 && (!self.layout.separated || self.layout.align) {
+                        // A column's blanks end where the next column starts.
+                        row.spaces()?;
+                    }
+                    if let (Some(sep), true) = (self.layout.separator, x != 0) {
+                        row.spaces()?;
+                        row.out.write_all(&[sep])?;
+                        if self.layout.align {
+                            // A column that overflowed its width leaves the
+                            // output past the next column's start.
+                            row.sent += 1;
+                            row.pos = start;
+                        } else {
+                            row.pos = 0;
+                            row.sent = 0;
+                        }
+                    }
                     if let (false, Some(num)) = (self.merge, self.number) {
                         row.number(first + idx, num)?
                     }
@@ -653,13 +855,13 @@ impl Style<'_> {
                     }
                     n += usize::from(!self.merge);
                 }
-                writeln!(row.out)?;
+                bu_io::pad(row.out, b'\n', spacing.min(body))?;
                 rows += 1;
             }
             first += if self.merge { rows } else { n };
             let feed = sources.iter().any(|source| source.feed);
             if self.margins && !self.feed {
-                bu_io::pad(out, b'\n', height - rows + 5)?
+                bu_io::pad(out, b'\n', body - rows * spacing.min(body) + 5)?
             } else if (self.margins || feed) && !self.discard {
                 out.write_all(&[12])?
             }
@@ -682,6 +884,7 @@ mod tests {
             value.map_or(default, |s| s.parse().unwrap())
         };
         let style = Style {
+            layout: Layout::default(),
             length: number("-l", 66),
             width: number("-w", 72),
             columns: number("-c", 1),
