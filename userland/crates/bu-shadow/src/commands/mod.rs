@@ -242,6 +242,37 @@ fn renew_row(db: &mut Db, login: &str, old: &Secret, new: &Secret) -> Result<()>
     Ok(())
 }
 
+/// Set the first password of an account without one yet: its shadow field is
+/// empty or exactly `!`, the lock an install leaves. Any other field (a hash,
+/// `*`, or an administrator's lock in front of a hash) is left alone. A change
+/// of the account files after they were read fails the update, so it keeps a
+/// password set meanwhile.
+pub fn first_password(login: &str, new: &Secret) -> Result<()> {
+    let root = Path::new("/");
+    trusted(root)?;
+    let mask = bu_sys::replace_umask(0o077);
+    let update = || {
+        let before = snapshot(root)?;
+        let mut db = before.clone();
+        first_row(&mut db, login, new)?;
+        guarded(root, &before, |_| publish(root, &before, &db))
+    };
+    let result = update();
+    bu_sys::replace_umask(mask);
+    let audit = ac::audit(root, "passwd", login, result.is_ok());
+    result.and(audit)
+}
+
+fn first_row(db: &mut Db, login: &str, new: &Secret) -> Result<()> {
+    let row = lookup(&db.passwords, name(login.as_bytes())?)?;
+    if !matches!(db.passwords[row][1].as_slice(), b"" | b"!") {
+        return Err("the account already has a password or is locked".into());
+    }
+    db.passwords[row][1] = passwords::hash(&new.0, bu_crypt::DEFAULT_ROUNDS)?;
+    db.passwords[row][2] = ac::today().to_string().into_bytes();
+    Ok(())
+}
+
 fn publish(root: &Path, old: &Db, db: &Db) -> Result<()> {
     publish_at(root, old, db, &mut ac::journal::no_hook)
 }

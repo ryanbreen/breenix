@@ -24,6 +24,9 @@ class SequenceTeardown(unittest.TestCase):
             '    fn enforce_stops(', '    fn stop(', '    fn drain_logs('))
         functions = '\n'.join(item(source, marker) for marker in (
             'fn unmount_sequence_shares(', 'fn sequence_processes(', 'fn exit_text('))
+        # drain_logs names the desktop service through this constant, where the source has it.
+        functions += ''.join('\n' + line for line in source.splitlines()
+                             if line.startswith('const DESKTOP: &str = '))
         harness = (ROOT / 'tests/fixtures/init_sequence_teardown.rs').read_text()
         harness = harness.replace('// METHODS', methods).replace('// FUNCTIONS', functions)
         with tempfile.TemporaryDirectory() as tmp:

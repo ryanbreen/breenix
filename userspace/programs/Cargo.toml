@@ -667,6 +667,10 @@ name = "bdm"
 path = "src/bdm.rs"
 
 [[bin]]
+name = "bgreet"
+path = "src/bgreet.rs"
+
+[[bin]]
 name = "bsession"
 path = "src/bsession.rs"
 

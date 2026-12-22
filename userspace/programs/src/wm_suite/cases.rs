@@ -432,9 +432,19 @@ pub fn supervisor_starts() -> CaseResult {
     let c = Client::start(11)?;
     content(&mut d, &c)?;
     check(
-        !children(d.wm.pid, "bwm")?.is_empty(),
-        "init desktop did not retain a real bwm child",
+        !desktop_bwm(d.wm.pid)?.is_empty(),
+        "init desktop's bdm did not retain a real bwm child",
     )
+}
+
+/// The bwm processes of init desktop's display manager: bdm's children of that name,
+/// for the bdm that `init` (the case's child) started.
+fn desktop_bwm(init: i32) -> Result<Vec<i32>, String> {
+    let mut found = Vec::new();
+    for bdm in children(init, "bdm")? {
+        found.extend(children(bdm, "bwm")?);
+    }
+    Ok(found)
 }
 
 /// The chrome by what it must do, not by how it looks: bwm reports each window's parts, and the
@@ -1408,14 +1418,14 @@ pub fn supervisor_restarts() -> CaseResult {
     let mut d = Desktop::launch(true)?;
     let c = Client::start(11)?;
     d.shown(&c)?;
-    let old = children(d.wm.pid, "bwm")?
+    let old = desktop_bwm(d.wm.pid)?
         .first()
         .copied()
-        .ok_or("desktop supervisor has no bwm child")?;
+        .ok_or("the desktop's bdm has no bwm child")?;
     signal::kill(old, signal::SIGKILL)?;
     let begin = now();
-    let restarted = until(2000, "production desktop supervisor restarts bwm", || {
-        Ok(children(d.wm.pid, "bwm")?.iter().any(|p| *p != old))
+    let restarted = until(2000, "the production desktop's bdm restarts bwm", || {
+        Ok(desktop_bwm(d.wm.pid)?.iter().any(|p| *p != old))
     });
     elapsed("supervisor-restart", now().saturating_sub(begin), 2_000_000_000);
     restarted?;
