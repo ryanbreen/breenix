@@ -39,6 +39,13 @@ impl Trash {
         path.starts_with(&self.files) && path != self.files
     }
 
+    /// Whether dragged items may land in `folder`: anywhere outside the Trash, or the Trash
+    /// itself (which trashes them), but not inside a trashed item, since an item put there
+    /// keeps its own record at the top and would go back inside that item's folder.
+    pub fn takes_drops(&self, folder: &Path) -> bool {
+        !self.holds(folder)
+    }
+
     /// Whether the Trash has no items.
     pub fn is_empty(&self) -> bool {
         fs::read_dir(&self.files).map_or(true, |mut d| d.next().is_none())

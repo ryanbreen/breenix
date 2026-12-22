@@ -1,8 +1,10 @@
 //! The file manager's operations on real folders: a name clash answered with Keep Both, Skip,
 //! and Replace; a copy cancelled part way, whose partial file is removed; two items with one
 //! name trashed and put back where they were; a failed copy that removes only what it made; a
-//! move and a Move to Trash across file systems that remove only what they copied; Put Back
-//! refused for an item inside a trashed folder; and Back and Forward after a new visit.
+//! move and a Move to Trash across file systems that remove only what they copied; a move
+//! across file systems that keeps an original whose copy another writer replaced; Put Back
+//! refused for an item inside a trashed folder; no drops inside a trashed folder; and Back and
+//! Forward after a new visit.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -38,18 +40,20 @@ impl Drop for Scratch {
 }
 
 /// Gives `answer` to each clash, cancels once `cancel_after` bytes have gone, and runs
-/// `meanwhile` once, when the first bytes have been copied: what another program does part way.
+/// `meanwhile` once, when more than `after` bytes have been copied: what another program does
+/// part way.
 struct Script {
     answer: Answer,
     asked: Vec<String>,
     cancel_after: Option<u64>,
     bytes: u64,
+    after: u64,
     meanwhile: Option<Box<dyn FnOnce()>>,
 }
 
 impl Script {
     fn answering(answer: Answer) -> Self {
-        Script { answer, asked: Vec::new(), cancel_after: None, bytes: 0, meanwhile: None }
+        Script { answer, asked: Vec::new(), cancel_after: None, bytes: 0, after: 0, meanwhile: None }
     }
 
     fn meanwhile(f: impl FnOnce() + 'static) -> Self {
@@ -60,7 +64,7 @@ impl Script {
 impl Control for Script {
     fn progress(&mut self, p: &Progress) {
         self.bytes = p.bytes;
-        if p.bytes > 0 {
+        if p.bytes > self.after {
             if let Some(f) = self.meanwhile.take() {
                 f();
             }
@@ -191,6 +195,47 @@ fn a_move_across_file_systems_leaves_a_file_saved_meanwhile() {
     assert_eq!(names(&into.join("pack")), ["a.bin", "b.txt"]);
     assert_eq!(names(&from.join("pack")), ["new.txt"]);
     assert_eq!(fs::read(from.join("pack/new.txt")).unwrap(), b"saved meanwhile");
+}
+
+#[test]
+fn a_move_across_file_systems_keeps_the_original_when_another_writer_replaces_its_copy() {
+    // Another writer renames its own file over the copy of a.txt, once while a.txt is still
+    // being copied and once while the large sibling after it copies. Either way a.txt's
+    // original is now the only copy of its bytes, so it stays and is reported; z.bin, whose
+    // copy is whole, moves.
+    for after in [0, 4] {
+        ops::force_cross_device(true);
+        let s = Scratch::new(&format!("xreplace{after}"));
+        let (from, into) = (s.0.join("from"), s.0.join("into"));
+        fs::create_dir_all(from.join("pack")).unwrap();
+        fs::create_dir_all(&into).unwrap();
+        fs::write(from.join("pack/a.txt"), b"mine").unwrap();
+        fs::write(from.join("pack/z.bin"), vec![1u8; 1024 * 1024]).unwrap();
+        let (theirs, copy) = (s.0.join("theirs.txt"), into.join("pack/a.txt"));
+        fs::write(&theirs, b"theirs").unwrap();
+        let mut c = Script { after, ..Script::meanwhile(move || fs::rename(theirs, copy).unwrap()) };
+        let out = ops::run(&Op::Move { sources: vec![from.join("pack")], into: into.clone() }, &mut c);
+        ops::force_cross_device(false);
+        assert_eq!(out.errors.len(), 1, "after {after}: {out:?}");
+        assert!(out.errors[0].contains("stayed") && out.errors[0].contains("replaced"), "after {after}: {out:?}");
+        assert_eq!(fs::read(from.join("pack/a.txt")).unwrap(), b"mine", "after {after}");
+        assert_eq!(names(&from.join("pack")), ["a.txt"], "after {after}");
+        assert_eq!(fs::read(into.join("pack/a.txt")).unwrap(), b"theirs", "after {after}");
+        assert_eq!(fs::read(into.join("pack/z.bin")).unwrap().len(), 1024 * 1024, "after {after}");
+    }
+}
+
+#[test]
+fn nothing_can_be_dropped_inside_a_trashed_folder() {
+    // An item dropped into a trashed folder would keep its record at the top of the Trash and
+    // go back inside that folder's original; the Trash itself still takes drops (Move to
+    // Trash), and so does any folder outside it.
+    let home = Path::new("/home/gus");
+    let bin = trash::Trash::for_home(home, None);
+    assert!(bin.takes_drops(&bin.files));
+    assert!(bin.takes_drops(&home.join("Documents")));
+    assert!(!bin.takes_drops(&bin.files.join("project")));
+    assert!(!bin.takes_drops(&bin.files.join("project/notes")));
 }
 
 #[test]

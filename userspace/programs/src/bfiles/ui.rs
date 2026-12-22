@@ -644,12 +644,12 @@ impl App {
     // ---- Drag and drop ----
 
     /// Find the drop target under (`x`, `y`): a folder that is not one of the dragged items,
-    /// nor inside one, and not the folder they are already in.
+    /// nor inside one, not the folder they are already in, and not inside a trashed item.
     fn aim(&mut self, x: i32, y: i32, dragged: &[Vec<u8>]) {
         let target = self.browser.drop_target_at(x, y).filter(|(folder, _)| {
             let into_itself = dragged.iter().any(|d| path::within(folder, d));
             let already_there = dragged.iter().all(|d| path::split(d).0 == folder.as_slice());
-            !into_itself && !already_there
+            !into_itself && !already_there && self.trash.takes_drops(&path_of(folder))
         });
         // Near the rows' top or bottom, scroll.
         let step = self.drag.edge_scroll(self.browser.list_rect());

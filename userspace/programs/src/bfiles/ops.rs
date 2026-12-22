@@ -8,8 +8,8 @@
 //! (tests/bfiles_ops.rs checks both); the items already finished stay. Moves within one file
 //! system are renames. A move across file systems (to or from the family share) copies, then,
 //! once the copy is whole, removes from the original only the entries it copied that are still
-//! as they were, and each folder only once it is empty; what stays is reported, and the copy
-//! is kept.
+//! as they were and whose copies are still the ones it made, and each folder only once it is
+//! empty; what stays is reported, and the copy is kept.
 
 use std::fs;
 use std::io::{self, Read, Write};
@@ -224,13 +224,22 @@ impl Stamp {
     }
 }
 
+/// One source copied whole: the source as it was before its copy began, and its copy as it was
+/// once finished, so removing the source can check that the copy is still the one made.
+struct Pair {
+    src: PathBuf,
+    src_stamp: Stamp,
+    dst: PathBuf,
+    dst_stamp: Stamp,
+}
+
 /// What one item's copy made and read.
 #[derive(Default)]
 struct Copied {
     /// Each path the copy created, in the order it created them.
     made: Vec<PathBuf>,
-    /// Each source copied whole, as it was before its copy began; a folder after its contents.
-    read: Vec<(PathBuf, Stamp)>,
+    /// Each source copied whole, with its copy; a folder after its contents.
+    read: Vec<Pair>,
 }
 
 impl Copied {
@@ -245,17 +254,21 @@ impl Copied {
         }
     }
 
-    /// Remove the sources the copy read, each only while it is still as it was copied, and
-    /// each folder only once it is empty. Anything added since, or changed, stays, and so do
-    /// the folders holding it. On failure, how many stayed and why the first did.
+    /// Remove the sources the copy read, each only while it is still as it was copied and its
+    /// copy is still the one made (another writer may have replaced, changed or removed the
+    /// copy meanwhile, which would leave the source the last one), and each folder only once it
+    /// is empty. Anything added since, or changed, stays, and so do the folders holding it. On
+    /// failure, how many stayed and why the first did.
     fn remove_sources(&self) -> Result<(), (usize, String)> {
         let mut kept = 0;
         let mut first = None;
-        for (p, stamp) in &self.read {
+        for Pair { src: p, src_stamp, dst, dst_stamp } in &self.read {
+            let copy_whole = dst.symlink_metadata().is_ok_and(|m| dst_stamp.still(&m));
             let removed = match p.symlink_metadata() {
                 Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
                 Err(e) => Err(e),
-                Ok(m) if !stamp.still(&m) => Err(io::Error::other("changed after it was copied")),
+                Ok(m) if !src_stamp.still(&m) => Err(io::Error::other("changed after it was copied")),
+                Ok(_) if !copy_whole => Err(io::Error::other("its copy was replaced or changed")),
                 Ok(m) if m.is_dir() => fs::remove_dir(p),
                 Ok(_) => fs::remove_file(p),
             };
@@ -423,31 +436,43 @@ impl Runner<'_> {
             return Err(Fail::Cancelled);
         }
         let meta = src.symlink_metadata()?;
-        if meta.file_type().is_symlink() {
+        // What was made at `dst`, read as soon as it exists.
+        let created = if meta.file_type().is_symlink() {
             std::os::unix::fs::symlink(fs::read_link(src)?, dst)?;
             copied.made.push(dst.to_path_buf());
+            dst.symlink_metadata()?
         } else if meta.is_dir() {
             fs::create_dir(dst)?;
             copied.made.push(dst.to_path_buf());
+            let created = dst.symlink_metadata()?;
             let mut names: Vec<_> = fs::read_dir(src)?.map(|e| e.map(|e| e.file_name())).collect::<Result<_, _>>()?;
             names.sort();
             for n in names {
                 self.copy_tree(&src.join(&n), &dst.join(&n), copied)?;
             }
             let _ = fs::set_permissions(dst, fs::Permissions::from_mode(meta.permissions().mode() & 0o7777));
+            created
         } else {
-            self.copy_file(src, dst, &meta, copied)?;
-        }
-        copied.read.push((src.to_path_buf(), Stamp::of(&meta)));
+            self.copy_file(src, dst, &meta, copied)?
+        };
+        // The copy as finished, read by path as the check before removal reads it, so both see
+        // the same file system's view of its times. If something else is at `dst` now (another
+        // writer replaced the copy while it was being made), the stamp is the one made, which
+        // the check will not find, so the source stays.
+        let now = dst.symlink_metadata()?;
+        let dst_stamp = if (now.dev(), now.ino()) == (created.dev(), created.ino()) { Stamp::of(&now) } else { Stamp::of(&created) };
+        copied.read.push(Pair { src: src.to_path_buf(), src_stamp: Stamp::of(&meta), dst: dst.to_path_buf(), dst_stamp });
         self.progress.items += 1;
         self.report();
         Ok(())
     }
 
-    fn copy_file(&mut self, src: &Path, dst: &Path, meta: &fs::Metadata, copied: &mut Copied) -> Result<(), Fail> {
+    /// Copy one file; returns what was made at `dst`, read as soon as it was created.
+    fn copy_file(&mut self, src: &Path, dst: &Path, meta: &fs::Metadata, copied: &mut Copied) -> Result<fs::Metadata, Fail> {
         let mut from = fs::File::open(src)?;
         let mut to = fs::OpenOptions::new().write(true).create_new(true).open(dst)?;
         copied.made.push(dst.to_path_buf());
+        let created = dst.symlink_metadata()?;
         let mut buf = vec![0u8; CHUNK];
         loop {
             if self.control.cancelled() {
@@ -468,7 +493,7 @@ impl Runner<'_> {
         if let Ok(t) = meta.modified() {
             let _ = to.set_modified(t);
         }
-        Ok(())
+        Ok(created)
     }
 
     fn trash(&mut self, sources: &[PathBuf], trash: &Trash, now: i64) {
