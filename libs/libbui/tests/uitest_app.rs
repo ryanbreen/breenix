@@ -64,7 +64,7 @@ fn real_widget_routing_produces_scripted_names_values_and_scroll_clips() {
     click(&mut scene, 30, 180);
     click(&mut scene, 485, 162);
     click(&mut scene, 25, 10);
-    click(&mut scene, 30, 61);
+    click(&mut scene, 30, 60);
     click(&mut scene, 330, 55);
     checks::expect_names_values(&scene.tree(), true).unwrap();
     // Disabled button does not submit; scrolling changes the same keyed nodes.

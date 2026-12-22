@@ -387,8 +387,8 @@ impl MenuBar {
         }
     }
 
-    // The widget draws the popup and its shadow as well as the strip. Its tree clip contains
-    // them all.
+    // The widget draws the popup and its shadow as well as the strip, so its tree clip covers the
+    // strip, the popup, and the shadow.
     fn tree_bounds(&self) -> Rect {
         let Some(popup) = self.open_panel() else { return self.rect; };
         let rim = super::group::floating_rim(&self.layout_theme);
