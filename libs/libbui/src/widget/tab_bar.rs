@@ -15,6 +15,8 @@ use crate::theme::{Strip, Theme};
 /// when the user clicks a different tab.
 pub struct TabBar {
     bitmap_font: bool,
+    /// The body size of the look laid out with, which input and drawing measure tabs by.
+    text_size: f32,
     enabled: bool,
     focused: bool,
     redraw: bool,
@@ -33,6 +35,7 @@ impl TabBar {
     pub fn new(rect: Rect, labels: Vec<&'static [u8]>, theme: &Theme) -> Self {
         Self {
             bitmap_font: theme.use_bitmap_font,
+            text_size: theme.text.body,
             enabled: true,
             focused: false,
             redraw: false,
@@ -112,8 +115,9 @@ impl TabBar {
 
     /// Set layout metrics before input, including before the first draw.
     pub fn layout(&mut self, theme: &Theme) {
-        if self.bitmap_font != theme.use_bitmap_font {
+        if self.bitmap_font != theme.use_bitmap_font || self.text_size != theme.text.body {
             self.bitmap_font = theme.use_bitmap_font;
+            self.text_size = theme.text.body;
             crate::layout::layout_changed();
             self.redraw = true;
         }
@@ -122,6 +126,7 @@ impl TabBar {
     fn min_width(&self, index: usize) -> i32 {
         let mut theme = Theme::current();
         theme.use_bitmap_font = self.bitmap_font;
+        theme.text.body = self.text_size;
         text::text_width(self.labels[index], &theme).saturating_add(16)
     }
     fn overflowing(&self) -> bool {
@@ -212,6 +217,7 @@ impl TabBar {
         // Drawing and input share the font selected by layout().
         let mut theme = *theme;
         theme.use_bitmap_font = self.bitmap_font;
+        theme.text.body = self.text_size;
         let theme = &theme;
         crate::drawing::push_clip(fb, libgfx::surface::Rect::new(self.rect.x, self.rect.y, self.rect.w, self.rect.h));
         // Background
