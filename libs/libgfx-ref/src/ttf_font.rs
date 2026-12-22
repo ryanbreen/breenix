@@ -66,7 +66,7 @@ pub fn decode_utf8(bytes: &[u8]) -> impl Iterator<Item = u32> + '_ {
 }
 
 /// Blend a coverage bitmap at (x, y) + its offsets, inside the surface and clip.
-fn blit_coverage(fb: &mut FrameBuf, bitmap: &GlyphBitmap, x: i64, y: i64, fg: Color) {
+pub fn blit_coverage(fb: &mut FrameBuf, bitmap: &GlyphBitmap, x: i64, y: i64, fg: Color) {
     let (bx, by) = (x + bitmap.x_offset as i64, y + bitmap.y_offset as i64);
     let rect = Box64 { x0: bx, y0: by, x1: bx + bitmap.width as i64, y1: by + bitmap.height as i64 };
     let v = rect.intersect(&fb.clip_box());

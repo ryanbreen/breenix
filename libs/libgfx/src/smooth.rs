@@ -12,10 +12,13 @@ enum Shape {
     Cross { side: i32, weight: i32 },
     /// A level stroke across the middle of a square.
     Dash { side: i32, weight: i32 },
+    /// A modifier key's symbol (`crate::symbols`), for menus' shortcuts.
+    Symbol { symbol: crate::symbols::Symbol, side: i32, weight: i32 },
 }
 
-/// The shapes kept: one desktop's corners, controls and glyphs at two scales.
-const KEPT: usize = 16;
+/// The shapes kept: one desktop's corners, controls, glyphs and the four modifier symbols at
+/// two scales.
+const KEPT: usize = 24;
 
 pub(super) struct Kept { shape: Shape, context: u64, image: Arc<AtlasGlyph> }
 
@@ -28,7 +31,10 @@ fn close(points: &[[f32; 2]], out: &mut Vec<LineSegment>) {
 
 impl Shape {
     fn side(self) -> i32 {
-        match self { Shape::Disc(d) => d, Shape::Cross { side, .. } | Shape::Dash { side, .. } => side }
+        match self {
+            Shape::Disc(d) => d,
+            Shape::Cross { side, .. } | Shape::Dash { side, .. } | Shape::Symbol { side, .. } => side,
+        }
     }
 
     /// The outline in its square, its contours wound the same way: crossing strokes join.
@@ -60,6 +66,11 @@ impl Shape {
                 let (a, b) = (h, side as f32 - h);
                 close(&[[a + h, a - h], [b + h, b - h], [b - h, b + h], [a - h, a + h]], &mut out);
                 close(&[[b + h, a + h], [a + h, b + h], [a - h, b - h], [b - h, a - h]], &mut out);
+            }
+            Shape::Symbol { symbol, side, weight } => {
+                for polygon in crate::symbols::outline(symbol, side as f32, weight as f32) {
+                    close(&polygon, &mut out);
+                }
             }
         }
         out
@@ -110,6 +121,11 @@ pub fn cross(fb: &mut Surface, x: i32, y: i32, side: i32, weight: i32, color: Co
 /// A level stroke `weight` pixels thick across the middle of the `side`-pixel square at `(x, y)`.
 pub fn dash(fb: &mut Surface, x: i32, y: i32, side: i32, weight: i32, color: Color) {
     Shape::Dash { side, weight }.draw(fb, x, y, color);
+}
+
+/// A modifier key's symbol in the `side`-pixel square at `(x, y)`, stroked `weight` pixels wide.
+pub fn symbol(fb: &mut Surface, x: i32, y: i32, side: i32, weight: i32, symbol: crate::symbols::Symbol, color: Color) {
+    Shape::Symbol { symbol, side, weight }.draw(fb, x, y, color);
 }
 
 /// `(x, y, w, h)` with corners of radius `r`, at most half of either side: its straight

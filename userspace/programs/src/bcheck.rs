@@ -412,7 +412,7 @@ fn main() {
     loop {
         let mut resize = None;
         let count = win.dispatch(|delivered| {
-            match delivered.event.clone() {
+            match delivered.event.clone().shortcuts_as_close() {
                 Event::KeyPress { keycode, ascii, .. } => match keycode {
                     breengel::keys::UP => scroll_bar.scroll(1),
                     breengel::keys::DOWN => scroll_bar.scroll(-1),

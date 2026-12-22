@@ -507,9 +507,7 @@ impl MenuBar {
             let label_w = text::text_width(item.label, theme);
             let mut row_w = CHECK_AREA_WIDTH + ITEM_PAD_X + label_w;
             if item.shortcut.is_some() {
-                let mut buf = [0u8; 24];
-                let n = item.shortcut.format(&mut buf);
-                let sc_w = text::text_width(&buf[..n], theme);
+                let sc_w = super::shortcut_label::width(&item.shortcut, theme);
                 row_w += LABEL_SHORTCUT_GAP + sc_w + SHORTCUT_MARGIN_RIGHT;
             } else {
                 row_w += ITEM_PAD_X;
@@ -668,12 +666,7 @@ impl MenuBar {
 
             // Shortcut (right-aligned).
             if item.shortcut.is_some() {
-                let mut buf = [0u8; 24];
-                let n = item.shortcut.format(&mut buf);
-                let sc_slice = &buf[..n];
-                let sc_w = text::text_width(sc_slice, theme);
-                let sc_x = dd.x + dd.w - sc_w - SHORTCUT_MARGIN_RIGHT;
-                text::draw_text(fb, sc_slice, sc_x, ty, text_color, theme);
+                super::shortcut_label::draw(fb, &item.shortcut, dd.x + dd.w - SHORTCUT_MARGIN_RIGHT, ty, text_color, theme);
             }
 
             y += ITEM_HEIGHT;

@@ -69,6 +69,9 @@ const SAVE_AS: u16 = 7;
 const HOST_SESSION: u16 = 8;
 const JOIN_SESSION: u16 = 9;
 
+/// The window whose clipboard the session dialog's fields cut, copy, and paste with.
+static CLIPBOARD_WINDOW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 struct SessionDialog {
     model: session_dialog::Dialog, mode: session_dialog::Mode,
     address: libbui::widget::text_field::TextField,
@@ -90,7 +93,12 @@ impl SessionDialog {
                 let address = !self.address.is_focused();
                 self.address.set_focused(address); self.name.set_focused(!address); None
             }
-            _ => { if self.address.is_focused() { self.address.key(input); } else { self.name.key(input); } None }
+            _ => {
+                let window = CLIPBOARD_WINDOW.load(std::sync::atomic::Ordering::Relaxed);
+                let field = if self.address.is_focused() { &mut self.address } else { &mut self.name };
+                breengel::text_field_key(field, input, window);
+                None
+            }
         }
     }
     fn update(&mut self, input: &InputState) {
@@ -303,7 +311,7 @@ impl App {
 }
 fn menu() -> MenuBar {
     let mut menu = MenuBar::new(Rect::new(0, 0, 800, MENU_BAR_HEIGHT), vec![
-        Menu { label: b"File", items: vec![MenuItem::new(b"New", NEW, Shortcut::cmd(b'N')), MenuItem::new(b"Open", OPEN, Shortcut::cmd(b'O')), MenuItem::new(b"Save", SAVE, Shortcut::cmd(b'S')), MenuItem::new(b"Save As", SAVE_AS, Shortcut::cmd_shift(b'S')), MenuItem::new(b"Quit", QUIT, Shortcut::cmd(b'Q'))] },
+        Menu { label: b"File", items: vec![MenuItem::new(b"New", NEW, Shortcut::cmd(b'N')), MenuItem::new(b"Open", OPEN, Shortcut::cmd(b'O')), MenuItem::new(b"Save", SAVE, Shortcut::cmd(b'S')), MenuItem::new(b"Save As", SAVE_AS, Shortcut::cmd_shift(b'S')), MenuItem::separator(), MenuItem::new(b"Close Window", QUIT, Shortcut::cmd(b'W')), MenuItem::new(b"Quit", QUIT, Shortcut::cmd(b'Q'))] },
         Menu { label: b"Session", items: vec![MenuItem::new(b"Host Session...", HOST_SESSION, Shortcut::NONE), MenuItem::new(b"Join Session...", JOIN_SESSION, Shortcut::NONE)] },
         Menu { label: b"Edit", items: vec![MenuItem::disabled(b"Undo", UNDO, Shortcut::cmd(b'Z')), MenuItem::disabled(b"Redo", REDO, Shortcut::cmd_shift(b'Z'))] },
     ]);
@@ -374,9 +382,9 @@ fn handle(app: &mut App, menu: &mut MenuBar, delivered: &breengel::Delivered) ->
                 return Handled::NoChange;
             }
             if app.session_dialog.is_some() {
-                let key = match keycode { 1 => libbui::Key::Escape, 15 => libbui::Key::Tab, 28 => libbui::Key::Enter, 14 => libbui::Key::Backspace, 111 => libbui::Key::Delete, 105 => libbui::Key::Left, 106 => libbui::Key::Right, 102 => libbui::Key::Home, 107 => libbui::Key::End, _ => libbui::Key::Char };
-                // Printable input arrives separately as Event::Text.
-                let input = libbui::KeyInput { key, shift: modifiers.shift, ctrl: modifiers.ctrl, alt: modifiers.alt, logo: modifiers.logo, text: "" };
+                let Some(mut input) = delivered.event.key_input() else { return Handled::NoChange };
+                // Typed text arrives separately as Event::Text; a shortcut keeps its letter.
+                if libbui::shortcut::types_text(&input) { input.text = ""; }
                 let result = app.session_dialog.as_mut().unwrap().key(&input); app.dialog_result(result);
             } else if app.picker.is_some() {
                 use libbui::{Key, KeyInput};
@@ -506,6 +514,7 @@ fn main() {
     }
     let mut title=app.session.as_ref().map_or_else(||"Gus Kit".into(),|s|session_title(&s.core.model.name));
     let mut win = Window::new(title.as_bytes(), window_width, window_height).unwrap_or_else(|e| { eprintln!("Gus Kit: {e}"); std::process::exit(1) });
+    CLIPBOARD_WINDOW.store(win.id(), std::sync::atomic::Ordering::Relaxed);
     let mut menu = menu();
     let mut font = win.take_display_font();
     let mut font_size = win.display_size();

@@ -1278,14 +1278,12 @@ fn main() {
         let mut serial = false;
         let count = match win.wait_dispatch(100_000_000, |delivered| {
             serial |= delivered.serial != 0;
-            match delivered.event.clone() {
+            match delivered.event.clone().shortcuts_as_close() {
                 Event::KeyPress { keycode, modifiers, .. } => {
                     if MODIFIER_KEYS.contains(&keycode) {
                         return Handled::NoChange;
                     }
-                    if modifiers.ctrl && keycode == 16 {
-                        close = true;
-                    } else if let Some(key) = key_of(keycode, modifiers.shift) {
+                    if let Some(key) = key_of(keycode, modifiers.shift) {
                         app.key(key);
                     }
                 }
