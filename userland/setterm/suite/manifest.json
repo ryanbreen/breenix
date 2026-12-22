@@ -85,6 +85,9 @@
     {"id": "no-settings", "argv": [], "source": "gnu", "env": {"TERM": "xterm"}},
     {"id": "operand", "argv": ["--cursor", "off", "extra"], "source": "gnu", "env": {"TERM": "xterm"}},
     {"id": "abbreviated", "argv": ["--cur", "off"], "source": "gnu", "env": {"TERM": "xterm"}},
-    {"id": "clear-operand", "argv": ["--clear", "foo"], "source": "gnu", "env": {"TERM": "xterm"}}
+    {"id": "clear-operand", "argv": ["--clear", "foo"], "source": "gnu", "env": {"TERM": "xterm"}},
+    {"id": "blank-force", "argv": ["--blank", "force"], "source": "gnu", "env": {"TERM": "linux"}},
+    {"id": "blank-poke", "argv": ["--blank", "poke"], "source": "gnu", "env": {"TERM": "linux"}},
+    {"id": "blank-query", "argv": ["--blank"], "source": "gnu", "env": {"TERM": "linux"}}
   ]
 }

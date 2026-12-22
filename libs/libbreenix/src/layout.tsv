@@ -245,6 +245,12 @@ bin dumpkeys usr/bin 0755 0
 bin kbd_mode usr/bin 0755 0
 bin showkey usr/bin 0755 0
 bin setkeycodes usr/bin 0755 0
+bin setleds usr/bin 0755 0
+bin kbdrate usr/bin 0755 0
+bin setvtrgb usr/bin 0755 0
+bin mapscrn usr/bin 0755 0
+bin resizecons usr/bin 0755 0
+bin setterm usr/bin 0755 0
 bin resize usr/bin 0755 0
 bin script usr/bin 0755 0
 bin scriptreplay usr/bin 0755 0
@@ -574,3 +580,4 @@ links usr/libexec/breenix/bu bu iconv locale localedef zic zdump tzselect getfat
 links usr/libexec/breenix/bu bu envsubst file gettext ngettext
 links usr/libexec/breenix/bu bu zip zipinfo funzip zipnote zipsplit
 links usr/libexec/breenix/bu bu zstd unzstd zstdcat zstdgrep zstdless
+links usr/libexec/breenix/bu bu setleds kbdrate setvtrgb mapscrn resizecons setterm
