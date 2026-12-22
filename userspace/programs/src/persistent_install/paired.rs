@@ -274,12 +274,22 @@ impl Inventory {
         Ok(self.sha.clone())
     }
 
-    fn verify_booted(&self, root: &Dir, var: &Dir, flash: &Dir, id: &str) -> Result<String, String> {
+    /// `refused` is the trial's etc-reconcile refusal (libbreenix
+    /// etc_reconcile::REFUSED, `/run/breenix/etc-refused`), if it wrote one.
+    fn verify_booted(
+        &self,
+        root: &Dir,
+        var: &Dir,
+        flash: &Dir,
+        id: &str,
+        refused: Option<Vec<u8>>,
+    ) -> Result<String, String> {
         let sha = self.verify(root)?;
         // The first readback can still roll back. Only the receipt for this
         // manifest authorizes changing /var, which both generations share.
         let receipt = OsStr::new("committed");
         let manifest = OsStr::new("manifest");
+        let mut committed = false;
         if flash.info(receipt).map_err(io_error)?.is_some()
             && flash.info(manifest).map_err(io_error)?.is_some()
         {
@@ -288,17 +298,26 @@ impl Inventory {
             let fields: Vec<_> = text.lines().collect();
             let token = match fields.as_slice() {
                 // Version 1 has no root field. Session already checked the booted ID.
-                ["BREENIX-FLASH 1", token, _, _, _, _] => *token,
+                ["BREENIX-FLASH 1", token, _, _, _, _] => Some(*token),
                 ["BREENIX-FLASH 2", token, _, _, _, _, generation]
-                    if generation.strip_prefix("gen-") == Some(id) => *token,
-                _ => return Ok(sha),
+                    if generation.strip_prefix("gen-") == Some(id) =>
+                {
+                    Some(*token)
+                }
+                _ => None,
             };
-            if token.len() == 32
-                && is_hex(token)
-                && flash.read(receipt).map_err(io_error)? == format!("{token}\n").as_bytes()
-            {
-                reconcile_btest(root, var, self, BtestPhase::VerifiedBoot)?;
-            }
+            committed = token.is_some_and(|token| token.len() == 32 && is_hex(token))
+                && token.map(|token| format!("{token}\n").into_bytes())
+                    == Some(flash.read(receipt).map_err(io_error)?);
+        }
+        if committed {
+            reconcile_btest(root, var, self, BtestPhase::VerifiedBoot)?;
+        } else if let Some(refused) = refused {
+            // The kept configuration would start a program this image lacks.
+            return Err(format!(
+                "etc-reconcile refused this trial: {}",
+                String::from_utf8_lossy(&refused).trim()
+            ));
         }
         Ok(sha)
     }
@@ -969,7 +988,8 @@ pub(crate) fn verify_fixture(path: &Path, bytes: &[u8]) -> Result<String, String
         let var = Dir::open(&path.join("var")).map_err(io_error)?;
         let flash = Dir::open(&path.join("root/.breenix-flash")).map_err(io_error)?;
         let id = std::fs::read_to_string(path.join(GENERATION)).map_err(io_error)?;
-        inventory.verify_booted(&root, &var, &flash, id.trim())
+        let refused = std::fs::read(path.join("run/breenix/etc-refused")).ok();
+        inventory.verify_booted(&root, &var, &flash, id.trim(), refused)
     } else {
         inventory.verify(&root)
     }

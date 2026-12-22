@@ -31,6 +31,14 @@ def smb_gui_selection(mode, suite, case=None):
             and (case is None or case.split('/')[0] == 'guskit'))
 
 
+def init_desktop_selection(mode, suite, case=None):
+    """init runs the GUI suite under its service supervisor, as for the whole suite, when the
+    selection reaches a category that needs those services: Gus Kit's boot-mounted shares, or
+    Preferences' time service (its network time cases stop and restart it)."""
+    return (mode == 'suite' and 'gui-apps' in (suite or '').split(',')
+            and (case is None or case.split('/')[0] in ('guskit', 'preferences')))
+
+
 def require_e2fsprogs(*commands):
     """Resolve PATH, Linux sbin and Homebrew's keg before doing any staging."""
     found = []
@@ -392,6 +400,8 @@ def stage_root(image, mode, suite, site, writer=None, install=None, hasher=None,
                     'rm /etc/breenix/desktop-suite',
                     'rm /etc/shares', 'rmdir /mnt/guskit-rw', 'rmdir /mnt/guskit-ro']
         smb_files = {}
+        if init_desktop_selection(mode, suite, case):
+            files['desktop-suite'] = 'gui-apps\n'
         smb_dirs = ('/mnt/guskit-rw', '/mnt/guskit-ro') if smb_gui_selection(mode, suite, case) else ()
         if smb_dirs or (mode == 'suite' and 'network-shares' in suite.split(',')):
             if smb_config is None:
@@ -411,7 +421,6 @@ def stage_root(image, mode, suite, site, writer=None, install=None, hasher=None,
             smb_files = {'/etc/breenix/smb-test.cred': (f'username={user}\npassword={password}\n', '0600'),
                          '/etc/breenix/smb-test-server': (f'{host} {port}\n', '0600')}
             if smb_dirs:
-                files['desktop-suite'] = 'gui-apps\n'
                 smb_files['/etc/shares'] = (''.join(
                     f'//{host}/{share} /mnt/guskit-{share} smb credfile=/etc/breenix/smb-test.cred,port={port}\n'
                     for share in ('rw', 'ro')), '0644')
