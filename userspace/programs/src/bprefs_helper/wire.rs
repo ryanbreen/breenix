@@ -30,6 +30,14 @@ pub enum Op {
     RemoveUser,
     /// Make an account an administrator or not: [password, login, "0" or "1"].
     SetAdmin,
+    /// Configure an interface: [password, interface, "dhcp" or "static",
+    /// address, netmask, gateway]; the last three are empty for DHCP, and the
+    /// gateway may be empty for a static address.
+    Interface,
+    /// Set the name servers: [password, addresses separated by spaces].
+    Dns,
+    /// Set the host name: [password, name].
+    Hostname,
 }
 
 impl Op {
@@ -40,6 +48,9 @@ impl Op {
             Op::AddUser => "add-user",
             Op::RemoveUser => "remove-user",
             Op::SetAdmin => "set-admin",
+            Op::Interface => "interface",
+            Op::Dns => "dns",
+            Op::Hostname => "hostname",
         }
     }
     /// How many fields the operation takes, the caller's password included.
@@ -50,10 +61,14 @@ impl Op {
             Op::AddUser => 5,
             Op::RemoveUser => 2,
             Op::SetAdmin => 3,
+            Op::Interface => 6,
+            Op::Dns => 2,
+            Op::Hostname => 2,
         }
     }
     /// Whether only an administrator may ask for it. Changing your own
-    /// password is open to each account.
+    /// password is open to each account; the network settings, like the
+    /// other accounts, are an administrator's.
     pub fn needs_admin(self) -> bool {
         self != Op::Password
     }

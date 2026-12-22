@@ -564,6 +564,7 @@ pub fn sys_clone_thread(
     child_process.limits = parent.limits.clone();
     child_process.cred = parent.cred.clone();
     child_process.nice = parent.nice;
+    child_process.oom_score_adj = parent.oom_score_adj;
     child_process.signals.thread.usage.niced.store(child_process.nice > 0, core::sync::atomic::Ordering::Relaxed);
     // The creator's scheduling policy, which sched_setscheduler keeps in step
     // with the scheduler's copy. Under SCHED_RESET_ON_FORK a new thread does

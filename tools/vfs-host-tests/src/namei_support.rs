@@ -42,6 +42,7 @@ pub mod procfs {
         pub fn lookup(_: &str) -> Option<Node> { None }
     }
     pub fn sysctl_attrs(_: &str) -> Option<crate::attrs::InodeAttrs> { None }
+    pub fn oom_score_adj_attrs(_: &str) -> Option<crate::attrs::InodeAttrs> { None }
     include!(concat!(env!("OUT_DIR"), "/file_entry.rs"));
     pub struct ProcEntry {
         pub entry_type: Node,

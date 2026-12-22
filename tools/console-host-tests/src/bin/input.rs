@@ -33,6 +33,10 @@ mod syscall {
         pub const EINVAL: i32 = 22;
         pub const EPERM: i32 = 1;
     }
+    pub mod reboot {
+        // keys.rs notes a Ctrl-Alt-Delete press here; the check counts them.
+        pub fn ctrl_alt_del_pressed() { crate::CAD_PRESSES.fetch_add(1, crate::Ordering::Relaxed); }
+    }
     pub mod userptr {
         // Host callers supply live wire objects or a null fault probe.
         pub fn copy_from_user<T: Copy>(p: *const T) -> Result<T, u64> {
@@ -85,6 +89,7 @@ static REFUSE_ONCE: AtomicBool = AtomicBool::new(false);
 static ACCEPT: AtomicBool = AtomicBool::new(true);
 static FG: AtomicUsize = AtomicUsize::new(1);
 static GRAPHICS: AtomicBool = AtomicBool::new(false);
+static CAD_PRESSES: AtomicUsize = AtomicUsize::new(0);
 fn received(want: &[u8]) { assert_eq!(BYTES.lock().unwrap().drain(..).collect::<Vec<_>>(), want); }
 fn main() {
     use input::{Device::UsbBootKeyboard as Usb, report_key as key};
@@ -167,6 +172,18 @@ fn main() {
     ACCEPT.store(false, Ordering::Relaxed);
     assert_eq!(key(a, KEY_A, PRESS), 0);
     received(b"");
+
+    // K61: Ctrl-Alt-Delete on a text terminal is noted once, sends no bytes, and its repeat stays consumed.
+    GRAPHICS.store(false, Ordering::Relaxed);
+    key(a, KEY_LEFTCTRL, PRESS);
+    key(a, KEY_LEFTALT, PRESS);
+    key(a, KEY_DELETE, PRESS);
+    key(a, KEY_DELETE, REPEAT);
+    key(a, KEY_DELETE, RELEASE);
+    key(a, KEY_LEFTALT, RELEASE);
+    key(a, KEY_LEFTCTRL, RELEASE);
+    received(b"");
+    assert_eq!(CAD_PRESSES.load(Ordering::Relaxed), 1);
 
     // A refused discipline retains the byte and its source for exactly one later admission.
     let mut pending = keyboard_input::PendingInput::new();

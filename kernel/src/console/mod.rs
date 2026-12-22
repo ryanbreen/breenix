@@ -1033,6 +1033,7 @@ fn render_thread(display: &'static Display, attached: Attached) {
         // A switch a key asked for, then switch deadlines, whichever owner draws.
         at.at(Site::Switch);
         vt::take_key_switch();
+        crate::syscall::reboot::take_ctrl_alt_del();
         at.at(Site::Tick);
         vt::tick();
         at.at(Site::Render);

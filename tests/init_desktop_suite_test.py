@@ -117,6 +117,7 @@ macro_rules! print { ($($arg:tt)*) => {{
 macro_rules! println { ($($arg:tt)*) => { print!("{}\n", format!($($arg)*)) } }
 fn run_boot_checks() { event("checks"); }
 fn reconcile_machine_state() { event("state"); }
+mod init_network { pub fn apply_saved_settings() -> bool { super::event("network"); true } }
 fn run_boot_script() -> Option<i32> { event("script"); None }
 fn finish_boot_checks() { event("finish"); }
 pub fn start_bounce() { panic!("suite must not launch an ambient desktop app") }
@@ -131,6 +132,9 @@ pub mod std {
  pub use ::std::path;
  pub mod env {
   pub fn args() -> ::std::vec::IntoIter<String> { crate::ARGS.lock().unwrap().clone().into_iter() }
+  pub fn args_os() -> ::std::vec::IntoIter<::std::ffi::OsString> {
+   args().map(::std::ffi::OsString::from).collect::<Vec<_>>().into_iter()
+  }
  }
  pub mod os { pub mod unix { pub mod process {
   pub trait CommandExt { fn exec(&mut self) -> String; }
@@ -176,12 +180,26 @@ pub mod std {
    pub fn spawn(&mut self) -> Result<Child, String> { crate::event("spawn"); Ok(Child) }
   }
   impl Child { pub fn id(&self) -> u32 { 9 } }
+  // The lifecycle runs as PID 1, so the client branch and its exit never run.
+  pub fn id() -> u32 { 1 }
+  pub fn exit(_: i32) -> ! { panic!("unexpected exit") }
+  #[derive(PartialEq)]
+  pub struct ExitCode(u8);
+  impl ExitCode { pub const SUCCESS: ExitCode = ExitCode(0); }
  }
+}
+pub mod bu_initctl {
+ pub fn main(_: impl Iterator<Item = ::std::ffi::OsString>) -> crate::std::process::ExitCode { panic!("unexpected client") }
+ pub struct Records;
+ impl Records { pub fn boot(&self) -> Result<(), String> { Ok(()) } }
+ pub fn records() -> Records { Records }
 }
 pub mod breenix_suite { pub use crate::libbreenix::suite; }
 pub mod libbreenix {
  pub mod etc_reconcile {
-  pub fn prepare(_: &::std::path::Path) -> Result<Vec<String>, String> { crate::event("prepare"); Ok(vec![]) }
+  pub struct Report { pub conflicts: Vec<String> }
+  impl Report { pub fn restored_line(&self) -> Option<String> { None } }
+  pub fn prepare(_: &::std::path::Path) -> Result<Report, String> { crate::event("prepare"); Ok(Report { conflicts: vec![] }) }
  }
  pub mod time {
   pub struct Stamp { pub tv_sec: u64, pub tv_nsec: u64 }
@@ -264,14 +282,14 @@ fn run(mode: &str, ids: &[&str], entry: fn()) -> Vec<String> {
 fn check_orderings(entry: fn()) {
  let mut mismatches = Vec::new();
  for (mode, ids, expected) in [
-  ("suite", vec!["gui-apps", "time", "files-io"], vec!["prepare", "boot-id", "checks", "state", "script",
+  ("suite", vec!["gui-apps", "time", "files-io"], vec!["prepare", "boot-id", "checks", "state", "network", "script",
    "owner-begin", "shares-config", "load", "tick", "finish", "tick", "member", "spawn", "supervise", "supervise",
    "stop", "SUITE_SEQUENCE READY gui-apps", "hand-off-pid1"]),
   ("sequence", vec!["time", "gui-apps", "files-io"], vec!["owner-reset", "shares-config", "boot-id", "load", "tick", "tick",
    "member", "spawn", "supervise", "supervise", "stop", "SUITE_SEQUENCE READY gui-apps", "hand-off-pid1"]),
   ("sequence", vec!["time", "gui-apps"], vec!["owner-reset", "shares-config", "load", "tick", "tick", "member", "spawn",
    "supervise", "supervise", "stop", "SUITE_SEQUENCE READY gui-apps", "done", "poweroff"]),
-  ("suite", vec![], vec!["prepare", "boot-id", "checks", "state", "script", "load", "tick", "finish",
+  ("suite", vec![], vec!["prepare", "boot-id", "checks", "state", "network", "script", "load", "tick", "finish",
    "tick", "spawn", "supervise", "supervise", "SUITE_SEQUENCE READY gui-apps", "poweroff"]),
  ] {
   let actual = run(mode, &ids, entry);
