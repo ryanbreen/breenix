@@ -232,6 +232,11 @@ pub struct Theme {
     pub text_active: Color,
     pub border: Color,
     pub focus_ring: Color,
+    /// The focus ring's width, and the gap between it and the control it rings, in logical
+    /// units. The gap shows what is behind the control, so the ring reads on any fill, the
+    /// accent's included (widget::group::draw_focus_ring).
+    pub focus_width: i32,
+    pub focus_gap: i32,
     pub panel_bg: Color,
     /// The line between two tabs.
     pub separator: Color,
@@ -294,6 +299,8 @@ static CURRENT: Theme = Theme {
     text_active: Color::WHITE,
     border: Color::rgb(88, 94, 113),
     focus_ring: Color::rgb(70, 130, 220),
+    focus_width: 1,
+    focus_gap: 1,
     panel_bg: Color::rgb(36, 39, 49),
     separator: Color::rgb(56, 60, 74),
     scroll_track: Color::rgb(40, 42, 48),
@@ -474,6 +481,8 @@ static FIXTURE: Theme = Theme {
     text_active: Color::rgb(0, 32, 64),
     border: Color::rgb(160, 0, 255),
     focus_ring: Color::rgb(0, 255, 255),
+    focus_width: 2,
+    focus_gap: 1,
     panel_bg: Color::rgb(0, 0, 96),
     separator: Color::rgb(255, 64, 64),
     scroll_track: Color::rgb(64, 0, 32),
@@ -586,6 +595,8 @@ static ALT: Theme = Theme {
     text_active: Color::rgb(255, 250, 240),
     border: Color::rgb(150, 138, 116),
     focus_ring: Color::rgb(20, 110, 150),
+    focus_width: 2,
+    focus_gap: 1,
     panel_bg: Color::rgb(240, 235, 225),
     separator: Color::rgb(176, 168, 150),
     scroll_track: Color::rgb(226, 220, 208),

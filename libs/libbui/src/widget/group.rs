@@ -99,3 +99,34 @@ pub fn draw_badge_back(fb: &mut FrameBuf, rect: &Rect, kind: BadgeKind, theme: &
     let (back, _) = badge_colors(kind, theme);
     drawing::rounded_rect(fb, rect.x, rect.y, rect.w, rect.h, rect.h / 2, back);
 }
+
+/// The focus ring round a focused control: `width` logical units of `color`, standing `gap`
+/// units outside the control's edge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FocusRing {
+    pub gap: i32,
+    pub width: i32,
+    pub color: Color,
+}
+
+/// The look's focus ring.
+pub fn focus_ring(theme: &Theme) -> FocusRing {
+    FocusRing { gap: theme.focus_gap, width: theme.focus_width, color: theme.focus_ring }
+}
+
+/// Draw the look's focus ring round a rounded control at `rect` in device pixels with corner
+/// `radius`, `scale` device pixels to the logical unit, its gap in `backdrop`, the colour
+/// behind the control. Draw the control over it afterwards.
+pub fn draw_focus_ring(fb: &mut FrameBuf, rect: &Rect, radius: i32, scale: i32, backdrop: Color, theme: &Theme) {
+    let ring = focus_ring(theme);
+    let (gap, out) = (ring.gap * scale, (ring.gap + ring.width) * scale);
+    libgfx::smooth::rounded_rect(fb, rect.x - out, rect.y - out, rect.w + 2 * out, rect.h + 2 * out, radius + out, ring.color);
+    libgfx::smooth::rounded_rect(fb, rect.x - gap, rect.y - gap, rect.w + 2 * gap, rect.h + 2 * gap, radius + gap, backdrop);
+}
+
+/// Whether `ring` reads round a control filled with `fill` on `backdrop`: it differs from the
+/// backdrop it is drawn on, and it either stands apart from the control or differs from its
+/// fill.
+pub fn focus_ring_reads(ring: FocusRing, fill: Color, backdrop: Color) -> bool {
+    ring.width > 0 && ring.color != backdrop && (ring.gap > 0 || ring.color != fill)
+}

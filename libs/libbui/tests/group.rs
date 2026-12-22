@@ -1,6 +1,6 @@
 use libbui::theme::Hue;
-use libbui::widget::group::{avatar_hue, initials, row_rect};
-use libbui::Rect;
+use libbui::widget::group::{avatar_hue, focus_ring, focus_ring_reads, initials, row_rect};
+use libbui::{Rect, Theme};
 
 /// Initials take the first letters of a full name's first two words, upper-cased, and fall
 /// back to the login's first letter when the full name has no letters.
@@ -27,4 +27,20 @@ fn avatars_keep_their_colour_and_rows_stack() {
     let card = Rect { x: 10, y: 20, w: 300, h: 104 };
     let row = row_rect(&card, &[40, 32, 32], 2);
     assert_eq!((row.x, row.y, row.w, row.h), (10, 92, 300, 32));
+}
+
+/// Ruling DEV-635(2)(e): under each look, the focus ring reads round every fill a control
+/// takes, the accent's included (the product's look makes the accent its focus colour), on the
+/// backdrops controls sit on.
+#[test]
+fn the_focus_ring_reads_on_every_fill() {
+    let looks = [("current", Theme::current()), ("fixture", Theme::fixture()), ("alt", Theme::alt())]; // look-guard:ok: every look's ring must read
+    for (name, t) in looks {
+        let ring = focus_ring(&t);
+        for fill in [t.accent, t.widget_bg, t.panel_bg, t.group.back] {
+            for backdrop in [t.panel_bg, t.group.back] {
+                assert!(focus_ring_reads(ring, fill, backdrop), "{name}: {ring:?} on {fill:?} over {backdrop:?}");
+            }
+        }
+    }
 }

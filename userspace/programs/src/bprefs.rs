@@ -206,12 +206,22 @@ fn fill(fb: &mut Surface, r: [i32; 4], color: Color) {
     shapes::fill_rect(fb, r[0], r[1], r[2], r[3], color);
 }
 
-/// A control's box: `fill` inside a one-unit hairline of the look's border colour, or of its
-/// accent while the control has the focus, as libbui's widgets draw theirs.
-fn control(fb: &mut Surface, p: &Painter, r: [i32; 4], fill: Color, focused: bool) {
+/// The look's focus ring round a control at `r` that sits on `backdrop`: it stands off the
+/// control by the look's gap, so it reads on any fill (ruling DEV-635(2)(e)).
+fn focus_ring(fb: &mut Surface, p: &Painter, r: [i32; 4], backdrop: Color) {
     let theme = Theme::active();
+    group::draw_focus_ring(fb, &Rect { x: r[0], y: r[1], w: r[2], h: r[3] }, p.px(theme.radius), p.px(1), backdrop, theme);
+}
+
+/// A control's box on `backdrop`: `fill` inside a one-unit hairline of the look's border
+/// colour, ringed by the look's focus ring while the control has the focus.
+fn control(fb: &mut Surface, p: &Painter, r: [i32; 4], fill: Color, (focused, backdrop): (bool, Color)) {
+    let theme = Theme::active();
+    if focused {
+        focus_ring(fb, p, r, backdrop);
+    }
     let (radius, line) = (p.px(theme.radius), p.px(theme.border_width));
-    smooth::rounded_rect(fb, r[0], r[1], r[2], r[3], radius, if focused { theme.focus_ring } else { theme.border });
+    smooth::rounded_rect(fb, r[0], r[1], r[2], r[3], radius, theme.border);
     smooth::rounded_rect(fb, r[0] + line, r[1] + line, r[2] - 2 * line, r[3] - 2 * line, (radius - line).max(0), fill);
 }
 
@@ -226,25 +236,24 @@ fn selection(fb: &mut Surface, p: &Painter, r: Area, focused: bool) {
 }
 
 /// A button whose label is `label_w` device pixels wide, centred in `r`.
-fn button(fb: &mut Surface, text: &mut Text, p: &Painter, r: [i32; 4], (label, label_w): (&str, i32), enabled: bool, focused: bool) {
+fn button(fb: &mut Surface, text: &mut Text, p: &Painter, r: [i32; 4], (label, label_w): (&str, i32), enabled: bool, focused: (bool, Color)) {
     let theme = Theme::active();
     control(fb, p, r, theme.widget_bg, focused);
     let color = if enabled { theme.text_primary } else { theme.text_secondary };
     text.push(label, r[0] + (r[2] - label_w) / 2, r[1] + p.middle(r[3], &p.body), &p.body, color, r);
 }
 
-/// A sheet's default button: the accent's fill and its text, with the focus ring's hairline
-/// while it has the focus.
+/// A sheet's default button on the sheet: the accent's fill and its text, ringed by the
+/// look's focus ring while it has the focus.
 fn default_button(fb: &mut Surface, text: &mut Text, p: &Painter, r: [i32; 4], (label, label_w): (&str, i32), enabled: bool, focused: bool) {
     let theme = Theme::active();
     if !enabled {
-        return button(fb, text, p, r, (label, label_w), false, focused);
+        return button(fb, text, p, r, (label, label_w), false, (focused, theme.group.back));
     }
     if focused {
-        control(fb, p, r, theme.accent, true);
-    } else {
-        smooth::rounded_rect(fb, r[0], r[1], r[2], r[3], p.px(theme.radius), theme.accent);
+        focus_ring(fb, p, r, theme.group.back);
     }
+    smooth::rounded_rect(fb, r[0], r[1], r[2], r[3], p.px(theme.radius), theme.accent);
     text.push(label, r[0] + (r[2] - label_w) / 2, r[1] + p.middle(r[3], &p.body), &p.body, theme.text_active, r);
 }
 
@@ -512,7 +521,7 @@ fn sign_button(fb: &mut Surface, hits: &mut Vec<Hit>, app: &App, p: &Painter, b:
     let theme = Theme::active();
     let enabled = app.disabled(b).is_none();
     let d = p.area(a);
-    control(fb, p, d, theme.widget_bg, app.focus == Focus::Button(b) && app.sheet.is_none());
+    control(fb, p, d, theme.widget_bg, (app.focus == Focus::Button(b) && app.sheet.is_none(), theme.panel_bg));
     let color = if enabled { theme.text_primary } else { theme.text_secondary };
     let (len, w) = (d[2] * 2 / 5, (d[2] / 12).max(p.px(theme.border_width)));
     let (cx, cy) = (d[0] + d[2] / 2, d[1] + d[3] / 2);
@@ -526,7 +535,7 @@ fn sign_button(fb: &mut Surface, hits: &mut Vec<Hit>, app: &App, p: &Painter, b:
 }
 
 /// A button sized to its label with its right edge at logical `right`, centred on row `r`.
-fn row_button(fb: &mut Surface, text: &mut Text, hits: &mut Vec<Hit>, app: &App, p: &Painter, font: &mut Option<CachedFont>, b: Button, r: Area, right: i32) {
+fn row_button(fb: &mut Surface, text: &mut Text, hits: &mut Vec<Hit>, app: &App, p: &Painter, font: &mut Option<CachedFont>, b: Button, r: Area, right: i32, backdrop: Color) {
     let theme = Theme::active();
     let label = button_label(app, b);
     let label_w = measure(font, label, &p.body);
@@ -534,7 +543,7 @@ fn row_button(fb: &mut Surface, text: &mut Text, hits: &mut Vec<Hit>, app: &App,
     let h = theme.control_height;
     let d = p.area([right - w, r[1] + (r[3] - h) / 2, w, h]);
     let enabled = app.available(b);
-    button(fb, text, p, d, (label, label_w), enabled, app.focus == Focus::Button(b) && app.sheet.is_none());
+    button(fb, text, p, d, (label, label_w), enabled, (app.focus == Focus::Button(b) && app.sheet.is_none(), backdrop));
     if enabled {
         hits.push(Hit { target: Target::Control(Focus::Button(b)), rect: d });
     }
@@ -613,7 +622,7 @@ fn users_pane(fb: &mut Surface, text: &mut Text, hits: &mut Vec<Hit>, app: &App,
         let a = p.area([card[0] + g.pad, card[1], card[2] - 2 * g.pad - label_w - sp.m, card[3]]);
         let line = fit(font, &format!("Signed in as {who}, {role}"), &p.body, a[2]);
         text.push(line, a[0], a[1] + p.middle(a[3], &p.body), &p.body, theme.text_primary, a);
-        row_button(fb, text, hits, app, p, font, Button::ChangePassword, card, right);
+        row_button(fb, text, hits, app, p, font, Button::ChangePassword, card, right, g.back);
     }
 
     // The selected account: who it is, then its password and its account type.
@@ -637,7 +646,7 @@ fn users_pane(fb: &mut Surface, text: &mut Text, hits: &mut Vec<Hit>, app: &App,
         let r = row(i + 1);
         let a = p.area(r);
         text.push(label, p.px(r[0] + g.pad), a[1] + p.middle(a[3], &p.body), &p.body, theme.text_primary, a);
-        row_button(fb, text, hits, app, p, font, b, r, right);
+        row_button(fb, text, hits, app, p, font, b, r, right, g.back);
     }
 }
 
@@ -685,7 +694,7 @@ fn network_pane(fb: &mut Surface, text: &mut Text, hits: &mut Vec<Hit>, app: &Ap
     let mut x = l.actions[0];
     for b in [Button::UseDhcp, Button::SetStatic] {
         let w = measure_logical(font, button_label(app, b), &p.body) + 2 * theme.space.l;
-        row_button(fb, text, hits, app, p, font, b, l.actions, x + w);
+        row_button(fb, text, hits, app, p, font, b, l.actions, x + w, theme.panel_bg);
         x += w + theme.space.m;
     }
     let reason = p.area([x + theme.space.s, l.actions[1], (l.actions[0] + l.actions[2] - x - theme.space.s).max(0), l.actions[3]]);
@@ -715,7 +724,7 @@ fn network_pane(fb: &mut Surface, text: &mut Text, hits: &mut Vec<Hit>, app: &Ap
         let value_right = match changer {
             Some(b) => {
                 let w = measure_logical(font, button_label(app, b), &p.body) + 2 * theme.space.l;
-                row_button(fb, text, hits, app, p, font, b, r, right);
+                row_button(fb, text, hits, app, p, font, b, r, right, g.back);
                 p.px(right - w - theme.space.m)
             }
             None => p.px(right),
@@ -764,7 +773,7 @@ fn render(fb: &mut Surface, app: &App, scale: u32, font: &mut Option<CachedFont>
             let label_w = measure(font, "Retry", &p.body);
             let w = measure_logical(font, "Retry", &p.body) + 2 * sp.l;
             let b = p.area([r[0] + r[2] - theme.group.pad - w, r[1] + (r[3] - ch) / 2, w, ch]);
-            button(fb, &mut text, &p, b, ("Retry", label_w), true, app.focus == Focus::Retry && app.sheet.is_none());
+            button(fb, &mut text, &p, b, ("Retry", label_w), true, (app.focus == Focus::Retry && app.sheet.is_none(), theme.group.back));
             hits.push(Hit { target: Target::Control(Focus::Retry), rect: b });
             let a = p.area(r);
             let x = a[0] + p.px(theme.group.pad);
@@ -833,7 +842,7 @@ fn render(fb: &mut Surface, app: &App, scale: u32, font: &mut Option<CachedFont>
         let y = p.px(l.fields[i]);
         let r = [fx, y, field_w, field_h];
         text.push(field.label, x0, y + p.middle(field_h, &p.small), &p.small, theme.text_secondary, s);
-        control(fb, &p, r, theme.panel_bg, app.focus == Focus::Field(i));
+        control(fb, &p, r, theme.panel_bg, (app.focus == Focus::Field(i), theme.group.back));
         let inside = [r[0] + p.px(sp.s), r[1], r[2] - p.px(2 * sp.s), r[3]];
         text.push(field.shown(), r[0] + p.px(sp.m), y + p.middle(field_h, &p.body), &p.body, theme.text_primary, inside);
         if beside == Some(i) {
@@ -845,7 +854,7 @@ fn render(fb: &mut Surface, app: &App, scale: u32, font: &mut Option<CachedFont>
         let y = p.px(check_y);
         let c = p.px(theme.check_size);
         let b = [fx, y + (field_h - c) / 2, c, c];
-        control(fb, &p, b, if admin { theme.accent } else { theme.panel_bg }, app.focus == Focus::Check);
+        control(fb, &p, b, if admin { theme.accent } else { theme.panel_bg }, (app.focus == Focus::Check, theme.group.back));
         if admin {
             // The tick, laid out on a 14-unit box as libbui's check box lays out its own.
             let at = |n: i32| n * c / 14;
@@ -862,7 +871,7 @@ fn render(fb: &mut Surface, app: &App, scale: u32, font: &mut Option<CachedFont>
     let cancel = [s[0] + s[2] - pad - bw, by, bw, field_h];
     let ok = [cancel[0] - p.px(sp.m) - bw, by, bw, field_h];
     default_button(fb, &mut text, &p, ok, (sheet.confirm, ok_w), !sheet.pending, app.focus == Focus::Ok);
-    button(fb, &mut text, &p, cancel, ("Cancel", cancel_w), !sheet.pending, app.focus == Focus::Cancel);
+    button(fb, &mut text, &p, cancel, ("Cancel", cancel_w), !sheet.pending, (app.focus == Focus::Cancel, theme.group.back));
     hits.push(Hit { target: Target::Control(Focus::Ok), rect: ok });
     hits.push(Hit { target: Target::Control(Focus::Cancel), rect: cancel });
     text.finish(fb, font.as_mut());
