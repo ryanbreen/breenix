@@ -368,6 +368,22 @@ fn directory_fsync_obtains_flush_rights_without_changing_the_read_handle() {
     fs.release(handle).unwrap();
 }
 
+/// The kernel checks writes against these owners, so a path that missed the
+/// mount's owner would leave an ordinary user unable to replace that file.
+#[test]
+fn mount_owner_is_reported_by_every_attribute_path() {
+    let root = setup().getattr(ROOT, 0).unwrap();
+    assert_eq!((root.uid, root.gid), (0, 0));
+    let mut fs = setup().owned_by(1000, 1001);
+    let owned = |a: ufs_abi::payload::Attr| (a.uid, a.gid) == (1000, 1001);
+    let dir = fs.lookup(ROOT, "dir", 0).unwrap();
+    assert!(owned(dir));
+    assert!(owned(fs.getattr(ROOT, 0).unwrap()));
+    assert!(owned(fs.mkdir(ROOT, "new", 0).unwrap()));
+    let file = fs.create(ROOT, "drawing.png", smbfs::O_EXCL, 0).unwrap();
+    assert!(owned(file));
+    assert!(owned(fs.setattr(file.node, Some(0), None, 0).unwrap()));
+}
 #[test]
 fn file_operations_preserve_bytes_metadata_and_lifetimes() {
     use smbfs::{O_EXCL, O_RDWR, O_TRUNC};
