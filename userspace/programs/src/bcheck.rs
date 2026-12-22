@@ -11,6 +11,7 @@ use std::time::Duration;
 
 #[path = "bcheck/catalog.rs"] mod catalog;
 #[path = "bcheck/node.rs"] mod node;
+#[path = "bcheck/pointer.rs"] mod pointer;
 #[path = "bcheck/runner.rs"] mod runner;
 #[path = "bcheck/verdict.rs"] mod verdict;
 use runner::Runner;
@@ -24,7 +25,9 @@ use libgfx::surface::Surface;
 use libgfx::ttf_font;
 
 use libbui::Rect;
+use libbui::widget::progress::{Progress, ProgressBar};
 use libbui::widget::scroll_bar::ScrollBar;
+use libbui::widget::Widget;
 
 // ---------------------------------------------------------------------------
 // Test definitions
@@ -147,6 +150,41 @@ fn measure_text(ttf: Option<&mut CachedFont>, text: &str, size: f32, bitmap_scal
     }
 }
 
+struct Totals { total: u32, passed: u32, failed: u32, running: u32 }
+
+impl Totals {
+    fn of(tests: &[TestDef]) -> Self {
+        let count = |status| tests.iter().filter(|t| t.status == status).count() as u32;
+        Self { total: tests.len() as u32, passed: count(TestStatus::Pass), failed: count(TestStatus::Fail),
+            running: count(TestStatus::Running) }
+    }
+    fn completed(&self) -> u32 { self.passed + self.failed }
+}
+
+/// The overall progress bar: libbui's, its segments in the check colours, and "done/total
+/// (percent)" as its detail line.
+fn progress_bar(tests: &[TestDef], layout: &Layout) -> ProgressBar {
+    let t = Totals::of(tests);
+    let colors = &libbui::Theme::active().check;
+    let s = layout.text.scale.max(1) as i32;
+    let rect = Rect::new(layout.content.x / s, layout.bar_y / s, layout.content.w / s, layout.bar_h / s);
+    let pct = if t.total > 0 { t.completed() * 100 / t.total } else { 0 };
+    let mut buf = [0u8; 32];
+    let len = format_progress(&mut buf, t.completed(), t.total, pct);
+    let mut bar = ProgressBar::new(rect).detail(core::str::from_utf8(&buf[..len]).unwrap_or(""));
+    if t.total > 0 {
+        let whole = t.total as f32;
+        // A running test shows at least 4 units of the track.
+        let running = if t.running > 0 { (t.running as f32 / whole).max(4.0 / rect.w.max(1) as f32) } else { 0.0 };
+        bar.set(Progress::Segments(vec![
+            (t.passed as f32 / whole, colors.bar_pass),
+            (t.failed as f32 / whole, colors.bar_fail),
+            (running, colors.bar_run),
+        ]));
+    }
+    bar
+}
+
 fn render(fb: &mut Surface, tests: &[TestDef], scroll_offset: i32, ttf: &mut Option<CachedFont>, font_size: f32) {
     let w = fb.width() as i32;
     let h = fb.height() as i32;
@@ -169,43 +207,11 @@ fn render(fb: &mut Surface, tests: &[TestDef], scroll_offset: i32, ttf: &mut Opt
     draw_text_scaled(&mut text, title, (w - title_w) / 2, content.y, title_size, colors.title, 2 * bitmap_scale);
 
     // Header line
-    shapes::fill_rect(fb, margin, layout.bar_y - px(4), inner_w, px(1), colors.header_rule);
+    shapes::fill_rect(fb, margin, layout.bar_y - px(8), inner_w, px(1), colors.header_rule);
 
-    // Overall progress bar
-    let total = tests.len() as u32;
-    let passed = tests.iter().filter(|t| t.status == TestStatus::Pass).count() as u32;
-    let failed = tests.iter().filter(|t| t.status == TestStatus::Fail).count() as u32;
-    let running = tests.iter().filter(|t| t.status == TestStatus::Running).count() as u32;
-    let completed = passed + failed;
-
-    let bar_w = inner_w as u32;
-    shapes::fill_rect(fb, margin, layout.bar_y, bar_w as i32, layout.bar_h, colors.bar_back);
-
-    if total > 0 {
-        // Pass segment
-        let pass_w = (passed as u32 * bar_w / total) as i32;
-        if pass_w > 0 {
-            shapes::fill_rect(fb, margin, layout.bar_y, pass_w, layout.bar_h, colors.bar_pass);
-        }
-        // Fail segment
-        let fail_w = (failed as u32 * bar_w / total) as i32;
-        if fail_w > 0 {
-            shapes::fill_rect(fb, margin + pass_w, layout.bar_y, fail_w, layout.bar_h, colors.bar_fail);
-        }
-        // Running segment (pulsing indicator)
-        let run_w = (running as u32 * bar_w / total).max(if running > 0 { px(4) as u32 } else { 0 }) as i32;
-        if run_w > 0 {
-            shapes::fill_rect(fb, margin + pass_w + fail_w, layout.bar_y, run_w, layout.bar_h, colors.bar_run);
-        }
-    }
-
-    // Progress text on the bar
-    let pct = if total > 0 { completed * 100 / total } else { 0 };
-    let mut pct_buf = [0u8; 16];
-    let pct_len = format_progress(&mut pct_buf, completed, total, pct);
-    let pct_str = core::str::from_utf8(&pct_buf[..pct_len]).unwrap_or("");
-    let pct_tw = measure_text(ttf.as_mut(), pct_str, font_size, bitmap_scale);
-    draw_text_scaled(&mut text, pct_str, (w - pct_tw) / 2, layout.bar_y + px(4), font_size, colors.text, bitmap_scale);
+    // Overall progress: passed, failed, and running, with the figures below.
+    let totals = Totals::of(tests);
+    progress_bar(tests, &layout).draw(fb, libbui::Theme::active());
 
     // Visible area for test list
     let visible_top = layout.list_y;
@@ -280,7 +286,7 @@ fn render(fb: &mut Surface, tests: &[TestDef], scroll_offset: i32, ttf: &mut Opt
     shapes::fill_rect(fb, margin, footer_y - px(6), inner_w, px(1), colors.header_rule);
 
     let mut footer_buf = [0u8; 48];
-    let footer_len = format_footer(&mut footer_buf, passed, failed, total - completed);
+    let footer_len = format_footer(&mut footer_buf, totals.passed, totals.failed, totals.total - totals.completed());
     let footer_str = core::str::from_utf8(&footer_buf[..footer_len]).unwrap_or("");
     draw_text_scaled(&mut text, footer_str, margin, footer_y, font_size, colors.text, bitmap_scale);
     text.finish(fb, ttf.as_mut());
@@ -333,7 +339,7 @@ fn format_footer(buf: &mut [u8], passed: u32, failed: u32, pending: u32) -> usiz
     i
 }
 
-fn publish_tree(win: &mut Window, tests: &[TestDef], offset: i32) {
+fn publish_tree(win: &mut Window, tests: &[TestDef], offset: i32, bar: &ProgressBar, scale: u32) {
     use breengel::tree::{Flag, Node, Role, Tree};
     let rows: Vec<_> = tests.iter().map(|test| node::Row { name: &test.name, state: match test.status {
         TestStatus::Pending => node::State::Pending,
@@ -342,16 +348,22 @@ fn publish_tree(win: &mut Window, tests: &[TestDef], offset: i32) {
     }}).collect();
     let bounds = [0, 0, i64::from(win.width()), i64::from(win.height())];
     let flags = vec![Flag::Enabled, Flag::Visible];
+    // The bar's bounds are logical; the tree's are the window's device pixels.
+    let s = scale.max(1) as i32;
+    let mut progress = bar.tree_node("progress", Some("rows"), Rect::new(0, 0, win.width() as i32 / s, win.height() as i32 / s));
+    for v in progress.bounds.iter_mut().chain(progress.clip.iter_mut()) { *v *= i64::from(scale); }
     win.set_tree(Tree { root: Node { key: "rows".into(), parent: None, role: Role::List, name: "Rows".into(),
         value: node::rows(&rows, offset), bounds, clip: bounds, flags: flags.clone() }, children: vec![Node {
         key: "totals".into(), parent: Some("rows".into()), role: Role::Status, name: "Totals".into(),
         value: node::totals(&rows), bounds, clip: bounds, flags,
-    }] });
+    }, progress] });
 }
 
 fn frame(win: &mut Window, tests: &[TestDef], offset: i32, ttf: &mut Option<CachedFont>, font_size: f32,
     scroll: Option<(&ScrollBar, &libbui::Theme)>) -> Result<(), libbreenix::error::Error> {
-    publish_tree(win, tests, offset);
+    let scale = win.surface()?.ui_scale();
+    let layout = Layout::new(ttf.as_ref(), font_size, scale, win.width() as i32, win.height() as i32);
+    publish_tree(win, tests, offset, &progress_bar(tests, &layout), scale);
     let fb = win.surface()?;
     render(fb, tests, offset, ttf, font_size);
     if let Some((bar, theme)) = scroll { bar.draw(fb, theme); }
@@ -408,6 +420,7 @@ fn main() {
 
     let mut active: Option<(usize, Runner, u64)> = None;
     let mut closing = false;
+    let mut pointer = pointer::Pointer::default();
     let sleep = libbreenix::types::Timespec { tv_sec: 0, tv_nsec: 50_000_000 };
     loop {
         let mut resize = None;
@@ -421,6 +434,13 @@ fn main() {
                     _ => {},
                 },
                 Event::Scroll { delta_y, .. } => scroll_bar.scroll(delta_y),
+                Event::MouseMove { x, y } => {
+                    scroll_bar.update(&pointer.moved(x, y, ui_scale, delivered.time_ns / 1_000_000));
+                }
+                Event::MouseButton { button: breengel::buttons::LEFT, pressed, x, y } => {
+                    scroll_bar.update(&pointer.left(pressed, x, y, ui_scale, delivered.time_ns / 1_000_000));
+                }
+                Event::PointerCancel => { scroll_bar.update(&pointer.cancel(ui_scale, delivered.time_ns / 1_000_000)); }
                 Event::CloseRequested => closing = true,
                 Event::ResizeRequested { width, height } => resize = Some((width, height)),
                 Event::Resized { width, height } => {

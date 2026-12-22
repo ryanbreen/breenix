@@ -70,7 +70,6 @@ pub mod smooth {
     pub fn rounded_rect(_: &mut Surface, _: i32, _: i32, _: i32, _: i32, _: i32, _: Color) {
         panic!("the CPU raster draws no anti-aliased rounded rectangle");
     }
-<<<<<<< HEAD
     /// Two crossed strokes (menus' check marks and scroll arrows): libgfx::smooth's outline,
     /// through the reference rasterizer, blended inside the clip.
     pub fn cross(fb: &mut Surface, x: i32, y: i32, side: i32, weight: i32, color: Color) {

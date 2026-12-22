@@ -291,14 +291,96 @@ fn the_live_labels_width_holds_across_a_relayout() {
     }
 }
 
+fn report(g: &Gallery) -> String {
+    g.tree().root.value["report"].as_str().unwrap().to_string()
+}
+
+fn bounds(g: &Gallery, key: &str) -> Option<[i32; 4]> {
+    g.tree().children.into_iter().find(|n| n.key == key).map(|n| n.bounds.map(|v| v as i32))
+}
+
+/// The Drag and drop page's live area, scrolled up from its bottom until the first file can
+/// be pressed and part of the second folder (beside the files, 60 units below the first
+/// file's top and 52 tall) lies below the window.
+fn drag_with_folder_below(h: i32) -> (Gallery, [i32; 4]) {
+    let mut g = at_try_it("Drag and drop", WIDTH, h);
+    for _ in 0..40 {
+        if let Some(f) = bounds(&g, "page/try-it/file-1") {
+            if f[1] + 4 < h && f[1] + 112 > h {
+                return (g, f);
+            }
+        }
+        g.wheel(1);
+    }
+    panic!("no scroll leaves the first file in view with the second folder below the window");
+}
+
+#[test]
+fn a_drag_released_below_the_window_cancels_even_over_a_folder_scrolled_out_of_view() {
+    let h = 400;
+    let (mut g, file) = drag_with_folder_below(h);
+    let (x, y) = (file[0] + 10, file[1] + 4);
+    g.pointer(&InputState::from_raw(x, y, 1, 0, 10));
+    // Right to the folders' column, then down past the window's bottom edge, onto the second
+    // folder's place (bwm keeps sending moves to the window the press began in).
+    let folder = (file[0] + 180 + 16 + 20, (file[1] + 100).max(h + 2));
+    g.pointer(&InputState::from_raw(folder.0, folder.1, 1, 1, 20));
+    g.pointer(&InputState::from_raw(folder.0, folder.1, 0, 1, 30));
+    assert_eq!(report(&g), "Cancelled: released outside the area");
+}
+
+#[test]
+fn the_wheel_during_a_drag_scrolls_without_dropping() {
+    let mut g = at_try_it("Drag and drop", WIDTH, 400);
+    let file = bounds(&g, "page/try-it/file-1").expect("first file in view");
+    let (x, y) = (file[0] + 10, file[1] + 10);
+    g.pointer(&InputState::from_raw(x, y, 1, 0, 10));
+    g.pointer(&InputState::from_raw(x + 10, y, 1, 1, 20));
+    assert!(report(&g).starts_with("Dragging"), "{}", report(&g));
+    let scroll = g.scroll();
+    assert!(g.wheel(1));
+    assert!(g.scroll() < scroll);
+    assert!(report(&g).starts_with("Dragging"), "the wheel ended the drag: {}", report(&g));
+    // The drag goes on, and drops where the button is released.
+    let folder = bounds(&g, "page/try-it/folder-1").expect("first folder in view");
+    let (fx, fy) = (folder[0] + folder[2] / 2, folder[1] + folder[3] / 2);
+    g.pointer(&InputState::from_raw(fx, fy, 1, 1, 30));
+    g.pointer(&InputState::from_raw(fx, fy, 0, 1, 40));
+    assert_eq!(report(&g), "Moved Sample notes.txt to Sample folder A");
+}
+
+#[test]
+fn a_click_on_cancel_cancels_where_the_bar_runs_past_the_windows_bottom() {
+    // Window heights, and scrolls down from the page's top, until one leaves Cancel whole in
+    // view with the bar's detail line in the band a focus change would scroll into view.
+    for h in 380..440 {
+        let mut g = Gallery::new(WIDTH, h);
+        g.open(g.page_names().iter().position(|n| *n == "Progress bars").unwrap());
+        let c = g.content();
+        g.pointer(&InputState::from_raw(c.x + c.w / 2, h / 2, 0, 0, 0));
+        for _ in 0..20 {
+            let (Some(bar), Some(cancel)) = (bounds(&g, "page/try-it"), bounds(&g, "page/try-it/cancel")) else {
+                g.wheel(-1);
+                continue;
+            };
+            if cancel[1] >= 16 && cancel[1] + cancel[3] <= h - 16 && bar[1] + bar[3] > h - 16 {
+                let scroll = g.scroll();
+                click(&mut g, cancel[0] + cancel[2] / 2, cancel[1] + cancel[3] / 2);
+                assert_eq!(report(&g), "Cancelled after 0 of 12", "{h}: the click did not cancel");
+                assert_eq!(g.scroll(), scroll, "{h}: the click scrolled the page");
+                return;
+            }
+            g.wheel(-1);
+        }
+    }
+    panic!("no window height leaves Cancel in view with the bar's detail line near the bottom");
+}
+
 #[test]
 fn the_live_context_menu_opens_on_a_right_click_chooses_and_closes_with_escape() {
     let mut g = at_try_it("Context menus", WIDTH, HEIGHT);
-    let report = |g: &Gallery| g.tree().root.value["report"].as_str().unwrap().to_string();
-    let tree = g.tree();
-    let area = tree.children.iter().find(|n| n.key == "page/try-it").expect("live area");
-    let [x, y, w, h] = area.bounds;
-    let (x, y) = ((x + w / 2) as i32, (y + h / 2) as i32);
+    let area = bounds(&g, "page/try-it").expect("live area");
+    let (x, y) = (area[0] + area[2] / 2, area[1] + area[3] / 2);
     assert!(g.secondary(x, y));
     assert_eq!(g.focus(), Focus::Stop(0));
     // Paste is dimmed until something is copied.

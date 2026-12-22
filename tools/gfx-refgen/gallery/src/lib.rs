@@ -133,6 +133,8 @@ pub mod smooth {
 
 #[path = "../../../../libs/libgfx/src/symbols.rs"]
 pub mod symbols;
+#[path = "../../../../libs/libbui/src/drag.rs"]
+pub mod drag;
 #[path = "../../../../libs/libbui/src/drawing.rs"]
 mod drawing;
 #[path = "../../../../libs/libbui/src/focus.rs"]

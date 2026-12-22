@@ -24,7 +24,12 @@ impl Layout {
         let category_h = text.px(12).max(text.line_h + text.px(2));
         let content = content_rect(Rect::new(0, 0, width, height), scale);
         let bar_y = content.y + 2 * text.line_h + text.px(8);
-        let bar_h = text.px(16).max(text.line_h + text.px(8));
+        // libbui's progress bar with its detail line: the 6-unit track
+        // (`widget::progress::TRACK`), the look's middle space, and a line of its body type
+        // (`text::text_height`).
+        let look = libbui::Theme::active();
+        let line = if look.use_bitmap_font { 16 } else { look.text.body.ceil() as i32 };
+        let bar_h = text.px(6 + look.space.m + line);
         let list_y = bar_y + bar_h + text.px(10);
         // The footer's line ends where the content does.
         let footer_h = text.px(24).max(text.line_h + text.px(4) + content.y);
