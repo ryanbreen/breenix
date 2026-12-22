@@ -31,6 +31,15 @@ pub fn floating_rim(theme: &Theme) -> i32 {
     theme.space.s
 }
 
+/// What a floating panel at `panel` covers, its shadow rim included, which sits a hairline lower
+/// than the panel's sides (`draw_floating`).
+pub fn floating_reach(panel: &Rect, theme: &Theme) -> Rect {
+    let (line, rim) = (theme.border_width, floating_rim(theme));
+    let (x, y) = (panel.x - rim, panel.y.min(panel.y - rim + line));
+    let (right, bottom) = (panel.right() + rim, panel.bottom().max(panel.bottom() + rim + line));
+    Rect::new(x, y, right - x, bottom - y)
+}
+
 /// Draw a panel that floats over a window's content, such as a sheet or a menu: the group's
 /// fill and corners inside a hairline in the look's border colour, standing off what is behind
 /// it on a rim of the look's shadow a hairline lower than its sides. A look with square

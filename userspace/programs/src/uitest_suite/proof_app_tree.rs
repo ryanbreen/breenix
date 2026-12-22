@@ -112,7 +112,7 @@ pub fn menu(tree: &Tree, stage: usize, scale: u32) -> Result<(), String> {
     bounds(
         tree,
         "menu",
-        [0, 0, 640, if stage == 1 { 122 } else { 36 }],
+        [0, 0, 640, if stage == 1 { 124 } else { 36 }],
         scale,
     )?;
     equal(
@@ -132,7 +132,7 @@ pub fn menu(tree: &Tree, stage: usize, scale: u32) -> Result<(), String> {
         bounds(tree, "menu/0", [3, 39, 190, 80], scale)?;
     }
     // Under the fixture look: a 36-unit bar; the panel 3 below it and 3 in from the side, its
-    // shadow rim to y 122; rows of 36 after 4 of padding; the narrowest panel, 190.
+    // shadow rim, a hairline low, to y 124; rows of 36 after 4 of padding; the narrowest panel, 190.
     for (key, name, value, y) in [("menu/0/0", "Choose", 7, 43), ("menu/0/1", "Reset", 8, 79)] {
         let n = node(tree, key)?;
         equal(

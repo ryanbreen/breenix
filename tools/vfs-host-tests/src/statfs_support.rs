@@ -102,7 +102,8 @@ mod dispatch {
             },
             ufs_abi::payload::MAGIC as u64,
         ));
-        for (path, kind, magic) in [("/dev", "devfs", 0x1373), ("/proc", "procfs", 0x9fa0)] {
+        // statfs(2): devfs, PROC_SUPER_MAGIC, and SYSFS_MAGIC (K69).
+        for (path, kind, magic) in [("/dev", "devfs", 0x1373), ("/proc", "procfs", 0x9fa0), ("/sys", "sysfs", 0x6265_6572)] {
             let id = mount::mount(path, kind);
             mounts.push((path, id, Target::Virtual, magic));
         }
