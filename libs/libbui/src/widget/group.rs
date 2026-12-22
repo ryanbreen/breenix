@@ -1,6 +1,7 @@
 //! Settings-style building blocks on the look (ruling DEV-628): inset groups of rows separated
-//! by hairlines, coloured icon tiles, avatar circles with initials, and badge pills. Geometry is
-//! in logical units; `crate::drawing` scales it to the surface.
+//! by hairlines, coloured icon tiles, avatar circles with initials, badge pills, and a focus
+//! ring. Geometry is in logical units, which `crate::drawing` scales to the surface, except
+//! `draw_focus_ring`'s, which rings a control its caller placed in device pixels.
 
 use alloc::string::String;
 
@@ -57,21 +58,22 @@ pub fn avatar_hue(name: &[u8]) -> Hue {
 }
 
 /// Up to two initials: the first letters of the first two words of `full_name`, or the first
-/// letter of `login` when the full name has no letters. Upper case.
+/// letter of `login` when the full name has no letters. Upper case, and two characters at most
+/// after a letter's upper case grows ("ß" is "SS").
 pub fn initials(full_name: &str, login: &str) -> String {
     let mut out = String::new();
     for word in full_name.split_whitespace() {
         if let Some(c) = word.chars().find(|c| c.is_alphanumeric()) {
             out.extend(c.to_uppercase());
         }
-        if out.chars().count() == 2 { break; }
+        if out.chars().count() >= 2 { break; }
     }
     if out.is_empty() {
         if let Some(c) = login.chars().find(|c| c.is_alphanumeric()) {
             out.extend(c.to_uppercase());
         }
     }
-    out
+    out.chars().take(2).collect()
 }
 
 /// What a badge says about its subject: the accent's kind, or a plain one.

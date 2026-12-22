@@ -12,6 +12,11 @@ fn initials_come_from_the_full_name_or_the_login() {
     assert_eq!(initials("", "ua"), "U");
     assert_eq!(initials("  --  ", "odd"), "O");
     assert_eq!(initials("", ""), "");
+    // DEV-635(2)(f): a letter whose upper case is longer ("ß" is "SS", "ﬃ" is "FFI") still
+    // leaves two initials at most, from the full name and from the login.
+    assert_eq!(initials("A ßeta C", "a"), "AS");
+    assert_eq!(initials("ﬃon", "x"), "FF");
+    assert_eq!(initials("", "ﬃx"), "FF");
 }
 
 /// An account keeps its avatar's colour, 40 accounts spread over at least six colours, and
