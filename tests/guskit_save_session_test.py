@@ -11,7 +11,8 @@ ROOT = Path(__file__).resolve().parents[1]
 class SaveSession(unittest.TestCase):
     def test_both_formats_reopen_in_new_processes_under_one_session(self):
         source = (ROOT / 'userspace/programs/src/guiapps_suite/guskit.rs').read_text()
-        case = item(source, 'pub fn save_open()')
+        # The case leaves each process through the unsaved-changes question's Don't Save.
+        case = item(source, 'pub fn save_open()') + '\n' + item(source, 'pub(super) fn dont_save(').replace('pub(super) ', '')
         # This fixture checks process/session ownership, not semantic-tree values.
         # The guest still evaluates those predicates and exact canvas digests.
         case = re.sub(r'\.wait_node\([^\n]+\)\?;', '.wait_node()?;', case)

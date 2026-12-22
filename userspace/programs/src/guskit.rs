@@ -110,7 +110,7 @@ impl SessionDialog {
     fn nodes(&self, message: &str, window: Rect, scale: i32) -> Vec<breengel::tree::Node> {
         let status = if self.model.status().is_empty() { message } else { self.model.status() };
         let fields: &[&str] = if self.mode == session_dialog::Mode::Join { &["session-address", "session-name"] } else { &["session-name"] };
-        node::dialog(&self.dialog, "session-dialog", fields, serde_json::json!({"status": status}), window, scale)
+        node::dialog(self.dialog.tree_nodes("session-dialog", Some("root"), window), "session-dialog", fields, serde_json::json!({"status": status}), scale)
     }
 }
 /// What the palette's controls show: the tool, the size, the colour, the chosen swatch, the
@@ -461,7 +461,7 @@ fn publish(win: &mut Window, app: &App, menu: &MenuBar, font_size: f32) {
     if app.color_open { children.push(node::hue(l.hue.as_tree_rect())); children.push(node::sv(l.sv.as_tree_rect())); }
     if app.picker.is_some() { children.push(Node { key: if app.save_as { "save-as" } else { "open" }.into(), parent: Some("root".into()), role: Role::Dialog, name: if app.save_as { "Save As" } else { "Open" }.into(), value: serde_json::json!({"directory":app.directory.to_string_lossy()}), bounds: l.picker.as_tree_rect(), clip: l.picker.as_tree_rect(), flags: vec![Flag::Enabled, Flag::Visible] }); }
     if let Some(dialog) = &app.session_dialog { children.extend(dialog.nodes(&app.message, app.logical_window(), l.scale)); }
-    if let Some(q) = app.confirm.as_ref().filter(|q| q.shown()) { children.extend(node::dialog(&q.dialog, "confirm", &[], serde_json::json!({"error": q.dialog.error()}), app.logical_window(), l.scale)); }
+    if let Some(q) = app.confirm.as_ref().filter(|q| q.shown()) { children.extend(node::dialog(q.dialog.tree_nodes("confirm", Some("root"), app.logical_window()), "confirm", &[], serde_json::json!({"error": q.dialog.error()}), l.scale)); }
     win.set_tree(Tree { root: Node { key: "root".into(), parent: None, role: Role::Window, name: app.session.as_ref().map_or_else(||"Gus Kit".into(),|s|format!("Gus Kit ({})",s.core.model.name)), value: serde_json::Value::Null, bounds, clip: bounds, flags: vec![Flag::Enabled, Flag::Visible] }, children });
 }
 fn handle(app: &mut App, menu: &mut MenuBar, delivered: &breengel::Delivered) -> Handled {

@@ -69,10 +69,10 @@ mod session_dialog {pub enum Mode {Host,Join}}
 impl SessionDialog {fn new(_:session_dialog::Mode,_:())->Self {Self}}
 mod unsaved {pub enum Pending {Quit,New,Open}}
 const NEW:u16=1; const QUIT:u16=2; const UNDO:u16=3; const REDO:u16=4; const OPEN:u16=5; const SAVE:u16=6; const SAVE_AS:u16=7;
-struct App { quit:bool,file_io:file_io::State,session:Option<Session>,session_dialog:Option<SessionDialog>,layout:(), width:usize, height:usize, history:History, clean:[u8;32], file:Option<PathBuf>, message:String, stroke:Option<Vec<(i32,i32)>> }
+struct App { quit:bool,file_io:file_io::State,session:Option<Session>,session_dialog:Option<SessionDialog>, width:usize, height:usize, history:History, clean:[u8;32], file:Option<PathBuf>, message:String, stroke:Option<Vec<(i32,i32)>> }
 impl App {
     fn open_picker(&mut self, _:bool) { panic!("not opening picker"); }
-    fn request_quit(&mut self) { panic!("not quitting"); }
+    fn request_quit(&mut self) { self.request(unsaved::Pending::Quit) }
     fn can_start_session(&self)->bool {self.session.is_none()}
     fn logical_window(&self) {}
     // The drawing is clean here, so New does what was asked without the unsaved-changes
@@ -91,7 +91,7 @@ DRAIN
     let original=files::encode("photo.png",&image,8,8).unwrap();
     std::fs::write(&path,&original).unwrap();
     std::fs::write(dir.join("untitled-1.png"),b"keep existing drawing").unwrap();
-    let mut app=App { quit:false,file_io:file_io::State::default(),session:None,session_dialog:None,layout:(),width:8,height:8,clean:image.digest(),history:History::new(image),file:None,message:String::new(),stroke:None };
+    let mut app=App { quit:false,file_io:file_io::State::default(),session:None,session_dialog:None,width:8,height:8,clean:image.digest(),history:History::new(image),file:None,message:String::new(),stroke:None };
     app.open_file(path.clone()); finish_file(&mut app); assert!(app.message.is_empty());
     app.action(NEW);
     let drawn=app.history.canvas().preview(&[(5,5),(7,5)],|c,p|c.pencil(p,[7,8,9]));
@@ -103,6 +103,7 @@ DRAIN
     let (decoded,_)=files::decode("untitled-2.png",&saved,8,8).unwrap();
     assert_eq!(decoded.pixels(),app.history.canvas().pixels());
     assert_eq!(app.message,"Saved");
+    assert!(!app.quit,"New or Save quit Gus Kit");
     std::fs::remove_dir_all(dir).unwrap();
 }
 }
