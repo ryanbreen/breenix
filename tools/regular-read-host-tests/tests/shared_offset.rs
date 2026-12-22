@@ -125,8 +125,7 @@ fn run_fixture(kind: &str, filter: Option<&str>) {
     let mut command = Command::new(&binary);
     match filter {
         Some(filter) => command.arg(filter),
-        // attrs.rs's own tests run in vfs-host-tests.
-        None => command.args(["--skip", "vector_", "--skip", "fs::attrs::"]),
+        None => command.args(["--skip", "vector_"]),
     };
     let status = command.status().unwrap();
     fs::remove_dir_all(&temporary).unwrap();

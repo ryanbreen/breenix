@@ -30,8 +30,7 @@ fn a_close_during_pwrite_keeps_write_access_until_the_write_returns() {
         .status()
         .unwrap();
     assert!(compiled.success(), "could not compile {}", source.display());
-    // attrs.rs's own tests run in vfs-host-tests.
-    let status = Command::new(&binary).args(["--skip", "fs::attrs::"]).status().unwrap();
+    let status = Command::new(&binary).status().unwrap();
     fs::remove_dir_all(&temporary).unwrap();
     assert!(status.success(), "the fixed interleaving failed");
 }

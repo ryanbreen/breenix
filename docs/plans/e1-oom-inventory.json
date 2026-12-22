@@ -698,7 +698,7 @@
   {
    "file": "kernel/src/drivers/xhci/mod.rs",
    "owner": "E1-19",
-   "error": "the enumeration fails (\"USB configuration inventory\"); the slot is reclaimed and the port retried",
+   "error": "the enumeration fails (\"USB configuration inventory\"); the port is reset and retried only when the slot is reclaimed, the device is still connected, and the reset budget remains",
    "rollback": "before the device joins the controller's device list",
    "functions": [
     "Controller::address_and_describe"
@@ -2029,11 +2029,34 @@
    "error": "ENOMEM on a /proc/bus read or listing",
    "rollback": "before the read consumes its source",
    "functions": [
-    "Node::read",
     "list"
    ],
    "status": "converted",
-   "reason": "#3891: Node::read reserves the 64- or 256-byte configuration header before the per-dword extends; list reserves one slot before each pushed name, which render formats fallibly."
+   "reason": "#3891: list reserves one slot before each pushed name, which render formats fallibly."
+  },
+  {
+   "file": "kernel/src/fs/procfs/bus.rs",
+   "owner": "E1-20",
+   "error": "ENOMEM on a /proc/bus/pci configuration read",
+   "rollback": "before the first configuration dword is read",
+   "functions": [
+    "Node::read"
+   ],
+   "site": "raw.extend_from_slice( &pci::pci_read_config_dword(bus, dev, func, offset as u8).to_le_bytes(), )",
+   "status": "converted",
+   "reason": "#3891: the Config arm reserves the 64- or 256-byte configuration header with try_reserve_exact before the per-dword extends, which then stay within it."
+  },
+  {
+   "file": "kernel/src/fs/procfs/bus.rs",
+   "owner": "E1-20",
+   "error": "ENOMEM on a /dev/bus/usb descriptor read",
+   "rollback": "before any descriptor bytes are returned",
+   "functions": [
+    "Node::read"
+   ],
+   "site": "raw.extend_from_slice(&device.raw)",
+   "status": "converted",
+   "reason": "The Descriptors(n) arm copies the device's cached descriptors into a fresh buffer on each read: try_reserve_exact(device.raw.len()) comes first, so a refusal returns ENOMEM before any bytes, and extend_from_slice then stays within the reservation."
   },
   {
    "file": "kernel/src/fs/procfs/holds.rs",
