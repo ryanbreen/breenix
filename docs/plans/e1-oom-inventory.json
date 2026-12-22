@@ -3992,6 +3992,17 @@
    ]
   },
   {
+   "file": "kernel/src/ipc/pipe.rs",
+   "owner": "E1-17",
+   "error": "ENOMEM",
+   "rollback": "before the pipe's ring is replaced: F_SETPIPE_SZ fails and the pipe keeps its ring",
+   "status": "converted",
+   "functions": [
+    "PipeBuffer::try_zeroed_ring"
+   ],
+   "reason": "DEV-618 K45: try_reserve_exact secures the whole ring before resize zero-fills it."
+  },
+  {
    "file": "kernel/src/ipc/shmem/namespace.rs",
    "owner": "E1-17",
    "error": "no allocation: DirentBatch::push appends to a stack batch (`ipc/object.rs`)",
@@ -4806,6 +4817,17 @@
    ],
    "status": "converted",
    "reason": "try_reserve_exact secures the whole datagram before the header and payload extends fill it."
+  },
+  {
+   "file": "kernel/src/process/acct.rs",
+   "owner": "E1-13",
+   "error": "no allocation: Queue::push stores into acct's fixed 256-record array",
+   "rollback": "nothing to undo: a full queue drops the record",
+   "functions": [
+    "note_exit"
+   ],
+   "status": "converted",
+   "reason": "DEV-618 K55: the exit path builds a 64-byte record on the stack and queues it without allocating."
   },
   {
    "file": "kernel/src/process/creation.rs",

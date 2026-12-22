@@ -963,7 +963,7 @@ fn k45_pipe_resize_keeps_data_and_refuses_shrinking_below_it() {
     assert_eq!(pipe.write(&data), Ok(20000));
     assert_eq!(pipe.replace_storage(vec![0; 16384]), Err(vec![0; 16384]));
     assert_eq!(pipe.capacity(), 65536);
-    let old = pipe.replace_storage(vec![0; 32768]).expect("room for 20010 bytes");
+    let old = pipe.replace_storage(pipe::PipeBuffer::try_zeroed_ring(32768).unwrap()).expect("room for 20010 bytes");
     assert_eq!(old.len(), 65536);
     assert_eq!(pipe.capacity(), 32768);
     let mut got = vec![0; 20010];

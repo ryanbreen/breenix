@@ -2736,11 +2736,9 @@ fn fcntl_pipe_size(
     };
     // The new ring is allocated and zeroed before the pipe's lock is taken,
     // and the ring it replaces is freed after the lock is released.
-    let mut storage = alloc::vec::Vec::new();
-    if storage.try_reserve_exact(capacity).is_err() {
+    let Some(storage) = crate::ipc::pipe::PipeBuffer::try_zeroed_ring(capacity) else {
         return SyscallResult::Err(ENOMEM as u64);
-    }
-    storage.resize(capacity, 0);
+    };
     let replaced = pipe.lock().replace_storage(storage);
     match replaced {
         Ok(old) => {

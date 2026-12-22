@@ -348,6 +348,16 @@ impl PipeBuffer {
         self.buffer.len()
     }
 
+    /// A zeroed ring of `capacity` bytes for `replace_storage`, or None when
+    /// it cannot be allocated (fcntl(2) ENOMEM). Call it without this pipe's
+    /// lock held.
+    pub fn try_zeroed_ring(capacity: usize) -> Option<Vec<u8>> {
+        let mut ring = Vec::new();
+        ring.try_reserve_exact(capacity).ok()?;
+        ring.resize(capacity, 0);
+        Some(ring)
+    }
+
     /// fcntl(2) F_SETPIPE_SZ: make zeroed `storage` the ring, keeping the
     /// queued bytes in order, and return the old ring for the caller to free
     /// once it has released this pipe's lock. A ring smaller than the queued
