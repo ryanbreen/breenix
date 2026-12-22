@@ -8,7 +8,6 @@
 //! the image: the hue bar, the saturation and value square, the preset swatches, and the recent
 //! colours, sized from the same grid and kept inside the window's current client, so a resize
 //! lays it out again.
-use super::dimensions::{MIN_HEIGHT, MIN_WIDTH};
 use libbui::{widget::menu_bar::MENU_BAR_HEIGHT, Rect, Theme};
 
 /// The look's grid, in logical units.
@@ -81,10 +80,8 @@ pub struct Layout {
     pub line: i32,
 }
 impl Layout {
-    /// The layout of the smallest client a first window gets.
-    pub fn new(scale: u32) -> Self { Self::for_client(scale, MIN_WIDTH * scale, MIN_HEIGHT * scale) }
     /// The layout of a client of that size in device pixels, in the session's look.
-    pub fn for_client(scale: u32, width: u32, height: u32) -> Self { Self::with_theme(scale, Theme::active(), width, height) }
+    pub fn new(scale: u32, width: u32, height: u32) -> Self { Self::with_theme(scale, Theme::active(), width, height) }
     pub fn with_theme(scale: u32, theme: &Theme, width: u32, height: u32) -> Self {
         let g = Grid::of(theme);
         let (step, gap, row) = (g.step, g.gap, g.row);

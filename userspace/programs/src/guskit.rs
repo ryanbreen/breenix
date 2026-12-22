@@ -124,7 +124,7 @@ impl App {
     fn resize_view(&mut self, width: u32, height: u32) {
         self.window = (width, height);
         // The picker is laid out inside the client, so a resize lays it out again.
-        self.layout = Layout::for_client(self.layout.scale as u32, width, height);
+        self.layout = Layout::new(self.layout.scale as u32, width, height);
         if self.session.is_some() { return; }
         let (width, height) = self.layout.content_size(width, height);
         self.width = self.width.max(width);
@@ -493,7 +493,7 @@ fn main() {
     // is created.
     breengel::look::apply();
     let (window_width, window_height) = dimensions::initial_window(mode.width, mode.height, scale, chrome_room());
-    let layout = Layout::for_client(scale, window_width, window_height);
+    let layout = Layout::new(scale, window_width, window_height);
     let (width,height) = if options.explicit_canvas { (options.width,options.height) }
         else { layout.content_size(window_width,window_height) };
     let next=options.file;
@@ -590,10 +590,13 @@ mod tests {
     use super::*;
     use breengel::{Delivered, Modifiers};
 
+    /// The layout of the smallest client a first window gets.
+    fn smallest(scale: u32) -> Layout { Layout::new(scale, dimensions::MIN_WIDTH * scale, dimensions::MIN_HEIGHT * scale) }
+
     fn canvas_area_app(scale: u32) -> App {
         let options = Options::parse(std::iter::empty()).unwrap();
         let image = Canvas::new(options.width, options.height);
-        App { damage: None, window: (4096, 4096), layout: Layout::new(scale), width:options.width,height:options.height,
+        App { damage: None, window: (4096, 4096), layout: smallest(scale), width:options.width,height:options.height,
             clean:image.digest(),history:History::new(image),tool:0,size:0,hue:0,sat:0,val:0,
             stroke:None,selected_color:None,recent:[[0;3];8],confirm:false,quit:false,color_open:false,file:None,
             message:String::new(),picker:None,directory:PathBuf::from("."),save_as:false,
@@ -725,7 +728,7 @@ mod tests {
                 let (right, foot) = (width * scale as i32, height * scale as i32);
                 app.resize_view(right as u32, foot as u32);
                 let l = app.layout;
-                assert_eq!(l.popover, Layout::for_client(scale, right as u32, foot as u32).popover, "{width}x{height} at {scale}");
+                assert_eq!(l.popover, Layout::new(scale, right as u32, foot as u32).popover, "{width}x{height} at {scale}");
                 let (x, y) = centre(l.well);
                 if !app.color_open { click(&mut app, &mut menu, x, y); }
                 assert!(app.color_open);
@@ -844,7 +847,7 @@ mod tests {
     fn failed_and_ended_joins_allow_another_session_without_losing_the_canvas() {
         for end in [None, Some(libcollab::wire::Message::JoinRefused { reason: b"full".to_vec() }), Some(libcollab::wire::Message::Bye)] {
             let image = Canvas::new(20, 20);
-            let mut app = App { damage: None, window: (4096, 4096), layout: Layout::new(1), width:20,height:20,clean:image.digest(),history:History::new(image),
+            let mut app = App { damage: None, window: (4096, 4096), layout: smallest(1), width:20,height:20,clean:image.digest(),history:History::new(image),
                 tool:0,size:0,hue:0,sat:0,val:0,stroke:None,selected_color:None,recent:[[0;3];8],
                 confirm:false,quit:false,color_open:false,file:None,message:String::new(),picker:None,directory:PathBuf::from("."),save_as:false,palette:None,controls:None,canvas_surface:None,
                 session:Some(collab::session_fixture(collab::Core::join("Peer"))),session_dialog:None,file_io:file_io::State::default() };
@@ -870,7 +873,7 @@ mod tests {
     #[test]
     fn session_dialog_scaled_centres_focus_the_drawn_fields() {
         let image = Canvas::new(200, 120);
-        let mut app = App { damage: None, window: (4096, 4096), layout: Layout::new(2), width:200,height:120,clean:image.digest(),history:History::new(image),
+        let mut app = App { damage: None, window: (4096, 4096), layout: smallest(2), width:200,height:120,clean:image.digest(),history:History::new(image),
             tool:0,size:0,hue:0,sat:0,val:0,stroke:None,selected_color:None,recent:[[0;3];8],
             confirm:false,quit:false,color_open:false,file:None,message:String::new(),picker:None,directory:PathBuf::from("."),save_as:false,palette:None,controls:None,canvas_surface:None,session:None,session_dialog:None,file_io:file_io::State::default() };
         let mut menu = menu();
@@ -890,7 +893,7 @@ mod tests {
     #[test]
     fn session_dialog_inserts_physical_printable_keys_once() {
         let image = Canvas::new(200, 120);
-        let mut app = App { damage: None, window: (4096, 4096), layout: Layout::new(1), width:200,height:120,clean:image.digest(),history:History::new(image),
+        let mut app = App { damage: None, window: (4096, 4096), layout: smallest(1), width:200,height:120,clean:image.digest(),history:History::new(image),
             tool:0,size:0,hue:0,sat:0,val:0,stroke:None,selected_color:None,recent:[[0;3];8],
             confirm:false,quit:false,color_open:false,file:None,message:String::new(),picker:None,directory:PathBuf::from("."),save_as:false,palette:None,controls:None,canvas_surface:None,session:None,session_dialog:None,file_io:file_io::State::default() };
         let mut menu = menu();
@@ -919,7 +922,7 @@ mod tests {
     #[test]
     fn session_dialog_rejects_bad_address_after_tab_and_enter_text() {
         let image = Canvas::new(200, 120);
-        let mut app = App { damage: None, window: (4096, 4096), layout: Layout::new(1), width:200,height:120,clean:image.digest(),history:History::new(image),
+        let mut app = App { damage: None, window: (4096, 4096), layout: smallest(1), width:200,height:120,clean:image.digest(),history:History::new(image),
             tool:0,size:0,hue:0,sat:0,val:0,stroke:None,selected_color:None,recent:[[0;3];8],
             confirm:false,quit:false,color_open:false,file:None,message:String::new(),picker:None,directory:PathBuf::from("."),save_as:false,palette:None,controls:None,canvas_surface:None,session:None,session_dialog:None,file_io:file_io::State::default() };
         let mut menu = menu();
@@ -960,7 +963,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("sub")).unwrap();
         let image = Canvas::new(8, 8);
-        let mut app = App { damage: None, window: (4096, 4096), layout: Layout::new(1), width:8,height:8,clean:image.digest(),history:History::new(image),
+        let mut app = App { damage: None, window: (4096, 4096), layout: smallest(1), width:8,height:8,clean:image.digest(),history:History::new(image),
             tool:0,size:0,hue:0,sat:0,val:0,stroke:None,selected_color:None,recent:[[0;3];8],
             confirm:false,quit:false,color_open:false,file:Some(dir.join("a.png")),message:String::new(),picker:None,directory:PathBuf::from("."),save_as:false,palette:None,controls:None,canvas_surface:None,session:None,session_dialog:None,file_io:file_io::State::default() };
         let mut menu = menu();
@@ -1007,7 +1010,7 @@ mod tests {
     #[test]
     fn passive_events_acknowledge_without_repainting_and_strokes_still_preview() {
         let image = Canvas::new(200, 120);
-        let mut app = App { damage: None, window: (4096, 4096), layout: Layout::new(1), width:200,height:120,clean:image.digest(),history:History::new(image),
+        let mut app = App { damage: None, window: (4096, 4096), layout: smallest(1), width:200,height:120,clean:image.digest(),history:History::new(image),
             tool:0,size:0,hue:0,sat:0,val:0,stroke:None,selected_color:None,recent:[[0;3];8],
             confirm:false,quit:false,color_open:false,file:None,message:String::new(),picker:None,directory:PathBuf::from("."),save_as:false,palette:None,controls:None,canvas_surface:None,session:None,session_dialog:None,file_io:file_io::State::default() };
         let mut menu = menu();
