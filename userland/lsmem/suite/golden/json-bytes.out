@@ -1,0 +1,37 @@
+{
+   "memory": [
+      {
+         "range": "0x0000000000000000-0x0000000007ffffff",
+         "size": 134217728,
+         "state": "online",
+         "removable": false,
+         "block": "0",
+         "node": 0,
+         "zones": "DMA32"
+      },{
+         "range": "0x0000000008000000-0x000000000fffffff",
+         "size": 134217728,
+         "state": "online",
+         "removable": true,
+         "block": "1",
+         "node": 0,
+         "zones": "DMA32/Normal"
+      },{
+         "range": "0x0000000010000000-0x0000000017ffffff",
+         "size": 134217728,
+         "state": "offline",
+         "removable": false,
+         "block": "2",
+         "node": 0,
+         "zones": "Normal/Movable"
+      },{
+         "range": "0x0000000028000000-0x0000000037ffffff",
+         "size": 268435456,
+         "state": "online",
+         "removable": true,
+         "block": "5-6",
+         "node": 1,
+         "zones": "Normal"
+      }
+   ]
+}

@@ -1,0 +1,2 @@
+{prog}: opendir failed: No such file or directory
+{prog}: cannot set access acl on "missing": No such file or directory

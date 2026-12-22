@@ -1,0 +1,1 @@
+{prog}: u::rwx,g::r-x,o::r-x,u:4321 - Invalid argument

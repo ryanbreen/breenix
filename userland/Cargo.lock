@@ -340,6 +340,7 @@ dependencies = [
  "captoinfo",
  "cat",
  "cfdisk",
+ "chacl",
  "chage",
  "chattr",
  "chcon",
@@ -441,6 +442,7 @@ dependencies = [
  "fsck-minix",
  "fsck-msdos",
  "fsck-vfat",
+ "fsfreeze",
  "fstrim",
  "ftp",
  "ftpd",
@@ -449,6 +451,7 @@ dependencies = [
  "gawk",
  "getconf",
  "getent",
+ "getfacl",
  "getfattr",
  "getopt",
  "getsubids",
@@ -476,6 +479,7 @@ dependencies = [
  "host",
  "hostid",
  "hostname",
+ "hugetop",
  "hwclock",
  "iconv",
  "id",
@@ -534,6 +538,7 @@ dependencies = [
  "lsirq",
  "lslocks",
  "lslogins",
+ "lsmem",
  "lsof",
  "lspci",
  "lsusb",
@@ -658,6 +663,8 @@ dependencies = [
  "sed",
  "sendmail",
  "seq",
+ "setarch",
+ "setfacl",
  "setfattr",
  "setfont",
  "setkeycodes",
@@ -822,6 +829,13 @@ dependencies = [
  "bu-diag",
  "bu-sys",
  "bu-time",
+]
+
+[[package]]
+name = "bu-acl"
+version = "0.1.0"
+dependencies = [
+ "bu-sys",
 ]
 
 [[package]]
@@ -1961,6 +1975,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "chacl"
+version = "0.1.0"
+dependencies = [
+ "bu-acl",
+ "bu-diag",
+ "bu-sys",
+]
+
+[[package]]
 name = "chage"
 version = "0.1.1"
 dependencies = [
@@ -2940,6 +2963,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "fsfreeze"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
 name = "fstrim"
 version = "0.1.0"
 dependencies = [
@@ -3029,6 +3061,16 @@ dependencies = [
  "bu-dns",
  "bu-inet",
  "bu-opt",
+]
+
+[[package]]
+name = "getfacl"
+version = "0.1.0"
+dependencies = [
+ "bu-acl",
+ "bu-diag",
+ "bu-opt",
+ "bu-sys",
 ]
 
 [[package]]
@@ -3272,6 +3314,17 @@ dependencies = [
  "bu-opt",
  "bu-sys",
  "libbreenix",
+]
+
+[[package]]
+name = "hugetop"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-screen",
+ "bu-sys",
+ "bu-time",
 ]
 
 [[package]]
@@ -3851,6 +3904,15 @@ name = "lslogins"
 version = "0.1.0"
 dependencies = [
  "bu-shadow",
+]
+
+[[package]]
+name = "lsmem"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-sys",
 ]
 
 [[package]]
@@ -5012,12 +5074,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "setarch"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
 name = "setconsole"
 version = "0.1.5"
 dependencies = [
  "bu-run",
  "bu-sys",
  "bu-vt",
+]
+
+[[package]]
+name = "setfacl"
+version = "0.1.0"
+dependencies = [
+ "bu-acl",
+ "bu-diag",
+ "bu-opt",
+ "bu-sys",
 ]
 
 [[package]]

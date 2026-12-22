@@ -1,0 +1,8 @@
+RANGE                                  SIZE  STATE REMOVABLE BLOCK  ZONES
+0x0000000000000000-0x000000000fffffff  256M online        no   0-1  DMA32
+0x0000000010000000-0x0000000017ffffff  128M online        no     2   None
+0x0000000018000000-0x000000001fffffff  128M online        no     3 Normal
+
+Memory block size:                128M
+Total online memory:              512M
+Total offline memory:               0B

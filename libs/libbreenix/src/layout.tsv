@@ -282,6 +282,13 @@ bin ipmaddr usr/bin 0755 0
 bin arping usr/bin 0755 0
 bin wdctl usr/bin 0755 0
 bin rtcwake usr/bin 0755 0
+bin chacl usr/bin 0755 0
+bin fsfreeze usr/bin 0755 0
+bin getfacl usr/bin 0755 0
+bin hugetop usr/bin 0755 0
+bin lsmem usr/bin 0755 0
+bin setarch usr/bin 0755 0
+bin setfacl usr/bin 0755 0
 bin resize usr/bin 0755 0
 bin script usr/bin 0755 0
 bin scriptreplay usr/bin 0755 0
@@ -616,3 +623,4 @@ links usr/libexec/breenix/bu bu choom pipesz waitpid accton sa lastcomm dump-acc
 links usr/libexec/breenix/bu bu chattr lsattr filefrag fstrim blkdiscard partx addpart delpart resizepart exch
 links usr/libexec/breenix/bu bu mkswap swaplabel getsubids readprofile chcon runcon
 links usr/libexec/breenix/bu bu nameif ipmaddr arping wdctl rtcwake
+links usr/libexec/breenix/bu bu chacl fsfreeze getfacl hugetop lsmem setarch setfacl

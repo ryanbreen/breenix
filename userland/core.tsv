@@ -34,6 +34,7 @@ cal
 captoinfo
 cat
 cfdisk
+chacl
 chage
 chattr
 chcon
@@ -132,6 +133,7 @@ fsck-fat
 fsck-minix
 fsck-msdos
 fsck-vfat
+fsfreeze
 fstrim
 ftp
 ftpd
@@ -140,6 +142,7 @@ fuser
 gawk
 getconf
 getent
+getfacl
 getfattr
 getopt
 getsubids
@@ -167,6 +170,7 @@ hexedit
 host
 hostid
 hostname
+hugetop
 hwclock
 iconv
 id
@@ -221,6 +225,7 @@ lsfd
 lsipc
 lsirq
 lslocks
+lsmem
 lsof
 lspci
 lsusb
@@ -344,6 +349,8 @@ sdiff
 sed
 sendmail
 seq
+setarch
+setfacl
 setfattr
 setfont
 setkeycodes

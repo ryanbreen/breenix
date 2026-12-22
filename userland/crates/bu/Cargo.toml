@@ -514,6 +514,13 @@ readprofile = { path = "../../readprofile" }
 getsubids = { path = "../../getsubids" }
 chcon = { path = "../../chcon" }
 runcon = { path = "../../runcon" }
+setarch = { path = "../../setarch" }
+fsfreeze = { path = "../../fsfreeze" }
+lsmem = { path = "../../lsmem" }
+getfacl = { path = "../../getfacl" }
+setfacl = { path = "../../setfacl" }
+chacl = { path = "../../chacl" }
+hugetop = { path = "../../hugetop" }
 [target.'cfg(target_os = "breenix")'.dependencies]
 fadvise = { path = "../../fadvise" }
 ipcmk = { path = "../../ipcmk" }

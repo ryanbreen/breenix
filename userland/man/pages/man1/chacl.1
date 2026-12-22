@@ -1,0 +1,107 @@
+.TH CHACL 1 "December 2026" Wonderland "User Commands"
+.SH NAME
+chacl \- change or list the access control lists of files
+.SH SYNOPSIS
+.B chacl
+.I acl pathname
+\&...
+.br
+.B chacl \-b
+.I acl dacl pathname
+\&...
+.br
+.B chacl \-d
+.I dacl pathname
+\&...
+.br
+.BR chacl " \-R" | \-D | \-B | \-l
+.I pathname
+\&...
+.br
+.B chacl \-r
+.I acl pathname
+\&...
+.SH DESCRIPTION
+chacl, the IRIX command, sets each
+.IR pathname 's
+access ACL to
+.IR acl ,
+and its default ACL to
+.IR dacl .
+An ACL is comma-separated
+.IB tag : name : perms
+entries, where
+.I tag
+is
+.BR user " (" u ),
+.BR group " (" g ),
+.BR mask " (" m ),
+or
+.BR other " (" o ),
+an empty
+.I name
+means the owner or owning group, and
+.I perms
+are r, w, and x, or dashes. Blanks may surround the entries. An ACL with a
+named user or group needs a mask; chacl refuses an ACL that is not valid
+and names the entry, counted from 0, where the check failed.
+.PP
+chacl writes the whole ACL attribute, so a filesystem or host that keeps no
+ACL refuses every change and every listing.
+.SH OPTIONS
+.TP
+.B \-b
+Set the access ACL and the default ACL.
+.TP
+.B \-d
+Set the default ACL only.
+.TP
+.B \-R
+Remove the access ACL.
+.TP
+.B \-D
+Remove the default ACL.
+.TP
+.B \-B
+Remove both ACLs.
+.TP
+.B \-l
+List each file's name and its ACLs in the short text form, as
+.IB name " [" access ]
+or, for a directory with a default ACL,
+.IB name " [" access / default ].
+.TP
+.B \-r
+Set the ACLs of each directory's files too, the files first. A symbolic
+link named on the command line is followed; one found below it is passed
+over, neither entered nor changed. Each file below it is looked up in the
+directory the walk opened and opened without following a link, and its
+ACLs are written to the file opened, so a link put in the place of a
+directory during the walk does not lead out of the tree. A directory that
+cannot be read, the one named on the command line included, is reported
+and left unchanged, as is a file below it that cannot be opened for
+reading.
+.TP
+.B \-\-help
+Show the help and exit (a Wonderland addition).
+.TP
+.B \-\-version
+Show the version and exit (a Wonderland addition).
+.SH EXIT STATUS
+The number of failures: one for each ACL chacl could not set or remove,
+each file it could not list, and each directory it could not read, so
+.B \-B
+on a missing file returns 2. A usage error or an ACL that is not valid
+returns 1.
+.SH NOTES
+Linux and Breenix keep ACLs in extended attributes; Breenix keeps them on
+BreenFS (Breenix PR #4422) and answers EOPNOTSUPP on its other
+filesystems, as macOS and FreeBSD do everywhere.
+.SH EXAMPLE
+.EX
+chacl u::rwx,g::r-x,o::r-- file
+chacl u::rwx,g::r-x,o::r--,u:bob:r--,m::r-x file
+chacl \-l dir
+.EE
+.SH SEE ALSO
+getfacl(1), setfacl(1), acl(5)
