@@ -1,0 +1,419 @@
+//! The sysfs tree at `/sys` (needs K69 and K70): its names, file modes, and
+//! file contents, from facts the caller supplies, apart from kernel state so
+//! host tests can check them.
+//!
+//! Sources (interface facts):
+//! - statfs(2) and the rust-lang libc crate (`SYSFS_MAGIC`, 0x62656572).
+//! - The kernel's CPU topology administration guide (cputopology): `online`,
+//!   `possible`, `present`, `offline`, and `kernel_max` under
+//!   `/sys/devices/system/cpu`, in the list format cpuset(7) gives ("0-3,5").
+//! - The kernel's memory-hotplug administration guide: `block_size_bytes` and
+//!   each `memoryN` directory's `state`, `online`, `phys_index`,
+//!   `phys_device`, `removable`, and `valid_zones`, where N is the block's
+//!   start address divided by the block size, and `removable` is 1 only
+//!   when the kernel can take memory offline.
+//! - The kernel's hugetlbpage administration guide: the
+//!   `/sys/kernel/mm/hugepages/hugepages-<size>kB` directory and its six
+//!   files, and the meminfo lines.
+//! - proc(5): `HugetlbPages` in `/proc/<pid>/status`.
+//! - Black-box reads of a Linux 6.8 x86_64 host's `/sys` (read-only cat and
+//!   ls): `block_size_bytes` is bare lowercase hexadecimal, `phys_index` is
+//!   eight hexadecimal digits, an empty CPU list is an empty line, cpu0 has
+//!   no `online` file, and the writable files are mode 0644.
+//!
+//! Breenix has no CPU or memory hotplug and no huge-page pool, so the tree
+//! reports that truthfully: the possible CPUs are the present ones, each
+//! memory block reads online and not removable, and the pool is empty. Writes to a
+//! CPU's `online`, a block's `state` and `online`, and the pool files fail
+//! with EOPNOTSUPP (`writable` names them); the file modes still say 0644,
+//! as on a kernel that has those interfaces.
+use alloc::{string::String, vec::Vec};
+use core::fmt::{self, Write};
+
+/// statfs(2) `f_type` for sysfs.
+pub const SYSFS_MAGIC: u64 = 0x6265_6572;
+/// The memory block size, a Breenix choice: the guide leaves it to the
+/// architecture, and 128 MiB divides both architectures' 4 GiB zone limit.
+pub const BLOCK_SIZE: u64 = 128 << 20;
+/// The huge-page size reported: one second-level page-table block with a
+/// 4 KiB granule, 2 MiB on both x86_64 and aarch64.
+pub const HUGE_PAGE_KB: u64 = 2048;
+const HUGE_DIR: &str = "hugepages-2048kB";
+
+/// The zone a piece of RAM is in, as `memory::zone` numbers them.
+pub const ZONE_DMA32: usize = 0;
+pub const ZONE_NORMAL: usize = 1;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CpuList {
+    Online,
+    Possible,
+    Present,
+    Offline,
+    KernelMax,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BlockFile {
+    State,
+    Online,
+    PhysIndex,
+    PhysDevice,
+    Removable,
+    ValidZones,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HugeFile {
+    NrHugepages,
+    NrHugepagesMempolicy,
+    NrOvercommitHugepages,
+    FreeHugepages,
+    ResvHugepages,
+    SurplusHugepages,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Node {
+    Root,
+    Devices,
+    System,
+    Cpu,
+    CpuList(CpuList),
+    CpuDir(u32),
+    CpuOnline(u32),
+    Memory,
+    BlockSize,
+    Block(u64),
+    BlockFile(u64, BlockFile),
+    Kernel,
+    Mm,
+    Hugepages,
+    HugeSize,
+    Huge(HugeFile),
+}
+
+/// What the tree reports, read from the kernel at each call.
+pub trait Facts {
+    /// Whether logical CPU `cpu` is online.
+    fn cpu_online(&self, cpu: u32) -> bool;
+    /// The CPUs the firmware reported, clamped to `cpu_max`.
+    fn cpus_reported(&self) -> u32;
+    /// The CPUs this kernel can address.
+    fn cpu_max(&self) -> u32;
+    /// Each usable RAM range, `[start, end)` in bytes, with its zone.
+    fn ram(&self, each: &mut dyn FnMut(u64, u64, usize));
+}
+
+const CPU_LISTS: [(&str, CpuList); 5] = [
+    ("online", CpuList::Online),
+    ("possible", CpuList::Possible),
+    ("present", CpuList::Present),
+    ("offline", CpuList::Offline),
+    ("kernel_max", CpuList::KernelMax),
+];
+const BLOCK_FILES: [(&str, BlockFile); 6] = [
+    ("state", BlockFile::State),
+    ("online", BlockFile::Online),
+    ("phys_index", BlockFile::PhysIndex),
+    ("phys_device", BlockFile::PhysDevice),
+    ("removable", BlockFile::Removable),
+    ("valid_zones", BlockFile::ValidZones),
+];
+const HUGE_FILES: [(&str, HugeFile); 6] = [
+    ("nr_hugepages", HugeFile::NrHugepages),
+    ("nr_hugepages_mempolicy", HugeFile::NrHugepagesMempolicy),
+    ("nr_overcommit_hugepages", HugeFile::NrOvercommitHugepages),
+    ("free_hugepages", HugeFile::FreeHugepages),
+    ("resv_hugepages", HugeFile::ResvHugepages),
+    ("surplus_hugepages", HugeFile::SurplusHugepages),
+];
+
+/// The CPUs present: those the firmware reported, and at least each online
+/// one. With no hotplug, no other CPU can come online, so these are also
+/// the possible CPUs.
+fn present(facts: &dyn Facts) -> u32 {
+    let online = (0..facts.cpu_max()).rev().find(|&cpu| facts.cpu_online(cpu)).map_or(1, |cpu| cpu + 1);
+    facts.cpus_reported().min(facts.cpu_max()).max(online)
+}
+
+/// A bit per zone (`1 << zone`) that the block at `index` holds RAM in;
+/// 0 for a block without RAM.
+fn block_zones(facts: &dyn Facts, index: u64) -> u8 {
+    let start = index.saturating_mul(BLOCK_SIZE);
+    let end = start.saturating_add(BLOCK_SIZE);
+    let mut zones = 0u8;
+    facts.ram(&mut |from, to, zone| {
+        if from < end && to > start && zone < 8 {
+            zones |= 1 << zone;
+        }
+    });
+    zones
+}
+
+fn number(text: &str) -> Option<u64> {
+    // A canonical decimal, without a sign or a leading 0 digit, so each name is unique.
+    if text.is_empty() || text.len() > 19 || (text.len() > 1 && text.starts_with('0')) {
+        return None;
+    }
+    text.bytes().all(|b| b.is_ascii_digit()).then(|| text.parse().ok()).flatten()
+}
+
+impl Node {
+    pub fn directory(self) -> bool {
+        matches!(
+            self,
+            Self::Root
+                | Self::Devices
+                | Self::System
+                | Self::Cpu
+                | Self::CpuDir(_)
+                | Self::Memory
+                | Self::Block(_)
+                | Self::Kernel
+                | Self::Mm
+                | Self::Hugepages
+                | Self::HugeSize
+        )
+    }
+
+    /// The files a write to would change hotplug or pool state; each such
+    /// write fails with EOPNOTSUPP.
+    pub fn writable(self) -> bool {
+        matches!(
+            self,
+            Self::CpuOnline(_)
+                | Self::BlockFile(_, BlockFile::State | BlockFile::Online)
+                | Self::Huge(HugeFile::NrHugepages | HugeFile::NrHugepagesMempolicy | HugeFile::NrOvercommitHugepages)
+        )
+    }
+
+    /// The mode bits, type included: `/sys` 0555, its directories 0755, the
+    /// writable files 0644 and the rest 0444. Root owns the tree.
+    pub fn mode(self) -> u32 {
+        match self {
+            Self::Root => 0o040555,
+            node if node.directory() => 0o040755,
+            node if node.writable() => 0o100644,
+            _ => 0o100444,
+        }
+    }
+
+    /// Inode numbers, unique within sysfs's own device number.
+    pub fn inode(self) -> u64 {
+        match self {
+            Self::Root => 1,
+            Self::Devices => 2,
+            Self::System => 3,
+            Self::Cpu => 4,
+            Self::Memory => 5,
+            Self::BlockSize => 6,
+            Self::Kernel => 7,
+            Self::Mm => 8,
+            Self::Hugepages => 9,
+            Self::HugeSize => 10,
+            Self::CpuList(list) => 0x100 + list as u64,
+            Self::Huge(file) => 0x200 + file as u64,
+            Self::CpuDir(cpu) => 0x1_0000 + u64::from(cpu) * 2,
+            Self::CpuOnline(cpu) => 0x1_0000 + u64::from(cpu) * 2 + 1,
+            Self::Block(index) => (1 << 32) + index * 8,
+            Self::BlockFile(index, file) => (1 << 32) + index * 8 + 1 + file as u64,
+        }
+    }
+
+    /// The entry `name` in this directory, when it exists now.
+    pub fn child(self, name: &str, facts: &dyn Facts) -> Option<Node> {
+        use Node::*;
+        match (self, name) {
+            (Root, "devices") => Some(Devices),
+            (Root, "kernel") => Some(Kernel),
+            (Devices, "system") => Some(System),
+            (System, "cpu") => Some(Cpu),
+            (System, "memory") => Some(Memory),
+            (Kernel, "mm") => Some(Mm),
+            (Mm, "hugepages") => Some(Hugepages),
+            (Hugepages, HUGE_DIR) => Some(HugeSize),
+            (HugeSize, _) => HUGE_FILES.iter().find(|(n, _)| *n == name).map(|&(_, f)| Huge(f)),
+            (Cpu, _) => {
+                if let Some(&(_, list)) = CPU_LISTS.iter().find(|(n, _)| *n == name) {
+                    return Some(CpuList(list));
+                }
+                let cpu = number(name.strip_prefix("cpu")?)?;
+                (cpu < u64::from(present(facts))).then_some(CpuDir(cpu as u32))
+            }
+            // cpu0 has no online file: it cannot be taken offline.
+            (CpuDir(cpu), "online") if cpu > 0 => Some(CpuOnline(cpu)),
+            (Memory, "block_size_bytes") => Some(BlockSize),
+            (Memory, _) => {
+                let index = number(name.strip_prefix("memory")?)?;
+                (index < u64::MAX / BLOCK_SIZE && block_zones(facts, index) != 0).then_some(Block(index))
+            }
+            (Block(index), _) => BLOCK_FILES.iter().find(|(n, _)| *n == name).map(|&(_, f)| BlockFile(index, f)),
+            _ => None,
+        }
+    }
+
+    /// The names in this directory, in a fixed order; ENOTDIR for a file.
+    pub fn list(self, facts: &dyn Facts) -> Result<Vec<String>, i32> {
+        let mut names = Vec::new();
+        let mut push = |args: fmt::Arguments<'_>| -> Result<(), i32> {
+            let mut name = String::new();
+            name.write_fmt(args).map_err(|_| ENOMEM)?;
+            names.try_reserve(1).map_err(|_| ENOMEM)?;
+            names.push(name);
+            Ok(())
+        };
+        match self {
+            Node::Root => {
+                push(format_args!("devices"))?;
+                push(format_args!("kernel"))?;
+            }
+            Node::Devices => push(format_args!("system"))?,
+            Node::System => {
+                push(format_args!("cpu"))?;
+                push(format_args!("memory"))?;
+            }
+            Node::Kernel => push(format_args!("mm"))?,
+            Node::Mm => push(format_args!("hugepages"))?,
+            Node::Hugepages => push(format_args!("{HUGE_DIR}"))?,
+            Node::HugeSize => {
+                for (name, _) in HUGE_FILES {
+                    push(format_args!("{name}"))?;
+                }
+            }
+            Node::Cpu => {
+                for (name, _) in CPU_LISTS {
+                    push(format_args!("{name}"))?;
+                }
+                for cpu in 0..present(facts) {
+                    push(format_args!("cpu{cpu}"))?;
+                }
+            }
+            Node::CpuDir(cpu) => {
+                if cpu > 0 {
+                    push(format_args!("online"))?;
+                }
+            }
+            Node::Memory => {
+                push(format_args!("block_size_bytes"))?;
+                // The ranges come in ascending order; a block two ranges
+                // share is named once.
+                let mut next = 0u64;
+                let mut failed = Ok(());
+                facts.ram(&mut |from, to, _| {
+                    if to <= from || failed.is_err() {
+                        return;
+                    }
+                    for index in (from / BLOCK_SIZE).max(next)..=(to - 1) / BLOCK_SIZE {
+                        if let Err(error) = push(format_args!("memory{index}")) {
+                            failed = Err(error);
+                            return;
+                        }
+                        next = index + 1;
+                    }
+                });
+                failed?;
+            }
+            Node::Block(_) => {
+                for (name, _) in BLOCK_FILES {
+                    push(format_args!("{name}"))?;
+                }
+            }
+            _ => return Err(ENOTDIR),
+        }
+        Ok(names)
+    }
+
+    /// A file's contents; EISDIR for a directory.
+    pub fn read(self, facts: &dyn Facts, out: &mut dyn Write) -> Result<(), i32> {
+        let line = |out: &mut dyn Write, args: fmt::Arguments<'_>| -> Result<(), i32> {
+            out.write_fmt(args).and_then(|()| out.write_char('\n')).map_err(|_| ENOMEM)
+        };
+        match self {
+            Node::CpuList(CpuList::KernelMax) => line(out, format_args!("{}", facts.cpu_max().saturating_sub(1))),
+            Node::CpuList(list) => {
+                let present = present(facts);
+                let member = |cpu: u32| match list {
+                    CpuList::Online => facts.cpu_online(cpu),
+                    CpuList::Offline => cpu < present && !facts.cpu_online(cpu),
+                    _ => cpu < present,
+                };
+                cpu_list(out, facts.cpu_max(), member)?;
+                line(out, format_args!(""))
+            }
+            Node::CpuOnline(cpu) => line(out, format_args!("{}", u8::from(facts.cpu_online(cpu)))),
+            Node::BlockSize => line(out, format_args!("{BLOCK_SIZE:x}")),
+            Node::BlockFile(index, file) => match file {
+                BlockFile::State => line(out, format_args!("online")),
+                BlockFile::Online => line(out, format_args!("1")),
+                BlockFile::PhysIndex => line(out, format_args!("{index:08x}")),
+                BlockFile::PhysDevice | BlockFile::Removable => line(out, format_args!("0")),
+                BlockFile::ValidZones => {
+                    let zone = match block_zones(facts, index) {
+                        z if z == 1 << ZONE_DMA32 => "DMA32",
+                        z if z == 1 << ZONE_NORMAL => "Normal",
+                        _ => "none",
+                    };
+                    line(out, format_args!("{zone}"))
+                }
+            },
+            Node::Huge(_) => line(out, format_args!("0")),
+            _ => Err(EISDIR),
+        }
+    }
+}
+
+/// `cpus` in the list format: ascending ranges joined by commas, a range of
+/// one CPU written alone.
+fn cpu_list(out: &mut dyn Write, max: u32, member: impl Fn(u32) -> bool) -> Result<(), i32> {
+    let mut first = true;
+    let mut cpu = 0;
+    while cpu < max {
+        if !member(cpu) {
+            cpu += 1;
+            continue;
+        }
+        let start = cpu;
+        while cpu + 1 < max && member(cpu + 1) {
+            cpu += 1;
+        }
+        let comma = if first { "" } else { "," };
+        let written = if start == cpu {
+            write!(out, "{comma}{start}")
+        } else {
+            write!(out, "{comma}{start}-{cpu}")
+        };
+        written.map_err(|_| ENOMEM)?;
+        first = false;
+        cpu += 1;
+    }
+    Ok(())
+}
+
+/// The node `path` names, an absolute path with no `.` or `..` components.
+pub fn lookup(path: &str, facts: &dyn Facts) -> Option<Node> {
+    let rest = path.strip_prefix("/sys")?;
+    if !(rest.is_empty() || rest.starts_with('/')) {
+        return None;
+    }
+    let mut node = Node::Root;
+    for name in rest.split('/').filter(|name| !name.is_empty()) {
+        node = node.child(name, facts)?;
+    }
+    Some(node)
+}
+
+/// The hugetlbpage guide's meminfo lines for an empty pool, each value
+/// ending at column 24 as the other meminfo lines do.
+pub fn meminfo_hugepages(out: &mut dyn Write) -> fmt::Result {
+    for label in ["HugePages_Total:", "HugePages_Free:", "HugePages_Rsvd:", "HugePages_Surp:"] {
+        writeln!(out, "{label:<16}{:>8}", 0)?;
+    }
+    writeln!(out, "{:<16}{HUGE_PAGE_KB:>8} kB", "Hugepagesize:")?;
+    writeln!(out, "{:<16}{:>8} kB", "Hugetlb:", 0)
+}
+
+// errno(3) values, negated as procfs readers return them.
+const ENOMEM: i32 = -12;
+const ENOTDIR: i32 = -20;
+const EISDIR: i32 = -21;

@@ -27,6 +27,7 @@ mod suite_mount;
 mod suite_net_config;
 mod suite_net_raw;
 mod suite_proc_needs;
+mod suite_report_needs;
 mod suite_proc_devices;
 
 static SUITE: Suite = suite(
@@ -120,6 +121,10 @@ static SUITE: Suite = suite(
             case("acct", "acct writes one version 3 record for each process that ends while it is on, naming a session leader's terminal, and only root may turn it on or off", suite_proc_needs::acct_records),
             case("ctrl-alt-del", "reboot CAD_ON and CAD_OFF and /proc/sys/kernel/ctrl-alt-del set one switch only root may change", suite_proc_needs::ctrl_alt_del),
             case("oom-score-adj", "/proc/<pid>/oom_score_adj reads and writes -1000 to 1000, is inherited by fork, and keeps a user above the floor root set (EACCES)", suite_proc_needs::oom_score_adj),
+            case("sysfs-cpu", "/sys is sysfs; its CPU lists agree with /proc/stat, and a write to cpuN/online fails (EOPNOTSUPP)", suite_report_needs::sysfs_cpu),
+            case("sysfs-memory", "Each memory block's sysfs directory reports it online and not removable, the blocks cover MemTotal, and a write to state fails (EOPNOTSUPP)", suite_report_needs::sysfs_memory),
+            case("hugepages", "meminfo, status, and sysfs report an empty huge-page pool; growing it fails (EOPNOTSUPP), and MAP_HUGETLB and SHM_HUGETLB fail (ENOMEM)", suite_report_needs::hugepages),
+            case("no-proc-profile", "There is no /proc/profile (ENOENT), as on a kernel booted without profile=", suite_report_needs::no_proc_profile),
             case("proc-fd-other", "Refuse descriptor and private process access across users", proc_fd_other),
             case("proc-environ-other", "Refuse another user’s initial environment", proc_environ_other),
             case("proc-exe-other-eacces", "A user cannot read another user's /proc/<pid>/exe (EACCES) and may read their own", proc_exe_other),

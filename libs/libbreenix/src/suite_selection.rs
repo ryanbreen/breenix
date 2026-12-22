@@ -58,6 +58,9 @@ pub(crate) fn named(suite: &str, only: Option<&str>) -> Option<&'static [&'stati
             "proc-dev/oom-score-adj",
         ]);
     }
+    if suite == "users" && only == Some("report-needs") {
+        return Some(&["proc-dev/sysfs-cpu", "proc-dev/sysfs-memory", "proc-dev/hugepages", "proc-dev/no-proc-profile"]);
+    }
     if suite == "users" && only == Some("mounts") {
         return Some(&[
             "proc-dev/mount-flags", "proc-dev/mount-remount", "proc-dev/mount-bind",

@@ -55,6 +55,13 @@ pub(super) fn lookup(path: &str) -> Result<(Stat, SyntheticNode), u64> {
             return Ok((st, SyntheticNode::Slave(pair)));
         }
         _ if path == "/dev/bus" || path.starts_with("/dev/bus/") => fill_proc(&mut st, path)?,
+        _ if path == "/sys" || path.starts_with("/sys/") => {
+            let node = procfs::sysfs::lookup(path).ok_or(ENOENT as u64)?;
+            st.st_dev = procfs::sysfs::DEVICE;
+            st.st_ino = node.inode();
+            st.st_mode = node.mode();
+            st.st_nlink = if node.directory() { 2 } else { 1 };
+        }
         _ if path.starts_with("/dev/") => {
             if let Some((ino, target)) = devfs::links::lookup(path) {
                 st.st_dev = 0xffff0002;

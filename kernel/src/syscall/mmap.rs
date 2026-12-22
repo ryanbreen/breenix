@@ -49,6 +49,9 @@ enum MappingSource {
     Shm(Arc<dyn crate::ipc::object::IpcFile>),
 }
 
+/// The rust-lang libc crate's MAP_HUGETLB for x86_64 and aarch64 Linux.
+const MAP_HUGETLB: u32 = 0x4_0000;
+
 /// Syscall 9: mmap - Map memory into process address space
 ///
 /// Arguments:
@@ -69,6 +72,16 @@ pub fn sys_mmap(
     offset: u64,
 ) -> SyscallResult {
     let prot = Protection::from_bits_truncate(prot);
+    // mmap(2) MAP_HUGETLB: Breenix has no huge-page pool (K70 stub), so the
+    // mapping fails with mmap(2)'s ENOMEM, "No memory is available", as on
+    // a kernel whose pool is empty. A length of 0 is still EINVAL.
+    if flags & MAP_HUGETLB != 0 {
+        return SyscallResult::Err(if length == 0 {
+            ErrorCode::InvalidArgument
+        } else {
+            ErrorCode::OutOfMemory
+        } as u64);
+    }
     let flags = MmapFlags::from_bits_truncate(flags);
     let noreplace = flags.contains(MmapFlags::FIXED_NOREPLACE);
     let fixed = noreplace || flags.contains(MmapFlags::FIXED);

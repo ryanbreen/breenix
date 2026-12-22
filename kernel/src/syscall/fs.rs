@@ -1064,13 +1064,16 @@ fn descriptor_stat(source: StatSource<'_>) -> Result<Stat, u64> {
         PtySlave(alloc::sync::Arc<crate::tty::pty::PtyPair>),
         Fifo(alloc::sync::Arc<spin::Mutex<crate::ipc::fifo::FifoEntry>>),
         ProcfsFile {
+            dev: u64,
             inode: u64,
             mode: u32,
             size: i64,
             owner: (u32, u32),
         },
         ProcfsDirectory {
+            dev: u64,
             inode: u64,
+            mode: u32,
             owner: (u32, u32),
         },
         Epoll,
@@ -1132,13 +1135,24 @@ fn descriptor_stat(source: StatSource<'_>) -> Result<Stat, u64> {
                 FdKind::FifoRead(_, _, entry)
                 | FdKind::FifoWrite(_, _, entry)
                 | FdKind::FifoReadWrite(_, _, entry) => FstatKind::Fifo(entry.clone()),
-                FdKind::ProcfsFile { ref content, inode, owner, mode, .. } => FstatKind::ProcfsFile {
+                FdKind::ProcfsFile { ref content, inode, owner, mode, source, .. } => FstatKind::ProcfsFile {
+                    dev: if matches!(source, crate::fs::procfs::ProcEntryType::Sysfs(_)) {
+                        crate::fs::procfs::sysfs::DEVICE
+                    } else {
+                        0xffff0004
+                    },
                     inode: *inode,
                     mode: *mode,
                     size: content.len() as i64,
                     owner: *owner,
                 },
-                FdKind::ProcfsDirectory { inode, owner, .. } => FstatKind::ProcfsDirectory {
+                FdKind::ProcfsDirectory { inode, owner, ref path, .. } => FstatKind::ProcfsDirectory {
+                    dev: if crate::fs::procfs::sysfs::lookup(path).is_some() {
+                        crate::fs::procfs::sysfs::DEVICE
+                    } else {
+                        0xffff0004
+                    },
+                    mode: crate::fs::procfs::sysfs::lookup(path).map_or(0o555, |node| node.mode() & 0o7777),
                     inode: *inode,
                     owner: *owner,
                 },
@@ -1244,18 +1258,18 @@ fn descriptor_stat(source: StatSource<'_>) -> Result<Stat, u64> {
                 return Err(e);
             }
         }
-        FstatKind::ProcfsFile { inode, size, owner, mode } => {
-            stat.st_dev = 0xffff0004;
+        FstatKind::ProcfsFile { dev, inode, size, owner, mode } => {
+            stat.st_dev = dev;
             stat.st_ino = inode;
             stat.st_mode = S_IFREG | mode;
             stat.st_nlink = 1;
             stat.st_size = size;
             (stat.st_uid, stat.st_gid) = owner;
         }
-        FstatKind::ProcfsDirectory { inode, owner } => {
-            stat.st_dev = 0xffff0004;
+        FstatKind::ProcfsDirectory { dev, inode, mode, owner } => {
+            stat.st_dev = dev;
             stat.st_ino = inode;
-            stat.st_mode = S_IFDIR | 0o555;
+            stat.st_mode = S_IFDIR | mode;
             stat.st_nlink = 2;
             stat.st_size = 0;
             (stat.st_uid, stat.st_gid) = owner;
@@ -2375,6 +2389,7 @@ fn access_resolved(
             if let Some(attrs) = crate::fs::procfs::receive_counters_attrs(path)
                 .or_else(|| crate::fs::procfs::sysctl_attrs(path))
                 .or_else(|| crate::fs::procfs::oom_score_adj_attrs(path))
+                .or_else(|| crate::fs::procfs::sysfs::attrs(path))
             {
                 // Root may override DAC but cannot make a constant tunable.
                 return if (mode & 0o2 == 0 || attrs.permissions() & 0o200 != 0) && cred.may(attrs, mode) {
@@ -2460,7 +2475,9 @@ fn handle_procfs_open(path: &str, flags: u32) -> SyscallResult {
     };
 
     if let Some(inode) = directory_inode {
-        if normalized.starts_with("/proc/sys") && flags & (3 | O_TRUNC) != O_RDONLY {
+        if (normalized.starts_with("/proc/sys") || crate::fs::procfs::sysfs::lookup(normalized).is_some())
+            && flags & (3 | O_TRUNC) != O_RDONLY
+        {
             return SyscallResult::Err(super::errno::EISDIR as u64);
         }
         let dir_path = match super::exec::copy_string(normalized) {
@@ -2506,7 +2523,8 @@ fn handle_procfs_open(path: &str, flags: u32) -> SyscallResult {
 
     let attrs = crate::fs::procfs::receive_counters_attrs(normalized)
         .or_else(|| crate::fs::procfs::sysctl_attrs(normalized))
-        .or_else(|| crate::fs::procfs::oom_score_adj_attrs(normalized));
+        .or_else(|| crate::fs::procfs::oom_score_adj_attrs(normalized))
+        .or_else(|| crate::fs::procfs::sysfs::attrs(normalized));
     if let Some(attrs) = attrs {
         let cred = match current_file_credentials() {
             Ok(cred) => cred,
@@ -3469,7 +3487,9 @@ fn handle_procfs_getdents64(
             Ok(entries) => entries,
             Err(_) => return SyscallResult::Err(super::errno::ENOMEM as u64),
         }
-    } else if let Some(entries) = crate::fs::procfs::bus::list(dir_path) {
+    } else if let Some(entries) = crate::fs::procfs::bus::list(dir_path)
+        .or_else(|| crate::fs::procfs::sysfs::list(dir_path))
+    {
         match entries {
             Ok(names) => names,
             Err(e) => return SyscallResult::Err(e.unsigned_abs() as u64),
@@ -4748,6 +4768,9 @@ fn resolved_statfs(resolved: &crate::fs::namei::Resolved<alloc::vec::Vec<u8>>) -
 fn virtual_magic(path: &[u8]) -> u64 {
     if path == b"/proc" || path.starts_with(b"/proc/") {
         0x9fa0
+    } else if path == b"/sys" || path.starts_with(b"/sys/") {
+        // statfs(2) SYSFS_MAGIC, as `procfs::sysfs::SYSFS_MAGIC`.
+        0x6265_6572
     } else if path == b"/dev/pts" || path.starts_with(b"/dev/pts/") {
         0x1cd1
     } else if path == b"/dev/mqueue" || path.starts_with(b"/dev/mqueue/") {
@@ -4835,6 +4858,12 @@ pub fn sys_fstatfs(fd: i32, buf: u64) -> SyscallResult {
                 handle.as_ref().ok_or(5u64)
                     .and_then(|handle| crate::fs::vfs::names::held(handle).map_err(u64::from))
                     .and_then(|(fs, node)| filesystem_statfs(node.mount, fs.as_ref(), mount_flags))
+            }
+            FdKind::ProcfsFile { source: crate::fs::procfs::ProcEntryType::Sysfs(_), .. } => {
+                mounted_virtual_statfs("/sys", crate::fs::procfs::sysfs::SYSFS_MAGIC)
+            }
+            FdKind::ProcfsDirectory { ref path, .. } if crate::fs::procfs::sysfs::lookup(path).is_some() => {
+                mounted_virtual_statfs("/sys", crate::fs::procfs::sysfs::SYSFS_MAGIC)
             }
             FdKind::ProcfsFile { .. } | FdKind::ProcfsDirectory { .. } => {
                 mounted_virtual_statfs("/proc", 0x9fa0)
