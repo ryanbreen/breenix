@@ -8,6 +8,9 @@ fn mount_options_validate_unc_and_options() {
         (&*o.host, &*o.share, &*o.credfile, o.port, o.smb302),
         ("server", "share", "/etc/smb", 10445, true)
     );
+    assert_eq!((o.uid, o.gid), (0, 0));
+    let o = parse_mount_options("//server/share", "credfile=/x,uid=1000,gid=1000").unwrap();
+    assert_eq!((o.uid, o.gid), (1000, 1000));
     for unc in [
         "server/share",
         "//server",
@@ -23,6 +26,11 @@ fn mount_options_validate_unc_and_options() {
         "credfile=/x,port=65536",
         "credfile=/x,port=no",
         "credfile=/x,vers=2.0",
+        "credfile=/x,uid=",
+        "credfile=/x,uid=-1",
+        "credfile=/x,uid=+5",
+        "credfile=/x,gid=4294967296",
+        "credfile=/x,uid=1,uid=2",
         "port=445",
     ] {
         assert!(
