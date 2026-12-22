@@ -35,7 +35,7 @@ class GusKitLayout(unittest.TestCase):
         layout = source('userspace/programs/src/guskit/layout.rs') if 'mod layout;' in app else ''
         code = code.replace('// LAYOUT_MODULE', 'mod dimensions {\n' + source('userspace/programs/src/guskit/dimensions.rs') + '\n}\n' + 'mod layout {\n' + layout + '\n}\nuse layout::Layout;' if layout else '')
         code = code.replace('// APP_LAYOUT_FIELD', 'layout: Layout, damage: Option<Clip>,' if layout else '')
-        code = code.replace('// APP_LAYOUT_INIT', 'layout: Layout::new(scale), damage: None,' if layout else '')
+        code = code.replace('// APP_LAYOUT_INIT', 'layout: Layout::new(scale, 800*scale, 600*scale), damage: None,' if layout else '')
         code = code.replace('// APP_METHODS', '\n'.join(item(app, f'    fn {name}(') for name in (['point', 'press', 'stroke_bounds'] if 'fn stroke_bounds(' in app else ['point', 'press'])))
         code = code.replace('// PRODUCTION', '\n'.join(item(app, f'fn {name}(') for name in ['rgb', 'clip', 'framed', 'stroke', 'icon', 'draw_label', 'render', 'publish']))
         code = code.replace('// LOOK_MODULE', '#[allow(dead_code)] #[path="' + str(ROOT / 'userspace/programs/src/bwm/look.rs') + '"] mod look;')
