@@ -47,6 +47,10 @@ pub struct Gallery {
     cards: Vec<Rect>,
     report: Option<Rect>,
     pointer: (i32, i32),
+    /// Whether the left button is held, and the time of the last pointer event. The wheel's
+    /// move under a still pointer carries them, so a held button is not read as released.
+    held: bool,
+    time_ms: u64,
     hovered_row: Option<usize>,
     height: i32,
 }
@@ -65,6 +69,8 @@ impl Gallery {
             cards: Vec::new(),
             report: None,
             pointer: (-1, -1),
+            held: false,
+            time_ms: 0,
             hovered_row: None,
             height: 0,
         };
@@ -204,7 +210,7 @@ impl Gallery {
         let width = (c.w - 2 * m - BAR_W).clamp(MIN_COLUMN, 760);
         let x = c.x + m + ((c.w - 2 * m - BAR_W - width) / 2).max(0);
         let page = &mut self.pages[self.current];
-        let mut l = Layout::new(theme, x, MARGIN - self.bar.offset(), width);
+        let mut l = Layout::new(theme, x, MARGIN - self.bar.offset(), width, c);
         l.title(page.name(), page.about());
         page.lay(&mut l);
         // The top margin and the page, so the last card can be scrolled into view.
@@ -223,6 +229,7 @@ impl Gallery {
     /// A pointer event in window coordinates. True when the window should be drawn again.
     pub fn pointer(&mut self, input: &InputState) -> bool {
         self.pointer = (input.mouse_x, input.mouse_y);
+        (self.held, self.time_ms) = (input.mouse_down, input.time_ms);
         let mut redraw = false;
         let before = self.side.offset();
         if self.side.update(input) {
@@ -255,7 +262,9 @@ impl Gallery {
         let reply = self.pages[self.current].pointer(input);
         redraw |= reply.redraw;
         if let Some(stop) = reply.pressed {
-            redraw |= self.set_focus(Focus::Stop(stop));
+            // The press landed on the control, so it is in sight. Scrolling it now would move
+            // it from under the release, which then misses it.
+            redraw |= self.set_focus_where(Focus::Stop(stop), false);
         }
         redraw
     }
@@ -280,14 +289,21 @@ impl Gallery {
         self.bar.scroll(steps);
         if self.bar.offset() != before {
             self.lay();
-            // The widgets moved under a still pointer.
-            self.pages[self.current].pointer(&InputState::from_raw(x, y, 0, 0, 0));
+            // The widgets moved under a still pointer, with the button as it is: a held button
+            // stays held, so a drag goes on and a press is not taken for a click.
+            let buttons = u32::from(self.held);
+            self.pages[self.current].pointer(&InputState::from_raw(x, y, buttons, buttons, self.time_ms));
             return true;
         }
         false
     }
 
     fn set_focus(&mut self, focus: Focus) -> bool {
+        self.set_focus_where(focus, true)
+    }
+
+    /// Move the keyboard to `focus`, scrolling the control into sight when `reveal` is true.
+    fn set_focus_where(&mut self, focus: Focus, reveal: bool) -> bool {
         if focus == self.focus {
             return false;
         }
@@ -297,7 +313,9 @@ impl Gallery {
             Focus::Sidebar => None,
         };
         if let Some(r) = self.pages[self.current].focus(stop) {
-            self.reveal(r);
+            if reveal {
+                self.reveal(r);
+            }
         }
         true
     }
@@ -332,7 +350,7 @@ impl Gallery {
         let reply = self.pages[self.current].secondary(x, y);
         let mut redraw = reply.redraw;
         if let Some(stop) = reply.pressed {
-            redraw |= self.set_focus(Focus::Stop(stop));
+            redraw |= self.set_focus_where(Focus::Stop(stop), false);
         }
         redraw
     }
