@@ -268,8 +268,15 @@ fn root_is_an_administrator_without_a_password_field() {
     app.key(Key::Enter);
     let sheet = app.sheet.as_ref().expect("sheet");
     assert!(sheet.fields.is_empty());
-    assert_eq!(app.focus, Focus::Ok);
+    // Removing is destructive: its button is never the default, so Return presses Cancel.
+    assert_eq!(app.focus, Focus::Cancel);
     app.key(Key::Enter);
+    assert!(app.sheet.is_none() && !app.submit, "Return cancels a removal");
+    app.focus = Focus::Button(Button::Remove);
+    app.key(Key::Enter);
+    app.key(Key::Tab);
+    assert_eq!(app.focus, Focus::Ok, "Remove sits right of Cancel");
+    app.key(Key::Space);
     assert!(app.submit);
     let run = app.run().expect("request");
     assert_eq!(run.op, Op::RemoveUser);

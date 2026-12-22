@@ -227,6 +227,17 @@ impl App {
             }
         }
     }
+    /// Once a save the question started has finished, do what was asked, or ask again with the
+    /// reason it failed. A finished save leaves the drawing clean; a failed one leaves it
+    /// dirty with the reason in the status line. Returns whether the question changed.
+    fn settle_question(&mut self) -> bool {
+        let saving = self.confirm.as_ref().is_some_and(|q| q.phase == unsaved::Phase::Saving);
+        if !saving || self.file_busy() { return false; }
+        let failed = self.dirty().then(|| self.message.clone());
+        let step = self.confirm.as_mut().map_or(unsaved::Step::Wait, |q| q.saved(failed.as_deref().map_or(Ok(()), Err)));
+        self.step(step);
+        true
+    }
     /// An answer from whichever dialog is open.
     fn answer(&mut self, event: DialogEvent) {
         if let Some(dialog) = &mut self.session_dialog {
@@ -279,7 +290,7 @@ impl App {
     }
     fn file_busy(&self) -> bool { self.file_io.busy() }
     fn request_file(&mut self, request: file_io::Request) {
-        match self.file_io.queue(request) { Ok(status) => self.message = status.into(), Err(e) => self.apply_file_result(Err(e)) }
+        self.message = match self.file_io.queue(request) { Ok(status) => status.into(), Err(e) => e };
     }
     fn open_file(&mut self, path: PathBuf) { self.request_file(file_io::Request::Open(path)); }
     fn save_to(&mut self, path: PathBuf) {
@@ -294,16 +305,9 @@ impl App {
         self.save_to(path);
     }
     fn start_file_io(&mut self) -> bool {
-        if let Err(e) = self.file_io.start() { self.apply_file_result(Err(e)); true } else { false }
+        if let Err(e) = self.file_io.start() { self.message = e; true } else { false }
     }
     fn apply_file_result(&mut self, result: Result<file_io::Completion, String>) {
-        // A save the unsaved-changes question started does what was asked, or asks again.
-        let saved = match &result {
-            Ok(file_io::Completion::Saved { .. }) => Some(Ok(())),
-            Ok(file_io::Completion::Opened { .. }) => None,
-            Err(e) => Some(Err(e.as_str())),
-        };
-        let step = match (saved, &mut self.confirm) { (Some(saved), Some(q)) => q.saved(saved), _ => unsaved::Step::Wait };
         match result {
             Ok(file_io::Completion::Saved { path, clean }) => { self.clean = clean; self.file = Some(path); self.message = "Saved".into(); }
             Ok(file_io::Completion::Opened { path, mut image, message }) => {
@@ -316,7 +320,6 @@ impl App {
             }
             Err(e) => self.message = e,
         }
-        self.step(step);
     }
     fn poll_file_io(&mut self) -> bool {
         if let Some(result) = self.file_io.poll() { self.apply_file_result(result); true } else { false }
@@ -461,6 +464,11 @@ fn publish(win: &mut Window, app: &App, menu: &MenuBar, font_size: f32) {
     if let Some(q) = app.confirm.as_ref().filter(|q| q.shown()) { children.extend(node::dialog(&q.dialog, "confirm", &[], serde_json::json!({"error": q.dialog.error()}), app.logical_window(), l.scale)); }
     win.set_tree(Tree { root: Node { key: "root".into(), parent: None, role: Role::Window, name: app.session.as_ref().map_or_else(||"Gus Kit".into(),|s|format!("Gus Kit ({})",s.core.model.name)), value: serde_json::Value::Null, bounds, clip: bounds, flags: vec![Flag::Enabled, Flag::Visible] }, children });
 }
+/// The letter on a key, for a shortcut typed with a modifier, which sends no text.
+fn letter_for(keycode: u32) -> Option<u8> {
+    const ROWS: [(u32, &[u8]); 3] = [(16, b"qwertyuiop"), (30, b"asdfghjkl"), (44, b"zxcvbnm")];
+    ROWS.iter().find_map(|&(first, row)| keycode.checked_sub(first).and_then(|i| row.get(i as usize)).copied())
+}
 fn handle(app: &mut App, menu: &mut MenuBar, delivered: &breengel::Delivered) -> Handled {
     if app.file_busy() {
         return match delivered.event {
@@ -479,43 +487,56 @@ fn handle(app: &mut App, menu: &mut MenuBar, delivered: &breengel::Delivered) ->
             if matches!(keycode, 29 | 42 | 54 | 56 | 97 | 100 | 125 | 126) {
                 return Handled::NoChange;
             }
-            if app.session_dialog.is_some() {
-                let key = match keycode { 1 => libbui::Key::Escape, 15 => libbui::Key::Tab, 28 => libbui::Key::Enter, 14 => libbui::Key::Backspace, 111 => libbui::Key::Delete, 105 => libbui::Key::Left, 106 => libbui::Key::Right, 102 => libbui::Key::Home, 107 => libbui::Key::End, _ => libbui::Key::Char };
-                // Printable input arrives separately as Event::Text.
-                let input = libbui::KeyInput { key, shift: modifiers.shift, ctrl: modifiers.ctrl, alt: modifiers.alt, text: "" };
-                let result = app.session_dialog.as_mut().unwrap().key(&input); app.dialog_result(result);
+            if let Some(dialog) = app.dialog_mut() {
+                use libbui::{Key, KeyInput};
+                // Space presses a focused button; in a field it arrives as Event::Text.
+                let space = dialog.focused_button().is_some();
+                let key = match keycode { 1 => Key::Escape, 15 => Key::Tab, 28 | 96 => Key::Enter, 14 => Key::Backspace, 111 => Key::Delete, 105 => Key::Left, 106 => Key::Right, 102 => Key::Home, 107 => Key::End, 57 if space => Key::Space, _ => Key::Char };
+                // Printable input arrives separately as Event::Text; a shortcut letter comes here.
+                let letter = [if modifiers.ctrl { letter_for(keycode).unwrap_or(ascii) } else { 0 }];
+                let text = if letter[0].is_ascii_alphabetic() { core::str::from_utf8(&letter).unwrap_or("") } else { "" };
+                let input = KeyInput { key, shift: modifiers.shift, ctrl: modifiers.ctrl, alt: modifiers.alt, text };
+                let event = dialog.key(&input);
+                app.answer(event);
             } else if app.picker.is_some() {
                 use libbui::{Key, KeyInput};
                 let key = match keycode { 1 => Key::Escape, 15 => Key::Tab, 28 => Key::Enter, 14 => Key::Backspace, 103 => Key::Up, 108 => Key::Down, 104 => Key::PageUp, 109 => Key::PageDown, 102 => Key::Home, 107 => Key::End, _ => Key::Char };
                 let text = if ascii.is_ascii_graphic() || ascii == b' ' { (ascii as char).to_string() } else { String::new() };
                 let input = KeyInput { key, shift: modifiers.shift, ctrl: modifiers.ctrl, alt: modifiers.alt, text: &text };
                 let result = app.picker.as_mut().unwrap().key(&input); app.picker_result(result);
-            } else if app.confirm { if keycode == 1 { app.confirm = false; } else if ascii.eq_ignore_ascii_case(&b'd') { app.quit = true; } }
-            else if app.color_open && keycode == 1 { app.color_open = false; }
+            } else if app.color_open && keycode == 1 { app.color_open = false; }
             else if let Some(action) = menu.match_shortcut(if modifiers.ctrl && ascii == 0 { match keycode { 49 => b'N', 16 => b'Q', 44 => b'Z', 24 => b'O', 31 => b'S', _ => ascii } } else { ascii }, modifiers.ctrl, modifiers.shift, modifiers.alt) { app.action(action); }
             else if !modifiers.ctrl && !modifiers.alt { match ascii.to_ascii_lowercase() { b'p' => app.tool=0, b'b' => app.tool=1, b'l' => app.tool=2, b'r' => app.tool=3, b'c' => app.tool=4, b'f' => app.tool=5, b'e' => app.tool=6, b'1'..=b'3' => app.size=(ascii-b'1') as usize, _ => {} } }
         },
-        Event::Text { ref text } if app.session_dialog.is_some() => {
+        Event::Text { ref text } if app.dialog_mut().is_some() => {
             // bwm also emits control text after Tab/Enter key actions.
             if text.chars().all(char::is_control) { return Handled::NoChange; }
             let input = libbui::KeyInput { key: libbui::Key::Char, shift: false, ctrl: false, alt: false, text };
-            let result = app.session_dialog.as_mut().unwrap().key(&input); app.dialog_result(result);
+            let event = app.dialog_mut().map_or(DialogEvent::None, |d| d.key(&input));
+            app.answer(event);
         },
         Event::Text { ref text } if app.picker.is_some() => {
             let input = libbui::KeyInput { key: libbui::Key::Char, shift: false, ctrl: false, alt: false, text };
             let result = app.picker.as_mut().unwrap().key(&input);
             app.picker_result(result);
         },
-        Event::MouseButton { button: breengel::buttons::LEFT, pressed, x, y } if app.confirm.is_none() => {
+        Event::MouseButton { button: breengel::buttons::LEFT, pressed, x, y } => {
             let input = InputState::from_raw(x / app.layout.scale,y / app.layout.scale, u32::from(pressed), u32::from(!pressed), delivered.time_ns / 1_000_000);
-            if let Some(dialog) = &mut app.session_dialog { dialog.update(&input); return Handled::Redraw; }
+            if let Some(dialog) = app.dialog_mut() { let event = dialog.update(&input); app.answer(event); return Handled::Redraw; }
+            // A question shown while its save runs takes no input, and the window behind it none.
+            if app.confirm.as_ref().is_some_and(|q| q.shown()) { return Handled::NoChange; }
             if let Some(picker) = &mut app.picker { let result = picker.update(&input); app.picker_result(result); return Handled::Redraw; }
             let was_open = menu.is_open();
             if let MenuEvent::Activated(action) = menu.update(&input, Theme::active()) { app.action(action); }
             if !was_open && !menu.is_open() { if pressed { app.press(x,y); } else { if let Some(point) = app.point(x,y) { if let Some(stroke) = &mut app.stroke { stroke.push(point); } } app.finish_stroke(); } }
         },
-        Event::MouseMove { x,y } if app.confirm.is_none() => {
-            if app.session_dialog.is_some() { return Handled::NoChange; }
+        Event::MouseMove { x,y } => {
+            let input = InputState::from_raw(x / app.layout.scale, y / app.layout.scale, 0, 0, delivered.time_ns / 1_000_000);
+            if let Some(dialog) = app.dialog_mut() {
+                dialog.update(&input);
+                return if dialog.last_update_redraw() { Handled::Redraw } else { Handled::NoChange };
+            }
+            if app.confirm.as_ref().is_some_and(|q| q.shown()) { return Handled::NoChange; }
             if let Some(picker) = &mut app.picker { let input = InputState::from_raw(x / app.layout.scale,y / app.layout.scale,0,0,delivered.time_ns / 1_000_000); let result = picker.update(&input); app.picker_result(result); }
             else if menu.is_open() { let input = InputState::from_raw(x / app.layout.scale, y / app.layout.scale, 0, 0, delivered.time_ns / 1_000_000); menu.update(&input, Theme::active()); }
             else if let (Some(point), Some(stroke)) = (app.point(x,y), &mut app.stroke) { stroke.push(point); }
@@ -626,6 +647,7 @@ fn main() {
             menu_width = width;
         }
         if app.poll_file_io() { invalidate(&mut app, &mut redraw, None); }
+        if app.settle_question() { invalidate(&mut app, &mut redraw, None); }
         menu.set_enabled(HOST_SESSION, app.can_start_session()); menu.set_enabled(JOIN_SESSION, app.can_start_session());
         menu.set_enabled(UNDO, app.session.is_some() || app.undo_depth() > 0); menu.set_enabled(REDO, app.redo_depth() > 0);
         let presentation_failed = if redraw {
@@ -984,16 +1006,22 @@ mod tests {
             confirm:None,quit:false,color_open:false,file:None,message:String::new(),picker:None,directory:PathBuf::from("."),save_as:false,palette:None,controls:None,canvas_surface:None,session:None,session_dialog:None,file_io:file_io::State::default() };
         let mut menu = menu();
         app.action(JOIN_SESSION);
-        for (r, address) in [(app.layout.name, false), (app.layout.address, true)] {
+        // A press at the centre of a field's published (device) bounds focuses that field.
+        for key in ["session-name", "session-address"] {
+            let r = session_node(&app, key).bounds;
             let event = Delivered { serial:1, time_ns:1, clicks:1, event:Event::MouseButton {
-                button:breengel::buttons::LEFT, pressed:true, x:r.x+r.w/2, y:r.y+r.h/2 } };
+                button:breengel::buttons::LEFT, pressed:true, x:(r[0]+r[2]/2) as i32, y:(r[1]+r[3]/2) as i32 } };
             handle(&mut app, &mut menu, &event);
-            let dialog = app.session_dialog.as_ref().unwrap();
-            assert_eq!(dialog.address.rect, app.layout.logical(app.layout.address));
-            assert_eq!(dialog.name.rect, app.layout.logical(app.layout.name));
-            assert_eq!(dialog.address.is_focused(), address);
-            assert_eq!(dialog.name.is_focused(), !address);
+            for other in ["session-name", "session-address"] {
+                assert_eq!(session_node(&app, other).flags.contains(&breengel::tree::Flag::Focused), other == key, "{key}: {other}");
+            }
         }
+    }
+
+    /// A published node of the open session dialog.
+    fn session_node(app: &App, key: &str) -> breengel::tree::Node {
+        let dialog = app.session_dialog.as_ref().unwrap();
+        dialog.nodes(&app.message, app.logical_window(), app.layout.scale).into_iter().find(|n| n.key == key).unwrap()
     }
 
     #[test]
@@ -1019,9 +1047,9 @@ mod tests {
             }
         }
         let dialog = app.session_dialog.as_mut().unwrap();
-        assert_eq!(dialog.address.text(), "10.0.2.2");
-        assert_eq!(dialog.name.text(), "Peer");
-        assert_eq!(dialog.model.submit(dialog.address.text(), dialog.name.text()),
+        let (address, name) = (dialog.address().to_owned(), dialog.name().to_owned());
+        assert_eq!((address.as_str(), name.as_str()), ("10.0.2.2", "Peer"));
+        assert_eq!(dialog.model.submit(&address, &name),
             session_dialog::Outcome::Start(false, [10, 0, 2, 2], 7890, "Peer".into()));
     }
 
@@ -1050,17 +1078,74 @@ mod tests {
             handle(&mut app, &mut menu, &Delivered { serial:index as u64 + 1,time_ns:1,clicks:0,event });
         }
         let dialog = app.session_dialog.as_ref().unwrap();
-        let nodes = node::session_dialog(false, dialog.address.text(), dialog.name.text(),
-            dialog.model.status(), dialog.address.is_focused(), dialog.name.is_focused(),
-            [app.layout.session.as_tree_rect(), app.layout.address.as_tree_rect(), app.layout.name.as_tree_rect()]);
-        let published = nodes.iter().find(|n| n.key == "session-dialog").unwrap();
-        assert_eq!(published.value["status"], "Enter a valid IPv4 address",
-            "address={:?}, name={:?}, name_focused={}",
-            dialog.address.text(), dialog.name.text(), dialog.name.is_focused());
-        assert_eq!(dialog.address.text(), "bad address");
-        assert_eq!(dialog.name.text(), "Peer");
-        assert!(dialog.name.is_focused());
+        assert_eq!(session_node(&app, "session-dialog").value["status"], "Enter a valid IPv4 address",
+            "address={:?}, name={:?}", dialog.address(), dialog.name());
+        assert_eq!(dialog.dialog.error(), Some("Enter a valid IPv4 address"), "the reason shows in the dialog");
+        assert_eq!((dialog.address(), dialog.name()), ("bad address", "Peer"));
+        assert!(session_node(&app, "session-name").flags.contains(&breengel::tree::Flag::Focused));
         assert!(app.session.is_none());
+    }
+
+    /// An app with a drawn-on image saved as `file`, its keys sent as bwm sends them, with the
+    /// file worker driven to completion after each.
+    fn unsaved_app(file: PathBuf) -> (App, MenuBar) {
+        let image = Canvas::new(8, 8);
+        let mut app = App { damage: None, window: (1600, 1200), layout: Layout::new(2, 1600, 1200), width:8,height:8,clean:image.digest(),history:History::new(image),
+            tool:0,size:0,hue:0,sat:0,val:0,stroke:None,selected_color:None,recent:[[0;3];8],
+            confirm:None,quit:false,color_open:false,file:Some(file),message:String::new(),picker:None,directory:PathBuf::from("."),save_as:false,palette:None,controls:None,canvas_surface:None,session:None,session_dialog:None,file_io:file_io::State::default() };
+        app.history.push({ let mut c = app.canvas().clone(); c.pencil(&[(1, 1)], [9, 9, 9]); c });
+        (app, menu())
+    }
+    fn press(app: &mut App, menu: &mut MenuBar, keycode: u32, modifiers: Modifiers) {
+        let event = Delivered { serial:1, time_ns:1, clicks:0, event:Event::KeyPress { ascii:0, keycode, modifiers, text:String::new(), repeat:false } };
+        handle(app, menu, &event);
+        app.start_file_io();
+        while app.file_busy() { app.poll_file_io(); std::thread::yield_now(); }
+        app.settle_question();
+    }
+
+    /// DEV-650 (3): Escape is Cancel and keeps the window; Command D is Don't Save and quits
+    /// without writing; Return is Save, which writes the file and then quits.
+    #[test]
+    fn unsaved_changes_answer_cancel_dont_save_and_save() {
+        let dir = std::env::temp_dir().join(format!("guskit-unsaved-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("drawing.png");
+        let ctrl = Modifiers { ctrl: true, ..Modifiers::default() };
+        let (mut app, mut menu) = unsaved_app(path.clone());
+        app.request_quit();
+        let asked = app.confirm.as_ref().expect("a dirty drawing asks before quitting");
+        assert_eq!(asked.dialog.title(), "Save changes to \u{201c}drawing.png\u{201d}?");
+        press(&mut app, &mut menu, 1, Modifiers::default());
+        assert!(app.confirm.is_none() && !app.quit, "Cancel keeps the drawing open");
+        app.request_quit();
+        press(&mut app, &mut menu, 32, ctrl);
+        assert!(app.quit && !path.exists(), "Don't Save quits without writing");
+        let (mut app, mut menu) = unsaved_app(path.clone());
+        app.request_quit();
+        press(&mut app, &mut menu, 28, Modifiers::default());
+        assert!(app.quit, "Save then quits");
+        assert!(std::fs::read(&path).unwrap().starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert!(!app.dirty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// DEV-650 (3): a save that fails closes nothing, and the question shows why.
+    #[test]
+    fn a_failed_save_keeps_the_window_and_shows_the_reason() {
+        let dir = std::env::temp_dir().join(format!("guskit-unsaved-fail-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (mut app, mut menu) = unsaved_app(dir.join("missing/drawing.png"));
+        app.request_quit();
+        press(&mut app, &mut menu, 28, Modifiers::default());
+        assert!(!app.quit, "a failed save keeps the window");
+        let q = app.confirm.as_ref().expect("the question stays");
+        assert!(q.shown() && q.phase == unsaved::Phase::Asking);
+        assert!(q.dialog.error().is_some_and(|e| e.contains("drawing.png")), "{:?}", q.dialog.error());
+        // The question still answers: Don't Save now quits.
+        press(&mut app, &mut menu, 32, Modifiers { ctrl: true, ..Modifiers::default() });
+        assert!(app.quit);
     }
 
     /// A picker that listed ~/Shared by the link itself would show the share as a file.

@@ -225,7 +225,7 @@ pub fn rounded_rows(x: i32, y: i32, w: i32, h: i32, r: i32) -> alloc::vec::Vec<[
         let (r2, d) = (2 * r as i64, (2 * r - 2 * i - 1) as i64);
         (r as i64 - (isqrt(r2 * r2 - d * d) + 1) / 2) as i32
     };
-    let mut push = |rows: &mut alloc::vec::Vec<[i32; 4]>, top: i32, inset: i32| match rows.last_mut() {
+    let push = |rows: &mut alloc::vec::Vec<[i32; 4]>, top: i32, inset: i32| match rows.last_mut() {
         Some(last) if last[3] == top && last[0] == x + inset => last[3] = top + 1,
         _ => rows.push([x + inset, top, x + w - inset, top + 1]),
     };

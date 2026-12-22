@@ -419,7 +419,7 @@ pub fn shade_rounded(fb: &mut FrameBuf, x: i32, y: i32, w: i32, h: i32, r: i32, 
         (r as i64 - (isqrt_u64(r2 * r2 - (d * d) as u64) as i64 + 1) / 2) as i32
     };
     // One row from `x0` to `x1`, its part inside the hole left out.
-    let mut row = |fb: &mut FrameBuf, row: i32, x0: i32, x1: i32| {
+    let row = |fb: &mut FrameBuf, row: i32, x0: i32, x1: i32| {
         let inside = row >= hole[1] && row < hole[1] + hole[3] && hole[2] > 0;
         if inside {
             shade(fb, x0, row, (hole[0] - x0).min(x1 - x0), 1, color, alpha);

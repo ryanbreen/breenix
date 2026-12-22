@@ -79,7 +79,7 @@ impl Question {
             Ok(()) => Step::Proceed(self.pending),
             Err(reason) => {
                 self.phase = Phase::Asking;
-                self.dialog.set_error(Some(&format!("The drawing could not be saved: {reason}")));
+                self.dialog.set_error(Some(reason));
                 Step::Wait
             }
         }

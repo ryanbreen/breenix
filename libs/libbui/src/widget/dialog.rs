@@ -432,9 +432,8 @@ impl Dialog {
     /// Dim the window, then draw the panel over it.
     pub fn draw(&self, fb: &mut FrameBuf, theme: &Theme) {
         let (d, m) = (theme.dialog, Metrics::of(theme));
-        let w = self.window;
-        shapes::shade(fb, w.x, w.y, w.w, w.h, d.dim_color, d.dim);
-        self.draw_panel(fb, theme);
+        draw_backdrop(fb, self.window, theme);
+        draw_panel(fb, self.panel, theme);
         for (line, y) in &self.title_lines {
             text::draw_text_medium_at(fb, line.as_bytes(), self.panel.x + d.pad, *y, m.title, theme.text_primary, theme);
         }
@@ -450,61 +449,8 @@ impl Dialog {
         }
         let focused = self.focused_button().filter(|_| self.ring);
         for c in &self.choices {
-            self.draw_button(fb, c, focused == Some(c.id), theme);
-        }
-    }
-
-    /// The look's floating panel: a soft shadow, the group's fill and corners inside a
-    /// hairline of the look's border colour. A look with square controls draws it square.
-    fn draw_panel(&self, fb: &mut FrameBuf, theme: &Theme) {
-        let (p, d) = (self.panel, theme.dialog);
-        let line = theme.border_width;
-        let radius = if theme.radius > 0 { theme.group.radius } else { 0 };
-        // Eight rounded layers of `d.shadow`, each a unit wider and lower than the one inside
-        // it: darkest at the panel's edge, fading outwards, deeper below than above. The panel
-        // covers their middle, which they leave out.
-        let hole = Rect::new(p.x + radius, p.y + radius, p.w - 2 * radius, p.h - 2 * radius);
-        for spread in (1..=8).rev() {
-            let r = if radius > 0 { radius + spread } else { 0 };
-            let drop = (3 * spread + 2) / 4;
-            shapes::shade_rounded(fb, p.x - spread, p.y - spread + drop, p.w + 2 * spread, p.h + 2 * spread, r, hole, Color::rgb(0, 0, 0), d.shadow);
-        }
-        let shape = |fb: &mut FrameBuf, x: i32, y: i32, w: i32, h: i32, r: i32, c: Color| {
-            if r > 0 { shapes::rounded_rect(fb, x, y, w, h, r, c) } else { shapes::fill_rect(fb, x, y, w, h, c) }
-        };
-        shape(fb, p.x, p.y, p.w, p.h, radius, theme.border);
-        shape(fb, p.x + line, p.y + line, p.w - 2 * line, p.h - 2 * line, (radius - line).max(0), theme.group.back);
-    }
-
-    fn draw_button(&self, fb: &mut FrameBuf, c: &Choice, focused: bool, theme: &Theme) {
-        let d = theme.dialog;
-        let r = c.rect;
-        let radius = theme.radius.max(0);
-        if focused {
-            let s = fb.ui_scale() as i32;
-            if radius > 0 {
-                let device = Rect::new(r.x * s, r.y * s, r.w * s, r.h * s);
-                group::draw_focus_ring(fb, &device, radius * s, s, theme.group.back, theme);
-            }
-        }
-        let (fill, label) = match c.kind {
-            Kind::Default => (if c.pressed { d.default_active } else if c.hovered { d.default_hover } else { theme.accent }, theme.text_active),
-            Kind::Destructive => (if c.pressed { d.danger_active } else if c.hovered { d.danger_hover } else { d.danger }, d.danger_text),
-            Kind::Cancel | Kind::Plain => (
-                if c.pressed { theme.widget_bg_active } else if c.hovered { theme.widget_bg_hover } else { theme.widget_bg },
-                theme.text_primary,
-            ),
-        };
-        if matches!(c.kind, Kind::Cancel | Kind::Plain) {
-            widget::draw_frame(fb, &r, theme, fill, false);
-        } else if radius > 0 {
-            shapes::rounded_rect(fb, r.x, r.y, r.w, r.h, radius, fill);
-        } else {
-            shapes::fill_rect(fb, r.x, r.y, r.w, r.h, fill);
-        }
-        text::draw_label(fb, c.label.as_bytes(), &r, theme.text.body, label, theme);
-        if focused && radius <= 0 {
-            widget::draw_focus_ring(fb, &r, theme);
+            let state = ButtonState { hovered: c.hovered, pressed: c.pressed, focused: focused == Some(c.id), enabled: true };
+            draw_button(fb, c.rect, &c.label, c.kind, state, theme);
         }
     }
 
@@ -530,5 +476,79 @@ impl Dialog {
             out.push(n);
         }
         out
+    }
+}
+
+/// How a button is drawn now.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ButtonState {
+    pub hovered: bool,
+    pub pressed: bool,
+    /// Draw the look's focus ring round it.
+    pub focused: bool,
+    pub enabled: bool,
+}
+
+/// Dim `window`, which a dialog over it keeps from taking input. An app that draws its own
+/// dialog content (Preferences' sheets, whose secret fields stay in their own buffers) uses
+/// this, `draw_panel`, and `draw_button`, so it looks like `Dialog`.
+pub fn draw_backdrop(fb: &mut FrameBuf, window: Rect, theme: &Theme) {
+    let d = theme.dialog;
+    shapes::shade(fb, window.x, window.y, window.w, window.h, d.dim_color, d.dim);
+}
+
+/// The look's floating panel at `p`: a soft shadow, the group's fill and corners inside a
+/// hairline of the look's border colour. A look with square controls draws it square.
+pub fn draw_panel(fb: &mut FrameBuf, p: Rect, theme: &Theme) {
+    let d = theme.dialog;
+    let line = theme.border_width;
+    let radius = if theme.radius > 0 { theme.group.radius } else { 0 };
+    // Eight rounded layers of `d.shadow`, each a unit wider and lower than the one inside
+    // it: darkest at the panel's edge, fading outwards, deeper below than above. The panel
+    // covers their middle, which they leave out.
+    let hole = Rect::new(p.x + radius, p.y + radius, p.w - 2 * radius, p.h - 2 * radius);
+    for spread in (1..=8).rev() {
+        let r = if radius > 0 { radius + spread } else { 0 };
+        let drop = (3 * spread + 2) / 4;
+        shapes::shade_rounded(fb, p.x - spread, p.y - spread + drop, p.w + 2 * spread, p.h + 2 * spread, r, hole, Color::rgb(0, 0, 0), d.shadow);
+    }
+    let shape = |fb: &mut FrameBuf, x: i32, y: i32, w: i32, h: i32, r: i32, c: Color| {
+        if r > 0 { shapes::rounded_rect(fb, x, y, w, h, r, c) } else { shapes::fill_rect(fb, x, y, w, h, c) }
+    };
+    shape(fb, p.x, p.y, p.w, p.h, radius, theme.border);
+    shape(fb, p.x + line, p.y + line, p.w - 2 * line, p.h - 2 * line, (radius - line).max(0), theme.group.back);
+}
+
+/// A dialog button labelled `label` at `r`: the default in the accent, a destructive one in
+/// red, and the others framed like the look's buttons. A disabled one is drawn plain, its
+/// label quiet.
+pub fn draw_button(fb: &mut FrameBuf, r: Rect, label: &str, kind: Kind, state: ButtonState, theme: &Theme) {
+    let d = theme.dialog;
+    let radius = theme.radius.max(0);
+    if state.focused && radius > 0 {
+        let s = fb.ui_scale() as i32;
+        let device = Rect::new(r.x * s, r.y * s, r.w * s, r.h * s);
+        group::draw_focus_ring(fb, &device, radius * s, s, theme.group.back, theme);
+    }
+    let kind = if state.enabled { kind } else { Kind::Plain };
+    let (pressed, hovered) = (state.pressed && state.enabled, state.hovered && state.enabled);
+    let (fill, ink) = match kind {
+        Kind::Default => (if pressed { d.default_active } else if hovered { d.default_hover } else { theme.accent }, theme.text_active),
+        Kind::Destructive => (if pressed { d.danger_active } else if hovered { d.danger_hover } else { d.danger }, d.danger_text),
+        Kind::Cancel | Kind::Plain => (
+            if pressed { theme.widget_bg_active } else if hovered { theme.widget_bg_hover } else { theme.widget_bg },
+            if state.enabled { theme.text_primary } else { theme.text_secondary },
+        ),
+    };
+    if matches!(kind, Kind::Cancel | Kind::Plain) {
+        widget::draw_frame(fb, &r, theme, fill, false);
+    } else if radius > 0 {
+        shapes::rounded_rect(fb, r.x, r.y, r.w, r.h, radius, fill);
+    } else {
+        shapes::fill_rect(fb, r.x, r.y, r.w, r.h, fill);
+    }
+    text::draw_label(fb, label.as_bytes(), &r, theme.text.body, ink, theme);
+    if state.focused && radius <= 0 {
+        widget::draw_focus_ring(fb, &r, theme);
     }
 }
