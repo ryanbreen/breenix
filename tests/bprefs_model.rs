@@ -248,6 +248,27 @@ fn the_selected_account_goes_to_the_helper_unchanged() {
     assert_eq!(run.fields, [b"" as &[u8], b"odd\xff", b"1"]);
 }
 
+/// DEV-635(2)(a): two logins share your UID. Change Password on the second one's card names
+/// that login to the helper, so the helper changes it and not the first login with the UID.
+#[test]
+fn change_password_names_the_selected_login_when_two_share_your_uid() {
+    let passwd = b"root:x:0:0:root:/root:/bin/sh\n\
+sam:x:1000:1000:Sam Q:/home/sam:/bin/bsh\n\
+samtoo:x:1000:1000:Sam Too:/home/samtoo:/bin/bsh\n";
+    let users = Loaded::Ready(Users::new(1000, passwd.to_vec(), GROUP_ONE_ADMIN.to_vec()));
+    let mut app = App::new(1000, Pane::Users, Loaded::Failed("not read".into()), users);
+    select(&mut app, "samtoo");
+    app.activate(Focus::Button(Button::ChangePassword));
+    for text in ["old-secret", "new-secret", "new-secret"] {
+        app.text(text);
+        app.key(Key::Tab);
+    }
+    app.activate(Focus::Ok);
+    let run = app.run().expect("request");
+    assert_eq!(run.op, Op::Password);
+    assert_eq!(run.fields, [b"old-secret" as &[u8], b"samtoo", b"new-secret"]);
+}
+
 #[test]
 fn secret_fields_edit_by_character_and_show_dots() {
     let mut field = secret_dialog::Field::secret("new", "New password");

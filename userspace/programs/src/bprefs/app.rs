@@ -350,6 +350,16 @@ impl App {
         }
     }
 
+    /// The login Change Password changes: the selected account when it is yours, or else
+    /// your own account as the account files name it (root's, for root, who is not listed).
+    /// Two logins may share your ID, so the helper is told which one (DEV-635).
+    pub fn own_login(&self) -> Option<Vec<u8>> {
+        match self.selected_row() {
+            Some(row) if row.uid == self.uid => Some(row.name.clone()),
+            _ => self.users()?.me.as_ref().map(|me| me.name.clone()),
+        }
+    }
+
     /// Whether the pane draws `button` now. The UI tree keeps the five buttons; a button the pane
     /// does not draw leaves the Tab chain.
     pub fn shown(&self, button: Button) -> bool {
@@ -611,8 +621,14 @@ impl App {
             }
             Button::UseDhcp | Button::SetStatic | Button::SetDns | Button::SetHostname => return,
         };
-        let own = matches!(kind, SheetKind::ChangePassword | SheetKind::AddUser);
-        let (login, target) = if own { (String::new(), Vec::new()) } else { (target, row.map(|r| r.name).unwrap_or_default()) };
+        let (login, target) = match kind {
+            SheetKind::AddUser => (String::new(), Vec::new()),
+            SheetKind::ChangePassword => {
+                let own = self.own_login().unwrap_or_default();
+                (String::from_utf8_lossy(&own).into_owned(), own)
+            }
+            _ => (target, row.map(|r| r.name).unwrap_or_default()),
+        };
         let admin = (kind == SheetKind::AddUser).then_some(false);
         self.sheet = Some(Sheet { kind, title, message, login, target, fields, admin, confirm, error: None, pending: false });
         self.focus = self.chain()[0];
@@ -683,7 +699,7 @@ impl App {
         let password = if sheet.kind == SheetKind::ChangePassword { sheet.field("current") } else { sheet.field("your-password") };
         let flag = |on: bool| -> &'static [u8] { if on { b"1" } else { b"0" } };
         let fields = match sheet.kind {
-            SheetKind::ChangePassword => vec![password, sheet.field("new")],
+            SheetKind::ChangePassword => vec![password, &sheet.target, sheet.field("new")],
             SheetKind::SetPassword => vec![password, &sheet.target, sheet.field("new")],
             SheetKind::AddUser => vec![password, sheet.field("login"), sheet.field("full-name"), sheet.field("new"), flag(sheet.admin == Some(true))],
             SheetKind::Remove => vec![password, &sheet.target],
