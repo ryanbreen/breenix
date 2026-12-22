@@ -3,14 +3,19 @@
 //! whole, before anything privileged runs.
 use crate::netchange::{self, Change};
 use crate::netconf;
+use crate::timechange::TimeChange;
+use crate::timeconf::{self, MAX_SERVERS_TEXT};
 use crate::wire::{Op, MAX_FULL_NAME, MAX_LOGIN, MAX_SECRET, MIN_NEW_SECRET};
 
-/// The eight operations, for the argument and the usage line.
-pub const OPS: [Op; 8] = [Op::Password, Op::SetPassword, Op::AddUser, Op::RemoveUser, Op::SetAdmin, Op::Interface, Op::Dns, Op::Hostname];
-/// The largest request: add-user's five fields at their limits. The network
-/// operations' fields are shorter (an interface request is at most 24 bytes
-/// of lengths, a password, and 66 bytes of values).
+/// The eleven operations, for the argument and the usage line.
+pub const OPS: [Op; 11] =
+    [Op::Password, Op::SetPassword, Op::AddUser, Op::RemoveUser, Op::SetAdmin, Op::Interface, Op::Dns, Op::Hostname, Op::Zone, Op::NetworkTime, Op::Time];
+/// The largest request: add-user's five fields at their limits. The network,
+/// date, and time operations' fields are shorter (an interface request is at
+/// most 24 bytes of lengths, a password, and 66 bytes of values; a
+/// network-time request 12 bytes of lengths, a password, 3, and the servers).
 pub const MAX_REQUEST: usize = 5 * 4 + 2 * MAX_SECRET + MAX_LOGIN + MAX_FULL_NAME + 1;
+const _: () = assert!(3 * 4 + MAX_SECRET + 3 + MAX_SERVERS_TEXT <= MAX_REQUEST);
 
 /// The operation the helper's argument names.
 pub fn op(name: &[u8]) -> Option<Op> {
@@ -31,15 +36,18 @@ pub struct Request<'a> {
     pub admin: bool,
     /// For `Interface`, `Dns`, and `Hostname`: the checked values.
     pub network: Option<Change>,
+    /// For `Zone`, `NetworkTime`, and `Time`: the checked values.
+    pub time: Option<TimeChange>,
 }
 
 impl Request<'_> {
     /// What the authentication log names as the target: the account acted
-    /// on, the network setting, or (empty) the caller.
+    /// on, the network or time setting, or (empty) the caller.
     pub fn target(&self) -> Vec<u8> {
-        match &self.network {
-            Some(change) => change.target().into_bytes(),
-            None => self.login.to_vec(),
+        match (&self.network, &self.time) {
+            (Some(change), _) => change.target().into_bytes(),
+            (None, Some(change)) => change.target().into_bytes(),
+            (None, None) => self.login.to_vec(),
         }
     }
 }
@@ -118,7 +126,7 @@ fn flag(field: &[u8]) -> Result<bool, &'static str> {
 pub fn parse(op: Op, input: &[u8]) -> Result<Request<'_>, &'static str> {
     let f = fields(input, op.fields())?;
     let password = secret(f[0], 0)?;
-    let mut request = Request { op, password, login: b"", full_name: b"", new_password: b"", admin: false, network: None };
+    let mut request = Request { op, password, login: b"", full_name: b"", new_password: b"", admin: false, network: None, time: None };
     match op {
         Op::Password => request.new_password = secret(f[1], MIN_NEW_SECRET)?,
         Op::SetPassword => {
@@ -143,6 +151,20 @@ pub fn parse(op: Op, input: &[u8]) -> Result<Request<'_>, &'static str> {
         }
         Op::Dns => request.network = Some(Change::Nameservers(netconf::nameservers(f[1])?)),
         Op::Hostname => request.network = Some(Change::Hostname(netconf::hostname(f[1])?.to_string())),
+        Op::Zone => request.time = Some(TimeChange::Zone(timeconf::zone_name(f[1])?.to_string())),
+        Op::NetworkTime => {
+            let on = match f[1] {
+                b"on" => true,
+                b"off" => false,
+                _ => return Err("network time is on or off"),
+            };
+            let servers = timeconf::servers(f[2])?;
+            if !on && !servers.is_empty() {
+                return Err("turning network time off takes no servers");
+            }
+            request.time = Some(TimeChange::NetworkTime { on, servers });
+        }
+        Op::Time => request.time = Some(TimeChange::Time(timeconf::local_time(f[1])?)),
     }
     Ok(request)
 }

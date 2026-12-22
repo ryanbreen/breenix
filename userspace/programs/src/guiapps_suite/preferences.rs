@@ -876,3 +876,440 @@ pub fn network_refused() -> CaseResult {
     logged(&lines, "ua", NET_HOST, "refused:not-admin", "hostname")?;
     Ok(())
 }
+
+const LOCALTIME: &str = "/etc/localtime";
+const ZONEINFO: &str = "/usr/share/zoneinfo";
+const SNTP_SERVERS: &str = "/etc/breenix/sntp-servers";
+const SERVICES: &str = "/run/breenix/services";
+const NTP_STATE: &str = "/run/breenix/ntp-state";
+const NTP_STEPPED: &str = "/run/breenix/ntp-stepped";
+const NTP_CLIENT: &str = "/usr/sbin/ntp_client";
+const ZIC: &str = "/usr/sbin/zic";
+const TIME_PASS: &str = "time-pass1";
+/// The fixture zone the zone case compiles: a fixed offset no real zone uses.
+const TEST_ZONE: &str = "Test/Prefs";
+const MANUAL_TIME: &str = "2031-05-06 07:08:09";
+const TIME_BUTTONS: [&str; 3] = ["set-zone", "network-time", "set-time"];
+
+fn datetime(tree: &Tree) -> Option<&Value> {
+    node(tree, "datetime").filter(|v| v["error"].is_null())
+}
+
+/// The listed time servers, as the pane lists them.
+fn time_servers() -> Result<Vec<String>, String> {
+    let text = read_optional(SNTP_SERVERS)?.unwrap_or_default();
+    Ok(String::from_utf8_lossy(&text)
+        .lines()
+        .filter(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#'))
+        .flat_map(str::split_whitespace)
+        .map(str::to_string)
+        .collect())
+}
+
+/// The time client's row in init's published state: its state, pid, and starts.
+fn ntp_service() -> Result<Option<(String, u64, u64)>, String> {
+    let text = std::fs::read_to_string(SERVICES).map_err(|e| format!("{SERVICES}: {e}"))?;
+    let Some(line) = text.lines().find(|l| l.starts_with("service ntp ")) else { return Ok(None) };
+    let field = |key: &str| line.split(' ').find_map(|w| w.strip_prefix(key)).unwrap_or("").to_string();
+    Ok(Some((field("state="), field("pid=").parse().unwrap_or(0), field("starts=").parse().unwrap_or(0))))
+}
+
+/// The zone name /etc/localtime gives: UTC without the file.
+fn system_zone() -> Result<Option<String>, String> {
+    match std::fs::read_link(LOCALTIME) {
+        Ok(target) => Ok(target.to_string_lossy().strip_prefix(&format!("{ZONEINFO}/")).map(str::to_string)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Some("UTC".into())),
+        Err(e) => Err(format!("{LOCALTIME}: {e}")),
+    }
+}
+
+/// `date` with `args` as the system's zone reads it.
+fn date(args: &[&str]) -> Result<String, String> {
+    let out = Command::new("/bin/date").args(args).env_remove("TZ").stdin(Stdio::null()).output().map_err(|e| format!("date: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("date {args:?}: {} {}", out.status, String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+fn epoch_of(args: &[&str]) -> Result<i64, String> {
+    let text = date(args)?;
+    text.parse().map_err(|_| format!("date {args:?} printed {text:?}"))
+}
+
+/// Ask the helper as root for `op` and require it to succeed.
+fn as_root(op: &str, fields: &[&[u8]]) -> Result<(), String> {
+    let (code, line) = helper(None, op, fields)?;
+    if code != 0 {
+        return Err(format!("{op} as root: exit {code}: {line}"));
+    }
+    Ok(())
+}
+
+/// /etc/localtime as a case found it.
+enum Localtime {
+    Absent,
+    Link(std::path::PathBuf),
+    File(Vec<u8>),
+}
+
+impl Localtime {
+    fn read() -> Result<Localtime, String> {
+        match std::fs::symlink_metadata(LOCALTIME) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Localtime::Absent),
+            Err(e) => Err(format!("{LOCALTIME}: {e}")),
+            Ok(m) if m.file_type().is_symlink() => std::fs::read_link(LOCALTIME).map(Localtime::Link).map_err(|e| format!("{LOCALTIME}: {e}")),
+            Ok(_) => std::fs::read(LOCALTIME).map(Localtime::File).map_err(|e| format!("{LOCALTIME}: {e}")),
+        }
+    }
+    fn same(&self, other: &Localtime) -> bool {
+        match (self, other) {
+            (Localtime::Absent, Localtime::Absent) => true,
+            (Localtime::Link(a), Localtime::Link(b)) => a == b,
+            (Localtime::File(a), Localtime::File(b)) => a == b,
+            _ => false,
+        }
+    }
+    fn put_back(&self) {
+        let _ = std::fs::remove_file(LOCALTIME);
+        let _ = match self {
+            Localtime::Absent => Ok(()),
+            Localtime::Link(target) => std::os::unix::fs::symlink(target, LOCALTIME),
+            Localtime::File(data) => std::fs::write(LOCALTIME, data),
+        };
+    }
+}
+
+/// The date and time settings as the case found them, put back when it
+/// ends: network time on again with the listed servers, the clock moved on
+/// from the realtime read at the start by the monotonic time since, the
+/// zone, and the fixture zone files removed.
+struct TimeBack {
+    localtime: Localtime,
+    flag: Option<Vec<u8>>,
+    servers_file: Option<Vec<u8>>,
+    servers: Vec<String>,
+    wall: std::time::SystemTime,
+    mono: std::time::Instant,
+    network_changed: bool,
+    clock_changed: bool,
+    zone_files: Vec<&'static str>,
+}
+
+impl TimeBack {
+    fn save() -> Result<TimeBack, String> {
+        Ok(TimeBack {
+            localtime: Localtime::read()?,
+            flag: read_optional(crate::network_time::FLAG)?,
+            servers_file: read_optional(SNTP_SERVERS)?,
+            servers: time_servers()?,
+            wall: std::time::SystemTime::now(),
+            mono: std::time::Instant::now(),
+            network_changed: false,
+            clock_changed: false,
+            zone_files: Vec::new(),
+        })
+    }
+    /// The realtime now, had the clock not been set.
+    fn now(&self) -> Result<u64, String> {
+        let start = self.wall.duration_since(std::time::UNIX_EPOCH).map_err(|e| e.to_string())?;
+        Ok((start + self.mono.elapsed()).as_secs())
+    }
+    fn put_clock_back(&mut self) -> Result<(), String> {
+        tool("/bin/date", &["-s", &format!("@{}", self.now()?)])?;
+        self.clock_changed = false;
+        Ok(())
+    }
+    /// Network time on again with the servers listed at the start, then
+    /// the files as they were.
+    fn put_network_back(&mut self) -> Result<(), String> {
+        let servers = self.servers.join(" ");
+        as_root("network-time", &[b"", b"on", servers.as_bytes()])?;
+        restore(crate::network_time::FLAG, &self.flag);
+        restore(SNTP_SERVERS, &self.servers_file);
+        self.network_changed = false;
+        Ok(())
+    }
+}
+
+impl Drop for TimeBack {
+    fn drop(&mut self) {
+        if self.clock_changed {
+            let _ = self.put_clock_back();
+        }
+        if self.network_changed {
+            let _ = self.put_network_back();
+        }
+        self.localtime.put_back();
+        for path in self.zone_files.iter().rev() {
+            let _ = std::fs::remove_dir_all(path).or_else(|_| std::fs::remove_file(path));
+        }
+    }
+}
+
+pub fn datetime_pane() -> CaseResult {
+    let zone = system_zone()?;
+    let on = crate::network_time::is_on();
+    let servers = time_servers()?;
+    let (state, pid, starts) = ntp_service()?.ok_or("init publishes no ntp service")?;
+    let day = date(&["+%Y-%m-%d"])?;
+    let mut t = launch("datetime", 0)?;
+    let tree = t.wait_tree(|tree| {
+        datetime(tree).is_some_and(|v| {
+            v["zone"]["name"] == serde_json::json!(zone) && v["network_time"] == on && v["servers"] == serde_json::json!(servers) && v["service"]["state"] == state.as_str()
+        })
+    })?;
+    let d = datetime(&tree).ok_or("date and time pane missing")?;
+    if d["service"]["pid"].as_u64() != Some(pid) || d["service"]["starts"].as_u64() != Some(starts) {
+        return Err(format!("the pane's time client {} is not init's {state} pid={pid} starts={starts}", d["service"]).into());
+    }
+    let clock = d["clock"].as_str().unwrap_or("");
+    let day_after = date(&["+%Y-%m-%d"])?;
+    if !clock.starts_with(&day) && !clock.starts_with(&day_after) {
+        return Err(format!("the pane's clock {clock:?} is not today, {day}").into());
+    }
+    // The time client's synchronizations, as its state file gives them.
+    let state_file = read_optional(NTP_STATE)?.map(|s| String::from_utf8_lossy(&s).into_owned());
+    match (state_file.as_deref().and_then(|s| s.split_whitespace().nth(3)), d["sync"]["source"].as_str()) {
+        (Some(source), Some(shown)) if source == shown && d["sync"]["syncs"].as_u64().is_some_and(|n| n > 0) => {}
+        (None, None) => {}
+        _ => return Err(format!("the pane's synchronization {} is not {NTP_STATE}'s {state_file:?}", d["sync"]).into()),
+    }
+    for key in ["set-zone", "network-time"] {
+        if button(&tree, key)["enabled"] != true {
+            return Err(format!("{key} is not offered to root: {}", button(&tree, key)).into());
+        }
+    }
+    let set_time = button(&tree, "set-time");
+    let expected = if on { Value::from("network-time-on") } else { Value::Null };
+    if set_time["enabled"] != !on || set_time["disabled"] != expected {
+        return Err(format!("set-time with network time {on}: {set_time}").into());
+    }
+    Ok(t.finish()?)
+}
+
+pub fn datetime_zone() -> CaseResult {
+    let mut back = TimeBack::save()?;
+    // No image ships compiled zones: the case compiles one with zic.
+    let test_dir = format!("{ZONEINFO}/Test");
+    if Path::new(&test_dir).exists() {
+        return Err(format!("{test_dir} already exists").into());
+    }
+    if !Path::new(ZONEINFO).exists() {
+        back.zone_files.push(ZONEINFO);
+    }
+    back.zone_files.push("/usr/share/zoneinfo/Test");
+    std::fs::create_dir_all(&test_dir).map_err(|e| format!("{test_dir}: {e}"))?;
+    let source = "/tmp/prefs-zone.zi";
+    std::fs::write(source, format!("Zone {TEST_ZONE} 5:30 - PRF\n")).map_err(|e| format!("{source}: {e}"))?;
+    let compiled = tool(ZIC, &["-d", ZONEINFO, source]);
+    let _ = std::fs::remove_file(source);
+    compiled?;
+
+    let admin = Account::add("pfzone", TIME_PASS, true)?;
+    let offset = auth_log_len();
+    let mut t = launch("datetime", admin.uid()?)?;
+    t.wait_tree(|tree| datetime(tree).is_some() && button(tree, "set-zone")["enabled"] == true)?;
+    open(&mut t, "set-zone")?;
+    change(&mut t, &[TEST_ZONE, TIME_PASS], false, &format!("Time zone set to {TEST_ZONE}"))?;
+    t.wait_tree(|tree| datetime(tree).is_some_and(|v| v["zone"]["name"] == TEST_ZONE && v["clock"].as_str().is_some_and(|c| c.ends_with(" PRF +0530"))))?;
+    let link = std::fs::read_link(LOCALTIME).map_err(|e| format!("{LOCALTIME}: {e}"))?;
+    if link != Path::new(ZONEINFO).join(TEST_ZONE) {
+        return Err(format!("{LOCALTIME} links to {}", link.display()).into());
+    }
+    let shown = date(&["+%Z%z"])?;
+    if shown != "PRF+0530" {
+        return Err(format!("date prints {shown:?} in {TEST_ZONE}").into());
+    }
+
+    open(&mut t, "set-zone")?;
+    change(&mut t, &["UTC", TIME_PASS], false, "Time zone set to UTC")?;
+    t.wait_tree(|tree| datetime(tree).is_some_and(|v| v["zone"]["name"] == "UTC"))?;
+    if Path::new(LOCALTIME).symlink_metadata().is_ok() || date(&["+%Z%z"])? != "UTC+0000" {
+        return Err(format!("UTC left {LOCALTIME} or date in another zone").into());
+    }
+    t.finish()?;
+
+    // A zone that is not there, leaves the zone directory, or is not
+    // compiled is refused, and /etc/localtime stays as it was.
+    let outside = format!("{test_dir}/Outside");
+    std::os::unix::fs::symlink("/etc/shadow", &outside).map_err(|e| format!("{outside}: {e}"))?;
+    let text = format!("{test_dir}/Text");
+    std::fs::write(&text, "not a zone\n").map_err(|e| format!("{text}: {e}"))?;
+    let before = Localtime::read()?;
+    for (name, why) in [
+        ("Test/Missing", "no such time zone: Test/Missing"),
+        ("Test/Outside", "no such time zone: Test/Outside"),
+        ("Test/Text", "Test/Text is not a compiled time zone"),
+    ] {
+        let (code, line) = helper(None, "zone", &[b"", name.as_bytes()])?;
+        if code != 1 || line != format!("bprefs-helper: {why}") {
+            return Err(format!("zone {name} as root: exit {code}: {line}").into());
+        }
+    }
+    if !Localtime::read()?.same(&before) {
+        return Err(format!("a refused zone changed {LOCALTIME}").into());
+    }
+    let lines = helper_lines(offset)?;
+    logged(&lines, "pfzone", TEST_ZONE, "ok", "zone")?;
+    logged(&lines, "pfzone", "UTC", "ok", "zone")?;
+    Ok(())
+}
+
+pub fn network_time() -> CaseResult {
+    let mut back = TimeBack::save()?;
+    if !crate::network_time::is_on() {
+        return Err(format!("network time is off at the start: {:?}", back.flag).into());
+    }
+    let (_, _, starts) = ntp_service()?.ok_or("init publishes no ntp service")?;
+    let admin = Account::add("pftime", TIME_PASS, true)?;
+    let offset = auth_log_len();
+    let mut t = launch("datetime", admin.uid()?)?;
+    t.wait_tree(|tree| datetime(tree).is_some_and(|v| v["network_time"] == true) && button(tree, "network-time")["enabled"] == true)?;
+
+    // Off: the flag says so, init stops the client, and the client run by
+    // hand declines to synchronize.
+    open(&mut t, "network-time")?;
+    back.network_changed = true;
+    change(&mut t, &[TIME_PASS], false, "Network time is off")?;
+    t.wait_tree(|tree| datetime(tree).is_some_and(|v| v["network_time"] == false && v["service"]["state"] == "stopped"))?;
+    if read_optional(crate::network_time::FLAG)? != Some(b"off\n".to_vec()) {
+        return Err("the network time flag does not say off".into());
+    }
+    let state = read_optional(NTP_STATE)?;
+    let out = Command::new(NTP_CLIENT).arg("--once").stdin(Stdio::null()).output().map_err(|e| format!("{NTP_CLIENT}: {e}"))?;
+    let said = String::from_utf8_lossy(&out.stdout).into_owned();
+    let declined = format!("[ntp] network time is off in {}; not synchronizing", crate::network_time::FLAG);
+    if !out.status.success() || !said.lines().any(|l| l == declined) || read_optional(NTP_STATE)? != state {
+        return Err(format!("ntp_client --once with network time off: {} {said:?}", out.status).into());
+    }
+
+    // On, with one more server: the servers file lists them, and init
+    // starts the client again.
+    let extra = "192.0.2.123";
+    let mut wanted = back.servers.clone();
+    wanted.push(extra.into());
+    open(&mut t, "network-time")?;
+    let tree = t.wait_tree(|tree| node(tree, "sheet").is_some())?;
+    let prefilled = node(&tree, "sheet").map(|s| s["fields"][0]["text"].clone()).unwrap_or(Value::Null);
+    if prefilled != back.servers.join(" ").as_str() {
+        return Err(format!("the servers field holds {prefilled}, not {:?}", back.servers).into());
+    }
+    change(&mut t, &[&format!(" {extra}"), TIME_PASS], false, "Network time is on")?;
+    let tree = t.wait_tree(|tree| {
+        datetime(tree).is_some_and(|v| v["network_time"] == true && v["servers"] == serde_json::json!(wanted) && v["service"]["starts"].as_u64().is_some_and(|n| n > starts))
+    })?;
+    let service = datetime(&tree).map(|v| v["service"].clone()).unwrap_or(Value::Null);
+    if !matches!(service["state"].as_str(), Some("running" | "waiting" | "backoff")) {
+        return Err(format!("the client after Turn On: {service}").into());
+    }
+    if read_optional(crate::network_time::FLAG)? != Some(b"on\n".to_vec()) || time_servers()? != wanted {
+        return Err(format!("after Turn On the flag is {:?} and the servers {:?}", read_optional(crate::network_time::FLAG)?, time_servers()?).into());
+    }
+    t.finish()?;
+    back.put_network_back()?;
+
+    let lines = helper_lines(offset)?;
+    logged(&lines, "pftime", "off", "ok", "network-time")?;
+    logged(&lines, "pftime", "on", "ok", "network-time")?;
+    Ok(())
+}
+
+pub fn manual_time() -> CaseResult {
+    let mut back = TimeBack::save()?;
+    let admin = Account::add("pfclock", TIME_PASS, true)?;
+    let offset = auth_log_len();
+    let target = MANUAL_TIME.replace(' ', "T");
+    let mut t = launch("datetime", admin.uid()?)?;
+    // While network time is on, the window does not offer a manual time
+    // and the helper refuses one, even to root.
+    let tree = t.wait_tree(|tree| datetime(tree).is_some_and(|v| v["network_time"] == true) && button(tree, "network-time")["enabled"] == true)?;
+    let set_time = button(&tree, "set-time");
+    if set_time["enabled"] != false || set_time["disabled"] != "network-time-on" {
+        return Err(format!("set-time offered while network time is on: {set_time}").into());
+    }
+    let (code, line) = helper(None, "time", &[b"", MANUAL_TIME.as_bytes()])?;
+    if code != 1 || line != "bprefs-helper: turn network time off before setting the time" {
+        return Err(format!("time as root with network time on: exit {code}: {line}").into());
+    }
+
+    open(&mut t, "network-time")?;
+    back.network_changed = true;
+    change(&mut t, &[TIME_PASS], false, "Network time is off")?;
+    t.wait_tree(|tree| button(tree, "set-time")["enabled"] == true)?;
+    let expected = epoch_of(&["-d", MANUAL_TIME, "+%s"])?;
+    open(&mut t, "set-time")?;
+    back.clock_changed = true;
+    change(&mut t, &[MANUAL_TIME, TIME_PASS], false, "Date and time set")?;
+    let now = epoch_of(&["+%s"])?;
+    if !(expected..=expected + 30).contains(&now) {
+        return Err(format!("the clock reads {now}, not {MANUAL_TIME} ({expected})").into());
+    }
+    if Path::new(NTP_STEPPED).exists() {
+        return Err(format!("{NTP_STEPPED} survives a manual time: the next synchronization would slew").into());
+    }
+    t.wait_tree(|tree| datetime(tree).is_some_and(|v| v["clock"].as_str().is_some_and(|c| c.starts_with("2031-05-06 "))))?;
+    t.finish()?;
+    back.put_clock_back()?;
+    back.put_network_back()?;
+    let real = back.now()? as i64;
+    let now = epoch_of(&["+%s"])?;
+    if (now - real).abs() > 5 {
+        return Err(format!("the clock came back to {now}, not {real}").into());
+    }
+
+    let lines = helper_lines(offset)?;
+    logged(&lines, "root", &target, "refused:network-time-on", "time")?;
+    logged(&lines, "pfclock", &target, "ok", "time")?;
+    Ok(())
+}
+
+pub fn datetime_refused() -> CaseResult {
+    // The window disables the three buttons for a standard account.
+    let standard = Account::add("pftimestd", "standard-pass1", false)?;
+    let mut t = launch("datetime", standard.uid()?)?;
+    let tree = t.wait_tree(|tree| datetime(tree).is_some())?;
+    for key in TIME_BUTTONS {
+        let b = button(&tree, key);
+        if b["enabled"] != false || b["disabled"] != "not-admin" || b["why"] != "only administrators can change the date and time" {
+            return Err(format!("{key} offered to a standard user: {b}").into());
+        }
+    }
+    t.finish()?;
+    // The helper refuses on its own before it checks a password or changes
+    // anything, and refuses values outside its rules before anything else.
+    let files = (Localtime::read()?, read_optional(crate::network_time::FLAG)?, read_optional(SNTP_SERVERS)?);
+    let service = ntp_service()?.map(|(state, pid, _)| (state, pid));
+    let offset = auth_log_len();
+    let refused = "bprefs-helper: only administrators can change the date and time";
+    for (op, fields) in [
+        ("zone", &[&b"x"[..], b"UTC"][..]),
+        ("network-time", &[&b"x"[..], b"off", b""][..]),
+        ("time", &[&b"x"[..], MANUAL_TIME.as_bytes()][..]),
+    ] {
+        let (code, line) = helper(Some("ua"), op, fields)?;
+        if code != 1 || line != refused {
+            return Err(format!("{op} as ua: exit {code}: {line}").into());
+        }
+    }
+    for (op, fields, why) in [
+        ("zone", &[&b""[..], b"../etc/shadow"][..], "a time zone is a name under /usr/share/zoneinfo, such as Europe/Paris, or UTC"),
+        ("network-time", &[&b""[..], b"off", b"time.example"][..], "turning network time off takes no servers"),
+        ("network-time", &[&b""[..], b"on", b"time_server.example"][..], "a time server is a host name or an IPv4 address"),
+        ("time", &[&b""[..], b"2031-02-29 07:08:09"][..], "enter the date and time as YYYY-MM-DD HH:MM:SS, in the years 2000 to 2099"),
+    ] {
+        let (code, line) = helper(None, op, fields)?;
+        if code != 2 || line != format!("bprefs-helper: malformed request: {why}") {
+            return Err(format!("{op} {fields:?} as root: exit {code}: {line}").into());
+        }
+    }
+    let after = (Localtime::read()?, read_optional(crate::network_time::FLAG)?, read_optional(SNTP_SERVERS)?);
+    if !after.0.same(&files.0) || after.1 != files.1 || after.2 != files.2 || ntp_service()?.map(|(state, pid, _)| (state, pid)) != service {
+        return Err("a refused request changed the date and time settings".into());
+    }
+    let lines = helper_lines(offset)?;
+    logged(&lines, "ua", "UTC", "refused:not-admin", "zone")?;
+    logged(&lines, "ua", "off", "refused:not-admin", "network-time")?;
+    logged(&lines, "ua", &MANUAL_TIME.replace(' ', "T"), "refused:not-admin", "time")?;
+    Ok(())
+}

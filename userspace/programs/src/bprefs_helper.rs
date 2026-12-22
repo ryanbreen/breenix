@@ -7,13 +7,14 @@
 //! The operation comes from a fixed list (`request::Op`); its operands and the
 //! caller's own password arrive on standard input (`request`). The caller is
 //! the real user. Changing your own password is open to each account; the
-//! other account operations and the three network operations need an
-//! administrator (`rules`), and a caller other than root gives their own
+//! other account operations and the network, date, and time operations need
+//! an administrator (`rules`), and a caller other than root gives their own
 //! password, checked here with su's rules (`auth`), though sudo asks wheel for
 //! no password. The account work goes through the existing account commands;
 //! the network work writes its file (`netconf` gives the bytes) and runs
-//! ifdown, ifup, or hostname (`ops`). A well-formed request leaves one line in
-//! the authentication log.
+//! ifdown, ifup, or hostname; the date and time work points /etc/localtime at
+//! a zone, writes the network time setting and runs svc, or runs date
+//! (`ops`). A well-formed request leaves one line in the authentication log.
 //!
 //! Exit status: 0 done, 1 refused or failed (one line on standard error),
 //! 2 a malformed request.
@@ -31,6 +32,11 @@ mod request;
 mod wire;
 #[path = "bprefs_helper/rules.rs"]
 mod rules;
+#[path = "bprefs_helper/timechange.rs"]
+mod timechange;
+#[path = "bprefs_helper/timeconf.rs"]
+mod timeconf;
+mod network_time;
 
 use std::ffi::OsString;
 use std::io::Read;
@@ -141,8 +147,8 @@ fn change(request: &request::Request<'_>) -> Option<rules::Change> {
         Op::AddUser => Some(rules::Change::Add),
         Op::RemoveUser => Some(rules::Change::Remove),
         Op::SetAdmin => Some(rules::Change::Admin(request.admin)),
-        // The network operations act on no account.
-        Op::Interface | Op::Dns | Op::Hostname => None,
+        // The network, date, and time operations act on no account.
+        Op::Interface | Op::Dns | Op::Hostname | Op::Zone | Op::NetworkTime | Op::Time => None,
     }
 }
 
@@ -200,7 +206,12 @@ fn decide_and_perform(request: &request::Request<'_>, caller_uid: u32) -> Result
     let target_text = if target.is_empty() { caller_text.clone() } else { String::from_utf8_lossy(&target).into_owned() };
     let refuse = |refusal: rules::Refusal| {
         auth::log(&caller_text, &target_text, Some(refusal.reason()), op);
-        if request.network.is_some() { refusal.network_message() } else { refusal.message() }.to_string()
+        match (&request.network, &request.time) {
+            (Some(_), _) => refusal.network_message(),
+            (None, Some(_)) => refusal.time_message(),
+            (None, None) => refusal.message(),
+        }
+        .to_string()
     };
     rules::authorize(request.op.needs_admin(), caller_uid, &passwd, &group).map_err(refuse)?;
     if auth::authenticate(caller_uid, &caller_text, &target_text, request.password, op).is_err() {
@@ -210,6 +221,11 @@ fn decide_and_perform(request: &request::Request<'_>, caller_uid: u32) -> Result
     let (passwd, group) = accounts()?;
     if let Some(change) = change(request) {
         rules::check_target(change, caller_uid, request.login, &passwd, &group).map_err(refuse)?;
+    }
+    // A manual time is taken only while network time is off. The setting is
+    // read under the lock, which the helper holds whenever it changes it.
+    if matches!(request.time, Some(timechange::TimeChange::Time(_))) {
+        rules::check_manual_time(network_time::is_on()).map_err(refuse)?;
     }
     // The commands see root's own identity, not a set-user-ID caller's.
     bu_sys::accounts::session::take_identity("root", 0, 0, &[0])?;

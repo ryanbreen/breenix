@@ -82,7 +82,7 @@ fn wheel_keeps_its_last_member() {
 
 #[test]
 fn messages_and_log_reasons_are_distinct() {
-    let all = [Refusal::NotAdmin, Refusal::UnknownCaller, Refusal::NoSuchUser, Refusal::NotAUser, Refusal::Yourself, Refusal::LastAdmin, Refusal::Exists];
+    let all = [Refusal::NotAdmin, Refusal::UnknownCaller, Refusal::NoSuchUser, Refusal::NotAUser, Refusal::Yourself, Refusal::LastAdmin, Refusal::Exists, Refusal::NetworkTimeOn];
     let reasons: std::collections::BTreeSet<_> = all.iter().map(|r| r.reason()).collect();
     let messages: std::collections::BTreeSet<_> = all.iter().map(|r| r.message()).collect();
     assert_eq!((reasons.len(), messages.len()), (all.len(), all.len()));
@@ -90,4 +90,15 @@ fn messages_and_log_reasons_are_distinct() {
     // A network change names what was asked for; the other refusals read the same.
     assert_eq!(Refusal::NotAdmin.network_message(), "only administrators can change the network settings");
     assert!(all.iter().skip(1).all(|r| r.network_message() == r.message()));
+    // So does a date, time, or zone change.
+    assert_eq!(Refusal::NotAdmin.time_message(), "only administrators can change the date and time");
+    assert!(all.iter().skip(1).all(|r| r.time_message() == r.message()));
+}
+
+#[test]
+fn a_manual_time_waits_for_network_time_to_be_off() {
+    assert_eq!(rules::check_manual_time(true), Err(Refusal::NetworkTimeOn));
+    assert_eq!(rules::check_manual_time(false), Ok(()));
+    assert_eq!(Refusal::NetworkTimeOn.message(), "turn network time off before setting the time");
+    assert_eq!(Refusal::NetworkTimeOn.reason(), "network-time-on");
 }

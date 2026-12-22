@@ -1,11 +1,15 @@
-//! The operations, run through the existing account and network commands with
-//! an argument vector in place of a shell, as root with PATH as the whole
-//! environment. A network operation first publishes its configuration file
-//! (a scratch file beside it, fsync, rename, and an fsync of the directory),
-//! so the setting survives a reboot, then applies it live.
+//! The operations, run through the existing account, network, and time
+//! commands with an argument vector in place of a shell, as root with PATH as
+//! the whole environment. A network or network time operation first publishes
+//! its configuration file (a scratch file beside it, fsync, rename, and an
+//! fsync of the directory), so the setting survives a reboot, then applies it
+//! live.
 use super::netchange::{self, Change};
 use super::netconf::{self, Method};
+use super::network_time;
 use super::request::Request;
+use super::timechange::{self, TimeChange};
+use super::timeconf;
 use super::wire::Op;
 use bu_login::session::Secret;
 use std::ffi::OsStr;
@@ -23,7 +27,15 @@ const GPASSWD: &str = "/usr/bin/gpasswd";
 const IFUP: &str = "/usr/sbin/ifup";
 const IFDOWN: &str = "/usr/sbin/ifdown";
 const HOSTNAME: &str = "/bin/hostname";
+const DATE: &str = "/bin/date";
+const SVC: &str = "/usr/sbin/svc";
 const PROC_NET_DEV: &str = "/proc/net/dev";
+/// The time client's service in init's table.
+const NTP_SERVICE: &[u8] = b"ntp";
+/// The time client writes this before its first step and slews after it; a
+/// manual time removes it, so the next synchronization steps to the server's
+/// time instead of slewing from the time set by hand.
+const NTP_STEPPED: &str = "/run/breenix/ntp-stepped";
 /// The largest configuration file the helper rewrites.
 const FILE_LIMIT: u64 = 1024 * 1024;
 
@@ -176,12 +188,127 @@ fn network(change: &Change) -> Result<(), String> {
     }
 }
 
+fn sync_dir(dir: &Path) -> Result<(), String> {
+    std::fs::File::open(dir).and_then(|d| d.sync_all()).map_err(|e| format!("{}: {e}", dir.display()))
+}
+
+/// Point /etc/localtime at the zone `name` under /usr/share/zoneinfo, or
+/// remove it for UTC. The zone must be a compiled zone (a TZif file) that
+/// stays inside the zone directory once its links are followed. The new link
+/// is made beside /etc/localtime and renamed over it, so a crash leaves the
+/// old zone or the new one.
+fn zone(name: &str) -> Result<(), String> {
+    use std::os::unix::fs::symlink;
+    let localtime = Path::new(timeconf::LOCALTIME);
+    let Some(etc) = localtime.parent() else { return Err(format!("{}: not a file path", timeconf::LOCALTIME)) };
+    if name == timeconf::UTC {
+        match std::fs::remove_file(localtime) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("{}: {e}", timeconf::LOCALTIME)),
+        }
+        return sync_dir(etc);
+    }
+    let missing = || format!("no such time zone: {name}");
+    let path = Path::new(timeconf::ZONEINFO).join(name);
+    let zoneinfo = std::fs::canonicalize(timeconf::ZONEINFO).map_err(|_| missing())?;
+    let real = std::fs::canonicalize(&path).map_err(|_| missing())?;
+    if !real.starts_with(&zoneinfo) {
+        return Err(missing());
+    }
+    let mut magic = [0u8; 4];
+    let compiled = std::fs::File::open(&real)
+        .and_then(|mut file| {
+            if !file.metadata()?.is_file() {
+                return Err(std::io::ErrorKind::InvalidInput.into());
+            }
+            file.read_exact(&mut magic)
+        })
+        .is_ok_and(|()| &magic == b"TZif");
+    if !compiled {
+        return Err(format!("{name} is not a compiled time zone"));
+    }
+    let scratch = etc.join(".localtime.bprefs-helper");
+    // A link a crashed helper left is not anyone's data.
+    let _ = std::fs::remove_file(&scratch);
+    if let Err(e) = symlink(&path, &scratch).and_then(|()| std::fs::rename(&scratch, localtime)) {
+        let _ = std::fs::remove_file(&scratch);
+        return Err(format!("{}: {e}", timeconf::LOCALTIME));
+    }
+    sync_dir(etc)
+}
+
+/// A file's bytes, if it exists.
+fn snapshot(path: &str) -> Result<Option<Vec<u8>>, String> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => read_config(path).map(Some),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{path}: {e}")),
+    }
+}
+
+/// Put back what `snapshot` saw.
+fn put_back(path: &str, saved: &Option<Vec<u8>>) -> Result<(), String> {
+    match saved {
+        Some(bytes) => publish(path, bytes),
+        None => match std::fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(format!("{path}: {e}")),
+        },
+    }
+}
+
+/// Turn network time on with `servers` (written to the servers file first),
+/// or off, then restart or stop the time client through init. svc's answer
+/// is the operation's; when it fails, the files get back what they held, so
+/// the next boot does what this one does.
+fn network_time(on: bool, servers: &[String]) -> Result<(), String> {
+    let flag = snapshot(network_time::FLAG)?;
+    let listed = snapshot(timeconf::SNTP_SERVERS)?;
+    if on {
+        let old = listed.clone().unwrap_or_default();
+        publish(timeconf::SNTP_SERVERS, &timechange::servers_file(&old, servers))?;
+    }
+    let changed = publish(network_time::FLAG, timechange::flag_file(on))
+        .and_then(|()| run(SVC, &[if on { b"restart" } else { b"stop" }, NTP_SERVICE]));
+    let Err(why) = changed else { return Ok(()) };
+    let back: Vec<String> = [put_back(network_time::FLAG, &flag), if on { put_back(timeconf::SNTP_SERVERS, &listed) } else { Ok(()) }]
+        .into_iter()
+        .filter_map(Result::err)
+        .collect();
+    Err(if back.is_empty() { why } else { format!("{why}; {}", back.join("; ")) })
+}
+
+/// Set the clock to `local`, a local date and time date reads in the
+/// system's zone, then let the time client's next synchronization step.
+fn set_time(local: &str) -> Result<(), String> {
+    run(DATE, &[b"-s", local.as_bytes()])?;
+    match std::fs::remove_file(NTP_STEPPED) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("{NTP_STEPPED}: {e}")),
+    }
+}
+
+/// Carry out a date and time change.
+fn time(change: &TimeChange) -> Result<(), String> {
+    match change {
+        TimeChange::Zone(name) => zone(name),
+        TimeChange::NetworkTime { on, servers } => network_time(*on, servers),
+        TimeChange::Time(local) => set_time(local),
+    }
+}
+
 /// Carry out `request` for the caller `caller`. The caller has been
 /// authenticated and authorized, and the target rules hold.
 pub fn perform(request: &Request<'_>, caller_uid: u32, caller: &[u8]) -> Result<(), String> {
     let login = request.login;
     if let Some(change) = &request.network {
         return network(change);
+    }
+    if let Some(change) = &request.time {
+        return time(change);
     }
     match request.op {
         // Root needs no old password; anyone else's was checked as the
@@ -210,5 +337,6 @@ pub fn perform(request: &Request<'_>, caller_uid: u32, caller: &[u8]) -> Result<
         Op::SetAdmin => run(GPASSWD, &[b"-d", login, b"wheel"]),
         // `parse` gives each of these its change, handled above.
         Op::Interface | Op::Dns | Op::Hostname => Err(format!("{}: the request has no network change", request.op.name())),
+        Op::Zone | Op::NetworkTime | Op::Time => Err(format!("{}: the request has no time change", request.op.name())),
     }
 }

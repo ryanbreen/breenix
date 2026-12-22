@@ -100,6 +100,9 @@ pub enum Refusal {
     LastAdmin,
     /// An account with that name exists.
     Exists,
+    /// A manual time while network time is on, which the time client would
+    /// undo.
+    NetworkTimeOn,
 }
 
 impl Refusal {
@@ -113,6 +116,7 @@ impl Refusal {
             Refusal::Yourself => "you cannot remove your own account",
             Refusal::LastAdmin => "the last administrator cannot be removed or demoted",
             Refusal::Exists => "an account with that name already exists",
+            Refusal::NetworkTimeOn => "turn network time off before setting the time",
         }
     }
     /// What the person reads when the change asked for is a network setting
@@ -120,6 +124,14 @@ impl Refusal {
     pub fn network_message(self) -> &'static str {
         match self {
             Refusal::NotAdmin => "only administrators can change the network settings",
+            other => other.message(),
+        }
+    }
+    /// What the person reads when the change asked for is the date, the
+    /// time, or the zone.
+    pub fn time_message(self) -> &'static str {
+        match self {
+            Refusal::NotAdmin => "only administrators can change the date and time",
             other => other.message(),
         }
     }
@@ -133,7 +145,17 @@ impl Refusal {
             Refusal::Yourself => "yourself",
             Refusal::LastAdmin => "last-admin",
             Refusal::Exists => "exists",
+            Refusal::NetworkTimeOn => "network-time-on",
         }
+    }
+}
+
+/// The clock rule: a manual time is taken only while network time is off.
+pub fn check_manual_time(network_time_on: bool) -> Result<(), Refusal> {
+    if network_time_on {
+        Err(Refusal::NetworkTimeOn)
+    } else {
+        Ok(())
     }
 }
 

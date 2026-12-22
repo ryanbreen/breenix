@@ -12,6 +12,13 @@ mod netchange;
 #[allow(dead_code)]
 #[path = "../userspace/programs/src/bprefs_helper/netconf.rs"]
 mod netconf;
+// The parser uses the time checks; the rewrites are in bprefs_timeconf.rs.
+#[allow(dead_code)]
+#[path = "../userspace/programs/src/bprefs_helper/timechange.rs"]
+mod timechange;
+#[allow(dead_code)]
+#[path = "../userspace/programs/src/bprefs_helper/timeconf.rs"]
+mod timeconf;
 // The test uses the framing only, not the process half.
 #[allow(dead_code)]
 #[path = "../userspace/programs/src/bprefs/helper_client.rs"]
@@ -21,6 +28,7 @@ use netchange::Change;
 use netconf::Method;
 use request::{op, parse, OPS};
 use std::net::Ipv4Addr;
+use timechange::TimeChange;
 use wire::{Op, MAX_SECRET};
 
 /// A request as Preferences writes it, so the parser is tested against the
@@ -161,4 +169,58 @@ fn full_names_and_flags_are_checked() {
     for flag in [&b""[..], b"2", b"yes", b"01", b"1 "] {
         assert_eq!(add(b"Name", flag), Some("malformed administrator flag"));
     }
+}
+
+fn time_change(op: Op, fields: &[&[u8]]) -> (Option<TimeChange>, Vec<u8>) {
+    let input = encode(fields);
+    let r = parse(op, &input).unwrap();
+    assert!(r.network.is_none() && r.login.is_empty() && r.full_name.is_empty());
+    let target = r.target();
+    (r.time, target)
+}
+
+#[test]
+fn time_operations_carry_checked_values() {
+    let zone = |name: &str| (Some(TimeChange::Zone(name.into())), name.as_bytes().to_vec());
+    assert_eq!(time_change(Op::Zone, &[b"pw", b"Europe/Paris"]), zone("Europe/Paris"));
+    assert_eq!(time_change(Op::Zone, &[b"", b"UTC"]), zone("UTC"));
+    let servers = vec!["time.example".to_string(), "192.0.2.123".to_string()];
+    assert_eq!(
+        time_change(Op::NetworkTime, &[b"pw", b"on", b"time.example 192.0.2.123"]),
+        (Some(TimeChange::NetworkTime { on: true, servers }), b"on".to_vec())
+    );
+    assert_eq!(
+        time_change(Op::NetworkTime, &[b"pw", b"on", b""]).0,
+        Some(TimeChange::NetworkTime { on: true, servers: vec![] }),
+        "no servers: the ones DHCP gives"
+    );
+    assert_eq!(
+        time_change(Op::NetworkTime, &[b"pw", b"off", b""]),
+        (Some(TimeChange::NetworkTime { on: false, servers: vec![] }), b"off".to_vec())
+    );
+    // A date and time is written back whole, and names one word in the log.
+    assert_eq!(
+        time_change(Op::Time, &[b"pw", b"2031-05-06 07:08"]),
+        (Some(TimeChange::Time("2031-05-06 07:08:00".into())), b"2031-05-06T07:08:00".to_vec())
+    );
+}
+
+#[test]
+fn malformed_time_values_are_refused_whole() {
+    let zone = "a time zone is a name under /usr/share/zoneinfo, such as Europe/Paris, or UTC";
+    for bad in [&b""[..], b"/etc/shadow", b"../etc/shadow", b"Europe/../../etc/shadow", b"Europe//Paris", b".hidden", b"-r", b"Europe/Paris\n", b"Zone\xff"] {
+        assert_eq!(parse(Op::Zone, &encode(&[b"pw", bad])).err(), Some(zone), "{bad:?}");
+    }
+    assert_eq!(parse(Op::NetworkTime, &encode(&[b"pw", b"ON", b""])).err(), Some("network time is on or off"));
+    assert_eq!(parse(Op::NetworkTime, &encode(&[b"pw", b"off", b"time.example"])).err(), Some("turning network time off takes no servers"));
+    assert_eq!(parse(Op::NetworkTime, &encode(&[b"pw", b"on", b"-time.example"])).err(), Some("a time server is a host name or an IPv4 address"));
+    assert_eq!(parse(Op::NetworkTime, &encode(&[b"pw", b"on", b"time_server.example"])).err(), Some("a time server is a host name or an IPv4 address"));
+    let time = "enter the date and time as YYYY-MM-DD HH:MM:SS, in the years 2000 to 2099";
+    for bad in [&b""[..], b"@1900000000", b"2031-02-29 00:00", b"1999-12-31 23:59:59", b"2031-05-06 24:00", b"2031-5-6 07:08", b"2031-05-06;07:08", b"2031-05-06 07:08:09 -s"] {
+        assert_eq!(parse(Op::Time, &encode(&[b"pw", bad])).err(), Some(time), "{bad:?}");
+    }
+    // A server list over its bound, beside a password at its own, reaches
+    // the server rule: the request bound holds the largest network-time request.
+    let servers = vec![b'a'; timeconf::MAX_SERVERS_TEXT + 1];
+    assert_eq!(parse(Op::NetworkTime, &encode(&[&[b'p'; MAX_SECRET], b"on", &servers])).err(), Some("at most four time servers"));
 }
