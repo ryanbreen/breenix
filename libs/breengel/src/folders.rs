@@ -64,10 +64,12 @@ impl FolderSource for Reader {
                 let _ = sent.send((path, listing));
             }
         });
-        if spawned.is_err() {
-            // No thread to spare: read here, on the caller's thread.
-            let listing = read(&path);
-            let _ = self.sent.send((path, listing));
+        if let Err(e) = spawned {
+            // No thread to spare. Reading here would hold the drawing thread on a slow share,
+            // so the folder's row shows why instead; a refresh asks again.
+            let mut message = b"No thread to read this folder: ".to_vec();
+            message.extend_from_slice(e.to_string().as_bytes());
+            let _ = self.sent.send((path, Err(message)));
         }
     }
 
