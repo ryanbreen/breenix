@@ -610,6 +610,14 @@ pub trait BlockDevice: Send + Sync {
     /// windowed writes instead of splitting them into started chains.
     fn max_started_write_bytes(&self) -> usize { 0 }
 
+    /// Tell the device that `count` blocks from `start` hold no data it must
+    /// keep (blkdiscard(8)). No Breenix driver sends a discard command yet,
+    /// so each device answers with this default, `Unsupported`.
+    fn discard(&self, start: u64, count: u64) -> Result<(), BlockError> {
+        let _ = (start, count);
+        Err(BlockError::Unsupported)
+    }
+
     /// Get the block size in bytes
     ///
     /// This is the native block size for this device. For raw sector devices,
@@ -649,6 +657,8 @@ pub enum BlockError {
     Timeout,
     /// Deferred allocation metadata could not be published; inode links must not be published.
     MetadataPublishFailed,
+    /// The device does not do this kind of request (a discard, `BlockDevice::discard`).
+    Unsupported,
 }
 
 impl fmt::Display for BlockError {
@@ -663,6 +673,7 @@ impl fmt::Display for BlockError {
             BlockError::DeviceNotReady => write!(f, "device not ready"),
             BlockError::Timeout => write!(f, "operation timed out"),
             BlockError::MetadataPublishFailed => write!(f, "allocation metadata publication failed"),
+            BlockError::Unsupported => write!(f, "request not supported by the device"),
         }
     }
 }

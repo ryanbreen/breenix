@@ -227,6 +227,14 @@ pub mod fifo_policy {
         assert_eq!(nlink, 2);
         Ok(attrs.gid)
     }
+    /// The stand-in directory keeps no inode flags, so only the access check applies.
+    pub fn check_parent_edit(
+        parent: &super::fs::vfs::Attrs,
+        cred: &super::fs::permissions::Credentials,
+        owner: Option<()>,
+    ) -> Result<u32, u64> {
+        check_parent_access(parent.attrs, parent.nlink, cred, owner)
+    }
     pub fn creation_mode(
         mode: u32,
         cred: &super::fs::permissions::Credentials,

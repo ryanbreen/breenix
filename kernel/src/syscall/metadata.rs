@@ -145,10 +145,14 @@ fn update(fs: &dyn FileSystem, ino: u64, change: Change, cred: &Credentials) -> 
     // Bound metadata contention so the syscall returns to signal delivery.
     for _ in 0..16 {
         let attrs = match fs.getattr(ino) {
-            Ok(attrs) => attrs.attrs,
+            Ok(attrs) => attrs,
             Err(error) => return SyscallResult::Err(error.into()),
         };
-        let request = match attribute_change(attrs, change, cred) {
+        // chmod(2) and chown(2): EPERM on an immutable or append-only file.
+        if let Err(error) = crate::fs::attrs::inode_flags::may_change(attrs.flags) {
+            return SyscallResult::Err(error as u64);
+        }
+        let request = match attribute_change(attrs.attrs, change, cred) {
             Ok(request) => request,
             Err(error) => return SyscallResult::Err(error.into()),
         };

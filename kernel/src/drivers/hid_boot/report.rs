@@ -32,6 +32,18 @@ pub const REPEAT: i32 = 2;
 pub const REPEAT_DELAY_NS: u64 = 500_000_000;
 pub const REPEAT_PERIOD_NS: u64 = 33_333_333;
 
+/// The host's typematic as `KDKBDREP` sets it: the delay before a held key's
+/// first repeat and the period between repeats. A period of 0 turns repeating off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Typematic {
+    pub delay_ns: u64,
+    pub period_ns: u64,
+}
+
+impl Typematic {
+    pub const DEFAULT: Self = Self { delay_ns: REPEAT_DELAY_NS, period_ns: REPEAT_PERIOD_NS };
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum ReportError {
     /// A boot report is exactly eight bytes (B.1).
@@ -57,6 +69,7 @@ pub struct Keyboard {
     modifiers: u8,
     keys: [u8; 6],
     repeat: Option<Repeat>,
+    typematic: Typematic,
 }
 
 impl Keyboard {
@@ -65,6 +78,16 @@ impl Keyboard {
             modifiers: 0,
             keys: [0; 6],
             repeat: None,
+            typematic: Typematic::DEFAULT,
+        }
+    }
+
+    /// Time the next press and repeats by `typematic`. A held key keeps the
+    /// first repeat it was given; a period of 0 stops it repeating.
+    pub fn set_typematic(&mut self, typematic: Typematic) {
+        self.typematic = typematic;
+        if typematic.period_ns == 0 {
+            self.repeat = None;
         }
     }
 
@@ -116,8 +139,8 @@ impl Keyboard {
             };
             emit(code, PRESS);
             // The lock keys toggle once per press and do not repeat.
-            if !matches!(usage, 0x39 | 0x47 | 0x53) {
-                self.repeat = Some(Repeat { code, due: now.saturating_add(REPEAT_DELAY_NS) });
+            if !matches!(usage, 0x39 | 0x47 | 0x53) && self.typematic.period_ns != 0 {
+                self.repeat = Some(Repeat { code, due: now.saturating_add(self.typematic.delay_ns) });
             }
         }
         self.keys = keys;
@@ -134,8 +157,9 @@ impl Keyboard {
             return;
         }
         emit(repeat.code, REPEAT);
-        let next = repeat.due.saturating_add(REPEAT_PERIOD_NS);
-        repeat.due = if next <= now { now.saturating_add(REPEAT_PERIOD_NS) } else { next };
+        let period = self.typematic.period_ns;
+        let next = repeat.due.saturating_add(period);
+        repeat.due = if next <= now { now.saturating_add(period) } else { next };
     }
 
     /// The keyboard is gone: release each key and modifier it holds.
@@ -338,6 +362,27 @@ mod tests {
         kb.tick(60 * REPEAT_DELAY_NS, &mut |c, v| out.push((c, v)));
         assert_eq!(out, [(46, REPEAT)]);
         assert_eq!(kb.repeat_due(), Some(60 * REPEAT_DELAY_NS + REPEAT_PERIOD_NS));
+    }
+
+    /// KDKBDREP (K57): the set delay and period time the repeats, and a period
+    /// of 0 stops a held key's repeats and gives the next press no repeat.
+    #[test]
+    fn a_set_typematic_times_repeats_and_a_zero_period_stops_them() {
+        let mut kb = Keyboard::new();
+        kb.set_typematic(Typematic { delay_ns: 250_000_000, period_ns: 100_000_000 });
+        run(&mut kb, key(0, &[0x04]), 0);
+        assert_eq!(kb.repeat_due(), Some(250_000_000));
+        let mut out = Vec::new();
+        for t in [250_000_000, 300_000_000, 350_000_000] {
+            kb.tick(t, &mut |c, v| out.push((c, v)));
+        }
+        assert_eq!(out, [(30, REPEAT), (30, REPEAT)]);
+        assert_eq!(kb.repeat_due(), Some(450_000_000));
+        kb.set_typematic(Typematic { delay_ns: 250_000_000, period_ns: 0 });
+        assert_eq!(kb.repeat_due(), None);
+        run(&mut kb, key(0, &[0x04, 0x05]), 400_000_000);
+        assert_eq!(kb.repeat_due(), None);
+        kb.tick(u64::MAX, &mut |c, v| panic!("repeat of {c} {v}"));
     }
 
     #[test]

@@ -100,6 +100,28 @@ pub fn renamed(mount: usize, ino: u64, directory: bool, from: &[u8], to: &[u8]) 
     }
 }
 
+/// renameat2(2) RENAME_EXCHANGE: `from` now names `b` and `to` names `a`,
+/// each an (inode, is a directory) pair. Each held name under one moves under
+/// the other in the same pass, so neither move is undone by the other.
+pub fn exchanged(mount: usize, a: (u64, bool), b: (u64, bool), from: &[u8], to: &[u8]) {
+    let under = |entry: &Entry, name: &[u8], (ino, directory): (u64, bool)| {
+        if directory {
+            entry.path.strip_prefix(name).is_some_and(|rest| rest.starts_with(b"/"))
+        } else {
+            entry.mount == mount && entry.ino == ino && entry.path == name
+        }
+    };
+    for shard in &NAMES {
+        for entry in shard.lock().iter_mut() {
+            if under(entry, from, a) {
+                replace_prefix(&mut entry.path, from.len(), to);
+            } else if under(entry, to, b) {
+                replace_prefix(&mut entry.path, to.len(), from);
+            }
+        }
+    }
+}
+
 /// Without memory for a longer name, the old text stays.
 fn replace_prefix(path: &mut Vec<u8>, prefix: usize, to: &[u8]) {
     let old = path.len();
@@ -140,6 +162,19 @@ mod tests {
         renamed(MOUNT, 8 + SHARDS as u64, false, b"/t/g", b"/u/g");
         assert_eq!(opened.text().unwrap(), b"/t/g");
         assert_eq!(link.text().unwrap(), b"/u/h");
+    }
+
+    #[test]
+    fn an_exchange_swaps_the_names_under_both_operands() {
+        let file = HeldName::new(MOUNT, 10, b"/x/a").unwrap();
+        let other = HeldName::new(MOUNT, 11, b"/y/b").unwrap();
+        exchanged(MOUNT, (10, false), (11, false), b"/x/a", b"/y/b");
+        assert_eq!((file.text().unwrap(), other.text().unwrap()), (b"/y/b".to_vec(), b"/x/a".to_vec()));
+        // Two directories: each one's contents follow it, neither twice.
+        let left = HeldName::new(MOUNT, 12, b"/p/d1/f").unwrap();
+        let right = HeldName::new(MOUNT, 13, b"/p/d2/g").unwrap();
+        exchanged(MOUNT, (92, true), (93, true), b"/p/d1", b"/p/d2");
+        assert_eq!((left.text().unwrap(), right.text().unwrap()), (b"/p/d2/f".to_vec(), b"/p/d1/g".to_vec()));
     }
 
     #[test]

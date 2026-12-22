@@ -106,7 +106,7 @@ impl Diff<'_> {
             color,
         };
         match format {
-            Format::SideBySide(width) => self.side(&mut out, width, false, false, false),
+            Format::SideBySide(width) => self.side(&mut out, width, false, false, false, 8, false),
             Format::Ed => self.ed(&mut out.buf)?,
             Format::ForwardEd => {
                 for c in self.changes.iter().filter(|c| !c.ignored) {
@@ -243,7 +243,7 @@ impl Diff<'_> {
             buf: Vec::new(),
             color,
         };
-        self.side(&mut out, width, left, suppress, false);
+        self.side(&mut out, width, left, suppress, false, 8, false);
         out.buf
     }
     /// Space-aligned columns need no tab-stop rounding at the gutter.
@@ -258,7 +258,23 @@ impl Diff<'_> {
             buf: Vec::new(),
             color,
         };
-        self.side(&mut out, width, left, suppress, true);
+        self.side(&mut out, width, left, suppress, true, 8, false);
+        out.buf
+    }
+    /// Render sdiff columns with independent tab stops on each side.
+    pub fn display_columns(
+        &self,
+        width: usize,
+        left: bool,
+        suppress: bool,
+        tab: usize,
+        expand: bool,
+    ) -> Vec<u8> {
+        let mut out = Output {
+            buf: Vec::new(),
+            color: false,
+        };
+        self.side(&mut out, width, left, suppress, expand, tab.max(1), true);
         out.buf
     }
     fn side(
@@ -268,16 +284,19 @@ impl Diff<'_> {
         left_only: bool,
         suppress: bool,
         expanded: bool,
+        tab: usize,
+        sdiff: bool,
     ) {
         let right = if expanded {
-            width.saturating_add(3) / 2
+            width.saturating_add(if sdiff { 4 } else { 3 }) / 2
         } else {
-            (width.saturating_add(11) / 16) * 8
+            (width.saturating_add(3).saturating_add(tab) / tab / 2) * tab
         };
+        let expand = sdiff && expanded;
         let half = width.saturating_sub(right).min(right.saturating_sub(3));
         let gutter = if half == 0 { 0 } else { (half + right - 1) / 2 };
         let mut row = |left: Option<&[u8]>, right_line: Option<&[u8]>, mark: u8| {
-            if mark == b' ' && suppress {
+            if suppress && (mark == b' ' || (sdiff && matches!(mark, b'(' | b')'))) {
                 return;
             }
             let (mark, right_line) = if mark == b' ' && left_only {
@@ -293,15 +312,15 @@ impl Diff<'_> {
             out.start(code);
             let l = left.unwrap_or_default();
             let r = right_line.unwrap_or_default();
-            let mut col = column(&mut out.buf, content(l), half);
+            let mut col = column(&mut out.buf, content(l), half, tab, expand);
             if mark != b' ' {
-                pad(&mut out.buf, col, gutter);
+                pad(&mut out.buf, col, gutter, tab, expand);
                 out.buf.push(mark);
                 col = gutter + 1;
             }
             if !content(r).is_empty() && half > 0 {
-                pad(&mut out.buf, col, right);
-                column(&mut out.buf, content(r), half);
+                pad(&mut out.buf, col, right, tab, expand);
+                column(&mut out.buf, content(r), half, tab, expand);
             }
             if l.ends_with(b"\n") || r.ends_with(b"\n") {
                 out.buf.push(b'\n');
@@ -362,19 +381,19 @@ fn operation(c: &Change) -> char {
         'c'
     }
 }
-fn pad(out: &mut Vec<u8>, mut col: usize, to: usize) {
-    while col / 8 < to / 8 {
+fn pad(out: &mut Vec<u8>, mut col: usize, to: usize, tab: usize, expand: bool) {
+    while !expand && col / tab < to / tab {
         out.push(b'\t');
-        col = (col / 8 + 1) * 8;
+        col = (col / tab + 1) * tab;
     }
     out.resize(out.len() + to.saturating_sub(col), b' ');
 }
-fn column(out: &mut Vec<u8>, line: &[u8], width: usize) -> usize {
+fn column(out: &mut Vec<u8>, line: &[u8], width: usize, tab: usize, expand: bool) -> usize {
     let mut col = 0usize;
     for chunk in line.utf8_chunks() {
         for c in chunk.valid().chars() {
             let next = match c {
-                '\t' => (col / 8 + 1) * 8,
+                '\t' => (col / tab + 1) * tab,
                 '\r' => 0,
                 '\x08' => col.saturating_sub(1),
                 _ => col + bu_locale::wcwidth(c).max(0) as usize,
@@ -382,7 +401,11 @@ fn column(out: &mut Vec<u8>, line: &[u8], width: usize) -> usize {
             if next > width {
                 return col;
             }
-            out.extend(c.encode_utf8(&mut [0; 4]).as_bytes());
+            if expand && c == '\t' {
+                out.resize(out.len() + next - col, b' ');
+            } else {
+                out.extend(c.encode_utf8(&mut [0; 4]).as_bytes());
+            }
             col = next;
         }
         for &c in chunk.invalid() {

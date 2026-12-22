@@ -3,7 +3,7 @@
 #[path = "../userspace/programs/src/bprefs_helper/rules.rs"]
 mod rules;
 
-use rules::{authorize, check_target, Change, Refusal};
+use rules::{authorize, check_target, own_account, Change, Refusal};
 
 const PASSWD: &[u8] = b"root:x:0:0:root:/root:/bin/bsh\n\
 nobody:x:65534:65534:nobody:/nonexistent:/bin/nologin\n\
@@ -45,6 +45,18 @@ fn authority_comes_before_any_password() {
     assert_eq!(authorize(false, 4242, PASSWD, GROUP), Err(Refusal::UnknownCaller));
 }
 
+/// DEV-635(2)(a): `password` changes the login it names, which must carry the caller's ID,
+/// not whichever login with that ID comes first.
+#[test]
+fn a_password_change_acts_on_the_named_login_of_the_caller() {
+    let passwd = [PASSWD, b"samtoo:x:1000:1000:Sam Too:/home/samtoo:/bin/bsh\n"].concat();
+    assert_eq!(own_account(1000, b"samtoo", &passwd), Ok(b"samtoo".to_vec()));
+    assert_eq!(own_account(1000, b"sam", &passwd), Ok(b"sam".to_vec()));
+    assert_eq!(own_account(0, b"root", &passwd), Ok(b"root".to_vec()));
+    assert_eq!(own_account(1000, b"ua", &passwd), Err(Refusal::NotYours));
+    assert_eq!(own_account(1000, b"missing", &passwd), Err(Refusal::NoSuchUser));
+}
+
 #[test]
 fn targets_must_be_user_accounts() {
     assert_eq!(check_target(Change::SetPassword, 0, b"ua", PASSWD, GROUP), Ok(()));
@@ -82,9 +94,12 @@ fn wheel_keeps_its_last_member() {
 
 #[test]
 fn messages_and_log_reasons_are_distinct() {
-    let all = [Refusal::NotAdmin, Refusal::UnknownCaller, Refusal::NoSuchUser, Refusal::NotAUser, Refusal::Yourself, Refusal::LastAdmin, Refusal::Exists];
+    let all = [Refusal::NotAdmin, Refusal::UnknownCaller, Refusal::NoSuchUser, Refusal::NotAUser, Refusal::Yourself, Refusal::LastAdmin, Refusal::Exists, Refusal::NotYours];
     let reasons: std::collections::BTreeSet<_> = all.iter().map(|r| r.reason()).collect();
     let messages: std::collections::BTreeSet<_> = all.iter().map(|r| r.message()).collect();
     assert_eq!((reasons.len(), messages.len()), (all.len(), all.len()));
     assert!(reasons.iter().all(|r| r.bytes().all(|b| b.is_ascii_lowercase() || b == b'-')));
+    // A network change names what was asked for; the other refusals read the same.
+    assert_eq!(Refusal::NotAdmin.network_message(), "only administrators can change the network settings");
+    assert!(all.iter().skip(1).all(|r| r.network_message() == r.message()));
 }

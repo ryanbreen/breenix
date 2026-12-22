@@ -75,7 +75,10 @@ def row(name, families):
 
     # A family whose package is a binary only (init, since its library moved to
     # bu-initctl) keeps its entry point in main.rs.
+    # Wonderland has no init package, so telinit falls back to its own source.
     source_dir = ROOT / family / "src"
+    if not source_dir.exists():
+        source_dir = ROOT / package / "src"
     library_file = source_dir / "lib.rs"
     implementation = (library_file if library_file.exists() else source_dir / "main.rs").read_text()
     if "bu_ext2::admin" in implementation or "bu_fat::admin" in implementation:

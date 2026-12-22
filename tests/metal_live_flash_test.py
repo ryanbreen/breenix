@@ -213,13 +213,13 @@ class PairedFlashTest(unittest.TestCase):
     def test_the_kernel_format_source_declares_a_mask_the_manager_reads(self):
         import metal_root
         source = (Path(__file__).resolve().parents[1] / 'kernel/src/fs/breenfs/format.rs').read_text()
-        self.assertEqual(metal_root.breenfs_incompat(source), 3)
+        self.assertEqual(metal_root.breenfs_incompat(source), 7)
         self.assertIsNone(metal_root.breenfs_incompat(source.replace('s.incompat & !INCOMPAT_KNOWN != 0', '')))
 
     def test_prepare_seals_the_new_root_for_both_manager_versions(self):
-        for mask in (1, 3, 7, None):
+        for mask in (1, 3, 7, 9, None):
             with self.subTest(mask=mask):
-                if mask in (1, 3):
+                if mask in (1, 3, 7):
                     self.prepare_paired(mask)
                 else:
                     with self.assertRaisesRegex(ValueError, 'supported BreenFS incompatibility mask'):

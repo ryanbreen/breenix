@@ -1,0 +1,46 @@
+.TH KBDRATE 8 "December 2026" "Wonderland" "System Administration"
+.SH NAME
+kbdrate \- report or set the keyboard's repeat rate and delay
+.SH SYNOPSIS
+.B kbdrate
+.RB [ \-r " rate" ]
+.RB [ \-d " delay" ]
+.RB [ \-p ]
+.RB [ \-s ]
+.SH DESCRIPTION
+kbdrate sets how soon a held key starts to repeat and how fast it repeats on
+the console that is standard input.
+It reports the old delay and period, sets the new ones, and reports the
+result. Without \-r or \-d it sets 10.9 characters a second after 250
+milliseconds.
+.SH OPTIONS
+.TP
+.BR \-r ", " \-\-rate= \fIrate\fR
+Repeat \fIrate\fR characters a second. The console takes the period between
+repeats, 1000 divided by \fIrate\fR milliseconds.
+.TP
+.BR \-d ", " \-\-delay= \fIdelay\fR
+Start repeating after \fIdelay\fR milliseconds.
+.TP
+.BR \-p ", " \-\-print
+Report the current rate, delay, and period, and change nothing.
+.TP
+.BR \-s ", " \-\-silent
+Do not report the new setting.
+.TP
+.BR \-h ", " \-\-help
+Show usage.
+.TP
+.BR \-V ", " \-\-version
+Show the release.
+.SH EXIT STATUS
+0 on success, 1 when the setting cannot be read or changed, and 64 for an
+option kbdrate does not know, reported with the usage summary.
+.SH NOTES
+kbdrate uses the KDKBDREP request; setting a rate needs root.
+When standard input is not a console, \-p prints "Not supported" and exits 1.
+Without \-p, kbd's kbdrate then programs the keyboard controller through
+/dev/port. kbdrate here opens /dev/port the same way, so a host without it
+reports "Cannot open /dev/port", but it does not program the controller.
+.SH SEE ALSO
+.BR setleds (1), " " kbd_mode (1)

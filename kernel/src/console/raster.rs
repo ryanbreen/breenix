@@ -9,8 +9,12 @@ use super::grid::{Cell, BOLD, UNDERLINE};
 
 const WEIGHT: FontWeight = FontWeight::Regular;
 
-/// The contract's palette in SGR order.
-pub const PALETTE: [[u8; 3]; 16] = [
+/// Sixteen RGB colours in SGR order, as `PIO_CMAP` loads them (ioctl_kd(2)).
+pub type Palette = [[u8; 3]; 16];
+
+/// The contract's palette in SGR order: the boot default, and the one the
+/// 256-colour and 24-bit mapping measures against (contract §5.2).
+pub const PALETTE: Palette = [
     [15, 20, 35],
     [205, 70, 70],
     [70, 200, 120],
@@ -193,10 +197,19 @@ pub struct Layout {
     pub reserved: u8,
     pub bgr: bool,
     pub font: Font,
+    /// A smaller grid `VT_RESIZE` asked for (columns, rows); without one the
+    /// grid is the size rule's (contract §1.5).
+    pub limit: Option<(usize, usize)>,
 }
 
 impl Layout {
     pub fn cols(&self) -> usize {
+        let cols = self.natural_cols();
+        self.limit.map_or(cols, |(limit, _)| cols.min(limit))
+    }
+
+    /// The columns the display holds at this font, without `limit`.
+    pub fn natural_cols(&self) -> usize {
         (self.width / self.font.glyph_width()).min(MAX_CELLS)
     }
 
@@ -207,6 +220,12 @@ impl Layout {
     }
 
     pub fn rows(&self) -> usize {
+        let rows = self.natural_rows();
+        self.limit.map_or(rows, |(_, limit)| rows.min(limit))
+    }
+
+    /// The rows above the panel at this font, without `limit`.
+    pub fn natural_rows(&self) -> usize {
         let height = self.panel().map_or(self.height, |g| g.panel.y);
         (height / self.font.line_height()).min(MAX_CELLS)
     }
@@ -249,8 +268,13 @@ impl Layout {
 }
 
 pub fn clear(frame: &mut [u8], layout: &Layout) {
+    clear_to(frame, layout, PALETTE[0])
+}
+
+/// Fill the frame with `background`, colour 0 of the palette it is drawn with.
+pub fn clear_to(frame: &mut [u8], layout: &Layout, background: [u8; 3]) {
     for y in 0..layout.height {
-        layout.fill(&mut frame[layout.line(y)], PALETTE[0]);
+        layout.fill(&mut frame[layout.line(y)], background);
     }
 }
 
@@ -270,17 +294,17 @@ pub fn draw_row(
     text: &[Cell],
     cursor: Option<usize>,
 ) {
-    draw_text(frame, layout, row, text, cursor, &Typeface::default())
+    draw_text(frame, layout, row, text, cursor, &Typeface::default(), &PALETTE)
 }
 
 pub fn draw_text(frame: &mut [u8], layout: &Layout, row: usize, text: &[Cell],
-                 cursor: Option<usize>, face: &Typeface) {
+                 cursor: Option<usize>, face: &Typeface, palette: &Palette) {
     let font = layout.font;
     let band = layout.band(row);
     let bpp = layout.bytes_per_pixel;
     let width = font.glyph_width();
     for y in band.clone() {
-        layout.fill(&mut frame[layout.line(y)], PALETTE[0]);
+        layout.fill(&mut frame[layout.line(y)], palette[0]);
     }
     for (col, &cell) in text.iter().take(layout.cols()).enumerate() {
         let (fg, bg) = cell.displayed_colours();
@@ -309,7 +333,7 @@ pub fn draw_text(frame: &mut [u8], layout: &Layout, row: usize, text: &[Cell],
                 } else {
                     0
                 };
-                layout.put_pixel(pixel, blend(PALETTE[fg], PALETTE[bg], coverage));
+                layout.put_pixel(pixel, blend(palette[fg], palette[bg], coverage));
             }
         }
     }
@@ -324,14 +348,14 @@ pub fn expected_colour(
     x: usize,
     y: usize,
 ) -> [u8; 3] {
-    expected_text(font, text, cursor, x, y, &Typeface::default())
+    expected_text(font, text, cursor, x, y, &Typeface::default(), &PALETTE)
 }
 
 pub fn expected_text(font: Font, text: &[Cell], cursor: Option<usize>, x: usize, y: usize,
-                     face: &Typeface) -> [u8; 3] {
+                     face: &Typeface, palette: &Palette) -> [u8; 3] {
     let col = x / font.glyph_width();
     let Some(&cell) = text.get(col) else {
-        return PALETTE[0];
+        return palette[0];
     };
     let (fg, bg) = cell.displayed_colours();
     let coverage = if y >= font.glyph_height()
@@ -360,8 +384,8 @@ pub fn expected_text(font: Font, text: &[Cell], cursor: Option<usize>, x: usize,
     };
     let mut colour = [0; 3];
     for i in 0..3 {
-        colour[i] = ((u32::from(PALETTE[fg][i]) * u32::from(coverage)
-            + u32::from(PALETTE[bg][i]) * (255 - u32::from(coverage))
+        colour[i] = ((u32::from(palette[fg][i]) * u32::from(coverage)
+            + u32::from(palette[bg][i]) * (255 - u32::from(coverage))
             + 127)
             / 255) as u8;
     }

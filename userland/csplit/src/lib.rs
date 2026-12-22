@@ -20,6 +20,7 @@ A line number starts the next piece there. /BRE/ cuts before a matching
 line and %BRE% discards the preceding piece. Append a signed line offset
 to either expression. Follow a pattern with {N} or {*} to repeat it.
   -f, --prefix TEXT        Start output names with TEXT (default xx)
+  -b, --suffix-format FMT   Use one integer conversion instead of -n
   -n, --digits N           Pad sequence numbers to N digits (default 2)
   -z, --elide-empty-files  Omit empty pieces and reuse their numbers
   -s, -q, --quiet, --silent  Omit byte counts
@@ -94,7 +95,56 @@ fn patterns<'a>(words: &[&'a OsStr]) -> Result<Vec<Pattern<'a>>, String> {
     Ok(result)
 }
 
+struct Suffix {
+    before: Vec<u8>,
+    conversion: String,
+    after: Vec<u8>,
+}
+
+impl Suffix {
+    fn parse(mut bytes: &[u8]) -> Option<Self> {
+        let mut before = Vec::new();
+        let mut after = Vec::new();
+        let mut conversion = None;
+        while let Some((&byte, rest)) = bytes.split_first() {
+            bytes = rest;
+            if byte == b'%' && !rest.starts_with(b"%") {
+                if conversion.is_some() {
+                    return None;
+                }
+                let n = rest
+                    .iter()
+                    .take_while(|&&b| matches!(b, b'#' | b'0'..=b'9' | b'.' | b'-'))
+                    .count();
+                let (&kind, tail) = rest[n..].split_first()?;
+                if !b"diuoxX".contains(&kind) {
+                    return None;
+                }
+                let spec = format!("%{}{}", std::str::from_utf8(&rest[..n]).ok()?, kind as char);
+                bu_fmt::number(&spec, "0")?;
+                conversion = Some(spec);
+                bytes = tail;
+            } else {
+                if byte == b'%' {
+                    bytes = &rest[1..];
+                }
+                if conversion.is_some() {
+                    after.push(byte)
+                } else {
+                    before.push(byte)
+                }
+            }
+        }
+        Some(Self {
+            before,
+            conversion: conversion?,
+            after,
+        })
+    }
+}
+
 struct Outputs<'a> {
+    suffix: Option<Suffix>,
     prefix: &'a OsStr,
     digits: usize,
     elide: bool,
@@ -105,7 +155,15 @@ struct Outputs<'a> {
 impl Outputs<'_> {
     fn path(&self, i: usize) -> OsString {
         let mut path = self.prefix.to_owned();
-        path.push(format!("{i:0width$}", width = self.digits));
+        if let Some(fmt) = &self.suffix {
+            path.push(OsStr::from_bytes(&fmt.before));
+            path.push(
+                bu_fmt::number(&fmt.conversion, &i.to_string()).expect("validated integer format"),
+            );
+            path.push(OsStr::from_bytes(&fmt.after));
+        } else {
+            path.push(format!("{i:0width$}", width = self.digits));
+        }
         path
     }
     fn piece(
@@ -243,6 +301,7 @@ impl Input {
 
 const OPTIONS: &[Spec] = &[
     Spec::new("prefix", Some('f'), Arg::Required),
+    Spec::new("suffix-format", Some('b'), Arg::Required),
     Spec::new("digits", Some('n'), Arg::Required),
     Spec::new("quiet", Some('q'), Arg::Flag),
     Spec::new("silent", Some('s'), Arg::Flag),
@@ -278,6 +337,7 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     }
     let mut files = Outputs {
         prefix: OsStr::new("xx"),
+        suffix: None,
         digits: 2,
         elide: false,
         quiet: false,
@@ -288,6 +348,12 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     for o in parsed.options {
         match o.name {
             "prefix" => files.prefix = o.value.unwrap(),
+            "suffix-format" => {
+                let Some(fmt) = Suffix::parse(o.value.unwrap().as_bytes()) else {
+                    return diag.error("invalid suffix format", 1);
+                };
+                files.suffix = Some(fmt);
+            }
             "digits" => {
                 let Some(n) = o
                     .value

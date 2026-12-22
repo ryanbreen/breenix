@@ -24,6 +24,7 @@ fn finish_boot_checks() { record("finish"); }
 pub fn start_bounce() { record("bounce"); }
 fn reconcile_machine_state() { record("state"); }
 fn apply_sysctls() { record("sysctls"); }
+mod init_network { pub fn apply_saved_settings() -> bool { super::record("network"); true } }
 fn run_boot_script() { record("script"); }
 fn desktop_gpu_ready() -> bool { true }
 fn spawn(_: &[u8]) -> Result<(), ()> { record("terminal"); Ok(()) }
@@ -41,7 +42,7 @@ mod init_services {
 // FUNCTION
 #[test]
 fn desktop_boot_order() {
-    let mut system = vec!["checks", "state", "sysctls", "script", "load", "tick"];
+    let mut system = vec!["checks", "state", "sysctls", "network", "script", "load", "tick"];
     if cfg!(target_arch = "aarch64") { system.push("bounce"); }
     system.extend(["finish", "terminal"]);
     for (pid, expected) in [

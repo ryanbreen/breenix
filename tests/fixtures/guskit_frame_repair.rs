@@ -39,7 +39,7 @@ fn join_replay_then_raise_keeps_the_scanout_equal_to_the_committed_front() {
     let mut win=Window {buffers:[surface(),surface()],used:[false;2],front:None,back:0,
         scene:surface(),damage:Clip::new(0,0,1148,831)};
     // Core::join starts at 800x424; A.7's initial window is 1148x831.
-    let layout=Layout::new(1);let (width,height)=layout.content_size(1148,831);
+    let layout=Layout::new(1,1148,831);let (width,height)=layout.content_size(1148,831);
     let mut app=App {image:Canvas::new(800,424),width,height,
         layout,damage:None,tool:0,size:0,hue:0,sat:0,val:0,
         recent:[[0;3];8],stroke:None,selected_color:None,palette:None,controls:None,color_open:false,window:(4096,4096),canvas_surface:None,

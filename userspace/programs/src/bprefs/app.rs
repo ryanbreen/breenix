@@ -2,6 +2,8 @@
 //! and what each key does. This module neither draws nor touches the system;
 //! the main loop reads the live state into it and runs the helper for what it returns.
 use crate::about::About;
+use crate::netconf::{self, MAX_HOSTNAME, MAX_SERVERS_FIELD};
+use crate::network::{Iface, Network};
 use crate::rules::{self, Account, Change, Refusal};
 use crate::secret_dialog::Field;
 use crate::wire::{Op, MAX_FULL_NAME, MAX_LOGIN, MIN_NEW_SECRET};
@@ -10,21 +12,24 @@ use crate::wire::{Op, MAX_FULL_NAME, MAX_LOGIN, MIN_NEW_SECRET};
 pub enum Pane {
     About,
     Users,
+    Network,
 }
 
-pub const PANES: [Pane; 2] = [Pane::About, Pane::Users];
+pub const PANES: [Pane; 3] = [Pane::About, Pane::Users, Pane::Network];
 
 impl Pane {
     pub fn title(self) -> &'static str {
         match self {
             Pane::About => "About",
             Pane::Users => "Users",
+            Pane::Network => "Network",
         }
     }
     pub fn key(self) -> &'static str {
         match self {
             Pane::About => "about",
             Pane::Users => "users",
+            Pane::Network => "network",
         }
     }
     pub fn from_key(key: &str) -> Option<Pane> {
@@ -44,7 +49,7 @@ pub enum Key {
     Backspace,
 }
 
-/// The users pane's buttons, in focus order.
+/// The users and network panes' buttons.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Button {
     ChangePassword,
@@ -52,9 +57,19 @@ pub enum Button {
     SetPassword,
     Admin,
     Remove,
+    /// Configure the selected interface by DHCP.
+    UseDhcp,
+    /// Give the selected interface a static address.
+    SetStatic,
+    SetDns,
+    SetHostname,
 }
 
-pub const BUTTONS: [Button; 5] = [Button::ChangePassword, Button::AddUser, Button::SetPassword, Button::Admin, Button::Remove];
+/// In the order they are drawn, which Tab follows: + and − under the list, then the selected
+/// account's password and account type.
+pub const BUTTONS: [Button; 5] = [Button::AddUser, Button::Remove, Button::ChangePassword, Button::SetPassword, Button::Admin];
+/// The network pane's buttons, in focus order.
+pub const NET_BUTTONS: [Button; 4] = [Button::UseDhcp, Button::SetStatic, Button::SetDns, Button::SetHostname];
 
 impl Button {
     pub fn key(self) -> &'static str {
@@ -64,6 +79,10 @@ impl Button {
             Button::SetPassword => "set-password",
             Button::Admin => "admin",
             Button::Remove => "remove-user",
+            Button::UseDhcp => "use-dhcp",
+            Button::SetStatic => "set-static",
+            Button::SetDns => "set-dns",
+            Button::SetHostname => "set-hostname",
         }
     }
     fn op(self) -> Op {
@@ -73,8 +92,49 @@ impl Button {
             Button::SetPassword => Op::SetPassword,
             Button::Admin => Op::SetAdmin,
             Button::Remove => Op::RemoveUser,
+            Button::UseDhcp | Button::SetStatic => Op::Interface,
+            Button::SetDns => Op::Dns,
+            Button::SetHostname => Op::Hostname,
         }
     }
+    /// Whether it acts on the selected interface.
+    fn on_interface(self) -> bool {
+        matches!(self, Button::UseDhcp | Button::SetStatic)
+    }
+}
+
+/// Why a network pane button cannot be used.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NetBlock {
+    /// The helper's authority rule refuses the caller.
+    Refused(Refusal),
+    /// The button acts on an interface, and the list is empty.
+    NoInterface,
+}
+
+impl NetBlock {
+    pub fn reason(self) -> &'static str {
+        match self {
+            NetBlock::Refused(why) => why.reason(),
+            NetBlock::NoInterface => "no-interface",
+        }
+    }
+    pub fn message(self) -> &'static str {
+        match self {
+            NetBlock::Refused(why) => why.network_message(),
+            NetBlock::NoInterface => "there is no network interface to configure",
+        }
+    }
+}
+
+/// `text` with its first letter capitalized and a full stop, as a sentence.
+fn sentence(text: &str) -> String {
+    let mut chars = text.chars();
+    let mut out: String = chars.next().map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect());
+    if !out.ends_with('.') {
+        out.push('.');
+    }
+    out
 }
 
 /// What can hold the keyboard focus.
@@ -83,6 +143,7 @@ pub enum Focus {
     Panes,
     Retry,
     Users,
+    Interfaces,
     Button(Button),
     Field(usize),
     Check,
@@ -96,6 +157,7 @@ impl Focus {
             Focus::Panes => "panes".into(),
             Focus::Retry => "retry".into(),
             Focus::Users => "users".into(),
+            Focus::Interfaces => "interfaces".into(),
             Focus::Button(button) => button.key().into(),
             Focus::Field(i) => format!("field-{i}"),
             Focus::Check => "check".into(),
@@ -148,19 +210,6 @@ impl Users {
             group,
         }
     }
-
-    /// What each row shows: its full name, or else its login; and once two rows would show the
-    /// same name, the login beside each name that is not already the login (ruling DEV-627).
-    pub fn shown(&self) -> Vec<(&str, Option<&str>)> {
-        fn name(r: &UserRow) -> &str {
-            if r.full_name.is_empty() { &r.login } else { &r.full_name }
-        }
-        let shared = self.rows.iter().enumerate().any(|(i, a)| self.rows[..i].iter().any(|b| name(a) == name(b)));
-        self.rows
-            .iter()
-            .map(|r| (name(r), (shared && name(r) != r.login).then_some(r.login.as_str())))
-            .collect()
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -170,6 +219,10 @@ pub enum SheetKind {
     SetPassword,
     Remove,
     Admin(bool),
+    Dhcp,
+    Static,
+    Dns,
+    Hostname,
 }
 
 impl SheetKind {
@@ -180,6 +233,10 @@ impl SheetKind {
             SheetKind::SetPassword => "set-password",
             SheetKind::Remove => "remove-user",
             SheetKind::Admin(_) => "admin",
+            SheetKind::Dhcp => "use-dhcp",
+            SheetKind::Static => "set-static",
+            SheetKind::Dns => "set-dns",
+            SheetKind::Hostname => "set-hostname",
         }
     }
     fn op(self) -> Op {
@@ -189,6 +246,9 @@ impl SheetKind {
             SheetKind::SetPassword => Op::SetPassword,
             SheetKind::Remove => Op::RemoveUser,
             SheetKind::Admin(_) => Op::SetAdmin,
+            SheetKind::Dhcp | SheetKind::Static => Op::Interface,
+            SheetKind::Dns => Op::Dns,
+            SheetKind::Hostname => Op::Hostname,
         }
     }
 }
@@ -210,6 +270,8 @@ pub struct Sheet {
     pub error: Option<String>,
     /// The helper is running for this sheet.
     pub pending: bool,
+    /// How far a sheet taller than the window is scrolled, in logical units.
+    pub scroll: i32,
 }
 
 impl Sheet {
@@ -243,7 +305,11 @@ pub struct App {
     pub focus: Focus,
     pub about: Loaded<About>,
     pub users: Loaded<Users>,
+    /// The network pane's state; the main loop reads it after `new`.
+    pub network: Loaded<Network>,
     pub selected: usize,
+    /// The interface chosen in the network pane.
+    pub iface_selected: usize,
     pub sheet: Option<Sheet>,
     /// The last change's outcome, shown under the pane.
     pub status: String,
@@ -251,11 +317,81 @@ pub struct App {
     pub reload: bool,
     /// Set when the sheet's change should be handed to the helper.
     pub submit: bool,
+    /// How far the pane's column is scrolled, in logical units (layout::settle_scroll).
+    pub scroll: i32,
+    /// The focus and selections the scroll last brought into sight.
+    pub revealed: Option<(Pane, Focus, usize, usize)>,
 }
 
 impl App {
+    /// The selection starts on the signed-in account's row when it is listed, so the pane
+    /// opens on the account its password button applies to.
     pub fn new(uid: u32, pane: Pane, about: Loaded<About>, users: Loaded<Users>) -> Self {
-        Self { uid, pane, focus: Focus::Panes, about, users, selected: 0, sheet: None, status: String::new(), reload: false, submit: false }
+        let selected = match &users {
+            Loaded::Ready(users) => users.rows.iter().position(|r| r.uid == uid).unwrap_or(0),
+            Loaded::Failed(_) => 0,
+        };
+        Self {
+            uid,
+            pane,
+            focus: Focus::Panes,
+            about,
+            users,
+            network: Loaded::Failed("not read yet".into()),
+            selected,
+            iface_selected: 0,
+            sheet: None,
+            status: String::new(),
+            reload: false,
+            submit: false,
+            scroll: 0,
+            revealed: None,
+        }
+    }
+
+    /// What the scroll keeps in sight: the pane, the focus, and the selections.
+    pub fn reveal_key(&self) -> (Pane, Focus, usize, usize) {
+        (self.pane, self.focus, self.selected, self.iface_selected)
+    }
+
+    /// The password button the selected account's card offers: Change Password for your own
+    /// account, or with no selection; Set Password for another.
+    pub fn password_button(&self) -> Button {
+        match self.selected_row() {
+            Some(row) if row.uid != self.uid => Button::SetPassword,
+            _ => Button::ChangePassword,
+        }
+    }
+
+    /// The login Change Password changes: the selected account when it is yours, or else
+    /// your own account as the account files name it (root's, for root, who is not listed).
+    /// Two logins may share your ID, so the helper is told which one (DEV-635).
+    pub fn own_login(&self) -> Option<Vec<u8>> {
+        match self.selected_row() {
+            Some(row) if row.uid == self.uid => Some(row.name.clone()),
+            _ => self.users()?.me.as_ref().map(|me| me.name.clone()),
+        }
+    }
+
+    /// Whether the list has no row for you: root, or an account outside the listed range. Your
+    /// own password then has a card of its own under the list (DEV-635(2)(d)).
+    pub fn unlisted(&self) -> bool {
+        self.users().is_some_and(|users| !users.rows.iter().any(|r| r.uid == self.uid))
+    }
+
+    /// Whether the pane draws `button` now: + and − under the list, Change Password on your own card
+    /// or, when you are not listed, on the card of your own, and the rest on the selected
+    /// account's card. The UI tree keeps the five buttons; a button the pane does not draw
+    /// leaves the Tab chain and is published without Visible.
+    pub fn shown(&self, button: Button) -> bool {
+        let row = self.selected_row();
+        match button {
+            Button::AddUser | Button::Remove => true,
+            Button::ChangePassword => self.unlisted() || row.is_some_and(|r| r.uid == self.uid),
+            Button::SetPassword => row.is_some_and(|r| r.uid != self.uid),
+            Button::Admin => row.is_some(),
+            Button::UseDhcp | Button::SetStatic | Button::SetDns | Button::SetHostname => true,
+        }
     }
 
     fn users(&self) -> Option<&Users> {
@@ -265,8 +401,43 @@ impl App {
         }
     }
 
+    pub fn network(&self) -> Option<&Network> {
+        match &self.network {
+            Loaded::Ready(network) => Some(network),
+            Loaded::Failed(_) => None,
+        }
+    }
+
     pub fn selected_row(&self) -> Option<&UserRow> {
         self.users()?.rows.get(self.selected)
+    }
+
+    pub fn selected_iface(&self) -> Option<&Iface> {
+        self.network()?.interfaces.get(self.iface_selected)
+    }
+
+    /// Why a network pane button cannot be used; it can be used when this is
+    /// empty.
+    pub fn net_disabled(&self, button: Button) -> Option<NetBlock> {
+        if let Some(why) = self.disabled(button) {
+            return Some(NetBlock::Refused(why));
+        }
+        (button.on_interface() && self.selected_iface().is_none()).then_some(NetBlock::NoInterface)
+    }
+
+    /// Whether a button can be pressed now.
+    pub fn available(&self, button: Button) -> bool {
+        if NET_BUTTONS.contains(&button) {
+            self.net_disabled(button).is_none()
+        } else {
+            self.disabled(button).is_none()
+        }
+    }
+
+    /// The network pane is following a DHCP exchange, so the main loop reads
+    /// the state again until it settles.
+    pub fn network_working(&self) -> bool {
+        self.pane == Pane::Network && self.network().is_some_and(Network::working)
     }
 
     /// Why a button cannot be used now; it can be used when this is empty.
@@ -278,7 +449,10 @@ impl App {
             return Some(why);
         }
         let change = match button {
-            Button::ChangePassword | Button::AddUser => return None,
+            // The login a password change names must carry your ID, as the helper checks.
+            Button::ChangePassword => return rules::own_account(self.uid, &self.own_login().unwrap_or_default(), &users.passwd).err(),
+            // The network changes act on no account.
+            Button::AddUser | Button::UseDhcp | Button::SetStatic | Button::SetDns | Button::SetHostname => return None,
             Button::SetPassword => Change::SetPassword,
             Button::Admin => Change::Admin(!self.selected_row()?.admin),
             Button::Remove => Change::Remove,
@@ -308,7 +482,16 @@ impl App {
                 Loaded::Failed(_) => chain.push(Focus::Retry),
                 Loaded::Ready(_) => {
                     chain.push(Focus::Users);
-                    chain.extend(BUTTONS.into_iter().filter(|b| self.disabled(*b).is_none()).map(Focus::Button));
+                    chain.extend(BUTTONS.into_iter().filter(|b| self.shown(*b) && self.disabled(*b).is_none()).map(Focus::Button));
+                }
+            },
+            Pane::Network => match &self.network {
+                Loaded::Failed(_) => chain.push(Focus::Retry),
+                Loaded::Ready(network) => {
+                    if !network.interfaces.is_empty() {
+                        chain.push(Focus::Interfaces);
+                    }
+                    chain.extend(NET_BUTTONS.into_iter().filter(|b| self.available(*b)).map(Focus::Button));
                 }
             },
         }
@@ -333,9 +516,15 @@ impl App {
         if let Some(users) = self.users() {
             self.selected = self.selected.min(users.rows.len().saturating_sub(1));
         }
+        if let Some(network) = self.network() {
+            self.iface_selected = self.iface_selected.min(network.interfaces.len().saturating_sub(1));
+        }
     }
 
     pub fn choose_pane(&mut self, pane: Pane) {
+        if pane != self.pane {
+            self.scroll = 0;
+        }
         self.pane = pane;
         self.focus = Focus::Panes;
     }
@@ -358,6 +547,10 @@ impl App {
                     Focus::Users => {
                         let count = self.users().map_or(0, |u| u.rows.len());
                         self.selected = if down { (self.selected + 1).min(count.saturating_sub(1)) } else { self.selected.saturating_sub(1) };
+                    }
+                    Focus::Interfaces => {
+                        let count = self.network().map_or(0, |n| n.interfaces.len());
+                        self.iface_selected = if down { (self.iface_selected + 1).min(count.saturating_sub(1)) } else { self.iface_selected.saturating_sub(1) };
                     }
                     _ => {}
                 }
@@ -397,18 +590,23 @@ impl App {
         }
     }
 
-    /// Press a control: from Enter on the focus, or a click.
+    /// Press a control: from Enter on the focus, or a click. A button acts only when the pane
+    /// shows it for the current selection, so a press meant for another account's card is
+    /// ignored (DEV-635(2)(b)).
     pub fn activate(&mut self, focus: Focus) {
         match (focus, self.sheet.is_some()) {
             (Focus::Cancel, true) => self.key(Key::Escape),
             (Focus::Field(_) | Focus::Check | Focus::Ok, true) => self.validate(),
             (Focus::Retry, false) => self.reload = true,
-            (Focus::Button(button), false) if self.disabled(button).is_none() => self.open(button),
+            (Focus::Button(button), false) if self.shown(button) && self.available(button) => self.open(button),
             _ => {}
         }
     }
 
     fn open(&mut self, button: Button) {
+        if NET_BUTTONS.contains(&button) {
+            return self.open_network(button);
+        }
         let needs_password = self.uid != 0;
         let row = self.selected_row().cloned();
         let target = row.as_ref().map(|r| r.login.clone()).unwrap_or_default();
@@ -451,29 +649,73 @@ impl App {
                 your(&mut fields);
                 (SheetKind::Remove, "Remove User".to_string(), format!("Remove {target} and their home folder?"), "Remove")
             }
+            Button::UseDhcp | Button::SetStatic | Button::SetDns | Button::SetHostname => return,
         };
-        let own = matches!(kind, SheetKind::ChangePassword | SheetKind::AddUser);
-        let (login, target) = if own { (String::new(), Vec::new()) } else { (target, row.map(|r| r.name).unwrap_or_default()) };
+        let (login, target) = match kind {
+            SheetKind::AddUser => (String::new(), Vec::new()),
+            SheetKind::ChangePassword => {
+                let own = self.own_login().unwrap_or_default();
+                (String::from_utf8_lossy(&own).into_owned(), own)
+            }
+            _ => (target, row.map(|r| r.name).unwrap_or_default()),
+        };
         let admin = (kind == SheetKind::AddUser).then_some(false);
-        self.sheet = Some(Sheet { kind, title, message, login, target, fields, admin, confirm, error: None, pending: false });
+        self.sheet = Some(Sheet { kind, title, message, login, target, fields, admin, confirm, error: None, pending: false, scroll: 0 });
+        self.focus = self.chain()[0];
+    }
+
+    /// The network pane's sheets. An interface sheet names the selected
+    /// interface; each asks for the caller's password unless the caller is root.
+    fn open_network(&mut self, button: Button) {
+        let iface = self.selected_iface().map(|i| i.name.clone()).unwrap_or_default();
+        let mut fields = Vec::new();
+        let (kind, title, message, login) = match button {
+            Button::UseDhcp => (SheetKind::Dhcp, "Use DHCP".to_string(), format!("Configure {iface} by DHCP?"), iface),
+            Button::SetStatic => {
+                fields.push(Field::text("address", "Address", 15));
+                fields.push(Field::text("netmask", "Netmask", 15));
+                fields.push(Field::text("gateway", "Gateway", 15));
+                (SheetKind::Static, format!("Static Address for {iface}"), "The netmask may be a prefix length, such as 24.".to_string(), iface)
+            }
+            Button::SetDns => {
+                fields.push(Field::text("servers", "Name servers", MAX_SERVERS_FIELD));
+                (SheetKind::Dns, "DNS Servers".to_string(), "Up to three addresses, separated by spaces.".to_string(), String::new())
+            }
+            Button::SetHostname => {
+                fields.push(Field::text("hostname", "Host name", MAX_HOSTNAME));
+                (SheetKind::Hostname, "Host Name".to_string(), "Letters, digits, hyphens, and dots.".to_string(), String::new())
+            }
+            _ => return,
+        };
+        if self.uid != 0 {
+            fields.push(Field::secret("your-password", "Your password"));
+        }
+        let target = login.clone().into_bytes();
+        self.sheet = Some(Sheet { kind, title, message, login, target, fields, admin: None, confirm: "Apply", error: None, pending: false, scroll: 0 });
         self.focus = self.chain()[0];
     }
 
     /// Check the sheet's entries; when they pass, ask the main loop to run it.
     fn validate(&mut self) {
         let Some(sheet) = self.sheet.as_mut() else { return };
+        let network_error = match sheet.kind {
+            SheetKind::Static => netconf::method(b"static", sheet.field("address"), sheet.field("netmask"), sheet.field("gateway")).err(),
+            SheetKind::Dns => netconf::nameservers(sheet.field("servers")).err(),
+            SheetKind::Hostname => netconf::hostname(sheet.field("hostname")).err(),
+            _ => None,
+        };
         let error = if sheet.fields.iter().any(|f| f.key == "new") && sheet.field("new") != sheet.field("confirm") {
-            Some("The passwords do not match")
+            Some("The passwords do not match".to_string())
         } else if sheet.fields.iter().any(|f| f.key == "new") && sheet.chars("new") < MIN_NEW_SECRET {
-            Some("Use at least 8 characters")
+            Some("Use at least 8 characters".to_string())
         } else if sheet.kind == SheetKind::AddUser && sheet.field("login").is_empty() {
-            Some("Enter an account name")
+            Some("Enter an account name".to_string())
         } else {
-            None
+            network_error.map(sentence)
         };
         match error {
             Some(error) => {
-                sheet.error = Some(error.into());
+                sheet.error = Some(error);
                 sheet.clear_secrets();
                 self.focus = self.chain()[0];
             }
@@ -487,11 +729,15 @@ impl App {
         let password = if sheet.kind == SheetKind::ChangePassword { sheet.field("current") } else { sheet.field("your-password") };
         let flag = |on: bool| -> &'static [u8] { if on { b"1" } else { b"0" } };
         let fields = match sheet.kind {
-            SheetKind::ChangePassword => vec![password, sheet.field("new")],
+            SheetKind::ChangePassword => vec![password, &sheet.target, sheet.field("new")],
             SheetKind::SetPassword => vec![password, &sheet.target, sheet.field("new")],
             SheetKind::AddUser => vec![password, sheet.field("login"), sheet.field("full-name"), sheet.field("new"), flag(sheet.admin == Some(true))],
             SheetKind::Remove => vec![password, &sheet.target],
             SheetKind::Admin(on) => vec![password, &sheet.target, flag(on)],
+            SheetKind::Dhcp => vec![password, &sheet.target, b"dhcp", b"", b"", b""],
+            SheetKind::Static => vec![password, &sheet.target, b"static", sheet.field("address"), sheet.field("netmask"), sheet.field("gateway")],
+            SheetKind::Dns => vec![password, sheet.field("servers")],
+            SheetKind::Hostname => vec![password, sheet.field("hostname")],
         };
         let op = sheet.kind.op();
         (fields.len() == op.fields()).then_some(Run { op, fields })
@@ -520,6 +766,10 @@ impl App {
                     SheetKind::Remove => format!("Removed {login}"),
                     SheetKind::Admin(true) => format!("{login} is an administrator"),
                     SheetKind::Admin(false) => format!("{login} is a standard user"),
+                    SheetKind::Dhcp => format!("{login} uses DHCP"),
+                    SheetKind::Static => format!("{login} uses a static address"),
+                    SheetKind::Dns => "Name servers set".into(),
+                    SheetKind::Hostname => format!("Host name set to {}", String::from_utf8_lossy(sheet.field("hostname"))),
                 };
                 sheet.clear_secrets();
                 self.reload = true;
@@ -542,6 +792,19 @@ impl App {
         if let (Some(name), Some(users)) = (name, self.users()) {
             if let Some(i) = users.rows.iter().position(|r| r.name == name) {
                 self.selected = i;
+            }
+        }
+        self.settle_focus();
+    }
+
+    /// Replace the network pane's state after a read, keeping the selection on
+    /// the same interface when it is still listed.
+    pub fn replace_network(&mut self, network: Loaded<Network>) {
+        let name = self.selected_iface().map(|i| i.name.clone());
+        self.network = network;
+        if let (Some(name), Some(network)) = (name, self.network()) {
+            if let Some(i) = network.interfaces.iter().position(|i| i.name == name) {
+                self.iface_selected = i;
             }
         }
         self.settle_focus();

@@ -21,6 +21,9 @@ Convert operands or numeric fields from standard input. Use -- before negative o
       --to-unit=N          Divide by N before display
       --field=LIST         Select columns by number or range, e.g. 1,3-5,7-
   -d, --delimiter=C        Separate columns with C instead of blanks
+      --format=FMT         Wrap a single %f conversion with literal text
+      --grouping           Use the locale thousands separator, if present
+      --debug              Explain ineffective options and conversion failures
       --padding=N          Set field width, negative for left alignment
       --header[=N]         Copy the first N input records as is (default one)
       --suffix=TEXT        Strip TEXT if present, then add it after conversion
@@ -37,6 +40,9 @@ const OPTIONS: &[Spec] = &[
     Spec::new("to-unit", None, Arg::Required),
     Spec::new("field", None, Arg::Required),
     Spec::new("delimiter", Some('d'), Arg::Required),
+    Spec::new("format", None, Arg::Required),
+    Spec::new("grouping", None, Arg::Flag),
+    Spec::new("debug", None, Arg::Flag),
     Spec::new("padding", None, Arg::Required),
     Spec::new("header", None, Arg::Optional),
     Spec::new("suffix", None, Arg::Required),
@@ -49,7 +55,61 @@ const OPTIONS: &[Spec] = &[
 const PREFIXES: &[u8] = b"KMGTPEZYRQ";
 const DIAG: Diagnostics = Diagnostics("numfmt");
 
+#[derive(Default)]
+struct Format {
+    before: String,
+    after: String,
+    width: Option<isize>,
+    precision: Option<usize>,
+    zero: bool,
+    grouping: bool,
+}
+
+impl Format {
+    fn parse(mut text: &str) -> Option<Self> {
+        let mut f = Self::default();
+        while let Some((literal, rest)) = text.split_once('%') {
+            f.before.push_str(literal);
+            if let Some(tail) = rest.strip_prefix('%') {
+                f.before.push('%');
+                text = tail;
+                continue;
+            }
+            let (spec, tail) = rest.split_once('f')?;
+            let spec = if let Some(s) = spec.strip_prefix('\'') {
+                f.grouping = true;
+                s
+            } else {
+                spec
+            };
+            let width = if let Some((w, p)) = spec.split_once('.') {
+                f.precision = Some(p.parse::<usize>().ok().filter(|&n| n <= 1000)?);
+                w
+            } else {
+                spec
+            };
+            f.zero = width.starts_with('0');
+            if !width.is_empty() {
+                f.width = Some(
+                    width
+                        .parse::<isize>()
+                        .ok()
+                        .filter(|n| n.unsigned_abs() <= 1_000_000)?,
+                );
+            }
+            if tail.replace("%%", "").contains('%') {
+                return None;
+            }
+            f.after = tail.replace("%%", "%");
+            return Some(f);
+        }
+        None
+    }
+}
+
 struct Options<'a> {
+    format: Format,
+    debug: bool,
     from: &'static str,
     to: Option<Scale>,
     multiplier: Number,
@@ -131,6 +191,8 @@ fn integer(value: u128) -> Number {
 
 fn options<'a>(parsed: bu_opt::Parsed<'a>) -> Result<(Options<'a>, Vec<&'a OsStr>), ExitCode> {
     let mut opts = Options {
+        format: Format::default(),
+        debug: false,
         from: "none",
         to: None,
         multiplier: integer(1),
@@ -144,6 +206,8 @@ fn options<'a>(parsed: bu_opt::Parsed<'a>) -> Result<(Options<'a>, Vec<&'a OsStr
         round: "from-zero",
         term: b'\n',
     };
+    let mut grouping = false;
+    let mut formatted = false;
     for opt in parsed.options {
         let arg = opt.value.unwrap_or_default();
         let bad = || {
@@ -188,6 +252,12 @@ fn options<'a>(parsed: bu_opt::Parsed<'a>) -> Result<(Options<'a>, Vec<&'a OsStr
                     _ => return Err(DIAG.error("the delimiter must be a single character", 1)),
                 })
             }
+            "format" => {
+                opts.format = arg.to_str().and_then(Format::parse).ok_or_else(bad)?;
+                formatted = true;
+            }
+            "debug" => opts.debug = true,
+            "grouping" => grouping = true,
             "padding" => {
                 opts.padding = Some(
                     arg.to_str()
@@ -219,6 +289,24 @@ fn options<'a>(parsed: bu_opt::Parsed<'a>) -> Result<(Options<'a>, Vec<&'a OsStr
             }
             "zero-terminated" => opts.term = 0,
             _ => unreachable!(),
+        }
+    }
+    // The portable C and C.UTF-8 locales have no grouping separator.
+    grouping |= opts.format.grouping;
+    if grouping && opts.to.is_some() {
+        return Err(DIAG.error("grouping cannot be combined with --to", 1));
+    }
+    if opts.debug {
+        if grouping {
+            eprintln!("numfmt: grouping has no effect in this locale");
+        } else if !formatted
+            && opts.to.is_none()
+            && opts.from == "none"
+            && opts.padding.is_none()
+            && opts.multiplier == integer(1)
+            && opts.divisor == integer(1)
+        {
+            eprintln!("numfmt: no conversion option specified");
         }
     }
     if opts.fields.is_empty() {
@@ -316,6 +404,21 @@ impl Options<'_> {
             }
             precision = usize::from(prefix > 0 && value < divisor.mul(&integer(10), 0));
         }
+        // Without an explicit precision the reference rounds a single
+        // significant digit to tenths before displaying whole base units.
+        let tenths = self.to.is_some()
+            && prefix == 0
+            && self.format.precision.is_none()
+            && value < divisor.mul(&integer(10), 0);
+        if tenths {
+            precision = 1;
+        } else if let Some(places) = self.format.precision {
+            precision = if self.to.is_some() && prefix == 0 {
+                0
+            } else {
+                places
+            };
+        }
         // Keep the discarded fraction exact, including when conversion
         // crosses a prefix boundary. The divisor is always positive.
         let (mut q, r) = value
@@ -332,7 +435,12 @@ impl Options<'_> {
             "down" => negative,
             "up" => !negative,
             "towards-zero" => false,
-            _ if self.to.is_some() && prefix == 0 && !r.is_zero() => {
+            _ if self.to.is_some()
+                && prefix == 0
+                && !tenths
+                && self.format.precision.is_none()
+                && !r.is_zero() =>
+            {
                 // Below the first prefix, ordinary decimal formatting handles
                 // fractions unless rounding would promote the unit.
                 let twice = r.add(&r);
@@ -349,6 +457,18 @@ impl Options<'_> {
         };
         if increment && !r.is_zero() {
             q = next;
+        }
+        if tenths {
+            let (whole, frac) = q.div_rem(&integer(1), 0).expect("unit divisor");
+            let twice = frac.add(&frac);
+            q = if twice > integer(1)
+                || (twice == integer(1) && whole.to_string().ends_with(['1', '3', '5', '7', '9']))
+            {
+                whole.add(&integer(1))
+            } else {
+                whole
+            };
+            precision = 0;
         }
         let mut suffix = String::new();
         if let Some(scale) = self.to {
@@ -371,6 +491,10 @@ impl Options<'_> {
             }
         } else if q.is_zero() {
             sign = "";
+        }
+        if let Some(places) = self.format.precision {
+            precision = places;
+            q = q.rescale(places);
         }
         let mut digits = q.to_string();
         if digits.starts_with('.') {
@@ -401,24 +525,39 @@ impl Options<'_> {
                 match self.convert(&field[leading.min(end)..]) {
                     Ok(value) => {
                         let auto = self.delimiter.is_none() && (index > 1 || leading != 0);
-                        let width = self.padding.unwrap_or(if auto { end as isize } else { 0 });
+                        let width = self.format.width.or(self.padding).unwrap_or(if auto {
+                            end as isize
+                        } else {
+                            0
+                        });
                         let pad = width
                             .unsigned_abs()
                             .saturating_sub(value.len() + bu_screen::columns(self.suffix));
+                        out.write_all(self.format.before.as_bytes())?;
+                        let mut digits = value.as_bytes();
                         if width > 0 {
-                            bu_io::pad(out, b' ', pad)?;
+                            if self.format.zero {
+                                if let Some(rest) = digits.strip_prefix(b"-") {
+                                    out.write_all(b"-")?;
+                                    digits = rest;
+                                }
+                                bu_io::pad(out, b'0', pad)?;
+                            } else {
+                                bu_io::pad(out, b' ', pad)?;
+                            }
                         }
-                        out.write_all(value.as_bytes())?;
+                        out.write_all(digits)?;
                         out.write_all(self.suffix)?;
                         if width < 0 {
                             bu_io::pad(out, b' ', pad)?;
                         }
+                        out.write_all(self.format.after.as_bytes())?;
                     }
                     Err(msg) => {
                         if self.invalid != "ignore" {
                             DIAG.error(msg, 2);
                         }
-                        if matches!(self.invalid, "abort" | "fail") {
+                        if self.debug || matches!(self.invalid, "abort" | "fail") {
                             *status = 2;
                         }
                         if self.invalid == "abort" {
@@ -483,5 +622,11 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
         }
         Ok(())
     });
+    if opts.debug && status != 0 && opts.invalid != "abort" {
+        eprintln!("numfmt: failed to convert some of the input numbers");
+        if matches!(opts.invalid, "ignore" | "warn") {
+            status = 0;
+        }
+    }
     DIAG.finish(result, status)
 }

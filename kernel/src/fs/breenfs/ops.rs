@@ -52,13 +52,16 @@ pub fn xattr_edits_for(old: usize, new: usize) -> u64 {
 /// write's unit plans up to 256 EXTENT inserts for one run (vfs.rs
 /// `reserve_data`), so a batch's plan fits the room one unit reserves.
 pub(super) const TRIM_BATCH: usize = 16;
-/// What a commit needs to set ro_compat TRIM (review C2): whether a trim is
+/// What a commit needs to set ro_compat TRIM (review C2) and incompat
+/// INODE_FLAGS: whether a trim is
 /// pending in the trees this view indexes, and whether one was pending at
 /// some point of the generation.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct TrimMark {
     pub pending: bool,
     pub seen: bool,
+    /// Some inode stored in this generation carries flags.
+    pub inode_flags: bool,
 }
 /// The open-inode set, shared copy-on-write with forks and copies; a
 /// change copies it fallibly first (review C6).
@@ -773,6 +776,8 @@ pub struct Files<'a, S: NodeStore + 'a> {
     // A trim was pending at some point of this generation, so a snapshot may
     // have copied its TRIM item to a root this view does not index (review C2).
     trim_seen: bool,
+    // Some stored inode carried flags this generation (INCOMPAT_INODE_FLAGS).
+    flags_seen: bool,
     // Decoded EXTENT items of recently read inodes; see ExtentMaps.
     extent_maps: RefCell<ExtentMaps>,
     // A namespace operation's edits while it computes them (DEV-79(3b)).
@@ -812,6 +817,8 @@ struct CopiedState {
     orphan_reach: Option<OrphanReach>,
     trims: OrderedMap<u64, u64>,
     trim_seen: bool,
+    // Some stored inode carried flags this generation (INCOMPAT_INODE_FLAGS).
+    flags_seen: bool,
 }
 /// One tree change a namespace operation stages before the transaction
 /// changes: the tree (an inode's tag), the inode that selects it, the key and
@@ -980,6 +987,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             orphan_reach: Cell::new(None),
             trims: OrderedMap::new(),
             trim_seen: false,
+            flags_seen: false,
             extent_maps: RefCell::default(),
             staged: None,
         };
@@ -1068,6 +1076,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             orphan_reach: Cell::new(None),
             trims,
             trim_seen,
+            flags_seen: false,
             extent_maps: RefCell::default(),
             staged: None,
         })
@@ -1755,6 +1764,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             orphan_reach,
             trims: self.trims.try_clone().map_err(|_| Error::ENOMEM)?,
             trim_seen: self.trim_seen,
+            flags_seen: self.flags_seen,
         })
     }
     fn from_state(state: CopiedState, txn: Transaction<'a, S>) -> Self {
@@ -1783,6 +1793,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             orphan_reach: Cell::new(state.orphan_reach),
             trims: state.trims,
             trim_seen: state.trim_seen,
+            flags_seen: state.flags_seen,
             // Built on first read, as cookies are.
             extent_maps: RefCell::default(),
             staged: None,
@@ -2416,6 +2427,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         #[cfg(test)]
         btree::measurement::mutation(4, 1);
         self.require_writable()?;
+        self.flags_seen |= inode.flags != 0;
         inode.parent ^= self.tag(inode.parent);
         self.insert(ino, self.inode_key(ino, format::INODE, 0), &inode.encode())
     }
@@ -3008,6 +3020,77 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     ) -> Result<(), Error> {
         self.staged_whole(|files| files.rename_edits(from_dir, from, to_dir, to, at))
     }
+    /// renameat2(2) RENAME_EXCHANGE: `from` and `to` name each other's inode,
+    /// as one unit. EINVAL when a directory would move beneath itself.
+    pub fn exchange(
+        &mut self,
+        from_dir: u64,
+        from: &[u8],
+        to_dir: u64,
+        to: &[u8],
+        at: Time,
+    ) -> Result<(), Error> {
+        self.staged_whole(|files| files.exchange_edits(from_dir, from, to_dir, to, at))
+    }
+    fn exchange_edits(
+        &mut self,
+        from_dir: u64,
+        from: &[u8],
+        to_dir: u64,
+        to: &[u8],
+        at: Time,
+    ) -> Result<(), Error> {
+        self.require_writable()?;
+        if self.tag(from_dir) != self.tag(to_dir) { return Err(Error::EINVAL); }
+        let a = self.lookup(from_dir, from)?;
+        let b = self.lookup(to_dir, to)?;
+        if a == b {
+            return Ok(());
+        }
+        let (kind_a, kind_b) = (inode_kind(self.inode(a)?.mode)?, inode_kind(self.inode(b)?.mode)?);
+        if kind_a == 2 {
+            self.not_beneath(a, to_dir)?;
+        }
+        if kind_b == 2 {
+            self.not_beneath(b, from_dir)?;
+        }
+        valid_time(at)?;
+        self.remove_entry(from_dir, from, at)?;
+        self.remove_entry(to_dir, to, at)?;
+        self.add_entry(from_dir, from, b, kind_b, at)?;
+        self.add_entry(to_dir, to, a, kind_a, at)?;
+        for (ino, kind, dir) in [(a, kind_a, to_dir), (b, kind_b, from_dir)] {
+            let mut inode = self.inode(ino)?;
+            if kind == 2 {
+                inode.parent = dir;
+            }
+            inode.ctime = at;
+            self.put_inode(ino, inode)?;
+        }
+        Ok(())
+    }
+    /// EINVAL when `dir` is directory `ino` or lies beneath it. A parent
+    /// chain that loops is EIO; the walk finds the loop without allocating by
+    /// comparing each step with a checkpoint moved at doubling distances.
+    fn not_beneath(&self, ino: u64, dir: u64) -> Result<(), Error> {
+        let (mut ancestor, mut checkpoint, mut steps, mut span) = (dir, dir, 0u64, 1u64);
+        loop {
+            if ancestor == ino {
+                return Err(Error::EINVAL);
+            }
+            if ancestor == (2 | self.tag(dir)) {
+                return Ok(());
+            }
+            ancestor = self.directory(ancestor)?.parent;
+            if ancestor == checkpoint {
+                return Err(Error::EIO);
+            }
+            steps += 1;
+            if steps == span {
+                (checkpoint, steps, span) = (ancestor, 0, span.saturating_mul(2));
+            }
+        }
+    }
     fn rename_edits(
         &mut self,
         from_dir: u64,
@@ -3235,6 +3318,56 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             if !advance(off, off + block) { break; }
         }
         Ok(answer.or_else(|| (!data).then_some(cursor)))
+    }
+    /// FS_IOC_FIEMAP (ioctl_fiemap(2)): the runs mapping a byte of
+    /// `[start, size)`, in file order, at most `limit` of them. Each EXTENT
+    /// item is one run of (file offset, device byte, length); a dirty page
+    /// in `pages` that no item maps is a run with no device byte yet. `run`
+    /// makes the caller's record of each.
+    pub fn mapping<E: From<Error>, R>(
+        &self, ino: u64, size: u64, start: u64, pages: impl Iterator<Item = u64>, limit: usize,
+        run: fn(u64, Option<u64>, u64) -> R,
+    ) -> Result<Vec<R>, E> {
+        let block = BLOCK_SIZE as u64;
+        let mut runs = Vec::new();
+        if start >= size || limit == 0 {
+            return Ok(runs);
+        }
+        let mut dirty = pages.map(|index| index * block).skip_while(|&off| off + block <= start).peekable();
+        let push = |runs: &mut Vec<R>, (offset, physical, length)| -> Result<bool, Error> {
+            runs.try_reserve(1).map_err(|_| Error::ENOMEM)?;
+            runs.push(run(offset, physical, length));
+            Ok(runs.len() < limit)
+        };
+        // As in extents_within, a REF spans at most 256 blocks (design 2.4).
+        let lower = (start / block).saturating_sub(255) * block;
+        let mut more = true;
+        self.visit(ino, self.inode_key(ino, format::EXTENT, lower),
+            self.inode_key(ino, format::EXTENT, size - 1), &mut |key, bytes| {
+                preemption_point();
+                let m = Mapped::new(key, Extent::decode(bytes)?)?;
+                if m.end <= start {
+                    return Ok(true);
+                }
+                while let Some(off) = dirty.next_if(|&off| off < m.offset) {
+                    if !push(&mut runs, (off, None, block))? {
+                        more = false;
+                        return Ok(false);
+                    }
+                }
+                while dirty.next_if(|&off| off < m.end).is_some() {}
+                let physical = (m.extent.phys_start + u64::from(m.extent.extent_offset)) * block;
+                more = push(&mut runs, (m.offset, Some(physical), m.end - m.offset))?;
+                Ok(more)
+            })?;
+        if more {
+            for off in dirty.take_while(|&off| off < size) {
+                if !push(&mut runs, (off, None, block))? {
+                    break;
+                }
+            }
+        }
+        Ok(runs)
     }
 
     pub(super) fn extents(&self, ino: u64) -> Result<Vec<(Key, Extent)>, Error> {
@@ -3870,7 +4003,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     pub fn has_trims(&self) -> bool { !self.trims.is_empty() }
     /// This generation's trims, for ro_compat TRIM (review C2).
     pub(crate) fn trim_mark(&self) -> TrimMark {
-        TrimMark { pending: self.has_trims(), seen: self.trim_seen }
+        TrimMark { pending: self.has_trims(), seen: self.trim_seen, inode_flags: self.flags_seen }
     }
     /// The size `ino`'s pending trim cuts its extents back to.
     pub fn pending_trim(&self, ino: u64) -> Option<u64> { self.trims.get(&ino).copied() }

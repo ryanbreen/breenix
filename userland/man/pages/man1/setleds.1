@@ -1,0 +1,58 @@
+.TH SETLEDS 1 "December 2026" "Wonderland" "User Commands"
+.SH NAME
+setleds \- report or change the console's NumLock, CapsLock, and ScrollLock
+.SH SYNOPSIS
+.B setleds
+.RB [ \-v ]
+.RB [ \-L ]
+.RB [ \-D ]
+.RB [ \-F ]
+.RB [ {+|\-}num ]
+.RB [ {+|\-}caps ]
+.RB [ {+|\-}scroll ]
+.SH DESCRIPTION
+setleds acts on the console that is standard input.
+Without a setting it reports the console's default flags, its current flags,
+and its lights.
++num, +caps, and +scroll set a lock, and \-num, \-caps, and \-scroll clear it.
+.PP
+A console keeps two sets of lock flags: the current flags, which decide how
+keys are read, and the defaults, which a keyboard reset restores.
+Its lights normally follow the current flags.
+.SH OPTIONS
+.TP
+.BR \-F ", " \-\-flags
+Change the current flags. This is what a setting does when no mode is named.
+With no setting, report the current flags.
+.TP
+.BR \-D ", " \-\-default
+Change the current flags and the defaults. With no setting, report the
+defaults.
+.TP
+.BR \-L ", " \-\-leds
+Change only the lights, leaving the flags as they are. With no setting,
+report the lights and let them follow the flags again.
+.TP
+.BR \-v ", " \-\-verbose
+Report the old and the new settings after a change.
+.TP
+.BR \-h ", " \-\-help
+Show usage.
+.TP
+.BR \-V ", " \-\-version
+Show the release.
+.SH EXIT STATUS
+0 on success, 64 for an argument setleds does not know (reported as
+"Unrecognized argument" with the usage summary), and 71 when the console
+refuses a request.
+.SH NOTES
+setleds uses the KDGKBLED, KDSKBLED, KDGETLED, and KDSETLED requests of
+ioctl_kd(2).
+When standard input is not a console, setleds prints
+"Unable to read keyboard flags" with the reason and exits 71.
+.PP
+Breenix serves the lights (KDGETLED and KDSETLED) but not yet the lock flags
+(KDGKBLED and KDSKBLED). There, setleds \-L with or without settings works;
+the other forms report "Breenix does not provide KDGKBLED yet" and exit 71.
+.SH SEE ALSO
+.BR kbd_mode (1), " " setterm (1)

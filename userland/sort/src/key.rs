@@ -28,7 +28,12 @@ impl Flags {
                 }
                 self.mode = Some(c)
             }
-            _ => return Err(io::Error::other(format!("invalid key option ‘{c}’"))),
+            _ => {
+                return Err(io::Error::other(format!(
+                    "invalid key option {}",
+                    bu_quote::locale(c.to_string())
+                )))
+            }
         }
         Ok(())
     }
@@ -75,17 +80,28 @@ impl Pos {
         let (f, c) = digits
             .split_once('.')
             .unwrap_or((digits, if start { "1" } else { "0" }));
-        let bad = || io::Error::other(format!("invalid field specification ‘{s}’"));
+        let bad = || {
+            io::Error::other(format!(
+                "invalid field specification {}",
+                bu_quote::locale(s)
+            ))
+        };
         if f.is_empty() || !f.bytes().all(|b| b.is_ascii_digit()) {
             return Err(bad());
         }
         let field = f.parse::<usize>().unwrap_or(usize::MAX);
         let column = c.parse::<usize>().map_err(|_| bad())?;
         if field == 0 {
-            return Err(io::Error::other(format!("field number is zero: ‘{s}’")));
+            return Err(io::Error::other(format!(
+                "field number is zero: {}",
+                bu_quote::locale(s)
+            )));
         }
         if start && column == 0 {
-            return Err(io::Error::other(format!("character offset is zero: ‘{s}’")));
+            return Err(io::Error::other(format!(
+                "character offset is zero: {}",
+                bu_quote::locale(s)
+            )));
         }
         *local |= !opts.is_empty();
         for opt in opts.chars().filter(|&c| c != 'b') {
@@ -281,7 +297,10 @@ impl Order {
             .find(|s| !s.is_empty());
         match locale.as_deref().and_then(std::ffi::OsStr::to_str) {
             Some(s) if s != "C" && s != "POSIX" => {
-                eprintln!("sort: text ordering performed using ‘{s}’ sorting rules")
+                eprintln!(
+                    "sort: text ordering performed using {} sorting rules",
+                    bu_quote::locale(s)
+                )
             }
             _ => eprintln!("sort: text ordering performed using simple byte comparison"),
         }
@@ -308,7 +327,10 @@ impl Order {
             }
         }
         if numeric {
-            eprintln!("sort: numbers use ‘.’ as a decimal point in this locale");
+            eprintln!(
+                "sort: numbers use {} as a decimal point in this locale",
+                bu_quote::locale(".")
+            );
         }
     }
 

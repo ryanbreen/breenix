@@ -40,6 +40,19 @@ pub(crate) fn check_parent_access(
         cred.egid
     })
 }
+/// `check_parent_access` for an entry added to or, with `owner`, removed
+/// from `parent`, then the directory's inode flags: an immutable directory
+/// refuses adding and removing an entry, and an append-only one refuses removing one
+/// (ioctl_iflags(2); unlink(2), rename(2) and mkdir(2), EPERM).
+pub(crate) fn check_parent_edit(
+    parent: &crate::fs::vfs::NodeAttrs,
+    cred: &Credentials,
+    owner: Option<u32>,
+) -> Result<u32, u64> {
+    let gid = check_parent_access(parent.attrs, parent.nlink, cred, owner)?;
+    crate::fs::attrs::inode_flags::may_edit_entries(parent.flags, owner.is_some()).map_err(|e| e as u64)?;
+    Ok(gid)
+}
 pub(crate) fn creation_mode(mode: u32, cred: &Credentials, gid: u32, inherit_setgid: bool) -> u16 {
     let mut bits = (mode & 0o7777 & !cred.umask) as u16;
     if cred.euid != 0 && !cred.in_group(gid) {
@@ -90,6 +103,18 @@ mod tests {
         assert_eq!(check_parent_access(parent, 2, &cred(11, 21), None), Ok(30000));
         parent.mode = 0o040777;
         assert_eq!(check_parent_access(parent, 2, &cred(11, 21), None), Ok(21));
+    }
+    #[test]
+    fn flagged_parents_refuse_entry_edits_even_to_root() {
+        use crate::fs::attrs::inode_flags::{APPEND, IMMUTABLE};
+        let parent = |flags| crate::fs::vfs::NodeAttrs { attrs: InodeAttrs::new(0o040777, 10, 20), nlink: 2, flags };
+        let root = cred(0, 0);
+        assert_eq!(check_parent_edit(&parent(0), &root, Some(12)), Ok(0));
+        // ioctl_iflags(2): an immutable directory refuses adding and removing
+        // an entry; an append-only one adds entries and refuses removing one.
+        assert_eq!(check_parent_edit(&parent(IMMUTABLE), &root, None), Err(1));
+        assert_eq!(check_parent_edit(&parent(APPEND), &root, None), Ok(0));
+        assert_eq!(check_parent_edit(&parent(APPEND), &root, Some(12)), Err(1));
     }
     #[test]
     fn unprivileged_creation_clears_unowned_setgid_but_directories_inherit_it() {

@@ -1,0 +1,14 @@
+{
+  "format": 1,
+  "program": "mapscrn",
+  "binary": "mapscrn",
+  "provenance": "mapscrn(8), ioctl_kd(2) (GIO_SCRNMAP, PIO_SCRNMAP, GIO_UNISCRNMAP, and PIO_UNISCRNMAP), and Breenix's K59.",
+  "cases": [
+    {"id": "no-console", "argv": [], "source": "gnu", "env": {"BTEST_ROOT": "1", "BTEST_UNPRIVILEGED": "1"}},
+    {"id": "map", "argv": ["text.map"], "source": "gnu", "env": {"BTEST_ROOT": "1", "BTEST_UNPRIVILEGED": "1"}, "fixture": "maps"},
+    {"id": "missing", "argv": ["missing.map"], "source": "gnu", "env": {"BTEST_ROOT": "1", "BTEST_UNPRIVILEGED": "1"}},
+    {"id": "save", "argv": ["-o", "out.map", "text.map"], "source": "gnu", "env": {"BTEST_ROOT": "1", "BTEST_UNPRIVILEGED": "1"}, "fixture": "maps"},
+    {"id": "extra", "argv": ["text.map", "extra"], "source": "gnu", "env": {"BTEST_ROOT": "1", "BTEST_UNPRIVILEGED": "1"}, "fixture": "maps"},
+    {"id": "not-console", "argv": ["-C", "/dev/null", "text.map"], "source": "gnu", "env": {"BTEST_ROOT": "1"}, "fixture": "maps"}
+  ]
+}

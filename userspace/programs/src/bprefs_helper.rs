@@ -7,16 +7,22 @@
 //! The operation comes from a fixed list (`request::Op`); its operands and the
 //! caller's own password arrive on standard input (`request`). The caller is
 //! the real user. Changing your own password is open to each account; the
-//! other four operations need an administrator (`rules`), and a caller other
-//! than root gives their own password, checked here with su's rules (`auth`),
-//! though sudo asks wheel for no password. The work goes through the existing account
-//! commands (`ops`). A well-formed request leaves one line in the
-//! authentication log.
+//! other account operations and the three network operations need an
+//! administrator (`rules`), and a caller other than root gives their own
+//! password, checked here with su's rules (`auth`), though sudo asks wheel for
+//! no password. The account work goes through the existing account commands;
+//! the network work writes its file (`netconf` gives the bytes) and runs
+//! ifdown, ifup, or hostname (`ops`). A well-formed request leaves one line in
+//! the authentication log.
 //!
 //! Exit status: 0 done, 1 refused or failed (one line on standard error),
 //! 2 a malformed request.
 #[path = "bprefs_helper/auth.rs"]
 mod auth;
+#[path = "bprefs_helper/netchange.rs"]
+mod netchange;
+#[path = "bprefs_helper/netconf.rs"]
+mod netconf;
 #[path = "bprefs_helper/ops.rs"]
 mod ops;
 #[path = "bprefs_helper/request.rs"]
@@ -135,6 +141,8 @@ fn change(request: &request::Request<'_>) -> Option<rules::Change> {
         Op::AddUser => Some(rules::Change::Add),
         Op::RemoveUser => Some(rules::Change::Remove),
         Op::SetAdmin => Some(rules::Change::Admin(request.admin)),
+        // The network operations act on no account.
+        Op::Interface | Op::Dns | Op::Hostname => None,
     }
 }
 
@@ -188,12 +196,18 @@ fn decide_and_perform(request: &request::Request<'_>, caller_uid: u32) -> Result
         None => caller_uid.to_string().into_bytes(),
     };
     let caller_text = String::from_utf8_lossy(&caller).into_owned();
-    let target_text = if request.login.is_empty() { caller_text.clone() } else { String::from_utf8_lossy(request.login).into_owned() };
+    let target = request.target();
+    let target_text = if target.is_empty() { caller_text.clone() } else { String::from_utf8_lossy(&target).into_owned() };
     let refuse = |refusal: rules::Refusal| {
         auth::log(&caller_text, &target_text, Some(refusal.reason()), op);
-        refusal.message().to_string()
+        if request.network.is_some() { refusal.network_message() } else { refusal.message() }.to_string()
     };
     rules::authorize(request.op.needs_admin(), caller_uid, &passwd, &group).map_err(refuse)?;
+    // A password change acts on the login it names, which must carry the caller's ID: of two
+    // logins that share an ID, the first is not necessarily the one asked for (DEV-635).
+    let own = request.op == wire::Op::Password;
+    let caller = if own { rules::own_account(caller_uid, request.login, &passwd).map_err(refuse)? } else { caller };
+    let caller_text = String::from_utf8_lossy(&caller).into_owned();
     if auth::authenticate(caller_uid, &caller_text, &target_text, request.password, op).is_err() {
         return Err("Authentication failure".into());
     }
@@ -201,6 +215,9 @@ fn decide_and_perform(request: &request::Request<'_>, caller_uid: u32) -> Result
     let (passwd, group) = accounts()?;
     if let Some(change) = change(request) {
         rules::check_target(change, caller_uid, request.login, &passwd, &group).map_err(refuse)?;
+    }
+    if own {
+        rules::own_account(caller_uid, request.login, &passwd).map_err(refuse)?;
     }
     // The commands see root's own identity, not a set-user-ID caller's.
     bu_sys::accounts::session::take_identity("root", 0, 0, &[0])?;

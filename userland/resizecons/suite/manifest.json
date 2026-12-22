@@ -1,0 +1,15 @@
+{
+  "format": 1,
+  "program": "resizecons",
+  "binary": "resizecons",
+  "provenance": "resizecons(8), ioctl_vt(2) (VT_RESIZE), and Breenix's K60.",
+  "cases": [
+    {"id": "zero", "argv": ["0x0"], "source": "gnu"},
+    {"id": "no-rows", "argv": ["80x"], "source": "gnu"},
+    {"id": "no-columns", "argv": ["x25"], "source": "gnu"},
+    {"id": "letters", "argv": ["axb"], "source": "gnu"},
+    {"id": "negative", "argv": ["-80x25"], "source": "gnu"},
+    {"id": "extra", "argv": ["80x25", "extra"], "source": "gnu"},
+    {"id": "lines-unlisted", "argv": ["-lines", "99"], "source": "gnu"}
+  ]
+}

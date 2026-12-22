@@ -403,6 +403,8 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
     enum WriteOperation {
         StdIo,
         Sysctl(crate::fs::procfs::sysctl::Sys, alloc::sync::Arc<crate::ipc::fd::OpenFileDescription>),
+        /// /proc/<pid>/oom_score_adj.
+        OomScoreAdj(u64),
         Ipc {
             file: alloc::sync::Arc<dyn crate::ipc::object::IpcFile>,
             append: bool,
@@ -524,6 +526,9 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
                 } if node.writable() => {
                     WriteOperation::Sysctl(*node, fd_entry.open_description())
                 }
+                FdKind::ProcfsFile {
+                    source: crate::fs::procfs::ProcEntryType::PidOomScoreAdj(pid), ..
+                } => WriteOperation::OomScoreAdj(*pid),
                 FdKind::ProcfsFile { .. } => WriteOperation::Ebadf,
                 FdKind::ProcfsDirectory { .. } => WriteOperation::Eisdir,
                 FdKind::Epoll(_) => WriteOperation::Ebadf,
@@ -610,6 +615,10 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
     // Now perform the actual I/O operation without holding the manager lock
     let result = match write_op {
         WriteOperation::Sysctl(node, description) => match node.write(&description.stream_cursor, &buffer) {
+            Ok(()) => SyscallResult::Ok(count),
+            Err(e) => SyscallResult::Err(e),
+        },
+        WriteOperation::OomScoreAdj(pid) => match crate::fs::procfs::write_oom_score_adj(pid, &buffer) {
             Ok(()) => SyscallResult::Ok(count),
             Err(e) => SyscallResult::Err(e),
         },
@@ -705,7 +714,7 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
 }
 
 /// Write to one open description, including EOF selection for an append.
-pub(super) fn write_regular_file(
+pub(crate) fn write_regular_file(
     file: &crate::ipc::fd::RegularFile,
     description: &crate::ipc::fd::OpenFileDescription,
     unprivileged: bool,
@@ -715,8 +724,9 @@ pub(super) fn write_regular_file(
 ) -> Result<u64, u64> {
     use crate::fs::vfs::{WriteAt, WriteReq};
 
-    let mut position = file.position.enter()?;
     let append = description.status_flags() & crate::ipc::fd::status_flags::O_APPEND != 0;
+    may_write_contents(file.open.fs.as_ref(), file.open.node.ino, append)?;
+    let mut position = file.position.enter()?;
     let req = WriteReq {
         at: if append {
             WriteAt::Append
@@ -2698,6 +2708,51 @@ pub fn sys_dup(old_fd: u64) -> SyscallResult {
     }
 }
 
+/// fcntl(2) F_GETPIPE_SZ, and F_SETPIPE_SZ with the call's unsigned int
+/// `requested`: the capacity is the result. A capacity above pipe-max-size
+/// needs privilege (EPERM), one that cannot be described is EINVAL, one that
+/// cannot be allocated ENOMEM, and one below the queued bytes EBUSY.
+fn fcntl_pipe_size(
+    pipe: &alloc::sync::Arc<spin::Mutex<crate::ipc::pipe::PipeBuffer>>,
+    set: bool,
+    requested: u32,
+) -> SyscallResult {
+    use super::errno::{EBUSY, EINVAL, ENOMEM};
+    use crate::ipc::pipe::{capacity_for, CapacityRefused};
+    if !set {
+        return SyscallResult::Ok(pipe.lock().capacity() as u64);
+    }
+    let capacity = match capacity_for(requested, false) {
+        Ok(capacity) => capacity,
+        Err(CapacityRefused::TooLarge) => return SyscallResult::Err(EINVAL as u64),
+        Err(CapacityRefused::OverLimit) => {
+            if let Err(errno) = crate::process::privilege::require(crate::process::privilege::Operation::PipeSize) {
+                return SyscallResult::Err(errno);
+            }
+            match capacity_for(requested, true) {
+                Ok(capacity) => capacity,
+                Err(_) => return SyscallResult::Err(EINVAL as u64),
+            }
+        }
+    };
+    // The new ring is allocated and zeroed before the pipe's lock is taken,
+    // and the ring it replaces is freed after the lock is released.
+    let Some(storage) = crate::ipc::pipe::PipeBuffer::try_zeroed_ring(capacity) else {
+        return SyscallResult::Err(ENOMEM as u64);
+    };
+    let replaced = pipe.lock().replace_storage(storage);
+    match replaced {
+        Ok(old) => {
+            drop(old);
+            SyscallResult::Ok(capacity as u64)
+        }
+        Err(unused) => {
+            drop(unused);
+            SyscallResult::Err(EBUSY as u64)
+        }
+    }
+}
+
 /// fcntl - file control operations
 ///
 /// Performs various operations on file descriptors:
@@ -2817,6 +2872,20 @@ pub fn sys_fcntl(fd: u64, cmd: u64, arg: u64) -> SyscallResult {
         }
     };
 
+    if matches!(cmd, F_GETPIPE_SZ | F_SETPIPE_SZ) {
+        use crate::ipc::FdKind;
+        // fcntl(2): these act on "the pipe referred to by fd"; a FIFO is one.
+        // Another descriptor is EBADF, as a Linux reference answers.
+        let pipe = match process.fd_table.get(fd).map(|entry| &entry.kind) {
+            Some(FdKind::PipeRead(pipe) | FdKind::PipeWrite(pipe))
+            | Some(FdKind::FifoRead(_, pipe, _) | FdKind::FifoWrite(_, pipe, _))
+            | Some(FdKind::FifoReadWrite(_, pipe, _)) => pipe.clone(),
+            _ => return SyscallResult::Err(super::errno::EBADF as u64),
+        };
+        drop(manager_guard);
+        return fcntl_pipe_size(&pipe, cmd == F_SETPIPE_SZ, flock_ptr as u32);
+    }
+
     if cmd == F_SETFL {
         let entry = match process.fd_table.get(fd) {
             Some(entry) if entry.status_flags() & crate::ipc::fd_flags::O_PATH != 0 => return SyscallResult::Err(9),
@@ -2827,6 +2896,19 @@ pub fn sys_fcntl(fd: u64, cmd: u64, arg: u64) -> SyscallResult {
             None => return SyscallResult::Err(9),
         };
         drop(manager_guard);
+        // fcntl(2): EPERM clearing O_APPEND on an append-only file (ioctl_iflags(2)).
+        use crate::ipc::fd::status_flags::O_APPEND;
+        if let crate::ipc::fd::FdKind::RegularFile(file) = &entry.kind {
+            if entry.status_flags() & O_APPEND != 0 && arg as u32 & O_APPEND == 0 {
+                match file.open.fs.getattr(file.inode_num) {
+                    Ok(attrs) if attrs.flags & crate::fs::attrs::inode_flags::APPEND != 0 => {
+                        return SyscallResult::Err(super::errno::EPERM as u64);
+                    }
+                    Ok(_) => {}
+                    Err(error) => return SyscallResult::Err(error.into()),
+                }
+            }
+        }
         let mut update = || entry.set_status_flags(arg as u32);
         if let crate::ipc::fd::FdKind::Ipc(file) = &entry.kind {
             file.update_status_flags(&mut update);
@@ -3913,7 +3995,22 @@ fn do_pwrite64(fd: i32, buf_ptr: u64, count: u64, offset: i64) -> SyscallResult 
     }
 }
 
+/// EPERM for a write to the contents of an immutable file, or of an
+/// append-only one by a description that does not append (`appending`,
+/// O_APPEND), whenever the description was opened (ioctl_iflags(2)).
+fn may_write_contents(fs: &dyn crate::fs::vfs::FileSystem, ino: u64, appending: bool) -> Result<(), u64> {
+    use crate::fs::attrs::inode_flags;
+    if fs.inode_flags() & inode_flags::FIXED == 0 {
+        return Ok(());
+    }
+    let flags = fs.getattr(ino).map_err(u64::from)?.flags;
+    inode_flags::may_write(flags, appending).map_err(|errno| errno as u64)
+}
+
 /// Write one range without using O_APPEND or changing the description's cursor.
+/// A positional write lands at its offset rather than at the end, so an
+/// append-only file refuses it through an O_APPEND description too
+/// (ioctl_iflags(2) FS_APPEND_FL): it would rewrite stored bytes.
 pub(super) fn write_positional_file(
     fs: &dyn crate::fs::vfs::FileSystem,
     node: &crate::fs::vfs::VNode,
@@ -3923,6 +4020,7 @@ pub(super) fn write_positional_file(
     unprivileged: bool,
     gather: impl FnOnce(usize) -> Result<Vec<u8>, u64>,
 ) -> Result<u64, u64> {
+    may_write_contents(fs, node.ino, false)?;
     let length = match super::resource::write_length(offset, count, size_limit) {
         Ok(length) => length,
         Err(error) => {

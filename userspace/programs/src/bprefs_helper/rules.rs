@@ -100,6 +100,8 @@ pub enum Refusal {
     LastAdmin,
     /// An account with that name exists.
     Exists,
+    /// A password change named an account with another user ID than the caller's.
+    NotYours,
 }
 
 impl Refusal {
@@ -113,6 +115,15 @@ impl Refusal {
             Refusal::Yourself => "you cannot remove your own account",
             Refusal::LastAdmin => "the last administrator cannot be removed or demoted",
             Refusal::Exists => "an account with that name already exists",
+            Refusal::NotYours => "you can change only your own account's password",
+        }
+    }
+    /// What the person reads when the change asked for is a network setting
+    /// rather than an account.
+    pub fn network_message(self) -> &'static str {
+        match self {
+            Refusal::NotAdmin => "only administrators can change the network settings",
+            other => other.message(),
         }
     }
     /// The reason in the authentication log (`result=refused:<reason>`).
@@ -125,8 +136,19 @@ impl Refusal {
             Refusal::Yourself => "yourself",
             Refusal::LastAdmin => "last-admin",
             Refusal::Exists => "exists",
+            Refusal::NotYours => "not-yours",
         }
     }
+}
+
+/// The account a `password` request changes: `login`, which must be an account with the
+/// caller's user ID, so of two logins that share an ID it is the one named, not the first.
+pub fn own_account(caller_uid: u32, login: &[u8], passwd: &[u8]) -> Result<Vec<u8>, Refusal> {
+    let account = accounts(passwd).into_iter().find(|a| a.name == login).ok_or(Refusal::NoSuchUser)?;
+    if account.uid != caller_uid {
+        return Err(Refusal::NotYours);
+    }
+    Ok(account.name)
 }
 
 /// The authority rule, checked before the password: an operation that needs

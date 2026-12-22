@@ -116,6 +116,13 @@ pub fn mounted(extent: Extent) -> bool {
     CLAIMS.lock().iter().any(|(held, role)| *role == Role::Mount && held.disk == extent.disk)
 }
 
+/// Whether a mount or an open for writing claims any of these sectors of the
+/// disk covered by `whole`. A writer of the whole disk does not count: it is
+/// the one changing the table, as for `partition_open_for_writing`.
+pub fn in_use(extent: Extent, whole: Extent) -> bool {
+    CLAIMS.lock().iter().any(|(held, role)| held.overlaps(&extent) && !(*role == Role::Writer && *held == whole))
+}
+
 /// Whether a partition of the disk covered by `whole` is open for writing. A
 /// writer of the whole disk does not count: it is the one changing the table.
 pub fn partition_open_for_writing(whole: Extent) -> bool {

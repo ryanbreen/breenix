@@ -79,6 +79,12 @@ mod console_mode {
     fn apply_sysctls() {
         assert!(!SYSCTLS.swap(true, Ordering::Relaxed));
     }
+    mod init_network {
+        pub fn apply_saved_settings() -> bool {
+            assert!(super::RECONCILED.load(super::Ordering::Relaxed), "the network settings follow reconciliation");
+            true
+        }
+    }
     #[cfg(target_arch = "x86_64")]
     fn console_text_mode() {}
     mod init_services {

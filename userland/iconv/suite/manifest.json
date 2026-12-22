@@ -79,6 +79,32 @@
       "tree": [
         "result"
       ]
+    },
+    {
+      "id": "translit",
+      "argv": [
+        "-f",
+        "UTF-8",
+        "-t",
+        "ASCII//TRANSLIT"
+      ],
+      "source": "gnu",
+      "env": {
+        "LC_ALL": "C.UTF-8"
+      }
+    },
+    {
+      "id": "translit-c",
+      "argv": [
+        "-f",
+        "UTF-8",
+        "-t",
+        "ASCII//TRANSLIT"
+      ],
+      "source": "gnu",
+      "env": {
+        "LC_ALL": "C"
+      }
     }
   ]
 }

@@ -479,6 +479,12 @@ poweroff = { path = "../../poweroff" }
 killall5 = { path = "../../killall5" }
 watchdog = { path = "../../watchdog" }
 runlevel = { path = "../../runlevel" }
+# Wave 3 (console).
+setleds = { path = "../../setleds" }
+kbdrate = { path = "../../kbdrate" }
+setvtrgb = { path = "../../setvtrgb" }
+mapscrn = { path = "../../mapscrn" }
+resizecons = { path = "../../resizecons" }
 [target.'cfg(target_os = "breenix")'.dependencies]
 fadvise = { path = "../../fadvise" }
 ipcmk = { path = "../../ipcmk" }

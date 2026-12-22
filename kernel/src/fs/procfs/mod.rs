@@ -47,7 +47,9 @@ pub mod bus;
 mod pid_stat;
 mod reports;
 pub mod report;
+pub mod oom_score_adj;
 mod pid_path;
+pub(crate) use pid_path::command_name;
 mod holds;
 pub(crate) use holds::{authorize, follow_fd, held_node, list_fds, HeldFd};
 mod maps;
@@ -260,6 +262,8 @@ pub enum ProcEntryType {
     PidStat(u64),
     /// /proc/[pid]/cmdline - the arguments of the program's exec
     PidCmdline(u64),
+    /// /proc/[pid]/oom_score_adj (proc_pid_oom_score_adj(5)), read and write
+    PidOomScoreAdj(u64),
     /// /proc/self - symlink to the caller's process directory
     SelfLink,
     /// /proc/[pid]/task - a directory per thread of the process
@@ -381,6 +385,7 @@ impl ProcEntryType {
             ProcEntryType::PidExe(_) => "exe",
             ProcEntryType::PidStat(_) => "stat",
             ProcEntryType::PidCmdline(_) => "cmdline",
+            ProcEntryType::PidOomScoreAdj(_) => "oom_score_adj",
             ProcEntryType::SelfLink => "self",
             ProcEntryType::PidTasks(_) => "task",
             ProcEntryType::PidTask(_, _) => "tid",
@@ -503,6 +508,7 @@ impl ProcEntryType {
             ProcEntryType::PidExe(_) => "/proc/<pid>/exe",
             ProcEntryType::PidStat(_) => "/proc/<pid>/stat",
             ProcEntryType::PidCmdline(_) => "/proc/<pid>/cmdline",
+            ProcEntryType::PidOomScoreAdj(_) => "/proc/<pid>/oom_score_adj",
             ProcEntryType::SelfLink => "/proc/self",
             ProcEntryType::PidTasks(_) => "/proc/<pid>/task",
             ProcEntryType::PidTask(_, _) => "/proc/<pid>/task/<tid>",
@@ -625,6 +631,7 @@ impl ProcEntryType {
             ProcEntryType::PidExe(pid) => pid_inode(*pid, 2),
             ProcEntryType::PidStat(pid) => pid_inode(*pid, 4),
             ProcEntryType::PidCmdline(pid) => pid_inode(*pid, 5),
+            ProcEntryType::PidOomScoreAdj(pid) => pid_inode(*pid, 7),
             ProcEntryType::SelfLink => 11,
             ProcEntryType::PidTasks(pid) => pid_inode(*pid, 6),
             ProcEntryType::PidTask(_, tid) => task_inode(*tid, 0),
@@ -680,9 +687,9 @@ pub fn task_inode(tid: u64, slot: u64) -> u64 {
 }
 
 /// The names in a process directory, in listing order.
-pub const PID_DIR_ENTRIES: [&str; 17] = [
+pub const PID_DIR_ENTRIES: [&str; 18] = [
     "status", "stat", "cmdline", "exe", "task", "fd", "fdinfo", "cwd", "root", "environ", "comm", "limits",
-    "statm", "io", "maps", "smaps", "mountinfo",
+    "statm", "io", "maps", "smaps", "mountinfo", "oom_score_adj",
 ];
 
 /// A procfs entry node
@@ -1021,6 +1028,7 @@ pub fn directory_child(dir: &str, name: &str) -> Option<ProcEntryType> {
             "status" => Some(ProcEntryType::PidStatus(pid)),
             "stat" => Some(ProcEntryType::PidStat(pid)),
             "cmdline" => Some(ProcEntryType::PidCmdline(pid)),
+            "oom_score_adj" => Some(ProcEntryType::PidOomScoreAdj(pid)),
             "exe" => Some(ProcEntryType::PidExe(pid)),
             "task" => Some(ProcEntryType::PidTasks(pid)),
             _ => Hold::parse(name).map(|h| ProcEntryType::Holds(pid, h)),
@@ -1492,6 +1500,7 @@ pub fn read_entry(entry_type: ProcEntryType) -> Result<Vec<u8>, i32> {
         ProcEntryType::PidStatus(pid) => text(generate_pid_status(pid, None)),
         ProcEntryType::PidStat(pid) => generate_pid_stat(pid, None),
         ProcEntryType::PidCmdline(pid) => generate_pid_cmdline(pid),
+        ProcEntryType::PidOomScoreAdj(pid) => text(generate_oom_score_adj(pid)),
         ProcEntryType::PidTasks(pid) => {
             let mut listing = Text::default();
             for tid in thread_ids(pid)? {
@@ -2203,6 +2212,7 @@ fn resolve_pid_entry((pid, entry): (pid_path::Pid, pid_path::Entry)) -> Option<P
         pid_path::Entry::Exe => ProcEntryType::PidExe(pid),
         pid_path::Entry::Stat => ProcEntryType::PidStat(pid),
         pid_path::Entry::Cmdline => ProcEntryType::PidCmdline(pid),
+        pid_path::Entry::OomScoreAdj => ProcEntryType::PidOomScoreAdj(pid),
     }))
 }
 
@@ -2595,6 +2605,55 @@ fn generate_pid_stat(pid: u64, tid: Option<u64>) -> Result<Vec<u8>, i32> {
     line.try_reserve_exact(pid_stat::MAX_LEN).map_err(|_| ENOMEM)?;
     pid_stat::write(&mut line, &stat).map_err(|_| ENOMEM)?;
     Ok(line.into_bytes())
+}
+
+/// proc_pid_oom_score_adj(5): the value, as a decimal line.
+fn generate_oom_score_adj(pid: u64) -> Result<String, i32> {
+    const ENOENT: i32 = 2;
+    let value = {
+        let guard = crate::process::manager();
+        let manager = guard.as_ref().ok_or(ENOENT)?;
+        manager.get_process(crate::process::ProcessId::new(pid)).ok_or(ENOENT)?.oom_score_adj.value
+    };
+    render(format_args!("{value}\n"))
+}
+
+/// The mode and owner of `/proc/<pid>/oom_score_adj`: 0644, owned by the
+/// process's user. No attributes for another path or a process that is gone.
+pub fn oom_score_adj_attrs(path: &str) -> Option<crate::fs::attrs::InodeAttrs> {
+    let pid = match pid_path::parse(path)? {
+        (pid_path::Pid::Caller, pid_path::Entry::OomScoreAdj) => current_pid()?,
+        (pid_path::Pid::Number(pid), pid_path::Entry::OomScoreAdj) => pid,
+        _ => return None,
+    };
+    if !pid_exists(pid) {
+        return None;
+    }
+    let (uid, gid) = owner(path);
+    Some(crate::fs::attrs::InodeAttrs::new(0o100644, uid, gid))
+}
+
+/// write(2) to `/proc/<pid>/oom_score_adj`; the open checked the caller
+/// may write it. The offset plays no part. A privileged writer also sets
+/// the floor an unprivileged one may not go below (`oom_score_adj::apply`).
+pub fn write_oom_score_adj(pid: u64, bytes: &[u8]) -> Result<(), u64> {
+    use crate::syscall::errno::ESRCH;
+    let value = oom_score_adj::parse(bytes).map_err(|errno| errno as u64)?;
+    let privileged = crate::process::privilege::require(Operation::OomScoreFloor).is_ok();
+    let id = crate::process::ProcessId::new(pid);
+    let mut guard = crate::process::manager();
+    let manager = guard.as_mut().ok_or(ESRCH as u64)?;
+    let process = manager.get_process(id).ok_or(ESRCH as u64)?;
+    let group = process.thread_group_id.unwrap_or(pid);
+    let adj = oom_score_adj::apply(process.oom_score_adj, value, privileged).map_err(|errno| errno as u64)?;
+    // One value per process: the addressed row and each live row of its group.
+    if let Some(process) = manager.get_process_mut(id) {
+        process.oom_score_adj = adj;
+    }
+    for row in manager.group_rows_mut(group) {
+        row.oom_score_adj = adj;
+    }
+    Ok(())
 }
 
 /// Generate /proc/[pid]/cmdline: the bytes of the argument strings exec

@@ -7,6 +7,7 @@
 //! A stop or continue is reported once, unless WNOWAIT leaves it in place.
 
 use super::errno::{ECHILD, EFAULT, EINVAL, ESRCH};
+use super::pidfd_rules;
 use super::userptr;
 use super::SyscallResult;
 use crate::process::process::JobReport;
@@ -301,6 +302,12 @@ fn wait_status(event: Event) -> i32 {
     }
 }
 
+/// The wait status of a process that ended with `code`, for acct(5)'s
+/// ac_exitcode.
+pub(crate) fn exit_wait_status(code: i32) -> i32 {
+    wait_status(Event::Exited(code))
+}
+
 /// sys_waitpid - wait4(pid, status, options, rusage): wait for a child to change state
 ///
 /// pid > 0 waits for that child, pid == -1 for any child, pid == 0 for any
@@ -369,22 +376,41 @@ pub fn sys_waitpid(pid: i64, status_ptr: u64, options: u32, usage_ptr: u64) -> S
 /// child in process group `id` (0: the caller's). `options` must ask for at
 /// least one of WEXITED, WSTOPPED and WCONTINUED. Returns 0; under WNOHANG
 /// with nothing to report, the siginfo's si_signo and si_pid are 0.
+///
+/// P_PIDFD waits for the child pidfd `id` names. On a PIDFD_NONBLOCK
+/// descriptor it waits as WNOHANG does, failing with EAGAIN when the child
+/// has not changed state, unless the caller gave WNOHANG itself.
 pub fn sys_waitid(idtype: u32, id: u64, infop: u64, options: u32) -> SyscallResult {
     if options & !WAITID_OPTIONS != 0 || options & (WEXITED | WUNTRACED | WCONTINUED) == 0 {
         return SyscallResult::Err(EINVAL as u64);
     }
     let id = id as i32;
+    let mut options = options;
+    let mut eagain = false;
     let selector = match idtype {
         P_ALL => Selector::Any,
         P_PID if id > 0 => Selector::Pid(ProcessId::new(id as u64)),
         P_PGID if id == 0 => Selector::CallerGroup,
         P_PGID if id > 0 => Selector::Group(ProcessId::new(id as u64)),
+        pidfd_rules::P_PIDFD => {
+            let target = match super::pidfd::target(id) {
+                Ok(target) => target,
+                Err(e) => return SyscallResult::Err(e),
+            };
+            (options, eagain) = pidfd_rules::waitid_options(options, target.nonblocking);
+            Selector::Pid(target.pid)
+        }
         _ => return SyscallResult::Err(EINVAL as u64),
     };
     let found = match wait_for_child(selector, options) {
         Ok(found) => found,
         Err(e) => return SyscallResult::Err(e),
     };
+    if found.is_none() {
+        if let Err(errno) = pidfd_rules::waitid_nothing(eagain) {
+            return SyscallResult::Err(errno as u64);
+        }
+    }
 
     let mut info = [0i32; 32];
     if let Some(found) = &found {

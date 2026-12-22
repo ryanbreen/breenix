@@ -322,9 +322,9 @@ fn unprivileged(path: &str, fd: Fd, private: Fd) -> CaseResult {
 }
 
 // The suite's unprivileged identity, also used by files-io.
-const USER: u64 = 65534;
+pub(super) const USER: u64 = 65534;
 
-fn as_user(test: impl FnOnce() -> CaseResult) -> CaseResult {
+pub(super) fn as_user(test: impl FnOnce() -> CaseResult) -> CaseResult {
     match process::fork()? {
         process::ForkResult::Child => {
             let result = (|| -> CaseResult {

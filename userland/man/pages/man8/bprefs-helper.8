@@ -16,7 +16,7 @@ The helper clears the environment, sets PATH to /usr/sbin:/usr/bin:/sbin:/bin an
 .SH OPERATIONS
 .TP
 .B password
-Fields: password, new password. Change the caller's own password.
+Fields: password, account, new password. Change the password of one of the caller's own accounts: the account must have the caller's user ID, and is named because two accounts may share one. The password checked is that account's.
 .TP
 .B set-password
 Fields: password, account, new password. Set another account's password with chpasswd(8).

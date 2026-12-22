@@ -1,0 +1,2294 @@
+battery-records 1
+step 1
+line 32
+diff v1/src/main.c v2/src/main.c
+status 1
+stdout 286
+1a2
+> #include <stdlib.h>
+3c4
+< static int plots = 12;
+---
+> static int plots = 14;
+13c14
+< int main(void)
+---
+> int main(int argc, char **argv)
+15c16,17
+<     printf("plots: %d\n", count(1));
+---
+>     int open = argc > 1 ? atoi(argv[1]) : 1;
+>     printf("plots: %d\n", count(open));
+
+stderr 0
+
+end
+step 2
+line 33
+diff --normal v1/README v2/README
+status 1
+stdout 62
+4c4,6
+< Run ./count.
+---
+> Run ./count [OPEN].
+> 
+> See NEWS.
+
+stderr 0
+
+end
+step 3
+line 35
+diff -u v1/src/main.c v2/src/main.c
+status 1
+stdout 474
+--- v1/src/main.c	2026-01-01 00:00:00.000000000 +0000
++++ v2/src/main.c	2026-01-01 00:00:00.000000000 +0000
+@@ -1,6 +1,7 @@
+ #include <stdio.h>
++#include <stdlib.h>
+ 
+-static int plots = 12;
++static int plots = 14;
+ 
+ int count(int open)
+ {
+@@ -10,8 +11,9 @@
+     return n;
+ }
+ 
+-int main(void)
++int main(int argc, char **argv)
+ {
+-    printf("plots: %d\n", count(1));
++    int open = argc > 1 ? atoi(argv[1]) : 1;
++    printf("plots: %d\n", count(open));
+     return 0;
+ }
+
+stderr 0
+
+end
+step 4
+line 29
+diff -U 1 v1/README v2/README
+status 1
+stdout 182
+--- v1/README	2026-01-01 00:00:00.000000000 +0000
++++ v2/README	2026-01-01 00:00:00.000000000 +0000
+@@ -3,2 +3,4 @@
+ Build with make.
+-Run ./count.
++Run ./count [OPEN].
++
++See NEWS.
+
+stderr 0
+
+end
+step 5
+line 31
+diff -c v1/Makefile v2/Makefile
+status 1
+stdout 220
+*** v1/Makefile	Thu Jan  1 00:00:00 2026
+--- v2/Makefile	Thu Jan  1 00:00:00 2026
+***************
+*** 1,2 ****
+  count: src/main.c
+! 	cc -o count src/main.c
+--- 1,2 ----
+  count: src/main.c
+! 	cc -O2 -o count src/main.c
+
+stderr 0
+
+end
+step 6
+line 29
+diff -C 0 v1/README v2/README
+status 1
+stdout 170
+*** v1/README	Thu Jan  1 00:00:00 2026
+--- v2/README	Thu Jan  1 00:00:00 2026
+***************
+*** 4 ****
+! Run ./count.
+--- 4,6 ----
+! Run ./count [OPEN].
+! 
+! See NEWS.
+
+stderr 0
+
+end
+step 7
+line 38
+diff -u -p v1/src/main.c v2/src/main.c
+status 1
+stdout 494
+--- v1/src/main.c	2026-01-01 00:00:00.000000000 +0000
++++ v2/src/main.c	2026-01-01 00:00:00.000000000 +0000
+@@ -1,6 +1,7 @@
+ #include <stdio.h>
++#include <stdlib.h>
+ 
+-static int plots = 12;
++static int plots = 14;
+ 
+ int count(int open)
+ {
+@@ -10,8 +11,9 @@ int count(int open)
+     return n;
+ }
+ 
+-int main(void)
++int main(int argc, char **argv)
+ {
+-    printf("plots: %d\n", count(1));
++    int open = argc > 1 ? atoi(argv[1]) : 1;
++    printf("plots: %d\n", count(open));
+     return 0;
+ }
+
+stderr 0
+
+end
+step 8
+line 48
+diff -u -F '^static' v1/src/main.c v2/src/main.c
+status 1
+stdout 497
+--- v1/src/main.c	2026-01-01 00:00:00.000000000 +0000
++++ v2/src/main.c	2026-01-01 00:00:00.000000000 +0000
+@@ -1,6 +1,7 @@
+ #include <stdio.h>
++#include <stdlib.h>
+ 
+-static int plots = 12;
++static int plots = 14;
+ 
+ int count(int open)
+ {
+@@ -10,8 +11,9 @@ static int plots = 12;
+     return n;
+ }
+ 
+-int main(void)
++int main(int argc, char **argv)
+ {
+-    printf("plots: %d\n", count(1));
++    int open = argc > 1 ? atoi(argv[1]) : 1;
++    printf("plots: %d\n", count(open));
+     return 0;
+ }
+
+stderr 0
+
+end
+step 9
+line 55
+diff -u -L old/README -L new/README v1/README v2/README
+status 1
+stdout 133
+--- old/README
++++ new/README
+@@ -1,4 +1,6 @@
+ Allotment counter
+ 
+ Build with make.
+-Run ./count.
++Run ./count [OPEN].
++
++See NEWS.
+
+stderr 0
+
+end
+step 10
+line 27
+diff -e v1/README v2/README
+status 1
+stdout 36
+4c
+Run ./count [OPEN].
+
+See NEWS.
+.
+
+stderr 0
+
+end
+step 11
+line 27
+diff -f v1/README v2/README
+status 1
+stdout 36
+c4
+Run ./count [OPEN].
+
+See NEWS.
+.
+
+stderr 0
+
+end
+step 12
+line 35
+diff -n v1/src/main.c v2/src/main.c
+status 1
+stdout 199
+a1 1
+#include <stdlib.h>
+d3 1
+a3 1
+static int plots = 14;
+d13 1
+a13 1
+int main(int argc, char **argv)
+d15 1
+a15 2
+    int open = argc > 1 ? atoi(argv[1]) : 1;
+    printf("plots: %d\n", count(open));
+
+stderr 0
+
+end
+step 13
+line 33
+diff -y -W 60 v1/README v2/README
+status 1
+stdout 144
+Allotment counter		Allotment counter
+
+Build with make.		Build with make.
+Run ./count.		     |	Run ./count [OPEN].
+			     >
+			     >	See NEWS.
+
+stderr 0
+
+end
+step 14
+line 65
+diff -y -W 70 --suppress-common-lines v1/src/main.c v2/src/main.c
+status 1
+stdout 236
+				  >	#include <stdlib.h>
+static int plots = 12;		  |	static int plots = 14;
+int main(void)			  |	int main(int argc, char **argv
+    printf("plots: %d\n", coun	  |	    int open = argc > 1 ? atoi
+				  >	    printf("plots: %d\n", coun
+
+stderr 0
+
+end
+step 15
+line 51
+diff -y -W 50 --left-column v1/Makefile v2/Makefile
+status 1
+stdout 56
+count: src/main.c     (
+	cc -o count s |		cc -O2 -o cou
+
+stderr 0
+
+end
+step 16
+line 34
+diff -t -u v1/Makefile v2/Makefile
+status 1
+stdout 207
+--- v1/Makefile	2026-01-01 00:00:00.000000000 +0000
++++ v2/Makefile	2026-01-01 00:00:00.000000000 +0000
+@@ -1,2 +1,2 @@
+ count: src/main.c
+-        cc -o count src/main.c
++        cc -O2 -o count src/main.c
+
+stderr 0
+
+end
+step 17
+line 31
+diff -T v1/Makefile v2/Makefile
+status 1
+stdout 64
+2c2
+<		cc -o count src/main.c
+---
+>		cc -O2 -o count src/main.c
+
+stderr 0
+
+end
+step 18
+line 48
+diff -u --tabsize=4 -t v1/notes.txt v2/notes.txt
+status 1
+stdout 230
+--- v1/notes.txt	2026-01-01 00:00:00.000000000 +0000
++++ v2/notes.txt	2026-01-01 00:00:00.000000000 +0000
+@@ -1,4 +1,5 @@
+-Water  the beds
+-turn the compost
++water the beds
++turn  the compost
+ 
+-Check the gate  
++
++check the gate
+
+stderr 0
+
+end
+step 19
+line 27
+diff -q v1/README v2/README
+status 1
+stdout 37
+Files v1/README and v2/README differ
+
+stderr 0
+
+end
+step 20
+line 31
+diff -s v1/same.txt v2/same.txt
+status 0
+stdout 48
+Files v1/same.txt and v2/same.txt are identical
+
+stderr 0
+
+end
+step 21
+line 28
+diff v1/logo.bin v2/logo.bin
+status 1
+stdout 48
+Binary files v1/logo.bin and v2/logo.bin differ
+
+stderr 0
+
+end
+step 22
+line 51
+diff -a v1/logo.bin v2/logo.bin | od -c | head -n 3
+status 0
+stdout 216
+0000000   2   c   2  \n   <      \v  \f  \r 016 017 020 021 022 023 024
+0000020 025 026 027 030 031 032 033 034 035 036 037  \n   \       N   o
+0000040       n   e   w   l   i   n   e       a   t       e   n   d    
+
+stderr 0
+
+end
+step 23
+line 40
+diff --binary -q v1/logo.bin v2/logo.bin
+status 1
+stdout 41
+Files v1/logo.bin and v2/logo.bin differ
+
+stderr 0
+
+end
+step 24
+line 30
+diff v1/notes.txt v2/notes.txt
+status 1
+stdout 134
+1,2c1,2
+< Water  the beds
+< turn the compost
+---
+> water the beds
+> turn  the compost
+4c4,5
+< Check the gate	
+---
+> 
+> check the gate
+
+stderr 0
+
+end
+step 25
+line 33
+diff -i v1/notes.txt v2/notes.txt
+status 1
+stdout 134
+1,2c1,2
+< Water  the beds
+< turn the compost
+---
+> water the beds
+> turn  the compost
+4c4,5
+< Check the gate	
+---
+> 
+> check the gate
+
+stderr 0
+
+end
+step 26
+line 33
+diff -b v1/notes.txt v2/notes.txt
+status 1
+stdout 91
+1c1
+< Water  the beds
+---
+> water the beds
+4c4,5
+< Check the gate	
+---
+> 
+> check the gate
+
+stderr 0
+
+end
+step 27
+line 33
+diff -w v1/notes.txt v2/notes.txt
+status 1
+stdout 91
+1c1
+< Water  the beds
+---
+> water the beds
+4c4,5
+< Check the gate	
+---
+> 
+> check the gate
+
+stderr 0
+
+end
+step 28
+line 36
+diff -w -B v1/notes.txt v2/notes.txt
+status 1
+stdout 91
+1c1
+< Water  the beds
+---
+> water the beds
+4c4,5
+< Check the gate	
+---
+> 
+> check the gate
+
+stderr 0
+
+end
+step 29
+line 39
+diff -i -w -B v1/notes.txt v2/notes.txt
+status 0
+stdout 0
+
+stderr 0
+
+end
+step 30
+line 39
+diff -Z -i -b v1/notes.txt v2/notes.txt
+status 1
+stdout 7
+3a4
+> 
+
+stderr 0
+
+end
+step 31
+line 39
+diff -E -i -b v1/notes.txt v2/notes.txt
+status 1
+stdout 7
+3a4
+> 
+
+stderr 0
+
+end
+step 32
+line 47
+diff -I '^#include' v1/src/main.c v2/src/main.c
+status 1
+stdout 260
+3c4
+< static int plots = 12;
+---
+> static int plots = 14;
+13c14
+< int main(void)
+---
+> int main(int argc, char **argv)
+15c16,17
+<     printf("plots: %d\n", count(1));
+---
+>     int open = argc > 1 ? atoi(argv[1]) : 1;
+>     printf("plots: %d\n", count(open));
+
+stderr 0
+
+end
+step 33
+line 56
+diff -u --suppress-blank-empty v1/notes.txt v2/notes.txt
+status 1
+stdout 228
+--- v1/notes.txt	2026-01-01 00:00:00.000000000 +0000
++++ v2/notes.txt	2026-01-01 00:00:00.000000000 +0000
+@@ -1,4 +1,5 @@
+-Water  the beds
+-turn the compost
++water the beds
++turn  the compost
+
+-Check the gate	
++
++check the gate
+
+stderr 0
+
+end
+step 34
+line 55
+tr '\n' '\r' < v1/README | sed 's/\r/\r\n/g' > crlf.txt
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 1c99cc0af62c152b25c58df98d2d90e8552fde32865ece06da0c2eefd487da4a crlf.txt
+end
+step 35
+line 26
+diff -q crlf.txt v1/README
+status 1
+stdout 36
+Files crlf.txt and v1/README differ
+
+stderr 0
+
+end
+step 36
+line 43
+diff --strip-trailing-cr crlf.txt v1/README
+status 0
+stdout 0
+
+stderr 0
+
+end
+step 37
+line 13
+diff -r v1 v2
+status 1
+stdout 758
+diff -r v1/Makefile v2/Makefile
+2c2
+< 	cc -o count src/main.c
+---
+> 	cc -O2 -o count src/main.c
+Only in v2: NEWS
+diff -r v1/README v2/README
+4c4,6
+< Run ./count.
+---
+> Run ./count [OPEN].
+> 
+> See NEWS.
+Only in v1: TODO
+Binary files v1/logo.bin and v2/logo.bin differ
+diff -r v1/notes.txt v2/notes.txt
+1,2c1,2
+< Water  the beds
+< turn the compost
+---
+> water the beds
+> turn  the compost
+4c4,5
+< Check the gate	
+---
+> 
+> check the gate
+diff -r v1/src/main.c v2/src/main.c
+1a2
+> #include <stdlib.h>
+3c4
+< static int plots = 12;
+---
+> static int plots = 14;
+13c14
+< int main(void)
+---
+> int main(int argc, char **argv)
+15c16,17
+<     printf("plots: %d\n", count(1));
+---
+>     int open = argc > 1 ? atoi(argv[1]) : 1;
+>     printf("plots: %d\n", count(open));
+
+stderr 0
+
+end
+step 38
+line 16
+diff -r -q v1 v2
+status 1
+stdout 241
+Files v1/Makefile and v2/Makefile differ
+Only in v2: NEWS
+Files v1/README and v2/README differ
+Only in v1: TODO
+Files v1/logo.bin and v2/logo.bin differ
+Files v1/notes.txt and v2/notes.txt differ
+Files v1/src/main.c and v2/src/main.c differ
+
+stderr 0
+
+end
+step 39
+line 33
+diff -r -N -u v1/README v2/README
+status 1
+stdout 203
+--- v1/README	2026-01-01 00:00:00.000000000 +0000
++++ v2/README	2026-01-01 00:00:00.000000000 +0000
+@@ -1,4 +1,6 @@
+ Allotment counter
+ 
+ Build with make.
+-Run ./count.
++Run ./count [OPEN].
++
++See NEWS.
+
+stderr 0
+
+end
+step 40
+line 19
+diff -r -N -q v1 v2
+status 1
+stdout 273
+Files v1/Makefile and v2/Makefile differ
+Files v1/NEWS and v2/NEWS differ
+Files v1/README and v2/README differ
+Files v1/TODO and v2/TODO differ
+Files v1/logo.bin and v2/logo.bin differ
+Files v1/notes.txt and v2/notes.txt differ
+Files v1/src/main.c and v2/src/main.c differ
+
+stderr 0
+
+end
+step 41
+line 19
+diff -r -P -q v1 v2
+status 1
+stdout 257
+Files v1/Makefile and v2/Makefile differ
+Files v1/NEWS and v2/NEWS differ
+Files v1/README and v2/README differ
+Only in v1: TODO
+Files v1/logo.bin and v2/logo.bin differ
+Files v1/notes.txt and v2/notes.txt differ
+Files v1/src/main.c and v2/src/main.c differ
+
+stderr 0
+
+end
+step 42
+line 38
+diff -r -q -x '*.bin' -x '*.txt' v1 v2
+status 1
+stdout 157
+Files v1/Makefile and v2/Makefile differ
+Only in v2: NEWS
+Files v1/README and v2/README differ
+Only in v1: TODO
+Files v1/src/main.c and v2/src/main.c differ
+
+stderr 0
+
+end
+step 43
+line 32
+diff -r -q -X excludes.txt v1 v2
+status 1
+stdout 183
+Files v1/Makefile and v2/Makefile differ
+Files v1/README and v2/README differ
+Only in v1: TODO
+Files v1/notes.txt and v2/notes.txt differ
+Files v1/src/main.c and v2/src/main.c differ
+
+stderr 0
+
+end
+step 44
+line 26
+diff -r -q -S README v1 v2
+status 1
+stdout 183
+Files v1/README and v2/README differ
+Only in v1: TODO
+Files v1/logo.bin and v2/logo.bin differ
+Files v1/notes.txt and v2/notes.txt differ
+Files v1/src/main.c and v2/src/main.c differ
+
+stderr 0
+
+end
+step 45
+line 19
+diff -r -s -q v1 v2
+status 1
+stdout 289
+Files v1/Makefile and v2/Makefile differ
+Only in v2: NEWS
+Files v1/README and v2/README differ
+Only in v1: TODO
+Files v1/logo.bin and v2/logo.bin differ
+Files v1/notes.txt and v2/notes.txt differ
+Files v1/same.txt and v2/same.txt are identical
+Files v1/src/main.c and v2/src/main.c differ
+
+stderr 0
+
+end
+step 46
+line 46
+diff --from-file=v1/README v2/README v1/README
+status 1
+stdout 62
+4c4,6
+< Run ./count.
+---
+> Run ./count [OPEN].
+> 
+> See NEWS.
+
+stderr 0
+
+end
+step 47
+line 50
+diff --to-file=v2/Makefile v1/Makefile v2/Makefile
+status 1
+stdout 64
+2c2
+< 	cc -o count src/main.c
+---
+> 	cc -O2 -o count src/main.c
+
+stderr 0
+
+end
+step 48
+line 49
+diff -r -u -N --label=a --label=b v1/TODO v2/TODO
+status 1
+stdout 53
+--- a
++++ b
+@@ -1,2 +0,0 @@
+-add a flag
+-write tests
+
+stderr 0
+
+end
+step 49
+line 46
+diff -u -d v1/src/main.c v2/src/main.c | wc -l
+status 0
+stdout 3
+23
+
+stderr 0
+
+end
+step 50
+line 50
+diff -u -H v1/src/main.c v2/src/main.c | tail -n 3
+status 0
+stdout 59
++    printf("plots: %d\n", count(open));
+     return 0;
+ }
+
+stderr 0
+
+end
+step 51
+line 53
+diff --horizon-lines=2 -u v1/README v2/README | wc -l
+status 0
+stdout 3
+10
+
+stderr 0
+
+end
+step 52
+line 44
+diff --no-dereference -q v1/README v2/README
+status 1
+stdout 37
+Files v1/README and v2/README differ
+
+stderr 0
+
+end
+step 53
+line 31
+diff -D NEW v1/README v2/README
+status 1
+stdout 125
+Allotment counter
+
+Build with make.
+#ifndef NEW
+Run ./count.
+#else /* NEW */
+Run ./count [OPEN].
+
+See NEWS.
+#endif /* NEW */
+
+stderr 0
+
+end
+step 54
+line 102
+diff --old-group-format='-%<' --new-group-format='+%>' --unchanged-group-format='' v1/README v2/README
+status 1
+stdout 46
+-Run ./count.
++Run ./count [OPEN].
+
+See NEWS.
+
+stderr 0
+
+end
+step 55
+line 91
+diff --changed-group-format='[%<|%>]' --unchanged-group-format='%=' v1/Makefile v2/Makefile
+status 1
+stdout 73
+count: src/main.c
+[	cc -o count src/main.c
+|	cc -O2 -o count src/main.c
+]
+stderr 0
+
+end
+step 56
+line 43
+diff --line-format='%L' v1/TODO v1/same.txt
+status 1
+stdout 33
+add a flag
+write tests
+unchanged
+
+stderr 0
+
+end
+step 57
+line 147
+diff --old-line-format='< %l%c'\''\012'\''' --new-line-format='> %l%c'\''\012'\''' --unchanged-line-format='  %l%c'\''\012'\''' v1/README v2/README
+status 1
+stdout 94
+  Allotment counter
+  
+  Build with make.
+< Run ./count.
+> Run ./count [OPEN].
+> 
+> See NEWS.
+
+stderr 0
+
+end
+step 58
+line 108
+diff --unchanged-line-format='' --new-line-format='%dn: %L' --old-line-format='' v1/src/main.c v2/src/main.c
+status 1
+stdout 178
+2: #include <stdlib.h>
+4: static int plots = 14;
+14: int main(int argc, char **argv)
+16:     int open = argc > 1 ? atoi(argv[1]) : 1;
+17:     printf("plots: %d\n", count(open));
+
+stderr 0
+
+end
+step 59
+line 44
+diff -l v1/README v2/README | sed -n '5,12p'
+status 0
+stdout 64
+
+4c4,6
+< Run ./count.
+---
+> Run ./count [OPEN].
+> 
+> See NEWS.
+
+
+stderr 0
+
+end
+step 60
+line 27
+cmp v1/logo.bin v2/logo.bin
+status 1
+stdout 48
+v1/logo.bin v2/logo.bin differ: char 32, line 2
+
+stderr 0
+
+end
+step 61
+line 30
+cmp -l v1/logo.bin v2/logo.bin
+status 1
+stdout 11
+32  37 377
+
+stderr 0
+
+end
+step 62
+line 30
+cmp -b v1/logo.bin v2/logo.bin
+status 1
+stdout 67
+v1/logo.bin v2/logo.bin differ: byte 32, line 2 is  37 ^_ 377 M-^?
+
+stderr 0
+
+end
+step 63
+line 26
+cmp -c v1/README v2/README
+status 1
+stdout 59
+v1/README v2/README differ: byte 48, line 4 is  56 .  40  
+
+stderr 0
+
+end
+step 64
+line 28
+cmp -i 4 v1/README v2/README
+status 1
+stdout 44
+v1/README v2/README differ: char 44, line 4
+
+stderr 0
+
+end
+step 65
+line 30
+cmp -i 4:5 v1/README v2/README
+status 1
+stdout 43
+v1/README v2/README differ: char 1, line 1
+
+stderr 0
+
+end
+step 66
+line 29
+cmp -n 25 v1/README v2/README
+status 0
+stdout 0
+
+stderr 0
+
+end
+step 67
+line 30
+cmp -s v1/same.txt v2/same.txt
+status 0
+stdout 0
+
+stderr 0
+
+end
+step 68
+line 26
+cmp -s v1/README v2/README
+status 1
+stdout 0
+
+stderr 0
+
+end
+step 69
+line 23
+cmp v1/README v2/README
+status 1
+stdout 44
+v1/README v2/README differ: char 48, line 4
+
+stderr 0
+
+end
+step 70
+line 23
+cmp v1/TODO v1/same.txt
+status 1
+stdout 43
+v1/TODO v1/same.txt differ: char 1, line 1
+
+stderr 0
+
+end
+step 71
+line 25
+cmp v1/README missing.txt
+status 2
+stdout 0
+
+stderr 44
+cmp: missing.txt: No such file or directory
+
+end
+step 72
+line 33
+diff3 mine.txt base.txt yours.txt
+status 0
+stdout 129
+====3
+1:0a
+2:0a
+3:1c
+  zero
+====1
+1:3c
+  THREE
+2:3c
+3:4c
+  three
+====3
+1:5c
+2:5c
+  five
+3:6c
+  FIVE
+====1
+1:8c
+  eight
+2:7a
+3:8a
+
+stderr 0
+
+end
+step 73
+line 36
+diff3 -m mine.txt base.txt yours.txt
+status 0
+stdout 45
+zero
+one
+two
+THREE
+four
+FIVE
+six
+seven
+eight
+
+stderr 0
+
+end
+step 74
+line 36
+diff3 -m clash.txt base.txt mine.txt
+status 1
+stdout 108
+one
+two
+<<<<<<< clash.txt
+3
+||||||| base.txt
+three
+=======
+THREE
+>>>>>>> mine.txt
+four
+five
+six
+seven
+eight
+
+stderr 0
+
+end
+step 75
+line 61
+diff3 -m -L clash -L base -L mine clash.txt base.txt mine.txt
+status 1
+stdout 96
+one
+two
+<<<<<<< clash
+3
+||||||| base
+three
+=======
+THREE
+>>>>>>> mine
+four
+five
+six
+seven
+eight
+
+stderr 0
+
+end
+step 76
+line 36
+diff3 -e mine.txt base.txt yours.txt
+status 0
+stdout 20
+5c
+FIVE
+.
+0a
+zero
+.
+
+stderr 0
+
+end
+step 77
+line 36
+diff3 -E clash.txt base.txt mine.txt
+status 1
+stdout 70
+7a
+eight
+.
+3a
+=======
+THREE
+>>>>>>> mine.txt
+.
+2a
+<<<<<<< clash.txt
+.
+
+stderr 0
+
+end
+step 78
+line 36
+diff3 -x clash.txt base.txt mine.txt
+status 0
+stdout 11
+3c
+THREE
+.
+
+stderr 0
+
+end
+step 79
+line 36
+diff3 -X clash.txt base.txt mine.txt
+status 0
+stdout 11
+3c
+THREE
+.
+
+stderr 0
+
+end
+step 80
+line 36
+diff3 -3 mine.txt base.txt yours.txt
+status 0
+stdout 20
+5c
+FIVE
+.
+0a
+zero
+.
+
+stderr 0
+
+end
+step 81
+line 36
+diff3 -A clash.txt base.txt mine.txt
+status 1
+stdout 93
+7a
+eight
+.
+3a
+||||||| base.txt
+three
+=======
+THREE
+>>>>>>> mine.txt
+.
+2a
+<<<<<<< clash.txt
+.
+
+stderr 0
+
+end
+step 82
+line 39
+diff3 -i -e mine.txt base.txt yours.txt
+status 0
+stdout 24
+5c
+FIVE
+.
+0a
+zero
+.
+w
+q
+
+stderr 0
+
+end
+step 83
+line 36
+diff3 -T mine.txt base.txt yours.txt
+status 0
+stdout 123
+====3
+1:0a
+2:0a
+3:1c
+	zero
+====1
+1:3c
+	THREE
+2:3c
+3:4c
+	three
+====3
+1:5c
+2:5c
+	five
+3:6c
+	FIVE
+====1
+1:8c
+	eight
+2:7a
+3:8a
+
+stderr 0
+
+end
+step 84
+line 52
+diff3 -a -m mine.txt base.txt yours.txt > merged.txt
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 dfb6fb7d198bc654dc69a2a704caf18eaf0cbd1573de143f119e1732fbbff2b5 merged.txt
+end
+step 85
+line 55
+diff -u --label merged --label mine merged.txt mine.txt
+status 1
+stdout 96
+--- merged
++++ mine
+@@ -1,9 +1,8 @@
+-zero
+ one
+ two
+ THREE
+ four
+-FIVE
++five
+ six
+ seven
+ eight
+
+stderr 0
+
+end
+step 86
+line 64
+diff3 --strip-trailing-cr -m mine.txt base.txt yours.txt | wc -l
+status 0
+stdout 2
+9
+
+stderr 0
+
+end
+step 87
+line 24
+sdiff left.txt right.txt
+status 1
+stdout 149
+apple								apple
+banana							      |	blueberry
+cherry								cherry
+date								date
+							      >	elderberry
+fig								fig
+grape							      <
+
+stderr 0
+
+end
+step 88
+line 27
+sdiff -s left.txt right.txt
+status 1
+stdout 77
+banana							      |	blueberry
+							      >	elderberry
+grape							      <
+
+stderr 0
+
+end
+step 89
+line 33
+sdiff -l -w 40 left.txt right.txt
+status 1
+stdout 99
+apple		   (
+banana		   |	blueberry
+cherry		   (
+date		   (
+		   >	elderberry
+fig		   (
+grape		   <
+
+stderr 0
+
+end
+step 90
+line 38
+sdiff -w 30 -t v1/Makefile v2/Makefile
+status 1
+stdout 62
+count: src/ma    count: src/ma
+        cc -o |          cc -O
+
+stderr 0
+
+end
+step 91
+line 43
+sdiff -i -b -w 50 v1/notes.txt v2/notes.txt
+status 1
+stdout 109
+Water  the beds		water the beds
+turn the compost	turn  the compost
+
+		      >
+Check the gate		check the gate
+
+stderr 0
+
+end
+step 92
+line 43
+sdiff -W -B -w 50 v1/notes.txt v2/notes.txt
+status 1
+stdout 123
+Water  the beds	      |	water the beds
+turn the compost	turn  the compost
+
+Check the gate	      |
+		      >	check the gate
+
+stderr 0
+
+end
+step 93
+line 43
+sdiff -Z -E -w 50 v1/notes.txt v2/notes.txt
+status 1
+stdout 130
+Water  the beds	      |	water the beds
+turn the compost      |	turn  the compost
+
+Check the gate	      |
+		      >	check the gate
+
+stderr 0
+
+end
+step 94
+line 50
+sdiff -I '^#' -s -w 72 v1/src/main.c v2/src/main.c
+status 1
+stdout 218
+static int plots = 12;		   |	static int plots = 14;
+int main(void)			   |	int main(int argc, char **argv)
+    printf("plots: %d\n", count(   |	    int open = argc > 1 ? atoi(a
+				   >	    printf("plots: %d\n", count(
+
+stderr 0
+
+end
+step 95
+line 36
+sdiff -d -s -w 60 left.txt right.txt
+status 1
+stdout 62
+banana			     |	blueberry
+			     >	elderberry
+grape			     <
+
+stderr 0
+
+end
+step 96
+line 39
+sdiff -H -a -s -w 60 left.txt right.txt
+status 1
+stdout 62
+banana			     |	blueberry
+			     >	elderberry
+grape			     <
+
+stderr 0
+
+end
+step 97
+line 47
+sdiff --strip-trailing-cr -s crlf.txt v1/README
+status 0
+stdout 0
+
+stderr 0
+
+end
+step 98
+line 50
+sdiff --tabsize=4 -t -w 40 v1/Makefile v2/Makefile
+status 1
+stdout 81
+count: src/main.c     count: src/main.c
+    cc -o count sr |      cc -O2 -o coun
+
+stderr 0
+
+end
+step 99
+line 27
+sort names-a.txt > a.sorted
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 563115acd0921aa6396f8b3595219fd5e454b5300dc82adfc424adf7faa85784 a.sorted
+end
+step 100
+line 27
+sort names-b.txt > b.sorted
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 35ea732c4888c6f9607308db778c8b4f260db8aff3b59d82e516c03dcf4a6725 b.sorted
+end
+step 101
+line 22
+comm a.sorted b.sorted
+status 0
+stdout 46
+	Ash
+ash
+	beech
+birch
+		oak
+		pine
+	rowan
+yew
+
+stderr 0
+
+end
+step 102
+line 26
+comm -12 a.sorted b.sorted
+status 0
+stdout 9
+oak
+pine
+
+stderr 0
+
+end
+step 103
+line 48
+comm -3 --output-delimiter='|' a.sorted b.sorted
+status 0
+stdout 33
+|Ash
+ash
+|beech
+birch
+|rowan
+yew
+
+stderr 0
+
+end
+step 104
+line 30
+comm --total a.sorted b.sorted
+status 0
+stdout 58
+	Ash
+ash
+	beech
+birch
+		oak
+		pine
+	rowan
+yew
+3	3	2	total
+
+stderr 0
+
+end
+step 105
+line 42
+comm --check-order -3 deps.txt names-a.txt
+status 1
+stdout 46
+	ash
+	birch
+libc kernel
+	oak
+	pine
+shell libc
+
+stderr 36
+comm: file 1 is not in sorted order
+
+end
+step 106
+line 48
+comm --nocheck-order -13 names-b.txt names-a.txt
+status 0
+stdout 14
+ash
+birch
+yew
+
+stderr 0
+
+end
+step 107
+line 29
+tr '\n' '\0' < a.sorted > a.z
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 67bdd4095b7258d8356250a130feeb521a6d45f9d32781f9df7a6fe35a4227f8 a.z
+end
+step 108
+line 29
+tr '\n' '\0' < b.sorted > b.z
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 78ee2acd87642b5ee21491fb62f331d3b21bb357471f37a5ed9d1ddb02f2c63b b.z
+end
+step 109
+line 34
+comm -z -12 a.z b.z | tr '\0' '\n'
+status 0
+stdout 9
+oak
+pine
+
+stderr 0
+
+end
+step 110
+line 29
+split -l 12 numbers.txt part-
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 67149111d45cf106eb92ab5be7ec08179bddea7426ddde7cfe0ae68a7cffce74 part-aa
+file 0644 166178bd4e4734d2783166e790b119f9fbbad3a15996002e887cc39797c0e03a part-ab
+file 0644 bc0eaeb50e4d2d5b0e8ea5ab97b77e4282c1cdb819e801b9625413a8527d79cd part-ac
+file 0644 f45458c2a2cc2f5b6361b54e3dc69e892dff367669cd6a31cb1412e9c409f3df part-ad
+end
+step 111
+line 9
+ls part-*
+status 0
+stdout 32
+part-aa
+part-ab
+part-ac
+part-ad
+
+stderr 0
+
+end
+step 112
+line 61
+split -l 15 -d -a 3 --additional-suffix=.txt numbers.txt num-
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 3d39f1cf5fcc01ee4e30355fb7601b0cfbf94e4f2d7e60b732cd88c4eb8b09a7 num-000.txt
+file 0644 5abfe73f842e9357b38dfd64a3f3d73b7a7242a74c744f8deb845c1625a6620f num-001.txt
+file 0644 a012e85f44c22f705442578c89cf64e8159e0227c7fdeb3c1cc6febe219794fe num-002.txt
+end
+step 113
+line 11
+wc -l num-*
+status 0
+stdout 58
+ 15 num-000.txt
+ 15 num-001.txt
+ 10 num-002.txt
+ 40 total
+
+stderr 0
+
+end
+step 114
+line 28
+split -n 4 numbers.txt even-
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 f7f21bee8bd7172d16aa605d57c658a88d2c2065d241e65a71e551d026077df7 even-aa
+file 0644 bb6d62cacb94400b09af201b06aec6794bfbf1868a0fd522692bed830d4ed2df even-ab
+file 0644 1a887b75da4522bf0d19c8ac802636f2f50a062c65bf9b154bfaf3043733b8d3 even-ac
+file 0644 5bb5cff7e4192c56e370ba858bec606e6b7f9a90a7dd01a897dd03eca52b0d23 even-ad
+end
+step 115
+line 12
+wc -c even-*
+status 0
+stdout 58
+ 28 even-aa
+ 28 even-ab
+ 28 even-ac
+ 27 even-ad
+111 total
+
+stderr 0
+
+end
+step 116
+line 31
+split -n l/3 numbers.txt lines-
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 cd5cb9fb5ac3c4f4007e8b41d117da21622439cd05c1728f3e82f90e4f869dad lines-aa
+file 0644 8261df6ed35c8c214d5a4923ef296d6404e77faf1ba2b639133cd3e87bd52a17 lines-ab
+file 0644 c572d6948e3f00bc9e45e679106719bc40629a76b52791154e280d5c294204ac lines-ac
+end
+step 117
+line 36
+head -n 1 lines-aa lines-ab lines-ac
+status 0
+stdout 61
+==> lines-aa <==
+1
+
+==> lines-ab <==
+17
+
+==> lines-ac <==
+29
+
+stderr 0
+
+end
+step 118
+line 28
+split -n r/3 numbers.txt rr-
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 61f05c4909e03642cab1cd97da88eab154c13bcd000bd8a632b9736755591676 rr-aa
+file 0644 662c3b0a314533cc6330df3a88a3a220dacf4dd31f6a5b6cedba01e6eb2c7cd5 rr-ab
+file 0644 ce8849e8783049ca10c816feff09c9398049b26127dedade761066278bae7c52 rr-ac
+end
+step 119
+line 9
+cat rr-ab
+status 0
+stdout 36
+2
+5
+8
+11
+14
+17
+20
+23
+26
+29
+32
+35
+38
+
+stderr 0
+
+end
+step 120
+line 31
+split -b 20 -x numbers.txt hex-
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 d68dbfb354c79395d3263fb5121906a151c880c25b5ea040d969d328685e4073 hex-00
+file 0644 c95cdc05fdcb4c8b2a6cc54d6ee508204d5937ae1e5cb2d70950411ce58f975a hex-01
+file 0644 1ec34e1897de6a213d954a455a5186feb53f401b9221f8e850d91825d21baa41 hex-02
+file 0644 de61ede5d0075570ef4f5b68faceb6b0466d8ed42019d636e4c34498a876224b hex-03
+file 0644 5a508cba80cc0819a96a27e283241405f1e7bd9fd3657d4403c68fa0749abe4c hex-04
+file 0644 868989e36414de4064baddbf9b42d01e0a0beb680a412abd168af086e487d505 hex-05
+end
+step 121
+line 8
+ls hex-*
+status 0
+stdout 42
+hex-00
+hex-01
+hex-02
+hex-03
+hex-04
+hex-05
+
+stderr 0
+
+end
+step 122
+line 28
+split -C 30 numbers.txt cap-
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 457ac02f27ff37af342c9e5732e2272cd52e112ef57a5db9a74e69391f42f522 cap-aa
+file 0644 cb422248df1dbbd6ac49f1eee3097859e4938b11ec482ab7575e42ff60c45d42 cap-ab
+file 0644 95b2b493f557eee311f4cadb2ad9f209c782f48472eaba94e90e9026af359be5 cap-ac
+file 0644 12538e09773d4ef32bbf871bc69ef8610ba09723df7b4421244c587d2ab6a9d6 cap-ad
+end
+step 123
+line 19
+wc -c cap-aa cap-ab
+status 0
+stdout 29
+30 cap-aa
+30 cap-ab
+60 total
+
+stderr 0
+
+end
+step 124
+line 30
+split -n 50 -e deck.txt empty-
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 b37b1c44a8be1d205d6142d32d47cb0178096032dd23d4a51fe255318fda29da empty-aa
+file 0644 ecd71740c59c2324ddd1b790523c1c3bbf77f00e1e365b7a9bf0620c178fec5c empty-ab
+file 0644 9a51ccdb0949b0c6cf2aa0cd8c97a80d7c3dff6e67e0d373f369d7ac79514441 empty-ac
+file 0644 b5a48e5fdd0d26e078f0d14e9e6643d8428c0c9d667f79756158c21b9ee9bd6f empty-ad
+file 0644 7e5355cde537b582f4267f6f00e8e58987851ee9c3578e99ce977f58049ba641 empty-ae
+file 0644 2e63e69a47f45a629baff4b016691e5cffd9bd7e33e7df6634eeb16ce719a152 empty-af
+file 0644 22ee9c2394d0f51063e169d56020752f759d244b34d7bac20221c5a1071889d3 empty-ag
+file 0644 e4552f6881a6960a45a1e9ff69edc4da0e07604a4385c791985bacdfc98750ec empty-ah
+file 0644 f02e54e94a275a8c46d8feefd59862bb7eb2092338fd374078f2bec300479f04 empty-ai
+file 0644 897a67c16db69b1895adb74ef5118b310603f0e528cfa8621670d49907d7637e empty-aj
+file 0644 a7186d5999508af77c93b288377825be4f8381d4a88f1169a6167bd482447724 empty-ak
+file 0644 418d45f8ca689c16ede914ade156f035cb3142dddb06c2f6383cd9eb609c1501 empty-al
+file 0644 6bf9a4beb7ae1c378b06b00fb02f798ac648382f7683e90725fc813d7ec680be empty-am
+file 0644 74271b8df528e9e9a77c7759b864dec00ee52c6cc3c9aeed190574706b913196 empty-an
+file 0644 cd618dff190096dfe3015c3019fdfab0901819fb179ad853c6f650282d4c0d38 empty-ao
+file 0644 d2d5bed85a67cdd90231e38b7b5157b25d3637a5c7a5264eac51b2c701292d98 empty-ap
+file 0644 67c9798f12f274fd1e100ca70b51c7c56b2f613322e2205ef21fa3787659adec empty-aq
+file 0644 b044f8414120f3b0510df9cb6a1c4f50638b5368197dda6eeffeb2f62a4dc085 empty-ar
+file 0644 47ae186bfab3f7390fe70d42ac893fbc635d6dd2bc396e7680d63225b989c9a8 empty-as
+file 0644 c7ed188bf62f1ea140361eabfa65cf0652b8627c12427239e16e38d95bcf18c0 empty-at
+file 0644 f01cc68d6c3dbc3234b5677cc28c67a0d3473111f8ca67bba5e1c285a905af6e empty-au
+file 0644 e7608c9ecd9f76faf5d2a0ff48fb5ad4eaeb6ee181e2b202e645281ef6988dc1 empty-av
+file 0644 8e1ce1924d3446ca7d525de680bd0f8b1b4f28eb86e11eda0392af0ae890a153 empty-aw
+file 0644 228df5c169472b13ce5ae8cb6855aed4c6e29d9146764cd0a5977feca75c523f empty-ax
+file 0644 7e3cb95f93462b3ce526e20aa783d84543f46751dc71ae62033e558aa5e6787c empty-ay
+file 0644 dd1904a068778c8da07551376d18d7cf5e37448803f7110ebd844233574b325a empty-az
+file 0644 f138314593b7819e1e6651b9695a56fca60b083e801ee487f87714cd8bc77824 empty-ba
+file 0644 fbcff59e028dbb16006134e8060c4942c067b38ae619a6883d0e203745db3c4f empty-bb
+file 0644 6f9df478317ac2d090666e14524f8b5335aad48e881bb0d33f0dc9220270b96f empty-bc
+file 0644 73cf4dffab31974a9cc950c71d21dfabfe0973b778e708ae23d77ec561df18cc empty-bd
+file 0644 0d50aaf22f0a782a6a25a88cc60fcce444e6a11ab13af063d1080a9ca37ee4d1 empty-be
+file 0644 3d0a5bbf2a5cb2af71d22aef575bdf62d7232f7550ad500ab8bae9d283e8755e empty-bf
+file 0644 691f424c69113d934938275a07531e56c5bfab07f2fb79dea5cf5121dbff3782 empty-bg
+file 0644 4c32d22729fa9a17040fbc9d7817b6820e61d4ed4b14afaeb3a8b4d3d76517d5 empty-bh
+file 0644 03590414fdf8cd0d8d97b2fa8a960da1028c8e615416694727c5c4e7cd4c100c empty-bi
+file 0644 593ed7459e0d8ae7fb3da502a06b897bf358229fe5e038086e30b2cc13d1b8bd empty-bj
+file 0644 499b2c705b96bee6a4abdb6d48eba55c21323c8c07df950fb0306fd13fa453c3 empty-bk
+file 0644 9c1027603b5e53a211339363553a097ba9a3e447ad017b9c5e98b599ad0cd95e empty-bl
+file 0644 436bfe2d5189745a947637b152c0ff19f6d0bb5354368b71e5b10f7dd8d1a4b0 empty-bm
+file 0644 db5dde3146d1a9bbfdba151dbee04eaceecf9a6ecda81316f854e9f215a3f6bb empty-bn
+file 0644 682f605ff0ef5be313b3c87b660565c82825c6ed8a30daf0ee923f95fbeb3ce9 empty-bo
+file 0644 e23f5e1d8142ef29ca06a3501237ead66dd0f5f1dede961048ac067254c6f635 empty-bp
+file 0644 a11ab7a8ed7e7cb447b07ea7ebc48c96cfbd3da001e0e020e012cb8cd2b8686d empty-bq
+file 0644 c91d386ba9023517955258174d9e3a3f41a7c1da93e285f1d8c3510c210b2f7e empty-br
+file 0644 54a2a71fa87d12d49ed7ff299a85a54982f8e32302ec727fe39c0098b3c9af5b empty-bs
+file 0644 fc7692d2b510879dae3f8abbe79d74ce5595657b943033d893b6e5467afbfe09 empty-bt
+file 0644 fe1b5435453ec4fc6e3b82be63aa34a3e68d0e408260e0a6b814cbf457dc173b empty-bu
+file 0644 ba3b15dedd8d1902209f8ad138e788d087d85e7b27f64ad8426f90ee33804eff empty-bv
+file 0644 887ae9f882213f03c24a9d2d2eeda1412d67682ec62b78452cd077fc187252d4 empty-bw
+file 0644 edf366bf7be96f6e328abc943b45cdf1f9b30ee8675dcf9f52353c3e2aa23d76 empty-bx
+end
+step 125
+line 18
+ls empty-* | wc -l
+status 0
+stdout 3
+50
+
+stderr 0
+
+end
+step 126
+line 37
+split -t ',' -l 2 chapters.txt comma-
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 a9e86d0fad2a66ba7c9312020f42dd19cf0a2abc9d3d3dd07c8b239f62361f15 comma-aa
+end
+step 127
+line 36
+split --verbose -l 20 numbers.txt v-
+status 0
+stdout 42
+creating file 'v-aa'
+creating file 'v-ab'
+
+stderr 0
+
+file 0644 b76ae83c50d6104039c80d312402af3027661e07066325526ad997daf6362bbc v-aa
+file 0644 0e4b8bee38a7280b54aa8d291944e784530951e88d36e998dfac77d7cb8950b3 v-ab
+end
+step 128
+line 34
+split -l 10 -n 2 numbers.txt both-
+status 1
+stdout 0
+
+stderr 82
+split: cannot split in more than one way
+Try 'split --help' for more information.
+
+end
+step 129
+line 41
+csplit -s chapters.txt '/^Chapter/' '{*}'
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 xx00
+file 0644 3943d612a5b13c7fc13be0e4bb9c1effd0a4d2f94c2f5803f7d14e8ad5917cd1 xx01
+file 0644 bc9cb231f3e78c64632945e260dc50cd01b63588b13a179f3eab5a16a3cd2ef7 xx02
+file 0644 9da747e17b260441d99f6cd9958ebeec25a60ecf6803f6971d4418f18e5318da xx03
+file 0644 138c49432d18a219e20716368847da7423839a6f81f4c5cd9dd2ab41a08651af xx04
+file 0644 9692ff61ea5a85873de2d919791c91453d0eb8f9ff2d621c5720c412acad550b xx05
+end
+step 130
+line 6
+ls xx*
+status 0
+stdout 30
+xx00
+xx01
+xx02
+xx03
+xx04
+xx05
+
+stderr 0
+
+end
+step 131
+line 75
+csplit -f ch -n 3 -b '%02d.part' chapters.txt '/^Chapter 3/' '/^Chapter 5/'
+status 0
+stdout 10
+65
+101
+64
+
+stderr 0
+
+file 0644 d3d2503e5ef4cfb1ec0b3a7e11ead8ddefd9031850b13dd13820ae864ecb45f4 ch00.part
+file 0644 4832f2750b4641066503717f7a1f5909224f245c7eff2ae06935404baa2637d0 ch01.part
+file 0644 9692ff61ea5a85873de2d919791c91453d0eb8f9ff2d621c5720c412acad550b ch02.part
+end
+step 132
+line 13
+cat ch00.part
+status 0
+stdout 65
+Chapter 1
+line 1.1
+line 1.2
+Chapter 2
+line 2.1
+line 2.2
+line 2.3
+
+stderr 0
+
+end
+step 133
+line 49
+csplit -s -z -f z chapters.txt '/^Chapter/' '{*}'
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 3943d612a5b13c7fc13be0e4bb9c1effd0a4d2f94c2f5803f7d14e8ad5917cd1 z00
+file 0644 bc9cb231f3e78c64632945e260dc50cd01b63588b13a179f3eab5a16a3cd2ef7 z01
+file 0644 9da747e17b260441d99f6cd9958ebeec25a60ecf6803f6971d4418f18e5318da z02
+file 0644 138c49432d18a219e20716368847da7423839a6f81f4c5cd9dd2ab41a08651af z03
+file 0644 9692ff61ea5a85873de2d919791c91453d0eb8f9ff2d621c5720c412acad550b z04
+end
+step 134
+line 5
+ls z*
+status 0
+stdout 20
+z00
+z01
+z02
+z03
+z04
+
+stderr 0
+
+end
+step 135
+line 66
+csplit -s --suppress-matched -f sm chapters.txt '/^Chapter/' '{*}'
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 sm00
+file 0644 37fef005c9a2c7a798a41c90ca522f1db85f50b21b93a1f1ab387de7a49be83f sm01
+file 0644 a9b882704260e93c4d50f7a7ce76f26c1ffcc061d3fd65aeda20865079cac4e4 sm02
+file 0644 1b17dfa65f4cb7b482da85626c4da791d91b37592baceb2e29867cb4abf4809d sm03
+file 0644 9fcfb5378594030f7453f765a6b8b21455ea44342101c7d8a17122e23ccdbe2d sm04
+file 0644 90f9505a725da2a0598787f8653005c0bb6b44701ae629126e4a10fac39ac61f sm05
+end
+step 136
+line 8
+cat sm03
+status 0
+stdout 36
+line 3.1
+line 3.2
+line 3.3
+line 3.4
+
+stderr 0
+
+end
+step 137
+line 46
+csplit -k -f k chapters.txt '/^Chapter/' '{9}'
+status 1
+stdout 17
+0
+28
+37
+46
+55
+64
+
+stderr 54
+csplit: '/^Chapter/': match not found on repetition 5
+
+file 0644 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 k00
+file 0644 3943d612a5b13c7fc13be0e4bb9c1effd0a4d2f94c2f5803f7d14e8ad5917cd1 k01
+file 0644 bc9cb231f3e78c64632945e260dc50cd01b63588b13a179f3eab5a16a3cd2ef7 k02
+file 0644 9da747e17b260441d99f6cd9958ebeec25a60ecf6803f6971d4418f18e5318da k03
+file 0644 138c49432d18a219e20716368847da7423839a6f81f4c5cd9dd2ab41a08651af k04
+file 0644 9692ff61ea5a85873de2d919791c91453d0eb8f9ff2d621c5720c412acad550b k05
+end
+step 138
+line 5
+ls k*
+status 0
+stdout 24
+k00
+k01
+k02
+k03
+k04
+k05
+
+stderr 0
+
+end
+step 139
+line 59
+csplit -s -f n chapters.txt 5 '%^Chapter 4%' '/line 4.3/+1'
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 8058ee794f227b235c94de9780c790d2e0091fb955c718f8a3b7bbdf4c580a25 n00
+file 0644 e10627a4636bc6ae69269642776db27b941667100ad0538ab88cc5aed402bd35 n01
+file 0644 8d711fe3b5bebbb4a356e0b5a3db76375c432ea6ff05f7b637ba56cb4c4aaf4f n02
+end
+step 140
+line 21
+head -n 2 n00 n01 n02
+status 0
+stdout 94
+==> n00 <==
+Chapter 1
+line 1.1
+
+==> n01 <==
+Chapter 4
+line 4.1
+
+==> n02 <==
+line 4.4
+line 4.5
+
+stderr 0
+
+end
+step 141
+line 14
+tsort deps.txt
+status 0
+stdout 36
+make
+cc
+coreutils
+shell
+libc
+kernel
+
+stderr 0
+
+end
+step 142
+line 15
+tsort cycle.txt
+status 1
+stdout 6
+a
+b
+c
+
+stderr 68
+tsort: cycle.txt: input contains a loop:
+tsort: a
+tsort: b
+tsort: c
+
+end
+step 143
+line 43
+shuf --random-source=seed.bin -n 5 deck.txt
+status 0
+stdout 15
+8H
+AS
+TS
+4S
+4D
+
+stderr 0
+
+end
+step 144
+line 50
+shuf --random-source=seed.bin deck.txt | head -n 3
+status 0
+stdout 9
+8H
+AS
+TS
+
+stderr 0
+
+end
+step 145
+line 37
+shuf --random-source=seed.bin -i 1-10
+status 0
+stdout 21
+3
+10
+1
+2
+8
+4
+5
+6
+7
+9
+
+stderr 0
+
+end
+step 146
+line 53
+shuf --random-source=seed.bin -e red green blue amber
+status 0
+stdout 21
+red
+blue
+amber
+green
+
+stderr 0
+
+end
+step 147
+line 52
+shuf --random-source=seed.bin -r -n 6 -e heads tails
+status 0
+stdout 36
+heads
+heads
+heads
+tails
+heads
+tails
+
+stderr 0
+
+end
+step 148
+line 55
+shuf --random-source=seed.bin -n 3 -o hand.txt deck.txt
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 6edc81ddee0d236ea50aad9535a2a43b7771db49b2f034446a3f4a83f7e735fd hand.txt
+end
+step 149
+line 12
+cat hand.txt
+status 0
+stdout 9
+8H
+AS
+TS
+
+stderr 0
+
+end
+step 150
+line 76
+tr '\n' '\0' < names-a.txt | shuf -z --random-source=seed.bin | tr '\0' '\n'
+status 0
+stdout 23
+oak
+pine
+yew
+ash
+birch
+
+stderr 0
+
+end
+step 151
+line 18
+shuf -n 0 deck.txt
+status 0
+stdout 0
+
+stderr 0
+
+end
+step 152
+line 11
+shuf -i 5-5
+status 0
+stdout 2
+5
+
+stderr 0
+
+end

@@ -16,3 +16,6 @@ no-settings	sha256:bd7b048d11fad0e37b3d5c341417e0c6e80f4b2ffe7cfd637f583a36ff300
 operand	sha256:bd7b048d11fad0e37b3d5c341417e0c6e80f4b2ffe7cfd637f583a36ff300bbd setterm	util-linux 2.41.5-0+deb13u1
 abbreviated	sha256:bd7b048d11fad0e37b3d5c341417e0c6e80f4b2ffe7cfd637f583a36ff300bbd setterm	util-linux 2.41.5-0+deb13u1
 clear-operand	sha256:bd7b048d11fad0e37b3d5c341417e0c6e80f4b2ffe7cfd637f583a36ff300bbd setterm	util-linux 2.41.5-0+deb13u1
+blank-force	sha256:58439738b083a9f1498dd33f86902b71a9d737fa7552274c93315170e0e5209c setterm	util-linux 2.41.5-0+deb13u1
+blank-poke	sha256:58439738b083a9f1498dd33f86902b71a9d737fa7552274c93315170e0e5209c setterm	util-linux 2.41.5-0+deb13u1
+blank-query	sha256:58439738b083a9f1498dd33f86902b71a9d737fa7552274c93315170e0e5209c setterm	util-linux 2.41.5-0+deb13u1

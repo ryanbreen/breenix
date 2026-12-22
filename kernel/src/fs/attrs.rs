@@ -72,3 +72,177 @@ impl MountFlags {
         text
     }
 }
+
+/// Inode flags, the attributes chattr(1) sets and lsattr(1) lists, read and
+/// written with FS_IOC_GETFLAGS and FS_IOC_SETFLAGS (ioctl_iflags(2)). Their
+/// values are ext2's `i_flags` bits, which ioctl_iflags(2) says the flags
+/// began as: EXT2_IMMUTABLE_FL 0x10, EXT2_APPEND_FL 0x20 and EXT2_NODUMP_FL
+/// 0x40 in "The Second Extended File System: Internal Layout" (Poirier),
+/// section 3.5, i_flags.
+pub mod inode_flags {
+    /// errno(3): EPERM, EACCES and EOPNOTSUPP, as their Linux numbers.
+    pub const EPERM: i32 = 1;
+    pub const EACCES: i32 = 13;
+    pub const EOPNOTSUPP: i32 = 95;
+
+    /// FS_IOC_GETFLAGS and FS_IOC_SETFLAGS, `_IOR('f', 1, long)` and
+    /// `_IOW('f', 2, long)`, and their 32-bit forms with an `int`, as the
+    /// rust-lang libc crate's linux_like bindings give them. Each passes an
+    /// `int *` (ioctl_iflags(2)).
+    pub const FS_IOC_GETFLAGS: u64 = 0x8008_6601;
+    pub const FS_IOC_SETFLAGS: u64 = 0x4008_6602;
+    pub const FS_IOC32_GETFLAGS: u64 = 0x8004_6601;
+    pub const FS_IOC32_SETFLAGS: u64 = 0x4004_6602;
+
+    /// FS_IMMUTABLE_FL ('i'): the file's data, attributes, and names stay as
+    /// they are, for root too.
+    pub const IMMUTABLE: u32 = 0x10;
+    /// FS_APPEND_FL ('a'): the file opens for writing only with O_APPEND.
+    pub const APPEND: u32 = 0x20;
+    /// FS_NODUMP_FL ('d'): dump(8) leaves the file out; the kernel only keeps it.
+    pub const NODUMP: u32 = 0x40;
+    /// The flags BreenFS and ext2 keep. FS_IOC_SETFLAGS refuses the others.
+    pub const SUPPORTED: u32 = IMMUTABLE | APPEND | NODUMP;
+    /// The flags only a privileged caller sets or clears (CAP_LINUX_IMMUTABLE,
+    /// root's here), and that keep a file's names, links and metadata.
+    pub const FIXED: u32 = IMMUTABLE | APPEND;
+
+    const O_ACCMODE: u32 = 3;
+    const O_TRUNC: u32 = 0o1000;
+    const O_APPEND: u32 = 0o2000;
+
+    /// FS_IOC_SETFLAGS from `flags` to `new`, by `euid` on a file `owner`
+    /// owns: the owner or root may change flags (ioctl_iflags(2)), and only
+    /// root the fixed ones; EOPNOTSUPP for a flag no filesystem here keeps.
+    pub fn may_set(flags: u32, euid: u32, owner: u32, new: u32) -> Result<(), i32> {
+        if new & !SUPPORTED != 0 {
+            return Err(EOPNOTSUPP);
+        }
+        if euid != 0 && (euid != owner || (flags ^ new) & FIXED != 0) {
+            return Err(EPERM);
+        }
+        Ok(())
+    }
+
+    /// open(2) of a file with `flags`: an immutable file opens for reading
+    /// only, and an append-only one for writing only with O_APPEND and
+    /// without O_TRUNC (ioctl_iflags(2); open(2), EPERM).
+    pub fn may_open(flags: u32, open: u32) -> Result<(), i32> {
+        let writes = open & O_ACCMODE != 0 || open & O_TRUNC != 0;
+        if !writes {
+            return Ok(());
+        }
+        if flags & IMMUTABLE != 0 || (flags & APPEND != 0 && (open & O_APPEND == 0 || open & O_TRUNC != 0)) {
+            return Err(EPERM);
+        }
+        Ok(())
+    }
+
+    /// A change to the file itself other than appending: its metadata, its
+    /// size, its names (unlink, rename, link) or its extended attributes.
+    pub fn may_change(flags: u32) -> Result<(), i32> {
+        if flags & FIXED != 0 { Err(EPERM) } else { Ok(()) }
+    }
+
+    /// A write to the contents of a file with `flags`, through a description
+    /// that appends (`appending`, O_APPEND) or not, whenever it was opened: an
+    /// immutable file takes no write, and an append-only one only appends
+    /// (ioctl_iflags(2): no changes to an immutable file's contents, and an
+    /// append-only file opens for writing only in append mode).
+    pub fn may_write(flags: u32, appending: bool) -> Result<(), i32> {
+        if flags & IMMUTABLE != 0 || (flags & APPEND != 0 && !appending) { Err(EPERM) } else { Ok(()) }
+    }
+
+    /// utimensat(2) on a file with `flags`. Setting both times to the current
+    /// time (`now`: NULL times, or both UTIME_NOW) is EACCES on an immutable
+    /// file; any other change is EPERM on an immutable or append-only one.
+    pub fn may_set_times(flags: u32, now: bool) -> Result<(), i32> {
+        if now {
+            if flags & IMMUTABLE != 0 { Err(EACCES) } else { Ok(()) }
+        } else {
+            may_change(flags)
+        }
+    }
+
+    /// A change to the entries of a directory with `flags`: an immutable one
+    /// refuses each change, and an append-only one refuses a removal.
+    pub fn may_edit_entries(flags: u32, removing: bool) -> Result<(), i32> {
+        if flags & IMMUTABLE != 0 || (removing && flags & APPEND != 0) { Err(EPERM) } else { Ok(()) }
+    }
+}
+
+#[cfg(test)]
+mod inode_flag_tests {
+    use super::inode_flags::*;
+
+    #[test]
+    fn only_owners_change_flags_and_only_root_the_fixed_ones() {
+        // Root may set any supported flag; an unsupported one is EOPNOTSUPP.
+        assert_eq!(may_set(0, 0, 7, IMMUTABLE | APPEND | NODUMP), Ok(()));
+        assert_eq!(may_set(0, 0, 7, 0x0001_0000), Err(EOPNOTSUPP));
+        // The owner may change NODUMP, but not IMMUTABLE or APPEND either way.
+        assert_eq!(may_set(0, 7, 7, NODUMP), Ok(()));
+        assert_eq!(may_set(0, 7, 7, IMMUTABLE), Err(EPERM));
+        assert_eq!(may_set(APPEND, 7, 7, 0), Err(EPERM));
+        assert_eq!(may_set(APPEND, 7, 7, APPEND | NODUMP), Ok(()));
+        // Another user's change is refused.
+        assert_eq!(may_set(0, 8, 7, NODUMP), Err(EPERM));
+    }
+
+    #[test]
+    fn a_fixed_file_opens_for_writing_only_to_append() {
+        const O_WRONLY: u32 = 1;
+        const O_RDWR: u32 = 2;
+        const O_TRUNC: u32 = 0o1000;
+        const O_APPEND: u32 = 0o2000;
+        for flags in [0, NODUMP] {
+            for open in [0, O_WRONLY, O_RDWR | O_APPEND, O_TRUNC] {
+                assert_eq!(may_open(flags, open), Ok(()));
+            }
+        }
+        for open in [O_WRONLY, O_RDWR | O_APPEND, O_TRUNC, O_WRONLY | O_APPEND | O_TRUNC] {
+            assert_eq!(may_open(IMMUTABLE, open), Err(EPERM), "{open:o}");
+        }
+        assert_eq!(may_open(IMMUTABLE, 0), Ok(()));
+        assert_eq!(may_open(APPEND, O_WRONLY | O_APPEND), Ok(()));
+        assert_eq!(may_open(APPEND, O_RDWR | O_APPEND), Ok(()));
+        for open in [O_WRONLY, O_RDWR, O_WRONLY | O_APPEND | O_TRUNC] {
+            assert_eq!(may_open(APPEND, open), Err(EPERM), "{open:o}");
+        }
+    }
+
+    #[test]
+    fn fixed_files_keep_their_names_and_directories_their_entries() {
+        for flags in [IMMUTABLE, APPEND, IMMUTABLE | APPEND] {
+            assert_eq!(may_change(flags), Err(EPERM));
+            assert_eq!(may_edit_entries(flags, true), Err(EPERM));
+        }
+        assert_eq!(may_change(NODUMP), Ok(()));
+        // An append-only directory takes new names but refuses a removal.
+        assert_eq!(may_edit_entries(APPEND, false), Ok(()));
+        assert_eq!(may_edit_entries(IMMUTABLE, false), Err(EPERM));
+        assert_eq!(may_edit_entries(NODUMP, true), Ok(()));
+    }
+
+    #[test]
+    fn a_fixed_file_takes_writes_only_as_appends() {
+        // A descriptor opened before the flag was set is held to it too.
+        for appending in [false, true] {
+            assert_eq!(may_write(IMMUTABLE, appending), Err(EPERM));
+            assert_eq!(may_write(NODUMP, appending), Ok(()));
+        }
+        assert_eq!(may_write(APPEND, false), Err(EPERM));
+        assert_eq!(may_write(APPEND, true), Ok(()));
+    }
+
+    #[test]
+    fn an_immutable_file_keeps_its_times() {
+        // utimensat(2): EACCES for now (NULL times or both UTIME_NOW),
+        // EPERM for any other change.
+        assert_eq!(may_set_times(IMMUTABLE, true), Err(EACCES));
+        assert_eq!(may_set_times(IMMUTABLE, false), Err(EPERM));
+        assert_eq!(may_set_times(APPEND, true), Ok(()));
+        assert_eq!(may_set_times(APPEND, false), Err(EPERM));
+        assert_eq!(may_set_times(NODUMP, false), Ok(()));
+    }
+}

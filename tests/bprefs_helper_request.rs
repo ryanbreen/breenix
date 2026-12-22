@@ -4,12 +4,23 @@
 mod wire;
 #[path = "../userspace/programs/src/bprefs_helper/request.rs"]
 mod request;
+// The parser uses the value checks and the interface name rule; the file
+// reads and rewrites are tested in bprefs_netconf.rs.
+#[allow(dead_code)]
+#[path = "../userspace/programs/src/bprefs_helper/netchange.rs"]
+mod netchange;
+#[allow(dead_code)]
+#[path = "../userspace/programs/src/bprefs_helper/netconf.rs"]
+mod netconf;
 // The test uses the framing only, not the process half.
 #[allow(dead_code)]
 #[path = "../userspace/programs/src/bprefs/helper_client.rs"]
 mod helper_client;
 
+use netchange::Change;
+use netconf::Method;
 use request::{op, parse, OPS};
+use std::net::Ipv4Addr;
 use wire::{Op, MAX_SECRET};
 
 /// A request as Preferences writes it, so the parser is tested against the
@@ -34,9 +45,10 @@ fn operation_names_are_a_fixed_list() {
 
 #[test]
 fn each_operation_reads_its_fields() {
-    let input = encode(&[b"old secret", b"new secret"]);
+    // DEV-635(2)(a): a password change names the login it changes.
+    let input = encode(&[b"old secret", b"samtoo", b"new secret"]);
     let r = parse(Op::Password, &input).unwrap();
-    assert_eq!((r.password, r.new_password, r.login), (&b"old secret"[..], &b"new secret"[..], &b""[..]));
+    assert_eq!((r.password, r.new_password, r.login), (&b"old secret"[..], &b"new secret"[..], &b"samtoo"[..]));
     let input = encode(&[b"mine", b"ua", b"12345678"]);
     let r = parse(Op::SetPassword, &input).unwrap();
     assert_eq!((r.login, r.new_password), (&b"ua"[..], &b"12345678"[..]));
@@ -52,13 +64,50 @@ fn each_operation_reads_its_fields() {
 }
 
 #[test]
+fn network_operations_carry_checked_values() {
+    let input = encode(&[b"pw", b"eth0", b"static", b"10.0.2.20", b"255.255.255.0", b"10.0.2.2"]);
+    let r = parse(Op::Interface, &input).unwrap();
+    let method = Method::Static { address: Ipv4Addr::new(10, 0, 2, 20), prefix: 24, gateway: Some(Ipv4Addr::new(10, 0, 2, 2)) };
+    assert_eq!(r.network, Some(Change::Interface { iface: "eth0".into(), method }));
+    assert_eq!(r.target(), b"eth0");
+    let input = encode(&[b"", b"eth0", b"dhcp", b"", b"", b""]);
+    let r = parse(Op::Interface, &input).unwrap();
+    assert_eq!(r.network, Some(Change::Interface { iface: "eth0".into(), method: Method::Dhcp }));
+    let input = encode(&[b"pw", b"192.0.2.53"]);
+    let r = parse(Op::Dns, &input).unwrap();
+    assert_eq!(r.network, Some(Change::Nameservers(vec!["192.0.2.53".parse().unwrap()])));
+    assert_eq!(r.target(), b"/etc/resolv.conf");
+    let input = encode(&[b"pw", b"new-box"]);
+    let r = parse(Op::Hostname, &input).unwrap();
+    assert_eq!(r.network, Some(Change::Hostname("new-box".into())));
+    assert_eq!(r.target(), b"new-box");
+    // The account operations name the account, as before.
+    assert_eq!(parse(Op::RemoveUser, &encode(&[b"pw", b"ua"])).unwrap().target(), b"ua");
+}
+
+#[test]
+fn malformed_network_values_are_refused_whole() {
+    let iface = |fields: [&[u8]; 5]| parse(Op::Interface, &encode(&[b"", fields[0], fields[1], fields[2], fields[3], fields[4]])).err();
+    assert_eq!(iface([b"lo", b"dhcp", b"", b"", b""]), Some("the loopback interface cannot be changed"));
+    assert_eq!(iface([b"-a", b"dhcp", b"", b"", b""]), Some("malformed interface name"));
+    assert_eq!(iface([b"eth0", b"dhcp", b"10.0.0.1", b"", b""]), Some("DHCP takes no address, netmask, or gateway"));
+    assert_eq!(iface([b"eth0", b"static", b"10.0.2.20\n", b"24", b""]), Some("the address must be a unicast IPv4 address"));
+    assert_eq!(iface([b"eth0", b"static", b"10.0.2.20", b"24", b"192.168.0.1"]), Some("the gateway must be on the address's network"));
+    assert_eq!(iface([b"eth0", b"static", b"10.0.2.20", b"", b""]), Some("the netmask must be a prefix length from 1 to 32 or a dotted mask"));
+    assert_eq!(parse(Op::Interface, &encode(&[b"", b"eth0", b"dhcp"])).err(), Some("too few fields"));
+    assert_eq!(parse(Op::Dns, &encode(&[b"", b"1.1.1.1\nnameserver 6.6.6.6"])).err(), Some("a name server must be an IP address"));
+    assert_eq!(parse(Op::Hostname, &encode(&[b"", b"box\nsecond"])).err(), Some("a host name is letters, digits, and hyphens in dot-separated labels, at most 64 characters"));
+    assert_eq!(parse(Op::Hostname, &encode(&[b"p\nw", b"box"])).err(), Some("password holds a line break or NUL"));
+}
+
+#[test]
 fn passwords_keep_their_bytes() {
     let odd = b"\xff\xfe pass:word \x80";
-    let input = encode(&[odd, odd]);
+    let input = encode(&[odd, b"sam", odd]);
     let r = parse(Op::Password, &input).unwrap();
     assert_eq!((r.password, r.new_password), (&odd[..], &odd[..]));
     let longest = vec![b'p'; MAX_SECRET];
-    assert!(parse(Op::Password, &encode(&[&longest, &longest])).is_ok());
+    assert!(parse(Op::Password, &encode(&[&longest, b"sam", &longest])).is_ok());
 }
 
 #[test]
@@ -82,9 +131,9 @@ fn field_framing_must_be_exact() {
 #[test]
 fn secrets_are_bounded_and_single_line() {
     let long = vec![b'p'; MAX_SECRET + 1];
-    assert_eq!(parse(Op::Password, &encode(&[&long, b"newsecret"])), Err("password too long"));
-    assert_eq!(parse(Op::Password, &encode(&[b"pw", &long])), Err("password too long"));
-    assert_eq!(parse(Op::Password, &encode(&[b"pw", b"short12"])), Err("new password too short"));
+    assert_eq!(parse(Op::Password, &encode(&[&long, b"sam", b"newsecret"])), Err("password too long"));
+    assert_eq!(parse(Op::Password, &encode(&[b"pw", b"sam", &long])), Err("password too long"));
+    assert_eq!(parse(Op::Password, &encode(&[b"pw", b"sam", b"short12"])), Err("new password too short"));
     for bad in [&b"newsecret\n"[..], b"new\rsecret", b"new\0secret"] {
         assert_eq!(parse(Op::SetPassword, &encode(&[b"pw", b"ua", bad])), Err("password holds a line break or NUL"));
     }

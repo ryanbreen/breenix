@@ -199,7 +199,7 @@ const HEIGHT: usize = 424;
 /// A window that shows the whole image, and is no smaller than the smallest client, which the
 /// picker is laid out to fit.
 fn window_size() -> (usize, usize) {
-    let layout = Layout::new(1);
+    let layout = Layout::new(1, dimensions::MIN_WIDTH, dimensions::MIN_HEIGHT);
     let (x, y, margin) = (layout.canvas_x as usize, layout.canvas_y as usize, layout.margin as usize);
     ((WIDTH + x + margin).max(dimensions::MIN_WIDTH as usize), (HEIGHT + y + margin).max(dimensions::MIN_HEIGHT as usize))
 }
@@ -232,7 +232,7 @@ type ControlsKey = (usize, usize, [u8; 3], Option<[u8; 3]>, [[u8; 3]; 8], bool);
 impl App {
     fn new(image: Canvas) -> Self {
         Self {
-            layout: Layout::new(1),
+            layout: Layout::new(1, dimensions::MIN_WIDTH, dimensions::MIN_HEIGHT),
             damage: None,
             width: WIDTH,
             height: HEIGHT,
@@ -274,7 +274,7 @@ fn render(surface: &mut Surface, app: &mut App) {
 }
 
 fn assert_canvas(surface: &Surface, canvas: &Canvas) {
-    let layout = Layout::new(1);
+    let layout = Layout::new(1, dimensions::MIN_WIDTH, dimensions::MIN_HEIGHT);
     let (left, top) = (layout.canvas_x as usize, layout.canvas_y as usize);
     for (y, row) in canvas.pixels().chunks_exact(WIDTH * 3).enumerate() {
         for (x, rgb) in row.chunks_exact(3).enumerate() {

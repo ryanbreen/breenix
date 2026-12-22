@@ -1,0 +1,13 @@
+{
+  "format": 1,
+  "program": "setleds",
+  "binary": "setleds",
+  "provenance": "setleds(1), ioctl_kd(2) (KDGKBLED, KDSKBLED, KDGETLED, and KDSETLED), and Breenix's K56.",
+  "cases": [
+    {"id": "query", "argv": [], "source": "gnu"},
+    {"id": "set", "argv": ["+num"], "source": "gnu"},
+    {"id": "lights", "argv": ["-L", "+caps"], "source": "gnu"},
+    {"id": "defaults", "argv": ["-D", "-num", "-caps"], "source": "gnu"},
+    {"id": "verbose", "argv": ["-v", "+scroll"], "source": "gnu"}
+  ]
+}

@@ -20,7 +20,8 @@ pub const MAX_FULL_NAME: usize = 256;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Op {
-    /// Change the caller's own password: [password, new].
+    /// Change the password of the caller's own login: [password, login, new]. The login
+    /// must carry the caller's user ID; it is named because two logins may share one.
     Password,
     /// Set another account's password: [password, login, new].
     SetPassword,
@@ -30,6 +31,14 @@ pub enum Op {
     RemoveUser,
     /// Make an account an administrator or not: [password, login, "0" or "1"].
     SetAdmin,
+    /// Configure an interface: [password, interface, "dhcp" or "static",
+    /// address, netmask, gateway]; the last three are empty for DHCP, and the
+    /// gateway may be empty for a static address.
+    Interface,
+    /// Set the name servers: [password, addresses separated by spaces].
+    Dns,
+    /// Set the host name: [password, name].
+    Hostname,
 }
 
 impl Op {
@@ -40,20 +49,27 @@ impl Op {
             Op::AddUser => "add-user",
             Op::RemoveUser => "remove-user",
             Op::SetAdmin => "set-admin",
+            Op::Interface => "interface",
+            Op::Dns => "dns",
+            Op::Hostname => "hostname",
         }
     }
     /// How many fields the operation takes, the caller's password included.
     pub fn fields(self) -> usize {
         match self {
-            Op::Password => 2,
+            Op::Password => 3,
             Op::SetPassword => 3,
             Op::AddUser => 5,
             Op::RemoveUser => 2,
             Op::SetAdmin => 3,
+            Op::Interface => 6,
+            Op::Dns => 2,
+            Op::Hostname => 2,
         }
     }
     /// Whether only an administrator may ask for it. Changing your own
-    /// password is open to each account.
+    /// password is open to each account; the network settings, like the
+    /// other accounts, are an administrator's.
     pub fn needs_admin(self) -> bool {
         self != Op::Password
     }
