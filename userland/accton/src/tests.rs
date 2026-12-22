@@ -1,10 +1,10 @@
-//! accton has no suite. The pinned container runs the reference without
-//! privilege, so every `on`, `off`, and file case fails with EPERM, which
-//! bcapture does not record, and its other output is usage text, which
-//! bcapture leaves unrecorded too. These tests cover the calls each form
-//! makes, the refusal the reference printed for each, the exit status that
-//! carries the error number, and the usage complaints. See acct(2) and
-//! acct(5); Breenix serves acct(2) through K55.
+//! The privileged suite records `on`, `off`, and a file from the reference
+//! (suite/README.md). These tests cover what it cannot: the call `on` makes
+//! with the default file, which the container's read-only root lacks; the
+//! refusal an unprivileged caller gets (EPERM, which bcapture does not
+//! record); the exit status that carries the error number; and the usage
+//! complaints, which bcapture leaves unrecorded. See acct(2) and acct(5);
+//! Breenix serves acct(2) through K55.
 use super::*;
 
 #[derive(Default)]
