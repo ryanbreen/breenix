@@ -1,7 +1,8 @@
 //! Fixed logical-pixel layout of the widget scene.
 pub const WIDTH: u32 = 640;
 pub const HEIGHT: u32 = 400;
-pub const MENU: [i32; 4] = [0, 0, 640, 22];
+/// The menu bar: the widget takes its height from the look, 36 under the fixture look.
+pub const MENU: [i32; 4] = [0, 0, 640, 36];
 pub const ENTRY: [i32; 4] = [20, 42, 240, 28];
 pub const SUBMIT: [i32; 4] = [280, 42, 100, 28];
 pub const DISABLED: [i32; 4] = [400, 42, 120, 28];

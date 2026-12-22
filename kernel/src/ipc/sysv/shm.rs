@@ -98,6 +98,9 @@ fn live(ids: &mut IpcIds<Segment>, id: i32) -> Result<Arc<ShmObject>, i32> {
     }
 }
 
+/// The rust-lang libc crate's SHM_HUGETLB for Linux.
+const SHM_HUGETLB: u32 = 0o4000;
+
 /// shmget: the segment `key` names, made with `size` bytes of zeroed memory
 /// when IPC_CREAT asks for it. For an existing segment, asking for more
 /// than its size is EINVAL before the permission check, as on Linux.
@@ -123,6 +126,13 @@ pub fn sys_shmget(key: i32, size: u64, flags: u32) -> SyscallResult {
     }
     if !(SHMMIN..=SHMMAX).contains(&size) {
         return err(EINVAL);
+    }
+    // shmget(2) SHM_HUGETLB: Breenix has no huge-page pool (K70 stub), so a
+    // new segment fails: EPERM for a caller without the privilege, else
+    // ENOMEM, as on a kernel whose pool is empty. An existing segment is
+    // found as before.
+    if flags & SHM_HUGETLB != 0 {
+        return SyscallResult::Err(crate::fs::procfs::sysfs::huge_page_refusal(&me.cred));
     }
     // The frames are allocated and zeroed with no table locked.
     let perm = IpcPerm::new(key, me.cred.euid, me.cred.egid, flags);
