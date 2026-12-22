@@ -1450,7 +1450,7 @@ fn widgets_no_change_ack() -> CaseResult {
     let mut picker = FilePicker::open(Rect::new(0, 0, 1200, 900), Vec::new(), b"/", b"/", Vec::new(), &Theme::fixture());
     picker.take_redraw();
     let Some(cancel) = picker.tree_nodes("picker", None, Rect::new(0, 0, 1200, 900)).into_iter()
-        .find(|n| n.key == "picker.cancel").map(|n| n.bounds) else { return at("14.2", "the picker has no Cancel button") };
+        .find(|n| n.key == "picker/cancel").map(|n| n.bounds) else { return at("14.2", "the picker has no Cancel button") };
     let (cx, cy) = ((cancel[0] + cancel[2] / 2) as i32, (cancel[1] + cancel[3] / 2) as i32);
     pointer_event("picker", hover(2, 2), |i| picker.pointer(i, Held::default()));
     ensure(!picker.take_redraw(), "14.2", "unchanged picker requested redraw")?;

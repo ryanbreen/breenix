@@ -229,18 +229,18 @@ fn the_live_pickers_typing_survives_a_resize() {
     let c = g.content();
     g.pointer(&InputState::from_raw(c.x + c.w / 2, HEIGHT / 2, 0, 0, 0));
     g.wheel(-1000);
-    let field = |g: &Gallery| g.tree().children.into_iter().find(|n| n.key == "page/try-it/path").expect("live path field");
+    let field = |g: &Gallery| g.tree().children.into_iter().find(|n| n.key == "page/try-it/name").expect("live name field");
     let [x, y, fw, fh] = field(&g).bounds;
     click(&mut g, (x + fw - 2) as i32, (y + fh / 2) as i32);
     g.key(&KeyInput::new(Key::End));
     type_text(&mut g, "z");
-    assert_eq!(field(&g).value, "/samplez");
+    assert_eq!(field(&g).value, "Sample drawing.pngz");
     g.resize(WIDTH - 1, HEIGHT);
     let f = field(&g);
-    assert_eq!(f.value, "/samplez");
+    assert_eq!(f.value, "Sample drawing.pngz");
     assert!(f.flags.contains(&Flag::Focused));
     type_text(&mut g, "q");
-    assert_eq!(field(&g).value, "/samplezq");
+    assert_eq!(field(&g).value, "Sample drawing.pngzq");
 }
 
 /// A gallery `w` by `h` on the page called `name`, scrolled to its Try it card.

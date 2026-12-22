@@ -825,9 +825,30 @@ impl FilePicker {
 
     fn shown(&self, part: Part) -> bool {
         match part {
-            Part::NewFolder => self.mode == Mode::Save,
+            // A footer too narrow for all three buttons drops New Folder, which Command Shift N
+            // still asks for.
+            Part::NewFolder => {
+                let (cancel, ok) = self.footer_buttons();
+                let gap = self.theme.space.m;
+                self.mode == Mode::Save && self.button_width("New Folder") + gap + cancel + gap + ok <= self.footer().w
+            }
             Part::Kind => self.kinds.len() > 1,
             Part::Cancel | Part::Default => true,
+        }
+    }
+
+    /// Cancel's and the default button's widths: their labels' own, or an equal share of a
+    /// footer too narrow for both.
+    fn footer_buttons(&self) -> (i32, i32) {
+        let gap = self.theme.space.m;
+        let ok = self.button_width(self.default_label());
+        let cancel = self.button_width("Cancel");
+        let room = self.footer().w;
+        if cancel + gap + ok <= room {
+            (cancel, ok)
+        } else {
+            let each = ((room - gap) / 2).max(0);
+            (each, each)
         }
     }
 
@@ -835,8 +856,7 @@ impl FilePicker {
     fn part(&self, part: Part) -> Rect {
         let f = self.footer();
         let gap = self.theme.space.m;
-        let ok = self.button_width(self.default_label());
-        let cancel = self.button_width("Cancel");
+        let (cancel, ok) = self.footer_buttons();
         match part {
             Part::Default => Rect::new(f.right() - ok, f.y, ok, f.h),
             Part::Cancel => Rect::new(f.right() - ok - gap - cancel, f.y, cancel, f.h),
@@ -844,7 +864,8 @@ impl FilePicker {
             Part::Kind => {
                 let row = self.top_row();
                 let widest = self.kinds.iter().map(|k| self.label_width(&k.label)).max().unwrap_or(0);
-                let w = widest + 2 * self.theme.space.l + 16;
+                // At most half the row, so the name keeps room beside it.
+                let w = (widest + 2 * self.theme.space.l + 16).min(row.w / 2);
                 Rect::new(row.right() - w, row.y, w, row.h)
             }
         }
@@ -934,9 +955,12 @@ impl FilePicker {
             None => (self.status(), t.text_secondary),
         };
         if !message.is_empty() && note.w > 0 {
-            shapes::push_clip(fb, libgfx::surface::Rect::new(note.x, note.y, note.w, note.h));
-            text::draw_label_at(fb, message.as_bytes(), note.x, &note, t.text.small, color, t);
-            fb.pop_clip();
+            // Shortened with an ellipsis where the footer is narrow, never cut mid-letter, and
+            // left out when not even a word's start fits.
+            let shown = crate::widget::file_browser::fit(message.as_bytes(), note.w, t.text.small, t);
+            if shown.iter().any(u8::is_ascii_alphanumeric) {
+                text::draw_label_at(fb, &shown, note.x, &note, t.text.small, color, t);
+            }
         }
 
         if self.kind_list.is_some() {
@@ -1072,10 +1096,10 @@ impl FilePicker {
             "error": self.error.as_deref(),
         });
         out.push(root);
-        let browser = format!("{key}.files");
+        let browser = format!("{key}/files");
         out.extend(self.browser.tree_nodes(&browser, Some(key), clip, &self.theme));
         if let Some(f) = &self.name {
-            let mut n = f.tree_node(&format!("{key}.name"), Some(key), clip);
+            let mut n = f.tree_node(&format!("{key}/name"), Some(key), clip);
             n.name = self.name_label().into();
             out.push(n);
         }
@@ -1089,7 +1113,7 @@ impl FilePicker {
                 Part::Cancel => ("cancel", "Cancel"),
                 Part::Default => ("default", self.default_label()),
             };
-            let mut n = widget::node(&format!("{key}.{id}"), Some(key), Role::Button, label, self.part(part), clip);
+            let mut n = widget::node(&format!("{key}/{id}"), Some(key), Role::Button, label, self.part(part), clip);
             widget::flag(&mut n, Flag::Enabled, part != Part::Default || self.can_choose());
             widget::flag(&mut n, Flag::Hovered, self.hover == Some(part));
             widget::flag(&mut n, Flag::Pressed, self.pressed == Some(part));
@@ -1098,7 +1122,7 @@ impl FilePicker {
             out.push(n);
         }
         if self.kind_list.is_some() {
-            let list = format!("{key}.kinds");
+            let list = format!("{key}/kinds");
             out.push(widget::node(&list, Some(key), Role::Menu, "Kinds", self.kind_list_rect(), clip));
             for (i, k) in self.kinds.iter().enumerate() {
                 let mut n = widget::node(&format!("{list}/{i}"), Some(&list), Role::Menuitem, &k.label, self.kind_row(i), clip);
@@ -1108,9 +1132,27 @@ impl FilePicker {
             }
         }
         if let Some((dialog, _)) = &self.question {
-            out.extend(dialog.tree_nodes(&format!("{key}.question"), Some(key), clip));
+            out.extend(dialog.tree_nodes(&format!("{key}/question"), Some(key), clip));
         }
         out
+    }
+}
+
+/// The picker as a widget, for code that lays out and reports widgets alike (the Widget
+/// Gallery). Its rectangle is the panel; the dimmed window around it is drawn too.
+impl widget::Widget for FilePicker {
+    type Event = PickerEvent;
+    fn rect(&self) -> Rect {
+        self.panel()
+    }
+    fn draw(&self, fb: &mut FrameBuf, theme: &Theme) {
+        FilePicker::draw(self, fb, theme);
+    }
+    fn update(&mut self, input: &InputState) -> PickerEvent {
+        self.pointer(input, Held::default())
+    }
+    fn tree_nodes(&self, key: &str, parent: Option<&str>, clip: Rect, _theme: &Theme) -> Vec<Node> {
+        FilePicker::tree_nodes(self, key, parent, clip)
     }
 }
 
