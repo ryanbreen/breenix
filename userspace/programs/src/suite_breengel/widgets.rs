@@ -1452,7 +1452,7 @@ fn widgets_no_change_ack() -> CaseResult {
         "14.2",
         "stationary thumb drag requested redraw",
     )?;
-    // The file picker: a pointer that changes nothing asks for no redraw; a press on its
+    // The file picker: a hover that changes no part asks for no redraw; a press on its
     // Cancel button does, and holding it still does not.
     let mut picker = FilePicker::open(Rect::new(0, 0, 1200, 900), Vec::new(), b"/", b"/", Vec::new(), &Theme::fixture());
     picker.take_redraw();

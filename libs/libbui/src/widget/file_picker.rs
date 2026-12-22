@@ -74,7 +74,7 @@ impl FileKind {
     }
 }
 
-/// `name`'s ending after its last dot, in lowercase; none for a name that starts with its only
+/// `name`'s ending after its last dot, in lowercase; absent for a name that starts with its only
 /// dot (`.profile`).
 fn extension(name: &[u8]) -> Option<Vec<u8>> {
     let dot = name.iter().rposition(|&b| b == b'.').filter(|&i| i > 0)?;
@@ -84,7 +84,7 @@ fn extension(name: &[u8]) -> Option<Vec<u8>> {
 /// What a call reports.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PickerEvent {
-    /// Nothing for the app; [`FilePicker::take_redraw`] says whether to draw.
+    /// No action for the app; [`FilePicker::take_redraw`] says whether to draw.
     None,
     /// Open this file.
     Open(Vec<u8>),
@@ -99,7 +99,7 @@ pub enum PickerEvent {
 pub trait PickerSource: FolderSource {
     /// Start making the folder `path`.
     fn make_folder(&mut self, path: &[u8]);
-    /// One finished make: the folder, and nothing or why it could not be made.
+    /// One finished make: the folder, and `Ok` or why it could not be made.
     fn made(&mut self) -> Option<(Vec<u8>, Result<(), Vec<u8>>)>;
 }
 
@@ -596,7 +596,7 @@ impl FilePicker {
         self.settle_save(&target)
     }
 
-    /// `name` with an ending of the kind chosen: added when it has none, and a name ending in
+    /// `name` with an ending of the kind chosen: added when it lacks one, and a name ending in
     /// another offered kind's ending switches to that kind.
     fn with_extension(&mut self, name: &[u8]) -> Result<Vec<u8>, String> {
         if self.kinds.is_empty() {
@@ -818,7 +818,7 @@ impl FilePicker {
 
     fn shown(&self, part: Part) -> bool {
         match part {
-            // A footer too narrow for all three buttons drops New Folder, which Command Shift N
+            // A footer too narrow for the three buttons drops New Folder, which Command Shift N
             // still asks for.
             Part::NewFolder => {
                 let (cancel, ok) = self.footer_buttons();
@@ -948,7 +948,7 @@ impl FilePicker {
             None => (self.status(), t.text_secondary),
         };
         if !message.is_empty() && note.w > 0 {
-            // Shortened with an ellipsis where the footer is narrow, never cut mid-letter, and
+            // Shortened with an ellipsis where the footer is narrow, cut only between letters, and
             // left out when not even a word's start fits.
             let shown = crate::widget::file_browser::fit(message.as_bytes(), note.w, t.text.small, t);
             if shown.iter().any(u8::is_ascii_alphanumeric) {
