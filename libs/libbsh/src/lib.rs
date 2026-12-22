@@ -2472,7 +2472,39 @@ pub fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{history_js, LineEditor};
+    use super::{builtin_wrap, history_js, posix_command, LineEditor};
+    use breenish_js::object::ObjectHeap;
+    use breenish_js::string::StringPool;
+    use breenish_js::value::JsValue;
+    use std::sync::atomic::{AtomicI32, Ordering};
+
+    static EXIT_CODE: AtomicI32 = AtomicI32::new(-1);
+
+    fn record_exit(args: &[JsValue], _: &mut StringPool, _: &mut ObjectHeap) -> breenish_js::error::JsResult<JsValue> {
+        EXIT_CODE.store(args.first().map_or(0, |code| code.to_number() as i32), Ordering::SeqCst);
+        Ok(JsValue::undefined())
+    }
+
+    /// `bsh -c LINE` for an exit line, by the route bsh takes: /bin/sh -c,
+    /// or bsh's own `exit` shorthand evaluated as ECMAScript.
+    fn bsh_c_exit_status(line: &str) -> i32 {
+        if posix_command(line.as_bytes()) {
+            return std::process::Command::new("/bin/sh").args(["-c", line]).status().unwrap().code().unwrap();
+        }
+        let mut ctx = breenish_js::Context::new();
+        ctx.register_native("exit", record_exit);
+        EXIT_CODE.store(-1, Ordering::SeqCst);
+        ctx.eval(&builtin_wrap(line).unwrap()).unwrap_or_else(|_| panic!("{line:?} is not ECMAScript"));
+        EXIT_CODE.load(Ordering::SeqCst)
+    }
+
+    #[test]
+    fn exit_lines_exit_with_their_status() {
+        for (line, status) in [("exit 0;", 0), ("exit 0", 0), ("exit (37)", 37), ("logout\t(1 + 2)", 3),
+            ("exit 5 # why", 5), ("exit 4; exit 9", 4)] {
+            assert_eq!(bsh_c_exit_status(line), status, "{line:?}");
+        }
+    }
 
     #[test]
     fn ctrl_c_ends_history_browsing() {
