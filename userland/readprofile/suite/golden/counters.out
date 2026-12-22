@@ -1,0 +1,14 @@
+     3 f1                                         0.2500
+	0x1000	f1+0	1
+	0x1004	f1+0x4	2
+    25 f2                                         1.2500
+	0x100c	f2+0	4
+	0x1010	f2+0x4	5
+	0x1014	f2+0x8	6
+	0x1018	f2+0xc	7
+    38 a_long_function_name_that_runs_past_forty_columns   2.3750
+	0x1020	a_long_function_name_that_runs_past_forty_columns+0	9
+	0x1024	a_long_function_name_that_runs_past_forty_columns+0x4	10
+	0x1028	a_long_function_name_that_runs_past_forty_columns+0x8	11
+    16 *unknown*
+    66 total                                      1.3750

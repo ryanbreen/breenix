@@ -1,0 +1,2 @@
+{prog}: failed to change context of 'f' to ‘a:b:c:d’: Operation not permitted
+{prog}: failed to change context of 'g' to ‘a:b:c:d’: Operation not permitted

@@ -172,3 +172,10 @@ pub mod icmp {
 pub mod datagram {
     pub const MSG_ERRQUEUE: u32 = 0x2000;
 }
+
+pub mod packet {
+    pub type PacketSock = super::UnusedProtocol<false>;
+    pub fn open(_: u16, _: u16) -> Result<alloc::sync::Arc<super::object::Socket>, i32> {
+        unreachable!()
+    }
+}

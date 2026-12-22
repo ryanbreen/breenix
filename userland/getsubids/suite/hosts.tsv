@@ -1,0 +1,15 @@
+user	unsupported	privileged
+group	unsupported	privileged
+group-other	unsupported	privileged
+by-uid	unsupported	privileged
+numeric	unsupported	privileged
+numeric-unlisted	unsupported	privileged
+no-account	unsupported	privileged
+absent	unsupported	privileged
+group-absent	unsupported	privileged
+fields	unsupported	privileged
+extra	unsupported	privileged
+group-no-user	run	unprivileged
+dash-user	unsupported	privileged
+double-dash	unsupported	privileged
+empty-user	unsupported	privileged

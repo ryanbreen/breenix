@@ -18,6 +18,7 @@ use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicU8, AtomicUsize
 use super::addr::SockAddr;
 use super::control::{ControlList, PktInfo};
 use super::icmp::IcmpSock;
+use super::packet::PacketSock;
 use super::opts::SockOpts;
 use super::tcp::TcpSock;
 use super::udp::UdpSock;
@@ -42,6 +43,7 @@ pub enum SocketProto {
     Tcp(TcpSock),
     Unix(UnixSock),
     Icmp(IcmpSock),
+    Packet(PacketSock),
 }
 
 impl SocketProto {
@@ -53,6 +55,7 @@ impl SocketProto {
             SocketProto::Tcp(tcp) => SocketProto::Tcp(tcp.detach()),
             SocketProto::Unix(unix) => SocketProto::Unix(unix.detach()),
             SocketProto::Icmp(icmp) => SocketProto::Icmp(icmp.detach()),
+            SocketProto::Packet(packet) => SocketProto::Packet(packet.detach()),
         }
     }
 }
@@ -144,6 +147,7 @@ impl Socket {
             SocketProto::Tcp(tcp) => tcp,
             SocketProto::Unix(unix) => unix,
             SocketProto::Icmp(icmp) => icmp,
+            SocketProto::Packet(packet) => packet,
         }
     }
 
