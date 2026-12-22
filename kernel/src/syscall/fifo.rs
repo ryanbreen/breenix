@@ -90,7 +90,7 @@ pub(crate) fn mknodat_path(dirfd: i32, raw: impl AsRef<[u8]>, mode: u32, dev: u6
         _ => return SyscallResult::Err(EINVAL as u64),
     };
     let created = fs.create(parent.ino, resolved.final_name(), node).and_then(|ino| match inherit {
-        Some(bits) => fs.inherit_acls(parent.ino, ino, bits),
+        Some(bits) => crate::fs::vfs::acl::inherit(&*fs, parent.ino, resolved.final_name(), ino, cred.euid, false, bits),
         None => Ok(()),
     });
     match created {

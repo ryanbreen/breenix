@@ -314,7 +314,7 @@ fn sys_open_create(
     // create_open's successful contract calls prepare exactly once.
     let (ino, entry) = entry.expect("create_open did not prepare its descriptor");
     if let Some(bits) = inherit.get() {
-        fs.inherit_acls(parent.ino, ino, bits)?;
+        crate::fs::vfs::acl::inherit(&**fs, parent.ino, resolved.final_name(), ino, cred.euid, false, bits)?;
     }
     Ok(entry)
 }
@@ -2113,7 +2113,8 @@ fn sys_mkdir_from(dirfd: i32, pathname: u64, mode: u32) -> SyscallResult {
     let mkdir_result = fs.create(parent.ino, resolved.final_name(), NewNode::Directory {
         attrs: InodeAttrs::new(mode.into(), cred.euid, gid),
     }).and_then(|ino| match inherit {
-        Some(bits) => fs.inherit_acls(parent.ino, ino, bits).map(|()| ino),
+        Some(bits) => crate::fs::vfs::acl::inherit(&*fs, parent.ino, resolved.final_name(), ino, cred.euid, true, bits)
+            .map(|()| ino),
         None => Ok(ino),
     });
 
@@ -2361,6 +2362,21 @@ fn access_resolved(
                     Ok(stat) => stat,
                     Err(errno) => return SyscallResult::Err(errno),
                 };
+                // A descriptor on a filesystem inode is checked as that inode,
+                // with its access ACL (acl(5)).
+                let node = held.namespace_node.clone()
+                    .or_else(|| crate::fs::procfs::held_node(held).map(|(_, node)| node));
+                if let Some(node) = node {
+                    let attrs = match node.filesystem.getattr(node.ino) {
+                        Ok(attrs) => attrs.attrs,
+                        Err(errno) => return SyscallResult::Err(errno.into()),
+                    };
+                    return if crate::fs::vfs::acl::may(cred, node.filesystem.as_ref(), node.ino, attrs, mode) {
+                        SyscallResult::Ok(0)
+                    } else {
+                        SyscallResult::Err(EACCES as u64)
+                    };
+                }
                 let attrs = crate::fs::attrs::InodeAttrs::new(stat.st_mode, stat.st_uid, stat.st_gid);
                 return if cred.may(attrs, mode) {
                     SyscallResult::Ok(0)
@@ -2414,10 +2430,14 @@ fn access_resolved(
     let Some((_, attrs)) = resolved.terminal_attrs else {
         return SyscallResult::Err(super::errno::EIO as u64);
     };
-    let acl = if crate::fs::vfs::acl::needed(attrs.attrs, &cred) {
-        crate::fs::vfs::names::target(&resolved).ok().and_then(|(fs, _)| fs.posix_acl(attrs.ino, false).ok().flatten())
-    } else {
-        None
+    // The resolution keeps no pin on the final inode, so its filesystem
+    // comes from its mount.
+    let acl = match &resolved.target {
+        Target::Inode { mount, ino, .. } if crate::fs::vfs::acl::needed(attrs.attrs, cred) => {
+            crate::fs::vfs::mount::filesystem(mount.0).ok()
+                .and_then(|fs| crate::fs::vfs::acl::access(fs.as_ref(), *ino, attrs.attrs, cred))
+        }
+        _ => None,
     };
     if !cred.may_acl(attrs.attrs, acl.as_ref(), mode) {
         return SyscallResult::Err(EACCES as u64);

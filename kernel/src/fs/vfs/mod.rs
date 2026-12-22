@@ -819,10 +819,16 @@ pub trait FileSystem: core::any::Any + Send + Sync {
         Err(Errno(EOPNOTSUPP))
     }
     /// The access ACL of `ino` or, with `default`, its default ACL (acl(5)),
-    /// for a check `InodeAttrs::acl` says needs it; empty without one.
-    /// A filesystem without ACL support leaves inodes unmarked, so a check
-    /// does not call this.
-    fn posix_acl(&self, _ino: u64, _default: bool) -> Result<Option<crate::fs::attrs::posix_acl::Acl>, Errno> {
+    /// for a check `InodeAttrs::acl` says needs it; empty without one. It
+    /// comes with the attributes it was read under: the mode holds the
+    /// entries the permission bits stand for, so a check pairs the entries
+    /// only with those attributes (`vfs::acl`). A filesystem without ACL
+    /// support leaves inodes unmarked, so a check does not call this.
+    fn posix_acl(
+        &self,
+        _ino: u64,
+        _default: bool,
+    ) -> Result<Option<(InodeAttrs, crate::fs::attrs::posix_acl::Acl)>, Errno> {
         Ok(None)
     }
     /// After the VFS creates `ino` in `dir` with an owner-only interim mode

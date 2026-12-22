@@ -174,7 +174,8 @@ fn create_path(bytes: &[u8]) -> Result<Key, i32> {
     }).map_err(|error| if error.0 == EEXIST { EADDRINUSE } else { error.0 })?;
     let node = key.expect("create_open did not prepare its socket");
     if let Some(bits) = inherit.get() {
-        fs.inherit_acls(parent.ino, node.ino, bits).map_err(|error| error.0)?;
+        crate::fs::vfs::acl::inherit(&*fs, parent.ino, resolved.final_name(), node.ino, cred.euid, false, bits)
+            .map_err(|error| error.0)?;
     }
     Ok(Key::Path(node))
 }

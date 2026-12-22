@@ -27,7 +27,7 @@ const MAX_FILE_SIZE: u64 = (1u64 << 63) - 4096;
 // the first record under its ordinary name. For additional records use
 // a private namespace outside xattr(7), replacing the namespace prefix
 // so even a 255-byte name fits. The suffix stays byte-for-byte intact.
-const XATTR_PART: usize = 4096;
+pub(super) const XATTR_PART: usize = 4096;
 const PART_PREFIX: &[u8] = b"\xffBX";
 const XATTR_MAX: usize = 64 * 1024; // xattr(7)
 
@@ -1885,6 +1885,18 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     /// Whether an error has poisoned this view's transaction.
     pub fn poisoned(&self) -> bool {
         self.txn.poisoned()
+    }
+    /// The transaction's change count, before an operation made of several
+    /// calls that must land whole, as `whole` makes one call land.
+    pub(super) fn changes(&self) -> u64 {
+        self.txn.changes()
+    }
+    /// That operation failed: poison the transaction if it changed since
+    /// `before`, so commit refuses the part that ran.
+    pub(super) fn poison_if_changed(&mut self, before: u64) {
+        if self.txn.changes() != before {
+            self.txn.poison();
+        }
     }
     /// The caller closes dirty-page admission before taking this tree view.
     /// Share only the root; descendants acquire extra references on later COW.

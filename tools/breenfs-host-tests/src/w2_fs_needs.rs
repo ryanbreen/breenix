@@ -206,3 +206,102 @@ fn the_inode_codec_carries_acl_marks() {
     super::merge_inode(&mut replayed, &before, &after);
     assert_eq!((replayed.mode, replayed.acl), (0o100660, 1), "N+1 replay must carry the ACL mark");
 }
+
+/// Review round 1: the mode holds the mask, so a check pairs ACL entries
+/// only with the attributes they were read under. Attributes read before
+/// the owner replaced user 30's `r--` under mask `rw-` with `rw-` under
+/// mask `r--` (mode 0o660 to 0o640) must not combine with the new entries
+/// into write, which neither ACL grants.
+#[test]
+fn a_check_does_not_pair_old_attributes_with_new_acl_entries() {
+    let disk = formatted(0x75);
+    let fs = mount(&disk, 3_640_006);
+    let ino = fs.create(ROOT_DIR, b"race", NewNode::Regular { attrs: InodeAttrs::new(0o660, 10, 20) }).unwrap();
+    let owner = user(10, 20);
+    let reader = user(30, 30);
+    let a = value(&[(USER_OBJ, 6, UNDEFINED), (USER, 4, 30), (GROUP_OBJ, 4, UNDEFINED), (MASK, 6, UNDEFINED), (OTHER, 0, UNDEFINED)]);
+    set(&fs, ino, posix_acl::ACCESS_NAME, &a, &owner).unwrap();
+    let before = fs.getattr(ino).unwrap().attrs;
+    assert_eq!(before.mode & 0o777, 0o660);
+    let b = value(&[(USER_OBJ, 6, UNDEFINED), (USER, 6, 30), (GROUP_OBJ, 4, UNDEFINED), (MASK, 4, UNDEFINED), (OTHER, 0, UNDEFINED)]);
+    set(&fs, ino, posix_acl::ACCESS_NAME, &b, &owner).unwrap();
+    let after = fs.getattr(ino).unwrap().attrs;
+    assert_eq!(after.mode & 0o777, 0o640);
+    assert!(!crate::fs::vfs::acl::may(&reader, fs.as_ref(), ino, before, 2), "write from A's mask and B's entry");
+    assert!(!crate::fs::vfs::acl::may(&reader, fs.as_ref(), ino, after, 2), "B: rw- & r--");
+    assert!(crate::fs::vfs::acl::may(&reader, fs.as_ref(), ino, after, 4), "B grants read");
+}
+
+/// Review round 1: an ACL longer than one `system.` record (4096 value
+/// bytes) is refused with ENOSPC (acl_set_file(3)), and the mount stays
+/// healthy.
+#[test]
+fn an_acl_longer_than_one_record_is_enospc() {
+    let disk = formatted(0x76);
+    let fs = mount(&disk, 3_640_007);
+    let ino = fs.create(ROOT_DIR, b"crowded", NewNode::Regular { attrs: InodeAttrs::new(0o640, 10, 20) }).unwrap();
+    let mut entries = vec![(USER_OBJ, 6, UNDEFINED), (GROUP_OBJ, 4, UNDEFINED), (MASK, 4, UNDEFINED), (OTHER, 0, UNDEFINED)];
+    entries.extend((0..509).map(|n| (USER, 4, 100 + n)));
+    let long = value(&entries);
+    assert_eq!(long.len(), 4108);
+    assert_eq!(set(&fs, ino, posix_acl::ACCESS_NAME, &long, &user(10, 20)), Err(Errno(crate::syscall::errno::ENOSPC)));
+    fs.create(ROOT_DIR, b"after", NewNode::Regular { attrs: InodeAttrs::new(0o644, 0, 0) }).unwrap();
+    fs.sync().unwrap();
+}
+
+/// Review round 1: inheritance applies only to the object as created. A
+/// change to its mode since (here a set-user-ID clear, as a chown makes)
+/// is not undone.
+#[test]
+fn inheritance_leaves_an_object_changed_since_its_create() {
+    let disk = formatted(0x77);
+    let fs = mount(&disk, 3_640_008);
+    let dir = fs.create(ROOT_DIR, b"project", NewNode::Directory { attrs: InodeAttrs::new(0o755, 10, 20) }).unwrap();
+    let default = value(&[(USER_OBJ, 7, UNDEFINED), (USER, 7, 30), (GROUP_OBJ, 5, UNDEFINED), (MASK, 7, UNDEFINED), (OTHER, 0, UNDEFINED)]);
+    set(&fs, dir, posix_acl::DEFAULT_NAME, &default, &user(10, 20)).unwrap();
+    let file = fs.create(dir, b"tool", NewNode::Regular { attrs: InodeAttrs::new(0o4700, 10, 20) }).unwrap();
+    fs.setattr(file, SetAttr { mode: Some(0o700), ..SetAttr::default() }).unwrap();
+    fs.inherit_acls(dir, file, 0o4755).unwrap();
+    assert_eq!(mode(&fs, file), 0o700, "the set-user-ID clear stands");
+    assert!(!fs.getattr(file).unwrap().attrs.has_access_acl());
+}
+
+/// Review round 1: a background pass begun while a freeze starts ends
+/// before FIFREEZE returns, and a pass asked for once it holds is refused.
+#[test]
+fn a_freeze_waits_for_a_background_pass_under_way() {
+    let gate = crate::fs::vfs::freeze::FreezeGate::new();
+    assert!(gate.begin_pass());
+    let frozen = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let freezer = scope.spawn(|| {
+            let result = gate.freeze(|| Ok(()), || Ok(()));
+            frozen.store(true, Ordering::SeqCst);
+            result
+        });
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(!frozen.load(Ordering::SeqCst), "FIFREEZE returned while a pass was writing");
+        gate.end_pass();
+        freezer.join().unwrap().unwrap();
+    });
+    assert!(!gate.begin_pass(), "a pass began on a frozen filesystem");
+    gate.thaw().unwrap();
+    assert!(gate.begin_pass());
+    gate.end_pass();
+}
+
+/// Review round 1: the set-ID clear before a shared write mapping is
+/// refused with EBUSY while frozen, as the mapping is, and keeps the mode.
+#[test]
+fn a_frozen_filesystem_keeps_set_id_bits_a_mapping_would_clear() {
+    let disk = formatted(0x78);
+    let fs = mount(&disk, 3_640_009);
+    let ino = fs.create(ROOT_DIR, b"setuid", NewNode::Regular { attrs: InodeAttrs::new(0o4755, 10, 20) }).unwrap();
+    let node = fs.open(ino).unwrap();
+    FileSystem::freeze(fs.as_ref()).unwrap();
+    assert_eq!(fs.clear_mapping_privilege(&node), Err(Errno(EBUSY)));
+    assert_eq!(mode(&fs, ino), 0o4755);
+    FileSystem::thaw(fs.as_ref()).unwrap();
+    fs.clear_mapping_privilege(&node).unwrap();
+    assert_eq!(mode(&fs, ino), 0o755);
+}

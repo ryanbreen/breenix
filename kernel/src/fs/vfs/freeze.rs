@@ -16,6 +16,12 @@
 //! itself to `writers` and then reads `state`; the freezer stores `state` and
 //! then reads `writers`. The four accesses are SeqCst, so either the writer sees the
 //! freeze and backs out, or the freezer counts the writer and waits for it.
+//!
+//! A filesystem's background pass, which writes out what earlier changes
+//! left, pairs with the freezer the same way through `passes`. It may run
+//! while a freeze is starting, whose sync needs it, but it does not begin
+//! once the freeze holds, and the freezer, after it stores FROZEN, waits for
+//! the passes already under way before FIFREEZE returns.
 use crate::fs::errno::Errno;
 use crate::syscall::errno::{EBUSY, EINVAL};
 use core::sync::atomic::{AtomicU64, AtomicU8, AtomicUsize, Ordering::SeqCst};
@@ -33,6 +39,8 @@ const FROZEN: u8 = 2;
 pub struct FreezeGate {
     state: AtomicU8,
     writers: AtomicUsize,
+    /// Background passes under way (`begin_pass`).
+    passes: AtomicUsize,
     /// Writers held by a freeze wait here for the thaw.
     thawed: Signal,
     /// The freezer waits here for the writers it counted to finish.
@@ -59,6 +67,7 @@ impl FreezeGate {
         Self {
             state: AtomicU8::new(THAWED),
             writers: AtomicUsize::new(0),
+            passes: AtomicUsize::new(0),
             thawed: Signal::new(),
             drained: Signal::new(),
         }
@@ -105,27 +114,60 @@ impl FreezeGate {
         }
     }
 
+    /// Begin a background pass; `false` while a freeze holds, when the
+    /// pass must not write. A `true` answer is ended with `end_pass`.
+    pub fn begin_pass(&self) -> bool {
+        self.passes.fetch_add(1, SeqCst);
+        if self.state.load(SeqCst) != FROZEN {
+            return true;
+        }
+        self.end_pass();
+        false
+    }
+
+    pub fn end_pass(&self) {
+        if self.passes.fetch_sub(1, SeqCst) == 1 && self.state.load(SeqCst) == FROZEN {
+            self.drained.wake();
+        }
+    }
+
     /// Freeze: refuse a second freeze with EBUSY, then let `prepare` refuse
     /// (a filesystem that cannot stop some writer returns its errno), wait
-    /// for the admitted changes to finish, and `sync` the filesystem. Any
-    /// failure leaves the filesystem thawed and wakes the writers it held.
+    /// for the admitted changes to finish, `sync` the filesystem, and take
+    /// hold once the background passes under way have ended. Any failure
+    /// leaves the filesystem thawed and wakes the writers it held.
     pub fn freeze(
         &self,
         prepare: impl FnOnce() -> Result<(), Errno>,
         sync: impl FnOnce() -> Result<(), Errno>,
     ) -> Result<(), Errno> {
         self.state.compare_exchange(THAWED, FREEZING, SeqCst, SeqCst).map_err(|_| Errno(EBUSY))?;
-        let result = prepare().and_then(|()| self.drain()).and_then(|()| sync());
-        match result {
-            Ok(()) => {
-                self.state.store(FROZEN, SeqCst);
-                Ok(())
-            }
-            Err(error) => {
-                self.state.store(THAWED, SeqCst);
+        if let Err(error) = prepare().and_then(|()| self.drain()).and_then(|()| sync()) {
+            self.state.store(THAWED, SeqCst);
+            self.thawed.wake();
+            return Err(error);
+        }
+        self.state.store(FROZEN, SeqCst);
+        if let Err(error) = self.settle() {
+            // A thaw may already have ended this freeze.
+            if self.state.compare_exchange(FROZEN, THAWED, SeqCst, SeqCst).is_ok() {
                 self.thawed.wake();
-                Err(error)
             }
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// Wait for the background passes begun before the freeze took hold, or
+    /// for a thaw that ends it first.
+    fn settle(&self) -> Result<(), Errno> {
+        let done = || self.passes.load(SeqCst) == 0 || self.state.load(SeqCst) != FROZEN;
+        loop {
+            let observed = self.drained.epoch();
+            if done() {
+                return Ok(());
+            }
+            self.drained.wait(observed, done)?;
         }
     }
 
@@ -134,6 +176,8 @@ impl FreezeGate {
     pub fn thaw(&self) -> Result<(), Errno> {
         self.state.compare_exchange(FROZEN, THAWED, SeqCst, SeqCst).map_err(|_| Errno(EINVAL))?;
         self.thawed.wake();
+        // A freezer still settling its passes stops waiting.
+        self.drained.wake();
         Ok(())
     }
 

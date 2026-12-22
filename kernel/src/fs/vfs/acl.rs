@@ -5,7 +5,14 @@
 //! filesystem inode reads the entries here first. The read happens only for
 //! a file whose attributes mark an access ACL and a caller who is neither
 //! root nor the owner. A failed read refuses, as a missing ACL does.
-use super::{FileSystem, NodeAttrs};
+//!
+//! The mode holds the entries its permission bits stand for (ACL_USER_OBJ,
+//! ACL_MASK and ACL_OTHER), so entries read under other attributes than the
+//! check's would combine two ACLs the file had at different times. A read
+//! comes with the attributes it was made under, and a check uses its
+//! entries only when those match the attributes it decides on; otherwise it
+//! has no ACL and refuses (or, under `with_acls`, reads again).
+use super::{FileSystem, NodeAttrs, Remove};
 use crate::fs::attrs::{posix_acl::Acl, InodeAttrs};
 use crate::fs::errno::Errno;
 use crate::fs::permissions::Credentials;
@@ -17,12 +24,20 @@ pub fn needed(attrs: InodeAttrs, cred: &Credentials) -> bool {
     attrs.has_access_acl() && !cred.privileged() && cred.euid != attrs.uid
 }
 
+/// The access ACL of `ino` read under exactly `attrs`, if any.
+fn read_under(fs: &dyn FileSystem, ino: u64, attrs: InodeAttrs) -> Option<Acl> {
+    match fs.posix_acl(ino, false) {
+        Ok(Some((read, acl))) if read == attrs => Some(acl),
+        _ => None,
+    }
+}
+
 /// The access ACL a check by `cred` of inode `ino` with `attrs` needs, if any.
 pub fn access(fs: &dyn FileSystem, ino: u64, attrs: InodeAttrs, cred: &Credentials) -> Option<Acl> {
     if !needed(attrs, cred) {
         return None;
     }
-    fs.posix_acl(ino, false).ok().flatten()
+    read_under(fs, ino, attrs)
 }
 
 /// `access` for the inode `node` names.
@@ -35,15 +50,20 @@ pub fn may(cred: &Credentials, fs: &dyn FileSystem, ino: u64, attrs: InodeAttrs,
     cred.may_acl(attrs, access(fs, ino, attrs, cred).as_ref(), wanted)
 }
 
+/// The most inodes one operation checks: rename's two parents, the moved
+/// directory and the directory it replaces or exchanges with.
+const SLOTS: usize = 4;
+
 /// ACLs for checks a filesystem makes in a policy callback under its own
 /// lock, where reading an ACL would take that lock again. A check that
-/// needs an ACL not yet read records the inode and refuses (EACCES);
-/// `with_acls` then reads it outside the lock and runs the operation again.
+/// needs an ACL not yet read, or read under other attributes, records the
+/// inode and refuses (EACCES); `with_acls` then reads it outside the lock
+/// and runs the operation again.
 pub struct Acls<'a> {
     fs: &'a dyn FileSystem,
     cred: &'a Credentials,
-    read: [Option<(u64, Option<Acl>)>; 2],
-    missed: [Cell<Option<u64>>; 2],
+    read: [Option<(u64, Option<(InodeAttrs, Acl)>)>; SLOTS],
+    missed: [Cell<Option<u64>>; SLOTS],
 }
 
 impl Acls<'_> {
@@ -52,8 +72,11 @@ impl Acls<'_> {
         if !needed(node.attrs, self.cred) {
             return Ok(None);
         }
-        if let Some((_, acl)) = self.read.iter().flatten().find(|(ino, _)| *ino == node.ino) {
-            return Ok(acl.as_ref());
+        let read = self.read.iter().flatten().find(|(ino, _)| *ino == node.ino);
+        if let Some((_, Some((attrs, acl)))) = read {
+            if *attrs == node.attrs {
+                return Ok(Some(acl));
+            }
         }
         if let Some(slot) = self.missed.iter().find(|slot| slot.get().is_none_or(|ino| ino == node.ino)) {
             slot.set(Some(node.ino));
@@ -68,27 +91,57 @@ impl Acls<'_> {
 }
 
 /// Runs `op`, whose callbacks check permissions through `Acls`, reading
-/// the ACL a check missed and running it again; the callbacks refuse before
+/// the ACLs a run missed and running it again; the callbacks refuse before
 /// the filesystem changes the tree, so a refused run leaves it as it was.
-/// A run that misses again after both reads refuses with EACCES, as a check
-/// without its ACL does.
+/// After five runs (an ACL changing under each), it refuses with EACCES,
+/// as a check without its ACL does.
 pub fn with_acls<T>(
     fs: &dyn FileSystem,
     cred: &Credentials,
     mut op: impl FnMut(&Acls<'_>) -> Result<T, Errno>,
 ) -> Result<T, Errno> {
-    let mut acls = Acls { fs, cred, read: [None, None], missed: [Cell::new(None), Cell::new(None)] };
-    for _ in 0..3 {
+    let mut acls = Acls {
+        fs,
+        cred,
+        read: [const { None }; SLOTS],
+        missed: [const { Cell::new(None) }; SLOTS],
+    };
+    for _ in 0..5 {
         let result = op(&acls);
-        let missed = [acls.missed[0].take(), acls.missed[1].take()];
-        if missed == [None, None] {
+        let missed = acls.missed.each_ref().map(Cell::take);
+        if missed.iter().all(Option::is_none) {
             return result;
         }
         for ino in missed.into_iter().flatten() {
-            let acl = acls.fs.posix_acl(ino, false).ok().flatten();
-            let slot = acls.read.iter().position(Option::is_none).unwrap_or(1);
-            acls.read[slot] = Some((ino, acl));
+            let read = acls.fs.posix_acl(ino, false).ok().flatten();
+            let slot = acls.read.iter().position(|slot| slot.as_ref().is_none_or(|(at, _)| *at == ino));
+            acls.read[slot.unwrap_or(SLOTS - 1)] = Some((ino, read));
         }
     }
     Err(Errno(EACCES))
+}
+
+/// `FileSystem::inherit_acls` for `ino`, just created as `name` in `dir`
+/// with `owner` and, for a directory, `directory`. If it fails, the create
+/// is undone, so the failed call leaves no object: the name is removed when
+/// it still names `ino` in a directory unchanged since (`Remove`). A name
+/// that changed since stays, and the call still returns the error.
+pub fn inherit(
+    fs: &dyn FileSystem,
+    dir: u64,
+    name: &[u8],
+    ino: u64,
+    owner: u32,
+    directory: bool,
+    bits: u32,
+) -> Result<(), Errno> {
+    let Err(error) = fs.inherit_acls(dir, ino, bits) else {
+        return Ok(());
+    };
+    if let Ok(parent) = fs.getattr(dir) {
+        // The undo's own failure leaves the object as created, with no more
+        // than its owner's permissions; the call reports the first error.
+        let _ = fs.remove(dir, name, Remove { directory, expected: ino, owner, parent: parent.attrs });
+    }
+    Err(error)
 }

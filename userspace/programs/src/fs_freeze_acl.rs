@@ -6,7 +6,7 @@
 //! header gives. tmpfs and ext2 keep neither: EOPNOTSUPP. The ACL cases use
 //! the scratch volume so the test root carries no ACL. Errno numbers
 //! are the rust-lang libc crate's Linux values.
-use super::archive_metadata::{as_user, USER};
+use super::archive_metadata::USER;
 use super::filesystem_write::on_scratch;
 use super::{check, io, CaseResult};
 use libbreenix::fs as sysfs;
@@ -139,13 +139,22 @@ pub(super) fn fsfreeze() -> CaseResult {
         let frozen = Frozen(fd);
         refused("a second FIFREEZE", ioctl(fd, FIFREEZE), EBUSY)?;
         let held = format!("{work}/held");
+        // The writer says it is about to write, so the wait below starts once
+        // its write has begun rather than before it runs.
+        let (ready, starting) = libbreenix::io::pipe()?;
         let child = match process::fork()? {
             process::ForkResult::Child => {
+                let _ = libbreenix::io::write(starting, b"w");
                 let wrote = fs::write(&held, b"after the thaw").is_ok();
                 process::exit(if wrote { 0 } else { 1 })
             }
             process::ForkResult::Parent(pid) => pid.raw() as i32,
         };
+        let _ = libbreenix::io::close(starting);
+        let mut byte = [0u8; 1];
+        let started = libbreenix::io::read(ready, &mut byte);
+        let _ = libbreenix::io::close(ready);
+        check(matches!(started, Ok(1)), &format!("the writer did not start ({started:?})"))?;
         std::thread::sleep(Duration::from_millis(300));
         let mut status = 0i32;
         let early = unsafe { raw::syscall4(nr::WAIT4, child as u64, &mut status as *mut i32 as u64, WNOHANG, 0) } as i64;
@@ -160,6 +169,35 @@ pub(super) fn fsfreeze() -> CaseResult {
         check(io(fs::read(&held))? == b"after the thaw", "the held write landed")?;
         refused("a second FITHAW", ioctl(fd, FITHAW), EINVAL)
     })
+}
+
+/// Run `test` in a child as the suite's unprivileged user (`USER`), with
+/// that group too and no supplementary groups, so neither the root-owned
+/// file's owner class nor its group class applies to it.
+fn as_user(test: impl FnOnce() -> CaseResult) -> CaseResult {
+    match process::fork()? {
+        process::ForkResult::Child => {
+            let result = (|| -> CaseResult {
+                let groups = unsafe { raw::syscall2(nr::SETGROUPS, 0, 0) } as i64;
+                check(groups == 0, &format!("setgroups: {groups}"))?;
+                let gid = unsafe { raw::syscall3(nr::SETRESGID, USER, USER, USER) } as i64;
+                check(gid == 0, &format!("setresgid: {gid}"))?;
+                let uid = unsafe { raw::syscall1(nr::SETUID, USER) } as i64;
+                check(uid == 0, &format!("setuid: {uid}"))?;
+                test()
+            })();
+            if let Err(e) = result {
+                eprintln!("non-root ACL check failed {e:?}");
+                process::exit(1);
+            }
+            process::exit(0)
+        }
+        process::ForkResult::Parent(pid) => {
+            let mut status = 0;
+            process::waitpid(pid.raw() as i32, &mut status, 0)?;
+            check(status == 0, &format!("non-root child status {status}"))
+        }
+    }
 }
 
 /// A tmpfs of this case's own, removed when dropped.

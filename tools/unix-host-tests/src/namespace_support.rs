@@ -104,6 +104,17 @@ pub mod fs {
             pub fn may(cred: &Credentials, _: &HostFs, _: u64, attrs: InodeAttrs, wanted: u32) -> bool {
                 cred.may(attrs, wanted)
             }
+            pub fn inherit(
+                fs: &HostFs,
+                dir: u64,
+                _: &[u8],
+                ino: u64,
+                _: u32,
+                _: bool,
+                bits: u32,
+            ) -> Result<(), Errno> {
+                fs.inherit_acls(dir, ino, bits)
+            }
         }
         pub mod mount {
             pub fn filesystem(id: usize) -> Result<&'static super::HostFs, super::Errno> {

@@ -914,6 +914,12 @@ trait Publisher: Send + Sync {
 }
 impl<W: Wait + 'static> Publisher for Mount<W> {
     fn publish(self: Arc<Self>) -> Result<(), Errno> {
+        // A writer being frozen or frozen holds its commit worker until its
+        // thaw, so a read-only mount beside it is refused rather than left
+        // waiting for a checkpoint.
+        if !self.freeze.is_thawed() {
+            return Err(Errno(EBUSY));
+        }
         BreenFs { inner: self }.sync_generation(None, false)
     }
 }
@@ -11338,8 +11344,9 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
                             break;
                         };
                         // A frozen mount publishes no generation until its thaw,
-                        // which wakes this loop (fsfreeze(8)).
-                        if inner.freeze.is_frozen() {
+                        // which wakes this loop (fsfreeze(8)). A pass begun while
+                        // a freeze starts ends before FIFREEZE returns.
+                        if !inner.freeze.begin_pass() {
                             drop(inner);
                             if signal.worker.wait(observed, None).is_err() {
                                 break;
@@ -11351,6 +11358,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
                         // while it sleeps, as a syscall does, and its waits are sleepable.
                         let braked = crate::task::park::Braked::new();
                         let result = fs.commit_due(monotonic_ns());
+                        fs.inner.freeze.end_pass();
                         // A refused allocation leaves N open or frozen and unchanged
                         // (E1-15, DEV-88(3)): the pass waits for memory, below.
                         let refused = result == Err(Errno(ENOMEM));
@@ -11418,7 +11426,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         self.inner.signal.worker.wake();
         Ok(())
     }
-    fn posix_acl(&self, ino: u64, default: bool) -> Result<Option<posix_acl::Acl>, Errno> {
+    fn posix_acl(&self, ino: u64, default: bool) -> Result<Option<(InodeAttrs, posix_acl::Acl)>, Errno> {
         self.stored_acl(ino, default)
     }
     fn inherit_acls(&self, dir: u64, ino: u64, bits: u32) -> Result<(), Errno> {
@@ -12740,6 +12748,10 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         }
     }
     fn clear_mapping_privilege(&self, node: &VNode) -> Result<(), Errno> {
+        // The shared write mapping this clear precedes is refused with EBUSY
+        // while a freeze holds or starts (`refuses_shared_write`); the clear is
+        // refused with it, before it changes the inode.
+        let _frozen = self.inner.freeze.try_enter().ok_or(Errno(EBUSY))?;
         let _mutation = i7::exception("mutation");
         let _operation = self.inner.costs.span(CostOp::Setattr, CostPhase::Operation);
         self.check_node(node)?;
@@ -13065,22 +13077,31 @@ impl<W: Wait + 'static> FileSystem for GenerationView<W> {
     fn clear_mapping_privilege(&self, _: &VNode) -> Result<(), Errno> {
         Err(Errno(EROFS))
     }
-    fn posix_acl(&self, ino: u64, default: bool) -> Result<Option<posix_acl::Acl>, Errno> {
-        let attrs = self.getattr(ino)?.attrs;
+    fn posix_acl(&self, ino: u64, default: bool) -> Result<Option<(InodeAttrs, posix_acl::Acl)>, Errno> {
         let (marker, name) = if default {
             (posix_acl::DEFAULT, posix_acl::DEFAULT_NAME)
         } else {
             (posix_acl::ACCESS, posix_acl::ACCESS_NAME)
         };
-        if attrs.acl & marker == 0 {
-            return Ok(None);
-        }
-        acl_xattr::decode(self.read_files(|files| files.xattr_value::<ReadError>(ino, name))?)
+        // The inode and its ACL in one read, so the two agree.
+        let (inode, bytes) = self.read_files(|files| {
+            let inode = files.inode(ino)?;
+            if u32::from(marker) & inode.acl == 0 {
+                return Ok((inode, None));
+            }
+            Ok((inode, files.xattr_value::<ReadError>(ino, name)?))
+        })?;
+        let attrs = attributes(ino, inode)?.attrs;
+        Ok(acl_xattr::decode(bytes)?.map(|acl| (attrs, acl)))
     }
     fn xattr_as(&self, ino: u64, op: Xattr<'_>, cred: Option<&Credentials>) -> Result<usize, Errno> {
         if matches!(op, Xattr::Set { .. } | Xattr::Remove { .. }) { return Err(Errno(EROFS)); }
         let attrs = self.getattr(ino)?.attrs;
-        let acl = if acl_xattr::needs_access(attrs, cred) { self.posix_acl(ino, false)? } else { None };
+        let acl = if acl_xattr::needs_access(attrs, cred) {
+            self.posix_acl(ino, false)?.map(|(_, acl)| acl)
+        } else {
+            None
+        };
         xattr::check(&op, attrs, acl.as_ref(), cred)?;
         let bytes = self.read_files(|files| read_xattr(files, ino, attrs, &op, cred))?;
         copy_xattr(op, &bytes)

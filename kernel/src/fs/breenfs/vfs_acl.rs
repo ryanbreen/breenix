@@ -46,6 +46,12 @@ impl<W: Wait + 'static> BreenFs<W> {
         let default = name == posix_acl::DEFAULT_NAME;
         // Decode outside the mount lock; a value without entries parses empty.
         let parsed = value.map(Acl::parse).transpose().map_err(Errno)?;
+        // A `system.` attribute is one record (`ops::XATTR_PART` value bytes,
+        // 511 entries); a longer ACL cannot be stored, which acl_set_file(3)
+        // reports as ENOSPC: the file "cannot be extended".
+        if value.is_some_and(|value| value.len() > ops::XATTR_PART) {
+            return Err(Errno(ENOSPC));
+        }
         let op = match value {
             Some(value) => Xattr::Set { name, value, mode },
             None => Xattr::Remove { name },
@@ -118,16 +124,19 @@ impl<W: Wait + 'static> BreenFs<W> {
     /// ACL `dir`'s default ACL gives it and, as a directory, that default ACL
     /// too. Until this lands the object grants no more than its final ACL
     /// will. A directory that has lost its default ACL since leaves the
-    /// object as it was created.
+    /// object as it was created, and so does a change to the object's mode
+    /// since its create (a chmod, or a chown's set-ID clear), which this
+    /// does not undo.
     pub(super) fn apply_inherited_acls(&self, dir: u64, ino: u64, bits: u32) -> Result<(), Errno> {
-        let Some(inherited) = self.stored_acl(dir, true)? else {
+        let Some((_, inherited)) = self.stored_acl(dir, true)? else {
             return Ok(());
         };
         let (perms, access) = inherited.inherited(bits & 0o777).map_err(Errno)?;
         let access = access.map(|acl| acl.encode()).transpose().map_err(Errno)?;
         let default = inherited.encode().map_err(Errno)?;
         self.edit_acls(ino, |_, inode, attrs| {
-            if attrs.kind == NodeKind::Symlink {
+            let created = inode.mode & 0o7777 == bits & 0o7700;
+            if attrs.kind == NodeKind::Symlink || !created {
                 return Ok(Plan { mode: inode.mode, acl: inode.acl, access: Stored::Keep, default: Stored::Keep });
             }
             let mut plan = Plan {
@@ -148,23 +157,32 @@ impl<W: Wait + 'static> BreenFs<W> {
         })
     }
 
-    /// The stored ACL of `ino` (the default one with `default`), decoded.
-    pub(super) fn stored_acl(&self, ino: u64, default: bool) -> Result<Option<Acl>, Errno> {
+    /// The stored ACL of `ino` (the default one with `default`), decoded,
+    /// with the attributes of the inode it was read with, under one lock.
+    pub(super) fn stored_acl(&self, ino: u64, default: bool) -> Result<Option<(InodeAttrs, Acl)>, Errno> {
         let name = if default { posix_acl::DEFAULT_NAME } else { posix_acl::ACCESS_NAME };
-        let bytes = self.passes(&mut metadata(|_: &Self, state: &mut MountState<W>| {
-            let marked = state.inode(ino)?.acl & if default { DEFAULT } else { ACCESS } != 0;
-            if !marked {
+        let read = self.passes(&mut metadata(|_: &Self, state: &mut MountState<W>| {
+            let inode = state.inode(ino)?;
+            if inode.acl & if default { DEFAULT } else { ACCESS } == 0 {
                 return Ok(None);
             }
             let result = state.files.files.xattr_value::<ops::Error>(ino, name);
-            state.observed(result)
+            let bytes = state.observed(result)?;
+            Ok(Some((attributes(ino, inode)?.attrs, bytes)))
         }))?;
-        decode(bytes)
+        let Some((attrs, bytes)) = read else {
+            return Ok(None);
+        };
+        Ok(decode(bytes)?.map(|acl| (attrs, acl)))
     }
 
     /// One locked mutation of `ino`'s ACL markers, mode and ACL attributes,
     /// as `plan` decides from the inode and its attributes. The attributes
-    /// and the inode are edited in one mutation, so one generation holds both.
+    /// and the inode are edited in one mutation, so one generation holds both:
+    /// an edit that fails after its first change poisons the open
+    /// transaction (`ops::Files::poison_if_changed`), which fails the mount
+    /// rather than publish a mode and an ACL that disagree. An edit that only
+    /// removes reserves as removexattr(2) does, settling on a full volume.
     fn edit_acls(
         &self,
         ino: u64,
@@ -195,28 +213,66 @@ impl<W: Wait + 'static> BreenFs<W> {
                 let new = match stored { Stored::Store(value) => value.len(), _ => 0 };
                 edits += ops::xattr_edits_for(old, new);
             }
-            let grant = state.reserve_metadata(&[ino], edits, false, false, Operation::Allocate)?;
+            let removal = !matches!(decision.access, Stored::Store(_)) && !matches!(decision.default, Stored::Store(_));
+            let operation = if removal { Operation::RemoveXattr } else { Operation::Allocate };
+            let estimated = state.reserve_metadata(&[ino], edits, false, false, operation);
+            if removal && state.release_settles(Operation::RemoveXattr, &estimated) {
+                let bound = self.inner.mounted_root.device.reuse_bound();
+                state.settle_release(Operation::RemoveXattr, bound, |files| {
+                    let at = now();
+                    for (stored, name) in decision.edits() {
+                        files.xattr(ino, name, stored, at)?;
+                    }
+                    let mut inode = files.inode(ino)?;
+                    decision.apply(&mut inode, at);
+                    files.put_inode(ino, inode)
+                })?;
+                decided = Some(decision);
+                return Ok(None);
+            }
             decided = Some(decision);
-            Ok(grant)
+            Ok(Some(estimated?))
         })?;
         let decision = decided.ok_or(Errno(EIO))?;
         let _edit = self.inner.costs.span(CostOp::Xattr, CostPhase::Edit);
+        let Some(grant) = grant else {
+            state.edited(&[ino], Ok(()))?;
+            return Ok(());
+        };
         let at = now();
+        let before = state.files.files.changes();
         let result = (|| -> Result<(), ops::Error> {
-            for (stored, name) in [(&decision.access, posix_acl::ACCESS_NAME), (&decision.default, posix_acl::DEFAULT_NAME)] {
-                match stored {
-                    Stored::Keep => (),
-                    Stored::Store(value) => state.files.xattr(ino, name, Some(value), at)?,
-                    Stored::Delete => state.files.xattr(ino, name, None, at)?,
-                }
+            for (stored, name) in decision.edits() {
+                state.files.xattr(ino, name, stored, at)?;
             }
             let mut inode = state.files.inode(ino)?;
-            inode.mode = decision.mode;
-            inode.acl = decision.acl;
-            inode.ctime = at;
+            decision.apply(&mut inode, at);
             state.files.put_inode(ino, inode)
         })();
+        if result.is_err() {
+            state.files.files.poison_if_changed(before);
+        }
         state.finish_metadata(&[ino], grant, result)
+    }
+}
+
+impl Plan {
+    /// The attribute edits: each name the plan changes, with its new value,
+    /// or without one to remove it.
+    fn edits(&self) -> impl Iterator<Item = (Option<&[u8]>, &'static [u8])> {
+        [(&self.access, posix_acl::ACCESS_NAME), (&self.default, posix_acl::DEFAULT_NAME)]
+            .into_iter()
+            .filter_map(|(stored, name)| match stored {
+                Stored::Keep => None,
+                Stored::Store(value) => Some((Some(&value[..]), name)),
+                Stored::Delete => Some((None, name)),
+            })
+    }
+
+    fn apply(&self, inode: &mut Inode, at: Time) {
+        inode.mode = self.mode;
+        inode.acl = self.acl;
+        inode.ctime = at;
     }
 }
 
