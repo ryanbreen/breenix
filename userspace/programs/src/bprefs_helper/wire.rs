@@ -39,6 +39,14 @@ pub enum Op {
     Dns,
     /// Set the host name: [password, name].
     Hostname,
+    /// Set the time zone: [password, zone name or "UTC"].
+    Zone,
+    /// Turn network time on or off: [password, "on" or "off", servers
+    /// separated by spaces]; the servers are empty to turn it off.
+    NetworkTime,
+    /// Set the clock while network time is off: [password, local date and
+    /// time as YYYY-MM-DD HH:MM:SS].
+    Time,
 }
 
 impl Op {
@@ -52,6 +60,9 @@ impl Op {
             Op::Interface => "interface",
             Op::Dns => "dns",
             Op::Hostname => "hostname",
+            Op::Zone => "zone",
+            Op::NetworkTime => "network-time",
+            Op::Time => "time",
         }
     }
     /// How many fields the operation takes, the caller's password included.
@@ -65,11 +76,14 @@ impl Op {
             Op::Interface => 6,
             Op::Dns => 2,
             Op::Hostname => 2,
+            Op::Zone => 2,
+            Op::NetworkTime => 3,
+            Op::Time => 2,
         }
     }
     /// Whether only an administrator may ask for it. Changing your own
-    /// password is open to each account; the network settings, like the
-    /// other accounts, are an administrator's.
+    /// password is open to each account; the network, date, and time
+    /// settings, like the other accounts, are an administrator's.
     pub fn needs_admin(self) -> bool {
         self != Op::Password
     }
