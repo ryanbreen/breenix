@@ -1605,10 +1605,10 @@ class Logs:
         result = self.probe.ssh('cat /etc/breenix/services')
         self.probe.require(result)
         table = re.findall(r'^\[([a-z0-9-]+)\]', result.stdout, re.M)
-        # Console-mode init supervises the table except bwm (Scope::All in init_services.rs), so only
+        # Console-mode init supervises the table except the desktop's bdm (Scope::All in init_services.rs), so only
         # the services init publishes for this boot have this boot's log; any other omission fails.
         supervised = self.state()
-        missing = [name for name in table if name not in supervised and name != 'bwm']
+        missing = [name for name in table if name not in supervised and name != 'bdm']
         if missing: raise ValueError('init does not supervise table services: ' + ', '.join(missing))
         names = [name for name in table if name in supervised]
         for name in names:

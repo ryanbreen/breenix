@@ -127,6 +127,9 @@ fn start(seat: &Seat, account: &Account, runtime: &str) -> Result<u64, String> {
             if process::setsid().is_err() {
                 child_failed("setsid", 126);
             }
+            if !super::core_limit::restore() {
+                child_failed("setrlimit RLIMIT_CORE", 126);
+            }
             if let Err(why) = login::take_identity(account) {
                 child_failed(&why, 126);
             }
@@ -247,7 +250,7 @@ fn now_ms() -> u64 {
 /// fork and exit faster than one look at the table cannot outlast it. What is
 /// left keeps no right to the seat, which went back to `greeter` first, and bdm
 /// names it.
-fn end_processes() {
+pub(super) fn end_processes() {
     let end = now_ms() + GRACE_MS;
     if ended(end) {
         return;

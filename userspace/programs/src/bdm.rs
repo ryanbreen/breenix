@@ -4,13 +4,22 @@
 //! while nobody is logged in and to an account while that account's session runs,
 //! starts the session's leader (bsession) as the account, writes the login
 //! records, and ends the session's processes when the leader exits. It draws
-//! no pixels and parses only the account files, login.defs, and the test switch.
+//! no pixels and parses only the account files, login.defs, the test switch, and
+//! the login screen's requests.
 //!
-//! The login screen arrives with the next milestone. Until then a session starts
-//! only through the test-only switch (`bdm/test_login.rs`), and init still starts
-//! root's desktop itself, so no shipped image runs bdm.
+//! While nobody is logged in, bdm runs the login screen (`bdm/greeter.rs`): bwm and
+//! bgreet as `greeter`. bgreet sends what the person typed over a socket, and bdm
+//! checks it as root (`bdm/auth.rs`); when a login succeeds the login screen ends and
+//! the account's session starts. When the session ends, the login screen returns.
+//! init starts bdm as the desktop's one service (`init desktop`).
+#[path = "bdm/accounts.rs"]
+mod accounts;
+#[path = "bdm/auth.rs"]
+mod auth;
 #[path = "bdm/environment.rs"]
 mod environment;
+#[path = "bdm/greeter.rs"]
+mod greeter;
 #[path = "bdm/pids.rs"]
 mod pids;
 #[path = "bdm/records.rs"]
@@ -23,6 +32,10 @@ mod session;
 mod sweep;
 #[path = "bdm/test_login.rs"]
 mod test_login;
+#[path = "bgreet/protocol.rs"]
+mod protocol;
+#[path = "bgreet/bdm_side.rs"]
+mod bdm_side;
 
 use std::io::Read;
 use std::os::unix::fs::MetadataExt;
@@ -85,17 +98,49 @@ mod signals {
     pub fn stopping() -> bool {
         STOP.load(Ordering::SeqCst)
     }
+}
 
-    /// Sleep until SIGTERM. SIGTERM is blocked between the check and the wait, so
-    /// one that arrives in between ends the wait rather than being missed.
-    pub fn wait_for_stop() {
-        let term = 1u64 << (signal::SIGTERM - 1);
-        let mut before = 0u64;
-        let _ = signal::sigprocmask(signal::SIG_BLOCK, Some(&term), Some(&mut before));
-        while !STOP.load(Ordering::SeqCst) {
-            let _ = signal::sigsuspend(&(before & !term));
+/// The core-file size limit. bdm and the login screen hold passwords, so neither may
+/// leave a core file: bdm lowers its own soft limit to 0 and the greeter's processes
+/// run with both limits at 0. A session's leader gets bdm's original limit back.
+pub mod core_limit {
+    use std::sync::OnceLock;
+
+    unsafe extern "C" {
+        fn getrlimit(resource: i32, limit: *mut [u64; 2]) -> i32;
+        fn setrlimit(resource: i32, limit: *const [u64; 2]) -> i32;
+    }
+
+    const RLIMIT_CORE: i32 = 4;
+    static SAVED: OnceLock<[u64; 2]> = OnceLock::new();
+
+    fn set(limit: [u64; 2]) -> bool {
+        // SAFETY: `limit` is a valid rlimit for the call's duration.
+        unsafe { setrlimit(RLIMIT_CORE, &limit) == 0 }
+    }
+
+    /// Save bdm's limit and lower its soft limit to 0.
+    pub fn lower_own() -> Result<(), String> {
+        let mut limit = [0u64; 2];
+        // SAFETY: `limit` is writable for the call's duration.
+        if unsafe { getrlimit(RLIMIT_CORE, &mut limit) } != 0 {
+            return Err("getrlimit RLIMIT_CORE failed".into());
         }
-        let _ = signal::sigprocmask(signal::SIG_SETMASK, Some(&before), None);
+        let _ = SAVED.set(limit);
+        if !set([0, limit[1]]) {
+            return Err("setrlimit RLIMIT_CORE failed".into());
+        }
+        Ok(())
+    }
+
+    /// In a greeter process before it execs: no core file, and no raising the limit.
+    pub fn none() -> bool {
+        set([0, 0])
+    }
+
+    /// In a session's leader before it execs: bdm's original limit.
+    pub fn restore() -> bool {
+        SAVED.get().is_none_or(|limit| set(*limit))
     }
 }
 
@@ -214,6 +259,7 @@ fn main() {
     // is not one of the processes it ends.
     libbreenix::process::set_login_tag(0).unwrap_or_else(|e| fail(format!("login-session tag: {e:?}")));
     signals::install().unwrap_or_else(|e| fail(e));
+    core_limit::lower_own().unwrap_or_else(|e| fail(e));
     libbreenix::process::set_child_subreaper(true).unwrap_or_else(|e| fail(format!("child subreaper: {e:?}")));
     let greeter = bu_accounts::Database::read_for_login(Path::new("/"))
         .and_then(|db| db.account("greeter").ok_or_else(|| "no greeter account".into()))
@@ -235,9 +281,12 @@ fn main() {
             session::run(&seat, &greeter, &name, "test-switch");
         }
     }
-    if !signals::stopping() {
-        println!("[bdm] no login screen in this build; the seat stays greeter's");
-        signals::wait_for_stop();
+    while !signals::stopping() {
+        match greeter::run(&seat, &greeter) {
+            greeter::Outcome::Session { name, cmd } => session::run(&seat, &greeter, &name, cmd),
+            greeter::Outcome::Stopped => break,
+            greeter::Outcome::Failed(why) => fail(why),
+        }
     }
     println!("[bdm] stopped");
 }

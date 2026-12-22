@@ -13,7 +13,10 @@ class DesktopAdmission(unittest.TestCase):
     def test_terminal_waits_for_admission_and_refuses_timeout(self):
         source = (ROOT / 'userspace/programs/src/init.rs').read_text()
         desktop = item(source, 'fn run_desktop_mode(')
-        self.assertLess(desktop.index('desktop_gpu_ready()'), desktop.index('spawn(b"/usr/bin/bterm'))
+        # init starts no terminal: bdm's login screen is the desktop, and init reports it
+        # started only once a frame is presented.
+        self.assertNotIn('spawn(', desktop)
+        self.assertLess(desktop.index('desktop_gpu_ready()'), desktop.index('desktop services started'))
         helper = item(source, 'fn desktop_gpu_ready(')
         fixture = r'''
 use std::sync::atomic::{AtomicUsize, Ordering};

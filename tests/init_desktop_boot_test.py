@@ -21,13 +21,11 @@ mod std { pub mod process { pub fn exit(code: i32) -> ! { panic!("unexpected exi
 fn record(event: &'static str) { EVENTS.lock().unwrap().push(event); }
 fn run_boot_checks() { record("checks"); }
 fn finish_boot_checks() { record("finish"); }
-pub fn start_bounce() { record("bounce"); }
 fn reconcile_machine_state() { record("state"); }
 fn apply_sysctls() { record("sysctls"); }
 mod init_network { pub fn apply_saved_settings() -> bool { super::record("network"); true } }
 fn run_boot_script() { record("script"); }
-fn desktop_gpu_ready() -> bool { true }
-fn spawn(_: &[u8]) -> Result<(), ()> { record("terminal"); Ok(()) }
+fn desktop_gpu_ready() -> bool { record("presented"); true }
 mod init_services {
     pub enum Scope { Desktop }
     pub struct Supervisor;
@@ -42,12 +40,10 @@ mod init_services {
 // FUNCTION
 #[test]
 fn desktop_boot_order() {
-    let mut system = vec!["checks", "state", "sysctls", "network", "script", "load", "tick"];
-    if cfg!(target_arch = "aarch64") { system.push("bounce"); }
-    system.extend(["finish", "terminal"]);
+    // init starts no client of its own: bdm's login screen is the desktop.
     for (pid, expected) in [
-        (1, system),
-        (2, vec!["load", "tick", "terminal"]),
+        (1, vec!["checks", "state", "sysctls", "network", "script", "load", "tick", "finish", "presented"]),
+        (2, vec!["load", "tick", "presented"]),
     ] {
         PID.store(pid, ::std::sync::atomic::Ordering::Relaxed);
         EVENTS.lock().unwrap().clear();

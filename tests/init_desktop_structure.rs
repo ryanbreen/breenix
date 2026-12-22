@@ -20,24 +20,17 @@ fn compact(value: &impl ToTokens) -> String {
 #[test]
 fn desktop_is_shared_and_does_not_start_gettys() {
     let source = fs::read_to_string("userspace/programs/src/init.rs").unwrap();
-    let desktop = function(&source, "run_desktop_mode");
-    let bounce: syn::Stmt = syn::parse_quote! {
-        #[cfg(target_arch = "aarch64")]
-        start_bounce();
-    };
-    let mut desktop = compact(&desktop);
-    // The ARM64 image ships the bounce demo. The demo launch is the sole
-    // architecture-specific statement allowed in the common desktop mode.
-    let demo = compact(&bounce);
-    assert_eq!(desktop.matches(&demo).count(), 1);
-    desktop = desktop.replacen(&demo, "", 1);
+    let desktop = compact(&function(&source, "run_desktop_mode"));
     assert!(!desktop.contains("cfg(target_arch"));
     assert!(!desktop.contains("getty"));
     assert!(!desktop.contains("run_console_mode"));
     assert!(desktop.contains("run_boot_script()"));
     assert!(desktop.contains("Scope::Desktop"));
-    assert!(desktop.contains("bwm"));
-    assert!(desktop.contains("bterm"));
+    // The desktop is bdm's login screen and sessions: init starts no client of its
+    // own, whose window (root's) would show on the login screen.
+    assert!(desktop.contains("supervisor.running(\"bdm\")"));
+    assert!(!desktop.contains("spawn("));
+    assert!(!desktop.contains("start_bounce"));
 }
 
 #[test]
@@ -66,7 +59,8 @@ fn supervised_desktop_errors_are_not_hidden_by_stdout_filtering() {
         let receipt: syn::Expr = syn::parse_quote!(line.starts_with(#bytes));
         assert!(forwarding.contains(&compact(&receipt)), "missing {prefix}");
     }
-    assert!(source.contains("let desktop = entry.def.name == \"bwm\" && desktop_log_receipt(line);"));
+    assert!(source.contains("const DESKTOP: &str = \"bdm\";"));
+    assert!(source.contains("let desktop = entry.def.name == DESKTOP && desktop_log_receipt(line);"));
     assert!(source.contains("if output.stream == \"stdout\" && readiness"));
     assert!(source.contains("else if (output.stream == \"stdout\" && oracle) || desktop"));
 }
