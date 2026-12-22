@@ -537,7 +537,7 @@ INITJS
             sh /install-layout.sh /mnt/ext2 /binaries /layout.tsv
             cp -R /manuals/* /mnt/ext2/usr/share/man/
             cp /demos/* /mnt/ext2/usr/share/demos/
-            # The image's own sysctl.d(5) defaults, which init applies at boot.
+            # Image sysctl.d(5) defaults, which init applies at boot.
             install -m 0644 /sysctl.d/*.conf /mnt/ext2/usr/lib/sysctl.d/
 
             # Show what was created
@@ -850,7 +850,7 @@ INITJS
     sh "$SCRIPT_DIR/install-layout.sh" "$MOUNT_DIR" "$USERSPACE_DIR" "$PROJECT_ROOT/libs/libbreenix/src/layout.tsv"
     cp -R "$MAN_STAGE"/* "$MOUNT_DIR/usr/share/man/"
     cp "$PROJECT_ROOT"/userland/demos/scripts/* "$MOUNT_DIR/usr/share/demos/"
-    # The image's own sysctl.d(5) defaults, which init applies at boot.
+    # Image sysctl.d(5) defaults, which init applies at boot.
     install -m 0644 "$PROJECT_ROOT"/libs/libbreenix/src/sysctl.d/*.conf "$MOUNT_DIR/usr/lib/sysctl.d/"
 
     # Show what was created
