@@ -290,3 +290,26 @@ fn the_live_labels_width_holds_across_a_relayout() {
         assert!(said.starts_with(&format!("Width {before} units")), "{w}x{h}: {said}");
     }
 }
+
+#[test]
+fn the_live_context_menu_opens_on_a_right_click_chooses_and_closes_with_escape() {
+    let mut g = at_try_it("Context menus", WIDTH, HEIGHT);
+    let report = |g: &Gallery| g.tree().root.value["report"].as_str().unwrap().to_string();
+    let tree = g.tree();
+    let area = tree.children.iter().find(|n| n.key == "page/try-it").expect("live area");
+    let [x, y, w, h] = area.bounds;
+    let (x, y) = ((x + w / 2) as i32, (y + h / 2) as i32);
+    assert!(g.secondary(x, y));
+    assert_eq!(g.focus(), Focus::Stop(0));
+    // Paste is dimmed until something is copied.
+    let item = |g: &Gallery, j: usize| g.tree().children.into_iter().find(|n| n.key == format!("page/try-it/menu/{j}"));
+    assert!(!item(&g, 5).expect("Paste").flags.contains(&Flag::Enabled));
+    click_node(&mut g, "page/try-it/menu/4");
+    assert_eq!(report(&g), "Chose Copy (pointer)");
+    assert!(item(&g, 4).is_none(), "the menu closes once an item is chosen");
+    assert!(g.secondary(x, y));
+    assert!(item(&g, 5).expect("Paste").flags.contains(&Flag::Enabled));
+    g.key(&KeyInput::new(Key::Escape));
+    assert_eq!(report(&g), "Closed with Escape");
+    assert!(item(&g, 5).is_none());
+}

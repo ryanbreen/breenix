@@ -20,6 +20,7 @@ pages! {
     scroll_bars,
     tabs,
     menus,
+    context_menus,
     file_picker,
     file_browser,
     cards,
