@@ -348,6 +348,12 @@ impl App {
         path::within(self.browser.folder(), &bytes(&self.trash.files))
     }
 
+    /// Whether Put Back applies to `sel`: it is not empty and holds items directly in the
+    /// Trash, since an entry inside a trashed folder has no record of where it came from.
+    fn can_put_back(&self, sel: &[Vec<u8>]) -> bool {
+        !sel.is_empty() && sel.iter().all(|p| self.trash.is_item(&path_of(p)))
+    }
+
     // ---- Input ----
 
     /// A key press, with the modifiers it carried.
@@ -463,7 +469,7 @@ impl App {
         }
         if trash {
             return vec![
-                item(b"Put Back", PUT_BACK, Shortcut::NONE, true),
+                item(b"Put Back", PUT_BACK, Shortcut::NONE, self.can_put_back(paths)),
                 MenuItem::separator(),
                 item(b"Get Info", INFO, Shortcut::cmd(b'i'), true),
                 MenuItem::separator(),
@@ -528,11 +534,13 @@ impl App {
             match self.drag.update(input, window) {
                 DragEvent::Started | DragEvent::Moved(_) => {
                     self.collapse = None;
-                    self.aim(x, y);
+                    let dragged = self.drag.payload().cloned().unwrap_or_default();
+                    self.aim(x, y, &dragged);
                     return;
                 }
                 DragEvent::Dropped { payload, at } => {
-                    self.aim(at.0, at.1);
+                    // The drag gave its payload to the event, so aim with the event's.
+                    self.aim(at.0, at.1, &payload);
                     self.drop_on(payload);
                     return;
                 }
@@ -637,8 +645,7 @@ impl App {
 
     /// Find the drop target under (`x`, `y`): a folder that is not one of the dragged items,
     /// nor inside one, and not the folder they are already in.
-    fn aim(&mut self, x: i32, y: i32) {
-        let dragged: Vec<Vec<u8>> = self.drag.payload().cloned().unwrap_or_default();
+    fn aim(&mut self, x: i32, y: i32, dragged: &[Vec<u8>]) {
         let target = self.browser.drop_target_at(x, y).filter(|(folder, _)| {
             let into_itself = dragged.iter().any(|d| path::within(folder, d));
             let already_there = dragged.iter().all(|d| path::split(d).0 == folder.as_slice());
@@ -693,7 +700,7 @@ impl App {
                 self.start(Op::Duplicate { sources: sel.iter().map(|p| path_of(p)).collect() }, true)
             }
             TRASH if !sel.is_empty() => self.to_trash(&sel),
-            PUT_BACK if !sel.is_empty() && self.in_trash() => {
+            PUT_BACK if self.can_put_back(&sel) => {
                 self.start(Op::PutBack { items: sel.iter().map(|p| path_of(p)).collect(), trash: self.trash.clone() }, false)
             }
             EMPTY_TRASH => self.ask_empty(),
@@ -1038,13 +1045,14 @@ impl App {
         let sel = !self.browser.selection().is_empty();
         let one = self.browser.selection().len() == 1;
         let trash = self.in_trash();
+        let put_back = self.can_put_back(&self.browser.selection());
         let m = &mut self.menu;
         m.set_enabled(OPEN, sel);
         m.set_enabled(INFO, true);
         m.set_enabled(RENAME, one && !trash);
         m.set_enabled(DUPLICATE, sel && !trash);
         m.set_enabled(TRASH, sel && !trash);
-        m.set_enabled(PUT_BACK, sel && trash);
+        m.set_enabled(PUT_BACK, put_back);
         m.set_enabled(EMPTY_TRASH, !self.trash.is_empty());
         m.set_enabled(CUT, sel && !trash);
         m.set_enabled(COPY, sel);
@@ -1108,7 +1116,7 @@ impl App {
             Tool::NewFolder => !self.in_trash(),
             Tool::Info => true,
             Tool::Trash => sel && !self.in_trash(),
-            Tool::PutBack => sel,
+            Tool::PutBack => self.can_put_back(&self.browser.selection()),
             Tool::Empty => !self.trash.is_empty(),
         }
     }

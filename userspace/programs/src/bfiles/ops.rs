@@ -3,15 +3,18 @@
 //! overwrites an item, through a [`Control`]; [`Job`] runs one on a thread of its own, so a
 //! long copy runs beside the window's loop, and can be cancelled.
 //!
-//! A cancelled copy removes the item it was part way through (tests/bfiles_ops.rs checks
-//! this); the items already finished stay. Moves within one file system are renames. A move
-//! across file systems (to or from the family share) copies, then removes the original only
-//! once the copy is whole.
+//! A cancelled or failed copy removes only the paths it made for the item it was part way
+//! through, so a file another program created at the same name meanwhile stays
+//! (tests/bfiles_ops.rs checks both); the items already finished stay. Moves within one file
+//! system are renames. A move across file systems (to or from the family share) copies, then,
+//! once the copy is whole, removes from the original only the entries it copied that are still
+//! as they were, and each folder only once it is empty; what stays is reported, and the copy
+//! is kept.
 
 use std::fs;
 use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -116,6 +119,26 @@ const CHUNK: usize = 256 * 1024;
 /// EXDEV: a rename across file systems.
 const CROSS_DEVICE: i32 = 18;
 
+#[cfg(test)]
+thread_local! {
+    static FORCE_CROSS_DEVICE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Host tests only: make `rename` on this thread fail as one across file systems, so the
+/// copy-then-remove paths run on one host file system.
+#[cfg(test)]
+pub fn force_cross_device(on: bool) {
+    FORCE_CROSS_DEVICE.with(|f| f.set(on));
+}
+
+fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    if FORCE_CROSS_DEVICE.with(std::cell::Cell::get) {
+        return Err(io::Error::from_raw_os_error(CROSS_DEVICE));
+    }
+    fs::rename(from, to)
+}
+
 /// Do `op`, reporting to and asking `control`.
 pub fn run(op: &Op, control: &mut dyn Control) -> Outcome {
     let mut r = Runner { control, progress: Progress::default(), outcome: Outcome::default() };
@@ -176,6 +199,78 @@ fn measure(p: &Path) -> (u64, usize) {
 pub fn remove_any(p: &Path) -> io::Result<()> {
     let meta = p.symlink_metadata()?;
     if meta.is_dir() { fs::remove_dir_all(p) } else { fs::remove_file(p) }
+}
+
+/// What identifies a copied source: a file replaced since, or one whose size or modification
+/// time changed, is not the one copied. A folder is matched by identity alone, since adding an
+/// entry changes its size and time; removing it fails while it holds anything.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Stamp {
+    dev: u64,
+    ino: u64,
+    dir: bool,
+    len: u64,
+    mtime: (i64, i64),
+}
+
+impl Stamp {
+    fn of(m: &fs::Metadata) -> Self {
+        Stamp { dev: m.dev(), ino: m.ino(), dir: m.is_dir(), len: m.len(), mtime: (m.mtime(), m.mtime_nsec()) }
+    }
+
+    fn still(&self, m: &fs::Metadata) -> bool {
+        let now = Stamp::of(m);
+        if self.dir { (now.dev, now.ino, now.dir) == (self.dev, self.ino, true) } else { now == *self }
+    }
+}
+
+/// What one item's copy made and read.
+#[derive(Default)]
+struct Copied {
+    /// Each path the copy created, in the order it created them.
+    made: Vec<PathBuf>,
+    /// Each source copied whole, as it was before its copy began; a folder after its contents.
+    read: Vec<(PathBuf, Stamp)>,
+}
+
+impl Copied {
+    /// Remove what the copy made, newest first. A folder something else was put in stays.
+    fn undo(&self) {
+        for p in self.made.iter().rev() {
+            let _ = match p.symlink_metadata() {
+                Ok(m) if m.is_dir() => fs::remove_dir(p),
+                Ok(_) => fs::remove_file(p),
+                Err(_) => Ok(()),
+            };
+        }
+    }
+
+    /// Remove the sources the copy read, each only while it is still as it was copied, and
+    /// each folder only once it is empty. Anything added since, or changed, stays, and so do
+    /// the folders holding it. On failure, how many stayed and why the first did.
+    fn remove_sources(&self) -> Result<(), (usize, String)> {
+        let mut kept = 0;
+        let mut first = None;
+        for (p, stamp) in &self.read {
+            let removed = match p.symlink_metadata() {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => Err(e),
+                Ok(m) if !stamp.still(&m) => Err(io::Error::other("changed after it was copied")),
+                Ok(m) if m.is_dir() => fs::remove_dir(p),
+                Ok(_) => fs::remove_file(p),
+            };
+            if let Err(e) = removed {
+                kept += 1;
+                first.get_or_insert_with(|| format!("{}: {e}", name_of(p)));
+            }
+        }
+        first.map_or(Ok(()), |why| Err((kept, why)))
+    }
+}
+
+/// "1 item" or "N items".
+fn item_count(n: usize) -> String {
+    if n == 1 { "1 item".to_string() } else { format!("{n} items") }
 }
 
 /// A name not yet used in `folder` for a copy of `name`: "NAME copy", "NAME copy 2", ...
@@ -269,7 +364,7 @@ impl Runner<'_> {
                 }
             }
             if mode == Mode::Move {
-                match fs::rename(src, &dst) {
+                match rename(src, &dst) {
                     Ok(()) => {
                         self.skip_over(src);
                         self.outcome.done.push(dst);
@@ -283,18 +378,23 @@ impl Runner<'_> {
                     }
                 }
             }
-            match self.copy_tree(src, &dst) {
+            let mut copied = Copied::default();
+            match self.copy_tree(src, &dst, &mut copied) {
                 Ok(()) => {
                     if mode == Mode::Move {
-                        if let Err(e) = remove_any(src) {
-                            self.fail(src, &e);
+                        if let Err((kept, why)) = copied.remove_sources() {
+                            self.outcome.errors.push(format!(
+                                "\u{201c}{}\u{201d} was copied, but {} stayed where it was ({why}).",
+                                name_of(src),
+                                item_count(kept)
+                            ));
                         }
                     }
                     self.outcome.done.push(dst);
                 }
                 Err(fail) => {
-                    // Whatever was made of this item is partial.
-                    let _ = remove_any(&dst);
+                    // What this copy made of the item is partial.
+                    copied.undo();
                     match fail {
                         Fail::Cancelled => {
                             self.outcome.cancelled = true;
@@ -316,32 +416,38 @@ impl Runner<'_> {
         self.report();
     }
 
-    fn copy_tree(&mut self, src: &Path, dst: &Path) -> Result<(), Fail> {
+    /// Copy `src` to `dst`, which must not exist yet, noting in `copied` each path made and
+    /// each source copied whole.
+    fn copy_tree(&mut self, src: &Path, dst: &Path, copied: &mut Copied) -> Result<(), Fail> {
         if self.control.cancelled() {
             return Err(Fail::Cancelled);
         }
         let meta = src.symlink_metadata()?;
         if meta.file_type().is_symlink() {
             std::os::unix::fs::symlink(fs::read_link(src)?, dst)?;
+            copied.made.push(dst.to_path_buf());
         } else if meta.is_dir() {
             fs::create_dir(dst)?;
+            copied.made.push(dst.to_path_buf());
             let mut names: Vec<_> = fs::read_dir(src)?.map(|e| e.map(|e| e.file_name())).collect::<Result<_, _>>()?;
             names.sort();
             for n in names {
-                self.copy_tree(&src.join(&n), &dst.join(&n))?;
+                self.copy_tree(&src.join(&n), &dst.join(&n), copied)?;
             }
             let _ = fs::set_permissions(dst, fs::Permissions::from_mode(meta.permissions().mode() & 0o7777));
         } else {
-            self.copy_file(src, dst, &meta)?;
+            self.copy_file(src, dst, &meta, copied)?;
         }
+        copied.read.push((src.to_path_buf(), Stamp::of(&meta)));
         self.progress.items += 1;
         self.report();
         Ok(())
     }
 
-    fn copy_file(&mut self, src: &Path, dst: &Path, meta: &fs::Metadata) -> Result<(), Fail> {
+    fn copy_file(&mut self, src: &Path, dst: &Path, meta: &fs::Metadata, copied: &mut Copied) -> Result<(), Fail> {
         let mut from = fs::File::open(src)?;
         let mut to = fs::OpenOptions::new().write(true).create_new(true).open(dst)?;
+        copied.made.push(dst.to_path_buf());
         let mut buf = vec![0u8; CHUNK];
         loop {
             if self.control.cancelled() {
@@ -385,7 +491,7 @@ impl Runner<'_> {
                     continue;
                 }
             };
-            match fs::rename(src, &item) {
+            match rename(src, &item) {
                 Ok(()) => {
                     self.skip_over(&item);
                     self.outcome.done.push(item);
@@ -399,18 +505,24 @@ impl Runner<'_> {
                     continue;
                 }
             }
-            // From another file system (the share): copy into the Trash, then remove.
-            match self.copy_tree(src, &item) {
-                Ok(()) => match remove_any(src) {
-                    Ok(()) => self.outcome.done.push(item),
-                    Err(e) => {
-                        let _ = remove_any(&item);
-                        let _ = fs::remove_file(&info);
-                        self.fail(src, &e);
+            // From another file system (the share): copy into the Trash, then remove what was
+            // copied. If some of the original stays (the share went away part way, or someone
+            // changed or added a file), the whole copy and its record stay in the Trash too,
+            // since the original may already have lost the rest.
+            let mut copied = Copied::default();
+            match self.copy_tree(src, &item, &mut copied) {
+                Ok(()) => {
+                    if let Err((kept, why)) = copied.remove_sources() {
+                        self.outcome.errors.push(format!(
+                            "\u{201c}{}\u{201d} was copied to the Trash, but {} stayed where it was ({why}).",
+                            name_of(src),
+                            item_count(kept)
+                        ));
                     }
-                },
+                    self.outcome.done.push(item);
+                }
                 Err(fail) => {
-                    let _ = remove_any(&item);
+                    copied.undo();
                     let _ = fs::remove_file(&info);
                     match fail {
                         Fail::Cancelled => {
@@ -471,18 +583,24 @@ impl Runner<'_> {
                     }
                 }
             }
-            let moved = match fs::rename(item, &dst) {
+            let moved = match rename(item, &dst) {
                 Ok(()) => {
                     self.skip_over(&dst);
                     Ok(())
                 }
-                Err(e) if e.raw_os_error() == Some(CROSS_DEVICE) => match self.copy_tree(item, &dst) {
-                    Ok(()) => remove_any(item).map_err(Fail::Io),
-                    Err(f) => {
-                        let _ = remove_any(&dst);
-                        Err(f)
+                Err(e) if e.raw_os_error() == Some(CROSS_DEVICE) => {
+                    let mut copied = Copied::default();
+                    match self.copy_tree(item, &dst, &mut copied) {
+                        // What stays in the Trash keeps its record.
+                        Ok(()) => copied.remove_sources().map_err(|(kept, why)| {
+                            Fail::Io(io::Error::other(format!("put back, but {} stayed in the Trash ({why})", item_count(kept))))
+                        }),
+                        Err(f) => {
+                            copied.undo();
+                            Err(f)
+                        }
                     }
-                },
+                }
                 Err(e) => Err(Fail::Io(e)),
             };
             match moved {

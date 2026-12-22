@@ -1,6 +1,8 @@
 //! The file manager's operations on real folders: a name clash answered with Keep Both, Skip,
 //! and Replace; a copy cancelled part way, whose partial file is removed; two items with one
-//! name trashed and put back where they were; and Back and Forward after a new visit.
+//! name trashed and put back where they were; a failed copy that removes only what it made; a
+//! move and a Move to Trash across file systems that remove only what they copied; Put Back
+//! refused for an item inside a trashed folder; and Back and Forward after a new visit.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -35,23 +37,34 @@ impl Drop for Scratch {
     }
 }
 
-/// Gives `answer` to each clash, and cancels once `cancel_after` bytes have gone.
+/// Gives `answer` to each clash, cancels once `cancel_after` bytes have gone, and runs
+/// `meanwhile` once, when the first bytes have been copied: what another program does part way.
 struct Script {
     answer: Answer,
     asked: Vec<String>,
     cancel_after: Option<u64>,
     bytes: u64,
+    meanwhile: Option<Box<dyn FnOnce()>>,
 }
 
 impl Script {
     fn answering(answer: Answer) -> Self {
-        Script { answer, asked: Vec::new(), cancel_after: None, bytes: 0 }
+        Script { answer, asked: Vec::new(), cancel_after: None, bytes: 0, meanwhile: None }
+    }
+
+    fn meanwhile(f: impl FnOnce() + 'static) -> Self {
+        Script { meanwhile: Some(Box::new(f)), ..Script::answering(Answer::Stop) }
     }
 }
 
 impl Control for Script {
     fn progress(&mut self, p: &Progress) {
         self.bytes = p.bytes;
+        if p.bytes > 0 {
+            if let Some(f) = self.meanwhile.take() {
+                f();
+            }
+        }
     }
     fn ask(&mut self, name: &str, _folder: &Path) -> Answer {
         self.asked.push(name.to_string());
@@ -137,6 +150,96 @@ fn two_items_with_one_name_go_to_the_trash_and_come_back_where_they_were() {
     assert_eq!(fs::read(docs.join("notes.txt")).unwrap(), b"from documents");
     assert_eq!(fs::read(desk.join("notes.txt")).unwrap(), b"from desktop");
     assert!(bin.is_empty() && names(&bin.info).is_empty(), "the Trash should be empty: {:?} {:?}", names(&bin.files), names(&bin.info));
+}
+
+#[test]
+fn a_failed_copy_removes_only_what_it_made() {
+    // Another program creates pack/b.txt in the destination after the copy has made the
+    // folder and while it copies a.bin: the copy fails there, removes its own a.bin, and
+    // leaves the other program's b.txt.
+    let s = Scratch::new("race");
+    let (from, into) = (s.0.join("from"), s.0.join("into"));
+    fs::create_dir_all(from.join("pack")).unwrap();
+    fs::create_dir_all(&into).unwrap();
+    fs::write(from.join("pack/a.bin"), vec![1u8; 1024 * 1024]).unwrap();
+    fs::write(from.join("pack/b.txt"), b"ours").unwrap();
+    let theirs = into.join("pack/b.txt");
+    let mut c = Script::meanwhile(move || fs::write(theirs, b"theirs").unwrap());
+    let out = ops::run(&Op::Copy { sources: vec![from.join("pack")], into: into.clone() }, &mut c);
+    assert_eq!(out.errors.len(), 1, "{out:?}");
+    assert_eq!(names(&into.join("pack")), ["b.txt"]);
+    assert_eq!(fs::read(into.join("pack/b.txt")).unwrap(), b"theirs");
+}
+
+#[test]
+fn a_move_across_file_systems_leaves_a_file_saved_meanwhile() {
+    // A file saved into the source folder while a large sibling copies is not in the copy, so
+    // it stays, with its folder; the copy holds a.bin and b.txt.
+    ops::force_cross_device(true);
+    let s = Scratch::new("xmove");
+    let (from, into) = (s.0.join("from"), s.0.join("into"));
+    fs::create_dir_all(from.join("pack")).unwrap();
+    fs::create_dir_all(&into).unwrap();
+    fs::write(from.join("pack/a.bin"), vec![1u8; 1024 * 1024]).unwrap();
+    fs::write(from.join("pack/b.txt"), b"b").unwrap();
+    let saved = from.join("pack/new.txt");
+    let mut c = Script::meanwhile(move || fs::write(saved, b"saved meanwhile").unwrap());
+    let out = ops::run(&Op::Move { sources: vec![from.join("pack")], into: into.clone() }, &mut c);
+    ops::force_cross_device(false);
+    assert_eq!(out.errors.len(), 1, "{out:?}");
+    assert!(out.errors[0].contains("1 item stayed"), "{out:?}");
+    assert_eq!(names(&into.join("pack")), ["a.bin", "b.txt"]);
+    assert_eq!(names(&from.join("pack")), ["new.txt"]);
+    assert_eq!(fs::read(from.join("pack/new.txt")).unwrap(), b"saved meanwhile");
+}
+
+#[test]
+fn moving_to_the_trash_across_file_systems_keeps_the_copy_when_the_original_stays_in_part() {
+    // The original's "locked" folder refuses removal of its file (as a share that went away
+    // part way would): the rest of the original is gone, so the Trash keeps the whole copy and
+    // its record.
+    use std::os::unix::fs::PermissionsExt;
+    ops::force_cross_device(true);
+    let s = Scratch::new("xtrash");
+    let home = s.0.join("home");
+    let pack = home.join("pack");
+    fs::create_dir_all(pack.join("locked")).unwrap();
+    fs::write(pack.join("a.bin"), vec![1u8; 1024 * 1024]).unwrap();
+    fs::write(pack.join("locked/keep.txt"), b"keep").unwrap();
+    fs::set_permissions(pack.join("locked"), fs::Permissions::from_mode(0o555)).unwrap();
+    let bin = trash::Trash::for_home(&home, None);
+    let out = ops::run(&Op::Trash { sources: vec![pack.clone()], trash: bin.clone(), now: 1_766_400_000 }, &mut Script::answering(Answer::Stop));
+    ops::force_cross_device(false);
+    for locked in [pack.join("locked"), bin.files.join("pack/locked")] {
+        let _ = fs::set_permissions(locked, fs::Permissions::from_mode(0o755));
+    }
+    assert_eq!(out.errors.len(), 1, "{out:?}");
+    assert_eq!(names(&bin.files.join("pack")), ["a.bin", "locked"]);
+    assert_eq!(fs::read(bin.files.join("pack/locked/keep.txt")).unwrap(), b"keep");
+    assert_eq!(bin.original(&bin.files.join("pack")).unwrap(), pack);
+    assert_eq!(names(&pack), ["locked"]);
+}
+
+#[test]
+fn put_back_refuses_an_item_inside_a_trashed_folder() {
+    // report.txt and a folder holding its own report.txt, both trashed: the nested one has no
+    // record, and must not take the top-level one's.
+    let s = Scratch::new("nested");
+    let home = s.0.join("home");
+    let proj = home.join("proj");
+    fs::create_dir_all(&proj).unwrap();
+    fs::write(home.join("report.txt"), b"top").unwrap();
+    fs::write(proj.join("report.txt"), b"nested").unwrap();
+    let bin = trash::Trash::for_home(&home, None);
+    let out = ops::run(&Op::Trash { sources: vec![home.join("report.txt"), proj.clone()], trash: bin.clone(), now: 1_766_400_000 }, &mut Script::answering(Answer::Stop));
+    assert!(out.errors.is_empty(), "{out:?}");
+    let nested = bin.files.join("proj/report.txt");
+    let out = ops::run(&Op::PutBack { items: vec![nested.clone()], trash: bin.clone() }, &mut Script::answering(Answer::Stop));
+    assert_eq!(out.errors.len(), 1, "{out:?}");
+    assert!(nested.exists() && !home.join("report.txt").exists());
+    let out = ops::run(&Op::PutBack { items: vec![bin.files.join("report.txt")], trash: bin.clone() }, &mut Script::answering(Answer::Stop));
+    assert!(out.errors.is_empty(), "{out:?}");
+    assert_eq!(fs::read(home.join("report.txt")).unwrap(), b"top");
 }
 
 #[test]

@@ -79,8 +79,18 @@ impl Trash {
         unreachable!()
     }
 
-    /// Where `item` came from, from its record.
+    /// Whether `path` is one of the Trash's items itself, not something inside one: only those
+    /// have records, so only those can be put back.
+    pub fn is_item(&self, path: &Path) -> bool {
+        path.parent() == Some(self.files.as_path()) && path.file_name().is_some()
+    }
+
+    /// Where `item` came from, from its record. An entry inside a trashed folder has no record
+    /// of its own (a record with its name belongs to another item), so it is refused.
     pub fn original(&self, item: &Path) -> io::Result<PathBuf> {
+        if !self.is_item(item) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "only items at the top of the Trash can be put back"));
+        }
         let text = fs::read(self.info_for(item))?;
         text.split(|&b| b == b'\n')
             .find_map(|line| line.strip_prefix(b"Path="))
