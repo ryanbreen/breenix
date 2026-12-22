@@ -180,16 +180,30 @@ impl Client {
     pub fn unregistered(seed: u32) -> Result<Self, String> {
         Self::start_mode(seed, 2)
     }
+    /// A registered client that runs as `uid`:`gid` with no other groups.
+    pub fn start_as(seed: u32, uid: u32, gid: u32) -> Result<Self, String> {
+        Self::start_with(seed, 0, Some((uid, gid)))
+    }
     fn start_mode(seed: u32, flags: u32) -> Result<Self, String> {
+        Self::start_with(seed, flags, None)
+    }
+    fn start_with(seed: u32, flags: u32, identity: Option<(u32, u32)>) -> Result<Self, String> {
+        const PROGRAM: &[u8] = b"/usr/libexec/breenix/wm-client_test\0";
+        const ARGV: &[&[u8]] = &[b"wm-client_test\0"];
         let (cr, cw) = io::pipe().map_err(|e| e.to_string())?;
         let (rr, rw) = io::pipe().map_err(|e| e.to_string())?;
-        let pid = spawn(
-            &[(cr, Fd::from_raw(3)), (rw, Fd::from_raw(4))],
-            Run::Exec(
-                b"/usr/libexec/breenix/wm-client_test\0",
-                &[b"wm-client_test\0"],
-            ),
-        );
+        let keep = [(cr, Fd::from_raw(3)), (rw, Fd::from_raw(4))];
+        let pid = match identity {
+            None => spawn(&keep, Run::Exec(PROGRAM, ARGV)),
+            Some((uid, gid)) => spawn(&keep, Run::Call(&mut || {
+                if bu_sys::accounts::session::take_identity("the client's account", uid, gid, &[]).is_err() {
+                    return 126;
+                }
+                let argv = [ARGV[0].as_ptr(), core::ptr::null()];
+                let _ = process::execv(PROGRAM, argv.as_ptr());
+                127
+            })),
+        };
         let _ = (io::close(cr), io::close(rw));
         let pid = match pid {
             Ok(p) => p,

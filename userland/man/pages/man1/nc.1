@@ -6,3 +6,6 @@ nc \- transfer bytes over a socket
 [\-klnuvz] [\-w SECONDS] [\-p PORT] [HOST] [PORT]
 .SH DESCRIPTION
 Copy standard input to a single peer and write received bytes to standard output. Use TCP by default or UDP with \-u. Listen with \-l and handle successive connections with \-k. Select the listening or source port with \-p. Use \-v for connection details and \-w for the connection and idle timeout. With \-z, connect to the TCP port and close without sending data; \-z with \-l or \-u is a usage error. With \-n, a host must be a numeric address; a host name is refused rather than looked up.
+.PP
+With \-l, port 0 asks the system to choose a free port.
+Use \-v to print the bound address and port on standard error before waiting for a peer.

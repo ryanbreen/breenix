@@ -663,6 +663,14 @@ name = "bprefs-helper"
 path = "src/bprefs_helper.rs"
 
 [[bin]]
+name = "bdm"
+path = "src/bdm.rs"
+
+[[bin]]
+name = "bsession"
+path = "src/bsession.rs"
+
+[[bin]]
 name = "svc"
 path = "src/svc.rs"
 

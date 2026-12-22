@@ -438,23 +438,28 @@ impl MapState {
     /// Model stores into a shared writable binding; snapshotting and copying
     /// these frames below is done by file_map.rs, not by the test's caller.
     pub fn shared_stores(&self, bytes: &[u8], writable: bool) {
+        self.shared_stores_at(0, bytes, writable);
+    }
+    /// `shared_stores` to the pages from `first` on. The cache holds no
+    /// other page afterwards.
+    pub fn shared_stores_at(&self, first: u64, bytes: &[u8], writable: bool) {
         let mut inner = self.state.inner.lock();
         inner.pages.truncate_from(0);
-        for (index, bytes) in bytes.chunks(4096).enumerate() {
+        for (index, bytes) in (first..).zip(bytes.chunks(4096)) {
             let page = CachePage::allocate().unwrap();
             // SAFETY: a fresh host frame; `bytes` is at most one page.
             unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), page.ptr(), bytes.len()) };
             let frame = page.frame;
-            inner.pages.try_insert(index as u64, page).unwrap();
+            inner.pages.try_insert(index, page).unwrap();
             desc(frame).bump_version();
-            inner.pages.set_dirty(index as u64, true);
+            inner.pages.set_dirty(index, true);
         }
         inner.writable_shared = usize::from(writable);
         inner.bindings = if writable {
             alloc::vec![BindingRec {
                 id: 1,
                 pgoff: 0,
-                pages: bytes.len().div_ceil(4096) as u64,
+                pages: first + bytes.len().div_ceil(4096) as u64,
                 shared: true,
                 writable: true,
                 may_write: true,
