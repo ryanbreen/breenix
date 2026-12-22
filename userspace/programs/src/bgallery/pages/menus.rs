@@ -136,7 +136,10 @@ impl page::Page for Page {
         let (x, y) = row(item.rect(), x0, 22 + 9 + 22);
         item.update(&hover_at(x, y), t);
         let checks = opened(bar(l.cell("Open, check marks", w, h)), 2, t);
+        // Its open menu is wider than the bar, so it gets a row of its own to open into.
+        l.new_row();
         let mut long = MenuBar::new(bar(l.cell("Long labels in 280", w, h)), long_menus());
+        l.new_row();
         long.layout(t);
         let (x, y) = heading(long.rect(), &[b"A long sample menu heading"], 0, t);
         long.update(&press_at(x, y), t);
