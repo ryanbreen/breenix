@@ -346,6 +346,10 @@ pub struct Process {
     /// Nice value, -20 (most favoured) to 19. Reported and inherited; the
     /// scheduler does not yet weigh it.
     pub nice: i8,
+    /// proc_pid_oom_score_adj(5): stored and reported; Breenix has no
+    /// out-of-memory killer to weigh it. The rows of a thread group hold
+    /// one value, and fork copies it.
+    pub oom_score_adj: crate::fs::procfs::oom_score_adj::Adj,
     /// One row per thread, including CLONE_THREAD. A value of 0 follows nice.
     /// K19 reports this value without weighting block requests yet.
     pub ioprio: u16,
@@ -604,6 +608,7 @@ impl Process {
             ctty: Some(crate::tty::ctty::TtyId::CONSOLE),
             cred: super::credentials::ProcessCredentials::try_root()?,
             nice: 0,
+            oom_score_adj: crate::fs::procfs::oom_score_adj::Adj { value: 0, floor: 0 },
             ioprio: 0,
             cpu: alloc::sync::Arc::try_new(crate::task::thread::CpuAccount::new(id.as_u64()))?,
             // Default working directory is root
@@ -813,6 +818,7 @@ impl Process {
 
         self.cpu.finished.add(crate::task::usage::thread(&self.signals.thread));
         self.state = ProcessState::Terminated(exit_code);
+        self.signals.thread.row_ended.store(true, core::sync::atomic::Ordering::Release);
         self.exit_code = Some(exit_code);
         // An exited row's queued realtime signals are never delivered.
         self.signals.release_queued();
@@ -854,6 +860,7 @@ impl Process {
         self.leave_record_locks();
         self.cpu.finished.add(crate::task::usage::thread(&self.signals.thread));
         self.state = ProcessState::Terminated(exit_code);
+        self.signals.thread.row_ended.store(true, core::sync::atomic::Ordering::Release);
         self.exit_code = Some(exit_code);
         // An exited row's queued realtime signals are never delivered.
         self.signals.release_queued();
@@ -1162,6 +1169,7 @@ impl Process {
             return false;
         }
         self.reaped = Some((reaper, status));
+        self.signals.thread.row_reaped.store(true, core::sync::atomic::Ordering::Release);
         true
     }
 

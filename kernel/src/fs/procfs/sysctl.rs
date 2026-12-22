@@ -41,8 +41,10 @@ catalog! {
     Uuid => "/kernel/random/uuid",
     BootId => "/kernel/random/boot_id",
     Printk => "/kernel/printk",
+    CtrlAltDel => "/kernel/ctrl-alt-del",
     Fs => "/fs",
     NrOpen => "/fs/nr_open",
+    PipeMaxSize => "/fs/pipe-max-size",
     Net => "/net",
     Core => "/net/core",
     Somaxconn => "/net/core/somaxconn",
@@ -119,7 +121,11 @@ impl Sys {
     pub fn writable(self) -> bool {
         matches!(
             self,
-            Self::Hostname | Self::Domainname | Self::Printk | Self::PingGroupRange
+            Self::Hostname
+                | Self::Domainname
+                | Self::Printk
+                | Self::PingGroupRange
+                | Self::CtrlAltDel
         )
     }
 
@@ -208,6 +214,21 @@ impl Sys {
                     *slot = word.parse().map_err(|_| bad)?;
                 }
                 set_ping_groups(low, high).map_err(|errno| errno as u64)
+            }
+            Self::CtrlAltDel => {
+                // reboot(2) sets the same switch with CAD_ON and CAD_OFF.
+                require(Operation::Reboot)?;
+                if bytes == b"\n" && cursor.load(Ordering::Acquire) != 0 {
+                    return Ok(());
+                }
+                // proc_sys_kernel(5): one integer; above 0 restarts at once.
+                let value: i32 = core::str::from_utf8(bytes)
+                    .ok()
+                    .and_then(|text| text.trim_ascii().parse().ok())
+                    .ok_or(EINVAL as u64)?;
+                crate::syscall::reboot::set_ctrl_alt_del_restarts(value > 0);
+                cursor.fetch_add(bytes.len() as u64, Ordering::Release);
+                Ok(())
             }
             _ => Err(EROFS as u64),
         }

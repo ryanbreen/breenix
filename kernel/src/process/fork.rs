@@ -468,6 +468,7 @@ pub fn copy_process_state(parent_process: &Process, child_process: &mut Process)
     // its children's time start from 0.
     child_process.cred = parent_process.cred.clone();
     child_process.nice = parent_process.nice;
+    child_process.oom_score_adj = parent_process.oom_score_adj;
     child_process.signals.thread.usage.niced.store(child_process.nice > 0, core::sync::atomic::Ordering::Relaxed);
 
     // The scheduling policy (#1320). Under SCHED_RESET_ON_FORK the child
