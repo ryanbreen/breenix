@@ -3,6 +3,8 @@
 // descriptor while the write is pending, then records whether the open
 // description's write access, which counts in the file's writers (ETXTBSY,
 // docs/plans/e3-page-cache.md 10.3), was released before the write finished.
+extern crate alloc;
+
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -33,6 +35,9 @@ unsafe impl GlobalAlloc for Heap {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum SyscallResult { Ok(u64), Err(u64) }
+
+/// The written file's inode number.
+const NODE: u64 = 7;
 
 thread_local! {
     static TABLE: RefCell<Option<ipc::fd::FileDescriptor>> = const { RefCell::new(None) };
@@ -82,9 +87,17 @@ mod fs {
             }
         }
     }
+    // The arm checks the inode flags through attrs::inode_flags; the fixture
+    // uses only that part of the module.
+    #[allow(dead_code)]
+    #[path = ATTRS_PATH]
+    pub mod attrs;
     pub mod vfs {
-        pub struct VNode;
+        pub struct VNode { pub ino: u64 }
+        pub struct Attrs { pub flags: u32 }
         pub trait FileSystem {
+            fn inode_flags(&self) -> u32;
+            fn getattr(&self, ino: u64) -> Result<Attrs, super::errno::Errno>;
             fn write(&self, node: &VNode, req: WriteReq, input: &[u8]) -> Result<WriteResult, WriteError>;
         }
         pub mod file {
@@ -201,9 +214,19 @@ mod syscall {
 }
 
 /// A filesystem whose write first runs another thread's close(fd) of the last
-/// descriptor that shares the description.
+/// descriptor that shares the description. It stores inode flags, and the
+/// file's are 0, so the arm's flag check passes.
 struct ClosingBackend;
 impl fs::vfs::FileSystem for ClosingBackend {
+    fn inode_flags(&self) -> u32 {
+        fs::attrs::inode_flags::FIXED
+    }
+
+    fn getattr(&self, ino: u64) -> Result<fs::vfs::Attrs, fs::errno::Errno> {
+        assert_eq!(ino, NODE);
+        Ok(fs::vfs::Attrs { flags: 0 })
+    }
+
     fn write(
         &self, _: &fs::vfs::VNode, req: fs::vfs::WriteReq, input: &[u8],
     ) -> Result<fs::vfs::WriteResult, fs::vfs::WriteError> {
@@ -217,7 +240,7 @@ impl fs::vfs::FileSystem for ClosingBackend {
 
 #[test]
 fn a_close_during_pwrite_keeps_write_access_until_the_write_returns() {
-    let open = fs::vfs::file::OpenFile { fs: Arc::new(ClosingBackend), node: Arc::new(fs::vfs::VNode) };
+    let open = fs::vfs::file::OpenFile { fs: Arc::new(ClosingBackend), node: Arc::new(fs::vfs::VNode { ino: NODE }) };
     let entry = ipc::fd::FileDescriptor::new(ipc::FdKind::RegularFile(Arc::new(ipc::fd::RegularFile { open })));
     TABLE.with(|table| *table.borrow_mut() = Some(entry));
     let buffer = [0x5a_u8; 16];
@@ -236,7 +259,7 @@ fn pwrite_staging_oom_precedes_backend_io() {
     let write = |fail_at| {
         let open = fs::vfs::file::OpenFile {
             fs: Arc::new(ClosingBackend),
-            node: Arc::new(fs::vfs::VNode),
+            node: Arc::new(fs::vfs::VNode { ino: NODE }),
         };
         let entry = ipc::fd::FileDescriptor::new(ipc::FdKind::RegularFile(Arc::new(ipc::fd::RegularFile { open })));
         TABLE.with(|table| *table.borrow_mut() = Some(entry));

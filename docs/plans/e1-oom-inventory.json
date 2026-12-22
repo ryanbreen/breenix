@@ -311,6 +311,18 @@
    ]
   },
   {
+   "file": "kernel/src/console/font.rs",
+   "owner": "E1-19",
+   "error": "ENOMEM from the font load or mode change that resizes the console",
+   "rollback": "before the new layout is committed: the console keeps its font, size and screens",
+   "functions": [
+    "apply",
+    "buffer"
+   ],
+   "status": "converted",
+   "reason": "#3934: buffer reserves exactly len elements before resize fills them (the loaded font data, the typeface copy, and the ARM64 shadow); apply reserves the cols*rows cell snapshot with try_reserve_exact before resize blanks it."
+  },
+  {
    "file": "kernel/src/console/grid.rs",
    "owner": "E1-19",
    "error": "a counted drop, or the call's errno",
@@ -318,6 +330,18 @@
    "functions": [
     "Grid::resize_boot"
    ]
+  },
+  {
+   "file": "kernel/src/console/grid.rs",
+   "owner": "E1-19",
+   "error": "ENOMEM from the resize (a font load or mode change)",
+   "rollback": "before Resize::commit swaps any screen: every VT keeps its grid",
+   "functions": [
+    "Cells::blank",
+    "Resize::prepare"
+   ],
+   "status": "converted",
+   "reason": "#3945 and #3943: Cells::blank reserves exactly n cells before resize blanks them; prepare reserves one Replacement per present VT before the loop pushes them, and each Replacement's screens come from Cells::blank."
   },
   {
    "file": "kernel/src/console/keymap.rs",
@@ -541,6 +565,17 @@
    ]
   },
   {
+   "file": "kernel/src/drivers/usb_inventory.rs",
+   "owner": "E1-19",
+   "error": "none to a caller: a string that cannot be reserved is left out of the inventory (decode returns None)",
+   "rollback": "before the decoded string replaces the device's empty one",
+   "functions": [
+    "decode"
+   ],
+   "status": "converted",
+   "reason": "#3891: try_reserve of twice the descriptor's length bounds the UTF-8 output: each 2-byte UTF-16 unit decodes to at most 3 bytes, and a 4-byte surrogate pair to 4."
+  },
+  {
    "file": "kernel/src/drivers/virtio/block.rs",
    "owner": "E1-18",
    "error": "attach refusal at boot; slot waiter allocation can refuse a request before its first chain",
@@ -659,6 +694,17 @@
     "Dma::new",
     "start"
    ]
+  },
+  {
+   "file": "kernel/src/drivers/xhci/mod.rs",
+   "owner": "E1-19",
+   "error": "the enumeration fails (\"USB configuration inventory\"); the port is reset and retried only when the slot is reclaimed, the device is still connected, and the reset budget remains",
+   "rollback": "before the device joins the controller's device list",
+   "functions": [
+    "Controller::address_and_describe"
+   ],
+   "status": "converted",
+   "reason": "#3891: try_reserve(config.len()) secures the inventory's copy of the configuration descriptor before extend_from_slice."
   },
   {
    "file": "kernel/src/drivers/xhci/platform.rs",
@@ -1978,6 +2024,41 @@
    ]
   },
   {
+   "file": "kernel/src/fs/procfs/bus.rs",
+   "owner": "E1-20",
+   "error": "ENOMEM on a /proc/bus read or listing",
+   "rollback": "before the read consumes its source",
+   "functions": [
+    "list"
+   ],
+   "status": "converted",
+   "reason": "#3891: list reserves one slot before each pushed name, which render formats fallibly."
+  },
+  {
+   "file": "kernel/src/fs/procfs/bus.rs",
+   "owner": "E1-20",
+   "error": "ENOMEM on a /proc/bus/pci configuration read",
+   "rollback": "before the first configuration dword is read",
+   "functions": [
+    "Node::read"
+   ],
+   "site": "raw.extend_from_slice( &pci::pci_read_config_dword(bus, dev, func, offset as u8).to_le_bytes(), )",
+   "status": "converted",
+   "reason": "#3891: the Config arm reserves the 64- or 256-byte configuration header with try_reserve_exact before the per-dword extends, which then stay within it."
+  },
+  {
+   "file": "kernel/src/fs/procfs/bus.rs",
+   "owner": "E1-20",
+   "error": "ENOMEM on a /dev/bus/usb descriptor read",
+   "rollback": "before any descriptor bytes are returned",
+   "functions": [
+    "Node::read"
+   ],
+   "site": "raw.extend_from_slice(&device.raw)",
+   "status": "converted",
+   "reason": "The Descriptors(n) arm copies the device's cached descriptors into a fresh buffer on each read: try_reserve_exact(device.raw.len()) comes first, so a refusal returns ENOMEM before any bytes, and extend_from_slice then stays within the reservation."
+  },
+  {
    "file": "kernel/src/fs/procfs/holds.rs",
    "owner": "E1-20",
    "error": "ENOMEM on a read; logging does not allocate",
@@ -1999,6 +2080,19 @@
    ],
    "status": "converted",
    "reason": "The rows are reserved whole before the mapping lock's walk, and the report renders through Text."
+  },
+  {
+   "file": "kernel/src/fs/procfs/maps_render.rs",
+   "owner": "E1-20",
+   "error": "ENOMEM on a /proc/<pid>/maps or smaps read",
+   "rollback": "before the read consumes its source",
+   "functions": [
+    "Report::append",
+    "Report::pathname",
+    "Report::write_str"
+   ],
+   "status": "converted",
+   "reason": "#3896: Report::append reserves the bytes before extend_from_slice and fails with fmt::Error, which render turns into ENOMEM; pathname and write_str call only Report::append, which the scan reports by its collection-like name."
   },
   {
    "file": "kernel/src/fs/procfs/mod.rs",
@@ -2069,6 +2163,17 @@
    "reason": "The VFS mount-table owner supplies the fallible mounts_text snapshot and threads its error through the procfs caller under DEV-69."
   },
   {
+   "file": "kernel/src/fs/procfs/mod.rs",
+   "owner": "E1-20",
+   "error": "ENOMEM on the /proc/net listing",
+   "rollback": "before the read consumes its source",
+   "functions": [
+    "list_net_entries"
+   ],
+   "status": "converted",
+   "reason": "#3891: try_reserve_exact(2) secures the udp and unix slots before the two pushes, and copy_text copies each name fallibly."
+  },
+  {
    "file": "kernel/src/fs/procfs/net.rs",
    "owner": "E1-20",
    "error": "ENOMEM on a read; logging does not allocate",
@@ -2078,6 +2183,18 @@
     "list_entries"
    ],
    "status": "converted"
+  },
+  {
+   "file": "kernel/src/fs/procfs/socket_tables.rs",
+   "owner": "E1-20",
+   "error": "ENOMEM on a /proc/net/udp or /proc/net/unix read",
+   "rollback": "before the read consumes its source",
+   "functions": [
+    "copy_header",
+    "udp"
+   ],
+   "status": "converted",
+   "reason": "#3891: copy_header reserves the header before push_str; udp's append is Inet::append (net/socket_rows.rs), which reserves its 192-byte row (159 at most) before writing it."
   },
   {
    "file": "kernel/src/fs/procfs/status_memory.rs",
@@ -3792,6 +3909,17 @@
    ]
   },
   {
+   "file": "kernel/src/input/stream.rs",
+   "owner": "E1-19",
+   "error": "ENOMEM to the reader; its batches stay queued",
+   "rollback": "before any batch leaves the reader's queue",
+   "functions": [
+    "InputFile::read_at"
+   ],
+   "status": "converted",
+   "reason": "#4168 moved this from read_with_status: bytes and batches are reserved exactly (len, batch_count) before the batches are popped; a failed copy pushes them back to the front of a queue reserved for READER_EVENTS at open, which still counts them because events drops only after delivery."
+  },
+  {
    "file": "kernel/src/input/stream_batch.rs",
    "owner": "E1-19",
    "error": "ENOMEM from reserve_batch",
@@ -4747,6 +4875,17 @@
    "reason": "The first call that adds slots reserves the full N entries. Each later push is bounded by the target, which never exceeds N."
   },
   {
+   "file": "kernel/src/net/socket_rows.rs",
+   "owner": "E1-16",
+   "error": "ENOMEM on a /proc/net/unix read",
+   "rollback": "before the read consumes its source",
+   "functions": [
+    "unix_row"
+   ],
+   "status": "converted",
+   "reason": "#3891: the 112-byte prefix reservation holds the longest row prefix (81 bytes); out then reserves the prefix, the name, and its three separators before the extends and pushes."
+  },
+  {
    "file": "kernel/src/net/tcp.rs",
    "owner": "E1-16",
    "error": "ENOBUFS on send, a counted receive admission drop, or ENOMEM for setup and proc reads",
@@ -4995,6 +5134,17 @@
    "reason": "Runtime serial readers use the queue installed at boot."
   },
   {
+   "file": "kernel/src/serial.rs",
+   "owner": "E1-20",
+   "error": "no allocation: TxQueue::push stores into the fixed N-byte transmit ring",
+   "rollback": "nothing to undo: enqueue checks the room for the whole line first and refuses it whole",
+   "functions": [
+    "write_redirected::enqueue"
+   ],
+   "status": "converted",
+   "reason": "#3918: the scan's push here is serial_tx_queue::TxQueue::push, which writes into a fixed array and allocates nothing."
+  },
+  {
    "file": "kernel/src/serial/command.rs",
    "owner": "E1-20",
    "error": "Report allocation refusal on the serial console",
@@ -5116,6 +5266,18 @@
    "reason": "Socket::new reserves a release-queue slot for each live socket, so the drop's push fills reserved capacity. take_stash reserves the split part and put_back reserves both joins before the stash changes."
   },
   {
+   "file": "kernel/src/socket/object.rs",
+   "owner": "E1-16",
+   "error": "ENOMEM from socket() or socketpair(); ENOMEM on a /proc/net/unix read",
+   "rollback": "before the new socket is registered or returned; the read consumes nothing",
+   "functions": [
+    "Socket::new",
+    "unix_sockets"
+   ],
+   "status": "converted",
+   "reason": "#3891: Socket::new prunes dead entries and reserves one slot when the Unix registry is full before pushing the new socket's Weak; unix_sockets reserves exactly the registry's length before extend clones it."
+  },
+  {
    "file": "kernel/src/socket/tcp.rs",
    "owner": "E1-16",
    "error": "ENOMEM for receive staging",
@@ -5141,6 +5303,17 @@
    ],
    "status": "converted",
    "reason": "Each push, insert or extend follows a try_reserve of its exact need: the receive payload and queue slot (a counted drop), the receiver snapshot (a counted drop), the bind's held references and port slot, the cork growth and the receive copy. A refused send wait reports ENOBUFS."
+  },
+  {
+   "file": "kernel/src/socket/udp.rs",
+   "owner": "E1-16",
+   "error": "ENOMEM on a /proc/net/udp read",
+   "rollback": "before the read consumes its source",
+   "functions": [
+    "bound_sockets"
+   ],
+   "status": "converted",
+   "reason": "#3891: try_reserve_exact secures one Weak per bound port before extend clones them under the registry lock."
   },
   {
    "file": "kernel/src/socket/unix.rs",
@@ -6424,6 +6597,19 @@
    ],
    "status": "converted",
    "reason": "sort_staged reserves the order, sorted result, and optional slots to the batch length. The function drops its scratch and superseded edits; the caller owns the returned edits through the batch install or rollback."
+  },
+  {
+   "file": "kernel/src/fs/breenfs/ops.rs",
+   "owner": "E1-15",
+   "error": "ENOMEM",
+   "rollback": "before the xattr edit is staged; a getxattr or listxattr returns nothing",
+   "functions": [
+    "Files::apply_xattr",
+    "Files::xattr_list",
+    "Files::xattr_value"
+   ],
+   "status": "converted",
+   "reason": "#3948: xattr_value reserves each continuation part before appending it; xattr_list reserves a name and its NUL before extend_from_slice and push; apply_xattr reserves one record before its push, and format::copied copies the name and value fallibly."
   },
   {
    "file": "kernel/src/fs/breenfs/recover.rs",

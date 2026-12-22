@@ -61,13 +61,16 @@ fn the_request_keeps_its_open_description_through_publication() {
     let resolve = code(item(MMAP, "fn mapping_source("));
     assert_eq!(identifiers(&resolve, "descriptor").count(), 3);
     let resolve = compact(&resolve);
-    assert!(resolve.contains("letdescriptor=process.fd_table.get(fd).ok_or(bad_fd)?;"));
+    // get_io is the table's own entry, less O_PATH handles (#3845).
+    assert!(resolve.contains("letdescriptor=process.fd_table.get_io(fd).ok_or(bad_fd)?;"));
     assert!(resolve.ends_with(
         "letsource=file_mapping(&descriptor,length,prot,flags,offset)?;mark(3);Ok(MappingSource::Regular(source))}",
     ), "the regular source must come from the request's fd lookup");
 
     let file_mapping = code(item(MMAP, "fn file_mapping("));
-    assert_eq!(identifiers(&file_mapping, "descriptor").count(), 5);
+    // The parameter, its kind, readable, mount_flags (the noexec EPERM),
+    // writable, and open_description.
+    assert_eq!(identifiers(&file_mapping, "descriptor").count(), 6);
     assert_eq!(identifiers(&file_mapping, "_description").count(), 1);
     let file_mapping = compact(&file_mapping);
     assert!(file_mapping.starts_with("fnfile_mapping(descriptor:&FileDescriptor,"));
@@ -88,7 +91,9 @@ fn the_request_keeps_its_open_description_through_publication() {
     assert!(syscall.contains("ifletSome(file)=file{returnmatchmap_file(&file,"));
     let map_file = code(item(MMAP, "fn map_file("));
     assert!(compact(&map_file).starts_with("fnmap_file(source:&FileMapping,"));
-    assert_eq!(identifiers(&map_file, "_description").count(), 0);
+    // Its one use reads the description's O_NOATIME after publication (#3948).
+    assert_eq!(identifiers(&map_file, "_description").count(), 1);
+    assert!(compact(&map_file).contains("published?;ifsource._description.updates_atime(){"));
 }
 
 /// Where `name` appears in `source` as a whole identifier.
