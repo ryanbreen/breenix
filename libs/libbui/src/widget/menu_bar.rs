@@ -219,44 +219,18 @@ impl MenuBar {
         }
     }
 
-    /// Match a keyboard event against all enabled items' shortcuts.
-    ///
-    /// When `ctrl == true` the terminal may deliver control bytes (1-26) for
-    /// Ctrl+A…Ctrl+Z instead of the raw letter.  We normalise those back to
-    /// uppercase letters before comparing.
-    pub fn match_shortcut(
-        &self,
-        ascii: u8,
-        ctrl: bool,
-        shift: bool,
-        alt: bool,
-    ) -> Option<MenuAction> {
-        // Normalise Ctrl+letter control bytes.
-        let key = if ctrl && ascii >= 1 && ascii <= 26 {
-            ascii + b'A' - 1
-        } else if ascii >= b'a' && ascii <= b'z' {
-            ascii - 32
-        } else {
-            ascii
-        };
+    /// The enabled item whose shortcut `input` is (Command or Control as the primary key).
+    pub fn match_key(&self, input: &crate::KeyInput<'_>) -> Option<MenuAction> {
+        self.match_key_with(input, crate::shortcut::Primary::CommandOrControl)
+    }
 
-        for menu in &self.menus {
-            for item in &menu.items {
-                if !item.enabled || !item.shortcut.is_some() {
-                    continue;
-                }
-                let sc = &item.shortcut;
-                let sc_key = if sc.key >= b'a' && sc.key <= b'z' {
-                    sc.key - 32
-                } else {
-                    sc.key
-                };
-                if sc_key == key && sc.ctrl == ctrl && sc.shift == shift && sc.alt == alt {
-                    return Some(item.action);
-                }
-            }
-        }
-        None
+    /// The enabled item whose shortcut `input` is under `policy`.
+    pub fn match_key_with(&self, input: &crate::KeyInput<'_>, policy: crate::shortcut::Primary) -> Option<MenuAction> {
+        self.menus
+            .iter()
+            .flat_map(|menu| menu.items.iter())
+            .find(|item| item.enabled && !item.separator && item.shortcut.matches_with(input, policy))
+            .map(|item| item.action)
     }
 
     /// Process mouse input.  Call every frame.
