@@ -811,6 +811,10 @@ mod file_cache;
 mod worker_wakes;
 
 #[cfg(test)]
+#[path = "../../../../tools/breenfs-host-tests/src/storage_needs.rs"]
+mod storage_needs;
+
+#[cfg(test)]
 #[path = "../../../../tools/breenfs-host-tests/src/dirty_frames.rs"]
 mod dirty_frames;
 
@@ -2018,6 +2022,7 @@ impl Change {
             Self::Link { ino, dir, ref name, at } => Record::Link { ino, dir, name, at },
             Self::Remove { dir, ref name, directory, at } => Record::Remove { dir, name, directory, at },
             Self::Rename { from_dir, ref from, to_dir, ref to, at } => Record::Rename { from_dir, from, to_dir, to, at },
+            Self::Exchange { from_dir, ref from, to_dir, ref to, at } => Record::Exchange { from_dir, from, to_dir, to, at },
             Self::Trim { ino, size } => Record::Trim { ino, size },
             Self::TrimStep { ino } => Record::TrimStep { ino },
             Self::Xattr { ino, ref name, ref value, at } => Record::Xattr { ino, name, value: value.as_deref(), at },
@@ -2025,8 +2030,8 @@ impl Change {
         records.push(&record);
     }
 }
-/// Records per replay page: 15 × 272 bytes is one 4,080-byte heap block.
-const REPLAY_PAGE_RECORDS: usize = 15;
+/// Records per replay page: 14 × 288 bytes is one 4,032-byte heap block.
+const REPLAY_PAGE_RECORDS: usize = 14;
 const _: () = assert!(REPLAY_PAGE_RECORDS * core::mem::size_of::<Change>() <= 4096 - 8);
 /// What `replay_rounds` hands back at its swap: the hold that applied the
 /// last record, and the log's tail, the segments and N's front-end list,
@@ -2162,6 +2167,7 @@ enum Change {
     Link { ino: u64, dir: u64, name: Vec<u8>, at: Time },
     Remove { dir: u64, name: Vec<u8>, directory: bool, at: Time },
     Rename { from_dir: u64, from: Vec<u8>, to_dir: u64, to: Vec<u8>, at: Time },
+    Exchange { from_dir: u64, from: Vec<u8>, to_dir: u64, to: Vec<u8>, at: Time },
     Trim { ino: u64, size: u64 },
     // A batch of a pending trim, run before the file grows (DEV-97(3)).
     TrimStep { ino: u64 },
@@ -2219,6 +2225,7 @@ impl Change {
             Self::Remove { dir, ref name, directory: true, at } => files.rmdir(dir, name, at),
             Self::Remove { dir, ref name, directory: false, at } => files.unlink(dir, name, at),
             Self::Rename { from_dir, ref from, to_dir, ref to, at } => files.rename(from_dir, from, to_dir, to, at),
+            Self::Exchange { from_dir, ref from, to_dir, ref to, at } => files.exchange(from_dir, from, to_dir, to, at),
             Self::Trim { ino, size } => {
                 // The published view's extents decide nblocks, including N's.
                 // N's preparation may have run batches of an earlier trim;
@@ -3187,6 +3194,15 @@ impl<W: Wait + 'static> OpenFiles<W> {
         self.record(|| Change::Rename { from_dir, from: from_copy, to_dir, to: to_copy, at });
         Ok(())
     }
+    fn exchange(&mut self, from_dir: u64, from: &[u8], to_dir: u64, to: &[u8], at: Time)
+        -> Result<(), ops::Error> {
+        self.front_guard()?;
+        self.make_room(1)?;
+        let (from_copy, to_copy) = (self.copy(from)?, self.copy(to)?);
+        self.files.exchange(from_dir, from, to_dir, to, at)?;
+        self.record(|| Change::Exchange { from_dir, from: from_copy, to_dir, to: to_copy, at });
+        Ok(())
+    }
     fn xattr(&mut self, ino: u64, name: &[u8], value: Option<&[u8]>, at: Time) -> Result<(), ops::Error> {
         self.front_guard()?;
         self.make_room(1)?;
@@ -3195,6 +3211,15 @@ impl<W: Wait + 'static> OpenFiles<W> {
         self.files.apply_xattr(ino, name, value, at)?;
         self.record(|| Change::Xattr { ino, name: copy, value: value_copy, at });
         Ok(())
+    }
+    /// Replace `ino`'s inode flags and set its ctime (ioctl_iflags(2)). The
+    /// journal and N+1's replay carry it as an INODE record.
+    fn set_flags(&mut self, ino: u64, flags: u32, at: Time) -> Result<(), ops::Error> {
+        self.front_guard()?;
+        let mut inode = self.inode(ino)?;
+        inode.flags = flags;
+        inode.ctime = at;
+        self.put_inode(ino, inode)
     }
 }
 // The VNode pin queues its final release without mount locking or I/O.
@@ -7171,6 +7196,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                 return Err(Errno(EISDIR).into());
             }
             check(parent, victim, inode.uid)?;
+            crate::fs::attrs::inode_flags::may_change(inode.flags).map_err(Errno)?;
             // Match ext2's held-directory policy before testing emptiness.
             if directory && victim_kind == NodeKind::Directory {
                 state.path_cache.invalidate_name(dir, name, true);
@@ -7440,6 +7466,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             return Err(Errno(EISDIR));
         }
         check(parent, victim, inode.uid)?;
+        crate::fs::attrs::inode_flags::may_change(inode.flags).map_err(Errno)?;
         let open = state.files.inode_open(victim)
             || state.nodes.get(&victim).is_some_and(|entry| entry.vnode_count(None) != 0);
         if inode.nlink != 1 || open || state.files.pending_trim(victim).is_some() {
@@ -11704,6 +11731,19 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             state.observed(result)?.ok_or(Errno(ENXIO))
         }))
     }
+    fn map_extents(&self, node: &VNode, start: u64, limit: usize) -> Result<(u32, Vec<FileExtent>), Errno> {
+        self.check_node(node)?;
+        let ino = node.ino;
+        let runs = self.passes(&mut metadata(|_: &Self, state: &mut MountState<W>| {
+            let size = state.regular(ino)?.size;
+            let block = BLOCK_SIZE as u64;
+            let mapped = node.map.dirty_indexes(start / block, size.div_ceil(block));
+            let pages = MountState::<W>::merge_page_indexes(state.page_indexes(ino), mapped);
+            let result = state.files.mapping(ino, size, start, pages, limit);
+            state.observed(result)
+        }))?;
+        Ok((BLOCK_SIZE as u32, file_extents(runs)))
+    }
     /// E3-7 (docs/plans/e3-page-cache.md 7.1, 7.3): a writable mount reads
     /// through the file's cache, under its I/O lock and no mount lock while
     /// the pages are cached; a miss fills through `fill`. A read-only mount
@@ -11903,6 +11943,32 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             &inode_changes(attrs),
             now(),
         );
+        state.finish_metadata(&[ino], grant, result)
+    }
+    fn inode_flags(&self) -> u32 {
+        format::INODE_FLAGS_KNOWN
+    }
+    fn set_inode_flags(&self, ino: u64, expected: u32, flags: u32) -> Result<(), Errno> {
+        if flags & !format::INODE_FLAGS_KNOWN != 0 {
+            return Err(Errno(EINVAL));
+        }
+        let _mutation = i7::exception("mutation");
+        let _operation = self.inner.costs.span(CostOp::Setattr, CostPhase::Operation);
+        let lock = || self.mutation_admission_lock(CostOp::Setattr);
+        let (_exact, state) = self.exact_mutation_lock(CostOp::Setattr, lock)?;
+        if state.committer.is_none() {
+            return Err(Errno(EROFS));
+        }
+        let (mut state, grant) = self.reserve_with_pressure(CostOp::Setattr, state, lock, |state| {
+            state.writable()?;
+            if state.inode(ino)?.flags != expected {
+                return Err(Errno(EAGAIN).into());
+            }
+            state.root_change(ino, &self.inner.root_frozen)?;
+            Ok(state.reserve_metadata(&[ino], 1, false, false, Operation::Allocate)?)
+        })?;
+        let _edit = self.inner.costs.span(CostOp::Setattr, CostPhase::Edit);
+        let result = state.files.set_flags(ino, flags, now());
         state.finish_metadata(&[ino], grant, result)
     }
     fn create(&self, dir: u64, name: &[u8], node: NewNode<'_>) -> Result<u64, Errno> {
@@ -12157,10 +12223,8 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         if state.files.tag(from_dir) != state.files.tag(to_dir) {
             return Err(Errno(EXDEV));
         }
+        let exchange = mode == RenameMode::Exchange;
         let (mut state, (grant, objects, replaced, pin)) = self.reserve_with_pressure(CostOp::Rename, state, || self.mutation_admission_lock(CostOp::Rename), |state| {
-            if mode == RenameMode::Exchange {
-                return Err(Errno(EINVAL).into());
-            }
             let parent = state.directory(from_dir)?;
             let dest_parent = state.directory(to_dir)?;
             let result = state.files.lookup(from_dir, from);
@@ -12171,6 +12235,10 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
                 Err(ops::Error::ENOENT) => None,
                 Err(e) => return state.observed(Err(e)).map_err(Into::into),
             };
+            // renameat2(2): RENAME_EXCHANGE needs both names.
+            if exchange && dest.is_none() {
+                return Err(Errno(ENOENT).into());
+            }
             check(parent, dest_parent, source, dest)?;
             if mode == RenameMode::NoReplace && dest.is_some() {
                 return Err(Errno(EEXIST).into());
@@ -12180,6 +12248,11 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             objects.extend_from_slice(&[from_dir, to_dir, source.ino]);
             if let Some(dest) = dest { objects.push(dest.ino); }
             state.root_change(from_dir, &self.inner.root_frozen)?;
+            if exchange {
+                // Two removals and two additions; neither inode loses a link.
+                let grant = state.reserve_metadata(&objects, 16, false, false, Operation::Allocate)?;
+                return Ok((Some(grant), objects, None, None));
+            }
             let pin = if let Some(dest) = dest.filter(|dest| {
                 state.overlay.is_some() && dest.ino != source.ino && dest.nlink == 1
             }) {
@@ -12206,7 +12279,11 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         state.path_cache.invalidate_name(to_dir, to, true);
         match grant {
             Some(grant) => {
-                let result = state.files.rename(from_dir, from, to_dir, to, now());
+                let result = if exchange {
+                    state.files.exchange(from_dir, from, to_dir, to, now())
+                } else {
+                    state.files.rename(from_dir, from, to_dir, to, now())
+                };
                 state.finish_metadata(&objects, grant, result)?;
             }
             None => state.edited(&objects, Ok(()))?,
@@ -12730,6 +12807,15 @@ impl<W: Wait + 'static> FileSystem for GenerationView<W> {
             files.seek_region(ino, size, start, data, core::iter::empty())
         })?.ok_or(Errno(ENXIO))
     }
+    fn map_extents(&self, node: &VNode, start: u64, limit: usize) -> Result<(u32, Vec<FileExtent>), Errno> {
+        self.check_node(node)?;
+        let ino = node.ino;
+        let runs = self.read_files(|files| {
+            let size = files.inode(ino)?.size;
+            files.mapping(ino, size, start, core::iter::empty(), limit)
+        })?;
+        Ok((BLOCK_SIZE as u32, file_extents(runs)))
+    }
     fn getattr(&self, ino: u64) -> Result<NodeAttrs, Errno> {
         let inode = self.read_files(|files| Ok(files.inode(ino)?))?;
         attributes(ino, inode)
@@ -12827,6 +12913,12 @@ impl<W: Wait + 'static> FileSystem for GenerationView<W> {
         }).map_err(|_| Errno(ENOMEM))?)
     }
     fn setattr(&self, _: u64, _: SetAttr) -> Result<(), Errno> {
+        Err(Errno(EROFS))
+    }
+    fn inode_flags(&self) -> u32 {
+        format::INODE_FLAGS_KNOWN
+    }
+    fn set_inode_flags(&self, _: u64, _: u32, _: u32) -> Result<(), Errno> {
         Err(Errno(EROFS))
     }
     fn create(&self, _: u64, _: &[u8], _: NewNode<'_>) -> Result<u64, Errno> {
@@ -13216,7 +13308,11 @@ fn attributes(ino: u64, i: Inode) -> Result<NodeAttrs, Errno> {
             ctime: stamp(i.ctime),
             btime: Some(stamp(i.btime)),
         },
+        flags: i.flags,
     })
+}
+fn file_extents(runs: Vec<(u64, Option<u64>, u64)>) -> Vec<FileExtent> {
+    runs.into_iter().map(|(logical, physical, length)| FileExtent { logical, physical, length }).collect()
 }
 fn stamp(t: Time) -> Timestamp {
     Timestamp {

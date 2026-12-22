@@ -2827,6 +2827,19 @@ pub fn sys_fcntl(fd: u64, cmd: u64, arg: u64) -> SyscallResult {
             None => return SyscallResult::Err(9),
         };
         drop(manager_guard);
+        // fcntl(2): EPERM clearing O_APPEND on an append-only file (ioctl_iflags(2)).
+        use crate::ipc::fd::status_flags::O_APPEND;
+        if let crate::ipc::fd::FdKind::RegularFile(file) = &entry.kind {
+            if entry.status_flags() & O_APPEND != 0 && arg as u32 & O_APPEND == 0 {
+                match file.open.fs.getattr(file.inode_num) {
+                    Ok(attrs) if attrs.flags & crate::fs::attrs::inode_flags::APPEND != 0 => {
+                        return SyscallResult::Err(super::errno::EPERM as u64);
+                    }
+                    Ok(_) => {}
+                    Err(error) => return SyscallResult::Err(error.into()),
+                }
+            }
+        }
         let mut update = || entry.set_status_flags(arg as u32);
         if let crate::ipc::fd::FdKind::Ipc(file) = &entry.kind {
             file.update_status_flags(&mut update);

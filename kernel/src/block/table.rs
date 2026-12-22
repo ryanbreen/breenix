@@ -26,8 +26,25 @@ pub struct Entry {
 pub enum Error {
     Unreadable,
     NoMemory,
-    /// The table is not replaced while a partition it names is in use.
+    /// The table is not replaced while a partition it names is in use. A
+    /// BLKPG change is refused so too, and when it would take a number or
+    /// sectors another partition has.
     Busy,
+    /// A BLKPG change names a partition the table does not have.
+    Missing,
+    /// A BLKPG change's partition has no sectors, or is not on the disk.
+    Invalid,
+}
+
+/// The three BLKPG operations (ioctl_list(2); partx(8), addpart(8), delpart(8)
+/// and resizepart(8) describe them). Each changes only the kernel's copy of
+/// the table, which names the nodes; the disk is not written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Change {
+    Add(Entry),
+    Delete(u8),
+    /// The new size; `first` must be where the partition starts already.
+    Resize(Entry),
 }
 
 /// Read the table. A disk with no table, or a damaged one, has no partitions.
@@ -165,6 +182,69 @@ pub fn read_again(disk: &dyn BlockDevice) -> Result<(), Error> {
     let previous = known.map(|(_, known)| core::mem::replace(known, table));
     drop(tables);
     drop(previous);
+    Ok(())
+}
+
+/// BLKPG: change the partitions the nodes name. A partition that is mounted
+/// or open for writing is neither deleted nor resized; one claimed while this
+/// runs finds the changed table (`claims::find_claimed`), as for `read_again`.
+/// An open for reading keeps the sectors it has, as after BLKRRPART.
+pub fn change(disk: &dyn BlockDevice, change: Change) -> Result<(), Error> {
+    known(disk)?;
+    let mut tables = TABLES.lock();
+    let identity = disk.identity();
+    let (_, table) = tables.iter_mut().find(|(known, _)| *known == identity).ok_or(Error::Unreadable)?;
+    let mut entries = Vec::new();
+    entries.try_reserve_exact(table.len() + 1).map_err(|_| Error::NoMemory)?;
+    entries.extend_from_slice(table);
+    let number = match change {
+        Change::Add(entry) | Change::Resize(entry) => entry.number,
+        Change::Delete(number) => number,
+    };
+    let at = entries.iter().position(|entry| entry.number == number);
+    let in_use = |entry: &Entry| {
+        claims::in_use(claims::Extent { disk: identity, first: entry.first, sectors: entry.sectors })
+    };
+    match (change, at) {
+        (Change::Add(entry), None) => {
+            fits(disk, &entry)?;
+            entries.push(entry);
+        }
+        (Change::Add(_), Some(_)) => return Err(Error::Busy),
+        (Change::Delete(_) | Change::Resize(_), None) => return Err(Error::Missing),
+        (Change::Delete(_), Some(at)) => {
+            if in_use(&entries[at]) {
+                return Err(Error::Busy);
+            }
+            entries.remove(at);
+        }
+        (Change::Resize(entry), Some(at)) => {
+            if entry.first != entries[at].first {
+                return Err(Error::Invalid);
+            }
+            fits(disk, &entry)?;
+            if in_use(&entries[at]) {
+                return Err(Error::Busy);
+            }
+            entries[at] = entry;
+        }
+    }
+    if overlap(&entries) {
+        return Err(Error::Busy);
+    }
+    entries.sort_unstable_by_key(|entry| entry.number);
+    let previous = core::mem::replace(table, Arc::try_new(entries).map_err(|_| Error::NoMemory)?);
+    drop(tables);
+    drop(previous);
+    Ok(())
+}
+
+/// A partition numbered as the device numbers allow, with sectors on the disk.
+fn fits(disk: &dyn BlockDevice, entry: &Entry) -> Result<(), Error> {
+    let end = entry.first.checked_add(entry.sectors).ok_or(Error::Invalid)?;
+    if entry.number == 0 || entry.sectors == 0 || end > disk.num_blocks() {
+        return Err(Error::Invalid);
+    }
     Ok(())
 }
 
@@ -405,6 +485,40 @@ mod tests {
             record(&mut bytes, 1, status, kind, first, sectors);
             assert_eq!(read(&disk(bytes)), Ok(vec![]), "{status:#x} {kind:#x} {first} {sectors}");
         }
+    }
+
+    #[test]
+    fn blkpg_changes_only_the_kernels_copy_of_the_table() {
+        let changing = disk(gpt::tests::disk(400, &[part(PLAIN, 1, 100, 199)]));
+        let on_disk = changing.bytes.lock().clone();
+        let entry = |number, first, sectors| Entry { number, first, sectors };
+        // Number 1 is taken, 150 overlaps it, and 390 + 20 is past the disk.
+        assert_eq!(change(&changing, Change::Add(entry(1, 300, 10))), Err(Error::Busy));
+        assert_eq!(change(&changing, Change::Add(entry(2, 150, 100))), Err(Error::Busy));
+        assert_eq!(change(&changing, Change::Add(entry(2, 390, 20))), Err(Error::Invalid));
+        assert_eq!(change(&changing, Change::Add(entry(0, 300, 10))), Err(Error::Invalid));
+        assert_eq!(change(&changing, Change::Add(entry(2, 300, 0))), Err(Error::Invalid));
+        change(&changing, Change::Add(entry(7, 300, 10))).unwrap();
+        assert_eq!(known(&changing).unwrap().as_slice(), &[entry(1, 100, 100), entry(7, 300, 10)]);
+        // A resize keeps the start, and does not reach another partition.
+        assert_eq!(change(&changing, Change::Resize(entry(7, 301, 10))), Err(Error::Invalid));
+        assert_eq!(change(&changing, Change::Resize(entry(1, 100, 201))), Err(Error::Busy));
+        assert_eq!(change(&changing, Change::Resize(entry(3, 300, 10))), Err(Error::Missing));
+        change(&changing, Change::Resize(entry(7, 300, 50))).unwrap();
+        assert_eq!(known(&changing).unwrap()[1], entry(7, 300, 50));
+        // A partition in use is neither deleted nor resized.
+        let claim = Claim::writer(Extent { disk: changing.identity(), first: 300, sectors: 50 }).unwrap();
+        assert_eq!(change(&changing, Change::Delete(7)), Err(Error::Busy));
+        assert_eq!(change(&changing, Change::Resize(entry(7, 300, 60))), Err(Error::Busy));
+        drop(claim);
+        change(&changing, Change::Delete(7)).unwrap();
+        assert_eq!(change(&changing, Change::Delete(7)), Err(Error::Missing));
+        assert_eq!(known(&changing).unwrap().as_slice(), &[entry(1, 100, 100)]);
+        // The disk itself was never written, and BLKRRPART reads it again.
+        assert_eq!(*changing.bytes.lock(), on_disk);
+        change(&changing, Change::Add(entry(2, 300, 10))).unwrap();
+        read_again(&changing).unwrap();
+        assert_eq!(known(&changing).unwrap().as_slice(), &[entry(1, 100, 100)]);
     }
 
     #[test]

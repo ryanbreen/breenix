@@ -151,6 +151,12 @@ impl BlockDevice for Partition {
         self.disk.max_started_write_bytes()
     }
 
+    fn discard(&self, start: u64, count: u64) -> Result<(), BlockError> {
+        let count = usize::try_from(count).map_err(|_| BlockError::OutOfBounds)?;
+        let at = self.span(start, count)?;
+        self.disk.discard(at, count as u64)
+    }
+
     fn block_size(&self) -> usize {
         self.disk.block_size()
     }

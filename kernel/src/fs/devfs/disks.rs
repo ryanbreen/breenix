@@ -81,7 +81,7 @@ mod hardware {
     use crate::block::{claims::{self, Claim, Extent, Refused}, partition::Partition, read_only, stats, table, BlockDevice};
     use crate::fs::devfs::DeviceNode;
     use crate::sync::SpinLock;
-    use crate::syscall::errno::{EBUSY, EIO, ENOMEM, ENXIO};
+    use crate::syscall::errno::{EBUSY, EINVAL, EIO, ENOMEM, ENXIO};
     use alloc::boxed::Box;
     use alloc::vec::Vec;
 
@@ -245,14 +245,24 @@ mod hardware {
         table::read_again(disk).map_err(table_errno)
     }
 
+    /// BLKPG on the whole disk `disk`.
+    pub fn change_table(disk: &dyn BlockDevice, change: table::Change) -> Result<(), u64> {
+        table::change(disk, change).map_err(table_errno)
+    }
+
     pub fn table_errno(error: table::Error) -> u64 {
         match error {
             table::Error::NoMemory => ENOMEM as u64,
             table::Error::Unreadable => EIO as u64,
             table::Error::Busy => EBUSY as u64,
+            table::Error::Missing => ENXIO as u64,
+            table::Error::Invalid => EINVAL as u64,
         }
     }
 }
 
 #[cfg(not(test))]
-pub use hardware::{claimed, device, holds_install, list, lookup, lookup_by_inode, mark_read_only, read_table_again, table_errno};
+pub use hardware::{
+    change_table, claimed, device, holds_install, list, lookup, lookup_by_inode, mark_read_only, read_table_again,
+    table_errno,
+};

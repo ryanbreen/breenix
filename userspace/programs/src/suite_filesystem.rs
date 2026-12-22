@@ -3,6 +3,7 @@ mod breenfs_journal_flushes;
 mod cache_reread;
 mod filesystem_read;
 mod archive_metadata;
+mod storage_needs;
 mod filesystem_checksum;
 mod filesystem_enospc;
 mod filesystem_power_cut;
@@ -80,6 +81,12 @@ static SUITE: Suite = suite("filesystem", "Copy-on-write filesystem", &[
         case("xattr-root", "Root can manage extended attributes through paths, links, and descriptors", archive_metadata::root),
         case("xattr-user", "Non-root extended attributes enforce namespaces and file permissions", archive_metadata::user),
         case("noatime", "Only the owner or a privileged caller can suppress read timestamps", archive_metadata::noatime),
+        case("iflags-immutable", "An immutable file or directory refuses every change, root's included", storage_needs::immutable),
+        case("iflags-append", "An append-only file only grows, and an append-only directory loses no names", storage_needs::append),
+        case("fiemap", "FIEMAP reports stored runs and holes, and FIBMAP a block, to root", storage_needs::fiemap),
+        case("fitrim", "FITRIM is EOPNOTSUPP to root and BLKDISCARD needs a node open for writing", storage_needs::fitrim),
+        case("blkpg", "BLKPG adds, resizes, and deletes a partition in the kernel's copy of a GPT table", storage_needs::blkpg_partition),
+        case("rename-exchange", "RENAME_EXCHANGE swaps two names in one step, across directories and kinds", storage_needs::rename_exchange),
     ]),
 ]);
 

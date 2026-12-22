@@ -130,6 +130,12 @@ pub trait BlockDevice: Send + Sync {
     /// when it writes synchronously (the default), so a caller keeps its own
     /// windowed writes instead of splitting them into started chains.
     fn max_started_write_bytes(&self) -> usize { 0 }
+
+    /// Mirrors kernel/src/block/mod.rs: no driver discards yet.
+    fn discard(&self, start: u64, count: u64) -> Result<(), BlockError> {
+        let _ = (start, count);
+        Err(BlockError::Unsupported)
+    }
 }
 
 /// Errors that can occur during block device operations
@@ -151,6 +157,8 @@ pub enum BlockError {
     Timeout,
     /// Deferred allocation metadata could not be published; inode links must not be published.
     MetadataPublishFailed,
+    /// The device does not do this kind of request.
+    Unsupported,
 }
 
 impl fmt::Display for BlockError {
@@ -165,6 +173,7 @@ impl fmt::Display for BlockError {
             BlockError::DeviceNotReady => write!(f, "device not ready"),
             BlockError::Timeout => write!(f, "operation timed out"),
             BlockError::MetadataPublishFailed => write!(f, "allocation metadata publication failed"),
+            BlockError::Unsupported => write!(f, "request not supported by the device"),
         }
     }
 }

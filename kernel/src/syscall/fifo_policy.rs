@@ -40,6 +40,19 @@ pub(crate) fn check_parent_access(
         cred.egid
     })
 }
+/// `check_parent_access` for an entry added to or, with `owner`, removed
+/// from `parent`, then the directory's inode flags: an immutable directory
+/// takes no entry and loses none, an append-only one loses none
+/// (ioctl_iflags(2); unlink(2), rename(2) and mkdir(2), EPERM).
+pub(crate) fn check_parent_edit(
+    parent: &crate::fs::vfs::NodeAttrs,
+    cred: &Credentials,
+    owner: Option<u32>,
+) -> Result<u32, u64> {
+    let gid = check_parent_access(parent.attrs, parent.nlink, cred, owner)?;
+    crate::fs::attrs::inode_flags::may_edit_entries(parent.flags, owner.is_some()).map_err(|e| e as u64)?;
+    Ok(gid)
+}
 pub(crate) fn creation_mode(mode: u32, cred: &Credentials, gid: u32, inherit_setgid: bool) -> u16 {
     let mut bits = (mode & 0o7777 & !cred.umask) as u16;
     if cred.euid != 0 && !cred.in_group(gid) {

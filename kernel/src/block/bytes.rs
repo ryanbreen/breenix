@@ -28,6 +28,20 @@ pub fn size(device: &dyn BlockDevice) -> u64 {
     device.num_blocks().saturating_mul(device.block_size() as u64)
 }
 
+/// The device's whole sectors `length` bytes from `offset` cover, as its first
+/// sector and how many: none for a range of no sectors, one that starts or
+/// ends inside a sector, or one past the device's end. blkdiscard(8) has its
+/// offset and length aligned to the sector size; BLKPG's start and length are
+/// bytes too.
+pub fn sectors(device: &dyn BlockDevice, offset: u64, length: u64) -> Option<(u64, u64)> {
+    let sector = device.block_size() as u64;
+    let end = offset.checked_add(length)?;
+    if length == 0 || offset % sector != 0 || length % sector != 0 || end > size(device) {
+        return None;
+    }
+    Some((offset / sector, length / sector))
+}
+
 fn buffer(len: usize) -> Result<Vec<u8>, Error> {
     let mut bytes = Vec::new();
     bytes.try_reserve_exact(len).map_err(|_| Error::NoMemory)?;
@@ -168,6 +182,17 @@ mod tests {
         for offset in [end, end + 1, u64::MAX] {
             assert_eq!(write(&disk, offset, &[9]), Err(Error::NoSpace));
             assert_eq!(write(&disk, offset, &[]), Ok(0));
+        }
+    }
+
+    #[test]
+    fn a_byte_range_names_whole_sectors_of_the_device_or_none() {
+        let disk = disk(512, 8);
+        assert_eq!(sectors(&disk, 1024, 2048), Some((2, 4)));
+        assert_eq!(sectors(&disk, 0, 8 * 512), Some((0, 8)));
+        // Part of a sector, past the end, or no sectors at all.
+        for (offset, length) in [(1, 512), (512, 511), (4096, 512), (3584, 1024), (0, 0), (u64::MAX - 511, 512)] {
+            assert_eq!(sectors(&disk, offset, length), None, "{offset} {length}");
         }
     }
 

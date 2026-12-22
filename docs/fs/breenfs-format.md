@@ -101,7 +101,8 @@ Inode (128)                            Directory record (10 + n)
  56  8 created_generation               12 4 extent_offset (blocks into it)
  64 12 atime (i64 s, u32 ns)            16 4 num_blocks (>= 1)
  76 12 mtime     88 12 ctime            20 4 flags = 0
-100 12 btime    112 16 zero
+100 12 btime    112 4 flags (0x10 immutable, 0x20 append, 0x40 nodump)
+116 12 zero
 ```
 
 The root directory is inode 2; other inode numbers start at 16 and are not reused within a root. Directories store
@@ -312,7 +313,7 @@ The following tables specify field offsets within each structure or item payload
 | 56 | 8 | total_blocks |
 | 64 | 8 | compat |
 | 72 | 8 | ro_compat: TRIM = bit 0 |
-| 80 | 8 | incompat: BASE = bit 0 |
+| 80 | 8 | incompat: BASE = bit 0, JOURNAL = bit 1, INODE_FLAGS = bit 2 (a checkpoint stored an inode with flags; it stays set) |
 | 88 | 24 | space_root BlockPtr |
 | 112 | 8 | free_blocks |
 | 120 | 8 | global_reserve |
@@ -384,7 +385,8 @@ The following tables specify field offsets within each structure or item payload
 | 76 | 12 | mtime |
 | 88 | 12 | ctime |
 | 100 | 12 | btime |
-| 112 | 16 | zero | <!-- claim-lint:ok: Normative format requirement; docs/fs/breenfs-design.md sections 2–3. -->
+| 112 | 4 | flags: FS_IMMUTABLE_FL 0x10, FS_APPEND_FL 0x20, FS_NODUMP_FL 0x40 (ioctl_iflags(2)); other bits are refused; nonzero needs incompat INODE_FLAGS |
+| 116 | 12 | zero | <!-- claim-lint:ok: Normative format requirement; docs/fs/breenfs-design.md sections 2–3. -->
 
 DIR_ENTRY payloads consist of consecutive directory records; DIR_INDEX contains exactly one. A directory record has:
 
