@@ -1,6 +1,9 @@
 //! Drive the actual syscall arms with a controllable host backend and wait queue.
 use std::{fs, path::PathBuf, process::Command};
 
+mod kernel_source;
+use kernel_source::item;
+
 const HANDLERS: &str = include_str!("../../../kernel/src/syscall/handlers.rs");
 const FS: &str = include_str!("../../../kernel/src/syscall/fs.rs");
 const FD: &str = include_str!("../../../kernel/src/ipc/fd.rs");
@@ -31,6 +34,11 @@ fn run_fixture(kind: &str, filter: Option<&str>) {
         "breenix-shared-offset-{}-{kind}",
         std::process::id()
     ));
+    // A failed run keeps its directory for inspection; a later run that gets
+    // the same process ID starts over in it.
+    if temporary.exists() {
+        fs::remove_dir_all(&temporary).unwrap();
+    }
     fs::create_dir(&temporary).unwrap();
 
     let variant = FD
@@ -80,6 +88,7 @@ fn run_fixture(kind: &str, filter: Option<&str>) {
             "READAHEAD_PATH",
             &format!("{:?}", kernel.join("memory/readahead.rs")),
         )
+        .replace("ATTRS_PATH", &format!("{:?}", kernel.join("fs/attrs.rs")))
         .replace(
             "// REGULAR_FILE",
             &format!(
@@ -92,27 +101,16 @@ fn run_fixture(kind: &str, filter: Option<&str>) {
         .replace("// READ_ARM", read)
         .replace(
             "// FILE_HANDLERS",
-            &format!(
-                "pub(super) fn write_regular_file{}\npub(super) fn read_positional_file{}\npub(super) fn write_positional_file{}",
-                between(HANDLERS, "pub(super) fn write_regular_file", "/// Helper function to write"),
-                between(
-                    HANDLERS,
-                    "pub(super) fn read_positional_file",
-                    "/// pwrite64"
-                ),
-                HANDLERS
-                    .split_once("pub(super) fn write_positional_file")
-                    .unwrap()
-                    .1,
-            ),
+            &[
+                "write_regular_file",
+                "read_positional_file",
+                "may_write_contents",
+                "write_positional_file",
+            ]
+            .map(|name| item(HANDLERS, name))
+            .join("\n"),
         )
-        .replace(
-            "// LSEEK",
-            &format!(
-                "pub fn sys_lseek{}",
-                between(FS, "pub fn sys_lseek", "/// sys_fstat")
-            ),
-        );
+        .replace("// LSEEK", item(FS, "sys_lseek"));
     let source = temporary.join("fixture.rs");
     let binary = temporary.join("fixture");
     fs::write(&source, fixture).unwrap();
