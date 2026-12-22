@@ -50,6 +50,9 @@ pub fn is_local_addr(addr: [u8; 4]) -> bool {
 pub(crate) fn learn_path_mtu(_: [u8; 4], _: u16, _: u16) -> Option<u16> {
     None
 }
+pub(crate) fn lower_path_mtu(_: [u8; 4], _: u16) -> Option<u16> {
+    None
+}
 fn learned_path_mtu(_: [u8; 4]) -> Option<u16> {
     None
 }

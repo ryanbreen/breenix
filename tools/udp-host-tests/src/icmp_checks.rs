@@ -370,21 +370,32 @@ fn queued_errors_are_bounded_and_go_with_the_option() {
 }
 
 /// A Datagram Too Big report about a TCP segment, once the connection accepts
-/// it, lowers the path MTU IP_MTU reads (IP_MTU(2const)) though this check
-/// sends no UDP datagram to that destination; after a report the connection
-/// refuses, the path MTU stays the link's 1500. The destinations are this
-/// check's own, so other checks' estimates stay as they were.
+/// it, lowers the path MTU IP_MTU reads (IP_MTU(2const)) to the size that
+/// connection now sends, though this check sends no UDP datagram to that
+/// destination; after a report no connection accepts, the path MTU stays the
+/// link's 1500. The short segment is the boundary: its 508-byte next hop is
+/// below TCP's 552-byte floor, so the accepted size equals the quoted length.
+/// The destinations are this check's own, so other checks' estimates stay as
+/// they were.
 #[test]
 fn an_accepted_tcp_report_sets_the_path_mtu() {
     let _serial = serial();
-    let accepts = &net::tcp::ACCEPTS_MTU;
-    for (dst, accepted, mtu) in [([198, 51, 100, 7], false, 1500), ([198, 51, 100, 8], true, 1400)] {
-        accepts.store(accepted, core::sync::atomic::Ordering::Relaxed);
-        // A full-sized segment with Don't Fragment, as TCP sends; the router
-        // returns its IP header and first 8 bytes (RFC 792).
-        let segment = Ipv4Packet::try_build(HOST, dst, net::ipv4::PROTOCOL_TCP, 64, &[0; 1480]).unwrap();
-        arrive(ROUTER, HOST, PROTOCOL_ICMP, &message(3, 4, 0, 1400, &segment[..28]));
-        assert_eq!(net::path_mtu(dst, net::pmtu::WANT), mtu, "accepted: {accepted}");
+    // (destination, connection as (MSS, first unacked, in flight), segment
+    // data bytes, next-hop MTU, IP_MTU afterwards)
+    let cases = [
+        ([198, 51, 100, 7], None, 1460, 1400, 1500),
+        ([198, 51, 100, 8], Some((1460, 0, 1460)), 1460, 1400, 1400),
+        ([198, 51, 100, 9], Some((1460, 0, 512)), 512, 508, 552),
+    ];
+    for (dst, connection, data, next_hop, mtu) in cases {
+        *net::tcp::CONNECTION.lock().unwrap() = connection;
+        // A segment with Don't Fragment, as TCP sends, its sequence the first
+        // unacknowledged (0); the router returns its IP header and first 8
+        // bytes (RFC 792).
+        let tcp = vec![0; 20 + data];
+        let segment = Ipv4Packet::try_build(HOST, dst, net::ipv4::PROTOCOL_TCP, 64, &tcp).unwrap();
+        arrive(ROUTER, HOST, PROTOCOL_ICMP, &message(3, 4, 0, next_hop, &segment[..28]));
+        assert_eq!(net::path_mtu(dst, net::pmtu::WANT), mtu, "connection: {connection:?}");
     }
-    accepts.store(false, core::sync::atomic::Ordering::Relaxed);
+    *net::tcp::CONNECTION.lock().unwrap() = None;
 }

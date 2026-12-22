@@ -112,7 +112,19 @@ impl Table {
         } else {
             next_hop_mtu
         };
-        if mtu < MIN_MTU || mtu >= quoted_len {
+        if mtu >= quoted_len {
+            return None;
+        }
+        self.lower(dst, mtu, now)
+    }
+
+    /// Lower the estimate for `dst` to `mtu`, a size a caller already took
+    /// from a report it checked: a TCP connection that accepted a reduction
+    /// sizes for at least 552 bytes, which may equal the length of the
+    /// segment the report quotes. Returns the new estimate when it fell. An
+    /// `mtu` that would raise the estimate or is below 68 leaves it as it was.
+    pub fn lower(&mut self, dst: [u8; 4], mtu: u16, now: u64) -> Option<u16> {
+        if mtu < MIN_MTU {
             return None;
         }
         let now = now.max(1);

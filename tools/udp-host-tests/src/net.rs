@@ -80,12 +80,16 @@ pub mod tcp {
         unreachable!()
     }
 
-    /// Whether the connection a TCP report quotes accepts its reduction (the
-    /// kernel's checks the quoted data is in flight; tcp-host-tests cover it).
-    pub static ACCEPTS_MTU: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+    /// The connection a TCP report quotes, as (MSS, first unacknowledged
+    /// sequence, bytes in flight), if one matches. Whether it
+    /// accepts the report is the kernel's own decision (`smaller_mss`).
+    pub static CONNECTION: std::sync::Mutex<Option<(u16, u32, usize)>> = std::sync::Mutex::new(None);
 
-    pub(crate) fn handle_path_mtu(_: super::icmp::TcpMtuQuote) -> bool {
-        ACCEPTS_MTU.load(core::sync::atomic::Ordering::Relaxed)
+    pub(crate) fn handle_path_mtu(quote: super::icmp::TcpMtuQuote) -> bool {
+        CONNECTION
+            .lock()
+            .unwrap()
+            .is_some_and(|(mss, unacked, outstanding)| quote.smaller_mss(mss, unacked, outstanding).is_some())
     }
 }
 /// No DHCP exchange runs here. The kernel's client claims a datagram only while
@@ -112,6 +116,9 @@ pub fn ip_output(src: [u8; 4], dst: [u8; 4], protocol: u8, ttl: u8, data: &[u8])
 static PATH_MTU: std::sync::Mutex<pmtu::Table> = std::sync::Mutex::new(pmtu::Table::new());
 pub(crate) fn learn_path_mtu(dst: [u8; 4], quoted_len: u16, next_hop_mtu: u16) -> Option<u16> {
     PATH_MTU.lock().unwrap().learn(dst, quoted_len, next_hop_mtu, 1)
+}
+pub(crate) fn lower_path_mtu(dst: [u8; 4], mtu: u16) -> Option<u16> {
+    PATH_MTU.lock().unwrap().lower(dst, mtu, 1)
 }
 pub(crate) fn learned_path_mtu(dst: [u8; 4]) -> Option<u16> {
     PATH_MTU.lock().unwrap().get(dst, 1)

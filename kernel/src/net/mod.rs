@@ -1937,6 +1937,14 @@ pub(crate) fn learn_path_mtu(dst: [u8; 4], quoted_len: u16, next_hop_mtu: u16) -
     PATH_MTU.lock().learn(dst, quoted_len, next_hop_mtu, now)
 }
 
+/// Lower the estimate for `dst` to the size a TCP connection accepted from a
+/// report ICMP already checked (`pmtu::Table::lower`).
+pub(crate) fn lower_path_mtu(dst: [u8; 4], mtu: u16) -> Option<u16> {
+    let now = monotonic_ns();
+    let _guard = net_lock_guard();
+    PATH_MTU.lock().lower(dst, mtu, now)
+}
+
 /// The path MTU to `dst` a socket is told of (IP_MTU, and the EMSGSIZE
 /// report's ee_info): `lo`'s for a local destination, else the smaller of
 /// `eth0`'s and the learned estimate. PROBE and DONT ignore the estimate.

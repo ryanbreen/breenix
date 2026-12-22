@@ -348,9 +348,12 @@ pub fn handle_icmp(ip: &Ipv4Packet, icmp: &IcmpPacket) -> Handled {
         let unreachable = icmp.icmp_type == ICMP_DEST_UNREACHABLE;
         if let Some(mtu) = TcpMtuQuote::parse(icmp, ip.dst_ip).filter(|_| unreachable) {
             // A reduction the connection accepted is the path's estimate too,
-            // which IP_MTU reads; one it refused is not trusted.
+            // which IP_MTU reads; one it refused is not trusted. `parse`
+            // already checked the raw next hop is below the quoted length;
+            // TCP's 552-byte floor may then reach that length, so the table
+            // takes the accepted size without checking it again.
             if super::tcp::handle_path_mtu(mtu) {
-                super::learn_path_mtu(mtu.dst, mtu.packet_len, mtu.accepted_mtu());
+                super::lower_path_mtu(mtu.dst, mtu.accepted_mtu());
             }
         } else if quote.protocol == PROTOCOL_ICMP {
             watchers.report(ip, quote);
