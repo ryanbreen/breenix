@@ -1888,12 +1888,12 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     }
     /// The transaction's change count, before an operation made of several
     /// calls that must land whole, as `whole` makes one call land.
-    pub(super) fn changes(&self) -> u64 {
+    pub fn changes(&self) -> u64 {
         self.txn.changes()
     }
     /// That operation failed: poison the transaction if it changed since
     /// `before`, so commit refuses the part that ran.
-    pub(super) fn poison_if_changed(&mut self, before: u64) {
+    pub fn poison_if_changed(&mut self, before: u64) {
         if self.txn.changes() != before {
             self.txn.poison();
         }

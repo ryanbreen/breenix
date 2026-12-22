@@ -1951,9 +1951,12 @@ struct JournalRecords {
     // An encoding was refused: the buffer has lost a change made since the
     // last entry. The next freeze drops the buffer and starts a gap.
     refused: bool,
-    // Records before `gap_end` that no entry holds: entries can be written
-    // only once a checkpoint containing them is durable.
-    gap_end: u64,
+    // Changes no entry holds are in checkpoint generation `gap_generation`
+    // and later ones: entries can be written only once it is durable. A
+    // record number cannot mark the gap, since a refusal with no record
+    // numbered since the durable checkpoint leaves the next checkpoint
+    // naming the same first record (review round 3).
+    gap_generation: u64,
     // The last freeze's first record number not in its checkpoint, and the
     // buffer's length then: at that checkpoint's install the bytes before it
     // are no longer needed. Cleared once an entry took the buffer.
@@ -1962,28 +1965,28 @@ struct JournalRecords {
 impl JournalRecords {
     /// An empty buffer whose next record is numbered `first`.
     fn starting(first: u64) -> Self {
-        Self { bytes: Vec::new(), records: 0, first, refused: false, gap_end: 0, mark: None }
+        Self { bytes: Vec::new(), records: 0, first, refused: false, gap_generation: 0, mark: None }
     }
     /// The next record's number.
     fn next(&self) -> u64 {
         self.first + u64::from(self.records)
     }
-    /// Whether an entry written now holds the changes since `durable` (the
-    /// durable checkpoint's first record number not in it) without a gap.
+    /// Whether an entry written now holds the changes since the durable
+    /// checkpoint, generation `durable`, without a gap.
     fn usable(&self, durable: u64) -> bool {
-        !self.refused && self.gap_end <= durable
+        !self.refused && self.gap_generation <= durable
     }
-    /// A checkpoint freezes: its first record number not contained, and the
-    /// mark its install trims to. A refused buffer is dropped here, and
-    /// entries wait until this checkpoint is durable.
-    fn freeze(&mut self) -> u64 {
+    /// Checkpoint `generation` freezes: its first record number not
+    /// contained, and the mark its install trims to. A refused buffer is
+    /// dropped here, and entries wait until this checkpoint is durable.
+    fn freeze(&mut self, generation: u64) -> u64 {
         let first_out = self.next();
         if self.refused {
             self.bytes.clear();
             self.records = 0;
             self.first = first_out;
             self.refused = false;
-            self.gap_end = first_out;
+            self.gap_generation = generation;
         }
         self.mark = Some((first_out, self.bytes.len()));
         first_out
@@ -5921,7 +5924,13 @@ impl<W: Wait + 'static> BreenFs<W> {
     /// replays those entries into a checkpoint before it counts, so the
     /// space report publishes them the same way first. A failed or closed
     /// mount has no entries to publish: its last checkpoint is what it holds.
+    /// So does a frozen mount, or one being frozen: it must not write, and
+    /// its freezer's sync publishes the entries. The report holds the gate
+    /// before it looks for entries, so a freeze waits for its checkpoint.
     fn publish_entries(&self) -> Result<(), Errno> {
+        let Some(_hold) = self.inner.freeze.try_enter() else {
+            return Ok(());
+        };
         let entries = {
             let state = self.inner.state.lock();
             !state.failed && !state.closed
@@ -9997,7 +10006,8 @@ impl<W: Wait + 'static> BreenFs<W> {
         // N's dirty pages that no entry holds go in the next entry, so an
         // fsync before N installs is durable on top of N-1 as well.
         if let Some(journal) = state.journal.as_mut() {
-            let record = state.files.journal.as_mut().map_or(0, JournalRecords::freeze);
+            let generation = state.committer.as_ref().map_or(0, Committer::open_generation);
+            let record = state.files.journal.as_mut().map_or(0, |records| records.freeze(generation));
             let fields = format::JournalFields { start: journal.start, blocks: journal.blocks,
                 seq: journal.next_seq(), head: journal.head(), record };
             journal.frozen_logged = false;
@@ -10190,7 +10200,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             (state.overlay.is_some(), reason::OVERLAY),
             (touched, reason::PENDING_TIMES),
             (!state.committer.as_ref().is_some_and(|c| !c.read_only()), reason::COMMITTER),
-            (!state.files.journal.as_ref().is_some_and(|records| records.usable(state.durable.journal_record)),
+            (!state.files.journal.as_ref().is_some_and(|records| records.usable(state.durable.generation)),
                 reason::RECORDS_FAILED),
             // A read-only mount of this device reads checkpoints only.
             (self.inner.mounted_root.device.beside_readers.load(Ordering::SeqCst) != 0, reason::READERS),
@@ -11291,11 +11301,12 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         })
     }
     fn sync(&self) -> Result<(), Errno> {
-        // A frozen mount wrote out its dirty state at its freeze, and one
-        // being frozen is written out by its freezer: it has no change to
-        // write and must not write. A sync that starts holds the gate, so a
-        // freeze waits for it rather than parking its receipt.
-        let Some(_hold) = self.inner.freeze.try_enter() else {
+        // A frozen mount wrote out its dirty state at its freeze: it has no
+        // change to write and must not write. A freeze still starting may
+        // fail before its own sync, so the sync waits for it to hold or fail.
+        // A sync that starts holds the gate, so a freeze waits for it rather
+        // than parking its receipt.
+        let Some(_hold) = self.inner.freeze.enter_unless_frozen()? else {
             return Ok(());
         };
         self.sync_mount()

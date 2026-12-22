@@ -41,7 +41,8 @@ pub struct FreezeGate {
     writers: AtomicUsize,
     /// Background passes under way (`begin_pass`).
     passes: AtomicUsize,
-    /// Writers held by a freeze wait here for the thaw.
+    /// Writers held by a freeze wait here for the thaw, and write-outs
+    /// (`enter_unless_frozen`) for a starting freeze to hold or fail.
     thawed: Signal,
     /// The freezer waits here for the writers it counted to finish.
     drained: Signal,
@@ -108,6 +109,25 @@ impl FreezeGate {
         None
     }
 
+    /// Admit a write-out (sync(2)) unless a freeze holds, when the freeze's
+    /// own sync has written the dirty state out and this returns no hold. A
+    /// freeze still starting may yet fail before its sync, so this waits for
+    /// it to hold or fail. A kill ends the wait with EINTR. The caller holds no
+    /// `WriteHold`: the freezer would wait for it.
+    pub fn enter_unless_frozen(&self) -> Result<Option<WriteHold<'_>>, Errno> {
+        loop {
+            if let Some(hold) = self.try_enter() {
+                return Ok(Some(hold));
+            }
+            let observed = self.thawed.epoch();
+            match self.state.load(SeqCst) {
+                FROZEN => return Ok(None),
+                FREEZING => self.thawed.wait(observed, || self.state.load(SeqCst) != FREEZING)?,
+                _ => {}
+            }
+        }
+    }
+
     fn leave(&self) {
         if self.writers.fetch_sub(1, SeqCst) == 1 && self.state.load(SeqCst) != THAWED {
             self.drained.wake();
@@ -151,6 +171,8 @@ impl FreezeGate {
             return Err(error);
         }
         self.state.store(FROZEN, SeqCst);
+        // A write-out waiting for the freeze to hold or fail stops waiting.
+        self.thawed.wake();
         self.settle()
     }
 

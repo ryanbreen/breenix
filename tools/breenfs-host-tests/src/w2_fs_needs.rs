@@ -305,3 +305,81 @@ fn a_frozen_filesystem_keeps_set_id_bits_a_mapping_would_clear() {
     fs.clear_mapping_privilege(&node).unwrap();
     assert_eq!(mode(&fs, ino), 0o755);
 }
+
+/// Review round 3: a low-space settle (unlink, rename, or an ACL removal)
+/// edits the trees outside the journal and refuses the record buffer. With
+/// no record numbered since the durable checkpoint, the checkpoint it
+/// freezes into names the same first record as the durable one, so the
+/// buffer stays unusable until that checkpoint's generation is durable.
+#[test]
+fn a_settled_release_waits_for_the_checkpoint_that_holds_it() {
+    let mut records = JournalRecords::starting(7);
+    records.refused = true;
+    // Checkpoint 4 freezes over durable checkpoint 3; both name record 7.
+    assert_eq!(records.freeze(4), 7);
+    assert!(!records.usable(3), "an entry on the old checkpoint would leave out the settled change");
+    assert!(records.usable(4), "entries resume once the checkpoint holding the change is durable");
+}
+
+/// Review round 3: sync(2) that meets a freeze still starting waits for it.
+/// A freeze that then fails skipped its own sync, so this sync writes out.
+#[test]
+fn a_sync_overlapping_a_failed_freeze_writes_out() {
+    let disk = formatted(0x79);
+    let fs = mount(&disk, 3_640_010);
+    fs.create(ROOT_DIR, b"dirty", NewNode::Regular { attrs: InodeAttrs::new(0o644, 0, 0) }).unwrap();
+    let before = fs.inner.state.lock().durable.generation;
+    let gate = &fs.inner.freeze;
+    let (started_tx, started) = std::sync::mpsc::channel();
+    let (release_tx, release) = std::sync::mpsc::channel::<()>();
+    let synced = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let freezer = scope.spawn(move || gate.freeze(move || {
+            started_tx.send(()).unwrap();
+            release.recv().unwrap();
+            Err(Errno(EBUSY))
+        }, || Ok(())));
+        started.recv().unwrap();
+        let syncer = scope.spawn(|| {
+            let result = fs.sync();
+            synced.store(true, Ordering::SeqCst);
+            result
+        });
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let early = synced.load(Ordering::SeqCst);
+        release_tx.send(()).unwrap();
+        assert_eq!(freezer.join().unwrap(), Err(Errno(EBUSY)));
+        assert_eq!(syncer.join().unwrap(), Ok(()));
+        assert!(!early, "sync returned while a freeze was still starting");
+    });
+    assert!(fs.inner.state.lock().durable.generation > before, "the sync wrote nothing out");
+}
+
+/// Review round 3: a space report that met an unpublished journal entry
+/// must not ask a frozen mount for a checkpoint, which the kernel's commit
+/// worker does not take while frozen (so the report waited until a thaw).
+/// Freezing the gate with no sync leaves the entry such a report saw. Host
+/// checks run the commit pass inline, so there the request shows as a
+/// checkpoint written on a frozen mount. The report holds the gate before
+/// it looks, and on a frozen mount reads the last checkpoint.
+#[test]
+fn a_space_report_on_a_frozen_mount_does_not_wait_for_a_checkpoint() {
+    let disk = formatted(0x7a);
+    let chosen = super::super::recover::recover(disk.as_ref(), true).unwrap();
+    super::super::journal_apply::add_region(disk.as_ref(), chosen, 2048).unwrap().unwrap();
+    let fs = mount(&disk, 3_640_011);
+    let ino = fs.create(ROOT_DIR, b"entry", NewNode::Regular { attrs: InodeAttrs::new(0o644, 0, 0) }).unwrap();
+    let node = fs.open(ino).unwrap();
+    let request = crate::fs::vfs::WriteReq { at: crate::fs::vfs::WriteAt::Offset(0), limit: u64::MAX, clear_setid: false };
+    fs.write(&node, request, b"entry").unwrap();
+    fs.fsync(&node, false).unwrap();
+    assert!(fs.inner.state.lock().journal.as_ref().is_some_and(super::super::journal::JournalState::holds_entries),
+        "the fsync must leave a journal entry");
+    fs.inner.freeze.freeze(|| Ok(()), || Ok(())).unwrap();
+    let frozen_at = fs.inner.state.lock().durable.generation;
+    let report = fs.statfs().map(|_| ());
+    let after = fs.inner.state.lock().durable.generation;
+    fs.inner.freeze.thaw().unwrap();
+    assert_eq!(report, Ok(()));
+    assert_eq!(after, frozen_at, "statfs on a frozen mount asked for a checkpoint");
+}
