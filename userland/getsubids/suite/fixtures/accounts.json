@@ -1,0 +1,34 @@
+{
+ "entries": [
+  {
+   "kind": "directory",
+   "path": "etc"
+  },
+  {
+   "kind": "file",
+   "path": "etc/passwd",
+   "text": "root:x:0:0:root:/root:/bin/sh\nalice:x:1000:1000::/home/alice:/bin/sh\nbob:x:1001:1001::/home/bob:/bin/sh\nerin:x:1002:1002::/home/erin:/bin/sh\n"
+  },
+  {
+   "kind": "file",
+   "path": "etc/group",
+   "text": "root:x:0:\nalice:x:1000:\nbob:x:1001:\nerin:x:1002:\n"
+  },
+  {
+   "kind": "file",
+   "path": "etc/shadow",
+   "text": "root:*:20000:0:99999:7:::\nalice:*:20000::::::\nbob:*:20000::::::\nerin:*:20000::::::\n",
+   "mode": "640"
+  },
+  {
+   "kind": "file",
+   "path": "etc/subuid",
+   "text": "alice:100000:65536\n1001:165536:65536\n# a comment\nalice:300000:10\ncarol:200000:5\n\nerin:0x10:5\nerin:010:6\nerin: 7:8\nerin:+11:12\nerin:5x:6\nerin:-1:5\nerin:9:10 \nerin::13\nerin:14\nerin:18446744073709551615:2\nerin:18446744073709551616:3\nerin:17:18:extra\n erin:19:20\nerin :21:22\nerin:23:0"
+  },
+  {
+   "kind": "file",
+   "path": "etc/subgid",
+   "text": "alice:500000:65536\nbob:600000:10\n"
+  }
+ ]
+}

@@ -10,7 +10,7 @@ use crate::process::privilege::EUID;
 use crate::socket::addr::SockAddr;
 use crate::socket::icmp::{open, ping_groups, set_ping_groups};
 use crate::socket::object::{RecvMsg, Socket};
-use crate::socket::opts::{self, IPPROTO_IP, IP_RECVERR, IP_RECVTTL};
+use crate::socket::opts::{self, IPPROTO_IP, IP_MTU_DISCOVER, IP_RECVERR, IP_RECVTTL};
 
 const SOCK_DGRAM: u16 = 2;
 const SOCK_RAW: u16 = 3;
@@ -290,8 +290,10 @@ fn a_udp_socket_queues_every_error_under_ip_recverr() {
     }
 }
 
-/// No packet is fragmented, so a send over the interface's MTU is EMSGSIZE. What
-/// ip(7)'s SO_EE_ORIGIN_LOCAL then carries was observed on Linux.
+/// IP_PMTUDISC_PROBE does not fragment, so a send over the interface's MTU is
+/// EMSGSIZE, reported with that MTU whatever the path's estimate. What ip(7)'s
+/// SO_EE_ORIGIN_LOCAL then carries was observed on Linux. (The default, WANT,
+/// fragments such a send instead.)
 #[test]
 fn a_send_over_the_mtu_queues_an_error_of_this_hosts() {
     let _serial = serial();
@@ -302,6 +304,7 @@ fn a_send_over_the_mtu_queues_an_error_of_this_hosts() {
     // Its 1481 bytes are one more than fit, and UDP's header adds to them.
     let data = message(8, 0, 7, 1, &[0; 1473]);
     for (sk, port) in [(endpoint(), 33434), (open(SOCK_RAW).unwrap(), 0)] {
+        opts::setsockopt(&sk, IPPROTO_IP, IP_MTU_DISCOVER, &3i32.to_ne_bytes()).unwrap();
         let dest = || Some(SockAddr::Inet { addr: FAR, port: 33434 });
         assert_eq!(send(&sk, &data, dest()), Err(errno::EMSGSIZE));
         assert_eq!(recv(&sk, 9, MSG_ERRQUEUE).0, Err(errno::EAGAIN), "without the option");
@@ -364,4 +367,35 @@ fn queued_errors_are_bounded_and_go_with_the_option() {
     report(11, 0, 0, 17, &probe);
     opts::setsockopt(&sk, IPPROTO_IP, IP_RECVERR, &0i32.to_ne_bytes()).unwrap();
     assert_eq!(recv(&sk, 600, MSG_ERRQUEUE).0, Err(errno::EAGAIN));
+}
+
+/// A Datagram Too Big report about a TCP segment, once the connection accepts
+/// it, lowers the path MTU IP_MTU reads (IP_MTU(2const)) to the size that
+/// connection now sends, though this check sends no UDP datagram to that
+/// destination; after a report no connection accepts, the path MTU stays the
+/// link's 1500. The short segment is the boundary: its 508-byte next hop is
+/// below TCP's 552-byte floor, so the accepted size equals the quoted length.
+/// The destinations are this check's own, so other checks' estimates stay as
+/// they were.
+#[test]
+fn an_accepted_tcp_report_sets_the_path_mtu() {
+    let _serial = serial();
+    // (destination, connection as (MSS, first unacked, in flight), segment
+    // data bytes, next-hop MTU, IP_MTU afterwards)
+    let cases = [
+        ([198, 51, 100, 7], None, 1460, 1400, 1500),
+        ([198, 51, 100, 8], Some((1460, 0, 1460)), 1460, 1400, 1400),
+        ([198, 51, 100, 9], Some((1460, 0, 512)), 512, 508, 552),
+    ];
+    for (dst, connection, data, next_hop, mtu) in cases {
+        *net::tcp::CONNECTION.lock().unwrap() = connection;
+        // A segment with Don't Fragment, as TCP sends, its sequence the first
+        // unacknowledged (0); the router returns its IP header and first 8
+        // bytes (RFC 792).
+        let tcp = vec![0; 20 + data];
+        let segment = Ipv4Packet::try_build(HOST, dst, net::ipv4::PROTOCOL_TCP, 64, &tcp).unwrap();
+        arrive(ROUTER, HOST, PROTOCOL_ICMP, &message(3, 4, 0, next_hop, &segment[..28]));
+        assert_eq!(net::path_mtu(dst, net::pmtu::WANT), mtu, "connection: {connection:?}");
+    }
+    *net::tcp::CONNECTION.lock().unwrap() = None;
 }

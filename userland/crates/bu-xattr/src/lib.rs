@@ -1,7 +1,7 @@
 //! Extended attribute commands. Interfaces follow getfattr(1), setfattr(1), and attr(1).
 #![forbid(unsafe_code)]
 mod codec;
-mod native;
+pub mod native;
 #[cfg(test)]
 mod tests;
 use bu_opt::{
