@@ -1,5 +1,6 @@
 //! Text editing with the desktop clipboard.
 
+use libbui::widget::dialog::{Dialog, DialogEvent};
 use libbui::widget::text_field::{ClipboardRequest, TextField};
 use libbui::{KeyInput, WidgetEvent};
 
@@ -29,4 +30,16 @@ pub fn text_field_key(field: &mut TextField, input: &KeyInput<'_>, window: u64) 
         None => return field.key(input),
     }
     WidgetEvent::None
+}
+
+/// A key press for an open dialog, with Command X, C, and V doing the focused field's clipboard
+/// work through `window`'s clipboard. The other keys go to `Dialog::key`.
+pub fn dialog_key(dialog: &mut Dialog, input: &KeyInput<'_>, window: u64) -> DialogEvent {
+    match dialog.focused_field_mut() {
+        Some(field) if field.clipboard_request(input).is_some() => {
+            text_field_key(field, input, window);
+            DialogEvent::None
+        }
+        _ => dialog.key(input),
+    }
 }

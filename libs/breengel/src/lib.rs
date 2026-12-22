@@ -62,7 +62,7 @@ pub mod tree_page;
 
 pub use window::Window;
 pub use event::{buttons, keys, Delivered, Event, Modifiers};
-pub use edit::text_field_key;
+pub use edit::{dialog_key, text_field_key};
 pub use window::{Acquired, Committed, Handled};
 pub use font::FontConfig;
 pub use libgfx::ttf_font::CachedFont;
