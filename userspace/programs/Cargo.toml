@@ -663,6 +663,10 @@ name = "bprefs-helper"
 path = "src/bprefs_helper.rs"
 
 [[bin]]
+name = "bgallery"
+path = "src/bgallery.rs"
+
+[[bin]]
 name = "bdm"
 path = "src/bdm.rs"
 

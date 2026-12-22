@@ -2508,9 +2508,17 @@ filesystem's directory otherwise; the kernel gives `/home` its `nosuid,nodev` op
 cases, and `proc-dev/home-nodev-device-eacces` makes its device node there.
 `proc-dev/net-alias` and `proc-dev/net-arp` work on the alias `eth0:kg` in a documentation network
 (RFC 5737) and remove it, so the address a target is reached through stays. `proc-dev/net-dhcp` only
-reads the lease. `--case net-config` selects the five `net-` cases and `proc-dev/spawn-arguments`.
+reads the lease. `--case net-config` selects `net-interfaces`, `net-alias`, `net-proc`, `net-arp`,
+`net-dhcp`, and `proc-dev/spawn-arguments`.
 `--case net-raw` selects the three `icmp-` cases, `proc-dev/socket-options`, and `proc-dev/tcp-urgent`;
 `--case net-raw-errors` selects `icmp-errors` and `tcp-urgent` alone.
+`--case net-needs` selects `net-rename`, `net-multicast`, `net-pmtu`, `net-packet`, and `net-tunnel`.
+`--case net-needs-eth0` selects `net-pmtu` and `net-packet` alone, the two that wait for `eth0`'s lease.
+`proc-dev/net-rename` takes `lo` down for its renames and brings it back up as `lo`, also after a run
+that left it renamed; no case renames `eth0` or takes it down. `proc-dev/net-multicast` removes the
+group it adds. `proc-dev/net-pmtu` sends UDP datagrams, some as fragments, to a documentation address
+(RFC 5737), and `proc-dev/net-packet` sends one ARP request for the default gateway.
+`proc-dev/net-tunnel` names only `tunl0`, which is not an interface, so no request reaches `eth0`'s DHCP client.
 `--case password-groundwork` selects `layout/greeter` and the cases in
 `accounts`, `su`, `sudo`, and `login`. It boots a disposable ext2 image made by
 `tools/account-staging/stage-greeter.py`, which removes the greeter rows from the

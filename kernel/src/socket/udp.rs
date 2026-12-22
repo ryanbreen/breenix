@@ -660,12 +660,13 @@ impl ProtoOps for UdpSock {
         };
         let result = crate::net::udp::try_build_udp_packet(src, dst, src_port, dst_port, data)
             .and_then(|packet| {
-                crate::net::ip_output(
+                crate::net::ip_output_as(
                     src,
                     dst,
                     crate::net::ipv4::PROTOCOL_UDP,
                     sk.common.ttl(),
                     &packet,
+                    sk.common.with_opts(|o| o.pmtudisc),
                 )
             })
             .map_err(crate::net::TxError::errno);
