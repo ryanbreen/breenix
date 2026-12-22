@@ -117,7 +117,7 @@ enum MenuState {
 pub struct MenuBar {
     layout_theme: Theme,
     rect: Rect,
-    /// The window's client, which every panel and its shadow stay inside (`set_area`).
+    /// The window's client, which the panels and their shadows stay inside (`set_area`).
     area: Option<Rect>,
     menus: Vec<Menu>,
     state: MenuState,
@@ -173,7 +173,7 @@ impl MenuBar {
         self.top_rects = Self::compute_top_rects_approx(&rect, &self.menus, &self.layout_theme);
     }
 
-    /// Keep every panel, its shadow included, inside `area`, the window's client. Until an app
+    /// Keep each panel, its shadow included, inside `area`, the window's client. Until an app
     /// sets one, a panel keeps within the bar's width and may reach any distance down.
     pub fn set_area(&mut self, area: Rect) {
         if self.area != Some(area) { crate::layout::layout_changed(); }

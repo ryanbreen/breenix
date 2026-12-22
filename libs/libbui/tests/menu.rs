@@ -169,7 +169,8 @@ fn a_panel_stays_inside_a_short_or_narrow_client_and_quit_stays_choosable() {
     let theme = *Theme::active();
     let m = Metrics::of(&theme);
     let mut full = bar(&theme);
-    press(&mut full, &theme, centre(bounds(&full, &theme, "menu/0")));
+    let file = centre(bounds(&full, &theme, "menu/0"));
+    press(&mut full, &theme, file);
     let natural = full.open_panel().unwrap();
     let natural_reach = floating_reach(&natural, &theme);
     // The least a panel of two items and a separator takes, with its shadow.
@@ -184,7 +185,8 @@ fn a_panel_stays_inside_a_short_or_narrow_client_and_quit_stays_choosable() {
     ] {
         let mut bar = bar(&theme);
         bar.set_area(area);
-        press(&mut bar, &theme, centre(bounds(&bar, &theme, "menu/0")));
+        let file = centre(bounds(&bar, &theme, "menu/0"));
+        press(&mut bar, &theme, file);
         let panel = bar.open_panel().unwrap();
         let reach = floating_reach(&panel, &theme);
         assert!(reach.x >= area.x && reach.y >= area.y && reach.right() <= area.right() && reach.bottom() <= area.bottom(),
