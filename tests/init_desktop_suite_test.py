@@ -117,6 +117,7 @@ macro_rules! print { ($($arg:tt)*) => {{
 macro_rules! println { ($($arg:tt)*) => { print!("{}\n", format!($($arg)*)) } }
 fn run_boot_checks() { event("checks"); }
 fn reconcile_machine_state() { event("state"); }
+fn apply_sysctls() { event("sysctls"); }
 fn run_boot_script() -> Option<i32> { event("script"); None }
 fn finish_boot_checks() { event("finish"); }
 pub fn start_bounce() { panic!("suite must not launch an ambient desktop app") }

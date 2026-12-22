@@ -6,6 +6,7 @@ dir usr/bin 0755 0 0
 dir usr/sbin 0755 0 0
 dir usr/lib 0755 0 0
 dir usr/lib/breenix 0755 0 0
+dir usr/lib/sysctl.d 0755 0 0
 dir usr/include 0755 0 0
 dir usr/libexec 0755 0 0
 dir usr/libexec/breenix 0755 0 0
@@ -43,6 +44,7 @@ file etc/shadow 0600 0 0
 file etc/sudoers 0440 0 0
 file etc/login.defs 0644 0 0
 file etc/shells 0644 0 0
+file usr/lib/sysctl.d/50-breenix.conf 0644 0 0
 file var/log/auth.log 0640 0 4
 file var/log/kernel.log 0640 0 4
 # home SOURCE DIRECTORY UID. /home is a disk of its own, so the image cannot fill it. At

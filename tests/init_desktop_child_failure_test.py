@@ -15,6 +15,7 @@ class ChildFailure(unittest.TestCase):
         harness = r'''
 fn run_boot_checks() {}
 fn reconcile_machine_state() {}
+fn apply_sysctls() {}
 fn run_boot_script() {}
 fn finish_boot_checks() {}
 pub fn start_bounce() {}
