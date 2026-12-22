@@ -14,13 +14,20 @@ use std::path::Path;
 use std::sync::mpsc::{channel, Receiver, Sender};
 
 use libbui::widget::file_browser::{Answer, Entry, FolderSource, Place, PlaceIcon};
+use libbui::widget::file_picker::PickerSource;
 
 
-/// Reads folders on worker threads (see the module's documentation).
+/// One folder made, or why it could not be.
+type Made = (Vec<u8>, Result<(), Vec<u8>>);
+
+/// Reads folders on worker threads (see the module's documentation), and makes them there for
+/// the file picker's New Folder.
 pub struct Reader {
     sent: Sender<Answer>,
     answers: Receiver<Answer>,
     out: BTreeSet<Vec<u8>>,
+    made_sent: Sender<Made>,
+    made: Receiver<Made>,
 }
 
 impl Default for Reader {
@@ -32,7 +39,8 @@ impl Default for Reader {
 impl Reader {
     pub fn new() -> Self {
         let (sent, answers) = channel();
-        Self { sent, answers, out: BTreeSet::new() }
+        let (made_sent, made) = channel();
+        Self { sent, answers, out: BTreeSet::new(), made_sent, made }
     }
 
     /// Whether a read has not come back yet.
@@ -67,6 +75,29 @@ impl FolderSource for Reader {
         let answer = self.answers.try_recv().ok()?;
         self.out.remove(&answer.0);
         Some(answer)
+    }
+}
+
+impl PickerSource for Reader {
+    fn make_folder(&mut self, path: &[u8]) {
+        let path = path.to_vec();
+        let make = |path: &[u8]| std::fs::create_dir(Path::new(OsStr::from_bytes(path))).map_err(|e| e.to_string().into_bytes());
+        let sent = self.made_sent.clone();
+        let spawned = std::thread::Builder::new().name("folder-maker".into()).spawn({
+            let path = path.clone();
+            move || {
+                let result = make(&path);
+                let _ = sent.send((path, result));
+            }
+        });
+        if spawned.is_err() {
+            let result = make(&path);
+            let _ = self.made_sent.send((path, result));
+        }
+    }
+
+    fn made(&mut self) -> Option<Made> {
+        self.made.try_recv().ok()
     }
 }
 
