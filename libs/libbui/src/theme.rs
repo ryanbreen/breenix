@@ -218,8 +218,8 @@ pub struct DialogLook {
     pub button_height: i32,
     pub button_min: i32,
     pub button_pad: i32,
-    /// How much of `dim_color` covers the window behind, and of black the panel's shadow
-    /// casts at its darkest, out of 255.
+    /// How much of `dim_color` covers the window behind, and how much black each of the eight
+    /// layers of the panel's shadow casts, out of 255.
     pub dim: u8,
     pub dim_color: Color,
     pub shadow: u8,
@@ -419,7 +419,7 @@ static CURRENT: Theme = Theme {
         button_pad: 16,
         dim: 96,
         dim_color: Color::rgb(0, 0, 0),
-        shadow: 72,
+        shadow: 12,
         default_hover: Color::rgb(86, 144, 232),
         default_active: Color::rgb(56, 110, 196),
         danger: Color::rgb(92, 44, 50),

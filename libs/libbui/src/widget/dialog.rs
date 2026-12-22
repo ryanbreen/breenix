@@ -104,6 +104,8 @@ pub struct Dialog {
     error_lines: Vec<(String, i32)>,
     theme: Theme,
     redraw: bool,
+    /// Whether the focus ring shows: once Tab has moved the focus, as a keyboard user expects.
+    ring: bool,
 }
 
 /// `text` broken at spaces into lines no wider than `width` at logical em `size`; a word wider
@@ -142,6 +144,7 @@ impl Dialog {
             error_lines: Vec::new(),
             theme: *Theme::active(),
             redraw: true,
+            ring: false,
         }
     }
 
@@ -182,7 +185,8 @@ impl Dialog {
 
     /// Add a text field labelled `label`, holding `initial`, of at most `max_chars`.
     pub fn field(mut self, label: &str, initial: &str, max_chars: usize) -> Self {
-        let mut field = TextField::new(Rect::new(0, 0, 0, 0), max_chars);
+        // Wide while it takes its text, so it does not scroll; `layout` gives it its place.
+        let mut field = TextField::new(Rect::new(0, 0, i32::MAX / 4, 0), max_chars);
         field.set_focused(true);
         field.insert_str(initial);
         field.set_focused(false);
@@ -213,13 +217,20 @@ impl Dialog {
         let (d, sp, m) = (theme.dialog, theme.space, Metrics::of(&theme));
         self.window = window;
         let gap = sp.m;
-        let widths: Vec<i32> = self
+        let most = (d.width - 2 * d.pad).min(window.w - 2 * (d.pad + sp.xl)).max(0);
+        // The buttons share the widest one's width while the row fits the widest panel.
+        let mut widths: Vec<i32> = self
             .choices
             .iter()
             .map(|c| (text::text_width_at(c.label.as_bytes(), m.body, &theme) + 2 * d.button_pad).max(d.button_min))
             .collect();
-        let buttons = widths.iter().sum::<i32>() + gap * (widths.len() as i32 - 1).max(0);
-        let most = (d.width - 2 * d.pad).min(window.w - 2 * (d.pad + sp.xl)).max(0);
+        let row = |widths: &[i32]| widths.iter().sum::<i32>() + gap * (widths.len() as i32 - 1).max(0);
+        let widest = widths.iter().copied().max().unwrap_or(0);
+        let even = alloc::vec![widest; widths.len()];
+        if row(&even) <= most {
+            widths = even;
+        }
+        let buttons = row(&widths);
         let least = (d.min_width - 2 * d.pad).min(most);
         let wanted = [
             text::text_width_at(self.title.as_bytes(), m.title, &theme) + 1,
@@ -227,7 +238,19 @@ impl Dialog {
             buttons,
             if self.fields.is_empty() { 0 } else { theme.field_width },
         ];
-        let content = wanted.into_iter().max().unwrap_or(0).clamp(least, most).max(buttons.min(most));
+        let mut content = wanted.into_iter().max().unwrap_or(0).clamp(least, most).max(buttons.min(most));
+        // A message that wraps is balanced: the narrowest width that keeps its line count, so
+        // its last line is not a lone word. The panel narrows with it, down to what else needs.
+        let lines = wrap(&self.message, content, m.body, &theme);
+        let mut measure = content;
+        if lines.len() > 1 {
+            while measure > least && wrap(&self.message, measure - 4, m.body, &theme).len() == lines.len() {
+                measure -= 4;
+            }
+            let longest = wrap(&self.message, measure, m.body, &theme).iter()
+                .map(|l| text::text_width_at(l.as_bytes(), m.body, &theme)).max().unwrap_or(0);
+            content = [wanted[0], wanted[2], wanted[3], longest].into_iter().max().unwrap_or(0).clamp(least, content);
+        }
         let x0 = window.x + (window.w - content - 2 * d.pad) / 2 + d.pad;
 
         // Lay out from the panel's top at 0, then move everything down to centre it.
@@ -235,7 +258,7 @@ impl Dialog {
         self.title_lines = wrap(&self.title, content, m.title, &theme).into_iter().map(|l| { let at = y; y += m.title_line; (l, at) }).collect();
         if !self.message.is_empty() {
             y += sp.s + sp.xs;
-            self.message_lines = wrap(&self.message, content, m.body, &theme).into_iter().map(|l| { let at = y; y += m.body_line; (l, at) }).collect();
+            self.message_lines = wrap(&self.message, measure.min(content), m.body, &theme).into_iter().map(|l| { let at = y; y += m.body_line; (l, at) }).collect();
         } else {
             self.message_lines.clear();
         }
@@ -348,6 +371,7 @@ impl Dialog {
                 if n > 0 {
                     self.focus = if input.shift { (self.focus + n - 1) % n } else { (self.focus + 1) % n };
                     self.apply_focus();
+                    self.ring = true;
                     self.redraw = true;
                 }
                 return DialogEvent::None;
@@ -424,7 +448,7 @@ impl Dialog {
         for (line, y) in &self.error_lines {
             text::draw_text_at(fb, line.as_bytes(), self.panel.x + d.pad, *y, m.small, d.error_text, theme);
         }
-        let focused = self.focused_button();
+        let focused = self.focused_button().filter(|_| self.ring);
         for c in &self.choices {
             self.draw_button(fb, c, focused == Some(c.id), theme);
         }
@@ -436,12 +460,14 @@ impl Dialog {
         let (p, d) = (self.panel, theme.dialog);
         let line = theme.border_width;
         let radius = if theme.radius > 0 { theme.group.radius } else { 0 };
-        // Five layers, each a little wider and lower than the panel, together `d.shadow`
-        // at the panel's edge and fading outwards.
-        let layer = (d.shadow / 3).max(12);
-        for i in (1..=5).rev() {
-            let spread = 2 * i;
-            shapes::shade(fb, p.x - spread + 2, p.y - spread + 4 + i, p.w + 2 * spread - 4, p.h + 2 * spread - 4, Color::rgb(0, 0, 0), if i > 3 { layer / 2 } else { layer });
+        // Eight rounded layers of `d.shadow`, each a unit wider and lower than the one inside
+        // it: darkest at the panel's edge, fading outwards, deeper below than above. The panel
+        // covers their middle, which they leave out.
+        let hole = Rect::new(p.x + radius, p.y + radius, p.w - 2 * radius, p.h - 2 * radius);
+        for spread in (1..=8).rev() {
+            let r = if radius > 0 { radius + spread } else { 0 };
+            let drop = (3 * spread + 2) / 4;
+            shapes::shade_rounded(fb, p.x - spread, p.y - spread + drop, p.w + 2 * spread, p.h + 2 * spread, r, hole, Color::rgb(0, 0, 0), d.shadow);
         }
         let shape = |fb: &mut FrameBuf, x: i32, y: i32, w: i32, h: i32, r: i32, c: Color| {
             if r > 0 { shapes::rounded_rect(fb, x, y, w, h, r, c) } else { shapes::fill_rect(fb, x, y, w, h, c) }

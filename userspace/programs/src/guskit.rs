@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 use libcollab::wire::DrawOp;
 #[path = "guskit/node.rs"] mod node;
 #[path = "guskit/session_dialog.rs"] mod session_dialog;
+#[path = "guskit/unsaved.rs"] mod unsaved;
+use libbui::widget::dialog::{Dialog, DialogEvent, Kind};
 #[path = "guskit/save_barrier.rs"] mod save_barrier;
 #[path = "guskit/file_io.rs"] mod file_io;
 use canvas::{Canvas, History, Point, Radius};
@@ -69,33 +71,46 @@ const SAVE_AS: u16 = 7;
 const HOST_SESSION: u16 = 8;
 const JOIN_SESSION: u16 = 9;
 
+/// Host Session and Join Session (ruling DEV-650 (4)): the toolkit's dialog, its fields checked
+/// by `session_dialog`'s model.
 struct SessionDialog {
     model: session_dialog::Dialog, mode: session_dialog::Mode,
-    address: libbui::widget::text_field::TextField,
-    name: libbui::widget::text_field::TextField,
+    dialog: Dialog,
 }
 impl SessionDialog {
-    fn new(mode: session_dialog::Mode, layout: &Layout) -> Self {
-        let mut address = libbui::widget::text_field::TextField::new(layout.logical(layout.address), 64);
-        let mut name = libbui::widget::text_field::TextField::new(layout.logical(layout.name), 64);
-        address.set_focused(mode == session_dialog::Mode::Join);
-        name.set_focused(mode == session_dialog::Mode::Host);
-        Self { model: session_dialog::Dialog::new(mode), mode, address, name }
+    const CANCEL: u32 = 0;
+    const START: u32 = 1;
+    fn new(mode: session_dialog::Mode, window: Rect) -> Self {
+        let join = mode == session_dialog::Mode::Join;
+        let mut dialog = if join {
+            Dialog::new("Join a Session", "Enter the address of the computer hosting the drawing.").field("Address", "", 64)
+        } else {
+            Dialog::new("Host a Session", "Others on your network can join this drawing with its address.")
+        };
+        dialog = dialog.field("Your name", "", 64)
+            .button(Self::CANCEL, "Cancel", Kind::Cancel)
+            .button(Self::START, if join { "Join" } else { "Host" }, Kind::Default)
+            .open(window, Theme::active());
+        Self { model: session_dialog::Dialog::new(mode), mode, dialog }
     }
-    fn key(&mut self, input: &libbui::KeyInput<'_>) -> Option<session_dialog::Outcome> {
-        match input.key {
-            libbui::Key::Escape => Some(self.model.cancel()),
-            libbui::Key::Enter => Some(self.model.submit(self.address.text(), self.name.text())),
-            libbui::Key::Tab if self.mode == session_dialog::Mode::Join => {
-                let address = !self.address.is_focused();
-                self.address.set_focused(address); self.name.set_focused(!address); None
-            }
-            _ => { if self.address.is_focused() { self.address.key(input); } else { self.name.key(input); } None }
-        }
+    fn address(&self) -> &str { if self.mode == session_dialog::Mode::Join { self.dialog.text(0) } else { "" } }
+    fn name(&self) -> &str { self.dialog.text(usize::from(self.mode == session_dialog::Mode::Join)) }
+    /// The model's verdict on an answer, its reason shown in the dialog when it refuses one.
+    fn answer(&mut self, event: DialogEvent) -> Option<session_dialog::Outcome> {
+        let outcome = match event {
+            DialogEvent::Chose(Self::CANCEL) => self.model.cancel(),
+            DialogEvent::Chose(Self::START) => self.model.submit(&self.address().to_owned(), &self.name().to_owned()),
+            _ => return None,
+        };
+        if outcome == session_dialog::Outcome::Invalid { self.dialog.set_error(Some(self.model.status())); }
+        Some(outcome)
     }
-    fn update(&mut self, input: &InputState) {
-        if self.mode == session_dialog::Mode::Join { self.address.update(input); }
-        self.name.update(input);
+    /// The published nodes: `session-dialog`, whose status is the reason a start was refused,
+    /// and its `session-address` and `session-name` fields.
+    fn nodes(&self, message: &str, window: Rect, scale: i32) -> Vec<breengel::tree::Node> {
+        let status = if self.model.status().is_empty() { message } else { self.model.status() };
+        let fields: &[&str] = if self.mode == session_dialog::Mode::Join { &["session-address", "session-name"] } else { &["session-name"] };
+        node::dialog(&self.dialog, "session-dialog", fields, serde_json::json!({"status": status}), window, scale)
     }
 }
 /// What the palette's controls show: the tool, the size, the colour, the chosen swatch, the
@@ -108,7 +123,9 @@ struct App {
     damage: Option<Clip>,
     width: usize, height: usize, history: History, clean: [u8; 32],
     tool: usize, size: usize, hue: u16, sat: u8, val: u8,
-    stroke: Option<Vec<Point>>, selected_color: Option<[u8; 3]>, recent: [[u8; 3]; 8], confirm: bool, quit: bool,
+    stroke: Option<Vec<Point>>, selected_color: Option<[u8; 3]>, recent: [[u8; 3]; 8], quit: bool,
+    /// The unsaved-changes question, while one is open.
+    confirm: Option<unsaved::Question>,
     /// Whether the hue and saturation picker is open beside the colour well.
     color_open: bool,
     file: Option<PathBuf>, message: String, picker: Option<FilePicker>, directory: PathBuf, save_as: bool,
@@ -125,6 +142,9 @@ impl App {
         self.window = (width, height);
         // The picker is laid out inside the client, so a resize lays it out again.
         self.layout = Layout::new(self.layout.scale as u32, width, height);
+        let window = self.logical_window();
+        if let Some(d) = &mut self.session_dialog { d.dialog.layout(window); }
+        if let Some(q) = &mut self.confirm { q.dialog.layout(window); }
         if self.session.is_some() { return; }
         let (width, height) = self.layout.content_size(width, height);
         self.width = self.width.max(width);
@@ -170,14 +190,71 @@ impl App {
         self.session.as_ref().is_none_or(|session| session.core.model.state == "disconnected")
     }
     fn dirty(&self) -> bool { self.canvas().digest() != self.clean }
-    fn request_quit(&mut self) { if self.dirty() { self.confirm = true; } else { self.quit = true; } }
+    fn request_quit(&mut self) { self.request(unsaved::Pending::Quit); }
+    /// The window in logical units, which a dialog centres itself over.
+    fn logical_window(&self) -> Rect {
+        Rect::new(0, 0, self.window.0 as i32 / self.layout.scale, self.window.1 as i32 / self.layout.scale)
+    }
+    /// Do `pending` now, or first ask about the unsaved changes it would lose.
+    fn request(&mut self, pending: unsaved::Pending) {
+        if !self.dirty() { return self.perform(pending); }
+        let name = self.file.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned());
+        self.confirm = Some(unsaved::Question::ask(pending, name.as_deref(), self.logical_window(), Theme::active()));
+    }
+    fn perform(&mut self, pending: unsaved::Pending) {
+        match pending {
+            unsaved::Pending::Quit => self.quit = true,
+            unsaved::Pending::Open => self.open_picker(false),
+            unsaved::Pending::New => {
+                if let Some(session)=&mut self.session { session.core.submit(DrawOp::Clear); } else { self.history.push(Canvas::new(self.width, self.height)); }
+                self.file = None; self.stroke = None; self.message.clear();
+            }
+        }
+    }
+    /// Act on the unsaved-changes question's next step.
+    fn step(&mut self, step: unsaved::Step) {
+        match step {
+            unsaved::Step::Wait => {}
+            unsaved::Step::Dismiss => self.confirm = None,
+            unsaved::Step::Proceed(pending) => { self.confirm = None; self.perform(pending); }
+            unsaved::Step::Save => self.save(),
+            unsaved::Step::Name => {
+                self.open_picker(true);
+                if self.picker.is_none() {
+                    let step = self.confirm.as_mut().map_or(unsaved::Step::Wait, |q| q.naming_cancelled());
+                    self.step(step);
+                }
+            }
+        }
+    }
+    /// An answer from whichever dialog is open.
+    fn answer(&mut self, event: DialogEvent) {
+        if let Some(dialog) = &mut self.session_dialog {
+            let result = dialog.answer(event);
+            return self.dialog_result(result);
+        }
+        let named = self.file.is_some();
+        let step = self.confirm.as_mut().map_or(unsaved::Step::Wait, |q| q.answer(event, named));
+        self.step(step);
+    }
+    /// The dialog that takes the keyboard and the pointer: the session dialog, or the question
+    /// while it is shown and not saving.
+    fn dialog_mut(&mut self) -> Option<&mut Dialog> {
+        if let Some(d) = &mut self.session_dialog { return Some(&mut d.dialog); }
+        self.confirm.as_mut().filter(|q| q.phase == unsaved::Phase::Asking).map(|q| &mut q.dialog)
+    }
+    /// Draw the open dialog over the window, which it dims.
+    fn draw_modal(&self, fb: &mut Surface, theme: &Theme) {
+        if let Some(d) = &self.session_dialog { d.dialog.draw(fb, theme); }
+        if let Some(q) = self.confirm.as_ref().filter(|q| q.shown()) { q.dialog.draw(fb, theme); }
+    }
     fn action(&mut self, action: u16) {
         match action {
-            HOST_SESSION | JOIN_SESSION if self.can_start_session() => { self.session_dialog = Some(SessionDialog::new(if action == HOST_SESSION { session_dialog::Mode::Host } else { session_dialog::Mode::Join }, &self.layout)); },
-            OPEN => { if self.session.is_none() { self.open_picker(false); } else { self.message="Open an image before starting a session".into(); } },
+            HOST_SESSION | JOIN_SESSION if self.can_start_session() => { self.session_dialog = Some(SessionDialog::new(if action == HOST_SESSION { session_dialog::Mode::Host } else { session_dialog::Mode::Join }, self.logical_window())); },
+            OPEN => { if self.session.is_none() { self.request(unsaved::Pending::Open); } else { self.message="Open an image before starting a session".into(); } },
             SAVE_AS => self.open_picker(true),
             SAVE => self.save(),
-            NEW => { if let Some(session)=&mut self.session { session.core.submit(DrawOp::Clear); } else { self.history.push(Canvas::new(self.width, self.height)); } self.file = None; self.stroke = None; self.message.clear(); },
+            NEW => self.request(unsaved::Pending::New),
             QUIT => self.request_quit(),
             UNDO => { if let Some(session)=&mut self.session { session.core.submit(DrawOp::Undo); } else { self.history.undo(); } },
             REDO => { if self.session.is_none() { self.history.redo(); } },
@@ -189,14 +266,20 @@ impl App {
             Some(session_dialog::Outcome::Cancelled) => self.session_dialog = None,
             Some(session_dialog::Outcome::Start(host, address, port, name)) => {
                 let result = if host { collab::Session::host(address, port, &name, self.canvas().clone(), self.width, self.height) } else { collab::Session::join(address, port, &name) };
-                match result { Ok(session) => { self.session = Some(session); self.session_dialog = None; self.message.clear(); }, Err(e) => self.message = format!("Session: {e}") }
+                match result {
+                    Ok(session) => { self.session = Some(session); self.session_dialog = None; self.message.clear(); },
+                    Err(e) => {
+                        self.message = format!("Session: {e}");
+                        if let Some(d) = &mut self.session_dialog { d.dialog.set_error(Some(&self.message)); }
+                    }
+                }
             }
             _ => {}
         }
     }
     fn file_busy(&self) -> bool { self.file_io.busy() }
     fn request_file(&mut self, request: file_io::Request) {
-        self.message = match self.file_io.queue(request) { Ok(status) => status.into(), Err(e) => e };
+        match self.file_io.queue(request) { Ok(status) => self.message = status.into(), Err(e) => self.apply_file_result(Err(e)) }
     }
     fn open_file(&mut self, path: PathBuf) { self.request_file(file_io::Request::Open(path)); }
     fn save_to(&mut self, path: PathBuf) {
@@ -205,10 +288,22 @@ impl App {
     fn save(&mut self) {
         self.request_file(file_io::Request::Save { path: self.file.clone(), image: self.canvas().clone(), width: self.width, height: self.height });
     }
+    /// Save to the name the picker gave, the question's save when it asked for one.
+    fn save_named(&mut self, path: PathBuf) {
+        if let Some(q) = &mut self.confirm { q.named(); }
+        self.save_to(path);
+    }
     fn start_file_io(&mut self) -> bool {
-        if let Err(e) = self.file_io.start() { self.message = e; true } else { false }
+        if let Err(e) = self.file_io.start() { self.apply_file_result(Err(e)); true } else { false }
     }
     fn apply_file_result(&mut self, result: Result<file_io::Completion, String>) {
+        // A save the unsaved-changes question started does what was asked, or asks again.
+        let saved = match &result {
+            Ok(file_io::Completion::Saved { .. }) => Some(Ok(())),
+            Ok(file_io::Completion::Opened { .. }) => None,
+            Err(e) => Some(Err(e.as_str())),
+        };
+        let step = match (saved, &mut self.confirm) { (Some(saved), Some(q)) => q.saved(saved), _ => unsaved::Step::Wait };
         match result {
             Ok(file_io::Completion::Saved { path, clean }) => { self.clean = clean; self.file = Some(path); self.message = "Saved".into(); }
             Ok(file_io::Completion::Opened { path, mut image, message }) => {
@@ -221,6 +316,7 @@ impl App {
             }
             Err(e) => self.message = e,
         }
+        self.step(step);
     }
     fn poll_file_io(&mut self) -> bool {
         if let Some(result) = self.file_io.poll() { self.apply_file_result(result); true } else { false }
@@ -249,15 +345,19 @@ impl App {
     }
     fn picker_result(&mut self, result: FilePickerResult) {
         match result {
-            FilePickerResult::Cancelled => self.picker = None,
+            FilePickerResult::Cancelled => {
+                self.picker = None;
+                let step = self.confirm.as_mut().map_or(unsaved::Step::Wait, |q| q.naming_cancelled());
+                self.step(step);
+            }
             FilePickerResult::NavigatePath(path) => {
                 let path = PathBuf::from(String::from_utf8_lossy(&path).into_owned());
-                if self.save_as && !path.is_dir() { self.picker = None; self.save_to(path); }
+                if self.save_as && !path.is_dir() { self.picker = None; self.save_named(path); }
                 else { self.navigate(path); }
             },
             FilePickerResult::Selected(_) | FilePickerResult::NavigateDir(_) => {
                 let name = self.picker.as_ref().and_then(|p| p.selected_entry()).map(|e| String::from_utf8_lossy(&e.name).into_owned());
-                if let Some(name) = name { let path = self.directory.join(name); if matches!(result, FilePickerResult::NavigateDir(_)) { self.navigate(path); } else { self.picker = None; if self.save_as { self.save_to(path); } else { self.open_file(path); } } }
+                if let Some(name) = name { let path = self.directory.join(name); if matches!(result, FilePickerResult::NavigateDir(_)) { self.navigate(path); } else { self.picker = None; if self.save_as { self.save_named(path); } else { self.open_file(path); } } }
             },
             FilePickerResult::Active => {},
         }
@@ -351,8 +451,8 @@ fn publish(win: &mut Window, app: &App, menu: &MenuBar, font_size: f32) {
     children.push(node::well(l.well.as_tree_rect(), app.color(), app.color_open));
     if app.color_open { children.push(node::hue(l.hue.as_tree_rect())); children.push(node::sv(l.sv.as_tree_rect())); }
     if app.picker.is_some() { children.push(Node { key: if app.save_as { "save-as" } else { "open" }.into(), parent: Some("root".into()), role: Role::Dialog, name: if app.save_as { "Save As" } else { "Open" }.into(), value: serde_json::json!({"directory":app.directory.to_string_lossy()}), bounds: l.picker.as_tree_rect(), clip: l.picker.as_tree_rect(), flags: vec![Flag::Enabled, Flag::Visible] }); }
-    if let Some(dialog) = &app.session_dialog { children.extend(node::session_dialog(dialog.mode == session_dialog::Mode::Host, dialog.address.text(), dialog.name.text(), if dialog.model.status().is_empty() { &app.message } else { dialog.model.status() }, dialog.address.is_focused(), dialog.name.is_focused(), [l.session.as_tree_rect(), l.address.as_tree_rect(), l.name.as_tree_rect()])); }
-    if app.confirm { children.push(Node { key: "confirm".into(), parent: Some("root".into()), role: Role::Dialog, name: "Discard changes?".into(), value: serde_json::json!({"message":"D discards, Escape cancels"}), bounds: l.confirm.as_tree_rect(), clip: l.confirm.as_tree_rect(), flags: vec![Flag::Enabled, Flag::Visible] }); }
+    if let Some(dialog) = &app.session_dialog { children.extend(dialog.nodes(&app.message, app.logical_window(), l.scale)); }
+    if let Some(q) = app.confirm.as_ref().filter(|q| q.shown()) { children.extend(node::dialog(&q.dialog, "confirm", &[], serde_json::json!({"error": q.dialog.error()}), app.logical_window(), l.scale)); }
     win.set_tree(Tree { root: Node { key: "root".into(), parent: None, role: Role::Window, name: app.session.as_ref().map_or_else(||"Gus Kit".into(),|s|format!("Gus Kit ({})",s.core.model.name)), value: serde_json::Value::Null, bounds, clip: bounds, flags: vec![Flag::Enabled, Flag::Visible] }, children });
 }
 fn handle(app: &mut App, menu: &mut MenuBar, delivered: &breengel::Delivered) -> Handled {
@@ -400,7 +500,7 @@ fn handle(app: &mut App, menu: &mut MenuBar, delivered: &breengel::Delivered) ->
             let result = app.picker.as_mut().unwrap().key(&input);
             app.picker_result(result);
         },
-        Event::MouseButton { button: breengel::buttons::LEFT, pressed, x, y } if !app.confirm => {
+        Event::MouseButton { button: breengel::buttons::LEFT, pressed, x, y } if app.confirm.is_none() => {
             let input = InputState::from_raw(x / app.layout.scale,y / app.layout.scale, u32::from(pressed), u32::from(!pressed), delivered.time_ns / 1_000_000);
             if let Some(dialog) = &mut app.session_dialog { dialog.update(&input); return Handled::Redraw; }
             if let Some(picker) = &mut app.picker { let result = picker.update(&input); app.picker_result(result); return Handled::Redraw; }
@@ -408,7 +508,7 @@ fn handle(app: &mut App, menu: &mut MenuBar, delivered: &breengel::Delivered) ->
             if let MenuEvent::Activated(action) = menu.update(&input, Theme::active()) { app.action(action); }
             if !was_open && !menu.is_open() { if pressed { app.press(x,y); } else { if let Some(point) = app.point(x,y) { if let Some(stroke) = &mut app.stroke { stroke.push(point); } } app.finish_stroke(); } }
         },
-        Event::MouseMove { x,y } if !app.confirm => {
+        Event::MouseMove { x,y } if app.confirm.is_none() => {
             if app.session_dialog.is_some() { return Handled::NoChange; }
             if let Some(picker) = &mut app.picker { let input = InputState::from_raw(x / app.layout.scale,y / app.layout.scale,0,0,delivered.time_ns / 1_000_000); let result = picker.update(&input); app.picker_result(result); }
             else if menu.is_open() { let input = InputState::from_raw(x / app.layout.scale, y / app.layout.scale, 0, 0, delivered.time_ns / 1_000_000); menu.update(&input, Theme::active()); }
@@ -428,14 +528,14 @@ fn invalidate(app: &mut App, redraw: &mut bool, delta: Option<Clip>) {
     *redraw = true;
 }
 fn dispatch_input(app: &mut App, menu: &mut MenuBar, delivered: &breengel::Delivered, redraw: &mut bool) -> Handled {
-    let modal = menu.is_open() || app.picker.is_some() || app.session_dialog.is_some() || app.confirm;
+    let modal = menu.is_open() || app.picker.is_some() || app.session_dialog.is_some() || app.confirm.is_some();
     let before = app.stroke_bounds();
     let controls = (app.tool,app.size,app.hue,app.sat,app.val,app.selected_color,app.recent,app.color_open);
     // What the status line shows, which a choice in the palette leaves as it was.
     let shown = (!matches!(delivered.event, Event::MouseMove { .. })).then(|| (app.status().to_owned(), app.file.clone()));
     let handled = handle(app, menu, delivered);
     if handled == Handled::Redraw {
-        let delta = if modal || menu.is_open() || app.picker.is_some() || app.session_dialog.is_some() || app.confirm {
+        let delta = if modal || menu.is_open() || app.picker.is_some() || app.session_dialog.is_some() || app.confirm.is_some() {
             None
         } else {
             let l = app.layout;
@@ -498,7 +598,7 @@ fn main() {
         else { layout.content_size(window_width,window_height) };
     let next=options.file;
     let image = Canvas::new(width,height); let clean = image.digest();
-    let mut app = App { damage: None, window: (window_width, window_height), layout, width,height,history: History::new(image),clean,tool:0,size:0,hue:0,sat:0,val:0,stroke:None,selected_color:None,recent:[[0,0,0],[255,0,0],[0,255,0],[0,0,255],[255,255,0],[255,0,255],[0,255,255],[128,128,128]],confirm:false,quit:false,color_open:false,file:next.map(PathBuf::from),message:String::new(),picker:None,directory:PathBuf::from("."),save_as:false,palette:None,controls:None,canvas_surface:None,session:None,session_dialog:None,file_io:file_io::State::default() };
+    let mut app = App { damage: None, window: (window_width, window_height), layout, width,height,history: History::new(image),clean,tool:0,size:0,hue:0,sat:0,val:0,stroke:None,selected_color:None,recent:[[0,0,0],[255,0,0],[0,255,0],[0,0,255],[255,255,0],[255,0,255],[0,255,255],[128,128,128]],confirm:None,quit:false,color_open:false,file:next.map(PathBuf::from),message:String::new(),picker:None,directory:PathBuf::from("."),save_as:false,palette:None,controls:None,canvas_surface:None,session:None,session_dialog:None,file_io:file_io::State::default() };
     if let Some(path) = app.file.clone() { if path.exists() { app.apply_file_result(file_io::Request::Open(path).run()); } }
     if let Some((host,address,port,name))=options.session {
         let result=if host {collab::Session::host(address,port,&name,app.canvas().clone(),app.width,app.height)} else {collab::Session::join(address,port,&name)};
@@ -572,7 +672,7 @@ fn main() {
             app.width=session.core.model.width(); app.height=session.core.model.height();
         }
         if session_changed {
-            let delta = if menu.is_open() || app.picker.is_some() || app.session_dialog.is_some() || app.confirm { None }
+            let delta = if menu.is_open() || app.picker.is_some() || app.session_dialog.is_some() || app.confirm.is_some() { None }
                 else { Some(app.content_damage()) };
             invalidate(&mut app,&mut redraw,delta);
         }
@@ -598,7 +698,7 @@ mod tests {
         let image = Canvas::new(options.width, options.height);
         App { damage: None, window: (4096, 4096), layout: smallest(scale), width:options.width,height:options.height,
             clean:image.digest(),history:History::new(image),tool:0,size:0,hue:0,sat:0,val:0,
-            stroke:None,selected_color:None,recent:[[0;3];8],confirm:false,quit:false,color_open:false,file:None,
+            stroke:None,selected_color:None,recent:[[0;3];8],confirm:None,quit:false,color_open:false,file:None,
             message:String::new(),picker:None,directory:PathBuf::from("."),save_as:false,
             palette:None,controls:None,canvas_surface:None,session:None,session_dialog:None,file_io:file_io::State::default() }
     }
@@ -849,7 +949,7 @@ mod tests {
             let image = Canvas::new(20, 20);
             let mut app = App { damage: None, window: (4096, 4096), layout: smallest(1), width:20,height:20,clean:image.digest(),history:History::new(image),
                 tool:0,size:0,hue:0,sat:0,val:0,stroke:None,selected_color:None,recent:[[0;3];8],
-                confirm:false,quit:false,color_open:false,file:None,message:String::new(),picker:None,directory:PathBuf::from("."),save_as:false,palette:None,controls:None,canvas_surface:None,
+                confirm:None,quit:false,color_open:false,file:None,message:String::new(),picker:None,directory:PathBuf::from("."),save_as:false,palette:None,controls:None,canvas_surface:None,
                 session:Some(collab::session_fixture(collab::Core::join("Peer"))),session_dialog:None,file_io:file_io::State::default() };
             app.action(JOIN_SESSION);
             assert!(app.session_dialog.is_none(), "a pending join still owns its session");
@@ -875,7 +975,7 @@ mod tests {
         let image = Canvas::new(200, 120);
         let mut app = App { damage: None, window: (4096, 4096), layout: smallest(2), width:200,height:120,clean:image.digest(),history:History::new(image),
             tool:0,size:0,hue:0,sat:0,val:0,stroke:None,selected_color:None,recent:[[0;3];8],
-            confirm:false,quit:false,color_open:false,file:None,message:String::new(),picker:None,directory:PathBuf::from("."),save_as:false,palette:None,controls:None,canvas_surface:None,session:None,session_dialog:None,file_io:file_io::State::default() };
+            confirm:None,quit:false,color_open:false,file:None,message:String::new(),picker:None,directory:PathBuf::from("."),save_as:false,palette:None,controls:None,canvas_surface:None,session:None,session_dialog:None,file_io:file_io::State::default() };
         let mut menu = menu();
         app.action(JOIN_SESSION);
         for (r, address) in [(app.layout.name, false), (app.layout.address, true)] {
@@ -895,7 +995,7 @@ mod tests {
         let image = Canvas::new(200, 120);
         let mut app = App { damage: None, window: (4096, 4096), layout: smallest(1), width:200,height:120,clean:image.digest(),history:History::new(image),
             tool:0,size:0,hue:0,sat:0,val:0,stroke:None,selected_color:None,recent:[[0;3];8],
-            confirm:false,quit:false,color_open:false,file:None,message:String::new(),picker:None,directory:PathBuf::from("."),save_as:false,palette:None,controls:None,canvas_surface:None,session:None,session_dialog:None,file_io:file_io::State::default() };
+            confirm:None,quit:false,color_open:false,file:None,message:String::new(),picker:None,directory:PathBuf::from("."),save_as:false,palette:None,controls:None,canvas_surface:None,session:None,session_dialog:None,file_io:file_io::State::default() };
         let mut menu = menu();
         app.action(JOIN_SESSION);
         // bwm sends KeyPress, Text and KeyRelease for a physical printable key.
@@ -924,7 +1024,7 @@ mod tests {
         let image = Canvas::new(200, 120);
         let mut app = App { damage: None, window: (4096, 4096), layout: smallest(1), width:200,height:120,clean:image.digest(),history:History::new(image),
             tool:0,size:0,hue:0,sat:0,val:0,stroke:None,selected_color:None,recent:[[0;3];8],
-            confirm:false,quit:false,color_open:false,file:None,message:String::new(),picker:None,directory:PathBuf::from("."),save_as:false,palette:None,controls:None,canvas_surface:None,session:None,session_dialog:None,file_io:file_io::State::default() };
+            confirm:None,quit:false,color_open:false,file:None,message:String::new(),picker:None,directory:PathBuf::from("."),save_as:false,palette:None,controls:None,canvas_surface:None,session:None,session_dialog:None,file_io:file_io::State::default() };
         let mut menu = menu();
         app.action(JOIN_SESSION);
         // App::type_text sends one TEXT source (libuitest app.rs/pointer_live.rs).
@@ -965,7 +1065,7 @@ mod tests {
         let image = Canvas::new(8, 8);
         let mut app = App { damage: None, window: (4096, 4096), layout: smallest(1), width:8,height:8,clean:image.digest(),history:History::new(image),
             tool:0,size:0,hue:0,sat:0,val:0,stroke:None,selected_color:None,recent:[[0;3];8],
-            confirm:false,quit:false,color_open:false,file:Some(dir.join("a.png")),message:String::new(),picker:None,directory:PathBuf::from("."),save_as:false,palette:None,controls:None,canvas_surface:None,session:None,session_dialog:None,file_io:file_io::State::default() };
+            confirm:None,quit:false,color_open:false,file:Some(dir.join("a.png")),message:String::new(),picker:None,directory:PathBuf::from("."),save_as:false,palette:None,controls:None,canvas_surface:None,session:None,session_dialog:None,file_io:file_io::State::default() };
         let mut menu = menu();
         let key = |app: &mut App, menu: &mut MenuBar, keycode, ascii, modifiers| {
             let event = Delivered { serial:1,time_ns:1,clicks:0, event:Event::KeyPress {
@@ -1012,7 +1112,7 @@ mod tests {
         let image = Canvas::new(200, 120);
         let mut app = App { damage: None, window: (4096, 4096), layout: smallest(1), width:200,height:120,clean:image.digest(),history:History::new(image),
             tool:0,size:0,hue:0,sat:0,val:0,stroke:None,selected_color:None,recent:[[0;3];8],
-            confirm:false,quit:false,color_open:false,file:None,message:String::new(),picker:None,directory:PathBuf::from("."),save_as:false,palette:None,controls:None,canvas_surface:None,session:None,session_dialog:None,file_io:file_io::State::default() };
+            confirm:None,quit:false,color_open:false,file:None,message:String::new(),picker:None,directory:PathBuf::from("."),save_as:false,palette:None,controls:None,canvas_surface:None,session:None,session_dialog:None,file_io:file_io::State::default() };
         let mut menu = menu();
         let l = app.layout;
         let (x, y) = (l.canvas_x + 20, l.canvas_y + 10);

@@ -71,19 +71,15 @@ pub fn collab(bounds: [i64; 4], model: &impl Collaboration) -> Node {
     node("collab", Role::Status, bounds, model.collab_value())
 }
 
-pub fn session_dialog(host: bool, address: &str, name: &str, status: &str, address_focused: bool, name_focused: bool, bounds: [[i64; 4]; 3]) -> Vec<Node> {
-    let mut dialog = node("session-dialog", Role::Dialog, bounds[0], json!({"status":status}));
-    dialog.name = if host { "Host Session" } else { "Join Session" }.into();
-    let mut nodes = vec![dialog];
-    for (key, label, value, bounds, focused) in [
-        ("session-address", "Address", address, bounds[1], address_focused),
-        ("session-name", "Name", name, bounds[2], name_focused),
-    ] {
-        if host && key == "session-address" { continue; }
-        let mut field = node(key, Role::Textfield, bounds, json!(value));
-        field.parent = Some("session-dialog".into()); field.name = label.into();
-        field.flags.push(Flag::Editable); if focused { field.flags.push(Flag::Focused); }
-        nodes.push(field);
-    }
-    nodes
+/// A shared dialog's nodes under `key`, in device pixels: its fields take the keys in
+/// `fields`, in order, and the dialog node carries `value`.
+pub fn dialog(dialog: &libbui::widget::dialog::Dialog, key: &str, fields: &[&str], value: Value, window: libbui::Rect, scale: i32) -> Vec<Node> {
+    let field_key = |k: &str| k.strip_prefix(key)?.strip_prefix(".field")?.parse::<usize>().ok().and_then(|i| fields.get(i));
+    dialog.tree_nodes(key, Some("root"), window).into_iter().map(|mut n| {
+        if n.key == key { n.value = value.clone(); }
+        if let Some(name) = field_key(&n.key) { n.key = (*name).into(); }
+        n.bounds = n.bounds.map(|v| v * i64::from(scale));
+        n.clip = n.clip.map(|v| v * i64::from(scale));
+        n
+    }).collect()
 }
