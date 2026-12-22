@@ -8,6 +8,7 @@ disposable disks and 512 MiB.
 
 ```sh
 scripts/devvm.sh start            # boot in a window, detached, and wait for SSH
+scripts/devvm.sh start --collab-host   # the same, and let other Macs join Gus Kit
 scripts/devvm.sh ssh              # log in; add a command to run just that
 scripts/devvm.sh status
 scripts/devvm.sh stop             # sync the guest, quit QEMU, keep the disks
@@ -131,3 +132,143 @@ A script that edits a file and rebuilds at once can be told the build is
 fresh: BreenFS file times are whole seconds, and builds here take less
 ([#3775](https://github.com/ryanbreen/breenix/issues/3775)). Start the next
 build in a later second than the last one.
+
+## The family share
+
+The VM can mount one SMB share at `/mnt/shared`, with a `Shared` link in the
+operator's home folder. Its configuration lives in a private file on the Mac,
+outside the repository. Name that file in the VM site file:
+
+```text
+SHARE_FILE=~/.config/breenix/family-share
+```
+
+The share file is owned by you and mode 0600, like the site file, and holds:
+
+```text
+SOURCE=//HOST/SHARE
+USERNAME=account
+PASSWORD=secret
+PORT=445          (optional)
+DOMAIN=WORKGROUP  (optional)
+```
+
+`build` and `upgrade` read it before they start and write three things into
+the new system disk: `/etc/shares`, a root-owned 0600 credentials file at
+`/etc/breenix/shared.cred`, and the empty `/mnt/shared`. An upgrade replaces
+the system disk, so it writes them again. The share mounts with the operator's
+uid and gid ([smbfs.md](fs/smbfs.md)), so the operator can create, replace, and
+delete files there. `provision` makes the `Shared` link once (it lives on the
+home disk) and says whether the share is mounted. Without `SHARE_FILE`,
+`build`, `upgrade`, and `provision` leave the share out.
+
+init mounts the share in the background after the network comes up, so boot
+and login go on when the share cannot be reached. Until the VM starts again
+with the share reachable, `/mnt/shared` is the empty, root-owned directory,
+and a save there fails with "Permission denied".
+
+Gus Kit's Open and Save As start in the open drawing's folder, or in the
+home folder when no drawing is open, and list `Shared` as a folder.
+
+To give a second Mac's VM the same share, write a share file with only the
+share's own credentials, name it in the site file you build that Mac's VM
+with, and make the link once there, as "Run it on another Mac" below says.
+
+## Host a Gus Kit session
+
+```sh
+scripts/devvm.sh start --collab-host        # host port 7890
+scripts/devvm.sh start --collab-host 17890  # another host port; the guest still listens on 7890
+```
+
+This adds the same forward that `boot-interactive.sh --collab-host` adds: the
+host port, bound on `0.0.0.0` (the LAN and other interfaces), to Gus Kit's
+port 7890 in the guest. Without
+the option there is no forward. `start` checks that the port can be bound
+before it queues the boot. The forward is set when QEMU starts, so to add or
+remove it, `stop` and `start` again. `status` reads QEMU's own arguments and
+prints either `collaboration: 0.0.0.0:N -> guest 7890` or
+`collaboration: off`. Sessions have no authentication: anyone who can reach
+the port can join. [Sharing a Gus Kit canvas](gui/guskit-sharing.md) covers
+hosting, joining, and the macOS prompts.
+
+## Run it on another Mac
+
+A second Mac can run its own persistent VM without a toolchain, Docker, git,
+or Xcode. This Mac builds its disks with that Mac's own login, copies them
+there, and later replaces only its system disk; its home disk stays on that
+Mac, so the drawings and files under `/home` survive updates.
+
+That Mac needs Apple silicon, Python 3 from python.org or Homebrew (without
+the command line tools, `/usr/bin/python3` only offers to install them), and
+Remote Login that this Mac reaches with `ssh` and a key. Its own `/bin/bash`
+is enough.
+
+1. On this Mac, write a site file for that Mac's login, mode 0600, outside the
+   repository, rather than a copy of yours. It needs the fields `scripts/vm_site.py`
+   requires: `OPERATOR_USER`, `OPERATOR_UID`, `OPERATOR_PASSWORD`,
+   `OPERATOR_PASSWORD_HASH`, `OPERATOR_SSH_PUBLIC_KEY`, `CONSOLE_USER` (`root`),
+   `CONSOLE_PASSWORD`, `SNTP_SERVERS`, and `ROOT_PASSWORD_HASH`. Make both
+   hashes SHA-512-crypt with `scripts/metal/sha512-crypt.rs`, built with
+   `rustc --edition=2021 -O`. It reads the password, a NUL byte, and a setting
+   such as `$6$rounds=500000$` followed by 16 random salt characters from
+   `./0-9A-Za-z`, on standard input. The public key is the one the account on that
+   Mac logs in with, so `devvm.sh ssh` works there. Add `SHARE_FILE` for the
+   family share.
+2. Build its VM in a directory of its own, with the staged toolchain from
+   "Set it up", and send it:
+
+   ```sh
+   export BREENIX_VM_SITE=~/.config/breenix/vm-site-second-mac
+   export BREENIX_DEVVM_DIR=~/Library/Caches/breenix-devvm/second-mac
+   scripts/devvm.sh build --toolchain "$out/$id"
+   scripts/devvm.sh send --host SSH-DESTINATION
+   ```
+
+   A VM built outside the default directory does not write bdev's
+   configuration. Its `build` refuses to run without `BREENIX_VM_SITE`, and records
+   that site file's path in the VM directory as `build-site`; `upgrade` there refuses
+   unless `BREENIX_VM_SITE` names the same file. `send` refuses the default VM, a VM
+   with no `build-site`, and one built from your own default site file, so neither
+   variable left unset can carry your login to that Mac. When that Mac already has a
+   VM, `send` checks that it mounts the same home volume before copying anything.
+   `send` needs the VM stopped here and there, and copies the
+   committed `scripts/`, not the working tree. It copies into
+   `~/Library/Caches/breenix-devvm/` on that Mac: the VM and its pinned SSH
+   connection in `aarch64/`, `scripts/` in `breenix/`, with a
+   `.breenix-commit` file in place of git. It also copies the GL QEMU app and
+   the QEMU priority launcher into `~/Library/Caches/breenix/`, unless the
+   same pin is already there. tar keeps the disks sparse. Then it runs
+   `devvm.sh receive` there, which installs the copy the way `upgrade`
+   publishes a new system. Booting from that copy changes no macOS setting on
+   that Mac: it skips the `NSAppSleepDisabled` write a checkout makes, so QEMU
+   there may be napped while its window is hidden.
+3. On that Mac, in Terminal, so the window opens in that user's session:
+
+   ```sh
+   ~/Library/Caches/breenix-devvm/breenix/scripts/devvm.sh start --collab-host
+   ~/Library/Caches/breenix-devvm/breenix/scripts/devvm.sh status
+   ~/Library/Caches/breenix-devvm/breenix/scripts/devvm.sh stop
+   ```
+
+   With a family share, make its `Shared` link once, since `provision` needs
+   the toolchain:
+
+   ```sh
+   ~/Library/Caches/breenix-devvm/breenix/scripts/devvm.sh ssh /bin/ln -s /mnt/shared Shared
+   ```
+
+To update it, stop the VM on that Mac, then on this Mac, with the same two
+variables set:
+
+```sh
+scripts/devvm.sh upgrade --sha COMMIT
+scripts/devvm.sh send --host SSH-DESTINATION
+```
+
+and start it again there. `send` leaves out the home disk when that Mac
+already has one, and `receive` refuses a copy that carries a home disk or
+mounts another home volume, so the update replaces the system disk, the
+kernel, and `scripts/` and keeps `/home`. The login screen takes the site
+file's password. Accounts live on the system disk, so a password changed
+inside the VM returns to the site file's at the next update.

@@ -157,6 +157,28 @@ impl<'a> Ipv4Packet<'a> {
         Ok(packet)
     }
 
+    /// One packet of a datagram sent with the identification `id`: the whole
+    /// datagram or one fragment of it, as `flags_offset` says (RFC 791).
+    pub(super) fn try_build_as(
+        src_ip: [u8; 4],
+        dst_ip: [u8; 4],
+        protocol: u8,
+        ttl: u8,
+        payload: &[u8],
+        id: u16,
+        flags_offset: u16,
+    ) -> Result<Vec<u8>, super::TxError> {
+        let total = u16::try_from(IPV4_HEADER_MIN_SIZE + payload.len())
+            .map_err(|_| super::TxError::MsgSize)?;
+        let mut packet = Vec::new();
+        packet.try_reserve_exact(usize::from(total)).map_err(|_| super::TxError::NoBufs)?;
+        packet.resize(IPV4_HEADER_MIN_SIZE, 0);
+        Self::write_header_as(&mut packet, src_ip, dst_ip, protocol, ttl, total, id, flags_offset);
+        packet.extend_from_slice(payload);
+        Ok(packet)
+    }
+
+    /// A whole datagram's header: a new identification, and Don't Fragment.
     pub(super) fn write_header(
         header: &mut [u8],
         src: [u8; 4],
@@ -165,12 +187,37 @@ impl<'a> Ipv4Packet<'a> {
         ttl: u8,
         total: u16,
     ) {
+        let id = Self::next_id();
+        Self::write_header_as(header, src, dst, protocol, ttl, total, id, 0x4000);
+    }
+
+    /// The identification of the next datagram this host sends (RFC 791
+    /// section 3.2: unique for the source, destination, and protocol while
+    /// the datagram may be in the internet; one counter serves each such triple).
+    pub(super) fn next_id() -> u16 {
         static PACKET_ID: AtomicU16 = AtomicU16::new(0);
+        PACKET_ID.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// A header with the identification `id` and RFC 791's flags and
+    /// fragment offset word `flags_offset`: a fragment's, or a datagram's
+    /// that may be fragmented.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn write_header_as(
+        header: &mut [u8],
+        src: [u8; 4],
+        dst: [u8; 4],
+        protocol: u8,
+        ttl: u8,
+        total: u16,
+        id: u16,
+        flags_offset: u16,
+    ) {
         header.fill(0);
         header[0] = 0x45;
         header[2..4].copy_from_slice(&total.to_be_bytes());
-        header[4..6].copy_from_slice(&PACKET_ID.fetch_add(1, Ordering::Relaxed).to_be_bytes());
-        header[6..8].copy_from_slice(&0x4000u16.to_be_bytes());
+        header[4..6].copy_from_slice(&id.to_be_bytes());
+        header[6..8].copy_from_slice(&flags_offset.to_be_bytes());
         header[8] = ttl;
         header[9] = protocol;
         header[12..16].copy_from_slice(&src);

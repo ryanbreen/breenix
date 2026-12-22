@@ -29,7 +29,7 @@ fn run() -> Result<(), String> {
         .map_err(|_| "SMB connection or authentication failed")?;
     let dialect = connection.dialect();
     let encrypted = connection.encrypted();
-    let mut fs = smbfs::Namespace::new(connection);
+    let mut fs = smbfs::Namespace::new(connection).owned_by(o.uid, o.gid);
     let mut dev = OpenOptions::new()
         .read(true)
         .write(true)

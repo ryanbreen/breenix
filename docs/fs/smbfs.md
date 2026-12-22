@@ -14,6 +14,18 @@ whether the connection requires encryption. Unmounting closes the serving
 endpoint and the daemon exits. Credentials are read from the file, not passed
 on the command line.
 
+The server checks access as the share's one account, and the kernel checks it
+against the owner and mode the daemon reports. Directories report mode 0755 and
+files 0644, owned by root unless `uid=N` and `gid=N` name a local owner. To let
+an ordinary user create, replace, and delete files on the share, mount it with
+that user's numbers:
+
+```text
+mount -t smb //HOST/SHARE /mnt/share -o credfile=/etc/share.cred,uid=1000,gid=1000
+```
+
+Other local users can then read the share but not write to it.
+
 
 At boot, init runs `mount -a` after the network is up. Put one share per
 line in `/etc/shares`, with four whitespace-separated fields:

@@ -217,6 +217,10 @@ pub enum ProcEntryType {
     NetArp,
     /// /proc/net/dev - interface counters
     NetDev,
+    /// /proc/net/dev_mcast - each interface's link-layer multicast list
+    NetDevMcast,
+    /// /proc/net/igmp - IPv4 multicast groups joined, proc_pid_net(5)
+    NetIgmp,
     /// /proc/net/route - the routing table
     NetRoute,
     /// /proc/net/snmp - IP, ICMP, TCP, and UDP counters
@@ -356,6 +360,8 @@ impl ProcEntryType {
             ProcEntryType::NetPnp => "pnp",
             ProcEntryType::NetArp => "arp",
             ProcEntryType::NetDev => "dev",
+            ProcEntryType::NetDevMcast => "dev_mcast",
+            ProcEntryType::NetIgmp => "igmp",
             ProcEntryType::NetRoute => "route",
             ProcEntryType::NetSnmp => "snmp",
             ProcEntryType::NetTcp => "tcp",
@@ -479,6 +485,8 @@ impl ProcEntryType {
             ProcEntryType::NetPnp => "/proc/net/pnp",
             ProcEntryType::NetArp => "/proc/net/arp",
             ProcEntryType::NetDev => "/proc/net/dev",
+            ProcEntryType::NetDevMcast => "/proc/net/dev_mcast",
+            ProcEntryType::NetIgmp => "/proc/net/igmp",
             ProcEntryType::NetRoute => "/proc/net/route",
             ProcEntryType::NetSnmp => "/proc/net/snmp",
             ProcEntryType::NetTcp => "/proc/net/tcp",
@@ -610,6 +618,8 @@ impl ProcEntryType {
             ProcEntryType::NetRoute => 408,
             ProcEntryType::NetSnmp => 409,
             ProcEntryType::Dhcp => 410,
+            ProcEntryType::NetDevMcast => 411,
+            ProcEntryType::NetIgmp => 412,
             ProcEntryType::NetTcpStats => 403,
             ProcEntryType::FbconDir => 500,
             ProcEntryType::FbconCheck => 501,
@@ -810,6 +820,8 @@ pub fn init() {
         NetPnp,
         NetArp,
         NetDev,
+        NetDevMcast,
+        NetIgmp,
         NetRoute,
         NetSnmp,
         Dhcp,
@@ -980,6 +992,8 @@ pub fn list_entries() -> Result<Vec<String>, i32> {
                     | ProcEntryType::NetPnp
                     | ProcEntryType::NetArp
                     | ProcEntryType::NetDev
+                    | ProcEntryType::NetDevMcast
+                    | ProcEntryType::NetIgmp
                     | ProcEntryType::NetRoute
                     | ProcEntryType::NetSnmp
                     | ProcEntryType::NetTcp
@@ -1466,6 +1480,8 @@ pub fn read_entry(entry_type: ProcEntryType) -> Result<Vec<u8>, i32> {
         ProcEntryType::NetDir => listing(list_net_entries()?),
         ProcEntryType::NetArp => crate::net::control::proc_net_arp().map(String::into_bytes),
         ProcEntryType::NetDev => crate::net::control::proc_net_dev().map(String::into_bytes),
+        ProcEntryType::NetDevMcast => crate::net::control::proc_net_dev_mcast().map(String::into_bytes),
+        ProcEntryType::NetIgmp => crate::net::control::proc_net_igmp().map(String::into_bytes),
         ProcEntryType::NetRoute => crate::net::control::proc_net_route().map(String::into_bytes),
         ProcEntryType::NetSnmp => crate::net::control::proc_net_snmp().map(String::into_bytes),
         ProcEntryType::Dhcp => crate::net::dhcp::proc_dhcp().map(String::into_bytes),

@@ -695,7 +695,10 @@ impl Port {
         f.write32(MI_MODE, f.read32(MI_MODE) & !MI_MODE_PORT_POLLING);
         // 70. Done at step 12. 71. Power state D0.
         self.set_d0();
-        // 73. No multicast filter: the hash registers keep their reset zeros.
+        // 73. Multicast filters: the hash registers set to ones while the
+        //     interface's list (SIOCADDMULTI) has a group, else left at their
+        //     reset zeros (p. 137).
+        write_multicast_hash(f, ALL_MULTICAST.load(Ordering::Acquire));
         // MSI with untagged status (the MSI Mode register's note, p. 470).
         f.set_bits(MSI_MODE, MODE_ENABLE | MSI_MODE_SINGLE_SHOT_DISABLE);
     }
@@ -1080,6 +1083,31 @@ pub fn receive_counters() -> Option<ReceiveCounters> {
 
 pub fn is_initialized() -> bool {
     ATTACHMENT_PRESENT.load(Ordering::Acquire)
+}
+
+/// Whether the ports receive multicast frames to any group, kept for init
+/// step 73.
+static ALL_MULTICAST: AtomicBool = AtomicBool::new(false);
+
+/// Ones in the four hash registers pass any multicast group; zeros pass no
+/// group (Section 6, "Setup multicast filters", p. 137). The stack's own
+/// list then decides what it keeps, so no hash of each group is needed.
+fn write_multicast_hash(f: &Function, all: bool) {
+    let value = if all { u32::MAX } else { 0 };
+    for register in 0..MAC_HASH_REGISTERS {
+        f.write32(MAC_HASH_0 + 4 * register, value);
+    }
+}
+
+/// Receive multicast frames to any group, or to no group, on each attached
+/// port.
+pub fn set_all_multicast(all: bool) {
+    ALL_MULTICAST.store(all, Ordering::Release);
+    let _guard = crate::net::net_lock_guard();
+    let ports = ATTACHED.lock();
+    for port in ports.iter() {
+        write_multicast_hash(&port.f, all);
+    }
 }
 
 // Name the mutex guard after the BH guard: Rust 2021 tail temporaries

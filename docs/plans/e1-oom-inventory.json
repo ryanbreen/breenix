@@ -4811,7 +4811,8 @@
    "error": "ENOBUFS",
    "rollback": "Reserve the complete packet before passing it to any queue",
    "functions": [
-    "Ipv4Packet::try_build"
+    "Ipv4Packet::try_build",
+    "Ipv4Packet::try_build_as"
    ],
    "status": "converted",
    "reason": "try_reserve_exact secures the whole packet before the header resize and payload extend fill it."
@@ -7094,6 +7095,33 @@
    ],
    "status": "converted",
    "reason": "Reports::reserve_room reserves the slots' room once at boot, after the span arenas are installed, with try_reserve_exact, then resizes within it; the block is never freed, so every reading's baseline holds it (#3714)."
+  },
+  {
+   "file": "kernel/src/net/mod.rs",
+   "owner": "E1-16",
+   "error": "ENOBUFS",
+   "rollback": "Build every packet and frame of a datagram before any reaches a queue or the device",
+   "functions": [
+    "datagram_packets",
+    "route_output"
+   ],
+   "status": "converted",
+   "reason": "datagram_packets reserves each packet slot before its push and try_build_as reserves the packet; route_output reserves the broadcast frame list exactly before its pushes."
+  },
+  {
+   "file": "kernel/src/socket/packet.rs",
+   "owner": "E1-16",
+   "error": "ENOBUFS on open and send, ENOMEM on receive; a frame the sockets miss on tap",
+   "rollback": "Reserve the registry slot before the socket is published, and each copy before it is queued",
+   "functions": [
+    "PacketSock::deliver",
+    "PacketSock::frame",
+    "PacketSock::recvmsg",
+    "open",
+    "tap"
+   ],
+   "status": "converted",
+   "reason": "open reserves a registry slot before its push; tap reserves the snapshot exactly before its extend and skips the frame when refused; deliver reserves the queue slot and the copy before push_back; frame reserves the whole frame before its extends; recvmsg reserves what it copies."
   }
  ]
 }

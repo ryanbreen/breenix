@@ -43,13 +43,27 @@ def qemu_smb_credentials(site):
     return user, password
 
 
+def default_path():
+    """The operator's own site file, used when BREENIX_VM_SITE is not set."""
+    return Path.home() / '.config/breenix/vm-site'
+
+
 def load_site(path=None):
-    path = Path(path or os.environ.get('BREENIX_VM_SITE') or Path.home() / '.config/breenix/vm-site')
+    path = Path(path or os.environ.get('BREENIX_VM_SITE') or default_path())
+    values = read_private(path, 'VM site')
+    missing = [key for key in REQUIRED if not values.get(key)]
+    if missing:
+        raise ValueError('VM site missing fields: ' + ', '.join(missing))
+    return values
+
+
+def read_private(path, what):
+    """KEY=VALUE lines from a file only its owner, the user, can read or write."""
     fd = os.open(path, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0))
     with os.fdopen(fd, 'r') as source:
         info = os.fstat(source.fileno())
         if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600 or info.st_uid != os.getuid():
-            raise ValueError('VM site file must be owned by the user and mode 0600')
+            raise ValueError(f'{what} file must be owned by the user and mode 0600')
         values = {}
         for raw in source:
             line = raw.strip()
@@ -57,17 +71,14 @@ def load_site(path=None):
                 continue
             key, separator, value = line.partition('=')
             if not separator or not key.strip():
-                raise ValueError('invalid VM site line')
+                raise ValueError(f'invalid {what} line')
             value = value.strip()
             if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
                 value = value[1:-1]
             key = key.strip()
             if key in values:
-                raise ValueError('duplicate VM site field: ' + key)
+                raise ValueError(f'duplicate {what} field: ' + key)
             values[key] = value
-    missing = [key for key in REQUIRED if not values.get(key)]
-    if missing:
-        raise ValueError('VM site missing fields: ' + ', '.join(missing))
     return values
 
 
