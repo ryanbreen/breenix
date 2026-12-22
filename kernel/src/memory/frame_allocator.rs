@@ -646,6 +646,25 @@ fn zone_cuts() -> [u64; 4] {
     }
 }
 
+/// Each usable RAM range the allocator was built from, `[start, end)` in
+/// ascending order, cut where its zone changes, with that zone. sysfs
+/// names its memory blocks from these.
+pub fn ram_pieces(each: &mut dyn FnMut(u64, u64, usize)) {
+    let Some(ranges) = MEMORY_INFO.get() else {
+        return;
+    };
+    let mut cuts = zone_cuts();
+    cuts.sort_unstable();
+    for range in ranges.iter() {
+        let mut at = range.start;
+        while at < range.end {
+            let next = cuts.iter().copied().find(|&cut| cut > at && cut < range.end).unwrap_or(range.end);
+            each(at, next, zone_of(at));
+            at = next;
+        }
+    }
+}
+
 /// Seed each usable range into its zones, cut at `zone_cuts`, as the
 /// largest naturally aligned blocks (5.1), and fix the zones' watermarks and
 /// `DMA32`'s fallback reserve (5.2, 5.3). The pageblocks start movable, so

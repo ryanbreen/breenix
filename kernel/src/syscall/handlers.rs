@@ -405,6 +405,9 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
         Sysctl(crate::fs::procfs::sysctl::Sys, alloc::sync::Arc<crate::ipc::fd::OpenFileDescription>),
         /// /proc/<pid>/oom_score_adj.
         OomScoreAdj(u64),
+        /// A sysfs hotplug or huge-page pool file: Breenix has neither, so
+        /// the write fails with EOPNOTSUPP (K69, K70).
+        Unsupported,
         Ipc {
             file: alloc::sync::Arc<dyn crate::ipc::object::IpcFile>,
             append: bool,
@@ -529,6 +532,9 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
                 FdKind::ProcfsFile {
                     source: crate::fs::procfs::ProcEntryType::PidOomScoreAdj(pid), ..
                 } => WriteOperation::OomScoreAdj(*pid),
+                FdKind::ProcfsFile {
+                    source: crate::fs::procfs::ProcEntryType::Sysfs(node), ..
+                } if node.writable() && fd_entry.writable() => WriteOperation::Unsupported,
                 FdKind::ProcfsFile { .. } => WriteOperation::Ebadf,
                 FdKind::ProcfsDirectory { .. } => WriteOperation::Eisdir,
                 FdKind::Epoll(_) => WriteOperation::Ebadf,
@@ -636,6 +642,7 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
             write_to_stdio(fd, &buffer)
         }
         WriteOperation::Ebadf => SyscallResult::Err(9), // EBADF
+        WriteOperation::Unsupported => SyscallResult::Err(super::errno::EOPNOTSUPP as u64),
         WriteOperation::Eisdir => SyscallResult::Err(super::errno::EISDIR as u64),
         WriteOperation::Revoked => SyscallResult::Err(super::errno::EIO as u64),
         WriteOperation::PtyMaster { hold, is_nonblocking } => {
