@@ -28,6 +28,7 @@
 //! scheduler-wide lock moves into the thread list (`splice_spawned`).
 
 use super::{CpuSchedulerState, DeadlineHeap, Scheduler, MAX_CPUS, SCHEDULER_HELD};
+use crate::task::nice_quantum::Rivals;
 use crate::task::thread::{SchedPolicy, Thread, ThreadState};
 #[cfg(target_arch = "x86_64")]
 use alloc::boxed::Box;
@@ -745,11 +746,34 @@ fn policy_keeps_cpu(held: &mut Held, tid: u64, holds_head: bool) -> bool {
         return false;
     }
     let mine = rank(held, tid);
-    if mine <= SchedPolicy::DEFAULT.rank() {
+    let default = SchedPolicy::DEFAULT.rank();
+    if mine < default || (mine == default && !holds_head) {
         return false;
     }
     let other = best_queued_rank(held, Some(tid));
     mine > other || (holds_head && mine >= other)
+}
+
+/// `Scheduler::turn_rivals` on `held`'s queue.
+fn turn_rivals(held: &mut Held, tid: u64) -> Rivals {
+    let Some(mine) = held.thread(tid).and_then(|thread| thread.turn_key()) else {
+        return Rivals::None;
+    };
+    // One thread at a time: each lookup borrows `held`.
+    let mut found = Rivals::None;
+    for index in 0..held.queue().len() {
+        let queued = held.queue()[index];
+        if queued == tid {
+            continue;
+        }
+        let key = held.thread(queued).and_then(|thread| thread.turn_key());
+        match crate::task::nice_quantum::rivals(mine, core::iter::once(key)) {
+            Rivals::SameNice => return Rivals::SameNice,
+            Rivals::OtherNice => found = Rivals::OtherNice,
+            Rivals::None => {}
+        }
+    }
+    found
 }
 
 /// `Scheduler::settle_outgoing` for a thread `held`'s CPU owns.
@@ -757,14 +781,18 @@ fn settle_outgoing(held: &mut Held, tid: u64, runnable: bool) -> bool {
     if !POLICIES_IN_USE.load(Ordering::Acquire) {
         return false;
     }
+    let rivals = if runnable { turn_rivals(held, tid) } else { Rivals::None };
     let Some(thread) = held.thread(tid) else {
         return false;
     };
     if runnable {
-        thread.settle_outgoing(crate::time::get_cpu_ticks())
+        let head = thread.settle_outgoing(crate::time::get_cpu_ticks(), rivals);
+        if let Some(left) = thread.turn_left() {
+            super::rearm_quantum(left);
+        }
+        head
     } else {
-        thread.sched.yielded = false;
-        thread.sched.head_on_requeue = false;
+        thread.settle_blocked(crate::time::get_cpu_ticks());
         false
     }
 }

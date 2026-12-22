@@ -1285,6 +1285,18 @@ pub fn reset_quantum() {
     CURRENT_QUANTUM[idx].store(quantum, Ordering::Relaxed);
 }
 
+/// Set the current CPU's quantum counter to `ticks`: what is left of the
+/// turn of the thread the scheduler keeps on it (`scheduler::rearm_quantum`).
+pub fn set_quantum(ticks: u32) {
+    let cpu_id = crate::arch_impl::aarch64::percpu::Aarch64PerCpu::cpu_id() as usize;
+    let idx = if cpu_id < crate::arch_impl::aarch64::constants::MAX_CPUS {
+        cpu_id
+    } else {
+        0
+    };
+    CURRENT_QUANTUM[idx].store(ticks, Ordering::Relaxed);
+}
+
 /// Whether a timer programmed as `ctl`/`cval` already holds this CPU's next
 /// tick: enabled, unmasked, and due within one interval of `now` either way.
 ///

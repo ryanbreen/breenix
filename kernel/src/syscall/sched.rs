@@ -147,6 +147,7 @@ fn apply(
             if let Some(nice) = nice {
                 process.nice = nice;
                 process.signals.thread.usage.set_nice(nice);
+                crate::task::scheduler::note_nice(nice);
             }
         }
     }

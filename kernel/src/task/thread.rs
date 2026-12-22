@@ -653,11 +653,13 @@ pub struct SchedPolicy {
     /// SCHED_RESET_ON_FORK: a thread or process this one creates starts with
     /// SCHED_OTHER in place of a real-time policy, and without the flag.
     pub reset_on_fork: bool,
-    /// SCHED_RR: the CPU time, in timer ticks, the thread has used of its
-    /// current quantum. A preemption leaves it; the quantum's end resets it.
+    /// SCHED_RR, and SCHED_OTHER and SCHED_BATCH: the CPU time, in timer
+    /// ticks, the thread has used of its current quantum. A preemption leaves
+    /// it; the quantum's end resets it, and so does the end of a SCHED_OTHER
+    /// or SCHED_BATCH turn for any other reason (`Thread::settle_outgoing`).
     pub rr_used: u64,
-    /// SCHED_RR: the thread's total CPU time when `rr_used` was last brought
-    /// up to date.
+    /// The thread's total CPU time when `rr_used` was last brought up to
+    /// date.
     pub rr_seen: u64,
     /// Decided when the thread was switched out: it goes back to the head of
     /// its priority rather than behind the others (`Thread::settle_outgoing`).
@@ -1168,11 +1170,15 @@ impl Thread {
     /// This thread is being switched out while it can still run: decide
     /// whether it goes back to the head of its priority (#1320). A SCHED_FIFO
     /// thread does unless it yielded; a SCHED_RR thread does unless it yielded
-    /// or has used up its quantum, which then starts again. Any other thread
-    /// goes behind the rest. Records the decision for the requeue
-    /// (`head_on_requeue`) and returns it.
-    pub fn settle_outgoing(&mut self, now: u64) -> bool {
+    /// or has used up its quantum, which then starts again. A SCHED_OTHER or
+    /// SCHED_BATCH thread does while its turn lasts (`nice_quantum::keeps_turn`,
+    /// given its `rivals`), and its next turn starts when this one
+    /// ends. Any other thread goes behind the rest. Records the decision for
+    /// the requeue (`head_on_requeue`) and returns it.
+    pub fn settle_outgoing(&mut self, now: u64, rivals: super::nice_quantum::Rivals) -> bool {
         let total = self.cpu_ticks_total + now.saturating_sub(self.run_start_ticks);
+        let quantum = self.quantum_ticks();
+        let takes_turns = self.takes_turns();
         let sched = &mut self.sched;
         let yielded = core::mem::take(&mut sched.yielded);
         let boosted = sched.is_boosted();
@@ -1189,10 +1195,60 @@ impl Thread {
                     true
                 }
             }
+            _ if takes_turns => {
+                sched.rr_used += total.saturating_sub(sched.rr_seen);
+                sched.rr_seen = total;
+                let keeps = super::nice_quantum::keeps_turn(sched.rr_used, quantum, yielded, rivals);
+                if !keeps {
+                    sched.rr_used = 0;
+                }
+                keeps
+            }
             _ => false,
         };
         sched.head_on_requeue = head;
         head
+    }
+
+    /// The ticks left of the turn a SCHED_OTHER or SCHED_BATCH thread holds,
+    /// read just after `settle_outgoing` kept the turn; no value for a thread
+    /// that does not hold one.
+    pub fn turn_left(&self) -> Option<u32> {
+        (self.takes_turns() && self.sched.head_on_requeue).then(|| {
+            let left = u64::from(self.quantum_ticks()).saturating_sub(self.sched.rr_used);
+            left.clamp(1, u64::from(super::nice_quantum::MAX_TICKS)) as u32
+        })
+    }
+
+    /// This thread is being switched out and cannot run: a yield is used up,
+    /// it is requeued behind the others when it wakes, and a SCHED_OTHER or
+    /// SCHED_BATCH thread's turn ends, so it starts a whole quantum when it
+    /// next runs.
+    pub fn settle_blocked(&mut self, now: u64) {
+        let total = self.cpu_ticks_total + now.saturating_sub(self.run_start_ticks);
+        let takes_turns = self.takes_turns();
+        let sched = &mut self.sched;
+        sched.yielded = false;
+        sched.head_on_requeue = false;
+        if takes_turns {
+            sched.rr_used = 0;
+            sched.rr_seen = total;
+        }
+    }
+
+    /// Whether the thread's turns on a CPU are set by its nice value: a
+    /// SCHED_OTHER or SCHED_BATCH thread not running on a boosted rank.
+    #[inline]
+    fn takes_turns(&self) -> bool {
+        matches!(self.sched.policy, SchedPolicy::OTHER | SchedPolicy::BATCH) && !self.sched.is_boosted()
+    }
+
+    /// What threads that take turns at each reschedule share
+    /// (`nice_quantum::keeps_turn`): their rank and nice value; no value for a
+    /// thread whose turns its nice value does not set, or that has ended.
+    pub fn turn_key(&self) -> Option<(u8, i8)> {
+        (self.takes_turns() && self.state != ThreadState::Terminated)
+            .then(|| (self.sched.rank(), self.signals.usage.nice()))
     }
 
     /// Charge the time since `run_start_ticks` to this thread, its process's
@@ -1303,8 +1359,7 @@ impl Thread {
     /// made by another CPU meanwhile takes effect from the next dispatch.
     #[inline]
     pub fn quantum_ticks(&self) -> u32 {
-        let sched = self.sched;
-        if matches!(sched.policy, SchedPolicy::OTHER | SchedPolicy::BATCH) && !sched.is_boosted() {
+        if self.takes_turns() {
             super::nice_quantum::ticks(self.signals.usage.nice())
         } else {
             super::nice_quantum::BASE_TICKS

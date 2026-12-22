@@ -114,6 +114,7 @@ pub fn sys_setpriority(which: u64, who: u64, nice: u64) -> SyscallResult {
             } else {
                 process.nice = nice;
                 process.signals.thread.usage.set_nice(nice);
+                crate::task::scheduler::note_nice(nice);
                 if outcome == Err(ESRCH as u64) {
                     outcome = Ok(0);
                 }

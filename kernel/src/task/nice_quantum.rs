@@ -8,6 +8,53 @@
 //! rounded to whole timer ticks and kept between 1 tick and `MAX_TICKS`: nice
 //! 9 to 19 get one tick, and nice -20 to -11 get `MAX_TICKS`. Between those
 //! bounds the ratio is sched(7)'s within rounding; past them it stays at 10.
+//!
+//! A CPU also reschedules for reasons other than the end of a quantum: a
+//! timer deadline falls due, or a thread wakes. A turn ends at its quantum,
+//! not at such a reschedule (`keeps_turn`), or the CPU would divide evenly
+//! whatever the quanta.
+
+/// The threads of a SCHED_OTHER or SCHED_BATCH thread's rank queued on its
+/// CPU, as `keeps_turn` sees them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rivals {
+    /// No thread of its rank is queued.
+    None,
+    /// Threads of its rank are queued, each at another nice value.
+    OtherNice,
+    /// At least one queued thread of its rank has its nice value.
+    SameNice,
+}
+
+/// The rivals of a thread whose rank and nice value are `mine`, among the
+/// threads queued on its CPU, given as theirs (no value for a thread
+/// whose turns its nice value does not set).
+pub fn rivals(mine: (u8, i8), queued: impl Iterator<Item = Option<(u8, i8)>>) -> Rivals {
+    let mut found = Rivals::None;
+    for (rank, nice) in queued.flatten() {
+        if rank == mine.0 {
+            if nice == mine.1 {
+                return Rivals::SameNice;
+            }
+            found = Rivals::OtherNice;
+        }
+    }
+    found
+}
+
+/// Whether a SCHED_OTHER or SCHED_BATCH thread switched out while it can
+/// still run keeps its turn: it goes back to the head of its rank and keeps
+/// its CPU while no queued thread ranks above it. It does while it has run
+/// fewer than `quantum` ticks of the turn and its rivals on that CPU are
+/// `Rivals::OtherNice`, unless it yielded.
+///
+/// Otherwise the turn ends at the reschedule, as a turn did before nice set
+/// a quantum: threads that share a nice value take turns there, so a thread
+/// woken among them is not held back for a CPU-bound peer's whole quantum,
+/// and a CPU with no rival queued still looks for work queued on its peers.
+pub fn keeps_turn(used: u64, quantum: u32, yielded: bool, rivals: Rivals) -> bool {
+    !yielded && rivals == Rivals::OtherNice && used < u64::from(quantum)
+}
 
 /// The quantum at nice 0, in timer ticks: the timer interrupts' own
 /// `TIME_QUANTUM`.

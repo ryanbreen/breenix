@@ -505,3 +505,64 @@ fn k53_nice_divides_a_shared_cpu() {
     assert_eq!(share(0, 19, 1100), [1000, 100]);
     assert_eq!(share(-20, 0, 1100), [1000, 100]);
 }
+
+/// Two CPU-bound SCHED_OTHER threads at nice `a` and `b` share one CPU that
+/// reschedules at each tick, for a timer deadline or a wakeup as well as at
+/// the end of a quantum: the R240's sched-nice boot. At each reschedule the
+/// running thread, having run one more tick of its turn, keeps the CPU when
+/// `keeps` says so and otherwise goes behind the other, its turn over.
+/// Returns the ticks each ran.
+fn split_under_reschedules(
+    a: i8,
+    b: i8,
+    total: u32,
+    keeps: impl Fn(u64, u32, bool, nice_quantum::Rivals) -> bool,
+) -> [u32; 2] {
+    use nice_quantum::{rivals, ticks};
+    const RANK: u8 = 1;
+    let nice = [a, b];
+    let (mut ran, mut used, mut turn) = ([0u32; 2], 0u64, 0usize);
+    for _ in 0..total {
+        ran[turn] += 1;
+        used += 1;
+        let queued = [Some((RANK, nice[turn ^ 1]))];
+        let seen = rivals((RANK, nice[turn]), queued.into_iter());
+        if !keeps(used, ticks(nice[turn]), false, seen) {
+            used = 0;
+            turn ^= 1;
+        }
+    }
+    ran
+}
+
+/// K53: a reschedule that is not the end of a quantum does not end a turn
+/// (`nice_quantum::keeps_turn`). Under the rule before it, which ended each
+/// turn at each reschedule, nice 0 and nice 19 split the CPU evenly
+/// whatever their quanta; under it they split it 10:1, as the quanta give,
+/// and nice 5 gets its 3 ticks to nice 0's 10. Threads of one nice value
+/// still take turns at each reschedule, a turn ends at a yield, and a thread
+/// with no rival of its rank queued lets the CPU look for other work.
+#[test]
+fn k53_a_reschedule_does_not_end_a_turn() {
+    use nice_quantum::{keeps_turn, rivals, Rivals};
+    let old_rule = |_: u64, _: u32, _: bool, _: Rivals| false;
+    assert_eq!(split_under_reschedules(0, 19, 1100, old_rule), [550, 550]);
+    assert_eq!(split_under_reschedules(0, 19, 1100, keeps_turn), [1000, 100]);
+    assert_eq!(split_under_reschedules(19, 0, 1100, keeps_turn), [100, 1000]);
+    assert_eq!(split_under_reschedules(0, 5, 1300, keeps_turn), [1000, 300]);
+    assert_eq!(split_under_reschedules(0, 0, 1100, keeps_turn), [550, 550]);
+
+    assert!(keeps_turn(9, 10, false, Rivals::OtherNice));
+    assert!(!keeps_turn(10, 10, false, Rivals::OtherNice));
+    assert!(!keeps_turn(1, 10, true, Rivals::OtherNice));
+    assert!(!keeps_turn(1, 10, false, Rivals::SameNice));
+    assert!(!keeps_turn(1, 10, false, Rivals::None));
+
+    // Rank 1 at nice 0: threads of another rank, or of no nice-set turns
+    // (no value), are no rivals; one at nice 0 outweighs others.
+    let of = |queued: &[Option<(u8, i8)>]| rivals((1, 0), queued.iter().copied());
+    assert_eq!(of(&[]), Rivals::None);
+    assert_eq!(of(&[None, Some((2, 0)), Some((0, 0))]), Rivals::None);
+    assert_eq!(of(&[Some((1, 19)), Some((1, -3))]), Rivals::OtherNice);
+    assert_eq!(of(&[Some((1, 19)), Some((1, 0)), Some((1, 5))]), Rivals::SameNice);
+}
