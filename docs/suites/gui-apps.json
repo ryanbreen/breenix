@@ -287,7 +287,10 @@
         { "id": "add-admin-remove", "title": "An administrator adds a user, sets administrator, and removes the user" },
         { "id": "non-admin-refused", "title": "A standard user's administrator request is refused before any command runs" },
         { "id": "last-admin-kept", "title": "The last administrator cannot be removed or demoted" },
-        { "id": "helper-set-id", "title": "bprefs-helper is set-user-ID root and refuses malformed requests" }
+        { "id": "helper-set-id", "title": "bprefs-helper is set-user-ID root and refuses malformed requests" },
+        { "id": "network-pane", "title": "Network shows the interface's lease address and the DHCP state from /proc/net/pnp" },
+        { "id": "network-settings", "title": "A static address and host name apply, come back from the boot step, and DHCP renews" },
+        { "id": "network-refused", "title": "A standard user's network change and malformed values are refused before any change" }
       ]
     }
   ]

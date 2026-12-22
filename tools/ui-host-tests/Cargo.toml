@@ -69,6 +69,10 @@ name = "bprefs_model"
 path = "../../tests/bprefs_model.rs"
 
 [[test]]
+name = "bprefs_netconf"
+path = "../../tests/bprefs_netconf.rs"
+
+[[test]]
 name = "guskit_collab"
 path = "../../tests/guskit_collab.rs"
 

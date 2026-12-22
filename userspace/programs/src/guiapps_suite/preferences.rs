@@ -1,6 +1,7 @@
 //! Preferences (bprefs) and its set-user-ID helper: the About pane's live
-//! values, the Users pane's accounts, and the five account changes through
-//! the window, with the refusals the helper must make on its own.
+//! values, the Users pane's accounts, the five account changes through the
+//! window, the Network pane and its three network changes, with the refusals
+//! the helper must make on its own.
 use breenix_suite::suite::CaseResult;
 use libbreenix::accounts as ac;
 use libuitest::tree::Tree;
@@ -475,5 +476,314 @@ pub fn helper_set_id() -> CaseResult {
     if code != 2 || line != "bprefs-helper: malformed request: too few fields" {
         return Err(format!("malformed request: exit {code}: {line}").into());
     }
+    Ok(())
+}
+
+// The Network pane (milestone M6). The suite boot's eth0 is configured by the
+// kernel's DHCP client; each case puts it back that way.
+
+const ETH0: &str = "eth0";
+const NET_HOST: &str = "prefs-net-check";
+const NET_DNS: [&str; 2] = ["192.0.2.53", "192.0.2.54"];
+const INTERFACES: &str = "/etc/network/interfaces";
+const RESOLV_CONF: &str = "/etc/resolv.conf";
+const HOSTNAME_FILE: &str = "/etc/hostname";
+const IFUP: &str = "/usr/sbin/ifup";
+const IFDOWN: &str = "/usr/sbin/ifdown";
+/// The admin account's password in the network cases.
+const NET_PASS: &str = "net-pass1";
+
+fn network(tree: &Tree) -> Option<&Value> {
+    node(tree, "network").filter(|v| v["error"].is_null())
+}
+
+fn eth0(tree: &Tree) -> Option<&Value> {
+    network(tree)?["interfaces"].as_array()?.iter().find(|i| i["name"] == ETH0)
+}
+
+fn has_address(tree: &Tree, cidr: &str) -> bool {
+    eth0(tree).and_then(|i| i["addresses"].as_array()).is_some_and(|a| a.iter().any(|x| x == cidr))
+}
+
+/// /proc/breenix/dhcp's `name: value` lines.
+fn dhcp_client() -> Result<std::collections::BTreeMap<String, String>, String> {
+    let text = std::fs::read_to_string("/proc/breenix/dhcp").map_err(|e| format!("/proc/breenix/dhcp: {e}"))?;
+    Ok(text.lines().filter_map(|l| l.split_once(": ")).map(|(k, v)| (k.to_string(), v.trim().to_string())).collect())
+}
+
+/// The lease the kernel's DHCP client holds.
+struct Lease {
+    address: std::net::Ipv4Addr,
+    prefix: u8,
+    gateway: std::net::Ipv4Addr,
+}
+
+impl Lease {
+    fn read() -> Result<Lease, String> {
+        let client = dhcp_client()?;
+        if client.get("state").map(String::as_str) != Some("BOUND") {
+            return Err(format!("the DHCP client holds no lease: {client:?}"));
+        }
+        let ip = |key: &str| -> Result<std::net::Ipv4Addr, String> {
+            client.get(key).and_then(|v| v.parse().ok()).ok_or_else(|| format!("/proc/breenix/dhcp has no {key}: {client:?}"))
+        };
+        let mask = u32::from(ip("netmask")?);
+        Ok(Lease { address: ip("address")?, prefix: mask.leading_ones() as u8, gateway: ip("gateway")? })
+    }
+    fn cidr(&self) -> String {
+        format!("{}/{}", self.address, self.prefix)
+    }
+    /// An address on the lease's network that is neither the lease's nor the
+    /// gateway's.
+    fn other(&self) -> std::net::Ipv4Addr {
+        let net = u32::from(self.address) & u32::MAX.checked_shl(32 - u32::from(self.prefix)).unwrap_or(0);
+        (20..).map(|host| std::net::Ipv4Addr::from(net | host)).find(|a| *a != self.address && *a != self.gateway).unwrap_or(self.address)
+    }
+}
+
+fn current_hostname() -> Result<String, String> {
+    let out = Command::new("/bin/hostname").stdin(Stdio::null()).output().map_err(|e| format!("hostname: {e}"))?;
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+fn read_optional(path: &str) -> Result<Option<Vec<u8>>, String> {
+    match std::fs::read(path) {
+        Ok(data) => Ok(Some(data)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{path}: {e}")),
+    }
+}
+
+fn restore(path: &str, data: &Option<Vec<u8>>) {
+    let _ = match data {
+        Some(data) => std::fs::write(path, data),
+        None => std::fs::remove_file(path),
+    };
+}
+
+/// The network settings as the case found them, put back when it ends: a
+/// case that stops early first returns eth0 to DHCP through the helper.
+struct NetworkBack {
+    interfaces: Option<Vec<u8>>,
+    resolv: Option<Vec<u8>>,
+    hostname_file: Option<Vec<u8>>,
+    hostname: String,
+    on_dhcp: bool,
+}
+
+impl NetworkBack {
+    fn save() -> Result<NetworkBack, String> {
+        Ok(NetworkBack {
+            interfaces: read_optional(INTERFACES)?,
+            resolv: read_optional(RESOLV_CONF)?,
+            hostname_file: read_optional(HOSTNAME_FILE)?,
+            hostname: current_hostname()?,
+            on_dhcp: true,
+        })
+    }
+}
+
+impl Drop for NetworkBack {
+    fn drop(&mut self) {
+        if !self.on_dhcp {
+            let _ = helper(None, "interface", &[b"", ETH0.as_bytes(), b"dhcp", b"", b"", b""]);
+        }
+        restore(INTERFACES, &self.interfaces);
+        restore(RESOLV_CONF, &self.resolv);
+        restore(HOSTNAME_FILE, &self.hostname_file);
+        let _ = tool("/bin/hostname", &[&self.hostname]);
+    }
+}
+
+/// Select eth0 in the interface list.
+fn select_eth0(t: &mut App) -> Result<(), String> {
+    tab_to(t, "interfaces")?;
+    let tree = t.wait_tree(|tree| network(tree).is_some())?;
+    let n = network(&tree).ok_or("network pane missing")?;
+    let rows = n["interfaces"].as_array().ok_or("no interface list")?;
+    let index = rows.iter().position(|r| r["name"] == ETH0).ok_or("eth0 is not listed")?;
+    let at = n["selected"].as_u64().ok_or("no interface selection")? as usize;
+    if index < at {
+        return Err("eth0 is above the selection".into());
+    }
+    for _ in at..index {
+        t.key(DOWN, &[])?;
+    }
+    t.wait_tree(|tree| network(tree).is_some_and(|v| v["selected"].as_u64() == Some(index as u64))).map(drop)
+}
+
+/// The kernel's own DHCP configuration of eth0, as a boot leaves it, made
+/// with an interfaces file and ifupdown state of the case's own, so the
+/// system's file is untouched.
+fn kernel_dhcp() -> Result<(), String> {
+    let dir = "/tmp/prefs-net-boot";
+    let _ = std::fs::remove_dir_all(dir);
+    std::fs::create_dir_all(dir).map_err(|e| format!("{dir}: {e}"))?;
+    let file = format!("{dir}/interfaces");
+    std::fs::write(&file, format!("iface {ETH0} inet dhcp\n")).map_err(|e| format!("{file}: {e}"))?;
+    let state = format!("--state-dir={dir}/state");
+    tool(IFDOWN, &["--force", "-i", &file, &state, ETH0])?;
+    tool(IFUP, &["-i", &file, &state, ETH0])?;
+    let _ = std::fs::remove_dir_all(dir);
+    Ok(())
+}
+
+pub fn network_pane() -> CaseResult {
+    let pnp = std::fs::read_to_string("/proc/net/pnp").map_err(|e| format!("/proc/net/pnp: {e}"))?;
+    if pnp.lines().next() != Some("#PROTO: DHCP") {
+        return Err(format!("the suite boot's network is not configured by DHCP: {pnp:?}").into());
+    }
+    let mut t = launch("network", 0)?;
+    // The pane follows the client until it holds a lease.
+    let tree = t.wait_tree(|tree| network(tree).is_some_and(|v| v["dhcp"]["state"] == "BOUND"))?;
+    let lease = Lease::read()?;
+    let n = network(&tree).ok_or("network pane missing")?;
+    if !has_address(&tree, &lease.cidr()) || n["dhcp"]["address"] != lease.address.to_string().as_str() {
+        return Err(format!("eth0 does not show the lease {}: {n}", lease.cidr()).into());
+    }
+    let pnp_servers: Vec<&str> = pnp.lines().filter_map(|l| l.strip_prefix("nameserver ")).collect();
+    if n["pnp"]["proto"] != "dhcp" || n["pnp"]["nameservers"] != serde_json::json!(pnp_servers) {
+        return Err(format!("the pane's /proc/net/pnp state: {}", n["pnp"]).into());
+    }
+    if n["gateway"]["address"] != lease.gateway.to_string().as_str() || n["hostname"] != current_hostname()?.as_str() {
+        return Err(format!("gateway or host name: {n}").into());
+    }
+    let resolv = String::from_utf8_lossy(&read_optional(RESOLV_CONF)?.unwrap_or_default()).into_owned();
+    let listed: Vec<&str> = resolv.lines().filter_map(|l| l.trim().strip_prefix("nameserver")).map(str::trim).collect();
+    if n["nameservers"] != serde_json::json!(listed) {
+        return Err(format!("the pane's name servers {} are not resolv.conf's {listed:?}", n["nameservers"]).into());
+    }
+    for key in ["use-dhcp", "set-static", "set-dns", "set-hostname"] {
+        if button(&tree, key)["enabled"] != true {
+            return Err(format!("{key} is not offered to root: {}", button(&tree, key)).into());
+        }
+    }
+    Ok(t.finish()?)
+}
+
+pub fn network_settings() -> CaseResult {
+    let mut back = NetworkBack::save()?;
+    let admin = Account::add("pfnet", NET_PASS, true)?;
+    let offset = auth_log_len();
+    let mut t = launch("network", admin.uid()?)?;
+    t.wait_tree(|tree| network(tree).is_some_and(|v| v["dhcp"]["state"] == "BOUND") && button(tree, "set-static")["enabled"] == true)?;
+    let lease = Lease::read()?;
+    let fixed = lease.other();
+    let fixed_cidr = format!("{fixed}/{}", lease.prefix);
+    let gateway = lease.gateway.to_string();
+
+    // A static address applies and reads back.
+    select_eth0(&mut t)?;
+    open(&mut t, "set-static")?;
+    back.on_dhcp = false;
+    change(&mut t, &[&fixed.to_string(), &lease.prefix.to_string(), &gateway, NET_PASS], false, "eth0 uses a static address")?;
+    let tree = t.wait_tree(|tree| {
+        has_address(tree, &fixed_cidr) && network(tree).is_some_and(|v| v["pnp"]["proto"] == "manual" && v["dhcp"]["state"] == "static" && v["gateway"]["address"] == gateway.as_str())
+    })?;
+    let configured = eth0(&tree).map(|i| i["configured"].clone()).unwrap_or(Value::Null);
+    if configured["method"] != "static" || configured["address"] != fixed.to_string().as_str() || configured["gateway"] != gateway.as_str() || configured["auto"] != true {
+        return Err(format!("/etc/network/interfaces after the change: {configured}").into());
+    }
+
+    // The host name changes live.
+    open(&mut t, "set-hostname")?;
+    change(&mut t, &[NET_HOST, NET_PASS], false, &format!("Host name set to {NET_HOST}"))?;
+    t.wait_tree(|tree| network(tree).is_some_and(|v| v["hostname"] == NET_HOST))?;
+    if current_hostname()? != NET_HOST || read_optional(HOSTNAME_FILE)? != Some(format!("{NET_HOST}\n").into_bytes()) {
+        return Err("the host name is not live and saved".into());
+    }
+
+    // The name servers.
+    open(&mut t, "set-dns")?;
+    change(&mut t, &[&NET_DNS.join(" "), NET_PASS], false, "Name servers set")?;
+    t.wait_tree(|tree| network(tree).is_some_and(|v| v["nameservers"] == serde_json::json!(NET_DNS)))?;
+    t.finish()?;
+
+    // A reboot: the kernel names the host as it does at boot and configures
+    // eth0 by its own DHCP, and /run is empty. The boot step then brings the
+    // saved settings back.
+    tool("/bin/hostname", &[&back.hostname])?;
+    kernel_dhcp()?;
+    let _ = std::fs::remove_dir_all("/run/network");
+    let mut t = launch("network", admin.uid()?)?;
+    t.wait_tree(|tree| has_address(tree, &lease.cidr()) && network(tree).is_some_and(|v| v["dhcp"]["state"] == "BOUND" && v["hostname"] == back.hostname.as_str()))?;
+    t.finish()?;
+    let out = Command::new("/sbin/init").arg("network-settings").stdin(Stdio::null()).output().map_err(|e| format!("init: {e}"))?;
+    let said = String::from_utf8_lossy(&out.stdout).into_owned();
+    for line in ["[init] network settings: /bin/hostname -F /etc/hostname: ok", "[init] network settings: /usr/sbin/ifup -a --no-loopback: ok"] {
+        if !out.status.success() || !said.lines().any(|l| l == line) {
+            return Err(format!("init network-settings: {} {said:?} {}", out.status, String::from_utf8_lossy(&out.stderr)).into());
+        }
+    }
+    let mut t = launch("network", admin.uid()?)?;
+    t.wait_tree(|tree| {
+        has_address(tree, &fixed_cidr) && network(tree).is_some_and(|v| v["hostname"] == NET_HOST && v["pnp"]["proto"] == "manual" && v["gateway"]["address"] == gateway.as_str())
+    })?;
+
+    // DHCP renews: the pane follows the client to its new lease.
+    select_eth0(&mut t)?;
+    open(&mut t, "use-dhcp")?;
+    change(&mut t, &[NET_PASS], false, "eth0 uses DHCP")?;
+    back.on_dhcp = true;
+    let tree = t.wait_tree(|tree| has_address(tree, &lease.cidr()) && network(tree).is_some_and(|v| v["dhcp"]["state"] == "BOUND" && v["pnp"]["proto"] == "dhcp"))?;
+    let n = network(&tree).ok_or("network pane missing")?;
+    if !matches!(n["dhcp"]["last_result"].as_str(), Some("acquired" | "renewed")) || eth0(&tree).map(|i| i["configured"]["method"].clone()) != Some(Value::from("dhcp")) {
+        return Err(format!("after the renewal: {n}").into());
+    }
+    t.finish()?;
+
+    let lines = helper_lines(offset)?;
+    logged(&lines, "pfnet", ETH0, "ok", "interface")?;
+    logged(&lines, "pfnet", NET_HOST, "ok", "hostname")?;
+    logged(&lines, "pfnet", RESOLV_CONF, "ok", "dns")?;
+    Ok(())
+}
+
+pub fn network_refused() -> CaseResult {
+    // The window disables the four network buttons for a standard account.
+    let standard = Account::add("pfnetstd", "standard-pass1", false)?;
+    let mut t = launch("network", standard.uid()?)?;
+    let tree = t.wait_tree(|tree| network(tree).is_some())?;
+    for key in ["use-dhcp", "set-static", "set-dns", "set-hostname"] {
+        let b = button(&tree, key);
+        if b["enabled"] != false || b["disabled"] != "not-admin" {
+            return Err(format!("{key} offered to a standard user: {b}").into());
+        }
+    }
+    t.finish()?;
+    // The helper refuses on its own before it checks a password or changes a
+    // file, and refuses values outside its rules before anything else.
+    let files = [read_optional(INTERFACES)?, read_optional(RESOLV_CONF)?, read_optional(HOSTNAME_FILE)?];
+    let name = current_hostname()?;
+    let offset = auth_log_len();
+    let refused = "bprefs-helper: only administrators can change the network settings";
+    for (op, fields) in [
+        ("interface", &[&b"x"[..], ETH0.as_bytes(), b"dhcp", b"", b"", b""][..]),
+        ("dns", &[&b"x"[..], b"192.0.2.53"][..]),
+        ("hostname", &[&b"x"[..], NET_HOST.as_bytes()][..]),
+    ] {
+        let (code, line) = helper(Some("ua"), op, fields)?;
+        if code != 1 || line != refused {
+            return Err(format!("{op} as ua: exit {code}: {line}").into());
+        }
+    }
+    for (fields, why) in [
+        (&[&b""[..], b"lo", b"dhcp", b"", b"", b""][..], "the loopback interface cannot be changed"),
+        (&[&b""[..], ETH0.as_bytes(), b"static", b"192.0.2.17", b"24", b"198.51.100.1"][..], "the gateway must be on the address's network"),
+        (&[&b""[..], ETH0.as_bytes(), b"static", b"192.0.2.17\naddress", b"24", b""][..], "the address must be a unicast IPv4 address"),
+    ] {
+        let (code, line) = helper(None, "interface", fields)?;
+        if code != 2 || line != format!("bprefs-helper: malformed request: {why}") {
+            return Err(format!("interface {fields:?} as root: exit {code}: {line}").into());
+        }
+    }
+    let after = [read_optional(INTERFACES)?, read_optional(RESOLV_CONF)?, read_optional(HOSTNAME_FILE)?];
+    if after != files || current_hostname()? != name {
+        return Err("a refused request changed the network settings".into());
+    }
+    let lines = helper_lines(offset)?;
+    logged(&lines, "ua", ETH0, "refused:not-admin", "interface")?;
+    logged(&lines, "ua", RESOLV_CONF, "refused:not-admin", "dns")?;
+    logged(&lines, "ua", NET_HOST, "refused:not-admin", "hostname")?;
     Ok(())
 }

@@ -4,17 +4,21 @@
 //! a change, and a change that needs root goes through bprefs-helper with
 //! the user's own password.
 //!
-//!   bprefs [--pane about|users]
+//!   bprefs [--pane about|users|network]
 //!
-//! Keys: Tab and Shift+Tab move the focus, Up and Down choose a pane or an
-//! account, Enter presses the focused button or applies a sheet, Space ticks a
-//! box, Escape closes a sheet, and Ctrl+Q quits.
+//! Keys: Tab and Shift+Tab move the focus, Up and Down choose a pane, an
+//! account, or an interface, Enter presses the focused button or applies a
+//! sheet, Space ticks a box, Escape closes a sheet, and Ctrl+Q quits.
 #[path = "bprefs/about.rs"]
 mod about;
 #[path = "bprefs/app.rs"]
 mod app;
 #[path = "bprefs/helper_client.rs"]
 mod helper_client;
+#[path = "bprefs_helper/netconf.rs"]
+mod netconf;
+#[path = "bprefs/network.rs"]
+mod network;
 #[path = "bprefs_helper/rules.rs"]
 mod rules;
 #[path = "bprefs/secret_dialog.rs"]
@@ -22,7 +26,7 @@ mod secret_dialog;
 #[path = "bprefs_helper/wire.rs"]
 mod wire;
 
-use app::{App, Button, Focus, Key, Loaded, Pane, Users, BUTTONS, PANES};
+use app::{App, Button, Focus, Key, Loaded, Pane, Users, BUTTONS, NET_BUTTONS, PANES};
 use breengel::tree::{Flag, Node, Role, Tree};
 use breengel::{CachedFont, Event, Handled, Window};
 use libbui::text::ScaledText;
@@ -47,10 +51,16 @@ const FIELD_H: i32 = 28;
 /// Keys that only modify others.
 const MODIFIER_KEYS: [u32; 8] = [29, 42, 54, 56, 97, 100, 125, 126];
 
+/// Interfaces the network pane's list shows at once.
+const VISIBLE_IFACES: usize = 3;
+/// How often the network pane reads again while the DHCP client works.
+const NETWORK_FOLLOW: std::time::Duration = std::time::Duration::from_secs(1);
+
 #[derive(Clone, Copy)]
 enum Target {
     Pane(Pane),
     User(usize),
+    Iface(usize),
     Control(Focus),
 }
 
@@ -79,6 +89,13 @@ fn load(uid: u32) -> (Loaded<about::About>, Loaded<Users>) {
         Err(e) => Loaded::Failed(e),
     };
     (about, users)
+}
+
+fn load_network() -> Loaded<network::Network> {
+    match network::read() {
+        Ok(network) => Loaded::Ready(network),
+        Err(e) => Loaded::Failed(e),
+    }
 }
 
 /// A frame's text, drawn after its shapes, each run clipped to its area.
@@ -161,7 +178,57 @@ fn button_label(app: &App, b: Button) -> &'static str {
         Button::Admin if app.selected_row().is_some_and(|r| r.admin) => "Make Standard\u{2026}",
         Button::Admin => "Make Administrator\u{2026}",
         Button::Remove => "Remove User\u{2026}",
+        Button::UseDhcp => "Use DHCP\u{2026}",
+        Button::SetStatic => "Static Address\u{2026}",
+        Button::SetDns => "DNS Servers\u{2026}",
+        Button::SetHostname => "Host Name\u{2026}",
     }
+}
+
+/// The distinct reasons the network pane's buttons are unavailable.
+fn net_disabled_messages(app: &App) -> Vec<String> {
+    let mut messages: Vec<String> = Vec::new();
+    for why in NET_BUTTONS.iter().filter_map(|b| app.net_disabled(*b)) {
+        let message = format!("{}.", capitalized(why.message()));
+        if !messages.contains(&message) {
+            messages.push(message);
+        }
+    }
+    messages
+}
+
+/// How an interface is configured, for the list: its stanza's method, or,
+/// without a stanza, how the kernel configured it at boot.
+fn method_label(iface: &network::Iface, pnp: &network::Pnp) -> String {
+    match (&iface.configured, pnp.dhcp) {
+        (Some(c), _) if c.method == "dhcp" => "DHCP".into(),
+        (Some(c), _) if c.method == "static" => "Static".into(),
+        (Some(c), _) => c.method.clone(),
+        (None, true) => "DHCP (boot)".into(),
+        (None, false) => "Manual (boot)".into(),
+    }
+}
+
+/// The network pane's lines above the interface list.
+fn network_rows(n: &network::Network) -> Vec<(&'static str, String)> {
+    let list = |v: &[String]| if v.is_empty() { "None".to_string() } else { v.join(", ") };
+    let gateway = n.gateway.as_ref().map_or_else(|| "None".to_string(), |(gw, dev)| format!("{gw} on {dev}"));
+    let client = n.client.as_ref().map_or_else(
+        || if n.pnp.dhcp { "DHCP".to_string() } else { "Manual".to_string() },
+        |c| match &c.address {
+            Some(address) => format!("{} ({address})", c.state),
+            None => c.state.clone(),
+        },
+    );
+    vec![("Host name", n.hostname.clone()), ("DNS servers", list(&n.nameservers)), ("Gateway", gateway), ("DHCP client", client)]
+}
+
+fn network_top() -> i32 {
+    48 + 4 * (ROW_H - 4) + 8
+}
+
+fn net_buttons_top() -> i32 {
+    network_top() + ROW_H * VISIBLE_IFACES as i32 + 16
 }
 
 /// The distinct reasons the users pane's buttons are unavailable, as sentences.
@@ -298,6 +365,50 @@ fn render(fb: &mut Surface, app: &App, t: &ScaledText, font: &mut Option<CachedF
             let hint = disabled_messages(app).join(" ");
             text.push(hint, p.px(CONTENT_X), p.px(buttons_top() + 2 * (BUTTON_H + 10) + 4), theme.text_secondary, content);
         }
+        (Pane::Network, _, _) => match &app.network {
+            Loaded::Failed(e) => failed(fb, &mut text, &mut hits, e),
+            Loaded::Ready(n) => {
+                for (i, (label, value)) in network_rows(n).into_iter().enumerate() {
+                    let y = p.px(48 + i as i32 * (ROW_H - 4));
+                    text.push(label, p.px(CONTENT_X), y, theme.text_secondary, content);
+                    let value_x = p.px(CONTENT_X + 120);
+                    text.push(value, value_x, y, theme.text_primary, [value_x, 0, p.w - value_x - p.px(16), p.h]);
+                }
+                let list = p.rect(CONTENT_X, network_top(), 3 * BUTTON_W + 20, ROW_H * VISIBLE_IFACES as i32);
+                fill(fb, list, theme.widget_bg);
+                outline(fb, list, theme.border);
+                if app.focus == Focus::Interfaces && app.sheet.is_none() {
+                    ring(fb, list, &p);
+                }
+                let first = app.iface_selected.saturating_sub(VISIBLE_IFACES - 1);
+                for (i, iface) in n.interfaces.iter().enumerate().skip(first).take(VISIBLE_IFACES) {
+                    let r = p.rect(CONTENT_X, network_top() + (i - first) as i32 * ROW_H, 3 * BUTTON_W + 20, ROW_H);
+                    if i == app.iface_selected {
+                        fill(fb, r, theme.widget_bg_active);
+                    }
+                    let y = r[1] + p.middle(r[3]);
+                    let name = if iface.up { iface.name.clone() } else { format!("{} (down)", iface.name) };
+                    text.push(name, r[0] + p.px(8), y, theme.text_primary, [r[0], r[1], p.px(120), r[3]]);
+                    let addresses = if iface.addresses.is_empty() { "No address".to_string() } else { iface.addresses.join(", ") };
+                    text.push(addresses, r[0] + p.px(136), y, theme.text_primary, [r[0] + p.px(136), r[1], p.px(220), r[3]]);
+                    text.push(method_label(iface, &n.pnp), r[0] + p.px(372), y, theme.text_secondary, r);
+                    hits.push(Hit { target: Target::Iface(i), rect: r });
+                }
+                if n.interfaces.is_empty() {
+                    text.push("No network interfaces", list[0] + p.px(8), list[1] + p.px(6), theme.text_secondary, list);
+                }
+                for (i, b) in NET_BUTTONS.iter().enumerate() {
+                    let r = button_rect(&p, i, net_buttons_top());
+                    let enabled = app.available(*b);
+                    button(fb, &mut text, &p, r, button_label(app, *b), enabled, app.focus == Focus::Button(*b) && app.sheet.is_none());
+                    if enabled {
+                        hits.push(Hit { target: Target::Control(Focus::Button(*b)), rect: r });
+                    }
+                }
+                let hint = net_disabled_messages(app).join(" ");
+                text.push(hint, p.px(CONTENT_X), p.px(net_buttons_top() + 2 * (BUTTON_H + 10) + 4), theme.text_secondary, content);
+            }
+        },
     }
     text.push(app.status.clone(), p.px(CONTENT_X), p.h - p.px(32), theme.text_secondary, content);
     text.finish(fb, font.as_mut(), t.size);
@@ -432,6 +543,45 @@ fn publish(win: &mut Window, app: &App, hits: &[Hit]) {
                 children.push(node(b.key(), Some("users"), Role::Button, button_label(app, b), json!({"enabled": why.is_none(), "disabled": why.map(|w| w.reason()), "why": why.map(|w| w.message())}), r, flags));
             }
         }
+        (Pane::Network, _, _) => match &app.network {
+            Loaded::Failed(e) => {
+                children.push(node("network", Some("prefs"), Role::Status, "Network", json!({"error": e}), all, visible.clone()));
+            }
+            Loaded::Ready(n) => {
+                let interfaces: Vec<Value> = n
+                    .interfaces
+                    .iter()
+                    .map(|i| {
+                        let configured = i.configured.as_ref().map(|c| json!({"method": c.method, "address": c.address, "netmask": c.netmask, "gateway": c.gateway, "auto": c.auto}));
+                        json!({"name": i.name, "up": i.up, "addresses": i.addresses, "configured": configured})
+                    })
+                    .collect();
+                let client = n.client.as_ref().map(|c| json!({"state": c.state, "address": c.address, "pending": c.pending, "last_result": c.last_result}));
+                let value = json!({
+                    "error": Value::Null,
+                    "interfaces": interfaces,
+                    "selected": app.iface_selected,
+                    "gateway": n.gateway.as_ref().map(|(gw, dev)| json!({"address": gw, "dev": dev})),
+                    "pnp": {"proto": if n.pnp.dhcp { "dhcp" } else { "manual" }, "nameservers": n.pnp.nameservers},
+                    "dhcp": client,
+                    "nameservers": n.nameservers,
+                    "hostname": n.hostname,
+                });
+                children.push(node("network", Some("prefs"), Role::List, "Network", value, all, visible.clone()));
+                for b in NET_BUTTONS {
+                    let why = app.net_disabled(b);
+                    let mut flags = vec![Flag::Visible];
+                    if why.is_none() {
+                        flags.push(Flag::Enabled);
+                    }
+                    if app.focus == Focus::Button(b) {
+                        flags.push(Flag::Focused);
+                    }
+                    let r = bounds(&|t| matches!(t, Target::Control(Focus::Button(x)) if *x == b));
+                    children.push(node(b.key(), Some("network"), Role::Button, button_label(app, b), json!({"enabled": why.is_none(), "disabled": why.map(|w| w.reason()), "why": why.map(|w| w.message())}), r, flags));
+                }
+            }
+        },
     }
     if let Some(sheet) = &app.sheet {
         let fields: Vec<Value> = sheet
@@ -484,6 +634,10 @@ fn click(app: &mut App, hits: &[Hit], x: i32, y: i32) {
             app.selected = i;
             app.focus = Focus::Users;
         }
+        Target::Iface(i) => {
+            app.iface_selected = i;
+            app.focus = Focus::Interfaces;
+        }
         Target::Control(focus) => {
             app.focus = focus;
             match focus {
@@ -511,7 +665,7 @@ fn main() {
         match (arg.as_str(), args.next()) {
             ("--pane", Some(name)) if Pane::from_key(&name).is_some() => pane = Pane::from_key(&name).unwrap_or(Pane::About),
             _ => {
-                eprintln!("usage: bprefs [--pane about|users]");
+                eprintln!("usage: bprefs [--pane about|users|network]");
                 std::process::exit(2);
             }
         }
@@ -519,7 +673,8 @@ fn main() {
     let uid = bu_sys::user_ids().0;
     let (about, users) = load(uid);
     let mut app = App::new(uid, pane, about, users);
-    app.settle_focus();
+    app.replace_network(load_network());
+    let mut network_read = std::time::Instant::now();
 
     let mut win = Window::new(b"Preferences", WIN_W, WIN_H).unwrap_or_else(|e| {
         eprintln!("bprefs: window: {e}");
@@ -625,6 +780,15 @@ fn main() {
             app.reload = false;
             let (about, users) = load(uid);
             app.replace(about, users);
+            app.replace_network(load_network());
+            network_read = std::time::Instant::now();
+            redraw = true;
+        }
+        // While the DHCP client works toward a lease, follow it, so the pane
+        // shows the lease it gets without a Retry.
+        if app.network_working() && app.sheet.is_none() && network_read.elapsed() >= NETWORK_FOLLOW {
+            app.replace_network(load_network());
+            network_read = std::time::Instant::now();
             redraw = true;
         }
         redraw |= changed;

@@ -7,6 +7,10 @@
 mod about;
 #[path = "../userspace/programs/src/bprefs/app.rs"]
 mod app;
+#[path = "../userspace/programs/src/bprefs_helper/netconf.rs"]
+mod netconf;
+#[path = "../userspace/programs/src/bprefs/network.rs"]
+mod network;
 #[path = "../userspace/programs/src/bprefs_helper/rules.rs"]
 mod rules;
 #[path = "../userspace/programs/src/bprefs/secret_dialog.rs"]
@@ -14,7 +18,7 @@ mod secret_dialog;
 #[path = "../userspace/programs/src/bprefs_helper/wire.rs"]
 mod wire;
 
-use app::{App, Button, Focus, Key, Loaded, Pane, Users};
+use app::{App, Button, Focus, Key, Loaded, NetBlock, Pane, Users, NET_BUTTONS};
 use rules::Refusal;
 use wire::Op;
 
@@ -192,4 +196,132 @@ fn secret_fields_edit_by_character_and_show_dots() {
     assert_eq!(field.bytes(), b"a", "a paste past the limit is refused whole");
     field.clear_secret();
     assert!(field.bytes().is_empty());
+}
+
+fn iface(name: &str) -> network::Iface {
+    network::Iface { name: name.into(), up: true, addresses: vec!["10.0.2.15/24".into()], configured: None }
+}
+
+fn net_app(uid: u32, interfaces: Vec<network::Iface>) -> App {
+    let mut app = app(uid, GROUP_ONE_ADMIN);
+    app.choose_pane(Pane::Network);
+    let net = network::Network {
+        interfaces,
+        gateway: Some(("10.0.2.2".into(), "eth0".into())),
+        pnp: network::Pnp { dhcp: true, nameservers: vec!["10.0.2.3".into()] },
+        client: None,
+        nameservers: vec!["10.0.2.3".into()],
+        hostname: "breenix".into(),
+    };
+    app.replace_network(Loaded::Ready(net));
+    app
+}
+
+#[test]
+fn a_standard_user_is_offered_no_network_change() {
+    let app = net_app(2001, vec![iface("eth0")]);
+    for button in NET_BUTTONS {
+        let why = app.net_disabled(button).expect("disabled");
+        assert_eq!(why, NetBlock::Refused(Refusal::NotAdmin), "{button:?}");
+        assert_eq!(why.message(), "only administrators can change the network settings");
+    }
+    assert_eq!(app.chain(), [Focus::Panes, Focus::Interfaces]);
+}
+
+#[test]
+fn without_an_interface_only_dns_and_the_host_name_are_offered() {
+    let app = net_app(1000, vec![]);
+    assert_eq!(app.net_disabled(Button::UseDhcp), Some(NetBlock::NoInterface));
+    assert_eq!(app.net_disabled(Button::SetStatic), Some(NetBlock::NoInterface));
+    assert_eq!(app.chain(), [Focus::Panes, Focus::Button(Button::SetDns), Focus::Button(Button::SetHostname)]);
+    let failed = {
+        let mut app = net_app(1000, vec![]);
+        app.replace_network(Loaded::Failed("ip: gone".into()));
+        app
+    };
+    assert_eq!(failed.chain(), [Focus::Panes, Focus::Retry]);
+}
+
+#[test]
+fn the_static_sheet_checks_its_values_and_names_the_selected_interface() {
+    let mut app = net_app(1000, vec![iface("eth0"), iface("eth1")]);
+    app.focus = Focus::Interfaces;
+    app.key(Key::Down);
+    assert_eq!(app.iface_selected, 1);
+    app.focus = Focus::Button(Button::SetStatic);
+    app.key(Key::Enter);
+    let keys: Vec<&str> = app.sheet.as_ref().unwrap().fields.iter().map(|f| f.key).collect();
+    assert_eq!(keys, ["address", "netmask", "gateway", "your-password"]);
+    assert_eq!(app.sheet.as_ref().unwrap().title, "Static Address for eth1");
+    let type_into = |app: &mut App, i: usize, text: &str| {
+        app.focus = Focus::Field(i);
+        app.text(text);
+    };
+    type_into(&mut app, 0, "10.0.2.20");
+    type_into(&mut app, 1, "24");
+    type_into(&mut app, 2, "10.0.3.2");
+    type_into(&mut app, 3, "mine-pw");
+    app.key(Key::Enter);
+    let sheet = app.sheet.as_ref().unwrap();
+    assert_eq!(sheet.error.as_deref(), Some("The gateway must be on the address's network."));
+    assert!(sheet.fields[3].bytes().is_empty(), "the password is wiped");
+    assert!(!app.submit);
+
+    assert_eq!(sheet.fields[2].bytes(), b"10.0.3.2", "text fields are kept");
+    app.focus = Focus::Field(2);
+    for _ in 0.."10.0.3.2".len() {
+        app.key(Key::Backspace);
+    }
+    type_into(&mut app, 2, "10.0.2.2");
+    type_into(&mut app, 3, "mine-pw");
+    app.key(Key::Enter);
+    assert!(app.submit, "{:?}", app.sheet.as_ref().unwrap().error);
+    let run = app.run().expect("request");
+    assert_eq!(run.op, Op::Interface);
+    assert_eq!(run.fields, [b"mine-pw" as &[u8], b"eth1", b"static", b"10.0.2.20", b"24", b"10.0.2.2"]);
+    app.started();
+    app.finished(Ok(()));
+    assert_eq!(app.status, "eth1 uses a static address");
+}
+
+#[test]
+fn root_applies_dhcp_dns_and_a_host_name_without_a_password() {
+    let mut app = net_app(0, vec![iface("eth0")]);
+    app.focus = Focus::Button(Button::UseDhcp);
+    app.key(Key::Enter);
+    assert!(app.sheet.as_ref().unwrap().fields.is_empty());
+    app.key(Key::Enter);
+    let run = app.run().expect("request");
+    assert_eq!((run.op, run.fields), (Op::Interface, vec![b"" as &[u8], b"eth0", b"dhcp", b"", b"", b""]));
+    app.started();
+    app.finished(Ok(()));
+    assert_eq!(app.status, "eth0 uses DHCP");
+
+    app.focus = Focus::Button(Button::SetDns);
+    app.key(Key::Enter);
+    app.focus = Focus::Field(0);
+    app.text("192.0.2.53 192.0.2.53");
+    app.key(Key::Enter);
+    assert_eq!(app.sheet.as_ref().unwrap().error.as_deref(), Some("A name server is listed twice."));
+    app.focus = Focus::Field(0);
+    for _ in 0.."192.0.2.53".len() {
+        app.key(Key::Backspace);
+    }
+    app.text("192.0.2.54");
+    app.key(Key::Enter);
+    let run = app.run().expect("request");
+    assert_eq!((run.op, run.fields), (Op::Dns, vec![b"" as &[u8], b"192.0.2.53 192.0.2.54"]));
+    app.started();
+    app.finished(Ok(()));
+
+    app.focus = Focus::Button(Button::SetHostname);
+    app.key(Key::Enter);
+    app.focus = Focus::Field(0);
+    app.text("new-box");
+    app.key(Key::Enter);
+    let run = app.run().expect("request");
+    assert_eq!((run.op, run.fields), (Op::Hostname, vec![b"" as &[u8], b"new-box"]));
+    app.started();
+    app.finished(Ok(()));
+    assert_eq!(app.status, "Host name set to new-box");
 }

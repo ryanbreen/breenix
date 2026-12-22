@@ -165,7 +165,7 @@ without a shadow line cannot log in.
 | `su [-] [name]` | `/bin`, 4755 root | The target's password unless the caller is root. Becoming uid 0 is limited to `wheel`. `-` gives a login environment. |
 | `crontab [-u user]` | `/usr/bin`, 4755 root | Only root can select an account. Access the private root spool with privilege. Read files, validate tables, and run editors as the caller. The multi-call executable stays unprivileged. |
 | `sudo [options] [cmd]` | `/usr/bin`, 4755 root | The policy below. |
-| `bprefs-helper OPERATION` | `/usr/libexec/breenix`, 4755 root | Preferences' account changes, from a fixed list of operations (`password`, `set-password`, `add-user`, `remove-user`, and `set-admin`), with the operands and the caller's own password on standard input. Changing your own password is open to each account; the other four operations need wheel. The caller's password is checked under su's rules, and the helper runs useradd, userdel, usermod, gpasswd, and chpasswd with an argument vector and a cleared environment. It changes only accounts with uids 1000 to 65533, and refuses to remove the caller, or to remove or demote the last wheel member. [bprefs-helper(8)](../../userland/man/pages/man8/bprefs-helper.8). |
+| `bprefs-helper OPERATION` | `/usr/libexec/breenix`, 4755 root | Preferences' account and network changes, from a fixed list of operations (`password`, `set-password`, `add-user`, `remove-user`, `set-admin`, `interface`, `dns`, and `hostname`), with the operands and the caller's own password on standard input. Changing your own password is open to each account; the other seven operations need wheel. The caller's password is checked under su's rules, and the helper runs useradd, userdel, usermod, gpasswd, chpasswd, ifdown, ifup, and hostname with an argument vector and a cleared environment. It changes only accounts with uids 1000 to 65533, and refuses to remove the caller, or to remove or demote the last wheel member. The network operations write `/etc/network/interfaces`, `/etc/resolv.conf`, or `/etc/hostname` from checked values (see "Network settings" below). [bprefs-helper(8)](../../userland/man/pages/man8/bprefs-helper.8). |
 | `write user [tty]` | `/usr/bin`, 2755 root:tty | Send a message to a login terminal that permits messages. |
 | `wall [-n] [message or file]` | `/usr/bin`, 2755 root:tty | Broadcast to writable login terminals. A non-root caller cannot read a file using the installed tty privilege. |
 
@@ -206,6 +206,26 @@ virtual terminals with its own password (S9), and sshd refuses uid 0 whatever it
 On the ssh-doors base, sshd's `Authorizer` resolves accounts through the library. It reads `~/.ssh/authorized_keys`
 only when the file, `~/.ssh` and the home are owned by the account and not group- or world-writable, calls
 `become`, and gives the user the PTY. The users effort adds the library and `ROOT_LOGIN` to that lane's work.
+
+**Network settings.** Preferences' Network pane shows each interface's IPv4 addresses (`ip -j -4 addr`), the
+default route (`ip -j -4 route`), the boot's configuration and the kernel DHCP client's state (`/proc/net/pnp` and
+`/proc/breenix/dhcp`), the name servers in `/etc/resolv.conf`, and the host name. It reads the state again each
+second while the DHCP client is working toward a lease. An administrator's change goes through bprefs-helper:
+- `interface IFACE dhcp|static ADDRESS NETMASK GATEWAY` replaces that interface's `inet` stanza in
+  `/etc/network/interfaces`, marks it `auto`, and keeps the other lines (claim-lint:ok:
+  tests/bprefs_netconf.rs). Then it runs `ifdown --force IFACE` and
+  `ifup IFACE`. The interface must be listed in `/proc/net/dev` and must not be `lo`. A static address must be
+  unicast and not its network's network or broadcast address. The gateway, when given, must be on the address's
+  network. Choosing DHCP asks the kernel's client to renew.
+- `dns` replaces the `nameserver` lines of `/etc/resolv.conf` with up to three addresses and keeps the other lines.
+- `hostname` writes `/etc/hostname` and runs `hostname NAME`. The name is at most 64 bytes of dot-separated labels
+  of letters, digits, and hyphens.
+
+Each file is published by a scratch file beside it, fsync, rename, and an fsync of its directory. On every boot,
+after `/etc` is reconciled and before the services start, init runs `hostname -F /etc/hostname` when that file
+exists and `ifup -a --no-loopback` when `/etc/network/interfaces` exists, and prints one
+`[init] network settings:` line for each. Without those files the kernel's own boot configuration stands.
+`init network-settings` runs the same step as a child. <!-- claim-lint:ok: userspace/programs/src/init_network.rs and the gui-apps preferences/network-settings case. -->
 
 ## 4. The standard filesystem layout
 

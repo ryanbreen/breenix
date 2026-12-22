@@ -1,11 +1,17 @@
-//! The operations, run through the existing account commands with an argument
-//! vector in place of a shell, as root with PATH as the whole environment.
+//! The operations, run through the existing account and network commands with
+//! an argument vector in place of a shell, as root with PATH as the whole
+//! environment. A network operation first publishes its configuration file
+//! (a scratch file beside it, fsync, rename, and an fsync of the directory),
+//! so the setting survives a reboot, then applies it live.
+use super::netchange::{self, Change};
+use super::netconf::{self, Method};
 use super::request::Request;
 use super::wire::Op;
 use bu_login::session::Secret;
 use std::ffi::OsStr;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
 use std::process::{Command, Stdio};
 
 pub const PATH: &str = "/usr/sbin:/usr/bin:/sbin:/bin";
@@ -14,6 +20,12 @@ const USERDEL: &str = "/usr/sbin/userdel";
 const USERMOD: &str = "/usr/sbin/usermod";
 const CHPASSWD: &str = "/usr/sbin/chpasswd";
 const GPASSWD: &str = "/usr/bin/gpasswd";
+const IFUP: &str = "/usr/sbin/ifup";
+const IFDOWN: &str = "/usr/sbin/ifdown";
+const HOSTNAME: &str = "/bin/hostname";
+const PROC_NET_DEV: &str = "/proc/net/dev";
+/// The largest configuration file the helper rewrites.
+const FILE_LIMIT: u64 = 1024 * 1024;
 
 fn command(program: &str) -> Command {
     let mut command = Command::new(program);
@@ -64,10 +76,90 @@ fn chpasswd(login: &[u8], password: &[u8]) -> Result<(), String> {
     }
 }
 
+/// A configuration file's bytes, empty when it does not exist yet.
+fn read_config(path: &str) -> Result<Vec<u8>, String> {
+    let file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("{path}: {e}")),
+    };
+    let mut data = Vec::new();
+    file.take(FILE_LIMIT + 1).read_to_end(&mut data).map_err(|e| format!("{path}: {e}"))?;
+    if data.len() as u64 > FILE_LIMIT {
+        return Err(format!("{path}: too large"));
+    }
+    Ok(data)
+}
+
+/// Replace `path` with `bytes`, mode 0644: a scratch file in the same
+/// directory, written and synced, renamed over the file, and the directory
+/// synced, so a crash leaves the old file or the new one. The directories are
+/// root's, so nobody else can put a link at the scratch name.
+fn publish(path: &str, bytes: &[u8]) -> Result<(), String> {
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    let target = Path::new(path);
+    let (Some(dir), Some(name)) = (target.parent(), target.file_name()) else {
+        return Err(format!("{path}: not a file path"));
+    };
+    std::fs::DirBuilder::new().recursive(true).mode(0o755).create(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let mut scratch_name = std::ffi::OsString::from(".");
+    scratch_name.push(name);
+    scratch_name.push(".bprefs-helper");
+    let scratch = dir.join(scratch_name);
+    // A scratch file a crashed helper left is not anyone's data.
+    let _ = std::fs::remove_file(&scratch);
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o644)
+        .open(&scratch)
+        .and_then(|mut file| file.write_all(bytes).and_then(|()| file.sync_all()))
+        .and_then(|()| std::fs::rename(&scratch, target));
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&scratch);
+        return Err(format!("{path}: {e}"));
+    }
+    std::fs::File::open(dir).and_then(|d| d.sync_all()).map_err(|e| format!("{}: {e}", dir.display()))
+}
+
+/// Configure `iface` by `method`: its stanza, then ifdown and ifup. ifdown
+/// is forced, because an interface the kernel configured at boot has no
+/// ifupdown state to take down; it deconfigures with the new stanza, and a
+/// step it cannot undo is reported by it and left. ifup's answer is the
+/// operation's.
+fn interface(iface: &str, method: &Method) -> Result<(), String> {
+    let devices = read_config(PROC_NET_DEV)?;
+    if !netchange::devices(&devices).contains(&iface.as_bytes()) {
+        return Err(format!("no such interface: {iface}"));
+    }
+    let old = read_config(netconf::INTERFACES)?;
+    publish(netconf::INTERFACES, &netchange::set_interface(&old, iface, method))?;
+    let _ = run(IFDOWN, &[b"--force", iface.as_bytes()]);
+    run(IFUP, &[iface.as_bytes()])
+}
+
+/// Carry out a network change.
+fn network(change: &Change) -> Result<(), String> {
+    match change {
+        Change::Interface { iface, method } => interface(iface, method),
+        Change::Nameservers(servers) => {
+            let old = read_config(netconf::RESOLV_CONF)?;
+            publish(netconf::RESOLV_CONF, &netchange::set_nameservers(&old, servers))
+        }
+        Change::Hostname(name) => {
+            publish(netchange::HOSTNAME, &netchange::hostname_file(name))?;
+            run(HOSTNAME, &[name.as_bytes()])
+        }
+    }
+}
+
 /// Carry out `request` for the caller `caller`. The caller has been
 /// authenticated and authorized, and the target rules hold.
 pub fn perform(request: &Request<'_>, caller_uid: u32, caller: &[u8]) -> Result<(), String> {
     let login = request.login;
+    if let Some(change) = &request.network {
+        return network(change);
+    }
     match request.op {
         // Root needs no old password; anyone else's was checked as the
         // caller's password and is checked again by the update.
@@ -93,5 +185,7 @@ pub fn perform(request: &Request<'_>, caller_uid: u32, caller: &[u8]) -> Result<
         Op::RemoveUser => run(USERDEL, &[b"-r", login]),
         Op::SetAdmin if request.admin => run(USERMOD, &[b"-aG", b"wheel", login]),
         Op::SetAdmin => run(GPASSWD, &[b"-d", login, b"wheel"]),
+        // `parse` gives each of these its change, handled above.
+        Op::Interface | Op::Dns | Op::Hostname => Err(format!("{}: the request has no network change", request.op.name())),
     }
 }
