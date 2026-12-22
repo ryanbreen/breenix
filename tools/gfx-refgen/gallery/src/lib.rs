@@ -91,6 +91,17 @@ pub mod smooth {
             cover(fb, cx, cy, r, r, color, |a, b| (a - ox).powi(2) + (b - oy).powi(2) <= f * f);
         }
     }
+    /// Two strokes `weight` wide from corner to corner of the `side` square (menus' check marks
+    /// and scroll arrows).
+    pub fn cross(fb: &mut Surface, x: i32, y: i32, side: i32, weight: i32, color: Color) {
+        let (s, w) = (side as f32, weight as f32 / 2.0);
+        let h = weight as f32 * 0.353_553_4;
+        cover(fb, x, y, side, side, color, |a, b| {
+            let one = (a - b).abs() * 0.707_106_8 <= w && a + b >= 2.0 * h && a + b <= 2.0 * (s - h);
+            let two = (a + b - s).abs() * 0.707_106_8 <= w && (a - b).abs() <= s - 2.0 * h;
+            one || two
+        });
+    }
     /// Closed contours filled by the nonzero rule (a contour wound the other way cuts a hole).
     pub fn outline(fb: &mut Surface, _key: u64, x: i32, y: i32, w: i32, h: i32,
         contours: impl FnOnce() -> Vec<Vec<[f32; 2]>>, color: Color) {
