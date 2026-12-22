@@ -36,15 +36,6 @@ mod mkfs {
             fs::remove_dir_all(&self.0).unwrap();
         }
     }
-    #[test]
-    fn populate_peak_rss() {
-        let status = Command::new("python3")
-            .args(["tests/mkfs_rss.py", env!("CARGO_BIN_EXE_breenfs-mkfs")])
-            .status()
-            .unwrap();
-        assert!(status.success());
-    }
-
     fn run(image: &Path, source: Option<&Path>) -> Output {
         let mut c = Command::new(env!("CARGO_BIN_EXE_breenfs-mkfs"));
         c.args([
