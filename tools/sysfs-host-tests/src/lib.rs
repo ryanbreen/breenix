@@ -8,10 +8,14 @@ extern crate alloc;
 #[allow(dead_code)] // The layout uses only `render`.
 #[path = "../../../kernel/src/fs/procfs/text.rs"]
 mod text;
+#[allow(dead_code)] // SYSFS_MAGIC is the kernel's statfs answer; vfs-host-tests checks it.
 #[path = "../../../kernel/src/fs/procfs/sysfs_layout.rs"]
 mod sysfs_layout;
 
-use sysfs_layout::{lookup, meminfo_hugepages, BlockFile, Facts, Node, BLOCK_SIZE, ZONE_DMA32, ZONE_NORMAL};
+use sysfs_layout::{
+    huge_page_refusal, lookup, meminfo_hugepages, BlockFile, Facts, Node, BLOCK_SIZE, HUGETLB_SHM_GROUP, ZONE_DMA32,
+    ZONE_NORMAL,
+};
 
 struct Fixture {
     online: Vec<u32>,
@@ -166,6 +170,18 @@ fn k70_the_pool_is_empty() {
         "HugePages_Total:       0\nHugePages_Free:        0\nHugePages_Rsvd:        0\n\
          HugePages_Surp:        0\nHugepagesize:       2048 kB\nHugetlb:               0 kB\n"
     );
+}
+
+/// mmap(2) and shmget(2): a huge-page request from a caller with the
+/// privilege (euid 0 in Breenix's model) or in the exempt group gets the
+/// empty pool's ENOMEM; any other caller gets EPERM.
+#[test]
+fn k70_huge_requests_refuse_by_privilege() {
+    assert_eq!(HUGETLB_SHM_GROUP, 0);
+    assert_eq!(huge_page_refusal(true, false), 12);
+    assert_eq!(huge_page_refusal(true, true), 12);
+    assert_eq!(huge_page_refusal(false, true), 12);
+    assert_eq!(huge_page_refusal(false, false), 1);
 }
 
 /// Paths outside /sys, a file's children, and the errors for reading a

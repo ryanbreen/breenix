@@ -6,8 +6,8 @@
 //! an honest stub: Breenix has no CPU or memory hotplug and no huge-page
 //! pool. No case changes machine state: each write it makes is refused.
 use super::{
-    as_account, become_account, close, cpath, open, refused, sc, want, write_fd, Checked, A, AT_FDCWD, EACCES, O_CLOEXEC,
-    O_WRONLY,
+    as_account, become_account, close, cpath, open, refused, sc, want, write_fd, Checked, A, AT_FDCWD, EACCES, EPERM,
+    O_CLOEXEC, O_WRONLY,
 };
 use breenix_suite::suite::CaseResult;
 // The users suite's own per-architecture table, and libbreenix's for shmget.
@@ -15,6 +15,7 @@ use super::nr;
 use libbreenix::syscall::nr::SHMGET;
 
 const ENOENT: i64 = 2;
+const EBADF: i64 = 9;
 const ENOMEM: i64 = 12;
 const EOPNOTSUPP: i64 = 95;
 /// statfs(2) SYSFS_MAGIC.
@@ -134,13 +135,14 @@ pub(super) fn sysfs_cpu() -> CaseResult {
             let state = if online.contains(&cpu) { "1\n" } else { "0\n" };
             want(read(&file)? == state, format!("{file} reads {state:?}"))?;
         }
-        // Breenix has no CPU hotplug: taking a CPU offline, or bringing an
-        // online one online, is refused.
+        // Breenix has no CPU hotplug: taking a CPU offline, or bringing one
+        // online, is refused, and cpu1 stays as it was.
         if present.contains(&1) {
             let file = format!("{CPU}/cpu1/online");
+            let before = read(&file)?;
             refused("root writing 0 to cpu1/online", write_text(&file, "0"), EOPNOTSUPP)?;
             refused("root writing 1 to cpu1/online", write_text(&file, "1"), EOPNOTSUPP)?;
-            want(read(&file)? == "1\n", "cpu1 is still online")?;
+            want(read(&file)? == before, format!("cpu1/online changed from {before:?}"))?;
             become_account(A)?;
             want(cpu_list(&read(&format!("{CPU}/online"))?)? == online, "a user reads the online list")?;
             refused("a user opening cpu1/online for writing", open(&file, O_WRONLY, 0), EACCES)?;
@@ -200,7 +202,8 @@ pub(super) fn sysfs_memory() -> CaseResult {
 }
 
 /// The huge-page pool is empty in meminfo, status, and sysfs; growing it,
-/// MAP_HUGETLB, and SHM_HUGETLB fail as they do when no huge page is free.
+/// MAP_HUGETLB, and SHM_HUGETLB fail as they do when no huge page is free,
+/// or with EPERM for a caller without the privilege to ask.
 pub(super) fn hugepages() -> CaseResult {
     as_account(None, || {
         let meminfo = read("/proc/meminfo")?;
@@ -226,10 +229,20 @@ pub(super) fn hugepages() -> CaseResult {
             }
         }
         want(read(&format!("{size}/nr_hugepages"))? == "0\n", "the pool is still empty")?;
-        let map = sc(nr::MMAP, &[0, HUGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_HUGETLB, u64::MAX, 0]);
-        refused("mmap MAP_HUGETLB", map, ENOMEM)?;
-        let segment = sc(SHMGET, &[IPC_PRIVATE, HUGE, IPC_CREAT | SHM_HUGETLB | 0o600]);
-        refused("shmget SHM_HUGETLB", segment, ENOMEM)
+        // Root holds the privilege mmap(2) and shmget(2) require, so it gets
+        // the empty pool's ENOMEM; without MAP_ANONYMOUS the descriptor is
+        // checked first, so fd -1 is EBADF.
+        let rw = PROT_READ | PROT_WRITE;
+        let anon = MAP_PRIVATE | MAP_ANONYMOUS | MAP_HUGETLB;
+        refused("root mmap MAP_HUGETLB", sc(nr::MMAP, &[0, HUGE, rw, anon, u64::MAX, 0]), ENOMEM)?;
+        let filed = sc(nr::MMAP, &[0, HUGE, rw, MAP_PRIVATE | MAP_HUGETLB, u64::MAX, 0]);
+        refused("root mmap MAP_HUGETLB on fd -1", filed, EBADF)?;
+        let huge_segment = || sc(SHMGET, &[IPC_PRIVATE, HUGE, IPC_CREAT | SHM_HUGETLB | 0o600]);
+        refused("root shmget SHM_HUGETLB", huge_segment(), ENOMEM)?;
+        // A user outside group 0 has neither, so both are EPERM.
+        become_account(A)?;
+        refused("a user's mmap MAP_HUGETLB", sc(nr::MMAP, &[0, HUGE, rw, anon, u64::MAX, 0]), EPERM)?;
+        refused("a user's shmget SHM_HUGETLB", huge_segment(), EPERM)
     })
 }
 
