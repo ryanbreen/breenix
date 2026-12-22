@@ -15,8 +15,8 @@ or SHA-256 in the script, and the bundle's `PINS` file lists them.
 
 QEMU itself comes from the private [breenix-qemu repository](https://github.com/ryanbreen/breenix-qemu),
 at the full `QEMU_COMMIT` in the recipe. It contains the UTM release and patch set, renderer
-attestation, renderer worker, ANGLE blob cache, and Command key routing. Authenticated GitHub git access is required
-to build it. QEMU's `COPYING`, `COPYING.LIB`, `LICENSE` and per-file GPL-2.0-or-later and
+attestation, renderer worker, ANGLE blob cache, and Command key routing. Authenticated GitHub git
+access is required to build it. QEMU's `COPYING`, `COPYING.LIB`, `LICENSE` and per-file GPL-2.0-or-later and
 LGPL-2.1-or-later notices stay in that repository; Breenix carries the fetching recipe.
 
 - **Install:** `scripts/build-qemu-gl.sh` (about 9 minutes from clean at background priority with
@@ -27,6 +27,8 @@ LGPL-2.1-or-later notices stay in that repository; Breenix carries the fetching 
 - **Self-contained:** the bundle loads nothing from Homebrew. The Homebrew libraries the build
   links (and every Homebrew library they load) are copied in, and `PINS` records each formula's
   version, so upgrading Homebrew changes a bundle only when it is rebuilt.
+- **Python modules:** virglrenderer and SPICE generate code with yaml, six, and pyparsing. The script
+  fetches their pinned sources, so the build works with any Homebrew `python3`; none is bundled.
 - **Licences:** `Contents/Resources/licenses/` holds the licence texts of every component (QEMU,
   libfdt, ANGLE, libepoxy, virglrenderer, the SPICE server and protocol, and each bundled
   Homebrew formula) and a copy of `PINS`, which names the exact sources.
