@@ -91,6 +91,17 @@ pub mod smooth {
             cover(fb, cx, cy, r, r, color, |a, b| (a - ox).powi(2) + (b - oy).powi(2) <= f * f);
         }
     }
+    /// Two crossed strokes `weight` pixels wide in the `side`-pixel square at `(x, y)`, from
+    /// the same two bands libgfx::smooth::cross fills.
+    pub fn cross(fb: &mut Surface, x: i32, y: i32, side: i32, weight: i32, color: Color) {
+        let h = weight as f32 * 0.353_553_4;
+        let (a, b) = (h, side as f32 - h);
+        let bands = vec![
+            vec![[a + h, a - h], [b + h, b - h], [b - h, b + h], [a - h, a + h]],
+            vec![[b + h, a + h], [a + h, b + h], [a - h, b - h], [b - h, a - h]],
+        ];
+        outline(fb, 0, x, y, side, side, || bands, color);
+    }
     /// Closed contours filled by the nonzero rule (a contour wound the other way cuts a hole).
     pub fn outline(fb: &mut Surface, _key: u64, x: i32, y: i32, w: i32, h: i32,
         contours: impl FnOnce() -> Vec<Vec<[f32; 2]>>, color: Color) {
