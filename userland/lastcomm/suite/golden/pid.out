@@ -1,0 +1,15 @@
+true                   4000002  __         0.00 secs Tue Nov 14 22:36 1071 1
+true                   root     __         0.00 secs Tue Nov 14 22:35 1070 1
+ls                     4000000  __         0.05 secs Tue Nov 14 22:33 1061 1
+ls                  D  4000000  [200,1]    0.08 secs Tue Nov 14 22:31 1060 1
+a?bx                 X 4000000  __         0.64 secs Tue Nov 14 22:30 1051 1
+a?bx                   root     __         0.56 secs Tue Nov 14 22:28 1050 1
+grep              F    4000000  __         0.03 secs Tue Nov 14 22:26 1040 1030
+make                   4000002  pts/2     36.00 secs Tue Nov 14 22:25 1030 1
+sh                     root     pts/2      0.19 secs Tue Nov 14 22:23 1021 1
+sh                F    root     pts/2      0.14 secs Tue Nov 14 22:21 1020 1
+vi                     4000002  [200,1]    2.30 secs Tue Nov 14 22:20 1011 1000
+vi                     4000000  pts/2      4.00 secs Tue Nov 14 22:18 1010 1000
+cc                     4000002  __        12.70 secs Tue Nov 14 22:16 1003 1000
+cc               S     4000000  pts/2     10.50 secs Tue Nov 14 22:15 1002 1000
+cc                     root     pts/2     15.00 secs Tue Nov 14 22:13 1001 1000

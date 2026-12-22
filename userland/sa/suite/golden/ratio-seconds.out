@@ -1,0 +1,6 @@
+      15     199.08re       5.48cp    36.3re/cp        21avio      2912k
+       3      34.33re      12.73cp     2.7re/cp        20avio      9500k   cc
+       6      22.15re       6.26cp     3.5re/cp        10avio      1658k   ***other*
+       2    1375.00re       3.15cp   436.5re/cp       100avio      2125k   vi
+       2       0.12re       0.07cp     1.8re/cp         0avio       325k   ls
+       2       0.01re       0.00cp*ignore*re/cp         0avio       162k   true

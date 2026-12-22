@@ -179,6 +179,9 @@ impl OpenFlags {
     pub const DIRECTORY: u32 = os::fs::O_DIRECTORY;
     pub const NOFOLLOW: u32 = os::fs::O_NOFOLLOW;
     pub const NONBLOCK: u32 = os::fs::O_NONBLOCK;
+    /// Without O_CREAT, open(2) gives O_EXCL a meaning only for block
+    /// devices: refuse the open while the device is in use (mounted).
+    pub const EXCL: u32 = os::fs::O_EXCL;
 }
 pub struct Access;
 impl Access {

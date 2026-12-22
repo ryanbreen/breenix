@@ -1,0 +1,24 @@
+.TH ADDPART 8 "December 2026" "Wonderland" "System Administration"
+.SH NAME
+addpart \- tell the kernel about a new partition
+.SH SYNOPSIS
+.B addpart DISK NUMBER START LENGTH
+.SH DESCRIPTION
+Tell the kernel that DISK has partition NUMBER, beginning START sectors
+in and LENGTH sectors long, in 512-byte sectors. The disk itself is not
+read or written; use partx(8) to add what its table says.
+.SH OPTIONS
+.TP
+.B \-h, \-\-help
+Show a summary of usage and exit.
+.TP
+.B \-V, \-\-version
+Show the version and exit.
+.SH EXIT STATUS
+0 on success, 1 on failure.
+.SH HOSTS
+Linux and Breenix serve BLKPG on a whole disk with root; Breenix
+refuses an overlapping partition as busy. macOS and FreeBSD have no
+BLKPG.
+.SH SEE ALSO
+delpart(8), resizepart(8), partx(8)

@@ -1,0 +1,15 @@
+{
+  "format": 1,
+  "program": "addpart",
+  "binary": "addpart",
+  "cases": [
+    {"id":"image","argv":["mbr","1","2048","4096"],"source":"manual","fixture":"disks"},
+    {"id":"directory","argv":["dir","1","2048","4096"],"source":"manual","fixture":"disks"},
+    {"id":"missing","argv":["missing","1","2048","4096"],"source":"manual","fixture":"disks"},
+    {"id":"bad-number","argv":["mbr","x","2048","4096"],"source":"manual","fixture":"disks"},
+    {"id":"bad-start","argv":["mbr","1","x","4096"],"source":"manual","fixture":"disks"},
+    {"id":"bad-length","argv":["mbr","1","2048","x"],"source":"manual","fixture":"disks"},
+    {"id":"too-few","argv":["mbr","1","2048"],"source":"manual","fixture":"disks"},
+    {"id":"none","argv":[],"source":"manual"}
+  ]
+}

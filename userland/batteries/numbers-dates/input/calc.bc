@@ -1,0 +1,15 @@
+scale = 4
+22 / 7
+sqrt(2)
+x = 3
+x ^ 5
+obase = 16
+255
+4096
+obase = 10
+ibase = 2
+101010
+ibase = 1010
+define f(n) { if (n < 2) return (1); return (n * f(n - 1)); }
+f(12)
+quit

@@ -16,6 +16,12 @@ Display two files in parallel and optionally merge their changes.
   -b, --ignore-space-change Treat runs of whitespace alike.
   -W, --ignore-all-space    Ignore whitespace in comparisons.
   -Z, --ignore-trailing-spaceIgnore whitespace at line ends.
+  -t, --expand-tabs         Display tabs as spaces.
+      --tabsize N           Use tab stops every N columns.
+  -B, --ignore-blank-lines  Ignore changes consisting of blank lines.
+  -E, --ignore-tab-expansion Ignore changes in tab expansion.
+  -I, --ignore-matching-lines RE Ignore changes where every line matches.
+      --strip-trailing-cr   Drop a carriage return before a newline.
   -d, --minimal             Seek a shortest edit script.
   -H, --speed-large-files   Favor speed on large inputs.
   -a, --text                Compare binary data as lines.
@@ -32,6 +38,12 @@ const OPTIONS: &[Spec] = &[
     Spec::new("ignore-space-change", Some('b'), Arg::Flag),
     Spec::new("ignore-all-space", Some('W'), Arg::Flag),
     Spec::new("ignore-trailing-space", Some('Z'), Arg::Flag),
+    Spec::new("expand-tabs", Some('t'), Arg::Flag),
+    Spec::new("tabsize", None, Arg::Required),
+    Spec::new("ignore-blank-lines", Some('B'), Arg::Flag),
+    Spec::new("ignore-tab-expansion", Some('E'), Arg::Flag),
+    Spec::new("ignore-matching-lines", Some('I'), Arg::Required),
+    Spec::new("strip-trailing-cr", None, Arg::Flag),
     Spec::new("minimal", Some('d'), Arg::Flag),
     Spec::new("speed-large-files", Some('H'), Arg::Flag),
     Spec::new("text", Some('a'), Arg::Flag),
@@ -159,6 +171,8 @@ fn choose(
 }
 
 fn run(p: Parsed) -> io::Result<u8> {
+    let mut patterns = Vec::new();
+    let (mut expand, mut ignore_tabs, mut tab) = (false, false, 8);
     let mut opts = bu_diff::Options::default();
     let mut width = 130;
     let (mut left, mut hide, mut text) = (false, false, false);
@@ -180,6 +194,28 @@ fn run(p: Parsed) -> io::Result<u8> {
             "ignore-space-change" => opts.space = bu_diff::Space::Changes,
             "ignore-all-space" => opts.space = bu_diff::Space::All,
             "ignore-trailing-space" => opts.trim_end = true,
+            "expand-tabs" => expand = true,
+            "tabsize" => {
+                tab = o
+                    .value
+                    .and_then(OsStr::to_str)
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .filter(|n| (1..=1_000_000).contains(n))
+                    .ok_or_else(|| io::Error::other("invalid tab size"))?
+            }
+            "ignore-tab-expansion" => ignore_tabs = true,
+            "ignore-blank-lines" => opts.ignore_blank = true,
+            "strip-trailing-cr" => opts.strip_trailing_cr = true,
+            "ignore-matching-lines" => patterns.push(
+                bu_regex::Regex::new_bytes(
+                    o.value.unwrap().as_encoded_bytes(),
+                    bu_regex::Options {
+                        extended: false,
+                        ..Default::default()
+                    },
+                )
+                .map_err(|_| io::Error::other("invalid regular expression"))?,
+            ),
             "minimal" => opts.minimal = true,
             "speed-large-files" => opts.speed_large_files = true,
             "text" => text = true,
@@ -258,10 +294,17 @@ fn run(p: Parsed) -> io::Result<u8> {
         writeln!(out, " differ")?;
         return Ok(1);
     }
+    let ignored = |line: &[u8]| {
+        patterns
+            .iter()
+            .any(|re| re.is_match_bytes(line).unwrap_or(false))
+    };
+    opts.ignore = (!patterns.is_empty()).then_some(&ignored);
+    opts.tab_width = (ignore_tabs && !opts.trim_end).then_some(tab);
     let diff = bu_diff::compare(&a_data, &b_data, &opts);
     let code = u8::from(diff.different());
     let Some(path) = dest else {
-        out.write_all(&diff.columns(width, left, hide, false))?;
+        out.write_all(&diff.display_columns(width, left, hide, tab, expand))?;
         return Ok(code);
     };
     if let Ok(target) = fs::metadata(path) {
@@ -282,7 +325,8 @@ fn run(p: Parsed) -> io::Result<u8> {
         dest.write_all(&same)?;
         if !hide {
             out.write_all(
-                &bu_diff::compare(&same, &same, &opts).columns(width, left, false, false),
+                &bu_diff::compare(&same, &same, &opts)
+                    .display_columns(width, left, false, tab, expand),
             )?
         }
         if x.is_empty() && y.is_empty() {
@@ -290,7 +334,9 @@ fn run(p: Parsed) -> io::Result<u8> {
         }
         prior = x.end;
         let (lhs, rhs) = (l[x].concat(), r[y].concat());
-        out.write_all(&bu_diff::compare(&lhs, &rhs, &opts).columns(width, false, false, false))?;
+        out.write_all(
+            &bu_diff::compare(&lhs, &rhs, &opts).display_columns(width, false, false, tab, expand),
+        )?;
         if !choose(&mut out, &mut dest, &mut hide, &lhs, &rhs)? {
             return Ok(2);
         }

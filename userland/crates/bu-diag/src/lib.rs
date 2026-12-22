@@ -35,6 +35,12 @@ pub fn file_error(error: &io::Error) -> String {
     }
     match error.raw_os_error() {
         Some(EPERM) => "Operation not permitted",
+        Some(ESRCH) => "No such process",
+        // ENOSYS: 38 on Linux, 78 on macOS and FreeBSD (the libc crate).
+        #[cfg(target_os = "linux")]
+        Some(38) => "Function not implemented",
+        #[cfg(not(target_os = "linux"))]
+        Some(78) => "Function not implemented",
         Some(EIO) => "Input/output error",
         Some(ENXIO) => "No such device or address",
         Some(EBADF) => "Bad file descriptor",
@@ -71,6 +77,7 @@ pub fn file_error(error: &io::Error) -> String {
     match error.raw_os_error() {
         Some(1) => "Operation not permitted",
         Some(2) => "No such file or directory",
+        Some(3) => "No such process",
         Some(5) => "Input/output error",
         Some(6) => "No such device or address",
         Some(9) => "Bad file descriptor",
@@ -88,6 +95,7 @@ pub fn file_error(error: &io::Error) -> String {
         Some(30) => "Read-only file system",
         Some(31) => "Too many links",
         Some(36) => "File name too long",
+        Some(38) => "Function not implemented",
         Some(39) => "Directory not empty",
         Some(40) => "Too many levels of symbolic links",
         Some(95) => "Operation not supported",
@@ -178,6 +186,15 @@ impl Diagnostics<'_> {
     }
     pub fn operand(&self, operand: impl AsRef<OsStr>, reason: impl Display) -> ExitCode {
         self.error(operand_message(operand.as_ref(), reason), FAILURE)
+    }
+    /// `cmd: NAME: reason` with the name's bytes as given, unquoted, as the
+    /// util-linux and e2fsprogs tools print device and file names.
+    pub fn plain_operand(&self, operand: impl AsRef<OsStr>, reason: impl Display) -> ExitCode {
+        let mut stderr = io::stderr().lock();
+        let _ = write!(stderr, "{}: ", self.0)
+            .and_then(|_| stderr.write_all(operand.as_ref().as_bytes()))
+            .and_then(|_| writeln!(stderr, ": {reason}"));
+        FAILURE.into()
     }
     /// Treat a failed operand as EOF so buffered output can still be flushed.
     /// The caller returns the recorded status after processing the other files.

@@ -1,0 +1,6 @@
+      15      49.77re       1.37cp        21avio    239310k*sec
+       2       0.00re       0.00cp         0avio        42k*sec   ls
+       2       0.00re       0.00cp         0avio       325k*sec   true
+       2      45.83re       0.10cp       100avio     13388k*sec   vi
+       6       2.22re       0.63cp        10avio     62287k*sec   ***other*
+       3       1.72re       0.64cp        20avio    362900k*sec   cc

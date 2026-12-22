@@ -87,7 +87,8 @@ impl Draw {
             while self.span < n {
                 let mut b = [0];
                 self.source.read_exact(&mut b)?;
-                self.value += self.span * u128::from(b[0]);
+                // Append the new byte below the retained high digits.
+                self.value = self.value * 256 + u128::from(b[0]);
                 self.span *= 256;
             }
             let limit = self.span - self.span % n;

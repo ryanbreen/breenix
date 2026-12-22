@@ -14,10 +14,15 @@ Use \-\-clear with all or rest to erase the screen or the area after the cursor.
 Use \-\-reset to request the terminal reset sequence.
 On a console, \-\-blank followed by minutes sets the idle timeout.
 Zero disables blanking.
+\-\-blank force blanks the console now, \-\-blank poke unblanks it, and
+\-\-blank with no value prints the number of the blanked console, or 0 when
+none is blanked.
 .SH NOTES
-On Breenix, \-\-blank with no value, \-\-blank force, and \-\-blank poke exit 1
-with "console blanking unavailable", because the console does not yet take
-the requests that blank, unblank, or report a blanked screen
-(https://github.com/ryanbreen/breenix/issues/4266).
-The other settings on the same command line are still written first.
-\-\-blank with minutes writes the timeout request and is not affected.
+\-\-blank force, poke, and the query use the TIOCLINUX requests of
+ioctl_console(2) on standard input, which Breenix serves on its consoles.
+When standard input is not a console, setterm prints "cannot force blank",
+"cannot force unblank", or "cannot get blank status" with the reason, and
+still exits 0, as util-linux's setterm does.
+The other settings on the same command line are still written.
+\-\-powersave is not supported: setterm reports "invalid option or argument"
+and exits 1.

@@ -3,6 +3,7 @@
 //! describes. Arguments are checked as they are read, before the terminal
 //! is looked up, so a bad argument is reported even with an unknown --term.
 #![forbid(unsafe_code)]
+use bu_sys::console::Blank;
 use bu_terminfo::Entry;
 use std::{
     env,
@@ -326,32 +327,62 @@ fn run(args: &[OsString]) -> Result<(), Failure> {
         }
     }
     if let Some(action) = blank {
-        let operation = match action {
-            "force" => "force blank",
-            "poke" => "force unblank",
-            _ => "get blank status",
-        };
-        #[cfg(target_os = "linux")]
-        {
-            use std::os::fd::AsFd;
-            let status = bu_sys::terminal::console_blank(io::stdin().as_fd(), action)
-                .map_err(|e| io::Error::other(format!("cannot {operation}: {e}")))?;
-            if action.is_empty() {
-                writeln!(out, "{status}")?
-            }
+        if let Some(status) = blank_console(action, console_blank) {
+            writeln!(out, "{status}")?
         }
-        // Breenix's console takes no blanking requests yet (issue #4266).
-        // The other settings on the command line still reach the terminal.
-        #[cfg(not(target_os = "linux"))]
-        io::stdout().write_all(&bu_terminfo::unpadded(&out))?;
-        #[cfg(not(target_os = "linux"))]
-        return Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            format!("cannot {operation}: console blanking unavailable"),
-        )
-        .into());
     }
     Ok(io::stdout().write_all(&bu_terminfo::unpadded(&out))?)
+}
+
+/// TIOCLINUX on standard input: Breenix's K71 and Linux. macOS has no
+/// console, so the request is refused there.
+fn console_blank(action: Blank) -> io::Result<i32> {
+    use std::os::fd::AsFd;
+    let stdin = std::fs::File::from(io::stdin().as_fd().try_clone_to_owned()?);
+    bu_sys::console::blank(&stdin, action)
+}
+
+/// Run a --blank request. The status to print is returned for the query.
+/// A refusal is a warning: the reference reports it and still exits 0, and
+/// the other settings on the command line still reach the terminal.
+fn blank_console(action: &str, send: impl FnOnce(Blank) -> io::Result<i32>) -> Option<i32> {
+    let (operation, request) = match action {
+        "force" => ("force blank", Blank::Force),
+        "poke" => ("force unblank", Blank::Poke),
+        _ => ("get blank status", Blank::Query),
+    };
+    match send(request) {
+        Ok(status) => (request == Blank::Query).then_some(status),
+        Err(e) => {
+            let _ = writeln!(
+                io::stderr(),
+                "setterm: cannot {operation}: {}",
+                bu_diag::file_error(&e)
+            );
+            None
+        }
+    }
+}
+
+#[test]
+fn blank_requests_and_refusals() {
+    use std::cell::Cell;
+    let sent = Cell::new(None);
+    let answer = |status| {
+        let sent = &sent;
+        move |request| {
+            sent.set(Some(request));
+            Ok(status)
+        }
+    };
+    assert_eq!(blank_console("", answer(3)), Some(3));
+    assert_eq!(sent.get(), Some(Blank::Query));
+    assert_eq!(blank_console("force", answer(0)), None);
+    assert_eq!(sent.get(), Some(Blank::Force));
+    assert_eq!(blank_console("poke", answer(0)), None);
+    assert_eq!(sent.get(), Some(Blank::Poke));
+    let refused = |_| Err(io::Error::from_raw_os_error(bu_sys::errno::ENOTTY));
+    assert_eq!(blank_console("", refused), None);
 }
 pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
     let args: Vec<_> = argv.skip(1).collect();

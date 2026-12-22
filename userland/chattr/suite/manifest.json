@@ -1,0 +1,19 @@
+{
+  "format": 1,
+  "program": "chattr",
+  "binary": "chattr",
+  "cases": [
+    {"id":"no-dump","argv":["+d","f"],"source":"gnu","fixture":"files"},
+    {"id":"no-atime","argv":["+A","f"],"source":"gnu","fixture":"files"},
+    {"id":"clear","argv":["-d","f"],"source":"gnu","fixture":"files"},
+    {"id":"exactly","argv":["=d","f"],"source":"gnu","fixture":"files"},
+    {"id":"recursive","argv":["-R","+d","d"],"source":"gnu","fixture":"files"},
+    {"id":"immutable","argv":["+i","f"],"source":"manual","fixture":"files"},
+    {"id":"quiet","argv":["-f","+i","f"],"source":"gnu","fixture":"files"},
+    {"id":"missing","argv":["+d","missing"],"source":"gnu","fixture":"files"},
+    {"id":"no-mode","argv":["f"],"source":"gnu","fixture":"files"},
+    {"id":"conflict","argv":["=d","+i","f"],"source":"gnu","fixture":"files"},
+    {"id":"both","argv":["+d","-d","f"],"source":"gnu","fixture":"files"},
+    {"id":"generation","argv":["-v","7","f"],"source":"gnu","fixture":"files"}
+  ]
+}

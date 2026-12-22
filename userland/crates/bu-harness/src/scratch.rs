@@ -31,14 +31,21 @@ pub fn charge_scratch(root: &Path, remaining: &mut u64) -> io::Result<()> {
     use std::os::unix::fs::MetadataExt;
     let mut seen = std::collections::BTreeSet::new();
     let mut pending = vec![root.to_owned()];
+    // The walk polls while the case runs, so a directory can be renamed away
+    // or exchanged with a file (exch) after it is listed: its queued entries
+    // then name no file, or pass through a file. The next poll, or the check
+    // after exit, sees the tree as it settled.
+    let moved = |e: &io::Error| {
+        matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory)
+    };
     while let Some(path) = pending.pop() {
         let meta = match fs::symlink_metadata(&path) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) if moved(&e) => continue,
             result => result?,
         };
         if meta.is_dir() {
             let entries = match fs::read_dir(path) {
-                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) if moved(&e) => continue,
                 result => result?,
             };
             for entry in entries {

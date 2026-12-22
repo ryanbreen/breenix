@@ -1,0 +1,30 @@
+.TH WAITPID 1 "December 2026" Breenix "User Commands"
+.SH NAME
+waitpid \- wait for arbitrary processes to exit
+.SH SYNOPSIS
+.B waitpid [OPTION]... PID...
+.SH DESCRIPTION
+Wait until each PID has exited. The processes need not be children of
+waitpid, so their exit statuses are not reported.
+.SH OPTIONS
+.TP
+.B \-v, \-\-verbose
+Say when each process finishes, or that the time ran out.
+.TP
+.B \-t, \-\-timeout SECONDS
+Wait at most this long. Zero waits without a limit.
+.TP
+.B \-e, \-\-exited
+Skip a PID that has already exited instead of failing.
+.TP
+.B \-c, \-\-count COUNT
+Stop once this many of the processes have exited.
+.SH EXIT STATUS
+0 when the processes exited, 1 on an error, 2 when the system cannot
+watch processes, and 3 when the time ran out.
+.SH EXAMPLE
+.EX
+waitpid \-t 30 1234
+.EE
+.SH SEE ALSO
+kill(1), wait(1)

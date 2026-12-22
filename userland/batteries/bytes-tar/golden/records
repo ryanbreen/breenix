@@ -1,0 +1,2001 @@
+battery-records 1
+step 1
+line 89
+tar -cf proj.tar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@1767225600 proj
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 8e29f85b805bc8418546d2c0ee8e4eddba17c2b95fef92d531aeb1c361dc561b proj.tar
+end
+step 2
+line 16
+tar -tf proj.tar
+status 0
+stdout 244
+proj/
+proj/.svn/
+proj/.svn/entries
+proj/README
+proj/cache/
+proj/cache/CACHEDIR.TAG
+proj/cache/index.dat
+proj/doc/
+proj/doc/guide.txt
+proj/doc/guide.txt~
+proj/logs/
+proj/logs/lend.log
+proj/src/
+proj/src/catalog.c
+proj/src/lend.c
+proj/src/lend.h
+
+stderr 0
+
+end
+step 3
+line 39
+tar -tvf proj.tar --numeric-owner --utc
+status 0
+stdout 1012
+drwxr-xr-x 0/0               0 2026-01-01 00:00 proj/
+drwxr-xr-x 0/0               0 2026-01-01 00:00 proj/.svn/
+-rw-r--r-- 0/0               3 2026-01-01 00:00 proj/.svn/entries
+-rw-r--r-- 0/0              56 2026-01-01 00:00 proj/README
+drwxr-xr-x 0/0               0 2026-01-01 00:00 proj/cache/
+-rw-r--r-- 0/0              44 2026-01-01 00:00 proj/cache/CACHEDIR.TAG
+-rw-r--r-- 0/0               7 2026-01-01 00:00 proj/cache/index.dat
+drwxr-xr-x 0/0               0 2026-01-01 00:00 proj/doc/
+-rw-r--r-- 0/0              43 2026-01-01 00:00 proj/doc/guide.txt
+-rw-r--r-- 0/0              20 2026-01-01 00:00 proj/doc/guide.txt~
+drwxr-xr-x 0/0               0 2026-01-01 00:00 proj/logs/
+-rw-r--r-- 0/0             361 2026-01-01 00:00 proj/logs/lend.log
+drwxr-xr-x 0/0               0 2026-01-01 00:00 proj/src/
+-rw-r--r-- 0/0              65 2026-01-01 00:00 proj/src/catalog.c
+-rw-r--r-- 0/0              36 2026-01-01 00:00 proj/src/lend.c
+-rw-r--r-- 0/0              18 2026-01-01 00:00 proj/src/lend.h
+
+stderr 0
+
+end
+step 4
+line 54
+tar -tvf proj.tar --full-time --numeric-owner proj/src
+status 0
+stdout 265
+drwxr-xr-x 0/0               0 2026-01-01 00:00:00 proj/src/
+-rw-r--r-- 0/0              65 2026-01-01 00:00:00 proj/src/catalog.c
+-rw-r--r-- 0/0              36 2026-01-01 00:00:00 proj/src/lend.c
+-rw-r--r-- 0/0              18 2026-01-01 00:00:00 proj/src/lend.h
+
+stderr 0
+
+end
+step 5
+line 31
+tar -tf proj.tar -R | head -n 4
+status 0
+stdout 83
+block 0: proj/
+block 1: proj/.svn/
+block 2: proj/.svn/entries
+block 4: proj/README
+
+stderr 0
+
+end
+step 6
+line 104
+tar -cf small.tar --sort=name --owner=0 --group=0 --numeric-owner --mtime='2026-02-01 12:00' -T list.txt
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 c0423aacb4d14af4d639b8cd82db4cadc260bb0e6a30b66a64f89b1e128584f0 small.tar
+end
+step 7
+line 34
+tar -tvf small.tar --numeric-owner
+status 0
+stdout 317
+-rw-r--r-- 0/0              56 2026-02-01 12:00 proj/README
+-rw-r--r-- 0/0              36 2026-02-01 12:00 proj/src/lend.c
+drwxr-xr-x 0/0               0 2026-02-01 12:00 proj/doc/
+-rw-r--r-- 0/0              43 2026-02-01 12:00 proj/doc/guide.txt
+-rw-r--r-- 0/0              20 2026-02-01 12:00 proj/doc/guide.txt~
+
+stderr 0
+
+end
+step 8
+line 93
+tar -cf nolog.tar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 -X skip.txt proj
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 f221ae45a1c4bb9ea83ce2106f01ad50ee2abeed4ca4a473bfa8a9f57ee87dd0 nolog.tar
+end
+step 9
+line 17
+tar -tf nolog.tar
+status 0
+stdout 209
+proj/
+proj/.svn/
+proj/.svn/entries
+proj/README
+proj/cache/
+proj/cache/CACHEDIR.TAG
+proj/cache/index.dat
+proj/doc/
+proj/doc/guide.txt
+proj/doc/guide.txt~
+proj/logs/
+proj/src/
+proj/src/catalog.c
+proj/src/lend.c
+
+stderr 0
+
+end
+step 10
+line 130
+tar -cf clean.tar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 --exclude-vcs --exclude-backups --exclude-caches proj
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 ba8384cebe58e19c826feebd1c29a8b1a42c8f27a231207c8b8b0c22fb56647c clean.tar
+end
+step 11
+line 17
+tar -tf clean.tar
+status 0
+stdout 174
+proj/
+proj/README
+proj/cache/
+proj/cache/CACHEDIR.TAG
+proj/doc/
+proj/doc/guide.txt
+proj/logs/
+proj/logs/lend.log
+proj/src/
+proj/src/catalog.c
+proj/src/lend.c
+proj/src/lend.h
+
+stderr 0
+
+end
+step 12
+line 119
+tar -cf tagged.tar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 --exclude-caches-all --exclude='*.c' proj
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 569c87f93838716f51b3414352bf6c105d66f17e5c9d9ee625233b0e9c9c2aa2 tagged.tar
+end
+step 13
+line 18
+tar -tf tagged.tar
+status 0
+stdout 152
+proj/
+proj/.svn/
+proj/.svn/entries
+proj/README
+proj/doc/
+proj/doc/guide.txt
+proj/doc/guide.txt~
+proj/logs/
+proj/logs/lend.log
+proj/src/
+proj/src/lend.h
+
+stderr 0
+
+end
+step 14
+line 129
+tar -cf under.tar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 --exclude-tag-under=CACHEDIR.TAG --exclude=.svn proj
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 51ca5323d08b7f8e08c18472b47de36317a7012266ad1fdf4a3c2d6256b68c77 under.tar
+end
+step 15
+line 17
+tar -tf under.tar
+status 0
+stdout 170
+proj/
+proj/README
+proj/cache/
+proj/doc/
+proj/doc/guide.txt
+proj/doc/guide.txt~
+proj/logs/
+proj/logs/lend.log
+proj/src/
+proj/src/catalog.c
+proj/src/lend.c
+proj/src/lend.h
+
+stderr 0
+
+end
+step 16
+line 116
+tar -cf flat.tar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 --no-recursion proj proj/src proj/README
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 6422d2af654f3f404af0fdb8a171a62b08efd1b7132f7b7ea9b3982373d3e14e flat.tar
+end
+step 17
+line 16
+tar -tf flat.tar
+status 0
+stdout 28
+proj/
+proj/src/
+proj/README
+
+stderr 0
+
+end
+step 18
+line 140
+tar -cf moved.tar --sort=name --owner=7 --group=8 --numeric-owner --mode=go-rwx --mtime=@0 --transform='s,^proj,seeds,' proj/src proj/README
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 8c4498943fa2c6b4feff85de706227f55ba124ae349fa0d21b20561e41242f07 moved.tar
+end
+step 19
+line 34
+tar -tvf moved.tar --numeric-owner
+status 0
+stdout 318
+drwx------ 7/8               0 1970-01-01 00:00 seeds/src/
+-rw------- 7/8              65 1970-01-01 00:00 seeds/src/catalog.c
+-rw------- 7/8              36 1970-01-01 00:00 seeds/src/lend.c
+-rw------- 7/8              18 1970-01-01 00:00 seeds/src/lend.h
+-rw------- 7/8              56 1970-01-01 00:00 seeds/README
+
+stderr 0
+
+end
+step 20
+line 82
+tar -tvf moved.tar --numeric-owner --show-stored-names --transform='s,^seeds,lib,'
+status 0
+stdout 308
+drwx------ 7/8               0 1970-01-01 00:00 lib/src/
+-rw------- 7/8              65 1970-01-01 00:00 lib/src/catalog.c
+-rw------- 7/8              36 1970-01-01 00:00 lib/src/lend.c
+-rw------- 7/8              18 1970-01-01 00:00 lib/src/lend.h
+-rw------- 7/8              56 1970-01-01 00:00 lib/README
+
+stderr 0
+
+end
+step 21
+line 112
+tar -cf ustar.tar --format=ustar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 proj/doc proj/README
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 25cf0d909666dfdd46f92f41ec5e81aed05bf50094cf5744913e207b6ce1bfc5 ustar.tar
+end
+step 22
+line 97
+tar -cf v7.tar --format=v7 --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 proj/README
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 f6a76aaab65381976d84ac982bf753c134fc64a0227f42c18b06916b727e748a v7.tar
+end
+step 23
+line 93
+tar -cf block.tar -b 4 --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 proj/README
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 a4d930653376169b9849e6328ad63d82f58dd500c4d6551dab29affdfa779d9a block.tar
+end
+step 24
+line 105
+tar -cf rec.tar --record-size=1024 --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 proj/README
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 a4d930653376169b9849e6328ad63d82f58dd500c4d6551dab29affdfa779d9a rec.tar
+end
+step 25
+line 59
+wc -c proj.tar small.tar ustar.tar v7.tar block.tar rec.tar
+status 0
+stdout 102
+20480 proj.tar
+10240 small.tar
+10240 ustar.tar
+10240 v7.tar
+ 2048 block.tar
+ 2048 rec.tar
+55296 total
+
+stderr 0
+
+end
+step 26
+line 100
+tar -cf - --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 --null -T list0.txt | tar -tf -
+status 0
+stdout 35
+proj/src/lend.h
+proj/doc/guide.txt
+
+stderr 0
+
+end
+step 27
+line 108
+tar -cf - -V 'Seeds 2026' --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 proj/README | tar -tf -
+status 0
+stdout 23
+Seeds 2026
+proj/README
+
+stderr 0
+
+end
+step 28
+line 108
+tar -cf - -V 'Seeds 2026' --owner=0 --group=0 --numeric-owner --mtime=@0 proj/README | tar --test-label -f -
+status 0
+stdout 11
+Seeds 2026
+
+stderr 0
+
+end
+step 29
+line 121
+tar -cf - -V 'Seeds 2026' --owner=0 --group=0 --numeric-owner --mtime=@0 proj/README | tar --test-label -f - 'Seeds 2026'
+status 0
+stdout 0
+
+stderr 0
+
+end
+step 30
+line 21
+cp small.tar grow.tar
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 c0423aacb4d14af4d639b8cd82db4cadc260bb0e6a30b66a64f89b1e128584f0 grow.tar
+end
+step 31
+line 82
+tar -rf grow.tar --owner=0 --group=0 --numeric-owner --mtime=@0 proj/logs/lend.log
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 e17a1839efd40aff08aded6093ee5217b1d902f5dc0365eb4da55cdb71318e49 grow.tar
+end
+step 32
+line 16
+tar -tf grow.tar
+status 0
+stdout 96
+proj/README
+proj/src/lend.c
+proj/doc/
+proj/doc/guide.txt
+proj/doc/guide.txt~
+proj/logs/lend.log
+
+stderr 0
+
+end
+step 33
+line 26
+tar -Af grow.tar ustar.tar
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 2ad38877a8604013636e3306c152799d357eb5d52b9a78da3707ff537e53abd0 grow.tar
+end
+step 34
+line 16
+tar -tf grow.tar
+status 0
+stdout 157
+proj/README
+proj/src/lend.c
+proj/doc/
+proj/doc/guide.txt
+proj/doc/guide.txt~
+proj/logs/lend.log
+proj/doc/
+proj/doc/guide.txt
+proj/doc/guide.txt~
+proj/README
+
+stderr 0
+
+end
+step 35
+line 36
+tar --delete -f grow.tar proj/README
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 027997ba56caf47e5029d6c0547d14b773ebc24c9c8a182267dfb6309dcaa3c6 grow.tar
+end
+step 36
+line 16
+tar -tf grow.tar
+status 0
+stdout 133
+proj/src/lend.c
+proj/doc/
+proj/doc/guide.txt
+proj/doc/guide.txt~
+proj/logs/lend.log
+proj/doc/
+proj/doc/guide.txt
+proj/doc/guide.txt~
+
+stderr 0
+
+end
+step 37
+line 48
+tar -f grow.tar --delete --wildcards 'proj/doc*'
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 802340833b2448a4b9635350aa9ad412389bb6b2154bb6f08d23642b7fbfd1f0 grow.tar
+end
+step 38
+line 16
+tar -tf grow.tar
+status 0
+stdout 35
+proj/src/lend.c
+proj/logs/lend.log
+
+stderr 0
+
+end
+step 39
+line 56
+tar --list -f grow.tar --occurrence=1 proj/logs/lend.log
+status 0
+stdout 19
+proj/logs/lend.log
+
+stderr 0
+
+end
+step 40
+line 35
+cat small.tar small.tar > twice.tar
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 dd2b74c75b74a11bebc03e549128fc0fbc0508d85b2657e01b2fcab4692a2098 twice.tar
+end
+step 41
+line 17
+tar -tf twice.tar
+status 0
+stdout 77
+proj/README
+proj/src/lend.c
+proj/doc/
+proj/doc/guide.txt
+proj/doc/guide.txt~
+
+stderr 0
+
+end
+step 42
+line 18
+tar -itf twice.tar
+status 0
+stdout 154
+proj/README
+proj/src/lend.c
+proj/doc/
+proj/doc/guide.txt
+proj/doc/guide.txt~
+proj/README
+proj/src/lend.c
+proj/doc/
+proj/doc/guide.txt
+proj/doc/guide.txt~
+
+stderr 0
+
+end
+step 43
+line 9
+mkdir out
+status 0
+stdout 0
+
+stderr 0
+
+dir 0755 out
+end
+step 44
+line 23
+tar -xf proj.tar -C out
+status 0
+stdout 0
+
+stderr 0
+
+dir 0755 out/proj
+dir 0755 out/proj/.svn
+file 0644 a1fb50e6c86fae1679ef3351296fd6713411a08cf8dd1790a4fd05fae8688164 out/proj/.svn/entries
+file 0644 a7ec465f3fe811119197be9fb32fab1df7a57ed7cfc5b50307e2c17013097acf out/proj/README
+dir 0755 out/proj/cache
+file 0644 a6cadd53399872fa9aca8a92b2a96e111a30203e4e8a21f4068d0b960031b3af out/proj/cache/CACHEDIR.TAG
+file 0644 03d53903b575994945fe078f21bbecffec69898b85c61d895dd7e3f87118c626 out/proj/cache/index.dat
+dir 0755 out/proj/doc
+file 0644 b5629e4b81171bdcae81e86633a290283329df3f8da4633076056f793c8cd7dd out/proj/doc/guide.txt
+file 0644 116758001110c98d24a6c927ca10b0ac9430b5f0415c2840031a72fe6320652f out/proj/doc/guide.txt~
+dir 0755 out/proj/logs
+file 0644 3efeb66f15350102e7b9c097119b257a358ef131b624135e679701d5e3581804 out/proj/logs/lend.log
+dir 0755 out/proj/src
+file 0644 b8a001a6928dc13c837a24cb16c0f139281b254b042094744580cbf4128c2773 out/proj/src/catalog.c
+file 0644 383f85c2b04f9de52d923b301d5974dabfe4caac71306a7f9ccb5416e88697d7 out/proj/src/lend.c
+file 0644 24f6832c02128e55308c1a6695763e378737f4848ebe6152bbc528439a803599 out/proj/src/lend.h
+end
+step 45
+line 23
+find out -type f | sort
+status 0
+stdout 224
+out/proj/.svn/entries
+out/proj/README
+out/proj/cache/CACHEDIR.TAG
+out/proj/cache/index.dat
+out/proj/doc/guide.txt
+out/proj/doc/guide.txt~
+out/proj/logs/lend.log
+out/proj/src/catalog.c
+out/proj/src/lend.c
+out/proj/src/lend.h
+
+stderr 0
+
+end
+step 46
+line 53
+tar -xf proj.tar -C out --strip-components=2 proj/src
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 b8a001a6928dc13c837a24cb16c0f139281b254b042094744580cbf4128c2773 out/catalog.c
+file 0644 383f85c2b04f9de52d923b301d5974dabfe4caac71306a7f9ccb5416e88697d7 out/lend.c
+file 0644 24f6832c02128e55308c1a6695763e378737f4848ebe6152bbc528439a803599 out/lend.h
+end
+step 47
+line 6
+ls out
+status 0
+stdout 29
+catalog.c
+lend.c
+lend.h
+proj
+
+stderr 0
+
+end
+step 48
+line 67
+tar -xf proj.tar -C out --transform='s,proj/doc/,manual/,' proj/doc
+status 0
+stdout 0
+
+stderr 0
+
+dir 0755 out/manual
+file 0644 b5629e4b81171bdcae81e86633a290283329df3f8da4633076056f793c8cd7dd out/manual/guide.txt
+file 0644 116758001110c98d24a6c927ca10b0ac9430b5f0415c2840031a72fe6320652f out/manual/guide.txt~
+end
+step 49
+line 22
+find out/manual | sort
+status 0
+stdout 54
+out/manual
+out/manual/guide.txt
+out/manual/guide.txt~
+
+stderr 0
+
+end
+step 50
+line 48
+tar -xvf small.tar -C out --one-top-level=bundle
+status 0
+stdout 77
+proj/README
+proj/src/lend.c
+proj/doc/
+proj/doc/guide.txt
+proj/doc/guide.txt~
+
+stderr 0
+
+dir 0755 out/bundle
+dir 0755 out/bundle/proj
+file 0644 a7ec465f3fe811119197be9fb32fab1df7a57ed7cfc5b50307e2c17013097acf out/bundle/proj/README
+dir 0755 out/bundle/proj/doc
+file 0644 b5629e4b81171bdcae81e86633a290283329df3f8da4633076056f793c8cd7dd out/bundle/proj/doc/guide.txt
+file 0644 116758001110c98d24a6c927ca10b0ac9430b5f0415c2840031a72fe6320652f out/bundle/proj/doc/guide.txt~
+dir 0755 out/bundle/proj/src
+file 0644 383f85c2b04f9de52d923b301d5974dabfe4caac71306a7f9ccb5416e88697d7 out/bundle/proj/src/lend.c
+end
+step 51
+line 36
+tar -xOf proj.tar proj/doc/guide.txt
+status 0
+stdout 43
+How to borrow seeds.
+Return twice as many.
+
+stderr 0
+
+end
+step 52
+line 46
+tar -xOf proj.tar --wildcards '*.h' '*/lend.c'
+status 0
+stdout 54
+int lend(int id) { return id > 0; }
+int lend(int id);
+
+stderr 0
+
+end
+step 53
+line 47
+tar -xOf proj.tar --no-wildcards 'proj/src/*.c'
+status 2
+stdout 0
+
+stderr 96
+tar: proj/src/*.c: Not found in archive
+tar: Exiting with failure status due to previous errors
+
+end
+step 54
+line 56
+tar -tf proj.tar --wildcards --ignore-case 'PROJ/SRC/L*'
+status 0
+stdout 32
+proj/src/lend.c
+proj/src/lend.h
+
+stderr 0
+
+end
+step 55
+line 37
+tar -tf proj.tar --no-anchored lend.c
+status 0
+stdout 16
+proj/src/lend.c
+
+stderr 0
+
+end
+step 56
+line 49
+tar -tf proj.tar --anchored --wildcards 'proj/s*'
+status 0
+stdout 61
+proj/src/
+proj/src/catalog.c
+proj/src/lend.c
+proj/src/lend.h
+
+stderr 0
+
+end
+step 57
+line 35
+cp proj/README out/proj/README.keep
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 a7ec465f3fe811119197be9fb32fab1df7a57ed7cfc5b50307e2c17013097acf out/proj/README.keep
+end
+step 58
+line 36
+tar -xkf proj.tar -C out proj/README
+status 2
+stdout 0
+
+stderr 99
+tar: proj/README: Cannot open: File exists
+tar: Exiting with failure status due to previous errors
+
+end
+step 59
+line 52
+tar -xf proj.tar -C out --skip-old-files proj/README
+status 0
+stdout 0
+
+stderr 0
+
+end
+step 60
+line 54
+tar -xf proj.tar -C out --keep-newer-files proj/README
+status 0
+stdout 0
+
+stderr 48
+tar: Current 'proj/README' is newer or same age
+
+end
+step 61
+line 54
+tar -xf proj.tar -C out --overwrite proj/doc/guide.txt
+status 0
+stdout 0
+
+stderr 0
+
+end
+step 62
+line 80
+tar -xf proj.tar -C out -m --no-same-owner --no-same-permissions proj/src/lend.h
+status 0
+stdout 0
+
+stderr 0
+
+end
+step 63
+line 60
+tar -xpf proj.tar -C out --delay-directory-restore proj/logs
+status 0
+stdout 0
+
+stderr 0
+
+end
+step 64
+line 75
+tar -xf proj.tar -C out --exclude='*.c' --exclude='*.h' --show-omitted-dirs
+status 0
+stdout 0
+
+stderr 0
+
+end
+step 65
+line 26
+tar --compare -f moved.tar
+status 1
+stdout 0
+
+stderr 347
+tar: seeds/src: Warning: Cannot stat: No such file or directory
+tar: seeds/src/catalog.c: Warning: Cannot stat: No such file or directory
+tar: seeds/src/lend.c: Warning: Cannot stat: No such file or directory
+tar: seeds/src/lend.h: Warning: Cannot stat: No such file or directory
+tar: seeds/README: Warning: Cannot stat: No such file or directory
+
+end
+step 66
+line 58
+tar -xf proj.tar -C out --index-file=index.txt -v proj/doc
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 8237ef59ba8cd635264cc7b4e059c02e2676f2956e4a06a97a31e53d857ebf5e index.txt
+end
+step 67
+line 13
+cat index.txt
+status 0
+stdout 49
+proj/doc/
+proj/doc/guide.txt
+proj/doc/guide.txt~
+
+stderr 0
+
+end
+step 68
+line 64
+tar -tf proj.tar --checkpoint=2 --checkpoint-action=echo='at %u'
+status 0
+stdout 244
+proj/
+proj/.svn/
+proj/.svn/entries
+proj/README
+proj/cache/
+proj/cache/CACHEDIR.TAG
+proj/cache/index.dat
+proj/doc/
+proj/doc/guide.txt
+proj/doc/guide.txt~
+proj/logs/
+proj/logs/lend.log
+proj/src/
+proj/src/catalog.c
+proj/src/lend.c
+proj/src/lend.h
+
+stderr 10
+tar: at 2
+
+end
+step 69
+line 11
+mkdir links
+status 0
+stdout 0
+
+stderr 0
+
+dir 0755 links
+end
+step 70
+line 33
+ln -s ../proj/README links/readme
+status 0
+stdout 0
+
+stderr 0
+
+link ../proj/README links/readme
+end
+step 71
+line 46
+touch -h -d '2026-07-01 12:00:00' links/readme
+status 0
+stdout 0
+
+stderr 0
+
+end
+step 72
+line 33
+ln proj/doc/guide.txt links/guide
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 b5629e4b81171bdcae81e86633a290283329df3f8da4633076056f793c8cd7dd links/guide
+end
+step 73
+line 36
+touch -d '2026-05-01 12:00:00' links
+status 0
+stdout 0
+
+stderr 0
+
+end
+step 74
+line 101
+tar -cf links.tar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 links proj/doc/guide.txt
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 0cfa7e743a7d4c7b8baf2993b5bd0761f4b2431fa58edf738245d5c7e41bf5bf links.tar
+end
+step 75
+line 34
+tar -tvf links.tar --numeric-owner
+status 0
+stdout 281
+drwxr-xr-x 0/0               0 1970-01-01 00:00 links/
+-rw-r--r-- 0/0              43 1970-01-01 00:00 links/guide
+lrwxrwxrwx 0/0               0 1970-01-01 00:00 links/readme -> ../proj/README
+hrw-r--r-- 0/0               0 1970-01-01 00:00 proj/doc/guide.txt link to links/guide
+
+stderr 0
+
+end
+step 76
+line 92
+tar -cf deref.tar -h --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 links/readme
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 fdf9173e138bb26779b218e9020afc0a23deeb3ea4be459c1de9dbb0b76bef58 deref.tar
+end
+step 77
+line 34
+tar -tvf deref.tar --numeric-owner
+status 0
+stdout 61
+-rw-r--r-- 0/0              56 1970-01-01 00:00 links/readme
+
+stderr 0
+
+end
+step 78
+line 125
+tar -cf hard.tar --hard-dereference --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 links/guide proj/doc/guide.txt
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 17e1ea64ba7774e077dc2bfbb94f49b934f2bff64cccf77dc55cc44cd04b0617 hard.tar
+end
+step 79
+line 33
+tar -tvf hard.tar --numeric-owner
+status 0
+stdout 127
+-rw-r--r-- 0/0              43 1970-01-01 00:00 links/guide
+-rw-r--r-- 0/0              43 1970-01-01 00:00 proj/doc/guide.txt
+
+stderr 0
+
+end
+step 80
+line 105
+tar -cf - --sort=name --owner=0 --group=0 --numeric-owner --newer-mtime=2026-06-01 proj links | tar -tf -
+status 0
+stdout 80
+proj/
+proj/.svn/
+proj/cache/
+proj/doc/
+proj/logs/
+proj/src/
+links/
+links/readme
+
+stderr 0
+
+end
+step 81
+line 55
+dd if=records.txt of=head.dat bs=16 count=3 status=none
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 1abb83794d77969b9433b338fdbe884cd04753730ed79641280faf83e715d341 head.dat
+end
+step 82
+line 12
+cat head.dat
+status 0
+stdout 48
+rec01 bb
+rec02 ccc
+rec03 dddd
+rec04 eeeee
+rec05 
+stderr 0
+
+end
+step 83
+line 52
+dd if=records.txt bs=10 skip=2 count=2 status=noxfer
+status 0
+stdout 20
+ec03 dddd
+rec04 eeee
+stderr 31
+2+0 records in
+2+0 records out
+
+end
+step 84
+line 49
+dd if=records.txt ibs=7 obs=5 count=3 status=none
+status 0
+stdout 21
+rec01 bb
+rec02 ccc
+re
+stderr 0
+
+end
+step 85
+line 59
+dd if=records.txt conv=ucase,swab count=1 bs=24 status=none
+status 0
+stdout 24
+ER0C 1BBR
+CE20C CCR
+CE30
+stderr 0
+
+end
+step 86
+line 46
+dd if=fixed.dat cbs=8 conv=unblock status=none
+status 0
+stdout 39
+alpha
+bravo
+charlie
+delta
+echo
+foxtrot
+
+stderr 0
+
+end
+step 87
+line 81
+dd if=records.txt cbs=12 conv=block count=1 bs=60 status=none | od -c | head -n 3
+status 0
+stdout 216
+0000000   r   e   c   0   1       b   b                   r   e   c   0
+0000020   2       c   c   c               r   e   c   0   3       d   d
+0000040   d   d           r   e   c   0   4       e   e   e   e   e    
+
+stderr 0
+
+end
+step 88
+line 79
+dd if=records.txt conv=lcase,sync bs=50 count=1 status=none | od -c | tail -n 2
+status 0
+stdout 24
+0000060   f   f
+0000062
+
+stderr 0
+
+end
+step 89
+line 26
+cp records.txt patched.txt
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 523279910dcec11a5ceb91391fc5c5e2b39e400e173314b0ca78042624c90ae5 patched.txt
+end
+step 90
+line 73
+dd of=patched.txt seek=1 bs=6 count=1 conv=notrunc status=none < head.dat
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 3388c934bae558f74976aea6ee86fda2ce825382fff9274926b8d791739d5324 patched.txt
+end
+step 91
+line 21
+head -n 2 patched.txt
+status 0
+stdout 30
+rec01 rec01 02 ccc
+rec03 dddd
+
+stderr 0
+
+end
+step 92
+line 74
+dd if=records.txt iflag=skip_bytes,count_bytes skip=5 count=13 status=none
+status 0
+stdout 13
+ bb
+rec02 ccc
+stderr 0
+
+end
+step 93
+line 67
+dd if=head.dat of=patched.txt oflag=append conv=notrunc status=none
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 3d5e88331bbdcb1313deac70c34c26b6ac1f6221dc48d66e10d2b5026b56171e patched.txt
+end
+step 94
+line 22
+tail -c 20 patched.txt
+status 0
+stdout 20
+d
+rec04 eeeee
+rec05 
+stderr 0
+
+end
+step 95
+line 38
+dd if=missing.dat of=x.dat status=none
+status 1
+stdout 0
+
+stderr 60
+dd: failed to open 'missing.dat': No such file or directory
+
+end
+step 96
+line 16
+strings blob.bin
+status 0
+stdout 103
+seedlib-1.4
+Copyright the allotment society
+short
+tab	separated words here
+	.Sx
+end of the blob marker
+
+stderr 0
+
+end
+step 97
+line 21
+strings -n 8 blob.bin
+status 0
+stdout 92
+seedlib-1.4
+Copyright the allotment society
+tab	separated words here
+end of the blob marker
+
+stderr 0
+
+end
+step 98
+line 21
+strings -t x blob.bin
+status 0
+stdout 151
+     10 seedlib-1.4
+     2f Copyright the allotment society
+     55 short
+     5b tab	separated words here
+     b7 	.Sx
+     e2 end of the blob marker
+
+stderr 0
+
+end
+step 99
+line 27
+strings -t d -n 10 blob.bin
+status 0
+stdout 124
+     16 seedlib-1.4
+     47 Copyright the allotment society
+     91 tab	separated words here
+    226 end of the blob marker
+
+stderr 0
+
+end
+step 100
+line 31
+strings -o blob.bin | head -n 2
+status 0
+stdout 60
+     20 seedlib-1.4
+     57 Copyright the allotment society
+
+stderr 0
+
+end
+step 101
+line 34
+strings -a -5 blob.bin | tail -n 2
+status 0
+stdout 48
+tab	separated words here
+end of the blob marker
+
+stderr 0
+
+end
+step 102
+line 21
+strings -e l blob.bin
+status 0
+stdout 24
+ewide
+UTF16 text sample
+
+stderr 0
+
+end
+step 103
+line 49
+strings -f -n 12 blob.bin records.txt | head -n 3
+status 0
+stdout 110
+blob.bin: Copyright the allotment society
+blob.bin: tab	separated words here
+blob.bin: end of the blob marker
+
+stderr 0
+
+end
+step 104
+line 25
+strings -w -n 20 blob.bin
+status 0
+stdout 81
+Copyright the allotment society
+tab	separated words here
+end of the blob marker
+
+
+stderr 0
+
+end
+step 105
+line 28
+strings -s '|' -n 6 blob.bin
+status 0
+stdout 92
+seedlib-1.4|Copyright the allotment society|tab	separated words here|end of the blob marker|
+stderr 0
+
+end
+step 106
+line 24
+cp records.txt sized.txt
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 523279910dcec11a5ceb91391fc5c5e2b39e400e173314b0ca78042624c90ae5 sized.txt
+end
+step 107
+line 25
+truncate -s 100 sized.txt
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 b7ea4e7b4ec2d7d9e8ba41cb277a5d321916449c818ab876e2a2c79fc1daacb1 sized.txt
+end
+step 108
+line 15
+wc -c sized.txt
+status 0
+stdout 14
+100 sized.txt
+
+stderr 0
+
+end
+step 109
+line 25
+truncate -s +28 sized.txt
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 76b1d7056590c25c8c82b8a4d823162a37ddd8f0bd26fd6eab24008c6bd69db3 sized.txt
+end
+step 110
+line 24
+truncate -s -8 sized.txt
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 a0cf9afe0033eb79ab27d6910b190d0b55ed79ee62b816445dad8d6960b9abf9 sized.txt
+end
+step 111
+line 28
+truncate -s '<120' sized.txt
+status 0
+stdout 0
+
+stderr 0
+
+end
+step 112
+line 27
+truncate -s '%64' sized.txt
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 76b1d7056590c25c8c82b8a4d823162a37ddd8f0bd26fd6eab24008c6bd69db3 sized.txt
+end
+step 113
+line 27
+truncate -s '/50' sized.txt
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 b7ea4e7b4ec2d7d9e8ba41cb277a5d321916449c818ab876e2a2c79fc1daacb1 sized.txt
+end
+step 114
+line 15
+wc -c sized.txt
+status 0
+stdout 14
+100 sized.txt
+
+stderr 0
+
+end
+step 115
+line 30
+truncate -r blob.bin sized.txt
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 5a8687a99ee0fd9218c152f3294bb316f042ad53ea9fa78186736d0c0f363163 sized.txt
+end
+step 116
+line 24
+wc -c sized.txt blob.bin
+status 0
+stdout 37
+249 sized.txt
+249 blob.bin
+498 total
+
+stderr 0
+
+end
+step 117
+line 26
+truncate -c -s 10 none.txt
+status 0
+stdout 0
+
+stderr 0
+
+end
+step 118
+line 22
+truncate -s 0 head.dat
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 head.dat
+end
+step 119
+line 20
+ls none.txt head.dat
+status 2
+stdout 9
+head.dat
+
+stderr 56
+ls: cannot access 'none.txt': No such file or directory
+
+end
+step 120
+line 15
+sum records.txt
+status 0
+stdout 24
+44080     1 records.txt
+
+stderr 0
+
+end
+step 121
+line 27
+sum -r records.txt blob.bin
+status 0
+stdout 45
+44080     1 records.txt
+52660     1 blob.bin
+
+stderr 0
+
+end
+step 122
+line 27
+sum -s records.txt blob.bin
+status 0
+stdout 37
+20373 1 records.txt
+19582 1 blob.bin
+
+stderr 0
+
+end
+step 123
+line 22
+head -c 30 records.txt
+status 0
+stdout 30
+rec01 bb
+rec02 ccc
+rec03 dddd
+
+stderr 0
+
+end
+step 124
+line 36
+head -c -200 records.txt | tail -n 2
+status 0
+stdout 19
+rec05 ffffff
+rec06 
+stderr 0
+
+end
+step 125
+line 34
+head -v -n 1 records.txt fixed.dat
+status 0
+stdout 96
+==> records.txt <==
+rec01 bb
+
+==> fixed.dat <==
+alpha   bravo   charlie delta   echo    foxtrot 
+stderr 0
+
+end
+step 126
+line 36
+head -q -n 1 records.txt proj/README
+status 0
+stdout 22
+rec01 bb
+Seed library
+
+stderr 0
+
+end
+step 127
+line 56
+tr '\n' '\0' < records.txt | head -z -n 2 | tr '\0' '\n'
+status 0
+stdout 19
+rec01 bb
+rec02 ccc
+
+stderr 0
+
+end
+step 128
+line 22
+tail -c 25 records.txt
+status 0
+stdout 25
+ cc
+rec23 ddd
+rec24 eeee
+
+stderr 0
+
+end
+step 129
+line 36
+tail -c +200 records.txt | head -n 2
+status 0
+stdout 24
+19 jjjjjj
+rec20 aaaaaaa
+
+stderr 0
+
+end
+step 130
+line 23
+tail -n +22 records.txt
+status 0
+stdout 30
+rec22 cc
+rec23 ddd
+rec24 eeee
+
+stderr 0
+
+end
+step 131
+line 24
+tail -v -n 1 records.txt
+status 0
+stdout 31
+==> records.txt <==
+rec24 eeee
+
+stderr 0
+
+end
+step 132
+line 36
+tail -q -n 1 records.txt proj/README
+status 0
+stdout 53
+rec24 eeee
+A catalogue of seeds kept by the society.
+
+stderr 0
+
+end
+step 133
+line 56
+tr '\n' '\0' < records.txt | tail -z -n 1 | tr '\0' '\n'
+status 0
+stdout 11
+rec24 eeee
+
+stderr 0
+
+end
+step 134
+line 16
+cat -E mixed.txt
+status 0
+stdout 66
+Name:	Seeds^M$
+Tabs	hereandcontrol$
+Ã©tÃ© cafÃ©$
+ÿþ high bytes$
+
+stderr 0
+
+end
+step 135
+line 16
+cat -T mixed.txt
+status 0
+stdout 63
+Name:^ISeeds
+Tabs^Ihereandcontrol
+Ã©tÃ© cafÃ©
+ÿþ high bytes
+
+stderr 0
+
+end
+step 136
+line 16
+cat -v mixed.txt
+status 0
+stdout 81
+Name:	Seeds^M
+Tabs	here^Aand^?control
+M-CM-)tM-CM-) cafM-CM-)
+M-^?M-~ high bytes
+
+stderr 0
+
+end
+step 137
+line 16
+cat -e mixed.txt
+status 0
+stdout 85
+Name:	Seeds^M$
+Tabs	here^Aand^?control$
+M-CM-)tM-CM-) cafM-CM-)$
+M-^?M-~ high bytes$
+
+stderr 0
+
+end
+step 138
+line 16
+cat -t mixed.txt
+status 0
+stdout 83
+Name:^ISeeds^M
+Tabs^Ihere^Aand^?control
+M-CM-)tM-CM-) cafM-CM-)
+M-^?M-~ high bytes
+
+stderr 0
+
+end
+step 139
+line 19
+cat -u -s pages.txt
+status 0
+stdout 110
+\:\:\:
+Header line
+\:\:
+first body line
+
+second body line
+
+third body line
+\:
+footer line
+\:\:
+next page body
+
+stderr 0
+
+end
+step 140
+line 20
+tac -s %% verses.txt
+status 0
+stdout 41
+blue fish%%red fish%%two fish%%one fish%%
+stderr 0
+
+end
+step 141
+line 23
+tac -b -s %% verses.txt
+status 0
+stdout 41
+%%%%blue fish%%red fish%%two fishone fish
+stderr 0
+
+end
+step 142
+line 29
+tac -r -s 'fish%*' verses.txt
+status 0
+stdout 41
+blue fish%%red fish%%two fish%%one fish%%
+stderr 0
+
+end
+step 143
+line 12
+nl pages.txt
+status 0
+stdout 166
+
+       Header line
+
+     1	first body line
+       
+     2	second body line
+       
+       
+       
+     3	third body line
+
+       footer line
+
+     1	next page body
+
+stderr 0
+
+end
+step 144
+line 27
+nl -h a -f a -b a pages.txt
+status 0
+stdout 166
+
+     1	Header line
+
+     1	first body line
+     2	
+     3	second body line
+     4	
+     5	
+     6	
+     7	third body line
+
+     1	footer line
+
+     1	next page body
+
+stderr 0
+
+end
+step 145
+line 31
+nl -d ':' pages.txt | head -n 3
+status 0
+stdout 45
+     1	\:\:\:
+     2	Header line
+     3	\:\:
+
+stderr 0
+
+end
+step 146
+line 48
+nl -i 5 -v 100 -l 2 -b a records.txt | tail -n 3
+status 0
+stdout 51
+   205	rec22 cc
+   210	rec23 ddd
+   215	rec24 eeee
+
+stderr 0
+
+end
+step 147
+line 20
+nl -p -b t pages.txt
+status 0
+stdout 166
+
+       Header line
+
+     1	first body line
+       
+     2	second body line
+       
+       
+       
+     3	third body line
+
+       footer line
+
+     4	next page body
+
+stderr 0
+
+end
+step 148
+line 34
+cut -b 1-5 records.txt | head -n 3
+status 0
+stdout 18
+rec01
+rec02
+rec03
+
+stderr 0
+
+end
+step 149
+line 37
+cut -b 2,4 -n records.txt | head -n 2
+status 0
+stdout 6
+e0
+e0
+
+stderr 0
+
+end
+step 150
+line 47
+cut --complement -c 1-6 records.txt | head -n 3
+status 0
+stdout 12
+bb
+ccc
+dddd
+
+stderr 0
+
+end
+step 151
+line 61
+cut -d' ' -f2 --output-delimiter=: -s records.txt | head -n 2
+status 0
+stdout 7
+bb
+ccc
+
+stderr 0
+
+end
+step 152
+line 24
+cut -d: -f1 -s mixed.txt
+status 0
+stdout 5
+Name
+
+stderr 0
+
+end
+step 153
+line 56
+tr '\n' '\0' < records.txt | cut -z -c 1-5 | tr '\0' ' '
+status 0
+stdout 144
+rec01 rec02 rec03 rec04 rec05 rec06 rec07 rec08 rec09 rec10 rec11 rec12 rec13 rec14 rec15 rec16 rec17 rec18 rec19 rec20 rec21 rec22 rec23 rec24 
+stderr 0
+
+end
+step 154
+line 45
+tr -t 'abcdef' 'XY' < records.txt | head -n 3
+status 0
+stdout 30
+rec01 YY
+rec02 ccc
+rec03 dddd
+
+stderr 0
+
+end
+step 155
+line 18
+wc -m -c mixed.txt
+status 0
+stdout 16
+61 61 mixed.txt
+
+stderr 0
+
+end
+step 156
+line 27
+wc -L records.txt mixed.txt
+status 0
+stdout 40
+ 13 records.txt
+ 22 mixed.txt
+ 22 total
+
+stderr 0
+
+end
+step 157
+line 40
+wc --total=only -l records.txt mixed.txt
+status 0
+stdout 3
+28
+
+stderr 0
+
+end
+step 158
+line 41
+wc --total=never -w records.txt mixed.txt
+status 0
+stdout 30
+ 48 records.txt
+  9 mixed.txt
+
+stderr 0
+
+end
+step 159
+line 45
+tr '\n' '\0' < list.txt | head -c 28 > names0
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 9d1d5325777b99facce6a8b0ee819420e646d1dc38bd801e83f3ac6e1b9a96b6 names0
+end
+step 160
+line 23
+wc --files0-from=names0
+status 0
+stdout 61
+ 3 10 56 proj/README
+ 1  9 36 proj/src/lend.c
+ 4 19 92 total
+
+stderr 0
+
+end
+step 161
+line 44
+tee copy1.txt copy2.txt < proj/doc/guide.txt
+status 0
+stdout 43
+How to borrow seeds.
+Return twice as many.
+
+stderr 0
+
+file 0644 b5629e4b81171bdcae81e86633a290283329df3f8da4633076056f793c8cd7dd copy1.txt
+file 0644 b5629e4b81171bdcae81e86633a290283329df3f8da4633076056f793c8cd7dd copy2.txt
+end
+step 162
+line 30
+tee -a copy1.txt < proj/README
+status 0
+stdout 56
+Seed library
+
+A catalogue of seeds kept by the society.
+
+stderr 0
+
+file 0644 15429307fb8969b51260a644d0ea29412c1b7570f7a53ec8a9640101d734d75c copy1.txt
+end
+step 163
+line 25
+wc -l copy1.txt copy2.txt
+status 0
+stdout 38
+  5 copy1.txt
+  2 copy2.txt
+  7 total
+
+stderr 0
+
+end
+step 164
+line 42
+tee -p copy3.txt < proj/README | head -n 1
+status 0
+stdout 13
+Seed library
+
+stderr 0
+
+file 0644 a7ec465f3fe811119197be9fb32fab1df7a57ed7cfc5b50307e2c17013097acf copy3.txt
+end

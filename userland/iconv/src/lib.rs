@@ -10,6 +10,7 @@ use std::{
         unix::{ffi::OsStrExt, fs::MetadataExt},
     },
     process::ExitCode,
+    sync::OnceLock,
 };
 
 #[cfg(test)]
@@ -56,6 +57,7 @@ struct Converter {
     discard: bool,
     ignore: bool,
     translit: bool,
+    c_locale: bool,
     discarded: bool,
 }
 impl Converter {
@@ -70,6 +72,7 @@ impl Converter {
             discard: false,
             ignore: false,
             translit: false,
+            c_locale: false,
             discarded: false,
         };
         for mode in output.flat_map(|s| s.split(',')) {
@@ -110,7 +113,7 @@ impl Converter {
                         let value = self
                             .to
                             .encode(c, &mut tmp)
-                            .or_else(|| self.translit.then(|| transliterate(c)));
+                            .or_else(|| self.translit.then(|| transliterate(c, self.c_locale)));
                         (len, value)
                     }
                     Err(Error::Short) if count > 0 => break,
@@ -150,40 +153,32 @@ fn illegal(pos: u64) -> io::Error {
     io::Error::other(format!("illegal input sequence at position {pos}"))
 }
 
-fn transliterate(c: char) -> &'static [u8] {
-    match c {
-        'ß' => b"ss",
-        '€' => b"EUR",
-        '©' => b"(C)",
-        '®' => b"(R)",
-        '™' => b"(TM)",
-        '…' => b"...",
-        '–' | '—' => b"-",
-        '“' | '”' => b"\"",
-        '’' | '‘' => b"'",
-        'Æ' => b"AE",
-        'æ' => b"ae",
-        'Œ' => b"OE",
-        'œ' => b"oe",
-        'À'..='Å' => b"A",
-        'à'..='å' => b"a",
-        'Ç' => b"C",
-        'ç' => b"c",
-        'È'..='Ë' => b"E",
-        'è'..='ë' => b"e",
-        'Ì'..='Ï' => b"I",
-        'ì'..='ï' => b"i",
-        'Ñ' => b"N",
-        'ñ' => b"n",
-        'Ò'..='Ö' | 'Ø' => b"O",
-        'ò'..='ö' | 'ø' => b"o",
-        'Ù'..='Ü' => b"U",
-        'ù'..='ü' => b"u",
-        'ý' | 'ÿ' => b"y",
-        'Ý' => b"Y",
-        'ḃ' => b"b",
-        _ => b"?",
-    }
+type Table = Vec<(u32, &'static str)>;
+
+fn parse_table(text: &'static str) -> Table {
+    text.lines()
+        .filter(|row| !row.starts_with('#'))
+        .filter_map(|row| {
+            let (cp, value) = row.split_once('\t')?;
+            Some((u32::from_str_radix(cp, 16).ok()?, value))
+        })
+        .collect()
+}
+
+/// The approximation the reference writes for a character the target cannot
+/// represent. The C locale has its own table; other locales use C.UTF-8's.
+/// The tables are sorted by code point (see their headers for their source).
+fn transliterate(c: char, c_locale: bool) -> &'static [u8] {
+    static C_UTF8: OnceLock<Table> = OnceLock::new();
+    static C: OnceLock<Table> = OnceLock::new();
+    let table = if c_locale {
+        C.get_or_init(|| parse_table(include_str!("translit-c.tsv")))
+    } else {
+        C_UTF8.get_or_init(|| parse_table(include_str!("translit-c-utf8.tsv")))
+    };
+    table
+        .binary_search_by_key(&u32::from(c), |&(cp, _)| cp)
+        .map_or(b"?", |i| table[i].1.as_bytes())
 }
 
 fn output(path: &OsStr, inputs: &[&OsStr]) -> io::Result<File> {
@@ -260,6 +255,8 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
         return ExitCode::FAILURE;
     };
     cv.discard = has("discard");
+    // The C and POSIX locales have the ASCII codeset.
+    cv.c_locale = matches!(Charset::parse(default), Some(Charset::Ascii));
     if p.operands.is_empty() {
         p.operands.push(OsStr::new("-"));
     }

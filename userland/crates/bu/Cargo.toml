@@ -479,6 +479,30 @@ poweroff = { path = "../../poweroff" }
 killall5 = { path = "../../killall5" }
 watchdog = { path = "../../watchdog" }
 runlevel = { path = "../../runlevel" }
+exch = { path = "../../exch" }
+lsattr = { path = "../../lsattr" }
+chattr = { path = "../../chattr" }
+filefrag = { path = "../../filefrag" }
+fstrim = { path = "../../fstrim" }
+blkdiscard = { path = "../../blkdiscard" }
+partx = { path = "../../partx" }
+addpart = { path = "../../addpart" }
+delpart = { path = "../../delpart" }
+resizepart = { path = "../../resizepart" }
+choom = { path = "../../choom" }
+pipesz = { path = "../../pipesz" }
+waitpid = { path = "../../waitpid" }
+accton = { path = "../../accton" }
+sa = { path = "../../sa" }
+lastcomm = { path = "../../lastcomm" }
+dump-acct = { path = "../../dump-acct" }
+ctrlaltdel = { path = "../../ctrlaltdel" }
+# Wave 3 (console).
+setleds = { path = "../../setleds" }
+kbdrate = { path = "../../kbdrate" }
+setvtrgb = { path = "../../setvtrgb" }
+mapscrn = { path = "../../mapscrn" }
+resizecons = { path = "../../resizecons" }
 [target.'cfg(target_os = "breenix")'.dependencies]
 fadvise = { path = "../../fadvise" }
 ipcmk = { path = "../../ipcmk" }

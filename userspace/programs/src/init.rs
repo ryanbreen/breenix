@@ -214,6 +214,7 @@ fn main() {
 
     run_boot_checks();
     reconcile_machine_state();
+    apply_sysctls();
     init_network::apply_saved_settings();
     let _ = run_boot_script();
     // The services start on the supervisor's first pass; the rest of the ARM64 start-up
@@ -367,6 +368,7 @@ fn run_console_mode() -> ! {
     let pid = getpid().map(|p| p.raw()).unwrap_or(0);
     if pid == 1 {
         reconcile_machine_state();
+        apply_sysctls();
         init_network::apply_saved_settings();
     }
     let scope = if pid == 1 { init_services::Scope::All } else { init_services::Scope::Logins };
@@ -395,6 +397,7 @@ fn run_desktop_mode() -> ! {
     if system {
         run_boot_checks();
         reconcile_machine_state();
+        apply_sysctls();
         init_network::apply_saved_settings();
         let _ = run_boot_script();
     }
@@ -1105,6 +1108,19 @@ fn reconcile_machine_state() {
             }
         }
         Err(why) => print!("[init] machine state refused: {}\n", why),
+    }
+}
+
+/// Apply the kernel parameters of the sysctl.d(5) files and /etc/sysctl.conf, as
+/// `sysctl --system` does, before a service starts. The image's own defaults are in
+/// /usr/lib/sysctl.d, and an administrator's files in /etc/sysctl.d replace them. The suite
+/// modes leave `main` before its call, so their cases start from the kernel's defaults.
+/// claim-lint:ok: tests/init_desktop_suite_test.py records the suite boot's calls.
+fn apply_sysctls() {
+    match std::process::Command::new("/usr/bin/sysctl").args(["-q", "--system"]).status() {
+        Ok(status) if status.success() => {}
+        Ok(status) => print!("[init] sysctl --system: {}\n", status),
+        Err(error) => print!("[init] sysctl --system: {}\n", error),
     }
 }
 

@@ -1,0 +1,11 @@
+apple
+Apple
+  banana
+banana
+Cherry
+cherry
+cherry
+_date
+date
+#fig
+fig

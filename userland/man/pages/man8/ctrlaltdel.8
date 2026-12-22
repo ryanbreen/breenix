@@ -1,0 +1,17 @@
+.TH CTRLALTDEL 8 "December 2026" Breenix "Administration"
+.SH NAME
+ctrlaltdel \- show or set what Ctrl-Alt-Del does
+.SH SYNOPSIS
+.B ctrlaltdel [hard|soft]
+.SH DESCRIPTION
+With no argument, print the current setting from
+/proc/sys/kernel/ctrl\-alt\-del. With hard, the combination restarts the
+machine at once without syncing the disks. With soft, it sends SIGINT
+to init (PID 1), which decides what to do. Setting it needs privilege.
+Breenix starts with soft.
+.SH EXAMPLE
+.EX
+ctrlaltdel soft
+.EE
+.SH SEE ALSO
+reboot(2), init(8)

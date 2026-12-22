@@ -1,0 +1,15 @@
+root      15.00 cpu    10000k mem     17 io cc              
+4000000   10.50 cpu     9000k mem     23 io cc              
+4000002   12.70 cpu     9500k mem     19 io cc              
+4000000    4.00 cpu     2250k mem    130 io vi              
+4000002    2.30 cpu     2000k mem     70 io vi              
+root       0.14 cpu      650k mem      1 io sh              *
+root       0.19 cpu      850k mem      1 io sh              
+4000002   36.00 cpu     5250k mem     51 io make            
+4000000    0.03 cpu      450k mem      0 io grep            *
+root       0.56 cpu     1250k mem      4 io abx            
+4000000    0.64 cpu     1500k mem      4 io abx            
+4000000    0.08 cpu      300k mem      0 io ls              
+4000000    0.05 cpu      350k mem      0 io ls              
+root       0.00 cpu      150k mem      0 io true            
+4000002    0.00 cpu      175k mem      0 io true            

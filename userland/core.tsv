@@ -1,6 +1,8 @@
 # Workspace member paths. Top-level members are commands.
 # Dispatcher and support packages
+accton
 addgroup
+addpart
 addr2line
 adduser
 adjtimex
@@ -20,6 +22,7 @@ basenc
 bc
 beep
 bits
+blkdiscard
 blkid
 blockdev
 bracket
@@ -31,10 +34,12 @@ captoinfo
 cat
 cfdisk
 chage
+chattr
 chfn
 chgpasswd
 chgrp
 chmod
+choom
 chown
 chpasswd
 chroot
@@ -56,6 +61,7 @@ crond
 cronnext
 crontab
 csplit
+ctrlaltdel
 curl
 cut
 cxxfilt
@@ -65,6 +71,7 @@ dd
 deallocvt
 debugfs
 delgroup
+delpart
 deluser
 df
 diff
@@ -80,6 +87,7 @@ dos2unix
 dosfsck
 dosfslabel
 du
+dump-acct
 dumpe2fs
 dumpkeys
 e2freefrag
@@ -94,6 +102,7 @@ elfedit
 env
 envsubst
 ex
+exch
 expand
 expr
 factor
@@ -106,6 +115,7 @@ fdisk
 fgconsole
 fgrep
 file
+filefrag
 fincore
 find
 findfs
@@ -120,6 +130,7 @@ fsck-fat
 fsck-minix
 fsck-msdos
 fsck-vfat
+fstrim
 ftp
 ftpd
 funzip
@@ -173,12 +184,14 @@ irqtop
 isosize
 join
 kbd_mode
+kbdrate
 kill
 killall
 killall5
 klogd
 last
 lastb
+lastcomm
 lastlog
 ldd
 less
@@ -197,6 +210,7 @@ logrotate
 logsave
 look
 ls
+lsattr
 lsblk
 lscpu
 lsfd
@@ -211,6 +225,7 @@ lzma
 lzop
 m4
 man
+mapscrn
 mcookie
 md5sum
 mesg
@@ -255,6 +270,7 @@ objdump
 od
 openvt
 partprobe
+partx
 passwd
 paste
 patch
@@ -265,6 +281,7 @@ pidstat
 pidwait
 ping
 pinky
+pipesz
 pkill
 pmap
 poweroff
@@ -295,6 +312,8 @@ renice
 reset
 resize
 resize2fs
+resizecons
+resizepart
 rev
 rm
 rmdir
@@ -303,6 +322,7 @@ route
 run-parts
 runlevel
 runuser
+sa
 sa1
 sa2
 sadc
@@ -318,9 +338,11 @@ seq
 setfattr
 setfont
 setkeycodes
+setleds
 setpgid
 setsid
 setterm
+setvtrgb
 sfdisk
 sg
 sha1sum
@@ -418,6 +440,7 @@ visudo
 vlock
 vmstat
 w
+waitpid
 wall
 watch
 watchdog
@@ -458,6 +481,7 @@ zstdgrep
 zstdless
 crates/bu
 crates/bu-accounts
+crates/bu-acct
 crates/bu-activity
 crates/bu-ar
 crates/bu-archive
@@ -487,6 +511,7 @@ crates/bu-http
 crates/bu-human
 crates/bu-inet
 crates/bu-initctl
+crates/bu-intarg
 crates/bu-io
 crates/bu-keyboard
 crates/bu-lines

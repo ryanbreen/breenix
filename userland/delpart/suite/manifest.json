@@ -1,0 +1,13 @@
+{
+  "format": 1,
+  "program": "delpart",
+  "binary": "delpart",
+  "cases": [
+    {"id":"image","argv":["mbr","1"],"source":"manual","fixture":"disks"},
+    {"id":"directory","argv":["dir","1"],"source":"manual","fixture":"disks"},
+    {"id":"missing","argv":["missing","1"],"source":"manual","fixture":"disks"},
+    {"id":"bad-number","argv":["mbr","x"],"source":"manual","fixture":"disks"},
+    {"id":"too-few","argv":["mbr"],"source":"manual","fixture":"disks"},
+    {"id":"none","argv":[],"source":"manual"}
+  ]
+}

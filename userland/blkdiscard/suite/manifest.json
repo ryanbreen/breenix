@@ -1,0 +1,17 @@
+{
+  "format": 1,
+  "program": "blkdiscard",
+  "binary": "blkdiscard",
+  "cases": [
+    {"id":"regular","argv":["f"],"source":"gnu","fixture":"files","tree":["f"]},
+    {"id":"forced-regular","argv":["-f","f"],"source":"gnu","fixture":"files","tree":["f"]},
+    {"id":"directory","argv":["d"],"source":"gnu","fixture":"files"},
+    {"id":"missing","argv":["missing"],"source":"gnu","fixture":"files"},
+    {"id":"none","argv":[],"source":"gnu","fixture":"files"},
+    {"id":"two","argv":["f","g"],"source":"gnu","fixture":"files"},
+    {"id":"bad-offset","argv":["-o","1x","f"],"source":"gnu","fixture":"files"},
+    {"id":"bad-length","argv":["-l","1x","f"],"source":"gnu","fixture":"files"},
+    {"id":"bad-step","argv":["-p","1x","f"],"source":"gnu","fixture":"files"},
+    {"id":"negative-offset","argv":["-o","-1","f"],"source":"gnu","fixture":"files"}
+  ]
+}
