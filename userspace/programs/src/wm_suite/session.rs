@@ -667,7 +667,9 @@ struct Greeter {
 }
 
 impl Greeter {
-    /// bdm with no switch, once bgreet's window, owned by greeter, is composed and focused.
+    /// bdm with no switch, once bgreet's window, owned by greeter, is composed and focused
+    /// and its UI tree is published. bgreet sizes its window for the display's scale
+    /// before it draws, so a composed window can have no tree yet.
     fn start() -> Result<Greeter, String> {
         graphics::take_over_display().map_err(|e| format!("case display: {e}"))?;
         let _ = fs::remove_file(SWITCH);
@@ -675,7 +677,7 @@ impl Greeter {
         bdm.wait_line("[bdm] greeter started", 4000)?;
         let mut found = None;
         let window_ms = case_ms_left().saturating_sub(AFTER_START_MS);
-        let shown = until(window_ms, "the login screen composed and focused", || {
+        let shown = until(window_ms, "the login screen composed, focused, and published", || {
             bdm.drain();
             if let Some(status) = bdm.exit {
                 return Err(format!("bdm exited with wait status {status}"));
@@ -684,7 +686,8 @@ impl Greeter {
                 return Ok(false);
             };
             found = Some(w);
-            Ok(Screen::read().is_ok_and(|s| s.contains(w.id, w.commit_id)) && w.flags & win_flags::FOCUSED != 0)
+            Ok(Screen::read().is_ok_and(|s| s.contains(w.id, w.commit_id)) && w.flags & win_flags::FOCUSED != 0
+                && capture(w.id).is_ok())
         });
         shown.map_err(|e| format!("{e}; window {:?}; bdm: {}",
             found.map(|w| (w.id, w.owner_uid, w.commit_id, w.flags)), bdm.tail()))?;
@@ -693,10 +696,7 @@ impl Greeter {
 
     /// The window's UI tree as bgreet last published it, and the raw bytes it came in.
     fn capture(&self) -> Result<(libuitest::tree::Tree, Vec<u8>), String> {
-        let mut bytes = vec![0; abi::limits::MAX_TREE_KIB as usize * 1024];
-        libbreenix::window::capture_tree(self.window.id, &mut bytes)
-            .map_err(|e| format!("capture the login screen's tree: {e}"))?;
-        Ok((libuitest::tree::Tree::parse(&bytes)?, bytes))
+        capture(self.window.id)
     }
 
     /// The tree once `ready` holds of it, within `ms`.
@@ -715,6 +715,13 @@ impl Greeter {
         }
         last.ok_or_else(|| "no tree".into())
     }
+}
+
+/// Window `id`'s published UI tree and the raw bytes it came in.
+fn capture(id: u64) -> Result<(libuitest::tree::Tree, Vec<u8>), String> {
+    let mut bytes = vec![0; abi::limits::MAX_TREE_KIB as usize * 1024];
+    libbreenix::window::capture_tree(id, &mut bytes).map_err(|e| format!("capture the login screen's tree: {e}"))?;
+    Ok((libuitest::tree::Tree::parse(&bytes)?, bytes))
 }
 
 fn root(tree: &libuitest::tree::Tree) -> &serde_json::Value {
@@ -928,7 +935,9 @@ pub fn init_desktop() -> CaseResult {
     let below: Vec<&Proc> = descendants(&table, bdm);
     for name in ["bwm", "bgreet"] {
         let found = below.iter().find(|p| p.ppid == bdm && p.name == name);
-        check(found.is_some_and(|p| p.uid.iter().all(|&id| id == GREETER) && p.gid.iter().all(|&id| id == GREETER) && p.groups.is_empty()),
+        // greeter's identity includes its own group among the supplementary groups.
+        check(found.is_some_and(|p| p.uid.iter().all(|&id| id == GREETER) && p.gid.iter().all(|&id| id == GREETER)
+            && p.groups == [GREETER]),
             &format!("bdm's {name} is not greeter's alone: {:?}", found.map(|p| describe(p))))?;
     }
     check(!table.iter().any(|p| p.name == "bterm"), "init desktop started a terminal before anyone logged in")?;

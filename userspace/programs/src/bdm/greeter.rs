@@ -81,17 +81,27 @@ fn environment(greeter: &Account) -> Result<Vec<CString>, String> {
 /// `/dev/null` as input and `output` as output and error, gets `channel` at
 /// `CHANNEL_FD`, closes descriptors above it (the seat's among them), becomes
 /// `greeter` (its groups, group IDs, and user IDs, read back), and runs in `/`.
+///
+/// It returns once the child runs `path`: the child holds a close-on-exec pipe until
+/// execve, so no caller sees a child of bdm's that is still root, and a child that
+/// fails before execve is reaped here and reported.
 fn spawn(path: &[u8], argv: &[&[u8]], env: &[CString], greeter: &Account, output: Fd, channel: Fd, seat: Fd) -> Result<u64, String> {
     let mut args: Vec<*const u8> = argv.iter().map(|a| a.as_ptr()).collect();
     args.push(core::ptr::null());
     let mut envp: Vec<*const u8> = env.iter().map(|v| v.as_ptr().cast()).collect();
     envp.push(core::ptr::null());
-    match process::fork().map_err(|e| format!("fork: {e:?}"))? {
+    let (exec_read, exec_write) = exec_pipe()?;
+    let forked = process::fork().map_err(|e| format!("fork: {e:?}"));
+    let forked = forked.inspect_err(|_| {
+        let _ = (io::close(exec_read), io::close(exec_write));
+    })?;
+    match forked {
         ForkResult::Child => {
             let _ = signal::sigaction(signal::SIGTERM, Some(&Sigaction::default_action()), None);
             let _ = signal::sigprocmask(signal::SIG_SETMASK, Some(&0), None);
             let fail = |why: &str| -> ! {
                 eprintln!("[bdm] greeter child: {why}");
+                let _ = io::write(exec_write, b"!");
                 process::exit(126)
             };
             if process::setsid().is_err() {
@@ -113,7 +123,7 @@ fn spawn(path: &[u8], argv: &[&[u8]], env: &[CString], greeter: &Account, output
             if placed.is_err() {
                 fail("channel descriptor");
             }
-            for fd in CHANNEL_FD + 1..1024u64.max(seat.raw() + 1) {
+            for fd in (CHANNEL_FD + 1..1024u64.max(seat.raw() + 1)).filter(|&fd| fd != exec_write.raw()) {
                 let _ = io::close(Fd::from_raw(fd));
             }
             if !super::core_limit::none() {
@@ -128,7 +138,41 @@ fn spawn(path: &[u8], argv: &[&[u8]], env: &[CString], greeter: &Account, output
             let _ = process::execve(path, args.as_ptr(), envp.as_ptr());
             fail("exec failed")
         }
-        ForkResult::Parent(pid) => Ok(pid.raw()),
+        ForkResult::Parent(pid) => {
+            let _ = io::close(exec_write);
+            let mut byte = [0u8; 1];
+            let started = loop {
+                match io::read(exec_read, &mut byte) {
+                    Ok(1) => break false,
+                    Err(Error::Os(Errno::EINTR)) if !signals::stopping() => continue,
+                    // End of file: the pipe closed at execve. On SIGTERM the caller stops
+                    // the child it gets back.
+                    _ => break true,
+                }
+            };
+            let _ = io::close(exec_read);
+            if !started {
+                while matches!(super::pids::wait(pid.raw(), 0), Err(4)) {}
+                let name = String::from_utf8_lossy(path.strip_suffix(b"\0").unwrap_or(path)).into_owned();
+                return Err(format!("{name} did not start"));
+            }
+            Ok(pid.raw())
+        }
+    }
+}
+
+/// A close-on-exec pipe whose write end sits above `CHANNEL_FD`, so placing a child's
+/// channel there cannot close it.
+fn exec_pipe() -> Result<(Fd, Fd), String> {
+    let (read, write) = io::pipe2(io::status_flags::O_CLOEXEC).map_err(|e| format!("exec pipe: {e:?}"))?;
+    let high = io::fcntl(write, io::fcntl_cmd::F_DUPFD_CLOEXEC, (CHANNEL_FD + 1) as i64);
+    let _ = io::close(write);
+    match high {
+        Ok(fd) => Ok((read, Fd::from_raw(fd as u64))),
+        Err(e) => {
+            let _ = io::close(read);
+            Err(format!("exec pipe: {e:?}"))
+        }
     }
 }
 
