@@ -18,7 +18,8 @@ names!(Role {
     Textfield => "textfield", Label => "label", Text => "text", Tablist => "tablist",
     Tab => "tab", Menubar => "menubar", Menu => "menu", Menuitem => "menuitem",
     List => "list", Listitem => "listitem", Scrollbar => "scrollbar", ScrollThumb => "scrollthumb", Canvas => "canvas",
-    Image => "image", Terminal => "terminal", Dialog => "dialog", Status => "status"
+    Image => "image", Terminal => "terminal", Dialog => "dialog", Status => "status",
+    Progressbar => "progressbar", Splitter => "splitter"
 });
 names!(Flag {
     Focused => "focused", Enabled => "enabled", Visible => "visible", Selected => "selected",
