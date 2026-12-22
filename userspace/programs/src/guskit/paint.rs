@@ -149,7 +149,7 @@ pub(super) fn render(fb: &mut Surface, app: &mut App, menu: &MenuBar, font: &mut
         let at = |r: Rect| Rect::new(r.x - c.x, r.y - c.y, r.w, r.h);
         surface.batch(|fb| {
             fb.clear(side);
-            for (r, text) in [(l.tools_header, "Tools"), (l.sizes_header, "Size"), (l.colors_header, "Colour"), (l.recent_label, "Recent")] {
+            for (r, text) in [(l.tools_header, "Tools"), (l.sizes_header, "Size"), (l.colors_header, "Color")] {
                 let r = at(r);
                 draw_label(fb, font.as_mut(), label, text, r.x, clip(r), quiet);
             }
@@ -169,11 +169,6 @@ pub(super) fn render(fb: &mut Surface, app: &mut App, menu: &MenuBar, font: &mut
                 libgfx::smooth::disc(fb, r.x + (r.w - d) / 2, r.y + (r.h - d) / 2, d, if chosen { accent } else { idle });
             }
             framed(fb, at(l.well), radius, line, rgb(color), if app.color_open { accent } else { edge });
-            let swatches = l.presets.iter().enumerate().map(|(i, r)| (*r, node::preset(i))).chain(l.recent.iter().copied().zip(app.recent));
-            for (r, swatch) in swatches {
-                let chosen = app.selected_color == Some(swatch);
-                framed(fb, at(r), small, line, rgb(swatch), if chosen { accent } else { edge });
-            }
         });
         surface.wait().map_err(|e| format!("palette rendering: {e}"))?;
         app.controls = Some((key, surface));
@@ -222,6 +217,14 @@ pub(super) fn render(fb: &mut Surface, app: &mut App, menu: &MenuBar, font: &mut
         let x = l.hue.x + i32::from(app.hue) * l.hue.w / 360;
         libgfx::smooth::disc(fb, x - d / 2, l.hue.y + l.hue.h + line, d, strong);
         framed(fb, l.preview, small, line, rgb(color), edge);
+        for (r, text) in [(l.presets_label, "Swatches"), (l.recent_label, "Recent")] {
+            draw_label(fb, font.as_mut(), label, text, r.x, clip(r), quiet);
+        }
+        let swatches = l.presets.iter().enumerate().map(|(i, r)| (*r, node::preset(i))).chain(l.recent.iter().copied().zip(app.recent));
+        for (r, swatch) in swatches {
+            let chosen = app.selected_color == Some(swatch);
+            framed(fb, r, small, line, rgb(swatch), if chosen { accent } else { edge });
+        }
     }
     menu.draw(fb, theme);
     if let Some(picker) = &app.picker { picker.draw(fb, theme); }

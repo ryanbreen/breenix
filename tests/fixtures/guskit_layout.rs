@@ -32,7 +32,7 @@ mod libgfx {
     }
 }
 // LOOK_MODULE
-fn chrome()->&'static look::Look {&look::Look::CURRENT}
+fn chrome()->&'static look::Look {look::active()}
 use libgfx_real::color::Color;
 struct Surface {
     width:usize, height:usize, scale:u32, pixels:Vec<Color>, rects:Vec<[i64;4]>,
@@ -213,14 +213,23 @@ fn scaled_drawing_publication_and_tool_centres() {
         assert!(!app.color_open);
         app.press(l.well.x+l.well.w/2,l.well.y+l.well.h/2);
         assert!(app.color_open);
-        let (hx,hy,sx,sy)=(l.hue.x+l.hue.w/3,l.hue.y+8,l.sv.x+160,l.sv.y+39);
+        let (hx,hy,sx,sy)=(l.hue.x+l.hue.w/3,l.hue.y+l.hue.h/2,l.sv.x+l.sv.w*4/5,l.sv.y+l.sv.h/5);
         app.press(hx,hy);app.press(sx,sy);
-        assert_eq!(app.color(),[40,204,40],"scaled colour target keeps the same HSV colour");
+        let [r,g,b]=app.color();
+        assert!(app.hue==120 && r==b && g>r && r>0,"scaled colour target picks a green from the square: {:?}",app.color());
         // The sample's last frame shows the file picker over the image; draw the open picker alone.
-        app.picker=None;app.confirm=false;app.session_dialog=None;app.hue=120;app.selected_color=None;
+        app.picker=None;app.confirm=false;app.session_dialog=None;
         let mut shown=Surface::new(two.width,two.height,libgfx::surface::Format::BGRX).unwrap();shown.scale=2;
         render(&mut shown,&mut app,&MenuBar,&mut None,14.0).unwrap();
-        assert_eq!(shown.pixels[hy as usize*shown.width+hx as usize],Color::rgb(0,255,0));
-        assert_eq!(shown.pixels[sy as usize*shown.width+sx as usize],Color::rgb(40,204,40));
+        let at=|x:i32,y:i32|shown.pixels[y as usize*shown.width+x as usize];
+        assert_eq!(at(hx,hy),Color::rgb(0,255,0));
+        assert_eq!(at(sx,sy),Color::rgb(r,g,b),"the square shows the colour a press there picks");
+        // A swatch in the picker shows the colour a press on it picks.
+        let swatch=l.presets[9];
+        let (wx,wy)=(swatch.x+swatch.w/2,swatch.y+swatch.h/2);
+        app.press(wx,wy);
+        assert!(app.color_open,"a swatch is chosen inside the picker");
+        let [r,g,b]=app.color();
+        assert_eq!(at(wx,wy),Color::rgb(r,g,b));
     }
 }

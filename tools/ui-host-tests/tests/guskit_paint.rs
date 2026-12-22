@@ -146,7 +146,7 @@ mod libgfx {
 #[path = "../../../userspace/programs/src/bwm/look.rs"]
 mod look;
 fn chrome() -> &'static look::Look {
-    &look::Look::CURRENT
+    look::active()
 }
 
 mod shapes {
@@ -196,11 +196,12 @@ struct SessionDialog {
 const LABELS: [&[u8]; 7] = [b"Pen", b"Brush", b"Line", b"Rectangle", b"Ellipse", b"Fill", b"Eraser"];
 const WIDTH: usize = 800;
 const HEIGHT: usize = 424;
-/// A window that shows the whole image.
+/// A window that shows the whole image, and is no smaller than the smallest client, which the
+/// picker is laid out to fit.
 fn window_size() -> (usize, usize) {
     let layout = Layout::new(1);
     let (x, y, margin) = (layout.canvas_x as usize, layout.canvas_y as usize, layout.margin as usize);
-    (WIDTH + x + margin, HEIGHT + y + margin)
+    ((WIDTH + x + margin).max(dimensions::MIN_WIDTH as usize), (HEIGHT + y + margin).max(dimensions::MIN_HEIGHT as usize))
 }
 struct App {
     layout: Layout,
@@ -362,20 +363,22 @@ fn picker_pixels_and_reuse_cover_every_bar_and_square_pixel() {
         render(&mut surface, &mut app);
         surface.wait().unwrap();
         let Layout { hue: bar, sv, .. } = app.layout;
-        assert_eq!((bar.w, bar.h, sv.w, sv.h), (180, 16, 100, 100));
-        for y in 0..16 {
-            for x in 0..180 {
+        // The bar has a column for each of the 360 hues, and the square is square.
+        assert!(bar.w >= 360 && bar.h > 0 && sv.w == sv.h && sv.w > 0);
+        let (w, h, side) = (bar.w as usize, bar.h as usize, sv.w as usize);
+        for y in 0..h {
+            for x in 0..w {
                 assert_eq!(
                     surface.pixels[(bar.y as usize + y) * surface.width + bar.x as usize + x],
-                    rgb((x * 360 / 180) as u16, 255, 255)
+                    rgb((x * 360 / w) as u16, 255, 255)
                 );
             }
         }
-        for y in 0..100 {
-            for x in 0..100 {
+        for y in 0..side {
+            for x in 0..side {
                 assert_eq!(
                     surface.pixels[(sv.y as usize + y) * surface.width + sv.x as usize + x],
-                    rgb(hue, (x * 255 / 100) as u32, ((99 - y) * 255 / 100) as u32)
+                    rgb(hue, (x * 255 / side) as u32, ((side - 1 - y) * 255 / side) as u32)
                 );
             }
         }

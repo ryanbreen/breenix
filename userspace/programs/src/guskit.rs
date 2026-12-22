@@ -289,13 +289,13 @@ impl App {
             self.color_open = true;
             if l.hue.contains(x, y) { self.hue = l.hue_at(x); self.selected_color = None; }
             if l.sv.contains(x, y) { (self.sat, self.val) = l.sv_at(x, y); self.selected_color = None; }
+            if let Some(i) = l.presets.iter().position(|r| r.contains(x, y)) { self.selected_color = Some(node::preset(i)); }
+            if let Some(i) = l.recent.iter().position(|r| r.contains(x, y)) { self.selected_color = Some(self.recent[i]); }
             return;
         }
         if l.well.contains(x, y) { self.color_open = !open; return; }
         if let Some(i) = l.tools.iter().position(|r| r.contains(x, y)) { self.tool = i; return; }
         if let Some(i) = l.sizes.iter().position(|r| r.contains(x, y)) { self.size = i; return; }
-        if let Some(i) = l.presets.iter().position(|r| r.contains(x, y)) { self.selected_color = Some(node::preset(i)); return; }
-        if let Some(i) = l.recent.iter().position(|r| r.contains(x, y)) { self.selected_color = Some(self.recent[i]); return; }
         if self.session.as_ref().is_none_or(|s|s.core.model.state == "connected") { if let Some(point) = self.point(x, y) { self.stroke = Some(vec![point]); } }
     }
 }
@@ -627,29 +627,44 @@ mod tests {
 
     #[test]
     fn every_look_keeps_the_palette_s_controls_apart_inside_it_and_the_picker_beside_it() {
-        for theme in [Theme::current(), Theme::fixture(), Theme::alt()] {
-            for scale in [1, 2] {
-                let l = Layout::with_theme(scale, &theme);
-                let mut controls = vec![l.tools_header, l.sizes_header, l.colors_header, l.well, l.recent_label];
-                controls.extend(l.tools); controls.extend(l.sizes); controls.extend(l.presets); controls.extend(l.recent);
-                let side = l.sidebar;
-                for (i, a) in controls.iter().enumerate() {
-                    assert!(a.w > 0 && a.h > 0 && a.x >= side.x && a.y >= side.y && a.x + a.w <= side.x + side.w, "scale {scale}: {a:?} outside {side:?}");
-                    for b in &controls[i + 1..] {
-                        assert!(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y, "scale {scale}: {a:?} overlaps {b:?}");
-                    }
+        // Each control lies inside its container, clear of the others there, and above the foot
+        // of the smallest client a window gets.
+        fn apart_inside(parts: &[Rect], within: Rect, foot: i32, what: &str) {
+            for (i, a) in parts.iter().enumerate() {
+                assert!(a.w > 0 && a.h > 0 && a.x >= within.x && a.y >= within.y && a.x + a.w <= within.x + within.w
+                    && a.y + a.h <= within.y + within.h, "{what}: {a:?} outside {within:?}");
+                assert!(a.y + a.h <= foot, "{what}: {a:?} below the smallest client's foot {foot}");
+                for b in &parts[i + 1..] {
+                    assert!(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y, "{what}: {a:?} overlaps {b:?}");
                 }
+            }
+        }
+        for (name, theme) in [("current", Theme::current()), ("fixture", Theme::fixture()), ("alt", Theme::alt())] {
+            for scale in [1, 2] {
+                let what = format!("{name} at scale {scale}");
+                let l = Layout::with_theme(scale, &theme);
+                let s = scale as i32;
+                let (right, foot) = (dimensions::MIN_WIDTH as i32 * s, dimensions::MIN_HEIGHT as i32 * s);
+                let mut controls = vec![l.tools_header, l.sizes_header, l.colors_header, l.well];
+                controls.extend(l.tools); controls.extend(l.sizes);
+                apart_inside(&controls, l.sidebar, foot, &what);
                 for (icon, row) in l.tool_icons.iter().zip(l.tools) {
                     assert!(icon.x >= row.x && icon.y >= row.y && icon.x + icon.w <= row.x + row.w && icon.y + icon.h <= row.y + row.h);
                 }
-                // The largest brush's disc fits its button, and the picker opens clear of the palette.
-                let d = (2 * layout::BRUSH_RADII[2] + 1) * scale as i32;
+                // The largest brush's disc fits its button, and the picker opens clear of the
+                // palette and the status line, inside the smallest client.
+                let d = (2 * layout::BRUSH_RADII[2] + 1) * s;
                 assert!(l.sizes.iter().all(|r| r.w >= d && r.h >= d));
+                let side = l.sidebar;
                 assert!(l.popover.x >= side.x + side.w && l.view(4096, 4096).x >= side.x + side.w);
-                for part in [l.hue, l.sv, l.preview] {
-                    assert!(part.x >= l.popover.x && part.y >= l.popover.y && part.x + part.w <= l.popover.x + l.popover.w && part.y + part.h <= l.popover.y + l.popover.h);
-                }
-                assert_eq!(l.hue_at(l.hue.x + l.hue.w / 3), 120, "a third of the bar is green");
+                assert!(l.popover.y >= l.status.y + l.status.h && l.popover.x + l.popover.w <= right, "{what}: {:?}", l.popover);
+                let mut parts = vec![l.hue, l.sv, l.preview, l.presets_label, l.recent_label];
+                parts.extend(l.presets); parts.extend(l.recent);
+                apart_inside(&parts, l.popover, foot, &what);
+                // Each of the 360 hues has a column of the bar, and a third of the way along is green.
+                let hues: std::collections::BTreeSet<u16> = (0..l.hue.w).map(|x| l.hue_at(l.hue.x + x)).collect();
+                assert_eq!((hues.len(), hues.first(), hues.last()), (360, Some(&0), Some(&359)), "{what}");
+                assert_eq!(l.hue_at(l.hue.x + l.hue.w / 3), 120, "{what}: a third of the bar is green");
             }
         }
     }
@@ -668,12 +683,17 @@ mod tests {
         click(&mut app, &mut menu, l.well, 2, 2);
         assert!(app.color_open);
         click(&mut app, &mut menu, l.hue, l.hue.w / 3, 2);
-        click(&mut app, &mut menu, l.sv, l.sv.w * 80 / 100, l.sv.h * 19 / 100);
+        let (dx, dy) = (l.sv.w * 80 / 100, l.sv.h * 19 / 100);
+        click(&mut app, &mut menu, l.sv, dx, dy);
         assert!(app.color_open, "choosing in the picker keeps it open");
-        assert_eq!(app.color(), [40, 204, 40]);
-        click(&mut app, &mut menu, l.presets[0], 2, 2);
+        let (s, v) = l.sv_at(l.sv.x + dx, l.sv.y + dy);
+        assert_eq!((app.hue, app.color()), (120, node::hsv_to_rgb(120, s, v)));
+        click(&mut app, &mut menu, l.presets[5], 2, 2);
+        assert!(app.color_open, "a swatch is chosen inside the picker");
+        assert_eq!(app.color(), node::preset(5));
+        click(&mut app, &mut menu, l.tools[1], 2, 2);
         assert!(!app.color_open, "a press outside the picker closes it");
-        assert_eq!(app.color(), node::preset(0));
+        assert_eq!(app.tool, 1, "and still acts");
         click(&mut app, &mut menu, l.well, 2, 2);
         let digest = app.canvas().digest();
         let image = l.canvas(app.width, app.height);

@@ -82,13 +82,17 @@ mod collab_palette {
             script.stroke(&mut t,"Peer",20,green).unwrap_or_else(|e|panic!("scale={scale} green={green}: {e}"));
             assert_eq!(t.stroke,Some(((10,20),vec![(30,0)])),"canvas strokes remain in image pixels");
             let Some((owner,Op::Stroke { y,color }))=script.recorded else {panic!("missing stroke")};
-            assert_eq!((owner,y,color),("Peer",20,if green {[40,204,40]} else {[0,0,0]}));
+            assert_eq!((owner,y,color),("Peer",20,t.model.color()),"the stroke records the colour chosen");
+            // The picker's green: hue 120, neither grey nor black.
+            assert!(if green {t.model.hue==120 && color[0]==color[2] && color[1]>color[0]} else {color==[0,0,0]},"scale={scale}: {color:?}");
         }}
     }
 }
 '''
         suite = source('userspace/programs/src/guiapps_suite/guskit.rs')
-        helpers = [item(suite, f'pub(super) fn {name}(') for name in ['canvas_drag', 'open_picker'] if f'fn {name}(' in suite]
+        helpers = [item(suite, f'pub(super) fn {name}(') for name in ['canvas_drag', 'open_picker', 'pick_green'] if f'fn {name}(' in suite]
+        if 'fn green(' in suite:
+            helpers.append(item(suite, 'fn green('))
         scenario = scenario.replace('CANVAS_DRAG', '\n'.join(helpers).replace('pub(super) ', ''))
         scenario = scenario.replace('DRAG_START', item(source('libs/libuitest/src/app.rs'), 'pub fn drag_start('))
         scenario = scenario.replace('STROKE', item(source('userspace/programs/src/guiapps_suite/guskit_collab.rs'), '    fn stroke('))

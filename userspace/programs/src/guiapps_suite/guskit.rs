@@ -34,6 +34,25 @@ pub(super) fn open_picker(t: &mut App) -> Result<(), String> {
     t.drag("color-well", (4, 4), &[])?;
     t.wait_node("color-well", |v| v["open"] == true)
 }
+/// Open the picker and choose a green: a third of the way along the hue bar, then four fifths
+/// across the square and a fifth down. Returns the colour the status line then reports, which
+/// the square's size, set by the look, decides to the unit.
+pub(super) fn pick_green(t: &mut App) -> Result<[u8; 3], String> {
+    open_picker(t)?;
+    let tree = t.tree()?;
+    let bounds = |key: &str| tree.children.iter().find(|n| n.key == key).map(|n| n.bounds).ok_or(format!("missing {key}"));
+    let (hue, sv) = (bounds("hue")?, bounds("sv")?);
+    t.drag("hue", ((hue[2] / 3) as i32, (hue[3] / 2) as i32), &[])?;
+    t.drag("sv", ((sv[2] * 4 / 5) as i32, (sv[3] / 5) as i32), &[])?;
+    let chosen = core::cell::Cell::new(None);
+    t.wait_node("status", |v| { chosen.set(green(&v["color"])); chosen.get().is_some() })?;
+    chosen.get().ok_or_else(|| "the status line shows no green".into())
+}
+/// A colour of hue 120 that is not grey: red and blue equal, and below green.
+fn green(color: &serde_json::Value) -> Option<[u8; 3]> {
+    let c: [u8; 3] = serde_json::from_value(color.clone()).ok()?;
+    (c[0] == c[2] && c[1] > c[0]).then_some(c)
+}
 fn tool(t: &mut App, name: &str) -> Result<(), String> {
     t.drag(&format!("tool-{name}"), (4, 4), &[])?;
     t.wait_node("status", |v| v["tool"] == name)
@@ -118,17 +137,11 @@ fn redo(t: &mut App) -> Result<(), String> { t.key(44, &[Modifier::Ctrl, Modifie
 
 pub fn eraser_color() -> CaseResult {
     let mut t = launch()?;
-    // guskit/eraser-color keeps hue 120 and saturation/value 204 at UI scale 2.
-    open_picker(&mut t)?;
-    let tree = t.tree()?;
-    let hue = tree.children.iter().find(|n| n.key == "hue").ok_or("missing hue")?.bounds;
-    let sv = tree.children.iter().find(|n| n.key == "sv").ok_or("missing sv")?.bounds;
-    t.drag("hue", ((hue[2] / 3) as i32, (hue[3] * 4 / 18) as i32), &[])?;
-    t.drag("sv", ((sv[2] * 80 / 100) as i32, (sv[3] * 19 / 100) as i32), &[])?;
-    t.wait_node("status", |v| v["color"] == serde_json::json!([40, 204, 40]))?;
+    // guskit/eraser-color draws in a green from the picker, then erases it.
+    let green = pick_green(&mut t)?;
     stroke(&mut t, 10)?;
     let mut image = Expected::white();
-    image.colored_horizontal(10, 40, 10, [40, 204, 40]);
+    image.colored_horizontal(10, 40, 10, green);
     expect(&mut t, &image)?;
     tool(&mut t, "eraser")?;
     stroke(&mut t, 10)?;

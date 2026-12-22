@@ -2,7 +2,7 @@
 use breenix_suite::suite::CaseResult;
 use libuitest::{App, input::Modifier};
 use serde_json::Value;
-use super::guskit::{canvas_drag, guskit_expect::Expected, open_picker};
+use super::guskit::{canvas_drag, guskit_expect::Expected, pick_green};
 
 const HOST: &str = "Host";
 const PEER: &str = "Peer";
@@ -24,15 +24,7 @@ impl Script {
     fn stroke(&mut self, t: &mut App, owner: &'static str, y: usize, green: bool) -> Result<(), String> {
         attach(t, owner)?;
         t.key(38, &[])?; // Line: one completed gesture is one submitted operation.
-        let color = if green {
-            open_picker(t)?;
-            let tree = t.tree()?;
-            let hue = tree.children.iter().find(|n| n.key == "hue").ok_or("missing hue")?.bounds;
-            let sv = tree.children.iter().find(|n| n.key == "sv").ok_or("missing sv")?.bounds;
-            t.drag("hue", ((hue[2] / 3) as i32, (hue[3] * 4 / 18) as i32), &[])?;
-            t.drag("sv", ((sv[2] * 80 / 100) as i32, (sv[3] * 19 / 100) as i32), &[])?;
-            [40, 204, 40]
-        } else { [0, 0, 0] };
+        let color = if green { pick_green(t)? } else { [0, 0, 0] };
         t.wait_node("status", |v| v["tool"] == "line" && v["color"] == serde_json::json!(color))?;
         canvas_drag(t, (10, y as i32), &[(30, 0)])?;
         self.record(owner, Op::Stroke { y, color }, None);
