@@ -13,9 +13,9 @@ const WIDTH: i32 = 400;
 fn bar(theme: &Theme) -> MenuBar {
     let mut bar = MenuBar::new(Rect::new(0, 0, WIDTH, 22), vec![
         Menu { label: b"File", items: vec![
-            MenuItem::new(b"New", 1, Shortcut::ctrl(b'N')),
+            MenuItem::new(b"New", 1, Shortcut::cmd(b'N')),
             MenuItem::separator(),
-            MenuItem::new(b"Quit", 2, Shortcut::ctrl(b'Q')),
+            MenuItem::new(b"Quit", 2, Shortcut::cmd(b'Q')),
         ] },
         Menu { label: b"Session", items: vec![
             MenuItem::new(b"Host Session...", 3, Shortcut::NONE),
