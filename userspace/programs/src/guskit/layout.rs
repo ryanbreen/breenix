@@ -8,7 +8,7 @@
 //! the image: the hue bar, the saturation and value square, the preset swatches, and the recent
 //! colours, sized from the same grid and kept inside the window's current client, so a resize
 //! lays it out again.
-use libbui::{widget::menu_bar::MENU_BAR_HEIGHT, Rect, Theme};
+use libbui::{widget::menu_bar::bar_height, Rect, Theme};
 
 /// The look's grid, in logical units.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -89,7 +89,8 @@ impl Layout {
         // The client in logical pixels.
         let (client_w, client_h) = (width as i32 / scale, height as i32 / scale);
         let r = |x, y, w, h| Rect::new(x * scale, y * scale, w * scale, h * scale);
-        let top = MENU_BAR_HEIGHT;
+        // Content starts under the menu bar, as tall as the look makes it.
+        let top = bar_height(theme);
         // The palette is sixteen steps wide; its controls keep one step from each side.
         let side = 16 * step;
         let (left, inner) = (step, side - 2 * step);

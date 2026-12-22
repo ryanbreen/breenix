@@ -1,6 +1,6 @@
 //! Gus Kit drawing window.
 use breengel::{Color, Event, Handled, Surface, Window};
-use libbui::{InputState, Rect, Theme, shortcut::Shortcut, widget::menu_bar::{Menu, MenuBar, MenuEvent, MenuItem, MENU_BAR_HEIGHT}};
+use libbui::{InputState, Rect, Theme, shortcut::Shortcut, widget::menu_bar::{Menu, MenuBar, MenuEvent, MenuItem}};
 use libgfx;
 use libgfx::{bitmap_font, shapes, ttf_font::{self, CachedFont}, surface::Rect as Clip};
 use libbui::widget::file_picker::{FileEntry, FilePicker, FilePickerResult};
@@ -302,7 +302,7 @@ impl App {
     }
 }
 fn menu() -> MenuBar {
-    let mut menu = MenuBar::new(Rect::new(0, 0, 800, MENU_BAR_HEIGHT), vec![
+    let mut menu = MenuBar::new(Rect::new(0, 0, 800, 0), vec![
         Menu { label: b"File", items: vec![MenuItem::new(b"New", NEW, Shortcut::ctrl(b'N')), MenuItem::new(b"Open", OPEN, Shortcut::ctrl(b'O')), MenuItem::new(b"Save", SAVE, Shortcut::ctrl(b'S')), MenuItem::new(b"Save As", SAVE_AS, Shortcut::ctrl_shift(b'S')), MenuItem::new(b"Quit", QUIT, Shortcut::ctrl(b'Q'))] },
         Menu { label: b"Session", items: vec![MenuItem::new(b"Host Session...", HOST_SESSION, Shortcut::NONE), MenuItem::new(b"Join Session...", JOIN_SESSION, Shortcut::NONE)] },
         Menu { label: b"Edit", items: vec![MenuItem::disabled(b"Undo", UNDO, Shortcut::ctrl(b'Z')), MenuItem::disabled(b"Redo", REDO, Shortcut::ctrl_shift(b'Z'))] },
@@ -515,7 +515,7 @@ fn main() {
         // The menu bar, and the rule under it, span the window.
         let width = app.window.0 as i32 / app.layout.scale;
         if width != menu_width {
-            menu.set_rect(Rect::new(0, 0, width, MENU_BAR_HEIGHT));
+            menu.set_rect(Rect::new(0, 0, width, menu.height()));
             menu.layout(Theme::active());
             menu_width = width;
         }
