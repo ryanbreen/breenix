@@ -916,11 +916,13 @@ impl<W: Wait + 'static> Publisher for Mount<W> {
     fn publish(self: Arc<Self>) -> Result<(), Errno> {
         // A writer being frozen or frozen holds its commit worker until its
         // thaw, so a read-only mount beside it is refused rather than left
-        // waiting for a checkpoint.
-        if !self.freeze.is_thawed() {
+        // waiting for a checkpoint. The hold keeps a freeze from starting
+        // until the checkpoint lands.
+        let fs = BreenFs { inner: self };
+        let Some(_hold) = fs.inner.freeze.try_enter() else {
             return Err(Errno(EBUSY));
-        }
-        BreenFs { inner: self }.sync_generation(None, false)
+        };
+        fs.sync_generation(None, false)
     }
 }
 /// A read-only mount counted in `DeviceMounts::beside_readers`.
@@ -4532,6 +4534,9 @@ impl<W: Wait> MountState<W> {
         self.metadata_reserved = self.metadata_reserved.saturating_add(blocks);
         self.metadata_edits = self.metadata_edits.wrapping_add(1);
         self.files.files = trial;
+        // The trial edited the trees, not the journal records, so no journal
+        // entry holds this release: the next fsync takes a checkpoint.
+        if let Some(records) = self.files.journal.as_mut() { records.refused = true; }
         Ok(())
     }
 
@@ -6124,6 +6129,18 @@ impl<W: Wait + 'static> BreenFs<W> {
             return Err((Errno(EBUSY), epoch));
         }
         Ok((epoch, was))
+    }
+    /// sync(2)'s work, without the freeze gate: for the freezer, whose freeze
+    /// is starting, and for a caller that already holds the gate.
+    fn sync_mount(&self) -> Result<(), Errno> {
+        let target = self.inner.overlay.get()
+            .and_then(|readers| readers.live.lock().required_generation(None));
+        self.sync_mappings(None)?;
+        self.sync_generation(None, false)?;
+        if let Some(target) = target {
+            self.wait_for_deferred_generation(target, CostOp::Fsync)?;
+        }
+        Ok(())
     }
     /// FIFREEZE's refusal: a store through a writable shared mapping enters
     /// no admission, so a freeze could not halt it (fsfreeze(8) halts
@@ -10884,7 +10901,8 @@ impl<W: Wait + 'static> BreenFs<W> {
             let mut unchanged = 0;
             loop {
                 #[cfg(test)] measurement::snapshot_syncing();
-                self.sync()?;
+                // The request holds the freeze gate (`snapshot_request`).
+                self.sync_mount()?;
                 let (_exact, mut state) = self.exact_mutation_lock(CostOp::Create, || self.foreground_lock())?;
                 state.writable()?;
                 // A writer may have won admission after the receipt. Close
@@ -11273,19 +11291,14 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         })
     }
     fn sync(&self) -> Result<(), Errno> {
-        // A frozen mount wrote out its dirty state at its freeze, and its
-        // writers wait at the gate: it has no change to write and must not write.
-        if self.inner.freeze.is_frozen() {
+        // A frozen mount wrote out its dirty state at its freeze, and one
+        // being frozen is written out by its freezer: it has no change to
+        // write and must not write. A sync that starts holds the gate, so a
+        // freeze waits for it rather than parking its receipt.
+        let Some(_hold) = self.inner.freeze.try_enter() else {
             return Ok(());
-        }
-        let target = self.inner.overlay.get()
-            .and_then(|readers| readers.live.lock().required_generation(None));
-        self.sync_mappings(None)?;
-        self.sync_generation(None, false)?;
-        if let Some(target) = target {
-            self.wait_for_deferred_generation(target, CostOp::Fsync)?;
-        }
-        Ok(())
+        };
+        self.sync_mount()
     }
     fn check_live(&self) -> Result<(), Errno> {
         self.check_durable_roots(None)
@@ -11416,7 +11429,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         if !self.inner.writable {
             return Err(Errno(EOPNOTSUPP));
         }
-        self.inner.freeze.freeze(|| self.freeze_mappings(), || FileSystem::sync(self))
+        self.inner.freeze.freeze(|| self.freeze_mappings(), || self.sync_mount())
     }
     fn thaw(&self) -> Result<(), Errno> {
         if !self.inner.writable {

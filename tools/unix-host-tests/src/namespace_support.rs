@@ -104,13 +104,16 @@ pub mod fs {
             pub fn may(cred: &Credentials, _: &HostFs, _: u64, attrs: InodeAttrs, wanted: u32) -> bool {
                 cred.may(attrs, wanted)
             }
+            pub enum Created {
+                Node,
+            }
             pub fn inherit(
                 fs: &HostFs,
                 dir: u64,
                 _: &[u8],
                 ino: u64,
                 _: u32,
-                _: bool,
+                _: Created,
                 bits: u32,
             ) -> Result<(), Errno> {
                 fs.inherit_acls(dir, ino, bits)

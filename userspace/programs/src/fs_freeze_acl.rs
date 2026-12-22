@@ -135,21 +135,25 @@ pub(super) fn fsfreeze() -> CaseResult {
         let fd = dir.as_raw_fd();
         as_user(|| refused("FIFREEZE by a user", ioctl(fd, FIFREEZE), EPERM))?;
         refused("FITHAW of a thawed volume", ioctl(fd, FITHAW), EINVAL)?;
+        // A write(2) to a file opened before the freeze: the data write
+        // waits at the gate, not only a create.
+        let held = format!("{work}/held");
+        let mut writer = io(OpenOptions::new().create(true).append(true).open(&held))?;
         ok("FIFREEZE", ioctl(fd, FIFREEZE))?;
         let frozen = Frozen(fd);
         refused("a second FIFREEZE", ioctl(fd, FIFREEZE), EBUSY)?;
-        let held = format!("{work}/held");
         // The writer says it is about to write, so the wait below starts once
         // its write has begun rather than before it runs.
         let (ready, starting) = libbreenix::io::pipe()?;
         let child = match process::fork()? {
             process::ForkResult::Child => {
                 let _ = libbreenix::io::write(starting, b"w");
-                let wrote = fs::write(&held, b"after the thaw").is_ok();
+                let wrote = writer.write_all(b"after the thaw").is_ok();
                 process::exit(if wrote { 0 } else { 1 })
             }
             process::ForkResult::Parent(pid) => pid.raw() as i32,
         };
+        drop(writer);
         let _ = libbreenix::io::close(starting);
         let mut byte = [0u8; 1];
         let started = libbreenix::io::read(ready, &mut byte);
@@ -158,13 +162,13 @@ pub(super) fn fsfreeze() -> CaseResult {
         std::thread::sleep(Duration::from_millis(300));
         let mut status = 0i32;
         let early = unsafe { raw::syscall4(nr::WAIT4, child as u64, &mut status as *mut i32 as u64, WNOHANG, 0) } as i64;
-        let absent = fs::symlink_metadata(&held).is_err();
+        let size = io(fs::metadata(&held))?.len();
         ok("FITHAW", ioctl(fd, FITHAW))?;
         core::mem::forget(frozen);
         let mut status = 0i32;
         process::waitpid(child, &mut status, 0)?;
         check(early == 0, &format!("the writer finished while the volume was frozen (wait4 {early})"))?;
-        check(absent, "a file appeared while the volume was frozen")?;
+        check(size == 0, &format!("{size} bytes landed while the volume was frozen"))?;
         check(status == 0, &format!("the held writer failed after the thaw (status {status})"))?;
         check(io(fs::read(&held))? == b"after the thaw", "the held write landed")?;
         refused("a second FITHAW", ioctl(fd, FITHAW), EINVAL)

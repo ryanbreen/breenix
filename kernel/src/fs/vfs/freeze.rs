@@ -134,8 +134,11 @@ impl FreezeGate {
     /// Freeze: refuse a second freeze with EBUSY, then let `prepare` refuse
     /// (a filesystem that cannot stop some writer returns its errno), wait
     /// for the admitted changes to finish, `sync` the filesystem, and take
-    /// hold once the background passes under way have ended. Any failure
-    /// leaves the filesystem thawed and wakes the writers it held.
+    /// hold once the background passes under way have ended. A failure
+    /// before the freeze holds leaves the filesystem thawed and wakes the
+    /// writers it held. Once it holds, only a kill ends the wait for those
+    /// passes: the freeze then stays, as a finished one does, until FITHAW
+    /// (a thaw here could end a later caller's freeze).
     pub fn freeze(
         &self,
         prepare: impl FnOnce() -> Result<(), Errno>,
@@ -148,14 +151,7 @@ impl FreezeGate {
             return Err(error);
         }
         self.state.store(FROZEN, SeqCst);
-        if let Err(error) = self.settle() {
-            // A thaw may already have ended this freeze.
-            if self.state.compare_exchange(FROZEN, THAWED, SeqCst, SeqCst).is_ok() {
-                self.thawed.wake();
-            }
-            return Err(error);
-        }
-        Ok(())
+        self.settle()
     }
 
     /// Wait for the background passes begun before the freeze took hold, or

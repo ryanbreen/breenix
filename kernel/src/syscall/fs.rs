@@ -314,7 +314,8 @@ fn sys_open_create(
     // create_open's successful contract calls prepare exactly once.
     let (ino, entry) = entry.expect("create_open did not prepare its descriptor");
     if let Some(bits) = inherit.get() {
-        crate::fs::vfs::acl::inherit(&**fs, parent.ino, resolved.final_name(), ino, cred.euid, false, bits)?;
+        use crate::fs::vfs::acl::{inherit, Created};
+        inherit(&**fs, parent.ino, resolved.final_name(), ino, cred.euid, Created::File, bits)?;
     }
     Ok(entry)
 }
@@ -2113,8 +2114,9 @@ fn sys_mkdir_from(dirfd: i32, pathname: u64, mode: u32) -> SyscallResult {
     let mkdir_result = fs.create(parent.ino, resolved.final_name(), NewNode::Directory {
         attrs: InodeAttrs::new(mode.into(), cred.euid, gid),
     }).and_then(|ino| match inherit {
-        Some(bits) => crate::fs::vfs::acl::inherit(&*fs, parent.ino, resolved.final_name(), ino, cred.euid, true, bits)
-            .map(|()| ino),
+        Some(bits) => crate::fs::vfs::acl::inherit(
+            &*fs, parent.ino, resolved.final_name(), ino, cred.euid, crate::fs::vfs::acl::Created::Directory, bits,
+        ).map(|()| ino),
         None => Ok(ino),
     });
 

@@ -121,27 +121,42 @@ pub fn with_acls<T>(
     Err(Errno(EACCES))
 }
 
+/// What `inherit` made, which decides what a failure does with it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Created {
+    /// A regular file, which another opener may already have written: it
+    /// stays, owner-only.
+    File,
+    /// A directory: removed while still empty.
+    Directory,
+    /// A FIFO, socket or device node, which holds no data: removed.
+    Node,
+}
+
 /// `FileSystem::inherit_acls` for `ino`, just created as `name` in `dir`
-/// with `owner` and, for a directory, `directory`. If it fails, the create
-/// is undone, so the failed call leaves no object: the name is removed when
-/// it still names `ino` in a directory unchanged since (`Remove`). A name
-/// that changed since stays, and the call still returns the error.
+/// with `owner`. If it fails, the call fails, and a directory or a node
+/// that holds no data is removed when `name` still names it in a directory
+/// unchanged since (`Remove`). A regular file stays, as does a name that
+/// changed since: either keeps the owner-only mode it was created with.
 pub fn inherit(
     fs: &dyn FileSystem,
     dir: u64,
     name: &[u8],
     ino: u64,
     owner: u32,
-    directory: bool,
+    created: Created,
     bits: u32,
 ) -> Result<(), Errno> {
     let Err(error) = fs.inherit_acls(dir, ino, bits) else {
         return Ok(());
     };
-    if let Ok(parent) = fs.getattr(dir) {
-        // The undo's own failure leaves the object as created, with no more
-        // than its owner's permissions; the call reports the first error.
-        let _ = fs.remove(dir, name, Remove { directory, expected: ino, owner, parent: parent.attrs });
+    if created != Created::File {
+        if let Ok(parent) = fs.getattr(dir) {
+            // The undo's own failure leaves the object as created; the call
+            // reports the first error.
+            let remove = Remove { directory: created == Created::Directory, expected: ino, owner, parent: parent.attrs };
+            let _ = fs.remove(dir, name, remove);
+        }
     }
     Err(error)
 }
