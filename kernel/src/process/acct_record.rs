@@ -53,6 +53,17 @@ pub fn flags(forked: bool, privileged: bool, status: u32) -> u8 {
     flags
 }
 
+/// acct(5) ac_mem, the average memory use in kilobytes: `area` resident
+/// page-milliseconds over `elapsed` milliseconds, 4 KiB a page. A process
+/// that ends within the clock tick it began has no elapsed time to average
+/// over, and reports `peak_kb`, the one size it was seen at.
+pub fn average_kb(area: u64, elapsed: u64, peak_kb: u64) -> u64 {
+    if elapsed == 0 {
+        return peak_kb;
+    }
+    area.saturating_mul(4) / elapsed
+}
+
 /// acct(5) ac_tty: a 16-bit device number, major in the high byte.
 pub fn tty(major: u32, minor: u32) -> u16 {
     (((major & 0xff) << 8) | (minor & 0xff)) as u16

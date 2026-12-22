@@ -393,12 +393,12 @@ pub fn sys_waitid(idtype: u32, id: u64, infop: u64, options: u32) -> SyscallResu
         P_PGID if id == 0 => Selector::CallerGroup,
         P_PGID if id > 0 => Selector::Group(ProcessId::new(id as u64)),
         pidfd_rules::P_PIDFD => {
-            let (pid, nonblocking) = match super::pidfd::target(id) {
+            let target = match super::pidfd::target(id) {
                 Ok(target) => target,
                 Err(e) => return SyscallResult::Err(e),
             };
-            (options, eagain) = pidfd_rules::waitid_options(options, nonblocking);
-            Selector::Pid(pid)
+            (options, eagain) = pidfd_rules::waitid_options(options, target.nonblocking);
+            Selector::Pid(target.pid)
         }
         _ => return SyscallResult::Err(EINVAL as u64),
     };

@@ -818,6 +818,7 @@ impl Process {
 
         self.cpu.finished.add(crate::task::usage::thread(&self.signals.thread));
         self.state = ProcessState::Terminated(exit_code);
+        self.signals.thread.row_ended.store(true, core::sync::atomic::Ordering::Release);
         self.exit_code = Some(exit_code);
         // An exited row's queued realtime signals are never delivered.
         self.signals.release_queued();
@@ -859,6 +860,7 @@ impl Process {
         self.leave_record_locks();
         self.cpu.finished.add(crate::task::usage::thread(&self.signals.thread));
         self.state = ProcessState::Terminated(exit_code);
+        self.signals.thread.row_ended.store(true, core::sync::atomic::Ordering::Release);
         self.exit_code = Some(exit_code);
         // An exited row's queued realtime signals are never delivered.
         self.signals.release_queued();
@@ -1167,6 +1169,7 @@ impl Process {
             return false;
         }
         self.reaped = Some((reaper, status));
+        self.signals.thread.row_reaped.store(true, core::sync::atomic::Ordering::Release);
         true
     }
 

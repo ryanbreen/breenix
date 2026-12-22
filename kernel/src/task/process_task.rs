@@ -686,7 +686,7 @@ fn take_row_table(
     }
     let table = space.retire_tables();
     if let Some(t) = &table {
-        process.cpu.finished.peak(t.resident.peak * 4);
+        process.cpu.retire_resident(&t.resident);
     }
     table
 }
@@ -1553,6 +1553,9 @@ impl ProcessScheduler {
                     || manager
                         .find_process_by_thread(thread_id)
                         .is_some_and(|(pid, _)| manager.leader_waits_for_group(pid));
+                // acct(5) ac_tty: the terminal before a session leader's exit gives it up.
+                let acct_ctty = manager.find_process_by_thread(thread_id)
+                    .and_then(|(pid, _)| crate::process::acct::exit_ctty(manager, pid));
                 let terminal_exit = manager.find_process_by_thread(thread_id)
                     .map(|(pid, _)| pid)
                     .and_then(|pid| crate::tty::ctty::on_exit_locked(manager, pid));
@@ -1633,8 +1636,10 @@ impl ProcessScheduler {
                     // still its first ask. These steps make no allocation
                     // (E1-13b).
                     let orphaned = manager.settle_exit_children(pid, designated_init != Some(pid));
-                    // acct(2): the process's record, if this was its last row.
-                    crate::process::acct::note_exit(manager, pid);
+                    // acct(2): the process's record, if this was its last row,
+                    // and the process's exit for its pidfds.
+                    crate::process::acct::note_exit(manager, pid, acct_ctty);
+                    crate::syscall::pidfd::publish_exit(manager, pid);
                     {
                         gpu_owner = crate::gpu::exited_locked(manager, pid);
                     }

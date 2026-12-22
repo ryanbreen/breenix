@@ -4821,13 +4821,13 @@
   {
    "file": "kernel/src/process/acct.rs",
    "owner": "E1-13",
-   "error": "no allocation: Queue::push stores into acct's fixed 256-record array",
-   "rollback": "nothing to undo: a full queue drops the record",
+   "error": "no allocation: Queue::push links the exiting process's own CpuAccount, which holds its record",
+   "rollback": "nothing to undo: the push cannot fail",
    "functions": [
     "note_exit"
    ],
    "status": "converted",
-   "reason": "DEV-618 K55: the exit path builds a 64-byte record on the stack and queues it without allocating."
+   "reason": "DEV-630(2)(b): the record lives in the process's CpuAccount, allocated at fork, so queueing it at exit allocates nothing and drops nothing."
   },
   {
    "file": "kernel/src/process/creation.rs",

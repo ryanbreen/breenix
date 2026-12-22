@@ -7,6 +7,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use spin::Mutex;
 
 pub mod acct;
+pub mod acct_queue;
 pub mod acct_record;
 pub mod child_list;
 pub mod creation;
@@ -617,11 +618,17 @@ pub fn exit_process_and_retire(pid: ProcessId, exit_code: i32) -> ExitOutcome {
             ExitOutcome::FirstCommit
         };
         let thread_id = process.main_thread.as_ref().map(|thread| thread.id);
+        // acct(5) ac_tty: the terminal before a session leader's exit gives it up.
+        let acct_ctty = acct::exit_ctty(pm, pid);
         let terminal_exit = crate::tty::ctty::on_exit_locked(pm, pid);
         // The exit's children go to their reaper there, and the groups it
         // orphans with a stopped member are marked, asked once per row
         // whichever exit path gets there first (E1-13b).
         let (receipt, signal_wake, orphaned) = pm.exit_process_locked(pid, exit_code);
+        // acct(2): the process's record, if this was its last row, and the
+        // process's exit for its pidfds.
+        acct::note_exit(pm, pid, acct_ctty);
+        crate::syscall::pidfd::publish_exit(pm, pid);
         {
             gpu_owner = crate::gpu::exited_locked(pm, pid);
         }

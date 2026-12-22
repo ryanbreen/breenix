@@ -11,8 +11,16 @@ mod syscall {
 mod pidfd_rules;
 #[path = "../../../kernel/src/process/acct_record.rs"]
 mod acct_record;
+#[path = "../../../kernel/src/process/acct_queue.rs"]
+mod acct_queue;
+#[allow(dead_code)] // The tests use only `Resident`.
+#[path = "../../../kernel/src/task/accounting.rs"]
+mod accounting;
 #[path = "../../../kernel/src/fs/procfs/oom_score_adj.rs"]
 mod oom_score_adj;
+
+use std::cell::RefCell;
+use std::rc::Rc;
 
 /// proc_pid_oom_score_adj(5) values as Linux took and refused them.
 #[test]
@@ -116,13 +124,119 @@ fn k55_v3_record_fields_sit_at_their_offsets() {
     assert_eq!(flags(false, false, 9), AXSIG);
 }
 
+/// A queued exit as the tests see one: its sequence number, which exit it
+/// was, and the link to the next.
+#[derive(Clone)]
+struct Exited(Rc<RefCell<(u64, u64, Option<Exited>)>>);
+
+impl acct_queue::Node for Exited {
+    fn seq(&self) -> u64 {
+        self.0.borrow().0
+    }
+    fn take_next(&self) -> Option<Self> {
+        self.0.borrow_mut().2.take()
+    }
+    fn set_next(&self, next: Self) {
+        self.0.borrow_mut().2 = Some(next);
+    }
+}
+
+/// Exit number `n`, as note_exit queues it: whether accounting took it.
+fn exit(q: &mut acct_queue::Queue<Exited>, n: u64) -> bool {
+    let Some(seq) = q.admit() else {
+        return false;
+    };
+    q.push(Exited(Rc::new(RefCell::new((seq, n, None)))));
+    true
+}
+
+/// Write the exits numbered below `limit` in queue order, as the writer does.
+fn drain(q: &mut acct_queue::Queue<Exited>, limit: u64, file: &mut Vec<u64>) {
+    while let Some(node) = q.pop(limit) {
+        file.push(node.0.borrow().1);
+    }
+}
+
+/// DEV-630(2)(b): a burst of 3 * 256 + 7 exits with the writer held off
+/// reaches the file whole and in exit order; the old queue kept 256.
+#[test]
+fn k55_a_burst_past_the_queue_loses_no_record() {
+    let mut q = acct_queue::Queue::new();
+    q.set_on(true);
+    let burst = 3 * 256 + 7;
+    for n in 0..burst {
+        assert!(exit(&mut q, n));
+    }
+    let mut file = Vec::new();
+    drain(&mut q, u64::MAX, &mut file);
+    assert!(!q.waiting());
+    // The queue empties and fills again.
+    for n in burst..burst + 3 {
+        assert!(exit(&mut q, n));
+    }
+    drain(&mut q, u64::MAX, &mut file);
+    assert_eq!(file, (0..burst + 3).collect::<Vec<_>>());
+}
+
+/// DEV-630(2)(a): records of exits before acct() switched files go to the
+/// old file, those after it to the new one, each file in exit order.
+#[test]
+fn k55_a_switch_sends_earlier_records_to_the_old_file() {
+    let mut q = acct_queue::Queue::new();
+    assert!(!exit(&mut q, 99), "an exit while accounting is off");
+    q.set_on(true);
+    for n in 0..40 {
+        assert!(exit(&mut q, n));
+    }
+    // acct(new): the switch point is taken, and exits continue meanwhile.
+    let limit = q.set_on(true);
+    for n in 40..50 {
+        assert!(exit(&mut q, n));
+    }
+    let (mut old, mut new) = (Vec::new(), Vec::new());
+    drain(&mut q, limit, &mut old);
+    assert!(q.reached(limit));
+    drain(&mut q, u64::MAX, &mut new);
+    assert_eq!(old, (0..40).collect::<Vec<_>>());
+    assert_eq!(new, (40..50).collect::<Vec<_>>());
+    // acct(NULL): the exits before it are written; a later exit is not taken.
+    assert!(exit(&mut q, 50));
+    let limit = q.set_on(false);
+    assert!(!exit(&mut q, 51));
+    drain(&mut q, limit, &mut old);
+    assert_eq!(old.last(), Some(&50));
+    assert!(!q.waiting());
+}
+
+/// DEV-630(2)(c): ac_mem is the resident size averaged over the process's
+/// life: pages held times how long, over the elapsed time.
+#[test]
+fn k55_ac_mem_is_the_average_resident_size() {
+    use accounting::Resident;
+    let mut rss = Resident::default();
+    // 10 pages from 0 ms to 100 ms, then 2 pages until 400 ms.
+    for _ in 0..10 {
+        rss.add(0);
+    }
+    for _ in 0..8 {
+        rss.remove(100);
+    }
+    let area = rss.area_at(400);
+    assert_eq!(area, 10 * 100 + 2 * 300);
+    assert_eq!(rss.peak, 10);
+    // 1600 page-ms over 400 ms is 4 pages, 16 KiB; the peak was 40 KiB.
+    assert_eq!(acct_record::average_kb(area, 400, 40), 16);
+    // A process that ends within the tick it began has only its peak.
+    assert_eq!(acct_record::average_kb(0, 0, 40), 40);
+}
+
 use syscall::errno::{EAGAIN, EINVAL, ENOENT, EPERM, ESRCH};
 
 /// pidfd_open(2): a positive PID, flags 0 or PIDFD_NONBLOCK, and the leader
 /// of a process that has not been reaped.
 #[test]
 fn k47_pidfd_open_takes_a_living_or_zombie_group_leader() {
-    use pidfd_rules::{open_args, open_target, Row, PIDFD_NONBLOCK};
+    use pidfd_rules::{open_args, open_target, Row, PIDFD_NONBLOCK, PIDFD_THREAD};
     assert_eq!(open_args(0, 0), Err(EINVAL));
     assert_eq!(open_args(-1, 0), Err(EINVAL));
     assert_eq!(open_args(5, 1), Err(EINVAL));
@@ -131,9 +245,53 @@ fn k47_pidfd_open_takes_a_living_or_zombie_group_leader() {
     assert_eq!(open_args(5, 0), Ok(()));
     assert_eq!(open_args(5, PIDFD_NONBLOCK), Ok(()));
     assert_eq!(PIDFD_NONBLOCK, 0o4000);
-    assert_eq!(open_target(5, Row::Gone), Err(ESRCH));
-    assert_eq!(open_target(5, Row::Present { group: 5 }), Ok(()));
-    assert_eq!(open_target(6, Row::Present { group: 5 }), Err(ENOENT));
+    assert_eq!(open_target(5, Row::Gone, false), Err(ESRCH));
+    assert_eq!(open_target(5, Row::Present { group: 5 }, false), Ok(()));
+    assert_eq!(open_target(6, Row::Present { group: 5 }, false), Err(ENOENT));
+    // DEV-630(2)(d): PIDFD_THREAD (O_EXCL) names any thread, leader or not.
+    assert_eq!(PIDFD_THREAD, 0o200);
+    assert_eq!(open_args(5, PIDFD_THREAD), Ok(()));
+    assert_eq!(open_args(5, PIDFD_THREAD | PIDFD_NONBLOCK), Ok(()));
+    assert_eq!(open_target(6, Row::Present { group: 5 }, true), Ok(()));
+    assert_eq!(open_target(5, Row::Present { group: 5 }, true), Ok(()));
+    assert_eq!(open_target(6, Row::Gone, true), Err(ESRCH));
+}
+
+/// DEV-630(2)(d): pidfd_send_signal(2)'s scope flags. With 0, a thread
+/// pidfd signals its thread and a process pidfd its process; one flag picks
+/// the scope; anything else is EINVAL.
+#[test]
+fn k47_pidfd_send_signal_takes_its_scope_flags() {
+    use pidfd_rules::{signal_scope, Scope, PIDFD_SIGNAL_PROCESS_GROUP, PIDFD_SIGNAL_THREAD, PIDFD_SIGNAL_THREAD_GROUP};
+    assert_eq!([PIDFD_SIGNAL_THREAD, PIDFD_SIGNAL_THREAD_GROUP, PIDFD_SIGNAL_PROCESS_GROUP], [1, 2, 4]);
+    assert_eq!(signal_scope(0, false), Ok(Scope::Process));
+    assert_eq!(signal_scope(0, true), Ok(Scope::Thread));
+    for thread in [false, true] {
+        assert_eq!(signal_scope(PIDFD_SIGNAL_THREAD, thread), Ok(Scope::Thread));
+        assert_eq!(signal_scope(PIDFD_SIGNAL_THREAD_GROUP, thread), Ok(Scope::Process));
+        assert_eq!(signal_scope(PIDFD_SIGNAL_PROCESS_GROUP, thread), Ok(Scope::ProcessGroup));
+        assert_eq!(signal_scope(PIDFD_SIGNAL_THREAD | PIDFD_SIGNAL_THREAD_GROUP, thread), Err(EINVAL));
+        assert_eq!(signal_scope(8, thread), Err(EINVAL));
+    }
+}
+
+/// DEV-630(2)(e): with PROCESS_MANAGER busy, a pidfd reports what the
+/// process published as it ended, so a zero-timeout poll sees an exited
+/// child.
+#[test]
+fn k47_pidfd_readiness_does_not_need_the_process_manager() {
+    use pidfd_rules::{published_life, readiness, Life};
+    // A process pidfd: exited once the group has; a thread pidfd: once its row has.
+    assert_eq!(published_life(false, false, true, false), Life::Running);
+    assert_eq!(published_life(false, true, true, false), Life::Exited);
+    assert_eq!(published_life(true, false, true, false), Life::Exited);
+    assert_eq!(published_life(true, false, false, false), Life::Running);
+    assert_eq!(published_life(false, true, true, true), Life::Reaped);
+    // The lock busy (no exact answer): the published life, not "not ready".
+    assert_eq!(readiness(None, Life::Exited), 0x1);
+    assert_eq!(readiness(None, Life::Reaped), 0x11);
+    assert_eq!(readiness(None, Life::Running), 0);
+    assert_eq!(readiness(Some(Life::Exited), Life::Running), 0x1);
 }
 
 /// poll(2) on a pidfd and waitid(2) P_PIDFD on a PIDFD_NONBLOCK one.
@@ -154,16 +312,16 @@ fn k47_pidfd_readiness_and_nonblocking_waitid() {
     assert_eq!(waitid_nothing(false), Ok(()));
 }
 
-/// pidfd_send_signal(2): flags must be 0, si_signo must be the signal, and
-/// a siginfo claiming to come from kill or tkill goes only to the caller.
+/// pidfd_send_signal(2): si_signo must be the signal, and a siginfo
+/// claiming to come from kill or tkill goes only to the caller. The flags
+/// are the scope (`k47_pidfd_send_signal_takes_its_scope_flags`).
 #[test]
 fn k47_pidfd_send_signal_checks_its_siginfo() {
     use pidfd_rules::send_info;
     const SI_QUEUE: i32 = -1;
-    assert_eq!(send_info(10, 1, 10, SI_QUEUE, false), Err(EINVAL));
-    assert_eq!(send_info(10, 0, 12, SI_QUEUE, false), Err(EINVAL));
-    assert_eq!(send_info(10, 0, 10, SI_QUEUE, false), Ok(()));
-    assert_eq!(send_info(10, 0, 10, 0, false), Err(EPERM));
-    assert_eq!(send_info(10, 0, 10, -6, false), Err(EPERM));
-    assert_eq!(send_info(10, 0, 10, 0, true), Ok(()));
+    assert_eq!(send_info(10, 12, SI_QUEUE, false), Err(EINVAL));
+    assert_eq!(send_info(10, 10, SI_QUEUE, false), Ok(()));
+    assert_eq!(send_info(10, 10, 0, false), Err(EPERM));
+    assert_eq!(send_info(10, 10, -6, false), Err(EPERM));
+    assert_eq!(send_info(10, 10, 0, true), Ok(()));
 }

@@ -530,6 +530,17 @@ pub struct CpuAccount {
     used_privilege: core::sync::atomic::AtomicBool,
     /// acct(2): this process's record has been queued.
     accounted: core::sync::atomic::AtomicBool,
+    /// acct(2): the record this process's exit queues, held here until it
+    /// is written, so queueing it only links this account (`process::acct`).
+    pub(crate) acct: crate::process::acct::Cell,
+    /// acct(5) ac_mem: the resident page-milliseconds of the address spaces
+    /// this process has left (`retire_resident`).
+    resident_area: AtomicU64,
+    /// pidfd_open(2): the thread group's last live row has ended, and its
+    /// leader has been reaped, published for pidfds to read without
+    /// PROCESS_MANAGER (`syscall::pidfd`).
+    exited: core::sync::atomic::AtomicBool,
+    reaped: core::sync::atomic::AtomicBool,
 }
 
 impl CpuAccount {
@@ -549,6 +560,38 @@ impl CpuAccount {
     /// True for the one caller that may queue this process's acct record.
     pub fn claim_accounting(&self) -> bool {
         !self.accounted.swap(true, Ordering::AcqRel)
+    }
+
+    /// The process has left an address space whose resident pages were
+    /// `resident`: its peak for getrusage's ru_maxrss, and its area to date
+    /// for acct(5)'s average.
+    pub fn retire_resident(&self, resident: &super::accounting::Resident) {
+        self.finished.peak(resident.peak * 4);
+        let area = resident.area_at(crate::time::get_monotonic_time());
+        self.resident_area.fetch_add(area, Ordering::Relaxed);
+    }
+
+    /// Resident page-milliseconds of the address spaces left so far.
+    pub fn resident_area(&self) -> u64 {
+        self.resident_area.load(Ordering::Relaxed)
+    }
+
+    /// The thread group's last live row has ended.
+    pub fn mark_exited(&self) {
+        self.exited.store(true, Ordering::Release);
+    }
+
+    pub fn exited(&self) -> bool {
+        self.exited.load(Ordering::Acquire)
+    }
+
+    /// The thread group's leader has been reaped by a waiter.
+    pub fn mark_reaped(&self) {
+        self.reaped.store(true, Ordering::Release);
+    }
+
+    pub fn reaped(&self) -> bool {
+        self.reaped.load(Ordering::Acquire)
     }
 
     /// User and system nanoseconds charged so far.

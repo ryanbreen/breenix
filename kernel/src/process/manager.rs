@@ -2306,6 +2306,11 @@ impl ProcessManager {
         // now the reaper's children's time. A thread's row shares its group's
         // account, so only a group leader's reap carries the account.
         let leader = row.thread_group_id.map_or(true, |group| group == pid.as_u64());
+        // A waiter has reaped the process (an exec's eviction of its own
+        // leader reaps with itself as reaper, and the process goes on).
+        if leader && reaper != pid {
+            row.cpu.mark_reaped();
+        }
         let child_ticks = if leader { row.cpu.ticks() + row.cpu.children_ticks() } else { 0 };
         let (child_user, child_system) = if leader {
             let ((user, system), (c_user, c_system)) = (row.cpu.split_ns(), row.cpu.children_split_ns());
@@ -2542,8 +2547,6 @@ impl ProcessManager {
         // The children go to their reaper, and the groups this exit orphans
         // are marked, asked once per row whichever exit path gets here first.
         let orphaned = self.settle_exit_children(pid, true);
-        // acct(2): the process's record, if this was its last row.
-        super::acct::note_exit(self, pid);
 
         // Class-A SIGCHLD obligation: perform the PM-owned effect and mark it
         // completed in this same acquisition. Repeat exit paths do neither.
@@ -4758,7 +4761,7 @@ impl ProcessManager {
             .replace(new_space.clone())
             .and_then(|old| if old.leave_row() { old.retire_tables() } else { None });
         if let Some(table) = &old_page_table {
-            process.cpu.finished.peak(table.resident.peak * 4);
+            process.cpu.retire_resident(&table.resident);
         }
         if let Some(thread) = process.main_thread.as_mut() {
             thread.address_space = Some(new_space.clone());
@@ -5259,7 +5262,7 @@ impl ProcessManager {
             .replace(new_space.clone())
             .and_then(|old| if old.leave_row() { old.retire_tables() } else { None });
         if let Some(table) = &old_page_table {
-            process.cpu.finished.peak(table.resident.peak * 4);
+            process.cpu.retire_resident(&table.resident);
         }
         if let Some(thread) = process.main_thread.as_mut() {
             thread.address_space = Some(new_space.clone());
@@ -5715,7 +5718,7 @@ impl ProcessManager {
             .replace(new_space.clone())
             .and_then(|old| if old.leave_row() { old.retire_tables() } else { None });
         if let Some(table) = &old_page_table {
-            process.cpu.finished.peak(table.resident.peak * 4);
+            process.cpu.retire_resident(&table.resident);
         }
         if let Some(thread) = process.main_thread.as_mut() {
             thread.address_space = Some(new_space.clone());
@@ -6085,7 +6088,7 @@ impl ProcessManager {
             .replace(new_space.clone())
             .and_then(|old| if old.leave_row() { old.retire_tables() } else { None });
         if let Some(table) = &old_page_table {
-            process.cpu.finished.peak(table.resident.peak * 4);
+            process.cpu.retire_resident(&table.resident);
         }
         if let Some(thread) = process.main_thread.as_mut() {
             thread.address_space = Some(new_space.clone());
