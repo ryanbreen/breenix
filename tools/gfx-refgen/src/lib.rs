@@ -70,6 +70,39 @@ pub mod smooth {
     pub fn rounded_rect(_: &mut Surface, _: i32, _: i32, _: i32, _: i32, _: i32, _: Color) {
         panic!("the CPU raster draws no anti-aliased rounded rectangle");
     }
+    /// Two crossed strokes (menus' check marks and scroll arrows): libgfx::smooth's outline,
+    /// through the reference rasterizer, blended inside the clip.
+    pub fn cross(fb: &mut Surface, x: i32, y: i32, side: i32, weight: i32, color: Color) {
+        if side <= 0 {
+            return;
+        }
+        let h = weight as f32 * 0.353_553_4;
+        let (a, b) = (h, side as f32 - h);
+        let mut segments = Vec::new();
+        for polygon in [
+            [[a + h, a - h], [b + h, b - h], [b - h, b + h], [a - h, a + h]],
+            [[b + h, a + h], [a + h, b + h], [a - h, b - h], [b - h, a - h]],
+        ] {
+            for (i, p) in polygon.iter().enumerate() {
+                let q = polygon[(i + 1) % polygon.len()];
+                segments.push(libgfx_ref::outline::LineSegment { x0: p[0], y0: p[1], x1: q[0], y1: q[1] });
+            }
+        }
+        let side = side as usize;
+        let image = libgfx_ref::rasterizer::rasterize(&segments, side, side, 0, 0).expect("cross raster");
+        let clip = fb.clip();
+        for row in 0..side {
+            for col in 0..side {
+                let (px, py) = (x + col as i32, y + row as i32);
+                let cover = image.coverage[row * side + col];
+                if cover == 0 || px < clip.x || py < clip.y || px >= clip.x + clip.w || py >= clip.y + clip.h {
+                    continue;
+                }
+                let under = fb.get_pixel(px as usize, py as usize);
+                fb.put_pixel(px as usize, py as usize, color.blend(under, cover));
+            }
+        }
+    }
     /// libgfx::smooth::outline on the CPU: the contours filled by the nonzero rule, each
     /// pixel covered by the share of its 8 by 8 sample points inside, over what is there.
     #[allow(clippy::too_many_arguments)]

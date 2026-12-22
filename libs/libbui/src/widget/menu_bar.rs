@@ -1,4 +1,6 @@
-//! Windows-style menu bar widget with pull-down dropdown menus.
+//! Menu bar widget with pull-down menus. Its sizes come from the look and the line height of
+//! its text (`menu_metrics.rs`, ruling DEV-645); each drop-down is a `MenuPanel`
+//! (`menu_panel.rs`), the floating panel the context menu uses too.
 
 use alloc::vec::Vec;
 use libgfx::surface::Surface as FrameBuf;
@@ -6,114 +8,15 @@ use crate::drawing as shapes;
 
 use crate::input::InputState;
 use crate::rect::Rect;
-use crate::shortcut::Shortcut;
 use crate::text;
 use crate::theme::Theme;
 
-// ── Layout constants ──────────────────────────────────────────────────────────
+use super::menu_panel::{fill_highlight, MenuPanel};
+pub use super::menu_panel::{MenuAction, MenuEvent, MenuItem, NO_ACTION};
 
-/// Height of the menu bar strip.
-pub const MENU_BAR_HEIGHT: i32 = 22;
-
-/// Horizontal padding on each side of a top-level menu label.
-const TOP_LABEL_PAD_X: i32 = 10;
-
-/// Height of a normal dropdown item row.
-const ITEM_HEIGHT: i32 = 22;
-
-/// Height of a separator row.
-const SEPARATOR_HEIGHT: i32 = 9;
-
-/// Horizontal padding inside each dropdown item row (left of label, right of shortcut).
-const ITEM_PAD_X: i32 = 24;
-
-/// Extra right margin for the shortcut column.
-const SHORTCUT_MARGIN_RIGHT: i32 = 8;
-
-/// Minimum gap between item label and shortcut text.
-const LABEL_SHORTCUT_GAP: i32 = 24;
-
-/// Width reserved for the check-mark / bullet column.
-const CHECK_AREA_WIDTH: i32 = 18;
-
-/// Minimum width of any dropdown.
-const MIN_DROPDOWN_WIDTH: i32 = 140;
-
-// ── Public action type ────────────────────────────────────────────────────────
-
-/// Opaque action ID returned when a menu item is activated.
-pub type MenuAction = u16;
-
-/// Sentinel for "no action" (separators and placeholders).
-pub const NO_ACTION: MenuAction = 0;
-
-// ── MenuItem ─────────────────────────────────────────────────────────────────
-
-/// A single entry in a dropdown menu.
-#[derive(Clone, Copy)]
-pub struct MenuItem {
-    pub label: &'static [u8],
-    pub action: MenuAction,
-    pub shortcut: Shortcut,
-    pub enabled: bool,
-    pub checked: bool,
-    pub separator: bool,
-}
-
-impl MenuItem {
-    /// Normal, enabled menu item.
-    pub const fn new(label: &'static [u8], action: MenuAction, shortcut: Shortcut) -> Self {
-        Self {
-            label,
-            action,
-            shortcut,
-            enabled: true,
-            checked: false,
-            separator: false,
-        }
-    }
-
-    /// Disabled (greyed-out) menu item.
-    pub const fn disabled(label: &'static [u8], action: MenuAction, shortcut: Shortcut) -> Self {
-        Self {
-            label,
-            action,
-            shortcut,
-            enabled: false,
-            checked: false,
-            separator: false,
-        }
-    }
-
-    /// Horizontal separator line.
-    pub const fn separator() -> Self {
-        Self {
-            label: b"",
-            action: NO_ACTION,
-            shortcut: Shortcut::NONE,
-            enabled: false,
-            checked: false,
-            separator: true,
-        }
-    }
-
-    /// Checkable item (shows a tick when `checked == true`).
-    pub const fn checkable(
-        label: &'static [u8],
-        action: MenuAction,
-        shortcut: Shortcut,
-        checked: bool,
-    ) -> Self {
-        Self {
-            label,
-            action,
-            shortcut,
-            enabled: true,
-            checked,
-            separator: false,
-        }
-    }
-}
+#[path = "menu_metrics.rs"]
+mod metrics;
+pub use metrics::{bar_height, line_height, Metrics};
 
 // ── Menu ─────────────────────────────────────────────────────────────────────
 
@@ -121,17 +24,6 @@ impl MenuItem {
 pub struct Menu {
     pub label: &'static [u8],
     pub items: Vec<MenuItem>,
-}
-
-// ── MenuEvent ─────────────────────────────────────────────────────────────────
-
-/// Events returned by `MenuBar::update`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MenuEvent {
-    /// Nothing happened this frame.
-    None,
-    /// A menu item was activated; payload is the item's `action` ID.
-    Activated(MenuAction),
 }
 
 // ── Internal state machine ────────────────────────────────────────────────────
@@ -148,43 +40,51 @@ enum MenuState {
 
 // ── MenuBar ───────────────────────────────────────────────────────────────────
 
-/// Windows-style horizontal menu bar with pull-down dropdowns.
+/// Horizontal menu bar with pull-down menus. The bar is as tall as the look makes it
+/// (`bar_height`), whatever height its rectangle is given. `update` and `key` return
+/// `MenuEvent::None` or `MenuEvent::Activated`, never `Closed`.
 pub struct MenuBar {
     layout_theme: Theme,
     rect: Rect,
-    menus: Vec<Menu>,
+    labels: Vec<&'static [u8]>,
+    panels: Vec<MenuPanel>,
     state: MenuState,
     /// Which top-level menu is currently open (only valid when state == Open).
     open_index: Option<usize>,
-    /// Which dropdown item is hovered (index into the open menu's items).
-    hover_item: Option<usize>,
+    /// The heading under the pointer while no menu is open.
+    hover_top: Option<usize>,
     /// Pre-computed bounding rects of each top-level label button.
     top_rects: Vec<Rect>,
-    /// After a click opens the menu we enter "click mode": the first mouse
-    /// *release* that occurs while still inside a header or item counts.
-    /// Until then we ignore release events (drag-to-select is not supported).
+    /// After a press opens a menu, the release that follows activates an item only if the
+    /// pointer was dragged onto one; a release on the heading leaves the menu open.
     click_mode: bool,
     redraw: bool,
 }
 
 impl MenuBar {
-    /// Construct a new `MenuBar`.
+    /// Construct a new `MenuBar` at `rect`'s position and width.
     ///
     /// `top_rects` are approximated immediately using 6 px per character so
     /// the widget is usable before `layout()` is called with a real theme.
     pub fn new(rect: Rect, menus: Vec<Menu>) -> Self {
-        let top_rects = Self::compute_top_rects_approx(&rect, &menus);
-        Self {
-            layout_theme: Theme::current(),
+        let layout_theme = Theme::current();
+        let rect = Rect::new(rect.x, rect.y, rect.w, bar_height(&layout_theme));
+        let labels: Vec<&'static [u8]> = menus.iter().map(|menu| menu.label).collect();
+        let top_rects = Self::compute_top_rects_approx(&rect, &labels, &layout_theme);
+        let mut bar = Self {
+            layout_theme,
             rect,
-            menus,
+            labels,
+            panels: menus.into_iter().map(|menu| MenuPanel::new(menu.items)).collect(),
             state: MenuState::Closed,
             open_index: None,
-            hover_item: None,
+            hover_top: None,
             top_rects,
             click_mode: false,
             redraw: false,
-        }
+        };
+        bar.place_panels();
+        bar
     }
 
     /// Recompute top-level label rects using actual font metrics from `theme`.
@@ -192,19 +92,23 @@ impl MenuBar {
     pub fn layout(&mut self, theme: &Theme) {
         self.layout_theme = *theme;
         crate::layout::layout_changed();
-        self.top_rects = Self::compute_top_rects_exact(&self.rect, &self.menus, theme);
+        self.rect.h = bar_height(theme);
+        self.top_rects = Self::compute_top_rects_exact(&self.rect, &self.labels, theme);
+        self.place_panels();
     }
 
-    /// Update the bar's bounding rectangle (e.g. after a window resize).
+    /// Update the bar's position and width (e.g. after a window resize).
     pub fn set_rect(&mut self, rect: Rect) {
+        let rect = Rect::new(rect.x, rect.y, rect.w, bar_height(&self.layout_theme));
         if self.rect != rect { crate::layout::layout_changed(); }
         self.rect = rect;
-        self.top_rects = Self::compute_top_rects_approx(&rect, &self.menus);
+        self.top_rects = Self::compute_top_rects_approx(&rect, &self.labels, &self.layout_theme);
+        self.place_panels();
     }
 
-    /// Fixed height of the menu bar strip.
-    pub fn height() -> i32 {
-        MENU_BAR_HEIGHT
+    /// The bar strip's height, which content below it starts from.
+    pub fn height(&self) -> i32 {
+        self.rect.h
     }
 
     /// Returns `true` if a dropdown is currently visible.
@@ -212,37 +116,41 @@ impl MenuBar {
         self.state == MenuState::Open
     }
 
+    /// The open menu's panel, if one is open.
+    pub fn open_panel(&self) -> Option<Rect> {
+        let index = self.open_index.filter(|_| self.is_open())?;
+        Some(self.panels[index].rect())
+    }
+
     /// Force-close any open dropdown.
     pub fn close(&mut self) {
         if self.is_open() { crate::layout::layout_changed(); }
+        if let Some(i) = self.open_index {
+            self.panels[i].set_hovered(None, &self.layout_theme);
+        }
         self.state = MenuState::Closed;
         self.open_index = None;
-        self.hover_item = None;
         self.click_mode = false;
     }
 
     /// Set the enabled state of the item with the given action ID.
     pub fn set_enabled(&mut self, action: MenuAction, enabled: bool) {
-        for menu in &mut self.menus {
-            for item in &mut menu.items {
-                if item.action == action {
-                    item.enabled = enabled;
-                    return;
-                }
+        for panel in &mut self.panels {
+            if panel.set_enabled(action, enabled) {
+                return;
             }
         }
     }
 
     /// Set the checked state of the item with the given action ID.
     pub fn set_checked(&mut self, action: MenuAction, checked: bool) {
-        for menu in &mut self.menus {
-            for item in &mut menu.items {
-                if item.action == action {
-                    item.checked = checked;
-                    return;
-                }
+        for panel in &mut self.panels {
+            if panel.set_checked(action, checked) {
+                break;
             }
         }
+        // A first check mark adds the check-mark column.
+        self.place_panels();
     }
 
     /// The enabled item whose shortcut `input` is (Command or Control as the primary key).
@@ -252,67 +160,73 @@ impl MenuBar {
 
     /// The enabled item whose shortcut `input` is under `policy`.
     pub fn match_key_with(&self, input: &crate::KeyInput<'_>, policy: crate::shortcut::Primary) -> Option<MenuAction> {
-        self.menus
+        self.panels
             .iter()
-            .flat_map(|menu| menu.items.iter())
-            .find(|item| item.enabled && !item.separator && item.shortcut.matches_with(input, policy))
+            .flat_map(|panel| panel.items().iter())
+            .find(|item| item.selectable() && item.shortcut.matches_with(input, policy))
             .map(|item| item.action)
     }
 
-    /// Process mouse input.  Call every frame.
+    /// Whether the last `update` or `key` changed what the bar draws.
     pub fn last_update_redraw(&self) -> bool {
         self.redraw
     }
+
+    /// The open menu's highlighted item.
     pub fn highlighted(&self) -> Option<usize> {
-        self.hover_item
+        self.panels[self.open_index.filter(|_| self.is_open())?].hovered()
     }
+
+    /// A key while a menu is open: Up, Down, Home, End, and a letter move the highlight
+    /// (`MenuPanel::key`), Return and Space choose, Left and Right open the neighbouring
+    /// menu, and Escape closes.
     pub fn key(&mut self, input: &crate::KeyInput<'_>) -> MenuEvent {
         self.redraw = false;
-        let Some(menu) = self.open_index else {
+        let Some(menu) = self.open_index.filter(|_| self.is_open()) else {
             return MenuEvent::None;
         };
-        if !self.is_open() {
-            return MenuEvent::None;
-        }
+        let theme = self.layout_theme;
         match input.key {
             crate::Key::Escape => {
                 self.close();
                 self.redraw = true;
             }
-            crate::Key::Enter => {
-                if let Some(i) = self.hover_item {
+            crate::Key::Left | crate::Key::Right => {
+                let n = self.panels.len();
+                let next = if input.key == crate::Key::Left { (menu + n - 1) % n } else { (menu + 1) % n };
+                if next != menu {
+                    let keyboard = self.panels[menu].hovered().is_some();
+                    self.panels[menu].set_hovered(None, &theme);
+                    self.open_index = Some(next);
+                    if keyboard {
+                        let first = self.panels[next].items().iter().position(MenuItem::selectable);
+                        self.panels[next].set_hovered(first, &theme);
+                    }
+                    crate::layout::layout_changed();
+                    self.redraw = true;
+                }
+            }
+            _ => {
+                let before = self.panels[menu].hovered();
+                if let Some(i) = self.panels[menu].key(input, &theme) {
                     self.redraw = true;
                     return self.activate_item(menu, i);
                 }
+                self.redraw = before != self.panels[menu].hovered();
             }
-            crate::Key::Up | crate::Key::Down => {
-                let n = self.menus[menu].items.len();
-                for step in 1..=n {
-                    let i = match self.hover_item {
-                        Some(i) if input.key == crate::Key::Up => (i + n - step) % n,
-                        Some(i) => (i + step) % n,
-                        None if input.key == crate::Key::Up => n - step,
-                        None => step - 1,
-                    };
-                    let item = &self.menus[menu].items[i];
-                    if item.enabled && !item.separator {
-                        self.redraw = self.hover_item != Some(i);
-                        self.hover_item = Some(i);
-                        break;
-                    }
-                }
-            }
-            _ => {}
         }
         MenuEvent::None
     }
+
     pub fn update(&mut self, input: &InputState, theme: &Theme) -> MenuEvent {
-        let before = (self.state, self.open_index, self.hover_item);
+        let before = (self.state, self.open_index, self.highlighted(), self.hover_top);
         let event = self.update_inner(input, theme);
-        self.redraw = before != (self.state, self.open_index, self.hover_item);
-        if (before.0, before.1) != (self.state, self.open_index) { crate::layout::layout_changed(); }
+        let after = (self.state, self.open_index, self.highlighted(), self.hover_top);
+        self.redraw = before != after;
+        if (before.0, before.1) != (after.0, after.1) { crate::layout::layout_changed(); }
         event
     }
+
     fn update_inner(&mut self, input: &InputState, theme: &Theme) -> MenuEvent {
         let mx = input.mouse_x;
         let my = input.mouse_y;
@@ -321,6 +235,7 @@ impl MenuBar {
             // ── Closed / Idle ─────────────────────────────────────────────
             MenuState::Closed | MenuState::Idle => {
                 let top_hit = self.hit_top(mx, my);
+                self.hover_top = top_hit;
                 self.state = if top_hit.is_some() {
                     MenuState::Idle
                 } else {
@@ -330,8 +245,9 @@ impl MenuBar {
                 if input.mouse_pressed {
                     if let Some(idx) = top_hit {
                         self.open_index = Some(idx);
-                        self.hover_item = None;
+                        self.panels[idx].set_hovered(None, theme);
                         self.state = MenuState::Open;
+                        self.hover_top = None;
                         self.click_mode = true;
                     }
                 }
@@ -348,33 +264,27 @@ impl MenuBar {
                 };
 
                 let top_hit = self.hit_top(mx, my);
-                let item_hit = self.hit_dropdown_item(menu_idx, mx, my, theme);
-
                 // Hover tracking inside the dropdown.
-                self.hover_item = item_hit;
+                let item_hit = self.panels[menu_idx].pointer(mx, my, theme);
 
-                // Hover over a different top-level menu: switch to it.
                 if let Some(new_idx) = top_hit {
-                    if new_idx != menu_idx && input.mouse_down {
+                    // Moving or pressing over another heading switches to its menu.
+                    if new_idx != menu_idx {
+                        self.panels[menu_idx].set_hovered(None, theme);
                         self.open_index = Some(new_idx);
-                        self.hover_item = None;
-                        // Remain in click_mode.
                         return MenuEvent::None;
                     }
-                    // Mouse is still over a header: switch on press.
-                    if input.mouse_pressed && new_idx != menu_idx {
-                        self.open_index = Some(new_idx);
-                        self.hover_item = None;
+                    // Pressing the open menu's heading closes it. The release that follows
+                    // finds the bar closed, and only a press opens a menu.
+                    if input.mouse_pressed {
+                        self.close();
                         return MenuEvent::None;
                     }
                 }
 
-                // Click outside everything: close.
-                let dd_rect = self.dropdown_rect(menu_idx, theme);
-                let over_top = self.rect.contains(mx, my);
-                let over_dd = dd_rect.contains(mx, my);
-
-                if input.mouse_pressed && !over_top && !over_dd {
+                // A press anywhere but a heading or the panel closes the menu.
+                let over_dd = self.panels[menu_idx].rect().contains(mx, my);
+                if input.mouse_pressed && !over_dd {
                     self.close();
                     return MenuEvent::None;
                 }
@@ -398,7 +308,7 @@ impl MenuBar {
                     }
 
                     // Released outside: close.
-                    if !over_top && !over_dd {
+                    if top_hit.is_none() && !over_dd {
                         self.close();
                     }
                 }
@@ -410,201 +320,98 @@ impl MenuBar {
 
     /// Draw the menu bar and any open dropdown.
     pub fn draw(&self, fb: &mut FrameBuf, theme: &Theme) {
+        let m = Metrics::of(theme);
         // ── Bar strip ─────────────────────────────────────────────────────
-        shapes::fill_rect(
-            fb,
-            self.rect.x,
-            self.rect.y,
-            self.rect.w,
-            self.rect.h,
-            theme.panel_bg,
-        );
-        // 1 px bottom border.
-        shapes::fill_rect(
-            fb,
-            self.rect.x,
-            self.rect.y + self.rect.h - 1,
-            self.rect.w,
-            1,
-            theme.border,
-        );
+        shapes::fill_rect(fb, self.rect.x, self.rect.y, self.rect.w, self.rect.h, theme.panel_bg);
+        // A hairline along its foot.
+        let line = theme.border_width;
+        shapes::fill_rect(fb, self.rect.x, self.rect.bottom() - line, self.rect.w, line, theme.border);
 
         // ── Top-level labels ──────────────────────────────────────────────
-        for (i, menu) in self.menus.iter().enumerate() {
-            if i >= self.top_rects.len() {
-                break;
-            }
-            let r = &self.top_rects[i];
+        let th = text::text_height(theme);
+        for (i, (label, r)) in self.labels.iter().zip(&self.top_rects).enumerate() {
             let is_open = self.open_index == Some(i) && self.state == MenuState::Open;
-            let is_hover = self.state == MenuState::Idle
-                && self.hit_top(r.x + r.w / 2, r.y + r.h / 2) == Some(i);
+            let is_hover = self.state == MenuState::Idle && self.hover_top == Some(i);
 
-            let bg = if is_open {
-                theme.widget_bg_active
-            } else if is_hover {
-                theme.widget_bg_hover
-            } else {
-                theme.panel_bg
-            };
-            shapes::fill_rect(fb, r.x, r.y, r.w, r.h, bg);
+            if is_open || is_hover {
+                let bg = if is_open { theme.widget_bg_active } else { theme.widget_bg_hover };
+                let pill = Rect::new(r.x + m.inset, r.y + m.inset_y, r.w - 2 * m.inset, r.h - 2 * m.inset_y);
+                fill_highlight(fb, &pill, theme, bg);
+            }
 
             let text_color = if is_open {
                 theme.text_active
             } else {
                 theme.text_primary
             };
-            let tw = text::text_width(menu.label, theme);
-            let th = text::text_height(theme);
-            let tx = r.x + (r.w - tw) / 2;
-            let ty = r.y + (r.h - th) / 2;
-            text::draw_text(fb, menu.label, tx, ty, text_color, theme);
+            text::draw_text(fb, label, r.x + m.pad_x, r.y + (r.h - th) / 2, text_color, theme);
         }
 
         // ── Dropdown ──────────────────────────────────────────────────────
-        if self.state == MenuState::Open {
-            if let Some(menu_idx) = self.open_index {
-                if menu_idx < self.menus.len() {
-                    self.draw_dropdown(fb, menu_idx, theme);
-                }
-            }
+        if let Some(panel) = self.open_index.filter(|_| self.is_open()).and_then(|i| self.panels.get(i)) {
+            panel.draw(fb, theme);
         }
     }
 
     // ── Private helpers ───────────────────────────────────────────────────────
 
-    fn compute_top_rects_approx(rect: &Rect, menus: &[Menu]) -> Vec<Rect> {
-        let mut x = rect.x;
-        let mut rects = Vec::with_capacity(menus.len());
-        for menu in menus {
-            let label_w = menu.label.len() as i32 * 6;
-            let w = label_w + TOP_LABEL_PAD_X * 2;
-            rects.push(Rect::new(x, rect.y, w, MENU_BAR_HEIGHT));
+    fn compute_top_rects_approx(rect: &Rect, labels: &[&[u8]], theme: &Theme) -> Vec<Rect> {
+        Self::compute_top_rects(rect, labels, theme, |label| label.len() as i32 * 6)
+    }
+
+    fn compute_top_rects_exact(rect: &Rect, labels: &[&[u8]], theme: &Theme) -> Vec<Rect> {
+        Self::compute_top_rects(rect, labels, theme, |label| text::text_width(label, theme))
+    }
+
+    fn compute_top_rects(rect: &Rect, labels: &[&[u8]], theme: &Theme, width: impl Fn(&[u8]) -> i32) -> Vec<Rect> {
+        let m = Metrics::of(theme);
+        let mut x = rect.x + m.margin;
+        labels.iter().map(|label| {
+            let w = width(label) + m.pad_x * 2;
+            let r = Rect::new(x, rect.y, w, m.bar);
             x += w;
+            r
+        }).collect()
+    }
+
+    /// Place each drop-down a little below its heading, moved left as far as it must be for
+    /// it and its shadow to stay inside the bar's width.
+    fn place_panels(&mut self) {
+        let theme = self.layout_theme;
+        let m = Metrics::of(&theme);
+        for (i, panel) in self.panels.iter_mut().enumerate() {
+            let (w, h) = panel.size(&theme);
+            let anchor = self.top_rects.get(i).unwrap_or(&self.rect);
+            let x = anchor.x.min(self.rect.right() - m.margin - w).max(self.rect.x + m.margin);
+            panel.set_rect(Rect::new(x, self.rect.y + self.rect.h + m.margin, w, h), &theme);
         }
-        rects
     }
 
-    fn compute_top_rects_exact(rect: &Rect, menus: &[Menu], theme: &Theme) -> Vec<Rect> {
-        let mut x = rect.x;
-        let mut rects = Vec::with_capacity(menus.len());
-        for menu in menus {
-            let label_w = text::text_width(menu.label, theme);
-            let w = label_w + TOP_LABEL_PAD_X * 2;
-            rects.push(Rect::new(x, rect.y, w, MENU_BAR_HEIGHT));
-            x += w;
-        }
-        rects
-    }
-
-    /// Compute the required width of the dropdown for the given menu.
-    fn compute_dropdown_width(&self, menu_index: usize, theme: &Theme) -> i32 {
-        let menu = &self.menus[menu_index];
-        let mut max_w = MIN_DROPDOWN_WIDTH;
-        for item in &menu.items {
-            if item.separator {
-                continue;
-            }
-            let label_w = text::text_width(item.label, theme);
-            let mut row_w = CHECK_AREA_WIDTH + ITEM_PAD_X + label_w;
-            if item.shortcut.is_some() {
-                let mut buf = [0u8; 24];
-                let n = item.shortcut.format(&mut buf);
-                let sc_w = text::text_width(&buf[..n], theme);
-                row_w += LABEL_SHORTCUT_GAP + sc_w + SHORTCUT_MARGIN_RIGHT;
-            } else {
-                row_w += ITEM_PAD_X;
-            }
-            if row_w > max_w {
-                max_w = row_w;
-            }
-        }
-        max_w
-    }
-
-    /// Bounding rect of the dropdown panel for the given menu.
-    fn dropdown_rect(&self, menu_index: usize, theme: &Theme) -> Rect {
-        let menu = &self.menus[menu_index];
-        let w = self.compute_dropdown_width(menu_index, theme);
-        let h: i32 = menu
-            .items
-            .iter()
-            .map(|it| {
-                if it.separator {
-                    SEPARATOR_HEIGHT
-                } else {
-                    ITEM_HEIGHT
-                }
-            })
-            .sum();
-
-        let anchor = if menu_index < self.top_rects.len() {
-            &self.top_rects[menu_index]
-        } else {
-            &self.rect
-        };
-        Rect::new(anchor.x, self.rect.y + MENU_BAR_HEIGHT, w, h)
-    }
-
-    // The widget draws the popup as well as the strip. Its tree clip contains both.
+    // The widget draws the popup and its shadow as well as the strip. Its tree clip contains
+    // them all.
     fn tree_bounds(&self) -> Rect {
-        let Some(index) = self.open_index.filter(|_| self.is_open()) else { return self.rect; };
-        let popup = self.dropdown_rect(index, &self.layout_theme);
+        let Some(popup) = self.open_panel() else { return self.rect; };
+        let rim = super::group::floating_rim(&self.layout_theme);
+        let popup = Rect::new(popup.x - rim, popup.y - rim, popup.w + 2 * rim, popup.h + 2 * rim);
         let x = self.rect.x.min(popup.x);
         let y = self.rect.y.min(popup.y);
         Rect::new(x, y, self.rect.right().max(popup.right()) - x,
             self.rect.bottom().max(popup.bottom()) - y)
     }
 
-    /// Return the top-level menu index that the point (px, py) hits, or None.
+    /// The heading under (px, py): each heading tests its own rectangle.
     fn hit_top(&self, px: i32, py: i32) -> Option<usize> {
         if !self.rect.contains(px, py) {
             return None;
         }
-        for (i, r) in self.top_rects.iter().enumerate() {
-            if r.contains(px, py) {
-                return Some(i);
-            }
-        }
-        None
-    }
-
-    /// Return the dropdown item index hit by (px, py), or None.
-    fn hit_dropdown_item(
-        &self,
-        menu_index: usize,
-        px: i32,
-        py: i32,
-        theme: &Theme,
-    ) -> Option<usize> {
-        let dd = self.dropdown_rect(menu_index, theme);
-        if !dd.contains(px, py) {
-            return None;
-        }
-        let menu = &self.menus[menu_index];
-        let mut y = dd.y;
-        for (i, item) in menu.items.iter().enumerate() {
-            let row_h = if item.separator {
-                SEPARATOR_HEIGHT
-            } else {
-                ITEM_HEIGHT
-            };
-            let row = Rect::new(dd.x, y, dd.w, row_h);
-            if row.contains(px, py) {
-                if item.separator || !item.enabled {
-                    return None;
-                }
-                return Some(i);
-            }
-            y += row_h;
-        }
-        None
+        self.top_rects.iter().position(|r| r.contains(px, py))
     }
 
     /// Activate item at `item_idx` inside the menu at `menu_idx`. Closes the
     /// dropdown and returns the appropriate `MenuEvent`.
     fn activate_item(&mut self, menu_idx: usize, item_idx: usize) -> MenuEvent {
-        let item = &self.menus[menu_idx].items[item_idx];
-        if !item.enabled || item.separator {
+        let item = &self.panels[menu_idx].items()[item_idx];
+        if !item.selectable() {
             return MenuEvent::None;
         }
         let action = item.action;
@@ -613,70 +420,6 @@ impl MenuBar {
             MenuEvent::Activated(action)
         } else {
             MenuEvent::None
-        }
-    }
-
-    /// Draw the open dropdown panel.
-    fn draw_dropdown(&self, fb: &mut FrameBuf, menu_idx: usize, theme: &Theme) {
-        let dd = self.dropdown_rect(menu_idx, theme);
-        let menu = &self.menus[menu_idx];
-
-        // Background fill.
-        shapes::fill_rect(fb, dd.x, dd.y, dd.w, dd.h, theme.widget_bg);
-
-        // 1 px border around the whole dropdown.
-        shapes::draw_rect(fb, dd.x, dd.y, dd.w, dd.h, theme.border);
-
-        let mut y = dd.y;
-        for (i, item) in menu.items.iter().enumerate() {
-            if item.separator {
-                // Draw a 1 px line vertically centred in SEPARATOR_HEIGHT.
-                let sep_y = y + SEPARATOR_HEIGHT / 2;
-                shapes::fill_rect(fb, dd.x + 1, sep_y, dd.w - 2, 1, theme.border);
-                y += SEPARATOR_HEIGHT;
-                continue;
-            }
-
-            let row = Rect::new(dd.x, y, dd.w, ITEM_HEIGHT);
-            let is_hover = self.hover_item == Some(i);
-
-            // Row background.
-            if is_hover && item.enabled {
-                shapes::fill_rect(fb, row.x, row.y, row.w, row.h, theme.widget_bg_active);
-            }
-
-            let text_color = if !item.enabled {
-                theme.text_secondary
-            } else if is_hover {
-                theme.text_active
-            } else {
-                theme.text_primary
-            };
-
-            let th = text::text_height(theme);
-            let ty = row.y + (ITEM_HEIGHT - th) / 2;
-
-            // Check mark.
-            if item.checked {
-                let cx = dd.x + (CHECK_AREA_WIDTH - text::text_width(b"*", theme)) / 2;
-                text::draw_text(fb, b"*", cx, ty, text_color, theme);
-            }
-
-            // Item label.
-            let label_x = dd.x + CHECK_AREA_WIDTH;
-            text::draw_text(fb, item.label, label_x, ty, text_color, theme);
-
-            // Shortcut (right-aligned).
-            if item.shortcut.is_some() {
-                let mut buf = [0u8; 24];
-                let n = item.shortcut.format(&mut buf);
-                let sc_slice = &buf[..n];
-                let sc_w = text::text_width(sc_slice, theme);
-                let sc_x = dd.x + dd.w - sc_w - SHORTCUT_MARGIN_RIGHT;
-                text::draw_text(fb, sc_slice, sc_x, ty, text_color, theme);
-            }
-
-            y += ITEM_HEIGHT;
         }
     }
 }
@@ -695,36 +438,22 @@ impl super::Widget for MenuBar {
         super::flag(&mut n, crate::tree::Flag::Expanded, self.is_open());
         n
     }
+    /// The bar, a `menu` per heading (its panel's bounds while open), and its `menuitem`s,
+    /// whose value is the item's action.
     fn tree_nodes(&self, key: &str, parent: Option<&str>, clip: Rect, theme: &Theme) -> Vec<crate::tree::Node> {
         use crate::tree::{Role, Flag};
         let mut nodes = alloc::vec![self.tree_node(key, parent, clip)];
         // Dropdowns escape the menubar strip, but remain clipped by its ancestors.
-        for (i, menu) in self.menus.iter().enumerate() {
+        for (i, (label, panel)) in self.labels.iter().zip(&self.panels).enumerate() {
             let menu_key = alloc::format!("{key}/{i}");
             let open = self.open_index == Some(i) && self.is_open();
-            let bounds = if open { self.dropdown_rect(i, theme) } else { self.top_rects[i] };
-            let mut n = super::node(&menu_key, Some(key), Role::Menu, &super::name(menu.label), bounds, clip);
+            let bounds = if open { panel.rect() } else { self.top_rects[i] };
+            let mut n = super::node(&menu_key, Some(key), Role::Menu, &super::name(label), bounds, clip);
             super::flag(&mut n, Flag::Expanded, open);
+            super::flag(&mut n, Flag::Hovered, self.state == MenuState::Idle && self.hover_top == Some(i));
             nodes.push(n);
-            let dropdown = self.dropdown_rect(i, theme);
-            let child_clip = dropdown.intersection(clip);
-            let mut y = dropdown.y;
-            for (j, item) in menu.items.iter().enumerate() {
-                let height = if item.separator { SEPARATOR_HEIGHT } else { ITEM_HEIGHT };
-                if !item.separator {
-                    let mut n = super::node(&alloc::format!("{menu_key}/{j}"), Some(&menu_key),
-                        Role::Menuitem, &super::name(item.label), Rect::new(dropdown.x, y, dropdown.w, height), child_clip);
-                    let visible = open && n.clip[2] > 0 && n.clip[3] > 0;
-                    super::flag(&mut n, Flag::Visible, visible);
-                    super::flag(&mut n, Flag::Enabled, item.enabled);
-                    super::flag(&mut n, Flag::Checked, item.checked);
-                    n.value = item.action.into();
-                    nodes.push(n);
-                }
-                y += height;
-            }
+            nodes.extend(panel.item_nodes(&menu_key, clip, open, theme, |item| item.action.into()));
         }
         nodes
     }
-
 }

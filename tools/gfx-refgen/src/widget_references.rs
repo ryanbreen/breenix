@@ -39,7 +39,7 @@ pub fn menu(stage: usize, scale: u32) -> Surface {
         click(&mut scene, 30, 11);
     }
     if stage >= 2 {
-        click(&mut scene, 70, 33);
+        click(&mut scene, 70, 60);
     }
     move_to(&mut scene, 600, 350);
     crate::app_tree::menu(&scene.committed_tree(scale), stage, scale).unwrap();

@@ -1,0 +1,240 @@
+//! A context menu: a `MenuPanel` (`menu_panel.rs`) that opens at a point, such as where the
+//! right button was pressed.
+//!
+//! ```ignore
+//! use libbui::widget::context_menu::ContextMenu;
+//! use libbui::widget::menu_panel::{MenuEvent, MenuItem};
+//!
+//! // Open it on the right button's press (breengel's `Event::MouseButton` with
+//! // `buttons::RIGHT` pressed), at the pointer, inside the window's content:
+//! let items = vec![
+//!     MenuItem::new(b"Open", OPEN, Shortcut::cmd(b'o')),
+//!     MenuItem::new(format!("Rename \"{name}\"").into_bytes(), RENAME, Shortcut::NONE),
+//!     MenuItem::separator(),
+//!     MenuItem::checkable(b"Show Hidden Files", HIDDEN, Shortcut::cmd_shift(b'.'), shown),
+//!     MenuItem::disabled(b"Paste", PASTE, Shortcut::cmd(b'v')),
+//! ];
+//! menu = Some(ContextMenu::open(items, (x, y), content, theme));
+//!
+//! // While it is open, every pointer event and every key goes to it and nothing beneath:
+//! if let Some(m) = &mut menu {
+//!     // `InputState` has one button. Build it from whichever button is held, so the right
+//!     // button that opened the menu and a later left click both reach it:
+//!     let held = |b: u32| (b != 0) as u32;
+//!     let input = InputState::from_raw(x, y, held(buttons), held(prev_buttons), now);
+//!     match m.update(&input) {                    // or m.key(&key_input)
+//!         MenuEvent::Activated(action) => { menu = None; app.action(action); }
+//!         MenuEvent::Closed => menu = None,       // the press that closed it is used up too
+//!         MenuEvent::None => {}
+//!     }
+//!     if m.last_update_redraw() { /* draw again */ }
+//! }
+//! // Draw it last, over the window's content: `m.draw(fb, theme)`. Report it in the UI tree
+//! // with `m.tree_nodes(key, parent, clip, theme)`.
+//! ```
+//!
+//! Behavior:
+//! - It opens with its top-left corner at the point. Near `within`'s right or bottom edge it
+//!   opens to the left of or above the point instead, then moves as little as it must to stay
+//!   inside; a menu taller than `within` scrolls, with arrow strips at the ends (a wheel can
+//!   call `scroll_by`).
+//! - Releasing the opening press without moving leaves the menu open. Dragging onto an item
+//!   and releasing there chooses it; dragging off the menu and releasing there closes it.
+//! - Afterwards a click on an item chooses it. A press outside closes it and returns `Closed`
+//!   for that press, which the app does not pass on. Escape closes it.
+//! - Keys: Up and Down skip separators and disabled items and wrap; Home and End; Return and
+//!   Space choose the highlighted item; a letter jumps to the next item starting with it.
+//! - Tree: a `menu` node with a `menuitem` per item (enabled, checked, hovered, visible), the
+//!   shortcut's text (`Cmd+Shift+S`) as each item's value.
+
+use alloc::vec::Vec;
+use libgfx::surface::Surface as FrameBuf;
+
+use super::menu_bar::Metrics;
+use super::menu_panel::{MenuEvent, MenuItem, MenuPanel, NO_ACTION};
+use crate::input::{InputState, Key, KeyInput};
+use crate::rect::Rect;
+use crate::theme::Theme;
+
+/// How far the pointer must move from where the menu opened, in logical units on either axis,
+/// before a release chooses or closes.
+const MOVE_SLOP: i32 = 4;
+
+pub struct ContextMenu {
+    panel: MenuPanel,
+    theme: Theme,
+    at: (i32, i32),
+    open: bool,
+    /// The press that opened the menu is still held.
+    opening: bool,
+    /// The pointer has left `at` since that press.
+    moved: bool,
+    /// A press after opening landed inside the panel and is held.
+    pressed_inside: bool,
+    redraw: bool,
+}
+
+impl ContextMenu {
+    /// Open `items` with the panel's corner at `at`, inside `within` (both logical units).
+    pub fn open(items: Vec<MenuItem>, at: (i32, i32), within: Rect, theme: &Theme) -> Self {
+        let mut panel = MenuPanel::new(items);
+        panel.set_rect(place(&panel, at, within, theme), theme);
+        crate::layout::layout_changed();
+        Self { panel, theme: *theme, at, open: true, opening: true, moved: false, pressed_inside: false, redraw: true }
+    }
+
+    /// The panel's rectangle (without its shadow).
+    pub fn rect(&self) -> Rect {
+        self.panel.rect()
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    /// The highlighted item's index.
+    pub fn highlighted(&self) -> Option<usize> {
+        self.panel.hovered()
+    }
+
+    /// Whether the last `update` or `key` changed what the menu draws.
+    pub fn last_update_redraw(&self) -> bool {
+        self.redraw
+    }
+
+    /// Scroll a menu taller than its room by `rows` rows (negative is up).
+    pub fn scroll_by(&mut self, rows: i32) {
+        let theme = self.theme;
+        self.panel.scroll_by(rows, &theme);
+        self.redraw = true;
+    }
+
+    /// Pointer input, built from whichever button is held (see the module's notes).
+    pub fn update(&mut self, input: &InputState) -> MenuEvent {
+        let before = self.panel.view_state();
+        let event = self.update_inner(input);
+        self.redraw = self.redraw_after(before, event);
+        event
+    }
+
+    fn update_inner(&mut self, input: &InputState) -> MenuEvent {
+        if !self.open {
+            return MenuEvent::None;
+        }
+        let theme = self.theme;
+        let (x, y) = (input.mouse_x, input.mouse_y);
+        let hit = self.panel.pointer(x, y, &theme);
+        let inside = self.panel.rect().contains(x, y);
+        if self.opening {
+            if (x - self.at.0).abs() > MOVE_SLOP || (y - self.at.1).abs() > MOVE_SLOP {
+                self.moved = true;
+            }
+            if input.mouse_released {
+                self.opening = false;
+                if self.moved {
+                    if let Some(i) = hit {
+                        return self.choose(i);
+                    }
+                    if !inside {
+                        return self.close();
+                    }
+                }
+            } else if !input.mouse_down {
+                // The button was up before the menu saw it held (a menu opened from the
+                // keyboard, or an app that missed the release).
+                self.opening = false;
+            }
+            return MenuEvent::None;
+        }
+        if input.mouse_pressed {
+            if !inside {
+                return self.close();
+            }
+            self.pressed_inside = true;
+        }
+        if input.mouse_released && core::mem::take(&mut self.pressed_inside) {
+            if let Some(i) = hit {
+                return self.choose(i);
+            }
+        }
+        MenuEvent::None
+    }
+
+    /// A key while the menu is open. Every key is the menu's.
+    pub fn key(&mut self, input: &KeyInput<'_>) -> MenuEvent {
+        if !self.open {
+            self.redraw = false;
+            return MenuEvent::None;
+        }
+        let theme = self.theme;
+        let before = self.panel.view_state();
+        let event = match input.key {
+            Key::Escape => self.close(),
+            _ => match self.panel.key(input, &theme) {
+                Some(i) => self.choose(i),
+                None => MenuEvent::None,
+            },
+        };
+        self.redraw = self.redraw_after(before, event);
+        event
+    }
+
+    pub fn draw(&self, fb: &mut FrameBuf, theme: &Theme) {
+        if self.open {
+            self.panel.draw(fb, theme);
+        }
+    }
+
+    fn redraw_after(&self, before: (Option<usize>, i32), event: MenuEvent) -> bool {
+        event != MenuEvent::None || before != self.panel.view_state()
+    }
+
+    fn choose(&mut self, i: usize) -> MenuEvent {
+        let item = &self.panel.items()[i];
+        if !item.selectable() {
+            return MenuEvent::None;
+        }
+        let action = item.action;
+        self.close();
+        if action == NO_ACTION { MenuEvent::Closed } else { MenuEvent::Activated(action) }
+    }
+
+    fn close(&mut self) -> MenuEvent {
+        self.open = false;
+        crate::layout::layout_changed();
+        MenuEvent::Closed
+    }
+}
+
+/// The panel's rectangle for a menu opened at `at` inside `within`, its shadow included.
+fn place(panel: &MenuPanel, at: (i32, i32), within: Rect, theme: &Theme) -> Rect {
+    let rim = Metrics::of(theme).margin;
+    let room = Rect::new(within.x + rim, within.y + rim, (within.w - 2 * rim).max(0), (within.h - 2 * rim).max(0));
+    let (w, h) = panel.size(theme);
+    let (w, h) = (w.min(room.w), h.min(room.h));
+    let axis = |at: i32, size: i32, lo: i32, hi: i32| {
+        let start = if at + size > hi && at - size >= lo { at - size } else { at };
+        start.min(hi - size).max(lo)
+    };
+    Rect::new(axis(at.0, w, room.x, room.right()), axis(at.1, h, room.y, room.bottom()), w, h)
+}
+
+impl super::Widget for ContextMenu {
+    type Event = MenuEvent;
+    fn rect(&self) -> Rect { self.panel.rect() }
+    fn draw(&self, fb: &mut FrameBuf, theme: &Theme) { ContextMenu::draw(self, fb, theme); }
+    fn update(&mut self, input: &InputState) -> Self::Event { ContextMenu::update(self, input) }
+    fn tree_node(&self, key: &str, parent: Option<&str>, clip: Rect) -> crate::tree::Node {
+        let mut n = super::node(key, parent, crate::tree::Role::Menu, "", self.panel.rect(), clip);
+        super::flag(&mut n, crate::tree::Flag::Expanded, self.open);
+        if !self.open {
+            super::flag(&mut n, crate::tree::Flag::Visible, false);
+        }
+        n
+    }
+    fn tree_nodes(&self, key: &str, parent: Option<&str>, clip: Rect, theme: &Theme) -> Vec<crate::tree::Node> {
+        let mut nodes = alloc::vec![self.tree_node(key, parent, clip)];
+        nodes.extend(self.panel.item_nodes(key, clip, self.open, theme, MenuPanel::shortcut_value));
+        nodes
+    }
+}
