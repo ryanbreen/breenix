@@ -20,23 +20,26 @@
 pub enum Rivals {
     /// No thread of its rank is queued.
     None,
-    /// Threads of its rank are queued, each at another nice value.
+    /// At least one queued thread of its rank has another nice value: the
+    /// threads of its rank on the CPU are mixed.
     OtherNice,
-    /// At least one queued thread of its rank has its nice value.
+    /// Threads of its rank are queued, each at its nice value.
     SameNice,
 }
 
 /// The rivals of a thread whose rank and nice value are `mine`, among the
 /// threads queued on its CPU, given as theirs (no value for a thread
-/// whose turns its nice value does not set).
+/// whose turns its nice value does not set). One queued thread at another
+/// nice value makes them `OtherNice` whatever else is queued, so a peer at
+/// the thread's own nice value does not cost it its weighted share.
 pub fn rivals(mine: (u8, i8), queued: impl Iterator<Item = Option<(u8, i8)>>) -> Rivals {
     let mut found = Rivals::None;
     for (rank, nice) in queued.flatten() {
         if rank == mine.0 {
-            if nice == mine.1 {
-                return Rivals::SameNice;
+            if nice != mine.1 {
+                return Rivals::OtherNice;
             }
-            found = Rivals::OtherNice;
+            found = Rivals::SameNice;
         }
     }
     found
@@ -46,12 +49,15 @@ pub fn rivals(mine: (u8, i8), queued: impl Iterator<Item = Option<(u8, i8)>>) ->
 /// still run keeps its turn: it goes back to the head of its rank and keeps
 /// its CPU while no queued thread ranks above it. It does while it has run
 /// fewer than `quantum` ticks of the turn and its rivals on that CPU are
-/// `Rivals::OtherNice`, unless it yielded.
+/// `Rivals::OtherNice`, unless it yielded. In a mixed queue each thread of
+/// the rank then runs its whole quantum, so each gets its weighted share.
 ///
 /// Otherwise the turn ends at the reschedule, as a turn did before nice set
-/// a quantum: threads that share a nice value take turns there, so a thread
-/// woken among them is not held back for a CPU-bound peer's whole quantum,
-/// and a CPU with no rival queued still looks for work queued on its peers.
+/// a quantum: threads of the rank that share one nice value take turns
+/// there while no thread at another nice value is queued, so a thread woken
+/// among them is not held back for a CPU-bound peer's whole quantum (their
+/// shares are equal either way), and a CPU with no rival queued still looks
+/// for work queued on its peers.
 pub fn keeps_turn(used: u64, quantum: u32, yielded: bool, rivals: Rivals) -> bool {
     !yielded && rivals == Rivals::OtherNice && used < u64::from(quantum)
 }

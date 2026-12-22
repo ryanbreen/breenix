@@ -768,8 +768,8 @@ fn turn_rivals(held: &mut Held, tid: u64) -> Rivals {
         }
         let key = held.thread(queued).and_then(|thread| thread.turn_key());
         match crate::task::nice_quantum::rivals(mine, core::iter::once(key)) {
-            Rivals::SameNice => return Rivals::SameNice,
-            Rivals::OtherNice => found = Rivals::OtherNice,
+            Rivals::OtherNice => return Rivals::OtherNice,
+            Rivals::SameNice => found = Rivals::SameNice,
             Rivals::None => {}
         }
     }
