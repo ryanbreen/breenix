@@ -483,7 +483,8 @@ fn draw_label(fb: &mut Surface, font: Option<&mut CachedFont>, size: f32, text: 
     let middle = row.y + row.h / 2;
     let width = if let Some(font) = font {
         // Capitals stand 0.729 em above the baseline in the sans faces Breenix ships.
-        let y = middle + (0.3645 * size) as i32 - font.metrics(size).ascender as i32;
+        // Rounded once, so an odd row's half pixel is not lost at scale one.
+        let y = (row.y as f32 + row.h as f32 / 2.0 + 0.3645 * size) as i32 - font.metrics(size).ascender as i32;
         ttf_font::draw_text(fb, font, text, x, y, size, color)
     } else {
         let height = bitmap_font::metrics_at(raster).char_height as i32;

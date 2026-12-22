@@ -2181,7 +2181,7 @@ the client event logs and the registry.
 #### `lifecycle` — close, crash & launch (20)
 - `close-request` — The close button sends CloseRequested to that window and no signal.
 - `close-one-of-two` — Closing one of a process's two windows leaves the other open.
-- `close-unresponsive` — A second close on a window that ignored the first sends SIGTERM to its owner.
+- `close-unresponsive` — Closing a stopped client twice sends no signal; closing it again after five seconds asks about it, and Force Quit kills it.
 - `client-exit` — A client's exit removes its window and repaints beneath it.
 - `client-crash` — A client killed by SIGSEGV is removed the same way.
 - `client-exec` — A client that execs loses its windows.

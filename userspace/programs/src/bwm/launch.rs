@@ -43,7 +43,7 @@ pub(super) fn poll_errors(children: &mut children::Children) {
 
 // ─── Hotkey Action Execution ─────────────────────────────────────────────────
 
-pub(super) fn execute_hotkey_action(action: &HotkeyAction, windows: &[Window], stack: &Stack, children: &mut children::Children) {
+pub(super) fn execute_hotkey_action(action: &HotkeyAction, windows: &[Window], children: &mut children::Children) {
     match action {
         HotkeyAction::Exec(path) => {
             // For blauncher, toggle: if already open, close it; otherwise spawn
@@ -67,13 +67,9 @@ pub(super) fn execute_hotkey_action(action: &HotkeyAction, windows: &[Window], s
                 Err(libbreenix::error::Error::Os(errno)) => show_error(path, children::Children::spawn_error(errno as i32)),
             }
         }
-        HotkeyAction::Close => {
-            send_to(windows, focus_index(windows, stack), Input::Close);
-        }
-        HotkeyAction::FocusNext | HotkeyAction::FocusPrev => {
-            // Focus cycling is handled in the main loop since it needs
-            // mutable access to the stack and redraw state.
-            // The main loop checks for these after calling update().
+        HotkeyAction::Close | HotkeyAction::FocusNext | HotkeyAction::FocusPrev => {
+            // The main loop handles these: a close goes through its `Closer`, and focus
+            // cycling needs mutable access to the stack and redraw state.
         }
     }
 }

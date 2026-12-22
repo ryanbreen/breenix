@@ -229,10 +229,8 @@ mod libbreenix {
 #[path = "@ROOT@/userspace/programs/src/bwm/children.rs"] mod children;
 enum HotkeyAction { Exec(Vec<u8>), Close, FocusNext, FocusPrev }
 struct Window { chromeless: bool, title_len: usize, title: [u8; 1] }
-struct Stack;
 enum Input { Close }
 fn send_to(_: &[Window], _: usize, _: Input) { panic!("unexpected close") }
-fn focus_index(_: &[Window], _: &Stack) -> usize { 0 }
 fn show_error(_: &[u8], _: children::LaunchError) { panic!("unexpected launch error") }
 @HOTKEY@
 
@@ -249,7 +247,7 @@ fn child_term_is_deliverable_and_default_while_parent_remains_blocked() {
         let rows = BTreeMap::from([(ProcessId(1), parent)]);
         KERNEL.with(|k| *k.borrow_mut() = Some(Manager { processes: Rows(rows), ready_queue: Vec::new(), arm, events: Vec::new() }));
         let mut children = children::Children::default();
-        execute_hotkey_action(&HotkeyAction::Exec(b"/usr/bin/bterm".to_vec()), &[], &Stack, &mut children);
+        execute_hotkey_action(&HotkeyAction::Exec(b"/usr/bin/bterm".to_vec()), &[], &mut children);
         assert!(!children.is_empty());
         KERNEL.with(|k| {
             let mut k = k.borrow_mut();

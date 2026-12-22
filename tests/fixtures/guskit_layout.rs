@@ -115,7 +115,7 @@ struct App {
     width:usize,height:usize,tool:usize,size:usize,hue:u16,sat:u8,val:u8,recent:[[u8;3];8],
     stroke:Option<Vec<(i32,i32)>>, selected_color:Option<[u8;3]>, palette:Option<(u16,Surface)>,
     controls:Option<((usize,usize,[u8;3],Option<[u8;3]>,[[u8;3];8],bool),Surface)>, color_open:bool, window:(u32,u32),
-    canvas_surface:Option<(Canvas,Surface)>,picker:Option<Picker>,confirm:Option<unsaved::Question>,
+    canvas_surface:Option<(Canvas,Surface)>,picker:Option<Picker>,confirm:Option<unsaved::Question>,replace:Option<(PathBuf,Dialog)>,
     session:Option<Session>,session_dialog:Option<SessionDialog>,message:String,
     file:Option<PathBuf>,directory:PathBuf,save_as:bool,
     // APP_LAYOUT_FIELD
@@ -150,7 +150,7 @@ fn sample(scale:u32,ttf:bool)->(App,Surface,libbui::tree::Tree) {
     let mut app=App {width:200,height:120,tool:0,size:0,hue:120,sat:0,val:0,recent:[[0;3];8],stroke:None,selected_color:None,
         palette:None,controls:None,color_open:true,window:(800*scale,600*scale),canvas_surface:None,picker:None,confirm:Some(unsaved::Question{dialog:Dialog::unsaved_changes(Some("drawing.png"),"drawing").open(Rect::new(0,0,800,600),Theme::active())}),session:None,
         session_dialog:Some(SessionDialog{dialog:Dialog::new("Join a Session","Enter the address of the computer hosting the drawing.").field("Address","",64).field("Your name","Peer",64).button(0,"Cancel",libbui::widget::dialog::Kind::Cancel).button(1,"Join",libbui::widget::dialog::Kind::Default).open(Rect::new(0,0,800,600),Theme::active())}),
-        message:"Ready".into(),file:None,directory:PathBuf::from("."),save_as:false,
+        message:"Ready".into(),file:None,directory:PathBuf::from("."),save_as:false,replace:None,
         // APP_LAYOUT_INIT
     };
     let mut fb=Surface::new((800*scale) as usize,(600*scale) as usize,libgfx::surface::Format::BGRX).unwrap();fb.scale=scale;
@@ -176,7 +176,11 @@ fn scaled_drawing_publication_and_tool_centres() {
             assert_eq!(*b,expected,"drawn rectangle must follow UI scale");
         }
         for (a,b) in one.labels.iter().zip(&two.labels) {
-            assert_eq!((&b.0,b.1,b.2,b.3,b.4),(&a.0,a.1*2,a.2*2,a.3*2.0,Clip::new(a.4.x*2,a.4.y*2,a.4.w*2,a.4.h*2)),"text and clip must scale");
+            // A baseline is rounded down to a device pixel, so at scale two it may keep the half
+            // pixel that scale one drops: one device pixel lower, and no more.
+            let kept=b.2-a.2*2;
+            assert!((0..=1).contains(&kept),"{} is {kept} device pixels off",a.0);
+            assert_eq!((&b.0,b.1,b.3,b.4),(&a.0,a.1*2,a.3*2.0,Clip::new(a.4.x*2,a.4.y*2,a.4.w*2,a.4.h*2)),"text and clip must scale");
         }
         for n in &t2.children {
             let original=t1.children.iter().find(|a|a.key==n.key).unwrap();

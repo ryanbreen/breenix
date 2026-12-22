@@ -1,70 +1,112 @@
-//! Per-window close escalation, timed by the caller's UI clock.
+//! When closing an app's window may offer to force it to quit (ruling DEV-658).
+//!
+//! A close sends the app a close request and no signal. An app is stuck when it has left a request
+//! unanswered for `STUCK_NS`; a further close then asks whether to force it to quit, and only that
+//! answer kills. What an app has handled is read from the window protocol: a new frame, or a later
+//! event serial in its newest commit's metadata. An app with its own question open still publishes
+//! what it handles, so it is answering however long that question stays open.
 
-const KILL_DELAY_NS: u64 = 2_000_000_000;
+/// How long a request goes unanswered before its app is stuck.
+const STUCK_NS: u64 = 5_000_000_000;
+/// How often the app is looked at while the question is open, to withdraw it if the app answers.
+const LOOK_NS: u64 = 500_000_000;
 
-#[derive(Debug, PartialEq, Eq)]
-pub(super) enum Action {
-    Request,
-    Term(u32),
-    Kill(u32),
-    None,
+/// What one of an app's windows shows it has done.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Shown {
+    pub(super) window: u64,
+    /// The newest frame.
+    pub(super) commit: u64,
+    /// The last event serial the app has handled.
+    pub(super) handled: u64,
 }
 
-struct Pending {
-    id: u64,
+/// The oldest close request an app has not answered.
+struct Request {
     owner: u32,
-    deadline: Option<u64>,
-    killed: bool,
+    sent: u64,
+    /// What the app's windows showed when it was sent.
+    shown: Vec<Shown>,
 }
 
-#[derive(Default)]
+/// The question being asked.
+struct Question {
+    window: u64,
+    owner: u32,
+    look: u64,
+}
+
+/// The apps asked to close and the question about a stuck one, timed by the caller's UI clock.
 pub(super) struct Close {
     own: u32,
-    pending: Vec<Pending>,
+    requests: Vec<Request>,
+    question: Option<Question>,
 }
 
 impl Close {
-    /// Keep bwm's launch-error window on the close event without signal escalation.
+    /// bwm's own windows, whose owner is `own`, get requests and no question.
     pub(super) fn for_process(own: u32) -> Self {
-        Self { own, pending: Vec::new() }
+        Self { own, requests: Vec::new(), question: None }
     }
 
-    pub(super) fn request(&mut self, id: u64, owner: u32, now: u64) -> Action {
-        if let Some(pending) = self.pending.iter_mut().find(|p| p.id == id) {
-            if pending.owner == owner && owner != 0 && owner != self.own && pending.deadline.is_none() {
-                pending.deadline = Some(now.saturating_add(KILL_DELAY_NS));
-                return Action::Term(owner);
-            }
-            return Action::None;
+    /// `window` was asked to close, and its owner's windows show `shown`. Whether the owner is
+    /// stuck, so that the caller asks about it.
+    pub(super) fn request(&mut self, window: u64, owner: u32, shown: Vec<Shown>, now: u64) -> bool {
+        if owner == 0 || owner == self.own {
+            return false;
         }
-        self.pending.push(Pending { id, owner, deadline: None, killed: false });
-        Action::Request
-    }
-
-    pub(super) fn retain(&mut self, mut present: impl FnMut(u64, u32) -> bool) {
-        self.pending.retain(|p| present(p.id, p.owner));
-    }
-
-    pub(super) fn has_due(&self, now: u64) -> bool {
-        self.pending.iter().any(|p| !p.killed && p.deadline.is_some_and(|d| now >= d))
-    }
-
-    pub(super) fn due(&mut self, now: u64, mut send: impl FnMut(u32, Action)) {
-        for pending in &mut self.pending {
-            if !pending.killed && pending.deadline.is_some_and(|deadline| now >= deadline) {
-                pending.killed = true;
-                send(pending.owner, Action::Kill(pending.owner));
+        match self.requests.iter_mut().find(|r| r.owner == owner) {
+            Some(request) if request.shown == shown => {
+                if now.saturating_sub(request.sent) < STUCK_NS {
+                    return false;
+                }
+                self.question = Some(Question { window, owner, look: now.saturating_add(LOOK_NS) });
+                return true;
             }
+            Some(request) => (request.sent, request.shown) = (now, shown),
+            None => self.requests.push(Request { owner, sent: now, shown }),
         }
+        false
     }
 
+    /// The window and owner the question is about.
+    pub(super) fn asking(&self) -> Option<(u64, u32)> {
+        self.question.as_ref().map(|q| (q.window, q.owner))
+    }
+
+    /// Forget owners without a window, and the question about a window that has gone.
+    pub(super) fn retain(&mut self, windows: &[(u64, u32)]) {
+        self.requests.retain(|r| windows.iter().any(|&(_, owner)| owner == r.owner));
+        self.question = self.question.take().filter(|q| windows.contains(&(q.window, q.owner)));
+    }
+
+    /// Look at the app the question is about, whose windows show `shown`: the question is
+    /// withdrawn when the app has answered. Whether it still stands.
+    pub(super) fn look(&mut self, shown: &[Shown], now: u64) -> bool {
+        let Some(question) = &mut self.question else { return false };
+        question.look = now.saturating_add(LOOK_NS);
+        let stuck = self.requests.iter().any(|r| r.owner == question.owner && r.shown == shown);
+        if !stuck {
+            self.question = None;
+        }
+        stuck
+    }
+
+    /// The answer was Wait.
+    pub(super) fn wait(&mut self) {
+        self.question = None;
+    }
+
+    /// The answer was Force Quit: the process to kill, unless its windows, which show `shown`,
+    /// say that it has answered since.
+    pub(super) fn force_quit(&mut self, shown: &[Shown], now: u64) -> Option<u32> {
+        let owner = self.look(shown, now).then(|| self.asking()).flatten().map(|(_, owner)| owner);
+        self.question = None;
+        owner
+    }
+
+    /// When to look at the app again.
     pub(super) fn deadline(&self) -> Option<u64> {
-        self.pending.iter().filter(|p| !p.killed).filter_map(|p| p.deadline).min()
-    }
-    pub(super) fn timeout_ms(&self, now: u64, timeout: i32) -> i32 {
-        self.deadline().map_or(timeout, |deadline| {
-            let ms = (deadline.saturating_sub(now).saturating_add(999_999) / 1_000_000).min(i32::MAX as u64) as i32;
-            if timeout < 0 { ms } else { timeout.min(ms) }
-        })
+        self.question.as_ref().map(|q| q.look)
     }
 }

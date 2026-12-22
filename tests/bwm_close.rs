@@ -1,63 +1,127 @@
+//! bwm's close rule and the question about a stuck app (ruling DEV-658), driven the way bwm
+//! drives them against an app that handles its events, or has stopped handling them.
 #[path = "../userspace/programs/src/bwm/close.rs"]
 mod close;
+#[path = "../userspace/programs/src/bwm/question.rs"]
+mod question;
 
-use close::{Action, Close};
+use close::{Close, Shown};
+use libbui::{input::Key, InputState, KeyInput, Theme};
+use question::{Answer, Question};
 
-#[test]
-fn close_escalates_on_ui_time_and_forgets_removed_windows() {
-    let mut close = Close::default();
-    let mut signals = Vec::new();
-    let mut now = 10_000_000_000;
-    assert_eq!(close.request(7, 42, now), Action::Request);
-    close.due(now, |pid, signal| signals.push((pid, signal)));
-    assert!(signals.is_empty());
-    assert_eq!(close.request(7, 42, now), Action::Term(42));
-    assert_eq!(close.timeout_ms(now, 3_000), 2_000);
-    now += 1_999_000_000;
-    assert_eq!(close.timeout_ms(now, 10), 1);
-    assert!(!close.has_due(now));
-    close.due(now, |pid, signal| signals.push((pid, signal)));
-    assert!(signals.is_empty());
-    now += 1_000_000;
-    assert!(close.has_due(now));
-    close.due(now, |pid, signal| signals.push((pid, signal)));
-    assert_eq!(signals, vec![(42, Action::Kill(42))]);
+const S: u64 = 1_000_000_000;
+const BWM: u32 = 1;
+const APP: u32 = 42;
+const WINDOW: u64 = 7;
 
-    assert_eq!(close.request(8, 43, now), Action::Request);
-    assert_eq!(close.request(8, 43, now), Action::Term(43));
-    close.retain(|id, _owner| id != 8);
-    close.due(now + 2_000_000_000, |pid, signal| signals.push((pid, signal)));
-    assert_eq!(signals, vec![(42, Action::Kill(42))]);
+/// An app with unsaved work: a close request opens its question, and one over the open question
+/// is handled without a new frame. A hung app leaves its events in the queue.
+#[derive(Default)]
+struct App {
+    hung: bool,
+    commit: u64,
+    handled: u64,
+    question: bool,
+    asked: u32,
+}
+
+impl App {
+    fn shown(&self) -> Vec<Shown> {
+        vec![Shown { window: WINDOW, commit: self.commit, handled: self.handled }]
+    }
+    fn close_requested(&mut self) {
+        if self.hung { return; }
+        self.handled += 1;
+        if !self.question {
+            (self.question, self.asked) = (true, self.asked + 1);
+            self.commit += 1;
+        }
+    }
+    fn cancel(&mut self) {
+        self.question = false;
+        self.handled += 1;
+        self.commit += 1;
+    }
+    /// A close: bwm looks at the app, then sends the request. Whether bwm asks to force it.
+    fn close(&mut self, close: &mut Close, now: u64) -> bool {
+        let asks = close.request(WINDOW, APP, self.shown(), now);
+        self.close_requested();
+        asks
+    }
 }
 
 #[test]
-fn close_never_signals_the_window_manager_itself() {
-    let own = 77;
-    let mut close = Close::for_process(own);
-    let mut signals = Vec::new();
-    let now = 10_000_000_000;
-    assert_eq!(close.request(9, own, now), Action::Request);
-    assert_eq!(close.request(9, own, now), Action::None);
-    assert_eq!(close.timeout_ms(now, 3_000), 3_000);
-    close.due(now + 10_000_000_000, |pid, signal| signals.push((pid, signal)));
-    assert!(signals.is_empty());
-    assert_eq!(close.request(10, 42, now), Action::Request);
-    assert_eq!(close.request(10, 42, now), Action::Term(42));
+fn an_answering_app_is_asked_again_and_never_offered_force_quit() {
+    let (mut close, mut app) = (Close::for_process(BWM), App::default());
+    // Close, Cancel, close: the app asks its question both times.
+    assert!(!app.close(&mut close, 10 * S));
+    app.cancel();
+    assert!(!app.close(&mut close, 11 * S));
+    assert_eq!(app.asked, 2);
+    // Closing over the open question, at once and minutes later, keeps the app.
+    for now in [11 * S + 1, 60 * S, 600 * S] {
+        assert!(!app.close(&mut close, now));
+    }
+    assert!(app.question);
+    assert_eq!((close.asking(), close.force_quit(&app.shown(), 601 * S)), (None, None));
 }
 
 #[test]
-fn first_client_close_keeps_the_same_request_path_with_the_m1_own_pid_guard() {
-    let now = 10_000_000_000;
-    for mut close in [Close::default(), Close::for_process(77)] {
-        // close-request clicks a separate wm_client once. It stays alive after
-        // CloseRequested, and can still paint while the cursor is parked.
-        assert_eq!(close.request(64, 42, now), Action::Request);
-        assert_eq!(close.timeout_ms(now, 3_000), 3_000);
-        assert!(!close.has_due(now + 10_000_000_000));
-        let mut signals = Vec::new();
-        close.due(now + 10_000_000_000, |pid, action| signals.push((pid, action)));
-        assert!(signals.is_empty());
-        close.retain(|id, owner| (id, owner) == (64, 42));
-        assert_eq!(close.request(64, 42, now), Action::Term(42));
+fn a_stuck_app_is_offered_force_quit_and_killed_only_by_it() {
+    let (mut close, mut app) = (Close::for_process(BWM), App { hung: true, ..App::default() });
+    assert!(!app.close(&mut close, 10 * S));
+    assert!(!app.close(&mut close, 15 * S - 1), "five seconds have not passed since the first request");
+    assert!(app.close(&mut close, 15 * S));
+    assert_eq!(close.asking(), Some((WINDOW, APP)));
+    // Wait keeps the app, and the next close asks again.
+    close.wait();
+    assert_eq!((close.asking(), close.force_quit(&app.shown(), 16 * S)), (None, None));
+    assert!(app.close(&mut close, 17 * S));
+    assert_eq!(close.force_quit(&app.shown(), 18 * S), Some(APP));
+    assert_eq!(close.asking(), None);
+}
+
+#[test]
+fn an_app_that_answers_while_the_question_is_open_is_not_killed() {
+    let (mut close, mut app) = (Close::for_process(BWM), App { hung: true, ..App::default() });
+    app.close(&mut close, 10 * S);
+    assert!(app.close(&mut close, 20 * S));
+    assert_eq!(close.deadline(), Some(20 * S + S / 2));
+    assert!(close.look(&app.shown(), 20 * S + S / 2), "still stuck");
+    // It handles its queue between the last look and the press of Force Quit.
+    app.hung = false;
+    app.close_requested();
+    assert_eq!(close.force_quit(&app.shown(), 21 * S), None);
+    // It hangs again: the five seconds start from the next request.
+    app.hung = true;
+    assert!(!app.close(&mut close, 30 * S));
+    assert!(app.close(&mut close, 35 * S));
+    // An app that has gone takes its question with it.
+    close.retain(&[(WINDOW, BWM)]);
+    assert_eq!((close.asking(), close.deadline()), (None, None));
+    // bwm's own windows only ever get the request.
+    for now in [10 * S, 100 * S] {
+        assert!(!close.request(9, BWM, Vec::new(), now));
+    }
+}
+
+#[test]
+fn only_force_quit_answers_force_quit() {
+    let open = || Question::new("Gus Kit", Theme::active());
+    let q = open();
+    assert_eq!(q.dialog().title(), "Gus Kit is not responding");
+    // Return, Escape, and Space on the button first focused mean Wait.
+    for key in [Key::Enter, Key::Escape, Key::Space] {
+        assert_eq!(open().key(&KeyInput::new(key)), Some(Answer::Wait), "{key:?}");
+    }
+    // Its buttons lie inside the window the question fills, and a click answers.
+    let (w, h) = q.size();
+    for (id, answer) in [(question::WAIT, Answer::Wait), (question::FORCE_QUIT, Answer::ForceQuit)] {
+        let mut q = open();
+        let r = q.dialog().button_rect(id).unwrap();
+        assert!(r.x > 0 && r.y > 0 && r.x + r.w < w as i32 && r.y + r.h < h as i32, "{r:?} in {w}x{h}");
+        let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
+        assert_eq!(q.pointer(&InputState::from_raw(x, y, 1, 0, 0)), None);
+        assert_eq!(q.pointer(&InputState::from_raw(x, y, 0, 1, 0)), Some(answer));
     }
 }
