@@ -129,7 +129,7 @@ static SUITE: Suite = suite(
             case("oom-score-adj", "/proc/<pid>/oom_score_adj reads and writes -1000 to 1000, is inherited by fork, and keeps a user above the floor root set (EACCES)", suite_proc_needs::oom_score_adj),
             case("sysfs-cpu", "/sys is sysfs; its CPU lists agree with /proc/stat, and a write to cpuN/online fails (EOPNOTSUPP)", suite_report_needs::sysfs_cpu),
             case("sysfs-memory", "Each memory block's sysfs directory reports it online and not removable, the blocks cover MemTotal, and a write to state fails (EOPNOTSUPP)", suite_report_needs::sysfs_memory),
-            case("hugepages", "meminfo, status, and sysfs report an empty huge-page pool; growing it fails (EOPNOTSUPP), and MAP_HUGETLB and SHM_HUGETLB fail (ENOMEM)", suite_report_needs::hugepages),
+            case("hugepages", "meminfo, status, and sysfs report an empty huge-page pool; growing it fails (EOPNOTSUPP), MAP_HUGETLB and SHM_HUGETLB fail (ENOMEM for root, EPERM for a user), and MAP_HUGETLB on a bad descriptor fails (EBADF)", suite_report_needs::hugepages),
             case("no-proc-profile", "There is no /proc/profile (ENOENT), as on a kernel booted without profile=", suite_report_needs::no_proc_profile),
             case("proc-fd-other", "Refuse descriptor and private process access across users", proc_fd_other),
             case("proc-environ-other", "Refuse another user’s initial environment", proc_environ_other),

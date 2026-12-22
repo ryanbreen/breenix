@@ -374,7 +374,7 @@
         },
         {
           "id": "hugepages",
-          "title": "meminfo, status, and sysfs report an empty huge-page pool; growing it fails (EOPNOTSUPP), and MAP_HUGETLB and SHM_HUGETLB fail (ENOMEM)"
+          "title": "meminfo, status, and sysfs report an empty huge-page pool; growing it fails (EOPNOTSUPP), MAP_HUGETLB and SHM_HUGETLB fail (ENOMEM for root, EPERM for a user), and MAP_HUGETLB on a bad descriptor fails (EBADF)"
         },
         {
           "id": "no-proc-profile",
