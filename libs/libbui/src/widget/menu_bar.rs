@@ -117,6 +117,8 @@ enum MenuState {
 pub struct MenuBar {
     layout_theme: Theme,
     rect: Rect,
+    /// The window's client, which every panel and its shadow stay inside (`set_area`).
+    area: Option<Rect>,
     menus: Vec<Menu>,
     state: MenuState,
     /// Which top-level menu is currently open (only valid when state == Open).
@@ -143,6 +145,7 @@ impl MenuBar {
         Self {
             layout_theme,
             rect,
+            area: None,
             menus,
             state: MenuState::Closed,
             open_index: None,
@@ -168,6 +171,13 @@ impl MenuBar {
         if self.rect != rect { crate::layout::layout_changed(); }
         self.rect = rect;
         self.top_rects = Self::compute_top_rects_approx(&rect, &self.menus, &self.layout_theme);
+    }
+
+    /// Keep every panel, its shadow included, inside `area`, the window's client. Until an app
+    /// sets one, a panel keeps within the bar's width and may reach any distance down.
+    pub fn set_area(&mut self, area: Rect) {
+        if self.area != Some(area) { crate::layout::layout_changed(); }
+        self.area = Some(area);
     }
 
     /// The bar strip's height, which content below it starts from.
@@ -476,27 +486,47 @@ impl MenuBar {
         max_w
     }
 
-    fn row_height(item: &MenuItem, m: &Metrics) -> i32 {
-        if item.separator { m.separator } else { m.row }
+    /// Bounding rect of the dropdown panel for the given menu.
+    fn dropdown_rect(&self, menu_index: usize, theme: &Theme) -> Rect {
+        self.dropdown_geometry(menu_index, theme).0
     }
 
-    /// Bounding rect of the dropdown panel for the given menu: a little below its heading,
-    /// moved left as far as it must be for it and its shadow to stay inside the bar's width.
-    fn dropdown_rect(&self, menu_index: usize, theme: &Theme) -> Rect {
+    /// The panel of the menu at `menu_index`, and the height of its item rows. The panel stands
+    /// a little below its heading at full size where the area has room. Otherwise it moves left,
+    /// narrows, its rows tighten (to a line each at the least), and it moves up over the bar, each
+    /// only as far as it must for the panel and its shadow to stay inside the area.
+    fn dropdown_geometry(&self, menu_index: usize, theme: &Theme) -> (Rect, i32) {
         let m = Metrics::of(theme);
         let menu = &self.menus[menu_index];
-        let w = self.compute_dropdown_width(menu_index, theme);
-        let rows: i32 = menu.items.iter().map(|it| Self::row_height(it, &m)).sum();
+        let area = self.area.unwrap_or(Rect::new(self.rect.x, self.rect.y, self.rect.w, 1 << 20));
+        // How far the shadow reaches past each side of a panel.
+        let reach = super::group::floating_reach(&Rect::new(0, 0, 0, 0), theme);
+        let (left, top) = (area.x - reach.x, area.y - reach.y);
+        let (right, bottom) = (area.right() - reach.right(), area.bottom() - reach.bottom());
+
+        let w = self.compute_dropdown_width(menu_index, theme).min(right - left).max(0);
         let anchor = self.top_rects.get(menu_index).unwrap_or(&self.rect);
-        let x = anchor.x.min(self.rect.right() - m.margin - w).max(self.rect.x + m.margin);
-        Rect::new(x, self.rect.y + self.rect.h + m.margin, w, rows + 2 * m.pad_y)
+        let x = anchor.x.min(right - w).max(left);
+
+        let items = menu.items.iter().filter(|it| !it.separator).count() as i32;
+        let separators = menu.items.len() as i32 - items;
+        let fixed = 2 * m.pad_y + separators * m.separator;
+        let below = self.rect.bottom() + m.margin;
+        let mut row = m.row;
+        if items > 0 && below + fixed + items * row > bottom {
+            row = ((bottom - below - fixed) / items).clamp(m.line, m.row);
+        }
+        let h = fixed + items * row;
+        let y = below.min(bottom - h).max(top);
+        (Rect::new(x, y, w, h), row)
     }
 
-    /// The rows of the menu at `menu_index` inside its panel `dd`, one per item.
-    fn item_rows<'a>(&'a self, menu_index: usize, dd: Rect, m: Metrics) -> impl Iterator<Item = (usize, &'a MenuItem, Rect)> + 'a {
+    /// The rows of the menu at `menu_index` inside its panel, one per item, from
+    /// `dropdown_geometry`'s panel and row height.
+    fn item_rows<'a>(&'a self, menu_index: usize, (dd, row): (Rect, i32), m: Metrics) -> impl Iterator<Item = (usize, &'a MenuItem, Rect)> + 'a {
         let mut y = dd.y + m.pad_y;
         self.menus[menu_index].items.iter().enumerate().map(move |(i, item)| {
-            let h = Self::row_height(item, &m);
+            let h = if item.separator { m.separator } else { row };
             let row = Rect::new(dd.x, y, dd.w, h);
             y += h;
             (i, item, row)
@@ -507,8 +537,7 @@ impl MenuBar {
     // strip, the popup, and the shadow.
     fn tree_bounds(&self) -> Rect {
         let Some(popup) = self.open_panel() else { return self.rect; };
-        let rim = super::group::floating_rim(&self.layout_theme);
-        let popup = Rect::new(popup.x - rim, popup.y - rim, popup.w + 2 * rim, popup.h + 2 * rim);
+        let popup = super::group::floating_reach(&popup, &self.layout_theme);
         let x = self.rect.x.min(popup.x);
         let y = self.rect.y.min(popup.y);
         Rect::new(x, y, self.rect.right().max(popup.right()) - x,
@@ -531,11 +560,11 @@ impl MenuBar {
         py: i32,
         theme: &Theme,
     ) -> Option<usize> {
-        let dd = self.dropdown_rect(menu_index, theme);
-        if !dd.contains(px, py) {
+        let geometry = self.dropdown_geometry(menu_index, theme);
+        if !geometry.0.contains(px, py) {
             return None;
         }
-        self.item_rows(menu_index, dd, Metrics::of(theme))
+        self.item_rows(menu_index, geometry, Metrics::of(theme))
             .find(|(_, _, row)| row.contains(px, py))
             .filter(|(_, item, _)| item.enabled && !item.separator)
             .map(|(i, _, _)| i)
@@ -560,13 +589,14 @@ impl MenuBar {
     /// Draw the open dropdown panel.
     fn draw_dropdown(&self, fb: &mut FrameBuf, menu_idx: usize, theme: &Theme) {
         let m = Metrics::of(theme);
-        let dd = self.dropdown_rect(menu_idx, theme);
+        let geometry = self.dropdown_geometry(menu_idx, theme);
+        let dd = geometry.0;
         let menu = &self.menus[menu_idx];
         super::group::draw_floating(fb, &dd, theme);
 
         let th = text::text_height(theme);
         let label_x = dd.x + Self::label_offset(menu, &m);
-        for (i, item, row) in self.item_rows(menu_idx, dd, m) {
+        for (i, item, row) in self.item_rows(menu_idx, geometry, m) {
             if item.separator {
                 let line = theme.border_width;
                 shapes::fill_rect(fb, dd.x + m.pad_x, row.y + (row.h - line) / 2, dd.w - 2 * m.pad_x, line, theme.separator);
@@ -596,13 +626,16 @@ impl MenuBar {
 
             text::draw_text(fb, item.label, label_x, ty, text_color, theme);
 
-            // Shortcut, right-aligned on the same side padding as the label's.
+            // Shortcut, right-aligned on the same side padding as the label's. A panel narrowed
+            // to fit its window leaves out a shortcut that would run into its label.
             if item.shortcut.is_some() {
                 let mut buf = [0u8; 24];
                 let n = item.shortcut.format(&mut buf);
                 let sc_slice = &buf[..n];
                 let sc_x = dd.right() - m.pad_x - text::text_width(sc_slice, theme);
-                text::draw_text(fb, sc_slice, sc_x, ty, shortcut_color, theme);
+                if sc_x >= label_x + text::text_width(item.label, theme) + m.shortcut_gap {
+                    text::draw_text(fb, sc_slice, sc_x, ty, shortcut_color, theme);
+                }
             }
         }
     }
@@ -639,13 +672,14 @@ impl super::Widget for MenuBar {
         for (i, menu) in self.menus.iter().enumerate() {
             let menu_key = alloc::format!("{key}/{i}");
             let open = self.open_index == Some(i) && self.is_open();
-            let dropdown = self.dropdown_rect(i, theme);
+            let geometry = self.dropdown_geometry(i, theme);
+            let dropdown = geometry.0;
             let bounds = if open { dropdown } else { self.top_rects[i] };
             let mut n = super::node(&menu_key, Some(key), Role::Menu, &super::name(menu.label), bounds, clip);
             super::flag(&mut n, Flag::Expanded, open);
             nodes.push(n);
             let child_clip = dropdown.intersection(clip);
-            for (j, item, row) in self.item_rows(i, dropdown, m) {
+            for (j, item, row) in self.item_rows(i, geometry, m) {
                 if item.separator {
                     continue;
                 }

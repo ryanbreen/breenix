@@ -159,3 +159,43 @@ fn rows_fit_their_text_at_two_sizes_and_the_panel_stays_inside_the_window() {
     assert_eq!(bar1 > bar0, line1 > line0, "the bar grows with its text: {heights:?}");
     assert_eq!(line1 > line0, !base.use_bitmap_font, "the text grows unless the font is the bitmap font");
 }
+
+/// In a client too short or too narrow for File at full size, its panel and shadow stay inside
+/// the client, its rows still hold a line of text, Quit can still be chosen, and the bar's tree
+/// node covers the shadow's foot.
+#[test]
+fn a_panel_stays_inside_a_short_or_narrow_client_and_quit_stays_choosable() {
+    use libbui::widget::group::floating_reach;
+    let theme = *Theme::active();
+    let m = Metrics::of(&theme);
+    let mut full = bar(&theme);
+    press(&mut full, &theme, centre(bounds(&full, &theme, "menu/0")));
+    let natural = full.open_panel().unwrap();
+    let natural_reach = floating_reach(&natural, &theme);
+    // The least a panel of two items and a separator takes, with its shadow.
+    let least = floating_reach(&Rect::new(0, 0, 0, 2 * m.pad_y + m.separator + 2 * m.line), &theme).h;
+    for area in [
+        // Rows tighten under the bar.
+        Rect::new(0, 0, WIDTH, natural_reach.bottom() - m.row / 2),
+        // Rows of a line each, and the panel moves up over the bar.
+        Rect::new(0, 0, WIDTH, least),
+        // The panel narrows to the client.
+        Rect::new(0, 0, natural_reach.w * 2 / 3, 600),
+    ] {
+        let mut bar = bar(&theme);
+        bar.set_area(area);
+        press(&mut bar, &theme, centre(bounds(&bar, &theme, "menu/0")));
+        let panel = bar.open_panel().unwrap();
+        let reach = floating_reach(&panel, &theme);
+        assert!(reach.x >= area.x && reach.y >= area.y && reach.right() <= area.right() && reach.bottom() <= area.bottom(),
+            "{area:?}: panel {panel:?} reaches {reach:?}");
+        let tree = bounds(&bar, &theme, "menu");
+        assert_eq!(tree.bottom(), reach.bottom(), "{area:?}: the tree covers the shadow's foot");
+        let quit = bounds(&bar, &theme, "menu/0/2");
+        for row in [bounds(&bar, &theme, "menu/0/0"), quit] {
+            assert!(row.h >= m.line && row.h <= m.row && row.y >= panel.y && row.bottom() <= panel.bottom(), "{area:?}: {row:?} in {panel:?}");
+        }
+        drag(&mut bar, &theme, centre(quit));
+        assert_eq!(release(&mut bar, &theme, centre(quit)), MenuEvent::Activated(2), "{area:?}");
+    }
+}

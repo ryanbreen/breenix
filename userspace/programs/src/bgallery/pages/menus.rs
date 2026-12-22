@@ -81,10 +81,9 @@ fn heading(bar: &MenuBar, i: usize, theme: &Theme) -> (i32, i32) {
 /// How far below its top a bar of `menus`, `w` wide, reaches with its tallest menu open,
 /// shadow included.
 fn open_reach(menus: fn() -> Vec<Menu>, w: i32, theme: &Theme) -> i32 {
-    let rim = libbui::widget::group::floating_rim(theme);
     (0..menus().len())
         .filter_map(|i| opened(Rect::new(0, 0, w, 0), menus, i, theme).open_panel())
-        .map(|p| p.y + p.h + rim)
+        .map(|p| libbui::widget::group::floating_reach(&p, theme).bottom())
         .max()
         .unwrap_or(0)
 }
