@@ -277,6 +277,11 @@ bin getsubids usr/bin 0755 0
 bin readprofile usr/bin 0755 0
 bin chcon usr/bin 0755 0
 bin runcon usr/bin 0755 0
+bin nameif usr/bin 0755 0
+bin ipmaddr usr/bin 0755 0
+bin arping usr/bin 0755 0
+bin wdctl usr/bin 0755 0
+bin rtcwake usr/bin 0755 0
 bin resize usr/bin 0755 0
 bin script usr/bin 0755 0
 bin scriptreplay usr/bin 0755 0
@@ -610,3 +615,4 @@ links usr/libexec/breenix/bu bu setleds kbdrate setvtrgb mapscrn resizecons sett
 links usr/libexec/breenix/bu bu choom pipesz waitpid accton sa lastcomm dump-acct ctrlaltdel
 links usr/libexec/breenix/bu bu chattr lsattr filefrag fstrim blkdiscard partx addpart delpart resizepart exch
 links usr/libexec/breenix/bu bu mkswap swaplabel getsubids readprofile chcon runcon
+links usr/libexec/breenix/bu bu nameif ipmaddr arping wdctl rtcwake

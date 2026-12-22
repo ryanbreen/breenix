@@ -456,6 +456,11 @@ sadf = { path = "../../sadf" }
 sar = { path = "../../sar" }
 sshd = { path = "../../sshd" }
 telnetd = { path = "../../telnetd" }
+wdctl = { path = "../../wdctl" }
+rtcwake = { path = "../../rtcwake" }
+nameif = { path = "../../nameif" }
+ipmaddr = { path = "../../ipmaddr" }
+arping = { path = "../../arping" }
 
 # The guest keeps these commands in bu as well as in standalone binaries.
 chvt = { path = "../../chvt" }

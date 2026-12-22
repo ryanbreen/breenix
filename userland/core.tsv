@@ -11,6 +11,7 @@ anacron
 ar
 arch
 arp
+arping
 attr
 awk
 b2sum
@@ -182,6 +183,7 @@ ip
 ipcalc
 ipcrm
 ipcs
+ipmaddr
 irqtop
 isosize
 join
@@ -252,6 +254,7 @@ mountpoint
 mpstat
 mv
 namei
+nameif
 nano
 nc
 netstat
@@ -323,6 +326,7 @@ rm
 rmdir
 rnano
 route
+rtcwake
 run-parts
 runcon
 runlevel
@@ -451,6 +455,7 @@ wall
 watch
 watchdog
 wc
+wdctl
 wget
 whereis
 which

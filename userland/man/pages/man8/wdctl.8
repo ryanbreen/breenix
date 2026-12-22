@@ -1,0 +1,80 @@
+.TH WDCTL 8 "December 2026" Breenix "Administration"
+.SH NAME
+wdctl \- show the status of a hardware watchdog
+.SH SYNOPSIS
+.B wdctl
+[options]
+[\fIdevice\fR ...]
+.SH DESCRIPTION
+Show each watchdog's identity, its timeouts, and a table of the flags it
+supports, with whether each is set now and whether it was set at boot.
+The default device is /dev/watchdog0, or else /dev/watchdog.
+.PP
+Opening a watchdog device starts it, and a machine whose watchdog nobody
+feeds resets. So this wdctl never opens the device. It finds the watchdog
+in sysfs, under /sys/dev/char by the device's number or under
+/sys/class/watchdog by its name, and reads the files there: identity,
+fw_version, options, status, bootstatus, timeout, timeleft, pretimeout,
+pretimeout_governor, and pretimeout_available_governors. A file the kernel
+does not publish leaves its line out. A device that sysfs knows but that is
+no watchdog shows an empty identity and fails as the watchdog request would,
+with ENOTTY.
+.SH OPTIONS
+.TP
+.BR \-f ", " \-\-flags " \fIlist\fR"
+Show only the flags in the comma-separated
+.IR list ,
+such as KEEPALIVEPING,MAGICCLOSE.
+.TP
+.BR \-F ", " \-\-noflags
+Leave out the flags table.
+.TP
+.BR \-I ", " \-\-noident
+Leave out the identity, the firmware version, and the governors.
+.TP
+.BR \-n ", " \-\-noheadings
+Leave out the table's headings.
+.TP
+.BR \-O ", " \-\-oneline
+Show everything about a device on one line, as NAME="value" pairs.
+.TP
+.BR \-o ", " \-\-output " \fIlist\fR"
+The table's columns: FLAG, DESCRIPTION, STATUS, BOOT-STATUS, and DEVICE.
+The list replaces the default columns. A list starting with + is refused
+as an unknown column (status 1), as the reference refuses it.
+.TP
+.BR \-r ", " \-\-raw
+Separate the table's columns with single spaces.
+.TP
+.BR \-T ", " \-\-notimeouts
+Leave out the timeouts.
+.TP
+.BR \-x ", " \-\-flags\-only
+Show only the flags table, as \-I \-T do.
+.TP
+.BR \-g ", " \-\-setpregovernor " \fIname\fR"
+Choose the pre-timeout governor, by writing its name to the watchdog's
+pretimeout_governor file, before showing the status. When the governor
+cannot be set, on a watchdog or on a device that is none, wdctl exits
+with 1.
+.TP
+.BR \-s ", " \-\-settimeout " \fIseconds\fR"
+.TQ
+.BR \-p ", " \-\-setpretimeout " \fIseconds\fR"
+Refused: setting a timeout needs the device open, and opening it starts
+the watchdog. The status is still shown, and wdctl exits with 1.
+.TP
+.BR \-h ", " \-\-help
+Show the help and exit.
+.TP
+.BR \-V ", " \-\-version
+Show the version and exit.
+.SH EXIT STATUS
+0 when every device is shown, and 1 when a device cannot be found, a
+setting is refused or fails, or an option is wrong.
+.SH EXAMPLE
+.EX
+wdctl -x /dev/watchdog0
+.EE
+.SH SEE ALSO
+watchdog(4), sysfs(5)

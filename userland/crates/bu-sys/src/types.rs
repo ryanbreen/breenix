@@ -179,6 +179,10 @@ impl OpenFlags {
     pub const DIRECTORY: u32 = os::fs::O_DIRECTORY;
     pub const NOFOLLOW: u32 = os::fs::O_NOFOLLOW;
     pub const NONBLOCK: u32 = os::fs::O_NONBLOCK;
+    /// open(2) O_PATH: resolve the path and hold the file it names without
+    /// opening the file itself, so a device's driver is not asked to open.
+    #[cfg(any(target_os = "linux", target_os = "breenix"))]
+    pub const PATH: u32 = os::fs::O_PATH;
     /// Without O_CREAT, open(2) gives O_EXCL a meaning only for block
     /// devices: refuse the open while the device is in use (mounted).
     pub const EXCL: u32 = os::fs::O_EXCL;

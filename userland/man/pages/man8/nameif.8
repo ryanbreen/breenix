@@ -1,0 +1,50 @@
+.TH NAMEIF 8 "December 2026" Breenix "Administration"
+.SH NAME
+nameif \- name network interfaces after their hardware addresses
+.SH SYNOPSIS
+.B nameif
+.RB [ \-c
+.IR file ]
+.RB [ \-s ]
+[\fIname\fR \fImac\fR] ...
+.SH DESCRIPTION
+Give each network interface whose hardware address is
+.I mac
+the name
+.IR name .
+The pairs come from the operands and from a configuration file. The file
+is /etc/mactab when there are no operands and no \-c. A file that \-c
+names is always read, operands or not, and must open. Each line of the
+file holds a name and an address; # starts a comment, and blank lines are
+skipped. When several pairs give one address, the last one wins.
+.PP
+nameif lists the interfaces in /proc/net/dev, reads each one's address
+with SIOCGIFHWADDR, and renames a match with SIOCSIFNAME (netdevice(7)).
+Renaming needs CAP_NET_ADMIN, and the kernel renames only an interface
+that is down. nameif stops at the first rename that fails. Otherwise it
+reports each pair that matched no interface, and exits with 1 if any did.
+.PP
+The diagnostics carry no program name.
+.SH OPTIONS
+.TP
+.BI \-c " file"
+Read the pairs from
+.IR file .
+.TP
+.B \-s
+Report errors through syslog(3) rather than on standard error.
+.TP
+.B \-\-help
+Print the usage on standard output and exit with 0.
+.TP
+.B \-\-version
+Print the version and exit with 0.
+.SH EXIT STATUS
+0 when every pair is applied, and 1 on an error. A usage mistake prints the
+usage and exits with 0.
+.SH EXAMPLE
+.EX
+nameif lan0 02:00:00:00:00:01
+.EE
+.SH SEE ALSO
+ifconfig(8), ip(8), netdevice(7)
