@@ -95,6 +95,12 @@ impl TcpMtuQuote {
         })
     }
 
+    /// The path MTU a connection that accepts this report sizes for: the
+    /// next hop's, kept at or above `MIN_TCP_PATH_MTU`.
+    fn accepted_mtu(&self) -> u16 {
+        self.next_hop_mtu.max(MIN_TCP_PATH_MTU)
+    }
+
     /// Accept a reduction only for a segment's data still in flight.
     pub(crate) fn smaller_mss(
         &self,
@@ -104,7 +110,7 @@ impl TcpMtuQuote {
     ) -> Option<u16> {
         let offset = self.sequence.wrapping_sub(first_unacked) as usize;
         let quoted_data = self.packet_len.checked_sub(TCP_IPV4_HEADERS)?;
-        let candidate = self.next_hop_mtu.max(MIN_TCP_PATH_MTU) - TCP_IPV4_HEADERS;
+        let candidate = self.accepted_mtu() - TCP_IPV4_HEADERS;
         if offset < outstanding
             && usize::from(quoted_data) <= outstanding - offset
             && quoted_data <= current_mss
@@ -341,7 +347,11 @@ pub fn handle_icmp(ip: &Ipv4Packet, icmp: &IcmpPacket) -> Handled {
     if let Some(quote) = &quote {
         let unreachable = icmp.icmp_type == ICMP_DEST_UNREACHABLE;
         if let Some(mtu) = TcpMtuQuote::parse(icmp, ip.dst_ip).filter(|_| unreachable) {
-            super::tcp::handle_path_mtu(mtu);
+            // A reduction the connection accepted is the path's estimate too,
+            // which IP_MTU reads; one it refused is not trusted.
+            if super::tcp::handle_path_mtu(mtu) {
+                super::learn_path_mtu(mtu.dst, mtu.packet_len, mtu.accepted_mtu());
+            }
         } else if quote.protocol == PROTOCOL_ICMP {
             watchers.report(ip, quote);
         } else if super::udp::udp_icmp_error(ip, quote) == Handled::Retry {

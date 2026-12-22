@@ -368,3 +368,23 @@ fn queued_errors_are_bounded_and_go_with_the_option() {
     opts::setsockopt(&sk, IPPROTO_IP, IP_RECVERR, &0i32.to_ne_bytes()).unwrap();
     assert_eq!(recv(&sk, 600, MSG_ERRQUEUE).0, Err(errno::EAGAIN));
 }
+
+/// A Datagram Too Big report about a TCP segment, once the connection accepts
+/// it, lowers the path MTU IP_MTU reads (IP_MTU(2const)) though this check
+/// sends no UDP datagram to that destination; after a report the connection
+/// refuses, the path MTU stays the link's 1500. The destinations are this
+/// check's own, so other checks' estimates stay as they were.
+#[test]
+fn an_accepted_tcp_report_sets_the_path_mtu() {
+    let _serial = serial();
+    let accepts = &net::tcp::ACCEPTS_MTU;
+    for (dst, accepted, mtu) in [([198, 51, 100, 7], false, 1500), ([198, 51, 100, 8], true, 1400)] {
+        accepts.store(accepted, core::sync::atomic::Ordering::Relaxed);
+        // A full-sized segment with Don't Fragment, as TCP sends; the router
+        // returns its IP header and first 8 bytes (RFC 792).
+        let segment = Ipv4Packet::try_build(HOST, dst, net::ipv4::PROTOCOL_TCP, 64, &[0; 1480]).unwrap();
+        arrive(ROUTER, HOST, PROTOCOL_ICMP, &message(3, 4, 0, 1400, &segment[..28]));
+        assert_eq!(net::path_mtu(dst, net::pmtu::WANT), mtu, "accepted: {accepted}");
+    }
+    accepts.store(false, core::sync::atomic::Ordering::Relaxed);
+}

@@ -65,8 +65,10 @@ pub mod tcp {
         unreachable!("wire tests never deliver TCP")
     }
 
-    pub(crate) fn handle_path_mtu(quote: TcpMtuQuote) {
+    /// Records the report; no connection here accepts it.
+    pub(crate) fn handle_path_mtu(quote: TcpMtuQuote) -> bool {
         MTU_QUOTE.set(Some(quote));
+        false
     }
 }
 pub mod udp {

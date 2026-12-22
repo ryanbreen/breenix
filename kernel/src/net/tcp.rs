@@ -3338,7 +3338,9 @@ pub fn tcp_set_listener_owner(id: ListenerId, owner: Weak<Socket>) {
 }
 
 /// Resegment outstanding data when an ICMP report confirms a smaller path MTU.
-pub(crate) fn handle_path_mtu(quote: TcpMtuQuote) {
+/// True when a connection accepted the reduction, so the caller records it as
+/// the path's estimate.
+pub(crate) fn handle_path_mtu(quote: TcpMtuQuote) -> bool {
     let id = ConnectionId {
         local_ip: quote.src,
         local_port: quote.src_port,
@@ -3347,16 +3349,17 @@ pub(crate) fn handle_path_mtu(quote: TcpMtuQuote) {
     };
     with_tcp_connections(|connections| {
         let Some(conn) = connections.get_mut(&id) else {
-            return;
+            return false;
         };
         let sent = conn.send_max.wrapping_sub(conn.send_unack) as usize;
         let outstanding = conn.tx_buffer.len().min(sent);
         let Some(mss) = quote.smaller_mss(conn.mss, conn.send_unack, outstanding) else {
-            return;
+            return false;
         };
 
         conn.resegment(mss);
-    });
+        true
+    })
 }
 
 /// Cut what connections send to fit an interface whose MTU is now `mtu`.

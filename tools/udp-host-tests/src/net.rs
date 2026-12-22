@@ -80,8 +80,12 @@ pub mod tcp {
         unreachable!()
     }
 
-    pub(crate) fn handle_path_mtu(_: super::icmp::TcpMtuQuote) {
-        unreachable!("UDP tests never receive TCP path MTU reports")
+    /// Whether the connection a TCP report quotes accepts its reduction (the
+    /// kernel's checks the quoted data is in flight; tcp-host-tests cover it).
+    pub static ACCEPTS_MTU: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+    pub(crate) fn handle_path_mtu(_: super::icmp::TcpMtuQuote) -> bool {
+        ACCEPTS_MTU.load(core::sync::atomic::Ordering::Relaxed)
     }
 }
 /// No DHCP exchange runs here. The kernel's client claims a datagram only while
