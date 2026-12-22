@@ -10,7 +10,9 @@ use super::{
     O_WRONLY,
 };
 use breenix_suite::suite::CaseResult;
-use libbreenix::syscall::nr;
+// The users suite's own per-architecture table, and libbreenix's for shmget.
+use super::nr;
+use libbreenix::syscall::nr::SHMGET;
 
 const ENOENT: i64 = 2;
 const ENOMEM: i64 = 12;
@@ -226,7 +228,7 @@ pub(super) fn hugepages() -> CaseResult {
         want(read(&format!("{size}/nr_hugepages"))? == "0\n", "the pool is still empty")?;
         let map = sc(nr::MMAP, &[0, HUGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_HUGETLB, u64::MAX, 0]);
         refused("mmap MAP_HUGETLB", map, ENOMEM)?;
-        let segment = sc(nr::SHMGET, &[IPC_PRIVATE, HUGE, IPC_CREAT | SHM_HUGETLB | 0o600]);
+        let segment = sc(SHMGET, &[IPC_PRIVATE, HUGE, IPC_CREAT | SHM_HUGETLB | 0o600]);
         refused("shmget SHM_HUGETLB", segment, ENOMEM)
     })
 }
