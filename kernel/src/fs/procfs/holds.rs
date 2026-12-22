@@ -297,6 +297,8 @@ pub(super) fn read(pid: u64, h: Hold) -> Result<Vec<u8>, u64> {
                 data.div_ceil(4096)
             ))
         }
+        // proc_pid_personality(5): the execution domain, in hexadecimal.
+        Hold::Personality => inspect(pid, |p| rendered(format_args!("{:08x}\n", p.persona))),
         Hold::Comm | Hold::Limits => {
             let limits = {
                 let guard = crate::process::manager();

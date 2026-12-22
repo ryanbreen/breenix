@@ -799,6 +799,9 @@ name = "log_capture_masked_structure"
 name = "log_notice"
 
 [[test]]
+name = "login_tag_structure"
+
+[[test]]
 name = "loopback_pump_structure"
 
 [[test]]

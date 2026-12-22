@@ -1,0 +1,360 @@
+//! Process and scheduling interface cases for the users suite: the execution
+//! domain (personality(2)), sched_setattr(2) and sched_getattr(2), the core
+//! scheduling stub (prctl(2) PR_SCHED_CORE), and Breenix's login-session tag
+//! (`docs/users/login.md`). Numbers and constants are the rust-lang libc
+//! crate's; where the crate lacks one, the comment names the man page or the
+//! published header that gives it.
+use super::{as_account, close, ok, open, refused, sc, wait, want, Checked, A, EACCES, EPERM, ESRCH, SIGKILL};
+use breenix_suite::suite::CaseResult;
+use libbreenix::process::{self, ForkResult, PR_GET_LOGIN_TAG, PR_KILL_LOGIN_TAG, PR_SET_LOGIN_TAG};
+use libbreenix::syscall::nr;
+use std::ffi::CString;
+use std::time::{Duration, Instant};
+
+const ECHILD: i64 = 10;
+const EINVAL: i64 = 22;
+const E2BIG: i64 = 7;
+const EOPNOTSUPP: i64 = 95;
+const O_RDONLY: u64 = 0;
+const WNOHANG: u64 = 1;
+
+/// personality(2): the query value, the flags this kernel honours, and three
+/// it refuses (sys/personality.h in the libc crate). PER_LINUX32 is the
+/// published <linux/personality.h> value; the libc crate lacks it.
+const QUERY: u64 = 0xffff_ffff;
+const UNAME26: u64 = 0x0002_0000;
+const ADDR_NO_RANDOMIZE: u64 = 0x0004_0000;
+const READ_IMPLIES_EXEC: u64 = 0x0040_0000;
+const MMAP_PAGE_ZERO: u64 = 0x0010_0000;
+const PER_BSD: u64 = 6;
+const PER_LINUX32: u64 = 8;
+
+/// sched(7) policies and sched_setattr(2)'s flags and sizes. VER0 is the
+/// man page's SCHED_ATTR_SIZE_VER0; 56 is the size of the struct it gives.
+const SCHED_OTHER: u32 = 0;
+const SCHED_FIFO: u32 = 1;
+const SCHED_BATCH: u32 = 3;
+const SCHED_FLAG_RESET_ON_FORK: u64 = 0x01;
+const SCHED_FLAG_KEEP_ALL: u64 = 0x18;
+const SCHED_FLAG_UTIL_CLAMP_MIN: u64 = 0x20;
+const SCHED_FLAG_UTIL_CLAMP_MAX: u64 = 0x40;
+const VER0: u32 = 48;
+const SIZE: usize = 56;
+
+/// prctl(2) PR_SCHED_CORE and its GET and CREATE commands (libc crate).
+const PR_SCHED_CORE: u64 = 62;
+const PR_SCHED_CORE_GET: u64 = 0;
+const PR_SCHED_CORE_CREATE: u64 = 1;
+
+fn personality(value: u64) -> i64 { sc(nr::PERSONALITY, &[value]) }
+
+/// uname(2)'s release and machine fields (struct utsname: six 65-byte fields).
+fn uname() -> Result<(String, String), String> {
+    let mut buf = [0u8; 6 * 65];
+    ok("uname", sc(nr::UNAME, &[buf.as_mut_ptr() as u64]))?;
+    let field = |i: usize| {
+        let f = &buf[i * 65..(i + 1) * 65];
+        let end = f.iter().position(|&b| b == 0).unwrap_or(65);
+        String::from_utf8_lossy(&f[..end]).into_owned()
+    };
+    Ok((field(2), field(4)))
+}
+
+fn read_text(path: &str) -> Result<String, String> {
+    std::fs::read_to_string(path).map_err(|e| format!("reading {path}: {e}"))
+}
+
+/// Run `/bin/cat path` in a forked child with its standard output on a pipe,
+/// and return what it printed: the file as a process that went through exec
+/// sees it.
+fn cat_after_exec(path: &str) -> Result<String, String> {
+    let (r, w) = libbreenix::io::pipe().map_err(|e| format!("pipe: {e}"))?;
+    match process::fork().map_err(|e| format!("fork: {e}"))? {
+        ForkResult::Child => {
+            let _ = libbreenix::io::close(r);
+            sc(nr::DUP3, &[w.raw(), 1, 0]);
+            let prog = CString::new("/bin/cat").expect("no NUL");
+            let arg = CString::new(path).expect("no NUL");
+            let argv = [prog.as_ptr(), arg.as_ptr(), core::ptr::null()];
+            let envp: [*const i8; 1] = [core::ptr::null()];
+            sc(nr::EXECVE, &[prog.as_ptr() as u64, argv.as_ptr() as u64, envp.as_ptr() as u64]);
+            process::exit(127)
+        }
+        ForkResult::Parent(child) => {
+            let _ = libbreenix::io::close(w);
+            let mut out = Vec::new();
+            let mut buf = [0u8; 512];
+            while let Ok(n) = libbreenix::io::read(r, &mut buf) {
+                if n == 0 { break; }
+                out.extend_from_slice(&buf[..n]);
+            }
+            let _ = libbreenix::io::close(r);
+            let status = wait(child.raw() as i32)?;
+            want(status == 0, format!("/bin/cat {path} ended with status {status:#x}"))?;
+            Ok(String::from_utf8_lossy(&out).into_owned())
+        }
+    }
+}
+
+/// Fork a child that runs `f`; passes when it exits 0. `f` reports a failed
+/// step as its exit code, since the child has no other way back.
+fn in_child(what: &str, f: impl FnOnce() -> i32) -> Checked {
+    match process::fork().map_err(|e| format!("fork: {e}"))? {
+        ForkResult::Child => process::exit(f()),
+        ForkResult::Parent(child) => {
+            let status = wait(child.raw() as i32)?;
+            want(status == 0, format!("{what}: the child failed at step {} (status {status:#x})", (status >> 8) & 0xff))
+        }
+    }
+}
+
+/// "M.x rest" as UNAME26 reports it: "2.6.(40+x)rest" (personality(2)).
+fn uname26(release: &str) -> Option<String> {
+    let (_, after) = release.split_once('.')?;
+    let digits = after.bytes().take_while(u8::is_ascii_digit).count();
+    let minor: u32 = after[..digits].parse().ok()?;
+    Some(format!("2.6.{}{}", 40 + minor, &after[digits..]))
+}
+
+/// personality(2): the query, the flags it honours and refuses, its reach
+/// into uname(2), fork, exec and /proc/<pid>/personality, and PER_LINUX32
+/// where a 32-bit domain exists.
+pub(super) fn personality_case() -> CaseResult {
+    as_account(None, || {
+        want(personality(QUERY) == 0, format!("the first query gave {:#x}, not PER_LINUX", personality(QUERY)))?;
+        refused("personality(READ_IMPLIES_EXEC)", personality(READ_IMPLIES_EXEC), EINVAL)?;
+        refused("personality(MMAP_PAGE_ZERO)", personality(MMAP_PAGE_ZERO), EINVAL)?;
+        refused("personality(PER_BSD)", personality(PER_BSD), EINVAL)?;
+        want(personality(QUERY) == 0, "a refused personality changed the domain")?;
+        let (release, machine) = uname()?;
+        let set = UNAME26 | ADDR_NO_RANDOMIZE;
+        want(personality(set) == 0, "setting UNAME26|ADDR_NO_RANDOMIZE did not return the previous 0")?;
+        want(personality(QUERY) == set as i64, format!("the query after the set gave {:#x}", personality(QUERY)))?;
+        let shown = read_text("/proc/self/personality")?;
+        want(shown == "00060000\n", format!("/proc/self/personality read {shown:?}"))?;
+        let (r26, m26) = uname()?;
+        if let Some(expected) = uname26(&release) {
+            want(r26 == expected, format!("UNAME26 release {r26:?}, expected {expected:?} from {release:?}"))?;
+        } else {
+            want(r26 == release, format!("release {release:?} has no numeric minor, yet UNAME26 changed it to {r26:?}"))?;
+        }
+        want(m26 == machine, "UNAME26 changed the machine field")?;
+        in_child("the fork child's personality", || if personality(QUERY) == set as i64 { 0 } else { 1 })?;
+        let after_exec = cat_after_exec("/proc/self/personality")?;
+        want(after_exec == "00060000\n", format!("after exec /proc/self/personality read {after_exec:?}"))?;
+        if cfg!(target_arch = "x86_64") {
+            want(personality(PER_LINUX32) == set as i64, "PER_LINUX32 did not return the previous persona")?;
+            let (_, m32) = uname()?;
+            want(m32 == "i686", format!("under PER_LINUX32 the machine is {m32:?}"))?;
+        } else {
+            refused("personality(PER_LINUX32) without a 32-bit domain", personality(PER_LINUX32), EINVAL)?;
+        }
+        want(personality(0) >= 0, "restoring PER_LINUX failed")?;
+        want(personality(QUERY) == 0 && uname()? == (release.clone(), machine.clone()), "PER_LINUX did not restore uname")?;
+        Ok(())
+    })?;
+    as_account(Some(A), || {
+        let fd = open("/proc/1/personality", O_RDONLY, 0);
+        close(fd);
+        refused("opening init's /proc/1/personality as a user", fd.min(0), EACCES)?;
+        want(read_text("/proc/self/personality")? == "00000000\n", "a user's own /proc/self/personality")
+    })
+}
+
+/// A sched_attr buffer with room past the 56 bytes the kernel knows.
+struct Attr([u8; 72]);
+
+impl Attr {
+    fn new(size: u32, policy: u32, flags: u64, nice: i32, priority: u32) -> Self {
+        let mut b = [0u8; 72];
+        b[0..4].copy_from_slice(&size.to_ne_bytes());
+        b[4..8].copy_from_slice(&policy.to_ne_bytes());
+        b[8..16].copy_from_slice(&flags.to_ne_bytes());
+        b[16..20].copy_from_slice(&nice.to_ne_bytes());
+        b[20..24].copy_from_slice(&priority.to_ne_bytes());
+        Attr(b)
+    }
+    fn u32_at(&self, at: usize) -> u32 { u32::from_ne_bytes(self.0[at..at + 4].try_into().expect("four bytes")) }
+    fn size(&self) -> u32 { self.u32_at(0) }
+    fn policy(&self) -> u32 { self.u32_at(4) }
+    fn flags(&self) -> u64 { u64::from_ne_bytes(self.0[8..16].try_into().expect("eight bytes")) }
+    fn nice(&self) -> i32 { self.u32_at(16) as i32 }
+    fn priority(&self) -> u32 { self.u32_at(20) }
+    fn util(&self) -> (u32, u32) { (self.u32_at(48), self.u32_at(52)) }
+    fn set(&mut self, pid: i32, flags: u64) -> i64 { sc(nr::SCHED_SETATTR, &[pid as i64 as u64, self.0.as_mut_ptr() as u64, flags]) }
+}
+
+fn getattr(pid: i32, size: u32, flags: u64) -> Result<Attr, i64> {
+    let mut a = Attr([0xaa; 72]);
+    let ret = sc(nr::SCHED_GETATTR, &[pid as i64 as u64, a.0.as_mut_ptr() as u64, size as u64, flags]);
+    if ret < 0 { Err(ret) } else { Ok(a) }
+}
+
+fn own() -> Result<Attr, String> { getattr(0, SIZE as u32, 0).map_err(|e| format!("sched_getattr failed with {e}")) }
+
+/// sched_setattr(2) and sched_getattr(2): the layout, the size handshake,
+/// SCHED_BATCH with a nice value, SCHED_FIFO, RESET_ON_FORK, and the errors.
+pub(super) fn sched_attr() -> CaseResult {
+    as_account(None, || {
+        let start = own()?;
+        want(start.size() == SIZE as u32 && start.policy() == SCHED_OTHER, format!("getattr reported size {} policy {}", start.size(), start.policy()))?;
+        want(start.util() == (0, 1024), format!("getattr reported clamps {:?}, not the whole range", start.util()))?;
+        want(start.0[SIZE..].iter().all(|&b| b == 0xaa), "getattr wrote past the 56 bytes it was given")?;
+        let short = getattr(0, VER0, 0).map_err(|e| format!("getattr of 48 bytes failed with {e}"))?;
+        want(short.0[VER0 as usize..].iter().all(|&b| b == 0xaa), "getattr of 48 bytes wrote past them")?;
+        refused("getattr of 47 bytes", getattr(0, VER0 - 1, 0).err().unwrap_or(0), EINVAL)?;
+        refused("getattr with flags", getattr(0, SIZE as u32, 1).err().unwrap_or(0), EINVAL)?;
+        refused("getattr of no process", getattr(0x7fff_fff0, SIZE as u32, 0).err().unwrap_or(0), ESRCH)?;
+
+        ok("setattr SCHED_BATCH nice 5", Attr::new(VER0, SCHED_BATCH, 0, 5, 0).set(0, 0))?;
+        let batch = own()?;
+        want(batch.policy() == SCHED_BATCH && batch.nice() == 5, format!("after the set: policy {} nice {}", batch.policy(), batch.nice()))?;
+        want(sc(nr::SCHED_GETSCHEDULER, &[0]) == SCHED_BATCH as i64, "sched_getscheduler disagrees with getattr")?;
+
+        let mut big = Attr::new(64, SCHED_OTHER, 0, 0, 0);
+        ok("setattr of 64 bytes with a zero tail", big.set(0, 0))?;
+        big.0[60] = 1;
+        refused("setattr of 64 bytes with a nonzero tail", big.set(0, 0), E2BIG)?;
+        want(big.size() == SIZE as u32, format!("the E2BIG refusal wrote size {}, not 56", big.size()))?;
+        refused("setattr of 40 bytes", Attr::new(40, SCHED_OTHER, 0, 0, 0).set(0, 0), EINVAL)?;
+        refused("setattr with a flags argument", Attr::new(VER0, SCHED_OTHER, 0, 0, 0).set(0, 1), EINVAL)?;
+        refused("setattr of policy 6", Attr::new(VER0, 6, 0, 0, 0).set(0, 0), EINVAL)?;
+        refused("setattr SCHED_FIFO priority 0", Attr::new(VER0, SCHED_FIFO, 0, 0, 0).set(0, 0), EINVAL)?;
+        refused("setattr of no process", Attr::new(VER0, SCHED_OTHER, 0, 0, 0).set(0x7fff_fff0, 0), ESRCH)?;
+
+        ok("setattr SCHED_FIFO priority 10", Attr::new(VER0, SCHED_FIFO, 0, 0, 10).set(0, 0))?;
+        let fifo = own()?;
+        ok("setattr SCHED_OTHER with RESET_ON_FORK", Attr::new(VER0, SCHED_OTHER, SCHED_FLAG_RESET_ON_FORK, 0, 0).set(0, 0))?;
+        want(fifo.policy() == SCHED_FIFO && fifo.priority() == 10, format!("after FIFO: policy {} priority {}", fifo.policy(), fifo.priority()))?;
+        let reset = own()?;
+        want(reset.policy() == SCHED_OTHER && reset.flags() == SCHED_FLAG_RESET_ON_FORK, format!("RESET_ON_FORK read back as policy {} flags {:#x}", reset.policy(), reset.flags()))?;
+        Ok(())
+    })?;
+    as_account(Some(A), || {
+        ok("a user raising its own nice to 10", Attr::new(VER0, SCHED_OTHER, 0, 10, 0).set(0, 0))?;
+        refused("a user lowering its nice to 5", Attr::new(VER0, SCHED_OTHER, 0, 5, 0).set(0, 0), EPERM)?;
+        want(own()?.nice() == 10, "the refused lowering changed the nice value")?;
+        refused("a user changing init's policy", Attr::new(VER0, SCHED_BATCH, 0, 0, 0).set(1, 0), EPERM)
+    })
+}
+
+/// Utilization clamps are refused with EOPNOTSUPP, with or without the KEEP
+/// flags, and leave the thread as it was.
+pub(super) fn sched_clamp() -> CaseResult {
+    as_account(None, || {
+        let before = own()?;
+        refused("UTIL_CLAMP_MIN", Attr::new(VER0, SCHED_OTHER, SCHED_FLAG_UTIL_CLAMP_MIN, 0, 0).set(0, 0), EOPNOTSUPP)?;
+        let both = SCHED_FLAG_KEEP_ALL | SCHED_FLAG_UTIL_CLAMP_MIN | SCHED_FLAG_UTIL_CLAMP_MAX;
+        refused("KEEP_ALL with both clamps", Attr::new(VER0, SCHED_BATCH, both, 3, 0).set(0, 0), EOPNOTSUPP)?;
+        let after = own()?;
+        want(after.policy() == before.policy() && after.nice() == before.nice() && after.util() == (0, 1024), "a refused clamp changed the thread")
+    })
+}
+
+/// PR_SCHED_CORE is a stub: each command is refused with EINVAL, prctl(2)'s
+/// error for an option this system does not support.
+pub(super) fn sched_core() -> CaseResult {
+    as_account(None, || {
+        let mut cookie = 0u64;
+        refused("PR_SCHED_CORE_GET", sc(nr::PRCTL, &[PR_SCHED_CORE, PR_SCHED_CORE_GET, 0, 0, &mut cookie as *mut u64 as u64]), EINVAL)?;
+        refused("PR_SCHED_CORE_CREATE", sc(nr::PRCTL, &[PR_SCHED_CORE, PR_SCHED_CORE_CREATE, 0, 0, 0]), EINVAL)
+    })
+}
+
+fn get_tag() -> Result<u64, i64> {
+    let mut tag = 0u64;
+    let ret = sc(nr::PRCTL, &[PR_GET_LOGIN_TAG, &mut tag as *mut u64 as u64]);
+    if ret < 0 { Err(ret) } else { Ok(tag) }
+}
+fn set_tag(tag: u64) -> i64 { sc(nr::PRCTL, &[PR_SET_LOGIN_TAG, tag]) }
+fn kill_tag(tag: u64, sig: i32) -> i64 { sc(nr::PRCTL, &[PR_KILL_LOGIN_TAG, tag, sig as u64]) }
+
+/// The LoginTag line of a /proc/<pid>/status text.
+fn status_tag(status: &str) -> Option<u64> {
+    status.lines().find_map(|l| l.strip_prefix("LoginTag:")).and_then(|v| v.trim().parse().ok())
+}
+
+const TAG: u64 = u64::from_be_bytes(*b"suitetag");
+const CHAIN_TAG: u64 = u64::from_be_bytes(*b"suitechn");
+
+/// The login-session tag: root sets it, each way a process starts keeps it,
+/// setsid and a change of user do not drop it, and only root may set it or
+/// signal by it.
+pub(super) fn login_tag() -> CaseResult {
+    as_account(None, || {
+        ok("setting the tag", set_tag(TAG))?;
+        want(get_tag() == Ok(TAG), "the tag read back differently")?;
+        want(status_tag(&read_text("/proc/self/status")?) == Some(TAG), "/proc/self/status does not show the tag")?;
+        want(kill_tag(TAG, 0) == 0, "signal 0 to the caller's own tag was refused")?;
+        refused("signal 0 to an unused tag", kill_tag(CHAIN_TAG, 0), ESRCH)?;
+        refused("signalling tag 0", kill_tag(0, 0), EINVAL)?;
+        refused("signal 99 to a tag", kill_tag(TAG, 99), EINVAL)?;
+        in_child("setsid and a change of user", || {
+            if sc(nr::SETSID, &[]) < 0 { return 1; }
+            if get_tag() != Ok(TAG) { return 2; }
+            if super::become_account(A).is_err() { return 3; }
+            if get_tag() != Ok(TAG) { return 4; }
+            if set_tag(1) != -EPERM { return 5; }
+            if kill_tag(TAG, 0) != -EPERM { return 6; }
+            if get_tag() != Ok(TAG) { return 7; }
+            0
+        })?;
+        let exec_status = cat_after_exec("/proc/self/status")?;
+        want(status_tag(&exec_status) == Some(TAG), "a process that went through exec lost the tag")?;
+        let prog = b"/bin/sleep\0";
+        let argv = [b"sleep\0".as_ptr(), b"10\0".as_ptr(), core::ptr::null()];
+        let spawned = process::spawnv(prog, argv.as_ptr()).map_err(|e| format!("spawn /bin/sleep: {e}"))?.raw() as i32;
+        let shown = read_text(&format!("/proc/{spawned}/status"));
+        sc(nr::KILL, &[spawned as u64, SIGKILL as u64]);
+        wait(spawned)?;
+        want(status_tag(&shown?) == Some(TAG), "a spawned process does not hold the tag")?;
+        ok("clearing the tag", set_tag(0))?;
+        want(get_tag() == Ok(0), "the tag did not clear")
+    })
+}
+
+/// One PR_KILL_LOGIN_TAG ends a fork chain racing to outrun it: each
+/// generation forks its successor and exits, and the walk still reaches the
+/// last of them (docs/users/login.md).
+pub(super) fn login_tag_chain() -> CaseResult {
+    as_account(None, || {
+        process::set_child_subreaper(true).map_err(|e| format!("subreaper: {e}"))?;
+        want(get_tag() != Ok(CHAIN_TAG), "the case process already holds the chain tag")?;
+        let leader = match process::fork().map_err(|e| format!("fork: {e}"))? {
+            ForkResult::Child => {
+                if set_tag(CHAIN_TAG) < 0 { process::exit(2) }
+                for _ in 0..1_000_000u32 {
+                    match process::fork() {
+                        Ok(ForkResult::Child) => continue,
+                        Ok(ForkResult::Parent(_)) => process::exit(0),
+                        Err(_) => {}
+                    }
+                }
+                process::exit(3)
+            }
+            ForkResult::Parent(child) => child.raw() as i32,
+        };
+        std::thread::sleep(Duration::from_millis(50));
+        let sent = kill_tag(CHAIN_TAG, SIGKILL);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut reaped = 0u32;
+        let mut leftover = 0;
+        loop {
+            let r = sc(nr::WAIT4, &[u64::MAX, 0, WNOHANG, 0]);
+            if r == -ECHILD { break; }
+            if r > 0 { reaped += 1; continue; }
+            if Instant::now() > deadline {
+                leftover = 1;
+                while sc(nr::WAIT4, &[u64::MAX, 0, WNOHANG, 0]) != -ECHILD {
+                    kill_tag(CHAIN_TAG, SIGKILL);
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        want(sent == 0, format!("PR_KILL_LOGIN_TAG returned {sent}"))?;
+        want(leftover == 0, format!("one SIGKILL by tag left the chain running after 5 s (leader {leader}, {reaped} reaped)"))?;
+        refused("signal 0 to the ended chain's tag", kill_tag(CHAIN_TAG, 0), ESRCH)
+    })
+}

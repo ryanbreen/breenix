@@ -189,6 +189,8 @@ fn main() {
     let seat = seat::Seat::open().unwrap_or_else(|e| fail(e));
     // Whatever an earlier bdm's session still held is revoked here.
     seat.assign("greeter", greeter.uid, greeter.gid).unwrap_or_else(|e| fail(e));
+    // Then whatever of that session still runs ends.
+    session::end_stale();
     if let Err(why) = seat::clear(seat::BWM_DIR) {
         println!("[bdm] {why}");
     }

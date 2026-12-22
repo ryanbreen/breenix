@@ -345,6 +345,30 @@
           "title": "/proc/<pid>/oom_score_adj reads and writes -1000 to 1000, is inherited by fork, and keeps a user above the floor root set (EACCES)"
         },
         {
+          "id": "personality",
+          "title": "personality sets PER_LINUX with the flags it honours and refuses the rest (EINVAL), and fork, exec, uname, and /proc/<pid>/personality follow it"
+        },
+        {
+          "id": "sched-attr",
+          "title": "sched_setattr and sched_getattr agree on the 48- and 56-byte layouts, refuse a short or nonzero-tailed struct (EINVAL, E2BIG), and keep a user from lowering its nice value (EPERM)"
+        },
+        {
+          "id": "sched-clamp",
+          "title": "Utilization clamps are refused (EOPNOTSUPP) and change nothing"
+        },
+        {
+          "id": "sched-core",
+          "title": "PR_SCHED_CORE is not supported (EINVAL)"
+        },
+        {
+          "id": "login-tag",
+          "title": "Root sets the login-session tag, fork, spawn, exec, setsid, and a change of user keep it, and a user may not set or signal by it (EPERM)"
+        },
+        {
+          "id": "login-tag-chain",
+          "title": "One SIGKILL by login-session tag ends a fork chain racing to outrun it"
+        },
+        {
           "id": "proc-fd-other",
           "title": "Refuse descriptor and private process access across users"
         },

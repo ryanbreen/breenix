@@ -687,9 +687,9 @@ pub fn task_inode(tid: u64, slot: u64) -> u64 {
 }
 
 /// The names in a process directory, in listing order.
-pub const PID_DIR_ENTRIES: [&str; 18] = [
+pub const PID_DIR_ENTRIES: [&str; 19] = [
     "status", "stat", "cmdline", "exe", "task", "fd", "fdinfo", "cwd", "root", "environ", "comm", "limits",
-    "statm", "io", "maps", "smaps", "mountinfo", "oom_score_adj",
+    "statm", "io", "maps", "smaps", "mountinfo", "oom_score_adj", "personality",
 ];
 
 /// A procfs entry node
@@ -2380,10 +2380,13 @@ fn generate_pid_status(pid: u64, tid: Option<u64>) -> Result<String, i32> {
     fields.append_fmt(format_args!(
         "Tgid:\t{group}\nThreads:\t{threads}\nGroups:\t{}\nVmPeak:\t{} kB\nVmHWM:\t{} kB\n\
          SigPnd:\t{:016x}\nShdPnd:\t{:016x}\nSigBlk:\t{:016x}\nSigIgn:\t{ignored:016x}\nSigCgt:\t{caught:016x}\n\
-         Cpus_allowed:\t{}\nCpus_allowed_list:\t{}\nvoluntary_ctxt_switches:\t{}\nnonvoluntary_ctxt_switches:\t{}\n",
+         Cpus_allowed:\t{}\nCpus_allowed_list:\t{}\nvoluntary_ctxt_switches:\t{}\nnonvoluntary_ctxt_switches:\t{}\n\
+         LoginTag:\t{}\n",
         groups.as_str(), memory.peak_bytes.max(memory.mapped) / 1024, memory.peak_pages * 4,
         signals.pending_set() & !signals.process_pending, signals.process_pending, signals.blocked(),
         allowed.as_str(), cpus.as_str(), usage.voluntary, usage.forced,
+        // Breenix's login-session tag (`process::login_tag`), 0 without one.
+        process.login_tag,
     ))?;
 
     let ppid = match process.parent {

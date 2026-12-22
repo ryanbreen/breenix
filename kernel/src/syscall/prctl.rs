@@ -1,18 +1,42 @@
-//! Shared process-control extensions in the C library's reserved BR namespace.
+//! Shared process-control extensions in the C library's reserved BR namespace,
+//! and prctl(2)'s PR_SCHED_CORE, which Breenix does not support.
 
-use super::errno::{ENOSYS, ESRCH};
+use super::errno::{EINVAL, ENOSYS, ESRCH};
 use super::{userptr::copy_to_user, SyscallResult};
 
 const PR_SET_CHILD_SUBREAPER: u64 = 0x42520007;
 const PR_GET_CHILD_SUBREAPER: u64 = 0x42520008;
 
-pub fn sys_prctl(option: u64, arg: u64) -> SyscallResult {
+/// PR_SCHED_CORE (rust-lang libc crate, 62): core scheduling, which keeps
+/// tasks that do not trust each other off the SMT siblings of one core.
+/// Breenix's scheduler does not know which CPUs are siblings, so a cookie it
+/// stored would claim an isolation it does not give. Each PR_SCHED_CORE
+/// request is refused with EINVAL, prctl(2)'s error for an operation "not
+/// supported on this system". This is a stub.
+pub const PR_SCHED_CORE: u64 = 62;
+
+/// Breenix's login-session tag (`docs/users/login.md`): set the caller's
+/// tag (root only), read it into an `u64` at `arg`, or send signal `arg2` to
+/// each process holding tag `arg` (root only). Numbers in the BR namespace.
+pub const PR_SET_LOGIN_TAG: u64 = 0x4252_000b;
+pub const PR_GET_LOGIN_TAG: u64 = 0x4252_000c;
+pub const PR_KILL_LOGIN_TAG: u64 = 0x4252_000d;
+
+pub fn sys_prctl(option: u64, arg: u64, arg2: u64) -> SyscallResult {
     #[cfg(target_arch = "x86_64")]
     if option == crate::task::cpu_progress::PR_CPU_PROGRESS {
         return crate::task::cpu_progress::sys_cpu_progress(arg);
     }
     if option == crate::memory::heap::PR_HEAP_CASE {
         return crate::memory::heap::sys_heap_case(arg);
+    }
+    match option {
+        // prctl(2) passes the option as an int: only its low 32 bits.
+        o if o as u32 as u64 == PR_SCHED_CORE => return SyscallResult::Err(EINVAL as u64),
+        PR_SET_LOGIN_TAG => return result(crate::process::login_tag::set(arg)),
+        PR_GET_LOGIN_TAG => return result(crate::process::login_tag::get(arg)),
+        PR_KILL_LOGIN_TAG => return crate::process::login_tag::kill(arg, arg2),
+        _ => (),
     }
     if option != PR_SET_CHILD_SUBREAPER && option != PR_GET_CHILD_SUBREAPER {
         return SyscallResult::Err(ENOSYS as u64);
@@ -36,5 +60,12 @@ pub fn sys_prctl(option: u64, arg: u64) -> SyscallResult {
             Ok(()) => SyscallResult::Ok(0),
             Err(errno) => SyscallResult::Err(errno),
         }
+    }
+}
+
+fn result(r: Result<u64, u64>) -> SyscallResult {
+    match r {
+        Ok(v) => SyscallResult::Ok(v),
+        Err(e) => SyscallResult::Err(e),
     }
 }

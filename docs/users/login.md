@@ -136,10 +136,13 @@ ends the session when bwm exits with the log out status (10) or fails three time
 In a session (`BREENIX_SESSION=desktop`), the taskbar's name opens a menu whose Log out item ends bwm with
 that status. bsession then sends SIGTERM to its process group and exits. bdm first gives the seat back to
 `greeter`, so a process left of the session loses the display, the compositor, input, and sound. bdm is the session's
-subreaper, so the session is exactly bdm's descendants: it sends them SIGTERM, and after 5 seconds it sends SIGKILL
+subreaper, so the session is exactly bdm's descendants, and each of them holds the session's login-session tag
+(below). bdm sends SIGTERM to the tag and to its descendants, and after 5 seconds it sends SIGKILL to the tag and
 to what each new look at the process table finds, for up to 5 seconds more. Both waits are bounded by the clock
-alone. A chain of processes that each fork and exit faster than one look can outlast that bound; bdm names what
-is left, which holds no right to the seat. Ending such a chain needs the kernel's login-session tag (K7). It then closes the utmp and wtmp records, clears `/run/bwm`, and clears the runtime directory unless the
+alone. The tag's SIGKILL reaches a process forked while it runs, so a chain of processes that each fork and exit
+faster than one look at the table cannot outlast it; bdm names anything left, which holds no right to the seat.
+A bdm that starts after an earlier one crashed sends SIGTERM and then SIGKILL to the tag, which finds the old
+session's processes although they are no longer its children. It then closes the utmp and wtmp records, clears `/run/bwm`, and clears the runtime directory unless the
 account has another session. A directory an account owned is first renamed aside in `/run`, which only root may
 change, and then emptied by a child running as that account for at most 2 seconds.
 
@@ -154,6 +157,26 @@ has a `passwd` record in `/etc/breenix/test-fixtures`. Otherwise bdm prints the 
 (`[bdm] test-login ignored: ...`) and leaves the seat with `greeter`. init still starts root's desktop itself, so
 no shipped image runs bdm yet. The window-manager suite's `session` category tests the switch, the login, the
 logout, and the window filter as the fixture account `ud`.
+
+## The login-session tag
+
+The kernel keeps a 64-bit login-session tag on each process (0 when it has no tag), set with `prctl(2)` options in the C
+library's reserved Breenix range:
+
+- `PR_SET_LOGIN_TAG` (`0x4252000b`, tag): root only (EPERM); sets the tag of the caller's thread group. bdm's
+  session leader sets `bdmseat0` (the eight bytes as a big-endian number) while it is still root, before
+  `setsid` and before it takes the account's IDs.
+- `PR_GET_LOGIN_TAG` (`0x4252000c`, pointer to a 64-bit value): the caller's own tag, for any process.
+- `PR_KILL_LOGIN_TAG` (`0x4252000d`, tag, signal): root only (EPERM); sends the signal to each process holding the
+  tag with kill(2)'s results: 0 when one was sent it, ESRCH when no process holds it (signal 0 asks only that), and
+  EINVAL for tag 0 or an invalid signal.
+
+fork, clone, and spawn copy the tag, and exec, `setsid`, and a change of IDs keep it, so a session's processes
+cannot leave it. One `PR_KILL_LOGIN_TAG` with SIGKILL also reaches a process forked while it runs: the kernel
+visits holders in ascending process ID, process IDs only increase, so a new process gets a higher ID than any existing one, and a
+fork or spawn by a process the SIGKILL has already reached is refused. `/proc/<pid>/status` shows the tag on its
+`LoginTag:` line. The users suite's `proc-dev/login-tag` and `proc-dev/login-tag-chain` cases test it.
+<!-- claim-lint:ok: tests/login_tag_structure.rs and userspace/programs/src/suite_sched_needs.rs -->
 
 ## Test accounts
 

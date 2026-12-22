@@ -21,6 +21,12 @@ const GRACE_MS: u64 = 5_000;
 const ROUND_MS: u64 = 20;
 /// The session's output, in its runtime directory.
 const LOG: &str = "session.log";
+/// The login-session tag of the session on seat0 (`docs/users/login.md`): the
+/// leader takes it while still root, so each process the session starts holds
+/// it, however it detaches. One session runs on the seat at a time, so one tag
+/// names it, and a bdm that restarts after a crash finds the old session's
+/// processes by it.
+const SESSION_TAG: u64 = u64::from_be_bytes(*b"bdmseat0");
 
 /// The account `name` may start a desktop session: it passes the checks a login
 /// makes (a strict passwd entry, a shadow line, not expired, and a listed shell)
@@ -111,6 +117,11 @@ fn start(seat: &Seat, account: &Account, runtime: &str) -> Result<u64, String> {
             for fd in 3..1024u64.max(seat_fd + 1) {
                 let _ = libbreenix::io::close(Fd::from_raw(fd));
             }
+            // Root sets the tag; the account the leader becomes cannot clear it.
+            // Without it, teardown still finds the session as bdm's descendants.
+            if let Err(e) = process::set_login_tag(SESSION_TAG) {
+                eprintln!("[bdm] session leader: login-session tag: {e:?}");
+            }
             if process::setsid().is_err() {
                 child_failed("setsid", 126);
             }
@@ -182,14 +193,23 @@ fn table() -> Vec<(u64, u64)> {
         .collect()
 }
 
-/// Send `sig` to the session's processes, as one look at the table finds them;
-/// return their IDs.
+/// Send `sig` to the session's processes: each holder of the session's tag, in
+/// one call that also reaches a process forked while it runs, and each of bdm's
+/// descendants as one look at the table finds them, which covers a leader that
+/// could not take the tag. Return the descendants' IDs.
 fn signal_session(sig: i32) -> Vec<u64> {
+    let _ = process::kill_login_tag(SESSION_TAG, sig);
     let members = sweep::descendants(&table(), u64::from(std::process::id()));
     for &pid in &members {
         pids::kill(pid, sig);
     }
     members
+}
+
+/// Whether any process still holds the session's tag, a zombie not yet reaped
+/// among them.
+fn tag_held() -> bool {
+    process::kill_login_tag(SESSION_TAG, 0).is_ok()
 }
 
 /// Reap what has exited, until the clock passes `end`; whether bdm has no child
@@ -207,25 +227,32 @@ fn reaped_all(end: u64) -> bool {
     }
 }
 
+/// Whether the session has ended: bdm has no child left and no process holds
+/// the session's tag.
+fn ended(end: u64) -> bool {
+    reaped_all(end) && !tag_held()
+}
+
 fn now_ms() -> u64 {
     libbreenix::time::now_monotonic().map_or(0, |t| (t.as_nanos() / 1_000_000) as u64)
 }
 
 /// End what is left of the session: SIGTERM, up to `GRACE_MS` for it to exit, then
-/// SIGKILL to what each fresh look at the table finds, so a process forked after one
-/// look is found by the next, for up to `GRACE_MS` more. Each wait is bounded by the
-/// clock alone, so no process of the session can hold bdm here. A chain of processes
-/// that each fork and exit faster than one look can outlast the bound; it keeps no
-/// right to the seat, which went back to `greeter` first, and bdm names what is
-/// left. Ending such a chain needs the kernel's login-session tag (K7).
+/// SIGKILL to the session's tag and to what each fresh look at the table finds,
+/// for up to `GRACE_MS` more. Each wait is bounded by the clock alone, so no
+/// process of the session can hold bdm here. The tag's SIGKILL reaches each
+/// holder, including one forked while it runs, so a chain of processes that each
+/// fork and exit faster than one look at the table cannot outlast it. What is
+/// left keeps no right to the seat, which went back to `greeter` first, and bdm
+/// names it.
 fn end_processes() {
     let end = now_ms() + GRACE_MS;
-    if reaped_all(end) {
+    if ended(end) {
         return;
     }
     signal_session(signal::SIGTERM);
     while now_ms() < end {
-        if reaped_all(end) {
+        if ended(end) {
             return;
         }
         let _ = libbreenix::time::sleep_ms(ROUND_MS);
@@ -235,8 +262,8 @@ fn end_processes() {
     loop {
         let found = signal_session(signal::SIGKILL);
         killed += found.len();
-        if reaped_all(end) {
-            println!("[bdm] session processes outlived SIGTERM; {killed} SIGKILLs ended them");
+        if ended(end) {
+            println!("[bdm] session processes outlived SIGTERM; SIGKILL to the session tag and {killed} SIGKILLs ended them");
             return;
         }
         if now_ms() >= end {
@@ -245,5 +272,28 @@ fn end_processes() {
             return;
         }
         let _ = libbreenix::time::sleep_ms(ROUND_MS);
+    }
+}
+
+/// At bdm's start, after the seat went back to `greeter`: end the processes of a
+/// session an earlier bdm started and did not end (it crashed or was killed).
+/// They are no longer bdm's children, so only the tag finds them: SIGTERM, up to
+/// `GRACE_MS`, then SIGKILL, waiting up to `GRACE_MS` for their parents to reap
+/// them.
+pub fn end_stale() {
+    if process::kill_login_tag(SESSION_TAG, signal::SIGTERM).is_err() {
+        return;
+    }
+    println!("[bdm] ending an earlier session's processes");
+    let end = now_ms() + GRACE_MS;
+    while tag_held() && now_ms() < end {
+        let _ = libbreenix::time::sleep_ms(ROUND_MS);
+    }
+    let end = now_ms() + GRACE_MS;
+    while process::kill_login_tag(SESSION_TAG, signal::SIGKILL).is_ok() && now_ms() < end {
+        let _ = libbreenix::time::sleep_ms(ROUND_MS);
+    }
+    if tag_held() {
+        println!("[bdm] an earlier session's processes remain after {GRACE_MS} ms of SIGKILL");
     }
 }
