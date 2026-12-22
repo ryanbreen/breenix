@@ -102,19 +102,29 @@ impl List {
     }
     pub fn draw(&self, fb: &mut FrameBuf, theme: &Theme) {
         drawing::push_clip(fb, libgfx::surface::Rect::new(self.rect.x, self.rect.y, self.rect.w, self.rect.h));
-        drawing::fill_rect(fb, self.rect.x, self.rect.y, self.rect.w, self.rect.h, theme.widget_bg);
+        // Square corners keep the plain list; rounded ones frame it in a hairline, which the
+        // focus turns to the accent, and give the selected row the accent and its own text.
+        let square = theme.radius <= 0;
+        if square {
+            drawing::fill_rect(fb, self.rect.x, self.rect.y, self.rect.w, self.rect.h, theme.widget_bg);
+        } else {
+            super::draw_frame(fb, &self.rect, theme, theme.widget_bg, self.focused && self.enabled);
+        }
+        let inset = if square { 4 } else { theme.space.m };
         for (i, item) in self.items.iter().enumerate() {
             let row = self.item_rect(i);
             if row.intersection(self.rect).h == 0 { continue; }
-            if self.selected == Some(i) {
-                drawing::fill_rect(fb, row.x, row.y, row.w, row.h, theme.accent);
+            let chosen = self.selected == Some(i);
+            if chosen {
+                super::draw_selection(fb, &row, theme);
             }
-            text::draw_text(fb, item.name.as_bytes(), row.x + 4,
-                row.y + (row.h - text::text_height(theme)) / 2,
-                if self.enabled { theme.text_primary } else { theme.text_secondary }, theme);
+            let color = if !self.enabled { theme.text_secondary }
+                else if chosen && !square { theme.text_active } else { theme.text_primary };
+            text::draw_text(fb, item.name.as_bytes(), row.x + inset,
+                row.y + (row.h - text::text_height(theme)) / 2, color, theme);
         }
         fb.pop_clip();
-        if self.focused && self.enabled { super::draw_focus_ring(fb, &self.rect, theme); }
+        if self.focused && self.enabled && square { super::draw_focus_ring(fb, &self.rect, theme); }
     }
 }
 impl Widget for List {

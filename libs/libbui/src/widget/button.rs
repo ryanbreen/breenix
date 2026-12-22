@@ -74,8 +74,15 @@ impl Button {
 
     /// Draw the button with theme-appropriate colors.
     pub fn draw(&self, fb: &mut FrameBuf, theme: &Theme) {
-        widget::draw_widget_bg(fb, &self.rect, theme, self.hovered, self.pressed);
-        widget::draw_widget_border(fb, &self.rect, theme.border);
+        let fill = if self.pressed {
+            theme.widget_bg_active
+        } else if self.hovered {
+            theme.widget_bg_hover
+        } else {
+            theme.widget_bg
+        };
+        let square = theme.radius <= 0;
+        widget::draw_frame(fb, &self.rect, theme, fill, self.focused && self.enabled && !square);
         text::draw_text_centered(
             fb,
             self.label,
@@ -87,7 +94,8 @@ impl Button {
             },
             theme,
         );
-        if self.focused && self.enabled {
+        // Square corners keep the focus perimeter outside the box, drawn over the label.
+        if self.focused && self.enabled && square {
             crate::widget::draw_focus_ring(fb, &self.rect, theme);
         }
     }

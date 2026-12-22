@@ -6,8 +6,6 @@ use crate::rect::Rect;
 use crate::text;
 use crate::theme::Theme;
 
-const CHECK_SIZE: i32 = 14;
-
 /// A toggleable checkbox with a label.
 pub struct Checkbox {
     enabled: bool,
@@ -82,8 +80,10 @@ impl Checkbox {
 
     /// Draw the checkbox box and label.
     pub fn draw(&self, fb: &mut FrameBuf, theme: &Theme) {
-        let box_y = self.rect.y + (self.rect.h - CHECK_SIZE) / 2;
+        let size = theme.check_size;
+        let box_y = self.rect.y + (self.rect.h - size) / 2;
         let box_x = self.rect.x;
+        let square = theme.radius <= 0;
 
         // Box background
         let bg = if self.hovered {
@@ -91,34 +91,33 @@ impl Checkbox {
         } else {
             theme.widget_bg
         };
-        shapes::fill_rect(fb, box_x, box_y, CHECK_SIZE, CHECK_SIZE, bg);
+        let boxed = Rect::new(box_x, box_y, size, size);
+        if square {
+            shapes::fill_rect(fb, box_x, box_y, size, size, bg);
+        } else {
+            // A ticked box is the accent; the focused one is ringed in it.
+            let fill = if self.checked { theme.accent } else { bg };
+            crate::widget::draw_frame(fb, &boxed, theme, fill, self.focused && self.enabled);
+        }
 
         if self.checked {
-            shapes::fill_rect(fb, box_x, box_y, CHECK_SIZE, CHECK_SIZE, theme.accent);
-            // Checkmark: two lines forming a check shape
-            shapes::draw_line(
-                fb,
-                box_x + 3,
-                box_y + 7,
-                box_x + 5,
-                box_y + 10,
-                theme.text_primary,
-            );
-            shapes::draw_line(
-                fb,
-                box_x + 5,
-                box_y + 10,
-                box_x + 11,
-                box_y + 3,
-                theme.text_primary,
-            );
+            if square {
+                shapes::fill_rect(fb, box_x, box_y, size, size, theme.accent);
+            }
+            // Checkmark: two lines forming a check shape, laid out on a 14-unit box.
+            let at = |n: i32| n * size / 14;
+            let mark = if square { theme.text_primary } else { theme.text_active };
+            shapes::draw_line(fb, box_x + at(3), box_y + at(7), box_x + at(5), box_y + at(10), mark);
+            shapes::draw_line(fb, box_x + at(5), box_y + at(10), box_x + at(11), box_y + at(3), mark);
         }
 
         // Border
-        shapes::draw_rect(fb, box_x, box_y, CHECK_SIZE, CHECK_SIZE, theme.border);
+        if square {
+            shapes::draw_rect(fb, box_x, box_y, size, size, theme.border);
+        }
 
         // Label text to the right
-        let text_x = box_x + CHECK_SIZE + theme.spacing;
+        let text_x = box_x + size + if square { theme.spacing } else { theme.space.m };
         let th = text::text_height(theme);
         let text_y = self.rect.y + (self.rect.h - th) / 2;
         text::draw_text(
@@ -133,7 +132,7 @@ impl Checkbox {
             },
             theme,
         );
-        if self.focused && self.enabled {
+        if self.focused && self.enabled && square {
             crate::widget::draw_focus_ring(fb, &self.rect, theme);
         }
     }

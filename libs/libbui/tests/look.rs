@@ -11,3 +11,27 @@ fn a_build_starts_in_the_look_breenix_look_names() {
     };
     assert_eq!(format!("{:?}", Theme::active()), format!("{expected:?}"));
 }
+
+/// Ruling DEV-624: in the three looks, a heading is at least body text, labels and secondary text are
+/// a step below body, and the spacing scale only grows.
+#[test]
+fn every_look_steps_its_type_down_and_its_spacing_up() {
+    for theme in [Theme::current(), Theme::fixture(), Theme::alt()] { // look-guard:ok: every look is checked
+        let t = theme.text;
+        assert!(t.heading >= t.body && t.body >= t.small && t.small > 0.0, "{t:?}");
+        let s = theme.space;
+        assert!(0 < s.xs && s.xs < s.s && s.s < s.m && s.m < s.l && s.l < s.xl && s.xl < s.xxl, "{s:?}");
+    }
+}
+
+/// A control's box holds a line of body text inside its hairlines, and a row holds the box of a
+/// check box, so restyling a look cannot clip a label.
+#[test]
+fn every_look_fits_its_text_in_its_controls() {
+    for theme in [Theme::current(), Theme::fixture(), Theme::alt()] { // look-guard:ok: every look is checked
+        let line = libbui::text::text_height(&theme);
+        assert!(theme.control_height >= line + 2 * (theme.border_width + theme.space.xs), "control {} line {line}", theme.control_height);
+        assert!(theme.row_height >= line && theme.row_height >= theme.check_size, "row {}", theme.row_height);
+        assert!(2 * theme.radius <= theme.check_size, "radius {} check {}", theme.radius, theme.check_size);
+    }
+}

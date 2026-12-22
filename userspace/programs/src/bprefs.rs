@@ -30,6 +30,7 @@ use libbui::Theme;
 use libgfx::bitmap_font;
 use libgfx::color::Color;
 use libgfx::shapes;
+use libgfx::smooth;
 use libgfx::surface::{Rect as Clip, Surface};
 use libgfx::ttf_font;
 use serde_json::{json, Value};
@@ -37,13 +38,9 @@ use serde_json::{json, Value};
 const WIN_W: u32 = 760;
 const WIN_H: u32 = 520;
 const SIDEBAR_W: i32 = 180;
-const ROW_H: i32 = 30;
-const CONTENT_X: i32 = 200;
 const VISIBLE_USERS: usize = 7;
-const BUTTON_W: i32 = 160;
-const BUTTON_H: i32 = 30;
-const SHEET_W: i32 = 480;
-const FIELD_H: i32 = 28;
+/// The width of a sheet's text fields.
+const FIELD_W: i32 = 200;
 /// Keys that only modify others.
 const MODIFIER_KEYS: [u32; 8] = [29, 42, 54, 56, 97, 100, 125, 126];
 
@@ -81,27 +78,27 @@ fn load(uid: u32) -> (Loaded<about::About>, Loaded<Users>) {
     (about, users)
 }
 
-/// A frame's text, drawn after its shapes, each run clipped to its area.
+/// A frame's text, drawn after its shapes, each run clipped to its area and in its own size.
 #[derive(Default)]
 struct Text {
-    runs: Vec<(String, i32, i32, Color, [i32; 4])>,
+    runs: Vec<(String, i32, i32, f32, Color, [i32; 4])>,
 }
 
 impl Text {
-    fn push(&mut self, text: impl Into<String>, x: i32, y: i32, color: Color, clip: [i32; 4]) {
-        self.runs.push((text.into(), x, y, color, clip));
+    fn push(&mut self, text: impl Into<String>, x: i32, y: i32, t: &ScaledText, color: Color, clip: [i32; 4]) {
+        self.runs.push((text.into(), x, y, t.size, color, clip));
     }
-    fn finish(self, fb: &mut Surface, font: Option<&mut CachedFont>, size: f32) {
+    fn finish(self, fb: &mut Surface, font: Option<&mut CachedFont>) {
         if let Some(font) = font {
             let runs: Vec<ttf_font::TextRun<'_>> = self
                 .runs
                 .iter()
-                .map(|(text, x, y, fg, c)| ttf_font::TextRun { bytes: text.as_bytes(), x: *x, y: *y, size, fg: *fg, clip: Clip::new(c[0], c[1], c[2], c[3]) })
+                .map(|(text, x, y, size, fg, c)| ttf_font::TextRun { bytes: text.as_bytes(), x: *x, y: *y, size: *size, fg: *fg, clip: Clip::new(c[0], c[1], c[2], c[3]) })
                 .collect();
             ttf_font::draw_runs(fb, font, &runs);
         } else {
             let (_, raster) = libbui::text::scaled_font(16.0, fb.ui_scale());
-            for (text, x, y, fg, c) in self.runs {
+            for (text, x, y, _, fg, c) in self.runs {
                 fb.push_clip(Clip::new(c[0], c[1], c[2], c[3]));
                 bitmap_font::draw_text_at(fb, text.as_bytes(), x.max(0) as usize, y.max(0) as usize, fg, raster);
                 fb.pop_clip();
@@ -110,22 +107,38 @@ impl Text {
     }
 }
 
-struct Painter<'a> {
-    t: &'a ScaledText,
+/// The look's three type sizes at the window's scale, and the window's size in device pixels.
+struct Painter {
+    heading: ScaledText,
+    body: ScaledText,
+    small: ScaledText,
     w: i32,
     h: i32,
 }
 
-impl Painter<'_> {
+impl Painter {
+    fn new(font: Option<&CachedFont>, scale: u32, w: i32, h: i32) -> Self {
+        let sizes = Theme::active().text;
+        let at = |size| ScaledText::new(font, size, scale);
+        Painter { heading: at(sizes.heading), body: at(sizes.body), small: at(sizes.small), w, h }
+    }
     fn px(&self, n: i32) -> i32 {
-        self.t.px(n)
+        self.body.px(n)
     }
     fn rect(&self, x: i32, y: i32, w: i32, h: i32) -> [i32; 4] {
         [self.px(x), self.px(y), self.px(w), self.px(h)]
     }
-    /// The text baseline offset that centres one line in a box of `h` device pixels.
-    fn middle(&self, h: i32) -> i32 {
-        (h - self.t.line_h) / 2
+    /// The top of a line of `t` that centres it in a box `h` device pixels tall.
+    fn middle(&self, h: i32, t: &ScaledText) -> i32 {
+        (h - t.line_h) / 2
+    }
+}
+
+/// The device width of `text` in `t`'s size.
+fn measure(font: &mut Option<CachedFont>, text: &str, t: &ScaledText) -> i32 {
+    match font {
+        Some(font) => ttf_font::text_width_bytes(font, text.as_bytes(), t.size),
+        None => text.chars().count() as i32 * t.cell_w,
     }
 }
 
@@ -133,24 +146,26 @@ fn fill(fb: &mut Surface, r: [i32; 4], color: Color) {
     shapes::fill_rect(fb, r[0], r[1], r[2], r[3], color);
 }
 
-fn outline(fb: &mut Surface, r: [i32; 4], color: Color) {
-    shapes::draw_rect(fb, r[0], r[1], r[2], r[3], color);
+/// `r` filled with the look's corners.
+fn rounded(fb: &mut Surface, p: &Painter, r: [i32; 4], color: Color) {
+    smooth::rounded_rect(fb, r[0], r[1], r[2], r[3], p.px(Theme::active().radius), color);
 }
 
-fn ring(fb: &mut Surface, r: [i32; 4], p: &Painter<'_>) {
-    let g = p.px(2);
-    outline(fb, [r[0] - g, r[1] - g, r[2] + 2 * g, r[3] + 2 * g], Theme::active().focus_ring);
-}
-
-fn button(fb: &mut Surface, text: &mut Text, p: &Painter<'_>, r: [i32; 4], label: &str, enabled: bool, focused: bool) {
+/// A control's box: `fill` inside a one-unit hairline of the look's border colour, or of its
+/// accent while the control has the focus, as libbui's widgets draw theirs.
+fn control(fb: &mut Surface, p: &Painter, r: [i32; 4], fill: Color, focused: bool) {
     let theme = Theme::active();
-    fill(fb, r, theme.widget_bg);
-    outline(fb, r, theme.border);
-    if focused {
-        ring(fb, r, p);
-    }
+    let (radius, line) = (p.px(theme.radius), p.px(theme.border_width));
+    smooth::rounded_rect(fb, r[0], r[1], r[2], r[3], radius, if focused { theme.focus_ring } else { theme.border });
+    smooth::rounded_rect(fb, r[0] + line, r[1] + line, r[2] - 2 * line, r[3] - 2 * line, (radius - line).max(0), fill);
+}
+
+/// A button whose label is `label_w` device pixels wide, centred in `r`.
+fn button(fb: &mut Surface, text: &mut Text, p: &Painter, r: [i32; 4], (label, label_w): (&str, i32), enabled: bool, focused: bool) {
+    let theme = Theme::active();
+    control(fb, p, r, theme.widget_bg, focused);
     let color = if enabled { theme.text_primary } else { theme.text_secondary };
-    text.push(label, r[0] + p.px(10), r[1] + p.middle(r[3]), color, r);
+    text.push(label, r[0] + (r[2] - label_w) / 2, r[1] + p.middle(r[3], &p.body), &p.body, color, r);
 }
 
 fn button_label(app: &App, b: Button) -> &'static str {
@@ -181,79 +196,92 @@ fn capitalized(text: &str) -> String {
     chars.next().map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect())
 }
 
-fn button_rect(p: &Painter<'_>, i: usize, top: i32) -> [i32; 4] {
-    let (col, row) = ((i % 3) as i32, (i / 3) as i32);
-    p.rect(CONTENT_X + col * (BUTTON_W + 10), top + row * (BUTTON_H + 10), BUTTON_W, BUTTON_H)
+/// The pane's left edge, in logical units: past the pane list by the spacing scale.
+fn content_x() -> i32 {
+    SIDEBAR_W + Theme::active().space.xl
 }
 
-fn users_top() -> i32 {
-    84
-}
-
-fn buttons_top() -> i32 {
-    users_top() + ROW_H * (VISIBLE_USERS as i32 + 1) + 16
-}
-
+/// The About pane's rows. A device list appears only when it found devices: a missing or
+/// failing lister is not something to show (#4385).
 fn about_rows(about: &about::About) -> Vec<(&'static str, String)> {
     let or_error = |r: &Result<String, String>| r.clone().unwrap_or_else(|e| format!("unavailable: {e}"));
     let devices = |r: &Result<Vec<String>, String>| match r {
-        Ok(lines) => format!("{} found", lines.len()),
-        Err(e) => format!("unavailable: {e}"),
+        Ok(lines) if !lines.is_empty() => Some(format!("{} found", lines.len())),
+        _ => None,
     };
-    vec![
+    let mut rows = vec![
         ("Kernel", about.kernel.clone()),
         ("Userland", or_error(&about.userland)),
         ("Machine", about.machine.to_string()),
         ("Processors", about.processors.as_ref().map(|n| n.to_string()).unwrap_or_else(|e| format!("unavailable: {e}"))),
         ("Memory", format!("{} kB", about.memory_kb)),
         ("Display", about.display.as_ref().map(|(w, h, s)| format!("{w} \u{00d7} {h}, scale {s}")).unwrap_or_else(|e| format!("unavailable: {e}"))),
-        ("PCI devices", devices(&about.pci)),
-        ("USB devices", devices(&about.usb)),
-    ]
+    ];
+    for (label, list) in [("PCI devices", &about.pci), ("USB devices", &about.usb)] {
+        if let Some(found) = devices(list) {
+            rows.push((label, found));
+        }
+    }
+    rows
 }
 
-/// Draw the window and return what each area does when clicked.
-fn render(fb: &mut Surface, app: &App, t: &ScaledText, font: &mut Option<CachedFont>) -> Vec<Hit> {
+/// Draw the window and return what each area does when clicked. Sizes and spaces are the
+/// look's (ruling DEV-624): rows and controls are its heights, gaps its spacing scale.
+fn render(fb: &mut Surface, app: &App, scale: u32, font: &mut Option<CachedFont>) -> Vec<Hit> {
     let theme = Theme::active();
-    let p = Painter { t, w: fb.width() as i32, h: fb.height() as i32 };
+    let (sp, ch, rh) = (theme.space, theme.control_height, theme.row_height);
+    let p = Painter::new(font.as_ref(), scale, fb.width() as i32, fb.height() as i32);
     let mut hits = Vec::new();
     let mut text = Text::default();
     fb.clear(theme.panel_bg);
 
-    // The pane list.
-    let sidebar = [0, 0, p.px(SIDEBAR_W), p.h];
-    fill(fb, sidebar, theme.widget_bg);
+    // The pane list, ruled off from the pane by a hairline; the chosen pane in the accent.
+    let line = p.px(theme.border_width);
+    fill(fb, [0, 0, p.px(SIDEBAR_W), p.h], theme.widget_bg);
+    fill(fb, [p.px(SIDEBAR_W) - line, 0, line, p.h], theme.separator);
+    let row_w = SIDEBAR_W - 2 * sp.m;
+    if app.focus == Focus::Panes && app.sheet.is_none() {
+        let around = p.rect(sp.m - sp.xs, sp.m - sp.xs, row_w + 2 * sp.xs, rh * PANES.len() as i32 + 2 * sp.xs);
+        control(fb, &p, around, theme.widget_bg, true);
+    }
     for (i, pane) in PANES.iter().enumerate() {
-        let r = p.rect(8, 12 + i as i32 * ROW_H, SIDEBAR_W - 16, ROW_H - 4);
+        let r = p.rect(sp.m, sp.m + i as i32 * rh, row_w, rh);
         let chosen = *pane == app.pane;
         if chosen {
-            fill(fb, r, theme.accent);
+            rounded(fb, &p, r, theme.accent);
         }
         let color = if chosen { theme.text_active } else { theme.text_primary };
-        text.push(pane.title(), r[0] + p.px(10), r[1] + p.middle(r[3]), color, r);
+        text.push(pane.title(), r[0] + p.px(sp.m), r[1] + p.middle(r[3], &p.body), &p.body, color, r);
         hits.push(Hit { target: Target::Pane(*pane), rect: r });
     }
-    if app.focus == Focus::Panes && app.sheet.is_none() {
-        ring(fb, p.rect(8, 12, SIDEBAR_W - 16, ROW_H * PANES.len() as i32 - 4), &p);
-    }
 
-    // The pane.
-    let content = [p.px(CONTENT_X), 0, p.w - p.px(CONTENT_X + 16), p.h];
-    text.push(app.pane.title(), p.px(CONTENT_X), p.px(16), theme.text_primary, content);
-    let failed = |fb: &mut Surface, text: &mut Text, hits: &mut Vec<Hit>, error: &str| {
-        text.push(error, p.px(CONTENT_X), p.px(56), theme.text_secondary, content);
-        let r = p.rect(CONTENT_X, 90, 120, BUTTON_H);
-        button(fb, text, &p, r, "Retry", true, app.focus == Focus::Retry && app.sheet.is_none());
-        hits.push(Hit { target: Target::Control(Focus::Retry), rect: r });
+    // The pane: its title level with the first pane, then lines a row apart.
+    let left = p.px(content_x());
+    let right = p.w - p.px(sp.xl);
+    let content = [left, 0, right - left, p.h];
+    let row = p.px(rh);
+    let line_top = |n: i32| p.px(sp.m) + n * row;
+    text.push(app.pane.title(), left, line_top(0) + p.middle(row, &p.heading), &p.heading, theme.text_primary, content);
+    let failed = match (app.pane, &app.about, &app.users) {
+        (Pane::About, Loaded::Failed(e), _) | (Pane::Users, _, Loaded::Failed(e)) => Some(e.clone()),
+        _ => None,
     };
+    if let Some(error) = failed {
+        text.push(error, left, line_top(1) + p.middle(row, &p.small), &p.small, theme.text_secondary, content);
+        let label_w = measure(font, "Retry", &p.body);
+        let r = [left, line_top(2) + p.px(sp.s), label_w + p.px(2 * sp.l), p.px(ch)];
+        button(fb, &mut text, &p, r, ("Retry", label_w), true, app.focus == Focus::Retry && app.sheet.is_none());
+        hits.push(Hit { target: Target::Control(Focus::Retry), rect: r });
+    }
     match (app.pane, &app.about, &app.users) {
-        (Pane::About, Loaded::Failed(e), _) | (Pane::Users, _, Loaded::Failed(e)) => failed(fb, &mut text, &mut hits, e),
         (Pane::About, Loaded::Ready(about), _) => {
-            for (i, (label, value)) in about_rows(about).into_iter().enumerate() {
-                let y = p.px(56 + i as i32 * (ROW_H - 4));
-                text.push(label, p.px(CONTENT_X), y, theme.text_secondary, content);
-                let value_x = p.px(CONTENT_X + 120);
-                text.push(value, value_x, y, theme.text_primary, [value_x, 0, p.w - value_x - p.px(16), p.h]);
+            let rows = about_rows(about);
+            let label_w = rows.iter().map(|(label, _)| measure(font, label, &p.small)).max().unwrap_or(0) + p.px(sp.xl);
+            for (i, (label, value)) in rows.into_iter().enumerate() {
+                let top = line_top(1 + i as i32) + p.px(sp.s);
+                text.push(label, left, top + p.middle(row, &p.small), &p.small, theme.text_secondary, content);
+                let value_x = left + label_w;
+                text.push(value, value_x, top + p.middle(row, &p.body), &p.body, theme.text_primary, [value_x, 0, right - value_x, p.h]);
             }
         }
         (Pane::Users, _, Loaded::Ready(users)) => {
@@ -261,99 +289,129 @@ fn render(fb: &mut Surface, app: &App, t: &ScaledText, font: &mut Option<CachedF
                 (Some(me), admin) => format!("Signed in as {} ({})", String::from_utf8_lossy(&me.name), if admin { "Administrator" } else { "Standard" }),
                 (None, _) => format!("Signed in as user ID {}", app.uid),
             };
-            text.push(me, p.px(CONTENT_X), p.px(48), theme.text_secondary, content);
-            let list = p.rect(CONTENT_X, users_top(), 3 * BUTTON_W + 20, ROW_H * VISIBLE_USERS as i32);
-            fill(fb, list, theme.widget_bg);
-            outline(fb, list, theme.border);
-            if app.focus == Focus::Users && app.sheet.is_none() {
-                ring(fb, list, &p);
-            }
+            text.push(me, left, line_top(1) + p.middle(row, &p.small), &p.small, theme.text_secondary, content);
+            let list = [left, line_top(2) + p.px(sp.s), right - left, row * VISIBLE_USERS as i32 + p.px(2 * sp.xs)];
+            control(fb, &p, list, theme.widget_bg, app.focus == Focus::Users && app.sheet.is_none());
+            // One name per row, with an administrator's account type after it in the
+            // secondary style.
             let first = app.selected.saturating_sub(VISIBLE_USERS - 1);
-            for (row_index, row) in users.rows.iter().enumerate().skip(first).take(VISIBLE_USERS) {
-                let r = p.rect(CONTENT_X, users_top() + (row_index - first) as i32 * ROW_H, 3 * BUTTON_W + 20, ROW_H);
-                if row_index == app.selected {
-                    fill(fb, r, theme.widget_bg_active);
+            for (row_index, user) in users.rows.iter().enumerate().skip(first).take(VISIBLE_USERS) {
+                let r = [list[0], list[1] + p.px(sp.xs) + (row_index - first) as i32 * row, list[2], row];
+                let chosen = row_index == app.selected;
+                if chosen {
+                    rounded(fb, &p, [r[0] + p.px(sp.xs), r[1], r[2] - p.px(2 * sp.xs), r[3]], theme.accent);
                 }
-                let y = r[1] + p.middle(r[3]);
-                let name = if row.full_name.is_empty() { row.login.clone() } else { row.full_name.clone() };
-                text.push(name, r[0] + p.px(8), y, theme.text_primary, [r[0], r[1], p.px(200), r[3]]);
-                text.push(row.login.clone(), r[0] + p.px(216), y, theme.text_secondary, [r[0] + p.px(216), r[1], p.px(150), r[3]]);
-                if row.admin {
-                    text.push("Administrator", r[0] + p.px(372), y, theme.text_secondary, r);
+                let (name_color, role_color) = if chosen { (theme.text_active, theme.text_active) } else { (theme.text_primary, theme.text_secondary) };
+                let name = if user.full_name.is_empty() { user.login.clone() } else { user.full_name.clone() };
+                let mut name_right = r[0] + r[2] - p.px(sp.m);
+                if user.admin {
+                    let role_x = name_right - measure(font, "Administrator", &p.small);
+                    text.push("Administrator", role_x, r[1] + p.middle(r[3], &p.small), &p.small, role_color, r);
+                    name_right = role_x - p.px(sp.l);
                 }
+                let name_x = r[0] + p.px(sp.m);
+                text.push(name, name_x, r[1] + p.middle(r[3], &p.body), &p.body, name_color, [name_x, r[1], name_right - name_x, r[3]]);
                 hits.push(Hit { target: Target::User(row_index), rect: r });
             }
             if users.rows.is_empty() {
-                text.push("No user accounts", list[0] + p.px(8), list[1] + p.px(6), theme.text_secondary, list);
+                text.push("No user accounts", list[0] + p.px(sp.m), list[1] + p.middle(row, &p.small), &p.small, theme.text_secondary, list);
             }
-            for (i, b) in BUTTONS.iter().enumerate() {
-                let r = button_rect(&p, i, buttons_top());
-                let enabled = app.disabled(*b).is_none();
-                button(fb, &mut text, &p, r, button_label(app, *b), enabled, app.focus == Focus::Button(*b) && app.sheet.is_none());
-                if enabled {
-                    hits.push(Hit { target: Target::Control(Focus::Button(*b)), rect: r });
+            // The buttons, sized to their labels, wrap within the pane.
+            let (mut x, mut y) = (left, list[1] + list[3] + p.px(sp.l));
+            for b in BUTTONS {
+                let label = button_label(app, b);
+                let label_w = measure(font, label, &p.body);
+                let w = label_w + p.px(2 * sp.l);
+                if x > left && x + w > right {
+                    (x, y) = (left, y + p.px(ch + sp.m));
                 }
+                let r = [x, y, w, p.px(ch)];
+                let enabled = app.disabled(b).is_none();
+                button(fb, &mut text, &p, r, (label, label_w), enabled, app.focus == Focus::Button(b) && app.sheet.is_none());
+                if enabled {
+                    hits.push(Hit { target: Target::Control(Focus::Button(b)), rect: r });
+                }
+                x += w + p.px(sp.m);
             }
             // Why the unavailable buttons are unavailable.
             let hint = disabled_messages(app).join(" ");
-            text.push(hint, p.px(CONTENT_X), p.px(buttons_top() + 2 * (BUTTON_H + 10) + 4), theme.text_secondary, content);
+            text.push(hint, left, y + p.px(ch + sp.s) + p.middle(row, &p.small), &p.small, theme.text_secondary, content);
         }
+        _ => {}
     }
-    text.push(app.status.clone(), p.px(CONTENT_X), p.h - p.px(32), theme.text_secondary, content);
-    text.finish(fb, font.as_mut(), t.size);
+    text.push(app.status.clone(), left, p.h - p.px(sp.m) - row + p.middle(row, &p.small), &p.small, theme.text_secondary, content);
+    text.finish(fb, font.as_mut());
 
     // A sheet covers the window; only its controls take clicks.
     let Some(sheet) = &app.sheet else { return hits };
     hits.clear();
     let mut text = Text::default();
-    let rows = sheet.fields.len() as i32 + i32::from(sheet.admin.is_some());
-    let sheet_h = 110 + rows * (FIELD_H + 12) + BUTTON_H + 24;
-    let s = p.rect((WIN_W as i32 - SHEET_W) / 2, ((WIN_H as i32 - sheet_h) / 2).max(8), SHEET_W, sheet_h);
-    fill(fb, s, theme.panel_bg);
-    outline(fb, s, theme.border);
-    let inner = |x: i32, y: i32, w: i32, h: i32| [s[0] + p.px(x), s[1] + p.px(y), p.px(w), p.px(h)];
-    text.push(sheet.title.clone(), s[0] + p.px(16), s[1] + p.px(14), theme.text_primary, s);
-    text.push(sheet.message.clone(), s[0] + p.px(16), s[1] + p.px(40), theme.text_secondary, s);
+    // A sheet that sets a password states the rule beside the new password, the field it
+    // describes; any other sheet's message is its question, under its title.
+    let beside = sheet.fields.iter().position(|f| f.key == "new");
+    let pad = p.px(sp.xl);
+    let field_w = p.px(FIELD_W);
+    let label_w = sheet.fields.iter().map(|f| measure(font, f.label, &p.small)).max().unwrap_or(0) + p.px(sp.l);
+    let hint_w = if beside.is_some() { p.px(sp.m) + measure(font, &sheet.message, &p.small) } else { 0 };
+    let message_w = if beside.is_none() { measure(font, &sheet.message, &p.small) } else { 0 };
+    let sheet_w = (label_w + field_w + hint_w).max(measure(font, &sheet.title, &p.heading)).max(message_w) + 2 * pad;
+    let pitch = p.px(ch + sp.m);
+    let heads = 2 + i32::from(beside.is_none());
+    let fields = sheet.fields.len() as i32 + i32::from(sheet.admin.is_some());
+    let sheet_h = pad + heads * row + p.px(sp.s) + fields * pitch + p.px(sp.m) + p.px(ch) + pad;
+    let s = [(p.w - sheet_w) / 2, ((p.h - sheet_h) / 2).max(p.px(sp.m)), sheet_w, sheet_h];
+    control(fb, &p, s, theme.widget_bg, false);
+    let x0 = s[0] + pad;
+    let mut y = s[1] + pad;
+    text.push(sheet.title.clone(), x0, y + p.middle(row, &p.heading), &p.heading, theme.text_primary, s);
+    y += row;
+    if beside.is_none() {
+        text.push(sheet.message.clone(), x0, y + p.middle(row, &p.small), &p.small, theme.text_secondary, s);
+        y += row;
+    }
     let note = if sheet.pending { Some("Working\u{2026}".to_string()) } else { sheet.error.clone() };
     if let Some(note) = note {
-        text.push(note, s[0] + p.px(16), s[1] + p.px(64), theme.text_primary, s);
+        text.push(note, x0, y + p.middle(row, &p.body), &p.body, theme.text_primary, s);
     }
+    y += row + p.px(sp.s);
+    let fx = x0 + label_w;
+    let field_h = p.px(ch);
     for (i, field) in sheet.fields.iter().enumerate() {
-        let y = 96 + i as i32 * (FIELD_H + 12);
-        text.push(field.label, s[0] + p.px(16), s[1] + p.px(y) + p.middle(p.px(FIELD_H)), theme.text_secondary, s);
-        let r = inner(170, y, SHEET_W - 186, FIELD_H);
-        fill(fb, r, theme.widget_bg);
-        outline(fb, r, theme.border);
-        if app.focus == Focus::Field(i) {
-            ring(fb, r, &p);
+        let r = [fx, y, field_w, field_h];
+        text.push(field.label, x0, y + p.middle(field_h, &p.small), &p.small, theme.text_secondary, s);
+        control(fb, &p, r, theme.panel_bg, app.focus == Focus::Field(i));
+        let inside = [r[0] + p.px(sp.s), r[1], r[2] - p.px(2 * sp.s), r[3]];
+        text.push(field.shown(), r[0] + p.px(sp.m), y + p.middle(field_h, &p.body), &p.body, theme.text_primary, inside);
+        if beside == Some(i) {
+            text.push(sheet.message.clone(), r[0] + r[2] + p.px(sp.m), y + p.middle(field_h, &p.small), &p.small, theme.text_secondary, s);
         }
-        text.push(field.shown(), r[0] + p.px(6), r[1] + p.middle(r[3]), theme.text_primary, r);
         hits.push(Hit { target: Target::Control(Focus::Field(i)), rect: r });
+        y += pitch;
     }
     if let Some(admin) = sheet.admin {
-        let y = 96 + sheet.fields.len() as i32 * (FIELD_H + 12);
-        let b = inner(170, y + (FIELD_H - 14) / 2, 14, 14);
+        let c = p.px(theme.check_size);
+        let b = [fx, y + (field_h - c) / 2, c, c];
+        control(fb, &p, b, if admin { theme.accent } else { theme.panel_bg }, app.focus == Focus::Check);
         if admin {
-            fill(fb, b, theme.accent);
-            shapes::draw_line(fb, b[0] + p.px(3), b[1] + p.px(7), b[0] + p.px(5), b[1] + p.px(10), theme.text_primary);
-            shapes::draw_line(fb, b[0] + p.px(5), b[1] + p.px(10), b[0] + p.px(11), b[1] + p.px(3), theme.text_primary);
+            // The tick, laid out on a 14-unit box as libbui's check box lays out its own.
+            let at = |n: i32| n * c / 14;
+            shapes::draw_line(fb, b[0] + at(3), b[1] + at(7), b[0] + at(5), b[1] + at(10), theme.text_active);
+            shapes::draw_line(fb, b[0] + at(5), b[1] + at(10), b[0] + at(11), b[1] + at(3), theme.text_active);
         }
-        outline(fb, b, theme.border);
-        let area = inner(170, y, 200, FIELD_H);
-        if app.focus == Focus::Check {
-            ring(fb, area, &p);
-        }
-        text.push("Administrator", b[0] + p.px(22), area[1] + p.middle(area[3]), theme.text_primary, area);
+        let area = [fx, y, field_w, field_h];
+        text.push("Administrator", b[0] + c + p.px(sp.m), y + p.middle(field_h, &p.body), &p.body, theme.text_primary, area);
         hits.push(Hit { target: Target::Control(Focus::Check), rect: area });
     }
-    let by = sheet_h - BUTTON_H - 16;
-    let ok = inner(SHEET_W - 2 * 120 - 16, by, 110, BUTTON_H);
-    let cancel = inner(SHEET_W - 120 - 6, by, 110, BUTTON_H);
-    button(fb, &mut text, &p, ok, sheet.confirm, !sheet.pending, app.focus == Focus::Ok);
-    button(fb, &mut text, &p, cancel, "Cancel", !sheet.pending, app.focus == Focus::Cancel);
+    let (ok_w, cancel_w) = (measure(font, sheet.confirm, &p.body), measure(font, "Cancel", &p.body));
+    let bw = ok_w.max(cancel_w) + p.px(2 * sp.xl);
+    let by = s[1] + s[3] - pad - field_h;
+    let cancel = [s[0] + s[2] - pad - bw, by, bw, field_h];
+    let ok = [cancel[0] - p.px(sp.m) - bw, by, bw, field_h];
+    button(fb, &mut text, &p, ok, (sheet.confirm, ok_w), !sheet.pending, app.focus == Focus::Ok);
+    button(fb, &mut text, &p, cancel, ("Cancel", cancel_w), !sheet.pending, app.focus == Focus::Cancel);
     hits.push(Hit { target: Target::Control(Focus::Ok), rect: ok });
     hits.push(Hit { target: Target::Control(Focus::Cancel), rect: cancel });
-    text.finish(fb, font.as_mut(), t.size);
+    text.finish(fb, font.as_mut());
     hits
 }
 
@@ -532,15 +590,13 @@ fn main() {
         }
     }
     let mut font = win.take_display_font();
-    let mut font_size = if win.display_size() >= 6.0 { win.display_size() } else { 14.0 };
     let mut hits: Vec<Hit> = Vec::new();
     let mut pending: Option<helper_client::Pending> = None;
     let mut redraw = true;
     loop {
         if redraw {
-            let t = ScaledText::new(font.as_ref(), font_size, scale);
             match win.surface() {
-                Ok(fb) => hits = render(fb, &app, &t, &mut font),
+                Ok(fb) => hits = render(fb, &app, scale, &mut font),
                 Err(e) => {
                     eprintln!("bprefs: surface: {e}");
                     std::process::exit(1);
@@ -600,7 +656,6 @@ fn main() {
         if reload_font {
             win.put_display_font(font.take());
             font = win.take_display_font();
-            font_size = if win.display_size() >= 6.0 { win.display_size() } else { 14.0 };
         }
         if app.submit {
             app.submit = false;

@@ -110,6 +110,27 @@ pub struct Strip {
     pub text: Color,
 }
 
+/// The toolkit's type scale, in logical ems (ruling DEV-624): headings at the size of the
+/// window chrome's title, body text a step below, and labels and secondary text a step below
+/// that. The bitmap font has one size and ignores it.
+#[derive(Clone, Copy, Debug)]
+pub struct TypeScale {
+    pub heading: f32,
+    pub body: f32,
+    pub small: f32,
+}
+
+/// The one spacing scale that widgets and app layouts step by, smallest first.
+#[derive(Clone, Copy, Debug)]
+pub struct Space {
+    pub xs: i32,
+    pub s: i32,
+    pub m: i32,
+    pub l: i32,
+    pub xl: i32,
+    pub xxl: i32,
+}
+
 /// Visual theme for widget rendering.
 #[derive(Clone, Copy, Debug)]
 pub struct Theme {
@@ -141,6 +162,16 @@ pub struct Theme {
     /// If true, use the anti-aliased Noto Sans Mono 16px font.
     /// If false, use the 5x7 bitmap font at scale=1.
     pub use_bitmap_font: bool,
+    pub text: TypeScale,
+    pub space: Space,
+    /// The corner radius of a control, a list, and a selected row; 0 draws square corners
+    /// with the focus perimeter outside them.
+    pub radius: i32,
+    /// The height of a button or a text field, and of a list's row.
+    pub control_height: i32,
+    pub row_height: i32,
+    /// The side of a check box.
+    pub check_size: i32,
     pub strip: Strip,
     pub log: LogColors,
     pub fonts: FontsColors,
@@ -150,19 +181,21 @@ pub struct Theme {
     pub icons: IconsColors,
 }
 
+// The product's widgets continue bwm's chrome (`bwm/look.rs`): its blue-grey tones, its border
+// colour for hairlines, and its one accent for selection and focus.
 static CURRENT: Theme = Theme {
-    widget_bg: Color::rgb(60, 60, 60),
-    widget_bg_hover: Color::rgb(80, 80, 80),
-    widget_bg_active: Color::rgb(100, 140, 220),
+    widget_bg: Color::rgb(44, 48, 60),
+    widget_bg_hover: Color::rgb(53, 57, 71),
+    widget_bg_active: Color::rgb(62, 67, 83),
     accent: Color::rgb(70, 130, 220),
-    text_primary: Color::WHITE,
-    text_secondary: Color::rgb(180, 180, 180),
+    text_primary: Color::rgb(226, 229, 237),
+    text_secondary: Color::rgb(150, 155, 170),
     overlay_text: Color::rgb(200, 200, 200),
     text_active: Color::WHITE,
-    border: Color::rgb(120, 120, 120),
-    focus_ring: Color::rgb(255, 200, 60),
-    panel_bg: Color::rgb(45, 45, 45),
-    separator: Color::rgb(80, 80, 80),
+    border: Color::rgb(88, 94, 113),
+    focus_ring: Color::rgb(70, 130, 220),
+    panel_bg: Color::rgb(36, 39, 49),
+    separator: Color::rgb(56, 60, 74),
     scroll_track: Color::rgb(40, 42, 48),
     scroll_thumb: Color::rgb(80, 85, 100),
     scroll_thumb_active: Color::rgb(140, 150, 170),
@@ -171,6 +204,12 @@ static CURRENT: Theme = Theme {
     border_width: 1,
     content_inset: 8,
     use_bitmap_font: false,
+    text: TypeScale { heading: 13.0, body: 12.0, small: 11.0 },
+    space: Space { xs: 2, s: 4, m: 8, l: 12, xl: 16, xxl: 24 },
+    radius: 4,
+    control_height: 24,
+    row_height: 24,
+    check_size: 14,
     strip: Strip {
         height: 24,
         rise: 3,
@@ -295,6 +334,14 @@ static FIXTURE: Theme = Theme {
     border_width: 2,
     content_inset: 5,
     use_bitmap_font: false,
+    // The type, the square corners, and the check box keep what the drawing tests were
+    // approved with.
+    text: TypeScale { heading: 16.0, body: 16.0, small: 16.0 },
+    space: Space { xs: 1, s: 3, m: 5, l: 9, xl: 14, xxl: 20 },
+    radius: 0,
+    control_height: 30,
+    row_height: 26,
+    check_size: 14,
     strip: Strip {
         height: 28,
         rise: 4,
@@ -351,6 +398,12 @@ static ALT: Theme = Theme {
     border_width: 3,
     content_inset: 13,
     use_bitmap_font: true,
+    text: TypeScale { heading: 15.0, body: 14.0, small: 13.0 },
+    space: Space { xs: 3, s: 6, m: 10, l: 14, xl: 20, xxl: 28 },
+    radius: 6,
+    control_height: 28,
+    row_height: 30,
+    check_size: 16,
     strip: Strip {
         height: 32,
         rise: 5,
