@@ -5,7 +5,7 @@ use super::sysfs_layout::{self as layout, Facts};
 use super::text::{oom, Text};
 use alloc::{string::String, vec::Vec};
 
-pub use super::sysfs_layout::{Node, SYSFS_MAGIC};
+pub use super::sysfs_layout::{Node, WatchdogFacts, SYSFS_MAGIC};
 
 /// stat(2) `st_dev` for sysfs, beside procfs's 0xffff0004 and the other
 /// virtual filesystems' numbers.
@@ -38,6 +38,10 @@ impl Facts for Live {
 
     fn ram(&self, each: &mut dyn FnMut(u64, u64, usize)) {
         crate::memory::frame_allocator::ram_pieces(each);
+    }
+
+    fn watchdog(&self) -> WatchdogFacts {
+        crate::fs::devfs::watchdog::report()
     }
 }
 

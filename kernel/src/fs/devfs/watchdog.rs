@@ -1,7 +1,9 @@
 //! watchdog(4) and The Linux Watchdog driver API, Magic Close and ioctls.
 //! Serialize updates with the hardware feeder. User memory is touched
 //! outside the lock. File is shared by dup, fork, and descriptor passing.
-use super::watchdog_state::Timer;
+use super::watchdog_state::{
+    boot_status, identity, info, Timer, WDIOC_GETBOOTSTATUS, WDIOC_GETSTATUS, WDIOC_GETSUPPORT, WDIOC_GETTIMELEFT,
+};
 use crate::irq_safe_mutex::IrqSafeMutex;
 use crate::syscall::{errno, userptr};
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -21,6 +23,32 @@ static STATE: IrqSafeMutex<State> = IrqSafeMutex::new(State {
     timer: Timer::new(),
     hardware: None,
 });
+
+/// Whether the 6300ESB's timeout status bit was set when the kernel took
+/// the device: its timeout reset the machine before this boot (K63).
+static RECORDED_RESET: AtomicBool = AtomicBool::new(false);
+
+/// Record the 6300ESB's timeout status, read as the kernel takes the device.
+pub(crate) fn record_boot_status(expired: bool) {
+    RECORDED_RESET.store(expired, Ordering::Relaxed);
+}
+
+/// The watchdog's state for `/sys/class/watchdog/watchdog0` (K63). Reading
+/// it leaves GETSTATUS's keepalive flag set. On x86 the
+/// kernel looks for the 6300ESB at the first open, so until then this
+/// describes the software timer.
+pub fn report() -> crate::fs::procfs::sysfs::WatchdogFacts {
+    let state = STATE.lock();
+    let hardware = state.hardware.is_some();
+    crate::fs::procfs::sysfs::WatchdogFacts {
+        identity: identity(hardware),
+        active: state.timer.active(),
+        timeout: state.timer.timeout(),
+        timeleft: state.timer.time_left(now_ms()),
+        status: state.timer.status(),
+        bootstatus: boot_status(hardware && RECORDED_RESET.load(Ordering::Relaxed)),
+    }
+}
 
 fn now_ms() -> u64 {
     let (seconds, ns) = crate::time::get_monotonic_time_ns();
@@ -104,31 +132,49 @@ impl File {
     }
 
     pub fn ioctl(&self, request: u64, arg: u64) -> Result<u64, u64> {
+        // The backend's description, which no keepalive changes.
+        if request == WDIOC_GETSUPPORT {
+            let support = info(STATE.lock().hardware.is_some());
+            userptr::copy_to_user(arg as *mut super::watchdog_state::Info, &support)?;
+            return Ok(0);
+        }
+        if request == WDIOC_GETBOOTSTATUS {
+            let hardware = STATE.lock().hardware.is_some();
+            let status = boot_status(hardware && RECORDED_RESET.load(Ordering::Relaxed)) as i32;
+            userptr::copy_to_user(arg as *mut i32, &status)?;
+            return Ok(0);
+        }
         let input = match request {
             WDIOC_SETTIMEOUT => Some(userptr::copy_from_user(arg as *const i32)?),
-            WDIOC_KEEPALIVE | WDIOC_GETTIMEOUT => None,
+            WDIOC_KEEPALIVE | WDIOC_GETTIMEOUT | WDIOC_GETSTATUS | WDIOC_GETTIMELEFT => None,
             _ => return Err(errno::ENOTTY as u64),
         };
-        let seconds = {
+        let answer = {
             let mut state = STATE.lock();
             let now = now_ms();
             if state.timer.expired(now) { return Err(errno::EIO as u64); }
-            if request == WDIOC_KEEPALIVE {
-                state.timer.keepalive(now);
-                state.reload();
-                return Ok(0);
+            match request {
+                WDIOC_GETSTATUS => state.timer.take_status() as i32,
+                WDIOC_GETTIMELEFT => state.timer.time_left(now),
+                WDIOC_KEEPALIVE => {
+                    state.timer.keepalive(now);
+                    state.reload();
+                    return Ok(0);
+                }
+                _ => {
+                    if let Some(value) = input {
+                        // The dedicated device uses the same 120-second preload
+                        // ceiling as the kernel feeder. SET returns the actual value.
+                        #[cfg(target_arch = "x86_64")]
+                        let value = if state.hardware.is_some() { value.min(120) } else { value };
+                        if !state.timer.set(value, now) { return Err(errno::EINVAL as u64); }
+                        state.reload();
+                    }
+                    state.timer.timeout()
+                }
             }
-            if let Some(value) = input {
-                // The dedicated device uses the same 120-second preload
-                // ceiling as the kernel feeder. SET returns the actual value.
-                #[cfg(target_arch = "x86_64")]
-                let value = if state.hardware.is_some() { value.min(120) } else { value };
-                if !state.timer.set(value, now) { return Err(errno::EINVAL as u64); }
-                state.reload();
-            }
-            state.timer.timeout()
         };
-        userptr::copy_to_user(arg as *mut i32, &seconds)?;
+        userptr::copy_to_user(arg as *mut i32, &answer)?;
         Ok(0)
     }
 }

@@ -16,8 +16,10 @@ pub fn discover() -> Result<Watchdog<MmioBus>, &'static str> {
     // BAR0 uses the low Device window in the HHDM.
     const HHDM: u64 = 0xffff_0000_0000_0000;
     let config = pci::ecam_address(device.bus, device.device, device.function, 0);
-    Ok(Watchdog::new(MmioBus {
+    let watchdog = Watchdog::new(MmioBus {
         config: config as usize,
         bar0: (HHDM + bar.address) as usize,
-    }))
+    });
+    crate::fs::devfs::watchdog::record_boot_status(watchdog.previous_expired());
+    Ok(watchdog)
 }

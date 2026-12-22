@@ -443,3 +443,172 @@ pub fn write_rtc_time(dt: DateTime) -> Result<(), &'static str> {
     unsafe { core::ptr::write_volatile(addr, dt.to_unix_timestamp() as u32); }
     Ok(())
 }
+
+// ---------------------------------------------------------------------------
+// The RTC alarm (need K62); `rtc_alarm` holds the decisions. Breenix takes no
+// RTC interrupt: the I/O APIC input stays masked on x86 and Breenix enables no GIC
+// input for the PL031, so an alarm only sets its flag (reported as pending).
+// Breenix does not set the ACPI RTC wake enable, so an alarm cannot power on
+// a machine that is off. claim-lint:ok: kernel/src/arch_impl/x86_64/ioapic.rs
+// init masks each pin; no kernel source names PM1 enable or the PL031 SPI.
+// ---------------------------------------------------------------------------
+
+/// The alarm as the hardware holds it.
+pub struct Alarm {
+    /// Whether the alarm interrupt is enabled.
+    pub enabled: bool,
+    /// Whether an enabled alarm has matched since it was last read.
+    pub pending: bool,
+    pub at: AlarmAt,
+}
+
+pub enum AlarmAt {
+    /// The PC RTC's [seconds, minutes, hours] alarm bytes and register B.
+    Daily { raw: [u8; 3], status_b: u8 },
+    /// The PL031's match register.
+    Counter(u32),
+}
+
+/// A new alarm time for `write_alarm`.
+pub enum AlarmTime {
+    /// [second, minute, hour] from `rtc_alarm::daily_fields`.
+    Daily([i32; 3]),
+    Counter(u32),
+}
+
+/// MC146818A: the alarm bytes, register B's alarm interrupt enable, and
+/// register C's alarm flag (reading register C clears its flags).
+#[cfg(target_arch = "x86_64")]
+const ALARM_REGISTERS: [u8; 3] = [0x01, 0x03, 0x05];
+#[cfg(target_arch = "x86_64")]
+const STATUS_B: u8 = 0x0b;
+#[cfg(target_arch = "x86_64")]
+const STATUS_C: u8 = 0x0c;
+#[cfg(target_arch = "x86_64")]
+const AIE: u8 = 0x20;
+#[cfg(target_arch = "x86_64")]
+const AF: u8 = 0x20;
+
+/// What this machine's RTC alarm can hold, if it has one Breenix drives.
+#[cfg(target_arch = "x86_64")]
+pub fn alarm_kind() -> Option<super::rtc_alarm::Kind> {
+    Some(super::rtc_alarm::Kind::Daily)
+}
+
+/// Run `f` with the CMOS index/data pair, interrupts masked and the CMOS
+/// lock held, keeping the index register's NMI-disable bit.
+#[cfg(target_arch = "x86_64")]
+fn with_cmos<R>(f: impl FnOnce(&mut dyn FnMut(u8, Option<u8>) -> u8) -> R) -> R {
+    crate::arch_without_interrupts(|| {
+        let _cache = CMOS_LOCK.lock();
+        let mut index: Port<u8> = Port::new(RTC_ADDR_PORT);
+        let mut data: Port<u8> = Port::new(RTC_DATA_PORT);
+        let saved = unsafe { index.read() };
+        let result = f(&mut |register, value| unsafe {
+            index.write((saved & 0x80) | register);
+            match value {
+                Some(value) => { data.write(value); value }
+                None => data.read(),
+            }
+        });
+        unsafe { index.write(saved) };
+        result
+    })
+}
+
+#[cfg(target_arch = "x86_64")]
+pub fn read_alarm() -> Result<Alarm, &'static str> {
+    Ok(with_cmos(|cmos| {
+        let raw = ALARM_REGISTERS.map(|register| cmos(register, None));
+        let status_b = cmos(STATUS_B, None);
+        let enabled = status_b & AIE != 0;
+        let pending = enabled && cmos(STATUS_C, None) & AF != 0;
+        Alarm { enabled, pending, at: AlarmAt::Daily { raw, status_b } }
+    }))
+}
+
+/// Set the alarm time, then the interrupt enable; an absent argument keeps its setting. The
+/// enable stays off while the bytes change, and turning the alarm on first
+/// clears the flag an earlier match left.
+#[cfg(target_arch = "x86_64")]
+pub fn write_alarm(time: Option<AlarmTime>, enable: Option<bool>) -> Result<(), &'static str> {
+    let fields = match time {
+        Some(AlarmTime::Daily(fields)) => Some(fields),
+        Some(AlarmTime::Counter(_)) => return Err("the PC RTC alarm is a time of day"),
+        None => None,
+    };
+    with_cmos(|cmos| {
+        let status = cmos(STATUS_B, None);
+        let was = status & AIE != 0;
+        let enable = enable.unwrap_or(was);
+        if let Some(fields) = fields {
+            cmos(STATUS_B, Some(status & !AIE));
+            for (register, byte) in ALARM_REGISTERS.into_iter().zip(super::rtc_alarm::daily_bytes(fields, status)) {
+                cmos(register, Some(byte));
+            }
+        }
+        if enable && (!was || fields.is_some()) {
+            cmos(STATUS_C, None);
+        }
+        cmos(STATUS_B, Some(if enable { status | AIE } else { status & !AIE }));
+    });
+    Ok(())
+}
+
+/// PL031 TRM: the match register, the interrupt mask (bit 0 enables the
+/// interrupt), the raw interrupt status, and the interrupt clear register.
+#[cfg(target_arch = "aarch64")]
+const PL031_MR: usize = 0x004;
+#[cfg(target_arch = "aarch64")]
+const PL031_IMSC: usize = 0x010;
+#[cfg(target_arch = "aarch64")]
+const PL031_RIS: usize = 0x014;
+#[cfg(target_arch = "aarch64")]
+const PL031_ICR: usize = 0x01c;
+
+#[cfg(target_arch = "aarch64")]
+fn pl031_write(offset: usize, value: u32) {
+    use crate::arch_impl::aarch64::constants::HHDM_BASE;
+    let addr = (HHDM_BASE as usize + PL031_BASE_PHYS as usize + offset) as *mut u32;
+    unsafe { core::ptr::write_volatile(addr, value) }
+}
+
+/// Only QEMU's PL031 alarm is driven; the persistent VMs' firmware clocks
+/// wait for their catch-up, as RTC writes do.
+#[cfg(target_arch = "aarch64")]
+pub fn alarm_kind() -> Option<super::rtc_alarm::Kind> {
+    crate::platform_config::is_qemu().then_some(super::rtc_alarm::Kind::Counter)
+}
+
+#[cfg(target_arch = "aarch64")]
+pub fn read_alarm() -> Result<Alarm, &'static str> {
+    if alarm_kind().is_none() { return Err("no RTC alarm"); }
+    let enabled = pl031_read(PL031_IMSC) & 1 != 0;
+    let pending = enabled && pl031_read(PL031_RIS) & 1 != 0;
+    Ok(Alarm { enabled, pending, at: AlarmAt::Counter(pl031_read(PL031_MR)) })
+}
+
+/// Set the match register, then the interrupt mask; an absent argument keeps its setting.
+/// Before a new match or a newly enabled alarm, ICR clears an earlier match.
+#[cfg(target_arch = "aarch64")]
+pub fn write_alarm(time: Option<AlarmTime>, enable: Option<bool>) -> Result<(), &'static str> {
+    if alarm_kind().is_none() { return Err("no RTC alarm"); }
+    let at = match time {
+        Some(AlarmTime::Counter(at)) => Some(at),
+        Some(AlarmTime::Daily(_)) => return Err("the PL031 alarm is a seconds count"),
+        None => None,
+    };
+    let was = pl031_read(PL031_IMSC) & 1 != 0;
+    let enable = enable.unwrap_or(was);
+    if was && at.is_some() {
+        pl031_write(PL031_IMSC, 0);
+    }
+    if let Some(at) = at {
+        pl031_write(PL031_MR, at);
+    }
+    if enable && (!was || at.is_some()) {
+        pl031_write(PL031_ICR, 1);
+    }
+    pl031_write(PL031_IMSC, u32::from(enable));
+    Ok(())
+}
