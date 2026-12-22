@@ -83,6 +83,41 @@ pub fn sys_rt_sigqueueinfo(pid: i64, sig: i32, info_ptr: u64) -> SyscallResult {
     send_signal_to_process(ProcessId::new(pid as u64), sig, sender, info)
 }
 
+/// pidfd_send_signal(pidfd, sig, info, flags): send `sig` to the process
+/// pidfd names. With no siginfo it is sent as kill(2) sends it; with one,
+/// whose si_signo must be `sig`, as rt_sigqueueinfo(2) sends it, a si_code
+/// of SI_USER or above, or SI_TKILL, only to the caller's own process.
+/// `flags` must be 0.
+pub fn sys_pidfd_send_signal(pidfd: i32, sig: i32, info_ptr: u64, flags: u32) -> SyscallResult {
+    let sig = sig as u32;
+    if flags != 0 || (sig != 0 && !is_valid_signal(sig)) {
+        return SyscallResult::Err(EINVAL as u64);
+    }
+    let pid = match super::pidfd::target(pidfd) {
+        Ok((pid, _)) => pid,
+        Err(e) => return SyscallResult::Err(e),
+    };
+    let sender = current_sender();
+    if info_ptr == 0 {
+        let info = sender.info(SI_USER);
+        return send_signal_to_process(pid, sig, sender, info);
+    }
+    let given: crate::signal::LinuxSigInfo =
+        match copy_from_user(info_ptr as *const crate::signal::LinuxSigInfo) {
+            Ok(info) => info,
+            Err(e) => return SyscallResult::Err(e),
+        };
+    let signo = given.0[0] as u32 as i32;
+    let code = given.0[1] as u32 as i32;
+    let to_self = matches!(sender, Sender::Process { tgid, .. } if tgid == pid.as_u64());
+    if let Err(errno) = super::pidfd_rules::send_info(sig, flags, signo, code, to_self) {
+        return SyscallResult::Err(errno as u64);
+    }
+    let errno = (given.0[0] >> 32) as u32 as i32;
+    let info = SigInfo { code, errno, fields: [given.0[2], given.0[3]], ..SigInfo::kernel() };
+    send_signal_to_process(pid, sig, sender, info)
+}
+
 /// tgkill(tgid, tid, sig) - pthread_kill: send `sig` to thread `tid` of
 /// process `tgid`, delivered to that thread (si_code SI_TKILL).
 pub fn sys_tgkill(tgid: i64, tid: i64, sig: i32) -> SyscallResult {

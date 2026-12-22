@@ -6,6 +6,8 @@
 use core::sync::atomic::{AtomicU64, Ordering};
 use spin::Mutex;
 
+pub mod acct;
+pub mod acct_record;
 pub mod child_list;
 pub mod creation;
 pub mod credentials;
@@ -662,6 +664,7 @@ pub fn exit_process_and_retire(pid: ProcessId, exit_code: i32) -> ExitOutcome {
     if outcome == ExitOutcome::FirstCommit {
         crate::ipc::sysv::row_exited(pid);
     }
+    acct::kick();
 
     if let Some(tid) = signal_wake {
         crate::task::scheduler::wake_for_signal(tid, true);

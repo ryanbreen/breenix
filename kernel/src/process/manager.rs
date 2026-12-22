@@ -151,6 +151,7 @@ pub(crate) struct SpawnInherit {
     pgid: ProcessId,
     cwd: crate::fs::namei::SharedWorkingDir,
     nice: i8,
+    oom_score_adj: crate::fs::procfs::oom_score_adj::Adj,
     ioprio: u16,
     limits: alloc::sync::Arc<super::limits::Limits>,
 }
@@ -1350,6 +1351,7 @@ impl ProcessManager {
                 process.pgid = inherit.pgid;
                 process.cwd = inherit.cwd;
                 process.nice = inherit.nice;
+                process.oom_score_adj = inherit.oom_score_adj;
                 process.ioprio = inherit.ioprio;
                 process
                     .signals
@@ -1408,6 +1410,7 @@ impl ProcessManager {
                 pgid: parent.pgid,
                 cwd: parent.cwd.try_copy().map_err(|_| "spawn allocation failed")?,
                 nice: parent.nice,
+                oom_score_adj: parent.oom_score_adj,
                 ioprio: parent.ioprio,
                 limits: parent.limits.try_inherit().map_err(|_| "spawn allocation failed")?,
             };
@@ -1971,6 +1974,7 @@ impl ProcessManager {
                 pgid: parent.pgid,
                 cwd: parent.cwd.try_copy().map_err(|_| "spawn allocation failed")?,
                 nice: parent.nice,
+                oom_score_adj: parent.oom_score_adj,
                 ioprio: parent.ioprio,
                 limits: parent.limits.try_inherit().map_err(|_| "spawn allocation failed")?,
             };
@@ -2538,6 +2542,8 @@ impl ProcessManager {
         // The children go to their reaper, and the groups this exit orphans
         // are marked, asked once per row whichever exit path gets here first.
         let orphaned = self.settle_exit_children(pid, true);
+        // acct(2): the process's record, if this was its last row.
+        super::acct::note_exit(self, pid);
 
         // Class-A SIGCHLD obligation: perform the PM-owned effect and mark it
         // completed in this same acquisition. Repeat exit paths do neither.

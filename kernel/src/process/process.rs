@@ -346,6 +346,10 @@ pub struct Process {
     /// Nice value, -20 (most favoured) to 19. Reported and inherited; the
     /// scheduler does not yet weigh it.
     pub nice: i8,
+    /// proc_pid_oom_score_adj(5): stored and reported; Breenix has no
+    /// out-of-memory killer to weigh it. Every row of a thread group holds
+    /// the same value, and fork copies it.
+    pub oom_score_adj: crate::fs::procfs::oom_score_adj::Adj,
     /// One row per thread, including CLONE_THREAD. A value of 0 follows nice.
     /// K19 reports this value without weighting block requests yet.
     pub ioprio: u16,
@@ -604,6 +608,7 @@ impl Process {
             ctty: Some(crate::tty::ctty::TtyId::CONSOLE),
             cred: super::credentials::ProcessCredentials::try_root()?,
             nice: 0,
+            oom_score_adj: crate::fs::procfs::oom_score_adj::Adj { value: 0, floor: 0 },
             ioprio: 0,
             cpu: alloc::sync::Arc::try_new(crate::task::thread::CpuAccount::new(id.as_u64()))?,
             // Default working directory is root

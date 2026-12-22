@@ -325,6 +325,26 @@
           "title": "spawn passes 300 arguments and refuses a list over ARG_MAX (E2BIG)"
         },
         {
+          "id": "pipe-size",
+          "title": "F_SETPIPE_SZ sets a power-of-two number of pages that binds writes, refuses a shrink below the queued bytes (EBUSY), and keeps a user within pipe-max-size (EPERM)"
+        },
+        {
+          "id": "pidfd",
+          "title": "pidfd_open, pidfd_send_signal, poll, and waitid P_PIDFD follow a child from running to reaped"
+        },
+        {
+          "id": "acct",
+          "title": "acct writes one version 3 record for each process that ends while it is on, and only root may turn it on or off"
+        },
+        {
+          "id": "ctrl-alt-del",
+          "title": "reboot CAD_ON and CAD_OFF and /proc/sys/kernel/ctrl-alt-del set one switch only root may change"
+        },
+        {
+          "id": "oom-score-adj",
+          "title": "/proc/<pid>/oom_score_adj reads and writes -1000 to 1000, is inherited by fork, and keeps a user above the floor root set (EACCES)"
+        },
+        {
           "id": "proc-fd-other",
           "title": "Refuse descriptor and private process access across users"
         },

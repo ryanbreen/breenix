@@ -53,8 +53,40 @@ impl CloseNotifications {
     }
 }
 
-/// Default pipe buffer size (matches Linux)
+/// The capacity of a new pipe: pipe(7), "the default pipe capacity is 16 pages".
 pub const PIPE_BUF_SIZE: usize = 65536;
+
+/// pipe(7) /proc/sys/fs/pipe-max-size: "The default value for this file is
+/// 1048576 (1 MiB)". An unprivileged F_SETPIPE_SZ may not exceed it.
+pub const PIPE_MAX_SIZE: usize = 1 << 20;
+
+/// fcntl(2) F_SETPIPE_SZ rounds a request below "the system page size" up to it.
+const PAGE_SIZE: u64 = 4096;
+
+/// Why `capacity_for` refuses a request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CapacityRefused {
+    /// Above pipe-max-size without privilege: fcntl(2) EPERM.
+    OverLimit,
+    /// No capacity of that size can be described: fcntl(2) EINVAL.
+    TooLarge,
+}
+
+/// fcntl(2) F_SETPIPE_SZ: the capacity a request for `requested` bytes gets,
+/// "at least arg bytes" and at least a page. As fcntl(2) describes the
+/// allocation, it is "the next higher power-of-two page-size multiple of the
+/// requested size". `requested` is the call's unsigned int argument.
+pub fn capacity_for(requested: u32, privileged: bool) -> Result<usize, CapacityRefused> {
+    let pages = (u64::from(requested).max(1) + PAGE_SIZE - 1) / PAGE_SIZE;
+    let bytes = pages.next_power_of_two() * PAGE_SIZE;
+    if bytes > 1 << 31 {
+        return Err(CapacityRefused::TooLarge);
+    }
+    if bytes > PIPE_MAX_SIZE as u64 && !privileged {
+        return Err(CapacityRefused::OverLimit);
+    }
+    Ok(bytes as usize)
+}
 
 /// Pipe buffer - a circular buffer with reader/writer tracking
 pub struct PipeBuffer {
@@ -145,7 +177,7 @@ impl PipeBuffer {
 
         while read < to_read {
             buf[read] = self.buffer[self.read_pos];
-            self.read_pos = (self.read_pos + 1) % PIPE_BUF_SIZE;
+            self.read_pos = (self.read_pos + 1) % self.buffer.len();
             read += 1;
         }
 
@@ -172,7 +204,7 @@ impl PipeBuffer {
 
     /// Shared readiness: poll asks for one byte; an atomic writer asks for its complete request.
     pub fn has_write_space(&self, required: usize) -> bool {
-        self.readers > 0 && (PIPE_BUF_SIZE - self.len) >= required
+        self.readers > 0 && (self.buffer.len() - self.len) >= required
     }
 
     /// The caller holds the buffer mutex for this entire check and copy.
@@ -185,7 +217,7 @@ impl PipeBuffer {
         if !self.has_write_space(required) {
             return Err(WriteAttempt::WouldBlock);
         }
-        let available = PIPE_BUF_SIZE - self.len;
+        let available = self.buffer.len() - self.len;
 
         // Write up to available space
         let to_write = buf.len().min(available);
@@ -193,7 +225,7 @@ impl PipeBuffer {
 
         while written < to_write {
             self.buffer[self.write_pos] = buf[written];
-            self.write_pos = (self.write_pos + 1) % PIPE_BUF_SIZE;
+            self.write_pos = (self.write_pos + 1) % self.buffer.len();
             written += 1;
         }
 
@@ -308,7 +340,35 @@ impl PipeBuffer {
     /// Get the space available for writing
     #[allow(dead_code)]
     pub fn space(&self) -> usize {
-        PIPE_BUF_SIZE - self.len
+        self.buffer.len() - self.len
+    }
+
+    /// fcntl(2) F_GETPIPE_SZ: the capacity in bytes.
+    pub fn capacity(&self) -> usize {
+        self.buffer.len()
+    }
+
+    /// fcntl(2) F_SETPIPE_SZ: make zeroed `storage` the ring, keeping the
+    /// queued bytes in order, and return the old ring for the caller to free
+    /// once it has released this pipe's lock. A ring smaller than the queued
+    /// bytes is refused and handed back (fcntl(2) EBUSY).
+    pub fn replace_storage(&mut self, mut storage: Vec<u8>) -> Result<Vec<u8>, Vec<u8>> {
+        if storage.len() < self.len || storage.is_empty() {
+            return Err(storage);
+        }
+        let first = self.len.min(self.buffer.len() - self.read_pos);
+        storage[..first].copy_from_slice(&self.buffer[self.read_pos..self.read_pos + first]);
+        storage[first..self.len].copy_from_slice(&self.buffer[..self.len - first]);
+        let grew = storage.len() > self.buffer.len();
+        let old = core::mem::replace(&mut self.buffer, storage);
+        self.read_pos = 0;
+        self.write_pos = self.len % self.buffer.len();
+        if grew {
+            // Room for writing appeared: the write side changed.
+            self.tx_changes = self.tx_changes.wrapping_add(1);
+            self.write_waiters.wake_up();
+        }
+        Ok(old)
     }
 
     /// Check if pipe has active readers (used by write to detect broken pipe)
@@ -357,6 +417,7 @@ impl ObservedPipe {
 pub(crate) struct PipeWriteObservation {
     pub queued: bool,
     pub occupancy: usize,
+    pub capacity: usize,
 }
 
 /// Boot witness: snapshot the writer's queue membership and pipe usage together.
@@ -366,6 +427,7 @@ pub(crate) fn observe_pipe_writer(buffer: &ObservedPipe, tid: u64) -> PipeWriteO
     PipeWriteObservation {
         queued: buffer.write_waiters.contains_waiter(tid),
         occupancy: buffer.available(),
+        capacity: buffer.capacity(),
     }
 }
 

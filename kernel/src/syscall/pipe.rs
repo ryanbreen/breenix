@@ -8,6 +8,53 @@ use crate::ipc::fd::{flags, status_flags, FileDescriptor};
 use crate::ipc::{create_pipe, FdKind};
 use crate::process::manager;
 
+/// fcntl(2) F_GETPIPE_SZ, and F_SETPIPE_SZ with the call's unsigned int
+/// `requested`: the capacity is the result. A capacity above pipe-max-size
+/// needs privilege (EPERM), one that cannot be described is EINVAL, one that
+/// cannot be allocated ENOMEM, and one below the queued bytes EBUSY.
+pub(crate) fn fcntl_pipe_size(
+    pipe: &alloc::sync::Arc<spin::Mutex<crate::ipc::pipe::PipeBuffer>>,
+    set: bool,
+    requested: u32,
+) -> SyscallResult {
+    use super::errno::{EBUSY, EINVAL, ENOMEM};
+    use crate::ipc::pipe::{capacity_for, CapacityRefused};
+    if !set {
+        return SyscallResult::Ok(pipe.lock().capacity() as u64);
+    }
+    let capacity = match capacity_for(requested, false) {
+        Ok(capacity) => capacity,
+        Err(CapacityRefused::TooLarge) => return SyscallResult::Err(EINVAL as u64),
+        Err(CapacityRefused::OverLimit) => {
+            if let Err(errno) = crate::process::privilege::require(crate::process::privilege::Operation::PipeSize) {
+                return SyscallResult::Err(errno);
+            }
+            match capacity_for(requested, true) {
+                Ok(capacity) => capacity,
+                Err(_) => return SyscallResult::Err(EINVAL as u64),
+            }
+        }
+    };
+    // The new ring is allocated and zeroed before the pipe's lock is taken,
+    // and the ring it replaces is freed after the lock is released.
+    let mut storage = alloc::vec::Vec::new();
+    if storage.try_reserve_exact(capacity).is_err() {
+        return SyscallResult::Err(ENOMEM as u64);
+    }
+    storage.resize(capacity, 0);
+    let replaced = pipe.lock().replace_storage(storage);
+    match replaced {
+        Ok(old) => {
+            drop(old);
+            SyscallResult::Ok(capacity as u64)
+        }
+        Err(unused) => {
+            drop(unused);
+            SyscallResult::Err(EBUSY as u64)
+        }
+    }
+}
+
 fn close_pipe_fds_for_thread(thread_id: u64, pipefd: [i32; 2]) {
     let mut manager_guard = manager();
     if let Some(manager) = &mut *manager_guard {

@@ -526,11 +526,29 @@ pub struct CpuAccount {
     pub system_ns: AtomicU64,
     children_user_ns: AtomicU64,
     children_system_ns: AtomicU64,
+    /// acct(5) ASU: a privileged operation succeeded for this process.
+    used_privilege: core::sync::atomic::AtomicBool,
+    /// acct(2): this process's record has been queued.
+    accounted: core::sync::atomic::AtomicBool,
 }
 
 impl CpuAccount {
     pub fn new(process_id: u64) -> Self {
         Self { process_id, ..Self::default() }
+    }
+
+    /// The process performed a privileged operation (`privilege::require`).
+    pub fn note_privilege(&self) {
+        self.used_privilege.store(true, Ordering::Relaxed);
+    }
+
+    pub fn used_privilege(&self) -> bool {
+        self.used_privilege.load(Ordering::Relaxed)
+    }
+
+    /// True for the one caller that may queue this process's acct record.
+    pub fn claim_accounting(&self) -> bool {
+        !self.accounted.swap(true, Ordering::AcqRel)
     }
 
     /// User and system nanoseconds charged so far.

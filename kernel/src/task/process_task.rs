@@ -1633,6 +1633,8 @@ impl ProcessScheduler {
                     // still its first ask. These steps make no allocation
                     // (E1-13b).
                     let orphaned = manager.settle_exit_children(pid, designated_init != Some(pid));
+                    // acct(2): the process's record, if this was its last row.
+                    crate::process::acct::note_exit(manager, pid);
                     {
                         gpu_owner = crate::gpu::exited_locked(manager, pid);
                     }
@@ -1698,6 +1700,7 @@ impl ProcessScheduler {
 
             // Linux closes descriptors before disassociating the terminal.
             close_extracted_fds(fd_entries);
+            crate::process::acct::kick();
             if let Some(exit) = terminal_exit {
                 crate::tty::ctty::finish_exit(exit);
             }

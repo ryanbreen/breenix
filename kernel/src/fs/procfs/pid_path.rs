@@ -13,6 +13,8 @@ pub(super) enum Entry {
     Exe,
     Stat,
     Cmdline,
+    /// proc_pid_oom_score_adj(5).
+    OomScoreAdj,
     /// `task`: one directory per thread of the process.
     Tasks,
     /// `task/<tid>`.
@@ -170,6 +172,7 @@ pub(super) fn parse_relative(relative: &str) -> Option<(Pid, Entry)> {
         "exe" => Entry::Exe,
         "stat" => Entry::Stat,
         "cmdline" => Entry::Cmdline,
+        "oom_score_adj" => Entry::OomScoreAdj,
         "task" => Entry::Tasks,
         _ => {
             if let Some(h) = Hold::parse(tail) {
@@ -188,7 +191,7 @@ pub(super) fn parse_relative(relative: &str) -> Option<(Pid, Entry)> {
 
 /// The name /proc/<pid>/status reports: the program's final pathname
 /// component, cut to Linux's 15-byte command name on a character boundary.
-pub(super) fn command_name(name: &str) -> &str {
+pub(crate) fn command_name(name: &str) -> &str {
     let base = name.rsplit('/').next().unwrap_or(name);
     let mut end = base.len().min(15);
     while !base.is_char_boundary(end) {
