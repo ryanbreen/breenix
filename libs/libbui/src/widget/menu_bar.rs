@@ -132,6 +132,8 @@ pub struct MenuBar {
     click_mode: bool,
     /// The first item the open menu shows, when its rows are too many for the room under the bar.
     scroll: usize,
+    /// An arrow strip took the last press, and holds the pointer until the button comes up.
+    strip_pressed: bool,
     redraw: bool,
 }
 
@@ -168,6 +170,7 @@ impl MenuBar {
             top_rects,
             click_mode: false,
             scroll: 0,
+            strip_pressed: false,
             redraw: false,
         }
     }
@@ -220,6 +223,7 @@ impl MenuBar {
         self.hover_item = None;
         self.click_mode = false;
         self.scroll = 0;
+        self.strip_pressed = false;
     }
 
     /// Set the enabled state of the item with the given action ID.
@@ -337,17 +341,18 @@ impl MenuBar {
         }
     }
 
-    /// Which way a press at (`px`, `py`) scrolls the open menu `menu`: up on its top arrow strip
-    /// while rows are hidden above, down on its foot's while rows are hidden below.
-    fn strip_hit(&self, menu: usize, px: i32, py: i32, theme: &Theme) -> Option<bool> {
+    /// The first item the open menu `menu` shows after a press at (`px`, `py`) on an arrow strip:
+    /// one row up from its top strip, one down from its foot's, or the same with no row hidden
+    /// that way. None off the strips.
+    fn strip_hit(&self, menu: usize, px: i32, py: i32, theme: &Theme) -> Option<usize> {
         let p = self.dropdown_geometry(menu, theme);
         if p.strip == 0 || !p.rect.contains(px, py) {
             return None;
         }
         if py < p.rect.y + p.strip {
-            (p.first > 0).then_some(false)
+            Some(p.first.saturating_sub(1))
         } else if py >= p.rect.bottom() - p.strip {
-            (p.first < p.last_first).then_some(true)
+            Some((p.first + 1).min(p.last_first))
         } else {
             None
         }
@@ -387,6 +392,15 @@ impl MenuBar {
                     }
                 };
 
+                // A press on an arrow strip only scrolls: until its release, wherever that is,
+                // the pointer reaches no row or heading. A new press ends a hold whose release
+                // never came.
+                if self.strip_pressed && !input.mouse_pressed {
+                    self.strip_pressed = !input.mouse_released;
+                    return MenuEvent::None;
+                }
+                self.strip_pressed = false;
+
                 let top_hit = self.hit_top(mx, my);
                 let item_hit = self.hit_dropdown_item(menu_idx, mx, my, theme);
 
@@ -415,11 +429,11 @@ impl MenuBar {
                     self.close();
                     return MenuEvent::None;
                 }
-                // A press on an arrow strip, while rows are hidden that way, scrolls one row.
+                // A press on an arrow strip scrolls one row, while rows are hidden that way.
                 if input.mouse_pressed {
-                    if let Some(down) = self.strip_hit(menu_idx, mx, my, theme) {
-                        let first = self.dropdown_geometry(menu_idx, theme).first;
-                        self.scroll = if down { first + 1 } else { first - 1 };
+                    if let Some(first) = self.strip_hit(menu_idx, mx, my, theme) {
+                        self.scroll = first;
+                        self.strip_pressed = true;
                         self.hover_item = None;
                         return MenuEvent::None;
                     }

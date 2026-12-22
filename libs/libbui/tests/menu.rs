@@ -252,3 +252,44 @@ fn a_panel_stays_inside_a_short_or_narrow_client_and_a_still_click_chooses_nothi
     }
 }
 
+
+/// A press on an arrow strip only scrolls, wherever the pointer is when the button comes up: on the
+/// row the press just scrolled under it, or outside the panel. A strip with nothing left to scroll
+/// takes its press too. The next click chooses as usual.
+#[test]
+fn a_press_on_an_arrow_strip_only_scrolls_wherever_it_is_released() {
+    let theme = *Theme::active();
+    let mut bar = gus_kit_file(&theme, Rect::new(0, 0, 800, 95));
+    let file = centre(bounds(&bar, &theme, "menu/0"));
+    press(&mut bar, &theme, file);
+    release(&mut bar, &theme, file);
+    let panel = bar.open_panel().unwrap();
+    let foot = (panel.x + panel.w / 2, panel.bottom() - 1);
+    let first_shown = |bar: &MenuBar| (0..5).find(|i| shown(bar, &theme, &format!("menu/0/{i}"))).unwrap();
+    // One press past the last that scrolls, so the strip is also pressed at the menu's end.
+    let mut at_end = false;
+    for presses in 1.. {
+        assert!(presses <= 6, "Quit never shows");
+        let before = first_shown(&bar);
+        press(&mut bar, &theme, foot);
+        let after = first_shown(&bar);
+        assert_eq!(after, if at_end { before } else { before + 1 }, "press {presses}");
+        let row = centre(bounds(&bar, &theme, &format!("menu/0/{after}")));
+        // Gus Kit reports a move without its buttons.
+        hover(&mut bar, &theme, row);
+        let highlighted = bar.highlighted();
+        assert_eq!(release(&mut bar, &theme, row), MenuEvent::None, "press {presses}: released on row {after}");
+        assert_eq!(highlighted, None, "press {presses}: the strip holds the pointer");
+        assert!(bar.is_open(), "press {presses}: and the menu stays open");
+        if at_end { break; }
+        at_end = shown(&bar, &theme, "menu/0/4");
+    }
+
+    press(&mut bar, &theme, foot);
+    assert_eq!(release(&mut bar, &theme, (panel.right() + 50, foot.1)), MenuEvent::None);
+    assert!(bar.is_open(), "a release outside the panel leaves the menu open");
+
+    let quit = centre(bounds(&bar, &theme, "menu/0/4"));
+    press(&mut bar, &theme, quit);
+    assert_eq!(release(&mut bar, &theme, quit), MenuEvent::Activated(5), "the next click chooses Quit");
+}
