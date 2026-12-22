@@ -360,13 +360,23 @@ impl App {
         }
     }
 
-    /// Whether the pane draws `button` now. The UI tree keeps the five buttons; a button the pane
-    /// does not draw leaves the Tab chain.
+    /// Whether the list has no row for you: root, or an account outside the listed range. Your
+    /// own password then has a card of its own under the list (DEV-635(2)(d)).
+    pub fn unlisted(&self) -> bool {
+        self.users().is_some_and(|users| !users.rows.iter().any(|r| r.uid == self.uid))
+    }
+
+    /// Whether the pane draws `button` now: + and − always, Change Password on your own card
+    /// or, when you are not listed, on the card of your own, and the rest on the selected
+    /// account's card. The UI tree keeps the five buttons; a button the pane does not draw
+    /// leaves the Tab chain and is published without Visible.
     pub fn shown(&self, button: Button) -> bool {
+        let row = self.selected_row();
         match button {
-            Button::AddUser => true,
-            Button::ChangePassword | Button::SetPassword => self.password_button() == button,
-            Button::Admin | Button::Remove => self.selected_row().is_some(),
+            Button::AddUser | Button::Remove => true,
+            Button::ChangePassword => self.unlisted() || row.is_some_and(|r| r.uid == self.uid),
+            Button::SetPassword => row.is_some_and(|r| r.uid != self.uid),
+            Button::Admin => row.is_some(),
             Button::UseDhcp | Button::SetStatic | Button::SetDns | Button::SetHostname => true,
         }
     }

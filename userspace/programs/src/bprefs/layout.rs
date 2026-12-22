@@ -93,7 +93,7 @@ pub fn about(t: &Theme, hardware_rows: usize, software_rows: usize) -> AboutLayo
 }
 
 /// The Users pane: the account list, its + and − buttons with the reason line beside them,
-/// and the selected account's card.
+/// the card for your own password when you are not listed, and the selected account's card.
 pub struct UsersLayout {
     /// How many accounts the list shows at once.
     pub visible: usize,
@@ -101,6 +101,8 @@ pub struct UsersLayout {
     pub add: Area,
     pub remove: Area,
     pub reason: Area,
+    /// Who is signed in, with Change Password, when the list has no row for them.
+    pub me: Option<Area>,
     pub detail: Area,
     /// The detail card's first row (the account) and its other rows' height.
     pub detail_head: i32,
@@ -109,14 +111,15 @@ pub struct UsersLayout {
 /// The detail card's rows after its head: the password and the account type.
 pub const DETAIL_ROWS: usize = 2;
 
-pub fn users(t: &Theme, accounts: usize) -> UsersLayout {
+pub fn users(t: &Theme, accounts: usize, me: bool) -> UsersLayout {
     let g = t.group;
     let (left, width) = column(t);
     let detail_head = t.tiles.avatar_large + 2 * t.space.m;
     let detail_h = detail_head + DETAIL_ROWS as i32 * g.row_height;
     let buttons_h = t.control_height + 2 * t.space.s;
-    // The list takes what the header, the buttons, the detail card, and the status line leave.
-    let room = floor(t) - content_top(t) - buttons_h - g.gap - detail_h;
+    let me_h = if me { g.row_height + g.gap } else { 0 };
+    // The list takes what the header, the buttons, the cards, and the status line leave.
+    let room = floor(t) - content_top(t) - buttons_h - g.gap - me_h - detail_h;
     let visible = ((room / g.tall_row_height).max(1) as usize).min(accounts.max(1));
     let list = card(t, content_top(t), visible, g.tall_row_height);
     let side = t.control_height;
@@ -125,8 +128,14 @@ pub fn users(t: &Theme, accounts: usize) -> UsersLayout {
     let remove = [left + side + t.space.xs, y, side, side];
     let reason_x = remove[0] + side + t.space.m;
     let reason = [reason_x, y, left + width - reason_x, side];
-    let detail = [left, y + side + t.space.s + g.gap, width, detail_h];
-    UsersLayout { visible, list, add, remove, reason, detail, detail_head }
+    let mut next = y + side + t.space.s + g.gap;
+    let me = me.then(|| {
+        let card = [left, next, width, g.row_height];
+        next += g.row_height + g.gap;
+        card
+    });
+    let detail = [left, next, width, detail_h];
+    UsersLayout { visible, list, add, remove, reason, me, detail, detail_head }
 }
 
 /// The Network pane: the captioned interface card, the row of the changes that act on the

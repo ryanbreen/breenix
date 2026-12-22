@@ -596,7 +596,7 @@ fn names(text: &mut Text, p: &Painter, font: &mut Option<CachedFont>, user: &Use
 fn users_pane(fb: &mut Surface, text: &mut Text, hits: &mut Vec<Hit>, app: &App, p: &Painter, font: &mut Option<CachedFont>, users: &Users) {
     let theme = Theme::active();
     let (g, tiles, sp) = (theme.group, theme.tiles, theme.space);
-    let l = layout::users(theme, users.rows.len());
+    let l = layout::users(theme, users.rows.len(), app.unlisted());
 
     // The accounts, one card row each.
     let first = app.selected.saturating_sub(l.visible - 1);
@@ -626,18 +626,23 @@ fn users_pane(fb: &mut Surface, text: &mut Text, hits: &mut Vec<Hit>, app: &App,
     // Adding and removing, with why either is unavailable beside them.
     sign_button(fb, hits, app, p, Button::AddUser, l.add);
     sign_button(fb, hits, app, p, Button::Remove, l.remove);
-    // Who is signed in, when that account is not in the list (root), and then why a control
-    // is unavailable.
-    let mut notes = Vec::new();
-    if !users.rows.iter().any(|r| r.uid == app.uid) {
+    // Why a control is unavailable.
+    let reason = p.area(l.reason);
+    let hint = fit(font, &disabled_messages(app).join(" "), &p.small, reason[2]);
+    text.push(hint, reason[0], reason[1] + p.middle(reason[3], &p.small), &p.small, theme.text_secondary, reason);
+
+    // Who is signed in, with their own password, when the list has no row for them (root).
+    if let Some(card) = l.me {
+        group::draw_group(fb, &rect(card), theme);
         let who = users.me.as_ref().map_or_else(|| format!("user ID {}", app.uid), |me| String::from_utf8_lossy(&me.name).into_owned());
         let role = if users.me_admin { "an administrator" } else { "a standard account" };
-        notes.push(format!("Signed in as {who}, {role}."));
+        let label_w = measure_logical(font, button_label(app, Button::ChangePassword), &p.body) + 2 * sp.l;
+        let right = card[0] + card[2] - g.pad;
+        let a = p.area([card[0] + g.pad, card[1], card[2] - 2 * g.pad - label_w - sp.m, card[3]]);
+        let line = fit(font, &format!("Signed in as {who}, {role}"), &p.body, a[2]);
+        text.push(line, a[0], a[1] + p.middle(a[3], &p.body), &p.body, theme.text_primary, a);
+        row_button(fb, text, hits, app, p, font, Button::ChangePassword, card, right);
     }
-    notes.extend(disabled_messages(app));
-    let reason = p.area(l.reason);
-    let hint = fit(font, &notes.join(" "), &p.small, reason[2]);
-    text.push(hint, reason[0], reason[1] + p.middle(reason[3], &p.small), &p.small, theme.text_secondary, reason);
 
     // The selected account: who it is, then its password and its account type.
     let Some(user) = app.selected_row() else { return };

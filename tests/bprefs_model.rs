@@ -122,13 +122,16 @@ fn the_panes_fit_the_window_under_the_three_looks() {
         };
         assert_eq!(rows, 8, "{name}: a row went missing");
         for accounts in [0, 1, 3, 40] {
-            let users = layout::users(&t, accounts);
+            for me in [false, true] {
+            let users = layout::users(&t, accounts, me);
             assert!(users.visible >= 1 && users.visible <= accounts.max(1), "{name}: {} rows for {accounts}", users.visible);
-            for (what, a) in [("list", users.list), ("add", users.add), ("remove", users.remove), ("reason", users.reason), ("detail", users.detail)] {
+            for (what, a) in [("list", users.list), ("add", users.add), ("remove", users.remove), ("reason", users.reason), ("detail", users.detail)].into_iter().chain(users.me.map(|a| ("me", a))) {
                 inside(a, what);
             }
             assert!(users.add[1] >= layout::bottom(users.list) && users.detail[1] >= layout::bottom(users.add), "{name}: users cards overlap");
             assert!(users.remove[0] >= users.add[0] + users.add[2] && users.reason[0] >= users.remove[0] + users.remove[2], "{name}: buttons overlap");
+            assert_eq!(users.me.is_some(), me);
+            }
         }
         let last = layout::pane_row(&t, PANES.len() - 1);
         assert!(last[0] + last[2] <= layout::sidebar(&t)[2] && layout::bottom(last) <= layout::WINDOW[1], "{name}: pane list");
@@ -288,6 +291,27 @@ fn a_queued_click_never_acts_on_a_frame_drawn_for_another_selection() {
     assert!(app.sheet.is_none(), "the click on the earlier frame opened {:?}", app.sheet.as_ref().map(|s| s.kind));
     app.activate(Focus::Button(Button::ChangePassword));
     assert!(app.sheet.is_none(), "Change Password is not on ua's card");
+}
+
+/// DEV-635(2)(d): root is outside the listed range. With accounts listed it keeps its own
+/// Change Password beside the selected account's Set Password; with none listed it is offered
+/// Change Password, and no button for a card that is not drawn.
+#[test]
+fn an_unlisted_caller_keeps_change_password_and_undrawn_buttons_stay_out() {
+    let mut root = app(0, GROUP_ONE_ADMIN);
+    assert!(root.shown(Button::ChangePassword) && root.shown(Button::SetPassword));
+    assert!(root.chain().contains(&Focus::Button(Button::ChangePassword)));
+    root.activate(Focus::Button(Button::ChangePassword));
+    assert_eq!(root.sheet.as_ref().map(|s| (s.kind, s.target.clone())), Some((app::SheetKind::ChangePassword, b"root".to_vec())));
+
+    let only_root = Users::new(0, b"root:x:0:0:root:/root:/bin/sh\n".to_vec(), GROUP_ONE_ADMIN.to_vec());
+    let mut empty = App::new(0, Pane::Users, Loaded::Failed("not read".into()), Loaded::Ready(only_root));
+    empty.settle_focus();
+    for b in [Button::SetPassword, Button::Admin] {
+        assert!(!empty.shown(b) && !empty.chain().contains(&Focus::Button(b)), "{b:?} has no card to sit on");
+    }
+    assert!(empty.shown(Button::ChangePassword));
+    assert_eq!(empty.chain(), [Focus::Panes, Focus::Users, Focus::Button(Button::AddUser), Focus::Button(Button::ChangePassword)]);
 }
 
 #[test]
