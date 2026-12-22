@@ -15,6 +15,8 @@ pub struct Page {
     states: Vec<(&'static str, Label)>,
     live: Label,
     width: Slider,
+    /// The Try it card's width, the live label's limit.
+    room: i32,
     report: String,
 }
 
@@ -23,7 +25,17 @@ impl Page {
         let mut width = Slider::new(Rect::new(0, 0, 0, 0), MIN_W, MAX_W);
         width.set_step(10.0);
         width.value = 0.6;
-        Self { states: Vec::new(), live: Label::new(Rect::new(0, 0, 0, 0), SAMPLE), width, report: String::new() }
+        Self { states: Vec::new(), live: Label::new(Rect::new(0, 0, 0, 0), SAMPLE), width, room: 0, report: String::new() }
+    }
+    /// The live label's width: the slider's, no wider than the card. Layout and the slider
+    /// both use it, so a relayout leaves the label as the slider set it.
+    fn live_width(&self) -> i32 {
+        (self.width.mapped_value() as i32).min(self.room)
+    }
+    fn changed(&mut self) {
+        self.live.rect.w = self.live_width();
+        let note = if self.live.rect.w < self.width.mapped_value() as i32 { ", as wide as the card" } else { "" };
+        self.report = format!("Width {} units{note} (the accent line is the label's right edge)", self.live.rect.w);
     }
 }
 
@@ -56,8 +68,8 @@ impl page::Page for Page {
         ];
         let area = l.try_it(2 * t.control_height + 12);
         self.width.rect = Rect::new(area.x, area.y, 240.min(area.w), 20);
-        let w = (self.width.mapped_value() as i32).min(area.w);
-        self.live.rect = Rect::new(area.x, area.y + t.control_height + 12, w, h);
+        self.room = area.w;
+        self.live.rect = Rect::new(area.x, area.y + t.control_height + 12, self.live_width(), h);
     }
     fn draw(&self, fb: &mut Surface, theme: &Theme) {
         for (_, l) in &self.states {
@@ -78,9 +90,8 @@ impl page::Page for Page {
     }
     fn pointer(&mut self, input: &InputState) -> Reply {
         let mut reply = Reply::default();
-        if let WidgetEvent::ValueChanged(v) = self.width.update(input) {
-            self.live.rect.w = v as i32;
-            self.report = format!("Width {} units (the accent line is the label's right edge)", v as i32);
+        if let WidgetEvent::ValueChanged(_) = self.width.update(input) {
+            self.changed();
         }
         reply.redraw = self.width.last_update_redraw();
         if input.mouse_pressed && self.width.rect.contains(input.mouse_x, input.mouse_y) {
@@ -89,9 +100,8 @@ impl page::Page for Page {
         reply
     }
     fn key(&mut self, key: &KeyInput<'_>) -> bool {
-        if let WidgetEvent::ValueChanged(v) = self.width.key(key) {
-            self.live.rect.w = v as i32;
-            self.report = format!("Width {} units (the accent line is the label's right edge)", v as i32);
+        if let WidgetEvent::ValueChanged(_) = self.width.key(key) {
+            self.changed();
             return true;
         }
         false

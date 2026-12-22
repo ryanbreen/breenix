@@ -17,7 +17,15 @@ pub const HEIGHT: i32 = 640;
 pub const TITLE: &str = "Widget Gallery";
 
 const BAR_W: i32 = ScrollBar::DEFAULT_WIDTH;
+/// The page's margin, which narrows to `MIN_MARGIN` in a narrow window.
 const MARGIN: i32 = 32;
+const MIN_MARGIN: i32 = 12;
+/// The narrowest page column: the sidebar and margins give way to keep it, so the live
+/// controls (the picker's Open and Cancel among them) stay whole down to a 320-wide window.
+/// Narrower than that, the column keeps this width and its right side is clipped.
+const MIN_COLUMN: i32 = 180;
+/// The narrowest the sidebar gets; its names are shortened with an ellipsis to fit.
+const MIN_SIDEBAR: i32 = 96;
 const SIDEBAR_TOP: i32 = 44;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -119,14 +127,14 @@ impl Gallery {
     /// A sidebar row's rectangle, at the sidebar's scroll.
     pub fn row(&self, index: usize) -> Rect {
         let s = self.theme().sidebar;
-        let right = if self.side.can_scroll() { self.side_rect().x - 2 } else { s.width - s.pad };
+        let right = if self.side.can_scroll() { self.side_rect().x - 2 } else { self.side_w() - s.pad };
         let y = SIDEBAR_TOP + index as i32 * s.row_height - self.side.offset();
         Rect::new(s.pad, y, (right - s.pad).max(0), s.row_height)
     }
 
     /// The sidebar's scroll bar, along its right edge.
     fn side_rect(&self) -> Rect {
-        Rect::new(self.theme().sidebar.width - BAR_W, 0, BAR_W, self.h)
+        Rect::new(self.side_w() - BAR_W, 0, BAR_W, self.h)
     }
 
     /// Size the sidebar's scroll to its rows and the window's height.
@@ -165,12 +173,23 @@ impl Gallery {
     fn theme(&self) -> &'static Theme {
         Theme::active()
     }
+    /// The sidebar's width: the theme's, narrowed in a narrow window to keep the page column.
+    fn side_w(&self) -> i32 {
+        let full = self.theme().sidebar.width;
+        let room = self.w - (1 + 2 * MIN_MARGIN + BAR_W + MIN_COLUMN);
+        full.min(room).max(MIN_SIDEBAR.min(full))
+    }
     fn sidebar(&self) -> Rect {
-        Rect::new(0, 0, self.theme().sidebar.width, self.h)
+        Rect::new(0, 0, self.side_w(), self.h)
+    }
+    /// The page's side margin: `MARGIN`, or less where the column would be narrower than
+    /// `MIN_COLUMN`.
+    fn margin(&self) -> i32 {
+        ((self.content().w - BAR_W - MIN_COLUMN) / 2).clamp(MIN_MARGIN, MARGIN)
     }
     /// The page's area, right of the sidebar.
     pub fn content(&self) -> Rect {
-        let x = self.theme().sidebar.width + 1;
+        let x = self.side_w() + 1;
         Rect::new(x, 0, (self.w - x).max(0), self.h)
     }
     fn bar_rect(&self) -> Rect {
@@ -181,8 +200,9 @@ impl Gallery {
     fn lay(&mut self) {
         let theme = self.theme();
         let c = self.content();
-        let width = (c.w - 2 * MARGIN - BAR_W).clamp(0, 760);
-        let x = c.x + MARGIN + ((c.w - 2 * MARGIN - BAR_W - width) / 2).max(0);
+        let m = self.margin();
+        let width = (c.w - 2 * m - BAR_W).clamp(MIN_COLUMN, 760);
+        let x = c.x + m + ((c.w - 2 * m - BAR_W - width) / 2).max(0);
         let page = &mut self.pages[self.current];
         let mut l = Layout::new(theme, x, MARGIN - self.bar.offset(), width);
         l.title(page.name(), page.about());
@@ -395,7 +415,7 @@ impl Gallery {
         page::fill(fb, s, side.back);
         page::fill(fb, Rect::new(s.x + s.w, s.y, theme.border_width, s.h), theme.separator);
         page::clip(fb, s);
-        let caption = "Shared parts";
+        let caption = page::fit("Shared parts", s.w - side.pad - 10 - side.pad, theme.text.small, theme);
         let caption_y = SIDEBAR_TOP - em(theme.text.small) - 10 - self.side.offset();
         libbui::text::draw_text_at(fb, caption.as_bytes(), side.pad + 10, caption_y, theme.text.small, theme.text_secondary, theme);
         for (i, page) in self.pages.iter().enumerate() {

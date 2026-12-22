@@ -139,7 +139,7 @@ fn tab_completes_in_the_browsers_go_to_field() {
 
 #[test]
 fn small_windows_keep_every_live_control_and_page_reachable() {
-    for (w, h) in [(640, 400), (600, 400)] {
+    for (w, h) in [(640, 400), (600, 400), (320, 400)] {
         let names = Gallery::new(w, h).page_names();
         for (i, name) in names.iter().enumerate() {
             let mut g = Gallery::new(w, h);
@@ -163,8 +163,14 @@ fn small_windows_keep_every_live_control_and_page_reachable() {
             g.wheel(-1000);
             let tree = g.tree();
             check_tree(&tree, name, i64::from(w), i64::from(h));
-            for n in tree.children.iter().filter(|n| n.key.starts_with("page/try") && n.parent.as_deref() == Some("page")) {
-                let [x, _, nw, _] = n.bounds;
+            // Each live control, and each button inside one (the picker's Open and Cancel), is
+            // at least a scroll bar's width each way and fits across the page column.
+            let live = |n: &&gallery_render::tree::Node| {
+                n.key.starts_with("page/try") && (n.parent.as_deref() == Some("page") || n.role == Role::Button)
+            };
+            for n in tree.children.iter().filter(live) {
+                let [x, _, nw, nh] = n.bounds;
+                assert!(nw >= 12 && nh >= 12, "{w}x{h}: {name}: {} at {:?} is too small to click", n.key, n.bounds);
                 assert!(
                     // Left of the page's scroll bar.
                     x >= i64::from(c.x) && x + nw <= i64::from(c.x + c.w - 12),
@@ -235,4 +241,52 @@ fn the_live_pickers_typing_survives_a_resize() {
     assert!(f.flags.contains(&Flag::Focused));
     type_text(&mut g, "q");
     assert_eq!(field(&g).value, "/samplezq");
+}
+
+/// A gallery `w` by `h` on the page called `name`, scrolled to its Try it card.
+fn at_try_it(name: &str, w: i32, h: i32) -> Gallery {
+    let mut g = Gallery::new(w, h);
+    let page = g.page_names().iter().position(|n| *n == name).unwrap();
+    g.open(page);
+    let c = g.content();
+    g.pointer(&InputState::from_raw(c.x + c.w / 2, h / 2, 0, 0, 0));
+    g.wheel(-1000);
+    g
+}
+
+fn click_node(g: &mut Gallery, key: &str) {
+    let tree = g.tree();
+    let n = tree.children.iter().find(|n| n.key == key).unwrap_or_else(|| panic!("{key} not reported"));
+    let [x, y, w, h] = n.bounds;
+    click(g, (x + w / 2) as i32, (y + h / 2) as i32);
+}
+
+#[test]
+fn a_narrow_windows_live_buttons_and_pickers_cancel_take_clicks() {
+    let (w, h) = (320, 400);
+    let mut g = at_try_it("Buttons", w, h);
+    click_node(&mut g, "page/try-sample-action");
+    assert_eq!(g.tree().root.value["report"], "Clicked \u{201c}Sample action\u{201d} (once)");
+    click_node(&mut g, "page/try-another-action");
+    assert_eq!(g.tree().root.value["report"], "Clicked \u{201c}Another action\u{201d} (once)");
+    let mut g = at_try_it("File picker", w, h);
+    click_node(&mut g, "page/try-it/cancel");
+    assert_eq!(g.tree().root.value["report"], "Cancelled");
+}
+
+#[test]
+fn the_live_labels_width_holds_across_a_relayout() {
+    let label_w = |g: &Gallery| g.tree().children.into_iter().find(|n| n.key == "page/try-label").expect("live label").bounds[2];
+    for (w, h) in [(WIDTH, HEIGHT), (600, 400), (320, 400)] {
+        let mut g = focused_on("Labels", w, h);
+        // Right to the slider's end, past what a narrow column holds.
+        for _ in 0..20 {
+            g.key(&KeyInput::new(Key::Right));
+        }
+        let before = label_w(&g);
+        g.relayout();
+        assert_eq!(label_w(&g), before, "{w}x{h}: the label's width moved on relayout");
+        let said = g.tree().root.value["report"].as_str().unwrap().to_string();
+        assert!(said.starts_with(&format!("Width {before} units")), "{w}x{h}: {said}");
+    }
 }

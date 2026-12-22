@@ -7,6 +7,8 @@ use libgfx::surface::Surface;
 use crate::page::{self, hover, press, Layout, Reply};
 
 const LIVE: [&[u8]; 3] = [b"Sample action", b"Another action", b"Unavailable"];
+/// The narrowest a live button gets side by side with the others, so its label still shows.
+const MIN_ACROSS: i32 = 112;
 
 pub struct Page {
     states: Vec<(&'static str, Button)>,
@@ -61,13 +63,20 @@ impl page::Page for Page {
             ("Very small", small),
             ("Large", large),
         ];
-        let area = l.try_it(h);
-        // Three across, narrower when the column is.
-        let w = 136.min((area.w - 2 * 12) / 3).max(0);
-        let mut x = area.x;
-        for b in &mut self.live {
-            b.rect = Rect::new(x, area.y, w, h);
-            x += w + 12;
+        // Three across, or one to a row where three would cut their labels short.
+        let gap = 12;
+        let room = l.inner_width();
+        let across = (room - 2 * gap) / 3 >= MIN_ACROSS;
+        let rows = if across { 1 } else { self.live.len() as i32 };
+        let area = l.try_it(rows * h + (rows - 1) * gap);
+        let w = if across { 136.min((area.w - 2 * gap) / 3) } else { 136.min(area.w) };
+        for (i, b) in self.live.iter_mut().enumerate() {
+            let i = i as i32;
+            b.rect = if across {
+                Rect::new(area.x + i * (w + gap), area.y, w, h)
+            } else {
+                Rect::new(area.x, area.y + i * (h + gap), w, h)
+            };
         }
     }
     fn draw(&self, fb: &mut Surface, theme: &Theme) {
