@@ -1,0 +1,3 @@
+{prog}: it is dangerous to operate recursively on 'r/root' (same as '/')
+{prog}: use --no-preserve-root to override this failsafe
+{prog}: can't apply partial context to unlabeled file 'r'

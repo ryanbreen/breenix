@@ -1,0 +1,57 @@
+.TH RUNCON 1 "December 2026" Breenix "User Commands"
+.SH NAME
+runcon \- run a command in another SELinux security context
+.SH SYNOPSIS
+.B runcon
+.I context command
+[\fIarg\fR]...
+.br
+.B runcon
+[\fB\-c\fR] [\fB\-u\fR \fIuser\fR] [\fB\-r\fR \fIrole\fR] [\fB\-t\fR \fItype\fR] [\fB\-l\fR \fIrange\fR]
+.I command
+[\fIarg\fR]...
+.br
+.B runcon
+.SH DESCRIPTION
+Run
+.I command
+in the security context
+.IR context ,
+or in the current context with the parts that \-u, \-r, \-t, and \-l name
+changed. With no operand, print the current context. Options end at the
+first operand, so the command's own options follow it.
+.PP
+Breenix has no SELinux. As on a Linux kernel without it, the current
+context cannot be read, and runcon refuses to run any command, saying it
+may be used only on a SELinux kernel. It never runs the command.
+.SH OPTIONS
+.TP
+.BR \-c ", " \-\-compute
+Compute the context the transition to the command would give.
+.TP
+.BR \-u ", " \-\-user " \fIuser\fR"
+The user part of the context.
+.TP
+.BR \-r ", " \-\-role " \fIrole\fR"
+The role part.
+.TP
+.BR \-t ", " \-\-type " \fItype\fR"
+The type part.
+.TP
+.BR \-l ", " \-\-range " \fIrange\fR"
+The range part.
+.TP
+.B \-\-help
+Show the help and exit.
+.TP
+.B \-\-version
+Show the version and exit.
+.SH EXIT STATUS
+125 when runcon itself fails, which on a kernel without SELinux is always,
+and 0 after showing a context.
+.SH EXAMPLE
+.EX
+runcon -t unconfined_t true
+.EE
+.SH SEE ALSO
+chcon(1)
