@@ -114,6 +114,8 @@ pub struct Namespace<B> {
     recoveries: u64,
     recovery_pending: bool,
     scans: BTreeMap<u64, DirectoryScan>,
+    /// The local uid and gid that files and directories report (mount options `uid=` and `gid=`).
+    owner: (u32, u32),
 }
 impl<B: Backend> Namespace<B> {
     pub fn new(backend: B) -> Self {
@@ -139,7 +141,19 @@ impl<B: Backend> Namespace<B> {
             recoveries: 0,
             recovery_pending: false,
             scans: BTreeMap::new(),
+            owner: (0, 0),
         }
+    }
+    /// Report files and directories as owned by `uid` and `gid`.
+    ///
+    /// The server checks access as the share's one account, so the kernel's
+    /// mode checks need a local owner who may write; root's 0755 would refuse everyone else.
+    pub fn owned_by(mut self, uid: u32, gid: u32) -> Self {
+        self.owner = (uid, gid);
+        self
+    }
+    fn attr(&self, node: u64, info: &FileAllInformation) -> Attr {
+        Attr { uid: self.owner.0, gid: self.owner.1, ..attr(node, info) }
     }
     pub fn recovery_count(&self) -> u64 {
         self.recoveries
@@ -219,7 +233,7 @@ impl<B: Backend> Namespace<B> {
             |b, h| b.query_file(h),
         )?;
         let n = self.node(path, parent);
-        let a = attr(n, &info);
+        let a = self.attr(n, &info);
         self.cache.insert(n, (now, a));
         Ok(a)
     }
@@ -237,7 +251,7 @@ impl<B: Backend> Namespace<B> {
             0,
             |b, h| b.query_file(h),
         )?;
-        let a = attr(node, &info);
+        let a = self.attr(node, &info);
         self.cache.insert(node, (now, a));
         Ok(a)
     }
@@ -262,7 +276,7 @@ impl<B: Backend> Namespace<B> {
             |b, h| b.query_file(h),
         )?;
         let n = self.node(path, parent);
-        let a = attr(n, &info);
+        let a = self.attr(n, &info);
         self.cache.insert(n, (now, a));
         Ok(a)
     }

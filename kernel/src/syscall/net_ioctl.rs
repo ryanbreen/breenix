@@ -7,7 +7,7 @@ use super::userptr::{copy_from_user, copy_to_user};
 use super::SyscallResult;
 use crate::net::interface::{Name, IFNAMSIZ};
 use crate::net::{control, netdevice};
-use crate::process::privilege::{require, Operation};
+use crate::process::privilege::{allowed, require, Operation};
 
 /// `struct ifconf`: a buffer length, and the buffer's address.
 #[repr(C)]
@@ -54,9 +54,13 @@ fn handle(inet: bool, request: u64, arg: u64) -> Result<(), u64> {
             }
             Ok(())
         }
-        netdevice::BREENIX_DHCP_RELEASE | netdevice::BREENIX_DHCP_RENEW => {
+        // DHCP on an interface's name; a tunnel request on any other.
+        netdevice::SIOCDEVPRIVATE..=netdevice::SIOCCHGTUNNEL => {
             let name: Name = copy_from_user(arg as *const _)?;
-            control::dhcp_request(request, &name).map_err(errno)
+            let root = crate::fs::permissions::Credentials::current(false)
+                .is_ok_and(|cred| allowed(&cred, Operation::NetAdmin));
+            let privileged = || require(Operation::NetAdmin).map_err(|errno| errno as i32);
+            control::private_request(request, &name, root, privileged).map_err(errno)
         }
         _ if netdevice::known_interface_request(request) => {
             let mut ifreq: [u8; netdevice::IFREQ_SIZE] = copy_from_user(arg as *const _)?;

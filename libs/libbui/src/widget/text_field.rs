@@ -36,6 +36,14 @@ impl TextField {
             theme: *Theme::active(),
         }
     }
+    /// Move the field to `rect`, keeping its text, caret, selection, and focus.
+    pub fn set_rect(&mut self, rect: Rect) {
+        if self.rect != rect {
+            self.rect = rect;
+            crate::layout::layout_changed();
+            self.reveal();
+        }
+    }
     /// Measure with `theme`, the one a scene draws this field with when it is not the
     /// process's look, as a fixture scene's is not.
     pub fn set_theme(&mut self, theme: &Theme) {
@@ -69,6 +77,15 @@ impl TextField {
     pub fn selection(&self) -> Option<(usize, usize)> {
         (self.cursor != self.anchor)
             .then_some((self.cursor.min(self.anchor), self.cursor.max(self.anchor)))
+    }
+    /// Select characters `start..end`, the caret at `end` (as a Save As name field selects the
+    /// name without its extension).
+    pub fn select(&mut self, start: usize, end: usize) {
+        let len = self.text.chars().count();
+        self.anchor = start.min(len);
+        self.cursor = end.min(len);
+        self.reveal();
+        self.redraw = true;
     }
     fn byte(&self, index: usize) -> usize {
         self.text

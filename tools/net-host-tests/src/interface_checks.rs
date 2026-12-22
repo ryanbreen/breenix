@@ -99,7 +99,7 @@ fn interfaces_answer_the_netdevice_requests() {
 
     // Without a network device there is no eth0, by name or in the list.
     let absent = Device { mac: None, carrier: false };
-    assert_eq!(link(&name("eth0"), &absent), Err(ENODEV));
+    assert_eq!(link(table, &name("eth0"), &absent), Err(ENODEV));
     assert_eq!(configured(table, &absent).count(), 1);
 
     set(table, SIOCSIFADDR, "eth0:1", [198, 51, 100, 7]).unwrap();
@@ -307,7 +307,12 @@ fn mtu_bounds_and_private_requests() {
     assert_eq!((mtu(60), mtu(70_000), mtu(-1)), (Err(EINVAL), Err(EINVAL), Err(EINVAL)));
     assert_eq!(mtu(1400), Ok(Change::Mtu(1400)));
     assert_eq!(config(table).mtu, 1400);
-    assert!(privileged(SIOCSIFMTU) && privileged(BREENIX_DHCP_RELEASE));
+    assert!(privileged(SIOCSIFMTU));
+    // A device-private request is DHCP on an interface's name, which the ioctl
+    // layer then requires root for, and a tunnel request on any other.
+    let names = super::interface::Names::DEFAULT;
+    let dhcp = private_request(&names, BREENIX_DHCP_RELEASE, &name("eth0"), false);
+    assert_eq!(dhcp, Ok(Private::Dhcp(Link::Ethernet)));
     assert!(!privileged(SIOCGIFMTU) && !privileged(SIOCGARP));
     assert!(inet_only(SIOCGIFADDR) && !inet_only(SIOCGIFFLAGS));
 }
@@ -376,7 +381,7 @@ fn proc_rows_match_the_observed_bytes() {
     let reject = RouteRequest { flags: RTF_REJECT, ..route([192, 0, 2, 0], [255, 255, 255, 0]) };
     table.add_route(&reject).unwrap();
     let mut text = String::new();
-    config_rows::routes(&mut text, table.routes()).unwrap();
+    config_rows::routes(&mut text, table.routes(), table.names()).unwrap();
     assert!(text.lines().all(|line| line.len() == 127), "{text}");
     let rows: Vec<_> = text.lines().map(str::trim_end).collect();
     assert_eq!(

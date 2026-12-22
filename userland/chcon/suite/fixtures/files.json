@@ -1,0 +1,46 @@
+{
+ "entries": [
+  {
+   "kind": "file",
+   "path": "f",
+   "text": "x\n"
+  },
+  {
+   "kind": "file",
+   "path": "g",
+   "text": "y\n"
+  },
+  {
+   "kind": "directory",
+   "path": "d"
+  },
+  {
+   "kind": "file",
+   "path": "d/h",
+   "text": "z\n"
+  },
+  {
+   "kind": "symlink",
+   "path": "link",
+   "target": "f"
+  },
+  {
+   "kind": "directory",
+   "path": "r"
+  },
+  {
+   "kind": "symlink",
+   "path": "r/root",
+   "target": "/"
+  },
+  {
+   "kind": "directory",
+   "path": "c"
+  },
+  {
+   "kind": "symlink",
+   "path": "c/loop",
+   "target": "."
+  }
+ ]
+}

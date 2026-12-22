@@ -1,0 +1,71 @@
+.TH READPROFILE 8 "December 2026" Breenix "Administration"
+.SH NAME
+readprofile \- read the kernel's profiling information
+.SH SYNOPSIS
+.B readprofile
+[options]
+.SH DESCRIPTION
+Read the kernel's profiling buffer, /proc/profile, and print the number of
+samples that fell in each function of the kernel text, with the samples per
+byte of the function, then the samples outside the text and the total.
+.PP
+The buffer is an array of 32-bit counters. The first holds the sampling
+step in bytes, each later one counts the samples in one step of the text
+from the symbol _stext on, and the last counts the samples outside it.
+Functions come from the symbol map: each text symbol of type T, t, W, or w
+after _stext, up to _etext. A kernel provides the buffer only when it is
+booted with the profile= parameter. Breenix provides none, so there
+readprofile reports that /proc/profile does not exist, as on such a kernel.
+.PP
+The byte order of the buffer is detected from its counters, unless \-n is
+given.
+.SH OPTIONS
+.TP
+.BR \-m ", " \-\-mapfile " \fIfile\fR"
+The symbol map, as nm(1) prints it. The default is /boot/System.map, or
+else /boot/System.map-\fIrelease\fR for the running kernel's release.
+.TP
+.BR \-p ", " \-\-profile " \fIfile\fR"
+Read this buffer in place of /proc/profile.
+.TP
+.BR \-M ", " \-\-multiplier " \fIn\fR"
+Set the kernel's profiling multiplier by writing
+.I n
+to /proc/profile, then exit.
+.TP
+.BR \-r ", " \-\-reset
+Reset the kernel's counters by writing to /proc/profile, then exit.
+.TP
+.BR \-i ", " \-\-info
+Print the sampling step only.
+.TP
+.BR \-v ", " \-\-verbose
+Print each function's address, and totals with no samples.
+.TP
+.BR \-a ", " \-\-all
+Print functions and counters with no samples too.
+.TP
+.BR \-b ", " \-\-histbin
+Print each counter of each function, with the function's total.
+.TP
+.BR \-s ", " \-\-counters
+Print the counters of each function after it, each with its offset into
+the function.
+.TP
+.BR \-n ", " \-\-no\-auto
+Read the buffer in native byte order.
+.TP
+.BR \-h ", " \-\-help
+Show the help and exit.
+.TP
+.BR \-V ", " \-\-version
+Show the version and exit.
+.SH EXIT STATUS
+0 on success, and 1 when a file cannot be read, the map does not match the
+buffer, or a write to /proc/profile fails.
+.SH EXAMPLE
+.EX
+readprofile -m /boot/System.map | sort -nr | head
+.EE
+.SH SEE ALSO
+nm(1), proc(5)
