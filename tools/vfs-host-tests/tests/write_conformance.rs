@@ -964,12 +964,17 @@ fn writeback_pages_joins_the_transaction_and_msync_is_durable() {
     let mut expected = vec![0x5a; 2 * 4096 + 37];
     write_at(fs.as_ref(), &node, WriteAt::Offset(7), b"ordinary");
     expected[7..15].copy_from_slice(b"ordinary");
+    // Writeback stages only pages the cache still holds dirty, since a punch
+    // may have retired a snapshot's page: store them through a shared
+    // writable binding first, and let the cache drop them once written back.
+    node.map.shared_stores_at(1, &[[0x61; 4096].as_slice(), &[0x62; 37]].concat(), true);
     fs.writeback_pages(&node, 1, &[0x61; 4096], mapping.as_ref())
         .unwrap();
     expected[4096..8192].fill(0x61);
     fs.writeback_pages(&node, 2, &[0x62; 37], mapping.as_ref())
         .unwrap();
     expected[8192..].fill(0x62);
+    node.map.shared_stores(&[], false);
     assert_eq!(fs.dirty_bytes(), 3 * 4096);
     assert_eq!(
         *disk.bytes.lock().unwrap(),
@@ -1003,8 +1008,12 @@ fn writeback_bounces_before_checksum() {
     let mapping = fs.mapping_io(&node).unwrap();
     let mut caller: Vec<_> = (0..8192).map(|i| (i % 251) as u8).collect();
     let snapshot = caller.clone();
+    // As above: the stores are dirty in the cache when written back, and the
+    // cache drops them afterwards, so the read below is of the filesystem's copy.
+    node.map.shared_stores_at(3, &caller, true);
     fs.writeback_pages(&node, 3, &caller, mapping.as_ref())
         .unwrap();
+    node.map.shared_stores(&[], false);
     caller.fill(0xee);
     let mut expected = vec![0x5a; 256 * 4096];
     expected[3 * 4096..5 * 4096].copy_from_slice(&snapshot);
