@@ -202,6 +202,11 @@ pub(super) fn sched_attr() -> CaseResult {
         want(start.0[SIZE..].iter().all(|&b| b == 0xaa), "getattr wrote past the 56 bytes it was given")?;
         let short = getattr(0, VER0, 0).map_err(|e| format!("getattr of 48 bytes failed with {e}"))?;
         want(short.0[VER0 as usize..].iter().all(|&b| b == 0xaa), "getattr of 48 bytes wrote past them")?;
+        want(short.0[..VER0 as usize] == start.0[..VER0 as usize], "getattr of 48 bytes did not write the first 48 bytes of the 56")?;
+        let all_ones = u64::from(u32::MAX);
+        let mut probe = Attr::new(VER0, SCHED_OTHER, 0, 0, 0);
+        refused("getattr of thread 0xffffffff (pid_t -1)", sc(nr::SCHED_GETATTR, &[all_ones, probe.0.as_mut_ptr() as u64, SIZE as u64, 0]), EINVAL)?;
+        refused("setattr of thread 0xffffffff (pid_t -1)", sc(nr::SCHED_SETATTR, &[all_ones, probe.0.as_mut_ptr() as u64, 0]), EINVAL)?;
         refused("getattr of 47 bytes", getattr(0, VER0 - 1, 0).err().unwrap_or(0), EINVAL)?;
         refused("getattr with flags", getattr(0, SIZE as u32, 1).err().unwrap_or(0), EINVAL)?;
         refused("getattr of no process", getattr(0x7fff_fff0, SIZE as u32, 0).err().unwrap_or(0), ESRCH)?;
@@ -230,11 +235,13 @@ pub(super) fn sched_attr() -> CaseResult {
         want(reset.policy() == SCHED_OTHER && reset.flags() == SCHED_FLAG_RESET_ON_FORK, format!("RESET_ON_FORK read back as policy {} flags {:#x}", reset.policy(), reset.flags()))?;
         Ok(())
     })?;
+    // The case's own thread, root's, which waits for the child below.
+    let root_thread = sc(nr::GETTID, &[]) as i32;
     as_account(Some(A), || {
         ok("a user raising its own nice to 10", Attr::new(VER0, SCHED_OTHER, 0, 10, 0).set(0, 0))?;
         refused("a user lowering its nice to 5", Attr::new(VER0, SCHED_OTHER, 0, 5, 0).set(0, 0), EPERM)?;
         want(own()?.nice() == 10, "the refused lowering changed the nice value")?;
-        refused("a user changing init's policy", Attr::new(VER0, SCHED_BATCH, 0, 0, 0).set(1, 0), EPERM)
+        refused("a user changing a root thread's policy", Attr::new(VER0, SCHED_BATCH, 0, 0, 0).set(root_thread, 0), EPERM)
     })
 }
 
@@ -344,8 +351,10 @@ pub(super) fn login_tag_chain() -> CaseResult {
             if r == -ECHILD { break; }
             if r > 0 { reaped += 1; continue; }
             if Instant::now() > deadline {
+                // Clean up for the cases after this one, for at most 5 s more.
                 leftover = 1;
-                while sc(nr::WAIT4, &[u64::MAX, 0, WNOHANG, 0]) != -ECHILD {
+                let cleanup = Instant::now() + Duration::from_secs(5);
+                while sc(nr::WAIT4, &[u64::MAX, 0, WNOHANG, 0]) != -ECHILD && Instant::now() < cleanup {
                     kill_tag(CHAIN_TAG, SIGKILL);
                     std::thread::sleep(Duration::from_millis(10));
                 }
@@ -355,6 +364,10 @@ pub(super) fn login_tag_chain() -> CaseResult {
         }
         want(sent == 0, format!("PR_KILL_LOGIN_TAG returned {sent}"))?;
         want(leftover == 0, format!("one SIGKILL by tag left the chain running after 5 s (leader {leader}, {reaped} reaped)"))?;
+        // Each generation that exited came back to this subreaper: the
+        // chain had to be forking, not only its leader alive, for the kill
+        // to have had a race to win.
+        want(reaped >= 3, format!("only {reaped} of the chain's processes were reaped; it never ran past its leader"))?;
         refused("signal 0 to the ended chain's tag", kill_tag(CHAIN_TAG, 0), ESRCH)
     })
 }

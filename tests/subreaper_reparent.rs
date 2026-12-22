@@ -73,6 +73,15 @@ pub mod process {{
         static MANAGER: std::sync::Mutex<Option<Manager>> = std::sync::Mutex::new(None);
         MANAGER.lock().unwrap()
     }}
+    // The login-session tag's handlers answer with distinct values, so a
+    // request reaching the wrong one shows.
+    pub mod login_tag {{
+        pub fn set(tag: u64) -> Result<u64, u64> {{ Err(1000 + tag) }}
+        pub fn get(out: u64) -> Result<u64, u64> {{ Err(2000 + out) }}
+        pub fn kill(tag: u64, sig: u64) -> crate::syscall::SyscallResult {{
+            crate::syscall::SyscallResult::Err(3000 + tag * 100 + sig)
+        }}
+    }}
 }}
 pub mod memory {{ pub mod heap {{
     pub const PR_HEAP_CASE: u64 = 0x4252_000a;
@@ -81,7 +90,7 @@ pub mod memory {{ pub mod heap {{
 pub mod syscall {{
     #[derive(Debug, PartialEq)]
     pub enum SyscallResult {{ Ok(u64), Err(u64) }}
-    pub mod errno {{ pub const ENOSYS: i32 = 38; pub const ESRCH: i32 = 3; }}
+    pub mod errno {{ pub const EINVAL: i32 = 22; pub const ENOSYS: i32 = 38; pub const ESRCH: i32 = 3; }}
     pub mod userptr {{
         pub fn copy_to_user<T: Copy>(ptr: *mut T, value: &T) -> Result<(), u64> {{
             if (ptr as usize) < 4096 {{ return Err(14); }}
@@ -97,24 +106,30 @@ fn requests() {{
     use syscall::{{prctl::sys_prctl, SyscallResult::{{Ok, Err}}}};
     *process::manager() = Some(process::Manager {{ row: process::Row {{ reaper: ReaperState::try_new_process().unwrap() }} }});
     let mut value = [99i32, 123i32];
-    assert_eq!(sys_prctl(0x42520008, value.as_mut_ptr() as u64), Ok(0));
+    assert_eq!(sys_prctl(0x42520008, value.as_mut_ptr() as u64, 0), Ok(0));
     assert_eq!(value, [0, 123]);
     for option in [0, 3, 36, 37, 0x42520001, 0x42520009, u64::MAX] {{
-        assert_eq!(sys_prctl(option, 0), Err(38));
+        assert_eq!(sys_prctl(option, 0, 0), Err(38));
     }}
-    assert_eq!(sys_prctl(0x42520007, 2), Ok(0));
-    assert_eq!(sys_prctl(0x42520008, value.as_mut_ptr() as u64), Ok(0));
+    assert_eq!(sys_prctl(0x42520007, 2, 0), Ok(0));
+    assert_eq!(sys_prctl(0x42520008, value.as_mut_ptr() as u64, 0), Ok(0));
     assert_eq!(value, [1, 123]);
-    assert_eq!(sys_prctl(0x42520008, 0), Err(14));
-    assert_eq!(sys_prctl(0x42520007, 0), Ok(0));
-    assert_eq!(sys_prctl(0x42520008, value.as_mut_ptr() as u64), Ok(0));
+    assert_eq!(sys_prctl(0x42520008, 0, 0), Err(14));
+    assert_eq!(sys_prctl(0x42520007, 0, 0), Ok(0));
+    assert_eq!(sys_prctl(0x42520008, value.as_mut_ptr() as u64, 0), Ok(0));
     assert_eq!(value, [0, 123]);
     // Exercise the other state constructors here too, with warnings denied.
     let state = ReaperState::try_new_process().unwrap();
     assert!(!state.try_fork_child().unwrap().is_subreaper());
     assert!(!state.share_thread().is_subreaper());
     *process::manager() = None;
-    assert_eq!(sys_prctl(0x42520007, 1), Err(3));
+    assert_eq!(sys_prctl(0x42520007, 1, 0), Err(3));
+    // PR_SCHED_CORE is refused with EINVAL, the option read as an int.
+    assert_eq!(sys_prctl(62, 0, 0), Err(22));
+    assert_eq!(sys_prctl(0x1_0000_003e, 1, 0), Err(22));
+    assert_eq!(sys_prctl(0x4252000b, 7, 0), Err(1007));
+    assert_eq!(sys_prctl(0x4252000c, 8, 0), Err(2008));
+    assert_eq!(sys_prctl(0x4252000d, 4, 9), Err(3409));
 }}
 "#));
 }
@@ -255,7 +270,7 @@ fn shared_dispatch_and_public_request_ids() {
     let dispatch = fs::read_to_string(root.join("kernel/src/syscall/mod.rs")).unwrap();
     assert!(dispatch.contains("pub const PRCTL_SYSCALL_NUMBER: u64 = 157;"));
     assert!(dispatch.contains("pub const PRCTL_SYSCALL_NUMBER: u64 = 167;"));
-    assert!(item(&dispatch, "pub fn dispatch_numbered(").contains("PRCTL_SYSCALL_NUMBER => prctl::sys_prctl(a[0], a[1])"));
+    assert!(item(&dispatch, "pub fn dispatch_numbered(").contains("PRCTL_SYSCALL_NUMBER => prctl::sys_prctl(a[0], a[1], a[2])"));
     let prctl = fs::read_to_string(root.join("kernel/src/syscall/prctl.rs")).unwrap();
     assert!(prctl.contains("0x42520007"));
     assert!(prctl.contains("0x42520008"));

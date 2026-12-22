@@ -155,6 +155,32 @@ fn test_switch() -> Option<Result<String, &'static str>> {
     })())
 }
 
+/// The lock one running bdm holds for its lifetime (flock(2) LOCK_EX on
+/// `/run/bdm.lock`). The descriptor closes on exec, and the session leader
+/// closes it before its exec, so only bdm holds it.
+fn instance_lock() -> Result<std::fs::File, String> {
+    use std::os::fd::AsRawFd;
+    const LOCK_EX: u64 = 2;
+    const LOCK_NB: u64 = 4;
+    const EWOULDBLOCK: i64 = 11;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open("/run/bdm.lock")
+        .map_err(|e| format!("/run/bdm.lock: {e}"))?;
+    // SAFETY: flock takes a descriptor this function owns and flag bits.
+    let ret = unsafe {
+        libbreenix::syscall::raw::syscall2(libbreenix::syscall::nr::FLOCK, file.as_raw_fd() as u64, LOCK_EX | LOCK_NB)
+    } as i64;
+    match ret {
+        0 => Ok(file),
+        r if r == -EWOULDBLOCK => Err("another bdm is running".into()),
+        r => Err(format!("/run/bdm.lock: flock failed with errno {}", -r)),
+    }
+}
+
 fn main() {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     match args.first().map(|a| a.as_encoded_bytes()) {
@@ -181,6 +207,12 @@ fn main() {
         println!("[bdm] {why}");
         std::process::exit(1)
     };
+    // One bdm runs at a time: a second stops here, before it takes the seat
+    // or ends an earlier session's processes by their tag.
+    let _instance = instance_lock().unwrap_or_else(|e| fail(e));
+    // A bdm started from inside a session inherited that session's tag; it
+    // is not one of the processes it ends.
+    libbreenix::process::set_login_tag(0).unwrap_or_else(|e| fail(format!("login-session tag: {e:?}")));
     signals::install().unwrap_or_else(|e| fail(e));
     libbreenix::process::set_child_subreaper(true).unwrap_or_else(|e| fail(format!("child subreaper: {e:?}")));
     let greeter = bu_accounts::Database::read_for_login(Path::new("/"))

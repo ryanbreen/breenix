@@ -125,15 +125,6 @@ fn apply(
         if (realtime && !within) || (old.reset_on_fork && !reset_on_fork) {
             return Err(EPERM as u64);
         }
-        if let Some(nice) = nice {
-            let current = {
-                let guard = crate::process::manager();
-                guard.as_ref().and_then(|m| m.find_process_by_thread(tid)).map(|(_, p)| p.nice)
-            };
-            if current.is_some_and(|current| nice < current) {
-                return Err(EPERM as u64);
-            }
-        }
     }
     let sched = SchedPolicy {
         policy,
@@ -142,9 +133,14 @@ fn apply(
         ..SchedPolicy::DEFAULT
     };
     // The process row's copy of the thread is what fork and clone inherit.
+    // An unprivileged caller's nice value is checked under the same hold
+    // that stores it, so a setpriority between the two cannot be undone.
     {
         let mut guard = crate::process::manager();
         if let Some((_, process)) = guard.as_mut().and_then(|m| m.find_process_by_thread_mut(tid)) {
+            if rtprio.is_some() && nice.is_some_and(|nice| nice < process.nice) {
+                return Err(EPERM as u64);
+            }
             if let Some(thread) = process.main_thread.as_mut().filter(|t| t.id == tid) {
                 thread.sched = sched;
             }
@@ -289,6 +285,17 @@ fn refuse_size(attr: u64) -> Result<u64, u64> {
     Err(E2BIG as u64)
 }
 
+/// The thread argument of sched_setattr(2) and sched_getattr(2), a pid_t:
+/// its low 32 bits as a signed int (the libc crate's `pid_t` is `i32`).
+/// A negative ID is EINVAL.
+fn thread_arg(pid: u64) -> Result<u64, u64> {
+    let pid = pid as u32 as i32;
+    if pid < 0 {
+        return Err(EINVAL as u64);
+    }
+    Ok(pid as u64)
+}
+
 /// sched_setattr(pid, attr, flags): the policy, priority, flags, and nice
 /// value of thread `pid` (0: the caller) from a struct sched_attr of the
 /// size its first field gives. Fields a shorter structure lacks read as 0;
@@ -296,7 +303,8 @@ fn refuse_size(attr: u64) -> Result<u64, u64> {
 /// with E2BIG and writes 56 into `attr.size`.
 pub fn sys_sched_setattr(pid: u64, attr: u64, flags: u64) -> SyscallResult {
     result((|| {
-        if attr == 0 || flags as u32 != 0 || (pid as i64) < 0 {
+        let pid = thread_arg(pid)?;
+        if attr == 0 || flags as u32 != 0 {
             return Err(EINVAL as u64);
         }
         let size: u32 = copy_from_user(attr as *const u32).map_err(|_| EFAULT as u64)?;
@@ -328,7 +336,8 @@ pub fn sys_sched_setattr(pid: u64, attr: u64, flags: u64) -> SyscallResult {
 /// attributes, at most `size` bytes of them (sched_attr::get_size).
 pub fn sys_sched_getattr(pid: u64, attr: u64, size: u64, flags: u64) -> SyscallResult {
     result((|| {
-        if attr == 0 || flags as u32 != 0 || (pid as i64) < 0 {
+        let pid = thread_arg(pid)?;
+        if attr == 0 || flags as u32 != 0 {
             return Err(EINVAL as u64);
         }
         let len = sched_attr::get_size(size as u32).map_err(|e| e as u64)?;

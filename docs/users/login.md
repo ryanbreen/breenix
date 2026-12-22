@@ -142,7 +142,9 @@ to what each new look at the process table finds, for up to 5 seconds more. Both
 alone. The tag's SIGKILL reaches a process forked while it runs, so a chain of processes that each fork and exit
 faster than one look at the table cannot outlast it; bdm names anything left, which holds no right to the seat.
 A bdm that starts after an earlier one crashed sends SIGTERM and then SIGKILL to the tag, which finds the old
-session's processes although they are no longer its children. It then closes the utmp and wtmp records, clears `/run/bwm`, and clears the runtime directory unless the
+session's processes although they are no longer its children. One bdm runs at a time: it holds an exclusive
+`flock` on `/run/bdm.lock`, and a second bdm exits before it takes the seat or signals by the tag. bdm also
+clears any tag it inherited, so a bdm started from inside a session does not end itself. It then closes the utmp and wtmp records, clears `/run/bwm`, and clears the runtime directory unless the
 account has another session. A directory an account owned is first renamed aside in `/run`, which only root may
 change, and then emptied by a child running as that account for at most 2 seconds.
 

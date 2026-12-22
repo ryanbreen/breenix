@@ -942,17 +942,26 @@ fn send_signal_to_each(
     let mut sent = false;
     let mut refused = false;
     let mut cursor = None;
+    let mut found_again = None;
     loop {
         let next = match manager().as_ref() {
             Some(manager) => next_process_after(manager, cursor, &member),
             None => None,
         };
         let Some((group, pid)) = next else { break };
-        cursor = Some(group);
         match send_signal_to_process(pid, sig, sender, info) {
             SyscallResult::Ok(_) => sent = true,
+            // The row left `pid` after it was found: an exec by a thread
+            // other than the leader moves its row to the thread group ID
+            // (`exec_take_over_group`). Find the group once more, so the
+            // process is signalled under its new row.
+            SyscallResult::Err(e) if e == ESRCH as u64 && found_again != Some(group) => {
+                found_again = Some(group);
+                continue;
+            }
             SyscallResult::Err(e) => refused |= e == EPERM as u64,
         }
+        cursor = Some(group);
     }
     if sent {
         SyscallResult::Ok(0)
