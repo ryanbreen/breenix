@@ -36,6 +36,14 @@ impl TextField {
             theme: *Theme::active(),
         }
     }
+    /// Move the field to `rect`, keeping its text, caret, selection, and focus.
+    pub fn set_rect(&mut self, rect: Rect) {
+        if self.rect != rect {
+            self.rect = rect;
+            crate::layout::layout_changed();
+            self.reveal();
+        }
+    }
     /// Measure with `theme`, the one a scene draws this field with when it is not the
     /// process's look, as a fixture scene's is not.
     pub fn set_theme(&mut self, theme: &Theme) {

@@ -1124,6 +1124,7 @@ STD_BINARIES=(
     "blauncher"
     "bprefs"
     "bprefs-helper"
+    "bgallery"
     "bdm"
     "bgreet"
     "bsession"
