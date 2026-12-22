@@ -30,6 +30,15 @@ pub fn tools(bounds: [[i64; 4]; 7], selected: &str) -> Vec<Node> {
         n
     }).collect()
 }
+/// The colour well, which opens and closes the picker.
+pub fn well(bounds: [i64; 4], color: [u8; 3], open: bool) -> Node {
+    node("color-well", Role::Button, bounds, json!({"color":color,"open":open}))
+}
+/// The sixteen preset colours: four greys from black to white, then twelve hues at full
+/// saturation, thirty degrees apart.
+pub fn preset(index: usize) -> [u8; 3] {
+    if index < 4 { hsv_to_rgb(0, 0, (index * 85) as u8) } else { hsv_to_rgb(((index - 4) * 30) as u16, 255, 255) }
+}
 pub fn hue(bounds: [i64; 4]) -> Node { node("hue", Role::Canvas, bounds, Value::Null) }
 pub fn sv(bounds: [i64; 4]) -> Node { node("sv", Role::Canvas, bounds, Value::Null) }
 

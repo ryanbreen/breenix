@@ -30,7 +30,8 @@ class MotionWork(unittest.TestCase):
         code = code.replace('// LAYOUT_MODULE', 'mod dimensions {\n' + source('userspace/programs/src/guskit/dimensions.rs') + '\n}\n' + 'mod layout {\n' + source('userspace/programs/src/guskit/layout.rs') + '\n}\nuse layout::Layout;')
         code = code.replace('// NODE_MODULE', source('userspace/programs/src/guskit/node.rs'))
         code = code.replace('// CONSTANTS', '\n'.join(line for line in app.splitlines() if line.startswith(('const NAMES:', 'const LABELS:'))))
-        code = code.replace('// PRODUCTION', '\n'.join(item(app, f'fn {name}(') for name in ['draw_label', 'render', 'union']))
+        code = code.replace('// PRODUCTION', '\n'.join(item(app, f'fn {name}(') for name in ['rgb', 'clip', 'framed', 'stroke', 'icon', 'draw_label', 'render', 'union']))
+        code = code.replace('// LOOK_MODULE', '#[allow(dead_code)] #[path="' + str(ROOT / 'userspace/programs/src/bwm/look.rs') + '"] mod look;')
         code = code.replace('fn clear(&mut self,c:Color) {self.pixels.fill(c)}', '''fn clear(&mut self,c:Color) {
             for y in 0..self.height { for x in 0..self.width { self.put_pixel(x,y,c); } }
         }''')
@@ -58,7 +59,7 @@ unsafe impl std::alloc::GlobalAlloc for CountingAllocator {
     let _guard=TEST_LOCK.lock().unwrap();
     for scale in [1,2] {
         let mut app=App {width:200,height:120,tool:1,size:0,hue:0,sat:0,val:0,recent:[[0;3];8],stroke:None,selected_color:None,
-            palette:None,canvas_surface:None,picker:None,confirm:false,session:None,session_dialog:None,message:String::new(),
+            palette:None,controls:None,color_open:false,window:(4096,4096),canvas_surface:None,picker:None,confirm:false,session:None,session_dialog:None,message:String::new(),
             file:None,directory:PathBuf::from("."),save_as:false,layout:Layout::new(scale),image:Canvas::new(200,120),damage:None};
         let mut fb=Surface::new(800*scale as usize,600*scale as usize,libgfx::surface::Format::BGRX).unwrap();fb.scale=scale;
         render(&mut fb,&mut app,&MenuBar,&mut None,14.0).unwrap();
@@ -99,7 +100,7 @@ unsafe impl std::alloc::GlobalAlloc for CountingAllocator {
 #[test] fn completed_stroke_apply_and_undo_pixels() {
     let _guard=TEST_LOCK.lock().unwrap();
     let mut app=App {width:1148,height:454,tool:1,size:0,hue:0,sat:0,val:0,recent:[[0;3];8],stroke:None,selected_color:None,
-        palette:None,canvas_surface:None,picker:None,confirm:false,session:None,session_dialog:None,message:String::new(),
+        palette:None,controls:None,color_open:false,window:(4096,4096),canvas_surface:None,picker:None,confirm:false,session:None,session_dialog:None,message:String::new(),
         file:None,directory:PathBuf::from("."),save_as:false,layout:Layout::new(2),image:Canvas::new(1148,454),damage:None};
     let mut fb=Surface::new(2296,1260,libgfx::surface::Format::BGRX).unwrap();fb.scale=2;
     render(&mut fb,&mut app,&MenuBar,&mut None,14.0).unwrap();
@@ -113,10 +114,9 @@ unsafe impl std::alloc::GlobalAlloc for CountingAllocator {
         println!("native completed gesture undo={undo} pixel_writes={writes} full_window_pixels={}",2296*1260);
         assert!(writes<=3*800_000,"completed gesture still draws the whole window: {writes} writes");
         for y in 0..fb.height {for x in 0..fb.width {
-            // The image is larger than the window's view of it, which clips it.
+            // The view clips the image where the image is the larger, and shows the backdrop below it.
             let view=app.layout.view(2296,1260);
-            let want=if view.contains(x as i32,y as i32) {
-                let (x,y)=app.layout.point(x as i32,y as i32,1148,454).unwrap();
+            let want=if let (true,Some((x,y)))=(view.contains(x as i32,y as i32),app.layout.point(x as i32,y as i32,1148,454)) {
                 let i=(y as usize*1148+x as usize)*3;
                 Color::rgb(app.image.pixels()[i],app.image.pixels()[i+1],app.image.pixels()[i+2])
             } else {original[y*fb.width+x]};
