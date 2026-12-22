@@ -91,6 +91,7 @@ pub enum PlaceIcon {
     Shared,
     Computer,
     Folder,
+    Trash,
 }
 
 /// A place in the sidebar.
@@ -231,6 +232,8 @@ pub struct FileBrowser {
     focused: bool,
     clock: (i64, i64),
     redraw: bool,
+    /// Room the shell keeps at the path bar's left and right for its own controls.
+    bar_room: (i32, i32),
 }
 
 /// What the pointer is over.
@@ -288,6 +291,7 @@ impl FileBrowser {
             focused: true,
             clock: (0, 0),
             redraw: true,
+            bar_room: (0, 0),
         };
         b.lay_out();
         let start = if start.is_empty() { home.to_vec() } else { path::resolve(start, home, home) };
@@ -488,6 +492,74 @@ impl FileBrowser {
         field.set_focused(true);
         self.rename = Some(Rename { path: full.to_vec(), field });
         self.touch();
+    }
+
+    /// Whether a name is being edited in place.
+    pub fn renaming(&self) -> bool {
+        self.rename.is_some()
+    }
+
+    // ---- For a shell's own controls and drag and drop ----
+
+    /// Keep `lead` units at the path bar's left and `trail` at its right for the shell's own
+    /// controls (a file manager's Back and Forward, and its toolbar buttons). The path's parts
+    /// fit between them.
+    pub fn set_bar_room(&mut self, lead: i32, trail: i32) {
+        if self.bar_room != (lead, trail) {
+            self.bar_room = (lead, trail);
+            self.relayout();
+        }
+    }
+
+    /// The path bar's rectangle, the row the shell's toolbar controls share.
+    pub fn bar_rect(&self) -> Rect {
+        self.layout.bar
+    }
+
+    /// The rows' rectangle (for a drag's edge scrolling).
+    pub fn list_rect(&self) -> Rect {
+        self.layout.list
+    }
+
+    /// Scroll the rows by `dy` logical units (positive shows later rows).
+    pub fn scroll_by(&mut self, dy: i32) {
+        let before = self.scroll;
+        self.scroll += dy;
+        self.clamp_scroll();
+        if self.scroll != before {
+            self.rename = None;
+            self.relayout();
+        }
+    }
+
+    /// The path of the entry whose row is at logical (`x`, `y`).
+    pub fn path_at(&self, x: i32, y: i32) -> Option<Vec<u8>> {
+        match self.hit(x, y) {
+            Hover::Row(r) => self.row_path(r),
+            _ => None,
+        }
+    }
+
+    /// The folder a drop at logical (`x`, `y`) would go into, and the rectangle to mark: a
+    /// folder's row, a place in the sidebar, or the shown folder for the rows' empty space.
+    pub fn drop_target_at(&self, x: i32, y: i32) -> Option<(Vec<u8>, Rect)> {
+        if self.goto.is_some() {
+            return None;
+        }
+        match self.hit(x, y) {
+            Hover::Row(r) => {
+                let entry = self.model.entry(&self.model.rows[r])?;
+                if !entry.is_dir {
+                    return None;
+                }
+                let inset = self.theme.space.s;
+                let row = self.row_rect(r);
+                Some((self.row_path(r)?, Rect::new(row.x + inset, row.y, row.w - 2 * inset, row.h)))
+            }
+            Hover::Place(i) => Some((self.places[i].path.clone(), self.place_rects()[i])),
+            Hover::Nothing if self.layout.list.contains(x, y) => Some((self.root.clone(), self.layout.list)),
+            _ => None,
+        }
     }
 
     // ---- Folder reading ----
@@ -1415,12 +1487,13 @@ impl FileBrowser {
                 crate::text::text_width_at(label, t.text.body, t) + icon + 2 * t.space.m
             })
             .collect();
-        let room = bar.w - 2 * t.space.m;
+        let (lead, trail) = self.bar_room;
+        let room = bar.w - 2 * t.space.m - lead - trail;
         let mut first = 0;
         while first + 1 < parts.len() && widths[first..].iter().sum::<i32>() + gap * (parts.len() - first - 1) as i32 > room {
             first += 1;
         }
-        let mut x = bar.x + t.space.m;
+        let mut x = bar.x + t.space.m + lead;
         let mut out = Vec::new();
         for (i, w) in widths.iter().enumerate().skip(first) {
             out.push((Rect::new(x, y, (*w).min(room), h), i));

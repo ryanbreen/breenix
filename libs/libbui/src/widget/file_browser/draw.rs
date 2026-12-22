@@ -103,6 +103,7 @@ pub(super) fn draw(b: &FileBrowser, fb: &mut FrameBuf, theme: &Theme) {
                 PlaceIcon::Shared => Icon::Shared,
                 PlaceIcon::Computer => Icon::Computer,
                 PlaceIcon::Folder => Icon::Folder,
+                PlaceIcon::Trash => Icon::Trash,
             };
             let x = r.x + theme.space.m;
             icons::draw(fb, icon, x, r.y + (r.h - l.icon) / 2, l.icon, &palette);
