@@ -5,9 +5,11 @@
 //! so no path is walked on the CPU. CPU geometry setup is a constant number of steps per
 //! primitive (section 7).
 
-use bgl::{pipeline, Instance};
+use bgl::{pipeline, DeclaredFixture, Instance};
+use libbreenix::gpu::{self, abi};
 
 use crate::color::Color;
+use crate::device::{self, Table};
 use crate::surface::{word, Box64, Surface};
 use crate::work;
 
