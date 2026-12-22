@@ -768,8 +768,8 @@ its label in `text_secondary`, its background unchanged, and reports no events.
   insertion order, Shift+Tab to the previous, both wrapping and skipping disabled widgets; a press on a
   focusable widget focuses it.
 - **File picker** (`libbui::widget::file_picker`): Open and Save over the shared file browser
-  (`libbui::widget::file_browser`), which lists, moves through and reads folders; the picker adds the name
-  field, the kind filter, New Folder and the question before replacing. Open chooses only files of its kinds
+  (`libbui::widget::file_browser`), which lists, moves through, and reads folders; the picker adds the name
+  field, the kind filter, New Folder, and the question before replacing. Open chooses only files of its kinds
   (others are dimmed), and Return on a folder goes into it. Save selects the name without its ending, so
   typing keeps it; a name without an ending takes the chosen kind's, one ending in another offered kind's
   takes that kind, and any other ending is refused. A name with a slash is a path from the folder shown. A

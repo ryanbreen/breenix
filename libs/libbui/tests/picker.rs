@@ -1,6 +1,6 @@
 //! The Open and Save picker over the shared file browser: the name's ending, the question
-//! before replacing, New Folder through the system, and Open's kinds. Geometry and colours are
-//! the look's; these tests name neither.
+//! before replacing, New Folder through the system, Open's kinds, and a click on Save. Geometry
+//! and colours are the look's; these tests name neither.
 use std::collections::BTreeMap;
 
 use libbui::widget::file_browser::{Entry, FolderSource, Held, Place, PlaceIcon};
