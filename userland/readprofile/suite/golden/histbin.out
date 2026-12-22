@@ -1,0 +1,14 @@
+startup:
+	ffffffff81000000	10
+  total				10
+alpha:
+	ffffffff81000008	5
+  total				5
+beta:
+	ffffffff8100000c	3
+  total				3
+gamma:
+	ffffffff81000018	7
+  total				7
+     2 *unknown*
+    25 total                                      0.7812

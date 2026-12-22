@@ -503,6 +503,12 @@ kbdrate = { path = "../../kbdrate" }
 setvtrgb = { path = "../../setvtrgb" }
 mapscrn = { path = "../../mapscrn" }
 resizecons = { path = "../../resizecons" }
+mkswap = { path = "../../mkswap" }
+swaplabel = { path = "../../swaplabel" }
+readprofile = { path = "../../readprofile" }
+getsubids = { path = "../../getsubids" }
+chcon = { path = "../../chcon" }
+runcon = { path = "../../runcon" }
 [target.'cfg(target_os = "breenix")'.dependencies]
 fadvise = { path = "../../fadvise" }
 ipcmk = { path = "../../ipcmk" }

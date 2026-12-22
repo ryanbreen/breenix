@@ -1,0 +1,27 @@
+{
+  "format": 1,
+  "program": "runcon",
+  "binary": "runcon",
+  "provenance": "runcon(1) on a kernel without SELinux.",
+  "cases": [
+    {"id":"show","argv":[],"source":"gnu"},
+    {"id":"context","argv":["system_u:system_r:unconfined_t:s0","true"],"source":"gnu"},
+    {"id":"context-args","argv":["a:b:c:d","sh","-c","exit 3"],"source":"gnu"},
+    {"id":"type","argv":["-t","unconfined_t","true"],"source":"gnu"},
+    {"id":"type-long","argv":["--type=unconfined_t","true"],"source":"gnu"},
+    {"id":"user","argv":["-u","system_u","true"],"source":"gnu"},
+    {"id":"role","argv":["-r","system_r","true"],"source":"gnu"},
+    {"id":"range","argv":["-l","s0","true"],"source":"gnu"},
+    {"id":"compute","argv":["-c","true"],"source":"gnu"},
+    {"id":"compute-alone","argv":["-c"],"source":"gnu"},
+    {"id":"compute-context","argv":["--compute","a:b:c:d","true"],"source":"gnu"},
+    {"id":"context-alone","argv":["a:b:c:d"],"source":"gnu"},
+    {"id":"type-alone","argv":["-t","unconfined_t"],"source":"gnu"},
+    {"id":"missing-command","argv":["a:b:c:d","/nonexistent"],"source":"gnu"},
+    {"id":"double-dash","argv":["--","a:b:c:d","true"],"source":"gnu"},
+    {"id":"options-after-context","argv":["a:b:c:d","true","-t","x"],"source":"gnu"},
+    {"id":"bad-option-after-command","argv":["a:b:c:d","true","-x"],"source":"gnu"},
+    {"id":"bad-option","argv":["-x","true"],"source":"gnu"},
+    {"id":"no-value","argv":["-t"],"source":"gnu"}
+  ]
+}

@@ -1,0 +1,23 @@
+f1:
+	1000	1
+	1003	2
+	1006	3
+  total				6
+f2:
+	1009	4
+	100c	5
+	100f	6
+	1012	7
+	1015	8
+	1018	9
+  total				39
+a_long_function_name_that_runs_past_forty_columns:
+	101b	10
+	101e	11
+	1021	12
+	1024	13
+	1027	14
+	102a	15
+  total				75
+    16 *unknown*
+   120 total                                      2.5000

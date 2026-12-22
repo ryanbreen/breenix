@@ -1,0 +1,49 @@
+.TH GETSUBIDS 1 "December 2026" Breenix "User Commands"
+.SH NAME
+getsubids \- list a user's subordinate ID ranges
+.SH SYNOPSIS
+.B getsubids
+[\fB\-g\fR]
+.I user
+.SH DESCRIPTION
+Print the subordinate user ID ranges that /etc/subuid gives
+.IR user ,
+or with \-g the subordinate group ID ranges in /etc/subgid, one a line:
+its number from 0, the user, its first ID, and its count.
+.PP
+Each line of those files is
+.IR owner : start : count ,
+where the owner is a login name or a numeric user ID. A line belongs to
+.I user
+when its owner is
+.I user
+itself, or the user ID of the account
+.I user
+names. The numbers may be decimal, octal with a leading 0, or hexadecimal
+with a leading 0x. Lines that do not parse are skipped.
+.PP
+Only a first argument of \-g or \-h is an option.
+.SH OPTIONS
+.TP
+.B \-g
+List subordinate group ID ranges.
+.TP
+.B \-h
+Print the usage on standard error, and fail.
+.TP
+.B \-\-help
+Show the help and exit.
+.TP
+.B \-\-version
+Show the version and exit.
+.SH EXIT STATUS
+0 when the user has a range, and 1 otherwise, with the message
+"Error fetching ranges".
+.SH FILES
+/etc/subuid, /etc/subgid
+.SH EXAMPLE
+.EX
+getsubids -g alice
+.EE
+.SH SEE ALSO
+subuid(5), subgid(5)
