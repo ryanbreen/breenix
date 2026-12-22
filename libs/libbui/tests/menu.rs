@@ -132,12 +132,13 @@ fn rows_fit_their_text_at_two_sizes_and_the_panel_stays_inside_the_window() {
         assert!(quit.y + quit.h + m.pad_y <= panel.y + panel.h);
         for row in [bounds(&bar, &theme, "menu/0/0"), quit] {
             assert_eq!(row.h, m.row);
-            // The line, where the item draws it, with room above and below.
+            // The line, where the item draws it, with a third of a line clear above and below.
+            // The item centres its em, so the taller line box sits a little low in the row.
             let top = row.y + (row.h - libbui::text::text_height(&theme)) / 2;
-            let room = line * 4 / 10;
+            let room = line / 3;
             assert!(top - room >= row.y && top + line + room <= row.y + row.h, "body {body}: line {line} in {row:?}");
         }
-        heights.push(m.bar);
+        heights.push((line, m.bar));
 
         // Session at the right end of a bar that ends just past it: its panel moves left to
         // end with the bar.
@@ -153,5 +154,8 @@ fn rows_fit_their_text_at_two_sizes_and_the_panel_stays_inside_the_window() {
         let rim = libbui::widget::group::floating_rim(&theme);
         assert!(panel.x - rim >= 0 && panel.x < heading.x && panel.right() + rim == narrow.rect().right(), "body {body}: {panel:?}");
     }
-    assert!(heights[1] > heights[0], "the bar grows with its text: {heights:?}");
+    // A TTF look's text grows with its size, and the bar with it; the bitmap font has one size.
+    let ((line0, bar0), (line1, bar1)) = (heights[0], heights[1]);
+    assert_eq!(bar1 > bar0, line1 > line0, "the bar grows with its text: {heights:?}");
+    assert_eq!(line1 > line0, !base.use_bitmap_font, "the text grows unless the font is the bitmap font");
 }
