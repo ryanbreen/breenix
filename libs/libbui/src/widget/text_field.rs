@@ -70,6 +70,15 @@ impl TextField {
         (self.cursor != self.anchor)
             .then_some((self.cursor.min(self.anchor), self.cursor.max(self.anchor)))
     }
+    /// Select characters `start..end`, the caret at `end` (as a Save As name field selects the
+    /// name without its extension).
+    pub fn select(&mut self, start: usize, end: usize) {
+        let len = self.text.chars().count();
+        self.anchor = start.min(len);
+        self.cursor = end.min(len);
+        self.reveal();
+        self.redraw = true;
+    }
     fn byte(&self, index: usize) -> usize {
         self.text
             .char_indices()
