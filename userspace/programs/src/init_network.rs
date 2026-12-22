@@ -41,14 +41,14 @@ pub fn apply_saved_settings() -> bool {
         }
         let shown = format!("{} {}", step.program, step.args.join(" "));
         match Command::new(step.program).args(step.args).status() {
-            Ok(status) if status.success() => print!("[init] network settings: {shown}: ok\n"),
+            Ok(status) if status.success() => println!("[init] network settings: {shown}: ok"),
             Ok(status) => {
                 ok = false;
-                print!("[init] network settings: {shown}: {status}\n");
+                println!("[init] network settings: {shown}: {status}");
             }
             Err(e) => {
                 ok = false;
-                print!("[init] network settings: {shown}: {e}\n");
+                println!("[init] network settings: {shown}: {e}");
             }
         }
     }
