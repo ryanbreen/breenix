@@ -2451,6 +2451,7 @@ fn generate_pid_status(pid: u64, tid: Option<u64>) -> Result<String, i32> {
          VmLck:\t{} kB\n\
          VmRSS:\t{} kB\n\
          {}\
+         HugetlbPages:\t0 kB\n\
          CpuTicks:\t{}\n\
          CpuTimeUs:\t{}\n\
          CpuSampleTicks:\t{}\n\

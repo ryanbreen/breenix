@@ -58,9 +58,13 @@ Breenix has no huge-page pool; only the kernel's own mappings use large pages. T
 - A write to `nr_hugepages`, `nr_hugepages_mempolicy`, or `nr_overcommit_hugepages` fails with **EOPNOTSUPP**:
   pool creation is not supported.
 - mmap(2) with `MAP_HUGETLB` (0x40000) fails with **ENOMEM**, mmap(2)'s "No memory is available", as on a kernel
-  whose pool is empty. A length of 0 is still EINVAL.
+  whose pool is empty. A length of 0 is still EINVAL, and without `MAP_ANONYMOUS` the descriptor is checked first,
+  so an invalid one is still EBADF.
 - shmget(2) creating a segment with `SHM_HUGETLB` (0o4000) fails with **ENOMEM**, as on a kernel whose pool is
   empty. A lookup of an existing key is unchanged.
+- Both calls fail with **EPERM** instead for a caller without the privilege mmap(2) and shmget(2) name
+  (`CAP_IPC_LOCK`, which Breenix's model gives to effective user 0) who is not in the huge-page group. Breenix has
+  no `hugetlb_shm_group` setting, so that group is fixed at 0.
 - Before this change both flags were ignored and the caller silently got 4 KiB pages.
 
 hugetop(1)'s page does not say which files it reads. The system summary it describes is the meminfo lines and
@@ -81,7 +85,8 @@ the `profile` cargo feature (`kernel/src/profile/`) is separate and unchanged.
 ## Tests
 
 - `tools/sysfs-host-tests`: the layout's CPU lists, CPU directories, memory blocks across a hole and two ranges, a
-  block in two zones, the pool files, meminfo's lines, and lookup edges with unique inodes.
+  block in two zones, the pool files, meminfo's lines, the huge-page refusal by privilege, and lookup edges with
+  unique inodes.
 - `tools/vfs-host-tests` (`statfs_reports_distinct_nonzero_mount_ids`): `/sys` reports `SYSFS_MAGIC`.
 - Users-suite cases `sysfs-cpu`, `sysfs-memory`, `hugepages`, and `no-proc-profile`, selected together as
   `--case report-needs`. Each write they make is refused, so the cases leave CPU, memory, and pool state as they found it.

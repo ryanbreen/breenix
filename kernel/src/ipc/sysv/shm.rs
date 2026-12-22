@@ -128,10 +128,11 @@ pub fn sys_shmget(key: i32, size: u64, flags: u32) -> SyscallResult {
         return err(EINVAL);
     }
     // shmget(2) SHM_HUGETLB: Breenix has no huge-page pool (K70 stub), so a
-    // new segment fails with shmget(2)'s ENOMEM, as on a kernel whose pool
-    // is empty. An existing segment is found as before.
+    // new segment fails: EPERM for a caller without the privilege, else
+    // ENOMEM, as on a kernel whose pool is empty. An existing segment is
+    // found as before.
     if flags & SHM_HUGETLB != 0 {
-        return err(ENOMEM);
+        return SyscallResult::Err(crate::fs::procfs::sysfs::huge_page_refusal(&me.cred));
     }
     // The frames are allocated and zeroed with no table locked.
     let perm = IpcPerm::new(key, me.cred.euid, me.cred.egid, flags);

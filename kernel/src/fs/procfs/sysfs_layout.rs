@@ -415,6 +415,24 @@ pub fn meminfo_hugepages(out: &mut dyn Write) -> fmt::Result {
     writeln!(out, "{:<16}{:>8} kB", "Hugetlb:", 0)
 }
 
+/// The group whose members may ask for huge pages without the privilege.
+/// Breenix has no `hugetlb_shm_group` setting to change it, so it is fixed
+/// at group 0.
+pub const HUGETLB_SHM_GROUP: u32 = 0;
+
+/// The errno for a MAP_HUGETLB mapping or a new SHM_HUGETLB segment, which
+/// always fails since the pool is empty. mmap(2) and shmget(2): EPERM for a
+/// caller without the privilege (CAP_IPC_LOCK, which Breenix's model gives
+/// euid 0) and outside `HUGETLB_SHM_GROUP`; otherwise ENOMEM, no huge page
+/// being free.
+pub fn huge_page_refusal(privileged: bool, in_shm_group: bool) -> u64 {
+    if privileged || in_shm_group {
+        12 // ENOMEM
+    } else {
+        1 // EPERM
+    }
+}
+
 // errno(3) values, negated as procfs readers return them.
 const ENOMEM: i32 = -12;
 const ENOTDIR: i32 = -20;
