@@ -159,8 +159,8 @@ fn create_path(bytes: &[u8]) -> Result<Key, i32> {
     let (fs, parent, _) = names::entry_dir(&resolved).map_err(|e| e.0)?;
     let mut key = None;
     fs.create_open(parent.ino, resolved.final_name(), NodeKind::Socket, &|parent| {
-        let gid = crate::syscall::fifo_policy::check_parent_access(
-            parent.attrs, parent.nlink, &cred, None,
+        let gid = crate::syscall::fifo_policy::check_parent_edit(
+            &parent, &cred, None,
         ).map_err(|error| crate::fs::errno::Errno(error as i32))?;
         let mode = crate::syscall::fifo_policy::creation_mode(0o777, &cred, gid, false);
         Ok(InodeAttrs::new(mode.into(), cred.euid, gid))

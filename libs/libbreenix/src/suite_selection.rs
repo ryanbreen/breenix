@@ -72,6 +72,12 @@ pub(crate) fn named(suite: &str, only: Option<&str>) -> Option<&'static [&'stati
             "test-root/seek-holes", "test-root/xattr-root", "test-root/xattr-user", "test-root/noatime",
         ]);
     }
+    if suite == "filesystem" && only == Some("kernel-storage") {
+        return Some(&[
+            "test-root/iflags-immutable", "test-root/iflags-append", "test-root/fiemap", "test-root/fitrim",
+            "test-root/blkpg", "test-root/rename-exchange",
+        ]);
+    }
     if suite != "console" { return None; }
     if only == Some("font-acceptance") {
         return Some(&[

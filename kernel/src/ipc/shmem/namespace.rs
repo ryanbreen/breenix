@@ -677,6 +677,11 @@ pub fn link_path(old: &str, new: &str) -> Option<SyscallResult> {
         Ok(0)
     })()))
 }
+/// Whether `path` names the shared-memory directory or an object in it.
+pub fn is_shm_path(path: &str) -> bool {
+    component(path).is_some()
+}
+
 pub fn rename_path(old: &str, new: &str, no_replace: bool) -> Option<SyscallResult> {
     let old_name = component(old);
     let new_name = component(new);

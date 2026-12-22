@@ -28,8 +28,17 @@ pub const INCOMPAT_BASE: u64 = 1;
 /// this superblock names, so a reader that ignored them could lose an
 /// acknowledged fsync: a v1 reader refuses the volume.
 pub const INCOMPAT_JOURNAL: u64 = 2;
+/// incompat bit 2: some inode a checkpoint stored carried
+/// inode flags (bytes 112..116, ioctl_iflags(2)). A reader that ignored them
+/// would let an immutable or append-only file change: an older reader
+/// refuses the volume. Once set it stays set. A journal record holding such
+/// an inode before that checkpoint does not decode for an older reader.
+pub const INCOMPAT_INODE_FLAGS: u64 = 4;
+/// The inode flags the format stores: FS_IMMUTABLE_FL, FS_APPEND_FL and
+/// FS_NODUMP_FL, ext2 i_flags values (ioctl_iflags(2)).
+pub const INODE_FLAGS_KNOWN: u32 = 0x10 | 0x20 | 0x40;
 /// The incompat bits this writer implements.
-pub const INCOMPAT_KNOWN: u64 = INCOMPAT_BASE | INCOMPAT_JOURNAL;
+pub const INCOMPAT_KNOWN: u64 = INCOMPAT_BASE | INCOMPAT_JOURNAL | INCOMPAT_INODE_FLAGS;
 /// REF kind 4: the journal region (one REF, refcount 1, no CRCs).
 pub const REF_KIND_JOURNAL: u8 = 4;
 /// The largest journal region one REF describes (256 MiB).
@@ -159,7 +168,10 @@ fn u64at(b: &[u8], o: usize) -> u64 {
 fn put(b: &mut [u8], o: usize, v: &[u8]) {
     b[o..o + v.len()].copy_from_slice(v);
 }
+/// Packed to 12 bytes: an in-memory `Inode` holds four, and `vfs::Change`
+/// keeps two inodes per record in replay pages of `REPLAY_PAGE_RECORDS`.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[repr(C, packed(4))]
 pub struct Time {
     pub seconds: i64,
     pub nanos: u32,
@@ -367,6 +379,9 @@ pub struct Inode {
     pub mtime: Time,
     pub ctime: Time,
     pub btime: Time,
+    /// Inode flags (`attrs::inode_flags`, ioctl_iflags(2)); nonzero only with
+    /// INCOMPAT_INODE_FLAGS.
+    pub flags: u32,
 }
 impl Inode {
     pub fn encode(&self) -> [u8; 128] {
@@ -385,11 +400,12 @@ impl Inode {
         put_time(&mut b, 76, self.mtime);
         put_time(&mut b, 88, self.ctime);
         put_time(&mut b, 100, self.btime);
+        put(&mut b, 112, &self.flags.to_le_bytes());
         b
     }
     pub fn decode(b: &[u8]) -> Result<Self, Error> {
         need(b, 128)?;
-        if b[112..128] != [0; 16] {
+        if b[116..128] != [0; 12] || u32at(b, 112) & !INODE_FLAGS_KNOWN != 0 {
             return Err(Error::Invalid);
         }
         Ok(Self {
@@ -407,6 +423,7 @@ impl Inode {
             mtime: get_time(b, 76)?,
             ctime: get_time(b, 88)?,
             btime: get_time(b, 100)?,
+            flags: u32at(b, 112),
         })
     }
 }

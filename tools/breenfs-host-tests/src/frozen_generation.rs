@@ -1257,7 +1257,7 @@ fn apply_atime_to_durable_leaves(fs: &Fs) {
         node.pin::<NodePin<YieldWait>>().unwrap().touched
             .record(fs.inner.generation.load(Ordering::Acquire), true, 90_001);
         fs.getattr(ino).unwrap();
-        assert_eq!(fs.inner.state.lock().files.stored_inode(ino).unwrap().atime.seconds, 90_000);
+        assert_eq!({ fs.inner.state.lock().files.stored_inode(ino).unwrap().atime.seconds }, 90_000);
     }
 }
 
@@ -1290,7 +1290,7 @@ fn review_fixes_create_covers_earlier_inode_copies_and_publishes() {
     drop(fs);
     let remounted = mount(disk, false, 630_502);
     assert_eq!(remounted.lookup(dir, b"after-atime"), Ok(ino));
-    assert_eq!(remounted.inner.state.lock().files.stored_inode(17).unwrap().atime.seconds, 90_000);
+    assert_eq!({ remounted.inner.state.lock().files.stored_inode(17).unwrap().atime.seconds }, 90_000);
 }
 
 #[test]

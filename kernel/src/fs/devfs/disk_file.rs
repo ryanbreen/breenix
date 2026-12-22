@@ -24,12 +24,46 @@ const BLKROGET: u64 = 0x125e;
 const BLKRRPART: u64 = 0x125f;
 const BLKSSZGET: u64 = 0x1268;
 const BLKGETSIZE64: u64 = 0x8008_1272;
+/// ioctl_list(2): `BLKPG`, with a `struct blkpg_ioctl_arg *`.
+const BLKPG: u64 = 0x1269;
+/// blkdiscard(8)'s request: `_IO(0x12, 119)` as ioctl(2) encodes it, with a
+/// `uint64_t[2]` of the byte offset and length.
+const BLKDISCARD: u64 = 0x1277;
+
+/// BLKPG's operations, in `struct blkpg_ioctl_arg`'s `op`, from the published
+/// ABI header `linux/blkpg.h` (partx(8) and addpart(8) use them).
+const BLKPG_ADD_PARTITION: i32 = 1;
+const BLKPG_DEL_PARTITION: i32 = 2;
+const BLKPG_RESIZE_PARTITION: i32 = 3;
+
+/// `struct blkpg_ioctl_arg` (linux/blkpg.h): `int op, flags, datalen; void *data`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct BlkpgArg {
+    op: i32,
+    _flags: i32,
+    datalen: i32,
+    data: u64,
+}
+
+/// `struct blkpg_partition` (linux/blkpg.h): the start and length in bytes,
+/// the partition number, and two names the request does not use here.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct BlkpgPartition {
+    start: i64,
+    length: i64,
+    pno: i32,
+    _devname: [u8; 64],
+    _volname: [u8; 64],
+}
 
 pub struct DiskFile {
     node: Node,
     device: Box<dyn BlockDevice>,
     position: SleepMutex<u64>,
-    _claim: Option<Claim>,
+    /// Held while the node is open for writing.
+    claim: Option<Claim>,
 }
 
 /// One writer at a time, across the disks: two writes to different parts of one
@@ -54,7 +88,7 @@ impl DiskFile {
         if writes && device.is_read_only() {
             return Err(EROFS as u64);
         }
-        Arc::try_new(Self { node, device, position: SleepMutex::new(0), _claim: claim }).map_err(|_| ENOMEM as u64)
+        Arc::try_new(Self { node, device, position: SleepMutex::new(0), claim }).map_err(|_| ENOMEM as u64)
     }
 
     pub fn device_type(&self) -> DeviceType {
@@ -87,9 +121,55 @@ impl DiskFile {
                 }
                 disks::read_table_again(self.device.as_ref())?;
             }
+            BLKPG => self.change_partition(arg)?,
+            BLKDISCARD => {
+                let [offset, length] = userptr::copy_from_user(arg as *const [u64; 2])?;
+                // A discard loses data, so it takes a node open for writing.
+                if self.claim.is_none() {
+                    return Err(EBADF as u64);
+                }
+                let (first, count) = bytes::sectors(self.device.as_ref(), offset, length).ok_or(EINVAL as u64)?;
+                let _writing = WRITING.enter()?;
+                self.device.discard(first, count).map_err(|error| match error {
+                    crate::block::BlockError::Unsupported => EOPNOTSUPP as u64,
+                    crate::block::BlockError::OutOfBounds => EINVAL as u64,
+                    _ => EIO as u64,
+                })?;
+            }
             _ => return Err(ENOTTY as u64),
         }
         Ok(0)
+    }
+
+    /// BLKPG: add, delete or resize a partition in the kernel's copy of the
+    /// whole disk's table. The disk is not written; partx(8), addpart(8),
+    /// delpart(8) and resizepart(8) pair it with a table already on the disk.
+    /// Like BLKRRPART it is root's alone (capabilities(7), CAP_SYS_ADMIN).
+    fn change_partition(&self, arg: u64) -> Result<(), u64> {
+        use crate::block::table::{Change, Entry};
+        require_root()?;
+        let request: BlkpgArg = userptr::copy_from_user(arg as *const BlkpgArg)?;
+        if self.device.extent().disk != self.device.identity() {
+            return Err(EINVAL as u64);
+        }
+        if usize::try_from(request.datalen).map_or(true, |len| len < core::mem::size_of::<BlkpgPartition>()) {
+            return Err(EINVAL as u64);
+        }
+        let partition: BlkpgPartition = userptr::copy_from_user(request.data as *const BlkpgPartition)?;
+        let number = u8::try_from(partition.pno).ok().filter(|number| *number != 0).ok_or(EINVAL as u64)?;
+        let entry = || -> Result<Entry, u64> {
+            let (start, length) = (u64::try_from(partition.start), u64::try_from(partition.length));
+            let (Ok(start), Ok(length)) = (start, length) else { return Err(EINVAL as u64) };
+            let (first, sectors) = bytes::sectors(self.device.as_ref(), start, length).ok_or(EINVAL as u64)?;
+            Ok(Entry { number, first, sectors })
+        };
+        let change = match request.op {
+            BLKPG_ADD_PARTITION => Change::Add(entry()?),
+            BLKPG_DEL_PARTITION => Change::Delete(number),
+            BLKPG_RESIZE_PARTITION => Change::Resize(entry()?),
+            _ => return Err(EINVAL as u64),
+        };
+        disks::change_table(self.device.as_ref(), change)
     }
 
     /// readv(2): one transfer, with the position held until its bytes are
