@@ -48,7 +48,7 @@ pub use crate::debug as error;
 // Keep the same poison-free signature as the short kernel metadata lock.
 struct Mutex<T>(std::sync::Mutex<T>);
 impl<T> Mutex<T> {
-    fn new(value: T) -> Self { Self(std::sync::Mutex::new(value)) }
+    const fn new(value: T) -> Self { Self(std::sync::Mutex::new(value)) }
     fn lock(&self) -> std::sync::MutexGuard<'_, T> { self.0.lock().unwrap() }
 }
 
@@ -77,11 +77,61 @@ mod fs {
             fn from(value: Errno) -> Self { value.0 as u64 }
         }
     }
+    // The write arms check the inode flags through attrs::inode_flags; the
+    // fixture uses only that part of the module.
+    #[allow(dead_code)]
+    #[path = ATTRS_PATH]
+    pub mod attrs;
+    // The fixture opens no device; the lseek and vector arms match these.
+    #[allow(dead_code)]
+    pub mod devfs {
+        #[derive(Clone, Copy)]
+        pub enum DeviceType { Kmsg, Null }
+        impl DeviceType {
+            pub fn seek(self, _: i32) -> Result<u64, i32> { unreachable!() }
+        }
+        pub mod kmsg {
+            pub fn seek(_: &std::sync::atomic::AtomicU64, _: i64, _: i32) -> Result<u64, i32> { unreachable!() }
+        }
+        pub mod disk_file {
+            pub struct DiskFile;
+            impl DiskFile {
+                pub fn read_vectors(&self, _: usize, _: &mut crate::ipc::object::Deliver) -> Result<u64, u64> {
+                    unreachable!()
+                }
+            }
+            impl crate::ipc::object::IpcFile for DiskFile {
+                fn write_buffer_size(&self, _: usize) -> usize { unreachable!() }
+                fn write(&self, _: &[u8], _: bool) -> Result<u64, u64> { unreachable!() }
+            }
+        }
+    }
     pub mod vfs {
         pub use crate::Node as VNode;
+        // A held name is what an open records for /proc; the fixture opens
+        // by inode.
+        pub mod held_names { pub struct HeldName; }
+        pub fn dense_region(size: u64, start: u64, data: bool) -> Result<u64, super::errno::Errno> {
+            if start >= size {
+                return Err(super::errno::Errno(6)); // ENXIO
+            }
+            Ok(if data { start } else { size })
+        }
+        // The defaults are the kernel trait's.
         pub trait FileSystem {
+            /// The backend stores no inode flags, so the arms' flag check
+            /// passes without a getattr.
+            fn inode_flags(&self) -> u32 {
+                0
+            }
             fn getattr(&self, ino: u64) -> Result<crate::Attrs, super::errno::Errno>;
             fn read(&self, node: &VNode, offset: u64, out: &mut [u8]) -> Result<usize, super::errno::Errno>;
+            fn read_atime(&self, node: &VNode, off: u64, buf: &mut [u8], _atime: bool) -> Result<usize, super::errno::Errno> {
+                self.read(node, off, buf)
+            }
+            fn seek_region(&self, node: &VNode, start: u64, data: bool) -> Result<u64, super::errno::Errno> {
+                dense_region(self.getattr(node.ino)?.size, start, data)
+            }
             fn write(&self, node: &VNode, req: WriteReq, input: &[u8]) -> Result<WriteResult, WriteError>;
         }
         pub mod file {
@@ -109,6 +159,13 @@ mod ipc {
     use crate::syscall::errno;
     pub use fd::FdKind;
     pub mod pipe { pub const PIPE_BUF: usize = 4096; }
+    pub mod object {
+        pub type Deliver<'a> = dyn FnMut(&[u8]) -> Result<(), u64> + 'a;
+        pub trait IpcFile {
+            fn write_buffer_size(&self, requested: usize) -> usize;
+            fn write(&self, data: &[u8], append: bool) -> Result<u64, u64>;
+        }
+    }
 
     // SLEEP_MUTEX
     pub mod fd {
@@ -128,6 +185,7 @@ mod ipc {
             // REGULAR_VARIANT
             Directory(Arc<Mutex<DirectoryFile>>),
             Ipc(Arc<StubFile>),
+            Device(crate::fs::devfs::DeviceType),
             Pipe,
             PipeWrite(Arc<()>),
             FifoWrite((), Arc<()>, Arc<()>),
@@ -135,9 +193,13 @@ mod ipc {
             ProcfsDirectory {},
         }
 
-        pub struct OpenFileDescription(u32);
+        pub struct OpenFileDescription {
+            flags: u32,
+            /// The /dev/kmsg reader's position, which the lseek arm names.
+            pub stream_cursor: std::sync::atomic::AtomicU64,
+        }
         impl OpenFileDescription {
-            pub fn status_flags(&self) -> u32 { self.0 }
+            pub fn status_flags(&self) -> u32 { self.flags }
         }
 
         #[derive(Clone)]
@@ -147,16 +209,21 @@ mod ipc {
         }
         impl FileDescriptor {
             pub fn new(kind: FdKind, flags: u32) -> Self {
-                Self { kind, description: Arc::new(OpenFileDescription(flags)) }
+                let description = OpenFileDescription { flags, stream_cursor: Default::default() };
+                Self { kind, description: Arc::new(description) }
             }
             pub fn readable(&self) -> bool { true }
             pub fn writable(&self) -> bool { true }
             pub fn status_flags(&self) -> u32 { self.description.status_flags() }
             pub fn open_description(&self) -> Arc<OpenFileDescription> { self.description.clone() }
+            /// No O_NOATIME and no read-only mount here.
+            pub fn updates_atime(&self) -> bool { true }
         }
 
         pub fn open(open: OpenFile, flags: u32) -> Result<FileDescriptor, crate::fs::errno::Errno> {
             use crate::fs::errno::Errno;
+            // The fixture opens by inode, so the description holds no name.
+            let name = None;
             let inode_num = open.node.ino;
             let mount_id = 0;
             let kind = {
@@ -201,7 +268,7 @@ mod task {
         }
         #[allow(dead_code)]
         impl WaitQueueHead {
-            pub fn new() -> Self {
+            pub const fn new() -> Self {
                 Self { state: crate::Mutex::new(()), wake: std::sync::Condvar::new() }
             }
             pub fn wake_up(&self) {
@@ -270,6 +337,27 @@ mod syscall {
             assert_unlocked();
             DESCRIPTOR.with(|entry| entry.borrow().clone().ok_or(errno::EBADF as u64))
         }
+        /// The descriptor an I/O call uses; the fixture has no O_PATH ones.
+        pub fn io_entry(fd: i32) -> Result<FileDescriptor, u64> {
+            descriptor_entry(fd)
+        }
+    }
+    // The fixture opens no device, so no descriptor selects these arms.
+    pub mod device_io {
+        use super::iovec_range::IoVec;
+        use crate::ipc::fd::FileDescriptor;
+        pub(in crate::syscall) enum Target {}
+        impl Target {
+            pub(in crate::syscall) fn of(_: &FileDescriptor) -> Option<Self> { None }
+            pub(in crate::syscall) fn access(&self, _: i64, _: bool) -> Result<(), u64> { match *self {} }
+            pub(in crate::syscall) fn write(
+                &self, _: u64, _: usize, _: impl FnOnce(usize) -> Result<Vec<u8>, u64>,
+            ) -> Result<u64, u64> { match *self {} }
+            pub(in crate::syscall) fn read(&self, _: &FileDescriptor, _: u64, _: &[IoVec], _: usize) -> Result<u64, u64> {
+                match *self {}
+            }
+        }
+        pub(in crate::syscall) fn deliver(_: &[IoVec], _: &[u8]) -> Result<u64, u64> { unreachable!() }
     }
     pub mod fs {
         pub fn touch_fifo(_: &(), _: bool) { unreachable!() }
@@ -295,6 +383,7 @@ mod syscall {
         }
     }
     pub mod errno {
+        pub const ESRCH: i32 = 3;
         pub const EBADF: i32 = 9;
         pub const ENOMEM: i32 = 12;
         pub const EFAULT: i32 = 14;
@@ -316,14 +405,18 @@ mod syscall {
             let data = unsafe { std::slice::from_raw_parts(buf as *const u8, count as usize) };
             calls::write(&entry, data)
         }
+        // Each fixture transfer has at least one byte.
+        pub fn validate_fd_for_degenerate_transfer(_: i32, _: bool) -> Result<(), u64> { unreachable!() }
         // FILE_HANDLERS
     }
     pub mod calls {
         use super::super::*;
+        use crate::fs::vfs::FileSystem;
 
         pub fn read(buf_ptr: u64, count: u64) -> SyscallResult {
             let manager_guard = crate::process::manager();
-            match &manager_guard.as_ref().unwrap().fd_table.get(3).unwrap().kind {
+            let fd_entry = manager_guard.as_ref().unwrap().fd_table.get(3).unwrap();
+            match &fd_entry.kind {
                 FdKind::RegularFile(file_ref) => {
                     // READ_ARM
                 _ => unreachable!(),
@@ -359,6 +452,9 @@ enum SyscallResult { Ok(u64), Err(u64) }
 const SEEK_SET: i32 = 0;
 const SEEK_CUR: i32 = 1;
 const SEEK_END: i32 = 2;
+const SEEK_DATA: i32 = 3;
+const SEEK_HOLE: i32 = 4;
+const O_PATH: u32 = 0x0020_0000;
 struct StubFile;
 impl StubFile {
     fn seek(&self, _: i64, _: i32) -> Result<u64, u64> { unreachable!() }
@@ -367,7 +463,7 @@ impl StubFile {
 struct DirectoryFile { position: u64 }
 
 pub struct Node { ino: u64 }
-pub struct Attrs { size: u64 }
+pub struct Attrs { size: u64, pub flags: u32 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Pause { Read, Append }
 
@@ -391,7 +487,7 @@ impl Backend {
 
     fn getattr(&self, _: u64) -> Result<Attrs, fs::errno::Errno> {
         assert_unlocked();
-        Ok(Attrs { size: self.bytes.lock().len() as u64 })
+        Ok(Attrs { size: self.bytes.lock().len() as u64, flags: 0 })
     }
 
     fn read(&self, _: &Node, offset: u64, out: &mut [u8]) -> Result<usize, fs::errno::Errno> {

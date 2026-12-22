@@ -8,14 +8,17 @@
 //! `#[cfg(test)]` or `#[test]` is outside the rule. Macro bodies are scanned
 //! when they parse as a comma-separated expression list, which covers the
 //! logging and assertion macros. A site is matched to an inventory row by its
-//! file and function path (`Type::method`, `outer::inner`, `mod::function`).
+//! file and function path (`Type::method`, `outer::inner`, `mod::function`),
+//! or, for a row with a `site`, by that one call (`site_row_errors`).
 //!
 //! `BREENIX_OOM_INVENTORY_DUMP=<file>` writes the unowned sites as JSON, which
 //! `scripts/kmem-oom-inventory-fill.py` turns into rows.
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use proc_macro2::Span;
 use serde_json::Value;
+use syn::spanned::Spanned;
 use syn::visit::Visit;
 
 /// `Type::function` calls that allocate infallibly.
@@ -145,6 +148,10 @@ struct Scan {
     unconditional_apis: BTreeMap<(String, String), Vec<(usize, String)>>,
     /// The sites of each function, conditional or not: line and API.
     all_apis: BTreeMap<(String, String), Vec<(usize, String)>>,
+    /// The sites of each function as their call text, whitespace collapsed;
+    /// a repeat of the same text in one function gets ` #2`, ` #3` and so on.
+    /// A `site` row names one of these.
+    calls: BTreeMap<(String, String), Vec<String>>,
     /// Out-of-line modules declared under `#[cfg(test)]`.
     test_modules: BTreeSet<PathBuf>,
     /// The out-of-line module declarations: (declaring file, declared file).
@@ -153,6 +160,9 @@ struct Scan {
 
 struct Visitor<'a> {
     file: &'a Path,
+    /// The file's source and the byte offset of each line's start.
+    source: &'a str,
+    lines: Vec<usize>,
     rel: String,
     scope: Vec<String>,
     in_fn: usize,
@@ -162,11 +172,26 @@ struct Visitor<'a> {
 }
 
 impl Visitor<'_> {
-    fn record(&mut self, line: usize, unconditional: bool, api: &str) {
+    /// The source text from `start` to `end`, whitespace collapsed.
+    fn text(&self, start: proc_macro2::LineColumn, end: proc_macro2::LineColumn) -> String {
+        let offset = |at: proc_macro2::LineColumn| {
+            let line = self.lines[at.line - 1];
+            line + self.source[line..].chars().take(at.column).map(char::len_utf8).sum::<usize>()
+        };
+        self.source[offset(start)..offset(end)].split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    /// Record the site at `line` whose call runs from `start` to `end`.
+    fn record(&mut self, line: usize, (start, end): (Span, Span), unconditional: bool, api: &str) {
         if self.test_depth > 0 || self.in_fn == 0 {
             return;
         }
         let key = (self.rel.clone(), self.scope.join("::"));
+        let call = self.text(start.start(), end.end());
+        let calls = self.scan.calls.entry(key.clone()).or_default();
+        let repeat = format!("{call} #");
+        let repeats = calls.iter().filter(|c| **c == call || c.starts_with(&repeat)).count();
+        calls.push(if repeats == 0 { call } else { format!("{call} #{}", repeats + 1) });
         if unconditional {
             self.scan.unconditional.entry(key.clone()).or_insert(line);
             self.scan.unconditional_apis.entry(key.clone()).or_default().push((line, api.to_string()));
@@ -188,7 +213,13 @@ impl Visitor<'_> {
     fn macro_body(&mut self, mac: &syn::Macro) {
         let name = mac.path.segments.last().map(|s| s.ident.to_string()).unwrap_or_default();
         if ALLOCATING_MACROS.contains(&name.as_str()) {
-            self.record(line_of(mac.path.segments.last().unwrap().ident.span()), true, &name);
+            let close = match &mac.delimiter {
+                syn::MacroDelimiter::Paren(p) => p.span.close(),
+                syn::MacroDelimiter::Brace(b) => b.span.close(),
+                syn::MacroDelimiter::Bracket(b) => b.span.close(),
+            };
+            let extent = (mac.path.segments.first().unwrap().ident.span(), close);
+            self.record(line_of(mac.path.segments.last().unwrap().ident.span()), extent, true, &name);
         }
         let parser = syn::punctuated::Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated;
         if let Ok(exprs) = mac.parse_body_with(parser) {
@@ -305,7 +336,8 @@ impl<'ast> Visit<'ast> for Visitor<'_> {
             let segments: Vec<String> = path.path.segments.iter().map(|s| s.ident.to_string()).collect();
             if let [.., ty, function] = segments.as_slice() {
                 if ALLOCATING_CALLS.iter().any(|(t, f)| t == ty && f == function) {
-                    self.record(line_of(path.path.segments.last().unwrap().ident.span()), true,
+                    let extent = (path.path.segments.first().unwrap().ident.span(), call.paren_token.span.close());
+                    self.record(line_of(path.path.segments.last().unwrap().ident.span()), extent, true,
                         &format!("{ty}::{function}"));
                 }
             }
@@ -323,7 +355,8 @@ impl<'ast> Visit<'ast> for Visitor<'_> {
                 name.as_str(),
                 "reserve" | "reserve_exact" | "collect" | "to_vec" | "to_string" | "to_owned"
             );
-            self.record(line_of(call.method.span()), unconditional, &name);
+            let extent = (call.receiver.span(), call.paren_token.span.close());
+            self.record(line_of(call.method.span()), extent, unconditional, &name);
         }
         syn::visit::visit_expr_method_call(self, call);
     }
@@ -350,11 +383,22 @@ fn scan_kernel_with_boot_tests(include_boot_tests: bool) -> Scan {
         let rel = file.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/");
         let rel = rel.trim_start_matches("./").to_string();
         let mut file_scan = Scan::default();
-        Visitor { file, rel, scope: Vec::new(), in_fn: 0, test_depth: 0, exclude_boot_tests: !include_boot_tests, scan: &mut file_scan }
-            .visit_file(&parsed);
+        let lines = std::iter::once(0).chain(source.match_indices('\n').map(|(at, _)| at + 1)).collect();
+        Visitor {
+            file,
+            source: &source,
+            lines,
+            rel,
+            scope: Vec::new(),
+            in_fn: 0,
+            test_depth: 0,
+            exclude_boot_tests: !include_boot_tests,
+            scan: &mut file_scan,
+        }
+        .visit_file(&parsed);
         scan.test_modules.extend(file_scan.test_modules.iter().cloned());
         scan.children.extend(file_scan.children.iter().cloned());
-        per_file.push((file.clone(), file_scan.sites, file_scan.unconditional, file_scan.unconditional_apis, file_scan.all_apis));
+        per_file.push((file.clone(), file_scan));
     }
     // A module declared from a test-only file is test-only too.
     let canonical = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
@@ -370,12 +414,13 @@ fn scan_kernel_with_boot_tests(include_boot_tests: bool) -> Scan {
             break;
         }
     }
-    for (file, sites, unconditional, apis, all_apis) in per_file {
+    for (file, file_scan) in per_file {
         if !test_files.contains(&canonical(&file)) {
-            scan.sites.extend(sites);
-            scan.unconditional.extend(unconditional);
-            scan.unconditional_apis.extend(apis);
-            scan.all_apis.extend(all_apis);
+            scan.sites.extend(file_scan.sites);
+            scan.unconditional.extend(file_scan.unconditional);
+            scan.unconditional_apis.extend(file_scan.unconditional_apis);
+            scan.all_apis.extend(file_scan.all_apis);
+            scan.calls.extend(file_scan.calls);
         }
     }
     scan
@@ -749,6 +794,88 @@ fn every_runtime_allocation_site_has_an_owner() {
         scan.sites.len(),
         shown.join("\n")
     );
+}
+
+/// A row with a `site` describes one allocation site of its one function: the
+/// site's call text as the scan records it (`calls`). Once any row splits a
+/// function that way, each of the function's sites needs a row of its own,
+/// so no description covers a site it does not name, and a row naming the
+/// whole function beside them is refused. Returns one line per violation.
+fn site_row_errors(calls: &BTreeMap<(String, String), Vec<String>>, inventory: &Value) -> Vec<String> {
+    let rows = inventory["rows"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let mut errors = Vec::new();
+    let mut split: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
+    for (index, row) in rows.iter().enumerate() {
+        let Some(site) = row.get("site") else { continue };
+        let functions = row["functions"].as_array().map(Vec::as_slice).unwrap_or_default();
+        match (site.as_str().map(str::trim), functions) {
+            (Some(site), [function]) if !site.is_empty() && function.is_string() => {
+                let key = (row["file"].as_str().unwrap_or_default().to_string(), function.as_str().unwrap().to_string());
+                split.entry(key).or_default().push(site.to_string());
+            }
+            _ => errors.push(format!("row {index}: a `site` row names one call of exactly one function: {row}")),
+        }
+    }
+    for ((file, function), claimed) in &split {
+        for (index, row) in rows.iter().enumerate() {
+            let names = row["functions"].as_array().is_some_and(|list| list.iter().any(|f| f == function.as_str()));
+            if row["file"] == file.as_str() && names && row.get("site").is_none() {
+                errors.push(format!("row {index}: {file} {function} has site rows, so it needs no whole-function row"));
+            }
+        }
+        let sites = calls.get(&(file.clone(), function.clone())).map(Vec::as_slice).unwrap_or_default();
+        for site in claimed {
+            if !sites.contains(site) {
+                errors.push(format!("{file} {function}: no site `{site}`; its sites are {sites:?}"));
+            }
+        }
+        for site in sites {
+            match claimed.iter().filter(|c| *c == site).count() {
+                1 => {}
+                0 => errors.push(format!("{file} {function}: site `{site}` has no row of its own")),
+                n => errors.push(format!("{file} {function}: site `{site}` has {n} rows")),
+            }
+        }
+    }
+    errors
+}
+
+#[test]
+fn each_site_of_a_split_function_has_its_own_row() {
+    let errors = site_row_errors(&scan_kernel().calls, &inventory());
+    assert!(errors.is_empty(), "site rows:\n{}", errors.join("\n"));
+}
+
+#[test]
+fn a_split_function_with_an_undescribed_site_is_refused() {
+    let file = "kernel/src/x.rs";
+    let calls = BTreeMap::from([(
+        (file.to_string(), "read".to_string()),
+        vec!["a.extend_from_slice(&b)".to_string(), "a.extend_from_slice(&b) #2".to_string(), "c.push(d)".to_string()],
+    )]);
+    let row = |site: Option<&str>| {
+        let mut row = serde_json::json!({ "file": file, "functions": ["read"] });
+        if let Some(site) = site {
+            row["site"] = site.into();
+        }
+        row
+    };
+    let check = |rows: Vec<Value>| site_row_errors(&calls, &serde_json::json!({ "rows": rows }));
+    let whole = [row(Some("a.extend_from_slice(&b)")), row(Some("a.extend_from_slice(&b) #2")), row(Some("c.push(d)"))];
+    assert!(check(whole.to_vec()).is_empty());
+    // A whole-function row stands for the function's 3 sites while no row
+    // splits it.
+    assert!(check(vec![row(None)]).is_empty());
+    // Each of these 5 row sets fails: a site with no row, a site named twice,
+    // a stale site, a whole-function row beside site rows, and a site row
+    // naming two functions.
+    assert_eq!(check(whole[..2].to_vec()).len(), 1);
+    assert_eq!(check([&whole[..], &whole[2..]].concat()).len(), 1);
+    assert_eq!(check([&whole[..], &[row(Some("c.push(e)"))]].concat()).len(), 1);
+    assert_eq!(check([&whole[..], &[row(None)]].concat()).len(), 1);
+    let mut two = row(Some("c.push(d)"));
+    two["functions"] = serde_json::json!(["read", "write"]);
+    assert_eq!(check([&whole[..2], &[two]].concat()).len(), 2);
 }
 
 /// The x86-64 handler frame's xstate image is written from the thread's own
