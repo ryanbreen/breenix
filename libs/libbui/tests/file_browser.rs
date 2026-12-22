@@ -2,14 +2,16 @@
 //! choosing several items. Geometry and colours are the look's; these tests name neither.
 use std::collections::BTreeMap;
 
-use libbui::widget::file_browser::{Choose, Entry, Event, FileBrowser, FolderSource, Place, PlaceIcon};
-use libbui::{Key, KeyInput, Rect, Theme};
+use libbui::widget::file_browser::{Choose, Entry, Event, FileBrowser, FolderSource, Held, Place, PlaceIcon};
+use libbui::{InputState, Key, KeyInput, Rect, Theme};
 
 /// A disk in memory that answers the reads asked for at the next polls.
 #[derive(Default)]
 struct Disk {
     folders: BTreeMap<Vec<u8>, Result<Vec<Entry>, Vec<u8>>>,
     asked: Vec<Vec<u8>>,
+    /// Reads asked for stay unanswered while this is set, as on a slow share.
+    held: bool,
 }
 
 impl Disk {
@@ -24,6 +26,9 @@ impl FolderSource for Disk {
         self.asked.push(path.to_vec());
     }
     fn poll(&mut self) -> Option<(Vec<u8>, Result<Vec<Entry>, Vec<u8>>)> {
+        if self.held {
+            return None;
+        }
         let path = self.asked.pop()?;
         let listing = self.folders.get(&path).cloned().unwrap_or_else(|| Err(b"No such file or directory".to_vec()));
         Some((path, listing))
@@ -163,6 +168,76 @@ fn shift_extends_and_command_a_selects_all_when_choosing_several() {
     one.key(&key(Key::Down));
     one.key(&key(Key::Down).with_modifiers(true, false, false, false));
     assert_eq!(selected(&one), ["/home/gus/Downloads"]);
+}
+
+fn type_in(b: &mut FileBrowser, s: &str) {
+    for c in s.split_inclusive(|_| true) {
+        b.key(&KeyInput::text(c));
+    }
+}
+
+#[test]
+fn a_late_listing_does_not_act_on_go_to_text_edited_since_return() {
+    let places = vec![Place::new(b"Home", b"/home/gus", PlaceIcon::Home)];
+    let mut d = Disk::default()
+        .with("/home/gus", vec![Entry::folder(b"work")])
+        .with("/home/gus/work", vec![Entry::file(b"report", 1), Entry::file(b"report1", 1), Entry::file(b"report2", 1)]);
+    let mut b = FileBrowser::new(Rect::new(0, 0, 900, 560), places, b"/home/gus", b"", Choose::One, Theme::active());
+    b.exchange(&mut d);
+    b.key(&cmd("k"));
+    type_in(&mut b, "~/work/report1");
+    d.held = true;
+    assert_eq!(b.key(&key(Key::Enter)), Event::None, "the folder is read first");
+    b.exchange(&mut d);
+    // The text changes before the listing lands: the old Return is dropped, not run on it.
+    b.key(&key(Key::Backspace));
+    d.held = false;
+    b.exchange(&mut d);
+    assert!(b.going_to(), "the field stays open for the text being typed");
+    type_in(&mut b, "2");
+    b.key(&key(Key::Enter));
+    assert!(!b.going_to());
+    assert_eq!(selected(&b), ["/home/gus/work/report2"]);
+}
+
+#[test]
+fn a_tab_that_extends_an_ambiguous_name_is_the_first_of_two() {
+    let (mut b, _) = browser(Choose::One);
+    b.key(&cmd("k"));
+    type_in(&mut b, "d");
+    b.key(&key(Key::Tab));
+    b.key(&key(Key::Tab));
+    let tree = b_nodes(&b);
+    assert!(tree.contains(&"textfield Do".to_string()), "{tree:?}");
+    assert!(tree.contains(&"listitem Documents/".to_string()) && tree.contains(&"listitem Downloads/".to_string()), "{tree:?}");
+}
+
+#[test]
+fn a_refresh_counts_as_loading_until_its_listing_lands() {
+    let (mut b, mut d) = browser(Choose::One);
+    assert!(!b.loading());
+    d.held = true;
+    b.refresh();
+    b.exchange(&mut d);
+    assert!(b.loading(), "the shell must keep waking for the new listing");
+    d.held = false;
+    b.exchange(&mut d);
+    assert!(!b.loading());
+}
+
+#[test]
+fn a_path_part_left_after_clipping_opens_its_own_folder() {
+    use libbui::widget::Widget;
+    let places = vec![Place::new(b"Computer", b"/", PlaceIcon::Computer)];
+    let rect = Rect::new(0, 0, 360, 560);
+    let mut b = FileBrowser::new(rect, places, b"/home/gus", b"/home/gus/pictures", Choose::One, Theme::active());
+    b.exchange(&mut disk());
+    let parts: Vec<_> = b.tree_nodes("browser", None, rect, Theme::active()).into_iter().filter(|n| n.key.starts_with("browser/path/")).collect();
+    assert!(parts.len() >= 2 && parts[0].key != "browser/path/0", "the bar must clip its leading parts: {parts:?}");
+    let [x, y, w, h] = parts[0].bounds;
+    let click = InputState { mouse_x: (x + w / 2) as i32, mouse_y: (y + h / 2) as i32, time_ms: 0, mouse_down: true, mouse_pressed: true, mouse_released: false };
+    let folder = parts[0].value.as_str().unwrap().as_bytes().to_vec();
+    assert_eq!(b.pointer(&click, Held::default()), Event::Navigated(folder));
 }
 
 /// The semantic tree as "role name" lines.
