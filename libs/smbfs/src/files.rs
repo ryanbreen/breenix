@@ -228,7 +228,7 @@ impl<B: Backend> Namespace<B> {
             |b, h| b.query_file(h),
         )?;
         let node = self.node(path, parent);
-        let a = attr(node, &info);
+        let a = self.attr(node, &info);
         self.cache.insert(node, (now, a));
         Ok(a)
     }
@@ -304,7 +304,7 @@ impl<B: Backend> Namespace<B> {
             }
             b.query_file(id)
         })?;
-        let a = attr(node, &info);
+        let a = self.attr(node, &info);
         self.cache.insert(node, (now, a));
         Ok(a)
     }
