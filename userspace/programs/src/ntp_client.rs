@@ -1,5 +1,7 @@
 //! Supervised SNTP client. Sources are site configuration or DHCP option 42.
 //! RFC 4330/5905 wire behavior; first synchronization steps, later ones slew.
+//! It synchronizes only while network time is on (`network_time`).
+mod network_time;
 mod sntp;
 
 use libbreenix::socket::{
@@ -339,6 +341,13 @@ fn run() -> Result<(), String> {
             _ => return Err("usage: ntp_client [--once] [--server NAME] [--port PORT] | --status | --watch SECONDS".into()),
         }
         at += 2;
+    }
+    // With network time off (Preferences, Date & Time) the client leaves
+    // the clock alone. It exits successfully, so init, which restarts it
+    // only on failure, leaves it stopped until network time is turned on.
+    if !network_time::is_on() {
+        println!("[ntp] network time is off in {}; not synchronizing", network_time::FLAG);
+        return Ok(());
     }
     #[cfg(target_arch = "x86_64")]
     const GETEUID: u64 = 107;
