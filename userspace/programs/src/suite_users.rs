@@ -29,6 +29,7 @@ mod suite_net_needs;
 mod suite_net_raw;
 mod suite_proc_needs;
 mod suite_sched_needs;
+mod suite_report_needs;
 mod suite_proc_devices;
 
 static SUITE: Suite = suite(
@@ -134,6 +135,10 @@ static SUITE: Suite = suite(
             case("sched-core", "PR_SCHED_CORE is not supported (EINVAL)", suite_sched_needs::sched_core),
             case("login-tag", "Root sets the login-session tag, fork, spawn, exec, setsid, and a change of user keep it, and a user may not set or signal by it (EPERM)", suite_sched_needs::login_tag),
             case("login-tag-chain", "One SIGKILL by login-session tag ends a fork chain racing to outrun it", suite_sched_needs::login_tag_chain),
+            case("sysfs-cpu", "/sys is sysfs; its CPU lists agree with /proc/stat, and a write to cpuN/online fails (EOPNOTSUPP)", suite_report_needs::sysfs_cpu),
+            case("sysfs-memory", "Each memory block's sysfs directory reports it online and not removable, the blocks cover MemTotal, and a write to state fails (EOPNOTSUPP)", suite_report_needs::sysfs_memory),
+            case("hugepages", "meminfo, status, and sysfs report an empty huge-page pool; growing it fails (EOPNOTSUPP), MAP_HUGETLB and SHM_HUGETLB fail (ENOMEM for root, EPERM for a user), and MAP_HUGETLB on a bad descriptor fails (EBADF)", suite_report_needs::hugepages),
+            case("no-proc-profile", "There is no /proc/profile (ENOENT), as on a kernel booted without profile=", suite_report_needs::no_proc_profile),
             case("proc-fd-other", "Refuse descriptor and private process access across users", proc_fd_other),
             case("proc-environ-other", "Refuse another user’s initial environment", proc_environ_other),
             case("proc-exe-other-eacces", "A user cannot read another user's /proc/<pid>/exe (EACCES) and may read their own", proc_exe_other),

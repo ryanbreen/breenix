@@ -44,6 +44,8 @@
 mod net;
 mod socket_tables;
 pub mod bus;
+pub mod sysfs;
+mod sysfs_layout;
 mod pid_stat;
 mod reports;
 pub mod report;
@@ -95,6 +97,8 @@ pub fn sysctl_attrs(path: &str) -> Option<crate::fs::attrs::InodeAttrs> {
 pub enum ProcEntryType {
     Sysctl(Sys),
     Bus(bus::Node),
+    /// A node of the sysfs tree at /sys (K69, K70).
+    Sysfs(sysfs::Node),
     /// /proc/uptime - system uptime
     Uptime,
     /// /proc/version - kernel version
@@ -288,6 +292,7 @@ impl ProcEntryType {
     pub fn name(&self) -> &'static str {
         match self {
             ProcEntryType::Bus(_) => "bus",
+            ProcEntryType::Sysfs(_) => "sys",
             ProcEntryType::Sysctl(node) => node.name(),
             ProcEntryType::Uptime => "uptime",
             ProcEntryType::Version => "version",
@@ -412,6 +417,7 @@ impl ProcEntryType {
     pub fn path(&self) -> &'static str {
         match self {
             ProcEntryType::Bus(_) => "/proc/bus",
+            ProcEntryType::Sysfs(_) => "/sys",
             ProcEntryType::Sysctl(node) => node.path(),
             ProcEntryType::Uptime => "/proc/uptime",
             ProcEntryType::Version => "/proc/version",
@@ -538,6 +544,8 @@ impl ProcEntryType {
         match self {
             // Breenix static proc inode range following /proc/block (600).
             ProcEntryType::Bus(node) => node.inode(),
+            // Unique within sysfs's own device number (`sysfs::DEVICE`).
+            ProcEntryType::Sysfs(node) => node.inode(),
             ProcEntryType::Sysctl(node) => 700 + *node as u64,
             ProcEntryType::Uptime => 1,
             ProcEntryType::Version => 2,
@@ -659,6 +667,7 @@ impl ProcEntryType {
     /// Check if this is a directory
     pub fn is_directory(&self) -> bool {
         if let Self::Bus(node) = self { return node.directory(); }
+        if let Self::Sysfs(node) = self { return node.directory(); }
         if let Self::Sysctl(node) = self {
             return node.directory();
         }
@@ -865,6 +874,8 @@ pub fn init() {
 
     // Register mount point
     crate::fs::vfs::mount::mount("/proc", "procfs");
+    // sysfs is served through the same machinery (K69).
+    crate::fs::vfs::mount::mount("/sys", "sysfs");
 }
 
 /// Look up an entry by path (without /proc prefix)
@@ -903,6 +914,9 @@ pub fn lookup(name: &str) -> Option<ProcEntry> {
 pub fn lookup_by_path(path: &str) -> Option<ProcEntry> {
     if let Some(node) = bus::lookup(path) {
         return Some(ProcEntry::new(ProcEntryType::Bus(node)));
+    }
+    if let Some(node) = sysfs::lookup(path) {
+        return Some(ProcEntry::new(ProcEntryType::Sysfs(node)));
     }
     // Try static entries first (under PROCFS lock)
     {
@@ -1024,6 +1038,7 @@ pub fn list_entries() -> Result<Vec<String>, i32> {
 /// names only what it found there.
 pub fn directory_child(dir: &str, name: &str) -> Option<ProcEntryType> {
     if let Some(node) = bus::child(dir, name) { return Some(ProcEntryType::Bus(node)); }
+    if let Some(node) = sysfs::child(dir, name) { return Some(ProcEntryType::Sysfs(node)); }
     if let Some((pid_path::Pid::Number(pid), pid_path::Entry::Holds(h))) = pid_path::parse(dir) {
         return Some(ProcEntryType::Holds(
             pid,
@@ -1242,6 +1257,7 @@ pub fn read_entry(entry_type: ProcEntryType) -> Result<Vec<u8>, i32> {
             node.read(root)
         }
         ProcEntryType::Sysctl(node) => sysctl_values::read(node),
+        ProcEntryType::Sysfs(node) => sysfs::read(node),
         ProcEntryType::CompositorStatus => {
             let caller = crate::window::Caller::current().map_err(|e| -e)?;
             crate::window::status::text(&caller).map(|s| s.into_bytes()).map_err(|e| -e)
@@ -1771,6 +1787,7 @@ fn generate_meminfo() -> Result<String, i32> {
         heap_peak_kb,
     ).map_err(oom)?;
     system::meminfo(&mut output, slab_kb)?;
+    sysfs::meminfo(&mut output)?;
     append_zone_meminfo(&mut output)?;
     Ok(output.finish())
 }
@@ -2453,6 +2470,7 @@ fn generate_pid_status(pid: u64, tid: Option<u64>) -> Result<String, i32> {
          VmLck:\t{} kB\n\
          VmRSS:\t{} kB\n\
          {}\
+         HugetlbPages:\t0 kB\n\
          CpuTicks:\t{}\n\
          CpuTimeUs:\t{}\n\
          CpuSampleTicks:\t{}\n\

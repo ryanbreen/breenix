@@ -83,6 +83,8 @@ pub struct Layout<'t> {
     w: i32,
     y: i32,
     top: i32,
+    /// The part of the window the page shows, which rectangles past it are scrolled out of.
+    view: Rect,
     flow: Option<Flow>,
     pub texts: Vec<Text>,
     pub cards: Vec<Rect>,
@@ -104,9 +106,14 @@ const ROW_GAP: i32 = 18;
 const SECTION_GAP: i32 = 28;
 
 impl<'t> Layout<'t> {
-    /// A column `w` wide at `x`, whose top is at `y`.
-    pub fn new(theme: &'t Theme, x: i32, y: i32, w: i32) -> Self {
-        Self { theme, x, w, y, top: y, flow: None, texts: Vec::new(), cards: Vec::new(), report: None }
+    /// A column `w` wide at `x`, whose top is at `y`, in a page that shows `view`.
+    pub fn new(theme: &'t Theme, x: i32, y: i32, w: i32, view: Rect) -> Self {
+        Self { theme, x, w, y, top: y, view, flow: None, texts: Vec::new(), cards: Vec::new(), report: None }
+    }
+
+    /// The part of the window the page shows.
+    pub fn view(&self) -> Rect {
+        self.view
     }
 
     pub fn text(&mut self, text: &str, x: i32, y: i32, size: f32, color: Color, width: i32) {

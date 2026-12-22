@@ -52,12 +52,17 @@ pub struct FilePicker {
     cancel_btn: Rect,
     open_hovered: bool,
     open_pressed: bool,
+    /// The path field held focus when the confirming button went down, so its release
+    /// submits the typed path as Return does (the press itself takes the field's focus).
+    open_submits_path: bool,
     cancel_hovered: bool,
     cancel_pressed: bool,
     last_click: Option<(usize, u64, i32, i32)>,
     path_field: super::text_field::TextField,
     error: Option<Vec<u8>>,
     redraw: bool,
+    /// The confirming button's label: Open, or Save in a picker that asks for a name to save to.
+    action: &'static str,
 }
 
 impl FilePicker {
@@ -84,11 +89,24 @@ impl FilePicker {
             cancel_btn: none,
             open_hovered: false,
             open_pressed: false,
+            open_submits_path: false,
             cancel_hovered: false,
             cancel_pressed: false,
+            action: "Open",
         };
         picker.place(theme);
         picker
+    }
+
+    /// Label the confirming button `label` (Open by default), as a Save picker does.
+    pub fn with_action(mut self, label: &'static str) -> Self {
+        self.action = label;
+        self
+    }
+
+    /// The confirming button's label.
+    pub fn action(&self) -> &'static str {
+        self.action
     }
 
     /// Move the picker to `rect`, keeping its folder, selection, and the path field's text,
@@ -165,12 +183,14 @@ impl FilePicker {
         result
     }
     fn update_inner(&mut self, input: &InputState) -> FilePickerResult {
+        let field_focused = self.path_field.is_focused();
         self.path_field.update(input);
         self.open_hovered = self.open_btn.contains(input.mouse_x, input.mouse_y);
         self.cancel_hovered = self.cancel_btn.contains(input.mouse_x, input.mouse_y);
 
         if self.open_hovered && input.mouse_pressed {
             self.open_pressed = true;
+            self.open_submits_path = field_focused || self.selected.is_none();
         }
         if self.cancel_hovered && input.mouse_pressed {
             self.cancel_pressed = true;
@@ -183,6 +203,11 @@ impl FilePicker {
             }
             if self.open_pressed && self.open_hovered {
                 self.open_pressed = false;
+                // A typed path goes the way Return sends it, so Save reaches the caller's
+                // replace check; otherwise the button activates the selected row.
+                if self.open_submits_path {
+                    return FilePickerResult::NavigatePath(self.path_field.text().as_bytes().to_vec());
+                }
                 if let Some(idx) = self.selected {
                     return self.activate(idx);
                 }
@@ -488,11 +513,11 @@ impl FilePicker {
             theme,
         );
 
-        // Open button
+        // The confirming button: Open, or Save
         self.draw_button(
             fb,
             &self.open_btn,
-            b"Open",
+            self.action.as_bytes(),
             self.open_hovered,
             self.open_pressed,
             theme,
@@ -613,7 +638,7 @@ impl super::Widget for FilePicker {
     fn update(&mut self, input: &InputState) -> Self::Event { FilePicker::update(self, input) }
     fn tree_node(&self, key: &str, parent: Option<&str>, clip: Rect) -> crate::tree::Node {
         use crate::tree::Role;
-        let mut n = super::node(key, parent, Role::Dialog, "Open file", self.rect, clip);
+        let mut n = super::node(key, parent, Role::Dialog, &alloc::format!("{} file", self.action), self.rect, clip);
         n.value = super::name(&self.path).into();
         n
     }
@@ -623,7 +648,7 @@ impl super::Widget for FilePicker {
         let clip = self.rect.intersection(clip);
         nodes.push(self.path_field.tree_node(&alloc::format!("{key}/path"), Some(key), clip));
         for (suffix, label, rect, pressed) in [
-            ("open", "Open", self.open_btn, self.open_pressed),
+            ("open", self.action, self.open_btn, self.open_pressed),
             ("cancel", "Cancel", self.cancel_btn, self.cancel_pressed),
         ] {
             let mut n = super::node(&alloc::format!("{key}/{suffix}"), Some(key), Role::Button, label, rect, clip);

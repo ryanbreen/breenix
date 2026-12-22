@@ -5,7 +5,7 @@
 //! `Theme` for its tab strip's tones, radii, and label size. libbui has no icon, swatch, or
 //! popover widget yet, so Gus Kit draws those itself from the same values.
 use super::{
-    chrome, draw_label, layout, libgfx, node, session_dialog, shapes, App, CachedFont, Canvas, Clip,
+    chrome, draw_label, layout, libgfx, node, shapes, App, CachedFont, Canvas, Clip,
     Color, MenuBar, Point, Radius, Rect, Surface, Theme, LABELS,
 };
 
@@ -228,28 +228,7 @@ pub(super) fn render(fb: &mut Surface, app: &mut App, menu: &MenuBar, font: &mut
     }
     menu.draw(fb, theme);
     if let Some(picker) = &app.picker { picker.draw(fb, theme); }
-    if let Some(dialog) = &app.session_dialog {
-        framed(fb, l.session, radius, line, raised, edge);
-        let title = if dialog.mode == session_dialog::Mode::Host { "Host Session" } else { "Join Session" };
-        let r = l.session_title;
-        draw_label(fb, font.as_mut(), body, title, r.x, clip(r), strong);
-        if dialog.mode == session_dialog::Mode::Join {
-            let r = l.address_label;
-            draw_label(fb, font.as_mut(), label, "Address", r.x, clip(r), quiet);
-            dialog.address.draw(fb, theme);
-        }
-        let r = l.name_label;
-        draw_label(fb, font.as_mut(), label, "Name", r.x, clip(r), quiet);
-        dialog.name.draw(fb, theme);
-        let status = if dialog.model.status().is_empty() { app.message.as_str() } else { dialog.model.status() };
-        let r = l.session_status;
-        draw_label(fb, font.as_mut(), label, status, r.x, clip(r), quiet);
-    }
-    if app.confirm {
-        framed(fb, l.confirm, radius, line, raised, edge);
-        let r = l.confirm_label;
-        draw_label(fb, font.as_mut(), body, "Discard changes? D: discard  Esc: cancel", r.x, clip(r), strong);
-    }
+    app.draw_modal(fb, theme);
     });
     if app.damage.is_some() { fb.pop_clip(); }
     Ok(())

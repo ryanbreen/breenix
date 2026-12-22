@@ -7,4 +7,6 @@ pub fn draw_line(f:&mut Surface,x:i32,y:i32,xx:i32,yy:i32,c:Color) { let s=f.ui_
 pub fn fill_circle(f:&mut Surface,x:i32,y:i32,r:i32,c:Color) { let s=f.ui_scale() as i32; shapes::fill_circle(f,mul(x,s),mul(y,s),mul(r,s),c); }
 pub fn draw_circle(f:&mut Surface,x:i32,y:i32,r:i32,c:Color) { let s=f.ui_scale() as i32; shapes::draw_circle(f,mul(x,s),mul(y,s),mul(r,s),c); }
 pub fn rounded_rect(f:&mut Surface,x:i32,y:i32,w:i32,h:i32,r:i32,c:Color) { let s=f.ui_scale() as i32; libgfx::smooth::rounded_rect(f,mul(x,s),mul(y,s),mul(w,s),mul(h,s),mul(r,s),c); }
+pub fn shade(f:&mut Surface,x:i32,y:i32,w:i32,h:i32,c:Color,alpha:u8) { let s=f.ui_scale() as i32; shapes::shade(f,mul(x,s),mul(y,s),mul(w,s),mul(h,s),c,alpha); }
+pub fn shade_rounded(f:&mut Surface,x:i32,y:i32,w:i32,h:i32,r:i32,hole:crate::Rect,c:Color,alpha:u8) { let s=f.ui_scale() as i32; shapes::shade_rounded(f,mul(x,s),mul(y,s),mul(w,s),mul(h,s),mul(r,s),[mul(hole.x,s),mul(hole.y,s),mul(hole.w,s),mul(hole.h,s)],c,alpha); }
 pub fn push_clip(f:&mut Surface,r:libgfx::surface::Rect) {let s=f.ui_scale() as i32;f.push_clip(libgfx::surface::Rect::new(mul(r.x,s),mul(r.y,s),mul(r.w,s),mul(r.h,s)));}
