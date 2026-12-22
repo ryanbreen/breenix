@@ -252,10 +252,9 @@ fn a_panel_stays_inside_a_short_or_narrow_client_and_a_still_click_chooses_nothi
     }
 }
 
-
 /// A press on an arrow strip only scrolls, wherever the pointer is when the button comes up: on the
-/// row the press just scrolled under it, or outside the panel. A strip with nothing left to scroll
-/// takes its press too. The next click chooses as usual.
+/// row the press just scrolled under it, or outside the panel. A strip at the menu's end takes its
+/// press too. The next click chooses as usual.
 #[test]
 fn a_press_on_an_arrow_strip_only_scrolls_wherever_it_is_released() {
     let theme = *Theme::active();

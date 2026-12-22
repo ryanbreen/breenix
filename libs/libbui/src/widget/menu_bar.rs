@@ -343,7 +343,7 @@ impl MenuBar {
 
     /// The first item the open menu `menu` shows after a press at (`px`, `py`) on an arrow strip:
     /// one row up from its top strip, one down from its foot's, or the same with no row hidden
-    /// that way. None off the strips.
+    /// that way. A press off the strips gives no item.
     fn strip_hit(&self, menu: usize, px: i32, py: i32, theme: &Theme) -> Option<usize> {
         let p = self.dropdown_geometry(menu, theme);
         if p.strip == 0 || !p.rect.contains(px, py) {
@@ -394,7 +394,7 @@ impl MenuBar {
 
                 // A press on an arrow strip only scrolls: until its release, wherever that is,
                 // the pointer reaches no row or heading. A new press ends a hold whose release
-                // never came.
+                // the bar didn't see.
                 if self.strip_pressed && !input.mouse_pressed {
                     self.strip_pressed = !input.mouse_released;
                     return MenuEvent::None;
