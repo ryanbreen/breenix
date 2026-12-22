@@ -34,8 +34,16 @@ output parent to create the versioned copy without modifying the box.
 ## Build the x86 development image
 
 After the normal x86 userspace build, set `BREENIX_E6_DEVBOX` to the
-staged version directory above. Set `BREENIX_MAC_RUSTC` and
-`BREENIX_MAC_CARGO` to the pinned K5 and K7 Mac executables. Run
+staged version directory above. The builder takes the pinned K5 and K7 Mac
+executables from the durable store under `~/.local/share/breenix`. Cargo is
+`pinned-inputs/<mac_cargo_sha256>` from [`k7/x86_64.json`](../../toolchain/rust-host/k7/x86_64.json).
+The compiler, with its driver and Mac standard library, is the archive
+`pinned-inputs/<mac_rustc_closure_sha256>` named by
+[`devbox-mac.json`](../../toolchain/rust-host/devbox-mac.json). The builder
+extracts it once to `toolchain/k5-mac/<the same digest>` and runs `bin/rustc`
+from there. `BREENIX_MAC_RUSTC` and `BREENIX_MAC_CARGO` select other copies,
+and the builder checks both digests either way. Keep these inputs in the
+store as well as in any cache folder. Run
 `scripts/create_ext2_disk.sh --arch x86_64`. It builds the native
 `bld` from this checkout and links each userland binary separately with the frozen offline release
 recipe and selected sysroot. This keeps package features isolated just as in

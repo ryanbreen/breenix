@@ -9,7 +9,25 @@
     "all-static"
   ],
   "cargo_sha256": "a3e8406845de4231f8bd74c6cb0f68a3e64d3624346a9324bf357d8734f29ab6",
-  "mac_cargo_sha256": "4af0de1d89b99abdf23e4164ee821af89e2b12ebd13b630eb27e05d37c14b6c9",
+  "mac_cargo_sha256": "c94f91a8521438c5bc4a69df5a7e2de28d7128b6bc637299bb17006f66b77556",
+  "mac_cargo_rebuild": {
+    "reason": "The only copy of the original Mac Cargo (4af0de1d89b99abdf23e4164ee821af89e2b12ebd13b630eb27e05d37c14b6c9, 34,972,680 bytes) and its Mac standard library were deleted with their cache. The rebuild embeds its own build and Cargo-home paths and links a rebuilt Mac standard library, so its bytes differ.",
+    "size": 34989112,
+    "version": "cargo 1.90.0-dev (84709f085 2025-06-22)",
+    "mac_rustc_closure": "devbox-mac.json",
+    "mac_std_libc": "libc 0.2.174 from crates.io, the Mac leg's native bindings",
+    "library_command": ["nice", "-n", "15", "python3", "x.py", "build", "--stage", "1", "library",
+                        "--config", "<cache>/bootstrap.toml", "--keep-stage", "0", "-j", "4"],
+    "cargo_command": ["nice", "-n", "15", "python3", "x.py", "build", "--stage", "1", "src/tools/cargo",
+                      "--config", "<cache>/bootstrap.toml", "--keep-stage", "0", "--keep-stage", "1",
+                      "--keep-stage-std", "0", "--keep-stage-std", "1", "-j", "4"],
+    "bootstrap_toml_sha256": "6703e4af0b4a66f439d2a2d60804dc59d833f88c03f568cb9c0e295d4c686b87",
+    "library_log_sha256": "beb3cec77dc3f006ef674fa2ef99260f836198c21abb4af13a711cf91940c1d4",
+    "cargo_log_sha256": "8c2bf6d1d01f16b349d71e1fdba5be297f368c24ee2942cd338058d4098d3dc5",
+    "started": "2026-12-22T13:39:42Z",
+    "ended": "2026-12-22T13:43:47Z",
+    "exit_status": 0
+  },
   "libc_sha256": "0d7f32253bd912bdc56bbae0b21c4298e0f65a39223437e55ed7f6f87ab16c82",
   "map_sha256": "7b5e21a469a02144507387128b1dbf86fd271cea7cf8a2b556074fda64fa1726",
   "k5_compiler_digests": {
