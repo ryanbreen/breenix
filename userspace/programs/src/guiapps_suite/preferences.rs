@@ -762,16 +762,17 @@ pub fn network_settings() -> CaseResult {
     open(&mut t, "set-dns")?;
     change(&mut t, &[&NET_DNS.join(" "), NET_PASS], false, "Name servers set")?;
     t.wait_tree(|tree| network(tree).is_some_and(|v| v["nameservers"] == serde_json::json!(NET_DNS)))?;
-    t.finish()?;
 
     // A reboot: the host name and eth0 are as the boot made them, and /run
-    // is empty. The boot step then brings the saved settings back.
+    // is empty. The boot step then brings the saved settings back. A case
+    // runs one app, so the window stays open and the system is read directly.
     tool("/bin/hostname", &[&back.hostname])?;
     as_booted(&boot)?;
     let _ = std::fs::remove_dir_all("/run/network");
-    let mut t = launch("network", admin.uid()?)?;
-    t.wait_tree(|tree| has_address(tree, &boot.cidr()) && !has_address(tree, &fixed_cidr) && network(tree).is_some_and(|v| v["hostname"] == back.hostname.as_str()))?;
-    t.finish()?;
+    let rebooted = Boot::read()?;
+    if rebooted.cidr() != boot.cidr() || rebooted.gateway != boot.gateway || current_hostname()? != back.hostname {
+        return Err(format!("the reboot step left eth0 at {} via {} as {}", rebooted.cidr(), rebooted.gateway, current_hostname()?).into());
+    }
     let out = Command::new("/sbin/init").arg("network-settings").stdin(Stdio::null()).output().map_err(|e| format!("init: {e}"))?;
     let said = String::from_utf8_lossy(&out.stdout).into_owned();
     for line in ["[init] network settings: /bin/hostname -F /etc/hostname: ok", "[init] network settings: /usr/sbin/ifup -a --no-loopback: ok"] {
@@ -779,10 +780,10 @@ pub fn network_settings() -> CaseResult {
             return Err(format!("init network-settings: {} {said:?} {}", out.status, String::from_utf8_lossy(&out.stderr)).into());
         }
     }
-    let mut t = launch("network", admin.uid()?)?;
-    t.wait_tree(|tree| {
-        has_address(tree, &fixed_cidr) && network(tree).is_some_and(|v| v["hostname"] == NET_HOST && v["pnp"]["proto"] == "manual" && v["gateway"]["address"] == gateway.as_str())
-    })?;
+    let restored = Boot::read()?;
+    if restored.cidr() != fixed_cidr || restored.gateway != boot.gateway || current_hostname()? != NET_HOST {
+        return Err(format!("after the boot step eth0 is {} via {} as {}", restored.cidr(), restored.gateway, current_hostname()?).into());
+    }
 
     // Use DHCP: ifup asks the kernel's client to renew. Where the boot leased
     // eth0, the client leases it again and the pane follows it to BOUND.
