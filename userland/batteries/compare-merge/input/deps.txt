@@ -1,0 +1,7 @@
+libc kernel
+shell libc
+coreutils libc
+make shell
+make coreutils
+cc libc
+make cc

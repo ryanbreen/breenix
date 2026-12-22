@@ -270,17 +270,3 @@ fn wait_ready(fds: &mut [PollFd], timeout: i32) -> io::Result<()> {
     // descriptor.
     checked(unsafe { poll(fds.as_mut_ptr(), fds.len(), timeout) })
 }
-
-// ioctl_console(2), TIOCLINUX. These three operations take one byte.
-pub fn console_blank(fd: BorrowedFd<'_>, action: &str) -> io::Result<i32> {
-    let code: u8 = match action {
-        "force" => 14,
-        "poke" => 4,
-        "" => 15,
-        _ => return Err(io::ErrorKind::InvalidInput.into()),
-    };
-    // SAFETY: the subcode is valid for the duration of this synchronous call.
-    let result = unsafe { ioctl(fd.as_raw_fd(), 0x541c, &code as *const u8) };
-    checked(result)?;
-    Ok(result)
-}

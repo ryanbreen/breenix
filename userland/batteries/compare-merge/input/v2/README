@@ -1,0 +1,6 @@
+Allotment counter
+
+Build with make.
+Run ./count [OPEN].
+
+See NEWS.

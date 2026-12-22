@@ -8,7 +8,9 @@
 //! call.
 //!
 //! Breenix and Linux take the same numbers for the console switching and
-//! routing requests, the keyboard mode, and the screen query. The keymap,
+//! routing requests, the keyboard mode, and the screen query, and for the
+//! lights, repeat, colour map, screen map, resize, and blanking requests
+//! (Breenix's K56 to K60 and K71). The keymap,
 //! function string, compose, scancode, and font tables hold Breenix's own
 //! encodings (docs/console/contract.md sections 1.5 and 9.3), so other hosts
 //! refuse those as unsupported. macOS has no virtual consoles and no frame
@@ -71,6 +73,30 @@ const GIO_FONTX: u64 = 0x4b6b;
 const PIO_FONTX: u64 = 0x4b6c;
 /// Breenix's built-in typeface (contract section 1.5).
 const VT_FONTRESET: u64 = 0x56b1;
+// ioctl_list(2) (Debian buster) numbers. The LED bits, the 48-byte colour
+// map, and the E_TABSZ screen maps are ioctl_kd(2)'s; struct vt_sizes is
+// ioctl_vt(2)'s.
+const KDGETLED: u64 = 0x4b31;
+const KDSETLED: u64 = 0x4b32;
+const KDGKBLED: u64 = 0x4b64;
+const KDSKBLED: u64 = 0x4b65;
+const GIO_SCRNMAP: u64 = 0x4b40;
+const PIO_SCRNMAP: u64 = 0x4b41;
+const GIO_UNISCRNMAP: u64 = 0x4b69;
+const PIO_UNISCRNMAP: u64 = 0x4b6a;
+const GIO_CMAP: u64 = 0x4b70;
+const PIO_CMAP: u64 = 0x4b71;
+const VT_RESIZE: u64 = 0x5609;
+/// kbdrate(8) names KDKBDREP, but no manual page gives its number or
+/// struct kbd_repeat (two ints, the delay then the period, in
+/// milliseconds; a negative field asks without changing it). Both come from
+/// the black-box capture of kbd's kbdrate that Breenix records in
+/// docs/console/requests-capture.txt.
+const KDKBDREP: u64 = 0x4b52;
+/// E_TABSZ, the entries in a screen map (ioctl_kd(2)).
+pub const SCREEN_MAP: usize = 256;
+/// The colour map: red, green, and blue for each of 16 colours.
+pub const PALETTE: usize = 48;
 /// fb(4): struct fb_var_screeninfo, 160 bytes.
 const FBIOGET_VSCREENINFO: u64 = 0x4600;
 const SCREENINFO: usize = 160;
@@ -92,11 +118,40 @@ const BREENIX_TABLES: [u64; 13] = [
     VT_FONTRESET,
 ];
 
+/// Requests Breenix's kernel does not serve yet. A VT refuses a request it
+/// does not know with ENOTTY, as any other descriptor does, so a refusal on
+/// a descriptor that answers KDGETLED is reported as the missing request.
+/// A descriptor that is not a console keeps its ENOTTY. Once the kernel
+/// serves one, its answer passes through unchanged.
+const BREENIX_PENDING: [(u64, &str); 4] = [
+    (KDGKBLED, "KDGKBLED"),
+    (KDSKBLED, "KDSKBLED"),
+    (GIO_UNISCRNMAP, "GIO_UNISCRNMAP"),
+    (PIO_UNISCRNMAP, "PIO_UNISCRNMAP"),
+];
+
 fn request(fd: &File, op: u64, arg: Arg<'_>) -> Result<i32> {
     if !cfg!(target_os = "breenix") && BREENIX_TABLES.contains(&op) {
         return Err(ErrorKind::Unsupported.into());
     }
-    backend::ioctl(fd, op, arg)
+    let result = backend::ioctl(fd, op, arg);
+    match result {
+        Err(e) if cfg!(target_os = "breenix") && e.raw_os_error() == Some(crate::errno::ENOTTY) => {
+            Err(pending(fd, op).unwrap_or(e))
+        }
+        result => result,
+    }
+}
+
+/// The error for a request Breenix does not serve yet, when `fd` is a VT.
+fn pending(fd: &File, op: u64) -> Option<io::Error> {
+    let (_, name) = BREENIX_PENDING.iter().find(|(n, _)| *n == op)?;
+    let mut probe = [0u8; 4];
+    backend::ioctl(fd, KDGETLED, Arg::Record(&mut probe)).ok()?;
+    Some(io::Error::new(
+        ErrorKind::Unsupported,
+        format!("Breenix does not provide {name} yet"),
+    ))
 }
 
 fn value(fd: &File, op: u64, n: u64) -> Result<()> {
@@ -365,6 +420,136 @@ pub fn set_unicode_map(fd: &File, pairs: &[[u16; 2]]) -> Result<()> {
     request(fd, PIO_UNIMAP, Arg::Record(&mut record)).map(drop)
 }
 
+/// The keyboard lights and lock flags of ioctl_kd(2).
+pub const LED_SCROLL: u8 = 0x01;
+pub const LED_NUM: u8 = 0x02;
+pub const LED_CAPS: u8 = 0x04;
+
+/// KDGETLED: the lights the console shows.
+pub fn lights(fd: &File) -> Result<u8> {
+    // ioctl_kd(2) writes one byte; the record is wider so a kernel that
+    // writes an int stays inside it.
+    let mut record = [0u8; 4];
+    request(fd, KDGETLED, Arg::Record(&mut record))?;
+    Ok(record[0] & 0x07)
+}
+
+/// KDSETLED: show `lights` (the low three bits), or, for None, return the
+/// lights to the lock flags (ioctl_kd(2): any higher bit does).
+pub fn set_lights(fd: &File, lights: Option<u8>) -> Result<()> {
+    value(fd, KDSETLED, lights.map_or(0xff, |l| l & 0x07).into())
+}
+
+/// KDGKBLED: the lock flags, current in bits 0 to 2 and default in bits 4
+/// to 6.
+pub fn lock_flags(fd: &File) -> Result<u8> {
+    let mut record = [0u8; 4];
+    request(fd, KDGKBLED, Arg::Record(&mut record))?;
+    Ok(record[0] & 0x77)
+}
+
+/// KDSKBLED: set the current and default lock flags, laid out as
+/// lock_flags() reports them.
+pub fn set_lock_flags(fd: &File, flags: u8) -> Result<()> {
+    value(fd, KDSKBLED, (flags & 0x77).into())
+}
+
+/// KDKBDREP: set the keyboard's repeat delay and period, in milliseconds;
+/// a negative field leaves that setting as it is. Returns the record the
+/// kernel writes back.
+pub fn repeat(fd: &File, delay: i32, period: i32) -> Result<(i32, i32)> {
+    let mut record = [0u8; 8];
+    record[..4].copy_from_slice(&delay.to_ne_bytes());
+    record[4..].copy_from_slice(&period.to_ne_bytes());
+    request(fd, KDKBDREP, Arg::Record(&mut record))?;
+    let field = |i: usize| i32::from_ne_bytes(record[i..i + 4].try_into().unwrap());
+    Ok((field(0), field(4)))
+}
+
+/// GIO_CMAP: the 16 colours, as red, green, and blue bytes in turn.
+pub fn palette(fd: &File) -> Result<[u8; PALETTE]> {
+    let mut record = [0u8; PALETTE];
+    request(fd, GIO_CMAP, Arg::Record(&mut record))?;
+    Ok(record)
+}
+
+/// PIO_CMAP: load the 16 colours.
+pub fn set_palette(fd: &File, colours: &[u8; PALETTE]) -> Result<()> {
+    let mut record = *colours;
+    request(fd, PIO_CMAP, Arg::Record(&mut record)).map(drop)
+}
+
+/// GIO_SCRNMAP: the user-defined screen map, a font position per byte.
+pub fn screen_map(fd: &File) -> Result<[u8; SCREEN_MAP]> {
+    let mut record = [0u8; SCREEN_MAP];
+    request(fd, GIO_SCRNMAP, Arg::Record(&mut record))?;
+    Ok(record)
+}
+
+/// PIO_SCRNMAP: load the user-defined screen map.
+pub fn set_screen_map(fd: &File, map: &[u8; SCREEN_MAP]) -> Result<()> {
+    let mut record = *map;
+    request(fd, PIO_SCRNMAP, Arg::Record(&mut record)).map(drop)
+}
+
+/// GIO_UNISCRNMAP: the user-defined screen map, a Unicode value per byte
+/// (U+F000 to U+F0FF address the font directly).
+pub fn unicode_screen_map(fd: &File) -> Result<[u16; SCREEN_MAP]> {
+    let mut record = [0u8; 2 * SCREEN_MAP];
+    request(fd, GIO_UNISCRNMAP, Arg::Record(&mut record))?;
+    let mut map = [0u16; SCREEN_MAP];
+    for (entry, bytes) in map.iter_mut().zip(record.chunks_exact(2)) {
+        *entry = u16::from_ne_bytes([bytes[0], bytes[1]]);
+    }
+    Ok(map)
+}
+
+/// PIO_UNISCRNMAP: load the user-defined screen map as Unicode values.
+pub fn set_unicode_screen_map(fd: &File, map: &[u16; SCREEN_MAP]) -> Result<()> {
+    let mut record = [0u8; 2 * SCREEN_MAP];
+    for (bytes, entry) in record.chunks_exact_mut(2).zip(map) {
+        bytes.copy_from_slice(&entry.to_ne_bytes());
+    }
+    request(fd, PIO_UNISCRNMAP, Arg::Record(&mut record)).map(drop)
+}
+
+/// Whether VT_RESIZE alone resizes what the consoles show. Breenix draws its
+/// text consoles on a frame buffer itself, so its VT_RESIZE lays them out
+/// again; elsewhere VT_RESIZE changes only the kernel's idea of the size, and
+/// the video card has to be programmed to match first (resizecons(8)).
+pub const RESIZE_REDRAWS: bool = cfg!(target_os = "breenix");
+
+/// VT_RESIZE: set the consoles' rows and columns (struct vt_sizes, whose
+/// third field is no longer used).
+pub fn resize(fd: &File, rows: u16, columns: u16) -> Result<()> {
+    let mut record = [0u8; 6];
+    record[..2].copy_from_slice(&rows.to_ne_bytes());
+    record[2..4].copy_from_slice(&columns.to_ne_bytes());
+    request(fd, VT_RESIZE, Arg::Record(&mut record)).map(drop)
+}
+
+/// The TIOCLINUX blanking requests: TIOCLINUX(2const) and console_ioctl(4).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Blank {
+    /// Subcode 14, TIOCL_BLANKSCREEN.
+    Force,
+    /// Subcode 4, TIOCL_UNBLANKSCREEN.
+    Poke,
+    /// Subcode 15, TIOCL_BLANKEDSCREEN: the blanked console, or 0.
+    Query,
+}
+
+/// Blank or unblank the shown console, or ask which one is blanked.
+pub fn blank(fd: &File, action: Blank) -> Result<i32> {
+    let subcode = match action {
+        Blank::Force => 14,
+        Blank::Poke => 4,
+        Blank::Query => 15,
+    };
+    let mut record = [subcode, 0];
+    request(fd, TIOCLINUX, Arg::Record(&mut record))
+}
+
 /// The visible and virtual sizes and the depth that fb(4) reports.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Screen {
@@ -446,6 +631,24 @@ mod tests {
         assert_eq!(record[..2], 3u16.to_ne_bytes());
         assert_eq!(record[8..], 9u64.to_ne_bytes());
         assert_eq!(keycode_record(0xef, 112)[..4], 0xefu32.to_ne_bytes());
+    }
+
+    #[test]
+    fn the_wave_requests_refuse_a_non_console() {
+        let null = open(Path::new("/dev/null"), Access::ReadWrite, false).unwrap();
+        let enotty = Some(crate::errno::ENOTTY);
+        assert_eq!(lights(&null).unwrap_err().raw_os_error(), enotty);
+        assert_eq!(lock_flags(&null).unwrap_err().raw_os_error(), enotty);
+        assert_eq!(repeat(&null, -1, -1).unwrap_err().raw_os_error(), enotty);
+        assert_eq!(palette(&null).unwrap_err().raw_os_error(), enotty);
+        assert_eq!(screen_map(&null).unwrap_err().raw_os_error(), enotty);
+        assert_eq!(
+            unicode_screen_map(&null).unwrap_err().raw_os_error(),
+            enotty
+        );
+        assert_eq!(resize(&null, 25, 80).unwrap_err().raw_os_error(), enotty);
+        let e = blank(&null, Blank::Query).unwrap_err();
+        assert_eq!(e.raw_os_error(), enotty);
     }
 
     #[test]

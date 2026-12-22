@@ -30,18 +30,20 @@ WORKSPACE = {
 class SelectTest(unittest.TestCase):
     def setUp(self):
         self.batteries = selector.headers()
-        self.assertEqual(set(self.batteries), {"archive-roundtrip", "net-edit", "text-pipeline"})
+        self.assertEqual(set(self.batteries), {
+            "archive-roundtrip", "bytes-tar", "compare-merge", "file-trees", "net-edit", "numbers-dates",
+            "report-generator", "text-pipeline"})
 
     def pick(self, *paths, workspace=WORKSPACE):
         return selector.select(list(paths), workspace, self.batteries)
 
     def test_command_change_selects_the_batteries_that_run_it(self):
-        self.assertEqual(self.pick("userland/fmt/src/lib.rs"), ["text-pipeline"])
+        self.assertEqual(self.pick("userland/fmt/src/lib.rs"), ["report-generator", "text-pipeline"])
         self.assertEqual(self.pick("userland/curl/src/main.rs"), ["net-edit"])
 
     def test_shared_crate_change_follows_the_dependency_closure(self):
         self.assertEqual(self.pick("userland/crates/bu-lzo/src/lib.rs"), ["archive-roundtrip"])
-        self.assertEqual(self.pick("userland/crates/bu-io/src/lib.rs"), ["text-pipeline"])
+        self.assertEqual(self.pick("userland/crates/bu-io/src/lib.rs"), ["report-generator", "text-pipeline"])
         # psh runs each step, so a crate psh depends on selects each battery.
         self.assertEqual(self.pick("userland/crates/bu-diag/src/lib.rs"), sorted(self.batteries))
         # The same answer from the real workspace graph.
@@ -61,6 +63,7 @@ class SelectTest(unittest.TestCase):
              "userland/batteries/net-edit/battery.sh", "kernel/src/main.rs"],
             WORKSPACE, self.batteries)
         self.assertEqual(why, {
+            "report-generator": ["userland/fmt/src/lib.rs changes fmt, which the header names"],
             "text-pipeline": ["userland/fmt/src/lib.rs changes fmt, which the header names"],
             "archive-roundtrip": ["userland/crates/bu-lzo/src/lib.rs changes bu-lzo, which lzop uses"],
             "net-edit": ["userland/crates/bu-fixture/src/ftp.rs changes bu-fixture, which the fixture server uses",
@@ -70,10 +73,16 @@ class SelectTest(unittest.TestCase):
         self.assertEqual(runner["net-edit"], ["userland/battery/src/run.rs changes the runner"])
         diag = "userland/crates/bu-diag/src/lib.rs changes bu-diag, which "
         shell = selector.reasons(["userland/crates/bu-diag/src/lib.rs"], WORKSPACE, self.batteries)
+        only_shell = [diag + "psh, the step shell, uses"]
         self.assertEqual(shell, {
             "text-pipeline": [diag + "psh, the step shell, uses", diag + "fmt uses"],
+            "report-generator": [diag + "psh, the step shell, uses", diag + "fmt uses"],
             "archive-roundtrip": [diag + "psh, the step shell, uses", diag + "lzop uses"],
             "net-edit": [diag + "the fixture server uses", diag + "psh, the step shell, uses", diag + "curl uses"],
+            "file-trees": only_shell,
+            "numbers-dates": only_shell,
+            "compare-merge": only_shell,
+            "bytes-tar": only_shell,
         })
         two = {"t": ({"fmt", "lzop", "curl"}, False)}
         self.assertEqual(selector.reasons(["userland/crates/bu-diag/x.rs"], WORKSPACE, two)["t"][1],
@@ -83,7 +92,9 @@ class SelectTest(unittest.TestCase):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             self.assertEqual(selector.main(["selector.py", "userland/fmt/src/lib.rs"]), 0)
-        self.assertEqual(out.getvalue(), "text-pipeline\tuserland/fmt/src/lib.rs changes fmt, which the header names\n")
+        self.assertEqual(out.getvalue(),
+                         "report-generator\tuserland/fmt/src/lib.rs changes fmt, which the header names\n"
+                         "text-pipeline\tuserland/fmt/src/lib.rs changes fmt, which the header names\n")
 
     def test_change_outside_wonderland_selects_nothing(self):
         self.assertEqual(self.pick("kernel/src/main.rs", "docs/boot-path.md", "tools/breplay/src/main.rs"), [])
