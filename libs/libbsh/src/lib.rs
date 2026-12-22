@@ -8,8 +8,10 @@
 //!   bsh script.js    # Execute a script file
 //!   bsh -e 'code'    # Evaluate a string
 
+mod bsh_alias;
 mod bsh_completion;
 mod bsh_path;
+mod bsh_rc;
 mod bsh_words;
 pub mod history;
 pub mod history_js;
@@ -401,8 +403,9 @@ fn native_pipe(
         if !arg.is_string() {
             return Err(JsError::type_error("pipe: each argument must be a command string"));
         }
-        let cmd_str = String::from(strings.get(arg.as_string_id()));
-        let parts: Vec<String> = cmd_str.split_whitespace().map(String::from).collect();
+        // A stage of a typed line may start with an alias.
+        let parts = bsh_alias::with(|aliases| aliases.command_words(strings.get(arg.as_string_id())))
+            .map_err(JsError::runtime)?;
         if parts.is_empty() {
             return Err(JsError::type_error("pipe: empty command string"));
         }
@@ -1056,6 +1059,43 @@ fn native_run(
     command_executor_fn(&cmd, &args[1..], strings, heap)
 }
 
+fn string_arg<'a>(args: &[JsValue], i: usize, strings: &'a StringPool, what: &str) -> JsResult<Option<&'a str>> {
+    match args.get(i) {
+        None => Ok(None),
+        Some(v) if v.is_string() => Ok(Some(strings.get(v.as_string_id()))),
+        Some(_) => Err(JsError::type_error(format!("{what} must be a string"))),
+    }
+}
+
+/// alias() lists the aliases, alias(name) shows one, and alias(name, command)
+/// makes a command line whose first word is `name` run `command` with the
+/// line's other words after it.
+fn native_alias(args: &[JsValue], strings: &mut StringPool, _heap: &mut ObjectHeap) -> JsResult<JsValue> {
+    let name = string_arg(args, 0, strings, "alias: name")?;
+    let value = string_arg(args, 1, strings, "alias: command")?;
+    let out = bsh_alias::with(|aliases| match (name, value) {
+        (None, _) => Ok(aliases.names().filter_map(|n| aliases.describe(n)).map(|d| d + "\n").collect()),
+        (Some(name), None) => aliases
+            .describe(name)
+            .map(|d| d + "\n")
+            .ok_or_else(|| JsError::runtime(format!("alias: {name}: not found"))),
+        (Some(name), Some(value)) => aliases.define(name, value).map(|()| String::new()).map_err(JsError::type_error),
+    })?;
+    let _ = io::stdout().write_all(out.as_bytes());
+    let _ = io::stdout().flush();
+    Ok(JsValue::undefined())
+}
+
+/// unalias(name) removes an alias.
+fn native_unalias(args: &[JsValue], strings: &mut StringPool, _heap: &mut ObjectHeap) -> JsResult<JsValue> {
+    let name = string_arg(args, 0, strings, "unalias: name")?
+        .ok_or_else(|| JsError::type_error("unalias: expected a name"))?;
+    if !bsh_alias::with(|aliases| aliases.remove(name)) {
+        return Err(JsError::runtime(format!("unalias: {name}: not found")));
+    }
+    Ok(JsValue::undefined())
+}
+
 // ---------------------------------------------------------------------------
 // Context setup
 // ---------------------------------------------------------------------------
@@ -1184,6 +1224,8 @@ fn create_shell_context() -> Context {
     ctx.register_native("fg", native_fg);
     ctx.register_native("bg", native_bg);
     ctx.register_native("jobs", native_jobs);
+    ctx.register_native("alias", native_alias);
+    ctx.register_native("unalias", native_unalias);
 
     // Register console object (console.log, console.error, console.warn, console.info)
     ctx.register_native_object("console", &[
@@ -1585,7 +1627,14 @@ impl LineEditor {
 // Shell modes
 // ---------------------------------------------------------------------------
 
-fn prepare_shell_context() -> Context {
+/// The caller's home directory from the account database.
+fn account_home(uid: u32) -> Option<std::path::PathBuf> {
+    bsh_rc::account_home(&std::fs::read("/etc/passwd").ok()?, uid)
+}
+
+/// A shell context after the startup files: `/etc/bshrc`, then `~/.bshrc`
+/// when `personal` (an interactive shell).
+fn prepare_shell_context(personal: bool) -> Context {
     // Make the shell a process group leader so we can manage foreground groups
     let _ = libbreenix::process::setpgid(0, 0);
 
@@ -1594,10 +1643,28 @@ fn prepare_shell_context() -> Context {
         std::env::set_var("PATH", default_path());
     }
 
+    // The account decides where home is; a HOME the session set stays.
+    let ids = bu_sys::user_ids();
+    let home = account_home(ids.0).or_else(|| {
+        std::env::var_os("HOME").map(std::path::PathBuf::from).filter(|h| h.is_absolute())
+    });
+    if std::env::var_os("HOME").is_none() {
+        if let Some(home) = &home {
+            std::env::set_var("HOME", home);
+        }
+    }
+
     let mut ctx = create_shell_context();
 
     // Load startup scripts
-    load_rc_file(&mut ctx, "/etc/bshrc");
+    let personal_rc = home.filter(|_| personal).map(|h| h.join(".bshrc"));
+    bsh_rc::load(
+        std::path::Path::new("/etc/bshrc"),
+        personal_rc.as_deref(),
+        ids,
+        |text| ctx.eval(text).map(drop).map_err(|e| (e.line, format!("{}: {}", e.kind_name(), e.message))),
+        |warning| eprintln!("{warning}"),
+    );
     if let (Some(path), Some(home)) = (std::env::var_os("PATH"), std::env::var_os("HOME")) {
         if let Some(path) = bsh_path::with_user_bin(&path, std::path::Path::new(&home)) {
             std::env::set_var("PATH", path);
@@ -1607,20 +1674,22 @@ fn prepare_shell_context() -> Context {
 }
 
 fn run_init_shell() {
-    let mut ctx = prepare_shell_context();
+    let mut ctx = prepare_shell_context(false);
     let _ = io::stdout().write_all(b"[bsh] init shell: loading /etc/init.js\n");
     let _ = io::stdout().flush();
     load_rc_file(&mut ctx, "/etc/init.js");
 }
 
 fn run_repl() {
-    let mut ctx = prepare_shell_context();
+    // Only a person at a terminal gets ~/.bshrc and saves history; a script
+    // piped to bsh does neither.
+    let interactive = libbreenix::termios::isatty(libbreenix::types::Fd::STDIN);
+    let mut ctx = prepare_shell_context(interactive);
 
     let _ = io::stdout().write_all(b"breenish v0.5.0 -- ECMAScript shell for Breenix\n");
     let _ = io::stdout().flush();
 
-    // Only a person at a terminal saves history; a script piped to bsh does not.
-    if libbreenix::termios::isatty(libbreenix::types::Fd::STDIN) {
+    if interactive {
         if let Some(home) = std::env::var_os("HOME") {
             history_js::with(|h| *h = history::History::open(std::path::Path::new(&home)));
         }
@@ -1635,7 +1704,8 @@ fn run_repl() {
             None => String::from("bsh> "),
         };
 
-        let global_names = ctx.global_names();
+        let mut global_names = ctx.global_names();
+        bsh_alias::with(|aliases| global_names.extend(aliases.names().cloned()));
         let line = match editor.read_line(&prompt, &global_names) {
             Some(line) => line,
             None => {
@@ -1649,6 +1719,11 @@ fn run_repl() {
             continue;
         }
         history_js::with(|h| h.add(line));
+        // A typed command line, not JavaScript and not a script piped to
+        // bsh, may start with an alias.
+        let command = std::str::from_utf8(line).map_or(true, should_auto_exec);
+        let expanded = (interactive && command).then(|| bsh_alias::with(|aliases| aliases.expand(line))).flatten();
+        let line = expanded.as_deref().unwrap_or(line);
         let Ok(line) = std::str::from_utf8(line) else {
             // JavaScript strings cannot represent arbitrary argument bytes.
             if let Err(error) = run_byte_command(line) {
@@ -1691,7 +1766,9 @@ fn run_repl() {
             line.to_string()
         };
 
-        match ctx.eval(&code) {
+        // pipe() stages of a typed line may start with an alias; a sourced or
+        // piped script's stages run outside typed_line and are not expanded.
+        match bsh_alias::typed_line(interactive, || ctx.eval(&code)) {
             Ok(result) => {
                 // Auto-print non-undefined expression results (like Node REPL),
                 // but only for JS expressions -- auto-exec'd commands handle
@@ -1775,9 +1852,9 @@ fn builtin_wrap(line: &str) -> Option<String> {
             }
         }
         "help" => {
-            Some(String::from(r#"print("bsh -- Breenish ECMAScript Shell\n\nShell builtins:\n  cd <dir>       Change directory\n  pwd            Print working directory\n  exit [code]    Exit the shell\n  which <cmd>    Find command in PATH\n  source <file>  Execute a script file\n  help           Show this help\n\nProcess execution:\n  exec(cmd, ...args)    Run a command, returns {exitCode, stdout, stderr}\n  pipe(cmd1, cmd2, ...) Pipeline commands\n  ls /bin               Bare commands are auto-wrapped in exec()\n\nFile operations:\n  readFile(path)          Read file contents\n  writeFile(path, data)   Write to file\n  glob(pattern)           Wildcard expansion (*.rs)\n\nEnvironment:\n  env()              All environment variables\n  env(name)          Get variable\n  env(name, value)   Set variable\n\nJavaScript:\n  Full ECMAScript: let/const, functions, arrows, closures,\n  if/else, for/while, try/catch, async/await, template literals,\n  destructuring, spread, Map, Set, JSON, Math, Promise\n\nUse Tab for auto-completion. Up/Down for history.\nSee: docs/user-guide/bsh-shell-guide.md for full documentation.")"#))
+            Some(String::from(r#"print("bsh -- Breenish ECMAScript Shell\n\nShell builtins:\n  cd <dir>       Change directory\n  pwd            Print working directory\n  exit [code]    Exit the shell\n  which <cmd>    Find command in PATH\n  source <file>  Execute a script file\n  alias [name[=command]]  List, show or define aliases\n  unalias <name> Remove an alias\n  help           Show this help\n\nProcess execution:\n  exec(cmd, ...args)    Run a command, returns {exitCode, stdout, stderr}\n  pipe(cmd1, cmd2, ...) Pipeline commands\n  ls /bin               Bare commands are auto-wrapped in exec()\n\nFile operations:\n  readFile(path)          Read file contents\n  writeFile(path, data)   Write to file\n  glob(pattern)           Wildcard expansion (*.rs)\n\nEnvironment:\n  env()              All environment variables\n  env(name)          Get variable\n  env(name, value)   Set variable\n\nJavaScript:\n  Full ECMAScript: let/const, functions, arrows, closures,\n  if/else, for/while, try/catch, async/await, template literals,\n  destructuring, spread, Map, Set, JSON, Math, Promise\n\nUse Tab for auto-completion. Up/Down for history.\nSee: docs/user-guide/bsh-shell-guide.md for full documentation.")"#))
         }
-        _ => None,
+        _ => bsh_alias::builtin_js(cmd, args_str),
     }
 }
 
@@ -1864,8 +1941,8 @@ fn load_rc_file(ctx: &mut Context, path: &str) {
     match std::fs::read_to_string(path) {
         Ok(contents) => {
             if let Err(e) = ctx.eval(&contents) {
-                let msg = format!("bsh: error in {}: {}\n", path, e);
-                let _ = io::stderr().write_all(msg.as_bytes());
+                let message = format!("{}: {}", e.kind_name(), e.message);
+                eprintln!("{}", bsh_rc::report(std::path::Path::new(path), e.line, &message));
             }
         }
         Err(_) => {
