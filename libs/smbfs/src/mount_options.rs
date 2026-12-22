@@ -7,7 +7,7 @@ pub struct MountOptions {
     pub credfile: String,
     pub port: u16,
     pub smb302: bool,
-    /// The local owner the mount reports for every file; root when not given.
+    /// The local owner the mount reports for its files; root when not given.
     pub uid: u32,
     pub gid: u32,
 }

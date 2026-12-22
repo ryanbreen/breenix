@@ -131,3 +131,44 @@ A script that edits a file and rebuilds at once can be told the build is
 fresh: BreenFS file times are whole seconds, and builds here take less
 ([#3775](https://github.com/ryanbreen/breenix/issues/3775)). Start the next
 build in a later second than the last one.
+
+## The family share
+
+The VM can mount one SMB share at `/mnt/shared`, with a `Shared` link in the
+operator's home folder. Its configuration lives in a private file on the Mac,
+outside the repository. Name that file in the VM site file:
+
+```text
+SHARE_FILE=~/.config/breenix/family-share
+```
+
+The share file is owned by you and mode 0600, like the site file, and holds:
+
+```text
+SOURCE=//HOST/SHARE
+USERNAME=account
+PASSWORD=secret
+PORT=445          (optional)
+DOMAIN=WORKGROUP  (optional)
+```
+
+`build` and `upgrade` read it before they start and write three things into
+the new system disk: `/etc/shares`, a root-owned 0600 credentials file at
+`/etc/breenix/shared.cred`, and the empty `/mnt/shared`. An upgrade replaces
+the system disk, so it writes them again. The share mounts with the operator's
+uid and gid ([smbfs.md](fs/smbfs.md)), so the operator can create, replace, and
+delete files there. `provision` makes the `Shared` link once (it lives on the
+home disk) and says whether the share is mounted. Without `SHARE_FILE`,
+`build`, `upgrade`, and `provision` leave the share out.
+
+init mounts the share in the background after the network comes up, so boot
+and login go on when the share cannot be reached. Until the VM starts again
+with the share reachable, `/mnt/shared` is the empty, root-owned directory,
+and a save there fails with "Permission denied".
+
+Gus Kit's Open and Save As start in the open drawing's folder, or in the
+home folder when no drawing is open, and list `Shared` as a folder.
+
+To give a second Mac's VM the same share, put a share file on that Mac with
+only the share's own credentials, name it in that Mac's VM site file, then
+build or upgrade its VM and run `provision`.

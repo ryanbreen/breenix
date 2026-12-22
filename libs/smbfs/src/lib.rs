@@ -114,7 +114,7 @@ pub struct Namespace<B> {
     recoveries: u64,
     recovery_pending: bool,
     scans: BTreeMap<u64, DirectoryScan>,
-    /// The local uid and gid every file reports (mount options `uid=` and `gid=`).
+    /// The local uid and gid that files and directories report (mount options `uid=` and `gid=`).
     owner: (u32, u32),
 }
 impl<B: Backend> Namespace<B> {
@@ -144,7 +144,7 @@ impl<B: Backend> Namespace<B> {
             owner: (0, 0),
         }
     }
-    /// Report every file and directory as owned by `uid` and `gid`.
+    /// Report files and directories as owned by `uid` and `gid`.
     ///
     /// The server checks access as the share's one account, so the kernel's
     /// mode checks need a local owner who may write; root's 0755 would refuse everyone else.
