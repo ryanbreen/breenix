@@ -1,9 +1,25 @@
+no-target	run	unprivileged
+bad-pid	run	unprivileged
+zero-pid	run	unprivileged
+large-pid	run	unprivileged
+absent-pid	run	unprivileged
+adjust-without-target	run	unprivileged
+bad-adjust	run	unprivileged
+adjust-suffix	run	unprivileged
+run	run	unprivileged
 run	macos-unsupported	host lacks the facility
 run	freebsd-unsupported	host lacks the facility
+run-long	run	unprivileged
 run-long	macos-unsupported	host lacks the facility
 run-long	freebsd-unsupported	host lacks the facility
+run-zero	run	unprivileged
 run-zero	macos-unsupported	host lacks the facility
 run-zero	freebsd-unsupported	host lacks the facility
+out-of-range	run	unprivileged
 out-of-range	macos-unsupported	host lacks the facility
 out-of-range	freebsd-unsupported	host lacks the facility
 lower	unsupported	privileged
+options-after-command	run	unprivileged
+extra	run	unprivileged
+no-value	run	unprivileged
+bad-option	run	unprivileged

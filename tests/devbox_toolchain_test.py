@@ -8,6 +8,7 @@ import re
 import stat
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -58,6 +59,41 @@ class DevBaseTest(unittest.TestCase):
                     patch.object(subprocess, 'run', build):
                 out = dev_base.build(root, {'files': files})
                 self.assertEqual(dev_base.prebuilt(out, 'host').read_bytes(), b'host')
+
+    def test_mac_twins_come_from_the_durable_store_without_the_environment(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, store = Path(tmp) / 'repo', Path(tmp) / 'store'
+            closure = Path(tmp) / 'closure'
+            (closure / 'bin').mkdir(parents=True)
+            (closure / 'bin/rustc').write_bytes(b'rustc')
+            (closure / 'lib').mkdir()
+            (closure / 'lib/librustc_driver.dylib').write_bytes(b'driver')
+            archive = Path(tmp) / 'closure.tar'
+            with tarfile.open(archive, 'w', format=tarfile.USTAR_FORMAT) as tar:
+                tar.add(closure, arcname='.')
+            pinned = store / 'pinned-inputs'
+            pinned.mkdir(parents=True)
+            closure_pin = dev_base.sha256(archive)
+            archive.replace(pinned / closure_pin)
+            (pinned / 'cargo').write_bytes(b'cargo')
+            cargo_pin = dev_base.sha256(pinned / 'cargo')
+            (pinned / 'cargo').replace(pinned / cargo_pin)
+            records = root / 'toolchain/rust-host'
+            (records / 'k7').mkdir(parents=True)
+            (records / 'k7/x86_64.json').write_text(json.dumps({'mac_cargo_sha256': cargo_pin}))
+            (records / 'devbox-mac.json').write_text(json.dumps({'mac_rustc_closure_sha256': closure_pin}))
+            environment = {key: value for key, value in os.environ.items()
+                           if key not in ('BREENIX_MAC_RUSTC', 'BREENIX_MAC_CARGO')}
+            with patch.dict(os.environ, environment, clear=True), \
+                    patch.object(dev_base, 'ROOT', root), patch.object(dev_base, 'STORE', store):
+                rustc, cargo = dev_base.mac_twins()
+                self.assertEqual(cargo, (pinned / cargo_pin).resolve())
+                self.assertEqual(rustc, (store / 'toolchain/k5-mac' / closure_pin / 'bin/rustc').resolve())
+                self.assertEqual((rustc.parent.parent / 'lib/librustc_driver.dylib').read_bytes(), b'driver')
+                # A store copy whose bytes no longer match the pin is refused.
+                (pinned / cargo_pin).write_bytes(b'other')
+                with self.assertRaisesRegex(ValueError, 'differs from k7/x86_64.json'):
+                    dev_base.mac_twins()
 
 
 class ToolchainStageTest(unittest.TestCase):

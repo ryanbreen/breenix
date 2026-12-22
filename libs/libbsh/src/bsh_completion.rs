@@ -58,7 +58,7 @@ pub fn executable(path: &Path) -> bool {
 }
 
 fn commands(path: &OsStr, globals: &[String], prefix: &[u8]) -> Vec<Vec<u8>> {
-    // Native functions and aliases defined in bshrc are already globals.
+    // The caller passes the JavaScript globals, which include the native functions, and the aliases.
     let mut names: Vec<_> = globals
         .iter()
         .map(String::as_str)

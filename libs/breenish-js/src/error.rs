@@ -85,17 +85,25 @@ impl JsError {
     }
 }
 
-impl fmt::Display for JsError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let kind = match self.kind {
+impl JsError {
+    /// The error's name as JavaScript reports it, such as `TypeError`.
+    pub fn kind_name(&self) -> &'static str {
+        match self.kind {
             ErrorKind::SyntaxError => "SyntaxError",
             ErrorKind::TypeError => "TypeError",
             ErrorKind::ReferenceError => "ReferenceError",
             ErrorKind::RangeError => "RangeError",
             ErrorKind::RuntimeError => "Error",
             ErrorKind::InternalError => "InternalError",
-        };
-        if self.line > 0 {
+        }
+    }
+}
+
+impl fmt::Display for JsError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let kind = self.kind_name();
+        // A runtime error's line is that of its statement and has no column.
+        if self.kind == ErrorKind::SyntaxError && self.line > 0 {
             write!(f, "{}: {} ({}:{})", kind, self.message, self.line, self.column)
         } else {
             write!(f, "{}: {}", kind, self.message)
