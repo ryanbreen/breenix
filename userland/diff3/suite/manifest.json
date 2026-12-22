@@ -88,6 +88,10 @@
     {"id": "stdin-twice", "argv": ["-", "-", "theirs"], "source": "gnu", "fixture": "sample"},
     {"id": "stdin-theirs", "argv": ["mine", "-", "-"], "source": "gnu", "fixture": "sample"},
     {"id": "missing-both", "argv": ["mine", "absent", "absent2"], "source": "gnu", "fixture": "sample"},
-    {"id": "extra-operand", "argv": ["mine", "base", "theirs", {"hex": "65ff78"}], "source": "gnu", "fixture": "sample"}
+    {"id": "extra-operand", "argv": ["mine", "base", "theirs", {"hex": "65ff78"}], "source": "gnu", "fixture": "sample"},
+    {"id": "crlf-merge", "argv": ["--strip-trailing-cr", "-m", "mine", "base", "theirs"], "source": "gnu", "fixture": "crlf"},
+    {"id": "crlf-merge-lf-theirs", "argv": ["--strip-trailing-cr", "-m", "mine", "base", "theirs"], "source": "gnu", "fixture": "crlf-lf-theirs"},
+    {"id": "crlf-ed", "argv": ["--strip-trailing-cr", "-e", "mine", "base", "theirs"], "source": "gnu", "fixture": "crlf"},
+    {"id": "crlf-report", "argv": ["--strip-trailing-cr", "mine", "base", "theirs"], "source": "gnu", "fixture": "crlf"}
   ]
 }

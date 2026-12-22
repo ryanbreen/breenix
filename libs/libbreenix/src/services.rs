@@ -3,7 +3,8 @@
 //!
 //! **The table**, `/etc/breenix/services`, plus any file in
 //! `/run/breenix/services.d` (definitions that last until the next boot), is a
-//! list of stanzas:
+//! list of stanzas. A paired flash's uncommitted trial reads the table that
+//! `etc_reconcile` staged under `/run/breenix/etc` instead of `/etc`'s:
 //!
 //! ```text
 //! # comment
@@ -448,11 +449,14 @@ fn depends_on(services: &[Service], start: usize, target: &str) -> bool {
 pub fn load(root: &std::path::Path) -> (Vec<Service>, Vec<String>) {
     let mut services = Vec::new();
     let mut problems = Vec::new();
-    let table = root.join(TABLE.trim_start_matches('/'));
+    // A paired flash's trial reads the table it staged until its pair commits.
+    let staged = format!("{}/{}", crate::etc_reconcile::STAGE, TABLE.trim_start_matches("/etc/"));
+    let shown = if root.join(staged.trim_start_matches('/')).exists() { staged.as_str() } else { TABLE };
+    let table = root.join(shown.trim_start_matches('/'));
     match std::fs::read_to_string(&table) {
-        Ok(text) => parse_into(&text, TABLE, &mut services, &mut problems),
+        Ok(text) => parse_into(&text, shown, &mut services, &mut problems),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => problems.push(format!("{}: {}", TABLE, e)),
+        Err(e) => problems.push(format!("{}: {}", shown, e)),
     }
     let runtime = root.join(RUNTIME_TABLES.trim_start_matches('/'));
     if let Ok(entries) = std::fs::read_dir(&runtime) {

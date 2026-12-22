@@ -1,0 +1,16 @@
+# Factory /etc files that images installed before /etc/.breenix-factory existed
+# on writable persistent roots: SHA-256, the path under /etc, and the commit and
+# table that shipped it. A file with one of these hashes was never changed by the
+# operator, so etc_reconcile replaces it. Frozen: every boot of etc_reconcile
+# since records what it installs, and later decisions use that record.
+91b635ef185791e9d2e08f76ad5333a432c30a624691e2e58bf51d1676a81369	breenix/services	8817701c6577 aarch64
+b1b2b3f5018dc2cba169de50beebac2c154c41015dd5b2f35f07145810002b28	breenix/services	8817701c6577 x86_64
+ad302338d17d2808a962afa0d64304ad77f4d1358c0985717d0e8fe068cda7c4	breenix/services	749604574322 x86_64
+94009f07aba9356af016a595b031dea2f440698e523c8096d5336e98071a1d91	breenix/services	818c9573855d aarch64
+60707760f3f3b1663d7a6109549b0ee422247f83b2a49b57911695a9021810a2	breenix/services	98d855bfdb2d aarch64
+76f7f5d7badf7b85882dd62208d28d7e466d04ecbe0031355dadfe96ebb40689	breenix/services	aed2a0dad5f5 aarch64
+2c38283de208c3b5379b60983e9ea084e6dc3ff91479af9b9270ef921447f7ca	breenix/services	aed2a0dad5f5 x86_64
+9853180dffc27b598033aec4c94e40763b03061fb7efd04515f0a6fb0878b13c	breenix/services	3d670edc7cb1 aarch64
+bc5bdf0b08915f5df6dd802f9314f4eff9b7aa30386afd8dd93437700c03552b	breenix/services	3d670edc7cb1 x86_64
+16efe71317cd6429ab8d124bdc6a0f6a25f3f1e16b1766996932afdd9d9a8b1e	breenix/services	5144dae60cb7 aarch64
+aff49d50a2d5c63e1efba67ff4727309b8b91b78860df6551d59f3dacfa666cb	breenix/services	5144dae60cb7 x86_64
