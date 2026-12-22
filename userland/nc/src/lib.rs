@@ -13,7 +13,8 @@ const HELP: &str = "Usage: nc [-Nnuvz] [-w SECONDS] [-p SOURCE_PORT] HOST PORT..
        nc -l [-knuv] [-p PORT] [ADDRESS] [PORT]
 Copy bytes between standard I/O and a TCP stream or UDP socket (-u).
 Listen with -l, serve successive clients with -k, and describe the peer
-with -v. Use -p for the listening port or the local source port. -N shuts
+with -v. Listen on port 0 to let the system choose a free port and use
+-v to see the chosen port. Use -p for the listening or source port. -N shuts
 down the sending side of the stream once standard input ends. -z only
 checks which TCP ports accept a connection, reporting each that does, and
 is refused with -l or -u. A PORT is a number, a service name, or a range
@@ -89,7 +90,11 @@ fn relay(
 fn datagrams(addresses: &[SocketAddr], opt: &Options) -> io::Result<()> {
     let mut peer = None;
     let socket = if opt.listen {
-        UdpSocket::bind(addresses)?
+        let socket = UdpSocket::bind(addresses)?;
+        if opt.verbose {
+            announce(socket.local_addr()?);
+        }
+        socket
     } else {
         bu_inet::try_addresses(addresses, |addr| {
             let source = if addr.is_ipv4() {
@@ -280,11 +285,17 @@ fn run(argv: impl Iterator<Item = OsString>) -> io::Result<()> {
             (p, p.to_string().into_bytes())
         } else {
             let operand = operands.pop().ok_or_else(usage)?;
-            let text = operand.as_encoded_bytes().to_vec();
-            match ports(&[operand], &services)?[..] {
-                [port] => (port, text),
-                _ => return Err(usage()),
-            }
+            let text = operand.as_encoded_bytes();
+            // Only a single listening port may ask bind to choose a free port.
+            let port = if o.listen && !text.is_empty() && text.iter().all(|&b| b == b'0') {
+                0
+            } else {
+                match ports(std::slice::from_ref(&operand), &services)?[..] {
+                    [port] => port,
+                    _ => return Err(usage()),
+                }
+            };
+            (port, operand.into_encoded_bytes())
         };
         let addresses = match operands.as_slice() {
             [] if o.listen => vec![SocketAddr::new(Ipv4Addr::UNSPECIFIED.into(), port)],
@@ -355,11 +366,13 @@ fn run(argv: impl Iterator<Item = OsString>) -> io::Result<()> {
         Err(io::Error::other(Reported))
     }
 }
+fn announce(local: SocketAddr) {
+    eprintln!("Listening on {} {}", local.ip(), local.port())
+}
 fn listen(addresses: &[SocketAddr], o: &Options) -> io::Result<()> {
     let listener = TcpListener::bind(addresses)?;
     if o.verbose {
-        let local = listener.local_addr()?;
-        eprintln!("Listening on {} {}", local.ip(), local.port())
+        announce(listener.local_addr()?);
     }
     loop {
         let (s, _) = listener.accept()?;

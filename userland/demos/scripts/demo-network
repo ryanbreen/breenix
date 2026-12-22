@@ -5,6 +5,7 @@
 #
 # NAME defaults to example.com. --check stays off the network. It reads recorded
 # answers for the name and the echoes, and fetches a page that nc serves on this box.
+# An account that may not send echo requests skips them, and says so.
 self=$(readlink -f "$0")
 . "${self%/*}/lib.sh"
 fixed="${1:-example.com} has 3 addresses, and its page is 292B"
@@ -35,6 +36,23 @@ else
     ping() { net ping "$@"; }
 fi
 
+# may_ping: whether this account may send echo requests, as root or as a member of a group
+# in icmp(7)'s ping_group_range. Anything it cannot read or make sense of means that it may,
+# so a skip never hides a failure.
+may_ping() {
+    uid=$(id -u) && groups=$(id -G) || return 0
+    range=/proc/sys/net/ipv4/ping_group_range
+    [ -r "$range" ] && read -r low high < "$range" || return 0
+    for number in "$uid" "$low" "$high" $groups; do
+        case $number in '' | *[!0-9]*) return 0 ;; esac
+    done
+    [ "$uid" -eq 0 ] || [ -z "$groups" ] && return 0
+    for group in $groups; do
+        [ "$group" -ge "$low" ] && [ "$group" -le "$high" ] && return 0
+    done
+    return 1
+}
+
 banner "Network check" "$name"
 
 section "Name"
@@ -54,23 +72,29 @@ if ping -c 4 "$name" > "$work/ping" 2>&1; then
     field "Packets" "$(sed -n -E 's/.*, ([0-9.]+% packet loss).*/\1/p' "$work/ping")"
     field "Round trip" "$(sed -n -E 's|.*= [0-9.]+/([0-9.]+)/([0-9.]+).*|\1 ms average, \2 ms worst|p' "$work/ping")"
     pass "$name answers echo requests"
+elif grep -q -i '^ping: .*permi' "$work/ping" && ! may_ping; then
+    field "Echo requests" "skipped: only root or a group in ping_group_range may send them"
 else
     fail "$name does not answer echo requests: $(tail -n 1 "$work/ping")"
 fi
 
 section "Page"
 if [ -n "$check" ]; then tries=1; else tries='1 2 3'; fi
+# Each line starts with its try, because a fetch that is killed writes none.
+: > "$work/fetches"
 for try in $tries; do
-    net curl -sS -o "$work/body" -w '%{time_total} %{http_code} %{size_download} %{remote_ip}\n' "$url" ||
-        fail "fetch $try of $url"
-done > "$work/fetches"
-read -r seconds status size address < "$work/fetches"
+    net curl -sS -o "$work/body" -w "$try %{time_total} %{http_code} %{size_download} %{remote_ip}\\n" "$url" \
+        >> "$work/fetches" || fail "fetch $try of $url"
+done
+try= seconds= status= size= address=
+read -r try seconds status size address < "$work/fetches"
+size=${size:-0}
 expect "the page arrives" [ "$status" = 200 ]
 field "Status" "$status"
 field "Size" "$(human "$size")"
 field "Served by" "$address"
 if [ -z "$check" ]; then
-    awk -v OFS='\t' '{ print int($1 * 1000 + 0.5), "fetch " NR " (ms)" }' "$work/fetches" | chart ||
+    awk -v OFS='\t' '{ print int($2 * 1000 + 0.5), "fetch " $1 " (ms)" }' "$work/fetches" | chart ||
         fail "cannot draw the times"
 fi
 
