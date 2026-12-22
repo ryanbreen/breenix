@@ -6,8 +6,9 @@
 //! The tools, the brush sizes, and the colour well sit in a palette down the window's left
 //! edge; the image takes the rest, below a one-row status line. The well opens the picker over
 //! the image: the hue bar, the saturation and value square, the preset swatches, and the recent
-//! colours, sized from the same grid and kept inside the smallest client a window gets.
-use super::dimensions::MIN_HEIGHT;
+//! colours, sized from the same grid and kept inside the window's current client, so a resize
+//! lays it out again.
+use super::dimensions::{MIN_HEIGHT, MIN_WIDTH};
 use libbui::{widget::menu_bar::MENU_BAR_HEIGHT, Rect, Theme};
 
 /// The look's grid, in logical units.
@@ -31,7 +32,8 @@ impl Grid {
 pub const BRUSH_RADII: [i32; 3] = [2, 5, 10];
 /// Swatches per row in the colour grids.
 const SWATCH_COLUMNS: i32 = 4;
-/// The hues the bar offers: it is at least this many pixels wide, so that each has a pixel.
+/// The hues the bar offers: it is at least this many device pixels wide, so that each has a
+/// column.
 const HUES: i32 = 360;
 
 #[derive(Clone, Copy, Debug)]
@@ -79,11 +81,16 @@ pub struct Layout {
     pub line: i32,
 }
 impl Layout {
-    pub fn new(scale: u32) -> Self { Self::with_theme(scale, Theme::active()) }
-    pub fn with_theme(scale: u32, theme: &Theme) -> Self {
+    /// The layout of the smallest client a first window gets.
+    pub fn new(scale: u32) -> Self { Self::for_client(scale, MIN_WIDTH * scale, MIN_HEIGHT * scale) }
+    /// The layout of a client of that size in device pixels, in the session's look.
+    pub fn for_client(scale: u32, width: u32, height: u32) -> Self { Self::with_theme(scale, Theme::active(), width, height) }
+    pub fn with_theme(scale: u32, theme: &Theme, width: u32, height: u32) -> Self {
         let g = Grid::of(theme);
         let (step, gap, row) = (g.step, g.gap, g.row);
-        let scale = scale as i32;
+        let scale = scale.max(1) as i32;
+        // The client in logical pixels.
+        let (client_w, client_h) = (width as i32 / scale, height as i32 / scale);
         let r = |x, y, w, h| Rect::new(x * scale, y * scale, w * scale, h * scale);
         let top = MENU_BAR_HEIGHT;
         // The palette is sixteen steps wide; its controls keep one step from each side.
@@ -114,17 +121,23 @@ impl Layout {
         let swatch_h = header;
         let rows = |n: i32| n * (swatch_h + gap) - gap;
         let column = row + gap + header + rows(4) + step + header + rows(2);
-        // The bar is as wide as the square and the column, with a pixel for each of the 360 hues,
-        // and divisible by three, so a third of it is exactly hue 120. The square takes what the
-        // bar leaves beside the column, which is at least the column's height.
-        let bar = (column + step + inner).max(HUES);
-        let bar = bar + (3 - bar % 3) % 3;
+        // The bar is as wide as the square and the column, and divisible by three, so a third
+        // of it is exactly hue 120. At its widest the square is as tall as the column. The bar
+        // narrows to what the client leaves right of the palette, a step from its edge, and
+        // keeps at least a device column for each of the 360 hues and a square as wide as the
+        // column. The square takes what the bar leaves beside the column.
+        let up = |n: i32| n + (3 - n.rem_euclid(3)) % 3;
+        let ideal = up((column + step + inner).max(HUES));
+        let room = client_w - (side + step) - 3 * step;
+        let least = up(((HUES + scale - 1) / scale).max(2 * inner + step));
+        let bar = ideal.min(room - room.rem_euclid(3)).max(least);
         let side_sv = bar - step - inner;
-        let (pw, ph) = (bar + 2 * step, step + header + step + side_sv + step);
+        let (pw, ph) = (bar + 2 * step, step + header + step + side_sv.max(column) + step);
         // It opens one step right of the palette, level with the well, and rises as far as it
-        // must to stay inside the smallest client.
-        let px = side + step;
-        let py = y.min(MIN_HEIGHT as i32 - step - ph).max(top + step);
+        // must to stay inside the client. A client too narrow for it beside the palette has it
+        // over the palette's right edge instead.
+        let px = (side + step).min(client_w - step - pw).max(step);
+        let py = y.min(client_h - step - ph).max(top + step);
         let (x0, hue_y) = (px + step, py + step);
         let sv_y = hue_y + header + step;
         let (hue, sv) = (r(x0, hue_y, bar, header), r(x0, sv_y, side_sv, side_sv));

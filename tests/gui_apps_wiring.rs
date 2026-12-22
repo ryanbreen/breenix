@@ -117,7 +117,7 @@ fn guskit_uses_window_dispatch_and_publishes_tree() {
     // The look sizes the layout and the first window, so it is chosen before either, not
     // when the window is created.
     let apply = source.find("breengel::look::apply();").expect("Gus Kit applies the look");
-    for user in ["let layout = Layout::new(", "dimensions::initial_window(mode"] {
+    for user in ["let layout = Layout::for_client(", "dimensions::initial_window(mode"] {
         assert!(apply < source.find(user).unwrap(), "{user} comes before the look is chosen");
     }
     for forbidden in ["poll_events", "framebuf", "fb_mmap"] {

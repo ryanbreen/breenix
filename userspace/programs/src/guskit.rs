@@ -123,6 +123,8 @@ struct App {
 impl App {
     fn resize_view(&mut self, width: u32, height: u32) {
         self.window = (width, height);
+        // The picker is laid out inside the client, so a resize lays it out again.
+        self.layout = Layout::for_client(self.layout.scale as u32, width, height);
         if self.session.is_some() { return; }
         let (width, height) = self.layout.content_size(width, height);
         self.width = self.width.max(width);
@@ -490,8 +492,8 @@ fn main() {
     // The look sizes the layout and the window, so it is chosen first, not when the window
     // is created.
     breengel::look::apply();
-    let layout = Layout::new(scale);
     let (window_width, window_height) = dimensions::initial_window(mode.width, mode.height, scale, chrome_room());
+    let layout = Layout::for_client(scale, window_width, window_height);
     let (width,height) = if options.explicit_canvas { (options.width,options.height) }
         else { layout.content_size(window_width,window_height) };
     let next=options.file;
@@ -627,42 +629,46 @@ mod tests {
 
     #[test]
     fn every_look_keeps_the_palette_s_controls_apart_inside_it_and_the_picker_beside_it() {
-        // Each control lies inside its container, clear of the others there, and above the foot
-        // of the smallest client a window gets.
-        fn apart_inside(parts: &[Rect], within: Rect, foot: i32, what: &str) {
+        // Each control lies inside its container, clear of the others there, and inside the
+        // visible client.
+        fn apart_inside(parts: &[Rect], within: Rect, client: (i32, i32), what: &str) {
             for (i, a) in parts.iter().enumerate() {
                 assert!(a.w > 0 && a.h > 0 && a.x >= within.x && a.y >= within.y && a.x + a.w <= within.x + within.w
                     && a.y + a.h <= within.y + within.h, "{what}: {a:?} outside {within:?}");
-                assert!(a.y + a.h <= foot, "{what}: {a:?} below the smallest client's foot {foot}");
+                assert!(a.x + a.w <= client.0 && a.y + a.h <= client.1, "{what}: {a:?} outside the visible client {client:?}");
                 for b in &parts[i + 1..] {
                     assert!(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y, "{what}: {a:?} overlaps {b:?}");
                 }
             }
         }
+        // The smallest first window, and the narrower client a resize can leave.
         for (name, theme) in [("current", Theme::current()), ("fixture", Theme::fixture()), ("alt", Theme::alt())] {
-            for scale in [1, 2] {
-                let what = format!("{name} at scale {scale}");
-                let l = Layout::with_theme(scale, &theme);
+            for (scale, (width, height)) in [1, 2].into_iter().flat_map(|s| [(s, (640, 600)), (s, (800, 600))]) {
+                let what = format!("{name} at scale {scale} in {width}x{height}");
                 let s = scale as i32;
-                let (right, foot) = (dimensions::MIN_WIDTH as i32 * s, dimensions::MIN_HEIGHT as i32 * s);
+                let (right, foot) = (width * s, height * s);
+                let l = Layout::with_theme(scale, &theme, right as u32, foot as u32);
                 let mut controls = vec![l.tools_header, l.sizes_header, l.colors_header, l.well];
                 controls.extend(l.tools); controls.extend(l.sizes);
-                apart_inside(&controls, l.sidebar, foot, &what);
+                apart_inside(&controls, l.sidebar, (right, foot), &what);
                 for (icon, row) in l.tool_icons.iter().zip(l.tools) {
                     assert!(icon.x >= row.x && icon.y >= row.y && icon.x + icon.w <= row.x + row.w && icon.y + icon.h <= row.y + row.h);
                 }
                 // The largest brush's disc fits its button, and the picker opens clear of the
-                // palette and the status line, inside the smallest client.
+                // palette and the status line, inside the client, and each swatch is a target
+                // there.
                 let d = (2 * layout::BRUSH_RADII[2] + 1) * s;
                 assert!(l.sizes.iter().all(|r| r.w >= d && r.h >= d));
                 let side = l.sidebar;
                 assert!(l.popover.x >= side.x + side.w && l.view(4096, 4096).x >= side.x + side.w);
-                assert!(l.popover.y >= l.status.y + l.status.h && l.popover.x + l.popover.w <= right, "{what}: {:?}", l.popover);
+                assert!(l.popover.y >= l.status.y + l.status.h && l.popover.x + l.popover.w <= right
+                    && l.popover.y + l.popover.h <= foot, "{what}: {:?}", l.popover);
                 let mut parts = vec![l.hue, l.sv, l.preview, l.presets_label, l.recent_label];
                 parts.extend(l.presets); parts.extend(l.recent);
-                apart_inside(&parts, l.popover, foot, &what);
-                // Each of the 360 hues has a column of the bar, and a third of the way along is green.
-                let hues: std::collections::BTreeSet<u16> = (0..l.hue.w).map(|x| l.hue_at(l.hue.x + x)).collect();
+                apart_inside(&parts, l.popover, (right, foot), &what);
+                // Each of the 360 hues has a column of the bar the client shows, and a third of the
+                // way along is green.
+                let hues: std::collections::BTreeSet<u16> = (l.hue.x..(l.hue.x + l.hue.w).min(right)).map(|x| l.hue_at(x)).collect();
                 assert_eq!((hues.len(), hues.first(), hues.last()), (360, Some(&0), Some(&359)), "{what}");
                 assert_eq!(l.hue_at(l.hue.x + l.hue.w / 3), 120, "{what}: a third of the bar is green");
             }
@@ -703,12 +709,55 @@ mod tests {
     }
 
     #[test]
+    fn a_resize_lays_the_picker_out_again_so_its_last_hue_and_swatches_take_presses() {
+        for scale in [1, 2] {
+            let mut app = canvas_area_app(scale);
+            app.recent = core::array::from_fn(|i| [i as u8 + 1; 3]);
+            let mut menu = menu();
+            let click = |app: &mut App, menu: &mut MenuBar, x: i32, y: i32| for pressed in [true, false] {
+                handle(app, menu, &Delivered { serial:1, time_ns:1, clicks:1,
+                    event: Event::MouseButton { button: breengel::buttons::LEFT, pressed, x, y } });
+            };
+            let centre = |r: Rect| (r.x + r.w / 2, r.y + r.h / 2);
+            // Narrower, wider again, and a client too narrow for the picker beside the palette,
+            // which then opens over the palette's edge.
+            for (width, height) in [(640, 600), (800, 600), (640, 600), (500, 600)] {
+                let (right, foot) = (width * scale as i32, height * scale as i32);
+                app.resize_view(right as u32, foot as u32);
+                let l = app.layout;
+                assert_eq!(l.popover, Layout::for_client(scale, right as u32, foot as u32).popover, "{width}x{height} at {scale}");
+                let (x, y) = centre(l.well);
+                if !app.color_open { click(&mut app, &mut menu, x, y); }
+                assert!(app.color_open);
+                // The bar's last column inside the client picks the last hue.
+                let last = (l.hue.x + l.hue.w).min(right) - 1;
+                click(&mut app, &mut menu, last, l.hue.y + l.hue.h / 2);
+                assert_eq!(app.hue, 359, "{width}x{height} at {scale}: the last hue");
+                for (i, &r) in l.presets.iter().enumerate() {
+                    let (x, y) = centre(r);
+                    assert!(x < right && y < foot);
+                    click(&mut app, &mut menu, x, y);
+                    assert_eq!(app.selected_color, Some(node::preset(i)), "{width}x{height} at {scale}: swatch {i}");
+                }
+                for (i, &r) in l.recent.iter().enumerate() {
+                    let (x, y) = centre(r);
+                    assert!(x < right && y < foot);
+                    click(&mut app, &mut menu, x, y);
+                    assert_eq!(app.selected_color, Some(app.recent[i]), "{width}x{height} at {scale}: recent {i}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn canvas_area_default_and_resize_cover_the_content_in_logical_pixels() {
         let mut app = canvas_area_app(2);
         let l=app.layout;
-        app.resize_view(2000,1400);
-        let view=l.view(2000,1400);
-        assert_eq!((view.x,view.y,view.x+view.w,view.y+view.h),(l.canvas_x,l.canvas_y,2000-l.margin,1400-l.margin));
+        // A view wider than the default image under any look's palette.
+        let width=(l.canvas_x+l.margin) as u32+1800;
+        app.resize_view(width,1400);
+        let view=l.view(width as i32,1400);
+        assert_eq!((view.x,view.y,view.x+view.w,view.y+view.h),(l.canvas_x,l.canvas_y,width as i32-l.margin,1400-l.margin));
         assert_eq!(l.canvas(app.width,app.height),view,"the image fills the window inside its inset");
         let size=(app.width,app.height);
         app.history.push({ let mut c=app.canvas().clone(); c.pencil(&[(size.0 as i32-1,size.1 as i32-1)],[3,4,5]); c });
