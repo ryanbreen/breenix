@@ -117,6 +117,7 @@ macro_rules! print { ($($arg:tt)*) => {{
 macro_rules! println { ($($arg:tt)*) => { print!("{}\n", format!($($arg)*)) } }
 fn run_boot_checks() { event("checks"); }
 fn reconcile_machine_state() { event("state"); }
+fn apply_sysctls() { event("sysctls"); }
 mod init_network { pub fn apply_saved_settings() -> bool { super::event("network"); true } }
 fn run_boot_script() -> Option<i32> { event("script"); None }
 fn finish_boot_checks() { event("finish"); }

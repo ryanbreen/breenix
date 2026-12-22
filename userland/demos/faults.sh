@@ -143,6 +143,18 @@ stub ping "echo \"timeout: failed to run command 'ping': Permission denied\" >&2
 demo demo-network example.com
 so "demo-network fails a ping that cannot run" grep -q 'does not answer echo requests' "$area/out"
 
+# Without a name the demo stays on this box: it asks no name server, and fetches its pages
+# from nc on the loopback alone. Echo requests pass or are skipped, so the run passes.
+fresh
+stub dig 'echo "dig $*" >> "$area/calls"' 'exit 1'
+stub host 'echo "host $*" >> "$area/calls"' 'exit 1'
+stub curl 'printf "%s\n" "$*" >> "$area/fetched"' 'exec env PATH="${PATH#*:}" curl "$@"'
+demo demo-network
+so "demo-network with no name asks no name server" [ ! -e "$area/calls" ]
+so "and fetches three times" [ "$(grep -c . "$area/fetched")" -eq 3 ]
+so "each time from the loopback" [ "$(grep -c -v ' http://127\.0\.0\.1:[0-9][0-9]*/$' "$area/fetched")" -eq 0 ]
+so "and passes" [ "$status" -eq 0 ]
+
 # The index hands its options on.
 fresh
 stub dig 'echo "dig $*" >> "$area/calls"' 'exit 1'

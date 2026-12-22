@@ -27,6 +27,7 @@ fn getpid() -> Result<Pid, ()> { Ok(Pid(PID.with(Cell::get))) }
 fn console_text_mode() {}
 fn detach_console() {}
 fn reconcile_machine_state() { IMPORTS.with(|c| c.set(c.get() + 1)); }
+fn apply_sysctls() {}
 mod init_network { pub fn apply_saved_settings() -> bool { true } }
 mod init_services {
     pub enum Scope { All, Logins }
