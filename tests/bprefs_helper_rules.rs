@@ -87,4 +87,7 @@ fn messages_and_log_reasons_are_distinct() {
     let messages: std::collections::BTreeSet<_> = all.iter().map(|r| r.message()).collect();
     assert_eq!((reasons.len(), messages.len()), (all.len(), all.len()));
     assert!(reasons.iter().all(|r| r.bytes().all(|b| b.is_ascii_lowercase() || b == b'-')));
+    // A network change names what was asked for; the other refusals read the same.
+    assert_eq!(Refusal::NotAdmin.network_message(), "only administrators can change the network settings");
+    assert!(all.iter().skip(1).all(|r| r.network_message() == r.message()));
 }
