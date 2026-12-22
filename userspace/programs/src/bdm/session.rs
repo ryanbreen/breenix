@@ -114,13 +114,15 @@ fn start(seat: &Seat, account: &Account, runtime: &str) -> Result<u64, String> {
     match process::fork().map_err(|e| format!("fork: {e:?}"))? {
         ForkResult::Child => {
             signals::reset_for_exec();
+            // Root sets the tag; the account the leader becomes cannot clear it.
+            // It is set while the inherited instance lock is still held, so a
+            // replacement bdm's sweep by tag cannot run between the two and
+            // miss this session; a leader that cannot take it does not start.
+            if let Err(e) = process::set_login_tag(SESSION_TAG) {
+                child_failed(&format!("login-session tag: {e:?}"), 126);
+            }
             for fd in 3..1024u64.max(seat_fd + 1) {
                 let _ = libbreenix::io::close(Fd::from_raw(fd));
-            }
-            // Root sets the tag; the account the leader becomes cannot clear it.
-            // Without it, teardown still finds the session as bdm's descendants.
-            if let Err(e) = process::set_login_tag(SESSION_TAG) {
-                eprintln!("[bdm] session leader: login-session tag: {e:?}");
             }
             if process::setsid().is_err() {
                 child_failed("setsid", 126);
