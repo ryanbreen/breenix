@@ -160,44 +160,95 @@ fn rows_fit_their_text_at_two_sizes_and_the_panel_stays_inside_the_window() {
     assert_eq!(line1 > line0, !base.use_bitmap_font, "the text grows unless the font is the bitmap font");
 }
 
-/// In a client too short or too narrow for File at full size, its panel and shadow stay inside
-/// the client, its rows still hold a line of text, Quit can still be chosen, and the bar's tree
-/// node covers the shadow's foot.
+/// Gus Kit's File menu: New, Open, Save, Save As, and Quit.
+fn gus_kit_file(theme: &Theme, area: Rect) -> MenuBar {
+    let mut bar = MenuBar::new(Rect::new(0, 0, area.w, 0), vec![Menu { label: b"File", items: vec![
+        MenuItem::new(b"New", 1, Shortcut::cmd(b'N')),
+        MenuItem::new(b"Open", 2, Shortcut::cmd(b'O')),
+        MenuItem::new(b"Save", 3, Shortcut::cmd(b'S')),
+        MenuItem::new(b"Save As", 4, Shortcut::cmd_shift(b'S')),
+        MenuItem::new(b"Quit", 5, Shortcut::cmd(b'Q')),
+    ] }]);
+    bar.layout(theme);
+    bar.set_area(area);
+    bar
+}
+
+fn shown(bar: &MenuBar, theme: &Theme, key: &str) -> bool {
+    nodes(bar, theme).into_iter().find(|n| n.key == key).unwrap().flags.contains(&libbui::tree::Flag::Visible)
+}
+
+/// In four clients too short or too narrow for File at full size, a click on File that does not
+/// move opens it and returns no action, since the panel stays below the bar. The panel and its
+/// shadow stay inside the client, the rows it shows hold a line of text, and the bar's tree node
+/// covers the shadow's foot. New can be chosen by dragging from the heading, and Quit by pressing
+/// the foot's arrow strip until it shows, or from the keyboard.
 #[test]
-fn a_panel_stays_inside_a_short_or_narrow_client_and_quit_stays_choosable() {
-    use libbui::widget::group::floating_reach;
+fn a_panel_stays_inside_a_short_or_narrow_client_and_a_still_click_chooses_nothing() {
+    use libbui::{widget::group::floating_reach, Key, KeyInput};
     let theme = *Theme::active();
     let m = Metrics::of(&theme);
-    let mut full = bar(&theme);
+    let mut full = gus_kit_file(&theme, Rect::new(0, 0, 800, 4096));
     let file = centre(bounds(&full, &theme, "menu/0"));
     press(&mut full, &theme, file);
-    let natural = full.open_panel().unwrap();
-    let natural_reach = floating_reach(&natural, &theme);
-    // The least a panel of two items and a separator takes, with its shadow.
-    let least = floating_reach(&Rect::new(0, 0, 0, 2 * m.pad_y + m.separator + 2 * m.line), &theme).h;
+    let natural_reach = floating_reach(&full.open_panel().unwrap(), &theme);
     for area in [
         // Rows tighten under the bar.
-        Rect::new(0, 0, WIDTH, natural_reach.bottom() - m.row / 2),
-        // Rows of a line each, and the panel moves up over the bar.
-        Rect::new(0, 0, WIDTH, least),
+        Rect::new(0, 0, 800, natural_reach.bottom() - m.row / 2),
+        // Gus Kit's client at 100 units, and at the window manager's least frame height.
+        Rect::new(0, 0, 800, 100),
+        Rect::new(0, 0, 800, 86),
         // The panel narrows to the client.
         Rect::new(0, 0, natural_reach.w * 2 / 3, 600),
     ] {
-        let mut bar = bar(&theme);
-        bar.set_area(area);
+        let mut bar = gus_kit_file(&theme, area);
         let file = centre(bounds(&bar, &theme, "menu/0"));
-        press(&mut bar, &theme, file);
+        assert_eq!(press(&mut bar, &theme, file), MenuEvent::None);
+        assert_eq!(release(&mut bar, &theme, file), MenuEvent::None, "{area:?}: a still click on File chooses nothing");
+        assert!(bar.is_open(), "{area:?}: and leaves File open");
         let panel = bar.open_panel().unwrap();
         let reach = floating_reach(&panel, &theme);
+        assert!(panel.y >= bar.height(), "{area:?}: panel {panel:?} covers the bar");
         assert!(reach.x >= area.x && reach.y >= area.y && reach.right() <= area.right() && reach.bottom() <= area.bottom(),
             "{area:?}: panel {panel:?} reaches {reach:?}");
-        let tree = bounds(&bar, &theme, "menu");
-        assert_eq!(tree.bottom(), reach.bottom(), "{area:?}: the tree covers the shadow's foot");
-        let quit = bounds(&bar, &theme, "menu/0/2");
-        for row in [bounds(&bar, &theme, "menu/0/0"), quit] {
-            assert!(row.h >= m.line && row.h <= m.row && row.y >= panel.y && row.bottom() <= panel.bottom(), "{area:?}: {row:?} in {panel:?}");
+        assert_eq!(bounds(&bar, &theme, "menu").bottom(), reach.bottom(), "{area:?}: the tree covers the shadow's foot");
+        for i in 0..5 {
+            let key = format!("menu/0/{i}");
+            if shown(&bar, &theme, &key) {
+                let row = bounds(&bar, &theme, &key);
+                assert!(row.h >= m.line && row.h <= m.row && row.y >= panel.y && row.bottom() <= panel.bottom(), "{area:?}: {row:?} in {panel:?}");
+            }
         }
-        drag(&mut bar, &theme, centre(quit));
-        assert_eq!(release(&mut bar, &theme, centre(quit)), MenuEvent::Activated(2), "{area:?}");
+
+        // The foot's arrow strip brings Quit into view, and a click chooses it.
+        let mut presses = 0;
+        while !shown(&bar, &theme, "menu/0/4") {
+            assert!(presses < 5, "{area:?}: Quit never shows");
+            let foot = (panel.x + panel.w / 2, panel.bottom() - 1);
+            press(&mut bar, &theme, foot);
+            assert_eq!(release(&mut bar, &theme, foot), MenuEvent::None, "{area:?}: the strip chooses nothing");
+            presses += 1;
+        }
+        assert_eq!(presses > 0, area.h <= 100, "{area:?}: only the shortest clients scroll");
+        let quit = centre(bounds(&bar, &theme, "menu/0/4"));
+        press(&mut bar, &theme, quit);
+        assert_eq!(release(&mut bar, &theme, quit), MenuEvent::Activated(5), "{area:?}");
+
+        // Pressing File and dragging to the first row still chooses New.
+        let mut bar = gus_kit_file(&theme, area);
+        press(&mut bar, &theme, file);
+        let new = centre(bounds(&bar, &theme, "menu/0/0"));
+        drag(&mut bar, &theme, new);
+        assert_eq!(release(&mut bar, &theme, new), MenuEvent::Activated(1), "{area:?}");
+
+        // Down five times reaches Quit, scrolled into view, and Enter chooses it.
+        let mut bar = gus_kit_file(&theme, area);
+        press(&mut bar, &theme, file);
+        release(&mut bar, &theme, file);
+        for _ in 0..5 { bar.key(&KeyInput::new(Key::Down)); }
+        assert_eq!(bar.highlighted(), Some(4));
+        assert!(shown(&bar, &theme, "menu/0/4"), "{area:?}: Quit shows once highlighted");
+        assert_eq!(bar.key(&KeyInput::new(Key::Enter)), MenuEvent::Activated(5));
     }
 }
+

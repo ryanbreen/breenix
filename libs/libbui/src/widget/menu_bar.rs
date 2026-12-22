@@ -130,7 +130,22 @@ pub struct MenuBar {
     /// After a press opens a menu, the release that follows activates an item only if the
     /// pointer was dragged onto one; a release on the heading leaves the menu open.
     click_mode: bool,
+    /// The first item the open menu shows, when its rows are too many for the room under the bar.
+    scroll: usize,
     redraw: bool,
+}
+
+/// A menu's panel as laid out in its area.
+#[derive(Clone, Copy)]
+struct Panel {
+    rect: Rect,
+    /// The height of an item row.
+    row: i32,
+    /// The first item shown, and the last item that can be first.
+    first: usize,
+    last_first: usize,
+    /// The arrow strips at the panel's top and bottom of a menu that scrolls, or 0.
+    strip: i32,
 }
 
 impl MenuBar {
@@ -152,6 +167,7 @@ impl MenuBar {
             hover_item: None,
             top_rects,
             click_mode: false,
+            scroll: 0,
             redraw: false,
         }
     }
@@ -203,6 +219,7 @@ impl MenuBar {
         self.open_index = None;
         self.hover_item = None;
         self.click_mode = false;
+        self.scroll = 0;
     }
 
     /// Set the enabled state of the item with the given action ID.
@@ -282,6 +299,7 @@ impl MenuBar {
                     if item.enabled && !item.separator {
                         self.redraw = self.hover_item != Some(i);
                         self.hover_item = Some(i);
+                        self.reveal(menu, i);
                         break;
                     }
                 }
@@ -291,11 +309,48 @@ impl MenuBar {
         MenuEvent::None
     }
     pub fn update(&mut self, input: &InputState, theme: &Theme) -> MenuEvent {
-        let before = (self.state, self.open_index, self.hover_item);
+        let before = (self.state, self.open_index, self.hover_item, self.scroll);
         let event = self.update_inner(input, theme);
-        self.redraw = before != (self.state, self.open_index, self.hover_item);
-        if (before.0, before.1) != (self.state, self.open_index) { crate::layout::layout_changed(); }
+        self.redraw = before != (self.state, self.open_index, self.hover_item, self.scroll);
+        if (before.0, before.1, before.3) != (self.state, self.open_index, self.scroll) { crate::layout::layout_changed(); }
         event
+    }
+
+    /// Scroll the open menu at `menu` so that its item `i` shows.
+    fn reveal(&mut self, menu: usize, i: usize) {
+        let theme = self.layout_theme;
+        let m = Metrics::of(&theme);
+        let before = self.scroll;
+        loop {
+            let p = self.dropdown_geometry(menu, &theme);
+            if i < p.first {
+                self.scroll = i;
+            } else if p.first < p.last_first && self.item_rows(menu, p, m).nth(i).is_some_and(|(_, _, row)| row.h == 0) {
+                self.scroll = p.first + 1;
+                continue;
+            }
+            if self.scroll != before {
+                self.redraw = true;
+                crate::layout::layout_changed();
+            }
+            return;
+        }
+    }
+
+    /// Which way a press at (`px`, `py`) scrolls the open menu `menu`: up on its top arrow strip
+    /// while rows are hidden above, down on its foot's while rows are hidden below.
+    fn strip_hit(&self, menu: usize, px: i32, py: i32, theme: &Theme) -> Option<bool> {
+        let p = self.dropdown_geometry(menu, theme);
+        if p.strip == 0 || !p.rect.contains(px, py) {
+            return None;
+        }
+        if py < p.rect.y + p.strip {
+            (p.first > 0).then_some(false)
+        } else if py >= p.rect.bottom() - p.strip {
+            (p.first < p.last_first).then_some(true)
+        } else {
+            None
+        }
     }
     fn update_inner(&mut self, input: &InputState, theme: &Theme) -> MenuEvent {
         let mx = input.mouse_x;
@@ -317,6 +372,7 @@ impl MenuBar {
                         self.hover_item = None;
                         self.state = MenuState::Open;
                         self.click_mode = true;
+                        self.scroll = 0;
                     }
                 }
             }
@@ -342,6 +398,7 @@ impl MenuBar {
                     if new_idx != menu_idx {
                         self.open_index = Some(new_idx);
                         self.hover_item = None;
+                        self.scroll = 0;
                         return MenuEvent::None;
                     }
                     // Pressing the open menu's heading closes it. The release that follows
@@ -357,6 +414,15 @@ impl MenuBar {
                 if input.mouse_pressed && !over_dd {
                     self.close();
                     return MenuEvent::None;
+                }
+                // A press on an arrow strip, while rows are hidden that way, scrolls one row.
+                if input.mouse_pressed {
+                    if let Some(down) = self.strip_hit(menu_idx, mx, my, theme) {
+                        let first = self.dropdown_geometry(menu_idx, theme).first;
+                        self.scroll = if down { first + 1 } else { first - 1 };
+                        self.hover_item = None;
+                        return MenuEvent::None;
+                    }
                 }
 
                 // Activate item on release (after click_mode settles).
@@ -488,21 +554,24 @@ impl MenuBar {
 
     /// Bounding rect of the dropdown panel for the given menu.
     fn dropdown_rect(&self, menu_index: usize, theme: &Theme) -> Rect {
-        self.dropdown_geometry(menu_index, theme).0
+        self.dropdown_geometry(menu_index, theme).rect
     }
 
-    /// The panel of the menu at `menu_index`, and the height of its item rows. The panel stands
-    /// a little below its heading at full size where the area has room. Otherwise it moves left,
-    /// narrows, its rows tighten (to a line each at the least), and it moves up over the bar, each
-    /// only as far as it must for the panel and its shadow to stay inside the area.
-    fn dropdown_geometry(&self, menu_index: usize, theme: &Theme) -> (Rect, i32) {
+    /// The panel of the menu at `menu_index`. It stands a little below its heading at full size
+    /// where the area has room. Otherwise it moves left, narrows, its rows tighten (to a line each
+    /// at the least), and it closes the gap under the bar, each only as far as it must for the
+    /// panel and its shadow to stay inside the area. Its top stays at or below the bar's foot, so
+    /// a still click on a heading lands on the heading rather than a row. When rows of a line each
+    /// are too many for the room under the bar, they scroll between arrow strips at the panel's
+    /// top and foot.
+    fn dropdown_geometry(&self, menu_index: usize, theme: &Theme) -> Panel {
         let m = Metrics::of(theme);
         let menu = &self.menus[menu_index];
         let area = self.area.unwrap_or(Rect::new(self.rect.x, self.rect.y, self.rect.w, 1 << 20));
         // How far the shadow reaches past each side of a panel.
         let reach = super::group::floating_reach(&Rect::new(0, 0, 0, 0), theme);
-        let (left, top) = (area.x - reach.x, area.y - reach.y);
-        let (right, bottom) = (area.right() - reach.right(), area.bottom() - reach.bottom());
+        let (left, right) = (area.x - reach.x, area.right() - reach.right());
+        let bottom = area.bottom() - reach.bottom();
 
         let w = self.compute_dropdown_width(menu_index, theme).min(right - left).max(0);
         let anchor = self.top_rects.get(menu_index).unwrap_or(&self.rect);
@@ -517,17 +586,48 @@ impl MenuBar {
             row = ((bottom - below - fixed) / items).clamp(m.line, m.row);
         }
         let h = fixed + items * row;
-        let y = below.min(bottom - h).max(top);
-        (Rect::new(x, y, w, h), row)
+        // The most room a panel under the bar has.
+        let room = bottom - self.rect.bottom();
+        if h <= room {
+            let y = below.min(bottom - h).max(self.rect.bottom());
+            return Panel { rect: Rect::new(x, y, w, h), row, first: 0, last_first: 0, strip: 0 };
+        }
+
+        // Rows of a line each scroll between the strips, the panel filling the room under the
+        // bar. A client too short for even one row still shows one, past its foot.
+        let (row, strip) = (m.line, m.pad_y.max((m.line + 1) / 2));
+        let h = room.max(2 * strip + m.line);
+        let view = h - 2 * strip;
+        // The last item that can be first: the rows from it to the menu's end fit the view.
+        let mut last_first = menu.items.len();
+        let mut used = 0;
+        while last_first > 0 {
+            let item = &menu.items[last_first - 1];
+            used += if item.separator { m.separator } else { row };
+            if used > view { break; }
+            last_first -= 1;
+        }
+        let last_first = last_first.min(menu.items.len().saturating_sub(1));
+        let first = if self.open_index == Some(menu_index) { self.scroll.min(last_first) } else { 0 };
+        Panel { rect: Rect::new(x, self.rect.bottom(), w, h), row, first, last_first, strip }
     }
 
-    /// The rows of the menu at `menu_index` inside its panel, one per item, from
-    /// `dropdown_geometry`'s panel and row height.
-    fn item_rows<'a>(&'a self, menu_index: usize, (dd, row): (Rect, i32), m: Metrics) -> impl Iterator<Item = (usize, &'a MenuItem, Rect)> + 'a {
-        let mut y = dd.y + m.pad_y;
+    /// The rows of the menu at `menu_index` inside its panel `p`, one per item. A row that the
+    /// panel scrolls out of view has no height.
+    fn item_rows<'a>(&'a self, menu_index: usize, p: Panel, m: Metrics) -> impl Iterator<Item = (usize, &'a MenuItem, Rect)> + 'a {
+        let edge = if p.strip > 0 { p.strip } else { m.pad_y };
+        let (top, end) = (p.rect.y + edge, p.rect.bottom() - edge);
+        let (mut y, mut full) = (top, false);
         self.menus[menu_index].items.iter().enumerate().map(move |(i, item)| {
-            let h = if item.separator { m.separator } else { row };
-            let row = Rect::new(dd.x, y, dd.w, h);
+            let h = if item.separator { m.separator } else { p.row };
+            if i < p.first {
+                return (i, item, Rect::new(p.rect.x, top, p.rect.w, 0));
+            }
+            full = full || (p.strip > 0 && y + h > end);
+            if full {
+                return (i, item, Rect::new(p.rect.x, end, p.rect.w, 0));
+            }
+            let row = Rect::new(p.rect.x, y, p.rect.w, h);
             y += h;
             (i, item, row)
         })
@@ -561,7 +661,7 @@ impl MenuBar {
         theme: &Theme,
     ) -> Option<usize> {
         let geometry = self.dropdown_geometry(menu_index, theme);
-        if !geometry.0.contains(px, py) {
+        if !geometry.rect.contains(px, py) {
             return None;
         }
         self.item_rows(menu_index, geometry, Metrics::of(theme))
@@ -590,13 +690,27 @@ impl MenuBar {
     fn draw_dropdown(&self, fb: &mut FrameBuf, menu_idx: usize, theme: &Theme) {
         let m = Metrics::of(theme);
         let geometry = self.dropdown_geometry(menu_idx, theme);
-        let dd = geometry.0;
+        let dd = geometry.rect;
         let menu = &self.menus[menu_idx];
         super::group::draw_floating(fb, &dd, theme);
 
         let th = text::text_height(theme);
         let label_x = dd.x + Self::label_offset(menu, &m);
+        // A scrolling menu's arrows, where rows are hidden that way.
+        if geometry.strip > 0 {
+            let size = (geometry.strip / 3).max(2);
+            let cx = dd.x + dd.w / 2;
+            if geometry.first > 0 {
+                draw_arrow(fb, cx, dd.y + (geometry.strip - size) / 2, size, false, theme.text_secondary);
+            }
+            if geometry.first < geometry.last_first {
+                draw_arrow(fb, cx, dd.bottom() - geometry.strip + (geometry.strip - size) / 2, size, true, theme.text_secondary);
+            }
+        }
         for (i, item, row) in self.item_rows(menu_idx, geometry, m) {
+            if row.h == 0 {
+                continue;
+            }
             if item.separator {
                 let line = theme.border_width;
                 shapes::fill_rect(fb, dd.x + m.pad_x, row.y + (row.h - line) / 2, dd.w - 2 * m.pad_x, line, theme.separator);
@@ -641,6 +755,14 @@ impl MenuBar {
     }
 }
 
+/// A triangle `size` rows tall centred on `cx`, its top row at `y`, pointing down or up.
+fn draw_arrow(fb: &mut FrameBuf, cx: i32, y: i32, size: i32, down: bool, color: libgfx::color::Color) {
+    for k in 0..size {
+        let half = if down { size - 1 - k } else { k };
+        shapes::fill_rect(fb, cx - half, y + k, 2 * half + 1, 1, color);
+    }
+}
+
 /// A highlight with the look's corners, or square in a look without them.
 fn fill_highlight(fb: &mut FrameBuf, r: &Rect, theme: &Theme, color: libgfx::color::Color) {
     if theme.radius > 0 {
@@ -673,7 +795,7 @@ impl super::Widget for MenuBar {
             let menu_key = alloc::format!("{key}/{i}");
             let open = self.open_index == Some(i) && self.is_open();
             let geometry = self.dropdown_geometry(i, theme);
-            let dropdown = geometry.0;
+            let dropdown = geometry.rect;
             let bounds = if open { dropdown } else { self.top_rects[i] };
             let mut n = super::node(&menu_key, Some(key), Role::Menu, &super::name(menu.label), bounds, clip);
             super::flag(&mut n, Flag::Expanded, open);
