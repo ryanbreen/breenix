@@ -178,9 +178,23 @@ mod tests {
     use alloc::vec::Vec;
     use spin::Mutex;
 
-    struct Disk(Arc<Mutex<Vec<u8>>>);
+    /// `stats` keeps a disk's counters until shutdown, and a kernel disk
+    /// lives that long. A fixture disk is freed when its case ends, so an identity
+    /// taken from its address can return for a later case's disk, with the
+    /// earlier case's counts. Each fixture disk is numbered instead, as
+    /// `MemoryDevice` is.
+    struct Disk(Arc<Mutex<Vec<u8>>>, usize);
+
+    impl Disk {
+        fn new(bytes: Arc<Mutex<Vec<u8>>>) -> Box<Self> {
+            use core::sync::atomic::{AtomicUsize, Ordering};
+            static NEXT: AtomicUsize = AtomicUsize::new(0x5054_0000_0000_0000);
+            Box::new(Self(bytes, NEXT.fetch_add(1, Ordering::Relaxed)))
+        }
+    }
 
     impl BlockDevice for Disk {
+        fn identity(&self) -> usize { self.1 }
         fn read_block(&self, block: u64, buf: &mut [u8]) -> Result<(), BlockError> {
             self.read_blocks(block, 1, buf)
         }
@@ -203,9 +217,19 @@ mod tests {
     }
 
     #[test]
+    fn a_later_fixture_disk_starts_with_counters_of_its_own() {
+        for _ in 0..2 {
+            let disk = Disk::new(Arc::new(Mutex::new(vec![0u8; 100 * 512])));
+            let part = Partition::new(disk, 10, 20).unwrap();
+            part.write_blocks(0, 2, &[7u8; 1024]).unwrap();
+            assert_eq!(stats::of(part.extent().disk, 10).unwrap().fields()[4], 1);
+        }
+    }
+
+    #[test]
     fn requests_are_relative_and_stay_inside() {
         let bytes = Arc::new(Mutex::new(vec![0u8; 100 * 512]));
-        let part = Partition::new(Box::new(Disk(bytes.clone())), 10, 20).unwrap();
+        let part = Partition::new(Disk::new(bytes.clone()), 10, 20).unwrap();
         part.write_blocks(0, 2, &[7u8; 1024]).unwrap();
         assert_eq!(bytes.lock()[10 * 512], 7);
         assert_eq!(bytes.lock()[12 * 512], 0);
@@ -214,12 +238,12 @@ mod tests {
         assert_eq!(part.read_blocks(u64::MAX, 1, &mut [0u8; 512]), Err(BlockError::OutOfBounds));
         assert_eq!(part.num_blocks(), 20);
         assert_eq!((part.first(), part.last()), (10, 29));
-        assert!(Partition::new(Box::new(Disk(bytes)), 90, 20).is_err());
+        assert!(Partition::new(Disk::new(bytes), 90, 20).is_err());
     }
 
     #[test]
     fn a_partition_reports_its_place_on_the_disk_and_its_own_transfers() {
-        let disk = Box::new(Disk(Arc::new(Mutex::new(vec![0u8; 100 * 512]))));
+        let disk = Disk::new(Arc::new(Mutex::new(vec![0u8; 100 * 512])));
         let part = Box::new(Partition::new(disk, 10, 20).unwrap());
         let extent = Extent { disk: part.disk.identity(), first: 10, sectors: 20 };
         assert_eq!(part.extent(), extent);

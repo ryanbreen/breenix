@@ -1,9 +1,10 @@
 //! breenfs-check's exit and output contract (docs/fs/breenfs-format.md section 5), on images
 //! built here by hand from the format document's tables. Only the shared CRC-32C is used.
 
+use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::os::unix::fs::FileExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use breenfs::crc32c::checksum;
@@ -18,6 +19,40 @@ const FIRST_FREE: u64 = 28;
 const ROOT_OBJECT: u64 = 0xFFFF_FFFF_FFFF_FF10;
 const FREE_OBJECT: u64 = 0xFFFF_FFFF_FFFF_FF20;
 const DIRHASH_KEY: &[u8; 16] = b"0123456789abcdef";
+
+/// A file of this run's in the temporary directory, where the other breenfs test files make their
+/// scratch files too: the checkout, and Cargo's target directory in it, may be read-only. The file
+/// is removed when this is dropped.
+struct Scratch(PathBuf);
+
+impl std::ops::Deref for Scratch {
+    type Target = PathBuf;
+    fn deref(&self) -> &PathBuf {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for Scratch {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl AsRef<OsStr> for Scratch {
+    fn as_ref(&self) -> &OsStr {
+        self.0.as_os_str()
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+fn scratch(name: &str) -> Scratch {
+    Scratch(std::env::temp_dir().join(format!("breenfs-check-{}-{name}", std::process::id())))
+}
 
 fn put(buf: &mut [u8], off: usize, bytes: &[u8]) {
     buf[off..off + bytes.len()].copy_from_slice(bytes);
@@ -133,13 +168,13 @@ impl Spec {
 /// Generation 1 of a fresh filesystem: a SPACE leaf at block 20 and the default root's FS
 /// leaf (inode 2 only) at block 24, and superblock 1 in slot 1 of rings A and B. The six
 /// other slots are left as the sparse file's unwritten bytes.
-fn clean_image(name: &str) -> PathBuf {
+fn clean_image(name: &str) -> Scratch {
     image(name, Spec::fresh())
 }
 
 /// The fresh layout with `spec`'s FS items, FREE extents and next_inode.
-fn image(name: &str, spec: Spec) -> PathBuf {
-    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("check-{name}.img"));
+fn image(name: &str, spec: Spec) -> Scratch {
+    let path = scratch(&format!("{name}.img"));
     let _ = fs::remove_file(&path);
     let file = File::create(&path).expect("create image");
     file.set_len(TOTAL * BLOCK as u64).expect("size image");
@@ -227,7 +262,7 @@ fn journal_policy_checker_skips_bad_bounds_and_missing_exact_ref() {
 
 #[test]
 fn no_valid_slot_exits_8() {
-    let zero = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("check-zero.img");
+    let zero = scratch("zero.img");
     File::create(&zero).unwrap().set_len(TOTAL * BLOCK as u64).unwrap();
     assert_eq!(check(&zero).0, 8, "an image with every slot zero");
 
@@ -236,7 +271,7 @@ fn no_valid_slot_exits_8() {
     flip(&torn, (TOTAL - 3) * BLOCK as u64 + 8);
     assert_eq!(check(&torn).0, 8, "both copies of the only generation fail their CRC");
 
-    let missing = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("check-does-not-exist.img");
+    let missing = scratch("does-not-exist.img");
     assert_eq!(check(&missing).0, 8, "an unreadable file");
 }
 
