@@ -6,21 +6,22 @@
 //! ```text
 //! ProgressBar::new(rect).title("Copying 3 items").detail("1.2 MB of 4 MB").cancellable(true)
 //! bar.set(Progress::Fraction(0.3))          // clamped to 0..=1; NaN is 0
-//! bar.set(Progress::Unknown); bar.step()    // the block moves only on `step`, never by itself
+//! bar.set(Progress::Unknown); bar.step()    // the block moves only when the app calls `step`
 //! bar.set(Progress::Segments(vec![(0.5, pass), (0.1, fail)]))  // fractions of the whole track
-//! bar.set_title(..) / set_detail(..)        // owned text; `None` hides the line
-//! bar.update(&InputState) -> ProgressEvent  // None or Cancel
+//! bar.set_title(..) / set_detail(..)        // owned text; leaving one out hides its line
+//! bar.update(&InputState) -> ProgressEvent  // Cancel when it is chosen
 //! bar.key(&KeyInput) -> ProgressEvent       // Space or Return press Cancel while it is focused
 //! bar.reset()                               // Cancel is live again
 //! bar.height()                              // the height its lines take
 //! ```
 //!
 //! Layout, top to bottom inside `rect`: the title (body type), the track (`TRACK` units tall,
-//! rounded, accent fill) with Cancel at its right, and the detail line (secondary type). The
+//! rounded, accent fill) with Cancel at its right centred on it, and the detail line (secondary
+//! type); `height()` is how much of `rect` that takes. The
 //! layout follows the active look (`Theme::active`); `draw`'s theme gives the colours and type.
 //! Cancel acts on a release inside it after a press inside it, or on Space or Return while
 //! focused. It reports `Cancel` once and then shows disabled until `reset`. Only Cancel takes
-//! the keyboard focus. Nothing animates: the app redraws when it changes the progress.
+//! the keyboard focus. The bar does not animate: the app redraws when it changes the progress.
 //!
 //! Tree: a `progressbar` named by the title, value `{fraction, detail}` (`fraction` is null for
 //! an unknown total and the segments' sum otherwise), and Cancel as a child `button`.
@@ -74,6 +75,9 @@ pub struct ProgressBar {
     cancel: Button,
     track: Rect,
     detail_y: i32,
+    /// The widest the title and detail are drawn, and the bottom of the bar's lines or Cancel.
+    text_w: i32,
+    bottom: i32,
 }
 
 /// A fraction made safe to draw: NaN is 0, and the result is within 0..=1.
@@ -114,6 +118,8 @@ impl ProgressBar {
             cancel: Button::new(Rect::new(0, 0, 0, 0), b"Cancel"),
             track: rect,
             detail_y: rect.y,
+            text_w: rect.w,
+            bottom: rect.y,
         };
         bar.relayout();
         bar
@@ -131,7 +137,11 @@ impl ProgressBar {
         self.title = title;
         if moved { self.relayout(); }
     }
-    pub fn set_detail(&mut self, detail: Option<String>) { self.detail = detail; }
+    pub fn set_detail(&mut self, detail: Option<String>) {
+        let moved = detail.is_some() != self.detail.is_some();
+        self.detail = detail;
+        if moved { self.relayout(); }
+    }
     pub fn set(&mut self, progress: Progress) { self.progress = progress; }
     pub fn progress(&self) -> &Progress { &self.progress }
     /// Move the unknown total's block one step.
@@ -148,7 +158,7 @@ impl ProgressBar {
         self.enabled = enabled;
         self.sync();
     }
-    /// Only Cancel takes the focus; a bar without a live Cancel shows none.
+    /// Only Cancel takes the focus; a bar without a live Cancel shows no focus.
     pub fn set_focused(&mut self, focused: bool) {
         self.focused = focused;
         self.sync();
@@ -162,7 +172,7 @@ impl ProgressBar {
         self.sync();
     }
 
-    /// The done fraction the tree reports: `None` for an unknown total.
+    /// The done fraction the tree reports, absent for an unknown total.
     pub fn fraction(&self) -> Option<f32> {
         match &self.progress {
             Progress::Fraction(f) => Some(clamp01(*f)),
@@ -172,33 +182,32 @@ impl ProgressBar {
     }
 
     fn title_h(theme: &Theme) -> i32 { text::text_height(theme) + theme.space.m }
-    fn detail_h(theme: &Theme) -> i32 { theme.space.s + text::text_height(theme) }
-    fn row_h(&self, theme: &Theme) -> i32 { if self.cancellable { theme.control_height } else { TRACK } }
 
-    /// The height the bar's lines take: title, track (or Cancel), and detail.
-    pub fn height(&self) -> i32 {
-        let theme = Theme::active();
-        self.row_h(theme)
-            + if self.title.is_some() { Self::title_h(theme) } else { 0 }
-            + if self.detail.is_some() { Self::detail_h(theme) } else { 0 }
-    }
+    /// The height the bar takes: its lines, or Cancel where that reaches further.
+    pub fn height(&self) -> i32 { self.bottom - self.rect.y }
 
     /// The track's rectangle.
     pub fn track(&self) -> Rect { self.track }
 
     fn relayout(&mut self) {
         let theme = Theme::active();
-        let row_y = self.rect.y + if self.title.is_some() { Self::title_h(theme) } else { 0 };
+        let title = if self.title.is_some() { Self::title_h(theme) } else { 0 };
+        // Cancel is centred on the track and may reach into the title's and detail's rows,
+        // whose text stops where the track does.
+        let above = if self.cancellable { (theme.control_height - TRACK) / 2 } else { 0 };
+        let track_y = self.rect.y + title.max(above);
         let (cancel, gap) = if self.cancellable {
             let w = (text::text_width(b"Cancel", theme) + 2 * theme.space.l).max(72).min(self.rect.w.max(0));
-            (Rect::new(self.rect.right() - w, row_y, w, theme.control_height), theme.space.m)
+            (Rect::new(self.rect.right() - w, track_y - above, w, theme.control_height), theme.space.l)
         } else {
-            (Rect::new(self.rect.right(), row_y, 0, 0), 0)
+            (Rect::new(self.rect.right(), track_y, 0, 0), 0)
         };
         self.cancel.rect = cancel;
-        let row_h = self.row_h(theme);
-        self.track = Rect::new(self.rect.x, row_y + (row_h - TRACK) / 2, (cancel.x - gap - self.rect.x).max(0), TRACK);
-        self.detail_y = row_y + row_h + theme.space.s;
+        self.track = Rect::new(self.rect.x, track_y, (cancel.x - gap - self.rect.x).max(0), TRACK);
+        self.text_w = if self.cancellable { self.track.w } else { self.rect.w };
+        self.detail_y = self.track.bottom() + theme.space.m;
+        let lines = if self.detail.is_some() { self.detail_y + text::text_height(theme) } else { self.track.bottom() };
+        self.bottom = lines.max(cancel.bottom());
         self.sync();
     }
 
@@ -257,7 +266,7 @@ impl ProgressBar {
     pub fn draw(&self, fb: &mut FrameBuf, theme: &Theme) {
         let track = self.track;
         if let Some(title) = &self.title {
-            let line = fit(title, self.rect.w, theme.text.body, theme);
+            let line = fit(title, self.text_w, theme.text.body, theme);
             let color = if self.enabled { theme.text_primary } else { theme.text_secondary };
             text::draw_text_at(fb, line.as_bytes(), self.rect.x, self.rect.y, theme.text.body, color, theme);
         }
@@ -279,7 +288,7 @@ impl ProgressBar {
             self.cancel.draw(fb, theme);
         }
         if let Some(detail) = &self.detail {
-            let line = fit(detail, self.rect.w, theme.text.small, theme);
+            let line = fit(detail, self.text_w, theme.text.small, theme);
             text::draw_text_at(fb, line.as_bytes(), self.rect.x, self.detail_y, theme.text.small, theme.text_secondary, theme);
         }
     }

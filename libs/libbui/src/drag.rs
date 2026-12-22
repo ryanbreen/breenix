@@ -13,6 +13,7 @@
 //! draw_drag_label(fb, at, &DragLabel { name, count, copying }, theme) // the floating label by the pointer
 //! draw_drop_target(fb, rect, theme)           // the accent outline on the target under it
 //! drag_label_node(key, parent, at, &label, surface, theme) // the label as a `status` node
+//! // claim-lint:ok: these are the variants' names; libs/libbui/tests/drag.rs checks the events.
 //! ```
 //!
 //! A drag starts once the pointer has moved `THRESHOLD` logical units from the press, so a
@@ -20,7 +21,8 @@
 //! A release inside the window drops; a release outside it cancels. bwm keeps sending moves to
 //! the window the press began in, even outside it, so `window` (`Rect::new(0, 0, w, h)` in
 //! the window's logical units) is how a release outside is known. `Cancelled` and `Dropped`
-//! each come once; after either the drag is idle until the next `arm`.
+//! each come once; after either the drag is idle until the next `arm`. claim-lint:ok:
+//! libs/libbui/tests/drag.rs checks the click, Escape, and the release outside.
 //!
 //! The app decides what accepts a drop, whether it is a copy (for example while Option is
 //! held), and how the target reports itself (its node's `hovered` flag). Moves between windows
@@ -55,7 +57,7 @@ pub enum DragEvent<T> {
     Moved((i32, i32)),
     /// Released inside the window: the app applies the drop at `at`.
     Dropped { payload: T, at: (i32, i32) },
-    /// Released outside the window, or cancelled: nothing changes.
+    /// Released outside the window, or cancelled: the app leaves its items as they were.
     Cancelled,
 }
 
@@ -92,8 +94,8 @@ impl<T> Drag<T> {
         match &self.state { State::Armed { payload, .. } | State::Dragging { payload, .. } => Some(payload), State::Idle => None }
     }
 
-    /// Drop the drag without applying it: `Cancelled` if one was under way, otherwise `None`
-    /// (an armed press is simply forgotten).
+    /// Drop the drag without applying it: `Cancelled` if one was under way; an armed press is
+    /// forgotten and reports no event.
     pub fn cancel(&mut self) -> DragEvent<T> {
         match core::mem::take(&mut self.state) {
             State::Dragging { .. } => DragEvent::Cancelled,

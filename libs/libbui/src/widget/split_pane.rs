@@ -6,7 +6,7 @@
 //! let mut split = SplitPane::new(rect, first_width, min_first, min_second);
 //! split.set_rect(rect)                    // the window resized; the chosen width comes back where it fits
 //! split.first() / split.second()          // the panes' rectangles, for the app to lay out and draw
-//! split.update(&InputState) -> SplitEvent // None or Resized(first width); call before the panes
+//! split.update(&InputState) -> SplitEvent // Resized(first width) when it moved; call before the panes
 //! split.is_dragging()                     // while true the pointer is the divider's, not the panes'
 //! split.key(&KeyInput) -> SplitEvent      // when focused: Left/Right move 16 units, Home/End go to the limits
 //! split.draw(fb, theme)                   // the divider only; the app draws the panes
