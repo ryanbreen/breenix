@@ -40,8 +40,14 @@ pub fn drain_scene(fd: i32) {
     let _ = libbreenix::io::read(libbreenix::types::Fd::from_raw(fd as u64), &mut changes);
 }
 
-/// The registered windows into `out`, which is cleared first.
+unsafe extern "C" {
+    fn geteuid() -> u32;
+}
+
+/// The registered windows bwm shows (`viewer::shown`) into `out`, which is cleared first.
 pub fn list_windows(out: &mut Vec<WindowInfo>) -> Result<(), Error> {
+    // SAFETY: geteuid has no preconditions.
+    let viewer = unsafe { geteuid() };
     out.clear();
     let mut infos = vec![abi::WinInfo::ZERO; 32];
     loop {
@@ -52,7 +58,7 @@ pub fn list_windows(out: &mut Vec<WindowInfo>) -> Result<(), Error> {
         }
         infos = vec![abi::WinInfo::ZERO; total + 8];
     }
-    out.extend(infos.iter().filter(|i| i.id != 0).map(|i| WindowInfo {
+    out.extend(infos.iter().filter(|i| i.id != 0 && super::viewer::shown(viewer, i.owner_uid)).map(|i| WindowInfo {
         id: i.id,
         owner_pid: i.owner,
         width: i.width,

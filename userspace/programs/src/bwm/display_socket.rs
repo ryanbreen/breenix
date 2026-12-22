@@ -12,11 +12,34 @@ unsafe extern "C" {
     fn getsockopt(fd: i32, level: i32, name: i32, value: *mut u8, length: *mut u32) -> i32;
     fn geteuid() -> u32;
 }
+/// `/run/bwm` as `viewer::runtime_plan` decides: root's bwm makes it (0755); a
+/// session's bwm uses the directory bdm made for its account and refuses any other.
+pub fn runtime_dir() -> io::Result<()> {
+    use super::viewer::{runtime_plan, Found, Plan};
+    use std::os::unix::fs::MetadataExt;
+    let found = match std::fs::symlink_metadata(DIR) {
+        Ok(meta) if meta.file_type().is_dir() => Found::Directory { owner: meta.uid() },
+        Ok(_) => Found::Other,
+        Err(e) if e.kind() == ErrorKind::NotFound => Found::Missing,
+        Err(e) => return Err(e),
+    };
+    // SAFETY: geteuid has no preconditions.
+    match runtime_plan(unsafe { geteuid() }, found) {
+        Plan::Create => {
+            match std::fs::create_dir(DIR) { Ok(()) => (), Err(e) if e.kind() == ErrorKind::AlreadyExists => (), Err(e) => return Err(e) }
+            std::fs::set_permissions(DIR, std::fs::Permissions::from_mode(0o755))
+        }
+        Plan::Use => Ok(()),
+        Plan::Refuse(why) => Err(io::Error::new(ErrorKind::PermissionDenied, why)),
+    }
+}
+
+const DIR: &str = "/run/bwm";
 struct Client { stream: UnixStream, input: Vec<u8>, output: Vec<u8>, written: usize, deadline: u64 }
 pub struct Server { listener: UnixListener, clients: Vec<Client> }
 impl Server {
     pub fn open() -> io::Result<Self> {
-        match std::fs::create_dir("/run/bwm") { Ok(()) => (), Err(e) if e.kind() == ErrorKind::AlreadyExists => (), Err(e) => return Err(e) }
+        runtime_dir()?;
         match std::fs::remove_file(PATH) { Ok(()) => (), Err(e) if e.kind() == ErrorKind::NotFound => (), Err(e) => return Err(e) }
         let listener = UnixListener::bind(PATH)?;
         std::fs::set_permissions(PATH, std::fs::Permissions::from_mode(0o666))?;

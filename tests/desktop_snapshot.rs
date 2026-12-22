@@ -47,7 +47,7 @@ impl Sizes {
         let bar = self.bar;
         let bars = Bars { taskbar: [0, 0, SCREEN[0], bar], clock, clock_bounds: [300, 0, 90, bar - 1],
             appbar: [0, SCREEN[1] - bar, SCREEN[0], bar],
-            buttons: vec![(1, [4, SCREEN[1] - bar + 2, 50, 14]), (2, [60, SCREEN[1] - bar + 2, 50, 14])] };
+            buttons: vec![(1, [4, SCREEN[1] - bar + 2, 50, 14]), (2, [60, SCREEN[1] - bar + 2, 50, 14])], menu: None };
         desktop_tree::build(stack, [self.window(1, "Lower", [30, 40]), self.window(2, "Upper", upper)],
             &bars, Some(("arrow", [380, 60, 12, 18])), SCREEN, 5)
     }

@@ -343,6 +343,94 @@ pub(super) fn draw_taskbar(fb: &mut Surface, clock_text: &[u8], ui_font: &mut Op
             draw_text_at(fb, clock_text, clock_x, label_y, text_color, None);
         }
     }
+    if MENU.load(Ordering::Relaxed) == MENU_OPEN {
+        let pen = menu_geometry(ui_font).2;
+        let color = rgb(look().accent);
+        match ui_font.as_mut() {
+            Some(font) => {
+                let clip = fb.clip();
+                draw_runs(fb, font, &[ttf_font::TextRun { bytes: LOG_OUT, x: pen, y: label_y, size, fg: color, clip }]);
+            }
+            None => draw_text_at(fb, LOG_OUT, pen, label_y, color, None),
+        }
+    }
+}
+
+// ─── Session menu ───────────────────────────────────────────────────────────
+//
+// In a desktop session (`BREENIX_SESSION=desktop`) the taskbar's name opens a menu, drawn
+// in the bar after the name, whose one item logs out. Outside a session the name is a
+// label, as before sessions.
+
+use std::sync::atomic::{AtomicU8, Ordering};
+
+const MENU_NONE: u8 = 0;
+const MENU_CLOSED: u8 = 1;
+const MENU_OPEN: u8 = 2;
+static MENU: AtomicU8 = AtomicU8::new(MENU_NONE);
+const LOG_OUT: &[u8] = b"Log out";
+
+/// Give the name its menu: bwm calls this once at start in a desktop session.
+pub(super) fn enable_session_menu() {
+    MENU.store(MENU_CLOSED, Ordering::Relaxed);
+}
+
+/// The name's and the Log out item's rectangles (`[x0, y0, x1, y1]`, the bar's rows above
+/// its edge line, the columns of their ink) and the pen where the item's text starts.
+fn menu_geometry(ui_font: &mut Option<CachedFont>) -> ([i32; 4], [i32; 4], i32) {
+    let size = text_size(look().label_size);
+    let edge = px(look().taskbar_height - look().bar_line) as i32;
+    let inset = pxi(look().bar_inset);
+    let (n0, n1) = ink(look::NAME, size, ui_font);
+    let name_pen = inset - n0;
+    let name = [name_pen + n0, 0, name_pen + n1, edge];
+    let (l0, l1) = ink(LOG_OUT, size, ui_font);
+    let pen = name[2] + 2 * inset - l0;
+    (name, [pen + l0, 0, pen + l1, edge], pen)
+}
+
+/// What a click on the taskbar did.
+pub(super) enum BarClick {
+    Nothing,
+    /// The menu opened or closed: the bar needs drawing again.
+    Menu,
+    LogOut,
+}
+
+/// A press at `(x, y)` on the taskbar.
+pub(super) fn taskbar_click(x: i32, y: i32, ui_font: &mut Option<CachedFont>) -> BarClick {
+    let state = MENU.load(Ordering::Relaxed);
+    if state == MENU_NONE {
+        return BarClick::Nothing;
+    }
+    let (name, item, _) = menu_geometry(ui_font);
+    let inside = |[x0, y0, x1, y1]: [i32; 4]| x >= x0 && x < x1 && y >= y0 && y < y1;
+    if inside(name) {
+        MENU.store(if state == MENU_OPEN { MENU_CLOSED } else { MENU_OPEN }, Ordering::Relaxed);
+        return BarClick::Menu;
+    }
+    if state != MENU_OPEN {
+        return BarClick::Nothing;
+    }
+    MENU.store(MENU_CLOSED, Ordering::Relaxed);
+    if inside(item) { BarClick::LogOut } else { BarClick::Menu }
+}
+
+/// Close the menu for a press elsewhere; whether it was open.
+pub(super) fn close_menu() -> bool {
+    MENU.compare_exchange(MENU_OPEN, MENU_CLOSED, Ordering::Relaxed, Ordering::Relaxed).is_ok()
+}
+
+fn menu_bounds(ui_font: &mut Option<CachedFont>) -> Option<desktop_tree::Menu> {
+    let state = MENU.load(Ordering::Relaxed);
+    if state == MENU_NONE {
+        return None;
+    }
+    let (name, item, _) = menu_geometry(ui_font);
+    Some(desktop_tree::Menu {
+        name: desktop_publish::bounds(name),
+        log_out: (state == MENU_OPEN).then(|| desktop_publish::bounds(item)),
+    })
 }
 
 pub(super) fn redraw_clock(fb: &mut Surface, text: &[u8], font: &mut Option<CachedFont>) {
@@ -429,6 +517,7 @@ pub(super) fn desktop_bars<'a>(windows: &[Window], clock_text: &'a [u8], ui_font
         appbar: bar(ui.layout.appbar),
         buttons: appbar_buttons(windows, [ui.mode.width as i32, ui.mode.height as i32], ui_font).into_iter()
             .map(|(i, button)| (windows[i].window_id, desktop_publish::bounds(button))).collect(),
+        menu: menu_bounds(ui_font),
     }
 }
 
