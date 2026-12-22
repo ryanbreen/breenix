@@ -1,0 +1,9 @@
+run	macos-unsupported	host lacks the facility
+run	freebsd-unsupported	host lacks the facility
+run-long	macos-unsupported	host lacks the facility
+run-long	freebsd-unsupported	host lacks the facility
+run-zero	macos-unsupported	host lacks the facility
+run-zero	freebsd-unsupported	host lacks the facility
+out-of-range	macos-unsupported	host lacks the facility
+out-of-range	freebsd-unsupported	host lacks the facility
+lower	unsupported	privileged

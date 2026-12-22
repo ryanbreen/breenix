@@ -1,0 +1,46 @@
+.TH PIPESZ 1 "December 2026" Breenix "User Commands"
+.SH NAME
+pipesz \- set or report pipe buffer sizes
+.SH SYNOPSIS
+.B pipesz [OPTION]... [\-\-set SIZE] [\-\-] [COMMAND [ARGUMENT]...]
+.br
+.B pipesz [OPTION]... \-\-get
+.SH DESCRIPTION
+Set the buffer of each named pipe or FIFO to at least SIZE bytes, then
+run COMMAND if one is given. With \-\-get, print each buffer's size and
+the bytes waiting in it instead. Without \-\-file or \-\-fd, \-\-get reads
+standard input and a set changes standard output.
+.SH OPTIONS
+.TP
+.B \-g, \-\-get
+Print the name, size, and unread bytes of each buffer, separated by
+tabs.
+.TP
+.B \-s, \-\-set SIZE
+The size to set. K, M, and G (or KiB, MiB, and GiB) count 1024s; KB,
+MB, and GB count 1000s. The default is the limit in
+/proc/sys/fs/pipe-max-size. The kernel rounds the size up.
+.TP
+.B \-f, \-\-file PATH; \-n, \-\-fd NUMBER
+Act on a FIFO or pipe by path or by descriptor. Both repeat.
+.TP
+.B \-i, \-\-stdin; \-o, \-\-stdout; \-e, \-\-stderr
+Act on descriptor 0, 1, or 2.
+.TP
+.B \-c, \-\-check
+Stop at the first failure, without running COMMAND.
+.TP
+.B \-q, \-\-quiet
+Do not warn about failures that do not stop pipesz.
+.TP
+.B \-v, \-\-verbose
+With \-\-get, print a header line; otherwise report each size set.
+.SH LIMITS
+Breenix allows at most 1 MiB without privilege, and refuses to shrink a
+buffer below the bytes it holds.
+.SH EXAMPLE
+.EX
+producer | pipesz \-s 1M \-\- consumer
+.EE
+.SH SEE ALSO
+pipe(7), fcntl(2)

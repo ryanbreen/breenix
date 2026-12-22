@@ -1,0 +1,3 @@
+immutable	macos-unsupported	host lacks the facility
+quiet	macos-unsupported	host lacks the facility
+no-atime	macos-unsupported	host lacks the facility

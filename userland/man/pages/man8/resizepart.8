@@ -1,0 +1,29 @@
+.TH RESIZEPART 8 "December 2026" "Wonderland" "System Administration"
+.SH NAME
+resizepart \- tell the kernel a partition's new length
+.SH SYNOPSIS
+.B resizepart DISK NUMBER LENGTH
+.SH DESCRIPTION
+Tell the kernel that partition NUMBER of DISK is now LENGTH sectors long,
+in 512-byte sectors. Its start stays where the disk's partition table
+puts it, so the partition must be on DISK's table. The disk is not
+written: change the table first, with a partitioning tool, and then
+tell the kernel.
+.SH OPTIONS
+.TP
+.B \-h, \-\-help
+Show a summary of usage and exit.
+.TP
+.B \-V, \-\-version
+Show the version and exit.
+.SH EXIT STATUS
+0 on success, 1 on failure.
+.SH HOSTS
+Linux and Breenix serve BLKPG on a whole disk with root; Breenix
+refuses a change that would move the start. macOS and FreeBSD have no
+BLKPG.
+.SH BUGS
+GPT is read only with 512-byte sectors, so on a disk with 4096-byte
+logical sectors a GPT partition is not found and nothing is changed.
+.SH SEE ALSO
+addpart(8), delpart(8), partx(8)

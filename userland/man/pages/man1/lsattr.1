@@ -1,0 +1,44 @@
+.TH LSATTR 1 "December 2026" "Wonderland" "User Commands"
+.SH NAME
+lsattr \- list files' inode flags
+.SH SYNOPSIS
+.B lsattr [\-RVadlpv] [FILE ...]
+.SH DESCRIPTION
+Print each FILE's inode flags, one line per file: a column of letters,
+a dash for each flag that is clear, then the name. A directory operand
+lists the files in it unless \-d is given. Without operands, list the
+current directory. The letters are those chattr(1) sets.
+.SH OPTIONS
+.TP
+.B \-R
+List the contents of directories recursively.
+.TP
+.B \-V
+Print the version on standard error before listing.
+.TP
+.B \-a
+Include entries whose names start with a dot.
+.TP
+.B \-d
+List a directory operand itself, not its contents.
+.TP
+.B \-l
+Print the flags' long names, separated by commas.
+.TP
+.B \-p
+Print each file's project number first.
+.TP
+.B \-v
+Print each file's version (generation) number first.
+.SH EXIT STATUS
+0 when every file was listed, 1 when any could not be.
+.SH HOSTS
+On macOS and FreeBSD the flags come from the file's st_flags, which
+keep three of them: no dump (d), immutable (i), and append only (a).
+There is no project number, so \-p fails.
+.PP
+Breenix serves the flags and keeps i, a, and d. It does not yet serve
+version or project numbers, so \-v and \-p report what the kernel
+answers.
+.SH SEE ALSO
+chattr(1), ioctl_iflags(2)

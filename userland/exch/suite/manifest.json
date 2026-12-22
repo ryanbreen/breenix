@@ -1,0 +1,16 @@
+{
+  "format": 1,
+  "program": "exch",
+  "binary": "exch",
+  "cases": [
+    {"id":"swap","argv":["a","b"],"source":"gnu","fixture":"pair","tree":["a","b"]},
+    {"id":"file-and-directory","argv":["a","d"],"source":"gnu","fixture":"pair","tree":["a","a/inside","d"]},
+    {"id":"same","argv":["a","a"],"source":"gnu","fixture":"pair","tree":["a"]},
+    {"id":"missing-new","argv":["a","missing"],"source":"gnu","fixture":"pair","tree":["a"]},
+    {"id":"missing-old","argv":["missing","a"],"source":"gnu","fixture":"pair","tree":["a"]},
+    {"id":"one","argv":["a"],"source":"gnu","fixture":"pair"},
+    {"id":"none","argv":[],"source":"gnu"},
+    {"id":"three","argv":["a","b","d"],"source":"gnu","fixture":"pair"},
+    {"id":"bad-option","argv":["--bogus","a","b"],"source":"gnu","fixture":"pair"}
+  ]
+}

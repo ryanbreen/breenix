@@ -1,0 +1,2 @@
+{prog}: -b needs a blocksize option, assuming 1024-byte blocks.
+f: FIBMAP requires root privileges

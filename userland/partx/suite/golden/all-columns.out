@@ -1,0 +1,4 @@
+NR START  END SECTORS SIZE NAME UUID                                 TYPE FLAGS SCHEME
+ 1    64 1087    1024 512K      0badcafe-01                          0x83 0x80  dos
+ 2  1088 1599     512 256K      0badcafe-02                           0x7 0x0   dos
+ 3  1600 2047     448 224K      0badcafe-03                          0x82 0x0   dos

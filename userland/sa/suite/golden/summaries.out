@@ -1,0 +1,8 @@
+      24      51.98re       1.97cp        14avio      3586k
+       7       3.72re       1.22cp        10avio      9786k   cc
+       5       2.20re       0.62cp        12avio      1860k   ***other*
+       2      45.83re       0.10cp       100avio      2125k   vi
+       3       0.15re       0.02cp         0avio       500k   awk
+       3       0.07re       0.01cp         1avio       517k   sh*
+       2       0.00re       0.00cp         0avio       325k   ls
+       2       0.00re       0.00cp         0avio       162k   true
