@@ -39,6 +39,23 @@ pub fn is_broadcast_addr(addr: [u8; 4]) -> bool {
 pub fn ip_output(_: [u8; 4], _: [u8; 4], _: u8, _: u8, _: &[u8]) -> Result<(), TxError> {
     unreachable!("wire tests never transmit")
 }
+pub fn ip_output_as(_: [u8; 4], _: [u8; 4], _: u8, _: u8, _: &[u8], _: u8) -> Result<(), TxError> {
+    unreachable!("wire tests never transmit")
+}
+pub fn is_local_addr(addr: [u8; 4]) -> bool {
+    is_local_addr_in(&config(), addr)
+}
+// The path MTU table is net-host-tests' (pmtu.rs); these wire tests keep the
+// report's own next-hop MTU.
+pub(crate) fn learn_path_mtu(_: [u8; 4], _: u16, _: u16) -> Option<u16> {
+    None
+}
+pub(crate) fn lower_path_mtu(_: [u8; 4], _: u16) -> Option<u16> {
+    None
+}
+fn learned_path_mtu(_: [u8; 4]) -> Option<u16> {
+    None
+}
 pub mod tcp {
     use crate::icmp::TcpMtuQuote;
     use std::cell::Cell;
@@ -51,8 +68,10 @@ pub mod tcp {
         unreachable!("wire tests never deliver TCP")
     }
 
-    pub(crate) fn handle_path_mtu(quote: TcpMtuQuote) {
+    /// Records the report; no connection here accepts it.
+    pub(crate) fn handle_path_mtu(quote: TcpMtuQuote) -> bool {
         MTU_QUOTE.set(Some(quote));
+        false
     }
 }
 pub mod udp {

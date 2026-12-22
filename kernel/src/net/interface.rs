@@ -7,7 +7,8 @@
 //! container and recorded in `tools/net-host-tests/src/interface_checks.rs`.
 
 use crate::syscall::errno::{
-    EADDRNOTAVAIL, EEXIST, EINVAL, ENETDOWN, ENETUNREACH, ENOBUFS, ENODEV, EOPNOTSUPP, ESRCH,
+    EADDRNOTAVAIL, EBUSY, EEXIST, EINVAL, ENETDOWN, ENETUNREACH, ENOBUFS, ENODEV, ENOENT, EOPNOTSUPP,
+    ESRCH,
 };
 
 /// netdevice(7): the size of `ifr_name`, its terminating NUL included.
@@ -17,6 +18,10 @@ pub type Name = [u8; IFNAMSIZ];
 /// `lo`, `eth0`'s own address, and six more.
 pub const MAX_ADDRESSES: usize = 8;
 pub const MAX_ROUTES: usize = 16;
+/// Link-layer multicast addresses `eth0` keeps; SIOCADDMULTI past them is ENOBUFS.
+pub const MAX_MULTICAST: usize = 16;
+/// `eth0`'s link-layer multicast list.
+pub type MulticastList = List<[u8; 6], MAX_MULTICAST>;
 /// Route slots that routes added by hand and aliases leave free, for the route
 /// to the network of `eth0`'s own address and a DHCP lease's default route.
 const LEASE_ROUTES: usize = 2;
@@ -51,14 +56,15 @@ pub enum Link {
 impl Link {
     pub const ALL: [Link; 2] = [Link::Loopback, Link::Ethernet];
 
-    pub const fn name(self) -> &'static str {
+    /// The name the interface has at boot. SIOCSIFNAME changes it (`Names`).
+    pub const fn default_name(self) -> &'static str {
         match self {
             Link::Loopback => "lo",
             Link::Ethernet => "eth0",
         }
     }
 
-    /// netdevice(7)'s interface index.
+    /// netdevice(7)'s interface index, which a rename keeps.
     pub const fn index(self) -> i32 {
         match self {
             Link::Loopback => 1,
@@ -70,15 +76,63 @@ impl Link {
         Link::ALL.into_iter().find(|link| link.index() == index)
     }
 
+    const fn slot(self) -> usize {
+        self.index() as usize - 1
+    }
+}
+
+/// The interfaces' names, indexed by `Link`. They start as `Link::default_name`
+/// gives them at each boot; SIOCSIFNAME changes one (netdevice(7)).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Names([Name; 2]);
+
+impl Names {
+    pub const DEFAULT: Names =
+        Names([name(Link::Loopback.default_name()), name(Link::Ethernet.default_name())]);
+
+    pub fn get(&self, link: Link) -> &Name {
+        &self.0[link.slot()]
+    }
+
+    /// The name as text; a byte that is not UTF-8 shows as `?`.
+    pub fn text(&self, link: Link) -> &str {
+        core::str::from_utf8(text(self.get(link))).unwrap_or("?")
+    }
+
     /// The interface `name` names, by itself or through a label such as
     /// `eth0:1`. ENODEV for any other name.
-    pub fn of(name: &Name) -> Result<Link, i32> {
+    pub fn of(&self, name: &Name) -> Result<Link, i32> {
         let base = text(name).split(|&byte| byte == b':').next().unwrap_or(&[]);
         Link::ALL
             .into_iter()
-            .find(|link| link.name().as_bytes() == base)
+            .find(|link| text(self.get(*link)) == base)
             .ok_or(ENODEV)
     }
+
+    /// The interface `name` names by itself, not through a label.
+    pub fn exactly(&self, name: &Name) -> Result<Link, i32> {
+        Link::ALL
+            .into_iter()
+            .find(|link| text(self.get(*link)) == text(name))
+            .ok_or(ENODEV)
+    }
+
+    /// The interface whose name is `bytes`, as SO_BINDTODEVICE gives one.
+    pub fn named(&self, bytes: &[u8]) -> Option<Link> {
+        Link::ALL.into_iter().find(|link| text(self.get(*link)) == bytes)
+    }
+}
+
+/// Whether `new`, an `ifr_newname` field, may name an interface. As Linux
+/// answered (`interface_checks.rs`): not empty, `.`, or `..`, and without `/`,
+/// `:`, or white space, which would make it a path or a label. A field with
+/// no NUL holds no name. `%`, which Linux expands to a number, is refused
+/// here, where no code expands it.
+fn valid_name(new: &Name) -> bool {
+    let name = text(new);
+    new.contains(&0)
+        && !matches!(name, b"" | b"." | b"..")
+        && !name.iter().any(|&byte| matches!(byte, b'/' | b':' | b'%') || byte.is_ascii_whitespace())
 }
 
 /// `text` as an interface name field: NUL-padded, its last byte a NUL.
@@ -174,9 +228,10 @@ impl Address {
         leased: false,
     };
 
-    /// True for an interface's own address, as opposed to an alias's.
+    /// True for an interface's own address, as opposed to an alias's, whose
+    /// label is the interface's name, a colon, and more.
     fn own(&self) -> bool {
-        self.label == name(self.link.name())
+        !text(&self.label).contains(&b':')
     }
 
     /// The network `eth0` has a route to because of this address. The stack
@@ -394,6 +449,9 @@ pub struct Table {
     routes: List<Route, MAX_ROUTES>,
     lease: Option<Lease>,
     config: NetConfig,
+    names: Names,
+    /// `eth0`'s link-layer multicast list (netdevice(7) SIOCADDMULTI).
+    multicast: List<[u8; 6], MAX_MULTICAST>,
 }
 
 impl Table {
@@ -409,6 +467,89 @@ impl Table {
             routes: List::new(Route::EMPTY),
             lease: None,
             config: NetConfig::EMPTY,
+            names: Names::DEFAULT,
+            multicast: List::new([0; 6]),
+        }
+    }
+
+    pub fn names(&self) -> &Names {
+        &self.names
+    }
+
+    /// SIOCSIFNAME: give the interface `from` names the name `to`, and its
+    /// aliases' labels the same start. EPERM is the caller's to check. ENODEV
+    /// unless `from` is an interface's own name, EINVAL for a name
+    /// `valid_name` refuses or an alias label it would make too long, EBUSY
+    /// while the interface is up (netdevice(7)), and EEXIST for the other
+    /// interface's name. Renaming to the same name is accepted and changes no name.
+    pub fn rename(&mut self, from: &Name, to: &Name) -> Result<(), i32> {
+        let link = self.names.exactly(from)?;
+        if !valid_name(to) {
+            return Err(EINVAL);
+        }
+        let to = label(to);
+        if self.names.0[link.slot()] == to {
+            return Ok(());
+        }
+        if self.is_up(link) {
+            return Err(EBUSY);
+        }
+        if self.names.exactly(&to).is_ok() {
+            return Err(EEXIST);
+        }
+        let new_len = text(&to).len();
+        let mut relabeled = self.addresses;
+        for address in &mut relabeled.items[..relabeled.len] {
+            if address.link != link {
+                continue;
+            }
+            let old = text(&address.label);
+            let colon = old.iter().position(|&byte| byte == b':').unwrap_or(old.len());
+            let suffix_len = old.len() - colon;
+            if new_len + suffix_len > IFNAMSIZ - 1 {
+                return Err(EINVAL);
+            }
+            let mut fresh = [0; IFNAMSIZ];
+            fresh[..new_len].copy_from_slice(text(&to));
+            fresh[new_len..new_len + suffix_len].copy_from_slice(&old[colon..]);
+            address.label = fresh;
+        }
+        self.addresses = relabeled;
+        self.names.0[link.slot()] = to;
+        Ok(())
+    }
+
+    /// The link-layer multicast addresses `eth0` takes.
+    pub fn multicast(&self) -> &[[u8; 6]] {
+        self.multicast.as_slice()
+    }
+
+    /// A copy of that list, to read after the table's lock is released.
+    pub fn multicast_list(&self) -> MulticastList {
+        self.multicast
+    }
+
+    /// SIOCADDMULTI and SIOCDELMULTI on `link` with `mac`. As Linux answered:
+    /// `lo` keeps no list (EINVAL), an address already on the list is not
+    /// added twice, and deleting one that is not there is ENOENT. ENOBUFS once
+    /// `MAX_MULTICAST` are listed. Returns whether the list changed.
+    pub fn change_multicast(&mut self, link: Link, mac: [u8; 6], add: bool) -> Result<bool, i32> {
+        if link != Link::Ethernet {
+            return Err(EINVAL);
+        }
+        let at = self.multicast().iter().position(|listed| *listed == mac);
+        match (add, at) {
+            (true, Some(_)) => Ok(false),
+            (true, None) if self.multicast.len >= MAX_MULTICAST => Err(ENOBUFS),
+            (true, None) => {
+                self.multicast.place(self.multicast.len, mac);
+                Ok(true)
+            }
+            (false, Some(at)) => {
+                self.multicast.remove(at);
+                Ok(true)
+            }
+            (false, None) => Err(ENOENT),
         }
     }
 
@@ -458,7 +599,7 @@ impl Table {
     /// The address `name` labels: ENODEV for no such interface, and
     /// EADDRNOTAVAIL when it has no address by that name.
     pub fn address(&self, name: &Name) -> Result<&Address, i32> {
-        Link::of(name)?;
+        self.names.of(name)?;
         let at = self.position(name).ok_or(EADDRNOTAVAIL)?;
         Ok(&self.addresses.as_slice()[at])
     }
@@ -467,9 +608,9 @@ impl Table {
     /// replacing the one it had; 0.0.0.0 removes it. Returns whether `eth0`'s own
     /// address was set, which takes it from DHCP.
     pub fn set_address(&mut self, name: &Name, ip: [u8; 4]) -> Result<bool, i32> {
-        let link = Link::of(name)?;
+        let link = self.names.of(name)?;
         let label = label(name);
-        let own = label == self::name(link.name());
+        let own = !text(&label).contains(&b':');
         let at = self.position(name);
         let takes_over = link == Link::Ethernet && own;
         if ip == ANY {
@@ -559,8 +700,8 @@ impl Table {
     /// an interface down removes its routes, and bringing it up restores only
     /// those to its own networks and the lease's default route.
     pub fn set_up(&mut self, name: &Name, up: bool) -> Result<(), i32> {
-        let link = Link::of(name)?;
-        if label(name) != self::name(link.name()) {
+        let link = self.names.of(name)?;
+        if text(name).contains(&b':') {
             self.address(name)?;
             if !up {
                 let at = self.position(name).ok_or(EADDRNOTAVAIL)?;
@@ -592,14 +733,15 @@ impl Table {
     }
 
     pub fn set_mtu(&mut self, name: &Name, mtu: u32) -> Result<(), i32> {
-        let valid = match Link::of(name)? {
+        let link = self.names.of(name)?;
+        let valid = match link {
             Link::Loopback => mtu == LOOPBACK_MTU,
             Link::Ethernet => (MIN_MTU..=MAX_MTU).contains(&mtu),
         };
         if !valid {
             return Err(EINVAL);
         }
-        if Link::of(name)? == Link::Ethernet {
+        if link == Link::Ethernet {
             self.mtu = mtu;
             self.refresh();
         }
@@ -693,7 +835,7 @@ impl Table {
                 }
                 let address = Address {
                     link: Link::Ethernet,
-                    label: name(Link::Ethernet.name()),
+                    label: *self.names.get(Link::Ethernet),
                     ip: lease.ip,
                     mask: lease.mask,
                     broadcast: broadcast_of(Link::Ethernet, lease.ip, lease.mask),
@@ -753,7 +895,8 @@ impl Table {
     }
 
     fn own_address(&self) -> Option<usize> {
-        self.position(&name(Link::Ethernet.name()))
+        let own = |address: &Address| address.link == Link::Ethernet && address.own();
+        self.addresses().iter().position(own)
     }
 
     fn has_own_address(&self) -> bool {

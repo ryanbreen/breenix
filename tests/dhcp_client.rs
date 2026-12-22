@@ -661,7 +661,7 @@ fn procfs_secondary_dns_and_enomem() {
     assert_eq!(dhcp::lease().unwrap().ntp_servers, [Some([192, 0, 2, 123]), Some([192, 0, 2, 124]), None]);
     assert_eq!(
         proc_net::list_entries().unwrap(),
-        ["arp", "dev", "pnp", "route", "snmp", "tcp", "tcp_stats"]
+        ["arp", "dev", "dev_mcast", "igmp", "pnp", "route", "snmp", "tcp", "tcp_stats"]
     );
     FAIL_ALLOC.with(|f| f.set(true));
     let pnp = proc_net::generate_pnp();

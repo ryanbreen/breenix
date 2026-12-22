@@ -1,0 +1,2 @@
+{prog}: Using user-specified page size 16384, instead of the system value 4096
+{prog}: error: swap area needs to be at least 160 KiB
