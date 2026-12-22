@@ -192,6 +192,8 @@ fn default_entry(table: u8, key: u16) -> u16 {
         Action::Switch(Target::Vt(n), _) => CONSOLE_1 + n as u16 - 1,
         Action::Scroll(true) => SCROLL_BACKWARD,
         Action::Scroll(false) => SCROLL_FORWARD,
+        // Resolved again through the keymap when the key is translated.
+        Action::CtrlAltDel => SPECIAL + key,
         Action::None => HOLE,
         Action::Bytes(bytes) => {
             if let Some(n) = function_key(key) {

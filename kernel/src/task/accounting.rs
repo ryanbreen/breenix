@@ -1,18 +1,36 @@
 //! Unit conversions and reductions shared by the process and system interfaces.
 use core::fmt::{self, Write};
 
+/// A table's resident user pages: the count, its peak, and its area, the
+/// pages held times how long, for acct(5)'s average (`area_at`).
 #[derive(Default, Debug, Clone, Copy)]
 pub struct Resident {
     pub pages: u64,
     pub peak: u64,
+    /// Page-milliseconds up to `since`.
+    area: u64,
+    /// The monotonic millisecond the count last changed.
+    since: u64,
 }
 impl Resident {
-    pub fn add(&mut self) {
+    /// A page mapped at monotonic millisecond `now`.
+    pub fn add(&mut self, now: u64) {
+        self.settle(now);
         self.pages += 1;
         self.peak = self.peak.max(self.pages);
     }
-    pub fn remove(&mut self) {
+    /// A page unmapped at monotonic millisecond `now`.
+    pub fn remove(&mut self, now: u64) {
+        self.settle(now);
         self.pages -= 1;
+    }
+    /// Page-milliseconds held up to monotonic millisecond `now`.
+    pub fn area_at(&self, now: u64) -> u64 {
+        self.area.saturating_add(self.pages.saturating_mul(now.saturating_sub(self.since)))
+    }
+    fn settle(&mut self, now: u64) {
+        self.area = self.area_at(now);
+        self.since = self.since.max(now);
     }
 }
 

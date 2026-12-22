@@ -234,11 +234,16 @@ pub(super) struct Switching {
     display_stack: Vec<(u64, usize)>,
     /// When the last acquisition began (monotonic seconds and nanoseconds).
     switched: (u64, u64),
+    /// The foreground terminal is blanked (`TIOCLINUX` 14): the kernel draws
+    /// it without text or cursor until it is unblanked, the foreground changes,
+    /// or its mode changes. Keys do not unblank it (TIOCLINUX(2const)). Only a
+    /// text-mode foreground the kernel draws is ever blanked.
+    blank: bool,
 }
 
 impl Switching {
     pub(super) const fn new() -> Self {
-        Self { locked: false, fg: 0, acquired: true, check: None, pending: None, next: None, epoch: 0, display_owner: None, display_stack: Vec::new(), switched: (0, 0) }
+        Self { locked: false, fg: 0, acquired: true, check: None, pending: None, next: None, epoch: 0, display_owner: None, display_stack: Vec::new(), switched: (0, 0), blank: false }
     }
 }
 
@@ -331,10 +336,9 @@ impl Effects {
         if self.wake {
             WAITACTIVE.wake_up();
         }
-        // The keyboard driver sends the new LED state from its own thread
-        // (the x86 xHCI boot keyboard's; ARM64's USB keyboard is V7's).
+        // The xHCI boot keyboard driver, on both architectures, sends the
+        // new LED state from its own thread.
         if self.leds {
-            #[cfg(target_arch = "x86_64")]
             crate::drivers::xhci::lock_state_changed();
         }
         if let Some(at) = &at { at.at(Site::VtSignal); }
@@ -506,6 +510,7 @@ impl Terminals<'_> {
             },
         });
         self.sw.fg = to;
+        self.sw.blank = false;
         effects.leds = true;
         effects.restore_display = !text && self.sw.display_owner.is_some_and(|(_, vt)| vt == to);
         // The screen goes to `to`: a process drawing on it is no longer shown.
@@ -657,6 +662,11 @@ impl Terminals<'_> {
                 effects.redraw = true;
             }
         }
+        // The process now draws the foreground, or the kernel draws it again
+        // in text: either way the blank ends.
+        if vt == self.sw.fg {
+            self.sw.blank = false;
+        }
         if changed && vt == self.sw.fg {
             self.sw.epoch = self.sw.epoch.wrapping_add(1);
             if let Some(Pending { to, phase: Phase::Acquiring { epoch, drawn, .. }, .. }) = self.sw.pending.as_mut() {
@@ -765,6 +775,8 @@ impl Terminals<'_> {
                 effects.note(Note::OwnerGone { vt });
                 if vt == self.sw.fg {
                     super::DISPLAY_TAKEN.store(false, Ordering::SeqCst);
+                    // The text mode the exit restores is drawn unblanked.
+                    self.sw.blank = false;
                     effects.redraw = true;
                     // An acquisition that needed no frame now needs one.
                     self.sw.epoch = self.sw.epoch.wrapping_add(1);
@@ -792,6 +804,22 @@ impl Terminals<'_> {
     /// A release in progress leaves `fg` acquired until the owner answers.
     pub(super) fn active(&self, vt: usize) -> bool {
         self.sw.fg == vt && self.sw.acquired
+    }
+
+    /// `TIOCLINUX` 14 (`on`) and 4: blank or unblank the foreground terminal.
+    /// The kernel blanks only a screen it draws: EBUSY while the foreground
+    /// is in graphics mode or the display is taken, whose pictures stay up.
+    pub(super) fn set_blank(&mut self, on: bool) -> Result<(), i32> {
+        if on && (self.vts[self.sw.fg].graphics.is_some() || super::DISPLAY_TAKEN.load(Ordering::Acquire)) {
+            return Err(EBUSY);
+        }
+        self.sw.blank = on;
+        Ok(())
+    }
+
+    /// `TIOCLINUX` 15: the blanked terminal (1-based), or 0 when the screen is not blanked.
+    pub(super) fn blanked(&self) -> usize {
+        if self.sw.blank { self.sw.fg + 1 } else { 0 }
     }
 }
 
@@ -850,6 +878,8 @@ pub(crate) fn disallocate(number: usize, open: bool) -> Result<(), i32> {
         Ok::<_, i32>(retired)
     }).ok_or(EBUSY)??;
     drop(retired);
+    // A released or cleared terminal shows its lock flags again (`KDSETLED`).
+    super::keys::set_lights(number, 0xff);
     Ok(())
 }
 
@@ -967,6 +997,16 @@ pub fn set_kd(vt: usize, pid: u64, graphics: bool) -> Result<(), i32> {
         super::wait_until_not_presenting();
     }
     Ok(())
+}
+
+/// `TIOCLINUX` 14 (`on`) and 4: blank or unblank the foreground terminal.
+pub fn set_blank(on: bool) -> Result<(), i32> {
+    with_terminals(|terminals, _| terminals.set_blank(on))
+}
+
+/// `TIOCLINUX` 15: the blanked terminal (1-based), or 0.
+pub fn blanked() -> usize {
+    with_terminals(|terminals, _| terminals.blanked())
 }
 
 /// `KDGETMODE` on terminal `vt` (1-based).
@@ -1102,12 +1142,13 @@ pub(super) fn wait_for_presentations() -> bool {
 pub(super) struct Frame {
     pub(super) fg: usize,
     pub(super) epoch: u64,
+    /// Draw the terminal blanked: no text and no cursor.
+    pub(super) blank: bool,
 }
 
-/// The foreground terminal, its acquisition epoch, and whether its grid
-/// changed since `generation`.
+/// The foreground terminal, its acquisition epoch, and whether it is blanked.
 pub(super) fn frame(terminals: &Terminals<'_>) -> Frame {
-    Frame { fg: terminals.sw.fg, epoch: terminals.sw.epoch }
+    Frame { fg: terminals.sw.fg, epoch: terminals.sw.epoch, blank: terminals.sw.blank }
 }
 
 /// Reserve terminal `index`'s scrollback outside the console lock, before

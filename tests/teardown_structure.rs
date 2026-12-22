@@ -4650,6 +4650,9 @@ const DESIGNATED_INIT_READS: &[(&str, &str, usize)] = &[
     // #2629 repairs a395d3ec's literal-PID shutdown authority. Pin the one
     // designation read used for both caller authorization and survivor checks.
     ("kernel/src/syscall/reboot.rs", "fn sys_reboot", 1),
+    // K61: with Ctrl-Alt-Del restart off, reboot(2) has the keystroke send
+    // SIGINT to init; this reads the designation to find it.
+    ("kernel/src/syscall/reboot.rs", "fn take_ctrl_alt_del", 1),
     ("kernel/src/syscall/signal.rs", "fn send_signal_to_all_processes", 1),
     ("kernel/src/task/process_task.rs", "impl ProcessScheduler::fn thread_exit", 1),
     ("kernel/src/tracing/providers/teardown.rs", "#[cfg(feature=boot_tests)] fn init_designation_oracle_test", 10),

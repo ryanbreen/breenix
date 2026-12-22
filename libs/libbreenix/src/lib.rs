@@ -80,6 +80,7 @@ pub mod termios;
 pub mod kd;
 pub mod netdev;
 pub mod console_font;
+pub mod console_ioctl;
 pub mod test_control;
 #[cfg(feature = "std")]
 pub mod ssh;

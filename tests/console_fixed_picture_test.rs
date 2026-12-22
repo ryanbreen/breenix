@@ -6,7 +6,7 @@ fn fixed_picture_and_live_frame_use_their_respective_inputs() {
     let heading = oracle::Heading::read(serial).unwrap();
     for (width,height) in [(1280,800),(2560,1600),(1280,1024)] {
         let layout = raster::Layout { width,height,bytes_per_pixel:4,stride_bytes:width*4,
-            reserved:255,bgr:true,font:raster::Font::for_display(width,height) };
+            reserved:255,bgr:true,font:raster::Font::for_display(width,height), limit: None };
         let mut suite = status::SuiteStatus::new();
         for line in serial.lines() {
             let (stamp, record) = line.split_once('|').unwrap();

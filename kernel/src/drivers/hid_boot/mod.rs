@@ -56,6 +56,22 @@ impl Console {
     }
 }
 
+/// The typematic boot keyboards repeat with (`KDKBDREP`, contract §4.1). The
+/// keyboard worker and the request both run in thread context; the lock keeps
+/// the delay and period one setting.
+static TYPEMATIC: crate::sync::SpinLock<report::Typematic> = crate::sync::SpinLock::new(report::Typematic::DEFAULT);
+
+pub fn typematic() -> report::Typematic {
+    *TYPEMATIC.lock()
+}
+
+/// Replace the typematic with `change` of it, in one step, and return the new one.
+pub fn update_typematic(change: impl FnOnce(report::Typematic) -> report::Typematic) -> report::Typematic {
+    let mut typematic = TYPEMATIC.lock();
+    *typematic = change(*typematic);
+    *typematic
+}
+
 static CONSOLE_ARMED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 static FIRST_TYPED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 static LAST_LEDS: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);

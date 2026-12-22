@@ -110,7 +110,7 @@ fn main() {{
     for scale in [2,1] {{
         libbreenix::SCALE.store(scale,std::sync::atomic::Ordering::Relaxed);
         let (w,h)=dimensions::initial_window(2560,1600,scale,look::active().chrome_room());
-        let layout=layout::Layout::new(scale);
+        let layout=layout::Layout::new(scale,w,h);
         let (left,top)=(layout.canvas_x,layout.canvas_y as u32);
         let size=layout.content_size(w,h);
         let size=(size.0 as u32,size.1 as u32);

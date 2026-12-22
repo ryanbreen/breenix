@@ -75,6 +75,14 @@ pub mod gpu {
         panic!("GPU frame restoration is outside the host VT state tests")
     }
 }
+pub mod drivers {
+    pub mod xhci {
+        pub fn lock_state_changed() {}
+    }
+}
+pub mod keys {
+    pub fn set_lights(_: usize, _: u64) {}
+}
 
 // The full production module includes device-facing APIs unused by these state tests.
 #[allow(dead_code)]
@@ -104,6 +112,7 @@ fn own_vt_font_changes_must_preserve_the_shared_layout() {
     let mut layout = Layout {
         width: 1920, height: 1080, stride_bytes: 7680, bytes_per_pixel: 4,
         reserved: 255, bgr: true, font: Font::for_display(1920, 1080),
+        limit: None,
     };
     let bitmap = Arc::new(Typeface::load(256, 1, vec![0x81; 256 * 32]).unwrap());
     let builtin = vt::share_face(Typeface::default()).unwrap();
@@ -128,6 +137,7 @@ fn kd_clearing_the_builtin_map_releases_the_face() {
     let layout = Layout {
         width: 1280, height: 1024, stride_bytes: 5120, bytes_per_pixel: 4,
         reserved: 255, bgr: true, font: Font::for_display(1280, 1024),
+        limit: None,
     };
     let builtin = vt::share_face(Typeface::default()).unwrap();
     tty.set_local_face(layout, false, &None, &builtin).unwrap();
@@ -352,4 +362,58 @@ fn nested_display_restore_completes_graphics_acquisition_without_a_text_frame() 
     t.give_back_display(&mut e);
     t.reldisp(0, 9, vt::VT_ACKACQ, &mut e).unwrap();
     assert!(t.active(0), "restored graphics owner must not wait for a text frame");
+}
+
+/// TIOCLINUX blanking (K71): subcode 15 names the blanked terminal, the
+/// render thread's frame carries the blank, and only a switch or `KD_TEXT`
+/// on the foreground ends it (TIOCLINUX(2const)).
+#[test]
+fn k71_a_blank_lasts_until_a_switch_or_foreground_kd_text() {
+    let mut vts = [const { vt::Vt::new() }; vt::VT_COUNT];
+    let mut sw = vt::Switching::new();
+    let mut t = vt::Terminals { vts: &mut vts, sw: &mut sw };
+    let mut e = vt::Effects::default();
+    assert_eq!(t.blanked(), 0);
+    t.set_blank(true).unwrap();
+    assert_eq!(t.blanked(), 1);
+    assert!(vt::frame(&t).blank);
+    t.set_kd(1, 9, false, &mut e).unwrap();
+    assert_eq!(t.blanked(), 1, "a background terminal's KD_TEXT leaves the blank");
+    t.set_kd(0, 9, false, &mut e).unwrap();
+    assert_eq!(t.blanked(), 0, "the foreground's KD_TEXT unblanks it");
+    assert!(!vt::frame(&t).blank);
+
+    t.set_blank(true).unwrap();
+    t.request(1, vt::Source::Ioctl, &mut e).unwrap();
+    assert_eq!((t.sw.fg, t.blanked()), (1, 0), "a switch unblanks");
+    t.set_blank(true).unwrap();
+    assert_eq!(t.blanked(), 2);
+    t.set_blank(false).unwrap();
+    assert_eq!(t.blanked(), 0);
+}
+
+/// TIOCLINUX blanking (K71) follows display ownership: the kernel does not
+/// draw a graphics-mode foreground, so a blank there is refused (EBUSY) and
+/// subcode 15 reports 0, a terminal entering graphics mode loses its blank, and the
+/// text mode its owner's exit restores is drawn unblanked.
+#[test]
+fn k71_blanking_follows_display_ownership() {
+    let mut vts = [const { vt::Vt::new() }; vt::VT_COUNT];
+    let mut sw = vt::Switching::new();
+    let mut t = vt::Terminals { vts: &mut vts, sw: &mut sw };
+    let mut e = vt::Effects::default();
+    t.set_kd(0, 9, true, &mut e).unwrap();
+    assert_eq!(t.set_blank(true), Err(16), "EBUSY");
+    assert_eq!(t.blanked(), 0, "a blank over a graphics-mode foreground is reported");
+    t.exited(9, &mut e);
+    assert_eq!(t.blanked(), 0, "the owner's exit restored a blanked text mode");
+    assert!(!vt::frame(&t).blank);
+
+    t.set_blank(true).unwrap();
+    assert_eq!(t.blanked(), 1);
+    t.set_kd(0, 9, true, &mut e).unwrap();
+    assert_eq!(t.blanked(), 0, "a blank outlived the foreground entering graphics mode");
+    t.exited(9, &mut e);
+    assert_eq!(t.blanked(), 0);
+    assert!(!vt::frame(&t).blank, "the restored text mode is drawn blanked");
 }

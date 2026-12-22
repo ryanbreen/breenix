@@ -38,7 +38,8 @@ pub fn per_file() -> bool {
 
 /// The files whose pages a per-file entry carries: `ino`, and the file each
 /// buffered RENAME record moved, found at its target name in `lookup`'s
-/// view (design 3.6: a rename's entry holds its source's bytes).
+/// view (design 3.6: a rename's entry holds its source's bytes), and both
+/// files each EXCHANGE record moved.
 pub fn entry_files(ino: u64, records: &[u8], lookup: impl Fn(u64, &[u8]) -> Option<u64>) -> Option<Vec<u64>> {
     let mut files = Vec::new();
     files.try_reserve(1).ok()?;
@@ -46,11 +47,16 @@ pub fn entry_files(ino: u64, records: &[u8], lookup: impl Fn(u64, &[u8]) -> Opti
     let mut reader = Reader::new(records);
     while !reader.done() {
         let (record, body) = reader.record()?;
-        if record != tag::RENAME {
+        if record != tag::RENAME && record != tag::EXCHANGE {
             continue;
         }
-        if let Some(Record::Rename { to_dir, to, .. }) = Record::decode(record, body) {
-            if let Some(moved) = lookup(to_dir, to).filter(|moved| !files.contains(moved)) {
+        let moved = match Record::decode(record, body) {
+            Some(Record::Rename { to_dir, to, .. }) => [lookup(to_dir, to), None],
+            Some(Record::Exchange { from_dir, from, to_dir, to, .. }) => [lookup(to_dir, to), lookup(from_dir, from)],
+            _ => continue,
+        };
+        for moved in moved.into_iter().flatten() {
+            if !files.contains(&moved) {
                 files.try_reserve(1).ok()?;
                 files.push(moved);
             }
@@ -83,6 +89,7 @@ pub enum Record<'a> {
     Link { ino: u64, dir: u64, name: &'a [u8], at: Time },
     Remove { dir: u64, name: &'a [u8], directory: bool, at: Time },
     Rename { from_dir: u64, from: &'a [u8], to_dir: u64, to: &'a [u8], at: Time },
+    Exchange { from_dir: u64, from: &'a [u8], to_dir: u64, to: &'a [u8], at: Time },
     Trim { ino: u64, size: u64 },
     TrimStep { ino: u64 },
     Xattr { ino: u64, name: &'a [u8], value: Option<&'a [u8]>, at: Time },
@@ -206,8 +213,8 @@ impl<'a> Record<'a> {
                 w.time(*time);
                 at
             }
-            Self::Rename { from_dir, from, to_dir, to, at: time } => {
-                let at = w.begin(tag::RENAME);
+            Self::Rename { from_dir, from, to_dir, to, at: time } | Self::Exchange { from_dir, from, to_dir, to, at: time } => {
+                let at = w.begin(if matches!(self, Self::Exchange { .. }) { tag::EXCHANGE } else { tag::RENAME });
                 w.u64(*from_dir);
                 w.blob(from);
                 w.u64(*to_dir);
@@ -295,6 +302,13 @@ impl<'a> Record<'a> {
                 to: r.blob()?,
                 at: r.time()?,
             },
+            tag::EXCHANGE => Self::Exchange {
+                from_dir: r.u64()?,
+                from: r.blob()?,
+                to_dir: r.u64()?,
+                to: r.blob()?,
+                at: r.time()?,
+            },
             tag::TRIM => Self::Trim { ino: r.u64()?, size: r.u64()? },
             tag::TRIM_STEP => Self::TrimStep { ino: r.u64()? },
             tag::XATTR => Self::Xattr { ino: r.u64()?, name: r.blob()?, value: r.opt_blob()?, at: r.time()? },
@@ -357,6 +371,7 @@ impl<'a> Record<'a> {
             Self::Remove { dir, name, directory: true, at } => files.rmdir(dir, name, at),
             Self::Remove { dir, name, directory: false, at } => files.unlink(dir, name, at),
             Self::Rename { from_dir, from, to_dir, to, at } => files.rename(from_dir, from, to_dir, to, at),
+            Self::Exchange { from_dir, from, to_dir, to, at } => files.exchange(from_dir, from, to_dir, to, at),
             Self::Trim { ino, size } => {
                 let nblocks = files.trim(ino, size)?;
                 let mut inode = files.stored_inode(ino)?;
@@ -419,7 +434,7 @@ pub fn merge_inode(current: &mut Inode, before: &Inode, after: &Inode) {
         ($($field:ident),*) => { $(if after.$field != before.$field { current.$field = after.$field; })* };
     }
     merge!(mode, nlink, uid, gid, size, parent, rdev, next_index, created_generation,
-        atime, mtime, ctime, btime);
+        atime, mtime, ctime, btime, flags);
 }
 
 /// The DATA records a replay skips (design 4.1): each one a later DATA

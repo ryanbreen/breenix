@@ -1,0 +1,74 @@
+K57 and K71 black-box capture, 2026-12-21 (DEV-436(2), DEV-618(2))
+bcapture image sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9
+Linux 7.0.14-linuxkit aarch64, in throwaway containers of that image with
+strace 6.13+ds-1, kbd 2.7.1-2 and util-linux 2.41.5-0+deb13u1 installed from
+Debian trixie. The container has no console, so each ioctl answers success
+(strace's injection, or the shim below); what is recorded is what each command
+asks for, not what a kernel answers.
+
+KDKBDREP (K57). kbdrate(8) names the request; ioctl_kd(2) and ioctl_list(2)
+do not list it, and the rust-lang libc crate 0.2.192 has no binding for it,
+so its number and layout come from this capture. kbdrate asks first with
+both fields -1, then sets
+the delay in milliseconds and the period as 1000 / rate in milliseconds
+(-r 20 gives 50), then asks again. strace decodes the request as
+`struct kbd_repeat {int delay; int period;}`.
+
+TIOCLINUX blanking (K71). strace does not decode the argument bytes, so an
+LD_PRELOAD shim (probe/shim.c below) prints the first two. setterm sends
+subcode 14 for `--blank force`, 4 for `--blank poke` and 15 for `--blank`
+(and prints the request's result, here 0). `--powersave on` and `off` send
+subcode 10 with byte 1 set to 1 and 0. TIOCLINUX(2const) lists
+TIOCL_BLANKSCREEN and TIOCL_BLANKEDSCREEN by name only, fifth and sixth after
+its explicit subcode 9 and before its explicit 16, which agrees with 14 and
+15 here. Debian buster's console_ioctl(4) gives the numeric subcodes 4
+(unblank) and 10 (VESA blanking mode).
+
+Commands
+```
+docker run --rm -t -e TERM=linux sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 sh -c 'apt-get update -qq >/dev/null 2>&1 && apt-get install -y -qq --no-install-recommends strace kbd >/dev/null 2>&1; strace -o /tmp/k -e trace=ioctl -e inject=ioctl:retval=0 -X verbose /usr/sbin/kbdrate -r 20 -d 500 >/dev/null 2>&1; echo KBDRATE; cat /tmp/k'
+docker run --rm -t -e TERM=linux -v $PWD/probe/shim.c:/src/shim.c:ro sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 sh -c 'apt-get update -qq >/dev/null 2>&1 && apt-get install -y -qq --no-install-recommends gcc libc6-dev >/dev/null 2>&1; cd /tmp && gcc -shared -fPIC -o libshim.so /src/shim.c && dpkg-query -W util-linux && for a in "--blank force" "--blank poke" "--blank" "--powersave on" "--powersave off"; do echo "setterm $a"; LD_PRELOAD=/tmp/libshim.so setterm $a 2>&1 >/dev/tty | grep -a SHIM; done'
+```
+
+Output (kbdrate; the TCGETS line is trimmed)
+```
+KBDRATE
+ioctl(0, 0x4b52 /* KDKBDREP */, {delay=-1, period=-1} => {delay=-1, period=-1}) = 0 (INJECTED)
+ioctl(1, 0x5401 /* TCGETS */, ...) = 0 (INJECTED)
+ioctl(0, 0x4b52 /* KDKBDREP */, {delay=500, period=50} => {delay=500, period=50}) = 0 (INJECTED)
+ioctl(0, 0x4b52 /* KDKBDREP */, {delay=-1, period=-1} => {delay=-1, period=-1}) = 0 (INJECTED)
++++ exited with 0 +++
+```
+
+Output (setterm)
+```
+util-linux	2.41.5-0+deb13u1
+setterm --blank force
+SHIM TIOCLINUX fd=0 subcode=14 byte1=0
+setterm --blank poke
+SHIM TIOCLINUX fd=0 subcode=4 byte1=0
+setterm --blank
+0
+SHIM TIOCLINUX fd=0 subcode=15 byte1=0
+setterm --powersave on
+SHIM TIOCLINUX fd=0 subcode=10 byte1=1
+setterm --powersave off
+SHIM TIOCLINUX fd=0 subcode=10 byte1=0
+```
+
+probe/shim.c
+```
+/* LD_PRELOAD shim for black-box observation: reports each TIOCLINUX
+   request's first two argument bytes and answers success without a kernel call. */
+#include <stdio.h>
+
+int ioctl(int fd, unsigned long request, void *arg)
+{
+    if (request == 0x541cUL) {
+        const unsigned char *b = arg;
+        fprintf(stderr, "SHIM TIOCLINUX fd=%d subcode=%u byte1=%u\n", fd, b[0], b[1]);
+        return 0;
+    }
+    return -1;
+}
+```

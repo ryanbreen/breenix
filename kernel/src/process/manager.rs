@@ -151,6 +151,7 @@ pub(crate) struct SpawnInherit {
     pgid: ProcessId,
     cwd: crate::fs::namei::SharedWorkingDir,
     nice: i8,
+    oom_score_adj: crate::fs::procfs::oom_score_adj::Adj,
     ioprio: u16,
     limits: alloc::sync::Arc<super::limits::Limits>,
 }
@@ -1350,6 +1351,7 @@ impl ProcessManager {
                 process.pgid = inherit.pgid;
                 process.cwd = inherit.cwd;
                 process.nice = inherit.nice;
+                process.oom_score_adj = inherit.oom_score_adj;
                 process.ioprio = inherit.ioprio;
                 process
                     .signals
@@ -1408,6 +1410,7 @@ impl ProcessManager {
                 pgid: parent.pgid,
                 cwd: parent.cwd.try_copy().map_err(|_| "spawn allocation failed")?,
                 nice: parent.nice,
+                oom_score_adj: parent.oom_score_adj,
                 ioprio: parent.ioprio,
                 limits: parent.limits.try_inherit().map_err(|_| "spawn allocation failed")?,
             };
@@ -1971,6 +1974,7 @@ impl ProcessManager {
                 pgid: parent.pgid,
                 cwd: parent.cwd.try_copy().map_err(|_| "spawn allocation failed")?,
                 nice: parent.nice,
+                oom_score_adj: parent.oom_score_adj,
                 ioprio: parent.ioprio,
                 limits: parent.limits.try_inherit().map_err(|_| "spawn allocation failed")?,
             };
@@ -2302,6 +2306,11 @@ impl ProcessManager {
         // now the reaper's children's time. A thread's row shares its group's
         // account, so only a group leader's reap carries the account.
         let leader = row.thread_group_id.map_or(true, |group| group == pid.as_u64());
+        // A waiter has reaped the process (an exec's eviction of its own
+        // leader reaps with itself as reaper, and the process goes on).
+        if leader && reaper != pid {
+            row.cpu.mark_reaped();
+        }
         let child_ticks = if leader { row.cpu.ticks() + row.cpu.children_ticks() } else { 0 };
         let (child_user, child_system) = if leader {
             let ((user, system), (c_user, c_system)) = (row.cpu.split_ns(), row.cpu.children_split_ns());
@@ -4752,7 +4761,7 @@ impl ProcessManager {
             .replace(new_space.clone())
             .and_then(|old| if old.leave_row() { old.retire_tables() } else { None });
         if let Some(table) = &old_page_table {
-            process.cpu.finished.peak(table.resident.peak * 4);
+            process.cpu.retire_resident(&table.resident);
         }
         if let Some(thread) = process.main_thread.as_mut() {
             thread.address_space = Some(new_space.clone());
@@ -5253,7 +5262,7 @@ impl ProcessManager {
             .replace(new_space.clone())
             .and_then(|old| if old.leave_row() { old.retire_tables() } else { None });
         if let Some(table) = &old_page_table {
-            process.cpu.finished.peak(table.resident.peak * 4);
+            process.cpu.retire_resident(&table.resident);
         }
         if let Some(thread) = process.main_thread.as_mut() {
             thread.address_space = Some(new_space.clone());
@@ -5709,7 +5718,7 @@ impl ProcessManager {
             .replace(new_space.clone())
             .and_then(|old| if old.leave_row() { old.retire_tables() } else { None });
         if let Some(table) = &old_page_table {
-            process.cpu.finished.peak(table.resident.peak * 4);
+            process.cpu.retire_resident(&table.resident);
         }
         if let Some(thread) = process.main_thread.as_mut() {
             thread.address_space = Some(new_space.clone());
@@ -6079,7 +6088,7 @@ impl ProcessManager {
             .replace(new_space.clone())
             .and_then(|old| if old.leave_row() { old.retire_tables() } else { None });
         if let Some(table) = &old_page_table {
-            process.cpu.finished.peak(table.resident.peak * 4);
+            process.cpu.retire_resident(&table.resident);
         }
         if let Some(thread) = process.main_thread.as_mut() {
             thread.address_space = Some(new_space.clone());

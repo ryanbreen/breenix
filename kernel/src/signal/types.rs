@@ -409,6 +409,11 @@ pub struct ThreadSignals {
     /// it (`Process::publish_fd_table`): what read and write look a
     /// descriptor up in without PROCESS_MANAGER (#1650).
     pub fd_table: spin::Mutex<Option<crate::ipc::fd::FdTableRef>>,
+    /// This thread's row has ended (`Process::terminate`), and has been
+    /// reaped (`Process::claim_reap`): what a PIDFD_THREAD pidfd reads
+    /// without PROCESS_MANAGER.
+    pub row_ended: AtomicBool,
+    pub row_reaped: AtomicBool,
 }
 
 /// Lock-free copies, which the row's `SignalState` keeps current under

@@ -128,7 +128,7 @@ fn query(fd: u64, arg: u64) -> Result<(), u64> {
             let observation = observe_pipe_writer(&buffer, witness.tid);
             witness.queued = observation.queued as u64;
             witness.occupancy = observation.occupancy as u64;
-            witness.capacity = crate::ipc::pipe::PIPE_BUF_SIZE as u64;
+            witness.capacity = observation.capacity as u64;
             witness.atomic_limit = crate::ipc::pipe::PIPE_BUF as u64;
         }
     }

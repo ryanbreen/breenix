@@ -17,6 +17,16 @@ mod fs {
 }
 mod syscall {
     pub use crate::errno;
+    pub mod reboot {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static RESTARTS: AtomicBool = AtomicBool::new(false);
+        pub fn ctrl_alt_del_restarts() -> bool {
+            RESTARTS.load(Ordering::Relaxed)
+        }
+        pub fn set_ctrl_alt_del_restarts(restart: bool) {
+            RESTARTS.store(restart, Ordering::Relaxed);
+        }
+    }
     #[derive(Debug, PartialEq)]
     pub enum SyscallResult {
         Ok(u64),
@@ -43,13 +53,16 @@ mod process {
             SetHostName,
             NetAdmin,
             KernelLog,
+            Reboot,
         }
         pub fn require(op: Operation) -> Result<(), u64> {
             if ROOT.get() {
                 Ok(())
             } else {
                 Err(match op {
-                    Operation::SetHostName | Operation::NetAdmin => crate::errno::EPERM,
+                    Operation::SetHostName | Operation::NetAdmin | Operation::Reboot => {
+                        crate::errno::EPERM
+                    }
                     Operation::KernelLog => crate::errno::EACCES,
                 } as u64)
             }
@@ -150,7 +163,10 @@ fn only_the_listed_leaves_are_writable_and_no_flat_aliases() {
         }
     }
     writable.sort();
-    assert_eq!(writable, ["domainname", "hostname", "ping_group_range", "printk"]);
+    assert_eq!(
+        writable,
+        ["ctrl-alt-del", "domainname", "hostname", "ping_group_range", "printk"]
+    );
     assert_eq!(Sys::children("/proc/sys/kernel/random").count(), 2);
     assert_eq!(Sys::children("/proc/sys").count(), 4);
     assert_eq!(Sys::children("/proc").count(), 0);
@@ -182,6 +198,35 @@ fn ping_group_range_is_two_groups_only_root_sets() {
     }
     write(b"5 4").unwrap();
     assert_eq!(socket::icmp::ping_groups(), (1, 0));
+}
+
+/// proc_sys_kernel(5) ctrl-alt-del: 0 sends the keystroke to init, a value
+/// above 0 restarts at once. reboot(2)'s CAD_ON and CAD_OFF share the state.
+#[test]
+fn k61_ctrl_alt_del_sysctl_is_the_reboot_switch_and_root_only() {
+    let node = *Sys::ALL.iter().find(|n| n.name() == "ctrl-alt-del").unwrap();
+    assert_eq!(node.path(), "/proc/sys/kernel/ctrl-alt-del");
+    let write = |text: &[u8]| node.write(&AtomicU64::new(0), text);
+    ROOT.set(false);
+    assert_eq!(write(b"1"), Err(errno::EPERM as u64));
+    assert!(!syscall::reboot::ctrl_alt_del_restarts());
+    ROOT.set(true);
+    write(b"1\n").unwrap();
+    assert!(syscall::reboot::ctrl_alt_del_restarts());
+    for bad in [&b""[..], b"x", b"1 2", b"0x1"] {
+        assert_eq!(write(bad), Err(errno::EINVAL as u64));
+        assert!(syscall::reboot::ctrl_alt_del_restarts());
+    }
+    write(b" 0 ").unwrap();
+    assert!(!syscall::reboot::ctrl_alt_del_restarts());
+    write(b"-3").unwrap();
+    assert!(!syscall::reboot::ctrl_alt_del_restarts());
+    write(b"7").unwrap();
+    assert!(syscall::reboot::ctrl_alt_del_restarts());
+    // pipe(7): the unprivileged F_SETPIPE_SZ ceiling, read-only.
+    let max = *Sys::ALL.iter().find(|n| n.name() == "pipe-max-size").unwrap();
+    assert_eq!(max.path(), "/proc/sys/fs/pipe-max-size");
+    assert!(!max.writable());
 }
 
 #[test]

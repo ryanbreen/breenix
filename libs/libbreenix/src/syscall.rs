@@ -24,6 +24,12 @@ pub const GRND_INSECURE: u32 = 0x0004;
 #[cfg(target_arch = "x86_64")]
 pub mod nr {
     pub const CLOSE_RANGE: u64 = 436;
+    // Process interfaces (rust-lang libc crate numbers).
+    pub const ACCT: u64 = 163;
+    pub const REBOOT: u64 = 169;
+    pub const WAITID: u64 = 247;
+    pub const PIDFD_SEND_SIGNAL: u64 = 424;
+    pub const PIDFD_OPEN: u64 = 434;
     pub const PRCTL: u64 = 157;
     pub const MQ_OPEN: u64 = 240;
     pub const MQ_UNLINK: u64 = 241;
@@ -236,6 +242,12 @@ pub mod nr {
 #[cfg(target_arch = "aarch64")]
 pub mod nr {
     pub const CLOSE_RANGE: u64 = 436;
+    // Process interfaces (rust-lang libc crate numbers).
+    pub const ACCT: u64 = 89;
+    pub const REBOOT: u64 = 142;
+    pub const WAITID: u64 = 95;
+    pub const PIDFD_SEND_SIGNAL: u64 = 424;
+    pub const PIDFD_OPEN: u64 = 434;
     pub const PRCTL: u64 = 167;
     pub const MQ_OPEN: u64 = 180;
     pub const MQ_UNLINK: u64 = 181;

@@ -9,6 +9,65 @@ use power_token_validation::{transition, Action};
 
 static HALTING: AtomicBool = AtomicBool::new(false);
 
+/// reboot(2) LINUX_REBOOT_CMD_CAD_ON (true) and CAD_OFF (false); proc(5)'s
+/// /proc/sys/kernel/ctrl-alt-del shows it as 1 and 0. Off at boot, so the
+/// keystroke goes to PID 1 until something turns the immediate restart on.
+static CTRL_ALT_DEL_RESTARTS: AtomicBool = AtomicBool::new(false);
+/// A Ctrl-Alt-Del keystroke the console's render thread has not acted on.
+static CTRL_ALT_DEL_PENDING: AtomicBool = AtomicBool::new(false);
+
+/// /proc/sys/kernel/ctrl-alt-del (proc(5)).
+pub fn ctrl_alt_del_restarts() -> bool {
+    CTRL_ALT_DEL_RESTARTS.load(Ordering::Acquire)
+}
+
+/// Writing /proc/sys/kernel/ctrl-alt-del: as reboot(2) CAD_ON or CAD_OFF.
+pub fn set_ctrl_alt_del_restarts(restart: bool) {
+    CTRL_ALT_DEL_RESTARTS.store(restart, Ordering::Release);
+}
+
+/// The keystroke, from the console's key path in interrupt context: no lock,
+/// no allocation. The render thread acts on it (`take_ctrl_alt_del`).
+pub fn ctrl_alt_del_pressed() {
+    CTRL_ALT_DEL_PENDING.store(true, Ordering::Release);
+}
+
+/// Act on a Ctrl-Alt-Del keystroke, from the console's render thread.
+/// reboot(2): with CAD on, the keystroke causes "the action associated with
+/// LINUX_REBOOT_CMD_RESTART" at once; with it off, "a SIGINT signal to be sent
+/// to init (process 1)". This kernel's restart first makes the filesystems
+/// read-only, as its reboot(2) restart does.
+pub fn take_ctrl_alt_del() {
+    if !CTRL_ALT_DEL_PENDING.swap(false, Ordering::AcqRel) {
+        return;
+    }
+    // x86-64 without a reset register cannot restart: PID 1 is told instead.
+    #[cfg(target_arch = "x86_64")]
+    let can_restart = crate::arch_impl::x86_64::platform::reset_available();
+    #[cfg(target_arch = "aarch64")]
+    let can_restart = true;
+    if ctrl_alt_del_restarts() && can_restart {
+        crate::serial_println!("[shutdown] ctrl-alt-del restart");
+        let _ = crate::fs::vfs::shutdown();
+        #[cfg(target_arch = "x86_64")]
+        {
+            crate::serial::flush_log();
+            crate::arch_impl::x86_64::platform::reset();
+        }
+        #[cfg(target_arch = "aarch64")]
+        {
+            crate::serial::drain_output();
+            crate::arch_impl::aarch64::psci::system_reset();
+            // The firmware refused; the filesystems are already read-only.
+            crate::hlt_loop();
+        }
+    }
+    let init = crate::process::manager().as_ref().and_then(|manager| manager.designated_init());
+    if let Some(init) = init {
+        crate::syscall::signal::signal_process_from_kernel(init, crate::signal::constants::SIGINT);
+    }
+}
+
 /// No locks or device accesses after a peer starts parking.
 pub(crate) fn park_if_halting() {
     if HALTING.load(Ordering::Acquire) {
@@ -45,8 +104,12 @@ pub fn sys_reboot(magic: u64, magic2: u64, command: u64) -> SyscallResult {
     if let Err(errno) = privilege::require(Operation::Reboot) {
         return SyscallResult::Err(errno);
     }
-    if magic != 0xfee1dead || magic2 != 672274793 {
+    if !power_token_validation::magic_ok(magic, magic2) {
         return SyscallResult::Err(super::errno::EINVAL as u64);
+    }
+    if let Ok(Action::CtrlAltDel(restart)) = transition(command, false, false) {
+        CTRL_ALT_DEL_RESTARTS.store(restart, Ordering::Release);
+        return SyscallResult::Ok(0);
     }
     // The service supervisor owns shutdown ordering; root's CLI asks it over
     // the credential-checked control socket rather than bypassing it.
@@ -54,7 +117,7 @@ pub fn sys_reboot(magic: u64, magic2: u64, command: u64) -> SyscallResult {
         SyscallResult::Ok(pid) => crate::process::ProcessId::new(pid),
         SyscallResult::Err(errno) => return SyscallResult::Err(errno),
     };
-    let action = {
+    let action: Action = {
         let manager = crate::process::manager();
         let Some(manager) = manager.as_ref() else {
             return SyscallResult::Err(super::errno::EPERM as u64);

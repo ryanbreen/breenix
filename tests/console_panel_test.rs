@@ -12,7 +12,7 @@ use status::SuiteStatus;
 #[test]
 fn panel_reserves_text_and_paints_only_its_band_with_independent_readback() {
     for (width,height,rows) in [(1280,800,32),(2560,1600,41),(1024,768,38)] {
-        let layout=Layout{width,height,bytes_per_pixel:4,stride_bytes:width*4+16,reserved:255,bgr:true,font:Font::for_display(width,height)};
+        let layout=Layout{width,height,bytes_per_pixel:4,stride_bytes:width*4+16,reserved:255,bgr:true,font:Font::for_display(width,height), limit: None};
         assert_eq!(layout.rows(),rows);
         let mut suite=SuiteStatus::default();
         suite.observe(b"SUITE console START cases=4",1000);

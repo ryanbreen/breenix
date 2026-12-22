@@ -658,6 +658,7 @@ impl Edit<'_> {
                 }
                 let mut parent = view.directory(store, dir)?;
                 check(attributes(dir, parent)?, ino, child.uid)?;
+                crate::fs::attrs::inode_flags::may_change(child.flags).map_err(Errno)?;
                 child.nlink = child.nlink.checked_sub(1).ok_or(Errno(EIO))?;
                 child.ctime = at;
                 parent.size = parent.size.checked_sub(1).ok_or(Errno(EIO))?;
@@ -676,6 +677,7 @@ impl Edit<'_> {
                 let mut parent = view.directory(store, dir)?;
                 let child = view.directory(store, ino)?;
                 check(attributes(dir, parent)?, ino, child.uid)?;
+                crate::fs::attrs::inode_flags::may_change(child.flags).map_err(Errno)?;
                 if pins.lock().has_open((ino, child.created_generation)) {
                     return Err(Errno(EBUSY));
                 }

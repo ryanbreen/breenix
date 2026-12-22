@@ -1,6 +1,6 @@
 //! Ext2 operations at the filesystem boundary. Credential policy stays in VFS.
 use crate::fs::{
-    attrs::MountFlags,
+    attrs::{inode_flags, MountFlags},
     errno::Errno,
     ext2::{
         self,
@@ -240,6 +240,8 @@ pub(super) fn attributes(ino: u64, inode: &Ext2Inode) -> Result<NodeAttrs, Errno
             ctime: time(inode.i_ctime),
             btime: None,
         },
+        // Other i_flags bits (mke2fs's indexed directories) stay on disk unreported.
+        flags: inode.i_flags & inode_flags::SUPPORTED,
     })
 }
 
@@ -455,6 +457,33 @@ impl FileSystem for Ext2Adapter {
         if let Some(time) = mtime {
             inode.i_mtime = time;
         }
+        inode.update_timestamps(false, false, true);
+        fs.write_inode(ino, &inode).map_err(errno)
+    }
+
+    fn inode_flags(&self) -> u32 {
+        inode_flags::SUPPORTED
+    }
+
+    /// ext2 keeps these flags in i_flags at their own values; the other
+    /// i_flags bits stay as they are.
+    fn set_inode_flags(&self, ino: u64, expected: u32, flags: u32) -> Result<(), Errno> {
+        if flags & !inode_flags::SUPPORTED != 0 {
+            return Err(Errno(EINVAL));
+        }
+        let ino = ext2::ino32(ino)?;
+        let mut guard = write_mount(self.mount)
+            .map_err(errno)?
+            .wait_for_inode(ino)
+            .map_err(errno)?;
+        let fs = guard.as_mut().ok_or(Errno(EIO))?;
+        fs.ensure_writable().map_err(errno)?;
+        fs.flush_inode_times(ino).map_err(errno)?;
+        let mut inode = fs.read_inode(ino).map_err(errno)?;
+        if inode.i_flags & inode_flags::SUPPORTED != expected {
+            return Err(Errno(EAGAIN));
+        }
+        inode.i_flags = inode.i_flags & !inode_flags::SUPPORTED | flags;
         inode.update_timestamps(false, false, true);
         fs.write_inode(ino, &inode).map_err(errno)
     }

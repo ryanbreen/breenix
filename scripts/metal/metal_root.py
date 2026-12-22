@@ -73,8 +73,9 @@ def root_record(boot_id, size, digest):
 # The BreenFS incompat masks the boot manager's reader supports
 # (scripts/metal/efi-stub/src/breenfs_files.rs): BASE, and BASE|JOURNAL,
 # whose committed journal records it applies before reading files
-# (docs/plans/breenfs-v2/design.md 2).
-BREENFS_INCOMPAT_READABLE = (1, 3)
+# (docs/plans/breenfs-v2/design.md 2), each with or without INODE_FLAGS,
+# whose flag bytes it accepts (docs/fs/breenfs-format.md).
+BREENFS_INCOMPAT_READABLE = (1, 3, 5, 7)
 
 
 def breenfs_incompat(source):
@@ -82,7 +83,7 @@ def breenfs_incompat(source):
     declares no mask this parser recognizes. v1 writes exactly BASE; v2 names INCOMPAT_KNOWN and refuses a slot
     without BASE or with a bit beyond it."""
     known = re.search(r'(?m)^pub const INCOMPAT_KNOWN: u64 = ([A-Z_ |]+);$', source)
-    bits = dict(re.findall(r'(?m)^pub const (INCOMPAT_[A-Z]+): u64 = (\d+);$', source))
+    bits = dict(re.findall(r'(?m)^pub const (INCOMPAT_[A-Z_]+): u64 = (\d+);$', source))
     names = known.group(1).split(' | ') if known else []
     if (names and all(name in bits for name in names)
             and 's.incompat & INCOMPAT_BASE == 0' in source and 's.incompat & !INCOMPAT_KNOWN != 0' in source):

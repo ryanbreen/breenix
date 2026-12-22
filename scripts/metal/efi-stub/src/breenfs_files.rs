@@ -39,6 +39,10 @@ const ROOT_ITEM: u8 = 0x90;
 const REF_ITEM: u8 = 0x80;
 const INCOMPAT_BASE: u64 = 1;
 const INCOMPAT_JOURNAL: u64 = 2;
+// Format section 2.1: INODE bytes 112..116 hold the inode flags
+// (FS_IMMUTABLE_FL, FS_APPEND_FL and FS_NODUMP_FL); the reader ignores them.
+const INCOMPAT_INODE_FLAGS: u64 = 4;
+const INODE_FLAGS_KNOWN: u32 = 0x10 | 0x20 | 0x40;
 // Format section 2.5 step 4 and design 2.1: the region and its SPACE REF.
 const JOURNAL_MAX_BLOCKS: u64 = 65_536;
 const JOURNAL_REF_KIND: u8 = 4;
@@ -73,6 +77,7 @@ mod tag {
     pub const XATTR: u8 = 14;
     pub const DATA: u8 = 15;
     pub const DATA_REF: u8 = 16;
+    pub const EXCHANGE: u8 = 17;
 }
 
 /// Why the reader refused.
@@ -144,7 +149,7 @@ struct Attrs {
 impl Attrs {
     /// A stored inode, with format.rs `Inode::decode`'s checks.
     fn decode(bytes: &[u8]) -> Option<Self> {
-        if bytes.len() != 128 || bytes[112..] != [0; 16]
+        if bytes.len() != 128 || bytes[116..] != [0; 12] || word(&bytes[112..116]) & !INODE_FLAGS_KNOWN != 0
             || [64, 76, 88, 100].iter().any(|&at| word(&bytes[at + 8..at + 12]) >= 1_000_000_000)
         {
             return None;
@@ -170,6 +175,8 @@ enum Record<'j> {
     Link { ino: u64, dir: u64, name: &'j [u8] },
     Remove { dir: u64, name: &'j [u8], directory: bool },
     Rename { from_dir: u64, from: &'j [u8], to_dir: u64, to: &'j [u8] },
+    /// renameat2(2) RENAME_EXCHANGE: each name takes the other's inode.
+    Exchange { from_dir: u64, from: &'j [u8], to_dir: u64, to: &'j [u8] },
     Trim { ino: u64, size: u64 },
     /// TOUCH, TRIM_STEP and XATTR: no field the reader checks.
     Other { ino: u64 },
@@ -273,6 +280,11 @@ impl<'j> Fields<'j> {
                 r.time()?;
                 record
             }
+            tag::EXCHANGE => {
+                let record = Record::Exchange { from_dir: r.u64()?, from: r.blob()?, to_dir: r.u64()?, to: r.blob()? };
+                r.time()?;
+                record
+            }
             tag::TRIM => Record::Trim { ino: r.u64()?, size: r.u64()? },
             tag::TRIM_STEP => Record::Other { ino: r.u64()? },
             tag::XATTR => {
@@ -312,7 +324,7 @@ impl Record<'_> {
             | Self::Data { ino, .. } | Self::DataRef { ino, .. } => [ino, 0],
             Self::Create { dir, ino, .. } | Self::Link { ino, dir, .. } => [dir, ino],
             Self::Remove { dir, .. } => [dir, 0],
-            Self::Rename { from_dir, to_dir, .. } => [from_dir, to_dir],
+            Self::Rename { from_dir, to_dir, .. } | Self::Exchange { from_dir, to_dir, .. } => [from_dir, to_dir],
             Self::Snapshot { .. } | Self::CreateRoot { .. } | Self::RenameRoot { .. } | Self::DeleteRoot { .. } => [0, 0],
         };
         inos.iter().any(|ino| ino & TREE_TAGS != 0)
@@ -529,6 +541,8 @@ enum Event<'j> {
     Bound(u64),
     Absent,
     Renamed { from_dir: u64, from: &'j [u8], to_dir: u64, to: &'j [u8] },
+    /// An exchange: the name holds what `other` held just before it.
+    Exchanged { other_dir: u64, other: &'j [u8] },
 }
 
 pub struct Reader<'a, Read> {
@@ -593,7 +607,7 @@ impl<'a, Read: FnMut(u64, &mut [u8]) -> Result<(), ()>> Reader<'a, Read> {
             }
         }
         let (generation, uuid, space, hash_key, features, fields) = latest.ok_or(Error::Superblock)?;
-        if features & INCOMPAT_BASE == 0 || features & !(INCOMPAT_BASE | INCOMPAT_JOURNAL) != 0 {
+        if features & INCOMPAT_BASE == 0 || features & !(INCOMPAT_BASE | INCOMPAT_JOURNAL | INCOMPAT_INODE_FLAGS) != 0 {
             return Err(Error::Incompat);
         }
         let mut reader = Self { total, uuid, generation, space, hash_key, scratch, read, journal: None, work: 0 };
@@ -768,6 +782,11 @@ impl<'a, Read: FnMut(u64, &mut [u8]) -> Result<(), ()>> Reader<'a, Read> {
                     Record::Rename { from_dir, from, to_dir, to }
                         if (from_dir, from) != (to_dir, to) && ((from_dir, from) == (dir, name) || (to_dir, to) == (dir, name))
                         => Event::Renamed { from_dir, from, to_dir, to },
+                    // ops.rs exchange: a name exchanged with itself stays bound as before.
+                    Record::Exchange { from_dir, from, to_dir, to } if (from_dir, from) != (to_dir, to)
+                        && (from_dir, from) == (dir, name) => Event::Exchanged { other_dir: to_dir, other: to },
+                    Record::Exchange { from_dir, from, to_dir, to } if (from_dir, from) != (to_dir, to)
+                        && (to_dir, to) == (dir, name) => Event::Exchanged { other_dir: from_dir, other: from },
                     _ => return Ok(()),
                 };
                 last = Some((ordinal, event));
@@ -790,6 +809,11 @@ impl<'a, Read: FnMut(u64, &mut [u8]) -> Result<(), ()>> Reader<'a, Read> {
                         return source.map(|ino| Some((ino, None))).ok_or(Error::JournalMalformed);
                     }
                     return Ok(None);
+                }
+                Some((ordinal, Event::Exchanged { other_dir, other })) => {
+                    // Both names were bound (the kernel refuses ENOENT otherwise).
+                    return self.lookup(tree, other_dir, other, ordinal, depth + 1)?
+                        .map(|(ino, _)| Some((ino, None))).ok_or(Error::JournalMalformed);
                 }
             }
         }
@@ -947,6 +971,8 @@ impl<'a, Read: FnMut(u64, &mut [u8]) -> Result<(), ()>> Reader<'a, Read> {
                     name = from;
                     name_upto = (ordinal, depth + 1);
                 }
+                // An EXCHANGE names two files, not a ROOT.
+                Some((_, Event::Exchanged { .. })) => return Err(Error::JournalMalformed),
             }
         }
     }

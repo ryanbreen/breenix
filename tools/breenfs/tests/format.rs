@@ -194,7 +194,8 @@ fn codecs_round_trip() {
             btime: Time {
                 seconds: 16,
                 nanos: 17
-            }
+            },
+            flags: 0x50
         }
     );
     round_owned!(

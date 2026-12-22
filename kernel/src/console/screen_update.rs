@@ -3,7 +3,7 @@ impl Screen {
     /// Returns how many rows were written.
     fn update(&mut self, snapshot: &Snapshot) -> usize {
         if !self.cleared {
-            raster::clear(&mut self.shadow, &self.layout);
+            raster::clear_to(&mut self.shadow, &self.layout, self.palette[0]);
             let result = if !self.display.write(&self.shadow, 0..self.layout.height, may_draw) {
                 Err("the screen clear could not write its backing")
             } else if !may_draw() {
@@ -28,10 +28,9 @@ impl Screen {
             if self.shown.get(row).is_some_and(|s| s.cursor == cursor && s.text == text) {
                 continue;
             }
-            match self.face.as_deref() {
-                Some(face) => raster::draw_text(&mut self.shadow, &self.layout, row, text, cursor, face),
-                None => raster::draw_row(&mut self.shadow, &self.layout, row, text, cursor),
-            }
+            let builtin = raster::Typeface::default();
+            let face = self.face.as_deref().unwrap_or(&builtin);
+            raster::draw_text(&mut self.shadow, &self.layout, row, text, cursor, face, &self.palette);
             let band = self.layout.band(row);
             if self.display.write(&self.shadow, band.clone(), may_draw) {
                 self.shown.set(row, text, cursor);
