@@ -176,7 +176,7 @@ fn case(edit: Edit, ordinal: usize) -> usize {
     // unrefused, applies it.
     if matches!(edit, Edit::Touch) && result.is_err() {
         assert_eq!(fs.getattr(old.ino).map(drop), Ok(()), "{context:?}");
-        assert_eq!(stored(&fs, old.ino).atime.seconds, (STAMP - 1) as i64,
+        assert_eq!({ stored(&fs, old.ino).atime.seconds }, (STAMP - 1) as i64,
             "a refused touch lost its stamp: {context:?}");
     }
     // The mount stays usable: a later edit and a publication succeed.

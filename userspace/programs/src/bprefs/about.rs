@@ -34,6 +34,66 @@ pub fn processor_count(cpuinfo: &str) -> usize {
         .count()
 }
 
+/// What the kernel's /proc/version line says about its release.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Release {
+    pub version: Option<String>,
+    pub build: Option<String>,
+    pub toolchain: Option<String>,
+}
+
+/// The word after "version", the commit after "commit=" cut to 12 characters, and the
+/// parenthesised group that starts with "rustc". A line without them yields an empty `Release`.
+pub fn kernel_release(line: &str) -> Release {
+    let version = line.split_whitespace().skip_while(|w| *w != "version").nth(1).map(str::to_string);
+    let build = line
+        .split_whitespace()
+        .find_map(|w| w.strip_prefix("commit="))
+        .filter(|c| !c.is_empty())
+        .map(|c| c.chars().take(12).collect());
+    let toolchain = line.split('(').skip(1).filter_map(|s| s.split(')').next()).find(|s| s.starts_with("rustc")).map(str::to_string);
+    Release { version, build, toolchain }
+}
+
+fn memory(kb: u64) -> String {
+    if kb >= 1024 * 1024 {
+        format!("{:.1} GB", kb as f64 / (1024.0 * 1024.0))
+    } else {
+        format!("{} MB", kb / 1024)
+    }
+}
+
+/// The About pane's hardware rows. A device list appears only when it found devices: a
+/// missing or failing lister is not something to show (#4385).
+pub fn hardware_rows(about: &About) -> Vec<(&'static str, String)> {
+    let devices = |r: &Result<Vec<String>, String>| match r {
+        Ok(lines) if !lines.is_empty() => Some(lines.len().to_string()),
+        _ => None,
+    };
+    let mut rows = vec![
+        ("Machine", about.machine.to_string()),
+        ("Processors", about.processors.as_ref().map(|n| n.to_string()).unwrap_or_else(|_| String::from("Unavailable"))),
+        ("Memory", memory(about.memory_kb)),
+        ("Display", about.display.as_ref().map(|(w, h, s)| format!("{w} \u{00d7} {h} at {s}\u{00d7}")).unwrap_or_else(|_| String::from("Unavailable"))),
+    ];
+    for (label, list) in [("PCI devices", &about.pci), ("USB devices", &about.usb)] {
+        if let Some(found) = devices(list) {
+            rows.push((label, found));
+        }
+    }
+    rows
+}
+
+/// The About pane's software rows: the userland generation, and the kernel's toolchain when
+/// /proc/version names one.
+pub fn software_rows(about: &About) -> Vec<(&'static str, String)> {
+    let mut rows = vec![("Userland", about.userland.clone().unwrap_or_else(|_| String::from("Unavailable")))];
+    if let Some(toolchain) = kernel_release(&about.kernel).toolchain {
+        rows.push(("Toolchain", toolchain));
+    }
+    rows
+}
+
 /// The first line of a file, without its line end.
 pub fn first_line(text: &str) -> String {
     text.lines().next().unwrap_or("").to_string()

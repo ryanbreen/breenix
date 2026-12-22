@@ -50,6 +50,7 @@ pub mod file;
 pub mod mount_request;
 pub mod mount_table;
 pub mod mountinfo;
+pub mod fiemap;
 pub mod names;
 pub mod open_retries;
 pub mod path_cache;
@@ -384,6 +385,8 @@ pub struct NodeAttrs {
     pub blocks: u64,
     pub rdev: u64,
     pub times: NodeTimes,
+    /// Inode flags (`attrs::inode_flags`); 0 on a filesystem that does not keep them.
+    pub flags: u32,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -421,6 +424,15 @@ pub struct Remove {
     pub expected: u64,
     pub owner: u32,
     pub parent: InodeAttrs,
+}
+/// One run of a file's mapping (`FileSystem::map_extents`): its file
+/// offset, its first byte on the filesystem's device (absent while its
+/// data is not yet allocated, FIEMAP_EXTENT_DELALLOC), and its length.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileExtent {
+    pub logical: u64,
+    pub physical: Option<u64>,
+    pub length: u64,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RenameMode {
@@ -587,6 +599,17 @@ pub trait FileSystem: core::any::Any + Send + Sync {
         self.getattr(ino)
     }
     fn setattr(&self, ino: u64, attrs: SetAttr) -> Result<(), Errno>;
+    /// The inode flags (`attrs::inode_flags`, ioctl_iflags(2)) this filesystem
+    /// stores. When it stores no flags (0), FS_IOC_GETFLAGS and
+    /// FS_IOC_SETFLAGS are ENOTTY.
+    fn inode_flags(&self) -> u32 {
+        0
+    }
+    /// Replace `ino`'s inode flags with `flags` and set its ctime, if they
+    /// are still `expected`; EAGAIN otherwise. The caller checked the change.
+    fn set_inode_flags(&self, _ino: u64, _expected: u32, _flags: u32) -> Result<(), Errno> {
+        Err(Errno(crate::syscall::errno::ENOTTY))
+    }
     fn open(&self, ino: u64) -> Result<Arc<VNode>, Errno>;
     // Names
     fn lookup(&self, dir: u64, name: &[u8]) -> Result<u64, Errno>;
@@ -669,6 +692,12 @@ pub trait FileSystem: core::any::Any + Send + Sync {
     // lseek(2) permits a dense view when a backend has no extent map.
     fn seek_region(&self, node: &VNode, start: u64, data: bool) -> Result<u64, Errno> {
         dense_region(self.getattr(node.ino)?.size, start, data)
+    }
+    /// FS_IOC_FIEMAP and FIBMAP (ioctl_fiemap(2), ioctl_list(2)): the
+    /// filesystem's block size and the runs mapping a byte of the file at or
+    /// after `start`, in file order, at most `limit` of them.
+    fn map_extents(&self, _node: &VNode, _start: u64, _limit: usize) -> Result<(u32, Vec<FileExtent>), Errno> {
+        Err(Errno(EOPNOTSUPP))
     }
     fn read_atime(&self, node: &VNode, off: u64, buf: &mut [u8], _atime: bool) -> Result<usize, Errno> {
         self.read(node, off, buf)

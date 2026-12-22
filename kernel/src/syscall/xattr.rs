@@ -50,8 +50,13 @@ fn perform(nr: u64, a: [u64; 6]) -> Result<usize, u64> {
     let cred = Credentials::current(false)?;
     let (node, read_only) = target(nr, a[0], &cred)?;
     let apply = |op: Xattr<'_>| -> Result<usize, u64> {
-        if read_only && matches!(op, Xattr::Set { .. } | Xattr::Remove { .. }) {
-            return Err(EROFS as u64);
+        if matches!(op, Xattr::Set { .. } | Xattr::Remove { .. }) {
+            if read_only {
+                return Err(EROFS as u64);
+            }
+            // setxattr(2) and removexattr(2): EPERM on an immutable or append-only file.
+            let flags = node.filesystem.getattr(node.ino)?.flags;
+            crate::fs::attrs::inode_flags::may_change(flags).map_err(|error| error as u64)?;
         }
         Ok(node.filesystem.xattr_as(node.ino, op, Some(&cred))?)
     };

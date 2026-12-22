@@ -333,8 +333,8 @@ fn manifest(mut rows: Vec<Row>, layout: ManifestFormat, out: &mut impl Write) ->
             i.gid,
             i.size,
             i.nblocks.checked_mul(8).ok_or("mapped block count overflow")?,
-            i.mtime.seconds,
-            i.mtime.nanos,
+            { i.mtime.seconds },
+            { i.mtime.nanos },
             row.digest,
         )?;
     }

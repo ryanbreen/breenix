@@ -59,7 +59,7 @@ pub(crate) fn mknodat_path(dirfd: i32, raw: impl AsRef<[u8]>, mode: u32, dev: u6
         Ok(parent) => parent,
         Err(errno) => return SyscallResult::Err(errno.into()),
     };
-    let gid = match super::fifo_policy::check_parent_access(attrs.attrs, attrs.nlink, &cred, None) {
+    let gid = match super::fifo_policy::check_parent_edit(&attrs, &cred, None) {
         Ok(gid) => gid,
         Err(e) => return SyscallResult::Err(e),
     };

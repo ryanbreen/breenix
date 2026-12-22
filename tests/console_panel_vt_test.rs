@@ -79,6 +79,8 @@ struct Screen {
     panel_dirty: bool,
     panel_updated_ms: Option<u64>,
     ribbon_drop: bool,
+    face: Option<alloc::sync::Arc<raster::Typeface>>,
+    palette: raster::Palette,
 }
 include!(concat!(
     env!("BREENIX_SOURCE"),
@@ -122,6 +124,7 @@ fn panel_stays_on_tty1_and_background_scanout_and_shadow_stay_identical() {
         reserved: 255,
         bgr: true,
         font: Font::for_display(1280, 800),
+        limit: None,
     };
     let mut screen = Screen {
         display: Display {
@@ -139,6 +142,8 @@ fn panel_stays_on_tty1_and_background_scanout_and_shadow_stay_identical() {
         panel_dirty: true,
         panel_updated_ms: None,
         ribbon_drop: false,
+        face: None,
+        palette: raster::PALETTE,
     };
     let mut snapshot = Snapshot {
         fg: 0,

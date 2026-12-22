@@ -225,6 +225,7 @@ fn attributes_equal(fs: &dyn FileSystem, tree: &Tree) {
                     ctime: stamp(i.ctime),
                     btime: Some(stamp(i.btime))
                 },
+                flags: i.flags,
             }
         );
     }

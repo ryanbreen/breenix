@@ -299,7 +299,7 @@ fn sys_open_create(
     // create_open rechecks the absent terminal name under mutation exclusion.
     let mut entry = None;
     fs.create_open(parent.ino, resolved.final_name(), crate::fs::vfs::NodeKind::Regular, &|parent| {
-        let gid = super::fifo_policy::check_parent_access(parent.attrs, parent.nlink, cred, None)
+        let gid = super::fifo_policy::check_parent_edit(&parent, cred, None)
             .map_err(|e| Errno(e as i32))?;
         let mode = super::fifo_policy::creation_mode(mode, cred, gid, false);
         Ok(InodeAttrs::new(mode.into(), cred.euid, gid))
@@ -691,6 +691,7 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
             }
         }
         if let Err(error) = check_open_access(attrs.attrs, flags, &cred) { return SyscallResult::Err(error); }
+        if let Err(error) = crate::fs::attrs::inode_flags::may_open(attrs.flags, flags) { return SyscallResult::Err(error as u64); }
 
         if attrs.kind == NodeKind::Fifo {
             let Some(handle) = resolved.handle().cloned() else { return SyscallResult::Err(super::errno::EIO as u64); };
@@ -821,6 +822,7 @@ fn reopen_held(
             let fs = &file.open.fs;
             let attrs = fs.getattr(file.inode_num)?;
             check_open_access(attrs.attrs, flags, cred)?;
+            crate::fs::attrs::inode_flags::may_open(attrs.flags, flags).map_err(|error| error as u64)?;
             let writes = flags & 3 != O_RDONLY || flags & O_TRUNC != 0;
             let hold = fd.mount().map(|held| crate::fs::vfs::mount::hold_again(held, writes));
             if writes && (hold.as_ref().is_some_and(|held| !held.writes()) || fs.read_only()?) {
@@ -1575,7 +1577,7 @@ fn sys_unlink_from(dirfd: i32, pathname: u64) -> SyscallResult {
     lap.lap(crate::profile::WORK_UNL_CREDS);
     let walked = namei::unlink_from(&raw, start, &cred, &|parent, name| {
         parent.filesystem.unlink_file(parent.ino, name, &|attrs, owner| {
-            super::fifo_policy::check_parent_access(attrs.attrs, attrs.nlink, &cred, Some(owner))
+            super::fifo_policy::check_parent_edit(&attrs, &cred, Some(owner))
                 .map(|_| ())
                 .map_err(|errno| Errno(errno as i32))
         })
@@ -1650,8 +1652,9 @@ fn remove_entry(
             None => path_cache::lookup_attrs(&parent, resolved.final_name())?
                 .ok_or(Errno(super::errno::ENOENT))?,
         };
-        super::fifo_policy::check_parent_access(attrs.attrs, attrs.nlink, cred, Some(victim.attrs.uid))
+        super::fifo_policy::check_parent_edit(&attrs, cred, Some(victim.attrs.uid))
             .map_err(|errno| Errno(errno as i32))?;
+        crate::fs::attrs::inode_flags::may_change(victim.flags).map_err(Errno)?;
         match fs.remove(parent.ino, resolved.final_name(), Remove {
             directory,
             expected: victim.ino,
@@ -1712,6 +1715,13 @@ fn sys_rename_from(olddirfd: i32, oldpath: u64, newdirfd: i32, newpath: u64, mod
         Err(e) => return e,
     };
 
+    let exchange = mode == RenameMode::Exchange;
+    // Shared memory objects have no exchange (renameat2(2): EINVAL for a
+    // flag the filesystem does not support).
+    let shm = |name: &crate::fs::namei::Resolved<alloc::vec::Vec<u8>>| crate::ipc::shmem::is_shm_path(name.virtual_path().unwrap_or(""));
+    if exchange && (shm(&old) || shm(&new)) {
+        return SyscallResult::Err(EINVAL as u64);
+    }
     if let Some(result) = crate::ipc::shmem::rename_path(
         old.virtual_path().unwrap_or(""),
         new.virtual_path().unwrap_or(""),
@@ -1733,8 +1743,9 @@ fn sys_rename_from(olddirfd: i32, oldpath: u64, newdirfd: i32, newpath: u64, mod
         (Target::User { mount, node, parent }, Target::User { mount: dest_mount, parent: dest_parent, .. }) => {
             if node == 0 { return SyscallResult::Err(ENOENT as u64); }
             if mount != dest_mount { return SyscallResult::Err(EXDEV as u64); }
-            // The userspace filesystem protocol has no no-replace rename.
+            // The userspace filesystem protocol has no no-replace rename and no exchange.
             if mode == RenameMode::NoReplace { return SyscallResult::Err(EOPNOTSUPP as u64); }
+            if exchange { return SyscallResult::Err(EINVAL as u64); }
             let (Some(parent), Some(dest_parent)) = (parent, dest_parent) else { return SyscallResult::Err(EBUSY as u64); };
             let cred = match current_file_credentials() { Ok(c) => c, Err(e) => return SyscallResult::Err(e) };
             return ufs_status(crate::fs::ufs::path::rename(mount, node, parent, old.final_name(), dest_parent,
@@ -1769,25 +1780,45 @@ fn sys_rename_from(olddirfd: i32, oldpath: u64, newdirfd: i32, newpath: u64, mod
         let (_, new_dir, _) = names::entry_dir(&new)?;
         fs.rename(old_dir.ino, old.final_name(), new_dir.ino, new.final_name(), mode,
             &|parent, dest_parent, source, victim| {
-                super::fifo_policy::check_parent_access(parent.attrs, parent.nlink, &cred, Some(source.attrs.uid))
+                super::fifo_policy::check_parent_edit(&parent, &cred, Some(source.attrs.uid))
                     .map_err(|errno| Errno(errno as i32))?;
-                super::fifo_policy::check_parent_access(dest_parent.attrs, dest_parent.nlink, &cred, victim.map(|v| v.attrs.uid))
+                super::fifo_policy::check_parent_edit(&dest_parent, &cred, victim.map(|v| v.attrs.uid))
                     .map_err(|errno| Errno(errno as i32))?;
-                if old_dir.ino != new_dir.ino && source.kind == NodeKind::Directory && !cred.may(source.attrs, 2) {
+                // ioctl_iflags(2): an immutable or append-only file keeps its names.
+                let fixed = crate::fs::attrs::inode_flags::may_change;
+                fixed(source.flags).map_err(Errno)?;
+                victim.map_or(Ok(()), |v| fixed(v.flags)).map_err(Errno)?;
+                // A directory that changes parent needs write access to it
+                // (its `..`); with an exchange the other operand moves too.
+                let moves = |node: &crate::fs::vfs::NodeAttrs| {
+                    old_dir.ino != new_dir.ino && node.kind == NodeKind::Directory && !cred.may(node.attrs, 2)
+                };
+                if moves(&source) || (exchange && victim.as_ref().is_some_and(moves)) {
                     return Err(Errno(super::errno::EACCES));
                 }
-                if (old.trailing_slash || new.trailing_slash) && source.kind != NodeKind::Directory {
+                // A trailing slash names a directory: both on the source for a
+                // rename, each on its own operand for an exchange.
+                let not_dir = |node: &crate::fs::vfs::NodeAttrs| node.kind != NodeKind::Directory;
+                let slash = if exchange {
+                    (old.trailing_slash && not_dir(&source)) || (new.trailing_slash && victim.as_ref().is_some_and(not_dir))
+                } else {
+                    (old.trailing_slash || new.trailing_slash) && not_dir(&source)
+                };
+                if slash {
                     return Err(Errno(super::errno::ENOTDIR));
                 }
                 let same = victim.is_some_and(|v| v.ino == source.ino);
-                moved.set((!same).then_some((source.ino, source.kind == NodeKind::Directory)));
+                let other = victim.filter(|_| exchange).map(|v| (v.ino, v.kind == NodeKind::Directory));
+                moved.set((!same).then_some(((source.ino, source.kind == NodeKind::Directory), other)));
                 Ok(())
             })
     })();
     match result {
         Ok(()) => {
-            if let Some((ino, directory)) = moved.get() {
-                held_names::renamed(mount.0, ino, directory, &old.path, &new.path);
+            match moved.get() {
+                Some((source, Some(other))) => held_names::exchanged(mount.0, source, other, &old.path, &new.path),
+                Some(((ino, directory), None)) => held_names::renamed(mount.0, ino, directory, &old.path, &new.path),
+                None => {}
             }
             SyscallResult::Ok(0)
         }
@@ -1955,11 +1986,12 @@ fn sys_link_from(olddirfd: i32, oldpath: u64, newdirfd: i32, newpath: u64) -> Sy
         let (fs, source) = names::target(&old)?;
         let (_, parent, _) = names::entry_dir(&new)?;
         fs.link(source.ino, parent.ino, new.final_name(), &|parent, target| {
-            super::fifo_policy::check_parent_access(parent.attrs, parent.nlink, &cred, None)
+            super::fifo_policy::check_parent_edit(&parent, &cred, None)
                 .map_err(|errno| Errno(errno as i32))?;
             if !may_link(&cred, target.attrs) {
                 return Err(Errno(EPERM));
             }
+            crate::fs::attrs::inode_flags::may_change(target.flags).map_err(Errno)?;
             Ok(())
         })
     })();
@@ -2053,7 +2085,7 @@ fn sys_mkdir_from(dirfd: i32, pathname: u64, mode: u32) -> SyscallResult {
         Ok(parent) => parent,
         Err(errno) => return SyscallResult::Err(errno.into()),
     };
-    let gid = match super::fifo_policy::check_parent_access(attrs.attrs, attrs.nlink, &cred, None) {
+    let gid = match super::fifo_policy::check_parent_edit(&attrs, &cred, None) {
         Ok(gid) => gid,
         Err(errno) => return SyscallResult::Err(errno),
     };
@@ -2152,7 +2184,7 @@ fn sys_symlink_from(target: u64, dirfd: i32, linkpath: u64) -> SyscallResult {
         Ok(parent) => parent,
         Err(errno) => return SyscallResult::Err(errno.into()),
     };
-    let gid = match super::fifo_policy::check_parent_access(attrs.attrs, attrs.nlink, &cred, None) {
+    let gid = match super::fifo_policy::check_parent_edit(&attrs, &cred, None) {
         Ok(gid) => gid,
         Err(errno) => return SyscallResult::Err(errno),
     };
@@ -4385,6 +4417,9 @@ pub fn sys_renameat2(olddirfd: i32, oldpath: u64, newdirfd: i32, newpath: u64, f
     let mode = match flags {
         0 => RenameMode::Replace,
         1 => RenameMode::NoReplace,
+        // RENAME_EXCHANGE (the rust-lang libc crate's linux binding); with
+        // RENAME_NOREPLACE it is EINVAL (renameat2(2)).
+        2 => RenameMode::Exchange,
         _ => return SyscallResult::Err(super::errno::EINVAL as u64),
     };
     sys_rename_from(olddirfd, oldpath, newdirfd, newpath, mode)
@@ -4565,9 +4600,16 @@ fn update_inode_timestamps(
     // Bound namespace contention so the syscall returns to signal delivery.
     for _ in 0..16 {
         let attrs = match fs.getattr(ino) {
-            Ok(attrs) => attrs.attrs,
+            Ok(attrs) => attrs,
             Err(error) => return SyscallResult::Err(error.into()),
         };
+        // utimensat(2): an immutable file keeps its times, and an append-only
+        // one takes only the current time for both.
+        let now = matches!(access, crate::fs::vfs::attributes::TimesAccess::OwnerOrWrite);
+        if let Err(errno) = crate::fs::attrs::inode_flags::may_set_times(attrs.flags, now) {
+            return SyscallResult::Err(errno as u64);
+        }
+        let attrs = attrs.attrs;
         let request = match timestamp_change(attrs, set_atime, set_mtime, cred, access) {
             Ok(request) => request,
             Err(error) => return SyscallResult::Err(error.into()),
@@ -4911,6 +4953,16 @@ pub fn sys_fallocate(fd: i32, mode: u32, offset: i64, len: i64) -> SyscallResult
         Ok(cred) => cred,
         Err(errno) => return SyscallResult::Err(errno),
     };
+    // fallocate(2): EPERM on an immutable file, and on an append-only one
+    // for any change but allocation.
+    match file.open.fs.getattr(file.open.node.ino) {
+        Ok(attrs) if attrs.flags & crate::fs::attrs::inode_flags::IMMUTABLE != 0
+            || (attrs.flags & crate::fs::attrs::inode_flags::APPEND != 0 && mode & !falloc::KEEP_SIZE != 0) => {
+            return SyscallResult::Err(super::errno::EPERM as u64);
+        }
+        Ok(_) => {}
+        Err(errno) => return SyscallResult::Err(errno.into()),
+    }
     match file.open.fs.fallocate(&file.open.node, mode, offset as u64, len as u64, !cred.privileged()) {
         Ok(()) => SyscallResult::Ok(0),
         Err(errno) => SyscallResult::Err(errno.into()),
@@ -4955,7 +5007,8 @@ pub fn sys_ftruncate(fd: i32, length: i64) -> SyscallResult {
         super::resource::signal_fsize();
         return SyscallResult::Err(super::errno::EFBIG as u64);
     }
-    match crate::fs::vfs::FileSystem::resize(fs.as_ref(), &node, len, clear_setid, &|_| Ok(())) {
+    let fixed = |attrs: crate::fs::vfs::NodeAttrs| crate::fs::attrs::inode_flags::may_change(attrs.flags).map_err(crate::fs::errno::Errno);
+    match crate::fs::vfs::FileSystem::resize(fs.as_ref(), &node, len, clear_setid, &fixed) {
         Ok(()) => SyscallResult::Ok(0),
         Err(errno) => SyscallResult::Err(errno.into()),
     }
@@ -5038,6 +5091,7 @@ pub fn sys_truncate(pathname: u64, length: i64) -> SyscallResult {
     let check = |attrs: crate::fs::vfs::NodeAttrs| {
         check_open_access(attrs.attrs, O_WRONLY, &cred)
             .map_err(|errno| crate::fs::errno::Errno(errno as i32))?;
+        crate::fs::attrs::inode_flags::may_change(attrs.flags).map_err(crate::fs::errno::Errno)?;
         if length > attrs.size && length > size_limit {
             exceeded.set(true);
             return Err(crate::fs::errno::Errno(super::errno::EFBIG));

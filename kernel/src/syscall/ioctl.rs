@@ -149,6 +149,9 @@ pub fn sys_ioctl(fd: u64, request: u64, arg: u64) -> SyscallResult {
         _ => None,
     };
     if let Some(node) = node {
+        if let Some(result) = super::file_ioctl::dispatch(&node, fd as i32, request, arg) {
+            return result;
+        }
         use crate::fs::breenfs::abi::{SCRUB_START, SCRUB_CANCEL, SNAPSHOT_CREATE, SNAPSHOT_DELETE, SNAPSHOT_RENAME, SNAPSHOT_NEXT};
         const EPERM: u64 = super::errno::EPERM as u64;
         if matches!(request, SCRUB_START | SCRUB_CANCEL | SNAPSHOT_CREATE | SNAPSHOT_DELETE | SNAPSHOT_RENAME | SNAPSHOT_NEXT)

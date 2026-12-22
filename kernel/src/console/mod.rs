@@ -68,6 +68,8 @@ pub mod keymap;
 pub(crate) mod kbd;
 pub mod keys;
 pub mod raster;
+pub mod requests;
+pub mod kd_ioctl;
 mod ribbon;
 mod panel;
 pub mod status;
@@ -121,6 +123,10 @@ struct Console {
     sw: vt::Switching,
     /// The last write to tty1 was kernel log output that did not end its line.
     kernel_line_open: Option<usize>,
+    /// The colours the terminals are drawn in (`PIO_CMAP`).
+    palette: raster::Palette,
+    /// The user-defined byte-to-font-position table (`PIO_SCRNMAP`).
+    screen_map: [u8; kd_ioctl::E_TABSZ],
 }
 
 static CONSOLE: Mutex<Console> = Mutex::new(Console {
@@ -129,6 +135,8 @@ static CONSOLE: Mutex<Console> = Mutex::new(Console {
     vts: [const { vt::Vt::new() }; vt::VT_COUNT],
     sw: vt::Switching::new(),
     kernel_line_open: None,
+    palette: raster::PALETTE,
+    screen_map: kd_ioctl::IDENTITY_MAP,
 });
 
 /// tty1's screens, in static storage: x86-64 sizes its grid at `init_early`,
@@ -621,6 +629,7 @@ pub fn init_early(buffer: &'static mut [u8], info: bootloader_api::info::FrameBu
         reserved: 0,
         bgr: matches!(info.pixel_format, PixelFormat::Bgr),
         font: raster::Font::for_display(info.width, info.height),
+        limit: None,
     };
     // The splash, straight into the framebuffer: the shadow needs the heap,
     // which comes later (`attach`).
@@ -808,6 +817,7 @@ fn gop_display() -> Option<Display> {
         reserved: 0xff,
         bgr: info.is_bgr,
         font: raster::Font::for_display(info.width, info.height),
+        limit: None,
     };
     if !matches!(layout.bytes_per_pixel, 3 | 4) {
         return None;
@@ -852,6 +862,9 @@ include!("shown_rows.rs");
 
 struct Screen {
     face: Option<alloc::sync::Arc<raster::Typeface>>,
+    /// The colours the shadow is drawn in, taken with the snapshot, so the
+    /// drawing and the read-back oracle use the same ones.
+    palette: raster::Palette,
     display: &'static Display,
     layout: Layout,
     shadow: Shadow,
@@ -880,6 +893,8 @@ struct Snapshot {
     /// The foreground terminal (0-based) and its acquisition, when copied.
     fg: usize,
     epoch: u64,
+    /// The copy is of a blanked terminal: blank cells and no cursor.
+    blank: bool,
 }
 
 impl Snapshot {
@@ -887,39 +902,54 @@ impl Snapshot {
         &self.cells[row * self.cols..(row + 1) * self.cols]
     }
 
-    /// Copy the foreground terminal's view if it, or which terminal is in
-    /// the foreground, changed since the last copy. Report whether it changed
-    /// or whether a current snapshot was unavailable. A different terminal
-    /// or typeface sets `REDRAW`, even when the cells are unchanged.
+    /// Copy the foreground terminal's view if it, which terminal is in the
+    /// foreground, its blanking or the palette changed since the last copy.
+    /// Report whether it changed or whether a current snapshot was
+    /// unavailable. A different terminal, typeface, palette or blanking sets
+    /// `REDRAW`, even when the cells are unchanged.
     fn refresh(&mut self, screen: &mut Screen) -> Option<bool> {
-        let (generation, fg, epoch) = (self.generation, self.fg, self.epoch);
+        let (generation, fg, epoch, blank) = (self.generation, self.fg, self.epoch, self.blank);
         let cells = &mut self.cells;
+        let drawn_palette = &screen.palette;
         let copied = with_grid(|console| {
             let frame = vt::frame(&vt::Terminals { vts: &mut console.vts, sw: &mut console.sw });
             let grid = &console.vts[frame.fg].grid;
-            let face = &console.vts[frame.fg].face;
+            // A blanked terminal is drawn with the built-in face, whose space
+            // is empty, so no loaded glyph shows through its blank cells.
+            let builtin = None;
+            let face = if frame.blank { &builtin } else { &console.vts[frame.fg].face };
             let same = match (face, &screen.face) {
                 (Some(a), Some(b)) => alloc::sync::Arc::ptr_eq(a, b),
                 (None, None) => true,
                 _ => false,
             };
-            if same && grid.generation() == generation && frame.fg == fg && frame.epoch == epoch {
+            let palette = (console.palette != *drawn_palette).then_some(console.palette);
+            if same && palette.is_none() && grid.generation() == generation && frame.fg == fg
+                && frame.epoch == epoch && frame.blank == blank {
                 return None;
             }
             if grid.cols() != self.cols || grid.rows() != self.rows {
                 return None;
             }
-            for row in 0..grid.rows() {
-                grid.copy_view_row(row, &mut cells[row * grid.cols()..(row + 1) * grid.cols()]);
+            if frame.blank {
+                cells.fill(grid::BLANK);
+            } else {
+                for row in 0..grid.rows() {
+                    grid.copy_view_row(row, &mut cells[row * grid.cols()..(row + 1) * grid.cols()]);
+                }
             }
-            // The cursor is not drawn while the view is scrolled back.
-            let visible = grid.cursor_visible() && grid.view() == 0;
-            Some((grid.generation(), grid.cursor(), visible, frame, face.clone(), !same))
+            // The cursor is not drawn while the view is scrolled back or the terminal is blanked.
+            let visible = grid.cursor_visible() && grid.view() == 0 && !frame.blank;
+            Some((grid.generation(), grid.cursor(), visible, frame, face.clone(), !same, palette))
         });
         match copied? {
-            Some((generation, cursor, visible, frame, face, face_changed)) => {
+            Some((generation, cursor, visible, frame, face, face_changed, palette)) => {
                 screen.face = face;
-                if face_changed || frame.fg != self.fg || frame.epoch != self.epoch {
+                if let Some(palette) = palette {
+                    screen.palette = palette;
+                }
+                if face_changed || palette.is_some() || frame.fg != self.fg || frame.epoch != self.epoch
+                    || frame.blank != self.blank {
                     REDRAW.store(true, Ordering::Release);
                 }
                 self.generation = generation;
@@ -927,6 +957,7 @@ impl Snapshot {
                 self.cursor_visible = visible;
                 self.fg = frame.fg;
                 self.epoch = frame.epoch;
+                self.blank = frame.blank;
                 Some(true)
             }
             None => Some(false),
@@ -960,12 +991,14 @@ fn render_thread(display: &'static Display, attached: Attached) {
         generation: u64::MAX,
         fg: usize::MAX,
         epoch: u64::MAX,
+        blank: false,
     };
     #[cfg(target_arch="x86_64")]
     SNAPSHOT_HEAP_BYTES.store(snapshot.cells.capacity() * core::mem::size_of::<grid::Cell>(), Ordering::Relaxed);
     let mut splash_run = attached.splash;
     let mut screen = Screen {
         face: None,
+        palette: raster::PALETTE,
         display,
         layout,
         shadow: attached.shadow,
@@ -1357,6 +1390,12 @@ impl Screen {
         let mut differing_lines = 0;
         let mut first_difference = None;
         let mut font_mismatches = 0;
+        // Pixels of the grid's cells read back in a colour other than colour 0:
+        // a count independent of the font oracle (a blanked screen has 0).
+        let mut ink = 0;
+        let grid_extent = (layout.cols() * font.glyph_width(), layout.rows() * font.line_height());
+        let builtin = raster::Typeface::default();
+        let face = self.face.as_deref().unwrap_or(&builtin);
         if source.is_ok() {
             for y in 0..layout.height {
                 let bytes = layout.line(y);
@@ -1381,17 +1420,17 @@ impl Screen {
                 for (x, pixel) in line.chunks_exact(bpp).enumerate() {
                     let expected = match shown {
                         Some(shown) => {
-                            match self.face.as_deref() {
-                                Some(face) => raster::expected_text(font, shown.text, shown.cursor, x, y % font.line_height(), face),
-                                None => raster::expected_colour(font, shown.text, shown.cursor, x, y % font.line_height()),
-                            }
+                            raster::expected_text(font, shown.text, shown.cursor, x, y % font.line_height(), face, &self.palette)
                         }
-                        None => raster::PALETTE[0],
+                        None => self.palette[0],
                     };
-                    let expected = self.panel.as_ref()
-                        .and_then(|panel| panel.colour(&layout, x, y)).unwrap_or(expected);
-                    if !layout.pixel_is(pixel, expected) {
+                    let panel = self.panel.as_ref().and_then(|panel| panel.colour(&layout, x, y));
+                    if !layout.pixel_is(pixel, panel.unwrap_or(expected)) {
                         font_mismatches += 1;
+                    }
+                    if panel.is_none() && x < grid_extent.0 && y < grid_extent.1
+                        && !layout.pixel_is(pixel, self.palette[0]) {
+                        ink += 1;
                     }
                 }
             }
@@ -1428,7 +1467,9 @@ impl Screen {
             first_difference,
             font_mismatches,
             glyph_cells,
+            ink,
             sha256: sha256::sha256(&self.shadow),
+            palette: self.palette,
             rows,
         }
     }
@@ -1459,7 +1500,11 @@ struct Check {
     /// Pixels of the screen that differ from what the font gives.
     font_mismatches: usize,
     glyph_cells: usize,
+    /// Pixels of the grid's cells that read back in a colour other than colour 0.
+    ink: usize,
     sha256: [u8; 32],
+    /// The colours the frame was drawn in, which the oracle checked against.
+    palette: raster::Palette,
     /// The text rows drawn, without trailing blanks, blank rows left out.
     rows: Vec<Vec<grid::Cell>>,
 }
@@ -1692,6 +1737,8 @@ pub fn proc_console_check() -> Result<String, i32> {
             }
             let _ = writeln!(text, "console oracle: cells={} mismatches={}", check.glyph_cells, check.font_mismatches);
             let _ = writeln!(text, "console sha256: {}", Hex(&check.sha256));
+            let _ = writeln!(text, "console palette: {}", Hex(check.palette.as_flattened()));
+            let _ = writeln!(text, "console ink: {}", check.ink);
             push_rows(&mut text, "console row: ", &check.rows);
         }
     }

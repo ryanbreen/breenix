@@ -7,6 +7,10 @@
 mod about;
 #[path = "../userspace/programs/src/bprefs/app.rs"]
 mod app;
+#[path = "../userspace/programs/src/bprefs/hits.rs"]
+mod hits;
+#[path = "../userspace/programs/src/bprefs/layout.rs"]
+mod layout;
 #[path = "../userspace/programs/src/bprefs_helper/netconf.rs"]
 mod netconf;
 #[path = "../userspace/programs/src/bprefs/network.rs"]
@@ -20,7 +24,10 @@ mod secret_dialog;
 #[path = "../userspace/programs/src/bprefs_helper/wire.rs"]
 mod wire;
 
-use app::{App, Button, Focus, Key, Loaded, NetBlock, Pane, Users, NET_BUTTONS};
+use app::{App, Button, Focus, Key, Loaded, NetBlock, Pane, Users, NET_BUTTONS, PANES};
+use hits::{Hit, Hits, Target};
+use layout::Frame;
+use libbui::Theme;
 use rules::Refusal;
 use wire::Op;
 
@@ -54,6 +61,11 @@ fn about_reads_the_memory_total_and_processors_exactly() {
     assert_eq!(about::memory_total_kb("MemFree: 1 kB\n"), None);
     assert_eq!(about::processor_count("processor\t: 0\nmodel: x\n\nprocessor\t: 1\n"), 2);
     assert_eq!(about::first_line("Breenix version 1\nmore\n"), "Breenix version 1");
+    let release = about::kernel_release("Breenix version 0.1.0 (kernel) (rustc nightly) #1 commit=407c1b722fadfa714");
+    assert_eq!(release.version.as_deref(), Some("0.1.0"));
+    assert_eq!(release.build.as_deref(), Some("407c1b722fad"));
+    assert_eq!(release.toolchain.as_deref(), Some("rustc nightly"));
+    assert_eq!(about::kernel_release("Linux-ish line"), about::Release::default());
 }
 
 #[test]
@@ -69,22 +81,134 @@ fn users_lists_user_accounts_with_their_raw_names() {
     assert!(users.me_admin);
 }
 
-/// Ruling DEV-627(2)(b): once two rows would show the same name, each row whose name is not its
-/// login carries the login; a list without a repeated name shows each name alone.
+/// Ruling DEV-628(3)(d): the pane opens on your own account, whose card offers Change Password;
+/// another account's card offers Set Password, and the button not drawn leaves the Tab chain.
 #[test]
-fn accounts_sharing_a_name_show_their_logins_on_every_row() {
-    let distinct = Users::new(0, PASSWD.to_vec(), Vec::new());
-    assert_eq!(distinct.shown(), [("Sam Q", None), ("ua", None), ("odd\u{fffd}", None)]);
-    let passwd = b"fa:x:2001:2001:Suite fixture:/home/fa:/bin/bsh\n\
-fb:x:2002:2002:Suite fixture:/home/fb:/bin/bsh\n\
-sam:x:2003:2003::/home/sam:/bin/bsh\n\
-st:x:2004:2004:st:/home/st:/bin/bsh\n\
-ann:x:2005:2005:Ann B:/home/ann:/bin/bsh\n";
-    let shared = Users::new(0, passwd.to_vec(), Vec::new());
-    assert_eq!(
-        shared.shown(),
-        [("Suite fixture", Some("fa")), ("Suite fixture", Some("fb")), ("sam", None), ("st", None), ("Ann B", Some("ann"))]
-    );
+fn the_selection_starts_on_your_account_and_its_card_offers_the_right_password_button() {
+    let mut app = app(2001, GROUP_TWO_ADMINS);
+    assert_eq!(app.selected_row().map(|r| r.login.as_str()), Some("ua"));
+    assert_eq!(app.password_button(), Button::ChangePassword);
+    assert!(!app.shown(Button::SetPassword));
+    select(&mut app, "sam");
+    assert_eq!(app.password_button(), Button::SetPassword);
+    let chain = app.chain();
+    assert!(chain.contains(&Focus::Button(Button::SetPassword)));
+    assert!(!chain.contains(&Focus::Button(Button::ChangePassword)));
+    // root is not listed: the selection starts on the first account.
+    assert_eq!(self::app(0, GROUP_ONE_ADMIN).selected, 0);
+}
+
+/// In the window as it opens, the About, Users, and Network cards, buttons, and captions sit
+/// inside the content column and above the status line under the three looks, and the column
+/// does not need to scroll; the account list shows at least one row and at most one per account.
+#[test]
+fn the_panes_fit_the_window_under_the_three_looks() {
+    // The layout has to fit under the three looks, the product's included.
+    let looks = [("current", Theme::current()), ("fixture", Theme::fixture()), ("alt", Theme::alt())]; // look-guard:ok: the three looks must fit
+    for (name, t) in looks {
+        let f = Frame::new(layout::WINDOW, 0);
+        let (left, width) = layout::column(&t, f);
+        let floor = layout::floor(&t, f);
+        let inside = |a: layout::Area, what: &str| {
+            assert!(a[0] >= left && a[0] + a[2] <= left + width, "{name}: {what} {a:?} leaves the column");
+            assert!(a[1] >= layout::content_top(&t, f) && layout::bottom(a) <= floor, "{name}: {what} {a:?} passes {floor}");
+        };
+        let about = layout::about(&t, f, 6, 2);
+        inside(about.hero, "hero");
+        inside(about.hardware, "hardware");
+        let rows = match about.software {
+            Some((caption, software)) => {
+                assert!(caption[1] >= layout::bottom(about.hardware), "{name}: software caption overlaps");
+                inside(software, "software");
+                about.hardware[3] / t.group.row_height + software[3] / t.group.row_height
+            }
+            None => about.hardware[3] / t.group.row_height,
+        };
+        assert_eq!(rows, 8, "{name}: a row went missing");
+        for accounts in [0, 1, 3, 40] {
+            for me in [false, true] {
+                let users = layout::users(&t, f, accounts, me);
+                assert!(users.visible >= 1 && users.visible <= accounts.max(1), "{name}: {} rows for {accounts}", users.visible);
+                let areas = [("list", users.list), ("add", users.add), ("remove", users.remove), ("reason", users.reason), ("detail", users.detail)];
+                for (what, a) in areas.into_iter().chain(users.me.map(|a| ("me", a))) {
+                    inside(a, what);
+                }
+                assert!(users.add[1] >= layout::bottom(users.list) && users.detail[1] >= layout::bottom(users.add), "{name}: users cards overlap");
+                assert!(users.remove[0] >= users.add[0] + users.add[2] && users.reason[0] >= users.remove[0] + users.remove[2], "{name}: buttons overlap");
+                assert_eq!(users.me.is_some(), me);
+            }
+        }
+        let network = layout::network(&t, f, 5);
+        for (what, a) in [("interfaces", network.interfaces), ("actions", network.actions), ("settings", network.settings)] {
+            inside(a, what);
+        }
+        let last = layout::pane_row(&t, PANES.len() - 1);
+        assert!(last[0] + last[2] <= layout::sidebar(&t, f)[2] && layout::bottom(last) <= layout::WINDOW[1], "{name}: pane list");
+    }
+}
+
+/// Tab through `app`'s controls, and through each selection of its list, settling the scroll
+/// before each as a frame does: the focused control's top and bottom are between `lo` and `hi`.
+fn each_control_in_sight(t: &Theme, size: [i32; 2], app: &mut App, (lo, hi): (i32, i32), what: &str) {
+    for focus in app.chain() {
+        app.focus = focus;
+        let rows = match (focus, &app.users, &app.network) {
+            (Focus::Users, Loaded::Ready(u), _) => u.rows.len(),
+            (Focus::Interfaces, _, Loaded::Ready(n)) => n.interfaces.len(),
+            _ => 1,
+        };
+        for row in 0..rows {
+            match focus {
+                Focus::Users => app.selected = row,
+                Focus::Interfaces => app.iface_selected = row,
+                _ => {}
+            }
+            layout::settle_scroll(t, size, app);
+            if focus == Focus::Panes {
+                continue;
+            }
+            let band = layout::focus_band(t, Frame::new(size, app.scroll), app);
+            let (top, bottom) = band.unwrap_or_else(|| panic!("{what}: {focus:?} has no place"));
+            assert!(top >= lo && bottom <= hi, "{what}: {focus:?} (row {row}) at {top}..{bottom} is outside {lo}..{hi}");
+        }
+    }
+}
+
+/// Ruling DEV-635(2)(c): a client 600 pixels high at 2x is 300 logical units. Under the three
+/// looks, at the opening width and a narrower one, each control Tab reaches in the Users pane
+/// (as an administrator and as root), the Network pane, and the Add User sheet has its top
+/// and bottom in sight when it has the focus: the layout follows the client, and the column
+/// or the sheet scrolls to the focus.
+#[test]
+fn every_control_is_in_sight_when_focused_in_a_short_window() {
+    let looks = [("current", Theme::current()), ("fixture", Theme::fixture()), ("alt", Theme::alt())]; // look-guard:ok: every look must reach every control
+    let accounts: String = (0..8).map(|i| format!("u{i}:x:{}:{}::/home/u{i}:/bin/bsh\n", 1000 + i, 1000 + i)).collect();
+    let passwd = format!("root:x:0:0:root:/root:/bin/sh\n{accounts}").into_bytes();
+    let group = b"root:x:0:\nwheel:x:10:u0\n".to_vec();
+    let users_app = |uid: u32| {
+        let mut app = App::new(uid, Pane::Users, Loaded::Failed("not read".into()), Loaded::Ready(Users::new(uid, passwd.clone(), group.clone())));
+        app.settle_focus();
+        app
+    };
+    for (name, t) in looks {
+        for width in [760, 600] {
+            let size = [width, 300];
+            let floor = layout::floor(&t, Frame::new(size, 0));
+            for uid in [1000, 0] {
+                for start in [0, 7] {
+                    let mut app = users_app(uid);
+                    app.selected = start;
+                    each_control_in_sight(&t, size, &mut app, (0, floor), &format!("{name} {width} users as {uid}"));
+                }
+            }
+            let mut net = net_app(0, ["eth0", "eth1", "eth2", "eth3"].map(iface).to_vec());
+            each_control_in_sight(&t, size, &mut net, (0, floor), &format!("{name} {width} network"));
+            let mut sheet = users_app(1000);
+            sheet.activate(Focus::Button(Button::AddUser));
+            assert_eq!(sheet.sheet.as_ref().map(|s| (s.fields.len(), s.admin.is_some())), Some((5, true)));
+            each_control_in_sight(&t, size, &mut sheet, (0, size[1]), &format!("{name} {width} add-user sheet"));
+        }
+    }
 }
 
 #[test]
@@ -201,6 +325,66 @@ fn the_selected_account_goes_to_the_helper_unchanged() {
     let run = app.run().expect("request");
     assert_eq!(run.op, Op::SetAdmin);
     assert_eq!(run.fields, [b"" as &[u8], b"odd\xff", b"1"]);
+}
+
+/// DEV-635(2)(a): two logins share your UID. Change Password on the second one's card names
+/// that login to the helper, so the helper changes it and not the first login with the UID.
+#[test]
+fn change_password_names_the_selected_login_when_two_share_your_uid() {
+    let passwd = b"root:x:0:0:root:/root:/bin/sh\n\
+sam:x:1000:1000:Sam Q:/home/sam:/bin/bsh\n\
+samtoo:x:1000:1000:Sam Too:/home/samtoo:/bin/bsh\n";
+    let users = Loaded::Ready(Users::new(1000, passwd.to_vec(), GROUP_ONE_ADMIN.to_vec()));
+    let mut app = App::new(1000, Pane::Users, Loaded::Failed("not read".into()), users);
+    select(&mut app, "samtoo");
+    app.activate(Focus::Button(Button::ChangePassword));
+    for text in ["old-secret", "new-secret", "new-secret"] {
+        app.text(text);
+        app.key(Key::Tab);
+    }
+    app.activate(Focus::Ok);
+    let run = app.run().expect("request");
+    assert_eq!(run.op, Op::Password);
+    assert_eq!(run.fields, [b"old-secret" as &[u8], b"samtoo", b"new-secret"]);
+}
+
+/// DEV-635(2)(b): Down and a click arrive in one batch. The click lands on the Change Password
+/// button of the frame drawn while your own account was selected; it must not open a sheet
+/// over the account now selected, and neither may pressing a button its card does not show.
+#[test]
+fn a_queued_click_never_acts_on_a_frame_drawn_for_another_selection() {
+    let mut app = app(1000, GROUP_ONE_ADMIN);
+    assert_eq!(app.selected_row().map(|r| r.login.as_str()), Some("sam"));
+    app.focus = Focus::Users;
+    let drawn = vec![Hit { target: Target::Control(Focus::Button(Button::ChangePassword)), rect: [400, 300, 120, 24] }];
+    let hits = Hits::new(drawn, &app);
+    app.key(Key::Down);
+    assert_eq!(app.selected_row().map(|r| r.login.as_str()), Some("ua"));
+    hits.click(&mut app, 410, 310);
+    assert!(app.sheet.is_none(), "the click on the earlier frame opened {:?}", app.sheet.as_ref().map(|s| s.kind));
+    app.activate(Focus::Button(Button::ChangePassword));
+    assert!(app.sheet.is_none(), "Change Password is not on ua's card");
+}
+
+/// DEV-635(2)(d): root is outside the listed range. With accounts listed it keeps its own
+/// Change Password beside the selected account's Set Password; with an empty list it is offered
+/// Change Password, and no button for a card that is not drawn.
+#[test]
+fn an_unlisted_caller_keeps_change_password_and_undrawn_buttons_stay_out() {
+    let mut root = app(0, GROUP_ONE_ADMIN);
+    assert!(root.shown(Button::ChangePassword) && root.shown(Button::SetPassword));
+    assert!(root.chain().contains(&Focus::Button(Button::ChangePassword)));
+    root.activate(Focus::Button(Button::ChangePassword));
+    assert_eq!(root.sheet.as_ref().map(|s| (s.kind, s.target.clone())), Some((app::SheetKind::ChangePassword, b"root".to_vec())));
+
+    let only_root = Users::new(0, b"root:x:0:0:root:/root:/bin/sh\n".to_vec(), GROUP_ONE_ADMIN.to_vec());
+    let mut empty = App::new(0, Pane::Users, Loaded::Failed("not read".into()), Loaded::Ready(only_root));
+    empty.settle_focus();
+    for b in [Button::SetPassword, Button::Admin] {
+        assert!(!empty.shown(b) && !empty.chain().contains(&Focus::Button(b)), "{b:?} has no card to sit on");
+    }
+    assert!(empty.shown(Button::ChangePassword));
+    assert_eq!(empty.chain(), [Focus::Panes, Focus::Users, Focus::Button(Button::AddUser), Focus::Button(Button::ChangePassword)]);
 }
 
 #[test]

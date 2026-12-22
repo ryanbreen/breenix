@@ -134,6 +134,8 @@ pub mod tag {
     /// ctime, length (u32), the block's index in the run area (u32) and the
     /// CRC-32C of that whole block (u32).
     pub const DATA_REF: u8 = 16;
+    /// renameat2(2) RENAME_EXCHANGE: as RENAME, the two names swapping inodes.
+    pub const EXCHANGE: u8 = 17;
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

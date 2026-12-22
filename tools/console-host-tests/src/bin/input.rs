@@ -52,6 +52,8 @@ mod syscall {
 }
 #[path = "../../../../kernel/src/console/keys.rs"]
 mod keys;
+#[path = "../../../../kernel/src/console/requests.rs"]
+mod requests;
 #[path = "../../../../kernel/src/tty/keyboard_input.rs"]
 mod keyboard_input;
 #[path = "../../../../kernel/src/tty/input_source.rs"]

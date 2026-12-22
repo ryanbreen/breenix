@@ -18,6 +18,9 @@ use super::slots::Slot;
 
 const MAX_LEVEL: u8 = 7;
 const MAX_PAYLOAD: usize = 6144;
+/// FS_IMMUTABLE_FL, FS_APPEND_FL and FS_NODUMP_FL (ioctl_iflags(2)), the inode
+/// flags BreenFS stores at INODE bytes 112..116.
+const INODE_FLAGS: u32 = 0x10 | 0x20 | 0x40;
 pub const ORPHAN_OBJECT: u64 = 0xFFFF_FFFF_FFFF_FF00;
 const FREE_OBJECT: u64 = 0xFFFF_FFFF_FFFF_FF20;
 const PENDING_OBJECT: u64 = 0xFFFF_FFFF_FFFF_FF30;
@@ -404,8 +407,11 @@ impl Walk<'_> {
                 if key.offset != 0 {
                     bad.push("INODE offset is not 0".into());
                 }
-                if size(128, &mut bad) && !all_zero(&p[112..128]) {
-                    bad.push("INODE bytes 112..127 not zero".into());
+                if size(128, &mut bad) && u32_at(p, 112) & !INODE_FLAGS != 0 {
+                    bad.push(format!("INODE flags {:#x} beyond immutable, append-only and nodump", u32_at(p, 112)));
+                }
+                if p.len() == 128 && !all_zero(&p[116..128]) {
+                    bad.push("INODE bytes 116..127 not zero".into());
                 }
             }
             (TREE_FS, 0x20) => {

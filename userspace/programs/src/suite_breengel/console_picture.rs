@@ -34,7 +34,7 @@ pub const FIXED_CONSOLE_BODY: &[&str] = &[
 /// The actual kernel renderer paints cells, retained status and four reached stages.
 pub fn render_console(width: usize, height: usize, body: &[&str], seconds: u64) -> Result<Vec<u8>, String> {
     let layout = raster::Layout { width, height, bytes_per_pixel: 4, stride_bytes: width * 4,
-        reserved: 255, bgr: true, font: raster::Font::for_display(width, height) };
+        reserved: 255, bgr: true, font: raster::Font::for_display(width, height), limit: None };
     let mut pixels = vec![0; layout.bytes()];
     raster::clear(&mut pixels, &layout);
     for (row, line) in body.iter().enumerate() {

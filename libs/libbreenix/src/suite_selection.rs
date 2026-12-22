@@ -72,7 +72,18 @@ pub(crate) fn named(suite: &str, only: Option<&str>) -> Option<&'static [&'stati
             "test-root/seek-holes", "test-root/xattr-root", "test-root/xattr-user", "test-root/noatime",
         ]);
     }
+    if suite == "filesystem" && only == Some("kernel-storage") {
+        return Some(&[
+            "test-root/iflags-immutable", "test-root/iflags-append", "test-root/fiemap", "test-root/fitrim",
+            "test-root/blkpg", "test-root/rename-exchange",
+        ]);
+    }
     if suite != "console" { return None; }
+    if only == Some("console-requests") {
+        return Some(&[
+            "text/kd-lights", "text/kd-repeat", "text/colour-map", "text/screen-map", "text/vt-resize", "text/blank",
+        ]);
+    }
     if only == Some("font-acceptance") {
         return Some(&[
             "text/font-resize", "text/unicode-map", "text/font-reset", "text/text-mode",

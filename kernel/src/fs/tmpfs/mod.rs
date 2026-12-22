@@ -237,6 +237,7 @@ impl Node {
             blocks: pages * (PAGE / 512),
             rdev: self.rdev,
             times: self.times(),
+            flags: 0,
         }
     }
 

@@ -2,7 +2,7 @@
 fn elapsed_changes_pass_but_static_pixels_and_wrong_counts_fail() {
     for (width,height) in [(1280,800),(2560,1600),(1280,1024)] {
         let layout=raster::Layout { width,height,bytes_per_pixel:4,stride_bytes:width*4,
-            reserved:255,bgr:true,font:raster::Font::for_display(width,height) };
+            reserved:255,bgr:true,font:raster::Font::for_display(width,height), limit: None };
         let mut suite=status::SuiteStatus::default();
         suite.observe(b"SUITE breengel START cases=401",0);
         suite.observe(b"SUITE breengel CASE raster/fill PASS ms=1",1000);
