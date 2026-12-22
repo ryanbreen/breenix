@@ -77,7 +77,7 @@ fn cat_after_exec(path: &str) -> Result<String, String> {
             let arg = CString::new(path).expect("no NUL");
             let argv = [prog.as_ptr(), arg.as_ptr(), core::ptr::null()];
             let envp: [*const i8; 1] = [core::ptr::null()];
-            sc(nr::EXECVE, &[prog.as_ptr() as u64, argv.as_ptr() as u64, envp.as_ptr() as u64]);
+            sc(nr::EXEC, &[prog.as_ptr() as u64, argv.as_ptr() as u64, envp.as_ptr() as u64]);
             process::exit(127)
         }
         ForkResult::Parent(child) => {
