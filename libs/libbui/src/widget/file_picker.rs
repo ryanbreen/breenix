@@ -52,39 +52,26 @@ pub struct FilePicker {
     cancel_btn: Rect,
     open_hovered: bool,
     open_pressed: bool,
+    /// The path field held focus when the confirming button went down, so its release
+    /// submits the typed path as Return does (the press itself takes the field's focus).
+    open_submits_path: bool,
     cancel_hovered: bool,
     cancel_pressed: bool,
     last_click: Option<(usize, u64, i32, i32)>,
     path_field: super::text_field::TextField,
     error: Option<Vec<u8>>,
     redraw: bool,
+    /// The confirming button's label: Open, or Save in a picker that asks for a name to save to.
+    action: &'static str,
 }
 
 impl FilePicker {
     pub fn new(rect: Rect, path: Vec<u8>, mut entries: Vec<FileEntry>, theme: &Theme) -> Self {
-        let row_height = text::text_height(theme) + 4;
-        let (_, body) = rect.split_top(TITLE_BAR_H);
-        let (btn_bar, list_body) = body.split_bottom(BUTTON_BAR_H);
-        let list_area = list_body.inset(1);
-        let visible_rows = if row_height > 0 {
-            (list_area.h / row_height).max(0) as usize
-        } else {
-            0
-        };
-
-        let total_btn_w = BUTTON_W * 2 + BUTTON_GAP;
-        let btn_x = btn_bar.x + btn_bar.w - total_btn_w - 8;
-        let btn_y = btn_bar.y + (btn_bar.h - BUTTON_H) / 2;
-        let cancel_btn = Rect::new(btn_x, btn_y, BUTTON_W, BUTTON_H);
-        let open_btn = Rect::new(btn_x + BUTTON_W + BUTTON_GAP, btn_y, BUTTON_W, BUTTON_H);
-
         sort_entries(&mut entries);
-        let mut path_field = super::text_field::TextField::new(
-            Rect::new(rect.x + 4, rect.y + 2, (rect.w - 8).max(0), 20),
-            4096,
-        );
+        let mut path_field = super::text_field::TextField::new(path_rect(rect), 4096);
         path_field.insert_str(core::str::from_utf8(&path).unwrap_or(""));
-        Self {
+        let none = Rect::new(0, 0, 0, 0);
+        let mut picker = Self {
             last_click: None,
             path_field,
             error: None,
@@ -94,32 +81,71 @@ impl FilePicker {
             entries,
             selected: None,
             scroll_offset: 0,
-            visible_rows,
-            row_height,
-            scroll_rail_width: (text::text_width(b"^ more ^", theme).max(text::text_width(b"v more v", theme)) + 8).min(list_area.w.max(0)),
-            list_area,
-            open_btn,
-            cancel_btn,
+            visible_rows: 0,
+            row_height: text::text_height(theme) + 4,
+            scroll_rail_width: 0,
+            list_area: none,
+            open_btn: none,
+            cancel_btn: none,
             open_hovered: false,
             open_pressed: false,
+            open_submits_path: false,
             cancel_hovered: false,
             cancel_pressed: false,
+            action: "Open",
+        };
+        picker.place(theme);
+        picker
+    }
+
+    /// Label the confirming button `label` (Open by default), as a Save picker does.
+    pub fn with_action(mut self, label: &'static str) -> Self {
+        self.action = label;
+        self
+    }
+
+    /// The confirming button's label.
+    pub fn action(&self) -> &'static str {
+        self.action
+    }
+
+    /// Move the picker to `rect`, keeping its folder, selection, and the path field's text,
+    /// caret, and focus.
+    pub fn set_rect(&mut self, rect: Rect, theme: &Theme) {
+        if rect == self.rect {
+            return;
         }
+        crate::layout::layout_changed();
+        self.rect = rect;
+        self.last_click = None;
+        self.place(theme);
+        let max = self.entries.len().saturating_sub(self.visible_rows);
+        self.scroll_offset = self.scroll_offset.min(max);
+        self.reveal();
+    }
+
+    /// The path field, list, and buttons inside `self.rect`.
+    fn place(&mut self, theme: &Theme) {
+        let rect = self.rect;
+        let (_, body) = rect.split_top(TITLE_BAR_H);
+        let (btn_bar, list_body) = body.split_bottom(BUTTON_BAR_H);
+        self.list_area = list_body.inset(1);
+        self.visible_rows = if self.row_height > 0 { (self.list_area.h / self.row_height).max(0) as usize } else { 0 };
+        let total_btn_w = BUTTON_W * 2 + BUTTON_GAP;
+        let btn_x = btn_bar.x + btn_bar.w - total_btn_w - 8;
+        let btn_y = btn_bar.y + (btn_bar.h - BUTTON_H) / 2;
+        self.cancel_btn = Rect::new(btn_x, btn_y, BUTTON_W, BUTTON_H);
+        self.open_btn = Rect::new(btn_x + BUTTON_W + BUTTON_GAP, btn_y, BUTTON_W, BUTTON_H);
+        self.scroll_rail_width = (text::text_width(b"^ more ^", theme).max(text::text_width(b"v more v", theme)) + 8)
+            .min(self.list_area.w.max(0));
+        self.path_field.set_rect(path_rect(rect));
     }
 
     /// Replace the displayed directory and entries, resetting scroll and selection.
     pub fn navigate(&mut self, path: Vec<u8>, mut entries: Vec<FileEntry>) {
         crate::layout::layout_changed();
         sort_entries(&mut entries);
-        self.path_field = super::text_field::TextField::new(
-            Rect::new(
-                self.rect.x + 4,
-                self.rect.y + 2,
-                (self.rect.w - 8).max(0),
-                20,
-            ),
-            4096,
-        );
+        self.path_field = super::text_field::TextField::new(path_rect(self.rect), 4096);
         self.path_field
             .insert_str(core::str::from_utf8(&path).unwrap_or(""));
         self.error = None;
@@ -157,12 +183,14 @@ impl FilePicker {
         result
     }
     fn update_inner(&mut self, input: &InputState) -> FilePickerResult {
+        let field_focused = self.path_field.is_focused();
         self.path_field.update(input);
         self.open_hovered = self.open_btn.contains(input.mouse_x, input.mouse_y);
         self.cancel_hovered = self.cancel_btn.contains(input.mouse_x, input.mouse_y);
 
         if self.open_hovered && input.mouse_pressed {
             self.open_pressed = true;
+            self.open_submits_path = field_focused || self.selected.is_none();
         }
         if self.cancel_hovered && input.mouse_pressed {
             self.cancel_pressed = true;
@@ -175,6 +203,11 @@ impl FilePicker {
             }
             if self.open_pressed && self.open_hovered {
                 self.open_pressed = false;
+                // A typed path goes the way Return sends it, so Save reaches the caller's
+                // replace check; otherwise the button activates the selected row.
+                if self.open_submits_path {
+                    return FilePickerResult::NavigatePath(self.path_field.text().as_bytes().to_vec());
+                }
                 if let Some(idx) = self.selected {
                     return self.activate(idx);
                 }
@@ -480,11 +513,11 @@ impl FilePicker {
             theme,
         );
 
-        // Open button
+        // The confirming button: Open, or Save
         self.draw_button(
             fb,
             &self.open_btn,
-            b"Open",
+            self.action.as_bytes(),
             self.open_hovered,
             self.open_pressed,
             theme,
@@ -589,6 +622,11 @@ fn write_u64(val: u64, buf: &mut [u8; 16]) -> usize {
     count
 }
 
+/// The path field across the top of a picker at `rect`.
+fn path_rect(rect: Rect) -> Rect {
+    Rect::new(rect.x + 4, rect.y + 2, (rect.w - 8).max(0), 20)
+}
+
 fn sort_entries(entries: &mut [FileEntry]) {
     entries.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| a.name.cmp(&b.name)));
 }
@@ -600,7 +638,7 @@ impl super::Widget for FilePicker {
     fn update(&mut self, input: &InputState) -> Self::Event { FilePicker::update(self, input) }
     fn tree_node(&self, key: &str, parent: Option<&str>, clip: Rect) -> crate::tree::Node {
         use crate::tree::Role;
-        let mut n = super::node(key, parent, Role::Dialog, "Open file", self.rect, clip);
+        let mut n = super::node(key, parent, Role::Dialog, &alloc::format!("{} file", self.action), self.rect, clip);
         n.value = super::name(&self.path).into();
         n
     }
@@ -610,7 +648,7 @@ impl super::Widget for FilePicker {
         let clip = self.rect.intersection(clip);
         nodes.push(self.path_field.tree_node(&alloc::format!("{key}/path"), Some(key), clip));
         for (suffix, label, rect, pressed) in [
-            ("open", "Open", self.open_btn, self.open_pressed),
+            ("open", self.action, self.open_btn, self.open_pressed),
             ("cancel", "Cancel", self.cancel_btn, self.cancel_pressed),
         ] {
             let mut n = super::node(&alloc::format!("{key}/{suffix}"), Some(key), Role::Button, label, rect, clip);

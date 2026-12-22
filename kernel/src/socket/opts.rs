@@ -1,6 +1,8 @@
 //! Socket options: the SOL_SOCKET options the protocols share, tcp(7)'s
-//! TCP_NODELAY and keepalive times, and ip(7)'s IP_TTL and IP_RECVERR for IPv4
-//! sockets and IP_PKTINFO and IP_RECVTTL for IPv4 datagram ones.
+//! TCP_NODELAY and keepalive times, and ip(7)'s IP_TTL, IP_RECVERR,
+//! IP_MTU_DISCOVER, and IP_MTU for IPv4 sockets and IP_PKTINFO and IP_RECVTTL
+//! for IPv4 datagram ones. TCP keeps IP_MTU_DISCOVER but sizes its segments
+//! to its own path MTU, with Don't Fragment set on each segment.
 //!
 //! The values and errors follow Linux, which fixes what POSIX leaves open: a
 //! buffer size is stored doubled and read back doubled, a timeout is a 16-byte
@@ -13,11 +15,12 @@
 //! Changing SO_BINDTODEVICE takes privilege (socket(7)), clearing it included:
 //! a socket its creator confined to one interface stays there.
 
+use super::addr::SockAddr;
 use super::object::{OptBuf, Socket};
 use crate::net::interface::{self, Link, IFNAMSIZ};
 use crate::net::ipv4::DEFAULT_TTL;
 use crate::process::privilege::{require, Operation};
-use crate::syscall::errno::{EDOM, EINVAL, ENODEV, ENOPROTOOPT, EOPNOTSUPP};
+use crate::syscall::errno::{EDOM, EINVAL, ENODEV, ENOPROTOOPT, ENOTCONN, EOPNOTSUPP};
 
 pub const SOL_SOCKET: i32 = 1;
 pub const SO_REUSEADDR: i32 = 2;
@@ -44,6 +47,13 @@ pub const IP_TTL: i32 = 2;
 pub const IP_PKTINFO: i32 = 8;
 pub const IP_RECVERR: i32 = 11;
 pub const IP_RECVTTL: i32 = 12;
+/// The libc crate's IP_MTU_DISCOVER and IP_MTU, and IP_PMTUDISC_WANT, the
+/// default (IP_MTU_DISCOVER(2const)), and IP_PMTUDISC_PROBE, the largest
+/// mode this stack takes.
+pub const IP_MTU_DISCOVER: i32 = 10;
+pub const IP_MTU: i32 = 14;
+const IP_PMTUDISC_WANT: u8 = 1;
+const IP_PMTUDISC_PROBE: u8 = 3;
 
 pub const IPPROTO_TCP: i32 = 6;
 pub const TCP_NODELAY: i32 = 1;
@@ -96,6 +106,9 @@ pub struct SockOpts {
     pub pktinfo: bool,
     pub recverr: bool,
     pub recvttl: bool,
+    /// IP_MTU_DISCOVER: how the socket's datagrams meet an MTU too small
+    /// for them (`net::ip_output_as`).
+    pub pmtudisc: u8,
     /// TCP_KEEPIDLE, TCP_KEEPINTVL, and TCP_KEEPCNT.
     pub keep: Keepalive,
 }
@@ -135,6 +148,7 @@ impl SockOpts {
             pktinfo: false,
             recverr: false,
             recvttl: false,
+            pmtudisc: IP_PMTUDISC_WANT,
             keep: Keepalive::DEFAULT,
         }
     }
@@ -178,6 +192,18 @@ fn ttl_value(val: &[u8]) -> Result<u8, i32> {
     }
 }
 
+/// IP_MTU_DISCOVER's value, read with IP_TTL's lengths. DONT, WANT, DO, and
+/// PROBE, the modes IP_MTU_DISCOVER(2const) gives; anything else, the
+/// INTERFACE and OMIT that page does not describe among them, is EINVAL.
+fn pmtudisc_value(val: &[u8]) -> Result<u8, i32> {
+    let value = match val.len() {
+        0 => return Err(EINVAL),
+        1..=3 => i32::from(val[0]),
+        _ => int_value(val)?,
+    };
+    u8::try_from(value).ok().filter(|&mode| mode <= IP_PMTUDISC_PROBE).ok_or(EINVAL)
+}
+
 /// ip(7)'s on-off options, read with IP_TTL's lengths: no bytes are off.
 fn flag_value(val: &[u8]) -> bool {
     val.iter().take(if val.len() < 4 { 1 } else { 4 }).any(|&byte| byte != 0)
@@ -190,7 +216,7 @@ fn device_value(val: &[u8]) -> Result<Option<Link>, i32> {
     if name.is_empty() {
         return Ok(None);
     }
-    let named = Link::ALL.into_iter().find(|link| link.name().as_bytes() == name);
+    let named = crate::net::control::names().named(name);
     named.ok_or(ENODEV).map(Some)
 }
 
@@ -251,7 +277,9 @@ pub fn value_len(level: i32, name: i32, optlen: usize) -> usize {
         // A name and its NUL: what is longer names no interface.
         (SOL_SOCKET, SO_BINDTODEVICE) => return optlen.min(IFNAMSIZ - 1),
         // Linux takes one byte as well as an int.
-        (IPPROTO_IP, IP_TTL | IP_PKTINFO | IP_RECVERR | IP_RECVTTL) => return if optlen < 4 { optlen.min(1) } else { 4 },
+        (IPPROTO_IP, IP_TTL | IP_PKTINFO | IP_RECVERR | IP_RECVTTL | IP_MTU_DISCOVER | IP_MTU) => {
+            return if optlen < 4 { optlen.min(1) } else { 4 }
+        }
         (SOL_SOCKET, _) | (IPPROTO_TCP, _) => 4,
         _ => return optlen.min(16),
     };
@@ -269,7 +297,11 @@ pub fn value_len(level: i32, name: i32, optlen: usize) -> usize {
 /// int, and EINVAL when an interface's name may not fit.
 pub fn result_len(level: i32, name: i32, room: usize, len: usize) -> Result<usize, i32> {
     match (level, name) {
-        (IPPROTO_IP, IP_TTL | IP_PKTINFO | IP_RECVERR | IP_RECVTTL) if room < 4 => Ok(room.min(1)),
+        (IPPROTO_IP, IP_TTL | IP_PKTINFO | IP_RECVERR | IP_RECVTTL | IP_MTU_DISCOVER | IP_MTU)
+            if room < 4 =>
+        {
+            Ok(room.min(1))
+        }
         (SOL_SOCKET, SO_BINDTODEVICE) if len != 0 && room < IFNAMSIZ => Err(EINVAL),
         _ => Ok(room.min(len)),
     }
@@ -298,6 +330,15 @@ fn store(sk: &Socket, level: i32, name: i32, val: &[u8]) -> Result<bool, i32> {
         let ttl = ttl_value(val)?;
         sk.common.with_opts(|o| o.ttl = ttl);
         return Ok(true);
+    }
+    if level == IPPROTO_IP && name == IP_MTU_DISCOVER && sk.family == AF_INET {
+        let mode = pmtudisc_value(val)?;
+        sk.common.with_opts(|o| o.pmtudisc = mode);
+        return Ok(true);
+    }
+    // IP_MTU only reads (IP_MTU(2const)); Linux answered ENOPROTOOPT.
+    if level == IPPROTO_IP && name == IP_MTU && sk.family == AF_INET {
+        return Err(ENOPROTOOPT);
     }
     if level == IPPROTO_IP && sk.family == AF_INET {
         let on = flag_value(val);
@@ -450,6 +491,20 @@ pub fn getsockopt(sk: &Socket, level: i32, name: i32, out: &mut OptBuf) -> Resul
         out.put_int(i32::from(sk.common.ttl()));
         return Ok(());
     }
+    if level == IPPROTO_IP && name == IP_MTU_DISCOVER && sk.family == AF_INET {
+        out.put_int(i32::from(sk.common.with_opts(|o| o.pmtudisc)));
+        return Ok(());
+    }
+    // The path MTU to a connected socket's peer (IP_MTU(2const)); Linux
+    // answered ENOTCONN without one.
+    if level == IPPROTO_IP && name == IP_MTU && sk.family == AF_INET {
+        let SockAddr::Inet { addr, .. } = sk.ops().peer_name(sk)? else {
+            return Err(ENOTCONN);
+        };
+        let mode = sk.common.with_opts(|o| o.pmtudisc);
+        out.put_int(crate::net::path_mtu(addr, mode) as i32);
+        return Ok(());
+    }
     if level == IPPROTO_IP && sk.family == AF_INET {
         let datagram = is_inet_datagram(sk);
         let on = sk.common.with_opts(|o| match name {
@@ -483,7 +538,9 @@ pub fn getsockopt(sk: &Socket, level: i32, name: i32, out: &mut OptBuf) -> Resul
         }
         SO_BINDTODEVICE if sk.family == AF_INET => {
             if let Some(link) = common.device() {
-                out.put(&interface::name(link.name())[..link.name().len() + 1]);
+                let names = crate::net::control::names();
+                let name = names.get(link);
+                out.put(&name[..interface::text(name).len() + 1]);
             }
         }
         SO_RCVBUF => out.put_int(common.rcvbuf() as i32),

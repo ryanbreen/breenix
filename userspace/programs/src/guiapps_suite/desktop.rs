@@ -109,6 +109,7 @@ pub fn launch_each() -> CaseResult {
         ("Font Picker", "gui", "Font Picker", ""),
         ("Gus Kit", "gui", "Gus Kit", ""),
         ("Preferences", "gui", "Preferences", ""),
+        ("Widget Gallery", "gui", "Widget Gallery", ""),
         ("Shell", "terminal", "Terminal", "shell"),
         ("URL Fetch", "terminal", "Terminal", "curl"),
         ("cat", "terminal", "Terminal", "cat"),

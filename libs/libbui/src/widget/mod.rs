@@ -1,5 +1,6 @@
 pub mod button;
 pub mod checkbox;
+pub mod dialog;
 pub mod file_browser;
 pub mod file_picker;
 pub mod group;
@@ -7,9 +8,11 @@ pub mod label;
 pub mod list;
 pub mod menu_bar;
 pub mod panel;
+pub mod progress;
 pub mod scroll_bar;
 pub mod shortcut_label;
 pub mod slider;
+pub mod split_pane;
 pub mod tab_bar;
 pub mod text_field;
 

@@ -1,0 +1,168 @@
+//! The Widget Gallery's own page and layout code, and libbui's widgets, drawn on the CPU
+//! reference raster. libgfx's anti-aliased shapes, which the reference raster lacks, are
+//! drawn here by 8 by 8 supersampling of the same outlines.
+extern crate alloc;
+extern crate self as libbui;
+extern crate self as libgfx;
+pub use libgfx_ref::{bitmap_font, color, font, shapes, ttf_font};
+
+pub mod surface {
+    pub use libgfx_ref::framebuf::Rect;
+    use crate::color::Color;
+    use libgfx_ref::framebuf::{Format, FrameBuf};
+    /// A CPU target `scale` device pixels to the logical unit, as a window's surface is.
+    pub struct Surface {
+        frame: FrameBuf,
+        scale: u32,
+    }
+    impl Surface {
+        /// A logical `w` by `h` target at `scale`.
+        pub fn logical(w: i32, h: i32, scale: u32) -> Self {
+            assert!((1..=2).contains(&scale));
+            let frame = FrameBuf::new(w as usize * scale as usize, h as usize * scale as usize, Format::BGRX).unwrap();
+            Self { frame, scale }
+        }
+        pub fn ui_scale(&self) -> u32 {
+            self.scale
+        }
+        pub fn width(&self) -> usize {
+            self.frame.width
+        }
+        pub fn height(&self) -> usize {
+            self.frame.height
+        }
+        pub fn batch(&mut self, draw: impl FnOnce(&mut Self)) {
+            draw(self);
+        }
+        /// Mix `c` over a device pixel at `coverage` of 255, inside the clip.
+        pub fn blend(&mut self, x: i32, y: i32, c: Color, coverage: u32) {
+            let r = self.frame.clip();
+            if coverage == 0 || x < r.x || y < r.y || x >= r.x + r.w || y >= r.y + r.h {
+                return;
+            }
+            if x < 0 || y < 0 || x as usize >= self.width() || y as usize >= self.height() {
+                return;
+            }
+            let u = self.frame.get_pixel(x as usize, y as usize);
+            let mix = |a: u8, b: u8| ((a as u32 * coverage + b as u32 * (255 - coverage) + 127) / 255) as u8;
+            self.frame.put_pixel(x as usize, y as usize, Color::rgb(mix(c.r, u.r), mix(c.g, u.g), mix(c.b, u.b)));
+        }
+    }
+    impl std::ops::Deref for Surface {
+        type Target = FrameBuf;
+        fn deref(&self) -> &FrameBuf {
+            &self.frame
+        }
+    }
+    impl std::ops::DerefMut for Surface {
+        fn deref_mut(&mut self) -> &mut FrameBuf {
+            &mut self.frame
+        }
+    }
+}
+
+/// libgfx::smooth's rounded rectangle, by supersampling its corners.
+pub mod smooth {
+    use crate::{color::Color, surface::Surface};
+    const N: i32 = 8;
+    fn cover(fb: &mut Surface, x: i32, y: i32, w: i32, h: i32, color: Color, inside: impl Fn(f32, f32) -> bool) {
+        for py in 0..h {
+            for px in 0..w {
+                let mut hits = 0;
+                for j in 0..N {
+                    for i in 0..N {
+                        hits += inside(px as f32 + (i as f32 + 0.5) / N as f32, py as f32 + (j as f32 + 0.5) / N as f32) as i32;
+                    }
+                }
+                fb.blend(x + px, y + py, color, (hits * 255 / (N * N)) as u32);
+            }
+        }
+    }
+    pub fn rounded_rect(fb: &mut Surface, x: i32, y: i32, w: i32, h: i32, r: i32, color: Color) {
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        let r = r.min(w / 2).min(h / 2).max(0);
+        crate::shapes::fill_rect(fb, x, y + r, w, h - 2 * r, color);
+        crate::shapes::fill_rect(fb, x + r, y, w - 2 * r, r, color);
+        crate::shapes::fill_rect(fb, x + r, y + h - r, w - 2 * r, r, color);
+        let f = r as f32;
+        for (cx, cy, ox, oy) in [(x, y, f, f), (x + w - r, y, 0.0, f), (x, y + h - r, f, 0.0), (x + w - r, y + h - r, 0.0, 0.0)] {
+            cover(fb, cx, cy, r, r, color, |a, b| (a - ox).powi(2) + (b - oy).powi(2) <= f * f);
+        }
+    }
+    /// Closed contours filled by the nonzero rule (a contour wound the other way cuts a hole).
+    pub fn outline(fb: &mut Surface, _key: u64, x: i32, y: i32, w: i32, h: i32,
+        contours: impl FnOnce() -> Vec<Vec<[f32; 2]>>, color: Color) {
+        let contours: Vec<Vec<[f32; 2]>> = contours().into_iter().filter(|c| c.len() > 2).collect();
+        cover(fb, x, y, w, h, color, |px, py| {
+            let mut winding = 0;
+            for c in &contours {
+                for (i, &[ax, ay]) in c.iter().enumerate() {
+                    let [bx, by] = c[(i + 1) % c.len()];
+                    let side = (bx - ax) * (py - ay) - (px - ax) * (by - ay);
+                    if ay <= py && by > py && side > 0.0 {
+                        winding += 1;
+                    } else if ay > py && by <= py && side < 0.0 {
+                        winding -= 1;
+                    }
+                }
+            }
+            winding != 0
+        });
+    }
+}
+
+#[path = "../../../../libs/libbui/src/drag.rs"]
+pub mod drag;
+#[path = "../../../../libs/libbui/src/drawing.rs"]
+mod drawing;
+#[path = "../../../../libs/libbui/src/focus.rs"]
+pub mod focus;
+#[path = "../../../../libs/libbui/src/input.rs"]
+pub mod input;
+#[path = "../../../../libs/libbui/src/layout.rs"]
+pub mod layout;
+#[path = "../../../../libs/libbui/src/rect.rs"]
+pub mod rect;
+#[path = "../../../../libs/libbui/src/shortcut.rs"]
+pub mod shortcut;
+#[path = "../../../../libs/libbui/src/text.rs"]
+pub mod text;
+#[path = "../../../../libs/libbui/src/theme.rs"]
+pub mod theme;
+#[path = "../../../../libs/libbui/src/tree.rs"]
+pub mod tree;
+#[path = "../../../../libs/libbui/src/widget/mod.rs"]
+pub mod widget;
+pub use input::{InputState, Key, KeyInput, WidgetEvent};
+pub use rect::Rect;
+pub use theme::Theme;
+
+#[path = "../../../../userspace/programs/src/bgallery/app.rs"]
+pub mod app;
+#[path = "../../../../userspace/programs/src/bgallery/page.rs"]
+pub mod page;
+#[path = "../../../../userspace/programs/src/bgallery/pages/mod.rs"]
+pub mod pages;
+
+/// The gallery's window at `scale`, drawn.
+pub fn draw(gallery: &app::Gallery, scale: u32) -> surface::Surface {
+    let (w, h) = gallery.size();
+    let mut fb = surface::Surface::logical(w, h, scale);
+    gallery.draw(&mut fb);
+    fb
+}
+
+/// A surface as a PNG file's bytes.
+pub fn png(fb: &surface::Surface) -> Vec<u8> {
+    let mut pixels = Vec::with_capacity(fb.width() * fb.height() * 4);
+    for y in 0..fb.height() {
+        for x in 0..fb.width() {
+            let c = fb.get_pixel(x, y);
+            pixels.extend_from_slice(&[c.b, c.g, c.r, 255]);
+        }
+    }
+    let image = libimg::png::Image { width: fb.width() as u32, height: fb.height() as u32, pixels };
+    libimg_encode::encode(&image).expect("PNG encoding")
+}

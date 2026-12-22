@@ -97,6 +97,11 @@ pub const LED_CONTROL_INIT: u32 = 0x800;
 /// (Section 6, "MAC Address Setup/Configuration", Table 36, p. 136).
 pub const MAC_ADDRESS_0_HIGH: usize = 0x0410;
 pub const MAC_ADDRESSES: usize = 4;
+/// The four 32-bit MAC hash registers, 0x470-0x47C (Section 12, "MAC Hash
+/// Register", p. 326). Ones receive multicast frames to any group (Section 6,
+/// "Setup multicast filters", p. 137); reset clears them.
+pub const MAC_HASH_0: usize = 0x0470;
+pub const MAC_HASH_REGISTERS: usize = 4;
 pub const TX_RANDOM_BACKOFF: usize = 0x0438;
 pub const RX_MTU: usize = 0x043c;
 pub const MI_COMMUNICATION: usize = 0x044c;

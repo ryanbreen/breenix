@@ -31,6 +31,16 @@ mod config_rows;
 mod counters;
 #[path = "interface_checks.rs"]
 mod interface_checks;
+#[allow(dead_code)] // IP output sets Don't Fragment itself.
+#[path = "../../../kernel/src/net/fragment.rs"]
+mod fragment;
+#[path = "../../../kernel/src/net/pmtu.rs"]
+mod pmtu;
+#[allow(dead_code)] // The packet sockets use the rest.
+#[path = "../../../kernel/src/net/link_layer.rs"]
+mod link_layer;
+#[path = "link_needs_checks.rs"]
+mod link_needs_checks;
 
 #[path = "arp_checks.rs"]
 mod arp_checks;
