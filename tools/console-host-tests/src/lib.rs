@@ -403,11 +403,56 @@ mod raster_tests {
             reserved: if bpp == 4 { 0xff } else { 0 },
             bgr: bpp == 4,
             font,
+            limit: None,
         }
     }
 
     fn printable() -> Vec<Cell> {
         cells(&(0x20..0x7f).collect::<Vec<u8>>())
+    }
+
+    /// PIO_CMAP (K58): the drawing and the read-back oracle both use the
+    /// loaded colours, so a frame drawn in them checks clean and does not
+    /// show the default palette's background.
+    #[test]
+    fn a_loaded_palette_is_what_rows_draw_and_the_oracle_expects() {
+        use super::raster::{clear_to, draw_text, expected_text, Typeface};
+        let mut palette = PALETTE;
+        palette[0] = [1, 2, 3];
+        palette[7] = [250, 240, 230];
+        let layout = layout(SIZE_16, 4, 12, 3, 1, 0, 0);
+        let mut frame = vec![0; layout.bytes()];
+        let mut text = cells(b"Wm09 x");
+        text.resize(layout.cols(), BLANK);
+        let face = Typeface::default();
+        clear_to(&mut frame, &layout, palette[0]);
+        draw_text(&mut frame, &layout, 0, &text, Some(4), &face, &palette);
+        let (mut background, mut ink) = (0, 0);
+        for y in layout.band(0) {
+            for (x, pixel) in frame[layout.line(y)].chunks_exact(4).enumerate() {
+                let expected = expected_text(SIZE_16, &text, Some(4), x, y, &face, &palette);
+                assert!(layout.pixel_is(pixel, expected), "x {x} y {y}: {pixel:?} vs {expected:?}");
+                assert!(!layout.pixel_is(pixel, PALETTE[0]), "x {x} y {y} kept the default background");
+                background += usize::from(expected == palette[0]);
+                ink += usize::from(expected == palette[7]);
+            }
+        }
+        assert!(background > 0 && ink > 0, "the frame shows both loaded colours");
+    }
+
+    /// VT_RESIZE (K60): a limit narrows the grid but not what the display
+    /// holds, and a limit past the display leaves the grid as it is.
+    #[test]
+    fn a_grid_limit_narrows_the_grid_within_the_display() {
+        let mut layout = layout(SIZE_16, 4, 40, 5, 10, 7, 0);
+        let natural = (layout.cols(), layout.rows());
+        assert_eq!(natural.0, 40);
+        assert!(natural.1 > 2);
+        layout.limit = Some((30, natural.1 - 2));
+        assert_eq!((layout.cols(), layout.rows()), (30, natural.1 - 2));
+        assert_eq!((layout.natural_cols(), layout.natural_rows()), natural);
+        layout.limit = Some((50, natural.1 + 2));
+        assert_eq!((layout.cols(), layout.rows()), natural);
     }
 
     /// Each pixel of each band, against the oracle; padding is left alone.
@@ -751,6 +796,7 @@ mod raster_tests {
                 reserved: 0,
                 bgr: false,
                 font,
+                limit: None,
             };
             assert_eq!(
                 (
@@ -777,6 +823,7 @@ mod raster_tests {
             reserved: 0,
             bgr: false,
             font,
+            limit: None,
         };
         assert_eq!((font.size(), layout.cols(), layout.rows()), (32, 255, 123));
     }
@@ -1180,3 +1227,86 @@ fn kc_font_wire() {
 }
 #[path = "../../../libs/libbreenix/src/console_font.rs"]
 pub mod font_abi;
+
+#[path = "../../../kernel/src/console/requests.rs"]
+mod requests;
+#[path = "../../../libs/libbreenix/src/console_ioctl.rs"]
+pub mod console_abi;
+
+/// The light, repeat and resize rules behind KDSETLED, KDKBDREP, VT_RESIZE
+/// and VT_RESIZEX (K56, K57, K60), and the wire layouts libbreenix and the
+/// kernel share.
+mod request_tests {
+    use super::console_abi::*;
+    use super::requests::*;
+
+    #[test]
+    fn request_layouts_are_the_man_pages() {
+        use core::mem::{offset_of, size_of};
+        assert_eq!((size_of::<KbdRepeat>(), offset_of!(KbdRepeat, period)), (8, 4));
+        assert_eq!(size_of::<VtSizes>(), 6);
+        assert_eq!((size_of::<VtConsize>(), offset_of!(VtConsize, v_ccol)), (12, 10));
+    }
+
+    #[test]
+    fn k56_set_lights_override_until_a_high_bit_and_reach_the_keyboard_in_hid_order() {
+        assert_eq!(led_override(0), Some(0));
+        assert_eq!(led_override(u64::from(LED_CAP | LED_SCR)), Some(5));
+        assert_eq!(led_override(8), None);
+        assert_eq!(led_override(0xff), None);
+        assert_eq!(lock_lights(true, false, false), LED_CAP);
+        assert_eq!(lock_lights(false, true, true), LED_NUM | LED_SCR);
+        let report: Vec<u8> = [LED_NUM, LED_CAP, LED_SCR, 7].map(hid_report).to_vec();
+        assert_eq!(report, [1, 2, 4, 7]);
+    }
+
+    #[test]
+    fn k57_a_negative_or_unchanged_field_keeps_its_setting() {
+        const MS: u64 = 1_000_000;
+        let default = (500 * MS, 33_333_333);
+        let now = (250 * MS, 33_333_333);
+        assert_eq!(typematic(now, default, (-1, -1)), now);
+        assert_eq!(typematic(now, default, (500, -1)), (500 * MS, 33_333_333));
+        assert_eq!(typematic(now, default, (-1, 0)), (250 * MS, 0));
+        // Writing back what was reported keeps the exact setting.
+        assert_eq!(typematic(now, default, (250, 33)), now);
+        assert_eq!(typematic(now, default, (250, 34)), (250 * MS, 34 * MS));
+        assert_eq!((reported_ms(now.1), reported_ms(u64::MAX)), (33, i32::MAX));
+    }
+
+    /// Saving what KDKBDREP reports, changing it, turning repeating off and
+    /// writing the saved values back restores the exact default period.
+    #[test]
+    fn k57_restoring_the_reported_default_keeps_its_exact_period() {
+        const MS: u64 = 1_000_000;
+        let default = (500 * MS, 33_333_333);
+        let changed = typematic(default, default, (250, 100));
+        assert_eq!(changed, (250 * MS, 100 * MS));
+        let off = typematic(changed, default, (-1, 0));
+        assert_eq!(off, (250 * MS, 0));
+        assert_eq!(typematic(off, default, (500, 33)), default);
+        // Another whole-millisecond period is set as asked.
+        assert_eq!(typematic(off, default, (500, 40)), (500 * MS, 40 * MS));
+    }
+
+    #[test]
+    fn k60_resize_limits_the_grid_within_the_display_at_its_font() {
+        const EINVAL: i32 = 22;
+        let grid = Grid { natural: (160, 50), cell: (8, 16), current: (160, 50) };
+        let sizes = |rows, cols| Consize { rows, cols, ..Consize::default() };
+        assert_eq!(resize(grid, sizes(25, 80)), Ok(Some((80, 25))));
+        assert_eq!(resize(grid, sizes(50, 160)), Ok(None), "the full grid clears the limit");
+        assert_eq!(resize(grid, sizes(0, 80)), Ok(Some((80, 50))), "zero keeps the rows");
+        assert_eq!(resize(grid, sizes(51, 80)), Err(EINVAL));
+        assert_eq!(resize(grid, sizes(25, 161)), Err(EINVAL));
+        let small = Grid { current: (80, 25), ..grid };
+        assert_eq!(resize(small, Consize::default()), Ok(Some((80, 25))));
+
+        let pixels = Consize { vlin: 400, vcol: 640, clin: 16, ccol: 8, ..Consize::default() };
+        assert_eq!(resize(grid, pixels), Ok(Some((80, 25))));
+        assert_eq!(resize(grid, Consize { rows: 25, cols: 80, ..pixels }), Ok(Some((80, 25))));
+        assert_eq!(resize(grid, Consize { cols: 81, ..pixels }), Err(EINVAL), "count and pixels disagree");
+        assert_eq!(resize(grid, Consize { ccol: 9, ..pixels }), Err(EINVAL), "another cell is a mode change");
+        assert_eq!(resize(grid, Consize { vcol: 4, ..Consize::default() }), Err(EINVAL), "no whole column");
+    }
+}

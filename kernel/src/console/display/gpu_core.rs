@@ -31,6 +31,7 @@ impl GpuCore {
             reserved: 0xff,
             bgr: true,
             font: Font::for_display(width, height),
+            limit: None,
         };
         Some(Self { layout })
     }

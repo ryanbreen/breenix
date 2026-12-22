@@ -202,6 +202,20 @@ Following `ioctl_tty(2)`, `TIOCGWINSZ` returns the grid in `ws_row` and `ws_col`
 change sends `SIGWINCH` to each affected VT's foreground process group after publication.
 `TIOCSWINSZ` accepts the current size and returns EINVAL for a different size.
 
+`VT_RESIZE` (0x5609) and `VT_RESIZEX` (0x560A) (K60) set a smaller grid inside the display, at the
+current font, for each VT. Following `ioctl_vt(2)`, they do not change the video mode, and a field of
+0 leaves that size as it is. `struct vt_sizes` is `v_rows`, `v_cols`, and `v_scrollsize` (u16 each, 6 bytes);
+Breenix ignores `v_scrollsize`. `struct vt_consize` is `v_rows`, `v_cols`, `v_vlin`, `v_clin`, `v_vcol`, and
+`v_ccol` (u16 each, 12 bytes). For each axis, a character size (`v_ccol`, `v_clin`) other than the
+current cell fails with EINVAL, because only a mode change could give another cell. A pixel size
+(`v_vcol`, `v_vlin`) without a count gives the count `pixels / cell`, and with a count must give that
+same count (EINVAL otherwise, since `ioctl_vt(2)` requires the fields to agree). A count of 0 after that, or one
+larger than section 2's grid for the display and font, fails with EINVAL. Only root may resize
+(EPERM). The grid change goes through the layout transaction above, so it sends `SIGWINCH` and
+`TIOCGWINSZ` reports it. The display area outside the smaller grid is drawn in colour 0. Asking for
+section 2's own grid removes the limit, and so do a mode change and root's `PIO_FONTX` or `VT_FONTRESET`,
+which select the shared font and re-size the grid. A font load that changes only one VT's face keeps the limit.
+
 ### 1.6 Scrollback
 
 - 1,000 lines per VT, retaining output from the first output, including interrupt-generated echo.
@@ -341,7 +355,7 @@ On a pseudo-terminal or any other device they fail with ENOTTY. "The descriptor'
 | Request | Number | Argument | Does | Errors |
 |---|---|---|---|---|
 | `TIOCCONS` | 0x541D | unused | Install or reset the screen route (section 1.2) | EPERM, EBUSY |
-| `TIOCLINUX` | 0x541C | `unsigned char *` | Byte 0 selects the request. For 11, root sets the message VT from byte 1 (0 follows foreground). Requests 12 and 17 return the foreground and configured message VT respectively | EPERM, EFAULT, ENXIO, EINVAL for other subcodes |
+| `TIOCLINUX` | 0x541C | `unsigned char *` | Byte 0 selects the request. For 11, root sets the message VT from byte 1 (0 follows foreground). Requests 12 and 17 return the foreground and configured message VT respectively. 14 blanks and 4 unblanks the foreground VT, and 15 returns the blanked VT or 0 (K71, below) | EPERM, EFAULT, ENXIO, EINVAL for other subcodes |
 | `VT_DISALLOCATE` | 0x5608 | VT number by value | Release an unused spare, or clear the screen and history of an unused login VT. 0 acts on each unused terminal | EBUSY, ENXIO, EPERM |
 | `VT_OPENQRY` | 0x5600 | `int *` | Writes the lowest VT number that no process has open, or -1 when eight are open | EFAULT |
 | `VT_GETMODE` | 0x5601 | `struct vt_mode *` | Writes the descriptor's VT's mode | EFAULT |
@@ -355,6 +369,15 @@ On a pseudo-terminal or any other device they fail with ENOTTY. "The descriptor'
 | `KDSETMODE` | 0x4B3A | value: `KD_TEXT` 0 or `KD_GRAPHICS` 1 | Sets the descriptor's VT's KD mode (section 4.3) | EINVAL, EPERM, EBUSY |
 | `KDGETMODE` | 0x4B3B | `int *` | Writes the descriptor's VT's KD mode | EFAULT |
 | `VT_SCROLLVIEW` | 0x56B0 | value: signed line count | Breenix's own: moves the descriptor's VT's view that many lines back (positive) or forward (negative), within its scrollback, and returns how many lines back from the live screen the view then is; 0 only asks | EPERM |
+| `KDGETLED` | 0x4B31 | `char *` | Writes the lights the descriptor's VT shows: `LED_SCR` 0x01, `LED_NUM` 0x02, `LED_CAP` 0x04 (K56) | EFAULT |
+| `KDSETLED` | 0x4B32 | value | Sets the descriptor's VT's lights to the low three bits, or, with any higher bit set, returns them to its lock flags | EPERM |
+| `KDKBDREP` | 0x4B52 | `struct kbd_repeat *` | Root sets the keyboard repeat; writes back the setting in force (K57, below) | EFAULT, EPERM |
+| `GIO_CMAP` | 0x4B70 | 48 bytes | Writes the 16 palette colours, red, green, and blue for each, in SGR order (section 5.2, K58) | EFAULT |
+| `PIO_CMAP` | 0x4B71 | 48 bytes | Root loads the palette the VTs are drawn in | EFAULT, EPERM |
+| `GIO_SCRNMAP` | 0x4B40 | `E_TABSZ` (256) bytes | Writes the user-defined screen map (K59, below) | EFAULT |
+| `PIO_SCRNMAP` | 0x4B41 | `E_TABSZ` bytes | Root loads the user-defined screen map | EFAULT, EPERM |
+| `VT_RESIZE` | 0x5609 | `struct vt_sizes *` | Root limits the grid (section 1.5, K60) | EFAULT, EINVAL, EPERM, EBUSY |
+| `VT_RESIZEX` | 0x560A | `struct vt_consize *` | As `VT_RESIZE`, with pixel and character sizes (section 1.5) | EFAULT, EINVAL, EPERM, EBUSY |
 
 - **Layouts.** `struct vt_mode` is 8 bytes: `mode` (u8, offset 0: `VT_AUTO` 0, `VT_PROCESS` 1), `waitv` (u8,
   offset 1), `relsig` (i16, offset 2), `acqsig` (i16, offset 4), `frsig` (i16, offset 6). `struct vt_stat`
@@ -388,7 +411,41 @@ On a pseudo-terminal or any other device they fail with ENOTTY. "The descriptor'
 - **Unavailable terminals.** `VT_ACTIVATE` and `VT_WAITACTIVE` fail with ENXIO for a VT number outside 1 to 8 or an unallocated spare.
   `console_ioctl(2)` lists EINVAL for an invalid argument in general; Breenix answers ENXIO because the
   argument is well formed and names a terminal that does not exist, the meaning ENXIO has for `open`.
-- **Other VT and KD requests** including `VT_RESIZE`, `KDGKBMODE` and `KDSKBMODE` fail with ENOTTY.
+- **Lights (K56).** Numbers and bits come from `ioctl_list(2)` and `ioctl_kd(2)`. Each VT shows its own
+  lock flags (Caps Lock per VT, Num Lock and Scroll Lock shared) until `KDSETLED` sets its lights, and
+  again after a `KDSETLED` with a bit above 0x07. `KDSETLED` follows the `KDSETMODE` permission rule.
+  The foreground VT's lights go to each HID boot keyboard's LED report (Num Lock bit 0, Caps Lock bit 1,
+  Scroll Lock bit 2). PS/2 keyboards' lights are not driven.
+- **Keyboard repeat (K57).** `kbdrate(8)` names `KDKBDREP`; its number and `struct kbd_repeat`
+  (`delay` and `period`, i32 each, in milliseconds) come from the black-box capture in
+  `docs/console/requests-capture.txt`. A negative field leaves that setting as it is, so
+  `{-1, -1}` only asks. A field equal to the whole milliseconds it reports also leaves the setting as it
+  is, and a field equal to the default's whole milliseconds sets the default exactly (the 33 ms period is
+  1/30 s); requests set whole milliseconds only, so writing back a saved answer restores that setting
+  exactly, even after other sets. A period of 0 turns repeating off, and a held key stops repeating. The kernel's
+  software repeat for HID boot keyboards uses the setting; it is global, not per VT, so only root may
+  change it (any VT descriptor may ask). The default is a 500 ms delay and a 33 ms period, about 30 per
+  second. PS/2 keyboards repeat in their own hardware, which Breenix does not reprogram.
+- **Colour map (K58).** The VTs share one palette, and `PIO_CMAP` replaces the one section 5.2 gives
+  at boot. The read-back check draws and checks with the palette taken with each frame, and
+  `/proc/console/check` reports it (section 8). Section 5.2's 256-colour and 24-bit mapping still
+  measures against the boot palette.
+- **Screen map (K59).** The `ioctl_kd(2)` user-defined (fourth) table is stored and returned, identity
+  at boot. Breenix's console is UTF-8 only, and `console_codes(4)` does not use the mapping tables in
+  UTF-8 mode, so the table does not change what the screen shows.
+- **Blanking (K71).** Subcodes 14 (`TIOCL_BLANKSCREEN`) and 15 (`TIOCL_BLANKEDSCREEN`) follow
+  `TIOCLINUX(2const)`; 4 (unblank) comes from Debian buster's `console_ioctl(4)`. The subcodes
+  `setterm(1)` sends are in `docs/console/requests-capture.txt`. 14 and 4 follow the `VT_ACTIVATE`
+  permission rule; 15 needs only the descriptor. A blanked VT is drawn in colour 0 with no text and no
+  cursor, through the built-in font so no loaded glyph shows; its grid, `vcs`, and output go on as before.
+  The status panel stays: it is drawn only while a suite runs, and a blank covers the text grid, which
+  `/proc/console/check` reports as `console ink: 0` (section 8). Keys do not unblank it. A switch, a change
+  of its `KDSETMODE` mode (including the text mode its graphics owner's exit restores), or subcode 4 does.
+  Blanking follows display ownership: the kernel blanks only a screen it draws, so 14 fails with EBUSY
+  while the foreground VT is in `KD_GRAPHICS` or a process holds the display, and 15 then returns 0.
+  Subcode 10 (VESA blanking mode) fails with EINVAL: Breenix displays have no
+  power-saving states.
+- **Other VT and KD requests** fail with ENOTTY. (`KDGKBMODE` and `KDSKBMODE` are section 9.3's.)
 
 ### 4.2 Display ownership
 
@@ -546,7 +603,8 @@ attribute flags.
 ### 5.2 Palette
 
 The default foreground is 7 and the default background is 0. Colour 0 is the splash's field, so the console
-continues the splash's background.
+continues the splash's background. The table is the palette at boot; root may load another with `PIO_CMAP`
+(section 4.1, K58).
 
 | Index | Name | RGB | Index | Name | RGB |
 |---|---|---|---|---|---|
@@ -899,11 +957,17 @@ the backstop does not pass.
   console scanout: <what was read>
   console check: shadow and screen identical
   console oracle: cells=<n> mismatches=0
+  console sha256: <64 hex digits>
+  console palette: <96 hex digits>
+  console ink: <n>
   console row: <text>
   ```
 
-  with one `console row:` line per non-blank row of the foreground VT, top to bottom, trailing blanks
-  removed, and `console check: shadow and screen differ at x=<x> y=<y>` when they differ.
+  with one `console row:` line per non-blank row of the foreground VT as drawn (no lines while it is blanked),
+  top to bottom, trailing blanks removed, and `console check: shadow and screen differ at x=<x> y=<y>` when
+  they differ. `console palette:` is the 16 colours the frame was drawn and checked in, red, green, and blue
+  for each in SGR order, as `GIO_CMAP` returns them. `console ink:` counts the pixels of the grid's cells,
+  outside the status panel, that read back in a colour other than colour 0; a blanked screen has 0.
 - **`/proc/fbcon/check`** and its `fbcon check:` and `fbcon row:` lines stay on x86-64 until Metal 4's consumers
   move to `/proc/console/check`, in the same pull request that moves them (V1).
 

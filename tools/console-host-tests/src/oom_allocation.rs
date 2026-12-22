@@ -176,6 +176,7 @@ fn panel_refusal_preserves_the_previous_render() {
         reserved: 255,
         bgr: true,
         font: Font::for_display(1280, 800),
+        limit: None,
     };
     let mut suite = SuiteStatus::new();
     assert!(suite.observe(b"SUITE gpu START cases=1", 100));

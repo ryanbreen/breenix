@@ -145,7 +145,24 @@ pub(crate) fn run(vt: usize, request: u64, arg: u64, root: bool) -> Result<i32, 
     let _writer = Writer::acquire()?;
     let mut layout = layout()?;
     layout.font = face.as_deref().unwrap_or(&builtin).font(layout.width, layout.height);
+    // A font load or reset sizes the grid by the size rule again (§1.5).
+    layout.limit = None;
     apply(layout, Some((index, face)), || Ok(())).map_err(|e| e as i32)?;
+    Ok(0)
+}
+
+/// `VT_RESIZE` and `VT_RESIZEX`: limit the terminals' grid to `request`
+/// within the display at the current font, or return to the size rule's grid.
+pub(crate) fn resize(request: super::requests::Consize) -> Result<i32, i32> {
+    let _writer = Writer::acquire()?;
+    let mut layout = layout()?;
+    let grid = super::requests::Grid {
+        natural: (layout.natural_cols(), layout.natural_rows()),
+        cell: (layout.font.glyph_width(), layout.font.line_height()),
+        current: (layout.cols(), layout.rows()),
+    };
+    layout.limit = super::requests::resize(grid, request)?;
+    apply(layout, None, || Ok(())).map_err(|e| e as i32)?;
     Ok(0)
 }
 
@@ -166,6 +183,7 @@ pub(crate) fn set_mode(
     layout.bytes_per_pixel = 4;
     layout.reserved = 255;
     layout.bgr = true;
+    layout.limit = None;
     if !layout.font.loaded() {
         layout.font = raster::Font::for_display(width, height);
     }
