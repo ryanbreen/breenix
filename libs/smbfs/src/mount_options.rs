@@ -7,6 +7,9 @@ pub struct MountOptions {
     pub credfile: String,
     pub port: u16,
     pub smb302: bool,
+    /// The local owner the mount reports for every file; root when not given.
+    pub uid: u32,
+    pub gid: u32,
 }
 pub struct Credentials {
     pub username: String,
@@ -28,6 +31,8 @@ pub fn parse_mount_options(unc: &str, options: &str) -> Result<MountOptions, &'s
     let mut credfile = None;
     let mut port = None;
     let mut version = None;
+    let mut uid = None;
+    let mut gid = None;
     for item in options.split(',') {
         let (key, value) = item.split_once('=').ok_or("invalid option")?;
         match key {
@@ -42,6 +47,8 @@ pub fn parse_mount_options(unc: &str, options: &str) -> Result<MountOptions, &'s
                 port = Some(p);
             }
             "vers" if version.is_none() && value == "3.0.2" => version = Some(true),
+            "uid" if uid.is_none() => uid = Some(id(value)?),
+            "gid" if gid.is_none() => gid = Some(id(value)?),
             _ => return Err("invalid option"),
         }
     }
@@ -51,7 +58,16 @@ pub fn parse_mount_options(unc: &str, options: &str) -> Result<MountOptions, &'s
         credfile: credfile.ok_or("missing credfile")?,
         port: port.unwrap_or(445),
         smb302: version.unwrap_or(false),
+        uid: uid.unwrap_or(0),
+        gid: gid.unwrap_or(0),
     })
+}
+
+fn id(value: &str) -> Result<u32, &'static str> {
+    if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("invalid owner");
+    }
+    value.parse().map_err(|_| "invalid owner")
 }
 
 pub fn parse_credentials(text: &str, uid: u32, mode: u32) -> Result<Credentials, &'static str> {
