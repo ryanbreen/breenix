@@ -100,8 +100,8 @@ fn the_inode_codec_and_journal_merge_carry_flags() {
     unknown[112] |= 0x01;
     assert!(Inode::decode(&unknown).is_err(), "an undefined flag must not decode");
     let mut padding = bytes;
-    padding[116] = 1;
-    assert!(Inode::decode(&padding).is_err(), "bytes 116..128 stay zero");
+    padding[120] = 1;
+    assert!(Inode::decode(&padding).is_err(), "bytes 120..128 stay zero");
 
     let before = Inode { flags: 0, ..inode };
     let after = Inode { flags: APPEND, ..inode };

@@ -83,6 +83,28 @@ pub mod fs {
             pub attrs: InodeAttrs,
             pub nlink: u64,
         }
+        /// The stand-in directory carries no ACL, so checks take the mode.
+        pub mod acl {
+            use super::super::attrs::{posix_acl::Acl, InodeAttrs};
+            use super::super::permissions::Credentials;
+            use super::{Attrs, Errno, HostFs};
+            pub struct Acls;
+            impl Acls {
+                pub fn of(&self, _: &Attrs) -> Result<Option<&Acl>, Errno> {
+                    Ok(None)
+                }
+            }
+            pub fn with_acls<T>(
+                _: &HostFs,
+                _: &Credentials,
+                mut op: impl FnMut(&Acls) -> Result<T, Errno>,
+            ) -> Result<T, Errno> {
+                op(&Acls)
+            }
+            pub fn may(cred: &Credentials, _: &HostFs, _: u64, attrs: InodeAttrs, wanted: u32) -> bool {
+                cred.may(attrs, wanted)
+            }
+        }
         pub mod mount {
             pub fn filesystem(id: usize) -> Result<&'static super::HostFs, super::Errno> {
                 assert_eq!(id, super::MOUNT);
@@ -190,6 +212,12 @@ impl HostFs {
         Ok(())
     }
 }
+impl HostFs {
+    /// The stand-in directory has no default ACL: inheritance is a no-op.
+    pub fn inherit_acls(&self, _dir: u64, _ino: u64, _bits: u32) -> Result<(), Errno> {
+        Ok(())
+    }
+}
 static FS: HostFs = HostFs(Mutex::new(State {
     paths: BTreeMap::new(),
     next: 1,
@@ -232,6 +260,7 @@ pub mod fifo_policy {
         parent: &super::fs::vfs::Attrs,
         cred: &super::fs::permissions::Credentials,
         owner: Option<()>,
+        _acl: Option<&super::fs::attrs::posix_acl::Acl>,
     ) -> Result<u32, u64> {
         check_parent_access(parent.attrs, parent.nlink, cred, owner)
     }
@@ -242,6 +271,16 @@ pub mod fifo_policy {
         _dir: bool,
     ) -> u16 {
         (mode & !cred.umask) as u16
+    }
+    /// The stand-in directory has no default ACL: `creation_mode`, with no bits to inherit.
+    pub fn creation_mode_in(
+        _parent: super::InodeAttrs,
+        mode: u32,
+        cred: &super::fs::permissions::Credentials,
+        gid: u32,
+        dir: bool,
+    ) -> (u16, Option<u32>) {
+        (creation_mode(mode, cred, gid, dir), None)
     }
 }
 

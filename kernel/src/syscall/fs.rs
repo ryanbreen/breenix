@@ -7,7 +7,7 @@ mod virtual_node;
 
 use alloc::string::String;
 use super::held_open::{self, PathOnly};
-use super::open_directory::{self, check_open_access, DirectoryOpen};
+use super::open_directory::{self, check_node_open_access, check_open_access, check_open_access_acl, DirectoryOpen};
 use crate::ipc::fd_flags::{O_CLOEXEC, O_PATH};
 use crate::fs::vfs::{held_names::{self, HeldName}, mount_table::MountHold};
 use super::SyscallResult;
@@ -298,17 +298,25 @@ fn sys_open_create(
     let fs = &parent.filesystem;
     // create_open rechecks the absent terminal name under mutation exclusion.
     let mut entry = None;
-    fs.create_open(parent.ino, resolved.final_name(), crate::fs::vfs::NodeKind::Regular, &|parent| {
-        let gid = super::fifo_policy::check_parent_edit(&parent, cred, None)
-            .map_err(|e| Errno(e as i32))?;
-        let mode = super::fifo_policy::creation_mode(mode, cred, gid, false);
-        Ok(InodeAttrs::new(mode.into(), cred.euid, gid))
-    }, &mut |node| {
-        entry = Some(prepare_open_descriptor(OpenFile::new(fs.clone(), node.clone()), open_name(resolved,node.ino)?, None, flags, hold.take())?);
-        Ok(())
+    let inherit = core::cell::Cell::new(None);
+    crate::fs::vfs::acl::with_acls(&**fs, cred, |acls| {
+        fs.create_open(parent.ino, resolved.final_name(), crate::fs::vfs::NodeKind::Regular, &|parent| {
+            let gid = super::fifo_policy::check_parent_edit(&parent, cred, None, acls.of(&parent)?)
+                .map_err(|e| Errno(e as i32))?;
+            let (mode, bits) = super::fifo_policy::creation_mode_in(parent.attrs, mode, cred, gid, false);
+            inherit.set(bits);
+            Ok(InodeAttrs::new(mode.into(), cred.euid, gid))
+        }, &mut |node| {
+            entry = Some((node.ino, prepare_open_descriptor(OpenFile::new(fs.clone(), node.clone()), open_name(resolved,node.ino)?, None, flags, hold.take())?));
+            Ok(())
+        })
     })?;
     // create_open's successful contract calls prepare exactly once.
-    Ok(entry.expect("create_open did not prepare its descriptor"))
+    let (ino, entry) = entry.expect("create_open did not prepare its descriptor");
+    if let Some(bits) = inherit.get() {
+        fs.inherit_acls(parent.ino, ino, bits)?;
+    }
+    Ok(entry)
 }
 
 fn open_name(
@@ -690,7 +698,7 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
                 Err(error) => return SyscallResult::Err(error.into()),
             }
         }
-        if let Err(error) = check_open_access(attrs.attrs, flags, &cred) { return SyscallResult::Err(error); }
+        if let Err(error) = check_node_open_access(&*fs, node.ino, attrs.attrs, flags, &cred) { return SyscallResult::Err(error); }
         if let Err(error) = crate::fs::attrs::inode_flags::may_open(attrs.flags, flags) { return SyscallResult::Err(error as u64); }
 
         if attrs.kind == NodeKind::Fifo {
@@ -821,7 +829,7 @@ fn reopen_held(
         FdKind::RegularFile(file) => {
             let fs = &file.open.fs;
             let attrs = fs.getattr(file.inode_num)?;
-            check_open_access(attrs.attrs, flags, cred)?;
+            check_node_open_access(&**fs, file.inode_num, attrs.attrs, flags, cred)?;
             crate::fs::attrs::inode_flags::may_open(attrs.flags, flags).map_err(|error| error as u64)?;
             let writes = flags & 3 != O_RDONLY || flags & O_TRUNC != 0;
             let hold = fd.mount().map(|held| crate::fs::vfs::mount::hold_again(held, writes));
@@ -848,7 +856,7 @@ fn reopen_held(
             if flags & 3 != O_RDONLY {
                 return Err(21);
             }
-            check_open_access(node.filesystem.getattr(node.ino)?.attrs, flags, cred)?;
+            check_node_open_access(&*node.filesystem, node.ino, node.filesystem.getattr(node.ino)?.attrs, flags, cred)?;
             Ok(prepare_open_descriptor(
                 OpenFile::new(node.filesystem.clone(), node),
                 None,
@@ -867,7 +875,7 @@ fn reopen_held(
             }
             check_open_access(crate::fs::devfs::disks::attrs(), flags, cred)?;
             if let Some(node) = &fd.namespace_node {
-                check_open_access(node.filesystem.getattr(node.ino)?.attrs, flags, cred)?;
+                check_node_open_access(&*node.filesystem, node.ino, node.filesystem.getattr(node.ino)?.attrs, flags, cred)?;
             }
             let mount = fd.mount().map(|held| held.again());
             let mut entry = disk_descriptor(disk.device_type(), flags)?.on_mount(mount);
@@ -1576,11 +1584,13 @@ fn sys_unlink_from(dirfd: i32, pathname: u64) -> SyscallResult {
     #[cfg(all(target_arch = "aarch64", feature = "profile"))]
     lap.lap(crate::profile::WORK_UNL_CREDS);
     let walked = namei::unlink_from(&raw, start, &cred, &|parent, name| {
-        parent.filesystem.unlink_file(parent.ino, name, &|attrs, owner| {
-            super::fifo_policy::check_parent_edit(&attrs, &cred, Some(owner))
-                .map(|_| ())
-                .map_err(|errno| Errno(errno as i32))
-        })
+        crate::fs::vfs::acl::with_acls(&*parent.filesystem, &cred, |acls| {
+            parent.filesystem.unlink_file(parent.ino, name, &|attrs, owner| {
+                super::fifo_policy::check_parent_edit(&attrs, &cred, Some(owner), acls.of(&attrs)?)
+                    .map(|_| ())
+                    .map_err(|errno| Errno(errno as i32))
+            }).transpose()
+        }).transpose()
     });
     #[cfg(all(target_arch = "aarch64", feature = "profile"))]
     lap.lap(crate::profile::WORK_UNL_WALK);
@@ -1652,7 +1662,8 @@ fn remove_entry(
             None => path_cache::lookup_attrs(&parent, resolved.final_name())?
                 .ok_or(Errno(super::errno::ENOENT))?,
         };
-        super::fifo_policy::check_parent_edit(&attrs, cred, Some(victim.attrs.uid))
+        let acl = crate::fs::vfs::acl::access(&*fs, parent.ino, attrs.attrs, cred);
+        super::fifo_policy::check_parent_edit(&attrs, cred, Some(victim.attrs.uid), acl.as_ref())
             .map_err(|errno| Errno(errno as i32))?;
         crate::fs::attrs::inode_flags::may_change(victim.flags).map_err(Errno)?;
         match fs.remove(parent.ino, resolved.final_name(), Remove {
@@ -1778,11 +1789,12 @@ fn sys_rename_from(olddirfd: i32, oldpath: u64, newdirfd: i32, newpath: u64, mod
     let result = (|| {
         let (fs, old_dir, _) = names::entry_dir(&old)?;
         let (_, new_dir, _) = names::entry_dir(&new)?;
-        fs.rename(old_dir.ino, old.final_name(), new_dir.ino, new.final_name(), mode,
+        crate::fs::vfs::acl::with_acls(&*fs, &cred, |acls| fs.rename(old_dir.ino, old.final_name(), new_dir.ino, new.final_name(), mode,
             &|parent, dest_parent, source, victim| {
-                super::fifo_policy::check_parent_edit(&parent, &cred, Some(source.attrs.uid))
+                super::fifo_policy::check_parent_edit(&parent, &cred, Some(source.attrs.uid), acls.of(&parent)?)
                     .map_err(|errno| Errno(errno as i32))?;
-                super::fifo_policy::check_parent_edit(&dest_parent, &cred, victim.map(|v| v.attrs.uid))
+                let dest_acl = acls.of(&dest_parent)?;
+                super::fifo_policy::check_parent_edit(&dest_parent, &cred, victim.map(|v| v.attrs.uid), dest_acl)
                     .map_err(|errno| Errno(errno as i32))?;
                 // ioctl_iflags(2): an immutable or append-only file keeps its names.
                 let fixed = crate::fs::attrs::inode_flags::may_change;
@@ -1790,10 +1802,10 @@ fn sys_rename_from(olddirfd: i32, oldpath: u64, newdirfd: i32, newpath: u64, mod
                 victim.map_or(Ok(()), |v| fixed(v.flags)).map_err(Errno)?;
                 // A directory that changes parent needs write access to it
                 // (its `..`); with an exchange the other operand moves too.
-                let moves = |node: &crate::fs::vfs::NodeAttrs| {
-                    old_dir.ino != new_dir.ino && node.kind == NodeKind::Directory && !cred.may(node.attrs, 2)
+                let moves = |node: &crate::fs::vfs::NodeAttrs| -> Result<bool, Errno> {
+                    Ok(old_dir.ino != new_dir.ino && node.kind == NodeKind::Directory && !acls.may(node, 2)?)
                 };
-                if moves(&source) || (exchange && victim.as_ref().is_some_and(moves)) {
+                if moves(&source)? || (exchange && victim.as_ref().map(moves).transpose()?.unwrap_or(false)) {
                     return Err(Errno(super::errno::EACCES));
                 }
                 // A trailing slash names a directory: both on the source for a
@@ -1811,7 +1823,7 @@ fn sys_rename_from(olddirfd: i32, oldpath: u64, newdirfd: i32, newpath: u64, mod
                 let other = victim.filter(|_| exchange).map(|v| (v.ino, v.kind == NodeKind::Directory));
                 moved.set((!same).then_some(((source.ino, source.kind == NodeKind::Directory), other)));
                 Ok(())
-            })
+            }))
     })();
     match result {
         Ok(()) => {
@@ -1985,15 +1997,15 @@ fn sys_link_from(olddirfd: i32, oldpath: u64, newdirfd: i32, newpath: u64) -> Sy
     let link_result = (|| {
         let (fs, source) = names::target(&old)?;
         let (_, parent, _) = names::entry_dir(&new)?;
-        fs.link(source.ino, parent.ino, new.final_name(), &|parent, target| {
-            super::fifo_policy::check_parent_edit(&parent, &cred, None)
+        crate::fs::vfs::acl::with_acls(&*fs, &cred, |acls| fs.link(source.ino, parent.ino, new.final_name(), &|parent, target| {
+            super::fifo_policy::check_parent_edit(&parent, &cred, None, acls.of(&parent)?)
                 .map_err(|errno| Errno(errno as i32))?;
-            if !may_link(&cred, target.attrs) {
+            if !may_link(&cred, &target, acls)? {
                 return Err(Errno(EPERM));
             }
             crate::fs::attrs::inode_flags::may_change(target.flags).map_err(Errno)?;
             Ok(())
-        })
+        }))
     })();
 
     match link_result {
@@ -2021,8 +2033,12 @@ fn sys_link_from(olddirfd: i32, oldpath: u64, newdirfd: i32, newpath: u64) -> Sy
 /// root, its owner, or a caller who may both read and write it. A user cannot
 /// pin another user's file under a name of their own, in `/tmp` or anywhere
 /// else, where a later chmod, rename or set-ID update would not reach it.
-fn may_link(cred: &FileCredentials, target: crate::fs::attrs::InodeAttrs) -> bool {
-    cred.privileged() || cred.euid == target.uid || cred.may(target, 6)
+fn may_link(
+    cred: &FileCredentials,
+    target: &crate::fs::vfs::NodeAttrs,
+    acls: &crate::fs::vfs::acl::Acls<'_>,
+) -> Result<bool, crate::fs::errno::Errno> {
+    Ok(cred.privileged() || cred.euid == target.attrs.uid || acls.may(target, 6)?)
 }
 
 /// sys_mkdir - Create a directory
@@ -2085,16 +2101,20 @@ fn sys_mkdir_from(dirfd: i32, pathname: u64, mode: u32) -> SyscallResult {
         Ok(parent) => parent,
         Err(errno) => return SyscallResult::Err(errno.into()),
     };
-    let gid = match super::fifo_policy::check_parent_edit(&attrs, &cred, None) {
+    let acl = crate::fs::vfs::acl::access(&*fs, parent.ino, attrs.attrs, &cred);
+    let gid = match super::fifo_policy::check_parent_edit(&attrs, &cred, None, acl.as_ref()) {
         Ok(gid) => gid,
         Err(errno) => return SyscallResult::Err(errno),
     };
     // The caller supplies permission and sticky bits; directories inherit setgid.
-    let mode = super::fifo_policy::creation_mode(
-        mode & 0o1777, &cred, gid, attrs.attrs.permissions() & 0o2000 != 0,
+    let (mode, inherit) = super::fifo_policy::creation_mode_in(
+        attrs.attrs, mode & 0o1777, &cred, gid, attrs.attrs.permissions() & 0o2000 != 0,
     );
     let mkdir_result = fs.create(parent.ino, resolved.final_name(), NewNode::Directory {
         attrs: InodeAttrs::new(mode.into(), cred.euid, gid),
+    }).and_then(|ino| match inherit {
+        Some(bits) => fs.inherit_acls(parent.ino, ino, bits).map(|()| ino),
+        None => Ok(ino),
     });
 
     match mkdir_result {
@@ -2184,7 +2204,8 @@ fn sys_symlink_from(target: u64, dirfd: i32, linkpath: u64) -> SyscallResult {
         Ok(parent) => parent,
         Err(errno) => return SyscallResult::Err(errno.into()),
     };
-    let gid = match super::fifo_policy::check_parent_edit(&attrs, &cred, None) {
+    let acl = crate::fs::vfs::acl::access(&*fs, parent.ino, attrs.attrs, &cred);
+    let gid = match super::fifo_policy::check_parent_edit(&attrs, &cred, None, acl.as_ref()) {
         Ok(gid) => gid,
         Err(errno) => return SyscallResult::Err(errno),
     };
@@ -2393,7 +2414,12 @@ fn access_resolved(
     let Some((_, attrs)) = resolved.terminal_attrs else {
         return SyscallResult::Err(super::errno::EIO as u64);
     };
-    if !cred.may(attrs.attrs, mode) {
+    let acl = if crate::fs::vfs::acl::needed(attrs.attrs, &cred) {
+        crate::fs::vfs::names::target(&resolved).ok().and_then(|(fs, _)| fs.posix_acl(attrs.ino, false).ok().flatten())
+    } else {
+        None
+    };
+    if !cred.may_acl(attrs.attrs, acl.as_ref(), mode) {
         return SyscallResult::Err(EACCES as u64);
     }
     // access(2), EROFS: "Write permission was requested for a file on a
@@ -4596,7 +4622,7 @@ fn update_inode_timestamps(
     cred: &FileCredentials,
     access: crate::fs::vfs::attributes::TimesAccess,
 ) -> SyscallResult {
-    use crate::fs::vfs::attributes::timestamp_change;
+    use crate::fs::vfs::attributes::timestamp_change_acl;
     // Bound namespace contention so the syscall returns to signal delivery.
     for _ in 0..16 {
         let attrs = match fs.getattr(ino) {
@@ -4610,7 +4636,8 @@ fn update_inode_timestamps(
             return SyscallResult::Err(errno as u64);
         }
         let attrs = attrs.attrs;
-        let request = match timestamp_change(attrs, set_atime, set_mtime, cred, access) {
+        let acl = crate::fs::vfs::acl::access(fs, ino, attrs, cred);
+        let request = match timestamp_change_acl(attrs, acl.as_ref(), set_atime, set_mtime, cred, access) {
             Ok(request) => request,
             Err(error) => return SyscallResult::Err(error.into()),
         };
@@ -5077,7 +5104,7 @@ pub fn sys_truncate(pathname: u64, length: i64) -> SyscallResult {
         Ok(attrs) => attrs,
         Err(error) => return SyscallResult::Err(error.into()),
     };
-    if let Err(error) = check_open_access(attrs.attrs, O_WRONLY, &cred) {
+    if let Err(error) = check_node_open_access(&*fs, node.ino, attrs.attrs, O_WRONLY, &cred) {
         return SyscallResult::Err(error);
     }
     let _writer = match node.map.open_writer() {
@@ -5088,8 +5115,8 @@ pub fn sys_truncate(pathname: u64, length: i64) -> SyscallResult {
         }
     };
     let exceeded = core::cell::Cell::new(false);
-    let check = |attrs: crate::fs::vfs::NodeAttrs| {
-        check_open_access(attrs.attrs, O_WRONLY, &cred)
+    let check = |attrs: crate::fs::vfs::NodeAttrs, acls: &crate::fs::vfs::acl::Acls<'_>| {
+        check_open_access_acl(attrs.attrs, acls.of(&attrs)?, O_WRONLY, &cred)
             .map_err(|errno| crate::fs::errno::Errno(errno as i32))?;
         crate::fs::attrs::inode_flags::may_change(attrs.flags).map_err(crate::fs::errno::Errno)?;
         if length > attrs.size && length > size_limit {
@@ -5098,7 +5125,9 @@ pub fn sys_truncate(pathname: u64, length: i64) -> SyscallResult {
         }
         Ok(())
     };
-    let result = crate::fs::vfs::FileSystem::resize(fs.as_ref(), &node, length, !cred.privileged(), &check);
+    let result = crate::fs::vfs::acl::with_acls(&*fs, &cred, |acls| {
+        crate::fs::vfs::FileSystem::resize(fs.as_ref(), &node, length, !cred.privileged(), &|attrs| check(attrs, acls))
+    });
     drop(writer);
     if exceeded.get() { super::resource::signal_fsize(); }
     match result {

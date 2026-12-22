@@ -134,7 +134,7 @@ fn path_key(bytes: &[u8]) -> Result<Key, i32> {
     if attrs.kind != NodeKind::Socket {
         return Err(ECONNREFUSED);
     }
-    if !cred.may(attrs.attrs, 2) {
+    if !crate::fs::vfs::acl::may(&cred, &*fs, node.ino, attrs.attrs, 2) {
         return Err(EACCES);
     }
     Ok(Key::Path(node))
@@ -158,17 +158,25 @@ fn create_path(bytes: &[u8]) -> Result<Key, i32> {
     mount::may_write(mount.0).map_err(|e| e.0)?;
     let (fs, parent, _) = names::entry_dir(&resolved).map_err(|e| e.0)?;
     let mut key = None;
-    fs.create_open(parent.ino, resolved.final_name(), NodeKind::Socket, &|parent| {
-        let gid = crate::syscall::fifo_policy::check_parent_edit(
-            &parent, &cred, None,
-        ).map_err(|error| crate::fs::errno::Errno(error as i32))?;
-        let mode = crate::syscall::fifo_policy::creation_mode(0o777, &cred, gid, false);
-        Ok(InodeAttrs::new(mode.into(), cred.euid, gid))
-    }, &mut |node| {
-        key = Some(Key::Path(node));
-        Ok(())
+    let inherit = core::cell::Cell::new(None);
+    crate::fs::vfs::acl::with_acls(&*fs, &cred, |acls| {
+        fs.create_open(parent.ino, resolved.final_name(), NodeKind::Socket, &|parent| {
+            let gid = crate::syscall::fifo_policy::check_parent_edit(
+                &parent, &cred, None, acls.of(&parent)?,
+            ).map_err(|error| crate::fs::errno::Errno(error as i32))?;
+            let (mode, bits) = crate::syscall::fifo_policy::creation_mode_in(parent.attrs, 0o777, &cred, gid, false);
+            inherit.set(bits);
+            Ok(InodeAttrs::new(mode.into(), cred.euid, gid))
+        }, &mut |node| {
+            key = Some(node);
+            Ok(())
+        })
     }).map_err(|error| if error.0 == EEXIST { EADDRINUSE } else { error.0 })?;
-    Ok(key.expect("create_open did not prepare its socket"))
+    let node = key.expect("create_open did not prepare its socket");
+    if let Some(bits) = inherit.get() {
+        fs.inherit_acls(parent.ino, node.ino, bits).map_err(|error| error.0)?;
+    }
+    Ok(Key::Path(node))
 }
 pub fn bind_name(name: &UnixName, socket: Weak<Socket>) -> Result<(), i32> {
     // Allocate the registry entry before creating the on-disk node. Publishing

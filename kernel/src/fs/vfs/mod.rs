@@ -29,6 +29,7 @@ pub mod falloc {
 }
 
 pub use crate::fs::attrs::MountFlags;
+pub mod acl;
 pub mod attributes;
 pub mod xattr;
 pub mod format;
@@ -51,6 +52,7 @@ pub mod mount_request;
 pub mod mount_table;
 pub mod mountinfo;
 pub mod fiemap;
+pub mod freeze;
 pub mod names;
 pub mod open_retries;
 pub mod path_cache;
@@ -556,6 +558,12 @@ pub trait FileSystem: core::any::Any + Send + Sync {
     #[cfg(feature = "watchdog_fault_inject")]
     fn hold_writer(&self, held: &dyn Fn()) -> Result<(), Errno> { let _ = held; Err(Errno(EOPNOTSUPP)) }
     fn init_service(&self) -> Result<(), Errno> { Ok(()) }
+    /// FIFREEZE (fsfreeze(8), `freeze::FreezeGate`): halt changes, write
+    /// out what is dirty, and hold new writers until `thaw`. A filesystem
+    /// that cannot freeze answers EOPNOTSUPP.
+    fn freeze(&self) -> Result<(), Errno> { Err(Errno(EOPNOTSUPP)) }
+    /// FITHAW: release a freeze; EINVAL when the filesystem is not frozen.
+    fn thaw(&self) -> Result<(), Errno> { Err(Errno(EOPNOTSUPP)) }
     fn shutdown(&self, _name: &str, _deadline: u64) -> Result<(), Errno> { Err(Errno(EOPNOTSUPP)) }
     /// An orderly power transition must preserve every final sync error.
     fn requested_shutdown(&self, name: &str, deadline: u64) -> Result<(), Errno> {
@@ -809,5 +817,23 @@ pub trait FileSystem: core::any::Any + Send + Sync {
     /// `syscall::xattr::perform` passes the caller's effective credentials here.
     fn xattr_as(&self, _ino: u64, _op: Xattr<'_>, _cred: Option<&crate::fs::permissions::Credentials>) -> Result<usize, Errno> {
         Err(Errno(EOPNOTSUPP))
+    }
+    /// The access ACL of `ino` or, with `default`, its default ACL (acl(5)),
+    /// for a check `InodeAttrs::acl` says needs it; empty without one.
+    /// A filesystem without ACL support leaves inodes unmarked, so a check
+    /// does not call this.
+    fn posix_acl(&self, _ino: u64, _default: bool) -> Result<Option<crate::fs::attrs::posix_acl::Acl>, Errno> {
+        Ok(None)
+    }
+    /// After the VFS creates `ino` in `dir` with an owner-only interim mode
+    /// and no umask, a filesystem with POSIX ACLs applies acl(5) "OBJECT
+    /// CREATION AND DEFAULT ACLs": with a default ACL on `dir`, `ino` takes
+    /// its access ACL (and, for a directory, its default ACL) and the mode
+    /// the requested `bits` and that ACL give, in one mutation. When `dir`
+    /// has lost its default ACL since the create, the object stays as it was
+    /// created. A filesystem without ACL support leaves directories
+    /// unmarked, so the VFS does not call this.
+    fn inherit_acls(&self, _dir: u64, _ino: u64, _bits: u32) -> Result<(), Errno> {
+        Ok(())
     }
 }

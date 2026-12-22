@@ -788,7 +788,7 @@ fn walk_in(
         } else if let Node::Fs(mount, dir) = current {
             let (node, inode) = walk_node(view, stack.last(), mount, dir, previous_attrs, parent_cache)?;
             let inode = live_directory(inode)?;
-            if !cred.may(inode.attrs, 1) {
+            if !super::vfs::acl::may(cred, node.filesystem.as_ref(), node.ino, inode.attrs, 1) {
                 return Err(crate::syscall::errno::EACCES as u64);
             }
             Some((node, inode))
@@ -1180,7 +1180,13 @@ fn unlink_held_name(
         .attrs(dir.filesystem.as_ref(), dir.ino)
         .map_err(u64::from)
         .and_then(live_directory)
-        .and_then(|attrs| if cred.may(attrs.attrs, 1) { Ok(()) } else { Err(crate::syscall::errno::EACCES as u64) });
+        .and_then(|attrs| {
+            if super::vfs::acl::may(cred, dir.filesystem.as_ref(), dir.ino, attrs.attrs, 1) {
+                Ok(())
+            } else {
+                Err(crate::syscall::errno::EACCES as u64)
+            }
+        });
     if let Err(error) = searched {
         return Some(Err(error));
     }
@@ -1559,7 +1565,7 @@ pub(crate) fn may_search(
         None => mounts::filesystem(mount.0)?.open(mount.root_inode())?,
     };
     let inode = directory(&node)?;
-    if !cred.may(inode.attrs, 1) {
+    if !super::vfs::acl::may(cred, node.filesystem.as_ref(), node.ino, inode.attrs, 1) {
         return Err(crate::syscall::errno::EACCES as u64);
     }
     Ok(())

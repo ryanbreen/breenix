@@ -73,9 +73,9 @@ def root_record(boot_id, size, digest):
 # The BreenFS incompat masks the boot manager's reader supports
 # (scripts/metal/efi-stub/src/breenfs_files.rs): BASE, and BASE|JOURNAL,
 # whose committed journal records it applies before reading files
-# (docs/plans/breenfs-v2/design.md 2), each with or without INODE_FLAGS,
-# whose flag bytes it accepts (docs/fs/breenfs-format.md).
-BREENFS_INCOMPAT_READABLE = (1, 3, 5, 7)
+# (docs/plans/breenfs-v2/design.md 2), each with or without INODE_FLAGS
+# and POSIX_ACL, whose inode bytes it accepts (docs/fs/breenfs-format.md).
+BREENFS_INCOMPAT_READABLE = (1, 3, 5, 7, 9, 11, 13, 15)
 
 
 def breenfs_incompat(source):

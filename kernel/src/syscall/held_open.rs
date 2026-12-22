@@ -45,6 +45,21 @@ impl crate::ipc::object::IpcFile for PathOnly {
 /// Unlike the by-name check this has no O_PATH exemption: `open` returns a
 /// `PathOnly` for that mode before it gets here.
 fn check(attrs: InodeAttrs, flags: u32, cred: &Credentials) -> Result<(), u64> {
+    check_acl(attrs, None, flags, cred)
+}
+
+/// `check` for inode `ino` of `fs`, with its access ACL (acl(5)).
+fn check_node(fs: &dyn crate::fs::vfs::FileSystem, ino: u64, flags: u32, cred: &Credentials) -> Result<(), u64> {
+    let attrs = fs.getattr(ino)?.attrs;
+    check_acl(attrs, crate::fs::vfs::acl::access(fs, ino, attrs, cred).as_ref(), flags, cred)
+}
+
+fn check_acl(
+    attrs: InodeAttrs,
+    acl: Option<&crate::fs::attrs::posix_acl::Acl>,
+    flags: u32,
+    cred: &Credentials,
+) -> Result<(), u64> {
     let mut wanted = match flags & 3 {
         O_RDONLY => 0o4,
         O_WRONLY => 0o2,
@@ -53,7 +68,7 @@ fn check(attrs: InodeAttrs, flags: u32, cred: &Credentials) -> Result<(), u64> {
     if flags & O_TRUNC != 0 {
         wanted |= 0o2;
     }
-    if cred.euid == 0 || cred.may(attrs, wanted) {
+    if cred.euid == 0 || cred.may_acl(attrs, acl, wanted) {
         Ok(())
     } else {
         Err(EACCES as u64)
@@ -108,7 +123,7 @@ pub(crate) fn open(
             // The FIFO's pathname may already name another inode.
             let held = crate::arch_without_interrupts(|| fifo.lock().handle.clone());
             let held = held.ok_or(EACCES as u64)?;
-            check(held.filesystem.getattr(held.ino)?.attrs, flags, cred)?;
+            check_node(&*held.filesystem, held.ino, flags, cred)?;
         }
         FdKind::Device(device) => {
             if !device.is_writable() && flags & 3 != O_RDONLY {
@@ -137,7 +152,7 @@ pub(crate) fn open(
         _ => return refused,
     }
     if let Some(node) = &node {
-        check(node.filesystem.getattr(node.ino)?.attrs, flags, cred)?;
+        check_node(&*node.filesystem, node.ino, flags, cred)?;
     }
     // A detached path does not pin a spare. Recheck the original stamp
     // under the same lock as VT_DISALLOCATE before counting the new open.

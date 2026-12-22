@@ -26,7 +26,7 @@ fn create_and_unlink_do_not_scan_leaf_occupancy() {
     let mut open = None;
     tree::start_edit_cost();
     fs.create_open(2, b"new-name", NodeKind::Regular,
-        &|_| Ok(InodeAttrs { mode: 0o644, uid: 0, gid: 0 }),
+        &|_| Ok(InodeAttrs::new(0o644, 0, 0)),
         &mut |node| { open = Some(node); Ok(()) },
     ).unwrap();
     let create = tree::take_edit_cost();

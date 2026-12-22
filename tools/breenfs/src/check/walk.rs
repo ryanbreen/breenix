@@ -21,6 +21,9 @@ const MAX_PAYLOAD: usize = 6144;
 /// FS_IMMUTABLE_FL, FS_APPEND_FL and FS_NODUMP_FL (ioctl_iflags(2)), the inode
 /// flags BreenFS stores at INODE bytes 112..116.
 const INODE_FLAGS: u32 = 0x10 | 0x20 | 0x40;
+/// The POSIX ACL marks BreenFS stores at INODE bytes 116..120: ACCESS (1)
+/// and DEFAULT (2), the system.posix_acl_* attributes the inode has (acl(5)).
+const INODE_ACL: u32 = 1 | 2;
 pub const ORPHAN_OBJECT: u64 = 0xFFFF_FFFF_FFFF_FF00;
 const FREE_OBJECT: u64 = 0xFFFF_FFFF_FFFF_FF20;
 const PENDING_OBJECT: u64 = 0xFFFF_FFFF_FFFF_FF30;
@@ -410,8 +413,11 @@ impl Walk<'_> {
                 if size(128, &mut bad) && u32_at(p, 112) & !INODE_FLAGS != 0 {
                     bad.push(format!("INODE flags {:#x} beyond immutable, append-only and nodump", u32_at(p, 112)));
                 }
-                if p.len() == 128 && !all_zero(&p[116..128]) {
-                    bad.push("INODE bytes 116..127 not zero".into());
+                if p.len() == 128 && u32_at(p, 116) & !INODE_ACL != 0 {
+                    bad.push(format!("INODE ACL marks {:#x} beyond access and default", u32_at(p, 116)));
+                }
+                if p.len() == 128 && !all_zero(&p[120..128]) {
+                    bad.push("INODE bytes 120..127 not zero".into());
                 }
             }
             (TREE_FS, 0x20) => {

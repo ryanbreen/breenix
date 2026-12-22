@@ -25,11 +25,12 @@ fn word(bytes: &[u8]) -> u32 {
     u32::from_le_bytes(bytes.try_into().unwrap())
 }
 
-/// Incompat bits a slot may carry: BASE, the v2 journal region, and inode
-/// flags (which leave the space tree as it is).
+/// Incompat bits a slot may carry: BASE, the v2 journal region, inode
+/// flags, and POSIX ACL marks (the last two leave the space tree as it is).
 const INCOMPAT_BASE: u64 = 1;
 const INCOMPAT_JOURNAL: u64 = 2;
 const INCOMPAT_INODE_FLAGS: u64 = 4;
+const INCOMPAT_POSIX_ACL: u64 = 8;
 const REF_KIND_JOURNAL: u8 = 4;
 const JOURNAL_MAX_BLOCKS: usize = 65536;
 
@@ -170,7 +171,7 @@ pub fn discover(
                 || word(&bytes[48..52]) != NODE as u32
                 || number(&bytes[56..64]) != total as u64
                 || number(&bytes[80..88]) & INCOMPAT_BASE == 0
-                || number(&bytes[80..88]) & !(INCOMPAT_BASE | INCOMPAT_JOURNAL | INCOMPAT_INODE_FLAGS) != 0
+                || number(&bytes[80..88]) & !(INCOMPAT_BASE | INCOMPAT_JOURNAL | INCOMPAT_INODE_FLAGS | INCOMPAT_POSIX_ACL) != 0
             {
                 continue;
             }

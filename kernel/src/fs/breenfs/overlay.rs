@@ -638,7 +638,7 @@ impl Edit<'_> {
         if let Edit::Setattr(attrs) = self {
             let mut inode = view.inode(store, dir)?;
             if attrs.expected.is_some_and(|expected| {
-                expected != InodeAttrs::new(inode.mode, inode.uid, inode.gid)
+                expected != InodeAttrs::new(inode.mode, inode.uid, inode.gid).with_acl(inode.acl as u8)
             }) {
                 return Err(Errno(EAGAIN));
             }

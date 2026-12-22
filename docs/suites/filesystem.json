@@ -154,7 +154,11 @@
         { "id": "fiemap", "title": "FIEMAP reports stored runs and holes, and FIBMAP a block, to root" },
         { "id": "fitrim", "title": "FITRIM is EOPNOTSUPP to root and BLKDISCARD needs a node open for writing" },
         { "id": "blkpg", "title": "BLKPG adds, resizes, and deletes a partition in the kernel's copy of a GPT table" },
-        { "id": "rename-exchange", "title": "RENAME_EXCHANGE swaps two names in one step, across directories and kinds" }
+        { "id": "rename-exchange", "title": "RENAME_EXCHANGE swaps two names in one step, across directories and kinds" },
+        { "id": "fsfreeze", "title": "FIFREEZE holds the scratch volume's writers until FITHAW, for root only" },
+        { "id": "freeze-acl-unsupported", "title": "tmpfs and ext2 answer FIFREEZE and POSIX ACLs with EOPNOTSUPP" },
+        { "id": "acl-access", "title": "An access ACL grants named users what the mask allows, and only the owner sets it" },
+        { "id": "acl-default", "title": "New files and directories inherit a default ACL instead of the umask" }
       ]
     },
     {
