@@ -513,8 +513,8 @@ pub fn alarm_kind() -> Option<super::rtc_alarm::Kind> {
 }
 
 /// Run `f` with the CMOS index/data pair, interrupts masked and the CMOS
-/// lock held. Port 0x70 is written as the calendar reads write it, with the
-/// NMI-disable bit clear; this function does not read it.
+/// lock held. Port 0x70 is written with a bare register number, as the
+/// calendar reads (`read_rtc_register`) write it; this function does not read it.
 #[cfg(target_arch = "x86_64")]
 fn with_cmos<R>(f: impl FnOnce(&mut dyn FnMut(u8, Option<u8>) -> u8) -> R) -> R {
     crate::arch_without_interrupts(|| {
@@ -531,44 +531,74 @@ fn with_cmos<R>(f: impl FnOnce(&mut dyn FnMut(u8, Option<u8>) -> u8) -> R) -> R 
     })
 }
 
-/// Wait for register A's update-in-progress flag to clear, up to 3 ms (an
-/// update holds it about 2 ms). Once it is clear, 244 us pass before the
-/// next update, in which bytes 0-9 can be read and written.
+/// Run `f` straight after register A's update-in-progress flag reads clear.
+/// Once it is clear, 244 us pass before the next update, in which bytes 0-9
+/// can be read and written; `f` moves a few bytes at once. Each attempt holds
+/// the CMOS lock with interrupts masked for one register A read and, when the
+/// flag is clear, `f`; between attempts both are released. After 3 ms (an
+/// update holds the flag about 2 ms) with the flag set at each attempt, this
+/// returns an error and `f` has not run.
 #[cfg(target_arch = "x86_64")]
-fn update_clear(cmos: &mut dyn FnMut(u8, Option<u8>) -> u8) -> Result<(), &'static str> {
+fn in_quiet_window<R>(mut f: impl FnMut(&mut dyn FnMut(u8, Option<u8>) -> u8) -> R) -> Result<R, &'static str> {
     let start = super::tsc::read_tsc_serialized();
     let limit = super::tsc::frequency_hz() / 1000 * 3;
-    while cmos(STATUS_A, None) & UIP != 0 {
+    loop {
+        let done = with_cmos(|cmos| (cmos(STATUS_A, None) & UIP == 0).then(|| f(cmos)));
+        if let Some(result) = done {
+            return Ok(result);
+        }
         if super::tsc::read_tsc_serialized().wrapping_sub(start) > limit {
             return Err("RTC update did not end");
         }
+        core::hint::spin_loop();
     }
-    Ok(())
 }
 
-/// The alarm. `pending` reads register C only when asked: the flag reads
-/// set until the alarm is next set.
+/// The alarm bytes, register B, and whether register D holds a day-of-month
+/// qualifier, read in one quiet window.
 #[cfg(target_arch = "x86_64")]
-pub fn read_alarm(pending: bool) -> Result<Alarm, &'static str> {
-    use core::sync::atomic::Ordering;
-    with_cmos(|cmos| {
-        let status_b = cmos(STATUS_B, None);
-        let enabled = status_b & AIE != 0;
-        if pending && enabled && cmos(STATUS_C, None) & AF != 0 {
-            MATCHED.store(true, Ordering::Relaxed);
-        }
-        let qualified = cmos(STATUS_D, None) & DATE_ALARM != 0;
-        update_clear(cmos)?;
+fn alarm_snapshot() -> Result<([u8; 3], u8, bool), &'static str> {
+    in_quiet_window(|cmos| {
         let raw = ALARM_REGISTERS.map(|register| cmos(register, None));
-        let pending = enabled && MATCHED.load(Ordering::Relaxed);
-        Ok(Alarm { enabled, pending, at: AlarmAt::Daily { raw, status_b, qualified } })
+        (raw, cmos(STATUS_B, None), cmos(STATUS_D, None) & DATE_ALARM != 0)
     })
 }
 
+/// The alarm. It is read until two reads agree, so a transfer stretched past
+/// the quiet window (by a system management interrupt, say) is not reported.
+/// `pending` reads register C only when asked: the flag reads set until the
+/// alarm is next set, enabled, or disabled.
+#[cfg(target_arch = "x86_64")]
+pub fn read_alarm(pending: bool) -> Result<Alarm, &'static str> {
+    use core::sync::atomic::Ordering;
+    let mut last = alarm_snapshot()?;
+    for _ in 0..3 {
+        let next = alarm_snapshot()?;
+        if next != last {
+            last = next;
+            continue;
+        }
+        let (raw, status_b, qualified) = next;
+        let enabled = status_b & AIE != 0;
+        if pending && enabled && with_cmos(|cmos| cmos(STATUS_C, None)) & AF != 0 {
+            MATCHED.store(true, Ordering::Relaxed);
+        }
+        let pending = enabled && MATCHED.load(Ordering::Relaxed);
+        return Ok(Alarm { enabled, pending, at: AlarmAt::Daily { raw, status_b, qualified } });
+    }
+    Err("RTC alarm bytes did not read the same twice")
+}
+
 /// Set the alarm time, then the interrupt enable; an absent argument keeps
-/// its setting. The enable is turned off first; a new time clears any
-/// day-of-month qualifier, so the alarm matches daily, and is written once an
-/// update has ended. Turning the alarm on clears an earlier match.
+/// its setting. Each change clears an earlier match (register C and the
+/// latch). Without a new time only registers B and C change, which an update
+/// does not touch, so there is no wait. A new time is written in one quiet
+/// window: the enable is turned off, register D's day-of-month qualifier is
+/// cleared (so the alarm matches daily), and the bytes are written; they are
+/// read back in a later window and written again on a mismatch. If no window
+/// comes for the first write, the alarm is unchanged; a later failure, or
+/// bytes that do not hold after three writes, leaves the enable off. Each is
+/// an error.
 #[cfg(target_arch = "x86_64")]
 pub fn write_alarm(time: Option<AlarmTime>, enable: Option<bool>) -> Result<(), &'static str> {
     use core::sync::atomic::Ordering;
@@ -577,28 +607,39 @@ pub fn write_alarm(time: Option<AlarmTime>, enable: Option<bool>) -> Result<(), 
         Some(AlarmTime::Counter(_)) => return Err("the PC RTC alarm is a time of day"),
         None => None,
     };
-    with_cmos(|cmos| {
-        let register_b = cmos(STATUS_B, None);
-        let status = register_b & !AIE;
-        let enable = enable.unwrap_or(register_b & AIE != 0);
+    let finish = |status: u8, enable: bool| with_cmos(|cmos| {
         cmos(STATUS_B, Some(status));
-        if let Some(fields) = fields {
-            let date = cmos(STATUS_D, None);
-            if date & DATE_ALARM != 0 {
-                cmos(STATUS_D, Some(date & !DATE_ALARM));
-            }
-            update_clear(cmos)?;
-            for (register, byte) in ALARM_REGISTERS.into_iter().zip(super::rtc_alarm::daily_bytes(fields, status)) {
-                cmos(register, Some(byte));
-            }
-        }
         cmos(STATUS_C, None);
         MATCHED.store(false, Ordering::Relaxed);
         if enable {
             cmos(STATUS_B, Some(status | AIE));
         }
-        Ok(())
-    })
+    });
+    let status_b = with_cmos(|cmos| cmos(STATUS_B, None));
+    let status = status_b & !AIE;
+    let enable = enable.unwrap_or(status_b & AIE != 0);
+    let Some(fields) = fields else {
+        finish(status, enable);
+        return Ok(());
+    };
+    let bytes = super::rtc_alarm::daily_bytes(fields, status);
+    for _ in 0..3 {
+        in_quiet_window(|cmos| {
+            cmos(STATUS_B, Some(status));
+            if cmos(STATUS_D, None) & DATE_ALARM != 0 {
+                // Intel 300641-004US: bits 7 and 6 are written as 0.
+                cmos(STATUS_D, Some(0));
+            }
+            for (register, byte) in ALARM_REGISTERS.into_iter().zip(bytes) {
+                cmos(register, Some(byte));
+            }
+        })?;
+        if in_quiet_window(|cmos| ALARM_REGISTERS.map(|register| cmos(register, None)))? == bytes {
+            finish(status, enable);
+            return Ok(());
+        }
+    }
+    Err("RTC alarm bytes did not hold")
 }
 
 /// PL031 TRM: the match register, the interrupt mask (bit 0 enables the

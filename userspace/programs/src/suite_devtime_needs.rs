@@ -9,13 +9,16 @@
 //! rust-lang libc crate does not bind.
 //!
 //! Safety on a real machine. Each case reads the state it will change in the
-//! case process, runs its checks in a child, and then, whatever the child did,
-//! puts that state back from the case process and checks it: the watchdog
-//! stopped with its timeout, the RTC within 2 s of its own time, and the alarm
-//! off at its saved time. The watchdog child writes the magic V before
-//! its other requests. The alarm case changes only an alarm that is off and
-//! has no date qualifier, enables one only for an instant and for a time ahead, and
-//! does not ask for suspend.
+//! case process, runs its checks in a child, and then, when the child has
+//! ended, puts that state back from the case process and checks it: the
+//! watchdog stopped with its timeout, the RTC within 2 s of its own time, and
+//! the alarm off at its saved time. The watchdog child writes the magic V
+//! before its other requests, feeding the timer between failed writes. The
+//! clock is stepped only with no alarm enabled. The alarm case changes only an
+//! alarm that is off and that it can put back exactly, enables one only for an
+//! instant and for a time ahead, and does not ask for suspend. A case the
+//! suite runner kills at its time limit (10 s) gets no cleanup, so each case
+//! makes its changes in a run of requests that do not block.
 use super::{as_account, close, cpath, open, refused, sc, want, write_fd, Checked, A, AT_FDCWD, EPERM, O_CLOEXEC, O_WRONLY};
 use super::nr;
 use breenix_suite::suite::{fail, CaseError, CaseResult};
@@ -109,9 +112,18 @@ fn report(checks: CaseResult, cleanup: Checked) -> CaseResult {
     }
 }
 
-/// Write the magic character, retrying a failed write; 1 on success.
+/// Write the magic character until a write lands, feeding the timer between
+/// attempts so each retry starts with the whole timeout left; 1 on success.
+/// The magic stays set through later requests until a write without a V.
 fn magic(fd: i64) -> i64 {
-    (0..20).map(|_| write_fd(fd, b"V")).find(|&ret| ret == 1).unwrap_or(-1)
+    for _ in 0..1000 {
+        if write_fd(fd, b"V") == 1 {
+            return 1;
+        }
+        let mut unused = 0;
+        ioctl_int(fd, WDIOC_KEEPALIVE, &mut unused);
+    }
+    -1
 }
 
 fn watchdog_timeout() -> Result<i32, String> {
@@ -135,8 +147,10 @@ pub(super) fn watchdog_status() -> CaseResult {
         let result = if wrote == 1 { watchdog_requests(fd) } else { Err(String::from("writing V failed")) };
         let mut back = timeout;
         let restored = ioctl_int(fd, WDIOC_SETTIMEOUT, &mut back);
+        let last = magic(fd);
         close(fd);
         result?;
+        want(last == 1, "writing V before the close failed")?;
         ok("SETTIMEOUT back", restored)?;
         want(back == timeout, format!("SETTIMEOUT back gave {back} of {timeout}"))?;
         want(read(&format!("{DOG}/state"))? == "inactive\n", "magic close stops it")?;
@@ -147,24 +161,25 @@ pub(super) fn watchdog_status() -> CaseResult {
 
 /// In the case process: the watchdog stopped, at its old timeout. Putting it
 /// back here means the child left it otherwise, which fails the case.
+/// A state that cannot be read counts as one to put back.
 fn watchdog_cleanup(timeout: i32) -> Checked {
-    let state = read(&format!("{DOG}/state"))?;
-    let now = watchdog_timeout()?;
-    if state == "inactive\n" && now == timeout {
+    let state = read(&format!("{DOG}/state"));
+    let now = watchdog_timeout();
+    if state.as_deref() == Ok("inactive\n") && now == Ok(timeout) {
         return Ok(());
     }
     let fd = open("/dev/watchdog", O_WRONLY | O_CLOEXEC, 0);
     if fd < 0 {
-        return Err(format!("the watchdog was left {state:?} at {now} s, and reopening it returned {fd}"));
+        return Err(format!("the watchdog was left {state:?} at {now:?} s, and reopening it returned {fd}"));
     }
     let mut back = timeout;
     let set = ioctl_int(fd, WDIOC_SETTIMEOUT, &mut back);
     let wrote = magic(fd);
     close(fd);
-    let after = read(&format!("{DOG}/state"))?;
     Err(format!(
-        "the watchdog was left {state:?} at {now} s; put back: SETTIMEOUT {set}, V {wrote}, now {after:?} at {} s",
-        watchdog_timeout()?
+        "the watchdog was left {state:?} at {now:?} s; put back: SETTIMEOUT {set}, V {wrote}, now {:?} at {:?} s",
+        read(&format!("{DOG}/state")),
+        watchdog_timeout()
     ))
 }
 
@@ -284,10 +299,35 @@ pub(super) fn rtc_set_time() -> CaseResult {
         Ok(start) => start,
         Err(e) => { close(fd); return fail(e); }
     };
+    let user = || as_account(Some(A), || {
+        let fd = open_rtc()?;
+        let now = rtc_now(fd);
+        let set = rtc_set(fd, now.clone().unwrap_or(0));
+        close(fd);
+        now?;
+        refused("a user's RTC_SET_TIME", set, EPERM)
+    });
     if firmware_clock(fd) {
         let result = refused("RTC_SET_TIME on a firmware clock", rtc_set(fd, start), EIO);
         close(fd);
-        return Ok(result?);
+        result?;
+        return user();
+    }
+    // Step the clock only where both the step and the way back are years
+    // RTC_SET_TIME takes (2000-2099), and only with no alarm enabled that the
+    // minute ahead could match.
+    let preflight = (|| -> Checked {
+        let (from, to) = (tm(start)[5], tm(start + 120)[5]);
+        want((100..=199).contains(&from) && (100..=199).contains(&to), format!(
+            "the RTC reads {:?}; the case steps the clock only inside 2000-2099", tm(start)
+        ))?;
+        let mut wake = WkAlrm::default();
+        ok("RTC_WKALM_RD", ioctl(fd, RTC_WKALM_RD, &mut wake))?;
+        want(wake.enabled == 0, "an RTC alarm is enabled; the case does not step the clock toward it")
+    })();
+    if let Err(e) = preflight {
+        close(fd);
+        return fail(e);
     }
     let checks = as_account(None, || {
         let fd = open_rtc()?;
@@ -317,25 +357,32 @@ pub(super) fn rtc_set_time() -> CaseResult {
         close(fd);
         result
     });
-    let cleanup = (|| -> Checked {
-        let now = rtc_now(fd)?;
-        let want_at = expected(start, then);
-        if (now - want_at).abs() <= 2 {
-            return Ok(());
-        }
-        let put = rtc_set(fd, want_at);
-        Err(format!("the RTC was left {} s off its own time; putting it back returned {put}", now - want_at))
-    })();
+    let cleanup = clock_back(fd, start, then);
     close(fd);
     report(checks, cleanup)?;
-    as_account(Some(A), || {
-        let fd = open_rtc()?;
-        let now = rtc_now(fd);
-        let set = rtc_set(fd, now.clone().unwrap_or(0));
-        close(fd);
-        now?;
-        refused("a user's RTC_SET_TIME", set, EPERM)
-    })
+    user()
+}
+
+/// In the case process: the RTC within 2 s of its own time (`start` read at
+/// `then`, plus the time since). A clock that is off, or that cannot be read,
+/// is set to that time and read back, up to three times; either way the case
+/// fails, since the child should have put it back.
+fn clock_back(fd: i64, start: i64, then: Instant) -> Checked {
+    let off = |read: Result<i64, String>| read.map(|now| now - expected(start, then));
+    let found = off(rtc_now(fd));
+    if matches!(found, Ok(off) if off.abs() <= 2) {
+        return Ok(());
+    }
+    let mut tries = Vec::new();
+    for _ in 0..3 {
+        let put = rtc_set(fd, expected(start, then));
+        let after = off(rtc_now(fd));
+        if put == 0 && matches!(after, Ok(off) if off.abs() <= 2) {
+            return Err(format!("the RTC was left off its own time ({found:?} s); it is back"));
+        }
+        tries.push(format!("set {put}, then off {after:?} s"));
+    }
+    Err(format!("the RTC was left off its own time ({found:?} s) and could not be put back: {}", tries.join("; ")))
 }
 
 /// stat(2)'s raw return: 0, or the negated errno.
@@ -397,9 +444,12 @@ fn alarm_checks(fd: i64, now: i64) -> Checked {
     bad[2] = 24;
     refused("RTC_ALM_SET hour 24", ioctl(fd, RTC_ALM_SET, &mut bad), EINVAL)?;
     // The PC RTC keeps a time of day only, so a day ahead is out of reach;
-    // QEMU's PL031 counts seconds.
+    // QEMU's PL031 counts seconds. The clock is read again just before, and
+    // the alarm asked for 2 s past a day, so a tick in between still leaves it
+    // out of reach; the exact one-day bound is the host tests'.
     if cfg!(target_arch = "x86_64") {
-        refused("an enabled alarm a day ahead on the PC RTC", wake_set(fd, true, now + DAY), EINVAL)?;
+        let now = rtc_now(fd)?;
+        refused("an enabled alarm just over a day ahead on the PC RTC", wake_set(fd, true, now + DAY + 2), EINVAL)?;
         refused("an enabled alarm two days ahead on the PC RTC", wake_set(fd, true, now + 2 * DAY), EINVAL)
     } else {
         let later = wake_set(fd, true, now + 2 * DAY);
@@ -410,23 +460,29 @@ fn alarm_checks(fd: i64, now: i64) -> Checked {
 }
 
 /// In the case process: the alarm off, at its saved time, whatever the child
-/// did. The interrupt enable goes first; it does not read the clock.
+/// did, tried up to three times. The interrupt enable goes first; it does not
+/// read the clock. This checks the final state: the child's own test alarms
+/// are replaced here, not left for it to put back.
 fn alarm_cleanup(fd: i64, saved: &WkAlrm, clock: &Tm) -> Checked {
-    let off = ioctl_none(fd, RTC_AIE_OFF);
-    let put = if cfg!(target_arch = "aarch64") {
-        let mut wake = WkAlrm { time: saved.time, ..WkAlrm::default() };
-        ioctl(fd, RTC_WKALM_SET, &mut wake)
-    } else {
-        let mut clock = *clock;
-        ioctl(fd, RTC_ALM_SET, &mut clock)
-    };
-    let now = wake_read(fd);
-    ok("RTC_AIE_OFF", off)?;
-    ok("restoring the alarm time", put)?;
-    let now = now?;
     let fields = if cfg!(target_arch = "aarch64") { 6 } else { 3 };
-    want(now.enabled == 0, "the alarm is left off")?;
-    want(now.time[..fields] == saved.time[..fields], format!("the alarm is left at {:?}, not {:?}", now.time, saved.time))
+    let mut tries = Vec::new();
+    for _ in 0..3 {
+        let off = ioctl_none(fd, RTC_AIE_OFF);
+        let put = if cfg!(target_arch = "aarch64") {
+            let mut wake = WkAlrm { time: saved.time, ..WkAlrm::default() };
+            ioctl(fd, RTC_WKALM_SET, &mut wake)
+        } else {
+            let mut clock = *clock;
+            ioctl(fd, RTC_ALM_SET, &mut clock)
+        };
+        let now = wake_read(fd);
+        let restored = matches!(&now, Ok(now) if now.enabled == 0 && now.time[..fields] == saved.time[..fields]);
+        if off == 0 && put == 0 && restored {
+            return Ok(());
+        }
+        tries.push(format!("AIE_OFF {off}, restore {put}, then {:?}", now.map(|now| (now.enabled, now.time))));
+    }
+    Err(format!("the alarm could not be put back to off at {:?}: {}", saved.time, tries.join("; ")))
 }
 
 /// The alarm: set, read, enabled, and disabled, by root only; the suspend
@@ -440,9 +496,11 @@ pub(super) fn rtc_alarm() -> CaseResult {
         close(fd);
         return Ok(result?);
     }
-    // Go on only when the alarm is off and can be put back exactly. Don't-care
-    // bytes come back through RTC_ALM_SET; a day-of-month qualifier (the date
-    // reads -1 while each time field is set) would not, so it stops the case.
+    // Go on only when the alarm is off and can be put back as it was. A date
+    // that reads -1 means a don't-care byte or a day-of-month qualifier, and
+    // the requests cannot tell them apart; a qualifier would not come back, so
+    // either stops the case. The PL031's match must be a date RTC_WKALM_SET
+    // takes (up to 2105) for the same reason.
     let mut saved = WkAlrm::default();
     let mut clock = Tm::default();
     let snapshot = (ioctl(fd, RTC_WKALM_RD, &mut saved), ioctl(fd, RTC_ALM_READ, &mut clock));
@@ -450,9 +508,8 @@ pub(super) fn rtc_alarm() -> CaseResult {
         ok("RTC_WKALM_RD", snapshot.0)?;
         ok("RTC_ALM_READ", snapshot.1)?;
         want(saved.enabled == 0, "an alarm is enabled; the case does not change a live alarm")?;
-        let qualified = clock[..3].iter().all(|&f| f >= 0) && saved.time[3] < 0;
-        want(!qualified, format!(
-            "the alarm {:?} has a day-of-month qualifier the case could not put back",
+        want(saved.time[..6].iter().all(|&f| f >= 0) && saved.time[5] <= 205, format!(
+            "the alarm reads {:?}; the case changes only an alarm it can put back exactly",
             saved.time
         ))
     })();

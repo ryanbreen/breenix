@@ -31,7 +31,7 @@ Kernel wave 2 lane 4 (ruling DEV-640(3)): needs K63, K79, and K62. K31 (the PC s
 | `WDIOC_GETSUPPORT` | `options`: `WDIOF_SETTIMEOUT`, `WDIOF_MAGICCLOSE`, and `WDIOF_KEEPALIVEPING`, plus `WDIOF_CARDRESET` when the backend is the Intel 6300ESB. `firmware_version` 0. `identity` `Intel 6300ESB timer` or `Breenix software timer` |
 | `WDIOC_GETSTATUS` | `WDIOF_KEEPALIVEPING` when a keepalive (open, a write, `WDIOC_KEEPALIVE`, or `WDIOC_SETTIMEOUT`) arrived since the last `WDIOC_GETSTATUS`, else 0. Breenix has no temperature, fan, or power sensors behind the watchdog, so no other flag is ever set |
 | `WDIOC_GETBOOTSTATUS` | `WDIOF_CARDRESET` when the 6300ESB's latched timeout indication was set when the kernel discovered the device, else 0. The bit says that a timeout happened before discovery; it does not say which reset started this boot. The software timer keeps no record across a reset, so it reports 0 and does not offer the flag |
-| `WDIOC_GETTIMELEFT` | Whole seconds until the reset, rounded down |
+| `WDIOC_GETTIMELEFT` | Whole seconds left on the `/dev/watchdog` deadline, rounded down |
 
 As before, the requests other than `WDIOC_GETSUPPORT` and `WDIOC_GETBOOTSTATUS` fail with EIO once the timer
 has run out. Requests other than these seven fail with ENOTTY.
@@ -41,7 +41,7 @@ has run out. Requests other than these seven fail with ENOTTY.
 | File | Contents |
 |------|----------|
 | `identity` | The `identity` string |
-| `state` | `active` while the timer counts toward a reset, else `inactive` |
+| `state` | `active` while the `/dev/watchdog` deadline runs, else `inactive` |
 | `status` | `WDIOC_GETSTATUS`'s flags in hexadecimal (`0x0`, `0x8000`). Reading the file does not clear the keepalive flag |
 | `bootstatus` | `WDIOC_GETBOOTSTATUS`'s flags in decimal |
 | `timeout` | The timeout in seconds |
@@ -65,27 +65,37 @@ written. The persistent ARM64 VMs return EIO until their firmware clocks are cau
 `kernel/src/time/rtc_alarm.rs` holds the rules, `rtc.rs` the hardware, and `syscall/ioctl.rs` the requests.
 
 - Reading the alarm (`RTC_ALM_READ`, `RTC_WKALM_RD`) is open to anyone who can open `/dev/rtc0`. Setting it
-  (`RTC_ALM_SET`, `RTC_WKALM_SET`, `RTC_AIE_ON`, `RTC_AIE_OFF`) is root's only: anyone else gets EPERM.
+  (`RTC_ALM_SET`, `RTC_WKALM_SET`, `RTC_AIE_ON`, `RTC_AIE_OFF`) is root's only: anyone else gets EPERM. The
+  setting requests and `RTC_SET_TIME` take one lock in turn, so each checks, programs, and checks again without
+  another setter in between.
 - `RTC_ALM_SET` sets the hour, minute, and second. On the PC RTC a field may be -1, the hardware's don't-care
   code, as `RTC_ALM_READ` reports one. It leaves the interrupt enable as it was.
 - `RTC_WKALM_SET` sets the full date and the enable together. An enabled alarm must lie after the clock's
   current time, and on the PC RTC less than 24 hours ahead, since that clock's alarm keeps a time of day only. The
   PL031 holds a 32-bit count of seconds. An alarm the clock cannot hold, a date that does not exist, or a date
-  outside 1970 to 2105 is EINVAL. A disabled alarm needs only a valid date, and the PC RTC keeps only its time of
-  day. If the clock reaches an enabled alarm's time while it is being programmed, the alarm is disabled again and
-  the request is EINVAL.
-- `RTC_AIE_ON` and `RTC_AIE_OFF` change only the interrupt enable and do not read the clock, so turning an alarm
-  off does not depend on reading the time.
-- Programming the PC RTC's alarm clears a day-of-month qualifier in register D that firmware may have left, waits
-  for the clock's update cycle to finish before writing the alarm bytes, and turns the alarm interrupt off while
-  it writes them. The alarm code writes the index port 0x70 and does not read it back.
-- `RTC_ALM_READ` and `RTC_WKALM_RD` report the alarm's next time: on the PC RTC, the first moment at or after
-  now that matches the alarm bytes. If a byte holds the don't-care code, or register D holds a day-of-month
-  qualifier, that field (for a qualifier, the date) reads -1. `enabled` is the interrupt enable.
+  outside 1970 to 2105 (whole years the PL031's count reaches) is EINVAL. A disabled alarm needs only a valid
+  date, and the PC RTC keeps only its time of day. An enabled alarm is checked against the clock again once it is
+  programmed: if it is now out of reach (its time passed, or the PC RTC's day was exceeded) it is disabled and
+  the request is EINVAL, and if the clock cannot be read it is disabled and the request is EIO.
+- `RTC_AIE_ON` and `RTC_AIE_OFF` change only the interrupt enable and do not read the clock or wait for the
+  clock's update cycle, so turning an alarm off does not depend on either.
+- The PC RTC's alarm bytes are moved in register A's quiet window: straight after its update-in-progress flag
+  reads clear, with interrupts masked and the CMOS lock held, and the lock released between attempts. A new time
+  is written in one window: the alarm interrupt is turned off, a day-of-month qualifier in register D that
+  firmware may have left is cleared, and the bytes are written. They are read back in a later window and written
+  again on a mismatch. If no window comes within 3 ms for the first write, the alarm is unchanged; a later
+  failure, or bytes that do not hold after three writes, leaves the interrupt off. Each is EIO. A read takes two
+  windows and reports the bytes only when both agree. The alarm code writes a bare register number to the index
+  port 0x70, as the calendar reads do, and does not read the port.
+- `RTC_ALM_READ` and `RTC_WKALM_RD` report the alarm's time. On the PC RTC that is the first moment at or after
+  now that matches the alarm bytes; if a byte holds the don't-care code, or register D holds a day-of-month
+  qualifier, that field (for a qualifier, the date) reads -1. On the PL031 it is the match register, which may lie
+  in the past. `enabled` is the interrupt enable.
 - `pending` is 1 when an enabled alarm has matched, and it stays 1 until the next request that sets, enables, or
-  disables the alarm, on both clocks. On the PC RTC only `RTC_WKALM_RD` reads register C (which clears its flags
-  in the hardware); Breenix keeps the match in a latch so a later read still reports it. `RTC_ALM_READ` does not
-  read register C.
+  disables the alarm, on both clocks. Each of those requests clears the match: on the PC RTC by reading register
+  C (which also clears its periodic and update flags) and clearing Breenix's latch, on the PL031 by writing its
+  interrupt clear register. Of the read requests only `RTC_WKALM_RD` reads register C, and only while the alarm
+  is enabled; the latch keeps the match for later reads.
 - Breenix takes no RTC interrupt. The I/O APIC input stays masked on x86, and Breenix enables no GIC input for
   the PL031, so an alarm only sets its flag. Breenix does not set the ACPI RTC wake enable (`RTC_EN`) and does
   not change what firmware left there. <!-- claim-lint:ok: kernel/src/arch_impl/x86_64/ioapic.rs init masks each pin; no kernel source names PM1 enable or the PL031 SPI -->
@@ -99,8 +109,12 @@ written. The persistent ARM64 VMs return EIO until their firmware clocks are cau
 - `tools/sysfs-host-tests`: `k63_watchdog_class_files`.
 - Guest cases in the users suite, selected together as `--case devtime-needs`: `proc-dev/watchdog-status`,
   `proc-dev/rtc-set-time`, and `proc-dev/rtc-alarm`. Each case reads what it will change in the case process,
-  runs its checks in a forked child, and then puts that state back from the case process and checks it,
-  failing the case if the child left anything changed. The watchdog case runs only when the watchdog is
-  inactive, and its child writes the magic `V` straight after opening. The alarm case changes only an alarm that
-  is off and has no date qualifier, enables one only for an instant and only for a time ahead, and does not ask for
-  suspend. The RTC cases put the clock back within 2 seconds of its own time.
+  runs its checks in a forked child, and then puts that state back from the case process and checks the final
+  state. The watchdog and clock cases fail if the child left anything changed; the alarm case's child leaves its
+  last test alarm, disabled, for the case process to replace. The watchdog case runs only when the watchdog is
+  inactive, and its child writes the magic `V` straight after opening, feeding the timer between failed writes.
+  The clock case steps the clock only inside 2000-2099 and with no alarm enabled, and puts it back within 2
+  seconds of its own time. The alarm case changes only an alarm that is off and whose date reads in full (a
+  don't-care byte and a register D qualifier both read as date -1, and a qualifier could not be put back),
+  enables one only for an instant and only for a time ahead, and does not ask for suspend. On a persistent ARM64
+  VM's firmware clock the cases check the documented EIO and EINVAL answers.

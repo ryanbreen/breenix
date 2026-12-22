@@ -115,7 +115,7 @@ impl Timer {
         self.deadline.is_some_and(|deadline| now >= deadline)
     }
 
-    /// Whether the timer is counting toward a reset.
+    /// Whether the /dev/watchdog deadline is running.
     pub(super) fn active(&self) -> bool { self.deadline.is_some() }
 
     /// The status flags, as the sysfs `status` file reads them.
@@ -131,7 +131,7 @@ impl Timer {
         status
     }
 
-    /// Whole seconds until the reset, rounded down; 0 while the timer is stopped.
+    /// Whole seconds left on the /dev/watchdog deadline, rounded down; 0 while it is stopped.
     pub(super) fn time_left(&self, now: u64) -> i32 {
         self.deadline.map_or(0, |deadline| (deadline.saturating_sub(now) / 1000).min(i32::MAX as u64) as i32)
     }

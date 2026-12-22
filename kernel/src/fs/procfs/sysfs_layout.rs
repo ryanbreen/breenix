@@ -117,7 +117,7 @@ pub enum WatchdogFile {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct WatchdogFacts {
     pub identity: &'static str,
-    /// Whether the timer is counting toward a reset.
+    /// Whether the /dev/watchdog deadline is running.
     pub active: bool,
     pub timeout: i32,
     pub timeleft: i32,
