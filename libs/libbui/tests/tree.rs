@@ -1,7 +1,7 @@
 use libbui::input::PointerCapture;
 use libbui::tree::{Flag, Role};
 use libbui::widget::{
-    button::Button, checkbox::Checkbox, file_picker::{FileEntry, FilePicker}, label::Label,
+    button::Button, checkbox::Checkbox, label::Label,
     list::{List, ListItem}, menu_bar::{Menu, MenuBar, MenuItem}, panel::Panel,
     scroll_bar::ScrollBar, slider::Slider, tab_bar::TabBar, text_field::TextField, Widget,
 };
@@ -68,12 +68,6 @@ fn widget_set_reports_roles_values_flags_and_children() {
     assert!(m[2].flags.contains(&Flag::Checked));
     assert_eq!(m[2].parent.as_deref(), Some("menu/0"));
     assert!(m[2].clip[1] + m[2].clip[3] <= m[0].clip[1] + m[0].clip[3]);
-    let picker = FilePicker::new(r, b"/tmp".to_vec(), vec![FileEntry { name: b"note".to_vec(), is_dir: false, size: 3 }], &theme);
-    let p = picker.tree_nodes("picker", None, clip, &theme);
-    assert_eq!(p[0].role, Role::Dialog);
-    assert!(p.iter().any(|n| n.role == Role::Textfield && n.value == "/tmp"));
-    assert!(p.iter().any(|n| n.role == Role::Listitem && n.name == "note"));
-    assert_eq!(p.iter().filter(|n| n.role == Role::Button).count(), 2);
 }
 
 #[test]

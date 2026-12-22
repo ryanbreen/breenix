@@ -38,7 +38,7 @@ use libbui::shortcut::Shortcut;
 use libbui::theme::Theme;
 use libbui::widget::button::Button;
 use libbui::widget::checkbox::Checkbox;
-use libbui::widget::file_picker::{FileEntry, FilePicker};
+use libbui::widget::file_picker::FilePicker;
 use libbui::widget::menu_bar::{Menu, MenuBar, MenuEvent, MenuItem};
 use libbui::widget::scroll_bar::ScrollBar;
 use libbui::widget::slider::Slider;

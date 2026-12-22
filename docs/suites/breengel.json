@@ -975,31 +975,6 @@
         {
           "id": "focus-click",
           "title": "Clicking a focusable widget focuses it"
-        },
-        {
-          "id": "filepicker-list",
-          "title": "The file picker lists the given entries, directories first, in byte order"
-        },
-        {
-          "id": "filepicker-keys",
-          "title": "Arrows move the selection and Enter opens it"
-        },
-        {
-          "id": "filepicker-path",
-          "title": "Typing a path into the picker's text field navigates to it"
-        },
-        {
-          "id": "filepicker-mouse",
-          "title": "A click selects and a double click within the interval, by explicit timestamps, opens"
-        },
-        {
-          "id": "filepicker-scroll",
-          "title": "Lists longer than the view scroll by keys and wheel"
-        },
-        {
-          "id": "filepicker-errors",
-          "title": "A directory that cannot be read shows its error in the picker",
-          "expect": "A dark blue (#000060) file picker at the top left of a 640x500 navy (#0A141E) picture, with '/data' in its path bar; yellow (#FFFF00) text 'Permission denied' starts near x=10, y=58, physical font size 32; no file rows."
         }
       ]
     },

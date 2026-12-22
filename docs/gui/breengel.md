@@ -767,13 +767,15 @@ its label in `text_secondary`, its background unchanged, and reports no events.
 - **Focus traversal** (`libbui::focus::FocusChain`): Tab moves focus to the next focusable widget in
   insertion order, Shift+Tab to the previous, both wrapping and skipping disabled widgets; a press on a
   focusable widget focuses it.
-- **File picker** (`libbui::widget::file_picker`): entries are listed directories first, then files, each
-  group in byte order of the name. Up and Down move the selection and Enter opens it (a directory navigates,
-  a file is `Selected`). The picker's path field navigates to a typed path. A press selects a row; a second
-  press on the same row within 400 ms and 4 pixels on each axis, by the `InputState` timestamps
-  (`time_ms`), opens it; a later second press only selects. Lists longer than the view scroll by Up, Down,
-  Page Up and Page Down and by the wheel (3 rows per step). A directory that cannot be read shows its error
-  text in the list area instead of entries.
+- **File picker** (`libbui::widget::file_picker`): Open and Save over the shared file browser
+  (`libbui::widget::file_browser`), which lists, moves through and reads folders; the picker adds the name
+  field, the kind filter, New Folder and the question before replacing. Open chooses only files of its kinds
+  (others are dimmed), and Return on a folder goes into it. Save selects the name without its ending, so
+  typing keeps it; a name without an ending takes the chosen kind's, one ending in another offered kind's
+  takes that kind, and any other ending is refused. A name with a slash is a path from the folder shown. A
+  name already in the folder asks before replacing, with Cancel as the default answer. The app's
+  `PickerSource` reads and makes folders off the drawing thread. Its host tests are
+  `libs/libbui/tests/picker.rs`; section 14.2's redraw check presses its Cancel button.
 
 ## 16. Icons (`libicon`)
 

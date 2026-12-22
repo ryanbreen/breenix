@@ -662,7 +662,7 @@ impl FilePicker {
             return;
         }
         let dialog = Dialog::new("New Folder", "")
-            .field("Name of the new folder", "untitled folder", 255)
+            .field("Name of the new folder", "", 255)
             .button(NO, "Cancel", ButtonKind::Cancel)
             .button(YES, "Create", ButtonKind::Default)
             .open(self.window, &self.theme);
@@ -707,7 +707,8 @@ impl FilePicker {
     // ---- State ----
 
     fn set_name(&mut self, name: &[u8]) {
-        let mut field = TextField::new(Rect::new(0, 0, 0, 0), 255);
+        // The field is placed before it takes the text, so it scrolls for its real width.
+        let mut field = TextField::new(self.name_rect(), 255);
         field.set_theme(&self.theme);
         field.set_focused(true);
         let text = lossy(name);
@@ -719,9 +720,6 @@ impl FilePicker {
         };
         field.select(0, stem);
         field.set_focused(self.naming);
-        if let Some(old) = &self.name {
-            field.rect = old.rect;
-        }
         self.name = Some(field);
         self.redraw = true;
     }
@@ -866,22 +864,25 @@ impl FilePicker {
     }
 
     fn name_label(&self) -> &'static str {
-        "Save as"
+        "Name"
+    }
+
+    /// The name field, after its label in the row under the title.
+    fn name_rect(&self) -> Rect {
+        let row = self.top_row();
+        let x = row.x + self.label_width(self.name_label()) + self.theme.space.m;
+        let right = if self.kinds.len() > 1 { self.part(Part::Kind).x - self.theme.space.xl } else { row.right() };
+        Rect::new(x, row.y, (right - x).clamp(80, 360), row.h)
     }
 
     fn lay_out(&mut self) {
         let frame = self.frame();
         let line = self.theme.border_width.max(1);
         self.browser.set_rect(Rect::new(frame.x + line, frame.y + line, frame.w - 2 * line, frame.h - 2 * line), &self.theme);
-        if self.mode == Mode::Save {
-            let row = self.top_row();
-            let x = row.x + self.label_width(self.name_label()) + self.theme.space.m;
-            let right = if self.kinds.len() > 1 { self.part(Part::Kind).x - self.theme.space.xl } else { row.right() };
-            let w = (right - x).min(360).max(80);
-            if let Some(f) = &mut self.name {
-                f.rect = Rect::new(x, row.y, w, row.h);
-                f.set_theme(&self.theme);
-            }
+        let rect = self.name_rect();
+        if let Some(f) = &mut self.name {
+            f.rect = rect;
+            f.set_theme(&self.theme);
         }
         self.browser.set_focused(!self.naming);
         self.redraw = true;

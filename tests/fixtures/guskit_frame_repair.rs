@@ -44,7 +44,7 @@ fn join_replay_then_raise_keeps_the_scanout_equal_to_the_committed_front() {
         layout,damage:None,tool:0,size:0,hue:0,sat:0,val:0,
         recent:[[0;3];8],stroke:None,selected_color:None,palette:None,controls:None,color_open:false,window:(4096,4096),canvas_surface:None,
         picker:None,confirm:false,session:None,session_dialog:None,message:String::new(),
-        file:None,directory:PathBuf::from("."),save_as:false};
+        file:None};
     present_frame(&mut win,&mut app,&MenuBar,&mut None,14.0).unwrap();
     // Welcome/SyncEnd replaces the provisional join image with the host's 200x120.
     // This is the main loop's post-poll dimension update and damage publication.

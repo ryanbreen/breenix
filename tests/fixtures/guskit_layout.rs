@@ -93,7 +93,15 @@ impl Field {
     fn is_focused(&self)->bool {true}
 }
 struct Picker { rect:Rect }
-impl Picker {fn draw(&self,f:&mut Surface,t:&Theme) {Field{rect:self.rect}.draw(f,t)}}
+impl Picker {
+    fn draw(&self,f:&mut Surface,t:&Theme) {Field{rect:self.rect}.draw(f,t)}
+    fn mode(&self)->libbui::widget::file_picker::Mode {libbui::widget::file_picker::Mode::Open}
+    fn tree_nodes(&self,key:&str,parent:Option<&str>,_:Rect)->Vec<libbui::tree::Node> {
+        let r=[self.rect.x as i64,self.rect.y as i64,self.rect.w as i64,self.rect.h as i64];
+        vec![libbui::tree::Node{key:key.into(),parent:parent.map(Into::into),role:libbui::tree::Role::Dialog,name:"Open".into(),
+            value:serde_json::Value::Null,bounds:r,clip:r,flags:vec![]}]
+    }
+}
 mod session_dialog { #[derive(PartialEq,Eq)] pub enum Mode {Host,Join} }
 struct DialogModel;
 impl DialogModel {fn status(&self)->&str {""}}
@@ -117,7 +125,7 @@ struct App {
     controls:Option<((usize,usize,[u8;3],Option<[u8;3]>,[[u8;3];8],bool),Surface)>, color_open:bool, window:(u32,u32),
     canvas_surface:Option<(Canvas,Surface)>,picker:Option<Picker>,confirm:bool,
     session:Option<Session>,session_dialog:Option<SessionDialog>,message:String,
-    file:Option<PathBuf>,directory:PathBuf,save_as:bool,
+    file:Option<PathBuf>,
     // APP_LAYOUT_FIELD
 }
 type Point=(i32,i32);
@@ -148,7 +156,7 @@ fn sample(scale:u32,ttf:bool)->(App,Surface,libbui::tree::Tree) {
     let mut app=App {width:200,height:120,tool:0,size:0,hue:120,sat:0,val:0,recent:[[0;3];8],stroke:None,selected_color:None,
         palette:None,controls:None,color_open:true,window:(4096,4096),canvas_surface:None,picker:None,confirm:true,session:None,
         session_dialog:Some(SessionDialog{mode:session_dialog::Mode::Join,address:Field{rect:Rect::new(270,250,300,24)},name:Field{rect:Rect::new(270,300,300,24)},model:DialogModel}),
-        message:"Ready".into(),file:None,directory:PathBuf::from("."),save_as:false,
+        message:"Ready".into(),file:None,
         // APP_LAYOUT_INIT
     };
     let mut fb=Surface::new((800*scale) as usize,(600*scale) as usize,libgfx::surface::Format::BGRX).unwrap();fb.scale=scale;

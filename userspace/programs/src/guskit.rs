@@ -3,7 +3,8 @@ use breengel::{Color, Event, Handled, Surface, Window};
 use libbui::{InputState, Rect, Theme, shortcut::Shortcut, widget::menu_bar::{Menu, MenuBar, MenuEvent, MenuItem, MENU_BAR_HEIGHT}};
 use libgfx;
 use libgfx::{bitmap_font, shapes, ttf_font::{self, CachedFont}, surface::Rect as Clip};
-use libbui::widget::file_picker::{FileEntry, FilePicker, FilePickerResult};
+use libbui::widget::{file_browser::Held, file_picker::{FileKind, FilePicker, PickerEvent}};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
 #[path = "guskit/canvas.rs"] mod canvas;
@@ -98,6 +99,15 @@ impl SessionDialog {
         self.name.update(input);
     }
 }
+/// What the file picker keeps between uses in a run: the reader that lists and makes folders off
+/// the drawing thread, the last folder shown, and what the pointer's events do not carry (the
+/// modifiers last reported, and whether the left button is held), and the text of a Command
+/// chord the picker took, which bwm sends again as typed text.
+#[derive(Default)]
+struct Picking { files: breengel::folders::Reader, last: Option<Vec<u8>>, held: Held, down: bool, chord: Option<String> }
+/// The images Gus Kit opens, and the kinds it saves.
+fn image_kinds() -> Vec<FileKind> { vec![FileKind::new("Images", &["png", "bmp"])] }
+fn save_kinds() -> Vec<FileKind> { vec![FileKind::new("PNG image", &["png"]), FileKind::new("BMP image", &["bmp"])] }
 /// What the palette's controls show: the tool, the size, the colour, the chosen swatch, the
 /// recent colours, and whether the picker is open.
 type ControlsKey = (usize, usize, [u8; 3], Option<[u8; 3]>, [[u8; 3]; 8], bool);
@@ -111,7 +121,7 @@ struct App {
     stroke: Option<Vec<Point>>, selected_color: Option<[u8; 3]>, recent: [[u8; 3]; 8], confirm: bool, quit: bool,
     /// Whether the hue and saturation picker is open beside the colour well.
     color_open: bool,
-    file: Option<PathBuf>, message: String, picker: Option<FilePicker>, directory: PathBuf, save_as: bool,
+    file: Option<PathBuf>, message: String, picker: Option<FilePicker>, picking: Picking,
     file_io: file_io::State,
     palette: Option<(u16, Surface)>,
     /// The palette's retained controls, and the choices they show.
@@ -125,6 +135,8 @@ impl App {
         self.window = (width, height);
         // The picker is laid out inside the client, so a resize lays it out again.
         self.layout = Layout::new(self.layout.scale as u32, width, height);
+        let window = self.picker_window();
+        if let Some(p) = &mut self.picker { p.set_window(window, Theme::active()); }
         if self.session.is_some() { return; }
         let (width, height) = self.layout.content_size(width, height);
         self.width = self.width.max(width);
@@ -225,47 +237,56 @@ impl App {
     fn poll_file_io(&mut self) -> bool {
         if let Some(result) = self.file_io.poll() { self.apply_file_result(result); true } else { false }
     }
-    fn entries(path: &Path) -> Result<Vec<FileEntry>, String> {
-        let mut result = Vec::new();
-        for item in std::fs::read_dir(path).map_err(|e| e.to_string())? {
-            let item = item.map_err(|e| e.to_string())?;
-            // Follow links, so a link to a folder (~/Shared) opens as one. A dangling link lists as a file.
-            let metadata = std::fs::metadata(item.path()).or_else(|_| item.metadata()).map_err(|e| e.to_string())?;
-            result.push(FileEntry { name: item.file_name().to_string_lossy().as_bytes().to_vec(), is_dir: metadata.is_dir(), size: metadata.len() });
-        }
-        Ok(result)
-    }
-    fn navigate(&mut self, path: PathBuf) {
-        match Self::entries(&path) {
-            Ok(entries) => { self.directory = path; let bytes = self.directory.to_string_lossy().as_bytes().to_vec(); if let Some(p) = &mut self.picker { p.navigate(bytes, entries); } },
-            Err(e) => self.message = e,
-        }
-    }
     /// An open drawing's own folder, else the home folder, which outlives a restart and an upgrade.
     fn start_directory(file: Option<&Path>, home: Option<std::ffi::OsString>) -> PathBuf {
         file.and_then(Path::parent).filter(|p| !p.as_os_str().is_empty()).map(Path::to_path_buf)
             .or_else(|| home.filter(|h| !h.is_empty()).map(PathBuf::from)).unwrap_or_else(|| PathBuf::from("."))
     }
-    fn open_picker(&mut self, save_as: bool) {
-        let dir = Self::start_directory(self.file.as_deref(), std::env::var_os("HOME"));
-        match Self::entries(&dir) {
-            Ok(entries) => { self.save_as = save_as; self.directory = dir; self.picker = Some(FilePicker::new(self.layout.logical(self.layout.picker), self.directory.to_string_lossy().as_bytes().to_vec(), entries, Theme::active())); },
-            Err(e) => self.message = e,
-        }
+    /// The whole client in logical units: the picker dims it and floats its panel in the middle.
+    fn picker_window(&self) -> Rect {
+        let s = self.layout.scale.max(1);
+        Rect::new(0, 0, self.window.0 as i32 / s, self.window.1 as i32 / s)
     }
-    fn picker_result(&mut self, result: FilePickerResult) {
-        match result {
-            FilePickerResult::Cancelled => self.picker = None,
-            FilePickerResult::NavigatePath(path) => {
-                let path = PathBuf::from(String::from_utf8_lossy(&path).into_owned());
-                if self.save_as && !path.is_dir() { self.picker = None; self.save_to(path); }
-                else { self.navigate(path); }
-            },
-            FilePickerResult::Selected(_) | FilePickerResult::NavigateDir(_) => {
-                let name = self.picker.as_ref().and_then(|p| p.selected_entry()).map(|e| String::from_utf8_lossy(&e.name).into_owned());
-                if let Some(name) = name { let path = self.directory.join(name); if matches!(result, FilePickerResult::NavigateDir(_)) { self.navigate(path); } else { self.picker = None; if self.save_as { self.save_to(path); } else { self.open_file(path); } } }
-            },
-            FilePickerResult::Active => {},
+    /// Open the picker for Open or Save As in the last folder used this run, else the open
+    /// drawing's folder, else home.
+    fn open_picker(&mut self, save_as: bool) {
+        let home = breengel::folders::home();
+        let start = self.picking.last.clone().unwrap_or_else(|| {
+            let home = Some(std::ffi::OsString::from_vec(home.clone()));
+            let dir = Self::start_directory(self.file.as_deref(), home);
+            std::path::absolute(&dir).unwrap_or(dir).into_os_string().into_vec()
+        });
+        let places = breengel::folders::places(&home);
+        let (window, theme) = (self.picker_window(), Theme::active());
+        let mut picker = if save_as {
+            let name = self.file.as_deref().and_then(Path::file_name).map_or_else(|| b"Untitled.png".to_vec(), |n| n.as_bytes().to_vec());
+            FilePicker::save(window, "Save As", places, &home, &start, save_kinds(), &name, theme)
+        } else {
+            FilePicker::open(window, places, &home, &start, image_kinds(), theme)
+        };
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+        picker.set_clock(now, 0);
+        self.picker = Some(picker);
+        self.poll_picker();
+    }
+    /// Hand the picker's reads and new folders to the reader and act on what came back; whether
+    /// the picker changed.
+    fn poll_picker(&mut self) -> bool {
+        let Some(picker) = &mut self.picker else { return false };
+        let event = picker.exchange(&mut self.picking.files);
+        let changed = picker.take_redraw() || event != PickerEvent::None;
+        self.picker_event(event);
+        changed
+    }
+    fn picker_event(&mut self, event: PickerEvent) {
+        if event == PickerEvent::None { return; }
+        let Some(picker) = self.picker.take() else { return };
+        self.picking.last = Some(picker.folder().to_vec());
+        let path = |p: Vec<u8>| PathBuf::from(std::ffi::OsString::from_vec(p));
+        match event {
+            PickerEvent::Open(p) => self.open_file(path(p)),
+            PickerEvent::Save(p) => self.save_to(path(p)),
+            PickerEvent::Cancel | PickerEvent::None => {}
         }
     }
     /// The image's pixel under `(x, y)`, where the window shows it: the image past the view,
@@ -352,11 +373,16 @@ fn publish(win: &mut Window, app: &App, menu: &MenuBar, font_size: f32) {
     children[0].clip = [canvas_bounds[0], canvas_bounds[1],
         canvas_bounds[2].min(i64::from(view.w)), canvas_bounds[3].min(i64::from(view.h))];
     if let Some(session)=&app.session { children.push(node::collab(bounds,&session.core.model)); }
-    children.extend(menu.tree_nodes("menu", Some("root"), Rect::new(0, 0, win.width() as i32 / l.scale, win.height() as i32 / l.scale), Theme::active()).into_iter().map(|mut n| { n.bounds = n.bounds.map(|v| v * i64::from(l.scale)); n.clip = n.clip.map(|v| v * i64::from(l.scale)); n }));
+    let logical = Rect::new(0, 0, win.width() as i32 / l.scale, win.height() as i32 / l.scale);
+    let scaled = |mut n: Node| { n.bounds = n.bounds.map(|v| v * i64::from(l.scale)); n.clip = n.clip.map(|v| v * i64::from(l.scale)); n };
+    children.extend(menu.tree_nodes("menu", Some("root"), logical, Theme::active()).into_iter().map(scaled));
     children.extend(node::tools(l.tools.map(|r| r.as_tree_rect()), NAMES[app.tool]));
     children.push(node::well(l.well.as_tree_rect(), app.color(), app.color_open));
     if app.color_open { children.push(node::hue(l.hue.as_tree_rect())); children.push(node::sv(l.sv.as_tree_rect())); }
-    if app.picker.is_some() { children.push(Node { key: if app.save_as { "save-as" } else { "open" }.into(), parent: Some("root".into()), role: Role::Dialog, name: if app.save_as { "Save As" } else { "Open" }.into(), value: serde_json::json!({"directory":app.directory.to_string_lossy()}), bounds: l.picker.as_tree_rect(), clip: l.picker.as_tree_rect(), flags: vec![Flag::Enabled, Flag::Visible] }); }
+    if let Some(p) = &app.picker {
+        let key = if p.mode() == libbui::widget::file_picker::Mode::Save { "save-as" } else { "open" };
+        children.extend(p.tree_nodes(key, Some("root"), logical).into_iter().map(scaled));
+    }
     if let Some(dialog) = &app.session_dialog { children.extend(node::session_dialog(dialog.mode == session_dialog::Mode::Host, dialog.address.text(), dialog.name.text(), if dialog.model.status().is_empty() { &app.message } else { dialog.model.status() }, dialog.address.is_focused(), dialog.name.is_focused(), [l.session.as_tree_rect(), l.address.as_tree_rect(), l.name.as_tree_rect()])); }
     if app.confirm { children.push(Node { key: "confirm".into(), parent: Some("root".into()), role: Role::Dialog, name: "Discard changes?".into(), value: serde_json::json!({"message":"D discards, Escape cancels"}), bounds: l.confirm.as_tree_rect(), clip: l.confirm.as_tree_rect(), flags: vec![Flag::Enabled, Flag::Visible] }); }
     win.set_tree(Tree { root: Node { key: "root".into(), parent: None, role: Role::Window, name: app.session.as_ref().map_or_else(||"Gus Kit".into(),|s|format!("Gus Kit ({})",s.core.model.name)), value: serde_json::Value::Null, bounds, clip: bounds, flags: vec![Flag::Enabled, Flag::Visible] }, children });
@@ -376,6 +402,9 @@ fn handle(app: &mut App, menu: &mut MenuBar, delivered: &breengel::Delivered) ->
     match delivered.event {
         Event::CloseRequested => app.request_quit(),
         Event::KeyPress { ascii, keycode, modifiers, .. } => {
+            // Shift or Command held for a click in the picker, and for its next key.
+            app.picking.held = Held { shift: modifiers.shift, primary: modifiers.ctrl || modifiers.logo };
+            app.picking.chord = None;
             if matches!(keycode, 29 | 42 | 54 | 56 | 97 | 100 | 125 | 126) {
                 return Handled::NoChange;
             }
@@ -384,12 +413,16 @@ fn handle(app: &mut App, menu: &mut MenuBar, delivered: &breengel::Delivered) ->
                 // Printable input arrives separately as Event::Text.
                 let input = libbui::KeyInput { key, shift: modifiers.shift, ctrl: modifiers.ctrl, alt: modifiers.alt, logo: modifiers.logo, text: "" };
                 let result = app.session_dialog.as_mut().unwrap().key(&input); app.dialog_result(result);
-            } else if app.picker.is_some() {
-                use libbui::{Key, KeyInput};
-                let key = match keycode { 1 => Key::Escape, 15 => Key::Tab, 28 => Key::Enter, 14 => Key::Backspace, 103 => Key::Up, 108 => Key::Down, 104 => Key::PageUp, 109 => Key::PageDown, 102 => Key::Home, 107 => Key::End, _ => Key::Char };
-                let text = if ascii.is_ascii_graphic() || ascii == b' ' { (ascii as char).to_string() } else { String::new() };
-                let input = KeyInput { key, shift: modifiers.shift, ctrl: modifiers.ctrl, alt: modifiers.alt, logo: modifiers.logo, text: &text };
-                let result = app.picker.as_mut().unwrap().key(&input); app.picker_result(result);
+            } else if let Some(picker) = &mut app.picker {
+                let Some(input) = delivered.event.key_input() else { return Handled::NoChange };
+                // Plain typing arrives again as Event::Text, which feeds it once.
+                if matches!(input.key, libbui::Key::Char | libbui::Key::Space) {
+                    if libbui::shortcut::types_text(&input) { return Handled::NoChange; }
+                    app.picking.chord = Some(input.text.into());
+                }
+                picker.set_time(delivered.time_ns / 1_000_000);
+                let event = picker.key(&input);
+                app.picker_event(event);
             } else if app.confirm { if keycode == 1 { app.confirm = false; } else if ascii.eq_ignore_ascii_case(&b'd') { app.quit = true; } }
             else if app.color_open && keycode == 1 { app.color_open = false; }
             else if let Some(action) = delivered.event.key_input().and_then(|input| menu.match_key(&input)) { app.action(action); }
@@ -402,21 +435,48 @@ fn handle(app: &mut App, menu: &mut MenuBar, delivered: &breengel::Delivered) ->
             let result = app.session_dialog.as_mut().unwrap().key(&input); app.dialog_result(result);
         },
         Event::Text { ref text } if app.picker.is_some() => {
+            // Control text follows Tab, Return and Control chords, and a Command chord's letter
+            // follows its key press: neither is typing.
+            if app.picking.chord.take().is_some_and(|c| c == *text) || text.chars().all(char::is_control) { return Handled::NoChange; }
             let input = libbui::KeyInput::text(text);
-            let result = app.picker.as_mut().unwrap().key(&input);
-            app.picker_result(result);
+            let event = app.picker.as_mut().unwrap().key(&input);
+            app.picker_event(event);
+        },
+        Event::KeyRelease { modifiers, .. } if app.picker.is_some() => {
+            app.picking.held = Held { shift: modifiers.shift, primary: modifiers.ctrl || modifiers.logo };
+            return Handled::NoChange;
+        },
+        Event::Scroll { delta_y, .. } if app.picker.is_some() => {
+            let picker = app.picker.as_mut().unwrap();
+            let event = picker.wheel(delta_y);
+            let changed = picker.take_redraw();
+            app.picker_event(event);
+            if !changed { return Handled::NoChange; }
         },
         Event::MouseButton { button: breengel::buttons::LEFT, pressed, x, y } if !app.confirm => {
             let input = InputState::from_raw(x / app.layout.scale,y / app.layout.scale, u32::from(pressed), u32::from(!pressed), delivered.time_ns / 1_000_000);
             if let Some(dialog) = &mut app.session_dialog { dialog.update(&input); return Handled::Redraw; }
-            if let Some(picker) = &mut app.picker { let result = picker.update(&input); app.picker_result(result); return Handled::Redraw; }
+            if let Some(picker) = &mut app.picker {
+                app.picking.down = pressed;
+                let event = picker.pointer(&input, app.picking.held);
+                app.picker_event(event);
+                return Handled::Redraw;
+            }
             let was_open = menu.is_open();
             if let MenuEvent::Activated(action) = menu.update(&input, Theme::active()) { app.action(action); }
             if !was_open && !menu.is_open() { if pressed { app.press(x,y); } else { if let Some(point) = app.point(x,y) { if let Some(stroke) = &mut app.stroke { stroke.push(point); } } app.finish_stroke(); } }
         },
         Event::MouseMove { x,y } if !app.confirm => {
             if app.session_dialog.is_some() { return Handled::NoChange; }
-            if let Some(picker) = &mut app.picker { let input = InputState::from_raw(x / app.layout.scale,y / app.layout.scale,0,0,delivered.time_ns / 1_000_000); let result = picker.update(&input); app.picker_result(result); }
+            if let Some(picker) = &mut app.picker {
+                // A drag keeps the button down, so the browser can drag-select its rows.
+                let down = u32::from(app.picking.down);
+                let input = InputState::from_raw(x / app.layout.scale,y / app.layout.scale,down,down,delivered.time_ns / 1_000_000);
+                let event = picker.pointer(&input, app.picking.held);
+                let changed = picker.take_redraw();
+                app.picker_event(event);
+                if !changed && app.picker.is_some() { return Handled::NoChange; }
+            }
             else if menu.is_open() { let input = InputState::from_raw(x / app.layout.scale, y / app.layout.scale, 0, 0, delivered.time_ns / 1_000_000); menu.update(&input, Theme::active()); }
             else if let (Some(point), Some(stroke)) = (app.point(x,y), &mut app.stroke) { stroke.push(point); }
             else { return Handled::NoChange; }
@@ -504,7 +564,7 @@ fn main() {
         else { layout.content_size(window_width,window_height) };
     let next=options.file;
     let image = Canvas::new(width,height); let clean = image.digest();
-    let mut app = App { damage: None, window: (window_width, window_height), layout, width,height,history: History::new(image),clean,tool:0,size:0,hue:0,sat:0,val:0,stroke:None,selected_color:None,recent:[[0,0,0],[255,0,0],[0,255,0],[0,0,255],[255,255,0],[255,0,255],[0,255,255],[128,128,128]],confirm:false,quit:false,color_open:false,file:next.map(PathBuf::from),message:String::new(),picker:None,directory:PathBuf::from("."),save_as:false,palette:None,controls:None,canvas_surface:None,session:None,session_dialog:None,file_io:file_io::State::default() };
+    let mut app = App { damage: None, window: (window_width, window_height), layout, width,height,history: History::new(image),clean,tool:0,size:0,hue:0,sat:0,val:0,stroke:None,selected_color:None,recent:[[0,0,0],[255,0,0],[0,255,0],[0,0,255],[255,255,0],[255,0,255],[0,255,255],[128,128,128]],confirm:false,quit:false,color_open:false,file:next.map(PathBuf::from),message:String::new(),picker:None,picking:Picking::default(),palette:None,controls:None,canvas_surface:None,session:None,session_dialog:None,file_io:file_io::State::default() };
     if let Some(path) = app.file.clone() { if path.exists() { app.apply_file_result(file_io::Request::Open(path).run()); } }
     if let Some((host,address,port,name))=options.session {
         let result=if host {collab::Session::host(address,port,&name,app.canvas().clone(),app.width,app.height)} else {collab::Session::join(address,port,&name)};
@@ -526,6 +586,7 @@ fn main() {
             menu_width = width;
         }
         if app.poll_file_io() { invalidate(&mut app, &mut redraw, None); }
+        if app.poll_picker() { invalidate(&mut app, &mut redraw, None); }
         menu.set_enabled(HOST_SESSION, app.can_start_session()); menu.set_enabled(JOIN_SESSION, app.can_start_session());
         menu.set_enabled(UNDO, app.session.is_some() || app.undo_depth() > 0); menu.set_enabled(REDO, app.redo_depth() > 0);
         let presentation_failed = if redraw {
@@ -541,6 +602,8 @@ fn main() {
         let mut reload_font = false;
         let mut resize = None;
         let collaborating=!app.can_start_session();
+        // A folder being read or made wakes the loop soon to show it.
+        let wait_ns = if app.picker.as_ref().is_some_and(FilePicker::loading) { 16_000_000 } else { 100_000_000 };
         let mut dispatch = |delivered: &breengel::Delivered| {
             pointer_motion |= matches!(delivered.event, Event::MouseMove { .. });
             match delivered.event {
@@ -554,7 +617,7 @@ fn main() {
             if matches!(delivered.event, Event::FontChanged) { reload_font = true; app.controls = None; app.damage = None; redraw = true; return Handled::Redraw; }
             dispatch_input(&mut app, &mut menu, delivered, &mut redraw)
         };
-        let result=if collaborating { win.dispatch(&mut dispatch) } else { win.wait_dispatch(100_000_000,&mut dispatch) };
+        let result=if collaborating { win.dispatch(&mut dispatch) } else { win.wait_dispatch(wait_ns,&mut dispatch) };
         let count=result.unwrap_or_else(|e| { if matches!(e, libbreenix::error::Error::Os(libbreenix::errno::Errno::ETIMEDOUT)) { 0 } else { eprintln!("Gus Kit dispatch: {e}"); std::process::exit(1) } });
         if let Some((width, height)) = resize {
             match win.apply_resize(width, height) {
@@ -605,7 +668,7 @@ mod tests {
         App { damage: None, window: (4096, 4096), layout: smallest(scale), width:options.width,height:options.height,
             clean:image.digest(),history:History::new(image),tool:0,size:0,hue:0,sat:0,val:0,
             stroke:None,selected_color:None,recent:[[0;3];8],confirm:false,quit:false,color_open:false,file:None,
-            message:String::new(),picker:None,directory:PathBuf::from("."),save_as:false,
+            message:String::new(),picker:None,picking:Picking::default(),
             palette:None,controls:None,canvas_surface:None,session:None,session_dialog:None,file_io:file_io::State::default() }
     }
 
@@ -855,7 +918,7 @@ mod tests {
             let image = Canvas::new(20, 20);
             let mut app = App { damage: None, window: (4096, 4096), layout: smallest(1), width:20,height:20,clean:image.digest(),history:History::new(image),
                 tool:0,size:0,hue:0,sat:0,val:0,stroke:None,selected_color:None,recent:[[0;3];8],
-                confirm:false,quit:false,color_open:false,file:None,message:String::new(),picker:None,directory:PathBuf::from("."),save_as:false,palette:None,controls:None,canvas_surface:None,
+                confirm:false,quit:false,color_open:false,file:None,message:String::new(),picker:None,picking:Picking::default(),palette:None,controls:None,canvas_surface:None,
                 session:Some(collab::session_fixture(collab::Core::join("Peer"))),session_dialog:None,file_io:file_io::State::default() };
             app.action(JOIN_SESSION);
             assert!(app.session_dialog.is_none(), "a pending join still owns its session");
@@ -881,7 +944,7 @@ mod tests {
         let image = Canvas::new(200, 120);
         let mut app = App { damage: None, window: (4096, 4096), layout: smallest(2), width:200,height:120,clean:image.digest(),history:History::new(image),
             tool:0,size:0,hue:0,sat:0,val:0,stroke:None,selected_color:None,recent:[[0;3];8],
-            confirm:false,quit:false,color_open:false,file:None,message:String::new(),picker:None,directory:PathBuf::from("."),save_as:false,palette:None,controls:None,canvas_surface:None,session:None,session_dialog:None,file_io:file_io::State::default() };
+            confirm:false,quit:false,color_open:false,file:None,message:String::new(),picker:None,picking:Picking::default(),palette:None,controls:None,canvas_surface:None,session:None,session_dialog:None,file_io:file_io::State::default() };
         let mut menu = menu();
         app.action(JOIN_SESSION);
         for (r, address) in [(app.layout.name, false), (app.layout.address, true)] {
@@ -901,7 +964,7 @@ mod tests {
         let image = Canvas::new(200, 120);
         let mut app = App { damage: None, window: (4096, 4096), layout: smallest(1), width:200,height:120,clean:image.digest(),history:History::new(image),
             tool:0,size:0,hue:0,sat:0,val:0,stroke:None,selected_color:None,recent:[[0;3];8],
-            confirm:false,quit:false,color_open:false,file:None,message:String::new(),picker:None,directory:PathBuf::from("."),save_as:false,palette:None,controls:None,canvas_surface:None,session:None,session_dialog:None,file_io:file_io::State::default() };
+            confirm:false,quit:false,color_open:false,file:None,message:String::new(),picker:None,picking:Picking::default(),palette:None,controls:None,canvas_surface:None,session:None,session_dialog:None,file_io:file_io::State::default() };
         let mut menu = menu();
         app.action(JOIN_SESSION);
         // bwm sends KeyPress, Text and KeyRelease for a physical printable key.
@@ -930,7 +993,7 @@ mod tests {
         let image = Canvas::new(200, 120);
         let mut app = App { damage: None, window: (4096, 4096), layout: smallest(1), width:200,height:120,clean:image.digest(),history:History::new(image),
             tool:0,size:0,hue:0,sat:0,val:0,stroke:None,selected_color:None,recent:[[0;3];8],
-            confirm:false,quit:false,color_open:false,file:None,message:String::new(),picker:None,directory:PathBuf::from("."),save_as:false,palette:None,controls:None,canvas_surface:None,session:None,session_dialog:None,file_io:file_io::State::default() };
+            confirm:false,quit:false,color_open:false,file:None,message:String::new(),picker:None,picking:Picking::default(),palette:None,controls:None,canvas_surface:None,session:None,session_dialog:None,file_io:file_io::State::default() };
         let mut menu = menu();
         app.action(JOIN_SESSION);
         // App::type_text sends one TEXT source (libuitest app.rs/pointer_live.rs).
@@ -974,59 +1037,78 @@ mod tests {
         assert_eq!(App::start_directory(None, Some(dir.clone().into())), dir);
         assert_eq!(App::start_directory(Some(Path::new("/elsewhere/a.png")), Some(dir.clone().into())), Path::new("/elsewhere"));
         assert_eq!(App::start_directory(Some(Path::new("a.png")), None), Path::new("."));
-        let entries = App::entries(&dir).unwrap();
+        let entries = breengel::folders::read(dir.as_os_str().as_bytes()).unwrap();
         let is_dir = |name: &[u8]| entries.iter().find(|e| e.name == name).map(|e| e.is_dir);
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!((is_dir(b"home-Shared"), is_dir(b"dangling")), (Some(true), Some(false)));
     }
 
+    /// Save As through the window's own events, as bwm sends them: a key press, then its text.
+    /// The name's stem is selected, so typing replaces it and keeps the extension; a name with a
+    /// slash saves into that folder; an existing name asks first; another extension is refused.
     #[test]
-    fn save_as_navigates_and_rejects_unsupported_names() {
+    fn save_as_keeps_the_extension_asks_before_replacing_and_refuses_other_kinds() {
         let dir = std::env::temp_dir().join(format!("guskit-save-as-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("sub")).unwrap();
         let image = Canvas::new(8, 8);
         let mut app = App { damage: None, window: (4096, 4096), layout: smallest(1), width:8,height:8,clean:image.digest(),history:History::new(image),
             tool:0,size:0,hue:0,sat:0,val:0,stroke:None,selected_color:None,recent:[[0;3];8],
-            confirm:false,quit:false,color_open:false,file:Some(dir.join("a.png")),message:String::new(),picker:None,directory:PathBuf::from("."),save_as:false,palette:None,controls:None,canvas_surface:None,session:None,session_dialog:None,file_io:file_io::State::default() };
+            confirm:false,quit:false,color_open:false,file:Some(dir.join("a.png")),message:String::new(),picker:None,picking:Picking::default(),palette:None,controls:None,canvas_surface:None,session:None,session_dialog:None,file_io:file_io::State::default() };
         let mut menu = menu();
-        let key = |app: &mut App, menu: &mut MenuBar, keycode, ascii, modifiers| {
-            let event = Delivered { serial:1,time_ns:1,clicks:0, event:Event::KeyPress {
-                ascii, keycode, modifiers, text:String::new(), repeat:false } };
-            handle(app, menu, &event);
-            // The host fixture drives the post-frame worker and completion poll.
+        // The main loop's work between events: the picker's folder reads, then the file write.
+        let settle = |app: &mut App| {
+            for _ in 0..2000 {
+                app.poll_picker();
+                if !app.picker.as_ref().is_some_and(FilePicker::loading) { break; }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            app.poll_picker();
             app.start_file_io();
             while app.file_busy() { app.poll_file_io(); std::thread::yield_now(); }
         };
-        let shortcut = Modifiers { ctrl:true, shift:true, ..Modifiers::default() };
-        key(&mut app, &mut menu, 31, 0, shortcut);
-        assert!(app.picker.is_some(), "Save As opens the picker");
-        key(&mut app, &mut menu, 108, 0, Modifiers::default());
-        key(&mut app, &mut menu, 28, 0, Modifiers::default());
-        assert_eq!(app.directory, dir.join("sub"));
-        key(&mut app, &mut menu, 15, 0, Modifiers::default());
-        for byte in b"/b.png" { key(&mut app, &mut menu, 0, *byte, Modifiers::default()); }
-        key(&mut app, &mut menu, 28, 0, Modifiers::default());
-        let path = dir.join("sub/b.png");
-        assert!(std::fs::read(&path).unwrap().starts_with(b"\x89PNG\r\n\x1a\n"));
-        assert_eq!(app.file.as_ref(), Some(&path));
-        assert_eq!(app.message, "Saved");
-        key(&mut app, &mut menu, 31, 0, shortcut);
-        key(&mut app, &mut menu, 15, 0, Modifiers::default());
-        for byte in b"/bad.txt" { key(&mut app, &mut menu, 0, *byte, Modifiers::default()); }
-        key(&mut app, &mut menu, 28, 0, Modifiers::default());
-        assert!(!dir.join("sub/bad.txt").exists());
-        assert_ne!(app.message, "Saved");
-        assert_eq!(app.file.as_ref(), Some(&path));
-        key(&mut app, &mut menu, 31, 0, shortcut);
-        key(&mut app, &mut menu, 15, 0, Modifiers::default());
-        key(&mut app, &mut menu, 102, 0, Modifiers::default());
-        key(&mut app, &mut menu, 107, 0, Modifiers { shift:true, ..Modifiers::default() });
-        let target = dir.join("text.png");
-        let event = Delivered { serial:2, time_ns:2, clicks:0, event:Event::Text { text:target.to_string_lossy().into_owned() } };
-        handle(&mut app, &mut menu, &event);
-        key(&mut app, &mut menu, 28, 0, Modifiers::default());
-        assert!(target.exists(), "text input saves to the submitted path");
+        let key = |app: &mut App, menu: &mut MenuBar, keycode, text: &str, modifiers| {
+            let press = Event::KeyPress { ascii: text.bytes().next().unwrap_or(0), keycode, modifiers, text: text.into(), repeat: false };
+            handle(app, menu, &Delivered { serial:1, time_ns:1, clicks:0, event: press });
+            if !text.is_empty() { handle(app, menu, &Delivered { serial:2, time_ns:1, clicks:0, event: Event::Text { text: text.into() } }); }
+            settle(app);
+        };
+        let typed = |app: &mut App, menu: &mut MenuBar, text: &str| {
+            handle(app, menu, &Delivered { serial:3, time_ns:1, clicks:0, event: Event::Text { text: text.into() } });
+            settle(app);
+        };
+        let plain = Modifiers::default();
+        let save_as = |app: &mut App, menu: &mut MenuBar| key(app, menu, 31, "\x13", Modifiers { ctrl:true, shift:true, ..Modifiers::default() });
+
+        save_as(&mut app, &mut menu);
+        assert_eq!(app.picker.as_ref().map(FilePicker::name), Some("a.png"), "Save As offers the drawing's name");
+        typed(&mut app, &mut menu, "sub/b");
+        key(&mut app, &mut menu, 28, "\r", plain);
+        let saved = dir.join("sub/b.png");
+        assert!(app.picker.is_none(), "{:?}", app.picker.as_ref().and_then(FilePicker::error));
+        assert!(std::fs::read(&saved).unwrap().starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert_eq!((app.file.as_ref(), app.message.as_str()), (Some(&saved), "Saved"));
+
+        // Save As again starts in the folder last used; the same name asks, and Escape answers Cancel.
+        std::fs::write(&saved, b"keep").unwrap();
+        save_as(&mut app, &mut menu);
+        assert_eq!(app.picker.as_ref().map(FilePicker::name), Some("b.png"));
+        key(&mut app, &mut menu, 28, "\r", plain);
+        assert!(app.picker.as_ref().is_some_and(FilePicker::asking), "an existing name asks before replacing it");
+        key(&mut app, &mut menu, 1, "\x1b", plain);
+        assert!(app.picker.as_ref().is_some_and(|p| !p.asking()), "Cancel keeps the picker open");
+        assert_eq!(std::fs::read(&saved).unwrap(), b"keep");
+
+        // A Command chord's letter is not typed into the name; another extension is refused.
+        key(&mut app, &mut menu, 30, "a", Modifiers { logo:true, ..Modifiers::default() });
+        typed(&mut app, &mut menu, "bad.txt");
+        assert_eq!(app.picker.as_ref().map(FilePicker::name), Some("bad.txt"), "Command A selects the whole name");
+        key(&mut app, &mut menu, 28, "\r", plain);
+        assert!(app.picker.as_ref().and_then(FilePicker::error).is_some_and(|e| e.contains(".png")));
+        key(&mut app, &mut menu, 1, "\x1b", plain);
+        assert!(app.picker.is_none());
+        assert!(!dir.join("bad.txt").exists() && !dir.join("sub/bad.txt").exists());
+        assert_eq!(app.file.as_ref(), Some(&saved));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1035,7 +1117,7 @@ mod tests {
         let image = Canvas::new(200, 120);
         let mut app = App { damage: None, window: (4096, 4096), layout: smallest(1), width:200,height:120,clean:image.digest(),history:History::new(image),
             tool:0,size:0,hue:0,sat:0,val:0,stroke:None,selected_color:None,recent:[[0;3];8],
-            confirm:false,quit:false,color_open:false,file:None,message:String::new(),picker:None,directory:PathBuf::from("."),save_as:false,palette:None,controls:None,canvas_surface:None,session:None,session_dialog:None,file_io:file_io::State::default() };
+            confirm:false,quit:false,color_open:false,file:None,message:String::new(),picker:None,picking:Picking::default(),palette:None,controls:None,canvas_surface:None,session:None,session_dialog:None,file_io:file_io::State::default() };
         let mut menu = menu();
         let l = app.layout;
         let (x, y) = (l.canvas_x + 20, l.canvas_y + 10);

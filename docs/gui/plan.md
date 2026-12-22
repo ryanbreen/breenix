@@ -1293,7 +1293,7 @@ entries in `docs/gui/bwm.md`'s table, typed into the test crate by hand (section
 | Limit | Value | Cases |
 |---|---|---|
 | key repeat | first repeat 500 ms after the press, then one every 50 ms, inclusive; a key held for 600 ms gives exactly 3 repeats | `focus/repeat-*`, `input/hold-repeat` |
-| double click and Super double tap | second press within 400 ms of the first, inclusive; a double click also needs both presses within 4 pixels of each other on each axis | `pointer/double-click-*`, `focus/super-double-tap`, `text-entry/filepicker-mouse`, `input/double-click` |
+| double click and Super double tap | second press within 400 ms of the first, inclusive; a double click also needs both presses within 4 pixels of each other on each axis | `pointer/double-click-*`, `focus/super-double-tap`, `input/double-click` |
 | the font watcher | checks `fonts.conf` and every configured font file every 250 ms of its clock, comparing inode number, size and modification time, so a replacement by rename (new inode) is always seen; a change made at time *t* is in use in the window's first commit for an epoch at or after the first check after *t* | `text/fontwatch-*`, `bfontpicker/live-*` |
 | the WM's launch acknowledgment | a launched GUI program's first window within 5,000 ms of UI time; otherwise the error is shown in the first epoch at or after that | `blauncher/launch-no-window`, `lifecycle/launch-ack` |
 | icon settling | *(checked: `libs/libicon/src/physics.rs:40`)* settled means offset below 0.1 and velocity below 0.1 per second; every animation in libicon's catalogue settles within 2,000 ms of UI time after its last input | `icons/settles` |
@@ -1721,7 +1721,7 @@ All in-process: a widget is driven with explicit `InputState` values and timesta
 - `focus-ring` — Each focusable widget draws the theme's focus ring when focused and none otherwise.
 - `no-change-ack` — An event that changes no widget state is reported as needing no redraw.
 
-#### `text-entry` — text fields, focus & file picker (19)
+#### `text-entry` — text fields, focus & file picker (13)
 - `insert` — Typed text is inserted at the cursor.
 - `delete` — Backspace and Delete remove the character before and after the cursor.
 - `move` — Left, Right, Home and End move the cursor as the contract says.
@@ -1735,12 +1735,6 @@ All in-process: a widget is driven with explicit `InputState` values and timesta
 - `focus-shift-tab` — Shift+Tab moves focus in reverse.
 - `focus-skip-disabled` — Focus traversal skips disabled widgets.
 - `focus-click` — Clicking a focusable widget focuses it.
-- `filepicker-list` — The file picker lists the given entries, directories first, in byte order.
-- `filepicker-keys` — Arrows move the selection and Enter opens it.
-- `filepicker-path` — Typing a path into the picker's text field navigates to it.
-- `filepicker-mouse` — A click selects and a double click within the interval, by explicit timestamps, opens.
-- `filepicker-scroll` — Lists longer than the view scroll by keys and wheel.
-- `filepicker-errors` — A directory that cannot be read shows its error in the picker.
 
 #### `icons` — animated icons (12)
 All with explicit time values, integrated in 1 ms quanta.
