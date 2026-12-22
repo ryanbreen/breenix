@@ -38,7 +38,7 @@ set -euo pipefail
 
 UTM_COMMIT=4d73aaf0d284f1c22e3e1c1072e729988e134268
 QEMU_REPO=https://github.com/ryanbreen/breenix-qemu.git
-QEMU_COMMIT=7545afc81847f119901028a36bbb07425651e2aa
+QEMU_COMMIT=253722e0c1bf29c0b42e2d99f6200a69d4b2d25a
 SPICE_PROTOCOL_URL=https://www.spice-space.org/download/releases/spice-protocol-0.14.4.tar.xz
 SPICE_PROTOCOL_SHA256=04ffba610d9fd441cfc47dfaa135d70096e60b1046d2119d8db2f8ea0d17d912
 SPICE_SERVER_URL=https://www.spice-space.org/download/releases/spice-server/spice-0.14.3.tar.bz2
@@ -50,6 +50,14 @@ EPOXY_REPO=https://github.com/utmapp/libepoxy.git
 EPOXY_COMMIT=bf98587477fe68d07b93319ece7b40a7d0e2eabe
 VIRGL_REPO=https://github.com/utmapp/virglrenderer.git
 VIRGL_COMMIT=451505ad0aa449290f2c0672da6877d57ee770e5
+# Python modules the virglrenderer (yaml) and SPICE (six, pyparsing) builds generate code with.
+# None goes into the bundle.
+PYYAML_URL=https://files.pythonhosted.org/packages/05/8e/961c0007c59b8dd7729d542c61a4d537767a59645b82a0b521206e1e25c2/pyyaml-6.0.3.tar.gz
+PYYAML_SHA256=d76623373421df22fb4cf8817020cbb7ef15c725b9d5e45f17e189bfc384190f
+SIX_URL=https://files.pythonhosted.org/packages/94/e7/b2c673351809dca68a0e064b6af791aa332cf192da575fd474ed7d6f16a2/six-1.17.0.tar.gz
+SIX_SHA256=ff70335d468e7eb6ec65b95b99d3a2836546063f63acc5171de367e834932a81
+PYPARSING_URL=https://files.pythonhosted.org/packages/f2/a5/181488fc2b9d093e3972d2a472855aae8a03f000592dbfce716a512b3359/pyparsing-3.2.5.tar.gz
+PYPARSING_SHA256=2df8d5b7b2802ef88e8d016a2eb9c7aeaa923529cd251ed0fe4608275d4105b6
 DTC_REPO=https://gitlab.com/qemu-project/dtc.git
 DTC_COMMIT=b6910bec11614980a21e46fbccc35934b671bd81
 # Bump the suffix whenever the recipe or pinned source changes, so a stale build is not reused.
@@ -160,6 +168,14 @@ step "fetching pinned sources"
 fetch "$SPICE_PROTOCOL_URL" "$SPICE_PROTOCOL_SHA256"
 fetch "$SPICE_SERVER_URL" "$SPICE_SERVER_SHA256"
 utm_patch spice-0.14.3.patch "$SPICE_PATCH_SHA256"
+fetch "$PYYAML_URL" "$PYYAML_SHA256"
+fetch "$SIX_URL" "$SIX_SHA256"
+fetch "$PYPARSING_URL" "$PYPARSING_SHA256"
+# Their pure Python sources, so the build does not depend on which Homebrew python3 has them.
+PYTHONPATH="$(unpack "$DOWNLOADS/pyyaml-6.0.3.tar.gz")/lib"
+PYTHONPATH="$PYTHONPATH:$(unpack "$DOWNLOADS/six-1.17.0.tar.gz")"
+PYTHONPATH="$PYTHONPATH:$(unpack "$DOWNLOADS/pyparsing-3.2.5.tar.gz")"
+export PYTHONPATH
 git_pin "$WEBKIT_REPO" "$WEBKIT_COMMIT" "$SRC/WebKit" Source/ThirdParty/ANGLE Configurations Tools/ccache
 git_pin "$EPOXY_REPO" "$EPOXY_COMMIT" "$SRC/libepoxy"
 git_pin "$VIRGL_REPO" "$VIRGL_COMMIT" "$SRC/virglrenderer"
@@ -330,6 +346,9 @@ dtc $DTC_REPO $DTC_COMMIT
 spice-protocol $SPICE_PROTOCOL_URL sha256:$SPICE_PROTOCOL_SHA256
 spice-server $SPICE_SERVER_URL sha256:$SPICE_SERVER_SHA256
 spice-patch spice-0.14.3.patch sha256:$SPICE_PATCH_SHA256
+build-tool-pyyaml $PYYAML_URL sha256:$PYYAML_SHA256
+build-tool-six $SIX_URL sha256:$SIX_SHA256
+build-tool-pyparsing $PYPARSING_URL sha256:$PYPARSING_SHA256
 PINS
 cat "$BREW_PINS" >> "$LICENSES/PINS"
 rm "$BREW_PINS"
