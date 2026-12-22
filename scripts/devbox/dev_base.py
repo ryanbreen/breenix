@@ -7,11 +7,16 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import tarfile
 import tempfile
 import tomllib
 
 from rust_host_stage import ROOT, sha256
 from userland_programs import program_name
+
+# The durable home of the pinned Mac twins: pinned-inputs holds files named by their
+# SHA-256, and toolchain/ holds the compiler closure extracted from its stored archive.
+STORE = Path.home() / '.local/share/breenix'
 
 
 def members():
@@ -43,6 +48,7 @@ def inputs():
              'toolchain/Cargo.toml', 'toolchain/Cargo.lock']
     files += ['userland/btest/bootstrap/bcargo', 'userland/btest/bootstrap/workspace.sh']
     files += [f'toolchain/rust-host/{stage}/x86_64.json' for stage in ('k5', 'k7', 'e6')]
+    files.append('toolchain/rust-host/devbox-mac.json')
     packages = [*members(), ROOT / 'toolchain/bld', ROOT / 'toolchain/bobj']
     packages.extend(ROOT / 'libs' / name for name in ('libbreenix', 'input-abi', 'gpu-abi', 'breengel-abi'))
     for package in packages:
@@ -54,16 +60,46 @@ def inputs():
     return digest.hexdigest()
 
 
+def mac_twins():
+    """Return the pinned Mac rustc and Cargo.
+
+    BREENIX_MAC_RUSTC and BREENIX_MAC_CARGO select them. Otherwise Cargo is the store's
+    copy named by the K7 pin, and rustc runs from the K5 closure archive named by
+    devbox-mac.json, extracted once beside the store. The caller checks both digests.
+    """
+    rustc, cargo = os.environ.get('BREENIX_MAC_RUSTC'), os.environ.get('BREENIX_MAC_CARGO')
+    records = ROOT / 'toolchain/rust-host'
+
+    def stored(digest, record):
+        path = STORE / 'pinned-inputs' / digest
+        if not path.is_file() or sha256(path) != digest:
+            raise ValueError(f'{path} is missing or differs from {record}; set BREENIX_MAC_RUSTC '
+                             'and BREENIX_MAC_CARGO, or supply its target/dev-base via BREENIX_DEV_BASE')
+        return path
+
+    if not cargo:
+        pin = json.loads((records / 'k7/x86_64.json').read_text())['mac_cargo_sha256']
+        cargo = stored(pin, 'k7/x86_64.json')
+    if not rustc:
+        closure = json.loads((records / 'devbox-mac.json').read_text())['mac_rustc_closure_sha256']
+        tree = STORE / 'toolchain/k5-mac' / closure
+        if not tree.is_dir():
+            archive = stored(closure, 'devbox-mac.json')
+            tree.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=tree.parent) as draft:
+                with tarfile.open(archive) as tar:
+                    tar.extractall(Path(draft) / 'tree', filter='data')
+                (Path(draft) / 'tree').replace(tree)
+        rustc = tree / 'bin/rustc'
+    return Path(rustc).resolve(), Path(cargo).resolve()
+
+
 def build(version, manifest):
     target = 'x86_64-breenix'
     out = ROOT / 'target/dev-base'
     out.mkdir(parents=True, exist_ok=True)
     stamp = inputs()
-    if not all(os.environ.get(key) for key in ('BREENIX_MAC_RUSTC', 'BREENIX_MAC_CARGO')):
-        raise ValueError('set BREENIX_MAC_RUSTC and BREENIX_MAC_CARGO on the Mac, '
-                         'or supply its target/dev-base via BREENIX_DEV_BASE')
-    rustc = Path(os.environ['BREENIX_MAC_RUSTC']).resolve()
-    cargo = Path(os.environ['BREENIX_MAC_CARGO']).resolve()
+    rustc, cargo = mac_twins()
     for path, stage, key in ((rustc, 'k5', 'mac_rustc_sha256'), (cargo, 'k7', 'mac_cargo_sha256')):
         record = ROOT / 'toolchain/rust-host' / stage / 'x86_64.json'
         if sha256(path) != json.loads(record.read_text())[key]:
