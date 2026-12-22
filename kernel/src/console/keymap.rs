@@ -125,6 +125,8 @@ pub enum Action {
     /// Move the view half a screen back (true) or forward.
     Scroll(bool),
     Lock(Lock),
+    /// Ctrl-Alt-Del: what it does is reboot(2)'s CAD_ON or CAD_OFF.
+    CtrlAltDel,
 }
 
 /// What the keymap needs of the foreground terminal and the console's locks.
@@ -174,6 +176,9 @@ fn binding(code: u16, modifiers: Modifiers, reserved: bool, text: bool) -> Optio
             Some(n @ 1..=6) => Action::Switch(Target::Vt(n as usize), CTRL_ALT_F1 + n - 1),
             _ => Action::None,
         });
+    }
+    if text && code == KEY_DELETE && modifiers.ctrl() && modifiers.alt() {
+        return Some(Action::CtrlAltDel);
     }
     if !text || modifiers.ctrl() {
         return None;
@@ -487,6 +492,22 @@ mod tests {
             assert_eq!(action(KEY_F1, REPEAT, ctrl_alt, true, state), Action::None);
             assert_eq!(action(KEY_F1, RELEASE, mods(&[]), true, state), Action::None);
         }
+    }
+
+    /// reboot(2) and proc(5): Ctrl-Alt-Del on a text terminal is the
+    /// keystroke CAD_ON and CAD_OFF govern, whichever Ctrl and Alt are held.
+    /// A graphics terminal's program gets it as input, as proc(5) says of a
+    /// keyboard in raw mode.
+    #[test]
+    fn k61_ctrl_alt_delete_is_the_restart_keystroke_on_a_text_terminal() {
+        for held in [[KEY_LEFTCTRL, KEY_LEFTALT], [KEY_RIGHTCTRL, KEY_RIGHTALT]] {
+            assert_eq!(action(KEY_DELETE, PRESS, mods(&held), false, TEXT), Action::CtrlAltDel);
+            assert_eq!(action(KEY_DELETE, REPEAT, mods(&held), false, TEXT), Action::None);
+            assert_eq!(action(KEY_DELETE, RELEASE, mods(&held), false, TEXT), Action::None);
+            assert_ne!(action(KEY_DELETE, PRESS, mods(&held), false, GRAPHICS), Action::CtrlAltDel);
+        }
+        assert_eq!(sent(KEY_DELETE, &[KEY_LEFTCTRL], TEXT), b"\x1b[3~");
+        assert_eq!(sent(KEY_DELETE, &[KEY_LEFTALT], TEXT), b"\x1b\x1b[3~");
     }
 
     #[test]

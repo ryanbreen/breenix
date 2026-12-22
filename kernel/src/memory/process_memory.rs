@@ -1800,7 +1800,7 @@ impl ProcessPageTable {
                     let _ = flush; // Explicitly ignore the flush
 
                     if leaf_insert.is_some() {
-                        self.resident.add();
+                        self.resident.add(crate::time::get_monotonic_time());
                         self.leaves.released = false;
                         crate::trace_count!(
                             crate::tracing::providers::teardown::LEAF_MAPPINGS_RECORDED
@@ -1878,7 +1878,7 @@ impl ProcessPageTable {
         // The caller flushes, before releasing the leaf.
         let _ = flush;
         self.leaves.remove(page_addr);
-        self.resident.remove();
+        self.resident.remove(crate::time::get_monotonic_time());
         Ok(ReleasedLeaf {
             record,
             frame,

@@ -64,6 +64,10 @@ pub mod fcntl_cmd {
     pub const F_SETLKW: i32 = 7;
     /// Duplicate fd with close-on-exec set
     pub const F_DUPFD_CLOEXEC: i32 = 1030;
+    /// fcntl(2): set a pipe's capacity (rust-lang libc 0.2.191 F_SETPIPE_SZ).
+    pub const F_SETPIPE_SZ: i32 = 1031;
+    /// fcntl(2): report a pipe's capacity (rust-lang libc 0.2.191 F_GETPIPE_SZ).
+    pub const F_GETPIPE_SZ: i32 = 1032;
 }
 
 /// Regular-file state shared by dup, fork and descriptor passing.

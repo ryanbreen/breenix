@@ -403,6 +403,8 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
     enum WriteOperation {
         StdIo,
         Sysctl(crate::fs::procfs::sysctl::Sys, alloc::sync::Arc<crate::ipc::fd::OpenFileDescription>),
+        /// /proc/<pid>/oom_score_adj.
+        OomScoreAdj(u64),
         Ipc {
             file: alloc::sync::Arc<dyn crate::ipc::object::IpcFile>,
             append: bool,
@@ -524,6 +526,9 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
                 } if node.writable() => {
                     WriteOperation::Sysctl(*node, fd_entry.open_description())
                 }
+                FdKind::ProcfsFile {
+                    source: crate::fs::procfs::ProcEntryType::PidOomScoreAdj(pid), ..
+                } => WriteOperation::OomScoreAdj(*pid),
                 FdKind::ProcfsFile { .. } => WriteOperation::Ebadf,
                 FdKind::ProcfsDirectory { .. } => WriteOperation::Eisdir,
                 FdKind::Epoll(_) => WriteOperation::Ebadf,
@@ -610,6 +615,10 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
     // Now perform the actual I/O operation without holding the manager lock
     let result = match write_op {
         WriteOperation::Sysctl(node, description) => match node.write(&description.stream_cursor, &buffer) {
+            Ok(()) => SyscallResult::Ok(count),
+            Err(e) => SyscallResult::Err(e),
+        },
+        WriteOperation::OomScoreAdj(pid) => match crate::fs::procfs::write_oom_score_adj(pid, &buffer) {
             Ok(()) => SyscallResult::Ok(count),
             Err(e) => SyscallResult::Err(e),
         },
@@ -705,7 +714,7 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
 }
 
 /// Write to one open description, including EOF selection for an append.
-pub(super) fn write_regular_file(
+pub(crate) fn write_regular_file(
     file: &crate::ipc::fd::RegularFile,
     description: &crate::ipc::fd::OpenFileDescription,
     unprivileged: bool,
@@ -2699,6 +2708,51 @@ pub fn sys_dup(old_fd: u64) -> SyscallResult {
     }
 }
 
+/// fcntl(2) F_GETPIPE_SZ, and F_SETPIPE_SZ with the call's unsigned int
+/// `requested`: the capacity is the result. A capacity above pipe-max-size
+/// needs privilege (EPERM), one that cannot be described is EINVAL, one that
+/// cannot be allocated ENOMEM, and one below the queued bytes EBUSY.
+fn fcntl_pipe_size(
+    pipe: &alloc::sync::Arc<spin::Mutex<crate::ipc::pipe::PipeBuffer>>,
+    set: bool,
+    requested: u32,
+) -> SyscallResult {
+    use super::errno::{EBUSY, EINVAL, ENOMEM};
+    use crate::ipc::pipe::{capacity_for, CapacityRefused};
+    if !set {
+        return SyscallResult::Ok(pipe.lock().capacity() as u64);
+    }
+    let capacity = match capacity_for(requested, false) {
+        Ok(capacity) => capacity,
+        Err(CapacityRefused::TooLarge) => return SyscallResult::Err(EINVAL as u64),
+        Err(CapacityRefused::OverLimit) => {
+            if let Err(errno) = crate::process::privilege::require(crate::process::privilege::Operation::PipeSize) {
+                return SyscallResult::Err(errno);
+            }
+            match capacity_for(requested, true) {
+                Ok(capacity) => capacity,
+                Err(_) => return SyscallResult::Err(EINVAL as u64),
+            }
+        }
+    };
+    // The new ring is allocated and zeroed before the pipe's lock is taken,
+    // and the ring it replaces is freed after the lock is released.
+    let Some(storage) = crate::ipc::pipe::PipeBuffer::try_zeroed_ring(capacity) else {
+        return SyscallResult::Err(ENOMEM as u64);
+    };
+    let replaced = pipe.lock().replace_storage(storage);
+    match replaced {
+        Ok(old) => {
+            drop(old);
+            SyscallResult::Ok(capacity as u64)
+        }
+        Err(unused) => {
+            drop(unused);
+            SyscallResult::Err(EBUSY as u64)
+        }
+    }
+}
+
 /// fcntl - file control operations
 ///
 /// Performs various operations on file descriptors:
@@ -2817,6 +2871,20 @@ pub fn sys_fcntl(fd: u64, cmd: u64, arg: u64) -> SyscallResult {
             return SyscallResult::Err(9); // EBADF
         }
     };
+
+    if matches!(cmd, F_GETPIPE_SZ | F_SETPIPE_SZ) {
+        use crate::ipc::FdKind;
+        // fcntl(2): these act on "the pipe referred to by fd"; a FIFO is one.
+        // Another descriptor is EBADF, as a Linux reference answers.
+        let pipe = match process.fd_table.get(fd).map(|entry| &entry.kind) {
+            Some(FdKind::PipeRead(pipe) | FdKind::PipeWrite(pipe))
+            | Some(FdKind::FifoRead(_, pipe, _) | FdKind::FifoWrite(_, pipe, _))
+            | Some(FdKind::FifoReadWrite(_, pipe, _)) => pipe.clone(),
+            _ => return SyscallResult::Err(super::errno::EBADF as u64),
+        };
+        drop(manager_guard);
+        return fcntl_pipe_size(&pipe, cmd == F_SETPIPE_SZ, flock_ptr as u32);
+    }
 
     if cmd == F_SETFL {
         let entry = match process.fd_table.get(fd) {

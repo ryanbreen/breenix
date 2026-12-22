@@ -57,13 +57,22 @@ pub enum Operation {
     /// `/proc/breenix/kmem`. Anyone may read them; an unprivileged open is
     /// EBUSY rather than refused when the other slots are held.
     ReportSlot,
+    /// Giving a pipe a capacity above pipe-max-size (fcntl(2) F_SETPIPE_SZ,
+    /// pipe(7)).
+    PipeSize,
+    /// Lowering a process's oom_score_adj below the floor the last privileged
+    /// write set (proc_pid_oom_score_adj(5)). Refused with EACCES, as a
+    /// `/proc` file.
+    OomScoreFloor,
+    /// Turning process accounting on or off (acct(2)).
+    Accounting,
 }
 
 impl Operation {
     /// The refusal: EACCES for a port or a file under `/proc`, EPERM otherwise.
     pub fn errno(self) -> u64 {
         match self {
-            Operation::LowPort | Operation::KernelLog | Operation::Trace => EACCES as u64,
+            Operation::LowPort | Operation::KernelLog | Operation::Trace | Operation::OomScoreFloor => EACCES as u64,
             _ => EPERM as u64,
         }
     }
@@ -78,9 +87,24 @@ pub fn allowed(cred: &Credentials, _operation: Operation) -> bool {
 /// with kernel credentials; a user thread without a process is refused.
 pub fn require(operation: Operation) -> Result<(), u64> {
     match Credentials::current(false) {
-        Ok(cred) if allowed(&cred, operation) => Ok(()),
+        Ok(cred) if allowed(&cred, operation) => {
+            note_privilege_used();
+            Ok(())
+        }
         Ok(_) => Err(operation.errno()),
         Err(errno) => Err(errno),
+    }
+}
+
+/// acct(5) ASU: the calling process used its privilege. A kernel thread has
+/// no process to mark.
+fn note_privilege_used() {
+    let Some(tid) = crate::task::scheduler::current_thread_id() else {
+        return;
+    };
+    let guard = super::manager();
+    if let Some((_, process)) = guard.as_ref().and_then(|manager| manager.find_process_by_thread(tid)) {
+        process.cpu.note_privilege();
     }
 }
 

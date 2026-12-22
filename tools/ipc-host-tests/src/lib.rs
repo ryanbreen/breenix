@@ -936,6 +936,52 @@ fn pipe_atomic_writes_partial_reads_eof_and_broken_pipe() {
     assert_eq!(pipe.write(b"x"), Err(32));
 }
 
+/// fcntl(2) F_SETPIPE_SZ: at least the request, at least a page, the next
+/// power-of-two count of pages; pipe(7) pipe-max-size bounds an unprivileged
+/// caller. The arithmetic is checked against Linux 7.0 black-box results.
+#[test]
+fn k45_pipe_capacity_rounds_to_power_of_two_pages_within_the_limit() {
+    let user = |n| pipe::capacity_for(n, false);
+    assert_eq!(pipe::PIPE_MAX_SIZE, 1 << 20);
+    assert_eq!(user(0), Ok(4096));
+    assert_eq!(user(1), Ok(4096));
+    assert_eq!(user(5000), Ok(8192));
+    assert_eq!(user(12289), Ok(16384));
+    assert_eq!(user(65536), Ok(65536));
+    assert_eq!(user(1 << 20), Ok(1 << 20));
+    assert_eq!(user((1 << 20) + 1), Err(pipe::CapacityRefused::OverLimit));
+    assert_eq!(pipe::capacity_for((1 << 20) + 1, true), Ok(2 << 20));
+    assert_eq!(pipe::capacity_for(0x8000_0000, true), Ok(0x8000_0000));
+    assert_eq!(pipe::capacity_for(0x8000_0001, true), Err(pipe::CapacityRefused::TooLarge));
+    assert_eq!(pipe::capacity_for(u32::MAX, true), Err(pipe::CapacityRefused::TooLarge));
+}
+
+/// A resize keeps the queued bytes in order, refuses a capacity below them
+/// (EBUSY), and the new capacity bounds writes.
+#[test]
+fn k45_pipe_resize_keeps_data_and_refuses_shrinking_below_it() {
+    let mut pipe = pipe::PipeBuffer::try_new().expect("fixture pipe buffer");
+    assert_eq!(pipe.capacity(), 65536);
+    // Wrap the ring so the queued bytes straddle its end.
+    assert_eq!(pipe.write(&vec![1; 65000]), Ok(65000));
+    assert_eq!(pipe.read(&mut vec![0; 64990]), Ok(64990));
+    let data: Vec<u8> = (0..20000u32).map(|i| i as u8).collect();
+    assert_eq!(pipe.write(&data), Ok(20000));
+    assert_eq!(pipe.replace_storage(vec![0; 16384]), Err(vec![0; 16384]));
+    assert_eq!(pipe.capacity(), 65536);
+    let old = pipe.replace_storage(pipe::PipeBuffer::try_zeroed_ring(32768).unwrap()).expect("room for 20010 bytes");
+    assert_eq!(old.len(), 65536);
+    assert_eq!(pipe.capacity(), 32768);
+    let mut got = vec![0; 20010];
+    assert_eq!(pipe.read(&mut got), Ok(20010));
+    assert_eq!(&got[..10], &[1; 10]);
+    assert_eq!(&got[10..], &data[..]);
+    pipe.replace_storage(vec![0; 4096]).expect("empty pipe");
+    assert_eq!(pipe.write(&vec![9; 5000]), Ok(4096));
+    assert!(matches!(pipe.try_write(&[1], false), Err(pipe::WriteAttempt::WouldBlock)));
+    assert_eq!(pipe.read(&mut vec![0; 5000]), Ok(4096));
+}
+
 #[test]
 fn closing_a_duplicated_end_preserves_the_surviving_descriptors_data() {
     let entry = alloc::sync::Arc::new(spin::Mutex::new(fifo::FifoEntry::new()));

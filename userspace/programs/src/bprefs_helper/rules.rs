@@ -115,6 +115,14 @@ impl Refusal {
             Refusal::Exists => "an account with that name already exists",
         }
     }
+    /// What the person reads when the change asked for is a network setting
+    /// rather than an account.
+    pub fn network_message(self) -> &'static str {
+        match self {
+            Refusal::NotAdmin => "only administrators can change the network settings",
+            other => other.message(),
+        }
+    }
     /// The reason in the authentication log (`result=refused:<reason>`).
     pub fn reason(self) -> &'static str {
         match self {

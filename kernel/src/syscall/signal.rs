@@ -83,6 +83,65 @@ pub fn sys_rt_sigqueueinfo(pid: i64, sig: i32, info_ptr: u64) -> SyscallResult {
     send_signal_to_process(ProcessId::new(pid as u64), sig, sender, info)
 }
 
+/// pidfd_send_signal(pidfd, sig, info, flags): send `sig` to what pidfd
+/// names. `flags` picks the scope (`pidfd_rules::signal_scope`): the thread,
+/// the thread group, or the process group the target leads; with 0, a
+/// PIDFD_THREAD descriptor's thread or another's process. With no siginfo it
+/// is sent as kill(2) sends it; with one, whose si_signo must be `sig`, as
+/// rt_sigqueueinfo(2) sends it, a si_code of SI_USER or above, or SI_TKILL,
+/// only to the caller's own process.
+pub fn sys_pidfd_send_signal(pidfd: i32, sig: i32, info_ptr: u64, flags: u32) -> SyscallResult {
+    let sig = sig as u32;
+    if sig != 0 && !is_valid_signal(sig) {
+        return SyscallResult::Err(EINVAL as u64);
+    }
+    let target = match super::pidfd::target(pidfd) {
+        Ok(target) => target,
+        Err(e) => return SyscallResult::Err(e),
+    };
+    let scope = match super::pidfd_rules::signal_scope(flags, target.thread) {
+        Ok(scope) => scope,
+        Err(errno) => return SyscallResult::Err(errno as u64),
+    };
+    let pid = target.pid;
+    let sender = current_sender();
+    let send = |sender: Sender, info: SigInfo| match scope {
+        super::pidfd_rules::Scope::Thread => send_signal(pid, sig, sender, info, Recipient::Thread),
+        super::pidfd_rules::Scope::Process => send_signal_to_process(pid, sig, sender, info),
+        super::pidfd_rules::Scope::ProcessGroup => send_signal_to_process_group(group_led_by(pid), sig, sender, info),
+    };
+    if info_ptr == 0 {
+        let info = sender.info(SI_USER);
+        return send(sender, info);
+    }
+    let given: crate::signal::LinuxSigInfo =
+        match copy_from_user(info_ptr as *const crate::signal::LinuxSigInfo) {
+            Ok(info) => info,
+            Err(e) => return SyscallResult::Err(e),
+        };
+    let signo = given.0[0] as u32 as i32;
+    let code = given.0[1] as u32 as i32;
+    let to_self = matches!(sender, Sender::Process { tgid, .. } if Some(tgid) == thread_group_of(pid));
+    if let Err(errno) = super::pidfd_rules::send_info(sig, signo, code, to_self) {
+        return SyscallResult::Err(errno as u64);
+    }
+    let errno = (given.0[0] >> 32) as u32 as i32;
+    let info = SigInfo { code, errno, fields: [given.0[2], given.0[3]], ..SigInfo::kernel() };
+    send(sender, info)
+}
+
+/// The thread group of row `pid`, while it has a row.
+fn thread_group_of(pid: ProcessId) -> Option<u64> {
+    manager().as_ref().and_then(|m| m.thread_group_of(pid))
+}
+
+/// The process group a pidfd's target leads, as kill(-pgid) names it: the
+/// one whose ID is the target's thread group ID. kill finds no group (ESRCH)
+/// when the target is not a process-group leader.
+fn group_led_by(pid: ProcessId) -> ProcessId {
+    ProcessId::new(thread_group_of(pid).unwrap_or(pid.as_u64()))
+}
+
 /// tgkill(tgid, tid, sig) - pthread_kill: send `sig` to thread `tid` of
 /// process `tgid`, delivered to that thread (si_code SI_TKILL).
 pub fn sys_tgkill(tgid: i64, tid: i64, sig: i32) -> SyscallResult {

@@ -65,6 +65,8 @@ pub(crate) mod at_path;
 pub(crate) mod held_open;
 mod open_directory;
 mod multiplex;
+pub mod pidfd;
+pub mod pidfd_rules;
 pub mod pipe;
 mod close_range;
 pub mod priority;
@@ -970,6 +972,18 @@ pub const REBOOT_SYSCALL_NUMBER: u64 = 169;
 #[cfg(target_arch = "aarch64")]
 pub const REBOOT_SYSCALL_NUMBER: u64 = 142;
 
+/// pidfd_send_signal(2) and pidfd_open(2): the same number on both
+/// architectures (rust-lang libc crate, SYS_pidfd_send_signal and
+/// SYS_pidfd_open).
+pub const PIDFD_SEND_SIGNAL_SYSCALL_NUMBER: u64 = 424;
+pub const PIDFD_OPEN_SYSCALL_NUMBER: u64 = 434;
+
+/// acct(2) (rust-lang libc crate, SYS_acct).
+#[cfg(target_arch = "x86_64")]
+pub const ACCT_SYSCALL_NUMBER: u64 = 163;
+#[cfg(target_arch = "aarch64")]
+pub const ACCT_SYSCALL_NUMBER: u64 = 89;
+
 #[cfg(target_arch = "x86_64")]
 pub const PRCTL_SYSCALL_NUMBER: u64 = 157;
 #[cfg(target_arch = "aarch64")]
@@ -1089,6 +1103,11 @@ pub fn dispatch_numbered(number: u64, a: [u64; 6]) -> Option<SyscallResult> {
         PRCTL_SYSCALL_NUMBER => prctl::sys_prctl(a[0], a[1]),
         FLOCK_SYSCALL_NUMBER => crate::fs::flock::sys_flock(a[0] as i32, a[1] as i32),
         REBOOT_SYSCALL_NUMBER => reboot::sys_reboot(a[0], a[1], a[2]),
+        PIDFD_SEND_SIGNAL_SYSCALL_NUMBER => {
+            signal::sys_pidfd_send_signal(a[0] as i32, a[1] as i32, a[2], a[3] as u32)
+        }
+        PIDFD_OPEN_SYSCALL_NUMBER => pidfd::sys_pidfd_open(a[0], a[1]),
+        ACCT_SYSCALL_NUMBER => crate::process::acct::sys_acct(a[0]),
         ADJTIMEX_SYSCALL_NUMBER => clocks::sys_adjtimex(a[0]),
         #[cfg(target_arch = "aarch64")]
         410..=412 => SyscallResult::Err(ErrorCode::NoSys as u64),
