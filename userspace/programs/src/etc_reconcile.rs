@@ -5,8 +5,8 @@ fn run(root: &Path, args: &[String]) -> Result<(), String> {
         return Err("usage: etc-reconcile".into());
     }
     let report = libbreenix::etc_reconcile::reconcile_selected(root)?;
-    for name in &report.conflicts {
-        println!("[etc-reconcile] kept local /etc/{}; wrote .factory sibling", name);
+    for line in report.lines() {
+        println!("{line}");
     }
     if let Some(line) = report.restored_line() {
         println!("{line}");
