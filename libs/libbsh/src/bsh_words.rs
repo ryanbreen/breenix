@@ -72,7 +72,14 @@ pub fn scan(line: &[u8], mut emit: impl FnMut(Vec<u8>)) -> Result<Word, &'static
 /// shorthand lacks: an unquoted operator, expansion, pattern, comment, tilde
 /// or leading assignment (XCU 2.2-2.4, 2.6, 2.9.1, 2.13), or `$` or a
 /// backquote inside double quotes. Quoting and backslashes follow `scan`.
+/// bsh's own `exit` and `logout` keep their line, as at the prompt and in
+/// `bsh -c`: their argument is an ECMAScript expression, so `exit (37)`
+/// exits 37.
 pub fn needs_posix_shell(line: &[u8]) -> bool {
+    let start = line.iter().position(|b| !b.is_ascii_whitespace()).unwrap_or(line.len());
+    if let Some(b"exit" | b"logout") = line[start..].split(|b| b.is_ascii_whitespace()).next() {
+        return false;
+    }
     let mut quote = None;
     let mut word_start = true;
     let mut first_word = true;
@@ -147,7 +154,8 @@ mod tests {
             assert!(needs_posix_shell(line.as_bytes()), "{line:?} stays with bsh");
         }
         for line in ["/bin/echo arg arg", "sh -c 'echo a; echo b > c'", "/bin/env '-i' 'RUSTFLAGS=one two'",
-            "printf '%s' 'it'\\''s'", "echo a\\;b \\$x", "echo a=b c#d", "/bin/a=b", "exit 23"] {
+            "printf '%s' 'it'\\''s'", "echo a\\;b \\$x", "echo a=b c#d", "/bin/a=b", "exit 23", " exit (37)",
+            "logout\t(1 + 2)"] {
             assert!(!needs_posix_shell(line.as_bytes()), "{line:?} goes to sh");
         }
     }

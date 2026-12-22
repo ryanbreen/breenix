@@ -568,7 +568,8 @@ shell syntax bsh lacks (an unquoted `;`, `&`, `|`, `<`, `>`, parenthesis,
 `$`, backquote, `*`, `?`, `[`, newline, leading `#` or `~`, or a leading
 `NAME=value`, or `$` or a backquote inside double quotes) runs as
 `/bin/sh -c` with the string unchanged, so `bsh -c 'echo a; echo b'` prints
-`a` and `b`.
+`a` and `b`. A line that starts with `exit` or `logout` stays with bsh, whose
+argument is JavaScript: `bsh -c 'exit (37)'` exits 37.
 
 ---
 
