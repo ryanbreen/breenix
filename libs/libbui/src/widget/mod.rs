@@ -6,8 +6,10 @@ pub mod label;
 pub mod list;
 pub mod menu_bar;
 pub mod panel;
+pub mod progress;
 pub mod scroll_bar;
 pub mod slider;
+pub mod split_pane;
 pub mod tab_bar;
 pub mod text_field;
 
