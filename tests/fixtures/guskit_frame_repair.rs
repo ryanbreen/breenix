@@ -42,7 +42,7 @@ fn join_replay_then_raise_keeps_the_scanout_equal_to_the_committed_front() {
     let layout=Layout::new(1);let (width,height)=layout.content_size(1148,831);
     let mut app=App {image:Canvas::new(800,424),width,height,
         layout,damage:None,tool:0,size:0,hue:0,sat:0,val:0,
-        recent:[[0;3];8],stroke:None,selected_color:None,palette:None,canvas_surface:None,
+        recent:[[0;3];8],stroke:None,selected_color:None,palette:None,controls:None,color_open:false,window:(4096,4096),canvas_surface:None,
         picker:None,confirm:false,session:None,session_dialog:None,message:String::new(),
         file:None,directory:PathBuf::from("."),save_as:false};
     present_frame(&mut win,&mut app,&MenuBar,&mut None,14.0).unwrap();
@@ -58,7 +58,8 @@ fn join_replay_then_raise_keeps_the_scanout_equal_to_the_committed_front() {
     present_frame(&mut win,&mut app,&MenuBar,&mut None,14.0).unwrap();
     // The canvas's first row, in the column the retained capture showed stale.
     let i=layout.canvas_y as usize*1148+1103;
-    assert_eq!(win.scene.pixels[i],Theme::active().paint.back);
+    let back=chrome().empty_content;
+    assert_eq!(win.scene.pixels[i],Color::rgb(back[0],back[1],back[2]));
     assert_eq!(win.scene.pixels[i],win.buffers[win.front.unwrap()].pixels[i],
         "the screen must match the committed client pixel");
     let mismatch=win.scene.pixels.iter().zip(&win.buffers[win.front.unwrap()].pixels)

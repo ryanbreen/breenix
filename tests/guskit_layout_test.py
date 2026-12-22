@@ -37,7 +37,8 @@ class GusKitLayout(unittest.TestCase):
         code = code.replace('// APP_LAYOUT_FIELD', 'layout: Layout, damage: Option<Clip>,' if layout else '')
         code = code.replace('// APP_LAYOUT_INIT', 'layout: Layout::new(scale), damage: None,' if layout else '')
         code = code.replace('// APP_METHODS', '\n'.join(item(app, f'    fn {name}(') for name in (['point', 'press', 'stroke_bounds'] if 'fn stroke_bounds(' in app else ['point', 'press'])))
-        code = code.replace('// PRODUCTION', '\n'.join(item(app, f'fn {name}(') for name in ['draw_label', 'render', 'publish']))
+        code = code.replace('// PRODUCTION', '\n'.join(item(app, f'fn {name}(') for name in ['rgb', 'clip', 'framed', 'stroke', 'icon', 'draw_label', 'render', 'publish']))
+        code = code.replace('// LOOK_MODULE', '#[allow(dead_code)] #[path="' + str(ROOT / 'userspace/programs/src/bwm/look.rs') + '"] mod look;')
         code = code.replace('// NODE_MODULE', source('userspace/programs/src/guskit/node.rs'))
         code = code.replace('// CONSTANTS', '\n'.join(line for line in app.splitlines() if line.startswith(('const TOP:', 'const NAMES:', 'const LABELS:'))))
         with tempfile.TemporaryDirectory(prefix='guskit-layout-') as tmp:

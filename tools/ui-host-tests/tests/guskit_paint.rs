@@ -1,5 +1,5 @@
 //! Exercise the retained painter with CPU surfaces at its GPU boundary.
-use libbui::Theme;
+use libbui::{Rect, Theme};
 use ::libgfx::color::Color;
 use libgfx::surface::Rect as Clip;
 use std::cell::Cell;
@@ -103,6 +103,17 @@ impl Surface {
 
 mod libgfx {
     pub use ::libgfx::surface;
+    pub mod smooth {
+        use crate::{Color, Surface};
+
+        pub fn disc(fb: &mut Surface, x: i32, y: i32, d: i32, color: Color) {
+            crate::shapes::fill_rect(fb, x, y, d, d, color);
+        }
+
+        pub fn rounded_rect(fb: &mut Surface, x: i32, y: i32, w: i32, h: i32, _: i32, color: Color) {
+            crate::shapes::fill_rect(fb, x, y, w, h, color);
+        }
+    }
     pub mod blit {
         use crate::{Surface, BLITS, PRIMITIVES};
 
@@ -131,6 +142,13 @@ mod libgfx {
     }
 }
 
+#[allow(dead_code)] // Gus Kit reads only the chrome's tones, line, and type from bwm's look.
+#[path = "../../../userspace/programs/src/bwm/look.rs"]
+mod look;
+fn chrome() -> &'static look::Look {
+    &look::Look::CURRENT
+}
+
 mod shapes {
     use super::{Color, Surface, PRIMITIVES};
 
@@ -151,9 +169,10 @@ fn draw_label(
     _: f32,
     _: &str,
     _: i32,
-    _: i32,
     _: Clip,
-) {
+    _: Color,
+) -> i32 {
+    0
 }
 struct MenuBar;
 impl MenuBar {
@@ -174,14 +193,14 @@ struct SessionDialog {
     name: TextField,
 }
 
-const LABELS: [&[u8]; 7] = [b"Pen", b"Brsh", b"Line", b"Rect", b"Circ", b"Fill", b"Ers"];
+const LABELS: [&[u8]; 7] = [b"Pen", b"Brush", b"Line", b"Rectangle", b"Ellipse", b"Fill", b"Eraser"];
 const WIDTH: usize = 800;
 const HEIGHT: usize = 424;
 /// A window that shows the whole image.
 fn window_size() -> (usize, usize) {
     let layout = Layout::new(1);
-    let (x, y) = (layout.canvas_x as usize, layout.canvas_y as usize);
-    (WIDTH + 2 * x, HEIGHT + y + x)
+    let (x, y, margin) = (layout.canvas_x as usize, layout.canvas_y as usize, layout.margin as usize);
+    (WIDTH + x + margin, HEIGHT + y + margin)
 }
 struct App {
     layout: Layout,
@@ -198,12 +217,16 @@ struct App {
     image: Canvas,
     stroke: Option<Vec<Point>>,
     palette: Option<(u16, Surface)>,
+    controls: Option<(ControlsKey, Surface)>,
     canvas_surface: Option<(Canvas, Surface)>,
     picker: Option<Picker>,
     session_dialog: Option<SessionDialog>,
     message: String,
     confirm: bool,
+    color_open: bool,
+    file: Option<std::path::PathBuf>,
 }
+type ControlsKey = (usize, usize, [u8; 3], Option<[u8; 3]>, [[u8; 3]; 8], bool);
 
 impl App {
     fn new(image: Canvas) -> Self {
@@ -222,11 +245,14 @@ impl App {
             image,
             stroke: None,
             palette: None,
+            controls: None,
             canvas_surface: None,
             picker: None,
             session_dialog: None,
             message: String::new(),
             confirm: false,
+            color_open: false,
+            file: None,
         }
     }
 
@@ -293,7 +319,7 @@ fn canvas_redraw_keeps_primitive_and_copy_bounds() {
     assert_eq!(
         BLITS.with(Cell::get),
         2,
-        "one picker copy and one canvas copy"
+        "one palette copy and one canvas copy"
     );
     let expected = app
         .canvas()
@@ -310,6 +336,7 @@ fn canvas_redraw_keeps_primitive_and_copy_bounds() {
 #[test]
 fn picker_pixels_and_reuse_cover_every_bar_and_square_pixel() {
     let mut app = App::new(Canvas::new(WIDTH, HEIGHT));
+    app.color_open = true;
     let mut surface = window();
     assert!(app.palette.is_none());
 
@@ -335,12 +362,12 @@ fn picker_pixels_and_reuse_cover_every_bar_and_square_pixel() {
         render(&mut surface, &mut app);
         surface.wait().unwrap();
         let Layout { hue: bar, sv, .. } = app.layout;
-        assert_eq!((bar.w, bar.h, sv.w, sv.h), (780, 18, 100, 100));
-        for y in 0..18 {
-            for x in 0..780 {
+        assert_eq!((bar.w, bar.h, sv.w, sv.h), (180, 16, 100, 100));
+        for y in 0..16 {
+            for x in 0..180 {
                 assert_eq!(
                     surface.pixels[(bar.y as usize + y) * surface.width + bar.x as usize + x],
-                    rgb((x * 360 / 780) as u16, 255, 255)
+                    rgb((x * 360 / 180) as u16, 255, 255)
                 );
             }
         }

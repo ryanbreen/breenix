@@ -26,7 +26,13 @@ mod libgfx {
             }}
         }
     }
+    pub mod smooth {
+        pub fn disc(f:&mut super::super::Surface,x:i32,y:i32,d:i32,c:super::super::Color) {super::super::shapes::fill_rect(f,x,y,d,d,c)}
+        pub fn rounded_rect(f:&mut super::super::Surface,x:i32,y:i32,w:i32,h:i32,_:i32,c:super::super::Color) {super::super::shapes::fill_rect(f,x,y,w,h,c)}
+    }
 }
+// LOOK_MODULE
+fn chrome()->&'static look::Look {&look::Look::CURRENT}
 use libgfx_real::color::Color;
 struct Surface {
     width:usize, height:usize, scale:u32, pixels:Vec<Color>, rects:Vec<[i64;4]>,
@@ -53,12 +59,18 @@ mod shapes {
     }
 }
 struct CachedFont;
+struct FontMetrics {ascender:f32}
+impl CachedFont {fn metrics(&self,_:f32)->FontMetrics {FontMetrics{ascender:0.0}}}
 mod ttf_font {
-    pub fn draw_text(f:&mut super::Surface,_:&mut super::CachedFont,t:&str,x:i32,y:i32,size:f32,_:super::Color) {
-        f.labels.push((t.into(),x,y,size,*f.clips.last().unwrap()));
+    pub fn draw_text(f:&mut super::Surface,_:&mut super::CachedFont,t:&str,x:i32,y:i32,size:f32,_:super::Color)->i32 {
+        f.labels.push((t.into(),x,y,size,*f.clips.last().unwrap()));0
     }
 }
 mod bitmap_font {
+    pub struct FontMetrics {pub char_width:usize,pub char_height:usize}
+    pub fn metrics_at(r:super::RasterHeight)->FontMetrics {
+        if matches!(r,super::RasterHeight::Size32) {FontMetrics{char_width:16,char_height:32}} else {FontMetrics{char_width:8,char_height:16}}
+    }
     pub fn draw_text(f:&mut super::Surface,t:&[u8],x:usize,y:usize,c:super::Color) {draw_text_at(f,t,x,y,c,super::RasterHeight::Size16)}
     pub fn draw_text_at(f:&mut super::Surface,t:&[u8],x:usize,y:usize,_:super::Color,r:super::RasterHeight) {
         let size=if matches!(r,super::RasterHeight::Size32) {32.0} else {16.0};
@@ -102,6 +114,7 @@ struct Session {core:Core}
 struct App {
     width:usize,height:usize,tool:usize,size:usize,hue:u16,sat:u8,val:u8,recent:[[u8;3];8],
     stroke:Option<Vec<(i32,i32)>>, selected_color:Option<[u8;3]>, palette:Option<(u16,Surface)>,
+    controls:Option<((usize,usize,[u8;3],Option<[u8;3]>,[[u8;3];8],bool),Surface)>, color_open:bool, window:(u32,u32),
     canvas_surface:Option<(Canvas,Surface)>,picker:Option<Picker>,confirm:bool,
     session:Option<Session>,session_dialog:Option<SessionDialog>,message:String,
     file:Option<PathBuf>,directory:PathBuf,save_as:bool,
@@ -133,7 +146,7 @@ mod node {
 // PRODUCTION
 fn sample(scale:u32,ttf:bool)->(App,Surface,libbui::tree::Tree) {
     let mut app=App {width:200,height:120,tool:0,size:0,hue:120,sat:0,val:0,recent:[[0;3];8],stroke:None,selected_color:None,
-        palette:None,canvas_surface:None,picker:None,confirm:true,session:None,
+        palette:None,controls:None,color_open:true,window:(4096,4096),canvas_surface:None,picker:None,confirm:true,session:None,
         session_dialog:Some(SessionDialog{mode:session_dialog::Mode::Join,address:Field{rect:Rect::new(270,250,300,24)},name:Field{rect:Rect::new(270,300,300,24)},model:DialogModel}),
         message:"Ready".into(),file:None,directory:PathBuf::from("."),save_as:false,
         // APP_LAYOUT_INIT
@@ -168,7 +181,13 @@ fn scaled_drawing_publication_and_tool_centres() {
             let expected=original.bounds.map(|v|v*2);
             assert_eq!(n.bounds,expected,"{} semantic scale",n.key);
             if n.key!="hue" && n.key!="sv" {
-                assert!(two.rects.contains(&n.bounds) || two.labels.iter().any(|l|[l.4.x as i64,l.4.y as i64,l.4.w as i64,l.4.h as i64]==n.bounds),"{} publication {:?} must equal drawn bounds",n.key,n.bounds);
+                // The palette's controls are drawn into its retained surface, which the window
+                // shows at the palette's origin.
+                let (palette,c)=(&app.controls.as_ref().unwrap().1,app.layout.controls());
+                let at=|r:[i64;4]|[r[0]+c.x as i64,r[1]+c.y as i64,r[2],r[3]];
+                let drawn=|s:&Surface,place:&dyn Fn([i64;4])->[i64;4]| s.rects.iter().any(|r|place(*r)==n.bounds)
+                    || s.labels.iter().any(|l|place([l.4.x as i64,l.4.y as i64,l.4.w as i64,l.4.h as i64])==n.bounds);
+                assert!(drawn(&two,&|r|r) || drawn(palette,&at),"{} publication {:?} must equal drawn bounds",n.key,n.bounds);
             }
         }
         let palette=&app.palette.as_ref().unwrap().1;
@@ -190,10 +209,18 @@ fn scaled_drawing_publication_and_tool_centres() {
         let l=app.layout;
         assert_eq!(app.point(l.canvas_x+35,l.canvas_y+39),Some((17,19)));
         assert_eq!(app.point(l.canvas_x+17,l.canvas_y-1),None);
-        let (hx,hy,sx,sy)=(l.hue.x+520,l.hue.y+8,l.sv.x+160,l.sv.y+39);
+        // A tool press closed the picker; the well opens it again over the image.
+        assert!(!app.color_open);
+        app.press(l.well.x+l.well.w/2,l.well.y+l.well.h/2);
+        assert!(app.color_open);
+        let (hx,hy,sx,sy)=(l.hue.x+l.hue.w/3,l.hue.y+8,l.sv.x+160,l.sv.y+39);
         app.press(hx,hy);app.press(sx,sy);
         assert_eq!(app.color(),[40,204,40],"scaled colour target keeps the same HSV colour");
-        assert_eq!(two.pixels[hy as usize*two.width+hx as usize],Color::rgb(0,255,0));
-        assert_eq!(two.pixels[sy as usize*two.width+sx as usize],Color::rgb(40,204,40));
+        // The sample's last frame shows the file picker over the image; draw the open picker alone.
+        app.picker=None;app.confirm=false;app.session_dialog=None;app.hue=120;app.selected_color=None;
+        let mut shown=Surface::new(two.width,two.height,libgfx::surface::Format::BGRX).unwrap();shown.scale=2;
+        render(&mut shown,&mut app,&MenuBar,&mut None,14.0).unwrap();
+        assert_eq!(shown.pixels[hy as usize*shown.width+hx as usize],Color::rgb(0,255,0));
+        assert_eq!(shown.pixels[sy as usize*shown.width+sx as usize],Color::rgb(40,204,40));
     }
 }

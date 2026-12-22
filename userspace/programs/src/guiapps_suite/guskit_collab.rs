@@ -2,7 +2,7 @@
 use breenix_suite::suite::CaseResult;
 use libuitest::{App, input::Modifier};
 use serde_json::Value;
-use super::guskit::{canvas_drag, guskit_expect::Expected};
+use super::guskit::{canvas_drag, guskit_expect::Expected, open_picker};
 
 const HOST: &str = "Host";
 const PEER: &str = "Peer";
@@ -25,6 +25,7 @@ impl Script {
         attach(t, owner)?;
         t.key(38, &[])?; // Line: one completed gesture is one submitted operation.
         let color = if green {
+            open_picker(t)?;
             let tree = t.tree()?;
             let hue = tree.children.iter().find(|n| n.key == "hue").ok_or("missing hue")?.bounds;
             let sv = tree.children.iter().find(|n| n.key == "sv").ok_or("missing sv")?.bounds;

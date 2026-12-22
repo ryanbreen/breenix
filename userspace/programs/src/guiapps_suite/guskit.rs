@@ -29,6 +29,11 @@ fn expect(t: &mut App, image: &Expected) -> Result<(), String> {
     let digest = image.digest();
     t.wait_node("canvas", |v| v["width"] == 200 && v["height"] == 120 && v["sha256"] == digest)
 }
+/// The hue bar and the square appear once the colour well opens them.
+pub(super) fn open_picker(t: &mut App) -> Result<(), String> {
+    t.drag("color-well", (4, 4), &[])?;
+    t.wait_node("color-well", |v| v["open"] == true)
+}
 fn tool(t: &mut App, name: &str) -> Result<(), String> {
     t.drag(&format!("tool-{name}"), (4, 4), &[])?;
     t.wait_node("status", |v| v["tool"] == name)
@@ -114,6 +119,7 @@ fn redo(t: &mut App) -> Result<(), String> { t.key(44, &[Modifier::Ctrl, Modifie
 pub fn eraser_color() -> CaseResult {
     let mut t = launch()?;
     // guskit/eraser-color keeps hue 120 and saturation/value 204 at UI scale 2.
+    open_picker(&mut t)?;
     let tree = t.tree()?;
     let hue = tree.children.iter().find(|n| n.key == "hue").ok_or("missing hue")?.bounds;
     let sv = tree.children.iter().find(|n| n.key == "sv").ok_or("missing sv")?.bounds;
