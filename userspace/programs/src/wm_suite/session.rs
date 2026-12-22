@@ -660,16 +660,39 @@ fn make_box_account() -> CaseResult {
     Ok(())
 }
 
-/// The login screen's window and its UI tree.
+/// A reader of window `id`'s UI tree: while it is mapped, the window writes its tree
+/// with each commit, as it does for the desktop's other tree readers.
+struct TreeReader(abi::MapTree);
+
+impl TreeReader {
+    fn map(id: u64) -> Result<TreeReader, String> {
+        let mut mapping = abi::MapTree { id, ..Default::default() };
+        libbreenix::window::call(abi::op::MAP_TREE, &mut mapping).map_err(|e| format!("map the login screen's tree: {e}"))?;
+        Ok(TreeReader(mapping))
+    }
+}
+
+impl Drop for TreeReader {
+    fn drop(&mut self) {
+        let _ = libbreenix::memory::munmap(self.0.addr as *mut u8, self.0.len as usize);
+    }
+}
+
+/// How many times window `id` has written its tree.
+fn serializations(id: u64) -> Result<u64, String> {
+    Ok(libbreenix::window::read_meta(id).map_err(|e| format!("window {id} meta: {e}"))?.1.tree_serializations)
+}
+
+/// The login screen's window, read as a tree reader.
 struct Greeter {
     bdm: Bdm,
     window: abi::WinInfo,
+    _reader: TreeReader,
 }
 
 impl Greeter {
     /// bdm with no switch, once bgreet's window, owned by greeter, is composed and focused
-    /// and its UI tree is published. bgreet sizes its window for the display's scale
-    /// before it draws, so a composed window can have no tree yet.
+    /// and has written its UI tree for this case's reader.
     fn start() -> Result<Greeter, String> {
         graphics::take_over_display().map_err(|e| format!("case display: {e}"))?;
         let _ = fs::remove_file(SWITCH);
@@ -677,7 +700,7 @@ impl Greeter {
         bdm.wait_line("[bdm] greeter started", 4000)?;
         let mut found = None;
         let window_ms = case_ms_left().saturating_sub(AFTER_START_MS);
-        let shown = until(window_ms, "the login screen composed, focused, and published", || {
+        let shown = until(window_ms, "the login screen composed and focused", || {
             bdm.drain();
             if let Some(status) = bdm.exit {
                 return Err(format!("bdm exited with wait status {status}"));
@@ -686,12 +709,21 @@ impl Greeter {
                 return Ok(false);
             };
             found = Some(w);
-            Ok(Screen::read().is_ok_and(|s| s.contains(w.id, w.commit_id)) && w.flags & win_flags::FOCUSED != 0
-                && capture(w.id).is_ok())
+            Ok(Screen::read().is_ok_and(|s| s.contains(w.id, w.commit_id)) && w.flags & win_flags::FOCUSED != 0)
         });
         shown.map_err(|e| format!("{e}; window {:?}; bdm: {}",
             found.map(|w| (w.id, w.owner_uid, w.commit_id, w.flags)), bdm.tail()))?;
-        Ok(Greeter { bdm, window: found.ok_or("no login window")? })
+        let window = found.ok_or("no login window")?;
+        // bgreet drew before this reader existed, so have it draw once more: Escape only
+        // clears the login password field, which is empty, and the message line.
+        let reader = TreeReader::map(window.id)?;
+        let baseline = serializations(window.id)?;
+        let mut keyboard = login_keyboard()?;
+        keyboard.batch(&[(1, ESCAPE, 1)], now())?;
+        keyboard.batch(&[(1, ESCAPE, 0)], now())?;
+        until(2000, "the login screen's tree", || Ok(serializations(window.id)? > baseline && capture(window.id).is_ok()))
+            .map_err(|e| format!("{e}; bdm: {}", bdm.tail()))?;
+        Ok(Greeter { bdm, window, _reader: reader })
     }
 
     /// The window's UI tree as bgreet last published it, and the raw bytes it came in.
