@@ -1,0 +1,6 @@
+context	stderr	macos
+context	stderr	freebsd
+context-verbose	stderr	macos
+context-verbose	stderr	freebsd
+recursive-context	stderr	macos
+recursive-context	stderr	freebsd

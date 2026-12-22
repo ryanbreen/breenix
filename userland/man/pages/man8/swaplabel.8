@@ -1,0 +1,39 @@
+.TH SWAPLABEL 8 "December 2026" Breenix "Administration"
+.SH NAME
+swaplabel \- show or change the label and UUID of a swap area
+.SH SYNOPSIS
+.B swaplabel
+[\fB\-L\fR \fIlabel\fR] [\fB\-U\fR \fIuuid\fR]
+.I device
+.SH DESCRIPTION
+With no option, print the label and UUID of the version 1 swap area that
+mkswap(8) set up on
+.IR device ,
+a regular file or a block device. A missing label or a nil UUID is not
+printed. With \-L or \-U, write the new value into the header in place.
+The area is found by its SWAPSPACE2 signature at the end of a page of 4,
+8, 16, 32, or 64 KiB.
+.SH OPTIONS
+.TP
+.BR \-L ", " \-\-label " \fIlabel\fR"
+Give the area this label. A label longer than 15 bytes is shortened, with
+a warning, and an empty one clears it.
+.TP
+.BR \-U ", " \-\-uuid " \fIuuid\fR"
+Give the area this UUID. A value that is not a UUID is reported and left
+out, and a label given with it is still written.
+.TP
+.BR \-h ", " \-\-help
+Show the help and exit.
+.TP
+.BR \-V ", " \-\-version
+Show the version and exit.
+.SH EXIT STATUS
+0 on success, and 1 when the device cannot be read or holds no version 1
+swap area.
+.SH EXAMPLE
+.EX
+swaplabel -L spare /swapfile
+.EE
+.SH SEE ALSO
+mkswap(8), swapon(2)

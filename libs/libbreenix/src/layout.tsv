@@ -271,6 +271,12 @@ bin addpart usr/bin 0755 0
 bin delpart usr/bin 0755 0
 bin resizepart usr/bin 0755 0
 bin exch usr/bin 0755 0
+bin mkswap usr/bin 0755 0
+bin swaplabel usr/bin 0755 0
+bin getsubids usr/bin 0755 0
+bin readprofile usr/bin 0755 0
+bin chcon usr/bin 0755 0
+bin runcon usr/bin 0755 0
 bin resize usr/bin 0755 0
 bin script usr/bin 0755 0
 bin scriptreplay usr/bin 0755 0
@@ -603,3 +609,4 @@ links usr/libexec/breenix/bu bu zstd unzstd zstdcat zstdgrep zstdless
 links usr/libexec/breenix/bu bu setleds kbdrate setvtrgb mapscrn resizecons setterm
 links usr/libexec/breenix/bu bu choom pipesz waitpid accton sa lastcomm dump-acct ctrlaltdel
 links usr/libexec/breenix/bu bu chattr lsattr filefrag fstrim blkdiscard partx addpart delpart resizepart exch
+links usr/libexec/breenix/bu bu mkswap swaplabel getsubids readprofile chcon runcon
