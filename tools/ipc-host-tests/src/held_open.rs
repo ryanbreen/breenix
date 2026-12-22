@@ -28,8 +28,8 @@ fn user(id: u32) -> Credentials {
 }
 
 /// An open through /proc/<pid>/fd/<n> of `fd`. `syscall::fs::reopen_held`
-/// opens the object an O_PATH handle holds, never the handle, before it
-/// hands a pipe, FIFO, terminal or device to `held_open::open`.
+/// replaces an O_PATH handle by the object it holds before it hands a pipe,
+/// FIFO, terminal or device to `held_open::open`.
 fn open_as(fd: &FileDescriptor, flags: u32, id: u32) -> Result<FileDescriptor, u64> {
     let fd = PathOnly::held(&fd.kind).unwrap_or(fd);
     open(fd.try_snapshot().unwrap(), flags, &user(id), &|_| Ok(true))

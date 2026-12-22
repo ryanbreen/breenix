@@ -45,7 +45,7 @@ fn populate_peak_rss() {
         .unwrap();
     let pid = libc::pid_t::try_from(child.id()).unwrap();
     let mut status = 0;
-    // SAFETY: all zeroes is a valid value of the plain C struct.
+    // SAFETY: rusage holds only integers (getrusage(2)), so a cleared value is a valid one.
     let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
     // SAFETY: `pid` is this process's child and not yet reaped; both pointers are to live locals.
     assert_eq!(unsafe { libc::wait4(pid, &mut status, 0, &mut usage) }, pid);
