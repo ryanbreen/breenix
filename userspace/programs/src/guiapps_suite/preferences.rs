@@ -19,6 +19,7 @@ const TAB: u16 = 15;
 const ENTER: u16 = 28;
 const SPACE: u16 = 57;
 const DOWN: u16 = 108;
+const ESCAPE: u16 = 1;
 /// The users suite's wheel fixture, the image's only administrator.
 const UW: &str = "uw";
 /// The uid the UI harness runs a user's app as (root's 0 aside): the
@@ -479,8 +480,9 @@ pub fn helper_set_id() -> CaseResult {
     Ok(())
 }
 
-// The Network pane (milestone M6). The suite boot's eth0 is configured by the
-// kernel's DHCP client; each case puts it back that way.
+// The Network pane (milestone M6). Each case reads eth0's configuration as the
+// boot left it (on ARM64 QEMU, the kernel's fixed address; on a DHCP boot, its
+// lease) and puts it back when it ends.
 
 const ETH0: &str = "eth0";
 const NET_HOST: &str = "prefs-net-check";
@@ -511,33 +513,76 @@ fn dhcp_client() -> Result<std::collections::BTreeMap<String, String>, String> {
     Ok(text.lines().filter_map(|l| l.split_once(": ")).map(|(k, v)| (k.to_string(), v.trim().to_string())).collect())
 }
 
-/// The lease the kernel's DHCP client holds.
-struct Lease {
+/// /proc/net/pnp, which says whether the boot configured the network by DHCP.
+fn pnp() -> Result<String, String> {
+    std::fs::read_to_string("/proc/net/pnp").map_err(|e| format!("/proc/net/pnp: {e}"))
+}
+
+fn ip_json(args: &[&str]) -> Result<Value, String> {
+    let out = Command::new("/usr/bin/ip").args(args).stdin(Stdio::null()).output().map_err(|e| format!("ip: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("ip {args:?}: {}", out.status));
+    }
+    serde_json::from_slice(&out.stdout).map_err(|e| format!("ip {args:?}: {e}"))
+}
+
+/// eth0's configuration as the case found it: its IPv4 address, the default
+/// route's gateway, and whether the boot leased them by DHCP.
+struct Boot {
     address: std::net::Ipv4Addr,
     prefix: u8,
     gateway: std::net::Ipv4Addr,
+    dhcp: bool,
 }
 
-impl Lease {
-    fn read() -> Result<Lease, String> {
-        let client = dhcp_client()?;
-        if client.get("state").map(String::as_str) != Some("BOUND") {
-            return Err(format!("the DHCP client holds no lease: {client:?}"));
-        }
-        let ip = |key: &str| -> Result<std::net::Ipv4Addr, String> {
-            client.get(key).and_then(|v| v.parse().ok()).ok_or_else(|| format!("/proc/breenix/dhcp has no {key}: {client:?}"))
-        };
-        let mask = u32::from(ip("netmask")?);
-        Ok(Lease { address: ip("address")?, prefix: mask.leading_ones() as u8, gateway: ip("gateway")? })
+impl Boot {
+    fn read() -> Result<Boot, String> {
+        let addr = ip_json(&["-j", "-4", "addr"])?;
+        let info = addr
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|r| r["ifname"] == ETH0)
+            .and_then(|r| r["addr_info"].as_array()?.iter().find(|a| a["family"] == "inet"))
+            .ok_or_else(|| format!("eth0 has no IPv4 address: {addr}"))?;
+        let address = info["local"].as_str().and_then(|s| s.parse().ok()).ok_or_else(|| format!("eth0's address: {info}"))?;
+        let prefix = info["prefixlen"].as_u64().and_then(|p| u8::try_from(p).ok()).ok_or_else(|| format!("eth0's prefix: {info}"))?;
+        let route = ip_json(&["-j", "-4", "route"])?;
+        let gateway = route
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|r| r["dst"] == "default" && r["dev"] == ETH0)
+            .and_then(|r| r["gateway"].as_str()?.parse().ok())
+            .ok_or_else(|| format!("eth0 has no default route: {route}"))?;
+        let leased = pnp()?.lines().next() == Some("#PROTO: DHCP");
+        let bound = dhcp_client().is_ok_and(|c| c.get("state").map(String::as_str) == Some("BOUND"));
+        Ok(Boot { address, prefix, gateway, dhcp: leased && bound })
     }
     fn cidr(&self) -> String {
         format!("{}/{}", self.address, self.prefix)
     }
-    /// An address on the lease's network that is neither the lease's nor the
-    /// gateway's.
+    /// An address on eth0's network that is neither its own nor the gateway's.
     fn other(&self) -> std::net::Ipv4Addr {
         let net = u32::from(self.address) & u32::MAX.checked_shl(32 - u32::from(self.prefix)).unwrap_or(0);
         (20..).map(|host| std::net::Ipv4Addr::from(net | host)).find(|a| *a != self.address && *a != self.gateway).unwrap_or(self.address)
+    }
+    /// The interface request that configures eth0 as the boot did.
+    fn request(&self) -> [String; 6] {
+        let (method, address, prefix, gateway) = if self.dhcp {
+            ("dhcp", String::new(), String::new(), String::new())
+        } else {
+            ("static", self.address.to_string(), self.prefix.to_string(), self.gateway.to_string())
+        };
+        [String::new(), ETH0.to_string(), method.to_string(), address, prefix, gateway]
+    }
+    /// The interfaces(5) stanza that configures eth0 as the boot did.
+    fn stanza(&self) -> String {
+        if self.dhcp {
+            format!("iface {ETH0} inet dhcp\n")
+        } else {
+            format!("iface {ETH0} inet static\n    address {}\n    netmask {}\n    gateway {}\n", self.address, self.prefix, self.gateway)
+        }
     }
 }
 
@@ -562,31 +607,44 @@ fn restore(path: &str, data: &Option<Vec<u8>>) {
 }
 
 /// The network settings as the case found them, put back when it ends: a
-/// case that stops early first returns eth0 to DHCP through the helper.
+/// case that changed eth0 first configures it as the boot did, through the
+/// helper as root.
 struct NetworkBack {
+    boot: Boot,
     interfaces: Option<Vec<u8>>,
     resolv: Option<Vec<u8>>,
     hostname_file: Option<Vec<u8>>,
     hostname: String,
-    on_dhcp: bool,
+    changed: bool,
 }
 
 impl NetworkBack {
     fn save() -> Result<NetworkBack, String> {
         Ok(NetworkBack {
+            boot: Boot::read()?,
             interfaces: read_optional(INTERFACES)?,
             resolv: read_optional(RESOLV_CONF)?,
             hostname_file: read_optional(HOSTNAME_FILE)?,
             hostname: current_hostname()?,
-            on_dhcp: true,
+            changed: false,
         })
+    }
+    /// Configure eth0 as the boot did, through the helper.
+    fn reconfigure(&self) -> Result<(), String> {
+        let fields = self.boot.request();
+        let fields: Vec<&[u8]> = fields.iter().map(|f| f.as_bytes()).collect();
+        let (code, line) = helper(None, "interface", &fields)?;
+        if code != 0 {
+            return Err(format!("restoring eth0: exit {code}: {line}"));
+        }
+        Ok(())
     }
 }
 
 impl Drop for NetworkBack {
     fn drop(&mut self) {
-        if !self.on_dhcp {
-            let _ = helper(None, "interface", &[b"", ETH0.as_bytes(), b"dhcp", b"", b"", b""]);
+        if self.changed {
+            let _ = self.reconfigure();
         }
         restore(INTERFACES, &self.interfaces);
         restore(RESOLV_CONF, &self.resolv);
@@ -612,15 +670,15 @@ fn select_eth0(t: &mut App) -> Result<(), String> {
     t.wait_tree(|tree| network(tree).is_some_and(|v| v["selected"].as_u64() == Some(index as u64))).map(drop)
 }
 
-/// The kernel's own DHCP configuration of eth0, as a boot leaves it, made
-/// with an interfaces file and ifupdown state of the case's own, so the
-/// system's file is untouched.
-fn kernel_dhcp() -> Result<(), String> {
+/// eth0 as a reboot leaves it: configured as the boot did, made with an
+/// interfaces file and ifupdown state of the case's own, so the system's
+/// file is untouched.
+fn as_booted(boot: &Boot) -> Result<(), String> {
     let dir = "/tmp/prefs-net-boot";
     let _ = std::fs::remove_dir_all(dir);
     std::fs::create_dir_all(dir).map_err(|e| format!("{dir}: {e}"))?;
     let file = format!("{dir}/interfaces");
-    std::fs::write(&file, format!("iface {ETH0} inet dhcp\n")).map_err(|e| format!("{file}: {e}"))?;
+    std::fs::write(&file, boot.stanza()).map_err(|e| format!("{file}: {e}"))?;
     let state = format!("--state-dir={dir}/state");
     tool(IFDOWN, &["--force", "-i", &file, &state, ETH0])?;
     tool(IFUP, &["-i", &file, &state, ETH0])?;
@@ -628,24 +686,31 @@ fn kernel_dhcp() -> Result<(), String> {
     Ok(())
 }
 
-pub fn network_pane() -> CaseResult {
-    let pnp = std::fs::read_to_string("/proc/net/pnp").map_err(|e| format!("/proc/net/pnp: {e}"))?;
-    if pnp.lines().next() != Some("#PROTO: DHCP") {
-        return Err(format!("the suite boot's network is not configured by DHCP: {pnp:?}").into());
+/// The pane's `pnp.proto` for /proc/net/pnp's first line.
+fn proto_of(pnp: &str) -> &'static str {
+    if pnp.lines().next() == Some("#PROTO: DHCP") {
+        "dhcp"
+    } else {
+        "manual"
     }
+}
+
+pub fn network_pane() -> CaseResult {
+    let boot = Boot::read()?;
+    let pnp = pnp()?;
+    let client = dhcp_client()?;
+    let state = client.get("state").cloned().ok_or("/proc/breenix/dhcp has no state")?;
     let mut t = launch("network", 0)?;
-    // The pane follows the client until it holds a lease.
-    let tree = t.wait_tree(|tree| network(tree).is_some_and(|v| v["dhcp"]["state"] == "BOUND"))?;
-    let lease = Lease::read()?;
+    let tree = t.wait_tree(|tree| has_address(tree, &boot.cidr()) && network(tree).is_some_and(|v| v["dhcp"]["state"] == state.as_str()))?;
     let n = network(&tree).ok_or("network pane missing")?;
-    if !has_address(&tree, &lease.cidr()) || n["dhcp"]["address"] != lease.address.to_string().as_str() {
-        return Err(format!("eth0 does not show the lease {}: {n}", lease.cidr()).into());
+    if n["dhcp"]["address"] != serde_json::json!(client.get("address")) {
+        return Err(format!("the pane's DHCP client {} is not /proc/breenix/dhcp's {client:?}", n["dhcp"]).into());
     }
     let pnp_servers: Vec<&str> = pnp.lines().filter_map(|l| l.strip_prefix("nameserver ")).collect();
-    if n["pnp"]["proto"] != "dhcp" || n["pnp"]["nameservers"] != serde_json::json!(pnp_servers) {
-        return Err(format!("the pane's /proc/net/pnp state: {}", n["pnp"]).into());
+    if n["pnp"]["proto"] != proto_of(&pnp) || n["pnp"]["nameservers"] != serde_json::json!(pnp_servers) {
+        return Err(format!("the pane's /proc/net/pnp state {} is not {pnp:?}", n["pnp"]).into());
     }
-    if n["gateway"]["address"] != lease.gateway.to_string().as_str() || n["hostname"] != current_hostname()?.as_str() {
+    if n["gateway"]["address"] != boot.gateway.to_string().as_str() || n["gateway"]["dev"] != ETH0 || n["hostname"] != current_hostname()?.as_str() {
         return Err(format!("gateway or host name: {n}").into());
     }
     let resolv = String::from_utf8_lossy(&read_optional(RESOLV_CONF)?.unwrap_or_default()).into_owned();
@@ -665,18 +730,18 @@ pub fn network_settings() -> CaseResult {
     let mut back = NetworkBack::save()?;
     let admin = Account::add("pfnet", NET_PASS, true)?;
     let offset = auth_log_len();
+    let boot = Boot::read()?;
+    let fixed = boot.other();
+    let fixed_cidr = format!("{fixed}/{}", boot.prefix);
+    let gateway = boot.gateway.to_string();
     let mut t = launch("network", admin.uid()?)?;
-    t.wait_tree(|tree| network(tree).is_some_and(|v| v["dhcp"]["state"] == "BOUND") && button(tree, "set-static")["enabled"] == true)?;
-    let lease = Lease::read()?;
-    let fixed = lease.other();
-    let fixed_cidr = format!("{fixed}/{}", lease.prefix);
-    let gateway = lease.gateway.to_string();
+    t.wait_tree(|tree| has_address(tree, &boot.cidr()) && button(tree, "set-static")["enabled"] == true)?;
 
     // A static address applies and reads back.
     select_eth0(&mut t)?;
     open(&mut t, "set-static")?;
-    back.on_dhcp = false;
-    change(&mut t, &[&fixed.to_string(), &lease.prefix.to_string(), &gateway, NET_PASS], false, "eth0 uses a static address")?;
+    back.changed = true;
+    change(&mut t, &[&fixed.to_string(), &boot.prefix.to_string(), &gateway, NET_PASS], false, "eth0 uses a static address")?;
     let tree = t.wait_tree(|tree| {
         has_address(tree, &fixed_cidr) && network(tree).is_some_and(|v| v["pnp"]["proto"] == "manual" && v["dhcp"]["state"] == "static" && v["gateway"]["address"] == gateway.as_str())
     })?;
@@ -699,14 +764,13 @@ pub fn network_settings() -> CaseResult {
     t.wait_tree(|tree| network(tree).is_some_and(|v| v["nameservers"] == serde_json::json!(NET_DNS)))?;
     t.finish()?;
 
-    // A reboot: the kernel names the host as it does at boot and configures
-    // eth0 by its own DHCP, and /run is empty. The boot step then brings the
-    // saved settings back.
+    // A reboot: the host name and eth0 are as the boot made them, and /run
+    // is empty. The boot step then brings the saved settings back.
     tool("/bin/hostname", &[&back.hostname])?;
-    kernel_dhcp()?;
+    as_booted(&boot)?;
     let _ = std::fs::remove_dir_all("/run/network");
     let mut t = launch("network", admin.uid()?)?;
-    t.wait_tree(|tree| has_address(tree, &lease.cidr()) && network(tree).is_some_and(|v| v["dhcp"]["state"] == "BOUND" && v["hostname"] == back.hostname.as_str()))?;
+    t.wait_tree(|tree| has_address(tree, &boot.cidr()) && !has_address(tree, &fixed_cidr) && network(tree).is_some_and(|v| v["hostname"] == back.hostname.as_str()))?;
     t.finish()?;
     let out = Command::new("/sbin/init").arg("network-settings").stdin(Stdio::null()).output().map_err(|e| format!("init: {e}"))?;
     let said = String::from_utf8_lossy(&out.stdout).into_owned();
@@ -720,17 +784,41 @@ pub fn network_settings() -> CaseResult {
         has_address(tree, &fixed_cidr) && network(tree).is_some_and(|v| v["hostname"] == NET_HOST && v["pnp"]["proto"] == "manual" && v["gateway"]["address"] == gateway.as_str())
     })?;
 
-    // DHCP renews: the pane follows the client to its new lease.
+    // Use DHCP: ifup asks the kernel's client to renew. Where the boot leased
+    // eth0, the client leases it again and the pane follows it to BOUND.
+    // Where the boot gave eth0 a fixed address, as on ARM64 QEMU, the kernel
+    // has no client for it and refuses: the sheet shows why, and eth0 and
+    // /etc/network/interfaces keep the static address.
     select_eth0(&mut t)?;
     open(&mut t, "use-dhcp")?;
-    change(&mut t, &[NET_PASS], false, "eth0 uses DHCP")?;
-    back.on_dhcp = true;
-    let tree = t.wait_tree(|tree| has_address(tree, &lease.cidr()) && network(tree).is_some_and(|v| v["dhcp"]["state"] == "BOUND" && v["pnp"]["proto"] == "dhcp"))?;
-    let n = network(&tree).ok_or("network pane missing")?;
-    if !matches!(n["dhcp"]["last_result"].as_str(), Some("acquired" | "renewed")) || eth0(&tree).map(|i| i["configured"]["method"].clone()) != Some(Value::from("dhcp")) {
-        return Err(format!("after the renewal: {n}").into());
+    if boot.dhcp {
+        change(&mut t, &[NET_PASS], false, "eth0 uses DHCP")?;
+        let tree = t.wait_tree(|tree| has_address(tree, &boot.cidr()) && network(tree).is_some_and(|v| v["dhcp"]["state"] == "BOUND" && v["pnp"]["proto"] == "dhcp"))?;
+        let n = network(&tree).ok_or("network pane missing")?;
+        let method = eth0(&tree).map(|i| i["configured"]["method"].clone());
+        if method != Some(Value::from("dhcp")) || !matches!(n["dhcp"]["last_result"].as_str(), Some("acquired" | "renewed")) {
+            return Err(format!("after the renewal: {n}").into());
+        }
+    } else {
+        let saved = read_optional(INTERFACES)?;
+        let tree = apply(&mut t, &[NET_PASS], false)?;
+        let error = node(&tree, "sheet").map(|s| s["error"].clone()).unwrap_or(Value::Null);
+        if error.as_str().is_none_or(str::is_empty) {
+            return Err(format!("Use DHCP on a fixed-address boot was not refused: {}", tree.root.value["status"]).into());
+        }
+        t.key(ESCAPE, &[])?;
+        let tree = t.wait_tree(|tree| node(tree, "sheet").is_none() && has_address(tree, &fixed_cidr))?;
+        let method = eth0(&tree).map(|i| i["configured"]["method"].clone());
+        if method != Some(Value::from("static")) || read_optional(INTERFACES)? != saved || Boot::read()?.cidr() != fixed_cidr {
+            return Err(format!("the refused Use DHCP ({error}) changed eth0: {:?}", network(&tree)).into());
+        }
     }
     t.finish()?;
+    back.reconfigure()?;
+    back.changed = false;
+    if Boot::read()?.cidr() != boot.cidr() {
+        return Err("eth0 is not back to the boot's configuration".into());
+    }
 
     let lines = helper_lines(offset)?;
     logged(&lines, "pfnet", ETH0, "ok", "interface")?;

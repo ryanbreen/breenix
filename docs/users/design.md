@@ -213,10 +213,11 @@ default route (`ip -j -4 route`), the boot's configuration and the kernel DHCP c
 second while the DHCP client is working toward a lease. An administrator's change goes through bprefs-helper:
 - `interface IFACE dhcp|static ADDRESS NETMASK GATEWAY` replaces that interface's `inet` stanza in
   `/etc/network/interfaces`, marks it `auto`, and keeps the other lines (claim-lint:ok:
-  tests/bprefs_netconf.rs). Then it runs `ifdown --force IFACE` and
-  `ifup IFACE`. The interface must be listed in `/proc/net/dev` and must not be `lo`. A static address must be
-  unicast and not its network's network or broadcast address. The gateway, when given, must be on the address's
-  network. Choosing DHCP asks the kernel's client to renew.
+  tests/bprefs_netconf.rs). Then it runs `ifdown --force IFACE` and `ifup IFACE` for a static address, or
+  `ifup --force IFACE` for DHCP; when ifup fails, the file gets back what it held. The interface must be
+  listed in `/proc/net/dev` and must not be `lo`. A static address must be unicast and not its network's network or broadcast address. The gateway, when given, must be on the address's
+  network. Choosing DHCP asks the kernel's client to renew without taking the interface down; a kernel with no
+  client for it (an address fixed at boot, as on ARM64 QEMU) refuses, and the interface keeps its address.
 - `dns` replaces the `nameserver` lines of `/etc/resolv.conf` with up to three addresses and keeps the other lines.
 - `hostname` writes `/etc/hostname` and runs `hostname NAME`. The name is at most 64 bytes of dot-separated labels
   of letters, digits, and hyphens.

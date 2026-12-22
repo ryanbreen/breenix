@@ -122,20 +122,43 @@ fn publish(path: &str, bytes: &[u8]) -> Result<(), String> {
     std::fs::File::open(dir).and_then(|d| d.sync_all()).map_err(|e| format!("{}: {e}", dir.display()))
 }
 
-/// Configure `iface` by `method`: its stanza, then ifdown and ifup. ifdown
-/// is forced, because an interface the kernel configured at boot has no
-/// ifupdown state to take down; it deconfigures with the new stanza, and a
-/// step it cannot undo is reported by it and left. ifup's answer is the
-/// operation's.
+/// Configure `iface` by `method`: its stanza, then ifup. ifup's answer is
+/// the operation's; when it fails, the file gets back what it held, so the
+/// boot step does not apply a stanza that did not apply now.
+///
+/// For a static address, ifdown runs first, forced because the kernel, not
+/// ifup, configured the interface at boot; it deconfigures with the new
+/// stanza, and reports a step it cannot undo and goes on. For DHCP, ifup runs
+/// alone: it asks the kernel's client to renew, and a lease replaces the
+/// interface's address and routes when it comes. Where the kernel runs a
+/// client only for other drivers (an address fixed at boot, as on ARM64 QEMU),
+/// it refuses that request before changing the interface, so the interface
+/// keeps its address (kernel/src/net/control.rs, dhcp_request).
 fn interface(iface: &str, method: &Method) -> Result<(), String> {
     let devices = read_config(PROC_NET_DEV)?;
     if !netchange::devices(&devices).contains(&iface.as_bytes()) {
         return Err(format!("no such interface: {iface}"));
     }
+    let existed = std::fs::symlink_metadata(netconf::INTERFACES).is_ok();
     let old = read_config(netconf::INTERFACES)?;
     publish(netconf::INTERFACES, &netchange::set_interface(&old, iface, method))?;
-    let _ = run(IFDOWN, &[b"--force", iface.as_bytes()]);
-    run(IFUP, &[iface.as_bytes()])
+    let up = match method {
+        Method::Dhcp => run(IFUP, &[b"--force", iface.as_bytes()]),
+        Method::Static { .. } => {
+            let _ = run(IFDOWN, &[b"--force", iface.as_bytes()]);
+            run(IFUP, &[iface.as_bytes()])
+        }
+    };
+    let Err(why) = up else { return Ok(()) };
+    let back = if existed {
+        publish(netconf::INTERFACES, &old)
+    } else {
+        std::fs::remove_file(netconf::INTERFACES).map_err(|e| format!("{}: {e}", netconf::INTERFACES))
+    };
+    Err(match back {
+        Ok(()) => why,
+        Err(e) => format!("{why}; {e}"),
+    })
 }
 
 /// Carry out a network change.
