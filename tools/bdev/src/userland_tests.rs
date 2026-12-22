@@ -292,13 +292,14 @@ impl Fixture {
             fs::write(path(name), format!("#!/bin/sh\nset -eu\n{text}\n")).unwrap();
             fs::set_permissions(path(name), fs::Permissions::from_mode(0o755)).unwrap();
         };
-        // Breenix's bput checks stdin against the size and digest, then renames it into place.
+        // Breenix's bput checks stdin, or with --adopt a staged file, against the size and
+        // digest, then renames it into place.
         tool(
             "tools/bput",
-            "cat > \"$1.part\"\n\
-            [ \"$(wc -c < \"$1.part\" | tr -d ' ')\" = \"$2\" ]\n\
-            [ \"$(shasum -a 256 < \"$1.part\" | cut -d' ' -f1)\" = \"$3\" ]\n\
-            chmod \"$4\" \"$1.part\"\nmv -f \"$1.part\" \"$1\"",
+            "if [ \"$1\" = --adopt ]; then part=$2; shift 2; else part=$1.part; cat > \"$part\"; fi\n\
+            [ \"$(wc -c < \"$part\" | tr -d ' ')\" = \"$2\" ]\n\
+            [ \"$(shasum -a 256 < \"$part\" | cut -d' ' -f1)\" = \"$3\" ]\n\
+            chmod \"$4\" \"$part\"\nmv -f \"$part\" \"$1\"",
         );
         tool("tools/sha256sum", "exec shasum -a 256");
         tool("tools/sync", ":");
@@ -322,11 +323,19 @@ impl Fixture {
             format=$(printf '%s' \"$2\" | sed 's/%a/%Mp%Lp/; s/%s/%z/')\n\
             /usr/bin/stat $follow -f \"$format\" \"$3\" | sed 's/ 0\\([0-7]\\)/ \\1/'",
         );
+        // bsync's scripts name the box's programs by absolute path. The stand-in box keeps
+        // its servers under box/ and Breenix's own tools in tools/.
         tool("ssh", &format!(
             "for request do :; done\nPATH={}:/usr/bin:/bin\nexport PATH\nrequest=${{request#\"/usr/bin/sudo '-n' \"}}\n\
-             case $request in \"'/bin/bput'\"*) request=\"bput ${{request#\"'/bin/bput'\"}}\" ;; esac\n\
+             case $request in\n\
+             \"'/bin/bput'\"*) request=\"bput ${{request#\"'/bin/bput'\"}}\" ;;\n\
+             \"/bin/bput \"*) request=\"bput ${{request#/bin/bput}}\" ;;\n\
+             \"/bin/sh -c \"*) request=$(printf '%s\\n' \"$request\" | \
+             sed 's#/bin/bput #bput #g; s#/bin/sha256sum#sha256sum#g; s#/usr/sbin/#{}/usr/sbin/#g') ;;\n\
+             esac\n\
              exec /bin/sh -c \"$request\"",
-            path("tools").display()
+            path("tools").display(),
+            path("box").display()
         ));
         let metadata = files.path().metadata().unwrap();
         Self {
@@ -341,9 +350,11 @@ impl Fixture {
     }
 
     fn with<T>(&self, action: impl FnOnce(&Live<'_>) -> T) -> T {
+        // bsync enters the source tree without following links, so it gets the real path.
+        let source = self.files.path().canonicalize().unwrap().join("box/src");
         let remote = BoxPaths {
-            host: "devbox",
-            source: "/unused/source",
+            host: "user@devbox",
+            source: source.to_str().unwrap(),
             cache: "/unused/cache",
             ssh_program: &self.path("ssh"),
             ssh_args: &[],
@@ -1315,4 +1326,46 @@ fn a_whole_sync_joins_links_that_a_selective_one_split() {
         live.rollback(&image("base")).unwrap();
         assert_eq!(inodes(), split);
     });
+}
+
+#[test]
+fn a_sync_from_before_the_sshd_rename_uploads_through_the_server_the_box_has() {
+    let fixture = Fixture::new();
+    // Each server notes its name, then serves SFTP v3 as the box's server does.
+    let log = fixture.path("servers");
+    let server = |name: &str| {
+        format!(
+            "#!/bin/sh\necho {name} >> '{}'\nexec /usr/libexec/sftp-server\n",
+            log.display()
+        )
+    };
+    // A box from before the rename has bsshd and no sshd. The target commit installs sshd.
+    fixture.installed("usr/sbin/bsshd", &server("bsshd"));
+    let wanted = Tree::from([fixture.built("usr/sbin/sshd", &server("sshd"), "755")]);
+    let checkout = fixture.path("checkout");
+    fs::create_dir(&checkout).unwrap();
+    git(&checkout, &["init", "-q"]).unwrap();
+    let mut previous = "base".to_owned();
+    for (time, text) in [(1, "first"), (2, "second")] {
+        let commit = commit(&checkout, &[("toolchain/note", text)]);
+        let main = ["update-ref", "refs/remotes/origin/main", "HEAD"];
+        git(&checkout, &main).unwrap();
+        fixture.with(|live| {
+            let (record, _) = live.record(&image("base")).unwrap();
+            let (found, busybox) = live.survey(&wanted, &[]).unwrap();
+            let changes = select(&wanted, &found, &busybox, &[], &placed(&record)).unwrap();
+            let sync = Sync {
+                time_unix_ms: time,
+                ..sync(&commit, &previous, &[], changes)
+            };
+            let built = fixture.path("built");
+            send_and_install(live, &image("base"), &checkout, record, sync, &built).unwrap();
+        });
+        let sent = fs::read_to_string(fixture.path("box/src/toolchain/note")).unwrap();
+        assert_eq!(sent, text);
+        previous = commit;
+    }
+    // The first sync sent its source through the server the box had, before it
+    // installed sshd. The next sync sent its source through sshd.
+    assert_eq!(fs::read_to_string(log).unwrap(), "bsshd\nsshd\n");
 }
