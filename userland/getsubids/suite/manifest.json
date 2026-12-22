@@ -1,0 +1,23 @@
+{
+  "format": 1,
+  "program": "getsubids",
+  "binary": "getsubids",
+  "provenance": "getsubids(1) and subuid(5), subgid(5); the fixture's account files stand in for the box's.",
+  "cases": [
+    {"id":"user","argv":["alice"],"source":"gnu","fixture":"accounts","env":{"BTEST_ROOT":"1","BTEST_ACCOUNTS":"1"}},
+    {"id":"group","argv":["-g","alice"],"source":"gnu","fixture":"accounts","env":{"BTEST_ROOT":"1","BTEST_ACCOUNTS":"1"}},
+    {"id":"group-other","argv":["-g","bob"],"source":"gnu","fixture":"accounts","env":{"BTEST_ROOT":"1","BTEST_ACCOUNTS":"1"}},
+    {"id":"by-uid","argv":["bob"],"source":"gnu","fixture":"accounts","env":{"BTEST_ROOT":"1","BTEST_ACCOUNTS":"1"}},
+    {"id":"numeric","argv":["1001"],"source":"gnu","fixture":"accounts","env":{"BTEST_ROOT":"1","BTEST_ACCOUNTS":"1"}},
+    {"id":"numeric-unlisted","argv":["1000"],"source":"gnu","fixture":"accounts","env":{"BTEST_ROOT":"1","BTEST_ACCOUNTS":"1"}},
+    {"id":"no-account","argv":["carol"],"source":"gnu","fixture":"accounts","env":{"BTEST_ROOT":"1","BTEST_ACCOUNTS":"1"}},
+    {"id":"absent","argv":["dave"],"source":"gnu","fixture":"accounts","env":{"BTEST_ROOT":"1","BTEST_ACCOUNTS":"1"}},
+    {"id":"group-absent","argv":["-g","erin"],"source":"gnu","fixture":"accounts","env":{"BTEST_ROOT":"1","BTEST_ACCOUNTS":"1"}},
+    {"id":"fields","argv":["erin"],"source":"gnu","fixture":"accounts","env":{"BTEST_ROOT":"1","BTEST_ACCOUNTS":"1"}},
+    {"id":"extra","argv":["alice","bob"],"source":"gnu","fixture":"accounts","env":{"BTEST_ROOT":"1","BTEST_ACCOUNTS":"1"}},
+    {"id":"group-no-user","argv":["-g"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"dash-user","argv":["-x"],"source":"gnu","fixture":"accounts","env":{"BTEST_ROOT":"1","BTEST_ACCOUNTS":"1"}},
+    {"id":"double-dash","argv":["--","alice"],"source":"gnu","fixture":"accounts","env":{"BTEST_ROOT":"1","BTEST_ACCOUNTS":"1"}},
+    {"id":"empty-user","argv":[""],"source":"gnu","fixture":"accounts","env":{"BTEST_ROOT":"1","BTEST_ACCOUNTS":"1"}}
+  ]
+}

@@ -1,0 +1,96 @@
+.TH CHCON 1 "December 2026" Breenix "User Commands"
+.SH NAME
+chcon \- change the SELinux security context of files
+.SH SYNOPSIS
+.B chcon
+[options]
+.I context file
+\&...
+.br
+.B chcon
+[options] [\fB\-u\fR \fIuser\fR] [\fB\-r\fR \fIrole\fR] [\fB\-t\fR \fItype\fR] [\fB\-l\fR \fIrange\fR]
+.I file
+\&...
+.br
+.B chcon
+[options]
+.BI \-\-reference= rfile
+.I file
+\&...
+.SH DESCRIPTION
+Give each
+.I file
+a security context: the whole
+.IR context ,
+the context of
+.IR rfile ,
+or its current context with the parts that \-u, \-r, \-t, and \-l name
+replaced. A context is
+.IR user : role : type [: range ],
+kept in the file's security.selinux extended attribute (xattr(7)). A file
+without one cannot take a partial context.
+.PP
+Breenix has no SELinux. As on a Linux kernel without it, the attribute is
+kept like any other in the security namespace, and writing it needs
+privilege, so an unprivileged caller is refused. Other hosts have no such
+attribute: their files read as unlabeled, and setting a context is not
+supported.
+.SH OPTIONS
+.TP
+.B \-\-dereference
+Affect the file a symbolic link names. This is the default.
+.TP
+.BR \-h ", " \-\-no\-dereference
+Affect symbolic links themselves.
+.TP
+.BR \-u ", " \-\-user " \fIuser\fR"
+Set the user part.
+.TP
+.BR \-r ", " \-\-role " \fIrole\fR"
+Set the role part.
+.TP
+.BR \-t ", " \-\-type " \fItype\fR"
+Set the type part.
+.TP
+.BR \-l ", " \-\-range " \fIrange\fR"
+Set the range part, which may hold colons.
+.TP
+.BI \-\-reference= rfile
+Use the context of
+.IR rfile .
+.TP
+.B \-\-preserve\-root
+Refuse to operate recursively on /, named or reached through a symbolic
+link, and to change it through a link that the walk does not enter.
+.TP
+.B \-\-no\-preserve\-root
+Do not treat / specially. This is the default.
+.TP
+.BR \-R ", " \-\-recursive
+Operate on directories and their contents, contents first.
+.TP
+.B \-H
+With \-R, follow symbolic links to directories given on the command line.
+.TP
+.B \-L
+With \-R, follow every symbolic link to a directory.
+.TP
+.B \-P
+With \-R, follow no symbolic link. This is the default.
+.TP
+.BR \-v ", " \-\-verbose
+Name each file before changing it.
+.TP
+.B \-\-help
+Show the help and exit.
+.TP
+.B \-\-version
+Show the version and exit.
+.SH EXIT STATUS
+0 when every file is changed, and 1 otherwise.
+.SH EXAMPLE
+.EX
+chcon -R -t httpd_sys_content_t /srv/www
+.EE
+.SH SEE ALSO
+runcon(1), getfattr(1), xattr(7)
