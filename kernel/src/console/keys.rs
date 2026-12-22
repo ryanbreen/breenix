@@ -69,7 +69,7 @@ pub fn key(device: usize, code: u16, value: i32, modifiers: Modifiers, reserved:
         }
         Delivery::Fixed(action) => action,
     };
-    if value == PRESS && (reserved || matches!(action, Action::Switch(..) | Action::Scroll(_) | Action::Lock(_))) {
+    if value == PRESS && (reserved || matches!(action, Action::Switch(..) | Action::Scroll(_) | Action::Lock(_) | Action::CtrlAltDel)) {
         if let Some((word, bit)) = consumed { word.fetch_or(bit, Ordering::Relaxed); }
     }
     if reserved && value == PRESS
@@ -112,6 +112,11 @@ pub fn key(device: usize, code: u16, value: i32, modifiers: Modifiers, reserved:
                 Lock::Scroll => &SCROLL,
             };
             flag.fetch_xor(true, Ordering::Relaxed);
+            0
+        }
+        Action::CtrlAltDel => {
+            // Noted here; the render thread restarts or signals PID 1.
+            crate::syscall::reboot::ctrl_alt_del_pressed();
             0
         }
     }

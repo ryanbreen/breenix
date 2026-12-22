@@ -7,6 +7,7 @@
 
 mod init_services;
 mod init_bwm_environment;
+mod init_network;
 
 #[cfg(target_arch = "aarch64")]
 use libbreenix::fs;
@@ -130,7 +131,7 @@ fn main() {
     // command operands to the client before decoding boot-mode strings.
     if std::process::id() != 1 && !matches!(
         std::env::args_os().nth(1).as_deref().and_then(|s| s.to_str()),
-        Some("service-io-check" | "bssh-oracle" | "suite" | "shell" | "console" | "desktop" | "full-console" | "default")
+        Some("service-io-check" | "bssh-oracle" | "network-settings" | "suite" | "shell" | "console" | "desktop" | "full-console" | "default")
     ) {
         let result = bu_initctl::main(std::env::args_os());
         std::process::exit(i32::from(result != std::process::ExitCode::SUCCESS));
@@ -138,6 +139,10 @@ fn main() {
     if std::env::args().nth(1).as_deref() == Some("service-io-check") {
         init_services::check_service_io();
         return;
+    }
+    // The boot step that applies the saved network settings, run as a child.
+    if std::env::args().nth(1).as_deref() == Some("network-settings") {
+        std::process::exit(i32::from(!init_network::apply_saved_settings()));
     }
     // The service table runs the loopback SSH check as `init bssh-oracle`, a child that
     // must not repeat PID 1's boot work or its start-up line.
@@ -209,6 +214,7 @@ fn main() {
 
     run_boot_checks();
     reconcile_machine_state();
+    init_network::apply_saved_settings();
     let _ = run_boot_script();
     // The services start on the supervisor's first pass; the rest of the ARM64 start-up
     // follows it and does not wait on a service.
@@ -361,6 +367,7 @@ fn run_console_mode() -> ! {
     let pid = getpid().map(|p| p.raw()).unwrap_or(0);
     if pid == 1 {
         reconcile_machine_state();
+        init_network::apply_saved_settings();
     }
     let scope = if pid == 1 { init_services::Scope::All } else { init_services::Scope::Logins };
     init_services::Supervisor::load(scope, pid == 1).run()
@@ -388,6 +395,7 @@ fn run_desktop_mode() -> ! {
     if system {
         run_boot_checks();
         reconcile_machine_state();
+        init_network::apply_saved_settings();
         let _ = run_boot_script();
     }
     // The desktop is bdm's: the login screen until someone logs in, then that account's
@@ -427,6 +435,7 @@ fn run_desktop_suite(pid: u64, path: &str, args: Vec<String>) -> ! {
     let mut boot_child = if boot {
         run_boot_checks();
         reconcile_machine_state();
+        init_network::apply_saved_settings();
         run_boot_script()
     } else {
         None

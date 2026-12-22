@@ -22,6 +22,7 @@ fn record(event: &'static str) { EVENTS.lock().unwrap().push(event); }
 fn run_boot_checks() { record("checks"); }
 fn finish_boot_checks() { record("finish"); }
 fn reconcile_machine_state() { record("state"); }
+mod init_network { pub fn apply_saved_settings() -> bool { super::record("network"); true } }
 fn run_boot_script() { record("script"); }
 fn desktop_gpu_ready() -> bool { record("presented"); true }
 mod init_services {
@@ -40,7 +41,7 @@ mod init_services {
 fn desktop_boot_order() {
     // init starts no client of its own: bdm's login screen is the desktop.
     for (pid, expected) in [
-        (1, vec!["checks", "state", "script", "load", "tick", "finish", "presented"]),
+        (1, vec!["checks", "state", "network", "script", "load", "tick", "finish", "presented"]),
         (2, vec!["load", "tick", "presented"]),
     ] {
         PID.store(pid, ::std::sync::atomic::Ordering::Relaxed);

@@ -125,6 +125,9 @@ static SUITE: Suite = suite("gui-apps", "GUI applications", &[
         case("non-admin-refused", "A standard user's administrator request is refused before any command runs", preferences::non_admin_refused).session(libuitest::supervisor::serve),
         case("last-admin-kept", "The last administrator cannot be removed or demoted", preferences::last_admin_kept).session(libuitest::supervisor::serve),
         case("helper-set-id", "bprefs-helper is set-user-ID root and refuses malformed requests", preferences::helper_set_id).session(libuitest::supervisor::serve),
+        case("network-pane", "Network shows the interface's address, the boot's configuration from /proc/net/pnp, and the DHCP client's state", preferences::network_pane).session(libuitest::supervisor::serve),
+        case("network-settings", "A static address and host name apply and come back from the boot step; Use DHCP renews or is refused whole", preferences::network_settings).session(libuitest::supervisor::serve),
+        case("network-refused", "A standard user's network change and malformed values are refused before any change", preferences::network_refused).session(libuitest::supervisor::serve),
     ]),
 ]).gui().defer_display();
 
