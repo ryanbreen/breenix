@@ -298,7 +298,9 @@ struct BoxPaths<'a> {
 
 impl BoxPaths<'_> {
     fn destination(&self, path: &str) -> Result<Destination> {
-        Ok(Destination::parse(&format!("{}:{path}", self.host))?.with_ssh_args(self.ssh_args))
+        Ok(Destination::parse(&format!("{}:{path}", self.host))?
+            .with_ssh_args(self.ssh_args)
+            .with_ssh_program(self.ssh_program))
     }
 
     fn ssh(&self, words: &[&str]) -> Command {
