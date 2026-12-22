@@ -32,7 +32,9 @@ PATH=/ours:/usr/bin:/bin"""
 def run(image, argv, bu=None, faults=False):
     mounts = ['-v', f'{HERE / "scripts"}:/demos:ro']
     if faults:
-        mounts += ['-v', f'{HERE / "faults.sh"}:/faults.sh:ro', '--tmpfs', '/var/log:mode=1777']
+        # A box's user is in no group that may open an echo socket, icmp(7)'s default.
+        mounts += ['-v', f'{HERE / "faults.sh"}:/faults.sh:ro', '--tmpfs', '/var/log:mode=1777',
+                   '--sysctl', 'net.ipv4.ping_group_range=1 0']
     script = 'PATH=/usr/bin:/bin\nshell="bash --posix"\n'
     if bu:
         mounts += ['-v', f'{Path(bu).resolve()}:/bu:ro', '--tmpfs', '/ours:exec,mode=1777']

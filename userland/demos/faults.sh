@@ -116,6 +116,25 @@ for script in demo-network demo-text; do
     so "$script fails when nc serves the page and exits 7" [ "$status" -eq 1 ]
 done
 
+# A fetch that fails is reported as one, and its line is not read as the page's status.
+fresh
+stub curl 'exit 7'
+demo demo-network --check
+so "demo-network reports a failed fetch" grep -q '✗ fetch 1 of http://127\.0\.0\.1:' "$area/out"
+
+# An account that may not send echo requests is told so, and that step is skipped. linux.py
+# leaves this run's groups out of ping_group_range, as a box leaves its user's out.
+fresh
+stub dig 'exit 9'
+stub host 'exit 9'
+stub curl 'exit 7'
+stub ping 'echo "ping: socket: Operation not permitted" >&2' 'exit 2'
+demo demo-network example.com
+so "demo-network skips echo requests that this account may not send" \
+    grep -q '^  Echo requests  *skipped' "$area/out"
+so "and does not count the skip as a failure" \
+    [ "$(grep -c 'does not answer echo requests' "$area/out")" -eq 0 ]
+
 # The index hands its options on.
 fresh
 stub dig 'echo "dig $*" >> "$area/calls"' 'exit 1'
