@@ -2030,8 +2030,8 @@ impl Change {
         records.push(&record);
     }
 }
-/// Records per replay page: 14 × 288 bytes is one 4,032-byte heap block.
-const REPLAY_PAGE_RECORDS: usize = 14;
+/// Records per replay page: 15 × 256 bytes is one 3,840-byte heap block.
+const REPLAY_PAGE_RECORDS: usize = 15;
 const _: () = assert!(REPLAY_PAGE_RECORDS * core::mem::size_of::<Change>() <= 4096 - 8);
 /// What `replay_rounds` hands back at its swap: the hold that applied the
 /// last record, and the log's tail, the segments and N's front-end list,
@@ -11739,10 +11739,10 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             let block = BLOCK_SIZE as u64;
             let mapped = node.map.dirty_indexes(start / block, size.div_ceil(block));
             let pages = MountState::<W>::merge_page_indexes(state.page_indexes(ino), mapped);
-            let result = state.files.mapping(ino, size, start, pages, limit);
+            let result = state.files.mapping(ino, size, start, pages, limit, file_extent);
             state.observed(result)
         }))?;
-        Ok((BLOCK_SIZE as u32, file_extents(runs)))
+        Ok((BLOCK_SIZE as u32, runs))
     }
     /// E3-7 (docs/plans/e3-page-cache.md 7.1, 7.3): a writable mount reads
     /// through the file's cache, under its I/O lock and no mount lock while
@@ -12812,9 +12812,9 @@ impl<W: Wait + 'static> FileSystem for GenerationView<W> {
         let ino = node.ino;
         let runs = self.read_files(|files| {
             let size = files.inode(ino)?.size;
-            files.mapping(ino, size, start, core::iter::empty(), limit)
+            files.mapping(ino, size, start, core::iter::empty(), limit, file_extent)
         })?;
-        Ok((BLOCK_SIZE as u32, file_extents(runs)))
+        Ok((BLOCK_SIZE as u32, runs))
     }
     fn getattr(&self, ino: u64) -> Result<NodeAttrs, Errno> {
         let inode = self.read_files(|files| Ok(files.inode(ino)?))?;
@@ -13311,8 +13311,8 @@ fn attributes(ino: u64, i: Inode) -> Result<NodeAttrs, Errno> {
         flags: i.flags,
     })
 }
-fn file_extents(runs: Vec<(u64, Option<u64>, u64)>) -> Vec<FileExtent> {
-    runs.into_iter().map(|(logical, physical, length)| FileExtent { logical, physical, length }).collect()
+fn file_extent(logical: u64, physical: Option<u64>, length: u64) -> FileExtent {
+    FileExtent { logical, physical, length }
 }
 fn stamp(t: Time) -> Timestamp {
     Timestamp {

@@ -261,12 +261,13 @@
    "error": "ENOMEM",
    "rollback": "the private list is dropped and the known table stays",
    "functions": [
+    "change",
     "known",
     "read",
     "sector"
    ],
    "status": "converted",
-   "reason": "Each push follows a try_reserve of one entry, and the sector buffer is reserved before its resize."
+   "reason": "Each push follows a try_reserve of one entry, and the sector buffer is reserved before its resize. BLKPG's change reserves its whole new list, and Arc::try_new publishes it, before the known table is replaced."
   },
   {
    "file": "kernel/src/boot/arm_install.rs",
@@ -1148,6 +1149,7 @@
     "Files::insert",
     "Files::list_xattrs",
     "Files::load_extent_map",
+    "Files::mapping",
     "Files::metadata_reservation_paths",
     "Files::next_generation",
     "Files::prepare_commit",

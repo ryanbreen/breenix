@@ -168,7 +168,10 @@ fn u64at(b: &[u8], o: usize) -> u64 {
 fn put(b: &mut [u8], o: usize, v: &[u8]) {
     b[o..o + v.len()].copy_from_slice(v);
 }
+/// Packed to 12 bytes: an in-memory `Inode` holds four, and `vfs::Change`
+/// keeps two inodes per record in replay pages of `REPLAY_PAGE_RECORDS`.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[repr(C, packed(4))]
 pub struct Time {
     pub seconds: i64,
     pub nanos: u32,

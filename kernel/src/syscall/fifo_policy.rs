@@ -105,6 +105,18 @@ mod tests {
         assert_eq!(check_parent_access(parent, 2, &cred(11, 21), None), Ok(21));
     }
     #[test]
+    fn flagged_parents_refuse_entry_edits_even_to_root() {
+        use crate::fs::attrs::inode_flags::{APPEND, IMMUTABLE};
+        let parent = |flags| crate::fs::vfs::NodeAttrs { attrs: InodeAttrs::new(0o040777, 10, 20), nlink: 2, flags };
+        let root = cred(0, 0);
+        assert_eq!(check_parent_edit(&parent(0), &root, Some(12)), Ok(0));
+        // ioctl_iflags(2): an immutable directory takes and loses no entry;
+        // an append-only one takes entries and loses none.
+        assert_eq!(check_parent_edit(&parent(IMMUTABLE), &root, None), Err(1));
+        assert_eq!(check_parent_edit(&parent(APPEND), &root, None), Ok(0));
+        assert_eq!(check_parent_edit(&parent(APPEND), &root, Some(12)), Err(1));
+    }
+    #[test]
     fn unprivileged_creation_clears_unowned_setgid_but_directories_inherit_it() {
         let cred = cred(11, 21);
         assert_eq!(creation_mode(0o2666, &cred, 30000, false) & 0o2000, 0);

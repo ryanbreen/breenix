@@ -91,9 +91,9 @@ fn map(node: &VNode, arg: u64) -> Result<u64, i32> {
     let (_, runs) = node.filesystem.map_extents(node, header.start, limit).map_err(|e| e.0)?;
     let end = header.start.saturating_add(header.length);
     let (mapped, extents) = fiemap::answer(&runs, limit, end, header.extent_count);
-    for (index, extent) in extents.iter().enumerate() {
+    for (index, extent) in extents.enumerate() {
         let at = array + index as u64 * size;
-        super::userptr::copy_to_user(at as *mut FiemapExtent, extent).map_err(fault)?;
+        super::userptr::copy_to_user(at as *mut FiemapExtent, &extent).map_err(fault)?;
     }
     header.mapped_extents = mapped;
     super::userptr::copy_to_user(arg as *mut Fiemap, &header).map_err(fault)?;

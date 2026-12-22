@@ -212,6 +212,12 @@ pub mod fs {
                 Ok(self)
             }
         }
+        /// The fields of a getattr reply that the parent-directory checks read.
+        pub struct NodeAttrs {
+            pub attrs: crate::attrs::InodeAttrs,
+            pub nlink: u64,
+            pub flags: u32,
+        }
     }
 }
 #[path = "../../../kernel/src/syscall/ipc.rs"]

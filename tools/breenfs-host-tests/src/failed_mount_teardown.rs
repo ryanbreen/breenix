@@ -128,8 +128,8 @@ fn opens_after_abandon_do_not_grow_the_replay_log() {
     assert_eq!(fs.read_only(), Ok(true));
 
     // Two lifetime changes per open after the first: 32,769 records here.
-    // No next view will replay them, and growing one queue past 32,768 288-byte
-    // records asks the heap for 18,874,368 bytes (17,825,792 at ledger 763's 272).
+    // No next view will replay them, and growing one queue past 32,768 256-byte
+    // records asks the heap for 16,777,216 bytes (17,825,792 at ledger 763 with 272).
     let ((), largest) = super::dirty_heap_bound::largest_allocation(|| {
         for _ in 0..16_385 {
             drop(fs.open(2).unwrap());
@@ -146,16 +146,16 @@ fn opens_after_abandon_do_not_grow_the_replay_log() {
 
 #[test]
 fn live_replay_records_use_bounded_pages_and_refuse_with_enomem() {
-    // E24 764 (k2): N+1's record while N is frozen. Each record is 288 bytes
-    // and a replay page holds 14 of them, one 4,032-byte heap block.
-    assert_eq!(core::mem::size_of::<Change>(), 288);
+    // E24 764 (k2): N+1's record while N is frozen. Each record is 256 bytes
+    // and a replay page holds 15 of them, one 3,840-byte heap block.
+    assert_eq!(core::mem::size_of::<Change>(), 256);
     let fs = fixture();
     let frozen = fs.freeze(&mut fs.inner.state.lock(), 0, None).unwrap();
-    let refused = super::dirty_heap_bound::fail_allocation(14 * 288, 1, || fs.open(2));
+    let refused = super::dirty_heap_bound::fail_allocation(15 * 256, 1, || fs.open(2));
     assert_eq!(refused.err(), Some(Errno(ENOMEM)), "a refused replay page must fail the open");
     assert_eq!(fs.read_only(), Ok(false), "a refused replay page latched the mount");
     // 16,383 records, 4,456,448 bytes in one queue before the fix. The page
-    // table grows by one 32-byte entry per 4,080-byte page.
+    // table grows by one 32-byte entry per 3,840-byte page.
     let ((), largest) = super::dirty_heap_bound::largest_allocation(|| {
         for _ in 0..8192 {
             drop(fs.open(2).unwrap());
@@ -189,7 +189,7 @@ fn clean_inode_lookup_does_not_allocate_a_replay_page() {
     fs.inner.path_cache.invalidate_attrs(2);
     assert_eq!(touched.for_publication(generation).access, 90_001);
     assert!(!touched.pending());
-    let refused = super::dirty_heap_bound::fail_allocation(14 * 288, 1, || fs.getattr(2));
+    let refused = super::dirty_heap_bound::fail_allocation(15 * 256, 1, || fs.getattr(2));
     assert_eq!(refused.err(), Some(Errno(ENOMEM)));
     assert_eq!(fs.read_only(), Ok(false));
     assert_eq!(fs.getattr(2).unwrap().times.atime.sec, 90_000);

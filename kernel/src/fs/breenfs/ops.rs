@@ -3069,10 +3069,11 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         }
         Ok(())
     }
-    /// EINVAL when `dir` is directory `ino` or lies beneath it.
+    /// EINVAL when `dir` is directory `ino` or lies beneath it. A parent
+    /// chain that loops is EIO; the walk finds the loop without allocating by
+    /// comparing each step with a checkpoint moved at doubling distances.
     fn not_beneath(&self, ino: u64, dir: u64) -> Result<(), Error> {
-        let mut ancestor = dir;
-        let mut seen = BTreeSet::new();
+        let (mut ancestor, mut checkpoint, mut steps, mut span) = (dir, dir, 0u64, 1u64);
         loop {
             if ancestor == ino {
                 return Err(Error::EINVAL);
@@ -3080,10 +3081,14 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             if ancestor == (2 | self.tag(dir)) {
                 return Ok(());
             }
-            if !seen.insert(ancestor) {
+            ancestor = self.directory(ancestor)?.parent;
+            if ancestor == checkpoint {
                 return Err(Error::EIO);
             }
-            ancestor = self.directory(ancestor)?.parent;
+            steps += 1;
+            if steps == span {
+                (checkpoint, steps, span) = (ancestor, 0, span.saturating_mul(2));
+            }
         }
     }
     fn rename_edits(
@@ -3317,19 +3322,21 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     /// FS_IOC_FIEMAP (ioctl_fiemap(2)): the runs mapping a byte of
     /// `[start, size)`, in file order, at most `limit` of them. Each EXTENT
     /// item is one run of (file offset, device byte, length); a dirty page
-    /// in `pages` that no item maps is a run with no device byte yet.
-    pub fn mapping<E: From<Error>>(
+    /// in `pages` that no item maps is a run with no device byte yet. `run`
+    /// makes the caller's record of each.
+    pub fn mapping<E: From<Error>, R>(
         &self, ino: u64, size: u64, start: u64, pages: impl Iterator<Item = u64>, limit: usize,
-    ) -> Result<Vec<(u64, Option<u64>, u64)>, E> {
+        run: fn(u64, Option<u64>, u64) -> R,
+    ) -> Result<Vec<R>, E> {
         let block = BLOCK_SIZE as u64;
         let mut runs = Vec::new();
         if start >= size || limit == 0 {
             return Ok(runs);
         }
         let mut dirty = pages.map(|index| index * block).skip_while(|&off| off + block <= start).peekable();
-        let push = |runs: &mut Vec<_>, run| -> Result<bool, Error> {
+        let push = |runs: &mut Vec<R>, (offset, physical, length)| -> Result<bool, Error> {
             runs.try_reserve(1).map_err(|_| Error::ENOMEM)?;
-            runs.push(run);
+            runs.push(run(offset, physical, length));
             Ok(runs.len() < limit)
         };
         // As in extents_within, a REF spans at most 256 blocks (design 2.4).

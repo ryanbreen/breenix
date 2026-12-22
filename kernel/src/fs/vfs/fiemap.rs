@@ -2,7 +2,6 @@
 //! FIBMAP (ioctl_list(2)) and FITRIM (fstrim(8)). The request numbers are the
 //! `_IOC` encodings ioctl(2) describes; the structures are the man pages' own.
 use super::FileExtent;
-use alloc::vec::Vec;
 
 /// FS_IOC_FIEMAP, `_IOWR('f', 11, struct fiemap)` with its 32-byte header.
 pub const FS_IOC_FIEMAP: u64 = 0xC020_660B;
@@ -73,14 +72,15 @@ pub fn run_limit(extent_count: u32) -> usize {
 /// FIEMAP's answer from the runs at or after fm_start, fewer than `limit`
 /// of them when they reach the end of the file: the runs that begin before
 /// `end`, at most `count` of them, or only their number when `count` is 0.
-pub fn answer(runs: &[FileExtent], limit: usize, end: u64, count: u32) -> (u32, Vec<FiemapExtent>) {
+/// The extents come as an iterator, so the reply needs no allocation.
+pub fn answer(
+    runs: &[FileExtent], limit: usize, end: u64, count: u32,
+) -> (u32, impl Iterator<Item = FiemapExtent> + '_) {
     let complete = runs.len() < limit;
     let in_range = runs.iter().take_while(|run| run.logical < end).count();
-    if count == 0 {
-        return (in_range.min(u32::MAX as usize) as u32, Vec::new());
-    }
-    let mapped = in_range.min(count as usize);
-    let extents = runs[..mapped].iter().enumerate().map(|(index, run)| {
+    let mapped = if count == 0 { 0 } else { in_range.min(count as usize) };
+    let reported = if count == 0 { in_range.min(u32::MAX as usize) } else { mapped };
+    let extents = runs[..mapped].iter().enumerate().map(move |(index, run)| {
         let mut flags = match run.physical {
             Some(_) => 0,
             None => FIEMAP_EXTENT_DELALLOC | FIEMAP_EXTENT_UNKNOWN,
@@ -89,8 +89,8 @@ pub fn answer(runs: &[FileExtent], limit: usize, end: u64, count: u32) -> (u32, 
             flags |= FIEMAP_EXTENT_LAST;
         }
         FiemapExtent { logical: run.logical, physical: run.physical.unwrap_or(0), length: run.length, flags, ..FiemapExtent::default() }
-    }).collect();
-    (mapped as u32, extents)
+    });
+    (reported as u32, extents)
 }
 
 /// FIBMAP: the device block, in units of `unit` bytes, holding file byte
@@ -105,6 +105,7 @@ pub fn device_block(runs: &[FileExtent], offset: u64, unit: u32) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::vec::Vec;
 
     fn run(logical: u64, physical: Option<u64>, length: u64) -> FileExtent {
         FileExtent { logical, physical, length }
@@ -116,22 +117,26 @@ mod tests {
         assert_eq!(core::mem::size_of::<FiemapExtent>(), 56);
         assert_eq!(core::mem::size_of::<FstrimRange>(), 24);
         let runs = [run(0, Some(81920), 8192), run(20480, None, 4096)];
+        let reply = |limit, end, count| {
+            let (mapped, extents) = answer(&runs, limit, end, count);
+            (mapped, extents.collect::<Vec<_>>())
+        };
         // Every run: the unallocated one DELALLOC, the file's last LAST.
-        let (mapped, extents) = answer(&runs, run_limit(8), u64::MAX, 8);
+        let (mapped, extents) = reply(run_limit(8), u64::MAX, 8);
         assert_eq!(mapped, 2);
         assert_eq!((extents[0].logical, extents[0].physical, extents[0].length, extents[0].flags), (0, 81920, 8192, 0));
         assert_eq!(extents[1].flags, FIEMAP_EXTENT_DELALLOC | FIEMAP_EXTENT_UNKNOWN | FIEMAP_EXTENT_LAST);
         // A count of 0 asks only how many runs begin in the range.
-        assert_eq!(answer(&runs, run_limit(0), u64::MAX, 0).0, 2);
-        assert_eq!(answer(&runs, run_limit(0), 20480, 0).0, 1);
+        assert_eq!(reply(run_limit(0), u64::MAX, 0), (2, Vec::new()));
+        assert_eq!(reply(run_limit(0), 20480, 0).0, 1);
         // The array's room bounds the answer; a run past it is not the last.
-        let (mapped, extents) = answer(&runs, run_limit(1), u64::MAX, 1);
+        let (mapped, extents) = reply(run_limit(1), u64::MAX, 1);
         assert_eq!((mapped, extents.len(), extents[0].flags), (1, 1, 0));
         // Runs the limit cut off never carry LAST.
-        let (_, extents) = answer(&runs, 2, u64::MAX, 8);
+        let (_, extents) = reply(2, u64::MAX, 8);
         assert_eq!(extents[1].flags & FIEMAP_EXTENT_LAST, 0);
         // The range's end leaves out a later run, which is then not the last reported.
-        let (mapped, extents) = answer(&runs, run_limit(8), 4096, 8);
+        let (mapped, extents) = reply(run_limit(8), 4096, 8);
         assert_eq!((mapped, extents[0].flags), (1, 0));
         assert_eq!(unsupported_flags(FIEMAP_FLAG_SYNC), 0);
         assert_eq!(unsupported_flags(FIEMAP_FLAG_SYNC | FIEMAP_FLAG_XATTR | 0x100), FIEMAP_FLAG_XATTR | 0x100);
