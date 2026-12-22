@@ -384,7 +384,13 @@ impl Vm {
             match result {
                 Ok(StepResult::Continue) => continue,
                 Ok(StepResult::Return(val)) => return Ok(val),
-                Err(err) => {
+                Err(mut err) => {
+                    if err.line == 0 {
+                        if let Some(frame) = self.frames.last() {
+                            let code = self.get_code(self.frames.len() - 1, main, functions);
+                            err.line = code.line_at(frame.ip.saturating_sub(1));
+                        }
+                    }
                     // Try to route the error through an exception handler
                     self.handle_runtime_error(err, strings)?;
                     // If handle_runtime_error returned Ok, we caught it; continue
