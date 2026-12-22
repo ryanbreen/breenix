@@ -154,9 +154,10 @@ impl MenuPanel {
         if !self.visible_rows(theme).contains(x, y) {
             return None;
         }
+        let view = self.visible_rows(theme);
         self.rows(theme)
             .find(|(_, _, row)| row.contains(x, y))
-            .filter(|(_, item, _)| item.selectable())
+            .filter(|(_, item, row)| item.selectable() && shows(row, &view))
             .map(|(i, _, _)| i)
     }
 
@@ -220,7 +221,7 @@ impl MenuPanel {
         let th = text::text_height(theme);
         let label_x = dd.x + self.label_offset(&m);
         for (i, item, row) in self.rows(theme) {
-            if row.bottom() <= view.y || row.y >= view.bottom() {
+            if !shows(&row, &view) {
                 continue;
             }
             if item.separator {
@@ -267,7 +268,8 @@ impl MenuPanel {
     pub fn item_nodes(&self, menu_key: &str, clip: Rect, shown: bool, theme: &Theme,
         value: impl Fn(&MenuItem) -> serde_json::Value) -> Vec<crate::tree::Node> {
         use crate::tree::{Flag, Role};
-        let view = self.visible_rows(theme).intersection(clip);
+        let rows_view = self.visible_rows(theme);
+        let view = rows_view.intersection(clip);
         let mut nodes = Vec::new();
         for (j, item, row) in self.rows(theme) {
             if item.separator {
@@ -275,7 +277,7 @@ impl MenuPanel {
             }
             let mut n = super::node(&alloc::format!("{menu_key}/{j}"), Some(menu_key), Role::Menuitem,
                 &super::name(&item.label), row, view);
-            let visible = shown && n.clip[2] > 0 && n.clip[3] > 0;
+            let visible = shown && shows(&row, &rows_view) && n.clip[2] > 0 && n.clip[3] > 0;
             super::flag(&mut n, Flag::Visible, visible);
             super::flag(&mut n, Flag::Enabled, item.enabled);
             super::flag(&mut n, Flag::Checked, item.checked);
@@ -375,6 +377,12 @@ impl MenuPanel {
     }
 }
 
+/// Whether a scrolled panel draws `row`: only when all of it is inside `view`, so no cut-off
+/// row or sliver of one shows beside an arrow strip.
+fn shows(row: &Rect, view: &Rect) -> bool {
+    row.h > 0 && row.y >= view.y && row.bottom() <= view.bottom()
+}
+
 /// The widest a menu grows before its labels are shortened.
 pub fn max_width(theme: &Theme) -> i32 {
     28 * Metrics::of(theme).line
@@ -412,16 +420,12 @@ fn fit<'a>(label: &'a [u8], room: i32, theme: &Theme) -> Cow<'a, [u8]> {
 
 /// The width a shortcut takes at a row's right.
 fn shortcut_width(shortcut: &Shortcut, theme: &Theme) -> i32 {
-    let mut buf = [0u8; 24];
-    let n = shortcut.format(&mut buf);
-    text::text_width(&buf[..n], theme)
+    super::shortcut_label::width(shortcut, theme)
 }
 
-/// Draw a shortcut ending at `right`, its line's top at `y`.
+/// Draw a shortcut ending at `right`, its line's top at `y`: the Mac symbols, then the key.
 fn draw_shortcut(fb: &mut FrameBuf, shortcut: &Shortcut, right: i32, y: i32, color: Color, theme: &Theme) {
-    let mut buf = [0u8; 24];
-    let n = shortcut.format(&mut buf);
-    text::draw_text(fb, &buf[..n], right - text::text_width(&buf[..n], theme), y, color, theme);
+    super::shortcut_label::draw(fb, shortcut, right, y, color, theme);
 }
 
 /// A highlight with the look's corners, or square in a look without them.

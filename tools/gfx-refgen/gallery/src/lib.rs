@@ -102,6 +102,13 @@ pub mod smooth {
             one || two
         });
     }
+    /// A modifier key's symbol (a menu's shortcuts), its outline filled by the nonzero rule.
+    pub fn symbol(fb: &mut Surface, x: i32, y: i32, side: i32, weight: i32, symbol: crate::symbols::Symbol, color: Color) {
+        if side <= 0 {
+            return;
+        }
+        outline(fb, 0, x, y, side, side, || crate::symbols::outline(symbol, side as f32, weight as f32), color);
+    }
     /// Closed contours filled by the nonzero rule (a contour wound the other way cuts a hole).
     pub fn outline(fb: &mut Surface, _key: u64, x: i32, y: i32, w: i32, h: i32,
         contours: impl FnOnce() -> Vec<Vec<[f32; 2]>>, color: Color) {
@@ -124,6 +131,8 @@ pub mod smooth {
     }
 }
 
+#[path = "../../../../libs/libgfx/src/symbols.rs"]
+pub mod symbols;
 #[path = "../../../../libs/libbui/src/drawing.rs"]
 mod drawing;
 #[path = "../../../../libs/libbui/src/focus.rs"]

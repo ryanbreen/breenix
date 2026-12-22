@@ -10,6 +10,7 @@ pub mod menu_bar;
 pub mod menu_panel;
 pub mod panel;
 pub mod scroll_bar;
+pub mod shortcut_label;
 pub mod slider;
 pub mod tab_bar;
 pub mod text_field;

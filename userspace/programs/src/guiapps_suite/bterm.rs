@@ -85,7 +85,7 @@ pub fn tabs() -> CaseResult {
     let mut t = App::launch(&[b"/usr/bin/bterm"], "Terminal")?;
     t.type_line("echo one")?;
     t.expect_text("one")?;
-    t.key(20, &[Modifier::Ctrl])?;
+    t.key(20, &[Modifier::Super])?;
     expect_tab(&mut t, 1, 2)?;
     t.expect_text("bsh />")?;
     t.type_line("echo two")?;
@@ -102,7 +102,7 @@ pub fn tabs() -> CaseResult {
     let session = session.ok_or("missing second session")?;
     if session <= 1 { return Err("invalid tab session id".into()); }
     libbreenix::signal::kill(-session, 0).map_err(|e| e.to_string())?;
-    t.key(17, &[Modifier::Ctrl])?;
+    t.key(17, &[Modifier::Super])?;
     expect_tab(&mut t, 0, 1)?;
     t.expect_text("one")?;
     t.expect_node("grid", |v| !has_line(v, "two"))?;
@@ -111,8 +111,8 @@ pub fn tabs() -> CaseResult {
             Err(libbreenix::error::Error::Os(libbreenix::errno::Errno::ESRCH)))
             && !std::path::Path::new(&format!("/proc/{session}/stat")).exists())
     })?;
-    // A shell that exits closes its tab the way Ctrl+W does.
-    t.key(20, &[Modifier::Ctrl])?;
+    // A shell that exits closes its tab the way Command W does.
+    t.key(20, &[Modifier::Super])?;
     expect_tab(&mut t, 1, 2)?;
     t.expect_text("bsh />")?;
     t.type_line("exit")?;
@@ -127,7 +127,7 @@ pub fn resize() -> CaseResult {
     t.type_line("echo first-survives")?;
     t.expect_text("first-survives")?;
     let before = grid(&mut t)?;
-    t.key(20, &[Modifier::Ctrl])?;
+    t.key(20, &[Modifier::Super])?;
     expect_tab(&mut t, 1, 2)?;
     t.expect_text("bsh />")?;
     t.type_line("echo second-survives")?;
@@ -148,7 +148,7 @@ pub fn resize() -> CaseResult {
     t.type_line("/usr/libexec/breenix/vt-script_test --size")?;
     t.expect_text(&size)?;
     t.expect_text("second-survives")?;
-    t.key(17, &[Modifier::Ctrl])?;
+    t.key(17, &[Modifier::Super])?;
     expect_tab(&mut t, 0, 1)?;
     t.expect_node("grid", |v| v["cols"] == after["cols"] && v["rows"] == after["rows"])?;
     t.type_line("/usr/libexec/breenix/vt-script_test --size")?;
@@ -185,7 +185,7 @@ pub fn paste() -> CaseResult {
     t.expect_text("bsh />")?;
     t.type_line("/usr/libexec/breenix/clip-set_test 'echo pasted'")?;
     t.expect_text("CLIPBOARD SET")?;
-    t.key(47, &[Modifier::Ctrl, Modifier::Shift])?;
+    t.key(47, &[Modifier::Super])?;
     t.key(28, &[])?;
     t.expect_text("pasted")?;
     Ok(t.finish()?)

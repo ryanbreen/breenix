@@ -70,6 +70,7 @@ pub mod smooth {
     pub fn rounded_rect(_: &mut Surface, _: i32, _: i32, _: i32, _: i32, _: i32, _: Color) {
         panic!("the CPU raster draws no anti-aliased rounded rectangle");
     }
+<<<<<<< HEAD
     /// Two crossed strokes (menus' check marks and scroll arrows): libgfx::smooth's outline,
     /// through the reference rasterizer, blended inside the clip.
     pub fn cross(fb: &mut Surface, x: i32, y: i32, side: i32, weight: i32, color: Color) {
@@ -102,6 +103,23 @@ pub mod smooth {
                 fb.put_pixel(px as usize, py as usize, color.blend(under, cover));
             }
         }
+    }
+    /// A modifier key's symbol: libgfx::smooth's outline, through the reference rasterizer
+    /// and coverage blend that model the GPU's glyph path.
+    pub fn symbol(fb: &mut Surface, x: i32, y: i32, side: i32, weight: i32, symbol: crate::symbols::Symbol, color: Color) {
+        if side <= 0 {
+            return;
+        }
+        let mut segments = Vec::new();
+        for polygon in crate::symbols::outline(symbol, side as f32, weight as f32) {
+            for (i, a) in polygon.iter().enumerate() {
+                let b = polygon[(i + 1) % polygon.len()];
+                segments.push(libgfx_ref::outline::LineSegment { x0: a[0], y0: a[1], x1: b[0], y1: b[1] });
+            }
+        }
+        let side = side as usize;
+        let image = libgfx_ref::rasterizer::rasterize(&segments, side, side, 0, 0).expect("symbol raster");
+        libgfx_ref::ttf_font::blit_coverage(fb, &image, x as i64, y as i64, color);
     }
     /// libgfx::smooth::outline on the CPU: the contours filled by the nonzero rule, each
     /// pixel covered by the share of its 8 by 8 sample points inside, over what is there.
@@ -147,6 +165,8 @@ pub mod smooth {
         }
     }
 }
+#[path = "../../../libs/libgfx/src/symbols.rs"]
+pub mod symbols;
 #[path = "../../../libs/libbui/src/drawing.rs"]
 pub mod drawing;
 #[path = "../../../libs/libbui/src/focus.rs"]

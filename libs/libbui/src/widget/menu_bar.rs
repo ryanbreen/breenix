@@ -328,7 +328,9 @@ impl MenuBar {
         shapes::fill_rect(fb, self.rect.x, self.rect.bottom() - line, self.rect.w, line, theme.border);
 
         // ── Top-level labels ──────────────────────────────────────────────
+        // Headings past a narrow bar's end are cut off there, as `hit_top` stops there.
         let th = text::text_height(theme);
+        shapes::push_clip(fb, libgfx::surface::Rect::new(self.rect.x, self.rect.y, self.rect.w, self.rect.h));
         for (i, (label, r)) in self.labels.iter().zip(&self.top_rects).enumerate() {
             let is_open = self.open_index == Some(i) && self.state == MenuState::Open;
             let is_hover = self.state == MenuState::Idle && self.hover_top == Some(i);
@@ -346,6 +348,7 @@ impl MenuBar {
             };
             text::draw_text(fb, label, r.x + m.pad_x, r.y + (r.h - th) / 2, text_color, theme);
         }
+        fb.pop_clip();
 
         // ── Dropdown ──────────────────────────────────────────────────────
         if let Some(panel) = self.open_index.filter(|_| self.is_open()).and_then(|i| self.panels.get(i)) {

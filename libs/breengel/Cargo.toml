@@ -13,5 +13,6 @@ libbreenix = { path = "../libbreenix", features = ["std"] }
 libfont = { path = "../libfont" }
 libgfx = { path = "../libgfx" }
 libbui = { path = "../libbui" }
+libclipboard = { path = "../libclipboard" }
 
 [workspace]
