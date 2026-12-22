@@ -24,6 +24,12 @@ pub mod window {
         // These IPC fixtures exercise ordinary shared mappings only.
         #[derive(Debug)]
         pub enum Reader {}
+        impl Reader {
+            /// No compositor claim exists here, so no mapping depends on one.
+            pub fn ended(&self) -> bool {
+                match *self {}
+            }
+        }
     }
 }
 #[path = "../../../kernel/src/fs/attrs.rs"]
@@ -35,6 +41,14 @@ pub mod fs {
             /// These cases map no file.
             #[derive(Debug)]
             pub struct HeldName;
+        }
+        /// The production `vfs::dense_region`: a file with no holes is data up
+        /// to its size (lseek(2) SEEK_DATA and SEEK_HOLE).
+        pub fn dense_region(size: u64, start: u64, data: bool) -> Result<u64, u64> {
+            if start >= size {
+                return Err(crate::syscall::errno::ENXIO as u64);
+            }
+            Ok(if data { start } else { size })
         }
         pub mod mount {
             pub fn find_mount(path: &str) -> Option<usize> {
@@ -78,6 +92,9 @@ pub mod fs {
                     0
                 };
                 (mode >> shift) & wanted == wanted
+            }
+            pub fn privileged(&self) -> bool {
+                self.euid == 0
             }
             pub fn in_group(&self, gid: u32) -> bool {
                 self.egid == gid || self.groups.contains(&gid)
@@ -171,6 +188,7 @@ pub mod syscall {
         pub const ENAMETOOLONG: i32 = 36;
         pub const EOPNOTSUPP: i32 = 95;
         pub const ENODEV: i32 = 19;
+        pub const ENXIO: i32 = 6;
     }
     #[derive(Debug, PartialEq, Eq)]
     pub enum SyscallResult {
@@ -210,6 +228,10 @@ pub mod syscall {
         pub const O_DIRECTORY: u32 = 0x10000;
         #[cfg(target_arch = "aarch64")]
         pub const O_DIRECTORY: u32 = 0x4000;
+        /// open(2) and lseek(2), as `syscall/fs.rs` defines them.
+        pub const O_NOATIME: u32 = 0x40000;
+        pub const SEEK_DATA: i32 = 3;
+        pub const SEEK_HOLE: i32 = 4;
         #[derive(Clone, Copy, Default)]
         pub struct Stat {
             pub st_dev: u64,
