@@ -412,9 +412,9 @@ impl App {
 }
 fn menu() -> MenuBar {
     let mut menu = MenuBar::new(Rect::new(0, 0, 800, MENU_BAR_HEIGHT), vec![
-        Menu { label: b"File", items: vec![MenuItem::new(b"New", NEW, Shortcut::ctrl(b'N')), MenuItem::new(b"Open", OPEN, Shortcut::ctrl(b'O')), MenuItem::new(b"Save", SAVE, Shortcut::ctrl(b'S')), MenuItem::new(b"Save As", SAVE_AS, Shortcut::ctrl_shift(b'S')), MenuItem::new(b"Quit", QUIT, Shortcut::ctrl(b'Q'))] },
+        Menu { label: b"File", items: vec![MenuItem::new(b"New", NEW, Shortcut::cmd(b'N')), MenuItem::new(b"Open", OPEN, Shortcut::cmd(b'O')), MenuItem::new(b"Save", SAVE, Shortcut::cmd(b'S')), MenuItem::new(b"Save As", SAVE_AS, Shortcut::cmd_shift(b'S')), MenuItem::new(b"Quit", QUIT, Shortcut::cmd(b'Q'))] },
         Menu { label: b"Session", items: vec![MenuItem::new(b"Host Session...", HOST_SESSION, Shortcut::NONE), MenuItem::new(b"Join Session...", JOIN_SESSION, Shortcut::NONE)] },
-        Menu { label: b"Edit", items: vec![MenuItem::disabled(b"Undo", UNDO, Shortcut::ctrl(b'Z')), MenuItem::disabled(b"Redo", REDO, Shortcut::ctrl_shift(b'Z'))] },
+        Menu { label: b"Edit", items: vec![MenuItem::disabled(b"Undo", UNDO, Shortcut::cmd(b'Z')), MenuItem::disabled(b"Redo", REDO, Shortcut::cmd_shift(b'Z'))] },
     ]);
     menu.layout(Theme::active()); menu
 }
@@ -464,11 +464,6 @@ fn publish(win: &mut Window, app: &App, menu: &MenuBar, font_size: f32) {
     if let Some(q) = app.confirm.as_ref().filter(|q| q.shown()) { children.extend(node::dialog(&q.dialog, "confirm", &[], serde_json::json!({"error": q.dialog.error()}), app.logical_window(), l.scale)); }
     win.set_tree(Tree { root: Node { key: "root".into(), parent: None, role: Role::Window, name: app.session.as_ref().map_or_else(||"Gus Kit".into(),|s|format!("Gus Kit ({})",s.core.model.name)), value: serde_json::Value::Null, bounds, clip: bounds, flags: vec![Flag::Enabled, Flag::Visible] }, children });
 }
-/// The letter on a key, for a shortcut typed with a modifier, which sends no text.
-fn letter_for(keycode: u32) -> Option<u8> {
-    const ROWS: [(u32, &[u8]); 3] = [(16, b"qwertyuiop"), (30, b"asdfghjkl"), (44, b"zxcvbnm")];
-    ROWS.iter().find_map(|&(first, row)| keycode.checked_sub(first).and_then(|i| row.get(i as usize)).copied())
-}
 fn handle(app: &mut App, menu: &mut MenuBar, delivered: &breengel::Delivered) -> Handled {
     if app.file_busy() {
         return match delivered.event {
@@ -488,35 +483,32 @@ fn handle(app: &mut App, menu: &mut MenuBar, delivered: &breengel::Delivered) ->
                 return Handled::NoChange;
             }
             if let Some(dialog) = app.dialog_mut() {
-                use libbui::{Key, KeyInput};
-                // Space presses a focused button; in a field it arrives as Event::Text.
-                let space = dialog.focused_button().is_some();
-                let key = match keycode { 1 => Key::Escape, 15 => Key::Tab, 28 | 96 => Key::Enter, 14 => Key::Backspace, 111 => Key::Delete, 105 => Key::Left, 106 => Key::Right, 102 => Key::Home, 107 => Key::End, 57 if space => Key::Space, _ => Key::Char };
-                // Printable input arrives separately as Event::Text; a shortcut letter comes here.
-                let letter = [if modifiers.ctrl { letter_for(keycode).unwrap_or(ascii) } else { 0 }];
-                let text = if letter[0].is_ascii_alphabetic() { core::str::from_utf8(&letter).unwrap_or("") } else { "" };
-                let input = KeyInput { key, shift: modifiers.shift, ctrl: modifiers.ctrl, alt: modifiers.alt, text };
+                let Some(mut input) = delivered.event.key_input() else { return Handled::NoChange };
+                // Typed text reaches a field as Event::Text; a press brings keys and shortcuts.
+                if !input.primary() { input.text = ""; }
+                // Space presses a focused button; in a field it is typed text.
+                if input.key == libbui::Key::Space && dialog.focused_button().is_none() { input.key = libbui::Key::Char; }
                 let event = dialog.key(&input);
                 app.answer(event);
             } else if app.picker.is_some() {
                 use libbui::{Key, KeyInput};
                 let key = match keycode { 1 => Key::Escape, 15 => Key::Tab, 28 => Key::Enter, 14 => Key::Backspace, 103 => Key::Up, 108 => Key::Down, 104 => Key::PageUp, 109 => Key::PageDown, 102 => Key::Home, 107 => Key::End, _ => Key::Char };
                 let text = if ascii.is_ascii_graphic() || ascii == b' ' { (ascii as char).to_string() } else { String::new() };
-                let input = KeyInput { key, shift: modifiers.shift, ctrl: modifiers.ctrl, alt: modifiers.alt, text: &text };
+                let input = KeyInput { key, shift: modifiers.shift, ctrl: modifiers.ctrl, alt: modifiers.alt, logo: modifiers.logo, text: &text };
                 let result = app.picker.as_mut().unwrap().key(&input); app.picker_result(result);
             } else if app.color_open && keycode == 1 { app.color_open = false; }
-            else if let Some(action) = menu.match_shortcut(if modifiers.ctrl && ascii == 0 { match keycode { 49 => b'N', 16 => b'Q', 44 => b'Z', 24 => b'O', 31 => b'S', _ => ascii } } else { ascii }, modifiers.ctrl, modifiers.shift, modifiers.alt) { app.action(action); }
-            else if !modifiers.ctrl && !modifiers.alt { match ascii.to_ascii_lowercase() { b'p' => app.tool=0, b'b' => app.tool=1, b'l' => app.tool=2, b'r' => app.tool=3, b'c' => app.tool=4, b'f' => app.tool=5, b'e' => app.tool=6, b'1'..=b'3' => app.size=(ascii-b'1') as usize, _ => {} } }
+            else if let Some(action) = delivered.event.key_input().and_then(|input| menu.match_key(&input)) { app.action(action); }
+            else if !modifiers.ctrl && !modifiers.alt && !modifiers.logo { match ascii.to_ascii_lowercase() { b'p' => app.tool=0, b'b' => app.tool=1, b'l' => app.tool=2, b'r' => app.tool=3, b'c' => app.tool=4, b'f' => app.tool=5, b'e' => app.tool=6, b'1'..=b'3' => app.size=(ascii-b'1') as usize, _ => {} } }
         },
         Event::Text { ref text } if app.dialog_mut().is_some() => {
             // bwm also emits control text after Tab/Enter key actions.
             if text.chars().all(char::is_control) { return Handled::NoChange; }
-            let input = libbui::KeyInput { key: libbui::Key::Char, shift: false, ctrl: false, alt: false, text };
+            let input = libbui::KeyInput::text(text);
             let event = app.dialog_mut().map_or(DialogEvent::None, |d| d.key(&input));
             app.answer(event);
         },
         Event::Text { ref text } if app.picker.is_some() => {
-            let input = libbui::KeyInput { key: libbui::Key::Char, shift: false, ctrl: false, alt: false, text };
+            let input = libbui::KeyInput::text(text);
             let result = app.picker.as_mut().unwrap().key(&input);
             app.picker_result(result);
         },
@@ -1096,8 +1088,9 @@ mod tests {
         app.history.push({ let mut c = app.canvas().clone(); c.pencil(&[(1, 1)], [9, 9, 9]); c });
         (app, menu())
     }
-    fn press(app: &mut App, menu: &mut MenuBar, keycode: u32, modifiers: Modifiers) {
-        let event = Delivered { serial:1, time_ns:1, clicks:0, event:Event::KeyPress { ascii:0, keycode, modifiers, text:String::new(), repeat:false } };
+    /// A key press with the text the compositor attaches: Command D's "d", Control D's 0x04.
+    fn press(app: &mut App, menu: &mut MenuBar, keycode: u32, modifiers: Modifiers, text: &str) {
+        let event = Delivered { serial:1, time_ns:1, clicks:0, event:Event::KeyPress { ascii:0, keycode, modifiers, text:text.into(), repeat:false } };
         handle(app, menu, &event);
         app.start_file_io();
         while app.file_busy() { app.poll_file_io(); std::thread::yield_now(); }
@@ -1112,19 +1105,19 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("drawing.png");
-        let ctrl = Modifiers { ctrl: true, ..Modifiers::default() };
+        let command = Modifiers { logo: true, ..Modifiers::default() };
         let (mut app, mut menu) = unsaved_app(path.clone());
         app.request_quit();
         let asked = app.confirm.as_ref().expect("a dirty drawing asks before quitting");
         assert_eq!(asked.dialog.title(), "Save changes to \u{201c}drawing.png\u{201d}?");
-        press(&mut app, &mut menu, 1, Modifiers::default());
+        press(&mut app, &mut menu, 1, Modifiers::default(), "");
         assert!(app.confirm.is_none() && !app.quit, "Cancel keeps the drawing open");
         app.request_quit();
-        press(&mut app, &mut menu, 32, ctrl);
+        press(&mut app, &mut menu, 32, command, "d");
         assert!(app.quit && !path.exists(), "Don't Save quits without writing");
         let (mut app, mut menu) = unsaved_app(path.clone());
         app.request_quit();
-        press(&mut app, &mut menu, 28, Modifiers::default());
+        press(&mut app, &mut menu, 28, Modifiers::default(), "");
         assert!(app.quit, "Save then quits");
         assert!(std::fs::read(&path).unwrap().starts_with(b"\x89PNG\r\n\x1a\n"));
         assert!(!app.dirty());
@@ -1138,13 +1131,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let (mut app, mut menu) = unsaved_app(dir.join("missing/drawing.png"));
         app.request_quit();
-        press(&mut app, &mut menu, 28, Modifiers::default());
+        press(&mut app, &mut menu, 28, Modifiers::default(), "");
         assert!(!app.quit, "a failed save keeps the window");
         let q = app.confirm.as_ref().expect("the question stays");
         assert!(q.shown() && q.phase == unsaved::Phase::Asking);
         assert!(q.dialog.error().is_some_and(|e| e.contains("drawing.png")), "{:?}", q.dialog.error());
-        // The question still answers: Don't Save now quits.
-        press(&mut app, &mut menu, 32, Modifiers { ctrl: true, ..Modifiers::default() });
+        // The question still answers: Control D, Don't Save on a PC keyboard, now quits.
+        press(&mut app, &mut menu, 32, Modifiers { ctrl: true, ..Modifiers::default() }, "\u{4}");
         assert!(app.quit);
     }
 
@@ -1175,9 +1168,12 @@ mod tests {
             tool:0,size:0,hue:0,sat:0,val:0,stroke:None,selected_color:None,recent:[[0;3];8],
             confirm:None,quit:false,color_open:false,file:Some(dir.join("a.png")),message:String::new(),picker:None,directory:PathBuf::from("."),save_as:false,palette:None,controls:None,canvas_surface:None,session:None,session_dialog:None,file_io:file_io::State::default() };
         let mut menu = menu();
-        let key = |app: &mut App, menu: &mut MenuBar, keycode, ascii, modifiers| {
+        let key = |app: &mut App, menu: &mut MenuBar, keycode, ascii, modifiers: Modifiers| {
+            // The one shortcut sent here, Control Shift S, carries Control's 0x13 as the
+            // compositor attaches it; shortcuts match by that text.
+            let text = if modifiers.ctrl { "\u{13}".into() } else { String::new() };
             let event = Delivered { serial:1,time_ns:1,clicks:0, event:Event::KeyPress {
-                ascii, keycode, modifiers, text:String::new(), repeat:false } };
+                ascii, keycode, modifiers, text, repeat:false } };
             handle(app, menu, &event);
             // The host fixture drives the post-frame worker and completion poll.
             app.start_file_io();

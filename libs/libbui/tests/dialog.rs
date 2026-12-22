@@ -24,6 +24,8 @@ fn unsaved_changes_answers_by_keyboard() {
     assert_eq!(d.key(&KeyInput::new(Key::Escape)), DialogEvent::Chose(unsaved::CANCEL));
     assert_eq!(d.key(&ctrl("\u{4}")), DialogEvent::Chose(unsaved::DONT_SAVE));
     assert_eq!(d.key(&ctrl("d")), DialogEvent::Chose(unsaved::DONT_SAVE));
+    let command_d = KeyInput::text("d").with_modifiers(false, false, false, true);
+    assert_eq!(d.key(&command_d), DialogEvent::Chose(unsaved::DONT_SAVE));
     assert_eq!(d.key(&KeyInput::text("d")), DialogEvent::None);
     assert_eq!(d.key(&ctrl("s")), DialogEvent::None);
 

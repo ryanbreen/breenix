@@ -16,6 +16,7 @@ use libgfx::surface::Surface as FrameBuf;
 use crate::drawing as shapes;
 use crate::input::{InputState, Key, KeyInput};
 use crate::rect::Rect;
+use crate::shortcut::Shortcut;
 use crate::text;
 use crate::theme::Theme;
 use crate::tree::{Flag, Node, Role};
@@ -52,7 +53,7 @@ struct Choice {
     label: String,
     kind: Kind,
     /// A letter that, with Command (or Control), presses this button.
-    key: u8,
+    key: Shortcut,
     rect: Rect,
     hovered: bool,
     pressed: bool,
@@ -171,14 +172,14 @@ impl Dialog {
                 c.kind = Kind::Plain;
             }
         }
-        self.choices.push(Choice { id, label: label.into(), kind, key: 0, rect: Rect::new(0, 0, 0, 0), hovered: false, pressed: false });
+        self.choices.push(Choice { id, label: label.into(), kind, key: Shortcut::NONE, rect: Rect::new(0, 0, 0, 0), hovered: false, pressed: false });
         self
     }
 
     /// Press button `id` with Command (or Control) and the letter `key`.
     pub fn shortcut(mut self, id: u32, key: u8) -> Self {
         if let Some(c) = self.choices.iter_mut().find(|c| c.id == id) {
-            c.key = key.to_ascii_lowercase();
+            c.key = Shortcut::cmd(key.to_ascii_lowercase());
         }
         self
     }
@@ -355,11 +356,6 @@ impl Dialog {
         self.choices.iter().find(|c| c.kind == kind).map(|c| c.id)
     }
 
-    /// The modifier that makes a letter a shortcut: Command, or Control on a PC keyboard.
-    fn primary(input: &KeyInput<'_>) -> bool {
-        input.ctrl
-    }
-
     /// Handle a key; the app sends its keys here while the dialog is open.
     pub fn key(&mut self, input: &KeyInput<'_>) -> DialogEvent {
         self.redraw = false;
@@ -378,11 +374,9 @@ impl Dialog {
             }
             _ => {}
         }
-        if Self::primary(input) {
-            let typed = input.text.bytes().next().map(|b| if b < 0x20 { b + 0x60 } else { b.to_ascii_lowercase() });
-            return typed
-                .and_then(|t| self.choices.iter().find(|c| c.key != 0 && c.key == t))
-                .map_or(DialogEvent::None, |c| DialogEvent::Chose(c.id));
+        // Command or Control with a letter is a shortcut, which typed text never is.
+        if input.primary() {
+            return self.choices.iter().find(|c| c.key.matches(input)).map_or(DialogEvent::None, |c| DialogEvent::Chose(c.id));
         }
         if let Some(field) = self.fields.get_mut(self.focus) {
             field.field.key(input);
