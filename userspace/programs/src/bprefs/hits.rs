@@ -22,19 +22,28 @@ pub fn contains(r: [i32; 4], x: i32, y: i32) -> bool {
 }
 
 /// What a frame's areas depend on: the pane, the selected account and interface, the sheet,
-/// and the focus.
+/// the focus (the column scrolls to keep it in sight), and the column's and the sheet's
+/// scroll.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct View {
     pane: Pane,
     selected: usize,
     iface: usize,
-    sheet: Option<SheetKind>,
+    sheet: Option<(SheetKind, i32)>,
     focus: Focus,
+    scroll: i32,
 }
 
 impl View {
     pub fn of(app: &App) -> Self {
-        Self { pane: app.pane, selected: app.selected, iface: app.iface_selected, sheet: app.sheet.as_ref().map(|s| s.kind), focus: app.focus }
+        Self {
+            pane: app.pane,
+            selected: app.selected,
+            iface: app.iface_selected,
+            sheet: app.sheet.as_ref().map(|s| (s.kind, s.scroll)),
+            focus: app.focus,
+            scroll: app.scroll,
+        }
     }
 }
 

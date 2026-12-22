@@ -270,6 +270,8 @@ pub struct Sheet {
     pub error: Option<String>,
     /// The helper is running for this sheet.
     pub pending: bool,
+    /// How far a sheet taller than the window is scrolled, in logical units.
+    pub scroll: i32,
 }
 
 impl Sheet {
@@ -315,6 +317,10 @@ pub struct App {
     pub reload: bool,
     /// Set when the sheet's change should be handed to the helper.
     pub submit: bool,
+    /// How far the pane's column is scrolled, in logical units (layout::settle_scroll).
+    pub scroll: i32,
+    /// The focus and selections the scroll last brought into sight.
+    pub revealed: Option<(Pane, Focus, usize, usize)>,
 }
 
 impl App {
@@ -338,7 +344,14 @@ impl App {
             status: String::new(),
             reload: false,
             submit: false,
+            scroll: 0,
+            revealed: None,
         }
+    }
+
+    /// What the scroll keeps in sight: the pane, the focus, and the selections.
+    pub fn reveal_key(&self) -> (Pane, Focus, usize, usize) {
+        (self.pane, self.focus, self.selected, self.iface_selected)
     }
 
     /// The password button the selected account's card offers: Change Password for your own
@@ -507,6 +520,9 @@ impl App {
     }
 
     pub fn choose_pane(&mut self, pane: Pane) {
+        if pane != self.pane {
+            self.scroll = 0;
+        }
         self.pane = pane;
         self.focus = Focus::Panes;
     }
@@ -642,7 +658,7 @@ impl App {
             _ => (target, row.map(|r| r.name).unwrap_or_default()),
         };
         let admin = (kind == SheetKind::AddUser).then_some(false);
-        self.sheet = Some(Sheet { kind, title, message, login, target, fields, admin, confirm, error: None, pending: false });
+        self.sheet = Some(Sheet { kind, title, message, login, target, fields, admin, confirm, error: None, pending: false, scroll: 0 });
         self.focus = self.chain()[0];
     }
 
@@ -673,7 +689,7 @@ impl App {
             fields.push(Field::secret("your-password", "Your password"));
         }
         let target = login.clone().into_bytes();
-        self.sheet = Some(Sheet { kind, title, message, login, target, fields, admin: None, confirm: "Apply", error: None, pending: false });
+        self.sheet = Some(Sheet { kind, title, message, login, target, fields, admin: None, confirm: "Apply", error: None, pending: false, scroll: 0 });
         self.focus = self.chain()[0];
     }
 

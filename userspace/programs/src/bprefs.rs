@@ -34,7 +34,7 @@ use app::{App, Button, Focus, Key, Loaded, Pane, UserRow, Users, BUTTONS, NET_BU
 use breengel::tree::{Flag, Node, Role, Tree};
 use breengel::{CachedFont, Event, Handled, Window};
 use hits::{Hit, Hits, Target};
-use layout::Area;
+use layout::{Area, Frame, VISIBLE_IFACES};
 use libbui::text::ScaledText;
 use libbui::theme::Hue;
 use libbui::widget::group::{self, BadgeKind};
@@ -52,8 +52,6 @@ const WIN_H: u32 = layout::WINDOW[1] as u32;
 /// Keys that only modify others.
 const MODIFIER_KEYS: [u32; 8] = [29, 42, 54, 56, 97, 100, 125, 126];
 
-/// Interfaces the network pane's list shows at once.
-const VISIBLE_IFACES: usize = 3;
 /// How often the network pane reads again while the DHCP client works.
 const NETWORK_FOLLOW: std::time::Duration = std::time::Duration::from_secs(1);
 
@@ -85,10 +83,20 @@ fn load_network() -> Loaded<network::Network> {
 #[derive(Default)]
 struct Text {
     runs: Vec<(String, i32, i32, f32, Color, [i32; 4])>,
+    /// While set, each run is clipped to it as well: the scrolled column's viewport.
+    bound: Option<[i32; 4]>,
+}
+
+/// The overlap of two device rectangles, empty (zero size) when they do not meet.
+fn intersect(a: [i32; 4], b: [i32; 4]) -> [i32; 4] {
+    let (x0, y0) = (a[0].max(b[0]), a[1].max(b[1]));
+    let (x1, y1) = ((a[0] + a[2]).min(b[0] + b[2]), (a[1] + a[3]).min(b[1] + b[3]));
+    [x0, y0, (x1 - x0).max(0), (y1 - y0).max(0)]
 }
 
 impl Text {
     fn push(&mut self, text: impl Into<String>, x: i32, y: i32, t: &ScaledText, color: Color, clip: [i32; 4]) {
+        let clip = self.bound.map_or(clip, |b| intersect(clip, b));
         self.runs.push((text.into(), x, y, t.size, color, clip));
     }
     /// `text` in the look's title weight: struck twice a device pixel apart at scale 2 when the
@@ -118,7 +126,8 @@ impl Text {
     }
 }
 
-/// The look's type sizes at the window's scale, and the window's size in device pixels.
+/// The look's type sizes at the window's scale, the window's size in device pixels, and the
+/// frame the layout places things in.
 struct Painter {
     display: ScaledText,
     title: ScaledText,
@@ -128,10 +137,11 @@ struct Painter {
     caption: ScaledText,
     w: i32,
     h: i32,
+    f: Frame,
 }
 
 impl Painter {
-    fn new(font: Option<&CachedFont>, scale: u32, w: i32, h: i32) -> Self {
+    fn new(font: Option<&CachedFont>, scale: u32, w: i32, h: i32, f: Frame) -> Self {
         let sizes = Theme::active().text;
         let at = |size| ScaledText::new(font, size, scale);
         Painter {
@@ -143,6 +153,7 @@ impl Painter {
             caption: at(sizes.caption),
             w,
             h,
+            f,
         }
     }
     fn px(&self, n: i32) -> i32 {
@@ -388,7 +399,7 @@ fn badge(fb: &mut Surface, text: &mut Text, p: &Painter, font: &mut Option<Cache
 /// The pane list: a tile and a name per pane, the chosen pane in the soft accent.
 fn sidebar(fb: &mut Surface, text: &mut Text, hits: &mut Vec<Hit>, app: &App, p: &Painter) {
     let theme = Theme::active();
-    let side = layout::sidebar(theme);
+    let side = layout::sidebar(theme, p.f);
     fill(fb, p.area(side), theme.sidebar.back);
     let line = p.px(theme.border_width);
     fill(fb, [p.px(side[2]) - line, 0, line, p.h], theme.separator);
@@ -411,10 +422,10 @@ fn sidebar(fb: &mut Surface, text: &mut Text, hits: &mut Vec<Hit>, app: &App, p:
 /// The pane's header: its tile, its title, and its description.
 fn header(fb: &mut Surface, text: &mut Text, p: &Painter, pane: Pane) {
     let theme = Theme::active();
-    let t = layout::header_tile(theme);
+    let t = layout::header_tile(theme, p.f);
     group::draw_tile(fb, &rect(t), theme.tiles.large_radius, group::hue(theme, pane_hue(pane)));
     glyph(fb, pane, p.area(t));
-    let (left, width) = layout::column(theme);
+    let (left, width) = layout::column(theme, p.f);
     let x = t[0] + t[2] + theme.space.l;
     let clip = p.area([x, t[1], left + width - x, t[3]]);
     let block = p.title.line_h + p.small.line_h;
@@ -451,50 +462,11 @@ fn facts(fb: &mut Surface, text: &mut Text, p: &Painter, font: &mut Option<Cache
     }
 }
 
-fn memory(kb: u64) -> String {
-    if kb >= 1024 * 1024 {
-        format!("{:.1} GB", kb as f64 / (1024.0 * 1024.0))
-    } else {
-        format!("{} MB", kb / 1024)
-    }
-}
-
-/// The About pane's hardware rows. A device list appears only when it found devices: a
-/// missing or failing lister is not something to show (#4385).
-fn hardware_rows(about: &about::About) -> Vec<(&'static str, String)> {
-    let devices = |r: &Result<Vec<String>, String>| match r {
-        Ok(lines) if !lines.is_empty() => Some(lines.len().to_string()),
-        _ => None,
-    };
-    let mut rows = vec![
-        ("Machine", about.machine.to_string()),
-        ("Processors", about.processors.as_ref().map(|n| n.to_string()).unwrap_or_else(|_| String::from("Unavailable"))),
-        ("Memory", memory(about.memory_kb)),
-        ("Display", about.display.as_ref().map(|(w, h, s)| format!("{w} \u{00d7} {h} at {s}\u{00d7}")).unwrap_or_else(|_| String::from("Unavailable"))),
-    ];
-    for (label, list) in [("PCI devices", &about.pci), ("USB devices", &about.usb)] {
-        if let Some(found) = devices(list) {
-            rows.push((label, found));
-        }
-    }
-    rows
-}
-
-/// The About pane's software rows: the userland generation, and the kernel's toolchain when
-/// /proc/version names one.
-fn software_rows(about: &about::About) -> Vec<(&'static str, String)> {
-    let mut rows = vec![("Userland", about.userland.clone().unwrap_or_else(|_| String::from("Unavailable")))];
-    if let Some(toolchain) = about::kernel_release(&about.kernel).toolchain {
-        rows.push(("Toolchain", toolchain));
-    }
-    rows
-}
-
 fn about_pane(fb: &mut Surface, text: &mut Text, p: &Painter, font: &mut Option<CachedFont>, about: &about::About) {
     let theme = Theme::active();
     let (g, tiles) = (theme.group, theme.tiles);
-    let (hardware, software) = (hardware_rows(about), software_rows(about));
-    let l = layout::about(theme, hardware.len(), software.len());
+    let (hardware, software) = (about::hardware_rows(about), about::software_rows(about));
+    let l = layout::about(theme, p.f, hardware.len(), software.len());
 
     // The hero: the mark, the name, the version, and the build.
     group::draw_group(fb, &rect(l.hero), theme);
@@ -596,10 +568,10 @@ fn names(text: &mut Text, p: &Painter, font: &mut Option<CachedFont>, user: &Use
 fn users_pane(fb: &mut Surface, text: &mut Text, hits: &mut Vec<Hit>, app: &App, p: &Painter, font: &mut Option<CachedFont>, users: &Users) {
     let theme = Theme::active();
     let (g, tiles, sp) = (theme.group, theme.tiles, theme.space);
-    let l = layout::users(theme, users.rows.len(), app.unlisted());
+    let l = layout::users(theme, p.f, users.rows.len(), app.unlisted());
 
     // The accounts, one card row each.
-    let first = app.selected.saturating_sub(l.visible - 1);
+    let first = layout::first_shown(app.selected, l.visible);
     let shown = users.rows.len().saturating_sub(first).min(l.visible);
     let heights = vec![g.tall_row_height; shown.max(1)];
     group::draw_group(fb, &rect(l.list), theme);
@@ -646,7 +618,7 @@ fn users_pane(fb: &mut Surface, text: &mut Text, hits: &mut Vec<Hit>, app: &App,
 
     // The selected account: who it is, then its password and its account type.
     let Some(user) = app.selected_row() else { return };
-    let heights = [l.detail_head, g.row_height, g.row_height];
+    let heights = l.detail_rows(theme);
     let card = rect(l.detail);
     group::draw_group(fb, &card, theme);
     group::draw_rules(fb, &card, &heights, theme);
@@ -674,7 +646,7 @@ fn users_pane(fb: &mut Surface, text: &mut Text, hits: &mut Vec<Hit>, app: &App,
 fn network_pane(fb: &mut Surface, text: &mut Text, hits: &mut Vec<Hit>, app: &App, p: &Painter, font: &mut Option<CachedFont>, n: &network::Network) {
     let theme = Theme::active();
     let g = theme.group;
-    let l = layout::network(theme, n.interfaces.len(), VISIBLE_IFACES);
+    let l = layout::network(theme, p.f, n.interfaces.len());
     let focused = app.focus == Focus::Interfaces && app.sheet.is_none();
 
     caption(text, p, l.interfaces_caption, "Interfaces");
@@ -682,7 +654,7 @@ fn network_pane(fb: &mut Surface, text: &mut Text, hits: &mut Vec<Hit>, app: &Ap
     let heights = vec![g.row_height; rows];
     group::draw_group(fb, &rect(l.interfaces), theme);
     group::draw_rules(fb, &rect(l.interfaces), &heights, theme);
-    let first = app.iface_selected.saturating_sub(VISIBLE_IFACES - 1);
+    let first = layout::first_shown(app.iface_selected, VISIBLE_IFACES);
     for (i, iface) in n.interfaces.iter().enumerate().skip(first).take(VISIBLE_IFACES) {
         let r = group::row_rect(&rect(l.interfaces), &heights, i - first);
         let r = [r.x, r.y, r.w, r.h];
@@ -760,12 +732,21 @@ fn network_pane(fb: &mut Surface, text: &mut Text, hits: &mut Vec<Hit>, app: &Ap
 fn render(fb: &mut Surface, app: &App, scale: u32, font: &mut Option<CachedFont>) -> Vec<Hit> {
     let theme = Theme::active();
     let (sp, ch) = (theme.space, theme.control_height);
-    let p = Painter::new(font.as_ref(), scale, fb.width() as i32, fb.height() as i32);
+    let (w, h) = (fb.width() as i32, fb.height() as i32);
+    let logical = |n: i32| n / scale.max(1) as i32;
+    let f = Frame::new([logical(w), logical(h)], app.scroll);
+    let p = Painter::new(font.as_ref(), scale, w, h, f);
     let mut hits = Vec::new();
     let mut text = Text::default();
     fb.clear(theme.panel_bg);
 
     sidebar(fb, &mut text, &mut hits, app, &p);
+    // The pane's column scrolls under the sidebar and above the status line: its shapes, its
+    // text, and its hit areas are clipped to what shows (ruling DEV-635(2)(c)).
+    let view = p.area(layout::viewport(theme, f));
+    let column_hits = hits.len();
+    fb.push_clip(Clip::new(view[0], view[1], view[2], view[3]));
+    text.bound = Some(view);
     header(fb, &mut text, &p, app.pane);
     let failed = match (app.pane, &app.about, &app.users) {
         (Pane::About, Loaded::Failed(e), _) | (Pane::Users, _, Loaded::Failed(e)) => Some(e.clone()),
@@ -778,7 +759,7 @@ fn render(fb: &mut Surface, app: &App, scale: u32, font: &mut Option<CachedFont>
     match (app.pane, &app.about, &app.users) {
         _ if failed.is_some() => {
             // What failed, with Retry on the right of the same card row.
-            let r = layout::card(theme, layout::content_top(theme), 1, theme.group.row_height);
+            let r = layout::failed(theme, f);
             group::draw_group(fb, &rect(r), theme);
             let label_w = measure(font, "Retry", &p.body);
             let w = measure_logical(font, "Retry", &p.body) + 2 * sp.l;
@@ -800,7 +781,13 @@ fn render(fb: &mut Surface, app: &App, scale: u32, font: &mut Option<CachedFont>
         }
         _ => {}
     }
-    let status = p.area(layout::status_line(theme));
+    fb.pop_clip();
+    text.bound = None;
+    for hit in &mut hits[column_hits..] {
+        hit.rect = intersect(hit.rect, view);
+    }
+    hits.retain(|hit| hit.rect[2] > 0 && hit.rect[3] > 0);
+    let status = p.area(layout::status_line(theme, f));
     text.push(app.status.clone(), status[0], status[1] + p.middle(status[3], &p.small), &p.small, theme.text_secondary, status);
     text.finish(fb, font.as_mut());
 
@@ -808,21 +795,21 @@ fn render(fb: &mut Surface, app: &App, scale: u32, font: &mut Option<CachedFont>
     let Some(sheet) = &app.sheet else { return hits };
     hits.clear();
     let mut text = Text::default();
-    let row = p.px(theme.row_height);
     // A sheet that sets a password states the rule beside the new password, the field it
-    // describes; any other sheet's message is its question, under its title.
+    // describes; any other sheet's message is its question, under its title. Its lines come
+    // from the layout, which scrolls a sheet taller than the window.
+    let l = layout::sheet_of(theme, f, sheet, sheet.scroll);
+    let row = p.px(l.line);
     let beside = sheet.fields.iter().position(|f| f.key == "new");
-    let pad = p.px(sp.xl);
-    let field_w = p.px(theme.field_width);
+    let pad = p.px(l.pad);
     let label_w = sheet.fields.iter().map(|f| measure(font, f.label, &p.small)).max().unwrap_or(0) + p.px(sp.l);
     let hint_w = if beside.is_some() { p.px(sp.m) + measure(font, &sheet.message, &p.small) } else { 0 };
     let message_w = if beside.is_none() { measure(font, &sheet.message, &p.small) } else { 0 };
+    // The field narrows, down to four controls' height, when the window is too narrow for it.
+    let room = p.w - 2 * p.px(sp.m) - 2 * pad - label_w - hint_w;
+    let field_w = p.px(theme.field_width).min(room).max(p.px(4 * ch));
     let sheet_w = (label_w + field_w + hint_w).max(measure(font, &sheet.title, &p.heading)).max(message_w) + 2 * pad;
-    let pitch = p.px(ch + sp.m);
-    let heads = 2 + i32::from(beside.is_none());
-    let fields = sheet.fields.len() as i32 + i32::from(sheet.admin.is_some());
-    let sheet_h = pad + heads * row + p.px(sp.s) + fields * pitch + p.px(sp.m) + p.px(ch) + pad;
-    let s = [(p.w - sheet_w) / 2, ((p.h - sheet_h) / 2).max(p.px(sp.m)), sheet_w, sheet_h];
+    let s = [((p.w - sheet_w) / 2).max(p.px(sp.m)), p.px(l.top), sheet_w, p.px(l.h)];
     let line = p.px(theme.border_width);
     let radius = p.px(theme.group.radius);
     // The sheet stands off the pane on a rim of the look's shadow.
@@ -831,21 +818,19 @@ fn render(fb: &mut Surface, app: &App, scale: u32, font: &mut Option<CachedFont>
     smooth::rounded_rect(fb, s[0], s[1], s[2], s[3], radius, theme.border);
     smooth::rounded_rect(fb, s[0] + line, s[1] + line, s[2] - 2 * line, s[3] - 2 * line, (radius - line).max(0), theme.group.back);
     let x0 = s[0] + pad;
-    let mut y = s[1] + pad;
-    text.push_medium(&sheet.title, x0, y + p.middle(row, &p.heading), &p.heading, theme.text_primary, s);
-    y += row;
-    if beside.is_none() {
-        text.push(sheet.message.clone(), x0, y + p.middle(row, &p.small), &p.small, theme.text_secondary, s);
-        y += row;
+    let title_y = p.px(l.title);
+    text.push_medium(&sheet.title, x0, title_y + p.middle(row, &p.heading), &p.heading, theme.text_primary, s);
+    if let Some(y) = l.message {
+        text.push(sheet.message.clone(), x0, p.px(y) + p.middle(row, &p.small), &p.small, theme.text_secondary, s);
     }
     let note = if sheet.pending { Some("Working\u{2026}".to_string()) } else { sheet.error.clone() };
     if let Some(note) = note {
-        text.push(note, x0, y + p.middle(row, &p.body), &p.body, theme.text_primary, s);
+        text.push(note, x0, p.px(l.note) + p.middle(row, &p.body), &p.body, theme.text_primary, s);
     }
-    y += row + p.px(sp.s);
     let fx = x0 + label_w;
     let field_h = p.px(ch);
     for (i, field) in sheet.fields.iter().enumerate() {
+        let y = p.px(l.fields[i]);
         let r = [fx, y, field_w, field_h];
         text.push(field.label, x0, y + p.middle(field_h, &p.small), &p.small, theme.text_secondary, s);
         control(fb, &p, r, theme.panel_bg, app.focus == Focus::Field(i));
@@ -855,9 +840,9 @@ fn render(fb: &mut Surface, app: &App, scale: u32, font: &mut Option<CachedFont>
             text.push(sheet.message.clone(), r[0] + r[2] + p.px(sp.m), y + p.middle(field_h, &p.small), &p.small, theme.text_secondary, s);
         }
         hits.push(Hit { target: Target::Control(Focus::Field(i)), rect: r });
-        y += pitch;
     }
-    if let Some(admin) = sheet.admin {
+    if let (Some(admin), Some(check_y)) = (sheet.admin, l.check) {
+        let y = p.px(check_y);
         let c = p.px(theme.check_size);
         let b = [fx, y + (field_h - c) / 2, c, c];
         control(fb, &p, b, if admin { theme.accent } else { theme.panel_bg }, app.focus == Focus::Check);
@@ -873,7 +858,7 @@ fn render(fb: &mut Surface, app: &App, scale: u32, font: &mut Option<CachedFont>
     }
     let (ok_w, cancel_w) = (measure(font, sheet.confirm, &p.body), measure(font, "Cancel", &p.body));
     let bw = ok_w.max(cancel_w) + p.px(2 * sp.xl);
-    let by = s[1] + s[3] - pad - field_h;
+    let by = p.px(l.buttons);
     let cancel = [s[0] + s[2] - pad - bw, by, bw, field_h];
     let ok = [cancel[0] - p.px(sp.m) - bw, by, bw, field_h];
     default_button(fb, &mut text, &p, ok, (sheet.confirm, ok_w), !sheet.pending, app.focus == Focus::Ok);
@@ -1090,7 +1075,12 @@ fn main() {
     loop {
         if redraw {
             match win.surface() {
-                Ok(fb) => hits = Hits::new(render(fb, &app, scale, &mut font), &app),
+                Ok(fb) => {
+                    // The layout follows the client's size; keep the focus in sight in it.
+                    let logical = |n: usize| n as i32 / scale.max(1) as i32;
+                    layout::settle_scroll(Theme::active(), [logical(fb.width()), logical(fb.height())], &mut app);
+                    hits = Hits::new(render(fb, &app, scale, &mut font), &app);
+                }
                 Err(e) => {
                     eprintln!("bprefs: surface: {e}");
                     std::process::exit(1);
@@ -1122,6 +1112,15 @@ fn main() {
                 }
                 // bwm also sends control text after Tab and Enter.
                 Event::Text { text } if !text.chars().all(char::is_control) => app.text(&text),
+                // The wheel scrolls the sheet, or else the pane's column, a row a step;
+                // settle_scroll keeps it within what there is.
+                Event::Scroll { delta_y, .. } if delta_y != 0 => {
+                    let step = delta_y * Theme::active().row_height;
+                    match app.sheet.as_mut() {
+                        Some(sheet) => sheet.scroll = (sheet.scroll - step).max(0),
+                        None => app.scroll = (app.scroll - step).max(0),
+                    }
+                }
                 Event::MouseButton { button: breengel::buttons::LEFT, pressed: true, x, y } => hits.click(&mut app, x, y),
                 Event::CloseRequested => close = true,
                 // Nothing is where the last frame drew it after a resize or a new font.

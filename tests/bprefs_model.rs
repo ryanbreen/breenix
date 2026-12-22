@@ -24,6 +24,7 @@ mod wire;
 
 use app::{App, Button, Focus, Key, Loaded, NetBlock, Pane, Users, NET_BUTTONS, PANES};
 use hits::{Hit, Hits, Target};
+use layout::Frame;
 use libbui::Theme;
 use rules::Refusal;
 use wire::Op;
@@ -95,21 +96,22 @@ fn the_selection_starts_on_your_account_and_its_card_offers_the_right_password_b
     assert_eq!(self::app(0, GROUP_ONE_ADMIN).selected, 0);
 }
 
-/// The About and Users cards, buttons, and captions sit inside the content column and above the
-/// status line under the three looks; the account list shows at least one row and at most one
-/// per account.
+/// In the window as it opens, the About, Users, and Network cards, buttons, and captions sit
+/// inside the content column and above the status line under the three looks, with nothing to
+/// scroll; the account list shows at least one row and at most one per account.
 #[test]
 fn the_panes_fit_the_window_under_the_three_looks() {
     // The layout has to fit under the three looks, the product's included.
     let looks = [("current", Theme::current()), ("fixture", Theme::fixture()), ("alt", Theme::alt())]; // look-guard:ok: the three looks must fit
     for (name, t) in looks {
-        let (left, width) = layout::column(&t);
-        let floor = layout::floor(&t);
+        let f = Frame::new(layout::WINDOW, 0);
+        let (left, width) = layout::column(&t, f);
+        let floor = layout::floor(&t, f);
         let inside = |a: layout::Area, what: &str| {
             assert!(a[0] >= left && a[0] + a[2] <= left + width, "{name}: {what} {a:?} leaves the column");
-            assert!(a[1] >= layout::content_top(&t) && layout::bottom(a) <= floor, "{name}: {what} {a:?} passes {floor}");
+            assert!(a[1] >= layout::content_top(&t, f) && layout::bottom(a) <= floor, "{name}: {what} {a:?} passes {floor}");
         };
-        let about = layout::about(&t, 6, 2);
+        let about = layout::about(&t, f, 6, 2);
         inside(about.hero, "hero");
         inside(about.hardware, "hardware");
         let rows = match about.software {
@@ -123,18 +125,87 @@ fn the_panes_fit_the_window_under_the_three_looks() {
         assert_eq!(rows, 8, "{name}: a row went missing");
         for accounts in [0, 1, 3, 40] {
             for me in [false, true] {
-            let users = layout::users(&t, accounts, me);
-            assert!(users.visible >= 1 && users.visible <= accounts.max(1), "{name}: {} rows for {accounts}", users.visible);
-            for (what, a) in [("list", users.list), ("add", users.add), ("remove", users.remove), ("reason", users.reason), ("detail", users.detail)].into_iter().chain(users.me.map(|a| ("me", a))) {
-                inside(a, what);
-            }
-            assert!(users.add[1] >= layout::bottom(users.list) && users.detail[1] >= layout::bottom(users.add), "{name}: users cards overlap");
-            assert!(users.remove[0] >= users.add[0] + users.add[2] && users.reason[0] >= users.remove[0] + users.remove[2], "{name}: buttons overlap");
-            assert_eq!(users.me.is_some(), me);
+                let users = layout::users(&t, f, accounts, me);
+                assert!(users.visible >= 1 && users.visible <= accounts.max(1), "{name}: {} rows for {accounts}", users.visible);
+                let areas = [("list", users.list), ("add", users.add), ("remove", users.remove), ("reason", users.reason), ("detail", users.detail)];
+                for (what, a) in areas.into_iter().chain(users.me.map(|a| ("me", a))) {
+                    inside(a, what);
+                }
+                assert!(users.add[1] >= layout::bottom(users.list) && users.detail[1] >= layout::bottom(users.add), "{name}: users cards overlap");
+                assert!(users.remove[0] >= users.add[0] + users.add[2] && users.reason[0] >= users.remove[0] + users.remove[2], "{name}: buttons overlap");
+                assert_eq!(users.me.is_some(), me);
             }
         }
+        let network = layout::network(&t, f, 5);
+        for (what, a) in [("interfaces", network.interfaces), ("actions", network.actions), ("settings", network.settings)] {
+            inside(a, what);
+        }
         let last = layout::pane_row(&t, PANES.len() - 1);
-        assert!(last[0] + last[2] <= layout::sidebar(&t)[2] && layout::bottom(last) <= layout::WINDOW[1], "{name}: pane list");
+        assert!(last[0] + last[2] <= layout::sidebar(&t, f)[2] && layout::bottom(last) <= layout::WINDOW[1], "{name}: pane list");
+    }
+}
+
+/// Tab through `app`'s controls, and through each selection of its list, settling the scroll
+/// before each as a frame does: the focused control is wholly between `lo` and `hi`.
+fn each_control_in_sight(t: &Theme, size: [i32; 2], app: &mut App, (lo, hi): (i32, i32), what: &str) {
+    for focus in app.chain() {
+        app.focus = focus;
+        let rows = match (focus, &app.users, &app.network) {
+            (Focus::Users, Loaded::Ready(u), _) => u.rows.len(),
+            (Focus::Interfaces, _, Loaded::Ready(n)) => n.interfaces.len(),
+            _ => 1,
+        };
+        for row in 0..rows {
+            match focus {
+                Focus::Users => app.selected = row,
+                Focus::Interfaces => app.iface_selected = row,
+                _ => {}
+            }
+            layout::settle_scroll(t, size, app);
+            if focus == Focus::Panes {
+                continue;
+            }
+            let band = layout::focus_band(t, Frame::new(size, app.scroll), app);
+            let (top, bottom) = band.unwrap_or_else(|| panic!("{what}: {focus:?} has no place"));
+            assert!(top >= lo && bottom <= hi, "{what}: {focus:?} (row {row}) at {top}..{bottom} is outside {lo}..{hi}");
+        }
+    }
+}
+
+/// Ruling DEV-635(2)(c): a client 600 pixels high at 2x is 300 logical units. Under the three
+/// looks, at the opening width and a narrower one, every control Tab reaches in the Users pane
+/// (as an administrator and as root), the Network pane, and the Add User sheet is wholly in
+/// sight when it has the focus: the layout follows the client, and the column or the sheet
+/// scrolls to the focus.
+#[test]
+fn every_control_is_in_sight_when_focused_in_a_short_window() {
+    let looks = [("current", Theme::current()), ("fixture", Theme::fixture()), ("alt", Theme::alt())]; // look-guard:ok: every look must reach every control
+    let accounts: String = (0..8).map(|i| format!("u{i}:x:{}:{}::/home/u{i}:/bin/bsh\n", 1000 + i, 1000 + i)).collect();
+    let passwd = format!("root:x:0:0:root:/root:/bin/sh\n{accounts}").into_bytes();
+    let group = b"root:x:0:\nwheel:x:10:u0\n".to_vec();
+    let users_app = |uid: u32| {
+        let mut app = App::new(uid, Pane::Users, Loaded::Failed("not read".into()), Loaded::Ready(Users::new(uid, passwd.clone(), group.clone())));
+        app.settle_focus();
+        app
+    };
+    for (name, t) in looks {
+        for width in [760, 600] {
+            let size = [width, 300];
+            let floor = layout::floor(&t, Frame::new(size, 0));
+            for uid in [1000, 0] {
+                for start in [0, 7] {
+                    let mut app = users_app(uid);
+                    app.selected = start;
+                    each_control_in_sight(&t, size, &mut app, (0, floor), &format!("{name} {width} users as {uid}"));
+                }
+            }
+            let mut net = net_app(0, ["eth0", "eth1", "eth2", "eth3"].map(iface).to_vec());
+            each_control_in_sight(&t, size, &mut net, (0, floor), &format!("{name} {width} network"));
+            let mut sheet = users_app(1000);
+            sheet.activate(Focus::Button(Button::AddUser));
+            assert_eq!(sheet.sheet.as_ref().map(|s| (s.fields.len(), s.admin.is_some())), Some((5, true)));
+            each_control_in_sight(&t, size, &mut sheet, (0, size[1]), &format!("{name} {width} add-user sheet"));
+        }
     }
 }
 
