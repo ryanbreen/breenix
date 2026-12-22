@@ -325,13 +325,13 @@ path. These **test controls** are one kernel facility with these properties:
   changes for the rest of the boot: no op sets or clears it, and later execs by PID 1 or anyone else do not
   re-evaluate it. In shell, desktop, probe and program boots every test-control op returns ENOSYS.
 - **The production absence check belongs to the real boot path only.** `init` running as PID 1 verifies at
-  startup that every test-control op returns ENOSYS and only then prints a new stage, `[init] test controls
+  startup that each test-control op returns ENOSYS and only then prints a new stage, `[init] test controls
   absent`. The shell and desktop boot-path stages include it, the production-profile boot gate
   (`run-aarch64-prod-profile-boot-test.sh`) requires it, and the desktop-mode row of the clean-main matrix
-  (section 14.1) requires it. `init` running as an ordinary child (the `gui-apps/desktop/init-desktop` case)
+  (section 14.1) requires it. `init` running as an ordinary child (the `window-manager/session/init-desktop` case)
   is inside a suite boot, where the controls are legitimately present. It therefore skips the check, prints
-  `[init] not PID 1: test-control check skipped`, and makes no absence claim. A child launch never stands in for
-  PID-1 wiring, and `breengel/isolation/controls-latched` proves both halves of this in a suite boot.
+  `[init] not PID 1: test-control check skipped`, and makes no absence claim. A child launch does not stand in for
+  PID-1 wiring, and `breengel/isolation/controls-latched` checks both halves of this in a suite boot.
 - Only root may use them, and every fault is one-shot, scoped to a named point and a named target (a window,
   an inode, a socket, a process or a device), and disarmed at case end.
 - The fault points are branches in the real code paths. No parallel implementation exists.
@@ -1381,10 +1381,12 @@ counts only the full tests gate on x86-64, and that gate never runs `init deskto
 milestone could not pass on x86-64 without changing the measure's definition and Vigil's stage selection.
 Instead:
 - `window-manager/startup` starts bwm through the same desktop supervisor code that `init desktop` uses.
-- `gui-apps/desktop/init-desktop` runs the real `/sbin/init desktop` binary as a child and requires bwm and a
-  bterm prompt on screen. `init` runs desktop mode as an ordinary process when it is not PID 1, which it does
+- `window-manager/session/init-desktop` runs the real `/sbin/init desktop` binary as a child and requires
+  bdm's login screen on screen: bwm and bgreet as `greeter`, and no bterm before a login (it replaced
+  `gui-apps/desktop/init-desktop`, which required a bterm prompt, when `init desktop` came to start bdm).
+  `init` runs desktop mode as an ordinary process when it is not PID 1, which it does
   not do today. As a child inside a suite boot it skips the PID-1-only test-control absence check and says so
-  (section 3.4); this case proves the desktop's composition, never the PID-1 wiring.
+  (section 3.4); this case checks the desktop's composition, not the PID-1 wiring.
 - The desktop-mode boot-path stages are repaired anyway, so a desktop boot is honest health evidence. The
   vacuous `[bwm] Breenix Window Manager starting` marker is replaced by `[bwm] composited client frame`, which
   bwm prints only after a composite record lists a client commit. `[bterm] prompt composited` is printed only
@@ -3086,7 +3088,7 @@ operation lost before admission cannot drop out of the expectation.
 - `launcher-entries` — Every demo's launcher entry opens its window.
 
 #### `desktop` — the whole desktop together (16)
-- `init-desktop` — The real /sbin/init desktop, run as a child, puts bwm and a bterm prompt on screen, and reports that as a child it skipped the PID-1 test-control check.
+- `init-desktop` — Moved to `window-manager/session/init-desktop` when `init desktop` came to start bdm's login screen.
 - `launch-each` — Every launcher entry gives its entry-specific outcome: a window for GUI entries, an acknowledged command for terminal entries.
 - `all-open` — With every app open at once, each still processes input and commits.
 - `font-everywhere` — A font applied in bfontpicker makes bterm, blog, Gus Kit, blauncher and the chrome draw newly rasterized glyphs.
@@ -3902,7 +3904,7 @@ second re-check's eight. After this revision no finding is open. Every remaining
 | N6 | Save rollback crosses the rename commit point | fixed | §18's save protocol separates before-rename preservation, after-rename unconfirmed durability with the document still unsaved, and interruption on each side of the rename. Cases as for finding 29. |
 | N7 | blogd's exactly-once append across a non-atomic cursor | contract | §18: the log is its own cursor (boot id and sequence on every line), and tail recovery before every start and retry removes the window between append and cursor. Cases as for finding 34. |
 | N8 | Startup expectations weakened without a ruling | fixed | §12.2: both session-start cases are back at the adopted 300 ms; a change needs a measurement and an operator ruling, and the case keeps failing until then. |
-| N9 | Child init and the suite-control latch disagree | fixed | §3.4: the absence check runs only in PID-1 init and is required by the production-profile boot gate and the clean-main desktop row; a child init skips it and says so. Proved by `breengel/isolation/controls-latched` and `gui-apps/desktop/init-desktop`. |
+| N9 | Child init and the suite-control latch disagree | fixed | §3.4: the absence check runs only in PID-1 init and is required by the production-profile boot gate and the clean-main desktop row; a child init skips it and says so. Checked by `breengel/isolation/controls-latched` and `window-manager/session/init-desktop`. |
 | N10 | Surviving collection has no outer-runner handshake | contract | §10.2: runner-owned supervisor, kill of the case only at *L − R*, `end collect` and `done` before the sweep, COLLECT on a separate collector socket, `collector-timeout` at *L*. Cases as for finding 42; the order is proved through the real runner (§8.4). |
 
 ### A.3 The second re-check's new problems

@@ -70,7 +70,9 @@ impl Desktop {
  fn shown(&mut self,_:&Client)->CaseResult{Ok(())}
  FOCUS
 }
-fn children(_:i32,_:&str)->Result<Vec<i32>,String> {
+fn children(_:i32,name:&str)->Result<Vec<i32>,String> {
+ // init's one bdm, found at once; the timed wait is for the bwm it starts.
+ if name=="bdm" {return Ok(vec![3]);}
  if STATE.with(|s|s.borrow().killed) {advance(125_750_000);Ok(vec![if failing("supervisor"){7}else{8}])} else {Ok(vec![7])}
 }
 fn content(_:&mut Desktop,_:&Client)->CaseResult {

@@ -31,7 +31,7 @@
     },
     "desktop": {
       "title": "Desktop",
-      "summary": "The production kernel runs /sbin/init desktop: the Breenix window manager (bwm) and a terminal in the VM window."
+      "summary": "The production kernel runs /sbin/init desktop: bdm, the display manager, shows its login screen (bwm and bgreet as greeter) in the VM window and runs each account's desktop session after a login."
     },
     "program": {
       "title": "Program",
