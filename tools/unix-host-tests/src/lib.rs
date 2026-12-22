@@ -6,6 +6,14 @@ extern crate alloc;
 
 #[path = "../../../kernel/src/socket/addr.rs"]
 pub mod addr;
+// `struct sockaddr_ll`, which addresses decode to for AF_PACKET. The frame
+// classes are the packet sockets'; only the address is used here.
+#[allow(dead_code)]
+#[path = "../../../kernel/src/net/link_layer.rs"]
+mod link_layer;
+pub mod net {
+    pub(crate) use super::link_layer;
+}
 mod namespace_support;
 #[path = "../../../kernel/src/socket/unix_msg.rs"]
 pub mod unix_msg;
