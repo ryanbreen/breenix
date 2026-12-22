@@ -75,7 +75,10 @@ pub struct KeyInput<'a> {
     pub key: Key,
     pub shift: bool,
     pub ctrl: bool,
+    /// Option on a Mac keyboard.
     pub alt: bool,
+    /// Command (the logo or Super key).
+    pub logo: bool,
     pub text: &'a str,
 }
 impl<'a> KeyInput<'a> {
@@ -85,6 +88,7 @@ impl<'a> KeyInput<'a> {
             shift: false,
             ctrl: false,
             alt: false,
+            logo: false,
             text: "",
         }
     }
@@ -94,8 +98,21 @@ impl<'a> KeyInput<'a> {
             shift: false,
             ctrl: false,
             alt: false,
+            logo: false,
             text,
         }
+    }
+    /// The same key with these modifiers held.
+    pub const fn with_modifiers(mut self, shift: bool, ctrl: bool, alt: bool, logo: bool) -> Self {
+        self.shift = shift;
+        self.ctrl = ctrl;
+        self.alt = alt;
+        self.logo = logo;
+        self
+    }
+    /// Whether Command or Control (the primary shortcut modifier) is held.
+    pub const fn primary(&self) -> bool {
+        self.logo || self.ctrl
     }
 }
 
