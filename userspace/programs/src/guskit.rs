@@ -208,7 +208,13 @@ impl App {
     }
     /// Do `pending` now, or first ask about the unsaved changes it would lose.
     fn request(&mut self, pending: unsaved::Pending) {
+        // One question at a time: a close while one is open, or while the picker it opened
+        // names the drawing, is already being answered.
+        if self.confirm.is_some() { return; }
         if !self.dirty() { return self.perform(pending); }
+        // The question takes the session form's place, so the dialog shown is the one that
+        // takes the keyboard and the pointer.
+        self.session_dialog = None;
         let name = self.file.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned());
         self.confirm = Some(unsaved::Question::ask(pending, name.as_deref(), self.logical_window(), Theme::active()));
     }
@@ -220,6 +226,7 @@ impl App {
                 if let Some(session)=&mut self.session { session.core.submit(DrawOp::Clear); } else { self.history.push(Canvas::new(self.width, self.height)); }
                 self.file = None; self.stroke = None; self.message.clear();
             }
+            unsaved::Pending::Join => self.session_dialog = Some(SessionDialog::new(session_dialog::Mode::Join, self.logical_window())),
         }
     }
     /// Act on the unsaved-changes question's next step.
@@ -249,30 +256,37 @@ impl App {
         self.step(step);
         true
     }
-    /// An answer from whichever dialog is open.
+    /// An answer from the topmost dialog: the unsaved-changes question, then the session form.
     fn answer(&mut self, event: DialogEvent) {
+        if self.confirm.as_ref().is_some_and(|q| q.shown()) {
+            let named = self.file.is_some();
+            let step = self.confirm.as_mut().map_or(unsaved::Step::Wait, |q| q.answer(event, named));
+            return self.step(step);
+        }
         if let Some(dialog) = &mut self.session_dialog {
             let result = dialog.answer(event);
-            return self.dialog_result(result);
+            self.dialog_result(result);
         }
-        let named = self.file.is_some();
-        let step = self.confirm.as_mut().map_or(unsaved::Step::Wait, |q| q.answer(event, named));
-        self.step(step);
     }
-    /// The dialog that takes the keyboard and the pointer: the session dialog, or the question
-    /// while it is shown and not saving.
+    /// The topmost dialog, which alone takes the keyboard and the pointer: the unsaved-changes
+    /// question while it asks (while its save runs, no dialog takes input), then the session
+    /// form. The picker's own questions are the picker's.
     fn dialog_mut(&mut self) -> Option<&mut Dialog> {
-        if let Some(d) = &mut self.session_dialog { return Some(&mut d.dialog); }
-        self.confirm.as_mut().filter(|q| q.phase == unsaved::Phase::Asking).map(|q| &mut q.dialog)
+        if let Some(q) = self.confirm.as_mut().filter(|q| q.shown()) {
+            return (q.phase == unsaved::Phase::Asking).then_some(&mut q.dialog);
+        }
+        self.session_dialog.as_mut().map(|d| &mut d.dialog)
     }
-    /// Draw the open dialog over the window, which it dims.
+    /// Draw the open dialogs over the window, which they dim, the topmost last.
     fn draw_modal(&self, fb: &mut Surface, theme: &Theme) {
         if let Some(d) = &self.session_dialog { d.dialog.draw(fb, theme); }
         if let Some(q) = self.confirm.as_ref().filter(|q| q.shown()) { q.dialog.draw(fb, theme); }
     }
     fn action(&mut self, action: u16) {
         match action {
-            HOST_SESSION | JOIN_SESSION if self.can_start_session() => { self.session_dialog = Some(SessionDialog::new(if action == HOST_SESSION { session_dialog::Mode::Host } else { session_dialog::Mode::Join }, self.logical_window())); },
+            HOST_SESSION if self.can_start_session() => self.session_dialog = Some(SessionDialog::new(session_dialog::Mode::Host, self.logical_window())),
+            // Joining shows the host's drawing in place of this one, so it asks first.
+            JOIN_SESSION if self.can_start_session() => self.request(unsaved::Pending::Join),
             OPEN => { if self.session.is_none() { self.request(unsaved::Pending::Open); } else { self.message="Open an image before starting a session".into(); } },
             SAVE_AS => self.open_picker(true),
             SAVE => self.save(),
@@ -289,7 +303,7 @@ impl App {
             Some(session_dialog::Outcome::Start(host, address, port, name)) => {
                 let result = if host { collab::Session::host(address, port, &name, self.canvas().clone(), self.width, self.height) } else { collab::Session::join(address, port, &name) };
                 match result {
-                    Ok(session) => { self.session = Some(session); self.session_dialog = None; self.message.clear(); },
+                    Ok(session) => self.attach_session(session, host),
                     Err(e) => {
                         self.message = format!("Session: {e}");
                         if let Some(d) = &mut self.session_dialog { d.dialog.set_error(Some(&self.message)); }
@@ -298,6 +312,12 @@ impl App {
             }
             _ => {}
         }
+    }
+    /// Show the session that started. A joined drawing is the host's, not the file this window
+    /// had open, so no later Save writes the host's drawing over that file.
+    fn attach_session(&mut self, session: collab::Session, host: bool) {
+        if !host { self.file = None; }
+        self.session = Some(session); self.session_dialog = None; self.message.clear();
     }
     fn file_busy(&self) -> bool { self.file_io.busy() }
     fn request_file(&mut self, request: file_io::Request) {
@@ -1041,6 +1061,8 @@ mod tests {
             assert_eq!(core.model.state, "disconnected");
             for action in [HOST_SESSION, JOIN_SESSION] {
                 app.action(action);
+                // Joining replaces the ended session's unsaved drawing, so Join asks first.
+                if action == JOIN_SESSION { app.answer(DialogEvent::Chose(libbui::widget::dialog::unsaved::DONT_SAVE)); }
                 assert!(app.session_dialog.is_some(), "ended joins must allow Host and Join");
                 assert_eq!(app.canvas().digest(), digest, "keep the drawing available for saving");
                 app.session_dialog = None;
@@ -1197,6 +1219,36 @@ mod tests {
         // The question still answers: Control D, Don't Save on a PC keyboard, now quits.
         press(&mut app, &mut menu, 32, Modifiers { ctrl: true, ..Modifiers::default() }, "\u{4}");
         assert!(app.quit);
+    }
+
+    /// Join over unsaved edits asks first, and once joined the window no longer names its file;
+    /// a close over the Host form asks too, and the question, not the form, takes Return.
+    #[test]
+    fn join_and_a_close_over_the_session_form_ask_and_the_question_takes_the_keys() {
+        let dir = std::env::temp_dir().join(format!("guskit-join-ask-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("drawing.png");
+        let command = Modifiers { logo: true, ..Modifiers::default() };
+        let (mut app, mut menu) = unsaved_app(path.clone());
+        app.action(JOIN_SESSION);
+        assert!(app.confirm.is_some() && app.session_dialog.is_none(), "Join asks before showing the host's drawing");
+        press(&mut app, &mut menu, 1, Modifiers::default(), "");
+        assert!(app.confirm.is_none() && app.session_dialog.is_none() && app.dirty(), "Cancel keeps the drawing");
+        app.action(JOIN_SESSION);
+        press(&mut app, &mut menu, 32, command, "d");
+        assert!(app.session_dialog.as_ref().is_some_and(|d| d.mode == session_dialog::Mode::Join), "Don't Save goes on to Join");
+        app.attach_session(collab::session_fixture(collab::Core::join("Peer")), false);
+        assert_eq!(app.file, None, "no Save writes the host's drawing over the window's file");
+
+        let (mut app, mut menu) = unsaved_app(path.clone());
+        app.action(HOST_SESSION);
+        handle(&mut app, &mut menu, &Delivered { serial:1, time_ns:1, clicks:0, event:Event::CloseRequested });
+        assert!(app.confirm.is_some() && app.session_dialog.is_none(), "the question takes the form's place");
+        press(&mut app, &mut menu, 28, Modifiers::default(), "");
+        assert!(app.quit && app.session.is_none(), "Return answered the question: Save, then quit");
+        assert!(std::fs::read(&path).unwrap().starts_with(b"\x89PNG\r\n\x1a\n"));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// A picker that listed ~/Shared by the link itself would show the share as a file.

@@ -3,9 +3,9 @@
 //! the look's; these tests name neither.
 use std::collections::BTreeMap;
 
-use libbui::widget::file_browser::{Entry, FolderSource, Place, PlaceIcon};
+use libbui::widget::file_browser::{Entry, FolderSource, Held, Place, PlaceIcon};
 use libbui::widget::file_picker::{FileKind, FilePicker, PickerEvent, PickerSource};
-use libbui::{Key, KeyInput, Rect, Theme};
+use libbui::{InputState, Key, KeyInput, Rect, Theme};
 
 /// A disk in memory that answers reads, and makes folders, at the next exchange.
 #[derive(Default)]
@@ -152,4 +152,25 @@ fn open_chooses_only_its_kinds_and_return_on_a_folder_goes_into_it() {
     assert_eq!(p.folder(), b"/home/gus/pictures");
     jump(&mut p, "c");
     assert_eq!(p.key(&key(Key::Enter)), PickerEvent::Open(b"/home/gus/pictures/cat.png".to_vec()));
+}
+
+/// The old picker's Save button ignored a typed name (only Return took it): a click on Save,
+/// with the keys in the name field or in the tree, saves the name typed.
+#[test]
+fn a_click_on_save_saves_the_typed_name() {
+    let click = |p: &mut FilePicker, id: &str| {
+        let nodes = p.tree_nodes("t", None, WINDOW);
+        let b = nodes.iter().find(|n| n.key == format!("t/{id}")).expect("the button is shown").bounds;
+        let (x, y) = ((b[0] + b[2] / 2) as i32, (b[1] + b[3] / 2) as i32);
+        assert_eq!(p.pointer(&InputState::from_raw(x, y, 1, 0, 1_000), Held::default()), PickerEvent::None);
+        p.pointer(&InputState::from_raw(x, y, 0, 1, 1_050), Held::default())
+    };
+    let (mut p, _) = save("art.png");
+    type_in(&mut p, "fresh");
+    assert_eq!(click(&mut p, "default"), PickerEvent::Save(b"/home/gus/fresh.png".to_vec()));
+    let (mut p, _) = save("art.png");
+    type_in(&mut p, "fresh");
+    p.key(&key(Key::Tab));
+    assert_eq!(click(&mut p, "default"), PickerEvent::Save(b"/home/gus/fresh.png".to_vec()));
+    assert_eq!(click(&mut p, "cancel"), PickerEvent::Cancel);
 }

@@ -30,7 +30,7 @@
 //! last folder shown is [`FilePicker::folder`], for the app to start its next picker there.
 
 use alloc::format;
-use alloc::string::{String, ToString};
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use libgfx::color::Color;
@@ -43,7 +43,7 @@ use crate::shortcut::Shortcut;
 use crate::text;
 use crate::theme::Theme;
 use crate::tree::{Flag, Node, Role};
-use crate::widget::dialog::{Dialog, DialogEvent, Kind as ButtonKind};
+use crate::widget::dialog::{replace, Dialog, DialogEvent, Kind as ButtonKind};
 use crate::widget::file_browser::{path, Choose, Entry, Event, FileBrowser, FolderSource, Held, Place};
 use crate::widget::text_field::TextField;
 use crate::widget;
@@ -642,15 +642,8 @@ impl FilePicker {
                 PickerEvent::None
             }
             Some(false) => {
-                let folder = path::split(&dir).1;
-                let folder = if folder.is_empty() { "Computer".to_string() } else { lossy(folder) };
-                let dialog = Dialog::new(
-                    &format!("\u{201c}{}\u{201d} already exists. Do you want to replace it?", lossy(name)),
-                    &format!("A file with the same name is already in \u{201c}{folder}\u{201d}. Replacing it overwrites what it holds."),
-                )
-                .button(NO, "Cancel", ButtonKind::Default)
-                .button(YES, "Replace", ButtonKind::Destructive)
-                .open(self.window, &self.theme);
+                // The toolkit's own question: Replace is destructive, and Cancel the default.
+                let dialog = Dialog::replace_existing(&lossy(name)).open(self.window, &self.theme);
                 self.question = Some((dialog, Asking::Replace(target.to_vec())));
                 PickerEvent::None
             }
@@ -676,7 +669,7 @@ impl FilePicker {
         let Some((dialog, asking)) = self.question.take() else { return PickerEvent::None };
         self.redraw = true;
         match (asking, id) {
-            (Asking::Replace(target), YES) => PickerEvent::Save(target),
+            (Asking::Replace(target), replace::REPLACE) => PickerEvent::Save(target),
             (Asking::NewFolder, YES) => {
                 let name = dialog.text(0).trim().as_bytes().to_vec();
                 let folder = self.browser.folder().to_vec();

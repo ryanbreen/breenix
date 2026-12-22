@@ -48,6 +48,12 @@ pub mod unsaved {
     pub const SAVE: u32 = 2;
 }
 
+/// The answers of the replace question (`Dialog::replace_existing`).
+pub mod replace {
+    pub const REPLACE: u32 = 0;
+    pub const CANCEL: u32 = 1;
+}
+
 struct Choice {
     id: u32,
     label: String,
@@ -162,6 +168,18 @@ impl Dialog {
             .shortcut(unsaved::DONT_SAVE, b'd')
             .button(unsaved::CANCEL, "Cancel", Kind::Cancel)
             .button(unsaved::SAVE, "Save", Kind::Default)
+    }
+
+    /// The question a save asks before it writes over the file `name`: Replace, which is
+    /// destructive, and Cancel, the default, so Return and Escape both keep the file. The ids
+    /// are in `replace`.
+    pub fn replace_existing(name: &str) -> Self {
+        Self::new(
+            &format!("\u{201c}{name}\u{201d} already exists. Do you want to replace it?"),
+            "Replacing it overwrites what it holds now.",
+        )
+        .button(replace::REPLACE, "Replace", Kind::Destructive)
+        .button(replace::CANCEL, "Cancel", Kind::Default)
     }
 
     /// Add a button to the right of those before it. A second default demotes the first to a
