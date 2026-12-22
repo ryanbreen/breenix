@@ -65,6 +65,7 @@ const PMTUDISC_DO: i32 = 2;
 const PMTUDISC_PROBE: i32 = 3;
 const SOL_PACKET: i32 = 263;
 const PACKET_ADD_MEMBERSHIP: i32 = 1;
+const PACKET_DROP_MEMBERSHIP: i32 = 2;
 const PACKET_HOST: u8 = 0;
 const PACKET_OUTGOING: u8 = 4;
 const ARPHRD_ETHER: u16 = 1;
@@ -353,8 +354,16 @@ pub(super) fn packet_socket() -> CaseResult {
     refused("connect", sock.named(nr::CONNECT, &eth0), EOPNOTSUPP)?;
     refused("listen", sc(nr::LISTEN, &[sock.raw(), 1]), EOPNOTSUPP)?;
     refused("shutdown", sc(nr::SHUTDOWN, &[sock.raw(), 2]), EOPNOTSUPP)?;
+    // packet(7) lists ENOTCONN for "no interface address passed", but a Linux
+    // container answers ENXIO to an unbound send with no address, as it does to
+    // index 0 and to an index no interface has.
     refused("send with no interface", sock.sendto(&[0; 28], None), ENXIO)?;
+    // The documented stubs: `lo` carries no Ethernet frames here, and
+    // SIOCADDMULTI stands in for the membership options.
+    let lo = link_addr(ETH_P_ARP, LOOPBACK, Some([0xff; 6]));
+    refused("send through lo", sock.sendto(&[0; 28], Some(&lo)), EOPNOTSUPP)?;
     refused("PACKET_ADD_MEMBERSHIP", sock.set(SOL_PACKET, PACKET_ADD_MEMBERSHIP, &[0; 16]), EOPNOTSUPP)?;
+    refused("PACKET_DROP_MEMBERSHIP", sock.set(SOL_PACKET, PACKET_DROP_MEMBERSHIP, &[0; 16]), EOPNOTSUPP)?;
     ok("bind eth0", sock.named(nr::BIND, &eth0))?;
     let mac = own_mac(&control)?;
     let mut bound = link_addr(ETH_P_ARP, ETHERNET, Some(mac)).to_vec();

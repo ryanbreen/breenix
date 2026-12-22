@@ -272,6 +272,9 @@ impl ProtoOps for PacketSock {
         let to = msg.dest.as_ref().map(link_addr).transpose()?;
         let (bound, protocol) = self.with_state(|s| (s.ifindex, s.protocol));
         let ifindex = to.map_or(bound, |to| to.ifindex);
+        // packet(7) lists ENOTCONN for no interface address, but Linux was
+        // observed to answer ENXIO to an omitted one, index 0, and an unknown
+        // index alike.
         match ifindex {
             0 => return Err(ENXIO),
             LOOPBACK_INDEX => return Err(EOPNOTSUPP),
