@@ -2,7 +2,7 @@
 use breenix_suite::suite::CaseResult;
 use libuitest::{App, input::Modifier};
 use serde_json::Value;
-use super::guskit::{canvas_drag, guskit_expect::Expected, pick_green};
+use super::guskit::{canvas_drag, dont_save, guskit_expect::Expected, pick_green};
 
 const HOST: &str = "Host";
 const PEER: &str = "Peer";
@@ -123,7 +123,7 @@ fn close(t: &mut App, owner: &str) -> Result<(), String> {
     t.wait_node("status", |v| v["dirty"] == true)?;
     t.key(16, &[Modifier::Ctrl])?;
     t.wait_node("confirm", |_| true)?;
-    t.key_exit(32, 0)
+    dont_save(t)
 }
 
 pub fn join_sync() -> CaseResult {
@@ -177,7 +177,7 @@ pub fn session_dialog() -> CaseResult {
     attach(&mut t, HOST)?;
     t.expect_node("collab", |v| v["peers"] == serde_json::json!([]) && v["applied"] == serde_json::json!([]))?;
     t.attach("Gus Kit")?;
-    t.key(15, &[])?;
+    t.key(15, &[Modifier::Shift])?; // Back from the name to the address.
     t.key(102, &[])?; // Home then Shift-End selects the malformed address.
     t.key(107, &[Modifier::Shift])?;
     t.type_text("127.0.0.1:7890")?;

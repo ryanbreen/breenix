@@ -86,15 +86,9 @@ impl libbui::widget::Widget for MenuBar {
     fn update(&mut self,_:&libbui::InputState) {}
     fn tree_nodes(&self,_:&str,_:Option<&str>,_:Rect,_:&Theme)->Vec<libbui::tree::Node> {vec![]}
 }
-struct Field { rect:Rect }
-impl Field {
-    fn draw(&self,f:&mut Surface,_:&Theme) {let s=f.scale as i32;shapes::fill_rect(f,self.rect.x*s,self.rect.y*s,self.rect.w*s,self.rect.h*s,Color::WHITE)}
-    fn text(&self)->&str {"Peer"}
-    fn is_focused(&self)->bool {true}
-}
 struct Picker { rect:Rect }
 impl Picker {
-    fn draw(&self,f:&mut Surface,t:&Theme) {Field{rect:self.rect}.draw(f,t)}
+    fn draw(&self,f:&mut Surface,_:&Theme) {let s=f.scale as i32;let r=self.rect;shapes::fill_rect(f,r.x*s,r.y*s,r.w*s,r.h*s,Color::WHITE)}
     fn mode(&self)->libbui::widget::file_picker::Mode {libbui::widget::file_picker::Mode::Open}
     fn tree_nodes(&self,key:&str,parent:Option<&str>,_:Rect)->Vec<libbui::tree::Node> {
         let r=[self.rect.x as i64,self.rect.y as i64,self.rect.w as i64,self.rect.h as i64];
@@ -102,10 +96,16 @@ impl Picker {
             value:serde_json::Value::Null,bounds:r,clip:r,flags:vec![]}]
     }
 }
-mod session_dialog { #[derive(PartialEq,Eq)] pub enum Mode {Host,Join} }
-struct DialogModel;
-impl DialogModel {fn status(&self)->&str {""}}
-struct SessionDialog {mode:session_dialog::Mode,address:Field,name:Field,model:DialogModel}
+use libbui::widget::dialog::Dialog;
+// Gus Kit's dialogs are the toolkit's dialog, which draws into a real surface; here they
+// publish their nodes, the rects the dialog lays out and draws, at the window's scale.
+struct SessionDialog {dialog:Dialog}
+impl SessionDialog {
+    fn nodes(&self,message:&str,window:Rect,scale:i32)->Vec<libbui::tree::Node> {
+        node::dialog(self.dialog.tree_nodes("session-dialog",Some("root"),window),"session-dialog",&["session-address","session-name"],serde_json::json!({"status":message}),scale)
+    }
+}
+mod unsaved { pub struct Question {pub dialog:libbui::widget::dialog::Dialog} impl Question {pub fn shown(&self)->bool {true}} }
 #[derive(Clone)] struct Canvas;
 impl Canvas {
     fn dimensions(&self)->(usize,usize) {(200,120)}
@@ -123,7 +123,7 @@ struct App {
     width:usize,height:usize,tool:usize,size:usize,hue:u16,sat:u8,val:u8,recent:[[u8;3];8],
     stroke:Option<Vec<(i32,i32)>>, selected_color:Option<[u8;3]>, palette:Option<(u16,Surface)>,
     controls:Option<((usize,usize,[u8;3],Option<[u8;3]>,[[u8;3];8],bool),Surface)>, color_open:bool, window:(u32,u32),
-    canvas_surface:Option<(Canvas,Surface)>,picker:Option<Picker>,confirm:bool,
+    canvas_surface:Option<(Canvas,Surface)>,picker:Option<Picker>,confirm:Option<unsaved::Question>,
     session:Option<Session>,session_dialog:Option<SessionDialog>,message:String,
     file:Option<PathBuf>,
     // APP_LAYOUT_FIELD
@@ -137,6 +137,8 @@ impl App {
     fn undo_depth(&self)->usize {0}
     fn redo_depth(&self)->usize {0}
     fn dirty(&self)->bool {false}
+    fn logical_window(&self)->Rect {Rect::new(0,0,self.window.0 as i32/self.layout.scale,self.window.1 as i32/self.layout.scale)}
+    fn draw_modal(&self,_:&mut Surface,_:&Theme) {}
     // APP_METHODS
 }
 struct Window {scale:u32,tree:Option<libbui::tree::Tree>}
@@ -154,8 +156,8 @@ mod node {
 // PRODUCTION
 fn sample(scale:u32,ttf:bool)->(App,Surface,libbui::tree::Tree) {
     let mut app=App {width:200,height:120,tool:0,size:0,hue:120,sat:0,val:0,recent:[[0;3];8],stroke:None,selected_color:None,
-        palette:None,controls:None,color_open:true,window:(4096,4096),canvas_surface:None,picker:None,confirm:true,session:None,
-        session_dialog:Some(SessionDialog{mode:session_dialog::Mode::Join,address:Field{rect:Rect::new(270,250,300,24)},name:Field{rect:Rect::new(270,300,300,24)},model:DialogModel}),
+        palette:None,controls:None,color_open:true,window:(800*scale,600*scale),canvas_surface:None,picker:None,confirm:Some(unsaved::Question{dialog:Dialog::unsaved_changes(Some("drawing.png"),"drawing").open(Rect::new(0,0,800,600),Theme::active())}),session:None,
+        session_dialog:Some(SessionDialog{dialog:Dialog::new("Join a Session","Enter the address of the computer hosting the drawing.").field("Address","",64).field("Your name","Peer",64).button(0,"Cancel",libbui::widget::dialog::Kind::Cancel).button(1,"Join",libbui::widget::dialog::Kind::Default).open(Rect::new(0,0,800,600),Theme::active())}),
         message:"Ready".into(),file:None,
         // APP_LAYOUT_INIT
     };
@@ -164,11 +166,11 @@ fn sample(scale:u32,ttf:bool)->(App,Surface,libbui::tree::Tree) {
     render(&mut fb,&mut app,&MenuBar,&mut font,14.0).unwrap();
     let mut win=Window{scale,tree:None};publish(&mut win,&app,&MenuBar,14.0);
     // File picker is modal, but must share the same scaling contract.
-    app.session_dialog=None;app.confirm=false;app.picker=Some(Picker{rect:Rect::new(150,100,500,400)});
+    app.session_dialog=None;app.confirm=None;app.picker=Some(Picker{rect:Rect::new(150,100,500,400)});
     render(&mut fb,&mut app,&MenuBar,&mut font,14.0).unwrap();publish(&mut win,&app,&MenuBar,14.0);
     let picker=win.tree.take().unwrap().children.into_iter().find(|n|n.key=="open").unwrap();
-    app.picker=None;app.confirm=true;
-    app.session_dialog=Some(SessionDialog{mode:session_dialog::Mode::Join,address:Field{rect:Rect::new(270,250,300,24)},name:Field{rect:Rect::new(270,300,300,24)},model:DialogModel});
+    app.picker=None;app.confirm=Some(unsaved::Question{dialog:Dialog::unsaved_changes(Some("drawing.png"),"drawing").open(Rect::new(0,0,800,600),Theme::active())});
+    app.session_dialog=Some(SessionDialog{dialog:Dialog::new("Join a Session","Enter the address of the computer hosting the drawing.").field("Address","",64).field("Your name","Peer",64).button(0,"Cancel",libbui::widget::dialog::Kind::Cancel).button(1,"Join",libbui::widget::dialog::Kind::Default).open(Rect::new(0,0,800,600),Theme::active())});
     publish(&mut win,&app,&MenuBar,14.0);let mut tree=win.tree.unwrap();tree.children.push(picker);
     (app,fb,tree)
 }
@@ -188,7 +190,10 @@ fn scaled_drawing_publication_and_tool_centres() {
             let original=t1.children.iter().find(|a|a.key==n.key).unwrap();
             let expected=original.bounds.map(|v|v*2);
             assert_eq!(n.bounds,expected,"{} semantic scale",n.key);
-            if n.key!="hue" && n.key!="sv" {
+            // The dialogs draw through the toolkit into a real surface this recorder stands in
+            // for; their nodes still scale with the window, checked above.
+            let dialog=n.key.starts_with("session-") || n.key.starts_with("confirm");
+            if n.key!="hue" && n.key!="sv" && !dialog {
                 // The palette's controls are drawn into its retained surface, which the window
                 // shows at the palette's origin.
                 let (palette,c)=(&app.controls.as_ref().unwrap().1,app.layout.controls());
@@ -226,7 +231,7 @@ fn scaled_drawing_publication_and_tool_centres() {
         let [r,g,b]=app.color();
         assert!(app.hue==120 && r==b && g>r && r>0,"scaled colour target picks a green from the square: {:?}",app.color());
         // The sample's last frame shows the file picker over the image; draw the open picker alone.
-        app.picker=None;app.confirm=false;app.session_dialog=None;
+        app.picker=None;app.confirm=None;app.session_dialog=None;
         let mut shown=Surface::new(two.width,two.height,libgfx::surface::Format::BGRX).unwrap();shown.scale=2;
         render(&mut shown,&mut app,&MenuBar,&mut None,14.0).unwrap();
         let at=|x:i32,y:i32|shown.pixels[y as usize*shown.width+x as usize];

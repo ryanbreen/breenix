@@ -147,8 +147,8 @@ pub fn gradient_v(fb: &mut Surface, x: i32, y: i32, w: i32, h: i32, top: Color, 
 /// The shade table: `SHADE_LEVELS` square tiles of side `SHADE_TILE` side by side, tile `k`
 /// covering `SHADE_STEP * (k + 1)` of 255 throughout. Its device table slot is 3.
 const SHADE_TILE: usize = 64;
-const SHADE_LEVELS: usize = 8;
-const SHADE_STEP: usize = 24;
+const SHADE_LEVELS: usize = 16;
+const SHADE_STEP: usize = 12;
 const SHADE_WIDTH: usize = SHADE_LEVELS * SHADE_TILE;
 static SHADE: [u8; SHADE_WIDTH * SHADE_TILE] = shade_table();
 
@@ -179,8 +179,8 @@ fn shade_texture() -> Result<Table, i64> {
     })
 }
 
-/// The shade table's tile that draws `alpha` of 255: the nearest of its levels (24, 48, ..., 192),
-/// or no tile for an alpha nearer 0 than 24.
+/// The shade table's tile that draws `alpha` of 255: the nearest of its levels (12, 24, ..., 192),
+/// or no tile for an alpha nearer 0 than 12.
 pub fn shade_level(alpha: u8) -> Option<usize> {
     let level = (alpha as usize + SHADE_STEP / 2) / SHADE_STEP;
     (level > 0).then(|| level.min(SHADE_LEVELS) - 1)
@@ -196,13 +196,84 @@ pub fn shade_alpha(alpha: u8) -> u8 {
 /// part, sampling the shade table (uploaded once per context), submitted in bands under half
 /// the work cap as a large glyph is.
 pub fn shade(fb: &mut Surface, x: i32, y: i32, w: i32, h: i32, color: Color, alpha: u8) {
-    let Some(level) = shade_level(alpha) else { return };
+    if w > 0 && h > 0 {
+        shade_boxes(fb, Box64::of(x, y, w, h), &[Box64::of(x, y, w, h)], color, alpha);
+    }
+}
+
+/// The largest `s` with `s × s ≤ n`.
+fn isqrt(n: i64) -> i64 {
+    let mut s = 0i64;
+    let mut bit = 1i64 << 30;
+    while bit > 0 {
+        if (s + bit) * (s + bit) <= n {
+            s += bit;
+        }
+        bit >>= 1;
+    }
+    s
+}
+
+/// The rows of `(x, y, w, h)` with corners of radius `r` (at most half of either side), as
+/// boxes: one for the straight middle and one per run of corner rows of equal inset. A row's
+/// inset is where the corner's circle crosses the row's centre line, to the nearest pixel.
+pub fn rounded_rows(x: i32, y: i32, w: i32, h: i32, r: i32) -> alloc::vec::Vec<[i32; 4]> {
+    let r = r.min(w / 2).min(h / 2).max(0);
+    let mut rows: alloc::vec::Vec<[i32; 4]> = alloc::vec::Vec::new();
+    let inset = |i: i32| {
+        // In half pixels: the centre line is 2r − 2i − 1 from the circle's centre.
+        let (r2, d) = (2 * r as i64, (2 * r - 2 * i - 1) as i64);
+        (r as i64 - (isqrt(r2 * r2 - d * d) + 1) / 2) as i32
+    };
+    let push = |rows: &mut alloc::vec::Vec<[i32; 4]>, top: i32, inset: i32| match rows.last_mut() {
+        Some(last) if last[3] == top && last[0] == x + inset => last[3] = top + 1,
+        _ => rows.push([x + inset, top, x + w - inset, top + 1]),
+    };
+    for i in 0..r {
+        push(&mut rows, y + i, inset(i));
+    }
+    if h > 2 * r {
+        rows.push([x, y + r, x + w, y + h - r]);
+    }
+    for i in (0..r).rev() {
+        push(&mut rows, y + h - 1 - i, inset(i));
+    }
+    rows
+}
+
+/// The parts of `b` outside `hole`: at most four boxes.
+fn minus(b: Box64, hole: Box64) -> impl Iterator<Item = Box64> {
+    let cut = b.intersect(&hole);
+    let parts = if cut.is_empty() {
+        [b, Box64::EMPTY, Box64::EMPTY, Box64::EMPTY]
+    } else {
+        [
+            Box64 { y1: cut.y0, ..b },
+            Box64 { y0: cut.y1, ..b },
+            Box64 { y0: cut.y0, y1: cut.y1, x1: cut.x0, ..b },
+            Box64 { y0: cut.y0, y1: cut.y1, x0: cut.x1, ..b },
+        ]
+    };
+    parts.into_iter().filter(|p| !p.is_empty())
+}
+
+/// `shade` over `(x, y, w, h)` with corners of radius `r`, leaving out `hole` (`x, y, w, h`;
+/// a zero-sized hole shades the whole shape), such as the middle of a shadow that an opaque panel covers: its rows
+/// (`rounded_rows`) in one submission.
+pub fn shade_rounded(fb: &mut Surface, x: i32, y: i32, w: i32, h: i32, r: i32, hole: [i32; 4], color: Color, alpha: u8) {
     if w <= 0 || h <= 0 {
         return;
     }
-    let whole = Box64::of(x, y, w, h);
-    let visible = whole.intersect(&fb.clip_box());
-    if visible.is_empty() {
+    let hole = if hole[2] > 0 && hole[3] > 0 { Box64::of(hole[0], hole[1], hole[2], hole[3]) } else { Box64::EMPTY };
+    let boxes: alloc::vec::Vec<Box64> = rounded_rows(x, y, w, h, r).iter()
+        .flat_map(|b| minus(Box64 { x0: b[0] as i64, y0: b[1] as i64, x1: b[2] as i64, y1: b[3] as i64 }, hole)).collect();
+    shade_boxes(fb, Box64::of(x, y, w, h), &boxes, color, alpha);
+}
+
+/// `boxes`, which lie in `whole` and do not overlap, shaded: tiled by the shade table's tiles.
+fn shade_boxes(fb: &mut Surface, whole: Box64, boxes: &[Box64], color: Color, alpha: u8) {
+    let Some(level) = shade_level(alpha) else { return };
+    if whole.intersect(&fb.clip_box()).is_empty() {
         return;
     }
     let table = match shade_texture() {
@@ -222,26 +293,29 @@ pub fn shade(fb: &mut Surface, x: i32, y: i32, w: i32, h: i32, color: Color, alp
             instances.clear();
         }
     };
-    let mut y0 = visible.y0;
-    while y0 < visible.y1 {
-        let y1 = (y0 + tile).min(visible.y1);
-        let mut x0 = visible.x0;
-        while x0 < visible.x1 {
-            let x1 = (x0 + tile).min(visible.x1);
-            let cell = ((x1 - x0) * (y1 - y0)) as u64;
-            if area + cell > budget {
-                send(fb, &mut instances);
-                area = 0;
+    let clip = fb.clip_box();
+    for visible in boxes.iter().map(|b| b.intersect(&clip)).filter(|b| !b.is_empty()) {
+        let mut y0 = visible.y0;
+        while y0 < visible.y1 {
+            let y1 = (y0 + tile).min(visible.y1);
+            let mut x0 = visible.x0;
+            while x0 < visible.x1 {
+                let x1 = (x0 + tile).min(visible.x1);
+                let cell = ((x1 - x0) * (y1 - y0)) as u64;
+                if area + cell > budget {
+                    send(fb, &mut instances);
+                    area = 0;
+                }
+                let mut params = [0u32; 16];
+                params[0] = x0 as i32 as u32;
+                params[1] = y0 as i32 as u32;
+                params[2] = source;
+                instances.push(Instance { rect: [x0 as i32, y0 as i32, x1 as i32, y1 as i32], params });
+                area += cell;
+                x0 = x1;
             }
-            let mut params = [0u32; 16];
-            params[0] = x0 as i32 as u32;
-            params[1] = y0 as i32 as u32;
-            params[2] = source;
-            instances.push(Instance { rect: [x0 as i32, y0 as i32, x1 as i32, y1 as i32], params });
-            area += cell;
-            x0 = x1;
+            y0 = y1;
         }
-        y0 = y1;
     }
     send(fb, &mut instances);
     fb.mark(whole);

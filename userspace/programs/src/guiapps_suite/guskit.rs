@@ -122,6 +122,12 @@ pub fn fill() -> CaseResult {
     Ok(t.finish()?)
 }
 
+/// Answer the open unsaved-changes question with Don't Save, which quits: Tab moves from
+/// Save, the default, round to Don't Save, and Space presses it.
+pub(super) fn dont_save(t: &mut App) -> Result<(), String> {
+    t.key(15, &[])?;
+    t.key_exit(57, 0)
+}
 fn absent(t: &mut App, key: &str) -> Result<(), String> {
     let tree = t.tree()?;
     if tree.root.key == key || tree.children.iter().any(|node| node.key == key) {
@@ -174,7 +180,7 @@ pub fn quit_unsaved() -> CaseResult {
     t.wait_node("status", |v| v["dirty"] == true)?;
     t.key(1, &[])?; absent(&mut t, "confirm")?;
     t.key(16, &[Modifier::Ctrl])?; t.wait_node("confirm", |_| true)?;
-    t.key_exit(32, 0)?;
+    dont_save(&mut t)?;
     Ok(t.finish()?)
 }
 
@@ -219,7 +225,7 @@ pub fn save_open() -> CaseResult {
         t.key(49, &[Modifier::Ctrl])?;
         t.key(16, &[Modifier::Ctrl])?;
         t.wait_node("confirm", |_| true)?;
-        t.key_exit(32, 0)
+        dont_save(t)
     }
     let files = ["/tmp/a.bmp", "/tmp/a.png"];
     for file in files {
@@ -321,7 +327,7 @@ fn close_saved(t: &mut App) -> Result<(), String> {
     t.key(49, &[Modifier::Ctrl])?;
     t.key(16, &[Modifier::Ctrl])?;
     t.wait_node("confirm", |_| true)?;
-    t.key_exit(32, 0)
+    dont_save(t)
 }
 
 pub fn smb_save_open() -> CaseResult {
@@ -517,7 +523,7 @@ pub fn smb_share_gone() -> CaseResult {
     // Witness the app's exit and window destruction before retiring the fixture.
     t.key(16, &[Modifier::Ctrl])?;
     t.wait_node("confirm", |_| true)?;
-    t.key_exit(32, 0)?;
+    dont_save(&mut t)?;
     t.finish()?;
     std::fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
     std::mem::forget(folder);
