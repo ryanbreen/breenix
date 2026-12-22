@@ -3,7 +3,7 @@
 //! and /usr are renamed into the running root. The kernel keeps running, so a commit
 //! that changes the kernel's inputs is refused.
 
-use super::{checked, git, git_state, sync, toolchain_arch, toolchain_id, BoxPaths, SyncManifest};
+use super::{checked, git, git_state, toolchain_arch, toolchain_id, BoxPaths, SyncManifest};
 use super::{TOOLCHAIN, USAGE};
 use crate::testing;
 use bsync::Result;
@@ -1281,16 +1281,6 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
             eprintln!("bdev: {} changes, none made", changes.len());
             return report(&record, None);
         }
-        let manifest = SyncManifest::load()?;
-        let layout = manifest.layout(&source)?;
-        sync(
-            &source,
-            live.remote,
-            true,
-            &manifest,
-            &layout.roots,
-            git_state(&source)?,
-        )?;
         let sync = Sync {
             commit: commit.clone(),
             previous_commit: record.commit.clone(),
@@ -1303,11 +1293,33 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
             directory_inode: String::new(),
             changes,
         };
-        let record = live
-            .install(record, sync.clone(), files.path())
-            .map_err(|error| format!("{error}\n{}", live.advice(&image, &sync)))?;
+        let record = send_and_install(live, &image, &source, record, sync, files.path())?;
         report(&record, record.syncs.last())
     })
+}
+
+/// Send the source tree, then install the built files, so the source goes up
+/// through the SFTP server that the box has before this sync replaces a program.
+pub(super) fn send_and_install(
+    live: &Live<'_>,
+    image: &Image,
+    source: &Path,
+    record: Record,
+    sync: Sync,
+    files: &Path,
+) -> Result<Record> {
+    let manifest = SyncManifest::load()?;
+    let layout = manifest.layout(source)?;
+    super::sync(
+        source,
+        live.remote,
+        true,
+        &manifest,
+        &layout.roots,
+        git_state(source)?,
+    )?;
+    live.install(record, sync.clone(), files)
+        .map_err(|error| format!("{error}\n{}", live.advice(image, &sync)).into())
 }
 
 /// The box's record, once its image and last sync allow a sync to this commit.
