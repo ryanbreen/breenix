@@ -121,7 +121,7 @@ mod tests {
             let (mapped, extents) = answer(&runs, limit, end, count);
             (mapped, extents.collect::<Vec<_>>())
         };
-        // Every run: the unallocated one DELALLOC, the file's last LAST.
+        // Both runs: the unallocated one DELALLOC, the file's last LAST.
         let (mapped, extents) = reply(run_limit(8), u64::MAX, 8);
         assert_eq!(mapped, 2);
         assert_eq!((extents[0].logical, extents[0].physical, extents[0].length, extents[0].flags), (0, 81920, 8192, 0));
@@ -132,7 +132,7 @@ mod tests {
         // The array's room bounds the answer; a run past it is not the last.
         let (mapped, extents) = reply(run_limit(1), u64::MAX, 1);
         assert_eq!((mapped, extents.len(), extents[0].flags), (1, 1, 0));
-        // Runs the limit cut off never carry LAST.
+        // A run the limit cuts off does not carry LAST.
         let (_, extents) = reply(2, u64::MAX, 8);
         assert_eq!(extents[1].flags & FIEMAP_EXTENT_LAST, 0);
         // The range's end leaves out a later run, which is then not the last reported.

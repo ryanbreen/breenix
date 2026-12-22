@@ -1,6 +1,6 @@
-//! Controls every filesystem answers the same way on an open regular file or
-//! directory: inode flags (ioctl_iflags(2)), block maps (ioctl_fiemap(2), and
-//! FIBMAP from ioctl_list(2)) and FITRIM (fstrim(8)). The encodings are in
+//! Controls answered the same way for each filesystem on an open regular
+//! file or directory: inode flags (ioctl_iflags(2)), block maps
+//! (ioctl_fiemap(2), and FIBMAP from ioctl_list(2)), and FITRIM (fstrim(8)). The encodings are in
 //! `fs::vfs::fiemap` and `fs::attrs::inode_flags`.
 
 use super::errno::{EAGAIN, EINVAL, EOPNOTSUPP, EPERM, ERANGE, EROFS, ENOTTY};
@@ -9,8 +9,8 @@ use crate::fs::attrs::inode_flags::{self, FS_IOC32_GETFLAGS, FS_IOC32_SETFLAGS, 
 use crate::fs::vfs::fiemap::{self, Fiemap, FiemapExtent, FstrimRange, FIBMAP, FITRIM, FIEMAP_FLAG_SYNC, FS_IOC_FIEMAP};
 use crate::fs::vfs::VNode;
 
-/// The control `request` on `node`, open as descriptor `fd`, or
-/// None when the filesystem's own `ioctl` answers it.
+/// The control `request` on `node`, open as descriptor `fd`. A request
+/// this returns no result for goes to the filesystem's own `ioctl`.
 pub fn dispatch(node: &VNode, fd: i32, request: u64, arg: u64) -> Option<SyscallResult> {
     let result = match request {
         FS_IOC_GETFLAGS | FS_IOC32_GETFLAGS => get_flags(node, arg),
@@ -118,7 +118,7 @@ fn fibmap(node: &VNode, arg: u64) -> Result<u64, i32> {
 }
 
 /// FITRIM: root only (CAP_SYS_ADMIN). No Breenix block driver sends a
-/// discard yet, so after its argument checks every filesystem answers
+/// discard yet, so after its argument checks each filesystem answers
 /// EOPNOTSUPP, the answer for a device that cannot discard.
 fn fitrim(arg: u64) -> Result<u64, i32> {
     if !root() {

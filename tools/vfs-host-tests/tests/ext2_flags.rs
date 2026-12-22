@@ -1,5 +1,5 @@
 //! DEV-618 K35 on ext2: inode flags live in i_flags at their own values
-//! (ioctl_iflags(2)), a stale expectation changes nothing, and they survive
+//! (ioctl_iflags(2)), a stale expectation leaves them as they were, and they survive
 //! a fresh adapter over the same disk.
 use crate::{
     adapter::Ext2Adapter,

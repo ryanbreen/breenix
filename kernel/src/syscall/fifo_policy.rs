@@ -42,7 +42,7 @@ pub(crate) fn check_parent_access(
 }
 /// `check_parent_access` for an entry added to or, with `owner`, removed
 /// from `parent`, then the directory's inode flags: an immutable directory
-/// takes no entry and loses none, an append-only one loses none
+/// refuses adding and removing an entry, and an append-only one refuses removing one
 /// (ioctl_iflags(2); unlink(2), rename(2) and mkdir(2), EPERM).
 pub(crate) fn check_parent_edit(
     parent: &crate::fs::vfs::NodeAttrs,
@@ -110,8 +110,8 @@ mod tests {
         let parent = |flags| crate::fs::vfs::NodeAttrs { attrs: InodeAttrs::new(0o040777, 10, 20), nlink: 2, flags };
         let root = cred(0, 0);
         assert_eq!(check_parent_edit(&parent(0), &root, Some(12)), Ok(0));
-        // ioctl_iflags(2): an immutable directory takes and loses no entry;
-        // an append-only one takes entries and loses none.
+        // ioctl_iflags(2): an immutable directory refuses adding and removing
+        // an entry; an append-only one adds entries and refuses removing one.
         assert_eq!(check_parent_edit(&parent(IMMUTABLE), &root, None), Err(1));
         assert_eq!(check_parent_edit(&parent(APPEND), &root, None), Ok(0));
         assert_eq!(check_parent_edit(&parent(APPEND), &root, Some(12)), Err(1));

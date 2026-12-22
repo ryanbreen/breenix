@@ -38,6 +38,7 @@ const FIEMAP_FLAG_SYNC: u32 = 1;
 const FIEMAP_FLAG_XATTR: u32 = 2;
 const FIEMAP_EXTENT_LAST: u32 = 1;
 const FIEMAP_EXTENT_UNKNOWN: u32 = 2;
+const FIEMAP_EXTENT_DELALLOC: u32 = 4;
 
 /// fstrim(8)'s FITRIM, `_IOWR('X', 121, struct fstrim_range)`, and
 /// blkdiscard(8)'s BLKDISCARD; ioctl_list(2)'s BLKPG, BLKSSZGET and BLKGETSIZE64.
@@ -112,7 +113,7 @@ fn io_errno(result: std::io::Result<()>) -> i64 {
     result.map_or_else(|e| e.raw_os_error().map_or(-1, |errno| -i64::from(errno)), |()| 0)
 }
 
-/// utimensat(2) on a descriptor: now when `times` is None.
+/// utimensat(2) on a descriptor: now when `times` is not given.
 fn touch(fd: i32, times: Option<[[i64; 2]; 2]>) -> i64 {
     // The libc crate's Linux SYS_utimensat.
     #[cfg(target_arch = "x86_64")]
@@ -238,6 +239,7 @@ pub(super) fn append() -> CaseResult {
     const O_TRUNC: i32 = 0o1000;
     const O_NONBLOCK: i32 = 0o4000;
     const KEEP_SIZE: u64 = 1;
+    const PUNCH_HOLE: u64 = 2;
     let file = CacheFile::new("append");
     let name = path(&file)?;
     let fd = created(&file, b"abc")?;
@@ -255,14 +257,18 @@ pub(super) fn append() -> CaseResult {
     ok("F_SETFL keeping O_APPEND", setfl(O_APPEND | O_NONBLOCK))?;
     refused("ftruncate", ftruncate(a, 0), EPERM)?;
     ok("fallocate with KEEP_SIZE", fallocate(a, KEEP_SIZE, 0, 2 * BLOCK))?;
-    refused("fallocate that grows", fallocate(a, 0, 0, 2 * BLOCK), EPERM)?;
+    // fallocate(2): EPERM for FALLOC_FL_PUNCH_HOLE (2) on an append-only file.
+    refused("fallocate punching a hole", fallocate(a, PUNCH_HOLE | KEEP_SIZE, 0, 2), EPERM)?;
+    // A positional write would rewrite stored bytes, which append-only
+    // forbids; Breenix refuses it (pwrite(2) on Linux appends instead).
+    refused("pwrite over stored bytes", io_errno(appender.write_at(b"X", 0).map(drop)), EPERM)?;
     ok("utimensat now", touch(a, None))?;
     refused("utimensat to given times", touch(a, Some([[1, 0], [1, 0]])), EPERM)?;
     refused("chmod", fchmod(a, 0o600), EPERM)?;
     refused("unlink", io_errno(fs::remove_file(name)), EPERM)?;
     check(io(fs::read(name))? == b"abcde", "contents changed")?;
 
-    // An append-only directory takes names and loses none.
+    // An append-only directory takes names and refuses a removal.
     let dir = Scratch::new("iflags-append")?;
     let dir_fd = io(File::open(&dir.0))?;
     ok("set APPEND on a directory", set_flags(dir_fd.as_raw_fd(), APPEND))?;
@@ -311,6 +317,15 @@ fn fibmap(fd: i32, block: i32) -> Result<i32, i64> {
     }
 }
 
+/// sync(2) twice. On a journalled BreenFS root an fsync logs a file's pages
+/// in the journal, and they have device blocks only once a checkpoint lands;
+/// the second sync lands a checkpoint the first left replaying.
+fn checkpoint() {
+    for _ in 0..2 {
+        unsafe { raw::syscall0(nr::SYNC) };
+    }
+}
+
 /// FIEMAP reports a file's stored runs and holes; FIBMAP its blocks, to root.
 pub(super) fn fiemap() -> CaseResult {
     let file = CacheFile::new("fiemap");
@@ -319,6 +334,7 @@ pub(super) fn fiemap() -> CaseResult {
     io(fd.write_all_at(&[b'a'; BLOCK as usize], 0))?;
     io(fd.write_all_at(&[b'b'; BLOCK as usize], 3 * BLOCK))?;
     io(fd.sync_all())?;
+    checkpoint();
     let (ret, counted) = map(raw_fd, 0, u64::MAX, 0, 0);
     ok("FIEMAP count", ret)?;
     check(counted.mapped == 2, &format!("{} extents counted", counted.mapped))?;
@@ -337,13 +353,23 @@ pub(super) fn fiemap() -> CaseResult {
         refused(&format!("FIEMAP flags {asked:#x}"), ret, EBADR)?;
         check(refusal.flags == asked & !FIEMAP_FLAG_SYNC, &format!("EBADR left flags {:#x}", refusal.flags))?;
     }
-    // FIEMAP_FLAG_SYNC writes a page still in memory before mapping it.
+    // FIEMAP_FLAG_SYNC syncs the file before mapping it. A page the journal
+    // holds has no device block yet: it is DELALLOC and UNKNOWN at physical
+    // 0 until a checkpoint; a page a checkpoint wrote has its block.
     io(fd.write_all_at(&[b'c'; BLOCK as usize], 6 * BLOCK))?;
     let (ret, synced) = map(raw_fd, 0, u64::MAX, FIEMAP_FLAG_SYNC, 8);
     ok("FIEMAP with SYNC", ret)?;
     let last = synced.extents[2];
-    check(synced.mapped == 3 && last.logical == 6 * BLOCK && last.physical != 0, "the synced page")?;
-    check(last.flags & FIEMAP_EXTENT_UNKNOWN == 0 && last.flags & FIEMAP_EXTENT_LAST != 0, "synced flags")?;
+    let pending = FIEMAP_EXTENT_DELALLOC | FIEMAP_EXTENT_UNKNOWN;
+    check(synced.mapped == 3 && last.logical == 6 * BLOCK && last.flags & FIEMAP_EXTENT_LAST != 0, "the synced page")?;
+    let located = last.flags & pending == 0 && last.physical != 0;
+    let journalled = last.flags & pending == pending && last.physical == 0;
+    check(located || journalled, "synced flags agree with the location")?;
+    checkpoint();
+    let (ret, landed) = map(raw_fd, 6 * BLOCK, BLOCK, 0, 8);
+    ok("FIEMAP after a checkpoint", ret)?;
+    let last = landed.extents[0];
+    check(landed.mapped == 1 && last.physical != 0 && last.flags == FIEMAP_EXTENT_LAST, "the checkpointed page")?;
 
     check(fibmap(raw_fd, 0) == Ok((first.physical / BLOCK) as i32), "FIBMAP of the first block")?;
     check(fibmap(raw_fd, 1) == Ok(0), "FIBMAP of a hole")?;
@@ -451,8 +477,8 @@ impl Drop for Added<'_> {
     }
 }
 
-/// BLKPG adds, resizes and deletes a partition in free space of a GPT disk.
-/// The kernel's copy of the table changes; the disk is never written.
+/// BLKPG adds, resizes, and deletes a partition in free space of a GPT disk.
+/// The kernel's copy of the table changes; the disk's bytes stay as they were.
 pub(super) fn blkpg_partition() -> CaseResult {
     const PNO: i32 = 200;
     const MIB: u64 = 1 << 20;

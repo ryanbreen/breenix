@@ -186,13 +186,15 @@ pub fn read_again(disk: &dyn BlockDevice) -> Result<(), Error> {
 }
 
 /// BLKPG: change the partitions the nodes name. A partition that is mounted
-/// or open for writing is neither deleted nor resized; one claimed while this
-/// runs finds the changed table (`claims::find_claimed`), as for `read_again`.
-/// An open for reading keeps the sectors it has, as after BLKRRPART.
+/// or open for writing is neither deleted nor resized (a writer of the whole
+/// disk is the caller, and does not count); one claimed while this runs finds
+/// the changed table (`claims::find_claimed`), as for `read_again`. An open
+/// for reading keeps the sectors it has, as after BLKRRPART.
 pub fn change(disk: &dyn BlockDevice, change: Change) -> Result<(), Error> {
     known(disk)?;
     let mut tables = TABLES.lock();
     let identity = disk.identity();
+    let whole = disk.extent();
     let (_, table) = tables.iter_mut().find(|(known, _)| *known == identity).ok_or(Error::Unreadable)?;
     let mut entries = Vec::new();
     entries.try_reserve_exact(table.len() + 1).map_err(|_| Error::NoMemory)?;
@@ -203,7 +205,7 @@ pub fn change(disk: &dyn BlockDevice, change: Change) -> Result<(), Error> {
     };
     let at = entries.iter().position(|entry| entry.number == number);
     let in_use = |entry: &Entry| {
-        claims::in_use(claims::Extent { disk: identity, first: entry.first, sectors: entry.sectors })
+        claims::in_use(claims::Extent { disk: identity, first: entry.first, sectors: entry.sectors }, whole)
     };
     match (change, at) {
         (Change::Add(entry), None) => {
@@ -511,10 +513,17 @@ mod tests {
         assert_eq!(change(&changing, Change::Delete(7)), Err(Error::Busy));
         assert_eq!(change(&changing, Change::Resize(entry(7, 300, 60))), Err(Error::Busy));
         drop(claim);
+        // The caller's own whole-disk writer (an O_RDWR open of the disk
+        // node) is the one changing the table, as for BLKRRPART.
+        let whole = Claim::writer(changing.extent()).unwrap();
+        change(&changing, Change::Resize(entry(7, 300, 40))).unwrap();
+        change(&changing, Change::Delete(7)).unwrap();
+        change(&changing, Change::Add(entry(7, 300, 50))).unwrap();
+        drop(whole);
         change(&changing, Change::Delete(7)).unwrap();
         assert_eq!(change(&changing, Change::Delete(7)), Err(Error::Missing));
         assert_eq!(known(&changing).unwrap().as_slice(), &[entry(1, 100, 100)]);
-        // The disk itself was never written, and BLKRRPART reads it again.
+        // The disk's bytes are as they were, and BLKRRPART reads it again.
         assert_eq!(*changing.bytes.lock(), on_disk);
         change(&changing, Change::Add(entry(2, 300, 10))).unwrap();
         read_again(&changing).unwrap();

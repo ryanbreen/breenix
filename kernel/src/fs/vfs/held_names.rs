@@ -101,7 +101,7 @@ pub fn renamed(mount: usize, ino: u64, directory: bool, from: &[u8], to: &[u8]) 
 }
 
 /// renameat2(2) RENAME_EXCHANGE: `from` now names `b` and `to` names `a`,
-/// each an (inode, is a directory) pair. Every name under one moves under
+/// each an (inode, is a directory) pair. Each held name under one moves under
 /// the other in the same pass, so neither move is undone by the other.
 pub fn exchanged(mount: usize, a: (u64, bool), b: (u64, bool), from: &[u8], to: &[u8]) {
     let under = |entry: &Entry, name: &[u8], (ino, directory): (u64, bool)| {

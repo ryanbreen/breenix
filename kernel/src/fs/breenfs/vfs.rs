@@ -2344,7 +2344,7 @@ fn merge_inode(current: &mut Inode, before: &Inode, after: &Inode) {
     macro_rules! merge {
         ($($field:ident),*) => { $(if after.$field != before.$field { current.$field = after.$field; })* };
     }
-    merge!(mode, nlink, uid, gid, size, parent, rdev, next_index, created_generation,
+    merge!(mode, nlink, uid, gid, size, parent, rdev, next_index, created_generation, flags,
         atime, mtime, ctime, btime);
 }
 impl<W: Wait + 'static> OpenFiles<W> {
@@ -11889,7 +11889,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         node.map.resync_unbound(inode.size);
         #[cfg(feature = "profile")]
         crate::profile::calltrace::mark(17);
-        bind(false)?;
+        bind(inode.flags & crate::fs::attrs::inode_flags::APPEND != 0)?;
         self.pin_mapping(entry, node);
         #[cfg(feature = "profile")]
         crate::profile::calltrace::mark(18);
@@ -13268,7 +13268,8 @@ impl<W: Wait + 'static> MappingIo for Mapping<W> {
         if self.writable {
             state.writable()?;
         }
-        bind(false)?;
+        let append_only = state.inode(self.node.ino)?.flags & crate::fs::attrs::inode_flags::APPEND != 0;
+        bind(append_only)?;
         if self.writable {
             let entry = state.nodes.get_mut(&self.node.ino).ok_or(Errno(EIO))?;
             self.fs.pin_mapping(entry, &self.node);

@@ -86,14 +86,15 @@ pub mod inode_flags {
 
     /// FS_IOC_GETFLAGS and FS_IOC_SETFLAGS, `_IOR('f', 1, long)` and
     /// `_IOW('f', 2, long)`, and their 32-bit forms with an `int`, as the
-    /// rust-lang libc crate's linux_like bindings give them. All four pass an
+    /// rust-lang libc crate's linux_like bindings give them. Each passes an
     /// `int *` (ioctl_iflags(2)).
     pub const FS_IOC_GETFLAGS: u64 = 0x8008_6601;
     pub const FS_IOC_SETFLAGS: u64 = 0x4008_6602;
     pub const FS_IOC32_GETFLAGS: u64 = 0x8004_6601;
     pub const FS_IOC32_SETFLAGS: u64 = 0x4004_6602;
 
-    /// FS_IMMUTABLE_FL ('i'): nothing about the file changes, for root too.
+    /// FS_IMMUTABLE_FL ('i'): the file's data, attributes, and names stay as
+    /// they are, for root too.
     pub const IMMUTABLE: u32 = 0x10;
     /// FS_APPEND_FL ('a'): the file opens for writing only with O_APPEND.
     pub const APPEND: u32 = 0x20;
@@ -143,7 +144,7 @@ pub mod inode_flags {
     }
 
     /// A change to the entries of a directory with `flags`: an immutable one
-    /// takes none, and an append-only one loses none.
+    /// refuses each change, and an append-only one refuses a removal.
     pub fn may_edit_entries(flags: u32, removing: bool) -> Result<(), i32> {
         if flags & IMMUTABLE != 0 || (removing && flags & APPEND != 0) { Err(EPERM) } else { Ok(()) }
     }
@@ -163,7 +164,7 @@ mod inode_flag_tests {
         assert_eq!(may_set(0, 7, 7, IMMUTABLE), Err(EPERM));
         assert_eq!(may_set(APPEND, 7, 7, 0), Err(EPERM));
         assert_eq!(may_set(APPEND, 7, 7, APPEND | NODUMP), Ok(()));
-        // Another user changes nothing.
+        // Another user's change is refused.
         assert_eq!(may_set(0, 8, 7, NODUMP), Err(EPERM));
     }
 
@@ -196,7 +197,7 @@ mod inode_flag_tests {
             assert_eq!(may_edit_entries(flags, true), Err(EPERM));
         }
         assert_eq!(may_change(NODUMP), Ok(()));
-        // An append-only directory takes new names but loses none.
+        // An append-only directory takes new names but refuses a removal.
         assert_eq!(may_edit_entries(APPEND, false), Ok(()));
         assert_eq!(may_edit_entries(IMMUTABLE, false), Err(EPERM));
         assert_eq!(may_edit_entries(NODUMP, true), Ok(()));

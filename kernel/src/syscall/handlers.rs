@@ -3919,6 +3919,7 @@ fn do_pwrite64(fd: i32, buf_ptr: u64, count: u64, offset: i64) -> SyscallResult 
     match write_positional_file(
         file.open.fs.as_ref(), &file.open.node, offset as u64, count as usize,
         super::resource::current_fsize(), unprivileged,
+        entry.status_flags() & crate::ipc::fd::status_flags::O_APPEND != 0,
         |length| copy_from_user(buf_ptr, length),
     ) {
         Ok(bytes) => SyscallResult::Ok(bytes),
@@ -3927,6 +3928,9 @@ fn do_pwrite64(fd: i32, buf_ptr: u64, count: u64, offset: i64) -> SyscallResult 
 }
 
 /// Write one range without using O_APPEND or changing the description's cursor.
+/// `append` is the description's O_APPEND: only such a description can write
+/// an append-only file (ioctl_iflags(2) FS_APPEND_FL), and a positional write
+/// through it would rewrite stored bytes, so it is refused with EPERM.
 pub(super) fn write_positional_file(
     fs: &dyn crate::fs::vfs::FileSystem,
     node: &crate::fs::vfs::VNode,
@@ -3934,8 +3938,15 @@ pub(super) fn write_positional_file(
     count: usize,
     size_limit: u64,
     unprivileged: bool,
+    append: bool,
     gather: impl FnOnce(usize) -> Result<Vec<u8>, u64>,
 ) -> Result<u64, u64> {
+    let append_only = crate::fs::attrs::inode_flags::APPEND;
+    if append && fs.inode_flags() & append_only != 0
+        && fs.getattr(node.ino).map_err(u64::from)?.flags & append_only != 0
+    {
+        return Err(super::errno::EPERM as u64);
+    }
     let length = match super::resource::write_length(offset, count, size_limit) {
         Ok(length) => length,
         Err(error) => {

@@ -385,7 +385,7 @@ pub struct NodeAttrs {
     pub blocks: u64,
     pub rdev: u64,
     pub times: NodeTimes,
-    /// Inode flags (`attrs::inode_flags`); 0 on a filesystem that keeps none.
+    /// Inode flags (`attrs::inode_flags`); 0 on a filesystem that does not keep them.
     pub flags: u32,
 }
 
@@ -426,8 +426,8 @@ pub struct Remove {
     pub parent: InodeAttrs,
 }
 /// One run of a file's mapping (`FileSystem::map_extents`): its file
-/// offset, its first byte on the filesystem's device, or none while its
-/// data is not yet allocated (FIEMAP_EXTENT_DELALLOC), and its length.
+/// offset, its first byte on the filesystem's device (absent while its
+/// data is not yet allocated, FIEMAP_EXTENT_DELALLOC), and its length.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FileExtent {
     pub logical: u64,
@@ -600,7 +600,8 @@ pub trait FileSystem: core::any::Any + Send + Sync {
     }
     fn setattr(&self, ino: u64, attrs: SetAttr) -> Result<(), Errno>;
     /// The inode flags (`attrs::inode_flags`, ioctl_iflags(2)) this filesystem
-    /// stores. With none, FS_IOC_GETFLAGS and FS_IOC_SETFLAGS are ENOTTY.
+    /// stores. When it stores no flags (0), FS_IOC_GETFLAGS and
+    /// FS_IOC_SETFLAGS are ENOTTY.
     fn inode_flags(&self) -> u32 {
         0
     }

@@ -206,15 +206,60 @@ fn the_stub_refuses_a_journal_it_cannot_replay_and_unknown_incompat_bits() {
     assert_eq!(stub_reads(&malformed).err(), Some(Error::JournalMalformed));
     assert_eq!(Error::JournalMalformed.name(), "journal-malformed");
 
-    // Incompat bit 2 is unknown to both.
+    // Incompat bit 3 is unknown to both.
     let mut unknown = image;
     for block in (16..20).chain(TOTAL as usize - 4..TOTAL as usize) {
         let sb = &mut unknown[block * BLOCK..(block + 1) * BLOCK];
         if &sb[..8] == b"BREENFSS" {
-            sb[80] |= 4;
+            sb[80] |= 8;
             let crc = crc32c::checksum(&sb[12..]);
             sb[8..12].copy_from_slice(&crc.to_le_bytes());
         }
     }
     assert_eq!(stub_reads(&unknown).err(), Some(Error::Incompat));
+}
+
+/// DEV-618 K35 and K46: a staged file put in place by renameat2(2)
+/// RENAME_EXCHANGE, and a file given inode flags (ioctl_iflags(2)), first
+/// only in the journal and then in a checkpoint that sets incompat
+/// INODE_FLAGS. The stub reads what the kernel's read-only mount reads.
+#[test]
+fn the_stub_reads_an_exchanged_name_and_flagged_inodes_as_the_kernel_does() {
+    const IMMUTABLE: u32 = 0x10;
+    let device = checkpoint();
+    let fs = BreenFs::mount_writable(device.clone(), Arc::new(BufferCache::new(NoWait)), 184, 1).unwrap();
+    let staged = fs.lookup(fs.lookup(2, STAGED[0]).unwrap(), STAGED[1]).unwrap();
+    let write = |name: &[u8], bytes: &[u8]| {
+        let ino = fs.create(staged, name, NewNode::Regular { attrs: InodeAttrs::new(0o600, 0, 0) }).unwrap();
+        let node = fs.open(ino).unwrap();
+        let req = WriteReq { at: WriteAt::Offset(0), limit: u64::MAX, clear_setid: false };
+        assert_eq!(fs.write(&node, req, bytes).unwrap().bytes, bytes.len());
+        fs.fsync(&node, false).unwrap();
+        node
+    };
+    // The new receipt is staged aside and exchanged with the old one.
+    let receipt = write(b"committed.new", b"22222222222222222222222222222222\n");
+    fs.rename(staged, b"committed.new", staged, FILES[0], RenameMode::Exchange, RENAME).unwrap();
+    let manifest = write(FILES[1], b"manifest 3\n");
+    fs.set_inode_flags(manifest.ino, 0, IMMUTABLE).unwrap();
+    fs.fsync(&manifest, false).unwrap();
+    fs.fsync(&receipt, false).unwrap();
+    let journalled = device.bytes.lock().unwrap().clone();
+    let expected = vec![Some(b"22222222222222222222222222222222\n".to_vec()), Some(b"manifest 3\n".to_vec()), None,
+        Some(b"stale\n".to_vec())];
+    assert_eq!(kernel_reads(&journalled), expected);
+    assert_eq!(stub_reads(&journalled).map(|(files, _)| files), Ok(expected.clone()));
+
+    // A checkpoint stores the flagged inode and sets incompat INODE_FLAGS.
+    fs.sync().unwrap();
+    fs.sync().unwrap();
+    drop(fs);
+    let checkpointed = device.bytes.lock().unwrap().clone();
+    let incompat = (16..20).map(|block| &checkpointed[block * BLOCK..(block + 1) * BLOCK])
+        .filter(|sb| &sb[..8] == b"BREENFSS")
+        .max_by_key(|sb| u64::from_le_bytes(sb[32..40].try_into().unwrap()))
+        .map(|sb| u64::from_le_bytes(sb[80..88].try_into().unwrap()));
+    assert_eq!(incompat.map(|bits| bits & 4), Some(4), "the checkpoint sets INODE_FLAGS");
+    assert_eq!(kernel_reads(&checkpointed), expected);
+    assert_eq!(stub_reads(&checkpointed).map(|(files, _)| files), Ok(expected));
 }

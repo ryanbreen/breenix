@@ -39,7 +39,7 @@ fn inode_flags_survive_a_remount_and_mark_the_volume() {
     let ino = fs.create(ROOT_DIR, b"kept", NewNode::Regular { attrs: InodeAttrs::new(0o644, 0, 0) }).unwrap();
     assert_eq!(fs.inode_flags(), IMMUTABLE | APPEND | NODUMP);
     assert_eq!(fs.getattr(ino).unwrap().flags, 0);
-    // A stale expectation changes nothing; an unknown flag is refused.
+    // A stale expectation leaves the flags as they were; an unknown flag is refused.
     assert_eq!(fs.set_inode_flags(ino, APPEND, IMMUTABLE), Err(Errno(EAGAIN)));
     assert_eq!(fs.set_inode_flags(ino, 0, 0x100), Err(Errno(EINVAL)));
     assert_eq!(fs.getattr(ino).unwrap().flags, 0);
@@ -67,6 +67,27 @@ fn inode_flags_survive_a_remount_and_mark_the_volume() {
     assert_ne!(fs.inner.state.lock().durable.incompat & format::INCOMPAT_INODE_FLAGS, 0);
 }
 
+/// mmap(2): a shared writable mapping of an append-only file is refused
+/// (EACCES), so both mapping publications report the file's APPEND flag.
+#[test]
+fn mapping_publication_reports_an_append_only_file() {
+    let disk = formatted(0x62);
+    let fs = mount(&disk, 3_618_004);
+    let ino = fs.create(ROOT_DIR, b"log", NewNode::Regular { attrs: InodeAttrs::new(0o644, 0, 0) }).unwrap();
+    let node = fs.open(ino).unwrap();
+    write_at(&fs, &node, 0, &[7; 4096]);
+    fs.set_inode_flags(ino, 0, APPEND).unwrap();
+    fs.sync().unwrap();
+    fs.sync().unwrap();
+    let mut shared = None;
+    fs.mapping_io(&node).unwrap().publish(&mut |append_only| { shared = Some(append_only); Ok(()) }).unwrap();
+    assert_eq!(shared, Some(true), "MappingIo::publish must report APPEND");
+    let mut private = None;
+    let published = fs.try_publish_lazy_private(&node, &mut |append_only| { private = Some(append_only); Ok(()) });
+    assert_eq!(published, Ok(true), "a settled regular file takes the lazy private path");
+    assert_eq!(private, Some(true), "a lazy private publication must report APPEND");
+}
+
 /// The format stores flags at INODE bytes 112..116, refuses flags it does
 /// not define, and a journal INODE record replays a flags change.
 #[test]
@@ -87,10 +108,14 @@ fn the_inode_codec_and_journal_merge_carry_flags() {
     let mut current = before;
     merge_inode(&mut current, &before, &after);
     assert_eq!(current.flags, APPEND, "replay of an INODE record must carry its flags change");
+    // The frozen-generation replay onto N+1 (vfs.rs Change::Inode) too.
+    let mut replayed = before;
+    super::merge_inode(&mut replayed, &before, &after);
+    assert_eq!(replayed.flags, APPEND, "N+1 replay must carry a flags change made while N was frozen");
 }
 
 /// FIEMAP's runs: stored blocks map to device bytes, a dirty page not yet
-/// allocated has none, holes have no run, and the limit bounds the list.
+/// allocated has no device byte, holes have no run, and the limit bounds the list.
 #[test]
 fn map_extents_reports_stored_runs_dirty_pages_and_holes() {
     let disk = formatted(0x62);
@@ -113,7 +138,7 @@ fn map_extents_reports_stored_runs_dirty_pages_and_holes() {
     assert!(runs.iter().all(|run| run.logical + run.length <= 2 * block || run.logical >= 5 * block),
         "a hole has no run: {runs:?}");
 
-    // From inside the hole, only the dirty page; past the end, nothing.
+    // From inside the hole, only the dirty page; past the end, no run.
     assert_eq!(fs.map_extents(&file, 3 * block, usize::MAX).unwrap().1,
         [FileExtent { logical: 5 * block, physical: None, length: block }]);
     assert_eq!(fs.map_extents(&file, 6 * block, usize::MAX).unwrap().1, []);

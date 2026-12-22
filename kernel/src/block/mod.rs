@@ -612,7 +612,7 @@ pub trait BlockDevice: Send + Sync {
 
     /// Tell the device that `count` blocks from `start` hold no data it must
     /// keep (blkdiscard(8)). No Breenix driver sends a discard command yet,
-    /// so the default, and every device's answer, is `Unsupported`.
+    /// so each device answers with this default, `Unsupported`.
     fn discard(&self, start: u64, count: u64) -> Result<(), BlockError> {
         let _ = (start, count);
         Err(BlockError::Unsupported)

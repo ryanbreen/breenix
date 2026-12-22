@@ -231,6 +231,11 @@ writable in v1. To convert one in place, take the image offline and run `breenfs
 checkpoint still survives and the older kernel mounts it writable, recovery erases the journalled slots and loses
 the commits made since conversion.
 
+INODE_FLAGS (incompat bit 2) carries the same hazard. The first checkpoint that stores a flagged inode sets the bit,
+and a kernel that predates it rejects that slot and any later one. If an older slot without the bit survives and the
+older kernel mounts it writable, recovery erases the newer slots and loses the commits made since the first flags
+were set. Keep an older kernel off a volume once its files carry flags.
+
 ## 3. Invariants
 
 The writer keeps these at each commit; `breenfs-check` reports violations by number. Abandoned slots and nodes under a

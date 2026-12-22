@@ -29,8 +29,8 @@ pub fn size(device: &dyn BlockDevice) -> u64 {
 }
 
 /// The device's whole sectors `length` bytes from `offset` cover, as its first
-/// sector and how many: none for a range of no sectors, one that starts or
-/// ends inside a sector, or one past the device's end. blkdiscard(8) has its
+/// sector and how many, refused for an empty range, for one that starts or
+/// ends inside a sector, and for one past the device's end. blkdiscard(8) has its
 /// offset and length aligned to the sector size; BLKPG's start and length are
 /// bytes too.
 pub fn sectors(device: &dyn BlockDevice, offset: u64, length: u64) -> Option<(u64, u64)> {
