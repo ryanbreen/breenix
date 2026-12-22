@@ -350,6 +350,15 @@ pub struct Process {
     /// out-of-memory killer to weigh it. The rows of a thread group hold
     /// one value, and fork copies it.
     pub oom_score_adj: crate::fs::procfs::oom_score_adj::Adj,
+    /// The execution domain, personality(2) (`process::persona`). The rows of
+    /// a thread group hold one value; fork, clone, and spawn copy it, and exec
+    /// keeps it.
+    pub persona: u32,
+    /// The login-session tag (`docs/users/login.md`), 0 without one. Only root
+    /// sets it; fork, clone, and spawn copy it, exec and setsid keep it, and
+    /// the rows of a thread group hold one value. Root can signal each
+    /// process that holds a tag in one call (`syscall::prctl`).
+    pub login_tag: u64,
     /// One row per thread, including CLONE_THREAD. A value of 0 follows nice.
     /// K19 reports this value without weighting block requests yet.
     pub ioprio: u16,
@@ -609,6 +618,8 @@ impl Process {
             cred: super::credentials::ProcessCredentials::try_root()?,
             nice: 0,
             oom_score_adj: crate::fs::procfs::oom_score_adj::Adj { value: 0, floor: 0 },
+            persona: super::persona::PER_LINUX,
+            login_tag: 0,
             ioprio: 0,
             cpu: alloc::sync::Arc::try_new(crate::task::thread::CpuAccount::new(id.as_u64()))?,
             // Default working directory is root
@@ -669,6 +680,11 @@ impl Process {
         let mut child = Self::try_with_fd_table(id, name, entry_point, fd_table)?;
         child.limits = parent.limits.try_inherit()?;
         child.ioprio = parent.ioprio;
+        // Each fork and clone of the parent carries its execution domain and
+        // login-session tag: a session's processes cannot leave the tag by
+        // forking.
+        child.persona = parent.persona;
+        child.login_tag = parent.login_tag;
         child.reaper = parent.reaper.try_fork_child()?;
         child.forked_without_exec = true;
         Ok(child)
@@ -684,7 +700,7 @@ impl Process {
     pub fn set_main_thread(&mut self, mut thread: Thread) {
         thread.resource_limits = Some(self.limits.clone());
         thread.cpu_account = Some(self.cpu.clone());
-        self.signals.thread.usage.niced.store(self.nice > 0,core::sync::atomic::Ordering::Relaxed);
+        self.signals.thread.usage.set_nice(self.nice);
         thread.signals = self.signals.thread.clone();
         thread.signal_timers = Some(self.itimers.clone());
         // Before the thread first runs (E2.8): only its own exec replaces it.
@@ -699,7 +715,7 @@ impl Process {
     pub fn attach_main_thread_unpublished(&mut self, mut thread: Thread) {
         thread.resource_limits = Some(self.limits.clone());
         thread.cpu_account = Some(self.cpu.clone());
-        self.signals.thread.usage.niced.store(self.nice > 0,core::sync::atomic::Ordering::Relaxed);
+        self.signals.thread.usage.set_nice(self.nice);
         thread.signals = self.signals.thread.clone();
         thread.signal_timers = Some(self.itimers.clone());
         // Before the thread first runs (E2.8): only its own exec replaces it.

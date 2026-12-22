@@ -28,6 +28,7 @@ mod suite_net_config;
 mod suite_net_needs;
 mod suite_net_raw;
 mod suite_proc_needs;
+mod suite_sched_needs;
 mod suite_report_needs;
 mod suite_devtime_needs;
 mod suite_proc_devices;
@@ -128,6 +129,13 @@ static SUITE: Suite = suite(
             case("acct", "acct writes one version 3 record for each process that ends while it is on, naming a session leader's terminal, and only root may turn it on or off", suite_proc_needs::acct_records),
             case("ctrl-alt-del", "reboot CAD_ON and CAD_OFF and /proc/sys/kernel/ctrl-alt-del set one switch only root may change", suite_proc_needs::ctrl_alt_del),
             case("oom-score-adj", "/proc/<pid>/oom_score_adj reads and writes -1000 to 1000, is inherited by fork, and keeps a user above the floor root set (EACCES)", suite_proc_needs::oom_score_adj),
+            case("personality", "personality sets PER_LINUX with the flags it honours and refuses the rest (EINVAL), and fork, exec, uname, and /proc/<pid>/personality follow it", suite_sched_needs::personality_case),
+            case("sched-attr", "sched_setattr and sched_getattr agree on the 48- and 56-byte layouts, refuse a short or nonzero-tailed struct (EINVAL, E2BIG), and keep a user from lowering its nice value (EPERM)", suite_sched_needs::sched_attr),
+            case("sched-clamp", "Utilization clamps are refused (EOPNOTSUPP) and change nothing", suite_sched_needs::sched_clamp),
+            case("sched-nice", "A nice 19 process set through sched_setattr gets under a quarter of a CPU it shares with a nice 0 one", suite_sched_needs::sched_nice),
+            case("sched-core", "PR_SCHED_CORE is not supported (EINVAL)", suite_sched_needs::sched_core),
+            case("login-tag", "Root sets the login-session tag, fork, spawn, exec, setsid, and a change of user keep it, and a user may not set or signal by it (EPERM)", suite_sched_needs::login_tag),
+            case("login-tag-chain", "One SIGKILL by login-session tag ends a fork chain racing to outrun it", suite_sched_needs::login_tag_chain),
             case("sysfs-cpu", "/sys is sysfs; its CPU lists agree with /proc/stat, and a write to cpuN/online fails (EOPNOTSUPP)", suite_report_needs::sysfs_cpu),
             case("sysfs-memory", "Each memory block's sysfs directory reports it online and not removable, the blocks cover MemTotal, and a write to state fails (EOPNOTSUPP)", suite_report_needs::sysfs_memory),
             case("hugepages", "meminfo, status, and sysfs report an empty huge-page pool; growing it fails (EOPNOTSUPP), MAP_HUGETLB and SHM_HUGETLB fail (ENOMEM for root, EPERM for a user), and MAP_HUGETLB on a bad descriptor fails (EBADF)", suite_report_needs::hugepages),

@@ -1,8 +1,8 @@
 //! getpriority and setpriority: nice values by process, process group or user.
 //!
 //! A nice value is stored per process, inherited across fork and kept across
-//! exec. The scheduler does not weigh it yet: every runnable thread gets the
-//! same share of the processor whatever its nice value.
+//! exec. It sets the quantum a CPU gives a SCHED_OTHER or SCHED_BATCH thread,
+//! and so its share of a processor it shares (`task::nice_quantum`).
 
 use super::errno::{EACCES, EINVAL, EPERM, ESRCH};
 use super::SyscallResult;
@@ -113,7 +113,8 @@ pub fn sys_setpriority(which: u64, who: u64, nice: u64) -> SyscallResult {
                 outcome = Err(EACCES as u64);
             } else {
                 process.nice = nice;
-                process.signals.thread.usage.niced.store(nice > 0,core::sync::atomic::Ordering::Relaxed);
+                process.signals.thread.usage.set_nice(nice);
+                crate::task::scheduler::note_nice(nice);
                 if outcome == Err(ESRCH as u64) {
                     outcome = Ok(0);
                 }

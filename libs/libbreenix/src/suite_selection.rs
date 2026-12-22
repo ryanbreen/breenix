@@ -67,6 +67,12 @@ pub(crate) fn named(suite: &str, only: Option<&str>) -> Option<&'static [&'stati
             "proc-dev/oom-score-adj",
         ]);
     }
+    if suite == "users" && only == Some("sched-needs") {
+        return Some(&[
+            "proc-dev/personality", "proc-dev/sched-attr", "proc-dev/sched-clamp", "proc-dev/sched-nice",
+            "proc-dev/sched-core", "proc-dev/login-tag", "proc-dev/login-tag-chain",
+        ]);
+    }
     if suite == "users" && only == Some("report-needs") {
         return Some(&["proc-dev/sysfs-cpu", "proc-dev/sysfs-memory", "proc-dev/hugepages", "proc-dev/no-proc-profile"]);
     }
