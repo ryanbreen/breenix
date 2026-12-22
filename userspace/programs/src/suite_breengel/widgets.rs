@@ -1139,7 +1139,9 @@ fn test_menus() -> Vec<Menu> {
     ]
 }
 
-/// A menu bar at (10, 5), 300 wide, with File open; the File title is (10, 5, 43, 22).
+/// A menu bar at (10, 5), 300 wide, with File open. Under the fixture look the bar is 36 tall
+/// (rows 1.9 lines of 19), the File title is (13, 5, 47, 36), and File's panel is
+/// (13, 44, 206, 160): 4 above its first row, rows of 36, an 8-unit separator, and 4 below.
 fn open_menu() -> (MenuBar, Theme) {
     let theme = Theme::fixture();
     let mut m = MenuBar::new(Rect::new(10, 5, 300, 22), test_menus());
@@ -1158,19 +1160,23 @@ fn widgets_menubar_open() -> CaseResult {
         "14.3",
         "a press and release on the File title left its menu closed",
     )?;
-    let mut g = ui_frame(330, 140);
+    let mut g = ui_frame(330, 220);
     g.reset(PAPER);
     m.draw(&mut g.fb(), &theme);
     snapshot(&g)?;
-    let width=18+24+sans_width(b"Save As")+24+sans_width(b"Ctrl+Shift+S")+8;
-    let (dx,dy,dw,dh)=(10usize,27usize,width as usize,97usize);
+    // Each side pads the labels and shortcuts by 10; the panel stands 3 below the bar on a
+    // 3-unit rim of the look's shadow, a hairline (2) lower than its sides.
+    let width=10+sans_width(b"Save As")+20+sans_width(b"Ctrl+Shift+S")+10;
+    let (dx,dy,dw,dh)=(13usize,44usize,width as usize,160usize);
     for (x, y, want, what) in [
         (dx, dy + 30, theme.border, "its left border"),
         (dx + dw - 1, dy + 30, theme.border, "its right border"),
         (dx, dy + dh - 1, theme.border, "its bottom border"),
-        (dx + dw, dy + 30, PAPER, "the pixel right of it"),
-        (dx + 2, dy + dh - 3, theme.widget_bg, "its fill"),
-        (dx + 2, dy + dh, PAPER, "the pixel below it"),
+        (dx + dw, dy + 30, theme.group.shadow, "its shadow right of it"),
+        (dx + dw + 3, dy + 30, PAPER, "the pixel right of its shadow"),
+        (dx + 2, dy + dh - 3, theme.group.back, "its fill"),
+        (dx + 2, dy + dh + 4, theme.group.shadow, "its shadow below it"),
+        (dx + 2, dy + dh + 5, PAPER, "the pixel below its shadow"),
     ] {
         ensure(
             g.color(x*scale, y*scale) == want,
@@ -1182,19 +1188,20 @@ fn widgets_menubar_open() -> CaseResult {
             ),
         )?;
     }
+    // The first row is (13, 48, 206, 36); its label starts 10 in, its 16-unit em centred.
     let mut want = Guarded::bgrx(sans_width(b"New") as usize*scale, 16*scale);
-    want.reset(theme.widget_bg);
+    want.reset(theme.group.back);
     sans_draw(&mut want.fb(),b"New",0,0,theme.text_primary);
     for y in 0..16*scale {
         for x in 0..want.width {
-            let got = g.color((dx + 18)*scale + x, (dy + 3)*scale + y);
+            let got = g.color((dx + 10)*scale + x, (dy + 14)*scale + y);
             ensure(
                 got == want.color(x, y),
                 "14.3",
                 format!(
                     "the first item's label pixel ({},{}) is {}, the contract gives {}",
-                    dx + 18 + x,
-                    dy + 3 + y,
+                    dx + 10 + x,
+                    dy + 14 + y,
                     hex(got),
                     hex(want.color(x, y))
                 ),
@@ -1257,32 +1264,32 @@ fn widgets_menu_keys() -> CaseResult {
 fn widgets_menu_disabled() -> CaseResult {
     let scale=ui_scale();
     let (mut m, theme) = open_menu();
-    // Save, the disabled second item, is the row at y = 27 + 22 .. 27 + 44.
+    // Save, the disabled second item, is the row (13, 84, 206, 36); its label is at (23, 94).
     let mut got = Vec::new();
-    for i in [hover(40, 60), press(40, 60), release(40, 60)] {
+    for i in [hover(40, 100), press(40, 100), release(40, 100)] {
         let e = pointer_event("menu", i, |i| m.update(i, &theme));
         if e != MenuEvent::None {
             got.push(e);
         }
     }
     ensure(got.is_empty(), "14.3", format!("clicking the disabled item reported {got:?}; the contract does not let a disabled item be chosen"))?;
-    let mut g = ui_frame(330, 140);
+    let mut g = ui_frame(330, 220);
     g.reset(PAPER);
     m.draw(&mut g.fb(), &theme);
     snapshot(&g)?;
     let mut want = Guarded::bgrx(sans_width(b"Save") as usize*scale, 16*scale);
-    want.reset(theme.widget_bg);
+    want.reset(theme.group.back);
     sans_draw(&mut want.fb(),b"Save",0,0,theme.text_secondary);
     for y in 0..16*scale {
         for x in 0..want.width {
-            let got = g.color(28*scale + x, (27 + 22 + 3)*scale + y);
+            let got = g.color(23*scale + x, 94*scale + y);
             ensure(
                 got == want.color(x, y),
                 "14.3",
                 format!(
                     "the disabled label's pixel ({},{}) is {}, the contract dims it to {}",
-                    28 + x,
-                    52 + y,
+                    23 + x,
+                    94 + y,
                     hex(got),
                     hex(want.color(x, y))
                 ),

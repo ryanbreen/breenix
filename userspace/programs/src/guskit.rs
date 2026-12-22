@@ -1,6 +1,6 @@
 //! Gus Kit drawing window.
 use breengel::{Color, Event, Handled, Surface, Window};
-use libbui::{InputState, Rect, Theme, shortcut::Shortcut, widget::menu_bar::{Menu, MenuBar, MenuEvent, MenuItem, MENU_BAR_HEIGHT}};
+use libbui::{InputState, Rect, Theme, shortcut::Shortcut, widget::menu_bar::{Menu, MenuBar, MenuEvent, MenuItem}};
 use libgfx;
 use libgfx::{bitmap_font, shapes, ttf_font::{self, CachedFont}, surface::Rect as Clip};
 use libbui::widget::{file_browser::Held, file_picker::{FileKind, FilePicker, PickerEvent}};
@@ -446,7 +446,7 @@ impl App {
     }
 }
 fn menu() -> MenuBar {
-    let mut menu = MenuBar::new(Rect::new(0, 0, 800, MENU_BAR_HEIGHT), vec![
+    let mut menu = MenuBar::new(Rect::new(0, 0, 800, 0), vec![
         Menu { label: b"File", items: vec![MenuItem::new(b"New", NEW, Shortcut::cmd(b'N')), MenuItem::new(b"Open", OPEN, Shortcut::cmd(b'O')), MenuItem::new(b"Save", SAVE, Shortcut::cmd(b'S')), MenuItem::new(b"Save As", SAVE_AS, Shortcut::cmd_shift(b'S')), MenuItem::new(b"Quit", QUIT, Shortcut::cmd(b'Q'))] },
         Menu { label: b"Session", items: vec![MenuItem::new(b"Host Session...", HOST_SESSION, Shortcut::NONE), MenuItem::new(b"Join Session...", JOIN_SESSION, Shortcut::NONE)] },
         Menu { label: b"Edit", items: vec![MenuItem::disabled(b"Undo", UNDO, Shortcut::cmd(b'Z')), MenuItem::disabled(b"Redo", REDO, Shortcut::cmd_shift(b'Z'))] },
@@ -544,6 +544,8 @@ fn handle(app: &mut App, menu: &mut MenuBar, delivered: &breengel::Delivered) ->
                 let event = picker.key(&input);
                 app.picker_event(event);
             }
+            // An open menu takes the keys, so Escape closes it before it closes the colour picker.
+            else if menu.is_open() { if let MenuEvent::Activated(action) = delivered.event.key_input().map_or(MenuEvent::None, |input| menu.key(&input)) { app.action(action); } }
             else if app.color_open && keycode == 1 { app.color_open = false; }
             else if let Some(action) = delivered.event.key_input().and_then(|input| menu.match_key(&input)) { app.action(action); }
             else if !modifiers.ctrl && !modifiers.alt && !modifiers.logo { match ascii.to_ascii_lowercase() { b'p' => app.tool=0, b'b' => app.tool=1, b'l' => app.tool=2, b'r' => app.tool=3, b'c' => app.tool=4, b'f' => app.tool=5, b'e' => app.tool=6, b'1'..=b'3' => app.size=(ascii-b'1') as usize, _ => {} } }
@@ -709,10 +711,12 @@ fn main() {
         // The menu bar, and the rule under it, span the window.
         let width = app.window.0 as i32 / app.layout.scale;
         if width != menu_width {
-            menu.set_rect(Rect::new(0, 0, width, MENU_BAR_HEIGHT));
+            menu.set_rect(Rect::new(0, 0, width, menu.height()));
             menu.layout(Theme::active());
             menu_width = width;
         }
+        // Its menus stay inside the client however the window is sized.
+        menu.set_area(Rect::new(0, 0, width, app.window.1 as i32 / app.layout.scale));
         if app.poll_file_io() { invalidate(&mut app, &mut redraw, None); }
         if app.poll_picker() { invalidate(&mut app, &mut redraw, None); }
         if app.settle_question() { invalidate(&mut app, &mut redraw, None); }
@@ -1335,6 +1339,29 @@ mod tests {
         assert!(!dir.join("bad.txt").exists() && !dir.join("sub/bad.txt").exists());
         assert_eq!(app.file.as_ref(), Some(&saved));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Escape closes an open menu first, even with the colour picker open beside it.
+    #[test]
+    fn escape_closes_the_open_menu_before_the_colour_picker() {
+        let mut app = canvas_area_app(2);
+        app.color_open = true;
+        let mut menu = menu();
+        let s = app.layout.scale;
+        let session = libbui::widget::Widget::tree_nodes(&menu, "m", None, Rect::new(0, 0, 4096, 4096), Theme::active())
+            .into_iter().find(|n| n.key == "m/1").unwrap().bounds;
+        let (x, y) = ((session[0] + session[2] / 2) as i32 * s, (session[1] + session[3] / 2) as i32 * s);
+        for pressed in [true, false] {
+            handle(&mut app, &mut menu, &Delivered { serial:1, time_ns:1, clicks:1,
+                event: Event::MouseButton { button: breengel::buttons::LEFT, pressed, x, y } });
+        }
+        assert!(menu.is_open(), "a click on Session opens it");
+        let escape = Delivered { serial:2, time_ns:2, clicks:0,
+            event: Event::KeyPress { keycode:1, ascii:0, text:"\u{1b}".into(), modifiers:Modifiers::default(), repeat:false } };
+        handle(&mut app, &mut menu, &escape);
+        assert!(!menu.is_open() && app.color_open, "the first Escape closes the menu only");
+        handle(&mut app, &mut menu, &escape);
+        assert!(!app.color_open, "the next Escape closes the colour picker");
     }
 
     #[test]
