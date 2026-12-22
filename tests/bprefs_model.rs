@@ -7,6 +7,8 @@
 mod about;
 #[path = "../userspace/programs/src/bprefs/app.rs"]
 mod app;
+#[path = "../userspace/programs/src/bprefs/datetime.rs"]
+mod datetime;
 #[path = "../userspace/programs/src/bprefs/hits.rs"]
 mod hits;
 #[path = "../userspace/programs/src/bprefs/layout.rs"]
@@ -15,16 +17,20 @@ mod layout;
 mod netconf;
 #[path = "../userspace/programs/src/bprefs/network.rs"]
 mod network;
+#[path = "../userspace/programs/src/network_time.rs"]
+mod network_time;
 #[path = "../userspace/programs/src/bprefs_helper/rules.rs"]
 mod rules;
 #[path = "../userspace/programs/src/secret_field.rs"]
 mod secret_field;
 #[path = "../userspace/programs/src/bprefs/secret_dialog.rs"]
 mod secret_dialog;
+#[path = "../userspace/programs/src/bprefs_helper/timeconf.rs"]
+mod timeconf;
 #[path = "../userspace/programs/src/bprefs_helper/wire.rs"]
 mod wire;
 
-use app::{App, Button, Focus, Key, Loaded, NetBlock, Pane, Users, NET_BUTTONS, PANES};
+use app::{App, Button, Focus, Key, Loaded, NetBlock, Pane, Users, NET_BUTTONS, PANES, TIME_BUTTONS};
 use hits::{Hit, Hits, Target};
 use layout::Frame;
 use libbui::Theme;
@@ -142,6 +148,11 @@ fn the_panes_fit_the_window_under_the_three_looks() {
         for (what, a) in [("interfaces", network.interfaces), ("actions", network.actions), ("settings", network.settings)] {
             inside(a, what);
         }
+        let datetime = layout::datetime(&t, f);
+        for (what, a) in [("clock", datetime.clock), ("network time", datetime.network), ("time hint", datetime.hint)] {
+            inside(a, what);
+        }
+        assert!(datetime.network_caption[1] >= layout::bottom(datetime.clock) && datetime.hint[1] >= layout::bottom(datetime.network), "{name}: date and time cards overlap");
         let last = layout::pane_row(&t, PANES.len() - 1);
         assert!(last[0] + last[2] <= layout::sidebar(&t, f)[2] && layout::bottom(last) <= layout::WINDOW[1], "{name}: pane list");
     }
@@ -176,7 +187,7 @@ fn each_control_in_sight(t: &Theme, size: [i32; 2], app: &mut App, (lo, hi): (i3
 
 /// Ruling DEV-635(2)(c): a client 600 pixels high at 2x is 300 logical units. Under the three
 /// looks, at the opening width and a narrower one, each control Tab reaches in the Users pane
-/// (as an administrator and as root), the Network pane, and the Add User sheet has its top
+/// (as an administrator and as root), the Network pane, the Date & Time pane, and the Add User sheet has its top
 /// and bottom in sight when it has the focus: the layout follows the client, and the column
 /// or the sheet scrolls to the focus.
 #[test]
@@ -203,6 +214,10 @@ fn every_control_is_in_sight_when_focused_in_a_short_window() {
             }
             let mut net = net_app(0, ["eth0", "eth1", "eth2", "eth3"].map(iface).to_vec());
             each_control_in_sight(&t, size, &mut net, (0, floor), &format!("{name} {width} network"));
+            for (uid, on) in [(0, false), (1000, true)] {
+                let mut time = time_app(uid, on);
+                each_control_in_sight(&t, size, &mut time, (0, floor), &format!("{name} {width} date and time as {uid}"));
+            }
             let mut sheet = users_app(1000);
             sheet.activate(Focus::Button(Button::AddUser));
             assert_eq!(sheet.sheet.as_ref().map(|s| (s.fields.len(), s.admin.is_some())), Some((5, true)));
@@ -528,4 +543,134 @@ fn root_applies_dhcp_dns_and_a_host_name_without_a_password() {
     app.started();
     app.finished(Ok(()));
     assert_eq!(app.status, "Host name set to new-box");
+}
+
+fn time_app(uid: u32, network_time: bool) -> App {
+    let mut app = app(uid, GROUP_ONE_ADMIN);
+    app.choose_pane(Pane::DateTime);
+    let dt = datetime::DateTime {
+        clock: "2026-12-22 10:00:00 UTC +0000".into(),
+        zone: datetime::Zone::Utc,
+        network_time,
+        servers: vec!["10.0.2.2".into(), "time.example".into()],
+        service: Some(datetime::Service { state: "running".into(), pid: 25, starts: 1 }),
+        sync: None,
+        now_ms: 0,
+    };
+    app.replace_datetime(Loaded::Ready(dt));
+    app
+}
+
+#[test]
+fn a_standard_user_is_offered_no_date_or_time_change() {
+    let app = time_app(2001, false);
+    for button in TIME_BUTTONS {
+        let why = app.time_disabled(button).expect("disabled");
+        assert_eq!(why, Refusal::NotAdmin, "{button:?}");
+        assert_eq!(why.time_message(), "only administrators can change the date and time");
+    }
+    assert_eq!(app.chain(), [Focus::Panes]);
+}
+
+#[test]
+fn a_manual_time_is_offered_only_while_network_time_is_off() {
+    let on = time_app(1000, true);
+    assert_eq!(on.time_disabled(Button::SetTime), Some(Refusal::NetworkTimeOn));
+    assert_eq!(on.chain(), [Focus::Panes, Focus::Button(Button::SetZone), Focus::Button(Button::NetworkTime)]);
+    let off = time_app(1000, false);
+    assert_eq!(off.time_disabled(Button::SetTime), None);
+    assert_eq!(off.chain(), [Focus::Panes, Focus::Button(Button::SetZone), Focus::Button(Button::NetworkTime), Focus::Button(Button::SetTime)]);
+    let mut failed = time_app(1000, false);
+    failed.replace_datetime(Loaded::Failed("/bin/date: gone".into()));
+    assert_eq!(failed.chain(), [Focus::Panes, Focus::Retry]);
+}
+
+#[test]
+fn network_time_sheets_turn_it_off_or_on_with_the_listed_servers() {
+    let mut app = time_app(1000, true);
+    app.focus = Focus::Button(Button::NetworkTime);
+    app.key(Key::Enter);
+    let sheet = app.sheet.as_ref().unwrap();
+    assert_eq!((sheet.title.as_str(), sheet.kind.key()), ("Turn Off Network Time", "network-time"));
+    assert_eq!(sheet.fields.iter().map(|f| f.key).collect::<Vec<_>>(), ["your-password"]);
+    app.focus = Focus::Field(0);
+    app.text("mine-pw");
+    app.key(Key::Enter);
+    let run = app.run().expect("request");
+    assert_eq!((run.op, run.fields), (Op::NetworkTime, vec![b"mine-pw" as &[u8], b"off", b""]));
+    app.started();
+    app.finished(Ok(()));
+    assert_eq!(app.status, "Network time is off");
+
+    // Turning it on offers the servers the site file lists, to keep or change.
+    let mut app = time_app(1000, false);
+    app.focus = Focus::Button(Button::NetworkTime);
+    app.key(Key::Enter);
+    let sheet = app.sheet.as_ref().unwrap();
+    assert_eq!(sheet.title, "Turn On Network Time");
+    assert_eq!(sheet.fields[0].bytes(), b"10.0.2.2 time.example");
+    app.focus = Focus::Field(0);
+    app.text(" bad_name");
+    app.focus = Focus::Field(1);
+    app.text("mine-pw");
+    app.key(Key::Enter);
+    let sheet = app.sheet.as_ref().unwrap();
+    assert_eq!(sheet.error.as_deref(), Some("A time server is a host name or an IPv4 address."));
+    assert!(sheet.fields[1].bytes().is_empty() && !app.submit, "the password is wiped and nothing runs");
+    app.focus = Focus::Field(0);
+    for _ in 0.." bad_name".len() {
+        app.key(Key::Backspace);
+    }
+    app.text(" 192.0.2.123");
+    app.focus = Focus::Field(1);
+    app.text("mine-pw");
+    app.key(Key::Enter);
+    let run = app.run().expect("request");
+    assert_eq!((run.op, run.fields), (Op::NetworkTime, vec![b"mine-pw" as &[u8], b"on", b"10.0.2.2 time.example 192.0.2.123"]));
+    app.started();
+    app.finished(Ok(()));
+    assert_eq!(app.status, "Network time is on");
+}
+
+#[test]
+fn root_sets_a_zone_and_a_time_without_a_password() {
+    let mut app = time_app(0, false);
+    app.focus = Focus::Button(Button::SetZone);
+    app.key(Key::Enter);
+    assert_eq!(app.sheet.as_ref().unwrap().fields.iter().map(|f| f.key).collect::<Vec<_>>(), ["zone"]);
+    app.focus = Focus::Field(0);
+    app.text("../etc/shadow");
+    app.key(Key::Enter);
+    assert_eq!(app.sheet.as_ref().unwrap().error.as_deref(), Some("A time zone is a name under /usr/share/zoneinfo, such as Europe/Paris, or UTC."));
+    app.focus = Focus::Field(0);
+    for _ in 0.."../etc/shadow".len() {
+        app.key(Key::Backspace);
+    }
+    app.text("Europe/Paris");
+    app.key(Key::Enter);
+    let run = app.run().expect("request");
+    assert_eq!((run.op, run.fields), (Op::Zone, vec![b"" as &[u8], b"Europe/Paris"]));
+    app.started();
+    app.finished(Ok(()));
+    assert_eq!(app.status, "Time zone set to Europe/Paris");
+
+    app.focus = Focus::Button(Button::SetTime);
+    app.key(Key::Enter);
+    // The real-time clock keeps its own time, so the sheet says how long a manual time lasts.
+    assert!(app.sheet.as_ref().unwrap().message.ends_with(app::MANUAL_TIME_LASTS));
+    app.focus = Focus::Field(0);
+    app.text("2031-02-29 07:08");
+    app.key(Key::Enter);
+    assert_eq!(app.sheet.as_ref().unwrap().error.as_deref(), Some("Enter the date and time as YYYY-MM-DD HH:MM:SS, in the years 2000 to 2099."));
+    app.focus = Focus::Field(0);
+    for _ in 0.."2031-02-29 07:08".len() {
+        app.key(Key::Backspace);
+    }
+    app.text("2031-03-01 07:08:09");
+    app.key(Key::Enter);
+    let run = app.run().expect("request");
+    assert_eq!((run.op, run.fields), (Op::Time, vec![b"" as &[u8], b"2031-03-01 07:08:09"]));
+    app.started();
+    app.finished(Ok(()));
+    assert_eq!(app.status, "Date and time set");
 }

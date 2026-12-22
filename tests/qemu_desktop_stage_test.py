@@ -22,7 +22,7 @@ class DesktopStageTest(unittest.TestCase):
         debugfs, = metal_root.require_e2fsprogs('debugfs')
         site = {key: 'fixture' for key in vm_site.REQUIRED}
         site['SNTP_SERVERS'] = 'clock.example 192.0.2.1'
-        for case in (None, 'guskit', 'guskit/smb-save-open', 'bterm/launch'):
+        for case in (None, 'guskit', 'guskit/smb-save-open', 'preferences/manual-time', 'bterm/launch'):
             with self.subTest(case=case), metal_smb_test.SmbStagingTest().gui_root() as (base, _, config):
                 site.update(config, SMB_TEST_INSTANCE='fixture-instance')
                 original = hashlib.sha256(base.read_bytes()).digest()
@@ -56,7 +56,9 @@ class DesktopStageTest(unittest.TestCase):
                         self.assertEqual(metadata(qemu), metadata(metal))
                 for path in ('/etc/breenix/smb-test.cred', '/etc/breenix/smb-test-server',
                              '/etc/shares', '/mnt/guskit-rw', '/mnt/guskit-ro'):
-                    if case and case.startswith('bterm/'):
+                    if case and case.split('/')[0] in ('bterm', 'preferences'):
+                        # Only Gus Kit's selection takes the SMB shares, on both targets.
+                        self.assertIn(b'File not found', read(metal, 'stat ' + path).stderr)
                         self.assertIn(b'File not found', read(qemu, 'stat ' + path).stderr)
                     else:
                         qstat = read(qemu, 'stat ' + path).stdout.decode()

@@ -21,6 +21,8 @@ mod guskit_collab;
 mod desktop;
 #[path = "guiapps_suite/preferences.rs"]
 mod preferences;
+#[path = "network_time.rs"]
+mod network_time;
 use breenix_suite::suite::{case, category, suite, Suite};
 
 static SUITE: Suite = suite("gui-apps", "GUI applications", &[
@@ -128,6 +130,11 @@ static SUITE: Suite = suite("gui-apps", "GUI applications", &[
         case("network-pane", "Network shows the interface's address, the boot's configuration from /proc/net/pnp, and the DHCP client's state", preferences::network_pane).session(libuitest::supervisor::serve),
         case("network-settings", "A static address and host name apply and come back from the boot step; Use DHCP renews or is refused whole", preferences::network_settings).session(libuitest::supervisor::serve),
         case("network-refused", "A standard user's network change and malformed values are refused before any change", preferences::network_refused).session(libuitest::supervisor::serve),
+        case("datetime-pane", "Date & Time shows the clock, the zone, the network time setting, and the time client's service", preferences::datetime_pane).session(libuitest::supervisor::serve),
+        case("datetime-zone", "A zone change shows in date, UTC removes the zone link, and a missing or foreign zone is refused", preferences::datetime_zone).session(libuitest::supervisor::serve),
+        case("network-time", "Turning network time off stops the time client, which then declines to run; turning it on starts it with the listed servers", preferences::network_time).session(libuitest::supervisor::serve),
+        case("manual-time", "A manual time is refused while network time is on and applies when it is off", preferences::manual_time).session(libuitest::supervisor::serve),
+        case("datetime-refused", "A standard user's date and time change and malformed values are refused before any change", preferences::datetime_refused).session(libuitest::supervisor::serve),
     ]),
 ]).gui().defer_display();
 

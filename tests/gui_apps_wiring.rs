@@ -3,9 +3,10 @@ fn gui_apps_cases_have_sessions_and_no_placeholder() {
     let source = include_str!("../userspace/programs/src/suite_gui_apps.rs");
     let cases: Vec<_> = source.lines().filter(|line| line.trim_start().starts_with("case(")).collect();
     // #2880 corrected the base to 55; collaboration includes the session dialog.
-    // Preferences adds 7 cases (#4367) and its Network pane 3 more; init-desktop moved to
-    // window-manager's session category when init desktop came to start bdm's login screen.
-    assert_eq!(cases.len(), 83);
+    // Preferences adds 7 cases (#4367), its Network pane 3 more, and its Date & Time pane 5;
+    // init-desktop moved to window-manager's session category when init desktop came to start
+    // bdm's login screen.
+    assert_eq!(cases.len(), 88);
     for case in cases {
         assert!(case.contains(".session(libuitest::supervisor::serve)"), "missing session: {case}");
         assert!(!case.contains("pending::"), "placeholder: {case}");

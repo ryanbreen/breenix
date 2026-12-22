@@ -48,6 +48,11 @@ impl Field {
     pub fn secret(key: &'static str, label: &'static str) -> Self {
         Self { key, label, input: Input::Secret(SecretField::new()) }
     }
+    /// The field with `text` already in it, as a setting's current value.
+    pub fn filled(mut self, text: &str) -> Self {
+        self.push_str(text);
+        self
+    }
     pub fn push_str(&mut self, text: &str) {
         match &mut self.input {
             Input::Text(field) => field.push_str(text),

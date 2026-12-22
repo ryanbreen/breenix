@@ -49,14 +49,19 @@ class DesktopSuiteLaunch(unittest.TestCase):
             self.assertEqual(runner.boot(args), 0)
             self.assertTrue(remote.called)
 
-    def test_staging_selects_init_desktop_only_for_guskit(self):
+    def test_staging_selects_init_desktop_only_for_guskit_and_preferences(self):
+        # Gus Kit needs init's shares; Preferences' time cases stop and restart init's time service.
         fixture = metal_smb_test.SmbStagingTest()
-        for case in (None, 'guskit', 'guskit/smb-save-open', 'bterm'):
+        for case in (None, 'guskit', 'guskit/smb-save-open', 'preferences', 'preferences/network-time', 'bterm'):
             with self.subTest(case=case), fixture.gui_root() as (image, read, config):
                 import metal_root
                 metal_root.stage_root(image, 'suite', 'gui-apps', {}, smb_config=config, case=case)
                 content = read('cat /etc/breenix/desktop-suite').stdout
                 self.assertEqual(content, b'gui-apps\n' if case != 'bterm' else b'')
+                if case and case.startswith('preferences'):
+                    # Preferences takes init's services, not the SMB shares.
+                    for path in ('/etc/breenix/smb-test.cred', '/etc/shares', '/mnt/guskit-rw'):
+                        self.assertIn(b'File not found', read('stat ' + path).stderr, path)
                 if case != 'bterm':
                     metal_root.stage_root(image, 'suite', 'gui-apps', {}, smb_config=config, case='bterm')
                     self.assertEqual(read('cat /etc/breenix/desktop-suite').stdout, b'')

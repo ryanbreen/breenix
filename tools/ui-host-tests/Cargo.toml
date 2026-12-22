@@ -73,6 +73,10 @@ name = "bprefs_netconf"
 path = "../../tests/bprefs_netconf.rs"
 
 [[test]]
+name = "bprefs_timeconf"
+path = "../../tests/bprefs_timeconf.rs"
+
+[[test]]
 name = "desktop_session"
 path = "../../tests/desktop_session.rs"
 

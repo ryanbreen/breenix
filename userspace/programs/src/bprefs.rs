@@ -4,7 +4,7 @@
 //! a change, and a change that needs root goes through bprefs-helper with
 //! the user's own password.
 //!
-//!   bprefs [--pane about|users|network]
+//!   bprefs [--pane about|users|network|datetime]
 //!
 //! Keys: Tab and Shift+Tab move the focus, Up and Down choose a pane, an
 //! account, or an interface, Enter presses the focused button or applies a
@@ -13,6 +13,8 @@
 mod about;
 #[path = "bprefs/app.rs"]
 mod app;
+#[path = "bprefs/datetime.rs"]
+mod datetime;
 #[path = "bprefs/helper_client.rs"]
 mod helper_client;
 #[path = "bprefs/hits.rs"]
@@ -23,16 +25,19 @@ mod layout;
 mod netconf;
 #[path = "bprefs/network.rs"]
 mod network;
+mod network_time;
 #[path = "bprefs_helper/rules.rs"]
 mod rules;
 #[path = "secret_field.rs"]
 mod secret_field;
 #[path = "bprefs/secret_dialog.rs"]
 mod secret_dialog;
+#[path = "bprefs_helper/timeconf.rs"]
+mod timeconf;
 #[path = "bprefs_helper/wire.rs"]
 mod wire;
 
-use app::{App, Button, Focus, Key, Loaded, Pane, UserRow, Users, BUTTONS, NET_BUTTONS, PANES};
+use app::{App, Button, Focus, Key, Loaded, Pane, UserRow, Users, BUTTONS, MANUAL_TIME_LASTS, NET_BUTTONS, PANES, TIME_BUTTONS};
 use breengel::tree::{Flag, Node, Role, Tree};
 use breengel::{CachedFont, Event, Handled, Window};
 use hits::{Hit, Hits, Target};
@@ -56,6 +61,8 @@ const MODIFIER_KEYS: [u32; 8] = [29, 42, 54, 56, 97, 100, 125, 126];
 
 /// How often the network pane reads again while the DHCP client works.
 const NETWORK_FOLLOW: std::time::Duration = std::time::Duration::from_secs(1);
+/// How often the date and time pane reads again, so its clock keeps time.
+const CLOCK_FOLLOW: std::time::Duration = std::time::Duration::from_secs(1);
 
 fn display_mode() -> Result<(u32, u32, u32), String> {
     libbreenix::gpu::current_mode().map(|m| (m.width, m.height, m.scale)).map_err(|e| format!("display mode: {e}"))
@@ -77,6 +84,17 @@ fn load(uid: u32) -> (Loaded<about::About>, Loaded<Users>) {
 fn load_network() -> Loaded<network::Network> {
     match network::read() {
         Ok(network) => Loaded::Ready(network),
+        Err(e) => Loaded::Failed(e),
+    }
+}
+
+fn load_datetime() -> Loaded<datetime::DateTime> {
+    let now_ms = match libbreenix::time::now_monotonic() {
+        Ok(now) => (now.as_nanos() / 1_000_000) as u64,
+        Err(e) => return Loaded::Failed(format!("monotonic clock: {e:?}")),
+    };
+    match datetime::read(now_ms) {
+        Ok(datetime) => Loaded::Ready(datetime),
         Err(e) => Loaded::Failed(e),
     }
 }
@@ -271,7 +289,58 @@ fn button_label(app: &App, b: Button) -> &'static str {
         Button::SetStatic => "Static Address\u{2026}",
         Button::SetDns => "DNS Servers\u{2026}",
         Button::SetHostname => "Host Name\u{2026}",
+        Button::SetZone => "Time Zone\u{2026}",
+        Button::NetworkTime if app.datetime().is_some_and(|d| d.network_time) => "Turn Off Network Time\u{2026}",
+        Button::NetworkTime => "Turn On Network Time\u{2026}",
+        Button::SetTime => "Set Date & Time\u{2026}",
     }
+}
+
+/// The date and time pane's hint: how long a manual time lasts while one can
+/// be set, then the distinct reasons the unavailable buttons are unavailable.
+fn time_disabled_messages(app: &App) -> Vec<String> {
+    let mut messages: Vec<String> = Vec::new();
+    if app.time_disabled(Button::SetTime).is_none() {
+        messages.push(MANUAL_TIME_LASTS.to_string());
+    }
+    for why in TIME_BUTTONS.iter().filter_map(|b| app.time_disabled(*b)) {
+        let message = format!("{}.", capitalized(why.time_message()));
+        if !messages.contains(&message) {
+            messages.push(message);
+        }
+    }
+    messages
+}
+
+/// The time client's service, in words.
+fn service_label(service: &Option<datetime::Service>) -> String {
+    match service {
+        None => "Not supervised".into(),
+        Some(s) if s.state == "running" => format!("Running (process {})", s.pid),
+        Some(s) if s.state == "done" => "Not running".into(),
+        Some(s) => capitalized(&s.state),
+    }
+}
+
+/// The date and time pane's rows.
+fn datetime_rows(d: &datetime::DateTime) -> Vec<(&'static str, String)> {
+    let servers = if d.servers.is_empty() { "From DHCP".to_string() } else { d.servers.join(", ") };
+    let synced = match &d.sync {
+        None => "Not this boot".to_string(),
+        Some(s) => {
+            let ago = d.now_ms.saturating_sub(s.last_ms) / 1000;
+            let times = if s.syncs == 1 { "once".to_string() } else { format!("{} times", s.syncs) };
+            format!("{ago} s ago from {} servers ({times} this boot)", s.source)
+        }
+    };
+    vec![
+        ("Date and time", d.clock.clone()),
+        ("Time zone", d.zone.shown()),
+        ("Network time", if d.network_time { "On" } else { "Off" }.to_string()),
+        ("Time servers", servers),
+        ("Time client", service_label(&d.service)),
+        ("Last synchronized", synced),
+    ]
 }
 
 /// The distinct reasons the network pane's buttons are unavailable.
@@ -335,6 +404,7 @@ fn pane_hue(pane: Pane) -> Hue {
         Pane::About => Hue::Blue,
         Pane::Users => Hue::Orange,
         Pane::Network => Hue::Teal,
+        Pane::DateTime => Hue::Purple,
     }
 }
 
@@ -343,11 +413,12 @@ fn description(pane: Pane) -> &'static str {
         Pane::About => "This computer's software and hardware.",
         Pane::Users => "Who can sign in to this computer.",
         Pane::Network => "How this computer reaches the network.",
+        Pane::DateTime => "This computer's clock, time zone, and network time.",
     }
 }
 
 /// A pane's glyph in the look's glyph colour on its tile at `r` (device pixels): an "i" for
-/// About, a head and shoulders for Users, a globe for Network. Proportions are of the tile's side.
+/// About, a head and shoulders for Users, a globe for Network, a clock for Date & Time. Proportions are of the tile's side.
 fn glyph(fb: &mut Surface, pane: Pane, r: [i32; 4]) {
     let theme = Theme::active();
     let color = theme.tiles.glyph;
@@ -375,6 +446,16 @@ fn glyph(fb: &mut Surface, pane: Pane, r: [i32; 4]) {
             smooth::disc(fb, x + w, y + w, d - 2 * w, group::hue(theme, pane_hue(pane)));
             fill(fb, [x, y + d / 2 - w / 2, d, w], color);
             fill(fb, [cx - w / 2, y, w, d], color);
+        }
+        Pane::DateTime => {
+            // A clock face: a ring, an hour hand, and a minute hand.
+            let (d, w) = (s * 16 / 24, (s * 2 / 24).max(1));
+            let (x, y) = (cx - d / 2, r[1] + (s - d) / 2);
+            smooth::disc(fb, x, y, d, color);
+            smooth::disc(fb, x + w, y + w, d - 2 * w, group::hue(theme, pane_hue(pane)));
+            let cy = y + d / 2;
+            fill(fb, [cx - w / 2, y + d * 5 / 24, w, cy - y - d * 5 / 24 + w / 2], color);
+            fill(fb, [cx - w / 2, cy - w / 2, d * 6 / 24, w], color);
         }
     }
 }
@@ -738,6 +819,53 @@ fn network_pane(fb: &mut Surface, text: &mut Text, hits: &mut Vec<Hit>, app: &Ap
     }
 }
 
+/// The Date & Time pane: the clock card and the network time card, each row with the button
+/// that changes it where there is one, then how long a manual time lasts or why a change is
+/// unavailable.
+fn datetime_pane(fb: &mut Surface, text: &mut Text, hits: &mut Vec<Hit>, app: &App, p: &Painter, font: &mut Option<CachedFont>, d: &datetime::DateTime) {
+    let theme = Theme::active();
+    let g = theme.group;
+    let l = layout::datetime(theme, p.f);
+    let rows = datetime_rows(d);
+    let (clock, network) = rows.split_at(layout::CLOCK_ROWS);
+    for (caption_area, card, rows, label) in [(l.clock_caption, l.clock, clock, "Clock"), (l.network_caption, l.network, network, "Network Time")] {
+        caption(text, p, caption_area, label);
+        let heights = vec![g.row_height; rows.len()];
+        group::draw_group(fb, &rect(card), theme);
+        group::draw_rules(fb, &rect(card), &heights, theme);
+        let right = card[0] + card[2] - g.pad;
+        for (i, (label, value)) in rows.iter().enumerate() {
+            let r = group::row_rect(&rect(card), &heights, i);
+            let r = [r.x, r.y, r.w, r.h];
+            let a = p.area(r);
+            let x = a[0] + p.px(g.pad);
+            let y = a[1] + p.middle(a[3], &p.body);
+            text.push(*label, x, y, &p.body, theme.text_primary, a);
+            let changer = match *label {
+                "Date and time" => Some(Button::SetTime),
+                "Time zone" => Some(Button::SetZone),
+                "Network time" => Some(Button::NetworkTime),
+                _ => None,
+            };
+            let value_right = match changer {
+                Some(b) => {
+                    let w = measure_logical(font, button_label(app, b), &p.body) + 2 * theme.space.l;
+                    row_button(fb, text, hits, app, p, font, b, r, right, g.back);
+                    p.px(right - w - theme.space.m)
+                }
+                None => p.px(right),
+            };
+            let room = value_right - x - measure(font, label, &p.body) - p.px(theme.space.xl);
+            let shown = fit(font, value, &p.body, room);
+            let w = measure(font, &shown, &p.body);
+            text.push(shown, value_right - w, y, &p.body, theme.text_secondary, a);
+        }
+    }
+    let hint = p.area([l.hint[0] + g.pad, l.hint[1], l.hint[2] - g.pad, l.hint[3]]);
+    let shown = fit(font, &time_disabled_messages(app).join(" "), &p.small, hint[2]);
+    text.push(shown, hint[0], hint[1] + p.middle(hint[3], &p.small), &p.small, theme.text_secondary, hint);
+}
+
 /// Draw the window and return what each area does when clicked. Sizes, colours, and spaces
 /// come from the look (ruling DEV-628); `layout` places the cards.
 fn render(fb: &mut Surface, app: &App, scale: u32, font: &mut Option<CachedFont>) -> Vec<Hit> {
@@ -765,6 +893,10 @@ fn render(fb: &mut Surface, app: &App, scale: u32, font: &mut Option<CachedFont>
             Loaded::Failed(e) => Some(e.clone()),
             Loaded::Ready(_) => None,
         },
+        (Pane::DateTime, _, _) => match &app.datetime {
+            Loaded::Failed(e) => Some(e.clone()),
+            Loaded::Ready(_) => None,
+        },
         _ => None,
     };
     match (app.pane, &app.about, &app.users) {
@@ -788,6 +920,11 @@ fn render(fb: &mut Surface, app: &App, scale: u32, font: &mut Option<CachedFont>
         (Pane::Network, _, _) => {
             if let Loaded::Ready(n) = &app.network {
                 network_pane(fb, &mut text, &mut hits, app, &p, font, n);
+            }
+        }
+        (Pane::DateTime, _, _) => {
+            if let Loaded::Ready(d) = &app.datetime {
+                datetime_pane(fb, &mut text, &mut hits, app, &p, font, d);
             }
         }
         _ => {}
@@ -999,6 +1136,35 @@ fn publish(win: &mut Window, app: &App, hits: &[Hit]) {
                 }
             }
         },
+        (Pane::DateTime, _, _) => match &app.datetime {
+            Loaded::Failed(e) => {
+                children.push(node("datetime", Some("prefs"), Role::Status, "Date & Time", json!({"error": e}), all, visible.clone()));
+            }
+            Loaded::Ready(d) => {
+                let value = json!({
+                    "error": Value::Null,
+                    "clock": d.clock,
+                    "zone": {"name": d.zone.name(), "shown": d.zone.shown()},
+                    "network_time": d.network_time,
+                    "servers": d.servers,
+                    "service": d.service.as_ref().map(|s| json!({"state": s.state, "pid": s.pid, "starts": s.starts})),
+                    "sync": d.sync.as_ref().map(|s| json!({"syncs": s.syncs, "last_ms": s.last_ms, "source": s.source})),
+                });
+                children.push(node("datetime", Some("prefs"), Role::Status, "Date & Time", value, all, visible.clone()));
+                for b in TIME_BUTTONS {
+                    let why = app.time_disabled(b);
+                    let mut flags = vec![Flag::Visible];
+                    if why.is_none() {
+                        flags.push(Flag::Enabled);
+                    }
+                    if app.focus == Focus::Button(b) {
+                        flags.push(Flag::Focused);
+                    }
+                    let r = bounds(&|t| matches!(t, Target::Control(Focus::Button(x)) if *x == b));
+                    children.push(node(b.key(), Some("datetime"), Role::Button, button_label(app, b), json!({"enabled": why.is_none(), "disabled": why.map(|w| w.reason()), "why": why.map(|w| w.time_message())}), r, flags));
+                }
+            }
+        },
     }
     if let Some(sheet) = &app.sheet {
         let fields: Vec<Value> = sheet
@@ -1058,7 +1224,7 @@ fn main() {
         match (arg.as_str(), args.next()) {
             ("--pane", Some(name)) if Pane::from_key(&name).is_some() => pane = Pane::from_key(&name).unwrap_or(Pane::About),
             _ => {
-                eprintln!("usage: bprefs [--pane about|users|network]");
+                eprintln!("usage: bprefs [--pane about|users|network|datetime]");
                 std::process::exit(2);
             }
         }
@@ -1068,6 +1234,8 @@ fn main() {
     let mut app = App::new(uid, pane, about, users);
     app.replace_network(load_network());
     let mut network_read = std::time::Instant::now();
+    app.replace_datetime(load_datetime());
+    let mut datetime_read = std::time::Instant::now();
 
     let mut win = Window::new(b"Preferences", WIN_W, WIN_H).unwrap_or_else(|e| {
         eprintln!("bprefs: window: {e}");
@@ -1193,6 +1361,15 @@ fn main() {
             app.replace(about, users);
             app.replace_network(load_network());
             network_read = std::time::Instant::now();
+            app.replace_datetime(load_datetime());
+            datetime_read = std::time::Instant::now();
+            redraw = true;
+        }
+        // The date and time pane's clock, and the time client's state, as
+        // they are each second while the pane shows.
+        if app.pane == Pane::DateTime && app.sheet.is_none() && datetime_read.elapsed() >= CLOCK_FOLLOW {
+            app.replace_datetime(load_datetime());
+            datetime_read = std::time::Instant::now();
             redraw = true;
         }
         // While the DHCP client works toward a lease, follow it, so the pane
