@@ -75,6 +75,14 @@ pub mod gpu {
         panic!("GPU frame restoration is outside the host VT state tests")
     }
 }
+pub mod drivers {
+    pub mod xhci {
+        pub fn lock_state_changed() {}
+    }
+}
+pub mod keys {
+    pub fn set_lights(_: usize, _: u64) {}
+}
 
 // The full production module includes device-facing APIs unused by these state tests.
 #[allow(dead_code)]

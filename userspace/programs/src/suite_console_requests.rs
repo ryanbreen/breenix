@@ -24,26 +24,31 @@ fn lights(tty: &Term) -> Verdict<u8> {
     Ok(lights)
 }
 
-/// K56: `KDSETLED` sets a terminal's lights until a value above 0x07 returns
-/// them to its lock flags; `KDGETLED` reads them.
+/// K56: `KDSETLED` sets one terminal's lights until a value above 0x07
+/// returns them to its lock flags; `KDGETLED` reads them.
 pub fn kd_lights() -> CaseResult {
     measured(|| {
-        let tty = Term::vt(1)?;
-        let flags = lights(&tty)?;
-        require(flags & !0x07 == 0, &format!("KDGETLED {flags:#x} sets a bit outside the LEDs"))?;
+        let (tty, tty2) = (Term::vt(1)?, Term::vt(2)?);
+        let flags = (lights(&tty)?, lights(&tty2)?);
+        require((flags.0 | flags.1) & !0x07 == 0, &format!("KDGETLED {flags:x?} sets a bit outside the LEDs"))?;
         let result = (|| {
             for set in [LED_CAP | LED_SCR, 0, LED_NUM] {
                 tty.ok("KDSETLED", KDSETLED, u64::from(set))?;
                 require(lights(&tty)? == set, &format!("KDSETLED {set:#x} read back {:#x}", lights(&tty)?))?;
             }
-            require(lights(&Term::vt(2)?)? & !0x07 == 0, "tty2's lights")?;
+            // Each terminal keeps its own lights.
+            tty.ok("KDSETLED tty1", KDSETLED, u64::from(LED_CAP | LED_SCR))?;
+            tty2.ok("KDSETLED tty2", KDSETLED, u64::from(LED_NUM))?;
+            let both = (lights(&tty)?, lights(&tty2)?);
+            require(both == (LED_CAP | LED_SCR, LED_NUM), &format!("tty1 and tty2 read back {both:x?}"))?;
             unprivileged(|tty2| {
                 lights(tty2)?;
                 tty2.fails("KDSETLED without authority", KDSETLED, 0, EPERM)
             })
         })();
         tty.ok("KDSETLED follow", KDSETLED, 0xff)?;
-        require(lights(&tty)? == flags, "KDSETLED 0xff did not return to the lock flags")?;
+        tty2.ok("KDSETLED follow tty2", KDSETLED, 0xff)?;
+        require((lights(&tty)?, lights(&tty2)?) == flags, "KDSETLED 0xff did not return to the lock flags")?;
         result
     })
 }
@@ -211,12 +216,27 @@ fn tioclinux(tty: &Term, subcode: u8) -> Verdict<i64> {
     tty.ok(&format!("TIOCLINUX {subcode}"), TIOCLINUX, bytes.as_mut_ptr() as u64)
 }
 
-/// The read-back of a blanked screen: identical, no rows, the text kept.
+/// The check's count of grid pixels read back in a colour other than colour 0.
+fn ink(text: &str) -> Verdict<usize> {
+    text.lines().find_map(|line| line.strip_prefix("console ink: "))
+        .and_then(|n| n.trim().parse().ok())
+        .ok_or_else(|| String::from("the check has no ink line"))
+}
+
+/// The read-back of a blanked screen: identical, no rows, no ink, the text kept.
 fn blanked(marker: &str) -> Verdict {
     let text = screen_check()?;
     identical(&text)?;
     require(!text.lines().any(|line| line.starts_with("console row: ")), "a blanked screen shows rows")?;
+    let ink = ink(&text)?;
+    require(ink == 0, &format!("a blanked screen reads back {ink} inked pixels"))?;
     require(vcs_has(1, marker)?, "blanking lost the terminal's text")
+}
+
+/// The terminal shows `marker` again, in ink, after an unblank.
+fn unblanked(marker: &str) -> Verdict {
+    let text = wait_for_row(marker)?;
+    require(ink(&text)? > 0, "an unblanked screen reads back no ink")
 }
 
 /// K71: `TIOCLINUX` 14 blanks the foreground terminal, 15 names it, and 4 or
@@ -242,12 +262,12 @@ pub fn kd_blank() -> CaseResult {
             })?;
             tioclinux(&tty, TIOCL_UNBLANKSCREEN)?;
             require(tioclinux(&tty, TIOCL_BLANKEDSCREEN)? == 0, "4 did not unblank")?;
-            wait_for_row(&marker)?;
+            unblanked(&marker)?;
             tioclinux(&tty, TIOCL_BLANKSCREEN)?;
             switch_to(2)?;
             require(tioclinux(&tty, TIOCL_BLANKEDSCREEN)? == 0, "a switch did not unblank")?;
             switch_to(1)?;
-            wait_for_row(&marker).map(drop)
+            unblanked(&marker)
         })();
         tioclinux(&tty, TIOCL_UNBLANKSCREEN)?;
         result

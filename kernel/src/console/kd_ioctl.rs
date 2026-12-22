@@ -22,8 +22,6 @@ pub(crate) const IDENTITY_MAP: [u8; E_TABSZ] = {
     map
 };
 
-const NS_PER_MS: u64 = 1_000_000;
-
 pub(crate) fn handles(request: u64) -> bool {
     matches!(request, KDGETLED | KDSETLED | KDKBDREP | GIO_CMAP | PIO_CMAP | GIO_SCRNMAP | PIO_SCRNMAP | VT_RESIZE | VT_RESIZEX)
 }
@@ -58,26 +56,27 @@ pub(crate) fn run(
             keys::set_lights(vt, arg);
             // The keyboard driver sends the new LED report from its own
             // thread, as for a switch (`vt::Effects::run`).
-            #[cfg(target_arch = "x86_64")]
             if vt == super::vt::foreground() {
                 crate::drivers::xhci::lock_state_changed();
             }
             Ok(0)
         }
         KDKBDREP => {
+            use crate::drivers::hid_boot::{self, report::Typematic};
             let asked = get::<KbdRepeat>(arg)?;
-            let now = crate::drivers::hid_boot::typematic();
-            let ms = |ns: u64| i32::try_from(ns / NS_PER_MS).unwrap_or(i32::MAX);
-            if asked.delay >= 0 || asked.period >= 0 {
+            let now = if asked.delay >= 0 || asked.period >= 0 {
                 root_only(authority()?)?;
-                let ns = |field: i32, current: u64| if field < 0 { current } else { field as u64 * NS_PER_MS };
-                crate::drivers::hid_boot::set_typematic(crate::drivers::hid_boot::report::Typematic {
-                    delay_ns: ns(asked.delay, now.delay_ns),
-                    period_ns: ns(asked.period, now.period_ns),
-                });
-            }
-            let (delay, period) = requests::repeat((ms(now.delay_ns), ms(now.period_ns)), (asked.delay, asked.period));
-            put(arg, &KbdRepeat { delay, period })
+                // Probe the answer's write-back with the caller's own bytes
+                // first, so a set that will fault with EFAULT keeps the setting.
+                put(arg, &asked)?;
+                hid_boot::update_typematic(|t| {
+                    let (delay_ns, period_ns) = requests::typematic((t.delay_ns, t.period_ns), (asked.delay, asked.period));
+                    Typematic { delay_ns, period_ns }
+                })
+            } else {
+                hid_boot::typematic()
+            };
+            put(arg, &KbdRepeat { delay: requests::reported_ms(now.delay_ns), period: requests::reported_ms(now.period_ns) })
         }
         GIO_CMAP => {
             let palette = with_grid(|c| c.palette).ok_or(EBUSY)?;

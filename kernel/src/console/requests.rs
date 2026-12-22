@@ -27,14 +27,24 @@ pub fn hid_report(lights: u8) -> u8 {
     u8::from(lights & LED_NUM != 0) | u8::from(lights & LED_CAP != 0) << 1 | u8::from(lights & LED_SCR != 0) << 2
 }
 
-/// `KDKBDREP`: the keyboard's (delay, period) in milliseconds after a request.
-/// A negative field leaves that setting as it is, so (-1, -1) only asks. A
-/// period of 0 turns repeating off.
-pub fn repeat(current: (i32, i32), request: (i32, i32)) -> (i32, i32) {
-    (
-        if request.0 < 0 { current.0 } else { request.0 },
-        if request.1 < 0 { current.1 } else { request.1 },
-    )
+const NS_PER_MS: u64 = 1_000_000;
+
+/// `KDKBDREP`: the keyboard's (delay, period) in nanoseconds after a request
+/// in milliseconds. A negative field leaves that setting as it is, so
+/// (-1, -1) only asks, and so does a field equal to the setting as reported
+/// in whole milliseconds, so that writing back what was read restores it
+/// exactly. A period of 0 turns repeating off.
+pub fn typematic(current_ns: (u64, u64), request_ms: (i32, i32)) -> (u64, u64) {
+    let field = |ms: i32, ns: u64| match u64::try_from(ms) {
+        Ok(ms) if ms != ns / NS_PER_MS => ms * NS_PER_MS,
+        _ => ns,
+    };
+    (field(request_ms.0, current_ns.0), field(request_ms.1, current_ns.1))
+}
+
+/// A setting in nanoseconds as `KDKBDREP` reports it, in whole milliseconds.
+pub fn reported_ms(ns: u64) -> i32 {
+    i32::try_from(ns / NS_PER_MS).unwrap_or(i32::MAX)
 }
 
 /// The text grid `VT_RESIZE` and `VT_RESIZEX` work against.

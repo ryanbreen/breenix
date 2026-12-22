@@ -914,7 +914,10 @@ impl Snapshot {
         let copied = with_grid(|console| {
             let frame = vt::frame(&vt::Terminals { vts: &mut console.vts, sw: &mut console.sw });
             let grid = &console.vts[frame.fg].grid;
-            let face = &console.vts[frame.fg].face;
+            // A blanked terminal is drawn with the built-in face, whose space
+            // is empty, so no loaded glyph shows through its blank cells.
+            let builtin = None;
+            let face = if frame.blank { &builtin } else { &console.vts[frame.fg].face };
             let same = match (face, &screen.face) {
                 (Some(a), Some(b)) => alloc::sync::Arc::ptr_eq(a, b),
                 (None, None) => true,
@@ -1386,6 +1389,10 @@ impl Screen {
         let mut differing_lines = 0;
         let mut first_difference = None;
         let mut font_mismatches = 0;
+        // Pixels of the grid's cells read back in a colour other than colour 0:
+        // a count independent of the font oracle (a blanked screen has 0).
+        let mut ink = 0;
+        let grid_extent = (layout.cols() * font.glyph_width(), layout.rows() * font.line_height());
         let builtin = raster::Typeface::default();
         let face = self.face.as_deref().unwrap_or(&builtin);
         if source.is_ok() {
@@ -1416,10 +1423,13 @@ impl Screen {
                         }
                         None => self.palette[0],
                     };
-                    let expected = self.panel.as_ref()
-                        .and_then(|panel| panel.colour(&layout, x, y)).unwrap_or(expected);
-                    if !layout.pixel_is(pixel, expected) {
+                    let panel = self.panel.as_ref().and_then(|panel| panel.colour(&layout, x, y));
+                    if !layout.pixel_is(pixel, panel.unwrap_or(expected)) {
                         font_mismatches += 1;
+                    }
+                    if panel.is_none() && x < grid_extent.0 && y < grid_extent.1
+                        && !layout.pixel_is(pixel, self.palette[0]) {
+                        ink += 1;
                     }
                 }
             }
@@ -1456,6 +1466,7 @@ impl Screen {
             first_difference,
             font_mismatches,
             glyph_cells,
+            ink,
             sha256: sha256::sha256(&self.shadow),
             palette: self.palette,
             rows,
@@ -1488,6 +1499,8 @@ struct Check {
     /// Pixels of the screen that differ from what the font gives.
     font_mismatches: usize,
     glyph_cells: usize,
+    /// Pixels of the grid's cells that read back in a colour other than colour 0.
+    ink: usize,
     sha256: [u8; 32],
     /// The colours the frame was drawn in, which the oracle checked against.
     palette: raster::Palette,
@@ -1724,6 +1737,7 @@ pub fn proc_console_check() -> Result<String, i32> {
             let _ = writeln!(text, "console oracle: cells={} mismatches={}", check.glyph_cells, check.font_mismatches);
             let _ = writeln!(text, "console sha256: {}", Hex(&check.sha256));
             let _ = writeln!(text, "console palette: {}", Hex(check.palette.as_flattened()));
+            let _ = writeln!(text, "console ink: {}", check.ink);
             push_rows(&mut text, "console row: ", &check.rows);
         }
     }

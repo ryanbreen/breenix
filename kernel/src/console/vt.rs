@@ -335,10 +335,9 @@ impl Effects {
         if self.wake {
             WAITACTIVE.wake_up();
         }
-        // The keyboard driver sends the new LED state from its own thread
-        // (the x86 xHCI boot keyboard's; ARM64's USB keyboard is V7's).
+        // The xHCI boot keyboard driver, on both architectures, sends the
+        // new LED state from its own thread.
         if self.leds {
-            #[cfg(target_arch = "x86_64")]
             crate::drivers::xhci::lock_state_changed();
         }
         if let Some(at) = &at { at.at(Site::VtSignal); }
@@ -866,6 +865,8 @@ pub(crate) fn disallocate(number: usize, open: bool) -> Result<(), i32> {
         Ok::<_, i32>(retired)
     }).ok_or(EBUSY)??;
     drop(retired);
+    // A released or cleared terminal shows its lock flags again (`KDSETLED`).
+    super::keys::set_lights(number, 0xff);
     Ok(())
 }
 

@@ -1261,10 +1261,16 @@ mod request_tests {
     }
 
     #[test]
-    fn k57_a_negative_field_keeps_its_setting() {
-        assert_eq!(repeat((250, 33), (-1, -1)), (250, 33));
-        assert_eq!(repeat((250, 33), (500, -1)), (500, 33));
-        assert_eq!(repeat((250, 33), (-1, 0)), (250, 0));
+    fn k57_a_negative_or_unchanged_field_keeps_its_setting() {
+        const MS: u64 = 1_000_000;
+        let now = (250 * MS, 33_333_333);
+        assert_eq!(typematic(now, (-1, -1)), now);
+        assert_eq!(typematic(now, (500, -1)), (500 * MS, 33_333_333));
+        assert_eq!(typematic(now, (-1, 0)), (250 * MS, 0));
+        // Writing back what was reported keeps the exact setting.
+        assert_eq!(typematic(now, (250, 33)), now);
+        assert_eq!(typematic(now, (250, 34)), (250 * MS, 34 * MS));
+        assert_eq!((reported_ms(now.1), reported_ms(u64::MAX)), (33, i32::MAX));
     }
 
     #[test]
