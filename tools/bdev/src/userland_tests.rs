@@ -1316,3 +1316,54 @@ fn a_whole_sync_joins_links_that_a_selective_one_split() {
         assert_eq!(inodes(), split);
     });
 }
+
+/// Run bsync's upload worker on the fixture as the box would, and say what it ran.
+fn sftp_worker(fixture: &Fixture) -> Result<String, String> {
+    let sbin = format!("{}/usr/sbin/", fixture.path("box").display());
+    let script = format!(
+        "fail() {{ printf '%s\\n' \"$*\" >&2; exit 1; }}\n{}",
+        bsync::remote::sftp_server().replace("/usr/sbin/", &sbin)
+    );
+    let output = std::process::Command::new("/bin/sh")
+        .args(["-c", &script])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap();
+    if output.status.success() {
+        Ok(text(output.stdout))
+    } else {
+        Err(text(output.stderr))
+    }
+}
+
+#[test]
+fn a_sync_from_before_the_sshd_rename_keeps_a_server_for_each_upload() {
+    let fixture = Fixture::new();
+    // A box from before the rename: an earlier sync put bsshd there, and it has no sshd.
+    fixture.installed("usr/sbin/bsshd", "#!/bin/sh\necho bsshd \"$@\"\n");
+    let earlier = fixture.with(|live| live.inventory(&["/usr/sbin/bsshd".to_owned()]).unwrap());
+    // The source upload comes first, through the server the box has.
+    assert_eq!(sftp_worker(&fixture).as_deref(), Ok("bsshd --sftp-server\n"));
+    let wanted = Tree::from([fixture.built(
+        "usr/sbin/sshd",
+        "#!/bin/sh\necho sshd \"$@\"\n",
+        "755",
+    )]);
+    fixture.with(|live| {
+        let found = live.survey(&wanted, &[]).unwrap().0;
+        let changes = select(&wanted, &found, &BTreeSet::new(), &[], &earlier).unwrap();
+        let paths: Vec<_> = changes.iter().map(|change| change.path.as_str()).collect();
+        assert_eq!(paths, ["/usr/sbin/sshd"]);
+        let (record, _) = live.record(&image("base")).unwrap();
+        live.install(record, sync("next", "base", &[], changes), &fixture.path("built"))
+            .unwrap();
+    });
+    // The old server stays for whatever still runs it, and the next upload uses the new one.
+    assert!(fixture.path("box/usr/sbin/bsshd").is_file());
+    assert_eq!(sftp_worker(&fixture).as_deref(), Ok("sshd --sftp-server\n"));
+    fs::remove_file(fixture.path("box/usr/sbin/sshd")).unwrap();
+    fs::remove_file(fixture.path("box/usr/sbin/bsshd")).unwrap();
+    let missing = sftp_worker(&fixture).unwrap_err();
+    assert!(missing.contains("no SFTP server"), "{missing}");
+}

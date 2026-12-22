@@ -461,6 +461,7 @@ impl Destination {
         let stage = format!(".bsync-{:032x}", u128::from_be_bytes(nonce));
         let script = format!(
             "{GUARD}\nbase={}\nstage=./{stage}\nstage_path={}\n{STAGE}\n\
+             (\nenter \"$stage_path\"\n{}) || fail 'SFTP worker failed'\n\
              enter \"$stage_path\"\n\
              [ -f ./ready ] && [ ! -L ./ready ] && [ -f ./payload ] && [ ! -L ./payload ] || fail 'upload was not completed'\n\
              enter \"$base\"\n\
@@ -468,6 +469,7 @@ impl Destination {
              {adopt}",
             quote(base),
             quote(&format!("{}/{stage}", base.trim_end_matches('/'))),
+            sftp_server(),
         );
         let mut ssh = self
             .command(&script, false)
@@ -534,11 +536,26 @@ cleanup() (
 )
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
-(
-    enter "$stage_path"
-    exec /usr/sbin/sshd --sftp-server
-) || fail "SFTP worker failed"
 "#;
+
+/// The box's SFTP server, newest name first. bsshd became sshd (DEV-537), and a
+/// box keeps its image's programs until a sync or an upgrade replaces them, so a
+/// driver built after the rename still meets boxes from before it. bdev's
+/// sync-userland leaves the old name in place, because the target commit does not
+/// install it (bdev's a_sync_from_before_the_sshd_rename_keeps_a_server_for_each_upload).
+const SFTP_SERVERS: [&str; 2] = ["/usr/sbin/sshd", "/usr/sbin/bsshd"];
+
+/// Shell that runs the box's SFTP server on stdin and stdout: the first of
+/// `SFTP_SERVERS` that the box has.
+pub fn sftp_server() -> String {
+    let names: String = SFTP_SERVERS.map(|name| format!(" {}", quote(name))).concat();
+    format!(
+        "for server in{names}; do\n\
+         if [ -f \"$server\" ] && [ -x \"$server\" ]; then exec \"$server\" --sftp-server; fi\n\
+         done\n\
+         fail 'no SFTP server on the box'\n"
+    )
+}
 
 fn open_source(root: &Path, relative: &str) -> Result<File> {
     let mut path = root.to_owned();
