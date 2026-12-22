@@ -38,6 +38,8 @@ pub(crate) struct Places<'a> {
 
 pub(crate) struct Session<'w> {
     root: Dir,
+    /// `/run/breenix`.
+    breenix: Dir,
     runtime: Dir,
     flash: Dir,
     flash_path: PathBuf,
@@ -98,6 +100,7 @@ impl<'w> Session<'w> {
         }
         Ok(Self {
             root,
+            breenix,
             runtime,
             flash,
             flash_path: places.home.join(".breenix-flash"),
@@ -404,7 +407,12 @@ impl<'w> Session<'w> {
             sha
         } else {
             toolchain(root, &self.rust_dir()?)?;
-            inventory.verify_booted(root, &self.var, &self.flash, id)?
+            let refusal = OsStr::new("etc-refused");
+            let refused = match self.breenix.info(refusal).map_err(io_error)? {
+                Some(_) => Some(self.breenix.read(refusal).map_err(io_error)?),
+                None => None,
+            };
+            inventory.verify_booted(root, &self.var, &self.flash, id, refused)?
         };
         writeln!(
             out,
