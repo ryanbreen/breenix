@@ -94,7 +94,7 @@ pub(crate) static SUITE: Suite = suite("console", "Screen console & virtual term
         case("colour-map", "PIO_CMAP loads the colours the screen is drawn and checked in", kd_colour_map),
         case("screen-map", "PIO_SCRNMAP stores the user map, and the UTF-8 console draws text unchanged", kd_screen_map),
         case("vt-resize", "VT_RESIZE and VT_RESIZEX set a smaller grid at the font and refuse sizes it cannot give", vt_resize),
-        case("blank", "TIOCLINUX 14 blanks the foreground terminal, 15 names it, and 4 or a switch unblanks it", kd_blank),
+        case("blank", "TIOCLINUX 14 blanks a text-mode foreground terminal, 15 names it, and 4, a switch, or a mode change unblanks it", kd_blank),
     ]),
     category("vt-switch", "Switching & display ownership", &[
         case("activate", "VT_ACTIVATE switches the foreground terminal", vt_switch_activate),

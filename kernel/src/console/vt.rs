@@ -236,7 +236,8 @@ pub(super) struct Switching {
     switched: (u64, u64),
     /// The foreground terminal is blanked (`TIOCLINUX` 14): the kernel draws
     /// it without text or cursor until it is unblanked, the foreground changes,
-    /// or it is set to `KD_TEXT`. Keys do not unblank it (TIOCLINUX(2const)).
+    /// or its mode changes. Keys do not unblank it (TIOCLINUX(2const)). Only a
+    /// text-mode foreground the kernel draws is ever blanked.
     blank: bool,
 }
 
@@ -658,9 +659,13 @@ impl Terminals<'_> {
             self.vts[vt].graphics = None;
             if vt == self.sw.fg {
                 super::DISPLAY_TAKEN.store(false, Ordering::SeqCst);
-                self.sw.blank = false;
                 effects.redraw = true;
             }
+        }
+        // The process now draws the foreground, or the kernel draws it again
+        // in text: either way the blank ends.
+        if vt == self.sw.fg {
+            self.sw.blank = false;
         }
         if changed && vt == self.sw.fg {
             self.sw.epoch = self.sw.epoch.wrapping_add(1);
@@ -770,6 +775,8 @@ impl Terminals<'_> {
                 effects.note(Note::OwnerGone { vt });
                 if vt == self.sw.fg {
                     super::DISPLAY_TAKEN.store(false, Ordering::SeqCst);
+                    // The text mode the exit restores is drawn unblanked.
+                    self.sw.blank = false;
                     effects.redraw = true;
                     // An acquisition that needed no frame now needs one.
                     self.sw.epoch = self.sw.epoch.wrapping_add(1);
@@ -800,8 +807,14 @@ impl Terminals<'_> {
     }
 
     /// `TIOCLINUX` 14 (`on`) and 4: blank or unblank the foreground terminal.
-    pub(super) fn set_blank(&mut self, on: bool) {
+    /// The kernel blanks only a screen it draws: EBUSY while the foreground
+    /// is in graphics mode or the display is taken, whose pictures stay up.
+    pub(super) fn set_blank(&mut self, on: bool) -> Result<(), i32> {
+        if on && (self.vts[self.sw.fg].graphics.is_some() || super::DISPLAY_TAKEN.load(Ordering::Acquire)) {
+            return Err(EBUSY);
+        }
         self.sw.blank = on;
+        Ok(())
     }
 
     /// `TIOCLINUX` 15: the blanked terminal (1-based), or 0 when the screen is not blanked.
@@ -987,7 +1000,7 @@ pub fn set_kd(vt: usize, pid: u64, graphics: bool) -> Result<(), i32> {
 }
 
 /// `TIOCLINUX` 14 (`on`) and 4: blank or unblank the foreground terminal.
-pub fn set_blank(on: bool) {
+pub fn set_blank(on: bool) -> Result<(), i32> {
     with_terminals(|terminals, _| terminals.set_blank(on))
 }
 

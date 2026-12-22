@@ -173,10 +173,10 @@ pub fn ioctl(vt: usize, request: u64, arg: u64) -> Result<i32, i32> {
             match code {
                 // Blanking acts on the foreground terminal (TIOCLINUX(2const)):
                 // root or a process on a virtual terminal, as for VT_ACTIVATE.
+                // A graphics-mode foreground is not blanked (EBUSY).
                 kd::TIOCL_BLANKSCREEN | kd::TIOCL_UNBLANKSCREEN => {
                     permit(&caller()?, vt, false)?;
-                    vt::set_blank(code == kd::TIOCL_BLANKSCREEN);
-                    Ok(0)
+                    vt::set_blank(code == kd::TIOCL_BLANKSCREEN).map(|()| 0)
                 }
                 kd::TIOCL_BLANKEDSCREEN => Ok(vt::blanked() as i32),
                 11 => {

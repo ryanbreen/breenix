@@ -1263,14 +1263,30 @@ mod request_tests {
     #[test]
     fn k57_a_negative_or_unchanged_field_keeps_its_setting() {
         const MS: u64 = 1_000_000;
+        let default = (500 * MS, 33_333_333);
         let now = (250 * MS, 33_333_333);
-        assert_eq!(typematic(now, (-1, -1)), now);
-        assert_eq!(typematic(now, (500, -1)), (500 * MS, 33_333_333));
-        assert_eq!(typematic(now, (-1, 0)), (250 * MS, 0));
+        assert_eq!(typematic(now, default, (-1, -1)), now);
+        assert_eq!(typematic(now, default, (500, -1)), (500 * MS, 33_333_333));
+        assert_eq!(typematic(now, default, (-1, 0)), (250 * MS, 0));
         // Writing back what was reported keeps the exact setting.
-        assert_eq!(typematic(now, (250, 33)), now);
-        assert_eq!(typematic(now, (250, 34)), (250 * MS, 34 * MS));
+        assert_eq!(typematic(now, default, (250, 33)), now);
+        assert_eq!(typematic(now, default, (250, 34)), (250 * MS, 34 * MS));
         assert_eq!((reported_ms(now.1), reported_ms(u64::MAX)), (33, i32::MAX));
+    }
+
+    /// Saving what KDKBDREP reports, changing it, turning repeating off and
+    /// writing the saved values back restores the exact default period.
+    #[test]
+    fn k57_restoring_the_reported_default_keeps_its_exact_period() {
+        const MS: u64 = 1_000_000;
+        let default = (500 * MS, 33_333_333);
+        let changed = typematic(default, default, (250, 100));
+        assert_eq!(changed, (250 * MS, 100 * MS));
+        let off = typematic(changed, default, (-1, 0));
+        assert_eq!(off, (250 * MS, 0));
+        assert_eq!(typematic(off, default, (500, 33)), default);
+        // Another whole-millisecond period is set as asked.
+        assert_eq!(typematic(off, default, (500, 40)), (500 * MS, 40 * MS));
     }
 
     #[test]

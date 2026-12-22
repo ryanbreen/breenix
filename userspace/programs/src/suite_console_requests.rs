@@ -240,7 +240,8 @@ fn unblanked(marker: &str) -> Verdict {
 }
 
 /// K71: `TIOCLINUX` 14 blanks the foreground terminal, 15 names it, and 4 or
-/// a switch unblanks it.
+/// a switch unblanks it. A graphics-mode foreground is not blanked (EBUSY),
+/// and a change of mode ends a blank.
 pub fn kd_blank() -> CaseResult {
     measured(|| {
         let _back = BackToTty1;
@@ -267,9 +268,37 @@ pub fn kd_blank() -> CaseResult {
             switch_to(2)?;
             require(tioclinux(&tty, TIOCL_BLANKEDSCREEN)? == 0, "a switch did not unblank")?;
             switch_to(1)?;
-            unblanked(&marker)
+            unblanked(&marker)?;
+            graphics_mode_is_not_blanked()
         })();
         tioclinux(&tty, TIOCL_UNBLANKSCREEN)?;
         result
     })
+}
+
+/// On tty3 in the foreground: 14 over `KD_GRAPHICS` fails with EBUSY and 15
+/// stays 0; a blank in text mode ends when the terminal enters graphics mode,
+/// and `KD_TEXT` brings the text back drawn.
+fn graphics_mode_is_not_blanked() -> Verdict {
+    switch_to(3)?;
+    let tty3 = Term::vt(3)?;
+    let label = marker("blank-kd")?;
+    tty3.write(format!("\r\n{label}\r\n").as_bytes())?;
+    wait_for_row(&label)?;
+    let result = (|| {
+        tty3.ok("KDSETMODE(KD_GRAPHICS)", KDSETMODE, KD_GRAPHICS)?;
+        tty3.fails("TIOCLINUX 14 over KD_GRAPHICS", TIOCLINUX, [TIOCL_BLANKSCREEN, 0].as_ptr() as u64, EBUSY)?;
+        require(tioclinux(&tty3, TIOCL_BLANKEDSCREEN)? == 0, "15 names a graphics-mode terminal")?;
+        tty3.ok("KDSETMODE(KD_TEXT)", KDSETMODE, KD_TEXT)?;
+        unblanked(&label)?;
+        tioclinux(&tty3, TIOCL_BLANKSCREEN)?;
+        require(tioclinux(&tty3, TIOCL_BLANKEDSCREEN)? == 3, "15 does not name tty3")?;
+        tty3.ok("KDSETMODE(KD_GRAPHICS)", KDSETMODE, KD_GRAPHICS)?;
+        require(tioclinux(&tty3, TIOCL_BLANKEDSCREEN)? == 0, "a blank outlived KD_GRAPHICS")?;
+        tty3.ok("KDSETMODE(KD_TEXT)", KDSETMODE, KD_TEXT)?;
+        require(tioclinux(&tty3, TIOCL_BLANKEDSCREEN)? == 0, "KD_TEXT restored a blank")?;
+        unblanked(&label)
+    })();
+    let _ = tty3.ioctl(KDSETMODE, KD_TEXT);
+    result
 }

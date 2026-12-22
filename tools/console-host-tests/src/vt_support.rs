@@ -374,7 +374,7 @@ fn k71_a_blank_lasts_until_a_switch_or_foreground_kd_text() {
     let mut t = vt::Terminals { vts: &mut vts, sw: &mut sw };
     let mut e = vt::Effects::default();
     assert_eq!(t.blanked(), 0);
-    t.set_blank(true);
+    t.set_blank(true).unwrap();
     assert_eq!(t.blanked(), 1);
     assert!(vt::frame(&t).blank);
     t.set_kd(1, 9, false, &mut e).unwrap();
@@ -383,11 +383,37 @@ fn k71_a_blank_lasts_until_a_switch_or_foreground_kd_text() {
     assert_eq!(t.blanked(), 0, "the foreground's KD_TEXT unblanks it");
     assert!(!vt::frame(&t).blank);
 
-    t.set_blank(true);
+    t.set_blank(true).unwrap();
     t.request(1, vt::Source::Ioctl, &mut e).unwrap();
     assert_eq!((t.sw.fg, t.blanked()), (1, 0), "a switch unblanks");
-    t.set_blank(true);
+    t.set_blank(true).unwrap();
     assert_eq!(t.blanked(), 2);
-    t.set_blank(false);
+    t.set_blank(false).unwrap();
     assert_eq!(t.blanked(), 0);
+}
+
+/// TIOCLINUX blanking (K71) follows display ownership: the kernel does not
+/// draw a graphics-mode foreground, so a blank there is refused (EBUSY) and
+/// subcode 15 reports 0, a terminal entering graphics mode loses its blank, and the
+/// text mode its owner's exit restores is drawn unblanked.
+#[test]
+fn k71_blanking_follows_display_ownership() {
+    let mut vts = [const { vt::Vt::new() }; vt::VT_COUNT];
+    let mut sw = vt::Switching::new();
+    let mut t = vt::Terminals { vts: &mut vts, sw: &mut sw };
+    let mut e = vt::Effects::default();
+    t.set_kd(0, 9, true, &mut e).unwrap();
+    assert_eq!(t.set_blank(true), Err(16), "EBUSY");
+    assert_eq!(t.blanked(), 0, "a blank over a graphics-mode foreground is reported");
+    t.exited(9, &mut e);
+    assert_eq!(t.blanked(), 0, "the owner's exit restored a blanked text mode");
+    assert!(!vt::frame(&t).blank);
+
+    t.set_blank(true).unwrap();
+    assert_eq!(t.blanked(), 1);
+    t.set_kd(0, 9, true, &mut e).unwrap();
+    assert_eq!(t.blanked(), 0, "a blank outlived the foreground entering graphics mode");
+    t.exited(9, &mut e);
+    assert_eq!(t.blanked(), 0);
+    assert!(!vt::frame(&t).blank, "the restored text mode is drawn blanked");
 }

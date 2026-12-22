@@ -70,7 +70,9 @@ pub(crate) fn run(
                 // first, so a set that will fault with EFAULT keeps the setting.
                 put(arg, &asked)?;
                 hid_boot::update_typematic(|t| {
-                    let (delay_ns, period_ns) = requests::typematic((t.delay_ns, t.period_ns), (asked.delay, asked.period));
+                    let default = (Typematic::DEFAULT.delay_ns, Typematic::DEFAULT.period_ns);
+                    let (delay_ns, period_ns) =
+                        requests::typematic((t.delay_ns, t.period_ns), default, (asked.delay, asked.period));
                     Typematic { delay_ns, period_ns }
                 })
             } else {

@@ -32,14 +32,19 @@ const NS_PER_MS: u64 = 1_000_000;
 /// `KDKBDREP`: the keyboard's (delay, period) in nanoseconds after a request
 /// in milliseconds. A negative field leaves that setting as it is, so
 /// (-1, -1) only asks, and so does a field equal to the setting as reported
-/// in whole milliseconds, so that writing back what was read restores it
-/// exactly. A period of 0 turns repeating off.
-pub fn typematic(current_ns: (u64, u64), request_ms: (i32, i32)) -> (u64, u64) {
-    let field = |ms: i32, ns: u64| match u64::try_from(ms) {
-        Ok(ms) if ms != ns / NS_PER_MS => ms * NS_PER_MS,
-        _ => ns,
+/// in whole milliseconds. A field equal to the boot default as reported
+/// takes the default exactly: requests set only whole milliseconds, so the
+/// default is the one setting a report rounds, and writing back a saved
+/// report restores it exactly even after other sets. A period of 0 turns
+/// repeating off.
+pub fn typematic(current_ns: (u64, u64), default_ns: (u64, u64), request_ms: (i32, i32)) -> (u64, u64) {
+    let field = |ms: i32, ns: u64, default: u64| match u64::try_from(ms) {
+        Ok(ms) if ms == ns / NS_PER_MS => ns,
+        Ok(ms) if ms == default / NS_PER_MS => default,
+        Ok(ms) => ms * NS_PER_MS,
+        Err(_) => ns,
     };
-    (field(request_ms.0, current_ns.0), field(request_ms.1, current_ns.1))
+    (field(request_ms.0, current_ns.0, default_ns.0), field(request_ms.1, current_ns.1, default_ns.1))
 }
 
 /// A setting in nanoseconds as `KDKBDREP` reports it, in whole milliseconds.

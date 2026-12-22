@@ -420,7 +420,9 @@ On a pseudo-terminal or any other device they fail with ENOTTY. "The descriptor'
   (`delay` and `period`, i32 each, in milliseconds) come from the black-box capture in
   `docs/console/requests-capture.txt`. A negative field leaves that setting as it is, so
   `{-1, -1}` only asks. A field equal to the whole milliseconds it reports also leaves the setting as it
-  is, so writing back an answer restores the setting exactly. A period of 0 turns repeating off, and a held key stops repeating. The kernel's
+  is, and a field equal to the default's whole milliseconds sets the default exactly (the 33 ms period is
+  1/30 s); requests set whole milliseconds only, so writing back a saved answer restores that setting
+  exactly, even after other sets. A period of 0 turns repeating off, and a held key stops repeating. The kernel's
   software repeat for HID boot keyboards uses the setting; it is global, not per VT, so only root may
   change it (any VT descriptor may ask). The default is a 500 ms delay and a 33 ms period, about 30 per
   second. PS/2 keyboards repeat in their own hardware, which Breenix does not reprogram.
@@ -437,8 +439,11 @@ On a pseudo-terminal or any other device they fail with ENOTTY. "The descriptor'
   permission rule; 15 needs only the descriptor. A blanked VT is drawn in colour 0 with no text and no
   cursor, through the built-in font so no loaded glyph shows; its grid, `vcs`, and output go on as before.
   The status panel stays: it is drawn only while a suite runs, and a blank covers the text grid, which
-  `/proc/console/check` reports as `console ink: 0` (section 8). Keys do not unblank it. A switch, `KDSETMODE(KD_TEXT)` on
-  it, or subcode 4 does. Subcode 10 (VESA blanking mode) fails with EINVAL: Breenix displays have no
+  `/proc/console/check` reports as `console ink: 0` (section 8). Keys do not unblank it. A switch, a change
+  of its `KDSETMODE` mode (including the text mode its graphics owner's exit restores), or subcode 4 does.
+  Blanking follows display ownership: the kernel blanks only a screen it draws, so 14 fails with EBUSY
+  while the foreground VT is in `KD_GRAPHICS` or a process holds the display, and 15 then returns 0.
+  Subcode 10 (VESA blanking mode) fails with EINVAL: Breenix displays have no
   power-saving states.
 - **Other VT and KD requests** fail with ENOTTY. (`KDGKBMODE` and `KDSKBMODE` are section 9.3's.)
 

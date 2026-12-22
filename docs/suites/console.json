@@ -299,7 +299,7 @@
         },
         {
           "id": "blank",
-          "title": "TIOCLINUX 14 blanks the foreground terminal, 15 names it, and 4 or a switch unblanks it"
+          "title": "TIOCLINUX 14 blanks a text-mode foreground terminal, 15 names it, and 4, a switch, or a mode change unblanks it"
         }
       ]
     },
