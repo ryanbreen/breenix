@@ -254,11 +254,12 @@ impl Tab {
 
 // ─── Process Spawning ───────────────────────────────────────────────────────
 
-fn spawn_child(args: &[String], size: &termios::Winsize) -> (Fd, i64) {
-    let strings: Vec<std::ffi::CString> = args.iter().map(|s| std::ffi::CString::new(s.as_bytes()).expect("argument contains NUL")).collect();
+fn spawn_child(program: &[u8], args: &[&[u8]], size: &termios::Winsize) -> (Fd, i64) {
+    let strings: Vec<std::ffi::CString> = args.iter().map(|s| std::ffi::CString::new(*s).expect("argument contains NUL")).collect();
     let mut argv: Vec<*const u8> = strings.iter().map(|s| s.as_ptr().cast()).collect();
     argv.push(core::ptr::null());
-    let path = strings[0].as_bytes_with_nul();
+    let program = std::ffi::CString::new(program).expect("program path contains NUL");
+    let path = program.as_bytes_with_nul();
     let (master_fd, slave_name) = match pty::openpty() {
         Ok((m, s)) => (m, s),
         Err(_) => {
@@ -331,12 +332,29 @@ fn make_tab_label() -> &'static [u8] {
     Box::leak(boxed)
 }
 
-fn spawn_tab(cols: usize, rows: usize, width: u32, height: u32) -> Tab {
-    spawn_tab_cmd(cols, rows, width, height, &["/bin/bsh".into()], false)
+/// A tab's shell: in a login session (SHELL names an absolute path) the account's shell
+/// as a login shell, `argv[0]` being `-` and its name, so it has the account's profile and
+/// `~/bin` on PATH; otherwise `/bin/bsh`, as root's desktop ran it before sessions.
+fn tab_shell(shell: Option<std::ffi::OsString>) -> (Vec<u8>, Vec<u8>) {
+    use std::os::unix::ffi::OsStrExt;
+    match shell.filter(|s| s.as_bytes().starts_with(b"/") && !s.as_bytes().contains(&0)) {
+        Some(shell) => {
+            let path = shell.as_bytes().to_vec();
+            let name = path.rsplit(|&b| b == b'/').next().unwrap_or_default();
+            let login = [b"-".as_slice(), name].concat();
+            (path, login)
+        }
+        None => (b"/bin/bsh".to_vec(), b"/bin/bsh".to_vec()),
+    }
 }
 
-fn spawn_tab_cmd(cols: usize, rows: usize, width: u32, height: u32, args: &[String], show_exit: bool) -> Tab {
-    let (master_fd, child_pid) = spawn_child(args, &winsize(cols, rows, width, height));
+fn spawn_tab(cols: usize, rows: usize, width: u32, height: u32) -> Tab {
+    let (program, argv0) = tab_shell(std::env::var_os("SHELL"));
+    spawn_tab_cmd(cols, rows, width, height, &program, &[&argv0], false)
+}
+
+fn spawn_tab_cmd(cols: usize, rows: usize, width: u32, height: u32, program: &[u8], args: &[&[u8]], show_exit: bool) -> Tab {
+    let (master_fd, child_pid) = spawn_child(program, args, &winsize(cols, rows, width, height));
     let _ = io::fcntl_setfl(master_fd, io::status_flags::O_NONBLOCK);
     Tab {
         emu: TermEmu::new(cols, rows),
@@ -427,7 +445,10 @@ fn main() {
         Rect::new(0, 0, win.width() as i32 / ui_scale, theme.strip.height),
         vec![label], theme).with_pills();
     let mut tabs = vec![match exec_args {
-        Some(ref cmd) => spawn_tab_cmd(cols, rows, grid.w as u32, grid.h as u32, cmd, true),
+        Some(ref cmd) => {
+            let argv: Vec<&[u8]> = cmd.iter().map(|word| word.as_bytes()).collect();
+            spawn_tab_cmd(cols, rows, grid.w as u32, grid.h as u32, cmd[0].as_bytes(), &argv, true)
+        }
         None => spawn_tab(cols, rows, grid.w as u32, grid.h as u32),
     }];
 

@@ -79,13 +79,7 @@ pub struct Virtual {
 }
 impl Virtual {
     pub fn create() -> Result<Self, String> {
-        let mut f = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open("/dev/uinput")
-            .map_err(|e| format!("missing input-core virtual devices /dev/uinput: {e}"))?;
-        // A clean-room Breenix creation record, followed by the declared capabilities.
-        let caps: [(u16, u16, i32, i32); 13] = [
+        Self::create_with(&[
             (1, 30, 0, 1),
             (1, 48, 0, 1),
             (1, 42, 0, 1),
@@ -99,11 +93,25 @@ impl Virtual {
             (3, 1, 0, 32767),
             (2, 8, -1, 1),
             (6, 0, 1, 256),
-        ];
+        ])
+    }
+    /// A keyboard that declares `keys` and whole-text events.
+    pub fn keyboard(keys: &[u16]) -> Result<Self, String> {
+        let mut caps: Vec<(u16, u16, i32, i32)> = keys.iter().map(|&k| (1, k, 0, 1)).collect();
+        caps.push((6, 0, 1, 256));
+        Self::create_with(&caps)
+    }
+    fn create_with(caps: &[(u16, u16, i32, i32)]) -> Result<Self, String> {
+        let mut f = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open("/dev/uinput")
+            .map_err(|e| format!("missing input-core virtual devices /dev/uinput: {e}"))?;
+        // A clean-room Breenix creation record, followed by the declared capabilities.
         let mut header = b"BINPUT01".to_vec();
         header.extend_from_slice(&1u32.to_le_bytes()); // time=injector
         header.extend_from_slice(&(caps.len() as u32).to_le_bytes());
-        for (kind, code, min, max) in caps {
+        for &(kind, code, min, max) in caps {
             header.extend_from_slice(&kind.to_le_bytes());
             header.extend_from_slice(&code.to_le_bytes());
             header.extend_from_slice(&min.to_le_bytes());

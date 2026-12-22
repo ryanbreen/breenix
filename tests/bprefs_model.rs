@@ -67,6 +67,24 @@ fn users_lists_user_accounts_with_their_raw_names() {
     assert!(users.me_admin);
 }
 
+/// Ruling DEV-627(2)(b): once two rows would show the same name, each row whose name is not its
+/// login carries the login; a list without a repeated name shows each name alone.
+#[test]
+fn accounts_sharing_a_name_show_their_logins_on_every_row() {
+    let distinct = Users::new(0, PASSWD.to_vec(), Vec::new());
+    assert_eq!(distinct.shown(), [("Sam Q", None), ("ua", None), ("odd\u{fffd}", None)]);
+    let passwd = b"fa:x:2001:2001:Suite fixture:/home/fa:/bin/bsh\n\
+fb:x:2002:2002:Suite fixture:/home/fb:/bin/bsh\n\
+sam:x:2003:2003::/home/sam:/bin/bsh\n\
+st:x:2004:2004:st:/home/st:/bin/bsh\n\
+ann:x:2005:2005:Ann B:/home/ann:/bin/bsh\n";
+    let shared = Users::new(0, passwd.to_vec(), Vec::new());
+    assert_eq!(
+        shared.shown(),
+        [("Suite fixture", Some("fa")), ("Suite fixture", Some("fb")), ("sam", None), ("st", None), ("Ann B", Some("ann"))]
+    );
+}
+
 #[test]
 fn a_standard_user_is_offered_only_their_own_password() {
     let mut app = app(2001, GROUP_ONE_ADMIN);

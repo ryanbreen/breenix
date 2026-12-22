@@ -73,6 +73,10 @@ name = "bprefs_netconf"
 path = "../../tests/bprefs_netconf.rs"
 
 [[test]]
+name = "desktop_session"
+path = "../../tests/desktop_session.rs"
+
+[[test]]
 name = "guskit_collab"
 path = "../../tests/guskit_collab.rs"
 

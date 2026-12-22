@@ -54,6 +54,7 @@ fn project(stack: &stack::Stack, scale: u32, scene: u64) -> libbui::tree::Tree {
         clock_bounds: [0; 4],
         appbar: [0, 800 * s - appbar, 1280 * s, appbar],
         buttons: Vec::new(),
+        menu: None,
     };
     desktop_tree::build(
         stack,
