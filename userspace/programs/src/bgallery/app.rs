@@ -33,6 +33,8 @@ pub struct Gallery {
     w: i32,
     h: i32,
     bar: ScrollBar,
+    /// The sidebar's own scroll, for windows shorter than its rows.
+    side: ScrollBar,
     texts: Vec<Text>,
     cards: Vec<Rect>,
     report: Option<Rect>,
@@ -50,6 +52,7 @@ impl Gallery {
             w,
             h,
             bar: ScrollBar::new(Rect::new(w - BAR_W, 0, BAR_W, h), h, h),
+            side: ScrollBar::new(Rect::new(0, 0, 0, 0), h, h),
             texts: Vec::new(),
             cards: Vec::new(),
             report: None,
@@ -58,6 +61,7 @@ impl Gallery {
             height: 0,
         };
         g.lay();
+        g.lay_side();
         g
     }
 
@@ -86,12 +90,14 @@ impl Gallery {
         if (w, h) != (self.w, self.h) {
             (self.w, self.h) = (w.max(1), h.max(1));
             self.lay();
+            self.lay_side();
         }
     }
 
     /// Lay the open page out again, as after a font change.
     pub fn relayout(&mut self) {
         self.lay();
+        self.lay_side();
     }
 
     /// Show page `index` from its top.
@@ -106,13 +112,54 @@ impl Gallery {
         self.current = index;
         self.bar = ScrollBar::new(self.bar_rect(), self.h, self.h);
         self.lay();
+        self.reveal_row(index);
         true
     }
 
-    /// A sidebar row's rectangle.
+    /// A sidebar row's rectangle, at the sidebar's scroll.
     pub fn row(&self, index: usize) -> Rect {
         let s = self.theme().sidebar;
-        Rect::new(s.pad, SIDEBAR_TOP + index as i32 * s.row_height, s.width - 2 * s.pad, s.row_height)
+        let right = if self.side.can_scroll() { self.side_rect().x - 2 } else { s.width - s.pad };
+        let y = SIDEBAR_TOP + index as i32 * s.row_height - self.side.offset();
+        Rect::new(s.pad, y, (right - s.pad).max(0), s.row_height)
+    }
+
+    /// The sidebar's scroll bar, along its right edge.
+    fn side_rect(&self) -> Rect {
+        Rect::new(self.theme().sidebar.width - BAR_W, 0, BAR_W, self.h)
+    }
+
+    /// Size the sidebar's scroll to its rows and the window's height.
+    fn lay_side(&mut self) {
+        let s = self.theme().sidebar;
+        let rows = SIDEBAR_TOP + self.pages.len() as i32 * s.row_height + s.pad;
+        self.side.set_rect(self.side_rect());
+        self.side.set_dimensions(rows, self.h);
+        self.reveal_row(self.current);
+    }
+
+    /// Scroll the sidebar so row `index` is whole in the window.
+    fn reveal_row(&mut self, index: usize) {
+        let r = self.row(index);
+        let step = 40;
+        let steps = if r.y + r.h > self.h {
+            -((r.y + r.h - self.h + step - 1) / step)
+        } else if r.y < 0 {
+            (-r.y + step - 1) / step
+        } else {
+            0
+        };
+        if steps != 0 {
+            self.side.scroll(steps);
+        }
+    }
+
+    /// The row under (`x`, `y`), if it lies in the sidebar.
+    fn row_at(&self, x: i32, y: i32) -> Option<usize> {
+        if !self.sidebar().contains(x, y) {
+            return None;
+        }
+        (0..self.pages.len()).find(|&i| self.row(i).contains(x, y))
     }
 
     fn theme(&self) -> &'static Theme {
@@ -157,7 +204,13 @@ impl Gallery {
     pub fn pointer(&mut self, input: &InputState) -> bool {
         self.pointer = (input.mouse_x, input.mouse_y);
         let mut redraw = false;
-        let row = (0..self.pages.len()).find(|&i| self.row(i).contains(input.mouse_x, input.mouse_y));
+        let before = self.side.offset();
+        if self.side.update(input) {
+            redraw = self.side.last_update_redraw() || self.side.offset() != before || self.hovered_row.is_some();
+            self.hovered_row = None;
+            return redraw;
+        }
+        let row = self.row_at(input.mouse_x, input.mouse_y);
         let hovered = row.filter(|_| !input.mouse_down || input.mouse_pressed);
         if hovered != self.hovered_row {
             self.hovered_row = hovered;
@@ -190,6 +243,16 @@ impl Gallery {
     /// Wheel steps, positive up, at the last pointer position.
     pub fn wheel(&mut self, steps: i32) -> bool {
         let (x, y) = self.pointer;
+        if self.sidebar().contains(x, y) {
+            let before = self.side.offset();
+            self.side.scroll(steps);
+            if self.side.offset() == before {
+                return false;
+            }
+            // The rows moved under a still pointer.
+            self.hovered_row = self.row_at(x, y);
+            return true;
+        }
         if self.content().contains(x, y) && self.pages[self.current].wheel(x, y, steps) {
             return true;
         }
@@ -239,10 +302,31 @@ impl Gallery {
         }
     }
 
+    /// The secondary (right) button pressed at (`x`, `y`). True when the window should be drawn
+    /// again.
+    pub fn secondary(&mut self, x: i32, y: i32) -> bool {
+        self.pointer = (x, y);
+        if !self.content().contains(x, y) || self.bar.can_scroll() && self.bar_rect().contains(x, y) {
+            return false;
+        }
+        let reply = self.pages[self.current].secondary(x, y);
+        let mut redraw = reply.redraw;
+        if let Some(stop) = reply.pressed {
+            redraw |= self.set_focus(Focus::Stop(stop));
+        }
+        redraw
+    }
+
+    /// The time, in milliseconds, of the key about to be passed to `key`.
+    pub fn set_time(&mut self, time_ms: u64) {
+        self.pages[self.current].set_time(time_ms);
+    }
+
     /// A key, after the window's own shortcuts. True when the window should be drawn again.
     pub fn key(&mut self, key: &KeyInput<'_>) -> bool {
         let stops = self.pages[self.current].stops();
-        if key.key == Key::Tab {
+        let field_tab = matches!(self.focus, Focus::Stop(_)) && self.pages[self.current].takes_tab();
+        if key.key == Key::Tab && !field_tab {
             // The sidebar, then each live control, and round again.
             let order = stops + 1;
             let at = match self.focus {
@@ -310,8 +394,10 @@ impl Gallery {
         let side = theme.sidebar;
         page::fill(fb, s, side.back);
         page::fill(fb, Rect::new(s.x + s.w, s.y, theme.border_width, s.h), theme.separator);
+        page::clip(fb, s);
         let caption = "Shared parts";
-        libbui::text::draw_text_at(fb, caption.as_bytes(), side.pad + 10, SIDEBAR_TOP - em(theme.text.small) - 10, theme.text.small, theme.text_secondary, theme);
+        let caption_y = SIDEBAR_TOP - em(theme.text.small) - 10 - self.side.offset();
+        libbui::text::draw_text_at(fb, caption.as_bytes(), side.pad + 10, caption_y, theme.text.small, theme.text_secondary, theme);
         for (i, page) in self.pages.iter().enumerate() {
             let r = self.row(i);
             if i == self.current {
@@ -325,6 +411,8 @@ impl Gallery {
             let name = page::fit(page.name(), r.w - 20, theme.text.body, theme);
             libbui::text::draw_text_at(fb, name.as_bytes(), r.x + 10, y, theme.text.body, color, theme);
         }
+        fb.pop_clip();
+        self.side.draw(fb, theme);
     }
 
     /// The window's semantic tree in logical units: each page in the sidebar, and the open
@@ -362,7 +450,13 @@ impl Gallery {
             if i == self.current {
                 n.flags.push(Flag::Selected);
             }
-            children.push(n);
+            // Rows scrolled out of the sidebar are not reported.
+            if n.clip[2] > 0 && n.clip[3] > 0 {
+                children.push(n);
+            }
+        }
+        if self.side.can_scroll() {
+            children.extend(self.side.tree_nodes("sidebar/scroll", Some("sidebar"), sidebar, theme));
         }
         let c = self.content();
         let content = page::node("page".into(), "gallery", Role::Canvas, page.name(), c, window);

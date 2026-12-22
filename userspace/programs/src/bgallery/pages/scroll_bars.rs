@@ -67,7 +67,7 @@ impl page::Page for Page {
             ("Large", large),
         ];
         let area = l.try_it(160);
-        self.view = Rect::new(area.x, area.y, 300, 160);
+        self.view = Rect::new(area.x, area.y, 300.min(area.w), 160);
         self.live.set_rect(Rect::new(self.view.x + self.view.w - w, self.view.y, w, self.view.h));
     }
     fn draw(&self, fb: &mut Surface, theme: &Theme) {

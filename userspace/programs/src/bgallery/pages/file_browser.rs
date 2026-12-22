@@ -190,6 +190,20 @@ impl page::Page for Page {
         let event = self.live.key(key);
         self.after(event)
     }
+    fn takes_tab(&self) -> bool {
+        // Tab completes in the Go to field.
+        self.live.going_to()
+    }
+    fn secondary(&mut self, x: i32, y: i32) -> Reply {
+        if !self.live.rect().contains(x, y) {
+            return Reply::default();
+        }
+        let event = self.live.secondary(x, y);
+        Reply { redraw: self.after(event), pressed: Some(0) }
+    }
+    fn set_time(&mut self, time_ms: u64) {
+        self.live.set_time(time_ms);
+    }
     fn wheel(&mut self, x: i32, y: i32, steps: i32) -> bool {
         if !self.live.rect().contains(x, y) {
             return false;

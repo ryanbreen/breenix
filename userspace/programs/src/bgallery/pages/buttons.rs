@@ -21,6 +21,12 @@ impl Page {
         live[2].set_enabled(false);
         Self { states: Vec::new(), live, clicks: [0; 2], report: String::new() }
     }
+    /// Live button `i` acted, by the pointer or the keyboard.
+    fn clicked(&mut self, i: usize, how: &str) {
+        self.clicks[i] += 1;
+        let times = if self.clicks[i] == 1 { "once".into() } else { format!("{} times", self.clicks[i]) };
+        self.report = format!("{how} \u{201c}{}\u{201d} ({times})", String::from_utf8_lossy(LIVE[i]));
+    }
 }
 
 impl page::Page for Page {
@@ -56,10 +62,12 @@ impl page::Page for Page {
             ("Large", large),
         ];
         let area = l.try_it(h);
+        // Three across, narrower when the column is.
+        let w = 136.min((area.w - 2 * 12) / 3).max(0);
         let mut x = area.x;
         for b in &mut self.live {
-            b.rect = Rect::new(x, area.y, 136, h);
-            x += 136 + 12;
+            b.rect = Rect::new(x, area.y, w, h);
+            x += w + 12;
         }
     }
     fn draw(&self, fb: &mut Surface, theme: &Theme) {
@@ -83,26 +91,23 @@ impl page::Page for Page {
         let mut reply = Reply::default();
         for i in 0..self.live.len() {
             let b = &mut self.live[i];
-            if b.update(input) == WidgetEvent::Clicked {
-                self.clicks[i] += 1;
-                let times = if self.clicks[i] == 1 { "once".into() } else { format!("{} times", self.clicks[i]) };
-                self.report = format!("Clicked \u{201c}{}\u{201d} ({times})", String::from_utf8_lossy(LIVE[i]));
-                reply.redraw = true;
-            }
+            let clicked = b.update(input) == WidgetEvent::Clicked;
             reply.redraw |= b.last_update_redraw();
             if input.mouse_pressed && i < 2 && b.rect.contains(input.mouse_x, input.mouse_y) {
                 reply.pressed = Some(i);
+            }
+            if clicked {
+                self.clicked(i, "Clicked");
+                reply.redraw = true;
             }
         }
         reply
     }
     fn key(&mut self, key: &KeyInput<'_>) -> bool {
-        if matches!(key.key, Key::Space | Key::Enter) {
-            let name = if key.key == Key::Space { "Space" } else { "Return" };
-            self.report = format!("{name}: no response, because Button takes no keys");
-            return true;
-        }
-        false
+        let pressed = (0..self.live.len()).find(|&i| self.live[i].key(key) == WidgetEvent::Clicked);
+        let Some(i) = pressed else { return false };
+        self.clicked(i, if key.key == Key::Space { "Space on" } else { "Return on" });
+        true
     }
     fn report(&self) -> &str {
         &self.report

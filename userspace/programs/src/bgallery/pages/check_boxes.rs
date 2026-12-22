@@ -73,7 +73,7 @@ impl page::Page for Page {
         ];
         let area = l.try_it(3 * 28 - 8);
         for (i, c) in self.live.iter_mut().enumerate() {
-            c.rect = Rect::new(area.x, area.y + i as i32 * 28, 200, h);
+            c.rect = Rect::new(area.x, area.y + i as i32 * 28, 200.min(area.w), h);
         }
     }
     fn draw(&self, fb: &mut Surface, theme: &Theme) {

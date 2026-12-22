@@ -76,6 +76,9 @@ fn main() {
                     buttons = u32::from(*pressed);
                     gallery.pointer(&at(*x, *y, buttons, before))
                 }
+                Event::MouseButton { button, pressed: true, x, y } if *button == breengel::buttons::RIGHT => {
+                    gallery.secondary(x.div_euclid(s), y.div_euclid(s))
+                }
                 // A cancelled press ends off the window's controls, so no control acts on it.
                 Event::PointerCancel | Event::FocusLost if buttons != 0 => {
                     let before = buttons;
@@ -90,7 +93,10 @@ fn main() {
                         quit = true;
                         false
                     }
-                    Some(key) => gallery.key(&key),
+                    Some(key) => {
+                        gallery.set_time(time);
+                        gallery.key(&key)
+                    }
                     None => false,
                 },
                 Event::CloseRequested => {

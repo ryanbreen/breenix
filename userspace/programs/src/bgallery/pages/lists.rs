@@ -80,7 +80,7 @@ impl page::Page for Page {
             ("Large rows", large),
         ];
         let area = l.try_it(7 * row);
-        self.live.set_rect(Rect::new(area.x, area.y, 260, 7 * row));
+        self.live.set_rect(Rect::new(area.x, area.y, 260.min(area.w), 7 * row));
     }
     fn draw(&self, fb: &mut Surface, theme: &Theme) {
         for (_, list) in &self.states {

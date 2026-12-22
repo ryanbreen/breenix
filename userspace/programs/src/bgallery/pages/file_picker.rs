@@ -123,19 +123,13 @@ impl page::Page for Page {
             ("Very small", small),
             ("Large", large),
         ];
-        // FilePicker has no way to move, so the live copy is made again where it now goes,
-        // keeping its folder and selection.
+        // The live copy moves with the page, keeping its folder, selection, and path field.
         let area = l.try_it(260);
-        let r = Rect::new(area.x, area.y, 480, 260);
-        let index = self.live.as_ref().and_then(|p| {
-            let name = p.selected_entry()?.name.clone();
-            folder(&self.path).iter().position(|e| e.name == name)
-        });
-        let mut live = picker(r, &self.path, t);
-        if let Some(i) = index {
-            select(&mut live, i);
+        let r = Rect::new(area.x, area.y, 480.min(area.w), 260);
+        match &mut self.live {
+            Some(live) => live.set_rect(r, t),
+            None => self.live = Some(picker(r, &self.path, t)),
         }
-        self.live = Some(live);
     }
     fn draw(&self, fb: &mut Surface, theme: &Theme) {
         for (_, p) in &self.states {

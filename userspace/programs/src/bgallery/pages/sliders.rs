@@ -62,7 +62,7 @@ impl page::Page for Page {
             ("Large", large),
         ];
         let area = l.try_it(h);
-        self.live.rect = Rect::new(area.x, area.y, 300, h);
+        self.live.rect = Rect::new(area.x, area.y, 300.min(area.w), h);
     }
     fn draw(&self, fb: &mut Surface, theme: &Theme) {
         for (_, s) in &self.states {

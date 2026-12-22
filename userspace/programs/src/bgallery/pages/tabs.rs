@@ -2,7 +2,7 @@
 use libbui::tree::Node;
 use libbui::widget::tab_bar::TabBar;
 use libbui::widget::Widget;
-use libbui::{InputState, Key, KeyInput, Rect, Theme, WidgetEvent};
+use libbui::{InputState, KeyInput, Rect, Theme, WidgetEvent};
 use libgfx::surface::Surface;
 
 use crate::page::{self, hover_at, Layout, Reply};
@@ -78,9 +78,9 @@ impl page::Page for Page {
             ("Large", large),
         ];
         let area = l.try_it(h + 64);
-        self.live.set_rect(Rect::new(area.x, area.y, 480, h));
+        self.live.set_rect(Rect::new(area.x, area.y, 480.min(area.w), h));
         self.live.layout(t);
-        self.body = Rect::new(area.x, area.y + h, 480, 64);
+        self.body = Rect::new(area.x, area.y + h, 480.min(area.w), 64);
     }
     fn draw(&self, fb: &mut Surface, theme: &Theme) {
         for (_, b) in &self.states {
@@ -111,12 +111,9 @@ impl page::Page for Page {
         reply
     }
     fn key(&mut self, key: &KeyInput<'_>) -> bool {
-        if matches!(key.key, Key::Left | Key::Right) {
-            let name = if key.key == Key::Left { "Left" } else { "Right" };
-            self.report = format!("{name}: no response, because TabBar takes no keys");
-            return true;
-        }
-        false
+        let WidgetEvent::ValueChanged(i) = self.live.key(key) else { return false };
+        self.report = format!("Selected \u{201c}{}\u{201d} (keyboard)", String::from_utf8_lossy(LIVE[i as usize]));
+        true
     }
     fn report(&self) -> &str {
         &self.report

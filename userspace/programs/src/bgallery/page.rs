@@ -33,6 +33,16 @@ pub trait Page {
     fn key(&mut self, _key: &KeyInput<'_>) -> bool {
         false
     }
+    /// Whether the focused live control takes Tab itself now, as an open completion field does.
+    fn takes_tab(&self) -> bool {
+        false
+    }
+    /// The secondary (right) button pressed at (`x`, `y`).
+    fn secondary(&mut self, _x: i32, _y: i32) -> Reply {
+        Reply::default()
+    }
+    /// The time, in milliseconds, of the next key.
+    fn set_time(&mut self, _time_ms: u64) {}
     /// Wheel `steps` (positive up) at (`x`, `y`): true when a live control scrolled.
     fn wheel(&mut self, _x: i32, _y: i32, _steps: i32) -> bool {
         false

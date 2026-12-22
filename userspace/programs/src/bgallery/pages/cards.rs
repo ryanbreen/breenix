@@ -95,7 +95,7 @@ impl page::Page for Page {
         self.items = items;
         let area = l.try_it(al);
         self.avatar = Rect::new(area.x, area.y, al, al);
-        self.name.rect = Rect::new(area.x + al + 16, area.y + (al - t.control_height) / 2, 260, t.control_height);
+        self.name.rect = Rect::new(area.x + al + 16, area.y + (al - t.control_height) / 2, 260.min(area.w - al - 16).max(0), t.control_height);
     }
     fn draw(&self, fb: &mut Surface, theme: &Theme) {
         for (_, r, item) in &self.items {

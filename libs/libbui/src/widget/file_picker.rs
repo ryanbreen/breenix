@@ -62,29 +62,11 @@ pub struct FilePicker {
 
 impl FilePicker {
     pub fn new(rect: Rect, path: Vec<u8>, mut entries: Vec<FileEntry>, theme: &Theme) -> Self {
-        let row_height = text::text_height(theme) + 4;
-        let (_, body) = rect.split_top(TITLE_BAR_H);
-        let (btn_bar, list_body) = body.split_bottom(BUTTON_BAR_H);
-        let list_area = list_body.inset(1);
-        let visible_rows = if row_height > 0 {
-            (list_area.h / row_height).max(0) as usize
-        } else {
-            0
-        };
-
-        let total_btn_w = BUTTON_W * 2 + BUTTON_GAP;
-        let btn_x = btn_bar.x + btn_bar.w - total_btn_w - 8;
-        let btn_y = btn_bar.y + (btn_bar.h - BUTTON_H) / 2;
-        let cancel_btn = Rect::new(btn_x, btn_y, BUTTON_W, BUTTON_H);
-        let open_btn = Rect::new(btn_x + BUTTON_W + BUTTON_GAP, btn_y, BUTTON_W, BUTTON_H);
-
         sort_entries(&mut entries);
-        let mut path_field = super::text_field::TextField::new(
-            Rect::new(rect.x + 4, rect.y + 2, (rect.w - 8).max(0), 20),
-            4096,
-        );
+        let mut path_field = super::text_field::TextField::new(path_rect(rect), 4096);
         path_field.insert_str(core::str::from_utf8(&path).unwrap_or(""));
-        Self {
+        let none = Rect::new(0, 0, 0, 0);
+        let mut picker = Self {
             last_click: None,
             path_field,
             error: None,
@@ -94,32 +76,58 @@ impl FilePicker {
             entries,
             selected: None,
             scroll_offset: 0,
-            visible_rows,
-            row_height,
-            scroll_rail_width: (text::text_width(b"^ more ^", theme).max(text::text_width(b"v more v", theme)) + 8).min(list_area.w.max(0)),
-            list_area,
-            open_btn,
-            cancel_btn,
+            visible_rows: 0,
+            row_height: text::text_height(theme) + 4,
+            scroll_rail_width: 0,
+            list_area: none,
+            open_btn: none,
+            cancel_btn: none,
             open_hovered: false,
             open_pressed: false,
             cancel_hovered: false,
             cancel_pressed: false,
+        };
+        picker.place(theme);
+        picker
+    }
+
+    /// Move the picker to `rect`, keeping its folder, selection, and the path field's text,
+    /// caret, and focus.
+    pub fn set_rect(&mut self, rect: Rect, theme: &Theme) {
+        if rect == self.rect {
+            return;
         }
+        crate::layout::layout_changed();
+        self.rect = rect;
+        self.last_click = None;
+        self.place(theme);
+        let max = self.entries.len().saturating_sub(self.visible_rows);
+        self.scroll_offset = self.scroll_offset.min(max);
+        self.reveal();
+    }
+
+    /// The path field, list, and buttons inside `self.rect`.
+    fn place(&mut self, theme: &Theme) {
+        let rect = self.rect;
+        let (_, body) = rect.split_top(TITLE_BAR_H);
+        let (btn_bar, list_body) = body.split_bottom(BUTTON_BAR_H);
+        self.list_area = list_body.inset(1);
+        self.visible_rows = if self.row_height > 0 { (self.list_area.h / self.row_height).max(0) as usize } else { 0 };
+        let total_btn_w = BUTTON_W * 2 + BUTTON_GAP;
+        let btn_x = btn_bar.x + btn_bar.w - total_btn_w - 8;
+        let btn_y = btn_bar.y + (btn_bar.h - BUTTON_H) / 2;
+        self.cancel_btn = Rect::new(btn_x, btn_y, BUTTON_W, BUTTON_H);
+        self.open_btn = Rect::new(btn_x + BUTTON_W + BUTTON_GAP, btn_y, BUTTON_W, BUTTON_H);
+        self.scroll_rail_width = (text::text_width(b"^ more ^", theme).max(text::text_width(b"v more v", theme)) + 8)
+            .min(self.list_area.w.max(0));
+        self.path_field.set_rect(path_rect(rect));
     }
 
     /// Replace the displayed directory and entries, resetting scroll and selection.
     pub fn navigate(&mut self, path: Vec<u8>, mut entries: Vec<FileEntry>) {
         crate::layout::layout_changed();
         sort_entries(&mut entries);
-        self.path_field = super::text_field::TextField::new(
-            Rect::new(
-                self.rect.x + 4,
-                self.rect.y + 2,
-                (self.rect.w - 8).max(0),
-                20,
-            ),
-            4096,
-        );
+        self.path_field = super::text_field::TextField::new(path_rect(self.rect), 4096);
         self.path_field
             .insert_str(core::str::from_utf8(&path).unwrap_or(""));
         self.error = None;
@@ -587,6 +595,11 @@ fn write_u64(val: u64, buf: &mut [u8; 16]) -> usize {
         buf[i] = digits[count - 1 - i];
     }
     count
+}
+
+/// The path field across the top of a picker at `rect`.
+fn path_rect(rect: Rect) -> Rect {
+    Rect::new(rect.x + 4, rect.y + 2, (rect.w - 8).max(0), 20)
 }
 
 fn sort_entries(entries: &mut [FileEntry]) {

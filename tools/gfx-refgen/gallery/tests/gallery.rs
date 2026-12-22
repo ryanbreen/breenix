@@ -106,3 +106,133 @@ fn tab_gives_each_live_control_the_keyboard_and_brings_it_into_view() {
     g.key(&KeyInput::new(Key::Up));
     assert_eq!(g.current(), lists - 1);
 }
+
+/// A gallery opened on the page called `name`, with its live control given the keyboard.
+fn focused_on(name: &str, w: i32, h: i32) -> Gallery {
+    let mut g = Gallery::new(w, h);
+    let page = g.page_names().iter().position(|n| *n == name).unwrap();
+    g.open(page);
+    g.key(&KeyInput::new(Key::Tab));
+    assert_eq!(g.focus(), Focus::Stop(0));
+    g
+}
+
+fn type_text(g: &mut Gallery, text: &str) {
+    for c in text.chars() {
+        let mut s = [0; 4];
+        g.key(&KeyInput::text(c.encode_utf8(&mut s)));
+    }
+}
+
+#[test]
+fn tab_completes_in_the_browsers_go_to_field() {
+    let mut g = focused_on("File browser", WIDTH, HEIGHT);
+    g.key(&KeyInput::text("k").with_modifiers(false, false, false, true));
+    type_text(&mut g, "~/Sample f");
+    // Tab completes to "Sample folder " and leaves the keyboard with the field.
+    g.key(&KeyInput::new(Key::Tab));
+    assert_eq!(g.focus(), Focus::Stop(0));
+    type_text(&mut g, "A");
+    g.key(&KeyInput::new(Key::Enter));
+    assert_eq!(g.tree().root.value["report"], "Showing /sample/home/Sample folder A");
+}
+
+#[test]
+fn small_windows_keep_every_live_control_and_page_reachable() {
+    for (w, h) in [(640, 400), (600, 400)] {
+        let names = Gallery::new(w, h).page_names();
+        for (i, name) in names.iter().enumerate() {
+            let mut g = Gallery::new(w, h);
+            // The page's row, scrolled to with the wheel over the sidebar, opens it.
+            let r = g.row(0);
+            g.pointer(&InputState::from_raw(r.x + 4, r.y + 4, 0, 0, 0));
+            for _ in 0..names.len() {
+                let r = g.row(i);
+                if r.y >= 0 && r.y + r.h <= h {
+                    break;
+                }
+                g.wheel(-1);
+            }
+            let r = g.row(i);
+            assert!(r.y >= 0 && r.y + r.h <= h, "{w}x{h}: the {name} row cannot be scrolled into view");
+            click(&mut g, r.x + r.w / 2, r.y + r.h / 2);
+            assert_eq!(g.current(), i, "{w}x{h}: {name}");
+            // Each live control fits across the page column (what it scrolls inside it is clipped).
+            let c = g.content();
+            g.pointer(&InputState::from_raw(c.x + c.w / 2, h / 2, 0, 0, 0));
+            g.wheel(-1000);
+            let tree = g.tree();
+            check_tree(&tree, name, i64::from(w), i64::from(h));
+            for n in tree.children.iter().filter(|n| n.key.starts_with("page/try") && n.parent.as_deref() == Some("page")) {
+                let [x, _, nw, _] = n.bounds;
+                assert!(
+                    // Left of the page's scroll bar.
+                    x >= i64::from(c.x) && x + nw <= i64::from(c.x + c.w - 12),
+                    "{w}x{h}: {name}: {} at {:?} is outside the page column",
+                    n.key,
+                    n.bounds
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn the_live_browser_takes_right_clicks_and_times_its_keys() {
+    let mut g = focused_on("File browser", WIDTH, HEIGHT);
+    // A pause longer than type-to-jump's starts a new search: s, then s again, is the next row.
+    let report = |g: &Gallery| g.tree().root.value["report"].as_str().unwrap().to_string();
+    g.set_time(1_000);
+    type_text(&mut g, "s");
+    assert_eq!(report(&g), "Selected Sample folder A");
+    g.set_time(2_500);
+    type_text(&mut g, "s");
+    assert_eq!(report(&g), "Selected Sample folder B");
+    // A right-click on a row reports the browser's context menu for it.
+    let tree = g.tree();
+    let row = tree.children.iter().find(|n| n.name == "Sample notes.txt" && n.key.starts_with("page/try-it")).expect("row in view");
+    let [x, y, w, h] = row.bounds;
+    assert!(g.secondary((x + w / 2) as i32, (y + h / 2) as i32));
+    assert_eq!(report(&g), "Right-click on Sample notes.txt");
+}
+
+#[test]
+fn focused_buttons_and_tabs_act_from_the_keyboard() {
+    let mut g = focused_on("Buttons", WIDTH, HEIGHT);
+    g.key(&KeyInput::new(Key::Space));
+    assert_eq!(g.tree().root.value["report"], "Space on \u{201c}Sample action\u{201d} (once)");
+    g.key(&KeyInput::new(Key::Enter));
+    assert_eq!(g.tree().root.value["report"], "Return on \u{201c}Sample action\u{201d} (2 times)");
+    // In a narrow window the last tab is reached with the keyboard and scrolled into view.
+    let mut g = focused_on("Tabs", 600, 400);
+    g.key(&KeyInput::new(Key::Right));
+    assert_eq!(g.tree().root.value["report"], "Selected \u{201c}Sample tab 2\u{201d} (keyboard)");
+    g.key(&KeyInput::new(Key::End));
+    let tree = g.tree();
+    assert_eq!(tree.root.value["report"], "Selected \u{201c}Sample tab 4\u{201d} (keyboard)");
+    let bar = tree.children.iter().find(|n| n.key == "page/try-it").expect("live tab bar");
+    let tab = tree.children.iter().find(|n| n.parent.as_deref() == Some("page/try-it") && n.name == "Sample tab 4").expect("fourth tab");
+    assert!(tab.bounds[0] >= bar.bounds[0] && tab.bounds[0] + tab.bounds[2] <= bar.bounds[0] + bar.bounds[2], "{:?} outside {:?}", tab.bounds, bar.bounds);
+}
+
+#[test]
+fn the_live_pickers_typing_survives_a_resize() {
+    let mut g = Gallery::new(WIDTH, HEIGHT);
+    let page = g.page_names().iter().position(|n| *n == "File picker").unwrap();
+    g.open(page);
+    let c = g.content();
+    g.pointer(&InputState::from_raw(c.x + c.w / 2, HEIGHT / 2, 0, 0, 0));
+    g.wheel(-1000);
+    let field = |g: &Gallery| g.tree().children.into_iter().find(|n| n.key == "page/try-it/path").expect("live path field");
+    let [x, y, fw, fh] = field(&g).bounds;
+    click(&mut g, (x + fw - 2) as i32, (y + fh / 2) as i32);
+    g.key(&KeyInput::new(Key::End));
+    type_text(&mut g, "z");
+    assert_eq!(field(&g).value, "/samplez");
+    g.resize(WIDTH - 1, HEIGHT);
+    let f = field(&g);
+    assert_eq!(f.value, "/samplez");
+    assert!(f.flags.contains(&Flag::Focused));
+    type_text(&mut g, "q");
+    assert_eq!(field(&g).value, "/samplezq");
+}

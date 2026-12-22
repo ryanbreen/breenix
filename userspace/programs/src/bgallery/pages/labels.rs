@@ -55,8 +55,8 @@ impl page::Page for Page {
             ("Large", large),
         ];
         let area = l.try_it(2 * t.control_height + 12);
-        self.width.rect = Rect::new(area.x, area.y, 240, 20);
-        let w = self.width.mapped_value() as i32;
+        self.width.rect = Rect::new(area.x, area.y, 240.min(area.w), 20);
+        let w = (self.width.mapped_value() as i32).min(area.w);
         self.live.rect = Rect::new(area.x, area.y + t.control_height + 12, w, h);
     }
     fn draw(&self, fb: &mut Surface, theme: &Theme) {
