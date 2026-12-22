@@ -152,6 +152,8 @@ pub struct Group {
     pub back: Color,
     pub edge: Color,
     pub rule: Color,
+    /// The rim a sheet or popover on the group stands off its background with.
+    pub shadow: Color,
 }
 
 /// The colours of icon tiles and avatars, by name: an index into `Tiles::palette`.
@@ -263,6 +265,9 @@ pub struct Theme {
     /// A selected row's fill where the accent itself would be too loud: the accent softened
     /// into the background (a pane list's, a grouped list's).
     pub selected_soft: Color,
+    /// The same row's fill while its list has the keyboard focus: deeper than the soft fill,
+    /// so the focus shows without a box round the row.
+    pub selected_focus: Color,
     pub sidebar: Sidebar,
     pub group: Group,
     pub tiles: Tiles,
@@ -310,6 +315,7 @@ static CURRENT: Theme = Theme {
     field_width: 200,
     // The accent at about 30% over the sidebar's background.
     selected_soft: Color::rgb(42, 62, 98),
+    selected_focus: Color::rgb(48, 86, 156),
     sidebar: Sidebar { width: 196, row_height: 30, pad: 8, back: Color::rgb(29, 32, 41) },
     group: Group {
         radius: 8,
@@ -320,6 +326,7 @@ static CURRENT: Theme = Theme {
         back: Color::rgb(43, 47, 59),
         edge: Color::rgb(54, 58, 71),
         rule: Color::rgb(56, 60, 74),
+        shadow: Color::rgb(18, 20, 26),
     },
     tiles: Tiles {
         small: 20,
@@ -488,6 +495,7 @@ static FIXTURE: Theme = Theme {
     row_inset: 4,
     field_width: 220,
     selected_soft: Color::rgb(128, 64, 0),
+    selected_focus: Color::rgb(192, 96, 0),
     sidebar: Sidebar { width: 170, row_height: 32, pad: 5, back: Color::rgb(0, 64, 64) },
     group: Group {
         radius: 3,
@@ -498,6 +506,7 @@ static FIXTURE: Theme = Theme {
         back: Color::rgb(64, 0, 96),
         edge: Color::rgb(255, 255, 0),
         rule: Color::rgb(0, 255, 0),
+        shadow: Color::rgb(255, 0, 0),
     },
     tiles: Tiles {
         small: 18,
@@ -596,6 +605,7 @@ static ALT: Theme = Theme {
     row_inset: 10,
     field_width: 240,
     selected_soft: Color::rgb(240, 212, 190),
+    selected_focus: Color::rgb(230, 184, 150),
     sidebar: Sidebar { width: 210, row_height: 34, pad: 10, back: Color::rgb(228, 222, 210) },
     group: Group {
         radius: 10,
@@ -606,6 +616,7 @@ static ALT: Theme = Theme {
         back: Color::rgb(250, 247, 240),
         edge: Color::rgb(196, 186, 166),
         rule: Color::rgb(214, 206, 190),
+        shadow: Color::rgb(196, 188, 172),
     },
     tiles: Tiles {
         small: 22,

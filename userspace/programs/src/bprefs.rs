@@ -202,17 +202,14 @@ fn control(fb: &mut Surface, p: &Painter, r: [i32; 4], fill: Color, focused: boo
     smooth::rounded_rect(fb, r[0] + line, r[1] + line, r[2] - 2 * line, r[3] - 2 * line, (radius - line).max(0), fill);
 }
 
-/// A selected row's soft fill inside `r`, inset by the spacing scale; with the focus, the
-/// accent's hairline around it.
+/// A selected row's soft fill inside `r`, inset by the spacing scale. The focus deepens the
+/// fill rather than drawing a box round the row (DEV-628(3)(a)).
 fn selection(fb: &mut Surface, p: &Painter, r: Area, focused: bool) {
     let theme = Theme::active();
     let xs = theme.space.xs;
     let inner = p.area([r[0] + xs, r[1] + xs, r[2] - 2 * xs, r[3] - 2 * xs]);
-    if focused {
-        control(fb, p, inner, theme.selected_soft, true);
-    } else {
-        smooth::rounded_rect(fb, inner[0], inner[1], inner[2], inner[3], p.px(theme.radius), theme.selected_soft);
-    }
+    let fill = if focused { theme.selected_focus } else { theme.selected_soft };
+    smooth::rounded_rect(fb, inner[0], inner[1], inner[2], inner[3], p.px(theme.radius), fill);
 }
 
 /// A button whose label is `label_w` device pixels wide, centred in `r`.
@@ -221,6 +218,21 @@ fn button(fb: &mut Surface, text: &mut Text, p: &Painter, r: [i32; 4], (label, l
     control(fb, p, r, theme.widget_bg, focused);
     let color = if enabled { theme.text_primary } else { theme.text_secondary };
     text.push(label, r[0] + (r[2] - label_w) / 2, r[1] + p.middle(r[3], &p.body), &p.body, color, r);
+}
+
+/// A sheet's default button: the accent's fill and its text, with the focus ring's hairline
+/// while it has the focus.
+fn default_button(fb: &mut Surface, text: &mut Text, p: &Painter, r: [i32; 4], (label, label_w): (&str, i32), enabled: bool, focused: bool) {
+    let theme = Theme::active();
+    if !enabled {
+        return button(fb, text, p, r, (label, label_w), false, focused);
+    }
+    if focused {
+        control(fb, p, r, theme.accent, true);
+    } else {
+        smooth::rounded_rect(fb, r[0], r[1], r[2], r[3], p.px(theme.radius), theme.accent);
+    }
+    text.push(label, r[0] + (r[2] - label_w) / 2, r[1] + p.middle(r[3], &p.body), &p.body, theme.text_active, r);
 }
 
 fn button_label(app: &App, b: Button) -> &'static str {
@@ -506,10 +518,12 @@ fn names(text: &mut Text, p: &Painter, font: &mut Option<CachedFont>, user: &Use
     let theme = Theme::active();
     let d = p.area(r);
     let (x, right) = (p.px(x), p.px(right));
-    let block = p.body.line_h + p.small.line_h;
+    // An account whose full name is empty or is its login shows the login once, centred.
+    let login_line = !user.full_name.is_empty() && user.full_name != user.login;
+    let block = p.body.line_h + if login_line { p.small.line_h } else { 0 };
     let top = d[1] + (d[3] - block) / 2;
     let mark = if me { measure(font, "You", &p.caption) + p.px(theme.space.s) } else { 0 };
-    let name = if user.full_name.is_empty() { &user.login } else { &user.full_name };
+    let name = if login_line { &user.full_name } else { &user.login };
     let shown = fit(font, name, &p.body, right - x - mark);
     let name_w = measure(font, &shown, &p.body);
     let clip = [x, d[1], (right - x).max(0), d[3]];
@@ -518,7 +532,9 @@ fn names(text: &mut Text, p: &Painter, font: &mut Option<CachedFont>, user: &Use
         let mx = x + name_w + p.px(theme.space.s);
         text.push("You", mx, top + (p.body.line_h - p.caption.line_h), &p.caption, theme.badge.mark, clip);
     }
-    text.push(fit(font, &user.login, &p.small, right - x), x, top + p.body.line_h, &p.small, theme.text_secondary, clip);
+    if login_line {
+        text.push(fit(font, &user.login, &p.small, right - x), x, top + p.body.line_h, &p.small, theme.text_secondary, clip);
+    }
 }
 
 fn users_pane(fb: &mut Surface, text: &mut Text, hits: &mut Vec<Hit>, app: &App, p: &Painter, font: &mut Option<CachedFont>, users: &Users) {
@@ -554,8 +570,17 @@ fn users_pane(fb: &mut Surface, text: &mut Text, hits: &mut Vec<Hit>, app: &App,
     // Adding and removing, with why either is unavailable beside them.
     sign_button(fb, hits, app, p, Button::AddUser, l.add);
     sign_button(fb, hits, app, p, Button::Remove, l.remove);
+    // Who is signed in, when that account is not in the list (root), and then why a control
+    // is unavailable.
+    let mut notes = Vec::new();
+    if !users.rows.iter().any(|r| r.uid == app.uid) {
+        let who = users.me.as_ref().map_or_else(|| format!("user ID {}", app.uid), |me| String::from_utf8_lossy(&me.name).into_owned());
+        let role = if users.me_admin { "an administrator" } else { "a standard account" };
+        notes.push(format!("Signed in as {who}, {role}."));
+    }
+    notes.extend(disabled_messages(app));
     let reason = p.area(l.reason);
-    let hint = fit(font, &disabled_messages(app).join(" "), &p.small, reason[2]);
+    let hint = fit(font, &notes.join(" "), &p.small, reason[2]);
     text.push(hint, reason[0], reason[1] + p.middle(reason[3], &p.small), &p.small, theme.text_secondary, reason);
 
     // The selected account: who it is, then its password and its account type.
@@ -644,6 +669,9 @@ fn render(fb: &mut Surface, app: &App, scale: u32, font: &mut Option<CachedFont>
     let s = [(p.w - sheet_w) / 2, ((p.h - sheet_h) / 2).max(p.px(sp.m)), sheet_w, sheet_h];
     let line = p.px(theme.border_width);
     let radius = p.px(theme.group.radius);
+    // The sheet stands off the pane on a rim of the look's shadow.
+    let rim = p.px(sp.s);
+    smooth::rounded_rect(fb, s[0] - rim, s[1] - rim + line, s[2] + 2 * rim, s[3] + 2 * rim, radius + rim, theme.group.shadow);
     smooth::rounded_rect(fb, s[0], s[1], s[2], s[3], radius, theme.border);
     smooth::rounded_rect(fb, s[0] + line, s[1] + line, s[2] - 2 * line, s[3] - 2 * line, (radius - line).max(0), theme.group.back);
     let x0 = s[0] + pad;
@@ -692,7 +720,7 @@ fn render(fb: &mut Surface, app: &App, scale: u32, font: &mut Option<CachedFont>
     let by = s[1] + s[3] - pad - field_h;
     let cancel = [s[0] + s[2] - pad - bw, by, bw, field_h];
     let ok = [cancel[0] - p.px(sp.m) - bw, by, bw, field_h];
-    button(fb, &mut text, &p, ok, (sheet.confirm, ok_w), !sheet.pending, app.focus == Focus::Ok);
+    default_button(fb, &mut text, &p, ok, (sheet.confirm, ok_w), !sheet.pending, app.focus == Focus::Ok);
     button(fb, &mut text, &p, cancel, ("Cancel", cancel_w), !sheet.pending, app.focus == Focus::Cancel);
     hits.push(Hit { target: Target::Control(Focus::Ok), rect: ok });
     hits.push(Hit { target: Target::Control(Focus::Cancel), rect: cancel });
