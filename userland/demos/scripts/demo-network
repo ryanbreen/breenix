@@ -3,17 +3,22 @@
 #
 # Usage: demo-network [--check] [NAME]
 #
-# NAME defaults to example.com. --check stays off the network. It reads recorded
-# answers for the name and the echoes, and fetches a page that nc serves on this box.
+# With no NAME it stays on this box. It finds localhost in /etc/hosts, sends echo requests
+# to 127.0.0.1, and fetches a page over plain HTTP from nc, which serves it on the loopback.
+# With a NAME it asks the name servers about it, sends it echo requests, and fetches
+# https://NAME/.
+# --check stays off the network. It reads recorded answers for example.com and the echoes,
+# and fetches a page that nc serves on this box.
 # An account that may not send echo requests skips them, and says so.
 self=$(readlink -f "$0")
 . "${self%/*}/lib.sh"
 fixed="${1:-example.com} has 3 addresses, and its page is 292B"
 
-name=${1:-example.com}
+# box: no NAME, so every step stays on this box. local: the pages come from nc on the loopback.
+box= local=
 if [ -n "$check" ]; then
+    name=${1:-example.com} peer=${1:-example.com} local=1
     seq 1 100 > "$work/page"
-    serve "$work/page"
     dig() {
         printf ';; ANSWER SECTION:\n'
         case $2 in
@@ -27,7 +32,14 @@ if [ -n "$check" ]; then
         echo '4 packets transmitted, 4 received, 0% packet loss, time 3004ms'
         echo 'rtt min/avg/max/mdev = 9.120/10.415/12.066/1.072 ms'
     }
+elif [ $# -eq 0 ]; then
+    name=localhost peer=127.0.0.1 box=1 local=1
+    here=$(uname -n)
+    printf '<!DOCTYPE html>\n<title>%s</title>\n<p>nc served this page on %s.</p>\n' \
+        "$here" "$here" > "$work/page"
+    ping() { net ping "$@"; }
 else
+    name=$1 peer=$1
     url=https://$name/
     # Each of these gives up after `patience` seconds. timeout runs the command, not the
     # function, so none of them calls itself.
@@ -56,26 +68,37 @@ may_ping() {
 banner "Network check" "$name"
 
 section "Name"
-{
-    dig "$name" A
-    dig "$name" AAAA
-} | sed -n '/^;; ANSWER SECTION:/,/^$/{/^;/d;/^$/d;p;}' > "$work/answers"
-awk -v OFS='\t' '{ print $4, $5, $2 "s" }' "$work/answers" | table -N TYPE,ADDRESS,TTL -R TTL ||
-    fail "cannot draw the addresses"
+if [ -n "$box" ]; then
+    # This box's own names are in /etc/hosts, which needs no name server.
+    getent -s files hosts "$name" | awk -v OFS='\t' '{ print ($1 ~ /:/ ? "AAAA" : "A"), $1 }' \
+        > "$work/answers"
+    table -N TYPE,ADDRESS < "$work/answers" || fail "cannot draw the addresses"
+else
+    {
+        dig "$name" A
+        dig "$name" AAAA
+    } | sed -n '/^;; ANSWER SECTION:/,/^$/{/^;/d;/^$/d;p;}' |
+        awk -v OFS='\t' '{ print $4, $5, $2 "s" }' > "$work/answers"
+    table -N TYPE,ADDRESS,TTL -R TTL < "$work/answers" || fail "cannot draw the addresses"
+fi
 addresses=$(wc -l < "$work/answers" | tr -d ' ')
 expect "$name resolves" [ "$addresses" -gt 0 ]
-mail=$(host "$name" | sed -n 's/.*mail is handled by //p' | head -n 1)
-field "Mail" "${mail:-none}"
+if [ -n "$box" ]; then
+    field "From" "/etc/hosts"
+else
+    mail=$(host "$name" | sed -n 's/.*mail is handled by //p' | head -n 1)
+    field "Mail" "${mail:-none}"
+fi
 
 section "Reachability"
-if ping -c 4 "$name" > "$work/ping" 2>&1; then
+if ping -c 4 "$peer" > "$work/ping" 2>&1; then
     field "Packets" "$(sed -n -E 's/.*, ([0-9.]+% packet loss).*/\1/p' "$work/ping")"
     field "Round trip" "$(sed -n -E 's|.*= [0-9.]+/([0-9.]+)/([0-9.]+).*|\1 ms average, \2 ms worst|p' "$work/ping")"
-    pass "$name answers echo requests"
+    pass "$peer answers echo requests"
 elif grep -q -i '^ping: .*permi' "$work/ping" && ! may_ping; then
     field "Echo requests" "skipped: only root or a group in ping_group_range may send them"
 else
-    fail "$name does not answer echo requests: $(tail -n 1 "$work/ping")"
+    fail "$peer does not answer echo requests: $(tail -n 1 "$work/ping")"
 fi
 
 section "Page"
@@ -83,6 +106,8 @@ if [ -n "$check" ]; then tries=1; else tries='1 2 3'; fi
 # Each line starts with its try, because a fetch that is killed writes none.
 : > "$work/fetches"
 for try in $tries; do
+    # nc answers one request, so each fetch from this box has a server of its own.
+    if [ -n "$local" ]; then serve "$work/page"; fi
     net curl -sS -o "$work/body" -w "$try %{time_total} %{http_code} %{size_download} %{remote_ip}\\n" "$url" \
         >> "$work/fetches" || fail "fetch $try of $url"
 done
@@ -94,8 +119,10 @@ field "Status" "$status"
 field "Size" "$(human "$size")"
 field "Served by" "$address"
 if [ -z "$check" ]; then
-    awk -v OFS='\t' '{ print int($2 * 1000 + 0.5), "fetch " $1 " (ms)" }' "$work/fetches" | chart ||
-        fail "cannot draw the times"
+    # A fetch on the loopback takes well under a millisecond.
+    if [ -n "$box" ]; then scale=1000000 unit=µs; else scale=1000 unit=ms; fi
+    awk -v OFS='\t' -v scale="$scale" -v unit="$unit" '{ print int($2 * scale + 0.5), "fetch " $1 " (" unit ")" }' \
+        "$work/fetches" | chart || fail "cannot draw the times"
 fi
 
 section "This box"
@@ -108,4 +135,5 @@ if [ -z "$check" ]; then
         fail "cannot draw the listeners"
 fi
 
-finish "$name has $addresses addresses, and its page is $(human "$size")"
+if [ "$addresses" -eq 1 ]; then noun=address; else noun=addresses; fi
+finish "$name has $addresses $noun, and its page is $(human "$size")"
