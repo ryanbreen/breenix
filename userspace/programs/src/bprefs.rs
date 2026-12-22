@@ -412,9 +412,9 @@ fn hardware_rows(about: &about::About) -> Vec<(&'static str, String)> {
     };
     let mut rows = vec![
         ("Machine", about.machine.to_string()),
-        ("Processors", about.processors.as_ref().map(|n| n.to_string()).unwrap_or_else(|e| format!("unavailable: {e}"))),
+        ("Processors", about.processors.as_ref().map(|n| n.to_string()).unwrap_or_else(|_| String::from("Unavailable"))),
         ("Memory", memory(about.memory_kb)),
-        ("Display", about.display.as_ref().map(|(w, h, s)| format!("{w} \u{00d7} {h} at {s}\u{00d7}")).unwrap_or_else(|e| format!("unavailable: {e}"))),
+        ("Display", about.display.as_ref().map(|(w, h, s)| format!("{w} \u{00d7} {h} at {s}\u{00d7}")).unwrap_or_else(|_| String::from("Unavailable"))),
     ];
     for (label, list) in [("PCI devices", &about.pci), ("USB devices", &about.usb)] {
         if let Some(found) = devices(list) {
@@ -427,7 +427,7 @@ fn hardware_rows(about: &about::About) -> Vec<(&'static str, String)> {
 /// The About pane's software rows: the userland generation, and the kernel's toolchain when
 /// /proc/version names one.
 fn software_rows(about: &about::About) -> Vec<(&'static str, String)> {
-    let mut rows = vec![("Userland", about.userland.clone().unwrap_or_else(|e| format!("unavailable: {e}")))];
+    let mut rows = vec![("Userland", about.userland.clone().unwrap_or_else(|_| String::from("Unavailable")))];
     if let Some(toolchain) = about::kernel_release(&about.kernel).toolchain {
         rows.push(("Toolchain", toolchain));
     }
