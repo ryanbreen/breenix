@@ -1,0 +1,1941 @@
+battery-records 1
+step 1
+line 38
+head -n 1 sales.csv | tr ',' '\n' | nl
+status 0
+stdout 64
+     1	date
+     2	rep
+     3	product
+     4	units
+     5	price
+
+stderr 0
+
+end
+step 2
+line 31
+tail -n +2 sales.csv > rows.csv
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 1d1f95ee985456dd23946348590b0280fd17e38ffb8508a49a54d31b374e6539 rows.csv
+end
+step 3
+line 43
+sort -t, -k3,3 -k4,4nr rows.csv | head -n 8
+status 0
+stdout 235
+2026-05-20,r03,gloves,15,6.10
+2026-05-17,r06,gloves,12,6.10
+2026-05-11,r03,gloves,11,6.10
+2026-05-08,r06,gloves,8,6.10
+2026-05-05,r09,gloves,5,6.10
+2026-05-26,r06,gloves,4,6.10
+2026-05-02,r03,gloves,2,6.10
+2026-05-23,r09,gloves,1,6.10
+
+stderr 0
+
+end
+step 4
+line 44
+sort -t, -k2,2 -k1,1r rows.csv -o by-rep.csv
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 08432e610e4e1a00194c22a8add8802ae946f29d5930009040315981fbff18f1 by-rep.csv
+end
+step 5
+line 50
+sort -t, -s -k3,3 rows.csv | cut -d, -f3 | uniq -c
+status 0
+stdout 86
+      8 gloves
+      8 hose
+      8 seeds
+      8 shears
+      8 spade
+      8 trowel
+
+stderr 0
+
+end
+step 6
+line 49
+sort -t, -k5,5g -k3,3 -u rows.csv | cut -d, -f3,5
+status 0
+stdout 71
+seeds,1.25
+trowel,4.50
+gloves,6.10
+shears,14.99
+spade,18.00
+hose,22.75
+
+stderr 0
+
+end
+step 7
+line 20
+sort -t, -c rows.csv
+status 1
+stdout 0
+
+stderr 58
+sort: rows.csv:7: disorder: 2026-01-16,r04,trowel,11,4.50
+
+end
+step 8
+line 28
+sort -t, -C -k1,1 by-rep.csv
+status 1
+stdout 0
+
+stderr 0
+
+end
+step 9
+line 52
+sort -t, -k1.6,1.7n -k1.9,1.10n rows.csv | head -n 4
+status 0
+stdout 117
+2026-01-01,r01,trowel,1,4.50
+2026-01-04,r07,trowel,4,4.50
+2026-01-07,r04,trowel,7,4.50
+2026-01-10,r01,trowel,10,4.50
+
+stderr 0
+
+end
+step 10
+line 47
+sort -t, -m -k2,2 by-rep.csv by-rep.csv | wc -l
+status 0
+stdout 3
+96
+
+stderr 0
+
+end
+step 11
+line 24
+sort -M -k1,1 months.txt
+status 0
+stdout 49
+jan 31
+Feb 28
+Mar 31
+may 31
+Sep 30
+OCT 31
+Dec 31
+
+stderr 0
+
+end
+step 12
+line 20
+sort -V versions.txt
+status 0
+stdout 44
+v1.2
+v1.9
+v1.10
+v1.10.1
+v2.0
+v2.0-rc1
+v10.0
+
+stderr 0
+
+end
+step 13
+line 17
+sort -h sizes.txt
+status 0
+stdout 68
+0 empty
+512 notes
+20K logo
+999K mail
+3M photos
+1.5G cache
+2T backup
+
+stderr 0
+
+end
+step 14
+line 30
+sort -rh sizes.txt | head -n 3
+status 0
+stdout 31
+2T backup
+1.5G cache
+3M photos
+
+stderr 0
+
+end
+step 15
+line 19
+sort -g numbers.txt
+status 0
+stdout 40
+-inf
+-2.5
+3.14159
++7
+12abc
+0x10
+ 42
+1e3
+
+stderr 0
+
+end
+step 16
+line 19
+sort -n numbers.txt
+status 0
+stdout 40
+-2.5
++7
+-inf
+0x10
+1e3
+3.14159
+12abc
+ 42
+
+stderr 0
+
+end
+step 17
+line 17
+sort -f words.txt
+status 0
+stdout 69
+  banana
+#fig
+Apple
+apple
+banana
+Cherry
+cherry
+cherry
+date
+fig
+_date
+
+stderr 0
+
+end
+step 18
+line 17
+sort -d words.txt
+status 0
+stdout 69
+  banana
+Apple
+Cherry
+apple
+banana
+cherry
+cherry
+_date
+date
+#fig
+fig
+
+stderr 0
+
+end
+step 19
+line 29
+sort -b words.txt | head -n 4
+status 0
+stdout 24
+#fig
+Apple
+Cherry
+_date
+
+stderr 0
+
+end
+step 20
+line 20
+sort -f -u words.txt
+status 0
+stdout 49
+  banana
+#fig
+apple
+banana
+Cherry
+date
+fig
+_date
+
+stderr 0
+
+end
+step 21
+line 54
+tr '\n' '\0' < versions.txt | sort -z -V | tr '\0' ' '
+status 0
+stdout 44
+v1.2 v1.9 v1.10 v1.10.1 v2.0 v2.0-rc1 v10.0 
+stderr 0
+
+end
+step 22
+line 48
+sort -t, -k4,4n -k2 --debug rows.csv | head -n 6
+status 0
+stdout 165
+2026-01-01,r01,trowel,1,4.50
+                      _
+           _________________
+____________________________
+2026-06-12,r05,shears,1,14.99
+                      _
+
+stderr 115
+sort: text ordering performed using simple byte comparison
+sort: numbers use '.' as a decimal point in this locale
+
+end
+step 23
+line 28
+awk -f summary.awk sales.csv
+status 0
+stdout 169
+month 1	   301.50
+month 2	  1548.00
+month 3	  1615.25
+month 4	    91.25
+month 5	   353.80
+month 6	  1154.23
+products	6
+largest	2026-02-11,r03,spade,17,18.00
+Total	29	11
+
+stderr 0
+
+end
+step 24
+line 98
+awk -F, 'NR > 1 { s[$2] += $4 } END { for (r in s) print r, s[r] }' sales.csv | sort -k2,2nr -k1,1
+status 0
+stdout 63
+r01 61
+r03 58
+r08 55
+r06 54
+r02 47
+r05 46
+r07 44
+r04 35
+r09 32
+
+stderr 0
+
+end
+step 25
+line 115
+awk -F, -v OFS=';' 'NR > 1 && $3 ~ /^s/ { $5 = sprintf("%.1f", $5 * 1.1); print $1, $3, $5 }' sales.csv | head -n 5
+status 0
+stdout 109
+2026-02-08;spade;19.8
+2026-04-22;seeds;1.4
+2026-06-09;shears;16.5
+2026-02-23;spade;19.8
+2026-04-10;seeds;1.4
+
+stderr 0
+
+end
+step 26
+line 127
+awk -F, 'NR > 1 { n[$3]++; u[$3] += $4 } END { for (p in n) printf "%-8s %3d %6.2f\n", p, n[p], u[p] / n[p] }' sales.csv | sort
+status 0
+stdout 120
+gloves     8   7.25
+hose       8   8.88
+seeds      8   9.12
+shears     8   9.62
+spade      8  10.75
+trowel     8   8.38
+
+stderr 0
+
+end
+step 27
+line 153
+awk 'BEGIN { while ((getline line < "reps.txt") > 0) { split(line, f, " "); name[f[1]] = f[2] } } { print $0, name[$2] }' FS=, OFS=, rows.csv | head -n 5
+status 0
+stdout 170
+2026-01-01,r01,trowel,1,4.50,Ames
+2026-02-08,r06,spade,14,18.00,Ford
+2026-03-15,r02,hose,10,22.75,Bell
+2026-04-22,r07,seeds,6,1.25,Gray
+2026-05-02,r03,gloves,2,6.10,Cole
+
+stderr 0
+
+end
+step 28
+line 58
+awk '{ gsub(/[aeiou]/, "_"); print NR ": " $0 }' words.txt
+status 0
+stdout 104
+1: _ppl_
+2: Appl_
+3:   b_n_n_
+4: b_n_n_
+5: Ch_rry
+6: ch_rry
+7: ch_rry
+8: _d_t_
+9: d_t_
+10: #f_g
+11: f_g
+
+stderr 0
+
+end
+step 29
+line 92
+awk -F'"' '{ print $2 }' access.log | awk '{ print $2 }' | sort | uniq -c | sort -k1,1nr -k2
+status 0
+stdout 145
+      5 /
+      5 /api/v1/rain?days=3
+      5 /login
+      5 /missing
+      5 /plots
+      5 /plots/12
+      5 /plots/7
+      5 /static/main.css
+
+stderr 0
+
+end
+step 30
+line 80
+awk '$9 >= 300 { c[$9]++ } END { for (k in c) print k, c[k] }' access.log | sort
+status 0
+stdout 18
+302 5
+304 5
+404 5
+
+stderr 0
+
+end
+step 31
+line 119
+awk '{ sub(/^\[/, "", $4); split($4, t, ":"); h[t[2]] += $10 } END { for (k in h) print k, h[k] }' access.log | sort -n
+status 0
+stdout 36
+08 17357
+09 53881
+10 25169
+11 42753
+
+stderr 0
+
+end
+step 32
+line 62
+awk 'length($0) > 90 { print NR }' access.log | paste -s -d, -
+status 0
+stdout 70
+2,3,5,6,7,10,11,13,14,15,18,19,21,22,23,26,27,29,30,31,34,35,37,38,39
+
+stderr 0
+
+end
+step 33
+line 87
+awk 'BEGIN { printf "%5.1f%%|%-6s|%06d|%x|%o|%e\n", 12.345, "ab", 42, 255, 8, 1234.5 }'
+status 0
+stdout 40
+ 12.3%|ab    |000042|ff|10|1.234500e+03
+
+stderr 0
+
+end
+step 34
+line 112
+awk -F, 'NR == 1 { print toupper($0); next } NR <= 4 { print tolower($3), length($3), substr($1, 6) }' sales.csv
+status 0
+stdout 71
+DATE,REP,PRODUCT,UNITS,PRICE
+trowel 6 01-01
+spade 5 02-08
+hose 4 03-15
+
+stderr 0
+
+end
+step 35
+line 61
+awk 'NR % 2 { printf "%s ", $1; next } { print $1 }' reps.txt
+status 0
+stdout 40
+r01 r02
+r03 r04
+r05 r06
+r07 r08
+r09 r10
+
+stderr 0
+
+end
+step 36
+line 51
+grep -E '"GET /plots(/[0-9]+)? ' access.log | wc -l
+status 0
+stdout 3
+15
+
+stderr 0
+
+end
+step 37
+line 52
+grep -oE '/plots/[0-9]+' access.log | sort | uniq -c
+status 0
+stdout 35
+      5 /plots/12
+      5 /plots/7
+
+stderr 0
+
+end
+step 38
+line 40
+grep -c -E '" (3|4)[0-9]{2} ' access.log
+status 0
+stdout 3
+15
+
+stderr 0
+
+end
+step 39
+line 70
+grep -n -E 'bot/[0-9.]+"$' access.log | cut -d: -f1 | paste -s -d' ' -
+status 0
+stdout 28
+4 8 12 16 20 24 28 32 36 40
+
+stderr 0
+
+end
+step 40
+line 29
+grep -w -i 'cherry' words.txt
+status 0
+stdout 21
+Cherry
+cherry
+cherry
+
+stderr 0
+
+end
+step 41
+line 23
+grep -x 'fig' words.txt
+status 0
+stdout 4
+fig
+
+stderr 0
+
+end
+step 42
+line 49
+grep -v -e '^#' -e '^_' -e '^ ' words.txt | wc -l
+status 0
+stdout 2
+8
+
+stderr 0
+
+end
+step 43
+line 42
+grep -F -f patterns.txt access.log | wc -l
+status 0
+stdout 2
+5
+
+stderr 0
+
+end
+step 44
+line 49
+grep -f patterns.txt access.log | cut -d' ' -f1,9
+status 0
+stdout 256
+client-b012 200
+client-b045 304
+client-b078 404
+client-b111 200
+client-b144 200
+client-a166 404
+client-b177 200
+client-b210 302
+client-b243 200
+client-c004 404
+client-b026 200
+client-b059 304
+client-b092 404
+client-b125 200
+client-b158 200
+client-a180 404
+
+stderr 0
+
+end
+step 45
+line 44
+grep -m 3 -o 'client-[abc][0-9]*' access.log
+status 0
+stdout 36
+client-a001
+client-b012
+client-c023
+
+stderr 0
+
+end
+step 46
+line 34
+grep -b -o 'Item [a-z]*' notes.txt
+status 0
+stdout 26
+424:Item one
+515:Item two
+
+stderr 0
+
+end
+step 47
+line 34
+grep -A 1 -B 1 'compost' notes.txt
+status 0
+stdout 103
+
+    Plot holders asked for a second compost bay near the gate.
+    The committee agreed to price one.
+
+stderr 0
+
+end
+step 48
+line 30
+grep -C 1 -n 'Rents' notes.txt
+status 0
+stdout 120
+11-Item one: rents.
+12:   Rents rise by two pounds a year from April, the first rise since 2019.
+13-Item two: the show.
+
+stderr 0
+
+end
+step 49
+line 47
+grep -l 'north' reps.txt targets.txt months.txt
+status 0
+stdout 21
+reps.txt
+targets.txt
+
+stderr 0
+
+end
+step 50
+line 47
+grep -L 'north' reps.txt targets.txt months.txt
+status 0
+stdout 11
+months.txt
+
+stderr 0
+
+end
+step 51
+line 35
+grep -h -c 'e' reps.txt targets.txt
+status 0
+stdout 4
+8
+3
+
+stderr 0
+
+end
+step 52
+line 35
+grep -H 'west' reps.txt targets.txt
+status 0
+stdout 89
+reps.txt:r04 Diaz west
+reps.txt:r08 Hale west
+reps.txt:r10 Jude west
+targets.txt:west 90
+
+stderr 0
+
+end
+step 53
+line 27
+grep -q 'surplus' notes.txt
+status 0
+stdout 0
+
+stderr 0
+
+end
+step 54
+line 35
+grep -s 'x' missing.txt nothing.txt
+status 2
+stdout 0
+
+stderr 0
+
+end
+step 55
+line 72
+grep -E -o '[0-9]{2}:[0-9]{2}:[0-9]{2}' access.log | sort -u | head -n 3
+status 0
+stdout 27
+26:08:00
+26:08:03
+26:08:07
+
+stderr 0
+
+end
+step 56
+line 91
+grep -E '^(client-a|client-c)[0-9]{3} .*" 200 [0-9]{4,} ' access.log | cut -d' ' -f1 | sort
+status 0
+stdout 168
+client-a067
+client-a081
+client-a100
+client-a114
+client-a199
+client-a232
+client-c037
+client-c056
+client-c070
+client-c089
+client-c103
+client-c155
+client-c169
+client-c188
+
+stderr 0
+
+end
+step 57
+line 59
+grep -o -E '\(([A-Za-z0-9]+)\)' access.log | sort | uniq -c
+status 0
+stdout 28
+     10 (Mac)
+     10 (X11)
+
+stderr 0
+
+end
+step 58
+line 28
+grep -z -c 'March' notes.txt
+status 0
+stdout 2
+1
+
+stderr 0
+
+end
+step 59
+line 44
+grep -r -l --include='*.txt' 'west' . | sort
+status 0
+stdout 25
+./reps.txt
+./targets.txt
+
+stderr 0
+
+end
+step 60
+line 37
+grep -i -E 'item (one|two)' notes.txt
+status 0
+stdout 37
+Item one: rents.
+Item two: the show.
+
+stderr 0
+
+end
+step 61
+line 27
+sed -f report.sed sales.csv
+status 0
+stdout 684
+SALES REPORT
+2026-03-15 | r02 | hose | 10 | 22.75
+2026-04-22 | r07 | seeds | 6 | 1.25  (packets)
+2026-03-03 | r05 | hose | 3 | 22.75
+2026-04-10 | r01 | seeds | 16 | 1.25  (packets)
+2026-03-18 | r08 | hose | 13 | 22.75
+2026-04-25 | r04 | seeds | 9 | 1.25  (packets)
+2026-03-06 | r02 | hose | 6 | 22.75
+2026-04-13 | r07 | seeds | 2 | 1.25  (packets)
+2026-03-21 | r05 | hose | 16 | 22.75
+2026-04-01 | r01 | seeds | 12 | 1.25  (packets)
+2026-03-09 | r08 | hose | 9 | 22.75
+2026-04-16 | r04 | seeds | 5 | 1.25  (packets)
+2026-03-24 | r02 | hose | 2 | 22.75
+2026-04-04 | r07 | seeds | 15 | 1.25  (packets)
+2026-03-12 | r05 | hose | 12 | 22.75
+2026-04-19 | r01 | seeds | 8 | 1.25  (packets)
+
+stderr 0
+
+end
+step 62
+line 96
+sed -n -E 's/^([0-9]{4})-([0-9]{2})-([0-9]{2}),(r[0-9]+),.*/\3.\2.\1 \4/p' sales.csv | head -n 4
+status 0
+stdout 60
+01.01.2026 r01
+08.02.2026 r06
+15.03.2026 r02
+22.04.2026 r07
+
+stderr 0
+
+end
+step 63
+line 72
+sed -E 's/([a-z]+),([0-9]+),([0-9.]+)$/\1 x\2 @\3/' rows.csv | head -n 3
+status 0
+stdout 94
+2026-01-01,r01,trowel x1 @4.50
+2026-02-08,r06,spade x14 @18.00
+2026-03-15,r02,hose x10 @22.75
+
+stderr 0
+
+end
+step 64
+line 63
+sed -n '/^> /{ s/^> //; H; } ; $ { x; s/\n/ /g; p; }' notes.txt
+status 0
+stdout 127
+ Members are reminded that hoses may not be left running overnight, and that the gate code changes on the first of each month.
+
+stderr 0
+
+end
+step 65
+line 51
+sed -e '/^$/d' -e 's/^ *//' notes.txt | sed -n '$='
+status 0
+stdout 3
+11
+
+stderr 0
+
+end
+step 66
+line 19
+sed '2q' months.txt
+status 0
+stdout 14
+Mar 31
+jan 31
+
+stderr 0
+
+end
+step 67
+line 27
+sed -n '3,+2p' versions.txt
+status 0
+stdout 19
+v1.9
+v2.0-rc1
+v2.0
+
+stderr 0
+
+end
+step 68
+line 22
+sed -n '1~3p' reps.txt
+status 0
+stdout 57
+r01 Ames north
+r04 Diaz west
+r07 Gray east
+r10 Jude west
+
+stderr 0
+
+end
+step 69
+line 36
+sed '0,/banana/s//BANANA/' words.txt
+status 0
+stdout 69
+apple
+Apple
+  BANANA
+banana
+Cherry
+cherry
+cherry
+_date
+date
+#fig
+fig
+
+stderr 0
+
+end
+step 70
+line 25
+sed 'y/abc/ABC/' reps.txt
+status 0
+stdout 145
+r01 Ames north
+r02 Bell south
+r03 Cole eAst
+r04 DiAz west
+r05 Ekko north
+r06 Ford south
+r07 GrAy eAst
+r08 HAle west
+r09 Ives north
+r10 Jude west
+
+stderr 0
+
+end
+step 71
+line 21
+sed -n 'l' months.txt
+status 0
+stdout 56
+Mar 31$
+jan 31$
+Dec 31$
+Feb 28$
+OCT 31$
+may 31$
+Sep 30$
+
+stderr 0
+
+end
+step 72
+line 46
+sed -s -n '$p' reps.txt targets.txt months.txt
+status 0
+stdout 32
+r10 Jude west
+central 75
+Sep 30
+
+stderr 0
+
+end
+step 73
+line 29
+sed '/^Item/i ----' notes.txt
+status 0
+stdout 601
+The society met on the first Saturday of March. Twelve members came, and the
+treasurer read the accounts for the year, which showed a small surplus after the
+new water butts were paid for.
+
+    Plot holders asked for a second compost bay near the gate.
+    The committee agreed to price one.
+
+> Members are reminded that hoses may not be left running overnight, and that
+> the gate code changes on the first of each month.
+
+----
+Item one: rents.
+   Rents rise by two pounds a year from April, the first rise since 2019.
+----
+Item two: the show.
+   The summer show moves to the last weekend of August.
+
+stderr 0
+
+end
+step 74
+line 61
+sed '/Item two/a after the second item' notes.txt | tail -n 3
+status 0
+stdout 98
+Item two: the show.
+after the second item
+   The summer show moves to the last weekend of August.
+
+stderr 0
+
+end
+step 75
+line 59
+sed '/^>/c (quoted text removed)' notes.txt | sed -n '7,9p'
+status 0
+stdout 45
+
+(quoted text removed)
+(quoted text removed)
+
+stderr 0
+
+end
+step 76
+line 37
+sed -n '/compost/{ =; p; }' notes.txt
+status 0
+stdout 65
+5
+    Plot holders asked for a second compost bay near the gate.
+
+stderr 0
+
+end
+step 77
+line 30
+sed 'N; s/\n/ + /' targets.txt
+status 0
+stdout 52
+east 120 + north 200
+south 150 + west 90
+central 75
+
+stderr 0
+
+end
+step 78
+line 20
+sed '$!d' access.log
+status 0
+stdout 88
+client-a180 - - [12/Mar/2026:11:33:27 +0000] "GET /missing HTTP/1.1" 404 6603 "bot/1.2"
+
+stderr 0
+
+end
+step 79
+line 52
+sed -n -e '/south/w south.txt' -e '/east/p' reps.txt
+status 0
+stdout 28
+r03 Cole east
+r07 Gray east
+
+stderr 0
+
+file 0644 942ed99ce6854d0d560191633be7576a5a09e6010381d0f6c277db96e5f53e54 south.txt
+end
+step 80
+line 13
+cat south.txt
+status 0
+stdout 30
+r02 Bell south
+r06 Ford south
+
+stderr 0
+
+end
+step 81
+line 29
+sed -z 's/\n/;/g' targets.txt
+status 0
+stdout 48
+east 120;north 200;south 150;west 90;central 75;
+stderr 0
+
+end
+step 82
+line 26
+cp targets.txt targets.bak
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 8da2f636ad43c0813f0585b1459de4201d2ac9e9c82aaf8d993b7369040ba9b3 targets.bak
+end
+step 83
+line 40
+sed -i 's/ \([0-9]*\)$/=\1/' targets.txt
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 7d9e931abf2fd89fc6ef783fc0bac3920e68e5552afa8865659d0cf5337eca7f targets.txt
+end
+step 84
+line 39
+sed -i.orig -e '/central/d' targets.txt
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 34c25f9bf2a26b8d0520b9017e85c0342585cbf4cce02ef71d2756f0e2d4eb5d targets.txt
+file 0644 7d9e931abf2fd89fc6ef783fc0bac3920e68e5552afa8865659d0cf5337eca7f targets.txt.orig
+end
+step 85
+line 32
+cat targets.txt targets.txt.orig
+status 0
+stdout 85
+east=120
+north=200
+south=150
+west=90
+east=120
+north=200
+south=150
+west=90
+central=75
+
+stderr 0
+
+end
+step 86
+line 34
+sed --posix -n '/west$/p' reps.txt
+status 0
+stdout 42
+r04 Diaz west
+r08 Hale west
+r10 Jude west
+
+stderr 0
+
+end
+step 87
+line 100
+cut -d' ' -f10 access.log | sort -n | tail -n 3 | sed -E ':a; s/([0-9])([0-9]{3})($|,)/\1,\2\3/; ta'
+status 0
+stdout 18
+7,663
+8,457
+8,854
+
+stderr 0
+
+end
+step 88
+line 33
+sort -k1,1 reps.txt > reps.sorted
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 4384055014a9bc89dd57bef940e3303090378bd81c0e4b7b18c6753fef44db51 reps.sorted
+end
+step 89
+line 67
+cut -d, -f2,4 rows.csv | tr ',' ' ' | sort -k1,1 > units-by-rep.txt
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 04b0d118f50aceffea42b896ec00f028e42d1baa642631ca95f1afddb7fe8007 units-by-rep.txt
+end
+step 90
+line 45
+join reps.sorted units-by-rep.txt | head -n 6
+status 0
+stdout 106
+r01 Ames north 1
+r01 Ames north 10
+r01 Ames north 12
+r01 Ames north 14
+r01 Ames north 16
+r01 Ames north 8
+
+stderr 0
+
+end
+step 91
+line 69
+join -a 1 -e NONE -o 1.2,2.2 reps.sorted units-by-rep.txt | tail -n 3
+status 0
+stdout 24
+Ives 5
+Ives 7
+Jude NONE
+
+stderr 0
+
+end
+step 92
+line 38
+join -v 1 reps.sorted units-by-rep.txt
+status 0
+stdout 14
+r10 Jude west
+
+stderr 0
+
+end
+step 93
+line 53
+join -j 1 -o auto reps.sorted reps.sorted | head -n 2
+status 0
+stdout 52
+r01 Ames north Ames north
+r02 Bell south Bell south
+
+stderr 0
+
+end
+step 94
+line 39
+sort -k3,3 reps.sorted > reps.by-region
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 8199badd7ccab1533a88a0a97499296d63f14ec0f1e66769dc5a23851d531d00 reps.by-region
+end
+step 95
+line 39
+sort -k1,1 targets.bak > targets.sorted
+status 0
+stdout 0
+
+stderr 0
+
+file 0644 54e89bc3ab6ce22746746e9d951ce1b4fb475d997095cf77ce4c8183ff89d17c targets.sorted
+end
+step 96
+line 63
+join -1 3 -2 1 reps.by-region targets.sorted | sort | head -n 5
+status 0
+stdout 93
+east r03 Cole 120
+east r07 Gray 120
+north r01 Ames 200
+north r05 Ekko 200
+north r09 Ives 200
+
+stderr 0
+
+end
+step 97
+line 54
+join -1 3 -2 1 -a 2 -v 2 reps.by-region targets.sorted
+status 0
+stdout 11
+central 75
+
+stderr 0
+
+end
+step 98
+line 57
+join -i -t' ' -1 1 -2 1 months.txt months.txt | head -n 3
+status 0
+stdout 30
+Mar 31 31
+jan 31 31
+Dec 31 31
+
+stderr 0
+
+end
+step 99
+line 49
+join --header -t, sales.csv sales.csv | head -n 2
+status 0
+stdout 100
+date,rep,product,units,price,rep,product,units,price
+2026-01-01,r01,trowel,1,4.50,r01,trowel,1,4.50
+
+stderr 0
+
+end
+step 100
+line 68
+join --nocheck-order -1 3 -2 1 reps.by-region targets.sorted | wc -l
+status 0
+stdout 3
+10
+
+stderr 0
+
+end
+step 101
+line 42
+cut -d' ' -f3 reps.sorted | sort | uniq -D
+status 0
+stdout 55
+east
+east
+north
+north
+north
+south
+south
+west
+west
+west
+
+stderr 0
+
+end
+step 102
+line 56
+cut -d' ' -f3 reps.sorted | sort | uniq --group=separate
+status 0
+stdout 58
+east
+east
+
+north
+north
+north
+
+south
+south
+
+west
+west
+west
+
+stderr 0
+
+end
+step 103
+line 27
+sort words.txt | uniq -i -c
+status 0
+stdout 142
+      1   banana
+      1 #fig
+      1 Apple
+      1 Cherry
+      1 _date
+      1 apple
+      1 banana
+      2 cherry
+      1 date
+      1 fig
+
+stderr 0
+
+end
+step 104
+line 23
+uniq -f 1 -c months.txt
+status 0
+stdout 60
+      3 Mar 31
+      1 Feb 28
+      2 OCT 31
+      1 Sep 30
+
+stderr 0
+
+end
+step 105
+line 27
+uniq -s 1 -w 3 -u words.txt
+status 0
+stdout 36
+  banana
+banana
+_date
+date
+#fig
+fig
+
+stderr 0
+
+end
+step 106
+line 52
+tr '\n' '\0' < words.txt | uniq -z -d | tr '\0' '\n'
+status 0
+stdout 7
+cherry
+
+stderr 0
+
+end
+step 107
+line 36
+paste -d: reps.sorted targets.sorted
+status 0
+stdout 198
+r01 Ames north:central 75
+r02 Bell south:east 120
+r03 Cole east:north 200
+r04 Diaz west:south 150
+r05 Ekko north:west 90
+r06 Ford south:
+r07 Gray east:
+r08 Hale west:
+r09 Ives north:
+r10 Jude west:
+
+stderr 0
+
+end
+step 108
+line 30
+paste -s -d ',\n' versions.txt
+status 0
+stdout 44
+v1.10,v1.2
+v1.9,v2.0-rc1
+v2.0,v1.10.1
+v10.0
+
+stderr 0
+
+end
+step 109
+line 63
+tr '\n' '\0' < versions.txt | paste -z -s -d + - | tr '\0' '\n'
+status 0
+stdout 44
+v1.10+v1.2+v1.9+v2.0-rc1+v2.0+v1.10.1+v10.0
+
+stderr 0
+
+end
+step 110
+line 35
+column -t -s, sales.csv | head -n 4
+status 0
+stdout 155
+date        rep  product  units  price
+2026-01-01  r01  trowel   1      4.50
+2026-02-08  r06  spade    14     18.00
+2026-03-15  r02  hose     10     22.75
+
+stderr 0
+
+end
+step 111
+line 69
+column -t -s, -o ' | ' -N DATE,REP,ITEM,N,PRICE sales.csv | tail -n 3
+status 0
+stdout 127
+2026-04-19 | r01 | seeds   | 8     | 1.25
+2026-05-26 | r06 | gloves  | 4     | 6.10
+2026-06-06 | r02 | shears  | 17    | 14.99
+
+stderr 0
+
+end
+step 112
+line 70
+column -t -s, -R 4,5 -d -N date,rep,item,n,price sales.csv | head -n 3
+status 0
+stdout 117
+date        rep  product  units  price
+2026-01-01  r01  trowel       1   4.50
+2026-02-08  r06  spade       14  18.00
+
+stderr 0
+
+end
+step 113
+line 72
+column -t -s, -H 1 -O 3,2 -N date,rep,item,n,price sales.csv | head -n 3
+status 0
+stdout 80
+item     rep  n      price
+product  rep  units  price
+trowel   r01  1      4.50
+
+stderr 0
+
+end
+step 114
+line 65
+column -J -s' ' -N id,name,region -n reps reps.sorted | head -n 6
+status 0
+stdout 97
+{
+   "reps": [
+      {
+         "id": "r01",
+         "name": "Ames",
+         "region": "north"
+
+stderr 0
+
+end
+step 115
+line 25
+column -t -e -L words.txt
+status 0
+stdout 67
+apple
+Apple
+banana
+banana
+Cherry
+cherry
+cherry
+_date
+date
+#fig
+fig
+
+stderr 0
+
+end
+step 116
+line 28
+column -x -c 50 versions.txt
+status 0
+stdout 47
+v1.10		v1.2		v1.9
+v2.0-rc1	v2.0		v1.10.1
+v10.0
+
+stderr 0
+
+end
+step 117
+line 24
+column -c 40 reps.sorted
+status 0
+stdout 145
+r01 Ames north	r06 Ford south
+r02 Bell south	r07 Gray east
+r03 Cole east	r08 Hale west
+r04 Diaz west	r09 Ives north
+r05 Ekko north	r10 Jude west
+
+stderr 0
+
+end
+step 118
+line 35
+fold -w 30 -s notes.txt | head -n 6
+status 0
+stdout 162
+The society met on the first 
+Saturday of March. Twelve 
+members came, and the
+treasurer read the accounts 
+for the year, which showed a 
+small surplus after the
+
+stderr 0
+
+end
+step 119
+line 36
+fold -b -w 20 access.log | head -n 3
+status 0
+stdout 63
+client-a001 - - [12/
+Mar/2026:08:00:00 +0
+000] "GET / HTTP/1.1
+
+stderr 0
+
+end
+step 120
+line 23
+fold -s -w 8 months.txt
+status 0
+stdout 49
+Mar 31
+jan 31
+Dec 31
+Feb 28
+OCT 31
+may 31
+Sep 30
+
+stderr 0
+
+end
+step 121
+line 19
+fmt -w 50 notes.txt
+status 0
+stdout 602
+The society met on the first Saturday of
+March. Twelve members came, and the treasurer
+read the accounts for the year, which showed
+a small surplus after the new water butts were
+paid for.
+
+    Plot holders asked for a second compost
+    bay near the gate.  The committee agreed to
+    price one.
+
+> Members are reminded that hoses may not be
+left running overnight, and that > the gate code
+changes on the first of each month.
+
+Item one: rents.
+   Rents rise by two pounds a year from April,
+   the first rise since 2019.
+Item two: the show.
+   The summer show moves to the last weekend
+   of August.
+
+stderr 0
+
+end
+step 122
+line 34
+fmt -s -w 40 notes.txt | head -n 5
+status 0
+stdout 158
+The society met on the first Saturday
+of March. Twelve members came, and the
+treasurer read the accounts for the
+year, which showed a small surplus
+after the
+
+stderr 0
+
+end
+step 123
+line 34
+fmt -u -w 72 notes.txt | head -n 3
+status 0
+stdout 189
+The society met on the first Saturday of March. Twelve members came,
+and the treasurer read the accounts for the year, which showed a
+small surplus after the new water butts were paid for.
+
+stderr 0
+
+end
+step 124
+line 44
+fmt -p '> ' -w 40 notes.txt | sed -n '7,12p'
+status 0
+stdout 136
+
+> Members are reminded that hoses may
+> not be left running overnight, and
+> that the gate code changes on the
+> first of each month.
+
+
+stderr 0
+
+end
+step 125
+line 34
+fmt -t -w 50 notes.txt | tail -n 4
+status 0
+stdout 169
+Item one: rents.  Rents rise by two pounds a
+   year from April, the first rise since 2019.
+Item two: the show.  The summer show moves to
+   the last weekend of August.
+
+stderr 0
+
+end
+step 126
+line 34
+fmt -c -w 45 notes.txt | tail -n 6
+status 0
+stdout 173
+
+Item one: rents.  Rents rise by two pounds
+   a year from April, the first rise since
+   2019.
+Item two: the show.  The summer show moves
+   to the last weekend of August.
+
+stderr 0
+
+end
+step 127
+line 37
+fmt -g 30 -w 40 notes.txt | head -n 4
+status 0
+stdout 125
+The society met on the first
+Saturday of March. Twelve members
+came, and the treasurer read the
+accounts for the year, which
+
+stderr 0
+
+end
+step 128
+line 19
+fmt -35 reps.sorted
+status 0
+stdout 145
+r01 Ames north r02 Bell south r03
+Cole east r04 Diaz west r05 Ekko
+north r06 Ford south r07 Gray east
+r08 Hale west r09 Ives north r10
+Jude west
+
+stderr 0
+
+end
+step 129
+line 26
+pr -t -2 -w 60 reps.sorted
+status 0
+stdout 180
+r01 Ames north		      r06 Ford south
+r02 Bell south		      r07 Gray east
+r03 Cole east		      r08 Hale west
+r04 Diaz west		      r09 Ives north
+r05 Ekko north		      r10 Jude west
+
+stderr 0
+
+end
+step 130
+line 30
+pr -h 'Reps' -l 20 -n reps.txt
+status 0
+stdout 287
+
+
+2026-01-01 00:00                       Reps                       Page 1
+
+
+    1	r01 Ames north
+    2	r02 Bell south
+    3	r03 Cole east
+    4	r04 Diaz west
+    5	r05 Ekko north
+    6	r06 Ford south
+    7	r07 Gray east
+    8	r08 Hale west
+    9	r09 Ives north
+   10	r10 Jude west
+
+
+
+
+
+
+stderr 0
+
+end
+step 131
+line 41
+pr -m -t -w 50 reps.sorted targets.sorted
+status 0
+stdout 218
+r01 Ames north		 central 75
+r02 Bell south		 east 120
+r03 Cole east		 north 200
+r04 Diaz west		 south 150
+r05 Ekko north		 west 90
+r06 Ford south		 
+r07 Gray east		 
+r08 Hale west		 
+r09 Ives north		 
+r10 Jude west		 
+
+stderr 0
+
+end
+step 132
+line 24
+pr -t -d -o 4 months.txt
+status 0
+stdout 84
+    Mar 31
+
+    jan 31
+
+    Dec 31
+
+    Feb 28
+
+    OCT 31
+
+    may 31
+
+    Sep 30
+
+
+stderr 0
+
+end
+step 133
+line 30
+pr -t -a -3 -s'|' versions.txt
+status 0
+stdout 44
+v1.10|v1.2|v1.9
+v2.0-rc1|v2.0|v1.10.1
+v10.0
+
+stderr 0
+
+end
+step 134
+line 36
+pr -t --columns=2 -W 40 -J sizes.txt
+status 0
+stdout 68
+1.5G cache	999K mail
+512 notes	2T backup
+20K logo	0 empty
+3M photos
+
+stderr 0
+
+end
+step 135
+line 26
+pr -t -N 10 -n: months.txt
+status 0
+stdout 91
+   10:Mar 31
+   11:jan 31
+   12:Dec 31
+   13:Feb 28
+   14:OCT 31
+   15:may 31
+   16:Sep 30
+
+stderr 0
+
+end
+step 136
+line 41
+pr -D '%Y/%m/%d' -l 15 -h Sizes sizes.txt
+status 0
+stdout 235
+
+
+2026/01/01                         Sizes                          Page 1
+
+
+1.5G cache
+512 notes
+20K logo
+3M photos
+999K mail
+
+
+
+
+
+
+
+2026/01/01                         Sizes                          Page 2
+
+
+2T backup
+0 empty
+
+
+
+
+
+
+
+
+
+stderr 0
+
+end
+step 137
+line 41
+pr -T -e8 -i8 -l 20 notes.txt | head -n 6
+status 0
+stdout 292
+The society met on the first Saturday of March. Twelve members came, and the
+treasurer read the accounts for the year, which showed a small surplus after the
+new water butts were paid for.
+
+    Plot holders asked for a second compost bay near the gate.
+    The committee agreed to price one.
+
+stderr 0
+
+end
+step 138
+line 38
+pr -F -h Months months.txt | head -n 4
+status 0
+stdout 76
+
+
+2026-01-01 00:00                      Months                      Page 1
+
+
+stderr 0
+
+end
+step 139
+line 30
+pr -t -v sizes.txt | head -n 2
+status 0
+stdout 21
+1.5G cache
+512 notes
+
+stderr 0
+
+end
+step 140
+line 51
+pr --pages=2:3 -l 15 -h Notes notes.txt | head -n 6
+status 0
+stdout 116
+
+
+2026-01-01 00:00                      Notes                       Page 2
+
+
+    The committee agreed to price one.
+
+stderr 0
+
+end

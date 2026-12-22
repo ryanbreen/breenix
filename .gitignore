@@ -179,3 +179,8 @@ tools/breenix-runs/*.app/
 tools/breenix-runs/Icon/AppIcon.iconset/
 
 # All installed executables are local build products; no vendor ELF is pinned.
+
+# Wonderland's battery inputs and goldens are byte-exact data the import copies
+# (a .bin blob, a guide.txt~ backup, a logs/ directory), never build output.
+!/userland/batteries/*/input/**
+!/userland/batteries/*/golden/**

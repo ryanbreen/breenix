@@ -96,13 +96,10 @@ impl Root {
                 if !o.warn("ignore-newer", true) {
                     return Ok(Action::Skip);
                 }
-                io::stderr().write_all(
-                    &[
-                        "tar: Current ‘".as_bytes(),
-                        &reporting::named(&e.name),
-                        "’ is newer or same age\n".as_bytes(),
-                    ]
-                    .concat(),
+                writeln!(
+                    io::stderr(),
+                    "tar: Current {} is newer or same age",
+                    bu_quote::locale(std::ffi::OsStr::from_bytes(&e.name))
                 )?;
                 return Ok(Action::Skip);
             }

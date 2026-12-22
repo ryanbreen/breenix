@@ -1,0 +1,5 @@
+plot 1 alder
+plot 2 birch
+plot 3 cedar
+END
+plot 4 damson

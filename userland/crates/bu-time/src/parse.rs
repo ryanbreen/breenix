@@ -548,6 +548,24 @@ impl Items {
         Timestamp::from_nanos(i128::from(sec) * BILLION + nano + self.elapsed)
     }
 }
+/// Calendar fields before validation, for diagnostics on rejected dates.
+pub struct CalendarInput {
+    pub date: (i64, i64, i64),
+    pub clock: Option<i64>,
+}
+
+impl CalendarInput {
+    /// Carry excess months and days into the following year or month.
+    pub fn normalized(&self) -> Option<(i64, i64, i64)> {
+        let (year, month, day) = self.date;
+        if year > 1_000_002_000 || month > i32::MAX as i64 || day > i32::MAX as i64 {
+            return None;
+        }
+        let y = year + (month - 1).div_euclid(12);
+        Some(civil(days(y, (month - 1).rem_euclid(12) + 1, day)))
+    }
+}
+
 impl Zone {
     /// Parse the fixed-width calendar syntax for touch -t (year first)
     /// or a date clock-setting operand (year last). Reuse the free-form
@@ -594,11 +612,22 @@ impl Zone {
     /// Parse a GNU date input relative to a caller-supplied instant.
     /// A leading TZ="..." changes only the interpretation of this input.
     pub fn parse(&self, input: &str, now: Timestamp) -> Result<Timestamp> {
+        self.parse_with_calendar(input, now, |_| {})
+    }
+
+    /// Report explicit calendar fields even when resolution fails.
+    pub fn parse_with_calendar(
+        &self,
+        input: &str,
+        now: Timestamp,
+        report: impl FnOnce(CalendarInput),
+    ) -> Result<Timestamp> {
         let s = input.trim();
         let override_zone;
         let (zone, s) = if let Some(rest) = s.strip_prefix("TZ=\"") {
             let (name, body) = rest.split_once('"').ok_or(Bad)?;
-            override_zone = Self::load(Some(name))?;
+            // Use the same UTC fallback as the TZ environment setting.
+            override_zone = Self::load(Some(name)).unwrap_or_else(|_| Self::utc());
             (&override_zone, body.trim())
         } else {
             (self, s)
@@ -607,6 +636,13 @@ impl Zone {
             return epoch(s);
         }
         let words = tokenize(s)?;
-        Input(&words).items(zone, now.sec)?.resolve(zone, now)
+        let items = Input(&words).items(zone, now.sec)?;
+        if let Some((Some(y), m, d)) = items.date {
+            report(CalendarInput {
+                date: (y, m, d),
+                clock: items.clock.map(|c| c.0),
+            });
+        }
+        items.resolve(zone, now)
     }
 }
