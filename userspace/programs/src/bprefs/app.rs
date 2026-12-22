@@ -449,8 +449,10 @@ impl App {
             return Some(why);
         }
         let change = match button {
+            // The login a password change names must carry your ID, as the helper checks.
+            Button::ChangePassword => return rules::own_account(self.uid, &self.own_login().unwrap_or_default(), &users.passwd).err(),
             // The network changes act on no account.
-            Button::ChangePassword | Button::AddUser | Button::UseDhcp | Button::SetStatic | Button::SetDns | Button::SetHostname => return None,
+            Button::AddUser | Button::UseDhcp | Button::SetStatic | Button::SetDns | Button::SetHostname => return None,
             Button::SetPassword => Change::SetPassword,
             Button::Admin => Change::Admin(!self.selected_row()?.admin),
             Button::Remove => Change::Remove,
