@@ -1,0 +1,24 @@
+{
+  "format": 1,
+  "program": "choom",
+  "binary": "choom",
+  "cases": [
+    {"id":"no-target","argv":[],"source":"gnu"},
+    {"id":"bad-pid","argv":["-p","abc"],"source":"gnu"},
+    {"id":"zero-pid","argv":["-p","0"],"source":"gnu"},
+    {"id":"large-pid","argv":["-p","99999999999"],"source":"gnu"},
+    {"id":"absent-pid","argv":["-p","2147483647"],"source":"gnu"},
+    {"id":"adjust-without-target","argv":["-n","5"],"source":"gnu"},
+    {"id":"bad-adjust","argv":["-n","abc","-p","1"],"source":"gnu"},
+    {"id":"adjust-suffix","argv":["-n","5x","-p","1"],"source":"gnu"},
+    {"id":"run","argv":["-n","300","--","cat","/proc/self/oom_score_adj"],"source":"gnu"},
+    {"id":"run-long","argv":["--adjust=1000","--","cat","/proc/self/oom_score_adj"],"source":"gnu"},
+    {"id":"run-zero","argv":["-n","0","--","cat","/proc/self/oom_score_adj"],"source":"gnu"},
+    {"id":"out-of-range","argv":["-n","2000","--","cat","/proc/self/oom_score_adj"],"source":"gnu"},
+    {"id":"lower","argv":["-n","-5","--","cat","/proc/self/oom_score_adj"],"source":"gnu","env":{"BTEST_UNPRIVILEGED":"1"}},
+    {"id":"options-after-command","argv":["-n","300","cat","-x"],"source":"gnu"},
+    {"id":"extra","argv":["-p","1","-n","3","extra"],"source":"gnu"},
+    {"id":"no-value","argv":["-p"],"source":"gnu"},
+    {"id":"bad-option","argv":["-x"],"source":"gnu"}
+  ]
+}

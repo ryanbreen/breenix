@@ -1,0 +1,1 @@
+{prog}: fd 1 pipe buffer size set to 1048576

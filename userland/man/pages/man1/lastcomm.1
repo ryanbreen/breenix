@@ -1,0 +1,46 @@
+.TH LASTCOMM 1 "December 2026" Breenix "User Commands"
+.SH NAME
+lastcomm \- list recently run commands from the accounting file
+.SH SYNOPSIS
+.B lastcomm [OPTION]... [COMMAND | USER | TERMINAL]...
+.SH DESCRIPTION
+List the commands that process accounting recorded, last first, with
+their flags, user, terminal, cpu time, and start time. A bare word
+selects records whose command, user, or terminal matches it. The
+default file is /var/log/account/pacct.
+.SH OPTIONS
+.TP
+.B \-f, \-\-file FILE
+Read FILE; repeat for more. Standard input (\-) is listed first record
+first.
+.TP
+.B \-\-forwards
+List the first commands first.
+.TP
+.B \-\-command NAME, \-\-user NAME, \-\-tty NAME
+Select by one field.
+.TP
+.B \-\-strict\-match
+Require every selection to match. A bare word must then match the
+command, the user, and the terminal at once.
+.TP
+.B \-\-print\-controls
+Print control characters in names as they are, not as ?.
+.TP
+.B \-p, \-\-show\-paging
+Show minor and major faults and swaps in place of user and terminal.
+.TP
+.B \-\-pid
+Add the process and parent IDs.
+.TP
+.B \-\-ahz HZ
+Accepted. Version 3 records always count 100 ticks a second.
+.SH FLAGS
+S ran with privilege, F forked without exec, C used compatibility mode,
+D dumped core, and X ended by a signal.
+.SH EXAMPLE
+.EX
+lastcomm \-\-user root
+.EE
+.SH SEE ALSO
+accton(8), sa(8), dump\-acct(8), acct(5)

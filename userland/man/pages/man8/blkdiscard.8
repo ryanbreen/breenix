@@ -1,0 +1,48 @@
+.TH BLKDISCARD 8 "December 2026" "Wonderland" "System Administration"
+.SH NAME
+blkdiscard \- discard a block device's sectors
+.SH SYNOPSIS
+.B blkdiscard [OPTION] ... DEVICE
+.SH DESCRIPTION
+Discard the sectors of DEVICE, every one of them unless \-o or \-l
+narrows the range. The data in the range is lost. blkdiscard acts only
+on the DEVICE operand, which is required. It opens the device for
+exclusive use, so a mounted device or one in use is refused unless
+\-f is given. When the device holds a partition table or a filesystem
+signature, blkdiscard names it in a warning first.
+.SH OPTIONS
+.TP
+.B \-o, \-\-offset BYTES
+Start here; a multiple of the sector size.
+.TP
+.B \-l, \-\-length BYTES
+Clear this many bytes, stopping at the device's end; a multiple of the
+sector size.
+.TP
+.B \-p, \-\-step BYTES
+Clear this much per request.
+.TP
+.B \-s, \-\-secure
+Discard securely, so that copies the device keeps are erased too.
+.TP
+.B \-z, \-\-zeroout
+Write zeros rather than discarding.
+.TP
+.B \-f, \-\-force
+Open without exclusive access, and so act on a device in use.
+.TP
+.B \-q, \-\-quiet
+Print no warnings.
+.TP
+.B \-v, \-\-verbose
+Print each range cleared.
+.SH EXIT STATUS
+0 on success, 1 on failure, and 2 when the device does not support the
+operation.
+.SH HOSTS
+Linux serves the three requests. Breenix serves BLKDISCARD, which needs
+the device open for writing and a sector-aligned range; it does not yet
+serve \-s or \-z, so those report what the kernel answers. macOS and
+FreeBSD have none of them.
+.SH SEE ALSO
+fstrim(8)

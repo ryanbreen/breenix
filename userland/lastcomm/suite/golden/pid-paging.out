@@ -1,0 +1,15 @@
+true                       12min      0maj    0swp   0.00 secs Tue Nov 14 22:36 1071 1
+true                       12min      0maj    0swp   0.00 secs Tue Nov 14 22:35 1070 1
+ls                         31min      0maj    0swp   0.05 secs Tue Nov 14 22:33 1061 1
+ls                  D      33min      0maj    0swp   0.08 secs Tue Nov 14 22:31 1060 1
+a?bx                 X    120min      0maj    0swp   0.64 secs Tue Nov 14 22:30 1051 1
+a?bx                      140min      0maj    0swp   0.56 secs Tue Nov 14 22:28 1050 1
+grep              F        25min      0maj    0swp   0.03 secs Tue Nov 14 22:26 1040 1030
+make                     2100min     13maj    2swp  36.00 secs Tue Nov 14 22:25 1030 1
+sh                         70min      1maj    0swp   0.19 secs Tue Nov 14 22:23 1021 1
+sh                F        60min      0maj    0swp   0.14 secs Tue Nov 14 22:21 1020 1
+vi                        380min      2maj    0swp   2.30 secs Tue Nov 14 22:20 1011 1000
+vi                        450min     11maj    0swp   4.00 secs Tue Nov 14 22:18 1010 1000
+cc                        800min      5maj    0swp  12.70 secs Tue Nov 14 22:16 1003 1000
+cc               S        700min      3maj    1swp  10.50 secs Tue Nov 14 22:15 1002 1000
+cc                        900min      7maj    0swp  15.00 secs Tue Nov 14 22:13 1001 1000

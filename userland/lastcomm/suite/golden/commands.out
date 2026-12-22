@@ -1,0 +1,4 @@
+ls                     4000000  __         0.05 secs Tue Nov 14 22:33
+ls                  D  4000000  [200,1]    0.08 secs Tue Nov 14 22:31
+vi                     4000002  [200,1]    2.30 secs Tue Nov 14 22:20
+vi                     4000000  pts/2      4.00 secs Tue Nov 14 22:18

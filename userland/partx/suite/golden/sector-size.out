@@ -1,0 +1,4 @@
+NR START   END SECTORS SIZE NAME UUID
+ 1   512  8703    8192   4M      0badcafe-01
+ 2  8704 12799    4096   2M      0badcafe-02
+ 3 12800 16383    3584 1.8M      0badcafe-03

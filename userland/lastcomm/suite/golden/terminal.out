@@ -1,0 +1,6 @@
+make                   4000002  pts/2     36.00 secs Tue Nov 14 22:25
+sh                     root     pts/2      0.19 secs Tue Nov 14 22:23
+sh                F    root     pts/2      0.14 secs Tue Nov 14 22:21
+vi                     4000000  pts/2      4.00 secs Tue Nov 14 22:18
+cc               S     4000000  pts/2     10.50 secs Tue Nov 14 22:15
+cc                     root     pts/2     15.00 secs Tue Nov 14 22:13

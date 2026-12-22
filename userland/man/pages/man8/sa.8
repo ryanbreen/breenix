@@ -1,0 +1,61 @@
+.TH SA 8 "December 2026" Breenix "Administration"
+.SH NAME
+sa \- summarize process accounting by command or user
+.SH SYNOPSIS
+.B sa [OPTION]... [FILE]
+.SH DESCRIPTION
+Read the accounting records in FILE (by default
+/var/log/account/pacct), add the totals kept in
+/var/log/account/savacct and /var/log/account/usracct, and print one
+row per command, total first. Times print in minutes (re real, cp cpu),
+I/O as operations per call (avio), and memory as kilobytes per call
+(k). A command run once, or with an unprintable name, is grouped as
+***other. A row for processes that forked without exec ends in *.
+.SH OPTIONS
+.TP
+.B \-m, \-\-user\-summary; \-\-group\-summary
+One row per user or per group.
+.TP
+.B \-u, \-\-print\-users
+One line per record: user, cpu seconds, memory, I/O, and command.
+.TP
+.B \-s, \-\-merge
+Add the records to the summary files and print nothing. A missing summary
+file starts empty; one that cannot be read stops sa with status 1 before
+anything is written. The new files are written beside the old ones and
+then renamed over them, the old ones kept until both renames succeed, so a
+failed write or rename leaves both files with their old totals.
+.TP
+.B \-a, \-\-list\-all\-names
+List rare and unprintable commands instead of grouping them.
+.TP
+.B \-v, \-\-threshold N; \-f, \-\-not\-interactive
+Ask whether to group each command used N times or fewer as **junk**,
+reading y or n from standard input; with \-f, group them all.
+.TP
+.B \-c, \-j, \-l, \-t, \-p, \-P
+Add percentages, print seconds per call, split user and system time,
+add real over cpu time, show faults and swaps, or show them per call.
+.TP
+.B \-D, \-K
+Show total I/O, or the cpu-storage integral, and sort by it.
+.TP
+.B \-n, \-b, \-d, \-k, \-\-sort\-real\-time, \-r
+Sort by calls, cpu per call, average I/O, average memory, or real
+time; \-r reverses the order.
+.TP
+.B \-i, \-\-dont\-read\-summary\-files
+Leave the summary files out.
+.TP
+.B \-\-other\-acct\-file, \-\-other\-savacct\-file, \-\-other\-usracct\-file FILE
+Read other files.
+.SH DIAGNOSTICS
+Extra operands, a bad \-\-ahz or \-v value, and conflicting reports are
+reported on standard output, as GNU sa reports them, and sa exits with
+status 1.
+.SH EXAMPLE
+.EX
+sa \-a \-c
+.EE
+.SH SEE ALSO
+accton(8), lastcomm(1), dump\-acct(8), acct(5)

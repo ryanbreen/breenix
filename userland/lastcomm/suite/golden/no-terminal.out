@@ -1,0 +1,7 @@
+true                   4000002  __         0.00 secs Tue Nov 14 22:36
+true                   root     __         0.00 secs Tue Nov 14 22:35
+ls                     4000000  __         0.05 secs Tue Nov 14 22:33
+a?bx                 X 4000000  __         0.64 secs Tue Nov 14 22:30
+a?bx                   root     __         0.56 secs Tue Nov 14 22:28
+grep              F    4000000  __         0.03 secs Tue Nov 14 22:26
+cc                     4000002  __        12.70 secs Tue Nov 14 22:16

@@ -1,0 +1,1 @@
+{"entries":[{"path":"f","kind":"file","text":"data\n"},{"path":"d","kind":"directory"},{"path":"empty","kind":"file","text":"# no filesystems\n"},{"path":"unmounted","kind":"file","text":"/dev/vda1 /nowhere ext4 defaults 0 0\n"},{"path":"memory","kind":"file","text":"tmpfs /nowhere tmpfs rw 0 0\n"}]}

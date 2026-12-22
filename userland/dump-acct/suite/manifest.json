@@ -1,0 +1,32 @@
+{
+  "format": 1,
+  "program": "dump-acct",
+  "binary": "dump-acct",
+  "cases": [
+    {"id":"plain","argv":["acct.pacct"],"source":"gnu","fixture":"acct"},
+    {"id":"reverse","argv":["-r","acct.pacct"],"source":"gnu","fixture":"acct"},
+    {"id":"num","argv":["-n","3","acct.pacct"],"source":"gnu","fixture":"acct"},
+    {"id":"num-reverse","argv":["--num=2","--reverse","acct.pacct"],"source":"gnu","fixture":"acct"},
+    {"id":"num-files","argv":["-n","2","small.pacct","acct.pacct"],"source":"gnu","fixture":"acct"},
+    {"id":"files","argv":["small.pacct","acct.pacct"],"source":"gnu","fixture":"acct"},
+    {"id":"raw","argv":["-R","small.pacct"],"source":"gnu","fixture":"acct"},
+    {"id":"raw-reverse","argv":["-R","-r","small.pacct"],"source":"gnu","fixture":"acct"},
+    {"id":"raw-swap","argv":["-R","--byteswap","small.pacct"],"source":"gnu","fixture":"acct"},
+    {"id":"byteswap","argv":["--byteswap","small.pacct"],"source":"gnu","fixture":"acct"},
+    {"id":"big-endian","argv":["big-endian.pacct"],"source":"gnu","fixture":"acct"},
+    {"id":"big-endian-raw","argv":["-R","big-endian.pacct"],"source":"gnu","fixture":"acct"},
+    {"id":"big-endian-swap","argv":["-R","--byteswap","big-endian.pacct"],"source":"gnu","fixture":"acct"},
+    {"id":"format","argv":["--format","3","small.pacct"],"source":"gnu","fixture":"acct"},
+    {"id":"ahz","argv":["--ahz","1000","small.pacct"],"source":"gnu","fixture":"acct"},
+    {"id":"stdin","argv":["-"],"source":"gnu"},
+    {"id":"short","argv":["short.pacct"],"source":"gnu","fixture":"acct"},
+    {"id":"partial","argv":["partial.pacct"],"source":"gnu","fixture":"acct"},
+    {"id":"empty","argv":["empty.pacct"],"source":"gnu","fixture":"acct"},
+    {"id":"directory","argv":["dir","small.pacct"],"source":"gnu","fixture":"acct"},
+    {"id":"missing","argv":["missing","small.pacct"],"source":"gnu","fixture":"acct"},
+    {"id":"bad-num","argv":["-n","abc","small.pacct"],"source":"gnu","fixture":"acct"},
+    {"id":"zero-num","argv":["-n","0","small.pacct"],"source":"gnu","fixture":"acct"},
+    {"id":"negative-num","argv":["-n","-2","small.pacct"],"source":"gnu","fixture":"acct"},
+    {"id":"bad-long","argv":["--bogus","small.pacct"],"source":"gnu","fixture":"acct"}
+  ]
+}
