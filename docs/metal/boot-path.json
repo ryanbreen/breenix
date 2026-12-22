@@ -239,7 +239,7 @@
     {
       "id": "desktop",
       "title": "Desktop",
-      "summary": "Init starts the desktop services and the window manager presents its first frames.",
+      "summary": "Init starts the desktop services and the window manager reads back the login screen from the display.",
       "bootShapes": [
         "ramdisk",
         "install",
@@ -265,12 +265,12 @@
             "marker": "[bwm] desktop fills the scanout:"
           },
           {
-            "name": "Window manager composited a client frame",
-            "marker": "[bwm] composited client frame:"
+            "name": "Window manager discovered the login window",
+            "marker": "[bwm] Discovered window 'Log In' (id="
           },
           {
-            "name": "Terminal prompt read back in a composited frame",
-            "marker": "[bwm] terminal prompt read back:"
+            "name": "Login window read back in a composited frame",
+            "marker": "[bwm] composited client frame:"
           }
         ]
       }
