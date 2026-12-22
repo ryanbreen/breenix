@@ -170,7 +170,7 @@ impl page::Page for Page {
         let narrow = l.cell("A long name in a narrow room", 220, h);
         let long = "A much longer sample file name than most.txt";
         let narrow = sample("A long name in a narrow room", narrow, (narrow.x + 20, narrow.y + 16), items(long, false, false), t);
-        let short = l.cell("Taller than its room, scrolled", w, 150);
+        let short = l.cell("Taller than its room, scrolled", w, 100);
         let mut short = sample("Taller than its room, scrolled", short, (short.x + 20, short.y + 12), items(NAME, false, false), t);
         short.menu.scroll_by(1);
         self.states = vec![open, hover, checked, edge, narrow, short];
