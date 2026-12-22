@@ -41,7 +41,8 @@
 //!   opens to the left of or above the point instead, then moves as little as it must to stay
 //!   inside. A menu taller than `within` tightens its rows toward one line each, and past that
 //!   scrolls, with arrow strips at the ends: a press on a strip scrolls one row, and its
-//!   release chooses no item (a wheel can call `scroll_by`).
+//!   release chooses no item (a wheel can call `scroll_by`, which clears the highlight when
+//!   the rows move, so Return chooses no row that left the pointer).
 //! - Releasing the opening press without moving leaves the menu open. Dragging onto an item
 //!   and releasing there chooses it; dragging off the menu and releasing there closes it.
 //! - Afterwards a click on an item chooses it. A press outside closes it and returns `Closed`

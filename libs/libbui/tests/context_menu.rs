@@ -86,6 +86,24 @@ fn near_the_right_and_bottom_edges_it_opens_left_of_and_above_the_point_and_a_ta
 }
 
 #[test]
+fn the_wheel_clears_the_highlight_so_return_chooses_no_row_it_moved() {
+    let theme = *Theme::active();
+    let short = Rect::new(0, 0, 600, 160);
+    let many: Vec<MenuItem> = (1..=20).map(|i| MenuItem::new(format!("Folder {i}").into_bytes(), i, Shortcut::NONE)).collect();
+    let mut menu = ContextMenu::open(many, (100, 50), short, &theme);
+    menu.update(&release((100, 50)));
+    let first = centre(&item(&menu, &theme, 0));
+    menu.update(&input(first, 0, 0));
+    assert_eq!(menu.highlighted(), Some(0));
+    // The rows move under a still pointer: Folder 1 scrolls out and Folder 2 comes under it.
+    menu.scroll_by(1);
+    assert!(!item(&menu, &theme, 0).flags.contains(&Flag::Visible));
+    assert_eq!(menu.highlighted(), None);
+    assert_eq!(menu.key(&KeyInput::new(Key::Enter)), MenuEvent::None);
+    assert!(menu.is_open());
+}
+
+#[test]
 fn a_right_click_leaves_it_open_then_a_click_chooses_and_escape_or_an_outside_press_closes() {
     let theme = *Theme::active();
     let at = (200, 100);

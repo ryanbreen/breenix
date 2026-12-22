@@ -216,10 +216,16 @@ impl MenuPanel {
         true
     }
 
-    /// Scroll by `rows` items (negative is up), as a wheel does.
+    /// Scroll by `rows` items (negative is up), as a wheel does. When the rows move, the
+    /// highlight goes: the item it was on has left the pointer, and may have left the view, so
+    /// Return would choose an item the user no longer sees lit. The pointer's next move lights
+    /// the row under it again.
     pub fn scroll_by(&mut self, rows: i32, theme: &Theme) {
-        let first = (self.first as i64 + i64::from(rows)).clamp(0, self.last_first(theme) as i64);
-        self.first = first as usize;
+        let first = (self.first as i64 + i64::from(rows)).clamp(0, self.last_first(theme) as i64) as usize;
+        if first != self.first {
+            self.first = first;
+            self.hover = None;
+        }
     }
 
     /// Move the highlight for a key: Up and Down step over separators and disabled items and

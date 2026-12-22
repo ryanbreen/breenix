@@ -71,6 +71,10 @@ struct Sample {
 pub struct Page {
     states: Vec<Sample>,
     room: Rect,
+    /// Where the live menu may lie: across `room`'s width, over the part of the page the window
+    /// shows. So no command lies below the window, and a menu opened near its bottom opens
+    /// upward whole rather than scrolling in what is left of the area.
+    shown: Rect,
     live: Option<ContextMenu>,
     /// Where the live menu opened.
     at: (i32, i32),
@@ -86,6 +90,7 @@ impl Page {
         Self {
             states: Vec::new(),
             room: Rect::new(0, 0, 0, 0),
+            shown: Rect::new(0, 0, 0, 0),
             live: None,
             at: (0, 0),
             focused: false,
@@ -97,7 +102,7 @@ impl Page {
 
     fn open(&mut self, at: (i32, i32)) {
         self.at = at;
-        self.live = Some(ContextMenu::open(items(NAME, self.paste, self.hidden), at, self.room, Theme::active()));
+        self.live = Some(ContextMenu::open(items(NAME, self.paste, self.hidden), at, self.shown, Theme::active()));
     }
 
     /// What the live menu's event did; true when it closed.
@@ -175,6 +180,8 @@ impl page::Page for Page {
         short.menu.scroll_by(1);
         self.states = vec![open, hover, checked, edge, narrow, short];
         self.room = l.try_it(300);
+        let view = l.view();
+        self.shown = Rect::new(self.room.x, view.y, self.room.w, view.h);
     }
     fn draw(&self, fb: &mut Surface, theme: &Theme) {
         for s in &self.states {
@@ -206,6 +213,9 @@ impl page::Page for Page {
             self.live = None;
         }
         stop.map(|_| self.room)
+    }
+    fn holds_pointer(&self) -> bool {
+        self.live.is_some()
     }
     fn pointer(&mut self, input: &InputState) -> Reply {
         let (x, y) = (input.mouse_x, input.mouse_y);
