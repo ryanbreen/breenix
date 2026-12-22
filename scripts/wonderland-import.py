@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Import Breenix Wonderland into Breenix's tree at a pinned commit, and guard the copy.
+"""Import Wonderland into Breenix's tree at a pinned commit, and guard the copy.
 
     scripts/wonderland-import.py --commit W --repo CLONE   import commit W of a local clone
     scripts/wonderland-import.py --from WORKTREE           import a Wonderland worktree,

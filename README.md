@@ -273,7 +273,7 @@ instructions for target rules, debugging, and test evidence.
 ## License
 
 Breenix is available under the PolyForm Noncommercial License 1.0.0.
-The portable userland core, Breenix Wonderland, is available under MIT OR
+The portable userland core, Wonderland, is available under MIT OR
 Apache-2.0, as [its notice](userland/NOTICE) describes. So is the terminal
 emulator library libvt, as [its notice](libs/libvt/NOTICE) describes.
 Third-party components have their own terms.

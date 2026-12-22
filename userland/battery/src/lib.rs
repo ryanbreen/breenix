@@ -1,4 +1,4 @@
-//! battery: run a Breenix Wonderland integration battery, record or compare
+//! battery: run a Wonderland integration battery, record or compare
 //! each step, and time the run (rulings DEV-583 and DEV-585).
 #![forbid(unsafe_code)]
 pub mod coverage;
