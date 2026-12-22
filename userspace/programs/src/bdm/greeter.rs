@@ -8,8 +8,9 @@
 //! renewed password here, as root (`bdm/auth.rs`); bgreet holds
 //! a password only until it has sent it.
 //!
-//! Both greeter processes write to one pipe that bdm reads line by line and copies to
-//! its own output, marked as the greeter's (`accounts::relayed`). Either process
+//! Each greeter process writes to its own pipe, which bdm reads line by line and copies
+//! to its own output, marked as the greeter's unless the line is that process's own
+//! (`accounts::relayed`), and at most `RELAY_RATE` bytes a second from each. Either process
 //! exiting ends the pair, and bdm starts it again; five failures within ten seconds
 //! end bdm, as init's give-up rule would.
 use super::auth::{self, Answer};
@@ -131,15 +132,24 @@ fn spawn(path: &[u8], argv: &[&[u8]], env: &[CString], greeter: &Account, output
     }
 }
 
-/// The greeter's output, read a line at a time and copied to bdm's own output.
+/// The most a relay copies in one second. Past it bdm leaves the rest in the pipe until
+/// the next second, so a process that floods its output waits on its own writes and
+/// cannot hold bdm in a copy loop or flood init's console.
+const RELAY_RATE: usize = 256 * 1024;
+
+/// One greeter process's output, read a line at a time and copied to bdm's own output.
 struct Relay {
+    source: accounts::Source,
     read: std::fs::File,
     write: Fd,
     line: Vec<u8>,
+    /// The second (by `now_ms`) the budget is for, and what it has copied in it.
+    second: u64,
+    copied: usize,
 }
 
 impl Relay {
-    fn new() -> Result<Relay, String> {
+    fn new(source: accounts::Source) -> Result<Relay, String> {
         let (read, write) = io::pipe2(io::status_flags::O_CLOEXEC).map_err(|e| format!("output pipe: {e:?}"))?;
         // Only bdm's end is nonblocking: a greeter process that writes while bdm is busy
         // waits for room rather than failing its write.
@@ -148,28 +158,54 @@ impl Relay {
             return Err(format!("output pipe: {e:?}"));
         }
         // SAFETY: the read end has one owner, this File.
-        Ok(Relay { read: unsafe { std::fs::File::from_raw_fd(read.raw() as i32) }, write, line: Vec::new() })
+        let file = unsafe { std::fs::File::from_raw_fd(read.raw() as i32) };
+        Ok(Relay { source, read: file, write, line: Vec::new(), second: 0, copied: 0 })
     }
 
-    fn emit(line: &[u8]) {
+    fn emit(&self) {
         let mut out = std::io::stdout().lock();
-        let _ = out.write_all(&accounts::relayed(line));
+        let _ = out.write_all(&accounts::relayed(self.source, &self.line));
         let _ = out.write_all(b"\n");
         let _ = out.flush();
     }
 
-    /// Copy what has arrived.
+    /// What this second's budget has left.
+    fn room(&mut self) -> usize {
+        let second = now_ms() / 1000;
+        if second != self.second {
+            self.second = second;
+            self.copied = 0;
+        }
+        RELAY_RATE - self.copied
+    }
+
+    /// Whether bdm should wait for this relay's output: only while its budget has room,
+    /// so a flood past the budget does not wake bdm's poll at once.
+    fn wants(&mut self) -> bool {
+        self.room() > 0
+    }
+
+    /// Copy what has arrived, up to this second's budget.
     fn drain(&mut self) {
         let mut buffer = [0u8; 4096];
-        while let Ok(n @ 1..) = self.read.read(&mut buffer) {
+        loop {
+            let room = self.room().min(buffer.len());
+            if room == 0 {
+                return;
+            }
+            let n = match self.read.read(&mut buffer[..room]) {
+                Ok(n @ 1..) => n,
+                _ => return,
+            };
+            self.copied += n;
             for &byte in &buffer[..n] {
                 if byte == b'\n' {
-                    Relay::emit(&self.line);
+                    self.emit();
                     self.line.clear();
                 } else {
                     self.line.push(byte);
                     if self.line.len() >= LINE_MAX {
-                        Relay::emit(&self.line);
+                        self.emit();
                         self.line.clear();
                     }
                 }
@@ -178,11 +214,39 @@ impl Relay {
     }
 }
 
+/// bwm's and bgreet's relays.
+struct Relays {
+    bwm: Relay,
+    bgreet: Relay,
+}
+
+impl Relays {
+    fn new() -> Result<Relays, String> {
+        Ok(Relays { bwm: Relay::new(accounts::Source::Bwm)?, bgreet: Relay::new(accounts::Source::Bgreet)? })
+    }
+
+    fn drain(&mut self) {
+        self.bwm.drain();
+        self.bgreet.drain();
+    }
+
+    /// Poll entries for the relays whose budgets have room.
+    fn poll_fds(&mut self) -> Vec<PollFd> {
+        let mut fds = Vec::with_capacity(2);
+        for relay in [&mut self.bwm, &mut self.bgreet] {
+            if relay.wants() {
+                fds.push(PollFd { fd: relay.read.as_raw_fd(), events: io::poll_events::POLLIN, revents: 0 });
+            }
+        }
+        fds
+    }
+}
+
 impl Drop for Relay {
     fn drop(&mut self) {
         self.drain();
         if !self.line.is_empty() {
-            Relay::emit(&self.line);
+            self.emit();
         }
         let _ = io::close(self.write);
     }
@@ -220,10 +284,10 @@ impl Drop for Pair {
 
 /// Wait for bwm's readiness byte on `ready`; an error when bwm exits, closes the pipe,
 /// or takes longer than `READY_MS`, or when SIGTERM arrives.
-fn wait_ready(ready: Fd, bwm: u64, relay: &mut Relay) -> Result<(), String> {
+fn wait_ready(ready: Fd, bwm: u64, relays: &mut Relays) -> Result<(), String> {
     let began = now_ms();
     loop {
-        relay.drain();
+        relays.drain();
         if let Ok(Some(status)) = super::pids::wait(bwm, process::WNOHANG) {
             return Err(format!("bwm exited before its first desktop, wait status {status}"));
         }
@@ -234,8 +298,8 @@ fn wait_ready(ready: Fd, bwm: u64, relay: &mut Relay) -> Result<(), String> {
         if waited >= READY_MS {
             return Err(format!("bwm did not present a desktop within {READY_MS} ms"));
         }
-        let mut fds = [PollFd { fd: ready.raw() as i32, events: io::poll_events::POLLIN, revents: 0 },
-            PollFd { fd: relay.read.as_raw_fd(), events: io::poll_events::POLLIN, revents: 0 }];
+        let mut fds = vec![PollFd { fd: ready.raw() as i32, events: io::poll_events::POLLIN, revents: 0 }];
+        fds.extend(relays.poll_fds());
         if !matches!(io::poll(&mut fds, (READY_MS - waited).min(50) as i32), Ok(n) if n > 0) || fds[0].revents == 0 {
             continue;
         }
@@ -249,16 +313,16 @@ fn wait_ready(ready: Fd, bwm: u64, relay: &mut Relay) -> Result<(), String> {
 }
 
 /// Start bwm, wait for its first desktop, then start bgreet and send it HELLO.
-fn start(greeter: &Account, env: &[CString], relay: &mut Relay, seat_fd: Fd, stopped: &mut Vec<u64>) -> Result<Pair, String> {
+fn start(greeter: &Account, env: &[CString], relays: &mut Relays, seat_fd: Fd, stopped: &mut Vec<u64>) -> Result<Pair, String> {
     let (ready, ready_write) = io::pipe2(io::status_flags::O_CLOEXEC).map_err(|e| format!("readiness pipe: {e:?}"))?;
     let mut bwm_env = env.to_vec();
     bwm_env.push(CString::new(format!("BREENIX_READY_FD={CHANNEL_FD}")).map_err(|_| "readiness variable")?);
-    let bwm = spawn(BWM, &[b"bwm\0", b"--greeter\0"], &bwm_env, greeter, relay.write, ready_write, seat_fd);
+    let bwm = spawn(BWM, &[b"bwm\0", b"--greeter\0"], &bwm_env, greeter, relays.bwm.write, ready_write, seat_fd);
     let _ = io::close(ready_write);
     let bwm = bwm.inspect_err(|_| {
         let _ = io::close(ready);
     })?;
-    let ready_result = wait_ready(ready, bwm, relay);
+    let ready_result = wait_ready(ready, bwm, relays);
     let _ = io::close(ready);
     if let Err(why) = ready_result {
         stopped.push(bwm);
@@ -266,7 +330,7 @@ fn start(greeter: &Account, env: &[CString], relay: &mut Relay, seat_fd: Fd, sto
     }
     let (ours, theirs) = UnixStream::pair().map_err(|e| format!("socket pair: {e}"))?;
     let theirs_fd = Fd::from_raw(theirs.as_raw_fd() as u64);
-    let bgreet = spawn(BGREET, &[b"bgreet\0"], env, greeter, relay.write, theirs_fd, seat_fd);
+    let bgreet = spawn(BGREET, &[b"bgreet\0"], env, greeter, relays.bgreet.write, theirs_fd, seat_fd);
     drop(theirs);
     let bgreet = match bgreet {
         Ok(pid) => pid,
@@ -389,13 +453,13 @@ fn serve(pair: &mut Pair, pending: &mut Option<auth::Renewal>) -> Event {
 }
 
 /// Watch the pair until it is lost, a login succeeds, or SIGTERM arrives.
-fn watch(pair: &mut Pair, relay: &mut Relay) -> Event {
+fn watch(pair: &mut Pair, relays: &mut Relays) -> Event {
     let mut pending = None;
     loop {
         if signals::stopping() {
             return Event::Done(Outcome::Stopped);
         }
-        relay.drain();
+        relays.drain();
         for (pid, name) in [(pair.bwm, "bwm"), (pair.bgreet, "bgreet")] {
             if let Ok(Some(status)) = super::pids::wait(pid, process::WNOHANG) {
                 return Event::Lost(format!("{name} exited, wait status {status}"));
@@ -405,8 +469,8 @@ fn watch(pair: &mut Pair, relay: &mut Relay) -> Event {
             Event::Nothing => {}
             other => return other,
         }
-        let mut fds = [PollFd { fd: pair.socket.as_raw_fd(), events: io::poll_events::POLLIN, revents: 0 },
-            PollFd { fd: relay.read.as_raw_fd(), events: io::poll_events::POLLIN, revents: 0 }];
+        let mut fds = vec![PollFd { fd: pair.socket.as_raw_fd(), events: io::poll_events::POLLIN, revents: 0 }];
+        fds.extend(relays.poll_fds());
         let _ = io::poll(&mut fds, TICK_MS);
     }
 }
@@ -418,8 +482,8 @@ pub fn run(seat: &Seat, greeter: &Account) -> Outcome {
         Ok(env) => env,
         Err(why) => return Outcome::Failed(why),
     };
-    let mut relay = match Relay::new() {
-        Ok(relay) => relay,
+    let mut relays = match Relays::new() {
+        Ok(relays) => relays,
         Err(why) => return Outcome::Failed(why),
     };
     let mut failures: Vec<u64> = Vec::new();
@@ -431,16 +495,16 @@ pub fn run(seat: &Seat, greeter: &Account) -> Outcome {
             return Outcome::Failed(why);
         }
         let mut stopped = Vec::new();
-        let lost = match start(greeter, &env, &mut relay, seat.fd(), &mut stopped) {
+        let lost = match start(greeter, &env, &mut relays, seat.fd(), &mut stopped) {
             Ok(mut pair) => {
                 println!("[bdm] greeter started");
-                let event = watch(&mut pair, &mut relay);
+                let event = watch(&mut pair, &mut relays);
                 stop(&[pair.bgreet, pair.bwm]);
                 // Anything else of the greeter's (bdm is its subreaper) ends too.
                 super::session::end_processes();
                 match event {
                     Event::Done(outcome) => {
-                        relay.drain();
+                        relays.drain();
                         return outcome;
                     }
                     Event::Lost(why) => why,
@@ -453,7 +517,7 @@ pub fn run(seat: &Seat, greeter: &Account) -> Outcome {
                 why
             }
         };
-        relay.drain();
+        relays.drain();
         if signals::stopping() {
             return Outcome::Stopped;
         }

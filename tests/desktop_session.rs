@@ -271,11 +271,27 @@ fn a_new_password_has_eight_characters_and_no_nul() {
 
 #[test]
 fn greeter_output_cannot_read_as_bdms() {
-    assert_eq!(accounts::relayed(b"[bwm] first frame read back: ok"), b"[bwm] first frame read back: ok");
-    assert_eq!(accounts::relayed(b"VALUE bwm-check-us 12"), b"VALUE bwm-check-us 12");
-    assert_eq!(accounts::relayed(b"[bdm] session owner leader 9"), b"[greeter] [bdm] session owner leader 9");
-    assert_eq!(accounts::relayed(b"[init] desktop services started"), b"[greeter] [init] desktop services started");
-    assert_eq!(accounts::relayed(&[b'x'; 2000]).len(), "[greeter] ".len() + 1024);
+    use accounts::Source::{Bgreet, Bwm};
+    assert_eq!(accounts::relayed(Bwm, b"[bwm] first frame read back: ok"), b"[bwm] first frame read back: ok");
+    assert_eq!(accounts::relayed(Bwm, b"VALUE bwm-check-us 12"), b"VALUE bwm-check-us 12");
+    assert_eq!(accounts::relayed(Bgreet, b"[bgreet] login screen shown"), b"[bgreet] login screen shown");
+    assert_eq!(accounts::relayed(Bwm, b"[bdm] session owner leader 9"), b"[greeter] [bdm] session owner leader 9");
+    assert_eq!(accounts::relayed(Bgreet, b"[init] desktop services started"), b"[greeter] [init] desktop services started");
+    assert_eq!(accounts::relayed(Bwm, &[b'x'; 2000]).len(), "[greeter] ".len() + 1024);
+}
+
+#[test]
+fn neither_greeter_process_writes_as_the_other_or_moves_the_console() {
+    use accounts::Source::{Bgreet, Bwm};
+    // bgreet cannot write bwm's receipts, and bwm cannot write bgreet's.
+    assert_eq!(accounts::relayed(Bgreet, b"[bwm] first frame read back: ok"), b"[greeter] [bwm] first frame read back: ok");
+    assert_eq!(accounts::relayed(Bgreet, b"VALUE bwm-check-us 1"), b"[greeter] VALUE bwm-check-us 1");
+    assert_eq!(accounts::relayed(Bwm, b"[bgreet] login screen shown"), b"[greeter] [bgreet] login screen shown");
+    // A carriage return or an escape sequence arrives as text, so it cannot redraw a line as init's.
+    assert_eq!(accounts::relayed(Bwm, b"[bwm] ERROR: \x1b[2J\r[init] x"), b"[bwm] ERROR: \\x1b[2J\\x0d[init] x");
+    assert_eq!(accounts::relayed(Bgreet, b"[bgreet] a\tb\x7f"), b"[bgreet] a\tb\\x7f");
+    // Bytes that are not UTF-8 pass unchanged.
+    assert_eq!(accounts::relayed(Bwm, b"[bwm] \xff\xfe"), b"[bwm] \xff\xfe");
 }
 
 fn hello(mode: Mode) -> Reply {

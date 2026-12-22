@@ -176,21 +176,23 @@ fn main() {
         let mut serial = false;
         let count = match win.wait_dispatch(100_000_000, |delivered| {
             serial |= delivered.serial != 0;
-            match delivered.event.clone() {
+            // Matched in place: a clone would leave typed text in a String bgreet frees
+            // unwiped.
+            match &delivered.event {
                 Event::KeyPress { keycode, modifiers, .. } => {
-                    if MODIFIER_KEYS.contains(&keycode) {
+                    if MODIFIER_KEYS.contains(keycode) {
                         return Handled::NoChange;
                     }
-                    if let Some(key) = key_of(keycode, modifiers.shift) {
+                    if let Some(key) = key_of(*keycode, modifiers.shift) {
                         outgoing.extend(model.key(key));
                     }
                 }
                 // bwm also sends control text after Tab and Enter.
-                Event::Text { text } if !text.chars().all(char::is_control) => model.text(&text),
+                Event::Text { text } if !text.chars().all(char::is_control) => model.text(text),
                 Event::MouseButton { button: breengel::buttons::LEFT, pressed: true, x, y } => {
-                    outgoing.extend(click(&mut model, &hits, x, y));
+                    outgoing.extend(click(&mut model, &hits, *x, *y));
                 }
-                Event::ResizeRequested { width, height } => resize = Some((width, height)),
+                Event::ResizeRequested { width, height } => resize = Some((*width, *height)),
                 Event::FontChanged => reload_font = true,
                 // The login screen stays until bdm ends it.
                 Event::CloseRequested | Event::Resized { .. } => return Handled::NoChange,

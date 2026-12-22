@@ -73,12 +73,32 @@ pub fn acceptable(secret: &[u8]) -> bool {
     chars >= MIN_CHARS && secret.len() <= MAX_SECRET && !secret.contains(&0)
 }
 
-/// The line bdm writes for one line of the greeter's output: bwm's and bgreet's own
-/// lines as they are, because init forwards bwm's receipts to the serial console, and
-/// any other line marked as the greeter's, so no greeter process writes a line that
-/// reads as bdm's or init's. A line is cut at 1,024 bytes.
-pub fn relayed(line: &[u8]) -> Vec<u8> {
+/// Which greeter process wrote a line: each has its own output pipe.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    Bwm,
+    Bgreet,
+}
+
+/// The line bdm writes for one line of a greeter process's output. bwm's own lines
+/// (`[bwm] ` and `VALUE bwm-`) and bgreet's (`[bgreet] `) pass as they are, because init
+/// forwards bwm's receipts to the serial console; any other line is marked as the
+/// greeter's, so neither process writes a line that reads as another's, bdm's, or
+/// init's. Control bytes other than tab are written as `\xNN`, so a line cannot move
+/// the console's cursor or send it an escape sequence. A line is cut at 1,024 bytes.
+pub fn relayed(source: Source, line: &[u8]) -> Vec<u8> {
     let line = &line[..line.len().min(1024)];
-    let own = [&b"[bwm] "[..], b"[bgreet] ", b"VALUE bwm-"].iter().any(|prefix| line.starts_with(prefix));
-    if own { line.to_vec() } else { [&b"[greeter] "[..], line].concat() }
+    let own: &[&[u8]] = match source {
+        Source::Bwm => &[b"[bwm] ", b"VALUE bwm-"],
+        Source::Bgreet => &[b"[bgreet] "],
+    };
+    let mut out = if own.iter().any(|prefix| line.starts_with(prefix)) { Vec::new() } else { b"[greeter] ".to_vec() };
+    for &byte in line {
+        if (byte < 0x20 && byte != b'\t') || byte == 0x7f {
+            out.extend_from_slice(format!("\\x{byte:02x}").as_bytes());
+        } else {
+            out.push(byte);
+        }
+    }
+    out
 }

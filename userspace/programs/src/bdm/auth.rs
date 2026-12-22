@@ -65,10 +65,15 @@ fn box_account(listed: &[Listed]) -> Option<(Listed, Option<Vec<u8>>)> {
     Some((account, field))
 }
 
-/// What the login screen shows first.
+/// What the login screen shows first. A box account that a login would refuse (it
+/// expired, or its shell left `/etc/shells`) gets the locked notice, not the form, so
+/// SETUP cannot leave a password on an account an administrator disabled.
 fn mode(box_row: Option<&(Listed, Option<Vec<u8>>)>) -> Mode {
     match box_row {
-        Some((_, field)) => accounts::mode(field.as_deref()),
+        Some((account, field)) => match accounts::mode(field.as_deref()) {
+            Mode::Setup if login::validate(root(), &account.login).is_err() => Mode::Locked,
+            mode => mode,
+        },
         None => Mode::Login,
     }
 }

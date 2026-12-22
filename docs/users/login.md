@@ -157,9 +157,10 @@ session, with `/dev/null` on input, the core-file limit at 0, and `/` as their d
 `BREENIX_STARTUP_TRACE_DIR`) pass through from bdm's environment, as init gives them. `/run/bwm` is `greeter`'s
 (0700) while the login screen runs. bwm in greeter mode loads no hotkeys and opens no clipboard, so the login screen
 has no key that starts a program; it composes `greeter`'s windows and root's. bdm starts bgreet once bwm reports its
-first desktop presented, and gives bgreet one end of a socket pair at descriptor 3. Both write to one pipe that bdm
-copies to its own output, bwm's and bgreet's lines as they are (init forwards bwm's receipts to the console) and
-any other line marked `[greeter]`. When either exits, bdm ends both and starts them again; five failures within 10
+first desktop presented, and gives bgreet one end of a socket pair at descriptor 3. Each writes to its own pipe,
+which bdm copies to its own output at up to 256 KiB a second: bwm's `[bwm]` and `VALUE bwm-` lines and bgreet's
+`[bgreet]` lines as they are (init forwards bwm's receipts to the console), any other line marked `[greeter]`,
+and control bytes other than tab written as `\xNN`. When either exits, bdm ends both and starts them again; five failures within 10
 seconds end bdm, and init then restarts it.
 
 The socket carries frames of a 16-bit little-endian length and a body (`userspace/programs/src/bgreet/protocol.rs`).
@@ -180,15 +181,17 @@ starts the account's session as above, and shows the login screen again when the
 ### First boot
 
 The box account is the listed account at uid 1000 (`docs/users/layout.md`). When its shadow password field is
-empty or exactly `!`, the lock useradd and an install leave, the login screen shows the first-boot form before
-anything else: a new password and its confirmation, at least 8 characters (Unicode scalar values; bytes that are
+empty or exactly `!`, the lock useradd and an install leave, and a login would accept the account (it has not
+expired and its shell is listed), the login screen shows the first-boot form before anything else: a new password and its confirmation, at least 8 characters (Unicode scalar values; bytes that are
 not UTF-8 count one each), at most 1,024 bytes, and no NUL. bgreet refuses a mismatch and a short password itself;
 bdm checks the length again and re-reads the shadow field for each SETUP. `bu_shadow::first_password` writes a
 500,000-round SHA-512-crypt hash and today's change day, and only over an empty field or `!`, under the account
 database's lock, so a SETUP that races an administrator's change is refused. bdm writes
 `cmd=first-boot-password` to the authentication log and starts the account's session. An account an administrator
 locked (`!` in front of a hash, from `passwd -l` or Preferences) is not offered the form: the login screen shows
-"The account ... is locked" and lists it like any other account.
+"The account ... is locked" and lists it like any other account, and so does a box account that expired or whose
+shell is not listed. `passwd -l` on an account with no hash leaves exactly `!`, which this rule reads as the
+install lock: the shadow field alone cannot tell an administrator's lock of a hashless account from a fresh install.
 
 The ARM64 dev VM's operator account is reset to `!` once by `scripts/devvm.sh provision` (a marker in the VM's base
 directory records it), so the operator chooses that password at the first-boot form. Dev VM builds and upgrades
