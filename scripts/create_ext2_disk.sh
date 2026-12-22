@@ -351,6 +351,15 @@ env("HOSTNAME", "breenix");
 console.log("Welcome to Breenix OS");
 BSHRC
 
+            # The personal startup file useradd -m copies into a new home: an example only
+            mkdir -p /mnt/ext2/etc/skel
+            cat > /mnt/ext2/etc/skel/.bshrc << SKELRC
+// ~/.bshrc: each interactive bsh runs this ECMAScript after /etc/bshrc.
+// Remove the // below to list files with types, readable sizes and color.
+// alias("ls", "ls -Fh --color=auto");
+SKELRC
+            chmod 644 /mnt/ext2/etc/skel/.bshrc
+
             # /tmp: owned by root, sticky and writable by other users (docs/users/design.md, section 4)
             mkdir -p /mnt/ext2/tmp
             chmod 1777 /mnt/ext2/tmp
@@ -667,6 +676,15 @@ env("HOSTNAME", "breenix");
 // Greeting
 console.log("Welcome to Breenix OS");
 BSHRC
+
+    # The personal startup file useradd -m copies into a new home: an example only
+    mkdir -p "$MOUNT_DIR/etc/skel"
+    cat > "$MOUNT_DIR/etc/skel/.bshrc" << 'SKELRC'
+// ~/.bshrc: each interactive bsh runs this ECMAScript after /etc/bshrc.
+// Remove the // below to list files with types, readable sizes and color.
+// alias("ls", "ls -Fh --color=auto");
+SKELRC
+    chmod 644 "$MOUNT_DIR/etc/skel/.bshrc"
 
     # /tmp: owned by root, sticky and writable by other users (docs/users/design.md, section 4)
     mkdir -p "$MOUNT_DIR/tmp"

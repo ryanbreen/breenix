@@ -229,6 +229,9 @@ name = "bsh_path"
 name = "bsh_completion"
 
 [[test]]
+name = "bsh_startup"
+
+[[test]]
 name = "bterm_exit_row"
 
 [[test]]

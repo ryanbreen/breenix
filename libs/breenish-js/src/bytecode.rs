@@ -294,6 +294,8 @@ pub struct CodeBlock {
     pub local_count: u16,
     /// Name of this code block (for debugging).
     pub name: String,
+    /// (code offset, source line) at the start of each statement, in offset order.
+    pub lines: Vec<(u32, u32)>,
 }
 
 impl CodeBlock {
@@ -303,7 +305,24 @@ impl CodeBlock {
             constants: Vec::new(),
             local_count: 0,
             name: name.into(),
+            lines: Vec::new(),
         }
+    }
+
+    /// Record that the code emitted from here on comes from source `line`.
+    pub fn mark_line(&mut self, line: u32) {
+        let offset = self.code.len() as u32;
+        match self.lines.last_mut() {
+            Some(last) if last.0 == offset => last.1 = line,
+            Some(last) if last.1 == line => {}
+            _ => self.lines.push((offset, line)),
+        }
+    }
+
+    /// The source line of the statement holding the instruction at `offset`, or 0.
+    pub fn line_at(&self, offset: usize) -> u32 {
+        let after = self.lines.partition_point(|&(start, _)| start as usize <= offset);
+        after.checked_sub(1).map_or(0, |i| self.lines[i].1)
     }
 
     /// Emit a single byte.
