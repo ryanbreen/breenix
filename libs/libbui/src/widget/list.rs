@@ -110,7 +110,7 @@ impl List {
         } else {
             super::draw_frame(fb, &self.rect, theme, theme.widget_bg, self.focused && self.enabled);
         }
-        let inset = if square { 4 } else { theme.space.m };
+        let inset = theme.row_inset;
         for (i, item) in self.items.iter().enumerate() {
             let row = self.item_rect(i);
             if row.intersection(self.rect).h == 0 { continue; }

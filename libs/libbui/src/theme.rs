@@ -172,6 +172,10 @@ pub struct Theme {
     pub row_height: i32,
     /// The side of a check box.
     pub check_size: i32,
+    /// The space between a list's side and the text of its rows.
+    pub row_inset: i32,
+    /// The width of a text field in a form, such as a dialog's.
+    pub field_width: i32,
     pub strip: Strip,
     pub log: LogColors,
     pub fonts: FontsColors,
@@ -210,6 +214,8 @@ static CURRENT: Theme = Theme {
     control_height: 24,
     row_height: 24,
     check_size: 14,
+    row_inset: 8,
+    field_width: 200,
     strip: Strip {
         height: 24,
         rise: 3,
@@ -334,14 +340,16 @@ static FIXTURE: Theme = Theme {
     border_width: 2,
     content_inset: 5,
     use_bitmap_font: false,
-    // The type, the square corners, and the check box keep what the drawing tests were
-    // approved with.
+    // The type, the square corners, the check box, and a list row's inset keep what the
+    // drawing tests were approved with.
     text: TypeScale { heading: 16.0, body: 16.0, small: 16.0 },
     space: Space { xs: 1, s: 3, m: 5, l: 9, xl: 14, xxl: 20 },
     radius: 0,
     control_height: 30,
     row_height: 26,
     check_size: 14,
+    row_inset: 4,
+    field_width: 220,
     strip: Strip {
         height: 28,
         rise: 4,
@@ -404,6 +412,8 @@ static ALT: Theme = Theme {
     control_height: 28,
     row_height: 30,
     check_size: 16,
+    row_inset: 10,
+    field_width: 240,
     strip: Strip {
         height: 32,
         rise: 5,

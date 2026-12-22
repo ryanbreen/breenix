@@ -39,8 +39,6 @@ const WIN_W: u32 = 760;
 const WIN_H: u32 = 520;
 const SIDEBAR_W: i32 = 180;
 const VISIBLE_USERS: usize = 7;
-/// The width of a sheet's text fields.
-const FIELD_W: i32 = 200;
 /// Keys that only modify others.
 const MODIFIER_KEYS: [u32; 8] = [29, 42, 54, 56, 97, 100, 125, 126];
 
@@ -251,7 +249,7 @@ fn render(fb: &mut Surface, app: &App, scale: u32, font: &mut Option<CachedFont>
             rounded(fb, &p, r, theme.accent);
         }
         let color = if chosen { theme.text_active } else { theme.text_primary };
-        text.push(pane.title(), r[0] + p.px(sp.m), r[1] + p.middle(r[3], &p.body), &p.body, color, r);
+        text.push(pane.title(), r[0] + p.px(theme.row_inset), r[1] + p.middle(r[3], &p.body), &p.body, color, r);
         hits.push(Hit { target: Target::Pane(*pane), rect: r });
     }
 
@@ -292,29 +290,34 @@ fn render(fb: &mut Surface, app: &App, scale: u32, font: &mut Option<CachedFont>
             text.push(me, left, line_top(1) + p.middle(row, &p.small), &p.small, theme.text_secondary, content);
             let list = [left, line_top(2) + p.px(sp.s), right - left, row * VISIBLE_USERS as i32 + p.px(2 * sp.xs)];
             control(fb, &p, list, theme.widget_bg, app.focus == Focus::Users && app.sheet.is_none());
-            // One name per row, with an administrator's account type after it in the
-            // secondary style.
+            // One line per row: the name, then the login in the secondary style when two rows
+            // share a name, and an administrator's account type at the end in that style.
             let first = app.selected.saturating_sub(VISIBLE_USERS - 1);
-            for (row_index, user) in users.rows.iter().enumerate().skip(first).take(VISIBLE_USERS) {
+            let shown = users.shown();
+            for (row_index, (user, (name, login))) in users.rows.iter().zip(shown).enumerate().skip(first).take(VISIBLE_USERS) {
                 let r = [list[0], list[1] + p.px(sp.xs) + (row_index - first) as i32 * row, list[2], row];
                 let chosen = row_index == app.selected;
                 if chosen {
                     rounded(fb, &p, [r[0] + p.px(sp.xs), r[1], r[2] - p.px(2 * sp.xs), r[3]], theme.accent);
                 }
-                let (name_color, role_color) = if chosen { (theme.text_active, theme.text_active) } else { (theme.text_primary, theme.text_secondary) };
-                let name = if user.full_name.is_empty() { user.login.clone() } else { user.full_name.clone() };
-                let mut name_right = r[0] + r[2] - p.px(sp.m);
+                let (name_color, minor_color) = if chosen { (theme.text_active, theme.text_active) } else { (theme.text_primary, theme.text_secondary) };
+                let mut name_right = r[0] + r[2] - p.px(theme.row_inset);
                 if user.admin {
                     let role_x = name_right - measure(font, "Administrator", &p.small);
-                    text.push("Administrator", role_x, r[1] + p.middle(r[3], &p.small), &p.small, role_color, r);
+                    text.push("Administrator", role_x, r[1] + p.middle(r[3], &p.small), &p.small, minor_color, r);
                     name_right = role_x - p.px(sp.l);
                 }
-                let name_x = r[0] + p.px(sp.m);
-                text.push(name, name_x, r[1] + p.middle(r[3], &p.body), &p.body, name_color, [name_x, r[1], name_right - name_x, r[3]]);
+                let name_x = r[0] + p.px(theme.row_inset);
+                let line = [name_x, r[1], (name_right - name_x).max(0), r[3]];
+                if let Some(login) = login {
+                    let login_x = name_x + measure(font, name, &p.body) + p.px(sp.m);
+                    text.push(login, login_x, r[1] + p.middle(r[3], &p.small), &p.small, minor_color, line);
+                }
+                text.push(name, name_x, r[1] + p.middle(r[3], &p.body), &p.body, name_color, line);
                 hits.push(Hit { target: Target::User(row_index), rect: r });
             }
             if users.rows.is_empty() {
-                text.push("No user accounts", list[0] + p.px(sp.m), list[1] + p.middle(row, &p.small), &p.small, theme.text_secondary, list);
+                text.push("No user accounts", list[0] + p.px(theme.row_inset), list[1] + p.middle(row, &p.small), &p.small, theme.text_secondary, list);
             }
             // The buttons, sized to their labels, wrap within the pane.
             let (mut x, mut y) = (left, list[1] + list[3] + p.px(sp.l));
@@ -350,7 +353,7 @@ fn render(fb: &mut Surface, app: &App, scale: u32, font: &mut Option<CachedFont>
     // describes; any other sheet's message is its question, under its title.
     let beside = sheet.fields.iter().position(|f| f.key == "new");
     let pad = p.px(sp.xl);
-    let field_w = p.px(FIELD_W);
+    let field_w = p.px(theme.field_width);
     let label_w = sheet.fields.iter().map(|f| measure(font, f.label, &p.small)).max().unwrap_or(0) + p.px(sp.l);
     let hint_w = if beside.is_some() { p.px(sp.m) + measure(font, &sheet.message, &p.small) } else { 0 };
     let message_w = if beside.is_none() { measure(font, &sheet.message, &p.small) } else { 0 };
