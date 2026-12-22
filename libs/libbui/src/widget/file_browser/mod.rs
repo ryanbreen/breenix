@@ -17,7 +17,7 @@
 //! loop {
 //!     if browser.exchange(&mut reader) { redraw }      // hand out reads, take in listings
 //!     match event {                                    // route input to the browser
-//!         key        => browser.key(&key_input),
+//!         key        => browser.key(&key_input),      // typed text once: from Text, not KeyPress too
 //!         left mouse => browser.pointer(&input, held),
 //!         right down => browser.secondary(x, y),
 //!         wheel      => browser.wheel(delta_y),
@@ -1213,7 +1213,8 @@ impl FileBrowser {
     }
 
     fn content_h(&self) -> i32 {
-        self.model.rows.len() as i32 * self.layout.row_h
+        // A little room after the last row, so it does not sit on the frame.
+        self.model.rows.len() as i32 * self.layout.row_h + self.theme.space.m
     }
 
     fn clamp_scroll(&mut self) {
