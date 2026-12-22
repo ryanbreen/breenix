@@ -97,8 +97,8 @@ fn the_selection_starts_on_your_account_and_its_card_offers_the_right_password_b
 }
 
 /// In the window as it opens, the About, Users, and Network cards, buttons, and captions sit
-/// inside the content column and above the status line under the three looks, with nothing to
-/// scroll; the account list shows at least one row and at most one per account.
+/// inside the content column and above the status line under the three looks, and the column
+/// does not need to scroll; the account list shows at least one row and at most one per account.
 #[test]
 fn the_panes_fit_the_window_under_the_three_looks() {
     // The layout has to fit under the three looks, the product's included.
@@ -146,7 +146,7 @@ fn the_panes_fit_the_window_under_the_three_looks() {
 }
 
 /// Tab through `app`'s controls, and through each selection of its list, settling the scroll
-/// before each as a frame does: the focused control is wholly between `lo` and `hi`.
+/// before each as a frame does: the focused control's top and bottom are between `lo` and `hi`.
 fn each_control_in_sight(t: &Theme, size: [i32; 2], app: &mut App, (lo, hi): (i32, i32), what: &str) {
     for focus in app.chain() {
         app.focus = focus;
@@ -173,10 +173,10 @@ fn each_control_in_sight(t: &Theme, size: [i32; 2], app: &mut App, (lo, hi): (i3
 }
 
 /// Ruling DEV-635(2)(c): a client 600 pixels high at 2x is 300 logical units. Under the three
-/// looks, at the opening width and a narrower one, every control Tab reaches in the Users pane
-/// (as an administrator and as root), the Network pane, and the Add User sheet is wholly in
-/// sight when it has the focus: the layout follows the client, and the column or the sheet
-/// scrolls to the focus.
+/// looks, at the opening width and a narrower one, each control Tab reaches in the Users pane
+/// (as an administrator and as root), the Network pane, and the Add User sheet has its top
+/// and bottom in sight when it has the focus: the layout follows the client, and the column
+/// or the sheet scrolls to the focus.
 #[test]
 fn every_control_is_in_sight_when_focused_in_a_short_window() {
     let looks = [("current", Theme::current()), ("fixture", Theme::fixture()), ("alt", Theme::alt())]; // look-guard:ok: every look must reach every control
@@ -365,7 +365,7 @@ fn a_queued_click_never_acts_on_a_frame_drawn_for_another_selection() {
 }
 
 /// DEV-635(2)(d): root is outside the listed range. With accounts listed it keeps its own
-/// Change Password beside the selected account's Set Password; with none listed it is offered
+/// Change Password beside the selected account's Set Password; with an empty list it is offered
 /// Change Password, and no button for a card that is not drawn.
 #[test]
 fn an_unlisted_caller_keeps_change_password_and_undrawn_buttons_stay_out() {

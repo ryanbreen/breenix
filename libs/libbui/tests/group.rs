@@ -34,9 +34,9 @@ fn avatars_keep_their_colour_and_rows_stack() {
     assert_eq!((row.x, row.y, row.w, row.h), (10, 92, 300, 32));
 }
 
-/// Ruling DEV-635(2)(e): under each look, the focus ring reads round every fill a control
-/// takes, the accent's included (the product's look makes the accent its focus colour), on the
-/// backdrops controls sit on.
+/// Ruling DEV-635(2)(e): under each look, the focus ring reads round the four fills controls
+/// take (accent, widget, panel, and group), the accent's included (the product's look makes the
+/// accent its focus colour), on the two backdrops controls sit on.
 #[test]
 fn the_focus_ring_reads_on_every_fill() {
     let looks = [("current", Theme::current()), ("fixture", Theme::fixture()), ("alt", Theme::alt())]; // look-guard:ok: every look's ring must read

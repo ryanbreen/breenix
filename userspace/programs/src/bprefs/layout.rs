@@ -322,7 +322,7 @@ pub fn column_bottom(t: &Theme, f: Frame, app: &App) -> i32 {
 }
 
 /// The top and bottom of the focused control, as drawn at `f.scroll` (or, on a sheet, at the
-/// sheet's scroll); none for the pane list, which does not scroll.
+/// sheet's scroll); absent for the pane list, which does not scroll.
 pub fn focus_band(t: &Theme, f: Frame, app: &App) -> Option<(i32, i32)> {
     let band = |a: Area| Some((a[1], bottom(a)));
     if let Some(sheet) = &app.sheet {

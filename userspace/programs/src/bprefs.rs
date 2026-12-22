@@ -87,7 +87,7 @@ struct Text {
     bound: Option<[i32; 4]>,
 }
 
-/// The overlap of two device rectangles, empty (zero size) when they do not meet.
+/// The overlap of two device rectangles, with a width or height of 0 when they do not meet.
 fn intersect(a: [i32; 4], b: [i32; 4]) -> [i32; 4] {
     let (x0, y0) = (a[0].max(b[0]), a[1].max(b[1]));
     let (x1, y1) = ((a[0] + a[2]).min(b[0] + b[2]), (a[1] + a[3]).min(b[1] + b[3]));
@@ -1132,7 +1132,7 @@ fn main() {
                 }
                 Event::MouseButton { button: breengel::buttons::LEFT, pressed: true, x, y } => hits.click(&mut app, x, y),
                 Event::CloseRequested => close = true,
-                // Nothing is where the last frame drew it after a resize or a new font.
+                // After a resize or a new font, the last frame's areas are out of date.
                 Event::ResizeRequested { width, height } => {
                     resize = Some((width, height));
                     hits.invalidate();

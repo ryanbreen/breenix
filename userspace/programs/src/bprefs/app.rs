@@ -379,7 +379,7 @@ impl App {
         self.users().is_some_and(|users| !users.rows.iter().any(|r| r.uid == self.uid))
     }
 
-    /// Whether the pane draws `button` now: + and − always, Change Password on your own card
+    /// Whether the pane draws `button` now: + and − under the list, Change Password on your own card
     /// or, when you are not listed, on the card of your own, and the rest on the selected
     /// account's card. The UI tree keeps the five buttons; a button the pane does not draw
     /// leaves the Tab chain and is published without Visible.
@@ -591,8 +591,8 @@ impl App {
     }
 
     /// Press a control: from Enter on the focus, or a click. A button acts only when the pane
-    /// shows it for the current selection, so a press meant for another account's card does
-    /// nothing (DEV-635(2)(b)).
+    /// shows it for the current selection, so a press meant for another account's card is
+    /// ignored (DEV-635(2)(b)).
     pub fn activate(&mut self, focus: Focus) {
         match (focus, self.sheet.is_some()) {
             (Focus::Cancel, true) => self.key(Key::Escape),

@@ -59,7 +59,7 @@ impl Hits {
         Self { list, view: Some(View::of(app)) }
     }
 
-    /// Forget the areas: the window's size or its font changed, so nothing is where it was.
+    /// Forget the areas: the window's size or its font changed, so they no longer match it.
     pub fn invalidate(&mut self) {
         self.view = None;
     }
