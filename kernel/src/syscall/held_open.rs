@@ -48,10 +48,10 @@ fn check(attrs: InodeAttrs, flags: u32, cred: &Credentials) -> Result<(), u64> {
     check_acl(attrs, None, flags, cred)
 }
 
-/// `check` for inode `ino` of `fs`, with its access ACL (acl(5)).
-fn check_node(fs: &dyn crate::fs::vfs::FileSystem, ino: u64, flags: u32, cred: &Credentials) -> Result<(), u64> {
-    let attrs = fs.getattr(ino)?.attrs;
-    check_acl(attrs, crate::fs::vfs::acl::access(fs, ino, attrs, cred).as_ref(), flags, cred)
+/// `check` for the inode `node` names, with its access ACL (acl(5)).
+fn check_node(node: &crate::fs::vfs::VNode, flags: u32, cred: &Credentials) -> Result<(), u64> {
+    let attrs = node.filesystem.getattr(node.ino)?.attrs;
+    check_acl(attrs, crate::fs::vfs::acl::of_vnode(node, attrs, cred).as_ref(), flags, cred)
 }
 
 fn check_acl(
@@ -123,7 +123,7 @@ pub(crate) fn open(
             // The FIFO's pathname may already name another inode.
             let held = crate::arch_without_interrupts(|| fifo.lock().handle.clone());
             let held = held.ok_or(EACCES as u64)?;
-            check_node(&*held.filesystem, held.ino, flags, cred)?;
+            check_node(&held, flags, cred)?;
         }
         FdKind::Device(device) => {
             if !device.is_writable() && flags & 3 != O_RDONLY {
@@ -152,7 +152,7 @@ pub(crate) fn open(
         _ => return refused,
     }
     if let Some(node) = &node {
-        check_node(&*node.filesystem, node.ino, flags, cred)?;
+        check_node(node, flags, cred)?;
     }
     // A detached path does not pin a spare. Recheck the original stamp
     // under the same lock as VT_DISALLOCATE before counting the new open.

@@ -137,7 +137,7 @@ pub(crate) fn read_image<T>(
         errno
     })?;
     image_kind(attrs.kind)?;
-    let acl = super::acl::access(fs, node.ino, attrs.attrs, cred);
+    let acl = crate::fs::vfs::acl::access(fs, node.ino, attrs.attrs, cred);
     if require_read && !cred.may_acl(attrs.attrs, acl.as_ref(), 4) {
         return Err(Errno(EACCES));
     }

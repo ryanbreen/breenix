@@ -25,6 +25,11 @@ pub fn access(fs: &dyn FileSystem, ino: u64, attrs: InodeAttrs, cred: &Credentia
     fs.posix_acl(ino, false).ok().flatten()
 }
 
+/// `access` for the inode `node` names.
+pub fn of_vnode(node: &super::VNode, attrs: InodeAttrs, cred: &Credentials) -> Option<Acl> {
+    access(node.filesystem.as_ref(), node.ino, attrs, cred)
+}
+
 /// `Credentials::may` for inode `ino` of `fs`, with its access ACL.
 pub fn may(cred: &Credentials, fs: &dyn FileSystem, ino: u64, attrs: InodeAttrs, wanted: u32) -> bool {
     cred.may_acl(attrs, access(fs, ino, attrs, cred).as_ref(), wanted)

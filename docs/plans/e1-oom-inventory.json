@@ -2024,6 +2024,19 @@
    ]
   },
   {
+   "file": "kernel/src/fs/posix_acl.rs",
+   "owner": "E1-14",
+   "error": "ENOMEM on a POSIX ACL parse, encode or copy (getxattr, setxattr, a permission check that reads an ACL, or inheritance)",
+   "rollback": "before the ACL is stored or the check decides: a refused parse or copy returns ENOMEM to the caller",
+   "functions": [
+    "Acl::encode",
+    "Acl::parse",
+    "Acl::try_clone"
+   ],
+   "status": "converted",
+   "reason": "Each reserves its exact entry or byte count with try_reserve_exact before filling it."
+  },
+  {
    "file": "kernel/src/fs/procfs/bus.rs",
    "owner": "E1-20",
    "error": "ENOMEM on a /proc/bus read or listing",
@@ -6906,6 +6919,17 @@
    ],
    "status": "converted",
    "reason": "replay_removals builds a fallibly reserved local slice of borrowed names. remove_batch borrows it; the scratch is freed on return."
+  },
+  {
+   "file": "kernel/src/fs/breenfs/vfs_acl.rs",
+   "owner": "E1-15",
+   "error": "ENOMEM on a POSIX ACL read, set or inheritance",
+   "rollback": "before the mutation lock is taken or the xattr and inode are stored",
+   "functions": [
+    "copied"
+   ],
+   "status": "converted",
+   "reason": "copied reserves the value's exact length with try_reserve_exact before copying it."
   },
   {
    "file": "kernel/src/fs/vfs/path_cache.rs",

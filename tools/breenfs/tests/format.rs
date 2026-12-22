@@ -195,7 +195,8 @@ fn codecs_round_trip() {
                 seconds: 16,
                 nanos: 17
             },
-            flags: 0x50
+            flags: 0x50,
+            acl: 3
         }
     );
     round_owned!(
