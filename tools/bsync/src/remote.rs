@@ -282,6 +282,7 @@ fn quote(word: &str) -> String {
 pub struct Destination {
     peer: String,
     path: String,
+    ssh_program: PathBuf,
     ssh_args: Vec<String>,
 }
 
@@ -315,12 +316,20 @@ impl Destination {
         Ok(Self {
             peer: format!("{user}@{host}"),
             path: path.into(),
+            ssh_program: "/usr/bin/ssh".into(),
             ssh_args: Vec::new(),
         })
     }
 
     pub fn with_ssh_args(mut self, args: &[String]) -> Self {
         self.ssh_args = args.to_vec();
+        self
+    }
+
+    /// Reach the box through this program instead of /usr/bin/ssh, as bdev's
+    /// own commands do. Tests give a stand-in that runs the box's commands locally.
+    pub fn with_ssh_program(mut self, program: &Path) -> Self {
+        self.ssh_program = program.to_owned();
         self
     }
 
@@ -340,13 +349,14 @@ impl Destination {
         let directory = private_directory()?;
         let socket = directory.join("sock");
         let socket_arg = socket.to_str().ok_or("control socket path must be UTF-8")?.to_owned();
-        let status = Command::new("/usr/bin/ssh")
+        let status = Command::new(&self.ssh_program)
             .args(&self.ssh_args)
             .args(["-S", &socket_arg, "-MNf", "-o", "ControlPersist=no", "-o", "ClearAllForwardings=yes"])
             .args(["--", &self.peer])
             .stdin(Stdio::null())
             .status();
         let connection = SharedConnection {
+            ssh_program: self.ssh_program.clone(),
             directory,
             socket: socket_arg.clone(),
             peer: self.peer.clone(),
@@ -365,7 +375,7 @@ impl Destination {
 
     fn command(&self, script: &str, sudo: bool) -> Command {
         let prefix = if sudo { "/usr/bin/sudo -n " } else { "" };
-        let mut command = Command::new("/usr/bin/ssh");
+        let mut command = Command::new(&self.ssh_program);
         command.args(&self.ssh_args);
         command.args([
             "-T",
@@ -496,6 +506,7 @@ impl Destination {
 /// The shared connection of one sync. Dropping it closes the connection
 /// and removes its socket directory.
 pub struct SharedConnection {
+    ssh_program: PathBuf,
     directory: PathBuf,
     socket: String,
     peer: String,
@@ -503,7 +514,7 @@ pub struct SharedConnection {
 
 impl Drop for SharedConnection {
     fn drop(&mut self) {
-        let _ = Command::new("/usr/bin/ssh")
+        let _ = Command::new(&self.ssh_program)
             .args(["-S", &self.socket, "-O", "exit", "--", &self.peer])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -541,13 +552,13 @@ trap 'exit 1' HUP INT TERM
 /// The box's SFTP server, newest name first. bsshd became sshd (DEV-537), and a
 /// box keeps its image's programs until a sync or an upgrade replaces them, so a
 /// driver built after the rename still meets boxes from before it. bdev's
-/// sync-userland leaves the old name in place, because the target commit does not
-/// install it (bdev's a_sync_from_before_the_sshd_rename_keeps_a_server_for_each_upload).
+/// sync-userland sends its source before it installs the new programs (bdev's
+/// a_sync_from_before_the_sshd_rename_uploads_through_the_server_the_box_has).
 const SFTP_SERVERS: [&str; 2] = ["/usr/sbin/sshd", "/usr/sbin/bsshd"];
 
 /// Shell that runs the box's SFTP server on stdin and stdout: the first of
 /// `SFTP_SERVERS` that the box has.
-pub fn sftp_server() -> String {
+fn sftp_server() -> String {
     let names: String = SFTP_SERVERS.map(|name| format!(" {}", quote(name))).concat();
     format!(
         "for server in{names}; do\n\
