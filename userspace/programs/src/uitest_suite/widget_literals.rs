@@ -1,7 +1,7 @@
 //! Independent literal oracle for the widget scene, separate from producer geometry.
 pub const WIDTH: u32 = 640;
 pub const HEIGHT: u32 = 400;
-pub const MENU: [i32; 4] = [0, 0, 640, 22];
+pub const MENU: [i32; 4] = [0, 0, 640, 36];
 pub const ENTRY: [i32; 4] = [20, 42, 240, 28];
 pub const SUBMIT: [i32; 4] = [280, 42, 100, 28];
 pub const DISABLED: [i32; 4] = [400, 42, 120, 28];
