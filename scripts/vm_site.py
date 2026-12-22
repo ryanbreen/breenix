@@ -43,8 +43,13 @@ def qemu_smb_credentials(site):
     return user, password
 
 
+def default_path():
+    """The operator's own site file, used when BREENIX_VM_SITE is not set."""
+    return Path.home() / '.config/breenix/vm-site'
+
+
 def load_site(path=None):
-    path = Path(path or os.environ.get('BREENIX_VM_SITE') or Path.home() / '.config/breenix/vm-site')
+    path = Path(path or os.environ.get('BREENIX_VM_SITE') or default_path())
     values = read_private(path, 'VM site')
     missing = [key for key in REQUIRED if not values.get(key)]
     if missing:

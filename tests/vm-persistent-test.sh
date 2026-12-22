@@ -124,7 +124,7 @@ cat > "$fixture/bin/qemu-system-aarch64" <<'SH'
 printf '%s\n' "$@" > "$CAPTURE/qemu-args"
 printf '%s\n' "${BREENIX_QEMU_SUSPEND_CLOCK:-}" > "$CAPTURE/qemu-clock"
 SH
-printf '#!/bin/sh\nexit 0\n' > "$fixture/bin/defaults"
+printf '#!/bin/sh\necho "$*" >> "$CAPTURE/defaults-calls"\n' > "$fixture/bin/defaults"
 chmod +x "$fixture/scripts/"*.sh "$fixture/bin/"*
 printf '%064d\n' 0 > "$fixture/run/power-token"
 touch "$fixture/kernel" "$fixture/run/system.img" "$fixture/run/home.img" "$fixture/run/.breenix-vm-persistent"
@@ -181,7 +181,16 @@ grep -qx 4096 "$fixture/qemu-args" && grep -qx "user,id=net0,hostfwd=tcp:127.0.0
 boot_fixture --mode desktop --ssh-port "$port" --collab-port 17890 || fail 'kept run with a collaboration port did not boot'
 grep -qx "user,id=net0,hostfwd=tcp:127.0.0.1:$port-:22,hostfwd=tcp:0.0.0.0:17890-:7890" "$fixture/qemu-args" \
     || fail 'the collaboration port was not forwarded to the guest'
+# A tools tree sent to another Mac records its named commit and changes no setting there (DEV-646).
+rm -f "$fixture/defaults-calls"
+printf 'sent-commit\n' > "$fixture/.breenix-commit"
+boot_fixture --mode desktop --ssh-port "$port" || fail 'a sent tools tree did not boot'
+rm "$fixture/.breenix-commit"
+[ "$(cat "$fixture/run/tools-commit")" = sent-commit ] || fail 'a sent tools tree did not record its commit'
+[ ! -e "$fixture/defaults-calls" ] || fail 'a sent tools tree wrote a macOS setting'
 boot_fixture --mode desktop --memory-mib 4096 --ssh-port "$port" || fail 'kept run did not boot again'
+[ "$(uname -s)" != Darwin ] || grep -q 'org.breenix.qemu-gl NSAppSleepDisabled' "$fixture/defaults-calls" \
+    || fail 'a checkout boot no longer keeps QEMU out of App Nap'
 grep -q '^name=opt/breenix/intent,file=/.*/run/boot-intent$' "$fixture/qemu-args" || fail 'the volumes were not named'
 python3 - "$fixture/run" <<'PY'
 import json, sys

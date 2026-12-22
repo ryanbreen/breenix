@@ -85,7 +85,7 @@ class DevVmTest(unittest.TestCase):
         for number in (signal.SIGTERM, signal.SIGHUP):
             with self.subTest(signal=number), tempfile.TemporaryDirectory() as directory:
                 vm = devvm.DevVm(directory)
-                with patch.dict(os.environ, TEST_SIGNAL=str(int(number))), \
+                with patch.dict(os.environ, TEST_SIGNAL=str(int(number)), BREENIX_VM_SITE='visitor-site'), \
                         patch.object(devvm.vm_site, 'load_site'), \
                         patch.object(devvm.devvm_share, 'load', return_value=None), \
                         patch.object(devvm.toolchain, 'require_e2fsprogs', return_value=['debugfs']), \
@@ -216,6 +216,8 @@ class DevVmTest(unittest.TestCase):
             listener.listen()
             with self.assertRaisesRegex(ValueError, 'cannot be bound'):
                 devvm.start(vm, collab_port=listener.getsockname()[1])
+        with self.assertRaisesRegex(ValueError, 'is the SSH port'):
+            devvm.start(vm, collab_port=vm.port)
         self.assertFalse(vm.queued.exists())
         with socket.socket() as probe:
             probe.bind(('0.0.0.0', 0))
@@ -249,6 +251,7 @@ class DevVmTest(unittest.TestCase):
         # The working tree's scripts, which receive runs from on the other side.
         archive = ('commit', ['tar', '-cf', '-', '-C', devvm.ROOT, '--exclude=__pycache__', 'scripts'])
         volumes = {'breenfs-system': str(uuid.uuid4()), 'breenfs-home': str(uuid.uuid4())}
+        (vm.base / devvm.SITE_RECORD).write_text(f'{vm.base / "visitor-site"}\n')
 
         def send(system, key, home_volume):
             (vm.run / 'system.img').write_text(system)
@@ -273,11 +276,59 @@ class DevVmTest(unittest.TestCase):
         self.assertFalse((home / devvm.TARGET / 'incoming').exists())
         for source, dest in bundles:
             self.assertEqual((home / dest / 'payload').read_text(), source.name)
-        # A system built for another home volume would not mount this one, so it is refused.
-        with self.assertRaisesRegex(ValueError, 'could not install'):
+        # A system built for another home volume would not mount this one, so it is refused before
+        # any of it, or the scripts, reach the other Mac.
+        with self.assertRaisesRegex(ValueError, 'another home volume.*nothing was copied'):
             send('system 3', 'AAAAthree', str(uuid.uuid4()))
+        self.assertEqual(sorted(p.name for p in (home / devvm.TARGET / 'incoming').rglob('*')), ['aarch64', 'breenix'])
         self.assertEqual((target / 'vm/system.img').read_text(), 'system 2')
         self.assertEqual((target / 'vm/home.img').read_text(), 'drawings')
+
+    def test_only_a_vm_built_from_another_logins_site_is_sent(self):
+        vm, home = self.vm, self.vm.base / 'other-mac'
+        home.mkdir()
+        record = vm.base / devvm.SITE_RECORD
+        record.write_text(f'{vm.base / "visitor-site"}\n')
+        cases = (
+            # No BREENIX_DEVVM_DIR: send refuses the default VM, the operator's own.
+            ('default VM', lambda: patch.object(devvm, 'default_base', return_value=vm.base), 'never sent'),
+            # A VM in its own directory built from the operator's own site file carries that login.
+            ('default site', lambda: patch.object(devvm.vm_site, 'default_path',
+                                                  return_value=vm.base / 'visitor-site'), 'your own site file'),
+        )
+        for name, context, refusal in cases:
+            with self.subTest(name), context(), patch.object(devvm, 'qemu_bundles') as bundles, \
+                    self.assertRaisesRegex(ValueError, refusal):
+                devvm.send(vm, home=home)
+            bundles.assert_not_called()
+        record.unlink()
+        with self.assertRaisesRegex(ValueError, 'does not record'):
+            devvm.send(vm, home=home)
+        self.assertEqual(list(home.iterdir()), [])
+
+    def test_a_vm_for_another_login_builds_and_upgrades_only_from_its_named_site(self):
+        vm, site = self.vm, self.vm.base / 'visitor-site'
+        environment = {name: value for name, value in os.environ.items() if name != 'BREENIX_VM_SITE'}
+        with patch.dict(os.environ, environment, clear=True), patch.object(devvm, 'assemble') as assemble:
+            # BREENIX_DEVVM_DIR without BREENIX_VM_SITE would otherwise read the operator's site.
+            shutil.rmtree(vm.run)
+            with self.assertRaisesRegex(ValueError, 'set BREENIX_VM_SITE'):
+                devvm.build(vm, Path('unused'))
+            self.assertFalse((vm.base / devvm.SITE_RECORD).exists())
+            os.environ['BREENIX_VM_SITE'] = str(site)
+            assemble.side_effect = lambda *args, **options: (vm.run.mkdir(), {})[1]
+            devvm.build(vm, Path('unused'))
+            self.assertEqual(assemble.call_args.kwargs['path'], site)
+            self.assertEqual((vm.base / devvm.SITE_RECORD).read_text(), f'{site}\n')
+            assemble.reset_mock()
+            for named, refusal in ((None, 'set BREENIX_VM_SITE'), (vm.base / 'other-site', 'was built from')):
+                with self.subTest(named=named), patch.dict(os.environ):
+                    os.environ.pop('BREENIX_VM_SITE')
+                    if named:
+                        os.environ['BREENIX_VM_SITE'] = str(named)
+                    with self.assertRaisesRegex(ValueError, refusal):
+                        devvm.upgrade(vm, 'HEAD')
+            assemble.assert_not_called()
 
     def test_build_never_replaces_an_existing_vm(self):
         (self.vm.run / 'home.img').write_bytes(b'work')

@@ -412,7 +412,9 @@ display=(-display none)
 gpu=()
 if [ "$(uname -s)" = Darwin ]; then
     qemu="${BREENIX_QEMU_GL_BINARY:-$("$ROOT/scripts/build-qemu-gl.sh" --print-path)}"
-    defaults write org.breenix.qemu-gl NSAppSleepDisabled -bool YES
+    # A tools tree that devvm.sh send copied to another Mac changes no setting there (DEV-646),
+    # so its QEMU may be napped while its window is hidden.
+    [ -f "$ROOT/.breenix-commit" ] || defaults write org.breenix.qemu-gl NSAppSleepDisabled -bool YES
     # The QoS library selects a sleep-excluding clock for this QEMU process.
     export BREENIX_QEMU_SUSPEND_CLOCK=1
     export ANGLE_DEFAULT_PLATFORM="${ANGLE_DEFAULT_PLATFORM-metal}"

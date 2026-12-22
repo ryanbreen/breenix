@@ -58,10 +58,32 @@ COLLAB_PORT = 7890
 # Where send puts things on the other Mac, relative to its home: the VM in aarch64/ (this
 # script's default directory there), the scripts that run it in breenix/, staging in incoming/.
 TARGET = 'Library/Caches/breenix-devvm'
+# A VM outside the default directory records the site file it was built from here.
+SITE_RECORD = 'build-site'
 
 
 def default_base():
     return (Path.home() / 'Library/Caches/breenix-devvm/aarch64').resolve()
+
+
+def named_site(vm):
+    """The site file a build or upgrade of this VM reads, or None for the default one.
+
+    The default VM is the operator's own and may use the default site. Any other directory holds a VM
+    for another login, so BREENIX_VM_SITE must name its site: falling back would stage the operator's."""
+    named = os.environ.get('BREENIX_VM_SITE')
+    if vm.base == default_base():
+        return Path(named).resolve() if named else None
+    if not named:
+        raise ValueError(f'{vm.base} is not the default VM: set BREENIX_VM_SITE to the site file it is built from')
+    return Path(named).resolve()
+
+
+def recorded_site(vm):
+    record = vm.base / SITE_RECORD
+    if not record.exists():
+        raise ValueError(f'{vm.base} does not record the site file it was built from; rebuild it with build')
+    return Path(record.read_text().strip())
 
 
 class DevVm:
@@ -191,8 +213,12 @@ def home_volume(run):
 def build(vm, version):
     if vm.run.exists():
         raise ValueError(f'{vm.run} holds the dev VM already; its disks are not rebuilt in place')
+    path = named_site(vm)
     with vm.changing():
-        site = assemble(vm, version)
+        if vm.base != default_base():
+            # Written before the disks, so no VM here lacks it.
+            (vm.base / SITE_RECORD).write_text(f'{path}\n')
+        site = assemble(vm, version, path=path)
     if vm.base != default_base():
         # A VM built in another directory, such as one for another Mac, is not bdev's arm64-dev.
         print(f'built {vm.run}')
@@ -225,6 +251,9 @@ def write_host_config(vm, user, hosts):
 
 
 def upgrade(vm, sha):
+    path = named_site(vm)
+    if vm.base != default_base() and recorded_site(vm) != path:
+        raise ValueError(f'BREENIX_VM_SITE names {path}, but {vm.base} was built from {recorded_site(vm)}')
     with vm.changing():
         vm.require_stopped()
         commit = subprocess.check_output(['git', 'rev-parse', '--verify', '--end-of-options', sha + '^{commit}'],
@@ -237,14 +266,14 @@ def upgrade(vm, sha):
             if len(versions) != 1:
                 raise ValueError('expected one staged ARM64 toolchain under toolchain/')
             version = versions[0].parent
-        site = assemble(vm, version, commit)
+        site = assemble(vm, version, commit, path)
         if vm.base == default_base():
             write_host_config(vm, site['OPERATOR_USER'], host_config())
         print(f'upgraded to {commit}; start and provision with --toolchain {version}')
 
 
-def assemble(vm, version, commit=None):
-    site = vm_site.load_site()
+def assemble(vm, version, commit=None, path=None):
+    site = vm_site.load_site(path)
     # Read before the long build, so a bad share file fails at once.
     share = devvm_share.load(site)
     os.setpriority(os.PRIO_PROCESS, 0, NICE)
@@ -277,7 +306,8 @@ def assemble(vm, version, commit=None):
                                check=True)
             subprocess.run([source / 'scripts/rust-fork.sh', 'verify'], env=environment, check=True)
         account = scratch / 'account'
-        subprocess.run([sys.executable, ROOT / 'scripts/vm_site.py', 'operator-account', '--out', account], check=True)
+        subprocess.run([sys.executable, ROOT / 'scripts/vm_site.py', 'operator-account', '--out', account], check=True,
+                       env=dict(os.environ, BREENIX_VM_SITE=str(path)) if path else None)
         launcher = LAUNCHER if source == ROOT else source / 'scripts/vm-persistent.sh'
         with subprocess.Popen([launcher, 'qemu', 'build', '--run-dir', staging, '--operator-account', account],
                               env=environment, cwd=source, start_new_session=True) as builder:
@@ -382,6 +412,9 @@ def start(vm, display=True, collab_port=None):
     if collab_port is not None:
         if not 1 <= collab_port <= 65535:
             raise ValueError('--collab-host needs a port from 1 to 65535')
+        # Both probes below would pass, since each closes before the next, and QEMU would get two forwards.
+        if collab_port == vm.port:
+            raise ValueError(f'--collab-host port {collab_port} is the SSH port')
         command += ['--collab-port', str(collab_port)]
     with vm.changing():
         vm.require_stopped()
@@ -575,7 +608,15 @@ def send(vm, host=None, home=None):
 
     HOST is an ssh destination; HOME is a local directory standing in for the other Mac's home. Everything
     goes to TARGET under that home. The target's home disk is never overwritten: the VM's own is copied
-    only when the target has none, and receive keeps the one there."""
+    only when the target has none, and receive keeps the one there.
+
+    Only a VM built for another login goes: never the default VM, and never one built from the default
+    site file, since either would carry the operator's login and password hash."""
+    if vm.base == default_base():
+        raise ValueError('the default VM is your own and is never sent; set BREENIX_DEVVM_DIR to the VM '
+                         'built for the other Mac')
+    if recorded_site(vm) == vm_site.default_path().resolve():
+        raise ValueError(f'{vm.base} was built from your own site file; build it from the other login\'s')
     vm.require_stopped()
     commit, archive = tools_archive()
     bundles = qemu_bundles()
@@ -608,12 +649,23 @@ def send(vm, host=None, home=None):
         'if [ -f "$p" ] && kill -0 "$(cat "$p")" 2>/dev/null; then '
         'echo "the VM there is running or queued; stop it there first" >&2; exit 3; fi; '
         f'mkdir -p {TARGET}; rm -rf {staging}; mkdir -m 700 {staging} {staging}/breenix {staging}/aarch64; '
-        f'[ ! -e {TARGET}/aarch64/vm/home.img ] || echo home; '
+        f'if [ -e {TARGET}/aarch64/vm/home.img ]; then echo home; '
+        f'awk \'$(NF-1) == "/home" && $NF == "rw" {{ print "volume=" $2 }}\' {TARGET}/aarch64/vm/boot-intent; fi; '
         f'for path in {places}; do [ ! -e "$path" ] || echo "$path"; done',
         stdout=subprocess.PIPE, text=True)
     if survey.returncode:
         raise ValueError(f'the target refused the copy (exit {survey.returncode})')
     present = set(survey.stdout.split())
+    if 'home' in present:
+        # receive checks this too, but only after the disks have crossed: refuse here before any do.
+        ours = home_volume(vm.run)
+        theirs = [word.partition('=')[2] for word in present if word.startswith('volume=')]
+        try:
+            matches = len(theirs) == 1 and str(uuid.UUID(theirs[0])) == ours
+        except ValueError:
+            matches = False
+        if not matches:
+            raise ValueError("the VM there mounts another home volume than this one's; nothing was copied")
     pipe(archive, f'tar -xf - -C {staging}/breenix')
     excluded = ['vm/boots', 'vm/boot.lock', 'vm/queued', '*.sock']
     if 'home' in present:

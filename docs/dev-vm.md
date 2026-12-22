@@ -226,7 +226,13 @@ is enough.
    ```
 
    A VM built outside the default directory does not write bdev's
-   configuration. `send` needs the VM stopped here and there, and copies the
+   configuration. Its `build` refuses to run without `BREENIX_VM_SITE`, and records
+   that site file's path in the VM directory as `build-site`; `upgrade` there refuses
+   unless `BREENIX_VM_SITE` names the same file. `send` refuses the default VM, a VM
+   with no `build-site`, and one built from your own default site file, so neither
+   variable left unset can carry your login to that Mac. When that Mac already has a
+   VM, `send` checks that it mounts the same home volume before copying anything.
+   `send` needs the VM stopped here and there, and copies the
    committed `scripts/`, not the working tree. It copies into
    `~/Library/Caches/breenix-devvm/` on that Mac: the VM and its pinned SSH
    connection in `aarch64/`, `scripts/` in `breenix/`, with a
@@ -234,7 +240,9 @@ is enough.
    the QEMU priority launcher into `~/Library/Caches/breenix/`, unless the
    same pin is already there. tar keeps the disks sparse. Then it runs
    `devvm.sh receive` there, which installs the copy the way `upgrade`
-   publishes a new system.
+   publishes a new system. Booting from that copy changes no macOS setting on
+   that Mac: it skips the `NSAppSleepDisabled` write a checkout makes, so QEMU
+   there may be napped while its window is hidden.
 3. On that Mac, in Terminal, so the window opens in that user's session:
 
    ```sh
