@@ -290,7 +290,7 @@ if [ -z "${BREENIX_VM_PERSISTENT_SUPERVISED:-}" ]; then
     if [ "$op" = fault-boot ]; then
         args=()
         [ -z "$inject" ] || args=(--inject "$inject")
-        host_slots_start "$ROOT/scripts/vm-persistent.sh" qemu fault-boot --run-dir "$run" "${args[@]}"
+        host_slots_start "$ROOT/scripts/vm-persistent.sh" qemu fault-boot --run-dir "$run" ${args[@]+"${args[@]}"}
     elif [ "$op" = install ]; then
         host_slots_start "$ROOT/scripts/vm-persistent.sh" qemu install --run-dir "$intent_run"
     else
@@ -483,10 +483,12 @@ if [ -f "$retirement" ] && ! python3 -B "$ROOT/scripts/vm-artifacts.py" start-re
     exit 1
 fi
 set +e
+# ${name[@]+...} keeps an empty array legal under set -u in macOS's own bash 3.2, which a Mac
+# that received the VM from devvm.sh send may be running this with.
 python3 "$ROOT/scripts/qemu-arm64.py" "$qemu" -rtc base=utc -M virt,gic-version=3 -cpu max -m "${memory:-512}" -smp 4 \
-    -kernel "$kernel" -fw_cfg "name=opt/breenix/mode,string=$mode" "${slot_args[@]}" "${display[@]}" -qmp "unix:$run/qmp.sock,server=on,wait=off" -qmp "unix:$run/events.sock,server=on,wait=off" \
-    "${gpu[@]}" -device virtio-gpu-device -device virtio-keyboard-device -device virtio-tablet-device \
-    "${disks[@]}" "${action[@]}" \
+    -kernel "$kernel" -fw_cfg "name=opt/breenix/mode,string=$mode" ${slot_args[@]+"${slot_args[@]}"} "${display[@]}" -qmp "unix:$run/qmp.sock,server=on,wait=off" -qmp "unix:$run/events.sock,server=on,wait=off" \
+    ${gpu[@]+"${gpu[@]}"} -device virtio-gpu-device -device virtio-keyboard-device -device virtio-tablet-device \
+    ${disks[@]+"${disks[@]}"} "${action[@]}" \
     -device virtio-rng-device -device virtio-net-device,netdev=net0 \
     -netdev "$netdev" \
     -chardev "socket,id=con,path=$run/serial.sock,server=off" -serial chardev:con &

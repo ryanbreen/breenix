@@ -162,7 +162,7 @@ for invalid in missing unknown; do
     args=()
     [ "$invalid" = missing ] || args=(--mode unknown)
     code=0
-    boot_fixture "${args[@]}" > "$fixture/rejected-output" 2>&1 || code=$?
+    boot_fixture ${args[@]+"${args[@]}"} > "$fixture/rejected-output" 2>&1 || code=$?
     [ "$code" = 2 ] || fail "$invalid mode returned $code instead of usage error"
     [ ! -e "$fixture/qemu-args" ] && [ ! -e "$fixture/vigil-args" ] && \
         [ ! -e "$fixture/run/mode" ] && [ ! -d "$fixture/run/boot.lock" ] || fail "$invalid mode reached launch setup"
