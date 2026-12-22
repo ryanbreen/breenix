@@ -46,7 +46,7 @@ pub const EDGE: i32 = 24;
 /// The largest scroll step `edge_scroll` gives, at the view's very edge or past it.
 pub const EDGE_STEP: i32 = 16;
 /// The widest a drag label's text is shown.
-const LABEL_MAX: i32 = 220;
+pub const LABEL_MAX: i32 = 220;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum DragEvent<T> {

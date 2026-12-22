@@ -1,0 +1,221 @@
+//! Drag and drop: libbui::drag.
+use libbui::drag::{self, Drag, DragEvent, DragLabel};
+use libbui::tree::{Node, Role};
+use libbui::{InputState, Key, KeyInput, Rect, Theme};
+use libgfx::surface::Surface;
+
+use crate::page::{self, Layout, Reply};
+
+const FILES: [&str; 3] = ["Sample notes.txt", "Sample photo.png", "Sample list.csv"];
+/// The drop targets; a drop on the second copies, as a drop on another disk does.
+const FOLDERS: [&str; 2] = ["Sample folder A", "Backup disk"];
+const FILE_W: i32 = 180;
+const FILE_H: i32 = 32;
+const FOLDER_W: i32 = 150;
+const FOLDER_H: i32 = 52;
+const GAP: i32 = 8;
+
+pub struct Page {
+    /// Where each sample label's pointer is, with its label and cell.
+    labels: Vec<(&'static str, Rect, (i32, i32), DragLabel<'static>)>,
+    target: Rect,
+    area: Rect,
+    files: [Rect; 3],
+    folders: [Rect; 2],
+    held: [usize; 2],
+    drag: Drag<usize>,
+    report: String,
+}
+
+impl Page {
+    pub fn new() -> Self {
+        let none = Rect::new(0, 0, 0, 0);
+        Self {
+            labels: Vec::new(),
+            target: none,
+            area: none,
+            files: [none; 3],
+            folders: [none; 2],
+            held: [0; 2],
+            drag: Drag::default(),
+            report: String::new(),
+        }
+    }
+    /// The folder under the pointer while a drag is under way.
+    fn under(&self) -> Option<usize> {
+        let (x, y) = self.drag.at()?;
+        self.folders.iter().position(|f| f.contains(x, y))
+    }
+    fn label(&self) -> Option<((i32, i32), DragLabel<'static>)> {
+        let at = self.drag.at()?;
+        let file = *self.drag.payload()?;
+        Some((at, DragLabel { name: FILES[file], count: 1, copying: self.under() == Some(1) }))
+    }
+}
+
+/// A tile: a rounded box with a name, and a line under it when there is one.
+fn tile(fb: &mut Surface, r: Rect, name: &str, under: Option<&str>, lifted: bool, theme: &Theme) {
+    page::round(fb, r, theme.radius, theme.border);
+    let fill = if lifted { theme.widget_bg_active } else { theme.widget_bg };
+    page::round(fb, r.inset(1), theme.radius - 1, fill);
+    let size = theme.text.small;
+    let (em, gap) = (page::em(size), 6);
+    let lines = if under.is_some() { 2 * em + gap } else { em };
+    let mut y = r.y + (r.h - lines) / 2;
+    let text = page::fit(name, r.w - 20, size, theme);
+    libbui::text::draw_text_at(fb, text.as_bytes(), r.x + 10, y, size, theme.text_primary, theme);
+    if let Some(under) = under {
+        y += em + gap;
+        let text = page::fit(under, r.w - 20, size, theme);
+        libbui::text::draw_text_at(fb, text.as_bytes(), r.x + 10, y, size, theme.text_secondary, theme);
+    }
+}
+
+fn items(n: usize) -> String {
+    match n {
+        0 => "Empty".into(),
+        1 => "1 item".into(),
+        n => format!("{n} items"),
+    }
+}
+
+impl page::Page for Page {
+    fn name(&self) -> &'static str {
+        "Drag and drop"
+    }
+    fn about(&self) -> &'static str {
+        "Move items inside a window: a label follows the pointer, and an outline marks the target."
+    }
+    fn lay(&mut self, l: &mut Layout) {
+        l.states();
+        // Each label's pointer sits up and left of its cell, so the label fills the cell.
+        let at = |r: Rect| (r.x - 12, r.y - 10);
+        let one = l.cell("One item", 160, 26);
+        let many = l.cell("Three items, copying", 160, 26);
+        self.labels = vec![
+            ("One item", one, at(one), DragLabel { name: "Sample notes.txt", count: 1, copying: false }),
+            ("Three items, copying", many, at(many), DragLabel { name: "Sample notes.txt", count: 3, copying: true }),
+        ];
+        // The longest label, where the column has room for it; in a narrower one it would turn
+        // to the pointer's left, as it does by a window's right edge.
+        let longest = drag::LABEL_MAX + 2 * l.theme.space.m + 2;
+        if l.inner_width() >= longest {
+            let long = l.cell("A long name, shortened", longest, 26);
+            let name = "Sample quarterly report with a very long name, final version.txt";
+            self.labels.push(("A long name, shortened", long, at(long), DragLabel { name, count: 1, copying: false }));
+        }
+        self.target = l.cell("Drop target", FOLDER_W, FOLDER_H);
+        let w = l.inner_width();
+        let files_h = 3 * FILE_H + 2 * GAP;
+        let beside = w >= FILE_W + 2 * GAP + FOLDER_W;
+        let h = if beside { files_h.max(2 * FOLDER_H + GAP) } else { files_h + 2 * GAP + 2 * FOLDER_H + GAP };
+        let area = l.try_it(h);
+        self.area = area;
+        let fw = FILE_W.min(area.w);
+        for (i, f) in self.files.iter_mut().enumerate() {
+            *f = Rect::new(area.x, area.y + i as i32 * (FILE_H + GAP), fw, FILE_H);
+        }
+        let (x, y) = if beside { (area.x + fw + 2 * GAP, area.y) } else { (area.x, area.y + files_h + 2 * GAP) };
+        let dw = FOLDER_W.min(area.w);
+        for (i, f) in self.folders.iter_mut().enumerate() {
+            *f = Rect::new(x, y + i as i32 * (FOLDER_H + GAP), dw, FOLDER_H);
+        }
+    }
+    fn draw(&self, fb: &mut Surface, theme: &Theme) {
+        for (_, _, at, label) in &self.labels {
+            drag::draw_drag_label(fb, *at, label, theme);
+        }
+        tile(fb, self.target, "Sample folder A", Some("Empty"), false, theme);
+        drag::draw_drop_target(fb, self.target, theme);
+        let lifted = self.drag.payload().copied();
+        for (i, f) in self.files.iter().enumerate() {
+            tile(fb, *f, FILES[i], None, lifted == Some(i), theme);
+        }
+        let under = self.under();
+        for (i, f) in self.folders.iter().enumerate() {
+            tile(fb, *f, FOLDERS[i], Some(&items(self.held[i])), false, theme);
+            if under == Some(i) {
+                drag::draw_drop_target(fb, *f, theme);
+            }
+        }
+        if let Some((at, label)) = self.label() {
+            drag::draw_drag_label(fb, at, &label, theme);
+        }
+    }
+    fn stops(&self) -> usize {
+        1
+    }
+    fn focus(&mut self, stop: Option<usize>) -> Option<Rect> {
+        if stop.is_none() {
+            self.drag.cancel();
+        }
+        stop.map(|_| self.files[0])
+    }
+    fn pointer(&mut self, input: &InputState) -> Reply {
+        let mut pressed = None;
+        if input.mouse_pressed {
+            if let Some(i) = self.files.iter().position(|f| f.contains(input.mouse_x, input.mouse_y)) {
+                self.drag.arm((input.mouse_x, input.mouse_y), i);
+                pressed = Some(0);
+            }
+        }
+        let armed = self.drag.is_armed();
+        match self.drag.update(input, self.area) {
+            DragEvent::Started => self.report = "Dragging; Escape or a release outside the area cancels".into(),
+            DragEvent::Dropped { payload, at } => {
+                self.report = match self.folders.iter().position(|f| f.contains(at.0, at.1)) {
+                    Some(0) => {
+                        self.held[0] += 1;
+                        format!("Moved {} to {}", FILES[payload], FOLDERS[0])
+                    }
+                    Some(_) => {
+                        self.held[1] += 1;
+                        format!("Copied {} to {}", FILES[payload], FOLDERS[1])
+                    }
+                    None => format!("Dropped {} where nothing takes it", FILES[payload]),
+                };
+            }
+            DragEvent::Cancelled => self.report = "Cancelled: released outside the area".into(),
+            DragEvent::None if armed && !input.mouse_down => {
+                self.report = "A click, not a drag: the pointer moved under 4 units".into();
+            }
+            _ => {}
+        }
+        Reply { redraw: true, pressed }
+    }
+    fn key(&mut self, key: &KeyInput<'_>) -> bool {
+        if key.key == Key::Escape && matches!(self.drag.cancel(), DragEvent::Cancelled) {
+            self.report = "Cancelled with Escape".into();
+            return true;
+        }
+        false
+    }
+    fn report(&self) -> &str {
+        &self.report
+    }
+    fn nodes(&self, parent: &str, clip: Rect, theme: &Theme) -> Vec<Node> {
+        let mut out = Vec::new();
+        for (caption, r, _, label) in &self.labels {
+            out.push(page::node(page::key(parent, caption), parent, Role::Status, &label.text(), *r, clip));
+        }
+        out.push(page::node(page::key(parent, "Drop target"), parent, Role::Listitem, "Sample folder A", self.target, clip));
+        let view = page::key(parent, "Try it");
+        out.push(page::node(view.clone(), parent, Role::Canvas, "Files and folders", self.area, clip));
+        for (i, f) in self.files.iter().enumerate() {
+            out.push(page::node(format!("{view}/file-{}", i + 1), &view, Role::Listitem, FILES[i], *f, clip));
+        }
+        let under = self.under();
+        for (i, f) in self.folders.iter().enumerate() {
+            let mut n = page::node(format!("{view}/folder-{}", i + 1), &view, Role::Listitem, FOLDERS[i], *f, clip);
+            if under == Some(i) {
+                n.flags.push(libbui::tree::Flag::Hovered);
+            }
+            out.push(n);
+        }
+        if let Some((at, label)) = self.label() {
+            let surface = Rect::new(0, 0, clip.right(), clip.bottom());
+            out.push(drag::drag_label_node(&format!("{view}/label"), Some(&view), at, &label, surface, theme));
+        }
+        out
+    }
+}
