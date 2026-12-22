@@ -11,6 +11,8 @@ mod measure;
 mod rate;
 #[path = "wm_suite/protocol.rs"]
 mod protocol;
+#[path = "wm_suite/session.rs"]
+mod session;
 use breenix_suite::suite::{case, category, suite, Suite};
 
 static SUITE: Suite = suite("window-manager", "Window manager", &[
@@ -105,6 +107,12 @@ static SUITE: Suite = suite("window-manager", "Window manager", &[
         case("nul-bytes", "Clipboard transfer preserves embedded NUL bytes", cases::clip_nul),
         case("replace", "A second peer replaces clipboard text with a later change serial", cases::clip_replace),
         case("owner-exit", "Clipboard text and serial survive the setting client exit", cases::clip_owner_exit),
+    ]),
+    category("session", "Desktop sessions & logout", &[
+        case("switch-login", "The test switch starts a session whose bsession, bwm, bterm, and login shell run as the fixture account with its environment", session::switch_login),
+        case("logout", "Log out ends every session process, returns the seat to greeter, ends an escaped input reader, and records the logout", session::logout),
+        case("switch-refused", "A switch naming a non-fixture account, owned by another account, or readable by others starts no session", session::switch_refused),
+        case("foreign-window-hidden", "Another account's window is neither composed nor focused on a session's desktop", session::foreign_window_hidden),
     ]),
     category("liveness", "Idle, stalls & stress", &[
         case("idle-no-composites", "One hundred acknowledged idle UI epochs produce no composites", cases::idle_composites),

@@ -148,6 +148,19 @@ impl Users {
             group,
         }
     }
+
+    /// What each row shows: its full name, or else its login; and once two rows would show the
+    /// same name, the login beside each name that is not already the login (ruling DEV-627).
+    pub fn shown(&self) -> Vec<(&str, Option<&str>)> {
+        fn name(r: &UserRow) -> &str {
+            if r.full_name.is_empty() { &r.login } else { &r.full_name }
+        }
+        let shared = self.rows.iter().enumerate().any(|(i, a)| self.rows[..i].iter().any(|b| name(a) == name(b)));
+        self.rows
+            .iter()
+            .map(|r| (name(r), (shared && name(r) != r.login).then_some(r.login.as_str())))
+            .collect()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

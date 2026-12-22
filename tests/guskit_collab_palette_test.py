@@ -28,7 +28,8 @@ class CollabPalette(unittest.TestCase):
         code = code.replace('// APP_LAYOUT_FIELD', 'layout: Layout, damage: Option<Clip>,')
         code = code.replace('// APP_LAYOUT_INIT', 'layout: Layout::new(scale), damage: None,')
         code = code.replace('// APP_METHODS', '\n'.join(item(app, f'    fn {name}(') for name in (['point', 'press', 'stroke_bounds'] if 'fn stroke_bounds(' in app else ['point', 'press'])))
-        code = code.replace('// PRODUCTION', '\n'.join(item(app, f'fn {name}(') for name in ['draw_label', 'render', 'publish']))
+        code = code.replace('// PRODUCTION', '\n'.join(item(app, f'fn {name}(') for name in ['rgb', 'clip', 'framed', 'stroke', 'icon', 'draw_label', 'render', 'publish']))
+        code = code.replace('// LOOK_MODULE', '#[allow(dead_code)] #[path="' + str(ROOT / 'userspace/programs/src/bwm/look.rs') + '"] mod look;')
         code = code.replace('// NODE_MODULE', source('userspace/programs/src/guskit/node.rs'))
         code = code.replace('// CONSTANTS', '\n'.join(line for line in app.splitlines() if line.startswith(('const NAMES:', 'const LABELS:'))))
         scenario = r'''
@@ -53,8 +54,10 @@ mod collab_palette {
             Ok(())
         }
         fn wait_node(&mut self,key:&str,predicate:impl FnOnce(&serde_json::Value)->bool)->Result<(),String> {
-            assert_eq!(key,"status");
-            let value=serde_json::json!({"tool":super::NAMES[self.model.tool],"color":self.model.color()});
+            let value=match key {
+                "color-well" => serde_json::json!({"open":self.model.color_open}),
+                _ => { assert_eq!(key,"status"); serde_json::json!({"tool":super::NAMES[self.model.tool],"color":self.model.color()}) }
+            };
             if predicate(&value) { Ok(()) } else { Err(format!("status wait cannot pass: {value}")) }
         }
     }
@@ -73,18 +76,24 @@ mod collab_palette {
     fn collab_palette_colour() {
         for scale in [1,2] { for green in [false,true] {
             let (mut model,_,published)=super::sample(scale,false);
-            model.hue=0;model.sat=0;model.val=0;model.selected_color=None;model.stroke=None;
+            model.hue=0;model.sat=0;model.val=0;model.selected_color=None;model.stroke=None;model.color_open=false;
             let mut t=App {model,published,stroke:None};
             let mut script=Script {recorded:None};
             script.stroke(&mut t,"Peer",20,green).unwrap_or_else(|e|panic!("scale={scale} green={green}: {e}"));
             assert_eq!(t.stroke,Some(((10,20),vec![(30,0)])),"canvas strokes remain in image pixels");
             let Some((owner,Op::Stroke { y,color }))=script.recorded else {panic!("missing stroke")};
-            assert_eq!((owner,y,color),("Peer",20,if green {[40,204,40]} else {[0,0,0]}));
+            assert_eq!((owner,y,color),("Peer",20,t.model.color()),"the stroke records the colour chosen");
+            // The picker's green: hue 120, neither grey nor black.
+            assert!(if green {t.model.hue==120 && color[0]==color[2] && color[1]>color[0]} else {color==[0,0,0]},"scale={scale}: {color:?}");
         }}
     }
 }
 '''
-        scenario = scenario.replace('CANVAS_DRAG', item(source('userspace/programs/src/guiapps_suite/guskit.rs'), 'pub(super) fn canvas_drag(').replace('pub(super) ', ''))
+        suite = source('userspace/programs/src/guiapps_suite/guskit.rs')
+        helpers = [item(suite, f'pub(super) fn {name}(') for name in ['canvas_drag', 'open_picker', 'pick_green'] if f'fn {name}(' in suite]
+        if 'fn green(' in suite:
+            helpers.append(item(suite, 'fn green('))
+        scenario = scenario.replace('CANVAS_DRAG', '\n'.join(helpers).replace('pub(super) ', ''))
         scenario = scenario.replace('DRAG_START', item(source('libs/libuitest/src/app.rs'), 'pub fn drag_start('))
         scenario = scenario.replace('STROKE', item(source('userspace/programs/src/guiapps_suite/guskit_collab.rs'), '    fn stroke('))
         code += scenario

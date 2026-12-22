@@ -31,6 +31,9 @@ mod render_requirements;
 #[path = "../../../userspace/programs/src/bwm/session.rs"]
 mod session;
 #[allow(dead_code)]
+#[path = "../../../userspace/programs/src/bwm/viewer.rs"]
+mod viewer;
+#[allow(dead_code)]
 #[path = "../../../userspace/programs/src/bwm/stack.rs"]
 mod stack;
 #[allow(dead_code)]
