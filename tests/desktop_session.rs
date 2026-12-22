@@ -311,44 +311,89 @@ fn sent(frame: &[u8]) -> Request<'_> {
     parse_request(&frame[range]).unwrap()
 }
 
+/// The form says beside each field what is wrong with it, keeps what was typed, and does not
+/// submit until both entries are right (ruling DEV-657(3)).
 #[test]
-fn first_boot_refuses_a_mismatch_and_a_short_password_then_sends_one_copy() {
-    use model::{Focus, Key, Model, Screen};
-    let mut m = Model::new(hello(Mode::Setup)).unwrap();
-    assert_eq!((m.screen, m.focus), (Screen::Setup, Focus::New));
-    m.text("password one");
-    m.key(Key::Tab);
-    m.text("password two");
+fn first_boot_says_live_what_each_field_needs_then_sends_one_copy() {
+    use model::{Focus, Key, Model, Screen, Tone};
+    let mut m = Model::new(hello(Mode::Setup), &[]).unwrap();
+    assert_eq!((m.screen, m.focus, m.ready()), (Screen::Setup, Focus::New, false));
+    assert_eq!(m.hint(Focus::New), Some((model::RULE, Tone::Quiet)), "the rule shows before any mistake");
+    m.text("seven c");
     assert!(m.key(Key::Enter).is_none());
-    assert_eq!(m.message, Some(model::MISMATCH));
-    assert_eq!((m.new.bytes().len(), m.confirm.bytes().len(), m.focus), (0, 0, Focus::New));
-    m.text("seven c");
-    m.focus_on(Focus::Confirm);
-    m.text("seven c");
-    assert!(m.submit().is_none());
-    assert_eq!(m.message, Some(model::TOO_SHORT));
-    assert_eq!((m.new.bytes().len(), m.confirm.bytes().len()), (0, 0));
+    assert_eq!((m.hint(Focus::New), m.focus), (Some((model::RULE, Tone::Bad)), Focus::New));
+    m.text("!");
+    assert_eq!(m.hint(Focus::New), Some((model::RULE, Tone::Good)));
+    assert!(m.key(Key::Enter).is_none(), "Return moves on to the second field");
+    assert_eq!((m.focus, m.hint(Focus::Confirm)), (Focus::Confirm, None));
+    m.text("seven");
+    assert_eq!(m.hint(Focus::Confirm), None, "right so far is not a mismatch");
+    m.text("X");
+    assert_eq!(m.hint(Focus::Confirm), Some((model::MISMATCH, Tone::Bad)));
+    assert!(!m.order().contains(&Focus::Submit) && m.press(Focus::Submit).is_none() && m.key(Key::Enter).is_none());
+    assert_eq!((m.new.chars(), m.confirm.chars(), m.focus), (8, 6, Focus::Confirm), "a mismatch keeps what was typed");
+    m.key(Key::Backspace);
+    m.text(" c!");
+    assert_eq!((m.hint(Focus::Confirm), m.ready()), (Some((model::MATCH, Tone::Good)), true));
     // The account list is not reachable from the first-boot form.
     m.focus_on(Focus::Accounts);
-    assert_eq!(m.focus, Focus::New);
-    m.text("\u{e9}ight chars");
-    m.key(Key::Tab);
-    m.text("\u{e9}ight chars");
+    m.pick();
+    assert_eq!((m.screen, m.focus), (Screen::Setup, Focus::Confirm));
     let frame = m.key(Key::Enter).expect("a setup frame");
-    assert_eq!(sent(&frame), Request::Setup { secret: "\u{e9}ight chars".as_bytes() });
-    assert!(m.pending && m.message.is_none());
-    assert_eq!((m.new.bytes().len(), m.confirm.bytes().len()), (0, 0));
+    assert_eq!(sent(&frame), Request::Setup { secret: b"seven c!" });
+    assert_eq!((m.new.bytes().len(), m.confirm.bytes().len(), m.shown(Focus::New)), (0, 0, 8));
     m.text("ignored while bdm answers");
     assert_eq!(m.new.bytes().len(), 0);
     m.reply(Reply::Accepted);
     assert!(m.accepted && !m.pending);
 }
 
+/// The box account comes first and is chosen, and the test fixtures' accounts come last,
+/// hidden until asked for (ruling DEV-657(4)).
+#[test]
+fn people_come_first_and_fixtures_stay_behind_their_row() {
+    use model::{Focus, Key, Model, Screen};
+    let listed = |login: &str, uid| Listed { login: login.into(), full_name: login.into(), uid };
+    let with = |accounts| Reply::Hello { mode: Mode::Login, box_login: "owner".into(), box_name: "Owen".into(), accounts };
+    let fixtures = model::fixture_names(std::str::from_utf8(FIXTURES).unwrap());
+    assert_eq!(fixtures, ["sshtest", "ud"]);
+    let mut m = Model::new(with(vec![listed("sshtest", 1999), listed("ud", 2004), listed("kit", 1001), listed("owner", 1000)]), &fixtures).unwrap();
+    let order: Vec<&str> = m.accounts.iter().map(|a| a.login.as_str()).collect();
+    assert_eq!((order, m.people, m.selected), (vec!["owner", "kit", "sshtest", "ud"], 2, 0));
+    assert_eq!((m.screen, m.focus, m.expanded), (Screen::People, Focus::Accounts, false));
+    m.press(Focus::Others);
+    assert!(m.expanded);
+    m.choose(3);
+    m.press(Focus::Others);
+    assert_eq!((m.expanded, m.selected), (false, 1), "a hidden account is not left chosen");
+    // The wheel stays among the rows shown; Down goes on to the hidden ones and shows them.
+    m.choose_from(9);
+    assert_eq!((m.expanded, m.selected), (false, 1));
+    m.key(Key::Down);
+    assert_eq!((m.expanded, m.selected), (true, 2));
+    m.key(Key::Up);
+    assert_eq!(m.selected, 1);
+    // Typing goes to the chosen person's password.
+    m.text("s");
+    assert_eq!((m.screen, m.focus, m.password.chars()), (Screen::Password, Focus::Password, 1));
+    m.key(Key::Escape);
+    assert_eq!((m.screen, m.password.chars()), (Screen::Password, 0));
+    m.key(Key::Escape);
+    assert_eq!(m.screen, Screen::People);
+    // One person is not asked to choose, and an image with fixtures alone lists them.
+    let one = Model::new(with(vec![listed("ud", 2004), listed("owner", 1000)]), &fixtures).unwrap();
+    assert_eq!((one.screen, one.focus, one.selected), (Screen::Password, Focus::Password, 0));
+    let bare = Model::new(with(vec![listed("sshtest", 1999), listed("ud", 2004)]), &fixtures).unwrap();
+    assert_eq!((bare.screen, bare.people, bare.has_others()), (Screen::People, 2, false));
+}
+
 #[test]
 fn login_sends_the_chosen_account_and_shows_one_message_for_a_refusal() {
     use model::{Focus, Key, Model, Screen};
-    let mut m = Model::new(hello(Mode::Login)).unwrap();
-    assert_eq!((m.screen, m.focus, m.selected), (Screen::Login, Focus::Password, 0));
+    let mut m = Model::new(hello(Mode::Login), &[]).unwrap();
+    assert_eq!((m.screen, m.focus, m.selected), (Screen::People, Focus::Accounts, 0));
+    assert!(m.key(Key::Enter).is_none());
+    assert_eq!((m.screen, m.focus), (Screen::Password, Focus::Password), "a person's password field has the keyboard");
     m.text("typed for owner");
     m.key(Key::Down);
     assert_eq!((m.selected, m.password.bytes().len()), (1, 0), "choosing another account wipes the password");
@@ -361,6 +406,7 @@ fn login_sends_the_chosen_account_and_shows_one_message_for_a_refusal() {
     assert!(m.key(Key::Enter).is_none(), "nothing more is sent while bdm answers");
     m.reply(Reply::Refused(Refusal::Incorrect));
     assert_eq!((m.message, m.focus, m.pending), (Some(model::INCORRECT), Focus::Password, false));
+    assert_eq!((m.screen, m.account().unwrap().login.as_str()), (Screen::Password, "ud"), "a refusal keeps the person");
     // An empty password makes no frame.
     assert!(m.key(Key::Enter).is_none());
     // An aged-out password asks for a new one; Escape leaves that form.
@@ -377,25 +423,25 @@ fn login_sends_the_chosen_account_and_shows_one_message_for_a_refusal() {
     assert_eq!(m.message, Some(model::SAME));
     let frame = m.key(Key::Escape).expect("a cancel frame");
     assert_eq!(sent(&frame), Request::Cancel);
-    assert_eq!((m.screen, m.focus), (Screen::Login, Focus::Password));
+    assert_eq!((m.screen, m.focus), (Screen::Password, Focus::Password));
 }
 
 #[test]
 fn a_locked_box_account_shows_a_notice_and_no_form() {
-    let m = model::Model::new(hello(Mode::Locked)).unwrap();
-    assert_eq!(m.screen, model::Screen::Login);
+    let m = model::Model::new(hello(Mode::Locked), &[]).unwrap();
+    assert_eq!(m.screen, model::Screen::People);
     assert_eq!(m.notice.as_deref(), Some("The account owner is locked"));
-    assert!(model::Model::new(Reply::Accepted).is_none());
+    assert!(model::Model::new(Reply::Accepted, &[]).is_none());
 }
 
 #[test]
 fn the_first_boot_form_names_the_box_account_and_edits_whole_characters() {
     use model::{Focus, Key, Model};
-    let mut m = Model::new(hello(Mode::Setup)).unwrap();
+    let mut m = Model::new(hello(Mode::Setup), &[]).unwrap();
     assert_eq!((m.box_login.as_str(), m.box_name.as_str()), ("owner", "Owen"));
     assert_eq!(m.accounts.iter().find(|a| a.uid == accounts::BOX_UID).map(|a| a.login.as_str()), Some("owner"));
     m.key(Key::BackTab);
-    assert_eq!(m.focus, Focus::Submit);
+    assert_eq!(m.focus, Focus::Reveal, "the button is no stop until it can be pressed");
     m.key(Key::BackTab);
     assert_eq!((m.focus, m.focus.key()), (Focus::Confirm, "confirm"));
     m.text("ab\u{e9}");

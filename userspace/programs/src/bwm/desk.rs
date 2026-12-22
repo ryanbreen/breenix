@@ -335,7 +335,7 @@ pub(super) fn sync_windows(
         };
 
         print!("[bwm] Discovered window '{}' (id={}, {}x{}{}) at ({},{}) z={}\n",
-            core::str::from_utf8(&title[..title_len]).unwrap_or("?"),
+            core::str::from_utf8(&title[usize::from(chromeless)..title_len]).unwrap_or("?"),
             info.id, info.width, info.height,
             if chromeless { " chromeless" } else { "" },
             win_x, win_y, info.z);

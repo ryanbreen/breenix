@@ -715,7 +715,7 @@ impl Greeter {
             found.map(|w| (w.id, w.owner_uid, w.commit_id, w.flags)), bdm.tail()))?;
         let window = found.ok_or("no login window")?;
         // bgreet drew before this reader existed, so have it draw once more: Escape only
-        // clears the login password field, which is empty, and the message line.
+        // clears the secret fields, which are empty, or goes back to the account list.
         let reader = TreeReader::map(window.id)?;
         let baseline = serializations(window.id)?;
         let mut keyboard = login_keyboard()?;
@@ -868,9 +868,32 @@ pub fn wrong_password() -> CaseResult {
     check(stopped == 0, &format!("bdm exited with wait status {stopped}"))
 }
 
+/// What the login screen says under a field, if the tree has that field.
+fn field_hint<'a>(tree: &'a libuitest::tree::Tree, key: &str) -> Option<&'a str> {
+    tree.children.iter().find(|n| n.key == key).and_then(|n| n.value["hint"].as_str())
+}
+
+/// The keyboard on the first-boot form.
+struct FirstBoot(Virtual);
+
+impl FirstBoot {
+    /// Type both entries, from the first field, and press Return.
+    fn fill(&mut self, first: &str, second: &str) -> CaseResult {
+        self.0.text(first.as_bytes(), now())?;
+        tap(&mut self.0, TAB)?;
+        self.0.text(second.as_bytes(), now())?;
+        tap(&mut self.0, ENTER)
+    }
+
+    /// Empty both fields and go back to the first.
+    fn clear(&mut self) -> CaseResult {
+        tap(&mut self.0, ESCAPE)
+    }
+}
+
 /// `first-boot`: a box account at uid 1000 whose password is the install lock `!` gets
 /// the first-boot form before anything else. A mismatch and a 7-character password are
-/// refused; then the shadow line holds a 500,000-round SHA-512-crypt hash of the
+/// refused beside their fields; then the shadow line holds a 500,000-round SHA-512-crypt hash of the
 /// password typed, the authentication log records it, and the account's session starts.
 pub fn first_boot() -> CaseResult {
     let _accounts = AccountFiles::save();
@@ -881,22 +904,20 @@ pub fn first_boot() -> CaseResult {
     let tree = greeter.wait("the first-boot form", 2000, |t| root(t)["screen"] == "setup")?;
     check(root(&tree)["focus"] == "new" && root(&tree)["box"] == BOX,
         &format!("the first-boot form is not for {BOX} with its new password focused: {}", root(&tree)))?;
-    let mut keyboard = login_keyboard()?;
-    let mut attempt = |first: &str, second: &str| -> CaseResult {
-        keyboard.text(first.as_bytes(), now())?;
-        tap(&mut keyboard, TAB)?;
-        keyboard.text(second.as_bytes(), now())?;
-        tap(&mut keyboard, ENTER)
-    };
-    attempt("password one", "password two")?;
-    let tree = greeter.wait("the mismatch refusal", 2000, |t| root(t)["message"] == "The passwords do not match")?;
-    check(field_length(&tree, "new") == Some(0) && field_length(&tree, "confirm") == Some(0),
-        &format!("a mismatch left a field filled: {}", root(&tree)))?;
-    attempt("seven c", "seven c")?;
-    greeter.wait("the length refusal", 2000, |t| root(t)["message"] == "Use at least 8 characters")?;
+    let mut attempt = FirstBoot(login_keyboard()?);
+    attempt.fill("password one", "password two")?;
+    let refused = |t: &libuitest::tree::Tree| root(t)["screen"] == "setup" && root(t)["ready"] == false && root(t)["pending"] == false;
+    greeter.wait("the mismatch refusal", 2000, |t| refused(t) && field_length(t, "confirm") == Some(12)
+        && field_hint(t, "confirm") == Some("The passwords do not match"))?;
+    attempt.clear()?;
+    greeter.wait("the cleared fields", 2000, |t| field_length(t, "new") == Some(0) && root(t)["focus"] == "new")?;
+    attempt.fill("seven c", "seven c")?;
+    // Return puts the keyboard back in the field that is too short.
+    greeter.wait("the length refusal", 2000, |t| refused(t) && field_length(t, "confirm") == Some(7) && root(t)["focus"] == "new")?;
     check(shadow_field(BOX)? == b"!", "a refused first password changed the shadow line")?;
     let chosen = "first boot password";
-    attempt(chosen, chosen)?;
+    attempt.clear()?;
+    attempt.fill(chosen, chosen)?;
     greeter.bdm.wait_line(&format!("[bdm] session {BOX} leader "), 8000)?;
     let field = shadow_field(BOX)?;
     let hash = String::from_utf8_lossy(&field).into_owned();

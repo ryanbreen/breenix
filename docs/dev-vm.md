@@ -100,7 +100,8 @@ scripts/devvm.sh provision --toolchain "$out/$id"
 ```
 
 The first `provision` of a VM directory also resets the operator account's
-password to the install lock `!` (`passwd -d`, then `passwd -l`), so the desktop's
+password to the install lock `!` (`passwd -d`, then `passwd -l`) and restarts bdm,
+which ends a desktop session, so the
 login screen asks for a new password at its first-boot form
 ([login.md](users/login.md), "First boot"). The file `operator-first-boot-reset`
 in the VM directory records that, so later provisions leave the password alone.

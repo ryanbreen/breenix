@@ -149,7 +149,9 @@ fn main() {
     let session_ready = session_ready_fd();
     let paths = settings::Paths::environment();
     let loaded = settings::Settings::load(&paths.bwm).unwrap_or_else(|e| { eprintln!("[bwm] config: {e}"); process::exit(1); });
-    if let Some(name) = &loaded.look {
+    if greeter {
+        look::select(&look::Look::LOGIN);
+    } else if let Some(name) = &loaded.look {
         match look::Look::named(name) {
             Some(chosen) => look::select(chosen),
             None => eprintln!("[bwm] settings: no look is called {name}; using current"),
