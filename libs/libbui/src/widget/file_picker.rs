@@ -52,6 +52,9 @@ pub struct FilePicker {
     cancel_btn: Rect,
     open_hovered: bool,
     open_pressed: bool,
+    /// The path field held focus when the confirming button went down, so its release
+    /// submits the typed path as Return does (the press itself takes the field's focus).
+    open_submits_path: bool,
     cancel_hovered: bool,
     cancel_pressed: bool,
     last_click: Option<(usize, u64, i32, i32)>,
@@ -86,6 +89,7 @@ impl FilePicker {
             cancel_btn: none,
             open_hovered: false,
             open_pressed: false,
+            open_submits_path: false,
             cancel_hovered: false,
             cancel_pressed: false,
             action: "Open",
@@ -179,12 +183,14 @@ impl FilePicker {
         result
     }
     fn update_inner(&mut self, input: &InputState) -> FilePickerResult {
+        let field_focused = self.path_field.is_focused();
         self.path_field.update(input);
         self.open_hovered = self.open_btn.contains(input.mouse_x, input.mouse_y);
         self.cancel_hovered = self.cancel_btn.contains(input.mouse_x, input.mouse_y);
 
         if self.open_hovered && input.mouse_pressed {
             self.open_pressed = true;
+            self.open_submits_path = field_focused || self.selected.is_none();
         }
         if self.cancel_hovered && input.mouse_pressed {
             self.cancel_pressed = true;
@@ -197,6 +203,11 @@ impl FilePicker {
             }
             if self.open_pressed && self.open_hovered {
                 self.open_pressed = false;
+                // A typed path goes the way Return sends it, so Save reaches the caller's
+                // replace check; otherwise the button activates the selected row.
+                if self.open_submits_path {
+                    return FilePickerResult::NavigatePath(self.path_field.text().as_bytes().to_vec());
+                }
                 if let Some(idx) = self.selected {
                     return self.activate(idx);
                 }
