@@ -39,6 +39,10 @@ mod pace;
 mod input_keys;
 #[path = "bwm/pointer_route.rs"]
 mod pointer_route;
+#[path = "bwm/viewer.rs"]
+mod viewer;
+#[path = "session_exit.rs"]
+mod session_exit;
 use input::{flush_input, send_to};
 use libbreenix::input::{key, kind};
 
@@ -112,8 +116,21 @@ mod shutdown;
 #[path = "bwm/signal_wake.rs"]
 mod signal_wake;
 
+/// The readiness pipe bsession handed over (`BREENIX_READY_FD`, a descriptor above
+/// 2), made close-on-exec so the programs bwm starts do not inherit it. bwm writes
+/// one byte to it once its first desktop is presented and its sockets are open.
+fn session_ready_fd() -> Option<libbreenix::types::Fd> {
+    let value = std::env::var_os("BREENIX_READY_FD")?;
+    std::env::remove_var("BREENIX_READY_FD");
+    let fd = value.to_str()?.parse::<u64>().ok().filter(|&fd| fd > 2)?;
+    let fd = libbreenix::types::Fd::from_raw(fd);
+    io::fcntl_setfd(fd, io::fd_flags::FD_CLOEXEC).ok()?;
+    Some(fd)
+}
+
 fn main() {
     libuitest::startup::mark("compositor-exec");
+    let session_ready = session_ready_fd();
     let paths = settings::Paths::environment();
     let loaded = settings::Settings::load(&paths.bwm).unwrap_or_else(|e| { eprintln!("[bwm] config: {e}"); process::exit(1); });
     if let Some(name) = &loaded.look {
@@ -130,6 +147,9 @@ fn main() {
     libuitest::startup::mark("config-ready");
     print!("[bwm] settings font.size={} clock.visible={}\n", settings().font_size, settings().clock_visible);
     let signal_wake = initialize_shutdown();
+    if std::env::var_os("BREENIX_SESSION").is_some_and(|session| session == "desktop") {
+        chrome::enable_session_menu();
+    }
     print!("[bwm] Breenix Window Manager starting... (v2-chromeless-skip)\n");
 
     if let Err(e) = libbreenix::graphics::take_over_display() {
@@ -435,6 +455,12 @@ fn main() {
         full_redraw = true;
     }
     libuitest::startup::mark("client-chrome-ready");
+    if let Some(fd) = session_ready {
+        if let Err(e) = io::write(fd, b"r") {
+            eprintln!("[bwm] session readiness: {e:?}");
+        }
+        let _ = io::close(fd);
+    }
 
     loop {
         flush_input();
@@ -794,9 +820,22 @@ fn main() {
 
                 // A content grab owns further presses from its device, including over chrome.
                 if new_click && !was_grabbed {
-                    // Check taskbar area — ignore clicks
-                    if mouse_y < px(look().taskbar_height) as i32 {
-                        // Taskbar click — no action
+                    let on_taskbar = mouse_y < px(look().taskbar_height) as i32;
+                    // A press anywhere else closes an open session menu, and still acts.
+                    if !on_taskbar && chrome::close_menu() {
+                        compose_full_redraw(&mut gpu, &windows, &stack, &clock_text, &mut ui_font);
+                        full_redraw = true;
+                    }
+                    if on_taskbar {
+                        // The taskbar's one control is a desktop session's menu.
+                        match chrome::taskbar_click(mouse_x, mouse_y, &mut ui_font) {
+                            chrome::BarClick::Nothing => (),
+                            chrome::BarClick::Menu => {
+                                compose_full_redraw(&mut gpu, &windows, &stack, &clock_text, &mut ui_font);
+                                full_redraw = true;
+                            }
+                            chrome::BarClick::LogOut => log_out(),
+                        }
                     }
                     // Check appbar area
                     else if mouse_y >= (screen_h - px(look().appbar_height)) as i32 {
@@ -1290,6 +1329,16 @@ extern "C" fn terminate(_: i32) {
     signal_wake::notify();
 }
 
+/// The session menu's Log out: shut down as for SIGTERM, then exit with
+/// `session_exit::LOGOUT`, which bsession takes as the end of the session.
+static LOG_OUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn log_out() {
+    println!("[bwm] log out");
+    LOG_OUT.store(true, std::sync::atomic::Ordering::Relaxed);
+    terminate(0);
+}
+
 fn term_mask(how: i32) {
     let mask = (1u64 << (signal::SIGTERM - 1)) | (1u64 << (signal::SIGCHLD - 1))
         | (1u64 << (signal::SIGHUP - 1));
@@ -1357,5 +1406,8 @@ impl shutdown::Runtime for ShutdownWait<'_> {
             self.failed = true;
         }
     }
-    fn exit(&mut self, status: i32) { process::exit(if self.failed { 1 } else { status }); }
+    fn exit(&mut self, status: i32) {
+        let logged_out = LOG_OUT.load(std::sync::atomic::Ordering::Relaxed);
+        process::exit(if self.failed { 1 } else if logged_out { session_exit::LOGOUT } else { status });
+    }
 }

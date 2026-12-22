@@ -14,8 +14,7 @@ unsafe extern "C" { fn getsockopt(fd: i32, level: i32, name: i32, value: *mut u8
 pub struct Server { listener: UnixListener, clients: Vec<Connection<UnixStream>>, store: clipboard::Store }
 impl Server {
     pub fn open() -> io::Result<Self> {
-        match std::fs::create_dir("/run/bwm") { Ok(()) => (), Err(e) if e.kind() == ErrorKind::AlreadyExists => (), Err(e) => return Err(e) }
-        std::fs::set_permissions("/run/bwm", std::fs::Permissions::from_mode(0o755))?;
+        super::display_socket::runtime_dir()?;
         match std::fs::remove_file(PATH) { Ok(()) => (), Err(e) if e.kind() == ErrorKind::NotFound => (), Err(e) => return Err(e) }
         let listener = UnixListener::bind(PATH)?;
         std::fs::set_permissions(PATH, std::fs::Permissions::from_mode(0o666))?;

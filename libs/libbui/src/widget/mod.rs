@@ -74,6 +74,36 @@ pub fn draw_widget_border(fb: &mut FrameBuf, rect: &Rect, color: Color) {
     shapes::draw_rect(fb, rect.x, rect.y, rect.w, rect.h, color);
 }
 
+/// Draw a control's box: `fill` inside a one-unit hairline in the look's border colour, or in
+/// its accent while the control has the focus. A look with square corners draws the focus as
+/// the perimeter outside the box (`draw_focus_ring`) instead.
+pub fn draw_frame(fb: &mut FrameBuf, rect: &Rect, theme: &Theme, fill: Color, focused: bool) {
+    let r = theme.radius;
+    if r <= 0 {
+        shapes::fill_rect(fb, rect.x, rect.y, rect.w, rect.h, fill);
+        draw_widget_border(fb, rect, theme.border);
+        if focused {
+            draw_focus_ring(fb, rect, theme);
+        }
+        return;
+    }
+    let edge = if focused { theme.focus_ring } else { theme.border };
+    let line = theme.border_width;
+    shapes::rounded_rect(fb, rect.x, rect.y, rect.w, rect.h, r, edge);
+    shapes::rounded_rect(fb, rect.x + line, rect.y + line, rect.w - 2 * line, rect.h - 2 * line, (r - line).max(0), fill);
+}
+
+/// Fill a selected row or item: the accent, with the look's corners inset from `rect`'s sides
+/// when it has them.
+pub fn draw_selection(fb: &mut FrameBuf, rect: &Rect, theme: &Theme) {
+    if theme.radius <= 0 {
+        shapes::fill_rect(fb, rect.x, rect.y, rect.w, rect.h, theme.accent);
+    } else {
+        let inset = theme.space.xs;
+        shapes::rounded_rect(fb, rect.x + inset, rect.y + inset / 2, rect.w - 2 * inset, rect.h - inset, theme.radius, theme.accent);
+    }
+}
+
 /// Draw the contract focus perimeter, two pixels outside the widget bounds.
 pub fn draw_focus_ring(fb: &mut FrameBuf, rect: &Rect, theme: &Theme) {
     shapes::draw_rect(

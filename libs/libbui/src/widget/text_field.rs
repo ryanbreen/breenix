@@ -181,37 +181,26 @@ impl TextField {
         WidgetEvent::None
     }
     pub fn draw(&self, fb: &mut FrameBuf, theme: &Theme) {
-        shapes::fill_rect(
-            fb,
-            self.rect.x,
-            self.rect.y,
-            self.rect.w,
-            self.rect.h,
-            theme.widget_bg,
-        );
-        shapes::draw_rect(
-            fb,
-            self.rect.x,
-            self.rect.y,
-            self.rect.w,
-            self.rect.h,
-            theme.border,
-        );
-        let y = self.rect.y + (self.rect.h - 16) / 2;
+        let square = theme.radius <= 0;
+        widget::draw_frame(fb, &self.rect, theme, theme.widget_bg, self.focused && self.enabled && !square);
+        let th = text::text_height(theme);
+        let y = self.rect.y + (self.rect.h - th) / 2;
         crate::drawing::push_clip(fb, libgfx::surface::Rect::new(self.rect.x+4,self.rect.y+1,(self.rect.w-8).max(0),(self.rect.h-2).max(0)));
         for (i,ch) in self.text.chars().enumerate().skip(self.scroll) {
             let x = self.rect.x + 4 + self.width_between(theme,self.scroll,i);
             let width=self.width_between(theme,self.scroll,i+1)-self.width_between(theme,self.scroll,i);
             if x+width>self.rect.x+self.rect.w-4 {break;}
-            if self.selection().is_some_and(|(a,b)|i>=a && i<b) { shapes::fill_rect(fb,x,y,width,16,theme.accent); }
+            if self.selection().is_some_and(|(a,b)|i>=a && i<b) { shapes::fill_rect(fb,x,y,width,th,theme.accent); }
             let mut buf=[0;4];
             text::draw_text(fb,ch.encode_utf8(&mut buf).as_bytes(),x,y,
                 if self.enabled {theme.text_primary}else{theme.text_secondary},theme);
         }
         fb.pop_clip();
         if self.focused && self.enabled {
-            shapes::fill_rect(fb, self.rect.x + 4 + self.width_between(theme, self.scroll, self.cursor), y, 1, 16, theme.text_primary);
-            widget::draw_focus_ring(fb, &self.rect, theme);
+            shapes::fill_rect(fb, self.rect.x + 4 + self.width_between(theme, self.scroll, self.cursor), y, 1, th, theme.text_primary);
+            if square {
+                widget::draw_focus_ring(fb, &self.rect, theme);
+            }
         }
     }
 }
