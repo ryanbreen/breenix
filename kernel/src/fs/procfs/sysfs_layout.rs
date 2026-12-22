@@ -421,7 +421,7 @@ pub fn meminfo_hugepages(out: &mut dyn Write) -> fmt::Result {
 pub const HUGETLB_SHM_GROUP: u32 = 0;
 
 /// The errno for a MAP_HUGETLB mapping or a new SHM_HUGETLB segment, which
-/// always fails since the pool is empty. mmap(2) and shmget(2): EPERM for a
+/// fails since the pool is empty. mmap(2) and shmget(2): EPERM for a
 /// caller without the privilege (CAP_IPC_LOCK, which Breenix's model gives
 /// euid 0) and outside `HUGETLB_SHM_GROUP`; otherwise ENOMEM, no huge page
 /// being free.
