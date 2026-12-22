@@ -105,7 +105,24 @@ fn a_saved_name_keeps_or_takes_its_kind_s_ending_and_replaces_only_when_answered
     // Replace, reached by Tab and pressed with Space, saves over it.
     p.key(&key(Key::Enter));
     p.key(&key(Key::Tab));
-    assert_eq!(p.key(&key(Key::Space)), PickerEvent::Save(b"/home/gus/art.png".to_vec()));
+    assert_eq!(p.key(&key(Key::Space)), PickerEvent::Replace(b"/home/gus/art.png".to_vec()));
+}
+
+/// A save waiting for its folder's listing is for that folder: leaving it drops the save, so the
+/// listing that lands later does not save.
+#[test]
+fn a_save_waiting_for_its_folder_is_dropped_when_the_picker_leaves_it() {
+    let (mut p, mut d) = save("art.png");
+    d.folders.insert(b"/home/gus/shared".to_vec(), Vec::new());
+    p.key(&cmd("a"));
+    type_in(&mut p, "shared/new");
+    assert_eq!(p.key(&key(Key::Enter)), PickerEvent::None, "the save waits for the folder's listing");
+    assert_eq!(p.folder(), b"/home/gus/shared");
+    p.key(&KeyInput::new(Key::Up).with_modifiers(false, false, false, true));
+    assert_eq!(p.folder(), b"/home/gus");
+    for _ in 0..3 {
+        assert_eq!(p.exchange(&mut d), PickerEvent::None, "the late listing saves nothing");
+    }
 }
 
 #[test]

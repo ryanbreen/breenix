@@ -7,12 +7,16 @@ mod files;
 
 pub enum Request {
     Save { path: Option<PathBuf>, image: Canvas, width: usize, height: usize },
-    SaveTo { path: PathBuf, image: Canvas, width: usize, height: usize },
+    /// Save to a path the picker chose; `replace` is whether the user agreed to replace a file
+    /// there. Without it, a file already there is kept.
+    SaveTo { path: PathBuf, image: Canvas, width: usize, height: usize, replace: bool },
     Open(PathBuf),
 }
 pub enum Completion {
     Saved { path: PathBuf, clean: [u8; 32] },
     Opened { path: PathBuf, image: Canvas, message: String },
+    /// A new save found a file at its path, which it left alone: ask before replacing it.
+    Exists(PathBuf),
 }
 impl Request {
     fn status(&self) -> &'static str { if matches!(self, Self::Open(_)) { "Loading" } else { "Saving" } }
@@ -33,11 +37,25 @@ impl Request {
                 let (image, message) = files::decode(&path.to_string_lossy(), &bytes, 0, 0)?;
                 Ok(Completion::Opened { path, image, message: message.unwrap_or_default() })
             }
-            Self::SaveTo { path, image, width, height } => {
+            Self::SaveTo { path, image, width, height, replace } => {
                 let bytes = files::encode(&path.to_string_lossy(), &image, width, height)?;
+                // A new name is claimed with an empty file that only this save can create, so a
+                // file made there since the picker listed the folder is kept; the atomic save
+                // then replaces only the claim.
+                if !replace {
+                    match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+                        Ok(_) => {}
+                        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(Completion::Exists(path)),
+                        Err(e) => return Err(e.to_string()),
+                    }
+                }
                 match save_barrier::save(&path, &bytes) {
                     libbreenix::atomic_file::SaveResult::Saved => Ok(Completion::Saved { path, clean: image.digest() }),
-                    libbreenix::atomic_file::SaveResult::Failed(e) | libbreenix::atomic_file::SaveResult::Unconfirmed(e) => Err(e.to_string()),
+                    libbreenix::atomic_file::SaveResult::Failed(e) => {
+                        if !replace { let _ = std::fs::remove_file(&path); }
+                        Err(e.to_string())
+                    }
+                    libbreenix::atomic_file::SaveResult::Unconfirmed(e) => Err(e.to_string()),
                 }
             }
             Self::Save { path: Some(path), image, width, height } => {

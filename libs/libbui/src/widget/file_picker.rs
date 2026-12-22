@@ -25,9 +25,12 @@
 //! }
 //! ```
 //!
-//! `PickerEvent::Open` carries the file chosen, `PickerEvent::Save` the path to write once the
-//! user has agreed to replace a file there, and `PickerEvent::Cancel` closes the picker. The
-//! last folder shown is [`FilePicker::folder`], for the app to start its next picker there.
+//! `PickerEvent::Open` carries the file chosen, `PickerEvent::Save` a new path to write without
+//! replacing anything there, `PickerEvent::Replace` a path whose file the user agreed to
+//! replace, and `PickerEvent::Cancel` closes the picker. The folder's listing can be older than
+//! the disk, so an app writes a `Save` path only if no file is there by then; when one is, it
+//! shows the picker again with [`FilePicker::ask_replace`]. The last folder shown is
+//! [`FilePicker::folder`], for the app to start its next picker there.
 
 use alloc::format;
 use alloc::string::String;
@@ -88,8 +91,12 @@ pub enum PickerEvent {
     None,
     /// Open this file.
     Open(Vec<u8>),
-    /// Write to this path: it is new, or the user agreed to replace the file there.
+    /// Write a new file at this path. The folder's listing did not show a file there, but the
+    /// listing can be old: if a file is there when the app writes, it keeps it and calls
+    /// [`FilePicker::ask_replace`].
     Save(Vec<u8>),
+    /// Write over the file at this path: the user agreed to replace it.
+    Replace(Vec<u8>),
     /// The user closed the picker without choosing.
     Cancel,
 }
@@ -149,7 +156,8 @@ pub struct FilePicker {
     hover: Option<Part>,
     pressed: Option<Part>,
     question: Option<(Dialog, Asking)>,
-    /// A save waiting for its folder to be listed, to know whether it replaces a file.
+    /// A save waiting for its folder to be listed, to know whether it replaces a file. Moving
+    /// to another folder, or changing the name or kind, drops it.
     pending: Option<Vec<u8>>,
     /// A folder to make, then the one being made.
     to_make: Option<Vec<u8>>,
@@ -239,6 +247,21 @@ impl FilePicker {
     /// A message under the browser saying why the last choice did not go through.
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
+    }
+
+    /// The app found a file at `target` when it went to write the new file the picker chose:
+    /// show its folder and name, and ask whether to replace it, as for a file the listing showed.
+    pub fn ask_replace(&mut self, target: &[u8]) {
+        let (dir, name) = path::split(target);
+        let dir = if dir.is_empty() { b"/".to_vec() } else { dir.to_vec() };
+        if dir != self.browser.folder() {
+            self.browser.show(&dir);
+        }
+        self.set_name(name);
+        self.error = None;
+        let dialog = Dialog::replace_existing(&lossy(name)).open(self.window, &self.theme);
+        self.question = Some((dialog, Asking::Replace(target.to_vec())));
+        self.redraw = true;
     }
 
     /// Lay the picker out over another window rectangle, or in another look.
@@ -384,6 +407,7 @@ impl FilePicker {
             f.key(input);
             if f.text() != before {
                 self.error = None;
+                self.pending = None;
             }
             self.redraw |= f.last_update_redraw() || f.text() != before;
         }
@@ -484,6 +508,8 @@ impl FilePicker {
     fn browser_event(&mut self, event: Event) -> PickerEvent {
         match event {
             Event::Navigated(_) => {
+                // A save still waiting for its folder's listing was for the folder left.
+                self.pending = None;
                 self.error = None;
                 self.redraw = true;
                 PickerEvent::None
@@ -623,6 +649,12 @@ impl FilePicker {
     fn settle_save(&mut self, target: &[u8]) -> PickerEvent {
         let (dir, name) = path::split(target);
         let dir = if dir.is_empty() { b"/".to_vec() } else { dir.to_vec() };
+        if dir != self.browser.folder() {
+            // The picker shows another folder now: the save was for the one left.
+            self.pending = None;
+            self.redraw = true;
+            return PickerEvent::None;
+        }
         let found: Option<bool> = match self.browser.listing(&dir) {
             None => return PickerEvent::None,
             Some(Err(why)) => {
@@ -669,7 +701,7 @@ impl FilePicker {
         let Some((dialog, asking)) = self.question.take() else { return PickerEvent::None };
         self.redraw = true;
         match (asking, id) {
-            (Asking::Replace(target), replace::REPLACE) => PickerEvent::Save(target),
+            (Asking::Replace(target), replace::REPLACE) => PickerEvent::Replace(target),
             (Asking::NewFolder, YES) => {
                 let name = dialog.text(0).trim().as_bytes().to_vec();
                 let folder = self.browser.folder().to_vec();
@@ -699,7 +731,9 @@ impl FilePicker {
 
     // ---- State ----
 
+    /// Put `name` in the name field; a save waiting for its listing was for the name before.
     fn set_name(&mut self, name: &[u8]) {
+        self.pending = None;
         // The field is placed before it takes the text, so it scrolls for its real width.
         let mut field = TextField::new(self.name_rect(), 255);
         field.set_theme(&self.theme);
@@ -733,6 +767,9 @@ impl FilePicker {
             return;
         }
         let changed = k != self.kind;
+        if changed {
+            self.pending = None;
+        }
         self.kind = k;
         self.apply_filter();
         if changed && self.mode == Mode::Save {

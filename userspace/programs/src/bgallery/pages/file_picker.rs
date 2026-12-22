@@ -175,6 +175,10 @@ impl Page {
                 self.report = format!("Save as {}", String::from_utf8_lossy(&path));
                 true
             }
+            PickerEvent::Replace(path) => {
+                self.report = format!("Replace {}", String::from_utf8_lossy(&path));
+                true
+            }
             PickerEvent::Cancel => {
                 self.report = "Cancelled".into();
                 true

@@ -324,16 +324,25 @@ impl App {
         self.message = match self.file_io.queue(request) { Ok(status) => status.into(), Err(e) => e };
     }
     fn open_file(&mut self, path: PathBuf) { self.request_file(file_io::Request::Open(path)); }
-    fn save_to(&mut self, path: PathBuf) {
-        self.request_file(file_io::Request::SaveTo { path, image: self.canvas().clone(), width: self.width, height: self.height });
+    fn save_to(&mut self, path: PathBuf, replace: bool) {
+        self.request_file(file_io::Request::SaveTo { path, image: self.canvas().clone(), width: self.width, height: self.height, replace });
     }
     fn save(&mut self) {
         self.request_file(file_io::Request::Save { path: self.file.clone(), image: self.canvas().clone(), width: self.width, height: self.height });
     }
-    /// Save to the name the picker gave, the question's save when it asked for one.
-    fn save_named(&mut self, path: PathBuf) {
+    /// Save to the name the picker gave, the question's save when it asked for one; `replace`
+    /// is whether the user agreed to replace a file there.
+    fn save_named(&mut self, path: PathBuf, replace: bool) {
         if let Some(q) = &mut self.confirm { q.named(); }
-        self.save_to(path);
+        self.save_to(path, replace);
+    }
+    /// A new save found a file at `path` that the picker's listing did not show: the picker
+    /// comes back there and asks before replacing it.
+    fn ask_replace(&mut self, path: PathBuf) {
+        if let Some(q) = &mut self.confirm { q.renaming(); }
+        self.message.clear();
+        self.open_picker(true);
+        if let Some(picker) = &mut self.picker { picker.ask_replace(path.as_os_str().as_bytes()); }
     }
     fn start_file_io(&mut self) -> bool {
         if let Err(e) = self.file_io.start() { self.message = e; true } else { false }
@@ -349,6 +358,7 @@ impl App {
                 self.clean = image.digest(); self.history.push(image);
                 self.file = Some(path); self.message = message;
             }
+            Ok(file_io::Completion::Exists(path)) => self.ask_replace(path),
             Err(e) => self.message = e,
         }
     }
@@ -398,7 +408,8 @@ impl App {
         let path = |p: Vec<u8>| PathBuf::from(std::ffi::OsString::from_vec(p));
         match event {
             PickerEvent::Open(p) => self.open_file(path(p)),
-            PickerEvent::Save(p) => self.save_named(path(p)),
+            PickerEvent::Save(p) => self.save_named(path(p), false),
+            PickerEvent::Replace(p) => self.save_named(path(p), true),
             // A picker the unsaved-changes question opened brings the question back.
             PickerEvent::Cancel | PickerEvent::None => {
                 let step = self.confirm.as_mut().map_or(unsaved::Step::Wait, |q| q.naming_cancelled());
@@ -1338,6 +1349,24 @@ mod tests {
         assert!(app.picker.is_none());
         assert!(!dir.join("bad.txt").exists() && !dir.join("sub/bad.txt").exists());
         assert_eq!(app.file.as_ref(), Some(&saved));
+
+        // A file made after the picker listed the folder is kept: the save finds it, and the
+        // picker comes back there and asks. Cancel keeps the file; Replace writes over it.
+        save_as(&mut app, &mut menu);
+        let late = dir.join("sub/c.png");
+        std::fs::write(&late, b"other").unwrap();
+        typed(&mut app, &mut menu, "c");
+        key(&mut app, &mut menu, 28, "\r", plain);
+        assert!(app.picker.as_ref().is_some_and(FilePicker::asking), "a file the listing missed asks before replacing it");
+        assert_eq!(app.picker.as_ref().map(|p| (p.folder(), p.name())), Some((dir.join("sub").as_os_str().as_bytes(), "c.png")));
+        assert_eq!(std::fs::read(&late).unwrap(), b"other");
+        key(&mut app, &mut menu, 1, "\x1b", plain);
+        assert!(app.picker.as_ref().is_some_and(|p| !p.asking()), "Cancel keeps the picker open");
+        assert_eq!(std::fs::read(&late).unwrap(), b"other");
+        app.picker_event(PickerEvent::Replace(late.clone().into_os_string().into_vec()));
+        settle(&mut app);
+        assert!(std::fs::read(&late).unwrap().starts_with(b"\x89PNG\r\n\x1a\n"), "Replace writes over it");
+        assert_eq!(app.file.as_ref(), Some(&late));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
