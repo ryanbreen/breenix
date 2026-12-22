@@ -1,5 +1,6 @@
 //! Linux socket address ABI, copied through the fault-tolerant userptr boundary.
 
+use crate::net::link_layer::{LinkAddr, AF_PACKET};
 use crate::syscall::errno::{EAFNOSUPPORT, EINVAL, ENOMEM};
 use crate::syscall::userptr::{copy_from_user, copy_to_user, read_user_bytes, write_user_prefix};
 use alloc::vec::Vec;
@@ -14,6 +15,8 @@ pub enum SockAddr {
     UnspecInet { addr: [u8; 4], port: u16 },
     Inet { addr: [u8; 4], port: u16 },
     Unix(UnixName),
+    /// A packet(7) socket's `struct sockaddr_ll`.
+    Packet(LinkAddr),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -76,6 +79,7 @@ fn decode(bytes: &[u8], family: u16) -> Result<SockAddr, i32> {
                 UnixName::Path(owned_name(&path[..n])?)
             }))
         }
+        AF_PACKET => LinkAddr::decode(bytes).map(SockAddr::Packet),
         _ => Err(EAFNOSUPPORT),
     }
 }
@@ -126,6 +130,11 @@ fn encode(addr: &SockAddr) -> Result<([u8; UNIX_LEN + 1], usize), i32> {
                     3 + name.len()
                 }
             }
+        }
+        SockAddr::Packet(addr) => {
+            let (encoded, len) = addr.encode();
+            bytes[..encoded.len()].copy_from_slice(&encoded);
+            len
         }
     };
     Ok((bytes, len))
