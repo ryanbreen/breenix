@@ -4603,12 +4603,11 @@ fn update_inode_timestamps(
         };
         // utimensat(2): an immutable file keeps its times, and an append-only
         // one takes only the current time for both.
-        let flags = attrs.flags;
-        let attrs = attrs.attrs;
-        if flags & crate::fs::attrs::inode_flags::IMMUTABLE != 0
-            || (flags & crate::fs::attrs::inode_flags::APPEND != 0 && matches!(access, crate::fs::vfs::attributes::TimesAccess::Owner)) {
-            return SyscallResult::Err(super::errno::EPERM as u64);
+        let now = matches!(access, crate::fs::vfs::attributes::TimesAccess::OwnerOrWrite);
+        if let Err(errno) = crate::fs::attrs::inode_flags::may_set_times(attrs.flags, now) {
+            return SyscallResult::Err(errno as u64);
         }
+        let attrs = attrs.attrs;
         let request = match timestamp_change(attrs, set_atime, set_mtime, cred, access) {
             Ok(request) => request,
             Err(error) => return SyscallResult::Err(error.into()),

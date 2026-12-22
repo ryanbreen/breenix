@@ -283,7 +283,6 @@ fn transfer_at(fd: i32, ptr: u64, count: i32, offset: i64, write: bool) -> Resul
             len,
             super::resource::current_fsize(),
             !cred.privileged(),
-            entry.status_flags() & O_APPEND != 0,
             |allowed| gather(&vectors, allowed, false),
         )
     } else {

@@ -715,8 +715,9 @@ pub(super) fn write_regular_file(
 ) -> Result<u64, u64> {
     use crate::fs::vfs::{WriteAt, WriteReq};
 
-    let mut position = file.position.enter()?;
     let append = description.status_flags() & crate::ipc::fd::status_flags::O_APPEND != 0;
+    may_write_contents(file.open.fs.as_ref(), file.open.node.ino, append)?;
+    let mut position = file.position.enter()?;
     let req = WriteReq {
         at: if append {
             WriteAt::Append
@@ -3919,7 +3920,6 @@ fn do_pwrite64(fd: i32, buf_ptr: u64, count: u64, offset: i64) -> SyscallResult 
     match write_positional_file(
         file.open.fs.as_ref(), &file.open.node, offset as u64, count as usize,
         super::resource::current_fsize(), unprivileged,
-        entry.status_flags() & crate::ipc::fd::status_flags::O_APPEND != 0,
         |length| copy_from_user(buf_ptr, length),
     ) {
         Ok(bytes) => SyscallResult::Ok(bytes),
@@ -3927,10 +3927,22 @@ fn do_pwrite64(fd: i32, buf_ptr: u64, count: u64, offset: i64) -> SyscallResult 
     }
 }
 
+/// EPERM for a write to the contents of an immutable file, or of an
+/// append-only one by a description that does not append (`appending`,
+/// O_APPEND), whenever the description was opened (ioctl_iflags(2)).
+fn may_write_contents(fs: &dyn crate::fs::vfs::FileSystem, ino: u64, appending: bool) -> Result<(), u64> {
+    use crate::fs::attrs::inode_flags;
+    if fs.inode_flags() & inode_flags::FIXED == 0 {
+        return Ok(());
+    }
+    let flags = fs.getattr(ino).map_err(u64::from)?.flags;
+    inode_flags::may_write(flags, appending).map_err(|errno| errno as u64)
+}
+
 /// Write one range without using O_APPEND or changing the description's cursor.
-/// `append` is the description's O_APPEND: only such a description can write
-/// an append-only file (ioctl_iflags(2) FS_APPEND_FL), and a positional write
-/// through it would rewrite stored bytes, so it is refused with EPERM.
+/// A positional write lands at its offset rather than at the end, so an
+/// append-only file refuses it through an O_APPEND description too
+/// (ioctl_iflags(2) FS_APPEND_FL): it would rewrite stored bytes.
 pub(super) fn write_positional_file(
     fs: &dyn crate::fs::vfs::FileSystem,
     node: &crate::fs::vfs::VNode,
@@ -3938,15 +3950,9 @@ pub(super) fn write_positional_file(
     count: usize,
     size_limit: u64,
     unprivileged: bool,
-    append: bool,
     gather: impl FnOnce(usize) -> Result<Vec<u8>, u64>,
 ) -> Result<u64, u64> {
-    let append_only = crate::fs::attrs::inode_flags::APPEND;
-    if append && fs.inode_flags() & append_only != 0
-        && fs.getattr(node.ino).map_err(u64::from)?.flags & append_only != 0
-    {
-        return Err(super::errno::EPERM as u64);
-    }
+    may_write_contents(fs, node.ino, false)?;
     let length = match super::resource::write_length(offset, count, size_limit) {
         Ok(length) => length,
         Err(error) => {

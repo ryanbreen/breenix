@@ -16,6 +16,7 @@ const EPERM: i64 = 1;
 const ENOENT: i64 = 2;
 const ENXIO: i64 = 6;
 const EBADF: i64 = 9;
+const EACCES: i64 = 13;
 const EBUSY: i64 = 16;
 const EINVAL: i64 = 22;
 const EBADR: i64 = 53;
@@ -192,12 +193,19 @@ pub(super) fn immutable() -> CaseResult {
         refused(&format!("{what} open"), open_errno(name, mode), EPERM)?;
     }
     check(open(name, 0).is_ok(), "an open for reading")?;
+    // `fd` was opened for reading and writing before the flag was set.
+    refused("write through the open descriptor", io_errno((&fd).write_all(b"X")), EPERM)?;
+    refused("pwrite through the open descriptor", io_errno(fd.write_at(b"X", 0).map(drop)), EPERM)?;
     refused("chmod", fchmod(raw_fd, 0o600), EPERM)?;
     refused("chown", fchown(raw_fd, 0), EPERM)?;
     refused("ftruncate", ftruncate(raw_fd, 0), EPERM)?;
     refused("fallocate", fallocate(raw_fd, 0, 0, BLOCK), EPERM)?;
     refused("setxattr", fsetxattr(raw_fd), EPERM)?;
-    refused("utimensat now", touch(raw_fd, None), EPERM)?;
+    // utimensat(2): EACCES for the current time, EPERM for given times.
+    refused("utimensat now", touch(raw_fd, None), EACCES)?;
+    const UTIME_NOW: i64 = (1 << 30) - 1;
+    refused("utimensat with UTIME_NOW", touch(raw_fd, Some([[0, UTIME_NOW], [0, UTIME_NOW]])), EACCES)?;
+    refused("utimensat to given times", touch(raw_fd, Some([[1, 0], [1, 0]])), EPERM)?;
     refused("unlink", io_errno(fs::remove_file(name)), EPERM)?;
     refused("rename", io_errno(fs::rename(name, format!("{name}-moved"))), EPERM)?;
     refused("link", io_errno(fs::hard_link(name, format!("{name}-link"))), EPERM)?;
@@ -248,6 +256,10 @@ pub(super) fn append() -> CaseResult {
     refused("open for writing", open_errno(name, O_WRONLY), EPERM)?;
     refused("open for reading and writing", open_errno(name, 2), EPERM)?;
     refused("open with O_TRUNC", open_errno(name, O_WRONLY | O_APPEND | O_TRUNC), EPERM)?;
+    // `fd` was opened for reading and writing, without O_APPEND, before the
+    // flag was set: it may not rewrite the stored bytes either.
+    refused("write through the open descriptor", io_errno((&fd).write_all(b"X")), EPERM)?;
+    refused("pwrite through the open descriptor", io_errno(fd.write_at(b"X", 0).map(drop)), EPERM)?;
     let appender = open(name, O_WRONLY | O_APPEND).map_err(|errno| format!("open with O_APPEND: errno {}", -errno))?;
     let a = appender.as_raw_fd();
     io((&appender).write_all(b"de"))?;

@@ -80,8 +80,9 @@ impl MountFlags {
 /// 0x40 in "The Second Extended File System: Internal Layout" (Poirier),
 /// section 3.5, i_flags.
 pub mod inode_flags {
-    /// errno(3): EPERM and EOPNOTSUPP, as their Linux numbers.
+    /// errno(3): EPERM, EACCES and EOPNOTSUPP, as their Linux numbers.
     pub const EPERM: i32 = 1;
+    pub const EACCES: i32 = 13;
     pub const EOPNOTSUPP: i32 = 95;
 
     /// FS_IOC_GETFLAGS and FS_IOC_SETFLAGS, `_IOR('f', 1, long)` and
@@ -143,6 +144,26 @@ pub mod inode_flags {
         if flags & FIXED != 0 { Err(EPERM) } else { Ok(()) }
     }
 
+    /// A write to the contents of a file with `flags`, through a description
+    /// that appends (`appending`, O_APPEND) or not, whenever it was opened: an
+    /// immutable file takes no write, and an append-only one only appends
+    /// (ioctl_iflags(2): no changes to an immutable file's contents, and an
+    /// append-only file opens for writing only in append mode).
+    pub fn may_write(flags: u32, appending: bool) -> Result<(), i32> {
+        if flags & IMMUTABLE != 0 || (flags & APPEND != 0 && !appending) { Err(EPERM) } else { Ok(()) }
+    }
+
+    /// utimensat(2) on a file with `flags`. Setting both times to the current
+    /// time (`now`: NULL times, or both UTIME_NOW) is EACCES on an immutable
+    /// file; any other change is EPERM on an immutable or append-only one.
+    pub fn may_set_times(flags: u32, now: bool) -> Result<(), i32> {
+        if now {
+            if flags & IMMUTABLE != 0 { Err(EACCES) } else { Ok(()) }
+        } else {
+            may_change(flags)
+        }
+    }
+
     /// A change to the entries of a directory with `flags`: an immutable one
     /// refuses each change, and an append-only one refuses a removal.
     pub fn may_edit_entries(flags: u32, removing: bool) -> Result<(), i32> {
@@ -201,5 +222,27 @@ mod inode_flag_tests {
         assert_eq!(may_edit_entries(APPEND, false), Ok(()));
         assert_eq!(may_edit_entries(IMMUTABLE, false), Err(EPERM));
         assert_eq!(may_edit_entries(NODUMP, true), Ok(()));
+    }
+
+    #[test]
+    fn a_fixed_file_takes_writes_only_as_appends() {
+        // A descriptor opened before the flag was set is held to it too.
+        for appending in [false, true] {
+            assert_eq!(may_write(IMMUTABLE, appending), Err(EPERM));
+            assert_eq!(may_write(NODUMP, appending), Ok(()));
+        }
+        assert_eq!(may_write(APPEND, false), Err(EPERM));
+        assert_eq!(may_write(APPEND, true), Ok(()));
+    }
+
+    #[test]
+    fn an_immutable_file_keeps_its_times() {
+        // utimensat(2): EACCES for now (NULL times or both UTIME_NOW),
+        // EPERM for any other change.
+        assert_eq!(may_set_times(IMMUTABLE, true), Err(EACCES));
+        assert_eq!(may_set_times(IMMUTABLE, false), Err(EPERM));
+        assert_eq!(may_set_times(APPEND, true), Ok(()));
+        assert_eq!(may_set_times(APPEND, false), Err(EPERM));
+        assert_eq!(may_set_times(NODUMP, false), Ok(()));
     }
 }
