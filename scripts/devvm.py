@@ -37,6 +37,7 @@ import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / name) for name in ('scripts', 'scripts/devbox', 'scripts/metal')]
+import devvm_share  # noqa: E402
 from metal_persist import intent  # noqa: E402
 import toolchain  # noqa: E402
 import vm_site  # noqa: E402
@@ -244,6 +245,8 @@ def upgrade(vm, sha):
 
 def assemble(vm, version, commit=None):
     site = vm_site.load_site()
+    # Read before the long build, so a bad share file fails at once.
+    share = devvm_share.load(site)
     os.setpriority(os.PRIO_PROCESS, 0, NICE)
     environment = {name: value for name, value in os.environ.items()
                    if name not in ('CARGO_TARGET_DIR', 'CARGO_BUILD_TARGET_DIR', 'BREENFS_TOOLS_DIR')}
@@ -288,7 +291,7 @@ def assemble(vm, version, commit=None):
         account.unlink()
         if commit and json.loads((staging / 'build.json').read_text())['commit'] != commit:
             raise ValueError('source build differs from requested commit')
-        key = finish_build(staging, version, vm, environment, bool(commit), source)
+        key = finish_build(staging, version, vm, environment, bool(commit), source, share)
         (staging / 'toolchain-path').write_text(str(version) + '\n')
         vm.write_connection(site['OPERATOR_USER'], key, scratch)
         # Finish the small rename transaction before unwinding a signal.
@@ -324,12 +327,13 @@ def publish(vm, scratch, staging, upgrading):
     shutil.rmtree(previous)
 
 
-def finish_build(run, version, vm, environment, upgrading, source):
+def finish_build(run, version, vm, environment, upgrading, source, share=None):
     """Turn a sealed source build into the dev VM's own disks."""
     commit = json.loads((run / 'build.json').read_text())['commit']
     system, home = run / 'system.img', run / 'home.img'
     toolchain.release(version, system, 'aarch64')
     public_key = stage_host_key(system)
+    devvm_share.stage(system, share, debugfs)
     # The BreenFS volume takes the length of the image it is made from.
     with system.open('r+b') as image:
         image.truncate(SYSTEM_BYTES)
@@ -535,6 +539,7 @@ def provision(vm, version):
                     f'/bin/chown btest:btest {state}/work'):
         run('sudo -n ' + command)
     run('/bin/mkdir -p src/breenix bin .cache/btest')
+    devvm_share.provision(vm.guest, site)
     reset_operator_once(vm, site['OPERATOR_USER'], site['OPERATOR_UID'])
     print(f'installed {selected}')
 
