@@ -8,6 +8,7 @@
 
 extern crate alloc;
 
+pub mod drag;
 pub mod focus;
 pub mod input;
 pub mod layout;
