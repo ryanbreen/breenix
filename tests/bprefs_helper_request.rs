@@ -45,9 +45,10 @@ fn operation_names_are_a_fixed_list() {
 
 #[test]
 fn each_operation_reads_its_fields() {
-    let input = encode(&[b"old secret", b"new secret"]);
+    // DEV-635(2)(a): a password change names the login it changes.
+    let input = encode(&[b"old secret", b"samtoo", b"new secret"]);
     let r = parse(Op::Password, &input).unwrap();
-    assert_eq!((r.password, r.new_password, r.login), (&b"old secret"[..], &b"new secret"[..], &b""[..]));
+    assert_eq!((r.password, r.new_password, r.login), (&b"old secret"[..], &b"new secret"[..], &b"samtoo"[..]));
     let input = encode(&[b"mine", b"ua", b"12345678"]);
     let r = parse(Op::SetPassword, &input).unwrap();
     assert_eq!((r.login, r.new_password), (&b"ua"[..], &b"12345678"[..]));
@@ -102,11 +103,11 @@ fn malformed_network_values_are_refused_whole() {
 #[test]
 fn passwords_keep_their_bytes() {
     let odd = b"\xff\xfe pass:word \x80";
-    let input = encode(&[odd, odd]);
+    let input = encode(&[odd, b"sam", odd]);
     let r = parse(Op::Password, &input).unwrap();
     assert_eq!((r.password, r.new_password), (&odd[..], &odd[..]));
     let longest = vec![b'p'; MAX_SECRET];
-    assert!(parse(Op::Password, &encode(&[&longest, &longest])).is_ok());
+    assert!(parse(Op::Password, &encode(&[&longest, b"sam", &longest])).is_ok());
 }
 
 #[test]
@@ -130,9 +131,9 @@ fn field_framing_must_be_exact() {
 #[test]
 fn secrets_are_bounded_and_single_line() {
     let long = vec![b'p'; MAX_SECRET + 1];
-    assert_eq!(parse(Op::Password, &encode(&[&long, b"newsecret"])), Err("password too long"));
-    assert_eq!(parse(Op::Password, &encode(&[b"pw", &long])), Err("password too long"));
-    assert_eq!(parse(Op::Password, &encode(&[b"pw", b"short12"])), Err("new password too short"));
+    assert_eq!(parse(Op::Password, &encode(&[&long, b"sam", b"newsecret"])), Err("password too long"));
+    assert_eq!(parse(Op::Password, &encode(&[b"pw", b"sam", &long])), Err("password too long"));
+    assert_eq!(parse(Op::Password, &encode(&[b"pw", b"sam", b"short12"])), Err("new password too short"));
     for bad in [&b"newsecret\n"[..], b"new\rsecret", b"new\0secret"] {
         assert_eq!(parse(Op::SetPassword, &encode(&[b"pw", b"ua", bad])), Err("password holds a line break or NUL"));
     }

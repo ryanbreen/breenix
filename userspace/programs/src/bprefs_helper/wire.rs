@@ -20,7 +20,8 @@ pub const MAX_FULL_NAME: usize = 256;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Op {
-    /// Change the caller's own password: [password, new].
+    /// Change the password of the caller's own login: [password, login, new]. The login
+    /// must carry the caller's user ID; it is named because two logins may share one.
     Password,
     /// Set another account's password: [password, login, new].
     SetPassword,
@@ -56,7 +57,7 @@ impl Op {
     /// How many fields the operation takes, the caller's password included.
     pub fn fields(self) -> usize {
         match self {
-            Op::Password => 2,
+            Op::Password => 3,
             Op::SetPassword => 3,
             Op::AddUser => 5,
             Op::RemoveUser => 2,
