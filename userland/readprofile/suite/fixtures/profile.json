@@ -1,0 +1,78 @@
+{
+ "entries": [
+  {
+   "kind": "file",
+   "path": "profile",
+   "hex": "040000000a0000000000000005000000030000000000000000000000070000000100000002000000"
+  },
+  {
+   "kind": "file",
+   "path": "reversed",
+   "hex": "000000040000000a0000000000000005000000030000000000000000000000070000000100000002"
+  },
+  {
+   "kind": "file",
+   "path": "spread",
+   "hex": "040000000100000002000000030000000400000005000000060000000700000008000000090000000a0000000b0000000c0000000d0000000e0000000f00000010000000"
+  },
+  {
+   "kind": "file",
+   "path": "step8",
+   "hex": "080000000100000002000000030000000400000005000000060000000700000008000000090000000a0000000b0000000c0000000d0000000e0000000f00000010000000"
+  },
+  {
+   "kind": "file",
+   "path": "step3",
+   "hex": "030000000100000002000000030000000400000005000000060000000700000008000000090000000a0000000b0000000c0000000d0000000e0000000f00000010000000"
+  },
+  {
+   "kind": "file",
+   "path": "zero-step",
+   "hex": "00000000050000000600000007000000"
+  },
+  {
+   "kind": "file",
+   "path": "short",
+   "hex": "040000000100"
+  },
+  {
+   "kind": "file",
+   "path": "empty",
+   "hex": ""
+  },
+  {
+   "kind": "file",
+   "path": "System.map",
+   "text": "ffffffff81000000 T _stext\nffffffff81000000 T startup\nffffffff81000008 t alpha\nffffffff81000010 T beta\nffffffff81000018 W gamma\nffffffff81000020 T _etext\nffffffff81000028 T after\n"
+  },
+  {
+   "kind": "file",
+   "path": "spread.map",
+   "text": "0000000000001000 T _stext\n0000000000001000 T f1\n000000000000100c T f2\n0000000000001020 T a_long_function_name_that_runs_past_forty_columns\n0000000000001030 T _etext\n"
+  },
+  {
+   "kind": "file",
+   "path": "stop.map",
+   "text": "ffffffff80fff000 T early\nffffffff81000000 T _stext\nffffffff81000010 T one\nffffffff81000018 r rodata\nffffffff81000020 T two\n"
+  },
+  {
+   "kind": "file",
+   "path": "nostext.map",
+   "text": "ffffffff81000000 T _text\nffffffff81000010 T one\n"
+  },
+  {
+   "kind": "file",
+   "path": "bad.map",
+   "text": "not a map line\n"
+  },
+  {
+   "kind": "file",
+   "path": "late.map",
+   "text": "ffffffff81000000 T _stext\nffffffff81000010 T\n"
+  },
+  {
+   "kind": "directory",
+   "path": "dir"
+  }
+ ]
+}

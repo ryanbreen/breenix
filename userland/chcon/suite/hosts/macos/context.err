@@ -1,0 +1,1 @@
+{prog}: failed to change context of 'f' to ‘system_u:object_r:etc_t:s0’: Operation not supported

@@ -1,0 +1,7 @@
+     6 f2                                         0.3000
+	0x1008	f2+0xfffffffffffffffc	2
+	0x1010	f2+0x4	3
+     9 a_long_function_name_that_runs_past_forty_columns   0.5625
+	0x1020	a_long_function_name_that_runs_past_forty_columns+0	5
+    16 *unknown*
+    15 total                                      0.3125
