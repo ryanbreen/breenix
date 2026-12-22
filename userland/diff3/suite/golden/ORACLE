@@ -14,3 +14,7 @@ stdin-twice	sha256:8c6ceea3af8ff0eb8968b067bb63c85ef3e47270387180e5b131188192042
 stdin-theirs	sha256:8c6ceea3af8ff0eb8968b067bb63c85ef3e47270387180e5b13118819204229a diff3	diffutils 1:3.10-4
 missing-both	sha256:8c6ceea3af8ff0eb8968b067bb63c85ef3e47270387180e5b13118819204229a diff3	diffutils 1:3.10-4
 extra-operand	sha256:8c6ceea3af8ff0eb8968b067bb63c85ef3e47270387180e5b13118819204229a diff3	diffutils 1:3.10-4
+crlf-merge	sha256:af367c6b3b7b4cc9790fa4cfd4d109be57d6443f3e8fc250c23b9ea6f4844897 diff3	diffutils 1:3.10-4
+crlf-merge-lf-theirs	sha256:af367c6b3b7b4cc9790fa4cfd4d109be57d6443f3e8fc250c23b9ea6f4844897 diff3	diffutils 1:3.10-4
+crlf-ed	sha256:af367c6b3b7b4cc9790fa4cfd4d109be57d6443f3e8fc250c23b9ea6f4844897 diff3	diffutils 1:3.10-4
+crlf-report	sha256:af367c6b3b7b4cc9790fa4cfd4d109be57d6443f3e8fc250c23b9ea6f4844897 diff3	diffutils 1:3.10-4

@@ -1,0 +1,13 @@
+a
+B1
+c
+<<<<<<< mine
+D-mine
+||||||| base
+d
+=======
+D-theirs
+>>>>>>> theirs
+e
+F2
+g

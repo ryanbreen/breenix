@@ -1,0 +1,19 @@
+{
+  "entries": [
+    {
+      "path": "mine",
+      "kind": "file",
+      "hex": "610d0a42310d0a630d0a442d6d696e650d0a650d0a660d0a670d0a"
+    },
+    {
+      "path": "base",
+      "kind": "file",
+      "hex": "610d0a620d0a630d0a640d0a650d0a660d0a670d0a"
+    },
+    {
+      "path": "theirs",
+      "kind": "file",
+      "hex": "610a620a630a442d7468656972730a650a46320a670a"
+    }
+  ]
+}
