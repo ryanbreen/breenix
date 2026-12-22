@@ -3,10 +3,28 @@
 version = 4
 
 [[package]]
+name = "accton"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
 name = "addgroup"
 version = "0.1.1"
 dependencies = [
  "bu-shadow",
+]
+
+[[package]]
+name = "addpart"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-sys",
 ]
 
 [[package]]
@@ -189,6 +207,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "blkdiscard"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-part",
+ "bu-probe",
+ "bu-sys",
+]
+
+[[package]]
 name = "blkid"
 version = "0.1.1"
 dependencies = [
@@ -264,7 +293,9 @@ dependencies = [
 name = "bu"
 version = "0.1.5"
 dependencies = [
+ "accton",
  "addgroup",
+ "addpart",
  "addr2line",
  "adduser",
  "adjtimex",
@@ -284,6 +315,7 @@ dependencies = [
  "bc",
  "beep",
  "bits",
+ "blkdiscard",
  "blkid",
  "blockdev",
  "bracket",
@@ -299,10 +331,12 @@ dependencies = [
  "cat",
  "cfdisk",
  "chage",
+ "chattr",
  "chfn",
  "chgpasswd",
  "chgrp",
  "chmod",
+ "choom",
  "chown",
  "chpasswd",
  "chroot",
@@ -325,6 +359,7 @@ dependencies = [
  "cronnext",
  "crontab",
  "csplit",
+ "ctrlaltdel",
  "curl",
  "cut",
  "cxxfilt",
@@ -334,6 +369,7 @@ dependencies = [
  "deallocvt",
  "debugfs",
  "delgroup",
+ "delpart",
  "deluser",
  "df",
  "diff",
@@ -349,6 +385,7 @@ dependencies = [
  "dosfsck",
  "dosfslabel",
  "du",
+ "dump-acct",
  "dumpe2fs",
  "dumpkeys",
  "e2freefrag",
@@ -363,6 +400,7 @@ dependencies = [
  "env",
  "envsubst",
  "ex",
+ "exch",
  "expand",
  "expiry",
  "expr",
@@ -377,6 +415,7 @@ dependencies = [
  "fgconsole",
  "fgrep",
  "file",
+ "filefrag",
  "fincore",
  "find",
  "findfs",
@@ -391,6 +430,7 @@ dependencies = [
  "fsck-minix",
  "fsck-msdos",
  "fsck-vfat",
+ "fstrim",
  "ftp",
  "ftpd",
  "funzip",
@@ -445,12 +485,14 @@ dependencies = [
  "isosize",
  "join",
  "kbd_mode",
+ "kbdrate",
  "kill",
  "killall",
  "killall5",
  "klogd",
  "last",
  "lastb",
+ "lastcomm",
  "lastlog",
  "ldd",
  "less",
@@ -470,6 +512,7 @@ dependencies = [
  "logsave",
  "look",
  "ls",
+ "lsattr",
  "lsblk",
  "lsclocks",
  "lscpu",
@@ -486,6 +529,7 @@ dependencies = [
  "lzop",
  "m4",
  "man",
+ "mapscrn",
  "mcookie",
  "md5sum",
  "mesg",
@@ -530,6 +574,7 @@ dependencies = [
  "od",
  "openvt",
  "partprobe",
+ "partx",
  "passwd",
  "paste",
  "patch",
@@ -540,6 +585,7 @@ dependencies = [
  "pidwait",
  "ping",
  "pinky",
+ "pipesz",
  "pkill",
  "pmap",
  "poweroff",
@@ -571,6 +617,8 @@ dependencies = [
  "reset",
  "resize",
  "resize2fs",
+ "resizecons",
+ "resizepart",
  "rev",
  "rm",
  "rmdir",
@@ -579,6 +627,7 @@ dependencies = [
  "run-parts",
  "runlevel",
  "runuser",
+ "sa",
  "sa1",
  "sa2",
  "sadc",
@@ -594,9 +643,11 @@ dependencies = [
  "setfattr",
  "setfont",
  "setkeycodes",
+ "setleds",
  "setpgid",
  "setsid",
  "setterm",
+ "setvtrgb",
  "sfdisk",
  "sg",
  "sha1sum",
@@ -696,6 +747,7 @@ dependencies = [
  "vlock",
  "vmstat",
  "w",
+ "waitpid",
  "wall",
  "watch",
  "watchdog",
@@ -741,6 +793,15 @@ name = "bu-accounts"
 version = "0.1.0"
 dependencies = [
  "bu-sys",
+]
+
+[[package]]
+name = "bu-acct"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-sys",
+ "bu-time",
 ]
 
 [[package]]
@@ -1003,6 +1064,10 @@ dependencies = [
  "bu-utmp",
  "libbreenix",
 ]
+
+[[package]]
+name = "bu-intarg"
+version = "0.1.0"
 
 [[package]]
 name = "bu-io"
@@ -1879,6 +1944,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "chattr"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-sys",
+ "lsattr",
+]
+
+[[package]]
 name = "chfn"
 version = "0.1.1"
 dependencies = [
@@ -1904,6 +1978,16 @@ name = "chmod"
 version = "0.1.5"
 dependencies = [
  "chown",
+]
+
+[[package]]
+name = "choom"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-intarg",
+ "bu-opt",
+ "bu-sys",
 ]
 
 [[package]]
@@ -2133,6 +2217,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctrlaltdel"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
 name = "curl"
 version = "0.1.1"
 dependencies = [
@@ -2221,6 +2314,15 @@ name = "delgroup"
 version = "0.1.1"
 dependencies = [
  "bu-shadow",
+]
+
+[[package]]
+name = "delpart"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-sys",
 ]
 
 [[package]]
@@ -2375,6 +2477,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "dump-acct"
+version = "0.1.0"
+dependencies = [
+ "bu-acct",
+ "bu-diag",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
 name = "dumpe2fs"
 version = "0.1.1"
 dependencies = [
@@ -2487,6 +2599,15 @@ name = "ex"
 version = "0.1.5"
 dependencies = [
  "vi",
+]
+
+[[package]]
+name = "exch"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-sys",
 ]
 
 [[package]]
@@ -2626,6 +2747,15 @@ dependencies = [
  "bu-opt",
  "bu-sys",
  "bu-xz",
+]
+
+[[package]]
+name = "filefrag"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-sys",
 ]
 
 [[package]]
@@ -2771,6 +2901,17 @@ name = "fsck-vfat"
 version = "0.1.1"
 dependencies = [
  "bu-fat",
+]
+
+[[package]]
+name = "fstrim"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-mount",
+ "bu-opt",
+ "bu-part",
+ "bu-sys",
 ]
 
 [[package]]
@@ -3299,6 +3440,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "kbdrate"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
 name = "kill"
 version = "0.1.5"
 dependencies = [
@@ -3346,6 +3496,16 @@ name = "lastb"
 version = "0.1.1"
 dependencies = [
  "last",
+]
+
+[[package]]
+name = "lastcomm"
+version = "0.1.0"
+dependencies = [
+ "bu-acct",
+ "bu-diag",
+ "bu-opt",
+ "bu-sys",
 ]
 
 [[package]]
@@ -3554,6 +3714,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "lsattr"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
 name = "lsblk"
 version = "0.1.1"
 dependencies = [
@@ -3702,6 +3871,16 @@ dependencies = [
  "bu-opt",
  "bu-regex",
  "bu-roff",
+ "bu-sys",
+]
+
+[[package]]
+name = "mapscrn"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-keyboard",
+ "bu-opt",
  "bu-sys",
 ]
 
@@ -4113,6 +4292,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "partx"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-mount",
+ "bu-opt",
+ "bu-part",
+ "bu-sys",
+]
+
+[[package]]
 name = "passwd"
 version = "0.1.1"
 dependencies = [
@@ -4207,6 +4397,16 @@ dependencies = [
  "bu-opt",
  "bu-sys",
  "bu-utmp",
+]
+
+[[package]]
+name = "pipesz"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-intarg",
+ "bu-opt",
+ "bu-sys",
 ]
 
 [[package]]
@@ -4498,6 +4698,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "resizecons"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-keyboard",
+ "bu-sys",
+]
+
+[[package]]
+name = "resizepart"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-part",
+ "bu-sys",
+]
+
+[[package]]
 name = "rev"
 version = "0.1.5"
 dependencies = [
@@ -4567,6 +4786,16 @@ name = "runuser"
 version = "0.1.1"
 dependencies = [
  "bu-login",
+]
+
+[[package]]
+name = "sa"
+version = "0.1.0"
+dependencies = [
+ "bu-acct",
+ "bu-diag",
+ "bu-opt",
+ "bu-sys",
 ]
 
 [[package]]
@@ -4712,6 +4941,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "setleds"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-sys",
+]
+
+[[package]]
 name = "setlogcons"
 version = "0.1.5"
 dependencies = [
@@ -4744,6 +4981,16 @@ dependencies = [
  "bu-screen",
  "bu-sys",
  "bu-terminfo",
+]
+
+[[package]]
+name = "setvtrgb"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-keyboard",
+ "bu-opt",
+ "bu-sys",
 ]
 
 [[package]]
@@ -5685,6 +5932,16 @@ dependencies = [
  "bu-proc",
  "bu-sys",
  "bu-utmp",
+]
+
+[[package]]
+name = "waitpid"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-intarg",
+ "bu-opt",
+ "bu-sys",
 ]
 
 [[package]]

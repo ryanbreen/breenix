@@ -1,0 +1,44 @@
+.TH SETVTRGB 8 "December 2026" "Wonderland" "System Administration"
+.SH NAME
+setvtrgb \- load the virtual consoles' 16 colours
+.SH SYNOPSIS
+.B setvtrgb
+.RB [ \-C " device" ]
+.IR vga | file | \-
+.SH DESCRIPTION
+setvtrgb loads the 16 colours the virtual consoles use: the VGA colours for
+.BR vga ,
+or the colours in \fIfile\fR, or on standard input for \-.
+.PP
+A decimal file has three lines, the red, green, and blue values of the 16
+colours, each a list of 16 numbers from 0 to 255 separated by commas.
+A file whose first character is # is hexadecimal instead: 16 colours, each
+written #RRGGBB, one to a line.
+.PP
+The file is read before the console is looked up, so a problem with it is
+reported first. A file setvtrgb cannot open is reported as "fopen:" with the
+reason, and a decimal file that ends before a value as "fscanf", neither
+with the file name.
+Contents setvtrgb cannot use are reported as "Error:" with the file name, or
+stdin, and what is wrong.
+.SH OPTIONS
+.TP
+.BR \-C ", " \-\-console= \fIdevice\fR
+Load the colours through this console device. Otherwise setvtrgb uses
+standard input, the controlling terminal, or the foreground console,
+whichever is a console first.
+.TP
+.BR \-h ", " \-\-help
+Show usage.
+.TP
+.BR \-V ", " \-\-version
+Show the release.
+.SH EXIT STATUS
+0 on success, 1 when the file cannot be read or the console refuses the
+colours, and 64 with no operand or an option setvtrgb does not know.
+.SH NOTES
+setvtrgb uses the PIO_CMAP request of ioctl_kd(2), which needs root.
+When no console can be found it prints "Couldn't get a file descriptor
+referring to the console." and exits 1.
+.SH SEE ALSO
+.BR setterm (1), " " mapscrn (8)

@@ -1,0 +1,10 @@
+      15      49.77re       1.37cp  389min/c     3maj/c     0swp/c 
+       3       1.72re       0.64cp  800min/c     5maj/c     0swp/c    cc
+       1       2.00re       0.60cp 2100min/c    13maj/c     2swp/c    make
+       2      45.83re       0.10cp  415min/c     6maj/c     0swp/c    vi
+       2       0.19re       0.02cp  130min/c     0maj/c     0swp/c    abx
+       1       0.01re       0.00cp   70min/c     1maj/c     0swp/c    sh
+       1       0.01re       0.00cp   60min/c     0maj/c     0swp/c    sh*
+       2       0.00re       0.00cp   32min/c     0maj/c     0swp/c    ls
+       1       0.00re       0.00cp   25min/c     0maj/c     0swp/c    grep*
+       2       0.00re       0.00cp   12min/c     0maj/c     0swp/c    true

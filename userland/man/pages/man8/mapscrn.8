@@ -1,0 +1,59 @@
+.TH MAPSCRN 8 "December 2026" "Wonderland" "System Administration"
+.SH NAME
+mapscrn \- load the console's screen map
+.SH SYNOPSIS
+.B mapscrn
+.RB [ \-o " file" ]
+.RB [ \-C " device" ]
+.RI [ map-file ]
+.SH DESCRIPTION
+The screen map turns each byte a program writes to the console into the
+character the console shows. mapscrn loads it from \fImap-file\fR.
+.PP
+A \fImap-file\fR of exactly 256 bytes is a direct map: byte \fIn\fR of the
+file is what byte \fIn\fR shows. One of exactly 512 bytes maps the 256 bytes
+to Unicode values, 16 bits each, least significant byte first.
+Any other file is text: each line names a byte and what it shows, in two
+columns separated by white space. A column is a number (decimal, octal with
+a leading 0, or hexadecimal with 0x), a quoted character such as 'A', or a
+Unicode value written U+XXXX. Columns after the second are ignored, a line
+with fewer than two is skipped, and # starts a comment.
+A byte the file does not name shows itself.
+When any value is written U+ or is over 255, the map is loaded as Unicode.
+.PP
+mapscrn looks up the console before it reads the file.
+.SH OPTIONS
+.TP
+.BR \-o ", " \-\-output= \fIfile\fR
+Save the map in use to \fIfile\fR before loading the new one: the 256-byte
+direct map, or the 512-byte Unicode map when that holds more.
+.TP
+.BR \-C ", " \-\-console= \fIdevice\fR
+Use this console device. Otherwise mapscrn uses standard input, the
+controlling terminal, or the foreground console, whichever is a console
+first.
+.TP
+.BR \-h ", " \-\-help
+Show usage.
+.TP
+.BR \-V ", " \-\-version
+Show the release.
+.PP
+kbd's mapscrn lists \-v in its usage but refuses it; mapscrn here refuses it
+too.
+.SH EXIT STATUS
+0 on success, 1 when the console refuses the map or a line of a text map
+cannot be read, 65 when \fImap-file\fR cannot be found or \fIfile\fR cannot
+be written, and 64 for an option mapscrn does not know.
+.SH NOTES
+mapscrn uses the GIO_SCRNMAP, PIO_SCRNMAP, GIO_UNISCRNMAP, and PIO_UNISCRNMAP
+requests of ioctl_kd(2); loading a map needs root.
+.PP
+Breenix serves the direct map (GIO_SCRNMAP and PIO_SCRNMAP) but not yet the
+Unicode map. It stores the direct map and returns it to GIO_SCRNMAP, but its
+console is UTF-8 only and does not use the map, so loading one there does not
+change what the screen shows. There, a Unicode map file reports "Breenix does not provide
+PIO_UNISCRNMAP yet" and exits 1, and \-o reports that GIO_UNISCRNMAP is not
+provided and saves the direct map.
+.SH SEE ALSO
+.BR setfont (8), " " setvtrgb (8)

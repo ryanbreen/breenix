@@ -1,0 +1,11 @@
+{
+  "format": 1,
+  "program": "ctrlaltdel",
+  "binary": "ctrlaltdel",
+  "cases": [
+    {"id":"unknown","argv":["bogus"],"source":"gnu"},
+    {"id":"upper","argv":["HARD"],"source":"gnu"},
+    {"id":"double-dash","argv":["--","hard"],"source":"gnu"},
+    {"id":"bad-option","argv":["-x"],"source":"gnu"}
+  ]
+}

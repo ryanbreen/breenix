@@ -1,0 +1,8 @@
+unsupported	sha256:ca6ff457536b51cd76fd826bd77df96e09a159028c447b6ca29bab1a60bab023 filefrag	e2fsprogs 1.47.2-3+b12
+verbose	sha256:ca6ff457536b51cd76fd826bd77df96e09a159028c447b6ca29bab1a60bab023 filefrag	e2fsprogs 1.47.2-3+b12
+bmap	sha256:ca6ff457536b51cd76fd826bd77df96e09a159028c447b6ca29bab1a60bab023 filefrag	e2fsprogs 1.47.2-3+b12
+missing	sha256:ca6ff457536b51cd76fd826bd77df96e09a159028c447b6ca29bab1a60bab023 filefrag	e2fsprogs 1.47.2-3+b12
+missing-first	sha256:ca6ff457536b51cd76fd826bd77df96e09a159028c447b6ca29bab1a60bab023 filefrag	e2fsprogs 1.47.2-3+b12
+missing-last	sha256:ca6ff457536b51cd76fd826bd77df96e09a159028c447b6ca29bab1a60bab023 filefrag	e2fsprogs 1.47.2-3+b12
+bare-block	sha256:ca6ff457536b51cd76fd826bd77df96e09a159028c447b6ca29bab1a60bab023 filefrag	e2fsprogs 1.47.2-3+b12
+xattr	sha256:ca6ff457536b51cd76fd826bd77df96e09a159028c447b6ca29bab1a60bab023 filefrag	e2fsprogs 1.47.2-3+b12

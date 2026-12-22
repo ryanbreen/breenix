@@ -1,0 +1,16 @@
+{
+  "format": 1,
+  "program": "lsattr",
+  "binary": "lsattr",
+  "cases": [
+    {"id":"file","argv":["f"],"source":"gnu","fixture":"files"},
+    {"id":"long","argv":["-l","f"],"source":"gnu","fixture":"files"},
+    {"id":"directory","argv":["-d","d"],"source":"gnu","fixture":"files"},
+    {"id":"contents","argv":["e"],"source":"gnu","fixture":"files"},
+    {"id":"all","argv":["-a","e"],"source":"gnu","fixture":"files"},
+    {"id":"recursive","argv":["-R","d"],"source":"gnu","fixture":"files"},
+    {"id":"project","argv":["-p","f"],"source":"gnu","fixture":"files"},
+    {"id":"generation","argv":["-v","f"],"source":"gnu","fixture":"files"},
+    {"id":"missing","argv":["missing"],"source":"gnu","fixture":"files"}
+  ]
+}

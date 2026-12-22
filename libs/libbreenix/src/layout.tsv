@@ -6,6 +6,7 @@ dir usr/bin 0755 0 0
 dir usr/sbin 0755 0 0
 dir usr/lib 0755 0 0
 dir usr/lib/breenix 0755 0 0
+dir usr/lib/sysctl.d 0755 0 0
 dir usr/include 0755 0 0
 dir usr/libexec 0755 0 0
 dir usr/libexec/breenix 0755 0 0
@@ -43,6 +44,7 @@ file etc/shadow 0600 0 0
 file etc/sudoers 0440 0 0
 file etc/login.defs 0644 0 0
 file etc/shells 0644 0 0
+file usr/lib/sysctl.d/50-breenix.conf 0644 0 0
 file var/log/auth.log 0640 0 4
 file var/log/kernel.log 0640 0 4
 # home SOURCE DIRECTORY UID. /home is a disk of its own, so the image cannot fill it. At
@@ -245,6 +247,30 @@ bin dumpkeys usr/bin 0755 0
 bin kbd_mode usr/bin 0755 0
 bin showkey usr/bin 0755 0
 bin setkeycodes usr/bin 0755 0
+bin setleds usr/bin 0755 0
+bin kbdrate usr/bin 0755 0
+bin setvtrgb usr/bin 0755 0
+bin mapscrn usr/bin 0755 0
+bin resizecons usr/bin 0755 0
+bin setterm usr/bin 0755 0
+bin choom usr/bin 0755 0
+bin pipesz usr/bin 0755 0
+bin waitpid usr/bin 0755 0
+bin accton usr/bin 0755 0
+bin sa usr/bin 0755 0
+bin lastcomm usr/bin 0755 0
+bin dump-acct usr/bin 0755 0
+bin ctrlaltdel usr/bin 0755 0
+bin chattr usr/bin 0755 0
+bin lsattr usr/bin 0755 0
+bin filefrag usr/bin 0755 0
+bin fstrim usr/bin 0755 0
+bin blkdiscard usr/bin 0755 0
+bin partx usr/bin 0755 0
+bin addpart usr/bin 0755 0
+bin delpart usr/bin 0755 0
+bin resizepart usr/bin 0755 0
+bin exch usr/bin 0755 0
 bin resize usr/bin 0755 0
 bin script usr/bin 0755 0
 bin scriptreplay usr/bin 0755 0
@@ -574,3 +600,6 @@ links usr/libexec/breenix/bu bu iconv locale localedef zic zdump tzselect getfat
 links usr/libexec/breenix/bu bu envsubst file gettext ngettext
 links usr/libexec/breenix/bu bu zip zipinfo funzip zipnote zipsplit
 links usr/libexec/breenix/bu bu zstd unzstd zstdcat zstdgrep zstdless
+links usr/libexec/breenix/bu bu setleds kbdrate setvtrgb mapscrn resizecons setterm
+links usr/libexec/breenix/bu bu choom pipesz waitpid accton sa lastcomm dump-acct ctrlaltdel
+links usr/libexec/breenix/bu bu chattr lsattr filefrag fstrim blkdiscard partx addpart delpart resizepart exch

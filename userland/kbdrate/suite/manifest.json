@@ -1,0 +1,14 @@
+{
+  "format": 1,
+  "program": "kbdrate",
+  "binary": "kbdrate",
+  "provenance": "kbdrate(8), Breenix's K57 (KDKBDREP), and its docs/console/requests-capture.txt.",
+  "cases": [
+    {"id": "defaults", "argv": [], "source": "gnu"},
+    {"id": "rate", "argv": ["-r", "20"], "source": "gnu"},
+    {"id": "rate-delay", "argv": ["-r", "30", "-d", "500"], "source": "gnu"},
+    {"id": "silent", "argv": ["-s"], "source": "gnu"},
+    {"id": "long", "argv": ["--rate=24", "--delay=250"], "source": "gnu"},
+    {"id": "print", "argv": ["-p"], "source": "gnu"}
+  ]
+}

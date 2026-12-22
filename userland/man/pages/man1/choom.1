@@ -1,0 +1,33 @@
+.TH CHOOM 1 "December 2026" Breenix "User Commands"
+.SH NAME
+choom \- show or change a process's out-of-memory adjustment
+.SH SYNOPSIS
+.B choom \-p PID
+.br
+.B choom \-n NUMBER \-p PID
+.br
+.B choom \-n NUMBER [\-\-] COMMAND [ARGUMENT]...
+.SH DESCRIPTION
+The adjustment, from \-1000 to 1000, tells the out-of-memory killer how
+to weigh a process: \-1000 exempts it and 1000 makes it the first
+choice. Lowering an adjustment below the process's floor needs
+privilege.
+.SH OPTIONS
+.TP
+.B \-n, \-\-adjust NUMBER
+The new adjustment. With a command, choom sets its own adjustment and
+then runs the command, which inherits it.
+.TP
+.B \-p, \-\-pid PID
+The process to show or change. Alone, it prints the process's score and
+adjustment.
+.SH LIMITS
+Breenix keeps the adjustment in /proc/PID/oom_score_adj but has no
+out-of-memory killer and no /proc/PID/oom_score, so showing a process
+with \-p alone reports that the score cannot be read.
+.SH EXAMPLE
+.EX
+choom \-n 500 \-\- make
+.EE
+.SH SEE ALSO
+proc(5)

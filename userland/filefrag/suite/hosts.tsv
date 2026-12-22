@@ -1,0 +1,7 @@
+unsupported	macos-unsupported	host lacks the facility
+verbose	macos-unsupported	host lacks the facility
+bmap	macos-unsupported	host lacks the facility
+missing-first	macos-unsupported	host lacks the facility
+bare-block	macos-unsupported	host lacks the facility
+missing-last	macos-unsupported	host lacks the facility
+xattr	macos-unsupported	host lacks the facility
