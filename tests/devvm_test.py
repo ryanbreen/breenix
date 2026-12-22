@@ -229,7 +229,7 @@ class DevVmTest(unittest.TestCase):
         qemu = (f'qemu-system-aarch64 -qmp unix:{vm.run}/qmp.sock,server=on,wait=off -netdev '
                 'user,id=net0,hostfwd=tcp:127.0.0.1:2345-:22')
         for forward, shown in (('', 'collaboration: off'),
-                               (f',hostfwd=tcp:0.0.0.0:{port}-:7890', f'port {port} -> guest 7890')):
+                               (f',hostfwd=tcp:0.0.0.0:{port}-:7890', f'collaboration: 0.0.0.0:{port} -> guest 7890')):
             with self.subTest(forward=forward), patch.object(vm, 'processes', return_value=[(123, qemu + forward)]), \
                     patch.object(devvm.os, 'getpriority', return_value=15), \
                     patch('sys.stdout', new_callable=io.StringIO) as output:

@@ -21,7 +21,7 @@
 # stop deletes the run. The development VM (scripts/devvm.sh) is marked
 # .breenix-vm-keep instead of .breenix-vm-persistent: it can only be stopped with
 # --keep, and only its boots may name their memory and ports. --collab-port forwards
-# that port on every host interface to Gus Kit's collaboration port, 7890 (docs/gui/guskit-sharing.md).
+# that host port, bound on 0.0.0.0, to Gus Kit's collaboration port, 7890 (docs/gui/guskit-sharing.md).
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 umask 077

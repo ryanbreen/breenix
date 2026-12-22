@@ -177,7 +177,7 @@ port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); pr
 boot_fixture --mode desktop --memory-mib 4096 --ssh-port "$port" || fail 'kept run did not boot'
 grep -qx 4096 "$fixture/qemu-args" && grep -qx "user,id=net0,hostfwd=tcp:127.0.0.1:$port-:22" "$fixture/qemu-args" \
     && [ "$(cat "$fixture/run/ssh-port")" = "$port" ] || fail 'memory or SSH port was not passed to QEMU'
-# The collaboration forward is added only when asked for, on every interface, to Gus Kit's port.
+# The collaboration forward is added only when asked for, bound on 0.0.0.0, to Gus Kit's port.
 boot_fixture --mode desktop --ssh-port "$port" --collab-port 17890 || fail 'kept run with a collaboration port did not boot'
 grep -qx "user,id=net0,hostfwd=tcp:127.0.0.1:$port-:22,hostfwd=tcp:0.0.0.0:17890-:7890" "$fixture/qemu-args" \
     || fail 'the collaboration port was not forwarded to the guest'

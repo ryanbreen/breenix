@@ -476,7 +476,7 @@ def status(vm):
     # Read the forward from QEMU's own arguments, so the line shows what is live.
     forward = re.search(rf'hostfwd=tcp:0\.0\.0\.0:(\d+)-:{COLLAB_PORT}\b', command)
     if forward:
-        print(f'collaboration: every interface, port {forward[1]} -> guest {COLLAB_PORT} '
+        print(f'collaboration: 0.0.0.0:{forward[1]} -> guest {COLLAB_PORT} '
               '(no authentication: anyone who can reach the port can join)')
     else:
         print('collaboration: off')
