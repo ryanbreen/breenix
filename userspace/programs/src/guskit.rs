@@ -229,7 +229,8 @@ impl App {
         let mut result = Vec::new();
         for item in std::fs::read_dir(path).map_err(|e| e.to_string())? {
             let item = item.map_err(|e| e.to_string())?;
-            let metadata = item.metadata().map_err(|e| e.to_string())?;
+            // Follow links, so a link to a folder (~/Shared) opens as one. A dangling link lists as a file.
+            let metadata = std::fs::metadata(item.path()).or_else(|_| item.metadata()).map_err(|e| e.to_string())?;
             result.push(FileEntry { name: item.file_name().to_string_lossy().as_bytes().to_vec(), is_dir: metadata.is_dir(), size: metadata.len() });
         }
         Ok(result)
@@ -240,8 +241,13 @@ impl App {
             Err(e) => self.message = e,
         }
     }
+    /// An open drawing's own folder, else the home folder, which outlives a restart and an upgrade.
+    fn start_directory(file: Option<&Path>, home: Option<std::ffi::OsString>) -> PathBuf {
+        file.and_then(Path::parent).filter(|p| !p.as_os_str().is_empty()).map(Path::to_path_buf)
+            .or_else(|| home.filter(|h| !h.is_empty()).map(PathBuf::from)).unwrap_or_else(|| PathBuf::from("."))
+    }
     fn open_picker(&mut self, save_as: bool) {
-        let dir = self.file.as_ref().and_then(|p| p.parent()).filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("." )).to_path_buf();
+        let dir = Self::start_directory(self.file.as_deref(), std::env::var_os("HOME"));
         match Self::entries(&dir) {
             Ok(entries) => { self.save_as = save_as; self.directory = dir; self.picker = Some(FilePicker::new(self.layout.logical(self.layout.picker), self.directory.to_string_lossy().as_bytes().to_vec(), entries, Theme::active())); },
             Err(e) => self.message = e,
@@ -303,9 +309,9 @@ impl App {
 }
 fn menu() -> MenuBar {
     let mut menu = MenuBar::new(Rect::new(0, 0, 800, 0), vec![
-        Menu { label: b"File", items: vec![MenuItem::new(b"New", NEW, Shortcut::ctrl(b'N')), MenuItem::new(b"Open", OPEN, Shortcut::ctrl(b'O')), MenuItem::new(b"Save", SAVE, Shortcut::ctrl(b'S')), MenuItem::new(b"Save As", SAVE_AS, Shortcut::ctrl_shift(b'S')), MenuItem::new(b"Quit", QUIT, Shortcut::ctrl(b'Q'))] },
+        Menu { label: b"File", items: vec![MenuItem::new(b"New", NEW, Shortcut::cmd(b'N')), MenuItem::new(b"Open", OPEN, Shortcut::cmd(b'O')), MenuItem::new(b"Save", SAVE, Shortcut::cmd(b'S')), MenuItem::new(b"Save As", SAVE_AS, Shortcut::cmd_shift(b'S')), MenuItem::new(b"Quit", QUIT, Shortcut::cmd(b'Q'))] },
         Menu { label: b"Session", items: vec![MenuItem::new(b"Host Session...", HOST_SESSION, Shortcut::NONE), MenuItem::new(b"Join Session...", JOIN_SESSION, Shortcut::NONE)] },
-        Menu { label: b"Edit", items: vec![MenuItem::disabled(b"Undo", UNDO, Shortcut::ctrl(b'Z')), MenuItem::disabled(b"Redo", REDO, Shortcut::ctrl_shift(b'Z'))] },
+        Menu { label: b"Edit", items: vec![MenuItem::disabled(b"Undo", UNDO, Shortcut::cmd(b'Z')), MenuItem::disabled(b"Redo", REDO, Shortcut::cmd_shift(b'Z'))] },
     ]);
     menu.layout(Theme::active()); menu
 }
@@ -376,27 +382,27 @@ fn handle(app: &mut App, menu: &mut MenuBar, delivered: &breengel::Delivered) ->
             if app.session_dialog.is_some() {
                 let key = match keycode { 1 => libbui::Key::Escape, 15 => libbui::Key::Tab, 28 => libbui::Key::Enter, 14 => libbui::Key::Backspace, 111 => libbui::Key::Delete, 105 => libbui::Key::Left, 106 => libbui::Key::Right, 102 => libbui::Key::Home, 107 => libbui::Key::End, _ => libbui::Key::Char };
                 // Printable input arrives separately as Event::Text.
-                let input = libbui::KeyInput { key, shift: modifiers.shift, ctrl: modifiers.ctrl, alt: modifiers.alt, text: "" };
+                let input = libbui::KeyInput { key, shift: modifiers.shift, ctrl: modifiers.ctrl, alt: modifiers.alt, logo: modifiers.logo, text: "" };
                 let result = app.session_dialog.as_mut().unwrap().key(&input); app.dialog_result(result);
             } else if app.picker.is_some() {
                 use libbui::{Key, KeyInput};
                 let key = match keycode { 1 => Key::Escape, 15 => Key::Tab, 28 => Key::Enter, 14 => Key::Backspace, 103 => Key::Up, 108 => Key::Down, 104 => Key::PageUp, 109 => Key::PageDown, 102 => Key::Home, 107 => Key::End, _ => Key::Char };
                 let text = if ascii.is_ascii_graphic() || ascii == b' ' { (ascii as char).to_string() } else { String::new() };
-                let input = KeyInput { key, shift: modifiers.shift, ctrl: modifiers.ctrl, alt: modifiers.alt, text: &text };
+                let input = KeyInput { key, shift: modifiers.shift, ctrl: modifiers.ctrl, alt: modifiers.alt, logo: modifiers.logo, text: &text };
                 let result = app.picker.as_mut().unwrap().key(&input); app.picker_result(result);
             } else if app.confirm { if keycode == 1 { app.confirm = false; } else if ascii.eq_ignore_ascii_case(&b'd') { app.quit = true; } }
             else if app.color_open && keycode == 1 { app.color_open = false; }
-            else if let Some(action) = menu.match_shortcut(if modifiers.ctrl && ascii == 0 { match keycode { 49 => b'N', 16 => b'Q', 44 => b'Z', 24 => b'O', 31 => b'S', _ => ascii } } else { ascii }, modifiers.ctrl, modifiers.shift, modifiers.alt) { app.action(action); }
-            else if !modifiers.ctrl && !modifiers.alt { match ascii.to_ascii_lowercase() { b'p' => app.tool=0, b'b' => app.tool=1, b'l' => app.tool=2, b'r' => app.tool=3, b'c' => app.tool=4, b'f' => app.tool=5, b'e' => app.tool=6, b'1'..=b'3' => app.size=(ascii-b'1') as usize, _ => {} } }
+            else if let Some(action) = delivered.event.key_input().and_then(|input| menu.match_key(&input)) { app.action(action); }
+            else if !modifiers.ctrl && !modifiers.alt && !modifiers.logo { match ascii.to_ascii_lowercase() { b'p' => app.tool=0, b'b' => app.tool=1, b'l' => app.tool=2, b'r' => app.tool=3, b'c' => app.tool=4, b'f' => app.tool=5, b'e' => app.tool=6, b'1'..=b'3' => app.size=(ascii-b'1') as usize, _ => {} } }
         },
         Event::Text { ref text } if app.session_dialog.is_some() => {
             // bwm also emits control text after Tab/Enter key actions.
             if text.chars().all(char::is_control) { return Handled::NoChange; }
-            let input = libbui::KeyInput { key: libbui::Key::Char, shift: false, ctrl: false, alt: false, text };
+            let input = libbui::KeyInput::text(text);
             let result = app.session_dialog.as_mut().unwrap().key(&input); app.dialog_result(result);
         },
         Event::Text { ref text } if app.picker.is_some() => {
-            let input = libbui::KeyInput { key: libbui::Key::Char, shift: false, ctrl: false, alt: false, text };
+            let input = libbui::KeyInput::text(text);
             let result = app.picker.as_mut().unwrap().key(&input);
             app.picker_result(result);
         },
@@ -955,6 +961,23 @@ mod tests {
         assert_eq!(dialog.name.text(), "Peer");
         assert!(dialog.name.is_focused());
         assert!(app.session.is_none());
+    }
+
+    /// A picker that listed ~/Shared by the link itself would show the share as a file.
+    #[test]
+    fn picker_starts_at_home_and_lists_a_folder_link_as_a_folder() {
+        let dir = std::env::temp_dir().join(format!("guskit-home-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("share")).unwrap();
+        std::os::unix::fs::symlink(dir.join("share"), dir.join("home-Shared")).unwrap();
+        std::os::unix::fs::symlink(dir.join("missing"), dir.join("dangling")).unwrap();
+        assert_eq!(App::start_directory(None, Some(dir.clone().into())), dir);
+        assert_eq!(App::start_directory(Some(Path::new("/elsewhere/a.png")), Some(dir.clone().into())), Path::new("/elsewhere"));
+        assert_eq!(App::start_directory(Some(Path::new("a.png")), None), Path::new("."));
+        let entries = App::entries(&dir).unwrap();
+        let is_dir = |name: &[u8]| entries.iter().find(|e| e.name == name).map(|e| e.is_dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!((is_dir(b"home-Shared"), is_dir(b"dangling")), (Some(true), Some(false)));
     }
 
     #[test]

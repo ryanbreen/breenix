@@ -57,18 +57,18 @@ fn test_menus() -> Vec<Menu> {
         Menu {
             label: b"File",
             items: vec![
-                MenuItem::new(b"New", 1, Shortcut::ctrl(b'N')),
-                MenuItem::disabled(b"Save", 2, Shortcut::ctrl(b'S')),
-                MenuItem::new(b"Save As", 3, Shortcut::ctrl_shift(b'S')),
+                MenuItem::new(b"New", 1, Shortcut::cmd(b'N')),
+                MenuItem::disabled(b"Save", 2, Shortcut::cmd(b'S')),
+                MenuItem::new(b"Save As", 3, Shortcut::cmd_shift(b'S')),
                 MenuItem::separator(),
-                MenuItem::new(b"Quit", 4, Shortcut::ctrl(b'Q')),
+                MenuItem::new(b"Quit", 4, Shortcut::cmd(b'Q')),
             ],
         },
         Menu {
             label: b"Edit",
             items: vec![
-                MenuItem::new(b"Copy", 5, Shortcut::ctrl(b'C')),
-                MenuItem::new(b"Paste", 6, Shortcut::ctrl(b'V')),
+                MenuItem::new(b"Copy", 5, Shortcut::cmd(b'C')),
+                MenuItem::new(b"Paste", 6, Shortcut::cmd(b'V')),
             ],
         },
     ]

@@ -115,7 +115,7 @@ pub(crate) const WIDGETS: &[Case] = &[
     ),
     pictured!(
         "menubar-shortcut",
-        "match_shortcut returns the item bound to Ctrl+S",
+        "match_key returns the item bound to Command or Control S",
         widgets_menubar_shortcut,
     ),
     pictured!(
@@ -1152,18 +1152,18 @@ fn test_menus() -> Vec<Menu> {
         Menu {
             label: b"File",
             items: vec![
-                MenuItem::new(b"New", 1, Shortcut::ctrl(b'N')),
-                MenuItem::disabled(b"Save", 2, Shortcut::ctrl(b'S')),
-                MenuItem::new(b"Save As", 3, Shortcut::ctrl_shift(b'S')),
+                MenuItem::new(b"New", 1, Shortcut::cmd(b'N')),
+                MenuItem::disabled(b"Save", 2, Shortcut::cmd(b'S')),
+                MenuItem::new(b"Save As", 3, Shortcut::cmd_shift(b'S')),
                 MenuItem::separator(),
-                MenuItem::new(b"Quit", 4, Shortcut::ctrl(b'Q')),
+                MenuItem::new(b"Quit", 4, Shortcut::cmd(b'Q')),
             ],
         },
         Menu {
             label: b"Edit",
             items: vec![
-                MenuItem::new(b"Copy", 5, Shortcut::ctrl(b'C')),
-                MenuItem::new(b"Paste", 6, Shortcut::ctrl(b'V')),
+                MenuItem::new(b"Copy", 5, Shortcut::cmd(b'C')),
+                MenuItem::new(b"Paste", 6, Shortcut::cmd(b'V')),
             ],
         },
     ]
@@ -1243,18 +1243,21 @@ fn widgets_menubar_open() -> CaseResult {
 
 fn widgets_menubar_shortcut() -> CaseResult {
     let m = MenuBar::new(Rect::new(0, 0, 300, 22), test_menus());
-    for (ascii, ctrl, shift, want) in [
-        (b'N', true, false, Some(1u16)),
-        (0x0E, true, false, Some(1)),
-        (b'n', true, false, Some(1)),
-        (b'S', true, true, Some(3)),
-        (b'C', true, false, Some(5)),
-        (b'S', true, false, None),
-        (b'Z', true, false, None),
-        (b'N', false, false, None),
+    // (text, ctrl, logo, shift): Command and Control both act; the letter typed decides.
+    for (text, ctrl, logo, shift, want) in [
+        ("n", false, true, false, Some(1u16)),
+        ("\x0e", true, false, false, Some(1)),
+        ("N", false, true, false, Some(1)),
+        ("S", false, true, true, Some(3)),
+        ("\x13", true, false, true, Some(3)),
+        ("c", false, true, false, Some(5)),
+        ("s", false, true, false, None),
+        ("z", false, true, false, None),
+        ("n", false, false, false, None),
     ] {
-        let got = m.match_shortcut(ascii, ctrl, shift, false);
-        ensure(got == want, "14.3", format!("match_shortcut({ascii:#04x}, ctrl {ctrl}, shift {shift}) gave {got:?}; the contract gives {want:?} (Save is disabled)"))?;
+        let input = KeyInput::text(text).with_modifiers(shift, ctrl, false, logo);
+        let got = m.match_key(&input);
+        ensure(got == want, "14.3", format!("match_key({text:?}, ctrl {ctrl}, logo {logo}, shift {shift}) gave {got:?}; the contract gives {want:?} (Save is disabled)"))?;
     }
     Ok(())
 }

@@ -84,6 +84,7 @@ class DevVmTest(unittest.TestCase):
                 vm = devvm.DevVm(directory)
                 with patch.dict(os.environ, TEST_SIGNAL=str(int(number))), \
                         patch.object(devvm.vm_site, 'load_site'), \
+                        patch.object(devvm.devvm_share, 'load', return_value=None), \
                         patch.object(devvm.toolchain, 'require_e2fsprogs', return_value=['debugfs']), \
                         patch.object(devvm.toolchain, 'verify_version'), \
                         patch.object(devvm.subprocess, 'run', side_effect=write_account):
