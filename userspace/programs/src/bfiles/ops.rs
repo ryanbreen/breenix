@@ -1,10 +1,10 @@
 //! The file manager's operations: copy, move, duplicate, Move to Trash, Put Back and Empty
 //! Trash. `run` does one on the calling thread, reporting progress and asking before it
-//! overwrites anything, through a [`Control`]; [`Job`] runs one on a thread of its own, so a
-//! long copy never holds the window, and can be cancelled.
+//! overwrites an item, through a [`Control`]; [`Job`] runs one on a thread of its own, so a
+//! long copy runs beside the window's loop, and can be cancelled.
 //!
-//! A cancelled copy removes the item it was part way through, so nothing half-copied is left
-//! behind; the items already finished stay. Moves within one file system are renames. A move
+//! A cancelled copy removes the item it was part way through (tests/bfiles_ops.rs checks
+//! this); the items already finished stay. Moves within one file system are renames. A move
 //! across file systems (to or from the family share) copies, then removes the original only
 //! once the copy is whole.
 

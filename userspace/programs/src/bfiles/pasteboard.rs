@@ -1,6 +1,6 @@
-//! The files Copy and Cut put aside, shared by every file manager window of the user's: a
-//! small file in the user's runtime folder holding the verb and the paths. A window pastes
-//! whatever another window copied, and a Cut pasted once is used up.
+//! The files Copy and Cut put aside, shared by the user's file manager windows: a small
+//! file in the user's runtime folder holding the verb and the paths. A window pastes what
+//! another window copied, and a Cut pasted once is used up.
 
 use std::fs;
 use std::io;

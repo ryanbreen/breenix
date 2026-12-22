@@ -1,6 +1,6 @@
-//! The file manager's operations on real folders: a name clash answered each way, a
-//! cancelled copy leaving nothing half written, the Trash putting back two items that shared
-//! a name, and Back and Forward after a new visit.
+//! The file manager's operations on real folders: a name clash answered with Keep Both, Skip,
+//! and Replace; a copy cancelled part way, whose partial file is removed; two items with one
+//! name trashed and put back where they were; and Back and Forward after a new visit.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -35,7 +35,7 @@ impl Drop for Scratch {
     }
 }
 
-/// Answers every clash the same way, and cancels once `cancel_after` bytes have gone.
+/// Gives `answer` to each clash, and cancels once `cancel_after` bytes have gone.
 struct Script {
     answer: Answer,
     asked: Vec<String>,

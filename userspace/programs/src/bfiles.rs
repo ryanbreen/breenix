@@ -1,11 +1,11 @@
 //! Files: the desktop's file manager (ruling DEV-652 (3)), a thin shell around libbui's shared
 //! file browser. `bfiles [FOLDER]` opens a window on FOLDER (home by default); `bfiles --info
 //! PATH` opens the Get Info window for PATH. New Window and Get Info start this program again,
-//! so each window is a process of its own; Copy and Cut reach every window through the
+//! so each window is a process of its own; Copy and Cut reach the other windows through the
 //! pasteboard file.
 //!
 //! The window itself lives in `bfiles/ui.rs`, which draws and handles in logical units and
-//! needs nothing of the window system; this file runs its loop, reads folders with breengel's
+//! calls no window system function; this file runs its loop, reads folders with breengel's
 //! reader, and carries out what it asks (starting programs and retitling the window).
 
 #[path = "bfiles/history.rs"]

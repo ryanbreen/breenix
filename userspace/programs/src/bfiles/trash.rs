@@ -99,8 +99,8 @@ fn numbered(name: &OsStr, n: u32) -> std::ffi::OsString {
     OsStr::from_bytes(&out).to_os_string()
 }
 
-/// A name's stem and its extension with the dot (empty when there is none; a leading dot is
-/// part of the stem).
+/// A name's stem and its extension with the dot (an empty extension for a name without a
+/// dot; a leading dot belongs to the stem).
 pub fn split_ext(name: &[u8]) -> (&[u8], &[u8]) {
     match name.iter().rposition(|&b| b == b'.') {
         Some(i) if i > 0 => name.split_at(i),

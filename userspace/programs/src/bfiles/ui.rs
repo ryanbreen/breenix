@@ -1,8 +1,8 @@
 //! The file manager's window: menus, a toolbar in the browser's path bar (Back, Forward, New
 //! Folder, Get Info, Move to Trash), the shared file browser, a progress panel while an
-//! operation runs, and a status bar. Everything here draws and handles in logical units and
-//! asks nothing of the system but the file system; what only the window system can do (start
-//! programs, retitle or close the window) comes back as [`Effect`]s for `bfiles.rs` to carry out.
+//! operation runs, and a status bar. This module draws and handles in logical units and calls
+//! on the file system alone; what only the window system can do (start programs, retitle or
+//! close the window) comes back as [`Effect`]s for `bfiles.rs` to carry out.
 
 use std::collections::VecDeque;
 use std::ffi::OsStr;
@@ -555,8 +555,8 @@ impl App {
                 }
             }
         }
-        // The menu bar sees every pointer event, so its headings' hover follows the pointer; a
-        // press that closes an open menu does nothing else.
+        // The menu bar sees the pointer before the window's content, so its headings' hover
+        // follows the pointer; a press that closes an open menu goes no further.
         let was_open = self.menu.is_open();
         if let MenuEvent::Activated(a) = self.menu.update(input, Theme::active()) {
             self.act(a);
@@ -593,7 +593,7 @@ impl App {
                 return;
             }
         }
-        // A press on one of several selected rows keeps them all, to drag together.
+        // A press on one of several selected rows keeps the selection, to drag it together.
         if input.mouse_pressed && !self.held.shift && !self.held.primary && !self.browser.renaming() {
             if let Some(p) = self.browser.path_at(x, y) {
                 let sel = self.browser.selection();
