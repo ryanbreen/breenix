@@ -27,7 +27,7 @@ pub fn op(name: &[u8]) -> Option<Op> {
 pub struct Request<'a> {
     pub op: Op,
     pub password: &'a [u8],
-    /// The account acted on; empty for `Password`, which acts on the caller.
+    /// The account acted on; for `Password`, one of the caller's own logins.
     pub login: &'a [u8],
     pub full_name: &'a [u8],
     /// The new password, for `Password`, `SetPassword`, and `AddUser`.
@@ -128,7 +128,10 @@ pub fn parse(op: Op, input: &[u8]) -> Result<Request<'_>, &'static str> {
     let password = secret(f[0], 0)?;
     let mut request = Request { op, password, login: b"", full_name: b"", new_password: b"", admin: false, network: None, time: None };
     match op {
-        Op::Password => request.new_password = secret(f[1], MIN_NEW_SECRET)?,
+        Op::Password => {
+            request.login = login(f[1])?;
+            request.new_password = secret(f[2], MIN_NEW_SECRET)?;
+        }
         Op::SetPassword => {
             request.login = login(f[1])?;
             request.new_password = secret(f[2], MIN_NEW_SECRET)?;

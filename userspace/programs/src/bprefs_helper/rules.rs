@@ -103,6 +103,8 @@ pub enum Refusal {
     /// A manual time while network time is on, which the time client would
     /// undo.
     NetworkTimeOn,
+    /// A password change named an account with another user ID than the caller's.
+    NotYours,
 }
 
 impl Refusal {
@@ -117,6 +119,7 @@ impl Refusal {
             Refusal::LastAdmin => "the last administrator cannot be removed or demoted",
             Refusal::Exists => "an account with that name already exists",
             Refusal::NetworkTimeOn => "turn network time off before setting the time",
+            Refusal::NotYours => "you can change only your own account's password",
         }
     }
     /// What the person reads when the change asked for is a network setting
@@ -146,6 +149,7 @@ impl Refusal {
             Refusal::LastAdmin => "last-admin",
             Refusal::Exists => "exists",
             Refusal::NetworkTimeOn => "network-time-on",
+            Refusal::NotYours => "not-yours",
         }
     }
 }
@@ -157,6 +161,16 @@ pub fn check_manual_time(network_time_on: bool) -> Result<(), Refusal> {
     } else {
         Ok(())
     }
+}
+
+/// The account a `password` request changes: `login`, which must be an account with the
+/// caller's user ID, so of two logins that share an ID it is the one named, not the first.
+pub fn own_account(caller_uid: u32, login: &[u8], passwd: &[u8]) -> Result<Vec<u8>, Refusal> {
+    let account = accounts(passwd).into_iter().find(|a| a.name == login).ok_or(Refusal::NoSuchUser)?;
+    if account.uid != caller_uid {
+        return Err(Refusal::NotYours);
+    }
+    Ok(account.name)
 }
 
 /// The authority rule, checked before the password: an operation that needs

@@ -112,12 +112,98 @@ pub struct Strip {
 
 /// The toolkit's type scale, in logical ems (ruling DEV-624): headings at the size of the
 /// window chrome's title, body text a step below, and labels and secondary text a step below
-/// that. The bitmap font has one size and ignores it.
+/// that. A page's title and a hero's name stand above the heading, and captions (badges,
+/// section captions) below secondary text (ruling DEV-628). The bitmap font has one size and
+/// ignores it.
 #[derive(Clone, Copy, Debug)]
 pub struct TypeScale {
+    pub display: f32,
+    pub title: f32,
     pub heading: f32,
     pub body: f32,
     pub small: f32,
+    pub caption: f32,
+    /// Titles, headings, and a hero's name are struck twice a device pixel apart at scale 2,
+    /// as bwm's window title is when its look's `title_medium` is set.
+    pub medium: bool,
+}
+
+/// A settings-style pane list down a window's left side.
+#[derive(Clone, Copy, Debug)]
+pub struct Sidebar {
+    pub width: i32,
+    pub row_height: i32,
+    /// The space between a row's side and its tile.
+    pub pad: i32,
+    pub back: Color,
+}
+
+/// An inset group: a rounded card of rows separated by hairlines, set on a pane's background.
+#[derive(Clone, Copy, Debug)]
+pub struct Group {
+    pub radius: i32,
+    /// A row of text, and a row that also holds an avatar.
+    pub row_height: i32,
+    pub tall_row_height: i32,
+    /// The space between the card's sides and its rows' content; a rule starts this far in.
+    pub pad: i32,
+    /// The space between two cards.
+    pub gap: i32,
+    pub back: Color,
+    pub edge: Color,
+    pub rule: Color,
+    /// The rim a sheet or popover on the group stands off its background with.
+    pub shadow: Color,
+}
+
+/// The colours of icon tiles and avatars, by name: an index into `Tiles::palette`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hue {
+    Blue,
+    Indigo,
+    Purple,
+    Pink,
+    Red,
+    Orange,
+    Yellow,
+    Green,
+    Teal,
+    Graphite,
+}
+
+impl Hue {
+    pub const ALL: [Hue; 10] =
+        [Hue::Blue, Hue::Indigo, Hue::Purple, Hue::Pink, Hue::Red, Hue::Orange, Hue::Yellow, Hue::Green, Hue::Teal, Hue::Graphite];
+}
+
+/// Rounded, coloured icon tiles (a pane list's, a page header's, a hero's) and round avatars.
+#[derive(Clone, Copy, Debug)]
+pub struct Tiles {
+    pub small: i32,
+    pub large: i32,
+    pub hero: i32,
+    pub radius: i32,
+    pub large_radius: i32,
+    pub hero_radius: i32,
+    pub avatar: i32,
+    pub avatar_large: i32,
+    /// A tile's glyph and an avatar's initials.
+    pub glyph: Color,
+    pub palette: [Color; 10],
+}
+
+/// A pill that names a kind, such as an account's: an accented one and a plain one.
+#[derive(Clone, Copy, Debug)]
+pub struct Badge {
+    pub height: i32,
+    /// The space between the pill's ends and its label.
+    pub pad: i32,
+    pub accent_back: Color,
+    pub accent_text: Color,
+    pub plain_back: Color,
+    pub plain_text: Color,
+    /// A mark in text, such as the signed-in account's "You".
+    pub mark: Color,
 }
 
 /// The one spacing scale that widgets and app layouts step by, smallest first.
@@ -146,6 +232,11 @@ pub struct Theme {
     pub text_active: Color,
     pub border: Color,
     pub focus_ring: Color,
+    /// The focus ring's width, and the gap between it and the control it rings, in logical
+    /// units. The gap shows what is behind the control, so the ring reads on any fill, the
+    /// accent's included (widget::group::draw_focus_ring).
+    pub focus_width: i32,
+    pub focus_gap: i32,
     pub panel_bg: Color,
     /// The line between two tabs.
     pub separator: Color,
@@ -176,6 +267,16 @@ pub struct Theme {
     pub row_inset: i32,
     /// The width of a text field in a form, such as a dialog's.
     pub field_width: i32,
+    /// A selected row's fill where the accent itself would be too loud: the accent softened
+    /// into the background (a pane list's, a grouped list's).
+    pub selected_soft: Color,
+    /// The same row's fill while its list has the keyboard focus: deeper than the soft fill,
+    /// so the focus shows without a box round the row.
+    pub selected_focus: Color,
+    pub sidebar: Sidebar,
+    pub group: Group,
+    pub tiles: Tiles,
+    pub badge: Badge,
     pub strip: Strip,
     pub log: LogColors,
     pub fonts: FontsColors,
@@ -198,6 +299,8 @@ static CURRENT: Theme = Theme {
     text_active: Color::WHITE,
     border: Color::rgb(88, 94, 113),
     focus_ring: Color::rgb(70, 130, 220),
+    focus_width: 1,
+    focus_gap: 1,
     panel_bg: Color::rgb(36, 39, 49),
     separator: Color::rgb(56, 60, 74),
     scroll_track: Color::rgb(40, 42, 48),
@@ -208,7 +311,8 @@ static CURRENT: Theme = Theme {
     border_width: 1,
     content_inset: 8,
     use_bitmap_font: false,
-    text: TypeScale { heading: 13.0, body: 12.0, small: 11.0 },
+    // Window title 13 > body 12 > secondary 11 > caption 10 (ruling DEV-628(3)(f)).
+    text: TypeScale { display: 22.0, title: 15.0, heading: 13.0, body: 12.0, small: 11.0, caption: 10.0, medium: true },
     space: Space { xs: 2, s: 4, m: 8, l: 12, xl: 16, xxl: 24 },
     radius: 4,
     control_height: 24,
@@ -216,6 +320,53 @@ static CURRENT: Theme = Theme {
     check_size: 14,
     row_inset: 8,
     field_width: 200,
+    // The accent at about 30% over the sidebar's background.
+    selected_soft: Color::rgb(42, 62, 98),
+    selected_focus: Color::rgb(48, 86, 156),
+    sidebar: Sidebar { width: 196, row_height: 30, pad: 8, back: Color::rgb(29, 32, 41) },
+    group: Group {
+        radius: 8,
+        row_height: 32,
+        tall_row_height: 40,
+        pad: 12,
+        gap: 14,
+        back: Color::rgb(43, 47, 59),
+        edge: Color::rgb(54, 58, 71),
+        rule: Color::rgb(56, 60, 74),
+        shadow: Color::rgb(18, 20, 26),
+    },
+    tiles: Tiles {
+        small: 20,
+        large: 36,
+        hero: 56,
+        radius: 5,
+        large_radius: 9,
+        hero_radius: 14,
+        avatar: 28,
+        avatar_large: 40,
+        glyph: Color::WHITE,
+        palette: [
+            Color::rgb(58, 123, 230),
+            Color::rgb(94, 92, 222),
+            Color::rgb(156, 90, 214),
+            Color::rgb(222, 76, 138),
+            Color::rgb(224, 78, 70),
+            Color::rgb(236, 132, 44),
+            Color::rgb(212, 166, 36),
+            Color::rgb(52, 168, 88),
+            Color::rgb(32, 156, 170),
+            Color::rgb(108, 114, 130),
+        ],
+    },
+    badge: Badge {
+        height: 16,
+        pad: 7,
+        accent_back: Color::rgb(38, 60, 102),
+        accent_text: Color::rgb(150, 190, 255),
+        plain_back: Color::rgb(56, 60, 74),
+        plain_text: Color::rgb(178, 183, 196),
+        mark: Color::rgb(110, 170, 255),
+    },
     strip: Strip {
         height: 24,
         rise: 3,
@@ -330,6 +481,8 @@ static FIXTURE: Theme = Theme {
     text_active: Color::rgb(0, 32, 64),
     border: Color::rgb(160, 0, 255),
     focus_ring: Color::rgb(0, 255, 255),
+    focus_width: 2,
+    focus_gap: 1,
     panel_bg: Color::rgb(0, 0, 96),
     separator: Color::rgb(255, 64, 64),
     scroll_track: Color::rgb(64, 0, 32),
@@ -342,7 +495,7 @@ static FIXTURE: Theme = Theme {
     use_bitmap_font: false,
     // The type, the square corners, the check box, and a list row's inset keep what the
     // drawing tests were approved with.
-    text: TypeScale { heading: 16.0, body: 16.0, small: 16.0 },
+    text: TypeScale { display: 16.0, title: 16.0, heading: 16.0, body: 16.0, small: 16.0, caption: 16.0, medium: false },
     space: Space { xs: 1, s: 3, m: 5, l: 9, xl: 14, xxl: 20 },
     radius: 0,
     control_height: 30,
@@ -350,6 +503,52 @@ static FIXTURE: Theme = Theme {
     check_size: 14,
     row_inset: 4,
     field_width: 220,
+    selected_soft: Color::rgb(128, 64, 0),
+    selected_focus: Color::rgb(192, 96, 0),
+    sidebar: Sidebar { width: 170, row_height: 32, pad: 5, back: Color::rgb(0, 64, 64) },
+    group: Group {
+        radius: 3,
+        row_height: 30,
+        tall_row_height: 38,
+        pad: 9,
+        gap: 11,
+        back: Color::rgb(64, 0, 96),
+        edge: Color::rgb(255, 255, 0),
+        rule: Color::rgb(0, 255, 0),
+        shadow: Color::rgb(255, 0, 0),
+    },
+    tiles: Tiles {
+        small: 18,
+        large: 32,
+        hero: 48,
+        radius: 2,
+        large_radius: 4,
+        hero_radius: 6,
+        avatar: 26,
+        avatar_large: 36,
+        glyph: Color::rgb(0, 0, 0),
+        palette: [
+            Color::rgb(0, 0, 255),
+            Color::rgb(128, 0, 255),
+            Color::rgb(255, 0, 255),
+            Color::rgb(255, 0, 128),
+            Color::rgb(255, 0, 0),
+            Color::rgb(255, 128, 0),
+            Color::rgb(255, 255, 0),
+            Color::rgb(0, 255, 0),
+            Color::rgb(0, 255, 255),
+            Color::rgb(128, 128, 128),
+        ],
+    },
+    badge: Badge {
+        height: 18,
+        pad: 5,
+        accent_back: Color::rgb(255, 0, 64),
+        accent_text: Color::rgb(255, 255, 255),
+        plain_back: Color::rgb(0, 96, 0),
+        plain_text: Color::rgb(255, 255, 160),
+        mark: Color::rgb(0, 255, 128),
+    },
     strip: Strip {
         height: 28,
         rise: 4,
@@ -396,6 +595,8 @@ static ALT: Theme = Theme {
     text_active: Color::rgb(255, 250, 240),
     border: Color::rgb(150, 138, 116),
     focus_ring: Color::rgb(20, 110, 150),
+    focus_width: 2,
+    focus_gap: 1,
     panel_bg: Color::rgb(240, 235, 225),
     separator: Color::rgb(176, 168, 150),
     scroll_track: Color::rgb(226, 220, 208),
@@ -406,7 +607,7 @@ static ALT: Theme = Theme {
     border_width: 3,
     content_inset: 13,
     use_bitmap_font: true,
-    text: TypeScale { heading: 15.0, body: 14.0, small: 13.0 },
+    text: TypeScale { display: 15.0, title: 15.0, heading: 15.0, body: 14.0, small: 13.0, caption: 12.0, medium: false },
     space: Space { xs: 3, s: 6, m: 10, l: 14, xl: 20, xxl: 28 },
     radius: 6,
     control_height: 28,
@@ -414,6 +615,52 @@ static ALT: Theme = Theme {
     check_size: 16,
     row_inset: 10,
     field_width: 240,
+    selected_soft: Color::rgb(240, 212, 190),
+    selected_focus: Color::rgb(230, 184, 150),
+    sidebar: Sidebar { width: 210, row_height: 34, pad: 10, back: Color::rgb(228, 222, 210) },
+    group: Group {
+        radius: 10,
+        row_height: 32,
+        tall_row_height: 44,
+        pad: 14,
+        gap: 16,
+        back: Color::rgb(250, 247, 240),
+        edge: Color::rgb(196, 186, 166),
+        rule: Color::rgb(214, 206, 190),
+        shadow: Color::rgb(196, 188, 172),
+    },
+    tiles: Tiles {
+        small: 22,
+        large: 40,
+        hero: 60,
+        radius: 6,
+        large_radius: 10,
+        hero_radius: 16,
+        avatar: 30,
+        avatar_large: 42,
+        glyph: Color::rgb(255, 255, 255),
+        palette: [
+            Color::rgb(40, 100, 200),
+            Color::rgb(80, 76, 190),
+            Color::rgb(130, 70, 180),
+            Color::rgb(196, 60, 120),
+            Color::rgb(196, 60, 50),
+            Color::rgb(210, 110, 30),
+            Color::rgb(180, 140, 20),
+            Color::rgb(40, 140, 70),
+            Color::rgb(20, 130, 140),
+            Color::rgb(110, 104, 92),
+        ],
+    },
+    badge: Badge {
+        height: 20,
+        pad: 8,
+        accent_back: Color::rgb(246, 214, 190),
+        accent_text: Color::rgb(150, 64, 10),
+        plain_back: Color::rgb(226, 220, 208),
+        plain_text: Color::rgb(96, 88, 72),
+        mark: Color::rgb(176, 84, 24),
+    },
     strip: Strip {
         height: 32,
         rise: 5,

@@ -76,8 +76,9 @@ pub enum Button {
     SetTime,
 }
 
-/// The users pane's buttons, in focus order.
-pub const BUTTONS: [Button; 5] = [Button::ChangePassword, Button::AddUser, Button::SetPassword, Button::Admin, Button::Remove];
+/// In the order they are drawn, which Tab follows: + and − under the list, then the selected
+/// account's password and account type.
+pub const BUTTONS: [Button; 5] = [Button::AddUser, Button::Remove, Button::ChangePassword, Button::SetPassword, Button::Admin];
 /// The network pane's buttons, in focus order.
 pub const NET_BUTTONS: [Button; 4] = [Button::UseDhcp, Button::SetStatic, Button::SetDns, Button::SetHostname];
 /// The date and time pane's buttons, in focus order.
@@ -231,19 +232,6 @@ impl Users {
             group,
         }
     }
-
-    /// What each row shows: its full name, or else its login; and once two rows would show the
-    /// same name, the login beside each name that is not already the login (ruling DEV-627).
-    pub fn shown(&self) -> Vec<(&str, Option<&str>)> {
-        fn name(r: &UserRow) -> &str {
-            if r.full_name.is_empty() { &r.login } else { &r.full_name }
-        }
-        let shared = self.rows.iter().enumerate().any(|(i, a)| self.rows[..i].iter().any(|b| name(a) == name(b)));
-        self.rows
-            .iter()
-            .map(|r| (name(r), (shared && name(r) != r.login).then_some(r.login.as_str())))
-            .collect()
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -314,6 +302,8 @@ pub struct Sheet {
     pub error: Option<String>,
     /// The helper is running for this sheet.
     pub pending: bool,
+    /// How far a sheet taller than the window is scrolled, in logical units.
+    pub scroll: i32,
 }
 
 impl Sheet {
@@ -361,10 +351,20 @@ pub struct App {
     pub reload: bool,
     /// Set when the sheet's change should be handed to the helper.
     pub submit: bool,
+    /// How far the pane's column is scrolled, in logical units (layout::settle_scroll).
+    pub scroll: i32,
+    /// The focus and selections the scroll last brought into sight.
+    pub revealed: Option<(Pane, Focus, usize, usize)>,
 }
 
 impl App {
+    /// The selection starts on the signed-in account's row when it is listed, so the pane
+    /// opens on the account its password button applies to.
     pub fn new(uid: u32, pane: Pane, about: Loaded<About>, users: Loaded<Users>) -> Self {
+        let selected = match &users {
+            Loaded::Ready(users) => users.rows.iter().position(|r| r.uid == uid).unwrap_or(0),
+            Loaded::Failed(_) => 0,
+        };
         Self {
             uid,
             pane,
@@ -373,12 +373,60 @@ impl App {
             users,
             network: Loaded::Failed("not read yet".into()),
             datetime: Loaded::Failed("not read yet".into()),
-            selected: 0,
+            selected,
             iface_selected: 0,
             sheet: None,
             status: String::new(),
             reload: false,
             submit: false,
+            scroll: 0,
+            revealed: None,
+        }
+    }
+
+    /// What the scroll keeps in sight: the pane, the focus, and the selections.
+    pub fn reveal_key(&self) -> (Pane, Focus, usize, usize) {
+        (self.pane, self.focus, self.selected, self.iface_selected)
+    }
+
+    /// The password button the selected account's card offers: Change Password for your own
+    /// account, or with no selection; Set Password for another.
+    pub fn password_button(&self) -> Button {
+        match self.selected_row() {
+            Some(row) if row.uid != self.uid => Button::SetPassword,
+            _ => Button::ChangePassword,
+        }
+    }
+
+    /// The login Change Password changes: the selected account when it is yours, or else
+    /// your own account as the account files name it (root's, for root, who is not listed).
+    /// Two logins may share your ID, so the helper is told which one (DEV-635).
+    pub fn own_login(&self) -> Option<Vec<u8>> {
+        match self.selected_row() {
+            Some(row) if row.uid == self.uid => Some(row.name.clone()),
+            _ => self.users()?.me.as_ref().map(|me| me.name.clone()),
+        }
+    }
+
+    /// Whether the list has no row for you: root, or an account outside the listed range. Your
+    /// own password then has a card of its own under the list (DEV-635(2)(d)).
+    pub fn unlisted(&self) -> bool {
+        self.users().is_some_and(|users| !users.rows.iter().any(|r| r.uid == self.uid))
+    }
+
+    /// Whether the pane draws `button` now: + and − under the list, Change Password on your own card
+    /// or, when you are not listed, on the card of your own, and the rest on the selected
+    /// account's card. The UI tree keeps the five buttons; a button the pane does not draw
+    /// leaves the Tab chain and is published without Visible.
+    pub fn shown(&self, button: Button) -> bool {
+        let row = self.selected_row();
+        match button {
+            Button::AddUser | Button::Remove => true,
+            Button::ChangePassword => self.unlisted() || row.is_some_and(|r| r.uid == self.uid),
+            Button::SetPassword => row.is_some_and(|r| r.uid != self.uid),
+            Button::Admin => row.is_some(),
+            Button::UseDhcp | Button::SetStatic | Button::SetDns | Button::SetHostname => true,
+            Button::SetZone | Button::NetworkTime | Button::SetTime => true,
         }
     }
 
@@ -458,9 +506,10 @@ impl App {
             return Some(why);
         }
         let change = match button {
+            // The login a password change names must carry your ID, as the helper checks.
+            Button::ChangePassword => return rules::own_account(self.uid, &self.own_login().unwrap_or_default(), &users.passwd).err(),
             // The network, date, and time changes act on no account.
-            Button::ChangePassword
-            | Button::AddUser
+            Button::AddUser
             | Button::UseDhcp
             | Button::SetStatic
             | Button::SetDns
@@ -497,7 +546,7 @@ impl App {
                 Loaded::Failed(_) => chain.push(Focus::Retry),
                 Loaded::Ready(_) => {
                     chain.push(Focus::Users);
-                    chain.extend(BUTTONS.into_iter().filter(|b| self.disabled(*b).is_none()).map(Focus::Button));
+                    chain.extend(BUTTONS.into_iter().filter(|b| self.shown(*b) && self.disabled(*b).is_none()).map(Focus::Button));
                 }
             },
             Pane::Network => match &self.network {
@@ -541,6 +590,9 @@ impl App {
     }
 
     pub fn choose_pane(&mut self, pane: Pane) {
+        if pane != self.pane {
+            self.scroll = 0;
+        }
         self.pane = pane;
         self.focus = Focus::Panes;
     }
@@ -606,13 +658,15 @@ impl App {
         }
     }
 
-    /// Press a control: from Enter on the focus, or a click.
+    /// Press a control: from Enter on the focus, or a click. A button acts only when the pane
+    /// shows it for the current selection, so a press meant for another account's card is
+    /// ignored (DEV-635(2)(b)).
     pub fn activate(&mut self, focus: Focus) {
         match (focus, self.sheet.is_some()) {
             (Focus::Cancel, true) => self.key(Key::Escape),
             (Focus::Field(_) | Focus::Check | Focus::Ok, true) => self.validate(),
             (Focus::Retry, false) => self.reload = true,
-            (Focus::Button(button), false) if self.available(button) => self.open(button),
+            (Focus::Button(button), false) if self.shown(button) && self.available(button) => self.open(button),
             _ => {}
         }
     }
@@ -668,10 +722,16 @@ impl App {
             }
             Button::UseDhcp | Button::SetStatic | Button::SetDns | Button::SetHostname | Button::SetZone | Button::NetworkTime | Button::SetTime => return,
         };
-        let own = matches!(kind, SheetKind::ChangePassword | SheetKind::AddUser);
-        let (login, target) = if own { (String::new(), Vec::new()) } else { (target, row.map(|r| r.name).unwrap_or_default()) };
+        let (login, target) = match kind {
+            SheetKind::AddUser => (String::new(), Vec::new()),
+            SheetKind::ChangePassword => {
+                let own = self.own_login().unwrap_or_default();
+                (String::from_utf8_lossy(&own).into_owned(), own)
+            }
+            _ => (target, row.map(|r| r.name).unwrap_or_default()),
+        };
         let admin = (kind == SheetKind::AddUser).then_some(false);
-        self.sheet = Some(Sheet { kind, title, message, login, target, fields, admin, confirm, error: None, pending: false });
+        self.sheet = Some(Sheet { kind, title, message, login, target, fields, admin, confirm, error: None, pending: false, scroll: 0 });
         self.focus = self.chain()[0];
     }
 
@@ -702,7 +762,7 @@ impl App {
             fields.push(Field::secret("your-password", "Your password"));
         }
         let target = login.clone().into_bytes();
-        self.sheet = Some(Sheet { kind, title, message, login, target, fields, admin: None, confirm: "Apply", error: None, pending: false });
+        self.sheet = Some(Sheet { kind, title, message, login, target, fields, admin: None, confirm: "Apply", error: None, pending: false, scroll: 0 });
         self.focus = self.chain()[0];
     }
 
@@ -737,7 +797,7 @@ impl App {
         if matches!(kind, SheetKind::Time) {
             message = format!("{message} {MANUAL_TIME_LASTS}");
         }
-        self.sheet = Some(Sheet { kind, title, message, login: String::new(), target: Vec::new(), fields, admin: None, confirm, error: None, pending: false });
+        self.sheet = Some(Sheet { kind, title, message, login: String::new(), target: Vec::new(), fields, admin: None, confirm, error: None, pending: false, scroll: 0 });
         self.focus = self.chain()[0];
     }
 
@@ -778,7 +838,7 @@ impl App {
         let password = if sheet.kind == SheetKind::ChangePassword { sheet.field("current") } else { sheet.field("your-password") };
         let flag = |on: bool| -> &'static [u8] { if on { b"1" } else { b"0" } };
         let fields = match sheet.kind {
-            SheetKind::ChangePassword => vec![password, sheet.field("new")],
+            SheetKind::ChangePassword => vec![password, &sheet.target, sheet.field("new")],
             SheetKind::SetPassword => vec![password, &sheet.target, sheet.field("new")],
             SheetKind::AddUser => vec![password, sheet.field("login"), sheet.field("full-name"), sheet.field("new"), flag(sheet.admin == Some(true))],
             SheetKind::Remove => vec![password, &sheet.target],

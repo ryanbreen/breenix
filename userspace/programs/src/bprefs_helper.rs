@@ -214,6 +214,11 @@ fn decide_and_perform(request: &request::Request<'_>, caller_uid: u32) -> Result
         .to_string()
     };
     rules::authorize(request.op.needs_admin(), caller_uid, &passwd, &group).map_err(refuse)?;
+    // A password change acts on the login it names, which must carry the caller's ID: of two
+    // logins that share an ID, the first is not necessarily the one asked for (DEV-635).
+    let own = request.op == wire::Op::Password;
+    let caller = if own { rules::own_account(caller_uid, request.login, &passwd).map_err(refuse)? } else { caller };
+    let caller_text = String::from_utf8_lossy(&caller).into_owned();
     if auth::authenticate(caller_uid, &caller_text, &target_text, request.password, op).is_err() {
         return Err("Authentication failure".into());
     }
@@ -226,6 +231,9 @@ fn decide_and_perform(request: &request::Request<'_>, caller_uid: u32) -> Result
     // read under the lock, which the helper holds whenever it changes it.
     if matches!(request.time, Some(timechange::TimeChange::Time(_))) {
         rules::check_manual_time(network_time::is_on()).map_err(refuse)?;
+    }
+    if own {
+        rules::own_account(caller_uid, request.login, &passwd).map_err(refuse)?;
     }
     // The commands see root's own identity, not a set-user-ID caller's.
     bu_sys::accounts::session::take_identity("root", 0, 0, &[0])?;
