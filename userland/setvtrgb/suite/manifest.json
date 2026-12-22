@@ -1,0 +1,29 @@
+{
+  "format": 1,
+  "program": "setvtrgb",
+  "binary": "setvtrgb",
+  "provenance": "setvtrgb(8), ioctl_kd(2) (PIO_CMAP), and Breenix's K58.",
+  "cases": [
+    {"id": "decimal", "argv": ["colours.rgb"], "source": "gnu", "env": {"BTEST_ROOT": "1", "BTEST_UNPRIVILEGED": "1"}, "fixture": "colours"},
+    {"id": "hexadecimal", "argv": ["colours.hex"], "source": "gnu", "env": {"BTEST_ROOT": "1", "BTEST_UNPRIVILEGED": "1"}, "fixture": "colours"},
+    {"id": "vga", "argv": ["vga"], "source": "gnu", "env": {"BTEST_ROOT": "1", "BTEST_UNPRIVILEGED": "1"}},
+    {"id": "not-console", "argv": ["-C", "/dev/null", "vga"], "source": "gnu", "env": {"BTEST_ROOT": "1"}},
+    {"id": "missing", "argv": ["missing.rgb"], "source": "gnu"},
+    {"id": "empty", "argv": ["empty.rgb"], "source": "gnu", "fixture": "refused"},
+    {"id": "stdin-empty", "argv": ["-"], "source": "gnu"},
+    {"id": "blank", "argv": ["blank.rgb"], "source": "gnu", "fixture": "refused"},
+    {"id": "word", "argv": ["word.rgb"], "source": "gnu", "fixture": "refused"},
+    {"id": "empty-field", "argv": ["emptyfield.rgb"], "source": "gnu", "fixture": "refused"},
+    {"id": "fifteen", "argv": ["fifteen.rgb"], "source": "gnu", "fixture": "refused"},
+    {"id": "seventeen", "argv": ["seventeen.rgb"], "source": "gnu", "fixture": "refused"},
+    {"id": "space-comma", "argv": ["spacecomma.rgb"], "source": "gnu", "fixture": "refused"},
+    {"id": "trailing-space", "argv": ["trailspace.rgb"], "source": "gnu", "fixture": "refused"},
+    {"id": "crlf", "argv": ["crlf.rgb"], "source": "gnu", "fixture": "refused"},
+    {"id": "short-row", "argv": ["r2short.rgb"], "source": "gnu", "fixture": "refused"},
+    {"id": "unterminated", "argv": ["nonl.rgb"], "source": "gnu", "fixture": "refused"},
+    {"id": "hex-letters", "argv": ["hexzz.rgb"], "source": "gnu", "fixture": "refused"},
+    {"id": "hex-gap", "argv": ["hexgap.rgb"], "source": "gnu", "fixture": "refused"},
+    {"id": "hex-no-hash", "argv": ["hexnohash.rgb"], "source": "gnu", "fixture": "refused"},
+    {"id": "hex-fifteen", "argv": ["hex15.rgb"], "source": "gnu", "fixture": "refused"}
+  ]
+}

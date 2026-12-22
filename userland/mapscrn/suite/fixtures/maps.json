@@ -1,0 +1,9 @@
+{
+  "entries": [
+    {
+      "kind": "file",
+      "path": "text.map",
+      "text": "0x41 0x42\n"
+    }
+  ]
+}
