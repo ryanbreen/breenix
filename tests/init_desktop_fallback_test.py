@@ -19,6 +19,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 static TEXT: AtomicUsize = AtomicUsize::new(0);
 static DETACH: AtomicUsize = AtomicUsize::new(0);
+const DESKTOP: &str = "bdm";
 fn console_text_mode() { TEXT.fetch_add(1, Ordering::Relaxed); }
 fn detach_console() { DETACH.fetch_add(1, Ordering::Relaxed); }
 #[derive(PartialEq, Eq)]
@@ -35,7 +36,7 @@ impl Entry {
 fn login_terminal(service: &Service) -> Option<()> { service.name.starts_with("getty-").then_some(()) }
 mod services {
     pub fn load(_: &std::path::Path) -> (Vec<crate::Service>, Vec<String>) {
-        (["bwm", "blogd", "getty-console", "getty-tty2"].iter()
+        (["bdm", "blogd", "getty-console", "getty-tty2"].iter()
             .map(|name| crate::Service { name: name.to_string() }).collect(), vec![])
     }
 }
@@ -54,7 +55,7 @@ impl Supervisor {
 fn supervisor(state: State) -> Supervisor {
     Supervisor {
         scope: Scope::Desktop, desktop_fallback: false, publish: true,
-        entries: vec![Entry { def: Service { name: "bwm".into() }, state },
+        entries: vec![Entry { def: Service { name: "bdm".into() }, state },
             Entry { def: Service { name: "blogd".into() }, state: State::Running }],
         notices: Notices, changed: false,
     }
