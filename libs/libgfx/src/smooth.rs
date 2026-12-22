@@ -18,7 +18,7 @@ enum Shape {
 
 /// The shapes kept: one desktop's corners, controls and glyphs at two scales, and a file
 /// list's icons.
-const KEPT: usize = 48;
+const KEPT: usize = 96;
 
 pub(super) struct Kept { shape: Shape, context: u64, image: Arc<AtlasGlyph> }
 

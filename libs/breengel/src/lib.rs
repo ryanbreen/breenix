@@ -53,6 +53,7 @@ mod tree_commit;
 mod event;
 pub mod clock;
 pub mod timer;
+pub mod folders;
 pub mod font;
 pub mod look;
 pub mod tree;
