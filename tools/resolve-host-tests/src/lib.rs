@@ -8,6 +8,14 @@ use std::{
 };
 #[path = "../../../kernel/src/socket/addr.rs"]
 pub mod addr;
+// `struct sockaddr_ll`, which addresses decode to for AF_PACKET. The frame
+// classes are the packet sockets'; only the address is used here.
+#[allow(dead_code)]
+#[path = "../../../kernel/src/net/link_layer.rs"]
+mod link_layer;
+pub mod net {
+    pub(crate) use super::link_layer;
+}
 #[path = "../../../libs/libbreenix-libc/src/inet.rs"]
 pub mod inet;
 #[path = "../../../libs/libbreenix-libc/src/netdb.rs"]

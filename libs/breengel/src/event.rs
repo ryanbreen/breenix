@@ -156,6 +156,46 @@ impl Event {
     }
 }
 
+impl Event {
+    /// A key press as libbui's widgets and shortcut matching take it: the logical key from
+    /// the Linux key code, the modifiers, and the text the compositor attached; absent for
+    /// other events and for a bare modifier key. Match shortcuts on the result with
+    /// `libbui::shortcut::Shortcut::matches` rather than on key codes.
+    pub fn key_input(&self) -> Option<libbui::KeyInput<'_>> {
+        use libbui::Key;
+        let Event::KeyPress { keycode, modifiers, text, .. } = self else { return None };
+        let key = match *keycode {
+            keys::ESC => Key::Escape,
+            keys::BACKSPACE => Key::Backspace,
+            keys::TAB => Key::Tab,
+            keys::ENTER | 96 => Key::Enter,
+            57 => Key::Space,
+            keys::HOME => Key::Home,
+            keys::UP => Key::Up,
+            keys::PAGE_UP => Key::PageUp,
+            keys::LEFT => Key::Left,
+            keys::RIGHT => Key::Right,
+            keys::END => Key::End,
+            keys::DOWN => Key::Down,
+            keys::PAGE_DOWN => Key::PageDown,
+            keys::DELETE => Key::Delete,
+            // Shift, Control, Option and Command themselves.
+            29 | 42 | 54 | 56 | 97 | 100 | 125 | 126 => return None,
+            _ => Key::Char,
+        };
+        let text = match key {
+            Key::Char | Key::Space => text.as_str(),
+            _ => "",
+        };
+        Some(libbui::KeyInput { key, text, ..libbui::KeyInput::new(key) }.with_modifiers(
+            modifiers.shift,
+            modifiers.ctrl,
+            modifiers.alt,
+            modifiers.logo,
+        ))
+    }
+}
+
 impl Delivered {
     pub fn from_raw(raw: &WindowEvent) -> Self {
         Delivered { serial: raw.serial, time_ns: raw.time_ns, clicks: raw.clicks, event: Event::from_raw(raw) }

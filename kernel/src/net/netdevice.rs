@@ -6,7 +6,7 @@
 //! `syscall::net_ioctl` copies the structures and checks privilege.
 
 use super::interface::{self, Address, Link, Name, RouteRequest, Table, IFNAMSIZ};
-use crate::syscall::errno::{EINVAL, ENODEV, EOPNOTSUPP};
+use crate::syscall::errno::{EINVAL, ENODEV, EOPNOTSUPP, EPERM};
 
 pub const SIOCADDRT: u64 = 0x890B;
 pub const SIOCDELRT: u64 = 0x890C;
@@ -26,8 +26,11 @@ pub const SIOCGIFMETRIC: u64 = 0x891D;
 pub const SIOCSIFMETRIC: u64 = 0x891E;
 pub const SIOCGIFMTU: u64 = 0x8921;
 pub const SIOCSIFMTU: u64 = 0x8922;
+pub const SIOCSIFNAME: u64 = 0x8923;
 pub const SIOCSIFHWADDR: u64 = 0x8924;
 pub const SIOCGIFHWADDR: u64 = 0x8927;
+pub const SIOCADDMULTI: u64 = 0x8931;
+pub const SIOCDELMULTI: u64 = 0x8932;
 pub const SIOCGIFINDEX: u64 = 0x8933;
 pub const SIOCGIFTXQLEN: u64 = 0x8942;
 pub const SIOCDARP: u64 = 0x8953;
@@ -41,6 +44,42 @@ pub const SIOCDEVPRIVATE: u64 = 0x89F0;
 pub const BREENIX_DHCP_RELEASE: u64 = SIOCDEVPRIVATE;
 /// Ask now for the lease's renewal, or for a new lease without one.
 pub const BREENIX_DHCP_RENEW: u64 = SIOCDEVPRIVATE + 1;
+/// The IP tunnel requests iptunnel(8) makes on a tunnel device such as `tunl0`
+/// or `gre0`. The libc crate lacks them; the published ABI header gives them
+/// as SIOCDEVPRIVATE plus 0 to 3, the same numbers as the DHCP requests, so
+/// `private_request` tells them apart by `ifr_name`.
+pub const SIOCGETTUNNEL: u64 = SIOCDEVPRIVATE;
+pub const SIOCADDTUNNEL: u64 = SIOCDEVPRIVATE + 1;
+pub const SIOCDELTUNNEL: u64 = SIOCDEVPRIVATE + 2;
+pub const SIOCCHGTUNNEL: u64 = SIOCDEVPRIVATE + 3;
+
+/// What a device-private request on a name means here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Private {
+    /// A DHCP request on an interface (root only).
+    Dhcp(Link),
+    /// A tunnel request: Breenix has no tunnel devices, so this is its answer.
+    /// A stub: SIOCADDTUNNEL is EOPNOTSUPP to root (EPERM to a user), and the
+    /// others name no device (ENODEV) for anyone, as with no tunnel module.
+    Tunnel(i32),
+}
+
+/// Classify a device-private request on `name` for a caller who is `root` or
+/// not. An interface's name makes it a DHCP request; any other name, a tunnel
+/// request on a device that does not exist.
+pub fn private_request(names: &interface::Names, request: u64, name: &Name, root: bool) -> Result<Private, i32> {
+    if let Ok(link) = names.of(name) {
+        if !(SIOCDEVPRIVATE..=SIOCDEVPRIVATE + 1).contains(&request) {
+            return Err(EOPNOTSUPP);
+        }
+        return Ok(Private::Dhcp(link));
+    }
+    Ok(Private::Tunnel(match request {
+        SIOCADDTUNNEL if !root => EPERM,
+        SIOCADDTUNNEL => EOPNOTSUPP,
+        _ => ENODEV,
+    }))
+}
 
 pub const IFF_UP: u16 = 0x1;
 pub const IFF_BROADCAST: u16 = 0x2;
@@ -84,6 +123,8 @@ pub enum Change {
     Down,
     /// The administrator set or removed the address DHCP would manage.
     OwnAddress,
+    /// `eth0`'s multicast list changed; true while it lists any address.
+    Multicast(bool),
     /// `eth0`'s MTU is now this.
     Mtu(u16),
 }
@@ -104,8 +145,9 @@ pub fn privileged(request: u64) -> bool {
             | SIOCSIFHWADDR
             | SIOCDARP
             | SIOCSARP
-            | BREENIX_DHCP_RELEASE
-            | BREENIX_DHCP_RENEW
+            | SIOCSIFNAME
+            | SIOCADDMULTI
+            | SIOCDELMULTI
     )
 }
 
@@ -115,7 +157,8 @@ pub fn known_interface_request(request: u64) -> bool {
         request,
         SIOCGIFNAME
             | SIOCGIFFLAGS..=SIOCSIFMETRIC
-            | SIOCGIFMTU..=SIOCSIFMTU
+            | SIOCGIFMTU..=SIOCSIFNAME
+            | SIOCADDMULTI..=SIOCDELMULTI
             | SIOCSIFHWADDR
             | SIOCGIFHWADDR
             | SIOCGIFINDEX
@@ -166,8 +209,8 @@ pub fn flags(table: &Table, link: Link, device: &Device) -> u16 {
 }
 
 /// The interface `name` names, when the machine has it.
-pub fn link(name: &Name, device: &Device) -> Result<Link, i32> {
-    Link::of(name).and_then(|link| present(link, device))
+pub fn link(table: &Table, name: &Name, device: &Device) -> Result<Link, i32> {
+    table.names().of(name).and_then(|link| present(link, device))
 }
 
 pub fn present(link: Link, device: &Device) -> Result<Link, i32> {
@@ -175,6 +218,17 @@ pub fn present(link: Link, device: &Device) -> Result<Link, i32> {
         return Err(ENODEV);
     }
     Ok(link)
+}
+
+/// The interface a packet socket binds to (packet(7) `sll_ifindex`). Index 0
+/// is the wildcard, any interface; another index must be `lo`'s, or `eth0`'s
+/// while a network device is attached, else ENODEV.
+pub fn bound_link(index: i32, device: &Device) -> Result<Option<Link>, i32> {
+    if index == 0 {
+        return Ok(None);
+    }
+    let link = Link::from_index(index).ok_or(ENODEV)?;
+    present(link, device).map(Some)
 }
 
 /// Carry out a `struct ifreq` request, leaving its answer in `ifreq`.
@@ -188,11 +242,11 @@ pub fn interface_request(
     let name: &mut Name = name.try_into().map_err(|_| EINVAL)?;
     if request == SIOCGIFNAME {
         let link = Link::from_index(word(data, 0)).ok_or(ENODEV)?;
-        *name = interface::name(present(link, device)?.name());
+        *name = *table.names().get(present(link, device)?);
         return Ok(Change::None);
     }
     let name = &*name;
-    let link = link(name, device)?;
+    let link = link(table, name, device)?;
     match request {
         SIOCGIFFLAGS => data[..2].copy_from_slice(&flags(table, link, device).to_ne_bytes()),
         SIOCGIFADDR | SIOCGIFDSTADDR => {
@@ -233,6 +287,23 @@ pub fn interface_request(
         }
         SIOCSIFNETMASK => table.set_netmask(name, inet(data)?)?,
         SIOCSIFBRDADDR => table.set_broadcast(name, inet(data)?)?,
+        SIOCSIFNAME => {
+            let mut new = [0; IFNAMSIZ];
+            new.copy_from_slice(&data[..IFNAMSIZ]);
+            table.rename(name, &new)?;
+        }
+        // netdevice(7): `ifr_hwaddr` holds the link-layer address. Linux took
+        // only family AF_UNSPEC (0) and answered EINVAL to the others.
+        SIOCADDMULTI | SIOCDELMULTI => {
+            if half(data, 0) != 0 {
+                return Err(EINVAL);
+            }
+            let mut mac = [0; 6];
+            mac.copy_from_slice(&data[2..8]);
+            if table.change_multicast(link, mac, request == SIOCADDMULTI)? {
+                return Ok(Change::Multicast(!table.multicast().is_empty()));
+            }
+        }
         SIOCSIFMTU => {
             let mtu = u32::try_from(word(data, 0)).map_err(|_| EINVAL)?;
             table.set_mtu(name, mtu)?;

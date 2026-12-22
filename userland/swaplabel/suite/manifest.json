@@ -1,0 +1,33 @@
+{
+  "format": 1,
+  "program": "swaplabel",
+  "binary": "swaplabel",
+  "provenance": "swaplabel(8); the fixtures hold version 1 headers as mkswap writes them.",
+  "cases": [
+    {"id":"show","argv":["swap"],"source":"gnu","fixture":"swaps"},
+    {"id":"show-no-label","argv":["nolabel"],"source":"gnu","fixture":"swaps"},
+    {"id":"show-nil","argv":["nil"],"source":"gnu","fixture":"swaps"},
+    {"id":"show-big-endian","argv":["be"],"source":"gnu","fixture":"swaps"},
+    {"id":"label","argv":["-L","newlabel","swap"],"source":"gnu","fixture":"swaps","tree":["swap"]},
+    {"id":"label-long-option","argv":["--label=other","nolabel"],"source":"gnu","fixture":"swaps","tree":["nolabel"]},
+    {"id":"label-clear","argv":["-L","","swap"],"source":"gnu","fixture":"swaps","tree":["swap"]},
+    {"id":"label-too-long","argv":["-L","0123456789abcdefXYZ","swap"],"source":"gnu","fixture":"swaps","tree":["swap"]},
+    {"id":"label-twice","argv":["-L","a","-L","b","swap"],"source":"gnu","fixture":"swaps","tree":["swap"]},
+    {"id":"label-big-endian","argv":["-L","x","be"],"source":"gnu","fixture":"swaps","tree":["be"]},
+    {"id":"uuid","argv":["-U","fedcba98-7654-3210-0123-456789abcdef","swap"],"source":"gnu","fixture":"swaps","tree":["swap"]},
+    {"id":"uuid-upper","argv":["--uuid","FEDCBA98-7654-3210-0123-456789ABCDEF","nil"],"source":"gnu","fixture":"swaps","tree":["nil"]},
+    {"id":"uuid-and-label","argv":["-L","both","-U","fedcba98-7654-3210-0123-456789abcdef","nolabel"],"source":"gnu","fixture":"swaps","tree":["nolabel"]},
+    {"id":"uuid-bad","argv":["-U","bogus","swap"],"source":"gnu","fixture":"swaps","tree":["swap"]},
+    {"id":"uuid-clear","argv":["-U","clear","swap"],"source":"gnu","fixture":"swaps","tree":["swap"]},
+    {"id":"uuid-bad-with-label","argv":["-L","kept","-U","bogus","swap"],"source":"gnu","fixture":"swaps","tree":["swap"]},
+    {"id":"version-0","argv":["old"],"source":"gnu","fixture":"swaps"},
+    {"id":"version-2","argv":["v2"],"source":"gnu","fixture":"swaps"},
+    {"id":"not-swap","argv":["plain"],"source":"gnu","fixture":"swaps"},
+    {"id":"not-swap-label","argv":["-L","x","plain"],"source":"gnu","fixture":"swaps","tree":["plain"]},
+    {"id":"missing","argv":["missing"],"source":"gnu","fixture":"swaps"},
+    {"id":"no-device","argv":[],"source":"gnu"},
+    {"id":"extra","argv":["swap","nolabel"],"source":"gnu","fixture":"swaps"},
+    {"id":"bad-option","argv":["-x","swap"],"source":"gnu","fixture":"swaps"},
+    {"id":"no-value","argv":["swap","--label"],"source":"gnu","fixture":"swaps"}
+  ]
+}

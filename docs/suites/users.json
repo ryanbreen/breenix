@@ -289,6 +289,26 @@
           "title": "MSG_OOB sends and receives an urgent byte, and a read stops at its mark"
         },
         {
+          "id": "net-rename",
+          "title": "SIOCSIFNAME renames a downed lo, keeping its index, and refuses an up, missing, taken, or invalid name and a user"
+        },
+        {
+          "id": "net-multicast",
+          "title": "SIOCADDMULTI and SIOCDELMULTI keep eth0's link-layer list in /proc/net/dev_mcast, and refuse lo, another family, a missing group, and a user"
+        },
+        {
+          "id": "net-pmtu",
+          "title": "IP_MTU_DISCOVER DO and PROBE refuse a datagram over the MTU, reported with it, DONT and WANT send it as RFC 791 fragments, and IP_MTU reads the path MTU"
+        },
+        {
+          "id": "net-packet",
+          "title": "A root-only AF_PACKET socket exchanges ARP with the gateway, reports sockaddr_ll addresses, and refuses what packet(7) does not do"
+        },
+        {
+          "id": "net-tunnel",
+          "title": "The tunnel requests are a stub: no tunnel exists (ENODEV), adding one is EOPNOTSUPP, and a user's add is EPERM"
+        },
+        {
           "id": "mount-flags",
           "title": "nosuid, nodev, noexec, and read-only mounts each refuse what mount(2) says and nothing else, and only root mounts"
         },

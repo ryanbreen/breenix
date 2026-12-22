@@ -332,6 +332,7 @@ dependencies = [
  "cfdisk",
  "chage",
  "chattr",
+ "chcon",
  "chfn",
  "chgpasswd",
  "chgrp",
@@ -440,6 +441,7 @@ dependencies = [
  "getent",
  "getfattr",
  "getopt",
+ "getsubids",
  "gettext",
  "getty",
  "gpasswd",
@@ -546,6 +548,7 @@ dependencies = [
  "mklost-found",
  "mknod",
  "mkpasswd",
+ "mkswap",
  "mktemp",
  "more",
  "mount",
@@ -609,6 +612,7 @@ dependencies = [
  "rdate",
  "readelf",
  "readlink",
+ "readprofile",
  "realpath",
  "reboot",
  "red",
@@ -625,6 +629,7 @@ dependencies = [
  "rnano",
  "route",
  "run-parts",
+ "runcon",
  "runlevel",
  "runuser",
  "sa",
@@ -679,6 +684,7 @@ dependencies = [
  "sudo",
  "sulogin",
  "sum",
+ "swaplabel",
  "switch_root",
  "sync",
  "sysctl",
@@ -1282,6 +1288,10 @@ dependencies = [
  "bu-accounts",
  "bu-walk",
 ]
+
+[[package]]
+name = "bu-swap"
+version = "0.1.0"
 
 [[package]]
 name = "bu-sys"
@@ -1950,6 +1960,17 @@ dependencies = [
  "bu-diag",
  "bu-sys",
  "lsattr",
+]
+
+[[package]]
+name = "chcon"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-quote",
+ "bu-sys",
+ "bu-xattr",
 ]
 
 [[package]]
@@ -3014,6 +3035,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "getsubids"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-sys",
+]
+
+[[package]]
 name = "gettext"
 version = "0.1.1"
 dependencies = [
@@ -4028,6 +4057,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "mkswap"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-intarg",
+ "bu-opt",
+ "bu-probe",
+ "bu-swap",
+ "bu-sys",
+ "bu-uuid",
+]
+
+[[package]]
 name = "mktemp"
 version = "0.1.5"
 dependencies = [
@@ -4627,6 +4669,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "readprofile"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-intarg",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
 name = "realpath"
 version = "0.1.5"
 dependencies = [
@@ -4771,6 +4823,15 @@ dependencies = [
  "bu-diag",
  "bu-opt",
  "bu-regex",
+ "bu-sys",
+]
+
+[[package]]
+name = "runcon"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
  "bu-sys",
 ]
 
@@ -5287,6 +5348,17 @@ dependencies = [
  "bu-io",
  "bu-opt",
  "bu-sys",
+]
+
+[[package]]
+name = "swaplabel"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-swap",
+ "bu-sys",
+ "bu-uuid",
 ]
 
 [[package]]
