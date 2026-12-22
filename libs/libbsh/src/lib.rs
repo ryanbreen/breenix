@@ -1927,6 +1927,11 @@ fn should_auto_exec(line: &str) -> bool {
 /// chain that exec() uses, which is essential for commands that produce
 /// large output (like curl).
 fn auto_exec_wrap(line: &str) -> String {
+    // A line in POSIX syntax (`ls | cat`, `make && ./a > log`) runs in
+    // /bin/sh -c, as with bsh -c; the shell reports its own errors.
+    if bsh_words::needs_posix_shell(line.trim().as_bytes()) {
+        return format!(r#"let __ec = run("/bin/sh", "-c", {}); if (__ec >= 128) {{ console.error("[bsh] command failed status=" + __ec); }}"#, bsh_words::js_string(line.trim()));
+    }
     let parts = match bsh_words::words(line) {
         Ok(parts) => parts,
         Err(why) => return format!("throw new Error({});", bsh_words::js_string(why)),
