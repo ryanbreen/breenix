@@ -38,6 +38,11 @@ impl Comparison {
             Ok(base.join(path(&name)))
         };
         let p = local(name, 0)?;
+        let name: &[u8] = if e.kind() == DIR && name.len() > 1 {
+            name.strip_suffix(b"/").unwrap_or(name)
+        } else {
+            name
+        };
         let m = match o.source_metadata(&p) {
             Ok(m) => m,
             Err(err) if err.kind() == io::ErrorKind::NotFound => {
@@ -55,18 +60,12 @@ impl Comparison {
             if !target.is_ok_and(|t| (t.dev(), t.ino()) == (m.dev(), m.ino())) {
                 self.differs = true;
                 let mut out = io::stdout().lock();
-                let line = [name.as_slice(), b": Not linked to ", &e.link].concat();
+                let line = [name, b": Not linked to ", &e.link].concat();
                 out.write_all(&bu_quote::shown(&line, out.is_terminal()))?;
                 out.write_all(b"\n")?;
             }
             return Ok(());
         }
-        // Only difference lines omit the directory marker.
-        let name = if e.kind() == DIR && name.len() > 1 {
-            name.strip_suffix(b"/").unwrap_or(name)
-        } else {
-            name
-        };
         if m.mode() & TYPE != e.kind() {
             return self.difference(name, "File type differs");
         }

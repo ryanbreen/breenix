@@ -6,7 +6,7 @@ use std::{
     os::unix::ffi::{OsStrExt, OsStringExt},
     path::Path,
 };
-fn label(file: &Path) -> std::ffi::OsString {
+fn label(file: &Path, context: bool) -> std::ffi::OsString {
     let m = std::fs::metadata(file).ok();
     let stdin = file == Path::new("-");
     let path = super::header_path(file.as_os_str().as_bytes());
@@ -30,7 +30,12 @@ fn label(file: &Path) -> std::ffi::OsString {
     );
     let zone = bu_time::Zone::load(std::env::var("TZ").ok().as_deref())
         .unwrap_or_else(|_| bu_time::Zone::utc());
-    if let Ok(s) = stamp.and_then(|t| zone.format(t, "%Y-%m-%d %H:%M:%S.%N %z")) {
+    let format = if context {
+        "%a %b %e %T %Y"
+    } else {
+        "%Y-%m-%d %H:%M:%S.%N %z"
+    };
+    if let Ok(s) = stamp.and_then(|t| zone.format(t, format)) {
         file.push(format!("\t{s}"));
     }
     file
@@ -81,8 +86,13 @@ impl Job<'_> {
             .filter(|o| o.name == "label")
             .filter_map(|o| o.value)
             .map(|s| s.as_bytes().to_vec());
-        let x = labels.next().unwrap_or_else(|| label(a).into_vec());
-        let y = labels.next().unwrap_or_else(|| label(b).into_vec());
+        let context = matches!(self.format, Format::Context(_));
+        let x = labels
+            .next()
+            .unwrap_or_else(|| label(a, context).into_vec());
+        let y = labels
+            .next()
+            .unwrap_or_else(|| label(b, context).into_vec());
         if labels.next().is_some() {
             return Err("too many file labels".into());
         }
@@ -463,5 +473,5 @@ fn expand(
 #[test]
 fn header_name_bytes() {
     let path = Path::new(std::ffi::OsStr::from_bytes(b"a\xff"));
-    assert!(label(path).as_bytes().starts_with(b"a\xff\t"));
+    assert!(label(path, false).as_bytes().starts_with(b"a\xff\t"));
 }

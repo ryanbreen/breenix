@@ -192,7 +192,12 @@ fn percentage_budget() {
 }
 
 fn budget(s: &str) -> io::Result<usize> {
-    let bad = || io::Error::other(format!("invalid --buffer-size argument ‘{s}’"));
+    let bad = || {
+        io::Error::other(format!(
+            "invalid --buffer-size argument {}",
+            bu_quote::locale(s)
+        ))
+    };
     if let Some(percent) = s.strip_suffix('%') {
         #[cfg(any(target_os = "macos", target_os = "linux", target_os = "freebsd"))]
         let bytes = bu_sys::configuration::physical_memory()?;
@@ -260,26 +265,32 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
     for o in p.options {
         let s = o.value.and_then(OsStr::to_str).unwrap_or("");
         let s = if matches!(o.name, "sort" | "check") && o.value.is_some() {
-            let (choices, help): (&[&str], _) = if o.name == "check" {
-                (
-                    &["quiet", "silent", "diagnose-first"],
-                    "  - ‘quiet’, ‘silent’\n  - ‘diagnose-first’",
-                )
+            let choices: &[&str] = if o.name == "check" {
+                &["quiet", "silent", "diagnose-first"]
             } else {
-                (&["general-numeric","human-numeric","month","numeric","random","version"],"  - ‘general-numeric’\n  - ‘human-numeric’\n  - ‘month’\n  - ‘numeric’\n  - ‘random’\n  - ‘version’")
+                &[
+                    "general-numeric",
+                    "human-numeric",
+                    "month",
+                    "numeric",
+                    "random",
+                    "version",
+                ]
             };
             let mut found = choices.iter().filter(|word| word.starts_with(s));
             match (found.next(), found.next()) {
                 (Some(word), None) => *word,
                 _ => {
-                    Diagnostics("sort").usage(
-                        format!(
-                            "invalid argument ‘{}’ for ‘--{}’\nValid arguments are:\n{help}",
-                            bu_diag::option_value(o.value.unwrap()),
-                            o.name
-                        ),
-                        1,
+                    let mut message = format!(
+                        "invalid argument {} for {}\nValid arguments are:",
+                        bu_quote::locale(o.value.unwrap()),
+                        bu_quote::locale(format!("--{}", o.name))
                     );
+                    for &word in choices {
+                        message.push_str(if word == "silent" { ", " } else { "\n  - " });
+                        message.push_str(&bu_quote::locale(word));
+                    }
+                    Diagnostics("sort").usage(message, 1);
                     return Ok(1);
                 }
             }
@@ -287,10 +298,13 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
             s
         };
         let number = || {
-            s.parse::<usize>()
-                .ok()
-                .filter(|&n| n > 0)
-                .ok_or_else(|| io::Error::other(format!("invalid --{} argument ‘{s}’", o.name)))
+            s.parse::<usize>().ok().filter(|&n| n > 0).ok_or_else(|| {
+                io::Error::other(format!(
+                    "invalid --{} argument {}",
+                    o.name,
+                    bu_quote::locale(s)
+                ))
+            })
         };
         match o.name {
             "stable" => order.stable = true,
@@ -301,7 +315,12 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
                 let sep = match o.value.unwrap().as_encoded_bytes() {
                     b"\\0" => 0,
                     [c] => *c,
-                    _ => return Err(io::Error::other(format!("multi-character tab ‘{s}’"))),
+                    _ => {
+                        return Err(io::Error::other(format!(
+                            "multi-character tab {}",
+                            bu_quote::locale(s)
+                        )))
+                    }
                 };
                 if order.sep.replace(sep).is_some_and(|old| old != sep) {
                     return Err(io::Error::other("incompatible tabs"));
@@ -338,7 +357,10 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
             "batch-size" => {
                 store.fan = number()?.min(32);
                 if store.fan < 2 {
-                    return Err(io::Error::other("minimum --batch-size argument is ‘2’"));
+                    return Err(io::Error::other(format!(
+                        "minimum --batch-size argument is {}",
+                        bu_quote::locale("2")
+                    )));
                 }
             }
             "compress-program" => store.compressor = o.value.map(OsString::from),
@@ -351,7 +373,12 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
                 "month" => 'M',
                 "version" => 'V',
                 "random" => 'R',
-                _ => return Err(io::Error::other("invalid argument for ‘--sort’")),
+                _ => {
+                    return Err(io::Error::other(format!(
+                        "invalid argument for {}",
+                        bu_quote::locale("--sort")
+                    )))
+                }
             })?,
             name => order.flags.set(match name {
                 "ignore-leading-blanks" => 'b',

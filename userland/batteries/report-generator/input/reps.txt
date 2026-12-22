@@ -1,0 +1,10 @@
+r01 Ames north
+r02 Bell south
+r03 Cole east
+r04 Diaz west
+r05 Ekko north
+r06 Ford south
+r07 Gray east
+r08 Hale west
+r09 Ives north
+r10 Jude west

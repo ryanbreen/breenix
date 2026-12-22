@@ -445,6 +445,7 @@ impl Engine {
             // Unlinking a distinct hard link leaves the source name intact.
             // Never apply this exception to a followed symlink or a path alias.
             let split_link = (opts.remove_destination
+                || (moving && !matches!(opts.backup, Backup::None))
                 || matches!(opts.operation, Operation::Install { .. }))
                 && source.is_file()
                 && source.nlink() > 1

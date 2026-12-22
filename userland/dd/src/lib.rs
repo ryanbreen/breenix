@@ -19,7 +19,8 @@ Transfer blocks between files or standard streams.
   bs=N ibs=N obs=N    Set both block sizes or each separately (default 512)
   skip=N seek=N       Advance by input or output blocks
   count=N             Limit input blocks (append B for bytes)
-  conv=LIST           sync, swab, lcase, ucase, notrunc, fsync, fdatasync,
+  cbs=N               Record width for conv=block or conv=unblock
+  conv=LIST           block, unblock, sync, swab, lcase, ucase, notrunc, fsync, fdatasync,
                       excl, nocreat, noerror or sparse
   iflag=LIST          fullblock, count_bytes, skip_bytes, nonblock, nofollow
   oflag=LIST          sync, dsync, append, seek_bytes, nonblock, nofollow
@@ -41,6 +42,9 @@ struct Job {
     skip_bytes: bool,
     seek_bytes: bool,
     count_bytes: bool,
+    cbs: usize,
+    block: bool,
+    unblock: bool,
     pad: bool,
     swab: bool,
     upper: bool,
@@ -142,9 +146,7 @@ impl Job {
                     .ok_or_else(invalid)
             };
             match key {
-                "cbs" => {
-                    size()?;
-                }
+                "cbs" => j.cbs = size()?,
                 "bs" => j.bs = Some(size()?),
                 "ibs" => j.ibs = size()?,
                 "obs" => j.obs = size()?,
@@ -180,6 +182,8 @@ impl Job {
                                     bu_sys::OpenFlags::NONBLOCK
                                 } as i32;
                             }
+                            ("conv", "block") => j.block = true,
+                            ("conv", "unblock") => j.unblock = true,
                             ("conv", "sync") => j.pad = true,
                             ("conv", "swab") => j.swab = true,
                             ("conv", "ucase") => j.upper = true,
@@ -213,6 +217,13 @@ impl Job {
         }
         if j.upper && j.lower {
             return Err("cannot combine lcase and ucase".into());
+        }
+        if j.block && j.unblock {
+            return Err("cannot combine block and unblock".into());
+        }
+        if j.cbs == 0 {
+            j.block = false;
+            j.unblock = false;
         }
         if j.excl && j.nocreat {
             return Err("cannot combine excl and nocreat".into());
@@ -254,6 +265,7 @@ impl Records {
 
 #[derive(Default)]
 struct Stats {
+    truncated: u64,
     input: Records,
     output: Records,
     bytes: u64,
@@ -312,6 +324,9 @@ struct Sink<'a> {
     pending: Vec<u8>,
     stats: Stats,
     hole: bool,
+    // Record boundaries are independent of input and output block sizes.
+    column: usize,
+    spaces: usize,
 }
 impl Sink<'_> {
     fn flush_block(&mut self) -> io::Result<()> {
@@ -348,6 +363,53 @@ impl Sink<'_> {
             if self.pending.len() == self.job.obs {
                 self.flush_block()?
             }
+        }
+        Ok(())
+    }
+
+    fn blanks(&mut self, mut count: usize) -> io::Result<()> {
+        while count != 0 {
+            let n = count.min(512);
+            self.push(&[b' '; 512][..n])?;
+            count -= n;
+        }
+        Ok(())
+    }
+
+    fn convert(&mut self, bytes: &[u8]) -> io::Result<()> {
+        let width = self.job.cbs;
+        if self.job.block {
+            for &byte in bytes {
+                if byte == b'\n' {
+                    self.blanks(width.saturating_sub(self.column))?;
+                    self.column = 0;
+                } else if self.column < width {
+                    self.push(&[byte])?;
+                    self.column += 1;
+                } else if self.column == width {
+                    self.stats.truncated += 1;
+                    self.column = self.column.saturating_add(1);
+                }
+            }
+        } else if self.job.unblock {
+            for &byte in bytes {
+                // Delay only spaces that might end the record.
+                if byte == b' ' {
+                    self.spaces += 1;
+                } else {
+                    self.blanks(self.spaces)?;
+                    self.spaces = 0;
+                    self.push(&[byte])?;
+                }
+                self.column += 1;
+                if self.column == width {
+                    self.push(b"\n")?;
+                    self.column = 0;
+                    self.spaces = 0;
+                }
+            }
+        } else {
+            self.push(bytes)?;
         }
         Ok(())
     }
@@ -407,7 +469,7 @@ impl Sink<'_> {
                 1
             };
             if j.pad {
-                buf[n..].fill(0);
+                buf[n..].fill(if j.block || j.unblock { b' ' } else { 0 });
                 n = j.ibs
             }
             let mut bytes = &mut buf[..n];
@@ -419,7 +481,7 @@ impl Sink<'_> {
             if j.swab {
                 // The pairing continues across odd-sized input records.
                 if let Some(b) = odd.take() {
-                    self.push(&[bytes[0], b])?;
+                    self.convert(&[bytes[0], b])?;
                     bytes = &mut bytes[1..]
                 }
                 if bytes.len() % 2 == 1 {
@@ -431,8 +493,8 @@ impl Sink<'_> {
                     pair.swap(0, 1)
                 }
             }
-            self.push(bytes)?;
-            if j.bs.is_some() && !j.swab && !j.upper && !j.lower {
+            self.convert(bytes)?;
+            if j.bs.is_some() && !j.block && !j.unblock && !j.swab && !j.upper && !j.lower {
                 self.flush_block()?
             }
             let elapsed = start.elapsed().as_secs();
@@ -445,7 +507,14 @@ impl Sink<'_> {
             eprintln!()
         }
         if let Some(b) = odd {
-            self.push(&[b])?
+            self.convert(&[b])?
+        }
+        if self.column != 0 {
+            if j.block {
+                self.blanks(j.cbs.saturating_sub(self.column))?;
+            } else {
+                self.push(b"\n")?;
+            }
         }
         self.flush_block()?;
         {
@@ -554,6 +623,8 @@ fn run(j: Job) -> Result<(), String> {
         pending,
         stats: Stats::default(),
         hole: false,
+        column: 0,
+        spaces: 0,
     };
     let start = Instant::now();
     let result = sink.copy(&mut input, &mut buf, start);
@@ -577,6 +648,14 @@ fn run(j: Job) -> Result<(), String> {
             "{}+{} records in\n{}+{} records out",
             s.input.whole, s.input.partial, s.output.whole, s.output.partial
         ));
+        if s.truncated != 0 {
+            let noun = if s.truncated == 1 {
+                "record"
+            } else {
+                "records"
+            };
+            lines.push(format!("{} truncated {noun}", s.truncated));
+        }
         if j.status != "noxfer" {
             lines.push(s.transfer(start))
         }

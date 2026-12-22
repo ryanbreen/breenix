@@ -5,6 +5,7 @@ mod format;
 mod parse;
 mod zone;
 pub use format::TimeStyle;
+pub use parse::CalendarInput;
 pub use zone::Zone;
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]

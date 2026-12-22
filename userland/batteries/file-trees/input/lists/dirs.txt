@@ -1,0 +1,3 @@
+out/a
+out/b
+out/c/d

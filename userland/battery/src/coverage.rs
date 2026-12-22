@@ -5,13 +5,24 @@
 //! option is matched whole or by a unique prefix, a word such as `-type=MX`
 //! or `-nv` is tried whole, and anything else starting with one dash is a
 //! cluster of short options, ending at the first one that takes an argument.
-use crate::script::Script;
+//! An option whose required argument is not attached takes the next word as
+//! that argument, before the word after it is read. A word such as `-2` that
+//! names no option is a negative number (`seq 10 -2 1`), not an option.
+use crate::script::{option_word, Script};
 use std::collections::{BTreeMap, BTreeSet};
 
+#[derive(Clone, Copy, PartialEq)]
+enum Argument {
+    None,
+    Required,
+    Optional,
+}
+
 /// One inventory row: the names it covers, its option groups (each a list of
-/// spellings), and the spellings in its daily column.
+/// spellings, with the argument each spelling takes), and the spellings in
+/// its daily column.
 struct Row {
-    groups: Vec<(Vec<String>, bool)>,
+    groups: Vec<Vec<(String, Argument)>>,
     daily: BTreeSet<String>,
 }
 
@@ -29,12 +40,16 @@ fn parse_inventory(text: &str) -> BTreeMap<String, Row> {
             .split(' ')
             .filter(|g| !g.is_empty())
             .map(|g| {
-                let argument = g.ends_with(':') || g.ends_with('?');
-                let spellings = g
-                    .split(',')
-                    .map(|s| s.trim_end_matches([':', '?']).to_owned())
-                    .collect();
-                (spellings, argument)
+                g.split(',')
+                    .map(|s| {
+                        let argument = match s.as_bytes().last() {
+                            Some(b':') => Argument::Required,
+                            Some(b'?') => Argument::Optional,
+                            _ => Argument::None,
+                        };
+                        (s.trim_end_matches([':', '?']).to_owned(), argument)
+                    })
+                    .collect()
             })
             .collect::<Vec<_>>();
         let daily = daily.split(' ').filter(|d| !d.is_empty()).map(str::to_owned).collect::<BTreeSet<_>>();
@@ -52,49 +67,68 @@ fn parse_inventory(text: &str) -> BTreeMap<String, Row> {
 }
 
 impl Row {
-    fn find(&self, spelling: &str) -> Option<usize> {
-        self.groups.iter().position(|(s, _)| s.iter().any(|x| x == spelling))
+    /// The group with SPELLING, and the argument that spelling takes.
+    fn find(&self, spelling: &str) -> Option<(usize, Argument)> {
+        self.groups.iter().enumerate().find_map(|(i, g)| g.iter().find(|(s, _)| s == spelling).map(|&(_, a)| (i, a)))
     }
 
-    /// The groups a word selects; an unmatched part comes back as `?PART`.
-    fn groups_of(&self, word: &str) -> Vec<Result<usize, String>> {
+    /// The groups a word selects (an unmatched part comes back as `?PART`),
+    /// and whether the next word is the last option's argument.
+    fn groups_of(&self, word: &str) -> (Vec<Result<usize, String>>, bool) {
         let key = word.split_once('=').map_or(word, |(k, _)| k);
-        if let Some(index) = self.find(key) {
-            return vec![Ok(index)];
+        // The next word is the argument of an option that requires one, unless
+        // the word gave it after `=`; dig's +FLAG=VALUE never takes the next.
+        let next = |argument| argument == Argument::Required && key.len() == word.len() && !key.starts_with('+');
+        if let Some((index, argument)) = self.find(key) {
+            return (vec![Ok(index)], next(argument));
         }
         // dig's +noFLAG clears +FLAG.
         if let Some(flag) = key.strip_prefix("+no") {
-            return vec![self.find(&format!("+{flag}")).ok_or(key.to_owned())];
+            return (vec![self.find(&format!("+{flag}")).map(|(i, _)| i).ok_or(key.to_owned())], false);
         }
+        let digits = key.len() > 1 && key.starts_with('-') && key.as_bytes()[1].is_ascii_digit();
         // head -5, pr -2: the inventory's @-NUM group.
-        if key.len() > 1 && key.starts_with('-') && key[1..].bytes().all(|b| b.is_ascii_digit()) {
-            if let Some(index) = self.find("@-NUM") {
-                return vec![Ok(index)];
+        if digits && key[1..].bytes().all(|b| b.is_ascii_digit()) {
+            if let Some((index, _)) = self.find("@-NUM") {
+                return (vec![Ok(index)], false);
             }
+        }
+        // seq 10 -2 1: a negative number where no option starts with the digit.
+        if digits
+            && key[1..].bytes().all(|b| b.is_ascii_digit() || b == b'.')
+            && self.find(&key[..2]).is_none()
+        {
+            return (Vec::new(), false);
         }
         // A single-dash word with a value (-port=53) is one option, not a cluster.
         if key.len() != word.len() && !key.starts_with("--") {
-            return vec![Err(key.to_owned())];
+            return (vec![Err(key.to_owned())], false);
         }
         if key.starts_with("--") {
-            let matches: Vec<usize> = (0..self.groups.len())
-                .filter(|&i| self.groups[i].0.iter().any(|s| s.starts_with("--") && s.starts_with(key)))
+            let matches: Vec<(usize, Argument)> = self
+                .groups
+                .iter()
+                .enumerate()
+                .filter_map(|(i, g)| g.iter().find(|(s, _)| s.starts_with("--") && s.starts_with(key)).map(|&(_, a)| (i, a)))
                 .collect();
-            return vec![match matches.as_slice() {
-                [one] => Ok(*one),
-                _ => Err(key.to_owned()),
-            }];
+            return match matches.as_slice() {
+                [(index, argument)] => (vec![Ok(*index)], next(*argument)),
+                _ => (vec![Err(key.to_owned())], false),
+            };
         }
         if !key.starts_with('-') {
-            return vec![Err(key.to_owned())];
+            return (vec![Err(key.to_owned())], false);
         }
         let mut out = Vec::new();
-        for c in word[1..].chars() {
+        for (at, c) in word.char_indices().skip(1) {
             match self.find(&format!("-{c}")) {
-                Some(index) => {
+                Some((index, argument)) => {
                     out.push(Ok(index));
-                    if self.groups[index].1 {
-                        break;
+                    if argument != Argument::None {
+                        // The rest of the word is the argument; with none left,
+                        // a required argument is the next word.
+                        let last = at + c.len_utf8() == word.len();
+                        return (out, last && argument == Argument::Required);
                     }
                 }
                 None => {
@@ -103,7 +137,7 @@ impl Row {
                 }
             }
         }
-        out
+        (out, false)
     }
 }
 
@@ -118,29 +152,38 @@ pub fn table(inventory: &str, batteries: &[Script]) -> Result<String, String> {
             for (name, words) in script.step_commands(step).map_err(|e| format!("{}: line {number}: {e}", script.name))? {
                 let entry = seen.entry(name.clone()).or_default();
                 entry.entry("-".into()).or_default().insert(script.name.clone());
+                let option = |word: &String| option_word(&name, word.as_bytes()).ok().flatten();
                 let Some(row) = rows.get(&name) else {
-                    for word in words {
+                    for word in words.iter().filter_map(option) {
                         entry.entry(format!("?{word}")).or_default().insert(script.name.clone());
                     }
                     continue;
                 };
+                let daily_group = |g: &Vec<(String, Argument)>| g.iter().any(|(s, _)| row.daily.contains(s));
                 let total = totals.entry(name.clone()).or_insert_with(|| {
-                    let daily = row.groups.iter().filter(|(s, _)| s.iter().any(|x| row.daily.contains(x))).count();
-                    (BTreeSet::new(), 0, row.groups.len(), daily)
+                    (BTreeSet::new(), 0, row.groups.len(), row.groups.iter().filter(|g| daily_group(g)).count())
                 });
-                for word in words {
-                    for group in row.groups_of(&word) {
+                let mut words = words.iter();
+                while let Some(word) = words.next() {
+                    if option(word).is_none() {
+                        continue;
+                    }
+                    let (groups, argument) = row.groups_of(word);
+                    for group in groups {
                         let label = match group {
                             Ok(index) => {
                                 total.0.insert(index);
-                                row.groups[index].0[0].clone()
+                                row.groups[index][0].0.clone()
                             }
                             Err(part) => format!("?{part}"),
                         };
                         entry.entry(label).or_default().insert(script.name.clone());
                     }
+                    if argument {
+                        words.next();
+                    }
                 }
-                total.1 = total.0.iter().filter(|&&i| row.groups[i].0.iter().any(|x| row.daily.contains(x))).count();
+                total.1 = total.0.iter().filter(|&&i| daily_group(&row.groups[i])).count();
             }
         }
     }
@@ -231,5 +274,56 @@ mod tests {
         assert!(table.contains("#total\tcurl\tfull 3/4\tdaily 2/2\n"), "{table}");
         assert!(table.contains("#total\thead\tfull 1/2\tdaily 0/1\n"), "{table}");
         assert!(table.ends_with("#total\tall 5 commands\tfull 11/13\tdaily 6/7\n"), "{table}");
+    }
+
+    /// An option's argument is never read as an option, and a negative
+    /// number is an operand unless an option starts with its digit.
+    #[test]
+    fn arguments_are_not_options() {
+        const INVENTORY: &str = "head\t-n\t-c:,--bytes: -n:,--lines: -v @-NUM\n\
+            seq\t-s\t-s:,--separator: -w\n\
+            comm\t-1\t-1 -2 -3\n\
+            xargs\t-n\t-e?,-E: -n: -r\n\
+            find\t-name\t-name: -perm: -print\n";
+        let a = script(
+            "a",
+            &[
+                "head -c -200 x",
+                "head --lines -3 x",
+                "head --bytes=-4 -v x",
+                "head -n-1 -v x",
+                "seq 10 -2 1",
+                "seq -s -1 3",
+                "comm -12 x y",
+                "xargs -E -n -r < x",
+                "xargs -e-r -n 1 < x",
+                "find . -perm -u+x -name -print -print",
+            ],
+        );
+        let table = table(INVENTORY, &[a]).unwrap();
+        let rows: Vec<&str> = table.lines().filter(|l| !l.starts_with('#')).skip(1).collect();
+        assert_eq!(
+            rows,
+            [
+                "comm\t-\ta",
+                "comm\t-1\ta",
+                "comm\t-2\ta",
+                "echo\t-\ta",
+                "find\t-\ta",
+                "find\t-name\ta",
+                "find\t-perm\ta",
+                "find\t-print\ta",
+                "head\t-\ta",
+                "head\t-c\ta",
+                "head\t-n\ta",
+                "head\t-v\ta",
+                "seq\t-\ta",
+                "seq\t-s\ta",
+                "xargs\t-\ta",
+                "xargs\t-e\ta",
+                "xargs\t-n\ta",
+                "xargs\t-r\ta",
+            ]
+        );
     }
 }
