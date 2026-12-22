@@ -20,8 +20,9 @@
 //!   32-bit match register compared with the 32-bit seconds counter.
 //!
 //! Breenix's choices, documented in docs/devices/watchdog-and-rtc.md:
-//! - The PC RTC keeps only a time of day, so an enabled alarm must lie within
-//!   the next 24 hours there; an alarm it cannot hold is EINVAL (ioctl(2)).
+//! - The PC RTC keeps only a time of day, so an enabled alarm must lie less
+//!   than 24 hours ahead there; an alarm it cannot hold is EINVAL (ioctl(2)).
+//! - Dates run from 1970 to 2105: the PL031's 32-bit count ends in 2106.
 //! - An enabled alarm must lie in the future on both kinds of clock.
 
 /// rtc(4) requests, encoded as ioctl(2) gives: no argument, write, read.
@@ -86,7 +87,7 @@ pub fn clock(tm: &Tm) -> Option<u32> {
 pub fn calendar(tm: &Tm) -> Option<u64> {
     let of_day = clock(tm)?;
     let (day, month, year) = (tm[3], tm[4], tm[5]);
-    if !(0..12).contains(&month) || year < 70 {
+    if !(0..12).contains(&month) || !(70..=205).contains(&year) {
         return None;
     }
     let (month, year) = (month as u64, year as u64 + 1900);
@@ -138,10 +139,11 @@ pub fn next_after(now: u64, of_day: u32) -> u64 {
 }
 
 /// Whether a clock of `kind` can hold an alarm at `at`, given the clock reads
-/// `now`: an enabled alarm must lie ahead, and within a day on a time-of-day
-/// alarm; a counter holds only 32 bits.
+/// `now`: an enabled alarm must lie ahead, and less than a day ahead on a
+/// time-of-day alarm, whose match a day ahead is also today's; a counter
+/// holds only 32 bits.
 pub fn accept(kind: Kind, now: u64, at: u64, enabled: bool) -> Result<(), i32> {
-    if enabled && (at <= now || (kind == Kind::Daily && at > now + DAY)) {
+    if enabled && (at <= now || (kind == Kind::Daily && at >= now + DAY)) {
         return Err(EINVAL);
     }
     if kind == Kind::Counter && at > u64::from(u32::MAX) {
@@ -206,10 +208,11 @@ pub fn daily_bytes(fields: [i32; 3], status_b: u8) -> [u8; 3] {
 
 /// struct rtc_time for the PC RTC's alarm bytes [seconds, minutes, hours]:
 /// the next time at or after `now` that matches them. A don't-care field
-/// reads -1, and then so does the date, which the bytes no longer fix.
-pub fn daily_tm(raw: [u8; 3], status_b: u8, now: u64) -> Tm {
+/// reads -1, and then so does the date, which the bytes no longer fix; so
+/// does the date when a day-of-month qualifier (`qualified`) restricts it.
+pub fn daily_tm(raw: [u8; 3], status_b: u8, qualified: bool, now: u64) -> Tm {
     let wild = |byte: u8| byte & DONT_CARE == DONT_CARE;
-    if raw.iter().any(|&byte| wild(byte)) {
+    if qualified || raw.iter().any(|&byte| wild(byte)) {
         let field = |i: usize, value: u8| if wild(raw[i]) { -1 } else { i32::from(value) };
         return [
             field(0, decode(raw[0], status_b)), field(1, decode(raw[1], status_b)),

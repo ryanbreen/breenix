@@ -448,23 +448,24 @@ pub fn write_rtc_time(dt: DateTime) -> Result<(), &'static str> {
 // The RTC alarm (need K62); `rtc_alarm` holds the decisions. Breenix takes no
 // RTC interrupt: the I/O APIC input stays masked on x86 and Breenix enables no GIC
 // input for the PL031, so an alarm only sets its flag (reported as pending).
-// Breenix does not set the ACPI RTC wake enable, so an alarm cannot power on
-// a machine that is off. claim-lint:ok: kernel/src/arch_impl/x86_64/ioapic.rs
-// init masks each pin; no kernel source names PM1 enable or the PL031 SPI.
+// Breenix does not set the ACPI RTC wake enable and does not change what the
+// firmware left there. claim-lint:ok: kernel/src/arch_impl/x86_64/ioapic.rs init
+// masks each pin; no kernel source names PM1 enable or the PL031 SPI.
 // ---------------------------------------------------------------------------
 
 /// The alarm as the hardware holds it.
 pub struct Alarm {
     /// Whether the alarm interrupt is enabled.
     pub enabled: bool,
-    /// Whether an enabled alarm has matched since it was last read.
+    /// Whether an enabled alarm has matched since it was last set.
     pub pending: bool,
     pub at: AlarmAt,
 }
 
 pub enum AlarmAt {
-    /// The PC RTC's [seconds, minutes, hours] alarm bytes and register B.
-    Daily { raw: [u8; 3], status_b: u8 },
+    /// The PC RTC's [seconds, minutes, hours] alarm bytes, register B, and
+    /// whether a day-of-month qualifier restricts the match.
+    Daily { raw: [u8; 3], status_b: u8, qualified: bool },
     /// The PL031's match register.
     Counter(u32),
 }
@@ -476,18 +477,34 @@ pub enum AlarmTime {
     Counter(u32),
 }
 
-/// MC146818A: the alarm bytes, register B's alarm interrupt enable, and
-/// register C's alarm flag (reading register C clears its flags).
+/// MC146818A: the alarm bytes, register A's update-in-progress flag,
+/// register B's alarm interrupt enable, and register C's alarm flag (reading
+/// register C clears its flags). Intel's RTCs add a day-of-month alarm in
+/// register D's low six bits, 0 meaning any day (Intel 300641-004US, RTC
+/// register D); on an RTC without it those bits read 0.
 #[cfg(target_arch = "x86_64")]
 const ALARM_REGISTERS: [u8; 3] = [0x01, 0x03, 0x05];
+#[cfg(target_arch = "x86_64")]
+const STATUS_A: u8 = 0x0a;
 #[cfg(target_arch = "x86_64")]
 const STATUS_B: u8 = 0x0b;
 #[cfg(target_arch = "x86_64")]
 const STATUS_C: u8 = 0x0c;
 #[cfg(target_arch = "x86_64")]
+const STATUS_D: u8 = 0x0d;
+#[cfg(target_arch = "x86_64")]
+const UIP: u8 = 0x80;
+#[cfg(target_arch = "x86_64")]
 const AIE: u8 = 0x20;
 #[cfg(target_arch = "x86_64")]
 const AF: u8 = 0x20;
+#[cfg(target_arch = "x86_64")]
+const DATE_ALARM: u8 = 0x3f;
+
+/// An alarm match seen in register C, kept until the alarm is next set:
+/// reading register C clears the hardware's flag.
+#[cfg(target_arch = "x86_64")]
+static MATCHED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 /// What this machine's RTC alarm can hold, if it has one Breenix drives.
 #[cfg(target_arch = "x86_64")]
@@ -496,63 +513,92 @@ pub fn alarm_kind() -> Option<super::rtc_alarm::Kind> {
 }
 
 /// Run `f` with the CMOS index/data pair, interrupts masked and the CMOS
-/// lock held, keeping the index register's NMI-disable bit.
+/// lock held. Port 0x70 is written as the calendar reads write it, with the
+/// NMI-disable bit clear; this function does not read it.
 #[cfg(target_arch = "x86_64")]
 fn with_cmos<R>(f: impl FnOnce(&mut dyn FnMut(u8, Option<u8>) -> u8) -> R) -> R {
     crate::arch_without_interrupts(|| {
         let _cache = CMOS_LOCK.lock();
         let mut index: Port<u8> = Port::new(RTC_ADDR_PORT);
         let mut data: Port<u8> = Port::new(RTC_DATA_PORT);
-        let saved = unsafe { index.read() };
-        let result = f(&mut |register, value| unsafe {
-            index.write((saved & 0x80) | register);
+        f(&mut |register, value| unsafe {
+            index.write(register);
             match value {
                 Some(value) => { data.write(value); value }
                 None => data.read(),
             }
-        });
-        unsafe { index.write(saved) };
-        result
+        })
     })
 }
 
+/// Wait for register A's update-in-progress flag to clear, up to 3 ms (an
+/// update holds it about 2 ms). Once it is clear, 244 us pass before the
+/// next update, in which bytes 0-9 can be read and written.
 #[cfg(target_arch = "x86_64")]
-pub fn read_alarm() -> Result<Alarm, &'static str> {
-    Ok(with_cmos(|cmos| {
-        let raw = ALARM_REGISTERS.map(|register| cmos(register, None));
-        let status_b = cmos(STATUS_B, None);
-        let enabled = status_b & AIE != 0;
-        let pending = enabled && cmos(STATUS_C, None) & AF != 0;
-        Alarm { enabled, pending, at: AlarmAt::Daily { raw, status_b } }
-    }))
+fn update_clear(cmos: &mut dyn FnMut(u8, Option<u8>) -> u8) -> Result<(), &'static str> {
+    let start = super::tsc::read_tsc_serialized();
+    let limit = super::tsc::frequency_hz() / 1000 * 3;
+    while cmos(STATUS_A, None) & UIP != 0 {
+        if super::tsc::read_tsc_serialized().wrapping_sub(start) > limit {
+            return Err("RTC update did not end");
+        }
+    }
+    Ok(())
 }
 
-/// Set the alarm time, then the interrupt enable; an absent argument keeps its setting. The
-/// enable stays off while the bytes change, and turning the alarm on first
-/// clears the flag an earlier match left.
+/// The alarm. `pending` reads register C only when asked: the flag reads
+/// set until the alarm is next set.
+#[cfg(target_arch = "x86_64")]
+pub fn read_alarm(pending: bool) -> Result<Alarm, &'static str> {
+    use core::sync::atomic::Ordering;
+    with_cmos(|cmos| {
+        let status_b = cmos(STATUS_B, None);
+        let enabled = status_b & AIE != 0;
+        if pending && enabled && cmos(STATUS_C, None) & AF != 0 {
+            MATCHED.store(true, Ordering::Relaxed);
+        }
+        let qualified = cmos(STATUS_D, None) & DATE_ALARM != 0;
+        update_clear(cmos)?;
+        let raw = ALARM_REGISTERS.map(|register| cmos(register, None));
+        let pending = enabled && MATCHED.load(Ordering::Relaxed);
+        Ok(Alarm { enabled, pending, at: AlarmAt::Daily { raw, status_b, qualified } })
+    })
+}
+
+/// Set the alarm time, then the interrupt enable; an absent argument keeps
+/// its setting. The enable is turned off first; a new time clears any
+/// day-of-month qualifier, so the alarm matches daily, and is written once an
+/// update has ended. Turning the alarm on clears an earlier match.
 #[cfg(target_arch = "x86_64")]
 pub fn write_alarm(time: Option<AlarmTime>, enable: Option<bool>) -> Result<(), &'static str> {
+    use core::sync::atomic::Ordering;
     let fields = match time {
         Some(AlarmTime::Daily(fields)) => Some(fields),
         Some(AlarmTime::Counter(_)) => return Err("the PC RTC alarm is a time of day"),
         None => None,
     };
     with_cmos(|cmos| {
-        let status = cmos(STATUS_B, None);
-        let was = status & AIE != 0;
-        let enable = enable.unwrap_or(was);
+        let register_b = cmos(STATUS_B, None);
+        let status = register_b & !AIE;
+        let enable = enable.unwrap_or(register_b & AIE != 0);
+        cmos(STATUS_B, Some(status));
         if let Some(fields) = fields {
-            cmos(STATUS_B, Some(status & !AIE));
+            let date = cmos(STATUS_D, None);
+            if date & DATE_ALARM != 0 {
+                cmos(STATUS_D, Some(date & !DATE_ALARM));
+            }
+            update_clear(cmos)?;
             for (register, byte) in ALARM_REGISTERS.into_iter().zip(super::rtc_alarm::daily_bytes(fields, status)) {
                 cmos(register, Some(byte));
             }
         }
-        if enable && (!was || fields.is_some()) {
-            cmos(STATUS_C, None);
+        cmos(STATUS_C, None);
+        MATCHED.store(false, Ordering::Relaxed);
+        if enable {
+            cmos(STATUS_B, Some(status | AIE));
         }
-        cmos(STATUS_B, Some(if enable { status | AIE } else { status & !AIE }));
-    });
-    Ok(())
+        Ok(())
+    })
 }
 
 /// PL031 TRM: the match register, the interrupt mask (bit 0 enables the
@@ -565,6 +611,10 @@ const PL031_IMSC: usize = 0x010;
 const PL031_RIS: usize = 0x014;
 #[cfg(target_arch = "aarch64")]
 const PL031_ICR: usize = 0x01c;
+
+/// Serializes each read or change of the PL031's alarm registers.
+#[cfg(target_arch = "aarch64")]
+static PL031_ALARM: spin::Mutex<()> = spin::Mutex::new(());
 
 #[cfg(target_arch = "aarch64")]
 fn pl031_write(offset: usize, value: u32) {
@@ -580,16 +630,20 @@ pub fn alarm_kind() -> Option<super::rtc_alarm::Kind> {
     crate::platform_config::is_qemu().then_some(super::rtc_alarm::Kind::Counter)
 }
 
+/// The alarm. The raw interrupt status stays set until the alarm is next set,
+/// so `pending` needs no latch here.
 #[cfg(target_arch = "aarch64")]
-pub fn read_alarm() -> Result<Alarm, &'static str> {
+pub fn read_alarm(_pending: bool) -> Result<Alarm, &'static str> {
     if alarm_kind().is_none() { return Err("no RTC alarm"); }
+    let _alarm = PL031_ALARM.lock();
     let enabled = pl031_read(PL031_IMSC) & 1 != 0;
     let pending = enabled && pl031_read(PL031_RIS) & 1 != 0;
     Ok(Alarm { enabled, pending, at: AlarmAt::Counter(pl031_read(PL031_MR)) })
 }
 
-/// Set the match register, then the interrupt mask; an absent argument keeps its setting.
-/// Before a new match or a newly enabled alarm, ICR clears an earlier match.
+/// Set the match register, then the interrupt mask; an absent argument keeps
+/// its setting. The mask is cleared first and the earlier match cleared
+/// before the alarm is enabled again.
 #[cfg(target_arch = "aarch64")]
 pub fn write_alarm(time: Option<AlarmTime>, enable: Option<bool>) -> Result<(), &'static str> {
     if alarm_kind().is_none() { return Err("no RTC alarm"); }
@@ -598,17 +652,13 @@ pub fn write_alarm(time: Option<AlarmTime>, enable: Option<bool>) -> Result<(), 
         Some(AlarmTime::Daily(_)) => return Err("the PL031 alarm is a seconds count"),
         None => None,
     };
-    let was = pl031_read(PL031_IMSC) & 1 != 0;
-    let enable = enable.unwrap_or(was);
-    if was && at.is_some() {
-        pl031_write(PL031_IMSC, 0);
-    }
+    let _alarm = PL031_ALARM.lock();
+    let enable = enable.unwrap_or(pl031_read(PL031_IMSC) & 1 != 0);
+    pl031_write(PL031_IMSC, 0);
     if let Some(at) = at {
         pl031_write(PL031_MR, at);
     }
-    if enable && (!was || at.is_some()) {
-        pl031_write(PL031_ICR, 1);
-    }
+    pl031_write(PL031_ICR, 1);
     pl031_write(PL031_IMSC, u32::from(enable));
     Ok(())
 }

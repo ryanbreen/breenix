@@ -261,7 +261,10 @@ fn console() -> Result<crate::tty::ctty::TtyRef, SyscallResult> {
 
 /// rtc(4)'s alarm requests (need K62); `time::rtc_alarm` holds the rules.
 /// Only root changes the alarm (EPERM, as for RTC_SET_TIME); a clock with no
-/// alarm Breenix drives refuses the six alarm requests with EINVAL.
+/// alarm Breenix drives refuses the six alarm requests with EINVAL. The
+/// argument is copied in before the clock is read, RTC_AIE_ON and RTC_AIE_OFF
+/// do not read the clock at all, and an enabled alarm whose time passed while
+/// it was programmed is turned off again and refused (EINVAL).
 fn rtc_alarm_ioctl(request: u64, arg: u64) -> Result<(), u64> {
     use crate::time::rtc::{self, AlarmAt, AlarmTime};
     use crate::time::rtc_alarm::{self as alarm, Kind, Tm, WkAlrm};
@@ -271,46 +274,57 @@ fn rtc_alarm_ioctl(request: u64, arg: u64) -> Result<(), u64> {
     if !reads && !matches!(super::handlers::sys_geteuid(), SyscallResult::Ok(0)) {
         return Err(super::errno::EPERM as u64);
     }
-    let now = rtc::read_rtc_time().map_err(|_| EIO)?;
-    let written = match request {
-        alarm::RTC_AIE_ON | alarm::RTC_AIE_OFF => rtc::write_alarm(None, Some(request == alarm::RTC_AIE_ON)),
+    let now = || rtc::read_rtc_time().map_err(|_| EIO);
+    match request {
+        alarm::RTC_AIE_ON | alarm::RTC_AIE_OFF => {
+            rtc::write_alarm(None, Some(request == alarm::RTC_AIE_ON)).map_err(|_| EIO)
+        }
         alarm::RTC_ALM_SET => {
             let tm: Tm = super::userptr::copy_from_user(arg as *const Tm)?;
             let time = match kind {
                 Kind::Daily => AlarmTime::Daily(alarm::daily_fields(&tm, true).ok_or(einval)?),
                 Kind::Counter => {
-                    let at = alarm::next_after(now, alarm::clock(&tm).ok_or(einval)?);
+                    let of_day = alarm::clock(&tm).ok_or(einval)?;
+                    let now = now()?;
+                    let at = alarm::next_after(now, of_day);
                     alarm::accept(kind, now, at, false).map_err(|e| e as u64)?;
                     AlarmTime::Counter(at as u32)
                 }
             };
-            rtc::write_alarm(Some(time), None)
+            rtc::write_alarm(Some(time), None).map_err(|_| EIO)
         }
         alarm::RTC_WKALM_SET => {
             let wake: WkAlrm = super::userptr::copy_from_user(arg as *const WkAlrm)?;
             let at = alarm::calendar(&wake.time).ok_or(einval)?;
-            let enabled = wake.enabled != 0;
-            alarm::accept(kind, now, at, enabled).map_err(|e| e as u64)?;
             let time = match kind {
                 Kind::Daily => AlarmTime::Daily(alarm::daily_fields(&wake.time, false).ok_or(einval)?),
                 Kind::Counter => AlarmTime::Counter(at as u32),
             };
-            rtc::write_alarm(Some(time), Some(enabled))
+            let enabled = wake.enabled != 0;
+            alarm::accept(kind, now()?, at, enabled).map_err(|e| e as u64)?;
+            rtc::write_alarm(Some(time), Some(enabled)).map_err(|_| EIO)?;
+            // A match that passed while the alarm was programmed would come a
+            // day late on the PC RTC; the PL031 counter would not match again.
+            if enabled && now().map_or(true, |after| after >= at) {
+                rtc::write_alarm(None, Some(false)).map_err(|_| EIO)?;
+                return Err(einval);
+            }
+            Ok(())
         }
         _ => {
-            let state = rtc::read_alarm().map_err(|_| EIO)?;
+            let now = now()?;
+            let state = rtc::read_alarm(request == alarm::RTC_WKALM_RD).map_err(|_| EIO)?;
             let time = match state.at {
-                AlarmAt::Daily { raw, status_b } => alarm::daily_tm(raw, status_b, now),
+                AlarmAt::Daily { raw, status_b, qualified } => alarm::daily_tm(raw, status_b, qualified, now),
                 AlarmAt::Counter(at) => alarm::tm(u64::from(at)),
             };
             if request == alarm::RTC_ALM_READ {
                 return super::userptr::copy_to_user(arg as *mut Tm, &time);
             }
             let wake = WkAlrm { enabled: u8::from(state.enabled), pending: u8::from(state.pending), pad: [0; 2], time };
-            return super::userptr::copy_to_user(arg as *mut WkAlrm, &wake);
+            super::userptr::copy_to_user(arg as *mut WkAlrm, &wake)
         }
-    };
-    written.map_err(|_| EIO)
+    }
 }
 
 /// rtc(4) on /dev/rtc0: RTC_RD_TIME, root's RTC_SET_TIME, and the alarm requests.

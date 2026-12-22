@@ -131,6 +131,7 @@ fn k62_calendar_round_trips() {
     assert_eq!(tm(0), [0, 0, 0, 1, 0, 70, 4, 0, 0]);
     // The weekday, day of the year, and DST flag are outputs only.
     assert_eq!(calendar(&[58, 59, 23, 29, 1, 124, -1, -1, -1]), Some(stamp));
+    assert_eq!(calendar(&[59, 59, 23, 31, 11, 205, 0, 0, 0]), Some(4_291_747_199));
     for bad in [
         [0, 0, 0, 29, 1, 123, 0, 0, 0], // 2023 is not a leap year
         [0, 0, 0, 31, 3, 124, 0, 0, 0], // April has 30 days
@@ -140,6 +141,8 @@ fn k62_calendar_round_trips() {
         [0, 60, 0, 1, 0, 124, 0, 0, 0],
         [60, 0, 0, 1, 0, 124, 0, 0, 0],
         [0, 0, 0, 1, 0, 69, 0, 0, 0], // before the Unix epoch
+        [0, 0, 0, 1, 0, 206, 0, 0, 0], // after 2105, past both clocks' range
+        [0, 0, 0, 1, 0, i32::MAX, 0, 0, 0],
         [-1, 0, 0, 1, 0, 124, 0, 0, 0],
     ] {
         assert_eq!(calendar(&bad), None, "{bad:?}");
@@ -162,9 +165,9 @@ fn k62_next_time_of_day() {
     assert_eq!(next_from(now, 3600), midnight + 3600);
 }
 
-/// An enabled alarm must lie ahead, within the next day on a time-of-day
-/// alarm and within 32 bits on a seconds counter. A disabled one only
-/// needs a valid date.
+/// An enabled alarm must lie ahead, less than a day ahead on a time-of-day
+/// alarm (a day ahead has today's time of day) and within 32 bits on a
+/// seconds counter. A disabled one only needs a valid date.
 #[test]
 fn k62_which_alarms_the_hardware_can_hold() {
     let now = 1_000_000;
@@ -172,10 +175,11 @@ fn k62_which_alarms_the_hardware_can_hold() {
         assert_eq!(accept(kind, now, now, true), Err(22), "{kind:?}: now is not ahead");
         assert_eq!(accept(kind, now, now - 5, true), Err(22));
         assert_eq!(accept(kind, now, now + 1, true), Ok(()));
-        assert_eq!(accept(kind, now, now + DAY, true), Ok(()));
+        assert_eq!(accept(kind, now, now + DAY - 1, true), Ok(()));
         assert_eq!(accept(kind, now, now - 5, false), Ok(()));
     }
-    assert_eq!(accept(Kind::Daily, now, now + DAY + 1, true), Err(22));
+    assert_eq!(accept(Kind::Daily, now, now + DAY, true), Err(22));
+    assert_eq!(accept(Kind::Counter, now, now + DAY, true), Ok(()));
     assert_eq!(accept(Kind::Counter, now, now + DAY + 1, true), Ok(()));
     assert_eq!(accept(Kind::Daily, now, u64::from(u32::MAX) + 1, false), Ok(()));
     assert_eq!(accept(Kind::Counter, now, u64::from(u32::MAX) + 1, false), Err(22));
@@ -202,17 +206,21 @@ fn k62_cmos_alarm_bytes() {
                 let fields = [second, minute, hour];
                 let raw = daily_bytes(fields, status);
                 let now = 1_709_251_200; // midnight
-                let at = daily_tm(raw, status, now);
+                let at = daily_tm(raw, status, false, now);
                 assert_eq!([at[0], at[1], at[2]], fields, "status {status:#x}");
                 assert_eq!(calendar(&at), Some(now + (hour * 3600 + minute * 60 + second) as u64));
             }
         }
     }
     let now = 1_709_251_200 + 10 * 3600; // 10:00:00
-    let earlier = daily_tm(daily_bytes([0, 0, 9], BINARY_24H), BINARY_24H, now);
+    let earlier = daily_tm(daily_bytes([0, 0, 9], BINARY_24H), BINARY_24H, false, now);
     assert_eq!(calendar(&earlier), Some(now + 23 * 3600), "an earlier time of day is tomorrow");
-    let wild = daily_tm([0xc5, 0x30, 0xff], BCD_24H, now);
+    let wild = daily_tm([0xc5, 0x30, 0xff], BCD_24H, false, now);
     assert_eq!(wild, [-1, 30, -1, -1, -1, -1, -1, -1, 0], "a don't-care field has no date");
+    // A day-of-month qualifier (register D on Intel's RTCs) fixes a date the
+    // bytes do not give, so the date reads -1 and the time of day stays.
+    let qualified = daily_tm(daily_bytes([1, 2, 3], BCD_24H), BCD_24H, true, now);
+    assert_eq!(qualified, [1, 2, 3, -1, -1, -1, -1, -1, 0]);
     assert_eq!(daily_fields(&[5, 4, 3, 0, 0, 0, 0, 0, 0], true), Some([5, 4, 3]));
     assert_eq!(daily_fields(&[-1, -1, -1, 0, 0, 0, 0, 0, 0], true), Some([-1, -1, -1]));
     assert_eq!(daily_fields(&[-1, 4, 3, 0, 0, 0, 0, 0, 0], false), None);
