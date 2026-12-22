@@ -54,7 +54,9 @@ pub enum Button {
     Remove,
 }
 
-pub const BUTTONS: [Button; 5] = [Button::ChangePassword, Button::AddUser, Button::SetPassword, Button::Admin, Button::Remove];
+/// In the order they are drawn, which Tab follows: + and − under the list, then the selected
+/// account's password and account type.
+pub const BUTTONS: [Button; 5] = [Button::AddUser, Button::Remove, Button::ChangePassword, Button::SetPassword, Button::Admin];
 
 impl Button {
     pub fn key(self) -> &'static str {
@@ -147,19 +149,6 @@ impl Users {
             passwd,
             group,
         }
-    }
-
-    /// What each row shows: its full name, or else its login; and once two rows would show the
-    /// same name, the login beside each name that is not already the login (ruling DEV-627).
-    pub fn shown(&self) -> Vec<(&str, Option<&str>)> {
-        fn name(r: &UserRow) -> &str {
-            if r.full_name.is_empty() { &r.login } else { &r.full_name }
-        }
-        let shared = self.rows.iter().enumerate().any(|(i, a)| self.rows[..i].iter().any(|b| name(a) == name(b)));
-        self.rows
-            .iter()
-            .map(|r| (name(r), (shared && name(r) != r.login).then_some(r.login.as_str())))
-            .collect()
     }
 }
 
@@ -254,8 +243,33 @@ pub struct App {
 }
 
 impl App {
+    /// The selection starts on the signed-in account's row when it is listed, so the pane
+    /// opens on the account its password button applies to.
     pub fn new(uid: u32, pane: Pane, about: Loaded<About>, users: Loaded<Users>) -> Self {
-        Self { uid, pane, focus: Focus::Panes, about, users, selected: 0, sheet: None, status: String::new(), reload: false, submit: false }
+        let selected = match &users {
+            Loaded::Ready(users) => users.rows.iter().position(|r| r.uid == uid).unwrap_or(0),
+            Loaded::Failed(_) => 0,
+        };
+        Self { uid, pane, focus: Focus::Panes, about, users, selected, sheet: None, status: String::new(), reload: false, submit: false }
+    }
+
+    /// The password button the selected account's card offers: Change Password for your own
+    /// account, or with no selection; Set Password for another.
+    pub fn password_button(&self) -> Button {
+        match self.selected_row() {
+            Some(row) if row.uid != self.uid => Button::SetPassword,
+            _ => Button::ChangePassword,
+        }
+    }
+
+    /// Whether the pane draws `button` now. The UI tree keeps the five buttons; a button the pane
+    /// does not draw leaves the Tab chain.
+    pub fn shown(&self, button: Button) -> bool {
+        match button {
+            Button::AddUser => true,
+            Button::ChangePassword | Button::SetPassword => self.password_button() == button,
+            Button::Admin | Button::Remove => self.selected_row().is_some(),
+        }
     }
 
     fn users(&self) -> Option<&Users> {
@@ -308,7 +322,7 @@ impl App {
                 Loaded::Failed(_) => chain.push(Focus::Retry),
                 Loaded::Ready(_) => {
                     chain.push(Focus::Users);
-                    chain.extend(BUTTONS.into_iter().filter(|b| self.disabled(*b).is_none()).map(Focus::Button));
+                    chain.extend(BUTTONS.into_iter().filter(|b| self.shown(*b) && self.disabled(*b).is_none()).map(Focus::Button));
                 }
             },
         }

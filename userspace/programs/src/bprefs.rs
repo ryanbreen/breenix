@@ -15,6 +15,8 @@ mod about;
 mod app;
 #[path = "bprefs/helper_client.rs"]
 mod helper_client;
+#[path = "bprefs/layout.rs"]
+mod layout;
 #[path = "bprefs_helper/rules.rs"]
 mod rules;
 #[path = "bprefs/secret_dialog.rs"]
@@ -22,11 +24,14 @@ mod secret_dialog;
 #[path = "bprefs_helper/wire.rs"]
 mod wire;
 
-use app::{App, Button, Focus, Key, Loaded, Pane, Users, BUTTONS, PANES};
+use app::{App, Button, Focus, Key, Loaded, Pane, UserRow, Users, BUTTONS, PANES};
 use breengel::tree::{Flag, Node, Role, Tree};
 use breengel::{CachedFont, Event, Handled, Window};
+use layout::Area;
 use libbui::text::ScaledText;
-use libbui::Theme;
+use libbui::theme::Hue;
+use libbui::widget::group::{self, BadgeKind};
+use libbui::{Rect, Theme};
 use libgfx::bitmap_font;
 use libgfx::color::Color;
 use libgfx::shapes;
@@ -35,10 +40,8 @@ use libgfx::surface::{Rect as Clip, Surface};
 use libgfx::ttf_font;
 use serde_json::{json, Value};
 
-const WIN_W: u32 = 760;
-const WIN_H: u32 = 520;
-const SIDEBAR_W: i32 = 180;
-const VISIBLE_USERS: usize = 7;
+const WIN_W: u32 = layout::WINDOW[0] as u32;
+const WIN_H: u32 = layout::WINDOW[1] as u32;
 /// Keys that only modify others.
 const MODIFIER_KEYS: [u32; 8] = [29, 42, 54, 56, 97, 100, 125, 126];
 
@@ -86,6 +89,14 @@ impl Text {
     fn push(&mut self, text: impl Into<String>, x: i32, y: i32, t: &ScaledText, color: Color, clip: [i32; 4]) {
         self.runs.push((text.into(), x, y, t.size, color, clip));
     }
+    /// `text` in the look's title weight: struck twice a device pixel apart at scale 2 when the
+    /// look's titles are medium, as bwm's window title is.
+    fn push_medium(&mut self, text: &str, x: i32, y: i32, t: &ScaledText, color: Color, clip: [i32; 4]) {
+        self.push(text, x, y, t, color, clip);
+        if Theme::active().text.medium && t.scale >= 2 {
+            self.push(text, x + 1, y, t, color, clip);
+        }
+    }
     fn finish(self, fb: &mut Surface, font: Option<&mut CachedFont>) {
         if let Some(font) = font {
             let runs: Vec<ttf_font::TextRun<'_>> = self
@@ -105,11 +116,14 @@ impl Text {
     }
 }
 
-/// The look's three type sizes at the window's scale, and the window's size in device pixels.
+/// The look's type sizes at the window's scale, and the window's size in device pixels.
 struct Painter {
+    display: ScaledText,
+    title: ScaledText,
     heading: ScaledText,
     body: ScaledText,
     small: ScaledText,
+    caption: ScaledText,
     w: i32,
     h: i32,
 }
@@ -118,18 +132,32 @@ impl Painter {
     fn new(font: Option<&CachedFont>, scale: u32, w: i32, h: i32) -> Self {
         let sizes = Theme::active().text;
         let at = |size| ScaledText::new(font, size, scale);
-        Painter { heading: at(sizes.heading), body: at(sizes.body), small: at(sizes.small), w, h }
+        Painter {
+            display: at(sizes.display),
+            title: at(sizes.title),
+            heading: at(sizes.heading),
+            body: at(sizes.body),
+            small: at(sizes.small),
+            caption: at(sizes.caption),
+            w,
+            h,
+        }
     }
     fn px(&self, n: i32) -> i32 {
         self.body.px(n)
     }
-    fn rect(&self, x: i32, y: i32, w: i32, h: i32) -> [i32; 4] {
-        [self.px(x), self.px(y), self.px(w), self.px(h)]
+    /// A logical area in device pixels.
+    fn area(&self, a: Area) -> [i32; 4] {
+        [self.px(a[0]), self.px(a[1]), self.px(a[2]), self.px(a[3])]
     }
     /// The top of a line of `t` that centres it in a box `h` device pixels tall.
     fn middle(&self, h: i32, t: &ScaledText) -> i32 {
         (h - t.line_h) / 2
     }
+}
+
+fn rect(a: Area) -> Rect {
+    Rect { x: a[0], y: a[1], w: a[2], h: a[3] }
 }
 
 /// The device width of `text` in `t`'s size.
@@ -140,13 +168,29 @@ fn measure(font: &mut Option<CachedFont>, text: &str, t: &ScaledText) -> i32 {
     }
 }
 
-fn fill(fb: &mut Surface, r: [i32; 4], color: Color) {
-    shapes::fill_rect(fb, r[0], r[1], r[2], r[3], color);
+/// The logical width of `text` in `t`'s size, rounded up.
+fn measure_logical(font: &mut Option<CachedFont>, text: &str, t: &ScaledText) -> i32 {
+    let scale = t.scale.max(1) as i32;
+    (measure(font, text, t) + scale - 1) / scale
 }
 
-/// `r` filled with the look's corners.
-fn rounded(fb: &mut Surface, p: &Painter, r: [i32; 4], color: Color) {
-    smooth::rounded_rect(fb, r[0], r[1], r[2], r[3], p.px(Theme::active().radius), color);
+/// `text`, shortened with an ellipsis until it is at most `room` device pixels wide.
+fn fit(font: &mut Option<CachedFont>, text: &str, t: &ScaledText, room: i32) -> String {
+    if measure(font, text, t) <= room {
+        return text.to_string();
+    }
+    let mut chars: Vec<char> = text.chars().collect();
+    while chars.pop().is_some() {
+        let short = format!("{}\u{2026}", chars.iter().collect::<String>().trim_end());
+        if measure(font, &short, t) <= room {
+            return short;
+        }
+    }
+    String::new()
+}
+
+fn fill(fb: &mut Surface, r: [i32; 4], color: Color) {
+    shapes::fill_rect(fb, r[0], r[1], r[2], r[3], color);
 }
 
 /// A control's box: `fill` inside a one-unit hairline of the look's border colour, or of its
@@ -156,6 +200,19 @@ fn control(fb: &mut Surface, p: &Painter, r: [i32; 4], fill: Color, focused: boo
     let (radius, line) = (p.px(theme.radius), p.px(theme.border_width));
     smooth::rounded_rect(fb, r[0], r[1], r[2], r[3], radius, if focused { theme.focus_ring } else { theme.border });
     smooth::rounded_rect(fb, r[0] + line, r[1] + line, r[2] - 2 * line, r[3] - 2 * line, (radius - line).max(0), fill);
+}
+
+/// A selected row's soft fill inside `r`, inset by the spacing scale; with the focus, the
+/// accent's hairline around it.
+fn selection(fb: &mut Surface, p: &Painter, r: Area, focused: bool) {
+    let theme = Theme::active();
+    let xs = theme.space.xs;
+    let inner = p.area([r[0] + xs, r[1] + xs, r[2] - 2 * xs, r[3] - 2 * xs]);
+    if focused {
+        control(fb, p, inner, theme.selected_soft, true);
+    } else {
+        smooth::rounded_rect(fb, inner[0], inner[1], inner[2], inner[3], p.px(theme.radius), theme.selected_soft);
+    }
 }
 
 /// A button whose label is `label_w` device pixels wide, centred in `r`.
@@ -177,10 +234,10 @@ fn button_label(app: &App, b: Button) -> &'static str {
     }
 }
 
-/// The distinct reasons the users pane's buttons are unavailable, as sentences.
+/// The distinct reasons the users pane's shown buttons are unavailable, as sentences.
 fn disabled_messages(app: &App) -> Vec<String> {
     let mut messages: Vec<String> = Vec::new();
-    for why in BUTTONS.iter().filter_map(|b| app.disabled(*b)) {
+    for why in BUTTONS.iter().filter(|b| app.shown(**b)).filter_map(|b| app.disabled(*b)) {
         let message = format!("{}.", capitalized(why.message()));
         if !messages.contains(&message) {
             messages.push(message);
@@ -194,26 +251,158 @@ fn capitalized(text: &str) -> String {
     chars.next().map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect())
 }
 
-/// The pane's left edge, in logical units: past the pane list by the spacing scale.
-fn content_x() -> i32 {
-    SIDEBAR_W + Theme::active().space.xl
+/// Each pane's tile colour and one-line description.
+fn pane_hue(pane: Pane) -> Hue {
+    match pane {
+        Pane::About => Hue::Blue,
+        Pane::Users => Hue::Orange,
+    }
 }
 
-/// The About pane's rows. A device list appears only when it found devices: a missing or
-/// failing lister is not something to show (#4385).
-fn about_rows(about: &about::About) -> Vec<(&'static str, String)> {
-    let or_error = |r: &Result<String, String>| r.clone().unwrap_or_else(|e| format!("unavailable: {e}"));
+fn description(pane: Pane) -> &'static str {
+    match pane {
+        Pane::About => "This computer's software and hardware.",
+        Pane::Users => "Who can sign in to this computer.",
+    }
+}
+
+/// A pane's glyph in the look's glyph colour on its tile at `r` (device pixels): an "i" for
+/// About, a head and shoulders for Users. Proportions are of the tile's side.
+fn glyph(fb: &mut Surface, pane: Pane, r: [i32; 4]) {
+    let color = Theme::active().tiles.glyph;
+    let (s, cx) = (r[2], r[0] + r[2] / 2);
+    match pane {
+        Pane::About => {
+            let dot = (s * 5 / 24).max(2);
+            smooth::disc(fb, cx - dot / 2, r[1] + s * 5 / 24, dot, color);
+            let stem = (s * 4 / 24).max(2);
+            smooth::rounded_rect(fb, cx - stem / 2, r[1] + s * 11 / 24, stem, s * 9 / 24, stem / 2, color);
+        }
+        Pane::Users => {
+            let head = s * 9 / 24;
+            smooth::disc(fb, cx - head / 2, r[1] + s * 4 / 24, head, color);
+            let body = s * 17 / 24;
+            fb.push_clip(Clip::new(r[0], r[1], s, s * 20 / 24));
+            smooth::disc(fb, cx - body / 2, r[1] + s * 14 / 24, body, color);
+            fb.pop_clip();
+        }
+    }
+}
+
+/// A round avatar `d` logical units across at (`x`, `y`), in the colour its account's name
+/// hashes to, with the account's initials in the look's glyph colour.
+fn avatar(fb: &mut Surface, text: &mut Text, p: &Painter, font: &mut Option<CachedFont>, (x, y, d): (i32, i32, i32), row: &UserRow, t: &ScaledText) {
+    let theme = Theme::active();
+    let color = group::hue(theme, group::avatar_hue(&row.name));
+    let a = p.area([x, y, d, d]);
+    smooth::disc(fb, a[0], a[1], a[2], color);
+    let letters = group::initials(&row.full_name, &row.login);
+    let w = measure(font, &letters, t);
+    text.push_medium(&letters, a[0] + (a[2] - w) / 2, a[1] + p.middle(a[3], t), t, theme.tiles.glyph, a);
+}
+
+/// A badge pill whose right edge is at logical `right`, centred on a row at `r`: an
+/// administrator's in the accent's kind, a standard account's plain. Returns its left edge.
+fn badge(fb: &mut Surface, text: &mut Text, p: &Painter, font: &mut Option<CachedFont>, r: Area, right: i32, admin: bool) -> i32 {
+    let theme = Theme::active();
+    let (label, kind) = if admin { ("Administrator", BadgeKind::Accent) } else { ("Standard", BadgeKind::Plain) };
+    let w = group::badge_width(measure_logical(font, label, &p.caption), theme);
+    let h = theme.badge.height;
+    let pill = [right - w, r[1] + (r[3] - h) / 2, w, h];
+    group::draw_badge_back(fb, &rect(pill), kind, theme);
+    let (_, color) = group::badge_colors(kind, theme);
+    let a = p.area(pill);
+    let label_w = measure(font, label, &p.caption);
+    text.push(label, a[0] + (a[2] - label_w) / 2, a[1] + p.middle(a[3], &p.caption), &p.caption, color, a);
+    pill[0]
+}
+
+/// The pane list: a tile and a name per pane, the chosen pane in the soft accent.
+fn sidebar(fb: &mut Surface, text: &mut Text, hits: &mut Vec<Hit>, app: &App, p: &Painter) {
+    let theme = Theme::active();
+    let side = layout::sidebar(theme);
+    fill(fb, p.area(side), theme.sidebar.back);
+    let line = p.px(theme.border_width);
+    fill(fb, [p.px(side[2]) - line, 0, line, p.h], theme.separator);
+    let tile = theme.tiles.small;
+    for (i, pane) in PANES.iter().enumerate() {
+        let r = layout::pane_row(theme, i);
+        if *pane == app.pane {
+            selection(fb, p, r, app.focus == Focus::Panes && app.sheet.is_none());
+        }
+        let t = [r[0] + theme.sidebar.pad, r[1] + (r[3] - tile) / 2, tile, tile];
+        group::draw_tile(fb, &rect(t), theme.tiles.radius, group::hue(theme, pane_hue(*pane)));
+        glyph(fb, *pane, p.area(t));
+        let x = p.px(t[0] + tile + theme.space.m);
+        let d = p.area(r);
+        text.push(pane.title(), x, d[1] + p.middle(d[3], &p.body), &p.body, theme.text_primary, d);
+        hits.push(Hit { target: Target::Pane(*pane), rect: d });
+    }
+}
+
+/// The pane's header: its tile, its title, and its description.
+fn header(fb: &mut Surface, text: &mut Text, p: &Painter, pane: Pane) {
+    let theme = Theme::active();
+    let t = layout::header_tile(theme);
+    group::draw_tile(fb, &rect(t), theme.tiles.large_radius, group::hue(theme, pane_hue(pane)));
+    glyph(fb, pane, p.area(t));
+    let (left, width) = layout::column(theme);
+    let x = t[0] + t[2] + theme.space.l;
+    let clip = p.area([x, t[1], left + width - x, t[3]]);
+    let block = p.title.line_h + p.small.line_h;
+    let top = clip[1] + (clip[3] - block) / 2;
+    text.push_medium(pane.title(), clip[0], top, &p.title, theme.text_primary, clip);
+    text.push(description(pane), clip[0], top + p.title.line_h, &p.small, theme.text_secondary, clip);
+}
+
+/// A section caption over a card.
+fn caption(text: &mut Text, p: &Painter, a: Area, label: &str) {
+    let theme = Theme::active();
+    let d = p.area([a[0] + theme.group.pad, a[1], a[2] - theme.group.pad, a[3]]);
+    text.push(label, d[0], d[1] + p.middle(d[3], &p.caption), &p.caption, theme.text_secondary, d);
+}
+
+/// A card of label-and-value rows: the label on the left, the value on the right in the
+/// secondary colour, shortened to fit.
+fn facts(fb: &mut Surface, text: &mut Text, p: &Painter, font: &mut Option<CachedFont>, card: Area, rows: &[(&str, String)]) {
+    let theme = Theme::active();
+    let g = theme.group;
+    let heights = vec![g.row_height; rows.len()];
+    group::draw_group(fb, &rect(card), theme);
+    group::draw_rules(fb, &rect(card), &heights, theme);
+    for (i, (label, value)) in rows.iter().enumerate() {
+        let r = group::row_rect(&rect(card), &heights, i);
+        let d = p.area([r.x, r.y, r.w, r.h]);
+        let (x, right) = (d[0] + p.px(g.pad), d[0] + d[2] - p.px(g.pad));
+        let y = d[1] + p.middle(d[3], &p.body);
+        text.push(*label, x, y, &p.body, theme.text_primary, d);
+        let room = right - x - measure(font, label, &p.body) - p.px(theme.space.xl);
+        let shown = fit(font, value, &p.body, room);
+        let w = measure(font, &shown, &p.body);
+        text.push(shown, right - w, y, &p.body, theme.text_secondary, d);
+    }
+}
+
+fn memory(kb: u64) -> String {
+    if kb >= 1024 * 1024 {
+        format!("{:.1} GB", kb as f64 / (1024.0 * 1024.0))
+    } else {
+        format!("{} MB", kb / 1024)
+    }
+}
+
+/// The About pane's hardware rows. A device list appears only when it found devices: a
+/// missing or failing lister is not something to show (#4385).
+fn hardware_rows(about: &about::About) -> Vec<(&'static str, String)> {
     let devices = |r: &Result<Vec<String>, String>| match r {
-        Ok(lines) if !lines.is_empty() => Some(format!("{} found", lines.len())),
+        Ok(lines) if !lines.is_empty() => Some(lines.len().to_string()),
         _ => None,
     };
     let mut rows = vec![
-        ("Kernel", about.kernel.clone()),
-        ("Userland", or_error(&about.userland)),
         ("Machine", about.machine.to_string()),
         ("Processors", about.processors.as_ref().map(|n| n.to_string()).unwrap_or_else(|e| format!("unavailable: {e}"))),
-        ("Memory", format!("{} kB", about.memory_kb)),
-        ("Display", about.display.as_ref().map(|(w, h, s)| format!("{w} \u{00d7} {h}, scale {s}")).unwrap_or_else(|e| format!("unavailable: {e}"))),
+        ("Memory", memory(about.memory_kb)),
+        ("Display", about.display.as_ref().map(|(w, h, s)| format!("{w} \u{00d7} {h} at {s}\u{00d7}")).unwrap_or_else(|e| format!("unavailable: {e}"))),
     ];
     for (label, list) in [("PCI devices", &about.pci), ("USB devices", &about.usb)] {
         if let Some(found) = devices(list) {
@@ -223,132 +412,222 @@ fn about_rows(about: &about::About) -> Vec<(&'static str, String)> {
     rows
 }
 
-/// Draw the window and return what each area does when clicked. Sizes and spaces are the
-/// look's (ruling DEV-624): rows and controls are its heights, gaps its spacing scale.
+/// The About pane's software rows: the userland generation, and the kernel's toolchain when
+/// /proc/version names one.
+fn software_rows(about: &about::About) -> Vec<(&'static str, String)> {
+    let mut rows = vec![("Userland", about.userland.clone().unwrap_or_else(|e| format!("unavailable: {e}")))];
+    if let Some(toolchain) = about::kernel_release(&about.kernel).toolchain {
+        rows.push(("Toolchain", toolchain));
+    }
+    rows
+}
+
+fn about_pane(fb: &mut Surface, text: &mut Text, p: &Painter, font: &mut Option<CachedFont>, about: &about::About) {
+    let theme = Theme::active();
+    let (g, tiles) = (theme.group, theme.tiles);
+    let (hardware, software) = (hardware_rows(about), software_rows(about));
+    let l = layout::about(theme, hardware.len(), software.len());
+
+    // The hero: the mark, the name, the version, and the build.
+    group::draw_group(fb, &rect(l.hero), theme);
+    let mark = [l.hero[0] + g.pad, l.hero[1] + g.pad, tiles.hero, tiles.hero];
+    group::draw_tile(fb, &rect(mark), tiles.hero_radius, theme.accent);
+    let m = p.area(mark);
+    let b_w = measure(font, "B", &p.display);
+    text.push_medium("B", m[0] + (m[2] - b_w) / 2, m[1] + p.middle(m[3], &p.display), &p.display, tiles.glyph, m);
+    let release = about::kernel_release(&about.kernel);
+    let x = mark[0] + mark[2] + theme.space.l;
+    let clip = p.area([x, l.hero[1], l.hero[0] + l.hero[2] - g.pad - x, l.hero[3]]);
+    let version = match &release.version {
+        Some(v) => format!("Version {v}"),
+        None => fit(font, &about.kernel, &p.body, clip[2]),
+    };
+    let build = release.build.map(|b| format!("Build {b}"));
+    let block = p.display.line_h + p.body.line_h + build.as_ref().map_or(0, |_| p.small.line_h);
+    let mut y = clip[1] + (clip[3] - block) / 2;
+    text.push_medium("Breenix", clip[0], y, &p.display, theme.text_primary, clip);
+    y += p.display.line_h;
+    text.push(version, clip[0], y, &p.body, theme.text_secondary, clip);
+    y += p.body.line_h;
+    if let Some(build) = build {
+        text.push(build, clip[0], y, &p.small, theme.text_secondary, clip);
+    }
+
+    match l.software {
+        Some((software_caption, software_card)) => {
+            caption(text, p, l.hardware_caption, "Hardware");
+            facts(fb, text, p, font, l.hardware, &hardware);
+            caption(text, p, software_caption, "Software");
+            facts(fb, text, p, font, software_card, &software);
+        }
+        None => {
+            caption(text, p, l.hardware_caption, "System");
+            facts(fb, text, p, font, l.hardware, &[hardware, software].concat());
+        }
+    }
+}
+
+/// The + and − under the account list: a cross or a bar in a square control.
+fn sign_button(fb: &mut Surface, hits: &mut Vec<Hit>, app: &App, p: &Painter, b: Button, a: Area) {
+    let theme = Theme::active();
+    let enabled = app.disabled(b).is_none();
+    let d = p.area(a);
+    control(fb, p, d, theme.widget_bg, app.focus == Focus::Button(b) && app.sheet.is_none());
+    let color = if enabled { theme.text_primary } else { theme.text_secondary };
+    let (len, w) = (d[2] * 2 / 5, (d[2] / 12).max(p.px(theme.border_width)));
+    let (cx, cy) = (d[0] + d[2] / 2, d[1] + d[3] / 2);
+    fill(fb, [cx - len / 2, cy - w / 2, len, w], color);
+    if b == Button::AddUser {
+        fill(fb, [cx - w / 2, cy - len / 2, w, len], color);
+    }
+    if enabled {
+        hits.push(Hit { target: Target::Control(Focus::Button(b)), rect: d });
+    }
+}
+
+/// A button sized to its label with its right edge at logical `right`, centred on row `r`.
+fn row_button(fb: &mut Surface, text: &mut Text, hits: &mut Vec<Hit>, app: &App, p: &Painter, font: &mut Option<CachedFont>, b: Button, r: Area, right: i32) {
+    let theme = Theme::active();
+    let label = button_label(app, b);
+    let label_w = measure(font, label, &p.body);
+    let w = measure_logical(font, label, &p.body) + 2 * theme.space.l;
+    let h = theme.control_height;
+    let d = p.area([right - w, r[1] + (r[3] - h) / 2, w, h]);
+    let enabled = app.disabled(b).is_none();
+    button(fb, text, p, d, (label, label_w), enabled, app.focus == Focus::Button(b) && app.sheet.is_none());
+    if enabled {
+        hits.push(Hit { target: Target::Control(Focus::Button(b)), rect: d });
+    }
+}
+
+/// An account's name over its login, starting at logical `x` on row `r` and ending before
+/// `right`, with the signed-in account marked after its name.
+fn names(text: &mut Text, p: &Painter, font: &mut Option<CachedFont>, user: &UserRow, me: bool, (x, right): (i32, i32), r: Area) {
+    let theme = Theme::active();
+    let d = p.area(r);
+    let (x, right) = (p.px(x), p.px(right));
+    let block = p.body.line_h + p.small.line_h;
+    let top = d[1] + (d[3] - block) / 2;
+    let mark = if me { measure(font, "You", &p.caption) + p.px(theme.space.s) } else { 0 };
+    let name = if user.full_name.is_empty() { &user.login } else { &user.full_name };
+    let shown = fit(font, name, &p.body, right - x - mark);
+    let name_w = measure(font, &shown, &p.body);
+    let clip = [x, d[1], (right - x).max(0), d[3]];
+    text.push(shown, x, top, &p.body, theme.text_primary, clip);
+    if me {
+        let mx = x + name_w + p.px(theme.space.s);
+        text.push("You", mx, top + (p.body.line_h - p.caption.line_h), &p.caption, theme.badge.mark, clip);
+    }
+    text.push(fit(font, &user.login, &p.small, right - x), x, top + p.body.line_h, &p.small, theme.text_secondary, clip);
+}
+
+fn users_pane(fb: &mut Surface, text: &mut Text, hits: &mut Vec<Hit>, app: &App, p: &Painter, font: &mut Option<CachedFont>, users: &Users) {
+    let theme = Theme::active();
+    let (g, tiles, sp) = (theme.group, theme.tiles, theme.space);
+    let l = layout::users(theme, users.rows.len());
+
+    // The accounts, one card row each.
+    let first = app.selected.saturating_sub(l.visible - 1);
+    let shown = users.rows.len().saturating_sub(first).min(l.visible);
+    let heights = vec![g.tall_row_height; shown.max(1)];
+    group::draw_group(fb, &rect(l.list), theme);
+    group::draw_rules(fb, &rect(l.list), &heights, theme);
+    let focused = app.focus == Focus::Users && app.sheet.is_none();
+    for (row_index, user) in users.rows.iter().enumerate().skip(first).take(l.visible) {
+        let r = group::row_rect(&rect(l.list), &heights, row_index - first);
+        let r = [r.x, r.y, r.w, r.h];
+        if row_index == app.selected {
+            selection(fb, p, r, focused);
+        }
+        let d = tiles.avatar;
+        let ax = r[0] + g.pad;
+        avatar(fb, text, p, font, (ax, r[1] + (r[3] - d) / 2, d), user, &p.caption);
+        let badge_x = badge(fb, text, p, font, r, r[0] + r[2] - g.pad, user.admin);
+        names(text, p, font, user, user.uid == app.uid, (ax + d + sp.m, badge_x - sp.m), r);
+        hits.push(Hit { target: Target::User(row_index), rect: p.area(r) });
+    }
+    if users.rows.is_empty() {
+        let d = p.area([l.list[0] + g.pad, l.list[1], l.list[2] - 2 * g.pad, g.tall_row_height]);
+        text.push("No user accounts", d[0], d[1] + p.middle(d[3], &p.small), &p.small, theme.text_secondary, d);
+    }
+
+    // Adding and removing, with why either is unavailable beside them.
+    sign_button(fb, hits, app, p, Button::AddUser, l.add);
+    sign_button(fb, hits, app, p, Button::Remove, l.remove);
+    let reason = p.area(l.reason);
+    let hint = fit(font, &disabled_messages(app).join(" "), &p.small, reason[2]);
+    text.push(hint, reason[0], reason[1] + p.middle(reason[3], &p.small), &p.small, theme.text_secondary, reason);
+
+    // The selected account: who it is, then its password and its account type.
+    let Some(user) = app.selected_row() else { return };
+    let heights = [l.detail_head, g.row_height, g.row_height];
+    let card = rect(l.detail);
+    group::draw_group(fb, &card, theme);
+    group::draw_rules(fb, &card, &heights, theme);
+    let row = |i: usize| {
+        let r = group::row_rect(&card, &heights, i);
+        [r.x, r.y, r.w, r.h]
+    };
+    let right = l.detail[0] + l.detail[2] - g.pad;
+    let head = row(0);
+    let d = tiles.avatar_large;
+    let ax = head[0] + g.pad;
+    avatar(fb, text, p, font, (ax, head[1] + (head[3] - d) / 2, d), user, &p.body);
+    let badge_x = badge(fb, text, p, font, head, right, user.admin);
+    names(text, p, font, user, user.uid == app.uid, (ax + d + sp.l, badge_x - sp.m), head);
+    for (i, (label, b)) in [("Password", app.password_button()), ("Account type", Button::Admin)].into_iter().enumerate() {
+        let r = row(i + 1);
+        let a = p.area(r);
+        text.push(label, p.px(r[0] + g.pad), a[1] + p.middle(a[3], &p.body), &p.body, theme.text_primary, a);
+        row_button(fb, text, hits, app, p, font, b, r, right);
+    }
+}
+
+/// Draw the window and return what each area does when clicked. Sizes, colours, and spaces
+/// come from the look (ruling DEV-628); `layout` places the cards.
 fn render(fb: &mut Surface, app: &App, scale: u32, font: &mut Option<CachedFont>) -> Vec<Hit> {
     let theme = Theme::active();
-    let (sp, ch, rh) = (theme.space, theme.control_height, theme.row_height);
+    let (sp, ch) = (theme.space, theme.control_height);
     let p = Painter::new(font.as_ref(), scale, fb.width() as i32, fb.height() as i32);
     let mut hits = Vec::new();
     let mut text = Text::default();
     fb.clear(theme.panel_bg);
 
-    // The pane list, ruled off from the pane by a hairline; the chosen pane in the accent.
-    let line = p.px(theme.border_width);
-    fill(fb, [0, 0, p.px(SIDEBAR_W), p.h], theme.widget_bg);
-    fill(fb, [p.px(SIDEBAR_W) - line, 0, line, p.h], theme.separator);
-    let row_w = SIDEBAR_W - 2 * sp.m;
-    if app.focus == Focus::Panes && app.sheet.is_none() {
-        let around = p.rect(sp.m - sp.xs, sp.m - sp.xs, row_w + 2 * sp.xs, rh * PANES.len() as i32 + 2 * sp.xs);
-        control(fb, &p, around, theme.widget_bg, true);
-    }
-    for (i, pane) in PANES.iter().enumerate() {
-        let r = p.rect(sp.m, sp.m + i as i32 * rh, row_w, rh);
-        let chosen = *pane == app.pane;
-        if chosen {
-            rounded(fb, &p, r, theme.accent);
-        }
-        let color = if chosen { theme.text_active } else { theme.text_primary };
-        text.push(pane.title(), r[0] + p.px(theme.row_inset), r[1] + p.middle(r[3], &p.body), &p.body, color, r);
-        hits.push(Hit { target: Target::Pane(*pane), rect: r });
-    }
-
-    // The pane: its title level with the first pane, then lines a row apart.
-    let left = p.px(content_x());
-    let right = p.w - p.px(sp.xl);
-    let content = [left, 0, right - left, p.h];
-    let row = p.px(rh);
-    let line_top = |n: i32| p.px(sp.m) + n * row;
-    text.push(app.pane.title(), left, line_top(0) + p.middle(row, &p.heading), &p.heading, theme.text_primary, content);
+    sidebar(fb, &mut text, &mut hits, app, &p);
+    header(fb, &mut text, &p, app.pane);
     let failed = match (app.pane, &app.about, &app.users) {
         (Pane::About, Loaded::Failed(e), _) | (Pane::Users, _, Loaded::Failed(e)) => Some(e.clone()),
         _ => None,
     };
-    if let Some(error) = failed {
-        text.push(error, left, line_top(1) + p.middle(row, &p.small), &p.small, theme.text_secondary, content);
-        let label_w = measure(font, "Retry", &p.body);
-        let r = [left, line_top(2) + p.px(sp.s), label_w + p.px(2 * sp.l), p.px(ch)];
-        button(fb, &mut text, &p, r, ("Retry", label_w), true, app.focus == Focus::Retry && app.sheet.is_none());
-        hits.push(Hit { target: Target::Control(Focus::Retry), rect: r });
-    }
     match (app.pane, &app.about, &app.users) {
-        (Pane::About, Loaded::Ready(about), _) => {
-            let rows = about_rows(about);
-            let label_w = rows.iter().map(|(label, _)| measure(font, label, &p.small)).max().unwrap_or(0) + p.px(sp.xl);
-            for (i, (label, value)) in rows.into_iter().enumerate() {
-                let top = line_top(1 + i as i32) + p.px(sp.s);
-                text.push(label, left, top + p.middle(row, &p.small), &p.small, theme.text_secondary, content);
-                let value_x = left + label_w;
-                text.push(value, value_x, top + p.middle(row, &p.body), &p.body, theme.text_primary, [value_x, 0, right - value_x, p.h]);
-            }
+        _ if failed.is_some() => {
+            // What failed, with Retry on the right of the same card row.
+            let r = layout::card(theme, layout::content_top(theme), 1, theme.group.row_height);
+            group::draw_group(fb, &rect(r), theme);
+            let label_w = measure(font, "Retry", &p.body);
+            let w = measure_logical(font, "Retry", &p.body) + 2 * sp.l;
+            let b = p.area([r[0] + r[2] - theme.group.pad - w, r[1] + (r[3] - ch) / 2, w, ch]);
+            button(fb, &mut text, &p, b, ("Retry", label_w), true, app.focus == Focus::Retry && app.sheet.is_none());
+            hits.push(Hit { target: Target::Control(Focus::Retry), rect: b });
+            let a = p.area(r);
+            let x = a[0] + p.px(theme.group.pad);
+            let room = b[0] - x - p.px(sp.l);
+            let error = fit(font, failed.as_deref().unwrap_or(""), &p.small, room);
+            text.push(error, x, a[1] + p.middle(a[3], &p.small), &p.small, theme.text_secondary, a);
         }
-        (Pane::Users, _, Loaded::Ready(users)) => {
-            let me = match (&users.me, users.me_admin) {
-                (Some(me), admin) => format!("Signed in as {} ({})", String::from_utf8_lossy(&me.name), if admin { "Administrator" } else { "Standard" }),
-                (None, _) => format!("Signed in as user ID {}", app.uid),
-            };
-            text.push(me, left, line_top(1) + p.middle(row, &p.small), &p.small, theme.text_secondary, content);
-            let list = [left, line_top(2) + p.px(sp.s), right - left, row * VISIBLE_USERS as i32 + p.px(2 * sp.xs)];
-            control(fb, &p, list, theme.widget_bg, app.focus == Focus::Users && app.sheet.is_none());
-            // One line per row: the name, then the login in the secondary style when two rows
-            // share a name, and an administrator's account type at the end in that style.
-            let first = app.selected.saturating_sub(VISIBLE_USERS - 1);
-            let shown = users.shown();
-            for (row_index, (user, (name, login))) in users.rows.iter().zip(shown).enumerate().skip(first).take(VISIBLE_USERS) {
-                let r = [list[0], list[1] + p.px(sp.xs) + (row_index - first) as i32 * row, list[2], row];
-                let chosen = row_index == app.selected;
-                if chosen {
-                    rounded(fb, &p, [r[0] + p.px(sp.xs), r[1], r[2] - p.px(2 * sp.xs), r[3]], theme.accent);
-                }
-                let (name_color, minor_color) = if chosen { (theme.text_active, theme.text_active) } else { (theme.text_primary, theme.text_secondary) };
-                let mut name_right = r[0] + r[2] - p.px(theme.row_inset);
-                if user.admin {
-                    let role_x = name_right - measure(font, "Administrator", &p.small);
-                    text.push("Administrator", role_x, r[1] + p.middle(r[3], &p.small), &p.small, minor_color, r);
-                    name_right = role_x - p.px(sp.l);
-                }
-                let name_x = r[0] + p.px(theme.row_inset);
-                let line = [name_x, r[1], (name_right - name_x).max(0), r[3]];
-                if let Some(login) = login {
-                    let login_x = name_x + measure(font, name, &p.body) + p.px(sp.m);
-                    text.push(login, login_x, r[1] + p.middle(r[3], &p.small), &p.small, minor_color, line);
-                }
-                text.push(name, name_x, r[1] + p.middle(r[3], &p.body), &p.body, name_color, line);
-                hits.push(Hit { target: Target::User(row_index), rect: r });
-            }
-            if users.rows.is_empty() {
-                text.push("No user accounts", list[0] + p.px(theme.row_inset), list[1] + p.middle(row, &p.small), &p.small, theme.text_secondary, list);
-            }
-            // The buttons, sized to their labels, wrap within the pane.
-            let (mut x, mut y) = (left, list[1] + list[3] + p.px(sp.l));
-            for b in BUTTONS {
-                let label = button_label(app, b);
-                let label_w = measure(font, label, &p.body);
-                let w = label_w + p.px(2 * sp.l);
-                if x > left && x + w > right {
-                    (x, y) = (left, y + p.px(ch + sp.m));
-                }
-                let r = [x, y, w, p.px(ch)];
-                let enabled = app.disabled(b).is_none();
-                button(fb, &mut text, &p, r, (label, label_w), enabled, app.focus == Focus::Button(b) && app.sheet.is_none());
-                if enabled {
-                    hits.push(Hit { target: Target::Control(Focus::Button(b)), rect: r });
-                }
-                x += w + p.px(sp.m);
-            }
-            // Why the unavailable buttons are unavailable.
-            let hint = disabled_messages(app).join(" ");
-            text.push(hint, left, y + p.px(ch + sp.s) + p.middle(row, &p.small), &p.small, theme.text_secondary, content);
-        }
+        (Pane::About, Loaded::Ready(about), _) => about_pane(fb, &mut text, &p, font, about),
+        (Pane::Users, _, Loaded::Ready(users)) => users_pane(fb, &mut text, &mut hits, app, &p, font, users),
         _ => {}
     }
-    text.push(app.status.clone(), left, p.h - p.px(sp.m) - row + p.middle(row, &p.small), &p.small, theme.text_secondary, content);
+    let status = p.area(layout::status_line(theme));
+    text.push(app.status.clone(), status[0], status[1] + p.middle(status[3], &p.small), &p.small, theme.text_secondary, status);
     text.finish(fb, font.as_mut());
 
     // A sheet covers the window; only its controls take clicks.
     let Some(sheet) = &app.sheet else { return hits };
     hits.clear();
     let mut text = Text::default();
+    let row = p.px(theme.row_height);
     // A sheet that sets a password states the rule beside the new password, the field it
     // describes; any other sheet's message is its question, under its title.
     let beside = sheet.fields.iter().position(|f| f.key == "new");
@@ -363,10 +642,13 @@ fn render(fb: &mut Surface, app: &App, scale: u32, font: &mut Option<CachedFont>
     let fields = sheet.fields.len() as i32 + i32::from(sheet.admin.is_some());
     let sheet_h = pad + heads * row + p.px(sp.s) + fields * pitch + p.px(sp.m) + p.px(ch) + pad;
     let s = [(p.w - sheet_w) / 2, ((p.h - sheet_h) / 2).max(p.px(sp.m)), sheet_w, sheet_h];
-    control(fb, &p, s, theme.widget_bg, false);
+    let line = p.px(theme.border_width);
+    let radius = p.px(theme.group.radius);
+    smooth::rounded_rect(fb, s[0], s[1], s[2], s[3], radius, theme.border);
+    smooth::rounded_rect(fb, s[0] + line, s[1] + line, s[2] - 2 * line, s[3] - 2 * line, (radius - line).max(0), theme.group.back);
     let x0 = s[0] + pad;
     let mut y = s[1] + pad;
-    text.push(sheet.title.clone(), x0, y + p.middle(row, &p.heading), &p.heading, theme.text_primary, s);
+    text.push_medium(&sheet.title, x0, y + p.middle(row, &p.heading), &p.heading, theme.text_primary, s);
     y += row;
     if beside.is_none() {
         text.push(sheet.message.clone(), x0, y + p.middle(row, &p.small), &p.small, theme.text_secondary, s);
@@ -482,7 +764,12 @@ fn publish(win: &mut Window, app: &App, hits: &[Hit]) {
             children.push(node("users", Some("prefs"), Role::List, "Users", value, all, visible.clone()));
             for b in BUTTONS {
                 let why = app.disabled(b);
-                let mut flags = vec![Flag::Visible];
+                // A button the pane does not draw now (the other account's password button)
+                // stays in the tree without Visible.
+                let mut flags = Vec::new();
+                if app.shown(b) {
+                    flags.push(Flag::Visible);
+                }
                 if why.is_none() {
                     flags.push(Flag::Enabled);
                 }

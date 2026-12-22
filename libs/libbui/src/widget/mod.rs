@@ -1,6 +1,7 @@
 pub mod button;
 pub mod checkbox;
 pub mod file_picker;
+pub mod group;
 pub mod label;
 pub mod list;
 pub mod menu_bar;

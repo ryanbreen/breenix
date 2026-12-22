@@ -34,6 +34,27 @@ pub fn processor_count(cpuinfo: &str) -> usize {
         .count()
 }
 
+/// What the kernel's /proc/version line says about its release.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Release {
+    pub version: Option<String>,
+    pub build: Option<String>,
+    pub toolchain: Option<String>,
+}
+
+/// The word after "version", the commit after "commit=" cut to 12 characters, and the
+/// parenthesised group that starts with "rustc". A line without them yields an empty `Release`.
+pub fn kernel_release(line: &str) -> Release {
+    let version = line.split_whitespace().skip_while(|w| *w != "version").nth(1).map(str::to_string);
+    let build = line
+        .split_whitespace()
+        .find_map(|w| w.strip_prefix("commit="))
+        .filter(|c| !c.is_empty())
+        .map(|c| c.chars().take(12).collect());
+    let toolchain = line.split('(').skip(1).filter_map(|s| s.split(')').next()).find(|s| s.starts_with("rustc")).map(str::to_string);
+    Release { version, build, toolchain }
+}
+
 /// The first line of a file, without its line end.
 pub fn first_line(text: &str) -> String {
     text.lines().next().unwrap_or("").to_string()

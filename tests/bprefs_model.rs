@@ -7,6 +7,8 @@
 mod about;
 #[path = "../userspace/programs/src/bprefs/app.rs"]
 mod app;
+#[path = "../userspace/programs/src/bprefs/layout.rs"]
+mod layout;
 #[path = "../userspace/programs/src/bprefs_helper/rules.rs"]
 mod rules;
 #[path = "../userspace/programs/src/bprefs/secret_dialog.rs"]
@@ -14,7 +16,8 @@ mod secret_dialog;
 #[path = "../userspace/programs/src/bprefs_helper/wire.rs"]
 mod wire;
 
-use app::{App, Button, Focus, Key, Loaded, Pane, Users};
+use app::{App, Button, Focus, Key, Loaded, Pane, Users, PANES};
+use libbui::Theme;
 use rules::Refusal;
 use wire::Op;
 
@@ -48,6 +51,11 @@ fn about_reads_the_memory_total_and_processors_exactly() {
     assert_eq!(about::memory_total_kb("MemFree: 1 kB\n"), None);
     assert_eq!(about::processor_count("processor\t: 0\nmodel: x\n\nprocessor\t: 1\n"), 2);
     assert_eq!(about::first_line("Breenix version 1\nmore\n"), "Breenix version 1");
+    let release = about::kernel_release("Breenix version 0.1.0 (kernel) (rustc nightly) #1 commit=407c1b722fadfa714");
+    assert_eq!(release.version.as_deref(), Some("0.1.0"));
+    assert_eq!(release.build.as_deref(), Some("407c1b722fad"));
+    assert_eq!(release.toolchain.as_deref(), Some("rustc nightly"));
+    assert_eq!(about::kernel_release("Linux-ish line"), about::Release::default());
 }
 
 #[test]
@@ -63,22 +71,61 @@ fn users_lists_user_accounts_with_their_raw_names() {
     assert!(users.me_admin);
 }
 
-/// Ruling DEV-627(2)(b): once two rows would show the same name, each row whose name is not its
-/// login carries the login; a list without a repeated name shows each name alone.
+/// Ruling DEV-628(3)(d): the pane opens on your own account, whose card offers Change Password;
+/// another account's card offers Set Password, and the button not drawn leaves the Tab chain.
 #[test]
-fn accounts_sharing_a_name_show_their_logins_on_every_row() {
-    let distinct = Users::new(0, PASSWD.to_vec(), Vec::new());
-    assert_eq!(distinct.shown(), [("Sam Q", None), ("ua", None), ("odd\u{fffd}", None)]);
-    let passwd = b"fa:x:2001:2001:Suite fixture:/home/fa:/bin/bsh\n\
-fb:x:2002:2002:Suite fixture:/home/fb:/bin/bsh\n\
-sam:x:2003:2003::/home/sam:/bin/bsh\n\
-st:x:2004:2004:st:/home/st:/bin/bsh\n\
-ann:x:2005:2005:Ann B:/home/ann:/bin/bsh\n";
-    let shared = Users::new(0, passwd.to_vec(), Vec::new());
-    assert_eq!(
-        shared.shown(),
-        [("Suite fixture", Some("fa")), ("Suite fixture", Some("fb")), ("sam", None), ("st", None), ("Ann B", Some("ann"))]
-    );
+fn the_selection_starts_on_your_account_and_its_card_offers_the_right_password_button() {
+    let mut app = app(2001, GROUP_TWO_ADMINS);
+    assert_eq!(app.selected_row().map(|r| r.login.as_str()), Some("ua"));
+    assert_eq!(app.password_button(), Button::ChangePassword);
+    assert!(!app.shown(Button::SetPassword));
+    select(&mut app, "sam");
+    assert_eq!(app.password_button(), Button::SetPassword);
+    let chain = app.chain();
+    assert!(chain.contains(&Focus::Button(Button::SetPassword)));
+    assert!(!chain.contains(&Focus::Button(Button::ChangePassword)));
+    // root is not listed: the selection starts on the first account.
+    assert_eq!(self::app(0, GROUP_ONE_ADMIN).selected, 0);
+}
+
+/// The About and Users cards, buttons, and captions sit inside the content column and above the
+/// status line under the three looks; the account list shows at least one row and at most one
+/// per account.
+#[test]
+fn the_panes_fit_the_window_under_the_three_looks() {
+    // The layout has to fit under the three looks, the product's included.
+    let looks = [("current", Theme::current()), ("fixture", Theme::fixture()), ("alt", Theme::alt())]; // look-guard:ok: the three looks must fit
+    for (name, t) in looks {
+        let (left, width) = layout::column(&t);
+        let floor = layout::floor(&t);
+        let inside = |a: layout::Area, what: &str| {
+            assert!(a[0] >= left && a[0] + a[2] <= left + width, "{name}: {what} {a:?} leaves the column");
+            assert!(a[1] >= layout::content_top(&t) && layout::bottom(a) <= floor, "{name}: {what} {a:?} passes {floor}");
+        };
+        let about = layout::about(&t, 6, 2);
+        inside(about.hero, "hero");
+        inside(about.hardware, "hardware");
+        let rows = match about.software {
+            Some((caption, software)) => {
+                assert!(caption[1] >= layout::bottom(about.hardware), "{name}: software caption overlaps");
+                inside(software, "software");
+                about.hardware[3] / t.group.row_height + software[3] / t.group.row_height
+            }
+            None => about.hardware[3] / t.group.row_height,
+        };
+        assert_eq!(rows, 8, "{name}: a row went missing");
+        for accounts in [0, 1, 3, 40] {
+            let users = layout::users(&t, accounts);
+            assert!(users.visible >= 1 && users.visible <= accounts.max(1), "{name}: {} rows for {accounts}", users.visible);
+            for (what, a) in [("list", users.list), ("add", users.add), ("remove", users.remove), ("reason", users.reason), ("detail", users.detail)] {
+                inside(a, what);
+            }
+            assert!(users.add[1] >= layout::bottom(users.list) && users.detail[1] >= layout::bottom(users.add), "{name}: users cards overlap");
+            assert!(users.remove[0] >= users.add[0] + users.add[2] && users.reason[0] >= users.remove[0] + users.remove[2], "{name}: buttons overlap");
+        }
+        let last = layout::pane_row(&t, PANES.len() - 1);
+        assert!(last[0] + last[2] <= layout::sidebar(&t)[2] && layout::bottom(last) <= layout::WINDOW[1], "{name}: pane list");
+    }
 }
 
 #[test]
