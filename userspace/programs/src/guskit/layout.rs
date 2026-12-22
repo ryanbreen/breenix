@@ -157,9 +157,6 @@ impl Layout {
             line: theme.border_width.max(1) * scale,
         }
     }
-    pub fn logical(&self, r: Rect) -> Rect {
-        Rect::new(r.x / self.scale, r.y / self.scale, r.w / self.scale, r.h / self.scale)
-    }
     pub fn canvas(&self, width: usize, height: usize) -> Rect {
         self.canvas_part(0, 0, width as i32, height as i32)
     }
