@@ -84,6 +84,13 @@ impl FreezeGate {
         self.state.load(SeqCst) == FROZEN
     }
 
+    /// Host checks: callers waiting for a thaw, or for a starting freeze
+    /// to hold or fail.
+    #[cfg(test)]
+    pub fn waiting_for_thaw(&self) -> usize {
+        self.thawed.waiting.load(SeqCst)
+    }
+
     /// Admit one change, waiting while a freeze holds. A kill ends the wait
     /// with EINTR.
     pub fn enter(&self) -> Result<WriteHold<'_>, Errno> {
@@ -215,6 +222,10 @@ struct Signal {
     epoch: AtomicU64,
     #[cfg(not(test))]
     queue: crate::task::waitqueue::WaitQueueHead,
+    /// Host checks: callers inside `wait`, so a check can order itself
+    /// after a caller has started waiting.
+    #[cfg(test)]
+    waiting: AtomicUsize,
 }
 
 impl Signal {
@@ -223,6 +234,8 @@ impl Signal {
             epoch: AtomicU64::new(0),
             #[cfg(not(test))]
             queue: crate::task::waitqueue::WaitQueueHead::new(),
+            #[cfg(test)]
+            waiting: AtomicUsize::new(0),
         }
     }
 
@@ -256,9 +269,11 @@ impl Signal {
     /// Host checks: yield until the epoch moves or `done` holds.
     #[cfg(test)]
     fn wait(&self, observed: u64, mut done: impl FnMut() -> bool) -> Result<(), Errno> {
+        self.waiting.fetch_add(1, SeqCst);
         while self.epoch() == observed && !done() {
             std::thread::yield_now();
         }
+        self.waiting.fetch_sub(1, SeqCst);
         Ok(())
     }
 }

@@ -5924,19 +5924,25 @@ impl<W: Wait + 'static> BreenFs<W> {
     /// replays those entries into a checkpoint before it counts, so the
     /// space report publishes them the same way first. A failed or closed
     /// mount has no entries to publish: its last checkpoint is what it holds.
-    /// So does a frozen mount, or one being frozen: it must not write, and
-    /// its freezer's sync publishes the entries. The report holds the gate
+    /// A frozen mount must not write: its freezer's sync published the
+    /// entries written before the freeze, and an fsync waits for the thaw.
+    /// A freeze still starting may fail before that sync, so the report
+    /// waits for it to hold or fail. Otherwise the report holds the gate
     /// before it looks for entries, so a freeze waits for its checkpoint.
     fn publish_entries(&self) -> Result<(), Errno> {
-        let Some(_hold) = self.inner.freeze.try_enter() else {
-            return Ok(());
-        };
+        let hold = self.inner.freeze.enter_unless_frozen()?;
         let entries = {
             let state = self.inner.state.lock();
             !state.failed && !state.closed
                 && state.journal.as_ref().is_some_and(super::journal::JournalState::holds_entries)
         };
-        if entries { self.sync_generation(None, false) } else { Ok(()) }
+        match (hold, entries) {
+            (_, false) => Ok(()),
+            (Some(_hold), true) => self.sync_generation(None, false),
+            // Entries a frozen mount still holds stay unpublished until the
+            // thaw, and the state row marks them.
+            (None, true) => Err(Errno(EBUSY)),
+        }
     }
     /// Query for snapshot deletion admission; shutdown alone retains custody.
     pub fn check_root_unmounted(&self, root_id: u64) -> Result<(), Errno> {

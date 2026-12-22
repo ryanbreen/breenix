@@ -332,7 +332,6 @@ fn a_sync_overlapping_a_failed_freeze_writes_out() {
     let gate = &fs.inner.freeze;
     let (started_tx, started) = std::sync::mpsc::channel();
     let (release_tx, release) = std::sync::mpsc::channel::<()>();
-    let synced = AtomicBool::new(false);
     std::thread::scope(|scope| {
         let freezer = scope.spawn(move || gate.freeze(move || {
             started_tx.send(()).unwrap();
@@ -340,19 +339,49 @@ fn a_sync_overlapping_a_failed_freeze_writes_out() {
             Err(Errno(EBUSY))
         }, || Ok(())));
         started.recv().unwrap();
-        let syncer = scope.spawn(|| {
-            let result = fs.sync();
-            synced.store(true, Ordering::SeqCst);
-            result
-        });
-        std::thread::sleep(std::time::Duration::from_millis(200));
-        let early = synced.load(Ordering::SeqCst);
+        let syncer = scope.spawn(|| fs.sync());
+        let waited = waited_for_freeze(gate);
         release_tx.send(()).unwrap();
         assert_eq!(freezer.join().unwrap(), Err(Errno(EBUSY)));
         assert_eq!(syncer.join().unwrap(), Ok(()));
-        assert!(!early, "sync returned while a freeze was still starting");
+        assert!(waited, "sync returned while a freeze was still starting");
     });
     assert!(fs.inner.state.lock().durable.generation > before, "the sync wrote nothing out");
+}
+
+/// Whether a caller started waiting on `gate` for a thaw, or for a starting
+/// freeze to hold or fail, within five seconds.
+fn waited_for_freeze(gate: &crate::fs::vfs::freeze::FreezeGate) -> bool {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while gate.waiting_for_thaw() == 0 && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    gate.waiting_for_thaw() != 0
+}
+
+/// A journalled writer holding one entry no checkpoint contains: an fsync
+/// on a journalled mount writes an entry, not a checkpoint.
+fn journalled_with_entry(tag: u8, id: usize) -> Arc<BreenFs<YieldWait>> {
+    let disk = formatted(tag);
+    let chosen = super::super::recover::recover(disk.as_ref(), true).unwrap();
+    super::super::journal_apply::add_region(disk.as_ref(), chosen, 2048).unwrap().unwrap();
+    let fs = mount(&disk, id);
+    let ino = fs.create(ROOT_DIR, b"entry", NewNode::Regular { attrs: InodeAttrs::new(0o644, 0, 0) }).unwrap();
+    let node = fs.open(ino).unwrap();
+    let request = crate::fs::vfs::WriteReq { at: crate::fs::vfs::WriteAt::Offset(0), limit: u64::MAX, clear_setid: false };
+    fs.write(&node, request, b"entry").unwrap();
+    fs.fsync(&node, false).unwrap();
+    assert!(holds_entries(&fs), "the fsync must leave a journal entry");
+    fs
+}
+
+fn holds_entries(fs: &BreenFs<YieldWait>) -> bool {
+    fs.inner.state.lock().journal.as_ref().is_some_and(super::super::journal::JournalState::holds_entries)
+}
+
+fn state_row(fs: &BreenFs<YieldWait>) -> Result<String, Errno> {
+    let mut text = String::new();
+    fs.report(Report::State, "home", &mut text).map(|()| text)
 }
 
 /// Review round 3: a space report that met an unpublished journal entry
@@ -361,25 +390,45 @@ fn a_sync_overlapping_a_failed_freeze_writes_out() {
 /// Freezing the gate with no sync leaves the entry such a report saw. Host
 /// checks run the commit pass inline, so there the request shows as a
 /// checkpoint written on a frozen mount. The report holds the gate before
-/// it looks, and on a frozen mount reads the last checkpoint.
+/// it looks; on a frozen mount still holding entries, statfs is EBUSY and
+/// the state row marks them unpublished (design 3.1).
 #[test]
 fn a_space_report_on_a_frozen_mount_does_not_wait_for_a_checkpoint() {
-    let disk = formatted(0x7a);
-    let chosen = super::super::recover::recover(disk.as_ref(), true).unwrap();
-    super::super::journal_apply::add_region(disk.as_ref(), chosen, 2048).unwrap().unwrap();
-    let fs = mount(&disk, 3_640_011);
-    let ino = fs.create(ROOT_DIR, b"entry", NewNode::Regular { attrs: InodeAttrs::new(0o644, 0, 0) }).unwrap();
-    let node = fs.open(ino).unwrap();
-    let request = crate::fs::vfs::WriteReq { at: crate::fs::vfs::WriteAt::Offset(0), limit: u64::MAX, clear_setid: false };
-    fs.write(&node, request, b"entry").unwrap();
-    fs.fsync(&node, false).unwrap();
-    assert!(fs.inner.state.lock().journal.as_ref().is_some_and(super::super::journal::JournalState::holds_entries),
-        "the fsync must leave a journal entry");
+    let fs = journalled_with_entry(0x7a, 3_640_011);
     fs.inner.freeze.freeze(|| Ok(()), || Ok(())).unwrap();
     let frozen_at = fs.inner.state.lock().durable.generation;
     let report = fs.statfs().map(|_| ());
+    let row = state_row(&fs);
     let after = fs.inner.state.lock().durable.generation;
     fs.inner.freeze.thaw().unwrap();
-    assert_eq!(report, Ok(()));
-    assert_eq!(after, frozen_at, "statfs on a frozen mount asked for a checkpoint");
+    assert_eq!(after, frozen_at, "a space report on a frozen mount asked for a checkpoint");
+    assert_eq!(report, Err(Errno(EBUSY)));
+    assert!(row.unwrap().contains("journal_unpublished=1"));
+}
+
+/// Review round 4: a space report that meets a freeze still starting waits
+/// for it to hold or fail. After a failed freeze it publishes the entries
+/// an fsync acknowledged, so the row counts them (design 3.1).
+#[test]
+fn a_space_report_during_a_failed_freeze_publishes_the_entries() {
+    let fs = journalled_with_entry(0x7b, 3_640_012);
+    let gate = &fs.inner.freeze;
+    let (started_tx, started) = std::sync::mpsc::channel();
+    let (release_tx, release) = std::sync::mpsc::channel::<()>();
+    std::thread::scope(|scope| {
+        let freezer = scope.spawn(move || gate.freeze(move || {
+            started_tx.send(()).unwrap();
+            release.recv().unwrap();
+            Err(Errno(EBUSY))
+        }, || Ok(())));
+        started.recv().unwrap();
+        let reporter = scope.spawn(|| state_row(&fs));
+        let waited = waited_for_freeze(gate);
+        release_tx.send(()).unwrap();
+        assert_eq!(freezer.join().unwrap(), Err(Errno(EBUSY)));
+        let row = reporter.join().unwrap().unwrap();
+        assert!(waited, "the report did not wait for the starting freeze");
+        assert!(row.contains("journal_unpublished=0"), "{row}");
+    });
+    assert!(!holds_entries(&fs), "the report left the acknowledged entry unpublished");
 }
