@@ -1,0 +1,23 @@
+.TH DELPART 8 "December 2026" "Wonderland" "System Administration"
+.SH NAME
+delpart \- tell the kernel to forget a partition
+.SH SYNOPSIS
+.B delpart DISK NUMBER
+.SH DESCRIPTION
+Tell the kernel to remove partition NUMBER of DISK from its list. The
+disk is not written, so the partition table keeps the partition. The
+kernel refuses a partition that is mounted or otherwise in use.
+.SH OPTIONS
+.TP
+.B \-h, \-\-help
+Show a summary of usage and exit.
+.TP
+.B \-V, \-\-version
+Show the version and exit.
+.SH EXIT STATUS
+0 on success, 1 on failure.
+.SH HOSTS
+Linux and Breenix serve BLKPG on a whole disk with root. macOS and
+FreeBSD have no BLKPG.
+.SH SEE ALSO
+addpart(8), resizepart(8), partx(8)

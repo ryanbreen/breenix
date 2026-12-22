@@ -1,0 +1,1 @@
+{prog}: mutually exclusive arguments: --pairs --add --delete --list --raw --show --update

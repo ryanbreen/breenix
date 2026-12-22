@@ -1,0 +1,2 @@
+{prog}: using last specified size
+{prog}: fd 1 pipe buffer size set to 16384

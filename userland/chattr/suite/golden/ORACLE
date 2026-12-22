@@ -1,0 +1,12 @@
+no-dump	sha256:ca6ff457536b51cd76fd826bd77df96e09a159028c447b6ca29bab1a60bab023 chattr	e2fsprogs 1.47.2-3+b12
+no-atime	sha256:ca6ff457536b51cd76fd826bd77df96e09a159028c447b6ca29bab1a60bab023 chattr	e2fsprogs 1.47.2-3+b12
+clear	sha256:ca6ff457536b51cd76fd826bd77df96e09a159028c447b6ca29bab1a60bab023 chattr	e2fsprogs 1.47.2-3+b12
+exactly	sha256:ca6ff457536b51cd76fd826bd77df96e09a159028c447b6ca29bab1a60bab023 chattr	e2fsprogs 1.47.2-3+b12
+recursive	sha256:ca6ff457536b51cd76fd826bd77df96e09a159028c447b6ca29bab1a60bab023 chattr	e2fsprogs 1.47.2-3+b12
+immutable	sha256:ca6ff457536b51cd76fd826bd77df96e09a159028c447b6ca29bab1a60bab023 chattr +i f	e2fsprogs 1.47.2-3+b12; manual: bcapture treats 'Operation not permitted' as a sandbox restriction; run in the image under bcapture's container flags (root without CAP_LINUX_IMMUTABLE), the reference printed this golden and exited 1
+quiet	sha256:ca6ff457536b51cd76fd826bd77df96e09a159028c447b6ca29bab1a60bab023 chattr	e2fsprogs 1.47.2-3+b12
+missing	sha256:ca6ff457536b51cd76fd826bd77df96e09a159028c447b6ca29bab1a60bab023 chattr	e2fsprogs 1.47.2-3+b12
+no-mode	sha256:ca6ff457536b51cd76fd826bd77df96e09a159028c447b6ca29bab1a60bab023 chattr	e2fsprogs 1.47.2-3+b12
+conflict	sha256:ca6ff457536b51cd76fd826bd77df96e09a159028c447b6ca29bab1a60bab023 chattr	e2fsprogs 1.47.2-3+b12
+both	sha256:ca6ff457536b51cd76fd826bd77df96e09a159028c447b6ca29bab1a60bab023 chattr	e2fsprogs 1.47.2-3+b12
+generation	sha256:ca6ff457536b51cd76fd826bd77df96e09a159028c447b6ca29bab1a60bab023 chattr	e2fsprogs 1.47.2-3+b12

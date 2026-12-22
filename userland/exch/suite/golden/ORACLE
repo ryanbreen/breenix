@@ -1,0 +1,9 @@
+swap	sha256:ca6ff457536b51cd76fd826bd77df96e09a159028c447b6ca29bab1a60bab023 exch	util-linux-extra 2.41.5-0+deb13u1
+file-and-directory	sha256:ca6ff457536b51cd76fd826bd77df96e09a159028c447b6ca29bab1a60bab023 exch	util-linux-extra 2.41.5-0+deb13u1
+same	sha256:ca6ff457536b51cd76fd826bd77df96e09a159028c447b6ca29bab1a60bab023 exch	util-linux-extra 2.41.5-0+deb13u1
+missing-new	sha256:ca6ff457536b51cd76fd826bd77df96e09a159028c447b6ca29bab1a60bab023 exch	util-linux-extra 2.41.5-0+deb13u1
+missing-old	sha256:ca6ff457536b51cd76fd826bd77df96e09a159028c447b6ca29bab1a60bab023 exch	util-linux-extra 2.41.5-0+deb13u1
+one	sha256:ca6ff457536b51cd76fd826bd77df96e09a159028c447b6ca29bab1a60bab023 exch	util-linux-extra 2.41.5-0+deb13u1
+none	sha256:ca6ff457536b51cd76fd826bd77df96e09a159028c447b6ca29bab1a60bab023 exch	util-linux-extra 2.41.5-0+deb13u1
+three	sha256:ca6ff457536b51cd76fd826bd77df96e09a159028c447b6ca29bab1a60bab023 exch	util-linux-extra 2.41.5-0+deb13u1
+bad-option	sha256:ca6ff457536b51cd76fd826bd77df96e09a159028c447b6ca29bab1a60bab023 exch	util-linux-extra 2.41.5-0+deb13u1

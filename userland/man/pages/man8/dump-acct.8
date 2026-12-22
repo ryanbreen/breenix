@@ -1,0 +1,39 @@
+.TH DUMP-ACCT 8 "December 2026" Breenix "Administration"
+.SH NAME
+dump-acct \- print process accounting records field by field
+.SH SYNOPSIS
+.B dump\-acct [OPTION]... FILE...
+.SH DESCRIPTION
+Print each version 3 record in each FILE (\- for standard input) on one
+line, with fields separated by |: the command, the version, user,
+system, and elapsed ticks, the user and group IDs, average memory in
+kilobytes, characters transferred, the process and parent IDs, the
+flags, the exit status, the terminal, and the start time. Each record is
+read in the byte order its version byte names (ACCT_BYTEORDER in acct(5)).
+Without \-r, records are read as they arrive, so a pipe or FIFO is printed
+as it is written.
+.SH OPTIONS
+.TP
+.B \-r, \-\-reverse
+Print each file's records last first.
+.TP
+.B \-R, \-\-raw
+Copy the records in this host's byte order, whichever order each was stored in.
+.TP
+.B \-n, \-\-num NUMBER
+Stop after NUMBER records in all, reading no further.
+.TP
+.B \-\-byteswap
+With \-\-raw, write the records in the byte order this host does not use.
+.TP
+.B \-\-format 3
+With \-\-raw, the record version to write. Only 3 is written.
+.TP
+.B \-\-ahz HZ
+Accepted. Version 3 records always count 100 ticks a second.
+.SH EXAMPLE
+.EX
+dump\-acct \-n 5 /var/log/account/pacct
+.EE
+.SH SEE ALSO
+accton(8), sa(8), lastcomm(1), acct(5)

@@ -1,0 +1,25 @@
+.TH EXCH 1 "December 2026" "Wonderland" "User Commands"
+.SH NAME
+exch \- swap two files' names in one step
+.SH SYNOPSIS
+.B exch PATH1 PATH2
+.SH DESCRIPTION
+Exchange the files that PATH1 and PATH2 name, atomically: afterwards
+PATH1 names what PATH2 named and PATH2 names what PATH1 named. Either
+may be a directory, and they need not be the same kind of file. Both
+must exist, on the same filesystem. Nothing is copied.
+.SH OPTIONS
+.TP
+.B \-h, \-\-help
+Show a summary of usage and exit.
+.TP
+.B \-V, \-\-version
+Show the version and exit.
+.SH EXIT STATUS
+0 when the names were exchanged, 1 otherwise.
+.SH HOSTS
+Linux and Breenix use renameat2(2) with RENAME_EXCHANGE, macOS uses
+renamex_np(2) with RENAME_SWAP. FreeBSD has no exchange, so there exch
+reports that the operation is not supported.
+.SH SEE ALSO
+mv(1), rename(2)

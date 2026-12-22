@@ -1,0 +1,25 @@
+{
+  "format": 1,
+  "program": "fstrim",
+  "binary": "fstrim",
+  "cases": [
+    {"id":"unsupported","argv":["d"],"source":"gnu","fixture":"files"},
+    {"id":"quiet","argv":["--quiet-unsupported","d"],"source":"gnu","fixture":"files"},
+    {"id":"dry-run","argv":["-n","d"],"source":"gnu","fixture":"files"},
+    {"id":"dry-run-verbose","argv":["-nv","d"],"source":"gnu","fixture":"files"},
+    {"id":"not-directory","argv":["f"],"source":"gnu","fixture":"files"},
+    {"id":"missing","argv":["missing"],"source":"gnu","fixture":"files"},
+    {"id":"none","argv":[],"source":"gnu","fixture":"files"},
+    {"id":"extra","argv":["-a","d"],"source":"gnu","fixture":"files"},
+    {"id":"two","argv":["d","d"],"source":"gnu","fixture":"files"},
+    {"id":"bad-offset","argv":["-o","1x","d"],"source":"gnu","fixture":"files"},
+    {"id":"bad-length","argv":["-l","1x","d"],"source":"gnu","fixture":"files"},
+    {"id":"bad-minimum","argv":["-m","1x","d"],"source":"gnu","fixture":"files"},
+    {"id":"bad-option","argv":["-p","1M","d"],"source":"gnu","fixture":"files"},
+    {"id":"listed-missing","argv":["-I","missing"],"source":"gnu","fixture":"files"},
+    {"id":"listed-empty","argv":["-I","empty"],"source":"manual","fixture":"files"},
+    {"id":"listed-missing-empty","argv":["-I","missing:empty"],"source":"manual","fixture":"files"},
+    {"id":"listed-unmounted","argv":["-v","-I","empty:unmounted"],"source":"gnu","fixture":"files"},
+    {"id":"listed-memory","argv":["-I","memory"],"source":"gnu","fixture":"files"}
+  ]
+}

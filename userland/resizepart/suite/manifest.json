@@ -1,0 +1,14 @@
+{
+  "format": 1,
+  "program": "resizepart",
+  "binary": "resizepart",
+  "cases": [
+    {"id":"image","argv":["mbr","2","4096"],"source":"gnu","fixture":"disks"},
+    {"id":"directory","argv":["dir","1","4096"],"source":"gnu","fixture":"disks"},
+    {"id":"missing","argv":["missing","1","4096"],"source":"gnu","fixture":"disks"},
+    {"id":"bad-number","argv":["mbr","x","4096"],"source":"gnu","fixture":"disks"},
+    {"id":"bad-length","argv":["mbr","1","x"],"source":"gnu","fixture":"disks"},
+    {"id":"too-few","argv":["mbr","1"],"source":"gnu","fixture":"disks"},
+    {"id":"none","argv":[],"source":"gnu"}
+  ]
+}

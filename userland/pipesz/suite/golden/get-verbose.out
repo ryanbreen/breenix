@@ -1,0 +1,2 @@
+pipe	size	unread
+fd 1	65536	0

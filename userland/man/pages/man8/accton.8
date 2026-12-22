@@ -1,0 +1,18 @@
+.TH ACCTON 8 "December 2026" Breenix "Administration"
+.SH NAME
+accton \- turn process accounting on or off
+.SH SYNOPSIS
+.B accton on|off|ACCOUNTING_FILE
+.SH DESCRIPTION
+With on, start writing a version 3 record for each process that exits
+to /var/log/account/pacct. With a file name, write to that file, which
+must already exist. With off, stop. Changing accounting needs
+privilege.
+.SH EXIT STATUS
+0 on success, otherwise the system error number the kernel returned.
+.SH EXAMPLE
+.EX
+accton on
+.EE
+.SH SEE ALSO
+lastcomm(1), sa(8), dump\-acct(8), acct(2), acct(5)

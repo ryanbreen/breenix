@@ -1,0 +1,10 @@
+      15      49.77re       1.13u       0.24s        21avio      2912k
+       3       1.72re       0.55u       0.09s        20avio      9500k   cc
+       1       2.00re       0.48u       0.12s        51avio      5250k   make
+       2      45.83re       0.08u       0.03s       100avio      2125k   vi
+       2       0.19re       0.01u       0.01s         4avio      1375k   abx
+       1       0.01re       0.00u       0.00s         1avio       850k   sh
+       1       0.01re       0.00u       0.00s         1avio       650k   sh*
+       2       0.00re       0.00u       0.00s         0avio       325k   ls
+       1       0.00re       0.00u       0.00s         0avio       450k   grep*
+       2       0.00re       0.00u       0.00s         0avio       162k   true
