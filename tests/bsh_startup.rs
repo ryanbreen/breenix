@@ -32,7 +32,7 @@ fn load(dir: &Directory, personal: bool) -> (Vec<String>, Vec<String>) {
     bsh_rc::load(
         &dir.0.join("bshrc"),
         personal.then_some(user.as_path()),
-        fs::metadata(&dir.0).unwrap().uid(),
+        { let uid = fs::metadata(&dir.0).unwrap().uid(); (uid, uid) },
         |text| {
             ran.push(text.lines().next().unwrap_or("").to_string());
             match text.lines().position(|l| l == "fail") {
@@ -59,10 +59,19 @@ fn system_file_then_personal_file_errors_name_the_line_and_unsafe_files_are_skip
     assert_eq!(ran, ["// system", "// personal"]);
     assert_eq!(warnings, [format!("bsh: {}:3: ReferenceError: fail is not defined", user.display())]);
 
-    fs::set_permissions(&user, fs::Permissions::from_mode(0o646)).unwrap();
-    let (ran, warnings) = load(&dir, true);
-    assert_eq!(ran, ["// system"]);
-    assert_eq!(warnings, [format!("bsh: not loading {}: writable by others", user.display())]);
+    for mode in [0o664, 0o646] {
+        fs::set_permissions(&user, fs::Permissions::from_mode(mode)).unwrap();
+        let (ran, warnings) = load(&dir, true);
+        assert_eq!(ran, ["// system"]);
+        assert_eq!(warnings, [format!("bsh: not loading {}: writable by group or others", user.display())]);
+    }
+
+    // A shell running with another user's privileges skips the file.
+    fs::set_permissions(&user, fs::Permissions::from_mode(0o644)).unwrap();
+    let uid = fs::metadata(&user).unwrap().uid();
+    let mut warnings = Vec::new();
+    bsh_rc::load(&dir.0.join("none"), Some(&user), (uid, uid + 1), |_| Ok(()), |w| warnings.push(w));
+    assert_eq!(warnings, [format!("bsh: not loading {}: real and effective user IDs differ", user.display())]);
 
     let passwd = b"root:x:0:0:root:/root:/bin/bsh\nwrb:x:1000:1000::/home/wrb:/bin/bsh\nodd:x:1001:1001::rel:/bin/sh\n";
     assert_eq!(bsh_rc::account_home(passwd, 1000), Some(PathBuf::from("/home/wrb")));
@@ -96,9 +105,14 @@ fn aliases_on(aliases: &mut bsh_alias::Aliases) {
         assert_eq!(expand(aliases, not_alias), None, "{not_alias}");
     }
 
-    // pipe() stages are command lines too.
-    assert_eq!(aliases.command_words("ls /bin"), ["ls", "-Fh", "--color=auto", "/bin"]);
-    assert_eq!(aliases.command_words("wc -l"), ["wc", "-l"]);
+    // A typed line's pipe() stages are command lines too, quoted as typed;
+    // a script's stages keep their commands and their blank splitting.
+    let stage = "ls 'a b' /bin";
+    let typed = bsh_alias::typed_line(true, || aliases.command_words(stage));
+    assert_eq!(typed.unwrap(), ["ls", "-Fh", "--color=auto", "a b", "/bin"]);
+    assert_eq!(bsh_alias::typed_line(true, || aliases.command_words("ls 'a")).unwrap_err(), "pipe: unterminated quote");
+    assert_eq!(bsh_alias::typed_line(true, || aliases.command_words("wc -l")).unwrap(), ["wc", "-l"]);
+    assert_eq!(aliases.command_words(stage).unwrap(), ["ls", "'a", "b'", "/bin"]);
 
     // The shell forms of the builtins become calls, quoted byte for byte.
     assert_eq!(bsh_alias::builtin_js("alias", "").as_deref(), Some("alias()"));

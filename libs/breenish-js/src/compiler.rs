@@ -112,9 +112,18 @@ impl<'a> Compiler<'a> {
     }
 
     /// Compile the source and return the code block and string pool.
-    pub fn compile(mut self) -> JsResult<(CodeBlock, StringPool, Vec<CodeBlock>)> {
-        self.lexer.tokenize_all()?;
-        self.compile_program()?;
+    pub fn compile(self) -> JsResult<(CodeBlock, StringPool, Vec<CodeBlock>)> {
+        self.compile_keeping_pool().map_err(|(error, _)| error)
+    }
+
+    /// Like `compile`, but a failure hands the string pool back, so a caller
+    /// that lent its pool keeps the StringIds it had already issued.
+    pub fn compile_keeping_pool(
+        mut self,
+    ) -> Result<(CodeBlock, StringPool, Vec<CodeBlock>), (crate::error::JsError, StringPool)> {
+        if let Err(error) = self.lexer.tokenize_all().and_then(|()| self.compile_program()) {
+            return Err((error, self.strings));
+        }
         // REPL completion value: if the last opcode is Pop (from an expression
         // statement), remove it so the expression result stays on the stack.
         // This makes `1+1` return 2 instead of undefined — matching Node.js

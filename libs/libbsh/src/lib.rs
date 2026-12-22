@@ -403,8 +403,9 @@ fn native_pipe(
         if !arg.is_string() {
             return Err(JsError::type_error("pipe: each argument must be a command string"));
         }
-        // Each stage is a command line, so its first word may be an alias.
-        let parts = bsh_alias::with(|aliases| aliases.command_words(strings.get(arg.as_string_id())));
+        // A stage of a typed line may start with an alias.
+        let parts = bsh_alias::with(|aliases| aliases.command_words(strings.get(arg.as_string_id())))
+            .map_err(JsError::runtime)?;
         if parts.is_empty() {
             return Err(JsError::type_error("pipe: empty command string"));
         }
@@ -1643,8 +1644,8 @@ fn prepare_shell_context(personal: bool) -> Context {
     }
 
     // The account decides where home is; a HOME the session set stays.
-    let (uid, _) = bu_sys::user_ids();
-    let home = account_home(uid).or_else(|| {
+    let ids = bu_sys::user_ids();
+    let home = account_home(ids.0).or_else(|| {
         std::env::var_os("HOME").map(std::path::PathBuf::from).filter(|h| h.is_absolute())
     });
     if std::env::var_os("HOME").is_none() {
@@ -1660,7 +1661,7 @@ fn prepare_shell_context(personal: bool) -> Context {
     bsh_rc::load(
         std::path::Path::new("/etc/bshrc"),
         personal_rc.as_deref(),
-        uid,
+        ids,
         |text| ctx.eval(text).map(drop).map_err(|e| (e.line, format!("{}: {}", e.kind_name(), e.message))),
         |warning| eprintln!("{warning}"),
     );
@@ -1718,11 +1719,10 @@ fn run_repl() {
             continue;
         }
         history_js::with(|h| h.add(line));
-        // A command line, not JavaScript, may start with an alias.
-        let expanded = match std::str::from_utf8(line) {
-            Ok(text) if !should_auto_exec(text) => None,
-            _ => bsh_alias::with(|aliases| aliases.expand(line)),
-        };
+        // A typed command line, not JavaScript and not a script piped to
+        // bsh, may start with an alias.
+        let command = std::str::from_utf8(line).map_or(true, should_auto_exec);
+        let expanded = (interactive && command).then(|| bsh_alias::with(|aliases| aliases.expand(line))).flatten();
         let line = expanded.as_deref().unwrap_or(line);
         let Ok(line) = std::str::from_utf8(line) else {
             // JavaScript strings cannot represent arbitrary argument bytes.
@@ -1766,7 +1766,9 @@ fn run_repl() {
             line.to_string()
         };
 
-        match ctx.eval(&code) {
+        // pipe() stages of a typed line may start with an alias; a sourced or
+        // piped script's stages run outside typed_line and are not expanded.
+        match bsh_alias::typed_line(interactive, || ctx.eval(&code)) {
             Ok(result) => {
                 // Auto-print non-undefined expression results (like Node REPL),
                 // but only for JS expressions -- auto-exec'd commands handle

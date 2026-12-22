@@ -2,7 +2,8 @@
 //! an interactive one then evaluates `~/.bshrc` from the account's home.
 //! A missing file is silent. An error names the file and line and the shell
 //! still starts. A personal file is skipped, with a message, when someone
-//! other than the user or root owns it or anyone may write it.
+//! other than the user or root owns it, its group or anyone else may write
+//! it, or the shell runs with another user's effective ID.
 use std::fs::File;
 use std::io::{ErrorKind, Read};
 use std::os::unix::fs::MetadataExt;
@@ -26,8 +27,13 @@ pub fn report(path: &Path, line: u32, message: &str) -> String {
     }
 }
 
-/// Read a file the user owns, if it exists.
-fn read_personal(path: &Path, uid: u32) -> Result<Option<String>, String> {
+/// Read a file the user owns, if it exists. `ids` are the real and
+/// effective user IDs; the file is the real user's, so a shell running with
+/// another user's privileges does not run it.
+fn read_personal(path: &Path, (uid, euid): (u32, u32)) -> Result<Option<String>, String> {
+    if uid != euid {
+        return Err(String::from("real and effective user IDs differ"));
+    }
     let mut file = match File::open(path) {
         Ok(file) => file,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
@@ -37,8 +43,10 @@ fn read_personal(path: &Path, uid: u32) -> Result<Option<String>, String> {
     if meta.uid() != uid && meta.uid() != 0 {
         return Err(format!("owned by uid {}, not by you or root", meta.uid()));
     }
-    if meta.mode() & 0o002 != 0 {
-        return Err(String::from("writable by others"));
+    // A group member could put commands in a group-writable file, and they
+    // would run as this user.
+    if meta.mode() & 0o022 != 0 {
+        return Err(String::from("writable by group or others"));
     }
     let mut text = String::new();
     file.read_to_string(&mut text).map_err(|e| e.to_string())?;
@@ -47,10 +55,11 @@ fn read_personal(path: &Path, uid: u32) -> Result<Option<String>, String> {
 
 /// Evaluate the system file, then the personal one, with `eval`, which
 /// returns an error's line (0 when unknown) and message. Problems go to `warn`.
+/// `ids` are the real and effective user IDs.
 pub fn load(
     system: &Path,
     personal: Option<&Path>,
-    uid: u32,
+    ids: (u32, u32),
     mut eval: impl FnMut(&str) -> Result<(), (u32, String)>,
     mut warn: impl FnMut(String),
 ) {
@@ -61,7 +70,7 @@ pub fn load(
         }
     }
     let Some(path) = personal else { return };
-    match read_personal(path, uid) {
+    match read_personal(path, ids) {
         Ok(None) => {}
         Ok(Some(text)) => {
             if let Err((line, message)) = eval(&text) {

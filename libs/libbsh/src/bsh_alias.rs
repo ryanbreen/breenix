@@ -4,7 +4,7 @@
 //! on the line is not, so `alias("ls", "ls -F")` cannot expand itself again.
 //! Only an unquoted first word is replaced: `\ls`, `'ls'` and `/bin/ls` run
 //! the command itself.
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 
 #[derive(Default)]
@@ -12,11 +12,27 @@ pub struct Aliases(BTreeMap<String, String>);
 
 thread_local! {
     static ALIASES: RefCell<Aliases> = RefCell::new(Aliases::default());
+    /// Whether the code running is a line typed at an interactive prompt.
+    static TYPED: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Run `f` on the shell's aliases.
 pub fn with<R>(f: impl FnOnce(&mut Aliases) -> R) -> R {
     ALIASES.with(|aliases| f(&mut aliases.borrow_mut()))
+}
+
+/// Run `f` as a line typed at an interactive prompt when `typed`, so the
+/// `pipe()` stages it runs may start with an alias. Startup files, sourced
+/// scripts and script files run outside it and keep their commands.
+pub fn typed_line<R>(typed: bool, f: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            TYPED.with(|t| t.set(self.0));
+        }
+    }
+    let _restore = Restore(TYPED.with(|t| t.replace(typed)));
+    f()
 }
 
 /// A name the command-line shorthand treats as a command: a letter, then
@@ -82,10 +98,18 @@ impl Aliases {
         (!used.is_empty()).then_some(line)
     }
 
-    /// The words of one `pipe()` stage, which splits at blanks, after aliases.
-    pub fn command_words(&self, stage: &str) -> Vec<String> {
-        let line = self.expand(stage.as_bytes()).unwrap_or_else(|| stage.as_bytes().to_vec());
-        String::from_utf8_lossy(&line).split_whitespace().map(String::from).collect()
+    /// The words of one `pipe()` stage. A stage of a typed line whose first
+    /// word is an alias runs as if typed, so it splits with the prompt's
+    /// quoting; any other stage splits at blanks, as `pipe()` did before.
+    pub fn command_words(&self, stage: &str) -> Result<Vec<String>, String> {
+        let expanded = TYPED.with(Cell::get).then(|| self.expand(stage.as_bytes())).flatten();
+        match expanded {
+            Some(line) => {
+                let line = String::from_utf8(line).map_err(|_| String::from("pipe: invalid alias text"))?;
+                crate::bsh_words::words(&line).map_err(|why| format!("pipe: {why}"))
+            }
+            None => Ok(stage.split_whitespace().map(String::from).collect()),
+        }
     }
 }
 

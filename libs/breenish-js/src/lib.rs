@@ -1112,8 +1112,16 @@ impl Context {
         // Ensure all native and persistent globals are interned in the pool.
         self.vm.ensure_globals(&mut pool);
 
+        // A syntax error must return the pool too: globals and natives hold
+        // its StringIds, and an empty pool would leave them dangling.
         let compiler = Compiler::new_with_pool(source, pool);
-        let (code, mut strings, functions) = compiler.compile()?;
+        let (code, mut strings, functions) = match compiler.compile_keeping_pool() {
+            Ok(compiled) => compiled,
+            Err((error, pool)) => {
+                self.strings = pool;
+                return Err(error);
+            }
+        };
 
         let result = self.vm.execute(&code, &mut strings, &functions);
 
@@ -3067,5 +3075,16 @@ mod tests {
         assert_eq!(err.line, 3);
         let err = ctx.eval("let c = 1;\nlet d = ;\n").unwrap_err();
         assert_eq!((err.kind, err.line), (error::ErrorKind::SyntaxError, 2));
+    }
+
+    #[test]
+    fn a_syntax_error_keeps_the_globals_names() {
+        let mut ctx = Context::new();
+        ctx.register_math_builtins();
+        ctx.eval("function ll() { return 1; }\n").unwrap();
+        ctx.eval("let bad = ;\n").unwrap_err();
+        assert!(ctx.global_names().iter().any(|n| n == "ll"));
+        let result = ctx.eval("Math.max(1, 41) + 1").unwrap();
+        assert_eq!(ctx.format_value(result), "42");
     }
 }

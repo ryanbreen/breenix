@@ -502,10 +502,11 @@ bsh: /home/you/.bshrc:3: ReferenceError: setup is not defined
 ```
 
 bsh skips a `~/.bshrc` that someone other than you or root owns, or that
-others may write, and says why:
+its group or others may write, and says why. It also skips the file when
+bsh runs with another user's effective ID.
 
 ```
-bsh: not loading /home/you/.bshrc: writable by others
+bsh: not loading /home/you/.bshrc: writable by group or others
 ```
 
 A new account made with `useradd -m` gets a commented example from
@@ -527,8 +528,9 @@ An alias names a command line. `alias("ls", "ls -Fh --color=auto")` makes a
 line whose first word is `ls` run `ls -Fh --color=auto` with the rest of the
 line after it, so `ls /tmp` runs `ls -Fh --color=auto /tmp`. The command
 gets the terminal exactly as if you had typed the whole line, so it keeps its
-colors and can be stopped with Ctrl+Z. A `pipe()` stage is a command line
-too: `pipe("ls /bin", "wc -l")` runs the alias in its first stage.
+colors and can be stopped with Ctrl+Z. A `pipe()` stage of a line you type is
+a command line too: `pipe("ls 'a b'", "wc -l")` runs the alias in its first
+stage, and `'a b'` stays one argument, as it would at the prompt.
 
 ```javascript
 alias("ls", "ls -Fh --color=auto")   // define
@@ -538,15 +540,17 @@ alias("ls")                          // show one
 unalias("ll")                        // remove one
 ```
 
-The shell forms `alias`, `alias ll='ls -l'`, `alias ll` and `unalias ll` do the
+The shell forms `alias`, `alias ll='ls -l'`, `alias ll`, and `unalias ll` do the
 same. After a replacement bsh looks at the new first word again, but expands
 each alias at most once on a line, so `ls` above runs the `ls` program rather
 than looping. An alias name starts with a letter and holds
-letters, digits, `_`, `-` and `+`.
+letters, digits, `_`, `-`, and `+`.
 
-Aliases change only command lines you type in the REPL and `pipe()` stages.
-`/bin/ls`, a quoted `'ls'` or `\ls`, `exec("ls")`, `run("ls")`, and scripts
-run with `bsh file.js`, `bsh -e` or `bsh -c` use the command itself. Tab
+Aliases change only command lines you type at an interactive prompt and the
+`pipe()` stages those lines run. `/bin/ls`, a quoted `'ls'` or `\ls`,
+`exec("ls")`, `run("ls")`, startup files, files read with `source`, scripts
+piped to bsh, and scripts run with `bsh file.js`, `bsh -e`, or `bsh -c` use the
+command itself. Tab
 completes alias names with the other commands.
 
 ### Script Execution
