@@ -335,7 +335,7 @@ fn main() {
     // Resolve hotkeys through the same root as bwm.conf.
     let mut hotkey_mgr = HotkeyManager::new();
     if greeter {
-        print!("[bwm] login screen: no hotkeys\n");
+        println!("[bwm] login screen: no hotkeys");
     } else {
         hotkey_mgr.load_config(paths.hotkeys.to_str().expect("UTF-8 hotkey path"));
     }
