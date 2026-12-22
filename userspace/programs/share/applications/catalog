@@ -1,5 +1,6 @@
 # Name, description, mode, and argument vector, separated by tabs.
 Terminal	Terminal emulator	gui	/usr/bin/bterm
+Files	Browse files and folders	gui	/usr/bin/bfiles
 System Check	System health	gui	/usr/bin/bcheck
 Log Viewer	View system logs	terminal	/usr/bin/less	--follow-name	+F	/var/log/kernel.log
 Bounce	Physics demo	gui	/usr/bin/bounce

@@ -229,6 +229,14 @@ impl LauncherState {
 // Rendering: the shapes, then the text, which the shapes do not overlap.
 // ---------------------------------------------------------------------------
 
+/// The icon an app shows in the list, for the apps that have one.
+fn app_icon(app: &catalog::Entry) -> Option<libbui::widget::file_browser::icons::Icon> {
+    match app.argv.first().map(String::as_str) {
+        Some("/usr/bin/bfiles") => Some(libbui::widget::file_browser::icons::Icon::Files),
+        _ => None,
+    }
+}
+
 fn render(
     fb: &mut Surface, w: usize, h: usize,
     state: &LauncherState,
@@ -294,9 +302,17 @@ fn render(
             shapes::rounded_rect(fb, rect[0], rect[1], rect[2], rect[3] - px(2), px(launcher.row_radius), colors.hover);
         }
 
-        // App type badge dot
-        let badge = if app.mode == catalog::Mode::Gui { colors.gui_badge } else { colors.cli_badge };
-        shapes::fill_circle(fb, layout.x + px(22), row_y + layout.item_h / 2, px(4), badge);
+        // The app's icon where it has one, otherwise its type's badge dot.
+        if let Some(icon) = app_icon(app) {
+            let s = fb.ui_scale().max(1) as i32;
+            let size = 18;
+            let (cx, cy) = ((layout.x + px(22)) / s, (row_y + layout.item_h / 2) / s);
+            let palette = libbui::widget::file_browser::icons::Palette::of(Theme::active());
+            libbui::widget::file_browser::icons::draw(fb, icon, cx - size / 2, cy - size / 2, size, &palette);
+        } else {
+            let badge = if app.mode == catalog::Mode::Gui { colors.gui_badge } else { colors.cli_badge };
+            shapes::fill_circle(fb, layout.x + px(22), row_y + layout.item_h / 2, px(4), badge);
+        }
     }
 
     let mut text = Text::default();

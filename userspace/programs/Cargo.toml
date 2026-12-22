@@ -651,6 +651,10 @@ name = "bfontpicker"
 path = "src/bfontpicker.rs"
 
 [[bin]]
+name = "bfiles"
+path = "src/bfiles.rs"
+
+[[bin]]
 name = "blauncher"
 path = "src/blauncher.rs"
 

@@ -1,0 +1,155 @@
+//! The file manager's operations on real folders: a name clash answered each way, a
+//! cancelled copy leaving nothing half written, the Trash putting back two items that shared
+//! a name, and Back and Forward after a new visit.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+#[allow(dead_code)]
+#[path = "../userspace/programs/src/bfiles/trash.rs"]
+mod trash;
+#[allow(dead_code)]
+#[path = "../userspace/programs/src/bfiles/ops.rs"]
+mod ops;
+#[allow(dead_code)]
+#[path = "../userspace/programs/src/bfiles/history.rs"]
+mod history;
+
+use ops::{Answer, Control, Op, Progress};
+
+/// A folder of the test's own, removed when the test ends.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(name: &str) -> Self {
+        let p = std::env::temp_dir().join(format!("bfiles-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&p);
+        fs::create_dir_all(&p).unwrap();
+        Scratch(p)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Answers every clash the same way, and cancels once `cancel_after` bytes have gone.
+struct Script {
+    answer: Answer,
+    asked: Vec<String>,
+    cancel_after: Option<u64>,
+    bytes: u64,
+}
+
+impl Script {
+    fn answering(answer: Answer) -> Self {
+        Script { answer, asked: Vec::new(), cancel_after: None, bytes: 0 }
+    }
+}
+
+impl Control for Script {
+    fn progress(&mut self, p: &Progress) {
+        self.bytes = p.bytes;
+    }
+    fn ask(&mut self, name: &str, _folder: &Path) -> Answer {
+        self.asked.push(name.to_string());
+        self.answer
+    }
+    fn cancelled(&self) -> bool {
+        self.cancel_after.is_some_and(|n| self.bytes >= n)
+    }
+}
+
+fn names(dir: &Path) -> Vec<String> {
+    let mut v: Vec<String> = fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    v.sort();
+    v
+}
+
+#[test]
+fn a_name_clash_is_asked_once_and_each_answer_does_what_it_says() {
+    for (answer, want, kept) in [
+        (Answer::KeepBoth, vec!["a.txt", "photo 2.png", "photo.png"], b"old".as_slice()),
+        (Answer::Skip, vec!["a.txt", "photo.png"], b"old".as_slice()),
+        (Answer::Replace, vec!["a.txt", "photo.png"], b"new".as_slice()),
+    ] {
+        let s = Scratch::new(&format!("clash-{answer:?}"));
+        let (from, into) = (s.0.join("from"), s.0.join("into"));
+        fs::create_dir_all(&from).unwrap();
+        fs::create_dir_all(&into).unwrap();
+        fs::write(from.join("photo.png"), b"new").unwrap();
+        fs::write(from.join("a.txt"), b"a").unwrap();
+        fs::write(into.join("photo.png"), b"old").unwrap();
+        let mut c = Script::answering(answer);
+        let out = ops::run(&Op::Copy { sources: vec![from.join("a.txt"), from.join("photo.png")], into: into.clone() }, &mut c);
+        assert_eq!(c.asked, ["photo.png"], "{answer:?}");
+        assert_eq!(names(&into), want, "{answer:?}");
+        assert_eq!(fs::read(into.join("photo.png")).unwrap(), kept, "{answer:?}");
+        assert!(out.errors.is_empty() && !out.cancelled, "{answer:?}: {out:?}");
+        assert_eq!(out.skipped, usize::from(answer == Answer::Skip), "{answer:?}");
+        if answer == Answer::KeepBoth {
+            assert_eq!(fs::read(into.join("photo 2.png")).unwrap(), b"new");
+        }
+        // A copy leaves its sources.
+        assert_eq!(names(&from), ["a.txt", "photo.png"]);
+    }
+}
+
+#[test]
+fn a_copy_cancelled_part_way_leaves_no_partial_file() {
+    let s = Scratch::new("cancel");
+    let (from, into) = (s.0.join("from"), s.0.join("into"));
+    fs::create_dir_all(&from).unwrap();
+    fs::create_dir_all(&into).unwrap();
+    fs::write(from.join("big.bin"), vec![7u8; 2 * 1024 * 1024]).unwrap();
+    let mut c = Script { cancel_after: Some(1), ..Script::answering(Answer::Stop) };
+    let out = ops::run(&Op::Copy { sources: vec![from.join("big.bin")], into: into.clone() }, &mut c);
+    assert!(out.cancelled, "{out:?}");
+    assert!(c.bytes > 0 && c.bytes < 2 * 1024 * 1024, "the copy should stop part way, at {}", c.bytes);
+    assert!(names(&into).is_empty(), "left behind: {:?}", names(&into));
+    assert_eq!(fs::read(from.join("big.bin")).unwrap().len(), 2 * 1024 * 1024);
+}
+
+#[test]
+fn two_items_with_one_name_go_to_the_trash_and_come_back_where_they_were() {
+    let s = Scratch::new("trash");
+    let home = s.0.join("home");
+    let (docs, desk) = (home.join("Documents"), home.join("Desktop"));
+    fs::create_dir_all(&docs).unwrap();
+    fs::create_dir_all(&desk).unwrap();
+    fs::write(docs.join("notes.txt"), b"from documents").unwrap();
+    fs::write(desk.join("notes.txt"), b"from desktop").unwrap();
+    let bin = trash::Trash::for_home(&home, None);
+    let sources = vec![docs.join("notes.txt"), desk.join("notes.txt")];
+    let out = ops::run(&Op::Trash { sources, trash: bin.clone(), now: 1_766_400_000 }, &mut Script::answering(Answer::Stop));
+    assert!(out.errors.is_empty(), "{out:?}");
+    assert_eq!(names(&bin.files), ["notes 2.txt", "notes.txt"]);
+    assert_eq!(names(&bin.info), ["notes 2.txt.trashinfo", "notes.txt.trashinfo"]);
+    assert!(!docs.join("notes.txt").exists() && !desk.join("notes.txt").exists());
+
+    // Put both back, with the Documents folder itself gone meanwhile.
+    fs::remove_dir_all(&docs).unwrap();
+    let items = vec![bin.files.join("notes.txt"), bin.files.join("notes 2.txt")];
+    let out = ops::run(&Op::PutBack { items, trash: bin.clone() }, &mut Script::answering(Answer::Stop));
+    assert!(out.errors.is_empty(), "{out:?}");
+    assert_eq!(fs::read(docs.join("notes.txt")).unwrap(), b"from documents");
+    assert_eq!(fs::read(desk.join("notes.txt")).unwrap(), b"from desktop");
+    assert!(bin.is_empty() && names(&bin.info).is_empty(), "the Trash should be empty: {:?} {:?}", names(&bin.files), names(&bin.info));
+}
+
+#[test]
+fn a_new_visit_after_back_drops_the_forward_list() {
+    let mut h = history::History::new(b"/home/gus");
+    h.visit(b"/home/gus/Documents");
+    h.visit(b"/home/gus/Documents/School");
+    assert_eq!(h.back().as_deref(), Some(&b"/home/gus/Documents"[..]));
+    assert!(h.can_forward());
+    h.visit(b"/home/gus/Pictures");
+    assert!(!h.can_forward());
+    assert_eq!(h.back().as_deref(), Some(&b"/home/gus/Documents"[..]));
+    assert_eq!(h.back().as_deref(), Some(&b"/home/gus"[..]));
+    assert_eq!(h.back(), None);
+    assert_eq!(h.forward().as_deref(), Some(&b"/home/gus/Documents"[..]));
+}

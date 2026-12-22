@@ -481,7 +481,10 @@ impl FileBrowser {
         let Some(row) = self.model.find(full) else { return };
         self.select_only(full);
         let name = path::split(full).1;
-        let mut field = TextField::new(self.name_cell(row), 1024);
+        // The field fits the name with room to type, not the whole column.
+        let mut cell = self.name_cell(row);
+        cell.w = cell.w.min((crate::text::text_width_at(name, self.theme.text.body, &self.theme) + 64).max(240));
+        let mut field = TextField::new(cell, 1024);
         field.set_theme(&self.theme);
         field.insert_str(&alloc::string::String::from_utf8_lossy(name));
         let stem = match name.iter().rposition(|&b| b == b'.') {
@@ -492,6 +495,21 @@ impl FileBrowser {
         field.select(0, chars);
         field.set_focused(true);
         self.rename = Some(Rename { path: full.to_vec(), field });
+        self.touch();
+    }
+
+    /// Select those of `paths` the tree shows (several only in a many-item browser), the first
+    /// becoming the cursor and kept in view: what a shell does after a paste or a move.
+    pub fn select_paths(&mut self, paths: &[Vec<u8>]) {
+        let shown: Vec<Vec<u8>> = paths.iter().filter(|p| self.model.find(p).is_some()).cloned().collect();
+        let Some(first) = shown.first().cloned() else { return };
+        if self.choose == Choose::One {
+            return self.select_only(&first);
+        }
+        self.selection = shown.into_iter().collect();
+        self.cursor = Some(first.clone());
+        self.anchor = Some(first);
+        self.keep_in_view();
         self.touch();
     }
 
@@ -1484,18 +1502,17 @@ impl FileBrowser {
         let h = t.control_height;
         let y = bar.y + (bar.h - h) / 2;
         let gap = 14;
-        let widths: Vec<i32> = parts
-            .iter()
-            .enumerate()
-            .map(|(i, (name, _))| {
-                let label: &[u8] = if i == 0 { b"Computer" } else { name };
-                let icon = if i == 0 || self.is_home(i) { self.layout.icon + t.space.s } else { 0 };
+        let origin = self.bar_origin();
+        let widths: Vec<i32> = (0..parts.len())
+            .map(|i| {
+                let (label, icon) = self.part_face(i);
+                let icon = if icon.is_some() { self.layout.icon + t.space.s } else { 0 };
                 crate::text::text_width_at(label, t.text.body, t) + icon + 2 * t.space.m
             })
             .collect();
         let (lead, trail) = self.bar_room;
         let room = bar.w - 2 * t.space.m - lead - trail;
-        let mut first = 0;
+        let mut first = origin;
         while first + 1 < parts.len() && widths[first..].iter().sum::<i32>() + gap * (parts.len() - first - 1) as i32 > room {
             first += 1;
         }
@@ -1508,9 +1525,35 @@ impl FileBrowser {
         out
     }
 
-    /// Whether path part `i` is the home folder.
-    fn is_home(&self, i: usize) -> bool {
-        path::parts(&self.root).get(i).is_some_and(|(_, p)| *p == self.home.as_slice())
+    /// The path part the path bar starts at: the Trash or a Shared place when the shown folder
+    /// lies inside one, so the bar reads "Trash" rather than the folders that hold it, and
+    /// Computer otherwise.
+    fn bar_origin(&self) -> usize {
+        let parts = path::parts(&self.root);
+        self.places
+            .iter()
+            .filter(|p| matches!(p.icon, PlaceIcon::Trash | PlaceIcon::Shared))
+            .filter_map(|p| parts.iter().position(|(_, q)| path::trim(q) == path::trim(&p.path)))
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// Path part `i`'s label and icon: Computer at the root, the place's name and icon where
+    /// the bar starts at a place, the home icon on the home folder, and the folder's name.
+    fn part_face(&self, i: usize) -> (&[u8], Option<icons::Icon>) {
+        let parts = path::parts(&self.root);
+        let Some(&(name, full)) = parts.get(i) else { return (b"", None) };
+        if i == 0 {
+            return (b"Computer", Some(icons::Icon::Computer));
+        }
+        if i == self.bar_origin() {
+            if let Some(p) = self.places.iter().find(|p| path::trim(&p.path) == path::trim(full)) {
+                let icon = if p.icon == PlaceIcon::Trash { icons::Icon::Trash } else { icons::Icon::Shared };
+                return (&p.name, Some(icon));
+            }
+        }
+        let home = full == self.home.as_slice();
+        (name, home.then_some(icons::Icon::Home))
     }
 
     fn choice_rect(&self, panel: &Rect, i: usize) -> Rect {
