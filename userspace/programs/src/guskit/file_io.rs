@@ -16,7 +16,17 @@ pub enum Completion {
 }
 impl Request {
     fn status(&self) -> &'static str { if matches!(self, Self::Open(_)) { "Loading" } else { "Saving" } }
+    /// A failed save names its file, so a save to an unreachable share says which save failed.
     pub fn run(self) -> Result<Completion, String> {
+        let what = match &self {
+            Self::Open(_) => None,
+            Self::Save { path: Some(path), .. } | Self::SaveTo { path, .. } => Some(format!("Save {}", path.display())),
+            Self::Save { path: None, .. } => Some("Save".into()),
+        };
+        let Some(what) = what else { return self.perform() };
+        self.perform().map_err(|e| format!("{what} failed: {e}"))
+    }
+    fn perform(self) -> Result<Completion, String> {
         match self {
             Self::Open(path) => {
                 let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
