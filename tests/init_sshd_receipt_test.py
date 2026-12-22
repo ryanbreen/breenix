@@ -24,7 +24,9 @@ class SshdReceipt(unittest.TestCase):
         # On the host /dev/console-serial cannot be opened, so the receipt takes
         # to_serial's console path; either way it reaches serial after the prompt.
         serial_sink = item(init, 'fn to_serial(')
-        harness = desktop_filter + serial_sink + f'''
+        # drain_logs names the desktop service through this constant.
+        desktop = next(line for line in init.splitlines() if line.startswith('const DESKTOP: &str = '))
+        harness = desktop + '\n' + desktop_filter + serial_sink + f'''
 use std::io::Write;
 
 struct Entry {{ def: Definition }}

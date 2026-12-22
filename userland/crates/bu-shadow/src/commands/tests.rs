@@ -39,6 +39,33 @@ fn renewal_default_cost() {
 }
 
 #[test]
+fn a_first_password_fills_only_an_install_lock_or_an_empty_field() {
+    let new = Secret(b"first\xffpassword".to_vec());
+    for field in [&b"!"[..], b""] {
+        let mut db = password_db();
+        db.passwords[0][1] = field.to_vec();
+        db.passwords[0][2] = b"1".to_vec();
+        first_row(&mut db, "ann", &new).unwrap();
+        assert!(db.passwords[0][1].starts_with(b"$6$rounds=500000$"));
+        passwords::verify(&db.passwords[0][1], &new).unwrap();
+        assert_eq!(db.passwords[0][2], ac::today().to_string().into_bytes());
+    }
+    // A hash, an administrator's lock in front of one, `*`, and any other lock stay as they are.
+    let set = passwords::hash(b"old password", 1000).unwrap();
+    let locked = [&b"!"[..], &set].concat();
+    for field in [set, locked, b"*".to_vec(), b"!!".to_vec(), b"!*".to_vec()] {
+        let mut db = password_db();
+        db.passwords[0][1] = field.clone();
+        assert!(first_row(&mut db, "ann", &new).is_err());
+        assert_eq!(db.passwords[0][1], field);
+    }
+    let mut db = password_db();
+    assert!(first_row(&mut db, "ann", &Secret(b"seven c".to_vec())).is_err());
+    assert_eq!(db.passwords[0][1], b"!");
+    assert!(first_row(&mut db, "bob", &new).is_err());
+}
+
+#[test]
 fn a_group_admin_cannot_delegate_or_change_another_login() {
     let mut db = Db {
         users: decode(

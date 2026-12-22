@@ -128,8 +128,24 @@ fn session_ready_fd() -> Option<libbreenix::types::Fd> {
     Some(fd)
 }
 
+/// Whether bwm runs the login screen (`bwm --greeter`, as bdm starts it for the
+/// greeter account): no hotkeys, so the login screen has no key that starts a
+/// program, and no clipboard, since the greeter account has no text to copy.
+fn greeter_mode() -> bool {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    match args.first().map(|a| a.as_encoded_bytes()) {
+        None => false,
+        Some(b"--greeter") if args.len() == 1 => true,
+        Some(_) => {
+            eprintln!("usage: bwm [--greeter]");
+            process::exit(2);
+        }
+    }
+}
+
 fn main() {
     libuitest::startup::mark("compositor-exec");
+    let greeter = greeter_mode();
     let session_ready = session_ready_fd();
     let paths = settings::Paths::environment();
     let loaded = settings::Settings::load(&paths.bwm).unwrap_or_else(|e| { eprintln!("[bwm] config: {e}"); process::exit(1); });
@@ -147,7 +163,7 @@ fn main() {
     libuitest::startup::mark("config-ready");
     print!("[bwm] settings font.size={} clock.visible={}\n", settings().font_size, settings().clock_visible);
     let signal_wake = initialize_shutdown();
-    if std::env::var_os("BREENIX_SESSION").is_some_and(|session| session == "desktop") {
+    if !greeter && std::env::var_os("BREENIX_SESSION").is_some_and(|session| session == "desktop") {
         chrome::enable_session_menu();
     }
     print!("[bwm] Breenix Window Manager starting... (v2-chromeless-skip)\n");
@@ -318,7 +334,11 @@ fn main() {
     let mut next_creation_order: u32 = 0;
     // Resolve hotkeys through the same root as bwm.conf.
     let mut hotkey_mgr = HotkeyManager::new();
-    hotkey_mgr.load_config(paths.hotkeys.to_str().expect("UTF-8 hotkey path"));
+    if greeter {
+        println!("[bwm] login screen: no hotkeys");
+    } else {
+        hotkey_mgr.load_config(paths.hotkeys.to_str().expect("UTF-8 hotkey path"));
+    }
 
     // Initial composite: the desktop alone (background, taskbar and app bar), before any
     // client window is discovered. It is read back from the scanout and compared with the
@@ -441,7 +461,9 @@ fn main() {
     let mut working_scene = PresentedScene { layers: Vec::new(), pointer: first_pointer };
 
     // The desktop outlives a clipboard that cannot open; clipboard clients then see ENOENT.
-    let mut clipboard = clipboard_socket::Server::open().map_err(|e| eprintln!("[bwm] clipboard socket: {e}")).ok();
+    let mut clipboard = if greeter { None } else {
+        clipboard_socket::Server::open().map_err(|e| eprintln!("[bwm] clipboard socket: {e}")).ok()
+    };
     let mut display_server = display_socket::Server::open().map_err(|e| eprintln!("[bwm] display socket: {e}")).ok();
     let mut poll_fds = vec![
         io::PollFd { fd: stream.fd(), events: io::poll_events::POLLIN as i16, revents: 0 },

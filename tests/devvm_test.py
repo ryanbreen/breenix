@@ -180,6 +180,29 @@ class DevVmTest(unittest.TestCase):
         devvm.write_host_config(self.vm, 'dev', hosts)
         self.assertEqual(hosts.read_text(), chosen)
 
+    def test_the_operator_password_is_reset_to_the_install_lock_once(self):
+        ran = []
+        with patch.object(self.vm, 'guest', side_effect=lambda command, **_: ran.append(command)
+                          or subprocess.CompletedProcess([], 0)):
+            devvm.reset_operator_once(self.vm, 'dev', '1000')
+            devvm.reset_operator_once(self.vm, 'dev', '1000')
+        # passwd -d then -l leaves exactly `!`, which brings the login screen's first-boot form.
+        self.assertEqual(ran, ['sudo -n /usr/bin/passwd -d dev', 'sudo -n /usr/bin/passwd -l dev'])
+        self.assertTrue((self.vm.base / devvm.OPERATOR_RESET).exists())
+
+    def test_a_failed_reset_is_tried_again(self):
+        with patch.object(self.vm, 'guest', side_effect=subprocess.CalledProcessError(1, 'passwd')), \
+                self.assertRaises(subprocess.CalledProcessError):
+            devvm.reset_operator_once(self.vm, 'dev', '1000')
+        self.assertFalse((self.vm.base / devvm.OPERATOR_RESET).exists())
+
+    def test_an_operator_who_is_not_the_box_account_keeps_its_password(self):
+        # The first-boot form serves only uid 1000, so `!` elsewhere would lock the operator out.
+        with patch.object(self.vm, 'guest') as guest:
+            devvm.reset_operator_once(self.vm, 'dev', '1001')
+        guest.assert_not_called()
+        self.assertFalse((self.vm.base / devvm.OPERATOR_RESET).exists())
+
     def test_build_never_replaces_an_existing_vm(self):
         (self.vm.run / 'home.img').write_bytes(b'work')
         with patch.object(devvm.subprocess, 'run') as run, self.assertRaisesRegex(ValueError, 'not rebuilt in place'):

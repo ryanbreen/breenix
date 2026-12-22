@@ -37,7 +37,7 @@ static SUITE: Suite = suite("window-manager", "Window manager", &[
         case("first-client", "A real client pattern and commit appear in completed device scanout", cases::first_client),
         case("existing-windows", "bwm adopts and composes a window created before it starts", cases::existing_windows),
         case("independent-clients", "Two independent owners share the desktop and the top client is exact", cases::independent_clients),
-        case("supervisor-starts", "Production init desktop starts bwm and composes an independent client", cases::supervisor_starts),
+        case("supervisor-starts", "Production init desktop's bdm starts bwm and composes an independent client", cases::supervisor_starts),
     ]),
     category("composition", "Composition, chrome & repaint", &[
         case("chrome-geometry", "Reported window parts show apart from the desktop and show focus, rounded corners, and control hover", cases::chrome),
@@ -98,7 +98,7 @@ static SUITE: Suite = suite("window-manager", "Window manager", &[
         case("restart-adopts", "A restarted real bwm composes the surviving client and its retained pixels", cases::restart_adopts),
         case("interaction-after-restart", "The same surviving client receives keys and clicks under the next bwm", cases::interaction_restart),
         case("stack-restored", "Restart preserves published geometry stacking and minimized state", cases::stack_restored),
-        case("supervisor-restarts", "Production init desktop restarts a killed bwm and recomposes survivors", cases::supervisor_restarts),
+        case("supervisor-restarts", "Production init desktop's bdm restarts a killed bwm and recomposes survivors", cases::supervisor_restarts),
     ]),
     category("clipboard", "Clipboard between programs", &[
         case("cross-process", "Two real window-owning clients transfer exact text and change serial through bwm", cases::clip_cross),
@@ -113,6 +113,12 @@ static SUITE: Suite = suite("window-manager", "Window manager", &[
         case("logout", "Log out ends every session process, returns the seat to greeter, ends an escaped input reader, and records the logout", session::logout),
         case("switch-refused", "A switch naming a non-fixture account, owned by another account, or readable by others starts no session", session::switch_refused),
         case("foreign-window-hidden", "Another account's window is neither composed nor focused on a session's desktop", session::foreign_window_hidden),
+        case("login", "On the login screen, choosing an account and typing its password starts that account's session and ends the login screen", session::login),
+        case("wrong-password", "A wrong password is refused after the 2-second fail delay with one message and an empty field, is logged to the authentication log and btmp, and starts no session", session::wrong_password),
+        case("first-boot", "The box account's install lock brings the first-boot form; a mismatch and a 7-character password are refused, and a valid one is stored as SHA-512-crypt and starts the session", session::first_boot),
+        case("admin-lock-kept", "A box account an administrator locked shows the locked notice and no first-boot form, and its password field is untouched", session::admin_lock_kept),
+        case("secret-not-in-tree", "Typed password text reaches neither the login screen's UI tree, which reports only the field's length, nor bwm's desktop tree", session::secret_not_in_tree),
+        case("init-desktop", "init desktop starts bdm, whose login screen's bwm and bgreet run as greeter and hold the compositor, with no terminal before a login", session::init_desktop),
     ]),
     category("liveness", "Idle, stalls & stress", &[
         case("idle-no-composites", "One hundred acknowledged idle UI epochs produce no composites", cases::idle_composites),

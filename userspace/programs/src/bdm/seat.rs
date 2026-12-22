@@ -160,12 +160,17 @@ fn make_private(path: &str, account: &Account) -> Result<(), String> {
     fs::set_permissions(path, fs::Permissions::from_mode(0o700)).map_err(|e| format!("chmod {path}: {e}"))
 }
 
+/// A fresh `/run/bwm` of `account`'s, mode 0700: the login screen's, for `greeter`.
+pub fn prepare_bwm(account: &Account) -> Result<(), String> {
+    clear(BWM_DIR)?;
+    make_private(BWM_DIR, account)
+}
+
 /// `/run/bwm` and `/run/user/<uid>` for a session of `account`. A runtime directory
 /// left by an earlier session of the same account is kept when it is still the
 /// account's private directory.
 pub fn prepare(account: &Account, runtime: &str) -> Result<(), String> {
-    clear(BWM_DIR)?;
-    make_private(BWM_DIR, account)?;
+    prepare_bwm(account)?;
     if !Path::new("/run/user").exists() {
         fs::create_dir("/run/user").map_err(|e| format!("create /run/user: {e}"))?;
         fs::set_permissions("/run/user", fs::Permissions::from_mode(0o755)).map_err(|e| format!("chmod /run/user: {e}"))?;

@@ -19,7 +19,6 @@ fn apply_sysctls() {}
 mod init_network { pub fn apply_saved_settings() -> bool { true } }
 fn run_boot_script() {}
 fn finish_boot_checks() {}
-pub fn start_bounce() {}
 mod std {
     pub mod process {
         pub fn id() -> u32 { if ::std::env::args().nth(1).as_deref() == Some("system") { 1 } else { 2 } }
@@ -27,14 +26,13 @@ mod std {
     }
 }
 fn desktop_gpu_ready() -> bool { ::std::env::args().nth(2).as_deref() != Some("gpu") }
-fn spawn(_: &[u8]) -> Result<(), ()> { Ok(()) }
 mod init_services {
     pub enum Scope { Desktop }
     pub struct Supervisor;
     impl Supervisor {
         pub fn load(_: Scope, _: bool) -> Self { Self }
         pub fn tick(&mut self) {}
-        pub fn running(&self, _: &str) -> bool { ::std::env::args().nth(2).as_deref() != Some("bwm") }
+        pub fn running(&self, _: &str) -> bool { ::std::env::args().nth(2).as_deref() != Some("bdm") }
         pub fn fallback_to_console(&mut self) { println!("LOGIN-FALLBACK"); }
         pub fn run(self) -> ! { crate::std::process::exit(0) }
     }
@@ -47,7 +45,7 @@ fn main() { run_desktop_mode() }
             (path / 'check.rs').write_text(harness)
             subprocess.run(['taskpolicy', '-b', 'rustc', '--edition=2021', '-Dwarnings',
                             str(path / 'check.rs'), '-o', str(path / 'check')], check=True)
-            for failure in ['gpu', 'bwm']:
+            for failure in ['gpu', 'bdm']:
                 child = subprocess.run([str(path / 'check'), 'child', failure], capture_output=True, text=True)
                 self.assertEqual(child.returncode, 1, child.stdout)
                 self.assertNotIn('LOGIN-FALLBACK', child.stdout)
