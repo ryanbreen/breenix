@@ -398,7 +398,8 @@ impl ProtoOps for IcmpSock {
             request = self.echo_request(msg.data)?;
             &request
         };
-        let sent = crate::net::icmp::send(src, dst, sk.common.ttl(), message)
+        let mode = sk.common.with_opts(|o| o.pmtudisc);
+        let sent = crate::net::icmp::send_as(src, dst, sk.common.ttl(), message, mode)
             .map_err(crate::net::TxError::errno);
         if sent == Err(EMSGSIZE) {
             too_big(sk, (dst, 0), |report| {

@@ -16,6 +16,12 @@ fn device() -> Device {
     Device { mac: super::get_mac_address(), carrier: dhcp::carrier() }
 }
 
+/// The interface a packet socket binds to, with the machine's device as it is
+/// now (`netdevice::bound_link`).
+pub fn bound_link(index: i32) -> Result<Option<Link>, i32> {
+    netdevice::bound_link(index, &device())
+}
+
 /// Carry out an interface request (netdevice(7)).
 pub fn interface(request: u64, ifreq: &mut [u8; netdevice::IFREQ_SIZE]) -> Result<(), i32> {
     let device = device();
@@ -29,7 +35,7 @@ pub fn interface(request: u64, ifreq: &mut [u8; netdevice::IFREQ_SIZE]) -> Resul
             // Under the table's lock, so that a lease arriving now finds the
             // address taken (`configure_lease`).
             Change::OwnAddress => dhcp::hold_static(),
-            Change::None | Change::Mtu(_) => {}
+            Change::None | Change::Mtu(_) | Change::Multicast(_) => {}
         }
         change
     };
@@ -37,6 +43,7 @@ pub fn interface(request: u64, ifreq: &mut [u8; netdevice::IFREQ_SIZE]) -> Resul
         Change::Down => arp::flush(),
         Change::OwnAddress => dhcp::forget_lease(),
         Change::Mtu(mtu) => tcp::limit_mss(mtu),
+        Change::Multicast(_) => super::apply_multicast_filter(),
         Change::None | Change::Up => {}
     }
     Ok(())
@@ -63,7 +70,7 @@ pub fn route(
     name: Option<&Name>,
 ) -> Result<(), i32> {
     let device = device();
-    let link = name.map(|name| netdevice::link(name, &device)).transpose()?;
+    let link = name.map(|name| link_named(name, &device)).transpose()?;
     let request = netdevice::route_request(entry, link)?;
     let _guard = super::net_lock_guard();
     let mut table = super::INTERFACES.lock();
@@ -78,7 +85,7 @@ pub fn route(
 pub fn neighbor(request: u64, arpreq: &mut [u8; netdevice::ARPREQ_SIZE]) -> Result<(), i32> {
     let ask = netdevice::arp_request(arpreq)?;
     let named = !interface::text(&ask.device).is_empty();
-    let on_ethernet = !named || netdevice::link(&ask.device, &device())? == Link::Ethernet;
+    let on_ethernet = !named || link_named(&ask.device, &device())? == Link::Ethernet;
     match request {
         netdevice::SIOCGARP => {
             if !named {
@@ -117,11 +124,42 @@ pub fn neighbor(request: u64, arpreq: &mut [u8; netdevice::ARPREQ_SIZE]) -> Resu
     }
 }
 
-/// Ask the kernel's DHCP client to release or renew `name`'s lease. The
+/// The interface `name` names, by the table's current names.
+fn link_named(name: &Name, device: &Device) -> Result<Link, i32> {
+    let _guard = super::net_lock_guard();
+    let table = super::INTERFACES.lock();
+    netdevice::link(&table, name, device)
+}
+
+/// A device-private request (SIOCDEVPRIVATE and the three after it) on
+/// `name`: a DHCP request on an interface, which takes `privileged()` first,
+/// or a tunnel request (`netdevice::private_request`).
+pub fn private_request(
+    request: u64,
+    name: &Name,
+    root: bool,
+    privileged: impl FnOnce() -> Result<(), i32>,
+) -> Result<(), i32> {
+    let private = {
+        let _guard = super::net_lock_guard();
+        let table = super::INTERFACES.lock();
+        netdevice::private_request(table.names(), request, name, root)?
+    };
+    match private {
+        netdevice::Private::Tunnel(errno) => Err(errno),
+        netdevice::Private::Dhcp(link) => {
+            privileged()?;
+            netdevice::present(link, &device())?;
+            dhcp_request(request, link)
+        }
+    }
+}
+
+/// Ask the kernel's DHCP client to release or renew `link`'s lease. The
 /// network worker carries it out; `/proc/breenix/dhcp` shows the result.
-pub fn dhcp_request(request: u64, name: &Name) -> Result<(), i32> {
+fn dhcp_request(request: u64, link: Link) -> Result<(), i32> {
     // An interface given a fixed address at boot has no client to ask.
-    if netdevice::link(name, &device())? != Link::Ethernet || !super::uses_dhcp() {
+    if link != Link::Ethernet || !super::uses_dhcp() {
         return Err(EOPNOTSUPP);
     }
     if request == netdevice::BREENIX_DHCP_RELEASE {
@@ -160,6 +198,7 @@ fn add_driver_drops(traffic: &mut config_rows::Traffic) {
 /// /proc/net/dev.
 pub fn proc_net_dev() -> Result<String, i32> {
     let mut out = text(config_rows::DEV)?;
+    let names = names();
     for link in Link::ALL {
         if netdevice::present(link, &device()).is_err() {
             continue;
@@ -180,29 +219,31 @@ pub fn proc_net_dev() -> Result<String, i32> {
         if link == Link::Ethernet {
             add_driver_drops(&mut traffic);
         }
-        config_rows::dev_row(&mut out, link.name(), &traffic)?;
+        config_rows::dev_row(&mut out, names.text(link), &traffic)?;
     }
     Ok(out)
 }
 
 /// /proc/net/route.
 pub fn proc_net_route() -> Result<String, i32> {
-    let routes = {
+    let (routes, names) = {
         let _guard = super::net_lock_guard();
-        let routes = super::INTERFACES.lock().route_list();
+        let table = super::INTERFACES.lock();
+        let routes = (table.route_list(), *table.names());
         routes
     };
     let shown = if device().mac.is_some() { routes.as_slice() } else { &[] };
     let mut out = String::new();
-    config_rows::routes(&mut out, shown)?;
+    config_rows::routes(&mut out, shown, &names)?;
     Ok(out)
 }
 
 /// /proc/net/arp.
 pub fn proc_net_arp() -> Result<String, i32> {
     let mut out = text(config_rows::ARP)?;
+    let names = names();
     for entry in arp::entries().iter().flatten() {
-        config_rows::arp_row(&mut out, entry.ip, entry.mac, entry.flags(), Link::Ethernet.name())?;
+        config_rows::arp_row(&mut out, entry.ip, entry.mac, entry.flags(), names.text(Link::Ethernet))?;
     }
     Ok(out)
 }
@@ -212,4 +253,36 @@ pub fn proc_net_snmp() -> Result<String, i32> {
     let mut out = String::new();
     counters::snmp(&mut out, super::ipv4::DEFAULT_TTL, &tcp::snmp_counters())?;
     Ok(out)
+}
+
+/// The interfaces' current names.
+pub fn names() -> interface::Names {
+    let _guard = super::net_lock_guard();
+    let names = *super::INTERFACES.lock().names();
+    names
+}
+
+/// /proc/net/dev_mcast: `eth0`'s link-layer multicast list (proc_pid_net(5)).
+pub fn proc_net_dev_mcast() -> Result<String, i32> {
+    let (list, names) = {
+        let _guard = super::net_lock_guard();
+        let table = super::INTERFACES.lock();
+        let mut list = [[0u8; 6]; interface::MAX_MULTICAST];
+        let count = table.multicast().len();
+        list[..count].copy_from_slice(table.multicast());
+        ((list, count), *table.names())
+    };
+    let mut out = String::new();
+    if device().mac.is_some() {
+        for mac in &list.0[..list.1] {
+            let index = Link::Ethernet.index();
+            config_rows::dev_mcast_row(&mut out, index, names.text(Link::Ethernet), *mac)?;
+        }
+    }
+    Ok(out)
+}
+
+/// /proc/net/igmp: its heading alone (`config_rows::IGMP`).
+pub fn proc_net_igmp() -> Result<String, i32> {
+    text(config_rows::IGMP)
 }
