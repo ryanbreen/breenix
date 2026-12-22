@@ -132,8 +132,8 @@ pub fn dash(fb: &mut Surface, x: i32, y: i32, side: i32, weight: i32, color: Col
 
 /// Closed contours of points in the `w` x `h` pixel box at `(x, y)`, filled: contours wound
 /// alike join, and one wound the other way cuts a hole. `key` names the outline at this size:
-/// its coverage is kept, so `contours` runs only when the shape is not, and the same key must
-/// always give the same contours.
+/// its coverage is kept, so `contours` runs only when the shape is not, and a key must give
+/// the same contours each time it is used.
 pub fn outline(fb: &mut Surface, key: u64, x: i32, y: i32, w: i32, h: i32,
     contours: impl FnOnce() -> Vec<Vec<[f32; 2]>>, color: Color) {
     Shape::Outline { key, w, h }.draw_of(fb, x, y, color, || {

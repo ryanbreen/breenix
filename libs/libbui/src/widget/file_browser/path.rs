@@ -1,6 +1,6 @@
 //! Byte-string paths for the browser: joining and splitting, the path bar's parts, what a
-//! typed path means (`~`, relative, `.` and `..`), and Tab completion. Nothing here touches
-//! the disk; completion works from a folder listing the browser already holds.
+//! typed path means (`~`, relative, `.` and `..`), and Tab completion. These functions read no
+//! disk; completion works from a folder listing the browser already holds.
 
 use alloc::vec::Vec;
 
@@ -28,7 +28,7 @@ pub fn split(path: &[u8]) -> (&[u8], &[u8]) {
     }
 }
 
-/// The folder holding `path`, or None at the root.
+/// The folder holding `path`; the root has no parent.
 pub fn parent(path: &[u8]) -> Option<&[u8]> {
     let path = trim(path);
     if path == b"/" || path.is_empty() {
@@ -77,7 +77,7 @@ pub fn within(path: &[u8], folder: &[u8]) -> bool {
 /// the root stays at the root.
 pub fn resolve(typed: &[u8], cwd: &[u8], home: &[u8]) -> Vec<u8> {
     let full = if typed == b"~" || typed.starts_with(b"~/") {
-        join(home, &typed[1..].strip_prefix(b"/").unwrap_or(b""))
+        join(home, typed[1..].strip_prefix(b"/").unwrap_or(b""))
     } else if typed.starts_with(b"/") {
         typed.to_vec()
     } else {
@@ -122,7 +122,7 @@ pub fn completion_folder(typed: &[u8], cwd: &[u8], home: &[u8]) -> (Vec<u8>, Vec
 /// What Tab does to the typed text in a listed folder.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Completion {
-    /// The text with its last part completed as far as every match agrees; a single folder
+    /// The text with its last part completed as far as the matches agree; a single folder
     /// match gains its slash.
     pub text: Vec<u8>,
     /// The names that match (folders end in a slash), in the listing's order.

@@ -13,9 +13,8 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 use std::sync::mpsc::{channel, Receiver, Sender};
 
-use libbui::widget::file_browser::{Entry, FolderSource, Place, PlaceIcon};
+use libbui::widget::file_browser::{Answer, Entry, FolderSource, Place, PlaceIcon};
 
-type Answer = (Vec<u8>, Result<Vec<Entry>, Vec<u8>>);
 
 /// Reads folders on worker threads (see the module's documentation).
 pub struct Reader {
@@ -58,7 +57,7 @@ impl FolderSource for Reader {
             }
         });
         if spawned.is_err() {
-            // No thread to spare: read here rather than never.
+            // No thread to spare: read here, on the caller's thread.
             let listing = read(&path);
             let _ = self.sent.send((path, listing));
         }

@@ -16,20 +16,40 @@ use crate::text;
 use crate::theme::Theme;
 use crate::tree::{Flag, Node, Role};
 
+/// `label` as the look's font can draw it: the bitmap font has only ASCII, so the few other
+/// characters the browser writes become their ASCII spellings there.
+fn plain(label: &[u8], theme: &Theme) -> Vec<u8> {
+    if !theme.use_bitmap_font || label.is_ascii() {
+        return label.to_vec();
+    }
+    let mut s = String::from_utf8_lossy(label).into_owned();
+    for (from, to) in [("\u{2026}", "..."), ("\u{2014}", "--"), ("\u{2019}", "'"), ("\u{b7}", "-"), ("\u{2191}", "Up"), ("\u{2193}", "Down")] {
+        s = s.replace(from, to);
+    }
+    s.into_bytes()
+}
+
+/// Draw `label` left-aligned at `x`, centred on `rect`'s middle row.
+fn put(fb: &mut FrameBuf, label: &[u8], x: i32, rect: &Rect, size: f32, color: Color, theme: &Theme) {
+    text::draw_label_at(fb, &plain(label, theme), x, rect, size, color, theme);
+}
+
 /// `text` cut to `width` logical units at `size`, ending in an ellipsis when cut.
 pub(super) fn fit(label: &[u8], width: i32, size: f32, theme: &Theme) -> Vec<u8> {
     if width <= 0 {
         return Vec::new();
     }
+    let label = &plain(label, theme)[..];
     if text::text_width_at(label, size, theme) <= width {
         return label.to_vec();
     }
     let s = String::from_utf8_lossy(label);
     let ends: Vec<usize> = s.char_indices().map(|(i, _)| i).skip(1).chain([s.len()]).collect();
     let (mut lo, mut hi) = (0usize, ends.len());
+    let dots = plain("\u{2026}".as_bytes(), theme);
     let with = |n: usize| {
         let mut v = s.as_bytes()[..if n == 0 { 0 } else { ends[n - 1] }].to_vec();
-        v.extend_from_slice("\u{2026}".as_bytes());
+        v.extend_from_slice(&dots);
         v
     };
     while lo < hi {
@@ -64,7 +84,7 @@ pub(super) fn draw(b: &FileBrowser, fb: &mut FrameBuf, theme: &Theme) {
         shapes::fill_rect(fb, side.x, side.y, side.w, side.h, theme.sidebar.back);
         shapes::fill_rect(fb, side.right() - 1, side.y, 1, side.h, theme.separator);
         let heading = Rect::new(side.x + theme.space.l, side.y + theme.space.l, side.w, 16);
-        text::draw_label_at(fb, b"Places", heading.x, &heading, theme.text.caption, theme.text_secondary, theme);
+        put(fb, b"Places", heading.x, &heading, theme.text.caption, theme.text_secondary, theme);
         let current = b
             .places
             .iter()
@@ -88,7 +108,7 @@ pub(super) fn draw(b: &FileBrowser, fb: &mut FrameBuf, theme: &Theme) {
             icons::draw(fb, icon, x, r.y + (r.h - l.icon) / 2, l.icon, &palette);
             let tx = x + l.icon + theme.space.m;
             let name = fit(&place.name, r.right() - tx - theme.space.s, body, theme);
-            text::draw_label_at(fb, &name, tx, &r, body, theme.text_primary, theme);
+            put(fb, &name, tx, &r, body, theme.text_primary, theme);
         }
     }
 
@@ -110,7 +130,7 @@ pub(super) fn draw(b: &FileBrowser, fb: &mut FrameBuf, theme: &Theme) {
         let label: &[u8] = if *i == 0 { b"Computer" } else { parts[*i].0 };
         let label = fit(label, r.right() - x - theme.space.s, body, theme);
         let color = if last { theme.text_primary } else { theme.text_secondary };
-        text::draw_label_at(fb, &label, x, r, body, color, theme);
+        put(fb, &label, x, r, body, color, theme);
         if k + 1 < rects.len() {
             icons::draw(fb, Icon::Chevron, r.right() + 1, r.y + (r.h - 12) / 2, 12, &palette);
         }
@@ -138,7 +158,7 @@ pub(super) fn draw(b: &FileBrowser, fb: &mut FrameBuf, theme: &Theme) {
         let w = text::text_width_at(label, small, theme);
         let mark = 12;
         let x = if right { cell.right() - theme.space.m - w } else if col == Column::Name { cell.x + theme.space.m + l.indent } else { cell.x };
-        text::draw_label_at(fb, label, x, &cell, small, color, theme);
+        put(fb, label, x, &cell, small, color, theme);
         if active {
             let icon = if sort.ascending { Icon::SortUp } else { Icon::SortDown };
             let mx = if right { x - mark - theme.space.xs } else { x + w + theme.space.xs };
@@ -166,11 +186,11 @@ pub(super) fn draw(b: &FileBrowser, fb: &mut FrameBuf, theme: &Theme) {
         match info.kind {
             RowKind::Loading => {
                 let label = b"Loading\xe2\x80\xa6";
-                text::draw_label_at(fb, label, tx(info.depth) + theme.space.s, &r, small, theme.text_secondary, theme);
+                put(fb, label, tx(info.depth) + theme.space.s, &r, small, theme.text_secondary, theme);
                 continue;
             }
             RowKind::Empty => {
-                text::draw_label_at(fb, b"Empty", tx(info.depth) + theme.space.s, &r, small, theme.text_secondary, theme);
+                put(fb, b"Empty", tx(info.depth) + theme.space.s, &r, small, theme.text_secondary, theme);
                 continue;
             }
             RowKind::Failed => {
@@ -183,7 +203,7 @@ pub(super) fn draw(b: &FileBrowser, fb: &mut FrameBuf, theme: &Theme) {
                 let mut line = b"Can\xe2\x80\x99t open this folder: ".to_vec();
                 line.extend_from_slice(message);
                 let line = fit(&line, band.right() - x - 20 - theme.space.m, small, theme);
-                text::draw_label_at(fb, &line, x + 14 + theme.space.s, &r, small, mix(palette.error, theme.text_primary, 90), theme);
+                put(fb, &line, x + 14 + theme.space.s, &r, small, mix(palette.error, theme.text_primary, 90), theme);
                 continue;
             }
             RowKind::Entry(_) => {}
@@ -192,7 +212,15 @@ pub(super) fn draw(b: &FileBrowser, fb: &mut FrameBuf, theme: &Theme) {
         let full = path::join(b.model.folder_path(info.folder), &entry.name);
         let selected = b.selection.contains(&full);
         if selected {
+            // Neighbouring selected rows join into one block: square where they meet.
             round(fb, band, theme.radius, selection_back);
+            let r2 = theme.radius.max(0);
+            if b.row_selected(row.wrapping_sub(1)) {
+                shapes::fill_rect(fb, band.x, band.y, band.w, r2, selection_back);
+            }
+            if b.row_selected(row + 1) {
+                shapes::fill_rect(fb, band.x, band.bottom() - r2, band.w, r2, selection_back);
+            }
         } else if b.hover == Hover::Row(row) {
             round(fb, band, theme.radius, mix(theme.panel_bg, theme.text_primary, 14));
         }
@@ -216,11 +244,11 @@ pub(super) fn draw(b: &FileBrowser, fb: &mut FrameBuf, theme: &Theme) {
             continue;
         }
         let name = fit(&entry.name, name_col.right() - nx, body, theme);
-        text::draw_label_at(fb, &name, nx, &r, body, ink, theme);
+        put(fb, &name, nx, &r, body, ink, theme);
         if size_col.w > 0 {
             let s = if entry.is_dir { "\u{2014}".as_bytes().to_vec() } else { fmt::size(entry.size) };
             let w = text::text_width_at(&s, small, theme);
-            text::draw_label_at(fb, &s, size_col.right() - theme.space.m - w, &r, small, quiet, theme);
+            put(fb, &s, size_col.right() - theme.space.m - w, &r, small, quiet, theme);
         }
         if date_col.w > 0 {
             let s = match entry.modified {
@@ -228,7 +256,7 @@ pub(super) fn draw(b: &FileBrowser, fb: &mut FrameBuf, theme: &Theme) {
                 None => "\u{2014}".as_bytes().to_vec(),
             };
             let s = fit(&s, date_col.w - if scrolls { 12 } else { 0 }, small, theme);
-            text::draw_label_at(fb, &s, date_col.x, &r, small, quiet, theme);
+            put(fb, &s, date_col.x, &r, small, quiet, theme);
         }
     }
     let loaded_empty = b.model.rows.is_empty() && matches!(b.model.listing(&b.root), Some(Listing::Loaded(_)));
@@ -267,18 +295,25 @@ fn draw_goto(b: &FileBrowser, fb: &mut FrameBuf, theme: &Theme, palette: &Palett
     round(fb, panel, group.radius, group.edge);
     round(fb, panel.inset(1), (group.radius - 1).max(0), group.back);
     let title = Rect::new(panel.x + theme.space.l, panel.y + theme.space.l, panel.w, 18);
-    text::draw_label_at(fb, b"Go to folder", title.x, &title, theme.text.heading, theme.text_primary, theme);
+    put(fb, b"Go to folder", title.x, &title, theme.text.heading, theme.text_primary, theme);
     g.field.draw(fb, theme);
     if g.field.text().is_empty() {
         let f = g.field.rect;
-        text::draw_label_at(fb, b"~/Pictures, /mnt/shared, or a path from here", f.x + 5, &f, theme.text.body, mix(theme.text_secondary, group.back, 70), theme);
+        put(fb, b"~/Pictures, /mnt/shared, or a path from here", f.x + 5, &f, theme.text.body, mix(theme.text_secondary, group.back, 70), theme);
     }
     let field = g.field.rect;
     let line = Rect::new(panel.x + theme.space.l, field.bottom() + theme.space.m, panel.w - 2 * theme.space.l, 16);
     match &g.error {
         Some(e) => {
             let e = fit(e, line.w, theme.text.small, theme);
-            text::draw_label_at(fb, &e, line.x, &line, theme.text.small, mix(palette.error, theme.text_primary, 90), theme);
+            put(fb, &e, line.x, &line, theme.text.small, mix(palette.error, theme.text_primary, 90), theme);
+        }
+        None if g.waiting.is_some() => {
+            let mut hint = b"Reading ".to_vec();
+            hint.extend_from_slice(g.waiting.as_ref().map_or(&b""[..], |(d, _)| d));
+            hint.extend_from_slice("\u{2026}".as_bytes());
+            let hint = fit(&hint, line.w, theme.text.small, theme);
+            put(fb, &hint, line.x, &line, theme.text.small, theme.text_secondary, theme);
         }
         None => {
             let hint: &[u8] = if g.choices.is_empty() {
@@ -286,7 +321,7 @@ fn draw_goto(b: &FileBrowser, fb: &mut FrameBuf, theme: &Theme, palette: &Palett
             } else {
                 b"\xe2\x86\x91\xe2\x86\x93 choose \xc2\xb7 Return takes it \xc2\xb7 Esc hides the list"
             };
-            text::draw_label_at(fb, hint, line.x, &line, theme.text.small, theme.text_secondary, theme);
+            put(fb, hint, line.x, &line, theme.text.small, theme.text_secondary, theme);
         }
     }
     for (i, choice) in g.choices.iter().take(8).enumerate() {
@@ -304,7 +339,7 @@ fn draw_goto(b: &FileBrowser, fb: &mut FrameBuf, theme: &Theme, palette: &Palett
         icons::draw(fb, Icon::of(kind, false), x, r.y + (r.h - 16) / 2, 16, palette);
         let ink = if picked { theme.text_active } else { theme.text_primary };
         let label = fit(name, r.right() - x - 24 - theme.space.m, theme.text.body, theme);
-        text::draw_label_at(fb, &label, x + 16 + theme.space.m, &r, theme.text.body, ink, theme);
+        put(fb, &label, x + 16 + theme.space.m, &r, theme.text.body, ink, theme);
     }
 }
 

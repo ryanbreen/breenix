@@ -1,6 +1,6 @@
 //! The folders a browser has read and the rows its tree shows: each folder's entries, folders
-//! first and then by the sort column, with the expanded folders' entries below them. Nothing
-//! here reads the disk; a folder source reads off the drawing thread and delivers.
+//! first and then by the sort column, with the expanded folders' entries below them. The
+//! model reads no disk itself; a folder source reads off the drawing thread and delivers.
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
@@ -108,7 +108,7 @@ pub enum RowKind {
     Loading,
     /// The folder could not be read.
     Failed,
-    /// The folder holds nothing to show.
+    /// The folder holds no entry to show.
     Empty,
 }
 
@@ -196,7 +196,7 @@ impl Model {
         }
     }
 
-    /// Ask again for every folder read so far.
+    /// Ask again for the folders read so far.
     pub fn refresh_all(&mut self) {
         let paths: Vec<Vec<u8>> = self.folders.iter().map(|(p, _)| p.clone()).collect();
         for p in paths {
@@ -289,7 +289,7 @@ impl Model {
                 }
             }
         }
-        // An open folder with nothing in it says so; the top level's emptiness is the
+        // An open folder without entries says so; the top level's emptiness is the
         // browser's to draw.
         if rows.len() == before && depth > 0 {
             rows.push(Row { folder, depth, kind: RowKind::Empty });
@@ -312,13 +312,13 @@ impl Model {
         (0..row).rev().find(|&i| self.rows[i].depth == depth - 1 && matches!(self.rows[i].kind, RowKind::Entry(_)))
     }
 
-    /// The first row after `from` (wrapping, `from` itself last) whose name starts with
-    /// `prefix`, ignoring ASCII case. Starting after `from` lets one letter typed again step
-    /// through the names that start with it.
-    pub fn jump(&self, from: usize, prefix: &[u8]) -> Option<usize> {
+    /// The first row after `from` (wrapping, `from` itself last) for which `ok` holds whose
+    /// name starts with `prefix`, ignoring ASCII case. Starting after `from` lets one letter
+    /// typed again step through the names that start with it.
+    pub fn jump(&self, from: usize, prefix: &[u8], ok: impl Fn(usize) -> bool) -> Option<usize> {
         let n = self.rows.len();
         (1..=n).map(|k| (from + k) % n).find(|&i| {
-            self.entry(&self.rows[i])
+            ok(i) && self.entry(&self.rows[i])
                 .is_some_and(|e| e.name.len() >= prefix.len() && e.name[..prefix.len()].eq_ignore_ascii_case(prefix))
         })
     }

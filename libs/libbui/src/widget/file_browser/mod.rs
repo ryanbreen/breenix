@@ -27,9 +27,9 @@
 //! }
 //! ```
 //!
-//! The browser never touches the disk. It asks for folders through [`FolderSource`]; the
+//! The browser asks for folders through [`FolderSource`] rather than reading them; the
 //! shell's source reads them off the drawing thread (breengel's `folders::Reader` is the one
-//! Breenix apps use), so a slow or lost share never freezes the window. After a change on
+//! Breenix apps use), so a slow or lost share holds its own row, not the window. After a change on
 //! disk the shell calls [`FileBrowser::refresh`].
 //!
 //! # What it reports
@@ -38,8 +38,8 @@
 //! selection changed, files opened (double-click, Return, Command O or Command Down; a folder
 //! opens in place instead), a row action from its shortcut (`Action`: Copy, Cut, Paste, Move
 //! to Trash, Get Info, New Folder, Rename), a right-click (`ContextMenu`), a name edited in
-//! place (`Renamed`, after [`FileBrowser::begin_rename`]), or Escape with nothing to close
-//! (`Cancel`). Keys it does not use come back as `Unhandled`, so the shell can give them to
+//! place (`Renamed`, after [`FileBrowser::begin_rename`]), or Escape with no field of its own
+//! open (`Cancel`). Keys it does not use come back as `Unhandled`, so the shell can give them to
 //! its own controls.
 //!
 //! # What the shell decides
@@ -69,13 +69,19 @@ use crate::shortcut::{self, Shortcut};
 use crate::theme::Theme;
 use crate::widget::text_field::TextField;
 
+/// One finished folder read: the folder and its entries, or why it could not be read.
+pub type Answer = (Vec<u8>, Result<Vec<Entry>, Vec<u8>>);
+
+/// The shell's test for files it can open (`FileBrowser::set_filter`).
+pub type Filter = Box<dyn Fn(&Entry) -> bool>;
+
 /// Reads folders for a browser, off the thread that draws.
 pub trait FolderSource {
     /// Start reading `path`. A source may answer requests in any order.
     fn request(&mut self, path: &[u8]);
     /// One finished read: the folder and its entries, or a message saying why it could not be
     /// read.
-    fn poll(&mut self) -> Option<(Vec<u8>, Result<Vec<Entry>, Vec<u8>>)>;
+    fn poll(&mut self) -> Option<Answer>;
 }
 
 /// A sidebar place's icon.
@@ -105,12 +111,12 @@ impl Place {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Choose {
     One,
-    /// Command-click adds or removes one, Shift extends a range, Command A selects all.
+    /// Command-click adds or removes one, Shift extends a range, Command A selects the shown rows.
     Many,
 }
 
-/// The modifier keys held with a click. Mouse events carry none, so the shell passes what its
-/// key events last said.
+/// The modifier keys held with a click. Breengel's mouse events do not carry them, so the shell
+/// passes what its key events last said.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Held {
     pub shift: bool,
@@ -140,7 +146,7 @@ pub enum Action {
 /// What a call reports.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
-    /// Nothing for the shell; [`FileBrowser::take_redraw`] says whether to draw.
+    /// No action for the shell; [`FileBrowser::take_redraw`] says whether to draw.
     None,
     /// A key the browser does not use.
     Unhandled,
@@ -148,7 +154,7 @@ pub enum Event {
     Navigated(Vec<u8>),
     /// The selection changed.
     SelectionChanged,
-    /// These files were opened. Folders never are: they open in place.
+    /// These files were opened. A folder opens in place instead.
     Open(Vec<Vec<u8>>),
     /// A row action on these paths.
     Action(Action, Vec<Vec<u8>>),
@@ -156,7 +162,7 @@ pub enum Event {
     ContextMenu { paths: Vec<Vec<u8>>, x: i32, y: i32 },
     /// An in-place rename was confirmed: `from` should become `to` (in the same folder).
     Renamed { from: Vec<u8>, to: Vec<u8> },
-    /// Escape with nothing of the browser's open.
+    /// Escape while the Go to and rename fields are closed.
     Cancel,
 }
 
@@ -167,7 +173,7 @@ struct GoTo {
     choices: Vec<Vec<u8>>,
     picked: Option<usize>,
     error: Option<Vec<u8>>,
-    /// The last key was a Tab that completed nothing more.
+    /// The last key was a Tab that could not complete further.
     tabbed: bool,
     /// A Tab or Return waiting for this folder's listing.
     waiting: Option<(Vec<u8>, Pending)>,
@@ -221,7 +227,7 @@ pub struct FileBrowser {
     now_ms: u64,
     goto: Option<GoTo>,
     rename: Option<Rename>,
-    filter: Option<Box<dyn Fn(&Entry) -> bool>>,
+    filter: Option<Filter>,
     focused: bool,
     clock: (i64, i64),
     redraw: bool,
@@ -379,16 +385,16 @@ impl FileBrowser {
         self.touch();
     }
 
-    /// Files for which `keep` is false are drawn dimmed and cannot be opened (folders always
-    /// can). None shows every file plainly.
-    pub fn set_filter(&mut self, keep: Option<Box<dyn Fn(&Entry) -> bool>>) {
+    /// Files for which `keep` is false are drawn dimmed and cannot be selected or opened
+    /// (folders still can). Without a filter each file shows plainly.
+    pub fn set_filter(&mut self, keep: Option<Filter>) {
         self.filter = keep;
         self.touch();
     }
 
     /// Whether `entry` passes the shell's filter.
     pub fn allowed(&self, entry: &Entry) -> bool {
-        entry.is_dir || self.filter.as_ref().map_or(true, |keep| keep(entry))
+        entry.is_dir || self.filter.as_ref().is_none_or(|keep| keep(entry))
     }
 
     /// The time now and the local offset east of UTC, both in seconds, for the Modified column.
@@ -726,13 +732,23 @@ impl FileBrowser {
 
     // ---- Movement and selection ----
 
-    /// Rows that show an entry, in order.
+    /// Rows that can be selected, in order: entries the filter allows.
     fn entry_rows(&self) -> impl Iterator<Item = usize> + '_ {
-        self.model.rows.iter().enumerate().filter(|(_, r)| matches!(r.kind, RowKind::Entry(_))).map(|(i, _)| i)
+        (0..self.model.rows.len()).filter(|&r| self.choosable(r))
+    }
+
+    /// Whether row `row` shows an entry the filter allows.
+    fn choosable(&self, row: usize) -> bool {
+        self.model.rows.get(row).and_then(|r| self.model.entry(r)).is_some_and(|e| self.allowed(e))
     }
 
     fn cursor_row(&self) -> Option<usize> {
         self.cursor.as_ref().and_then(|c| self.model.find(c))
+    }
+
+    /// Whether row `row` exists and shows a selected entry.
+    fn row_selected(&self, row: usize) -> bool {
+        self.selection.len() > 1 && self.row_path(row).is_some_and(|p| self.selection.contains(&p))
     }
 
     fn row_path(&self, row: usize) -> Option<Vec<u8>> {
@@ -746,7 +762,7 @@ impl FileBrowser {
         if extend && self.choose == Choose::Many {
             let anchor = self.anchor.as_ref().and_then(|a| self.model.find(a)).unwrap_or(row);
             let (a, b) = (anchor.min(row), anchor.max(row));
-            self.selection = (a..=b).filter_map(|r| self.row_path(r)).collect();
+            self.selection = (a..=b).filter(|&r| self.choosable(r)).filter_map(|r| self.row_path(r)).collect();
             self.cursor = Some(p);
         } else {
             self.selection.clear();
@@ -807,18 +823,9 @@ impl FileBrowser {
                 return Event::None;
             }
         }
+        // A closed folder or a file: to the folder holding it, which stays open.
         match self.model.parent_row(row) {
-            Some(parent) => {
-                let p = self.row_path(parent);
-                if let Some(p) = &p {
-                    self.model.set_expanded(p, false);
-                }
-                self.rebuild();
-                match p.and_then(|p| self.model.find(&p)) {
-                    Some(r) => self.move_to(r, false),
-                    None => Event::None,
-                }
-            }
+            Some(parent) => self.move_to(parent, false),
             None => Event::None,
         }
     }
@@ -859,6 +866,9 @@ impl FileBrowser {
     fn click_row(&mut self, row: usize, input: &InputState, held: Held) -> Event {
         let r = self.model.rows[row];
         let Some(entry) = self.model.entry(&r).cloned() else { return Event::None };
+        if !self.allowed(&entry) {
+            return Event::None;
+        }
         let p = path::join(self.model.folder_path(r.folder), &entry.name);
         if entry.is_dir && self.disclosure(row).contains(input.mouse_x, input.mouse_y) {
             let open = !self.model.is_expanded(&p);
@@ -909,12 +919,12 @@ impl FileBrowser {
         // A longer prefix keeps the cursor where it is if it still matches.
         if prefix.len() > 1 {
             if let Some(c) = at {
-                if self.model.jump(c + n - 1, &prefix) == Some(c) {
+                if self.model.jump(c + n - 1, &prefix, |r| self.choosable(r)) == Some(c) {
                     return Event::None;
                 }
             }
         }
-        match self.model.jump(at.unwrap_or(n - 1), &prefix) {
+        match self.model.jump(at.unwrap_or(n - 1), &prefix, |r| self.choosable(r)) {
             Some(r) => self.move_to(r, false),
             None => Event::None,
         }
@@ -967,7 +977,7 @@ impl FileBrowser {
             }
             _ => {}
         }
-        // Command chords type nothing into the field.
+        // A Command chord types no letter into the field.
         if input.primary() {
             return Event::None;
         }
@@ -998,8 +1008,8 @@ impl FileBrowser {
         g.field = field;
     }
 
-    /// Tab: complete the last part as far as every match agrees; a Tab that completes nothing
-    /// more lists the matches.
+    /// Tab: complete the last part as far as the matches agree; a second Tab that cannot
+    /// complete further lists them.
     fn complete(&mut self) {
         let Some(g) = &self.goto else { return };
         let typed = g.field.text().as_bytes().to_vec();
@@ -1014,11 +1024,21 @@ impl FileBrowser {
                 self.relayout();
                 return;
             }
+            _ if self.lacks(&dir) => {
+                let mut m = b"There is no folder at ".to_vec();
+                m.extend_from_slice(&dir);
+                if let Some(g) = &mut self.goto {
+                    g.error = Some(m);
+                }
+                self.relayout();
+                return;
+            }
             _ => {
                 self.model.want(&dir);
                 if let Some(g) = &mut self.goto {
                     g.waiting = Some((dir, Pending::Tab));
                 }
+                self.touch();
                 return;
             }
         };
@@ -1074,14 +1094,28 @@ impl FileBrowser {
         }
         let (dir, name) = path::split(&target);
         let dir = dir.to_vec();
+        let missing = || {
+            let mut m = b"There is no folder or file at ".to_vec();
+            m.extend_from_slice(&target);
+            m
+        };
         let found = match self.model.listing(&dir) {
             Some(Listing::Loaded(entries)) => Ok(entries.iter().find(|e| e.name == name).map(|e| e.is_dir)),
-            Some(Listing::Failed(message)) => Err(message.clone()),
+            Some(Listing::Failed(message)) => {
+                let mut m = b"Can\xe2\x80\x99t open ".to_vec();
+                m.extend_from_slice(&dir);
+                m.extend_from_slice(b": ");
+                m.extend_from_slice(message);
+                Err(m)
+            }
+            // A folder its own read folder does not hold is missing; no read needed.
+            _ if self.lacks(&dir) => Err(missing()),
             _ => {
                 self.model.want(&dir);
                 if let Some(g) = &mut self.goto {
                     g.waiting = Some((dir, Pending::Go));
                 }
+                self.touch();
                 return Event::None;
             }
         };
@@ -1096,11 +1130,7 @@ impl FileBrowser {
                 self.reveal(&target);
                 return if moved { Event::Navigated(self.root.clone()) } else { Event::SelectionChanged };
             }
-            Ok(None) => {
-                let mut m = b"There is no folder or file at ".to_vec();
-                m.extend_from_slice(&target);
-                m
-            }
+            Ok(None) => missing(),
             Err(message) => message,
         };
         if let Some(g) = &mut self.goto {
@@ -1108,6 +1138,23 @@ impl FileBrowser {
         }
         self.relayout();
         Event::None
+    }
+
+    /// Whether a read folder shows that `folder` is not there: the nearest folder above it
+    /// that has been read holds no folder of the next name down.
+    fn lacks(&self, folder: &[u8]) -> bool {
+        let mut child = folder;
+        while let Some(up) = path::parent(child) {
+            match self.model.listing(up) {
+                Some(Listing::Loaded(entries)) => {
+                    let name = path::split(child).1;
+                    return !entries.iter().any(|e| e.name == name && e.is_dir);
+                }
+                Some(Listing::Failed(_)) => return false,
+                _ => child = up,
+            }
+        }
+        false
     }
 
     fn close_go_to(&mut self) {
@@ -1203,14 +1250,14 @@ impl FileBrowser {
     fn lay_out(&mut self) {
         let t = &self.theme;
         let r = self.rect;
-        let side = t.sidebar.width.min(r.w * 3 / 10).max(0);
+        let side = t.sidebar.width.min(r.w / 4).max(0);
         let (sidebar, main) = r.split_left(side);
         let bar_h = t.control_height + 2 * t.space.m;
         let (bar, rest) = main.split_top(bar_h);
         let (header, list) = rest.split_top(t.row_height);
         let icon = 16;
         let size_w = 84;
-        let date_w = 176;
+        let date_w = 160;
         self.layout = Layout {
             sidebar,
             bar,
@@ -1237,10 +1284,11 @@ impl FileBrowser {
         let list = l.list;
         let pad = self.theme.space.l;
         let (mut size_w, mut date_w) = (l.size_w, l.date_w);
-        if list.w < 360 + size_w + date_w {
+        // Names keep at least 200 units: Modified goes first, then Size.
+        if list.w < 200 + size_w + date_w + 2 * pad {
             date_w = 0;
         }
-        if list.w < 300 + size_w {
+        if list.w < 200 + size_w + pad {
             size_w = 0;
         }
         let name = Rect::new(list.x, list.y, list.w - size_w - date_w - pad, list.h);

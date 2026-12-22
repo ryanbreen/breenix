@@ -3,8 +3,8 @@
 use alloc::format;
 use alloc::vec::Vec;
 
-/// A size as people read it, in powers of 1000: `Zero bytes`, `1 byte`, `512 bytes`, `1.2 KB`,
-/// `34 KB`, `5.6 MB`, `1.1 GB`. One decimal below ten units, none above.
+/// A size as people read it, in powers of 1000 (`1 byte`, `512 bytes`, `1.2 KB`, `34 KB`,
+/// `5.6 MB`, `1.1 GB`): one decimal below ten units, whole units from ten up.
 pub fn size(bytes: u64) -> Vec<u8> {
     match bytes {
         0 => b"Zero bytes".to_vec(),

@@ -1,5 +1,5 @@
 //! The browser's icons: our own drawings on a 16-unit grid, filled as anti-aliased outlines
-//! at the surface's pixel size, so they stay sharp at every scale. Each icon is one to three
+//! at the surface's pixel size, so they stay sharp at scale 1 and 2. Each icon is one to three
 //! flat-coloured parts; colours come from the look (`Palette::of`).
 
 use alloc::vec;
@@ -78,12 +78,20 @@ impl Palette {
     pub fn of(theme: &Theme) -> Self {
         let white = Color::rgb(255, 255, 255);
         let accent = theme.accent;
+        let back = theme.panel_bg;
+        // Paper is light on either kind of look; on a light one its fold and lines darken.
+        let light = back.r as u32 + back.g as u32 + back.b as u32 > 384;
+        let (page, page_fold, ink) = if light {
+            (white, mix(back, theme.text_secondary, 120), theme.text_secondary)
+        } else {
+            (mix(theme.text_primary, white, 90), mix(theme.text_primary, back, 90), mix(theme.text_secondary, back, 30))
+        };
         Self {
             folder_back: mix(accent, white, 40),
             folder_front: mix(accent, white, 110),
-            page: mix(theme.text_primary, white, 90),
-            page_fold: mix(theme.text_primary, theme.panel_bg, 90),
-            ink: mix(theme.text_secondary, theme.panel_bg, 30),
+            page,
+            page_fold,
+            ink,
             sky: Color::rgb(92, 160, 232),
             hill: Color::rgb(52, 150, 96),
             sun: Color::rgb(244, 196, 64),
@@ -95,7 +103,7 @@ impl Palette {
         }
     }
 
-    /// Every colour moved `t` of 255 toward `back`: a dimmed row's icon.
+    /// The colours moved `t` of 255 toward `back`: a dimmed row's icon.
     pub fn faded(self, back: Color, t: u8) -> Self {
         let m = |c: Color| mix(c, back, t);
         Self {
