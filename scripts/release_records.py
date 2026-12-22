@@ -32,8 +32,6 @@ SMOOSH_RUNNER = ("https://github.com/mgree/smoosh/blob/cc67dbe6a4953e51431997eac
 # Wonderland (scripts/wonderland-import.py --cut). Without them it has no inventory, and
 # refuses to save option records.
 BREPLAY = {}
-BREPLAY["options"] = ROOT / "tools/breplay/options.tsv"  # wonderland: cut
-BREPLAY["manifest"] = ROOT / "tools/breplay/Cargo.toml"  # wonderland: cut
 
 
 @dataclass(frozen=True)
@@ -91,7 +89,6 @@ def inventories(text):
 
 
 OPTIONS, ALIASES, LOCAL, WITNESSES = {}, {}, {}, {}
-OPTIONS, ALIASES, LOCAL, WITNESSES = inventories(BREPLAY["options"].read_text())  # wonderland: cut
 
 
 def workspace_commands():

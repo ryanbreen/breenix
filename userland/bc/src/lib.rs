@@ -433,7 +433,7 @@ BC_DIM_MAX      = {DIM_MAX}\n\
 BC_SCALE_MAX    = 2147483647\n\
 BC_STRING_MAX   = 2147483647\n"
                 )),
-                "warranty" => self.text("Breenix Wonderland bc is supplied without warranty.\n"),
+                "warranty" => self.text("Wonderland bc is supplied without warranty.\n"),
                 _ => unreachable!(),
             },
             Stmt::Print(items) => {

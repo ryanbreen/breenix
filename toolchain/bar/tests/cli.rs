@@ -22,7 +22,7 @@ fn version_is_the_shared_line_with_bars_version() {
     assert!(out.status.success(), "{out:?}");
     assert_eq!(
         String::from_utf8(out.stdout).expect("UTF-8 version line"),
-        concat!("ar (Breenix Wonderland) ", env!("CARGO_PKG_VERSION"), "\n")
+        concat!("ar (Wonderland) ", env!("CARGO_PKG_VERSION"), "\n")
     );
 }
 

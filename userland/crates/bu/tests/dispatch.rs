@@ -36,7 +36,7 @@ fn subcommand_becomes_argv_zero_and_keeps_bytes() {
 fn version_option_names_bu_itself() {
     let out = bu().arg("--version").output().unwrap();
     assert_eq!(out.status.code(), Some(0), "{out:?}");
-    let want = concat!("bu (Breenix Wonderland) ", env!("CARGO_PKG_VERSION"), "\n");
+    let want = concat!("bu (Wonderland) ", env!("CARGO_PKG_VERSION"), "\n");
     assert_eq!(out.stdout, want.as_bytes());
     assert!(out.stderr.is_empty());
 }

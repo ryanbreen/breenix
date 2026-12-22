@@ -116,6 +116,17 @@ class HostSafetyTests(unittest.TestCase):
             "libs/libbreenix/Cargo.toml", "--features", "std", "--", "--show-output"])
         self.assertEqual(library.env["BREENIX_PREMERGE"], "1")
 
+    def test_a_test_that_reads_wonderland_tools_runs_in_the_wonderland_group(self):
+        # DEV-615(3): coverage_table_is_current reads tools/breplay, which only Wonderland has.
+        checks, _ = hc.discover(ROOT)
+        by_id = {c.id: c for c in checks}
+        self.assertEqual(by_id["rust-userland:battery"].argv, [
+            "python3", "../scripts/host_safety.py", "test", "-p", "battery",
+            "--", "--exact", "--skip", "coverage_table_is_current"])
+        moved = by_id["wonderland:battery-coverage"]
+        self.assertEqual(moved.argv, ["python3", "scripts/wonderland-tree.py", "run", "battery-coverage"])
+        self.assertEqual(moved.cwd, ".")
+
     def test_target_closure_and_cargo_failure(self):
         safety = self.safety
         manifest = ["--manifest-path", str(ROOT / "userland/Cargo.toml")]

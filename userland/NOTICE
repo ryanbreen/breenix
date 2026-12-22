@@ -1,7 +1,7 @@
-Breenix Wonderland
+Wonderland
 Copyright (c) 2026 Ryan Breen
 
-Breenix Wonderland is the portable core of the Breenix userland: the packages
+Wonderland is the portable core of the Breenix userland: the packages
 listed in core.tsv. Each of them declares
 
     license = "MIT OR Apache-2.0"

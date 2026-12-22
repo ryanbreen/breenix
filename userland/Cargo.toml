@@ -61,7 +61,7 @@ opt-level = 3
 opt-level = 3
 
 # Breenix's overlay starts here: scripts/wonderland-import.py appends the tables of
-# userland/Cargo.breenix.toml after Breenix Wonderland's manifest. Change them there,
+# userland/Cargo.breenix.toml after Wonderland's manifest. Change them there,
 # and keep Wonderland's tables above this line.
 
 # The crypto and SSH transport live in libbreenix. Their per-byte loops

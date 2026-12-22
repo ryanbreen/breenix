@@ -191,7 +191,7 @@ pub fn var(key: impl AsRef<OsStr>) -> Option<ByteString> {
 /// features) print them after this one. It lives here, below bu-diag, so the
 /// toolchain's bar can share it without bu-diag's system dependencies.
 pub fn version_line(name: &str, version: &str) -> String {
-    format!("{name} (Breenix Wonderland) {version}")
+    format!("{name} (Wonderland) {version}")
 }
 
 #[test]
