@@ -381,6 +381,18 @@
           "title": "There is no /proc/profile (ENOENT), as on a kernel booted without profile="
         },
         {
+          "id": "watchdog-status",
+          "title": "/dev/watchdog's GETSUPPORT, GETSTATUS, GETBOOTSTATUS, and GETTIMELEFT agree with /sys/class/watchdog/watchdog0, which reads inactive again after magic close"
+        },
+        {
+          "id": "rtc-set-time",
+          "title": "Root's RTC_SET_TIME moves the RTC and puts it back, bad dates fail (EINVAL), and a user's fails (EPERM)"
+        },
+        {
+          "id": "rtc-alarm",
+          "title": "RTC_ALM_SET, RTC_WKALM_SET, and RTC_AIE_ON/OFF set, read, enable, and disable the alarm for root only (EPERM), an alarm the clock cannot hold fails (EINVAL), and there is no /sys/power/state (ENOENT)"
+        },
+        {
           "id": "proc-fd-other",
           "title": "Refuse descriptor and private process access across users"
         },
