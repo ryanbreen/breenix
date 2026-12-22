@@ -32,6 +32,11 @@ The one exception is the qemu-images group: checks that run a few instructions o
 as a bare-metal image on QEMU TCG, with no OS, disk or network. A run includes that group
 only when --group or --check names it, and only its checks may start the QEMU binary they
 declare; every other guarded command still refuses them.
+
+The wonderland group runs the userland tests that read Wonderland's own tools/ in the
+Wonderland tree at userland/WONDERLAND's commit, which `python3 scripts/wonderland-tree.py
+fetch` caches outside the checkout beforehand. Breenix's run of the same package skips each
+such test by its exact name. A missing or changed tree fails the check; it is never a skip.
 """
 from __future__ import annotations
 
@@ -40,6 +45,7 @@ import ast
 import concurrent.futures
 import dataclasses
 import datetime
+import importlib.util
 import json
 import os
 import platform
@@ -81,6 +87,8 @@ GROUPS = {
     "kernel-x86": "x86-64 kernel build profiles",
     "kernel-arm64": "ARM64 kernel build profiles (LLVM assembler)",
     "kernel-arm64-bas": "ARM64 kernel build with the in-tree BAS assembler",
+    "wonderland": "Userland tests that read Wonderland's tools/, run in the Wonderland tree at "
+                  "userland/WONDERLAND's commit; fetch it first with python3 scripts/wonderland-tree.py fetch",
 }
 
 ARM64_TARGET = ["--target", "aarch64-breenix-kernel.json", "-Z", "build-std=core,alloc",
@@ -211,6 +219,23 @@ OPT_IN_GROUPS = {"qemu-images"}
 QEMU_IMAGE_CHECKS = {
     "tests/arm64_el2_handoff_test.py": ("qemu-system-aarch64",),
 }
+
+WONDERLAND_TREE = "scripts/wonderland-tree.py"
+
+
+def wonderland_cargo_tests():
+    """{package: [(name, test)]} for the userland tests that read Wonderland's tools/. Breenix's
+    run skips each by its exact name, and the wonderland group runs it in the pinned tree."""
+    spec = importlib.util.spec_from_file_location("wonderland_tree", ROOT / WONDERLAND_TREE)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    moved = {}
+    for name, check in module.CHECKS.items():
+        if check.cargo_test:
+            package, _, test = check.cargo_test
+            moved.setdefault(package, []).append((name, test))
+    return moved
+
 
 # The launchers and helpers scripts/build-host-test-tools.sh builds, and the checks that run them.
 HOST_TEST_TOOLS = "inputs:host-test-tools"
@@ -641,6 +666,7 @@ def discover(root=ROOT):
                             timeout=1800, lock="cargo:root"))
 
     # rust: the other workspaces
+    moved = wonderland_cargo_tests()
     for workspace, group in (("toolchain", "rust-toolchain"), ("userland", "rust-userland")):
         for crate in _members(root, workspace):
             name = _package_name(crate)
@@ -648,6 +674,14 @@ def discover(root=ROOT):
             cwd = workspace
             if group == "rust-userland":
                 argv[:1] = ["python3", "../scripts/host_safety.py"]
+                if name in moved:
+                    # These tests read tools/ only Wonderland has; the wonderland group runs them.
+                    argv += ["--", "--exact", *(arg for _, test in moved[name] for arg in ("--skip", test))]
+                    for check, test in moved[name]:
+                        checks.append(Check(id=f"wonderland:{check}", group="wonderland",
+                                            argv=["python3", WONDERLAND_TREE, "run", check], timeout=2400,
+                                            lock="cargo:wonderland",
+                                            note=f"{name}'s {test}, in the Wonderland tree at the pin"))
             stages = ()
             if group == "rust-toolchain" and (stages := REFERENCE_INPUTS.get(f"cargo:{name}", ())):
                 argv = ["python3", TOOLCHAIN_DRIVER, "port-check", f"cargo:{name}", *stages, "--driver"]

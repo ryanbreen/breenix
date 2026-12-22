@@ -387,7 +387,7 @@ fn parse_options(
                 "help" => return output(help(name)),
                 "version" => return output(format!("{}\n", bu_diag::version_line(name, version))),
                 "copyright" => {
-                    return output(format!("Breenix Wonderland gawk\n{}", bu_diag::LICENSE))
+                    return output(format!("Wonderland gawk\n{}", bu_diag::LICENSE))
                 }
                 "assign" | "field-separator" => assignments.push((opt.name, bytes.to_vec())),
                 "file" | "exec" | "include" => {

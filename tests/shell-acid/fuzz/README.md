@@ -54,7 +54,7 @@ expectations stop the run. Existing cases remain for the shared harness.
 From a clean checkout the launcher also writes the Linux ARM64 score
 through `scripts/release_records.py` to the records cache,
 `~/Library/Caches/breenix-wonderland/records/COMMIT/shell-acid/seeds/`,
-alongside the battery for the same commit. Breenix Wonderland's release page
+alongside the battery for the same commit. Wonderland's release page
 reads that folder when a release copies it beside its manifest.
 Choose one seed count per commit. The writer refuses to replace a host's
 record. The denominator is seeds, including unspecified seeds, even if
