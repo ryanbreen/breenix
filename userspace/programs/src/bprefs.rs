@@ -4,11 +4,11 @@
 //! a change, and a change that needs root goes through bprefs-helper with
 //! the user's own password.
 //!
-//!   bprefs [--pane about|users]
+//!   bprefs [--pane about|users|network]
 //!
-//! Keys: Tab and Shift+Tab move the focus, Up and Down choose a pane or an
-//! account, Enter presses the focused button or applies a sheet, Space ticks a
-//! box, Escape closes a sheet, and Ctrl+Q quits.
+//! Keys: Tab and Shift+Tab move the focus, Up and Down choose a pane, an
+//! account, or an interface, Enter presses the focused button or applies a
+//! sheet, Space ticks a box, Escape closes a sheet, and Ctrl+Q quits.
 #[path = "bprefs/about.rs"]
 mod about;
 #[path = "bprefs/app.rs"]
@@ -17,6 +17,10 @@ mod app;
 mod helper_client;
 #[path = "bprefs/layout.rs"]
 mod layout;
+#[path = "bprefs_helper/netconf.rs"]
+mod netconf;
+#[path = "bprefs/network.rs"]
+mod network;
 #[path = "bprefs_helper/rules.rs"]
 mod rules;
 #[path = "bprefs/secret_dialog.rs"]
@@ -24,7 +28,7 @@ mod secret_dialog;
 #[path = "bprefs_helper/wire.rs"]
 mod wire;
 
-use app::{App, Button, Focus, Key, Loaded, Pane, UserRow, Users, BUTTONS, PANES};
+use app::{App, Button, Focus, Key, Loaded, Pane, UserRow, Users, BUTTONS, NET_BUTTONS, PANES};
 use breengel::tree::{Flag, Node, Role, Tree};
 use breengel::{CachedFont, Event, Handled, Window};
 use layout::Area;
@@ -45,10 +49,16 @@ const WIN_H: u32 = layout::WINDOW[1] as u32;
 /// Keys that only modify others.
 const MODIFIER_KEYS: [u32; 8] = [29, 42, 54, 56, 97, 100, 125, 126];
 
+/// Interfaces the network pane's list shows at once.
+const VISIBLE_IFACES: usize = 3;
+/// How often the network pane reads again while the DHCP client works.
+const NETWORK_FOLLOW: std::time::Duration = std::time::Duration::from_secs(1);
+
 #[derive(Clone, Copy)]
 enum Target {
     Pane(Pane),
     User(usize),
+    Iface(usize),
     Control(Focus),
 }
 
@@ -77,6 +87,13 @@ fn load(uid: u32) -> (Loaded<about::About>, Loaded<Users>) {
         Err(e) => Loaded::Failed(e),
     };
     (about, users)
+}
+
+fn load_network() -> Loaded<network::Network> {
+    match network::read() {
+        Ok(network) => Loaded::Ready(network),
+        Err(e) => Loaded::Failed(e),
+    }
 }
 
 /// A frame's text, drawn after its shapes, each run clipped to its area and in its own size.
@@ -243,7 +260,49 @@ fn button_label(app: &App, b: Button) -> &'static str {
         Button::Admin if app.selected_row().is_some_and(|r| r.admin) => "Make Standard\u{2026}",
         Button::Admin => "Make Administrator\u{2026}",
         Button::Remove => "Remove User\u{2026}",
+        Button::UseDhcp => "Use DHCP\u{2026}",
+        Button::SetStatic => "Static Address\u{2026}",
+        Button::SetDns => "DNS Servers\u{2026}",
+        Button::SetHostname => "Host Name\u{2026}",
     }
+}
+
+/// The distinct reasons the network pane's buttons are unavailable.
+fn net_disabled_messages(app: &App) -> Vec<String> {
+    let mut messages: Vec<String> = Vec::new();
+    for why in NET_BUTTONS.iter().filter_map(|b| app.net_disabled(*b)) {
+        let message = format!("{}.", capitalized(why.message()));
+        if !messages.contains(&message) {
+            messages.push(message);
+        }
+    }
+    messages
+}
+
+/// How an interface is configured, for the list: its stanza's method, or,
+/// without a stanza, how the kernel configured it at boot.
+fn method_label(iface: &network::Iface, pnp: &network::Pnp) -> String {
+    match (&iface.configured, pnp.dhcp) {
+        (Some(c), _) if c.method == "dhcp" => "DHCP".into(),
+        (Some(c), _) if c.method == "static" => "Static".into(),
+        (Some(c), _) => c.method.clone(),
+        (None, true) => "DHCP (boot)".into(),
+        (None, false) => "Manual (boot)".into(),
+    }
+}
+
+/// The network pane's settings card, in the order Tab reaches the buttons in it.
+fn network_rows(n: &network::Network) -> Vec<(&'static str, String)> {
+    let list = |v: &[String]| if v.is_empty() { "None".to_string() } else { v.join(", ") };
+    let gateway = n.gateway.as_ref().map_or_else(|| "None".to_string(), |(gw, dev)| format!("{gw} on {dev}"));
+    let client = n.client.as_ref().map_or_else(
+        || if n.pnp.dhcp { "DHCP".to_string() } else { "Manual".to_string() },
+        |c| match &c.address {
+            Some(address) => format!("{} ({address})", c.state),
+            None => c.state.clone(),
+        },
+    );
+    vec![("DNS servers", list(&n.nameservers)), ("Host name", n.hostname.clone()), ("Gateway", gateway), ("DHCP client", client)]
 }
 
 /// The distinct reasons the users pane's shown buttons are unavailable, as sentences.
@@ -268,6 +327,7 @@ fn pane_hue(pane: Pane) -> Hue {
     match pane {
         Pane::About => Hue::Blue,
         Pane::Users => Hue::Orange,
+        Pane::Network => Hue::Teal,
     }
 }
 
@@ -275,13 +335,15 @@ fn description(pane: Pane) -> &'static str {
     match pane {
         Pane::About => "This computer's software and hardware.",
         Pane::Users => "Who can sign in to this computer.",
+        Pane::Network => "How this computer reaches the network.",
     }
 }
 
 /// A pane's glyph in the look's glyph colour on its tile at `r` (device pixels): an "i" for
-/// About, a head and shoulders for Users. Proportions are of the tile's side.
+/// About, a head and shoulders for Users, a globe for Network. Proportions are of the tile's side.
 fn glyph(fb: &mut Surface, pane: Pane, r: [i32; 4]) {
-    let color = Theme::active().tiles.glyph;
+    let theme = Theme::active();
+    let color = theme.tiles.glyph;
     let (s, cx) = (r[2], r[0] + r[2] / 2);
     match pane {
         Pane::About => {
@@ -297,6 +359,15 @@ fn glyph(fb: &mut Surface, pane: Pane, r: [i32; 4]) {
             fb.push_clip(Clip::new(r[0], r[1], s, s * 20 / 24));
             smooth::disc(fb, cx - body / 2, r[1] + s * 14 / 24, body, color);
             fb.pop_clip();
+        }
+        Pane::Network => {
+            // A ring with an equator and a meridian.
+            let (d, w) = (s * 16 / 24, (s * 2 / 24).max(1));
+            let (x, y) = (cx - d / 2, r[1] + (s - d) / 2);
+            smooth::disc(fb, x, y, d, color);
+            smooth::disc(fb, x + w, y + w, d - 2 * w, group::hue(theme, pane_hue(pane)));
+            fill(fb, [x, y + d / 2 - w / 2, d, w], color);
+            fill(fb, [cx - w / 2, y, w, d], color);
         }
     }
 }
@@ -505,7 +576,7 @@ fn row_button(fb: &mut Surface, text: &mut Text, hits: &mut Vec<Hit>, app: &App,
     let w = measure_logical(font, label, &p.body) + 2 * theme.space.l;
     let h = theme.control_height;
     let d = p.area([right - w, r[1] + (r[3] - h) / 2, w, h]);
-    let enabled = app.disabled(b).is_none();
+    let enabled = app.available(b);
     button(fb, text, p, d, (label, label_w), enabled, app.focus == Focus::Button(b) && app.sheet.is_none());
     if enabled {
         hits.push(Hit { target: Target::Control(Focus::Button(b)), rect: d });
@@ -608,6 +679,92 @@ fn users_pane(fb: &mut Surface, text: &mut Text, hits: &mut Vec<Hit>, app: &App,
     }
 }
 
+/// The Network pane: the interfaces, with the two changes that act on the chosen one under
+/// them, then a card of the settings, the name servers and the host name with their buttons.
+fn network_pane(fb: &mut Surface, text: &mut Text, hits: &mut Vec<Hit>, app: &App, p: &Painter, font: &mut Option<CachedFont>, n: &network::Network) {
+    let theme = Theme::active();
+    let g = theme.group;
+    let l = layout::network(theme, n.interfaces.len(), VISIBLE_IFACES);
+    let focused = app.focus == Focus::Interfaces && app.sheet.is_none();
+
+    caption(text, p, l.interfaces_caption, "Interfaces");
+    let rows = n.interfaces.len().clamp(1, VISIBLE_IFACES);
+    let heights = vec![g.row_height; rows];
+    group::draw_group(fb, &rect(l.interfaces), theme);
+    group::draw_rules(fb, &rect(l.interfaces), &heights, theme);
+    let first = app.iface_selected.saturating_sub(VISIBLE_IFACES - 1);
+    for (i, iface) in n.interfaces.iter().enumerate().skip(first).take(VISIBLE_IFACES) {
+        let r = group::row_rect(&rect(l.interfaces), &heights, i - first);
+        let r = [r.x, r.y, r.w, r.h];
+        if i == app.iface_selected {
+            selection(fb, p, r, focused);
+        }
+        let d = p.area(r);
+        let (x, right) = (d[0] + p.px(g.pad), d[0] + d[2] - p.px(g.pad));
+        let method = method_label(iface, &n.pnp);
+        let method_w = measure(font, &method, &p.small);
+        text.push(method.clone(), right - method_w, d[1] + p.middle(d[3], &p.small), &p.small, theme.text_secondary, d);
+        let name = if iface.up { iface.name.clone() } else { format!("{} (down)", iface.name) };
+        let name_w = measure(font, &name, &p.body);
+        let y = d[1] + p.middle(d[3], &p.body);
+        text.push(name, x, y, &p.body, theme.text_primary, d);
+        let addresses = if iface.addresses.is_empty() { "No address".to_string() } else { iface.addresses.join(", ") };
+        let ax = x + name_w + p.px(theme.space.l);
+        let shown = fit(font, &addresses, &p.body, right - method_w - p.px(theme.space.l) - ax);
+        text.push(shown, ax, y, &p.body, theme.text_secondary, d);
+        hits.push(Hit { target: Target::Iface(i), rect: d });
+    }
+    if n.interfaces.is_empty() {
+        let d = p.area([l.interfaces[0] + g.pad, l.interfaces[1], l.interfaces[2] - 2 * g.pad, g.row_height]);
+        text.push("No network interfaces", d[0], d[1] + p.middle(d[3], &p.small), &p.small, theme.text_secondary, d);
+    }
+
+    // The changes to the chosen interface, sized to their labels, and why any is unavailable.
+    let mut x = l.actions[0];
+    for b in [Button::UseDhcp, Button::SetStatic] {
+        let w = measure_logical(font, button_label(app, b), &p.body) + 2 * theme.space.l;
+        row_button(fb, text, hits, app, p, font, b, l.actions, x + w);
+        x += w + theme.space.m;
+    }
+    let reason = p.area([x + theme.space.s, l.actions[1], (l.actions[0] + l.actions[2] - x - theme.space.s).max(0), l.actions[3]]);
+    let hint = fit(font, &net_disabled_messages(app).join(" "), &p.small, reason[2]);
+    text.push(hint, reason[0], reason[1] + p.middle(reason[3], &p.small), &p.small, theme.text_secondary, reason);
+
+    // The settings: a label, its value, and the button that changes it where there is one.
+    caption(text, p, l.settings_caption, "Settings");
+    let settings = network_rows(n);
+    let heights = vec![g.row_height; settings.len()];
+    let card = rect(l.settings);
+    group::draw_group(fb, &card, theme);
+    group::draw_rules(fb, &card, &heights, theme);
+    let right = l.settings[0] + l.settings[2] - g.pad;
+    for (i, (label, value)) in settings.into_iter().enumerate() {
+        let r = group::row_rect(&card, &heights, i);
+        let r = [r.x, r.y, r.w, r.h];
+        let d = p.area(r);
+        let x = d[0] + p.px(g.pad);
+        let y = d[1] + p.middle(d[3], &p.body);
+        text.push(label, x, y, &p.body, theme.text_primary, d);
+        let changer = match label {
+            "DNS servers" => Some(Button::SetDns),
+            "Host name" => Some(Button::SetHostname),
+            _ => None,
+        };
+        let value_right = match changer {
+            Some(b) => {
+                let w = measure_logical(font, button_label(app, b), &p.body) + 2 * theme.space.l;
+                row_button(fb, text, hits, app, p, font, b, r, right);
+                p.px(right - w - theme.space.m)
+            }
+            None => p.px(right),
+        };
+        let room = value_right - x - measure(font, label, &p.body) - p.px(theme.space.xl);
+        let shown = fit(font, &value, &p.body, room);
+        let w = measure(font, &shown, &p.body);
+        text.push(shown, value_right - w, y, &p.body, theme.text_secondary, d);
+    }
+}
+
 /// Draw the window and return what each area does when clicked. Sizes, colours, and spaces
 /// come from the look (ruling DEV-628); `layout` places the cards.
 fn render(fb: &mut Surface, app: &App, scale: u32, font: &mut Option<CachedFont>) -> Vec<Hit> {
@@ -622,6 +779,10 @@ fn render(fb: &mut Surface, app: &App, scale: u32, font: &mut Option<CachedFont>
     header(fb, &mut text, &p, app.pane);
     let failed = match (app.pane, &app.about, &app.users) {
         (Pane::About, Loaded::Failed(e), _) | (Pane::Users, _, Loaded::Failed(e)) => Some(e.clone()),
+        (Pane::Network, _, _) => match &app.network {
+            Loaded::Failed(e) => Some(e.clone()),
+            Loaded::Ready(_) => None,
+        },
         _ => None,
     };
     match (app.pane, &app.about, &app.users) {
@@ -642,6 +803,11 @@ fn render(fb: &mut Surface, app: &App, scale: u32, font: &mut Option<CachedFont>
         }
         (Pane::About, Loaded::Ready(about), _) => about_pane(fb, &mut text, &p, font, about),
         (Pane::Users, _, Loaded::Ready(users)) => users_pane(fb, &mut text, &mut hits, app, &p, font, users),
+        (Pane::Network, _, _) => {
+            if let Loaded::Ready(n) = &app.network {
+                network_pane(fb, &mut text, &mut hits, app, &p, font, n);
+            }
+        }
         _ => {}
     }
     let status = p.area(layout::status_line(theme));
@@ -808,6 +974,45 @@ fn publish(win: &mut Window, app: &App, hits: &[Hit]) {
                 children.push(node(b.key(), Some("users"), Role::Button, button_label(app, b), json!({"enabled": why.is_none(), "disabled": why.map(|w| w.reason()), "why": why.map(|w| w.message())}), r, flags));
             }
         }
+        (Pane::Network, _, _) => match &app.network {
+            Loaded::Failed(e) => {
+                children.push(node("network", Some("prefs"), Role::Status, "Network", json!({"error": e}), all, visible.clone()));
+            }
+            Loaded::Ready(n) => {
+                let interfaces: Vec<Value> = n
+                    .interfaces
+                    .iter()
+                    .map(|i| {
+                        let configured = i.configured.as_ref().map(|c| json!({"method": c.method, "address": c.address, "netmask": c.netmask, "gateway": c.gateway, "auto": c.auto}));
+                        json!({"name": i.name, "up": i.up, "addresses": i.addresses, "configured": configured})
+                    })
+                    .collect();
+                let client = n.client.as_ref().map(|c| json!({"state": c.state, "address": c.address, "pending": c.pending, "last_result": c.last_result}));
+                let value = json!({
+                    "error": Value::Null,
+                    "interfaces": interfaces,
+                    "selected": app.iface_selected,
+                    "gateway": n.gateway.as_ref().map(|(gw, dev)| json!({"address": gw, "dev": dev})),
+                    "pnp": {"proto": if n.pnp.dhcp { "dhcp" } else { "manual" }, "nameservers": n.pnp.nameservers},
+                    "dhcp": client,
+                    "nameservers": n.nameservers,
+                    "hostname": n.hostname,
+                });
+                children.push(node("network", Some("prefs"), Role::List, "Network", value, all, visible.clone()));
+                for b in NET_BUTTONS {
+                    let why = app.net_disabled(b);
+                    let mut flags = vec![Flag::Visible];
+                    if why.is_none() {
+                        flags.push(Flag::Enabled);
+                    }
+                    if app.focus == Focus::Button(b) {
+                        flags.push(Flag::Focused);
+                    }
+                    let r = bounds(&|t| matches!(t, Target::Control(Focus::Button(x)) if *x == b));
+                    children.push(node(b.key(), Some("network"), Role::Button, button_label(app, b), json!({"enabled": why.is_none(), "disabled": why.map(|w| w.reason()), "why": why.map(|w| w.message())}), r, flags));
+                }
+            }
+        },
     }
     if let Some(sheet) = &app.sheet {
         let fields: Vec<Value> = sheet
@@ -860,6 +1065,10 @@ fn click(app: &mut App, hits: &[Hit], x: i32, y: i32) {
             app.selected = i;
             app.focus = Focus::Users;
         }
+        Target::Iface(i) => {
+            app.iface_selected = i;
+            app.focus = Focus::Interfaces;
+        }
         Target::Control(focus) => {
             app.focus = focus;
             match focus {
@@ -887,7 +1096,7 @@ fn main() {
         match (arg.as_str(), args.next()) {
             ("--pane", Some(name)) if Pane::from_key(&name).is_some() => pane = Pane::from_key(&name).unwrap_or(Pane::About),
             _ => {
-                eprintln!("usage: bprefs [--pane about|users]");
+                eprintln!("usage: bprefs [--pane about|users|network]");
                 std::process::exit(2);
             }
         }
@@ -895,7 +1104,8 @@ fn main() {
     let uid = bu_sys::user_ids().0;
     let (about, users) = load(uid);
     let mut app = App::new(uid, pane, about, users);
-    app.settle_focus();
+    app.replace_network(load_network());
+    let mut network_read = std::time::Instant::now();
 
     let mut win = Window::new(b"Preferences", WIN_W, WIN_H).unwrap_or_else(|e| {
         eprintln!("bprefs: window: {e}");
@@ -998,6 +1208,15 @@ fn main() {
             app.reload = false;
             let (about, users) = load(uid);
             app.replace(about, users);
+            app.replace_network(load_network());
+            network_read = std::time::Instant::now();
+            redraw = true;
+        }
+        // While the DHCP client works toward a lease, follow it, so the pane
+        // shows the lease it gets without a Retry.
+        if app.network_working() && app.sheet.is_none() && network_read.elapsed() >= NETWORK_FOLLOW {
+            app.replace_network(load_network());
+            network_read = std::time::Instant::now();
             redraw = true;
         }
         redraw |= changed;

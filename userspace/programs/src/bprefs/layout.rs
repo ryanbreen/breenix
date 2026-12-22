@@ -128,3 +128,28 @@ pub fn users(t: &Theme, accounts: usize) -> UsersLayout {
     let detail = [left, y + side + t.space.s + g.gap, width, detail_h];
     UsersLayout { visible, list, add, remove, reason, detail, detail_head }
 }
+
+/// The Network pane: the captioned interface card, the row of the changes that act on the
+/// chosen interface, and the captioned settings card.
+pub struct NetworkLayout {
+    pub interfaces_caption: Area,
+    pub interfaces: Area,
+    /// The row the interface buttons sit on, left to right, with the reason after them.
+    pub actions: Area,
+    pub settings_caption: Area,
+    pub settings: Area,
+}
+
+/// The settings card's rows: name servers, host name, gateway, and the DHCP client.
+pub const SETTINGS_ROWS: usize = 4;
+
+pub fn network(t: &Theme, interfaces: usize, most: usize) -> NetworkLayout {
+    let g = t.group;
+    let (left, width) = column(t);
+    let (interfaces_caption, top) = caption(t, content_top(t));
+    let interfaces = card(t, top, interfaces.clamp(1, most.max(1)), g.row_height);
+    let actions = [left, bottom(interfaces) + t.space.s, width, t.control_height];
+    let (settings_caption, below) = caption(t, bottom(actions) + g.gap);
+    let settings = card(t, below, SETTINGS_ROWS, g.row_height);
+    NetworkLayout { interfaces_caption, interfaces, actions, settings_caption, settings }
+}
