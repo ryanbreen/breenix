@@ -1,8 +1,9 @@
 //! Device rectangles derived from Gus Kit's logical content layout.
 //!
-//! Every size is a multiple of the look's grid: the toolkit theme's content inset is one step
+//! The palette's sizes follow the look's grid: the toolkit theme's content inset is one step
 //! and its spacing the gap between neighbouring controls, and a control row is three steps.
-//! The tools, the brush sizes and
+//! The brush radii and the picker's hue bar and square are drawing sizes in logical units.
+//! The tools, the brush sizes, and
 //! the colours sit in a palette down the window's left edge; the image takes the rest, below a
 //! one-row status line, and the hue and saturation picker opens over it beside the colour well.
 use libbui::{widget::menu_bar::MENU_BAR_HEIGHT, Rect, Theme};

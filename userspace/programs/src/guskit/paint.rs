@@ -1,8 +1,8 @@
 //! Retained picker and canvas painting for Gus Kit.
 //!
-//! Every colour, radius, hairline and type size here is read from the look: bwm's `Look`
+//! The chrome's colours, radii, hairlines, and type sizes are read from the look: bwm's `Look`
 //! (`super::chrome`) for the chrome's tones, accent, border line, and type, and the toolkit's
-//! `Theme` for its tab strip's tones, radii, and label size. libbui has no icon, swatch or
+//! `Theme` for its tab strip's tones, radii, and label size. libbui has no icon, swatch, or
 //! popover widget yet, so Gus Kit draws those itself from the same values.
 use super::{
     chrome, draw_label, layout, libgfx, node, session_dialog, shapes, App, CachedFont, Canvas, Clip,
