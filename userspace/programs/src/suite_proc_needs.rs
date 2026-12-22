@@ -35,6 +35,16 @@ const CLD_KILLED: i32 = 2;
 const SI_USER: i32 = 0;
 const SI_QUEUE: i32 = -1;
 const SIGUSR1: i32 = 10;
+/// pidfd_open(2) PIDFD_THREAD (O_EXCL) and pidfd_send_signal(2)'s scope flags.
+const PIDFD_THREAD: u64 = 0o200;
+const PIDFD_SIGNAL_THREAD: u64 = 1;
+const PIDFD_SIGNAL_THREAD_GROUP: u64 = 2;
+/// The pseudo-terminal master and the requests that unlock it, number its
+/// slave, and make it the caller's controlling terminal (ioctl_tty(2)).
+const O_NOCTTY: u64 = 0o400;
+const TIOCSPTLCK: u64 = 0x4004_5431;
+const TIOCGPTN: u64 = 0x8004_5430;
+const TIOCSCTTY: u64 = 0x540e;
 /// reboot(2): the magic numbers and the Ctrl-Alt-Del commands.
 const MAGIC1: u64 = 0xfee1_dead;
 const MAGIC2: u64 = 672_274_793;
@@ -184,6 +194,10 @@ pub(super) fn pidfd() -> CaseResult {
     refused("pidfd_open with an unknown flag", pidfd_open(pid(), 1), EINVAL)?;
     let own = Owned(ok("pidfd_open of itself", pidfd_open(pid(), 0))?);
     refused("waitid for itself", waitid(own.0, WEXITED).0, ECHILD)?;
+    let tid = sc(nr::GETTID, &[]) as i32;
+    let thread = Owned(ok("pidfd_open PIDFD_THREAD of its own thread", pidfd_open(tid, PIDFD_THREAD))?);
+    want(poll_in(thread.0, 0)? == 0, "a running thread's pidfd is not readable")?;
+    ok("signal 0 to its own thread", send(thread.0, 0, None, 0))?;
     let mut child = Child::start()?;
     let fd = Owned(ok("pidfd_open", pidfd_open(child.pid, 0))?);
     want(fcntl(fd.0, F_GETFD, 0) == FD_CLOEXEC, "a pidfd is close-on-exec")?;
@@ -196,11 +210,16 @@ pub(super) fn pidfd() -> CaseResult {
     want(ret == 0 && who == 0, format!("WNOHANG finds nothing yet: {ret}, pid {who}"))?;
     refused("si_signo other than the signal", send(fd.0, SIGTERM, Some((SIGUSR1, SI_QUEUE)), 0), EINVAL)?;
     refused("a kill-style siginfo to another process", send(fd.0, 0, Some((0, SI_USER)), 0), EPERM)?;
-    refused("flags", send(fd.0, 0, None, 1), EINVAL)?;
+    ok("PIDFD_SIGNAL_THREAD", send(fd.0, 0, None, PIDFD_SIGNAL_THREAD))?;
+    ok("PIDFD_SIGNAL_THREAD_GROUP", send(fd.0, 0, None, PIDFD_SIGNAL_THREAD_GROUP))?;
+    refused("two scope flags", send(fd.0, 0, None, PIDFD_SIGNAL_THREAD | PIDFD_SIGNAL_THREAD_GROUP), EINVAL)?;
+    refused("an unknown flag", send(fd.0, 0, None, 8), EINVAL)?;
+    let by_thread = Owned(ok("pidfd_open PIDFD_THREAD of the child", pidfd_open(child.pid, PIDFD_THREAD))?);
     let hold = child.hold.as_ref().map_or(-1, |h| h.0);
     refused("a pipe as the pidfd", send(hold, 0, None, 0), EBADF)?;
     ok("SIGTERM through the pidfd", send(fd.0, SIGTERM, None, 0))?;
     want(poll_in(fd.0, 5000)? == POLLIN, "the pidfd is readable once the child has exited")?;
+    want(poll_in(by_thread.0, 0)? == POLLIN, "the child's thread pidfd is readable once it has exited")?;
     let (ret, [who, code, status]) = waitid(fd.0, WEXITED);
     ok("waitid P_PIDFD", ret)?;
     want(
@@ -237,6 +256,30 @@ fn exited_child(f: impl FnOnce() -> i32) -> Result<i32, String> {
     }
 }
 
+/// A child that leads a new session with a pseudo-terminal as its
+/// controlling terminal, exiting with the terminal's number, or 255 when it
+/// could not set one up.
+fn session_leader() -> i32 {
+    let ioctl = |fd: i64, request: u64, arg: u64| sc(nr::IOCTL, &[fd as u64, request, arg]);
+    if sc(nr::SETSID, &[]) < 0 {
+        return 255;
+    }
+    let master = open("/dev/ptmx", O_RDWR | O_NOCTTY, 0);
+    let (unlock, mut n) = (0i32, 0u32);
+    if master < 0
+        || ioctl(master, TIOCSPTLCK, &unlock as *const i32 as u64) < 0
+        || ioctl(master, TIOCGPTN, &mut n as *mut u32 as u64) < 0
+        || n >= 255
+    {
+        return 255;
+    }
+    let slave = open(&format!("/dev/pts/{n}"), O_RDWR | O_NOCTTY, 0);
+    if slave < 0 || ioctl(slave, TIOCSCTTY, 0) < 0 {
+        return 255;
+    }
+    n as i32
+}
+
 /// acct(2) and acct(5): root turns accounting on and off; each process that
 /// ends meanwhile appends a version 3 record.
 pub(super) fn acct_records() -> CaseResult {
@@ -253,9 +296,18 @@ pub(super) fn acct_records() -> CaseResult {
         let Ok([_, w]) = pipe(0) else { return 1 };
         if fcntl(w, F_SETPIPE_SZ, 1_048_577) < 0 { 1 } else { 0 }
     });
+    // The session leader's pseudo-terminal number comes back as its status.
+    let leader = process::fork().map_err(|e| format!("fork: {e:?}")).and_then(|fork| match fork {
+        ForkResult::Child => process::exit(session_leader()),
+        ForkResult::Parent(child) => {
+            let pid = child.raw() as i32;
+            wait(pid).map(|status| (pid, (status >> 8) & 0xff))
+        }
+    });
     let off = acct(None);
-    let (plain, privileged) = (plain?, privileged?);
+    let (plain, privileged, (leader, pts)) = (plain?, privileged?, leader?);
     ok("acct off", off)?;
+    want(pts != 255, "the session leader could not take a pseudo-terminal")?;
     let after = exited_child(|| 0)?;
     let bytes = std::fs::read(&file).map_err(|e| format!("reading the accounting file: {e}"))?;
     want(bytes.len() % RECORD == 0, format!("{} bytes is not a whole number of records", bytes.len()))?;
@@ -272,6 +324,10 @@ pub(super) fn acct_records() -> CaseResult {
     want(&rec[48..48 + name_len] == comm.trim_end().as_bytes(), format!("ac_comm {:?}", &rec[48..64]))?;
     let rec = find(privileged).ok_or(format!("no record for pid {privileged}"))?;
     want(rec[0] & ASU != 0, format!("ac_flag {:#x} lacks ASU after a privileged operation", rec[0]))?;
+    // ac_tty: major 136 (the pseudo-terminal slaves) in the high byte.
+    let rec = find(leader).ok_or(format!("no record for pid {leader}"))?;
+    let tty = u16::from_ne_bytes([rec[2], rec[3]]);
+    want(tty == (136 << 8) | pts as u16, format!("ac_tty {tty:#x} for a session leader on /dev/pts/{pts}"))?;
     Ok(())
 }
 

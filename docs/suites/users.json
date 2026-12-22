@@ -330,11 +330,11 @@
         },
         {
           "id": "pidfd",
-          "title": "pidfd_open, pidfd_send_signal, poll, and waitid P_PIDFD follow a child from running to reaped"
+          "title": "pidfd_open (also of one thread), pidfd_send_signal with its scope flags, poll, and waitid P_PIDFD follow a child from running to reaped"
         },
         {
           "id": "acct",
-          "title": "acct writes one version 3 record for each process that ends while it is on, and only root may turn it on or off"
+          "title": "acct writes one version 3 record for each process that ends while it is on, naming a session leader's terminal, and only root may turn it on or off"
         },
         {
           "id": "ctrl-alt-del",
