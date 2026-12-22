@@ -1,0 +1,1 @@
+{prog}: -R --dereference requires either -H or -L
