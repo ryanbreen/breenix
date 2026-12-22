@@ -7,7 +7,7 @@ use libbui::{Rect, Theme};
 
 /// What the person asked for when the drawing had unsaved changes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Pending { Quit, New, Open }
+pub enum Pending { Quit, New, Open, Join }
 
 /// Where the question stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

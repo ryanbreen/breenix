@@ -58,6 +58,8 @@ pub struct FilePicker {
     path_field: super::text_field::TextField,
     error: Option<Vec<u8>>,
     redraw: bool,
+    /// The confirming button's label: Open, or Save in a picker that asks for a name to save to.
+    action: &'static str,
 }
 
 impl FilePicker {
@@ -86,9 +88,21 @@ impl FilePicker {
             open_pressed: false,
             cancel_hovered: false,
             cancel_pressed: false,
+            action: "Open",
         };
         picker.place(theme);
         picker
+    }
+
+    /// Label the confirming button `label` (Open by default), as a Save picker does.
+    pub fn with_action(mut self, label: &'static str) -> Self {
+        self.action = label;
+        self
+    }
+
+    /// The confirming button's label.
+    pub fn action(&self) -> &'static str {
+        self.action
     }
 
     /// Move the picker to `rect`, keeping its folder, selection, and the path field's text,
@@ -488,11 +502,11 @@ impl FilePicker {
             theme,
         );
 
-        // Open button
+        // The confirming button: Open, or Save
         self.draw_button(
             fb,
             &self.open_btn,
-            b"Open",
+            self.action.as_bytes(),
             self.open_hovered,
             self.open_pressed,
             theme,
@@ -613,7 +627,7 @@ impl super::Widget for FilePicker {
     fn update(&mut self, input: &InputState) -> Self::Event { FilePicker::update(self, input) }
     fn tree_node(&self, key: &str, parent: Option<&str>, clip: Rect) -> crate::tree::Node {
         use crate::tree::Role;
-        let mut n = super::node(key, parent, Role::Dialog, "Open file", self.rect, clip);
+        let mut n = super::node(key, parent, Role::Dialog, &alloc::format!("{} file", self.action), self.rect, clip);
         n.value = super::name(&self.path).into();
         n
     }
@@ -623,7 +637,7 @@ impl super::Widget for FilePicker {
         let clip = self.rect.intersection(clip);
         nodes.push(self.path_field.tree_node(&alloc::format!("{key}/path"), Some(key), clip));
         for (suffix, label, rect, pressed) in [
-            ("open", "Open", self.open_btn, self.open_pressed),
+            ("open", self.action, self.open_btn, self.open_pressed),
             ("cancel", "Cancel", self.cancel_btn, self.cancel_pressed),
         ] {
             let mut n = super::node(&alloc::format!("{key}/{suffix}"), Some(key), Role::Button, label, rect, clip);

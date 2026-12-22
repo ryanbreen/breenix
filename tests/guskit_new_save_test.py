@@ -67,7 +67,7 @@ enum DrawOp {Clear,Undo}
 struct SessionDialog;
 mod session_dialog {pub enum Mode {Host,Join}}
 impl SessionDialog {fn new(_:session_dialog::Mode,_:())->Self {Self}}
-mod unsaved {pub enum Pending {Quit,New,Open}}
+mod unsaved {pub enum Pending {Quit,New,Open,Join}}
 const NEW:u16=1; const QUIT:u16=2; const UNDO:u16=3; const REDO:u16=4; const OPEN:u16=5; const SAVE:u16=6; const SAVE_AS:u16=7;
 struct App { quit:bool,file_io:file_io::State,session:Option<Session>,session_dialog:Option<SessionDialog>, width:usize, height:usize, history:History, clean:[u8;32], file:Option<PathBuf>, message:String, stroke:Option<Vec<(i32,i32)>> }
 impl App {
