@@ -73,6 +73,22 @@ pub fn draw_text_at(fb:&mut Surface,text:&[u8],x:i32,y:i32,size:f32,c:Color,them
         with_font(|font|{ttf_font::draw_text_bytes(fb,font,text,x.saturating_mul(s),y.saturating_mul(s),size,c);});
     }
 }
+/// Draw `text` as `draw_text_at` does, in the look's title weight: struck twice a device pixel
+/// apart at scale 2 or more when the look's titles are medium, as bwm's window title is.
+pub fn draw_text_medium_at(fb:&mut Surface,text:&[u8],x:i32,y:i32,size:f32,c:Color,theme:&Theme) {
+    draw_text_at(fb,text,x,y,size,c,theme);
+    if theme.text.medium && !theme.use_bitmap_font && fb.ui_scale()>=2 {
+        let s=fb.ui_scale() as i32;
+        let (size,_)=scaled_font(size,fb.ui_scale());
+        with_font(|font|{ttf_font::draw_text_bytes(fb,font,text,x.saturating_mul(s)+1,y.saturating_mul(s),size,c);});
+    }
+}
+/// The logical height of a line of text of logical em `size`: the pinned font's ascender and
+/// descender each rounded up, or the bitmap font's cell.
+pub fn line_height_at(size:f32,theme:&Theme)->i32 {
+    if theme.use_bitmap_font {return 16;}
+    with_font(|font|{let m=font.metrics(size);em(m.ascender)+em(-m.descender)})
+}
 /// Draw a one-line label of logical `size` in `rect`, its capitals centred on the middle row.
 pub(crate) fn draw_label(fb:&mut Surface,text:&[u8],rect:&Rect,size:f32,c:Color,theme:&Theme) {
     if theme.use_bitmap_font {return draw_text_centered(fb,text,rect,c,theme);}

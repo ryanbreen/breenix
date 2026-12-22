@@ -380,3 +380,28 @@ pub fn gradient_v(fb: &mut FrameBuf, x: i32, y: i32, w: i32, h: i32, top: Color,
     }
     fb.mark(rect);
 }
+
+/// `color` over `(x, y, w, h)` at `alpha` of 255, rounded to the nearest of libgfx's shade
+/// levels (multiples of 24, 24 to 192; below 12 it draws no pixel): each channel
+/// `(c × a + d × (255 − a) + 127) / 255`.
+pub fn shade(fb: &mut FrameBuf, x: i32, y: i32, w: i32, h: i32, color: Color, alpha: u8) {
+    let level = (alpha as u32 + 12) / 24;
+    if level == 0 || w <= 0 || h <= 0 {
+        return;
+    }
+    let a = 24 * level.min(8);
+    let rect = Box64::of(x, y, w, h);
+    let c = rect.intersect(&fb.clip_box());
+    if c.is_empty() {
+        return;
+    }
+    let mix = |s: u8, d: u8| ((s as u32 * a + d as u32 * (255 - a) + 127) / 255) as u8;
+    work::add(c.height() as u64);
+    for py in c.y0..c.y1 {
+        for px in c.x0..c.x1 {
+            let d = fb.get_pixel(px as usize, py as usize);
+            fb.put_pixel(px as usize, py as usize, Color::rgb(mix(color.r, d.r), mix(color.g, d.g), mix(color.b, d.b)));
+        }
+    }
+    fb.mark(rect);
+}

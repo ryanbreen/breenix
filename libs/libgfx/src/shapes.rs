@@ -144,3 +144,105 @@ pub fn gradient_v(fb: &mut Surface, x: i32, y: i32, w: i32, h: i32, top: Color, 
     shape(fb, pipeline::GRADIENT_V, word(top), visible, &[y, h, word(bottom) as i32]);
     fb.mark(rect);
 }
+/// The shade table: `SHADE_LEVELS` square tiles of side `SHADE_TILE` side by side, tile `k`
+/// covering `SHADE_STEP * (k + 1)` of 255 throughout. Its device table slot is 3.
+const SHADE_TILE: usize = 64;
+const SHADE_LEVELS: usize = 8;
+const SHADE_STEP: usize = 24;
+const SHADE_WIDTH: usize = SHADE_LEVELS * SHADE_TILE;
+static SHADE: [u8; SHADE_WIDTH * SHADE_TILE] = shade_table();
+
+const fn shade_table() -> [u8; SHADE_WIDTH * SHADE_TILE] {
+    let mut table = [0u8; SHADE_WIDTH * SHADE_TILE];
+    let mut i = 0;
+    while i < table.len() {
+        table[i] = (SHADE_STEP * (i % SHADE_WIDTH / SHADE_TILE + 1)) as u8;
+        i += 1;
+    }
+    table
+}
+
+/// The shade table's texture in the process's context, uploaded whole the first time.
+fn shade_texture() -> Result<Table, i64> {
+    device::with(|d| {
+        d.table(3, |context| {
+            let (w, h) = (SHADE_WIDTH as u32, SHADE_TILE as u32);
+            let texture = gpu::texture_create(abi::format::R8, w, h)?;
+            match bgl::fixture_upload(DeclaredFixture::table(&SHADE), context, texture, [0, 0, w, h], w, abi::upload_source::R8) {
+                Ok(()) => Ok(Table { texture, cell_w: h, cell_h: h, uploaded: w as u64 * h as u64 }),
+                Err(e) => {
+                    gpu::resource_destroy(texture);
+                    Err(e)
+                }
+            }
+        })
+    })
+}
+
+/// The shade table's tile that draws `alpha` of 255: the nearest of its levels (24, 48, ..., 192),
+/// or no tile for an alpha nearer 0 than 24.
+pub fn shade_level(alpha: u8) -> Option<usize> {
+    let level = (alpha as usize + SHADE_STEP / 2) / SHADE_STEP;
+    (level > 0).then(|| level.min(SHADE_LEVELS) - 1)
+}
+
+/// The coverage `shade` draws `alpha` with: its level's, out of 255.
+pub fn shade_alpha(alpha: u8) -> u8 {
+    shade_level(alpha).map_or(0, |k| (SHADE_STEP * (k + 1)) as u8)
+}
+
+/// `color` laid over the pixels of `(x, y, w, h)` at `shade_alpha(alpha)` of 255: a translucent
+/// fill, such as the dimming behind a dialog. One `coverage` instance per tile of the visible
+/// part, sampling the shade table (uploaded once per context), submitted in bands under half
+/// the work cap as a large glyph is.
+pub fn shade(fb: &mut Surface, x: i32, y: i32, w: i32, h: i32, color: Color, alpha: u8) {
+    let Some(level) = shade_level(alpha) else { return };
+    if w <= 0 || h <= 0 {
+        return;
+    }
+    let whole = Box64::of(x, y, w, h);
+    let visible = whole.intersect(&fb.clip_box());
+    if visible.is_empty() {
+        return;
+    }
+    let table = match shade_texture() {
+        Ok(t) => t,
+        Err(e) => return fb.fail(e),
+    };
+    let tile = SHADE_TILE as i64;
+    let source = (level * SHADE_TILE) as u32;
+    // Coverage costs 256 steps a pixel and its blend one more (ttf_font::draw_atlas).
+    let budget = abi::limits::WORK / 2 / 257;
+    let mut instances: alloc::vec::Vec<Instance> = alloc::vec::Vec::new();
+    let mut area = 0u64;
+    let send = |fb: &mut Surface, instances: &mut alloc::vec::Vec<Instance>| {
+        if !instances.is_empty() {
+            work::add(instances.len() as u64);
+            fb.submit(|c| c.draw(pipeline::COVERAGE, word(color), table.texture, 0, 0, instances));
+            instances.clear();
+        }
+    };
+    let mut y0 = visible.y0;
+    while y0 < visible.y1 {
+        let y1 = (y0 + tile).min(visible.y1);
+        let mut x0 = visible.x0;
+        while x0 < visible.x1 {
+            let x1 = (x0 + tile).min(visible.x1);
+            let cell = ((x1 - x0) * (y1 - y0)) as u64;
+            if area + cell > budget {
+                send(fb, &mut instances);
+                area = 0;
+            }
+            let mut params = [0u32; 16];
+            params[0] = x0 as i32 as u32;
+            params[1] = y0 as i32 as u32;
+            params[2] = source;
+            instances.push(Instance { rect: [x0 as i32, y0 as i32, x1 as i32, y1 as i32], params });
+            area += cell;
+            x0 = x1;
+        }
+        y0 = y1;
+    }
+    send(fb, &mut instances);
+    fb.mark(whole);
+}
