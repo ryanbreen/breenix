@@ -290,8 +290,13 @@ fn neither_greeter_process_writes_as_the_other_or_moves_the_console() {
     // A carriage return or an escape sequence arrives as text, so it cannot redraw a line as init's.
     assert_eq!(accounts::relayed(Bwm, b"[bwm] ERROR: \x1b[2J\r[init] x"), b"[bwm] ERROR: \\x1b[2J\\x0d[init] x");
     assert_eq!(accounts::relayed(Bgreet, b"[bgreet] a\tb\x7f"), b"[bgreet] a\tb\\x7f");
-    // Bytes that are not UTF-8 pass unchanged.
+    // C1 controls are escaped whether they arrive as a lone byte or as UTF-8, and a
+    // backslash is doubled, so a written escape cannot pass for one bdm made.
+    assert_eq!(accounts::relayed(Bwm, b"[bwm] \x9b2J \xc2\x9b2J"), b"[bwm] \\x9b2J \\xc2\\x9b2J");
+    assert_eq!(accounts::relayed(Bgreet, b"[bgreet] \\x1b"), b"[bgreet] \\\\x1b");
+    // Other bytes that are not UTF-8, and printable text outside ASCII, pass unchanged.
     assert_eq!(accounts::relayed(Bwm, b"[bwm] \xff\xfe"), b"[bwm] \xff\xfe");
+    assert_eq!(accounts::relayed(Bwm, "[bwm] caf\u{e9} \u{2014}".as_bytes()), "[bwm] caf\u{e9} \u{2014}".as_bytes());
 }
 
 fn hello(mode: Mode) -> Reply {

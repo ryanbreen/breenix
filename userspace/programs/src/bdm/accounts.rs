@@ -84,8 +84,11 @@ pub enum Source {
 /// (`[bwm] ` and `VALUE bwm-`) and bgreet's (`[bgreet] `) pass as they are, because init
 /// forwards bwm's receipts to the serial console; any other line is marked as the
 /// greeter's, so neither process writes a line that reads as another's, bdm's, or
-/// init's. Control bytes other than tab are written as `\xNN`, so a line cannot move
-/// the console's cursor or send it an escape sequence. A line is cut at 1,024 bytes.
+/// init's. Control characters other than tab (C0, DEL, and C1, whether C1 arrives as a
+/// lone byte or as UTF-8) are written as `\xNN` per byte, and a backslash as `\\`, so a
+/// line cannot move the console's cursor or send it an escape sequence, and a written
+/// `\x` cannot pass for one of bdm's. Other bytes that are not UTF-8 pass unchanged.
+/// A line is cut at 1,024 bytes.
 pub fn relayed(source: Source, line: &[u8]) -> Vec<u8> {
     let line = &line[..line.len().min(1024)];
     let own: &[&[u8]] = match source {
@@ -93,11 +96,29 @@ pub fn relayed(source: Source, line: &[u8]) -> Vec<u8> {
         Source::Bgreet => &[b"[bgreet] "],
     };
     let mut out = if own.iter().any(|prefix| line.starts_with(prefix)) { Vec::new() } else { b"[greeter] ".to_vec() };
-    for &byte in line {
-        if (byte < 0x20 && byte != b'\t') || byte == 0x7f {
+    let escape = |out: &mut Vec<u8>, bytes: &[u8]| {
+        for byte in bytes {
             out.extend_from_slice(format!("\\x{byte:02x}").as_bytes());
-        } else {
-            out.push(byte);
+        }
+    };
+    for chunk in line.utf8_chunks() {
+        for c in chunk.valid().chars() {
+            let mut encoded = [0u8; 4];
+            let bytes = c.encode_utf8(&mut encoded).as_bytes();
+            if c == '\\' {
+                out.extend_from_slice(b"\\\\");
+            } else if c.is_control() && c != '\t' {
+                escape(&mut out, bytes);
+            } else {
+                out.extend_from_slice(bytes);
+            }
+        }
+        for &byte in chunk.invalid() {
+            if (0x80..0xa0).contains(&byte) {
+                escape(&mut out, &[byte]);
+            } else {
+                out.push(byte);
+            }
         }
     }
     out

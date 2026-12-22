@@ -99,9 +99,11 @@ fn spawn(path: &[u8], argv: &[&[u8]], env: &[CString], greeter: &Account, output
         ForkResult::Child => {
             let _ = signal::sigaction(signal::SIGTERM, Some(&Sigaction::default_action()), None);
             let _ = signal::sigprocmask(signal::SIG_SETMASK, Some(&0), None);
+            // The byte goes first, so a full output pipe cannot keep bdm from learning of
+            // the failure.
             let fail = |why: &str| -> ! {
-                eprintln!("[bdm] greeter child: {why}");
                 let _ = io::write(exec_write, b"!");
+                eprintln!("[bdm] greeter child: {why}");
                 process::exit(126)
             };
             if process::setsid().is_err() {
@@ -140,23 +142,57 @@ fn spawn(path: &[u8], argv: &[&[u8]], env: &[CString], greeter: &Account, output
         }
         ForkResult::Parent(pid) => {
             let _ = io::close(exec_write);
-            let mut byte = [0u8; 1];
-            let started = loop {
-                match io::read(exec_read, &mut byte) {
-                    Ok(1) => break false,
-                    Err(Error::Os(Errno::EINTR)) if !signals::stopping() => continue,
-                    // End of file: the pipe closed at execve. On SIGTERM the caller stops
-                    // the child it gets back.
-                    _ => break true,
-                }
-            };
+            let outcome = exec_outcome(exec_read);
             let _ = io::close(exec_read);
-            if !started {
-                while matches!(super::pids::wait(pid.raw(), 0), Err(4)) {}
-                let name = String::from_utf8_lossy(path.strip_suffix(b"\0").unwrap_or(path)).into_owned();
-                return Err(format!("{name} did not start"));
-            }
-            Ok(pid.raw())
+            let name = String::from_utf8_lossy(path.strip_suffix(b"\0").unwrap_or(path)).into_owned();
+            let why = match outcome {
+                // On SIGTERM the caller stops the child it gets back.
+                Exec::Started => return Ok(pid.raw()),
+                Exec::Failed => format!("{name} did not start"),
+                Exec::Late => format!("{name} did not reach exec within {READY_MS} ms"),
+            };
+            // SIGKILL ends the child even if something stopped it, so the reap cannot wait
+            // on a stopped process.
+            super::pids::kill(pid.raw(), signal::SIGKILL);
+            while matches!(super::pids::wait(pid.raw(), 0), Err(4)) {}
+            Err(why)
+        }
+    }
+}
+
+/// What the exec pipe told bdm about a child it forked.
+enum Exec {
+    /// The pipe closed at execve, or SIGTERM arrived first.
+    Started,
+    /// The child wrote its failure byte.
+    Failed,
+    /// Neither within `READY_MS`: something stopped or held the child before execve.
+    Late,
+}
+
+/// Wait on the exec pipe's read end for at most `READY_MS`.
+fn exec_outcome(read: Fd) -> Exec {
+    let end = now_ms() + READY_MS;
+    loop {
+        if signals::stopping() {
+            return Exec::Started;
+        }
+        let now = now_ms();
+        if now >= end {
+            return Exec::Late;
+        }
+        let mut fds = [PollFd { fd: read.raw() as i32, events: io::poll_events::POLLIN, revents: 0 }];
+        match io::poll(&mut fds, (end - now).min(TICK_MS as u64) as i32) {
+            Ok(n) if n > 0 => {}
+            Ok(_) | Err(Error::Os(Errno::EINTR)) => continue,
+            Err(_) => return Exec::Started,
+        }
+        let mut byte = [0u8; 1];
+        match io::read(read, &mut byte) {
+            Ok(1) => return Exec::Failed,
+            Err(Error::Os(Errno::EINTR)) => continue,
+            // End of file: the pipe closed at execve.
+            _ => return Exec::Started,
         }
     }
 }
@@ -206,11 +242,15 @@ impl Relay {
         Ok(Relay { source, read: file, write, line: Vec::new(), second: 0, copied: 0 })
     }
 
-    fn emit(&self) {
+    /// Write the line held so far and clear it; counts the bytes against the budget.
+    fn emit(&mut self) {
+        let mut line = accounts::relayed(self.source, &self.line);
+        line.push(b'\n');
         let mut out = std::io::stdout().lock();
-        let _ = out.write_all(&accounts::relayed(self.source, &self.line));
-        let _ = out.write_all(b"\n");
+        let _ = out.write_all(&line);
         let _ = out.flush();
+        self.copied += line.len();
+        self.line.clear();
     }
 
     /// What this second's budget has left.
@@ -220,7 +260,7 @@ impl Relay {
             self.second = second;
             self.copied = 0;
         }
-        RELAY_RATE - self.copied
+        RELAY_RATE.saturating_sub(self.copied)
     }
 
     /// Whether bdm should wait for this relay's output: only while its budget has room,
@@ -229,28 +269,25 @@ impl Relay {
         self.room() > 0
     }
 
-    /// Copy what has arrived, up to this second's budget.
+    /// Copy what has arrived, up to this second's budget. The budget is read once, so a
+    /// call that crosses into the next second still stops at one second's worth, and it
+    /// counts the bytes bdm writes, so escaping and prefixes cannot multiply it.
     fn drain(&mut self) {
+        let budget = self.room();
+        let start = self.copied;
         let mut buffer = [0u8; 4096];
-        loop {
-            let room = self.room().min(buffer.len());
-            if room == 0 {
-                return;
-            }
-            let n = match self.read.read(&mut buffer[..room]) {
+        while self.copied - start < budget {
+            let n = match self.read.read(&mut buffer) {
                 Ok(n @ 1..) => n,
                 _ => return,
             };
-            self.copied += n;
             for &byte in &buffer[..n] {
                 if byte == b'\n' {
                     self.emit();
-                    self.line.clear();
                 } else {
                     self.line.push(byte);
                     if self.line.len() >= LINE_MAX {
                         self.emit();
-                        self.line.clear();
                     }
                 }
             }
