@@ -884,7 +884,7 @@
         },
         {
           "id": "menubar-shortcut",
-          "title": "match_shortcut returns the item bound to Ctrl+S"
+          "title": "match_key returns the item bound to Command or Control S"
         },
         {
           "id": "menu-keys",
