@@ -1189,7 +1189,7 @@ class RootStagingTest(unittest.TestCase):
 
 
 class MilestoneScoreTest(StateTest):
-    def test_default_desktop_requires_composited_terminal_prompt(self):
+    def test_default_desktop_requires_the_login_window_on_screen(self):
         import metal_score
         root = TOOLS.parents[1]
         directory = m.STATE / 'boot'
@@ -1198,34 +1198,26 @@ class MilestoneScoreTest(StateTest):
             dest = directory / 'definition' / name
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(root / name, dest)
-        definition_path = directory / 'definition/docs/metal/boot-path.json'
-        definition = json.loads(definition_path.read_text())
-        desktop = next(item for item in definition['milestones'] if item['id'] == 'desktop')
-        stages = desktop['stages']['default']
-        marker = '[bwm] terminal prompt read back:'
-        if not any(stage.get('marker') == marker for stage in stages):
-            stages.append({'name': 'Terminal prompt read back in a composited frame', 'marker': marker})
-        m.write_json(definition_path, definition)
         m.write_json(directory / 'run.json', {'mode': 'default'})
         (directory / 'events.jsonl').write_text('')
-        # Selected guest lines from retained boot 20261112T022539Z-metal.
         capture = [
             '[init] desktop services started',
             '[bwm] Breenix Window Manager starting... (v2-chromeless-skip)',
-            '[bterm] starting',
-            '[bterm] first frame presented: 750x550',
             '[bwm] first frame read back: 4096000 pixels exact',
             '[bwm] desktop fills the scanout: resource 286 2560x1600 bound (GPU core mode 1, 2560x1600), composed 2560x1600, UI scale 2; taskbar rows 0..56 at (0,0) and (2559,55), background at (2559,56); app bar rows 1528..1600 at (0,1528) and (2559,1599), background at (2559,1527); 6 pixels exact',
-            '[bwm] composited client frame: window 1 on screen, 4096000 pixels exact',
         ]
-        prompt = marker + ' window 1, commit 2, 4096000 pixels exact, row 0 text "bsh /> "'
+        login = "[bwm] Discovered window 'Log In' (id=7, 1040x880) at (760,360) z=1"
+        frame = '[bwm] composited client frame: window 7 on screen, 4096000 pixels exact'
+        prompt = '[bwm] terminal prompt read back: window 7, commit 2, 4096000 pixels exact, row 0 text "bsh /> "'
+        missing = 'no login screen readback'
         cases = [
-            ([], False, 'no terminal prompt evidence'),
-            ([prompt], True, None),
-            ([prompt.replace('bsh />', 'wrong')], False, 'no terminal prompt evidence'),
-            ([prompt, '[bwm] terminal prompt check FAILED: window 1: empty'], False, 'desktop startup self-check failed'),
-            ([prompt, '[bwm] client frame check FAILED: window 1: mismatch'], False, 'desktop startup self-check failed'),
-            ([prompt, '[bwm] first frame check FAILED: mismatch'], False, 'desktop startup self-check failed'),
+            ([login, frame], True, None),
+            ([login], False, missing),
+            ([login.replace('Log In', 'Terminal'), frame, prompt], False, missing),
+            ([login, frame.replace('window 7', 'window 70')], False, missing),
+            ([frame, login], False, missing),
+            ([login, '[bwm] Breenix Window Manager starting...', frame], False, missing),
+            ([login, frame, '[bwm] client frame check FAILED: window 7: mismatch'], False, 'desktop startup self-check failed'),
         ]
         for extra, passed, reason in cases:
             with self.subTest(extra=extra):
@@ -1233,6 +1225,19 @@ class MilestoneScoreTest(StateTest):
                 result = metal_score.score(directory)['milestones']['desktop']
                 self.assertEqual(result['passed'], passed)
                 self.assertEqual(result.get('reason'), reason)
+
+        # Rescoring a retained terminal boot must still validate its prompt text.
+        path = directory / 'definition/docs/metal/boot-path.json'
+        definition = json.loads(path.read_text())
+        desktop = next(item for item in definition['milestones'] if item['id'] == 'desktop')
+        desktop['stages']['default'][-2:] = [
+            {'marker': '[bwm] composited client frame:'},
+            {'marker': '[bwm] terminal prompt read back:'},
+        ]
+        m.write_json(path, definition)
+        for receipt, passed in [(prompt, True), (prompt.replace('bsh />', 'login:'), False)]:
+            (directory / 'serial.txt').write_text('\n'.join(capture + [frame, receipt]))
+            self.assertEqual(metal_score.score(directory)['milestones']['desktop']['passed'], passed)
 
     def test_scores_only_measurable_shapes_and_still_rejects_missing_stages(self):
         import metal_score
@@ -1373,7 +1378,7 @@ class ModeApplicabilityTest(StateTest):
         desktop_group = [(s, 'contains') for s in (
             '[init] desktop services started', '[bwm] Breenix Window Manager starting',
             '[bwm] first frame read back:', '[bwm] desktop fills the scanout:',
-            '[bwm] composited client frame:', '[bwm] terminal prompt read back:')]
+            "[bwm] Discovered window 'Log In' (id=", '[bwm] composited client frame:')]
         groups = boot.measured_stages(self.definition, 'default', catalog)
         self.assertIn(first_group, groups)
         self.assertIn(desktop_group, groups)
@@ -1674,7 +1679,7 @@ class DriverTest(StateTest):
         self.assertEqual(boot.final_marker(metal, 'probe', catalog, 'disk-root'),
                          ('PROBE dir OK', 'contains'))
         self.assertEqual(boot.final_marker(metal, 'default', catalog, 'ramdisk'),
-                         ('[bwm] terminal prompt read back:', 'contains'))
+                         ('[bwm] composited client frame:', 'contains'))
 
     def test_mode_completion_waits_for_delayed_kernel_producers(self):
         d = self.driver

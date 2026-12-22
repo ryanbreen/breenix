@@ -14,6 +14,8 @@ ANNOUNCEMENT = 'kernel::test_exec:'
 CAPTURE_GAPS = frozenset(('console-gap', 'console-gap-start', 'console-gap-end', 'capture-incomplete'))
 # Host records whose milestone differs from their suite/category name.
 HOST_MILESTONES = {'users-operator.json': 'users/operator-login'}
+LOGIN_WINDOW = "[bwm] Discovered window 'Log In' (id="
+TERMINAL_PROMPT = '[bwm] terminal prompt read back:'
 WRITE_FENCE = '[block] write fence: '
 SLOT_BOOT = re.compile(r'breenix-manager: (?:booting (?:current|previous|rescue)|live flash: trial [0-9a-f]{32}) [0-9a-f]{40}')
 FENCE_RANGES = re.compile(r'(?:AHCI port [0-9]+|NVMe disk|VirtIO disk) LBA ([0-9]+-[0-9]+), ([0-9]+-[0-9]+)')
@@ -101,6 +103,28 @@ def require_suite_profile(run):
         raise ValueError('console and GPU suites require production build.profile')
 
 
+def login_screen_read_back(lines):
+    """Discovery gives the window ID. Only a later scanout check for that ID proves it was drawn."""
+    window = None
+    for line in lines:
+        if '[bwm] Breenix Window Manager starting' in line:
+            window = None
+        elif LOGIN_WINDOW in line:
+            window = re.match(r'([0-9]+), ', line.partition(LOGIN_WINDOW)[2])
+        elif window and re.search(
+                rf'\[bwm\] composited client frame: window {window[1]} on screen, [1-9][0-9]* pixels exact$', line):
+            return True
+    return False
+
+
+def valid_prompt(line):
+    try:
+        text = json.loads(line.split(' text ', 1)[1])
+        return isinstance(text, str) and text.startswith('bsh />')
+    except (IndexError, ValueError):
+        return False
+
+
 def score(directory):
     directory = Path(directory)
     read = lambda name: json.loads((directory / name).read_text())
@@ -176,18 +200,17 @@ def score(directory):
                     break
         results[milestone['id']] = {'reached': reached, 'total': len(listed), 'passed': reached == len(listed)}
         if run['mode'] == 'default' and milestone['id'] == 'desktop':
-            prompt_lines = [line for line in lines if '[bwm] terminal prompt read back:' in line]
-            def valid_prompt(line):
-                try:
-                    text = json.loads(line.split(' text ', 1)[1])
-                    return isinstance(text, str) and text.startswith('bsh />')
-                except (IndexError, ValueError):
-                    return False
+            markers = {stage.get('marker') for stage in listed if isinstance(stage, dict)}
             if any(re.search(r'\[bwm\] (?:first frame|desktop fill|terminal prompt|client frame) check FAILED:', line)
                    for line in lines):
                 results[milestone['id']].update(passed=False, reason='desktop startup self-check failed')
-            elif not prompt_lines or not all(valid_prompt(line) for line in prompt_lines):
-                results[milestone['id']].update(passed=False, reason='no terminal prompt evidence')
+            elif LOGIN_WINDOW in markers and not login_screen_read_back(lines):
+                results[milestone['id']].update(passed=False, reason='no login screen readback')
+            elif TERMINAL_PROMPT in markers:
+                # Retained boots pin the desktop definition they ran.
+                prompts = [line for line in lines if TERMINAL_PROMPT in line]
+                if not prompts or not all(valid_prompt(line) for line in prompts):
+                    results[milestone['id']].update(passed=False, reason='no terminal prompt evidence')
     # Host-driven cases are captured while the persistent boot holds its lease, then
     # scored again from the completed capture without rerunning them. Each measured
     # category's records are server-<category>.json, or users-operator.json for the
