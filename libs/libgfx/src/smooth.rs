@@ -12,13 +12,13 @@ enum Shape {
     Cross { side: i32, weight: i32 },
     /// A level stroke across the middle of a square.
     Dash { side: i32, weight: i32 },
-    /// A modifier key's symbol (`crate::symbols`), for menus' shortcuts.
-    Symbol { symbol: crate::symbols::Symbol, side: i32, weight: i32 },
+    /// A caller's outline in a `w` x `h` box, named by `key`.
+    Outline { key: u64, w: i32, h: i32 },
 }
 
-/// The shapes kept: one desktop's corners, controls, glyphs and the four modifier symbols at
-/// two scales.
-const KEPT: usize = 24;
+/// The shapes kept: one desktop's corners, controls and glyphs at two scales, and a file
+/// list's icons.
+const KEPT: usize = 96;
 
 pub(super) struct Kept { shape: Shape, context: u64, image: Arc<AtlasGlyph> }
 
@@ -30,10 +30,11 @@ fn close(points: &[[f32; 2]], out: &mut Vec<LineSegment>) {
 }
 
 impl Shape {
-    fn side(self) -> i32 {
+    fn size(self) -> (i32, i32) {
         match self {
-            Shape::Disc(d) => d,
-            Shape::Cross { side, .. } | Shape::Dash { side, .. } | Shape::Symbol { side, .. } => side,
+            Shape::Disc(d) => (d, d),
+            Shape::Cross { side, .. } | Shape::Dash { side, .. } => (side, side),
+            Shape::Outline { w, h, .. } => (w, h),
         }
     }
 
@@ -67,17 +68,19 @@ impl Shape {
                 close(&[[a + h, a - h], [b + h, b - h], [b - h, b + h], [a - h, a + h]], &mut out);
                 close(&[[b + h, a + h], [a + h, b + h], [a - h, b - h], [b - h, a - h]], &mut out);
             }
-            Shape::Symbol { symbol, side, weight } => {
-                for polygon in crate::symbols::outline(symbol, side as f32, weight as f32) {
-                    close(&polygon, &mut out);
-                }
-            }
+            // The caller supplies its contours (`outline`).
+            Shape::Outline { .. } => {}
         }
         out
     }
 
     /// The shape's coverage, kept for the current context.
     fn image(self) -> Result<Arc<AtlasGlyph>, Error> {
+        self.image_of(|| self.outline())
+    }
+
+    /// The coverage of `segments()`, the shape's outline, kept under the shape's name.
+    fn image_of(self, segments: impl FnOnce() -> Vec<LineSegment>) -> Result<Arc<AtlasGlyph>, Error> {
         let context = device::with(|d| Ok(d.context.handle())).map_err(Error::Device)?;
         {
             let _held = scratch_lock()?;
@@ -86,8 +89,8 @@ impl Shape {
             kept.retain(|k| k.context == context);
             if let Some(k) = kept.iter().find(|k| k.shape == self) { return Ok(k.image.clone()); }
         }
-        let side = self.side() as usize;
-        let SentGlyph(image) = rasterizer::send(&self.outline(), side, side, 0, 0)?;
+        let (w, h) = self.size();
+        let SentGlyph(image) = rasterizer::send(&segments(), w as usize, h as usize, 0, 0)?;
         let image = Arc::new(image);
         let _held = scratch_lock()?;
         // SAFETY: the PID-tagged lock is held to the end of the function.
@@ -98,9 +101,13 @@ impl Shape {
     }
 
     fn draw(self, fb: &mut Surface, x: i32, y: i32, color: Color) {
-        let side = self.side();
-        if side <= 0 || Box64::of(x, y, side, side).intersect(&fb.clip_box()).is_empty() { return; }
-        match self.image() {
+        self.draw_of(fb, x, y, color, || self.outline());
+    }
+
+    fn draw_of(self, fb: &mut Surface, x: i32, y: i32, color: Color, segments: impl FnOnce() -> Vec<LineSegment>) {
+        let (w, h) = self.size();
+        if w <= 0 || h <= 0 || Box64::of(x, y, w, h).intersect(&fb.clip_box()).is_empty() { return; }
+        match self.image_of(segments) {
             Ok(image) => draw_atlas(fb, &image, x as i64, y as i64, color),
             Err(Error::Device(e)) => fb.fail(e),
             Err(_) => {}
@@ -123,9 +130,24 @@ pub fn dash(fb: &mut Surface, x: i32, y: i32, side: i32, weight: i32, color: Col
     Shape::Dash { side, weight }.draw(fb, x, y, color);
 }
 
-/// A modifier key's symbol in the `side`-pixel square at `(x, y)`, stroked `weight` pixels wide.
+/// Closed contours of points in the `w` x `h` pixel box at `(x, y)`, filled: contours wound
+/// alike join, and one wound the other way cuts a hole. `key` names the outline at this size:
+/// its coverage is kept, so `contours` runs only when the shape is not, and a key must give
+/// the same contours each time it is used.
+pub fn outline(fb: &mut Surface, key: u64, x: i32, y: i32, w: i32, h: i32,
+    contours: impl FnOnce() -> Vec<Vec<[f32; 2]>>, color: Color) {
+    Shape::Outline { key, w, h }.draw_of(fb, x, y, color, || {
+        let mut out = Vec::new();
+        for contour in contours() { if contour.len() > 2 { close(&contour, &mut out); } }
+        out
+    });
+}
+
+/// A modifier key's symbol (`crate::symbols`) in the `side`-pixel square at `(x, y)`,
+/// stroked `weight` pixels wide.
 pub fn symbol(fb: &mut Surface, x: i32, y: i32, side: i32, weight: i32, symbol: crate::symbols::Symbol, color: Color) {
-    Shape::Symbol { symbol, side, weight }.draw(fb, x, y, color);
+    let key = 0x5E7B_0000_0000_0000u64 | (symbol as u64) << 32 | (weight as u64 & 0xffff) << 16 | (side as u64 & 0xffff);
+    outline(fb, key, x, y, side, side, || crate::symbols::outline(symbol, side as f32, weight as f32), color);
 }
 
 /// `(x, y, w, h)` with corners of radius `r`, at most half of either side: its straight

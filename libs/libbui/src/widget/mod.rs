@@ -1,5 +1,6 @@
 pub mod button;
 pub mod checkbox;
+pub mod file_browser;
 pub mod file_picker;
 pub mod group;
 pub mod label;

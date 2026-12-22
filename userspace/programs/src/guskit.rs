@@ -237,7 +237,8 @@ impl App {
         let mut result = Vec::new();
         for item in std::fs::read_dir(path).map_err(|e| e.to_string())? {
             let item = item.map_err(|e| e.to_string())?;
-            let metadata = item.metadata().map_err(|e| e.to_string())?;
+            // Follow links, so a link to a folder (~/Shared) opens as one. A dangling link lists as a file.
+            let metadata = std::fs::metadata(item.path()).or_else(|_| item.metadata()).map_err(|e| e.to_string())?;
             result.push(FileEntry { name: item.file_name().to_string_lossy().as_bytes().to_vec(), is_dir: metadata.is_dir(), size: metadata.len() });
         }
         Ok(result)
@@ -248,8 +249,13 @@ impl App {
             Err(e) => self.message = e,
         }
     }
+    /// An open drawing's own folder, else the home folder, which outlives a restart and an upgrade.
+    fn start_directory(file: Option<&Path>, home: Option<std::ffi::OsString>) -> PathBuf {
+        file.and_then(Path::parent).filter(|p| !p.as_os_str().is_empty()).map(Path::to_path_buf)
+            .or_else(|| home.filter(|h| !h.is_empty()).map(PathBuf::from)).unwrap_or_else(|| PathBuf::from("."))
+    }
     fn open_picker(&mut self, save_as: bool) {
-        let dir = self.file.as_ref().and_then(|p| p.parent()).filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("." )).to_path_buf();
+        let dir = Self::start_directory(self.file.as_deref(), std::env::var_os("HOME"));
         match Self::entries(&dir) {
             Ok(entries) => { self.save_as = save_as; self.directory = dir; self.picker = Some(FilePicker::new(self.layout.logical(self.layout.picker), self.directory.to_string_lossy().as_bytes().to_vec(), entries, Theme::active())); },
             Err(e) => self.message = e,
@@ -964,6 +970,23 @@ mod tests {
         assert_eq!(dialog.name.text(), "Peer");
         assert!(dialog.name.is_focused());
         assert!(app.session.is_none());
+    }
+
+    /// A picker that listed ~/Shared by the link itself would show the share as a file.
+    #[test]
+    fn picker_starts_at_home_and_lists_a_folder_link_as_a_folder() {
+        let dir = std::env::temp_dir().join(format!("guskit-home-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("share")).unwrap();
+        std::os::unix::fs::symlink(dir.join("share"), dir.join("home-Shared")).unwrap();
+        std::os::unix::fs::symlink(dir.join("missing"), dir.join("dangling")).unwrap();
+        assert_eq!(App::start_directory(None, Some(dir.clone().into())), dir);
+        assert_eq!(App::start_directory(Some(Path::new("/elsewhere/a.png")), Some(dir.clone().into())), Path::new("/elsewhere"));
+        assert_eq!(App::start_directory(Some(Path::new("a.png")), None), Path::new("."));
+        let entries = App::entries(&dir).unwrap();
+        let is_dir = |name: &[u8]| entries.iter().find(|e| e.name == name).map(|e| e.is_dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!((is_dir(b"home-Shared"), is_dir(b"dangling")), (Some(true), Some(false)));
     }
 
     #[test]
