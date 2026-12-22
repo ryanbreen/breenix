@@ -149,6 +149,7 @@ fn run_browser(start: Option<PathBuf>) -> Result<(), String> {
     let mut reader = Reader::new();
     let mut mods = Mods::default();
     let mut down = false;
+    let mut right = false;
     let mut places_checked = Instant::now();
     let mut first = true;
     loop {
@@ -206,14 +207,24 @@ fn run_browser(start: Option<PathBuf>) -> Result<(), String> {
                     down = *pressed;
                     app.pointer(&InputState::from_raw(x / s, y / s, u32::from(*pressed), u32::from(!*pressed), t));
                 }
-                Event::MouseButton { button, pressed: true, x, y } if *button == breengel::buttons::RIGHT => app.secondary(x / s, y / s),
+                // The right button opens the context menu; while it is open, its release and
+                // moves with it held reach the menu, which takes whichever button is held.
+                Event::MouseButton { button, pressed, x, y } if *button == breengel::buttons::RIGHT => {
+                    right = *pressed;
+                    if *pressed {
+                        app.secondary(x / s, y / s);
+                    } else if app.context_open() {
+                        app.pointer(&InputState::from_raw(x / s, y / s, 0, 1, t));
+                    }
+                }
                 Event::MouseMove { x, y } => {
-                    let b = u32::from(down);
+                    let b = u32::from(down || (right && app.context_open()));
                     app.pointer(&InputState::from_raw(x / s, y / s, b, b, t));
                 }
                 Event::Scroll { delta_y, .. } => app.wheel(*delta_y),
                 Event::PointerCancel => {
                     down = false;
+                    right = false;
                     app.pointer_cancel();
                 }
                 Event::FocusGained => app.set_focused(true),

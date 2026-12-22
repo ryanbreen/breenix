@@ -17,7 +17,8 @@ use libbui::widget::file_browser::icons::{self, Icon, Palette};
 use libbui::widget::file_browser::{
     path, Action, Choose, Column, Event as BrowserEvent, FileBrowser, FolderSource, Held, Place, PlaceIcon, Sort,
 };
-use libbui::widget::menu_bar::{Menu, MenuBar, MenuEvent, MenuItem, MENU_BAR_HEIGHT};
+use libbui::widget::context_menu::ContextMenu;
+use libbui::widget::menu_bar::{bar_height, Menu, MenuBar, MenuEvent, MenuItem};
 use libbui::widget::progress::{Progress as Bar, ProgressBar, ProgressEvent};
 use libbui::widget::Widget;
 use libbui::{drawing as shapes, text, InputState, Key, KeyInput, Rect, Theme};
@@ -117,6 +118,8 @@ pub struct App {
     w: i32,
     h: i32,
     menu: MenuBar,
+    /// The right-click menu, while open.
+    context: Option<ContextMenu>,
     browser: FileBrowser,
     history: History,
     home: PathBuf,
@@ -224,13 +227,14 @@ impl App {
     /// mounted, Computer; the Trash is added here).
     pub fn new(w: i32, h: i32, home: &Path, start: &Path, places: Vec<Place>, trash: Trash, pasteboard: Pasteboard) -> Self {
         let theme = Theme::active();
-        let mut menu = MenuBar::new(Rect::new(0, 0, w, MENU_BAR_HEIGHT), menus());
+        let mut menu = MenuBar::new(Rect::new(0, 0, w, bar_height(Theme::active())), menus());
         menu.layout(theme);
-        let browser = FileBrowser::new(Rect::new(0, MENU_BAR_HEIGHT, w, 100), Vec::new(), &bytes(home), &bytes(start), Choose::Many, theme);
+        let browser = FileBrowser::new(Rect::new(0, bar_height(Theme::active()), w, 100), Vec::new(), &bytes(home), &bytes(start), Choose::Many, theme);
         let mut app = Self {
             w,
             h,
             menu,
+            context: None,
             history: History::new(browser.folder()),
             browser,
             home: home.to_path_buf(),
@@ -277,10 +281,6 @@ impl App {
         self.browser.loading() || self.running.is_some() || !self.pending_select.is_empty() || self.pending_rename.is_some()
     }
 
-    pub fn folder(&self) -> &[u8] {
-        self.browser.folder()
-    }
-
     /// The time now and the local offset east of UTC, in seconds.
     pub fn set_clock(&mut self, now: i64, offset: i64) {
         self.now = now;
@@ -297,6 +297,8 @@ impl App {
         if !focused {
             self.held = Held::default();
             self.option = false;
+            self.context = None;
+            self.redraw = true;
         }
     }
 
@@ -316,10 +318,10 @@ impl App {
 
     fn lay_out(&mut self) {
         let theme = Theme::active();
-        self.menu.set_rect(Rect::new(0, 0, self.w, MENU_BAR_HEIGHT));
+        self.menu.set_rect(Rect::new(0, 0, self.w, bar_height(Theme::active())));
         self.menu.layout(theme);
         let panel = self.panel_h();
-        let top = MENU_BAR_HEIGHT;
+        let top = bar_height(Theme::active());
         let rect = Rect::new(0, top, self.w, (self.h - top - STATUS_H - panel).max(0));
         self.browser.set_rect(rect, theme);
         let lead = 2 * TOOL_W + TOOL_GAP + theme.space.s;
@@ -367,6 +369,11 @@ impl App {
             }
             return;
         }
+        if let Some(m) = &mut self.context {
+            let event = m.key(input);
+            self.context_event(event);
+            return;
+        }
         if self.menu.is_open() {
             if let MenuEvent::Activated(a) = self.menu.key(input) {
                 self.act(a);
@@ -400,24 +407,111 @@ impl App {
     }
 
     pub fn wheel(&mut self, delta_y: i32) {
-        if self.dialog.is_none() && !self.menu.is_open() {
+        if let Some(m) = &mut self.context {
+            m.scroll_by(delta_y.signum());
+            self.redraw = true;
+        } else if self.dialog.is_none() && !self.menu.is_open() {
             let e = self.browser.wheel(delta_y);
             self.browser_event(e);
         }
     }
 
-    /// A right press: the browser selects the row under it. The context menu is a shared part
-    /// still to land; until then its actions are in the menus.
+    /// Whether the right-click menu is open: the window loop then sends it the right button's
+    /// release and moves while that button is held.
+    pub fn context_open(&self) -> bool {
+        self.context.is_some()
+    }
+
+    /// A right press: the browser selects the row under it (or clears the selection on the
+    /// list's background) and the context menu opens there.
     pub fn secondary(&mut self, x: i32, y: i32) {
-        if self.dialog.is_none() && !self.menu.is_open() {
-            let _ = self.browser.secondary(x, y);
+        if self.dialog.is_some() || self.drag.is_dragging() || self.context.is_some() {
+            return;
+        }
+        self.menu.close();
+        if let BrowserEvent::ContextMenu { paths, x, y } = self.browser.secondary(x, y) {
             self.sync_menus();
+            let items = self.context_items(&paths);
+            self.context = Some(ContextMenu::open(items, (x, y), Rect::new(0, 0, self.w, self.h), Theme::active()));
+        }
+        self.redraw = true;
+    }
+
+    /// The right-click menu's items: for the selected items, or for the shown folder.
+    fn context_items(&self, paths: &[Vec<u8>]) -> Vec<MenuItem> {
+        let item = |label: &'static [u8], action: u16, shortcut: Shortcut, enabled: bool| {
+            if enabled { MenuItem::new(label, action, shortcut) } else { MenuItem::disabled(label, action, shortcut) }
+        };
+        let trash = self.in_trash();
+        if paths.is_empty() {
+            let mut items = if trash {
+                vec![item(b"Empty Trash\xe2\x80\xa6", EMPTY_TRASH, Shortcut::NONE, !self.trash.is_empty())]
+            } else {
+                vec![
+                    item(b"New Folder", NEW_FOLDER, Shortcut::cmd_shift(b'n'), true),
+                    MenuItem::separator(),
+                    item(b"Paste", PASTE, Shortcut::cmd(b'v'), self.pasteboard.get().is_some()),
+                ]
+            };
+            items.extend([
+                MenuItem::separator(),
+                item(b"Get Info", INFO, Shortcut::cmd(b'i'), true),
+                MenuItem::separator(),
+                MenuItem::checkable(b"Show Hidden Files", HIDDEN, Shortcut::cmd_shift(b'.'), self.browser.show_hidden()),
+            ]);
+            return items;
+        }
+        if trash {
+            return vec![
+                item(b"Put Back", PUT_BACK, Shortcut::NONE, true),
+                MenuItem::separator(),
+                item(b"Get Info", INFO, Shortcut::cmd(b'i'), true),
+                MenuItem::separator(),
+                item(b"Empty Trash\xe2\x80\xa6", EMPTY_TRASH, Shortcut::NONE, true),
+            ];
+        }
+        let one = paths.len() == 1;
+        vec![
+            item(b"Open", OPEN, Shortcut::cmd(b'o'), true),
+            MenuItem::separator(),
+            item(b"Get Info", INFO, Shortcut::cmd(b'i'), true),
+            item(b"Rename", RENAME, Shortcut::NONE, one),
+            item(b"Duplicate", DUPLICATE, Shortcut::cmd(b'd'), true),
+            MenuItem::separator(),
+            item(b"Cut", CUT, Shortcut::cmd(b'x'), true),
+            item(b"Copy", COPY, Shortcut::cmd(b'c'), true),
+            MenuItem::separator(),
+            item(b"Move to Trash", TRASH, Shortcut::NONE, true),
+        ]
+    }
+
+    fn context_event(&mut self, event: MenuEvent) {
+        if self.context.as_ref().is_some_and(|m| m.last_update_redraw()) {
+            self.redraw = true;
+        }
+        match event {
+            MenuEvent::Activated(a) => {
+                self.context = None;
+                self.redraw = true;
+                self.act(a);
+            }
+            MenuEvent::Closed => {
+                self.context = None;
+                self.redraw = true;
+            }
+            _ => {}
         }
     }
 
-    /// The left button, or a pointer move, at logical coordinates.
+    /// The left button, a pointer move, or (while the context menu is open) the right button,
+    /// at logical coordinates.
     pub fn pointer(&mut self, input: &InputState) {
         let (x, y) = (input.mouse_x, input.mouse_y);
+        if let Some(m) = &mut self.context {
+            let event = m.update(input);
+            self.context_event(event);
+            return;
+        }
         if let Some((d, asking)) = &mut self.dialog {
             let asking = *asking;
             let event = d.update(input);
@@ -470,7 +564,7 @@ impl App {
         if self.menu.last_update_redraw() {
             self.redraw = true;
         }
-        if was_open || self.menu.is_open() || y < MENU_BAR_HEIGHT {
+        if was_open || self.menu.is_open() || y < bar_height(Theme::active()) {
             return;
         }
         if let Some(r) = &mut self.running {
@@ -530,6 +624,7 @@ impl App {
         self.target = None;
         self.hover = None;
         self.pressed = None;
+        self.context = None;
         self.redraw = true;
     }
 
@@ -1104,6 +1199,9 @@ impl App {
 
         // Menus over everything but a drag and a dialog.
         self.menu.draw(fb, t);
+        if let Some(m) = &self.context {
+            m.draw(fb, t);
+        }
         if let (true, Some(at), Some(items)) = (self.drag.is_dragging(), self.drag.at(), self.drag.payload()) {
             let name = items.first().map(|p| String::from_utf8_lossy(path::split(p).1).into_owned()).unwrap_or_default();
             drag::draw_drag_label(fb, at, &DragLabel { name: &name, count: items.len(), copying: self.option }, t);
@@ -1153,6 +1251,9 @@ impl App {
             out.extend(run.bar.tree_nodes("progress", Some("root"), whole, theme));
         }
         out.push(node("status", Role::Status, &self.status_line(), self.status_rect(), vec![Flag::Visible, Flag::Enabled]));
+        if let Some(m) = &self.context {
+            out.extend(m.tree_nodes("context", Some("root"), whole, theme));
+        }
         if let Some((d, _)) = &self.dialog {
             out.extend(d.tree_nodes("dialog", Some("root"), whole));
         }
