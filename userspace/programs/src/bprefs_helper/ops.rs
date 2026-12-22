@@ -28,7 +28,7 @@ const IFUP: &str = "/usr/sbin/ifup";
 const IFDOWN: &str = "/usr/sbin/ifdown";
 const HOSTNAME: &str = "/bin/hostname";
 const DATE: &str = "/bin/date";
-const SVC: &str = "/usr/sbin/svc";
+const SVC: &str = "/usr/bin/svc";
 const PROC_NET_DEV: &str = "/proc/net/dev";
 /// The time client's service in init's table.
 const NTP_SERVICE: &[u8] = b"ntp";
