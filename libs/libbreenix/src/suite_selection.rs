@@ -60,8 +60,8 @@ pub(crate) fn named(suite: &str, only: Option<&str>) -> Option<&'static [&'stati
     }
     if suite == "users" && only == Some("sched-needs") {
         return Some(&[
-            "proc-dev/personality", "proc-dev/sched-attr", "proc-dev/sched-clamp", "proc-dev/sched-core",
-            "proc-dev/login-tag", "proc-dev/login-tag-chain",
+            "proc-dev/personality", "proc-dev/sched-attr", "proc-dev/sched-clamp", "proc-dev/sched-nice",
+            "proc-dev/sched-core", "proc-dev/login-tag", "proc-dev/login-tag-chain",
         ]);
     }
     if suite == "users" && only == Some("mounts") {

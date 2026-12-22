@@ -357,6 +357,10 @@
           "title": "Utilization clamps are refused (EOPNOTSUPP) and change nothing"
         },
         {
+          "id": "sched-nice",
+          "title": "A nice 19 process set through sched_setattr gets under a quarter of a CPU it shares with a nice 0 one"
+        },
+        {
           "id": "sched-core",
           "title": "PR_SCHED_CORE is not supported (EINVAL)"
         },

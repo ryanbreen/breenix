@@ -124,6 +124,7 @@ static SUITE: Suite = suite(
             case("personality", "personality sets PER_LINUX with the flags it honours and refuses the rest (EINVAL), and fork, exec, uname, and /proc/<pid>/personality follow it", suite_sched_needs::personality_case),
             case("sched-attr", "sched_setattr and sched_getattr agree on the 48- and 56-byte layouts, refuse a short or nonzero-tailed struct (EINVAL, E2BIG), and keep a user from lowering its nice value (EPERM)", suite_sched_needs::sched_attr),
             case("sched-clamp", "Utilization clamps are refused (EOPNOTSUPP) and change nothing", suite_sched_needs::sched_clamp),
+            case("sched-nice", "A nice 19 process set through sched_setattr gets under a quarter of a CPU it shares with a nice 0 one", suite_sched_needs::sched_nice),
             case("sched-core", "PR_SCHED_CORE is not supported (EINVAL)", suite_sched_needs::sched_core),
             case("login-tag", "Root sets the login-session tag, fork, spawn, exec, setsid, and a change of user keep it, and a user may not set or signal by it (EPERM)", suite_sched_needs::login_tag),
             case("login-tag-chain", "One SIGKILL by login-session tag ends a fork chain racing to outrun it", suite_sched_needs::login_tag_chain),

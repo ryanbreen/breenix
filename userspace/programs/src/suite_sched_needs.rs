@@ -258,6 +258,85 @@ pub(super) fn sched_clamp() -> CaseResult {
     })
 }
 
+/// sched_setaffinity(2) (libc crate; libbreenix's table lacks it), and
+/// clock_gettime(2)'s CLOCK_PROCESS_CPUTIME_ID.
+#[cfg(target_arch = "x86_64")]
+const SCHED_SETAFFINITY: u64 = 203;
+#[cfg(target_arch = "aarch64")]
+const SCHED_SETAFFINITY: u64 = 122;
+const CLOCK_PROCESS_CPUTIME_ID: u32 = 2;
+
+/// How long the two spinners of `sched_nice` share one CPU.
+const SHARE_WINDOW: Duration = Duration::from_millis(800);
+
+/// A `sched_nice` spinner: on CPU 0, at `nice` (set through sched_setattr),
+/// busy until `until`, then writes its tag and CPU time in nanoseconds to `w`.
+/// Exits with the step that failed.
+fn spinner(tag: u8, nice: i32, until: Instant, w: libbreenix::types::Fd) -> ! {
+    let mask = 1u64;
+    if sc(SCHED_SETAFFINITY, &[0, 8, &mask as *const u64 as u64]) != 0 {
+        process::exit(1)
+    }
+    if Attr::new(VER0, SCHED_OTHER, 0, nice, 0).set(0, 0) != 0 {
+        process::exit(2)
+    }
+    while Instant::now() < until {
+        core::hint::spin_loop();
+    }
+    let mut ts = libbreenix::types::Timespec { tv_sec: 0, tv_nsec: 0 };
+    if libbreenix::time::clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &mut ts).is_err() {
+        process::exit(3)
+    }
+    let ns = ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64;
+    let mut msg = [tag; 9];
+    msg[1..].copy_from_slice(&ns.to_ne_bytes());
+    process::exit(if matches!(libbreenix::io::write(w, &msg), Ok(9)) { 0 } else { 4 })
+}
+
+/// A nice value set through sched_setattr changes how a shared CPU is
+/// divided: two CPU-bound SCHED_OTHER processes pinned to CPU 0, one at nice
+/// 0 and one at nice 19, and the niced one gets under a quarter of their CPU
+/// time together (the scheduler gives 1 tick to 10; equal turns give half).
+pub(super) fn sched_nice() -> CaseResult {
+    as_account(None, || {
+        let (r, w) = libbreenix::io::pipe().map_err(|e| format!("pipe: {e:?}"))?;
+        let until = Instant::now() + SHARE_WINDOW;
+        let mut children = [0i32; 2];
+        for (slot, (tag, nice)) in [(b'a', 0), (b'b', 19)].into_iter().enumerate() {
+            children[slot] = match process::fork().map_err(|e| format!("fork: {e}"))? {
+                ForkResult::Child => spinner(tag, nice, until, w),
+                ForkResult::Parent(child) => child.raw() as i32,
+            };
+        }
+        let _ = libbreenix::io::close(w);
+        let mut got = [0u8; 18];
+        let mut have = 0;
+        while have < got.len() {
+            match libbreenix::io::read(r, &mut got[have..]) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => have += n,
+            }
+        }
+        let _ = libbreenix::io::close(r);
+        for child in children {
+            let status = wait(child)?;
+            want(status == 0, format!("a spinner failed at step {} (status {status:#x})", (status >> 8) & 0xff))?;
+        }
+        want(have == got.len(), format!("the spinners reported {have} of 18 bytes"))?;
+        let mut ns = [0u64; 2];
+        for record in got.chunks(9) {
+            let at = usize::from(record[0] == b'b');
+            ns[at] = u64::from_ne_bytes(record[1..].try_into().expect("eight bytes"));
+        }
+        let (plain, niced) = (ns[0], ns[1]);
+        want(niced > 0, format!("the nice 19 spinner got no CPU time ({plain} ns at nice 0)"))?;
+        want(
+            plain >= 3 * niced,
+            format!("CPU 0 split {plain} ns at nice 0 against {niced} ns at nice 19: nice 19 got more than a quarter"),
+        )
+    })
+}
+
 /// PR_SCHED_CORE is a stub: each command is refused with EINVAL, prctl(2)'s
 /// error for an option this system does not support.
 pub(super) fn sched_core() -> CaseResult {
@@ -345,11 +424,21 @@ pub(super) fn login_tag_chain() -> CaseResult {
         let sent = kill_tag(CHAIN_TAG, SIGKILL);
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut reaped = 0u32;
+        let mut killed = 0u32;
+        let mut failed = None;
         let mut leftover = 0;
         loop {
-            let r = sc(nr::WAIT4, &[u64::MAX, 0, WNOHANG, 0]);
+            let mut status = 0i32;
+            let r = sc(nr::WAIT4, &[u64::MAX, &mut status as *mut i32 as u64, WNOHANG, 0]);
             if r == -ECHILD { break; }
-            if r > 0 { reaped += 1; continue; }
+            if r > 0 {
+                reaped += 1;
+                if status & 0x7f == SIGKILL {
+                    killed += 1;
+                } else if status != 0 {
+                    failed = Some(status);
+                }
+            }
             if Instant::now() > deadline {
                 // Clean up for the cases after this one, for at most 5 s more.
                 leftover = 1;
@@ -360,10 +449,18 @@ pub(super) fn login_tag_chain() -> CaseResult {
                 }
                 break;
             }
-            std::thread::sleep(Duration::from_millis(1));
+            if r <= 0 {
+                std::thread::sleep(Duration::from_millis(1));
+            }
         }
         want(sent == 0, format!("PR_KILL_LOGIN_TAG returned {sent}"))?;
         want(leftover == 0, format!("one SIGKILL by tag left the chain running after 5 s (leader {leader}, {reaped} reaped)"))?;
+        // A generation that forked its successor exits 0; the one the kill
+        // reached ends by SIGKILL; any other end is the chain failing.
+        if let Some(status) = failed {
+            return Err(format!("a chain process ended with status {status:#x}, neither exit 0 nor SIGKILL"));
+        }
+        want(killed >= 1, format!("none of the {reaped} reaped chain processes ended by SIGKILL"))?;
         // Each generation that exited came back to this subreaper: the
         // chain had to be forking, not only its leader alive, for the kill
         // to have had a race to win.
