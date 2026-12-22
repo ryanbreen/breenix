@@ -2,7 +2,7 @@
   "format": 1,
   "program": "fixtured",
   "binary": "fixtured",
-  "provenance": "fixtured is Breenix Wonderland's own test server and has no reference implementation. The goldens are hand-checked against the manual page. Serving is covered by the bu-fixture unit tests and the net-edit battery.",
+  "provenance": "fixtured is Wonderland's own test server and has no reference implementation. The goldens are hand-checked against the manual page. Serving is covered by the bu-fixture unit tests and the net-edit battery.",
   "cases": [
     {"id": "version", "argv": ["--version"], "source": "manual"},
     {"id": "help", "argv": ["--help"], "source": "manual"},

@@ -620,7 +620,7 @@ impl Editor {
             b'P' if ex => self.preserve()?,
             b'T' if ex => self.recover(&self.filename(s.trim_ascii())?, force)?,
             b'U' if ex => self.tag(s.trim_ascii(), force)?,
-            b'J' if ex => writeln!(out, "Breenix Wonderland ex {}", self.options.version)
+            b'J' if ex => writeln!(out, "Wonderland ex {}", self.options.version)
                 .map_err(|_| WRITE)?,
             b'H' if ex => {
                 out.flush().map_err(|_| WRITE)?;

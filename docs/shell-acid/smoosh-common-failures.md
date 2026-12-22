@@ -1,6 +1,6 @@
 # Smoosh failures shared by psh, dash, and bash --posix
 
-The Linux record at 95b4af46 (Breenix Wonderland's
+The Linux record at 95b4af46 (Wonderland's
 `docs/portable/releases/95b4af46/shell-acid/linux-aarch64.json`) has 13 cases marked `fail` for each of the three shells. This is the
 intersection of the failure lists, excluding rows marked `unspecified`.
 The [case files](../../tests/shell-acid/smoosh/) supply the expectations.

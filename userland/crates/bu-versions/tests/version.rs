@@ -1,4 +1,4 @@
-//! Every installed Wonderland command prints `NAME (Breenix Wonderland) VERSION`
+//! Every installed Wonderland command prints `NAME (Wonderland) VERSION`
 //! as the first line of `NAME --version`, with the version from its own
 //! manifest (DEV-556(3)). The test binary is its own multi-call program: it runs
 //! each command's entry in a child process named after the command.
@@ -178,7 +178,7 @@ fn main() -> ExitCode {
             absent.push(name);
             continue;
         }
-        let want = format!("{name} (Breenix Wonderland) {}", release(package));
+        let want = format!("{name} (Wonderland) {}", release(package));
         let short = SHORT.iter().filter(|s| s.0 == name).map(|s| s.1);
         for option in std::iter::once("--version").chain(short) {
             let out = Command::new(&exe)

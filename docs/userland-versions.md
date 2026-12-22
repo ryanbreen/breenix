@@ -4,7 +4,7 @@ Each command in `userland/` has its own version. `COMMAND --version` prints the
 version in that command's `Cargo.toml`, with this first line:
 
 ```text
-NAME (Breenix Wonderland) VERSION
+NAME (Wonderland) VERSION
 ```
 
 NAME is the name the command was run as, such as `egrep`, `mkfs.ext2`, or `[`.

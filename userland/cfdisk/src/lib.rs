@@ -24,7 +24,7 @@ const OPTIONS: &[Spec] = &[
 ];
 
 const HELP: &str = "Usage: cfdisk [OPTIONS] [IMAGE]
-Breenix Wonderland editor for MBR or GPT. Only regular files can be saved.
+Wonderland editor for MBR or GPT. Only regular files can be saved.
   -r, --read-only    prohibit saving the table
   -z, --zero         begin with a blank table in memory
   -b, --sector-size SIZE   use 512-byte sectors
