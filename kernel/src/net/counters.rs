@@ -69,6 +69,13 @@ pub enum Mib {
     IpOutTransmits,
     IpReasmReqds,
     IpReasmFails,
+    /// RFC 2011 ipFragOKs: datagrams this host fragmented.
+    IpFragOKs,
+    /// RFC 2011 ipFragFails: datagrams discarded because they needed
+    /// fragmenting and could not be, Don't Fragment set among them.
+    IpFragFails,
+    /// RFC 2011 ipFragCreates: the fragments those made.
+    IpFragCreates,
     IcmpInMsgs,
     IcmpInErrors,
     IcmpInCsumErrors,
@@ -227,9 +234,9 @@ pub fn snmp(out: &mut String, default_ttl: u8, tcp: &Tcp) -> Result<(), i32> {
             ("ReasmReqds", Counted(IpReasmReqds)),
             ("ReasmOKs", NEVER),
             ("ReasmFails", Counted(IpReasmFails)),
-            ("FragOKs", NEVER),
-            ("FragFails", NEVER),
-            ("FragCreates", NEVER),
+            ("FragOKs", Counted(IpFragOKs)),
+            ("FragFails", Counted(IpFragFails)),
+            ("FragCreates", Counted(IpFragCreates)),
             ("OutTransmits", Counted(IpOutTransmits)),
         ],
     )?;

@@ -1,0 +1,2 @@
+{prog}: sun: warning: don't erase bootbits sectors
+        (sun partition table detected). Use -f to force.

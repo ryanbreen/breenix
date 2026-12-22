@@ -1,0 +1,2 @@
+{prog}: only one device argument is currently supported
+Try '{prog} --help' for more information.

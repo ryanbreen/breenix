@@ -1,0 +1,92 @@
+.TH MKSWAP 8 "December 2026" Breenix "Administration"
+.SH NAME
+mkswap \- set up a swap area on a file or a disk
+.SH SYNOPSIS
+.B mkswap
+[options]
+.I device
+[\fIsize\fR]
+.SH DESCRIPTION
+Write a version 1 swap header to the first page of
+.IR device ,
+a regular file or a block device, so that swapon(2) can use it. The
+header holds the number of the last usable page, a UUID, and an optional
+label, and the page ends with the signature SWAPSPACE2. The first 1024
+bytes of the device, kept for boot code, are cleared unless the device
+holds a partition table or a Sun or BSD disk label and \-f is not given.
+Old swap signatures, and the
+signatures of other file systems that the probe finds, are cleared first.
+The rest of the device is left as it is.
+.PP
+The area covers the whole device, or the first
+.I size
+KiB of it. It must hold at least ten pages. A file mode that lets other
+users read or write a swap file draws a warning, as do holes in it, which
+the kernel may refuse.
+.SH OPTIONS
+.TP
+.BR \-c ", " \-\-check
+Read every page of a block device first, and stop if one cannot be read.
+The header does not record bad pages. For a regular file this only warns.
+.TP
+.BR \-f ", " \-\-force
+Allow a size larger than the device, and clear the boot sectors of a
+partitioned device.
+.TP
+.BR \-p ", " \-\-pagesize " \fIsize\fR"
+Use pages of
+.I size
+bytes, a power of two of at least 2048, in place of the system's.
+.TP
+.BR \-L ", " \-\-label " \fIlabel\fR"
+Label the area. Labels longer than 15 bytes are shortened.
+.TP
+.BR \-v ", " \-\-swapversion " \fIn\fR"
+The header version. Only 1 is supported.
+.TP
+.BR \-U ", " \-\-uuid " \fIuuid\fR"
+The area's UUID: a UUID, clear for the nil UUID, random (the default), or
+time for a time-based UUID.
+.TP
+.BR \-e ", " \-\-endianness " \fIorder\fR"
+Write the header in native, little, or big byte order.
+.TP
+.BR \-o ", " \-\-offset " \fIoffset\fR"
+Start the area
+.I offset
+bytes into the device.
+.TP
+.BR \-F ", " \-\-file
+Create the file before setting it up. With
+.BR \-s ,
+it is written out as zeros, with mode 0600, and must not exist yet.
+.TP
+.BR \-s ", " \-\-size " \fIsize\fR"
+The size of the file that \-F creates. K, M, G, and T suffixes multiply by
+powers of 1024.
+.TP
+.BR \-q ", " \-\-quiet
+Print only errors.
+.TP
+.B \-\-verbose
+List where each hole in a swap file starts.
+.TP
+.BR \-\-lock [=\fImode\fR]
+Take an exclusive flock(2) lock on the device first: yes (the default for
+the option) waits for it, nonblock fails at once, and no takes none. The
+environment variable LOCK_BLOCK_DEVICE sets the mode when the option is
+absent.
+.TP
+.BR \-h ", " \-\-help
+Show the help and exit.
+.TP
+.BR \-V ", " \-\-version
+Show the version and exit.
+.SH EXIT STATUS
+0 when the area is set up, and 1 on any error.
+.SH EXAMPLE
+.EX
+mkswap -F -s 64M /swapfile
+.EE
+.SH SEE ALSO
+swaplabel(8), swapon(2)

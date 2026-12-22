@@ -29,3 +29,31 @@ was denied. The GL launcher uses **QEMU GL** (`QEMU-GL.app`); the non-GL Cocoa
 launcher uses **QEMU** (`QEMU-1x-qemu-system-aarch64.app`, created by
 `scripts/qemu-1x-app.sh`). Grant access to the app actually used for that boot.
 These permission and firewall decisions are made by the operator in macOS.
+
+## Hosting from a persistent VM
+
+`boot-interactive.sh` boots a throwaway disk, so drawings saved there are lost
+when it stops. The persistent development VM keeps its home disk across
+restarts and system updates, and takes the same option:
+
+```sh
+scripts/devvm.sh start --collab-host         # or --collab-host PORT
+scripts/devvm.sh status                      # shows the forward, or "collaboration: off"
+```
+
+Host and join exactly as above. Save drawings in the home folder (or in
+`Shared`, when the VM has the family share) to keep them. Either Mac can host: the one that
+started its VM with `--collab-host` hosts, and the other joins with that Mac's
+LAN address. A second Mac runs its own persistent VM from disks built on a Mac
+with the toolchain; see "Run it on another Mac" in
+[the development VM guide](../dev-vm.md).
+
+On a Mac that received its VM that way, the scripts live in
+`~/Library/Caches/breenix-devvm/breenix/scripts/`:
+
+```sh
+~/Library/Caches/breenix-devvm/breenix/scripts/devvm.sh start --collab-host
+```
+
+macOS may ask the same firewall and Local Network questions there, for
+**QEMU GL**, which the persistent VM uses.
