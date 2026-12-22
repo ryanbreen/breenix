@@ -101,7 +101,22 @@ pub mod fs {
             }
         }
     }
+    pub mod procfs {
+        pub mod sysfs {
+            /// `procfs/sysfs.rs` huge_page_refusal over the real layout.
+            pub fn huge_page_refusal(cred: &crate::fs::permissions::Credentials) -> u64 {
+                use crate::sysfs_layout as layout;
+                layout::huge_page_refusal(cred.privileged(), cred.in_group(layout::HUGETLB_SHM_GROUP))
+            }
+        }
+    }
 }
+#[allow(dead_code)] // The layout uses only `render`.
+#[path = "../../../kernel/src/fs/procfs/text.rs"]
+mod text;
+#[allow(dead_code)] // shm.rs uses only the huge-page decision.
+#[path = "../../../kernel/src/fs/procfs/sysfs_layout.rs"]
+mod sysfs_layout;
 pub fn arch_without_interrupts<R>(f: impl FnOnce() -> R) -> R {
     f()
 }
