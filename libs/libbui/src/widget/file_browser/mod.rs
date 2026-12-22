@@ -446,6 +446,7 @@ impl FileBrowser {
     /// Whether any folder is being read: the shell should wake soon to take its listing.
     pub fn loading(&self) -> bool {
         self.model.rows.iter().any(|r| r.kind == RowKind::Loading)
+            || self.model.refreshing()
             || self.goto.as_ref().is_some_and(|g| g.waiting.is_some())
     }
 
@@ -1057,6 +1058,8 @@ impl FileBrowser {
         g.field.key(input);
         let edited = g.field.text() != before;
         if edited {
+            // A Tab or Return still waiting for a listing was for the old text.
+            g.waiting = None;
             g.tabbed = false;
             g.error = None;
             g.choices.clear();
@@ -1078,6 +1081,7 @@ impl FileBrowser {
         field.insert_str(&alloc::string::String::from_utf8_lossy(text));
         field.set_focused(true);
         g.field = field;
+        g.waiting = None;
     }
 
     /// Tab: complete the last part as far as the matches agree; a second Tab that cannot
@@ -1118,7 +1122,8 @@ impl FileBrowser {
         let Some(g) = &mut self.goto else { return };
         g.error = None;
         if done.text != typed {
-            g.tabbed = false;
+            // A Tab that extends an ambiguous part counts as the first: the next one lists.
+            g.tabbed = done.choices.len() > 1;
             g.choices.clear();
             g.picked = None;
             self.set_goto_text(&done.text);
@@ -1434,7 +1439,8 @@ impl FileBrowser {
             return self.place_rects().into_iter().position(|r| r.contains(x, y)).map_or(Hover::Nothing, Hover::Place);
         }
         if l.bar.contains(x, y) {
-            return self.part_rects().into_iter().position(|(r, _)| r.contains(x, y)).map_or(Hover::Nothing, Hover::Part);
+            // The part's own index: leading parts may be clipped off the bar.
+            return self.part_rects().into_iter().find(|(r, _)| r.contains(x, y)).map_or(Hover::Nothing, |(_, i)| Hover::Part(i));
         }
         if l.header.contains(x, y) {
             let (name, size, date) = self.columns();

@@ -127,6 +127,8 @@ pub struct Model {
     expanded: BTreeSet<Vec<u8>>,
     /// Folders asked for and not yet handed to a source.
     requests: Vec<Vec<u8>>,
+    /// Folders asked for again whose new listing has not arrived; they keep showing the old.
+    refreshing: BTreeSet<Vec<u8>>,
     pub rows: Vec<Row>,
     pub show_hidden: bool,
     pub sort: Sort,
@@ -193,7 +195,13 @@ impl Model {
         let i = self.slot(path);
         if !matches!(self.folders[i].1, Listing::Loading) && !self.requests.iter().any(|r| r == path) {
             self.requests.push(path.to_vec());
+            self.refreshing.insert(path.to_vec());
         }
+    }
+
+    /// Whether a folder asked for again has not been answered yet.
+    pub fn refreshing(&self) -> bool {
+        !self.refreshing.is_empty()
     }
 
     /// Ask again for the folders read so far.
@@ -213,6 +221,7 @@ impl Model {
         let i = self.slot(path);
         // A delivery answers the request `slot` may just have queued.
         self.requests.retain(|r| r != path);
+        self.refreshing.remove(path);
         self.folders[i].1 = match listing {
             Ok(mut entries) => {
                 sort(&mut entries, self.sort);
