@@ -60,6 +60,13 @@ fn legacy_default(name: &str) -> Option<&'static [u8]> {
         _ => None,
     }
 }
+/// Whether an image installed exactly these bytes as `name` before the record
+/// could say so: the v1 defaults above, or a row of legacy_etc/shipped.
+fn shipped(name: &str, bytes: &[u8], hash: &str) -> bool {
+    legacy_default(name) == Some(bytes)
+        || include_str!("legacy_etc/shipped").lines().filter(|line| !line.starts_with('#'))
+            .any(|line| line.split('\t').take(2).eq([hash, name]))
+}
 fn machine_owned(name: &str) -> bool {
     matches!(name, "passwd" | "group" | "shadow" | "sudo.policy" | "sudoers" | "login.defs")
         || name.starts_with("ssh/")
@@ -145,13 +152,19 @@ fn migrate_sudo_policy(root: &Path) -> Result<()> {
 }
 
 pub fn reconcile(root: &Path, generation: &str, checkpoint: &mut dyn FnMut() -> Result<()>) -> Result<Report> {
+    reconcile_root(root, generation, true, checkpoint)
+}
+
+/// `accounts` restores missing factory account rows. A writable persistent
+/// root's account databases are the machine's, so its boots pass false.
+fn reconcile_root(root: &Path, generation: &str, accounts: bool, checkpoint: &mut dyn FnMut() -> Result<()>) -> Result<Report> {
     let factory = root.join("usr/share/factory/etc");
     let etc = root.join("etc");
     let record = etc.join(RECORD);
     let previous = if exists(&record)? { parse_record(&regular(&record)?)? } else { (String::new(), BTreeMap::new()) };
     let mut files = BTreeMap::new();
     walk(&factory, "", &mut files)?;
-    let restored = crate::accounts::reconcile_system(root, checkpoint)?;
+    let restored = if accounts { crate::accounts::reconcile_system(root, checkpoint)? } else { Vec::new() };
     // Before the factory default could take the place of a local policy.
     migrate_sudo_policy(root)?;
     let mut writer = Writer(checkpoint);
@@ -169,7 +182,7 @@ pub fn reconcile(root: &Path, generation: &str, checkpoint: &mut dyn FnMut() -> 
         let hash = existing.as_deref().map(digest);
         if hash.as_deref() == Some(digest(bytes).as_str()) { continue; }
         if hash.as_ref().is_some_and(|h| previous.1.get(name) == Some(h))
-            || existing.as_deref().is_some_and(|b| legacy_default(name) == Some(b)) {
+            || existing.as_deref().zip(hash.as_deref()).is_some_and(|(b, h)| shipped(name, b, h)) {
             writer.write(&path, bytes, *mode)?;
         } else {
             let sibling = path.with_file_name(format!("{}.factory", path.file_name().unwrap().to_string_lossy()));
@@ -254,8 +267,10 @@ fn link_commands(source: &Path, target: &Path, home: &Path, directory: &str, own
 }
 
 pub fn prepare(root: &Path) -> Result<Report> {
-    // Writable persistent roots own their configuration. Continue resetting
-    // volatile state at boot without applying image factory defaults to /etc.
+    // A writable persistent root keeps its own layout metadata and accounts,
+    // and its /etc outlives each image. Its factory files follow the same
+    // rule as any root: unchanged defaults take the new image's, and local
+    // edits stay, reported with a .factory sibling.
     if fs::read_to_string(root.join("proc/mounts")).is_ok_and(|mounts| mounts.lines().any(|line| {
         let mut fields = line.split_ascii_whitespace();
         fields.next().is_some_and(|source| source.starts_with("gen-"))
@@ -263,9 +278,9 @@ pub fn prepare(root: &Path) -> Result<Report> {
             && fields.next().is_some_and(|options| options.split(',').next() == Some("rw"))
     })) {
         clear_volatile(root)?;
-        migrate_sudo_policy(root)?;
+        let report = selected(root, false)?;
         link_home_commands(root)?;
-        return Ok(Report::default());
+        return Ok(report);
     }
     // Existing generations may predate new standard directories and log modes.
     // Account contents remain governed by the machine-owned reconciliation rule.
@@ -295,6 +310,10 @@ pub fn prepare(root: &Path) -> Result<Report> {
 /// Reconcile configuration without clearing live runtime state. This is also
 /// the public etc-reconcile command's entry point after an administrator edit.
 pub fn reconcile_selected(root: &Path) -> Result<Report> {
+    selected(root, true)
+}
+
+fn selected(root: &Path, accounts: bool) -> Result<Report> {
     if !exists(&root.join("usr/share/factory/etc"))? {
         migrate_sudo_policy(root)?;
         return Ok(Report::default());
@@ -308,7 +327,7 @@ pub fn reconcile_selected(root: &Path) -> Result<Report> {
             walk(&root.join("usr/share/factory/etc"), "", &mut files)?;
             digest(format!("{:?}", files).as_bytes())
         };
-    reconcile(root, generation.trim(), &mut || Ok(()))
+    reconcile_root(root, generation.trim(), accounts, &mut || Ok(()))
 }
 
 #[cfg(test)]
@@ -497,6 +516,78 @@ mod tests {
         assert_eq!(tree.read("home/bin/mine"), b"edited");
         assert_eq!(listed("fresh/bin"), ["mine", "new"]);
         assert_eq!(fs::read_link(tree.0.join("home/bin/new")).unwrap(), target.join("new"));
+    }
+
+    /// The R240's /etc/breenix/services when flash 10's trial booted: the
+    /// x86_64 table main shipped at 3d670edc, which starts /usr/sbin/bsshd.
+    const R240_SERVICES: &[u8] = include_bytes!("../../../tests/fixtures/etc-reconcile/r240-services");
+    const SERVICES: &str = "breenix/services";
+
+    /// A writable persistent root as init sees it: BreenFS generation `/`,
+    /// mounted read-write, with the image's factory tree and identity.
+    fn persistent_tree(generation: &str, table: &[u8]) -> Tree {
+        let tree = Tree::new();
+        for name in ["proc", "etc/breenix", "usr/share/factory/etc/breenix"] { fs::create_dir_all(tree.0.join(name)).unwrap(); }
+        tree.put("proc/mounts", format!("gen-{generation} / breenfs rw,relatime 0 0\n").as_bytes());
+        tree.put("usr/share/factory/generation", format!("{generation}\n").as_bytes());
+        tree.factory(SERVICES, table);
+        tree
+    }
+    fn service(tree: &Tree, name: &str) -> Option<crate::services::Service> {
+        let (services, problems) = crate::services::load(&tree.0);
+        assert!(problems.is_empty(), "{problems:?}");
+        services.into_iter().find(|s| s.name == name)
+    }
+
+    #[test]
+    fn the_r240_service_table_becomes_the_new_factory_table_on_a_persistent_root() {
+        let tree = persistent_tree("next", include_bytes!("service-tables/x86_64"));
+        tree.put(&format!("etc/{SERVICES}"), R240_SERVICES);
+        assert_eq!(service(&tree, "bsshd").unwrap().command, ["/usr/sbin/bsshd"]);
+        let report = prepare(&tree.0).unwrap();
+        assert_eq!(report, Report::default());
+        assert_eq!(tree.read(&format!("etc/{SERVICES}")), include_bytes!("service-tables/x86_64"));
+        assert_eq!(service(&tree, "sshd").unwrap().command, ["/usr/sbin/sshd", "-D"]);
+        assert!(service(&tree, "bsshd").is_none());
+        assert!(service(&tree, "bssh-oracle").unwrap().needs.iter().any(|need| need.name() == "sshd"));
+        assert!(!tree.0.join(format!("etc/{SERVICES}.factory")).exists());
+    }
+
+    #[test]
+    fn an_operator_edit_on_a_persistent_root_is_kept_and_reported() {
+        let tree = persistent_tree("next", include_bytes!("service-tables/x86_64"));
+        let mut edited = R240_SERVICES.to_vec();
+        edited.extend_from_slice(b"\n[site-agent]\ncommand = /opt/site/agent\n");
+        tree.put(&format!("etc/{SERVICES}"), &edited);
+        let report = prepare(&tree.0).unwrap();
+        assert_eq!(report.conflicts, [SERVICES]);
+        assert_eq!(tree.read(&format!("etc/{SERVICES}")), edited);
+        assert_eq!(tree.read(&format!("etc/{SERVICES}.factory")), include_bytes!("service-tables/x86_64"));
+        // The next generation's table does not replace the edit either.
+        tree.factory(SERVICES, b"[sshd]\ncommand = /usr/sbin/sshd -D\n");
+        tree.put("usr/share/factory/generation", b"later\n");
+        assert_eq!(prepare(&tree.0).unwrap().conflicts, [SERVICES]);
+        assert_eq!(tree.read(&format!("etc/{SERVICES}")), edited);
+    }
+
+    #[test]
+    fn a_first_persistent_boot_without_a_record_decides_from_shipped_history() {
+        let tree = persistent_tree("next", include_bytes!("service-tables/x86_64"));
+        tree.put(&format!("etc/{SERVICES}"), R240_SERVICES);
+        // A file no image shipped is the operator's, whatever its name.
+        tree.factory("bshrc", b"factory shell settings\n");
+        tree.put("etc/bshrc", b"operator shell settings\n");
+        assert!(!tree.0.join("etc/.breenix-factory").exists());
+        assert_eq!(prepare(&tree.0).unwrap().conflicts, ["bshrc"]);
+        assert_eq!(tree.read(&format!("etc/{SERVICES}")), include_bytes!("service-tables/x86_64"));
+        assert_eq!(tree.read("etc/bshrc"), b"operator shell settings\n");
+        // That boot recorded what it installed, so a later table that no
+        // history lists replaces it on the next upgrade.
+        assert_eq!(parse_record(&tree.read("etc/.breenix-factory")).unwrap().0, "next");
+        tree.factory(SERVICES, b"[sshd]\ncommand = /usr/sbin/sshd -D\n");
+        tree.put("usr/share/factory/generation", b"later\n");
+        assert_eq!(prepare(&tree.0).unwrap().conflicts, ["bshrc"]);
+        assert_eq!(tree.read(&format!("etc/{SERVICES}")), b"[sshd]\ncommand = /usr/sbin/sshd -D\n");
     }
 
     #[test]

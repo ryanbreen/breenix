@@ -534,7 +534,10 @@ and `--inject paired-no-commit`.
 - Changes made on the new pair stay in the new generation.
 - Shared state is not generation content (design section 6, step 5), so it keeps whatever the trial session wrote:
   `/etc`, `/var`, `/opt`, `/srv`, `/root`, `/tmp`, `/run`, and `etc-reconcile`'s additions of missing defaults.
-  Old credentials do not come back. Factory defaults therefore have to stay additive across a pair.
+  Old credentials do not come back. Factory files the trial replaced stay replaced: an old pair whose init
+  reconciles factory files on a persistent root puts back its own unchanged defaults from `/etc/.breenix-factory`,
+  but an old pair from before that change (4c321710 and earlier) leaves the trial's defaults in `/etc`. Factory
+  defaults therefore have to stay additive across a pair until both pairs carry it.
 - `/home` likewise keeps any writes made during the trial session. The deploy keeps one automatic `/home` write out of the trial: no pending key exists when it reboots (4.1).
 - BreenFS's copy-on-write commits and checksums protect both pairs against crashes and torn writes. They do not
   protect against a kernel that commits wrong metadata to the shared volume. A pair whose kernel changes the

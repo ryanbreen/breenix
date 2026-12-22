@@ -1229,8 +1229,8 @@ After its boot checks and boot script, init supervises the services in `/etc/bre
 (format and restart policy in `libs/libbreenix/src/services.rs`; the shipped tables are
 `libs/libbreenix/src/service-tables/`). On x86 the table holds sshd, the loopback SSH check,
 blogd, `ntp` (the time client) and the gettys on tty2 to tty6 and the console. The table is a
-factory file: `etc-reconcile` installs it on persistent installs and keeps a local edit with a
-`.factory` sibling.
+factory file: on persistent installs init's `etc-reconcile` step installs it, replaces an unchanged
+table with the new image's, and keeps a local edit with a `.factory` sibling.
 
 The ARM64 table also holds six gettys. Default ARM64 init selects only services
 without login terminals so its desktop startup leaves those gettys out; explicit

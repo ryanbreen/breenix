@@ -72,9 +72,20 @@ has run, sudo and visudo read the old file as its translation. <!-- claim-lint:o
 
 A first v2 boot has no factory record for the old v1 configuration. Existing
 files that differ from the new defaults are therefore preserved with a
-`.factory` sibling. This includes old defaults for which the installer has
-no evidence of local modification. The administrator can review those
-siblings; the installer does not infer an old pristine hash from live bytes.
+`.factory` sibling, unless their bytes are a default an earlier image
+shipped: the v1 `bshrc` and `hotkeys.conf` below, and the 11 distinct
+service tables main shipped before the record existed on persistent roots
+(`libs/libbreenix/src/legacy_etc/shipped`, SHA-256 rows taken from the 7
+commits that changed `libs/libbreenix/src/service-tables/`). The administrator can
+review the siblings; the installer does not infer an old pristine hash from
+live bytes.
+
+A writable persistent root (a BreenFS generation mounted read-write as `/`)
+keeps its own layout metadata and account databases, so init's boot work
+there leaves out the layout table and the account rows. Its factory files
+follow the rule above: an unchanged default takes the new image's bytes, and
+a local edit stays, with a `.factory` sibling and an
+`[etc-reconcile] kept local /etc/<file>` line on the console.
 
 The standalone `/sbin/etc-reconcile` command reconciles configuration without
 clearing live `/tmp` or `/run` contents. The users suite performs the same
