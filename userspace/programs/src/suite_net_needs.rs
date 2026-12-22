@@ -417,7 +417,7 @@ fn inet(addr: [u8; 4], port: u16) -> [u8; 16] {
     bytes
 }
 
-/// The IPv4 packets to REMOTE from `ip` that eth0 sends within a second.
+/// The IPv4 packets to REMOTE from `ip` that eth0 sends within two seconds.
 fn outgoing(tap: &Fd, ip: [u8; 4], count: usize) -> Result<Vec<Header>, String> {
     let got = tap.collect(Duration::from_secs(2), count, |data, from| {
         from.len() == 20 && from[10] == PACKET_OUTGOING && header(data).is_some_and(|h| h.src == ip && h.dst == REMOTE && h.protocol == 17)
