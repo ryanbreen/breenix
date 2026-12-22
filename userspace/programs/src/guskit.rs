@@ -515,7 +515,7 @@ fn handle(app: &mut App, menu: &mut MenuBar, delivered: &breengel::Delivered) ->
         Event::MouseButton { button: breengel::buttons::LEFT, pressed, x, y } => {
             let input = InputState::from_raw(x / app.layout.scale,y / app.layout.scale, u32::from(pressed), u32::from(!pressed), delivered.time_ns / 1_000_000);
             if let Some(dialog) = app.dialog_mut() { let event = dialog.update(&input); app.answer(event); return Handled::Redraw; }
-            // A question shown while its save runs takes no input, and the window behind it none.
+            // While its save runs, a shown question ignores the pointer, and so does the window behind it.
             if app.confirm.as_ref().is_some_and(|q| q.shown()) { return Handled::NoChange; }
             if let Some(picker) = &mut app.picker { let result = picker.update(&input); app.picker_result(result); return Handled::Redraw; }
             let was_open = menu.is_open();
@@ -1124,7 +1124,7 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// DEV-650 (3): a save that fails closes nothing, and the question shows why.
+    /// DEV-650 (3): a save that fails keeps the window open, and the question shows why.
     #[test]
     fn a_failed_save_keeps_the_window_and_shows_the_reason() {
         let dir = std::env::temp_dir().join(format!("guskit-unsaved-fail-{}", std::process::id()));

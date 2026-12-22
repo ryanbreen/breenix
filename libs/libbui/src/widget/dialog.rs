@@ -374,7 +374,7 @@ impl Dialog {
             }
             _ => {}
         }
-        // Command or Control with a letter is a shortcut, which typed text never is.
+        // Command or Control with a letter is a shortcut, not typed text.
         if input.primary() {
             return self.choices.iter().find(|c| c.key.matches(input)).map_or(DialogEvent::None, |c| DialogEvent::Chose(c.id));
         }

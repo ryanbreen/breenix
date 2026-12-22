@@ -258,7 +258,7 @@ fn minus(b: Box64, hole: Box64) -> impl Iterator<Item = Box64> {
 }
 
 /// `shade` over `(x, y, w, h)` with corners of radius `r`, leaving out `hole` (`x, y, w, h`;
-/// empty for none), such as the middle of a shadow that an opaque panel covers: its rows
+/// a zero-sized hole shades the whole shape), such as the middle of a shadow that an opaque panel covers: its rows
 /// (`rounded_rows`) in one submission.
 pub fn shade_rounded(fb: &mut Surface, x: i32, y: i32, w: i32, h: i32, r: i32, hole: [i32; 4], color: Color, alpha: u8) {
     if w <= 0 || h <= 0 {

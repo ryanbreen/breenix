@@ -1,7 +1,7 @@
 //! The unsaved-changes question (ruling DEV-650 (3)): Don't Save does what was asked, Cancel
-//! keeps the drawing open, and Save saves first, asking for a name if the drawing has none,
-//! then does what was asked. A save that fails or is cancelled closes nothing: the question
-//! comes back with the reason under it.
+//! keeps the drawing open, and Save saves first, asking for a name if the drawing is unnamed,
+//! then does what was asked. After a save that fails or is cancelled, the drawing stays open
+//! and the question comes back with the reason under it.
 use libbui::widget::dialog::{unsaved, Dialog, DialogEvent};
 use libbui::{Rect, Theme};
 
@@ -23,7 +23,7 @@ pub enum Phase {
 /// What the app does after an answer or a save.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
-    /// Nothing yet: the question stays.
+    /// Keep waiting: the question stays.
     Wait,
     /// Close the question and keep the drawing.
     Dismiss,
@@ -42,7 +42,7 @@ pub struct Question {
 }
 
 impl Question {
-    /// Ask about the drawing called `name` (none when it has never been saved), over `window`.
+    /// Ask about the drawing called `name` (absent for a drawing not yet saved), over `window`.
     pub fn ask(pending: Pending, name: Option<&str>, window: Rect, theme: &Theme) -> Self {
         Self { dialog: Dialog::unsaved_changes(name, "drawing").open(window, theme), pending, phase: Phase::Asking }
     }
