@@ -1758,7 +1758,9 @@ E1-4 implementation decisions (DEV-39(2)):
 - The inventory scan is `tools/kmem-host-tests/tests/oom_inventory.rs`, not `tests/kmem_oom_inventory.rs`, because
   the root crate's tests build the kernel and userspace through its build script. It parses with `syn`, so a site is
   matched by its function path, and code under `#[cfg(test)]` is skipped. A row groups a file's functions under one
-  owner. Its rollback point is the owning PR's rule from the table above, which that PR refines per function when
+  owner. A row with a `site` field describes one call of its one function instead, by the call's source text with
+  whitespace collapsed (` #2` marks a repeat); once a function has site rows, each of its sites needs its own and no
+  row may name the whole function (#4405 review: `Node::read`'s PCI row also covered its USB descriptor copy). Its rollback point is the owning PR's rule from the table above, which that PR refines per function when
   it converts the row. A row with no remaining site does not fail the scan, and
   `scripts/kmem-oom-inventory-fill.py` adds rows for new sites.
 - `/proc/breenix/kmem` exists on x86-64 as well, and carries the allocator's counts on both architectures.
