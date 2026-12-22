@@ -111,15 +111,17 @@ instructions cannot be emulated by this QEMU version.
   storage boots use it; `docs/metal/README.md`, "The disks").
 - `shell`: the production kernel runs `/sbin/init shell`, a bsh prompt on the serial
   console you can type into.
-- `desktop`: the production kernel runs `/sbin/init desktop`, the window manager and a
-  terminal in the VM window (`--no-display` keeps it headless). The window manager
+- `desktop`: the production kernel runs `/sbin/init desktop`, which starts bdm, the display
+  manager; bdm shows its login screen (bwm and bgreet, as `greeter`) in the VM window
+  (`--no-display` keeps it headless; `docs/users/login.md`, "The login screen"). bdm copies
+  bwm's lines to its output, and init forwards bwm's receipts below. The window manager
   composes through the GPU core (syscall 416), so ARM64 QEMU needs `--gpu-gl`; without
   it bwm prints `GPU compositing required` and exits. Init reporting services started
   does not demonstrate that the desktop rendered: the runtimes milestone's desktop and
   `default` stages require bwm's `[bwm] first frame read back:` and
   `[bwm] composited client frame:` lines, which it prints only after reading the
   presented frame back from the device and matching it, pixel for pixel, with the frame
-  it composed (in `default` mode the client is `bounce`). The client-frame line is the
+  it composed (the client is the login screen, bgreet). The client-frame line is the
   initial client's: the first frame that shows a client is read back whole. Each window
   shown later is read back over the area it covers, and prints `[bwm] window <id> shown:`
   when it matches. Any client frame that does not match prints

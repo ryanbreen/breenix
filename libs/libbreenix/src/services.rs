@@ -115,10 +115,10 @@ pub struct Service {
     pub give_up: Option<GiveUp>,
 }
 
-/// PID 1 owns machine daemons; a nested desktop starts only its compositor.
+/// PID 1 owns machine daemons; a nested desktop starts only its display manager.
 /// Neither desktop scope starts login terminals.
 pub fn desktop_service(service: &Service, system: bool) -> bool {
-    !service.command[0].ends_with("/getty") && (system || service.name == "bwm")
+    !service.command[0].ends_with("/getty") && (system || service.name == "bdm")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -773,22 +773,22 @@ mod tests {
         assert!(problems.is_empty());
         let session: Vec<_> = table.iter().filter(|s| desktop_service(s, false))
             .map(|s| s.name.as_str()).collect();
-        assert_eq!(session, ["bwm"]);
+        assert_eq!(session, ["bdm"]);
         let system: Vec<_> = table.iter().filter(|s| desktop_service(s, true))
             .map(|s| s.name.as_str()).collect();
-        assert!(system.contains(&"bwm"));
+        assert!(system.contains(&"bdm"));
         assert!(system.contains(&"ntp"));
         assert!(system.contains(&"sshd"));
         assert!(!system.iter().any(|name| name.starts_with("getty")));
         let (arm, problems) = parse(include_str!("service-tables/aarch64"));
         assert!(problems.is_empty());
         assert_eq!(arm.iter().filter(|s| desktop_service(s, false))
-            .map(|s| s.name.as_str()).collect::<Vec<_>>(), ["bwm"]);
+            .map(|s| s.name.as_str()).collect::<Vec<_>>(), ["bdm"]);
     }
 
     #[test]
     fn optional_give_up_stops_on_five_failures_in_ten_seconds() {
-        let (services, problems) = parse("[bwm]\ncommand = /usr/bin/bwm\ngive-up = 5 10\n[daemon]\ncommand = /bin/daemon\n");
+        let (services, problems) = parse("[bdm]\ncommand = /usr/sbin/bdm\ngive-up = 5 10\n[daemon]\ncommand = /bin/daemon\n");
         assert!(problems.is_empty());
         let limit = services[0].give_up.expect("configured limit");
         assert_eq!(services[1].give_up, None);

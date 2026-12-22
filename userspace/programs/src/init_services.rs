@@ -24,6 +24,10 @@ use libbreenix::process::{self, ForkResult};
 use libbreenix::types::{Fd, OwnedFd};
 use libbreenix::services::{self, AfterExit, Need, Service, Status};
 use libbreenix::signal;
+
+/// The desktop's one service: bdm, the display manager, which runs the login screen
+/// (bwm and bgreet as `greeter`) and each session. Its output carries bwm's receipts.
+const DESKTOP: &str = "bdm";
 use libbreenix::service_logs::{Log, Lines};
 use libbreenix::ssh::account::{self, Account, Credentials};
 
@@ -360,8 +364,8 @@ fn sequence_processes() -> String {
 
 fn in_scope(scope: Scope, service: &Service) -> bool {
     match scope {
-        Scope::All => service.name != "bwm",
-        Scope::Daemons => login_terminal(service).is_none() && service.name != "bwm",
+        Scope::All => service.name != DESKTOP,
+        Scope::Daemons => login_terminal(service).is_none() && service.name != DESKTOP,
         Scope::Desktop => services::desktop_service(service, std::process::id() == 1),
         Scope::Logins => login_terminal(service).is_some(),
     }
@@ -612,14 +616,14 @@ impl Supervisor {
         self.changed = true;
     }
 
-    /// Admission or terminal startup failed; finish stopping bwm before logins own the tty.
+    /// Admission or the desktop's startup failed; finish stopping bdm before logins own the tty.
     pub fn fallback_to_console(&mut self) {
         self.desktop_fallback = true;
     }
 
     fn recover_desktop(&mut self, now: u64) {
         if self.scope != Scope::Desktop { return; }
-        let compositor = self.entries.iter().position(|e| e.def.name == "bwm");
+        let compositor = self.entries.iter().position(|e| e.def.name == DESKTOP);
         if !self.desktop_fallback
             && compositor.is_some_and(|i| self.entries[i].state != State::Failed)
         {
@@ -799,7 +803,7 @@ impl Supervisor {
                                     && (line.starts_with(b"[BSSH_PUBKEY_ORACLE:")
                                         || line.starts_with(b"[BSSH_ACCOUNT_ORACLE:"))
                                     && line.ends_with(b"]");
-                                let desktop = entry.def.name == "bwm" && desktop_log_receipt(line);
+                                let desktop = entry.def.name == DESKTOP && desktop_log_receipt(line);
                                 if output.stream == "stdout" && readiness {
                                     // Getty writes its prompt from another process. Send the
                                     // line break and receipt together so the receipt starts a line.
@@ -870,7 +874,7 @@ impl Supervisor {
             if self.level == b'S' && login_terminal(&entry.def) == Some(None) {
                 // Reload stops the compositor asynchronously. Give tty1 to
                 // the console login only after the compositor has exited.
-                if self.entries.iter().any(|e| e.def.name == "bwm" && e.state.is_live()) {
+                if self.entries.iter().any(|e| e.def.name == DESKTOP && e.state.is_live()) {
                     continue;
                 }
                 crate::console_text_mode();
@@ -949,7 +953,7 @@ impl Supervisor {
                 return;
             }
             // Exponential backoff would put five immediate failures outside
-            // bwm's ten-second window; opted-in services use the base delay.
+            // bdm's ten-second window; opted-in services use the base delay.
             decision.delay_ms = services::BASE_DELAY_MS;
             decision.crash_loop = false;
         }
@@ -1445,7 +1449,7 @@ fn launch(def: &Service, account: &Account, capture: bool) -> Result<(i32, Vec<O
     if let Ok(term) = std::env::var("TERM") {
         environment.push(format!("TERM={}", term));
     }
-    if def.name == "bwm" {
+    if def.name == DESKTOP {
         environment.extend(crate::init_bwm_environment::bwm_environment(|key| std::env::var(key).ok()));
         if let Some(path) = std::env::var_os("BREENIX_STARTUP_TRACE_DIR") {
             environment.push(format!("BREENIX_STARTUP_TRACE_DIR={}", path.to_string_lossy()));
@@ -1489,9 +1493,9 @@ fn launch(def: &Service, account: &Account, capture: bool) -> Result<(i32, Vec<O
                 if let Err(e) = libbreenix::io::dup2(output.fd(), target) { fail(format!("log output: {}", e), 126); }
             }
             drop(writers);
-            // Getty acquires its terminal; bwm retains the console input until
-            // the input-stream lane replaces it. Other daemons get EOF on stdin.
-            if login_terminal(def).is_none() && def.name != "bwm" {
+            // Getty acquires its terminal. Other services, bdm among them (its bwm
+            // reads the input stream), get EOF on stdin.
+            if login_terminal(def).is_none() {
                 let redirect = || -> Result<(), String> {
                     let input = OwnedFd::new(libbreenix::fs::open("/dev/null", libbreenix::fs::O_RDONLY)
                         .map_err(|e| format!("open service stdin: {}", e))?);
