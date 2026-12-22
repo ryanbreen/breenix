@@ -288,6 +288,15 @@ impl RxError {
     }
 }
 
+/// RCTL.MPE, Multicast Promiscuous Enable (SDM 13.4.22): receive
+/// multicast frames to any group while the interface's list (SIOCADDMULTI)
+/// has a group, and otherwise leave the multicast table array, which
+/// bring-up zeroes, to pass no group. The stack's own list then decides what it keeps.
+pub fn set_multicast_promiscuous(regs: &mut impl Registers, on: bool) {
+    let rctl = regs.read(RCTL);
+    regs.write(RCTL, if on { rctl | RCTL_MPE } else { rctl & !RCTL_MPE });
+}
+
 /// Whether the MAC reports link (STATUS.LU, SDM 13.4.2; DS 10.2.2.2).
 pub fn link_up(regs: &mut impl Registers) -> bool {
     regs.read(STATUS) & STATUS_LU != 0

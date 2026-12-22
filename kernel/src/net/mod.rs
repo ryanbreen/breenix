@@ -19,15 +19,18 @@ pub mod dhcp;
 pub(crate) mod dns_probe;
 pub mod ethernet;
 pub(crate) mod flow;
+mod fragment;
 pub mod icmp;
 pub mod interface;
 pub mod ipv4;
+pub mod link_layer;
 pub(crate) mod loopback_pump;
 /// The judgment of the boot test `loopback_pump_does_not_busy_spin`.
 #[cfg(any(feature = "boot_tests", feature = "btrt"))]
 pub mod loopback_pump_window;
 pub mod netdevice;
 pub(crate) mod packet;
+pub mod pmtu;
 mod rx_claim;
 mod rx_poll;
 
@@ -192,13 +195,31 @@ fn resolved(dst: [u8; 4]) -> bool {
     config().route(dst).is_some_and(|hop| arp::lookup(&hop.next_hop(dst)).is_some())
 }
 
-/// Transmit a raw Ethernet frame
+/// `eth0`'s hardware address, once its device is up.
+pub(crate) fn own_mac() -> Option<[u8; 6]> {
+    get_mac_address()
+}
+
+/// Transmit a raw Ethernet frame; packet sockets see it go.
 fn driver_transmit(data: &[u8]) -> Result<(), &'static str> {
+    send_frame(data, None)
+}
+
+/// Transmit `frame`, which the packet socket `sender` built; the others see
+/// it go (packet(7)).
+pub(crate) fn packet_transmit(frame: &[u8], sender: &crate::socket::object::Socket) -> Result<(), &'static str> {
+    send_frame(frame, Some(sender))
+}
+
+fn send_frame(data: &[u8], sender: Option<&crate::socket::object::Socket>) -> Result<(), &'static str> {
     if !ethernet_up() {
         return Err("interface down");
     }
     let sent = device_transmit(data);
     counters::ETHERNET.sent(data.len(), sent.is_ok());
+    if sent.is_ok() {
+        crate::socket::packet::tap(data, true, sender);
+    }
     sent
 }
 
@@ -283,6 +304,44 @@ const PARALLELS_CONFIG: StaticConfig = StaticConfig {
 /// The interfaces, their addresses, and the routes. No other lock is taken
 /// while this one is held.
 static INTERFACES: Mutex<interface::Table> = Mutex::new(interface::Table::new());
+
+/// Make `eth0`'s device receive multicast frames to any group while its
+/// multicast list (SIOCADDMULTI, netdevice(7)) has a group, and to no group
+/// otherwise. The
+/// BCM5720 and e1000 filter in hardware; the virtio device filters only with
+/// VIRTIO_NET_F_CTRL_RX, which this driver does not negotiate, and then on a
+/// best-effort basis (virtio 1.2 section 5.1.6.5.1), so it and the RTL8139
+/// pass what they pass and the list decides. Each caller applies the state
+/// it read and reads again, so concurrent changes end at the list's state.
+pub(crate) fn apply_multicast_filter() {
+    let wanted = || {
+        let _guard = net_lock_guard();
+        let table = INTERFACES.lock();
+        !table.multicast().is_empty()
+    };
+    let mut all = wanted();
+    loop {
+        #[cfg(target_arch = "x86_64")]
+        if crate::drivers::bcm5720::is_initialized() {
+            crate::drivers::bcm5720::set_all_multicast(all);
+        }
+        if e1000::is_initialized() {
+            e1000::set_all_multicast(all);
+        }
+        let now = wanted();
+        if now == all {
+            return;
+        }
+        all = now;
+    }
+}
+
+/// The groups `eth0` receives (SIOCADDMULTI), for the packet sockets' filter.
+pub(crate) fn multicast_groups() -> interface::MulticastList {
+    let _guard = net_lock_guard();
+    let table = INTERFACES.lock();
+    table.multicast_list()
+}
 
 fn configure_static(config: &StaticConfig) {
     let _guard = net_lock_guard();
@@ -1373,6 +1432,7 @@ fn process_packet_frames(packet: &net_mmio::RxFrame, batch: &mut tcp::RxBatch) -
         let available = frames.len() - ethernet::ETHERNET_HEADER_SIZE;
         if let Some(ip) = ipv4::Ipv4Packet::parse_prefix(frame.payload, available) {
             if ip.protocol == ipv4::PROTOCOL_TCP {
+                tap_received_frames(frames);
                 begin_frame(&frame, frames.len());
                 ipv4::handle_ipv4_frames(&ip, packet, batch);
                 return Ok(());
@@ -1393,6 +1453,19 @@ fn process_packet_frames(packet: &net_mmio::RxFrame, batch: &mut tcp::RxBatch) -
     Ok(())
 }
 
+/// Give packet sockets a received TCP frame that lies in several buffers,
+/// joined; without memory for the copy they miss it.
+#[cfg(target_arch = "aarch64")]
+fn tap_received_frames(frames: &packet::Fragments) {
+    if !crate::socket::packet::any_open() {
+        return;
+    }
+    if let Ok(mut data) = packet::try_packet_buffer(frames.len()) {
+        frames.copy_to(&mut data);
+        crate::socket::packet::tap(&data, false, None);
+    }
+}
+
 fn begin_frame(frame: &ethernet::EthernetFrame, len: usize) {
     crate::random::add_event(crate::random::Event::NetRx, len as u64);
     crate::tracing::providers::net_rx::count_frame();
@@ -1408,6 +1481,7 @@ fn process_packet(data: &[u8]) {
     if !ethernet_up() {
         return;
     }
+    crate::socket::packet::tap(data, false, None);
     if let Some(frame) = ethernet::EthernetFrame::parse(data) {
         begin_frame(&frame, data.len());
         match frame.ethertype {
@@ -1800,9 +1874,12 @@ pub(super) fn try_send_syn_ack(
     }
 }
 
-/// Never evict loopback packets. Accepted ARP misses are asynchronous success.
+/// Loopback packets are not evicted. Accepted ARP misses are asynchronous success.
 /// Callers drain loopback only after releasing their protocol locks. `ttl` is
 /// the time to live the packet leaves with: the sending socket's IP_TTL.
+/// The kernel's own datagrams, and TCP's, which sizes its segments itself,
+/// leave as IP_PMTUDISC_PROBE's do: with Don't Fragment, refused over the
+/// interface's MTU.
 pub fn ip_output(
     src: [u8; 4],
     dst: [u8; 4],
@@ -1810,8 +1887,22 @@ pub fn ip_output(
     ttl: u8,
     payload: &[u8],
 ) -> Result<(), TxError> {
+    ip_output_as(src, dst, protocol, ttl, payload, pmtu::PROBE)
+}
+
+/// `ip_output` for a socket whose IP_MTU_DISCOVER is `mode`
+/// (IP_MTU_DISCOVER(2const)): DONT and WANT fragment a datagram too big for
+/// the way out (RFC 791), DO and PROBE refuse it with EMSGSIZE.
+pub fn ip_output_as(
+    src: [u8; 4],
+    dst: [u8; 4],
+    protocol: u8,
+    ttl: u8,
+    payload: &[u8],
+    mode: u8,
+) -> Result<(), TxError> {
     counters::count(Mib::IpOutRequests);
-    let sent = route_output(src, dst, protocol, ttl, payload);
+    let sent = route_output(src, dst, protocol, ttl, payload, mode);
     match sent {
         Ok(()) => {}
         Err(TxError::NoRoute) => counters::count(Mib::IpOutNoRoutes),
@@ -1820,12 +1911,103 @@ pub fn ip_output(
     sent
 }
 
+/// Path MTU estimates (RFC 1191) learned from Datagram Too Big reports that
+/// quote this host's UDP and ICMP datagrams; TCP keeps its own per
+/// connection.
+static PATH_MTU: Mutex<pmtu::Table> = Mutex::new(pmtu::Table::new());
+
+fn monotonic_ns() -> u64 {
+    let (secs, nanos) = crate::time::get_monotonic_time_ns();
+    secs.saturating_mul(1_000_000_000).saturating_add(nanos)
+}
+
+/// The live estimate of the path MTU to `dst`, if one was learned.
+fn learned_path_mtu(dst: [u8; 4]) -> Option<u16> {
+    let now = monotonic_ns();
+    let _guard = net_lock_guard();
+    PATH_MTU.lock().get(dst, now)
+}
+
+/// Learn from a Datagram Too Big report that a datagram of `quoted_len`
+/// bytes to `dst` met a next hop of `next_hop_mtu`. The new estimate when it
+/// fell (`pmtu::Table::learn`).
+pub(crate) fn learn_path_mtu(dst: [u8; 4], quoted_len: u16, next_hop_mtu: u16) -> Option<u16> {
+    let now = monotonic_ns();
+    let _guard = net_lock_guard();
+    PATH_MTU.lock().learn(dst, quoted_len, next_hop_mtu, now)
+}
+
+/// The path MTU to `dst` a socket is told of (IP_MTU, and the EMSGSIZE
+/// report's ee_info): `lo`'s for a local destination, else the smaller of
+/// `eth0`'s and the learned estimate. PROBE and DONT ignore the estimate.
+pub fn path_mtu(dst: [u8; 4], mode: u8) -> u32 {
+    let cfg = config();
+    let local = is_local_addr_in(&cfg, dst)
+        || !is_broadcast_addr_in(&cfg, dst)
+            && cfg.route(dst).is_some_and(|hop| hop.link == Some(interface::Link::Loopback));
+    if local {
+        return interface::LOOPBACK_MTU;
+    }
+    let link = u32::from(cfg.mtu);
+    if matches!(mode, pmtu::WANT | pmtu::DO) {
+        learned_path_mtu(dst).map_or(link, |mtu| link.min(mtu.into()))
+    } else {
+        link
+    }
+}
+
+/// The packets a datagram leaves as: itself with `flags` (Don't Fragment or
+/// 0), or its fragments for a link of `mtu` bytes.
+fn datagram_packets(
+    src: [u8; 4],
+    dst: [u8; 4],
+    protocol: u8,
+    ttl: u8,
+    payload: &[u8],
+    send: pmtu::Send,
+) -> Result<Vec<Vec<u8>>, TxError> {
+    let mut packets = Vec::new();
+    let id = ipv4::Ipv4Packet::next_id();
+    let mtu = match send {
+        // The caller refuses and counts these first.
+        pmtu::Send::TooBig(_) => return Err(TxError::MsgSize),
+        pmtu::Send::Whole { df } => {
+            let flags = if df { fragment::DONT_FRAGMENT } else { 0 };
+            packets.try_reserve_exact(1).map_err(|_| TxError::NoBufs)?;
+            packets.push(ipv4::Ipv4Packet::try_build_as(src, dst, protocol, ttl, payload, id, flags)?);
+            return Ok(packets);
+        }
+        pmtu::Send::Fragments(mtu) => mtu,
+    };
+    let Some(pieces) = fragment::pieces(payload.len(), usize::from(mtu)) else {
+        counters::count(Mib::IpFragFails);
+        return Err(TxError::MsgSize);
+    };
+    for piece in pieces {
+        let data = &payload[piece.start..piece.start + piece.len];
+        packets.try_reserve(1).map_err(|_| TxError::NoBufs)?;
+        packets.push(ipv4::Ipv4Packet::try_build_as(
+            src,
+            dst,
+            protocol,
+            ttl,
+            data,
+            id,
+            piece.flags_offset,
+        )?);
+    }
+    counters::count(Mib::IpFragOKs);
+    counters::add(Mib::IpFragCreates, packets.len() as u64);
+    Ok(packets)
+}
+
 fn route_output(
     src: [u8; 4],
     dst: [u8; 4],
     protocol: u8,
     ttl: u8,
     payload: &[u8],
+    mode: u8,
 ) -> Result<(), TxError> {
     if payload.len() > u16::MAX as usize - ipv4::IPV4_HEADER_MIN_SIZE {
         return Err(TxError::MsgSize);
@@ -1843,44 +2025,62 @@ fn route_output(
             src, dst, protocol, ttl, payload,
         )?);
     }
-    // No fragmentation: use the interface MTU and return EMSGSIZE.
-    if payload.len() > usize::from(cfg.mtu) - ipv4::IPV4_HEADER_MIN_SIZE {
+    // A broadcast goes to the link whole: no path lies past it.
+    let path = match mode {
+        pmtu::WANT | pmtu::DO if !broadcast => learned_path_mtu(dst).unwrap_or(u16::MAX),
+        _ => u16::MAX,
+    };
+    let total = ipv4::IPV4_HEADER_MIN_SIZE + payload.len();
+    let send = pmtu::plan(mode, total, cfg.mtu, path);
+    if let pmtu::Send::TooBig(_) = send {
+        counters::count(Mib::IpFragFails);
         return Err(TxError::MsgSize);
     }
     if !cfg.up {
         return Err(TxError::NoRoute);
     }
-    let ip_packet = ipv4::Ipv4Packet::try_build(src, dst, protocol, ttl, payload)?;
     if broadcast {
-        let frame = prepare_ethernet_frame(
-            &ethernet::BROADCAST_MAC,
-            ethernet::ETHERTYPE_IPV4,
-            &ip_packet,
-            None,
-        )
-        .map_err(|_| TxError::NoBufs)?;
-        enqueue_local_packet(ip_packet, interface::Link::Ethernet)?;
+        // This host receives the datagram whole; the wire takes its packets.
+        let whole = ipv4::Ipv4Packet::try_build(src, dst, protocol, ttl, payload)?;
+        let packets = datagram_packets(src, dst, protocol, ttl, payload, send)?;
+        let mut frames = Vec::new();
+        frames.try_reserve_exact(packets.len()).map_err(|_| TxError::NoBufs)?;
+        for packet in &packets {
+            frames.push(
+                prepare_ethernet_frame(&ethernet::BROADCAST_MAC, ethernet::ETHERTYPE_IPV4, packet, None)
+                    .map_err(|_| TxError::NoBufs)?,
+            );
+        }
+        enqueue_local_packet(whole, interface::Link::Ethernet)?;
         // Loopback already accepted this datagram. A device refusal here
         // cannot be reported as send failure without inviting a duplicate.
-        if driver_transmit(&frame).is_ok() {
-            counters::count(Mib::IpOutTransmits);
+        for frame in &frames {
+            if driver_transmit(frame).is_ok() {
+                counters::count(Mib::IpOutTransmits);
+            }
         }
         return Ok(());
     }
     let next_hop = hop.ok_or(TxError::NoRoute)?.next_hop(dst);
+    let packets = datagram_packets(src, dst, protocol, ttl, payload, send)?;
     let mac = if let Some(mac) = arp::lookup(&next_hop) {
         mac
     } else {
         if get_mac_address().is_none() {
             return Err(TxError::NoRoute);
         }
-        arp_pending::enqueue_arp_pending_packet(next_hop, ip_packet)?;
-        // The queued packet is accepted even if this initial request encounters
-        // device backpressure. A later ARP response will flush it.
+        for packet in packets {
+            arp_pending::enqueue_arp_pending_packet(next_hop, packet)?;
+        }
+        // The queued packets are accepted even if this initial request
+        // encounters device backpressure. A later ARP response flushes them.
         let _ = arp::request(&next_hop);
         return Ok(());
     };
-    send_ethernet(&mac, ethernet::ETHERTYPE_IPV4, &ip_packet).map_err(|_| TxError::NoBufs)
+    for packet in &packets {
+        send_ethernet(&mac, ethernet::ETHERTYPE_IPV4, packet).map_err(|_| TxError::NoBufs)?;
+    }
+    Ok(())
 }
 
 /// Send an ICMP echo request (ping)

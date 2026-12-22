@@ -10,7 +10,7 @@ use crate::process::privilege::EUID;
 use crate::socket::addr::SockAddr;
 use crate::socket::icmp::{open, ping_groups, set_ping_groups};
 use crate::socket::object::{RecvMsg, Socket};
-use crate::socket::opts::{self, IPPROTO_IP, IP_RECVERR, IP_RECVTTL};
+use crate::socket::opts::{self, IPPROTO_IP, IP_MTU_DISCOVER, IP_RECVERR, IP_RECVTTL};
 
 const SOCK_DGRAM: u16 = 2;
 const SOCK_RAW: u16 = 3;
@@ -290,8 +290,10 @@ fn a_udp_socket_queues_every_error_under_ip_recverr() {
     }
 }
 
-/// No packet is fragmented, so a send over the interface's MTU is EMSGSIZE. What
-/// ip(7)'s SO_EE_ORIGIN_LOCAL then carries was observed on Linux.
+/// IP_PMTUDISC_PROBE does not fragment, so a send over the interface's MTU is
+/// EMSGSIZE, reported with that MTU whatever the path's estimate. What ip(7)'s
+/// SO_EE_ORIGIN_LOCAL then carries was observed on Linux. (The default, WANT,
+/// fragments such a send instead.)
 #[test]
 fn a_send_over_the_mtu_queues_an_error_of_this_hosts() {
     let _serial = serial();
@@ -302,6 +304,7 @@ fn a_send_over_the_mtu_queues_an_error_of_this_hosts() {
     // Its 1481 bytes are one more than fit, and UDP's header adds to them.
     let data = message(8, 0, 7, 1, &[0; 1473]);
     for (sk, port) in [(endpoint(), 33434), (open(SOCK_RAW).unwrap(), 0)] {
+        opts::setsockopt(&sk, IPPROTO_IP, IP_MTU_DISCOVER, &3i32.to_ne_bytes()).unwrap();
         let dest = || Some(SockAddr::Inet { addr: FAR, port: 33434 });
         assert_eq!(send(&sk, &data, dest()), Err(errno::EMSGSIZE));
         assert_eq!(recv(&sk, 9, MSG_ERRQUEUE).0, Err(errno::EAGAIN), "without the option");

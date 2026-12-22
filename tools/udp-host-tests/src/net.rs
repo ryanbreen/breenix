@@ -65,6 +65,14 @@ pub mod flow;
 pub mod icmp;
 #[path = "../../../kernel/src/net/ipv4.rs"]
 pub mod ipv4;
+#[path = "../../../kernel/src/net/pmtu.rs"]
+pub mod pmtu;
+/// The interface names the socket options read.
+pub mod control {
+    pub fn names() -> super::interface::Names {
+        super::interface::Names::DEFAULT
+    }
+}
 #[path = "../../../kernel/src/net/udp.rs"]
 pub mod udp;
 pub mod tcp {
@@ -91,16 +99,56 @@ std::thread_local! {
 }
 /// ICMP packets IP output accepted.
 pub static ICMP_OUTPUT: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+/// The kernel's IP output as PROBE: Don't Fragment, refused over the MTU.
 pub fn ip_output(src: [u8; 4], dst: [u8; 4], protocol: u8, ttl: u8, data: &[u8]) -> Result<(), TxError> {
+    ip_output_as(src, dst, protocol, ttl, data, pmtu::PROBE)
+}
+/// Path MTU estimates, as the kernel's `net/mod.rs` keeps them; the host's
+/// clock stands still.
+static PATH_MTU: std::sync::Mutex<pmtu::Table> = std::sync::Mutex::new(pmtu::Table::new());
+pub(crate) fn learn_path_mtu(dst: [u8; 4], quoted_len: u16, next_hop_mtu: u16) -> Option<u16> {
+    PATH_MTU.lock().unwrap().learn(dst, quoted_len, next_hop_mtu, 1)
+}
+pub(crate) fn learned_path_mtu(dst: [u8; 4]) -> Option<u16> {
+    PATH_MTU.lock().unwrap().get(dst, 1)
+}
+/// The kernel's `path_mtu`, for one interface table.
+pub fn path_mtu(dst: [u8; 4], mode: u8) -> u32 {
+    if is_local_addr(dst) {
+        return interface::LOOPBACK_MTU;
+    }
+    let link = u32::from(config().mtu);
+    match mode {
+        pmtu::WANT | pmtu::DO => learned_path_mtu(dst).map_or(link, |mtu| link.min(mtu.into())),
+        _ => link,
+    }
+}
+/// The kernel's output in `mode`: DONT and WANT fragment what is over the MTU
+/// (`fragment` and `pmtu` are checked in net-host-tests), DO and PROBE refuse it.
+pub fn ip_output_as(
+    src: [u8; 4],
+    dst: [u8; 4],
+    protocol: u8,
+    ttl: u8,
+    data: &[u8],
+    mode: u8,
+) -> Result<(), TxError> {
     if let Some(during) = DURING_OUTPUT.with(|hook| hook.borrow_mut().take()) {
         during();
     }
-    let packet = ipv4::Ipv4Packet::try_build(src, dst, protocol, ttl, data)?;
+    // Whole, as this host receives it: Don't Fragment but under DONT.
+    let flags = if mode == pmtu::DONT { 0 } else { 0x4000 };
+    let id = ipv4::Ipv4Packet::next_id();
+    let packet = ipv4::Ipv4Packet::try_build_as(src, dst, protocol, ttl, data, id, flags)?;
     if !is_local_addr(dst) && !is_broadcast_addr(dst) && config().route(dst).is_none() {
         return Err(TxError::NoRoute);
     }
-    let mtu = usize::from(config().mtu);
-    if !is_local_addr(dst) && data.len() > mtu - ipv4::IPV4_HEADER_MIN_SIZE {
+    let total = data.len() + ipv4::IPV4_HEADER_MIN_SIZE;
+    let refused = matches!(
+        pmtu::plan(mode, total, config().mtu, path_mtu(dst, mode).min(u32::from(u16::MAX)) as u16),
+        pmtu::Send::TooBig(_)
+    );
+    if !is_local_addr(dst) && refused {
         return Err(TxError::MsgSize);
     }
     if protocol == ipv4::PROTOCOL_ICMP {

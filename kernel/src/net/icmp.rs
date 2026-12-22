@@ -169,6 +169,10 @@ pub struct Quote<'a> {
     pub l4: &'a [u8],
     /// The length the payload had.
     l4_len: usize,
+    /// The quoted datagram's total length, header included.
+    pub total: u16,
+    /// Whether it carried Don't Fragment (RFC 791).
+    pub dont_fragment: bool,
 }
 
 impl<'a> Quote<'a> {
@@ -186,8 +190,8 @@ impl<'a> Quote<'a> {
             return None;
         }
         let total = usize::from(u16::from_be_bytes([data[2], data[3]]));
-        let fragment = u16::from_be_bytes([data[6], data[7]]) & 0x1fff;
-        if total < header_len + ICMP_QUOTED || fragment != 0 {
+        let flags_offset = u16::from_be_bytes([data[6], data[7]]);
+        if total < header_len + ICMP_QUOTED || flags_offset & 0x1fff != 0 {
             return None;
         }
         Some(Self {
@@ -197,6 +201,8 @@ impl<'a> Quote<'a> {
             protocol: data[9],
             l4: &data[header_len..total.min(data.len())],
             l4_len: total - header_len,
+            total: total as u16,
+            dont_fragment: flags_offset & 0x4000 != 0,
         })
     }
 
@@ -311,11 +317,20 @@ pub fn send(src: [u8; 4], dst: [u8; 4], ttl: u8, message: &[u8]) -> Result<(), T
     super::ip_output(src, dst, PROTOCOL_ICMP, ttl, message)
 }
 
+/// `send` for a socket whose IP_MTU_DISCOVER is `mode`.
+pub fn send_as(src: [u8; 4], dst: [u8; 4], ttl: u8, message: &[u8], mode: u8) -> Result<(), TxError> {
+    counters::icmp_sent(message[0]);
+    super::ip_output_as(src, dst, PROTOCOL_ICMP, ttl, message, mode)
+}
+
 /// Handle an incoming ICMP packet. `Retry`, before it acts on the packet,
 /// when a socket registry it needs was held on another CPU.
 pub fn handle_icmp(ip: &Ipv4Packet, icmp: &IcmpPacket) -> Handled {
     let intact = ipv4::internet_checksum(ip.payload) == 0;
-    let quote = Quote::of(icmp).filter(|_| intact);
+    let mut quote = Quote::of(icmp).filter(|_| intact);
+    if let Some(quote) = quote.as_mut() {
+        learn_path_mtu(quote);
+    }
     let ident = match &quote {
         Some(quote) => quote.echo_ident(),
         None => (icmp.icmp_type == ICMP_ECHO_REPLY).then_some(icmp.identifier),
@@ -343,6 +358,30 @@ pub fn handle_icmp(ip: &Ipv4Packet, icmp: &IcmpPacket) -> Handled {
         counters::count(Mib::IcmpInCsumErrors);
     }
     Handled::Done
+}
+
+/// Learn the path MTU from a Datagram Too Big report (RFC 1191) quoting a
+/// UDP or ICMP datagram this host sent with Don't Fragment: only such a
+/// datagram could draw one. The report sockets are told of carries the new
+/// estimate (IP_MTU_DISCOVER(2const) queues a new error for each incoming
+/// MTU update). TCP's own reports go to its connection.
+fn learn_path_mtu(quote: &mut Quote) {
+    let too_big = (quote.cause.kind, quote.cause.code) == (ICMP_DEST_UNREACHABLE, 4);
+    if !too_big
+        || !quote.dont_fragment
+        || quote.protocol == ipv4::PROTOCOL_TCP
+        || !super::is_local_addr(quote.src)
+    {
+        return;
+    }
+    let next_hop = u16::try_from(quote.cause.mtu).unwrap_or(0);
+    let learned = super::learn_path_mtu(quote.dst, quote.total, next_hop)
+        // An older router's report names no MTU; a report offered again
+        // after `Handled::Retry` finds the estimate its first pass learned.
+        .or_else(|| if next_hop == 0 { super::learned_path_mtu(quote.dst) } else { None });
+    if let Some(mtu) = learned {
+        quote.cause.mtu = mtu.into();
+    }
 }
 
 /// The kernel's own part in an echo: the reply to a request, and the notice of
