@@ -21,9 +21,6 @@ mod node;
 use layout::Layout;
 #[path = "../../../userspace/programs/src/guskit/paint.rs"]
 mod paint;
-#[allow(dead_code)] // Modal interaction itself is outside the pixel/submission checks.
-#[path = "../../../userspace/programs/src/guskit/session_dialog.rs"]
-mod session_dialog;
 
 thread_local! {
     static PRIMITIVES: Cell<usize> = const { Cell::new(0) };
@@ -182,16 +179,6 @@ struct Picker;
 impl Picker {
     fn draw(&self, _: &mut Surface, _: &Theme) {}
 }
-struct TextField;
-impl TextField {
-    fn draw(&self, _: &mut Surface, _: &Theme) {}
-}
-struct SessionDialog {
-    mode: session_dialog::Mode,
-    model: session_dialog::Dialog,
-    address: TextField,
-    name: TextField,
-}
 
 const LABELS: [&[u8]; 7] = [b"Pen", b"Brush", b"Line", b"Rectangle", b"Ellipse", b"Fill", b"Eraser"];
 const WIDTH: usize = 800;
@@ -221,9 +208,7 @@ struct App {
     controls: Option<(ControlsKey, Surface)>,
     canvas_surface: Option<(Canvas, Surface)>,
     picker: Option<Picker>,
-    session_dialog: Option<SessionDialog>,
     message: String,
-    confirm: bool,
     color_open: bool,
     file: Option<std::path::PathBuf>,
 }
@@ -249,9 +234,7 @@ impl App {
             controls: None,
             canvas_surface: None,
             picker: None,
-            session_dialog: None,
             message: String::new(),
-            confirm: false,
             color_open: false,
             file: None,
         }
@@ -263,6 +246,8 @@ impl App {
     fn status(&self) -> &str {
         &self.message
     }
+    /// The open dialog draws itself through the toolkit, outside these pixel checks.
+    fn draw_modal(&self, _: &mut Surface, _: &Theme) {}
 }
 
 fn window() -> Surface {
