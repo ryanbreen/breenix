@@ -1,0 +1,21 @@
+[package]
+name = "gallery-render"
+version = "0.1.0"
+edition = "2021"
+description = "Draws every Widget Gallery page on the CPU reference raster, for builders to compare against"
+publish = false
+
+[workspace]
+
+[dependencies]
+libgfx-ref = { path = "../../../libs/libgfx-ref" }
+libfont = { path = "../../../libs/libfont" }
+libimg = { path = "../../../libs/libimg" }
+libimg-encode = { path = "../../../libs/libimg-encode" }
+serde_json = "=1.0.154"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("breenix"))'] }
+
+[profile.dev]
+opt-level = 2
