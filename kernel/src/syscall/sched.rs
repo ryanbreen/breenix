@@ -146,7 +146,7 @@ fn apply(
             }
             if let Some(nice) = nice {
                 process.nice = nice;
-                process.signals.thread.usage.niced.store(nice > 0, core::sync::atomic::Ordering::Relaxed);
+                process.signals.thread.usage.set_nice(nice);
             }
         }
     }
@@ -342,10 +342,13 @@ pub fn sys_sched_getattr(pid: u64, attr: u64, size: u64, flags: u64) -> SyscallR
         }
         let len = sched_attr::get_size(size as u32).map_err(|e| e as u64)?;
         let (tid, _, _) = target(pid)?;
-        let sched = crate::task::scheduler::sched_policy(tid).ok_or(ESRCH as u64)?;
-        let nice = {
+        // Policy and nice value from one setattr's result, not two.
+        let (sched, nice) = {
+            let _serial = POLICY_CHANGE.lock();
+            let sched = crate::task::scheduler::sched_policy(tid).ok_or(ESRCH as u64)?;
             let guard = crate::process::manager();
-            guard.as_ref().and_then(|m| m.find_process_by_thread(tid)).map(|(_, p)| p.nice).ok_or(ESRCH as u64)?
+            let nice = guard.as_ref().and_then(|m| m.find_process_by_thread(tid)).map(|(_, p)| p.nice).ok_or(ESRCH as u64)?;
+            (sched, nice)
         };
         let bytes = sched_attr::report(sched.policy, sched.priority, sched.reset_on_fork, nice).to_bytes();
         write_user_bytes(attr, bytes.as_ptr(), len)?;

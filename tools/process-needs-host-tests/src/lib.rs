@@ -1,7 +1,7 @@
 //! Host tests for the process interfaces of ruling DEV-618 lane (a): the
 //! pidfd rules (K47), the acct(5) record (K55), and oom_score_adj (K44);
 //! and of kernel wave 2 lane 1 (DEV-640(3)(h)): the execution domain (K49)
-//! and sched_attr (K53).
+//! and sched_attr with the nice quantum (K53).
 #![cfg(test)]
 
 #[path = "../../../kernel/src/syscall/errno.rs"]
@@ -24,6 +24,8 @@ mod oom_score_adj;
 mod persona;
 #[path = "../../../kernel/src/syscall/sched_attr.rs"]
 mod sched_attr;
+#[path = "../../../kernel/src/task/nice_quantum.rs"]
+mod nice_quantum;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -466,4 +468,40 @@ fn k53_sched_getattr_reports_the_thread() {
         SchedAttr { size: 56, policy: 2, flags: 1, nice: -4, priority: 30, util_max: 1024, ..SchedAttr::default() }
     );
     assert_eq!(report(0, 0, false, 0).flags, 0);
+}
+
+/// The nice quantum (`task::nice_quantum`) as the timer and a round-robin run
+/// queue apply it: two CPU-bound threads that each run a whole quantum in turn
+/// on one CPU. Nice 0 keeps the timer's 10-tick quantum; each step of nice is
+/// sched(7)'s factor of 1.25 within rounding; nice 19 gets one tick in eleven,
+/// where equal turns gave it half; and the bounds hold at both ends.
+#[test]
+fn k53_nice_divides_a_shared_cpu() {
+    use nice_quantum::{ticks, BASE_TICKS, MAX_TICKS};
+    assert_eq!(ticks(0), BASE_TICKS);
+    assert_eq!(BASE_TICKS, 10);
+    let all: Vec<u32> = (-20..=19).map(ticks).collect();
+    assert!(all.windows(2).all(|w| w[0] >= w[1]), "{all:?}");
+    assert_eq!((ticks(-20), ticks(-11), ticks(-10)), (MAX_TICKS, MAX_TICKS, 93));
+    assert_eq!((ticks(1), ticks(5), ticks(9), ticks(19)), (8, 3, 1, 1));
+    assert_eq!((ticks(-128), ticks(127)), (MAX_TICKS, 1));
+    // Where rounding is small, neighbours differ by 1.25 within 5%.
+    for nice in -10..=0 {
+        let ratio = f64::from(ticks(nice)) / f64::from(ticks(nice + 1));
+        assert!((ratio / 1.25 - 1.0).abs() < 0.05, "nice {nice}: {ratio}");
+    }
+    // Round robin: each runs its quantum, then the other does.
+    let share = |a: i8, b: i8, total: u32| {
+        let (mut ran, mut used, mut turn) = ([0u32; 2], 0, 0);
+        while used < total {
+            let q = ticks(if turn == 0 { a } else { b }).min(total - used);
+            ran[turn] += q;
+            used += q;
+            turn ^= 1;
+        }
+        ran
+    };
+    assert_eq!(share(0, 0, 1100), [550, 550]);
+    assert_eq!(share(0, 19, 1100), [1000, 100]);
+    assert_eq!(share(-20, 0, 1100), [1000, 100]);
 }

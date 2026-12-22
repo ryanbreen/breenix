@@ -1287,11 +1287,28 @@ impl Thread {
             Mode::Idle
         } else if !user || self.cpu_account.is_none() {
             Mode::System
-        } else if self.signals.usage.niced.load(Ordering::Relaxed) {
+        } else if self.signals.usage.niced() {
             Mode::Nice
         } else {
             Mode::User
         });
+    }
+
+    /// The quantum, in timer ticks, a CPU gives this thread when it
+    /// dispatches it: set by the nice value for SCHED_OTHER and SCHED_BATCH
+    /// (`nice_quantum`). SCHED_FIFO, SCHED_RR, SCHED_IDLE, kernel threads, and
+    /// a thread running on a boosted rank get nice 0's.
+    ///
+    /// Read by the dispatching CPU from its current thread. A policy change
+    /// made by another CPU meanwhile takes effect from the next dispatch.
+    #[inline]
+    pub fn quantum_ticks(&self) -> u32 {
+        let sched = self.sched;
+        if matches!(sched.policy, SchedPolicy::OTHER | SchedPolicy::BATCH) && !sched.is_boosted() {
+            super::nice_quantum::ticks(self.signals.usage.nice())
+        } else {
+            super::nice_quantum::BASE_TICKS
+        }
     }
 
     /// Claim this thread for an immediate kill. Refused while the thread is

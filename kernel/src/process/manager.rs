@@ -1357,12 +1357,7 @@ impl ProcessManager {
                 process.persona = inherit.persona;
                 process.login_tag = inherit.login_tag;
                 process.ioprio = inherit.ioprio;
-                process
-                    .signals
-                    .thread
-                    .usage
-                    .niced
-                    .store(process.nice > 0, core::sync::atomic::Ordering::Relaxed);
+                process.signals.thread.usage.set_nice(process.nice);
                 process
                     .fd_table
                     .set_limit(process.limits.get(crate::process::limits::NOFILE).soft);

@@ -700,7 +700,7 @@ impl Process {
     pub fn set_main_thread(&mut self, mut thread: Thread) {
         thread.resource_limits = Some(self.limits.clone());
         thread.cpu_account = Some(self.cpu.clone());
-        self.signals.thread.usage.niced.store(self.nice > 0,core::sync::atomic::Ordering::Relaxed);
+        self.signals.thread.usage.set_nice(self.nice);
         thread.signals = self.signals.thread.clone();
         thread.signal_timers = Some(self.itimers.clone());
         // Before the thread first runs (E2.8): only its own exec replaces it.
@@ -715,7 +715,7 @@ impl Process {
     pub fn attach_main_thread_unpublished(&mut self, mut thread: Thread) {
         thread.resource_limits = Some(self.limits.clone());
         thread.cpu_account = Some(self.cpu.clone());
-        self.signals.thread.usage.niced.store(self.nice > 0,core::sync::atomic::Ordering::Relaxed);
+        self.signals.thread.usage.set_nice(self.nice);
         thread.signals = self.signals.thread.clone();
         thread.signal_timers = Some(self.itimers.clone());
         // Before the thread first runs (E2.8): only its own exec replaces it.

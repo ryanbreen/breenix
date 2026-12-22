@@ -1264,7 +1264,10 @@ pub fn lockup_threshold_ticks() -> u64 {
     LOCKUP_THRESHOLD_TICKS
 }
 
-/// Reset the quantum counter for the current CPU (called when switching threads)
+/// Reset the quantum counter for the current CPU (called when switching
+/// threads, once the per-CPU current-thread pointer names the thread
+/// dispatched): that thread's quantum (`Thread::quantum_ticks`), or
+/// `TIME_QUANTUM` when the pointer is null.
 pub fn reset_quantum() {
     #[cfg(feature = "boot_tests")]
     RESET_QUANTUM_CALL_COUNT.fetch_add(1, Ordering::SeqCst);
@@ -1274,7 +1277,12 @@ pub fn reset_quantum() {
     } else {
         0
     };
-    CURRENT_QUANTUM[idx].store(TIME_QUANTUM, Ordering::Relaxed);
+    let thread = crate::arch_impl::aarch64::percpu::Aarch64PerCpu::current_thread_ptr()
+        as *const crate::task::thread::Thread;
+    // SAFETY: a non-null current-thread pointer names the thread this CPU
+    // runs, which stays allocated while it is current.
+    let quantum = unsafe { thread.as_ref() }.map_or(TIME_QUANTUM, |thread| thread.quantum_ticks());
+    CURRENT_QUANTUM[idx].store(quantum, Ordering::Relaxed);
 }
 
 /// Whether a timer programmed as `ctl`/`cval` already holds this CPU's next
