@@ -14,5 +14,8 @@ bu-screen = { path = "../crates/bu-screen" }
 bu-sys = { path = "../crates/bu-sys" }
 bu-time = { path = "../crates/bu-time" }
 
+[dev-dependencies]
+bu-case = { path = "../crates/bu-case" }
+
 [lints]
 workspace = true
