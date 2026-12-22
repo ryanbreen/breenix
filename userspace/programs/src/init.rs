@@ -390,16 +390,16 @@ fn run_desktop_mode() -> ! {
         reconcile_machine_state();
         let _ = run_boot_script();
     }
+    // The desktop is bdm's: the login screen until someone logs in, then that account's
+    // session. init starts no client of its own, since a window of root's would show on
+    // the login screen.
     let mut supervisor = init_services::Supervisor::load(init_services::Scope::Desktop, system);
     supervisor.tick();
     if system {
-        // Desktop clients belong here, outside the checks shared with service-only startup.
-        #[cfg(target_arch = "aarch64")]
-        start_bounce();
         finish_boot_checks();
     }
-    let terminal = desktop_gpu_ready() && spawn(b"/usr/bin/bterm\0").is_ok();
-    if supervisor.running("bwm") && terminal {
+    let presented = desktop_gpu_ready();
+    if supervisor.running("bdm") && presented {
         print!("[init] desktop services started\n");
     } else {
         print!("[init] desktop services incomplete\n");

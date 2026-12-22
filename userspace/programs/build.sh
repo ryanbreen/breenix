@@ -1125,6 +1125,7 @@ STD_BINARIES=(
     "bprefs"
     "bprefs-helper"
     "bdm"
+    "bgreet"
     "bsession"
     "bssh"
 )

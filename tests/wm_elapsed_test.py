@@ -15,7 +15,7 @@ class ElapsedReporting(unittest.TestCase):
         for token, text, signatures in [
             ('REPORT', desktop, ['pub fn elapsed(']),
             ('UNTIL', desktop, ['pub fn until(', 'pub fn until_from(']),
-            ('SUPERVISOR', cases, ['pub fn supervisor_restarts(']),
+            ('SUPERVISOR', cases, ['pub fn supervisor_restarts(', 'fn desktop_bwm(']),
             ('FOCUS', desktop, ['pub fn focus(']),
             ('AWAIT', desktop, ['pub fn await_event(']),
             ('STOP', desktop, ['pub fn stop(']),

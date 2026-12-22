@@ -1,7 +1,7 @@
 """logs/table checks the services init supervises this boot from the table.
 
-Console-mode init (Scope::All in userspace/programs/src/init_services.rs) leaves bwm out,
-so a console boot has no bwm.log written for it. A synthetic guest gives the case its table,
+Console-mode init (Scope::All in userspace/programs/src/init_services.rs) leaves the desktop's
+bdm out, so a console boot has no bdm.log written for it. A synthetic guest gives the case its table,
 its published service state and its logs. No QEMU is launched.
 """
 from pathlib import Path
@@ -73,21 +73,22 @@ def logs_case(guest):
 
 
 class LogsTableTest(unittest.TestCase):
-    def test_table_includes_bwm(self):
-        self.assertIn('bwm', NAMES)
+    def test_table_includes_bdm(self):
+        self.assertIn('bdm', NAMES)
+        self.assertNotIn('bwm', NAMES)
 
     def test_console_boot_checks_the_supervised_services(self):
-        guest = Guest(n for n in NAMES if n != 'bwm')
+        guest = Guest(n for n in NAMES if n != 'bdm')
         logs_case(guest).case_table()
 
     def test_a_missing_daemon_still_fails(self):
-        guest = Guest(n for n in NAMES if n not in ('bwm', 'ntp'))
+        guest = Guest(n for n in NAMES if n not in ('bdm', 'ntp'))
         with self.assertRaisesRegex(ValueError, 'ntp'):
             logs_case(guest).case_table()
 
-    def test_a_supervised_bwm_is_checked(self):
+    def test_a_supervised_bdm_is_checked(self):
         guest = Guest(NAMES)
-        guest.headers['bwm'] = 'boot-earlier'
+        guest.headers['bdm'] = 'boot-earlier'
         with self.assertRaises(ValueError):
             logs_case(guest).case_table()
 

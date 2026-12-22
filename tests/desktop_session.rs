@@ -11,6 +11,22 @@ mod test_login;
 mod autostart;
 #[path = "../userspace/programs/src/bwm/viewer.rs"]
 mod viewer;
+#[path = "../userspace/programs/src/bgreet/protocol.rs"]
+mod protocol;
+#[path = "../userspace/programs/src/bgreet/bdm_side.rs"]
+mod bdm_side;
+#[path = "../userspace/programs/src/bgreet/greeter_side.rs"]
+mod greeter_side;
+#[path = "../userspace/programs/src/bdm/accounts.rs"]
+mod accounts;
+#[path = "../userspace/programs/src/bgreet/model.rs"]
+mod model;
+#[path = "../userspace/programs/src/secret_field.rs"]
+mod secret_field;
+/// The secret buffer's size, as bgreet gives it to the shared secret field.
+mod wire {
+    pub use crate::protocol::MAX_SECRET;
+}
 
 use test_login::{decide, Facts};
 
@@ -136,4 +152,234 @@ fn bwm_uses_only_its_own_runtime_directory() {
     assert!(matches!(runtime_plan(2004, Found::Directory { owner: 0 }), Plan::Refuse(_)));
     assert!(matches!(runtime_plan(0, Found::Directory { owner: 2004 }), Plan::Refuse(_)));
     assert!(matches!(runtime_plan(0, Found::Other), Plan::Refuse(_)));
+}
+
+// ---- The login screen (M4): the greeter's frames, bdm's rules, and bgreet's model ----
+
+use bdm_side::{encode_reply, parse_request, MAX_REQUEST};
+use greeter_side::{encode_request, parse_reply, MAX_REPLY};
+use protocol::{frame_at, Listed, Mode, Refusal, Reply, Request};
+
+fn body(frame: &[u8]) -> &[u8] {
+    let (range, end) = frame_at(frame, MAX_REPLY).unwrap().unwrap();
+    assert_eq!(end, frame.len());
+    &frame[range]
+}
+
+#[test]
+fn greeter_frames_carry_secrets_whole_and_bytes_as_they_are() {
+    let secret = b"p\xffss w\0rd";
+    let frame = encode_request(&Request::Login { name: b"ud", secret });
+    assert_eq!(parse_request(body(&frame)), Ok(Request::Login { name: b"ud", secret }));
+    let long = vec![b'x'; protocol::MAX_SECRET];
+    let frame = encode_request(&Request::Setup { secret: &long });
+    assert!(frame.len() <= 2 + MAX_REQUEST);
+    assert_eq!(parse_request(body(&frame)), Ok(Request::Setup { secret: &long }));
+    let frame = encode_request(&Request::Renew { secret: b"new one!" });
+    assert_eq!(parse_request(body(&frame)), Ok(Request::Renew { secret: b"new one!" }));
+    assert_eq!(parse_request(body(&encode_request(&Request::Cancel))), Ok(Request::Cancel));
+}
+
+#[test]
+fn bdm_refuses_greeter_frames_that_are_long_short_trailing_or_unknown() {
+    let over = vec![b'x'; protocol::MAX_SECRET + 1];
+    assert!(parse_request(body(&encode_request(&Request::Setup { secret: &over }))).is_err());
+    let name = [b'n'; protocol::MAX_NAME + 1];
+    assert!(parse_request(body(&encode_request(&Request::Login { name: &name, secret: b"pw" }))).is_err());
+    assert!(parse_request(&[1, 2, 0, b'u']).is_err(), "a name field cut short");
+    assert!(parse_request(&[2, 1, 0, b'p', b'!']).is_err(), "a byte after the last field");
+    assert!(parse_request(&[9]).is_err());
+    assert!(parse_request(&[]).is_err());
+    // A frame longer than the reader allows is refused before its body arrives.
+    let length = (MAX_REQUEST as u16 + 1).to_le_bytes();
+    assert!(frame_at(&length, MAX_REQUEST).is_err());
+    assert!(frame_at(&[0, 0], MAX_REQUEST).is_err());
+    assert_eq!(frame_at(&[3, 0, 2, 1], MAX_REQUEST), Ok(None), "a frame still arriving");
+}
+
+#[test]
+fn the_first_frame_lists_accounts_and_the_mode() {
+    let accounts = vec![
+        Listed { login: "owner".into(), full_name: "Ow\u{e9}n".into(), uid: 1000 },
+        Listed { login: "ud".into(), full_name: "ud".into(), uid: 2004 },
+    ];
+    for mode in [Mode::Login, Mode::Setup, Mode::Locked] {
+        let hello = Reply::Hello { mode, box_login: "owner".into(), box_name: "Ow\u{e9}n".into(), accounts: accounts.clone() };
+        assert_eq!(parse_reply(body(&encode_reply(&hello))), Ok(hello));
+    }
+    for reply in [Reply::Accepted, Reply::Change, Reply::Refused(Refusal::Incorrect), Reply::Refused(Refusal::Length),
+                  Reply::Refused(Refusal::NotSet), Reply::Refused(Refusal::Same)] {
+        assert_eq!(parse_reply(body(&encode_reply(&reply))), Ok(reply));
+    }
+    // A full name past the limit is cut at a character boundary, not mid-character.
+    let long = "\u{e9}".repeat(protocol::MAX_FULL_NAME);
+    let hello = Reply::Hello { mode: Mode::Login, box_login: String::new(), box_name: String::new(),
+        accounts: vec![Listed { login: "a".into(), full_name: long, uid: 1001 }] };
+    let Ok(Reply::Hello { accounts, .. }) = parse_reply(body(&encode_reply(&hello))) else { panic!("no hello") };
+    assert_eq!(accounts[0].full_name, "\u{e9}".repeat(protocol::MAX_FULL_NAME / 2));
+}
+
+#[test]
+fn the_login_screen_lists_people_with_login_shells_only() {
+    let passwd = b"root:x:0:0:root:/root:/bin/bsh\n\
+greeter:x:101:101:Login screen:/nonexistent:/bin/nologin\n\
+owner:x:1000:1000:Box Owner,Room 1,,:/home/owner:/bin/bsh\n\
+svc:x:1001:1001::/var/svc:/bin/nologin\n\
+ua:x:2001:2001::/etc/breenix/test-users/ua:/bin/bsh\n\
+twice:x:2002:2002::/h:/bin/bsh\n\
+twice:x:2003:2003::/h:/bin/bsh\n\
+-dash:x:2005:2005::/h:/bin/bsh\n\
+bad\xc3\xa9:x:2006:2006::/h:/bin/bsh\n\
+latin:x:2010:2010:Ren\xe9 L:/h:/bin/\xffsh\n\
+latin1:x:2011:2011:Ren\xe9 L:/h:/bin/sh\n\
+lead:x:02007:2007::/h:/bin/bsh\n\
+short:x:2008:2008::/h\n\
+nobody:x:65534:65534:nobody:/nonexistent:/bin/bsh\n\
+ctl:x:2009:2009:A\x07B:/h:/bin/sh\n";
+    let shells = vec![b"/bin/sh".to_vec(), b"/bin/bsh".to_vec(), b"/bin/\xffsh".to_vec()];
+    let listed = accounts::listed(passwd, &shells);
+    let shown: Vec<(&str, &str, u32)> = listed.iter().map(|a| (a.login.as_str(), a.full_name.as_str(), a.uid)).collect();
+    // A comment that is not UTF-8 shows the login name; a shell that is not UTF-8 still matches
+    // its line in /etc/shells byte for byte.
+    assert_eq!(shown, [("owner", "Box Owner", 1000), ("ua", "ua", 2001), ("latin", "latin", 2010),
+        ("latin1", "latin1", 2011), ("ctl", "AB", 2009)]);
+}
+
+#[test]
+fn only_an_empty_field_or_the_install_lock_brings_the_first_boot_form() {
+    assert_eq!(accounts::mode(Some(b"!")), Mode::Setup);
+    assert_eq!(accounts::mode(Some(b"")), Mode::Setup);
+    assert_eq!(accounts::mode(Some(b"!$6$rounds=500000$salt$hash")), Mode::Locked);
+    assert_eq!(accounts::mode(Some(b"!!")), Mode::Locked);
+    assert_eq!(accounts::mode(Some(b"*")), Mode::Login);
+    assert_eq!(accounts::mode(Some(b"$6$rounds=500000$salt$hash")), Mode::Login);
+    assert_eq!(accounts::mode(None), Mode::Login);
+}
+
+#[test]
+fn a_new_password_has_eight_characters_and_no_nul() {
+    assert!(accounts::acceptable(b"eight ch"));
+    assert!(!accounts::acceptable(b"seven c"));
+    // Characters, not bytes: seven two-byte characters are too few.
+    assert!(!accounts::acceptable("\u{e9}".repeat(7).as_bytes()));
+    assert!(accounts::acceptable("\u{e9}".repeat(8).as_bytes()));
+    assert!(accounts::acceptable(b"\xff\xfe\xfd\xfc\xfb\xfa\xf9\xf8"));
+    assert!(!accounts::acceptable(b"eight\0ch"));
+    assert!(accounts::acceptable(&[b'x'; protocol::MAX_SECRET]));
+    assert!(!accounts::acceptable(&[b'x'; protocol::MAX_SECRET + 1]));
+}
+
+#[test]
+fn greeter_output_cannot_read_as_bdms() {
+    assert_eq!(accounts::relayed(b"[bwm] first frame read back: ok"), b"[bwm] first frame read back: ok");
+    assert_eq!(accounts::relayed(b"VALUE bwm-check-us 12"), b"VALUE bwm-check-us 12");
+    assert_eq!(accounts::relayed(b"[bdm] session owner leader 9"), b"[greeter] [bdm] session owner leader 9");
+    assert_eq!(accounts::relayed(b"[init] desktop services started"), b"[greeter] [init] desktop services started");
+    assert_eq!(accounts::relayed(&[b'x'; 2000]).len(), "[greeter] ".len() + 1024);
+}
+
+fn hello(mode: Mode) -> Reply {
+    Reply::Hello { mode, box_login: "owner".into(), box_name: "Owen".into(), accounts: vec![
+        Listed { login: "owner".into(), full_name: "Owen".into(), uid: 1000 },
+        Listed { login: "ud".into(), full_name: "ud".into(), uid: 2004 },
+    ] }
+}
+
+fn sent(frame: &[u8]) -> Request<'_> {
+    let (range, _) = frame_at(frame, MAX_REQUEST).unwrap().unwrap();
+    parse_request(&frame[range]).unwrap()
+}
+
+#[test]
+fn first_boot_refuses_a_mismatch_and_a_short_password_then_sends_one_copy() {
+    use model::{Focus, Key, Model, Screen};
+    let mut m = Model::new(hello(Mode::Setup)).unwrap();
+    assert_eq!((m.screen, m.focus), (Screen::Setup, Focus::New));
+    m.text("password one");
+    m.key(Key::Tab);
+    m.text("password two");
+    assert!(m.key(Key::Enter).is_none());
+    assert_eq!(m.message, Some(model::MISMATCH));
+    assert_eq!((m.new.bytes().len(), m.confirm.bytes().len(), m.focus), (0, 0, Focus::New));
+    m.text("seven c");
+    m.focus_on(Focus::Confirm);
+    m.text("seven c");
+    assert!(m.submit().is_none());
+    assert_eq!(m.message, Some(model::TOO_SHORT));
+    assert_eq!((m.new.bytes().len(), m.confirm.bytes().len()), (0, 0));
+    // The account list is not reachable from the first-boot form.
+    m.focus_on(Focus::Accounts);
+    assert_eq!(m.focus, Focus::New);
+    m.text("\u{e9}ight chars");
+    m.key(Key::Tab);
+    m.text("\u{e9}ight chars");
+    let frame = m.key(Key::Enter).expect("a setup frame");
+    assert_eq!(sent(&frame), Request::Setup { secret: "\u{e9}ight chars".as_bytes() });
+    assert!(m.pending && m.message.is_none());
+    assert_eq!((m.new.bytes().len(), m.confirm.bytes().len()), (0, 0));
+    m.text("ignored while bdm answers");
+    assert_eq!(m.new.bytes().len(), 0);
+    m.reply(Reply::Accepted);
+    assert!(m.accepted && !m.pending);
+}
+
+#[test]
+fn login_sends_the_chosen_account_and_shows_one_message_for_a_refusal() {
+    use model::{Focus, Key, Model, Screen};
+    let mut m = Model::new(hello(Mode::Login)).unwrap();
+    assert_eq!((m.screen, m.focus, m.selected), (Screen::Login, Focus::Password, 0));
+    m.text("typed for owner");
+    m.key(Key::Down);
+    assert_eq!((m.selected, m.password.bytes().len()), (1, 0), "choosing another account wipes the password");
+    m.key(Key::Down);
+    assert_eq!(m.selected, 1);
+    m.text("ud's secret");
+    let frame = m.key(Key::Enter).expect("a login frame");
+    assert_eq!(sent(&frame), Request::Login { name: b"ud", secret: b"ud's secret" });
+    assert_eq!(m.password.bytes().len(), 0);
+    assert!(m.key(Key::Enter).is_none(), "nothing more is sent while bdm answers");
+    m.reply(Reply::Refused(Refusal::Incorrect));
+    assert_eq!((m.message, m.focus, m.pending), (Some(model::INCORRECT), Focus::Password, false));
+    // An empty password makes no frame.
+    assert!(m.key(Key::Enter).is_none());
+    // An aged-out password asks for a new one; Escape leaves that form.
+    m.text("old secret");
+    m.key(Key::Enter).expect("a login frame");
+    m.reply(Reply::Change);
+    assert_eq!((m.screen, m.focus), (Screen::Renew, Focus::New));
+    m.text("new secret");
+    m.key(Key::Tab);
+    m.text("new secret");
+    let frame = m.key(Key::Enter).expect("a renew frame");
+    assert_eq!(sent(&frame), Request::Renew { secret: b"new secret" });
+    m.reply(Reply::Refused(Refusal::Same));
+    assert_eq!(m.message, Some(model::SAME));
+    let frame = m.key(Key::Escape).expect("a cancel frame");
+    assert_eq!(sent(&frame), Request::Cancel);
+    assert_eq!((m.screen, m.focus), (Screen::Login, Focus::Password));
+}
+
+#[test]
+fn a_locked_box_account_shows_a_notice_and_no_form() {
+    let m = model::Model::new(hello(Mode::Locked)).unwrap();
+    assert_eq!(m.screen, model::Screen::Login);
+    assert_eq!(m.notice.as_deref(), Some("The account owner is locked"));
+    assert!(model::Model::new(Reply::Accepted).is_none());
+}
+
+#[test]
+fn the_first_boot_form_names_the_box_account_and_edits_whole_characters() {
+    use model::{Focus, Key, Model};
+    let mut m = Model::new(hello(Mode::Setup)).unwrap();
+    assert_eq!((m.box_login.as_str(), m.box_name.as_str()), ("owner", "Owen"));
+    assert_eq!(m.accounts.iter().find(|a| a.uid == accounts::BOX_UID).map(|a| a.login.as_str()), Some("owner"));
+    m.key(Key::BackTab);
+    assert_eq!(m.focus, Focus::Submit);
+    m.key(Key::BackTab);
+    assert_eq!((m.focus, m.focus.key()), (Focus::Confirm, "confirm"));
+    m.text("ab\u{e9}");
+    m.key(Key::Backspace);
+    assert_eq!(m.confirm.bytes(), b"ab", "Backspace removes the whole two-byte character");
+    m.wipe();
+    assert_eq!((m.password.bytes().len(), m.new.bytes().len(), m.confirm.bytes().len()), (0, 0, 0));
 }

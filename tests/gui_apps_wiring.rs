@@ -199,15 +199,6 @@ fn guskit_reloads_and_draws_with_the_display_font() {
 }
 
 #[test]
-fn init_desktop_case_uses_the_real_init_session() {
-    let source = include_str!("../userspace/programs/src/guiapps_suite/desktop.rs");
-    let case = source.split("pub fn init_desktop()").nth(1).expect("init desktop case")
-        .split("pub fn ").next().unwrap();
-    assert!(case.contains("App::init_desktop(\"Terminal\")"));
-    assert!(!case.contains("App::launch("));
-}
-
-#[test]
 fn collaboration_session_dialog_is_registered() {
     let manifest = include_str!("../docs/suites/gui-apps.json");
     let category = manifest.split("\"id\": \"guskit-collab\"").nth(1).expect("collaboration category")

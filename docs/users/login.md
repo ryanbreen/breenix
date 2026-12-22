@@ -147,13 +147,63 @@ A bwm that does not run as root composes, lists, and focuses only root's windows
 existing `/run/bwm` only when the directory is its own. A bterm whose `SHELL` is an absolute path starts that
 shell as a login shell (`-` before its name). bdm's SIGTERM ends a running session the same way and then bdm.
 
-The login screen is the next milestone, so until then bdm starts a session only through the test switch
-`/run/breenix/test-login`. bdm honours it only in a suite boot (the kernel's test-control latch), when it is a
-regular file owned by root:root with mode 0600 or stricter and one link, and when the one account name it holds
-has a `passwd` record in `/etc/breenix/test-fixtures`. Otherwise bdm prints the reason
-(`[bdm] test-login ignored: ...`) and leaves the seat with `greeter`. init still starts root's desktop itself, so
-no shipped image runs bdm yet. The window-manager suite's `session` category tests the switch, the login, the
-logout, and the window filter as the fixture account `ud`.
+### The login screen
+
+init desktop starts bdm as the desktop's one service (`[bdm]` in the service table, give-up 5 failures in 10
+seconds); init itself starts no client. While no session runs, bdm shows the login screen: `bwm --greeter` and
+`/usr/bin/bgreet`, both forked by bdm as `greeter` (101) with that account's groups and login environment, in a new
+session, with `/dev/null` on input, the core-file limit at 0, and `/` as their directory. bwm's display settings
+(`BREENIX_UI_CLOCK`, `BREENIX_INPUT_DEVICES`, `BREENIX_CONFIG_ROOT`, `BREENIX_UI_SEED`, `BREENIX_UI_MODE`, and
+`BREENIX_STARTUP_TRACE_DIR`) pass through from bdm's environment, as init gives them. `/run/bwm` is `greeter`'s
+(0700) while the login screen runs. bwm in greeter mode loads no hotkeys and opens no clipboard, so the login screen
+has no key that starts a program; it composes `greeter`'s windows and root's. bdm starts bgreet once bwm reports its
+first desktop presented, and gives bgreet one end of a socket pair at descriptor 3. Both write to one pipe that bdm
+copies to its own output, bwm's and bgreet's lines as they are (init forwards bwm's receipts to the console) and
+any other line marked `[greeter]`. When either exits, bdm ends both and starts them again; five failures within 10
+seconds end bdm, and init then restarts it.
+
+The socket carries frames of a 16-bit little-endian length and a body (`userspace/programs/src/bgreet/protocol.rs`).
+bdm's first frame, HELLO, names what to show and the accounts to list: those with a uid from 1000 to 65533, a
+portable name of at most 32 characters, a login shell listed in `/etc/shells`, and a name `/etc/passwd` does not
+repeat, each with its full name (the comment field before its first comma, or the login name). bgreet sends LOGIN
+(an account and a password), SETUP, RENEW, or CANCEL; bdm answers REFUSED, ACCEPTED, or CHANGE. bgreet keeps a
+password in one fixed buffer, wipes it with volatile writes once the frame is sent, and its UI tree reports a
+password field's length and not its text. It ignores a request to close its window.
+
+bdm checks a LOGIN as su does, as root: the account must be one it lists, with a usable SHA-512-crypt password,
+not expired, and a listed shell. bdm records a refusal in the authentication log, as a `bdm[pid] user=... tty=seat0` line, and
+in btmp, then waits out login.defs' `FAIL_DELAY` (2 seconds) before it answers; the login screen shows one message, "Incorrect
+password", whatever the reason. A password that aged out (`PasswordAge::ChangeRequired`) brings a new-password form; bdm keeps the old
+password until RENEW sets the new one through `bu_shadow::renew`. When a login succeeds, bdm ends the login screen,
+starts the account's session as above, and shows the login screen again when the session ends.
+
+### First boot
+
+The box account is the listed account at uid 1000 (`docs/users/layout.md`). When its shadow password field is
+empty or exactly `!`, the lock useradd and an install leave, the login screen shows the first-boot form before
+anything else: a new password and its confirmation, at least 8 characters (Unicode scalar values; bytes that are
+not UTF-8 count one each), at most 1,024 bytes, and no NUL. bgreet refuses a mismatch and a short password itself;
+bdm checks the length again and re-reads the shadow field for each SETUP. `bu_shadow::first_password` writes a
+500,000-round SHA-512-crypt hash and today's change day, and only over an empty field or `!`, under the account
+database's lock, so a SETUP that races an administrator's change is refused. bdm writes
+`cmd=first-boot-password` to the authentication log and starts the account's session. An account an administrator
+locked (`!` in front of a hash, from `passwd -l` or Preferences) is not offered the form: the login screen shows
+"The account ... is locked" and lists it like any other account.
+
+The ARM64 dev VM's operator account is reset to `!` once by `scripts/devvm.sh provision` (a marker in the VM's base
+directory records it), so the operator chooses that password at the first-boot form. Dev VM builds and upgrades
+still stage the site's password hash as before; an upgrade before the first-boot form is used puts that hash back.
+R240 test roots keep staging their passwords.
+
+### The test switch
+
+bdm also starts a session through the test switch `/run/breenix/test-login`, before it first shows the login
+screen. bdm honours it only in a suite boot (the kernel's test-control latch), when it is a regular file owned by
+root:root with mode 0600 or stricter and one link, and when the one account name it holds has a `passwd` record in
+`/etc/breenix/test-fixtures`. Otherwise bdm prints the reason (`[bdm] test-login ignored: ...`) and shows the login
+screen. The window-manager suite's `session` category tests the switch, the logout, the window filter, the login
+screen, a wrong password, the first-boot form, an administrator's lock, the password's absence from the UI trees,
+and `init desktop`, as the fixture account `ud` and a box account `uf` it makes at uid 1000.
 
 ## Test accounts
 

@@ -19,6 +19,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import signal
 import socket
@@ -432,6 +433,25 @@ def status(vm):
     return True
 
 
+OPERATOR_RESET = 'operator-first-boot-reset'
+
+
+def reset_operator_once(vm, user):
+    """Set the operator's password field to the install lock `!`, once per VM directory.
+
+    DEV-556 Q3: the operator chooses this account's password at the login screen's first-boot
+    form (docs/users/login.md, "First boot"), which appears only for an empty field or exactly
+    `!`. passwd -d and then passwd -l leave exactly `!`. The marker lives in the VM directory,
+    which upgrades keep, so a later provision leaves a password the operator chose alone."""
+    marker = vm.base / OPERATOR_RESET
+    if marker.exists():
+        return
+    for option in ('-d', '-l'):
+        vm.guest(f'sudo -n /usr/bin/passwd {option} {shlex.quote(user)}', check=True)
+    marker.write_text(f'{user}\n')
+    print(f'{user} now chooses a password at the login screen')
+
+
 def provision(vm, version):
     """Install a staged toolchain and btest's account, as the devbox READMEs describe."""
     version = Path(version)
@@ -463,6 +483,7 @@ def provision(vm, version):
                     f'/bin/chown btest:btest {state}/work'):
         run('sudo -n ' + command)
     run('/bin/mkdir -p src/breenix bin .cache/btest')
+    reset_operator_once(vm, site['OPERATOR_USER'])
     print(f'installed {selected}')
 
 
