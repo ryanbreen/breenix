@@ -16,7 +16,9 @@ mod session_exit;
 use libbreenix::errno::Errno;
 use libbreenix::error::Error;
 use libbreenix::process::{self, ForkResult};
+use libbreenix::io;
 use libbreenix::signal::{self, Sigaction};
+use libbreenix::types::Fd;
 use std::ffi::CString;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -29,6 +31,12 @@ const QUICK_MS: u64 = 5_000;
 const CRASH_LOOP: u32 = 3;
 const GRACE_MS: u64 = 5_000;
 const READY_MS: u64 = 5_000;
+/// Where bwm finds the write end of its readiness pipe, and the variable naming it.
+/// bwm writes one byte there once its first desktop is presented and its sockets
+/// are open. COMPOSITOR_STATUS answers only root, the claim's holder, and owners
+/// of registered windows, so bsession cannot read bwm's readiness from it.
+const READY_FD: u64 = 3;
+const READY_ENV: &str = "BREENIX_READY_FD";
 
 static STOP: AtomicBool = AtomicBool::new(false);
 
@@ -50,7 +58,9 @@ fn now_ms() -> u64 {
 }
 
 /// Start `argv` (an absolute path first) as a child with bsession's environment.
-fn spawn(argv: &[Vec<u8>]) -> Result<u64, String> {
+/// With `ready`, the child gets that pipe's write end as `READY_FD`, named by
+/// `BREENIX_READY_FD`; the pipe's ends close on exec in the other children.
+fn spawn(argv: &[Vec<u8>], ready: Option<Fd>) -> Result<u64, String> {
     let strings: Vec<CString> = argv.iter().map(|word| CString::new(word.as_slice()))
         .collect::<Result<_, _>>().map_err(|_| "a NUL byte in an argument")?;
     let mut pointers: Vec<*const u8> = strings.iter().map(|s| s.as_ptr().cast()).collect();
@@ -58,6 +68,19 @@ fn spawn(argv: &[Vec<u8>]) -> Result<u64, String> {
     match process::fork().map_err(|e| format!("fork: {e:?}"))? {
         ForkResult::Child => {
             let _ = signal::sigaction(signal::SIGTERM, Some(&Sigaction::default_action()), None);
+            if let Some(write) = ready {
+                // dup2 onto itself keeps close-on-exec, so that case clears it instead.
+                let placed = if write.raw() == READY_FD {
+                    io::fcntl_setfd(write, 0).map(|_| ())
+                } else {
+                    io::dup2(write, Fd::from_raw(READY_FD)).map(|_| ())
+                };
+                if let Err(e) = placed {
+                    eprintln!("[bsession] readiness descriptor: {e:?}");
+                    process::exit(127);
+                }
+                std::env::set_var(READY_ENV, READY_FD.to_string());
+            }
             let _ = process::execv(strings[0].as_bytes_with_nul(), pointers.as_ptr());
             eprintln!("[bsession] exec {} failed", String::from_utf8_lossy(&argv[0]));
             process::exit(127)
@@ -66,25 +89,42 @@ fn spawn(argv: &[Vec<u8>]) -> Result<u64, String> {
     }
 }
 
-/// Wait until `bwm` holds the compositor claim and has presented a frame, so the
-/// first clients do not contend with the desktop's own start.
-fn wait_ready(bwm: u64) -> bool {
+/// What `wait_ready` saw.
+enum Readiness {
+    /// bwm wrote its readiness byte.
+    Presented,
+    /// The bound passed, SIGTERM arrived, or bwm closed the pipe without the byte.
+    Missing,
+    /// bwm exited first, with this wait status, which the main loop then handles.
+    Exited(i32),
+}
+
+/// Wait for bwm's readiness byte on `ready`, so the first clients do not contend
+/// with the desktop's own start.
+fn wait_ready(ready: Fd) -> Readiness {
     let began = now_ms();
     loop {
-        let mut status = libbreenix::window::abi::CompositorStatus::default();
-        if libbreenix::window::call(libbreenix::window::abi::op::COMPOSITOR_STATUS, &mut status).is_ok()
-            && u64::from(status.owner) == bwm && status.presented != 0 {
-            return true;
-        }
         let mut exit = 0;
         // bwm is the only child yet, so any child that has exited is bwm.
         if matches!(process::waitpid(-1, &mut exit, process::WNOHANG), Ok(pid) if pid.raw() != 0) {
-            return false;
+            return Readiness::Exited(exit);
         }
-        if STOP.load(Ordering::SeqCst) || now_ms().saturating_sub(began) >= READY_MS {
-            return false;
+        let waited = now_ms().saturating_sub(began);
+        if STOP.load(Ordering::SeqCst) || waited >= READY_MS {
+            return Readiness::Missing;
         }
-        let _ = libbreenix::time::sleep_ms(50);
+        let mut fds = [io::PollFd { fd: ready.raw() as i32, events: io::poll_events::POLLIN, revents: 0 }];
+        let slice = (READY_MS - waited).min(50) as i32;
+        if !matches!(io::poll(&mut fds, slice), Ok(n) if n > 0) {
+            continue;
+        }
+        let mut byte = [0u8; 1];
+        match io::read(ready, &mut byte) {
+            Ok(1) => return Readiness::Presented,
+            Err(Error::Os(Errno::EINTR)) => continue,
+            // End of file: bwm closed the pipe without the byte; its exit reaches the main loop.
+            _ => return Readiness::Missing,
+        }
     }
 }
 
@@ -143,8 +183,18 @@ fn main() {
         eprintln!("bsession: sigaction SIGTERM: {e:?}");
         std::process::exit(1);
     }
-    let start_bwm = || spawn(&[BWM.as_bytes().to_vec()]).map(|pid| (pid, now_ms()));
-    let (mut bwm, mut started) = match start_bwm() {
+    let start_bwm = |ready| spawn(&[BWM.as_bytes().to_vec()], ready).map(|pid| (pid, now_ms()));
+    // Both ends close on exec; spawn places the write end at READY_FD for bwm alone.
+    let (ready, ready_write) = match io::pipe2(io::status_flags::O_CLOEXEC) {
+        Ok(pipe) => pipe,
+        Err(e) => {
+            println!("[bsession] readiness pipe: {e:?}");
+            std::process::exit(1);
+        }
+    };
+    let first = start_bwm(Some(ready_write));
+    let _ = io::close(ready_write);
+    let (mut bwm, mut started) = match first {
         Ok(started) => started,
         Err(why) => {
             println!("[bsession] bwm: {why}");
@@ -152,25 +202,37 @@ fn main() {
         }
     };
     println!("[bsession] bwm {bwm}");
-    if wait_ready(bwm) {
-        for argv in autostart() {
-            match spawn(&argv) {
-                Ok(pid) => println!("[bsession] started {} ({pid})", String::from_utf8_lossy(&argv[0])),
-                Err(why) => println!("[bsession] {}: {why}", String::from_utf8_lossy(&argv[0])),
+    let mut early_exit = None;
+    match wait_ready(ready) {
+        Readiness::Presented => {
+            for argv in autostart() {
+                match spawn(&argv, None) {
+                    Ok(pid) => println!("[bsession] started {} ({pid})", String::from_utf8_lossy(&argv[0])),
+                    Err(why) => println!("[bsession] {}: {why}", String::from_utf8_lossy(&argv[0])),
+                }
             }
         }
-    } else {
-        println!("[bsession] bwm did not present a desktop within {READY_MS} ms; no autostart");
+        Readiness::Missing => println!("[bsession] bwm did not report a presented desktop within {READY_MS} ms; no autostart"),
+        Readiness::Exited(status) => {
+            println!("[bsession] bwm exited before its desktop was ready; no autostart");
+            early_exit = Some(status);
+        }
     }
+    let _ = io::close(ready);
     let mut quick_failures = 0;
     while !STOP.load(Ordering::SeqCst) {
-        let mut status = 0;
-        let pid = match process::waitpid(-1, &mut status, 0) {
-            Ok(pid) => pid.raw(),
-            Err(Error::Os(Errno::EINTR)) => continue,
-            Err(e) => {
-                println!("[bsession] wait: {e:?}");
-                break;
+        let (pid, status) = match early_exit.take() {
+            Some(status) => (bwm, status),
+            None => {
+                let mut status = 0;
+                match process::waitpid(-1, &mut status, 0) {
+                    Ok(pid) => (pid.raw(), status),
+                    Err(Error::Os(Errno::EINTR)) => continue,
+                    Err(e) => {
+                        println!("[bsession] wait: {e:?}");
+                        break;
+                    }
+                }
             }
         };
         if pid != bwm {
@@ -187,7 +249,7 @@ fn main() {
             break;
         }
         println!("[bsession] bwm ended (wait status {status}); restarting it");
-        match start_bwm() {
+        match start_bwm(None) {
             Ok(next) => (bwm, started) = next,
             Err(why) => {
                 println!("[bsession] bwm: {why}");

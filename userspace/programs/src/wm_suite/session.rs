@@ -5,7 +5,7 @@
 //! what it leaves behind: processes, the seat, the input stream, utmp, and wtmp.
 use super::desktop::{listed, now, until, DesktopTree, Child, Client, Screen};
 use super::input::Virtual;
-use breenix_suite::suite::{check, hostpointer_acked, spawn, CaseResult, Run};
+use breenix_suite::suite::{case_ms_left, check, hostpointer_acked, spawn, CaseResult, Run};
 use libbreenix::types::Fd;
 use libbreenix::window::abi::{self, win_flags};
 use libbreenix::{gpu, graphics, io, signal};
@@ -29,6 +29,8 @@ const PROBE: &str = "/usr/libexec/breenix/users-login-probe_test";
 const SESSION_LOG: &str = "/run/user/2004/session.log";
 /// Enter's key code.
 const ENTER: u16 = 28;
+/// What a case keeps of its time for the steps after its session's window shows.
+const AFTER_START_MS: u64 = 3_000;
 
 /// One process as `/proc/<pid>/status` shows it.
 struct Proc {
@@ -267,11 +269,12 @@ impl Session {
         self.output.split(|&b| b == b'\n').any(|l| l == line.as_bytes())
     }
 
-    /// bdm's output and the session's, for a failure.
+    /// The session's output, then bdm's, for a failure; the session's comes first
+    /// because a long failure line keeps only its start.
     fn tail(&mut self) -> String {
         self.read_log();
         let from = self.output.len().saturating_sub(600);
-        format!("{}; session: {}", self.bdm.tail(), String::from_utf8_lossy(&self.output[from..]).replace('\n', " | "))
+        format!("session: {}; bdm: {}", String::from_utf8_lossy(&self.output[from..]).replace('\n', " | "), self.bdm.tail())
     }
 
     /// Start bdm on a switch naming `ud` and wait for its session's bterm window to
@@ -291,7 +294,9 @@ impl Session {
         let log = log.ok_or("no session log")?;
         let mut session = Session { bdm, leader, log, output: Vec::new() };
         let mut found = None;
-        let shown = until(6000, "ud's bterm window composed and focused", || {
+        // bwm's start and then bterm's: the case's time less what its later steps need.
+        let window_ms = case_ms_left().saturating_sub(AFTER_START_MS);
+        let shown = until(window_ms, "ud's bterm window composed and focused", || {
             session.bdm.drain();
             if let Some(status) = session.bdm.exit {
                 return Err(format!("bdm exited with wait status {status}"));
@@ -304,7 +309,7 @@ impl Session {
             found = Some(w);
             Ok(composed && w.flags & win_flags::FOCUSED != 0)
         });
-        shown.map_err(|e| format!("{e}; window {:?}; output: {}",
+        shown.map_err(|e| format!("{e}; window {:?}; {}",
             found.map(|w| (w.id, w.owner_uid, w.commit_id, w.flags)), session.tail()))?;
         Ok((fixture, session, found.ok_or("no bterm window")?))
     }

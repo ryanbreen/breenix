@@ -125,7 +125,10 @@ account's groups and IDs, login.defs' umask, and the home directory, puts `/dev/
 with login's environment plus `MAIL`, `BREENIX_SESSION=desktop`, and `BREENIX_RUNTIME_DIR`. bdm records the session in utmp,
 wtmp, and lastlog on the line `seat0`, and writes an authentication log line (`bdm[pid] ... tty=seat0`).
 
-bsession runs as the account. It starts bwm, waits for bwm's first frame, and starts each program in
+bsession runs as the account. It starts bwm with the write end of a pipe at descriptor 3, named by
+`BREENIX_READY_FD`, and waits up to 5 seconds for the one byte bwm writes there once its first desktop is
+presented and its sockets are open. The kernel's compositor status answers only root, the compositor, and
+owners of registered windows, so bsession cannot read it. Then bsession starts each program in
 `~/.config/breenix/autostart`, or in `/etc/session-autostart` when the account has no list of its own: one
 absolute path and its arguments per line, with `#` starting a comment. It restarts bwm when bwm fails, and it
 ends the session when bwm exits with the log out status (10) or fails three times within 5 seconds of starting.

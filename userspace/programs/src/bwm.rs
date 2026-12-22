@@ -116,8 +116,21 @@ mod shutdown;
 #[path = "bwm/signal_wake.rs"]
 mod signal_wake;
 
+/// The readiness pipe bsession handed over (`BREENIX_READY_FD`, a descriptor above
+/// 2), made close-on-exec so the programs bwm starts do not inherit it. bwm writes
+/// one byte to it once its first desktop is presented and its sockets are open.
+fn session_ready_fd() -> Option<libbreenix::types::Fd> {
+    let value = std::env::var_os("BREENIX_READY_FD")?;
+    std::env::remove_var("BREENIX_READY_FD");
+    let fd = value.to_str()?.parse::<u64>().ok().filter(|&fd| fd > 2)?;
+    let fd = libbreenix::types::Fd::from_raw(fd);
+    io::fcntl_setfd(fd, io::fd_flags::FD_CLOEXEC).ok()?;
+    Some(fd)
+}
+
 fn main() {
     libuitest::startup::mark("compositor-exec");
+    let session_ready = session_ready_fd();
     let paths = settings::Paths::environment();
     let loaded = settings::Settings::load(&paths.bwm).unwrap_or_else(|e| { eprintln!("[bwm] config: {e}"); process::exit(1); });
     if let Some(name) = &loaded.look {
@@ -442,6 +455,12 @@ fn main() {
         full_redraw = true;
     }
     libuitest::startup::mark("client-chrome-ready");
+    if let Some(fd) = session_ready {
+        if let Err(e) = io::write(fd, b"r") {
+            eprintln!("[bwm] session readiness: {e:?}");
+        }
+        let _ = io::close(fd);
+    }
 
     loop {
         flush_input();

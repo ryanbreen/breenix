@@ -109,11 +109,7 @@ fn empty_as(uid: u32, gid: u32, path: &str) -> Result<(), String> {
             if bu_sys::accounts::session::take_identity("the directory's owner", uid, gid, &[]).is_err() {
                 process::exit(1);
             }
-            let emptied = fs::read_dir(path).and_then(|entries| entries.into_iter().try_for_each(|entry| {
-                let entry = entry?;
-                if entry.file_type()?.is_dir() { fs::remove_dir_all(entry.path()) } else { fs::remove_file(entry.path()) }
-            }));
-            process::exit(if emptied.is_ok() { 0 } else { 1 });
+            process::exit(if empty_tree(Path::new(path)).is_ok() { 0 } else { 1 });
         }
         ForkResult::Parent(child) => child.raw(),
     };
@@ -138,6 +134,23 @@ fn empty_as(uid: u32, gid: u32, path: &str) -> Result<(), String> {
         let _ = libbreenix::time::sleep_ms(10);
     }
     Err(failure)
+}
+
+/// Empty `dir` as its owner. Each directory goes to mode 0700 before it is read, so
+/// one the account left without write or search permission empties too; a symbolic
+/// link is removed as a link (the entry's own type, as lstat gives it).
+fn empty_tree(dir: &Path) -> std::io::Result<()> {
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            empty_tree(&entry.path())?;
+            fs::remove_dir(entry.path())?;
+        } else {
+            fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(())
 }
 
 /// A new directory at `path`, owned by `account`, mode 0700.
