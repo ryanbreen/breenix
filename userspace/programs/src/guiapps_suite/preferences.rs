@@ -1011,12 +1011,15 @@ impl TimeBack {
         })
     }
     /// The realtime now, had the clock not been set.
-    fn now(&self) -> Result<u64, String> {
+    fn now(&self) -> Result<std::time::Duration, String> {
         let start = self.wall.duration_since(std::time::UNIX_EPOCH).map_err(|e| e.to_string())?;
-        Ok((start + self.mono.elapsed()).as_secs())
+        Ok(start + self.mono.elapsed())
     }
+    /// Set the clock to the realtime it would read, to the nanosecond: the
+    /// suite runner checks that a case leaves CLOCK_REALTIME where it was.
     fn put_clock_back(&mut self) -> Result<(), String> {
-        tool("/bin/date", &["-s", &format!("@{}", self.now()?)])?;
+        let now = self.now()?;
+        tool("/bin/date", &["-s", &format!("@{}.{:09}", now.as_secs(), now.subsec_nanos())])?;
         self.clock_changed = false;
         Ok(())
     }
@@ -1252,7 +1255,7 @@ pub fn manual_time() -> CaseResult {
     t.finish()?;
     back.put_clock_back()?;
     back.put_network_back()?;
-    let real = back.now()? as i64;
+    let real = back.now()?.as_secs() as i64;
     let now = epoch_of(&["+%s"])?;
     if (now - real).abs() > 5 {
         return Err(format!("the clock came back to {now}, not {real}").into());
