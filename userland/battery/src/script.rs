@@ -233,7 +233,7 @@ fn simple_commands(line: &[u8], inherited: &Stdin) -> Result<Vec<Simple>, String
 
 /// The option word as coverage counts it: words that start with `-` (and
 /// `+` for dig); a long option drops its `=value`.
-fn option_word(name: &str, word: &[u8]) -> Result<Option<String>, String> {
+pub(crate) fn option_word(name: &str, word: &[u8]) -> Result<Option<String>, String> {
     let plus = name == "dig" && word.len() > 1 && word[0] == b'+';
     if !((word.len() > 1 && word[0] == b'-') || plus) {
         return Ok(None);
@@ -245,16 +245,23 @@ fn option_word(name: &str, word: &[u8]) -> Result<Option<String>, String> {
     }))
 }
 
-/// The option words of ARGS before `--`.
+/// WORD as coverage reads it, whole: an option word must be UTF-8.
+fn word_text(name: &str, word: &[u8]) -> Result<String, String> {
+    option_word(name, word)?;
+    Ok(String::from_utf8_lossy(word).into_owned())
+}
+
+/// The words of ARGS before `--`: the options, their arguments, and the
+/// operands, so coverage can tell an option's argument from an option.
 fn plain_options(name: &str, args: &[Vec<u8>]) -> Result<Vec<String>, String> {
-    let mut options = Vec::new();
+    let mut words = Vec::new();
     for word in args {
         if word == b"--" {
             break;
         }
-        options.extend(option_word(name, word)?);
+        words.push(word_text(name, word)?);
     }
-    Ok(options)
+    Ok(words)
 }
 
 /// The leading options of a command that runs another, read the way
@@ -272,7 +279,8 @@ struct Getopt<'a> {
 }
 
 struct Parsed {
-    /// The option words, for coverage.
+    /// The option words and each argument given in the word after its
+    /// option, for coverage.
     options: Vec<String>,
     /// Each option given an argument: its letter or full long name, and the
     /// argument.
@@ -294,7 +302,7 @@ impl Getopt<'_> {
             if word.len() < 2 || word[0] != b'-' {
                 break;
             }
-            parsed.options.extend(option_word(name, word)?);
+            let start = i;
             if let Some(long) = word.strip_prefix(b"--") {
                 let (key, value) = match long.iter().position(|&b| b == b'=') {
                     Some(at) => (&long[..at], Some(long[at + 1..].to_vec())),
@@ -332,6 +340,9 @@ impl Getopt<'_> {
                     }
                     parsed.values.push(((c as char).to_string(), Vec::new()));
                 }
+            }
+            for word in &args[start..args.len().min(i + 1)] {
+                parsed.options.push(word_text(name, word)?);
             }
             i += 1;
         }
@@ -707,7 +718,7 @@ fn expand(
             let mut i = 0;
             while i < args.len() {
                 let word = &args[i];
-                options.extend(option_word(&name, word)?);
+                options.push(word_text(&name, word)?);
                 let primary = word.as_slice();
                 if matches!(primary, b"-exec" | b"-execdir" | b"-ok" | b"-okdir") {
                     let plus = matches!(primary, b"-exec" | b"-execdir");
@@ -737,12 +748,15 @@ fn expand(
                 if word.len() < 2 || !matches!(word[0], b'-' | b'+') {
                     break;
                 }
-                options.extend(option_word(&name, word)?);
+                options.push(word_text(&name, word)?);
                 if word[0] == b'-' && word.contains(&b'c') {
                     command_string = true;
                 }
                 if word[1..].contains(&b'o') {
                     i += 1;
+                    if let Some(option) = args.get(i) {
+                        options.push(word_text(&name, option)?);
+                    }
                 }
                 i += 1;
             }
@@ -840,8 +854,10 @@ fn expand(
     Ok(())
 }
 
-/// The command name and option words of each command a step runs: each
-/// simple command, then each command it runs, in order. READ gives the
+/// The command name and the words it reads as options of each command a
+/// step runs (its option words with their arguments, and for most commands
+/// its operands too; never the words of a command it runs): each simple
+/// command, then each command it runs, in order. READ gives the
 /// input files that ed, ex, sed -f, and awk -f take commands from.
 pub fn commands(line: &[u8], read: Reader) -> Result<Vec<(String, Vec<String>)>, String> {
     let mut out = Vec::new();
@@ -1006,8 +1022,42 @@ mod tests {
         None
     }
 
+    /// Each command and its words that look like options (an argument such
+    /// as nice's `-n -5` too), as coverage reads them.
     fn names(line: &str) -> Vec<(String, Vec<String>)> {
-        commands(line.as_bytes(), &no_files).unwrap()
+        commands(line.as_bytes(), &no_files)
+            .unwrap()
+            .into_iter()
+            .map(|(name, words)| {
+                let options = words.iter().filter_map(|w| option_word(&name, w.as_bytes()).unwrap()).collect();
+                (name, options)
+            })
+            .collect()
+    }
+
+    /// Coverage gets each option's argument and the operands, so it can
+    /// tell `head -c -2` from `head -2`, but never a command another runs.
+    #[test]
+    fn option_arguments_come_with_their_options() {
+        let words = |line: &str| commands(line.as_bytes(), &no_files).unwrap();
+        assert_eq!(
+            words("head -c -200 x -- -y"),
+            [("head".into(), vec!["-c".into(), "-200".into(), "x".into()])]
+        );
+        assert_eq!(
+            words("xargs -n -2 -E END sort -r"),
+            [
+                ("xargs".into(), vec!["-n".into(), "-2".into(), "-E".into(), "END".into()]),
+                ("sort".into(), vec!["-r".into()])
+            ]
+        );
+        assert_eq!(
+            words("find a -perm -u+x -exec wc -l {} +"),
+            [
+                ("find".into(), vec!["a".into(), "-perm".into(), "-u+x".into(), "-exec".into()]),
+                ("wc".into(), vec!["-l".into(), "{}".into()])
+            ]
+        );
     }
 
     fn cmd(name: &str, options: &[&str]) -> (String, Vec<String>) {
@@ -1033,7 +1083,7 @@ mod tests {
         assert_eq!(
             names("nice -n -5 nohup timeout -s KILL --kill-after=2 10 time -p -o t sed -n p x"),
             [
-                cmd("nice", &["-n"]),
+                cmd("nice", &["-n", "-5"]),
                 cmd("nohup", &[]),
                 cmd("timeout", &["-s", "--kill-after"]),
                 cmd("time", &["-p", "-o"]),

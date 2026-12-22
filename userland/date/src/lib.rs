@@ -6,6 +6,7 @@ use bu_time::{Timestamp, Zone};
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -93,35 +94,107 @@ struct DisplayDate<'a> {
     zone: Zone,
     now: Timestamp,
     debug: bool,
+    utc: bool,
     format: &'a [u8],
 }
 
 impl DisplayDate<'_> {
     fn parse(&self, input: &[u8], numeric: bool) -> Result<Timestamp, ExitCode> {
-        if self.debug {
-            eprintln!(
-                "date: parsing {}",
-                String::from_utf8(Style::Locale.quote_bytes(input))
-                    .expect("locale quoting escapes invalid bytes")
-            );
-        }
         let input = std::str::from_utf8(input).map_err(|_| invalid(input))?;
+        let mut calendar = None;
         let result = if numeric {
             self.zone.parse_numeric(input, self.now, false)
+        } else if self.debug {
+            self.zone
+                .parse_with_calendar(input, self.now, |fields| calendar = Some(fields))
         } else {
             self.zone.parse(input, self.now)
         };
-        let time = result.map_err(|_| invalid(input.as_bytes()))?;
         if self.debug {
-            if let Ok(resolved) = self.zone.format(time, "%F %T.%N %:z (%Z)") {
-                eprintln!(
-                    "date: {resolved} = {} epoch seconds and {} ns",
-                    time.seconds(),
-                    time.nanoseconds()
-                );
+            if let Some(fields) = calendar {
+                self.trace(fields, result.ok());
+            } else {
+                eprintln!("date: parsing {}", bu_quote::locale(input));
+                if let Ok(time) = result {
+                    if let Ok(resolved) = self.zone.format(time, "%F %T.%N %:z (%Z)") {
+                        eprintln!(
+                            "date: {resolved} = {} epoch seconds and {} ns",
+                            time.seconds(),
+                            time.nanoseconds()
+                        );
+                    }
+                }
             }
         }
-        Ok(time)
+        result.map_err(|_| invalid(input.as_bytes()))
+    }
+
+    fn trace(&self, fields: bu_time::CalendarInput, time: Option<Timestamp>) {
+        let (y, m, d) = fields.date;
+        let date = format!("(Y-M-D) {y:04}-{m:02}-{d:02}");
+        let seconds = fields.clock.unwrap_or(0);
+        let clock = format!(
+            "{:02}:{:02}:{:02}",
+            seconds / 3600,
+            seconds / 60 % 60,
+            seconds % 60
+        );
+        let zone = if self.utc {
+            "TZ=\"UTC0\" environment value".to_owned()
+        } else {
+            std::env::var("TZ")
+                .map(|tz| format!("TZ=\"{tz}\" environment value"))
+                .unwrap_or_else(|_| "system default".into())
+        };
+        eprintln!("date: parsed date part: {date}");
+        if fields.clock.is_some() {
+            eprintln!("date: parsed time part: {clock}");
+        }
+        eprintln!("date: input timezone: {zone}");
+        if fields.clock.is_some() {
+            eprintln!("date: using specified time as starting value: '{clock}'");
+        } else {
+            eprintln!("date: warning: using midnight as starting time: {clock}");
+        }
+        if let Some(t) = time {
+            eprintln!("date: starting date/time: '{date} {clock}'");
+            eprintln!("date: '{date} {clock}' = {} epoch-seconds", t.seconds());
+            eprintln!("date: timezone: {zone}");
+            eprintln!(
+                "date: final: {}.{:09} (epoch-seconds)",
+                t.seconds(),
+                t.nanoseconds()
+            );
+            if let Ok(value) = Zone::utc().format(t, "%F %T") {
+                eprintln!("date: final: (Y-M-D) {value} (UTC)");
+            }
+            if let Ok(value) = self.zone.format(t, "%F %T (UTC%:z)") {
+                eprintln!("date: final: (Y-M-D) {}", value.replace(":00)", ")"));
+            }
+            eprintln!(
+                "date: output format: {}",
+                bu_quote::locale(OsStr::from_bytes(self.format))
+            );
+        } else if let Some((year, month, day)) = fields.normalized() {
+            eprintln!("date: error: invalid date/time value:");
+            eprintln!("date:     user provided time: '{date} {clock}'");
+            eprintln!(
+                "date:        normalized time: '(Y-M-D) {year:04}-{month:02}-{day:02} {clock}'"
+            );
+            let marks = format!(
+                "{} {} {}",
+                if y == year { "    " } else { "----" },
+                if m == month { "  " } else { "--" },
+                if d == day { "  " } else { "--" }
+            );
+            eprintln!("date: {:33}{}", "", marks.trim_end());
+            eprintln!("date:      possible reasons:");
+            if (1..=12).contains(&m) && d != day {
+                eprintln!("date:        invalid day/month combination;");
+            }
+            eprintln!("date:        numeric values overflow;");
+            eprintln!("date:        missing timezone");
+        }
     }
     fn show(&self, time: Timestamp, out: &mut impl Write) -> io::Result<()> {
         for chunk in self.format.utf8_chunks() {
@@ -282,6 +355,7 @@ pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
         zone,
         now,
         debug,
+        utc,
         format: format.unwrap_or(default.as_bytes()),
     };
     let time = match mode {

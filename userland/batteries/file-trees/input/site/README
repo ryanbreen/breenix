@@ -1,0 +1,5 @@
+Garden site
+===========
+
+Pages, styles, scripts, and notes for the allotment society.
+Build with tools/build.sh; publish the public/ tree.
