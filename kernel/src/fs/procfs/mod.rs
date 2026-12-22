@@ -2618,8 +2618,8 @@ fn generate_oom_score_adj(pid: u64) -> Result<String, i32> {
     render(format_args!("{value}\n"))
 }
 
-/// The mode and owner of `/proc/<pid>/oom_score_adj`: 0644, the process's
-/// own, as Linux shows it. None for any other path or a process that is gone.
+/// The mode and owner of `/proc/<pid>/oom_score_adj`: 0644, owned by the
+/// process's user. No attributes for another path or a process that is gone.
 pub fn oom_score_adj_attrs(path: &str) -> Option<crate::fs::attrs::InodeAttrs> {
     let pid = match pid_path::parse(path)? {
         (pid_path::Pid::Caller, pid_path::Entry::OomScoreAdj) => current_pid()?,
@@ -2646,7 +2646,7 @@ pub fn write_oom_score_adj(pid: u64, bytes: &[u8]) -> Result<(), u64> {
     let process = manager.get_process(id).ok_or(ESRCH as u64)?;
     let group = process.thread_group_id.unwrap_or(pid);
     let adj = oom_score_adj::apply(process.oom_score_adj, value, privileged).map_err(|errno| errno as u64)?;
-    // One value per process: the addressed row and every live row of its group.
+    // One value per process: the addressed row and each live row of its group.
     if let Some(process) = manager.get_process_mut(id) {
         process.oom_score_adj = adj;
     }

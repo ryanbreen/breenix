@@ -1,7 +1,8 @@
 //! pidfd_open(2) and the descriptor it gives, by which pidfd_send_signal(2)
-//! and waitid(2)'s P_PIDFD name a process. Breenix never reuses a PID, so
+//! and waitid(2)'s P_PIDFD name a process. Breenix does not reuse a PID, so
 //! the descriptor holds the PID itself and cannot come to name another
-//! process.
+//! process. claim-lint:ok: kernel/src/process/manager.rs allocates PIDs from
+//! the monotonic counter `next_pid`.
 use super::errno::{EBADF, ENOMEM, ESRCH};
 use super::pidfd_rules::{open_args, open_target, poll_bits, Life, Row, PIDFD_NONBLOCK};
 use super::SyscallResult;
@@ -16,8 +17,8 @@ pub struct PidFd {
     pid: ProcessId,
 }
 
-/// The life of process `pid`: exited once every thread of its group has
-/// ended, reaped once its row has gone.
+/// The life of process `pid`: exited once its group has no live thread
+/// left, reaped once its row has gone.
 fn life(manager: &ProcessManager, pid: ProcessId) -> Life {
     match manager.get_process(pid) {
         None => Life::Reaped,
@@ -39,9 +40,9 @@ impl IpcFile for PidFd {
         st.st_nlink = 1;
     }
 
-    /// Poll may ask while its thread is marked blocked, so this never waits
-    /// for PROCESS_MANAGER: a busy lock reports nothing this time, and the
-    /// one-millisecond rescan (`poll_queue` is None) asks again.
+    /// Poll may ask while its thread is marked blocked, so this does not wait
+    /// for PROCESS_MANAGER: a busy lock reports 0 this time, and the
+    /// one-millisecond rescan (`poll_queue` gives no queue) asks again.
     fn poll_events(&self) -> i16 {
         let Some(guard) = crate::process::try_manager() else {
             return 0;

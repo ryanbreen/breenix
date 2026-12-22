@@ -347,8 +347,8 @@ pub struct Process {
     /// scheduler does not yet weigh it.
     pub nice: i8,
     /// proc_pid_oom_score_adj(5): stored and reported; Breenix has no
-    /// out-of-memory killer to weigh it. Every row of a thread group holds
-    /// the same value, and fork copies it.
+    /// out-of-memory killer to weigh it. The rows of a thread group hold
+    /// one value, and fork copies it.
     pub oom_score_adj: crate::fs::procfs::oom_score_adj::Adj,
     /// One row per thread, including CLONE_THREAD. A value of 0 follows nice.
     /// K19 reports this value without weighting block requests yet.

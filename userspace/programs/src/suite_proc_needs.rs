@@ -211,7 +211,8 @@ pub(super) fn pidfd() -> CaseResult {
     refused("waitid again", waitid(fd.0, WEXITED).0, ECHILD)?;
     refused("a signal after the reap", send(fd.0, 0, None, 0), ESRCH)?;
     want(poll_in(fd.0, 0)? == POLLIN | POLLHUP, "a reaped child's pidfd is readable and hung up")?;
-    refused("pidfd_open of a reaped process", pidfd_open(who, 0), ESRCH)
+    refused("pidfd_open of a reaped process", pidfd_open(who, 0), ESRCH)?;
+    Ok(())
 }
 
 fn acct(path: Option<&str>) -> i64 {
@@ -270,7 +271,8 @@ pub(super) fn acct_records() -> CaseResult {
     want(u32_at(rec, 24) != 0, "ac_btime is set")?;
     want(&rec[48..48 + name_len] == comm.trim_end().as_bytes(), format!("ac_comm {:?}", &rec[48..64]))?;
     let rec = find(privileged).ok_or(format!("no record for pid {privileged}"))?;
-    want(rec[0] & ASU != 0, format!("ac_flag {:#x} lacks ASU after a privileged operation", rec[0]))
+    want(rec[0] & ASU != 0, format!("ac_flag {:#x} lacks ASU after a privileged operation", rec[0]))?;
+    Ok(())
 }
 
 fn reboot(magic2: u64, command: u64) -> i64 {
@@ -294,7 +296,7 @@ fn cad() -> Result<String, String> {
 }
 
 /// reboot(2) CAD_ON and CAD_OFF and proc_sys_kernel(5) ctrl-alt-del set one
-/// switch, root's alone. No keystroke is sent and nothing restarts.
+/// switch, root's alone. The case sends no keystroke and restarts no system.
 pub(super) fn ctrl_alt_del() -> CaseResult {
     let start = cad()?;
     let result = (|| -> Checked {

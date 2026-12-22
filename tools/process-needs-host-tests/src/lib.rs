@@ -144,11 +144,11 @@ fn k47_pidfd_readiness_and_nonblocking_waitid() {
     assert_eq!(poll_bits(Life::Running), 0);
     assert_eq!(poll_bits(Life::Exited), 0x1);
     assert_eq!(poll_bits(Life::Reaped), 0x11);
-    // WEXITED (4) alone on a nonblocking pidfd: waits as WNOHANG, EAGAIN if nothing.
+    // WEXITED (4) alone on a nonblocking pidfd: waits as WNOHANG, EAGAIN when empty.
     let (options, eagain) = waitid_options(4, true);
     assert_eq!((options, eagain), (5, true));
     assert_eq!(waitid_nothing(eagain), Err(EAGAIN));
-    // The caller's own WNOHANG returns 0 for nothing, as on a blocking pidfd.
+    // The caller's own WNOHANG returns 0 when empty, as on a blocking pidfd.
     assert_eq!(waitid_options(5, true), (5, false));
     assert_eq!(waitid_options(4, false), (4, false));
     assert_eq!(waitid_nothing(false), Ok(()));

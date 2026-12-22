@@ -48,7 +48,7 @@ pub fn open_target(pid: u64, row: Row) -> Result<(), i32> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Life {
     Running,
-    /// Every thread has ended; not yet waited for.
+    /// The group has no live thread; not yet waited for.
     Exited,
     Reaped,
 }
@@ -64,7 +64,7 @@ pub fn poll_bits(life: Life) -> i16 {
 }
 
 /// waitid(2) with P_PIDFD on a PIDFD_NONBLOCK descriptor waits as with
-/// WNOHANG: the options to wait with, and whether finding nothing is EAGAIN
+/// WNOHANG: the options to wait with, and whether an empty wait is EAGAIN
 /// (the caller did not ask for WNOHANG) rather than 0.
 pub fn waitid_options(options: u32, nonblocking: bool) -> (u32, bool) {
     if nonblocking {

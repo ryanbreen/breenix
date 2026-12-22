@@ -378,8 +378,8 @@ pub fn sys_waitpid(pid: i64, status_ptr: u64, options: u32, usage_ptr: u64) -> S
 /// with nothing to report, the siginfo's si_signo and si_pid are 0.
 ///
 /// P_PIDFD waits for the child pidfd `id` names. On a PIDFD_NONBLOCK
-/// descriptor it waits as WNOHANG does, failing with EAGAIN when nothing has
-/// changed unless the caller gave WNOHANG itself.
+/// descriptor it waits as WNOHANG does, failing with EAGAIN when the child
+/// has not changed state, unless the caller gave WNOHANG itself.
 pub fn sys_waitid(idtype: u32, id: u64, infop: u64, options: u32) -> SyscallResult {
     if options & !WAITID_OPTIONS != 0 || options & (WEXITED | WUNTRACED | WCONTINUED) == 0 {
         return SyscallResult::Err(EINVAL as u64);

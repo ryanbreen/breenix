@@ -226,7 +226,7 @@ fn poll_requires_atomic_write_space_or_reports_a_closed_reader() {
     let pipe = read("kernel/src/ipc/pipe.rs");
     assert_eq!(
         compact(&function(&pipe, "has_write_space")),
-        "self.readers>0&&(PIPE_BUF_SIZE-self.len)>=required"
+        "self.readers>0&&(self.buffer.len()-self.len)>=required"
     );
     assert!(contains(
         &function(&pipe, "try_write"),
