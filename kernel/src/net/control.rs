@@ -16,6 +16,12 @@ fn device() -> Device {
     Device { mac: super::get_mac_address(), carrier: dhcp::carrier() }
 }
 
+/// The interface a packet socket binds to, with the machine's device as it is
+/// now (`netdevice::bound_link`).
+pub fn bound_link(index: i32) -> Result<Option<Link>, i32> {
+    netdevice::bound_link(index, &device())
+}
+
 /// Carry out an interface request (netdevice(7)).
 pub fn interface(request: u64, ifreq: &mut [u8; netdevice::IFREQ_SIZE]) -> Result<(), i32> {
     let device = device();

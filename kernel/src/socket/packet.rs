@@ -36,7 +36,7 @@ use crate::net::link_layer::{self, Frame, LinkAddr, AF_PACKET, ARPHRD_ETHER};
 use crate::process::privilege::{require, Operation};
 use crate::sync::IrqSpinLock;
 use crate::syscall::errno::{
-    EAGAIN, EINVAL, EMSGSIZE, ENETDOWN, ENOBUFS, ENODEV, ENOMEM, ENOPROTOOPT, ENXIO, EOPNOTSUPP,
+    EAGAIN, EINVAL, EMSGSIZE, ENETDOWN, ENOBUFS, ENOMEM, ENOPROTOOPT, ENXIO, EOPNOTSUPP,
 };
 
 const SOCK_RAW: u16 = 3;
@@ -247,12 +247,11 @@ impl ProtoOps for PacketSock {
     }
 
     /// Choose the interface and protocol: ifindex 0 is any interface, and
-    /// protocol 0 keeps the socket's. ENODEV for an index no interface has.
+    /// protocol 0 keeps the socket's. ENODEV for an index no present
+    /// interface has: `eth0`'s while no network device is attached.
     fn bind(&self, _sk: &Arc<Socket>, addr: &SockAddr) -> Result<(), i32> {
         let addr = link_addr(addr)?;
-        if !matches!(addr.ifindex, 0 | LOOPBACK_INDEX | ETHERNET_INDEX) {
-            return Err(ENODEV);
-        }
+        crate::net::control::bound_link(addr.ifindex)?;
         self.with_state(|s| {
             s.ifindex = addr.ifindex;
             if addr.protocol != 0 {

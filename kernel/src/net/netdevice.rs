@@ -220,6 +220,17 @@ pub fn present(link: Link, device: &Device) -> Result<Link, i32> {
     Ok(link)
 }
 
+/// The interface a packet socket binds to (packet(7) `sll_ifindex`). Index 0
+/// is the wildcard, any interface; another index must be `lo`'s, or `eth0`'s
+/// while a network device is attached, else ENODEV.
+pub fn bound_link(index: i32, device: &Device) -> Result<Option<Link>, i32> {
+    if index == 0 {
+        return Ok(None);
+    }
+    let link = Link::from_index(index).ok_or(ENODEV)?;
+    present(link, device).map(Some)
+}
+
 /// Carry out a `struct ifreq` request, leaving its answer in `ifreq`.
 pub fn interface_request(
     table: &mut Table,

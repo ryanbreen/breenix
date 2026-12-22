@@ -234,3 +234,17 @@ fn link_addresses_and_frames_read_as_packet_7_gives_them() {
     assert!(Frame::of(&frame[..13], MAC, false).is_none());
     assert_eq!(header([0xff; 6], MAC, 0x0806)[12..], [0x08, 0x06]);
 }
+
+/// packet(7) bind: index 0 is any interface; another must name an interface
+/// the machine has, so `eth0`'s index is ENODEV while no device is attached.
+#[test]
+fn a_packet_bind_names_any_interface_or_a_present_one() {
+    let absent = Device { mac: None, carrier: false };
+    assert_eq!(bound_link(0, &absent), Ok(None));
+    assert_eq!(bound_link(1, &absent), Ok(Some(Link::Loopback)));
+    assert_eq!(bound_link(2, &absent), Err(ENODEV));
+    assert_eq!(bound_link(2, &DEVICE), Ok(Some(Link::Ethernet)));
+    for index in [-1, 3, 999] {
+        assert_eq!(bound_link(index, &DEVICE), Err(ENODEV), "index {index}");
+    }
+}
