@@ -72,3 +72,20 @@ fn buttons_answer_on_release_and_fields_keep_their_keys() {
     assert_eq!(d.key(&KeyInput::new(Key::Enter)), DialogEvent::Chose(2));
     assert_eq!(d.key(&KeyInput::new(Key::Escape)), DialogEvent::Chose(1));
 }
+
+/// A Command chord that no button answers goes to the focused field (ruling DEV-649 (2)):
+/// Command Left moves to the line's start and Command Z undoes typing, neither typing a letter.
+#[test]
+fn fields_take_command_chords_no_button_answers() {
+    let mut d = Dialog::new("New Folder", "")
+        .field("Name", "", 64)
+        .button(1, "Cancel", libbui::widget::dialog::Kind::Cancel)
+        .button(2, "Create", libbui::widget::dialog::Kind::Default)
+        .open(Rect::new(0, 0, 800, 600), Theme::active());
+    d.key(&KeyInput::text("ab"));
+    assert_eq!(d.key(&KeyInput::new(Key::Left).with_modifiers(false, false, false, true)), DialogEvent::None);
+    d.key(&KeyInput::text("x"));
+    assert_eq!(d.text(0), "xab");
+    assert_eq!(d.key(&KeyInput::text("z").with_modifiers(false, false, false, true)), DialogEvent::None);
+    assert_eq!(d.text(0), "ab");
+}

@@ -84,3 +84,50 @@ fn caret_and_clicks_follow_the_font_the_field_is_drawn_with() {
     f.update(&libbui::InputState { mouse_x: x, mouse_y: 10, mouse_down: true, mouse_pressed: true, mouse_released: false, time_ms: 1 });
     assert_eq!(f.cursor(), 2);
 }
+#[test]
+fn mac_line_and_word_keys_and_undo_by_typing_run() {
+    // A navigation key with Shift, Option, and Command.
+    let with = |key: Key, shift: bool, alt: bool, logo: bool| KeyInput::new(key).with_modifiers(shift, false, alt, logo);
+    let typed = |text: &'static str| KeyInput::text(text);
+    let mut f = field(100);
+    for ch in ["o", "p", "e", "n", " "] {
+        f.key(&typed(ch));
+    }
+    f.insert_str("my-file.txt");
+    // Holding Command types no letter.
+    f.key(&typed("q").with_modifiers(false, false, false, true));
+    assert_eq!(f.text(), "open my-file.txt");
+    // Option Left stops at word starts; Command Left and Right go to the ends.
+    f.key(&with(Key::Left, false, true, false));
+    assert_eq!(f.cursor(), 13);
+    f.key(&with(Key::Left, false, true, false));
+    f.key(&with(Key::Left, false, true, false));
+    assert_eq!(f.cursor(), 5);
+    f.key(&with(Key::Right, true, false, true));
+    assert_eq!(f.selected_text(), "my-file.txt");
+    f.key(&with(Key::Left, false, false, true));
+    assert_eq!((f.cursor(), f.selection()), (0, None));
+    // Option Backspace deletes a word; Command Backspace deletes to the start.
+    f.key(&with(Key::End, false, false, false));
+    f.key(&with(Key::Backspace, false, true, false));
+    assert_eq!(f.text(), "open my-file.");
+    f.key(&with(Key::Left, false, true, false));
+    f.key(&with(Key::Backspace, false, false, true));
+    assert_eq!(f.text(), "file.");
+    // Command Z takes back one edit at a time; the typed run "open " was one edit.
+    let undo = typed("z").with_modifiers(false, false, false, true);
+    let redo = typed("Z").with_modifiers(true, false, false, true);
+    f.key(&undo);
+    assert_eq!(f.text(), "open my-file.");
+    f.key(&undo);
+    assert_eq!(f.text(), "open my-file.txt");
+    f.key(&undo);
+    assert_eq!(f.text(), "", "inserted text is not an edit of its own; typing was one step");
+    // Command Shift Z redoes; Control Z (its control byte) undoes as Command Z does.
+    f.key(&redo);
+    assert_eq!(f.text(), "open my-file.txt");
+    f.key(&typed("a").with_modifiers(false, false, false, true));
+    assert_eq!(f.selected_text(), "open my-file.txt");
+    f.key(&typed("\x1a").with_modifiers(false, true, false, false));
+    assert_eq!(f.text(), "");
+}

@@ -63,8 +63,8 @@ pub enum Event {
     /// Render after dispatch, once for the whole epoch, rather than per tick.
     AnimationTick { time_ms: u64 },
     /// A key was pressed. `keycode` is the Linux key code, `text` the UTF-8 text the compositor
-    /// attached, `ascii` its first byte when that is printable ASCII (else 0), and `repeat`
-    /// marks an auto-repeat.
+    /// attached, `ascii` its first byte when that is printable ASCII and Command is up (else
+    /// 0), and `repeat` marks an auto-repeat.
     KeyPress { ascii: u8, keycode: u32, modifiers: Modifiers, text: String, repeat: bool },
     /// A key was released.
     KeyRelease { keycode: u32, modifiers: Modifiers },
@@ -120,7 +120,10 @@ impl Event {
         let text = String::from_utf8_lossy(raw.text()).into_owned();
         match raw.kind {
             event_kind::KEY_PRESS => Event::KeyPress {
+                // A Command chord is a shortcut, not typing: its letter stays in `text` for
+                // `key_input`, as a Control chord's control byte does, and `ascii` is 0.
                 ascii: match raw.text().first() {
+                    _ if modifiers.logo => 0,
                     Some(&b) if (0x20..0x7f).contains(&b) || b == b'\n' || b == b'\t' || b == 0x08 => b,
                     _ => 0,
                 },
@@ -193,6 +196,20 @@ impl Event {
             modifiers.alt,
             modifiers.logo,
         ))
+    }
+}
+
+impl Event {
+    /// Command (or Control) W, close the window, or Q, quit the app: what an app without
+    /// menus of its own does with them is close.
+    pub fn window_action(&self) -> Option<libbui::shortcut::WindowAction> {
+        self.key_input().as_ref().and_then(libbui::shortcut::window_action)
+    }
+
+    /// This event, with Command W or Q turned into a close request: for an app whose one
+    /// window closing ends it.
+    pub fn shortcuts_as_close(self) -> Event {
+        if self.window_action().is_some() { Event::CloseRequested } else { self }
     }
 }
 
