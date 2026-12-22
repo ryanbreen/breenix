@@ -61,7 +61,10 @@ fn widget_set_reports_roles_values_flags_and_children() {
         MenuItem::checkable(b"Show", 1, libbui::shortcut::Shortcut::NONE, true),
     ] }]);
     menu.layout(&theme);
-    menu.update(&InputState::from_raw(15, 25, 1, 0, 0), &theme);
+    // Press the heading where the look put it.
+    let file = menu.tree_nodes("menu", Some("root"), clip, &theme)[1].bounds;
+    let (fx, fy) = ((file[0] + file[2] / 2) as i32, (file[1] + file[3] / 2) as i32);
+    menu.update(&InputState::from_raw(fx, fy, 1, 0, 0), &theme);
     let m = menu.tree_nodes("menu", Some("root"), clip, &theme);
     assert_eq!(m.iter().map(|n| n.role).collect::<Vec<_>>(), vec![Role::Menubar, Role::Menu, Role::Menuitem]);
     assert!(m[1].flags.contains(&Flag::Expanded));

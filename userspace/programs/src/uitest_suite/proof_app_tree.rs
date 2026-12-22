@@ -112,7 +112,7 @@ pub fn menu(tree: &Tree, stage: usize, scale: u32) -> Result<(), String> {
     bounds(
         tree,
         "menu",
-        [0, 0, 640, if stage == 1 { 66 } else { 22 }],
+        [0, 0, 640, if stage == 1 { 124 } else { 36 }],
         scale,
     )?;
     equal(
@@ -129,9 +129,11 @@ pub fn menu(tree: &Tree, stage: usize, scale: u32) -> Result<(), String> {
     )?;
     flag(tree, "menu/0", Flag::Expanded, stage == 1)?;
     if stage == 1 {
-        bounds(tree, "menu/0", [0, 22, 140, 44], scale)?;
+        bounds(tree, "menu/0", [3, 39, 190, 80], scale)?;
     }
-    for (key, name, value, y) in [("menu/0/0", "Choose", 7, 22), ("menu/0/1", "Reset", 8, 44)] {
+    // Under the fixture look: a 36-unit bar; the panel 3 below it and 3 in from the side, its
+    // shadow rim, a hairline low, to y 124; rows of 36 after 4 of padding; the narrowest panel, 190.
+    for (key, name, value, y) in [("menu/0/0", "Choose", 7, 43), ("menu/0/1", "Reset", 8, 79)] {
         let n = node(tree, key)?;
         equal(
             key,
@@ -141,12 +143,12 @@ pub fn menu(tree: &Tree, stage: usize, scale: u32) -> Result<(), String> {
         )?;
         equal(key, "name", json!(n.name), json!(name))?;
         equal(key, "value", n.value.clone(), json!(value))?;
-        bounds(tree, key, [0, y, 140, 22], scale)?;
+        bounds(tree, key, [3, y, 190, 36], scale)?;
         equal(
             key,
             "clip",
             json!(n.clip),
-            json!([0, y, 140, 22].map(|v| v * i64::from(scale))),
+            json!([3, y, 190, 36].map(|v| v * i64::from(scale))),
         )?;
         flag(tree, key, Flag::Visible, stage == 1)?;
         flag(tree, key, Flag::Enabled, true)?;

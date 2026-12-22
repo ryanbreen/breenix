@@ -26,6 +26,35 @@ pub fn draw_group(fb: &mut FrameBuf, card: &Rect, theme: &Theme) {
     drawing::rounded_rect(fb, card.x + line, card.y + line, card.w - 2 * line, card.h - 2 * line, (g.radius - line).max(0), g.back);
 }
 
+/// How far a floating panel's shadow rim reaches past its sides (`draw_floating`).
+pub fn floating_rim(theme: &Theme) -> i32 {
+    theme.space.s
+}
+
+/// What a floating panel at `panel` covers, its shadow rim included, which sits a hairline lower
+/// than the panel's sides (`draw_floating`).
+pub fn floating_reach(panel: &Rect, theme: &Theme) -> Rect {
+    let (line, rim) = (theme.border_width, floating_rim(theme));
+    let (x, y) = (panel.x - rim, panel.y.min(panel.y - rim + line));
+    let (right, bottom) = (panel.right() + rim, panel.bottom().max(panel.bottom() + rim + line));
+    Rect::new(x, y, right - x, bottom - y)
+}
+
+/// Draw a panel that floats over a window's content, such as a sheet or a menu: the group's
+/// fill and corners inside a hairline in the look's border colour, standing off what is behind
+/// it on a rim of the look's shadow a hairline lower than its sides. A look with square
+/// controls draws it square.
+pub fn draw_floating(fb: &mut FrameBuf, panel: &Rect, theme: &Theme) {
+    let (line, rim) = (theme.border_width, floating_rim(theme));
+    let radius = if theme.radius > 0 { theme.group.radius } else { 0 };
+    let shape = |fb: &mut FrameBuf, x: i32, y: i32, w: i32, h: i32, r: i32, c: Color| {
+        if r > 0 { drawing::rounded_rect(fb, x, y, w, h, r, c) } else { drawing::fill_rect(fb, x, y, w, h, c) }
+    };
+    shape(fb, panel.x - rim, panel.y - rim + line, panel.w + 2 * rim, panel.h + 2 * rim, if radius > 0 { radius + rim } else { 0 }, theme.group.shadow);
+    shape(fb, panel.x, panel.y, panel.w, panel.h, radius, theme.border);
+    shape(fb, panel.x + line, panel.y + line, panel.w - 2 * line, panel.h - 2 * line, (radius - line).max(0), theme.group.back);
+}
+
 /// The hairlines between a group's rows, inset by the group's padding on the left.
 pub fn draw_rules(fb: &mut FrameBuf, card: &Rect, rows: &[i32], theme: &Theme) {
     let g = theme.group;
