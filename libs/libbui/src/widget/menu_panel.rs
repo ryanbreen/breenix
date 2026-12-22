@@ -24,7 +24,7 @@ pub const NO_ACTION: MenuAction = 0;
 /// What a menu reports for one input.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuEvent {
-    /// Nothing for the app to do.
+    /// The input chose no item and left the menu open.
     None,
     /// An item was chosen; payload is the item's `action` ID. The menu has closed.
     Activated(MenuAction),
@@ -85,8 +85,8 @@ pub struct MenuPanel {
     first: usize,
 }
 
-/// How a panel's rows fit its rectangle: their height, and the arrow strips' (0 when the rows
-/// all show).
+/// How a panel's rows fit its rectangle: their height, and the arrow strips' (0 when it
+/// shows its rows without scrolling).
 #[derive(Clone, Copy)]
 struct Fit {
     row: i32,
@@ -127,7 +127,7 @@ impl MenuPanel {
         self.first = self.first.min(self.last_first(theme));
     }
 
-    /// The height of the panel with its rows tightened just enough to fit `room`, or `None`
+    /// The height of the panel with its rows tightened just enough to fit `room`; empty
     /// when rows of a line each do not fit and the panel must scroll.
     pub fn fit_height(&self, room: i32, theme: &Theme) -> Option<i32> {
         let m = Metrics::of(theme);
@@ -147,7 +147,7 @@ impl MenuPanel {
         2 * Self::strip_height(&m) + m.line
     }
 
-    /// The panel's natural width and height: every row, the widest label and shortcut, at
+    /// The panel's natural width and height: its rows, the widest label and shortcut, at
     /// least the look's narrowest menu and at most `max_width(theme)`.
     pub fn size(&self, theme: &Theme) -> (i32, i32) {
         let m = Metrics::of(theme);
@@ -191,7 +191,7 @@ impl MenuPanel {
             .map(|(i, _, _)| i)
     }
 
-    /// Follow the pointer: highlight the item under it (none off the items). Returns the
+    /// Follow the pointer: highlight the item under it (no item when it is off them). Returns the
     /// highlighted item.
     pub fn pointer(&mut self, x: i32, y: i32, theme: &Theme) -> Option<usize> {
         self.hover = self.item_at(x, y, theme);
@@ -390,7 +390,7 @@ impl MenuPanel {
         Rect::new(self.rect.x, self.rect.y + edge, self.rect.w, (self.rect.h - 2 * edge).max(0))
     }
 
-    /// A scrolling panel's arrow strips at its top and foot; empty when its rows all show.
+    /// A scrolling panel's arrow strips at its top and foot; empty when it shows its rows without scrolling.
     fn arrows(&self, theme: &Theme) -> (Rect, Rect) {
         let strip = self.fit(theme).strip;
         let r = self.rect;
@@ -461,7 +461,7 @@ impl MenuPanel {
     }
 }
 
-/// Whether a scrolled panel draws `row`: only when all of it is inside `view`, so no cut-off
+/// Whether a scrolled panel draws `row`: only when it fits inside `view`, so no cut-off
 /// row or sliver of one shows beside an arrow strip.
 fn shows(row: &Rect, view: &Rect) -> bool {
     row.h > 0 && row.y >= view.y && row.bottom() <= view.bottom()

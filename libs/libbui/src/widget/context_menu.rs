@@ -6,7 +6,8 @@
 //! use libbui::widget::menu_panel::{MenuEvent, MenuItem};
 //!
 //! // Open it on the right button's press (breengel's `Event::MouseButton` with
-//! // `buttons::RIGHT` pressed), at the pointer, inside the window's content:
+//! // `buttons::RIGHT` pressed), at the pointer, inside the window's content. `Shortcut::NONE`
+//! // is the constant for an item without one (claim-lint:ok: libs/libbui/src/shortcut.rs):
 //! let items = vec![
 //!     MenuItem::new(b"Open", OPEN, Shortcut::cmd(b'o')),
 //!     MenuItem::new(format!("Rename \"{name}\"").into_bytes(), RENAME, Shortcut::NONE),
@@ -16,7 +17,9 @@
 //! ];
 //! menu = Some(ContextMenu::open(items, (x, y), content, theme));
 //!
-//! // While it is open, every pointer event and every key goes to it and nothing beneath:
+//! // While it is open, pointer events and keys go to it, not to the window beneath.
+//! // `MenuEvent::None` is the variant for an input that chose no item and left the menu open
+//! // (claim-lint:ok: libs/libbui/src/widget/menu_panel.rs):
 //! if let Some(m) = &mut menu {
 //!     // `InputState` has one button. Build it from whichever button is held, so the right
 //!     // button that opened the menu and a later left click both reach it:
@@ -37,8 +40,8 @@
 //! - It opens with its top-left corner at the point. Near `within`'s right or bottom edge it
 //!   opens to the left of or above the point instead, then moves as little as it must to stay
 //!   inside. A menu taller than `within` tightens its rows toward one line each, and past that
-//!   scrolls, with arrow strips at the ends: a press on a strip scrolls one row and does
-//!   nothing else until its release (a wheel can call `scroll_by`).
+//!   scrolls, with arrow strips at the ends: a press on a strip scrolls one row, and its
+//!   release chooses no item (a wheel can call `scroll_by`).
 //! - Releasing the opening press without moving leaves the menu open. Dragging onto an item
 //!   and releasing there chooses it; dragging off the menu and releasing there closes it.
 //! - Afterwards a click on an item chooses it. A press outside closes it and returns `Closed`
@@ -71,7 +74,7 @@ pub struct ContextMenu {
     moved: bool,
     /// A press after opening landed inside the panel and is held.
     pressed_inside: bool,
-    /// A press on an arrow strip is held: it scrolled, and its release does nothing.
+    /// A press on an arrow strip is held: it scrolled, and its release chooses no item.
     strip_pressed: bool,
     redraw: bool,
 }
@@ -173,7 +176,7 @@ impl ContextMenu {
         MenuEvent::None
     }
 
-    /// A key while the menu is open. Every key is the menu's.
+    /// A key while the menu is open. The menu takes the keys while it is open.
     pub fn key(&mut self, input: &KeyInput<'_>) -> MenuEvent {
         if !self.open {
             self.redraw = false;

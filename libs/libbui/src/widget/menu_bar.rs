@@ -42,7 +42,8 @@ enum MenuState {
 
 /// Horizontal menu bar with pull-down menus. The bar is as tall as the look makes it
 /// (`bar_height`), whatever height its rectangle is given. `update` and `key` return
-/// `MenuEvent::None` or `MenuEvent::Activated`, never `Closed`.
+/// `MenuEvent::Activated` for a chosen item and otherwise the empty variant; a bar does not
+/// return `Closed`.
 pub struct MenuBar {
     layout_theme: Theme,
     rect: Rect,
@@ -150,7 +151,7 @@ impl MenuBar {
         self.strip_pressed = false;
     }
 
-    /// Open menu `idx` from its top, nothing highlighted.
+    /// Open menu `idx` from its top, with no item highlighted.
     fn open(&mut self, idx: usize, theme: &Theme) {
         if let Some(old) = self.open_index {
             self.panels[old].set_hovered(None, theme);
@@ -418,7 +419,7 @@ impl MenuBar {
     }
 
     /// Place each drop-down a little below its heading at full size where the area has room
-    /// (`set_area`; the bar's width when none is set). Otherwise it moves left, narrows, its rows
+    /// (`set_area`; without one, the bar's width). Otherwise it moves left, narrows, its rows
     /// tighten (to a line each at the least), and it closes the gap under the bar, each only as
     /// far as it must for the panel and its shadow to stay inside the area. Its top stays at or
     /// below the bar's foot, so a still click on a heading lands on the heading rather than a

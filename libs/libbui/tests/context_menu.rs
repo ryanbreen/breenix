@@ -72,7 +72,7 @@ fn near_the_right_and_bottom_edges_it_opens_left_of_and_above_the_point_and_a_ta
     let visible = |menu: &ContextMenu, i| item(menu, &theme, i).flags.contains(&Flag::Visible);
     assert!(visible(&menu, 0) && !visible(&menu, 19));
     // A press on the foot's arrow strip scrolls a row and only scrolls: released on the row it
-    // scrolled under the pointer, it chooses nothing (DEV-655).
+    // scrolled under the pointer, it chooses no item (DEV-655).
     let r = menu.rect();
     let foot = (r.x + r.w / 2, r.bottom() - 1);
     menu.update(&input(foot, 0, 0));
