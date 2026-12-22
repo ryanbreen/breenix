@@ -20,6 +20,9 @@ pub struct Page {
     labels: Vec<(&'static str, Rect, (i32, i32), DragLabel<'static>)>,
     target: Rect,
     area: Rect,
+    /// The part of `area` the window shows: a drop lands only here, so a release past the
+    /// window's edge cancels even over a folder scrolled out of view.
+    shown: Rect,
     files: [Rect; 3],
     folders: [Rect; 2],
     held: [usize; 2],
@@ -34,6 +37,7 @@ impl Page {
             labels: Vec::new(),
             target: none,
             area: none,
+            shown: none,
             files: [none; 3],
             folders: [none; 2],
             held: [0; 2],
@@ -41,9 +45,12 @@ impl Page {
             report: String::new(),
         }
     }
-    /// The folder under the pointer while a drag is under way.
+    /// The folder under the pointer while a drag is under way, where the window shows it.
     fn under(&self) -> Option<usize> {
         let (x, y) = self.drag.at()?;
+        if !self.shown.contains(x, y) {
+            return None;
+        }
         self.folders.iter().position(|f| f.contains(x, y))
     }
     fn label(&self) -> Option<((i32, i32), DragLabel<'static>)> {
@@ -111,6 +118,7 @@ impl page::Page for Page {
         let h = if beside { files_h.max(2 * FOLDER_H + GAP) } else { files_h + 2 * GAP + 2 * FOLDER_H + GAP };
         let area = l.try_it(h);
         self.area = area;
+        self.shown = area.intersection(l.view());
         let fw = FILE_W.min(area.w);
         for (i, f) in self.files.iter_mut().enumerate() {
             *f = Rect::new(area.x, area.y + i as i32 * (FILE_H + GAP), fw, FILE_H);
@@ -160,7 +168,7 @@ impl page::Page for Page {
             }
         }
         let armed = self.drag.is_armed();
-        match self.drag.update(input, self.area) {
+        match self.drag.update(input, self.shown) {
             DragEvent::Started => self.report = "Dragging; Escape or a release outside the area cancels".into(),
             DragEvent::Dropped { payload, at } => {
                 self.report = match self.folders.iter().position(|f| f.contains(at.0, at.1)) {
