@@ -111,10 +111,51 @@ write, a terminal control, fchown or fchmod through it fails with EIO; poll repo
 blocked on it returns, and close succeeds. `/dev/tty0` answers for the terminal in the foreground at each operation.
 Descriptions opened afterwards, getty's reopened line among them, are unaffected.
 
+## Desktop logins
+
+`/usr/sbin/bdm` is a desktop's one root process. It holds `/dev/seat0` and gives the seat to `greeter` whenever no
+session runs. Assigning the seat takes back the four rights its previous owner held through it
+(`kernel/src/fs/devfs/seat.rs`): the compositor claim, the display, the input readers it had open (they then read
+end of file), and the sound stream. For a session, bdm
+checks the account as login does (a strict passwd entry, a shadow line, not expired, and a listed shell), refuses
+root, and gives the seat to the account. It makes `/run/bwm` and `/run/user/<uid>` the account's (0700), and forks
+the session leader. The leader starts a new session, closes the descriptors above the standard three, takes the
+account's groups and IDs, login.defs' umask, and the home directory, puts `/dev/null` on its input and
+`session.log` in the runtime directory (0600, opened as the account) on its output, and runs `/usr/bin/bsession`
+with login's environment plus `MAIL`, `BREENIX_SESSION=desktop`, and `BREENIX_RUNTIME_DIR`. bdm records the session in utmp,
+wtmp, and lastlog on the line `seat0`, and writes an authentication log line (`bdm[pid] ... tty=seat0`).
+
+bsession runs as the account. It starts bwm, waits for bwm's first frame, and starts each program in
+`~/.config/breenix/autostart`, or in `/etc/session-autostart` when the account has no list of its own: one
+absolute path and its arguments per line, with `#` starting a comment. It restarts bwm when bwm fails, and it
+ends the session when bwm exits with the log out status (10) or fails three times within 5 seconds of starting.
+
+In a session (`BREENIX_SESSION=desktop`), the taskbar's name opens a menu whose Log out item ends bwm with
+that status. bsession then sends SIGTERM to its process group and exits. bdm first gives the seat back to
+`greeter`, so a process left of the session loses the display, the compositor, input, and sound. bdm is the session's
+subreaper, so the session is exactly bdm's descendants: it sends them SIGTERM, and after 5 seconds it sends SIGKILL
+to what each new look at the process table finds, for up to 5 seconds more. Both waits are bounded by the clock
+alone. A chain of processes that each fork and exit faster than one look can outlast that bound; bdm names what
+is left, which holds no right to the seat. Ending such a chain needs the kernel's login-session tag (K7). It then closes the utmp and wtmp records, clears `/run/bwm`, and clears the runtime directory unless the
+account has another session. A directory an account owned is first renamed aside in `/run`, which only root may
+change, and then emptied by a child running as that account for at most 2 seconds.
+
+A bwm that does not run as root composes, lists, and focuses only root's windows and its own account's. It uses an
+existing `/run/bwm` only when the directory is its own. A bterm whose `SHELL` is an absolute path starts that
+shell as a login shell (`-` before its name). bdm's SIGTERM ends a running session the same way and then bdm.
+
+The login screen is the next milestone, so until then bdm starts a session only through the test switch
+`/run/breenix/test-login`. bdm honours it only in a suite boot (the kernel's test-control latch), when it is a
+regular file owned by root:root with mode 0600 or stricter and one link, and when the one account name it holds
+has a `passwd` record in `/etc/breenix/test-fixtures`. Otherwise bdm prints the reason
+(`[bdm] test-login ignored: ...`) and leaves the seat with `greeter`. init still starts root's desktop itself, so
+no shipped image runs bdm yet. The window-manager suite's `session` category tests the switch, the login, the
+logout, and the window filter as the fixture account `ud`.
+
 ## Test accounts
 
-Test images carry the users suite's fixture accounts `ua` (2001, in `ug` 2100), `ub` (2002) and `uw` (2003, in
-wheel), with locked passwords and homes under `/etc/breenix/test-users`. The image builder records each account
+Test images carry the users suite's fixture accounts `ua` (2001, in `ug` 2100), `ub` (2002), `uw` (2003, in
+wheel), and `ud` (2004), with locked passwords and homes under `/etc/breenix/test-users`. The image builder records each account
 record the fixtures add, verbatim, in `/etc/breenix/test-fixtures`, with the SSH oracle's `sshtest` and `uw`'s
 wheel membership (`scripts/install-layout.sh`). `persistent-install` leaves out exactly those records, a membership
 only together with its account's own record, from the generation's factory defaults and the machine store, and

@@ -486,6 +486,12 @@ Alt+Shift+Tab = focus_prev
 HOTKEYS
             echo "  Created /etc/hotkeys.conf"
 
+            # What a desktop session starts after bwm (bsession; a user's
+            # ~/.config/breenix/autostart replaces it).
+            printf '# Programs a desktop session starts after bwm, one per line.\n/usr/bin/bterm\n/usr/bin/bounce\n' \
+                > /mnt/ext2/etc/session-autostart
+            echo "  Created /etc/session-autostart"
+
             # Create /etc/init.js - bsh boot script executed by init
             if [ "$BREENIX_ARCH" = aarch64 ]; then
             cat > /mnt/ext2/etc/init.js << 'INITJS'
@@ -790,6 +796,12 @@ Alt+Tab      = focus_next
 Alt+Shift+Tab = focus_prev
 HOTKEYS
     echo "  Created /etc/hotkeys.conf"
+
+    # What a desktop session starts after bwm (bsession; a user's
+    # ~/.config/breenix/autostart replaces it).
+    printf '# Programs a desktop session starts after bwm, one per line.\n/usr/bin/bterm\n/usr/bin/bounce\n' \
+        > "$MOUNT_DIR/etc/session-autostart"
+    echo "  Created /etc/session-autostart"
 
     # Create /etc/init.js - bsh boot script executed by init
     if [ "$ARCH" = aarch64 ]; then

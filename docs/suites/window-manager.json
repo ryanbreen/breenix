@@ -354,6 +354,28 @@
       ]
     },
     {
+      "id": "session",
+      "title": "Desktop sessions & logout",
+      "cases": [
+        {
+          "id": "switch-login",
+          "title": "The test switch starts a session whose bsession, bwm, bterm, and login shell run as the fixture account with its environment"
+        },
+        {
+          "id": "logout",
+          "title": "Log out ends every session process, returns the seat to greeter, ends an escaped input reader, and records the logout"
+        },
+        {
+          "id": "switch-refused",
+          "title": "A switch naming a non-fixture account, owned by another account, or readable by others starts no session"
+        },
+        {
+          "id": "foreign-window-hidden",
+          "title": "Another account's window is neither composed nor focused on a session's desktop"
+        }
+      ]
+    },
+    {
       "id": "liveness",
       "title": "Idle, stalls & stress",
       "cases": [
