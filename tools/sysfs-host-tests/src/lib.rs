@@ -5,6 +5,9 @@
 
 extern crate alloc;
 
+#[allow(dead_code)] // The layout uses only `render`.
+#[path = "../../../kernel/src/fs/procfs/text.rs"]
+mod text;
 #[path = "../../../kernel/src/fs/procfs/sysfs_layout.rs"]
 mod sysfs_layout;
 

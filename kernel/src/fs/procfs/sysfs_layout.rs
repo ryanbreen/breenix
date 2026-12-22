@@ -27,6 +27,7 @@
 //! CPU's `online`, a block's `state` and `online`, and the pool files fail
 //! with EOPNOTSUPP (`writable` names them); the file modes still say 0644,
 //! as on a kernel that has those interfaces.
+use super::text::render;
 use alloc::{string::String, vec::Vec};
 use core::fmt::{self, Write};
 
@@ -256,9 +257,10 @@ impl Node {
     /// The names in this directory, in a fixed order; ENOTDIR for a file.
     pub fn list(self, facts: &dyn Facts) -> Result<Vec<String>, i32> {
         let mut names = Vec::new();
+        // Each name renders fallibly (`text::render`), and its slot is
+        // reserved before the push.
         let mut push = |args: fmt::Arguments<'_>| -> Result<(), i32> {
-            let mut name = String::new();
-            name.write_fmt(args).map_err(|_| ENOMEM)?;
+            let name = render(args)?;
             names.try_reserve(1).map_err(|_| ENOMEM)?;
             names.push(name);
             Ok(())
