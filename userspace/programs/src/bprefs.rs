@@ -15,6 +15,8 @@ mod about;
 mod app;
 #[path = "bprefs/helper_client.rs"]
 mod helper_client;
+#[path = "bprefs/hits.rs"]
+mod hits;
 #[path = "bprefs/layout.rs"]
 mod layout;
 #[path = "bprefs_helper/netconf.rs"]
@@ -31,6 +33,7 @@ mod wire;
 use app::{App, Button, Focus, Key, Loaded, Pane, UserRow, Users, BUTTONS, NET_BUTTONS, PANES};
 use breengel::tree::{Flag, Node, Role, Tree};
 use breengel::{CachedFont, Event, Handled, Window};
+use hits::{Hit, Hits, Target};
 use layout::Area;
 use libbui::text::ScaledText;
 use libbui::theme::Hue;
@@ -53,24 +56,6 @@ const MODIFIER_KEYS: [u32; 8] = [29, 42, 54, 56, 97, 100, 125, 126];
 const VISIBLE_IFACES: usize = 3;
 /// How often the network pane reads again while the DHCP client works.
 const NETWORK_FOLLOW: std::time::Duration = std::time::Duration::from_secs(1);
-
-#[derive(Clone, Copy)]
-enum Target {
-    Pane(Pane),
-    User(usize),
-    Iface(usize),
-    Control(Focus),
-}
-
-#[derive(Clone, Copy)]
-struct Hit {
-    target: Target,
-    rect: [i32; 4],
-}
-
-fn contains(r: [i32; 4], x: i32, y: i32) -> bool {
-    x >= r[0] && y >= r[1] && x < r[0] + r[2] && y < r[1] + r[3]
-}
 
 fn display_mode() -> Result<(u32, u32, u32), String> {
     libbreenix::gpu::current_mode().map(|m| (m.width, m.height, m.scale)).map_err(|e| format!("display mode: {e}"))
@@ -1057,30 +1042,6 @@ fn key_of(keycode: u32, shift: bool) -> Option<Key> {
     })
 }
 
-fn click(app: &mut App, hits: &[Hit], x: i32, y: i32) {
-    let Some(hit) = hits.iter().rev().find(|h| contains(h.rect, x, y)) else { return };
-    match hit.target {
-        Target::Pane(pane) => app.choose_pane(pane),
-        Target::User(i) => {
-            app.selected = i;
-            app.focus = Focus::Users;
-        }
-        Target::Iface(i) => {
-            app.iface_selected = i;
-            app.focus = Focus::Interfaces;
-        }
-        Target::Control(focus) => {
-            app.focus = focus;
-            match focus {
-                Focus::Check => app.key(Key::Space),
-                Focus::Field(_) => {}
-                _ => app.activate(focus),
-            }
-        }
-    }
-    app.settle_focus();
-}
-
 fn quit(mut app: App) -> ! {
     if let Some(sheet) = app.sheet.as_mut() {
         sheet.clear_secrets();
@@ -1118,19 +1079,19 @@ fn main() {
         }
     }
     let mut font = win.take_display_font();
-    let mut hits: Vec<Hit> = Vec::new();
+    let mut hits = Hits::default();
     let mut pending: Option<helper_client::Pending> = None;
     let mut redraw = true;
     loop {
         if redraw {
             match win.surface() {
-                Ok(fb) => hits = render(fb, &app, scale, &mut font),
+                Ok(fb) => hits = Hits::new(render(fb, &app, scale, &mut font), &app),
                 Err(e) => {
                     eprintln!("bprefs: surface: {e}");
                     std::process::exit(1);
                 }
             }
-            publish(&mut win, &app, &hits);
+            publish(&mut win, &app, hits.list());
             if let Err(e) = win.present() {
                 eprintln!("bprefs: present: {e}");
             }
@@ -1156,11 +1117,18 @@ fn main() {
                 }
                 // bwm also sends control text after Tab and Enter.
                 Event::Text { text } if !text.chars().all(char::is_control) => app.text(&text),
-                Event::MouseButton { button: breengel::buttons::LEFT, pressed: true, x, y } => click(&mut app, &hits, x, y),
+                Event::MouseButton { button: breengel::buttons::LEFT, pressed: true, x, y } => hits.click(&mut app, x, y),
                 Event::CloseRequested => close = true,
-                Event::ResizeRequested { width, height } => resize = Some((width, height)),
-                Event::FontChanged => reload_font = true,
-                Event::Resized { .. } => {}
+                // Nothing is where the last frame drew it after a resize or a new font.
+                Event::ResizeRequested { width, height } => {
+                    resize = Some((width, height));
+                    hits.invalidate();
+                }
+                Event::FontChanged => {
+                    reload_font = true;
+                    hits.invalidate();
+                }
+                Event::Resized { .. } => hits.invalidate(),
                 _ => return Handled::NoChange,
             }
             changed = true;

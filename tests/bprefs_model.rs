@@ -7,6 +7,8 @@
 mod about;
 #[path = "../userspace/programs/src/bprefs/app.rs"]
 mod app;
+#[path = "../userspace/programs/src/bprefs/hits.rs"]
+mod hits;
 #[path = "../userspace/programs/src/bprefs/layout.rs"]
 mod layout;
 #[path = "../userspace/programs/src/bprefs_helper/netconf.rs"]
@@ -21,6 +23,7 @@ mod secret_dialog;
 mod wire;
 
 use app::{App, Button, Focus, Key, Loaded, NetBlock, Pane, Users, NET_BUTTONS, PANES};
+use hits::{Hit, Hits, Target};
 use libbui::Theme;
 use rules::Refusal;
 use wire::Op;
@@ -267,6 +270,24 @@ samtoo:x:1000:1000:Sam Too:/home/samtoo:/bin/bsh\n";
     let run = app.run().expect("request");
     assert_eq!(run.op, Op::Password);
     assert_eq!(run.fields, [b"old-secret" as &[u8], b"samtoo", b"new-secret"]);
+}
+
+/// DEV-635(2)(b): Down and a click arrive in one batch. The click lands on the Change Password
+/// button of the frame drawn while your own account was selected; it must not open a sheet
+/// over the account now selected, and neither may pressing a button its card does not show.
+#[test]
+fn a_queued_click_never_acts_on_a_frame_drawn_for_another_selection() {
+    let mut app = app(1000, GROUP_ONE_ADMIN);
+    assert_eq!(app.selected_row().map(|r| r.login.as_str()), Some("sam"));
+    app.focus = Focus::Users;
+    let drawn = vec![Hit { target: Target::Control(Focus::Button(Button::ChangePassword)), rect: [400, 300, 120, 24] }];
+    let hits = Hits::new(drawn, &app);
+    app.key(Key::Down);
+    assert_eq!(app.selected_row().map(|r| r.login.as_str()), Some("ua"));
+    hits.click(&mut app, 410, 310);
+    assert!(app.sheet.is_none(), "the click on the earlier frame opened {:?}", app.sheet.as_ref().map(|s| s.kind));
+    app.activate(Focus::Button(Button::ChangePassword));
+    assert!(app.sheet.is_none(), "Change Password is not on ua's card");
 }
 
 #[test]
