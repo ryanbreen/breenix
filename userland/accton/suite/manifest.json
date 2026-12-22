@@ -1,0 +1,15 @@
+{
+  "format": 1,
+  "program": "accton",
+  "binary": "accton",
+  "provenance": "accton(8), acct(2), acct(5), and Breenix's K55.",
+  "cases": [
+    {"id":"on","argv":["on"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"file","argv":["acct.log"],"source":"gnu","fixture":"log","env":{"BTEST_ROOT":"1"}},
+    {"id":"off","argv":["off"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"upper","argv":["OFF"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"double-dash","argv":["--","off"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"missing","argv":["missing.log"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"directory","argv":["."],"source":"gnu","env":{"BTEST_ROOT":"1"}}
+  ]
+}

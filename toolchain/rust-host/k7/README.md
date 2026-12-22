@@ -72,6 +72,23 @@ The ARM64 hosted executable uses the same interpreter and shared libc
 contract and links bunwind. [`aarch64.json`](aarch64.json) records its
 twin, hosted sysroot, artifact digests and ELF inventory.
 
+### Mac Cargo for the x86-64 dev base
+
+The x86-64 dev base needs only the Mac leg. The `mac_cargo_rebuild` entry in
+[`x86_64.json`](x86_64.json) describes the current pin. To rebuild it, clone a
+retained K5 build directory and give its bootstrap configuration the single
+Mac host and target. The Mac standard library takes libc 0.2.174 from
+crates.io, because the Breenix libc has no Apple bindings: point the
+library's `libc` patch at that registry release. Build `library` at stage 1
+with `--keep-stage 0`. Bootstrap empties the stage-1 sysroot when it keeps
+stage-1 std, so copy `stage1/` and the files named by
+`stage1-std/<mac-target>/release/.libstd-stamp` into a separate directory and
+set `K7_STAGE1_RUSTC` to its `bin/rustc`. Then run the Cargo command above.
+Store Cargo and that directory in `~/.local/share/breenix/pinned-inputs` as
+the [dev base guide](../../../scripts/devbox/README.md#build-the-x86-development-image)
+describes. The bytes depend on the build and Cargo-home paths, so a rebuild
+needs a new pin.
+
 ## Host check inputs
 
 Stage the inputs at the commit you intend to test, then run the group.
