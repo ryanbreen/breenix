@@ -1,4 +1,4 @@
-//! Breenix Wonderland's network fixtures: servers that answer the same way
+//! Wonderland's network fixtures: servers that answer the same way
 //! on each run and listen only on the address they are given.
 //!
 //! `fixture` serves a fixture directory (HTTP, FTP, TFTP, telnet, DNS,

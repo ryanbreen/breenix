@@ -60,14 +60,14 @@ fn core_text_names_the_product_and_each_command_version() {
             .unwrap();
         let prints = |line: &str| line.split(' ').next_back() == Some(release);
         if name == "test" {
-            assert!(!version.contains("(Breenix Wonderland) "));
-        } else if !version.contains("(Breenix Wonderland) ") || !version.lines().any(prints) {
+            assert!(!version.contains("(Wonderland) "));
+        } else if !version.contains("(Wonderland) ") || !version.lines().any(prints) {
             versions.push(format!("{name}: expected {release}: {version}"));
         }
         // Other hosts must not read about the Breenix system.
         for text in [version, text(name, "--help")] {
             for line in text.lines() {
-                if line.replace("Breenix Wonderland", "").contains("Breenix") {
+                if line.contains("Breenix") {
                     wrong.push(format!("{name}: {line}"));
                 }
             }

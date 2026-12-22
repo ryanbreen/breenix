@@ -105,7 +105,7 @@ fn info(command: &str, version: &str, flag: u8, mut out: impl Write) -> io::Resu
                 "Usage: {command} [OPTION]... [FILE]...\n{action}\n{HELP}"
             )
         }
-        b'L' => write!(out, "Breenix Wonderland gzip\n{}", bu_diag::LICENSE),
+        b'L' => write!(out, "Wonderland gzip\n{}", bu_diag::LICENSE),
         _ => writeln!(out, "{}", bu_diag::version_line(command, version)),
     }
 }
