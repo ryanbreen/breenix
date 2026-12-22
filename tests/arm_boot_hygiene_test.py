@@ -75,6 +75,10 @@ mod console_mode {
     fn reconcile_machine_state() {
         assert!(!RECONCILED.swap(true, Ordering::Relaxed));
     }
+    static SYSCTLS: AtomicBool = AtomicBool::new(false);
+    fn apply_sysctls() {
+        assert!(!SYSCTLS.swap(true, Ordering::Relaxed));
+    }
     mod init_network {
         pub fn apply_saved_settings() -> bool {
             assert!(super::RECONCILED.load(super::Ordering::Relaxed), "the network settings follow reconciliation");
@@ -91,6 +95,8 @@ mod console_mode {
             pub fn load(scope: Scope, publish: bool) -> Self {
                 assert_eq!(super::RECONCILED.load(super::Ordering::Relaxed), publish,
                            "only PID 1 reconciles machine state before loading services");
+                assert_eq!(super::SYSCTLS.load(super::Ordering::Relaxed), publish,
+                           "only PID 1 applies the sysctl files before loading services");
                 Self(scope, publish)
             }
             pub fn run(self) -> ! { std::panic::panic_any((self.0, self.1)) }
@@ -102,6 +108,7 @@ mod console_mode {
         for (pid, scope) in [(1, init_services::Scope::All), (42, init_services::Scope::Logins)] {
             PID.store(pid, Ordering::Relaxed);
             RECONCILED.store(false, Ordering::Relaxed);
+            SYSCTLS.store(false, Ordering::Relaxed);
             let stopped = std::panic::catch_unwind(run_console_mode).expect_err("supervisor runs forever");
             let actual = *stopped.downcast::<(init_services::Scope, bool)>().expect("supervisor selection");
             assert_eq!(actual, (scope, pid == 1), "console init PID {pid}");

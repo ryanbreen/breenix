@@ -32,6 +32,14 @@ it is missing and leaves a name that is already there alone. It skips a home or
 directory that the account does not own, or that is a symbolic link. A name that
 the user deletes comes back at the next boot.
 
+Before services start, init runs `sysctl -q --system`, which applies the
+sysctl.d(5) files and then `/etc/sysctl.conf`. The image's own defaults are in
+`/usr/lib/sysctl.d/50-breenix.conf`, and a file of that name in
+`/etc/sysctl.d` replaces it. The image sets `net.ipv4.ping_group_range` to
+`0 4294967294`, the whole group range, so `ping` needs no privilege; the
+kernel's own default, `1 0`, admits no group. The suite modes leave init's
+`main` before this step, so their cases start from the kernel's defaults.
+
 The install intent carries `previous-userland` from the recorded current
 slot's install identity. On the first v2 install, that complete v1 generation
 supplies the initial `/etc` and `/var`; a legacy flat install supplies its
