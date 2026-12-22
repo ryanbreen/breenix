@@ -56,6 +56,21 @@ impl Console {
     }
 }
 
+/// The typematic boot keyboards repeat with (`KDKBDREP`, contract §4.1).
+static REPEAT_DELAY_NS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(report::REPEAT_DELAY_NS);
+static REPEAT_PERIOD_NS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(report::REPEAT_PERIOD_NS);
+
+pub fn typematic() -> report::Typematic {
+    use core::sync::atomic::Ordering::Relaxed;
+    report::Typematic { delay_ns: REPEAT_DELAY_NS.load(Relaxed), period_ns: REPEAT_PERIOD_NS.load(Relaxed) }
+}
+
+pub fn set_typematic(typematic: report::Typematic) {
+    use core::sync::atomic::Ordering::Relaxed;
+    REPEAT_DELAY_NS.store(typematic.delay_ns, Relaxed);
+    REPEAT_PERIOD_NS.store(typematic.period_ns, Relaxed);
+}
+
 static CONSOLE_ARMED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 static FIRST_TYPED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 static LAST_LEDS: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);

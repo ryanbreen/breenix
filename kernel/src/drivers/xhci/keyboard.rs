@@ -531,6 +531,7 @@ impl Controller {
                 use crate::input::hardware::Event;
                 let mut events = [Event::default(); 8 + 6 + 6 + 1];
                 let mut count = 0;
+                pipe.state.set_typematic(crate::drivers::hid_boot::typematic());
                 let decoded = if length == report.len() {
                     pipe.state.report(&report, now, &mut |code, value| {
                         events[count] = Event { kind: input_abi::kind::KEY, code, value };
@@ -589,8 +590,10 @@ impl Controller {
 
     fn tick_keyboards(&mut self) {
         let now = now();
+        let typematic = crate::drivers::hid_boot::typematic();
         for device in &mut self.devices {
             if let Some(pipe) = device.keyboard.as_mut() {
+                pipe.state.set_typematic(typematic);
                 let mut event = None;
                 pipe.state.tick(now, &mut |code, value| {
                     event = Some(crate::input::hardware::Event {

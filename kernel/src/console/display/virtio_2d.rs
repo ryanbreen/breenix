@@ -37,6 +37,7 @@ impl Virtio2d {
             reserved: 0xff,
             bgr: true,
             font: Font::for_display(width, height),
+            limit: None,
         };
         (layout.bytes() <= backing.len()).then(|| Self { backing: backing.as_mut_ptr(), layout })
     }

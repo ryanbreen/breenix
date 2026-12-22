@@ -13,7 +13,7 @@ use super::kbd::{self, Delivery};
 use super::keymap::{self, Action, Lock, Target};
 use super::vt::{self, VT_COUNT};
 use crate::input::event::{Modifiers, PRESS, RELEASE, REPEAT};
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 
 /// Caps Lock, kept per terminal (section 9.1).
 static CAPS: [AtomicBool; VT_COUNT] = [const { AtomicBool::new(false) }; VT_COUNT];
@@ -117,10 +117,32 @@ pub fn key(device: usize, code: u16, value: i32, modifiers: Modifiers, reserved:
     }
 }
 
-/// The keyboard LEDs for the lock state: bit 0 Num Lock, bit 1 Caps Lock (the
-/// foreground terminal's), bit 2 Scroll Lock, as a HID boot keyboard's LED
-/// report orders them.
+/// `KDSETLED`'s lights for each terminal, in ioctl_kd(2) bits, or `FOLLOW`
+/// while they show its lock flags (the default, and after a higher bit).
+static LIGHTS: [AtomicU8; VT_COUNT] = [const { AtomicU8::new(FOLLOW) }; VT_COUNT];
+const FOLLOW: u8 = 0x80;
+
+/// `KDGETLED` on terminal `vt` (1-based): the lights it shows, ioctl_kd(2) bits.
+pub fn lights(vt: usize) -> u8 {
+    match LIGHTS[vt - 1].load(Ordering::Relaxed) {
+        FOLLOW => super::requests::lock_lights(
+            CAPS[vt - 1].load(Ordering::Relaxed),
+            NUM.load(Ordering::Relaxed),
+            SCROLL.load(Ordering::Relaxed),
+        ),
+        set => set,
+    }
+}
+
+/// `KDSETLED` on terminal `vt` (1-based); the caller sends a foreground
+/// terminal's keyboards the new lights (`kd_ioctl`).
+pub fn set_lights(vt: usize, arg: u64) {
+    LIGHTS[vt - 1].store(super::requests::led_override(arg).unwrap_or(FOLLOW), Ordering::Relaxed);
+}
+
+/// The keyboard LEDs for the foreground terminal's lights, as a HID boot
+/// keyboard's LED report orders them: bit 0 Num Lock, bit 1 Caps Lock (the
+/// foreground terminal's), bit 2 Scroll Lock.
 pub fn leds() -> u8 {
-    let caps = CAPS[vt::foreground() - 1].load(Ordering::Relaxed);
-    NUM.load(Ordering::Relaxed) as u8 | (caps as u8) << 1 | (SCROLL.load(Ordering::Relaxed) as u8) << 2
+    super::requests::hid_report(lights(vt::foreground()))
 }

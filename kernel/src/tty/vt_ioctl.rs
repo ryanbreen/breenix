@@ -7,6 +7,7 @@
 
 use crate::console::vt::{self, Source};
 use crate::console::kbd::ioctl as keyboard;
+use crate::console::kd_ioctl as kd;
 use crate::console::font;
 use crate::syscall::errno::{EFAULT, EINVAL, ENOTTY, EPERM, ESRCH};
 use crate::syscall::userptr::{copy_from_user, copy_to_user};
@@ -95,7 +96,7 @@ pub(crate) fn redirected_write(bytes: &[u8], nonblocking: bool) -> Option<crate:
 
 /// Whether `request` is one of this module's.
 pub fn handles(request: u64) -> bool {
-    font::handles(request) || keyboard::handles(request) || matches!(
+    font::handles(request) || keyboard::handles(request) || kd::handles(request) || matches!(
         request,
         VT_LOCKSWITCH | VT_UNLOCKSWITCH | VT_DISALLOCATE | TIOCLINUX | VT_OPENQRY | VT_GETMODE | VT_SETMODE | VT_GETSTATE | VT_RELDISP | VT_ACTIVATE | VT_WAITACTIVE | KDSETMODE
             | KDGETMODE | VT_SCROLLVIEW
@@ -160,10 +161,24 @@ pub fn ioctl(vt: usize, request: u64, arg: u64) -> Result<i32, i32> {
                 Ok((caller.root, caller.ctty_vt == Some(vt)))
             })
         }
+        _ if kd::handles(request) => {
+            kd::run(vt, request, arg, || {
+                let caller = caller()?;
+                Ok((caller.root, caller.ctty_vt))
+            })
+        }
         TIOCLINUX => {
             // Breenix subcodes (contract 4.1). Only SET takes a second byte.
             let code = copy_from_user(arg as *const u8).map_err(|_| EFAULT)?;
             match code {
+                // Blanking acts on the foreground terminal (TIOCLINUX(2const)):
+                // root or a process on a virtual terminal, as for VT_ACTIVATE.
+                kd::TIOCL_BLANKSCREEN | kd::TIOCL_UNBLANKSCREEN => {
+                    permit(&caller()?, vt, false)?;
+                    vt::set_blank(code == kd::TIOCL_BLANKSCREEN);
+                    Ok(0)
+                }
+                kd::TIOCL_BLANKEDSCREEN => Ok(vt::blanked() as i32),
                 11 => {
                     if !caller()?.root { return Err(EPERM); }
                     let bytes = copy_from_user(arg as *const [u8; 2]).map_err(|_| EFAULT)?;

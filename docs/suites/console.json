@@ -276,6 +276,30 @@
         {
           "id": "spare-revoke",
           "title": "Queued rights hold a spare and release ends old reads before reuse"
+        },
+        {
+          "id": "kd-lights",
+          "title": "KDSETLED sets a terminal's lights until a high bit returns them to its lock flags"
+        },
+        {
+          "id": "kd-repeat",
+          "title": "KDKBDREP asks, sets in milliseconds, keeps negative fields and stops repeating at period 0"
+        },
+        {
+          "id": "colour-map",
+          "title": "PIO_CMAP loads the colours the screen is drawn and checked in"
+        },
+        {
+          "id": "screen-map",
+          "title": "PIO_SCRNMAP stores the user map, and the UTF-8 console draws text unchanged"
+        },
+        {
+          "id": "vt-resize",
+          "title": "VT_RESIZE and VT_RESIZEX set a smaller grid at the font and refuse sizes it cannot give"
+        },
+        {
+          "id": "blank",
+          "title": "TIOCLINUX 14 blanks the foreground terminal, 15 names it, and 4 or a switch unblanks it"
         }
       ]
     },
