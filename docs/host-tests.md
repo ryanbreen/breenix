@@ -13,8 +13,8 @@ Before native execution outside the runner, use
 `nice -n 15 python3 scripts/host_safety.py check --manifest-path userland/Cargo.toml -p PACKAGE`.
 Proceed only on exit 0, with a binary built from the checked package and features.
 
-Use a local Docker daemon and the bcapture Linux recipe, which lives in Breenix
-Wonderland since the cut: `tools/bcapture/README.md` in the Wonderland tree that
+Use a local Docker daemon and the bcapture Linux recipe, which lives in Wonderland
+since the cut: `tools/bcapture/README.md` in the Wonderland tree that
 `python3 scripts/wonderland-tree.py fetch` caches at the commit `userland/WONDERLAND` pins
 (see [Wonderland-owned checks](#wonderland-owned-checks)).
 Rebuild older images to include the SSH client, OpenSSL command, and Rust
@@ -42,7 +42,7 @@ a dependency lookup error, or a test failure fails the check.
 
 ## Wonderland-owned checks
 
-`userland/` is Breenix Wonderland's tree at the commit `userland/WONDERLAND` pins.
+`userland/` is Wonderland's tree at the commit `userland/WONDERLAND` pins.
 Three of its checks read `tools/breplay` or `tools/bcapture`, which only Wonderland
 has, so they run in a Wonderland worktree at that commit rather than in this
 checkout. Wonderland's `scripts/check.py` does not run them.
