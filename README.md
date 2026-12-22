@@ -8,6 +8,11 @@ an SSH server, and a native C toolchain.
 [Shell guide](docs/user-guide/bsh-shell-guide.md) · [Users design](docs/users/design.md) ·
 [x86 execution policy](docs/x86-execution-policy.md)
 
+![The Breenix desktop with Terminal, Bounce, and Preferences open](docs/images/desktop/desktop.png)
+
+The desktop on ARM64 QEMU: Terminal running `bsh` with colored `ls` output, the
+Bounce demo, and Preferences showing its Users pane.
+
 BreenFS is Breenix's copy-on-write B-tree filesystem. It supports atomic commits,
 data and metadata checksums with scrub, snapshots, and writable clones. QEMU
 boots can use it as the root filesystem, and on the x86-64 server `/` and
@@ -17,9 +22,18 @@ disk against the records the writer acknowledged, and boot recovery on the same 
 [Power-cut writer](docs/suites/README.md#filesystem-power-cut-writer)
 
 The desktop uses BreenGL for 2D graphics and `bwm` to compose windows and route
-input. Apps include the `bterm` terminal, the `blauncher` app launcher, and the
-Gus Kit drawing app.
+input. Apps include the `bterm` terminal, the `blauncher` app launcher,
+Preferences (`bprefs`), and the Gus Kit drawing app.
 [BreenGL](docs/gui/breengel.md) · [Window manager](docs/gui/bwm.md)
+
+![The blauncher app launcher open over the desktop](docs/images/desktop/launcher.png)
+
+The `blauncher` launcher, with its search field and list of apps.
+
+![The Preferences Add User sheet](docs/images/desktop/preferences-add-user.png)
+
+Preferences' Users pane with its Add User sheet, which asks for a full name, an
+account name, a password, and whether the account is an administrator.
 
 ## Progress
 
