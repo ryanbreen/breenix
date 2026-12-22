@@ -44,6 +44,14 @@ pub(super) struct Bars<'a> {
     pub appbar: Bounds,
     /// The app bar's buttons from the left, each with its window's id.
     pub buttons: Vec<(u64, Bounds)>,
+    /// A desktop session's menu on the taskbar's name; absent outside a session.
+    pub menu: Option<Menu>,
+}
+
+/// The session menu: the name that opens it and, while it is open, its Log out item.
+pub(super) struct Menu {
+    pub name: Bounds,
+    pub log_out: Option<Bounds>,
 }
 
 /// The part of a rectangle on the screen.
@@ -91,6 +99,13 @@ pub(super) fn build<'a>(stack: &Stack, windows: impl IntoIterator<Item = WindowS
     }
     children.push(node("taskbar".into(), "desktop", Role::Status, "Taskbar", Value::Null, bars.taskbar, true, false));
     children.push(node("clock".into(), "taskbar", Role::Label, "Clock", json!(bars.clock), bars.clock_bounds, true, false));
+    if let Some(menu) = &bars.menu {
+        children.push(node("session-menu".into(), "taskbar", Role::Button, "Breenix",
+            json!({"open":menu.log_out.is_some()}), menu.name, true, false));
+        if let Some(item) = menu.log_out {
+            children.push(node("log-out".into(), "session-menu", Role::Button, "Log out", Value::Null, item, true, false));
+        }
+    }
     children.push(node("appbar".into(), "desktop", Role::List, "App bar", Value::Null, bars.appbar, true, false));
     for (id, bounds) in &bars.buttons {
         let title = windows.iter().find(|win| win.id == *id).map_or("", |win| win.title);

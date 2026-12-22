@@ -124,7 +124,7 @@ use desktop_tree::{build, Bars, Chrome, WindowState};
 
 fn bars(buttons: Vec<(u64, [i64; 4])>) -> Bars<'static> {
     Bars { taskbar: [0, 0, 1280, 20], clock: "07:58:11 ET", clock_bounds: [1190, 0, 80, 19],
-        appbar: [0, 770, 1280, 30], buttons }
+        appbar: [0, 770, 1280, 30], buttons, menu: None }
 }
 use tree::{Flag, Role, Tree};
 use std::sync::atomic::{AtomicU64, Ordering};
