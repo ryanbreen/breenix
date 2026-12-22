@@ -307,6 +307,15 @@ pub struct Sheet {
 }
 
 impl Sheet {
+    /// Whether the change loses something it cannot get back, so its button is red and Return
+    /// does not press it (ruling DEV-650 (2)).
+    pub fn destructive(&self) -> bool {
+        self.kind == SheetKind::Remove
+    }
+    /// The button Return presses.
+    pub fn default_button(&self) -> Focus {
+        if self.destructive() { Focus::Cancel } else { Focus::Ok }
+    }
     fn field(&self, key: &str) -> &[u8] {
         self.fields.iter().find(|f| f.key == key).map_or(&[], |f| f.bytes())
     }
@@ -532,7 +541,7 @@ impl App {
             if sheet.admin.is_some() {
                 chain.push(Focus::Check);
             }
-            chain.extend([Focus::Ok, Focus::Cancel]);
+            chain.extend([Focus::Cancel, Focus::Ok]);
             return chain;
         }
         let mut chain = vec![Focus::Panes];
@@ -564,6 +573,15 @@ impl App {
             },
         }
         chain
+    }
+
+    /// A sheet's first field, or else its default button.
+    fn opening_focus(&self) -> Focus {
+        match (&self.sheet, self.chain().first()) {
+            (Some(sheet), Some(Focus::Field(i))) if *i < sheet.fields.len() => Focus::Field(*i),
+            (Some(sheet), _) => sheet.default_button(),
+            (None, first) => first.copied().unwrap_or(Focus::Panes),
+        }
     }
 
     fn step_focus(&mut self, forward: bool) {
@@ -629,6 +647,7 @@ impl App {
                     self.settle_focus();
                 }
             }
+            Key::Space if self.sheet.is_some() && matches!(self.focus, Focus::Ok | Focus::Cancel) => self.activate(self.focus),
             Key::Space => {
                 if self.focus == Focus::Check {
                     if let Some(admin) = self.sheet.as_mut().and_then(|s| s.admin.as_mut()) {
@@ -643,7 +662,10 @@ impl App {
                     }
                 }
             }
-            Key::Enter => self.activate(self.focus),
+            Key::Enter => match self.sheet.as_ref().map(Sheet::default_button) {
+                Some(default) => self.activate(default),
+                None => self.activate(self.focus),
+            },
         }
     }
 
@@ -732,7 +754,7 @@ impl App {
         };
         let admin = (kind == SheetKind::AddUser).then_some(false);
         self.sheet = Some(Sheet { kind, title, message, login, target, fields, admin, confirm, error: None, pending: false, scroll: 0 });
-        self.focus = self.chain()[0];
+        self.focus = self.opening_focus();
     }
 
     /// The network pane's sheets. An interface sheet names the selected
@@ -763,7 +785,7 @@ impl App {
         }
         let target = login.clone().into_bytes();
         self.sheet = Some(Sheet { kind, title, message, login, target, fields, admin: None, confirm: "Apply", error: None, pending: false, scroll: 0 });
-        self.focus = self.chain()[0];
+        self.focus = self.opening_focus();
     }
 
     /// The date and time pane's sheets, each asking for the caller's password
@@ -798,7 +820,7 @@ impl App {
             message = format!("{message} {MANUAL_TIME_LASTS}");
         }
         self.sheet = Some(Sheet { kind, title, message, login: String::new(), target: Vec::new(), fields, admin: None, confirm, error: None, pending: false, scroll: 0 });
-        self.focus = self.chain()[0];
+        self.focus = self.opening_focus();
     }
 
     /// Check the sheet's entries; when they pass, ask the main loop to run it.
@@ -826,7 +848,7 @@ impl App {
             Some(error) => {
                 sheet.error = Some(error);
                 sheet.clear_secrets();
-                self.focus = self.chain()[0];
+                self.focus = self.opening_focus();
             }
             None => self.submit = true,
         }
@@ -895,7 +917,7 @@ impl App {
                 sheet.error = Some(error);
                 sheet.clear_secrets();
                 self.sheet = Some(sheet);
-                self.focus = self.chain().into_iter().find(|f| matches!(f, Focus::Field(i) if self.sheet.as_ref().is_some_and(|s| s.fields[*i].is_secret()))).unwrap_or(Focus::Ok);
+                self.focus = self.chain().into_iter().find(|f| matches!(f, Focus::Field(i) if self.sheet.as_ref().is_some_and(|s| s.fields[*i].is_secret()))).unwrap_or_else(|| self.opening_focus());
             }
         }
     }

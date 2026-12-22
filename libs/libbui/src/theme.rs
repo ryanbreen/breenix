@@ -206,6 +206,35 @@ pub struct Badge {
     pub mark: Color,
 }
 
+/// A dialog (`widget::dialog`, ruling DEV-650): a floating panel over its dimmed window.
+#[derive(Clone, Copy, Debug)]
+pub struct DialogLook {
+    /// The widest panel, whose text wraps inside it, and the narrowest.
+    pub width: i32,
+    pub min_width: i32,
+    /// The space between the panel's sides and its content.
+    pub pad: i32,
+    /// A button's height, its narrowest width, and the space beside its label.
+    pub button_height: i32,
+    pub button_min: i32,
+    pub button_pad: i32,
+    /// How much of `dim_color` covers the window behind, and how much black each of the eight
+    /// layers of the panel's shadow casts, out of 255.
+    pub dim: u8,
+    pub dim_color: Color,
+    pub shadow: u8,
+    /// The default button: the accent, and its hover and pressed fills.
+    pub default_hover: Color,
+    pub default_active: Color,
+    /// A destructive button: its fill, hover, pressed, and label.
+    pub danger: Color,
+    pub danger_hover: Color,
+    pub danger_active: Color,
+    pub danger_text: Color,
+    /// The text that says why the last answer failed.
+    pub error_text: Color,
+}
+
 /// The one spacing scale that widgets and app layouts step by, smallest first.
 #[derive(Clone, Copy, Debug)]
 pub struct Space {
@@ -278,6 +307,7 @@ pub struct Theme {
     pub tiles: Tiles,
     pub badge: Badge,
     pub strip: Strip,
+    pub dialog: DialogLook,
     pub log: LogColors,
     pub fonts: FontsColors,
     pub check: CheckColors,
@@ -379,6 +409,24 @@ static CURRENT: Theme = Theme {
         hover: Color::rgb(47, 51, 63),
         text_active: Color::rgb(226, 229, 237),
         text: Color::rgb(150, 155, 170),
+    },
+    dialog: DialogLook {
+        width: 420,
+        min_width: 320,
+        pad: 20,
+        button_height: 28,
+        button_min: 84,
+        button_pad: 16,
+        dim: 96,
+        dim_color: Color::rgb(0, 0, 0),
+        shadow: 12,
+        default_hover: Color::rgb(86, 144, 232),
+        default_active: Color::rgb(56, 110, 196),
+        danger: Color::rgb(92, 44, 50),
+        danger_hover: Color::rgb(112, 50, 56),
+        danger_active: Color::rgb(132, 56, 62),
+        danger_text: Color::rgb(255, 142, 134),
+        error_text: Color::rgb(255, 128, 120),
     },
     log: LOG,
     fonts: FONTS,
@@ -562,6 +610,24 @@ static FIXTURE: Theme = Theme {
         text_active: Color::rgb(255, 224, 0),
         text: Color::rgb(0, 224, 255),
     },
+    dialog: DialogLook {
+        width: 380,
+        min_width: 260,
+        pad: 14,
+        button_height: 32,
+        button_min: 70,
+        button_pad: 10,
+        dim: 144,
+        dim_color: Color::rgb(64, 0, 0),
+        shadow: 48,
+        default_hover: Color::rgb(255, 180, 64),
+        default_active: Color::rgb(192, 96, 0),
+        danger: Color::rgb(255, 0, 0),
+        danger_hover: Color::rgb(255, 96, 96),
+        danger_active: Color::rgb(160, 0, 0),
+        danger_text: Color::rgb(255, 255, 255),
+        error_text: Color::rgb(255, 64, 255),
+    },
     log: LOG.tinted(Tint::Vivid),
     fonts: FONTS.tinted(Tint::Vivid),
     check: CHECK.tinted(Tint::Vivid),
@@ -673,6 +739,24 @@ static ALT: Theme = Theme {
         hover: Color::rgb(216, 208, 192),
         text_active: Color::rgb(24, 20, 12),
         text: Color::rgb(96, 88, 72),
+    },
+    dialog: DialogLook {
+        width: 460,
+        min_width: 340,
+        pad: 24,
+        button_height: 32,
+        button_min: 96,
+        button_pad: 20,
+        dim: 72,
+        dim_color: Color::rgb(60, 40, 20),
+        shadow: 48,
+        default_hover: Color::rgb(220, 110, 40),
+        default_active: Color::rgb(170, 70, 10),
+        danger: Color::rgb(250, 214, 206),
+        danger_hover: Color::rgb(244, 196, 186),
+        danger_active: Color::rgb(232, 172, 160),
+        danger_text: Color::rgb(170, 30, 20),
+        error_text: Color::rgb(176, 30, 20),
     },
     log: LOG.tinted(Tint::Negative),
     fonts: FONTS.tinted(Tint::Negative),

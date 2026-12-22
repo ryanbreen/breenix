@@ -10,7 +10,9 @@
 //!
 //! `breengel-widgets current|fixture OUTPUT` renders with that theme. Under `current` the
 //! digests must equal the approvals made before the cases moved to the fixture theme; under
-//! `fixture` they are what a guest boot of the cases must capture.
+//! `fixture` they are what a guest boot of the cases must capture. The menu cases render only
+//! under `fixture`: the menu has changed since those approvals (ruling DEV-645), and under the
+//! product's look it draws rounded corners, which the CPU raster lacks.
 use gfx_refgen::{
     color::Color,
     shortcut::Shortcut,
@@ -80,7 +82,7 @@ fn open_menu(theme: &Theme) -> MenuBar {
     m
 }
 
-fn scenes(theme: &Theme) -> Vec<(&'static str, Surface)> {
+fn scenes(theme: &Theme, menus: bool) -> Vec<(&'static str, Surface)> {
     let mut out = Vec::new();
 
     let mut g = frame(100, 40);
@@ -120,16 +122,18 @@ fn scenes(theme: &Theme) -> Vec<(&'static str, Surface)> {
     ScrollBar::new(Rect::new(4, 0, 12, 200), 10_000, 100).draw(&mut g, theme);
     out.push(("widgets/scrollbar-thumb", g));
 
-    let m = open_menu(theme);
-    let mut g = frame(330, 140);
-    m.draw(&mut g, theme);
-    out.push(("widgets/menubar-open", g));
+    if menus {
+        let m = open_menu(theme);
+        let mut g = frame(330, 220);
+        m.draw(&mut g, theme);
+        out.push(("widgets/menubar-open", g));
 
-    let mut m = open_menu(theme);
-    for i in [hover(40, 60), press(40, 60), release(40, 60)] { m.update(&i, theme); }
-    let mut g = frame(330, 140);
-    m.draw(&mut g, theme);
-    out.push(("widgets/menu-disabled", g));
+        let mut m = open_menu(theme);
+        for i in [hover(40, 100), press(40, 100), release(40, 100)] { m.update(&i, theme); }
+        let mut g = frame(330, 220);
+        m.draw(&mut g, theme);
+        out.push(("widgets/menu-disabled", g));
+    }
 
     let mut b = Button::new(Rect::new(20, 20, 100, 24), b"OK");
     b.set_focused(true);
@@ -209,15 +213,15 @@ fn intent(picture: &[u8], w: usize, h: usize) -> Vec<u8> {
 
 fn main() {
     let mut args = std::env::args().skip(1);
-    let theme = match args.next().as_deref() {
-        Some("current") => Theme::current(), // look-guard:ok: reproduces the digests approved before the fixture swap
-        Some("fixture") => Theme::fixture(),
+    let (theme, menus) = match args.next().as_deref() {
+        Some("current") => (Theme::current(), false), // look-guard:ok: reproduces the digests approved before the fixture swap
+        Some("fixture") => (Theme::fixture(), true),
         other => panic!("theme current or fixture, not {other:?}"),
     };
     let out = std::path::PathBuf::from(args.next().expect("output directory"));
     assert!(args.next().is_none(), "unexpected argument");
     std::fs::create_dir_all(&out).expect("create the output directory");
-    for (case, surface) in scenes(&theme) {
+    for (case, surface) in scenes(&theme, menus) {
         let (w, h) = (surface.width(), surface.height());
         let picture = bgrx(&surface);
         let screen = intent(&picture, w, h);

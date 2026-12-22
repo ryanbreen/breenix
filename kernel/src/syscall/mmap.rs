@@ -49,6 +49,9 @@ enum MappingSource {
     Shm(Arc<dyn crate::ipc::object::IpcFile>),
 }
 
+/// The rust-lang libc crate's MAP_HUGETLB for x86_64 and aarch64 Linux.
+const MAP_HUGETLB: u32 = 0x4_0000;
+
 /// Syscall 9: mmap - Map memory into process address space
 ///
 /// Arguments:
@@ -69,6 +72,15 @@ pub fn sys_mmap(
     offset: u64,
 ) -> SyscallResult {
     let prot = Protection::from_bits_truncate(prot);
+    // mmap(2) MAP_HUGETLB: Breenix has no huge-page pool (K70 stub), so the
+    // mapping fails once the length (EINVAL) and, without MAP_ANONYMOUS,
+    // the descriptor (EBADF) have been checked: EPERM for a caller without
+    // the privilege, else ENOMEM, as on a kernel whose pool is empty.
+    let huge = flags & MAP_HUGETLB != 0;
+    let refuse_huge = || match crate::fs::permissions::Credentials::current(false) {
+        Ok(cred) => SyscallResult::Err(crate::fs::procfs::sysfs::huge_page_refusal(&cred)),
+        Err(errno) => SyscallResult::Err(errno),
+    };
     let flags = MmapFlags::from_bits_truncate(flags);
     let noreplace = flags.contains(MmapFlags::FIXED_NOREPLACE);
     let fixed = noreplace || flags.contains(MmapFlags::FIXED);
@@ -88,9 +100,13 @@ pub fn sys_mmap(
             log::warn!("sys_mmap: length is 0");
             return SyscallResult::Err(ErrorCode::InvalidArgument as u64);
         }
+        if huge {
+            return refuse_huge();
+        }
         None
     } else {
         match mapping_source(fd as i32, length, prot, flags, offset) {
+            Ok(_) if huge => return refuse_huge(),
             Ok(MappingSource::Regular(file)) => Some(file),
             Ok(MappingSource::Shm(file)) => {
                 return crate::ipc::shmem::mmap_shm(file, addr, length, prot, flags, offset);

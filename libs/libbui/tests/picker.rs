@@ -87,3 +87,28 @@ fn clicking_more_uses_the_rail_and_entry_rows_remain_selectable() {
     p.update(&press(50, 27, 2500));
     assert_eq!(p.selected_entry().unwrap().name, b"file002", "top live row must select");
 }
+
+/// Clicking Save after typing a name submits that path the way Return does, even with a row
+/// selected and though the press takes the field's focus; with the field unfocused it opens
+/// the selected row.
+#[test]
+fn save_button_submits_the_typed_path() {
+    let release = |x, y, t| InputState::from_raw(x, y, 0, 1, t);
+    // The confirming button of a 300x240 picker spans x 232..292, y 213..235.
+    let mut p = picker(3).with_action("Save");
+    p.key(&KeyInput::new(Key::Down));
+    p.key(&KeyInput::new(Key::Down));
+    p.key(&KeyInput::new(Key::Tab));
+    p.key(&KeyInput::new(Key::End));
+    p.key(&KeyInput::text("/new.png"));
+    assert_eq!(p.update(&press(260, 224, 1000)), FilePickerResult::Active);
+    assert_eq!(
+        p.update(&release(260, 224, 1050)),
+        FilePickerResult::NavigatePath(b"/data/new.png".to_vec())
+    );
+    let mut p = picker(3).with_action("Save");
+    p.key(&KeyInput::new(Key::Down));
+    p.key(&KeyInput::new(Key::Down));
+    p.update(&press(260, 224, 1000));
+    assert_eq!(p.update(&release(260, 224, 1050)), FilePickerResult::Selected(1));
+}
