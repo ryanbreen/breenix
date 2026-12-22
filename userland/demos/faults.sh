@@ -134,6 +134,14 @@ so "demo-network skips echo requests that this account may not send" \
     grep -q '^  Echo requests  *skipped' "$area/out"
 so "and does not count the skip as a failure" \
     [ "$(grep -c 'does not answer echo requests' "$area/out")" -eq 0 ]
+# Only ping's own refusal is skipped. A ping that cannot even run is a failure.
+fresh
+stub dig 'exit 9'
+stub host 'exit 9'
+stub curl 'exit 7'
+stub ping "echo \"timeout: failed to run command 'ping': Permission denied\" >&2" 'exit 126'
+demo demo-network example.com
+so "demo-network fails a ping that cannot run" grep -q 'does not answer echo requests' "$area/out"
 
 # The index hands its options on.
 fresh
