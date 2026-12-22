@@ -11,5 +11,8 @@ bu-diff = { path = "../crates/bu-diff" }
 bu-opt = { path = "../crates/bu-opt" }
 bu-sys = { path = "../crates/bu-sys" }
 
+[dev-dependencies]
+bu-case = { path = "../crates/bu-case" }
+
 [lints]
 workspace = true

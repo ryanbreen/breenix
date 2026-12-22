@@ -2370,6 +2370,7 @@ dependencies = [
 name = "diff3"
 version = "0.1.1"
 dependencies = [
+ "bu-case",
  "bu-diag",
  "bu-diff",
  "bu-opt",
@@ -4437,6 +4438,7 @@ name = "pr"
 version = "0.1.1"
 dependencies = [
  "bu-bytes",
+ "bu-case",
  "bu-diag",
  "bu-io",
  "bu-opt",

@@ -100,6 +100,21 @@
       "source": "gnu"
     },
     {"id": "missing", "argv": ["absent"], "source": "gnu"},
-    {"id": "missing-bytes", "argv": [{"hex": "65ff78"}], "source": "gnu"}
+    {"id": "missing-bytes", "argv": [{"hex": "65ff78"}], "source": "gnu"},
+    {"id": "sep-width", "argv": ["-t", "-3", "-s:", "-w", "20", "short"], "source": "gnu", "fixture": "separators"},
+    {"id": "sep-none-width", "argv": ["-t", "-3", "-s", "-w", "30", "short"], "source": "gnu", "fixture": "separators"},
+    {"id": "sep-none-page-width", "argv": ["-t", "-3", "-s", "-W", "30", "long"], "source": "gnu", "fixture": "separators"},
+    {"id": "sep-width-across", "argv": ["-t", "-a", "-3", "-s:", "-w", "20", "short"], "source": "gnu", "fixture": "separators"},
+    {"id": "sep-width-merge-number", "argv": ["-t", "-m", "-s:", "-w", "30", "-n", "short", "long"], "source": "gnu", "fixture": "separators"},
+    {"id": "sep-width-overflow", "argv": ["-t", "-3", "-s:", "-w", "20", "-n3", "long"], "source": "gnu", "fixture": "separators"},
+    {"id": "sep-none-join", "argv": ["-t", "-3", "-s", "-w", "30", "-J", "long"], "source": "gnu", "fixture": "separators"},
+    {"id": "sep-width-single", "argv": ["-t", "-s:", "-w", "20", "long"], "source": "gnu", "fixture": "separators"},
+    {"id": "sep-page-width-single", "argv": ["-t", "-s", "-W", "20", "long"], "source": "gnu", "fixture": "separators"},
+    {"id": "sep-width-indent", "argv": ["-t", "-2", "-s:", "-w", "20", "-o", "9", "long"], "source": "gnu", "fixture": "separators"},
+    {"id": "sep-none-tabs", "argv": ["-t", "-2", "-s", "-w", "30", "tabs"], "source": "gnu", "fixture": "separators"},
+    {"id": "sep-narrow", "argv": ["-t", "-3", "-s:", "-w", "4", "long"], "source": "gnu", "fixture": "separators"},
+    {"id": "indent-columns", "argv": ["-t", "-2", "-o", "5", "-w", "40", "long"], "source": "gnu", "fixture": "separators"},
+    {"id": "page-width-wins", "argv": ["-t", "-3", "-W", "30", "-w", "20", "long"], "source": "gnu", "fixture": "separators"},
+    {"id": "blank-runs", "argv": ["-t", "-2", "-w", "40", "spaces"], "source": "gnu", "fixture": "separators"}
   ]
 }
