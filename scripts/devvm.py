@@ -8,9 +8,14 @@ key known before the first login and a launcher detached from its shell.
 
   devvm.sh build --toolchain VERSION   build the disks (VERSION: a staged <out>/<id>)
   devvm.sh upgrade --sha COMMIT        replace the stopped VM's system and kernel, keeping home
-  devvm.sh start [--no-display]        boot, detached, and wait for SSH
+  devvm.sh start [--no-display] [--collab-host [PORT]]
+                                       boot, detached, and wait for SSH; --collab-host also
+                                       forwards PORT (7890) on every interface to Gus Kit
   devvm.sh provision --toolchain VERSION
                                        install the toolchain and btest's account
+  devvm.sh send --host HOST | --home DIR
+                                       copy the stopped VM, its scripts and QEMU to another Mac
+  devvm.sh receive --from DIR          on that Mac: install what send staged, keeping /home
   devvm.sh status | ssh [COMMAND] | stop [--force]
 """
 import argparse
@@ -19,6 +24,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import signal
@@ -46,6 +52,15 @@ READY_SECONDS = 300
 TOOLCHAINS = '/opt/breenix/rust'
 # init copies the machine's own host key from here into /etc/ssh (ssh/machine_state.rs).
 HOST_KEYS = '/.breenix-shared/etc/ssh'
+# Gus Kit's collaboration port in the guest (docs/gui/guskit-sharing.md).
+COLLAB_PORT = 7890
+# Where send puts things on the other Mac, relative to its home: the VM in aarch64/ (this
+# script's default directory there), the scripts that run it in breenix/, staging in incoming/.
+TARGET = 'Library/Caches/breenix-devvm'
+
+
+def default_base():
+    return (Path.home() / 'Library/Caches/breenix-devvm/aarch64').resolve()
 
 
 class DevVm:
@@ -104,10 +119,13 @@ class DevVm:
 
     def qemu(self):
         """The pid of the QEMU serving this VM, found by its own QMP socket argument."""
+        return self.qemu_process()[0]
+
+    def qemu_process(self):
         for pid, command in self.processes():
             if f'unix:{self.run}/qmp.sock,' in command:
-                return pid
-        return None
+                return pid, command
+        return None, ''
 
     def guest(self, command, **options):
         return subprocess.run(['/usr/bin/ssh', '-F', self.ssh_config, '-T', '-o', 'BatchMode=yes', ALIAS, command],
@@ -162,11 +180,22 @@ def boot_intent(volumes):
                   mount_guids=volumes)
 
 
+def home_volume(run):
+    """The UUID of the home volume that a run's boot intent mounts."""
+    mounts = (Path(run) / 'boot-intent').read_text().splitlines()
+    home_id, = [line.split()[1] for line in mounts if line.endswith(' /home rw')]
+    return str(uuid.UUID(home_id))
+
+
 def build(vm, version):
     if vm.run.exists():
         raise ValueError(f'{vm.run} holds the dev VM already; its disks are not rebuilt in place')
     with vm.changing():
         site = assemble(vm, version)
+    if vm.base != default_base():
+        # A VM built in another directory, such as one for another Mac, is not bdev's arm64-dev.
+        print(f'built {vm.run}')
+        return
     hosts = host_config()
     write_host_config(vm, site['OPERATOR_USER'], hosts)
     print(f'built {vm.run}; bdev reads {hosts}')
@@ -208,7 +237,8 @@ def upgrade(vm, sha):
                 raise ValueError('expected one staged ARM64 toolchain under toolchain/')
             version = versions[0].parent
         site = assemble(vm, version, commit)
-        write_host_config(vm, site['OPERATOR_USER'], host_config())
+        if vm.base == default_base():
+            write_host_config(vm, site['OPERATOR_USER'], host_config())
         print(f'upgraded to {commit}; start and provision with --toolchain {version}')
 
 
@@ -311,9 +341,7 @@ def finish_build(run, version, vm, environment, upgrading, source):
     converted.replace(system)
     home.unlink()
     if upgrading:
-        mounts = (vm.run / 'boot-intent').read_text().splitlines()
-        home_id, = [line.split()[1] for line in mounts if line.endswith(' /home rw')]
-        volumes['breenfs-home'] = str(uuid.UUID(home_id))
+        volumes['breenfs-home'] = home_volume(vm.run)
         home.hardlink_to(vm.run / 'home.img')
     else:
         subprocess.run([ROOT / 'tools/breenfs/target/release/breenfs-mkfs', '--uuid', bare['breenfs-home'],
@@ -341,17 +369,29 @@ def ssh_answers(port):
         return False
 
 
-def start(vm, display=True):
+def start(vm, display=True, collab_port=None):
+    """Boot the VM. A collab_port forwards that host port, on every interface, to Gus Kit's 7890."""
     command = [LAUNCHER, 'qemu', 'boot', '--run-dir', vm.run.resolve(), '--mode', 'desktop',
                '--memory-mib', str(MEMORY_MIB), '--ssh-port', str(vm.port)]
     if not display:
         command.append('--no-display')
+    if collab_port is not None:
+        if not 1 <= collab_port <= 65535:
+            raise ValueError('--collab-host needs a port from 1 to 65535')
+        command += ['--collab-port', str(collab_port)]
     with vm.changing():
         vm.require_stopped()
         # Refuse an occupied port before joining the queue.
         with socket.socket() as probe:
             probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             probe.bind(('127.0.0.1', vm.port))
+        if collab_port is not None:
+            # The same check boot-interactive.sh --collab-host makes.
+            with socket.socket() as probe:
+                try:
+                    probe.bind(('0.0.0.0', collab_port))
+                except OSError as error:
+                    raise ValueError(f'--collab-host port {collab_port} cannot be bound: {error}') from None
         vm.queued.touch()
         # Its own session, so it outlives the terminal that started it.
         with vm.log.open('wb') as log:
@@ -424,11 +464,18 @@ def stop_locked(vm, force):
 
 def status(vm):
     vm.require_built()
-    pid = vm.qemu()
+    pid, command = vm.qemu_process()
     if pid is None:
         print(f'stopped; start it with scripts/devvm.sh start ({vm.run})')
         return False
     print(f'running: QEMU pid {pid}, nice {os.getpriority(os.PRIO_PROCESS, pid)}, 127.0.0.1:{vm.port} -> guest 22')
+    # Read the forward from QEMU's own arguments, so the line shows what is live.
+    forward = re.search(rf'hostfwd=tcp:0\.0\.0\.0:(\d+)-:{COLLAB_PORT}\b', command)
+    if forward:
+        print(f'collaboration: every interface, port {forward[1]} -> guest {COLLAB_PORT} '
+              '(no authentication: anyone who can reach the port can join)')
+    else:
+        print('collaboration: off')
     print(vm.ssh_command())
     return True
 
@@ -492,25 +539,167 @@ def provision(vm, version):
     print(f'installed {selected}')
 
 
+def qemu_bundles():
+    """The GL QEMU app and the priority launcher this checkout boots with, each with its place on the target.
+
+    Both are named by their pin or source hash, so a copy the target already has is current. Without the
+    launcher the target would compile it, and a Mac without Xcode cannot."""
+    found = subprocess.run([ROOT / 'scripts/build-qemu-gl.sh', '--print-path'], capture_output=True, text=True)
+    if found.returncode:
+        raise ValueError('no GL QEMU is installed here; build it with scripts/build-qemu-gl.sh')
+    app = Path(found.stdout.strip()).parents[2]
+    launcher = Path(subprocess.run([ROOT / 'scripts/qemu-ui-launch.sh'], check=True, capture_output=True,
+                                   text=True).stdout.strip())
+    if app.suffix != '.app' or launcher.name != 'qemu-ui-launch':
+        raise ValueError('expected the QEMU-GL app and a built qemu-ui-launch (is BREENIX_QEMU_UI=0 set?)')
+    return [(app, f'Library/Caches/breenix/qemu-gl/{app.parent.name}/{app.name}'),
+            (launcher.parent, f'Library/Caches/breenix/{launcher.parent.name}')]
+
+
+def tools_archive():
+    """The commit, and a command that writes its scripts/ (all a boot reads) as tar naming it for a Mac with no git."""
+    commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
+    if subprocess.check_output(['git', 'status', '--porcelain', '--', 'scripts'], cwd=ROOT, text=True):
+        raise ValueError('scripts/ has uncommitted changes; send copies the committed scripts')
+    return commit, ['git', '-C', ROOT, 'archive', '--format=tar', f'--add-virtual-file=.breenix-commit:{commit}\n',
+                    commit, 'scripts']
+
+
+def send(vm, host=None, home=None):
+    """Copy the stopped VM, the scripts that boot it and QEMU to another Mac, then install them there.
+
+    HOST is an ssh destination; HOME is a local directory standing in for the other Mac's home. Everything
+    goes to TARGET under that home. The target's home disk is never overwritten: the VM's own is copied
+    only when the target has none, and receive keeps the one there."""
+    vm.require_stopped()
+    commit, archive = tools_archive()
+    bundles = qemu_bundles()
+    if host is not None and (not host or host.startswith('-')):
+        raise ValueError('invalid host')
+
+    def remote(script, **options):
+        # Homebrew's and python.org's Python are off a non-interactive shell's PATH.
+        script = 'set -eu; PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"; ' + script
+        if host is not None:
+            return subprocess.run(['/usr/bin/ssh', '-o', 'BatchMode=yes', '--', host,
+                                   '/bin/sh -c ' + shlex.quote(script)], **options)
+        return subprocess.run(['/bin/sh', '-c', script], cwd=home, env=dict(os.environ, HOME=str(home)), **options)
+
+    def pipe(producer, script):
+        with subprocess.Popen(producer, stdout=subprocess.PIPE) as source:
+            received = remote(script, stdin=source.stdout)
+            source.stdout.close()
+        if source.returncode or received.returncode:
+            raise ValueError(f'copy failed: the sender exited {source.returncode}, the target {received.returncode}')
+
+    staging = f'{TARGET}/incoming'
+    places = ' '.join(shlex.quote(dest) for _, dest in bundles)
+    # /usr/bin/python3 without the command line tools is a stub that asks to install them.
+    survey = remote(
+        'py=$(command -v python3 || true); '
+        'if [ -z "$py" ] || { [ "$py" = /usr/bin/python3 ] && ! xcode-select -p >/dev/null 2>&1; }; then '
+        'echo "the target needs Python 3 (python.org or Homebrew)" >&2; exit 3; fi; '
+        f'p={TARGET}/aarch64/launcher.pid; '
+        'if [ -f "$p" ] && kill -0 "$(cat "$p")" 2>/dev/null; then '
+        'echo "the VM there is running or queued; stop it there first" >&2; exit 3; fi; '
+        f'mkdir -p {TARGET}; rm -rf {staging}; mkdir -m 700 {staging} {staging}/breenix {staging}/aarch64; '
+        f'[ ! -e {TARGET}/aarch64/vm/home.img ] || echo home; '
+        f'for path in {places}; do [ ! -e "$path" ] || echo "$path"; done',
+        stdout=subprocess.PIPE, text=True)
+    if survey.returncode:
+        raise ValueError(f'the target refused the copy (exit {survey.returncode})')
+    present = set(survey.stdout.split())
+    pipe(archive, f'tar -xf - -C {staging}/breenix')
+    excluded = ['vm/boots', 'vm/boot.lock', 'vm/queued', '*.sock']
+    if 'home' in present:
+        excluded.append('vm/home.img')
+    pipe(['tar', '-cf', '-', '-C', vm.base, *(f'--exclude={pattern}' for pattern in excluded),
+          'vm', 'known_hosts', 'ssh_config'], f'tar -xf - -C {staging}/aarch64')
+    for source, dest in bundles:
+        if dest in present:
+            continue
+        pipe(['tar', '-cf', '-', '-C', source.parent, source.name],
+             f'd={shlex.quote(dest)}; mkdir -p "$(dirname "$d")"; rm -rf "$d.part"; mkdir "$d.part"; '
+             f'tar -xf - -C "$d.part"; mv "$d.part"/{shlex.quote(source.name)} "$d"; rmdir "$d.part"')
+    received = remote(f'cd {TARGET}; BREENIX_DEVVM_DIR="$PWD/aarch64" '
+                      'python3 incoming/breenix/scripts/devvm.py receive --from "$PWD/incoming"')
+    if received.returncode:
+        raise ValueError(f'the target could not install the copy (exit {received.returncode})')
+    print(f'sent {commit}; on the target: ~/{TARGET}/breenix/scripts/devvm.sh start --collab-host')
+
+
+def staged_connection(scratch):
+    """The login and host key that a staged ssh_config and known_hosts name."""
+    user, = [line.split()[1] for line in (scratch / 'ssh_config').read_text().splitlines()
+             if line.strip().startswith('User ')]
+    kind, key = (scratch / 'known_hosts').read_text().split()[1:3]
+    return user, f'{kind} {key}'
+
+
+def receive(vm, incoming):
+    """Install what send staged in INCOMING, as upgrade publishes a new system: /home stays.
+
+    INCOMING holds aarch64/ (the run and its pinned connection) and breenix/ (scripts), which
+    replaces the breenix/ beside INCOMING."""
+    incoming = Path(incoming).resolve()
+    scratch = incoming / 'aarch64'
+    staging, tools = scratch / 'vm', incoming / 'breenix'
+    with vm.changing():
+        upgrading = vm.run.exists()
+        home = staging / 'home.img'
+        if upgrading:
+            vm.require_stopped()
+            if home.exists():
+                raise ValueError('the copy carries a home disk, and this VM keeps its own')
+            if home_volume(staging) != home_volume(vm.run):
+                raise ValueError("the copy mounts another home volume than this VM's; rebuild it with upgrade, not build")
+            os.link(vm.run / 'home.img', home)
+        elif not home.exists():
+            raise ValueError('a first copy needs its home disk')
+        # The connection names its known_hosts by absolute path, so write it for this Mac.
+        vm.write_connection(*staged_connection(scratch), scratch)
+        blocked = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, signal.SIGHUP, signal.SIGTERM})
+        try:
+            publish(vm, scratch, staging, upgrading)
+            installed = incoming.parent / 'breenix'
+            if installed.exists():
+                installed.rename(incoming / 'replaced')
+            tools.rename(installed)
+        finally:
+            signal.pthread_sigmask(signal.SIG_SETMASK, blocked)
+    shutil.rmtree(incoming)
+    print(f"{'updated; /home kept' if upgrading else 'installed'}: {vm.run}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest='command', required=True)
     for name in ('build', 'provision'):
         commands.add_parser(name).add_argument('--toolchain', type=Path, required=True)
     commands.add_parser('upgrade').add_argument('--sha', required=True)
-    commands.add_parser('start').add_argument('--no-display', action='store_true')
+    starting = commands.add_parser('start')
+    starting.add_argument('--no-display', action='store_true')
+    starting.add_argument('--collab-host', nargs='?', const=COLLAB_PORT, type=int, metavar='PORT')
+    sending = commands.add_parser('send').add_mutually_exclusive_group(required=True)
+    sending.add_argument('--host')
+    sending.add_argument('--home', type=Path)
+    commands.add_parser('receive').add_argument('--from', dest='incoming', type=Path, required=True)
     commands.add_parser('stop').add_argument('--force', action='store_true')
     commands.add_parser('status')
     commands.add_parser('ssh').add_argument('words', nargs=argparse.REMAINDER)
     args = parser.parse_args()
-    vm = DevVm(os.environ.get('BREENIX_DEVVM_DIR') or Path.home() / 'Library/Caches/breenix-devvm/aarch64')
+    vm = DevVm(os.environ.get('BREENIX_DEVVM_DIR') or default_base())
     try:
         if args.command in ('build', 'provision'):
             globals()[args.command](vm, args.toolchain.resolve())
         elif args.command == 'upgrade':
             upgrade(vm, args.sha)
         elif args.command == 'start':
-            start(vm, not args.no_display)
+            start(vm, not args.no_display, args.collab_host)
+        elif args.command == 'send':
+            send(vm, args.host, args.home and args.home.resolve())
+        elif args.command == 'receive':
+            receive(vm, args.incoming)
         elif args.command == 'stop':
             stop(vm, args.force)
         elif args.command == 'status':

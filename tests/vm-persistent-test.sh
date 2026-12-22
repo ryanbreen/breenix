@@ -170,12 +170,18 @@ done
 # Only the development VM names its memory and port; the defaults stay as they were.
 rm -f "$fixture/qemu-args"
 if boot_fixture --mode desktop --memory-mib 4096 > /dev/null 2>&1; then fail 'a suite run chose its memory'; fi
-[ ! -e "$fixture/qemu-args" ] || fail 'a refused memory size reached QEMU'
+if boot_fixture --mode desktop --collab-port 17890 > /dev/null 2>&1; then fail 'a suite run opened a collaboration port'; fi
+[ ! -e "$fixture/qemu-args" ] || fail 'a refused memory size or collaboration port reached QEMU'
 mv "$fixture/run/.breenix-vm-persistent" "$fixture/run/.breenix-vm-keep"
 port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
 boot_fixture --mode desktop --memory-mib 4096 --ssh-port "$port" || fail 'kept run did not boot'
 grep -qx 4096 "$fixture/qemu-args" && grep -qx "user,id=net0,hostfwd=tcp:127.0.0.1:$port-:22" "$fixture/qemu-args" \
     && [ "$(cat "$fixture/run/ssh-port")" = "$port" ] || fail 'memory or SSH port was not passed to QEMU'
+# The collaboration forward is added only when asked for, on every interface, to Gus Kit's port.
+boot_fixture --mode desktop --ssh-port "$port" --collab-port 17890 || fail 'kept run with a collaboration port did not boot'
+grep -qx "user,id=net0,hostfwd=tcp:127.0.0.1:$port-:22,hostfwd=tcp:0.0.0.0:17890-:7890" "$fixture/qemu-args" \
+    || fail 'the collaboration port was not forwarded to the guest'
+boot_fixture --mode desktop --memory-mib 4096 --ssh-port "$port" || fail 'kept run did not boot again'
 grep -q '^name=opt/breenix/intent,file=/.*/run/boot-intent$' "$fixture/qemu-args" || fail 'the volumes were not named'
 python3 - "$fixture/run" <<'PY'
 import json, sys

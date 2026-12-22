@@ -5,7 +5,7 @@
 #
 # vm-persistent.sh qemu build --run-dir DIR [--system-image IMAGE] --operator-account FILE [--fault panic-reboot|watchdog]
 # vm-persistent.sh qemu boot --run-dir DIR --mode console|desktop [--no-display] [--kernel FILE] [--slot current|next]
-#                               [--memory-mib MIB] [--ssh-port PORT]
+#                               [--memory-mib MIB] [--ssh-port PORT] [--collab-port PORT]
 # vm-persistent.sh qemu promote|rollback --run-dir DIR
 # vm-persistent.sh qemu stage-candidate --run-dir DIR [--inject upgrade-no-ssh|upgrade-service-down]
 # vm-persistent.sh qemu install --run-dir DIR
@@ -20,15 +20,16 @@
 #
 # stop deletes the run. The development VM (scripts/devvm.sh) is marked
 # .breenix-vm-keep instead of .breenix-vm-persistent: it can only be stopped with
-# --keep, and only its boots may name their memory and port.
+# --keep, and only its boots may name their memory and ports. --collab-port forwards
+# that port on every host interface to Gus Kit's collaboration port, 7890 (docs/gui/guskit-sharing.md).
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 umask 077
-usage() { echo 'usage: vm-persistent.sh qemu build|boot|fault-boot|reboot|stop|promote|rollback|stage-candidate|install|migrate|check-manifests|cutover|rescue|return|probe-migration|begin-retirement|reclaim-ext2 --run-dir DIR [--operator-account FILE [--system-image IMAGE | --fault panic-reboot|watchdog] | --mode console|desktop [--no-display] [--kernel FILE] [--slot current|next] [--memory-mib MIB] [--ssh-port PORT] | --keep | --inject feeder-hang|health-hang|upgrade-no-ssh|upgrade-service-down | --identity FILE --host-key FILE]' >&2; exit 2; }
+usage() { echo 'usage: vm-persistent.sh qemu build|boot|fault-boot|reboot|stop|promote|rollback|stage-candidate|install|migrate|check-manifests|cutover|rescue|return|probe-migration|begin-retirement|reclaim-ext2 --run-dir DIR [--operator-account FILE [--system-image IMAGE | --fault panic-reboot|watchdog] | --mode console|desktop [--no-display] [--kernel FILE] [--slot current|next] [--memory-mib MIB] [--ssh-port PORT] [--collab-port PORT] | --keep | --inject feeder-hang|health-hang|upgrade-no-ssh|upgrade-service-down | --identity FILE --host-key FILE]' >&2; exit 2; }
 [ "$#" -ge 2 ] && [ "$1" = qemu ] || usage
 op=$2; shift 2
 case "$op" in build|boot|fault-boot|reboot|stop|promote|rollback|stage-candidate|install|migrate|check-manifests|cutover|rescue|return|probe-migration|begin-retirement|reclaim-ext2) ;; *) usage ;; esac
-run= system= account= kernel= mode= fault= inject= slot= identity= host_key= memory= ssh_port= keep=
+run= system= account= kernel= mode= fault= inject= slot= identity= host_key= memory= ssh_port= collab_port= keep=
 display_option=()
 while [ "$#" -gt 0 ]; do
     if [ "$1" = --no-display ]; then
@@ -57,17 +58,19 @@ while [ "$#" -gt 0 ]; do
         --host-key) [ -z "$host_key" ] || usage; host_key=$2 ;;
         --memory-mib) [ -z "$memory" ] || usage; memory=$2 ;;
         --ssh-port) [ -z "$ssh_port" ] || usage; ssh_port=$2 ;;
+        --collab-port) [ -z "$collab_port" ] || usage; collab_port=$2 ;;
         *) usage ;;
     esac
     shift 2
 done
 [ -n "$run" ] || usage
 [ "$op" = probe-migration ] || [ -z "$identity$host_key" ] || usage
-[ "$op" = boot ] || [ -z "$memory$ssh_port" ] || usage
-case "$memory$ssh_port" in *[!0-9]*) usage ;; esac
+[ "$op" = boot ] || [ -z "$memory$ssh_port$collab_port" ] || usage
+case "$memory$ssh_port$collab_port" in *[!0-9]*) usage ;; esac
 launch_option=()
 [ -z "$memory" ] || launch_option+=(--memory-mib "$memory")
 [ -z "$ssh_port" ] || launch_option+=(--ssh-port "$ssh_port")
+[ -z "$collab_port" ] || launch_option+=(--collab-port "$collab_port")
 case "$op" in
     build) [ -z "$inject$slot" ] && [ -n "$account" ] && [ -z "$kernel" ] && [ -z "$mode" ] || usage
            case "$fault" in ""|panic-reboot|watchdog) ;; *) usage ;; esac
@@ -168,7 +171,7 @@ fi
 kept=
 [ ! -f "$run/.breenix-vm-keep" ] || kept=1
 [ -d "$run" ] && [ ! -L "$run" ] && { [ -n "$kept" ] || [ -f "$run/.breenix-vm-persistent" ]; } || { echo 'not a persistent VM run directory' >&2; exit 1; }
-[ -n "$kept" ] || [ -z "$memory$ssh_port$keep" ] || { echo '--memory-mib, --ssh-port and --keep are for the development VM' >&2; exit 2; }
+[ -n "$kept" ] || [ -z "$memory$ssh_port$collab_port$keep" ] || { echo '--memory-mib, --ssh-port, --collab-port and --keep are for the development VM' >&2; exit 2; }
 if [ -n "$kept" ]; then
     case "$op:$keep" in
         boot:|stop:1) ;;
@@ -371,7 +374,12 @@ if [ -n "$kept" ] && [ "${BREENIX_DEVVM_QUEUE:-}" = 1 ]; then
     rm "$run/queued" || exit 1
 fi
 printf '%s\n' "$mode" > "$run/mode"
-git -C "$ROOT" rev-parse HEAD > "$run/tools-commit"
+# A tools tree that devvm.sh send copied to another Mac has no .git and names its commit.
+if [ -f "$ROOT/.breenix-commit" ]; then
+    cp "$ROOT/.breenix-commit" "$run/tools-commit"
+else
+    git -C "$ROOT" rev-parse HEAD > "$run/tools-commit"
+fi
 mkdir -p "${TMPDIR:-/tmp}/breenix-boot"
 serial=$(mktemp "${TMPDIR:-/tmp}/breenix-boot/vm-persistent.XXXXXX")
 printf '%s\n' "$serial" > "$run/serial-path"
@@ -397,6 +405,8 @@ done
 # A named port that is already in use fails here, before QEMU starts.
 port=$(python3 -c 'import socket,sys; s=socket.socket(); s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1); s.bind(("127.0.0.1",int(sys.argv[1]))); print(s.getsockname()[1]); s.close()' "${ssh_port:-0}")
 printf '%s\n' "$port" > "$run/ssh-port"
+netdev="user,id=net0,hostfwd=tcp:127.0.0.1:$port-:22"
+[ -z "$collab_port" ] || netdev+=",hostfwd=tcp:0.0.0.0:$collab_port-:7890"
 qemu=qemu-system-aarch64
 display=(-display none)
 gpu=()
@@ -478,7 +488,7 @@ python3 "$ROOT/scripts/qemu-arm64.py" "$qemu" -rtc base=utc -M virt,gic-version=
     "${gpu[@]}" -device virtio-gpu-device -device virtio-keyboard-device -device virtio-tablet-device \
     "${disks[@]}" "${action[@]}" \
     -device virtio-rng-device -device virtio-net-device,netdev=net0 \
-    -netdev "user,id=net0,hostfwd=tcp:127.0.0.1:$port-:22" \
+    -netdev "$netdev" \
     -chardev "socket,id=con,path=$run/serial.sock,server=off" -serial chardev:con &
 child=$!
 if [ "$op" = install ]; then printf '%s\n' "$child" > "$run/install-qemu-pid"; fi

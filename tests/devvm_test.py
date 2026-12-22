@@ -1,13 +1,16 @@
 """Host checks for the development VM wrapper; no VM is started."""
+import io
 import json
 import os
 from pathlib import Path
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
 import unittest
+import uuid
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
@@ -202,6 +205,78 @@ class DevVmTest(unittest.TestCase):
             devvm.reset_operator_once(self.vm, 'dev', '1001')
         guest.assert_not_called()
         self.assertFalse((self.vm.base / devvm.OPERATOR_RESET).exists())
+
+    def test_the_collaboration_forward_is_checked_passed_and_shown(self):
+        vm = self.vm
+        with self.assertRaisesRegex(ValueError, 'port from 1'):
+            devvm.start(vm, collab_port=65536)
+        with socket.socket() as listener:
+            listener.bind(('0.0.0.0', 0))
+            listener.listen()
+            with self.assertRaisesRegex(ValueError, 'cannot be bound'):
+                devvm.start(vm, collab_port=listener.getsockname()[1])
+        self.assertFalse(vm.queued.exists())
+        with socket.socket() as probe:
+            probe.bind(('0.0.0.0', 0))
+            port = probe.getsockname()[1]
+        with patch.object(vm, 'processes', return_value=[]), \
+                patch.object(devvm.subprocess, 'Popen', side_effect=OSError('launched')) as launch, \
+                self.assertRaisesRegex(OSError, 'launched'):
+            devvm.start(vm, collab_port=port)
+        command = launch.call_args.args[0]
+        self.assertEqual(command[command.index('--collab-port') + 1], str(port))
+        qemu = (f'qemu-system-aarch64 -qmp unix:{vm.run}/qmp.sock,server=on,wait=off -netdev '
+                'user,id=net0,hostfwd=tcp:127.0.0.1:2345-:22')
+        for forward, shown in (('', 'collaboration: off'),
+                               (f',hostfwd=tcp:0.0.0.0:{port}-:7890', f'port {port} -> guest 7890')):
+            with self.subTest(forward=forward), patch.object(vm, 'processes', return_value=[(123, qemu + forward)]), \
+                    patch.object(devvm.os, 'getpriority', return_value=15), \
+                    patch('sys.stdout', new_callable=io.StringIO) as output:
+                self.assertTrue(devvm.status(vm))
+            self.assertIn(shown, output.getvalue())
+
+    def test_an_update_from_another_mac_replaces_the_system_and_keeps_home(self):
+        vm, home = self.vm, self.vm.base / 'other-mac'
+        target = home / devvm.TARGET / 'aarch64'
+        home.mkdir()
+        bundles = []
+        for name, dest in (('QEMU-GL.app', 'Library/Caches/breenix/qemu-gl/pin/QEMU-GL.app'),
+                           ('qemu-ui-0123', 'Library/Caches/breenix/qemu-ui-0123')):
+            (vm.base / 'host' / name).mkdir(parents=True)
+            (vm.base / 'host' / name / 'payload').write_text(name)
+            bundles.append((vm.base / 'host' / name, dest))
+        # The working tree's scripts, which receive runs from on the other side.
+        archive = ('commit', ['tar', '-cf', '-', '-C', devvm.ROOT, '--exclude=__pycache__', 'scripts'])
+        volumes = {'breenfs-system': str(uuid.uuid4()), 'breenfs-home': str(uuid.uuid4())}
+
+        def send(system, key, home_volume):
+            (vm.run / 'system.img').write_text(system)
+            (vm.run / 'boot-intent').write_bytes(devvm.boot_intent({**volumes, 'breenfs-home': home_volume}))
+            vm.write_connection('visitor', f'ssh-ed25519 {key}')
+            with patch.object(devvm, 'tools_archive', return_value=archive), \
+                    patch.object(devvm, 'qemu_bundles', return_value=bundles):
+                devvm.send(vm, home=home)
+
+        (vm.run / 'home.img').write_text('empty home')
+        send('system 1', 'AAAAone', volumes['breenfs-home'])
+        self.assertEqual((target / 'vm/home.img').read_text(), 'empty home')
+        (target / 'vm/home.img').write_text('drawings')
+        send('system 2', 'AAAAtwo', volumes['breenfs-home'])
+        self.assertEqual((target / 'vm/system.img').read_text(), 'system 2')
+        self.assertEqual((target / 'vm/home.img').read_text(), 'drawings')
+        resolved = subprocess.run(['/usr/bin/ssh', '-G', '-F', target / 'ssh_config', devvm.ALIAS], check=True,
+                                  capture_output=True, text=True).stdout
+        self.assertIn(f'userknownhostsfile {target / "known_hosts"}\n', resolved)
+        self.assertIn('AAAAtwo', (target / 'known_hosts').read_text())
+        self.assertTrue((home / devvm.TARGET / 'breenix/scripts/devvm.sh').exists())
+        self.assertFalse((home / devvm.TARGET / 'incoming').exists())
+        for source, dest in bundles:
+            self.assertEqual((home / dest / 'payload').read_text(), source.name)
+        # A system built for another home volume would not mount this one, so it is refused.
+        with self.assertRaisesRegex(ValueError, 'could not install'):
+            send('system 3', 'AAAAthree', str(uuid.uuid4()))
+        self.assertEqual((target / 'vm/system.img').read_text(), 'system 2')
+        self.assertEqual((target / 'vm/home.img').read_text(), 'drawings')
 
     def test_build_never_replaces_an_existing_vm(self):
         (self.vm.run / 'home.img').write_bytes(b'work')
