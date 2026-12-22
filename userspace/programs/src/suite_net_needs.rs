@@ -11,7 +11,7 @@
 //! leave the machine are an ARP request to the default gateway and UDP
 //! datagrams to a documentation address (RFC 5737).
 use super::{as_user, ok, refused, sc, want, Checked, B};
-use breenix_suite::suite::{fail, CaseResult};
+use breenix_suite::suite::{fail, CaseError, CaseResult};
 use libbreenix::syscall::nr;
 use std::time::{Duration, Instant};
 
@@ -42,7 +42,6 @@ const ENOTCONN: i64 = 107;
 const SIOCGIFNAME: u64 = 0x8910;
 const SIOCGIFFLAGS: u64 = 0x8913;
 const SIOCSIFFLAGS: u64 = 0x8914;
-const SIOCGIFADDR: u64 = 0x8915;
 const SIOCGIFMTU: u64 = 0x8921;
 const SIOCSIFNAME: u64 = 0x8923;
 const SIOCGIFHWADDR: u64 = 0x8927;
@@ -307,10 +306,10 @@ fn own_mac(control: &Fd) -> Result<[u8; 6], String> {
     Ok(request[18..24].try_into().unwrap())
 }
 
-fn own_ip(control: &Fd) -> Result<[u8; 4], String> {
-    let mut request = ifreq("eth0");
-    ok("SIOCGIFADDR", control.ioctl(SIOCGIFADDR, &mut request))?;
-    Ok(request[20..24].try_into().unwrap())
+/// eth0's address, once the boot's DHCP exchange has given it one: a case
+/// can start before the lease (and the default route with it) is in place.
+fn own_ip() -> Result<[u8; 4], CaseError> {
+    super::suite_net_config::Control::open()?.wait_for_eth0()
 }
 
 /// The default route's gateway, from /proc/net/route.
@@ -364,7 +363,7 @@ pub(super) fn packet_socket() -> CaseResult {
     let name = sockname(&sock)?;
     want(name == bound, format!("bound getsockname {name:?}, expected {bound:?}"))?;
     // An ARP request (RFC 826) for the gateway, to the broadcast address.
-    let (ip, gateway) = (own_ip(&control)?, gateway()?);
+    let (ip, gateway) = (own_ip()?, gateway()?);
     let mut request = vec![0, 1, 8, 0, 6, 4, 0, 1];
     request.extend_from_slice(&mac);
     request.extend_from_slice(&ip);
@@ -439,6 +438,8 @@ pub(super) fn path_mtu() -> CaseResult {
     let mut request = ifreq("eth0");
     ok("SIOCGIFMTU", control.ioctl(SIOCGIFMTU, &mut request))?;
     let mtu = i32::from_ne_bytes(request[16..20].try_into().unwrap());
+    // Connecting to REMOTE needs the lease's default route.
+    let ip = own_ip()?;
     ok("connect", udp.named(nr::CONNECT, &inet(REMOTE, DISCARD_PORT)))?;
     want(udp.get_int(IPPROTO_IP, IP_MTU) == Ok(mtu), format!("IP_MTU is not eth0's {mtu}"))?;
     // DO and PROBE refuse a datagram over the MTU, and report it with the MTU.
@@ -452,7 +453,6 @@ pub(super) fn path_mtu() -> CaseResult {
             format!("mode {mode} reported {report:?}"))?;
     }
     // DONT and WANT send it as fragments of the MTU (RFC 791).
-    let ip = own_ip(&control)?;
     let tap = Fd::socket(AF_PACKET, SOCK_DGRAM, u64::from(ETH_P_IP.to_be()))?;
     ok("bind the tap", tap.named(nr::BIND, &link_addr(0, ETHERNET, None)))?;
     let step = (mtu as usize - 20) & !7;

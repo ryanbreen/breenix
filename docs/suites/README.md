@@ -2513,6 +2513,7 @@ reads the lease. `--case net-config` selects `net-interfaces`, `net-alias`, `net
 `--case net-raw` selects the three `icmp-` cases, `proc-dev/socket-options`, and `proc-dev/tcp-urgent`;
 `--case net-raw-errors` selects `icmp-errors` and `tcp-urgent` alone.
 `--case net-needs` selects `net-rename`, `net-multicast`, `net-pmtu`, `net-packet`, and `net-tunnel`.
+`--case net-needs-eth0` selects `net-pmtu` and `net-packet` alone, the two that wait for `eth0`'s lease.
 `proc-dev/net-rename` takes `lo` down for its renames and brings it back up as `lo`, also after a run
 that left it renamed; no case renames `eth0` or takes it down. `proc-dev/net-multicast` removes the
 group it adds. `proc-dev/net-pmtu` sends UDP datagrams, some as fragments, to a documentation address

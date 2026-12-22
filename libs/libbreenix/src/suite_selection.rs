@@ -55,6 +55,9 @@ pub(crate) fn named(suite: &str, only: Option<&str>) -> Option<&'static [&'stati
             "proc-dev/net-packet", "proc-dev/net-tunnel",
         ]);
     }
+    if suite == "users" && only == Some("net-needs-eth0") {
+        return Some(&["proc-dev/net-pmtu", "proc-dev/net-packet"]);
+    }
     if suite == "users" && only == Some("net-raw-errors") {
         return Some(&["proc-dev/icmp-errors", "proc-dev/tcp-urgent"]);
     }
