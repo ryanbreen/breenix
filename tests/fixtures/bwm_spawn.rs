@@ -94,6 +94,12 @@ impl ProcessId {
     fn as_u64(self) -> u64 { self.0 }
 }
 mod fs {
+    pub mod procfs {
+        pub mod oom_score_adj {
+            #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+            pub struct Adj { pub value: i16, pub floor: i16 }
+        }
+    }
     pub mod namei {
         pub struct SharedWorkingDir;
         impl SharedWorkingDir {
@@ -107,12 +113,14 @@ struct Thread;
 @SPAWN_INHERIT@
 struct Process {
     signals: SignalState, pgid: ProcessId, cwd: SharedWorkingDir, cred: (), nice: i8, ioprio: u16,
+    oom_score_adj: fs::procfs::oom_score_adj::Adj,
     limits: Arc<process::limits::Limits>, children: ChildList,
 }
 impl Process {
     fn loaded() -> Result<Self, std::alloc::AllocError> {
         Ok(Self {
             signals: @SIGNALS@, pgid: ProcessId(1), cwd: SharedWorkingDir, cred: (), nice: 0, ioprio: 0,
+            oom_score_adj: fs::procfs::oom_score_adj::Adj::default(),
             limits: Arc::new(process::limits::Limits), children: ChildList::new(),
         })
     }
@@ -170,6 +178,7 @@ impl Manager {
         let process = &mut child;
         @PRIORITIES@
         assert_eq!(process.ioprio, 16391);
+        assert_eq!(process.oom_score_adj, fs::procfs::oom_score_adj::Adj { value: 250, floor: 100 });
         child.limits = inherit.limits;
         self.processes.0.insert(pid, child);
         Ok(Some(Thread))
@@ -232,6 +241,7 @@ fn child_term_is_deliverable_and_default_while_parent_remains_blocked() {
     for arm in [false, true] {
         let mut parent = Process::loaded().unwrap();
         parent.ioprio = 16391;
+        parent.oom_score_adj = fs::procfs::oom_score_adj::Adj { value: 250, floor: 100 };
         parent.signals.block_signals(sig_mask(SIGTERM));
         parent.signals.set_handler(SIGTERM, SignalAction { handler: 0x1000, ..SignalAction::default() });
         parent.signals.set_pending(SIGTERM);

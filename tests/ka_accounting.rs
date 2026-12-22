@@ -59,9 +59,9 @@ fn tasks_and_status() {
 #[test]
 fn rss_and_reaped_usage() {
     let mut rss = Resident::default();
-    rss.add();
-    rss.add();
-    rss.remove();
+    rss.add(0);
+    rss.add(0);
+    rss.remove(0);
     assert_eq!((rss.pages, rss.peak), (1, 2));
     let mut u = Usage {
         io: [0; 6],

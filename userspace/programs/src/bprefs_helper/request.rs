@@ -1,11 +1,15 @@
 //! Parsing the helper's standard input (`wire` gives the framing). The
 //! operation fixes the fields and what each may hold; anything else is refused
 //! whole, before anything privileged runs.
+use crate::netchange::{self, Change};
+use crate::netconf;
 use crate::wire::{Op, MAX_FULL_NAME, MAX_LOGIN, MAX_SECRET, MIN_NEW_SECRET};
 
-/// The five operations, for the argument and the usage line.
-pub const OPS: [Op; 5] = [Op::Password, Op::SetPassword, Op::AddUser, Op::RemoveUser, Op::SetAdmin];
-/// The largest request: five fields at their limits.
+/// The eight operations, for the argument and the usage line.
+pub const OPS: [Op; 8] = [Op::Password, Op::SetPassword, Op::AddUser, Op::RemoveUser, Op::SetAdmin, Op::Interface, Op::Dns, Op::Hostname];
+/// The largest request: add-user's five fields at their limits. The network
+/// operations' fields are shorter (an interface request is at most 24 bytes
+/// of lengths, a password, and 66 bytes of values).
 pub const MAX_REQUEST: usize = 5 * 4 + 2 * MAX_SECRET + MAX_LOGIN + MAX_FULL_NAME + 1;
 
 /// The operation the helper's argument names.
@@ -25,6 +29,19 @@ pub struct Request<'a> {
     pub new_password: &'a [u8],
     /// For `AddUser` and `SetAdmin`.
     pub admin: bool,
+    /// For `Interface`, `Dns`, and `Hostname`: the checked values.
+    pub network: Option<Change>,
+}
+
+impl Request<'_> {
+    /// What the authentication log names as the target: the account acted
+    /// on, the network setting, or (empty) the caller.
+    pub fn target(&self) -> Vec<u8> {
+        match &self.network {
+            Some(change) => change.target().into_bytes(),
+            None => self.login.to_vec(),
+        }
+    }
 }
 
 /// Split `input` into exactly `count` fields.
@@ -101,7 +118,7 @@ fn flag(field: &[u8]) -> Result<bool, &'static str> {
 pub fn parse(op: Op, input: &[u8]) -> Result<Request<'_>, &'static str> {
     let f = fields(input, op.fields())?;
     let password = secret(f[0], 0)?;
-    let mut request = Request { op, password, login: b"", full_name: b"", new_password: b"", admin: false };
+    let mut request = Request { op, password, login: b"", full_name: b"", new_password: b"", admin: false, network: None };
     match op {
         Op::Password => request.new_password = secret(f[1], MIN_NEW_SECRET)?,
         Op::SetPassword => {
@@ -119,6 +136,13 @@ pub fn parse(op: Op, input: &[u8]) -> Result<Request<'_>, &'static str> {
             request.login = login(f[1])?;
             request.admin = flag(f[2])?;
         }
+        Op::Interface => {
+            let iface = netchange::interface_name(f[1])?.to_string();
+            let method = netconf::method(f[2], f[3], f[4], f[5])?;
+            request.network = Some(Change::Interface { iface, method });
+        }
+        Op::Dns => request.network = Some(Change::Nameservers(netconf::nameservers(f[1])?)),
+        Op::Hostname => request.network = Some(Change::Hostname(netconf::hostname(f[1])?.to_string())),
     }
     Ok(request)
 }

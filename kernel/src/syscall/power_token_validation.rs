@@ -1,13 +1,30 @@
 //! Pure validation for reboot(2), the protected power token, and the shutdown nonce.
 #[derive(Debug, PartialEq, Eq)]
-pub enum Action { Restart, PowerOff, Halt }
+pub enum Action {
+    Restart,
+    PowerOff,
+    Halt,
+    /// What the Ctrl-Alt-Del keystroke does: restart at once (true) or send
+    /// SIGINT to PID 1 (false).
+    CtrlAltDel(bool),
+}
+
+/// reboot(2): `magic` is LINUX_REBOOT_MAGIC1 and `magic2` any of
+/// LINUX_REBOOT_MAGIC2, 2A, 2B and 2C (rust-lang libc 0.2.191 values).
+pub fn magic_ok(magic: u64, magic2: u64) -> bool {
+    magic as u32 == 0xfee1dead && matches!(magic2 as u32, 672274793 | 85072278 | 369367448 | 537993216)
+}
 
 pub fn transition(command: u64, init: bool, others: bool) -> Result<Action, u64> {
-    // reboot(2) RB_AUTOBOOT, RB_POWER_OFF, and RB_HALT_SYSTEM.
-    let action = match command {
+    // reboot(2) RB_AUTOBOOT, RB_POWER_OFF, and RB_HALT_SYSTEM. RB_ENABLE_CAD
+    // and RB_DISABLE_CAD change only the keystroke, so they need neither PID 1
+    // nor an otherwise idle system.
+    let action = match command as u32 {
         0x01234567 => Action::Restart,
         0x4321fedc => Action::PowerOff,
         0xcdef0123 => Action::Halt,
+        0x89abcdef => return Ok(Action::CtrlAltDel(true)),
+        0 => return Ok(Action::CtrlAltDel(false)),
         _ => return Err(22), // POSIX EINVAL
     };
     if !init { return Err(1); } // POSIX EPERM
