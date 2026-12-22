@@ -146,10 +146,10 @@ fn production_constructors_exec_and_ancestor_selection() {
     let with_fd_table = item(process_impl, "fn try_with_fd_table(");
     let allocation = item(with_fd_table, "Process {");
     let fields = allocation.lines().filter(|line| {
-        ["reaper:", "forked_without_exec:", "has_exec:", "limits:"].iter()
+        ["reaper:", "forked_without_exec:", "has_exec:", "limits:", "ioprio:", "persona:", "login_tag:"].iter()
             .any(|field| line.trim_start().starts_with(field))
-    }).collect::<Vec<_>>().join("\n").replace("super::limits::", "limits::");
-    assert_eq!(fields.lines().count(), 4);
+    }).collect::<Vec<_>>().join("\n").replace("super::limits::", "limits::").replace("super::persona::", "persona::");
+    assert_eq!(fields.lines().count(), 7);
     // Project only unrelated row fields out of the literal. Keep the production
     // reaper and image-lifetime initializers, fork constructor and exec method.
     let with_fd_table = with_fd_table.replace(allocation, &format!("Process {{\n{fields}\n}}"))
@@ -177,7 +177,12 @@ mod limits {{
     }}
 }}
 {pieces}
-struct Process {{ reaper: ReaperState, forked_without_exec: bool, has_exec: bool, limits: std::sync::Arc<limits::Limits> }}
+// The execution domain's default (process::persona).
+mod persona {{ pub const PER_LINUX: u32 = 0; }}
+struct Process {{
+    reaper: ReaperState, forked_without_exec: bool, has_exec: bool, limits: std::sync::Arc<limits::Limits>,
+    ioprio: u16, persona: u32, login_tag: u64,
+}}
 impl Process {{
     {methods}
 }}
@@ -187,7 +192,11 @@ fn lifecycle() {{
     assert!(!parent.reaper.is_subreaper());
     parent.reaper.set_subreaper(true);
     parent.limits.0.store(7, std::sync::atomic::Ordering::Release);
+    assert_eq!((parent.ioprio, parent.persona, parent.login_tag), (0, persona::PER_LINUX, 0));
+    (parent.ioprio, parent.persona, parent.login_tag) = (16391, 0x20000, 77);
     let child = Process::try_fork_child(11, String::new(), 0, &parent, FdTable).unwrap();
+    // A fork child carries the I/O priority, execution domain, and login-session tag.
+    assert_eq!((child.ioprio, child.persona, child.login_tag), (16391, 0x20000, 77));
     assert!(child.forked_without_exec);
     assert_eq!(child.limits.0.load(std::sync::atomic::Ordering::Acquire), 7);
     assert!(!std::sync::Arc::ptr_eq(&child.limits, &parent.limits));
