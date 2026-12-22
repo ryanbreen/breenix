@@ -85,10 +85,10 @@ pub enum Source {
 /// forwards bwm's receipts to the serial console; any other line is marked as the
 /// greeter's, so neither process writes a line that reads as another's, bdm's, or
 /// init's. Control characters other than tab (C0, DEL, and C1, whether C1 arrives as a
-/// lone byte or as UTF-8) are written as `\xNN` per byte, and a backslash as `\\`, so a
-/// line cannot move the console's cursor or send it an escape sequence, and a written
-/// `\x` cannot pass for one of bdm's. Other bytes that are not UTF-8 pass unchanged.
-/// A line is cut at 1,024 bytes.
+/// lone byte or as UTF-8) are written as `\xNN` per byte, and a backslash as `\\`, so on
+/// a console that decodes UTF-8 a line cannot move the cursor or send an escape
+/// sequence, and a written `\x` cannot pass for one of bdm's. Other bytes that are not
+/// UTF-8 pass unchanged. A line is cut at 1,024 bytes.
 pub fn relayed(source: Source, line: &[u8]) -> Vec<u8> {
     let line = &line[..line.len().min(1024)];
     let own: &[&[u8]] = match source {

@@ -158,12 +158,14 @@ session, with `/dev/null` on input, the core-file limit at 0, and `/` as their d
 (0700) while the login screen runs. bwm in greeter mode loads no hotkeys and opens no clipboard, so the login screen
 has no key that starts a program; it composes `greeter`'s windows and root's. bdm starts bgreet once bwm reports its
 first desktop presented, and gives bgreet one end of a socket pair at descriptor 3. Each writes to its own pipe,
-which bdm copies to its own output, writing at most 256 KiB a second: bwm's `[bwm]` and `VALUE bwm-` lines and
-bgreet's `[bgreet]` lines as they are (init forwards bwm's receipts to the console), any other line marked
-`[greeter]`, control characters other than tab (C0, DEL, and C1, as a lone byte or as UTF-8) written as `\xNN`
-per byte, and a backslash doubled. bdm gives each child 10 seconds to reach exec and kills one that does not.
-When either exits, bdm ends both and starts them again; five failures within 10
-seconds end bdm, and init then restarts it.
+which bdm copies to its own output, writing about 256 KiB a second at most (one read past the budget is
+finished): bwm's `[bwm]` and `VALUE bwm-` lines and bgreet's `[bgreet]` lines as they are (init forwards bwm's
+receipts to the console), any other line marked `[greeter]`, control characters other than tab (C0, DEL, and
+C1, as a lone byte or as UTF-8) written as `\xNN` per byte, and a backslash doubled. Printable characters pass
+unchanged, so the escaping protects a console that decodes UTF-8; a console in an 8-bit mode can still read a
+byte inside a printable character as C1. bdm gives each child 10 seconds to reach exec and kills one that does
+not. When either exits, bdm ends both and starts them again; five in a row that each end within 60 seconds of
+starting end bdm, and init then restarts it.
 
 The socket carries frames of a 16-bit little-endian length and a body (`userspace/programs/src/bgreet/protocol.rs`).
 bdm's first frame, HELLO, names what to show and the accounts to list: those with a uid from 1000 to 65533, a

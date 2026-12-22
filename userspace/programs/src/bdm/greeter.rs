@@ -10,9 +10,9 @@
 //!
 //! Each greeter process writes to its own pipe, which bdm reads line by line and copies
 //! to its own output, marked as the greeter's unless the line is that process's own
-//! (`accounts::relayed`), and at most `RELAY_RATE` bytes a second from each. Either process
-//! exiting ends the pair, and bdm starts it again; five failures within ten seconds
-//! end bdm, as init's give-up rule would.
+//! (`accounts::relayed`), and about `RELAY_RATE` bytes a second from each at most.
+//! Either process exiting ends the pair, and bdm starts it again; five in a row that
+//! each end within a minute of starting end bdm, as init's give-up rule would.
 use super::auth::{self, Answer};
 use super::{accounts, bdm_side, protocol, seat::{self, Seat}, signals};
 use bu_accounts::Account;
@@ -40,9 +40,12 @@ const READY_MS: u64 = 10_000;
 const TICK_MS: i32 = 100;
 /// How long a greeter process has to exit after SIGTERM before SIGKILL.
 const STOP_MS: u64 = 2_000;
-/// The restart bound: `FAILURES` within `WINDOW_MS` end bdm.
+/// The restart bound: `FAILURES` login screens in a row that each end within
+/// `STABLE_MS` of starting end bdm. One that runs longer resets the count. `STABLE_MS`
+/// is well past the longest start (bwm's `READY_MS` and each child's exec deadline), so
+/// a start that fails slowly still counts.
 const FAILURES: usize = 5;
-const WINDOW_MS: u64 = 10_000;
+const STABLE_MS: u64 = 60_000;
 /// The longest greeter output line bdm keeps before it writes what it has.
 const LINE_MAX: usize = 4096;
 /// The settings bwm takes from bdm's own environment, as init gives them to it.
@@ -164,7 +167,7 @@ fn spawn(path: &[u8], argv: &[&[u8]], env: &[CString], greeter: &Account, output
 enum Exec {
     /// The pipe closed at execve, or SIGTERM arrived first.
     Started,
-    /// The child wrote its failure byte.
+    /// The child wrote its failure byte, or the pipe could not be read.
     Failed,
     /// Neither within `READY_MS`: something stopped or held the child before execve.
     Late,
@@ -182,17 +185,18 @@ fn exec_outcome(read: Fd) -> Exec {
             return Exec::Late;
         }
         let mut fds = [PollFd { fd: read.raw() as i32, events: io::poll_events::POLLIN, revents: 0 }];
+        // Only end of file means execve ran: any error fails closed, so no caller gets
+        // a child that may still be root.
         match io::poll(&mut fds, (end - now).min(TICK_MS as u64) as i32) {
             Ok(n) if n > 0 => {}
             Ok(_) | Err(Error::Os(Errno::EINTR)) => continue,
-            Err(_) => return Exec::Started,
+            Err(_) => return Exec::Failed,
         }
         let mut byte = [0u8; 1];
         match io::read(read, &mut byte) {
-            Ok(1) => return Exec::Failed,
+            Ok(0) => return Exec::Started,
             Err(Error::Os(Errno::EINTR)) => continue,
-            // End of file: the pipe closed at execve.
-            _ => return Exec::Started,
+            _ => return Exec::Failed,
         }
     }
 }
@@ -212,9 +216,9 @@ fn exec_pipe() -> Result<(Fd, Fd), String> {
     }
 }
 
-/// The most a relay copies in one second. Past it bdm leaves the rest in the pipe until
-/// the next second, so a process that floods its output waits on its own writes and
-/// cannot hold bdm in a copy loop or flood init's console.
+/// The bytes a relay writes in one second, finishing the read that crosses it. Past it
+/// bdm leaves the rest in the pipe until the next second, so a process that floods its
+/// output waits on its own writes and cannot keep bdm in a copy loop.
 const RELAY_RATE: usize = 256 * 1024;
 
 /// One greeter process's output, read a line at a time and copied to bdm's own output.
@@ -567,11 +571,12 @@ pub fn run(seat: &Seat, greeter: &Account) -> Outcome {
         Ok(relays) => relays,
         Err(why) => return Outcome::Failed(why),
     };
-    let mut failures: Vec<u64> = Vec::new();
+    let mut failures = 0usize;
     loop {
         if signals::stopping() {
             return Outcome::Stopped;
         }
+        let began = now_ms();
         if let Err(why) = seat::prepare_bwm(greeter) {
             return Outcome::Failed(why);
         }
@@ -602,12 +607,13 @@ pub fn run(seat: &Seat, greeter: &Account) -> Outcome {
         if signals::stopping() {
             return Outcome::Stopped;
         }
-        let now = now_ms();
-        failures.retain(|&at| now.saturating_sub(at) < WINDOW_MS);
-        failures.push(now);
+        failures = if now_ms().saturating_sub(began) < STABLE_MS { failures + 1 } else { 1 };
         println!("[bdm] greeter ended: {lost}");
-        if failures.len() >= FAILURES {
-            return Outcome::Failed(format!("the login screen failed {FAILURES} times within {} s", WINDOW_MS / 1000));
+        if failures >= FAILURES {
+            return Outcome::Failed(format!(
+                "the login screen failed {FAILURES} times in a row, each within {} s of starting",
+                STABLE_MS / 1000
+            ));
         }
     }
 }
