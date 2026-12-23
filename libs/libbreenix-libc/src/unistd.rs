@@ -583,8 +583,7 @@ pub unsafe extern "C" fn prctl(option: i32, mut args: ...) -> i32 {
     use libbreenix::process as pr;
     let longs = match option {
         pr::PR_SET_CHILD_SUBREAPER | pr::PR_GET_CHILD_SUBREAPER | pr::PR_GET_SECUREBITS | pr::PR_GET_SECCOMP => 0,
-        pr::PR_CAPBSET_READ | pr::PR_CAPBSET_DROP | pr::PR_SET_SECUREBITS => 1,
-        pr::PR_SET_SECCOMP => 2,
+        pr::PR_CAPBSET_READ | pr::PR_CAPBSET_DROP | pr::PR_SET_SECUREBITS | pr::PR_SET_SECCOMP => 1,
         pr::PR_SET_NO_NEW_PRIVS | pr::PR_GET_NO_NEW_PRIVS | pr::PR_CAP_AMBIENT => 4,
         _ => { set_errno(ENOSYS); return -1; }
     };
@@ -593,6 +592,11 @@ pub unsafe extern "C" fn prctl(option: i32, mut args: ...) -> i32 {
         pr::PR_SET_CHILD_SUBREAPER => given[0] = args.arg::<i32>() as u64,
         pr::PR_GET_CHILD_SUBREAPER => given[0] = args.arg::<*mut i32>() as u64,
         _ => for slot in &mut given[..longs] { *slot = args.arg::<i64>() as u64; }
+    }
+    // PR_SET_SECCOMP(2const): the filter mode (2) has a struct sock_fprog
+    // pointer after it, and strict mode has nothing.
+    if option == pr::PR_SET_SECCOMP && given[0] == 2 {
+        given[1] = args.arg::<*const u8>() as u64;
     }
     let [a, b, c, d] = given;
     let result = libbreenix::raw::syscall5(libbreenix::syscall::nr::PRCTL, option as u64, a, b, c, d);

@@ -133,7 +133,8 @@ fn privilege_prctls_pass_the_arguments_their_pages_give() {
         (process::PR_CAPBSET_DROP, [40, 7, 8, 9], 1),
         (process::PR_SET_SECUREBITS, [3, 7, 8, 9], 1),
         (process::PR_GET_SECUREBITS, [6, 7, 8, 9], 0),
-        (process::PR_SET_SECCOMP, [2, 0x1000, 8, 9], 2),
+        // Strict mode has the mode alone.
+        (process::PR_SET_SECCOMP, [1, 0x1000, 8, 9], 1),
         (process::PR_GET_SECCOMP, [6, 7, 8, 9], 0),
     ] {
         let [a, b, c, d]: [i64; 4] = given;
@@ -142,6 +143,10 @@ fn privilege_prctls_pass_the_arguments_their_pages_give() {
         passed[own..].fill(0);
         assert_eq!(PRCTL_CALL.with(Cell::get), Some((option as u64, passed)));
     }
+    // The filter mode has a pointer after it.
+    let program = [0u64; 2];
+    unsafe { assert_eq!(prctl(process::PR_SET_SECCOMP, 2i64, program.as_ptr()), 1); }
+    assert_eq!(PRCTL_CALL.with(Cell::get), Some((22, [2, program.as_ptr() as u64, 0, 0])));
     PRCTL_RESULT.with(|result| result.set(-22));
     unsafe { assert_eq!(prctl(process::PR_SET_NO_NEW_PRIVS, 0i64, 0i64, 0i64, 0i64), -1); }
     assert_eq!(pthread::errno(), 22);
