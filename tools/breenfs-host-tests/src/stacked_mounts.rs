@@ -495,6 +495,17 @@ fn a_loop_mount_that_is_only_slow_keeps_its_stores() {
     assert_eq!(stored_pages(&fs, "data", 0, MIB), 256);
 }
 
+/// Pages apart from each other are staged one by one. Those that got in before
+/// the volume had no space for the next are progress too.
+#[test]
+fn a_run_of_pages_that_fits_in_part_is_progress() {
+    let (_, _, fs, nodes) = nearly_full(0xb6, 3_640_027, 4, &[("data", MIB / 4, 0)]);
+    nodes[0].map.clean_odd_pages();
+    end_staging_after_a_commit(&fs);
+    assert_eq!(fs.requested_shutdown("stacked", u64::MAX), Err(Errno(EBUSY)));
+    assert!(!fs.inner.state.lock().closed && fs.failure().is_none());
+}
+
 /// Stores that do not fit are lost at an orderly shutdown, but they do not keep
 /// the machine up, however many files they are in. A try whose time ends before
 /// that is settled refuses only if it wrote pages that no try before it did.

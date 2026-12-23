@@ -442,6 +442,14 @@ impl MapState {
     pub fn shared_stores(&self, bytes: &[u8], writable: bool) {
         self.shared_stores_at(0, bytes, writable);
     }
+    /// Take back the stores to the pages with an odd index.
+    pub fn clean_odd_pages(&self) {
+        let mut inner = self.state.inner.lock();
+        let odd: Vec<_> = inner.pages.keys().filter(|index| index % 2 == 1).collect();
+        for index in odd {
+            inner.pages.set_dirty(index, false);
+        }
+    }
     /// `shared_stores` to the pages from `first` on. The cache holds no
     /// other page afterwards.
     pub fn shared_stores_at(&self, first: u64, bytes: &[u8], writable: bool) {

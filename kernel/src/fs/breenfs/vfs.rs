@@ -8766,16 +8766,17 @@ impl<W: Wait + 'static> BreenFs<W> {
         // Whether the pages have their space.
         let mut stage = |found: &mut StopFound, node: &VNode, first, last| {
             self.stop_limit()?;
-            let unstaged = node.map.has_unstaged(first, last);
-            match crate::memory::file_map::stage_range_with_buffer(node, first, last, &mut buffer) {
+            let unstaged = node.map.unstaged(first, last);
+            let result = crate::memory::file_map::stage_range_with_buffer(node, first, last, &mut buffer);
+            // A refused range can have got its first pages in.
+            let left = if result.is_ok() { 0 } else { node.map.unstaged(first, last) };
+            found.staged |= left < unstaged;
+            match result {
                 Err(Errno(ENOSPC)) => {
                     found.refused = true;
                     Ok(false)
                 }
-                staged => staged.map(|()| {
-                    found.staged |= unstaged;
-                    true
-                }),
+                staged => staged.map(|()| true),
             }
         };
         for allocated in [true, false] {
