@@ -1,6 +1,6 @@
 //! Swap cases for the users suite (kernel wave 2, K41; docs/devices/swap.md).
 //!
-//! Sources: swapon(2), madvise(2), mlock(2), proc_swaps(5), proc_meminfo(5),
+//! Sources: swapon(2), madvise(2), mlock(2), mprotect(2), proc_swaps(5), proc_meminfo(5),
 //! proc_vmstat(5), and sysinfo(2). The `SWAP_FLAG_*` values are interface facts
 //! from the published ABI header sys/swap.h; the call numbers are the rust-lang
 //! libc crate's.
@@ -38,10 +38,14 @@ const EROFS: i64 = 30;
 const SYSINFO: u64 = 99;
 #[cfg(target_arch = "x86_64")]
 const MLOCK: u64 = 149;
+#[cfg(target_arch = "x86_64")]
+const MPROTECT: u64 = 10;
 #[cfg(target_arch = "aarch64")]
 const SYSINFO: u64 = 179;
 #[cfg(target_arch = "aarch64")]
 const MLOCK: u64 = 228;
+#[cfg(target_arch = "aarch64")]
+const MPROTECT: u64 = 226;
 
 const SWAP_FLAG_PREFER: u64 = 0x8000;
 const MAP_SHARED: u64 = 1;
@@ -224,6 +228,11 @@ impl Pages {
 
     fn advise(&self, range: core::ops::Range<usize>, advice: u64) -> i64 {
         sc(MADVISE, &[self.at + (range.start * PAGE) as u64, (range.len() * PAGE) as u64, advice])
+    }
+
+    fn protect(&self, range: core::ops::Range<usize>, access: u64) -> Checked {
+        let (at, bytes) = (self.at + (range.start * PAGE) as u64, (range.len() * PAGE) as u64);
+        ok("mprotect", sc(MPROTECT, &[at, bytes, access])).map(|_| ())
     }
 
     fn page_out(&self) -> Checked {
@@ -472,6 +481,8 @@ pub(super) fn off_brings_pages_back() -> CaseResult {
     const PAGES: usize = 1024;
     const READY: usize = 0;
     const OFF: usize = 1;
+    const CHILD_WROTE: usize = 2;
+    const PARENT_WROTE: usize = 3;
     let area = Area::new("swap-off", 3 * PAGES as u32)?;
     area.turn_on(0)?;
     let (pages, shared) = (Pages::new(PAGES)?, Shared::new()?);
@@ -481,6 +492,9 @@ pub(super) fn off_brings_pages_back() -> CaseResult {
     beside(
         || {
             pages.fill(0..PAGES / 2, 2);
+            // The parent has these too. One that comes back while it may not be
+            // written is still the child's own once it may.
+            pages.protect(PAGES / 2..PAGES, PROT_READ)?;
             pages.page_out()?;
             shared.word(READY).store(1, Ordering::Release);
             // Reads and more trips to swap go on while the area is emptied.
@@ -492,7 +506,12 @@ pub(super) fn off_brings_pages_back() -> CaseResult {
             }
             want(swapped()? == 0, "the child has pages in swap after swapoff")?;
             pages.check(0..PAGES / 2, 2, "after swapoff, its own data")?;
-            pages.check(PAGES / 2..PAGES, 1, "after swapoff, the data from before the fork")
+            pages.check(PAGES / 2..PAGES, 1, "after swapoff, the data from before the fork")?;
+            pages.protect(PAGES / 2..PAGES, PROT_READ | PROT_WRITE)?;
+            pages.fill(0..PAGES, 3);
+            shared.word(CHILD_WROTE).store(1, Ordering::Release);
+            want(shared.wait_as_child(PARENT_WROTE, parent), "the parent ended")?;
+            pages.check(0..PAGES, 3, "after the parent wrote, its own data")
         },
         || {
             while shared.word(READY).load(Ordering::Acquire) == 0 {
@@ -505,10 +524,19 @@ pub(super) fn off_brings_pages_back() -> CaseResult {
             let (used, own) = (area.used()?, swapped()?);
             let off = area.turn_off();
             shared.word(OFF).store(1, Ordering::Release);
-            want(own == PAGES && used >= PAGES, format!("before swapoff, {own} pages of {used} in use were the parent's"))?;
-            off?;
-            want(swapped()? == 0, "the parent has pages in swap after swapoff")?;
-            pages.check(0..PAGES, 1, "after swapoff")
+            // The child waits for PARENT_WROTE, so no failure returns before it.
+            let before = format!("before swapoff, {own} pages of {used} in use were the parent's");
+            let mut result = want(own == PAGES && used >= PAGES, before)
+                .and(off)
+                .and_then(|()| want(swapped()? == 0, "the parent has pages in swap after swapoff"));
+            while result.is_ok() && shared.word(CHILD_WROTE).load(Ordering::Acquire) == 0 {
+                result = want(case_ms_left() >= 5000, "the child did not write in time");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let result = result.and_then(|()| pages.check(0..PAGES, 1, "after swapoff and the child's writes"));
+            pages.fill(0..PAGES, 4);
+            shared.word(PARENT_WROTE).store(1, Ordering::Release);
+            result
         },
     )?;
     area.device.detach()?;
