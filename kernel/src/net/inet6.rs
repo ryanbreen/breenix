@@ -126,9 +126,9 @@ fn carry_out(action: Action) {
         Action::Discover { to, message, probe } => {
             // A lost solicitation is sent again when its timer fires.
             let sent = transmit(&to, message.bytes()).is_ok();
-            if probe {
+            if let Some(nonce) = probe {
                 let now = now_ms();
-                with_nd(|nd| nd.probe_done(sent, now));
+                with_nd(|nd| nd.probe_done(nonce, sent, now));
             }
         }
         // The send was accepted when the packet was queued. The MTU may have
@@ -234,7 +234,9 @@ pub fn output(
         return Ok(());
     }
     let (packet, now) = (packet()?, now_ms());
-    let (sent, due) = with_nd(|nd| (nd.send(src, dst, packet, now), nd.next_due()));
+    // Requests are sockets' (`icmp6.rs`); this host itself only answers.
+    let asked = message.first() == Some(&icmpv6::ECHO_REQUEST);
+    let (sent, due) = with_nd(|nd| (nd.send(src, dst, packet, asked, now), nd.next_due()));
     match sent {
         Sent::Now(mac, packet) => {
             // The neighbor may have to confirm its address later.
@@ -375,7 +377,7 @@ fn answer_echo(ip: &Ipv6Packet, message: &[u8]) {
 /// Tell `ip`'s sender that this host could not process it: a Parameter
 /// Problem (RFC 4443 section 3.4), at most one per `ERROR_INTERVAL_MS`.
 fn complain(ip: &Ipv6Packet, code: u8, pointer: u32) {
-    if ip.icmp_type().is_some_and(|kind| !icmpv6::draws_errors(kind)) {
+    if !ip.draws_errors() {
         return;
     }
     let Some(src) = answers_from(ip) else { return };

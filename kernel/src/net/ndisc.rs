@@ -81,8 +81,8 @@ impl Message {
 #[derive(Debug)]
 pub enum Action {
     /// Send `message` to the hardware address `to`. `probe` is a duplicate
-    /// address probe: tell `probe_done` whether the device took it.
-    Discover { to: [u8; 6], message: Message, probe: bool },
+    /// address probe's nonce: tell `probe_done` whether the device took it.
+    Discover { to: [u8; 6], message: Message, probe: Option<[u8; 6]> },
     /// Send a packet that waited for `to`.
     Forward { to: [u8; 6], packet: Vec<u8> },
     /// Tell the packets' senders that the neighbor did not answer.
@@ -153,6 +153,9 @@ struct Neighbor {
     /// Meaningful outside `Incomplete`.
     mac: [u8; 6],
     state: State,
+    /// Whether a socket of this host sent to it, and not only this host's
+    /// answers.
+    asked: bool,
     /// When a packet last went to it, or 0 before the first.
     used: u64,
     pending: [Option<Vec<u8>>; PENDING],
@@ -282,15 +285,12 @@ impl Ndisc {
         let at = (0..NEIGHBORS)
             .find(|&at| self.neighbors[at].as_ref().is_some_and(|neighbor| neighbor.addr == *addr))
             .or_else(|| (0..NEIGHBORS).find(|&at| self.neighbors[at].is_none()))
-            // One that has not answered, or was learned from its own
-            // solicitation and not yet sent to, goes first, so a flood of
-            // either does not displace one in use.
+            // One this host only answered goes first, so a flood of those does
+            // not displace one a socket uses, and then the least recently
+            // used.
             .or_else(|| {
                 (0..NEIGHBORS).min_by_key(|&at| {
-                    self.neighbors[at].as_ref().map(|neighbor| {
-                        let answered = !matches!(neighbor.state, State::Incomplete { .. });
-                        (answered && neighbor.used != 0, neighbor.used)
-                    })
+                    self.neighbors[at].as_ref().map(|neighbor| (neighbor.asked, neighbor.used))
                 })
             })
             .unwrap_or(0);
@@ -302,14 +302,16 @@ impl Ndisc {
             addr: *addr,
             mac,
             state: State::Stale,
+            asked: false,
             used: 0,
             pending: [const { None }; PENDING],
         })
     }
 
-    /// Send `packet` from `src` to the on-link neighbor `dst`. It may set a
-    /// deadline (`next_due`) even when the packet goes now.
-    pub fn send(&mut self, src: &Addr, dst: &Addr, packet: Vec<u8>, now: u64) -> Sent {
+    /// Send `packet` from `src` to the on-link neighbor `dst`, for a socket
+    /// (`asked`) or as this host's answer. It may set a deadline (`next_due`)
+    /// even when the packet goes now.
+    pub fn send(&mut self, src: &Addr, dst: &Addr, packet: Vec<u8>, asked: bool, now: u64) -> Sent {
         if self.own() != Some(Own { addr: *src, status: Status::Valid }) {
             return Sent::Refused;
         }
@@ -318,6 +320,7 @@ impl Ndisc {
         if !known {
             neighbor.state = State::Incomplete { sent: 0, due: now };
         }
+        neighbor.asked |= asked;
         neighbor.used = now.max(1);
         match neighbor.state {
             State::Incomplete { .. } => {
@@ -360,7 +363,7 @@ impl Ndisc {
         if probing {
             let message = reply(OVERRIDE, &ipv6::ALL_NODES);
             let to = ipv6::group_mac(&ipv6::ALL_NODES);
-            return Some(Action::Discover { to, message, probe: false });
+            return Some(Action::Discover { to, message, probe: None });
         }
         // Only link-local neighbors have a route back.
         if !ipv6::is_link_local(&ip.src) || ip.src == own {
@@ -382,7 +385,7 @@ impl Ndisc {
                 .map(|neighbor| neighbor.mac)
         });
         let message = reply(SOLICITED | OVERRIDE, &ip.src);
-        to.map(|to| Action::Discover { to, message, probe: false })
+        to.map(|to| Action::Discover { to, message, probe: None })
     }
 
     /// Handle `message`, an advertisement in `ip` (sections 7.1.2 and 7.2.5).
@@ -448,9 +451,10 @@ impl Ndisc {
                 Probe::Due(at) if now >= at => {
                     interface.probe = Probe::Sending;
                     let group = ipv6::solicited_node(&own);
-                    let option = Some((NONCE, interface.nonce));
+                    let nonce = interface.nonce;
+                    let option = Some((NONCE, nonce));
                     let message = Message::new(NEIGHBOR_SOLICITATION, 0, &UNSPECIFIED, &group, &own, option);
-                    return Some(Action::Discover { to: ipv6::group_mac(&group), message, probe: true });
+                    return Some(Action::Discover { to: ipv6::group_mac(&group), message, probe: Some(nonce) });
                 }
                 Probe::Sent(until) if now >= until => interface.own.status = Status::Valid,
                 _ => {}
@@ -479,7 +483,7 @@ impl Ndisc {
                     neighbor.state = State::Incomplete { sent: sent + 1, due };
                     let group = ipv6::solicited_node(&neighbor.addr);
                     let message = solicit(&group, &neighbor.addr);
-                    return Some(Action::Discover { to: ipv6::group_mac(&group), message, probe: false });
+                    return Some(Action::Discover { to: ipv6::group_mac(&group), message, probe: None });
                 }
                 // The entry goes with its packets, so a later send starts over.
                 State::Incomplete { .. } => {
@@ -492,18 +496,19 @@ impl Ndisc {
                     let sent = if let State::Probe { sent, .. } = state { sent } else { 0 };
                     neighbor.state = State::Probe { sent: sent + 1, due };
                     let message = solicit(&neighbor.addr, &neighbor.addr);
-                    return Some(Action::Discover { to: neighbor.mac, message, probe: false });
+                    return Some(Action::Discover { to: neighbor.mac, message, probe: None });
                 }
             }
         }
         None
     }
 
-    /// Whether the device took the duplicate address probe. Silence after one
-    /// it did not take does not mean the address is free: that is sent again.
-    pub fn probe_done(&mut self, sent: bool, now: u64) {
+    /// Whether the device took the duplicate address probe with `nonce`, which
+    /// may be from before a restart. Silence after one it did not take does
+    /// not mean the address is free: that is sent again.
+    pub fn probe_done(&mut self, nonce: [u8; 6], sent: bool, now: u64) {
         if let Some(interface) = self.interface.as_mut() {
-            if interface.probe == Probe::Sending {
+            if interface.probe == Probe::Sending && interface.nonce == nonce {
                 let next = now + RETRANS_MS;
                 interface.probe = if sent { Probe::Sent(next) } else { Probe::Due(next) };
             }

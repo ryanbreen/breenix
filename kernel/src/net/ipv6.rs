@@ -7,6 +7,7 @@
 
 use alloc::vec::Vec;
 
+use super::icmpv6;
 use super::interface::Link;
 use super::TxError;
 
@@ -225,15 +226,21 @@ impl<'a> Ipv6Packet<'a> {
         }
     }
 
-    /// The type of the ICMPv6 message behind the extension headers, whatever
-    /// those ask for.
-    pub fn icmp_type(&self) -> Option<u8> {
+    /// Whether this packet may be answered with an error (RFC 4443 section
+    /// 2.4(e)). One that does not show what it carries may not: its headers
+    /// are cut short, or it is a later fragment.
+    pub fn draws_errors(&self) -> bool {
         let (mut next, mut at) = (self.bytes[NEXT_HEADER_AT], HEADER_SIZE);
         while matches!(next, HOP_BY_HOP | DESTINATION_OPTIONS | ROUTING | FRAGMENT) {
-            let header = extension(next, &self.bytes[at..])?;
+            let Some(header) = extension(next, &self.bytes[at..]) else {
+                return false;
+            };
+            if next == FRAGMENT && u16::from_be_bytes([header[2], header[3]]) & 0xfff8 != 0 {
+                return false;
+            }
             (next, at) = (header[0], at + header.len());
         }
-        self.bytes.get(at).copied().filter(|_| next == ICMPV6)
+        next != ICMPV6 || self.bytes.get(at).is_some_and(|&kind| icmpv6::draws_errors(kind))
     }
 }
 

@@ -413,7 +413,8 @@ fn a_flood_of_neighbors_does_not_displace_one_in_use() {
         addr[14] = 1;
         addr[15] = n;
         arrive_icmp(addr, ipv6::solicited_node(&OWN), 255, neighbor(135, 0, OWN, &link_option(1, [2, 0, 0, 0, 1, n])));
-        // Strangers whose echo requests have this host look for them.
+        // Strangers this host answers: a known one, and one it has to look for.
+        arrive_icmp(addr, OWN, 64, echo(128, 5, b""));
         addr[14] = 2;
         arrive_icmp(addr, OWN, 64, echo(128, 5, b""));
     }
@@ -421,6 +422,42 @@ fn a_flood_of_neighbors_does_not_displace_one_in_use() {
     send(&sk, &request(), Some(at(PEER, ETH)), None).unwrap();
     let sent = frames();
     assert_eq!((sent.len(), sent[0].0, sent[0].1[40]), (1, PEER_MAC, 128));
+}
+
+#[test]
+fn a_full_cache_keeps_a_resolution_in_progress_and_drops_the_oldest() {
+    let _serial = serial();
+    fresh();
+    let sk = socket();
+    let peer = |n: u8| {
+        let mut addr = PEER;
+        addr[14..].copy_from_slice(&[3, n]);
+        addr
+    };
+    let answer = |n: u8| {
+        let options = link_option(2, [2, 0, 0, 0, 3, n]);
+        arrive_icmp(peer(n), OWN, 255, neighbor(136, 0x60, peer(n), &options));
+    };
+    // 31 of the 32 entries, each sent to and answered a moment apart.
+    for n in 0..31 {
+        send(&sk, &request(), Some(at(peer(n), ETH)), None).unwrap();
+        answer(n);
+        after(1);
+    }
+    frames();
+    for n in [100, 101] {
+        send(&sk, &numbered(n), Some(at(peer(n), ETH)), None).unwrap();
+    }
+    frames();
+    for n in [100, 101] {
+        answer(n);
+        assert_eq!(numbers(&frames(), [2, 0, 0, 0, 3, n]), [n]);
+    }
+    // The first of the 31 made room; the second is still known.
+    send(&sk, &request(), Some(at(peer(1), ETH)), None).unwrap();
+    assert_eq!(frames()[0].1[40], 128);
+    send(&sk, &request(), Some(at(peer(0), ETH)), None).unwrap();
+    assert_eq!(frames()[0].1[40], 135);
 }
 
 #[test]
@@ -549,6 +586,12 @@ fn echo_requests_are_answered_on_the_link_and_errors_are_not() {
         arrive(PEER, OWN, 60, 64, &payload);
         assert_eq!(frames().len(), answers, "type {kind}");
     }
+    // A later fragment does not show whether it belongs to an error.
+    after(1000);
+    let mut payload = vec![44, 0, 0xde, 4, 0, 0, 0, 0, 58, 0, 0, 8, 0, 0, 0, 1];
+    payload.extend_from_slice(&[128; 8]);
+    arrive(PEER, OWN, 60, 64, &payload);
+    assert!(frames().iter().all(|(_, packet)| packet[40] != 4), "no Parameter Problem");
     // Forged from this host's own address, an advertisement changes no entry.
     arrive_icmp(OWN, OWN, 255, neighbor(136, 0x60, PEER, &link_option(2, [2, 0, 0, 0, 0, 0x66])));
     reply(OWN);
