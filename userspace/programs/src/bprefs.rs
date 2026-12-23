@@ -44,6 +44,7 @@ use hits::{Hit, Hits, Target};
 use layout::{Area, Frame, VISIBLE_IFACES};
 use libbui::text::ScaledText;
 use libbui::theme::Hue;
+use libbui::widget::dialog::{self, ButtonState, Kind};
 use libbui::widget::group::{self, BadgeKind};
 use libbui::{Rect, Theme};
 use libgfx::bitmap_font;
@@ -261,20 +262,6 @@ fn button(fb: &mut Surface, text: &mut Text, p: &Painter, r: [i32; 4], (label, l
     control(fb, p, r, theme.widget_bg, focused);
     let color = if enabled { theme.text_primary } else { theme.text_secondary };
     text.push(label, r[0] + (r[2] - label_w) / 2, r[1] + p.middle(r[3], &p.body), &p.body, color, r);
-}
-
-/// A sheet's default button on the sheet: the accent's fill and its text, ringed by the
-/// look's focus ring while it has the focus.
-fn default_button(fb: &mut Surface, text: &mut Text, p: &Painter, r: [i32; 4], (label, label_w): (&str, i32), enabled: bool, focused: bool) {
-    let theme = Theme::active();
-    if !enabled {
-        return button(fb, text, p, r, (label, label_w), false, (focused, theme.group.back));
-    }
-    if focused {
-        focus_ring(fb, p, r, theme.group.back);
-    }
-    smooth::rounded_rect(fb, r[0], r[1], r[2], r[3], p.px(theme.radius), theme.accent);
-    text.push(label, r[0] + (r[2] - label_w) / 2, r[1] + p.middle(r[3], &p.body), &p.body, theme.text_active, r);
 }
 
 fn button_label(app: &App, b: Button) -> &'static str {
@@ -956,24 +943,25 @@ fn render(fb: &mut Surface, app: &App, scale: u32, font: &mut Option<CachedFont>
     // The field narrows, down to four controls' height, when the window is too narrow for it.
     let room = p.w - 2 * p.px(sp.m) - 2 * pad - label_w - hint_w;
     let field_w = p.px(theme.field_width).min(room).max(p.px(4 * ch));
-    let sheet_w = (label_w + field_w + hint_w).max(measure(font, &sheet.title, &p.heading)).max(message_w) + 2 * pad;
-    let s = [((p.w - sheet_w) / 2).max(p.px(sp.m)), p.px(l.top), sheet_w, p.px(l.h)];
-    let line = p.px(theme.border_width);
-    let radius = p.px(theme.group.radius);
-    // The sheet stands off the pane on a rim of the look's shadow.
-    let rim = p.px(sp.s);
-    smooth::rounded_rect(fb, s[0] - rim, s[1] - rim + line, s[2] + 2 * rim, s[3] + 2 * rim, radius + rim, theme.group.shadow);
-    smooth::rounded_rect(fb, s[0], s[1], s[2], s[3], radius, theme.border);
-    smooth::rounded_rect(fb, s[0] + line, s[1] + line, s[2] - 2 * line, s[3] - 2 * line, (radius - line).max(0), theme.group.back);
+    // The toolkit's dialog draws in logical units, so the sheet's box keeps to whole ones.
+    let k = p.body.scale.max(1) as i32;
+    let whole = |n: i32| (n + k - 1) / k * k;
+    let logical = |r: [i32; 4]| Rect { x: r[0] / k, y: r[1] / k, w: r[2] / k, h: r[3] / k };
+    let sheet_w = whole((label_w + field_w + hint_w).max(measure(font, &sheet.title, &p.heading)).max(message_w) + 2 * pad);
+    let s = [((p.w - sheet_w) / 2).max(p.px(sp.m)) / k * k, p.px(l.top), sheet_w, p.px(l.h)];
+    // The pane behind is dimmed, and the sheet floats over it on the dialog's panel (ruling
+    // DEV-650 (1)); its fields stay Preferences' own, so a secret keeps to its wiped buffer.
+    dialog::draw_backdrop(fb, Rect { x: 0, y: 0, w: (p.w + k - 1) / k, h: (p.h + k - 1) / k }, theme);
+    dialog::draw_panel(fb, logical(s), theme);
     let x0 = s[0] + pad;
     let title_y = p.px(l.title);
     text.push_medium(&sheet.title, x0, title_y + p.middle(row, &p.heading), &p.heading, theme.text_primary, s);
     if let Some(y) = l.message {
         text.push(sheet.message.clone(), x0, p.px(y) + p.middle(row, &p.small), &p.small, theme.text_secondary, s);
     }
-    let note = if sheet.pending { Some("Working\u{2026}".to_string()) } else { sheet.error.clone() };
-    if let Some(note) = note {
-        text.push(note, x0, p.px(l.note) + p.middle(row, &p.body), &p.body, theme.text_primary, s);
+    let note = if sheet.pending { Some(("Working\u{2026}".to_string(), theme.text_primary)) } else { sheet.error.clone().map(|e| (e, theme.dialog.error_text)) };
+    if let Some((note, color)) = note {
+        text.push(note, x0, p.px(l.note) + p.middle(row, &p.body), &p.body, color, s);
     }
     let fx = x0 + label_w;
     let field_h = p.px(ch);
@@ -1004,13 +992,17 @@ fn render(fb: &mut Surface, app: &App, scale: u32, font: &mut Option<CachedFont>
         text.push("Administrator", b[0] + c + p.px(sp.m), y + p.middle(field_h, &p.body), &p.body, theme.text_primary, area);
         hits.push(Hit { target: Target::Control(Focus::Check), rect: area });
     }
+    // The dialog's buttons at the right, Cancel left of the confirm button. A change that
+    // removes something has a red button, and Return presses Cancel (DEV-650 (2)).
     let (ok_w, cancel_w) = (measure(font, sheet.confirm, &p.body), measure(font, "Cancel", &p.body));
-    let bw = ok_w.max(cancel_w) + p.px(2 * sp.xl);
+    let bw = whole(ok_w.max(cancel_w) + p.px(2 * theme.dialog.button_pad)).max(p.px(theme.dialog.button_min));
     let by = p.px(l.buttons);
-    let cancel = [s[0] + s[2] - pad - bw, by, bw, field_h];
-    let ok = [cancel[0] - p.px(sp.m) - bw, by, bw, field_h];
-    default_button(fb, &mut text, &p, ok, (sheet.confirm, ok_w), !sheet.pending, app.focus == Focus::Ok);
-    button(fb, &mut text, &p, cancel, ("Cancel", cancel_w), !sheet.pending, (app.focus == Focus::Cancel, theme.group.back));
+    let ok = [s[0] + s[2] - pad - bw, by, bw, field_h];
+    let cancel = [ok[0] - p.px(sp.m) - bw, by, bw, field_h];
+    let (ok_kind, cancel_kind) = if sheet.destructive() { (Kind::Destructive, Kind::Default) } else { (Kind::Default, Kind::Cancel) };
+    let state = |focus| ButtonState { focused: app.focus == focus, enabled: !sheet.pending, ..ButtonState::default() };
+    dialog::draw_button(fb, logical(cancel), "Cancel", cancel_kind, state(Focus::Cancel), theme);
+    dialog::draw_button(fb, logical(ok), sheet.confirm, ok_kind, state(Focus::Ok), theme);
     hits.push(Hit { target: Target::Control(Focus::Ok), rect: ok });
     hits.push(Hit { target: Target::Control(Focus::Cancel), rect: cancel });
     text.finish(fb, font.as_mut());
@@ -1278,14 +1270,12 @@ fn main() {
         let mut serial = false;
         let count = match win.wait_dispatch(100_000_000, |delivered| {
             serial |= delivered.serial != 0;
-            match delivered.event.clone() {
+            match delivered.event.clone().shortcuts_as_close() {
                 Event::KeyPress { keycode, modifiers, .. } => {
                     if MODIFIER_KEYS.contains(&keycode) {
                         return Handled::NoChange;
                     }
-                    if modifiers.ctrl && keycode == 16 {
-                        close = true;
-                    } else if let Some(key) = key_of(keycode, modifiers.shift) {
+                    if let Some(key) = key_of(keycode, modifiers.shift) {
                         app.key(key);
                     }
                 }

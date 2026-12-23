@@ -10,10 +10,14 @@ use super::super::super::theme::Theme;
 const SANS_ASCENDER: f32 = 1901.0 / 2048.0;
 const SANS_DESCENDER: f32 = 483.0 / 2048.0;
 
-/// The logical height a line of body text takes: the pinned font's ascender and descender
-/// each rounded up, as `text::ScaledText` counts a line, or the bitmap font's cell.
+/// The bitmap font's line at its logical raster: the 16-unit cell and the eighth of it that
+/// `bitmap_font` adds between lines. `libs/libbui/tests/menu.rs` checks it against `ScaledText`.
+const BITMAP_LINE: i32 = 16 + 16 / 8;
+
+/// The logical height a line of body text takes, as `text::ScaledText` counts a line: the
+/// pinned font's ascender and descender each rounded up, or the bitmap font's line.
 pub fn line_height(theme: &Theme) -> i32 {
-    if theme.use_bitmap_font { return 16; }
+    if theme.use_bitmap_font { return BITMAP_LINE; }
     let up = |v: f32| { let whole = v as i32; if (whole as f32) < v { whole + 1 } else { whole } };
     up(theme.text.body * SANS_ASCENDER) + up(theme.text.body * SANS_DESCENDER)
 }

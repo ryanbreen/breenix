@@ -5,7 +5,7 @@ use libbui::{
     tree::{Flag, Node},
     widget::{
         context_menu::ContextMenu,
-        group::floating_rim,
+        group::{floating_reach, floating_rim},
         menu_bar::{Menu, MenuBar},
         menu_panel::{MenuEvent, MenuItem},
         Widget,
@@ -43,9 +43,10 @@ fn press(at: (i32, i32)) -> InputState { input(at, 1, 0) }
 fn drag(at: (i32, i32)) -> InputState { input(at, 1, 1) }
 fn release(at: (i32, i32)) -> InputState { input(at, 0, 1) }
 
-fn inside(panel: Rect, within: Rect, rim: i32) -> bool {
-    panel.x - rim >= within.x && panel.y - rim >= within.y && panel.right() + rim <= within.right()
-        && panel.bottom() + rim <= within.bottom()
+/// The panel and its shadow (`floating_reach`) inside `within`.
+fn inside(panel: Rect, within: Rect, theme: &Theme) -> bool {
+    let r = floating_reach(&panel, theme);
+    r.x >= within.x && r.y >= within.y && r.right() <= within.right() && r.bottom() <= within.bottom()
 }
 
 #[test]
@@ -56,22 +57,50 @@ fn near_the_right_and_bottom_edges_it_opens_left_of_and_above_the_point_and_a_ta
     assert_eq!((middle.x, middle.y), (200, 100), "its corner is at the point");
 
     let right = ContextMenu::open(items(), (WINDOW.right() - 10, 100), WINDOW, &theme).rect();
-    assert!(inside(right, WINDOW, rim) && right.right() <= WINDOW.right() - 10, "right edge: {right:?}");
+    assert!(inside(right, WINDOW, &theme) && right.right() <= WINDOW.right() - 10, "right edge: {right:?}");
     assert_eq!((right.y, right.w), (100, middle.w));
 
     let bottom = ContextMenu::open(items(), (200, WINDOW.bottom() - 10), WINDOW, &theme).rect();
-    assert!(inside(bottom, WINDOW, rim) && bottom.bottom() <= WINDOW.bottom() - 10, "bottom edge: {bottom:?}");
+    assert!(inside(bottom, WINDOW, &theme) && bottom.bottom() <= WINDOW.bottom() - 10, "bottom edge: {bottom:?}");
     assert_eq!((bottom.x, bottom.h), (200, middle.h));
 
     // Taller than its room: as tall as the room, and End brings the last item into view.
     let short = Rect::new(0, 0, 600, 160);
     let many: Vec<MenuItem> = (1..=20).map(|i| MenuItem::new(format!("Folder {i}").into_bytes(), i, Shortcut::NONE)).collect();
     let mut menu = ContextMenu::open(many, (100, 50), short, &theme);
-    assert!(inside(menu.rect(), short, rim) && menu.rect().h == short.h - 2 * rim, "{:?}", menu.rect());
+    assert!(inside(menu.rect(), short, &theme) && menu.rect().h == short.h - 2 * rim, "{:?}", menu.rect());
     let visible = |menu: &ContextMenu, i| item(menu, &theme, i).flags.contains(&Flag::Visible);
     assert!(visible(&menu, 0) && !visible(&menu, 19));
+    // A press on the foot's arrow strip scrolls a row and only scrolls: released on the row it
+    // scrolled under the pointer, it chooses no item (DEV-655).
+    let r = menu.rect();
+    let foot = (r.x + r.w / 2, r.bottom() - 1);
+    menu.update(&input(foot, 0, 0));
+    assert_eq!(menu.update(&press(foot)), MenuEvent::None);
+    assert!(!visible(&menu, 0) && visible(&menu, 1), "the strip scrolls one row");
+    let row = centre(&item(&menu, &theme, 2));
+    menu.update(&drag(row));
+    assert_eq!((menu.update(&release(row)), menu.is_open()), (MenuEvent::None, true));
     menu.key(&KeyInput::new(Key::End));
     assert!(visible(&menu, 19) && !visible(&menu, 0), "End scrolls to the last item");
+}
+
+#[test]
+fn the_wheel_clears_the_highlight_so_return_chooses_no_row_it_moved() {
+    let theme = *Theme::active();
+    let short = Rect::new(0, 0, 600, 160);
+    let many: Vec<MenuItem> = (1..=20).map(|i| MenuItem::new(format!("Folder {i}").into_bytes(), i, Shortcut::NONE)).collect();
+    let mut menu = ContextMenu::open(many, (100, 50), short, &theme);
+    menu.update(&release((100, 50)));
+    let first = centre(&item(&menu, &theme, 0));
+    menu.update(&input(first, 0, 0));
+    assert_eq!(menu.highlighted(), Some(0));
+    // The rows move under a still pointer: Folder 1 scrolls out and Folder 2 comes under it.
+    menu.scroll_by(1);
+    assert!(!item(&menu, &theme, 0).flags.contains(&Flag::Visible));
+    assert_eq!(menu.highlighted(), None);
+    assert_eq!(menu.key(&KeyInput::new(Key::Enter)), MenuEvent::None);
+    assert!(menu.is_open());
 }
 
 #[test]

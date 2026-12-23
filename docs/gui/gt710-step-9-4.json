@@ -5,7 +5,7 @@
   "title": "Full native acceptance (plan PR 9.4)",
   "basis": "origin/main 37bea492 (2026-11-01), docs/suites/breengel.json manifest order; cumulative",
   "added": 9,
-  "total": 407,
+  "total": 401,
   "reasons": {
     "isolation": {
       "added": 8,
@@ -224,12 +224,6 @@
     "text-entry/focus-shift-tab",
     "text-entry/focus-skip-disabled",
     "text-entry/focus-click",
-    "text-entry/filepicker-list",
-    "text-entry/filepicker-keys",
-    "text-entry/filepicker-path",
-    "text-entry/filepicker-mouse",
-    "text-entry/filepicker-scroll",
-    "text-entry/filepicker-errors",
     "icons/states",
     "icons/spring-steps",
     "icons/step-invariance",

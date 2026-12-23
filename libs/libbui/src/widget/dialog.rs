@@ -16,6 +16,7 @@ use libgfx::surface::Surface as FrameBuf;
 use crate::drawing as shapes;
 use crate::input::{InputState, Key, KeyInput};
 use crate::rect::Rect;
+use crate::shortcut::Shortcut;
 use crate::text;
 use crate::theme::Theme;
 use crate::tree::{Flag, Node, Role};
@@ -47,12 +48,18 @@ pub mod unsaved {
     pub const SAVE: u32 = 2;
 }
 
+/// The answers of the replace question (`Dialog::replace_existing`).
+pub mod replace {
+    pub const REPLACE: u32 = 0;
+    pub const CANCEL: u32 = 1;
+}
+
 struct Choice {
     id: u32,
     label: String,
     kind: Kind,
     /// A letter that, with Command (or Control), presses this button.
-    key: u8,
+    key: Shortcut,
     rect: Rect,
     hovered: bool,
     pressed: bool,
@@ -104,6 +111,8 @@ pub struct Dialog {
     error_lines: Vec<(String, i32)>,
     theme: Theme,
     redraw: bool,
+    /// Whether the focus ring shows: once Tab has moved the focus, as a keyboard user expects.
+    ring: bool,
 }
 
 /// `text` broken at spaces into lines no wider than `width` at logical em `size`; a word wider
@@ -142,6 +151,7 @@ impl Dialog {
             error_lines: Vec::new(),
             theme: *Theme::active(),
             redraw: true,
+            ring: false,
         }
     }
 
@@ -160,6 +170,18 @@ impl Dialog {
             .button(unsaved::SAVE, "Save", Kind::Default)
     }
 
+    /// The question a save asks before it writes over the file `name`: Replace, which is
+    /// destructive, and Cancel, the default, so Return and Escape both keep the file. The ids
+    /// are in `replace`.
+    pub fn replace_existing(name: &str) -> Self {
+        Self::new(
+            &format!("\u{201c}{name}\u{201d} already exists. Do you want to replace it?"),
+            "Replacing it overwrites what it holds now.",
+        )
+        .button(replace::REPLACE, "Replace", Kind::Destructive)
+        .button(replace::CANCEL, "Cancel", Kind::Default)
+    }
+
     /// Add a button to the right of those before it. A second default demotes the first to a
     /// plain button.
     pub fn button(mut self, id: u32, label: &str, kind: Kind) -> Self {
@@ -168,21 +190,22 @@ impl Dialog {
                 c.kind = Kind::Plain;
             }
         }
-        self.choices.push(Choice { id, label: label.into(), kind, key: 0, rect: Rect::new(0, 0, 0, 0), hovered: false, pressed: false });
+        self.choices.push(Choice { id, label: label.into(), kind, key: Shortcut::NONE, rect: Rect::new(0, 0, 0, 0), hovered: false, pressed: false });
         self
     }
 
     /// Press button `id` with Command (or Control) and the letter `key`.
     pub fn shortcut(mut self, id: u32, key: u8) -> Self {
         if let Some(c) = self.choices.iter_mut().find(|c| c.id == id) {
-            c.key = key.to_ascii_lowercase();
+            c.key = Shortcut::cmd(key.to_ascii_lowercase());
         }
         self
     }
 
     /// Add a text field labelled `label`, holding `initial`, of at most `max_chars`.
     pub fn field(mut self, label: &str, initial: &str, max_chars: usize) -> Self {
-        let mut field = TextField::new(Rect::new(0, 0, 0, 0), max_chars);
+        // Wide while it takes its text, so it does not scroll; `layout` gives it its place.
+        let mut field = TextField::new(Rect::new(0, 0, i32::MAX / 4, 0), max_chars);
         field.set_focused(true);
         field.insert_str(initial);
         field.set_focused(false);
@@ -213,13 +236,20 @@ impl Dialog {
         let (d, sp, m) = (theme.dialog, theme.space, Metrics::of(&theme));
         self.window = window;
         let gap = sp.m;
-        let widths: Vec<i32> = self
+        let most = (d.width - 2 * d.pad).min(window.w - 2 * (d.pad + sp.xl)).max(0);
+        // The buttons share the widest one's width while the row fits the widest panel.
+        let mut widths: Vec<i32> = self
             .choices
             .iter()
             .map(|c| (text::text_width_at(c.label.as_bytes(), m.body, &theme) + 2 * d.button_pad).max(d.button_min))
             .collect();
-        let buttons = widths.iter().sum::<i32>() + gap * (widths.len() as i32 - 1).max(0);
-        let most = (d.width - 2 * d.pad).min(window.w - 2 * (d.pad + sp.xl)).max(0);
+        let row = |widths: &[i32]| widths.iter().sum::<i32>() + gap * (widths.len() as i32 - 1).max(0);
+        let widest = widths.iter().copied().max().unwrap_or(0);
+        let even = alloc::vec![widest; widths.len()];
+        if row(&even) <= most {
+            widths = even;
+        }
+        let buttons = row(&widths);
         let least = (d.min_width - 2 * d.pad).min(most);
         let wanted = [
             text::text_width_at(self.title.as_bytes(), m.title, &theme) + 1,
@@ -227,7 +257,19 @@ impl Dialog {
             buttons,
             if self.fields.is_empty() { 0 } else { theme.field_width },
         ];
-        let content = wanted.into_iter().max().unwrap_or(0).clamp(least, most).max(buttons.min(most));
+        let mut content = wanted.into_iter().max().unwrap_or(0).clamp(least, most).max(buttons.min(most));
+        // A message that wraps is balanced: the narrowest width that keeps its line count, so
+        // its last line is not a lone word. The panel narrows with it, down to what else needs.
+        let lines = wrap(&self.message, content, m.body, &theme);
+        let mut measure = content;
+        if lines.len() > 1 {
+            while measure > least && wrap(&self.message, measure - 4, m.body, &theme).len() == lines.len() {
+                measure -= 4;
+            }
+            let longest = wrap(&self.message, measure, m.body, &theme).iter()
+                .map(|l| text::text_width_at(l.as_bytes(), m.body, &theme)).max().unwrap_or(0);
+            content = [wanted[0], wanted[2], wanted[3], longest].into_iter().max().unwrap_or(0).clamp(least, content);
+        }
         let x0 = window.x + (window.w - content - 2 * d.pad) / 2 + d.pad;
 
         // Lay out from the panel's top at 0, then move everything down to centre it.
@@ -235,7 +277,7 @@ impl Dialog {
         self.title_lines = wrap(&self.title, content, m.title, &theme).into_iter().map(|l| { let at = y; y += m.title_line; (l, at) }).collect();
         if !self.message.is_empty() {
             y += sp.s + sp.xs;
-            self.message_lines = wrap(&self.message, content, m.body, &theme).into_iter().map(|l| { let at = y; y += m.body_line; (l, at) }).collect();
+            self.message_lines = wrap(&self.message, measure.min(content), m.body, &theme).into_iter().map(|l| { let at = y; y += m.body_line; (l, at) }).collect();
         } else {
             self.message_lines.clear();
         }
@@ -307,6 +349,11 @@ impl Dialog {
         self.focus.checked_sub(self.fields.len()).and_then(|i| self.choices.get(i)).map(|c| c.id)
     }
 
+    /// The field with the keyboard focus, for an app's clipboard work (`breengel::dialog_key`).
+    pub fn focused_field_mut(&mut self) -> Option<&mut TextField> {
+        self.fields.get_mut(self.focus).map(|f| &mut f.field)
+    }
+
     /// Where button `id` is, for a pointer.
     pub fn button_rect(&self, id: u32) -> Option<Rect> {
         self.choices.iter().find(|c| c.id == id).map(|c| c.rect)
@@ -332,11 +379,6 @@ impl Dialog {
         self.choices.iter().find(|c| c.kind == kind).map(|c| c.id)
     }
 
-    /// The modifier that makes a letter a shortcut: Command, or Control on a PC keyboard.
-    fn primary(input: &KeyInput<'_>) -> bool {
-        input.ctrl
-    }
-
     /// Handle a key; the app sends its keys here while the dialog is open.
     pub fn key(&mut self, input: &KeyInput<'_>) -> DialogEvent {
         self.redraw = false;
@@ -348,17 +390,22 @@ impl Dialog {
                 if n > 0 {
                     self.focus = if input.shift { (self.focus + n - 1) % n } else { (self.focus + 1) % n };
                     self.apply_focus();
+                    self.ring = true;
                     self.redraw = true;
                 }
                 return DialogEvent::None;
             }
             _ => {}
         }
-        if Self::primary(input) {
-            let typed = input.text.bytes().next().map(|b| if b < 0x20 { b + 0x60 } else { b.to_ascii_lowercase() });
-            return typed
-                .and_then(|t| self.choices.iter().find(|c| c.key != 0 && c.key == t))
-                .map_or(DialogEvent::None, |c| DialogEvent::Chose(c.id));
+        // Command or Control with a letter is a shortcut, not typed text: a button's, or else
+        // the focused field's (Command A, Z, and the line keys).
+        if input.primary() {
+            if let Some(c) = self.choices.iter().find(|c| c.key.matches(input)) {
+                return DialogEvent::Chose(c.id);
+            }
+            if self.focus >= self.fields.len() {
+                return DialogEvent::None;
+            }
         }
         if let Some(field) = self.fields.get_mut(self.focus) {
             field.field.key(input);
@@ -408,9 +455,8 @@ impl Dialog {
     /// Dim the window, then draw the panel over it.
     pub fn draw(&self, fb: &mut FrameBuf, theme: &Theme) {
         let (d, m) = (theme.dialog, Metrics::of(theme));
-        let w = self.window;
-        shapes::shade(fb, w.x, w.y, w.w, w.h, d.dim_color, d.dim);
-        self.draw_panel(fb, theme);
+        draw_backdrop(fb, self.window, theme);
+        draw_panel(fb, self.panel, theme);
         for (line, y) in &self.title_lines {
             text::draw_text_medium_at(fb, line.as_bytes(), self.panel.x + d.pad, *y, m.title, theme.text_primary, theme);
         }
@@ -424,61 +470,10 @@ impl Dialog {
         for (line, y) in &self.error_lines {
             text::draw_text_at(fb, line.as_bytes(), self.panel.x + d.pad, *y, m.small, d.error_text, theme);
         }
-        let focused = self.focused_button();
+        let focused = self.focused_button().filter(|_| self.ring);
         for c in &self.choices {
-            self.draw_button(fb, c, focused == Some(c.id), theme);
-        }
-    }
-
-    /// The look's floating panel: a soft shadow, the group's fill and corners inside a
-    /// hairline of the look's border colour. A look with square controls draws it square.
-    fn draw_panel(&self, fb: &mut FrameBuf, theme: &Theme) {
-        let (p, d) = (self.panel, theme.dialog);
-        let line = theme.border_width;
-        let radius = if theme.radius > 0 { theme.group.radius } else { 0 };
-        // Five layers, each a little wider and lower than the panel, together `d.shadow`
-        // at the panel's edge and fading outwards.
-        let layer = (d.shadow / 3).max(12);
-        for i in (1..=5).rev() {
-            let spread = 2 * i;
-            shapes::shade(fb, p.x - spread + 2, p.y - spread + 4 + i, p.w + 2 * spread - 4, p.h + 2 * spread - 4, Color::rgb(0, 0, 0), if i > 3 { layer / 2 } else { layer });
-        }
-        let shape = |fb: &mut FrameBuf, x: i32, y: i32, w: i32, h: i32, r: i32, c: Color| {
-            if r > 0 { shapes::rounded_rect(fb, x, y, w, h, r, c) } else { shapes::fill_rect(fb, x, y, w, h, c) }
-        };
-        shape(fb, p.x, p.y, p.w, p.h, radius, theme.border);
-        shape(fb, p.x + line, p.y + line, p.w - 2 * line, p.h - 2 * line, (radius - line).max(0), theme.group.back);
-    }
-
-    fn draw_button(&self, fb: &mut FrameBuf, c: &Choice, focused: bool, theme: &Theme) {
-        let d = theme.dialog;
-        let r = c.rect;
-        let radius = theme.radius.max(0);
-        if focused {
-            let s = fb.ui_scale() as i32;
-            if radius > 0 {
-                let device = Rect::new(r.x * s, r.y * s, r.w * s, r.h * s);
-                group::draw_focus_ring(fb, &device, radius * s, s, theme.group.back, theme);
-            }
-        }
-        let (fill, label) = match c.kind {
-            Kind::Default => (if c.pressed { d.default_active } else if c.hovered { d.default_hover } else { theme.accent }, theme.text_active),
-            Kind::Destructive => (if c.pressed { d.danger_active } else if c.hovered { d.danger_hover } else { d.danger }, d.danger_text),
-            Kind::Cancel | Kind::Plain => (
-                if c.pressed { theme.widget_bg_active } else if c.hovered { theme.widget_bg_hover } else { theme.widget_bg },
-                theme.text_primary,
-            ),
-        };
-        if matches!(c.kind, Kind::Cancel | Kind::Plain) {
-            widget::draw_frame(fb, &r, theme, fill, false);
-        } else if radius > 0 {
-            shapes::rounded_rect(fb, r.x, r.y, r.w, r.h, radius, fill);
-        } else {
-            shapes::fill_rect(fb, r.x, r.y, r.w, r.h, fill);
-        }
-        text::draw_label(fb, c.label.as_bytes(), &r, theme.text.body, label, theme);
-        if focused && radius <= 0 {
-            widget::draw_focus_ring(fb, &r, theme);
+            let state = ButtonState { hovered: c.hovered, pressed: c.pressed, focused: focused == Some(c.id), enabled: true };
+            draw_button(fb, c.rect, &c.label, c.kind, state, theme);
         }
     }
 
@@ -504,5 +499,79 @@ impl Dialog {
             out.push(n);
         }
         out
+    }
+}
+
+/// How a button is drawn now.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ButtonState {
+    pub hovered: bool,
+    pub pressed: bool,
+    /// Draw the look's focus ring round it.
+    pub focused: bool,
+    pub enabled: bool,
+}
+
+/// Dim `window`, which a dialog over it keeps from taking input. An app that draws its own
+/// dialog content (Preferences' sheets, whose secret fields stay in their own buffers) uses
+/// this, `draw_panel`, and `draw_button`, so it looks like `Dialog`.
+pub fn draw_backdrop(fb: &mut FrameBuf, window: Rect, theme: &Theme) {
+    let d = theme.dialog;
+    shapes::shade(fb, window.x, window.y, window.w, window.h, d.dim_color, d.dim);
+}
+
+/// The look's floating panel at `p`: a soft shadow, the group's fill and corners inside a
+/// hairline of the look's border colour. A look with square controls draws it square.
+pub fn draw_panel(fb: &mut FrameBuf, p: Rect, theme: &Theme) {
+    let d = theme.dialog;
+    let line = theme.border_width;
+    let radius = if theme.radius > 0 { theme.group.radius } else { 0 };
+    // Eight rounded layers of `d.shadow`, each a unit wider and lower than the one inside
+    // it: darkest at the panel's edge, fading outwards, deeper below than above. The panel
+    // covers their middle, which they leave out.
+    let hole = Rect::new(p.x + radius, p.y + radius, p.w - 2 * radius, p.h - 2 * radius);
+    for spread in (1..=8).rev() {
+        let r = if radius > 0 { radius + spread } else { 0 };
+        let drop = (3 * spread + 2) / 4;
+        shapes::shade_rounded(fb, p.x - spread, p.y - spread + drop, p.w + 2 * spread, p.h + 2 * spread, r, hole, Color::rgb(0, 0, 0), d.shadow);
+    }
+    let shape = |fb: &mut FrameBuf, x: i32, y: i32, w: i32, h: i32, r: i32, c: Color| {
+        if r > 0 { shapes::rounded_rect(fb, x, y, w, h, r, c) } else { shapes::fill_rect(fb, x, y, w, h, c) }
+    };
+    shape(fb, p.x, p.y, p.w, p.h, radius, theme.border);
+    shape(fb, p.x + line, p.y + line, p.w - 2 * line, p.h - 2 * line, (radius - line).max(0), theme.group.back);
+}
+
+/// A dialog button labelled `label` at `r`: the default in the accent, a destructive one in
+/// red, and the others framed like the look's buttons. A disabled one is drawn plain, its
+/// label quiet.
+pub fn draw_button(fb: &mut FrameBuf, r: Rect, label: &str, kind: Kind, state: ButtonState, theme: &Theme) {
+    let d = theme.dialog;
+    let radius = theme.radius.max(0);
+    if state.focused && radius > 0 {
+        let s = fb.ui_scale() as i32;
+        let device = Rect::new(r.x * s, r.y * s, r.w * s, r.h * s);
+        group::draw_focus_ring(fb, &device, radius * s, s, theme.group.back, theme);
+    }
+    let kind = if state.enabled { kind } else { Kind::Plain };
+    let (pressed, hovered) = (state.pressed && state.enabled, state.hovered && state.enabled);
+    let (fill, ink) = match kind {
+        Kind::Default => (if pressed { d.default_active } else if hovered { d.default_hover } else { theme.accent }, theme.text_active),
+        Kind::Destructive => (if pressed { d.danger_active } else if hovered { d.danger_hover } else { d.danger }, d.danger_text),
+        Kind::Cancel | Kind::Plain => (
+            if pressed { theme.widget_bg_active } else if hovered { theme.widget_bg_hover } else { theme.widget_bg },
+            if state.enabled { theme.text_primary } else { theme.text_secondary },
+        ),
+    };
+    if matches!(kind, Kind::Cancel | Kind::Plain) {
+        widget::draw_frame(fb, &r, theme, fill, false);
+    } else if radius > 0 {
+        shapes::rounded_rect(fb, r.x, r.y, r.w, r.h, radius, fill);
+    } else {
+        shapes::fill_rect(fb, r.x, r.y, r.w, r.h, fill);
+    }
+    text::draw_label(fb, label.as_bytes(), &r, theme.text.body, ink, theme);
+    if state.focused && radius <= 0 {
+        widget::draw_focus_ring(fb, &r, theme);
     }
 }

@@ -6,7 +6,8 @@
 //! use libbui::widget::menu_panel::{MenuEvent, MenuItem};
 //!
 //! // Open it on the right button's press (breengel's `Event::MouseButton` with
-//! // `buttons::RIGHT` pressed), at the pointer, inside the window's content:
+//! // `buttons::RIGHT` pressed), at the pointer, inside the window's content. `Shortcut::NONE`
+//! // is the constant for an item without one (claim-lint:ok: libs/libbui/src/shortcut.rs):
 //! let items = vec![
 //!     MenuItem::new(b"Open", OPEN, Shortcut::cmd(b'o')),
 //!     MenuItem::new(format!("Rename \"{name}\"").into_bytes(), RENAME, Shortcut::NONE),
@@ -16,7 +17,9 @@
 //! ];
 //! menu = Some(ContextMenu::open(items, (x, y), content, theme));
 //!
-//! // While it is open, every pointer event and every key goes to it and nothing beneath:
+//! // While it is open, pointer events and keys go to it, not to the window beneath.
+//! // `MenuEvent::None` is the variant for an input that chose no item and left the menu open
+//! // (claim-lint:ok: libs/libbui/src/widget/menu_panel.rs):
 //! if let Some(m) = &mut menu {
 //!     // `InputState` has one button. Build it from whichever button is held, so the right
 //!     // button that opened the menu and a later left click both reach it:
@@ -36,8 +39,10 @@
 //! Behavior:
 //! - It opens with its top-left corner at the point. Near `within`'s right or bottom edge it
 //!   opens to the left of or above the point instead, then moves as little as it must to stay
-//!   inside; a menu taller than `within` scrolls, with arrow strips at the ends (a wheel can
-//!   call `scroll_by`).
+//!   inside. A menu taller than `within` tightens its rows toward one line each, and past that
+//!   scrolls, with arrow strips at the ends: a press on a strip scrolls one row, and its
+//!   release chooses no item (a wheel can call `scroll_by`, which clears the highlight when
+//!   the rows move, so Return chooses no row that left the pointer).
 //! - Releasing the opening press without moving leaves the menu open. Dragging onto an item
 //!   and releasing there chooses it; dragging off the menu and releasing there closes it.
 //! - Afterwards a click on an item chooses it. A press outside closes it and returns `Closed`
@@ -50,7 +55,6 @@
 use alloc::vec::Vec;
 use libgfx::surface::Surface as FrameBuf;
 
-use super::menu_bar::Metrics;
 use super::menu_panel::{MenuEvent, MenuItem, MenuPanel, NO_ACTION};
 use crate::input::{InputState, Key, KeyInput};
 use crate::rect::Rect;
@@ -71,6 +75,8 @@ pub struct ContextMenu {
     moved: bool,
     /// A press after opening landed inside the panel and is held.
     pressed_inside: bool,
+    /// A press on an arrow strip is held: it scrolled, and its release chooses no item.
+    strip_pressed: bool,
     redraw: bool,
 }
 
@@ -80,7 +86,7 @@ impl ContextMenu {
         let mut panel = MenuPanel::new(items);
         panel.set_rect(place(&panel, at, within, theme), theme);
         crate::layout::layout_changed();
-        Self { panel, theme: *theme, at, open: true, opening: true, moved: false, pressed_inside: false, redraw: true }
+        Self { panel, theme: *theme, at, open: true, opening: true, moved: false, pressed_inside: false, strip_pressed: false, redraw: true }
     }
 
     /// The panel's rectangle (without its shadow).
@@ -121,6 +127,13 @@ impl ContextMenu {
         if !self.open {
             return MenuEvent::None;
         }
+        // A press on an arrow strip only scrolls: until its release, wherever that is, the
+        // pointer reaches no row (DEV-655). A new press ends a hold whose release went unseen.
+        if self.strip_pressed && !input.mouse_pressed {
+            self.strip_pressed = !input.mouse_released;
+            return MenuEvent::None;
+        }
+        self.strip_pressed = false;
         let theme = self.theme;
         let (x, y) = (input.mouse_x, input.mouse_y);
         let hit = self.panel.pointer(x, y, &theme);
@@ -150,6 +163,10 @@ impl ContextMenu {
             if !inside {
                 return self.close();
             }
+            if self.panel.press_strip(x, y, &theme) {
+                self.strip_pressed = true;
+                return MenuEvent::None;
+            }
             self.pressed_inside = true;
         }
         if input.mouse_released && core::mem::take(&mut self.pressed_inside) {
@@ -160,7 +177,7 @@ impl ContextMenu {
         MenuEvent::None
     }
 
-    /// A key while the menu is open. Every key is the menu's.
+    /// A key while the menu is open. The menu takes the keys while it is open.
     pub fn key(&mut self, input: &KeyInput<'_>) -> MenuEvent {
         if !self.open {
             self.redraw = false;
@@ -185,7 +202,7 @@ impl ContextMenu {
         }
     }
 
-    fn redraw_after(&self, before: (Option<usize>, i32), event: MenuEvent) -> bool {
+    fn redraw_after(&self, before: (Option<usize>, usize), event: MenuEvent) -> bool {
         event != MenuEvent::None || before != self.panel.view_state()
     }
 
@@ -206,12 +223,17 @@ impl ContextMenu {
     }
 }
 
-/// The panel's rectangle for a menu opened at `at` inside `within`, its shadow included.
+/// The panel's rectangle for a menu opened at `at` inside `within`, its shadow included. A
+/// menu taller than the room tightens its rows, then scrolls (`MenuPanel`).
 fn place(panel: &MenuPanel, at: (i32, i32), within: Rect, theme: &Theme) -> Rect {
-    let rim = Metrics::of(theme).margin;
-    let room = Rect::new(within.x + rim, within.y + rim, (within.w - 2 * rim).max(0), (within.h - 2 * rim).max(0));
-    let (w, h) = panel.size(theme);
-    let (w, h) = (w.min(room.w), h.min(room.h));
+    // How far the shadow reaches past each side of a panel.
+    let reach = super::group::floating_reach(&Rect::new(0, 0, 0, 0), theme);
+    let (left, top) = (within.x - reach.x, within.y - reach.y);
+    let (right, bottom) = (within.right() - reach.right(), within.bottom() - reach.bottom());
+    let room = Rect::new(left, top, (right - left).max(0), (bottom - top).max(0));
+    let (w, _) = panel.size(theme);
+    let h = panel.fit_height(room.h, theme).unwrap_or(room.h.max(MenuPanel::least_height(theme)));
+    let w = w.min(room.w);
     let axis = |at: i32, size: i32, lo: i32, hi: i32| {
         let start = if at + size > hi && at - size >= lo { at - size } else { at };
         start.min(hi - size).max(lo)

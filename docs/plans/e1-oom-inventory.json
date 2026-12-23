@@ -2163,6 +2163,17 @@
    "reason": "The VFS mount-table owner supplies the fallible mounts_text snapshot and threads its error through the procfs caller under DEV-69."
   },
   {
+   "file": "kernel/src/fs/procfs/sysfs_layout.rs",
+   "owner": "E1-20",
+   "error": "ENOMEM on a sysfs directory read",
+   "rollback": "before any directory entry is returned: the listing is discarded",
+   "functions": [
+    "Node::list"
+   ],
+   "status": "converted",
+   "reason": "K69: each name renders through procfs text::render, which reserves before each append, and the list reserves its slot with try_reserve before push, so the push cannot allocate."
+  },
+  {
    "file": "kernel/src/fs/procfs/mod.rs",
    "owner": "E1-20",
    "error": "ENOMEM on the /proc/net listing",

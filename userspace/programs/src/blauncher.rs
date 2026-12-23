@@ -497,9 +497,9 @@ fn main() {
         let (w,h) = (win.width() as usize, win.height() as usize);
         let mut reload_font = false;
         win.dispatch(|delivered| {
-            match delivered.event.clone() {
-                Event::KeyPress { ascii, keycode, modifiers, .. } => {
-                    if modifiers.ctrl && keycode == 47 {
+            match delivered.event.clone().shortcuts_as_close() {
+                Event::KeyPress { ascii, keycode, .. } => {
+                    if delivered.event.key_input().is_some_and(|input| libbui::shortcut::standard::PASTE.matches(&input)) {
                         if let Ok(bytes) = libclipboard::get(window_id) {
                             query::paste(&mut state.query, &mut state.query_len, &mut state.selected, &bytes);
                         }

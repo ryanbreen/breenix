@@ -264,6 +264,7 @@ fn run_window_loop(win: &mut Window, simulation: &mut Simulation) {
                             redraw = true;
                         }
                     }
+                    ref e @ Event::KeyPress { .. } if e.window_action().is_some() => close = true,
                     Event::KeyPress { ascii, .. } => match ascii {
                         b'+' | b'=' => { simulation.change_speed(true); redraw = true; }
                         b'-' => { simulation.change_speed(false); redraw = true; }

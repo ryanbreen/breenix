@@ -31,7 +31,7 @@ use libgfx::color::Color;
 use libgfx::surface::Surface as FrameBuf;
 
 use crate::drawing as shapes;
-use crate::input::{InputState, Key, KeyInput, WidgetEvent};
+use crate::input::{InputState, KeyInput, WidgetEvent};
 use crate::rect::Rect;
 use crate::text;
 use crate::theme::Theme;
@@ -188,6 +188,8 @@ impl ProgressBar {
 
     /// The track's rectangle.
     pub fn track(&self) -> Rect { self.track }
+    /// Cancel's rectangle (empty without one).
+    pub fn cancel_rect(&self) -> Rect { self.cancel.rect }
 
     fn relayout(&mut self) {
         let theme = Theme::active();
@@ -224,8 +226,10 @@ impl ProgressBar {
         }
     }
 
+    /// Space or Return on a focused Cancel, as `Button::key` takes them (not with Command,
+    /// Control, or Option held).
     pub fn key(&mut self, input: &KeyInput<'_>) -> ProgressEvent {
-        if self.focused && self.focusable() && matches!(input.key, Key::Space | Key::Enter) {
+        if self.focusable() && self.cancel.key(input) == WidgetEvent::Clicked {
             return self.choose();
         }
         ProgressEvent::None

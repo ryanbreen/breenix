@@ -12,6 +12,7 @@ pub mod menu_panel;
 pub mod panel;
 pub mod progress;
 pub mod scroll_bar;
+pub mod shortcut_label;
 pub mod slider;
 pub mod split_pane;
 pub mod tab_bar;

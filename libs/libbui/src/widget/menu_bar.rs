@@ -42,10 +42,13 @@ enum MenuState {
 
 /// Horizontal menu bar with pull-down menus. The bar is as tall as the look makes it
 /// (`bar_height`), whatever height its rectangle is given. `update` and `key` return
-/// `MenuEvent::None` or `MenuEvent::Activated`, never `Closed`.
+/// `MenuEvent::Activated` for a chosen item and otherwise the empty variant; a bar does not
+/// return `Closed`.
 pub struct MenuBar {
     layout_theme: Theme,
     rect: Rect,
+    /// The window's client, which the panels and their shadows stay inside (`set_area`).
+    area: Option<Rect>,
     labels: Vec<&'static [u8]>,
     panels: Vec<MenuPanel>,
     state: MenuState,
@@ -58,6 +61,8 @@ pub struct MenuBar {
     /// After a press opens a menu, the release that follows activates an item only if the
     /// pointer was dragged onto one; a release on the heading leaves the menu open.
     click_mode: bool,
+    /// An arrow strip took the last press, and holds the pointer until the button comes up.
+    strip_pressed: bool,
     redraw: bool,
 }
 
@@ -74,6 +79,7 @@ impl MenuBar {
         let mut bar = Self {
             layout_theme,
             rect,
+            area: None,
             labels,
             panels: menus.into_iter().map(|menu| MenuPanel::new(menu.items)).collect(),
             state: MenuState::Closed,
@@ -81,6 +87,7 @@ impl MenuBar {
             hover_top: None,
             top_rects,
             click_mode: false,
+            strip_pressed: false,
             redraw: false,
         };
         bar.place_panels();
@@ -104,6 +111,16 @@ impl MenuBar {
         self.rect = rect;
         self.top_rects = Self::compute_top_rects_approx(&rect, &self.labels, &self.layout_theme);
         self.place_panels();
+    }
+
+    /// Keep each panel, its shadow included, inside `area`, the window's client. Until an app
+    /// sets one, a panel keeps within the bar's width and may reach any distance down.
+    pub fn set_area(&mut self, area: Rect) {
+        if self.area != Some(area) {
+            crate::layout::layout_changed();
+            self.area = Some(area);
+            self.place_panels();
+        }
     }
 
     /// The bar strip's height, which content below it starts from.
@@ -131,6 +148,17 @@ impl MenuBar {
         self.state = MenuState::Closed;
         self.open_index = None;
         self.click_mode = false;
+        self.strip_pressed = false;
+    }
+
+    /// Open menu `idx` from its top, with no item highlighted.
+    fn open(&mut self, idx: usize, theme: &Theme) {
+        if let Some(old) = self.open_index {
+            self.panels[old].set_hovered(None, theme);
+        }
+        self.panels[idx].set_hovered(None, theme);
+        self.panels[idx].scroll_by(i32::MIN, theme);
+        self.open_index = Some(idx);
     }
 
     /// Set the enabled state of the item with the given action ID.
@@ -196,8 +224,7 @@ impl MenuBar {
                 let next = if input.key == crate::Key::Left { (menu + n - 1) % n } else { (menu + 1) % n };
                 if next != menu {
                     let keyboard = self.panels[menu].hovered().is_some();
-                    self.panels[menu].set_hovered(None, &theme);
-                    self.open_index = Some(next);
+                    self.open(next, &theme);
                     if keyboard {
                         let first = self.panels[next].items().iter().position(MenuItem::selectable);
                         self.panels[next].set_hovered(first, &theme);
@@ -219,9 +246,10 @@ impl MenuBar {
     }
 
     pub fn update(&mut self, input: &InputState, theme: &Theme) -> MenuEvent {
-        let before = (self.state, self.open_index, self.highlighted(), self.hover_top);
+        let view = |bar: &Self| bar.open_index.filter(|_| bar.is_open()).map(|i| bar.panels[i].view_state());
+        let before = (self.state, self.open_index, view(self), self.hover_top);
         let event = self.update_inner(input, theme);
-        let after = (self.state, self.open_index, self.highlighted(), self.hover_top);
+        let after = (self.state, self.open_index, view(self), self.hover_top);
         self.redraw = before != after;
         if (before.0, before.1) != (after.0, after.1) { crate::layout::layout_changed(); }
         event
@@ -244,8 +272,7 @@ impl MenuBar {
 
                 if input.mouse_pressed {
                     if let Some(idx) = top_hit {
-                        self.open_index = Some(idx);
-                        self.panels[idx].set_hovered(None, theme);
+                        self.open(idx, theme);
                         self.state = MenuState::Open;
                         self.hover_top = None;
                         self.click_mode = true;
@@ -263,6 +290,15 @@ impl MenuBar {
                     }
                 };
 
+                // A press on an arrow strip only scrolls: until its release, wherever that is,
+                // the pointer reaches no row or heading (DEV-655). A new press ends a hold
+                // whose release the bar didn't see.
+                if self.strip_pressed && !input.mouse_pressed {
+                    self.strip_pressed = !input.mouse_released;
+                    return MenuEvent::None;
+                }
+                self.strip_pressed = false;
+
                 let top_hit = self.hit_top(mx, my);
                 // Hover tracking inside the dropdown.
                 let item_hit = self.panels[menu_idx].pointer(mx, my, theme);
@@ -270,8 +306,7 @@ impl MenuBar {
                 if let Some(new_idx) = top_hit {
                     // Moving or pressing over another heading switches to its menu.
                     if new_idx != menu_idx {
-                        self.panels[menu_idx].set_hovered(None, theme);
-                        self.open_index = Some(new_idx);
+                        self.open(new_idx, theme);
                         return MenuEvent::None;
                     }
                     // Pressing the open menu's heading closes it. The release that follows
@@ -286,6 +321,12 @@ impl MenuBar {
                 let over_dd = self.panels[menu_idx].rect().contains(mx, my);
                 if input.mouse_pressed && !over_dd {
                     self.close();
+                    return MenuEvent::None;
+                }
+                // A press on an arrow strip scrolls one row, while rows are hidden that way.
+                if input.mouse_pressed && self.panels[menu_idx].press_strip(mx, my, theme) {
+                    self.strip_pressed = true;
+                    self.click_mode = false;
                     return MenuEvent::None;
                 }
 
@@ -328,7 +369,9 @@ impl MenuBar {
         shapes::fill_rect(fb, self.rect.x, self.rect.bottom() - line, self.rect.w, line, theme.border);
 
         // ── Top-level labels ──────────────────────────────────────────────
+        // Headings past a narrow bar's end are cut off there, as `hit_top` stops there.
         let th = text::text_height(theme);
+        shapes::push_clip(fb, libgfx::surface::Rect::new(self.rect.x, self.rect.y, self.rect.w, self.rect.h));
         for (i, (label, r)) in self.labels.iter().zip(&self.top_rects).enumerate() {
             let is_open = self.open_index == Some(i) && self.state == MenuState::Open;
             let is_hover = self.state == MenuState::Idle && self.hover_top == Some(i);
@@ -346,6 +389,7 @@ impl MenuBar {
             };
             text::draw_text(fb, label, r.x + m.pad_x, r.y + (r.h - th) / 2, text_color, theme);
         }
+        fb.pop_clip();
 
         // ── Dropdown ──────────────────────────────────────────────────────
         if let Some(panel) = self.open_index.filter(|_| self.is_open()).and_then(|i| self.panels.get(i)) {
@@ -374,25 +418,42 @@ impl MenuBar {
         }).collect()
     }
 
-    /// Place each drop-down a little below its heading, moved left as far as it must be for
-    /// it and its shadow to stay inside the bar's width.
+    /// Place each drop-down a little below its heading at full size where the area has room
+    /// (`set_area`; without one, the bar's width). Otherwise it moves left, narrows, its rows
+    /// tighten (to a line each at the least), and it closes the gap under the bar, each only as
+    /// far as it must for the panel and its shadow to stay inside the area. Its top stays at or
+    /// below the bar's foot, so a still click on a heading lands on the heading rather than a
+    /// row. When rows of a line each are too many for the room under the bar, they scroll
+    /// between arrow strips at the panel's top and foot.
     fn place_panels(&mut self) {
         let theme = self.layout_theme;
         let m = Metrics::of(&theme);
+        let area = self.area.unwrap_or(Rect::new(self.rect.x, self.rect.y, self.rect.w, 1 << 20));
+        // How far the shadow reaches past each side of a panel.
+        let reach = super::group::floating_reach(&Rect::new(0, 0, 0, 0), &theme);
+        let (left, right) = (area.x - reach.x, area.right() - reach.right());
+        let bottom = area.bottom() - reach.bottom();
+        let (foot, below) = (self.rect.bottom(), self.rect.bottom() + m.margin);
         for (i, panel) in self.panels.iter_mut().enumerate() {
-            let (w, h) = panel.size(&theme);
+            let (w, _) = panel.size(&theme);
+            let w = w.min(right - left).max(0);
             let anchor = self.top_rects.get(i).unwrap_or(&self.rect);
-            let x = anchor.x.min(self.rect.right() - m.margin - w).max(self.rect.x + m.margin);
-            panel.set_rect(Rect::new(x, self.rect.y + self.rect.h + m.margin, w, h), &theme);
+            let x = anchor.x.min(right - w).max(left);
+            let (y, h) = match (panel.fit_height(bottom - below, &theme), panel.fit_height(bottom - foot, &theme)) {
+                (Some(h), _) => (below, h),
+                (None, Some(h)) => ((bottom - h).max(foot), h),
+                // A client too short for even one row still shows one, past its foot.
+                (None, None) => (foot, (bottom - foot).max(MenuPanel::least_height(&theme))),
+            };
+            panel.set_rect(Rect::new(x, y, w, h), &theme);
         }
     }
 
-    // The widget draws the popup and its shadow as well as the strip. Its tree clip contains
-    // them all.
+    // The widget draws the popup and its shadow as well as the strip, so its tree clip covers the
+    // strip, the popup, and the shadow.
     fn tree_bounds(&self) -> Rect {
         let Some(popup) = self.open_panel() else { return self.rect; };
-        let rim = super::group::floating_rim(&self.layout_theme);
-        let popup = Rect::new(popup.x - rim, popup.y - rim, popup.w + 2 * rim, popup.h + 2 * rim);
+        let popup = super::group::floating_reach(&popup, &self.layout_theme);
         let x = self.rect.x.min(popup.x);
         let y = self.rect.y.min(popup.y);
         Rect::new(x, y, self.rect.right().max(popup.right()) - x,

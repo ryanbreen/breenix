@@ -1,7 +1,7 @@
 //! Menu bar: libbui::widget::menu_bar.
 use libbui::shortcut::{self, Shortcut};
 use libbui::tree::Node;
-use libbui::widget::menu_bar::{Menu, MenuBar, MenuEvent, MenuItem, Metrics};
+use libbui::widget::menu_bar::{self, Menu, MenuBar, MenuEvent, MenuItem};
 use libbui::widget::Widget;
 use libbui::{InputState, KeyInput, Rect, Theme};
 use libgfx::surface::Surface;
@@ -62,18 +62,30 @@ fn long_menus() -> Vec<Menu> {
     }]
 }
 
-/// The middle of heading `i` of a bar laid out with `theme`.
-fn heading(bar: Rect, labels: &[&[u8]], i: usize, theme: &Theme) -> (i32, i32) {
-    let m = Metrics::of(theme);
-    let width = |l: &[u8]| libbui::text::text_width(l, theme) + 2 * m.pad_x;
-    let x = bar.x + m.margin + labels[..i].iter().map(|l| width(l)).sum::<i32>();
-    (x + width(labels[i]) / 2, bar.y + m.bar / 2)
+/// The middle of the node `key` ("m/<menu>" for a closed bar's heading, "m/<menu>/<item>" for
+/// an open menu's row), where the widget laid it out.
+fn centre(bar: &MenuBar, key: &str, theme: &Theme) -> (i32, i32) {
+    let all = Rect::new(0, 0, 1 << 20, 1 << 20);
+    bar.tree_nodes("m", None, all, theme)
+        .into_iter()
+        .find(|n| n.key == key)
+        .map(|n| ((n.bounds[0] + n.bounds[2] / 2) as i32, (n.bounds[1] + n.bounds[3] / 2) as i32))
+        .unwrap_or((bar.rect().x, bar.rect().y))
 }
 
-/// The middle of the open menu's row whose top is `top` units below the panel's first row.
-fn row(bar: Rect, x: i32, top: i32, theme: &Theme) -> (i32, i32) {
-    let m = Metrics::of(theme);
-    (x + 30, bar.y + m.bar + m.margin + m.pad_y + top + m.row / 2)
+/// The middle of heading `i` of a closed bar.
+fn heading(bar: &MenuBar, i: usize, theme: &Theme) -> (i32, i32) {
+    centre(bar, &format!("m/{i}"), theme)
+}
+
+/// How far below its top a bar of `menus`, `w` wide, reaches with its tallest menu open,
+/// shadow included.
+fn open_reach(menus: fn() -> Vec<Menu>, w: i32, theme: &Theme) -> i32 {
+    (0..menus().len())
+        .filter_map(|i| opened(Rect::new(0, 0, w, 0), menus, i, theme).open_panel())
+        .map(|p| libbui::widget::group::floating_reach(&p, theme).bottom())
+        .max()
+        .unwrap_or(0)
 }
 
 pub struct Page {
@@ -100,11 +112,11 @@ impl Page {
     }
 }
 
-/// A bar opened on heading `i` the way a click opens it: press, then release.
-fn opened(r: Rect, i: usize, theme: &Theme) -> MenuBar {
+/// A bar of `menus` opened on heading `i` the way a click opens it: press, then release.
+fn opened(r: Rect, menus: fn() -> Vec<Menu>, i: usize, theme: &Theme) -> MenuBar {
     let mut bar = MenuBar::new(r, menus());
     bar.layout(theme);
-    let (x, y) = heading(r, &[b"File", b"Edit", b"View"], i, theme);
+    let (x, y) = heading(&bar, i, theme);
     bar.update(&press_at(x, y), theme);
     bar.update(&InputState::from_raw(x, y, 0, 1, 0), theme);
     bar
@@ -119,35 +131,29 @@ impl page::Page for Page {
     }
     fn lay(&mut self, l: &mut Layout) {
         let t = l.theme;
-        let labels: [&[u8]; 3] = [b"File", b"Edit", b"View"];
-        let m = Metrics::of(t);
-        // A cell keeps room below the bar for its tallest open menu (Edit: four rows and a
-        // separator) and the shadow under it.
-        let (w, h) = (280, m.bar + 2 * m.margin + 4 * m.row + m.separator + 2 * m.pad_y);
-        let bar = |r: Rect| Rect::new(r.x, r.y, r.w, m.bar);
+        // A cell keeps room below the bar for its tallest open menu; the bar takes its own
+        // height from the look.
+        let w = 280;
+        let h = open_reach(menus, w, t).max(open_reach(long_menus, w, t));
+        let bar = |r: Rect| Rect::new(r.x, r.y, r.w, 0);
         l.states();
         let mut closed = MenuBar::new(bar(l.cell("Closed", w, h)), menus());
         closed.layout(t);
         let mut hover = MenuBar::new(bar(l.cell("Hover on Edit", w, h)), menus());
         hover.layout(t);
-        let (x, y) = heading(hover.rect(), &labels, 1, t);
+        let (x, y) = heading(&hover, 1, t);
         hover.update(&hover_at(x, y), t);
-        let open = opened(bar(l.cell("Open, with a disabled item", w, h)), 0, t);
-        let mut item = opened(bar(l.cell("Open, item under the pointer", w, h)), 1, t);
-        let x0 = heading(item.rect(), &labels, 1, t).0 - (libbui::text::text_width(b"Edit", t) + 2 * m.pad_x) / 2;
-        // Copy: below Undo, the separator, and Cut.
-        let (x, y) = row(item.rect(), x0, 2 * m.row + m.separator, t);
+        let open = opened(bar(l.cell("Open, with a disabled item", w, h)), menus, 0, t);
+        let mut item = opened(bar(l.cell("Open, item under the pointer", w, h)), menus, 1, t);
+        // Cut: Edit's third row, after Undo and the separator.
+        let (x, y) = centre(&item, "m/1/2", t);
         item.update(&hover_at(x, y), t);
-        let checks = opened(bar(l.cell("Open, check marks", w, h)), 2, t);
+        let checks = opened(bar(l.cell("Open, check marks", w, h)), menus, 2, t);
         // Its open menu is wider than the bar, so it gets a row of its own to open into.
         l.new_row();
-        let mut long = MenuBar::new(bar(l.cell("Long labels in 280", w, h)), long_menus());
+        let long = opened(bar(l.cell("Long labels in 280", w, h)), long_menus, 0, t);
         l.new_row();
-        long.layout(t);
-        let (x, y) = heading(long.rect(), &[b"A long sample menu heading"], 0, t);
-        long.update(&press_at(x, y), t);
-        long.update(&InputState::from_raw(x, y, 0, 1, 0), t);
-        let mut small = MenuBar::new(l.cell("Very small", 60, m.bar), menus());
+        let mut small = MenuBar::new(bar(l.cell("Very small", 60, menu_bar::bar_height(t))), menus());
         small.layout(t);
         self.states = vec![
             ("Closed", closed),
@@ -159,7 +165,7 @@ impl page::Page for Page {
             ("Very small", small),
         ];
         let area = l.try_it(h);
-        self.live.set_rect(Rect::new(area.x, area.y, area.w, m.bar));
+        self.live.set_rect(Rect::new(area.x, area.y, area.w, 0));
         self.live.layout(t);
     }
     fn draw(&self, fb: &mut Surface, theme: &Theme) {

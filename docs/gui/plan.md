@@ -1293,7 +1293,7 @@ entries in `docs/gui/bwm.md`'s table, typed into the test crate by hand (section
 | Limit | Value | Cases |
 |---|---|---|
 | key repeat | first repeat 500 ms after the press, then one every 50 ms, inclusive; a key held for 600 ms gives exactly 3 repeats | `focus/repeat-*`, `input/hold-repeat` |
-| double click and Super double tap | second press within 400 ms of the first, inclusive; a double click also needs both presses within 4 pixels of each other on each axis | `pointer/double-click-*`, `focus/super-double-tap`, `text-entry/filepicker-mouse`, `input/double-click` |
+| double click and Super double tap | second press within 400 ms of the first, inclusive; a double click also needs both presses within 4 pixels of each other on each axis | `pointer/double-click-*`, `focus/super-double-tap`, `input/double-click` |
 | the font watcher | checks `fonts.conf` and every configured font file every 250 ms of its clock, comparing inode number, size and modification time, so a replacement by rename (new inode) is always seen; a change made at time *t* is in use in the window's first commit for an epoch at or after the first check after *t* | `text/fontwatch-*`, `bfontpicker/live-*` |
 | the WM's launch acknowledgment | a launched GUI program's first window within 5,000 ms of UI time; otherwise the error is shown in the first epoch at or after that | `blauncher/launch-no-window`, `lifecycle/launch-ack` |
 | icon settling | *(checked: `libs/libicon/src/physics.rs:40`)* settled means offset below 0.1 and velocity below 0.1 per second; every animation in libicon's catalogue settles within 2,000 ms of UI time after its last input | `icons/settles` |
@@ -1721,7 +1721,7 @@ All in-process: a widget is driven with explicit `InputState` values and timesta
 - `focus-ring` — Each focusable widget draws the theme's focus ring when focused and none otherwise.
 - `no-change-ack` — An event that changes no widget state is reported as needing no redraw.
 
-#### `text-entry` — text fields, focus & file picker (19)
+#### `text-entry` — text fields, focus & file picker (13)
 - `insert` — Typed text is inserted at the cursor.
 - `delete` — Backspace and Delete remove the character before and after the cursor.
 - `move` — Left, Right, Home and End move the cursor as the contract says.
@@ -1735,12 +1735,6 @@ All in-process: a widget is driven with explicit `InputState` values and timesta
 - `focus-shift-tab` — Shift+Tab moves focus in reverse.
 - `focus-skip-disabled` — Focus traversal skips disabled widgets.
 - `focus-click` — Clicking a focusable widget focuses it.
-- `filepicker-list` — The file picker lists the given entries, directories first, in byte order.
-- `filepicker-keys` — Arrows move the selection and Enter opens it.
-- `filepicker-path` — Typing a path into the picker's text field navigates to it.
-- `filepicker-mouse` — A click selects and a double click within the interval, by explicit timestamps, opens.
-- `filepicker-scroll` — Lists longer than the view scroll by keys and wheel.
-- `filepicker-errors` — A directory that cannot be read shows its error in the picker.
 
 #### `icons` — animated icons (12)
 All with explicit time values, integrated in 1 ms quanta.
@@ -2692,7 +2686,7 @@ Probe and the suite panels are covered by `breengel/panel`.
   Parser bounds: at most 16 CSI parameters, each clamped to 9,999; a sequence longer than
   256 bytes or an OSC longer than 512 bytes is discarded; CAN and SUB abort a sequence; invalid UTF-8 becomes
   one U+FFFD per maximal invalid subpart. Scrollback keeps 1,000 lines. Mouse selection copies through the
-  bwm clipboard. A tab is either a **shell tab** (Ctrl+T, and the default first tab, so a new window shows a
+  bwm clipboard. A tab is either a **shell tab** (Command T, and the default first tab, so a new window shows a
   prompt) or an **exec tab** (`-e`). An exec tab shows its child's exit status and stays until closed.
   Closing a tab sends SIGHUP to its session. bterm propagates its size with
   `TIOCSWINSZ`, which sends SIGWINCH to the foreground process group. **Streaming witnesses:** the `terminal`
@@ -2833,17 +2827,17 @@ the sequence three ways: whole, byte by byte, and in seeded random chunks.
 - `winsize-initial` — stty size reports the grid's rows and columns.
 - `winsize-resize` — After a window resize, the foreground job acknowledges SIGWINCH and reads the new size.
 - `resize-keeps-text` — A resize keeps the text in the surviving rows and columns.
-- `new-tab` — Ctrl+T opens a tab running a new shell.
-- `close-tab` — Ctrl+W closes the tab and ends its process group.
+- `new-tab` — Command T opens a tab running a new shell.
+- `close-tab` — Command W closes the tab and ends its process group.
 - `tab-isolation` — Output in one tab never appears in another.
 - `tab-switch-mouse` — Clicking a tab shows that tab's grid.
 - `tab-switch-keys` — Ctrl+Page Down and Ctrl+Page Up switch tabs.
 - `tab-churn` — 50 tab open and close cycles return memory, descriptors and processes to the baseline.
-- `font-size-keys` — Ctrl++ enlarges the cells, shrinks the grid and updates the size the PTY reports.
+- `font-size-keys` — Command + enlarges the cells, shrinks the grid and updates the size the PTY reports.
 - `font-change-live` — A fonts.conf change redraws the grid with newly rasterized glyphs of the new font.
 - `history` — Up recalls the previous command line.
-- `paste` — Ctrl+Shift+V writes the clipboard text to the PTY.
-- `select-copy` — A mouse selection and Ctrl+Shift+C put that text on the clipboard.
+- `paste` — Command V writes the clipboard text to the PTY.
+- `select-copy` — A mouse selection and Command C put that text on the clipboard.
 - `scrollback` — After 200 lines, scrolling up shows the earlier lines.
 - `scrollback-limit` — Scrollback keeps the last 1,000 lines and drops older ones.
 - `throughput` — For 1 MiB of numbered lines, the commit with `pty-consumed` = 1 MiB carries the independently computed stream and row digests, at least sixteen intermediate commits carry the matching prefix digests for their byte and row counts, and the final screen and scrollback hold the last lines.

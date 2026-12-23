@@ -24,7 +24,7 @@ pub const NO_ACTION: MenuAction = 0;
 /// What a menu reports for one input.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuEvent {
-    /// Nothing for the app to do.
+    /// The input chose no item and left the menu open.
     None,
     /// An item was chosen; payload is the item's `action` ID. The menu has closed.
     Activated(MenuAction),
@@ -73,19 +73,29 @@ impl MenuItem {
     }
 }
 
-/// A floating panel of menu items at a rectangle. A rectangle shorter than the items' height
-/// scrolls them, with an arrow strip at the end that has more.
+/// A floating panel of menu items at a rectangle. In a rectangle shorter than the items'
+/// natural height the rows tighten, to a line each at the least (ruling DEV-645); when rows of
+/// a line each are still too many, they scroll between arrow strips at the panel's top and
+/// foot. A press on a strip scrolls one row (`press_strip`).
 pub struct MenuPanel {
     items: Vec<MenuItem>,
     rect: Rect,
     hover: Option<usize>,
-    /// How far the rows are scrolled up, in logical units.
-    scroll: i32,
+    /// The first item a scrolling panel shows.
+    first: usize,
+}
+
+/// How a panel's rows fit its rectangle: their height, and the arrow strips' (0 when it
+/// shows its rows without scrolling).
+#[derive(Clone, Copy)]
+struct Fit {
+    row: i32,
+    strip: i32,
 }
 
 impl MenuPanel {
     pub fn new(items: Vec<MenuItem>) -> Self {
-        Self { items, rect: Rect::new(0, 0, 0, 0), hover: None, scroll: 0 }
+        Self { items, rect: Rect::new(0, 0, 0, 0), hover: None, first: 0 }
     }
 
     pub fn items(&self) -> &[MenuItem] {
@@ -111,13 +121,33 @@ impl MenuPanel {
         self.rect
     }
 
-    /// Place the panel. A height below `size().1` scrolls its rows.
+    /// Place the panel. A height below `size().1` tightens its rows, then scrolls them.
     pub fn set_rect(&mut self, rect: Rect, theme: &Theme) {
         self.rect = rect;
-        self.scroll = self.scroll.clamp(0, self.max_scroll(theme));
+        self.first = self.first.min(self.last_first(theme));
     }
 
-    /// The panel's natural width and height: every row, the widest label and shortcut, at
+    /// The height of the panel with its rows tightened just enough to fit `room`; empty
+    /// when rows of a line each do not fit and the panel must scroll.
+    pub fn fit_height(&self, room: i32, theme: &Theme) -> Option<i32> {
+        let m = Metrics::of(theme);
+        let (fixed, rows) = self.fixed_and_rows(&m);
+        let natural = fixed + rows * m.row;
+        if natural <= room || rows == 0 {
+            return (natural <= room).then_some(natural);
+        }
+        let row = ((room - fixed) / rows).clamp(m.line, m.row);
+        let h = fixed + rows * row;
+        (h <= room).then_some(h)
+    }
+
+    /// The least height a scrolling panel takes: its two strips and one row.
+    pub fn least_height(theme: &Theme) -> i32 {
+        let m = Metrics::of(theme);
+        2 * Self::strip_height(&m) + m.line
+    }
+
+    /// The panel's natural width and height: its rows, the widest label and shortcut, at
     /// least the look's narrowest menu and at most `max_width(theme)`.
     pub fn size(&self, theme: &Theme) -> (i32, i32) {
         let m = Metrics::of(theme);
@@ -138,8 +168,8 @@ impl MenuPanel {
     }
 
     /// What the pointer and keys change in the drawing: the highlight and the scroll.
-    pub fn view_state(&self) -> (Option<usize>, i32) {
-        (self.hover, self.scroll)
+    pub fn view_state(&self) -> (Option<usize>, usize) {
+        (self.hover, self.first)
     }
 
     pub fn set_hovered(&mut self, item: Option<usize>, theme: &Theme) {
@@ -154,29 +184,48 @@ impl MenuPanel {
         if !self.visible_rows(theme).contains(x, y) {
             return None;
         }
+        let view = self.visible_rows(theme);
         self.rows(theme)
             .find(|(_, _, row)| row.contains(x, y))
-            .filter(|(_, item, _)| item.selectable())
+            .filter(|(_, item, row)| item.selectable() && shows(row, &view))
             .map(|(i, _, _)| i)
     }
 
-    /// Follow the pointer: highlight the item under it (none off the items), and scroll a row
-    /// while it rests on an arrow strip. Returns the highlighted item.
+    /// Follow the pointer: highlight the item under it (no item when it is off them). Returns the
+    /// highlighted item.
     pub fn pointer(&mut self, x: i32, y: i32, theme: &Theme) -> Option<usize> {
-        let (top, bottom) = self.arrows(theme);
-        if top.contains(x, y) {
-            self.scroll_by(-1, theme);
-        } else if bottom.contains(x, y) {
-            self.scroll_by(1, theme);
-        }
         self.hover = self.item_at(x, y, theme);
         self.hover
     }
 
-    /// Scroll by `rows` rows (negative is up), as a wheel does.
+    /// A press at (`x`, `y`): on a scrolling panel's arrow strip it scrolls one row that way,
+    /// where rows are hidden, and clears the highlight. True when the press was on a strip, at
+    /// the menu's end too, so the caller holds the pointer until the release (DEV-655): the
+    /// gesture only scrolls, wherever the button comes up.
+    pub fn press_strip(&mut self, x: i32, y: i32, theme: &Theme) -> bool {
+        let (top, bottom) = self.arrows(theme);
+        let step = if top.contains(x, y) {
+            -1
+        } else if bottom.contains(x, y) {
+            1
+        } else {
+            return false;
+        };
+        self.scroll_by(step, theme);
+        self.hover = None;
+        true
+    }
+
+    /// Scroll by `rows` items (negative is up), as a wheel does. When the rows move, the
+    /// highlight goes: the item it was on has left the pointer, and may have left the view, so
+    /// Return would choose an item the user no longer sees lit. The pointer's next move lights
+    /// the row under it again.
     pub fn scroll_by(&mut self, rows: i32, theme: &Theme) {
-        let m = Metrics::of(theme);
-        self.scroll = (self.scroll + rows * m.row).clamp(0, self.max_scroll(theme));
+        let first = (self.first as i64 + i64::from(rows)).clamp(0, self.last_first(theme) as i64) as usize;
+        if first != self.first {
+            self.first = first;
+            self.hover = None;
+        }
     }
 
     /// Move the highlight for a key: Up and Down step over separators and disabled items and
@@ -220,7 +269,7 @@ impl MenuPanel {
         let th = text::text_height(theme);
         let label_x = dd.x + self.label_offset(&m);
         for (i, item, row) in self.rows(theme) {
-            if row.bottom() <= view.y || row.y >= view.bottom() {
+            if !shows(&row, &view) {
                 continue;
             }
             if item.separator {
@@ -253,9 +302,11 @@ impl MenuPanel {
             text::draw_text(fb, &fit(&item.label, room, theme), label_x, ty, label_color, theme);
         }
         fb.pop_clip();
+        // A scrolling panel's arrows, where rows are hidden that way.
         let (top, bottom) = self.arrows(theme);
-        for (strip, up) in [(top, true), (bottom, false)] {
-            if strip.h > 0 {
+        let last = self.last_first(theme);
+        for (strip, up, more) in [(top, true, self.first > 0), (bottom, false, self.first < last)] {
+            if strip.h > 0 && more {
                 draw_arrow(fb, strip, up, theme);
             }
         }
@@ -267,7 +318,8 @@ impl MenuPanel {
     pub fn item_nodes(&self, menu_key: &str, clip: Rect, shown: bool, theme: &Theme,
         value: impl Fn(&MenuItem) -> serde_json::Value) -> Vec<crate::tree::Node> {
         use crate::tree::{Flag, Role};
-        let view = self.visible_rows(theme).intersection(clip);
+        let rows_view = self.visible_rows(theme);
+        let view = rows_view.intersection(clip);
         let mut nodes = Vec::new();
         for (j, item, row) in self.rows(theme) {
             if item.separator {
@@ -275,7 +327,7 @@ impl MenuPanel {
             }
             let mut n = super::node(&alloc::format!("{menu_key}/{j}"), Some(menu_key), Role::Menuitem,
                 &super::name(&item.label), row, view);
-            let visible = shown && n.clip[2] > 0 && n.clip[3] > 0;
+            let visible = shown && shows(&row, &rows_view) && n.clip[2] > 0 && n.clip[3] > 0;
             super::flag(&mut n, Flag::Visible, visible);
             super::flag(&mut n, Flag::Enabled, item.enabled);
             super::flag(&mut n, Flag::Checked, item.checked);
@@ -304,75 +356,121 @@ impl MenuPanel {
         m.pad_x + if self.has_checks() { m.check } else { 0 }
     }
 
-    fn row_height(item: &MenuItem, m: &Metrics) -> i32 {
-        if item.separator { m.separator } else { m.row }
+    /// The fixed height (padding and separators) and the number of item rows.
+    fn fixed_and_rows(&self, m: &Metrics) -> (i32, i32) {
+        let rows = self.items.iter().filter(|item| !item.separator).count() as i32;
+        let separators = self.items.len() as i32 - rows;
+        (2 * m.pad_y + separators * m.separator, rows)
     }
 
     fn rows_height(&self, m: &Metrics) -> i32 {
-        self.items.iter().map(|item| Self::row_height(item, m)).sum()
+        let (fixed, rows) = self.fixed_and_rows(m);
+        fixed - 2 * m.pad_y + rows * m.row
     }
 
-    /// The rows' room inside the panel's padding.
+    fn strip_height(m: &Metrics) -> i32 {
+        m.pad_y.max((m.line + 1) / 2)
+    }
+
+    /// How the rows fit the rectangle: at full height, tightened, or a line each and scrolling.
+    fn fit(&self, theme: &Theme) -> Fit {
+        let m = Metrics::of(theme);
+        let (fixed, rows) = self.fixed_and_rows(&m);
+        let h = self.rect.h;
+        if rows == 0 || fixed + rows * m.row <= h {
+            return Fit { row: m.row, strip: 0 };
+        }
+        let row = ((h - fixed) / rows).clamp(m.line, m.row);
+        if fixed + rows * row <= h {
+            return Fit { row, strip: 0 };
+        }
+        Fit { row: m.line, strip: Self::strip_height(&m) }
+    }
+
+    /// The rows' room: inside the padding, or between the arrow strips of a scrolling panel.
     fn view(&self, theme: &Theme) -> Rect {
-        let m = Metrics::of(theme);
-        Rect::new(self.rect.x, self.rect.y + m.pad_y, self.rect.w, (self.rect.h - 2 * m.pad_y).max(0))
+        let edge = match self.fit(theme).strip {
+            0 => Metrics::of(theme).pad_y,
+            strip => strip,
+        };
+        Rect::new(self.rect.x, self.rect.y + edge, self.rect.w, (self.rect.h - 2 * edge).max(0))
     }
 
-    fn max_scroll(&self, theme: &Theme) -> i32 {
-        (self.rows_height(&Metrics::of(theme)) - self.view(theme).h).max(0)
-    }
-
-    fn arrow_height(theme: &Theme) -> i32 {
-        Metrics::of(theme).row * 2 / 3
-    }
-
-    /// The arrow strips at the top and the bottom of the view, empty when that end has no
-    /// more rows.
+    /// A scrolling panel's arrow strips at its top and foot; empty when it shows its rows without scrolling.
     fn arrows(&self, theme: &Theme) -> (Rect, Rect) {
-        let view = self.view(theme);
-        let a = Self::arrow_height(theme).min(view.h / 2);
-        let top = if self.scroll > 0 { a } else { 0 };
-        let bottom = if self.scroll < self.max_scroll(theme) { a } else { 0 };
-        (Rect::new(view.x, view.y, view.w, top), Rect::new(view.x, view.bottom() - bottom, view.w, bottom))
+        let strip = self.fit(theme).strip;
+        let r = self.rect;
+        (Rect::new(r.x, r.y, r.w, strip), Rect::new(r.x, r.bottom() - strip, r.w, strip))
     }
 
-    /// The part of the view that shows rows: the view without its arrow strips.
+    /// The part of the panel that shows rows.
     fn visible_rows(&self, theme: &Theme) -> Rect {
-        let view = self.view(theme);
-        let (top, bottom) = self.arrows(theme);
-        Rect::new(view.x, view.y + top.h, view.w, view.h - top.h - bottom.h)
+        self.view(theme)
     }
 
-    /// Each item with its row in the panel, scrolled.
+    fn item_height(item: &MenuItem, m: &Metrics, fit: Fit) -> i32 {
+        if item.separator { m.separator } else { fit.row }
+    }
+
+    /// The last item that can be first: from it to the menu's end, the rows fill the view.
+    fn last_first(&self, theme: &Theme) -> usize {
+        let fit = self.fit(theme);
+        if fit.strip == 0 {
+            return 0;
+        }
+        let (m, room) = (Metrics::of(theme), self.view(theme).h);
+        let mut used = 0;
+        let mut first = self.items.len();
+        while first > 0 {
+            used += Self::item_height(&self.items[first - 1], &m, fit);
+            if used > room {
+                break;
+            }
+            first -= 1;
+        }
+        first.min(self.items.len().saturating_sub(1))
+    }
+
+    /// Each item with its row in the panel, from the first one shown; rows before it sit above
+    /// the view and rows past the view's foot below it, and neither is drawn (`shows`).
     fn rows<'a>(&'a self, theme: &Theme) -> impl Iterator<Item = (usize, &'a MenuItem, Rect)> + 'a {
-        let m = Metrics::of(theme);
-        let mut y = self.rect.y + m.pad_y - self.scroll;
+        let (m, fit) = (Metrics::of(theme), self.fit(theme));
+        let first = if fit.strip == 0 { 0 } else { self.first };
+        let above: i32 = self.items[..first].iter().map(|item| Self::item_height(item, &m, fit)).sum();
+        let mut y = self.view(theme).y - above;
         let (x, w) = (self.rect.x, self.rect.w);
         self.items.iter().enumerate().map(move |(i, item)| {
-            let h = Self::row_height(item, &m);
+            let h = Self::item_height(item, &m, fit);
             let row = Rect::new(x, y, w, h);
             y += h;
             (i, item, row)
         })
     }
 
-    /// Scroll so item `i` is clear of the arrow strips.
+    /// Scroll so item `i` shows whole between the arrow strips.
     fn reveal(&mut self, i: usize, theme: &Theme) {
-        let m = Metrics::of(theme);
-        let top: i32 = self.items[..i].iter().map(|item| Self::row_height(item, &m)).sum();
-        let bottom = top + Self::row_height(&self.items[i], &m);
-        let (view, arrow, max) = (self.view(theme).h, Self::arrow_height(theme), self.max_scroll(theme));
-        if max == 0 {
+        if self.fit(theme).strip == 0 {
             return;
         }
-        let shown_top = self.scroll + if self.scroll > 0 { arrow } else { 0 };
-        let shown_bottom = self.scroll + view - if self.scroll < max { arrow } else { 0 };
-        if top < shown_top {
-            self.scroll = if top - arrow <= 0 { 0 } else { top - arrow };
-        } else if bottom > shown_bottom {
-            self.scroll = (bottom - view + arrow).min(max);
+        let view = self.view(theme);
+        let last = self.last_first(theme);
+        if i < self.first {
+            self.first = i;
+        }
+        while self.first < last {
+            let below = self.rows(theme).nth(i).is_some_and(|(_, _, row)| row.bottom() > view.bottom());
+            if !below {
+                break;
+            }
+            self.first += 1;
         }
     }
+}
+
+/// Whether a scrolled panel draws `row`: only when it fits inside `view`, so no cut-off
+/// row or sliver of one shows beside an arrow strip.
+fn shows(row: &Rect, view: &Rect) -> bool {
+    row.h > 0 && row.y >= view.y && row.bottom() <= view.bottom()
 }
 
 /// The widest a menu grows before its labels are shortened.
@@ -412,16 +510,12 @@ fn fit<'a>(label: &'a [u8], room: i32, theme: &Theme) -> Cow<'a, [u8]> {
 
 /// The width a shortcut takes at a row's right.
 fn shortcut_width(shortcut: &Shortcut, theme: &Theme) -> i32 {
-    let mut buf = [0u8; 24];
-    let n = shortcut.format(&mut buf);
-    text::text_width(&buf[..n], theme)
+    super::shortcut_label::width(shortcut, theme)
 }
 
-/// Draw a shortcut ending at `right`, its line's top at `y`.
+/// Draw a shortcut ending at `right`, its line's top at `y`: the Mac symbols, then the key.
 fn draw_shortcut(fb: &mut FrameBuf, shortcut: &Shortcut, right: i32, y: i32, color: Color, theme: &Theme) {
-    let mut buf = [0u8; 24];
-    let n = shortcut.format(&mut buf);
-    text::draw_text(fb, &buf[..n], right - text::text_width(&buf[..n], theme), y, color, theme);
+    super::shortcut_label::draw(fb, shortcut, right, y, color, theme);
 }
 
 /// A highlight with the look's corners, or square in a look without them.
@@ -456,7 +550,7 @@ fn draw_check(fb: &mut FrameBuf, x: i32, y: i32, w: i32, h: i32, color: Color, t
 /// upper half of the look's smooth cross.
 fn draw_arrow(fb: &mut FrameBuf, strip: Rect, up: bool, theme: &Theme) {
     let s = fb.ui_scale() as i32;
-    let reach = (Metrics::of(theme).line * s * 2 + 2) / 5;
+    let reach = ((Metrics::of(theme).line * s * 2 + 2) / 5).min(strip.h * s * 2 / 3);
     let weight = ((theme.check_size * s + 4) / 9).max(2);
     let cx = (strip.x * 2 + strip.w) * s / 2;
     let top = (strip.y * 2 + strip.h) * s / 2 - reach / 2;

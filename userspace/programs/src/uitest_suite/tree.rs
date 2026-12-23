@@ -483,7 +483,7 @@ mod guest {
                     app.click(30, 180)?;
                     app.click(485, 162)?;
                     app.click(25, 10)?;
-                    app.click(30, 61)?;
+                    app.click(30, 60)?;
                     app.click(330, 55)?;
                     app.wait(|tree| expect_names_values(tree, true))
                 }

@@ -59,8 +59,8 @@ unsafe impl std::alloc::GlobalAlloc for CountingAllocator {
     let _guard=TEST_LOCK.lock().unwrap();
     for scale in [1,2] {
         let mut app=App {width:200,height:120,tool:1,size:0,hue:0,sat:0,val:0,recent:[[0;3];8],stroke:None,selected_color:None,
-            palette:None,controls:None,color_open:false,window:(4096,4096),canvas_surface:None,picker:None,confirm:false,session:None,session_dialog:None,message:String::new(),
-            file:None,directory:PathBuf::from("."),save_as:false,layout:Layout::new(scale,800*scale,600*scale),image:Canvas::new(200,120),damage:None};
+            palette:None,controls:None,color_open:false,window:(4096,4096),canvas_surface:None,picker:None,confirm:None,session:None,session_dialog:None,message:String::new(),
+            file:None,layout:Layout::new(scale,800*scale,600*scale),image:Canvas::new(200,120),damage:None};
         let mut fb=Surface::new(800*scale as usize,600*scale as usize,libgfx::surface::Format::BGRX).unwrap();fb.scale=scale;
         render(&mut fb,&mut app,&MenuBar,&mut None,14.0).unwrap();
         let original=fb.pixels.clone();
@@ -100,8 +100,8 @@ unsafe impl std::alloc::GlobalAlloc for CountingAllocator {
 #[test] fn completed_stroke_apply_and_undo_pixels() {
     let _guard=TEST_LOCK.lock().unwrap();
     let mut app=App {width:1148,height:454,tool:1,size:0,hue:0,sat:0,val:0,recent:[[0;3];8],stroke:None,selected_color:None,
-        palette:None,controls:None,color_open:false,window:(4096,4096),canvas_surface:None,picker:None,confirm:false,session:None,session_dialog:None,message:String::new(),
-        file:None,directory:PathBuf::from("."),save_as:false,layout:Layout::new(2,2296,1260),image:Canvas::new(1148,454),damage:None};
+        palette:None,controls:None,color_open:false,window:(4096,4096),canvas_surface:None,picker:None,confirm:None,session:None,session_dialog:None,message:String::new(),
+        file:None,layout:Layout::new(2,2296,1260),image:Canvas::new(1148,454),damage:None};
     let mut fb=Surface::new(2296,1260,libgfx::surface::Format::BGRX).unwrap();fb.scale=2;
     render(&mut fb,&mut app,&MenuBar,&mut None,14.0).unwrap();
     let original=fb.pixels.clone();

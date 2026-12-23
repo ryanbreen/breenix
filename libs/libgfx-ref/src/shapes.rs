@@ -382,14 +382,14 @@ pub fn gradient_v(fb: &mut FrameBuf, x: i32, y: i32, w: i32, h: i32, top: Color,
 }
 
 /// `color` over `(x, y, w, h)` at `alpha` of 255, rounded to the nearest of libgfx's shade
-/// levels (multiples of 24, 24 to 192; below 12 it draws no pixel): each channel
+/// levels (multiples of 12, 12 to 192; below 6 it draws no pixel): each channel
 /// `(c × a + d × (255 − a) + 127) / 255`.
 pub fn shade(fb: &mut FrameBuf, x: i32, y: i32, w: i32, h: i32, color: Color, alpha: u8) {
-    let level = (alpha as u32 + 12) / 24;
+    let level = (alpha as u32 + 6) / 12;
     if level == 0 || w <= 0 || h <= 0 {
         return;
     }
-    let a = 24 * level.min(8);
+    let a = 12 * level.min(16);
     let rect = Box64::of(x, y, w, h);
     let c = rect.intersect(&fb.clip_box());
     if c.is_empty() {
@@ -404,4 +404,34 @@ pub fn shade(fb: &mut FrameBuf, x: i32, y: i32, w: i32, h: i32, color: Color, al
         }
     }
     fb.mark(rect);
+}
+
+/// `shade` over `(x, y, w, h)` with corners of radius `r` (at most half of either side): each
+/// corner row inset to where the corner's circle crosses its centre line, to the nearest
+/// pixel, as libgfx's `rounded_rows` gives, leaving out `hole` (`x, y, w, h`).
+pub fn shade_rounded(fb: &mut FrameBuf, x: i32, y: i32, w: i32, h: i32, r: i32, hole: [i32; 4], color: Color, alpha: u8) {
+    if w <= 0 || h <= 0 {
+        return;
+    }
+    let r = r.min(w / 2).min(h / 2).max(0);
+    let inset = |i: i32| {
+        let (r2, d) = (2 * r as u64, (2 * r - 2 * i - 1) as i64);
+        (r as i64 - (isqrt_u64(r2 * r2 - (d * d) as u64) as i64 + 1) / 2) as i32
+    };
+    // One row from `x0` to `x1`, its part inside the hole left out.
+    let row = |fb: &mut FrameBuf, row: i32, x0: i32, x1: i32| {
+        let inside = row >= hole[1] && row < hole[1] + hole[3] && hole[2] > 0;
+        if inside {
+            shade(fb, x0, row, (hole[0] - x0).min(x1 - x0), 1, color, alpha);
+            let from = (hole[0] + hole[2]).max(x0);
+            shade(fb, from, row, x1 - from, 1, color, alpha);
+        } else {
+            shade(fb, x0, row, x1 - x0, 1, color, alpha);
+        }
+    };
+    for py in y..y + h {
+        let i = if py - y < r { py - y } else if y + h - 1 - py < r { y + h - 1 - py } else { r };
+        let s = if i < r { inset(i) } else { 0 };
+        row(fb, py, x + s, x + w - s);
+    }
 }

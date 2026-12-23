@@ -35,7 +35,7 @@ fn put(fb: &mut FrameBuf, label: &[u8], x: i32, rect: &Rect, size: f32, color: C
 }
 
 /// `text` cut to `width` logical units at `size`, ending in an ellipsis when cut.
-pub(super) fn fit(label: &[u8], width: i32, size: f32, theme: &Theme) -> Vec<u8> {
+pub(crate) fn fit(label: &[u8], width: i32, size: f32, theme: &Theme) -> Vec<u8> {
     if width <= 0 {
         return Vec::new();
     }

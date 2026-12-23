@@ -83,9 +83,17 @@ fn main() {
         press(&mut hotkeys,code);
         assert!(hotkeys.update(0,0,10_000_000 * u64::from(code)+1).is_none());
     }
+    // A Command chord right after a Super tap (tap, then Command Z) is not a double tap.
     assert!(hotkeys.update(8,1,700_000_000).is_none());
     assert!(hotkeys.update(0,0,710_000_000).is_none());
-    assert!(matches!(hotkeys.update(8,1,720_000_000),Some(HotkeyAction::Exec(path)) if path==b"/usr/bin/blauncher"));
+    assert!(hotkeys.update(8,1,720_000_000).is_none(), "the launcher fired on the press");
+    assert!(matches!(hotkeys.key_pressed(8,8,b'z',Some(false)),Chord::None));
+    assert!(hotkeys.update(0,0,730_000_000).is_none(), "a Command chord counted as a launcher tap");
+    // A clean double tap opens the launcher when the second tap is released.
+    assert!(hotkeys.update(8,1,1_700_000_000).is_none());
+    assert!(hotkeys.update(0,0,1_710_000_000).is_none());
+    assert!(hotkeys.update(8,1,1_720_000_000).is_none(), "the launcher fired on the press");
+    assert!(matches!(hotkeys.update(0,0,1_730_000_000),Some(HotkeyAction::Exec(path)) if path==b"/usr/bin/blauncher"));
 }
 """.replace("{DEFINITIONS}",definitions).replace("{METHODS}",methods).replace("{DISPATCH}",dispatch))
 

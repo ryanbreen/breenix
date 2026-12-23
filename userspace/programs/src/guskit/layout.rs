@@ -62,16 +62,6 @@ pub struct Layout {
     pub sv: Rect,
     pub preview: Rect,
     pub status: Rect,
-    pub picker: Rect,
-    pub session: Rect,
-    pub session_title: Rect,
-    pub address_label: Rect,
-    pub address: Rect,
-    pub name_label: Rect,
-    pub name: Rect,
-    pub session_status: Rect,
-    pub confirm: Rect,
-    pub confirm_label: Rect,
     pub canvas_x: i32,
     pub canvas_y: i32,
     /// The backdrop kept right of and below the image's view.
@@ -162,20 +152,11 @@ impl Layout {
             tools_header, tools, tool_icons, sizes_header, sizes, colors_header, well,
             popover, presets_label, presets, recent_label, recent, palette, hue, sv, preview,
             status: r(canvas_x, top, 4096, row),
-            picker: r(150, 100, 500, 400),
-            session: r(220, 200, 360, 180), session_title: r(230, 210, 340, 20),
-            address_label: r(230, 230, 340, 20), address: r(270, 250, 300, 24),
-            name_label: r(230, 280, 340, 20), name: r(270, 300, 300, 24),
-            session_status: r(230, 340, 340, 30),
-            confirm: r(180, 220, 440, 64), confirm_label: r(190, 242, 420, 20),
             canvas_x: canvas_x * scale,
             canvas_y: (top + row) * scale,
             margin: step * scale,
             line: theme.border_width.max(1) * scale,
         }
-    }
-    pub fn logical(&self, r: Rect) -> Rect {
-        Rect::new(r.x / self.scale, r.y / self.scale, r.w / self.scale, r.h / self.scale)
     }
     pub fn canvas(&self, width: usize, height: usize) -> Rect {
         self.canvas_part(0, 0, width as i32, height as i32)
