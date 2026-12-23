@@ -1166,7 +1166,7 @@ fn dispatch_syscall_enum(
             arg4 as i64,
         )),
         // Process spawning (no fork — avoids MAP_SHARED page corruption)
-        SyscallNumber::Spawn => sys_spawn_aarch64(arg1, arg2),
+        SyscallNumber::Spawn => sys_spawn_aarch64(arg1, arg2, arg3),
     }
 }
 
@@ -1892,9 +1892,10 @@ fn sys_simulate_oom_aarch64(enable: u64) -> u64 {
 ///
 /// arg1 = path_ptr (null-terminated C string to ELF binary path)
 /// arg2 = argv_ptr (null-terminated array of string pointers, or NULL)
+/// arg3 = envp_ptr (the child's environment, likewise)
 ///
 /// Returns: child PID on success, negative errno on failure.
-fn sys_spawn_aarch64(path_ptr: u64, argv_ptr: u64) -> u64 {
+fn sys_spawn_aarch64(path_ptr: u64, argv_ptr: u64, envp_ptr: u64) -> u64 {
     use crate::syscall::userptr::copy_cstr_from_user;
 
     if path_ptr == 0 {
@@ -1910,7 +1911,7 @@ fn sys_spawn_aarch64(path_ptr: u64, argv_ptr: u64) -> u64 {
     crate::diag_println!("[spawn] path='{}'", program_path);
 
     // execve(2)'s limit: a list over ARG_MAX is E2BIG.
-    let arguments = match crate::syscall::exec::Arguments::for_spawn(&program_path, argv_ptr) {
+    let arguments = match crate::syscall::exec::Arguments::for_spawn(&program_path, argv_ptr, envp_ptr) {
         Ok(arguments) => arguments,
         Err(errno) => return (-(errno as i64)) as u64,
     };
@@ -1963,7 +1964,7 @@ fn sys_spawn_aarch64(path_ptr: u64, argv_ptr: u64) -> u64 {
         return (-12_i64) as u64; // -ENOMEM
     };
 
-    let (argv_slices, _) = match arguments.slices() {
+    let (argv_slices, envp_slices) = match arguments.slices() {
         Ok(slices) => slices,
         Err(errno) => return (-(errno as i64)) as u64,
     };
@@ -1991,7 +1992,7 @@ fn sys_spawn_aarch64(path_ptr: u64, argv_ptr: u64) -> u64 {
     let child = {
         let mut manager_guard = crate::process::manager();
         if let Some(ref mut manager) = *manager_guard {
-            manager.spawn_process(parent_pid, process_name, elf_vec, &argv_slices, Some(exe_path), reclaim_room)
+            manager.spawn_process(parent_pid, process_name, elf_vec, &argv_slices, &envp_slices, Some(exe_path), reclaim_room)
         } else {
             Err("Process manager not available")
         }
