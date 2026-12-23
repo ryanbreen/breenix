@@ -108,7 +108,7 @@ Edit a Tier-1 file when the defect lives in it. The system call entry files (`ke
 | `kernel/src/gdt.rs` | GDT/TSS - rarely needs changes |
 | `kernel/src/per_cpu.rs` | Per-CPU data - used in hot paths |
 
-An edit to either tier says why the change belongs in that file, leaves no temporary debug code, and lands with boot evidence. In both tiers, look for these red flags: `log::*` macros, `serial_println!`, `format!` or any other string formatting, raw serial port writes (`out dx, al` to 0x3F8), and any other I/O.
+An edit to either tier says why the change belongs in that file, adds no logging, leaves no temporary debug code, and lands with boot evidence. In both tiers, look for these red flags: `log::*` macros, `serial_println!`, `format!` or any other string formatting, raw serial port writes (`out dx, al` to 0x3F8), and any other I/O.
 
 ## Interrupt and Syscall Development - CRITICAL PATH REQUIREMENTS
 
