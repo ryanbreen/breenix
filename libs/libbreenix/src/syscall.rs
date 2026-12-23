@@ -30,6 +30,7 @@ pub mod nr {
     pub const WAITID: u64 = 247;
     pub const PIDFD_SEND_SIGNAL: u64 = 424;
     pub const PIDFD_OPEN: u64 = 434;
+    pub const SETNS: u64 = 308;
     pub const PRCTL: u64 = 157;
     pub const MQ_OPEN: u64 = 240;
     pub const MQ_UNLINK: u64 = 241;
@@ -252,6 +253,7 @@ pub mod nr {
     pub const WAITID: u64 = 95;
     pub const PIDFD_SEND_SIGNAL: u64 = 424;
     pub const PIDFD_OPEN: u64 = 434;
+    pub const SETNS: u64 = 268;
     pub const PRCTL: u64 = 167;
     pub const MQ_OPEN: u64 = 180;
     pub const MQ_UNLINK: u64 = 181;

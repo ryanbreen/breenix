@@ -17,6 +17,7 @@
 //! - `/proc/[pid]/stat` - The same facts in Linux's one-line field layout
 //! - `/proc/[pid]/cmdline` - The arguments the program was executed with
 //! - `/proc/[pid]/exe` - Link to the executable
+//! - `/proc/[pid]/ns/` - Links to the process's namespaces (`docs/users/namespaces.md`)
 //!
 //! ## Tracing entries (/proc/trace/)
 //! - `/proc/trace/enable` - Tracing enable state (0/1)
@@ -53,7 +54,7 @@ pub mod oom_score_adj;
 mod pid_path;
 pub(crate) use pid_path::command_name;
 mod holds;
-pub(crate) use holds::{authorize, follow_fd, held_node, list_fds, HeldFd};
+pub(crate) use holds::{authorize, follow_fd, held_node, list_held, HeldFd};
 mod maps;
 pub use pid_path::Hold;
 mod system;
@@ -685,7 +686,7 @@ impl ProcEntryType {
                 | ProcEntryType::XhciDir
                 | ProcEntryType::BlockDir
                 | ProcEntryType::NetDir
-                | ProcEntryType::Holds(_, Hold::Fd | Hold::FdInfo)
+                | ProcEntryType::Holds(_, Hold::Fd | Hold::FdInfo | Hold::Ns)
                 | ProcEntryType::PidDir(_)
                 | ProcEntryType::PidTasks(_)
                 | ProcEntryType::PidTask(_, _)
@@ -706,9 +707,9 @@ pub fn task_inode(tid: u64, slot: u64) -> u64 {
 }
 
 /// The names in a process directory, in listing order.
-pub const PID_DIR_ENTRIES: [&str; 19] = [
+pub const PID_DIR_ENTRIES: [&str; 20] = [
     "status", "stat", "cmdline", "exe", "task", "fd", "fdinfo", "cwd", "root", "environ", "comm", "limits",
-    "statm", "io", "maps", "smaps", "mountinfo", "oom_score_adj", "personality",
+    "statm", "io", "maps", "smaps", "mountinfo", "oom_score_adj", "personality", "ns",
 ];
 
 /// A procfs entry node
@@ -1045,6 +1046,7 @@ pub fn directory_child(dir: &str, name: &str) -> Option<ProcEntryType> {
             match h {
                 Hold::Fd => Hold::Link(name.parse().ok()?),
                 Hold::FdInfo => Hold::Info(name.parse().ok()?),
+                Hold::Ns => Hold::NsLink(crate::process::namespace::Link::parse(name)?),
                 _ => return None,
             },
         ));

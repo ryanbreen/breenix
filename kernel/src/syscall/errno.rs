@@ -211,3 +211,6 @@ pub const ENONET: i32 = 64;
 
 /// Protocol error (an ICMP parameter problem)
 pub const EPROTO: i32 = 71;
+
+/// Too many users: setns(2) into a time namespace by a multithreaded process.
+pub const EUSERS: i32 = 87;

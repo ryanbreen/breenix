@@ -1,7 +1,8 @@
 //! Host tests for the process interfaces of ruling DEV-618 lane (a): the
 //! pidfd rules (K47), the acct(5) record (K55), and oom_score_adj (K44);
 //! and of kernel wave 2 lane 1 (DEV-640(3)(h)): the execution domain (K49)
-//! and sched_attr with the nice quantum (K53).
+//! and sched_attr with the nice quantum (K53); and of wave 2b: the namespace
+//! links, their ioctls, and setns (K48 phase a).
 #![cfg(test)]
 
 #[path = "../../../kernel/src/syscall/errno.rs"]
@@ -26,6 +27,13 @@ mod persona;
 mod sched_attr;
 #[path = "../../../kernel/src/task/nice_quantum.rs"]
 mod nice_quantum;
+#[path = "../../../kernel/src/process/namespace.rs"]
+pub mod namespace;
+mod process {
+    pub use crate::namespace;
+}
+#[path = "../../../kernel/src/syscall/namespace_rules.rs"]
+mod namespace_rules;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -580,4 +588,112 @@ fn k53_a_reschedule_does_not_end_a_turn() {
     assert_eq!(of(&[Some((1, 19)), Some((1, -3))]), Rivals::OtherNice);
     assert_eq!(of(&[Some((1, 19)), Some((1, 0)), Some((1, 5))]), Rivals::OtherNice);
     assert_eq!(of(&[Some((1, 0)), Some((1, 5))]), Rivals::OtherNice);
+}
+
+/// namespaces(7): the ten links, what each names, and its text. The two
+/// `_for_children` links name the same namespace as `pid` and `time`.
+#[test]
+fn k48_namespace_links_name_the_initial_namespaces() {
+    use namespace::{Kind, Link};
+    let names = [
+        "cgroup", "ipc", "mnt", "net", "pid", "pid_for_children", "time", "time_for_children", "user", "uts",
+    ];
+    assert_eq!(Link::NAMES, names);
+    for (slot, name) in names.into_iter().enumerate() {
+        let link = Link::parse(name).unwrap();
+        assert_eq!(link.slot(), slot);
+        assert_eq!(link.kind().name(), name.trim_end_matches("_for_children"));
+    }
+    for absent in ["", "UTS", "uts/", "pid_for_childre", "0"] {
+        assert_eq!(Link::parse(absent), None, "{absent:?}");
+    }
+    // libc crate CLONE_NEW*; each inode and flag names one namespace.
+    let flags = [0x0200_0000, 0x0800_0000, 0x0002_0000, 0x4000_0000, 0x2000_0000, 0x80, 0x1000_0000, 0x0400_0000];
+    assert_eq!(Kind::ALL.map(Kind::flag), flags);
+    let mut inodes = Kind::ALL.map(Kind::inode);
+    inodes.sort_unstable();
+    assert!(inodes.windows(2).all(|pair| pair[0] < pair[1]));
+}
+
+/// ioctl_ns(2), and the answers Linux gave for its initial namespaces.
+#[test]
+fn k48_namespace_ioctls() {
+    use namespace::Kind;
+    use namespace_rules::{ioctl, Answer};
+    use syscall::errno::{EINVAL, ENOTTY, EPERM};
+    for kind in Kind::ALL {
+        assert_eq!(ioctl(kind, 0xb703), Ok(Answer::Type(kind.flag())));
+        let hierarchical = matches!(kind, Kind::Pid | Kind::User);
+        assert_eq!(ioctl(kind, 0xb702), Err(if hierarchical { EPERM } else { EINVAL }), "{kind:?}");
+        if kind == Kind::User {
+            assert_eq!(ioctl(kind, 0xb701), Err(EPERM));
+            assert_eq!(ioctl(kind, 0xb704), Ok(Answer::OwnerUid));
+        } else {
+            assert_eq!(ioctl(kind, 0xb701), Ok(Answer::Open(Kind::User)));
+            assert_eq!(ioctl(kind, 0xb704), Err(EINVAL));
+        }
+        for unknown in [0u32, 0xb700, 0xb705, 0x8008_b705, 0x5401] {
+            assert_eq!(ioctl(kind, unknown), Err(ENOTTY), "{unknown:#x}");
+        }
+    }
+}
+
+/// setns(2)'s nstype for a namespace file and for a pidfd.
+#[test]
+fn k48_setns_reads_its_type_argument() {
+    use namespace::Kind;
+    use namespace_rules::{one, several};
+    use syscall::errno::EINVAL;
+    for kind in Kind::ALL {
+        assert_eq!(one(kind, 0), Ok(kind.flag()));
+        assert_eq!(one(kind, kind.flag()), Ok(kind.flag()));
+        for other in Kind::ALL.into_iter().filter(|other| *other != kind) {
+            assert_eq!(one(kind, other.flag()), Err(EINVAL));
+            assert_eq!(one(kind, other.flag() | kind.flag()), Err(EINVAL));
+        }
+        assert_eq!(one(kind, kind.flag() | 1), Err(EINVAL));
+        assert_eq!(several(kind.flag()), Ok(kind.flag()));
+        assert_eq!(several(kind.flag() | 1), Err(EINVAL));
+    }
+    let all = Kind::ALL.into_iter().fold(0, |mask, kind| mask | kind.flag());
+    assert_eq!(several(all), Ok(all));
+    assert_eq!(several(0), Err(EINVAL));
+    assert_eq!(several(0x0001_0000), Err(EINVAL)); // CLONE_THREAD
+}
+
+/// setns(2)'s refusals, in the order Linux gave them: the caller's own user
+/// namespace before privilege, a threaded time join before it too, and a
+/// shared root and working directory after it.
+#[test]
+fn k48_setns_refusals_and_their_order() {
+    use namespace::Kind;
+    use namespace_rules::{join, Caller};
+    use syscall::errno::{EINVAL, EPERM, EUSERS};
+    let root = Caller { privileged: true, threaded: false, shares_fs: false };
+    let user = Caller { privileged: false, ..root };
+    let crowded = |caller: Caller| Caller { threaded: true, shares_fs: true, ..caller };
+    for kind in Kind::ALL {
+        let mask = kind.flag();
+        let own_user = kind == Kind::User;
+        assert_eq!(join(mask, root), if own_user { Err(EINVAL) } else { Ok(()) }, "{kind:?}");
+        assert_eq!(join(mask, user), Err(if own_user { EINVAL } else { EPERM }), "{kind:?}");
+        let threaded_root = match kind {
+            Kind::User | Kind::Mnt => Err(EINVAL),
+            Kind::Time => Err(EUSERS),
+            _ => Ok(()),
+        };
+        assert_eq!(join(mask, crowded(root)), threaded_root, "{kind:?}");
+        let threaded_user = match kind {
+            Kind::User => EINVAL,
+            Kind::Time => EUSERS,
+            _ => EPERM,
+        };
+        assert_eq!(join(mask, crowded(user)), Err(threaded_user), "{kind:?}");
+    }
+    let (mnt, time, uts) = (Kind::Mnt.flag(), Kind::Time.flag(), Kind::Uts.flag());
+    assert_eq!(join(mnt | time | uts, root), Ok(()));
+    assert_eq!(join(mnt | uts, Caller { shares_fs: true, ..root }), Err(EINVAL));
+    assert_eq!(join(time | uts, Caller { threaded: true, ..root }), Err(EUSERS));
+    assert_eq!(join(time | uts, Caller { threaded: true, ..user }), Err(EPERM));
+    assert_eq!(join(Kind::User.flag() | uts, user), Err(EINVAL));
 }

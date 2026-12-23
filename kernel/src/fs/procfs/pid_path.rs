@@ -1,4 +1,6 @@
 //! Allocation-free parsing and checks for the dynamic process entries in procfs.
+use crate::process::namespace::Link as NsLink;
+
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Pid {
     Caller,
@@ -45,11 +47,14 @@ pub enum Hold {
     /// proc_pid_personality(5): private, as the page's ptrace access check
     /// makes it.
     Personality,
+    /// `ns`, the directory of namespace links (namespaces(7)).
+    Ns,
+    NsLink(NsLink),
 }
 impl Hold {
-    pub const NAMES: [&'static str; 13] = [
+    pub const NAMES: [&'static str; 14] = [
         "fd", "fdinfo", "cwd", "root", "environ", "comm", "limits", "statm", "io", "maps", "smaps", "mountinfo",
-        "personality",
+        "personality", "ns",
     ];
     pub fn parse(name: &str) -> Option<Self> {
         use Hold::*;
@@ -67,8 +72,12 @@ impl Hold {
             "smaps" => Smaps,
             "mountinfo" => Mountinfo,
             "personality" => Personality,
+            "ns" => Ns,
             _ => {
                 let (dir, n) = name.split_once('/')?;
+                if dir == "ns" {
+                    return self::NsLink::parse(n).map(Hold::NsLink);
+                }
                 let fd = i32::try_from(number(n)?).ok()?;
                 match dir {
                     "fd" => Link(fd),
@@ -82,7 +91,7 @@ impl Hold {
         !matches!(self, Self::Comm | Self::Limits | Self::Statm | Self::Mountinfo)
     }
     pub fn link(self) -> bool {
-        matches!(self, Self::Cwd | Self::Root | Self::Link(_))
+        matches!(self, Self::Cwd | Self::Root | Self::Link(_) | Self::NsLink(_))
     }
     pub fn slot(self) -> usize {
         use Hold::*;
@@ -100,8 +109,10 @@ impl Hold {
             Smaps => 10,
             Mountinfo => 11,
             Personality => 12,
-            Link(n) => 13 + 2 * n as usize,
-            Info(n) => 14 + 2 * n as usize,
+            Ns => 13,
+            NsLink(link) => 14 + link.slot(),
+            Link(n) => 24 + 2 * n as usize,
+            Info(n) => 25 + 2 * n as usize,
         }
     }
 }
@@ -118,7 +129,16 @@ fn descriptor_and_process_visibility() {
     }
     assert_eq!(Hold::parse("fd/0"), Some(Hold::Link(0)));
     assert_eq!(Hold::parse("fdinfo/42"), Some(Hold::Info(42)));
-    for path in ["fd/-1", "fd/01", "fd/2147483648", "fdinfo/1/x"] {
+    // namespaces(7): the links are as private as fd's, and share no inode slot.
+    let mut slots: Vec<usize> = (0..Hold::NAMES.len()).collect();
+    for name in NsLink::NAMES {
+        let h = Hold::parse(&format!("ns/{name}")).unwrap();
+        assert!(h.private() && h.link(), "{name}");
+        slots.push(h.slot());
+    }
+    slots.extend([Hold::Link(0), Hold::Info(0), Hold::Link(1), Hold::Info(1)].map(Hold::slot));
+    assert!(slots.windows(2).all(|pair| pair[0] < pair[1]), "{slots:?}");
+    for path in ["fd/-1", "fd/01", "fd/2147483648", "fdinfo/1/x", "ns/", "ns/user/x", "ns/zzz"] {
         assert_eq!(Hold::parse(path), None);
     }
 }
