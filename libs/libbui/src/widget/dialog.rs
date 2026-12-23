@@ -8,6 +8,11 @@
 //! apart, so a destructive button cannot be the default. Return presses the default, Escape the Cancel button, Tab and Shift
 //! Tab move the focus through the fields and buttons, Space presses the focused button, and a
 //! button may carry a Command shortcut (Don't Save's is Command D).
+//!
+//! The layout rule (ruling DEV-657(5)): a dialog or card is as tall as its content, stands in
+//! the middle of its window or the screen, and has one accent button, at the bottom right or
+//! the full width. `Dialog` follows it. A card with content of its own, such as the login
+//! screen's, stacks its rows in a `Column` and draws with `draw_panel` and `draw_button`.
 
 use alloc::{format, string::String, vec::Vec};
 use libgfx::color::Color;
@@ -113,6 +118,50 @@ pub struct Dialog {
     redraw: bool,
     /// Whether the focus ring shows: once Tab has moved the focus, as a keyboard user expects.
     ring: bool,
+}
+
+/// A `w` by `h` panel in the middle of `parent`; one taller than `parent` starts at its top.
+pub fn centered(parent: Rect, w: i32, h: i32) -> Rect {
+    Rect::new(parent.x + (parent.w - w) / 2, parent.y + ((parent.h - h) / 2).max(0), w, h)
+}
+
+/// A card's rows from the top down. The card ends one padding below its last row, so it is as
+/// tall as its content whatever the screen's height.
+pub struct Column {
+    width: i32,
+    pad: i32,
+    /// Where the next row starts, below the card's top.
+    y: i32,
+    gap: i32,
+    rows: Vec<(i32, i32)>,
+}
+
+impl Column {
+    /// A card `width` wide with `pad` between its sides and its rows.
+    pub fn new(width: i32, pad: i32) -> Self {
+        Self { width, pad, y: pad, gap: 0, rows: Vec::new() }
+    }
+
+    /// Leave `space` above the next row. After the last row it is dropped.
+    pub fn gap(&mut self, space: i32) {
+        self.gap += space;
+    }
+
+    /// Add a row `height` tall and return its index in what `place` returns.
+    pub fn row(&mut self, height: i32) -> usize {
+        self.y += core::mem::take(&mut self.gap);
+        self.rows.push((self.y, height));
+        self.y += height;
+        self.rows.len() - 1
+    }
+
+    /// The card in the middle of `parent`, and its rows there.
+    pub fn place(self, parent: Rect) -> (Rect, Vec<Rect>) {
+        let panel = centered(parent, self.width, self.y + self.pad);
+        let rows = self.rows.iter()
+            .map(|&(y, h)| Rect::new(panel.x + self.pad, panel.y + y, panel.w - 2 * self.pad, h)).collect();
+        (panel, rows)
+    }
 }
 
 impl Dialog {
@@ -251,7 +300,7 @@ impl Dialog {
                 .map(|l| text::text_width_at(l.as_bytes(), m.body, &theme)).max().unwrap_or(0);
             content = [wanted[0], wanted[2], wanted[3], longest].into_iter().max().unwrap_or(0).clamp(least, content);
         }
-        let x0 = window.x + (window.w - content - 2 * d.pad) / 2 + d.pad;
+        let x0 = centered(window, content + 2 * d.pad, 0).x + d.pad;
 
         // Lay out from the panel's top at 0, then move everything down to centre it.
         let mut y = d.pad;
@@ -285,9 +334,8 @@ impl Dialog {
         if !self.choices.is_empty() {
             y += d.button_height;
         }
-        let height = y + d.pad;
-        let top = window.y + ((window.h - height) / 2).max(0);
-        self.panel = Rect::new(x0 - d.pad, top, content + 2 * d.pad, height);
+        self.panel = centered(window, content + 2 * d.pad, y + d.pad);
+        let top = self.panel.y;
         for line in self.title_lines.iter_mut().chain(&mut self.message_lines).chain(&mut self.error_lines) {
             line.1 += top;
         }

@@ -153,7 +153,9 @@ fn main() {
     let session_ready = session_ready_fd();
     let paths = settings::Paths::environment();
     let loaded = settings::Settings::load(&paths.bwm).unwrap_or_else(|e| { eprintln!("[bwm] config: {e}"); process::exit(1); });
-    if let Some(name) = &loaded.look {
+    if greeter {
+        look::select(&look::Look::LOGIN);
+    } else if let Some(name) = &loaded.look {
         match look::Look::named(name) {
             Some(chosen) => look::select(chosen),
             None => eprintln!("[bwm] settings: no look is called {name}; using current"),
@@ -319,7 +321,7 @@ fn main() {
     let mut consumed_keys = std::collections::BTreeSet::new();
     let (mut mouse_x, mut mouse_y) = (0, 0);
     let mut active_cursor_shape = cursor_shape::ARROW;
-    let mut pointer_routes = pointer_route::Router::new();
+    let mut pointer_routes = if greeter { pointer_route::Router::for_login() } else { pointer_route::Router::new() };
     let mut chrome_device = None;
     let mut dragging: Option<gesture::Drag> = None;
     let mut resizing: Option<gesture::Resize> = None;
