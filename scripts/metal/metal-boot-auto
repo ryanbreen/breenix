@@ -2,7 +2,9 @@
 """From this Mac, prefer the boot host below its build CPU load limit.
 
 metal-boot-auto [metal-run boot arguments] [--build-here | --build-on-beast]
-                [--host beast] [--tools-commit HEAD] [--rust-fork DIR] [--jobs 2]
+                [--host beast] [--tools-commit HEAD]
+
+A build on this Mac runs in a build lane (docs/lanes.md).
 """
 import importlib.machinery
 import importlib.util
@@ -168,11 +170,10 @@ def main():
         subprocess.run(['git', '-C', str(repo), 'fetch', '--no-tags', '--no-write-fetch-head', 'origin', tip,
                         *([args.sha] if args.sha else [])], check=True)
         sha = args.sha or tip
-        command = [sys.executable, str(local), '--host', args.host, '--sha', sha,
-                   '--tools-commit', args.tools_commit, '--mode', args.mode,
-                   '--jobs', str(args.jobs)]
-        if args.rust_fork:
-            command += ['--rust-fork', args.rust_fork]
+        command = [sys.executable, str(repo / 'scripts/lanes.py'), 'run', '--commit', sha,
+                   '--task', f'R240 {args.suite or args.mode} build', '--',
+                   sys.executable, str(local), '--host', args.host, '--sha', sha,
+                   '--tools-commit', args.tools_commit, '--mode', args.mode]
         features = metal.kernel_features(args.mode, args.suite, args.inject,
                                          args.gt710_category, args.case)
         command += features

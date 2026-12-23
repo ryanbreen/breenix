@@ -7,6 +7,7 @@ disks that outlive a stop, 4 GiB of memory, a fixed loopback SSH port, a host
 key known before the first login and a launcher detached from its shell.
 
   devvm.sh build --toolchain VERSION   build the disks (VERSION: a staged <out>/<id>)
+  devvm.sh kernel                      build this checkout's kernel for the VM's next start
   devvm.sh upgrade --sha COMMIT        replace the stopped VM's system and kernel, keeping home
   devvm.sh start [--no-display] [--collab-host [PORT]]
                                        boot, detached, and wait for SSH; --collab-host also
@@ -272,13 +273,34 @@ def upgrade(vm, sha):
         print(f'upgraded to {commit}; start and provision with --toolchain {version}')
 
 
+def build_environment():
+    return {name: value for name, value in os.environ.items()
+            if name not in ('CARGO_TARGET_DIR', 'CARGO_BUILD_TARGET_DIR', 'BREENFS_TOOLS_DIR')}
+
+
+def kernel(vm):
+    """Build this checkout's kernel and give it to the VM, whose next start boots it. The disks stay.
+
+    source-commit goes on naming the commit of the system disk. The running kernel names its own in
+    /proc/version. The VM may run meanwhile, because QEMU starts from its launcher's private copy."""
+    vm.require_built()
+    os.setpriority(os.PRIO_PROCESS, 0, NICE)
+    subprocess.run(['cargo', 'build', '--release', '--target', 'aarch64-breenix-kernel.json',
+                    '-Z', 'build-std=core,alloc', '-Z', 'build-std-features=compiler-builtins-mem',
+                    '-p', 'kernel', '--bin', 'kernel-aarch64'], check=True, cwd=ROOT, env=build_environment())
+    with vm.changing():
+        staged = vm.run / 'kernel.new'
+        shutil.copyfile(ROOT / 'target/aarch64-breenix-kernel/release/kernel-aarch64', staged)
+        staged.replace(vm.run / 'kernel')
+    print('the next start boots this kernel; stop and start the VM')
+
+
 def assemble(vm, version, commit=None, path=None):
     site = vm_site.load_site(path)
     # Read before the long build, so a bad share file fails at once.
     share = devvm_share.load(site)
     os.setpriority(os.PRIO_PROCESS, 0, NICE)
-    environment = {name: value for name, value in os.environ.items()
-                   if name not in ('CARGO_TARGET_DIR', 'CARGO_BUILD_TARGET_DIR', 'BREENFS_TOOLS_DIR')}
+    environment = build_environment()
     # Homebrew keeps e2fsprogs off PATH, and the image builders look it up there.
     e2fsprogs, = toolchain.require_e2fsprogs('debugfs')
     environment['PATH'] += f':{Path(e2fsprogs).parent}'
@@ -741,6 +763,7 @@ def main():
     commands = parser.add_subparsers(dest='command', required=True)
     for name in ('build', 'provision'):
         commands.add_parser(name).add_argument('--toolchain', type=Path, required=True)
+    commands.add_parser('kernel')
     commands.add_parser('upgrade').add_argument('--sha', required=True)
     starting = commands.add_parser('start')
     starting.add_argument('--no-display', action='store_true')
@@ -757,6 +780,8 @@ def main():
     try:
         if args.command in ('build', 'provision'):
             globals()[args.command](vm, args.toolchain.resolve())
+        elif args.command == 'kernel':
+            kernel(vm)
         elif args.command == 'upgrade':
             upgrade(vm, args.sha)
         elif args.command == 'start':

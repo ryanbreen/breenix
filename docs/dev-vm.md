@@ -57,12 +57,31 @@ When only userland changed, update the running VM. QEMU and open sessions contin
 bdev --host arm64-dev sync-userland
 ```
 
-It refuses a commit that changes the kernel or another input of the boot image.
-Only those need the upgrade below.
+It takes any commit, and `--only NAME` sends just the named programs. When the
+commit changes the kernel or another input of the boot image, it says so and
+goes on.
 [bdev](../tools/bdev/README.md#update-a-running-boxs-userland) describes the
 record it keeps, its rollback, and what it leaves to the next image.
 
+## Change the kernel
+
+The VM boots from `vm/kernel`, a file of its own. Build a new one in a
+[lane](lanes.md), then restart:
+
+```sh
+scripts/lanes.py run --task 'dev VM kernel' --commit REF -- scripts/devvm.sh kernel
+scripts/devvm.sh stop
+scripts/devvm.sh start
+```
+
+The VM can go on running during the build, and both disks stay as they are.
+`/proc/version` in the guest names the kernel's commit. `vm/source-commit` still
+names the system disk's.
+
 ## Upgrade the system
+
+This is for a disk format change or a repair. Other changes need only the two
+sections above.
 
 Save work outside `/home` first. An upgrade discards the old system disk,
 including installed tools and local system configuration. Use a clean

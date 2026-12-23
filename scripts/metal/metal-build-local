@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
 """Build and upload a metal payload on Apple Silicon. This command never boots.
 
-metal-build-local --host HOST [--sha origin/main] [--tools-commit HEAD]
-                  [--mode suite --suite console] [--features testing] [--jobs 2]
-                  [--rust-fork DIR] [--catchup]
+It builds the clean checkout it runs in, beside that checkout's outputs. Run it in a build lane
+(docs/lanes.md), which picks the commit and the number of jobs:
+
+lanes.py run --task WORDS --commit SHA -- scripts/metal/metal-build-local --host HOST
+         [--kernel-only | --mode suite --suite console] [--features testing]
+         [--tools-commit HEAD] [--catchup]
+
+--kernel-only builds no program. metal-run install-persistent --kernel-only --prebuilt ID takes it.
 """
 import argparse
 import fcntl
@@ -107,30 +112,38 @@ with (base / '.upload.lock').open('a') as lock:
 
 
 def prune_outputs(cache):
-    """Called under the Mac build lock; keep three recent outputs, at most a week."""
+    """Called under the prune lock; keep three recent finished outputs, at most a week.
+
+    A folder without a receipt can be another lane's running build, so it stays for a day."""
+    def age(path):
+        return time.time() - path.stat().st_mtime
+
+    def receipt(path):
+        return cache / (path.name.removeprefix('breenix-metal-').removesuffix('-out').upper().replace('METAL', 'metal')
+                        + '-receipt.json')
     outputs = sorted((path for path in cache.glob('breenix-metal-*-out')
                       if re.fullmatch(r'breenix-metal-\d{8}t\d{6}z-metal-out', path.name)
-                      and not path.is_symlink() and path.is_dir()),
-                     key=lambda path: path.stat().st_mtime, reverse=True)
-    for index, path in enumerate(outputs):
-        if (re.fullmatch(r'breenix-metal-\d{8}t\d{6}z-metal-out', path.name) and not path.is_symlink()
-                and (index >= 3 or time.time() - path.stat().st_mtime > 7 * 86400)):
+                      and not path.is_symlink() and path.is_dir()), key=age)
+    finished = [path for path in outputs if receipt(path).exists()]
+    for path in outputs:
+        if age(path) > (7 * 86400 if path in finished else 86400) or path in finished[3:]:
             shutil.rmtree(path)
     for path in cache.iterdir():
         if path.is_symlink():
             continue
         if re.fullmatch(r'breenix-metal-\d{8}t\d{6}z-metal(?:-tmp)?', path.name):
-            shutil.rmtree(path)
+            if age(path) > 86400:
+                shutil.rmtree(path)
         elif re.fullmatch(r'\d{8}T\d{6}Z-metal-receipt.json', path.name):
             artifact_id = path.name.removesuffix('-receipt.json')
             if not (cache / ('breenix-metal-' + artifact_id.lower() + '-out')).exists():
                 path.unlink()
 
 
-def resolve_suites(tools, clone, spec):
+def resolve_suites(tools, checkout, spec):
     sequence = runpy.run_path(str(tools / 'scripts/suite-sequence.py'))
     def read(relative):
-        path = clone / relative
+        path = checkout / relative
         return path.read_text() if path.is_file() else None
     ids, skipped = sequence['resolve'](spec, 'x86-metal', True, read)
     for suite, why in skipped:
@@ -138,25 +151,39 @@ def resolve_suites(tools, clone, spec):
     return ','.join(ids)
 
 
-def build(args, repo, cache):
+def prune(cache):
+    with (cache / 'prune.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        prune_outputs(cache)
+
+
+def claim(cache):
+    """An id that no other build has, by its new private folder."""
+    while True:
+        artifact_id = time.strftime('%Y%m%dT%H%M%SZ', time.gmtime()) + '-metal'
+        tmp = cache / f'breenix-metal-{artifact_id.lower()}-tmp'
+        try:
+            tmp.mkdir(parents=True)
+            return artifact_id, tmp
+        except FileExistsError:
+            time.sleep(1)
+
+
+def build(args, repo, checkout, cache):
     started = time.monotonic()
+    commit = git(checkout, 'rev-parse', 'HEAD')
+    if git(checkout, 'rev-parse', args.sha + '^{commit}') != commit:
+        raise ValueError(f'{checkout} is not at {args.sha}; run this in a build lane at that commit (docs/lanes.md)')
+    if git(checkout, 'status', '--porcelain'):
+        raise ValueError(f'{checkout} has uncommitted work, and a payload names its commit')
     git(repo, 'fetch', '--no-tags', 'origin', 'main')
-    commit = git(repo, 'rev-parse', args.sha + '^{commit}')
     tools_commit = git(repo, 'rev-parse', args.tools_commit + '^{commit}')
     policy_commit = git(repo, 'rev-parse', 'origin/main')
-    artifact_id = time.strftime('%Y%m%dT%H%M%SZ', time.gmtime()) + '-metal'
-    clone = cache / f'breenix-metal-{artifact_id.lower()}'
+    artifact_id, tmp = claim(cache)
     out = cache / f'breenix-metal-{artifact_id.lower()}-out'
-    tmp = cache / f'breenix-metal-{artifact_id.lower()}-tmp'
     tools = tmp / 'tools'
-    if any(path.exists() for path in (clone, out, tmp)):
-        raise ValueError('build id already exists; retry with a fresh second')
-    tmp.mkdir(parents=True)
     tools.mkdir()
     try:
-        git(repo, 'clone', '--shared', '--quiet', str(repo), str(clone))
-        git(clone, 'checkout', '--quiet', '--detach', commit)
-        git(clone, 'remote', 'set-url', 'origin', git(repo, 'remote', 'get-url', 'origin'))
         # Include the EFI stub's shared hash sources so its symlinks resolve within the tools snapshot.
         archive = subprocess.Popen(['git', '-C', str(repo), 'archive', tools_commit, 'scripts',
                                     'libs/libbreenix/src/crypto/sha256.rs', 'kernel/src/fs/breenfs/crc32c.rs',
@@ -170,33 +197,28 @@ def build(args, repo, cache):
         if args.features not in helper.PROFILES:
             raise ValueError('--features is not supported by the selected tools commit')
         if args.suite:
-            args.suite = resolve_suites(tools, clone, args.suite)
+            args.suite = resolve_suites(tools, checkout, args.suite)
         guard = tmp / 'effort-target-guard.py'
         guard.write_text(git(repo, 'show', policy_commit + ':scripts/effort-target-guard.py') + '\n')
-        check = subprocess.run([sys.executable, str(guard), '--repo', str(clone), '--commit', commit,
+        check = subprocess.run([sys.executable, str(guard), '--repo', str(checkout), '--commit', commit,
                                 '--target', 'x86-metal', *(['--catchup'] if args.catchup else [])])
         if check.returncode:
             raise ValueError('the freshly fetched origin/main effort-target guard refused the commit')
-        fork = Path(args.rust_fork).resolve()
-        run([str(clone / 'scripts/rust-fork.sh'), 'snapshot', str(fork), str(clone / 'gate-rust-fork')])
-        link = clone / 'rust-fork'
-        if link.is_symlink():
-            link.unlink()
-        link.symlink_to('gate-rust-fork')
-        run([str(clone / 'scripts/rust-fork.sh'), 'verify'])
+        run([str(checkout / 'scripts/rust-fork.sh'), 'verify'])
         # Preflight the selected commit's toolchains and all native cross tools.
-        for workspace in (clone, clone / 'userspace/programs', clone / 'libs/libbreenix-libc',
+        for workspace in (checkout, checkout / 'userspace/programs', checkout / 'libs/libbreenix-libc',
                           tools / 'scripts/metal/efi-stub'):
             run(['rustc', '-Vv'], cwd=workspace, capture_output=True)
-        run([str(clone / 'scripts/breenix-cc'), '--arch', 'x86_64', '--tool-dir'],
-            cwd=clone, capture_output=True)
-        identity = {name: run(command, cwd=clone, capture_output=True, text=True).stdout.strip()
+        run([str(checkout / 'scripts/breenix-cc'), '--arch', 'x86_64', '--tool-dir'],
+            cwd=checkout, capture_output=True)
+        identity = {name: run(command, cwd=checkout, capture_output=True, text=True).stdout.strip()
                     for name, command in dict(rustc=['rustc', '-Vv'], cargo=['cargo', '-V']).items()}
         identity['stubRustc'] = run(['rustc', '-Vv'], cwd=tools / 'scripts/metal/efi-stub',
                                    capture_output=True, text=True).stdout.strip()
-        rust_pin = tomllib.loads((clone / 'rust-fork.toml').read_text())
-        os.environ.update(CARGO_BUILD_JOBS=str(args.jobs), CARGO_HOME=str(cache / 'cargo-home'),
-                          TMPDIR=str(tmp), BREENIX_GATE_TMP=str(tmp),
+        rust_pin = tomllib.loads((checkout / 'rust-fork.toml').read_text())
+        os.environ.setdefault('CARGO_BUILD_JOBS', '4')
+        os.environ.setdefault('CARGO_HOME', str(Path.home() / '.cargo'))
+        os.environ.update(TMPDIR=str(tmp), BREENIX_GATE_TMP=str(tmp),
                           BREENIX_TARGET_POLICY_CHECKED=f'x86-metal:{commit}',
                           BREENIX_REPRODUCIBLE_EXT2='1')
         for name in ('CARGO_TARGET_DIR', 'CARGO_BUILD_TARGET_DIR', 'HOST_SLOTS_HELPER', 'BREENIX_SLOT_SESSION',
@@ -206,7 +228,8 @@ def build(args, repo, cache):
         out.mkdir()
         options = argparse.Namespace(id=artifact_id, sha=commit, root=str(cache), stub=str(tools / 'scripts/metal/efi-stub'),
                                      features=args.features, suite=args.suite or '', milestone=args.milestone,
-                                     guard_target='x86-metal', local=True)
+                                     guard_target='x86-metal', local=True, clone=str(checkout),
+                                     kernel_only=args.kernel_only)
         if helper.inner(options):
             raise ValueError('Mac payload build failed; see retained output logs')
         elapsed = round(time.monotonic() - started, 3)
@@ -219,7 +242,8 @@ def build(args, repo, cache):
         (out / 'build.json').write_text(json.dumps(build_record, indent=2) + '\n')
         metal_prebuilt.create(out, tools_commit, args.mode, identity, rust_pin, policy_commit)
         metal_prebuilt.verify(out, commit=commit, tools_commit=tools_commit, mode=args.mode,
-                              features=[args.features] if args.features else [], suite=args.suite)
+                              features=[args.features] if args.features else [], suite=args.suite,
+                              kernel_only=args.kernel_only)
         upload_started = time.monotonic()
         upload(out, args.host, artifact_id)
         receipt = dict(id=artifact_id, commit=commit, toolsCommit=tools_commit, builder='mac',
@@ -229,7 +253,6 @@ def build(args, repo, cache):
         (out.parent / (artifact_id + '-receipt.json')).write_text(json.dumps(receipt, indent=2) + '\n')
         print(json.dumps(receipt), flush=True)
     finally:
-        shutil.rmtree(clone, ignore_errors=True)
         shutil.rmtree(tmp, ignore_errors=True)
 
 
@@ -239,15 +262,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--source-repo', required=True, help=argparse.SUPPRESS)
     parser.add_argument('--host', required=True, help='boot host SSH alias')
-    parser.add_argument('--sha', default='origin/main')
+    parser.add_argument('--sha', default='HEAD', help='the commit that the checkout must be at')
     parser.add_argument('--tools-commit', default='HEAD')
     parser.add_argument('--mode', choices=('default', 'shell', 'probe', 'suite', 'console', 'tests'), default='default')
     parser.add_argument('--suite')
     parser.add_argument('--milestone')
     parser.add_argument('--transfer-artifact', type=Path, help='include a Mac artifact as a hashed transfer fixture boot input')
     parser.add_argument('--features', default='')
-    parser.add_argument('--jobs', type=int, choices=range(1, 5), default=2)
-    parser.add_argument('--rust-fork', default=str(Path(__file__).resolve().parents[2] / 'rust-fork'))
+    parser.add_argument('--kernel-only', action='store_true', help='build the production kernel without programs')
     parser.add_argument('--catchup', action='store_true')
     args = parser.parse_args()
     for name in ('metal-build-local', 'metal_prebuilt.py', 'metal_root.py'):
@@ -270,6 +292,8 @@ def main():
         parser.error('invalid suite list')
     if bool(args.transfer_artifact) != transfer_fixture.selected(args.suite):
         parser.error('--transfer-artifact and --suite transfer-fixture must be used together')
+    if args.kernel_only and (args.mode != 'default' or args.features or args.milestone):
+        parser.error('--kernel-only builds the production kernel for install-persistent')
     if args.mode == 'tests':
         if args.features not in ('', 'testing'):
             parser.error('tests mode needs the testing feature')
@@ -279,22 +303,12 @@ def main():
     prerequisites()
     cache = Path.home() / 'Library/Caches/breenix-metal'
     cache.mkdir(parents=True, exist_ok=True)
-    with (cache / 'build.lock').open('a+') as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise ValueError('another Mac metal build holds ~/Library/Caches/breenix-metal/build.lock') from None
-        os.setpriority(os.PRIO_PROCESS, 0, 15)
-        lock.seek(0)
-        lock.truncate()
-        lock.write(json.dumps(dict(pid=os.getpid(), started=time.time(), jobs=args.jobs)) + '\n')
-        lock.flush()
-        repo = Path(args.source_repo)
-        prune_outputs(cache)
-        try:
-            build(args, repo, cache)
-        finally:
-            prune_outputs(cache)
+    os.setpriority(os.PRIO_PROCESS, 0, max(15, os.getpriority(os.PRIO_PROCESS, 0)))
+    prune(cache)
+    try:
+        build(args, Path(args.source_repo), Path(git(Path.cwd(), 'rev-parse', '--show-toplevel')), cache)
+    finally:
+        prune(cache)
     return 0
 
 
@@ -302,7 +316,6 @@ def bootstrap():
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument('--tools-commit', default='HEAD')
     parser.add_argument('--source-repo')
-    parser.add_argument('--rust-fork')
     options, _ = parser.parse_known_args()
     if options.source_repo:
         return main()
@@ -316,8 +329,6 @@ def bootstrap():
             raise ValueError('could not materialize the tools entry point')
         command = [sys.executable, str(Path(temporary) / 'scripts/metal/metal-build-local'),
                    *sys.argv[1:], '--source-repo', str(repo), '--tools-commit', commit]
-        if not options.rust_fork:
-            command += ['--rust-fork', str(repo / 'rust-fork')]
         return subprocess.run(command).returncode
 
 

@@ -7,6 +7,7 @@
                  [--suite ID | --suite ID,ID,... | --suite all] [--catchup]
   metal-run boot --payload linux-live --linux-directory DIR [--no-wait]
   metal-run boot --persistent [--entry previous|rescue] [--run CMD ...] [--verify]
+  metal-run install-persistent --kernel-only --prebuilt ID
   metal-run install-persistent [--sha SHA | --branch NAME] [--paired | --replace-usr | --add-breenfs] [--recovery [--replace-manager]] | --rollback
   metal-run migrate-persistent migrate|readback|cutover|rescue|return --sha SHA --branch NAME
   metal-run close-migration RETURN_BOOT
@@ -289,6 +290,9 @@ def install_persistent(args):
             or args.inject and replace_usr):
         raise SystemExit('invalid persistent flash options')
     replace_manager = getattr(args, 'replace_manager', False)
+    if getattr(args, 'prebuilt', None) and (not kernel_only or paired or getattr(args, 'recovery', False)
+                                            or args.rollback or getattr(args, 'add_breenfs', False)):
+        raise SystemExit('install-persistent --prebuilt is for a live --kernel-only flash')
     if (paired and getattr(args, 'recovery', False)
             or not paired and args.inject == 'paired-no-commit'):
         raise SystemExit('--paired uses the live flash; --inject paired-no-commit needs --paired')
@@ -654,6 +658,27 @@ with tempfile.TemporaryDirectory(prefix='metal-admission-') as temporary:
         raise ValueError('fresh effort-target guard refused: ' + result.stdout + result.stderr)
 
 
+def kernel_prebuilt(artifact_id, sha=None):
+    """The folder and commit of a kernel that a Mac lane built. No tools commit shapes such a kernel."""
+    source = prebuilt_path(artifact_id)
+    manifest = json.loads((source / 'manifest.json').read_text())
+    metal_prebuilt.verify(source, commit=sha or manifest.get('commit'), tools_commit=manifest.get('toolsCommit'),
+                          mode='default', features=[], suite=None, kernel_only=True)
+    return source, manifest['commit']
+
+
+def stage_prebuilt(env, source, boot_id):
+    """Copy a payload into the boot's stage folder in the service container."""
+    stage = f'{STATE}/stage/{validate_id(boot_id)}/inputs'
+    in_metal(env, 'rm', '-rf', stage, check=True)
+    in_metal(env, 'mkdir', '-p', stage, check=True)
+    sender = subprocess.Popen(['tar', '-C', str(source), '-cf', '-', '.'], stdout=subprocess.PIPE)
+    receiver = incus('exec', env['METAL_INSTANCE'], '--', 'tar', '-C', stage, '-xf', '-', stdin=sender.stdout)
+    sender.stdout.close()
+    if sender.wait() or receiver.returncode:
+        raise ValueError('prebuilt inputs could not be copied into the service container')
+
+
 def verify_prebuilt(env, artifact_id, sha, args):
     """Refuse before launch/staging; retain a clear private record on every mismatch."""
     try:
@@ -682,7 +707,6 @@ def deliver_prebuilt(boot_id, sha, artifact_id, mode, features=None, suite=None,
     validate_id(boot_id)
     env = host_env()
     source = prebuilt_path(artifact_id)
-    stage = f'{STATE}/stage/{boot_id}/inputs'
     try:
         deployed = in_metal(env, 'cat', f'{TOOLS}/COMMIT', check=True,
                             capture_output=True, text=True).stdout.strip()
@@ -691,13 +715,7 @@ def deliver_prebuilt(boot_id, sha, artifact_id, mode, features=None, suite=None,
         metal_prebuilt.verify(source, commit=sha, tools_commit=deployed, mode=mode,
                               features=[features] if features else [], suite=suite)
         admit_prebuilt(env, sha, catchup)
-        in_metal(env, 'rm', '-rf', stage, check=True)
-        in_metal(env, 'mkdir', '-p', stage, check=True)
-        sender = subprocess.Popen(['tar', '-C', str(source), '-cf', '-', '.'], stdout=subprocess.PIPE)
-        receiver = incus('exec', env['METAL_INSTANCE'], '--', 'tar', '-C', stage, '-xf', '-', stdin=sender.stdout)
-        sender.stdout.close()
-        if sender.wait() or receiver.returncode:
-            raise ValueError('prebuilt inputs could not be copied into the service container')
+        stage_prebuilt(env, source, boot_id)
         in_metal(env, 'python3', f'{TOOLS}/metal-boot', 'inputs-ready', boot_id, check=True)
         print(json.dumps(dict(id=boot_id, prebuilt=artifact_id, builder='mac', status='delivered')), flush=True)
     except Exception as error:
@@ -873,8 +891,6 @@ def argument_parser(automatic=False):
     if automatic:
         p.add_argument('--host', default='beast', help='boot host SSH alias (default beast)')
         p.add_argument('--tools-commit', default='HEAD', help='Mac build tools commit (default HEAD)')
-        p.add_argument('--rust-fork', help='Mac Rust fork checkout')
-        p.add_argument('--jobs', type=int, choices=range(1, 5), default=2)
         force = p.add_mutually_exclusive_group()
         force.add_argument('--build-here', action='store_true')
         force.add_argument('--build-on-beast', action='store_true')
@@ -917,6 +933,7 @@ def argument_parser(automatic=False):
     p.add_argument('--content-type', choices=('application/octet-stream',))
     p.add_argument('--ramdisk', action='store_true', default=True, help='carry the ext2 RAM root for recovery boots; main-path roots use the physical disk')
     p = sub.add_parser('install-persistent')
+    p.add_argument('--prebuilt', metavar='ID', help='flash a kernel that metal-build-local --kernel-only uploaded')
     p.add_argument('--sha')
     p.add_argument('--branch')
     p.add_argument('--add-breenfs', action='store_true', help='append the two BreenFS GPT partitions')

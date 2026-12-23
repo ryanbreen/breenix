@@ -25,6 +25,10 @@ second command can get another lane that has to compile everything again.
 - `run` passes over a lane with uncommitted or untracked files and names its folder. It does
   not clean them. Commit the work there, or remove it, to bring the lane back.
 
+A new kernel needs no programs: `scripts/devvm.sh kernel` builds the dev VM's
+([dev-vm.md](dev-vm.md#change-the-kernel)), and `scripts/metal/metal-build-local --kernel-only`
+builds the R240's ([metal/README.md](metal/README.md#kernel-flash-and-usr-replacement)).
+
 A change under review needs only the packages in its diff: name each with `-p`. Build the whole
 userland to install a system, or after a change to a library that everything uses. A change to
 libbreenix, the C library, the Rust fork, or the toolchain recompiles everything once in each lane.

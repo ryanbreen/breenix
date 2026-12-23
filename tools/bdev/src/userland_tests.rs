@@ -126,6 +126,35 @@ fn a_kernel_input_is_named_and_a_userland_change_is_not() {
     assert_eq!(image_changes(repo, &base, &kernel).unwrap(), expected);
     // A box already past the kernel change can go back to neither side of it.
     assert_eq!(image_changes(repo, &kernel, &base).unwrap(), expected);
+
+    // The sync goes on in each case.
+    assert_eq!(kernel_warning(repo, &base, &userland), None);
+    let warning = kernel_warning(repo, &base, &kernel).unwrap();
+    assert!(warning.contains("kernel/src/main.rs"), "{warning}");
+    let unknown = kernel_warning(repo, &"0".repeat(40), &kernel).unwrap();
+    assert!(unknown.starts_with("cannot compare"), "{unknown}");
+}
+
+#[test]
+fn a_kernel_flash_keeps_the_syncs_of_the_same_root() {
+    let fixture = Fixture::new();
+    let wanted = before(&fixture);
+    let on = |commit: &str, root: &str| Image {
+        root: root.into(),
+        ..image(commit)
+    };
+    fixture.with(|live| {
+        let (record, _) = live.record(&on("base", "gen-a")).unwrap();
+        let found = live.inventory(&candidates(&wanted)).unwrap();
+        let only = ["cat".to_owned()];
+        let changes = select(&wanted, &found, &BTreeSet::new(), &only, &Tree::new()).unwrap();
+        let sync = sync("target", "base", &["cat"], changes);
+        live.install(record, sync, &fixture.path("built")).unwrap();
+        let (record, _) = live.record(&on("kernel", "gen-a")).unwrap();
+        assert_eq!((record.commit.as_str(), record.syncs.len()), ("base", 1));
+        let (record, _) = live.record(&on("kernel", "gen-b")).unwrap();
+        assert_eq!((record.commit.as_str(), record.syncs.len()), ("kernel", 0));
+    });
 }
 
 #[test]

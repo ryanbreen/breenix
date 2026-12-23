@@ -24,6 +24,20 @@ with `metal-run install-persistent --kernel-only`; a paired install or network r
 change, a boot manager change, or a repair. One change has the machine at a time, for minutes, with its kernel and
 changed programs built from the same commit, and it runs only the cases it can affect.
 
+Build both before the machine's turn. Then send only what changed:
+
+```sh
+# On the Mac, before the turn. The last line it prints has the ID.
+scripts/lanes.py run --task 'R240 kernel' --commit SHA -- scripts/metal/metal-build-local --host HOST --kernel-only
+# On the boot host, if the kernel changed. It reboots the machine.
+python3 ~/.local/share/breenix-metal/metal-run install-persistent --kernel-only --prebuilt ID
+# On the Mac, the programs that changed. Without --only, it brings the whole userland to the commit.
+bdev --host ALIAS sync-userland --commit SHA --only NAME
+```
+
+A suite boot with a fresh test root (`metal-run boot --suite`) is for a sweep, or for a case that could damage the
+installed disk.
+
 ## Layout
 
 The Mac caller can select the builder from the boot host's load with
@@ -632,8 +646,8 @@ unique GUID, and the record is that partition's first sector. The kernel then
 mounts the root its boot intent names. Other partitions and discovered disks keep
 their write refusal. Recovery fault boots retain a RAM-disk root.
 
-Each main-path boot reinstalls its staged root, including kernel-only commits and
-mode/suite switches. No mutable ext2 state crosses boots: consumed fixtures and
+Each test-root boot reinstalls its staged root, including on mode and suite
+switches. No mutable ext2 state crosses boots: consumed fixtures and
 fixed-path writeback outputs from an earlier run cannot satisfy the next run.
 The build digest records the base image and private configuration for provenance;
 it does not authorize reuse. Firmware verifies the installed bytes before kernel
@@ -1030,7 +1044,9 @@ incomplete, preserve the evidence and stop the acceptance for diagnosis.
 
 On a writable format-3 persistent session, `metal-run install-persistent --kernel-only --sha <commit>`
 builds a production kernel without a userland image. Use `--branch` for a pinned commit on a pushed branch.
-Without either option it builds the current tip of main.
+Without either option it builds the current tip of main. `--prebuilt ID` flashes a kernel that
+`metal-build-local --kernel-only` built in a lane and uploaded, so the machine does not wait for a
+compile. It takes the commit from the payload, which can be on any branch.
 
 The boot host uses the operator's SSH key and the trusted host-key pin from persistent verification.
 Through `sudo -n /bin/bput` it publishes `kernel.img` and then `manifest` in `/root/.breenix-flash`
@@ -1726,7 +1742,7 @@ in that cpuset. A load strictly below the limit selects the existing host build;
 at or above it selects the Mac's verified prebuilt path. Override the limit with
 `BREENIX_METAL_BUILD_LOAD_LIMIT=NUMBER` (positive and finite). The forcing flags
 select a side regardless of load. `--host HOST` overrides the default SSH alias;
-`--tools-commit`, `--rust-fork` and `--jobs` configure the Mac build.
+`--tools-commit` configures the Mac build, which runs in a [build lane](../lanes.md).
 Before building on the Mac, the command resolves `--tools-commit` (default
 `HEAD`) and compares it with the boot host's deployed tools commit over SSH.
 A mismatch refuses before compilation or upload and prints the deployed commit
@@ -1752,23 +1768,25 @@ checkout's pinned toolchain, `rust-src`, `llvm-tools-preview` and the
 `x86_64-unknown-none` target. Python 3.11 or newer is required. The command checks
 these prerequisites before compilation (see `prerequisites` in
 `scripts/metal/metal-build-local`). <!-- claim-lint:ok: x86_64-unknown-none is a Rust target name. -->
-The Rust library comes from the commit's
-`rust-fork.toml`, snapshotted from `--rust-fork DIR` (default: this checkout's
-`rust-fork`); a modified or mismatched snapshot is refused.
+The Rust library is the checkout's own
+`rust-fork`, which a lane syncs to the commit's `rust-fork.toml`; a modified or
+mismatched one is refused.
 
 ```sh
 # Build and upload only. This neither launches a boot nor deploys tools.
-scripts/metal/metal-build-local --host HOST --sha origin/main --mode suite --suite console
-# Optional: --tools-commit COMMIT, --jobs 1..4 (default 2), --catchup.
+scripts/lanes.py run --task 'R240 console' --commit origin/main -- \
+    scripts/metal/metal-build-local --host HOST --mode suite --suite console
+# Optional: --tools-commit COMMIT, --catchup.
 # Testing kernels use --mode tests; diagnostic features use --features FEATURE.
+# --kernel-only builds a kernel without programs, for install-persistent --kernel-only.
 ```
 
-The command fetches `origin/main` before selecting the kernel and admission guard,
-uses a private clone of the requested commit, and takes recipes and EFI sources
-from `--tools-commit` (default `HEAD`). It runs at nice 15, with one build at a time
-under `~/Library/Caches/breenix-metal/build.lock` and bounded Cargo/Make jobs.
-The Mac's `gate-artifacts.py --metal` path builds userspace once in the private
-tree; it uses no Linux mount namespace or shared target pool. Native `mke2fs -d`
+The command builds the checkout that it runs in, which must be clean, beside that
+checkout's last outputs. In a [build lane](../lanes.md) it compiles only what changed, with
+the lane's number of jobs, and other lanes can build at the same time. It takes recipes
+and EFI sources from `--tools-commit` (default `HEAD`) and runs at nice 15.
+The Mac's `gate-artifacts.py --metal` path builds userspace in that checkout;
+it uses no Linux mount namespace or shared target pool. Native `mke2fs -d`
 assembles the base ext2 image without root and verifies test-account ownership.
 The staging hash helper is cross-compiled as a Linux x86-64 executable from the
 same Breenix hash implementation, using raw Linux system calls and no host C library.
@@ -1809,9 +1827,9 @@ Persistent sessions and installs follow the in-place update rule at the top of t
 
 Uploads expire after seven days without successful verification; abandoned partial
 uploads expire after one day, and a failed transfer removes its partial directory.
-Publication and pruning share an upload lock. Under its own build lock, the Mac
-keeps three output folders for up to seven days and removes abandoned clone and
-temporary folders. Pruning runs on the next upload or Mac build; these are not
+Publication and pruning share an upload lock. The Mac
+keeps three output folders for up to seven days and removes folders that a killed
+build left more than a day ago. Pruning runs on the next upload or Mac build; these are not
 background services. Builder identity uses a platform label, not a private hostname.
 
 The mode examples below describe boot-host operations. They build on the host

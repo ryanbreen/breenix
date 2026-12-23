@@ -1,7 +1,7 @@
 //! Update a box's userland in place. The target commit's own image recipe builds
 //! the root on the Mac. The files and links that differ from the box's /bin, /sbin
-//! and /usr are renamed into the running root. The kernel keeps running, so a commit
-//! that changes the kernel's inputs is refused.
+//! and /usr are renamed into the running root. The kernel keeps running, so a sync warns
+//! when its commit changes the kernel's inputs.
 
 use super::{checked, git, git_state, toolchain_arch, toolchain_id, BoxPaths, SyncManifest};
 use super::{TOOLCHAIN, USAGE};
@@ -217,7 +217,7 @@ pub(super) struct Record {
     pub syncs: Vec<Sync>,
 }
 
-/// The paths a sync cannot deliver that differ between two commits.
+/// The paths that differ between two commits and that a sync does not send.
 pub(super) fn image_changes(repo: &Path, base: &str, target: &str) -> Result<Vec<String>> {
     let mut args = vec![
         "diff",
@@ -711,7 +711,13 @@ impl Live<'_> {
         let text = String::from_utf8(bytes)?;
         let (state, json) = text.split_once('\n').ok_or("invalid sync record")?;
         let record: Record = serde_json::from_str(json)?;
-        if record.image != *image {
+        // A paired image names its own root. Its records outlast a flash of the kernel alone.
+        let same = if image.root.starts_with("gen-") {
+            record.image.root == image.root
+        } else {
+            record.image == *image
+        };
+        if !same {
             return Ok((fresh, false));
         }
         Ok((record, state == "pending"))
@@ -1254,22 +1260,31 @@ fn parse(options: &[String]) -> Result<Action> {
     })
 }
 
+fn is_commit(name: &str) -> bool {
+    name.len() == 40 && name.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+/// The commit that the running kernel names in /proc/version.
+pub(super) fn kernel_commit(remote: &BoxPaths<'_>) -> Result<String> {
+    let version = String::from_utf8(remote.run(&["/bin/cat", "/proc/version"])?)?;
+    let commit = version
+        .trim_end()
+        .split_once(" commit=")
+        .filter(|(prefix, _)| prefix.starts_with("Breenix version ") && !prefix.contains('\n'))
+        .map(|(_, value)| value)
+        .ok_or("this box does not report its running kernel's commit; flash it instead")?;
+    Ok(commit.strip_suffix("-dirty").unwrap_or(commit).to_owned())
+}
+
 /// Prefer the dev VM's image record. A kernel-only flash leaves userland.json
 /// alone, so only the running kernel can supply a missing record.
 pub(super) fn booted_image(remote: &BoxPaths<'_>, vm: Option<&Path>) -> Result<Image> {
     let commit = if let Some(record) = vm {
         fs::read_to_string(record)?.trim().to_owned()
     } else {
-        let version = String::from_utf8(remote.run(&["/bin/cat", "/proc/version"])?)?;
-        let commit = version
-            .trim_end()
-            .split_once(" commit=")
-            .filter(|(prefix, _)| prefix.starts_with("Breenix version ") && !prefix.contains('\n'))
-            .map(|(_, value)| value)
-            .ok_or("this box does not report its running kernel's commit; flash it instead")?;
-        commit.strip_suffix("-dirty").unwrap_or(commit).to_owned()
+        kernel_commit(remote)?
     };
-    if commit.len() != 40 || !commit.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+    if !is_commit(&commit) {
         return Err(
             "the box does not record a valid running kernel commit; flash it instead".into(),
         );
@@ -1336,27 +1351,31 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
 
     let mut arch = String::new();
     on_box(&mut |live, image| {
-        ready(live, repo, &image, &commit)?;
+        ready(live, &image)?;
+        // An old kernel does not name its commit.
+        let kernel = kernel_commit(live.remote)
+            .ok()
+            .filter(|name| is_commit(name));
+        let kernel = kernel.unwrap_or(image.commit);
+        if let Some(warning) = kernel_warning(repo, &kernel, &commit) {
+            eprintln!("bdev: warning: {warning}");
+        }
         let current = live
             .remote
             .run(&["/bin/cat", &format!("{TOOLCHAIN}/CURRENT")])?;
         arch = toolchain_arch(toolchain_id(&String::from_utf8(current)?)?).to_owned();
         Ok(())
     })?;
-    if arch == "x86_64" && env::var_os("BREENIX_E6_DEVBOX").is_none() {
+    if arch == "x86_64" && only.is_empty() && env::var_os("BREENIX_E6_DEVBOX").is_none() {
         return Err("an x86 box needs BREENIX_E6_DEVBOX, as its image build does".into());
     }
     let source = cache.join("source");
     checkout(repo, &source, &commit)?;
-    let state = git_state(&source)?;
-    if !state.ancestor_of_main {
-        return Err(format!("{commit} is not on origin/main").into());
-    }
     let (files, wanted) = build(&source, &arch, &only)?;
 
     on_box(&mut |live, image| {
         // The box was free for other work during the build.
-        let record = ready(live, repo, &image, &commit)?;
+        let record = ready(live, &image)?;
         let (found, busybox) = live.survey(&wanted, &only)?;
         let changes = select(&wanted, &found, &busybox, &only, &placed(&record))?;
         for change in &changes {
@@ -1424,23 +1443,28 @@ pub(super) fn send_and_install(
         .map_err(|error| format!("{error}\n{}", live.advice(image, &sync)).into())
 }
 
-/// The box's record, once its image and last sync allow a sync to this commit.
-fn ready(live: &Live<'_>, repo: &Path, image: &Image, commit: &str) -> Result<Record> {
+/// The box's record, once its last sync is whole.
+fn ready(live: &Live<'_>, image: &Image) -> Result<Record> {
     let (record, pending) = live.record(image)?;
     if pending {
         return Err("the last sync stopped partway; undo it with sync-userland --rollback".into());
     }
-    let blocked = image_changes(repo, &image.commit, commit)?;
-    if !blocked.is_empty() {
-        return Err(format!(
-            "{commit} changes what the boot image holds since the box's image {}. \
-             Upgrade the dev VM (scripts/devvm.sh upgrade) or flash the box:\n  {}",
-            image.commit,
-            blocked.join("\n  ")
-        )
-        .into());
-    }
     Ok(record)
+}
+
+/// Names what a sync to this commit leaves as the running kernel's commit has it.
+pub(super) fn kernel_warning(repo: &Path, kernel: &str, commit: &str) -> Option<String> {
+    match image_changes(repo, kernel, commit) {
+        Ok(left) if left.is_empty() => None,
+        Ok(left) => Some(format!(
+            "the box runs the kernel of {kernel}. This sync sends programs only, not what \
+             {commit} changes in the kernel or the boot image:\n  {}",
+            left.join("\n  ")
+        )),
+        Err(error) => Some(format!(
+            "cannot compare the box's kernel, {kernel}, with {commit}: {error}"
+        )),
+    }
 }
 
 fn report(record: &Record, sync: Option<&Sync>) -> Result<()> {

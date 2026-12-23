@@ -127,8 +127,8 @@ artifact is `libbobj.rlib`.
 
 ## Update a running box's userland
 
-`sync-userland` brings a box's installed userland to a commit on `origin/main`
-without a restart. Use it when only userland changed. It does not run suites.
+`sync-userland` brings a box's installed userland to a commit without a restart.
+It does not run suites.
 
 ```sh
 bdev --host arm64-dev sync-userland --dry-run
@@ -138,7 +138,8 @@ bdev --host arm64-dev sync-userland --rollback
 bdev --host arm64-dev sync-userland --status
 ```
 
-`--commit REF` picks another commit; the default is the local `origin/main`.
+`--commit REF` picks any other commit, merged or not; the default is the local
+`origin/main`.
 Serialize these runs with other users of the box, as for `sync`.
 
 1. It reads `vm/source-commit` beside the development VM's `ssh_config`. When
@@ -147,9 +148,11 @@ Serialize these runs with other users of the box, as for `sync`.
    For a `-dirty` build, the comparison covers the named commit and cannot
    account for local edits. A kernel-only flash can leave an older commit in
    `/usr/lib/breenix/userland.json`, so that file cannot identify the kernel.
-2. It refuses, and names the paths, when that commit and the target differ in
-   `kernel/` or another input of the boot image (`IMAGE_INPUTS` in
-   `src/userland.rs`). Those changes need `scripts/devvm.sh upgrade` or a flash.
+2. It warns, and names the paths, when the running kernel's commit and the target
+   differ in `kernel/` or another input of the boot image (`IMAGE_INPUTS` in
+   `src/userland.rs`), then goes on. The sync does not send those: use
+   `scripts/devvm.sh kernel` for the VM or `metal-run install-persistent
+   --kernel-only` for the R240.
 3. It checks the target out in
    `~/Library/Caches/breenix-devbox/userland/source` and builds the userspace
    and the ext2 image there with the scripts the image build uses, with Cargo
@@ -182,7 +185,7 @@ The record is `/var/lib/btest/userland-sync.json`. It is separate from btest's
 image's commit, the userland's commit, and each sync's changes with the name, path,
 and the old and new file's device, inode, SHA-256, mode, and owner. The directories of the
 last three syncs, with the files they replaced, stay on the box. Another system image starts
-a new record. In a name that is not UTF-8, the record writes each stray byte as the
+a new record, and a new kernel alone does not. In a name that is not UTF-8, the record writes each stray byte as the
 character U+E000 plus that byte.
 `--status` prints both commits and the last complete sync. A sync that stopped partway
 is under `interrupted`.

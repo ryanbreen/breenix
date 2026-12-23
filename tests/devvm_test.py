@@ -340,6 +340,20 @@ class DevVmTest(unittest.TestCase):
                         devvm.upgrade(vm, 'HEAD')
             assemble.assert_not_called()
 
+    def test_a_kernel_swap_leaves_the_disks_and_their_commit(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            built = Path(temporary) / 'target/aarch64-breenix-kernel/release/kernel-aarch64'
+            built.parent.mkdir(parents=True)
+            built.write_text('new')
+            for name in ('kernel', 'system.img', 'source-commit'):
+                (self.vm.run / name).write_text('old')
+            with patch.object(devvm, 'ROOT', Path(temporary)), patch.object(devvm.subprocess, 'run') as cargo, \
+                    patch.object(devvm.os, 'setpriority'), patch('sys.stdout', io.StringIO()):
+                devvm.kernel(self.vm)
+            self.assertEqual(cargo.call_count, 1)
+            found = {path.name: path.read_text() for path in self.vm.run.iterdir() if path.stat().st_size}
+        self.assertEqual(found, {'kernel': 'new', 'system.img': 'old', 'source-commit': 'old'})
+
     def test_build_never_replaces_an_existing_vm(self):
         (self.vm.run / 'home.img').write_bytes(b'work')
         with patch.object(devvm.subprocess, 'run') as run, self.assertRaisesRegex(ValueError, 'not rebuilt in place'):
