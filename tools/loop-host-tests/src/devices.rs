@@ -5,7 +5,7 @@ use crate::block::loop_abi::*;
 use crate::block::loop_channel::Backing;
 use crate::block::loops::{self, FileId, Handle};
 use crate::block::{stacked, BlockDevice, BlockError};
-use crate::syscall::errno::{EBUSY, EEXIST, EINVAL, ENODEV, ENXIO};
+use crate::syscall::errno::{EBUSY, EEXIST, EINVAL, EIO, ENODEV, ENXIO};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::ThreadId;
@@ -13,9 +13,13 @@ use std::thread::ThreadId;
 #[derive(Default)]
 struct Shared {
     bytes: Mutex<Vec<u8>>,
+    /// The bytes as of the last sync. The rest is lost when the file closes.
+    durable: Mutex<Vec<u8>>,
     syncs: AtomicUsize,
     /// The next write fails.
     fail: AtomicBool,
+    /// The next sync fails.
+    fail_sync: AtomicBool,
     /// The threads that did I/O, and whether each was known as a worker.
     callers: Mutex<Vec<(ThreadId, bool)>>,
     closed: AtomicBool,
@@ -54,6 +58,10 @@ impl Backing for File {
     fn sync(&self) -> Result<(), BlockError> {
         self.note();
         self.0.syncs.fetch_add(1, Ordering::SeqCst);
+        if self.0.fail_sync.swap(false, Ordering::SeqCst) {
+            return Err(BlockError::IoError);
+        }
+        *self.0.durable.lock().unwrap() = self.0.bytes.lock().unwrap().clone();
         Ok(())
     }
     fn size(&self) -> Result<u64, BlockError> {
@@ -63,17 +71,20 @@ impl Backing for File {
 
 impl Drop for File {
     fn drop(&mut self) {
+        *self.0.bytes.lock().unwrap() = self.0.durable.lock().unwrap().clone();
         self.0.closed.store(true, Ordering::SeqCst);
     }
 }
 
 fn image(len: usize) -> Arc<Shared> {
     let shared = Arc::new(Shared::default());
-    *shared.bytes.lock().unwrap() = (0..len).map(|at| (at / 512) as u8).collect();
+    let bytes: Vec<u8> = (0..len).map(|at| (at / 512) as u8).collect();
+    *shared.durable.lock().unwrap() = bytes.clone();
+    *shared.bytes.lock().unwrap() = bytes;
     shared
 }
 
-const FILE: FileId = FileId { device: 1, inode: 2 };
+const FILE: FileId = FileId { filesystem: 3, device: 1, inode: 2 };
 
 fn attach(number: u8, shared: &Arc<Shared>, settings: Settings) -> Result<(), i32> {
     loops::attach(number, File(shared.clone()), FILE, settings)
@@ -140,6 +151,23 @@ fn k40_data_is_intact_after_a_detach_and_an_attach() {
     node.read_block(2, &mut read).unwrap();
     assert_eq!(read, [0xab; 512]);
     loops::detach(11).unwrap();
+}
+
+/// A detach syncs the file, and says so when that fails. The device
+/// was not flushed, so no earlier call could have.
+#[test]
+fn k40_a_detach_reports_a_failed_sync() {
+    let (node, shared) = (opened(25), image(8 * 512));
+    attach(25, &shared, Settings::NEW).unwrap();
+    node.write_blocks(2, 1, &[0xab; 512]).unwrap();
+    shared.fail_sync.store(true, Ordering::SeqCst);
+    assert_eq!(loops::detach(25), Err(EIO));
+    assert_eq!(loops::status(25).unwrap_err(), ENXIO, "the file stayed attached");
+
+    attach(25, &shared, Settings::NEW).unwrap();
+    shared.fail.store(true, Ordering::SeqCst);
+    assert_eq!(node.write_blocks(2, 1, &[0xab; 512]), Err(BlockError::IoError));
+    assert_eq!(loops::detach(25), Err(EIO), "a write that failed earlier");
 }
 
 /// Many threads share one device: each request gets its own answer.
@@ -289,6 +317,7 @@ fn k40_the_worker_bounds_unsynced_writes_and_keeps_an_error_for_the_flush() {
 fn k40_a_block_size_change_starts_a_new_cache_identity() {
     let (node, shared) = (opened(24), image(16 * 512));
     assert_eq!(loops::set_block_size(24, 512), Err(ENXIO));
+    assert_eq!(loops::set_block_size(24, 3000), Err(ENXIO));
     attach(24, &shared, Settings::NEW).unwrap();
     let identity = node.identity();
     loops::set_block_size(24, 4096).unwrap();
@@ -296,4 +325,138 @@ fn k40_a_block_size_change_starts_a_new_cache_identity() {
     assert_ne!(node.identity(), identity);
     assert_eq!(loops::set_block_size(24, 8192), Err(EINVAL));
     loops::detach(24).unwrap();
+}
+
+/// A transfer reads the block size and then names blocks by it. One that keeps
+/// its view stays at the bytes it began with when the device is changed.
+#[test]
+fn k40_a_view_keeps_its_geometry() {
+    let (_node, shared) = (opened(26), image(16 * 512));
+    assert_eq!((loops::view(26).num_blocks(), loops::view(26).block_size()), (0, 512));
+    attach(26, &shared, Settings { block_size: 4096, ..Settings::NEW }).unwrap();
+    let view = loops::view(26);
+    loops::set_block_size(26, 512).unwrap();
+    let status = loops::status(26).unwrap();
+    loops::set_status(26, &Info64 { offset: 512, ..status }).unwrap();
+
+    assert_eq!((view.block_size(), view.num_blocks()), (4096, 2));
+    view.write_block(1, &[0xcd; 4096]).unwrap();
+    assert_eq!(shared.bytes.lock().unwrap()[8 * 512..], [0xcd; 4096]);
+    assert_eq!((loops::view(26).block_size(), loops::view(26).num_blocks()), (512, 15));
+
+    // It does not keep the file, nor write to a later one.
+    loops::detach(26).unwrap();
+    assert!(shared.closed.load(Ordering::SeqCst));
+    attach(26, &shared, Settings::NEW).unwrap();
+    assert_eq!(view.write_block(1, &[0; 4096]), Err(BlockError::DeviceNotReady));
+    loops::detach(26).unwrap();
+}
+
+/// Two filesystems on the same bytes of one file would each write them.
+#[test]
+fn k40_a_part_of_a_file_is_mounted_through_one_device() {
+    let file = FileId { filesystem: 0x51, device: 1, inode: 9 };
+    let shared = image(16 * 512);
+    let window = |offset, sectors: u64| Settings { offset, size_limit: sectors * 512, ..Settings::NEW };
+    let attach = |number, id, settings| loops::attach(number, File(shared.clone()), id, settings);
+    let nodes = [30, 31, 32, 33, 34].map(opened);
+    attach(30, file, window(0, 8)).unwrap();
+    attach(31, file, window(7 * 512, 8)).unwrap();
+    attach(32, file, window(8 * 512, 8)).unwrap();
+    // The same inode number on another filesystem, and the same file by
+    // another mount of its filesystem.
+    attach(33, FileId { filesystem: 0x52, ..file }, window(0, 8)).unwrap();
+    attach(34, FileId { device: 2, ..file }, window(0, 8)).unwrap();
+
+    let mounted = Claim::mount(loops::extent(30)).unwrap();
+    assert_eq!(loops::sole_mount(30), Ok(()));
+    assert_eq!([31, 32, 33, 34].map(loops::sole_mount), [Err(EBUSY), Ok(()), Ok(()), Err(EBUSY)]);
+
+    // Neither grows into the other.
+    let second = Claim::mount(loops::extent(32)).unwrap();
+    let status = loops::status(30).unwrap();
+    drop(mounted);
+    loops::set_status(30, &Info64 { size_limit: 0, ..status }).unwrap();
+    assert_eq!(loops::sole_mount(30), Err(EBUSY));
+    drop(second);
+    assert_eq!(loops::sole_mount(30), Ok(()));
+    for number in 30..=34 {
+        loops::detach(number).unwrap();
+    }
+    drop(nodes);
+}
+
+#[test]
+fn k40_a_mounted_device_does_not_grow_into_another() {
+    let file = FileId { filesystem: 0x53, device: 1, inode: 9 };
+    let shared = image(4 * 512);
+    let nodes = [35, 36].map(opened);
+    let attach = |number, settings| loops::attach(number, File(shared.clone()), file, settings);
+    attach(35, Settings::NEW).unwrap();
+    shared.bytes.lock().unwrap().resize(8 * 512, 0);
+    attach(36, Settings { offset: 4 * 512, ..Settings::NEW }).unwrap();
+    let _mounts = [35, 36].map(|number| Claim::mount(loops::extent(number)).unwrap());
+    assert_eq!([35, 36].map(loops::sole_mount), [Ok(()); 2]);
+    assert_eq!(loops::set_capacity(35), Err(EBUSY));
+    assert_eq!(nodes[0].num_blocks(), 4);
+    drop(_mounts);
+    let _: [(); 2] = [35, 36].map(|number| loops::detach(number).unwrap());
+}
+
+/// Two that cannot be written share a file: neither changes it.
+#[test]
+fn k40_read_only_devices_share_a_file() {
+    let file = FileId { filesystem: 0x54, device: 1, inode: 9 };
+    let shared = image(4 * 512);
+    let _nodes = [37, 38, 39].map(opened);
+    for (number, read_only) in [(37, true), (38, true), (39, false)] {
+        loops::attach(number, File(shared.clone()), file, Settings { read_only, ..Settings::NEW }).unwrap();
+    }
+    let mounted = Claim::mount(loops::extent(37)).unwrap();
+    assert_eq!([38, 39].map(loops::sole_mount), [Ok(()), Err(EBUSY)]);
+    drop(mounted);
+    let _: [(); 3] = [37, 38, 39].map(|number| loops::detach(number).unwrap());
+}
+
+/// The filesystem that holds an attached file is not to be stopped, and gets
+/// no new one while an unmount of it goes on.
+#[test]
+fn k40_an_unmount_of_the_files_filesystem_is_refused() {
+    let (_node, shared) = (opened(27), image(512));
+    let file = FileId { filesystem: 0x55, ..FILE };
+    loops::attach(27, File(shared.clone()), file, Settings::NEW).unwrap();
+    assert_eq!(loops::keep_files(0x55).map(drop), Err(EBUSY));
+    drop(loops::keep_files(0x56).unwrap());
+    loops::detach(27).unwrap();
+
+    let guard = loops::keep_files(0x55).unwrap();
+    let attached = Arc::new(AtomicBool::new(false));
+    let thread = {
+        let attached = attached.clone();
+        std::thread::spawn(move || {
+            loops::attach(27, File(shared), file, Settings::NEW).unwrap();
+            attached.store(true, Ordering::SeqCst);
+        })
+    };
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    assert!(!attached.load(Ordering::SeqCst));
+    drop(guard);
+    thread.join().unwrap();
+    loops::detach(27).unwrap();
+}
+
+/// BLKROSET is about the file the device has.
+#[test]
+fn k40_a_read_only_mark_goes_with_the_file() {
+    let (_node, shared) = (opened(28), image(512));
+    assert_eq!(loops::mark_read_only(28, true), Err(ENXIO));
+    attach(28, &shared, Settings::NEW).unwrap();
+    assert!(!loops::marked_read_only(28));
+    loops::mark_read_only(28, true).unwrap();
+    assert!(loops::marked_read_only(28));
+    loops::detach(28).unwrap();
+    attach(28, &shared, Settings::NEW).unwrap();
+    assert!(!loops::marked_read_only(28));
+    loops::detach(28).unwrap();
+    assert_eq!((loops::number_of(loops::extent(28).disk), loops::number_of(28)), (Some(28), None));
 }

@@ -79,10 +79,10 @@ impl Channel {
         self.call(Request::Size)
     }
 
-    /// End the worker. When this returns the file is synced and closed.
-    pub fn stop(&self) {
-        // Refused only by a worker that has stopped already.
-        let _ = self.call(Request::Stop);
+    /// End the worker. When this returns the file is closed, and synced unless
+    /// it says otherwise.
+    pub fn stop(&self) -> Result<(), BlockError> {
+        self.call(Request::Stop).map(|_| ())
     }
 
     /// Have the worker look at `idle` again. From a close, which can hold
@@ -160,12 +160,13 @@ impl Channel {
             };
             self.reply(reply);
         };
-        // The users who wanted to know of an error have flushed, and are gone.
-        let _ = writes.sync(&file);
+        // After the last close there is no one to tell of an error: a user who
+        // wanted to know has flushed.
+        let synced = writes.sync(&file);
         drop(file);
         drop(worker);
         if stopping {
-            self.reply(Ok(0));
+            self.reply(synced.map(|()| 0));
         }
     }
 }

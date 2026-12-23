@@ -16,7 +16,8 @@ use super::{
 };
 use breenix_suite::suite::CaseResult;
 use libbreenix::fs::MS_RDONLY;
-use libbreenix::syscall::nr::IOCTL;
+use libbreenix::syscall::nr::{IOCTL, MMAP, MUNMAP};
+use std::cell::Cell;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::time::{Duration, Instant};
@@ -27,6 +28,7 @@ const EEXIST: i64 = 17;
 const ENODEV: i64 = 19;
 const EINVAL: i64 = 22;
 const ENOTTY: i64 = 25;
+const ETXTBSY: i64 = 26;
 const EROFS: i64 = 30;
 const ENXIO: i64 = 6;
 
@@ -155,6 +157,9 @@ struct Loop {
     number: i64,
     fd: i64,
     made: bool,
+    /// The device has a file this case gave it. LOOP_CTL_GET_FREE does not
+    /// reserve the device, so without this the file could be another program's.
+    attached: Cell<bool>,
 }
 
 impl Loop {
@@ -165,7 +170,7 @@ impl Loop {
         let number = request(control, LOOP_CTL_GET_FREE, 0);
         close(control);
         let number = ok("LOOP_CTL_GET_FREE", number)?;
-        let mut device = Self { number, fd: -1, made: !before.contains(&number) };
+        let mut device = Self { number, fd: -1, made: !before.contains(&number), attached: Cell::new(false) };
         device.fd = ok("open a loop device", open(&node(number), O_RDONLY | O_CLOEXEC, 0))?;
         Ok(device)
     }
@@ -179,6 +184,7 @@ impl Loop {
         let info = Info { flags: info.flags | AUTOCLEAR, ..info };
         let config = Config { fd: fd as u32, block_size, info, reserved: [0; 8] };
         let result = request(self.fd, LOOP_CONFIGURE, &config as *const Config as u64);
+        self.attached.set(self.attached.get() || result == 0);
         close(fd);
         result
     }
@@ -189,7 +195,9 @@ impl Loop {
 
     /// Detach the file, which is gone from the device when the request returns.
     fn detach(&self) -> Checked {
-        ok("LOOP_CLR_FD", request(self.fd, LOOP_CLR_FD, 0))?;
+        let detached = request(self.fd, LOOP_CLR_FD, 0);
+        self.attached.set(self.attached.get() && detached != 0);
+        ok("LOOP_CLR_FD", detached)?;
         refused("the status of a detached device", status(self.fd).map_or_else(|error| error, |_| 0), ENXIO)
     }
 
@@ -204,7 +212,9 @@ impl Loop {
 
 impl Drop for Loop {
     fn drop(&mut self) {
-        request(self.fd, LOOP_CLR_FD, 0);
+        if self.attached.get() {
+            request(self.fd, LOOP_CLR_FD, 0);
+        }
         close(self.fd);
         if self.made {
             if let Ok(control) = control() {
@@ -291,6 +301,8 @@ pub(super) fn control_requests() -> CaseResult {
         let mut flagged = Info { flags: info.flags | PARTSCAN, ..info };
         let at = |info: &mut Info| info as *mut Info as u64;
         refused("a partition scan", request(device.fd, LOOP_SET_STATUS64, at(&mut flagged)), EINVAL)?;
+        flagged = Info { flags: info.flags | DIRECT_IO, ..info };
+        refused("direct I/O", request(device.fd, LOOP_SET_STATUS64, at(&mut flagged)), EINVAL)?;
         flagged = Info { encrypt_type: 18, ..info };
         refused("encryption", request(device.fd, LOOP_SET_STATUS64, at(&mut flagged)), EINVAL)?;
         refused("LOOP_SET_DIRECT_IO", request(device.fd, LOOP_SET_DIRECT_IO, 1), EINVAL)?;
@@ -370,8 +382,9 @@ pub(super) fn file_window() -> CaseResult {
     wanted[at..at + patch.len()].copy_from_slice(&patch);
     want(text("read", std::fs::read(&file))? == wanted, "the file does not hold what the node was given")?;
 
-    // The same number again, with the whole file: no block is remembered.
-    device.attach(&file)?;
+    // The same number again, with the whole file: no block is remembered. It
+    // is read-only, so that the file can grow under it.
+    ok("LOOP_CONFIGURE", device.configure(&file, false, 0, NOTHING))?;
     want(read_at(&mut device.data(false)?, 0, wanted.len())? == wanted, "the node reads another attachment's blocks")?;
     let grown = text("open", OpenOptions::new().write(true).open(&file))?;
     text("grow", grown.set_len(32 * BLOCK))?;
@@ -396,6 +409,7 @@ pub(super) fn file_window() -> CaseResult {
     // default otherwise not at all.
     let fd = ok("open the file", open(&file, O_RDWR | O_CLOEXEC, 0))?;
     let set = request(device.fd, LOOP_SET_FD, fd as u64);
+    device.attached.set(set == 0);
     close(fd);
     ok("LOOP_SET_FD", set)?;
     let second = ok("open a loop device", open(&node(device.number), O_RDONLY | O_CLOEXEC, 0))?;
@@ -447,6 +461,36 @@ fn filesystem_type(path: &str) -> Result<u64, String> {
     Ok(buf[0])
 }
 
+/// While a device can write `image`, other writers are refused.
+fn others_may_not_write(image: &str) -> Checked {
+    let errno = |result: std::io::Result<()>| match result {
+        Ok(()) => 0,
+        Err(error) => -i64::from(error.raw_os_error().unwrap_or(0)),
+    };
+    let mut file = text("open the image", OpenOptions::new().read(true).write(true).open(image))?;
+    refused("write to an attached file", errno(file.write_all(&[0xff; 512])), ETXTBSY)?;
+    refused("truncate an attached file", errno(file.set_len(0)), ETXTBSY)?;
+    // mmap(2): PROT_READ | PROT_WRITE, and MAP_SHARED.
+    let fd = std::os::fd::AsRawFd::as_raw_fd(&file) as u64;
+    let mapped = sc(MMAP, &[0, 4096, 3, 1, fd, 0]);
+    if mapped > 0 {
+        sc(MUNMAP, &[mapped as u64, 4096]);
+    }
+    refused("map an attached file to write it", mapped, ETXTBSY)
+}
+
+/// The same image through a second device is not mounted beside the first.
+fn not_mounted_twice(image: &str, at: &str) -> Checked {
+    let second = Loop::free()?;
+    second.attach(image)?;
+    let mounted = mount(&node(second.number), at, "breenfs", 0, "");
+    if mounted == 0 {
+        umount(at, 0);
+    }
+    refused("mount an image that is mounted already", mounted, EBUSY)?;
+    second.detach()
+}
+
 /// What is written through a mounted image is in it after an unmount, a
 /// detach, and a new attach, and the device cannot be taken from the mount.
 pub(super) fn mounted_image() -> CaseResult {
@@ -474,6 +518,10 @@ pub(super) fn mounted_image() -> CaseResult {
     let moved = request(device.fd, LOOP_SET_STATUS64, &mut moved as *mut Info as u64);
     refused("move a mounted device's blocks", moved, EBUSY)?;
     refused("open a mounted device for writing", try_open(&source, O_WRONLY), EBUSY)?;
+    others_may_not_write(&image)?;
+    let beside = dir.path("m2");
+    ok("mkdir a mount point", super::mkdir(&beside, 0o755))?;
+    not_mounted_twice(&image, &beside)?;
     // Without an fsync: the unmount is what writes it out.
     ok("mkdir on the volume", super::mkdir(&volume.path("d"), 0o750))?;
     text("write", std::fs::write(volume.path("d/small"), &small))?;

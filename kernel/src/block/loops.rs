@@ -10,20 +10,25 @@
 //! while one of those runs, its own claim refuses a mount. An open is of the
 //! number, so it survives a detach and sees the next attachment.
 //!
+//! Two devices can have one file. Each mounted filesystem believes that it is
+//! the only writer of its blocks, so a mount is refused when another device
+//! with a common part of the file is mounted (`sole_mount`).
+//!
 //! Lock order: CONTROL, then a slot's state. A close can hold PROCESS_MANAGER,
 //! so it takes only the slot's state, and the worker detaches the device.
 //! tools/loop-host-tests compiles this file.
 
-use super::claims::{Claim, Extent, Refused};
+use super::claims::{mounted, Claim, Extent, Refused};
 use super::loop_abi::{block_size, Info64, Settings};
 use super::loop_channel::{Backing, Channel};
 use super::stats::{self, Kind, Request, Stats};
 use super::{BlockDevice, BlockError};
-use crate::sync::{IrqSpinLock, SleepLock, SpinLock};
+use crate::sync::{IrqSpinLock, SleepGuard, SleepLock, SpinLock};
 use crate::syscall::errno::{EBUSY, EEXIST, EINVAL, EIO, ENODEV, ENOMEM, ENOSPC, ENXIO};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicUsize, Ordering};
+use core::ops::Range;
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 /// The numbers a device can have: a node's number is one byte, as a disk's is.
 const DEVICES: usize = 256;
@@ -38,9 +43,12 @@ const NO_FILE: usize = DISKS + DEVICES;
 /// its own, since the buffer cache is keyed by it.
 static NEXT_IDENTITY: AtomicUsize = AtomicUsize::new(NO_FILE + 1);
 
-/// The attached file, as LOOP_GET_STATUS64 names it.
+/// The attached file.
 #[derive(Clone, Copy, Debug)]
 pub struct FileId {
+    /// Its filesystem, which more than one mount can show (`loop_file::filesystem`).
+    pub filesystem: usize,
+    /// st_dev, and with `inode` what LOOP_GET_STATUS64 gives.
     pub device: u64,
     pub inode: u64,
 }
@@ -55,6 +63,13 @@ struct Geometry {
     read_only: bool,
 }
 
+impl Geometry {
+    /// The bytes of the file that are the device's.
+    fn bytes(&self) -> Range<u64> {
+        self.offset..self.offset + self.sectors * u64::from(self.block)
+    }
+}
+
 pub struct Attachment {
     number: u8,
     file: FileId,
@@ -62,6 +77,8 @@ pub struct Attachment {
     geometry: SpinLock<Geometry>,
     /// Changed only under CONTROL. Autoclear is `State::autoclear`.
     settings: SpinLock<Settings>,
+    /// BLKROSET's mark, for the opens and mounts after it. It goes with the file.
+    marked_read_only: AtomicBool,
     stats: Option<&'static Stats>,
 }
 
@@ -92,9 +109,9 @@ pub fn extent(number: u8) -> Extent {
     Extent { disk: DISKS + usize::from(number), first: 0, sectors: u64::MAX }
 }
 
-/// Whether `Extent::disk` is a loop device's.
-pub fn is_loop(disk: usize) -> bool {
-    (DISKS..DISKS + DEVICES).contains(&disk)
+/// The loop device whose `Extent::disk` this is.
+pub fn number_of(disk: usize) -> Option<u8> {
+    disk.checked_sub(DISKS).and_then(|number| u8::try_from(number).ok())
 }
 
 // ------------------------------------------------------------------- devices
@@ -144,29 +161,100 @@ impl Drop for Handle {
     }
 }
 
-impl Handle {
-    fn target(&self) -> Option<Arc<Attachment>> {
-        self.pinned.clone().or_else(|| slot(self.number).lock().attached.clone())
+/// A device as it is at one moment: its file and where its blocks are in it. A
+/// transfer that goes by sizes it read earlier keeps one view throughout, so a
+/// detach or a new offset or block size meanwhile cannot make its block numbers
+/// name other bytes. A view is not a user, and I/O through one fails once the
+/// file is detached.
+pub struct View {
+    number: u8,
+    at: Option<(Arc<Attachment>, Geometry)>,
+}
+
+impl View {
+    fn new(number: u8, attached: Option<Arc<Attachment>>) -> Self {
+        let at = attached.map(|attached| {
+            let geometry = *attached.geometry.lock();
+            (attached, geometry)
+        });
+        Self { number, at }
     }
 
-    fn geometry(&self) -> Option<Geometry> {
-        self.target().map(|target| *target.geometry.lock())
+    fn geometry(&self) -> Option<&Geometry> {
+        self.at.as_ref().map(|(_, geometry)| geometry)
     }
 
     /// The attachment, and the file offset of `count` blocks from `start`,
     /// whose bytes a buffer of `len` holds.
-    fn locate(&self, start: u64, count: usize, len: usize) -> Result<(Arc<Attachment>, Geometry, u64, usize), BlockError> {
-        let target = self.target().ok_or(BlockError::OutOfBounds)?;
-        let geometry = *target.geometry.lock();
+    fn locate(&self, start: u64, count: usize, len: usize) -> Result<(&Attachment, u64, usize), BlockError> {
+        let (target, geometry) = self.at.as_ref().ok_or(BlockError::OutOfBounds)?;
         let end = start.checked_add(count as u64).filter(|end| *end <= geometry.sectors);
         end.ok_or(BlockError::OutOfBounds)?;
         let block = geometry.block as usize;
         let bytes = count.checked_mul(block).filter(|bytes| *bytes <= len).ok_or(BlockError::IoError)?;
-        Ok((target, geometry, geometry.offset + start * block as u64, bytes))
+        Ok((target, geometry.offset + start * block as u64, bytes))
     }
 }
 
+/// Device `number` as it is now.
+pub fn view(number: u8) -> View {
+    let attached = slot(number).lock().attached.clone();
+    View::new(number, attached)
+}
+
+impl Handle {
+    fn view(&self) -> View {
+        match &self.pinned {
+            Some(pinned) => View::new(self.number, Some(pinned.clone())),
+            None => view(self.number),
+        }
+    }
+}
+
+/// Each call is of the device as it is then.
 impl BlockDevice for Handle {
+    fn is_read_only(&self) -> bool {
+        self.view().is_read_only()
+    }
+    fn stacked(&self) -> bool {
+        true
+    }
+    fn identity(&self) -> usize {
+        self.view().identity()
+    }
+    fn extent(&self) -> Extent {
+        extent(self.number)
+    }
+    fn read_block(&self, block: u64, buf: &mut [u8]) -> Result<(), BlockError> {
+        self.view().read_block(block, buf)
+    }
+    fn read_blocks(&self, start: u64, count: usize, buf: &mut [u8]) -> Result<(), BlockError> {
+        self.view().read_blocks(start, count, buf)
+    }
+    fn write_block(&self, block: u64, buf: &[u8]) -> Result<(), BlockError> {
+        self.view().write_block(block, buf)
+    }
+    fn write_blocks(&self, start: u64, count: usize, buf: &[u8]) -> Result<(), BlockError> {
+        self.view().write_blocks(start, count, buf)
+    }
+    fn max_single_write_bytes(&self) -> usize {
+        MOST_IN_ONE_WRITE
+    }
+    fn block_size(&self) -> usize {
+        self.view().block_size()
+    }
+    fn num_blocks(&self) -> u64 {
+        self.view().num_blocks()
+    }
+    fn flush(&self) -> Result<(), BlockError> {
+        self.view().flush()
+    }
+}
+
+/// One request to the worker carries any length.
+const MOST_IN_ONE_WRITE: usize = 64 * 1024;
+
+impl BlockDevice for View {
     fn is_read_only(&self) -> bool {
         self.geometry().is_some_and(|geometry| geometry.read_only)
     }
@@ -183,7 +271,7 @@ impl BlockDevice for Handle {
         self.read_blocks(block, 1, buf)
     }
     fn read_blocks(&self, start: u64, count: usize, buf: &mut [u8]) -> Result<(), BlockError> {
-        let (target, _, offset, bytes) = self.locate(start, count, buf.len())?;
+        let (target, offset, bytes) = self.locate(start, count, buf.len())?;
         let request = Request::begin(target.stats, Kind::Read);
         target.channel.read(offset, &mut buf[..bytes])?;
         request.completed(bytes);
@@ -193,8 +281,8 @@ impl BlockDevice for Handle {
         self.write_blocks(block, 1, buf)
     }
     fn write_blocks(&self, start: u64, count: usize, buf: &[u8]) -> Result<(), BlockError> {
-        let (target, geometry, offset, bytes) = self.locate(start, count, buf.len())?;
-        if geometry.read_only {
+        let (target, offset, bytes) = self.locate(start, count, buf.len())?;
+        if self.is_read_only() {
             return Err(BlockError::IoError);
         }
         let request = Request::begin(target.stats, Kind::Write);
@@ -202,9 +290,8 @@ impl BlockDevice for Handle {
         request.completed(bytes);
         Ok(())
     }
-    /// One request to the worker carries any length.
     fn max_single_write_bytes(&self) -> usize {
-        64 * 1024
+        MOST_IN_ONE_WRITE
     }
     fn block_size(&self) -> usize {
         self.geometry().map_or(Settings::NEW.block_size, |geometry| geometry.block) as usize
@@ -213,7 +300,7 @@ impl BlockDevice for Handle {
         self.geometry().map_or(0, |geometry| geometry.sectors)
     }
     fn flush(&self) -> Result<(), BlockError> {
-        let Some(target) = self.target() else { return Ok(()) };
+        let Some((target, _)) = &self.at else { return Ok(()) };
         let request = Request::begin(target.stats, Kind::Flush);
         target.channel.sync()?;
         request.completed(0);
@@ -262,6 +349,7 @@ pub fn attach(number: u8, file: impl Backing + 'static, id: FileId, settings: Se
         channel: Channel::new(),
         geometry: SpinLock::new(geometry),
         settings: SpinLock::new(settings),
+        marked_read_only: AtomicBool::new(false),
         stats: stats::of(extent(number).disk, 0),
     }).map_err(|_| ENOMEM)?;
     let worker = attachment.clone();
@@ -272,7 +360,8 @@ pub fn attach(number: u8, file: impl Backing + 'static, id: FileId, settings: Se
     match attachment.channel.size() {
         Ok(size) => attachment.geometry.lock().sectors = settings.sectors(size),
         Err(error) => {
-            attachment.channel.stop();
+            // It has had no write, so its last sync has no loss to report.
+            let _ = attachment.channel.stop();
             return Err(errno(error));
         }
     }
@@ -300,7 +389,8 @@ fn release_if_idle(worker: &Arc<Attachment>) -> bool {
 /// LOOP_CLR_FD, through an open of the device. EBUSY while a filesystem is
 /// mounted from it. With other opens it detaches at the last close
 /// (losetup(8), --detach); otherwise the file is synced and closed when this
-/// returns.
+/// returns. EIO, as from close(2), says that data was lost: the file is
+/// detached even so.
 pub fn detach(number: u8) -> Result<(), i32> {
     let _control = control().lock();
     let attachment = current(number)?;
@@ -314,12 +404,12 @@ pub fn detach(number: u8) -> Result<(), i32> {
         state.autoclear = false;
         state.attached = None;
     }
-    attachment.channel.stop();
-    Ok(())
+    attachment.channel.stop().map_err(errno)
 }
 
 /// LOOP_GET_STATUS64.
 pub fn status(number: u8) -> Result<Info64, i32> {
+    let _control = control().lock();
     let (attachment, autoclear) = {
         let state = slot(number).lock();
         (state.attached.clone().ok_or(ENXIO)?, state.autoclear)
@@ -339,29 +429,81 @@ pub fn set_status(number: u8, info: &Info64) -> Result<(), i32> {
     Ok(())
 }
 
-/// LOOP_SET_BLOCK_SIZE.
+/// LOOP_SET_BLOCK_SIZE. Another size than it has moves the device's blocks.
 pub fn set_block_size(number: u8, size: u64) -> Result<(), i32> {
-    let block_size = block_size(size)?;
     let _control = control().lock();
     let attachment = current(number)?;
+    let block_size = block_size(size)?;
     let settings = Settings { block_size, ..*attachment.settings.lock() };
     attachment.apply(settings)
 }
 
 /// LOOP_SET_CAPACITY: read the file's length again. A mounted device can grow
-/// but not lose blocks.
+/// but not lose blocks, nor grow into another's (`sole_mount`).
 pub fn set_capacity(number: u8) -> Result<(), i32> {
     let _control = control().lock();
     let attachment = current(number)?;
     let size = attachment.channel.size().map_err(errno)?;
     let sectors = attachment.settings.lock().sectors(size);
-    let was = attachment.geometry.lock().sectors;
-    if sectors < was {
+    let was = *attachment.geometry.lock();
+    if sectors < was.sectors {
         let settings = *attachment.settings.lock();
         return attachment.relocate(settings, sectors);
     }
-    attachment.geometry.lock().sectors = sectors;
+    let grown = Geometry { sectors, ..was };
+    if mounted(extent(number)) && mounted_elsewhere(&attachment, &grown) {
+        return Err(EBUSY);
+    }
+    *attachment.geometry.lock() = grown;
     Ok(())
+}
+
+/// Whether another device that has some of the same bytes of `attachment`'s
+/// file is mounted. Two that cannot be written do not matter to each other.
+/// Under CONTROL, so no window moves.
+fn mounted_elsewhere(attachment: &Attachment, geometry: &Geometry) -> bool {
+    let file = |id: &FileId| (id.filesystem, id.inode);
+    (0..=u8::MAX).filter(|number| *number != attachment.number).any(|number| {
+        let Some((other, at)) = view(number).at else { return false };
+        file(&other.file) == file(&attachment.file)
+            && !(at.read_only && geometry.read_only)
+            && at.bytes().start < geometry.bytes().end
+            && geometry.bytes().start < at.bytes().end
+            && mounted(extent(number))
+    })
+}
+
+/// A mount of device `number` asks, once it holds its claim: EBUSY while a
+/// filesystem is mounted from the same bytes through another device. Of two
+/// mounts that ask at once, both can be refused, but one at most goes on.
+pub fn sole_mount(number: u8) -> Result<(), i32> {
+    let _control = control().lock();
+    let attachment = current(number)?;
+    let geometry = *attachment.geometry.lock();
+    if mounted_elsewhere(&attachment, &geometry) { Err(EBUSY) } else { Ok(()) }
+}
+
+/// An unmount of `filesystem` (`FileId::filesystem`) asks before it stops the
+/// filesystem's writes: EBUSY while a device has a file on it. The mount's own
+/// count of open files refuses that unmount too, but only after the writes were
+/// stopped, and a mount on the device does not survive a failed write. No
+/// device gets a file until the guard drops.
+pub fn keep_files(filesystem: usize) -> Result<SleepGuard<'static, ()>, i32> {
+    let control = control().lock();
+    let used = (0..=u8::MAX).any(|number| {
+        slot(number).lock().attached.as_ref().is_some_and(|attached| attached.file.filesystem == filesystem)
+    });
+    if used { Err(EBUSY) } else { Ok(control) }
+}
+
+/// BLKROSET, for the opens and mounts after it. ENXIO without a file.
+pub fn mark_read_only(number: u8, read_only: bool) -> Result<(), i32> {
+    current(number)?.marked_read_only.store(read_only, Ordering::Release);
+    Ok(())
+}
+
+pub fn marked_read_only(number: u8) -> bool {
+    current(number).is_ok_and(|attached| attached.marked_read_only.load(Ordering::Acquire))
 }
 
 impl Attachment {
@@ -422,15 +564,20 @@ pub fn remove(number: i64) -> Result<u8, i32> {
     Ok(number)
 }
 
-/// LOOP_CTL_GET_FREE: the first device without a file, or a new one.
+/// LOOP_CTL_GET_FREE: the first device without a file, or a new one. It is not
+/// reserved: another caller can attach a file to it first (loop(4)'s example
+/// tries again).
 pub fn get_free() -> Result<u8, i32> {
-    let numbers = || 0..=u8::MAX;
-    let free = |number: &u8| {
-        let state = slot(*number).lock();
-        state.present && state.attached.is_none()
+    let free = |present: bool| {
+        (0..=u8::MAX).find(|number| {
+            let mut state = slot(*number).lock();
+            let free = state.present == present && state.attached.is_none();
+            state.present |= free;
+            free
+        })
     };
-    // `add` can lose the number to another caller, which then has the device.
-    numbers().find(free).or_else(|| numbers().find(|number| add(i64::from(*number)).is_ok())).ok_or(ENOSPC)
+    // The last look is for a device that another caller made after the first.
+    free(true).or_else(|| free(false)).or_else(|| free(true)).ok_or(ENOSPC)
 }
 
 /// The devices there are.

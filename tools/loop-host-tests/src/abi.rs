@@ -87,8 +87,11 @@ fn k40_set_status_keeps_the_flags_it_may_not_change() {
     assert!(after.autoclear);
     assert_eq!((after.offset, after.block_size), (512, before.block_size));
 
-    info.flags |= LO_FLAGS_PARTSCAN;
-    assert_eq!(before.changed(&info).unwrap_err(), EINVAL);
+    // What a device cannot have is refused, not ignored.
+    for flag in [LO_FLAGS_PARTSCAN, LO_FLAGS_DIRECT_IO] {
+        info.flags = LO_FLAGS_AUTOCLEAR | flag;
+        assert_eq!(before.changed(&info).unwrap_err(), EINVAL, "flag {flag}");
+    }
 }
 
 /// The name a caller fills to its last byte still ends in NUL when read back.

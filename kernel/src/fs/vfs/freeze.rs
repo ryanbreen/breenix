@@ -22,6 +22,13 @@
 //! while a freeze is starting, whose sync needs it, but it does not begin
 //! once the freeze holds, and the freezer, after it stores FROZEN, waits for
 //! the passes already under way before FIFREEZE returns.
+//!
+//! A writer the freezer waits for can itself wait for a loop device's worker
+//! (`block::stacked`), which writes this filesystem. So a freeze starts in
+//! DRAINING, which still admits a worker (`enter_worker`), and goes on to
+//! FREEZING once the writers have gone. The worker pairs with the freezer as
+//! any writer does, so the freezer counts the writers again after it stores
+//! FREEZING.
 use crate::fs::errno::Errno;
 use crate::syscall::errno::{EBUSY, EINVAL};
 use core::sync::atomic::{AtomicU64, AtomicU8, AtomicUsize, Ordering::SeqCst};
@@ -35,6 +42,7 @@ pub const FITHAW: u64 = 0xC004_5878;
 const THAWED: u8 = 0;
 const FREEZING: u8 = 1;
 const FROZEN: u8 = 2;
+const DRAINING: u8 = 3;
 
 pub struct FreezeGate {
     state: AtomicU8,
@@ -108,8 +116,28 @@ impl FreezeGate {
     /// Admit one change only if no freeze holds or is starting. Access-time
     /// updates use this: fsfreeze(8) says a freeze suspends them.
     pub fn try_enter(&self) -> Option<WriteHold<'_>> {
+        self.enter_in(|state| state == THAWED)
+    }
+
+    /// `enter` for a loop device's worker, which is admitted until the writers
+    /// under way have gone.
+    pub fn enter_worker(&self) -> Result<WriteHold<'_>, Errno> {
+        let admits = |state| matches!(state, THAWED | DRAINING);
+        loop {
+            if let Some(hold) = self.enter_in(admits) {
+                return Ok(hold);
+            }
+            let observed = self.thawed.epoch();
+            let done = || admits(self.state.load(SeqCst));
+            if !done() {
+                self.thawed.wait(observed, done)?;
+            }
+        }
+    }
+
+    fn enter_in(&self, admits: impl Fn(u8) -> bool) -> Option<WriteHold<'_>> {
         self.writers.fetch_add(1, SeqCst);
-        if self.state.load(SeqCst) == THAWED {
+        if admits(self.state.load(SeqCst)) {
             return Some(WriteHold(self));
         }
         self.leave();
@@ -127,10 +155,12 @@ impl FreezeGate {
                 return Ok(Some(hold));
             }
             let observed = self.thawed.epoch();
-            match self.state.load(SeqCst) {
-                FROZEN => return Ok(None),
-                FREEZING => self.thawed.wait(observed, || self.state.load(SeqCst) != FREEZING)?,
-                _ => {}
+            let starting = || matches!(self.state.load(SeqCst), DRAINING | FREEZING);
+            if self.is_frozen() {
+                return Ok(None);
+            }
+            if starting() {
+                self.thawed.wait(observed, || !starting())?;
             }
         }
     }
@@ -171,8 +201,13 @@ impl FreezeGate {
         prepare: impl FnOnce() -> Result<(), Errno>,
         sync: impl FnOnce() -> Result<(), Errno>,
     ) -> Result<(), Errno> {
-        self.state.compare_exchange(THAWED, FREEZING, SeqCst, SeqCst).map_err(|_| Errno(EBUSY))?;
-        if let Err(error) = prepare().and_then(|()| self.drain()).and_then(|()| sync()) {
+        self.state.compare_exchange(THAWED, DRAINING, SeqCst, SeqCst).map_err(|_| Errno(EBUSY))?;
+        let drained = prepare().and_then(|()| self.drain()).and_then(|()| {
+            self.state.store(FREEZING, SeqCst);
+            // A worker let in meanwhile. It does not wait for a writer.
+            self.drain()
+        });
+        if let Err(error) = drained.and_then(|()| sync()) {
             self.state.store(THAWED, SeqCst);
             self.thawed.wake();
             return Err(error);

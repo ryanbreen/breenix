@@ -124,11 +124,11 @@ impl Settings {
     }
 
     /// LOOP_SET_STATUS64's. Of the flags it changes AUTOCLEAR alone; a caller
-    /// may pass back the others GET_STATUS64 gave it. It may not ask for the
-    /// partition scan, which loop(4) lets it change too.
+    /// may pass back the others GET_STATUS64 gave it. It may not ask for what
+    /// a device cannot have (`SUPPORTED`).
     pub fn changed(&self, info: &Info64) -> Result<Self, i32> {
         // LO_CRYPT_NONE is 0. losetup(8): "Cryptoloop is no longer supported".
-        if info.flags & LO_FLAGS_PARTSCAN != 0 || info.encrypt_type != 0 || info.encrypt_key_size != 0 {
+        if info.flags & (LO_FLAGS_PARTSCAN | LO_FLAGS_DIRECT_IO) != 0 || info.encrypt_type != 0 || info.encrypt_key_size != 0 {
             return Err(EINVAL);
         }
         // A file has no byte past lseek(2)'s off_t.

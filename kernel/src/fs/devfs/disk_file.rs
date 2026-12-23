@@ -69,6 +69,24 @@ pub struct DiskFile {
     claim: Option<Claim>,
 }
 
+/// A node's device for one transfer or question. A loop device's size, block
+/// size, and offset can change between two calls, so each use has one view.
+enum Current<'a> {
+    Disk(&'a (dyn BlockDevice + 'static)),
+    Loop(loops::View),
+}
+
+impl core::ops::Deref for Current<'_> {
+    type Target = dyn BlockDevice;
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Disk(device) => *device,
+            Self::Loop(view) => view,
+        }
+    }
+}
+
 /// One writer at a time, across the disks: two writes to different parts of one
 /// sector each read it, change it, and write it back.
 static WRITING: SleepMutex<()> = SleepMutex::new(());
@@ -100,6 +118,13 @@ impl DiskFile {
         self.node.device_type()
     }
 
+    fn current(&self) -> Current<'_> {
+        match self.node {
+            Node::Loop(number) => Current::Loop(loops::view(number)),
+            Node::Disk { .. } => Current::Disk(self.device.as_ref()),
+        }
+    }
+
     pub fn ioctl(&self, request: u64, arg: u64) -> Result<u64, u64> {
         if let Node::Loop(number) = self.node {
             if let Some(result) = super::loop_ioctl::device(number, request, arg) {
@@ -107,7 +132,7 @@ impl DiskFile {
             }
         }
         match request {
-            BLKGETSIZE64 => userptr::copy_to_user(arg as *mut u64, &bytes::size(self.device.as_ref()))?,
+            BLKGETSIZE64 => userptr::copy_to_user(arg as *mut u64, &bytes::size(&*self.current()))?,
             BLKSSZGET => userptr::copy_to_user(arg as *mut i32, &(self.device.block_size() as i32))?,
             // As an open would find the node now, not as this one found it.
             BLKROGET => {
@@ -193,7 +218,7 @@ impl DiskFile {
 
     fn write_to(&self, offset: u64, data: &[u8]) -> Result<u64, u64> {
         let _writing = WRITING.enter()?;
-        bytes::write(self.device.as_ref(), offset, data).map(|count| count as u64).map_err(errno)
+        bytes::write(&*self.current(), offset, data).map(|count| count as u64).map_err(errno)
     }
 }
 
@@ -274,9 +299,10 @@ impl IpcFile for DiskFile {
 
     fn read(&self, buf: u64, count: usize) -> Result<u64, u64> {
         let mut position = self.position.enter()?;
+        let device = self.current();
         let mut done = 0;
         while done < count {
-            let read = bytes::read(self.device.as_ref(), *position, count - done, |data| {
+            let read = bytes::read(&*device, *position, count - done, |data| {
                 userptr::write_user_bytes(buf + done as u64, data.as_ptr(), data.len()).map_err(ReadFailure)
             });
             match read {
@@ -293,7 +319,7 @@ impl IpcFile for DiskFile {
     }
 
     fn read_at(&self, count: usize, offset: u64, _nonblocking: bool, deliver: &mut Deliver) -> Result<u64, u64> {
-        bytes::read(self.device.as_ref(), offset, count, |data| deliver(data).map_err(ReadFailure))
+        bytes::read(&*self.current(), offset, count, |data| deliver(data).map_err(ReadFailure))
             .map(|read| read as u64)
             .map_err(|ReadFailure(error)| error)
     }
@@ -307,7 +333,7 @@ impl IpcFile for DiskFile {
     fn write(&self, data: &[u8], append: bool) -> Result<u64, u64> {
         let mut position = self.position.enter()?;
         if append {
-            *position = bytes::size(self.device.as_ref());
+            *position = bytes::size(&*self.current());
         }
         let written = self.write_to(*position, data)?;
         *position += written;
@@ -320,7 +346,7 @@ impl IpcFile for DiskFile {
 
     /// lseek(2): EINVAL for an offset "beyond the end of a seekable device".
     fn seek(&self, offset: i64, whence: i32) -> Result<u64, u64> {
-        let size = bytes::size(self.device.as_ref());
+        let size = bytes::size(&*self.current());
         let mut position = self.position.enter()?;
         let base = match whence {
             0 => 0,         // SEEK_SET

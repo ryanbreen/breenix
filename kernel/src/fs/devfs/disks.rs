@@ -120,8 +120,12 @@ mod hardware {
     /// The nodes BLKROSET made read-only, by extent.
     static READ_ONLY: SpinLock<Vec<Extent>> = SpinLock::new(Vec::new());
 
-    /// BLKROSET on a disk covers its partitions too.
+    /// BLKROSET on a disk covers its partitions too. A loop device's mark is
+    /// its file's (`block::loops`).
     pub fn set_read_only(extent: Extent) -> bool {
+        if let Some(number) = loops::number_of(extent.disk) {
+            return loops::marked_read_only(number);
+        }
         READ_ONLY.lock().iter().any(|set| {
             *set == extent || (set.first == 0 && set.overlaps(&extent))
         })
@@ -130,6 +134,9 @@ mod hardware {
     /// BLKROSET. An open node and a mount keep the device they have, so they
     /// are not affected (blockdev(8), --setro).
     pub fn mark_read_only(extent: Extent, read_only: bool) -> Result<(), u64> {
+        if let Some(number) = loops::number_of(extent.disk) {
+            return loops::mark_read_only(number, read_only).map_err(|errno| errno as u64);
+        }
         let mut set = READ_ONLY.lock();
         let at = set.iter().position(|set| *set == extent);
         match (at, read_only) {
@@ -198,7 +205,7 @@ mod hardware {
     /// neighbouring partition can lose the install too.
     pub fn holds_install(extent: Extent) -> Result<bool, table::Error> {
         // A file is not where the install is.
-        if loops::is_loop(extent.disk) {
+        if loops::number_of(extent.disk).is_some() {
             return Ok(false);
         }
         match devices().iter().find(|disk| disk.identity() == extent.disk) {

@@ -11205,7 +11205,21 @@ fn resize<W: Wait + 'static>(
     fs.check_node(node)?;
     let _exact = fs.begin_exact_file_edit(node.ino, CostOp::Resize)?;
     let _io = node.map.io_exclusive();
+    refuse_disk_file(node)?;
     edit()
+}
+
+/// The file of a loop device that can be written is changed only by the
+/// device's worker. Another writer would hold the I/O lock as it waits at the
+/// dirty limit, which can be for the filesystem on the device, whose commit
+/// waits for the worker to take that lock. ETXTBSY is what write-opens and
+/// truncations of a running image get (open(2), truncate(2)). The caller
+/// holds the I/O lock exclusive.
+pub(super) fn refuse_disk_file(node: &VNode) -> Result<(), Errno> {
+    if node.map.backs_disk() && !crate::block::stacked::is_worker(thread_token()) {
+        return Err(Errno(ETXTBSY));
+    }
+    Ok(())
 }
 
 impl<W: Wait + 'static> FileSystem for BreenFs<W> {
@@ -11938,13 +11952,13 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         }))
     }
     fn fsync(&self, node: &VNode, _: bool) -> Result<(), Errno> {
-        let _frozen = self.inner.freeze.enter()?;
+        let _frozen = self.enter_file_change()?;
         let result = self.fsync_seen(node, None);
         if result == Err(Errno(ENOMEM)) { report_nomem("fsync", node.ino); }
         result
     }
     fn fsync_description(&self, node: &VNode, _: bool, seen: &AtomicU64) -> Result<(), Errno> {
-        let _frozen = self.inner.freeze.enter()?;
+        let _frozen = self.enter_file_change()?;
         let result = self.fsync_seen(node, Some(seen));
         if result == Err(Errno(ENOMEM)) { report_nomem("fsync", node.ino); }
         result
@@ -12446,7 +12460,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         Ok(())
     }
     fn write(&self, node: &VNode, req: WriteReq, bytes: &[u8]) -> Result<WriteResult, WriteError> {
-        let _frozen = self.inner.freeze.enter()?;
+        let _frozen = self.enter_file_change()?;
         // The work runs in a closure so an ENOMEM it returns is reported (`report_nomem`).
         let result = (|| -> Result<WriteResult, WriteError> {
             let _mutation = i7::exception("mutation");
@@ -12463,6 +12477,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             // all.
             // claim-lint:ok: tools/breenfs-host-tests/src/read_cache.rs a_read_sees_all_of_a_concurrent_two_page_write_or_none.
             let _io = node.map.io_exclusive();
+            refuse_disk_file(node)?;
             let part = self.write_part_bytes();
             #[cfg(any(test, feature = "profile"))]
             drop(entry);

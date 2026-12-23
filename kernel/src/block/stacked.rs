@@ -9,12 +9,12 @@
 //! it leaves unsynced itself (`loops`).
 
 use crate::block::BlockError;
-use crate::sync::SpinLock;
+use crate::irq_safe_mutex::IrqSafeMutex;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 /// The workers' thread tokens (`breenfs::node_cache::thread_token`).
-static WORKERS: SpinLock<Vec<usize>> = SpinLock::new(Vec::new());
+static WORKERS: IrqSafeMutex<Vec<usize>> = IrqSafeMutex::new(Vec::new());
 /// How many there are, so a caller takes no lock when that is 0.
 static COUNT: AtomicUsize = AtomicUsize::new(0);
 

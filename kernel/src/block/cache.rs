@@ -290,6 +290,12 @@ impl<K: Ord, V> Index<K, V> {
         self.0.try_reserve(1).map_err(|_| BlockError::OutOfMemory)
     }
 
+    fn remove(&mut self, key: &K) {
+        if let Ok(index) = self.0.binary_search_by(|(k, _)| k.cmp(key)) {
+            self.0.remove(index);
+        }
+    }
+
     fn insert_reserved(&mut self, key: K, value: V) {
         assert!(self.0.len() < self.0.capacity(), "reserved cache index slot");
         let index = self.0.binary_search_by(|(k, _)| k.cmp(&key))
@@ -951,7 +957,7 @@ impl<W: Wait> BufferCache<W> {
     }
 
     /// Allocate `device`'s admission queue when it lacks one. A queue is
-    /// kept for the cache's lifetime, so once this succeeds, admissions for
+    /// kept until `forget_device`, so once this succeeds, admissions for
     /// `device` do not allocate. A caller that cannot stop cleanly once its
     /// I/O starts, such as a BreenFS publication, reserves it first and takes
     /// a refusal as OutOfMemory before it changes its state (#3392 review).
@@ -1715,12 +1721,26 @@ impl<W: Wait> BufferCache<W> {
     /// later backend allocated at the same identity from seeing old media bytes.
     /// In-flight and transaction-owned buffers keep their completion state.
     pub fn discard_clean(&self, device: &dyn BlockDevice) {
-        self.forget_device(device.identity());
+        self.discard(device.identity(), false);
     }
 
-    /// `discard_clean` by identity, for a loop device's that no device has
-    /// any more (`loops`).
+    /// Give back what the cache keeps for an identity that no device will have
+    /// again, a loop device's after its file is detached (`loops`): its clean
+    /// blocks, the blocks whose write failed, and its admission queue. What is
+    /// still in use stays.
     pub fn forget_device(&self, identity: usize) {
+        self.discard(identity, true);
+        self.with(|state| {
+            let next = state.buffers.range(Bound::Included((identity, 0))).next();
+            let used = next.is_some_and(|(key, _)| key.0 == identity)
+                || state.devices.get(&identity).is_some_and(|queue| queue.next != queue.completed);
+            if !used {
+                state.devices.remove(&identity);
+            }
+        });
+    }
+
+    fn discard(&self, identity: usize, failed: bool) {
         self.with(|state| {
             use core::ops::Bound::{Excluded, Included};
             let mut lower = Included((identity, 0));
@@ -1728,9 +1748,13 @@ impl<W: Wait> BufferCache<W> {
                 let Some(&(key, ref entry)) = state.buffers.range(lower).next() else { break };
                 if key.0 != identity { break; }
                 #[cfg(test)] measurement::discard_visit();
-                let clean = matches!(entry.status, BufferState::Clean { .. });
+                let unused = match entry.status {
+                    BufferState::Clean { .. } => true,
+                    BufferState::Failed => failed && entry.waiters == 0,
+                    _ => false,
+                };
                 lower = Excluded(key);
-                if clean {
+                if unused {
                     #[cfg(test)] measurement::discard_visit();
                     // remove also retires this entry's exact LRU key. Neither
                     // index needs a scan over other device identities.
@@ -1774,6 +1798,12 @@ impl<W: Wait> BufferCache<W> {
             }
             released
         })
+    }
+
+    /// Host checks: the devices with an admission queue.
+    #[cfg(test)]
+    pub fn admission_queues(&self) -> usize {
+        self.with(|state| state.devices.0.len())
     }
 
     pub fn counters(&self) -> Counters {

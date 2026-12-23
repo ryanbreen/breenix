@@ -54,6 +54,9 @@ pub fn mount(source: u64, target: u64, options: MountFlags, data: u64, cred: &Cr
             mount_args::Source::Loop(number) => disks::Node::Loop(number),
         };
         let (device, claim) = disks::claimed(node, Claim::mount)?;
+        if let disks::Node::Loop(number) = node {
+            crate::block::loops::sole_mount(number).map_err(|errno| errno as u64)?;
+        }
         (device, Some(claim))
     };
     let device: Arc<dyn BlockDevice> = device.into();
@@ -184,6 +187,11 @@ pub fn unmount(target: &Target, flags: u64) -> Option<Result<Option<StagingDetac
             return registry::unmount(mount.0, flags != 0).map(|()| None).map_err(|error| error.0 as u64);
         }
         let fs = registry::filesystem(mount.0).map_err(|e| e.0 as u64)?;
+        // A refused unmount must not have stopped the writes of a filesystem
+        // on a loop device whose file is here.
+        #[cfg(not(test))]
+        let _files = crate::block::loops::keep_files(crate::block::loop_file::filesystem(&fs))
+            .map_err(|errno| errno as u64)?;
         let deadline = native_deadline();
         fs.shutdown("umount", deadline).map_err(|e| e.0 as u64)?;
         if let Err(error) = registry::unmount(mount.0, flags != 0) {

@@ -66,9 +66,12 @@ fn dispatch(number: u8, request: u64, arg: u64) -> Result<(), u64> {
 fn attach(number: u8, fd: i32, settings: impl FnOnce(bool) -> Result<Settings, i32>) -> Result<(), u64> {
     let entry = metadata::io_entry(fd)?;
     let writable = entry.writable();
-    let (file, id) = File::new(entry).map_err(|errno| errno as u64)?;
-    let settings = settings(writable).map_err(|errno| errno as u64)?;
-    loops::attach(number, file, id, settings).map_err(|errno| errno as u64)?;
-    // BLKROSET on the number was about the file before this one.
-    super::disks::mark_read_only(loops::extent(number), false)
+    let attached = File::new(entry).and_then(|(mut file, id)| {
+        let settings = settings(writable)?;
+        if !settings.read_only {
+            file.exclude_writers()?;
+        }
+        loops::attach(number, file, id, settings)
+    });
+    attached.map_err(|errno| errno as u64)
 }

@@ -155,3 +155,94 @@ fn a_loop_mount_queues_no_readahead() {
         assert!(map_bytes(&node, shadow.len() as u64).unwrap() == shadow, "the file's bytes, stacked {stacked}");
     }
 }
+
+/// A freeze waits for the writers under way, and one of those can wait for the
+/// inner mount's commit, so the worker is let in until they have gone. After
+/// that the freeze holds it like any writer.
+#[test]
+fn a_starting_freeze_admits_the_worker_until_its_writers_are_gone() {
+    let (_, _, outer) = mounted(0xa5, 3_640_005, false);
+    let backing = create(&outer);
+    let under_way = outer.inner.freeze.try_enter().unwrap();
+    let frozen = Arc::new(HostFlag::new(false));
+    let freezer = {
+        let (outer, frozen) = (outer.clone(), frozen.clone());
+        std::thread::spawn(move || {
+            FileSystem::freeze(outer.as_ref()).unwrap();
+            frozen.store(true, Ordering::Release);
+        })
+    };
+    while outer.inner.freeze.is_thawed() {
+        std::thread::yield_now();
+    }
+    let (tx, rx) = channel();
+    let worker = {
+        let (outer, backing, frozen) = (outer.clone(), backing.clone(), frozen.clone());
+        std::thread::spawn(move || {
+            let _worker = Worker::enter(super::super::node_cache::thread_token()).unwrap();
+            write(&outer, &backing, 0, &[2; 4096]);
+            outer.fsync(&backing, false).unwrap();
+            tx.send(()).unwrap();
+            while !frozen.load(Ordering::Acquire) {
+                std::thread::yield_now();
+            }
+            write(&outer, &backing, 0, &[3; 4096]);
+            tx.send(()).unwrap();
+        })
+    };
+    let during = rx.recv_timeout(Duration::from_secs(5));
+    assert!(!frozen.load(Ordering::Acquire), "the freeze did not wait for a writer under way");
+    // Let each thread end before the check can fail.
+    drop(under_way);
+    freezer.join().unwrap();
+    let held = if during.is_ok() { rx.recv_timeout(Duration::from_millis(100)).is_err() } else { true };
+    FileSystem::thaw(outer.as_ref()).unwrap();
+    worker.join().unwrap();
+    assert!(during.is_ok(), "the worker waited for the freeze, which waits for a writer");
+    assert!(held, "the worker wrote to a frozen filesystem");
+}
+
+/// A writer of the backing file holds the file's I/O lock and can wait at the
+/// dirty limit for the inner mount, whose commit needs that lock through the
+/// worker. So while a file backs a writable device, only the worker changes it.
+#[test]
+fn a_file_that_backs_a_device_is_changed_only_by_its_worker() {
+    let (_, _, outer) = mounted(0xa6, 3_640_006, false);
+    // One file still waits in the overlay for its first commit, and one does not.
+    for (name, committed) in [(b"new", false), (b"old", true)] {
+        let ino = outer.create(ROOT_DIR, name, NewNode::Regular { attrs: InodeAttrs::new(0o100600, 0, 0) }).unwrap();
+        let node = outer.open(ino).unwrap();
+        if committed {
+            write(&outer, &node, 0, &[1; 8192]);
+            outer.fsync(&node, false).unwrap();
+        }
+        let try_write = || {
+            let req = WriteReq { at: WriteAt::Offset(0), limit: u64::MAX, clear_setid: false };
+            outer.write(&node, req, &[2; 100]).map(|written| written.bytes).map_err(|error| error.errno())
+        };
+        let size = outer.getattr(ino).unwrap().size;
+        let first = node.map.back_disk().unwrap();
+        let second = node.map.back_disk().unwrap();
+        drop(first);
+        for _ in 0..2 {
+            assert_eq!(try_write(), Err(Errno(ETXTBSY)));
+            assert_eq!(FileSystem::resize(outer.as_ref(), &node, 1, false, &|_| Ok(())), Err(Errno(ETXTBSY)));
+            assert_eq!(outer.fallocate(&node, 0, 0, 16_384, false), Err(Errno(ETXTBSY)));
+        }
+        assert_eq!(outer.getattr(ino).unwrap().size, size);
+        assert!(node.map.refuse_text_busy(true, true).is_err(), "a shared mapping that can be written");
+        assert!(node.map.refuse_text_busy(true, false).is_ok() && node.map.refuse_text_busy(false, true).is_ok());
+        {
+            let _worker = Worker::enter(super::super::node_cache::thread_token()).unwrap();
+            assert_eq!(try_write(), Ok(100));
+        }
+        drop(second);
+        assert_eq!(try_write(), Ok(100));
+    }
+
+    // A mapping that can already store into the file is there first.
+    let ino = outer.lookup(ROOT_DIR, b"old").unwrap();
+    let node = outer.open(ino).unwrap();
+    node.map.shared_stores(&[7; 4096], true);
+    assert_eq!(node.map.back_disk().map(drop), Err(Errno(EBUSY)));
+}

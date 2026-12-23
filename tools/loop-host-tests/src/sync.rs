@@ -7,7 +7,7 @@ pub mod lock_core;
 pub mod sleep_lock;
 #[path = "../../../kernel/src/sync/validator.rs"]
 pub mod validator;
-pub use sleep_lock::{Progress, SleepLock};
+pub use sleep_lock::{Progress, SleepGuard, SleepLock};
 
 pub struct SpinLock<T>(std::sync::Mutex<T>);
 pub type IrqSpinLock<T> = SpinLock<T>;
