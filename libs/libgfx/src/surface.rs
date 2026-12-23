@@ -3,7 +3,7 @@
 //!
 //! A surface owns a target made by `RESOURCE_CREATE`; no pixel pointer is accepted and a
 //! handle is not an address. Drawing submits BGL commands to the process's context, each
-//! primitive at once, or the shapes drawn inside `batch` in one submission; `read` waits for
+//! primitive at once, or those drawn inside `batch` in one submission; `read` waits for
 //! them through `READBACK`.
 
 use alloc::vec::Vec;
@@ -152,6 +152,10 @@ impl Box64 {
 /// readback knows it is stale when this has moved.
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 
+pub(crate) fn count_submission() {
+    GENERATION.fetch_add(1, Relaxed);
+}
+
 /// The number of drawing submissions this process has made so far.
 pub fn generation() -> u64 {
     GENERATION.load(Relaxed)
@@ -176,14 +180,9 @@ pub struct Surface {
     error: Option<i64>,
     ui_scale: u32,
     render: Option<bgl::Fence>,
-    /// Inside `batch`: each kept shape's scissor and draw commands, sent after one `BEGIN`
-    /// of this target; an adjacent shape with the same scissor, pipeline and colour joins
-    /// the one before it.
-    batch: Option<Vec<Vec<u32>>>,
+    /// Inside `batch`: the device keeps this surface's draws and sends them together.
+    batching: bool,
 }
-
-/// The most primitives one batched submission carries, far below SUBMIT's draw cap.
-const BATCH_PRIMITIVES: usize = 64;
 
 impl Surface {
     /// Check a readback or conversion layout of `width × height` pixels at `stride` (section 3).
@@ -238,7 +237,7 @@ impl Surface {
         let device_format = if format.is_bgr { abi::format::B8G8R8A8 } else { abi::format::R8G8B8A8 };
         let target = gpu::target_create(device_format, width as u32, height as u32).map_err(SurfaceError::Device)?;
         let whole = Box64 { x0: 0, y0: 0, x1: width as i64, y1: height as i64 };
-        Ok(Surface { target, width, height, format, clip: whole, clips: Vec::new(), dirty: None, owner: device::pid(), owns_handle: true, error: None, render: None, ui_scale, batch: None })
+        Ok(Surface { target, width, height, format, clip: whole, clips: Vec::new(), dirty: None, owner: device::pid(), owns_handle: true, error: None, render: None, ui_scale, batching: false })
     }
 
     /// A non-owning view of a target returned by window CREATE/RESIZE. The window
@@ -249,7 +248,7 @@ impl Surface {
         if target==0 { return Err(SurfaceError::Device(-abi::errno::EINVAL)); }
         Ok(Self { target,width,height,format:Format::BGRX,
             clip:Box64 {x0:0,y0:0,x1:width as i64,y1:height as i64},clips:Vec::new(),dirty:None,
-            owner:device::pid(),owns_handle:false,error:None,render:None,ui_scale:Self::display_scale()?,batch:None })
+            owner:device::pid(),owns_handle:false,error:None,render:None,ui_scale:Self::display_scale()?,batching:false })
 
     }
 
@@ -340,11 +339,14 @@ impl Surface {
 
     /// Encode `draw` for this target under the current clip and submit it. Callers pass only
     /// geometry already clipped to something visible: a primitive clipped to an empty box
-    /// submits no command (section 7). A batch drawn so far is submitted first, so this draw
-    /// follows it.
+    /// submits no command (section 7). Inside `batch` the device keeps it, to send with the
+    /// batch's others.
     pub(crate) fn submit(&mut self, draw: impl FnOnce(&mut bgl::Context)) {
-        self.flush();
         let (target, w, h, clip) = (self.target, self.width as u32, self.height as u32, self.clip);
+        if self.batching {
+            if let Err(e) = device::keep(target, w, h, clip.corners(), draw) { self.error.get_or_insert(e); }
+            return;
+        }
         let whole = clip == Box64 { x0: 0, y0: 0, x1: w as i64, y1: h as i64 };
         let result = device::with(|d| {
             let context = &mut d.context;
@@ -355,73 +357,29 @@ impl Surface {
             draw(context);
             context.submit().inspect_err(|_| context.discard())
         });
-        GENERATION.fetch_add(1, Relaxed);
+        count_submission();
         match result {
             Ok(fence) => self.render = Some(fence),
             Err(e) => { self.error.get_or_insert(e); }
         }
     }
 
-    /// As `submit`, for a draw that samples no texture or target: inside `batch` its commands
-    /// are kept, after a scissor of its own clip, and sent with the batch's others.
-    pub(crate) fn submit_shape(&mut self, draw: impl FnOnce(&mut bgl::Context)) {
-        if self.batch.is_none() { return self.submit(draw); }
-        let (target, w, h, clip) = (self.target, self.width as u32, self.height as u32, self.clip);
-        let words = device::with(|d| {
-            let context = &mut d.context;
-            context.begin(target, w, h);
-            let start = context.commands().len();
-            // The whole target's scissor too, so that each kept shape sets its own clip.
-            context.set_clip(clip.corners());
-            draw(context);
-            let words = context.commands()[start..].to_vec();
-            context.discard();
-            Ok(words)
-        });
-        match words {
-            Ok(words) => {
-                let batch = self.batch.as_mut().expect("batch checked above");
-                batch.push(words);
-                if batch.len() >= BATCH_PRIMITIVES { self.flush(); }
-            }
-            Err(e) => { self.error.get_or_insert(e); }
-        }
-    }
-
-    /// Draw `f`'s shapes into this surface in one submission. The pixels are the ones drawing
-    /// each shape alone gives: the commands keep their order, adjacent opaque shapes of one
-    /// pipeline, colour and scissor share a draw, and a submission the core refuses is sent
-    /// again in halves, down to a single shape, which fails as it would alone. A sampling draw inside `f` first submits the
-    /// shapes before it. `read` and `wait` inside `f` return EAGAIN; errors appear once the
-    /// batch is sent, when `batch` returns.
+    /// Draw `f`'s shapes, text and pictures into this surface in one submission. The pixels
+    /// are the ones each draw alone gives: the commands keep their order, adjacent opaque
+    /// shapes of one pipeline, colour and scissor share a draw, and a submission the core
+    /// refuses is sent again in halves, down to a single draw, which fails as it would alone.
+    /// Other work on the process's device inside `f`, such as drawing a new glyph into the
+    /// atlas, first sends the draws before it. `read` and `wait` inside `f` return EAGAIN;
+    /// errors appear once the batch is sent, when `batch` returns.
     pub fn batch<R>(&mut self, f: impl FnOnce(&mut Surface) -> R) -> R {
-        if self.batch.is_some() { return f(self); }
-        self.batch = Some(Vec::new());
+        if self.batching { return f(self); }
+        self.batching = true;
         let result = f(self);
-        self.flush();
-        self.batch = None;
+        self.batching = false;
+        let (fence, error) = device::finish(self.target);
+        self.render = fence.or(self.render);
+        self.error = self.error.or(error);
         result
-    }
-
-    /// Send the batched shapes drawn so far, keeping the batch open.
-    fn flush(&mut self) {
-        let Some(segments) = self.batch.as_mut().map(core::mem::take) else { return; };
-        if !segments.is_empty() { self.send(&segments); }
-    }
-
-    fn send(&mut self, segments: &[Vec<u32>]) {
-        let (target, w, h) = (self.target, self.width as u32, self.height as u32);
-        let result = send_batch(segments, &mut |words| {
-            let result = device::with(|d| {
-                let context = &mut d.context;
-                context.begin(target, w, h);
-                context.append(words);
-                context.submit().inspect_err(|_| context.discard())
-            });
-            GENERATION.fetch_add(1, Relaxed);
-            result.map(|fence| self.render = Some(fence))
-        });
-        if let Err(e) = result { self.error.get_or_insert(e); }
     }
 
     /// Record a failure to prepare a draw (a table upload) as this surface's error.
@@ -432,7 +390,7 @@ impl Surface {
     /// Wait for the most recent draw on this surface. The process context orders the
     /// surface's draws; window COMMIT separately seals writers from other contexts.
     pub fn wait(&self) -> Result<(), i64> {
-        if self.batch.is_some() { return Err(-abi::errno::EAGAIN); }
+        if self.batching { return Err(-abi::errno::EAGAIN); }
         if let Some(error) = self.error { return Err(error); }
         self.render.map_or(Ok(()), |fence| fence.wait(u64::MAX))
     }
@@ -449,7 +407,7 @@ impl Surface {
             return;
         }
         crate::work::add(1);
-        self.submit_shape(|c| c.solid(word(color), &[b.corners()]));
+        self.submit(|c| c.solid(word(color), &[b.corners()]));
         self.mark(b);
     }
 
@@ -462,7 +420,7 @@ impl Surface {
         }
         crate::work::add(1);
         let whole = c == Box64 { x0: 0, y0: 0, x1: self.width as i64, y1: self.height as i64 };
-        self.submit_shape(|ctx| if whole { ctx.clear(word(color)) } else { ctx.solid(word(color), &[c.corners()]) });
+        self.submit(|ctx| if whole { ctx.clear(word(color)) } else { ctx.solid(word(color), &[c.corners()]) });
         self.mark(c);
     }
 
@@ -474,7 +432,7 @@ impl Surface {
 
     /// Read the rectangle `[x, y, width, height]` back as `read` does the whole surface.
     pub fn read_rect(&self, rect: [usize; 4], pixels: &mut [u8], stride: usize) -> Result<(), i64> {
-        if self.batch.is_some() { return Err(-abi::errno::EAGAIN); }
+        if self.batching { return Err(-abi::errno::EAGAIN); }
         let stride = u32::try_from(stride).map_err(|_| -abi::errno::EINVAL)?;
         let mut r = [0u32; 4];
         for (to, &v) in r.iter_mut().zip(&rect) { *to = u32::try_from(v).map_err(|_| -abi::errno::EINVAL)?; }
@@ -490,13 +448,14 @@ impl Drop for Surface {
     fn drop(&mut self) {
         // A forked child holds no GPU handles of its parent's (section 17.2).
         if self.owns_handle && self.owner == device::pid() {
+            device::settle();
             gpu::resource_destroy(self.target);
         }
     }
 }
 
 /// Join only the submitted copy; quota retries retain the original shape boundaries.
-fn send_batch(segments: &[Vec<u32>], submit: &mut impl FnMut(&[u32]) -> Result<(), i64>) -> Result<(), i64> {
+pub(crate) fn send_batch(segments: &[Vec<u32>], submit: &mut impl FnMut(&[u32]) -> Result<(), i64>) -> Result<(), i64> {
     let mut words = Vec::new();
     let mut pending = Vec::new();
     for segment in segments {

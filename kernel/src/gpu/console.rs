@@ -26,6 +26,9 @@ static NEXT_DRAW: AtomicU64 = AtomicU64::new(0);
 /// When a failed restore is tried again.
 static NEXT_RESTORE: AtomicU64 = AtomicU64::new(0);
 const DRAW_INTERVAL_NS: u64 = 250_000_000;
+/// Where the render thread waits for `pump`'s next work.
+#[cfg(target_arch = "aarch64")]
+static WORK: WaitQueueHead = WaitQueueHead::new();
 
 /// Initial console preparation owns persistent DMA buffers even on a device without
 /// a panic queue. It is over once preparation succeeds or its bounded attempts end.
@@ -57,6 +60,8 @@ pub fn active() -> bool {
 pub(super) fn request_restore(seq: u64) {
     RESTORE_SEQ.store(seq, Ordering::Release);
     RESTORE.store(true, Ordering::Release);
+    #[cfg(target_arch = "aarch64")]
+    wake_render_thread();
 }
 /// Whether a restore is pending for owner sequence `seq`. A request made for an earlier
 /// sequence is obsolete: a later change of owner (a take, a give-back, another ended owner)
@@ -134,7 +139,43 @@ pub(super) fn handed_off() {
         HASH.store(firmware_hash(), Ordering::Release);
         arch::firmware_handoff();
         HANDOFF.store(true, Ordering::Release);
+        #[cfg(target_arch = "aarch64")]
+        wake_render_thread();
     }
+}
+
+/// Wake the render thread from `wait_for_work`. The wake goes through the queue, which ends
+/// the thread's wait: made runnable alone, it would sleep on until its deadline. It takes no
+/// scheduler lock, since callers may hold the core's lock.
+#[cfg(target_arch = "aarch64")]
+fn wake_render_thread() {
+    WORK.wake_up_deferred();
+}
+
+/// Block the render thread until `pump` has something to do: a restore asked for, the first
+/// frame of the kernel's screen, or the next look at whether the panic screen needs preparing.
+/// Returns whether it could block.
+#[cfg(target_arch = "aarch64")]
+pub fn wait_for_work() -> bool {
+    use crate::task::park::{self, WaitMode};
+    let prepare = if HANDOFF.load(Ordering::Acquire) {
+        NEXT_DRAW.load(Ordering::Acquire)
+    } else {
+        u64::MAX
+    };
+    let look = prepare.min(now_ns().saturating_add(DRAW_INTERVAL_NS));
+    let deadline = if RESTORE.load(Ordering::Acquire) {
+        look.min(NEXT_RESTORE.load(Ordering::Acquire))
+    } else {
+        look
+    };
+    let due = || {
+        let now = now_ns();
+        now >= deadline
+            || (prepare == u64::MAX && HANDOFF.load(Ordering::Acquire))
+            || (RESTORE.load(Ordering::Acquire) && now >= NEXT_RESTORE.load(Ordering::Acquire))
+    };
+    park::wait(&WORK, due, Some(deadline), WaitMode::Uninterruptible).is_ok()
 }
 
 pub(super) fn pitch_of(kind_: u32, fmt: u32, w: u32) -> u32 {

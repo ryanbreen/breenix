@@ -81,7 +81,7 @@ impl Shape {
 
     /// The coverage of `segments()`, the shape's outline, kept under the shape's name.
     fn image_of(self, segments: impl FnOnce() -> Vec<LineSegment>) -> Result<Arc<AtlasGlyph>, Error> {
-        let context = device::with(|d| Ok(d.context.handle())).map_err(Error::Device)?;
+        let context = device::aside(|d| Ok(d.context.handle())).map_err(Error::Device)?;
         {
             let _held = scratch_lock()?;
             // SAFETY: the PID-tagged lock is held to the end of this block.

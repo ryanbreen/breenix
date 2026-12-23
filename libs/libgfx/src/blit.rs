@@ -88,6 +88,7 @@ impl Source for Texture {
 impl Drop for Texture {
     fn drop(&mut self) {
         if self.owner == device::pid() {
+            device::settle();
             gpu::resource_destroy(self.handle);
         }
     }
