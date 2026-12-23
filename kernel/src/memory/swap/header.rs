@@ -29,7 +29,7 @@ pub struct Request {
     pub discard: bool,
 }
 
-/// `None` for a flag this kernel does not know (EINVAL).
+/// A flag this kernel does not know is refused (EINVAL).
 pub fn request(flags: u32) -> Option<Request> {
     if flags & !(SWAP_FLAG_PREFER | SWAP_FLAG_PRIO_MASK | SWAP_FLAG_DISCARD) != 0 {
         return None;
@@ -41,8 +41,8 @@ pub fn request(flags: u32) -> Option<Request> {
 }
 
 /// The last page of the area the page heads, on a device of `bytes` bytes. The
-/// area's pages are 1 to that page; page 0 is the header. `None` when the page is
-/// no swap header this kernel can use (EINVAL): no signature where a 4 KiB
+/// area's pages are 1 to that page; page 0 is the header. A page that is no swap
+/// header this kernel can use is refused (EINVAL): no signature where a 4 KiB
 /// page has it, another version or byte order, no page to swap to, fewer pages
 /// on the device than the header says, or a list of bad pages, which our mkswap
 /// does not write.

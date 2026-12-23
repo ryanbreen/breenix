@@ -306,7 +306,7 @@ impl Drop for NewFrame {
 }
 
 impl SwapIn {
-    /// `None` when the slot has as many references as it can count.
+    /// Refused when the slot has as many references as it can count.
     pub fn hold(page: u64, entry: Entry) -> Option<Self> {
         super::hold(entry).then_some(Self { page, entry })
     }

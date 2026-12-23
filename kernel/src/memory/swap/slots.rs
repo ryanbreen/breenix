@@ -31,7 +31,7 @@ pub struct Slots {
 }
 
 impl Slots {
-    /// Slots 1 to `last`, free. `None` when there is no memory for them.
+    /// Slots 1 to `last`, free. Refused when there is no memory for them.
     pub fn new(last: u32) -> Option<Self> {
         let count = last as usize + 1;
         let mut words = Vec::new();

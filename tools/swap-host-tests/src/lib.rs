@@ -54,7 +54,7 @@ fn only_a_whole_swap_header_turns_on() {
 #[test]
 fn flags_give_a_priority_or_leave_it_to_the_kernel() {
     assert_eq!(request(0), Some(Request { priority: None, discard: false }));
-    // Without SWAP_FLAG_PREFER the priority bits mean nothing.
+    // Without SWAP_FLAG_PREFER the priority bits are ignored.
     assert_eq!(request(5), Some(Request { priority: None, discard: false }));
     assert_eq!(request(0x8000), Some(Request { priority: Some(0), discard: false }));
     assert_eq!(request(0xffff), Some(Request { priority: Some(32767), discard: false }));

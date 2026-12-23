@@ -38,7 +38,8 @@ pub(super) fn start() -> Result<(), u64> {
 }
 
 /// Ask for `frames` frames, and return the progress to wait on for the pass
-/// that looks for them. `None` without a slot to write a page to.
+/// that looks for them. Without a free slot there is no pass to wait
+/// for.
 pub(crate) fn ask(frames: usize) -> Option<(&'static Progress, u64)> {
     if !super::on() || AREAS.lock().room() == 0 {
         return None;
