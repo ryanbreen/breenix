@@ -13,7 +13,9 @@
 //! in it, changed since the question, the question is asked again. Otherwise it is renamed to a
 //! private name, the replacement takes its name, and only then is it removed, entry by entry
 //! while each is still as it was. If the replacement cannot take the name, the old item gets it
-//! back; whatever of it cannot be removed or get its name back is kept, and reported.
+//! back; whatever of it cannot be removed or get its name back is kept, and reported. A cancel
+//! is honoured until the old item is renamed, also while a large folder is read again to see
+//! whether it changed; from that rename on, the replacement is finished.
 //!
 //! Folders are compared by identity, not by how their paths are spelled, since a link can give
 //! one folder two paths. An item that is itself a link is only ever the link.
@@ -214,6 +216,11 @@ fn identity(m: &fs::Metadata) -> (u64, u64) {
     (m.dev(), m.ino())
 }
 
+/// Whether `p`'s file system says there is no item at it.
+fn is_gone(p: &Path) -> bool {
+    p.symlink_metadata().is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+}
+
 /// Whether two paths lead to one folder.
 fn same_folder(a: &Path, b: &Path) -> bool {
     a == b || matches!((a.metadata(), b.metadata()), (Ok(a), Ok(b)) if identity(&a) == identity(&b))
@@ -353,8 +360,12 @@ impl Stamp {
 struct Seen(Vec<(PathBuf, Stamp)>);
 
 impl Seen {
-    fn of(item: &Path) -> io::Result<Self> {
-        fn add(item: &Path, rest: PathBuf, seen: &mut Vec<(PathBuf, Stamp)>) -> io::Result<()> {
+    /// Reads the whole item, which can take long, so a cancel stops it at the next entry.
+    fn of(item: &Path, control: &dyn Control) -> Result<Self, Fail> {
+        fn add(item: &Path, rest: PathBuf, seen: &mut Vec<(PathBuf, Stamp)>, control: &dyn Control) -> Result<(), Fail> {
+            if control.cancelled() {
+                return Err(Fail::Cancelled);
+            }
             let path = below(item, &rest);
             let meta = path.symlink_metadata()?;
             seen.push((rest.clone(), Stamp::of(&meta)));
@@ -362,20 +373,33 @@ impl Seen {
                 let mut names: Vec<_> = fs::read_dir(&path)?.map(|e| e.map(|e| e.file_name())).collect::<Result<_, _>>()?;
                 names.sort();
                 for n in names {
-                    add(item, rest.join(n), seen)?;
+                    add(item, rest.join(n), seen, control)?;
                 }
             }
             Ok(())
         }
         let mut seen = Vec::new();
-        add(item, PathBuf::new(), &mut seen)?;
+        add(item, PathBuf::new(), &mut seen, control)?;
         Ok(Seen(seen))
     }
 
-    /// Whether the item at `item` is this one, with the same entries, each as it was.
-    fn still(&self, item: &Path) -> bool {
-        Seen::of(item).is_ok_and(|now| {
-            now.0.len() == self.0.len() && self.0.iter().zip(&now.0).all(|((a, was), (b, is))| a == b && was.same(is))
+    /// Whether the item at `item` is this one, with the same entries, each as it was. One that
+    /// cannot be read is not; the only failure is a cancel.
+    fn still(&self, item: &Path, control: &dyn Control) -> Result<bool, Fail> {
+        match Seen::of(item, control) {
+            Ok(now) => Ok(now.0.len() == self.0.len() && self.0.iter().zip(&now.0).all(|((a, was), (b, is))| a == b && was.same(is))),
+            Err(Fail::Io(_)) => Ok(false),
+            Err(f) => Err(f),
+        }
+    }
+
+    /// Whether the item itself, last at `from`, is at `path` now. The share may number an item
+    /// anew when the answer to its rename was lost, so with `from` empty one of the same kind,
+    /// size and modification time is it too.
+    fn moved_to(&self, from: &Path, path: &Path) -> bool {
+        let was = self.0[0].1;
+        path.symlink_metadata().is_ok_and(|m| {
+            identity(&m) == (was.dev, was.ino) || (is_gone(from) && Stamp { ino: was.ino, ..Stamp::of(&m) } == was)
         })
     }
 
@@ -676,22 +700,16 @@ impl Runner<'_> {
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists && asks => {}
                 r => return Ok(r.map(|()| None)?),
             }
-            let seen = match place.replace.take() {
-                Some(seen) if seen.still(&place.dst) => seen,
-                _ => {
-                    *place = self.ask_about(src, wanted)?;
-                    continue;
-                }
+            let agreed = match place.replace.take() {
+                Some(seen) if seen.still(&place.dst, &*self.control)? => Some(seen),
+                _ => None,
+            };
+            let Some(seen) = agreed else {
+                *place = self.ask_about(src, wanted)?;
+                continue;
             };
             check_outside(src, &place.dst)?;
-            let at = private_name(place.dst.parent().unwrap_or(Path::new("/")));
-            if let Err(e) = rename_new(&place.dst, &at) {
-                // A share can lose the answer to a rename it made.
-                if at.symlink_metadata().is_ok() {
-                    self.give_name_back(&at, &place.dst, None);
-                }
-                return Err(io::Error::new(e.kind(), format!("the item already there could not be replaced: {e}")).into());
-            }
+            let at = self.move_aside(&seen, &place.dst)?;
             match rename_new(from, &place.dst) {
                 Ok(()) => return Ok(Some(Replaced { at, seen })),
                 Err(e) => {
@@ -702,6 +720,29 @@ impl Runner<'_> {
                     }
                 }
             }
+        }
+    }
+
+    /// Rename the item at `dst`, which is `seen`, to a private name beside it, and return that
+    /// name. A cancel before the rename leaves the item where it is.
+    fn move_aside(&mut self, seen: &Seen, dst: &Path) -> Result<PathBuf, Fail> {
+        loop {
+            if self.control.cancelled() {
+                return Err(Fail::Cancelled);
+            }
+            let at = private_name(dst.parent().unwrap_or(Path::new("/")));
+            let Err(e) = rename_new(dst, &at) else { return Ok(at) };
+            // A share can lose the answer to a rename it made. Anything else at the private
+            // name belongs to another program: leave it, and take a new name.
+            let mut why = format!("the item already there could not be replaced: {e}");
+            if seen.moved_to(dst, &at) {
+                self.give_name_back(&at, dst, None);
+            } else if is_gone(dst) && at.symlink_metadata().is_ok() {
+                why += &format!("; it may now be \u{201c}{}\u{201d}", name_of(&at));
+            } else if e.kind() == io::ErrorKind::AlreadyExists {
+                continue;
+            }
+            return Err(io::Error::new(e.kind(), why).into());
         }
     }
 
@@ -741,7 +782,10 @@ impl Runner<'_> {
     /// An item is at `wanted`, where `src` is to go: ask what to do.
     fn ask_about(&mut self, src: &Path, wanted: &Path) -> Result<Place, Fail> {
         // As it is before the question, so a change made while it waits is noticed.
-        let there = Seen::of(wanted);
+        let there = match Seen::of(wanted, &*self.control) {
+            Err(Fail::Io(e)) => Err(e),
+            r => Ok(r?),
+        };
         let folder = wanted.parent().unwrap_or(Path::new("/"));
         let name = wanted.file_name().unwrap_or_default();
         match self.control.ask(&name.to_string_lossy(), folder) {

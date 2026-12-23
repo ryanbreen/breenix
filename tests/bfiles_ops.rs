@@ -7,10 +7,14 @@
 //! another writer changes; Put Back refused for an item inside a trashed folder; no drops
 //! inside a trashed folder; a move through a link to the folder that holds the item; a folder
 //! saved into after the user agreed to replace it; a replacement that cannot take the name,
-//! which puts the old item back; and Back and Forward after a new visit.
+//! which puts the old item back; a cancel while the folder to be replaced is checked again,
+//! which keeps it; another program's item at the private name chosen for a replaced one, which
+//! stays; and Back and Forward after a new visit.
 
+use std::cell::{Cell, RefCell};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 #[allow(dead_code)]
 #[path = "../userspace/programs/src/bfiles/trash.rs"]
@@ -257,6 +261,128 @@ fn an_item_is_put_back_when_its_replacement_cannot_take_its_name() {
             assert!(out.errors.iter().any(|e| e.contains(&left[0])), "{case}: {out:?}");
         } else {
             assert_eq!((left[0].as_str(), out.errors.len()), ("item", 1), "{case}: {out:?}");
+        }
+    }
+}
+
+/// Agrees to replace, then cancels once `left` more cancellation checks have passed, counting
+/// from when `armed` is set.
+struct CancelAt {
+    armed: Rc<Cell<bool>>,
+    left: Cell<usize>,
+}
+
+impl Control for CancelAt {
+    fn progress(&mut self, _: &Progress) {}
+    fn ask(&mut self, _: &str, _: &Path) -> Answer {
+        Answer::Replace
+    }
+    fn cancelled(&self) -> bool {
+        if !self.armed.get() {
+            return false;
+        }
+        let left = self.left.get();
+        self.left.set(left.saturating_sub(1));
+        left == 0
+    }
+}
+
+#[test]
+fn a_cancel_while_the_old_folder_is_checked_again_keeps_it() {
+    // The user agreed to replace pack, and its replacement is ready but finds the name taken, so
+    // the old pack is read again before it is moved aside. A cancel at any check from there on
+    // keeps both folders whole; there is one for each of the old pack's four entries and one
+    // after them.
+    for (moving, cross) in [(false, false), (true, false), (true, true)] {
+        let mut points = 0;
+        loop {
+            let case = format!("moving {moving}, cross {cross}, cancelled at check {points}");
+            let s = Scratch::new(&format!("cancel-check-{moving}-{cross}-{points}"));
+            let (from, into) = (s.0.join("from"), s.0.join("into"));
+            fs::create_dir_all(from.join("pack")).unwrap();
+            fs::create_dir_all(into.join("pack/sub")).unwrap();
+            fs::write(from.join("pack/new"), b"new").unwrap();
+            fs::write(into.join("pack/old"), b"old").unwrap();
+            fs::write(into.join("pack/sub/doc"), b"doc").unwrap();
+            let armed = Rc::new(Cell::new(false));
+            let arm = armed.clone();
+            ops::before_rename(Some(Box::new(move |_, _| {
+                arm.set(true);
+                Ok(())
+            })));
+            ops::force_cross_device(cross);
+            let sources = vec![from.join("pack")];
+            let op = if moving { Op::Move { sources, into: into.clone() } } else { Op::Copy { sources, into: into.clone() } };
+            let out = ops::run(&op, &mut CancelAt { armed, left: Cell::new(points) });
+            ops::force_cross_device(false);
+            ops::before_rename(None);
+            assert!(out.errors.is_empty(), "{case}: {out:?}");
+            assert_eq!(names(&into), ["pack"], "{case}: {out:?}");
+            if !out.cancelled {
+                assert_eq!(names(&into.join("pack")), ["new"], "{case}: {out:?}");
+                break;
+            }
+            assert_eq!(names(&into.join("pack")), ["old", "sub"], "{case}");
+            assert_eq!(fs::read(into.join("pack/sub/doc")).unwrap(), b"doc", "{case}");
+            assert_eq!(fs::read(from.join("pack/new")).unwrap(), b"new", "{case}");
+            assert!(out.done.is_empty(), "{case}: {out:?}");
+            points += 1;
+        }
+        assert!(points >= 5, "moving {moving}, cross {cross}: only {points} checks before the old folder is moved aside");
+    }
+}
+
+#[test]
+fn an_item_at_the_private_name_for_the_old_one_is_left_alone() {
+    // Moving the old item aside finds another program's item at the private name chosen, or
+    // fails for another reason with one there; or the share makes the rename and loses the
+    // answer, after which it may give the item another inode number. The other program's item
+    // keeps its name, and the old item is replaced or is back.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Aside {
+        Taken,
+        TakenAndFails,
+        AnswerLost,
+        AnswerLostAndRenumbered,
+    }
+    for aside in [Aside::Taken, Aside::TakenAndFails, Aside::AnswerLost, Aside::AnswerLostAndRenumbered] {
+        let lost = matches!(aside, Aside::AnswerLost | Aside::AnswerLostAndRenumbered);
+        let s = Scratch::new(&format!("aside-{aside:?}"));
+        let (from, into) = (s.0.join("from"), s.0.join("into"));
+        fs::create_dir_all(&from).unwrap();
+        fs::create_dir_all(&into).unwrap();
+        fs::write(from.join("item"), b"new").unwrap();
+        fs::write(into.join("item"), b"old").unwrap();
+        let (dst, theirs) = (into.join("item"), Rc::new(RefCell::new(None)));
+        let chosen = theirs.clone();
+        ops::before_rename(Some(Box::new(move |old, new| {
+            if old != dst || chosen.borrow().is_some() {
+                return Ok(());
+            }
+            *chosen.borrow_mut() = Some(new.to_path_buf());
+            match aside {
+                Aside::AnswerLost => fs::rename(old, new)?,
+                Aside::AnswerLostAndRenumbered => {
+                    fs::write(new, fs::read(old)?)?;
+                    fs::File::options().write(true).open(new)?.set_modified(old.metadata()?.modified()?)?;
+                    fs::remove_file(old)?;
+                }
+                _ => fs::write(new, b"theirs")?,
+            }
+            if aside == Aside::Taken { Ok(()) } else { Err(std::io::Error::from_raw_os_error(5)) }
+        })));
+        let out = ops::run(&Op::Move { sources: vec![from.join("item")], into: into.clone() }, &mut Script::answering(Answer::Replace));
+        ops::before_rename(None);
+        let theirs = theirs.borrow().clone().unwrap();
+        let want: &[u8] = if aside == Aside::Taken { b"new" } else { b"old" };
+        assert_eq!(fs::read(into.join("item")).ok().as_deref(), Some(want), "{aside:?}: {out:?}");
+        assert_eq!(from.join("item").exists(), aside != Aside::Taken, "{aside:?}: {out:?}");
+        assert_eq!(out.errors.len(), usize::from(aside != Aside::Taken), "{aside:?}: {out:?}");
+        if lost {
+            assert_eq!(names(&into), ["item"], "{out:?}");
+        } else {
+            assert_eq!(fs::read(&theirs).ok().as_deref(), Some(&b"theirs"[..]), "{aside:?}: {out:?}");
+            assert_eq!(names(&into).len(), 2, "{aside:?}: {out:?}");
         }
     }
 }
