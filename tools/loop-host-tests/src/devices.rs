@@ -359,6 +359,8 @@ fn k40_control_requests_add_find_and_remove_devices() {
     // number as low as this one.
     assert_eq!(loops::add(5), Ok(5));
     assert_eq!(loops::get_free(), Ok(5));
+    assert!(loops::open(5).is_some());
+    assert_eq!(loops::status(5).err(), Some(ENXIO));
 }
 
 #[test]
