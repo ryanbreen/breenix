@@ -192,7 +192,7 @@ impl page::Page for Page {
         if self.focused {
             let s = fb.ui_scale() as i32;
             let device = Rect::new(r.x * s, r.y * s, r.w * s, r.h * s);
-            group::draw_focus_ring(fb, &device, theme.radius * s, s, theme.group.back, theme);
+            group::draw_focus_ring(fb, &device, theme.radius * s, s, theme);
         }
         let at = if self.live.is_some() { self.at } else { (r.x + r.w / 2, r.y + r.h / 2) };
         draw_room(fb, r, at, theme);

@@ -97,7 +97,7 @@ pub fn expect_names_values(tree: &Tree, scripted: bool) -> Result<(), String> {
         ("submit", "Submit", json!(null)),
         ("disabled", "Disabled", json!(null)),
         ("accept", "Accept", json!(scripted)),
-        ("amount", "", json!(if scripted { 50.0 } else { 25.0 })),
+        ("amount", "", json!({"value": if scripted { 50.0 } else { 25.0 }, "min": 0.0, "max": 100.0})),
         ("status", "PASS", json!(null)),
         ("menu/0", "Actions", json!(null)),
         ("menu/0/0", "Choose", json!(7)),

@@ -228,6 +228,38 @@ pub struct DialogLook {
     pub good_text: Color,
 }
 
+/// Check boxes, radio buttons, switches, and sliders. What is on is the accent, and its hover
+/// and pressed fills are the default button's.
+#[derive(Clone, Copy, Debug)]
+pub struct Controls {
+    pub switch_width: i32,
+    pub switch_height: i32,
+    /// A slider's thumb, across.
+    pub thumb: i32,
+    /// A plain button.
+    pub button: Color,
+    pub button_hover: Color,
+    pub button_active: Color,
+    /// The hairline round an empty check box or radio button.
+    pub box_edge: Color,
+    /// A switch that is off, and the empty part of a slider's rail.
+    pub off: Color,
+    pub off_hover: Color,
+    pub off_active: Color,
+    /// A switch's knob and a slider's thumb, and the hairline round the thumb.
+    pub knob: Color,
+    pub knob_hover: Color,
+    pub knob_active: Color,
+    pub knob_edge: Color,
+    /// A disabled button, or an empty check box or radio button, and the hairline round it.
+    pub button_disabled: Color,
+    pub disabled_edge: Color,
+    /// The other parts of a disabled control, whose marks are the knob's colour.
+    pub disabled_on: Color,
+    pub disabled_off: Color,
+    pub disabled_knob: Color,
+}
+
 /// The one spacing scale that widgets and app layouts step by, smallest first.
 #[derive(Clone, Copy, Debug)]
 pub struct Space {
@@ -301,6 +333,7 @@ pub struct Theme {
     pub badge: Badge,
     pub strip: Strip,
     pub dialog: DialogLook,
+    pub controls: Controls,
     pub log: LogColors,
     pub fonts: FontsColors,
     pub launcher: Launcher,
@@ -321,7 +354,7 @@ static CURRENT: Theme = Theme {
     text_active: Color::WHITE,
     border: Color::rgb(88, 94, 113),
     focus_ring: Color::rgb(70, 130, 220),
-    focus_width: 1,
+    focus_width: 2,
     focus_gap: 1,
     panel_bg: Color::rgb(36, 39, 49),
     separator: Color::rgb(56, 60, 74),
@@ -420,6 +453,27 @@ static CURRENT: Theme = Theme {
         danger_text: Color::rgb(255, 142, 134),
         error_text: Color::rgb(255, 128, 120),
         good_text: Color::rgb(80, 220, 100),
+    },
+    controls: Controls {
+        switch_width: 34,
+        switch_height: 20,
+        thumb: 16,
+        button: Color::rgb(61, 66, 82),
+        button_hover: Color::rgb(73, 79, 97),
+        button_active: Color::rgb(88, 94, 115),
+        box_edge: Color::rgb(108, 115, 137),
+        off: Color::rgb(78, 83, 101),
+        off_hover: Color::rgb(90, 96, 115),
+        off_active: Color::rgb(103, 109, 131),
+        knob: Color::rgb(236, 238, 243),
+        knob_hover: Color::rgb(255, 255, 255),
+        knob_active: Color::rgb(210, 214, 224),
+        knob_edge: Color::rgb(28, 31, 40),
+        button_disabled: Color::rgb(47, 51, 64),
+        disabled_edge: Color::rgb(66, 71, 87),
+        disabled_on: Color::rgb(50, 72, 110),
+        disabled_off: Color::rgb(54, 58, 72),
+        disabled_knob: Color::rgb(122, 128, 145),
     },
     log: LOG,
     fonts: FONTS,
@@ -596,6 +650,27 @@ static FIXTURE: Theme = Theme {
         error_text: Color::rgb(255, 64, 255),
         good_text: Color::rgb(64, 255, 64),
     },
+    controls: Controls {
+        switch_width: 40,
+        switch_height: 18,
+        thumb: 12,
+        button: Color::rgb(0, 96, 32),
+        button_hover: Color::rgb(0, 160, 255),
+        button_active: Color::rgb(255, 0, 128),
+        box_edge: Color::rgb(255, 0, 255),
+        off: Color::rgb(128, 128, 0),
+        off_hover: Color::rgb(160, 160, 0),
+        off_active: Color::rgb(192, 192, 0),
+        knob: Color::rgb(0, 255, 0),
+        knob_hover: Color::rgb(128, 255, 128),
+        knob_active: Color::rgb(0, 192, 0),
+        knob_edge: Color::rgb(255, 0, 0),
+        button_disabled: Color::rgb(0, 48, 16),
+        disabled_edge: Color::rgb(80, 0, 128),
+        disabled_on: Color::rgb(96, 48, 0),
+        disabled_off: Color::rgb(64, 64, 0),
+        disabled_knob: Color::rgb(0, 128, 128),
+    },
     log: LOG.tinted(Tint::Vivid),
     fonts: FONTS.tinted(Tint::Vivid),
     launcher: Launcher {
@@ -725,6 +800,27 @@ static ALT: Theme = Theme {
         danger_text: Color::rgb(170, 30, 20),
         error_text: Color::rgb(176, 30, 20),
         good_text: Color::rgb(20, 110, 40),
+    },
+    controls: Controls {
+        switch_width: 40,
+        switch_height: 22,
+        thumb: 18,
+        button: Color::rgb(222, 216, 204),
+        button_hover: Color::rgb(206, 198, 182),
+        button_active: Color::rgb(188, 179, 160),
+        box_edge: Color::rgb(140, 128, 106),
+        off: Color::rgb(186, 176, 156),
+        off_hover: Color::rgb(172, 161, 140),
+        off_active: Color::rgb(156, 145, 123),
+        knob: Color::rgb(255, 253, 248),
+        knob_hover: Color::rgb(255, 255, 255),
+        knob_active: Color::rgb(240, 234, 222),
+        knob_edge: Color::rgb(132, 120, 98),
+        button_disabled: Color::rgb(238, 233, 224),
+        disabled_edge: Color::rgb(208, 200, 184),
+        disabled_on: Color::rgb(226, 186, 156),
+        disabled_off: Color::rgb(220, 213, 199),
+        disabled_knob: Color::rgb(248, 244, 236),
     },
     log: LOG.tinted(Tint::Negative),
     fonts: FONTS.tinted(Tint::Negative),

@@ -25,19 +25,8 @@ use crate::shortcut::Shortcut;
 use crate::text;
 use crate::theme::Theme;
 use crate::tree::{Flag, Node, Role};
-use crate::widget::{self, group, text_field::TextField};
-
-/// What a button does when pressed, which sets how it is drawn and which keys press it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kind {
-    /// Pressed by Return; drawn in the accent.
-    Default,
-    /// Pressed by Escape.
-    Cancel,
-    /// Loses or destroys something; drawn in red, and not Return's.
-    Destructive,
-    Plain,
-}
+pub use crate::widget::button::{draw_button, ButtonState, Kind};
+use crate::widget::{self, button::Button, text_field::TextField, Widget};
 
 /// The answer a dialog gives: the id of the button pressed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,13 +50,9 @@ pub mod replace {
 
 struct Choice {
     id: u32,
-    label: String,
-    kind: Kind,
+    button: Button,
     /// A letter that, with Command (or Control), presses this button.
     key: Shortcut,
-    rect: Rect,
-    hovered: bool,
-    pressed: bool,
 }
 
 struct Field {
@@ -216,11 +201,11 @@ impl Dialog {
     /// plain button.
     pub fn button(mut self, id: u32, label: &str, kind: Kind) -> Self {
         if kind == Kind::Default {
-            for c in self.choices.iter_mut().filter(|c| c.kind == Kind::Default) {
-                c.kind = Kind::Plain;
+            for c in self.choices.iter_mut().filter(|c| c.button.is(Kind::Default)) {
+                c.button.set_kind(Kind::Plain);
             }
         }
-        self.choices.push(Choice { id, label: label.into(), kind, key: Shortcut::NONE, rect: Rect::new(0, 0, 0, 0), hovered: false, pressed: false });
+        self.choices.push(Choice { id, button: Button::new(Rect::new(0, 0, 0, 0), label).kind(kind), key: Shortcut::NONE });
         self
     }
 
@@ -251,7 +236,7 @@ impl Dialog {
             f.field.set_theme(theme);
         }
         self.focus = if self.fields.is_empty() {
-            self.fields.len() + self.choices.iter().position(|c| c.kind == Kind::Default).unwrap_or(0)
+            self.fields.len() + self.choices.iter().position(|c| c.button.is(Kind::Default)).unwrap_or(0)
         } else {
             0
         };
@@ -268,11 +253,7 @@ impl Dialog {
         let gap = sp.m;
         let most = (d.width - 2 * d.pad).min(window.w - 2 * (d.pad + sp.xl)).max(0);
         // The buttons share the widest one's width while the row fits the widest panel.
-        let mut widths: Vec<i32> = self
-            .choices
-            .iter()
-            .map(|c| (text::text_width_at(c.label.as_bytes(), m.body, &theme) + 2 * d.button_pad).max(d.button_min))
-            .collect();
+        let mut widths: Vec<i32> = self.choices.iter().map(|c| c.button.preferred_width(&theme)).collect();
         let row = |widths: &[i32]| widths.iter().sum::<i32>() + gap * (widths.len() as i32 - 1).max(0);
         let widest = widths.iter().copied().max().unwrap_or(0);
         let even = alloc::vec![widest; widths.len()];
@@ -330,7 +311,7 @@ impl Dialog {
         y += sp.xl + sp.s;
         let mut x = x0 + content - buttons;
         for (c, w) in self.choices.iter_mut().zip(&widths) {
-            c.rect = Rect::new(x, y, *w, d.button_height);
+            c.button.rect = Rect::new(x, y, *w, d.button_height);
             x += w + gap;
         }
         if !self.choices.is_empty() {
@@ -346,7 +327,7 @@ impl Dialog {
             f.field.rect.y += top;
         }
         for c in &mut self.choices {
-            c.rect.y += top;
+            c.button.rect.y += top;
         }
         self.redraw = true;
     }
@@ -387,7 +368,7 @@ impl Dialog {
 
     /// Where button `id` is, for a pointer.
     pub fn button_rect(&self, id: u32) -> Option<Rect> {
-        self.choices.iter().find(|c| c.id == id).map(|c| c.rect)
+        self.choices.iter().find(|c| c.id == id).map(|c| c.button.rect)
     }
 
     /// Whether the last event changed what the dialog shows.
@@ -404,10 +385,14 @@ impl Dialog {
         for (i, f) in self.fields.iter_mut().enumerate() {
             f.field.set_focused(i == focus);
         }
+        let (first, ring) = (self.fields.len(), self.ring);
+        for (i, c) in self.choices.iter_mut().enumerate() {
+            c.button.set_focused(ring && first + i == focus);
+        }
     }
 
     fn id_of(&self, kind: Kind) -> Option<u32> {
-        self.choices.iter().find(|c| c.kind == kind).map(|c| c.id)
+        self.choices.iter().find(|c| c.button.is(kind)).map(|c| c.id)
     }
 
     /// Handle a key; the app sends its keys here while the dialog is open.
@@ -420,8 +405,8 @@ impl Dialog {
                 let n = self.stops();
                 if n > 0 {
                     self.focus = if input.shift { (self.focus + n - 1) % n } else { (self.focus + 1) % n };
-                    self.apply_focus();
                     self.ring = true;
+                    self.apply_focus();
                     self.redraw = true;
                 }
                 return DialogEvent::None;
@@ -458,19 +443,13 @@ impl Dialog {
         let mut answer = DialogEvent::None;
         let fields = self.fields.len();
         for (i, c) in self.choices.iter_mut().enumerate() {
-            let before = (c.hovered, c.pressed);
-            c.hovered = c.rect.contains(input.mouse_x, input.mouse_y);
-            if c.hovered && input.mouse_pressed {
-                c.pressed = true;
+            if c.button.clicked(input) {
+                answer = DialogEvent::Chose(c.id);
+            }
+            if input.mouse_pressed && c.button.rect.contains(input.mouse_x, input.mouse_y) {
                 self.focus = fields + i;
             }
-            if input.mouse_released {
-                if c.pressed && c.hovered {
-                    answer = DialogEvent::Chose(c.id);
-                }
-                c.pressed = false;
-            }
-            self.redraw |= before != (c.hovered, c.pressed);
+            self.redraw |= c.button.last_update_redraw();
         }
         if input.mouse_pressed {
             if let Some(i) = self.fields.iter().position(|f| f.field.rect.contains(input.mouse_x, input.mouse_y)) {
@@ -501,10 +480,8 @@ impl Dialog {
         for (line, y) in &self.error_lines {
             text::draw_text_at(fb, line.as_bytes(), self.panel.x + d.pad, *y, m.small, d.error_text, theme);
         }
-        let focused = self.focused_button().filter(|_| self.ring);
         for c in &self.choices {
-            let state = ButtonState { hovered: c.hovered, pressed: c.pressed, focused: focused == Some(c.id), enabled: true };
-            draw_button(fb, c.rect, &c.label, c.kind, state, theme);
+            c.button.draw(fb, theme);
         }
     }
 
@@ -516,31 +493,19 @@ impl Dialog {
         message.value = self.error.clone().map_or(serde_json::Value::Null, Into::into);
         out.push(message);
         for (i, f) in self.fields.iter().enumerate() {
-            let mut n = super::Widget::tree_node(&f.field, &format!("{key}.field{i}"), Some(key), clip);
+            let mut n = Widget::tree_node(&f.field, &format!("{key}.field{i}"), Some(key), clip);
             n.name = f.label.clone();
             out.push(n);
         }
         let focused = self.focused_button();
         for c in &self.choices {
-            let mut n = widget::node(&format!("{key}.button{}", c.id), Some(key), Role::Button, &c.label, c.rect, clip);
+            let mut n = c.button.tree_node(&format!("{key}.button{}", c.id), Some(key), clip);
+            // The focus is reported before Tab has made it show.
             widget::flag(&mut n, Flag::Focused, focused == Some(c.id));
-            widget::flag(&mut n, Flag::Pressed, c.pressed);
-            widget::flag(&mut n, Flag::Hovered, c.hovered);
-            widget::flag(&mut n, Flag::Selected, c.kind == Kind::Default);
             out.push(n);
         }
         out
     }
-}
-
-/// How a button is drawn now.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct ButtonState {
-    pub hovered: bool,
-    pub pressed: bool,
-    /// Draw the look's focus ring round it.
-    pub focused: bool,
-    pub enabled: bool,
 }
 
 /// Dim `window`, which a dialog over it keeps from taking input. An app that draws its own
@@ -571,38 +536,4 @@ pub fn draw_panel(fb: &mut FrameBuf, p: Rect, theme: &Theme) {
     };
     shape(fb, p.x, p.y, p.w, p.h, radius, theme.border);
     shape(fb, p.x + line, p.y + line, p.w - 2 * line, p.h - 2 * line, (radius - line).max(0), theme.group.back);
-}
-
-/// A dialog button labelled `label` at `r`: the default in the accent, a destructive one in
-/// red, and the others framed like the look's buttons. A disabled one is drawn plain, its
-/// label quiet.
-pub fn draw_button(fb: &mut FrameBuf, r: Rect, label: &str, kind: Kind, state: ButtonState, theme: &Theme) {
-    let d = theme.dialog;
-    let radius = theme.radius.max(0);
-    if state.focused && radius > 0 {
-        let s = fb.ui_scale() as i32;
-        let device = Rect::new(r.x * s, r.y * s, r.w * s, r.h * s);
-        group::draw_focus_ring(fb, &device, radius * s, s, theme.group.back, theme);
-    }
-    let kind = if state.enabled { kind } else { Kind::Plain };
-    let (pressed, hovered) = (state.pressed && state.enabled, state.hovered && state.enabled);
-    let (fill, ink) = match kind {
-        Kind::Default => (if pressed { d.default_active } else if hovered { d.default_hover } else { theme.accent }, theme.text_active),
-        Kind::Destructive => (if pressed { d.danger_active } else if hovered { d.danger_hover } else { d.danger }, d.danger_text),
-        Kind::Cancel | Kind::Plain => (
-            if pressed { theme.widget_bg_active } else if hovered { theme.widget_bg_hover } else { theme.widget_bg },
-            if state.enabled { theme.text_primary } else { theme.text_secondary },
-        ),
-    };
-    if matches!(kind, Kind::Cancel | Kind::Plain) {
-        widget::draw_frame(fb, &r, theme, fill, false);
-    } else if radius > 0 {
-        shapes::rounded_rect(fb, r.x, r.y, r.w, r.h, radius, fill);
-    } else {
-        shapes::fill_rect(fb, r.x, r.y, r.w, r.h, fill);
-    }
-    text::draw_label(fb, label.as_bytes(), &r, theme.text.body, ink, theme);
-    if state.focused && radius <= 0 {
-        widget::draw_focus_ring(fb, &r, theme);
-    }
 }

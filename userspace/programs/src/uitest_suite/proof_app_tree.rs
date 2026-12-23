@@ -43,7 +43,7 @@ pub fn form(tree: &Tree, stage: usize, scale: u32) -> Result<(), String> {
         (
             "amount",
             [220, 90, 240, 24],
-            json!(if stage >= 3 { 50.0 } else { 25.0 }),
+            json!({"value": if stage >= 3 { 50.0 } else { 25.0 }, "min": 0.0, "max": 100.0}),
         ),
         ("submit", [280, 42, 100, 28], Value::Null),
     ] {
