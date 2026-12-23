@@ -238,8 +238,11 @@ pub fn setup_cow_pages_with_vmas(
         let skipped = |addr: u64| skip.iter().any(|&(start, end)| start <= addr && addr < end);
         child_page_table
             .swapped
-            .copy_from(&parent_page_table.swapped, skipped, crate::memory::swap::hold)
-            .map_err(|_| "Failed to share a swapped page")?;
+            .copy_from(&parent_page_table.swapped, skipped, crate::memory::swap::share)
+            .map_err(|error| match error {
+                crate::memory::swap::NotShared::Leaving => crate::memory::swap::FORK_REFUSED,
+                crate::memory::swap::NotShared::NoMemory => "Failed to share a swapped page",
+            })?;
     }
     Ok(pages_shared)
 }

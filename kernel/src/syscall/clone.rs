@@ -8,7 +8,6 @@
 //! existing single-threaded process architecture while supporting std::thread.
 
 use super::SyscallResult;
-use crate::memory::swap::Stay;
 use crate::process::process::Process;
 use crate::task::thread::{CpuContext, Thread, ThreadPrivilege};
 
@@ -78,9 +77,7 @@ impl ForkClone {
     /// need a shared address space (CLONE_SIGHAND, CLONE_THREAD), an exit
     /// signal other than SIGCHLD, and flags Breenix does not implement are
     /// refused with EINVAL rather than ignored.
-    ///
-    /// The caller keeps the `Stay` until the fork is done.
-    pub fn from_args(flags: u64, stack: u64, parent_tid: u64, arg4: u64, arg5: u64) -> Result<(Self, Option<Stay>), u64> {
+    pub fn from_args(flags: u64, stack: u64, parent_tid: u64, arg4: u64, arg5: u64) -> Result<Self, u64> {
         const SUPPORTED: u64 = CSIGNAL
             | CLONE_VM
             | CLONE_VFORK
@@ -109,15 +106,7 @@ impl ForkClone {
             return Err(super::errno::EPERM as u64);
         }
         let given = |flag: u64, addr: u64| (flags & flag != 0 && addr != 0).then_some(addr);
-        // The fork stores the child's ID where it may not wait for swap
-        // (`ProcessManager::store_child_set_tid`), so the page comes back first,
-        // and stays.
-        let mut stay = None;
-        if let Some(addr) = given(CLONE_CHILD_SETTID, child_tid).filter(|_| crate::memory::swap::on()) {
-            stay = Stay::current();
-            crate::memory::swap::bring_back(addr).map_err(|error| error.errno())?;
-        }
-        Ok((Self {
+        Ok(Self {
             share_files: flags & CLONE_FILES != 0,
             share_fs: flags & CLONE_FS != 0,
             share_undo: flags & CLONE_SYSVSEM != 0,
@@ -126,7 +115,7 @@ impl ForkClone {
             parent_tid: given(CLONE_PARENT_SETTID, parent_tid),
             child_set_tid: given(CLONE_CHILD_SETTID, child_tid),
             child_clear_tid: given(CLONE_CHILD_CLEARTID, child_tid),
-        }, stay))
+        })
     }
 
     /// Give the child's starting registers, copied from the parent's, the

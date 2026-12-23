@@ -3691,7 +3691,6 @@ impl ProcessManager {
             .as_mut()
             .try_store_user_u32(addr, tid as u32, child_pid.as_u64())
             .map(|_| ())
-            .map_err(|_| "fork allocation failed")
     }
 
     /// Publish a fork child's address space in its row, just before the row

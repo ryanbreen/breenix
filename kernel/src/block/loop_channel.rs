@@ -28,7 +28,8 @@ pub trait Backing: Send {
 #[derive(Clone, Copy)]
 enum Request {
     Read { offset: u64, data: *mut u8, len: usize },
-    Write { offset: u64, data: *const u8, len: usize },
+    /// `patient`: made again while it finds no memory (`patiently`).
+    Write { offset: u64, data: *const u8, len: usize, patient: bool },
     Sync,
     Size,
     Private,
@@ -92,8 +93,10 @@ impl Channel {
         self.call(Request::Read { offset, data: buf.as_mut_ptr(), len: buf.len() }).map(|_| ())
     }
 
-    pub fn write(&self, offset: u64, data: &[u8]) -> Result<(), BlockError> {
-        self.call(Request::Write { offset, data: data.as_ptr(), len: data.len() }).map(|_| ())
+    /// Without `patient`, a write that finds no memory is answered with that at
+    /// once, for a caller that makes it again itself.
+    pub fn write(&self, offset: u64, data: &[u8], patient: bool) -> Result<(), BlockError> {
+        self.call(Request::Write { offset, data: data.as_ptr(), len: data.len(), patient }).map(|_| ())
     }
 
     pub fn sync(&self) -> Result<(), BlockError> {
@@ -179,10 +182,10 @@ impl Channel {
                     let buf = unsafe { core::slice::from_raw_parts_mut(data, len) };
                     patiently(|| file.read(offset, buf)).map(|()| 0)
                 }
-                Request::Write { offset, data, len } => {
+                Request::Write { offset, data, len, patient } => {
                     // SAFETY: the caller lent `len` bytes and waits for the reply.
                     let data = unsafe { core::slice::from_raw_parts(data, len) };
-                    writes.write(&file, offset, data).map(|()| 0)
+                    writes.write(&file, offset, data, patient).map(|()| 0)
                 }
                 Request::Sync => writes.sync(&file).map(|()| 0),
                 Request::Size => patiently(|| file.size()),
@@ -217,16 +220,23 @@ impl Unsynced {
         self.bytes != 0 || self.failed.is_some()
     }
 
-    fn write(&mut self, file: &impl Backing, offset: u64, data: &[u8]) -> Result<(), BlockError> {
-        let result = patiently(|| file.write(offset, data));
+    fn write(&mut self, file: &impl Backing, offset: u64, data: &[u8], patient: bool) -> Result<(), BlockError> {
+        let call = |once: &dyn Fn() -> Result<(), BlockError>| if patient { patiently(once) } else { once() };
+        let mut result = call(&|| file.write(offset, data));
         self.bytes += data.len() as u64;
-        if let Err(error) = result {
-            self.failed = Some(error);
-        } else if self.bytes >= MOST_UNSYNCED {
+        let full = result.is_ok() && self.bytes >= MOST_UNSYNCED;
+        if full {
+            result = call(&|| file.sync());
+        }
+        // A caller that is not patient makes the write again, and with it a sync
+        // that found no memory, so no data is missing.
+        let again = !patient && result == Err(BlockError::OutOfMemory);
+        if full && !again {
             self.bytes = 0;
-            if let Err(error) = patiently(|| file.sync()) {
+        }
+        if let Err(error) = result {
+            if !again {
                 self.failed = Some(error);
-                return Err(error);
             }
         }
         result

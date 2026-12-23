@@ -5,7 +5,7 @@
 //! (`KernelFaultEnv::reclaim`), which then waits for a pass to end.
 
 use super::paging::{Batch, BATCH};
-use super::{last_process, next_space, shadow, AREAS};
+use super::{last_process, next_space, AREAS};
 use crate::memory::layout::USER_STACK_REGION_END;
 use crate::memory::zone::ZONES;
 use crate::sync::Progress;
@@ -31,6 +31,11 @@ const RETRY_NS: u64 = 200_000_000;
 /// The pages a pass looks at before it takes recently used ones too. Memory can
 /// be full of them, and a fault may be waiting for the pass.
 const SPARED: usize = 16 * 1024;
+
+/// The pages, and processes, a pass looks at before it ends with what it found.
+/// Memory can also be full of pages that may not go. The next pass goes on from
+/// where this one was.
+const MOST_LOOKS: usize = 1 << 20;
 
 /// Start `swapd`, at the first swapon(2). The caller is the only one
 /// (`Changing`). A failed start is tried again by the next swapon.
@@ -61,7 +66,7 @@ pub(crate) fn ask(frames: usize, zones: usize) -> Option<(&'static Progress, u64
 }
 
 fn swapd() {
-    let mut hand = Hand { pid: 0, address: 0, last: 0 };
+    let mut hand = Hand { pid: 0, address: 0, last: 0, round: 1 };
     let mut batch = Batch::new();
     loop {
         let asked = || WANTED.load(Ordering::SeqCst) != 0;
@@ -92,28 +97,35 @@ struct Hand {
     /// The last process of this round. One made since has its turn in the next,
     /// so a round ends however fast processes are made.
     last: u64,
+    round: u64,
 }
 
 impl Hand {
-    /// Write pages out until `want` frames are free, there is no slot, or it
-    /// has been round the processes twice: the first look may only clear the
-    /// record of a page's use.
+    /// Write pages out until `want` frames are free, there is no slot, it has
+    /// looked at `MOST_LOOKS`, or it has been round the processes twice: the
+    /// first look may only clear the record of a page's use.
     fn pass(&mut self, want: usize, batch: &mut Batch) {
         let mut freed = batch.write();
         let mut turns = 0;
         batch.looked = 0;
-        while turns < 3 && !batch.waiting() {
+        while turns < 3 && !batch.waiting() && batch.looked < MOST_LOOKS {
             let Some((pid, space)) = next_space(self.pid, self.last) else {
                 turns += 1;
-                *self = Self { pid: 0, address: 0, last: last_process() };
+                *self = Self { pid: 0, address: 0, last: last_process(), round: self.round + 1 };
                 continue;
             };
-            if pid != self.pid {
+            batch.looked += 1;
+            if pid != self.pid || self.address == 0 {
                 (self.pid, self.address) = (pid, 0);
+                // Another thread's row may have had its turn for the process.
+                if core::mem::replace(&mut space.tables().swap_round, self.round) == self.round {
+                    self.pid += 1;
+                    continue;
+                }
             }
             while self.address < USER_STACK_REGION_END {
                 // Kept for when no memory is left to record a page with.
-                batch.spare = batch.spare.take().or_else(shadow::chunk);
+                batch.spare.fill();
                 // A process that is changing its mappings is left for later.
                 let Some(mapping) = space.try_write() else { break };
                 let mut tables = space.tables();
@@ -122,7 +134,7 @@ impl Hand {
                 drop(tables);
                 drop(mapping);
                 freed += batch.write();
-                if freed >= want || batch.refused || batch.waiting() {
+                if freed >= want || batch.refused || batch.waiting() || batch.looked >= MOST_LOOKS {
                     return;
                 }
             }

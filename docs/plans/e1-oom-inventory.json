@@ -165,10 +165,11 @@
    "rollback": "before the page is unmapped or the child is published",
    "functions": [
     "Shadow::copy_from",
-    "Shadow::insert"
+    "Shadow::insert",
+    "Table::insert"
    ],
    "status": "converted",
-   "reason": "Each insert follows a try_reserve, and a chunk is made with try_new_zeroed."
+   "reason": "A table is made with try_new_zeroed, and the inserts store into one."
   },
   {
    "file": "kernel/src/memory/swap/slots.rs",
@@ -4774,7 +4775,7 @@
     "OwnedTableFrames::record",
     "OwnedTableFrames::reserve",
     "PrepareTables::install",
-    "ProcessPageTable::map_page",
+    "ProcessPageTable::map_page_as",
     "ProcessPageTable::new",
     "ProcessPageTable::prepare_user_range",
     "ProcessPageTable::read_user_bytes",

@@ -416,7 +416,7 @@ fn k40_a_part_of_a_file_is_mounted_through_one_device() {
 /// since it can be opened later.
 #[test]
 fn k41_no_other_device_has_the_bytes_of_a_swap_area() {
-    let file = FileId { mount: 0x57, device: 1, inode: 9 };
+    let file = FileId { mount: 0x67, device: 1, inode: 9 };
     let shared = image(16 * 512);
     let window = |offset, sectors: u64| Settings { offset, size_limit: sectors * 512, ..Settings::NEW };
     let attach = |number, settings| loops::attach(number, File(shared.clone()), file, settings);
@@ -446,7 +446,7 @@ fn k41_no_other_device_has_the_bytes_of_a_swap_area() {
 /// A device grows when its file does, which must not reach a swap area's bytes.
 #[test]
 fn k41_a_device_does_not_grow_into_a_swap_area() {
-    let file = FileId { mount: 0x58, device: 1, inode: 9 };
+    let file = FileId { mount: 0x68, device: 1, inode: 9 };
     let shared = image(4 * 512);
     let nodes = [53, 54].map(opened);
     let attach = |number, settings| loops::attach(number, File(shared.clone()), file, settings);
@@ -463,11 +463,32 @@ fn k41_a_device_does_not_grow_into_a_swap_area() {
     let _: [(); 2] = [53, 54].map(|number| loops::detach(number).unwrap());
 }
 
+/// `swapd` keeps a page that the file had no memory for and tries again itself.
+/// Others wait for its writes, so they do not wait here.
+#[test]
+fn k41_a_swap_write_without_memory_is_answered_at_once() {
+    let (_node, shared) = (opened(56), image(8 * 512));
+    loops::attach(56, File(shared.clone()), FileId { mount: 0x6a, ..FILE }, Settings::NEW).unwrap();
+    let swap = Claim::swap(loops::extent(56)).unwrap();
+    let device = loops::attached(56).unwrap();
+    shared.no_memory.store(1, Ordering::SeqCst);
+    assert_eq!(device.write_blocks(0, 1, &[7; 512]), Err(BlockError::OutOfMemory));
+    assert_eq!(device.write_blocks(0, 1, &[7; 512]), Ok(()));
+    assert_eq!(device.flush(), Ok(()), "a write made again is not a lost one");
+    // A page being read back has no other way.
+    shared.no_memory.store(1, Ordering::SeqCst);
+    let mut bytes = [0; 512];
+    assert_eq!(device.read_blocks(0, 1, &mut bytes), Ok(()));
+    assert_eq!(bytes, [7; 512]);
+    drop((device, swap));
+    loops::detach(56).unwrap();
+}
+
 /// Whoever can read the file can read each page that goes to swap in it.
 #[test]
 fn k41_a_file_open_to_others_is_not_for_swap() {
     let (_node, shared) = (opened(55), image(4 * 512));
-    loops::attach(55, File(shared.clone()), FileId { mount: 0x59, ..FILE }, Settings::NEW).unwrap();
+    loops::attach(55, File(shared.clone()), FileId { mount: 0x69, ..FILE }, Settings::NEW).unwrap();
     shared.open_to_others.store(true, Ordering::SeqCst);
     assert_eq!(loops::sole_swap(55), Err(EACCES));
     shared.open_to_others.store(false, Ordering::SeqCst);

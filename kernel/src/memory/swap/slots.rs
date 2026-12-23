@@ -9,6 +9,8 @@
 //! A slot names the frame its page is in until the write has reached the
 //! device. A page wanted back before then, or after a failed write, is copied
 //! from that frame, so the device is read only for a slot that was written.
+//! swapoff(2) gives a slot a frame again (`refill`), for the other processes
+//! that have the page.
 
 use alloc::vec::Vec;
 
@@ -95,8 +97,20 @@ impl Slots {
         frame
     }
 
+    /// The page is in `frame` again, which is the slot's until its last
+    /// reference goes.
+    pub fn refill(&mut self, slot: u32, frame: u64) {
+        assert!(self.frame(slot).is_none() && frame != 0 && frame < FRAMES);
+        self.words[slot as usize] |= frame << REFS_BITS;
+        self.framed += 1;
+    }
+
+    pub fn references(&self, slot: u32) -> u64 {
+        self.words[slot as usize] & REFS
+    }
+
     /// Give up a reference. The last one frees the slot, and returns the frame
-    /// its page is in when the write failed.
+    /// its page is in when the write failed or `refill` gave it one.
     #[must_use = "the frame is the caller's to free"]
     pub fn release(&mut self, slot: u32) -> Option<u64> {
         let frame = self.frame(slot);

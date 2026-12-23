@@ -22,9 +22,11 @@ A slot is in use while a process's page, a write, or a read refers to it, and it
 is not given out again until the last of them goes. A new page goes to the open
 area of the highest priority, and areas of one priority take turns.
 
-**Where a page is** (`shadow.rs`). Each page table has a small side table from
-page to slot, under the page-table lock. The hardware entry of a swapped page is
-an ordinary absent entry, so no walker of either architecture needs a new rule.
+**Where a page is** (`shadow.rs`). Each page table has a side table from page to
+slot, under the page-table lock, with four levels of 512 places. The time a page
+takes to come or go does not depend on how many others there are or how far apart
+they lie. The hardware entry of a swapped page is an ordinary absent entry, so no
+walker of either architecture needs a new rule.
 Fork, `munmap`, `MADV_DONTNEED`, exec, and exit handle the side table where they
 handle the mappings.
 
@@ -41,8 +43,8 @@ locks, reads the page into a new frame, and maps it if the entry is still the
 same. A read error is SIGBUS, and maps no page, unless another fault has brought
 the page back. The fault counts as a major fault. A kernel copy that may not
 sleep gets EFAULT, as it does for an absent page of a file; `futex(2)` brings the
-page back and tries again, with the deadline it had. `clone(2)` with
-`CLONE_CHILD_SETTID` keeps the caller's pages in memory until it has stored the ID.
+page back and tries again, with the deadline it had. So does `clone(2)` with
+`CLONE_CHILD_SETTID` when the page for the ID is in swap.
 
 **When.** The `swapd` kernel thread starts at the first `swapon`. The page daemon
 asks it for frames of the zones that are short when clean file pages were not
@@ -50,14 +52,18 @@ enough, and a fault that finds no frame waits for one of its passes, at most fou
 times. It goes round the address spaces in turn; a process made during a round
 has its turn in the next. On x86-64 a page used since the last pass gets another
 turn, unless the pass has already looked at 16384 pages. ARM64 entries carry no
-such record here, so there the order alone decides.
+such record here, so there the order alone decides. A pass ends after 1048576
+pages and processes, and the next goes on from there.
 `MADV_PAGEOUT` writes the caller's own range out at once, and maps the pages
-again that the device had no memory for.
+again that the device had no memory for. A kill ends it between batches.
 
 **Off.** `swapoff` closes the area to new pages, brings each address space's
-pages back, and removes the area when no slot is in use. If memory runs out, a
-read fails, a signal arrives, or ten seconds pass without progress, it fails and
-the area is on as before.
+pages back, and removes the area when no slot is in use. A page that several
+processes have is read once, into one frame that they share copy-on-write, so
+`swapoff` needs no more frames than the area has pages. While it runs, a fork
+first brings back the caller's pages in that area, so processes that fork cannot
+keep it on. If memory runs out, a read fails, a signal arrives, or ten seconds
+pass without progress, it fails and the area is on as before.
 
 **Cost with no swap on.** One test in the fault path, and one in fork.
 
@@ -110,4 +116,5 @@ the area is on as before.
   can. Freed pages are not discarded one by one.
 - A swap file is refused with EINVAL. Use a partition or a loop device. While the
   filesystem that holds a loop device's file is frozen, pages in that area cannot
-  be written or read, and their processes wait for the thaw.
+  be written or read, and their processes wait for the thaw. `swapd` waits too if
+  it was writing one, and with it each fault that waits for a pass.

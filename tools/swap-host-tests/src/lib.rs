@@ -18,7 +18,8 @@ mod slots;
 
 use areas::{Areas, Entry, Usage, MOST_AREAS};
 use header::{last_page, request, Request, PAGE};
-use shadow::Shadow;
+use shadow::{NoMemory, Shadow, Spare};
+use std::collections::BTreeMap;
 use slots::Slots;
 
 fn page(version: u32, last: u32, bad: u32, signature: &[u8; 10]) -> [u8; PAGE] {
@@ -123,6 +124,21 @@ fn references_and_frames_stop_at_what_a_word_holds() {
     assert_eq!(slots.release(slot), Some((1 << 40) - 1));
 }
 
+/// swapoff(2) reads a page that several processes have once, and lends them the
+/// one frame, or it could need as many frames as there are processes.
+#[test]
+fn a_slot_read_back_keeps_its_frame_for_the_others() {
+    let mut slots = Slots::new(1).unwrap();
+    let slot = slots.take(9).unwrap();
+    slots.written(slot);
+    assert_eq!((slots.frame(slot), slots.references(slot)), (None, 2));
+    slots.refill(slot, 12);
+    assert_eq!((slots.frame(slot), slots.framed()), (Some(12), 1));
+    assert_eq!(slots.release(slot), None, "one is left");
+    assert_eq!(slots.release(slot), Some(12), "the slot gives its frame up at the end");
+    assert_eq!((slots.used(), slots.framed()), (0, 0));
+}
+
 fn add(areas: &mut Areas<&'static str>, name: &'static str, last: u32, priority: Option<i32>) -> usize {
     areas.add(name, Slots::new(last).unwrap(), priority).ok().unwrap()
 }
@@ -162,10 +178,11 @@ fn a_failed_swapoff_does_not_reopen_an_area_that_lost_a_write() {
     areas.set_draining(index, false);
     assert!(areas.take(1).is_some());
     areas.set_draining(index, true);
+    assert_eq!(areas.draining(), Some(index));
     areas.set_failed(index);
     areas.set_draining(index, false);
     assert!(areas.get(index).unwrap().closed());
-    assert_eq!((areas.take(2), areas.room()), (None, 0));
+    assert_eq!((areas.take(2), areas.room(), areas.draining()), (None, 0, None));
 }
 
 #[test]
@@ -192,7 +209,42 @@ fn entries(areas: &mut Areas<&'static str>, count: u64) -> Vec<Entry> {
     (1..=count).map(|frame| areas.take(frame).unwrap()).collect()
 }
 
+/// swapoff(2) puts a page it has read back in a frame, for the other processes
+/// that have it. The last of them gives that frame up.
+#[test]
+fn a_page_several_processes_have_goes_through_one_frame() {
+    let mut areas = Areas::new();
+    let index = add(&mut areas, "disk", 4, None);
+    let entry = areas.take(7).unwrap();
+    assert!(areas.hold(entry), "a fork's child");
+    assert_eq!(areas.written(entry), 7);
+    assert_eq!(areas.release(entry), None, "the write's reference");
+    assert_eq!((areas.frame(entry), areas.references(entry)), (None, 2));
+
+    areas.set_draining(index, true);
+    assert_eq!(areas.draining(), Some(index));
+    areas.refill(entry, 9);
+    assert_eq!((areas.frame(entry), areas.totals()), (Some(9), [4, 1, 1]));
+    assert_eq!(areas.release(entry), None);
+    assert_eq!(areas.release(entry), Some(9));
+    assert_eq!(areas.totals(), [4, 0, 0]);
+}
+
 const MIB: u64 = 1 << 20;
+
+/// Memory set aside carries a page into a new part of the table.
+#[test]
+fn spare_memory_is_used_and_filled_again() {
+    let mut areas = Areas::new();
+    add(&mut areas, "disk", 2, None);
+    let entries = entries(&mut areas, 2);
+    let (mut shadow, mut spare) = (Shadow::new(), Spare::default());
+    for (index, &entry) in entries.iter().enumerate() {
+        spare.fill();
+        shadow.insert((index as u64) << 40, entry, &mut spare).unwrap();
+        assert_eq!(shadow.get((index as u64) << 40), Some(entry));
+    }
+}
 
 #[test]
 fn a_shadow_finds_its_pages_in_order_and_ends_empty() {
@@ -204,13 +256,15 @@ fn a_shadow_finds_its_pages_in_order_and_ends_empty() {
     let mut shadow = Shadow::new();
     assert!(shadow.is_empty() && shadow.get(0).is_none() && shadow.next(0, u64::MAX).is_none());
     for (&place, &entry) in places.iter().zip(&entries) {
-        shadow.insert(place, entry, &mut None).unwrap();
+        shadow.insert(place, entry, &mut Spare::default()).unwrap();
     }
     assert_eq!(shadow.pages(), 5);
     for (&place, &entry) in places.iter().zip(&entries) {
         assert_eq!(shadow.get(place + 0xfff), Some(entry), "any byte of the page");
         assert_eq!(shadow.get(place + 0x1000).is_some(), places.contains(&(place + 0x1000)));
     }
+    assert_eq!(shadow.get(1 << 48), None);
+    assert_eq!(shadow.next(1 << 48, u64::MAX), None);
     let mut seen = Vec::new();
     let mut from = 0;
     while let Some((address, entry)) = shadow.next(from, u64::MAX) {
@@ -235,12 +289,12 @@ fn a_shadow_finds_its_pages_in_order_and_ends_empty() {
     gone.clear();
     let mut steps = u32::MAX;
     while !shadow.is_empty() {
-        shadow.clear_last(&mut steps, |entry| {
+        shadow.clear_some(&mut steps, |entry| {
             gone.push(entry);
             false
         });
     }
-    assert_eq!(gone, [entries[0], entries[4]]);
+    assert_eq!(gone, [entries[4], entries[0]]);
 }
 
 /// A process that exits after failed writes gives a frame back with each entry.
@@ -251,14 +305,14 @@ fn a_teardown_step_stops_at_its_budget_of_frames() {
     add(&mut areas, "disk", 600, None);
     let mut shadow = Shadow::new();
     for (index, entry) in entries(&mut areas, 600).into_iter().enumerate() {
-        shadow.insert(index as u64 * 4096, entry, &mut None).unwrap();
+        shadow.insert(index as u64 * 4096, entry, &mut Spare::default()).unwrap();
     }
     let mut freed = 0;
     let mut steps = 0;
     while !shadow.is_empty() {
         let (mut budget, before) = (64, freed);
         while budget != 0 && !shadow.is_empty() {
-            shadow.clear_last(&mut budget, |_| {
+            shadow.clear_some(&mut budget, |_| {
                 freed += 1;
                 true
             });
@@ -268,6 +322,77 @@ fn a_teardown_step_stops_at_its_budget_of_frames() {
     }
     assert_eq!((freed, shadow.pages()), (600, 0));
     assert!(steps <= 11, "{steps} steps");
+}
+
+/// Pages far apart have a table each, which a teardown step pays for too.
+#[test]
+fn a_teardown_step_stops_at_its_budget_of_tables() {
+    let mut areas = Areas::new();
+    add(&mut areas, "disk", 100, None);
+    let mut shadow = Shadow::new();
+    for (index, entry) in entries(&mut areas, 100).into_iter().enumerate() {
+        shadow.insert((index as u64) << 30, entry, &mut Spare::default()).unwrap();
+    }
+    let mut budget = 40;
+    shadow.clear_some(&mut budget, |_| false);
+    assert_eq!((budget, shadow.pages()), (0, 61));
+}
+
+/// The table has the pages a map of them would, whatever the order they come
+/// and go in and however far apart they are.
+#[test]
+fn a_shadow_agrees_with_a_map() {
+    let mut areas = Areas::new();
+    add(&mut areas, "disk", 4096, None);
+    let mut free = entries(&mut areas, 4096);
+    let (mut shadow, mut map) = (Shadow::new(), BTreeMap::new());
+    // xorshift64: the same steps each time.
+    let mut state = 0x9e37_79b9_7f4a_7c15u64;
+    let mut random = |below: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state % below
+    };
+    for step in 0..20_000 {
+        // Near pages, and ones that differ at each level of the table.
+        let far = [21, 30, 39][random(3) as usize];
+        let address = random(4) << far | random(8) << 21 | random(512) << 12;
+        match random(8) {
+            0..5 => {
+                if map.contains_key(&address) {
+                    continue;
+                }
+                let Some(entry) = free.pop() else { continue };
+                shadow.insert(address, entry, &mut Spare::default()).unwrap();
+                map.insert(address, entry);
+            }
+            5 => {
+                let entry = map.remove(&address);
+                assert_eq!(shadow.remove(address), entry, "step {step}");
+                free.extend(entry);
+            }
+            6 => {
+                let next = map.range(address..).next().map(|(&address, &entry)| (address, entry));
+                assert_eq!(shadow.next(address, u64::MAX), next, "step {step}");
+            }
+            _ => {
+                let end = address + (1 << [13, 22, 31][random(3) as usize]);
+                let there: Vec<u64> = map.range(address..end).map(|(&address, _)| address).collect();
+                assert_eq!(shadow.pages_in(address, end), there.len() as u64, "step {step}");
+                let gone: Vec<Entry> = there.iter().map(|address| map.remove(address).unwrap()).collect();
+                let mut cleared = Vec::new();
+                shadow.clear(address, end, |entry| cleared.push(entry));
+                assert_eq!(cleared, gone, "step {step}");
+                free.extend(gone);
+            }
+        }
+        assert_eq!(shadow.pages(), map.len() as u64);
+    }
+    assert!(!map.is_empty(), "the steps left no page to compare");
+    let mut rest = Vec::new();
+    shadow.clear(0, u64::MAX, |entry| rest.push(entry));
+    assert_eq!(rest, map.into_values().collect::<Vec<_>>());
 }
 
 /// Fork: the child refers to the slots its parent does, except in the ranges
@@ -280,10 +405,11 @@ fn a_fork_shares_slots_and_either_side_can_leave_first() {
     for (index, entry) in entries(&mut areas, 3).into_iter().enumerate() {
         areas.written(entry);
         let _ = areas.release(entry);
-        parent.insert(index as u64 * 4096, entry, &mut None).unwrap();
+        parent.insert(index as u64 * 4096, entry, &mut Spare::default()).unwrap();
     }
     let mut child = Shadow::new();
-    child.copy_from(&parent, |address| address == 4096, |entry| areas.hold(entry)).unwrap();
+    let hold = |entry| if areas.hold(entry) { Ok(()) } else { Err(NoMemory) };
+    child.copy_from(&parent, |address| address == 4096, hold).unwrap();
     assert_eq!((child.pages(), child.get(4096)), (2, None));
     assert_eq!(child.get(8192), parent.get(8192));
     parent.clear(0, u64::MAX, |entry| assert_eq!(areas.release(entry), None));
@@ -296,14 +422,14 @@ fn a_fork_shares_slots_and_either_side_can_leave_first() {
     let mut source = Shadow::new();
     add(&mut areas, "disk", 8, None);
     for (index, entry) in entries(&mut areas, 2).into_iter().enumerate() {
-        source.insert(index as u64 * 4096, entry, &mut None).unwrap();
+        source.insert(index as u64 * 4096, entry, &mut Spare::default()).unwrap();
     }
     let mut left = 1;
     let copied = half.copy_from(&source, |_| false, |_| {
         left -= 1;
-        left >= 0
+        if left >= 0 { Ok(()) } else { Err(NoMemory) }
     });
-    assert!(copied.is_err());
+    assert_eq!(copied, Err(NoMemory));
     assert_eq!(half.pages(), 1);
 }
 

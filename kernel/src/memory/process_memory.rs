@@ -2124,7 +2124,7 @@ impl ProcessPageTable {
             if *budget == 0 {
                 return RetireProgress::Budgeted;
             }
-            self.swapped.clear_last(budget, super::swap::release_frame);
+            self.swapped.clear_some(budget, super::swap::release_frame);
         }
         if self.leaves.released {
             return RetireProgress::Complete;
@@ -2360,7 +2360,7 @@ impl ProcessPageTable {
             return Ok(true);
         }
         if self.swapped.get(addr).is_some() {
-            return Err("the page is in swap");
+            return Err(super::swap::FORK_REFUSED);
         }
         let still_cow = addr % 4 == 0
             && addr < USER_STACK_REGION_END
@@ -2481,9 +2481,10 @@ impl ProcessPageTable {
                 return false;
             }
         };
-        let copied = self.map_page(page, new_frame, new_flags).is_ok();
+        // The process's page, though a PROT_NONE one has no user access.
+        let copied = self.map_page_as(page, new_frame, new_flags, true).is_ok();
         if !copied {
-            let _ = self.map_page(page, old_frame, old_flags);
+            let _ = self.map_page_as(page, old_frame, old_flags, true);
         }
         // Make the new descriptor visible to the table walker before EL0 resumes.
         #[cfg(target_arch = "aarch64")]
@@ -2503,6 +2504,30 @@ impl ProcessPageTable {
         crate::tracing::providers::process::trace_cow_copy(pid as u16, (far >> 12) as u16);
 
         true
+    }
+
+    /// Give the process a frame of its own for a page of a private mapping that
+    /// is about to be writable. Without write permission a page can have its
+    /// frame in common with another process, after a fork or a swapoff(2), and
+    /// not be marked copy-on-write. False when there is no memory for the copy.
+    pub(crate) fn unshare_page(&mut self, page: Page<Size4KiB>, pid: u64) -> bool {
+        let address = page.start_address().as_u64();
+        let Some((frame, flags)) = self.leaf_under_mapping_lock(page) else { return true };
+        if is_cow_page(flags) {
+            return self.resolve_cow_write(address, pid);
+        }
+        if !self.owns_image_page(address) || !crate::memory::frame_metadata::frame_is_shared(frame) {
+            return true;
+        }
+        if self.update_page_flags(page, make_cow_flags(flags)).is_err() {
+            return false;
+        }
+        let copied = self.resolve_cow_write(address, pid);
+        if !copied {
+            // With the mark, a write that is not permitted would get a copy.
+            let _ = self.update_page_flags(page, flags);
+        }
+        copied
     }
 
     /// Only image-owned leaves are writable through the unpublished ELF loader.

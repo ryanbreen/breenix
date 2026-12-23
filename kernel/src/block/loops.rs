@@ -306,7 +306,10 @@ impl BlockDevice for View {
             return Err(BlockError::IoError);
         }
         let request = Request::begin(target.stats, Kind::Write);
-        target.channel.write(offset, &buf[..bytes])?;
+        // `swapd` keeps a page there was no memory for and makes the write again
+        // itself, as others wait for it. No one else writes to a swap area.
+        let patient = !claims::swap_on(extent(self.number));
+        target.channel.write(offset, &buf[..bytes], patient)?;
         request.completed(bytes);
         Ok(())
     }

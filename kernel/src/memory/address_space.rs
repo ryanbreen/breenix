@@ -121,13 +121,14 @@ pub struct Tables {
     /// Top of the user stack, fixed when it is allocated.
     pub stack_top: u64,
     pub memory_locks: super::locked::MemoryLocks,
-    /// No page goes to swap while this is not 0 (`swap::Stay`).
-    pub stays: u32,
+    /// The last of `swapd`'s rounds that came by. The rows of one process's
+    /// threads share the space.
+    pub swap_round: u64,
 }
 
 impl Tables {
     pub fn new(table: Option<Box<ProcessPageTable>>) -> Self {
-        Self { table, stack_bottom: 0, stack_top: 0, memory_locks: Default::default(), stays: 0 }
+        Self { table, stack_bottom: 0, stack_top: 0, memory_locks: Default::default(), swap_round: 0 }
     }
 }
 

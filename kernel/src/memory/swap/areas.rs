@@ -121,6 +121,14 @@ impl<D> Areas<D> {
         self.slots(entry).written(entry.slot)
     }
 
+    pub fn refill(&mut self, entry: Entry, frame: u64) {
+        self.slots(entry).refill(entry.slot, frame);
+    }
+
+    pub fn references(&mut self, entry: Entry) -> u64 {
+        self.slots(entry).references(entry.slot)
+    }
+
     #[must_use = "the frame is the caller's to free"]
     pub fn release(&mut self, entry: Entry) -> Option<u64> {
         self.slots(entry).release(entry.slot)
@@ -131,6 +139,11 @@ impl<D> Areas<D> {
         if let Some(area) = self.list[index].as_mut() {
             area.draining = draining;
         }
+    }
+
+    /// The area that is being emptied. There is one at a time.
+    pub fn draining(&self) -> Option<usize> {
+        self.iter().find(|(_, area)| area.draining).map(|(index, _)| index)
     }
 
     /// The device refused a write: the area takes no page until it is turned

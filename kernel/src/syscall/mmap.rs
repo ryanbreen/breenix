@@ -993,7 +993,8 @@ pub fn sys_mprotect(addr: u64, length: u64, prot: u32) -> SyscallResult {
     // authority counted (file_map::protect_prepare). Each resident shared
     // copy-on-write page of another VMA gets its private copy now, which
     // keeps its contents: once a page loses WRITE, its CoW flag must not turn
-    // a forbidden write into an allowed copy. A refusal undoes the file parts
+    // a forbidden write into an allowed copy. So does a page of a private
+    // mapping that gains WRITE while another process has its frame too. A refusal undoes the file parts
     // prepared so far, so the PTEs, bindings and VMAs are as they were; the
     // private copies stay, unchanged in content.
     if plans.try_reserve(file_parts).is_err() {
@@ -1026,8 +1027,11 @@ pub fn sys_mprotect(addr: u64, length: u64, prot: u32) -> SyscallResult {
             cursor = next;
             continue;
         }
-        let shm_private =
-            vmas.get(index).shm.is_some() && vmas.get(index).flags.contains(MmapFlags::PRIVATE);
+        let private = vmas.get(index).flags.contains(MmapFlags::PRIVATE);
+        let shm_private = vmas.get(index).shm.is_some() && private;
+        let gains_write = private
+            && new_prot.contains(Protection::WRITE)
+            && !vmas.get(index).prot.contains(Protection::WRITE);
         let mut from = cursor;
         while let Some(page) = page_table.next_mapped_page_under_mapping_lock(from, next) {
             from = page.start_address().as_u64() + PAGE_SIZE;
@@ -1037,8 +1041,9 @@ pub fn sys_mprotect(addr: u64, length: u64, prot: u32) -> SyscallResult {
             let Some((_, old_flags)) = page_table.leaf_under_mapping_lock(page) else {
                 continue;
             };
-            if crate::memory::process_memory::is_cow_page(old_flags)
-                && !page_table.resolve_cow_write(page.start_address().as_u64(), pid)
+            let cow = crate::memory::process_memory::is_cow_page(old_flags);
+            if (cow && !page_table.resolve_cow_write(page.start_address().as_u64(), pid))
+                || (!cow && gains_write && !page_table.unshare_page(page, pid))
             {
                 abandon(plans, vmas);
                 return SyscallResult::Err(ErrorCode::OutOfMemory as u64);

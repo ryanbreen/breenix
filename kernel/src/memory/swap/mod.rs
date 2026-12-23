@@ -15,7 +15,7 @@ pub(crate) mod shadow;
 pub(crate) mod slots;
 
 pub(crate) use daemon::{ask, ANY_ZONE};
-pub(crate) use paging::{bring_back, look, page_out_current, Failed, Found, Stay, SwapIn};
+pub(crate) use paging::{bring_back, look, page_out_current, Failed, Found, SwapIn};
 
 use self::areas::{Areas, Entry, Usage};
 use self::slots::Slots;
@@ -103,9 +103,72 @@ pub(crate) fn release_frame(entry: Entry) -> bool {
     frame.is_some()
 }
 
-/// Take a reference to a slot for another page table.
-pub(crate) fn hold(entry: Entry) -> bool {
+/// Take another reference to a slot.
+fn hold(entry: Entry) -> bool {
     AREAS.lock().hold(entry)
+}
+
+/// Why a fork's copy did not get the parent's swapped pages.
+pub(crate) enum NotShared {
+    NoMemory,
+    /// swapoff(2) is emptying the area. A child would have the page to bring
+    /// back after its parent has, and processes that fork fast enough would keep
+    /// the area on.
+    Leaving,
+}
+
+impl From<shadow::NoMemory> for NotShared {
+    fn from(_: shadow::NoMemory) -> Self {
+        Self::NoMemory
+    }
+}
+
+/// Take a reference to a slot for a fork's child.
+pub(crate) fn share(entry: Entry) -> Result<(), NotShared> {
+    let mut areas = AREAS.lock();
+    if areas.draining() == Some(entry.area()) {
+        Err(NotShared::Leaving)
+    } else if areas.hold(entry) {
+        Ok(())
+    } else {
+        Err(NotShared::NoMemory)
+    }
+}
+
+/// A fork's refusal for a page in swap that the parent is to have back first.
+pub(crate) const FORK_REFUSED: &str = "a page the fork needs is in swap";
+/// Its place among the errnos until `forking` has seen it. No system call
+/// returns it.
+const FORK_AGAIN: u64 = 0xffff;
+
+/// The errno for a fork that failed with `error`.
+pub(crate) fn fork_errno(error: &str) -> u64 {
+    if error == FORK_REFUSED { FORK_AGAIN } else { ENOMEM as u64 }
+}
+
+/// Run `fork`, and again each time it was refused for a page in swap, once
+/// that is back: one in an area that is being emptied, or the one that holds
+/// the word `child_tid`, where the fork stores the child's ID.
+pub(crate) fn forking<T: PartialEq>(
+    child_tid: Option<u64>,
+    failed: impl Fn(u64) -> T,
+    mut fork: impl FnMut() -> T,
+) -> T {
+    loop {
+        let result = fork();
+        if result != failed(FORK_AGAIN) {
+            return result;
+        }
+        let leaving = AREAS.lock().draining();
+        let back = match (leaving, super::address_space::current()) {
+            (Some(index), Some(space)) => bring_all_back(&space, index, park::kill_pending),
+            _ => Ok(()),
+        };
+        let word = child_tid.map_or(Ok(false), bring_back);
+        if back.is_err() || word.is_err() || park::kill_pending() {
+            return failed(ENOMEM as u64);
+        }
+    }
 }
 
 /// swapon(2) and swapoff(2) one at a time, so an area keeps its place in the
@@ -197,7 +260,9 @@ fn empty(index: usize) -> Result<(), u64> {
         let mut pid = 0;
         while let Some((found, space)) = next_space(pid, last) {
             pid = found + 1;
-            bring_all_back(&space, index)?;
+            bring_all_back(&space, index, || {
+                park::kill_pending() || crate::syscall::check_signals_for_eintr().is_some()
+            })?;
         }
         let (removed, used) = {
             let mut areas = AREAS.lock();
@@ -223,10 +288,12 @@ fn empty(index: usize) -> Result<(), u64> {
     }
 }
 
-fn bring_all_back(space: &AddressSpace, index: usize) -> Result<(), u64> {
+/// Bring each page of `space` that is in area `index` back, until a signal
+/// that ends the call, which `stop` looks for.
+fn bring_all_back(space: &AddressSpace, index: usize, stop: impl Fn() -> bool) -> Result<(), u64> {
     let mut from = 0;
     loop {
-        if park::kill_pending() || crate::syscall::check_signals_for_eintr().is_some() {
+        if stop() {
             return Err(EINTR as u64);
         }
         let Some(page) = SwapIn::next_of(space, &mut from, index)? else { return Ok(()) };
