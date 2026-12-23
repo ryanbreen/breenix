@@ -538,8 +538,11 @@ fn the_static_sheet_checks_its_values_and_names_the_selected_interface() {
     press(&mut prefs, "set-static");
     assert_eq!(entries(&prefs), ["address", "netmask", "gateway", "your-password"]);
     assert_eq!(sheet(&prefs).dialog.title(), "Static Address for eth1");
-    for (entry, text) in [("address", "10.0.2.20"), ("netmask", "24"), ("gateway", "10.0.3.2"), ("your-password", "mine-pw")] {
-        type_into(&mut prefs, entry, text);
+    // The sheet opens with what the interface has now. The default route is not eth1's.
+    let now = |prefs: &Prefs| ["address", "netmask", "gateway"].map(|key| String::from_utf8_lossy(sheet(prefs).entry(key)).into_owned());
+    assert_eq!(now(&prefs), ["10.0.2.15", "24", ""]);
+    for (entry, text) in [("address", "10.0.2.20"), ("gateway", "10.0.3.2"), ("your-password", "mine-pw")] {
+        retype(&mut prefs, entry, text);
     }
     key(&mut prefs, Key::Enter);
     assert_eq!(sheet(&prefs).dialog.error(), Some("The gateway must be on the address's network."));
@@ -551,6 +554,13 @@ fn the_static_sheet_checks_its_values_and_names_the_selected_interface() {
     let wanted = fields(&[b"mine-pw", b"eth1", b"static", b"10.0.2.20", b"24", b"10.0.2.2"]);
     assert_eq!(granted(&mut prefs), (Op::Interface, wanted));
     assert_eq!(prefs.app.status, "eth1 uses a static address");
+
+    // A stanza's values come before the ones in use.
+    let mut configured = iface("eth0");
+    configured.configured = network::configured(b"iface eth0 inet static\n address 10.0.9.7\n netmask 255.255.0.0\n gateway 10.0.9.1\n", "eth0");
+    let mut prefs = net(0, vec![configured]);
+    press(&mut prefs, "set-static");
+    assert_eq!(now(&prefs), ["10.0.9.7", "255.255.0.0", "10.0.9.1"]);
 }
 
 #[test]
@@ -563,7 +573,8 @@ fn root_applies_dhcp_dns_and_a_host_name_without_a_password() {
     assert_eq!(prefs.app.status, "eth0 uses DHCP");
 
     press(&mut prefs, "set-dns");
-    type_into(&mut prefs, "servers", "192.0.2.53 192.0.2.53");
+    assert_eq!(sheet(&prefs).entry("servers"), b"10.0.2.3");
+    retype(&mut prefs, "servers", "192.0.2.53 192.0.2.53");
     key(&mut prefs, Key::Enter);
     assert_eq!(sheet(&prefs).dialog.error(), Some("A name server is listed twice."));
     retype(&mut prefs, "servers", "192.0.2.53 192.0.2.54");
@@ -571,7 +582,8 @@ fn root_applies_dhcp_dns_and_a_host_name_without_a_password() {
     assert_eq!(granted(&mut prefs), (Op::Dns, fields(&[b"", b"192.0.2.53 192.0.2.54"])));
 
     press(&mut prefs, "set-hostname");
-    type_into(&mut prefs, "hostname", "new-box");
+    assert_eq!(sheet(&prefs).entry("hostname"), b"breenix");
+    retype(&mut prefs, "hostname", "new-box");
     key(&mut prefs, Key::Enter);
     assert_eq!(granted(&mut prefs), (Op::Hostname, fields(&[b"", b"new-box"])));
     assert_eq!(prefs.app.status, "Host name set to new-box");
@@ -644,11 +656,19 @@ fn network_time_sheets_turn_it_off_or_on_with_the_listed_servers() {
 fn root_sets_a_zone_and_a_time_without_a_password() {
     let mut prefs = time(0, false);
     press(&mut prefs, "set-zone");
+    // With no zone compiled there is only UTC, and the sheet says why.
+    assert!(sheet(&prefs).entries[0].options == ["UTC"] && sheet(&prefs).message.contains("zic"));
+    key(&mut prefs, Key::Escape);
+    prefs.app.zones = || ["Europe/Paris", "Asia/Kolkata"].map(String::from).to_vec();
+    press(&mut prefs, "set-zone");
     assert_eq!(entries(&prefs), ["zone"]);
-    type_into(&mut prefs, "zone", "../etc/shadow");
-    key(&mut prefs, Key::Enter);
-    assert_eq!(sheet(&prefs).dialog.error(), Some("A time zone is a name under /usr/share/zoneinfo, such as Europe/Paris, or UTC."));
-    retype(&mut prefs, "zone", "Europe/Paris");
+    assert_eq!(sheet(&prefs).entries[0].options, ["UTC", "Asia/Kolkata", "Europe/Paris"]);
+    assert_eq!(sheet(&prefs).entry("zone"), b"UTC", "the present zone");
+    // Down opens the list, and Return picks from it without pressing Apply.
+    for k in [Key::Down, Key::Down, Key::Down, Key::Enter] {
+        key(&mut prefs, k);
+    }
+    assert!(sheet(&prefs).entry("zone") == b"Europe/Paris" && !prefs.app.submit);
     key(&mut prefs, Key::Enter);
     assert_eq!(granted(&mut prefs), (Op::Zone, fields(&[b"", b"Europe/Paris"])));
     assert_eq!(prefs.app.status, "Time zone set to Europe/Paris");
@@ -656,7 +676,8 @@ fn root_sets_a_zone_and_a_time_without_a_password() {
     press(&mut prefs, "set-time");
     // The real-time clock keeps its own time, so the sheet says how long a manual time lasts.
     assert!(sheet(&prefs).message.ends_with(app::MANUAL_TIME_LASTS));
-    type_into(&mut prefs, "time", "2031-02-29 07:08");
+    assert_eq!(sheet(&prefs).entry("time"), b"2026-12-22 10:00:00", "the clock as it is");
+    retype(&mut prefs, "time", "2031-02-29 07:08");
     key(&mut prefs, Key::Enter);
     assert_eq!(sheet(&prefs).dialog.error(), Some("Enter the date and time as YYYY-MM-DD HH:MM:SS, in the years 2000 to 2099."));
     retype(&mut prefs, "time", "2031-03-01 07:08:09");

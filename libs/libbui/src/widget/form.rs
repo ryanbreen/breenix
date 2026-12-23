@@ -548,9 +548,14 @@ impl Form {
     pub fn text(&self, key: &str) -> &str {
         self.field(key).map_or("", TextField::text)
     }
-    /// The bytes in field `key`, borrowed; a secret's are in its wiped buffer.
+    /// The bytes in field `key`, borrowed; a secret's are in its wiped buffer. A choice's are
+    /// the option it shows.
     pub fn bytes(&self, key: &str) -> &[u8] {
-        self.field(key).map_or(&[], |f| f.secret_bytes().unwrap_or(f.text().as_bytes()))
+        self.rows().find(|row| row.key == key).map_or(&[], |row| match &row.control {
+            Control::Field(f) => f.secret_bytes().unwrap_or(f.text().as_bytes()),
+            Control::Choice(c) => c.text().as_bytes(),
+            _ => &[],
+        })
     }
     /// How many characters are in field `key`.
     pub fn chars(&self, key: &str) -> usize {
