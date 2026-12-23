@@ -111,8 +111,7 @@ fn main() {
                     gallery.resize(*width as i32 / s, *height as i32 / s);
                     true
                 }
-                // libbui draws with its own pinned font today, so a font change only lays
-                // the page out again.
+                // libbui already draws in the new font; lay the page out to its widths.
                 Event::FontChanged => {
                     gallery.relayout();
                     true

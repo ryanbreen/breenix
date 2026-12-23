@@ -4,37 +4,7 @@
 extern crate alloc;
 extern crate self as libbui;
 extern crate self as libgfx;
-pub use libgfx_ref::{color, font, shapes};
-
-pub mod bitmap_font {
-    pub use libgfx_ref::bitmap_font::*;
-    /// libgfx's line of text at a raster height.
-    pub fn draw_text_at(fb: &mut crate::surface::Surface, text: &[u8], x: usize, y: usize, fg: crate::color::Color, height: RasterHeight) {
-        for (i, &byte) in text.iter().enumerate() {
-            draw_char_at(fb, byte as char, x + i * metrics_at(height).char_width, y, fg, height);
-        }
-    }
-}
-
-pub mod ttf_font {
-    pub use libgfx_ref::ttf_font::*;
-    /// libgfx's run of text, drawn here one run at a time.
-    pub struct TextRun<'a> {
-        pub bytes: &'a [u8],
-        pub x: i32,
-        pub y: i32,
-        pub size: f32,
-        pub fg: crate::color::Color,
-        pub clip: crate::surface::Rect,
-    }
-    pub fn draw_runs(fb: &mut crate::surface::Surface, font: &mut CachedFont, runs: &[TextRun<'_>]) {
-        for run in runs {
-            fb.push_clip(run.clip);
-            draw_text_bytes(fb, font, run.bytes, run.x, run.y, run.size, run.fg);
-            fb.pop_clip();
-        }
-    }
-}
+pub use libgfx_ref::{bitmap_font, color, font, shapes, ttf_font};
 
 pub mod surface {
     pub use libgfx_ref::framebuf::Rect;

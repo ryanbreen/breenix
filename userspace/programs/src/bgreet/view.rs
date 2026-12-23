@@ -7,8 +7,8 @@
 //! drawn one at a time from the field's own buffer, without a copy in a string.
 use crate::model::{Focus, Model, Screen, Tone, STARTING};
 use crate::protocol::Listed;
-use libbui::text::{draw_label_at, draw_text_medium_at, line_height_at, text_width_at};
-use libbui::widget::dialog::{draw_button, draw_panel, wrap, ButtonState, Column, Kind};
+use libbui::text::{draw_label_at, draw_text_medium_at, line_height_at, text_width_at, wrap};
+use libbui::widget::dialog::{draw_button, draw_panel, ButtonState, Column, Kind};
 use libbui::widget::group;
 use libbui::{Rect, Theme};
 use libgfx::color::Color;

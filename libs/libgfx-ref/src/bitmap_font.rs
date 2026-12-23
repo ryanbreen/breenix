@@ -91,6 +91,14 @@ pub fn draw_text(fb: &mut FrameBuf, text: &[u8], x: usize, y: usize, fg: Color) 
     }
 }
 
+/// Draw a string of ASCII bytes from the raster of size `height`, as `draw_text` does at 16 px.
+pub fn draw_text_at(fb: &mut FrameBuf, text: &[u8], x: usize, y: usize, fg: Color, height: RasterHeight) {
+    let advance = metrics_at(height).char_width;
+    for (i, &ch) in text.iter().enumerate() {
+        draw_char_at(fb, ch as char, x.saturating_add(i.saturating_mul(advance)), y, fg, height);
+    }
+}
+
 /// Measure the pixel width of a byte string.
 pub fn text_width(text: &[u8]) -> usize {
     let m = metrics();

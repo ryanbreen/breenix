@@ -235,6 +235,7 @@ fn run_browser(start: Option<PathBuf>) -> Result<(), String> {
                 Event::CloseRequested => app.close(),
                 Event::ResizeRequested { width, height } => resize = Some((*width, *height)),
                 Event::Resized { width, height } => app.resize(*width as i32 / s, *height as i32 / s),
+                Event::FontChanged => app.lay_out(),
                 _ => return Handled::NoChange,
             }
             changed = true;
@@ -295,7 +296,7 @@ fn run_info(path: &Path) -> Result<(), String> {
                 }
                 Handled::NoChange
             }
-            Event::Resized { .. } | Event::FocusGained | Event::FocusLost => {
+            Event::Resized { .. } | Event::FocusGained | Event::FocusLost | Event::FontChanged => {
                 changed = true;
                 redraw = true;
                 Handled::Redraw

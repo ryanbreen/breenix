@@ -316,7 +316,8 @@ impl App {
         }
     }
 
-    fn lay_out(&mut self) {
+    /// Place everything in the window again: its size, what is open, or the font has changed.
+    pub fn lay_out(&mut self) {
         let theme = Theme::active();
         self.menu.set_rect(Rect::new(0, 0, self.w, bar_height(Theme::active())));
         self.menu.layout(theme);

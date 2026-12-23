@@ -37,27 +37,7 @@ fn put(fb: &mut FrameBuf, label: &[u8], x: i32, rect: &Rect, size: f32, color: C
 
 /// `text` cut to `width` logical units at `size`, ending in an ellipsis when cut.
 pub(crate) fn fit(label: &[u8], width: i32, size: f32, theme: &Theme) -> Vec<u8> {
-    if width <= 0 {
-        return Vec::new();
-    }
-    let label = &plain(label, theme)[..];
-    if text::text_width_at(label, size, theme) <= width {
-        return label.to_vec();
-    }
-    let s = String::from_utf8_lossy(label);
-    let ends: Vec<usize> = s.char_indices().map(|(i, _)| i).skip(1).chain([s.len()]).collect();
-    let (mut lo, mut hi) = (0usize, ends.len());
-    let dots = plain("\u{2026}".as_bytes(), theme);
-    let with = |n: usize| {
-        let mut v = s.as_bytes()[..if n == 0 { 0 } else { ends[n - 1] }].to_vec();
-        v.extend_from_slice(&dots);
-        v
-    };
-    while lo < hi {
-        let mid = (lo + hi).div_ceil(2);
-        if text::text_width_at(&with(mid), size, theme) <= width { lo = mid } else { hi = mid - 1 }
-    }
-    with(lo)
+    text::fit(&String::from_utf8_lossy(&plain(label, theme)), width, size, theme).into_owned().into_bytes()
 }
 
 fn hline(fb: &mut FrameBuf, x: i32, y: i32, w: i32, c: Color) {

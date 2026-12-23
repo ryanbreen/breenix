@@ -93,10 +93,12 @@ impl Button {
         };
         let square = theme.radius <= 0;
         widget::draw_frame(fb, &self.rect, theme, fill, self.focused && self.enabled && !square);
+        // A label too long for the button is shortened clear of its edges.
+        let side = theme.space.s.min(self.rect.w / 4);
         text::draw_text_centered(
             fb,
             self.label,
-            &self.rect,
+            &Rect::new(self.rect.x + side, self.rect.y, self.rect.w - 2 * side, self.rect.h),
             if self.enabled {
                 theme.text_primary
             } else {

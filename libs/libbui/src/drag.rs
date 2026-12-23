@@ -37,7 +37,6 @@ use crate::rect::Rect;
 use crate::text;
 use crate::theme::Theme;
 use crate::tree::{Flag, Node, Role};
-use crate::widget::progress::fit;
 
 /// How far, in logical units, the pointer moves before a press becomes a drag.
 pub const THRESHOLD: i32 = 4;
@@ -165,7 +164,7 @@ impl DragLabel<'_> {
         if self.count > 1 { format!("{} items", self.count) } else { String::from(self.name) }
     }
     fn fitted(&self, theme: &Theme) -> String {
-        String::from(fit(&self.text(), LABEL_MAX, label_size(theme), theme))
+        String::from(text::fit(&self.text(), LABEL_MAX, label_size(theme), theme))
     }
 }
 

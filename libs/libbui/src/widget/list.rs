@@ -9,7 +9,6 @@ use alloc::{format, string::String, vec::Vec};
 use libgfx::color::Color;
 use libgfx::surface::Surface as FrameBuf;
 
-use super::file_browser::fit;
 use super::file_browser::icons::{self, mix, Icon, Palette};
 use super::rows::{starts_with, Clicks, Rows, Typing};
 use super::Widget;
@@ -303,15 +302,16 @@ impl List {
             if square {
                 if chosen { super::draw_selection(fb, &row, theme); }
                 let ink = if !self.enabled { theme.text_secondary } else { theme.text_primary };
-                text::draw_text(fb, item.name.as_bytes(), row.x + theme.row_inset,
+                let name = text::fit(&item.name, row.w - 2 * theme.row_inset, theme.text.body, theme);
+                text::draw_text(fb, name.as_bytes(), row.x + theme.row_inset,
                     row.y + (row.h - text::text_height(theme)) / 2, ink, theme);
                 continue;
             }
             let band = self.rows.band(index, theme);
             if item.heading {
                 let line = Rect::new(band.x, row.y + theme.space.xs, band.w, row.h - theme.space.xs);
-                let name = fit(item.name.as_bytes(), band.w - 2 * theme.space.m, theme.text.caption, theme);
-                text::draw_label_at(fb, &name, band.x + theme.space.m, &line, theme.text.caption, theme.text_secondary, theme);
+                let name = text::fit(&item.name, band.w - 2 * theme.space.m, theme.text.caption, theme);
+                text::draw_label_at(fb, name.as_bytes(), band.x + theme.space.m, &line, theme.text.caption, theme.text_secondary, theme);
                 continue;
             }
             if chosen {
@@ -330,8 +330,8 @@ impl List {
             content(fb, RowView { index, item, rect: band, ink, quiet, enabled: self.enabled });
         }
         if self.items.is_empty() && !self.empty.is_empty() {
-            let message = fit(self.empty.as_bytes(), r.w - 2 * theme.space.m, theme.text.body, theme);
-            text::draw_label(fb, &message, &r, theme.text.body, theme.text_secondary, theme);
+            let message = text::fit(&self.empty, r.w - 2 * theme.space.m, theme.text.body, theme);
+            text::draw_label(fb, message.as_bytes(), &r, theme.text.body, theme.text_secondary, theme);
         }
         if !square { self.rows.draw_bar(fb, self.hover == Hover::Thumb, theme); }
         fb.pop_clip();
@@ -352,14 +352,14 @@ fn draw_item(fb: &mut FrameBuf, row: &RowView<'_>, palette: &Palette, theme: &Th
         x += size + theme.space.m;
     }
     let width = r.right() - theme.space.m - x;
-    let name = fit(row.item.name.as_bytes(), width, t.body, theme);
+    let name = text::fit(&row.item.name, width, t.body, theme);
     if two {
         let top = r.y + (r.h - name_h - detail_h) / 2;
-        let detail = fit(row.item.detail.as_bytes(), width, t.small, theme);
-        text::draw_label_at(fb, &name, x, &Rect::new(x, top, width, name_h), t.body, row.ink, theme);
-        text::draw_label_at(fb, &detail, x, &Rect::new(x, top + name_h, width, detail_h), t.small, row.quiet, theme);
+        let detail = text::fit(&row.item.detail, width, t.small, theme);
+        text::draw_label_at(fb, name.as_bytes(), x, &Rect::new(x, top, width, name_h), t.body, row.ink, theme);
+        text::draw_label_at(fb, detail.as_bytes(), x, &Rect::new(x, top + name_h, width, detail_h), t.small, row.quiet, theme);
     } else {
-        text::draw_label_at(fb, &name, x, &r, t.body, row.ink, theme);
+        text::draw_label_at(fb, name.as_bytes(), x, &r, t.body, row.ink, theme);
     }
 }
 

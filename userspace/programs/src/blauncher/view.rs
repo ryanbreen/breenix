@@ -6,6 +6,7 @@ use std::borrow::Cow;
 
 use libbui::widget::file_browser::icons::{self, Icon, Palette};
 use libbui::widget::group;
+use libbui::text::{Runs, ScaledText};
 use libbui::tree::Node;
 use libbui::widget::list::{List, ListItem};
 use libbui::widget::Widget;
@@ -271,26 +272,27 @@ pub fn render(
         shapes::fill_rect(fb, cursor_x, text_y, px(2), char_h, colors.cursor);
     }
 
-    let whole = Clip::new(0, 0, w as i32, h as i32);
-    let mut text = Text::default();
+    let whole = [0, 0, w as i32, h as i32];
+    let mut text = Runs::default();
 
     // Search text or placeholder
     if state.query_len == 0 {
         // Clear of the cursor.
-        text.push("Search applications...", layout.search_x + px(15), text_y, font_size, colors.placeholder, whole);
+        text.push("Search applications...", layout.search_x + px(15), text_y, &layout.text, colors.placeholder, whole);
     } else {
-        text.push(query_str, layout.search_x + px(12), text_y, font_size, colors.text, whole);
+        text.push(query_str, layout.search_x + px(12), text_y, &layout.text, colors.text, whole);
     }
 
     // Smaller size for description text
     let desc_size = (font_size * 0.85).max(px(10) as f32);
+    let small = ScaledText { size: desc_size, ..layout.text };
     let raster = layout.text.raster;
 
     // The programs in view: the list draws the highlights and the scroll bar, and each row's
     // icon goes down with its text to follow.
     let palette = Palette::of(theme);
-    let [lx, ly, lw, lh] = layout.list_rect();
-    let view = Clip::new(lx, ly, lw, lh);
+    let view = layout.list_rect();
+    let [lx, ly, lw, _] = view;
     state.list.draw_with(fb, theme, |fb, row| {
         let Some(app) = filtered.get(row.index) else { return };
         let r = row.rect;
@@ -303,67 +305,38 @@ pub fn render(
             let initial: String = app.name.chars().take(1).flat_map(char::to_uppercase).collect();
             let glyph_w = measure_text_ttf(ttf.as_mut(), &initial, font_size, raster);
             text.push(initial, px(tile.x) + (px(ICON) - glyph_w) / 2, px(tile.y) + (px(ICON) - char_h) / 2,
-                font_size, theme.tiles.glyph, view);
+                &layout.text, theme.tiles.glyph, view);
         }
         let x = px(tile.right() + ICON_GAP);
         let width = px(r.right() - ICON_GAP) - x;
         let top = px(r.y) + (px(r.h) - char_h - (char_h as f32 * 0.85) as i32) / 2;
         let name = fit(ttf.as_mut(), &app.name, font_size, raster, width);
-        text.push(name, x, top, font_size, row.ink, view);
+        text.push(&*name, x, top, &layout.text, row.ink, view);
         let description = fit(ttf.as_mut(), &app.description, desc_size, raster, width);
-        text.push(description, x, top + char_h, desc_size, row.quiet, view);
+        text.push(&*description, x, top + char_h, &small, row.quiet, view);
     });
 
     // Footer hint, at the window's foot however few programs are listed.
     let footer_y = h as i32 - px(44) - errors.len() as i32 * layout.text.line_h;
     if filtered.is_empty() {
         let message_w = measure_text_ttf(ttf.as_mut(), "No matches", font_size, raster);
-        text.push("No matches", lx + (lw - message_w) / 2, (ly + footer_y - char_h) / 2, font_size, colors.dim, whole);
+        text.push("No matches", lx + (lw - message_w) / 2, (ly + footer_y - char_h) / 2, &layout.text, colors.dim, whole);
     }
-    text.push("Return to open, Esc to close", layout.x + px(PADDING), footer_y, desc_size, colors.dim, whole);
+    text.push("Return to open, Esc to close", layout.x + px(PADDING), footer_y, &small, colors.dim, whole);
     let error_lines: Vec<String> = errors.iter().map(|e| format!("Line {}: {}", e.line, e.reason)).collect();
     let below = error_lines.len() as i32;
     for (i, line) in error_lines.into_iter().enumerate() {
-        text.push(line, layout.x + px(PADDING), footer_y + px(20) + i as i32 * layout.text.line_h, desc_size, colors.dim, whole);
+        text.push(line, layout.x + px(PADDING), footer_y + px(20) + i as i32 * layout.text.line_h, &small, colors.dim, whole);
     }
     if let Some(error) = &state.error {
-        text.push(error.as_str(), layout.x + px(PADDING), footer_y + px(20) + below * layout.text.line_h, desc_size, colors.dim, whole);
+        text.push(error.as_str(), layout.x + px(PADDING), footer_y + px(20) + below * layout.text.line_h, &small, colors.dim, whole);
     }
-    text.finish(fb, ttf.as_mut());
+    text.draw(fb, ttf.as_mut());
 }
 
 // ---------------------------------------------------------------------------
 // TTF text helpers (bitmap fallback)
 // ---------------------------------------------------------------------------
-
-/// A frame's text: each string as `ttf_font::draw_text` draws it under its clip (or the bitmap
-/// font without TrueType), with the strings' glyphs sharing draws.
-#[derive(Default)]
-struct Text<'a> {
-    strings: Vec<(Cow<'a, str>, i32, i32, f32, Color, Clip)>,
-}
-
-impl<'a> Text<'a> {
-    fn push(&mut self, text: impl Into<Cow<'a, str>>, x: i32, y: i32, size: f32, color: Color, clip: Clip) {
-        self.strings.push((text.into(), x, y, size, color, clip));
-    }
-
-    fn finish(self, fb: &mut Surface, ttf: Option<&mut CachedFont>) {
-        if let Some(f) = ttf {
-            let runs: Vec<ttf_font::TextRun<'_>> = self.strings.iter().map(|(text, x, y, size, fg, clip)| ttf_font::TextRun {
-                bytes: text.as_bytes(), x: *x, y: *y, size: *size, fg: *fg, clip: *clip,
-            }).collect();
-            ttf_font::draw_runs(fb, f, &runs);
-        } else {
-            for (text, x, y, _, fg, clip) in self.strings {
-                let (_, raster) = libbui::text::scaled_font(16.0, fb.ui_scale());
-                fb.push_clip(clip);
-                bitmap_font::draw_text_at(fb, text.as_bytes(), x.max(0) as usize, y.max(0) as usize, fg, raster);
-                fb.pop_clip();
-            }
-        }
-    }
-}
 
 /// Measure text width using TTF font if available, falling back to bitmap.
 fn measure_text_ttf(ttf: Option<&mut CachedFont>, text: &str, size: f32, raster: bitmap_font::RasterHeight) -> i32 {

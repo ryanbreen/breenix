@@ -290,7 +290,8 @@ impl TabBar {
                     shapes::rounded_rect(fb, r.x + self.strip.side, r.y + self.strip.rise, r.w - 2 * self.strip.side, h, h / 2, fill);
                 }
                 let color = if self.enabled && is_selected { strip.text_active } else { strip.text };
-                text::draw_label(fb, label, &r, self.strip.text_size, color, theme);
+                let inner = Rect::new(r.x + self.strip.side + theme.space.m, r.y, r.w - 2 * (self.strip.side + theme.space.m), r.h);
+                text::draw_label(fb, label, &inner, self.strip.text_size, color, theme);
                 continue;
             }
 
