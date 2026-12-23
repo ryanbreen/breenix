@@ -27,10 +27,11 @@ opening it (open(2)'s O_PATH) while it checks, then opens only the device
 it held, so a link changed in between is not followed. Where O_PATH is
 missing, no device is taken for a clock.
 .PP
-Before it
-sets an alarm to wake the system, rtcwake checks
+Before it sets an alarm for a sleep state or off, rtcwake checks
 /sys/class/rtc/NAME/device/power/wakeup, and stops when the clock may not
-wake it. When the system is awake again, the spent alarm is turned off.
+wake the system or the file is missing. The modes no, on, show, and disable
+do not need it. When the system is awake again, the spent alarm is turned
+off.
 .PP
 Whether the clock keeps UTC or local time comes from the third line of the
 adjust file, /etc/adjtime, unless \-u or \-l says. Without the file, rtcwake

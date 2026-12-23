@@ -23,14 +23,7 @@ pub fn status(bounds: [i64; 4], s: &Status<'_>) -> Node {
         "undo":s.undo,"redo":s.redo,"dirty":s.dirty,"file":s.file,"message":s.message,
         "font":{"path":s.font_path,"size":s.font_size}}))
 }
-pub fn tools(bounds: [[i64; 4]; 7], selected: &str) -> Vec<Node> {
-    ["pencil", "brush", "line", "rectangle", "circle", "fill", "eraser"].iter().enumerate().map(|(i, name)| {
-        let mut n = node(&format!("tool-{name}"), Role::Button, bounds[i], Value::Null);
-        if *name == selected { n.flags.push(Flag::Selected); }
-        n
-    }).collect()
-}
-/// The colour well, which opens and closes the picker.
+/// The colour well, which opens the picker.
 pub fn well(bounds: [i64; 4], color: [u8; 3], open: bool) -> Node {
     node("color-well", Role::Button, bounds, json!({"color":color,"open":open}))
 }

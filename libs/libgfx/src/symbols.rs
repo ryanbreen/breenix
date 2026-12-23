@@ -117,7 +117,7 @@ fn sub(a: Point, b: Point) -> Point { [a[0] - b[0], a[1] - b[1]] }
 fn scale(a: Point, k: f32) -> Point { [a[0] * k, a[1] * k] }
 
 // core has no f32 sqrt, sin, or cos without std; these are close enough for outlines.
-fn sqrt(v: f32) -> f32 {
+pub fn sqrt(v: f32) -> f32 {
     if v <= 0.0 {
         return 0.0;
     }

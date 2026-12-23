@@ -19,6 +19,10 @@ mod layout;
 #[path = "../../../userspace/programs/src/guskit/node.rs"]
 mod node;
 use layout::Layout;
+#[allow(dead_code)] // Painting reads the palette's state; the toolkit draws its buttons.
+#[path = "../../../userspace/programs/src/guskit/panel.rs"]
+mod panel;
+use panel::Panel;
 #[path = "../../../userspace/programs/src/guskit/paint.rs"]
 mod paint;
 
@@ -180,7 +184,7 @@ impl Picker {
     fn draw(&self, _: &mut Surface, _: &Theme) {}
 }
 
-const LABELS: [&[u8]; 7] = [b"Pen", b"Brush", b"Line", b"Rectangle", b"Ellipse", b"Fill", b"Eraser"];
+const NAMES: [&str; 7] = ["pencil", "brush", "line", "rectangle", "circle", "fill", "eraser"];
 const WIDTH: usize = 800;
 const HEIGHT: usize = 424;
 /// A window that shows the whole image, and is no smaller than the smallest client, which the
@@ -205,14 +209,13 @@ struct App {
     image: Canvas,
     stroke: Option<Vec<Point>>,
     palette: Option<(u16, Surface)>,
-    controls: Option<(ControlsKey, Surface)>,
+    controls: Option<(panel::Controls, Surface)>,
     canvas_surface: Option<(Canvas, Surface)>,
     picker: Option<Picker>,
     message: String,
-    color_open: bool,
+    panel: Panel,
     file: Option<std::path::PathBuf>,
 }
-type ControlsKey = (usize, usize, [u8; 3], Option<[u8; 3]>, [[u8; 3]; 8], bool);
 
 impl App {
     fn new(image: Canvas) -> Self {
@@ -235,7 +238,7 @@ impl App {
             canvas_surface: None,
             picker: None,
             message: String::new(),
-            color_open: false,
+            panel: Panel::new(&Layout::new(1, dimensions::MIN_WIDTH, dimensions::MIN_HEIGHT)),
             file: None,
         }
     }
@@ -250,6 +253,10 @@ impl App {
     fn draw_modal(&self, _: &mut Surface, _: &Theme) {}
     /// The bars, which no image here needs, draw through the toolkit too.
     fn draw_bars(&self, _: &mut Surface, _: &Theme) {}
+    /// So do the buttons, the popover's panel, and the tooltip.
+    fn draw_controls(&self, _: &mut Surface, _: &Theme) {}
+    fn draw_popover(&self, _: &mut Surface, _: &Theme) {}
+    fn draw_tooltip(&self, _: &mut Surface, _: &Theme) {}
 }
 
 fn window() -> Surface {
@@ -324,7 +331,9 @@ fn canvas_redraw_keeps_primitive_and_copy_bounds() {
 #[test]
 fn picker_pixels_and_reuse_cover_every_bar_and_square_pixel() {
     let mut app = App::new(Canvas::new(WIDTH, HEIGHT));
-    app.color_open = true;
+    app.panel.open(&app.layout, Theme::active());
+    // With a swatch chosen, no knob lies over the bar and the square.
+    app.selected_color = Some(node::preset(0));
     let mut surface = window();
     assert!(app.palette.is_none());
 

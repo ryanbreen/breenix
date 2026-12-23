@@ -34,6 +34,16 @@ shutdown command, and never sleep or power off: they cover `no`, `on`, `off`,
 adjust file (which means UTC), a local clock, clock errors, and the argument
 checks.
 
+`show` and `disable` do not check the wakeup file, which the reference does:
+it refuses both when the file is missing or says `disabled`. The kernel's
+sysfs-devices-power document says that a device that cannot wake the system
+has no wakeup file, and rtcwake(8) asks for no such file, so on a clock like
+that the reference can set an alarm with `no` and can neither show it nor
+turn it off. Ours can. The host test
+`modes_that_do_not_sleep_need_no_permission_to_wake` holds this, and
+`the_clock_must_be_allowed_to_wake_the_system` holds the check for the sleep
+modes and `off`.
+
 Before it opens the device, in every mode and in a dry run, rtcwake checks
 that the device's number, following links, is the `dev` number of a clock
 under `/sys/class/rtc`, and otherwise stops with `/dev/NAME: not a real-time
@@ -55,6 +65,6 @@ moves a link between the check and the open, both ways; and, on Linux,
 
 The default mode, `suspend`, is written to `/sys/power/state` as given, as
 the reference writes it. On Breenix, rtcwake needs the clock's wake alarm
-(RTC_WKALM_SET and RTC_WKALM_RD), its `dev` and wakeup files in sysfs, and
-`/sys/power/state`. Where a kernel lacks one, rtcwake reports the error the
-call returned, as rtcwake(8) documents.
+(RTC_WKALM_SET and RTC_WKALM_RD), its `dev` file in sysfs, and, to sleep, its
+wakeup file and `/sys/power/state`. Where a kernel lacks one, rtcwake reports
+the error the call returned, as rtcwake(8) documents.

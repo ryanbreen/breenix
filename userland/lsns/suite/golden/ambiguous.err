@@ -1,0 +1,2 @@
+{prog}: option '--no' is ambiguous; possibilities: '--notruncate' '--noheadings' '--nowrap'
+Try '{prog} --help' for more information.

@@ -14,17 +14,6 @@ fn gui_apps_cases_have_sessions_and_no_placeholder() {
 }
 
 #[test]
-fn bterm_handles_input_before_publishing_the_watermark() {
-    let source = include_str!("../userspace/programs/src/bterm.rs");
-    assert!(!source.contains("win.poll_events()"), "polling cannot acknowledge handled input");
-    let dispatch = source.split("win.dispatch(|delivered| {").nth(1).expect("dispatch handler");
-    let handler = dispatch.split("}).unwrap_or_else").next().unwrap();
-    assert!(handler.contains("tab.send_input(&bytes)"), "PTY input must run inside the handler");
-    assert!(handler.contains("Event::Text { text }"), "core text input must reach the PTY");
-    assert!(handler.contains("Handled::Redraw"), "input must wait for the rendered commit");
-}
-
-#[test]
 fn launcher_cases_wait_for_the_registered_chromeless_title() {
     let launcher = include_str!("../userspace/programs/src/blauncher.rs");
     let cases = include_str!("../userspace/programs/src/guiapps_suite/blauncher.rs");

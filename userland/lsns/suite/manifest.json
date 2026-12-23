@@ -1,0 +1,32 @@
+{
+  "format": 1,
+  "program": "lsns",
+  "binary": "lsns",
+  "provenance": "lsns(8), namespaces(7), and ioctl_nsfs(2). The user namespace is the first one, which has a fixed inode number.",
+  "cases": [
+    {"id":"user","argv":["-t","user","-o","NS,TYPE"],"source":"gnu"},
+    {"id":"no-headings","argv":["-n","-t","user","-o","NS,TYPE"],"source":"gnu"},
+    {"id":"raw","argv":["-r","-t","user","-o","NS,TYPE"],"source":"gnu"},
+    {"id":"json","argv":["-J","-t","user","-o","NS,TYPE"],"source":"gnu"},
+    {"id":"list","argv":["-l","-t","user","--output","TYPE,NS"],"source":"gnu"},
+    {"id":"no-wrap","argv":["-W","-u","-t","user","-o","TYPE"],"source":"gnu"},
+    {"id":"lower-case","argv":["--type","user","-o","type"],"source":"gnu"},
+    {"id":"two-types","argv":["-n","-t","user","-t","time","-o","TYPE"],"source":"gnu"},
+    {"id":"filter","argv":["-n","-Q","TYPE == \"user\"","-o","TYPE"],"source":"gnu"},
+    {"id":"filter-nothing","argv":["-Q","TYPE == \"none\""],"source":"gnu"},
+    {"id":"missing-task","argv":["-p","99999999"],"source":"gnu"},
+    {"id":"missing-namespace","argv":["5"],"source":"gnu"},
+    {"id":"columns","argv":["-H"],"source":"gnu"},
+    {"id":"columns-raw","argv":["-H","--raw"],"source":"gnu"},
+    {"id":"columns-json","argv":["-H","-J"],"source":"gnu"},
+    {"id":"bad-type","argv":["-t","foo"],"source":"gnu"},
+    {"id":"bad-column","argv":["-o","BAD"],"source":"gnu"},
+    {"id":"bad-task","argv":["-p","abc"],"source":"gnu"},
+    {"id":"bad-namespace","argv":["abc"],"source":"gnu"},
+    {"id":"bad-tree","argv":["--tree=bogus"],"source":"gnu"},
+    {"id":"raw-and-json","argv":["-r","-J"],"source":"gnu"},
+    {"id":"task-and-namespace","argv":["-p","1","5"],"source":"gnu"},
+    {"id":"unknown-option","argv":["-x"],"source":"gnu"},
+    {"id":"ambiguous","argv":["--no"],"source":"gnu"}
+  ]
+}

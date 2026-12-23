@@ -122,7 +122,7 @@ struct Session {core:Core}
 struct App {
     width:usize,height:usize,tool:usize,size:usize,hue:u16,sat:u8,val:u8,recent:[[u8;3];8],
     stroke:Option<Vec<(i32,i32)>>, selected_color:Option<[u8;3]>, palette:Option<(u16,Surface)>,
-    controls:Option<((usize,usize,[u8;3],Option<[u8;3]>,[[u8;3];8],bool),Surface)>, color_open:bool, window:(u32,u32),
+    controls:Option<(panel::Controls,Surface)>, panel:panel::Panel, window:(u32,u32),
     canvas_surface:Option<(Canvas,Surface)>,picker:Option<Picker>,confirm:Option<unsaved::Question>,
     session:Option<Session>,session_dialog:Option<SessionDialog>,message:String,
     file:Option<PathBuf>,
@@ -140,6 +140,10 @@ impl App {
     fn logical_window(&self)->Rect {Rect::new(0,0,self.window.0 as i32/self.layout.scale,self.window.1 as i32/self.layout.scale)}
     fn draw_modal(&self,_:&mut Surface,_:&Theme) {}
     fn draw_bars(&self,_:&mut Surface,_:&Theme) {}
+    // The buttons, the popover's panel and the tooltip draw through the toolkit too.
+    fn draw_controls(&self,_:&mut Surface,_:&Theme) {}
+    fn draw_popover(&self,_:&mut Surface,_:&Theme) {}
+    fn draw_tooltip(&self,_:&mut Surface,_:&Theme) {}
     // APP_METHODS
 }
 struct Window {scale:u32,tree:Option<libbui::tree::Tree>}
@@ -154,10 +158,11 @@ mod node {
 }
 // CONSTANTS
 // LAYOUT_MODULE
+// PANEL_MODULE
 // PRODUCTION
 fn sample(scale:u32,ttf:bool)->(App,Surface,libbui::tree::Tree) {
     let mut app=App {width:200,height:120,tool:0,size:0,hue:120,sat:0,val:0,recent:[[0;3];8],stroke:None,selected_color:None,
-        palette:None,controls:None,color_open:true,window:(800*scale,600*scale),canvas_surface:None,picker:None,confirm:Some(unsaved::Question{dialog:Dialog::unsaved_changes(Some("drawing.png"),"drawing").open(Rect::new(0,0,800,600),Theme::active())}),session:None,
+        palette:None,controls:None,panel:opened(scale),window:(800*scale,600*scale),canvas_surface:None,picker:None,confirm:Some(unsaved::Question{dialog:Dialog::unsaved_changes(Some("drawing.png"),"drawing").open(Rect::new(0,0,800,600),Theme::active())}),session:None,
         session_dialog:Some(SessionDialog{dialog:Dialog::new("Join a Session","Enter the address of the computer hosting the drawing.").field("Address","",64).field("Your name","Peer",64).button(0,"Cancel",libbui::widget::dialog::Kind::Cancel).button(1,"Join",libbui::widget::dialog::Kind::Default).open(Rect::new(0,0,800,600),Theme::active())}),
         message:"Ready".into(),file:None,
         // APP_LAYOUT_INIT
@@ -175,6 +180,18 @@ fn sample(scale:u32,ttf:bool)->(App,Surface,libbui::tree::Tree) {
     publish(&mut win,&app,&MenuBar,14.0);let mut tree=win.tree.unwrap();tree.children.push(picker);
     (app,fb,tree)
 }
+use libbui::InputState;
+use panel::Choice;
+/// The well's popover, open as a click opens it.
+fn opened(scale:u32)->panel::Panel {
+    let l=Layout::new(scale,800*scale,600*scale);
+    let mut p=panel::Panel::new(&l);p.open(&l,Theme::active());p
+}
+/// A press and its release at a device pixel, as the app's events bring them to its palette.
+fn click(app:&mut App,x:i32,y:i32) {
+    let s=app.layout.scale;
+    for (down,before) in [(1,0),(0,1)] {app.pointer(&InputState::from_raw(x/s,y/s,down,before,0),x,y);}
+}
 #[test]
 fn scaled_drawing_publication_and_tool_centres() {
     for ttf in [true,false] {
@@ -191,10 +208,10 @@ fn scaled_drawing_publication_and_tool_centres() {
             let original=t1.children.iter().find(|a|a.key==n.key).unwrap();
             let expected=original.bounds.map(|v|v*2);
             assert_eq!(n.bounds,expected,"{} semantic scale",n.key);
-            // The dialogs draw through the toolkit into a real surface this recorder stands in
+            // The dialogs, the buttons, and the popover's panel draw through the toolkit into a real surface this recorder stands in
             // for; their nodes still scale with the window, checked above.
-            let dialog=n.key.starts_with("session-") || n.key.starts_with("confirm");
-            if n.key!="hue" && n.key!="sv" && !dialog {
+            let toolkit=["session-","confirm","tool-","size-","color-popover"].iter().any(|k|n.key.starts_with(k));
+            if n.key!="hue" && n.key!="sv" && !toolkit {
                 // The palette's controls are drawn into its retained surface, which the window
                 // shows at the palette's origin.
                 let (palette,c)=(&app.controls.as_ref().unwrap().1,app.layout.controls());
@@ -215,20 +232,23 @@ fn scaled_drawing_publication_and_tool_centres() {
         let (px,py)=(app.layout.palette.x as i64,app.layout.palette.y as i64);
         assert_eq!(hue.bounds,[px+bar[0],py+bar[1],bar[2]-bar[0],bar[3]-bar[1]],"hue publishes drawn stripe extent");
         assert_eq!(sv.bounds,[px+square[0],py+square[1],square[2]-square[0],square[3]-square[1]],"SV publishes written pixel extent");
+        // A click outside the open popover only closes it.
+        app.tool=3;
+        let r=app.layout.tools[0];click(&mut app,r.x+r.w/2,r.y+r.h/2);
+        assert!(!app.panel.is_open() && app.tool==3);
         for (i,name) in NAMES.iter().enumerate() {
             let n=t2.children.iter().find(|n|n.key==format!("tool-{name}")).unwrap();
-            app.tool=(i+1)%7;app.press((n.bounds[0]+n.bounds[2]/2) as i32,(n.bounds[1]+n.bounds[3]/2) as i32);
+            app.tool=(i+1)%7;click(&mut app,(n.bounds[0]+n.bounds[2]/2) as i32,(n.bounds[1]+n.bounds[3]/2) as i32);
             assert_eq!(app.tool,i,"scaled tool centre selects {name}");
         }
         let l=app.layout;
         assert_eq!(app.point(l.canvas_x+35,l.canvas_y+39),Some((17,19)));
         assert_eq!(app.point(l.canvas_x+17,l.canvas_y-1),None);
-        // A tool press closed the picker; the well opens it again over the image.
-        assert!(!app.color_open);
-        app.press(l.well.x+l.well.w/2,l.well.y+l.well.h/2);
-        assert!(app.color_open);
+        // The well opens the picker again over the image.
+        click(&mut app,l.well.x+l.well.w/2,l.well.y+l.well.h/2);
+        assert!(app.panel.is_open());
         let (hx,hy,sx,sy)=(l.hue.x+l.hue.w/3,l.hue.y+l.hue.h/2,l.sv.x+l.sv.w*4/5,l.sv.y+l.sv.h/5);
-        app.press(hx,hy);app.press(sx,sy);
+        click(&mut app,hx,hy);click(&mut app,sx,sy);
         let [r,g,b]=app.color();
         assert!(app.hue==120 && r==b && g>r && r>0,"scaled colour target picks a green from the square: {:?}",app.color());
         // The sample's last frame shows the file picker over the image; draw the open picker alone.
@@ -236,13 +256,13 @@ fn scaled_drawing_publication_and_tool_centres() {
         let mut shown=Surface::new(two.width,two.height,libgfx::surface::Format::BGRX).unwrap();shown.scale=2;
         render(&mut shown,&mut app,&MenuBar,&mut None,14.0).unwrap();
         let at=|x:i32,y:i32|shown.pixels[y as usize*shown.width+x as usize];
-        assert_eq!(at(hx,hy),Color::rgb(0,255,0));
-        assert_eq!(at(sx,sy),Color::rgb(r,g,b),"the square shows the colour a press there picks");
+        assert_eq!(at(hx,hy),Color::rgb(0,255,0),"the knob on the bar shows its hue");
+        assert_eq!(at(sx,sy),Color::rgb(r,g,b),"the knob in the square shows the colour a press there picks");
         // A swatch in the picker shows the colour a press on it picks.
         let swatch=l.presets[9];
         let (wx,wy)=(swatch.x+swatch.w/2,swatch.y+swatch.h/2);
-        app.press(wx,wy);
-        assert!(app.color_open,"a swatch is chosen inside the picker");
+        click(&mut app,wx,wy);
+        assert!(app.panel.is_open(),"a swatch is chosen inside the picker");
         let [r,g,b]=app.color();
         assert_eq!(at(wx,wy),Color::rgb(r,g,b));
     }

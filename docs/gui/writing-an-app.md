@@ -75,7 +75,7 @@ is that size scaled to the user's choice.
 
 ## Using a control
 
-Each control in `libbui::widget` is a value you keep between frames: `Button`, `Checkbox`,
+Each control in `libbui::widget` is a value you keep between frames: `Button`, `IconButton`, `Checkbox`,
 `RadioGroup`, `Switch`, `Label`, `Slider`, `TextField`, `List`, `ScrollView`, `TabBar`, `MenuBar`,
 `FilePicker`, and `FileBrowser`. Make it with its rectangle, then:
 
@@ -108,6 +108,12 @@ for a double-click or Return, and it scrolls by the wheel (`scroll`), its bar, a
 rows, and draw a row's content yourself with `draw_with` if a name and a second line are not
 enough.
 
+A `TabBar` owns its labels, which `set_label` changes, and shortens the ones that do not fit.
+`.closable()` gives the tabs close buttons and `.with_add()` puts an add button after them. It
+selects a tab itself and reports `TabEvent::Selected(i)`; `Close(i)` and `Add` are requests, which
+you carry out with `remove_tab` and `add_tab`. Offer it each key before the rest of the window, so
+Control Tab works everywhere, and pass it the wheel with `scroll_by`.
+
 A `ScrollView` shows content larger than its rectangle. Tell it the size with
 `set_content(width, height)`, where 0 does not scroll that way, lay your content out from (0, 0),
 and draw it inside `draw_with`, each part where `place(part)` says it is. Give the view the pointer
@@ -115,6 +121,16 @@ first: when `update` returns true, a bar took it. `wheel` and `key` scroll, and 
 scrolls just enough to show a part, such as the control that takes the focus. After each event,
 if `wake()` returns a delay, start a timer with it and call `tick` when it fires, so that a
 press held on a bar goes on scrolling.
+
+An `IconButton` shows a drawing you give it, with a name and a shortcut, and `set_selected` keeps
+one lit, such as the tool in use. A `Tooltip` shows that name and shortcut once the pointer has
+rested for half a second: pass it each pointer event with your buttons' `hint()`s, use its `wake`
+and `tick` as above, call `hide` for a key or the wheel, and draw it last.
+
+A `Popover` is a panel with an arrow, beside the control that opened it. Keep it while it is open
+and give it the pointer and the keys first. When it reports `Closed`, for a press outside it or
+Escape, drop it, and keep that event from your other controls. Draw it over your content, and then what
+is in it, inside its `rect()`.
 
 A `Form` is a page of settings: sections of labelled rows on cards. Describe it, and it lays itself
 out, scrolls, moves the keyboard from row to row, and reports itself in the UI tree. A `Row` is a
@@ -144,7 +160,8 @@ Shortcuts are written by the letter, `Shortcut::cmd(b'q')` or `Shortcut::cmd_shi
 Control with `shortcut.matches(&key)`. Give each `MenuItem` its shortcut, and let the bar find
 the item for a key with `menu_bar.match_key(&key)`. Check `shortcut::types_text(&key)` before
 typing a key's text, so Command or Control chords stay shortcuts. The runner answers Command
-W and Command Q itself, by asking `close`.
+W and Command Q itself, by asking `close`; an app that uses them for something else, as Terminal
+does, returns false from `close_keys`.
 
 ## The UI tree
 

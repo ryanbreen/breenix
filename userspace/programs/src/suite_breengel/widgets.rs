@@ -989,20 +989,16 @@ fn widgets_tabbar_select() -> CaseResult {
     let mut t = TabBar::new(
         Rect::new(0, 0, 300, 24),
         vec![&b"One"[..], &b"Two"[..], &b"Three"[..]], &Theme::fixture());
-    let got = events(|i| t.update(i), &[press(150, 12), release(150, 12)]);
-    ensure(got == vec![WidgetEvent::ValueChanged(1.0)] && t.selected() == 1, "14.3",
-        format!("clicking the second tab reported {got:?} and selected {}; the contract reports ValueChanged(1) and selects 1", t.selected()))?;
-    let got = events(
-        |i| t.update(i),
-        &[
-            press(250, 12),
-            release(250, 12),
-            press(260, 12),
-            release(260, 12),
-        ],
-    );
-    ensure(got == vec![WidgetEvent::ValueChanged(2.0)] && t.selected() == 2, "14.3",
-        format!("clicking the third tab twice reported {got:?}; the contract selects on the first click only"))
+    let mut click = |x: i32| {
+        pointer_event("tabs", press(x, 12), |i| t.update(i));
+        (pointer_event("tabs", release(x, 12), |i| t.update(i)), t.selected())
+    };
+    let got = click(150);
+    ensure(got == (TabEvent::Selected(1), 1), "14.3",
+        format!("clicking the second tab gave {got:?}; the contract reports Selected(1) and selects 1"))?;
+    let got = [click(250), click(260)];
+    ensure(got == [(TabEvent::Selected(2), 2), (TabEvent::None, 2)], "14.3",
+        format!("clicking the third tab twice gave {got:?}; the contract selects on the first click only"))
 }
 
 fn widgets_tabbar_overflow() -> CaseResult {
@@ -1020,9 +1016,9 @@ fn widgets_tabbar_overflow() -> CaseResult {
             tabs.selected() == i
                 && event
                     == if i == 0 {
-                        WidgetEvent::None
+                        TabEvent::None
                     } else {
-                        WidgetEvent::ValueChanged(i as f32)
+                        TabEvent::Selected(i)
                     },
             "14.3",
             format!(
@@ -1032,6 +1028,7 @@ fn widgets_tabbar_overflow() -> CaseResult {
         )?;
     }
     tabs.scroll_by(-100);
+    pointer_event("tabs", press(20, 18), |i| tabs.update(i));
     pointer_event("tabs", release(20, 18), |i| tabs.update(i));
     ensure(
         tabs.selected() == 0,

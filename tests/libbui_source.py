@@ -27,6 +27,17 @@ pub mod libbui {{
         pub struct ScrollBar;
         impl ScrollBar {{ {next(line for line in (SRC / 'widget/scroll_bar.rs').read_text().splitlines() if 'const DEFAULT_WIDTH' in line)} }}
     }}
+    pub mod popover {{
+        use super::super::{{Rect, Theme}};
+        pub enum Side {{ Right }}
+        pub struct Popover(Rect);
+        impl Popover {{
+            {next(line for line in (SRC / 'widget/popover.rs').read_text().splitlines() if 'const GAP' in line).replace('ARROW + CLEAR', '10')}
+            /// Beside its control; the harness opens none.
+            pub fn open(_: &str, anchor: Rect, _: Side, (w, h): (i32, i32), _: Rect, _: &Theme) -> Self {{ Self(Rect::new(anchor.x + anchor.w, anchor.y, w, h)) }}
+            pub fn rect(&self) -> Rect {{ self.0 }}
+        }}
+    }}
     // Content that fits its view.
     pub mod scroll_view {{
         #[derive(Clone, Copy, Debug)] pub struct ScrollView;

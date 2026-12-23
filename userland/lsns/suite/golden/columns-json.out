@@ -1,0 +1,13 @@
+     NS <integer> namespace identifier (inode number)
+   TYPE <string>  kind of namespace
+   PATH <string>  path to the namespace
+ NPROCS <integer> number of processes in the namespace
+    PID <integer> lowest PID in the namespace
+   PPID <integer> PPID of the PID
+COMMAND <string>  command line of the PID
+    UID <integer> UID of the PID
+   USER <string>  username of the PID
+NETNSID <string>  namespace ID as used by network subsystem
+   NSFS <string>  nsfs mountpoint (usually used network subsystem)
+    PNS <integer> parent namespace identifier (inode number)
+    ONS <integer> owner namespace identifier (inode number)

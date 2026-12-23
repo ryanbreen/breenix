@@ -146,12 +146,19 @@ impl SyncManifest {
     }
 }
 
-#[derive(Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Deserialize, Serialize)]
 struct GitState {
     commit: String,
     origin_main: String,
     ancestor_of_main: bool,
     dirty: bool,
+}
+
+impl GitState {
+    /// Whether the checkout itself is the same. A fetch may move origin/main at any time.
+    fn same_checkout(&self, other: &GitState) -> bool {
+        self.commit == other.commit && self.dirty == other.dirty
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -364,7 +371,7 @@ fn sync(
     let excludes = Excludes::new(&manifest.excludes)?;
     let snapshot = tempfile::tempdir()?;
     stage(checkout, snapshot.path(), roots)?;
-    if git_state(checkout)? != git {
+    if !git_state(checkout)?.same_checkout(&git) {
         return Err("Git state changed while preparing the source snapshot".into());
     }
 
