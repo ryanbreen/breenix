@@ -1,0 +1,26 @@
+.de T
+.br
+\(hy trap at \\n(nl
+..
+.wh 3v T
+one
+.br
+two
+.br
+three
+.br
+four
+.br
+.de I
+.br
+input trap
+..
+.it 2 I
+aa
+bb
+cc
+.em E
+.de E
+.br
+the end
+..

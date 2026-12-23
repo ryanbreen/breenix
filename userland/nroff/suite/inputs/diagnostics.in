@@ -1,0 +1,7 @@
+.sp x
+.in q
+a\h'x'z
+.ta x
+.nr a 1/0
+.ie 1 x
+end

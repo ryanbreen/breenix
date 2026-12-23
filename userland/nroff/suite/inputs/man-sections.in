@@ -1,0 +1,17 @@
+.TH X 1
+.SH ONE
+one
+.SH
+TWO
+two
+.SH THREE WORDS HERE
+three
+.SS sub one
+s1
+.SS
+sub two
+s2
+.PP
+after
+.SH "A long heading that is longer than the seventy eight columns of the page and so must be wrapped around"
+x

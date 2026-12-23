@@ -1,0 +1,66 @@
+Args: one and two, count 3, all one two three, quoted "one" "two"
+"three".
+Args:  one two and three, count 2, all one two three, quoted "one
+two" "three".
+Count is 1.  Count is 2.  Count is 3.  Count is 4.  Count is 5.
+Args: a and b, count 2, all a b, quoted "a" "b".  Appended XX.
+Count is 4.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

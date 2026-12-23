@@ -1,0 +1,79 @@
+{
+  "entries": [
+    {
+      "kind": "directory",
+      "path": "man1",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "directory",
+      "path": "man2",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "directory",
+      "path": "man3",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "file",
+      "path": "man1/cat.1",
+      "text": ".TH CAT 1\n.SH NAME\ncat \\- concatenate files and print on the standard output\n",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "file",
+      "path": "man1/sort.1",
+      "text": ".TH SORT 1\n.SH NAME\nsort \\- sort lines of text files\n",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "file",
+      "path": "man1/Mixed.1",
+      "text": ".TH MIXED 1\n.SH NAME\nMixed \\- Upper Case words, files-and more\n",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "file",
+      "path": "man1/long.1",
+      "text": ".TH LONG 1\n.SH NAME\nlong \\- this is a very long description that goes well past the eighty columns of an ordinary terminal line\n",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "file",
+      "path": "man1/zcat.1",
+      "text": ".TH ZCAT 1\n.SH NAME\nzcat, gunzip \\- print compressed files\n",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "file",
+      "path": "man1/uni.1",
+      "text": ".TH UNI 1\n.SH NAME\nuni \\- été café \\(em dash and \\fBbold\\fP\n",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "file",
+      "path": "man2/sort.2",
+      "text": ".TH SORT 2\n.SH NAME\nsort \\- a system call\n",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "file",
+      "path": "man3/sort.3x",
+      "text": ".TH SORT 3x\n.SH NAME\nsort \\- a library call\n",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "file",
+      "path": "man3/a_b-c.3",
+      "text": ".TH A_B-C 3\n.SH NAME\na_b-c \\- odd.name [chars]\n",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "file",
+      "path": "index.db",
+      "text": "wonderland-man-index 1\nD\tman1\t1700000000\t0\nD\tman2\t1700000000\t0\nD\tman3\t1700000000\t0\nE\ta_b-c\t3\t3\t1700000000\t0\tA\t\t\t\todd.name [chars]\nE\tcat\t1\t1\t1700000000\t0\tA\t\t\t\tconcatenate files and print on the standard output\nE\tgunzip\t1\t1\t1700000000\t0\tC\tzcat\t\t\t\nE\tlong\t1\t1\t1700000000\t0\tA\t\t\t\tthis is a very long description that goes well past the eighty columns of an ordinary terminal line\nE\tMixed\t1\t1\t1700000000\t0\tA\t\t\t\tUpper Case words, files-and more\nE\tsort\t1\t1\t1700000000\t0\tA\t\t\t\tsort lines of text files\nE\tsort\t2\t2\t1700000000\t0\tA\t\t\t\ta system call\nE\tsort\t3x\t3\t1700000000\t0\tA\t\t\t\ta library call\nE\tuni\t1\t1\t1700000000\t0\tA\t\t\t\tété café - dash and bold\nE\tzcat\t1\t1\t1700000000\t0\tA\t\t\t\tprint compressed files\n",
+      "mtime": 1700000000
+    }
+  ]
+}

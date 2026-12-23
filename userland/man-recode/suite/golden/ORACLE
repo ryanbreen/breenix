@@ -1,0 +1,10 @@
+suffix	sha256:f77c28b4e2b1a1cc73cca0f4685c2aa003a840184bec3e358c8f5369d6265b0f man-recode	man-db 2.13.1-1
+suffix-many	sha256:f77c28b4e2b1a1cc73cca0f4685c2aa003a840184bec3e358c8f5369d6265b0f man-recode	man-db 2.13.1-1
+in-place	sha256:f77c28b4e2b1a1cc73cca0f4685c2aa003a840184bec3e358c8f5369d6265b0f man-recode	man-db 2.13.1-1
+in-place-many	sha256:f77c28b4e2b1a1cc73cca0f4685c2aa003a840184bec3e358c8f5369d6265b0f man-recode	man-db 2.13.1-1
+declared-tbl	sha256:f77c28b4e2b1a1cc73cca0f4685c2aa003a840184bec3e358c8f5369d6265b0f man-recode	man-db 2.13.1-1
+to-latin	sha256:f77c28b4e2b1a1cc73cca0f4685c2aa003a840184bec3e358c8f5369d6265b0f man-recode	man-db 2.13.1-1
+missing	sha256:f77c28b4e2b1a1cc73cca0f4685c2aa003a840184bec3e358c8f5369d6265b0f man-recode	man-db 2.13.1-1
+no-code	sha256:f77c28b4e2b1a1cc73cca0f4685c2aa003a840184bec3e358c8f5369d6265b0f man-recode	man-db 2.13.1-1
+no-output	sha256:f77c28b4e2b1a1cc73cca0f4685c2aa003a840184bec3e358c8f5369d6265b0f man-recode	man-db 2.13.1-1
+bad-option	sha256:f77c28b4e2b1a1cc73cca0f4685c2aa003a840184bec3e358c8f5369d6265b0f man-recode	man-db 2.13.1-1

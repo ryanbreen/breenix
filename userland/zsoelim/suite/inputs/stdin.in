@@ -1,0 +1,3 @@
+before
+.so inc.1
+after

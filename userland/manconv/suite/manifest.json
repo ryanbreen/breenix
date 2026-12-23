@@ -1,0 +1,269 @@
+{
+  "format": 1,
+  "program": "manconv",
+  "binary": "manconv",
+  "provenance": "man-db 2.13.1 manconv in the pinned Debian image",
+  "cases": [
+    {
+      "id": "declared-d1",
+      "argv": [
+        "-t",
+        "UTF-8",
+        "d1"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "declared-du",
+      "argv": [
+        "-t",
+        "UTF-8",
+        "du"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "declared-dt",
+      "argv": [
+        "-t",
+        "UTF-8",
+        "dt"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "declared-dm",
+      "argv": [
+        "-t",
+        "UTF-8",
+        "dm"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "declared-ddot",
+      "argv": [
+        "-t",
+        "UTF-8",
+        "ddot"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "guess-utf8",
+      "argv": [
+        "-t",
+        "UTF-8",
+        "u8"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "guess-latin",
+      "argv": [
+        "-t",
+        "UTF-8",
+        "l1"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "ascii",
+      "argv": [
+        "-t",
+        "UTF-8",
+        "asc"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "list-first",
+      "argv": [
+        "-f",
+        "UTF-8:ISO-8859-1",
+        "-t",
+        "UTF-8",
+        "u8"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "list-second",
+      "argv": [
+        "-f",
+        "UTF-8:ISO-8859-1",
+        "-t",
+        "UTF-8",
+        "l1"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "list-late",
+      "argv": [
+        "-f",
+        "UTF-8:ISO-8859-1",
+        "-t",
+        "UTF-8",
+        "late"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "long-options",
+      "argv": [
+        "--from-code=ISO-8859-1",
+        "--to-code=UTF-8",
+        "l1"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "koi8",
+      "argv": [
+        "-f",
+        "KOI8-R",
+        "-t",
+        "UTF-8",
+        "r"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "cp1251",
+      "argv": [
+        "-f",
+        "CP1251",
+        "-t",
+        "UTF-8",
+        "r"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "to-latin",
+      "argv": [
+        "-f",
+        "UTF-8",
+        "-t",
+        "ISO-8859-1",
+        "u8"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "to-ascii",
+      "argv": [
+        "-f",
+        "UTF-8",
+        "-t",
+        "ASCII",
+        "u8"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "ignore",
+      "argv": [
+        "-f",
+        "UTF-8",
+        "-t",
+        "ASCII//IGNORE",
+        "u8"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "translit",
+      "argv": [
+        "-f",
+        "UTF-8",
+        "-t",
+        "ASCII//TRANSLIT",
+        "wide"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "no-fit",
+      "argv": [
+        "-f",
+        "UTF-8",
+        "-t",
+        "UTF-8",
+        "l1"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "no-fit-quiet",
+      "argv": [
+        "-q",
+        "-f",
+        "UTF-8",
+        "-t",
+        "UTF-8",
+        "l1"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "missing",
+      "argv": [
+        "-t",
+        "UTF-8",
+        "none"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "stdin",
+      "argv": [
+        "-f",
+        "UTF-8:ISO-8859-1",
+        "-t",
+        "UTF-8"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "stdin-dash",
+      "argv": [
+        "-f",
+        "ISO-8859-1",
+        "-t",
+        "UTF-8",
+        "-"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "bad-option",
+      "argv": [
+        "--nosuch"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

@@ -2,7 +2,12 @@
 //! man(7), input syntax and escapes from groff(7) and groff_char(7).
 //! Requests outside this subset are inert (in particular .so and .sy).
 #![forbid(unsafe_code)]
+mod glyphs;
+mod hyphen;
+mod troff;
+
 use bu_bytes::ByteSlice;
+pub use troff::{nroff, Device, Settings};
 
 // man(7) terminal paragraph indent, also measured by the section capture.
 const INDENT: usize = 7;

@@ -1,11 +1,10 @@
-//! man(1), manpath(5), apropos(1) and whatis(1). Only uncompressed pages
-//! and the image builder's tab-separated NAME index are installed here.
+//! man(1), manpath(5), apropos(1), and whatis(1). Only uncompressed pages are
+//! read; -f and -k use the index that apropos and whatis search.
 #![forbid(unsafe_code)]
 mod pager;
 
 use bu_diag::Diagnostics;
 use bu_opt::{Arg, Spec};
-use bu_regex::{Options, Regex};
 use std::{
     env,
     ffi::{OsStr, OsString},
@@ -53,70 +52,23 @@ fn paths() -> Vec<PathBuf> {
     roots
 }
 
+/// Look the queries up as whatis(1) or apropos(1) does, in mandb(8)'s index or
+/// the one the image was built with.
 fn search(roots: &[PathBuf], queries: &[&OsStr], keyword: bool) -> io::Result<u8> {
-    let options = Options {
-        icase: true,
-        ..Options::default()
-    };
-    let patterns = if keyword {
-        queries
-            .iter()
-            .map(|q| Regex::new_bytes(q.as_bytes(), options))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(io::Error::other)?
-    } else {
-        vec![]
-    };
-    let mut found = vec![false; queries.len()];
-    let mut out = io::stdout().lock();
-    for root in roots {
-        let data = match fs::read(root.join("whatis")) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-            other => other?,
-        };
-        for row in data.split(|&c| c == b'\n').filter(|s| !s.is_empty()) {
-            let mut fields = row.split(|&c| c == b'\t');
-            let (Some(name), Some(section), Some(summary), None) =
-                (fields.next(), fields.next(), fields.next(), fields.next())
-            else {
-                return Err(io::Error::other("invalid whatis index"));
-            };
-            let mut display_name = None;
-            for (i, query) in queries.iter().enumerate() {
-                let matches = if keyword {
-                    patterns[i].is_match_bytes(name).map_err(io::Error::other)?
-                        || patterns[i]
-                            .is_match_bytes(summary)
-                            .map_err(io::Error::other)?
-                } else {
-                    query.as_bytes().eq_ignore_ascii_case(name)
-                };
-                if matches {
-                    found[i] = true;
-                    display_name.get_or_insert(if keyword { name } else { query.as_bytes() });
-                }
-            }
-            if let Some(name) = display_name {
-                let label = [name, b" (", section, b")"].concat();
-                out.write_all(&label)?;
-                // bcapture --linux exact and keyword: separator in column 22.
-                write!(
-                    out,
-                    "{:width$}- ",
-                    "",
-                    width = 21usize.saturating_sub(bu_roff::columns(&label)).max(1)
-                )?;
-                out.write_all(summary)?;
-                writeln!(out)?;
-            }
+    let config = match bu_man::config::Config::load(None) {
+        Ok(config) => config,
+        Err(line) => {
+            let line = String::from_utf8_lossy(&line.0).into_owned();
+            return Err(io::Error::other(format!(
+                "bad line in the configuration: {line}"
+            )));
         }
-    }
-    for (query, &hit) in queries.iter().zip(&found) {
-        if !hit {
-            io::stderr().write_all(&[query.as_bytes(), b": nothing appropriate.\n"].concat())?;
-        }
-    }
-    Ok(if found.contains(&true) { 0 } else { NO_MATCH })
+    };
+    let options = bu_man::search::Options {
+        summaries: keyword,
+        ..Default::default()
+    };
+    bu_man::search::run("man", &config, roots, queries, &options)
 }
 
 fn pages(roots: &[PathBuf], mut names: &[&OsStr], all: bool) -> io::Result<u8> {
