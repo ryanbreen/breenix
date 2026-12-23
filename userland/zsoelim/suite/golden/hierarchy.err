@@ -1,0 +1,2 @@
+{prog}: can't open man1/real.1: No such file or directory
+{prog}: m/man1/ref.1:1: warning: failed .so request

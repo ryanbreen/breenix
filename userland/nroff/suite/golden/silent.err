@@ -1,0 +1,2 @@
+troff:warned:1: warning: special character 'nosuch' not defined
+troff:warned:2: warning: expected numeric expression, got 'x'

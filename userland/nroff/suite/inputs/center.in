@@ -1,0 +1,12 @@
+.ce
+centered line
+.ce 2
+first line
+second line that is a bit longer
+not centered
+.rj
+right side
+.ce 3
+only
+.ce 0
+stops

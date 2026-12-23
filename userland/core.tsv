@@ -1,5 +1,6 @@
 # Workspace member paths. Top-level members are commands.
 # Dispatcher and support packages
+accessdb
 accton
 addgroup
 addpart
@@ -8,6 +9,7 @@ adduser
 adjtimex
 agetty
 anacron
+apropos
 ar
 arch
 arp
@@ -41,6 +43,7 @@ bzmore
 cal
 captoinfo
 cat
+catman
 cfdisk
 chacl
 chage
@@ -220,6 +223,7 @@ ldd
 less
 lessecho
 lesskey
+lexgrog
 link
 ln
 loadkeys
@@ -262,6 +266,10 @@ lzmore
 lzop
 m4
 man
+man-recode
+manconv
+mandb
+manpath
 mapscrn
 mcookie
 md5sum
@@ -301,6 +309,7 @@ nm
 nohup
 nologin
 nproc
+nroff
 nslookup
 ntpd
 numfmt
@@ -504,6 +513,7 @@ watchdog
 wc
 wdctl
 wget
+whatis
 whereis
 which
 who
@@ -541,6 +551,7 @@ zipsplit
 zless
 zmore
 znew
+zsoelim
 zstd
 zstdcat
 zstdgrep
@@ -589,6 +600,7 @@ crates/bu-lzo
 crates/bu-lzw
 crates/bu-machine
 crates/bu-magic
+crates/bu-man
 crates/bu-minix
 crates/bu-mount
 crates/bu-netcfg

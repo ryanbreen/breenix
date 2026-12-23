@@ -78,6 +78,15 @@ pub fn check(
             path
         });
     }
+    // mandb and catman name each hierarchy by its absolute path. bcapture's
+    // unprivileged account works in one of these two directories.
+    if binary.ends_with("mandb") || binary.ends_with("catman") {
+        for directory in ["/tmp/pages", "/tmp/index"] {
+            for text in [&mut goldens.out, &mut goldens.err] {
+                replace(text, directory.as_bytes(), scratch.as_os_str().as_encoded_bytes());
+            }
+        }
+    }
     random(&mut goldens, out)?;
     if case.env.contains_key("BTEST_TIME") {
         goldens.out = times(&goldens.out, out)?;

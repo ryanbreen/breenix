@@ -1,0 +1,61 @@
+.TH MAN-RECODE 1 "December 2026" "Wonderland" "User Commands"
+.SH NAME
+man-recode \- convert manual pages to another character set
+.SH SYNOPSIS
+\fBman\-recode\fR \fB\-t\fR \fICODE\fR {\fB\-\-suffix\fR \fISUFFIX\fR | \fB\-\-in\-place\fR} \fIFILE\fR...
+.SH DESCRIPTION
+Convert each manual page to the character set CODE. A page is in the set that
+its first line declares (manconv(1)), or else UTF-8. The result's first line
+declares the new one if it declared any.
+.PP
+A page with a character that CODE lacks is reported and not converted, unless
+//IGNORE or //TRANSLIT follows CODE.
+.PP
+The set of an undeclared page that is not UTF-8 is unknown. Its result has the
+same bytes when CODE is UTF-8. Otherwise it is reported and not converted, or
+with //IGNORE lacks the bytes that do not decode. manconv(1) converts such a page
+when it is told the set.
+.PP
+A compressed page's result is not compressed, and its name has no compression
+suffix. When another file has the result's name, that is an error, and both files
+stay as they are. With --in-place a file's mode is kept, and a symbolic link
+stays while the file it names is converted. A link to a compressed page still
+has that page's old name.
+.PP
+Character sets are those of iconv(1) that can stand in a manual page, such as
+UTF-8, ASCII, the ISO-8859 family, KOI8-R, and CP1252.
+.SH OPTIONS
+.TP
+\fB\-d\fR, \fB\-\-debug\fR
+Accepted for compatibility.
+.TP
+\fB\-\-in\-place\fR
+Replace each file with its result, all at once.
+.TP
+\fB\-q\fR, \fB\-\-quiet\fR
+Do not report text that does not fit. The exit status still tells.
+.TP
+\fB\-\-suffix\fR=\fISUFFIX\fR
+Write each result to a new file, with SUFFIX added to the name. The file must not
+exist yet.
+.TP
+\fB\-t\fR, \fB\-\-to\-code\fR=\fICODE\fR
+The set to write. With //TRANSLIT after it, a character that it lacks is written
+as similar ones, and with //IGNORE it is left out.
+.TP
+\fB\-?\fR, \fB\-\-help\fR
+Show the help and exit.
+.TP
+\fB\-\-usage\fR
+Show the synopsis and exit.
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Show the version and exit.
+.SH EXIT STATUS
+0 when every page was converted, and nonzero otherwise.
+.SH EXAMPLE
+.EX
+man-recode -t UTF-8 --in-place man1/*.1
+.EE
+.SH SEE ALSO
+iconv(1), manconv(1)

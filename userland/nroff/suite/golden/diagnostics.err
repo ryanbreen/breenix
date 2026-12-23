@@ -1,0 +1,5 @@
+troff:<standard input>:1: warning: expected numeric expression, got 'x'
+troff:<standard input>:2: warning: expected numeric expression, got 'q'
+troff:<standard input>:3: warning: expected numeric expression, got 'x'
+troff:<standard input>:4: warning: expected numeric expression, got 'x'
+troff:<standard input>:5: error: division by zero

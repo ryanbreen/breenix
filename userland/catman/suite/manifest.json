@@ -1,0 +1,83 @@
+{
+  "format": 1,
+  "program": "catman",
+  "binary": "catman",
+  "provenance": "man-db 2.13.1 catman in the pinned Debian image",
+  "cases": [
+    {
+      "id": "all",
+      "argv": [
+        "-M",
+        "m"
+      ],
+      "source": "gnu",
+      "fixture": "cats"
+    },
+    {
+      "id": "all-long",
+      "argv": [
+        "--manpath=m"
+      ],
+      "source": "gnu",
+      "fixture": "cats"
+    },
+    {
+      "id": "section",
+      "argv": [
+        "-M",
+        "m",
+        "1"
+      ],
+      "source": "gnu",
+      "fixture": "cats"
+    },
+    {
+      "id": "sections",
+      "argv": [
+        "-M",
+        "m",
+        "1",
+        "5"
+      ],
+      "source": "gnu",
+      "fixture": "cats"
+    },
+    {
+      "id": "section-empty",
+      "argv": [
+        "-M",
+        "m",
+        "7"
+      ],
+      "source": "gnu",
+      "fixture": "cats"
+    },
+    {
+      "id": "two-paths",
+      "argv": [
+        "-M",
+        "m:n",
+        "1"
+      ],
+      "source": "gnu",
+      "fixture": "cats"
+    },
+    {
+      "id": "missing",
+      "argv": [
+        "-M",
+        "none"
+      ],
+      "source": "gnu",
+      "fixture": "cats"
+    },
+    {
+      "id": "bad-option",
+      "argv": [
+        "--nosuch"
+      ],
+      "source": "gnu",
+      "fixture": "cats"
+    }
+  ]
+}

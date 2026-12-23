@@ -1,0 +1,10 @@
+.lf 1 -
+.lf 1 nested
+.lf 1 nest1
+n1 start
+.lf 1 nest2
+n2
+.lf 3 nest1
+n1 end
+.lf 2 nested
+.lf 2 -
