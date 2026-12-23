@@ -1,0 +1,6 @@
+map	sha256:08c8e9d153d325cee2a11e1d115991fdb8528056fa86a84bc5c8a770813db3d7 loadunimap	kbd 2.7.1-2
+missing	sha256:08c8e9d153d325cee2a11e1d115991fdb8528056fa86a84bc5c8a770813db3d7 loadunimap	kbd 2.7.1-2
+save	sha256:08c8e9d153d325cee2a11e1d115991fdb8528056fa86a84bc5c8a770813db3d7 loadunimap	kbd 2.7.1-2
+save-and-load	sha256:08c8e9d153d325cee2a11e1d115991fdb8528056fa86a84bc5c8a770813db3d7 loadunimap	kbd 2.7.1-2
+not-console	sha256:08c8e9d153d325cee2a11e1d115991fdb8528056fa86a84bc5c8a770813db3d7 loadunimap	kbd 2.7.1-2
+missing-console	sha256:08c8e9d153d325cee2a11e1d115991fdb8528056fa86a84bc5c8a770813db3d7 loadunimap	kbd 2.7.1-2

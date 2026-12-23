@@ -1,0 +1,12 @@
+{
+  "format": 1,
+  "program": "unicode_start",
+  "binary": "unicode_start",
+  "provenance": "unicode_start(1), kbd_mode(1), and console_codes(4) (ESC % G).",
+  "cases": [
+    {"id": "no-terminal", "argv": [], "source": "gnu"},
+    {"id": "font", "argv": ["font.psf"], "source": "gnu"},
+    {"id": "font-and-map", "argv": ["font.psf", "font.uni"], "source": "gnu"},
+    {"id": "extra", "argv": ["font.psf", "font.uni", "more"], "source": "gnu"}
+  ]
+}

@@ -1,0 +1,27 @@
+{
+  "format": 1,
+  "program": "psfxtable",
+  "binary": "psfxtable",
+  "provenance": "PC Screen Font (https://en.wikipedia.org/wiki/PC_Screen_Font) and psfxtable(1).",
+  "cases": [
+    {"id": "get", "argv": ["-i", "table.psf", "-ot", "-"], "source": "gnu", "fixture": "fonts"},
+    {"id": "get-file", "argv": ["-i", "sequences.psf", "-ot", "table"], "source": "gnu", "fixture": "fonts", "tree": ["table"]},
+    {"id": "get-none", "argv": ["-i", "plain.psf", "-ot", "-"], "source": "gnu", "fixture": "fonts"},
+    {"id": "copy", "argv": ["-i", "table.psf", "-o", "out"], "source": "gnu", "fixture": "fonts", "tree": ["out"]},
+    {"id": "copy-no-table", "argv": ["-i", "one.psf", "-o", "out"], "source": "gnu", "fixture": "fonts", "tree": ["out"]},
+    {"id": "strip", "argv": ["-i", "table.psf", "-nt", "-o", "out"], "source": "gnu", "fixture": "fonts", "tree": ["out"]},
+    {"id": "add", "argv": ["-i", "plain.psf", "-it", "bmp.tab", "-o", "out"], "source": "gnu", "fixture": "fonts", "tree": ["out"]},
+    {"id": "add-and-strip", "argv": ["-i", "plain.psf", "-it", "bmp.tab", "-nt", "-o", "-"], "source": "gnu", "fixture": "fonts"},
+    {"id": "replace-and-get", "argv": ["-i", "table.psf", "-it", "bmp.tab", "-o", "out", "-ot", "table"], "source": "gnu", "fixture": "fonts", "tree": ["out", "table"]},
+    {"id": "strip-and-get", "argv": ["-i", "table.psf", "-nt", "-o", "out", "-ot", "table"], "source": "gnu", "fixture": "fonts", "tree": ["out", "table"]},
+    {"id": "no-index", "argv": ["-i", "plain.psf", "-it", "bmp.tab", "-ot", "table"], "source": "gnu", "fixture": "fonts", "tree": ["table"]},
+    {"id": "long-names", "argv": ["-if", "table.psf", "-of", "out"], "source": "gnu", "fixture": "fonts", "tree": ["out"]},
+    {"id": "last-wins", "argv": ["-i", "plain.psf", "-i", "table.psf", "-ot", "-"], "source": "gnu", "fixture": "fonts"},
+    {"id": "stdin", "argv": ["-ot", "-"], "source": "gnu", "fixture": "fonts"},
+    {"id": "nothing-asked", "argv": ["-i", "table.psf"], "source": "gnu", "fixture": "fonts"},
+    {"id": "missing", "argv": ["-i", "missing", "-o", "out"], "source": "gnu", "fixture": "fonts"},
+    {"id": "missing-table", "argv": ["-i", "plain.psf", "-it", "missing", "-o", "out"], "source": "gnu", "fixture": "fonts"},
+    {"id": "not-a-font", "argv": ["-i", "bare.fnt", "-o", "out"], "source": "gnu", "fixture": "fonts", "tree": ["out"]},
+    {"id": "no-directory", "argv": ["-i", "table.psf", "-ot", "missing/table"], "source": "gnu", "fixture": "fonts"}
+  ]
+}

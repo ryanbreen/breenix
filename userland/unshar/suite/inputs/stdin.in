@@ -1,0 +1,9 @@
+From: me@example.org
+Subject: files
+
+Here they are.
+
+#!/bin/sh
+echo one > one
+echo made one
+exit 0

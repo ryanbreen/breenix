@@ -1,0 +1,8 @@
+no-args	run	unprivileged
+display-mode	run	unprivileged
+keyboard-mode	run	unprivileged
+meta-key	run	unprivileged
+lock-flags	run	unprivileged
+unknown	run	unprivileged
+not-console	run	unprivileged
+missing-console	run	unprivileged

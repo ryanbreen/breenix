@@ -1,0 +1,16 @@
+around	stdout	freebsd
+around	stdout	macos
+index	stdout	freebsd
+index	stdout	macos
+index-search	stdout	freebsd
+index-search	stdout	macos
+links	stdout	freebsd
+links	stdout	macos
+move	stdout	freebsd
+move	stdout	macos
+prompts	stdout	freebsd
+prompts	stdout	macos
+scroll	stdout	freebsd
+scroll	stdout	macos
+search	stdout	freebsd
+search	stdout	macos

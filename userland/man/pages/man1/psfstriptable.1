@@ -1,0 +1,34 @@
+.TH PSFSTRIPTABLE 1 "December 2026" "Wonderland" "User Commands"
+.SH NAME
+psfstriptable \- remove a console font's Unicode table
+.SH SYNOPSIS
+.B psfstriptable
+.I infont outfont
+.SH DESCRIPTION
+psfstriptable writes the console font \fIinfont\fR to \fIoutfont\fR without
+its Unicode table. A font that has none is written as it is.
+.PP
+\fIinfont\fR may be \-, standard input, and \fIoutfont\fR may be \-, standard
+output.
+.SH OPTIONS
+.TP
+.BR \-h ", " \-\-help
+Show usage.
+.TP
+.BR \-V ", " \-\-version
+Show the release.
+.SH EXIT STATUS
+0 on success, 64 for a usage error, 65 when an input file is not a font,
+66 when an input file cannot be opened, 73 when an output file cannot be
+opened, and 74 when it cannot be written.
+.SH NOTES
+Both forms of PC Screen Font are read, the first (256 or 512 glyphs, 8 pixels
+wide) and the second (any number, any width), and a font is written in the
+form it was read in. A font without either form's header is refused.
+.PP
+Every file is opened before any is read, so an output file is emptied even
+when the font turns out to be bad.
+An output file that is also an input file
+under any name is refused, with status 73, and nothing is changed.
+.SH SEE ALSO
+.BR psfaddtable (1), " " psfgettable (1), " " psfxtable (1), " " setfont (8)

@@ -1,0 +1,5 @@
+no-console	run	unprivileged
+info	run	unprivileged
+verbose	run	unprivileged
+not-console	run	unprivileged
+missing-console	run	unprivileged

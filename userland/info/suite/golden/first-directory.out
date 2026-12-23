@@ -1,0 +1,11 @@
+File: dir,	Node: Top,	This is the top of the INFO tree.
+
+  A test directory.
+
+* Menu:
+
+Kitchen
+* Tea: (tea).                   How to make tea.
+* Snack: (snack).               What goes with it.
+* pour: (tea)Water.             Pouring water.
+* Split: (split).               In two files.
