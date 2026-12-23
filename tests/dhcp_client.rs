@@ -75,6 +75,13 @@ pub mod socket {
         }
     }
 }
+/// IPv6 follows the carrier; tools/udp-host-tests checks how.
+pub mod inet6 {
+    pub fn on() -> bool {
+        true
+    }
+    pub fn refresh() {}
+}
 pub mod arp {
     pub const ARP_OP_REQUEST: u16 = 1;
     pub struct ArpPacket;
@@ -661,7 +668,7 @@ fn procfs_secondary_dns_and_enomem() {
     assert_eq!(dhcp::lease().unwrap().ntp_servers, [Some([192, 0, 2, 123]), Some([192, 0, 2, 124]), None]);
     assert_eq!(
         proc_net::list_entries().unwrap(),
-        ["arp", "dev", "dev_mcast", "igmp", "pnp", "route", "snmp", "tcp", "tcp_stats"]
+        ["arp", "dev", "dev_mcast", "if_inet6", "igmp", "pnp", "route", "snmp", "tcp", "tcp_stats"]
     );
     FAIL_ALLOC.with(|f| f.set(true));
     let pnp = proc_net::generate_pnp();

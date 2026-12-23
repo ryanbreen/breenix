@@ -114,6 +114,7 @@ pub fn send(
             rights: Vec::new(),
             cred: (),
             info: None,
+            info6: None,
         },
     )
 }
@@ -141,6 +142,8 @@ mod fail_alloc;
 
 #[cfg(test)]
 mod icmp_checks;
+#[cfg(test)]
+mod inet6_checks;
 #[cfg(test)]
 mod option_checks;
 #[cfg(test)]
@@ -173,6 +176,7 @@ mod tests {
                 rights: Vec::new(),
                 cred: (),
                 info: None,
+            info6: None,
             };
             assert_eq!(sender.ops().sendmsg(&sender, &mut msg), Ok(6));
             msg.data = &[b'x'; 64];
@@ -216,6 +220,7 @@ mod tests {
                 rights: Vec::new(),
                 cred: (),
                 info: None,
+            info6: None,
             };
             assert_eq!(sender.ops().sendmsg(&sender, &mut msg), Ok(6));
             let suffix = [b'x'; 64];
@@ -285,6 +290,7 @@ mod tests {
             rights: Vec::new(),
             cred: (),
             info: None,
+            info6: None,
         };
         assert_eq!(sender.ops().sendmsg(&sender, &mut first), Ok(6));
         let outcome = Arc::new(std::sync::Mutex::new(None));
@@ -299,6 +305,7 @@ mod tests {
                     rights: Vec::new(),
                     cred: (),
                     info: None,
+            info6: None,
                 };
                 let result =
                     crate::fail_alloc::fail_nth(0, || blocked.ops().sendmsg(&blocked, &mut late));
@@ -507,6 +514,7 @@ mod tests {
             rights: Vec::new(),
             cred: (),
             info: None,
+            info6: None,
         };
         assert_eq!(a.ops().sendmsg(&a, &mut msg), Ok(4));
         assert_eq!(recv(&b, 16, 0).0, Err(11));
@@ -532,6 +540,7 @@ mod tests {
             rights: Vec::new(),
             cred: (),
             info: None,
+            info6: None,
         };
         assert_eq!(a.ops().sendmsg(&a, &mut msg), Ok(65507));
         msg.data = b"x";
@@ -556,6 +565,7 @@ mod tests {
             rights: Vec::new(),
             cred: (),
             info: None,
+            info6: None,
         };
         assert_eq!(a.ops().sendmsg(&a, &mut msg), Err(101));
         msg.dest = Some(SockAddr::Inet {

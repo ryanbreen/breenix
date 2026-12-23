@@ -7,7 +7,7 @@ use core::sync::atomic::Ordering;
 
 use super::interface::{self, Link, Name};
 use super::netdevice::{self, Change, Device};
-use super::{arp, config_rows, counters, dhcp, tcp};
+use super::{arp, config_rows, counters, dhcp, inet6, tcp};
 use crate::syscall::errno::{
     EINVAL, ENETDOWN, ENETUNREACH, ENODEV, ENOMEM, ENXIO, EOPNOTSUPP,
 };
@@ -40,11 +40,18 @@ pub fn interface(request: u64, ifreq: &mut [u8; netdevice::IFREQ_SIZE]) -> Resul
         change
     };
     match change {
-        Change::Down => arp::flush(),
+        Change::Down => {
+            arp::flush();
+            inet6::refresh();
+        }
         Change::OwnAddress => dhcp::forget_lease(),
-        Change::Mtu(mtu) => tcp::limit_mss(mtu),
+        Change::Mtu(mtu) => {
+            tcp::limit_mss(mtu);
+            inet6::refresh();
+        }
         Change::Multicast(_) => super::apply_multicast_filter(),
-        Change::None | Change::Up => {}
+        Change::Up => inet6::refresh(),
+        Change::None => {}
     }
     Ok(())
 }
@@ -262,7 +269,8 @@ pub fn names() -> interface::Names {
     names
 }
 
-/// /proc/net/dev_mcast: `eth0`'s link-layer multicast list (proc_pid_net(5)).
+/// /proc/net/dev_mcast: `eth0`'s link-layer multicast list (proc_pid_net(5)):
+/// SIOCADDMULTI's addresses, and the groups it receives for IPv6.
 pub fn proc_net_dev_mcast() -> Result<String, i32> {
     let (list, names) = {
         let _guard = super::net_lock_guard();
@@ -274,12 +282,23 @@ pub fn proc_net_dev_mcast() -> Result<String, i32> {
     };
     let mut out = String::new();
     if device().mac.is_some() {
-        for mac in &list.0[..list.1] {
-            let index = Link::Ethernet.index();
-            config_rows::dev_mcast_row(&mut out, index, names.text(Link::Ethernet), *mac)?;
+        let (added, joined) = (&list.0[..list.1], inet6::groups());
+        let joined = joined.as_ref().map_or(&[][..], |groups| &groups[..]);
+        let only_joined = joined.iter().filter(|mac| !added.contains(mac));
+        for mac in added.iter().chain(only_joined) {
+            let users = (added.contains(mac), joined.contains(mac));
+            let (index, name) = (Link::Ethernet.index(), names.text(Link::Ethernet));
+            config_rows::dev_mcast_row(&mut out, index, name, *mac, users)?;
         }
     }
     Ok(out)
+}
+
+/// /proc/net/if_inet6: the interfaces' IPv6 addresses (proc_pid_net(5)).
+pub fn proc_net_if_inet6() -> Result<String, i32> {
+    let names = names();
+    let loopback_up = super::config().loopback_up;
+    inet6::if_inet6(names.text(Link::Loopback), names.text(Link::Ethernet), loopback_up)
 }
 
 /// /proc/net/igmp: its heading alone (`config_rows::IGMP`).

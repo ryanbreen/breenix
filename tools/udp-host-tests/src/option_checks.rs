@@ -54,7 +54,7 @@ fn send_with(sk: &Arc<Socket>, dest: SockAddr, info: &[u8]) -> Result<usize, i32
     sk.ops().sendmsg(
         sk,
         &mut SendMsg {
-            data: b"s", dest: Some(dest), flags: 0, nonblock: true, rights: Vec::new(), cred: (), info,
+            data: b"s", dest: Some(dest), flags: 0, nonblock: true, rights: Vec::new(), cred: (), info, info6: None,
         },
     )
 }

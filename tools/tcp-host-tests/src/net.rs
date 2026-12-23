@@ -61,6 +61,9 @@ pub fn path_mtu(dst: [u8; 4], _mode: u8) -> u32 {
 }
 
 /// The interface names the socket options read.
+pub mod inet6 {
+    pub const HOP_LIMIT: u8 = 64;
+}
 pub mod control {
     pub fn names() -> super::interface::Names {
         super::interface::Names::DEFAULT
