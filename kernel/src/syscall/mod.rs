@@ -635,7 +635,7 @@ pub enum ErrorCode {
 }
 
 /// System call result type
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub enum SyscallResult {
     Ok(u64),
     Err(u64),
