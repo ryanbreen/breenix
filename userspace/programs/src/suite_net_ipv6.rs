@@ -212,7 +212,19 @@ pub(super) fn link() -> CaseResult {
             refused("lo's interface", sock.sendto(&echo(b""), Some(&name(own, 0, LOOPBACK))), ENETUNREACH)?;
             let bound = open()?;
             refused("a bind with no interface", bound.named(nr::BIND, &name(own, 0, 0)), EINVAL)?;
-            ok("bind", bound.named(nr::BIND, &name(own, 0, ETHERNET))).map(drop)
+            ok("bind", bound.named(nr::BIND, &name(own, 0, ETHERNET)))?;
+            // A reply to ::1 arrives over lo, and names eth0 in its sender's
+            // address, so that address can be sent to.
+            let local = open()?;
+            ok("bind to ::1", local.named(nr::BIND, &name(LO, 0, 0)))?;
+            let mut to = name(own, 0, ETHERNET);
+            for _ in 0..2 {
+                ok("an echo request from ::1", local.sendto(&echo(b""), Some(&to)))?;
+                let got = receive(&local, "the reply to ::1", 0, Duration::from_secs(2))?;
+                want(got.from == name(own, 0, ETHERNET), format!("the reply to ::1 came from {:?}", got.from))?;
+                to = got.from;
+            }
+            Ok(())
         })
     })
 }

@@ -87,11 +87,18 @@ impl Address for [u8; 4] {
     }
 }
 
-/// The `sin6_scope_id` that goes with `addr` on `link`: the link's index
-/// where the address needs one, and 0 elsewhere (ipv6(7)).
+/// The `sin6_scope_id` that goes with `addr` in a packet on `link`: its link's
+/// index where the address needs one, and 0 elsewhere (ipv6(7)). `lo` has no
+/// link-local address, so one in a packet there is this host's own, whose link
+/// is `eth0`'s (RFC 4007 section 8): the source of an answer to `::1`, for one.
 pub fn scope_of(addr: &ipv6::Addr, link: Link) -> u32 {
-    let scoped = ipv6::is_link_local(addr) || ipv6::is_multicast(addr) && ipv6::group_scope(addr) <= 2;
-    if scoped { link.index() as u32 } else { 0 }
+    if ipv6::is_link_local(addr) {
+        Link::Ethernet.index() as u32
+    } else if ipv6::is_multicast(addr) && ipv6::group_scope(addr) <= 2 {
+        link.index() as u32
+    } else {
+        0
+    }
 }
 
 impl Address for ipv6::Addr {

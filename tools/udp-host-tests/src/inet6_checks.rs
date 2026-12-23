@@ -649,6 +649,28 @@ fn a_socket_pings_this_host_under_the_kernels_identifier() {
 }
 
 #[test]
+fn a_reply_to_the_loopback_address_comes_from_an_address_that_can_be_sent_to() {
+    let _serial = serial();
+    fresh();
+    let sk = socket();
+    sk.ops().bind(&sk, &at(ipv6::LOOPBACK, 0)).unwrap();
+    set(&sk, IPV6_RECVPKTINFO, 1).unwrap();
+    let mut to = at(OWN, ETH);
+    for _ in 0..2 {
+        assert_eq!(send(&sk, &request(), Some(to), None), Ok(15));
+        let (n, msg) = recv(&sk, 100, 0);
+        assert_eq!(n, Ok(15));
+        // The reply arrives over `lo`, and its sender's zone is still eth0's
+        // link (RFC 4007 section 8).
+        let mut info = ipv6::LOOPBACK.to_vec();
+        info.extend_from_slice(&1i32.to_ne_bytes());
+        assert_eq!(control(&msg), [(41, 50, info)]);
+        assert_eq!(msg.from, Some(at(OWN, ETH)));
+        to = msg.from.unwrap();
+    }
+}
+
+#[test]
 fn sends_and_binds_refuse_what_linux_refuses() {
     let _serial = serial();
     fresh();
