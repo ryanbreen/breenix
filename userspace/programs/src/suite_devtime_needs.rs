@@ -160,13 +160,24 @@ pub(super) fn watchdog_status() -> CaseResult {
 }
 
 /// In the case process: the watchdog stopped, at its old timeout. Putting it
-/// back here means the child left it otherwise, which fails the case.
-/// A state that cannot be read counts as one to put back.
+/// back here means the child left it otherwise, which fails the case. The
+/// state is read up to three times; a stopped watchdog is not reopened, since
+/// an open arms it, so a wrong timeout on one is reported, not mended. A
+/// state that cannot be read counts as running and is stopped.
 fn watchdog_cleanup(timeout: i32) -> Checked {
-    let state = read(&format!("{DOG}/state"));
+    let mut state = read(&format!("{DOG}/state"));
+    for _ in 0..2 {
+        if state.is_ok() {
+            break;
+        }
+        state = read(&format!("{DOG}/state"));
+    }
     let now = watchdog_timeout();
-    if state.as_deref() == Ok("inactive\n") && now == Ok(timeout) {
-        return Ok(());
+    if state.as_deref() == Ok("inactive\n") {
+        return match now {
+            Ok(now) if now == timeout => Ok(()),
+            other => Err(format!("the watchdog is stopped, but its timeout reads {other:?}, not {timeout}")),
+        };
     }
     let fd = open("/dev/watchdog", O_WRONLY | O_CLOEXEC, 0);
     if fd < 0 {
@@ -307,8 +318,10 @@ pub(super) fn rtc_set_time() -> CaseResult {
         now?;
         refused("a user's RTC_SET_TIME", set, EPERM)
     });
+    // A firmware clock checks the date before refusing the write.
     if firmware_clock(fd) {
-        let result = refused("RTC_SET_TIME on a firmware clock", rtc_set(fd, start), EIO);
+        let result = refused("RTC_SET_TIME on a firmware clock", rtc_set(fd, start), EIO)
+            .and_then(|()| bad_dates(fd, start));
         close(fd);
         result?;
         return user();
@@ -346,13 +359,7 @@ pub(super) fn rtc_set_time() -> CaseResult {
             ok("RTC_SET_TIME back", back)?;
             let off = end? - expected(start, then);
             want((-2..=2).contains(&off), format!("the RTC ends {off} s from its own time"))?;
-            let mut bad = tm(start);
-            bad[4] = 12;
-            refused("RTC_SET_TIME month 12", ioctl(fd, RTC_SET_TIME, &mut bad), EINVAL)?;
-            let mut bad = tm(start);
-            bad[3] = 31;
-            bad[4] = 3; // 31 April
-            refused("RTC_SET_TIME 31 April", ioctl(fd, RTC_SET_TIME, &mut bad), EINVAL)
+            bad_dates(fd, start)
         })();
         close(fd);
         result
@@ -361,6 +368,17 @@ pub(super) fn rtc_set_time() -> CaseResult {
     close(fd);
     report(checks, cleanup)?;
     user()
+}
+
+/// Dates that do not exist are refused with EINVAL.
+fn bad_dates(fd: i64, start: i64) -> Checked {
+    let mut bad = tm(start);
+    bad[4] = 12;
+    refused("RTC_SET_TIME month 12", ioctl(fd, RTC_SET_TIME, &mut bad), EINVAL)?;
+    let mut bad = tm(start);
+    bad[3] = 31;
+    bad[4] = 3; // 31 April
+    refused("RTC_SET_TIME 31 April", ioctl(fd, RTC_SET_TIME, &mut bad), EINVAL)
 }
 
 /// In the case process: the RTC within 2 s of its own time (`start` read at
@@ -490,11 +508,24 @@ fn alarm_cleanup(fd: i64, saved: &WkAlrm, clock: &Tm) -> Checked {
 pub(super) fn rtc_alarm() -> CaseResult {
     refused("stat /sys/power/state", stat_ret("/sys/power/state"), ENOENT)?;
     let fd = open_rtc()?;
+    // A firmware clock refuses each of the six alarm requests (EINVAL) before
+    // looking at who asks.
     if firmware_clock(fd) {
-        let result = refused("RTC_AIE_ON", ioctl_none(fd, RTC_AIE_ON), EINVAL)
-            .and_then(|()| refused("RTC_WKALM_SET", wake_set(fd, false, 0), EINVAL));
+        let mut wake = WkAlrm::default();
+        let mut clock = Tm::default();
+        let answers = [
+            ("RTC_WKALM_RD", ioctl(fd, RTC_WKALM_RD, &mut wake)),
+            ("RTC_ALM_READ", ioctl(fd, RTC_ALM_READ, &mut clock)),
+            ("RTC_WKALM_SET", wake_set(fd, false, 0)),
+            ("RTC_ALM_SET", ioctl(fd, RTC_ALM_SET, &mut clock)),
+            ("RTC_AIE_ON", ioctl_none(fd, RTC_AIE_ON)),
+            ("RTC_AIE_OFF", ioctl_none(fd, RTC_AIE_OFF)),
+        ];
         close(fd);
-        return Ok(result?);
+        for (what, ret) in answers {
+            refused(&format!("{what} on a firmware clock"), ret, EINVAL)?;
+        }
+        return Ok(());
     }
     // Go on only when the alarm is off and can be put back as it was. A date
     // that reads -1 means a don't-care byte or a day-of-month qualifier, and

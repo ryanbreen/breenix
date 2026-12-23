@@ -531,19 +531,33 @@ fn with_cmos<R>(f: impl FnOnce(&mut dyn FnMut(u8, Option<u8>) -> u8) -> R) -> R 
     })
 }
 
-/// Run `f` straight after register A's update-in-progress flag reads clear.
-/// Once it is clear, 244 us pass before the next update, in which bytes 0-9
-/// can be read and written; `f` moves a few bytes at once. Each attempt holds
-/// the CMOS lock with interrupts masked for one register A read and, when the
-/// flag is clear, `f`; between attempts both are released. After 3 ms (an
-/// update holds the flag about 2 ms) with the flag set at each attempt, this
-/// returns an error and `f` has not run.
+/// Run `f` inside register A's quiet window: once the update-in-progress flag
+/// reads clear, 244 us pass before the next update, in which bytes 0-9 can be
+/// read and written. Each attempt holds the CMOS lock with interrupts masked,
+/// reads register A, and when the flag is clear runs `f`, timing the whole
+/// attempt with the TSC; an attempt that took 244 us or more (stretched by a
+/// system management interrupt, say) is run again, so `f` must be safe to
+/// repeat. Between attempts the lock and interrupts are released. After 3 ms
+/// (an update holds the flag about 2 ms) without an attempt that fits, this
+/// returns an error; `f` has not run unless an attempt overran.
 #[cfg(target_arch = "x86_64")]
 fn in_quiet_window<R>(mut f: impl FnMut(&mut dyn FnMut(u8, Option<u8>) -> u8) -> R) -> Result<R, &'static str> {
+    let hz = super::tsc::frequency_hz();
+    let window = match hz / 4096 {
+        0 => u64::MAX,
+        ticks => ticks,
+    };
+    let limit = hz / 1000 * 3;
     let start = super::tsc::read_tsc_serialized();
-    let limit = super::tsc::frequency_hz() / 1000 * 3;
     loop {
-        let done = with_cmos(|cmos| (cmos(STATUS_A, None) & UIP == 0).then(|| f(cmos)));
+        let done = with_cmos(|cmos| {
+            let began = super::tsc::read_tsc_serialized();
+            if cmos(STATUS_A, None) & UIP != 0 {
+                return None;
+            }
+            let result = f(cmos);
+            (super::tsc::read_tsc_serialized().wrapping_sub(began) < window).then_some(result)
+        });
         if let Some(result) = done {
             return Ok(result);
         }
@@ -564,10 +578,11 @@ fn alarm_snapshot() -> Result<([u8; 3], u8, bool), &'static str> {
     })
 }
 
-/// The alarm. It is read until two reads agree, so a transfer stretched past
-/// the quiet window (by a system management interrupt, say) is not reported.
-/// `pending` reads register C only when asked: the flag reads set until the
-/// alarm is next set, enabled, or disabled.
+/// The alarm, read until two timed reads agree. `pending` reads register C
+/// only when asked, in the same CMOS hold as the latch update: the flag reads
+/// set until the alarm is next set, enabled, or disabled. Callers hold the
+/// RTC lock that the setters take (syscall/ioctl.rs), so no setter runs
+/// between the reads.
 #[cfg(target_arch = "x86_64")]
 pub fn read_alarm(pending: bool) -> Result<Alarm, &'static str> {
     use core::sync::atomic::Ordering;
@@ -580,11 +595,13 @@ pub fn read_alarm(pending: bool) -> Result<Alarm, &'static str> {
         }
         let (raw, status_b, qualified) = next;
         let enabled = status_b & AIE != 0;
-        if pending && enabled && with_cmos(|cmos| cmos(STATUS_C, None)) & AF != 0 {
-            MATCHED.store(true, Ordering::Relaxed);
-        }
-        let pending = enabled && MATCHED.load(Ordering::Relaxed);
-        return Ok(Alarm { enabled, pending, at: AlarmAt::Daily { raw, status_b, qualified } });
+        let matched = with_cmos(|cmos| {
+            if pending && enabled && cmos(STATUS_C, None) & AF != 0 {
+                MATCHED.store(true, Ordering::Relaxed);
+            }
+            MATCHED.load(Ordering::Relaxed)
+        });
+        return Ok(Alarm { enabled, pending: enabled && matched, at: AlarmAt::Daily { raw, status_b, qualified } });
     }
     Err("RTC alarm bytes did not read the same twice")
 }
@@ -595,10 +612,10 @@ pub fn read_alarm(pending: bool) -> Result<Alarm, &'static str> {
 /// does not touch, so there is no wait. A new time is written in one quiet
 /// window: the enable is turned off, register D's day-of-month qualifier is
 /// cleared (so the alarm matches daily), and the bytes are written; they are
-/// read back in a later window and written again on a mismatch. If no window
-/// comes for the first write, the alarm is unchanged; a later failure, or
-/// bytes that do not hold after three writes, leaves the enable off. Each is
-/// an error.
+/// read back in a later window and written again on a mismatch or a read-back
+/// that found no window. If no window comes for the first write, the alarm is
+/// unchanged; a later failure, or bytes that do not hold after three writes,
+/// leaves the enable off. Each is an error.
 #[cfg(target_arch = "x86_64")]
 pub fn write_alarm(time: Option<AlarmTime>, enable: Option<bool>) -> Result<(), &'static str> {
     use core::sync::atomic::Ordering;
@@ -634,7 +651,7 @@ pub fn write_alarm(time: Option<AlarmTime>, enable: Option<bool>) -> Result<(), 
                 cmos(register, Some(byte));
             }
         })?;
-        if in_quiet_window(|cmos| ALARM_REGISTERS.map(|register| cmos(register, None)))? == bytes {
+        if in_quiet_window(|cmos| ALARM_REGISTERS.map(|register| cmos(register, None))) == Ok(bytes) {
             finish(status, enable);
             return Ok(());
         }

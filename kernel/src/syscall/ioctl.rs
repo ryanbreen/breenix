@@ -259,11 +259,12 @@ fn console() -> Result<crate::tty::ctty::TtyRef, SyscallResult> {
     }
 }
 
-/// Serializes the RTC's writers: the alarm requests that change the alarm and
-/// RTC_SET_TIME. A setter checks, programs, and checks again under it, so
-/// another setter cannot land in between or be undone by this one's rollback.
-/// Arguments are copied in before it is taken.
-fn rtc_setter() -> crate::sync::SleepGuard<'static, ()> {
+/// Serializes the RTC's alarm requests and RTC_SET_TIME. A setter checks,
+/// programs, and checks again under it, so another setter cannot land in
+/// between or be undone by this one's rollback, and a reader sees an alarm
+/// before or after a change, not during one. Arguments are copied in before
+/// it is taken and results copied out after it is released.
+fn rtc_lock() -> crate::sync::SleepGuard<'static, ()> {
     static SETTER: spin::Once<crate::sync::SleepLock<()>> = spin::Once::new();
     SETTER.call_once(|| crate::sync::SleepLock::new(())).lock()
 }
@@ -288,12 +289,12 @@ fn rtc_alarm_ioctl(request: u64, arg: u64) -> Result<(), u64> {
     let now = || rtc::read_rtc_time().map_err(|_| EIO);
     match request {
         alarm::RTC_AIE_ON | alarm::RTC_AIE_OFF => {
-            let _setter = rtc_setter();
+            let _setter = rtc_lock();
             rtc::write_alarm(None, Some(request == alarm::RTC_AIE_ON)).map_err(|_| EIO)
         }
         alarm::RTC_ALM_SET => {
             let tm: Tm = super::userptr::copy_from_user(arg as *const Tm)?;
-            let _setter = rtc_setter();
+            let _setter = rtc_lock();
             let time = match kind {
                 Kind::Daily => AlarmTime::Daily(alarm::daily_fields(&tm, true).ok_or(einval)?),
                 Kind::Counter => {
@@ -314,7 +315,7 @@ fn rtc_alarm_ioctl(request: u64, arg: u64) -> Result<(), u64> {
                 Kind::Counter => AlarmTime::Counter(at as u32),
             };
             let enabled = wake.enabled != 0;
-            let _setter = rtc_setter();
+            let _setter = rtc_lock();
             alarm::accept(kind, now()?, at, enabled).map_err(|e| e as u64)?;
             rtc::write_alarm(Some(time), Some(enabled)).map_err(|_| EIO)?;
             if !enabled {
@@ -335,8 +336,13 @@ fn rtc_alarm_ioctl(request: u64, arg: u64) -> Result<(), u64> {
             }
         }
         _ => {
-            let now = now()?;
-            let state = rtc::read_alarm(request == alarm::RTC_WKALM_RD).map_err(|_| EIO)?;
+            // Under the lock, so no setter's change is seen halfway; it is
+            // released before the copy out.
+            let (now, state) = {
+                let _reader = rtc_lock();
+                let now = now()?;
+                (now, rtc::read_alarm(request == alarm::RTC_WKALM_RD).map_err(|_| EIO)?)
+            };
             let time = match state.at {
                 AlarmAt::Daily { raw, status_b, qualified } => alarm::daily_tm(raw, status_b, qualified, now),
                 AlarmAt::Counter(at) => alarm::tm(u64::from(at)),
@@ -376,7 +382,7 @@ fn rtc_ioctl(request: u64, arg: u64) -> SyscallResult {
             month: (tm[4] + 1) as u8, day: tm[3] as u8,
             hour: tm[2] as u8, minute: tm[1] as u8, second: tm[0] as u8 };
         if dt.day > crate::time::rtc::days_in_month(dt.month, dt.year) { return SyscallResult::Err(22); }
-        let _setter = rtc_setter();
+        let _setter = rtc_lock();
         return match crate::time::rtc::write_rtc_time(dt) {
             Ok(()) => SyscallResult::Ok(0), Err(_) => SyscallResult::Err(5),
         };

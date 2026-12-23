@@ -65,9 +65,9 @@ written. The persistent ARM64 VMs return EIO until their firmware clocks are cau
 `kernel/src/time/rtc_alarm.rs` holds the rules, `rtc.rs` the hardware, and `syscall/ioctl.rs` the requests.
 
 - Reading the alarm (`RTC_ALM_READ`, `RTC_WKALM_RD`) is open to anyone who can open `/dev/rtc0`. Setting it
-  (`RTC_ALM_SET`, `RTC_WKALM_SET`, `RTC_AIE_ON`, `RTC_AIE_OFF`) is root's only: anyone else gets EPERM. The
-  setting requests and `RTC_SET_TIME` take one lock in turn, so each checks, programs, and checks again without
-  another setter in between.
+  (`RTC_ALM_SET`, `RTC_WKALM_SET`, `RTC_AIE_ON`, `RTC_AIE_OFF`) is root's only: anyone else gets EPERM. The six
+  alarm requests and `RTC_SET_TIME` take one lock in turn, so each setter checks, programs, and checks again
+  without another setter in between, and a reader sees the alarm before or after a change, not during one.
 - `RTC_ALM_SET` sets the hour, minute, and second. On the PC RTC a field may be -1, the hardware's don't-care
   code, as `RTC_ALM_READ` reports one. It leaves the interrupt enable as it was.
 - `RTC_WKALM_SET` sets the full date and the enable together. An enabled alarm must lie after the clock's
@@ -80,10 +80,12 @@ written. The persistent ARM64 VMs return EIO until their firmware clocks are cau
 - `RTC_AIE_ON` and `RTC_AIE_OFF` change only the interrupt enable and do not read the clock or wait for the
   clock's update cycle, so turning an alarm off does not depend on either.
 - The PC RTC's alarm bytes are moved in register A's quiet window: straight after its update-in-progress flag
-  reads clear, with interrupts masked and the CMOS lock held, and the lock released between attempts. A new time
-  is written in one window: the alarm interrupt is turned off, a day-of-month qualifier in register D that
-  firmware may have left is cleared, and the bytes are written. They are read back in a later window and written
-  again on a mismatch. If no window comes within 3 ms for the first write, the alarm is unchanged; a later
+  reads clear, with interrupts masked and the CMOS lock held, and the lock released between attempts. Each attempt
+  is timed with the TSC, and one that took the window's 244 us or more is repeated; each transfer here is safe to
+  repeat. A new time is written in one window: the alarm interrupt is turned off, a day-of-month qualifier in
+  register D that firmware may have left is cleared, and the bytes are written. They are read back in a later
+  window and written again on a mismatch or when the read-back finds no window. If no window comes within 3 ms
+  for the first write, the alarm is unchanged; a later
   failure, or bytes that do not hold after three writes, leaves the interrupt off. Each is EIO. A read takes two
   windows and reports the bytes only when both agree. The alarm code writes a bare register number to the index
   port 0x70, as the calendar reads do, and does not read the port.

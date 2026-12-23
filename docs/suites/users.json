@@ -414,11 +414,11 @@
         },
         {
           "id": "rtc-set-time",
-          "title": "Root's RTC_SET_TIME moves the RTC and puts it back, bad dates fail (EINVAL), and a user's fails (EPERM)"
+          "title": "Root's RTC_SET_TIME moves the RTC and puts it back (EIO on a firmware clock Breenix does not drive yet), bad dates fail (EINVAL), and a user's fails (EPERM)"
         },
         {
           "id": "rtc-alarm",
-          "title": "RTC_ALM_SET, RTC_WKALM_SET, and RTC_AIE_ON/OFF set, read, enable, and disable the alarm for root only (EPERM), an alarm the clock cannot hold fails (EINVAL), and there is no /sys/power/state (ENOENT)"
+          "title": "RTC_ALM_SET, RTC_WKALM_SET, and RTC_AIE_ON/OFF set, read, enable, and disable the alarm for root only (EPERM), an alarm the clock cannot hold fails (EINVAL), and there is no /sys/power/state (ENOENT); a firmware clock Breenix does not drive yet refuses the six alarm requests (EINVAL)"
         },
         {
           "id": "proc-fd-other",
