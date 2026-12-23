@@ -1137,8 +1137,8 @@ mod tests {
                     click(&mut app, &mut menu, x, y);
                     assert_eq!(app.selected_color, Some(app.recent[i]), "{width}x{height} at {scale}: recent {i}");
                 }
-                // The well stays clear of the picker, so a click on it closes the picker, and
-                // chooses nothing; the next opens it for the next size.
+                // The well stays clear of the picker, so a click on it closes the picker and
+                // keeps the color; the next opens it for the next size.
                 let color = app.color();
                 click(&mut app, &mut menu, x, y);
                 assert_eq!((app.panel.is_open(), app.color()), (false, color), "{width}x{height} at {scale}: the well closes the picker");

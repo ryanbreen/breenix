@@ -17,10 +17,10 @@
 //! ```
 //!
 //! It opens on the side asked for, centred on the control, or on the opposite side when only
-//! that has the room, and moves along the control to stay inside `within`. Where neither side
-//! has the room it covers the control and has no arrow. A press outside it closes it, one on
-//! its own control included, and Escape does too. A press inside that is dragged out of it
-//! leaves it open.
+//! that has the room, and moves along the control to stay inside `within`. Where neither has the
+//! room it opens on one of the other two sides, and where no side has it, it covers the control
+//! and has no arrow. A press outside it closes it, one on its own control included, and Escape
+//! does too. A press inside that is dragged out of it leaves it open.
 
 use alloc::string::String;
 use alloc::vec::Vec;

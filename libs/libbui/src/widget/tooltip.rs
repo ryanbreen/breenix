@@ -71,8 +71,11 @@ impl Tooltip {
         Self { within, target: None, shown: false, waiting: false, now_ms: 0, redraw: false }
     }
 
+    /// Its place in a new layout. It hides, and `wake` no longer counts on a wait it asked for
+    /// before: an app that showed another page meanwhile did not pass that one on.
     pub fn set_rect(&mut self, within: Rect) {
         self.within = within;
+        self.waiting = false;
         self.hide();
     }
 

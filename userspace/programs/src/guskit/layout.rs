@@ -127,7 +127,8 @@ impl Layout {
         let swatch_h = header + (side_sv - column).max(0) / 6;
         let (pw, ph) = (bar + 2 * step, step + header + step + side_sv.max(column) + step);
         // It opens right of the well, centred on it as far as the status line and the client's
-        // foot allow. A client too narrow for it there has it over the palette's right edge.
+        // foot allow. A client too narrow for it there has it over the palette's right edge, and
+        // a narrower one below the well, or above it.
         let client = Rect::new(0, 0, client_w, client_h);
         let popover = beside_well(Rect::new(left, y, inner, row), (pw, ph), client, top + row, theme).rect();
         let (x0, hue_y) = (popover.x + step, popover.y + step);
@@ -216,7 +217,8 @@ impl Layout {
         Rect::new(0, self.sidebar.y, self.sidebar.w, bottom - self.sidebar.y)
     }
 }
-/// The colour well's popover, right of the well and below `top`, where the status line ends.
+/// The colour well's popover, right of the well where that has the room, and below `top`, where
+/// the status line ends.
 fn beside_well(well: Rect, size: (i32, i32), client: Rect, top: i32, theme: &Theme) -> Popover {
     Popover::open("Color", well, Side::Right, size, Rect::new(0, top, client.w, client.h - top), theme)
 }

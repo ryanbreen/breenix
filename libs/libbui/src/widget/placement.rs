@@ -29,9 +29,20 @@ pub(crate) fn along(after: i32, before: i32, size: i32, lo: i32, hi: i32) -> i32
 }
 
 /// A `w` by `h` panel `gap` off `anchor`'s `side`, centred on it, or off the opposite side when
-/// only that has the room; then moved as little as it must to stay in `room`. With the panel
-/// comes the side it is on, unless it had to cover the anchor.
-pub(crate) fn beside(anchor: Rect, side: Side, gap: i32, (w, h): (i32, i32), room: Rect) -> (Rect, Option<Side>) {
+/// only that has the room; then moved as little as it must to stay in `room`. Where it would
+/// cover the anchor on both, it goes below or above instead of beside, or right or left instead
+/// of above and below. With the panel comes the side it is on, unless it had to cover the anchor.
+pub(crate) fn beside(anchor: Rect, side: Side, gap: i32, size: (i32, i32), room: Rect) -> (Rect, Option<Side>) {
+    let first = on_axis(anchor, side, gap, size, room);
+    let across = if matches!(side, Side::Left | Side::Right) { Side::Below } else { Side::Right };
+    match first.1 {
+        Some(_) => first,
+        None => Some(on_axis(anchor, across, gap, size, room)).filter(|p| p.1.is_some()).unwrap_or(first),
+    }
+}
+
+/// `beside`, on `side` or its opposite alone.
+fn on_axis(anchor: Rect, side: Side, gap: i32, (w, h): (i32, i32), room: Rect) -> (Rect, Option<Side>) {
     let near = |low: i32, high: i32, size: i32, lo: i32, hi: i32, first_low: bool| {
         // `along` tries the far side first; mirrored, it tries the near one.
         if first_low { -along(-(low - gap), -(high + gap), size, -hi, -lo) - size } else { along(high + gap, low - gap, size, lo, hi) }
