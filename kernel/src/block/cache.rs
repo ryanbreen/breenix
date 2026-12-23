@@ -1726,7 +1726,8 @@ impl<W: Wait> BufferCache<W> {
 
     /// Give back what the cache keeps for an identity that no device will have
     /// again, a loop device's after its file is detached (`loops`): its clean
-    /// blocks, the blocks whose write failed, and its admission queue. What is
+    /// blocks, the blocks whose write failed, the staged blocks of a commit
+    /// that failed before it submitted them, and its admission queue. What is
     /// still in use stays.
     pub fn forget_device(&self, identity: usize) {
         self.discard(identity, true);
@@ -1751,6 +1752,18 @@ impl<W: Wait> BufferCache<W> {
                 let unused = match entry.status {
                     BufferState::Clean { .. } => true,
                     BufferState::Failed => failed && entry.waiters == 0,
+                    // With no holder of the group but its own blocks, which are
+                    // on this device, no one can submit it. Each removal
+                    // lowers both counts, so the rest of the group follows.
+                    BufferState::Dirty { ref group, .. } if failed && entry.waiters == 0 => {
+                        let mut staged = group.staged.lock();
+                        let stranded = Arc::strong_count(group) == staged.len;
+                        if stranded {
+                            staged.head = None;
+                            staged.len -= 1;
+                        }
+                        stranded
+                    }
                     _ => false,
                 };
                 lower = Excluded(key);

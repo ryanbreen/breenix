@@ -11,7 +11,7 @@ use super::BlockError;
 use crate::fs::errno::Errno;
 use crate::fs::vfs::{FileSystem, VNode, WriteAt, WriteReq};
 use crate::ipc::fd::{FdKind, FileDescriptor, RegularFile};
-use crate::memory::file_map::DiskFile;
+use crate::memory::file_map::{DiskFile, MapState};
 use crate::syscall::errno::{EBADF, EINVAL, ENOMEM};
 use crate::task::park::Braked;
 use core::sync::atomic::AtomicU64;
@@ -30,9 +30,8 @@ fn error(error: Errno) -> BlockError {
 }
 
 impl File {
-    /// A regular file, open for reading; EINVAL for anything else. A disk is
-    /// refused too: writes to one through its node take a lock (`disk_file`)
-    /// that the loop device's own node holds as it waits for the worker.
+    /// A regular file, open for reading; EINVAL for anything else, a disk's
+    /// node included.
     pub fn new(entry: FileDescriptor) -> Result<(Self, FileId), i32> {
         let FdKind::RegularFile(file) = &entry.kind else { return Err(EINVAL) };
         let id = FileId {
@@ -48,10 +47,11 @@ impl File {
     }
 
     /// For a device that can be written: refuse other changes to the file's
-    /// bytes. EBUSY while a shared mapping can make them.
+    /// bytes. EBUSY while a shared mapping can make them, and while the file's
+    /// filesystem is frozen.
     pub fn exclude_writers(&mut self) -> Result<(), i32> {
         let FdKind::RegularFile(file) = &self.entry.kind else { return Err(EINVAL) };
-        self.exclusive = Some(file.open.node.map.back_disk().map_err(|error| error.0)?);
+        self.exclusive = Some(MapState::back_disk(&file.open.node).map_err(|error| error.0)?);
         Ok(())
     }
 

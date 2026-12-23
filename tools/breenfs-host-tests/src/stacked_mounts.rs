@@ -220,8 +220,8 @@ fn a_file_that_backs_a_device_is_changed_only_by_its_worker() {
             outer.write(&node, req, &[2; 100]).map(|written| written.bytes).map_err(|error| error.errno())
         };
         let size = outer.getattr(ino).unwrap().size;
-        let first = node.map.back_disk().unwrap();
-        let second = node.map.back_disk().unwrap();
+        let first = MapState::back_disk(&node).unwrap();
+        let second = MapState::back_disk(&node).unwrap();
         drop(first);
         for _ in 0..2 {
             assert_eq!(try_write(), Err(Errno(ETXTBSY)));
@@ -243,7 +243,7 @@ fn a_file_that_backs_a_device_is_changed_only_by_its_worker() {
     let ino = outer.lookup(ROOT_DIR, b"old").unwrap();
     let node = outer.open(ino).unwrap();
     node.map.shared_stores(&[7; 4096], true);
-    assert_eq!(node.map.back_disk().map(drop), Err(Errno(EBUSY)));
+    assert_eq!(MapState::back_disk(&node).map(drop), Err(Errno(EBUSY)));
 }
 
 /// The overlay's write of a file that waits there for its first commit has a
@@ -254,11 +254,54 @@ fn a_file_in_the_overlay_that_backs_a_device_is_refused_too() {
     super::frozen_review::enable_deferred_metadata(&outer);
     let node = create(&outer);
     let req = WriteReq { at: WriteAt::Offset(0), limit: u64::MAX, clear_setid: false };
-    let disk = node.map.back_disk().unwrap();
+    let disk = MapState::back_disk(&node).unwrap();
     assert_eq!(outer.write_deferred_birth(&node, req, &[1; 100]).map(|_| ()), Err(Errno(ETXTBSY)));
     drop(disk);
     let written = outer.write_deferred_birth(&node, req, &[1; 100]).unwrap();
     assert_eq!(written.map(|written| written.bytes), Some(100), "the file was not in the overlay");
+}
+
+/// A stop waits a limited time, and the file's filesystem can be frozen for
+/// longer. On a disk of its own a mount gives its changes up then. On a loop
+/// device it keeps them and stays, so the next stop finds them.
+#[test]
+fn a_loop_mount_outlives_a_stop_that_ran_out_of_time() {
+    let (_, _, plain) = mounted(0xaa, 3_640_010, false);
+    let node = create(&plain);
+    write(&plain, &node, 0, &[4; 100]);
+    drop(node);
+    assert!(plain.shutdown("plain", 0).is_err() && plain.failure().is_some());
+
+    let (device, cache, fs) = mounted(0xab, 3_640_011, true);
+    let node = create(&fs);
+    write(&fs, &node, 0, &[4; 100]);
+    assert_eq!(fs.shutdown("stacked", 0), Err(Errno(EBUSY)));
+    assert_eq!(fs.failure(), None);
+    write(&fs, &node, 100, &[5; 100]);
+    drop(node);
+    fs.shutdown("stacked", u64::MAX).unwrap();
+    drop(fs);
+    let fs = BreenFs::mount_writable(device, cache, 3_640_012, 1).unwrap();
+    let node = fs.open(fs.lookup(ROOT_DIR, b"f").unwrap()).unwrap();
+    let mut read = [0; 200];
+    assert_eq!(fs.read_atime(&node, 0, &mut read, false), Ok(200));
+    assert_eq!(read[..], [[4; 100], [5; 100]].concat());
+}
+
+/// ROOT_FREEZE makes writes to the booted tree fail, and a mount on a loop
+/// device does not survive a failed write.
+#[test]
+fn a_root_freeze_and_a_loop_devices_file_exclude_each_other() {
+    let (_, _, fs) = mounted(0xac, 3_640_013, false);
+    let node = create(&fs);
+    let disk = MapState::back_disk(&node).unwrap();
+    assert_eq!(fs.root_freeze().map(|_| ()).map_err(|(error, _)| error), Err(Errno(EBUSY)));
+    assert!(!fs.inner.root_frozen.load(Ordering::Acquire));
+    drop(disk);
+    fs.root_freeze().map_err(|(error, _)| error).unwrap();
+    assert_eq!(MapState::back_disk(&node).map(drop), Err(Errno(EBUSY)));
+    fs.root_thaw(&|_| Ok(())).unwrap();
+    MapState::back_disk(&node).unwrap();
 }
 
 /// The freeze writes out the stores of mappings that are gone, and for that it

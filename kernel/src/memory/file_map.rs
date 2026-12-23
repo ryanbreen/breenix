@@ -2695,27 +2695,40 @@ impl MapState {
         self.state.inner.lock().refuse_text_busy(shared, may_write)
     }
 
-    /// This file backs a loop device that writes it, until the returned
+    /// The file `node` backs a loop device that writes it, until the returned
     /// `DiskFile` drops: a change of its bytes by anyone but the device's
     /// worker is refused from now on (`backs_disk`), and one under way has
-    /// ended. EBUSY while a shared mapping could store into it.
-    pub(crate) fn back_disk(&self) -> Result<DiskFile, Errno> {
-        let _io = self.io_exclusive();
-        let mut inner = self.state.inner.lock();
+    /// ended. EBUSY while a shared mapping could store into it, and while a
+    /// freeze holds or starts, which sees this or is seen here
+    /// (`gain_writable_shared`).
+    pub(crate) fn back_disk(node: &VNode) -> Result<DiskFile, Errno> {
+        let map = &node.map;
+        let _io = map.io_exclusive();
+        let mut inner = map.state.inner.lock();
         if inner.bindings.iter().any(|rec| rec.shared && rec.may_write) {
             return Err(Errno(crate::syscall::errno::EBUSY));
         }
         inner.disks += 1;
+        if node.filesystem.refuses_shared_write(node) {
+            inner.disks -= 1;
+            return Err(Errno(crate::syscall::errno::EBUSY));
+        }
         DISK_FILES.fetch_add(1, Ordering::Relaxed);
         drop(inner);
-        Ok(DiskFile(self.clone()))
+        Ok(DiskFile(map.clone()))
     }
 
     /// Whether this file backs a loop device that writes it. A caller that
     /// holds the I/O lock exclusive sees each `back_disk` that ended before it
     /// took the lock.
     pub(crate) fn backs_disk(&self) -> bool {
-        DISK_FILES.load(Ordering::Relaxed) != 0 && self.state.inner.lock().disks != 0
+        DISK_FILES.load(Ordering::Relaxed) != 0 && self.disks() != 0
+    }
+
+    /// The loop devices that write this file, read under the lock that
+    /// `back_disk` holds as it looks for a freeze.
+    pub(crate) fn disks(&self) -> usize {
+        self.state.inner.lock().disks
     }
 
     /// Room for one more binding, made before an mmap changes anything the

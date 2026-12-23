@@ -262,6 +262,7 @@ fn main() {
         "    pub(crate) fn writable_shared(",
         "    pub(crate) fn open_writer(",
         "    pub(crate) fn back_disk(",
+        "    pub(crate) fn disks(",
         "    pub(crate) fn backs_disk(",
         "    pub(crate) fn refuse_text_busy(",
         "    pub(crate) fn has_dirty(",

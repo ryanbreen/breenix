@@ -304,6 +304,11 @@ impl Signal {
         match park::wait(&self.queue, || self.epoch() != observed || done(), None, WaitMode::Killable) {
             Ok(WaitEnd::Killed) | Err(_) => Err(Errno(EINTR)),
             Ok(_) if current_wait_must_unwind() => Err(Errno(EINTR)),
+            Ok(WaitEnd::NoMemory) => {
+                // Not queued: let others run before the caller looks again.
+                park::retry_pause();
+                Ok(())
+            }
             Ok(_) => Ok(()),
         }
     }

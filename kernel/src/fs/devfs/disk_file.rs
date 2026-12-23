@@ -91,6 +91,10 @@ impl core::ops::Deref for Current<'_> {
 /// sector each read it, change it, and write it back.
 static WRITING: SleepMutex<()> = SleepMutex::new(());
 
+/// The same for each loop device: a write to one waits as long as the
+/// filesystem with its file is frozen, and the other disks do not wait with it.
+static LOOP_WRITING: [SleepMutex<()>; 256] = [const { SleepMutex::new(()) }; 256];
+
 impl DiskFile {
     /// `exclusive` is O_EXCL, which open(2) gives a meaning without O_CREAT
     /// only for a block device: EBUSY when the system is using it.
@@ -116,6 +120,13 @@ impl DiskFile {
 
     pub fn device_type(&self) -> DeviceType {
         self.node.device_type()
+    }
+
+    fn writing(&self) -> &'static SleepMutex<()> {
+        match self.node {
+            Node::Loop(number) => &LOOP_WRITING[usize::from(number)],
+            Node::Disk { .. } => &WRITING,
+        }
     }
 
     fn current(&self) -> Current<'_> {
@@ -164,7 +175,7 @@ impl DiskFile {
                     return Err(EBADF as u64);
                 }
                 let (first, count) = bytes::sectors(self.device.as_ref(), offset, length).ok_or(EINVAL as u64)?;
-                let _writing = WRITING.enter()?;
+                let _writing = self.writing().enter()?;
                 self.device.discard(first, count).map_err(|error| match error {
                     crate::block::BlockError::Unsupported => EOPNOTSUPP as u64,
                     crate::block::BlockError::OutOfBounds => EINVAL as u64,
@@ -218,7 +229,7 @@ impl DiskFile {
 
     /// Write where `at` says, given the device's size.
     fn write_to(&self, data: &[u8], at: impl FnOnce(u64) -> u64) -> Result<u64, u64> {
-        let _writing = WRITING.enter()?;
+        let _writing = self.writing().enter()?;
         let device = self.current();
         let offset = at(bytes::size(&*device));
         bytes::write(&*device, offset, data).map(|count| count as u64).map_err(errno)

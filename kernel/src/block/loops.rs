@@ -26,7 +26,7 @@ use super::loop_abi::{block_size, Info64, Settings};
 use super::loop_channel::{Backing, Channel};
 use super::stats::{self, Kind, Request, Stats};
 use super::{BlockDevice, BlockError};
-use crate::sync::{IrqSpinLock, SleepGuard, SleepLock, SpinLock};
+use crate::sync::{IrqSpinLock, SleepLock, SpinLock};
 use crate::syscall::errno::{EBUSY, EEXIST, EINVAL, EIO, ENODEV, ENOMEM, ENOSPC, ENXIO};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -106,10 +106,11 @@ impl State {
     }
 }
 
-/// Held across each change of a device's file, settings, or existence.
-fn control() -> &'static SleepLock<()> {
-    static CONTROL: spin::Once<SleepLock<()>> = spin::Once::new();
-    CONTROL.call_once(|| SleepLock::new(()))
+/// Held across each change of a device's file, settings, or existence. In it,
+/// the mounts that take no new device's file (`without_files`).
+fn control() -> &'static SleepLock<Vec<usize>> {
+    static CONTROL: spin::Once<SleepLock<Vec<usize>>> = spin::Once::new();
+    CONTROL.call_once(|| SleepLock::new(Vec::new()))
 }
 
 fn slot(number: u8) -> &'static IrqSpinLock<State> {
@@ -358,15 +359,10 @@ fn unchanged(number: u8, measured: &Arc<Attachment>) -> Result<(), i32> {
 }
 
 /// LOOP_SET_FD and LOOP_CONFIGURE: give device `number` the file. EBUSY while
-/// it has one, or the last one is still being closed.
+/// it has one, or the last one is still being closed, and while the file's
+/// filesystem is being unmounted. The file is ready before the device is asked,
+/// since its filesystem can take its time.
 pub fn attach(number: u8, file: impl Backing + 'static, id: FileId, settings: Settings) -> Result<(), i32> {
-    let _control = control().lock();
-    {
-        let state = slot(number).lock();
-        if state.attached.is_some() || state.closing.is_some() {
-            return Err(EBUSY);
-        }
-    }
     let geometry = Geometry {
         identity: NEXT_IDENTITY.fetch_add(1, Ordering::Relaxed),
         offset: settings.offset,
@@ -389,17 +385,26 @@ pub fn attach(number: u8, file: impl Backing + 'static, id: FileId, settings: Se
         closed(&worker);
         forget(worker.geometry.lock().identity);
     })?;
-    match attachment.channel.size() {
-        Ok(size) => attachment.geometry.lock().sectors = settings.sectors(size),
-        Err(error) => {
-            // It has had no write, so its last sync has no loss to report.
-            let _ = attachment.channel.stop();
-            return Err(errno(error));
-        }
+    let given = attachment.channel.size().map_err(errno).and_then(|size| {
+        attachment.geometry.lock().sectors = settings.sectors(size);
+        give(&attachment, settings.autoclear)
+    });
+    if given.is_err() {
+        // It has had no write, so there is no loss to report.
+        let _ = attachment.channel.stop();
     }
-    let mut state = slot(number).lock();
-    state.autoclear = settings.autoclear;
-    state.attached = Some(attachment);
+    given
+}
+
+/// Make `attachment` its device's, if the device is free.
+fn give(attachment: &Arc<Attachment>, autoclear: bool) -> Result<(), i32> {
+    let leaving = control().lock();
+    let mut state = slot(attachment.number).lock();
+    if state.attached.is_some() || state.closing.is_some() || leaving.contains(&attachment.file.mount) {
+        return Err(EBUSY);
+    }
+    state.autoclear = autoclear;
+    state.attached = Some(attachment.clone());
     Ok(())
 }
 
@@ -523,18 +528,29 @@ pub fn sole_mount(number: u8) -> Result<(), i32> {
     if mounted_elsewhere(&attachment, &geometry) { Err(EBUSY) } else { Ok(()) }
 }
 
-/// An unmount of `mount` (`FileId::mount`) asks before it stops the
-/// filesystem's writes: EBUSY while a device has a file on it. The mount's own
-/// count of open files refuses that unmount too, but only after the writes were
-/// stopped, and a mount on the device does not survive a failed write. No
-/// device gets a file until the guard drops.
-pub fn keep_files(mount: usize) -> Result<SleepGuard<'static, ()>, i32> {
-    let control = control().lock();
+/// Do `unmount`, which stops the writes of `mount` (`FileId::mount`): EBUSY
+/// while a device has a file on it, and no device gets one there meanwhile. The
+/// mount's own count of open files refuses the unmount too, but only after the
+/// writes were stopped, and a mount on the device does not survive a failed
+/// write. The unmount can take long, so CONTROL is not held.
+pub fn without_files<T>(mount: usize, unmount: impl FnOnce() -> T) -> Result<T, i32> {
+    let mut leaving = control().lock();
     let used = (0..=u8::MAX).any(|number| {
         let state = slot(number).lock();
         state.attached.iter().chain(&state.closing).any(|attachment| attachment.file.mount == mount)
     });
-    if used { Err(EBUSY) } else { Ok(control) }
+    if used {
+        return Err(EBUSY);
+    }
+    leaving.try_reserve(1).map_err(|_| ENOMEM)?;
+    leaving.push(mount);
+    drop(leaving);
+    let done = unmount();
+    let mut leaving = control().lock();
+    if let Some(at) = leaving.iter().position(|id| *id == mount) {
+        leaving.swap_remove(at);
+    }
+    Ok(done)
 }
 
 /// BLKROSET, for the opens and mounts after it. ENXIO without a file.
@@ -592,7 +608,8 @@ pub fn add(number: i64) -> Result<u8, i32> {
     Ok(number)
 }
 
-/// LOOP_CTL_REMOVE: EBUSY for a device that is open or has a file.
+/// LOOP_CTL_REMOVE: EBUSY for a device that is open, has a file, or is still
+/// closing one.
 pub fn remove(number: i64) -> Result<u8, i32> {
     let number = u8::try_from(number).map_err(|_| EINVAL)?;
     let _control = control().lock();
@@ -600,7 +617,7 @@ pub fn remove(number: i64) -> Result<u8, i32> {
     if !state.present {
         return Err(ENODEV);
     }
-    if state.users != 0 || state.attached.is_some() {
+    if state.users != 0 || state.attached.is_some() || state.closing.is_some() {
         return Err(EBUSY);
     }
     state.present = false;

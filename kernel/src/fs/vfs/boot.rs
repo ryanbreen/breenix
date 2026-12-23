@@ -626,11 +626,13 @@ pub fn init_services() -> Result<(), Errno> {
 #[cfg(not(test))]
 pub fn shutdown() -> Result<(), Errno> {
     // The home mount shuts down before root, as it did before the trait move.
-    let (sec, nsec) = crate::time::get_monotonic_time_ns();
-    let deadline = (sec as u64)
-        .saturating_mul(1_000_000_000)
-        .saturating_add(nsec as u64)
-        .saturating_add(10_000_000_000);
+    let seconds_from_now = |seconds: u64| {
+        let (sec, nsec) = crate::time::get_monotonic_time_ns();
+        (sec as u64)
+            .saturating_add(seconds)
+            .saturating_mul(1_000_000_000)
+            .saturating_add(nsec as u64)
+    };
     let mut mounts = storage()?;
     mounts.reverse();
     // A loop mount's last commit writes the file its device is on, so a frozen
@@ -639,12 +641,27 @@ pub fn shutdown() -> Result<(), Errno> {
     for (_, fs) in &mounts {
         let _ = fs.thaw();
     }
-    let mut result = Ok(());
-    for (id, fs) in mounts {
+    let stop = |id: usize, fs: &Arc<dyn FileSystem>, deadline| -> Result<(), Errno> {
         let info = super::mount::get_mount_info(id).ok_or(Errno(EIO))?;
         let name = match info.0.as_str() { "/" => "root", "/home" => "home", path => path };
+        fs.requested_shutdown(name, deadline)
+    };
+    let mut result = Ok(());
+    // Loop mounts first, each with more time than a loop device's worker waits
+    // for memory (`loop_channel`). One that is not done by then has kept its
+    // changes, and the filesystem with its file must not stop before it does,
+    // so the shutdown is refused.
+    for (id, fs) in mounts.iter().filter(|(_, fs)| fs.stacked()) {
+        match stop(*id, fs, seconds_from_now(40)) {
+            Err(Errno(EIO)) => result = Err(Errno(EIO)),
+            Err(error) => return Err(error),
+            Ok(()) => {}
+        }
+    }
+    let deadline = seconds_from_now(10);
+    for (id, fs) in mounts.iter().filter(|(_, fs)| !fs.stacked()) {
         // Finish the other barriers under the same deadline even on failure.
-        result = result.and(fs.requested_shutdown(name, deadline));
+        result = result.and(stop(*id, fs, deadline));
     }
     result
 }

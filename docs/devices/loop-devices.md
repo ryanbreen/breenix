@@ -35,8 +35,8 @@ device and inode, and the name the caller stored.
 |---------|--------|
 | `LOOP_CTL_GET_FREE` | The lowest device without a file, or a new one. It is not reserved, so another caller can attach to it first; a program that must have one of its own adds it. ENOSPC when 256 of 256 have files |
 | `LOOP_CTL_ADD` | The number, whose node now exists. EEXIST if it did already, EINVAL outside 0 to 255 |
-| `LOOP_CTL_REMOVE` | The number, whose node is gone. EBUSY while the device is open or has a file, ENODEV if it does not exist |
-| `LOOP_SET_FD` | Attach a regular file, whole, with 512-byte blocks. EBUSY if the device has a file or is still closing the last one, EBADF for a descriptor that cannot be read, EINVAL for another kind of file. A descriptor that cannot be written makes the device read-only. For a device that can be written, EBUSY if a shared mapping can store into the file |
+| `LOOP_CTL_REMOVE` | The number, whose node is gone. EBUSY while the device is open, has a file, or is still closing one, ENODEV if it does not exist |
+| `LOOP_SET_FD` | Attach a regular file, whole, with 512-byte blocks. EBUSY if the device has a file or is still closing the last one, EBADF for a descriptor that cannot be read, EINVAL for another kind of file. A descriptor that cannot be written makes the device read-only. For a device that can be written, EBUSY if a shared mapping can store into the file or its filesystem is frozen |
 | `LOOP_CONFIGURE` | The same with the block size, offset, limit, name, `LO_FLAGS_READ_ONLY`, and `LO_FLAGS_AUTOCLEAR` in one step |
 | `LOOP_CLR_FD` | Detach. EBUSY while a filesystem is mounted from the device. If the node is open elsewhere, the file is detached at the last close and the status shows `LO_FLAGS_AUTOCLEAR`; otherwise it is synced and closed when the request returns. EIO if that sync, or an earlier write that no flush reported, failed; the file is detached even so. It waits as long as that sync does, for the thaw of a frozen filesystem too, and other devices do not wait with it |
 | `LOOP_GET_STATUS64`, `LOOP_SET_STATUS64` | The offset, limit, name, and flags. Setting changes only the autoclear flag of the flags. A new offset or limit is EBUSY while mounted |
@@ -67,8 +67,9 @@ A filesystem believes that it alone writes its blocks. Three rules keep that so 
 - **The same bytes are mounted through one device at a time.** A mount is EBUSY while another device with a common
   part of the same file is mounted, unless neither device can be written (losetup(8) warns of this under
   `--nooverlap`). Root can still open the second node and write to it, as to any disk.
-- **The file's filesystem is not unmounted.** That is EBUSY while a device has a file there, and it is refused
-  before the unmount stops any write, since the filesystem on the device does not survive a failed one.
+- **The file's filesystem is not unmounted.** That is EBUSY while a device has a file there, with `MNT_FORCE` and
+  `MNT_DETACH` too, and it is refused before the unmount stops any write, since the filesystem on the device does not
+  survive a failed one. The paired installer's root freeze, which makes writes fail, is EBUSY for the same reason.
 
 ## Lifetimes
 
@@ -110,12 +111,13 @@ outer one. If the outer one ever waited for the inner one, both would stop, so t
    switched off (`DEFERRED_ADMISSION` in `breenfs/vfs.rs`) has a wait of the same kind: a writer keeps the mount's
    one exact-edit gate at the dirty limit, and the thread needs that gate. Turning the path on needs an answer to
    that first.
-7. **Shutdown thaws each filesystem before it stops one** (`vfs/boot.rs`). An inner filesystem stops before the
-   outer one it is on, and its last commit would wait on a frozen one.
+7. **Shutdown thaws each filesystem before it stops one, and stops the loop mounts first** (`vfs/boot.rs`). Each has
+   40 seconds, longer than the thread waits for memory (below). If one is not done by then the shutdown is refused,
+   with its changes kept, and the filesystem with its file goes on.
 8. **No lock of the loop devices is held while a file's filesystem is waited for** (`loops.rs`). One lock covers each
    device's changes, so a detach that waits for a frozen filesystem has let go of it. The device is closing until
-   then, and the filesystem with its file cannot be unmounted. An unmount does hold it, so that no device takes a
-   file there meanwhile, but only after the sync that waits for a thaw.
+   then, and the filesystem with its file cannot be unmounted. An unmount notes its mount under the lock, so that no
+   device takes a file there meanwhile, and lets go of it. Writes to a loop node have a lock for each device too.
 
 The page daemon does not write pages, so it has no part in this. A loop device on a file in a loop mount is a longer
 chain in the same direction. There is no cycle: a device needs its file before it can be mounted, and refuses
@@ -125,8 +127,12 @@ another while it has one.
 inner one's dirty pages then stay, so a program that keeps writing to it can fill the dirty limit, and writers on
 other filesystems wait for the thaw too. Freeze the inner filesystem first to avoid that.
 
-An unmount of the inner filesystem waits for the thaw as well, since giving its last changes up at a deadline would
-lose them. It syncs first, while it can still be interrupted with the mount left as it was.
+An unmount of the inner filesystem waits for the thaw as well. It syncs first, while it can still be interrupted
+with the mount left as it was. If its last commit then has to wait again it is EBUSY after 10 seconds, with the
+changes kept and the mount in use as before; other mounts give their changes up at that point.
+
+A request on a loop node waits for the thaw even when its caller is killed, since the thread may still be using the
+caller's memory. Init does not shut the machine down while such a process is left, so thaw the outer filesystem first.
 
 ## Durability
 

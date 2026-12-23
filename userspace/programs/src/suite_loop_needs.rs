@@ -152,6 +152,20 @@ fn has_file(number: i64) -> Result<bool, String> {
     }
 }
 
+/// LOOP_CTL_REMOVE, once the device has closed its last file.
+fn remove(number: i64) -> Checked {
+    let control = control()?;
+    let removed = soon(&format!("{} is still busy", node(number)), || {
+        match request(control, LOOP_CTL_REMOVE, number as u64) {
+            removed if removed == number => Ok(true),
+            error if error == -EBUSY => Ok(false),
+            error => Err(format!("LOOP_CTL_REMOVE returned {error}")),
+        }
+    });
+    close(control);
+    removed
+}
+
 /// A device the case made and holds open for reading, since an open for writing
 /// would keep a mount away. The number goes away again with it.
 struct Loop {
@@ -215,10 +229,9 @@ impl Drop for Loop {
             request(self.fd, LOOP_CLR_FD, 0);
         }
         close(self.fd);
-        if let Ok(control) = control() {
-            request(control, LOOP_CTL_REMOVE, self.number as u64);
-            close(control);
-        }
+        // A case that reaches this by passing has no file left to close, and
+        // one that fails has its own message.
+        let _ = remove(self.number);
     }
 }
 
@@ -427,10 +440,7 @@ pub(super) fn file_window() -> CaseResult {
     let device = std::mem::ManuallyDrop::new(device);
     close(device.fd);
     let gone = soon("the file is still attached after the last close", || has_file(number).map(|has| !has));
-    let control = control()?;
-    request(control, LOOP_CTL_REMOVE, number as u64);
-    close(control);
-    gone.map_err(Into::into)
+    gone.and(remove(number)).map_err(Into::into)
 }
 
 /// A fresh 64 MiB BreenFS volume without its runs of zeros, as (offset, length, bytes)
@@ -554,8 +564,6 @@ pub(super) fn mounted_image() -> CaseResult {
     })();
     let unmounted = volume.unmount();
     let gone = soon("the file is still attached after the unmount", || has_file(number).map(|has| !has));
-    let control = control()?;
-    request(control, LOOP_CTL_REMOVE, number as u64);
-    close(control);
-    held.and(unmounted).and(gone).map_err(Into::into)
+    let removed = remove(number);
+    held.and(unmounted).and(gone).and(removed).map_err(Into::into)
 }

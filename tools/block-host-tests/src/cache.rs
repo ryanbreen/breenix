@@ -50,6 +50,24 @@ fn a_forgotten_device_keeps_a_block_in_use() {
     cache.submit(&*device, &group).wait().unwrap();
 }
 
+/// A commit that fails before it submits its group leaves the group's blocks
+/// with no one to submit them.
+#[test]
+fn a_forgotten_device_gives_back_what_a_failed_commit_staged() {
+    let device = Arc::new(RecordingDevice::default());
+    let cache = BufferCache::new(HostWait::new(device.clone()));
+    let group = WriteGroup::hold(&*device, Arc::new(|| {}));
+    for block in [1, 5, 3] {
+        cache.write(&*device, group.clone(), block, &[9; SIZE]).unwrap();
+    }
+    drop(group);
+    cache.forget_device(device.identity());
+    assert_eq!((cache.status(&*device, 1), cache.status(&*device, 5), cache.admission_queues()), (None, None, 0));
+    let next = WriteGroup::hold(&*device, Arc::new(|| {}));
+    cache.write(&*device, next.clone(), 1, &[8; SIZE]).unwrap();
+    cache.submit(&*device, &next).wait().unwrap();
+}
+
 #[test]
 fn flush_orders_later_writes() {
     for hold in [false, true] {

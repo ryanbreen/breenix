@@ -139,7 +139,8 @@ impl Channel {
 
     /// The worker: serve requests from `file` until a stop, or until `idle`
     /// says that the device has had its last user. `token` names this thread.
-    /// The file is synced and closed on the way out, before a stop is answered.
+    /// The file is closed on the way out, synced if it was written since the
+    /// last sync, before a stop is answered.
     pub fn serve(&self, file: impl Backing, token: usize, idle: impl Fn() -> bool) {
         // Without the memory to be known as a worker, a write could deadlock:
         // answer the first request with that, and end.
@@ -184,7 +185,8 @@ impl Channel {
         };
         // After the last close there is no one to tell of an error: a user who
         // wanted to know has flushed.
-        let synced = writes.sync(&file);
+        // One that was not written is not synced, as a sync can wait for a thaw.
+        let synced = if writes.any() { writes.sync(&file) } else { Ok(()) };
         drop(file);
         drop(worker);
         if stopping {
@@ -203,6 +205,10 @@ struct Unsynced {
 }
 
 impl Unsynced {
+    fn any(&self) -> bool {
+        self.bytes != 0 || self.failed.is_some()
+    }
+
     fn write(&mut self, file: &impl Backing, offset: u64, data: &[u8]) -> Result<(), BlockError> {
         let result = patiently(|| file.write(offset, data));
         self.bytes += data.len() as u64;
@@ -219,8 +225,10 @@ impl Unsynced {
     }
 
     fn sync(&mut self, file: &impl Backing) -> Result<(), BlockError> {
-        self.bytes = 0;
         let result = patiently(|| file.sync());
+        if result.is_ok() {
+            self.bytes = 0;
+        }
         self.failed.take().map_or(result, Err)
     }
 }

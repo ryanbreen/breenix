@@ -6101,7 +6101,9 @@ impl<W: Wait + 'static> BreenFs<W> {
                 continue;
             }
             if let Some(node) = entry.vnode(state.overlay.as_deref()).or_else(|| entry.mapped.clone()) {
-                epoch.writable_mappings += node.map.writable_shared() as u64;
+                // A loop device's writes would fail while the freeze holds, and
+                // a mount on the device with them.
+                epoch.writable_mappings += (node.map.writable_shared() + node.map.disks()) as u64;
                 epoch.dirty_files += u64::from(node.map.has_dirty());
             }
         }
@@ -10623,7 +10625,19 @@ impl<W: Wait + 'static> BreenFs<W> {
             state.closed = true;
             state.memory_waiting()
         };
-        self.stop_scrub(deadline)?;
+        // The time can pass while the filesystem that holds a loop device's file
+        // is frozen or short of memory. No storage has failed, so the mount
+        // keeps its changes and stays open for another try.
+        let stacked = self.inner.device.stacked();
+        if let Err(error) = self.stop_scrub(deadline) {
+            if !stacked {
+                return Err(error);
+            }
+            let mut state = self.inner.state.lock();
+            state.closed = false;
+            state.reap_shutdown = false;
+            return Err(Errno(EBUSY));
+        }
         let result = mapped.and_then(|()| self.sync_generation(Some(deadline), true));
         if let Err(error) = result {
             let mut state = self.inner.state.lock();
@@ -10638,11 +10652,12 @@ impl<W: Wait + 'static> BreenFs<W> {
             // passed while N waits for memory. Reopen admission and report
             // ENOMEM, so the caller can retry teardown, as after a refused
             // writeback above. The scrub stopped above stays stopped.
-            let refused = !state.failed && (error == Errno(ENOMEM) || (error == Errno(ETIMEDOUT) && waited));
+            let late = error == Errno(ETIMEDOUT);
+            let refused = !state.failed && (error == Errno(ENOMEM) || (late && (waited || stacked)));
             if refused {
                 state.closed = false;
                 state.reap_shutdown = false;
-                return Err(Errno(ENOMEM));
+                return Err(Errno(if late && !waited { EBUSY } else { ENOMEM }));
             }
             state.fail("shutdown-sync", error);
         }
@@ -10677,6 +10692,10 @@ impl<W: Wait + 'static> BreenFs<W> {
             state.with_caches_mut(core::mem::take)
         };
         drop(kept);
+        if stacked {
+            // What a failed commit staged would refuse the next mount's blocks.
+            self.inner.cache.buffers().forget_device(self.inner.device.identity());
+        }
         teardown_result(removal, result)
     }
     fn stop_scrub(&self, deadline: u64) -> Result<(), Errno> {

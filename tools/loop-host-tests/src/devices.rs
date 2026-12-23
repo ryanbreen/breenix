@@ -440,23 +440,19 @@ fn k40_an_unmount_of_the_files_filesystem_is_refused() {
     let (_node, shared) = (opened(27), image(512));
     let file = FileId { mount: 0x55, ..FILE };
     loops::attach(27, File(shared.clone()), file, Settings::NEW).unwrap();
-    assert_eq!(loops::keep_files(0x55).map(drop), Err(EBUSY));
-    drop(loops::keep_files(0x56).unwrap());
+    assert_eq!(loops::without_files(0x55, || panic!("the unmount went on")), Err(EBUSY));
+    assert_eq!(loops::without_files(0x56, || 5), Ok(5));
     loops::detach(27).unwrap();
 
-    let guard = loops::keep_files(0x55).unwrap();
-    let attached = Arc::new(AtomicBool::new(false));
-    let thread = {
-        let attached = attached.clone();
-        std::thread::spawn(move || {
-            loops::attach(27, File(shared), file, Settings::NEW).unwrap();
-            attached.store(true, Ordering::SeqCst);
-        })
-    };
-    std::thread::sleep(std::time::Duration::from_millis(50));
-    assert!(!attached.load(Ordering::SeqCst));
-    drop(guard);
-    thread.join().unwrap();
+    // The unmount can take long, and files elsewhere do not wait for it.
+    let attach = |mount| loops::attach(27, File(shared.clone()), FileId { mount, ..FILE }, Settings::NEW);
+    loops::without_files(0x55, || {
+        assert_eq!(attach(0x55), Err(EBUSY));
+        assert_eq!(attach(0x56), Ok(()));
+        loops::detach(27).unwrap();
+    })
+    .unwrap();
+    attach(0x55).unwrap();
     loops::detach(27).unwrap();
 }
 
@@ -480,10 +476,11 @@ fn k40_a_read_only_mark_goes_with_the_file() {
 /// go on meanwhile, and the file's filesystem is still in use.
 #[test]
 fn k40_a_detach_that_waits_holds_up_no_other_device() {
-    let (_node, shared) = (opened(40), image(512));
+    let (node, shared) = (opened(40), image(512));
     let _other = opened(41);
     let file = FileId { mount: 0x57, ..FILE };
     loops::attach(40, File(shared.clone()), file, Settings::NEW).unwrap();
+    node.write_block(0, &[1; 512]).unwrap();
     shared.frozen.store(true, Ordering::SeqCst);
     let detached = std::thread::spawn(|| loops::detach(40));
     wait_for("the detach did not sync the file", || shared.syncs.load(Ordering::SeqCst) == 1);
@@ -493,7 +490,7 @@ fn k40_a_detach_that_waits_holds_up_no_other_device() {
         attach(41, &shared, Settings::NEW).unwrap();
         loops::status(41).unwrap();
         loops::detach(41).unwrap();
-        (loops::status(40).unwrap_err(), attach(40, &shared, Settings::NEW), loops::keep_files(0x57).map(drop))
+        (loops::status(40).unwrap_err(), attach(40, &shared, Settings::NEW), loops::without_files(0x57, || ()))
     });
     let start = std::time::Instant::now();
     while !elsewhere.is_finished() && start.elapsed().as_secs() < 5 {
@@ -505,9 +502,35 @@ fn k40_a_detach_that_waits_holds_up_no_other_device() {
     let answers = elsewhere.join().unwrap();
     assert!(!waited, "another device waited for the detach");
     assert_eq!(answers, (ENXIO, Err(EBUSY), Err(EBUSY)));
-    drop(loops::keep_files(0x57).unwrap());
+    loops::without_files(0x57, || ()).unwrap();
     attach(40, &shared, Settings::NEW).unwrap();
     loops::detach(40).unwrap();
+}
+
+/// Its number is not given up while the last file is being closed: a device
+/// added there would not take a file.
+#[test]
+fn k40_a_device_is_not_removed_while_it_closes_its_file() {
+    let (node, shared) = (opened(43), image(512));
+    attach(43, &shared, Settings { autoclear: true, ..Settings::NEW }).unwrap();
+    node.write_block(0, &[1; 512]).unwrap();
+    shared.frozen.store(true, Ordering::SeqCst);
+    drop(node);
+    wait_for("the last close did not sync the file", || shared.syncs.load(Ordering::SeqCst) == 1);
+    let removed = loops::remove(43);
+    shared.frozen.store(false, Ordering::SeqCst);
+    assert_eq!(removed, Err(EBUSY));
+    wait_for("the device kept its file", || loops::remove(43).is_ok());
+}
+
+/// A sync can wait for a thaw, so a device that did not write does not ask.
+#[test]
+fn k40_a_file_that_was_not_written_is_closed_without_a_sync() {
+    let (node, shared) = (opened(44), image(512));
+    attach(44, &shared, Settings::NEW).unwrap();
+    node.read_block(0, &mut [0; 512]).unwrap();
+    loops::detach(44).unwrap();
+    assert_eq!((shared.syncs.load(Ordering::SeqCst), shared.closed.load(Ordering::SeqCst)), (0, true));
 }
 
 /// The filesystem on the device fails for good on a write error, and memory
