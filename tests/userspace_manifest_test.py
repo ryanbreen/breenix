@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tests'))
@@ -98,6 +99,17 @@ class ManifestTests(unittest.TestCase):
         self.assertIn('packed before', result.stderr)
         os.utime(disk, (stamp + 60, stamp + 60))
         self.assertEqual(self.run_tool('check', '--disk', str(disk)).returncode, 0)
+
+    def test_development_toolchain_commands_need_its_image(self):
+        self.assertEqual(self.run_tool('write', '--toolchain', 'x86_64-abc').returncode, 0)
+        with patch.dict(os.environ):
+            os.environ.pop('BREENIX_E6_DEVBOX', None)
+            self.assert_refused('development toolchain x86_64-abc')
+            os.environ['BREENIX_E6_DEVBOX'] = '/staged/x86_64-abc'
+            self.assertEqual(self.run_tool('check').returncode, 0)
+            del os.environ['BREENIX_E6_DEVBOX']
+            self.assertEqual(self.run_tool('write').returncode, 0)
+            self.assertEqual(self.run_tool('check').returncode, 0)
 
     def test_unchanged_rewrite_keeps_the_manifest_time(self):
         manifest = self.elfs / '.userspace-manifest.json'
