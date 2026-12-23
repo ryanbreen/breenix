@@ -78,7 +78,7 @@ between columns, as the window under it asks.
 
 ## Moving a window, and checking frames
 
-A pointer reports motion faster than a large window repaints. bwm takes every motion, and publishes and repaints
+A pointer can report motion faster than a large window repaints. bwm takes the motions as they come, and publishes and repaints
 the dragged window once per frame, at its newest place.
 
 The login screen's bwm and the suites' desktops read each new client's first frame back from the screen and compare
