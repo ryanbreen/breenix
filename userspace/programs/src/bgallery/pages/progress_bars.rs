@@ -1,6 +1,8 @@
 //! Progress bar: libbui::widget::progress.
 use libbui::tree::Node;
+use libbui::theme::Hue;
 use libbui::widget::button::Button;
+use libbui::widget::group;
 use libbui::widget::progress::{Progress, ProgressBar, ProgressEvent};
 use libbui::{InputState, Key, KeyInput, Rect, Theme, WidgetEvent};
 use libgfx::surface::Surface;
@@ -62,13 +64,14 @@ impl page::Page for Page {
     }
     fn lay(&mut self, l: &mut Layout) {
         let w = 240.min(l.inner_width());
-        let check = &l.theme.check;
+        let hue = |hue| group::hue(l.theme, hue);
+        let segments = bar(Progress::Segments(vec![(0.55, hue(Hue::Green)), (0.15, hue(Hue::Red)), (0.05, hue(Hue::Blue))]));
         l.states();
         let mut unknown = bar(Progress::Unknown);
         for _ in 0..5 {
             unknown.step();
         }
-        let segments = bar(Progress::Segments(vec![(0.55, check.bar_pass), (0.15, check.bar_fail), (0.05, check.bar_run)]));
+
         let mut titled = bar(Progress::Fraction(0.6)).title("Preparing").detail("3 of 5 folders");
         titled.set(Progress::Fraction(0.6));
         let mut focused = bar(Progress::Fraction(0.3)).cancellable(true);

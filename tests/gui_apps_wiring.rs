@@ -67,12 +67,37 @@ fn both_close_actions_use_the_one_declared_session() {
     assert!(close.contains("t.launch_next("));
 }
 
+/// These apps leave their window to `breengel::app`, whose own tests cover input, idling, and
+/// closing.
 #[test]
-fn blog_dispatches_input_before_presenting() {
-    let source = include_str!("../userspace/programs/src/blog.rs");
-    assert!(!source.contains("win.poll_events()"));
-    assert!(source.contains("win.dispatch(|delivered|"));
-    assert!(source.contains("Handled::Redraw"));
+fn apps_on_the_runner_have_no_loop_of_their_own() {
+    let stage = include_str!("../userspace/programs/src/demos/stage.rs");
+    for (name, source) in [
+        ("bgallery", include_str!("../userspace/programs/src/bgallery.rs")),
+        ("bcheck", include_str!("../userspace/programs/src/bcheck.rs")),
+        ("blog", include_str!("../userspace/programs/src/blog.rs")),
+        ("bounce", include_str!("../userspace/programs/src/bounce.rs")),
+        ("stage", stage),
+        ("particles", include_str!("../userspace/programs/src/particles.rs")),
+        ("confetti", include_str!("../userspace/programs/src/confetti.rs")),
+        ("demo", include_str!("../userspace/programs/src/demo.rs")),
+        ("rectangles", include_str!("../userspace/programs/src/rectangles.rs")),
+    ] {
+        for forbidden in ["Window::new", "poll_events", "dispatch(", "present(", "commit_no_change", "set_tree(",
+            "libbreenix::graphics", "libgfx_ref", "fb_mmap", "mouse_pos", "clock_monotonic", "now_monotonic"] {
+            assert!(!source.contains(forbidden), "{name}: unexpected {forbidden}");
+        }
+        let (runs, body) = if source.contains("stage::play(") { ("stage::play(", stage) } else { ("run(", source) };
+        assert!(source.contains(runs) && body.contains("impl") && body.contains("App for "), "{name}: not on the runner");
+    }
+    for animated in [stage, include_str!("../userspace/programs/src/bounce.rs")] {
+        assert!(animated.contains("ui.set_animating(true)") && animated.contains("UiEvent::Frame"));
+    }
+    let runner = include_str!("../libs/breengel/src/app.rs");
+    assert!(!runner.contains("poll_events"), "polling cannot acknowledge handled input");
+    for required in ["win.wait_dispatch(", "win.commit_no_change()", "win.set_tree(", "win.present()", "win.apply_resize("] {
+        assert!(runner.contains(required), "runner: missing {required}");
+    }
 }
 
 #[test]
@@ -102,13 +127,6 @@ fn live_font_change_advances_the_session_clock_before_waiting_for_reload() {
         "font reload is paced at 250 ms of the frozen session clock; wall-clock polling cannot advance it");
 }
 
-#[test]
-fn bcheck_dispatches_input_before_presenting() {
-    let source = include_str!("../userspace/programs/src/bcheck.rs");
-    assert!(!source.contains("win.poll_events()"));
-    assert!(source.contains("win.dispatch(|delivered|"));
-    assert!(source.contains("Handled::Redraw"));
-}
 
 #[test]
 fn guskit_uses_window_dispatch_and_publishes_tree() {
@@ -130,31 +148,13 @@ fn guskit_uses_window_dispatch_and_publishes_tree() {
 }
 
 #[test]
-fn bounce_uses_animation_dispatch_and_publishes_status() {
-    let source = include_str!("../userspace/programs/src/bounce.rs");
-    for forbidden in ["poll_events", "clock_monotonic", "libbreenix::graphics", "fb_mmap"] {
+fn biconkit_uses_window_animation_and_status() {
+    let source = include_str!("../userspace/programs/src/biconkit.rs");
+    for forbidden in ["poll_events", "libbreenix::graphics", "libgfx_ref", "fb_mmap", "mouse_pos", "clock_monotonic", "now_monotonic"] {
         assert!(!source.contains(forbidden), "unexpected {forbidden}");
     }
-    for required in ["Event::CloseRequested", "win.set_animating(true)", "win.wait_dispatch(", "win.set_tree("] {
+    for required in ["Window::new_without_fonts", "Event::CloseRequested", "Event::AnimationTick", "win.set_animating(true)", "win.wait_dispatch(", "win.surface()", "win.set_tree(", "Event::ResizeRequested"] {
         assert!(source.contains(required), "missing {required}");
-    }
-}
-
-#[test]
-fn demos_use_window_animation_and_status() {
-    for (name, source) in [
-        ("particles", include_str!("../userspace/programs/src/particles.rs")),
-        ("confetti", include_str!("../userspace/programs/src/confetti.rs")),
-        ("demo", include_str!("../userspace/programs/src/demo.rs")),
-        ("rectangles", include_str!("../userspace/programs/src/rectangles.rs")),
-        ("biconkit", include_str!("../userspace/programs/src/biconkit.rs")),
-    ] {
-        for forbidden in ["poll_events", "libbreenix::graphics", "libgfx_ref", "fb_mmap", "mouse_pos", "clock_monotonic", "now_monotonic"] {
-            assert!(!source.contains(forbidden), "{name}: unexpected {forbidden}");
-        }
-        for required in ["Window::new_without_fonts", "Event::CloseRequested", "Event::AnimationTick", "win.set_animating(true)", "win.wait_dispatch(", "win.surface()", "win.set_tree(", "Event::ResizeRequested"] {
-            assert!(source.contains(required), "{name}: missing {required}");
-        }
     }
 }
 
@@ -181,15 +181,16 @@ fn app_close_uses_alt_and_desktop_exit() {
 
 #[test]
 fn blog_font_change_republishes_the_drawing_font() {
+    // The runner loads a changed font, then lays the app out again, draws it, and publishes its tree;
+    // the gallery renderer's tests check that the log reports the font it draws with.
+    let runner = include_str!("../libs/breengel/src/app.rs");
+    let settle = runner.split("fn settle(").nth(1).unwrap().split("for (id, delay, period)").next().unwrap();
+    assert!(settle.find("self.load_mono(win)").unwrap() < settle.find("self.layout()").unwrap());
     let source = include_str!("../userspace/programs/src/blog.rs");
-    let publish = source.split("fn publish_tree(").nth(1).unwrap().split("fn format_line_number(").next().unwrap();
-    assert!(publish.contains("win.mono_path()"));
-    assert!(publish.contains("fonts.size"));
-    let events = source.split("Event::FontChanged =>").nth(1).unwrap();
-    let reload = events.split("if reload_font {").nth(1).unwrap();
-    assert!(reload.contains("fonts.size = new_size"));
-    assert!(reload.contains("needs_redraw = true"));
-    assert!(reload.contains("publish_tree(&mut win, &tabs, tab_bar.selected(), visible_lines, &fonts)"));
+    let layout = source.split("UiEvent::Layout =>").nth(1).unwrap().split("UiEvent::").next().unwrap();
+    for taken in ["take_mono_font()", "mono_size()", "mono_path()"] {
+        assert!(layout.contains(taken), "the log keeps its old font: no {taken} on Layout");
+    }
 }
 
 #[test]

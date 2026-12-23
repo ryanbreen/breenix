@@ -34,7 +34,7 @@ mod dismiss;
 mod launch;
 #[path = "blauncher/query.rs"]
 mod query;
-#[path = "bcheck/pointer.rs"]
+#[path = "blauncher/pointer.rs"]
 mod pointer;
 #[path = "blauncher/view.rs"]
 mod view;

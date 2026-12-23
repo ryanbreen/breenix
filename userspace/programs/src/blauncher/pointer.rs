@@ -1,5 +1,5 @@
-//! System Check's pointer: window events in device pixels, made into libbui input in logical
-//! units for the scroll bar.
+//! The launcher's pointer: window events in device pixels, made into libbui input in logical
+//! units for the list.
 use libbui::InputState;
 
 #[derive(Default)]
