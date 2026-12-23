@@ -148,9 +148,11 @@ pub enum Request {
 /// The request prctl(2) `option` makes with its four further arguments,
 /// or its refusal, if `option` is one of these.
 ///
-/// PR_CAPBSET_DROP and a nonzero PR_SET_SECUREBITS are stubs: root is refused
-/// with EINVAL, since the bounding set and the securebits would each hold
-/// back privilege that Breenix grants by user ID. PR_CAP_AMBIENT_RAISE is
+/// PR_CAPBSET_DROP and a nonzero PR_SET_SECUREBITS are stubs, since the
+/// bounding set and the securebits would each hold back privilege that
+/// Breenix grants by user ID. The drop is EPERM: its page also gives EINVAL
+/// for a capability past the last, and a caller that drops each in turn
+/// until EINVAL would take that for success. PR_CAP_AMBIENT_RAISE is
 /// EPERM for each capability, as its page gives for one that is not
 /// inheritable. The ambient set is empty, so lowering or clearing it is done.
 pub fn request(option: u32, args: [u64; 4]) -> Option<Result<Request, i32>> {
@@ -159,6 +161,7 @@ pub fn request(option: u32, args: [u64; 4]) -> Option<Result<Request, i32>> {
         (PR_SET_NO_NEW_PRIVS, [1, 0, 0, 0]) => Ok(Request::SetNoNewPrivs),
         (PR_GET_NO_NEW_PRIVS, [0, 0, 0, 0]) => Ok(Request::GetNoNewPrivs),
         (PR_CAPBSET_READ, [cap, ..]) if valid(cap) => Ok(Request::Answer(1)),
+        (PR_CAPBSET_DROP, [cap, ..]) if valid(cap) => Err(EPERM),
         (PR_CAPBSET_DROP, _) => Ok(Request::Privileged(Err(EINVAL))),
         (PR_GET_SECUREBITS, _) => Ok(Request::Answer(0)),
         (PR_SET_SECUREBITS, [0, ..]) => Ok(Request::Privileged(Ok(0))),

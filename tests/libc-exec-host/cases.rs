@@ -122,19 +122,21 @@ fn subreaper_prctl_routes_only_its_typed_argument_and_translates_errno() {
 #[test]
 fn capability_prctls_pass_the_arguments_their_pages_give() {
     PRCTL_RESULT.with(|result| result.set(1));
-    for (option, given) in [
-        (process::PR_SET_NO_NEW_PRIVS, [1, 0, 0, 4]),
-        (process::PR_GET_NO_NEW_PRIVS, [0, 0, 0, 5]),
-        (process::PR_CAP_AMBIENT, [1, 40, 0, 6]),
-        // These read one argument, and PR_GET_SECUREBITS reads 0.
-        (process::PR_CAPBSET_READ, [40, 0, 0, 0]),
-        (process::PR_CAPBSET_DROP, [40, 0, 0, 0]),
-        (process::PR_SET_SECUREBITS, [3, 0, 0, 0]),
-        (process::PR_GET_SECUREBITS, [0, 0, 0, 0]),
+    // Each case: the request, the arguments given, and how many its page has.
+    for (option, given, own) in [
+        (process::PR_SET_NO_NEW_PRIVS, [1, 0, 0, 4], 4),
+        (process::PR_GET_NO_NEW_PRIVS, [0, 0, 0, 5], 4),
+        (process::PR_CAP_AMBIENT, [1, 40, 0, 6], 4),
+        (process::PR_CAPBSET_READ, [40, 7, 8, 9], 1),
+        (process::PR_CAPBSET_DROP, [40, 7, 8, 9], 1),
+        (process::PR_SET_SECUREBITS, [3, 7, 8, 9], 1),
+        (process::PR_GET_SECUREBITS, [6, 7, 8, 9], 0),
     ] {
         let [a, b, c, d]: [i64; 4] = given;
         unsafe { assert_eq!(prctl(option, a, b, c, d), 1); }
-        assert_eq!(PRCTL_CALL.with(Cell::get), Some((option as u64, given.map(|v| v as u64))));
+        let mut passed = given.map(|v| v as u64);
+        passed[own..].fill(0);
+        assert_eq!(PRCTL_CALL.with(Cell::get), Some((option as u64, passed)));
     }
     PRCTL_RESULT.with(|result| result.set(-22));
     unsafe { assert_eq!(prctl(process::PR_SET_NO_NEW_PRIVS, 0i64, 0i64, 0i64, 0i64), -1); }
