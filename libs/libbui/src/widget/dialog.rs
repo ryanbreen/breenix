@@ -316,6 +316,8 @@ impl Dialog {
             f.label_y = y;
             y += m.small_line + sp.s;
             f.field.rect = Rect::new(x0, y, content, theme.control_height);
+            // The text may be in a new font, or the box narrower: keep the caret in view.
+            f.field.set_theme(&theme);
             y += theme.control_height;
         }
         self.error_lines = match &self.error {

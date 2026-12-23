@@ -932,7 +932,9 @@ fn render(fb: &mut Surface, app: &App, scale: u32, font: &mut Option<CachedFont>
         text.push(field.label, x0, y + p.middle(field_h, &p.small), &p.small, theme.text_secondary, s);
         control(fb, &p, r, theme.panel_bg, (app.focus == Focus::Field(i), theme.group.back));
         let inside = [r[0] + p.px(sp.s), r[1], r[2] - p.px(2 * sp.s), r[3]];
-        text.push(field.shown(), r[0] + p.px(sp.m), y + p.middle(field_h, &p.body), &p.body, theme.text_primary, inside);
+        let shown = field.shown();
+        let x = layout::field_text_x(r[0] + p.px(sp.m), r[0] + r[2] - p.px(sp.m), measure(font, &shown, &p.body));
+        text.push(shown, x, y + p.middle(field_h, &p.body), &p.body, theme.text_primary, inside);
         if beside == Some(i) {
             text.push(sheet.message.clone(), r[0] + r[2] + p.px(sp.m), y + p.middle(field_h, &p.small), &p.small, theme.text_secondary, s);
         }

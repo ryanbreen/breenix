@@ -424,6 +424,31 @@ fn secret_fields_edit_by_character_and_show_dots() {
     assert!(field.bytes().is_empty());
 }
 
+/// Typing goes at a field's end, so text too wide for the field shows its end, at the look's
+/// size and at the largest the user can choose; shorter text starts at the field's left.
+#[test]
+fn a_field_shows_the_end_of_text_too_wide_for_it() {
+    use libgfx::ttf_font::{text_width_bytes, CachedFont, Font};
+    let sans = include_bytes!("../fonts/DejaVuSans.ttf");
+    let mut font = CachedFont::with_default_cache(Font::parse(sans).unwrap());
+    let t = Theme::active();
+    let (left, right) = (2 * t.space.m, 2 * (t.field_width - t.space.m));
+    let dns = secret_dialog::Field::text("servers", "Name servers", 64);
+    let secret = secret_dialog::Field::secret("new", "New password");
+    for (field, fits) in [
+        (dns.filled("192.168.100.1"), true),
+        (secret_dialog::Field::text("servers", "Name servers", 64).filled("192.168.100.1 192.168.100.2 192.168.100.3"), false),
+        (secret.filled(&"x".repeat(64)), false),
+    ] {
+        for size in [1.0, 1.25] {
+            let width = text_width_bytes(&mut font, field.shown().as_bytes(), 2.0 * size * t.text.body);
+            assert_eq!(width <= right - left, fits, "{} is {width} wide", field.shown());
+            let x = layout::field_text_x(left, right, width);
+            assert_eq!((x == left, x + width <= right), (fits, true), "{} at {x}, {width} wide, in {left}..{right}", field.shown());
+        }
+    }
+}
+
 fn iface(name: &str) -> network::Iface {
     network::Iface { name: name.into(), up: true, addresses: vec!["10.0.2.15/24".into()], configured: None }
 }

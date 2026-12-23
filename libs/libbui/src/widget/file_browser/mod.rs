@@ -351,6 +351,9 @@ impl FileBrowser {
         self.rect = rect;
         self.theme = *theme;
         self.lay_out();
+        if let Some(r) = &mut self.rename {
+            r.field.set_theme(theme);
+        }
         self.clamp_scroll();
         self.relayout();
     }
@@ -1280,6 +1283,7 @@ impl FileBrowser {
             let field = self.goto_field_rect(&self.goto_panel());
             if let Some(g) = &mut self.goto {
                 g.field.rect = field;
+                g.field.set_theme(&self.theme);
             }
         }
     }
