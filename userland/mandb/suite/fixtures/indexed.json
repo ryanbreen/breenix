@@ -1,0 +1,32 @@
+{
+  "entries": [
+    {
+      "kind": "directory",
+      "path": "m",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "directory",
+      "path": "m/man1",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "file",
+      "path": "m/man1/alpha.1",
+      "text": ".TH ALPHA 1\n.SH NAME\nalpha \\- print the first letter\n",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "file",
+      "path": "m/man1/beta.1",
+      "text": ".TH BETA 1\n.SH NAME\nbeta, gamma \\- second and third letters\n",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "file",
+      "path": "m/index.db",
+      "text": "wonderland-man-index 1\nD\tman1\t1700000000\t0\nE\talpha\t1\t1\t1700000000\t0\tA\t\t\t\tprint the first letter\nE\tbeta\t1\t1\t1700000000\t0\tA\t\t\t\tsecond and third letters\nE\tgamma\t1\t1\t1700000000\t0\tC\tbeta\t\t\t\n",
+      "mtime": 1700000000
+    }
+  ]
+}

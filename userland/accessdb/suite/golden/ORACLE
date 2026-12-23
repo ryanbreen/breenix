@@ -1,0 +1,6 @@
+list	sha256:f77c28b4e2b1a1cc73cca0f4685c2aa003a840184bec3e358c8f5369d6265b0f accessdb	man-db 2.13.1-1
+list-top	sha256:f77c28b4e2b1a1cc73cca0f4685c2aa003a840184bec3e358c8f5369d6265b0f accessdb	man-db 2.13.1-1
+list-links	sha256:f77c28b4e2b1a1cc73cca0f4685c2aa003a840184bec3e358c8f5369d6265b0f accessdb	man-db 2.13.1-1
+missing	sha256:f77c28b4e2b1a1cc73cca0f4685c2aa003a840184bec3e358c8f5369d6265b0f accessdb	man-db 2.13.1-1
+directory	sha256:f77c28b4e2b1a1cc73cca0f4685c2aa003a840184bec3e358c8f5369d6265b0f accessdb	man-db 2.13.1-1
+bad-option	sha256:f77c28b4e2b1a1cc73cca0f4685c2aa003a840184bec3e358c8f5369d6265b0f accessdb	man-db 2.13.1-1

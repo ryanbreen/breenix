@@ -1,0 +1,20 @@
+_X(1)                        General Commands Manual                       _X(1)
+
+AA
+       • bullet one text that is long enough to be wrapped to a second line of
+         the output for the test
+
+       • bullet two
+
+         no tag
+
+       long tag here
+             text
+
+       1.  num
+
+       10. num
+
+       end
+
+                                                                          _X(1)

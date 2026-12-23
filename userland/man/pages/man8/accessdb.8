@@ -1,0 +1,38 @@
+.TH ACCESSDB 8 "December 2026" "Wonderland" "System Administration"
+.SH NAME
+accessdb \- show the entries of a manual page index
+.SH SYNOPSIS
+\fBaccessdb\fR [\fB\-d\fR] [\fIINDEX\fR]
+.SH DESCRIPTION
+Print each entry of INDEX, a file that mandb(8) made, for examining what
+apropos(1) and whatis(1) search. The default is /var/cache/man/index.db.
+.PP
+Each line has a name in lower case, an arrow, and the entry in quotation marks:
+the name as it is spelled, or \- when that is the same, the extension, the
+section, the modification time in seconds and nanoseconds, the kind, the page
+it stands for, the preprocessors the page needs, the compression suffix, and
+the summary, with \- for an empty field. A name with several entries lists them
+first, and each entry's line then begins with the name, a tilde, and the
+extension. The first line shows the version of this layout, which follows other
+systems' accessdb and is not the layout of the file. mandb(8) describes that.
+.SH OPTIONS
+.TP
+\fB\-d\fR, \fB\-\-debug\fR
+Show on standard error the configuration that was read.
+.TP
+\fB\-?\fR, \fB\-\-help\fR
+Show the help and exit.
+.TP
+\fB\-\-usage\fR
+Show the synopsis and exit.
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Show the version and exit.
+.SH EXIT STATUS
+0 on success, 1 for a usage error, and 2 when INDEX cannot be read.
+.SH EXAMPLE
+.EX
+accessdb ~/man/index.db
+.EE
+.SH SEE ALSO
+apropos(1), whatis(1), mandb(8)

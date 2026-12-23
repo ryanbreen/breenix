@@ -1,0 +1,2 @@
+{prog}: unrecognized option '--nosuch'
+Try '{prog} --help' or 'lexgrog --usage' for more information.

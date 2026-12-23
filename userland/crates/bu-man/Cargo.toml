@@ -1,0 +1,23 @@
+[package]
+name = "bu-man"
+version = "0.1.0"
+edition.workspace = true
+license = "MIT OR Apache-2.0"
+publish.workspace = true
+
+[dependencies]
+bu-bzip2 = { path = "../bu-bzip2" }
+bu-diag = { path = "../bu-diag" }
+bu-flate = { path = "../bu-flate" }
+bu-locale = { path = "../bu-locale" }
+bu-lzw = { path = "../bu-lzw" }
+bu-opt = { path = "../bu-opt" }
+bu-regex = { path = "../bu-regex" }
+bu-roff = { path = "../bu-roff" }
+bu-sys = { path = "../bu-sys" }
+bu-xz = { path = "../bu-xz" }
+bu-zstd = { path = "../bu-zstd" }
+iconv = { path = "../../iconv" }
+
+[lints]
+workspace = true

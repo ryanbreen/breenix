@@ -1,0 +1,15 @@
+.nf
+a	b	c
+.ta 10 20 30
+a	b	c
+.ta 10n 20nR 40nC
+a	right	center	x
+.ta T 5
+a	b	c
+.tc .
+.ta 20
+a	b
+.tc
+.lc -
+.ta 20
+ab

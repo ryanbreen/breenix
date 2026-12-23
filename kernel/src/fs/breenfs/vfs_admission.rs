@@ -126,7 +126,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             let _wait = self.inner.costs.span(cost, CostPhase::Wait);
             #[cfg(feature = "profile")]
             let _site = mutation_cost::wait_site(cost, mutation_cost::WaitSite::Dirty);
-            pool.progress.wait(progress, None)?;
+            pool.progress.wait(progress, self.stop_limit()?)?;
         }
     }
 

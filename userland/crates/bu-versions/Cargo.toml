@@ -14,6 +14,7 @@ name = "version"
 harness = false
 
 [dev-dependencies]
+accessdb = { path = "../../accessdb" }
 accton = { path = "../../accton" }
 addgroup = { path = "../../addgroup" }
 addpart = { path = "../../addpart" }
@@ -22,6 +23,7 @@ adduser = { path = "../../adduser" }
 adjtimex = { path = "../../adjtimex" }
 agetty = { path = "../../agetty" }
 anacron = { path = "../../anacron" }
+apropos = { path = "../../apropos" }
 ar = { path = "../../ar" }
 arch = { path = "../../arch" }
 arp = { path = "../../arp" }
@@ -55,6 +57,7 @@ bzmore = { path = "../../bzmore" }
 cal = { path = "../../cal" }
 captoinfo = { path = "../../captoinfo" }
 cat = { path = "../../cat" }
+catman = { path = "../../catman" }
 cfdisk = { path = "../../cfdisk" }
 chacl = { path = "../../chacl" }
 chage = { path = "../../chage" }
@@ -234,6 +237,7 @@ ldd = { path = "../../ldd" }
 less = { path = "../../less" }
 lessecho = { path = "../../lessecho" }
 lesskey = { path = "../../lesskey" }
+lexgrog = { path = "../../lexgrog" }
 link = { path = "../../link" }
 ln = { path = "../../ln" }
 loadkeys = { path = "../../loadkeys" }
@@ -276,6 +280,10 @@ lzmore = { path = "../../lzmore" }
 lzop = { path = "../../lzop" }
 m4 = { path = "../../m4" }
 man = { path = "../../man" }
+man-recode = { path = "../../man-recode" }
+manconv = { path = "../../manconv" }
+mandb = { path = "../../mandb" }
+manpath = { path = "../../manpath" }
 mapscrn = { path = "../../mapscrn" }
 mcookie = { path = "../../mcookie" }
 md5sum = { path = "../../md5sum" }
@@ -315,6 +323,7 @@ nm = { path = "../../nm" }
 nohup = { path = "../../nohup" }
 nologin = { path = "../../nologin" }
 nproc = { path = "../../nproc" }
+nroff = { path = "../../nroff" }
 nslookup = { path = "../../nslookup" }
 ntpd = { path = "../../ntpd" }
 numfmt = { path = "../../numfmt" }
@@ -518,6 +527,7 @@ watchdog = { path = "../../watchdog" }
 wc = { path = "../../wc" }
 wdctl = { path = "../../wdctl" }
 wget = { path = "../../wget" }
+whatis = { path = "../../whatis" }
 whereis = { path = "../../whereis" }
 which = { path = "../../which" }
 who = { path = "../../who" }
@@ -555,6 +565,7 @@ zipsplit = { path = "../../zipsplit" }
 zless = { path = "../../zless" }
 zmore = { path = "../../zmore" }
 znew = { path = "../../znew" }
+zsoelim = { path = "../../zsoelim" }
 zstd = { path = "../../zstd" }
 zstdcat = { path = "../../zstdcat" }
 zstdgrep = { path = "../../zstdgrep" }

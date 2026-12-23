@@ -1,0 +1,25 @@
+.de XX
+Args: \\$1 and \\$2, count \\n(.$, all \\$*, quoted \\$@.
+..
+.XX one two three
+.br
+.XX "one two" three
+.br
+.de YY
+.nr n +1
+Count is \\n[n].
+.if \\n[n]<5 .YY
+..
+.nr n 0
+.YY
+.br
+.am XX
+Appended \\$0.
+..
+.XX a b
+.br
+.rm XX
+.XX gone
+.rn YY ZZ
+.nr n 3
+.ZZ

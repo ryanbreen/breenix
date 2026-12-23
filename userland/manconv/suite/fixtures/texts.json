@@ -1,0 +1,76 @@
+{
+  "entries": [
+    {
+      "kind": "file",
+      "path": "l1",
+      "hex": "636166e9206c6174696e0a",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "file",
+      "path": "u8",
+      "text": "café utf\n",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "file",
+      "path": "asc",
+      "text": "plain\n",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "file",
+      "path": "mix",
+      "hex": "62616420fffe20c3a90a",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "file",
+      "path": "d1",
+      "hex": "275c22202d2a2d20636f64696e673a2049534f2d383835392d31202d2a2d0a636166e90a",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "file",
+      "path": "du",
+      "text": "'\\\" -*- coding: UTF-8 -*-\ncafé\n",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "file",
+      "path": "dt",
+      "hex": "275c222074202d2a2d20636f64696e673a2049534f2d383835392d31202d2a2d0a636166e90a",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "file",
+      "path": "dm",
+      "hex": "275c22202d2a2d206d6f64653a2074726f66663b20636f64696e673a206c6174696e313b20783a2079202d2a2d0a636166e90a",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "file",
+      "path": "ddot",
+      "hex": "2e5c22202d2a2d20636f64696e673a2049534f2d383835392d31202d2a2d0a636166e90a",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "file",
+      "path": "late",
+      "hex": "6f6b206c696e650a7365636f6e6420636166e90a",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "file",
+      "path": "wide",
+      "text": "€ euro — dash ‘q’\n",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "file",
+      "path": "r",
+      "hex": "f1f20a",
+      "mtime": 1700000000
+    }
+  ]
+}

@@ -1,0 +1,13 @@
+one
+.br
+two
+.sp
+three
+.sp 2
+four
+.sp |10
+five
+
+six
+  leading spaces
+trailing   inner   spaces

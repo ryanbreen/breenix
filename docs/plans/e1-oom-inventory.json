@@ -271,6 +271,18 @@
    "status": "converted"
   },
   {
+   "file": "kernel/src/block/loops.rs",
+   "owner": "E1-18",
+   "error": "ENOMEM from umount(2) or a listing of /dev",
+   "rollback": "before the unmount begins, or before the listing is returned",
+   "functions": [
+    "numbers",
+    "without_files"
+   ],
+   "status": "converted",
+   "reason": "Each push follows a try_reserve of one entry."
+  },
+  {
    "file": "kernel/src/block/mod.rs",
    "owner": "E1-18",
    "error": "I/O error from fallible discovery; boot callers diagnose a refusal or use a boot expectation",
@@ -310,6 +322,17 @@
     "try_device"
    ],
    "status": "converted"
+  },
+  {
+   "file": "kernel/src/block/stacked.rs",
+   "owner": "E1-18",
+   "error": "BlockError::OutOfMemory",
+   "rollback": "before the worker takes a request",
+   "functions": [
+    "Worker::enter"
+   ],
+   "status": "converted",
+   "reason": "The push follows a try_reserve of one entry."
   },
   {
    "file": "kernel/src/block/table.rs",
@@ -1681,10 +1704,11 @@
    "rollback": "before the flag or the listing is published",
    "functions": [
     "hardware::list",
-    "hardware::mark_read_only"
+    "hardware::mark_read_only",
+    "hardware::nodes"
    ],
    "status": "converted",
-   "reason": "list reserves a disk's entry and those of its partitions before it pushes them. mark_read_only reserves one entry."
+   "reason": "list reserves a disk's entry and those of its partitions before it pushes them. mark_read_only reserves one entry. nodes reserves the disks and the loop devices before it fills the list."
   },
   {
    "file": "kernel/src/fs/devfs/entries.rs",
