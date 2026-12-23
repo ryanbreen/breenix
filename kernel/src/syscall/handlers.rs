@@ -2393,12 +2393,13 @@ pub fn sys_execv_with_frame(
 ///
 /// arg1 = path_ptr (null-terminated C string to ELF binary path)
 /// arg2 = argv_ptr (null-terminated array of string pointers, or NULL)
+/// arg3 = envp_ptr (the child's environment, likewise)
 ///
 /// Returns: child PID on success, or `SyscallResult::Err(errno)` with a
 /// positive errno (the negative-`i64`-as-`u64` return convention belongs to
 /// aarch64's raw-syscall encoding, not this arch's `SyscallResult`).
 #[cfg(target_arch = "x86_64")]
-pub fn sys_spawn(path_ptr: u64, argv_ptr: u64) -> SyscallResult {
+pub fn sys_spawn(path_ptr: u64, argv_ptr: u64, envp_ptr: u64) -> SyscallResult {
     use super::errno::{EFAULT, ENOMEM, ESRCH};
 
     if path_ptr == 0 {
@@ -2413,7 +2414,7 @@ pub fn sys_spawn(path_ptr: u64, argv_ptr: u64) -> SyscallResult {
     let program_path = program_path.as_str();
 
     // execve(2)'s limit: a list over ARG_MAX is E2BIG.
-    let arguments = match super::exec::Arguments::for_spawn(program_path, argv_ptr) {
+    let arguments = match super::exec::Arguments::for_spawn(program_path, argv_ptr, envp_ptr) {
         Ok(arguments) => arguments,
         Err(errno) => return SyscallResult::Err(errno),
     };
@@ -2474,7 +2475,7 @@ pub fn sys_spawn(path_ptr: u64, argv_ptr: u64) -> SyscallResult {
         Ok(name) => name,
         Err(errno) => return SyscallResult::Err(errno),
     };
-    let (argv_slices, _) = match arguments.slices() {
+    let (argv_slices, envp_slices) = match arguments.slices() {
         Ok(slices) => slices,
         Err(errno) => return SyscallResult::Err(errno),
     };
@@ -2504,7 +2505,7 @@ pub fn sys_spawn(path_ptr: u64, argv_ptr: u64) -> SyscallResult {
         let mut manager_guard = crate::process::manager();
         match *manager_guard {
             Some(ref mut manager) => {
-                manager.spawn_process(parent_pid, process_name, elf_vec, &argv_slices, Some(exe_path), reclaim_room)
+                manager.spawn_process(parent_pid, process_name, elf_vec, &argv_slices, &envp_slices, Some(exe_path), reclaim_room)
             }
             None => Err("Process manager not available"),
         }

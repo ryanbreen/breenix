@@ -52,9 +52,12 @@ exits 0. A failure returning custody is reported and exits 1.
 Hotkey launches use direct spawn while bwm keeps TERM blocked. Direct spawn
 creates fresh signal state rather than inheriting bwm's blocked mask and
 handler; the child starts with TERM unblocked and at default disposition.
+The child takes bwm's environment and working directory, which are the logged-in
+user's. The launcher and Files start programs the same way.
 The recording host check in `tests/bwm_shutdown.rs` executes the hotkey and
 spawn bodies for both architectures with the production signal state. It
-checks delivery to the child while the parent's pending TERM stays blocked.
+checks delivery to the child while the parent's pending TERM stays blocked,
+and that the child has the session's environment and home folder.
 The suite's SIGKILL cleanup path is unchanged. ARM still needs a booted check
 of this shutdown and launch behavior when ARM execution is released.
 
