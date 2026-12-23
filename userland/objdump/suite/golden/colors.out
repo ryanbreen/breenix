@@ -1,0 +1,21 @@
+
+lines.so:     file format elf64-littleaarch64
+
+
+Disassembly of section .plt:
+
+0000000000000360 <.plt>:
+ 360:	a9bf7bf0 	[33mstp[0m	[34mx16[0m, [34mx30[0m, [[34msp[0m, [35m#-16[0m]!
+ 364:	b0000010 	[33madrp[0m	[34mx16[0m, [35m1000[0m <[32m__GNU_EH_FRAME_HDR[0m[35m+0x[0m[35mbe8[0m>
+ 368:	f947fe11 	[33mldr[0m	[34mx17[0m, [[34mx16[0m, [35m#4088[0m]
+ 36c:	913fe210 	[33madd[0m	[34mx16[0m, [34mx16[0m, [35m#0xff8[0m
+ 370:	d61f0220 	[33mbr[0m	[34mx17[0m
+ 374:	d503201f 	[33mnop[0m
+ 378:	d503201f 	[33mnop[0m
+ 37c:	d503201f 	[33mnop[0m
+
+0000000000000380 <call_out@plt>:
+ 380:	d0000010 	[33madrp[0m	[34mx16[0m, [35m2000[0m <[32mcall_out[0m>
+ 384:	f9400211 	[33mldr[0m	[34mx17[0m, [[34mx16[0m]
+ 388:	91000210 	[33madd[0m	[34mx16[0m, [34mx16[0m, [35m#0x0[0m
+ 38c:	d61f0220 	[33mbr[0m	[34mx17[0m

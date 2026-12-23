@@ -63,7 +63,8 @@ pub enum Request {
     Start(Offer),
     /// Reply: a status, and the data.
     Read,
-    Answer(Answer),
+    /// The answer for a drag at `at`, the point of the `DragOver` it answers.
+    Answer { answer: Answer, at: (i32, i32) },
     Finish,
     /// A `cursor_shape` for the pointer over this window.
     Pointer(u32),
@@ -87,8 +88,10 @@ impl Request {
                 1
             }
             Request::Read => 2,
-            Request::Answer(answer) => {
+            Request::Answer { answer, at: (x, y) } => {
                 body.extend((*answer as u32).to_le_bytes());
+                body.extend(x.to_le_bytes());
+                body.extend(y.to_le_bytes());
                 3
             }
             Request::Finish => 4,
@@ -124,12 +127,15 @@ impl Request {
                 }))
             }
             2 if body.is_empty() => Some(Request::Read),
-            3 => match one()? {
-                0 => Some(Request::Answer(Answer::No)),
-                1 => Some(Request::Answer(Answer::Move)),
-                2 => Some(Request::Answer(Answer::Copy)),
-                _ => None,
-            },
+            3 if body.len() == 12 => {
+                let answer = match word(0)? {
+                    0 => Answer::No,
+                    1 => Answer::Move,
+                    2 => Answer::Copy,
+                    _ => return None,
+                };
+                Some(Request::Answer { answer, at: (word(4)? as i32, word(8)? as i32) })
+            }
             4 if body.is_empty() => Some(Request::Finish),
             5 => one().map(Request::Pointer),
             _ => None,
@@ -219,9 +225,10 @@ pub fn read(window: u64) -> io::Result<Vec<u8>> {
     send(window, &Request::Read)
 }
 
-/// What a release over `window` would do now. A drag nobody answers is not dropped.
-pub fn answer(window: u64, answer: Answer) -> io::Result<()> {
-    send(window, &Request::Answer(answer)).map(|_| ())
+/// What a release would do at `at` in `window`, the point its `DragOver` gave. A window answers
+/// each one: a `No` counts only where it was said. A drag nobody answers is not dropped.
+pub fn answer(window: u64, answer: Answer, at: (i32, i32)) -> io::Result<()> {
+    send(window, &Request::Answer { answer, at }).map(|_| ())
 }
 
 /// The last drop on `window` has done its work, or had no work to do.

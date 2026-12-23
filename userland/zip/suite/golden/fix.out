@@ -1,0 +1,5 @@
+Fix archive (-F) - assume mostly intact archive
+Zip entry offsets appear off by 18 bytes - correcting...
+ copying: text
+ copying: b
+ copying: c

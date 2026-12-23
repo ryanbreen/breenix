@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {"kind": "file", "path": "text.zst", "hex": "28b52ffd241189000054687265650a666f75720a54485245450aabd3ef5f"},
+    {"kind": "file", "path": "skip.zst", "hex": "502a4d180300000061626328b52ffd241189000054687265650a666f75720a54485245450aabd3ef5f"},
+    {"kind": "file", "path": "unsized.zst", "hex": "28b52ffd045831000068656c6c6f0a5388bd91"},
+    {"kind": "file", "path": "b.zst", "hex": "28b52ffd20042100006162630a"},
+    {"kind": "file", "path": "sum.zst", "hex": "28b52ffd241189000054687265650a666f75720a54485245450aab58595a"},
+    {"kind": "file", "path": "text", "text": "Three\nfour\nTHREE\n"}
+  ]
+}

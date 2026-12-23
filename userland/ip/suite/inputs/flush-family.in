@@ -1,0 +1,10 @@
+route flush table 101 from ::/0
+route flush table 101 via inet6 ::/0
+route flush table 101 src ::/0
+route flush table 101 root ::/0
+route show table 101
+route flush table 101 realms 65536
+rule flush tos 0
+route add 127.34.0.0/16 dev test0 table 101 realms 2/
+route show table 101
+rule show

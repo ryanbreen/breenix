@@ -2377,6 +2377,15 @@ impl ProcessManager {
         Some(process.cred.after_exec(image, shared_fs))
     }
 
+    /// Whether another live row, a thread or a process, shares `pid`'s root
+    /// and working directory through `CLONE_FS`.
+    pub(crate) fn shares_working_dir(&self, pid: ProcessId) -> bool {
+        self.processes.live_row(&pid).is_some_and(|process| {
+            self.iter_processes()
+                .any(|(other, row)| other != pid && !row.is_terminated() && row.cwd.same_as(&process.cwd))
+        })
+    }
+
     /// Retirement arm of the two-event join: settle one of `pid`'s outstanding
     /// retirement receipts, then complete the join if the reap already landed.
     ///

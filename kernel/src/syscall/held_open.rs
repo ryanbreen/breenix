@@ -75,8 +75,12 @@ fn check_acl(
     }
 }
 
-/// The O_PATH handle on the object `fd`, a snapshot, holds.
-pub(crate) fn path_only(fd: FileDescriptor, flags: u32) -> Result<FileDescriptor, u64> {
+/// The O_PATH handle on the object `fd`, a snapshot, holds. A handle on a
+/// handle would hide the object from fstat and from a later open.
+pub(crate) fn path_only(mut fd: FileDescriptor, flags: u32) -> Result<FileDescriptor, u64> {
+    if let Some(held) = PathOnly::held(&fd.kind) {
+        fd = held.try_snapshot().map_err(|e| e as u64)?;
+    }
     let node = fd.namespace_node.clone();
     let mount = fd.mount().map(|held| held.again());
     let mut entry = FileDescriptor::try_opened(PathOnly::new(fd)?, flags)?.on_mount(mount);

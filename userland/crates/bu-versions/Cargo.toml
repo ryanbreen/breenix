@@ -590,6 +590,7 @@ zstd = { path = "../../zstd" }
 zstdcat = { path = "../../zstdcat" }
 zstdgrep = { path = "../../zstdgrep" }
 zstdless = { path = "../../zstdless" }
+zstdmt = { path = "../../zstdmt" }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 battery = { path = "../../battery" }

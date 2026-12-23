@@ -4,7 +4,7 @@
 //! and cannot come to name another process. claim-lint:ok:
 //! kernel/src/process/manager.rs allocates PIDs from the monotonic counter
 //! `next_pid`.
-use super::errno::{EBADF, ENOMEM, ESRCH};
+use super::errno::{EBADF, ENOMEM, EPERM, ESRCH};
 use super::pidfd_rules::{
     open_args, open_target, published_life, readiness, Life, Row, PIDFD_NONBLOCK, PIDFD_THREAD,
 };
@@ -56,6 +56,27 @@ impl PidFd {
             self.group.reaped()
         };
         published_life(self.thread, self.group.exited(), self.row.row_ended.load(Ordering::Acquire), reaped)
+    }
+}
+
+impl PidFd {
+    /// Whether setns(2) may read the namespaces of the process this names:
+    /// EPERM unless the caller may inspect it, and ESRCH once it has ended.
+    pub(crate) fn may_read_namespaces(&self) -> Result<(), u64> {
+        let own = crate::fs::procfs::current_pid();
+        let identity = crate::process::privilege::current_identity()?;
+        crate::process::with_process_manager(|manager| {
+            let row = manager.get_process(self.pid).ok_or(ESRCH as u64)?;
+            let group = row.thread_group_id.unwrap_or(self.pid.as_u64());
+            if own != Some(group) && !crate::process::privilege::may_inspect(&identity, &row.cred) {
+                return Err(EPERM as u64);
+            }
+            match life(manager, self.pid, self.thread) {
+                Life::Running => Ok(()),
+                Life::Exited | Life::Reaped => Err(ESRCH as u64),
+            }
+        })
+        .ok_or(ESRCH as u64)?
     }
 }
 

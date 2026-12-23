@@ -9,7 +9,7 @@ use crate::fd_flags::O_PATH;
 use crate::fs::attrs::InodeAttrs;
 use crate::fs::devfs::DeviceType;
 use crate::permissions::Credentials;
-use crate::syscall::held_open::{open, PathOnly};
+use crate::syscall::held_open::{open, path_only, PathOnly};
 use crate::{fifo, pipe};
 
 const O_RDONLY: u32 = 0;
@@ -97,6 +97,18 @@ fn an_o_path_open_gives_no_io_and_no_way_around_the_check() {
                 assert!(open_as(path, O_RDONLY, OWNER).unwrap().readable());
             }
         }
+    }
+}
+
+/// `syscall::fs::sys_open` hands `path_only` the descriptor it finds, which may
+/// be a path handle already: fstat and a later open look one handle deep.
+#[test]
+fn a_path_handle_of_a_path_handle_holds_the_object() {
+    let mut fd = device(DeviceType::Null, O_RDONLY);
+    for _ in 0..3 {
+        fd = path_only(fd.try_snapshot().unwrap(), O_PATH).unwrap();
+        let held = PathOnly::held(&fd.kind).unwrap();
+        assert!(matches!(held.kind, FdKind::Device(DeviceType::Null)), "{:?}", held.kind);
     }
 }
 

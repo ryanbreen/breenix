@@ -21,6 +21,8 @@ impl Header<'_> {
 pub struct Archive {
     file: Option<File>,
     thin: bool,
+    /// The archive starts with a symbol index.
+    indexed: bool,
     members: Vec<Member>,
 }
 
@@ -47,9 +49,13 @@ impl Archive {
             return Ok(Input::Object(file));
         }
         let (thin, members) = format::read(&mut file, path).map_err(invalid)?;
+        let mut first = [0; 2];
+        file.seek(io::SeekFrom::Start(8))?;
+        let indexed = file.read_exact(&mut first).is_ok() && &first == b"/ ";
         Ok(Input::Archive(Self {
             file: Some(file),
             thin,
+            indexed,
             members,
         }))
     }
@@ -140,23 +146,43 @@ impl Archive {
         Ok(())
     }
 
+    /// Pass each member's name and contents through `transform`. A deterministic
+    /// archive has no dates, owners, or modes of its own. In any other, a member is
+    /// new unless `dates` keeps its old date.
     pub fn rewrite(
         mut self,
         out: &mut File,
-        mut transform: impl FnMut(&[u8]) -> io::Result<Vec<u8>>,
+        deterministic: bool,
+        dates: bool,
+        mut transform: impl FnMut(&[u8], &[u8]) -> io::Result<Vec<u8>>,
     ) -> io::Result<()> {
         if self.thin {
             return Err(io::Error::other("cannot rewrite a thin archive"));
         }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
         let mut bytes = Vec::new();
         for m in &mut self.members {
             bytes.clear();
             m.copy(&mut self.file, &mut bytes).map_err(invalid)?;
-            let data = transform(&bytes)?;
+            let data = transform(&m.name, &bytes)?;
             m.size = data.len() as u64;
             m.source = Source::Inline(data);
-            m.attrs = format::FIXED;
+            if deterministic {
+                m.attrs = format::FIXED;
+            } else if !dates {
+                m.attrs.date = now;
+            }
         }
-        format::write(out, &mut None, &self.members, false, true, false).map_err(invalid)
+        format::write::<true>(
+            out,
+            &mut None,
+            &self.members,
+            false,
+            self.indexed,
+            !deterministic,
+        )
+        .map_err(invalid)
     }
 }

@@ -8,6 +8,7 @@ Read the ordinary symbol table of each file in name order.
 Archive members have separate symbol lists. With no file operands, read a.out.
 A single @ marks a required or hidden version. Two mark a default definition.
 A lower-case letter usually indicates a local symbol.
+An operand @FILE is replaced with the words in FILE.
 .SH OPTIONS
 .TP
 .B \-s, \-\-print\-armap
@@ -19,14 +20,56 @@ Show or suppress dynamic symbol version suffixes. The default is to show them.
 .B \-D, \-g, \-u, \-U, \-W
 Select dynamic symbols, external names, undefined references, definitions, or nonweak symbols.
 .TP
+.B \-a, \-\-debug\-syms
+Include the symbols that name sections and source files.
+.TP
+.B \-\-special\-syms
+Include the mapping symbols of AArch64, such as $x and $d.
+.TP
+.B \-\-synthetic
+Include a name such as puts@plt for each entry of the procedure linkage table.
+.TP
 .B \-n, \-r, \-p, \-\-size-sort
 Order by value, reverse the sort, preserve table order, or sort by size.
 .TP
 .B \-A, \-S, \-C
 Include file names, include nonzero sizes, or decode Itanium C++ names.
 .TP
-.B \-P, \-j
-Use portable columns or emit only names.
+.B \-l, \-\-line\-numbers
+Add the source file and line of each symbol, from DWARF debugging data.
+.TP
+.B \-f FORMAT, \-\-format=FORMAT
+Choose the bsd, sysv, posix, or just\-symbols layout.
+.TP
+.B \-B, \-P, \-j
+Use the default columns, use portable columns, or emit only names.
 .TP
 .B \-t d|o|x
 Print values in decimal, octal, or hexadecimal.
+.TP
+.B \-\-ifunc\-chars=CHARS
+Use the first character as the class of a global indirect function, and the
+second as the class of a local one. With one character, a local one is still i.
+.TP
+.B \-\-no\-demangle, \-\-recurse\-limit, \-\-no\-recurse\-limit
+Keep names as they are stored, or choose how deeply \-C may decode them.
+.TP
+.B \-\-unicode=METHOD
+Show characters outside ASCII as they are (default or locale), as code points
+(escape), as bytes (hex), marked as invalid (invalid), or in color on a
+terminal (highlight).
+.TP
+.B \-\-target=NAME
+Name the object format. An ELF file of another format than the one named is
+still read as what it is.
+.TP
+.B \-\-quiet
+Do not report files without symbols.
+.TP
+.B \-e, \-X VALUE
+Accepted for compatibility, without effect.
+.SH LIMITS
+This command reads little-endian ELF64 files. It has no plugins, so the
+symbols of objects for link-time optimization are those of their symbol table.
+.SH SEE ALSO
+objdump(1), readelf(1), strip(1)

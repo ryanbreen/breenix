@@ -35,6 +35,8 @@ pub const RTC_WKALM_RD: u64 = 0x8028_7010;
 
 /// ioctl(2) EINVAL: the argument is not valid for the request.
 const EINVAL: i32 = 22;
+/// read(2) EIO.
+const EIO: i32 = 5;
 
 pub const DAY: u64 = 86_400;
 
@@ -150,6 +152,18 @@ pub fn accept(kind: Kind, now: u64, at: u64, enabled: bool) -> Result<(), i32> {
         return Err(EINVAL);
     }
     Ok(())
+}
+
+/// sysfs `wakealarm`: when an alarm whose time reads `time` will next match,
+/// given the clock reads `now`. Absent when it is off, or when a counter's
+/// match has passed; EIO when the alarm is on but its date is not fixed (a
+/// don't-care byte or a day-of-month qualifier), so there is no one time.
+pub fn wake_time(enabled: bool, time: &Tm, now: u64) -> Result<Option<u64>, i32> {
+    if !enabled {
+        return Ok(None);
+    }
+    let at = calendar(time).ok_or(EIO)?;
+    Ok((at >= now).then_some(at))
 }
 
 /// The don't-care code in a PC RTC alarm byte: its top two bits set.

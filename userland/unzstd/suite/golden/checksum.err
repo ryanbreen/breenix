@@ -1,0 +1,2 @@
+sum.zst : Decoding error (36) : Restored data doesn't match checksum 
+cut.zst : Read error (39) : premature end 

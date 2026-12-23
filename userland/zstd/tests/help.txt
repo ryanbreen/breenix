@@ -1,0 +1,63 @@
+Usage: zstd [OPTION]... [-o OUTPUT] [INPUT]...
+Compress each INPUT to INPUT.zst, or restore it with -d. With no INPUT, or
+with -, read standard input and write standard output.
+
+Operation:
+  -z, --compress             compress (the default for zstd and zstdmt)
+  -d, --decompress           restore the original (the default for unzstd)
+  -t, --test                 check compressed inputs and write nothing
+  -l, --list                 describe compressed inputs; -v tells more
+  -h, -H, --help             show this help
+  -V, --version              show the version
+
+Files:
+  -c, --stdout               write to standard output
+  -o OUTPUT                  write to OUTPUT, all inputs in one
+      --output-dir-flat DIR  write the outputs into DIR
+      --output-dir-mirror DIR
+                             the same, and repeat the inputs' directories
+      --filelist FILE        read input names from FILE, one on each line
+  -r                         process the files in directories
+  -f, --force                replace outputs, follow links, and use terminals
+  -k, --keep                 keep inputs (the default)
+      --rm                   remove each input after success
+      --[no-]sparse          leave holes for zeros in restored files
+      --[no-]pass-through    with -d, copy inputs that are not compressed
+      --exclude-compressed   skip inputs with the suffix of a compressed file
+
+Compression:
+  -1 ... -19                 level, from fastest to smallest (default 3)
+      --ultra                allow levels up to 22
+      --fast[=N]             faster than level 1
+      --long[=N]             find distant repeats, in a window of 2^N bytes
+                             (default 27)
+      --adapt[=min=N,max=N]  change the level as the output keeps up
+      --zstd=NAME=N[,...]    set wlog, clog, hlog, slog, mml, tlen, strat,
+                             ovlog, lhlog, lmml, lblog, or lhrlog
+      --show-default-cparams show the settings that the level selects
+  -TN, --threads=N           use N threads; 0 is one for each core
+      --single-thread        use one thread
+      --auto-threads=KIND    for -T0, count physical or logical cores
+  -BN                        size of each thread's piece of work
+      --rsyncable            keep outputs similar when inputs are
+  -D DICT                    use a dictionary, for -d also
+      --patch-from=FILE      use FILE as a dictionary, for -d also
+      --format=FORMAT        write zstd, gzip, xz, or lzma
+
+Frames:
+  -C, --[no-]check           store or verify a checksum (the default)
+      --[no-]content-size    store the original size (the default)
+      --no-dictID            leave out the dictionary's ID
+      --stream-size=N        the exact size of standard input, for zstd frames;
+                             0 is unknown
+      --size-hint=N          the likely size of standard input
+      --target-compressed-block-size=N
+                             aim for blocks of N bytes
+  -MN, --memory=N            memory limit for -d (default 128MiB)
+
+Messages:
+  -q, --quiet                show errors only; twice shows nothing
+  -v, --verbose              show more
+      --[no-]progress        show or hide progress
+
+N may end in KiB or MiB. -d also reads gzip, xz, and lzma data.

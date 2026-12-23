@@ -199,7 +199,7 @@ impl Options {
                 out.write_all(&encode(path, &mut file, &members)?)?;
                 return Ok(());
             }
-            format::write(
+            format::write::<false>(
                 out,
                 &mut file,
                 &members,

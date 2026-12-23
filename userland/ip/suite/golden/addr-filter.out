@@ -1,0 +1,2 @@
+    inet 127.5.0.1/24 metric 50 brd 127.5.0.255 scope host proto 0x5 test0:a
+       valid_lft forever preferred_lft forever

@@ -1,0 +1,43 @@
+Usage: strip [OPTION]... FILE...
+Remove symbols and sections from ELF objects, executables, and archives.
+Without an option that says what to remove, strip removes every symbol.
+
+What to remove:
+  -s, --strip-all              every symbol and relocation (the default)
+  -g, -S, -d, --strip-debug    debugging symbols and sections
+      --strip-unneeded         symbols that no relocation needs
+      --only-keep-debug        the contents of everything but debugging sections
+      --strip-dwo              the DWARF .dwo sections
+  -N, --strip-symbol=NAME      the symbol NAME
+  -x, --discard-all            local symbols
+  -X, --discard-locals         local symbols that a compiler generated (.L*)
+  -R, --remove-section=NAME    the section NAME, which may be a pattern
+      --remove-relocations=NAME
+                               the relocations of the section NAME
+      --strip-section-headers  the section headers
+
+What to keep:
+  -K, --keep-symbol=NAME       the symbol NAME
+      --keep-section=NAME      the section NAME, which may be a pattern
+      --keep-file-symbols      the symbols that name source files
+      --keep-section-symbols   the symbols that name sections
+  -M, --merge-notes            report objects with no build notes to merge
+      --no-merge-notes         leave build notes alone (they are never merged)
+
+Files:
+  -o FILE                      write the result to FILE, not over the input
+  -p, --preserve-dates         keep the access and modification times
+  -D, --enable-deterministic-archives
+                               write archives without dates, owners, and modes
+  -U, --disable-deterministic-archives
+                               keep the dates, owners, and modes of members
+  -F, --target=FORMAT          the format of the input and the output
+  -I, --input-target=FORMAT    the format of the input
+  -O, --output-target=FORMAT   the format of the output
+
+  -w, --wildcard               let symbol names be patterns; !NAME excludes
+  -v, --verbose                name each file as it is written
+      --info                   list the formats, and exit
+  -V, --version                print the version, and exit
+  -h, --help                   print this help, and exit
+  @FILE                        read more words from FILE

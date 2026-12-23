@@ -1,0 +1,19 @@
+
+'RELA' relocation section at offset 0x318 contains 48 bytes:
+  Offset          Info           Type           Sym. Value    Sym. Name + Addend
+000000001fd8  000400000401 R_AARCH64_GLOB_DA 0000000000000000 elsewhere + 0
+000000001fe0  000600000401 R_AARCH64_GLOB_DA 0000000000002008 visible + 0
+
+'PLT' relocation section at offset 0x348 contains 24 bytes:
+  Offset          Info           Type           Sym. Value    Sym. Name + Addend
+000000002000  000300000402 R_AARCH64_JUMP_SL 0000000000000000 call_out + 0
+
+Symbol table for image contains 7 entries:
+   Num:    Value          Size Type    Bind   Vis      Ndx Name
+     0: 0000000000000000     0 NOTYPE  LOCAL  DEFAULT  UND 
+     1: 0000000000000390     0 SECTION LOCAL  DEFAULT    9 .text
+     2: 0000000000002008     0 SECTION LOCAL  DEFAULT   15 .data
+     3: 0000000000000000     0 NOTYPE  GLOBAL DEFAULT  UND call_out
+     4: 0000000000000000     0 NOTYPE  GLOBAL DEFAULT  UND elsewhere
+     5: 00000000000003a8   112 FUNC    GLOBAL DEFAULT    9 entry
+     6: 0000000000002008     4 OBJECT  GLOBAL DEFAULT   15 visible

@@ -3,12 +3,36 @@
 zstdcat \- decode Zstandard files to standard output
 .SH SYNOPSIS
 .B zstdcat
-[ \-q ] [ file ... ]
+[ \-qtl ] [ \-o output ] [ file ... ]
 .SH DESCRIPTION
-Process operands in order, including concatenated frames.
-A dash or an empty operand list reads standard input.
-Unrecognized input is copied as plain data.
-Use \-q to suppress per\-file diagnostics.
-Source files remain in place.
+Decode each file in turn, as zstd \-dcf does, and keep the files.
+A dash or an empty list of names reads standard input.
+Files made by gzip, xz, and lzma are decoded too, and other data is copied as it is.
+.SH OPTIONS
+Options are those of zstd(1). These are the usual ones:
+.TP
+.B \-\-no\-pass\-through
+Refuse data that is not compressed.
+.TP
+.B \-o file
+Write to this file.
+.TP
+.B \-t, \-l
+Check the files, or describe them.
+.TP
+.B \-r, \-\-filelist file
+Descend into directories, or read names from a file.
+.TP
+.B \-D file, \-\-patch\-from=file
+Use the dictionary, or the older version, that the file was compressed with.
+.TP
+.B \-\-long=N, \-MN
+Allow windows of 2^N bytes, or memory up to N.
+.TP
+.B \-\-no\-check
+Don't verify checksums.
+.TP
+.B \-q
+Show errors only. Given twice, show nothing.
 .SH SEE ALSO
 zstd(1), unzstd(1)

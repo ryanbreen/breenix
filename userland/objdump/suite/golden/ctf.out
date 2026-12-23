@@ -1,0 +1,39 @@
+
+types.o:     file format elf64-littleaarch64
+
+Contents of CTF section .ctf:
+
+  Header:
+    Magic number: 0xdff2
+    Version: 4 (CTF_VERSION_3)
+    Flags: 0x2 (CTF_F_NEWFUNCINFO)
+    Compilation unit name: /work/split.c
+    Data object section:	0x0 -- 0x3 (0x4 bytes)
+    Function info section:	0x4 -- 0x7 (0x4 bytes)
+    Object index section:	0x8 -- 0xb (0x4 bytes)
+    Function index section:	0xc -- 0xf (0x4 bytes)
+    Variable section:	0x10 -- 0x17 (0x8 bytes)
+    Type section:	0x18 -- 0x3b (0x24 bytes)
+    String section:	0x3c -- 0x59 (0x1e bytes)
+
+  Labels:
+
+  Data objects:
+    total -> 0x1: (kind 1) int (format 0x1) (size 0x4) (aligned at 0x4)
+
+  Function objects:
+    add -> 0x2: (kind 5) int (*) (int) (aligned at 0x8)
+
+  Variables:
+    total -> 0x1: (kind 1) int (format 0x1) (size 0x4) (aligned at 0x4)
+
+  Types:
+    0x1: (kind 1) int (format 0x1) (size 0x4) (aligned at 0x4)
+    0x2: (kind 5) int (*) (int) (aligned at 0x8)
+
+  Strings:
+    0x0: 
+    0x1: int
+    0x5: total
+    0xb: add
+    0xf: /work/split.c

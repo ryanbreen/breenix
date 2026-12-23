@@ -1,0 +1,6 @@
+                 U call_out	././lines.c:25
+0000000000000000 b calls.0	././lines.c:15
+                 U elsewhere	././lines.c:25
+0000000000000018 T entry	././lines.c:20
+0000000000000000 t helper	././lines.c:13
+0000000000000000 D visible	././lines.c:1

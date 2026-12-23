@@ -1,0 +1,1 @@
+default dev test0 metric 5 expires {time}sec mtu 1300 pref high
