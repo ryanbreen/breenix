@@ -14,30 +14,10 @@ fn gui_apps_cases_have_sessions_and_no_placeholder() {
 }
 
 #[test]
-fn bterm_handles_input_before_publishing_the_watermark() {
-    let source = include_str!("../userspace/programs/src/bterm.rs");
-    assert!(!source.contains("win.poll_events()"), "polling cannot acknowledge handled input");
-    let dispatch = source.split("win.dispatch(|delivered| {").nth(1).expect("dispatch handler");
-    let handler = dispatch.split("}).unwrap_or_else").next().unwrap();
-    assert!(handler.contains("tab.send_input(&bytes)"), "PTY input must run inside the handler");
-    assert!(handler.contains("Event::Text { text }"), "core text input must reach the PTY");
-    assert!(handler.contains("Handled::Redraw"), "input must wait for the rendered commit");
-}
-
-#[test]
-fn blauncher_dispatches_input_before_presenting() {
-    let source = include_str!("../userspace/programs/src/blauncher.rs");
-    assert!(!source.contains("win.poll_events()"));
-    assert!(source.contains("win.dispatch(|delivered|"));
-    assert!(source.contains("Handled::Redraw"));
-    assert!(source.contains("Event::Text { text }"));
-}
-
-#[test]
 fn launcher_cases_wait_for_the_registered_chromeless_title() {
     let launcher = include_str!("../userspace/programs/src/blauncher.rs");
     let cases = include_str!("../userspace/programs/src/guiapps_suite/blauncher.rs");
-    assert!(launcher.contains(r#"Window::new(b"\x01Launcher""#));
+    assert!(launcher.contains(r#"run("\u{1}Launcher""#));
     assert!(!cases.contains(r#""Launcher")?"#), "launcher waits must include the chromeless title prefix");
 }
 
@@ -76,6 +56,7 @@ fn apps_on_the_runner_have_no_loop_of_their_own() {
         ("bgallery", include_str!("../userspace/programs/src/bgallery.rs")),
         ("bcheck", include_str!("../userspace/programs/src/bcheck.rs")),
         ("blog", include_str!("../userspace/programs/src/blog.rs")),
+        ("blauncher", include_str!("../userspace/programs/src/blauncher.rs")),
         ("bounce", include_str!("../userspace/programs/src/bounce.rs")),
         ("stage", stage),
         ("particles", include_str!("../userspace/programs/src/particles.rs")),
@@ -185,7 +166,7 @@ fn blog_font_change_republishes_the_drawing_font() {
     // the gallery renderer's tests check that the log reports the font it draws with.
     let runner = include_str!("../libs/breengel/src/app.rs");
     let settle = runner.split("fn settle(").nth(1).unwrap().split("for (id, delay, period)").next().unwrap();
-    assert!(settle.find("self.load_mono(win)").unwrap() < settle.find("self.layout()").unwrap());
+    assert!(settle.find("self.load_fonts(win)").unwrap() < settle.find("self.layout()").unwrap());
     let source = include_str!("../userspace/programs/src/blog.rs");
     let layout = source.split("UiEvent::Layout =>").nth(1).unwrap().split("UiEvent::").next().unwrap();
     for taken in ["take_mono_font()", "mono_size()", "mono_path()"] {

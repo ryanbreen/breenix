@@ -1,5 +1,26 @@
 # Breenix window manager
 
+## Window frames
+
+A window's title is whatever its app last set, up to the kernel's 64 bytes. An app sets it with
+`Ui::set_title` or `Window::set_title`, and the title bar and the app bar follow. A title is
+centred on the window. A long one moves away from the controls, and is cut at a character, with
+an ellipsis, only when it fills the bar. bwm remembers a closed window's place by the title the
+window opened with, so a document's name in the title does not lose the place.
+
+Close, Maximize, and Minimize light under the pointer, darken while they are held, and act when
+they are released. A press dragged off a control is dropped, even if the pointer comes back.
+
+Maximize, or a double-click on the title bar, asks the app for the size that fills the room
+between the bars. The window moves when the app takes a size toward it, so an app that refuses
+stays where it is, and a terminal may stop at a whole row. Maximize then becomes Restore. Dragging
+a window at full size moves it and keeps its way back; resizing it by an edge gives it that size
+for good. A display mode change fits a window at full size to the new screen. bwm's own windows,
+the "not responding" question and the launch error, keep their size and have no Maximize.
+
+The app bar has a button for each framed window. The buttons narrow as windows open, and at
+their narrowest show a title's first letters.
+
 ## Closing a window
 
 The close button, the close hotkey, and the launcher's hotkey when the launcher is open go

@@ -1,0 +1,14 @@
+{
+  "format": 1,
+  "program": "peekfd",
+  "binary": "peekfd",
+  "provenance": "peekfd(1) and ptrace(2): the diagnostics. The reference never ends by itself while it watches a process, so the host tests cover what it shows.",
+  "cases": [
+    {"id":"missing","argv":["99999999"],"source":"gnu"},
+    {"id":"missing-descriptors","argv":["99999999","1","2"],"source":"gnu"},
+    {"id":"missing-options","argv":["-8","-n","-c","-d","99999999"],"source":"gnu"},
+    {"id":"missing-long","argv":["--eight-bit-clean","--no-headers","--follow","--duplicates-removed","99999999"],"source":"gnu"},
+    {"id":"missing-threads","argv":["-t","99999999"],"source":"gnu"},
+    {"id":"zero","argv":["0"],"source":"gnu"}
+  ]
+}

@@ -237,8 +237,10 @@ last synchronization from `/run/breenix/ntp-state`. It reads them again each sec
 administrator's change goes through bprefs-helper:
 - `zone NAME` points `/etc/localtime` at `/usr/share/zoneinfo/NAME` with a link published by rename. The name is
   letters, digits, and `_-+./`, its parts neither empty nor starting with a dot, and the file it names must stay
-  inside the zone directory and begin with `TZif`. `UTC` removes `/etc/localtime`. Images ship no compiled zones
-  yet, so `UTC` is the zone a stock system offers.
+  inside the zone directory and begin with `TZif`. `UTC` writes `UTC` to `/etc/desktop-zone` and removes
+  `/etc/localtime`. Images ship no compiled zones yet, so `UTC` is the zone a stock system offers. Until it is
+  chosen, the desktop shows the US Eastern time the image's `/etc/desktop-zone` holds (`docs/gui/breengel.md`
+  section 9.4).
 - `network-time on SERVERS` replaces the server lines of `/etc/breenix/sntp-servers` with up to four host names or
   addresses (an empty list leaves the servers DHCP gives) and keeps the comments, writes `on` to `/etc/breenix/network-time`,
   and runs `svc restart ntp`. `network-time off` writes `off` and runs `svc stop ntp`. When svc fails, both files

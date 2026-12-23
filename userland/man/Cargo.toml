@@ -7,8 +7,8 @@ publish.workspace = true
 
 [dependencies]
 bu-diag = { path = "../crates/bu-diag" }
+bu-man = { path = "../crates/bu-man" }
 bu-opt = { path = "../crates/bu-opt" }
-bu-regex = { path = "../crates/bu-regex" }
 bu-roff = { path = "../crates/bu-roff" }
 bu-sys = { path = "../crates/bu-sys" }
 

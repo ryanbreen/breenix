@@ -8,6 +8,7 @@ use std::{
     ffi::{c_char, c_void},
     io,
     mem::{size_of, MaybeUninit},
+    net::SocketAddrV4,
     os::fd::BorrowedFd,
     ptr,
 };
@@ -186,13 +187,50 @@ struct VnodeFdInfo {
 }
 
 // pipe_fdinfo and socket_fdinfo both begin with the file record, then a
-// vinfo_stat, then the object's 64-bit handle. The rest is not read.
+// vinfo_stat, then the object's 64-bit handle. A socket's addresses are in
+// the rest, which internet() reads.
 #[repr(C)]
 struct HandleFdInfo {
     file: FileInfo,
     stat: VinfoStat,
     handle: u64,
-    rest: [u64; 128],
+    rest: [u8; 1024],
+}
+
+/// An IPv4 socket's protocol number, addresses, and state. An unset address is
+/// 0.0.0.0:0. `state` is TCP's: 1 listens, 4 is established, and 5 waits to
+/// close. It is 0 for UDP.
+pub struct Internet {
+    pub protocol: i32,
+    pub local: SocketAddrV4,
+    pub peer: SocketAddrV4,
+    pub state: i32,
+}
+
+/// The offsets come from observation on macOS 27.3: UDP, TCP, and Unix sockets
+/// with addresses that std reports, read back through proc_pidfdinfo. The test
+/// descriptors_report_internet_sockets repeats the comparison.
+fn internet(rest: &[u8; 1024]) -> Option<Internet> {
+    const AF_INET: i32 = 2;
+    const TCP: i32 = 6;
+    const UDP: i32 = 17;
+    let bytes = |at: usize| [rest[at], rest[at + 1], rest[at + 2], rest[at + 3]];
+    let word = |at| i32::from_ne_bytes(bytes(at));
+    // Ports and addresses are in network order.
+    let address = |ip, port| {
+        let [high, low, ..] = bytes(port);
+        SocketAddrV4::new(bytes(ip).into(), u16::from_be_bytes([high, low]))
+    };
+    let protocol = word(12);
+    if word(16) != AF_INET || !matches!(protocol, TCP | UDP) {
+        return None;
+    }
+    Some(Internet {
+        protocol,
+        local: address(156, 100),
+        peer: address(140, 96),
+        state: if protocol == TCP { word(176) } else { 0 },
+    })
 }
 
 extern "C" {
@@ -647,6 +685,8 @@ pub struct Descriptor {
     /// Kernel open flags: FREAD is 1 and FWRITE is 2.
     pub flags: u32,
     pub handle: u64,
+    /// The addresses of an IPv4 TCP or UDP socket.
+    pub internet: Option<Internet>,
 }
 
 fn listing(pid: u32) -> io::Result<Vec<FdInfo>> {
@@ -695,6 +735,7 @@ fn detail(pid: u32, entry: &FdInfo) -> io::Result<Option<Descriptor>> {
         offset: 0,
         flags: 0,
         handle: 0,
+        internet: None,
     };
     let read = match entry.kind {
         PROX_FDTYPE_VNODE => {
@@ -715,6 +756,9 @@ fn detail(pid: u32, entry: &FdInfo) -> io::Result<Option<Descriptor>> {
             fd_info::<HandleFdInfo>(pid, entry.fd, flavor).map(|v| {
                 d.handle = v.handle;
                 d.flags = v.file.open_flags;
+                if entry.kind == PROX_FDTYPE_SOCKET {
+                    d.internet = internet(&v.rest);
+                }
             })
         }
         _ => Ok(()),
@@ -1002,6 +1046,48 @@ mod tests {
         let pipe = find(reader.as_raw_fd());
         assert_eq!(pipe.kind, "pipe");
         assert_ne!(pipe.handle, 0);
+    }
+
+    // The offsets were measured on sockets whose addresses std reports, and
+    // this compares them the same way.
+    #[test]
+    fn descriptors_report_internet_sockets() {
+        use std::{
+            net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, TcpStream, UdpSocket},
+            os::fd::AsRawFd,
+        };
+        let v4 = |addr: SocketAddr| match addr {
+            SocketAddr::V4(addr) => addr,
+            SocketAddr::V6(_) => panic!("{addr}"),
+        };
+        let any = SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0);
+        let bound = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let wildcard = UdpSocket::bind(any).unwrap();
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (unix, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
+        let list = descriptors(std::process::id()).unwrap();
+        let find = |fd: i32| {
+            let d = list.iter().find(|d| d.fd == fd).unwrap();
+            assert_eq!(d.kind, "socket");
+            d.internet
+                .as_ref()
+                .map(|s| (s.protocol, s.local, s.peer, s.state))
+        };
+        for socket in [&bound, &wildcard] {
+            let local = v4(socket.local_addr().unwrap());
+            assert_eq!(find(socket.as_raw_fd()), Some((17, local, any, 0)));
+        }
+        let local = v4(listener.local_addr().unwrap());
+        assert_eq!(find(listener.as_raw_fd()), Some((6, local, any, 1)));
+        let ours = v4(client.local_addr().unwrap());
+        assert_eq!(find(client.as_raw_fd()), Some((6, ours, local, 4)));
+        assert_eq!(find(unix.as_raw_fd()), None);
+        if let Ok(v6) = UdpSocket::bind((std::net::Ipv6Addr::LOCALHOST, 0)) {
+            let list = descriptors(std::process::id()).unwrap();
+            let d = list.iter().find(|d| d.fd == v6.as_raw_fd()).unwrap();
+            assert!(d.internet.is_none());
+        }
     }
 
     #[test]

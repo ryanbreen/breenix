@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "kind": "file",
+      "path": ".manpath",
+      "text": "MANDB_MAP /x /cache/x\n",
+      "mtime": 1700000000
+    }
+  ]
+}

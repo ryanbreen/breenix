@@ -182,6 +182,8 @@ impl Event {
             keys::DOWN => Key::Down,
             keys::PAGE_DOWN => Key::PageDown,
             keys::DELETE => Key::Delete,
+            code @ 59..=68 => Key::F((code - 58) as u8),
+            code @ 87..=88 => Key::F((code - 76) as u8),
             // Shift, Control, Option and Command themselves.
             29 | 42 | 54 | 56 | 97 | 100 | 125 | 126 => return None,
             _ => Key::Char,

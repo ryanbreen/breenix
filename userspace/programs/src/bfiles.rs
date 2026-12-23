@@ -24,40 +24,16 @@ mod trash;
 mod ui;
 
 use std::path::{Path, PathBuf};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::Instant;
 
 use breengel::folders::{self, Reader};
+use breengel::local_time;
 use breengel::tree::{Flag, Node, Role, Tree};
 use breengel::{Event, Handled, Window};
 use libbui::{InputState, Key, Theme};
 
-#[repr(C)]
-struct Tm {
-    sec: i32,
-    min: i32,
-    hour: i32,
-    mday: i32,
-    mon: i32,
-    year: i32,
-    wday: i32,
-    yday: i32,
-    isdst: i32,
-    gmtoff: core::ffi::c_long,
-    zone: *const u8,
-}
-
 unsafe extern "C" {
-    fn localtime_r(t: *const i64, out: *mut Tm) -> *mut Tm;
     fn getuid() -> u32;
-}
-
-/// The time now in seconds after the epoch, and the local offset east of UTC.
-fn clock() -> (i64, i64) {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-    let mut tm = Tm { sec: 0, min: 0, hour: 0, mday: 0, mon: 0, year: 0, wday: 0, yday: 0, isdst: 0, gmtoff: 0, zone: core::ptr::null() };
-    // SAFETY: both pointers are valid for the call; localtime_r writes only `tm`.
-    let ok = unsafe { !localtime_r(&now, &mut tm).is_null() };
-    (now, if ok { tm.gmtoff as i64 } else { 0 })
 }
 
 const USAGE: &str = "usage: bfiles [FOLDER] | bfiles --info PATH";
@@ -153,8 +129,6 @@ fn run_browser(start: Option<PathBuf>) -> Result<(), String> {
     let mut places_checked = Instant::now();
     let mut first = true;
     loop {
-        let (now, offset) = clock();
-        app.set_clock(now, offset);
         if places_checked.elapsed().as_secs() >= 2 {
             places_checked = Instant::now();
             app.set_places(folders::places(&home_bytes));
@@ -168,7 +142,7 @@ fn run_browser(start: Option<PathBuf>) -> Result<(), String> {
                     }
                 }
                 ui::Effect::Title(t) => {
-                    let _ = libbreenix::window::set_title(win.id(), t.as_bytes());
+                    let _ = win.set_title(&t);
                 }
                 ui::Effect::Quit => return Ok(()),
             }
@@ -264,17 +238,22 @@ fn run_info(path: &Path) -> Result<(), String> {
     let title = format!("{} Info", info.name());
     let mut win = Window::new(title.as_bytes(), dw, dh).map_err(|e| format!("window: {e}"))?;
     let mut redraw = true;
+    let mut zone = local_time::zone();
     loop {
         if info.poll() {
             redraw = true;
         }
+        // The dates shown are of any season, so any new zone can change them.
+        if zone != local_time::zone() {
+            zone = local_time::zone();
+            redraw = true;
+        }
         if redraw {
             redraw = false;
-            let (_, offset) = clock();
             let b = [0, 0, i64::from(win.width()), i64::from(win.height())];
             let name = Node { key: "name".into(), parent: Some("root".into()), role: Role::Label, name: info.name(), value: serde_json::json!({"kind": info.kind, "size": info.size_line(), "mode": format!("{:o}", info.mode & 0o7777), "owner": info.owner, "group": info.group}), bounds: b, clip: b, flags: vec![Flag::Visible] };
             let tree = Tree { root: root(&title, &win), children: vec![name] };
-            if let Err(e) = present(&mut win, tree, |fb| info::draw(fb, &info, offset, Theme::active())) {
+            if let Err(e) = present(&mut win, tree, |fb| info::draw(fb, &info, local_time::offset, Theme::active())) {
                 eprintln!("bfiles: presentation refused: {e}");
             }
         }

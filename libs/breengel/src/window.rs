@@ -512,6 +512,7 @@ impl Window {
     /// its handler has returned. Returns how many events were delivered.
     pub fn dispatch(&mut self, mut handler: impl FnMut(&Delivered) -> Handled) -> Result<usize, Error> {
         let raw = self.read(false, 0)?;
+        crate::clipboard::speak_for(self.id);
         let count = self.deliver(&raw, &mut handler);
         self.acknowledge_clock()?;
         Ok(count)
@@ -520,6 +521,7 @@ impl Window {
     /// Like `dispatch`, waiting up to `timeout_ns` for the first event.
     pub fn wait_dispatch(&mut self, timeout_ns: u64, mut handler: impl FnMut(&Delivered) -> Handled) -> Result<usize, Error> {
         let raw = self.read(true, timeout_ns)?;
+        crate::clipboard::speak_for(self.id);
         let count = self.deliver(&raw, &mut handler);
         self.acknowledge_clock()?;
         Ok(count)
@@ -608,6 +610,13 @@ impl Window {
 
     pub fn height(&self) -> u32 {
         self.height
+    }
+
+    /// Name the window: its title bar and its app bar button follow. The kernel keeps 64 bytes,
+    /// so a longer title is cut there, between characters.
+    pub fn set_title(&mut self, title: &str) -> Result<(), Error> {
+        let end = (0..=title.len().min(abi::limits::MAX_TITLE)).rev().find(|&i| title.is_char_boundary(i)).unwrap_or(0);
+        window::set_title(self.id, &title.as_bytes()[..end]).map(|_| ())
     }
 
     /// Resize the window's buffers. The new buffers hold the old frame where the sizes

@@ -166,6 +166,8 @@ pub mod smooth {
 }
 #[path = "../../../libs/libgfx/src/symbols.rs"]
 pub mod symbols;
+#[path = "../../../libs/libbui/src/clipboard.rs"]
+pub mod clipboard;
 #[path = "../../../libs/libbui/src/drawing.rs"]
 pub mod drawing;
 #[path = "../../../libs/libbui/src/focus.rs"]
@@ -176,6 +178,8 @@ pub mod input;
 pub mod layout;
 #[path = "../../../libs/libbui/src/rect.rs"]
 pub mod rect;
+#[path = "../../../libs/libbui/src/secret_field.rs"]
+pub mod secret_field;
 #[path = "../../../libs/libbui/src/shortcut.rs"]
 pub mod shortcut;
 #[path = "../../../libs/libbui/src/text.rs"]

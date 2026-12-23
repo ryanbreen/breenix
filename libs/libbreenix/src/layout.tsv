@@ -319,6 +319,45 @@ bin xzfgrep usr/bin 0755 0
 bin xzgrep usr/bin 0755 0
 bin xzless usr/bin 0755 0
 bin xzmore usr/bin 0755 0
+bin kbdinfo usr/bin 0755 0
+bin showconsolefont usr/bin 0755 0
+bin unicode_start usr/bin 0755 0
+bin unicode_stop usr/bin 0755 0
+bin getkeycodes usr/bin 0755 0
+bin loadunimap usr/bin 0755 0
+bin psfaddtable usr/bin 0755 0
+bin psfgettable usr/bin 0755 0
+bin psfstriptable usr/bin 0755 0
+bin psfxtable usr/bin 0755 0
+bin shar usr/bin 0755 0
+bin unshar usr/bin 0755 0
+bin info usr/bin 0755 0
+bin apropos usr/bin 0755 0
+bin whatis usr/bin 0755 0
+bin mandb usr/bin 0755 0
+bin accessdb usr/bin 0755 0
+bin catman usr/bin 0755 0
+bin lexgrog usr/bin 0755 0
+bin man-recode usr/bin 0755 0
+bin manconv usr/bin 0755 0
+bin manpath usr/bin 0755 0
+bin zsoelim usr/bin 0755 0
+bin nroff usr/bin 0755 0
+bin coresched usr/bin 0755 0
+bin uclampset usr/bin 0755 0
+bin chmem usr/bin 0755 0
+bin chcpu usr/bin 0755 0
+bin ac usr/bin 0755 0
+bin dump-utmp usr/bin 0755 0
+bin losetup usr/bin 0755 0
+bin unshare usr/bin 0755 0
+bin nsenter usr/bin 0755 0
+bin lsns usr/bin 0755 0
+bin getino usr/bin 0755 0
+bin setpriv usr/bin 0755 0
+bin enosys usr/bin 0755 0
+bin peekfd usr/bin 0755 0
+bin iptunnel usr/bin 0755 0
 bin resize usr/bin 0755 0
 bin script usr/bin 0755 0
 bin scriptreplay usr/bin 0755 0
@@ -655,3 +694,7 @@ links usr/libexec/breenix/bu bu mkswap swaplabel getsubids readprofile chcon run
 links usr/libexec/breenix/bu bu setarch linux32 linux64 uname26 i386 x86_64 fsfreeze getfacl setfacl chacl lsmem hugetop
 links usr/libexec/breenix/bu bu arping ipmaddr nameif rtcwake wdctl
 links usr/libexec/breenix/bu bu bzcmp bzdiff bzegrep bzfgrep bzgrep bzless bzmore bzip2recover lzcmp lzdiff lzegrep lzfgrep lzgrep lzless lzmore lzmadec lzmainfo xzcmp xzdec xzdiff xzegrep xzfgrep xzgrep xzless xzmore
+links usr/libexec/breenix/bu bu kbdinfo showconsolefont unicode_start unicode_stop getkeycodes loadunimap psfaddtable psfgettable psfstriptable psfxtable shar unshar info
+links usr/libexec/breenix/bu bu apropos whatis mandb accessdb catman lexgrog man-recode manconv manpath zsoelim nroff
+links usr/libexec/breenix/bu bu coresched uclampset chmem chcpu ac dump-utmp
+links usr/libexec/breenix/bu bu losetup unshare nsenter lsns getino setpriv enosys peekfd iptunnel

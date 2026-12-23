@@ -1,0 +1,253 @@
+.TH SHAR 1 "December 2026" "Wonderland" "User Commands"
+.SH NAME
+shar \- write files as a shell script that makes them again
+.SH SYNOPSIS
+.B shar
+[\fIoption\fR]... \fIfile\fR...
+.br
+.B shar \-S
+[\fIoption\fR]...
+.SH DESCRIPTION
+.B shar
+writes a shell archive to standard output: a script for
+.BR sh (1)
+that makes each
+.I file
+again, with its contents, permissions, and modification time. A directory
+stands for the files below it. Empty directories are left out, and symbolic
+links are followed. Without
+.IR file ,
+the names come from standard input, one on each line.
+.PP
+Text goes into the archive as it is. Any other file, and any compressed file,
+is stored in the form that
+.BR uuencode (1)
+writes. A file is text when it is empty, or when it ends with a newline and
+has no control characters except backspace, tab, newline, and form feed, no
+bytes above 127, no line longer than 200 bytes, and no line that starts with
+"from " in any case.
+.PP
+Options come before the first
+.IR file .
+With
+.BR \-p ,
+those marked * may also come between files, and hold for the files after them.
+.SH OPTIONS
+.SS Compression
+.TP
+.BR \-p ", " \-\-intermix\-type
+Let options come between files, or on lines of their own in a list of files.
+.TP
+\fB\-C\fR, \fB\-\-compactor=\fIprogram\fR *
+Compress each file with
+.BR gzip ,
+.BR bzip2 ,
+or
+.BR xz ,
+or, with
+.BR none ,
+not at all.
+.TP
+.BR \-z ", " \-\-gzip " *"
+The same as
+.BR "\-C gzip" .
+.TP
+.BR \-j ", " \-\-bzip2 " *"
+The same as
+.BR "\-C bzip2" .
+.TP
+\fB\-g\fR, \fB\-\-level\-of\-compression=\fIn\fR, \fB\-\-level\-for\-gzip=\fIn\fR *
+Compress at a level from 1 to 9. The default is 9.
+.SS Encoding
+At most one of these may come before the first file.
+.TP
+.BR \-M ", " \-\-mixed\-uuencode " *"
+Uuencode the files that are not text. This is the default.
+.TP
+.BR \-B ", " \-\-uuencode " *"
+Uuencode every file.
+.TP
+.BR \-T ", " \-\-text\-files " *"
+Store every file as text. A file with a NUL, or whose last line has no newline,
+cannot be stored so. It is uuencoded, with a message.
+.SS Input and output
+.TP
+\fB\-o\fR, \fB\-\-output\-prefix=\fIname\fR
+Write to
+.IB name .01\fR,
+.IB name .02\fR,
+and so on. When
+.I name
+has a percent sign, it is a
+.BR printf (1)
+format with one integer, such as part%03d.
+.TP
+\fB\-l\fR, \fB\-\-whole\-size\-limit=\fIn\fR
+Start another output file when the next file would make this one larger than
+.I n
+kilobytes. Files are not split, so each output file unpacks by itself, and one
+can be larger than the limit. A number from 8 to 1023 counts units of 1024
+bytes, and one from 8192 to 4194304 counts bytes. The suffixes k, K, m, and M
+multiply by 1000, 1024, 1000000, and 1048576. This option requires
+.BR \-o .
+.TP
+\fB\-L\fR, \fB\-\-split\-size\-limit=\fIn\fR
+The same, but split a file that does not fit, and never go over the limit. The
+output files must be unpacked in order, and in the same directory, where the
+pieces wait in a directory that the script makes. A script that is run too early
+says which one comes first. With
+.BR \-T ,
+a file with a line too long for one output file is uuencoded, with a message. A
+file that cannot be made to fit is an error, and no archive is written.
+.TP
+\fB\-I\fR, \fB\-\-input\-file\-list=\fIfile\fR
+Read the names of the files from
+.IR file ,
+or from standard input when it is \-. No file may be named on the command line.
+.TP
+.BR \-S ", " \-\-stdin\-file\-list
+The same as
+.BR "\-I \-" .
+.TP
+.BR \-f ", " \-\-basename
+Store each
+.I file
+under the last part of its name. The names below a directory stay.
+.TP
+.BR \-q ", " \-\-quiet ", " \-\-silent
+Do not name each file on standard error.
+.SS Headers
+.TP
+\fB\-n\fR, \fB\-\-archive\-name=\fIname\fR
+Name the archive in its comments.
+.TP
+.BR \-a ", " \-\-net\-headers
+Start with the lines Submitted\-by: and Archive\-name:, and an empty line. The
+name is followed by /part01, or by 01 when it has a slash. This option requires
+.BR \-n .
+.TP
+\fB\-s\fR, \fB\-\-submitter=\fIaddress\fR
+The address for
+.BR \-a .
+The default is the user and the host.
+.TP
+.BR \-c ", " \-\-cut\-mark
+Start with a line that says to cut there.
+.SS The script
+.TP
+.BR \-V ", " \-\-vanilla\-operation
+Write a script that needs only
+.BR echo ,
+.BR test ,
+.BR sed ,
+and
+.BR mkdir .
+It does not restore permissions or times, and does not check what it wrote.
+Files are stored as text, whatever
+.B \-B
+or
+.B \-M
+says. A file with a NUL, or whose last line has no newline, is an error, and no
+archive is written. With
+.BR \-L ,
+the script cannot remove the directory where the pieces of a file waited, so it
+names the directory instead. This option cannot be used with compression,
+.BR \-p ,
+or
+.BR \-X .
+.TP
+.BR \-P ", " \-\-no\-piping
+Use temporary files between commands in place of pipes. They are in a directory
+that the script makes for them and removes.
+.TP
+.BR \-x ", " \-\-no\-check\-existing
+Overwrite files that exist. Otherwise the script keeps them and says so.
+.TP
+.BR \-X ", " \-\-query\-user
+Ask on /dev/tty before a file is overwritten. Without a terminal, it is kept.
+.TP
+.BR \-F ", " \-\-force\-prefix
+Put an X, which the script removes, before every line. Otherwise only the lines
+that mail or
+.BR unshar (1)
+could change or misread have it.
+.TP
+\fB\-d\fR, \fB\-\-here\-delimiter=\fIword\fR
+End each file in the script with
+.IR word .
+The default is SHAR_EOF. Underscores are added when a line of the file is the
+same.
+.TP
+.BR \-m ", " \-\-no\-timestamp
+Do not restore modification times.
+.TP
+.B \-\-no\-character\-count
+Do not check the size of each file.
+.TP
+.BR \-D ", " \-\-no\-md5\-digest
+Do not check the MD5 digest of each file. The check is also left out where there
+is no
+.BR md5sum (1).
+.TP
+.BR \-Q ", " \-\-quiet\-unshar
+Write a script that reports only errors and the files it kept.
+.TP
+.BR \-t ", " \-\-translate ", " \-\-no\-i18n
+Accepted. The script's messages are always in English.
+.SS Information
+.TP
+.B \-\-print\-text\-domain\-dir
+Print the directory of message catalogs.
+.TP
+.BR \-h ", " \-\-help
+Show usage.
+.TP
+.BR \-v ", " \-\-version
+Show the version.
+.SH EXIT STATUS
+.TP
+0
+The archive was written. A
+.I file
+that does not exist is reported, and left out, with this status too.
+.TP
+1
+An option is wrong.
+.TP
+3
+A directory could not be read.
+.TP
+4
+A
+.I file
+is not a regular file, could not be read, or cannot be stored as the options ask,
+or the output could not be written.
+.TP
+64
+There are no input files, or the names of the files or of the output are wrong.
+.SH EXAMPLES
+.EX
+shar *.c > programs.shar
+find src \-type f | shar \-S \-L 50 \-o /tmp/src
+.EE
+.SH NOTES
+An archive runs any command that is in it. Read one from a stranger before
+running it.
+.PP
+The directory for a script's own files is named shar_, a number, and part of an MD5
+digest, with the suffix .tmp. When something has that name already, the script
+leaves it alone and fails. Remove it if it is from a script that was interrupted.
+.PP
+The archives differ from those of GNU
+.BR shar ,
+and either's
+.B unshar
+unpacks both. The
+.BR compress (1)
+options, and the options that save and load settings, are not provided.
+.SH SEE ALSO
+.BR unshar (1),
+.BR sh (1),
+.BR tar (1),
+.BR uudecode (1),
+.BR uuencode (1)

@@ -1,195 +1,188 @@
-//! Horizontal tab bar widget for multi-view applications.
+//! A strip of tabs: rounded pills from the left, each with a label and, if the app asks, a
+//! close button, and an add button after the last.
+//!
+//! ```text
+//! let mut bar = TabBar::new(rect, labels, theme).closable().with_add();
+//! bar.set_label(i, "notes.txt")             // a label may be text made at run time
+//! bar.add_tab("untitled")                   // its index; the selection stays
+//! bar.remove_tab(i)                         // the selected tab stays selected
+//! bar.update(&InputState) -> TabEvent       // Selected(i), Close(i), or Add, on a release
+//! bar.key(&KeyInput) -> TabEvent            // Selected(i)
+//! bar.scroll_by(tabs)                       // the wheel, when there are too many to fit
+//! ```
+//!
+//! The bar selects a tab itself. `Close` and `Add` are requests: the app does what they ask,
+//! and then calls `remove_tab` or `add_tab`. Tabs share the strip, down to the look's narrowest
+//! tab; past that they scroll, and the side with more of them fades out. Selecting a tab brings
+//! it into view. Offer the bar each key before the rest of the window: Control Tab and Control
+//! Shift Tab step through the tabs, around the ends, whichever control has the keyboard. Left,
+//! Right, Home, and End do it while the bar has the keyboard itself.
+//!
+//! The look with square corners draws the flat tabs of docs/gui/breengel.md, 14.3.
 
-use alloc::vec::Vec;
+use alloc::{format, string::String, vec::Vec};
+use libgfx::color::Color;
 use libgfx::surface::Surface as FrameBuf;
+
 use crate::drawing as shapes;
-
-use crate::input::{InputState, WidgetEvent};
+use crate::input::{InputState, Key, KeyInput};
 use crate::rect::Rect;
-use crate::text;
-use crate::theme::{Strip, Theme};
+use crate::text::{self, Align};
+use crate::theme::Theme;
+use crate::widget;
 
-/// A horizontal tab bar with clickable tab labels.
-///
-/// Tracks which tab is selected and returns `WidgetEvent::ValueChanged(index)`
-/// when the user clicks a different tab.
+/// What the bar reports for an input.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TabEvent {
+    None,
+    /// Another tab is selected now.
+    Selected(usize),
+    /// This tab's close button was pressed. The tab is still there.
+    Close(usize),
+    /// The add button was pressed.
+    Add,
+}
+
+/// A part of the bar the pointer can press.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Part {
+    Tab(usize),
+    Close(usize),
+    Add,
+}
+
+/// How far the fade reaches over tabs that go on past the strip's end, in logical units.
+const FADE: i32 = 20;
+
 pub struct TabBar {
-    bitmap_font: bool,
-    /// The body size of the look laid out with, which input and drawing measure tabs by.
-    text_size: f32,
+    /// The look the bar is laid out with, which input and drawing measure tabs by.
+    look: Theme,
     enabled: bool,
     focused: bool,
     redraw: bool,
     rect: Rect,
-    labels: Vec<&'static [u8]>,
+    labels: Vec<String>,
+    closable: bool,
+    add: bool,
     selected: usize,
-    scroll: usize,
-    hovered: Option<usize>,
-    /// The sizes of a strip of pills, and whether the tabs are one.
-    strip: Strip,
-    pills: bool,
+    /// The first tab in view, when there are too many to fit.
+    first: usize,
+    pointer: Option<(i32, i32)>,
+    /// The button is down, and the part it went down on.
+    down: bool,
+    held: Option<Part>,
 }
 
 impl TabBar {
-    /// Create a tab bar occupying `rect` with the given tab labels.
-    pub fn new(rect: Rect, labels: Vec<&'static [u8]>, theme: &Theme) -> Self {
+    pub fn new(rect: Rect, labels: Vec<&[u8]>, theme: &Theme) -> Self {
         Self {
-            bitmap_font: theme.use_bitmap_font,
-            text_size: theme.text.body,
+            look: *theme,
             enabled: true,
             focused: false,
             redraw: false,
             rect,
-            labels,
+            labels: labels.into_iter().map(widget::name).collect(),
+            closable: false,
+            add: false,
             selected: 0,
-            scroll: 0,
-            hovered: None,
-            strip: theme.strip,
-            pills: false,
+            first: 0,
+            pointer: None,
+            down: false,
+            held: None,
         }
     }
-
-    /// Draw the tabs as a slim strip whose selected tab is a rounded pill, from the left.
-    /// The theme's `strip` holds its sizes and colours.
-    pub fn with_pills(mut self) -> Self {
-        self.pills = true;
+    /// Give each tab a close button. The selected tab shows its own, and another tab shows its
+    /// own under the pointer.
+    pub fn closable(mut self) -> Self {
+        self.closable = true;
+        self
+    }
+    /// Put an add button after the last tab.
+    pub fn with_add(mut self) -> Self {
+        self.add = true;
         self
     }
 
-    /// The index of the currently selected tab.
-    pub fn selected(&self) -> usize {
-        self.selected
-    }
-
-    /// Programmatically select a tab. Returns false if index is out of range.
-    pub fn set_selected(&mut self, index: usize) -> bool {
-        if index < self.labels.len() {
-            self.selected = index;
-            true
-        } else {
-            false
-        }
-    }
-
-    /// Update the tab bar's bounding rectangle (e.g. after a window resize).
-    pub fn set_rect(&mut self, rect: Rect) {
-        if self.rect != rect {
-            self.rect = rect;
-            crate::layout::layout_changed();
-        }
-    }
-
-    /// Number of tabs.
     pub fn count(&self) -> usize {
         self.labels.len()
     }
-
-    /// Add a tab with the given label. Returns the new tab's index.
-    pub fn add_tab(&mut self, label: &'static [u8]) -> usize {
+    pub fn selected(&self) -> usize {
+        self.selected
+    }
+    /// Select a tab and bring it into view. False if there is no such tab.
+    pub fn set_selected(&mut self, index: usize) -> bool {
+        if index >= self.labels.len() {
+            return false;
+        }
+        self.selected = index;
+        self.show(index);
+        true
+    }
+    pub fn label(&self, index: usize) -> Option<&str> {
+        self.labels.get(index).map(String::as_str)
+    }
+    /// Rename a tab. Whether its name changed.
+    pub fn set_label(&mut self, index: usize, label: impl AsRef<[u8]>) -> bool {
+        let label = widget::name(label.as_ref());
+        match self.labels.get_mut(index) {
+            Some(old) if *old != label => {
+                *old = label;
+                crate::layout::layout_changed();
+                true
+            }
+            _ => false,
+        }
+    }
+    /// Add a tab after the last. Returns its index.
+    pub fn add_tab(&mut self, label: impl AsRef<[u8]>) -> usize {
+        self.labels.push(widget::name(label.as_ref()));
         crate::layout::layout_changed();
-        self.labels.push(label);
         self.labels.len() - 1
     }
-
-    /// Remove a tab by index. Adjusts selected index if needed.
+    /// Remove a tab. The selected tab stays selected; when it is the one removed, the tab after
+    /// it is, or the new last tab.
     pub fn remove_tab(&mut self, index: usize) {
         if index >= self.labels.len() {
             return;
         }
-        crate::layout::layout_changed();
         self.labels.remove(index);
-        if self.selected >= self.labels.len() && !self.labels.is_empty() {
-            self.selected = self.labels.len() - 1;
+        let moved = |i: usize| if index < i { i - 1 } else { i };
+        self.selected = moved(self.selected).min(self.labels.len().saturating_sub(1));
+        self.first = moved(self.first);
+        // A press follows its tab too, and ends with it.
+        self.held = match self.held {
+            Some(Part::Tab(i) | Part::Close(i)) if i == index => None,
+            Some(Part::Tab(i)) => Some(Part::Tab(moved(i))),
+            Some(Part::Close(i)) => Some(Part::Close(moved(i))),
+            held => held,
+        };
+        self.show(self.selected);
+        crate::layout::layout_changed();
+    }
+
+    pub fn set_rect(&mut self, rect: Rect) {
+        if self.rect != rect {
+            self.rect = rect;
+            self.show(self.selected);
+            crate::layout::layout_changed();
         }
     }
-
-    /// The content area below the tab bar (everything except the tab row).
-    pub fn content_rect(&self, full_rect: &Rect) -> Rect {
-        Rect::new(
-            full_rect.x,
-            full_rect.y + self.rect.h,
-            full_rect.w,
-            full_rect.h - self.rect.h,
-        )
-    }
-
-    /// Set layout metrics before input, including before the first draw.
+    /// Lay out with `theme`: before input, and again when the user changes the font.
     pub fn layout(&mut self, theme: &Theme) {
-        if self.bitmap_font != theme.use_bitmap_font || self.text_size != theme.text.body {
-            self.bitmap_font = theme.use_bitmap_font;
-            self.text_size = theme.text.body;
-            crate::layout::layout_changed();
-            self.redraw = true;
-        }
+        self.look = *theme;
+        self.show(self.selected);
+        crate::layout::layout_changed();
+        self.redraw = true;
     }
-
-    fn min_width(&self, index: usize) -> i32 {
-        let mut theme = Theme::current();
-        theme.use_bitmap_font = self.bitmap_font;
-        theme.text.body = self.text_size;
-        text::text_width(self.labels[index], &theme).saturating_add(16)
-    }
-    fn overflowing(&self) -> bool {
-        self.labels
-            .iter()
-            .enumerate()
-            .any(|(i, _)| self.min_width(i) > self.rect.w / self.labels.len().max(1) as i32)
-    }
-    pub fn scroll_by(&mut self, tabs: i32) {
-        let next =
-            (self.scroll as i64 + tabs as i64).clamp(0, self.labels.len().saturating_sub(1) as i64);
-        if self.scroll != next as usize {
-            self.scroll = next as usize;
-            crate::layout::layout_changed();
-        }
-    }
-    fn tab_rect(&self, index: usize) -> Rect {
-        if !self.overflowing() {
-            let count = self.labels.len().max(1) as i32;
-            if self.pills {
-                let w = ((self.rect.w - 2 * self.strip.margin) / count).clamp(0, self.strip.width);
-                return Rect::new(self.rect.x + self.strip.margin + index as i32 * w, self.rect.y, w, self.rect.h);
-            }
-            let w = self.rect.w / count;
-            return Rect::new(self.rect.x + index as i32 * w, self.rect.y, w, self.rect.h);
-        }
-        let start: i32 = (0..index).map(|i| self.min_width(i)).sum();
-        let offset: i32 = (0..self.scroll.min(self.labels.len()))
-            .map(|i| self.min_width(i))
-            .sum();
-        Rect::new(
-            self.rect.x + start - offset,
-            self.rect.y,
-            self.min_width(index),
-            self.rect.h,
-        )
-    }
-
-    fn hit_test(&self, px: i32, py: i32) -> Option<usize> {
-        if !self.rect.contains(px, py) {
-            return None;
-        }
-        for i in 0..self.labels.len() {
-            if self.tab_rect(i).contains(px, py) {
-                return Some(i);
-            }
-        }
-        None
-    }
-
-    /// Process input. Returns `ValueChanged(new_index)` if a different tab was clicked.
-    pub fn update(&mut self, input: &InputState) -> WidgetEvent {
-        self.redraw = false;
-        if !self.enabled {
-            return WidgetEvent::None;
-        }
-        let before = (self.hovered, self.selected);
-        let result = self.update_inner(input);
-        self.redraw = before != (self.hovered, self.selected);
-        result
+    /// What the bar leaves of `full_rect`, whose top it covers.
+    pub fn content_rect(&self, full_rect: &Rect) -> Rect {
+        Rect::new(full_rect.x, full_rect.y + self.rect.h, full_rect.w, full_rect.h - self.rect.h)
     }
     pub fn set_enabled(&mut self, enabled: bool) {
         self.enabled = enabled;
+        if !enabled {
+            self.held = None;
+        }
     }
     pub fn set_focused(&mut self, focused: bool) {
         self.focused = focused;
@@ -197,167 +190,383 @@ impl TabBar {
     pub fn last_update_redraw(&self) -> bool {
         self.redraw
     }
-    /// A key for the bar when it has the keyboard: Left and Right choose the tab beside the
-    /// selected one, Home and End the first and last, and the chosen tab scrolls into view.
-    /// Returns `ValueChanged(index)` when the selection moved.
-    pub fn key(&mut self, input: &crate::KeyInput<'_>) -> WidgetEvent {
-        use crate::Key;
-        self.redraw = false;
-        if !self.enabled || !self.focused || self.labels.is_empty() || input.primary() || input.alt {
-            return WidgetEvent::None;
-        }
-        let last = self.labels.len() - 1;
-        let to = match input.key {
-            Key::Left => self.selected.saturating_sub(1),
-            Key::Right => (self.selected + 1).min(last),
-            Key::Home => 0,
-            Key::End => last,
-            _ => return WidgetEvent::None,
-        };
-        if to == self.selected {
-            return WidgetEvent::None;
-        }
-        self.selected = to;
-        self.show(to);
-        self.redraw = true;
-        WidgetEvent::ValueChanged(to as f32)
+
+    // ── Geometry ───────────────────────────────────────────────────────
+
+    fn square(&self) -> bool {
+        self.look.radius <= 0
     }
-    /// Scroll overflowing tabs so tab `index` is whole in the bar, or as near as it fits.
-    fn show(&mut self, index: usize) {
-        if !self.overflowing() {
-            return;
+    /// The room for tabs: the strip without its margins and the add button.
+    fn area(&self) -> Rect {
+        let (r, strip) = (self.rect, self.look.strip);
+        let margin = if self.square() { 0 } else { strip.margin };
+        let add = if self.add { strip.button + 2 * strip.side } else { 0 };
+        Rect::new(r.x + margin, r.y, (r.w - 2 * margin - add).max(0), r.h)
+    }
+    /// The narrowest a tab gets before the strip scrolls: a flat tab shows its whole label.
+    fn least_width(&self, index: usize) -> i32 {
+        if !self.square() {
+            return self.look.strip.min_width.min(self.area().w);
         }
-        let before = self.scroll;
-        self.scroll = self.scroll.min(index);
-        while self.scroll < index {
-            let t = self.tab_rect(index);
-            if t.x + t.w <= self.rect.x + self.rect.w {
-                break;
-            }
-            self.scroll += 1;
+        let close = if self.closable { self.look.strip.button + self.look.space.s } else { 0 };
+        text::text_width(self.labels[index].as_bytes(), &self.look).saturating_add(16 + close)
+    }
+    fn overflows(&self) -> bool {
+        let share = self.area().w / self.labels.len().max(1) as i32;
+        (0..self.labels.len()).any(|i| self.least_width(i) > share)
+    }
+    fn width(&self, index: usize) -> i32 {
+        if self.overflows() {
+            return self.least_width(index);
         }
-        if self.scroll != before {
+        let share = self.area().w / self.labels.len().max(1) as i32;
+        if self.square() { share } else { share.min(self.look.strip.width) }
+    }
+    fn before(&self, index: usize) -> i32 {
+        (0..index.min(self.labels.len())).map(|i| self.width(i)).sum()
+    }
+    /// How far the tabs are scrolled. Pills stop with the last one at the strip's end.
+    fn offset(&self) -> i32 {
+        let offset = self.before(self.first);
+        if self.square() { offset } else { offset.min(self.most_offset()) }
+    }
+    fn most_offset(&self) -> i32 {
+        (self.before(self.labels.len()) - self.area().w).max(0)
+    }
+    fn tab_rect(&self, index: usize) -> Rect {
+        let area = self.area();
+        Rect::new(area.x + self.before(index) - self.offset(), area.y, self.width(index), area.h)
+    }
+    /// The part of a tab that is filled.
+    fn body(&self, tab: Rect) -> Rect {
+        let strip = &self.look.strip;
+        if self.square() {
+            return tab;
+        }
+        Rect::new(tab.x + strip.side, tab.y + strip.rise, tab.w - 2 * strip.side, tab.h - 2 * strip.rise)
+    }
+    /// A tab's close button, as far from the pill's end as from its top.
+    fn close_rect(&self, tab: Rect) -> Rect {
+        let (body, side) = (self.body(tab), self.look.strip.button);
+        let gap = ((body.h - side) / 2).max(0);
+        Rect::new(body.right() - gap - side, body.y + (body.h - side) / 2, side, side)
+    }
+    fn add_rect(&self) -> Rect {
+        let (area, strip) = (self.area(), &self.look.strip);
+        let end = (area.x + self.before(self.labels.len()) - self.offset()).min(area.right());
+        Rect::new(end + strip.side, area.y + (area.h - strip.button) / 2, strip.button, strip.button)
+    }
+    /// Where tabs show: they scroll out under the strip's left margin.
+    fn window(&self) -> Rect {
+        let area = self.area();
+        Rect::new(self.rect.x, area.y, area.right() - self.rect.x, area.h)
+    }
+
+    fn part_at(&self, x: i32, y: i32) -> Option<Part> {
+        if !self.rect.contains(x, y) {
+            return None;
+        }
+        if self.add && self.add_rect().contains(x, y) {
+            return Some(Part::Add);
+        }
+        if !self.window().contains(x, y) {
+            return None;
+        }
+        let i = (0..self.labels.len()).find(|&i| self.tab_rect(i).contains(x, y))?;
+        let close = self.closable && self.close_rect(self.tab_rect(i)).contains(x, y);
+        Some(if close { Part::Close(i) } else { Part::Tab(i) })
+    }
+    /// The part to light up: under the pointer, unless a press that began elsewhere is held.
+    fn lit(&self) -> Option<Part> {
+        let (x, y) = self.pointer.filter(|_| self.enabled)?;
+        self.part_at(x, y).filter(|part| !self.down || self.held == Some(*part))
+    }
+    fn lit_tab(&self) -> Option<usize> {
+        match self.lit() {
+            Some(Part::Tab(i) | Part::Close(i)) => Some(i),
+            _ => None,
+        }
+    }
+    fn shows_close(&self, index: usize) -> bool {
+        self.closable && self.enabled && (index == self.selected || self.lit_tab() == Some(index))
+    }
+
+    // ── Input ──────────────────────────────────────────────────────────
+
+    /// Scroll a strip with too many tabs to fit by so many of them; more than 0 shows later ones.
+    pub fn scroll_by(&mut self, tabs: i32) {
+        let last = if self.square() {
+            self.labels.len().saturating_sub(1)
+        } else {
+            // The first tab from which the strip is full to its end.
+            (0..self.labels.len()).find(|&i| self.before(i) >= self.most_offset()).unwrap_or(0)
+        };
+        let to = (self.first.min(last) as i64 + i64::from(tabs)).clamp(0, last as i64) as usize;
+        self.redraw = self.first != to;
+        if self.redraw {
+            self.first = to;
             crate::layout::layout_changed();
         }
     }
-    fn update_inner(&mut self, input: &InputState) -> WidgetEvent {
-        self.hovered = self.hit_test(input.mouse_x, input.mouse_y);
-
-        if input.mouse_released {
-            if let Some(idx) = self.hovered {
-                if idx != self.selected {
-                    self.selected = idx;
-                    return WidgetEvent::ValueChanged(idx as f32);
-                }
-            }
+    /// Scroll so that tab `index` is whole in the strip, or as near as it fits.
+    fn show(&mut self, index: usize) {
+        let before = self.offset();
+        if !self.overflows() {
+            self.first = 0;
         }
-
-        WidgetEvent::None
+        self.first = self.first.min(index);
+        while self.first < index && self.tab_rect(index).right() > self.area().right() {
+            self.first += 1;
+        }
+        if self.offset() != before {
+            crate::layout::layout_changed();
+        }
+    }
+    fn choose(&mut self, index: usize) -> TabEvent {
+        self.show(index);
+        if index == self.selected {
+            return TabEvent::None;
+        }
+        self.selected = index;
+        TabEvent::Selected(index)
     }
 
-    /// Draw the tab bar.
+    /// The pointer: a part acts on a release over it after a press on it.
+    pub fn update(&mut self, input: &InputState) -> TabEvent {
+        self.redraw = false;
+        if !self.enabled {
+            return TabEvent::None;
+        }
+        let looks = |bar: &Self| (bar.lit(), bar.lit().is_some() && bar.down, bar.selected, bar.offset());
+        let before = looks(self);
+        let (x, y) = (input.mouse_x, input.mouse_y);
+        self.pointer = Some((x, y));
+        let part = self.part_at(x, y);
+        if input.mouse_pressed {
+            self.held = part;
+        }
+        let acts = if input.mouse_released { self.held.filter(|held| part == Some(*held)) } else { None };
+        self.down = input.mouse_down && !input.mouse_released;
+        if !self.down {
+            self.held = None;
+        }
+        let event = match acts {
+            Some(Part::Tab(i)) => self.choose(i),
+            Some(Part::Close(i)) => TabEvent::Close(i),
+            Some(Part::Add) => TabEvent::Add,
+            None => TabEvent::None,
+        };
+        self.redraw = before != looks(self);
+        event
+    }
+
+    pub fn key(&mut self, input: &KeyInput<'_>) -> TabEvent {
+        self.redraw = false;
+        let count = self.labels.len();
+        if !self.enabled || count == 0 || input.alt || input.logo {
+            return TabEvent::None;
+        }
+        let to = match input.key {
+            Key::Tab if input.ctrl => (self.selected + if input.shift { count - 1 } else { 1 }) % count,
+            _ if input.ctrl || !self.focused => return TabEvent::None,
+            Key::Left => self.selected.saturating_sub(1),
+            Key::Right => (self.selected + 1).min(count - 1),
+            Key::Home => 0,
+            Key::End => count - 1,
+            _ => return TabEvent::None,
+        };
+        let event = self.choose(to);
+        self.redraw = true;
+        event
+    }
+
+    // ── Drawing ────────────────────────────────────────────────────────
+
     pub fn draw(&self, fb: &mut FrameBuf, theme: &Theme) {
         // Drawing and input share the font selected by layout().
         let mut theme = *theme;
-        theme.use_bitmap_font = self.bitmap_font;
-        theme.text.body = self.text_size;
+        theme.use_bitmap_font = self.look.use_bitmap_font;
+        theme.text.body = self.look.text.body;
         let theme = &theme;
-        crate::drawing::push_clip(fb, libgfx::surface::Rect::new(self.rect.x, self.rect.y, self.rect.w, self.rect.h));
-        // Background
-        shapes::fill_rect(
-            fb,
-            self.rect.x,
-            self.rect.y,
-            self.rect.w,
-            self.rect.h,
-            if self.pills { theme.strip.back } else { theme.panel_bg },
-        );
-
-        for (i, label) in self.labels.iter().enumerate() {
-            let r = self.tab_rect(i);
-            if r.x + r.w <= self.rect.x || r.x >= self.rect.x + self.rect.w {
+        let (r, square, window) = (self.rect, self.square(), self.window());
+        push_clip(fb, r);
+        shapes::fill_rect(fb, r.x, r.y, r.w, r.h, if square { theme.panel_bg } else { theme.strip.back });
+        push_clip(fb, window);
+        for i in 0..self.labels.len() {
+            let tab = self.tab_rect(i);
+            if tab.right() <= window.x || tab.x >= window.right() {
                 continue;
             }
-            let is_selected = i == self.selected;
-            let is_hovered = self.hovered == Some(i);
-
-            if self.pills {
-                let strip = &theme.strip;
-                let fill = if is_selected { Some(strip.active) }
-                    else if is_hovered { Some(strip.hover) } else { None };
-                if let Some(fill) = fill {
-                    let h = r.h - 2 * self.strip.rise;
-                    shapes::rounded_rect(fb, r.x + self.strip.side, r.y + self.strip.rise, r.w - 2 * self.strip.side, h, h / 2, fill);
-                }
-                let color = if self.enabled && is_selected { strip.text_active } else { strip.text };
-                let inner = Rect::new(r.x + self.strip.side + theme.space.m, r.y, r.w - 2 * (self.strip.side + theme.space.m), r.h);
-                text::draw_label(fb, label, &inner, self.strip.text_size, color, theme);
-                continue;
-            }
-
-            // Tab background
-            let bg = if is_selected {
-                theme.widget_bg_active
-            } else if is_hovered {
-                theme.widget_bg_hover
-            } else {
-                theme.widget_bg
-            };
-            shapes::fill_rect(fb, r.x, r.y, r.w, r.h, bg);
-
-            // Bottom highlight for selected tab
-            if is_selected {
-                shapes::fill_rect(fb, r.x, r.y + r.h - 2, r.w, 2, theme.accent);
-            }
-
-            // Separator between tabs
-            if i > 0 {
-                shapes::fill_rect(fb, r.x, r.y + 2, 1, r.h - 4, theme.separator);
-            }
-
-            // Label
-            let text_color = if !self.enabled {
-                theme.text_secondary
-            } else if is_selected {
-                theme.text_active
-            } else {
-                theme.text_secondary
-            };
-            text::draw_text_centered(fb, label, &r, text_color, theme);
+            if square { self.draw_flat(fb, i, tab, theme) } else { self.draw_pill(fb, i, tab, theme) }
+        }
+        if !square {
+            self.draw_fades(fb, theme);
         }
         fb.pop_clip();
-        if self.focused && self.enabled {
-            crate::widget::draw_focus_ring(fb, &self.rect, theme);
+        if self.add {
+            let ink = self.draw_button(fb, Part::Add, self.add_rect(), theme);
+            draw_plus(fb, self.add_rect(), ink);
+        }
+        fb.pop_clip();
+        if self.focused && self.enabled && square {
+            widget::draw_focus_ring(fb, &self.rect, theme);
+        }
+    }
+
+    fn draw_pill(&self, fb: &mut FrameBuf, i: usize, tab: Rect, theme: &Theme) {
+        let (strip, body) = (&theme.strip, self.body(tab));
+        let (selected, lit) = (i == self.selected, self.lit_tab());
+        let plain = |i: usize| i != self.selected && lit != Some(i);
+        if self.focused && self.enabled && selected {
+            widget::draw_ring(fb, &body, body.h / 2, theme);
+        }
+        if !plain(i) {
+            let fill = if selected && self.enabled { strip.active } else { strip.hover };
+            shapes::rounded_rect(fb, body.x, body.y, body.w, body.h, body.h / 2, fill);
+        }
+        // A hairline tells two bare neighbours apart, both of them in view.
+        if i > 0 && plain(i) && plain(i - 1) && tab.x > self.area().x {
+            let inset = body.h / 5;
+            shapes::fill_rect(fb, tab.x, body.y + inset, theme.border_width, body.h - 2 * inset, theme.separator);
+        }
+        let ink = if selected && self.enabled { strip.text_active } else { strip.text };
+        self.draw_label(fb, i, tab, strip.text_size, ink, theme);
+    }
+
+    /// The square look's tab: its colours and lines are docs/gui/breengel.md, 14.3's.
+    fn draw_flat(&self, fb: &mut FrameBuf, i: usize, r: Rect, theme: &Theme) {
+        let selected = i == self.selected;
+        let fill = if selected {
+            theme.widget_bg_active
+        } else if self.lit_tab() == Some(i) {
+            theme.widget_bg_hover
+        } else {
+            theme.widget_bg
+        };
+        shapes::fill_rect(fb, r.x, r.y, r.w, r.h, fill);
+        if selected {
+            shapes::fill_rect(fb, r.x, r.y + r.h - 2, r.w, 2, theme.accent);
+        }
+        if i > 0 {
+            shapes::fill_rect(fb, r.x, r.y + 2, 1, r.h - 4, theme.separator);
+        }
+        let ink = if self.enabled && selected { theme.text_active } else { theme.text_secondary };
+        if self.closable {
+            self.draw_label(fb, i, r, theme.text.body, ink, theme);
+        } else {
+            text::draw_text_centered(fb, self.labels[i].as_bytes(), &r, ink, theme);
+        }
+    }
+
+    /// The label in the tab's middle, moved aside or shortened to keep clear of the close button.
+    fn draw_label(&self, fb: &mut FrameBuf, i: usize, tab: Rect, size: f32, ink: Color, theme: &Theme) {
+        let (body, close, space) = (self.body(tab), self.close_rect(tab), theme.space);
+        let left = body.x + space.m;
+        let right = if self.closable { close.x - space.xs } else { body.right() - space.m };
+        let room = Rect::new(left, body.y, (right - left).max(0), body.h);
+        let width = text::text_width_at(self.labels[i].as_bytes(), size, theme);
+        // The room to one side of the tab's middle, as far as it goes on both.
+        let half = (body.x + body.w / 2 - left).min(right - body.x - body.w / 2);
+        if width <= 2 * half {
+            text::draw_in(fb, &self.labels[i], &Rect::new(body.x + body.w / 2 - half, body.y, 2 * half, body.h), Align::Center, size, ink, theme);
+        } else {
+            text::draw_in(fb, &self.labels[i], &room, if width <= room.w { Align::Right } else { Align::Left }, size, ink, theme);
+        }
+        if self.shows_close(i) {
+            let ink = self.draw_button(fb, Part::Close(i), close, theme);
+            let s = fb.ui_scale() as i32;
+            let side = close.w * s / 2;
+            let weight = (3 * s / 2).max(1);
+            libgfx::smooth::cross(fb, close.x * s + (close.w * s - side) / 2, close.y * s + (close.h * s - side) / 2, side, weight, ink);
+        }
+    }
+
+    /// The disc behind a button's mark while it is lit. Returns the mark's colour.
+    fn draw_button(&self, fb: &mut FrameBuf, part: Part, r: Rect, theme: &Theme) -> Color {
+        let strip = &theme.strip;
+        if self.lit() != Some(part) {
+            return strip.text;
+        }
+        let fill = if self.down { strip.button_active } else { strip.button_hover };
+        shapes::rounded_rect(fb, r.x, r.y, r.w, r.h, r.h / 2, fill);
+        strip.text_active
+    }
+
+    /// Fade the tabs out at an end that hides more of them.
+    fn draw_fades(&self, fb: &mut FrameBuf, theme: &Theme) {
+        let (offset, window) = (self.offset(), self.window());
+        for (hides, end, step) in [(offset > 0, window.x, 1), (offset < self.most_offset(), window.right() - 1, -1)] {
+            for i in 0..if hides { FADE } else { 0 } {
+                // One shade covers three quarters at most, so the end takes two.
+                let alpha = 190 * (FADE - i) / FADE;
+                for _ in 0..2 {
+                    shapes::shade(fb, end + step * i, window.y, 1, window.h, theme.strip.back, alpha as u8);
+                }
+            }
         }
     }
 }
 
+fn push_clip(fb: &mut FrameBuf, r: Rect) {
+    shapes::push_clip(fb, libgfx::surface::Rect::new(r.x, r.y, r.w, r.h));
+}
+
+/// A plus half as wide as `r`, in its middle, with strokes on whole device pixels.
+fn draw_plus(fb: &mut FrameBuf, r: Rect, ink: Color) {
+    let s = fb.ui_scale() as i32;
+    let weight = (3 * s / 2).max(1);
+    let reach = (r.w * s / 2 - weight) / 2;
+    let side = 2 * reach + weight;
+    let (x, y) = (r.x * s + (r.w * s - side) / 2, r.y * s + (r.h * s - side) / 2);
+    libgfx::shapes::fill_rect(fb, x, y + reach, side, weight, ink);
+    libgfx::shapes::fill_rect(fb, x + reach, y, weight, reach, ink);
+    libgfx::shapes::fill_rect(fb, x + reach, y + reach + weight, weight, reach, ink);
+}
+
 impl super::Widget for TabBar {
-    type Event = crate::WidgetEvent;
+    type Event = TabEvent;
     fn rect(&self) -> Rect { self.rect }
     fn draw(&self, fb: &mut FrameBuf, theme: &Theme) { TabBar::draw(self, fb, theme); }
     fn update(&mut self, input: &InputState) -> Self::Event { TabBar::update(self, input) }
     fn tree_node(&self, key: &str, parent: Option<&str>, clip: Rect) -> crate::tree::Node {
-        use crate::tree::Role;
+        use crate::tree::{Flag, Role};
         let mut n = super::node(key, parent, Role::Tablist, "", self.rect, clip);
         n.value = self.selected.into();
-        super::flag(&mut n, crate::tree::Flag::Enabled, self.enabled);
-        super::flag(&mut n, crate::tree::Flag::Focused, self.focused);
+        super::flag(&mut n, Flag::Enabled, self.enabled);
+        super::flag(&mut n, Flag::Focused, self.focused);
         n
     }
+    /// The bar, the tabs in view (`key/0` is the bar's first, in view or not), and the buttons that show.
     fn tree_nodes(&self, key: &str, parent: Option<&str>, clip: Rect, _theme: &Theme) -> Vec<crate::tree::Node> {
-        use crate::tree::{Role, Flag};
+        use crate::tree::{Flag, Role};
         let mut nodes = alloc::vec![self.tree_node(key, parent, clip)];
-        let clip = self.rect.intersection(clip);
+        let button = |key: &str, parent: &str, name: &str, r: Rect, part: Part, clip: Rect| {
+            let mut n = super::node(key, Some(parent), Role::Button, name, r, clip);
+            super::flag(&mut n, Flag::Enabled, self.enabled);
+            super::flag(&mut n, Flag::Hovered, self.lit() == Some(part));
+            super::flag(&mut n, Flag::Pressed, self.lit() == Some(part) && self.down);
+            // A tab the strip cuts off can hide its whole button.
+            n.flags.contains(&Flag::Visible).then_some(n)
+        };
+        let within = self.window().intersection(clip);
         for (i, label) in self.labels.iter().enumerate() {
-            let mut n = super::node(&alloc::format!("{key}/{i}"), Some(key), Role::Tab,
-                &super::name(label), self.tab_rect(i), clip);
+            let (tab, id) = (self.tab_rect(i), format!("{key}/{i}"));
+            let mut n = super::node(&id, Some(key), Role::Tab, label, tab, within);
+            if !n.flags.contains(&Flag::Visible) {
+                continue;
+            }
             super::flag(&mut n, Flag::Enabled, self.enabled);
             super::flag(&mut n, Flag::Selected, i == self.selected);
             super::flag(&mut n, Flag::Focused, self.focused && i == self.selected);
+            super::flag(&mut n, Flag::Hovered, self.lit_tab() == Some(i));
             nodes.push(n);
+            if self.shows_close(i) {
+                nodes.extend(button(&format!("{id}/close"), &id, &format!("Close {label}"), self.close_rect(tab), Part::Close(i), within));
+            }
+        }
+        if self.add {
+            nodes.extend(button(&format!("{key}/add"), key, "New Tab", self.add_rect(), Part::Add, self.rect.intersection(clip)));
         }
         nodes
     }
-
 }

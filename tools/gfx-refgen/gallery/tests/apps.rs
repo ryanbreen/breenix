@@ -1,7 +1,8 @@
-//! The windows of System Check, Breenix Log, and the animated demos, drawn and reported on the
+//! The windows of System Check, Breenix Log, Terminal, and the animated demos, drawn and reported on the
 //! host as the apps draw and report them on the desktop.
 use gallery_render::bcheck::{readback, view as check};
 use gallery_render::blog::screen::{self as log, Screen};
+use gallery_render::bterm::{grid::TermEmu, readback as terminal_readback, screen as terminal, shortcuts::Action};
 use gallery_render::scene::{Area, Scene};
 use gallery_render::surface::Surface;
 use gallery_render::tree::{Role, Tree};
@@ -94,11 +95,11 @@ fn system_check_reads_back_only_a_scroll_bar_it_drew() {
         let long = system_check(100);
         let good = readback::scroll_bar(&long, size, scale as i32, |p| capture(&long, scale, p)).unwrap();
         assert!(good.ends_with("2 pixels exact"), "{good}");
-        let (track, _) = long.scrolled().unwrap();
+        let (_, thumb, _) = long.scrolled().unwrap();
         let bad = readback::scroll_bar(&long, size, scale as i32, |p| {
             capture(&long, scale, p)?;
             let s = scale as i32;
-            p[((track.y * s * check::WIDTH * s + track.x * s) * 4) as usize] ^= 0x40;
+            p[((thumb.center_y() * s * check::WIDTH * s + thumb.center_x() * s) * 4) as usize] ^= 0x40;
             Ok::<_, String>(())
         }).unwrap();
         assert!(bad.contains("scrollbar layout FAILED"), "{bad}");
@@ -168,4 +169,73 @@ fn a_long_log_line_ends_inside_the_window() {
 fn font() -> gallery_render::ttf_font::CachedFont {
     let bytes = include_bytes!("../../../../fonts/DejaVuSansMono.ttf");
     gallery_render::ttf_font::CachedFont::with_default_cache(gallery_render::ttf_font::Font::parse(bytes).unwrap())
+}
+
+/// Terminal draws only the cells that changed over the frame before, and a menu covers some.
+#[test]
+fn the_terminal_repaints_what_its_menu_covered() {
+    let size = (terminal::WIDTH, terminal::HEIGHT);
+    for scale in [1, 2] {
+        let mut screen = terminal::Screen::new("psh");
+        screen.mono.font = Some(font());
+        screen.mono.size = 10.0;
+        screen.layout(size, scale);
+        let fit = screen.fit();
+        assert!(fit.cols >= 80 && fit.rows >= 24, "{}x{} at scale {scale}", fit.cols, fit.rows);
+        let mut emu = TermEmu::new(fit.cols, fit.rows);
+        for row in 0..fit.rows {
+            emu.feed(format!("{row} {}\r\n", "filler ".repeat(12)).as_bytes());
+        }
+        let mut fb = Surface::logical(size.0, size.1, scale);
+        let mut frame = |screen: &mut terminal::Screen, emu: &mut TermEmu| {
+            screen.draw_tabs(&mut fb, Theme::active());
+            screen.draw_grid(&mut fb, emu);
+            screen.draw_menu(&mut fb, Theme::active());
+            let pixels: Vec<_> = (0..fb.height()).flat_map(|y| (0..fb.width()).map(move |x| (x, y)))
+                .map(|(x, y)| fb.get_pixel(x, y)).collect();
+            pixels
+        };
+        let before = frame(&mut screen, &mut emu);
+        let line = terminal_readback::tab_strip(size, scale as i32, |out| -> Result<(), String> {
+            for (to, c) in out.chunks_mut(4).zip(&before) {
+                to.copy_from_slice(&[c.b, c.g, c.r, 255]);
+            }
+            Ok(())
+        });
+        assert!(line.ends_with("highlight exact"), "{line}");
+
+        screen.open_menu((200, 100), false);
+        let open = frame(&mut screen, &mut emu);
+        assert!(open != before);
+        // Its shadow does not grow darker with each frame.
+        assert!(frame(&mut screen, &mut emu) == open, "the open menu changed at scale {scale}");
+        // Without a selection Copy is off, so Return on the first choice pastes.
+        screen.menu_input(|menu| menu.key(&KeyInput::new(Key::Down)));
+        let chosen = screen.menu_input(|menu| menu.key(&KeyInput::new(Key::Enter)));
+        assert_eq!(chosen, Some((true, Some(Action::Paste))));
+        assert!(frame(&mut screen, &mut emu) == before, "the menu left a mark at scale {scale}");
+    }
+}
+
+/// A program can exit while the button is down on its tab's Close Tab.
+#[test]
+fn a_menu_does_not_outlive_the_tab_it_was_opened_on() {
+    // The tab with the menu ends, and then another one does.
+    for (ended, chosen) in [(0, None), (1, Some((true, Some(Action::CloseTab))))] {
+        let mut screen = terminal::Screen::new("one");
+        screen.bar.add_tab("two");
+        screen.layout((terminal::WIDTH, terminal::HEIGHT), 1);
+        screen.open_menu((200, 100), false);
+        let tree = screen.tree(&TermEmu::new(80, 24));
+        let close = tree.children.iter().find(|n| n.role == Role::Menuitem && n.name == "Close Tab").unwrap();
+        let [x, y, w, h] = close.bounds;
+        let (x, y) = ((x + w / 2) as i32, (y + h / 2) as i32);
+        for (down, before) in [(0, 0), (1, 0)] {
+            screen.menu_input(|menu| menu.update(&InputState::from_raw(x, y, down, before, 0)));
+        }
+        screen.remove_tab(ended);
+        let release = screen.menu_input(|menu| menu.update(&InputState::from_raw(x, y, 0, 1, 0)));
+        assert_eq!(release, chosen, "tab {ended} ended");
+        assert_eq!(screen.bar.count(), 1);
+    }
 }

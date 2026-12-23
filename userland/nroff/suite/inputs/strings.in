@@ -1,0 +1,16 @@
+.ds x hello
+.ds long "  leading kept
+.as x  world
+\*x, \*(xy, \*[x], \*[long].
+.br
+.ds f arg \\$1 and \\$2
+\*[f one two]
+.br
+.length n \*x
+\nn
+.br
+.substring x 1 3
+\*x
+.br
+.ds q "a "quoted" string"
+\*q

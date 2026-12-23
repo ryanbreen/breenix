@@ -9,6 +9,7 @@
 //! black box on sysfs trees built for the purpose.
 #![forbid(unsafe_code)]
 use bu_opt::{Arg::*, Spec};
+use bu_table::{Format, Kind, Table};
 use std::{
     ffi::{OsStr, OsString},
     fs,
@@ -19,7 +20,7 @@ use std::{
 };
 
 const NAME: &str = "lsmem";
-const MEMORY: &str = "/sys/devices/system/memory";
+pub const MEMORY: &str = "/sys/devices/system/memory";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Column {
@@ -93,18 +94,18 @@ fn read_blocks(root: &Path) -> Result<(u64, Vec<Block>), String> {
     Ok((size, blocks))
 }
 
-fn trim(text: &mut Vec<u8>) {
+pub fn trim(text: &mut Vec<u8>) {
     while text.last().is_some_and(u8::is_ascii_whitespace) {
         text.pop();
     }
 }
 
-fn decimal(text: &[u8]) -> Option<u64> {
+pub fn decimal(text: &[u8]) -> Option<u64> {
     (!text.is_empty() && text.iter().all(u8::is_ascii_digit)).then(|| std::str::from_utf8(text).ok()?.parse().ok())?
 }
 
 /// strtoull(3) in base 16: the leading hexadecimal digits, 0 for none.
-fn hex(text: &[u8]) -> u64 {
+pub fn hex(text: &[u8]) -> u64 {
     let text = text.trim_ascii_start();
     let text = text.strip_prefix(b"0x").or_else(|| text.strip_prefix(b"0X")).unwrap_or(text);
     text.iter().map_while(|b| (*b as char).to_digit(16)).fold(0u64, |v, d| v.wrapping_mul(16).wrapping_add(d.into()))
@@ -136,14 +137,6 @@ pub fn human(bytes: u64) -> String {
     } else {
         format!("{whole}.{tenths}{unit}")
     }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Format {
-    Table,
-    Json,
-    Pairs,
-    Raw,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -231,127 +224,28 @@ fn cell(range: &Range<'_>, column: Column, block_size: u64, bytes: bool) -> Opti
     }
 }
 
-/// libsmartcols's escape for raw and pairs output: a byte that is not
-/// printable becomes `\xHH`, and so do the separators of each form.
-fn escape(text: &str, raw: bool) -> String {
-    let mut out = String::new();
-    for byte in text.bytes() {
-        let special = if raw { matches!(byte, b' ' | b'\\' | b'"') } else { matches!(byte, b'\\' | b'"') };
-        if special || !(0x20..0x7f).contains(&byte) {
-            out += &format!("\\x{byte:02x}");
-        } else {
-            out.push(byte as char);
-        }
-    }
-    out
-}
-
-fn json_string(text: &str) -> String {
-    let mut out = String::from("\"");
-    for c in text.chars() {
-        match c {
-            '"' => out += "\\\"",
-            '\\' => out += "\\\\",
-            c if (c as u32) < 0x20 => out += &format!("\\u{:04x}", c as u32),
-            c => out.push(c),
-        }
-    }
-    out + "\""
-}
-
 fn render(out: &mut dyn Write, o: &Options, block_size: u64, blocks: &[Block]) -> io::Result<()> {
-    let ranges = ranges(blocks, o);
-    let rows: Vec<Vec<Option<String>>> = ranges
-        .iter()
-        .map(|r| o.columns.iter().map(|&c| cell(r, c, block_size, o.bytes)).collect())
-        .collect();
-    match o.format {
-        Format::Json => {
-            out.write_all(b"{\n   \"memory\": [\n")?;
-            for (i, row) in rows.iter().enumerate() {
-                out.write_all(if i == 0 { b"      {\n" } else { b"},{\n" })?;
-                for (j, (&column, value)) in o.columns.iter().zip(row).enumerate() {
-                    let value = match (column, value) {
-                        (Column::Removable, value) => (value.as_deref() == Some("yes")).to_string(),
-                        (_, None) => "null".into(),
-                        (Column::Node, Some(v)) => v.clone(),
-                        (Column::Size, Some(v)) if o.bytes => v.clone(),
-                        (_, Some(v)) => json_string(v),
-                    };
-                    let comma = if j + 1 < row.len() { "," } else { "" };
-                    writeln!(out, "         \"{}\": {value}{comma}", header(column).to_ascii_lowercase())?;
-                }
-                out.write_all(b"      ")?;
-            }
-            out.write_all(b"}\n   ]\n}\n")?;
-        }
-        Format::Pairs => {
-            for row in &rows {
-                let line: Vec<String> = o
-                    .columns
-                    .iter()
-                    .zip(row)
-                    .map(|(&c, v)| format!("{}=\"{}\"", header(c), escape(v.as_deref().unwrap_or(""), false)))
-                    .collect();
-                writeln!(out, "{}", line.join(" "))?;
-            }
-        }
-        Format::Raw => {
-            if o.headings {
-                let names: Vec<&str> = o.columns.iter().map(|&c| header(c)).collect();
-                writeln!(out, "{}", names.join(" "))?;
-            }
-            for row in &rows {
-                let line: Vec<String> = row.iter().map(|v| escape(v.as_deref().unwrap_or(""), true)).collect();
-                writeln!(out, "{}", line.join(" "))?;
-            }
-        }
-        Format::Table => {
-            let widths: Vec<usize> = o
-                .columns
-                .iter()
-                .enumerate()
-                .map(|(j, &column)| {
-                    let data = rows.iter().map(|r| r[j].as_deref().map_or(0, str::len)).max().unwrap_or(0);
-                    let head = if o.headings { header(column).len() } else { 0 };
-                    // SIZE is at least 5 wide, unless its heading alone is
-                    // wider than every cell.
-                    if column == Column::Size && head <= data.max(1) {
-                        data.max(5)
-                    } else {
-                        data.max(head)
-                    }
-                })
-                .collect();
-            let mut line = |cells: Vec<Option<&str>>| -> io::Result<()> {
-                let mut text = String::new();
-                let last = cells.len() - 1;
-                for (j, value) in cells.into_iter().enumerate() {
-                    if j > 0 {
-                        text.push(' ');
-                    }
-                    let value = value.unwrap_or("");
-                    if o.columns[j] == Column::Range {
-                        if j == last {
-                            text += value;
-                        } else {
-                            text += &format!("{value:<width$}", width = widths[j]);
-                        }
-                    } else if !(j == last && value.is_empty()) {
-                        text += &format!("{value:>width$}", width = widths[j]);
-                    }
-                }
-                writeln!(out, "{text}")
-            };
-            if o.headings {
-                line(o.columns.iter().map(|&c| Some(header(c))).collect())?;
-            }
-            for row in &rows {
-                line(row.iter().map(|v| v.as_deref()).collect())?;
-            }
-        }
-    }
-    Ok(())
+    let columns = o.columns.iter().map(|&column| {
+        let kind = match column {
+            Column::Removable => Kind::Flag,
+            Column::Node => Kind::Number,
+            Column::Size if o.bytes => Kind::Number,
+            _ => Kind::Text,
+        };
+        let least = if column == Column::Size { 5 } else { 0 };
+        bu_table::Column { name: header(column), kind, right: column != Column::Range, least }
+    });
+    let cells = |range: &Range<'_>| {
+        let cell = |&c| cell(range, c, block_size, o.bytes).unwrap_or_default().into_bytes();
+        o.columns.iter().map(cell).collect()
+    };
+    let table = Table {
+        name: "memory",
+        columns: columns.collect(),
+        rows: ranges(blocks, o).iter().map(cells).collect(),
+        tree: None,
+    };
+    table.print(out, o.format, o.headings)
 }
 
 fn summary(out: &mut dyn Write, o: &Options, block_size: u64, blocks: &[Block]) -> io::Result<()> {
@@ -409,26 +303,14 @@ Available output columns:
 }
 
 fn column_list(text: &OsStr) -> Result<Vec<Column>, Option<String>> {
-    let text = text.as_bytes();
-    if text.is_empty() {
-        return Err(None);
-    }
-    let mut columns = Vec::new();
-    let mut start = 0;
-    for word in text.split(|&b| b == b',') {
-        match COLUMNS.iter().find(|(_, name, _)| name.as_bytes().eq_ignore_ascii_case(word)) {
-            Some((column, ..)) => columns.push(*column),
-            // The message names the rest of the list from the bad word on.
-            None => return Err(Some(format!("unknown column: {}", String::from_utf8_lossy(&text[start..])))),
-        }
-        start += word.len() + 1;
-    }
-    Ok(columns)
+    bu_table::list(text.as_bytes(), |word| {
+        COLUMNS.iter().find(|(_, name, _)| name.as_bytes().eq_ignore_ascii_case(word)).map(|(column, ..)| *column)
+    })
 }
 
 /// A `valid_zones` word as lsmem names it: a known zone in its usual
 /// spelling, whatever its case, and `Unknown` for anything else.
-fn zone_name(word: &[u8]) -> &'static [u8] {
+pub fn zone_name(word: &[u8]) -> &'static [u8] {
     const ZONES: [&str; 7] = ["DMA", "DMA32", "Normal", "Highmem", "Movable", "Device", "None"];
     ZONES.iter().find(|zone| zone.as_bytes().eq_ignore_ascii_case(word)).map_or(b"Unknown", |zone| zone.as_bytes())
 }

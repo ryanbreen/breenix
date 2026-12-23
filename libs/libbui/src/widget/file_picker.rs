@@ -48,8 +48,8 @@ use crate::theme::Theme;
 use crate::tree::{Flag, Node, Role};
 use crate::widget::button::{draw_button, ButtonState, Kind as ButtonKind};
 use crate::widget::dialog::{replace, Dialog, DialogEvent};
-use crate::widget::file_browser::{path, Choose, Entry, Event, FileBrowser, FolderSource, Held, Place};
-use crate::widget::text_field::TextField;
+use crate::widget::file_browser::{path, Choose, Clock, Entry, Event, FileBrowser, FolderSource, Held, Place};
+use crate::widget::text_field::{TextEvent, TextField};
 use crate::widget;
 
 /// Whether the picker chooses a file to open or a place to save one.
@@ -132,7 +132,6 @@ const NO: u32 = 0;
 const YES: u32 = 1;
 
 const NEW_FOLDER: Shortcut = Shortcut::cmd_shift(b'n');
-const SELECT_ALL: Shortcut = Shortcut::cmd(b'a');
 
 /// The panel's largest size, in logical units; a smaller window gets a smaller panel.
 const PANEL_W: i32 = 820;
@@ -280,9 +279,10 @@ impl FilePicker {
         self.browser.set_time(time_ms);
     }
 
-    /// The time now and the local offset east of UTC, both in seconds, for the Modified column.
-    pub fn set_clock(&mut self, now: i64, offset: i64) {
-        self.browser.set_clock(now, offset);
+    /// The time and the zone for the Modified column. `exchange` takes them from a source that
+    /// has them.
+    pub fn set_clock(&mut self, clock: Clock) {
+        self.browser.set_clock(clock);
     }
 
     /// Whether a folder is being read or made: the app should wake soon.
@@ -298,8 +298,11 @@ impl FilePicker {
 
     // ---- The system ----
 
-    /// Hand the source the folders to read or make, and take in what it has done.
+    /// Hand the source the folders to read or make, and take in what it has done, and its clock.
     pub fn exchange(&mut self, source: &mut dyn PickerSource) -> PickerEvent {
+        if let Some(clock) = source.clock() {
+            self.set_clock(clock);
+        }
         for p in self.browser.take_requests() {
             source.request(&p);
         }
@@ -390,27 +393,17 @@ impl FilePicker {
         if input.key == Key::Enter {
             return self.choose();
         }
-        if input.primary() {
-            if SELECT_ALL.matches(input) {
-                if let Some(f) = &mut self.name {
-                    let n = f.text().chars().count();
-                    f.select(0, n);
-                    self.redraw = true;
-                }
-                return PickerEvent::None;
-            }
-            // Command K, Command Shift period, Command Up: the browser's.
+        // Command K, Command Shift period, and Command Up are the browser's.
+        if input.primary() && !self.name.as_ref().is_some_and(|f| f.takes_chord(input)) {
             let event = self.browser.key(input);
             return self.browser_event(event);
         }
         if let Some(f) = &mut self.name {
-            let before = String::from(f.text());
-            f.key(input);
-            if f.text() != before {
+            if f.key(input) == TextEvent::Changed {
                 self.error = None;
                 self.pending = None;
             }
-            self.redraw |= f.last_update_redraw() || f.text() != before;
+            self.redraw |= f.last_update_redraw();
         }
         PickerEvent::None
     }
@@ -1110,9 +1103,9 @@ impl FilePicker {
         let browser = format!("{key}/files");
         out.extend(self.browser.tree_nodes(&browser, Some(key), clip, &self.theme));
         if let Some(f) = &self.name {
-            let mut n = f.tree_node(&format!("{key}/name"), Some(key), clip);
-            n.name = self.name_label().into();
-            out.push(n);
+            let mut nodes = f.tree_nodes(&format!("{key}/name"), Some(key), clip, &self.theme);
+            nodes[0].name = self.name_label().into();
+            out.append(&mut nodes);
         }
         for part in PARTS {
             if !self.shown(part) {

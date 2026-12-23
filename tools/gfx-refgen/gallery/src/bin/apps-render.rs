@@ -1,8 +1,9 @@
-//! Draw the windows of System Check, Breenix Log, and the animated demos to PNG at scales 1
-//! and 2: `apps-render <directory> <display font> <fixed-width font>` writes
+//! Draw the windows of System Check, Breenix Log, Terminal, and the animated demos to PNG at
+//! scales 1 and 2: `apps-render <directory> <display font> <fixed-width font>` writes
 //! `<window>-x<scale>.png`, each as it opens and in the states that look different.
 use gallery_render::bcheck::view::{self as check, Status};
 use gallery_render::blog::screen::{self as log, Screen};
+use gallery_render::bterm::{grid::TermEmu, screen as terminal};
 use gallery_render::scene::{Area, Scene, HEIGHT, WIDTH};
 use gallery_render::surface::Surface;
 use gallery_render::ttf_font::{CachedFont, Font};
@@ -83,6 +84,52 @@ fn main() {
                 screen.key(&if c == '\n' { KeyInput::new(Key::Enter) } else { KeyInput::text(c.encode_utf8(&mut one)) });
             }
             write(name, (log::WIDTH, log::HEIGHT), scale, &mut |fb| screen.draw(fb, Theme::active()));
+        }
+
+        // A session with colours, then the states of the strip and the menu.
+        let session = "\x1b[1;32muser@breenix\x1b[0m:\x1b[1;34m~/src\x1b[0m$ ls -l\r\n\
+            total 24\r\n\
+            -rw-r--r-- 1 user user  1204 Dec 22 09:14 Makefile\r\n\
+            drwxr-xr-x 2 user user  4096 Dec 22 09:20 \x1b[1;34minclude\x1b[0m\r\n\
+            -rw-r--r-- 1 user user  8810 Dec 22 09:31 main.c\r\n\
+            -rwxr-xr-x 1 user user 20480 Dec 22 09:32 \x1b[1;32mterm\x1b[0m\r\n\
+            \x1b[1;32muser@breenix\x1b[0m:\x1b[1;34m~/src\x1b[0m$ grep -n TODO main.c\r\n\
+            \x1b[32m118\x1b[0m:    /* \x1b[1;31mTODO\x1b[0m: resize */\r\n\
+            \x1b[1;32muser@breenix\x1b[0m:\x1b[1;34m~/src\x1b[0m$ ";
+        let (w, h) = (terminal::WIDTH, terminal::HEIGHT);
+        for (name, tabs, size, at) in [
+            ("term", &["psh"][..], (w, h), (-1, -1)),
+            ("term-tabs", &["vi main.c", "top", "psh"][..], (w, h), (240, 14)),
+            ("term-many", &["psh", "make", "vi main.c", "less README.md", "a build with a long title", "top", "ssh build", "psh"][..], (w, h), (500, 14)),
+            ("term-menu", &["psh", "top"][..], (w, h), (-1, -1)),
+            ("term-small", &["psh", "top", "make"][..], (320, 200), (-1, -1)),
+        ] {
+            let mut screen = terminal::Screen::new(tabs[0]);
+            for tab in &tabs[1..] {
+                screen.bar.add_tab(tab);
+            }
+            screen.mono.font = Some(font(mono));
+            screen.mono.size = MONO;
+            screen.layout(size, scale);
+            screen.bar.set_selected(tabs.len() / 2);
+            screen.bar.update(&InputState::from_raw(at.0, at.1, 0, 0, 0));
+            let fit = screen.fit();
+            let mut emu = TermEmu::new(fit.cols, fit.rows);
+            emu.feed(session.as_bytes());
+            if name == "term-menu" {
+                let (cells, s) = (screen.cells(), emu.vt.size());
+                let place = |col: usize, row: usize| (cells.x + (col * cells.w) as i32, cells.y + (row * cells.h) as i32);
+                let (from, to) = (place(42, 4), place(47, 4));
+                emu.selection.press(from.0, from.1, cells, s);
+                emu.selection.release(to.0, to.1, cells, s);
+                screen.open_menu((300, 110), true);
+                screen.menu_input(|menu| menu.key(&KeyInput::new(Key::Down)));
+            }
+            write(name, size, scale, &mut |fb| {
+                screen.draw_tabs(fb, Theme::active());
+                screen.draw_grid(fb, &mut emu);
+                screen.draw_menu(fb, Theme::active());
+            });
         }
 
         let area = Area { w: WIDTH, h: HEIGHT, scale: scale as i32 };

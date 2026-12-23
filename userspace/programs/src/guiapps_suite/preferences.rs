@@ -879,6 +879,7 @@ pub fn network_refused() -> CaseResult {
 }
 
 const LOCALTIME: &str = "/etc/localtime";
+const DESKTOP_ZONE: &str = "/etc/desktop-zone";
 const ZONEINFO: &str = "/usr/share/zoneinfo";
 const SNTP_SERVERS: &str = "/etc/breenix/sntp-servers";
 const SERVICES: &str = "/run/breenix/services";
@@ -987,6 +988,7 @@ impl Localtime {
 /// zone, and the fixture zone files removed.
 struct TimeBack {
     localtime: Localtime,
+    desktop_zone: Option<Vec<u8>>,
     flag: Option<Vec<u8>>,
     servers_file: Option<Vec<u8>>,
     servers: Vec<String>,
@@ -1001,6 +1003,7 @@ impl TimeBack {
     fn save() -> Result<TimeBack, String> {
         Ok(TimeBack {
             localtime: Localtime::read()?,
+            desktop_zone: read_optional(DESKTOP_ZONE)?,
             flag: read_optional(crate::network_time::FLAG)?,
             servers_file: read_optional(SNTP_SERVERS)?,
             servers: time_servers()?,
@@ -1045,6 +1048,7 @@ impl Drop for TimeBack {
             let _ = self.put_network_back();
         }
         self.localtime.put_back();
+        restore(DESKTOP_ZONE, &self.desktop_zone);
         for path in self.zone_files.iter().rev() {
             let _ = std::fs::remove_dir_all(path).or_else(|_| std::fs::remove_file(path));
         }
@@ -1131,6 +1135,9 @@ pub fn datetime_zone() -> CaseResult {
     t.wait_tree(|tree| datetime(tree).is_some_and(|v| v["zone"]["name"] == "UTC"))?;
     if Path::new(LOCALTIME).symlink_metadata().is_ok() || date(&["+%Z%z"])? != "UTC+0000" {
         return Err(format!("UTC left {LOCALTIME} or date in another zone").into());
+    }
+    if read_optional(DESKTOP_ZONE)?.as_deref() != Some(b"UTC\n") {
+        return Err(format!("UTC left the desktop's zone in {DESKTOP_ZONE}").into());
     }
     t.finish()?;
 

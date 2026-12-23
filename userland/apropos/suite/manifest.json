@@ -1,0 +1,479 @@
+{
+  "format": 1,
+  "program": "apropos",
+  "binary": "apropos",
+  "provenance": "man-db 2.13.1 apropos in the pinned Debian image",
+  "cases": [
+    {
+      "id": "word",
+      "argv": [
+        "files"
+      ],
+      "source": "gnu",
+      "fixture": "pages",
+      "env": {
+        "MANPATH": "."
+      }
+    },
+    {
+      "id": "case",
+      "argv": [
+        "FILES"
+      ],
+      "source": "gnu",
+      "fixture": "pages",
+      "env": {
+        "MANPATH": "."
+      }
+    },
+    {
+      "id": "anchor",
+      "argv": [
+        "^sort"
+      ],
+      "source": "gnu",
+      "fixture": "pages",
+      "env": {
+        "MANPATH": "."
+      }
+    },
+    {
+      "id": "dot",
+      "argv": [
+        "s.rt"
+      ],
+      "source": "gnu",
+      "fixture": "pages",
+      "env": {
+        "MANPATH": "."
+      }
+    },
+    {
+      "id": "phrase",
+      "argv": [
+        "standard output"
+      ],
+      "source": "gnu",
+      "fixture": "pages",
+      "env": {
+        "MANPATH": "."
+      }
+    },
+    {
+      "id": "several",
+      "argv": [
+        "sort",
+        "print"
+      ],
+      "source": "gnu",
+      "fixture": "pages",
+      "env": {
+        "MANPATH": "."
+      }
+    },
+    {
+      "id": "one-missing",
+      "argv": [
+        "sort",
+        "nope"
+      ],
+      "source": "gnu",
+      "fixture": "pages",
+      "env": {
+        "MANPATH": "."
+      }
+    },
+    {
+      "id": "missing",
+      "argv": [
+        "nope"
+      ],
+      "source": "gnu",
+      "fixture": "pages",
+      "env": {
+        "MANPATH": "."
+      }
+    },
+    {
+      "id": "regex",
+      "argv": [
+        "-r",
+        "sort$"
+      ],
+      "source": "gnu",
+      "fixture": "pages",
+      "env": {
+        "MANPATH": "."
+      }
+    },
+    {
+      "id": "regex-long",
+      "argv": [
+        "--regex",
+        "lines|system"
+      ],
+      "source": "gnu",
+      "fixture": "pages",
+      "env": {
+        "MANPATH": "."
+      }
+    },
+    {
+      "id": "exact",
+      "argv": [
+        "-e",
+        "sort"
+      ],
+      "source": "gnu",
+      "fixture": "pages",
+      "env": {
+        "MANPATH": "."
+      }
+    },
+    {
+      "id": "exact-word",
+      "argv": [
+        "-e",
+        "files"
+      ],
+      "source": "gnu",
+      "fixture": "pages",
+      "env": {
+        "MANPATH": "."
+      }
+    },
+    {
+      "id": "exact-part",
+      "argv": [
+        "--exact",
+        "file"
+      ],
+      "source": "gnu",
+      "fixture": "pages",
+      "env": {
+        "MANPATH": "."
+      }
+    },
+    {
+      "id": "exact-phrase",
+      "argv": [
+        "-e",
+        "text files"
+      ],
+      "source": "gnu",
+      "fixture": "pages",
+      "env": {
+        "MANPATH": "."
+      }
+    },
+    {
+      "id": "wildcard",
+      "argv": [
+        "-w",
+        "so*"
+      ],
+      "source": "gnu",
+      "fixture": "pages",
+      "env": {
+        "MANPATH": "."
+      }
+    },
+    {
+      "id": "wildcard-long",
+      "argv": [
+        "--wildcard",
+        "*cat"
+      ],
+      "source": "gnu",
+      "fixture": "pages",
+      "env": {
+        "MANPATH": "."
+      }
+    },
+    {
+      "id": "wildcard-range",
+      "argv": [
+        "-w",
+        "[cz]*cat"
+      ],
+      "source": "gnu",
+      "fixture": "pages",
+      "env": {
+        "MANPATH": "."
+      }
+    },
+    {
+      "id": "and",
+      "argv": [
+        "-a",
+        "sort",
+        "files"
+      ],
+      "source": "gnu",
+      "fixture": "pages",
+      "env": {
+        "MANPATH": "."
+      }
+    },
+    {
+      "id": "and-none",
+      "argv": [
+        "--and",
+        "sort",
+        "nope"
+      ],
+      "source": "gnu",
+      "fixture": "pages",
+      "env": {
+        "MANPATH": "."
+      }
+    },
+    {
+      "id": "and-exact",
+      "argv": [
+        "-a",
+        "-e",
+        "sort",
+        "call"
+      ],
+      "source": "gnu",
+      "fixture": "pages",
+      "env": {
+        "MANPATH": "."
+      }
+    },
+    {
+      "id": "section",
+      "argv": [
+        "-s",
+        "1",
+        "sort"
+      ],
+      "source": "gnu",
+      "fixture": "pages",
+      "env": {
+        "MANPATH": "."
+      }
+    },
+    {
+      "id": "sections",
+      "argv": [
+        "-s",
+        "2:3x",
+        "sort"
+      ],
+      "source": "gnu",
+      "fixture": "pages",
+      "env": {
+        "MANPATH": "."
+      }
+    },
+    {
+      "id": "sections-comma",
+      "argv": [
+        "--sections=1,2",
+        "sort"
+      ],
+      "source": "gnu",
+      "fixture": "pages",
+      "env": {
+        "MANPATH": "."
+      }
+    },
+    {
+      "id": "section-long",
+      "argv": [
+        "--section",
+        "3",
+        "."
+      ],
+      "source": "gnu",
+      "fixture": "pages",
+      "env": {
+        "MANPATH": "."
+      }
+    },
+    {
+      "id": "section-none",
+      "argv": [
+        "-s",
+        "9",
+        "sort"
+      ],
+      "source": "gnu",
+      "fixture": "pages",
+      "env": {
+        "MANPATH": "."
+      }
+    },
+    {
+      "id": "truncated",
+      "argv": [
+        "long"
+      ],
+      "source": "gnu",
+      "fixture": "pages",
+      "env": {
+        "MANPATH": "."
+      }
+    },
+    {
+      "id": "long",
+      "argv": [
+        "-l",
+        "long"
+      ],
+      "source": "gnu",
+      "fixture": "pages",
+      "env": {
+        "MANPATH": "."
+      }
+    },
+    {
+      "id": "long-word",
+      "argv": [
+        "--long",
+        "very"
+      ],
+      "source": "gnu",
+      "fixture": "pages",
+      "env": {
+        "MANPATH": "."
+      }
+    },
+    {
+      "id": "manwidth",
+      "argv": [
+        "long"
+      ],
+      "source": "gnu",
+      "fixture": "pages",
+      "env": {
+        "MANPATH": ".",
+        "MANWIDTH": "60"
+      }
+    },
+    {
+      "id": "columns",
+      "argv": [
+        "long"
+      ],
+      "source": "gnu",
+      "fixture": "pages",
+      "env": {
+        "MANPATH": ".",
+        "COLUMNS": "60"
+      }
+    },
+    {
+      "id": "unicode",
+      "argv": [
+        "café"
+      ],
+      "source": "gnu",
+      "fixture": "pages",
+      "env": {
+        "MANPATH": "."
+      }
+    },
+    {
+      "id": "second-name",
+      "argv": [
+        "gunzip"
+      ],
+      "source": "gnu",
+      "fixture": "pages",
+      "env": {
+        "MANPATH": "."
+      }
+    },
+    {
+      "id": "dash",
+      "argv": [
+        "--",
+        "-c"
+      ],
+      "source": "gnu",
+      "fixture": "pages",
+      "env": {
+        "MANPATH": "."
+      }
+    },
+    {
+      "id": "manpath",
+      "argv": [
+        "-M",
+        "m:n",
+        "."
+      ],
+      "source": "gnu",
+      "fixture": "two"
+    },
+    {
+      "id": "manpath-one",
+      "argv": [
+        "--manpath=n",
+        "cat"
+      ],
+      "source": "gnu",
+      "fixture": "two"
+    },
+    {
+      "id": "manpath-order",
+      "argv": [
+        "-M",
+        "n:m",
+        "cat"
+      ],
+      "source": "gnu",
+      "fixture": "two"
+    },
+    {
+      "id": "manpath-variable",
+      "argv": [
+        "cat"
+      ],
+      "source": "gnu",
+      "fixture": "two",
+      "env": {
+        "MANPATH": "m"
+      }
+    },
+    {
+      "id": "systems",
+      "argv": [
+        "-m",
+        "man",
+        "sort"
+      ],
+      "source": "gnu",
+      "fixture": "pages",
+      "env": {
+        "MANPATH": "."
+      }
+    },
+    {
+      "id": "bad-regex",
+      "argv": [
+        "("
+      ],
+      "source": "gnu",
+      "fixture": "pages",
+      "env": {
+        "MANPATH": "."
+      }
+    },
+    {
+      "id": "bad-option",
+      "argv": [
+        "--nosuch",
+        "x"
+      ],
+      "source": "gnu",
+      "fixture": "pages",
+      "env": {
+        "MANPATH": "."
+      }
+    }
+  ]
+}

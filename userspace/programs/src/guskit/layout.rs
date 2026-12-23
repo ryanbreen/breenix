@@ -4,11 +4,14 @@
 //! and its spacing the gap between neighbouring controls, and a control row is three steps.
 //! The brush radii are drawing sizes in image pixels.
 //! The tools, the brush sizes, and the colour well sit in a palette down the window's left
-//! edge; the image takes the rest, below a one-row status line. The well opens the picker over
-//! the image: the hue bar, the saturation and value square, the preset swatches, and the recent
-//! colours, sized from the same grid and kept inside the window's current client, so a resize
-//! lays it out again.
-use libbui::{widget::menu_bar::bar_height, Rect, Theme};
+//! edge; the image takes the rest, below a one-row status line. The well opens the picker in a
+//! popover over the image: the hue bar, the saturation and value square, the preset swatches,
+//! and the recent colours, sized from the same grid. The toolkit places the popover beside the
+//! well and inside the window's current client, so a resize lays it out again; a client with no
+//! room for its full height gets a shorter one. An image larger than its view scrolls:
+//! `canvas_part` and `point` map between the image and the window through the scroll view's
+//! offset, in image pixels.
+use libbui::{widget::{menu_bar::bar_height, popover::{Popover, Side}, scroll_bar::ScrollBar, scroll_view::ScrollView}, Rect, Theme};
 
 /// The look's grid, in logical units.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -29,28 +32,41 @@ impl Grid {
 
 /// The brush and eraser radii, in image pixels, that the three sizes paint.
 pub const BRUSH_RADII: [i32; 3] = [2, 5, 10];
-/// Swatches per row in the colour grids.
-const SWATCH_COLUMNS: i32 = 4;
+/// Swatches per row in the full picker, and tools per row in the palette.
+const COLUMNS: i32 = 4;
+/// Where each tool sits in the palette's grid: the four that paint freely, then the shapes.
+const TOOL_PLACES: [i32; 7] = [0, 1, 4, 5, 6, 3, 2];
 /// The hues the bar offers: it is at least this many device pixels wide, so that each has a
 /// column.
 const HUES: i32 = 360;
+
+/// What differs between the full picker and the short ones, in logical units.
+struct Picker {
+    /// Swatches per row.
+    columns: i32,
+    swatch_h: i32,
+    /// The side of the saturation and value square.
+    square: i32,
+    /// What the square and the column beside it take, whichever is taller.
+    height: i32,
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct Layout {
     pub scale: i32,
     pub grid: Grid,
+    /// The window's client, in logical units.
+    pub client: Rect,
     /// The palette down the left edge, to the window's foot.
     pub sidebar: Rect,
     pub tools_header: Rect,
     pub tools: [Rect; 7],
-    /// Each tool's icon square, inside its row.
-    pub tool_icons: [Rect; 7],
     pub sizes_header: Rect,
     pub sizes: [Rect; 3],
     pub colors_header: Rect,
-    /// The current colour; a press opens or closes the picker.
+    /// The current colour; a click opens the picker.
     pub well: Rect,
-    /// The picker that opens beside the well, and in it the hue bar, the square, a preview of
+    /// The popover that opens beside the well, and in it the hue bar, the square, a preview of
     /// the colour chosen, the preset swatches, and the recent colours.
     pub popover: Rect,
     pub presets_label: Rect,
@@ -64,8 +80,10 @@ pub struct Layout {
     pub status: Rect,
     pub canvas_x: i32,
     pub canvas_y: i32,
-    /// The backdrop kept right of and below the image's view.
+    /// The backdrop kept right of and below the image's view, with room for a scroll bar.
     pub margin: i32,
+    /// The image's scroll view, in logical units, which are the image's pixels.
+    pub scroll: ScrollView,
     /// A hairline's width: the toolkit's border, at the display's scale.
     pub line: i32,
 }
@@ -88,10 +106,9 @@ impl Layout {
         let mut y = top + step;
         let tools_header = r(left, y, inner, header);
         y += header;
-        let tools = core::array::from_fn(|i| r(left, y + i as i32 * (row + gap), inner, row));
-        let icon = 2 * step;
-        let tool_icons = core::array::from_fn(|i| r(left + (row - icon) / 2, y + i as i32 * (row + gap) + (row - icon) / 2, icon, icon));
-        y += 7 * row + 6 * gap + step;
+        let (tool_w, tool_h) = ((inner - (COLUMNS - 1) * gap) / COLUMNS, row + gap);
+        let tools = TOOL_PLACES.map(|at| r(left + at % COLUMNS * (tool_w + gap), y + at / COLUMNS * (tool_h + gap), tool_w, tool_h));
+        y += 2 * tool_h + gap + step;
         let sizes_header = r(left, y, inner, header);
         y += header;
         // Each size shows the disc it paints: four steps, or the largest disc and a gap round it.
@@ -103,67 +120,107 @@ impl Layout {
         y += header;
         let well = r(left, y, inner, row);
         // The picker: the hue bar across its top; under it the square, and beside the square a
-        // column as wide as the palette's controls with the preview, the sixteen presets, and
-        // the eight recent colours, in rows of four.
-        let swatch_w = (inner - (SWATCH_COLUMNS - 1) * gap) / SWATCH_COLUMNS;
-        let swatch_h = header;
-        let rows = |n: i32| n * (swatch_h + gap) - gap;
-        let column = row + gap + header + rows(4) + step + header + rows(2);
+        // column with the preview, the sixteen presets, and the eight recent colours.
+        let rows = |n: i32, h: i32| n * (h + gap) - gap;
+        let column = row + gap + header + rows(4, header) + step + header + rows(2, header);
         // The bar is as wide as the square and the column, and divisible by three, so a third
         // of it is exactly hue 120. At its widest the square is as tall as the column. The bar
-        // narrows to what the client leaves right of the palette, a step from its edge, and
+        // narrows to what the client leaves beside the well, a step from its edge, and
         // keeps at least a device column for each of the 360 hues and a square as wide as the
         // column. The square takes what the bar leaves beside the column.
         let up = |n: i32| n + (3 - n.rem_euclid(3)) % 3;
         let ideal = up((column + step + inner).max(HUES));
-        let room = client_w - (side + step) - 3 * step;
+        let room = client_w - (left + inner + Popover::GAP) - 3 * step;
         let least = up(((HUES + scale - 1) / scale).max(2 * inner + step));
         let bar = ideal.min(room - room.rem_euclid(3)).max(least);
-        let side_sv = bar - step - inner;
-        let (pw, ph) = (bar + 2 * step, step + header + step + side_sv.max(column) + step);
-        // It opens one step right of the palette, level with the well, and rises as far as it
-        // must to stay inside the client. A client too narrow for it beside the palette has it
-        // over the palette's right edge instead.
-        let px = (side + step).min(client_w - step - pw).max(step);
-        let py = y.min(client_h - step - ph).max(top + step);
-        let (x0, hue_y) = (px + step, py + step);
-        let sv_y = hue_y + header + step;
-        let (hue, sv) = (r(x0, hue_y, bar, header), r(x0, sv_y, side_sv, side_sv));
-        let cx = x0 + side_sv + step;
-        let preview = r(cx, sv_y, inner, row);
-        let grid = |y: i32, i: usize| {
-            let (column, line) = (i as i32 % SWATCH_COLUMNS, i as i32 / SWATCH_COLUMNS);
-            r(cx + column * (swatch_w + gap), y + line * (swatch_h + gap), swatch_w, swatch_h)
+        // The full picker's column is as wide as the palette's controls, with four swatches to a
+        // row. A square taller than the column has its six rows of swatches grow to match.
+        let square = bar - step - inner;
+        let full = Picker { columns: COLUMNS, swatch_h: header + (square - column).max(0) / 6, square, height: square.max(column) };
+        // The short ones have eight to a row, the preview beside the first label, and a square
+        // as tall as that column: with swatches as tall as a control row, or as a header.
+        let short = |swatch_h: i32| {
+            let height = header + rows(2, swatch_h) + step + header + swatch_h;
+            Picker { columns: 2 * COLUMNS, swatch_h, square: height, height }
         };
-        let mut y = sv_y + row + gap;
-        let presets_label = r(cx, y, inner, header);
+        // It opens right of the well, centred on it as far as the status line and the client's
+        // foot allow. A client too narrow for it there has it over the palette's right edge, and
+        // a narrower one below the well, or above it. The tallest picker that stays inside the
+        // client and off the well is the one shown, so a press on the well can close it.
+        let client = Rect::new(0, 0, client_w, client_h);
+        let anchor = Rect::new(left, y, inner, row);
+        let place = |p: &Picker| {
+            let size = (bar + 2 * step, step + header + step + p.height + step);
+            beside_well(anchor, size, client, top + row, theme).rect()
+        };
+        let clear = |p: &Picker| {
+            let (panel, covered) = (place(p), place(p).intersection(anchor));
+            panel.bottom() <= client_h && (covered.w == 0 || covered.h == 0)
+        };
+        let picker = [full, short(row)].into_iter().find(clear).unwrap_or(short(header));
+        let popover = place(&picker);
+        let (x0, hue_y) = (popover.x + step, popover.y + step);
+        let sv_y = hue_y + header + step;
+        let (hue, sv) = (r(x0, hue_y, bar, header), r(x0, sv_y, picker.square, picker.square));
+        let (cx, column_w) = (x0 + picker.square + step, bar - step - picker.square);
+        let swatch_w = (column_w - (picker.columns - 1) * gap) / picker.columns;
+        let grid = |y: i32, i: usize| {
+            let (column, line) = (i as i32 % picker.columns, i as i32 / picker.columns);
+            r(cx + column * (swatch_w + gap), y + line * (picker.swatch_h + gap), swatch_w, picker.swatch_h)
+        };
+        let mut y = sv_y;
+        let (preview, label_w) = if picker.columns == COLUMNS {
+            y += row + gap;
+            (r(cx, sv_y, column_w, row), column_w)
+        } else {
+            let half = (column_w - gap) / 2;
+            (r(cx + column_w - half, sv_y, half, header - gap), half)
+        };
+        let presets_label = r(cx, y, label_w, header);
         y += header;
         let presets = core::array::from_fn(|i| grid(y, i));
-        y += rows(4) + step;
-        let recent_label = r(cx, y, inner, header);
+        y += rows(16 / picker.columns, picker.swatch_h) + step;
+        let recent_label = r(cx, y, column_w, header);
         y += header;
         let recent = core::array::from_fn(|i| grid(y, i));
-        let popover = r(px, py, pw, ph);
-        let palette = r(x0, hue_y, bar, sv_y + side_sv - hue_y);
+        let popover = r(popover.x, popover.y, popover.w, popover.h);
+        let palette = r(x0, hue_y, bar, sv_y + picker.square - hue_y);
         let canvas_x = side + step;
-        Self {
-            scale, grid: g,
+        // A bar in the margin clears the hairline round the image.
+        let line = theme.border_width.max(1);
+        let margin = step.max(ScrollBar::DEFAULT_WIDTH + line);
+        let mut layout = Self {
+            scale, grid: g, client,
             sidebar: r(0, top, side, 4096),
-            tools_header, tools, tool_icons, sizes_header, sizes, colors_header, well,
+            tools_header, tools, sizes_header, sizes, colors_header, well,
             popover, presets_label, presets, recent_label, recent, palette, hue, sv, preview,
             status: r(canvas_x, top, 4096, row),
             canvas_x: canvas_x * scale,
             canvas_y: (top + row) * scale,
-            margin: step * scale,
-            line: theme.border_width.max(1) * scale,
-        }
+            margin: margin * scale,
+            scroll: ScrollView::new(Rect::new(0, 0, 0, 0)),
+            line: line * scale,
+        };
+        let (w, h) = layout.content_size(width, height);
+        layout.scroll = ScrollView::new(Rect::new(canvas_x, top + row, w as i32 + margin, h as i32 + margin)).with_gutter(margin);
+        layout
+    }
+    /// A rectangle in device pixels, in logical units.
+    pub fn logical(&self, r: Rect) -> Rect { Rect::new(r.x / self.scale, r.y / self.scale, r.w / self.scale, r.h / self.scale) }
+    /// A rectangle in logical units, in device pixels.
+    pub fn device(&self, r: Rect) -> Rect { Rect::new(r.x * self.scale, r.y * self.scale, r.w * self.scale, r.h * self.scale) }
+    /// The popover the well opens, its panel at `popover`.
+    pub fn open_popover(&self, theme: &Theme) -> Popover {
+        let size = self.logical(self.popover);
+        beside_well(self.logical(self.well), (size.w, size.h), self.client, self.canvas_y / self.scale, theme)
     }
     pub fn canvas(&self, width: usize, height: usize) -> Rect {
         self.canvas_part(0, 0, width as i32, height as i32)
     }
     /// Where a part of the image lies in the window.
     pub fn canvas_part(&self, x: i32, y: i32, w: i32, h: i32) -> Rect {
-        Rect::new(self.canvas_x + x * self.scale, self.canvas_y + y * self.scale, w * self.scale, h * self.scale)
+        let (x0, y0) = self.scroll.offset();
+        Rect::new(self.canvas_x + (x - x0) * self.scale, self.canvas_y + (y - y0) * self.scale, w * self.scale, h * self.scale)
     }
     /// The part of a window of that size that shows the image.
     pub fn view(&self, width: i32, height: i32) -> Rect {
@@ -178,12 +235,15 @@ impl Layout {
         r.contains(x, y).then_some(((x - r.x) / self.scale, (y - r.y) / self.scale))
     }
     /// The hue under a device column of the bar: device pixels, so a finer display offers
-    /// finer hues, and each of the 360 hues has a column at scale 1 and 2.
+    /// finer hues, and each of the 360 hues has a column at scale 1 and 2. A drag past an end
+    /// of the bar stays on its last column.
     pub fn hue_at(&self, x: i32) -> u16 {
-        super::node::hue_at((x - self.hue.x) as usize, self.hue.w as usize)
+        super::node::hue_at((x - self.hue.x).clamp(0, self.hue.w - 1) as usize, self.hue.w as usize)
     }
+    /// The saturation and the value at a point of the square, or at the nearest one to it.
     pub fn sv_at(&self, x: i32, y: i32) -> (u8, u8) {
-        super::node::sv_at((x - self.sv.x) as usize, (y - self.sv.y) as usize, self.sv.w as usize)
+        let end = self.sv.w - 1;
+        super::node::sv_at((x - self.sv.x).clamp(0, end) as usize, (y - self.sv.y).clamp(0, end) as usize, self.sv.w as usize)
     }
     /// The rows the palette's controls take, from the menu bar down, in device pixels: what a
     /// change of tool, size or colour repaints.
@@ -191,4 +251,9 @@ impl Layout {
         let bottom = self.well.y + self.well.h + self.grid.step * self.scale;
         Rect::new(0, self.sidebar.y, self.sidebar.w, bottom - self.sidebar.y)
     }
+}
+/// The colour well's popover, right of the well where that has the room, and below `top`, where
+/// the status line ends.
+fn beside_well(well: Rect, size: (i32, i32), client: Rect, top: i32, theme: &Theme) -> Popover {
+    Popover::open("Color", well, Side::Right, size, Rect::new(0, top, client.w, client.h - top), theme)
 }

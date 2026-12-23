@@ -434,7 +434,7 @@
         },
         {
           "id": "cap-refusals",
-          "title": "Partial capability sets, bounding-set drops, and securebits are refused for root (EINVAL), additions are refused (EPERM), and a refusal changes nothing"
+          "title": "Partial capability sets and securebits are refused for root (EINVAL), bounding-set drops and additions are refused (EPERM), and a refusal changes nothing"
         },
         {
           "id": "seccomp-errno",

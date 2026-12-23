@@ -10,7 +10,7 @@
 //!   G/End        Go to bottom, enable follow
 //!   f            Toggle follow mode
 //!   /            Search; n and N go to the next match and the one before
-//!   Tab          Next tab
+//!   Tab          Next tab, and with Shift the one before; Control Tab does too, even in a search
 //!   q            Quit
 #[path = "blog/layout.rs"]
 mod layout;
@@ -91,7 +91,7 @@ impl App for Log {
             }
             UiEvent::Poll => self.read(),
             UiEvent::Pointer(input) => self.0.pointer(input),
-            UiEvent::Wheel { dy, .. } => self.0.wheel(*dy),
+            UiEvent::Wheel { dy, .. } => self.0.wheel(ui.pointer(), *dy),
             UiEvent::Key(key) if !self.0.searching() && types_text(key) && matches!(key.text, "q" | "Q") => {
                 ui.quit();
                 false

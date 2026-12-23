@@ -1,0 +1,37 @@
+.if 1 yes
+.if 0 no
+.if !0 not zero
+.if n nroff
+.if t troff
+.if o odd
+.if e even
+.if 'a'a' same
+.if 'a'b' different
+.if !'a'b' differ
+.ie 1 ie yes
+.el el no
+.ie 0 ie no
+.el el yes
+.if 1 \{\
+in block
+.if 0 \{\
+hidden
+.\}
+still in
+.\}
+.if 0 \{\
+hidden again
+.\}
+.nr r 1
+.if r r reg exists
+.if !r nosuch no reg
+.ds s x
+.if d s defined
+.if d nosuch bad
+.if c \[bu] has bullet
+.if F B font
+.while \nr<4 \{\
+.  nr r +1
+loop \nr
+.  if \nr=3 .break
+.\}

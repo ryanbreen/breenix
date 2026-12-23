@@ -1,0 +1,128 @@
+{
+  "format": 1,
+  "program": "zsoelim",
+  "binary": "zsoelim",
+  "provenance": "man-db 2.13.1 zsoelim in the pinned Debian image",
+  "cases": [
+    {
+      "id": "a",
+      "argv": [
+        "a"
+      ],
+      "source": "gnu",
+      "fixture": "files"
+    },
+    {
+      "id": "gone",
+      "argv": [
+        "gone"
+      ],
+      "source": "gnu",
+      "fixture": "files"
+    },
+    {
+      "id": "nested",
+      "argv": [
+        "nested"
+      ],
+      "source": "gnu",
+      "fixture": "files"
+    },
+    {
+      "id": "text",
+      "argv": [
+        "text"
+      ],
+      "source": "gnu",
+      "fixture": "files"
+    },
+    {
+      "id": "short",
+      "argv": [
+        "short"
+      ],
+      "source": "gnu",
+      "fixture": "files"
+    },
+    {
+      "id": "short-inc",
+      "argv": [
+        "short-inc"
+      ],
+      "source": "gnu",
+      "fixture": "files"
+    },
+    {
+      "id": "comment",
+      "argv": [
+        "comment"
+      ],
+      "source": "gnu",
+      "fixture": "files"
+    },
+    {
+      "id": "blocks",
+      "argv": [
+        "blocks"
+      ],
+      "source": "gnu",
+      "fixture": "files"
+    },
+    {
+      "id": "hierarchy",
+      "argv": [
+        "m/man1/ref.1"
+      ],
+      "source": "gnu",
+      "fixture": "files"
+    },
+    {
+      "id": "compatible",
+      "argv": [
+        "-C",
+        "a"
+      ],
+      "source": "gnu",
+      "fixture": "files"
+    },
+    {
+      "id": "compatible-long",
+      "argv": [
+        "--compatible",
+        "a"
+      ],
+      "source": "gnu",
+      "fixture": "files"
+    },
+    {
+      "id": "missing",
+      "argv": [
+        "none"
+      ],
+      "source": "gnu",
+      "fixture": "files"
+    },
+    {
+      "id": "stdin",
+      "argv": [],
+      "source": "gnu",
+      "fixture": "files"
+    },
+    {
+      "id": "stdin-dash",
+      "argv": [
+        "-"
+      ],
+      "source": "gnu",
+      "fixture": "files"
+    },
+    {
+      "id": "bad-option",
+      "argv": [
+        "--nosuch"
+      ],
+      "source": "gnu",
+      "fixture": "files"
+    }
+  ]
+}

@@ -1,0 +1,42 @@
+.TH UNICODE_START 1 "December 2026" "Wonderland" "User Commands"
+.SH NAME
+unicode_start \- put the console in UTF-8 mode
+.SH SYNOPSIS
+.B unicode_start
+.RI [ font " [" map ]]
+.SH DESCRIPTION
+unicode_start puts the virtual console on standard input in UTF-8 mode. Its
+keyboard sends UTF-8, erasing a character in a line of input erases all of its
+bytes, and the console reads what programs write as UTF-8.
+.PP
+With \fIfont\fR, it then loads that console font as
+.BR setfont (8)
+does. \fImap\fR is a Unicode map for a font that carries none, as setfont's
+\-u is. Without \fIfont\fR, the font stays as it is.
+.PP
+When standard input is another kind of terminal, or none, unicode_start says
+on standard error that it skipped it, and changes nothing.
+.SH OPTIONS
+.TP
+.BR \-h ", " \-\-help
+Show usage.
+.TP
+.BR \-V ", " \-\-version
+Show the release.
+.PP
+These count only as the one argument.
+.SH EXIT STATUS
+0 on success, and also when the terminal was skipped; 1 when standard input has
+the name of a console but does not answer as one, or refuses a change; 64 when
+more than two arguments are given on a console; and setfont's status when the
+font cannot be loaded.
+.SH NOTES
+UTF-8 mode belongs to one console. The font and the keymap are common to all of
+them on Linux.
+.PP
+kbd's unicode_start also converts the keymap in use from an 8-bit character set
+to Unicode. This one leaves the keymap alone; load one with
+.BR loadkeys (1)
+if the old one was for an 8-bit set. The Breenix console is always in UTF-8.
+.SH SEE ALSO
+.BR kbd_mode (1), " " loadkeys (1), " " unicode_stop (1), " " setfont (8)

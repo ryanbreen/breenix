@@ -14,6 +14,9 @@ use breengel::app::{run, App, AppError, Ui, UiEvent};
 use breengel::{Handled, Surface, Theme};
 use libbui::tree::Tree;
 
+/// The timer a held press on a scroll bar's track scrolls on by.
+const SCROLL: u64 = 1;
+
 impl App for Gallery {
     fn event(&mut self, event: &UiEvent<'_>, ui: &mut Ui) -> Handled {
         let changed = match event {
@@ -26,12 +29,16 @@ impl App for Gallery {
             UiEvent::Pointer(input) => self.pointer(input),
             UiEvent::SecondaryPress { x, y } => self.secondary(*x, *y),
             UiEvent::Wheel { dy, .. } => self.wheel(*dy),
+            UiEvent::Timer { id: SCROLL, .. } => self.tick(ui.now_ms()),
             UiEvent::Key(key) => {
                 self.set_time(ui.now_ms());
                 self.key(key)
             }
             _ => false,
         };
+        if let Some(delay_ms) = self.wake() {
+            ui.timer(SCROLL, delay_ms, 0);
+        }
         if changed { Handled::Redraw } else { Handled::NoChange }
     }
     fn draw(&mut self, fb: &mut Surface, _: &Theme) {

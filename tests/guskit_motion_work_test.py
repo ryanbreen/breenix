@@ -29,8 +29,9 @@ class MotionWork(unittest.TestCase):
         code = code.replace('// APP_METHODS', '\n'.join(item(app, f'    fn {name}(') for name in ['stroke_bounds', 'content_damage'] if f'fn {name}(' in app))
         code = code.replace('// LAYOUT_MODULE', 'mod dimensions {\n' + source('userspace/programs/src/guskit/dimensions.rs') + '\n}\n' + 'mod layout {\n' + source('userspace/programs/src/guskit/layout.rs') + '\n}\nuse layout::Layout;')
         code = code.replace('// NODE_MODULE', source('userspace/programs/src/guskit/node.rs'))
-        code = code.replace('// CONSTANTS', '\n'.join(line for line in app.splitlines() if line.startswith(('const NAMES:', 'const LABELS:'))))
-        code = code.replace('// PRODUCTION', '\n'.join(item(app, f'fn {name}(') for name in ['rgb', 'clip', 'framed', 'stroke', 'icon', 'draw_label', 'render', 'union']))
+        code = code.replace('// CONSTANTS', '\n'.join(line for line in app.splitlines() if line.startswith('const NAMES:')))
+        code = code.replace('// PRODUCTION', '\n'.join(item(app, f'fn {name}(') for name in ['rgb', 'clip', 'framed', 'knob', 'draw_label', 'render', 'union']))
+        code = code.replace('// PANEL_MODULE', 'mod panel {\n' + source('userspace/programs/src/guskit/panel.rs') + '\n}')
         code = code.replace('// LOOK_MODULE', '#[allow(dead_code)] #[path="' + str(ROOT / 'userspace/programs/src/bwm/look.rs') + '"] mod look;')
         code = code.replace('fn clear(&mut self,c:Color) {self.pixels.fill(c)}', '''fn clear(&mut self,c:Color) {
             for y in 0..self.height { for x in 0..self.width { self.put_pixel(x,y,c); } }
@@ -59,7 +60,7 @@ unsafe impl std::alloc::GlobalAlloc for CountingAllocator {
     let _guard=TEST_LOCK.lock().unwrap();
     for scale in [1,2] {
         let mut app=App {width:200,height:120,tool:1,size:0,hue:0,sat:0,val:0,recent:[[0;3];8],stroke:None,selected_color:None,
-            palette:None,controls:None,color_open:false,window:(4096,4096),canvas_surface:None,picker:None,confirm:None,session:None,session_dialog:None,message:String::new(),
+            palette:None,controls:None,panel:panel::Panel::new(&Layout::new(scale,800*scale,600*scale)),window:(4096,4096),canvas_surface:None,picker:None,confirm:None,session:None,session_dialog:None,message:String::new(),
             file:None,layout:Layout::new(scale,800*scale,600*scale),image:Canvas::new(200,120),damage:None};
         let mut fb=Surface::new(800*scale as usize,600*scale as usize,libgfx::surface::Format::BGRX).unwrap();fb.scale=scale;
         render(&mut fb,&mut app,&MenuBar,&mut None,14.0).unwrap();
@@ -100,7 +101,7 @@ unsafe impl std::alloc::GlobalAlloc for CountingAllocator {
 #[test] fn completed_stroke_apply_and_undo_pixels() {
     let _guard=TEST_LOCK.lock().unwrap();
     let mut app=App {width:1148,height:454,tool:1,size:0,hue:0,sat:0,val:0,recent:[[0;3];8],stroke:None,selected_color:None,
-        palette:None,controls:None,color_open:false,window:(4096,4096),canvas_surface:None,picker:None,confirm:None,session:None,session_dialog:None,message:String::new(),
+        palette:None,controls:None,panel:panel::Panel::new(&Layout::new(2,2296,1260)),window:(4096,4096),canvas_surface:None,picker:None,confirm:None,session:None,session_dialog:None,message:String::new(),
         file:None,layout:Layout::new(2,2296,1260),image:Canvas::new(1148,454),damage:None};
     let mut fb=Surface::new(2296,1260,libgfx::surface::Format::BGRX).unwrap();fb.scale=2;
     render(&mut fb,&mut app,&MenuBar,&mut None,14.0).unwrap();

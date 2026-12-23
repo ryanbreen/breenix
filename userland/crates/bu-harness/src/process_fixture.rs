@@ -2,7 +2,10 @@ use bu_case::Case;
 use std::{
     fs,
     io::{self, Read, Seek, Write},
-    os::unix::{fs::OpenOptionsExt, process::ExitStatusExt},
+    os::{
+        fd::OwnedFd,
+        unix::{fs::OpenOptionsExt, process::ExitStatusExt},
+    },
     path::Path,
     process::{Child, Command, Stdio},
 };
@@ -20,7 +23,7 @@ struct Worker {
     executable: std::path::PathBuf,
 }
 impl Worker {
-    fn start(scratch: &Path, role: char, image: &mut fs::File) -> io::Result<Self> {
+    fn start(scratch: &Path, role: char, image: &mut fs::File, stderr: Stdio) -> io::Result<Self> {
         let parent = std::process::id();
         let name = format!("bt{parent:x}{role}");
         let path = scratch.join(&name);
@@ -40,6 +43,7 @@ impl Worker {
             .env("PATH", "/usr/bin:/bin")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
+            .stderr(stderr)
             .spawn()?;
         let mut worker = Self {
             child,
@@ -79,6 +83,17 @@ impl Drop for Worker {
             let _ = self.child.kill();
             let _ = self.child.wait();
         }
+    }
+}
+
+/// A worker that holds a socket as its standard error, which it never writes.
+pub struct Holder(Worker);
+impl Holder {
+    pub fn start(dir: &Path, mut image: fs::File, socket: OwnedFd) -> io::Result<Self> {
+        Worker::start(dir, 'h', &mut image, socket.into()).map(Self)
+    }
+    pub fn finish(mut self) -> io::Result<()> {
+        self.0.finish(None)
     }
 }
 
@@ -126,8 +141,8 @@ impl Tree {
             )
         };
         let tree = Self {
-            first: Worker::start(dir, 'a', &mut image)?,
-            peer: Worker::start(dir, 'b', &mut image)?,
+            first: Worker::start(dir, 'a', &mut image, Stdio::inherit())?,
+            peer: Worker::start(dir, 'b', &mut image, Stdio::inherit())?,
             expected,
             release,
         };

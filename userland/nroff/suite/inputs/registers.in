@@ -1,0 +1,52 @@
+.nr a 5
+.nr b 3 1
+\na \nb \n+b \n+b \n-b
+.br
+.nr a +2
+\na
+.nr a -10
+\na
+.br
+.nr a 7*3+(2-1)
+\na
+.nr a 7/2
+\na
+.nr a 7%4
+\na
+.nr a 1+2*3
+\na
+.nr a (1<2)&(3>4):1
+\na
+.nr a 3>?5
+\na
+.nr a 3<?5
+\na
+.br
+.nr x 4
+.af x i
+\nx
+.af x I
+\nx
+.af x a
+\nx
+.af x A
+\nx
+.af x 001
+\nx
+.af x 1
+\nx \n(zz
+.br
+.nr l 2i
+\nl
+.nr l 1c
+\nl
+.nr l 3n
+\nl
+.nr l 2v
+\nl
+.nr l 10p
+\nl
+.nr l 1P
+\nl
+.nr l 5m
+\nl

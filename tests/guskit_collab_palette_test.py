@@ -27,11 +27,12 @@ class CollabPalette(unittest.TestCase):
         code = code.replace('// LAYOUT_MODULE', 'mod dimensions {\n' + source('userspace/programs/src/guskit/dimensions.rs') + '\n}\n' + 'mod layout {\n' + source('userspace/programs/src/guskit/layout.rs') + '\n}\nuse layout::Layout;')
         code = code.replace('// APP_LAYOUT_FIELD', 'layout: Layout, damage: Option<Clip>,')
         code = code.replace('// APP_LAYOUT_INIT', 'layout: Layout::new(scale, 800*scale, 600*scale), damage: None,')
-        code = code.replace('// APP_METHODS', '\n'.join(item(app, f'    fn {name}(') for name in (['point', 'press', 'stroke_bounds'] if 'fn stroke_bounds(' in app else ['point', 'press'])))
-        code = code.replace('// PRODUCTION', '\n'.join(item(app, f'fn {name}(') for name in ['rgb', 'clip', 'framed', 'stroke', 'icon', 'draw_label', 'render', 'publish']))
+        code = code.replace('// APP_METHODS', '\n'.join(item(app, f'    fn {name}(') for name in ['point', 'pointer', 'choose', 'stroke_bounds']))
+        code = code.replace('// PRODUCTION', '\n'.join(item(app, f'fn {name}(') for name in ['rgb', 'clip', 'framed', 'knob', 'draw_label', 'render', 'publish']))
+        code = code.replace('// PANEL_MODULE', 'mod panel {\n' + source('userspace/programs/src/guskit/panel.rs') + '\n}')
         code = code.replace('// LOOK_MODULE', '#[allow(dead_code)] #[path="' + str(ROOT / 'userspace/programs/src/bwm/look.rs') + '"] mod look;')
         code = code.replace('// NODE_MODULE', source('userspace/programs/src/guskit/node.rs'))
-        code = code.replace('// CONSTANTS', '\n'.join(line for line in app.splitlines() if line.startswith(('const NAMES:', 'const LABELS:'))))
+        code = code.replace('// CONSTANTS', '\n'.join(line for line in app.splitlines() if line.startswith('const NAMES:')))
         scenario = r'''
 mod collab_palette {
     use libbui::tree::Tree;
@@ -39,13 +40,19 @@ mod collab_palette {
     impl App {
         fn attach(&mut self, title: &str) -> Result<(),String> { assert_eq!(title,"Gus Kit (Peer)"); Ok(()) }
         fn key(&mut self, key: u16, modifiers: &[()]) -> Result<(),String> {
-            assert_eq!(key,38); assert!(modifiers.is_empty()); self.model.tool=2; Ok(())
+            assert!(modifiers.is_empty());
+            match key {
+                38 => self.model.tool=2,
+                1 => assert!(self.model.panel.key(&libbui::KeyInput::new(libbui::Key::Escape)),"Escape closes the picker"),
+                _ => panic!("key {key}"),
+            }
+            Ok(())
         }
         fn tree(&mut self) -> Result<Tree,String> { Ok(self.published.clone()) }
         fn drag(&mut self, key:&str, from:(i32,i32), steps:&[(i32,i32)]) -> Result<(),String> {
             let node=self.published.children.iter().find(|n|n.key==key).ok_or("missing node")?;
             let (x,y)=drag_start(node,from)?;
-            self.model.press(x,y);
+            super::click(&mut self.model,x,y);
             if key=="canvas" {
                 let scale=self.model.layout.scale;
                 let point=self.model.point(x,y).ok_or("canvas point outside image")?;
@@ -55,7 +62,7 @@ mod collab_palette {
         }
         fn wait_node(&mut self,key:&str,predicate:impl FnOnce(&serde_json::Value)->bool)->Result<(),String> {
             let value=match key {
-                "color-well" => serde_json::json!({"open":self.model.color_open}),
+                "color-well" => serde_json::json!({"open":self.model.panel.is_open()}),
                 _ => { assert_eq!(key,"status"); serde_json::json!({"tool":super::NAMES[self.model.tool],"color":self.model.color()}) }
             };
             if predicate(&value) { Ok(()) } else { Err(format!("status wait cannot pass: {value}")) }
@@ -76,7 +83,7 @@ mod collab_palette {
     fn collab_palette_colour() {
         for scale in [1,2] { for green in [false,true] {
             let (mut model,_,published)=super::sample(scale,false);
-            model.hue=0;model.sat=0;model.val=0;model.selected_color=None;model.stroke=None;model.color_open=false;
+            model.hue=0;model.sat=0;model.val=0;model.selected_color=None;model.stroke=None;model.panel=super::panel::Panel::new(&model.layout);
             let mut t=App {model,published,stroke:None};
             let mut script=Script {recorded:None};
             script.stroke(&mut t,"Peer",20,green).unwrap_or_else(|e|panic!("scale={scale} green={green}: {e}"));

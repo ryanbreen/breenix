@@ -19,12 +19,13 @@ names!(Role {
     Tab => "tab", Menubar => "menubar", Menu => "menu", Menuitem => "menuitem",
     List => "list", Listitem => "listitem", Scrollbar => "scrollbar", ScrollThumb => "scrollthumb", Canvas => "canvas",
     Image => "image", Terminal => "terminal", Dialog => "dialog", Status => "status",
-    Progressbar => "progressbar", Radio => "radio", Splitter => "splitter", Switch => "switch"
+    Progressbar => "progressbar", Radio => "radio", Splitter => "splitter", Switch => "switch",
+    Tooltip => "tooltip"
 });
 names!(Flag {
     Focused => "focused", Enabled => "enabled", Visible => "visible", Selected => "selected",
     Checked => "checked", Pressed => "pressed", Hovered => "hovered", Expanded => "expanded",
-    Editable => "editable", Truncated => "truncated"
+    Editable => "editable", Invalid => "invalid", Truncated => "truncated"
 });
 
 #[derive(Clone, Debug, PartialEq, Eq)]

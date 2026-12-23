@@ -1,0 +1,33 @@
+{
+  "format": 1,
+  "program": "unshar",
+  "binary": "unshar",
+  "provenance": "unshar(1) in GNU sharutils: finding archives, the shell that runs them, and exit statuses.",
+  "cases": [
+    {"id": "mail", "argv": ["tree.shar"], "source": "gnu", "fixture": "archives", "tree": ["a", "d/f", "empty"]},
+    {"id": "binary", "argv": ["binary.shar"], "source": "gnu", "fixture": "archives", "tree": ["c"]},
+    {"id": "compressed", "argv": ["gzip.shar"], "source": "gnu", "fixture": "archives", "tree": ["a"]},
+    {"id": "vanilla", "argv": ["vanilla.shar"], "source": "gnu", "fixture": "archives", "tree": ["a", "d/e/g"]},
+    {"id": "existing", "argv": ["tree.shar"], "source": "gnu", "fixture": "existing", "tree": ["a", "d/f"]},
+    {"id": "overwrite", "argv": ["-c", "tree.shar"], "source": "gnu", "fixture": "existing", "tree": ["a", "d/f"]},
+    {"id": "force", "argv": ["--force", "tree.shar"], "source": "gnu", "fixture": "existing", "tree": ["a"]},
+    {"id": "argument", "argv": ["--overwrite", "argument"], "source": "gnu", "fixture": "archives", "tree": ["argument"]},
+    {"id": "no-argument", "argv": ["argument"], "source": "gnu", "fixture": "archives", "tree": ["argument"]},
+    {"id": "directory", "argv": ["-d", "in", "one"], "source": "gnu", "fixture": "archives", "tree": ["in/one"]},
+    {"id": "directory-long", "argv": ["--directory=in", "one", "other"], "source": "gnu", "fixture": "archives", "tree": ["in/one", "in/two"]},
+    {"id": "stdin", "argv": [], "source": "gnu", "fixture": "archives", "tree": ["one"]},
+    {"id": "dash", "argv": ["other", "-"], "source": "gnu", "fixture": "archives", "tree": ["one", "two"]},
+    {"id": "several", "argv": ["one", "other"], "source": "gnu", "fixture": "archives", "tree": ["one", "two"]},
+    {"id": "first-only", "argv": ["two"], "source": "gnu", "fixture": "archives", "tree": ["one"]},
+    {"id": "split-at", "argv": ["-E", "exit 0", "two"], "source": "gnu", "fixture": "archives", "tree": ["one", "two"]},
+    {"id": "split-long", "argv": ["--split-at=: end", "ends"], "source": "gnu", "fixture": "archives", "tree": ["one", "two"]},
+    {"id": "cut", "argv": ["cut"], "source": "gnu", "fixture": "archives", "tree": ["cut"]},
+    {"id": "cut-last", "argv": ["cut-last"], "source": "gnu", "fixture": "archives"},
+    {"id": "source", "argv": ["source"], "source": "gnu", "fixture": "archives"},
+    {"id": "plain", "argv": ["plain"], "source": "gnu", "fixture": "archives"},
+    {"id": "empty", "argv": ["nothing"], "source": "gnu", "fixture": "archives"},
+    {"id": "is-directory", "argv": ["in"], "source": "gnu", "fixture": "archives"},
+    {"id": "missing", "argv": ["nosuch", "one"], "source": "gnu", "fixture": "archives", "tree": ["one"]},
+    {"id": "script-fails", "argv": ["fails"], "source": "gnu", "fixture": "archives"}
+  ]
+}

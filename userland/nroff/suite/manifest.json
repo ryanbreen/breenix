@@ -1,0 +1,452 @@
+{
+  "format": 1,
+  "program": "nroff",
+  "binary": "nroff",
+  "provenance": "groff 1.23.0 nroff in the pinned Debian image",
+  "cases": [
+    {
+      "id": "man-page",
+      "argv": [
+        "-man",
+        "-c"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "man-sections",
+      "argv": [
+        "-man",
+        "-c"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "man-tags",
+      "argv": [
+        "-man",
+        "-c"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "man-items",
+      "argv": [
+        "-man",
+        "-c"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "man-indents",
+      "argv": [
+        "-man",
+        "-c"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "man-examples",
+      "argv": [
+        "-man",
+        "-c"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "man-fonts",
+      "argv": [
+        "-man",
+        "-c"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "man-links",
+      "argv": [
+        "-man",
+        "-c"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "man-synopsis",
+      "argv": [
+        "-man",
+        "-c"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "man-spacing",
+      "argv": [
+        "-man",
+        "-c"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "man-sgr",
+      "argv": [
+        "-man"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "man-hyphens",
+      "argv": [
+        "-man",
+        "-c"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "man-width",
+      "argv": [
+        "-man",
+        "-c",
+        "-rLL=50n"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "man-quotes",
+      "argv": [
+        "-man",
+        "-c"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "man-ascii",
+      "argv": [
+        "-man",
+        "-c",
+        "-Tascii"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "man-columns",
+      "argv": [
+        "-man",
+        "-c"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "man-help2man",
+      "argv": [
+        "-man"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "man-podlike",
+      "argv": [
+        "-man",
+        "-c"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "fill",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "breaks",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "no-fill",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "adjust",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "indent",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "center",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "macros",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "strings",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "registers",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "conditions",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "escapes",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "fonts",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "fonts-c",
+      "argv": [
+        "-c"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "fonts-ascii",
+      "argv": [
+        "-Tascii"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "motion",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "tabs",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "hyphenation",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "traps",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "pages",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "diversions",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "environments",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "includes",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "device-utf8",
+      "argv": [
+        "-T",
+        "utf8"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "device-latin1",
+      "argv": [
+        "-Tlatin1"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "device-ascii",
+      "argv": [
+        "-Tascii"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "device-other",
+      "argv": [
+        "-Tpdf"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "options-ignored",
+      "argv": [
+        "-e",
+        "-q",
+        "-s",
+        "-S",
+        "-U"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "tables-none",
+      "argv": [
+        "-t"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "typesetter",
+      "argv": [],
+      "source": "gnu",
+      "env": {
+        "GROFF_TYPESETTER": "ascii"
+      }
+    },
+    {
+      "id": "options",
+      "argv": [
+        "-r",
+        "x5",
+        "-rab=7",
+        "-d",
+        "sone",
+        "-dlong=words"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "diagnostics",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "tabs-h",
+      "argv": [
+        "-h"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "encoding",
+      "argv": [
+        "-k"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "encoding-given",
+      "argv": [
+        "-K",
+        "latin1"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "files",
+      "argv": [
+        "one",
+        "two"
+      ],
+      "source": "gnu",
+      "fixture": "files"
+    },
+    {
+      "id": "then-stdin",
+      "argv": [
+        "-i",
+        "one"
+      ],
+      "source": "gnu",
+      "fixture": "files"
+    },
+    {
+      "id": "page-list",
+      "argv": [
+        "-o",
+        "2-3",
+        "four"
+      ],
+      "source": "gnu",
+      "fixture": "files"
+    },
+    {
+      "id": "page-first",
+      "argv": [
+        "-n",
+        "3",
+        "-o3",
+        "four"
+      ],
+      "source": "gnu",
+      "fixture": "files"
+    },
+    {
+      "id": "silent",
+      "argv": [
+        "-z",
+        "warned"
+      ],
+      "source": "gnu",
+      "fixture": "files"
+    },
+    {
+      "id": "warnings",
+      "argv": [
+        "warned"
+      ],
+      "source": "gnu",
+      "fixture": "files"
+    },
+    {
+      "id": "no-warnings",
+      "argv": [
+        "-E",
+        "warned"
+      ],
+      "source": "gnu",
+      "fixture": "files"
+    },
+    {
+      "id": "missing",
+      "argv": [
+        "none"
+      ],
+      "source": "gnu",
+      "fixture": "files"
+    },
+    {
+      "id": "missing-second",
+      "argv": [
+        "one",
+        "none"
+      ],
+      "source": "gnu",
+      "fixture": "files"
+    },
+    {
+      "id": "bad-package",
+      "argv": [
+        "-m",
+        "nosuch",
+        "one"
+      ],
+      "source": "gnu",
+      "fixture": "files"
+    }
+  ]
+}

@@ -1,0 +1,15 @@
+.TH X 1
+.SH SYNOPSIS
+.SY foo
+.OP \-a
+.OP \-b file
+.OP \-c verylongargument
+.OP \-d anotherlongargument
+.OP \-e yetanotherlongargument
+.RI [ file ...]
+.YS
+.SY bar
+.B \-x
+.YS
+.SH B
+x

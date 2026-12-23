@@ -1,0 +1,31 @@
+{
+  "entries": [
+    {
+      "kind": "directory",
+      "path": "m",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "directory",
+      "path": "m/cat1",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "directory",
+      "path": "m/man1",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "file",
+      "path": "m/man1/alpha.1",
+      "text": ".TH ALPHA 1\n.SH NAME\nalpha \\- print the first letter\n",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "file",
+      "path": "m/cat1/stray.1",
+      "text": "STRAY(1)\n\nNAME\n       stray - a page with no source\n\nSYNOPSIS\n",
+      "mtime": 1700000000
+    }
+  ]
+}

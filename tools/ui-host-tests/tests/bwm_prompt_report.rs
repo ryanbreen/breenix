@@ -10,8 +10,6 @@ use validation::ValidationQueue;
 mod frame_text;
 #[path = "../../../userspace/programs/src/bwm/chrome/prompt_watch.rs"]
 mod prompt_watch;
-#[path = "../../../userspace/programs/src/bterm/redraw.rs"]
-mod redraw;
 #[path = "../../../libs/breengel/src/tree_commit.rs"]
 mod tree_commit;
 #[allow(dead_code)] // The host checks for ordinary scene validation exercise more queue methods.
@@ -249,12 +247,6 @@ fn run_scenarios() {
             "a later terminal must not receive a shell prompt check"
         );
         assert_eq!(READERS.get(), u64::from(!strict));
-        if !strict {
-            assert!(
-                redraw::needed(false, 0, false, false, READERS.get() != 0),
-                "an idle terminal must publish its tree after its first reader attaches"
-            );
-        }
 
         run_deferred_check(&mut queue, &mut gpu, &mut windows, &mut [], false, strict);
         assert!(!gpu.calls.is_empty());

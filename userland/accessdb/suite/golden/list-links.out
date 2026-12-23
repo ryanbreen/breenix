@@ -1,0 +1,6 @@
+$version$ -> "2.5.0"
+other -> "- 1 1 1700000000 0 C real - - "
+real -> " real 1 real 3"
+real~1 -> "- 1 1 1700000000 0 A - - - a page with two names"
+real~3 -> "- 3 3 1700000000 0 A - - - a library call"
+ref -> "- 1 1 1700000000 0 B - - - a page with two names"

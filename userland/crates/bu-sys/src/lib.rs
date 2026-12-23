@@ -22,6 +22,7 @@ pub fn os_str(bytes: &[u8]) -> &std::ffi::OsStr {
 }
 
 pub mod accounts;
+mod calls;
 pub mod configuration;
 pub mod console;
 pub mod cpu;
@@ -35,13 +36,19 @@ pub use file_status::birth_time;
 pub mod handlers;
 pub mod icmp;
 pub mod klog;
+pub mod loopdev;
+pub mod namespace;
 pub mod netcfg;
 pub mod nis;
 pub mod acl;
 pub mod persona;
+pub mod privilege;
 pub mod procctl;
 pub mod procinfo;
+pub mod sched;
 pub mod sysinfo;
+pub mod trace;
+pub mod tunnel;
 pub mod util;
 #[cfg(any(target_os = "macos", target_os = "freebsd"))]
 pub mod utmpx;
@@ -90,6 +97,20 @@ pub use signal::{Signal, SignalSet};
 pub use terminal::Termios;
 pub fn terminal_columns(fd: std::os::fd::BorrowedFd<'_>) -> Option<u16> {
     terminal::window_size(fd).ok().map(|ws| ws.ws_col)
+}
+
+/// stty(1)'s iutf8, the same bit on Breenix, Linux, macOS, and FreeBSD.
+const IUTF8: u32 = 0x4000;
+
+/// Set whether the terminal's line editing erases whole UTF-8 characters.
+pub fn set_utf8_input(fd: std::os::fd::BorrowedFd<'_>, on: bool) -> io::Result<()> {
+    let mut attributes = terminal_attributes(fd)?;
+    if on {
+        attributes.c_iflag |= IUTF8;
+    } else {
+        attributes.c_iflag &= !IUTF8;
+    }
+    set_terminal_attributes(fd, terminal::TCSADRAIN, &attributes)
 }
 
 /// Replace one signal's action, restarting interrupted calls as signal(3)

@@ -46,7 +46,7 @@
 //!
 //! Places ([`Place`]), the first folder, one or several selected ([`Choose`]), which files
 //! are dimmed and cannot be opened ([`FileBrowser::set_filter`]), and the clock the Modified
-//! column reads dates against ([`FileBrowser::set_clock`]).
+//! column reads dates against, for a source without a clock ([`FileBrowser::set_clock`]).
 
 pub mod format;
 pub mod icons;
@@ -69,7 +69,7 @@ use crate::rect::Rect;
 use crate::shortcut::{self, Shortcut};
 use crate::theme::Theme;
 use crate::widget::rows::{starts_with, Clicks, Rows, Typing};
-use crate::widget::text_field::TextField;
+use crate::widget::text_field::{TextEvent, TextField};
 
 /// One finished folder read: the folder and its entries, or why it could not be read.
 pub type Answer = (Vec<u8>, Result<Vec<Entry>, Vec<u8>>);
@@ -84,6 +84,22 @@ pub trait FolderSource {
     /// One finished read: the folder and its entries, or a message saying why it could not be
     /// read.
     fn poll(&mut self) -> Option<Answer>;
+    /// The time and the zone, for the Modified column.
+    fn clock(&self) -> Option<Clock> {
+        None
+    }
+}
+
+/// The time now, and the zone dates are shown in.
+#[derive(Clone, Copy, Debug)]
+pub struct Clock {
+    /// Seconds after the epoch.
+    pub now: i64,
+    /// Another number once the zone is another. Two zones can have the same offset now and
+    /// different ones in July, so `offset` at `now` does not tell them apart.
+    pub zone: u64,
+    /// The zone's seconds east of UTC at any time.
+    pub offset: fn(i64) -> i64,
 }
 
 /// A sidebar place's icon.
@@ -169,6 +185,9 @@ pub enum Event {
     Cancel,
 }
 
+/// What the empty "Go to" field says it takes.
+const GO_TO_HINT: &str = "~/Pictures, /mnt/shared, or a path from here";
+
 /// The "Go to" field over the browser.
 struct GoTo {
     field: TextField,
@@ -230,7 +249,9 @@ pub struct FileBrowser {
     rename: Option<Rename>,
     filter: Option<Filter>,
     focused: bool,
-    clock: (i64, i64),
+    clock: Clock,
+    /// The local day at `clock.now`, as last asked.
+    day: i64,
     redraw: bool,
     /// Room the shell keeps at the path bar's left and right for its own controls.
     bar_room: (i32, i32),
@@ -285,7 +306,8 @@ impl FileBrowser {
             rename: None,
             filter: None,
             focused: true,
-            clock: (0, 0),
+            clock: Clock { now: 0, zone: 0, offset: |_| 0 },
+            day: 0,
             redraw: true,
             bar_room: (0, 0),
         };
@@ -399,10 +421,14 @@ impl FileBrowser {
         entry.is_dir || self.filter.as_ref().is_none_or(|keep| keep(entry))
     }
 
-    /// The time now and the local offset east of UTC, both in seconds, for the Modified column.
-    pub fn set_clock(&mut self, now: i64, offset: i64) {
-        if self.clock != (now, offset) {
-            self.clock = (now, offset);
+    /// The time and the zone for the Modified column. `exchange` takes them from a source that
+    /// has them.
+    pub fn set_clock(&mut self, clock: Clock) {
+        // What the column shows changes with the day and the zone, not with each second.
+        let day = (clock.now + (clock.offset)(clock.now)).div_euclid(86_400);
+        let same = (day, clock.zone) == (self.day, self.clock.zone);
+        (self.clock, self.day) = (clock, day);
+        if !same {
             self.touch();
         }
     }
@@ -465,7 +491,7 @@ impl FileBrowser {
 
     /// Open the "Go to" field, as Command K does.
     pub fn open_go_to(&mut self) {
-        let mut field = TextField::new(Rect::new(0, 0, 0, 0), 4096);
+        let mut field = TextField::new(Rect::new(0, 0, 0, 0), 4096).name("Folder").placeholder(GO_TO_HINT);
         field.set_theme(&self.theme);
         field.set_focused(true);
         self.goto = Some(GoTo { field, choices: Vec::new(), picked: None, error: None, tabbed: false, waiting: None });
@@ -482,7 +508,7 @@ impl FileBrowser {
         // The field fits the name with room to type, not the whole column.
         let mut cell = self.name_cell(row);
         cell.w = cell.w.min((crate::text::text_width_at(name, self.theme.text.body, &self.theme) + 64).max(240));
-        let mut field = TextField::new(cell, 1024);
+        let mut field = TextField::new(cell, 1024).name("Name");
         field.set_theme(&self.theme);
         field.insert_str(&alloc::string::String::from_utf8_lossy(name));
         let stem = match name.iter().rposition(|&b| b == b'.') {
@@ -576,9 +602,12 @@ impl FileBrowser {
 
     // ---- Folder reading ----
 
-    /// Hand the source the folders asked for and take in what it has read. Returns whether the
-    /// browser changed.
+    /// Hand the source the folders asked for and take in what it has read, and its clock.
+    /// Returns whether a folder arrived.
     pub fn exchange(&mut self, source: &mut dyn FolderSource) -> bool {
+        if let Some(clock) = source.clock() {
+            self.set_clock(clock);
+        }
         for p in self.model.take_requests() {
             source.request(&p);
         }
@@ -629,6 +658,12 @@ impl FileBrowser {
             self.relayout();
         }
         Event::None
+    }
+
+    /// The press last given to `pointer` became a drag of the app's, or the desktop took it: it
+    /// is not the first click of a double-click.
+    pub fn forget_click(&mut self) {
+        self.clicks.clear();
     }
 
     /// A key press (or typed text, as a `Char` key).
@@ -1020,13 +1055,7 @@ impl FileBrowser {
             }
             _ => {}
         }
-        // A Command chord types no letter into the field.
-        if input.primary() {
-            return Event::None;
-        }
-        let before = alloc::string::String::from(g.field.text());
-        g.field.key(input);
-        let edited = g.field.text() != before;
+        let edited = g.field.key(input) == TextEvent::Changed;
         if edited {
             // A Tab or Return still waiting for a listing was for the old text.
             g.waiting = None;
@@ -1046,7 +1075,7 @@ impl FileBrowser {
 
     fn set_goto_text(&mut self, text: &[u8]) {
         let Some(g) = &mut self.goto else { return };
-        let mut field = TextField::new(g.field.rect, 4096);
+        let mut field = TextField::new(g.field.rect, 4096).name("Folder").placeholder(GO_TO_HINT);
         field.set_theme(&self.theme);
         field.insert_str(&alloc::string::String::from_utf8_lossy(text));
         field.set_focused(true);
@@ -1331,7 +1360,7 @@ impl FileBrowser {
         let d = self.disclosure(row);
         let x = d.right() + self.layout.icon + self.theme.space.s * 2;
         let (name, _, _) = self.columns();
-        Rect::new(x - 4, r.y + 1, (name.right() - x).max(40), r.h - 2)
+        Rect::new(x - TextField::pad(&self.theme, r.h - 2), r.y + 1, (name.right() - x).max(40), r.h - 2)
     }
 
     /// The "Go to" panel.

@@ -1,0 +1,62 @@
+before 14x60 500:5:bf:8a3b:0:3:1c:7f:15:4:0:1:0:11:13:1a:0:12:f:17:16:0:0:0
+during 14x60 0:1:bf:8a31:0:3:1c:7f:15:4:0:1:0:11:13:1a:0:12:f:17:0:0:0:0
+during 14x60 0:1:bf:8a31:0:3:1c:7f:15:4:0:1:0:11:13:1a:0:12:f:17:0:0:0:0
+screen 14x60 cursor 1 1 visible true
+1|Next: Pot,  Prev: Leaves,  Up: Top
+3|2 Water
+4|*******
+6|Fresh water, just off the boil.
+7|See *note Green::.
+13|-----Info: (tea)Water, 8 lines --All------------------------
+during 14x60 0:1:bf:8a31:0:3:1c:7f:15:4:0:1:0:11:13:1a:0:12:f:17:0:0:0:0
+screen 14x60 cursor 1 1 visible true
+1|Next: Black,  Up: Leaves
+3|1.1 Green
+4|=========
+6|Use cooler water.  Café style.
+13|-----Info: (tea)Green, 7 lines --All------------------------
+during 14x60 0:1:bf:8a31:0:3:1c:7f:15:4:0:1:0:11:13:1a:0:12:f:17:0:0:0:0
+screen 14x60 cursor 1 1 visible true
+1|Next: Biscuits,  Up: (dir)
+3|Snacks
+4|******
+6|* Menu:
+8|* Biscuits::
+9|* Invoking snack::
+13|-----Info: (snack)Top, 10 lines --All-----------------------
+during 14x60 0:1:bf:8a31:0:3:1c:7f:15:4:0:1:0:11:13:1a:0:12:f:17:0:0:0:0
+screen 14x60 cursor 1 1 visible true
+1|Next: Biscuits,  Up: (dir)
+3|Snacks
+4|******
+6|* Menu:
+8|* Biscuits::
+9|* Invoking snack::
+13|-----Info: (snack)Top, 10 lines --All-----------------------
+14|Cannot find node 'nosuch'
+during 14x60 0:1:bf:8a31:0:3:1c:7f:15:4:0:1:0:11:13:1a:0:12:f:17:0:0:0:0
+screen 14x60 cursor 14 26 visible true
+1|Next: Biscuits,  Up: (dir)
+3|Snacks
+4|******
+6|* Menu:
+8|* Biscuits::
+9|* Invoking snack::
+13|-----Info: (snack)Top, 10 lines --All-----------------------
+14|Menu item: Invoking snack
+during 14x60 0:1:bf:8a31:0:3:1c:7f:15:4:0:1:0:11:13:1a:0:12:f:17:0:0:0:0
+screen 14x60 cursor 1 1 visible true
+1|Prev: Biscuits,  Up: Top
+3|2 Invoking snack
+4|****************
+6|     snack [-v]
+13|-----Info: (snack)Invoking snack, 7 lines --All-------------
+during 14x60 0:1:bf:8a31:0:3:1c:7f:15:4:0:1:0:11:13:1a:0:12:f:17:0:0:0:0
+screen 14x60 cursor 1 1 visible true
+1|Prev: Biscuits,  Up: Top
+3|2 Invoking snack
+4|****************
+6|     snack [-v]
+13|-----Info: (snack)Invoking snack, 7 lines --All-------------
+14|No menu in this node
+after 14x60 500:5:bf:8a3b:0:3:1c:7f:15:4:0:1:0:11:13:1a:0:12:f:17:16:0:0:0

@@ -32,6 +32,31 @@ fn subcommand_becomes_argv_zero_and_keeps_bytes() {
     assert!(out.stderr.is_empty());
 }
 
+/// login(1) starts a shell under its name after a dash, and psh is sh and ash too.
+#[test]
+fn shell_names_start_psh() {
+    for name in ["psh", "-psh", "sh", "-sh", "ash", "/bin/sh"] {
+        let out = bu()
+            .arg0(name)
+            .args(["-c", "echo \"$0\""])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(0), "{name}: {out:?}");
+        assert_eq!(out.stdout, format!("{name}\n").as_bytes(), "{name}");
+    }
+    // The same names work as the first operand, and $0 is still the name given.
+    for name in ["psh", "sh", "ash"] {
+        let out = bu().args([name, "-c", "echo \"$0\""]).output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "bu {name}: {out:?}");
+        assert_eq!(out.stdout, format!("{name}\n").as_bytes(), "bu {name}");
+    }
+    let out = bu().arg0("-nologin").output().unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    // The dash stands for a login shell only in the invoked name.
+    let out = bu().arg("-true").output().unwrap();
+    assert_eq!(out.status.code(), Some(127), "{out:?}");
+}
+
 #[test]
 fn version_option_names_bu_itself() {
     let out = bu().arg("--version").output().unwrap();
@@ -68,7 +93,12 @@ fn installed_names_match_list_and_preserve_existing_files() {
     {
         // The portable mirror ships core.tsv without the guest layout. The
         // layout links each fsck-TYPE and mkfs-TYPE under both spellings.
-        let mut expected = vec!["[".to_owned(), "c++filt".to_owned(), "mklost+found".to_owned()];
+        // setarch(8) also answers to the names of the personas it sets.
+        let mut expected = ["[", "c++filt", "mklost+found"]
+            .into_iter()
+            .chain(["linux32", "linux64", "uname26", "i386", "x86_64"])
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
         for command in commands {
             expected.push(command.to_owned());
             if command.starts_with("fsck-") || command.starts_with("mkfs-") {
