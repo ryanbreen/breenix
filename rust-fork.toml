@@ -1,11 +1,11 @@
 # The ryanbreen/rust library pins for ordinary and hosted std. Each `branch` publishes its
 # commit: rust-std/<lane> on a lane branch, breenix-target on main. `check-release` checks both.
 repo = "https://github.com/ryanbreen/rust.git"
-branch = "rust-std/file-locks"
+branch = "breenix-target"
 commit = "de49f71b8f48a2de0c5f3b32441d758eac6334b8"
 rust = "1.90.0"
 
 # Hosted targets opt in to bunwind. Ordinary targets retain the same std source bytes.
 [hosted]
-branch = "rust-std/file-locks"
+branch = "breenix-target"
 commit = "68a40dff03dc730b9242d3f1b4ad816ceeea1184"
