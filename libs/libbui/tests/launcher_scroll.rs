@@ -1,12 +1,12 @@
-//! System Check passes the pointer to its scroll bar: the thumb drags and the track pages.
-#[path = "../../../userspace/programs/src/bcheck/pointer.rs"]
+//! The launcher passes the pointer to its list's scroll bar: the thumb drags and the track pages.
+#[path = "../../../userspace/programs/src/blauncher/pointer.rs"]
 mod pointer;
 
 use libbui::widget::scroll_bar::ScrollBar;
 use libbui::Rect;
 
 #[test]
-fn the_system_check_thumb_drags() {
+fn the_launchers_thumb_drags() {
     for scale in [1, 2] {
         // Logical track 12 by 200 at (300, 60); the window's events are in device pixels.
         let mut bar = ScrollBar::new(Rect::new(300, 60, 12, 200), 800, 200);
