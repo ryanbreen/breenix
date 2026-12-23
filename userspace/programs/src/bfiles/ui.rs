@@ -144,9 +144,8 @@ pub struct App {
     pressed: Option<Tool>,
     effects: Vec<Effect>,
     redraw: bool,
-    /// Local seconds east of UTC, for the Trash's records.
-    offset: i64,
-    now: i64,
+    /// The local time now, for the Trash's records.
+    local_now: i64,
     title: String,
 }
 
@@ -254,8 +253,7 @@ impl App {
             pressed: None,
             effects: Vec::new(),
             redraw: true,
-            offset: 0,
-            now: 0,
+            local_now: 0,
             title: String::new(),
         };
         app.set_places(places);
@@ -279,13 +277,6 @@ impl App {
     /// Whether the loop should wake soon: a folder or an operation is under way.
     pub fn busy(&self) -> bool {
         self.browser.loading() || self.running.is_some() || !self.pending_select.is_empty() || self.pending_rename.is_some()
-    }
-
-    /// The time now and the local offset east of UTC, in seconds.
-    pub fn set_clock(&mut self, now: i64, offset: i64) {
-        self.now = now;
-        self.offset = offset;
-        self.browser.set_clock(now, offset);
     }
 
     pub fn set_time(&mut self, time_ms: u64) {
@@ -673,7 +664,7 @@ impl App {
         let sources: Vec<PathBuf> = payload.iter().map(|p| path_of(p)).collect();
         let into = path_of(&folder);
         if into == self.trash.files {
-            let op = Op::Trash { sources, trash: self.trash.clone(), now: self.now + self.offset };
+            let op = Op::Trash { sources, trash: self.trash.clone(), now: self.local_now };
             return self.start(op, false);
         }
         let op = if self.option { Op::Copy { sources, into } } else { Op::Move { sources, into } };
@@ -833,7 +824,7 @@ impl App {
         for s in &sources {
             self.history.forget(&bytes(s));
         }
-        self.start(Op::Trash { sources, trash: self.trash.clone(), now: self.now + self.offset }, false);
+        self.start(Op::Trash { sources, trash: self.trash.clone(), now: self.local_now }, false);
     }
 
     fn paste(&mut self) {
@@ -917,6 +908,9 @@ impl App {
 
     /// Take in what folder reads and the running operation have done.
     pub fn exchange(&mut self, source: &mut dyn FolderSource) {
+        if let Some(clock) = source.clock() {
+            self.local_now = clock.now + (clock.offset)(clock.now);
+        }
         if self.browser.exchange(source) {
             self.redraw = true;
         }

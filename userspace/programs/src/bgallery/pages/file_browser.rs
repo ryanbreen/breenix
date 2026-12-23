@@ -1,6 +1,6 @@
 //! File browser: libbui::widget::file_browser, over sample folders that exist only here.
 use libbui::tree::Node;
-use libbui::widget::file_browser::{Answer, Choose, Entry, Event, FileBrowser, FolderSource, Held, Place, PlaceIcon};
+use libbui::widget::file_browser::{Answer, Choose, Clock, Entry, Event, FileBrowser, FolderSource, Held, Place, PlaceIcon};
 use libbui::{InputState, Key, KeyInput, Rect, Theme};
 use libgfx::surface::Surface;
 
@@ -62,7 +62,7 @@ fn places() -> Vec<Place> {
 
 fn browser(r: Rect, start: &[u8], choose: Choose, theme: &Theme) -> FileBrowser {
     let mut b = FileBrowser::new(r, places(), HOME, start, choose, theme);
-    b.set_clock(NOW, 0);
+    b.set_clock(Clock { now: NOW, zone: 0, offset: |_| 0 });
     b.exchange(&mut Samples::default());
     b
 }

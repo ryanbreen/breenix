@@ -14,5 +14,6 @@ libfont = { path = "../libfont" }
 libgfx = { path = "../libgfx" }
 libbui = { path = "../libbui" }
 libclipboard = { path = "../libclipboard" }
+bu-time = { path = "../../userland/crates/bu-time" }
 
 [workspace]

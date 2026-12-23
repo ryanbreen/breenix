@@ -2,8 +2,10 @@
 //! before replacing, New Folder through the system, Open's kinds, and a click on Save. Geometry
 //! and colours are the look's; these tests name neither.
 use std::collections::BTreeMap;
+use std::sync::Mutex;
 
-use libbui::widget::file_browser::{Entry, FolderSource, Held, Place, PlaceIcon};
+use libbui::clipboard::{self, Clipboard};
+use libbui::widget::file_browser::{Clock, Entry, FolderSource, Held, Place, PlaceIcon};
 use libbui::widget::file_picker::{FileKind, FilePicker, PickerEvent, PickerSource};
 use libbui::{InputState, Key, KeyInput, Rect, Theme};
 
@@ -14,6 +16,9 @@ struct Disk {
     asked: Vec<Vec<u8>>,
     making: Vec<Vec<u8>>,
     made: Vec<Vec<u8>>,
+    /// The time now, five hours behind UTC, and the zone's number.
+    now: Option<i64>,
+    zone: u64,
 }
 
 impl FolderSource for Disk {
@@ -24,6 +29,9 @@ impl FolderSource for Disk {
         let path = self.asked.pop()?;
         let listing = self.folders.get(&path).cloned().ok_or_else(|| b"No such file or directory".to_vec());
         Some((path, listing))
+    }
+    fn clock(&self) -> Option<Clock> {
+        Some(Clock { now: self.now?, zone: self.zone, offset: |_| -5 * 3600 })
     }
 }
 
@@ -169,6 +177,70 @@ fn open_chooses_only_its_kinds_and_return_on_a_folder_goes_into_it() {
     assert_eq!(p.folder(), b"/home/gus/pictures");
     jump(&mut p, "c");
     assert_eq!(p.key(&key(Key::Enter)), PickerEvent::Open(b"/home/gus/pictures/cat.png".to_vec()));
+}
+
+/// An app that opens the picker sets no clock: the source has it. The dates change when the local
+/// day does (05:00 UTC here) and when the zone does, and the picker draws again then and not each
+/// second. In December New York and Lima are both five hours behind UTC, but not in July, so a new
+/// zone counts whatever its offset now.
+#[test]
+fn the_dates_follow_the_source_s_local_day() {
+    let (mut p, mut d) = save("art.png");
+    let mut redraws_at = |now: i64, zone: u64| {
+        (d.now, d.zone) = (Some(now), zone);
+        p.exchange(&mut d);
+        p.take_redraw()
+    };
+    let midnight = 1_797_915_600;
+    redraws_at(midnight - 3600, 0);
+    assert!(!redraws_at(midnight - 1, 0));
+    assert!(redraws_at(midnight, 0));
+    assert!(!redraws_at(midnight + 1, 0));
+    assert!(redraws_at(midnight + 2, 1), "another zone with the same offset now");
+    assert!(!redraws_at(midnight + 3, 1));
+}
+
+/// The desktop's clipboard. Only one test in this file uses it.
+struct Desktop(Mutex<String>);
+impl Clipboard for Desktop {
+    fn get(&self) -> Option<String> {
+        Some(self.0.lock().unwrap().clone())
+    }
+    fn set(&self, text: &str) -> bool {
+        *self.0.lock().unwrap() = text.into();
+        true
+    }
+}
+static DESKTOP: Desktop = Desktop(Mutex::new(String::new()));
+static CONNECTION: &dyn Clipboard = &DESKTOP;
+
+/// Each field a picker can show: the name, New Folder's question, and Go to.
+#[test]
+fn command_a_c_x_and_v_edit_every_field_in_the_picker() {
+    clipboard::connect(&CONNECTION);
+    let new_folder = KeyInput::text("N").with_modifiers(true, false, false, true);
+    for (field, opens_it) in [("name", None), ("new folder", Some(new_folder)), ("go to", Some(cmd("k")))] {
+        let (mut p, _) = save("art.png");
+        let shown = |p: &FilePicker| (p.asking(), p.browser().going_to());
+        if let Some(chord) = opens_it {
+            p.key(&chord);
+        }
+        assert_eq!(shown(&p), (field == "new folder", field == "go to"), "{field}: the field is open");
+        type_in(&mut p, "x");
+        p.key(&cmd("a"));
+        type_in(&mut p, "one");
+        p.key(&cmd("a"));
+        p.key(&cmd("x"));
+        assert_eq!(*DESKTOP.0.lock().unwrap(), "one", "{field}: Command X takes the text Command A selected");
+        p.key(&cmd("v"));
+        p.key(&cmd("v"));
+        p.key(&cmd("a"));
+        p.key(&cmd("c"));
+        assert_eq!(*DESKTOP.0.lock().unwrap(), "oneone", "{field}: Command V twice, then Command C");
+        // The keys went to this field and to no other.
+        assert_eq!(shown(&p), (field == "new folder", field == "go to"), "{field}: the field stays open");
+        assert_eq!(p.name(), if field == "name" { "oneone" } else { "art.png" }, "{field}: the name");
+    }
 }
 
 /// The old picker's Save button ignored a typed name (only Return took it): a click on Save,
