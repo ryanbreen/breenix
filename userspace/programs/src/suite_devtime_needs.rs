@@ -601,6 +601,28 @@ fn class_folder(fd: i64) -> Checked {
     refused("stat the wakeup file", stat_ret(&format!("{CLOCK}/device/power/wakeup")), ENOENT)
 }
 
+/// open(2), O_PATH: a handle opened through a handle is still the device to
+/// fstat, and opens as it, however many opens deep.
+fn held_twice() -> Checked {
+    use std::os::{fd::AsRawFd, unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt}};
+    let pin = |path: &str| std::fs::OpenOptions::new().read(true).custom_flags(libbreenix::fs::O_PATH as i32)
+        .open(path).map_err(|e| format!("open {path} with O_PATH: {e}"));
+    let rdev = std::fs::metadata("/dev/rtc0").map_err(|e| format!("stat /dev/rtc0: {e}"))?.rdev();
+    let mut held = pin("/dev/rtc0")?;
+    for depth in 1..=2 {
+        held = pin(&format!("/proc/self/fd/{}", held.as_raw_fd()))?;
+        let stat = held.metadata().map_err(|e| format!("fstat handle {depth}: {e}"))?;
+        want(stat.file_type().is_char_device() && stat.rdev() == rdev, format!(
+            "handle {depth} is mode {:o}, device {:#x}, not the clock's {rdev:#x}", stat.mode(), stat.rdev()
+        ))?;
+    }
+    let fd = open(&format!("/proc/self/fd/{}", held.as_raw_fd()), O_RDONLY | O_CLOEXEC, 0);
+    want(fd >= 0, format!("open the clock held twice over returned {fd}"))?;
+    let now = rtc_now(fd);
+    close(fd);
+    now.map(|_| ())
+}
+
 /// open(2): a device held with O_PATH opens through /proc/self/fd, with the
 /// permission check of any open.
 fn held_device() -> Checked {
@@ -616,6 +638,7 @@ fn held_device() -> Checked {
     let now = rtc_now(fd);
     close(fd);
     now?;
+    held_twice()?;
     refused("open the held clock as a directory", through("/dev/rtc0", libbreenix::fs::O_DIRECTORY as u64)?, ENOTDIR)?;
     let as_user = as_account(Some(A), || {
         refused("a user's open of the held /dev/uinput, root's alone", through("/dev/uinput", O_RDONLY)?, EACCES)
