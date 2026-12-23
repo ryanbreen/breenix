@@ -5,7 +5,9 @@
 //! and a Move to Trash across file systems that remove only what they copied; a move across
 //! file systems while another writer saves at the destination's name, and one whose copy
 //! another writer changes; Put Back refused for an item inside a trashed folder; no drops
-//! inside a trashed folder; and Back and Forward after a new visit.
+//! inside a trashed folder; a move through a link to the folder that holds the item; a folder
+//! saved into after the user agreed to replace it; a replacement that cannot take the name,
+//! which puts the old item back; and Back and Forward after a new visit.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -40,11 +42,12 @@ impl Drop for Scratch {
     }
 }
 
-/// Gives `answer` to each clash, cancels once `cancel_after` bytes have gone, and runs
+/// Gives `answer` to each clash (`later`, if given, to each after the first), cancels once `cancel_after` bytes have gone, and runs
 /// `meanwhile` once, when a byte has been copied and `once` (if given) exists: what another
 /// program does part way.
 struct Script {
     answer: Answer,
+    later: Option<Answer>,
     asked: Vec<String>,
     cancel_after: Option<u64>,
     bytes: u64,
@@ -54,7 +57,7 @@ struct Script {
 
 impl Script {
     fn answering(answer: Answer) -> Self {
-        Script { answer, asked: Vec::new(), cancel_after: None, bytes: 0, once: None, meanwhile: None }
+        Script { answer, later: None, asked: Vec::new(), cancel_after: None, bytes: 0, once: None, meanwhile: None }
     }
 
     fn meanwhile(f: impl FnOnce() + 'static) -> Self {
@@ -73,7 +76,7 @@ impl Control for Script {
     }
     fn ask(&mut self, name: &str, _folder: &Path) -> Answer {
         self.asked.push(name.to_string());
-        self.answer
+        self.later.filter(|_| self.asked.len() > 1).unwrap_or(self.answer)
     }
     fn cancelled(&self) -> bool {
         self.cancel_after.is_some_and(|n| self.bytes >= n)
@@ -151,6 +154,151 @@ fn an_item_does_not_replace_the_folder_it_is_in() {
     let out = ops::run(&Op::Move { sources: vec![inner.clone()], into: s.0.join("into") }, &mut Script::answering(Answer::Replace));
     assert_eq!(out.errors.len(), 1, "{out:?}");
     assert_eq!(fs::read(inner.join("note.txt")).unwrap(), b"note");
+}
+
+#[test]
+fn a_link_to_a_folder_is_that_folder_when_moving_through_it() {
+    // `alias` links to `real`, so an item of one is already in the other, and replacing
+    // alias/b with real/b/b would delete real/b/b first.
+    use std::os::unix::fs::symlink;
+    for cross in [false, true] {
+        let s = Scratch::new(&format!("alias-{cross}"));
+        let (real, alias, other) = (s.0.join("real"), s.0.join("alias"), s.0.join("other"));
+        fs::create_dir_all(real.join("b/b")).unwrap();
+        fs::create_dir_all(real.join("sub")).unwrap();
+        fs::create_dir_all(&other).unwrap();
+        fs::write(real.join("note"), b"the only copy").unwrap();
+        fs::write(real.join("b/b/deep"), b"deep").unwrap();
+        symlink(&real, &alias).unwrap();
+        let run = |op: Op| {
+            ops::force_cross_device(cross);
+            let out = ops::run(&op, &mut Script::answering(Answer::Replace));
+            ops::force_cross_device(false);
+            out
+        };
+        for (from, into) in [(&real, &alias), (&alias, &real)] {
+            let out = run(Op::Move { sources: vec![from.join("note")], into: into.clone() });
+            assert_eq!(fs::read(real.join("note")).ok().as_deref(), Some(&b"the only copy"[..]), "cross {cross}: {out:?}");
+            assert_eq!(out.done, [into.join("note")], "cross {cross}: {out:?}");
+        }
+        let out = run(Op::Move { sources: vec![real.join("b/b")], into: alias.clone() });
+        assert_eq!(fs::read(real.join("b/b/deep")).ok().as_deref(), Some(&b"deep"[..]), "cross {cross}: {out:?}");
+        assert_eq!(out.errors.len(), 1, "cross {cross}: {out:?}");
+        let out = run(Op::Copy { sources: vec![real.clone()], into: alias.join("sub") });
+        assert_eq!(out.errors.len(), 1, "cross {cross}: {out:?}");
+        assert!(names(&real.join("sub")).is_empty(), "cross {cross}");
+
+        // A link that is itself the item is only a link: replacing one that leads to the
+        // source's folder leaves that folder, and moving one moves the link.
+        symlink(&real, other.join("b")).unwrap();
+        let out = run(Op::Move { sources: vec![real.join("b"), alias.clone()], into: other.clone() });
+        assert!(out.errors.is_empty(), "cross {cross}: {out:?}");
+        assert_eq!(fs::read(other.join("b/b/deep")).unwrap(), b"deep", "cross {cross}");
+        assert_eq!(fs::read_link(other.join("alias")).unwrap(), real, "cross {cross}");
+        assert_eq!(names(&real), ["note", "sub"], "cross {cross}");
+        assert_eq!(names(&other), ["alias", "b"], "cross {cross}");
+    }
+}
+
+#[test]
+fn a_folder_saved_into_after_the_answer_is_asked_about_again() {
+    // The user agrees to replace pack; while the new pack copies, another program saves a new
+    // file into the old one, or changes one deep inside it. Replace no longer covers that.
+    for saved in ["late", "sub/doc"] {
+        let s = Scratch::new(&format!("late-{}", saved.len()));
+        let (from, into) = (s.0.join("from"), s.0.join("into"));
+        fs::create_dir_all(from.join("pack")).unwrap();
+        fs::create_dir_all(into.join("pack/sub")).unwrap();
+        fs::write(from.join("pack/big.bin"), vec![1u8; 1024 * 1024]).unwrap();
+        fs::write(into.join("pack/sub/doc"), b"old").unwrap();
+        let save = into.join("pack").join(saved);
+        let mut c = Script {
+            answer: Answer::Replace,
+            later: Some(Answer::Skip),
+            ..Script::meanwhile(move || fs::write(save, b"saved meanwhile").unwrap())
+        };
+        let out = ops::run(&Op::Copy { sources: vec![from.join("pack")], into: into.clone() }, &mut c);
+        assert_eq!(fs::read(into.join("pack").join(saved)).ok().as_deref(), Some(&b"saved meanwhile"[..]), "{saved}: {out:?}");
+        assert_eq!(c.asked, ["pack", "pack"], "{saved}");
+        assert_eq!((out.skipped, names(&into)), (1, vec!["pack".to_string()]), "{saved}: {out:?}");
+    }
+}
+
+#[test]
+fn an_item_is_put_back_when_its_replacement_cannot_take_its_name() {
+    // The rename that gives the replacement its name fails once the old item has left it. When
+    // the share is gone for good the old item cannot get its name back either, but it is still
+    // there, and the error says under what name.
+    for (cross, gone_for_good) in [(false, false), (true, false), (false, true), (true, true)] {
+        let case = format!("cross {cross}, gone for good {gone_for_good}");
+        let s = Scratch::new(&format!("publish-{cross}-{gone_for_good}"));
+        let (from, into) = (s.0.join("from"), s.0.join("into"));
+        fs::create_dir_all(&from).unwrap();
+        fs::create_dir_all(into.join("item")).unwrap();
+        fs::write(from.join("item"), b"new").unwrap();
+        fs::write(into.join("item/old"), b"old").unwrap();
+        let (dst, mut failed) = (into.join("item"), false);
+        ops::before_rename(Some(Box::new(move |_, to| {
+            if (failed && gone_for_good) || (!failed && to == dst && dst.symlink_metadata().is_err()) {
+                failed = true;
+                return Err(std::io::Error::from_raw_os_error(5));
+            }
+            Ok(())
+        })));
+        ops::force_cross_device(cross);
+        let out = ops::run(&Op::Move { sources: vec![from.join("item")], into: into.clone() }, &mut Script::answering(Answer::Replace));
+        ops::force_cross_device(false);
+        ops::before_rename(None);
+        let left = names(&into);
+        assert_eq!(left.len(), 1, "{case}: {left:?} {out:?}");
+        assert_eq!(fs::read(into.join(&left[0]).join("old")).unwrap(), b"old", "{case}: {out:?}");
+        assert_eq!(fs::read(from.join("item")).unwrap(), b"new", "{case}");
+        if gone_for_good {
+            assert!(out.errors.iter().any(|e| e.contains(&left[0])), "{case}: {out:?}");
+        } else {
+            assert_eq!((left[0].as_str(), out.errors.len()), ("item", 1), "{case}: {out:?}");
+        }
+    }
+}
+
+#[test]
+fn a_save_made_while_an_item_is_replaced_is_kept() {
+    // Between the old folder leaving its name and the new one taking it, another program saves
+    // into the old one through a folder it had open, or makes an item with the name. Neither
+    // save is lost: what is left of the old folder is given a free name, and is reported.
+    for takes_name in [false, true] {
+        let s = Scratch::new(&format!("gap-{takes_name}"));
+        let (from, into) = (s.0.join("from"), s.0.join("into"));
+        fs::create_dir_all(from.join("pack")).unwrap();
+        fs::create_dir_all(into.join("pack")).unwrap();
+        fs::write(from.join("pack/new"), b"new").unwrap();
+        fs::write(into.join("pack/old"), b"old").unwrap();
+        let (dst, folder, mut done) = (into.join("pack"), into.clone(), false);
+        ops::before_rename(Some(Box::new(move |_, to| {
+            if !done && to == dst && dst.symlink_metadata().is_err() {
+                done = true;
+                if takes_name {
+                    fs::write(&dst, b"theirs")?;
+                } else {
+                    fs::write(folder.join(&names(&folder)[0]).join("late"), b"late")?;
+                }
+            }
+            Ok(())
+        })));
+        let mut c = Script { later: Some(Answer::Skip), ..Script::answering(Answer::Replace) };
+        let out = ops::run(&Op::Move { sources: vec![from.join("pack")], into: into.clone() }, &mut c);
+        ops::before_rename(None);
+        assert_eq!(names(&into), ["pack", "pack 2"], "{out:?}");
+        assert!(out.errors.len() == 1 && out.errors[0].contains("pack 2"), "{out:?}");
+        if takes_name {
+            assert_eq!(fs::read(into.join("pack")).unwrap(), b"theirs");
+            assert_eq!(names(&into.join("pack 2")), ["old"]);
+            assert_eq!((c.asked.len(), names(&from.join("pack"))), (2, vec!["new".to_string()]));
+        } else {
+            assert_eq!(names(&into.join("pack")), ["new"]);
+            assert_eq!(fs::read(into.join("pack 2/late")).unwrap(), b"late");
+        }
+    }
 }
 
 #[test]

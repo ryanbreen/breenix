@@ -6,9 +6,17 @@
 //! A copy is made at a private name in the destination folder (a hidden `.bfiles-` name no other
 //! program knows) and given its own name once it is whole, by a rename that refuses to replace
 //! anything; if an item took the name meanwhile, the question is asked then. So no other program
-//! sees or saves into a half-made copy, an item the user agreed to replace goes only once its
-//! replacement is whole, and a cancelled or failed copy removes only its private item; the items
-//! already finished stay.
+//! sees or saves into a half-made copy, and a cancelled or failed copy removes only its private
+//! item; the items already finished stay.
+//!
+//! An item the user agreed to replace stays until its replacement is whole. If it, or anything
+//! in it, changed since the question, the question is asked again. Otherwise it is renamed to a
+//! private name, the replacement takes its name, and only then is it removed, entry by entry
+//! while each is still as it was. If the replacement cannot take the name, the old item gets it
+//! back; whatever of it cannot be removed or get its name back is kept, and reported.
+//!
+//! Folders are compared by identity, not by how their paths are spelled, since a link can give
+//! one folder two paths. An item that is itself a link is only ever the link.
 //!
 //! Moves within one file system are renames, which refuse to replace anything too. A move across
 //! file systems (to or from the family share) copies, flushes the copy to its disk, gives it its
@@ -133,6 +141,18 @@ const CROSS_DEVICE: i32 = 18;
 #[cfg(test)]
 thread_local! {
     static FORCE_CROSS_DEVICE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static BEFORE_RENAME: std::cell::RefCell<Option<BeforeRename>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Given a rename's old and new names; an error is the rename's result.
+#[cfg(test)]
+pub type BeforeRename = Box<dyn FnMut(&Path, &Path) -> io::Result<()>>;
+
+/// Host tests only: run `f` before each rename on this thread, to act as another writer or as
+/// a share that went away between two of an operation's steps.
+#[cfg(test)]
+pub fn before_rename(f: Option<BeforeRename>) {
+    BEFORE_RENAME.with(|b| *b.borrow_mut() = f);
 }
 
 /// Host tests only: make `rename` on this thread fail as one across file systems, so the
@@ -149,6 +169,8 @@ fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
     if FORCE_CROSS_DEVICE.with(std::cell::Cell::get) && from.parent() != to.parent() {
         return Err(io::Error::from_raw_os_error(CROSS_DEVICE));
     }
+    #[cfg(test)]
+    BEFORE_RENAME.with(|b| b.borrow_mut().as_mut().map_or(Ok(()), |f| f(from, to)))?;
     rename_no_replace(from, to)
 }
 
@@ -180,6 +202,51 @@ fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
 fn private_name(folder: &Path) -> PathBuf {
     let n = std::collections::hash_map::RandomState::new().build_hasher().finish();
     folder.join(format!(".bfiles-{n:016x}"))
+}
+
+/// `root` with `rest` below it; `root` itself for an empty `rest`, since joining one would add
+/// a slash, and a link named with a slash is followed.
+fn below(root: &Path, rest: &Path) -> PathBuf {
+    if rest.as_os_str().is_empty() { root.to_path_buf() } else { root.join(rest) }
+}
+
+fn identity(m: &fs::Metadata) -> (u64, u64) {
+    (m.dev(), m.ino())
+}
+
+/// Whether two paths lead to one folder.
+fn same_folder(a: &Path, b: &Path) -> bool {
+    a == b || matches!((a.metadata(), b.metadata()), (Ok(a), Ok(b)) if identity(&a) == identity(&b))
+}
+
+/// Whether `folder` is `item` or somewhere inside it, by whatever path. A link has no inside.
+fn is_within(folder: &Path, item: &Path) -> io::Result<bool> {
+    if folder.starts_with(item) {
+        return Ok(true);
+    }
+    let item = match item.symlink_metadata() {
+        Ok(m) if m.is_dir() => identity(&m),
+        Ok(_) => return Ok(false),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    for above in fs::canonicalize(folder)?.ancestors() {
+        if identity(&above.symlink_metadata()?) == item {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Refuse to replace the item at `there` with `src` if that would remove `src` too: it is that
+/// item, or is inside it.
+fn check_outside(src: &Path, there: &Path) -> io::Result<()> {
+    let parent = |p: &Path| p.parent().unwrap_or(Path::new("/")).to_path_buf();
+    let same = src == there || (src.file_name() == there.file_name() && same_folder(&parent(src), &parent(there)));
+    if same || is_within(&parent(src), there)? {
+        return Err(io::Error::other("it is inside the item it would replace"));
+    }
+    Ok(())
 }
 
 /// Put `folder`'s names on its disk. A file system that refuses to flush folders
@@ -273,8 +340,61 @@ impl Stamp {
     }
 
     fn still(&self, m: &fs::Metadata) -> bool {
-        let now = Stamp::of(m);
-        if self.dir { (now.dev, now.ino, now.dir) == (self.dev, self.ino, true) } else { now == *self }
+        self.same(&Stamp::of(m))
+    }
+
+    fn same(&self, now: &Stamp) -> bool {
+        if self.dir { (now.dev, now.ino, now.dir) == (self.dev, self.ino, true) } else { now == self }
+    }
+}
+
+/// An item as it was when the user was asked about it: each entry's path below it, the item
+/// itself (an empty path) first and each folder before its contents.
+struct Seen(Vec<(PathBuf, Stamp)>);
+
+impl Seen {
+    fn of(item: &Path) -> io::Result<Self> {
+        fn add(item: &Path, rest: PathBuf, seen: &mut Vec<(PathBuf, Stamp)>) -> io::Result<()> {
+            let path = below(item, &rest);
+            let meta = path.symlink_metadata()?;
+            seen.push((rest.clone(), Stamp::of(&meta)));
+            if meta.is_dir() {
+                let mut names: Vec<_> = fs::read_dir(&path)?.map(|e| e.map(|e| e.file_name())).collect::<Result<_, _>>()?;
+                names.sort();
+                for n in names {
+                    add(item, rest.join(n), seen)?;
+                }
+            }
+            Ok(())
+        }
+        let mut seen = Vec::new();
+        add(item, PathBuf::new(), &mut seen)?;
+        Ok(Seen(seen))
+    }
+
+    /// Whether the item at `item` is this one, with the same entries, each as it was.
+    fn still(&self, item: &Path) -> bool {
+        Seen::of(item).is_ok_and(|now| {
+            now.0.len() == self.0.len() && self.0.iter().zip(&now.0).all(|((a, was), (b, is))| a == b && was.same(is))
+        })
+    }
+
+    /// Remove the item, now at `item`, but only what was seen and is still as it was. On
+    /// failure, why the first entry stayed; the folders holding it stay too.
+    fn remove(&self, item: &Path) -> io::Result<()> {
+        let mut first = Ok(());
+        for (rest, stamp) in self.0.iter().rev() {
+            let path = below(item, rest);
+            let removed = match path.symlink_metadata() {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => Err(e),
+                Ok(m) if !stamp.still(&m) => Err(io::Error::other(format!("{} changed meanwhile", name_of(&path)))),
+                Ok(m) if m.is_dir() => fs::remove_dir(&path),
+                Ok(_) => fs::remove_file(&path),
+            };
+            first = first.and(removed);
+        }
+        first
     }
 }
 
@@ -320,8 +440,7 @@ impl Copied {
     fn renamed(&mut self, from: &Path, to: &Path) {
         for pair in &mut self.read {
             if let Ok(rest) = pair.dst.strip_prefix(from) {
-                // Joining an empty path would add a slash.
-                pair.dst = if rest.as_os_str().is_empty() { to.to_path_buf() } else { to.join(rest) };
+                pair.dst = below(to, rest);
             }
         }
     }
@@ -356,8 +475,16 @@ impl Copied {
 /// Where an item is to go.
 struct Place {
     dst: PathBuf,
-    /// The item at `dst` that the user agreed to replace. Another one there is asked about.
-    replace: Option<Stamp>,
+    /// The item at `dst` that the user agreed to replace. If another one is there, or this one
+    /// has changed, the user is asked again.
+    replace: Option<Seen>,
+}
+
+/// An item the user agreed to replace, moved to a private name until its replacement has its
+/// place.
+struct Replaced {
+    at: PathBuf,
+    seen: Seen,
 }
 
 /// Where an item went.
@@ -425,19 +552,25 @@ impl Runner<'_> {
             }
             let Some(name) = src.file_name() else { continue };
             self.progress.current = name.to_string_lossy().into_owned();
-            let same_folder = src.parent() == Some(into);
-            if mode == Mode::Move && same_folder {
-                self.outcome.done.push(src.clone());
+            let in_place = src.parent().is_some_and(|p| same_folder(p, into));
+            if mode == Mode::Move && in_place {
+                self.outcome.done.push(into.join(name));
                 self.skip_over(src);
                 continue;
             }
-            if into.starts_with(src) {
-                let verb = if mode == Mode::Move { "moved" } else { "copied" };
-                self.outcome.errors.push(format!("\u{201c}{}\u{201d} can\u{2019}t be {verb} into itself.", name.to_string_lossy()));
-                self.skip_over(src);
-                continue;
+            match is_within(into, src) {
+                Ok(false) => {}
+                inside => {
+                    let verb = if mode == Mode::Move { "moved" } else { "copied" };
+                    match inside {
+                        Err(e) => self.fail(src, &e),
+                        Ok(_) => self.outcome.errors.push(format!("\u{201c}{}\u{201d} can\u{2019}t be {verb} into itself.", name.to_string_lossy())),
+                    }
+                    self.skip_over(src);
+                    continue;
+                }
             }
-            let wanted = if mode == Mode::Duplicate || (mode == Mode::Copy && same_folder) {
+            let wanted = if mode == Mode::Duplicate || (mode == Mode::Copy && in_place) {
                 free_name(into, name.as_bytes(), "copy", src.symlink_metadata().is_ok_and(|m| m.is_dir()))
             } else {
                 into.join(name)
@@ -489,8 +622,9 @@ impl Runner<'_> {
         }
         if moving {
             match self.put(src, src, wanted, &mut place, asks) {
-                Ok(()) => {
+                Ok(old) => {
                     self.skip_over(&place.dst);
+                    self.finish_replacing(old, &place.dst);
                     return Ok(Delivered { at: place.dst, stayed: None });
                 }
                 Err(Fail::Io(e)) if e.raw_os_error() == Some(CROSS_DEVICE) => {}
@@ -503,51 +637,124 @@ impl Runner<'_> {
         let folder = wanted.parent().unwrap_or(Path::new("/"));
         let private = private_name(folder);
         let mut copied = Copied { flush: moving, ..Copied::default() };
-        let mut published = self.copy_tree(src, &private, &mut copied);
-        if published.is_ok() {
-            published = if self.control.cancelled() { Err(Fail::Cancelled) } else { self.put(&private, src, wanted, &mut place, asks) };
-        }
-        if let Err(f) = published {
-            copied.undo();
-            return Err(f);
-        }
+        let published = match self.copy_tree(src, &private, &mut copied) {
+            Ok(()) if self.control.cancelled() => Err(Fail::Cancelled),
+            Ok(()) => self.put(&private, src, wanted, &mut place, asks),
+            Err(f) => Err(f),
+        };
+        let old = match published {
+            Ok(old) => old,
+            Err(f) => {
+                copied.undo();
+                return Err(f);
+            }
+        };
         copied.renamed(&private, &place.dst);
         self.report();
-        let stayed = if !moving {
-            None
-        } else if let Err(e) = flush_folder(folder) {
-            Some((copied.read.len(), format!("the copy could not be flushed: {e}")))
-        } else {
-            copied.remove_sources().err()
+        let flushed = if moving { flush_folder(folder) } else { Ok(()) };
+        let stayed = match flushed {
+            Err(e) => {
+                if let Some(old) = old {
+                    self.give_name_back(&old.at, &place.dst, Some(&e));
+                }
+                Some((copied.read.len(), format!("the copy could not be flushed: {e}")))
+            }
+            Ok(()) => {
+                self.finish_replacing(old, &place.dst);
+                if moving { copied.remove_sources().err() } else { None }
+            }
         };
         Ok(Delivered { at: place.dst, stayed })
     }
 
     /// Rename `from`, which is `src` or its finished copy, to its place without replacing
-    /// anything the user has not agreed to replace.
-    fn put(&mut self, from: &Path, src: &Path, wanted: &Path, place: &mut Place, asks: bool) -> Result<(), Fail> {
+    /// anything the user has not agreed to replace. Returns the item it replaced, which is
+    /// still whole, for `finish_replacing`; on failure that item has its name back.
+    fn put(&mut self, from: &Path, src: &Path, wanted: &Path, place: &mut Place, asks: bool) -> Result<Option<Replaced>, Fail> {
         loop {
             match rename_new(from, &place.dst) {
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists && asks => {}
-                r => return Ok(r?),
+                r => return Ok(r.map(|()| None)?),
             }
-            let there = place.dst.symlink_metadata();
-            match (place.replace.take(), there) {
-                (Some(agreed), Ok(m)) if agreed.still(&m) => remove_any(&place.dst)
-                    .map_err(|e| io::Error::new(e.kind(), format!("the item already there could not be replaced: {e}")))?,
-                _ => *place = self.ask_about(src, wanted)?,
+            let seen = match place.replace.take() {
+                Some(seen) if seen.still(&place.dst) => seen,
+                _ => {
+                    *place = self.ask_about(src, wanted)?;
+                    continue;
+                }
+            };
+            check_outside(src, &place.dst)?;
+            let at = private_name(place.dst.parent().unwrap_or(Path::new("/")));
+            if let Err(e) = rename_new(&place.dst, &at) {
+                // A share can lose the answer to a rename it made.
+                if at.symlink_metadata().is_ok() {
+                    self.give_name_back(&at, &place.dst, None);
+                }
+                return Err(io::Error::new(e.kind(), format!("the item already there could not be replaced: {e}")).into());
+            }
+            match rename_new(from, &place.dst) {
+                Ok(()) => return Ok(Some(Replaced { at, seen })),
+                Err(e) => {
+                    self.give_name_back(&at, &place.dst, None);
+                    // Another writer took the name in between: ask about that item.
+                    if e.kind() != io::ErrorKind::AlreadyExists {
+                        return Err(e.into());
+                    }
+                }
             }
         }
     }
 
+    /// Remove the item that was at `dst`, now that its replacement is there. What of it changed
+    /// since the user agreed, or cannot be removed, is kept beside it.
+    fn finish_replacing(&mut self, old: Option<Replaced>, dst: &Path) {
+        let Some(Replaced { at, seen }) = old else { return };
+        if let Err(e) = seen.remove(&at) {
+            self.give_name_back(&at, dst, Some(&e));
+        }
+    }
+
+    /// Rename what was at `dst`, now at the private name `at`, back to it, or to a free name
+    /// beside it if `dst` is taken; `why` it was not removed. Unless it has its own name again,
+    /// say where it is.
+    fn give_name_back(&mut self, at: &Path, dst: &Path, why: Option<&io::Error>) {
+        let folder = dst.parent().unwrap_or(Path::new("/"));
+        let is_dir = at.symlink_metadata().is_ok_and(|m| m.is_dir());
+        let mut to = dst.to_path_buf();
+        let renamed = loop {
+            match rename_new(at, &to) {
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                    to = free_name(folder, dst.file_name().unwrap_or_default().as_bytes(), "", is_dir);
+                }
+                r => break r,
+            }
+        };
+        let (now, why) = match &renamed {
+            Ok(()) if to == dst => return,
+            Ok(()) => (name_of(&to), why),
+            Err(e) => (name_of(at), Some(why.unwrap_or(e))),
+        };
+        let why = why.map_or_else(String::new, |e| format!(" ({e})"));
+        self.outcome.errors.push(format!("The \u{201c}{}\u{201d} that was already there is now \u{201c}{now}\u{201d}{why}.", name_of(dst)));
+    }
+
     /// An item is at `wanted`, where `src` is to go: ask what to do.
     fn ask_about(&mut self, src: &Path, wanted: &Path) -> Result<Place, Fail> {
-        let there = wanted.symlink_metadata().ok().map(|m| Stamp::of(&m));
+        // As it is before the question, so a change made while it waits is noticed.
+        let there = Seen::of(wanted);
         let folder = wanted.parent().unwrap_or(Path::new("/"));
         let name = wanted.file_name().unwrap_or_default();
         match self.control.ask(&name.to_string_lossy(), folder) {
-            Answer::Replace if src.starts_with(wanted) => Err(io::Error::other("it is inside the item it would replace").into()),
-            Answer::Replace => Ok(Place { dst: wanted.to_path_buf(), replace: there }),
+            Answer::Replace => {
+                check_outside(src, wanted)?;
+                let replace = match there {
+                    Ok(seen) => Some(seen),
+                    // Something went meanwhile: ask again if an item is still there.
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+                    Err(e) => return Err(io::Error::new(e.kind(), format!("the item already there could not be read: {e}")).into()),
+                };
+                Ok(Place { dst: wanted.to_path_buf(), replace })
+            }
             Answer::KeepBoth => {
                 let is_dir = src.symlink_metadata().is_ok_and(|m| m.is_dir());
                 Ok(Place { dst: free_name(folder, name.as_bytes(), "", is_dir), replace: None })
