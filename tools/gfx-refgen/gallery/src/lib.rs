@@ -141,6 +141,8 @@ pub mod smooth {
 pub mod symbols;
 #[path = "../../../../libs/libbui/src/drag.rs"]
 pub mod drag;
+#[path = "../../../../libs/libbui/src/clipboard.rs"]
+pub mod clipboard;
 #[path = "../../../../libs/libbui/src/drawing.rs"]
 pub mod drawing;
 #[path = "../../../../libs/libbui/src/focus.rs"]
@@ -151,6 +153,8 @@ pub mod input;
 pub mod layout;
 #[path = "../../../../libs/libbui/src/rect.rs"]
 pub mod rect;
+#[path = "../../../../libs/libbui/src/secret_field.rs"]
+pub mod secret_field;
 #[path = "../../../../libs/libbui/src/shortcut.rs"]
 pub mod shortcut;
 #[path = "../../../../libs/libbui/src/text.rs"]
@@ -220,6 +224,8 @@ pub mod launcher {
     pub mod catalog;
     #[path = "../../../../userspace/programs/src/blauncher/layout.rs"]
     pub mod layout;
+    #[path = "../../../../userspace/programs/src/blauncher/node.rs"]
+    mod node;
     #[path = "../../../../userspace/programs/src/blauncher/view.rs"]
     pub mod view;
 }

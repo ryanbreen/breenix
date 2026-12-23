@@ -69,7 +69,7 @@ use crate::rect::Rect;
 use crate::shortcut::{self, Shortcut};
 use crate::theme::Theme;
 use crate::widget::rows::{starts_with, Clicks, Rows, Typing};
-use crate::widget::text_field::TextField;
+use crate::widget::text_field::{TextEvent, TextField};
 
 /// One finished folder read: the folder and its entries, or why it could not be read.
 pub type Answer = (Vec<u8>, Result<Vec<Entry>, Vec<u8>>);
@@ -168,6 +168,9 @@ pub enum Event {
     /// Escape while the Go to and rename fields are closed.
     Cancel,
 }
+
+/// What the empty "Go to" field says it takes.
+const GO_TO_HINT: &str = "~/Pictures, /mnt/shared, or a path from here";
 
 /// The "Go to" field over the browser.
 struct GoTo {
@@ -465,7 +468,7 @@ impl FileBrowser {
 
     /// Open the "Go to" field, as Command K does.
     pub fn open_go_to(&mut self) {
-        let mut field = TextField::new(Rect::new(0, 0, 0, 0), 4096);
+        let mut field = TextField::new(Rect::new(0, 0, 0, 0), 4096).name("Folder").placeholder(GO_TO_HINT);
         field.set_theme(&self.theme);
         field.set_focused(true);
         self.goto = Some(GoTo { field, choices: Vec::new(), picked: None, error: None, tabbed: false, waiting: None });
@@ -482,7 +485,7 @@ impl FileBrowser {
         // The field fits the name with room to type, not the whole column.
         let mut cell = self.name_cell(row);
         cell.w = cell.w.min((crate::text::text_width_at(name, self.theme.text.body, &self.theme) + 64).max(240));
-        let mut field = TextField::new(cell, 1024);
+        let mut field = TextField::new(cell, 1024).name("Name");
         field.set_theme(&self.theme);
         field.insert_str(&alloc::string::String::from_utf8_lossy(name));
         let stem = match name.iter().rposition(|&b| b == b'.') {
@@ -629,6 +632,12 @@ impl FileBrowser {
             self.relayout();
         }
         Event::None
+    }
+
+    /// The press last given to `pointer` became a drag of the app's, or the desktop took it: it
+    /// is not the first click of a double-click.
+    pub fn forget_click(&mut self) {
+        self.clicks.clear();
     }
 
     /// A key press (or typed text, as a `Char` key).
@@ -1020,13 +1029,7 @@ impl FileBrowser {
             }
             _ => {}
         }
-        // A Command chord types no letter into the field.
-        if input.primary() {
-            return Event::None;
-        }
-        let before = alloc::string::String::from(g.field.text());
-        g.field.key(input);
-        let edited = g.field.text() != before;
+        let edited = g.field.key(input) == TextEvent::Changed;
         if edited {
             // A Tab or Return still waiting for a listing was for the old text.
             g.waiting = None;
@@ -1046,7 +1049,7 @@ impl FileBrowser {
 
     fn set_goto_text(&mut self, text: &[u8]) {
         let Some(g) = &mut self.goto else { return };
-        let mut field = TextField::new(g.field.rect, 4096);
+        let mut field = TextField::new(g.field.rect, 4096).name("Folder").placeholder(GO_TO_HINT);
         field.set_theme(&self.theme);
         field.insert_str(&alloc::string::String::from_utf8_lossy(text));
         field.set_focused(true);
@@ -1331,7 +1334,7 @@ impl FileBrowser {
         let d = self.disclosure(row);
         let x = d.right() + self.layout.icon + self.theme.space.s * 2;
         let (name, _, _) = self.columns();
-        Rect::new(x - 4, r.y + 1, (name.right() - x).max(40), r.h - 2)
+        Rect::new(x - TextField::pad(&self.theme, r.h - 2), r.y + 1, (name.right() - x).max(40), r.h - 2)
     }
 
     /// The "Go to" panel.

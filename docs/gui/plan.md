@@ -703,8 +703,9 @@ metadata-only commit is presented by the composite that already holds its pixels
   The tree also says where the chrome is, from the functions that draw it and take its clicks, so a case holds
   no size of its own (rulings DEV-541 and DEV-543). Its nodes are:
   - `window-<id>`, from the bottom up. Its value's `paint` is the frame with its shadow.
-  - `title-<id>`, `close-<id>`, and `minimize-<id>`, for a window with chrome. The last two are the squares that
-    take the clicks.
+  - `title-<id>`, `close-<id>`, `maximize-<id>`, and `minimize-<id>`, for a window with chrome. The last three
+    are the squares that take the clicks. `maximize-<id>` is named "Restore" at full size, and is absent for
+    bwm's own windows, which keep their size.
   - `content-<id>`, the client's rectangle. Its value's `corners` is the side in pixels of the squares at the
     frame's corners that the rounded outline cuts.
   - `taskbar`, and in it `clock`, whose value is the text shown.

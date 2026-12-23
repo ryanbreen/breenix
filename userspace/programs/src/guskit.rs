@@ -72,9 +72,6 @@ const SAVE_AS: u16 = 7;
 const HOST_SESSION: u16 = 8;
 const JOIN_SESSION: u16 = 9;
 
-/// The window whose clipboard an open dialog's fields cut, copy, and paste with.
-static CLIPBOARD_WINDOW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
 /// Host Session and Join Session (ruling DEV-650 (4)): the toolkit's dialog, its fields checked
 /// by `session_dialog`'s model.
 struct SessionDialog {
@@ -470,17 +467,19 @@ fn menu() -> MenuBar {
 /// Draw one line of text of logical `size` from `x`, its capitals centred on `row`'s middle and
 /// clipped to it; returns its width in device pixels.
 fn draw_label(fb: &mut Surface, font: Option<&mut CachedFont>, size: f32, text: &str, x: i32, row: Clip, color: Color) -> i32 {
+    let (s, logical) = (fb.ui_scale() as i32, size);
     let (size, raster) = libbui::text::scaled_font(size, fb.ui_scale());
     fb.push_clip(row);
-    let middle = row.y + row.h / 2;
+    // Placed in logical units and then scaled, so scale two is exactly twice scale one.
+    let middle = (row.y as f32 + row.h as f32 / 2.0) / s as f32;
     let width = if let Some(font) = font {
         // Capitals stand 0.729 em above the baseline in the sans faces Breenix ships.
-        // Rounded once, so an odd row's half pixel is not lost at scale one.
-        let y = (row.y as f32 + row.h as f32 / 2.0 + 0.3645 * size) as i32 - font.metrics(size).ascender as i32;
+        // Rounded once, so an odd row's half unit is not lost.
+        let y = (middle + 0.3645 * logical) as i32 * s - font.metrics(size).ascender as i32;
         ttf_font::draw_text(fb, font, text, x, y, size, color)
     } else {
         let height = bitmap_font::metrics_at(raster).char_height as i32;
-        bitmap_font::draw_text_at(fb, text.as_bytes(), x as usize, (middle - height / 2).max(0) as usize, color, raster);
+        bitmap_font::draw_text_at(fb, text.as_bytes(), x as usize, (middle as i32 * s - height / 2).max(0) as usize, color, raster);
         (text.len() * bitmap_font::metrics_at(raster).char_width) as i32
     };
     fb.pop_clip();
@@ -546,8 +545,7 @@ fn handle(app: &mut App, menu: &mut MenuBar, delivered: &breengel::Delivered) ->
                 if !input.primary() { input.text = ""; }
                 // Space presses a focused button; in a field it is typed text.
                 if input.key == libbui::Key::Space && dialog.focused_button().is_none() { input.key = libbui::Key::Char; }
-                let window = CLIPBOARD_WINDOW.load(std::sync::atomic::Ordering::Relaxed);
-                let event = breengel::dialog_key(dialog, &input, window);
+                let event = dialog.key(&input);
                 app.answer(event);
             } else if let Some(picker) = &mut app.picker {
                 let Some(input) = delivered.event.key_input() else { return Handled::NoChange };
@@ -718,7 +716,6 @@ fn main() {
     }
     let mut title=app.session.as_ref().map_or_else(||"Gus Kit".into(),|s|session_title(&s.core.model.name));
     let mut win = Window::new(title.as_bytes(), window_width, window_height).unwrap_or_else(|e| { eprintln!("Gus Kit: {e}"); std::process::exit(1) });
-    CLIPBOARD_WINDOW.store(win.id(), std::sync::atomic::Ordering::Relaxed);
     let mut menu = menu();
     let mut font = win.take_display_font();
     let mut font_size = win.display_size();

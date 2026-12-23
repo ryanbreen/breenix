@@ -8,11 +8,13 @@
 
 extern crate alloc;
 
+pub mod clipboard;
 pub mod drag;
 pub mod focus;
 pub mod input;
 pub mod layout;
 pub mod rect;
+pub mod secret_field;
 pub mod shortcut;
 pub mod text;
 pub mod theme;

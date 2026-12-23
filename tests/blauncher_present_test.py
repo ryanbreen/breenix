@@ -1,6 +1,6 @@
-"""Run the launcher's scaled background paint through the production GPU validator.
+"""Run the launcher's frame through the production GPU validator.
 
-Only the GPU syscall boundary is substituted; layout, font metrics, Surface,
+Only the GPU syscall boundary is substituted; the launcher's view, libbui, Surface,
 BGL encoding, shape geometry and stream validation execute production code.
 """
 from pathlib import Path
@@ -11,24 +11,21 @@ import sys
 import tempfile
 import unittest
 
-from gt710_gr_live_unwind_test import item
-from libbui_source import libbui
-
 ROOT = Path(__file__).resolve().parents[1]
 
 
 class LauncherPresent(unittest.TestCase):
-    def test_scaled_first_frame_is_admitted(self):
+    def test_first_frame_is_admitted(self):
         with tempfile.TemporaryDirectory(prefix='blauncher-present-') as directory:
             path = Path(directory)
-            for name in ('libgfx', 'bgl', 'libbreenix', 'app'):
+            for name in ('libgfx', 'bgl', 'libbui', 'libbreenix', 'app'):
                 (path / name).mkdir()
             # Build the unchanged libraries against a host GPU syscall boundary.
-            for name in ('libgfx', 'bgl'):
+            for name in ('libgfx', 'bgl', 'libbui'):
                 manifest = (ROOT / f'libs/{name}/Cargo.toml').read_text()
                 def dependency(match):
                     dep = match[1]
-                    target = path / dep if dep in ('libbreenix', 'bgl') else ROOT / 'libs' / dep
+                    target = path / dep if dep in ('libbreenix', 'bgl', 'libgfx') else ROOT / 'libs' / dep
                     return f'path = "{target}"'
                 manifest = re.sub(r'path = "../([^\"]+)"', dependency, manifest)
                 library = f'path = "{ROOT}/libs/{name}/src/lib.rs"'
@@ -79,51 +76,29 @@ name="check"
 path="main.rs"
 [dependencies]
 libgfx={path="../libgfx"}
+libbui={path="../libbui"}
 libbreenix={path="../libbreenix"}
+serde_json={version="=1.0.154",default-features=false,features=["alloc"]}
 ''')
-            app = (ROOT / 'userspace/programs/src/blauncher.rs').read_text()
-            view = (ROOT / 'userspace/programs/src/blauncher/view.rs').read_text()
-            helpers = '\n'.join(item(view, name) for name in (
-                'fn abs_f32(', 'fn floor_f32(', 'fn fmod_pos(', 'fn lerp_color(',
-                'fn gradient_color(', 'fn border_perimeter_pos(', 'fn color_of(',
-                'fn draw_sinuous_border('))
-            constants = '\n'.join(re.findall(
-                r'^const (?:PANEL_W|PADDING|SEARCH_H|ITEM_H|MAX_VISIBLE):[^\n]+', app, re.M)
-                + re.findall(r'^const BORDER_SEGMENT:[^\n]+', view, re.M))
-            sizes = app[app.index('    let panel_w ='):app.index('    // Create chromeless window')]
-            sizes += app[app.index('    let device_w ='):app.index('    if win.width()')]
-            render = item(view, 'pub fn render(')
-            background = render[render.index('    let launcher ='):render.index('    // Search field border')]
-            metrics = (ROOT / 'libs/libbui/src/text/metrics.rs').read_text().replace('use super::scaled_font;', '')
-            scaled_font = item((ROOT / 'libs/libbui/src/text.rs').read_text(), 'pub fn scaled_font(')
+            launcher = ROOT / 'userspace/programs/src/blauncher'
             (path / 'app/main.rs').write_text(f'''
-use libgfx::{{ttf_font::{{self,CachedFont}},surface::{{Surface,Rect as Clip}},color::Color,shapes}};
-{libbui(f"pub mod text {{ {scaled_font} {metrics} }}")}
-use libbui::Theme;
-#[allow(dead_code)] mod layout {{ use crate::libbui; {(ROOT / 'userspace/programs/src/blauncher/layout.rs').read_text()} }}
-use layout::Layout;
-{constants}
-{helpers}
-struct State {{frame_count:u32}}
-fn background(fb:&mut Surface,w:usize,h:usize) {{
-    let state=State {{frame_count:0}};
-    let scale=fb.ui_scale() as i32;
-    let px=|logical| logical*scale;
-    {background}
-}}
+use libgfx::{{ttf_font::{{CachedFont,Font}},surface::{{Format,Surface}}}};
+#[allow(dead_code)] #[path="{launcher}/catalog.rs"] mod catalog;
+#[path="{launcher}/layout.rs"] mod layout;
+#[path="{launcher}/node.rs"] mod node;
+#[allow(dead_code)] #[path="{launcher}/view.rs"] mod view;
 fn main() {{
-    let font=ttf_font::Font::parse(include_bytes!("{ROOT}/fonts/DejaVuSans.ttf")).unwrap();
-    let ttf_font=Some(CachedFont::with_default_cache(font));
-    let font_size=14.; let errors: &[()]=&[];
-    for ui_scale in [1,2] {{
-        libbreenix::SCALE.store(ui_scale,std::sync::atomic::Ordering::Relaxed);
-        let screen_h=800*ui_scale as i32;
-        {sizes}
-        let _=panel_max_h;
-        let mut fb=Surface::new(device_w as usize,device_h as usize,libgfx::surface::Format::BGRX).unwrap();
-        background(&mut fb,device_w as usize,device_h as usize);
+    let font=Font::parse(include_bytes!("{ROOT}/fonts/DejaVuSans.ttf")).unwrap();
+    libbui::text::set_font(Some(CachedFont::with_default_cache(font)),14.0);
+    for scale in [1,2] {{
+        libbreenix::SCALE.store(scale,std::sync::atomic::Ordering::Relaxed);
+        let (w,h)=layout::window(800,0);
+        let mut view=view::View::new(catalog::parse(include_str!("{ROOT}/userspace/programs/share/applications/catalog")));
+        view.layout((w,h));
+        let mut fb=Surface::new((w as u32*scale) as usize,(h as u32*scale) as usize,Format::BGRX).unwrap();
+        view.draw(&mut fb,libbui::Theme::active());
         let mapped=fb.error().map(|e|libbreenix::errno::Errno::from_raw(-e));
-        assert_eq!(fb.error(),None,"launcher first frame at scale {{ui_scale}} ({{device_w}}x{{device_h}}): raw GPU error {{:?}}, Window maps it to {{mapped:?}}",fb.error());
+        assert_eq!(fb.error(),None,"launcher first frame at scale {{scale}}: raw GPU error {{:?}}, Window maps it to {{mapped:?}}",fb.error());
     }}
 }}
 ''')

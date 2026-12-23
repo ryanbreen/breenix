@@ -24,7 +24,7 @@ names!(Role {
 names!(Flag {
     Focused => "focused", Enabled => "enabled", Visible => "visible", Selected => "selected",
     Checked => "checked", Pressed => "pressed", Hovered => "hovered", Expanded => "expanded",
-    Editable => "editable", Truncated => "truncated"
+    Editable => "editable", Invalid => "invalid", Truncated => "truncated"
 });
 
 #[derive(Clone, Debug, PartialEq, Eq)]

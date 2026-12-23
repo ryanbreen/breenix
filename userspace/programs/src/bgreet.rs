@@ -24,16 +24,13 @@ mod mark;
 mod model;
 #[path = "bgreet/protocol.rs"]
 mod protocol;
-#[path = "secret_field.rs"]
-mod secret_field;
 #[path = "bgreet/tree.rs"]
 mod tree;
 #[path = "bgreet/view.rs"]
 mod view;
-/// The secret field's bound, which bprefs takes from its helper's wire format.
-mod wire {
-    pub use crate::protocol::MAX_SECRET;
-}
+use libbui::secret_field;
+// The longest password the shared field takes is the longest bdm takes.
+const _: () = assert!(secret_field::MAX_SECRET == protocol::MAX_SECRET);
 
 use breengel::{Event, Handled, Window};
 use model::{Key, Model};

@@ -533,7 +533,10 @@ impl App {
         if self.drag.is_armed() || self.drag.is_dragging() {
             let window = Rect::new(0, 0, self.w, self.h);
             match self.drag.update(input, window) {
-                DragEvent::Started | DragEvent::Moved(_) => {
+                event @ (DragEvent::Started | DragEvent::Moved(_)) => {
+                    if event == DragEvent::Started {
+                        self.browser.forget_click();
+                    }
                     self.collapse = None;
                     let dragged = self.drag.payload().cloned().unwrap_or_default();
                     self.aim(x, y, &dragged);
@@ -630,6 +633,7 @@ impl App {
         if self.drag.is_armed() || self.drag.is_dragging() {
             self.drag.cancel();
         }
+        self.browser.forget_click();
         self.target = None;
         self.hover = None;
         self.pressed = None;
