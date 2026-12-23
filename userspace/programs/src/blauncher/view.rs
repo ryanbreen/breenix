@@ -226,7 +226,7 @@ pub fn render(
     entries: &[catalog::Entry], errors: &[catalog::ParseError],
 ) {
     let filtered = state.found(entries);
-    let layout = Layout::new(ttf.as_ref(), font_size, fb.ui_scale(), w as i32, h as i32).panel(filtered.len());
+    let layout = Layout::new(ttf.as_ref(), font_size, fb.ui_scale(), w as i32, h as i32).panel(filtered.len(), errors.len());
     let px = |n| layout.text.px(n);
     let font_size = layout.text.size;
     let theme = Theme::active();
@@ -317,7 +317,7 @@ pub fn render(
     });
 
     // Footer hint, at the window's foot however few programs are listed.
-    let footer_y = h as i32 - px(44) - errors.len() as i32 * layout.text.line_h;
+    let footer_y = h as i32 - layout.foot + px(8);
     if filtered.is_empty() {
         let message_w = measure_text_ttf(ttf.as_mut(), "No matches", font_size, raster);
         text.push("No matches", lx + (lw - message_w) / 2, (ly + footer_y - char_h) / 2, &layout.text, colors.dim, whole);
@@ -326,10 +326,10 @@ pub fn render(
     let error_lines: Vec<String> = errors.iter().map(|e| format!("Line {}: {}", e.line, e.reason)).collect();
     let below = error_lines.len() as i32;
     for (i, line) in error_lines.into_iter().enumerate() {
-        text.push(line, layout.x + px(PADDING), footer_y + px(20) + i as i32 * layout.text.line_h, &small, colors.dim, whole);
+        text.push(line, layout.x + px(PADDING), footer_y + layout.foot_line + i as i32 * layout.text.line_h, &small, colors.dim, whole);
     }
     if let Some(error) = &state.error {
-        text.push(error.as_str(), layout.x + px(PADDING), footer_y + px(20) + below * layout.text.line_h, &small, colors.dim, whole);
+        text.push(error.as_str(), layout.x + px(PADDING), footer_y + layout.foot_line + below * layout.text.line_h, &small, colors.dim, whole);
     }
     text.draw(fb, ttf.as_mut());
 }

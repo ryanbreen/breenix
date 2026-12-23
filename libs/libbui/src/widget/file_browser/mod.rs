@@ -716,6 +716,10 @@ impl FileBrowser {
             self.hover = hover;
             self.touch();
         }
+        if input.mouse_released {
+            let on = self.path_at(x, y);
+            self.clicks.release(on.as_ref());
+        }
         if let Some(r) = &mut self.rename {
             if input.mouse_pressed && !r.field.rect.contains(x, y) {
                 return self.finish_rename();

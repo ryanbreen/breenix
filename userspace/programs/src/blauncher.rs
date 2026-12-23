@@ -140,9 +140,9 @@ fn main() {
     }
 
     let ui_scale = win.surface().expect("launcher surface").ui_scale();
+    let screen_h = libbreenix::gpu::current_mode().expect("display mode").height as i32;
     let device_w = panel_w * ui_scale;
-    let initial = Layout::new(ttf_font.as_ref(), font_size, ui_scale, device_w as i32, panel_max_h as i32).panel(MAX_VISIBLE);
-    let device_h = initial.h + initial.text.px(20) + errors.len() as i32 * initial.text.line_h;
+    let device_h = Layout::opening(ttf_font.as_ref(), font_size, ui_scale, device_w as i32, screen_h, errors.len()).h;
     if win.width() != device_w || win.height() != device_h as u32 {
         win.apply_resize(device_w, device_h as u32).expect("scaled launcher");
     }
@@ -169,7 +169,7 @@ fn main() {
             let time_ms = delivered.time_ns / 1_000_000;
             // The list where this query's results are, for the pointer to land on.
             let layout = Layout::new(ttf_font.as_ref(), font_size, ui_scale, w as i32, h as i32)
-                .panel(state.list.items().len());
+                .panel(state.list.items().len(), errors.len());
             state.place(&layout);
             let scale = ui_scale as i32;
             match delivered.event.clone().shortcuts_as_close() {
@@ -242,7 +242,7 @@ fn main() {
         state.cursor_blink = (elapsed_ms / 16) as u32;
 
         let layout = Layout::new(ttf_font.as_ref(), font_size, ui_scale, w as i32, h as i32)
-            .panel(state.list.items().len());
+            .panel(state.list.items().len(), errors.len());
         state.place(&layout);
         // Draw the whole frame into the acquired buffer, then publish it.
         match win.surface() {

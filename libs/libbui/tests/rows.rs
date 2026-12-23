@@ -3,6 +3,7 @@ use libbui::tree::{Role, Tree};
 use libbui::widget::list::{List, ListEvent, ListItem};
 use libbui::widget::Widget;
 use libbui::{InputState, Key, KeyInput, Rect, Theme};
+use libgfx::ttf_font::{CachedFont, Font};
 
 #[allow(dead_code)]
 #[path = "."]
@@ -46,7 +47,7 @@ fn launcher() -> State {
     let (entries, errors) = catalog::parse(shipped);
     assert!(errors.is_empty() && entries.len() > 12, "the shipped catalog is longer than the panel");
     let mut state = State::new(&entries);
-    state.place(&Layout::new(None, 14.0, 1, 532, 0).panel(entries.len()));
+    state.place(&Layout::opening(None, 14.0, 1, 532, 800, 0));
     state
 }
 
@@ -80,5 +81,55 @@ fn the_last_program_is_reachable_by_arrows_and_by_wheel() {
     for (ms, second) in [(2000, ListEvent::None), (2200, ListEvent::Activated(last))] {
         assert_eq!(list.update(&at(on, 1, 0, ms)), ListEvent::None);
         assert_eq!(list.update(&at(on, 0, 1, ms + 50)), second);
+    }
+}
+
+#[test]
+fn the_launcher_fits_the_display_at_the_largest_font() {
+    let sans = Font::parse(include_bytes!("../../../fonts/DejaVuSans.ttf")).unwrap();
+    let font = CachedFont::with_default_cache(sans);
+    // The font's size, the display's height and scale, and how many catalog lines are bad.
+    for (size, screen_h, scale, errors, rows) in
+        [(14.0, 800, 1, 0, 12), (28.0, 1600, 2, 0, 6), (28.0, 1600, 2, 1, 5), (28.0, 800, 1, 0, 6)] {
+        let full = Layout::opening(Some(&font), size, scale, 532 * scale as i32, screen_h, errors);
+        // The window is as tall as the panel; bwm puts it a fifth of the way down the display,
+        // or higher to fit, and its bottom bar takes the clicks on the last 42 units.
+        let top = (screen_h / 5).min(screen_h - full.h).max(0);
+        let bar = screen_h - 42 * scale as i32;
+        for wheel in [false, true] {
+            let mut state = launcher();
+            let last = state.list.items().len() - 1;
+            let layout = Layout::new(Some(&font), size, scale, 532 * scale as i32, full.h).panel(last + 1, errors);
+            assert_eq!(layout.h, full.h, "the open window's panel is the one it was sized for");
+            state.place(&layout);
+            for _ in 0..last {
+                if wheel { state.list.scroll(-1) } else { state.list.key(&KeyInput::new(Key::Down)); }
+            }
+            let r = state.list.rect_of(last);
+            assert!(inside(r, state.list.rect()));
+            let bottom = top + r.bottom() * scale as i32;
+            assert!(top + r.y * scale as i32 >= 0 && bottom <= bar, "size {size}: the last program ends at {bottom}, the bar starts at {bar}");
+            assert!(top + full.h <= bar, "size {size}: the foot is under the bar");
+            assert_eq!(state.list.rect().h / r.h, rows, "size {size}, {errors} errors");
+        }
+    }
+}
+
+#[test]
+fn a_first_click_that_was_canceled_is_not_half_of_a_double_click() {
+    let items = (0..5).map(|i| ListItem::new(&format!("row-{i}"), "Row")).collect();
+    let mut list = List::new(Rect::new(0, 0, 200, 300), 24, items);
+    let r = list.rect_of(1);
+    let at = |y: i32, now: u32, before: u32, ms: u64| InputState::from_raw(r.x + 40, y, now, before, ms);
+    let (on, off) = (r.y + r.h / 2, r.y + 2 * r.h);
+    // The first press is released on another row, or taken away with no release at all.
+    for (ms, (y, before)) in [(1000, (off, 1)), (5000, (on, 0))] {
+        list.update(&at(on, 1, 0, ms));
+        assert_eq!(list.update(&at(y, 0, before, ms + 50)), ListEvent::None);
+        list.update(&at(on, 1, 0, ms + 150));
+        assert_eq!(list.update(&at(on, 0, 1, ms + 200)), ListEvent::None, "one whole click opened the row");
+        // That click was whole, so the next one makes two.
+        list.update(&at(on, 1, 0, ms + 300));
+        assert_eq!(list.update(&at(on, 0, 1, ms + 350)), ListEvent::Activated(1));
     }
 }

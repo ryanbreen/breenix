@@ -369,6 +369,14 @@ impl<K: PartialEq> Clicks<K> {
         double
     }
 
+    /// The button came up with item `on` under it, if there was one. A press counts as a click
+    /// when it ends on the item it began on.
+    pub fn release(&mut self, on: Option<&K>) {
+        if self.last.as_ref().map(|last| &last.0) != on {
+            self.last = None;
+        }
+    }
+
     /// Forget the last click, as when the rows change under it.
     pub fn clear(&mut self) {
         self.last = None;

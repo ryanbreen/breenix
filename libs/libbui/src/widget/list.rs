@@ -87,6 +87,8 @@ pub struct List {
     hover: Hover,
     pointer: Option<(i32, i32)>,
     clicks: Clicks<usize>,
+    /// Whether a press on a row is still held.
+    held: bool,
     /// The row a double-click's second press landed on, which its release there activates.
     armed: Option<usize>,
     typing: Typing,
@@ -100,7 +102,7 @@ impl List {
         let mut list = Self {
             rect, items, row_height, rows: Rows::new(rect, row_height), theme: *Theme::active(),
             bare: None, empty: String::new(), selected: None, hover: Hover::Nothing, pointer: None,
-            clicks: Clicks::default(), armed: None, typing: Typing::default(), now_ms: 0,
+            clicks: Clicks::default(), held: false, armed: None, typing: Typing::default(), now_ms: 0,
             enabled: true, focused: false, redraw: false,
         };
         list.rows.set_count(list.items.len());
@@ -241,9 +243,13 @@ impl List {
             self.hover = hover;
             self.redraw |= !Self::square(&self.theme);
         }
-        if input.mouse_released {
+        if self.held && !input.mouse_down {
+            // Up without a release means the compositor took the button, so that is no click.
+            let on = if input.mouse_released { self.row_at(x, y) } else { None };
+            self.held = false;
+            self.clicks.release(on.as_ref());
             return match self.armed.take() {
-                Some(row) if self.row_at(x, y) == Some(row) => ListEvent::Activated(row),
+                Some(row) if on == Some(row) => ListEvent::Activated(row),
                 _ => ListEvent::None,
             };
         }
@@ -254,6 +260,7 @@ impl List {
             return ListEvent::None;
         }
         let Some(row) = self.row_at(x, y).filter(|&row| self.selectable(row)) else { return ListEvent::None };
+        self.held = true;
         if self.clicks.press(row, input) { self.armed = Some(row); }
         // Scrolling a partly shown row into view now would put another under a second click.
         if self.selected == Some(row) { return ListEvent::None; }

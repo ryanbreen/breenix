@@ -117,7 +117,9 @@ fn main() {{
     let font_size=14.; let errors: &[()]=&[];
     for ui_scale in [1,2] {{
         libbreenix::SCALE.store(ui_scale,std::sync::atomic::Ordering::Relaxed);
+        let screen_h=800*ui_scale as i32;
         {sizes}
+        let _=panel_max_h;
         let mut fb=Surface::new(device_w as usize,device_h as usize,libgfx::surface::Format::BGRX).unwrap();
         background(&mut fb,device_w as usize,device_h as usize);
         let mapped=fb.error().map(|e|libbreenix::errno::Errno::from_raw(-e));
