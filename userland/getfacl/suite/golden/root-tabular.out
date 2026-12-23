@@ -1,0 +1,5 @@
+# file: .
+USER   0         rwx     
+GROUP  0         r-x     
+other            r-x     
+

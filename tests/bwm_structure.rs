@@ -77,6 +77,9 @@ fn bwm_reads_the_grabbed_core_descriptor_instead_of_terminal_bytes() {
         for legacy in ["InputParser", "InputState", "stdin", "tcgetattr", "cfmakeraw",
                        "tcsetattr", "mouse_pos()", "mouse_state_with_scroll()", "key_state()",
                        "GET_MOUSE_POS", "target_arch"] {
+            // The toolkit's dialog takes its pointer as an `InputState`, made there from the
+            // events of bwm's own window and not from the device.
+            if legacy == "InputState" && file.ends_with("bwm/question.rs") { continue; }
             assert!(!source.contains(legacy), "{legacy} in {}", file.display());
         }
         let compact: String = source.chars().filter(|c| !c.is_whitespace()).collect();

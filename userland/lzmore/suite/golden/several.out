@@ -1,0 +1,12 @@
+------> a.lzma <------
+alpha
+bravo
+charlie
+------> plain <------
+plain bravo
+alpha.
+------> b.lzma <------
+alpha
+Bravo
+charlie
+delta

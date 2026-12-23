@@ -1,0 +1,2 @@
+{prog}: option '--addr' is ambiguous; possibilities: '--addr-no-randomize' '--addr-compat-layout'
+Try '{prog} --help' for more information.

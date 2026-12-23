@@ -1,0 +1,19 @@
+{
+  "entries": [
+    {
+      "kind": "file",
+      "path": "a.gz",
+      "hex": "1f8b08000000000000ff4bcc29c848e44a2a4a2ccbe74ace482ccac94ce50200c8dcdfad14000000"
+    },
+    {
+      "kind": "file",
+      "path": "a.lzma",
+      "hex": "5d00008000ffffffffffffffff00309b0a67248e5c2696fbb251e2b0dc0cec3355267e7a972effff99390000"
+    },
+    {
+      "kind": "file",
+      "path": "a.bz2",
+      "hex": "425a68393141592653590616b72a000002418000103a64d1002000220034d040d03425c5cb174074d0e8e84f1772453850900616b72a"
+    }
+  ]
+}

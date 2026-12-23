@@ -1,0 +1,130 @@
+{
+  "format": 1,
+  "program": "bzegrep",
+  "binary": "bzegrep",
+  "provenance": "bcapture --linux, using the bzip2 package's commands.",
+  "cases": [
+    {
+      "id": "match",
+      "argv": [
+        "bravo",
+        "a.bz2"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "several",
+      "argv": [
+        "-n",
+        "a",
+        "a.bz2",
+        "b.bz2",
+        "plain"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "ignore-case",
+      "argv": [
+        "-i",
+        "BRAVO",
+        "a.bz2",
+        "b.bz2"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "count",
+      "argv": [
+        "-c",
+        "a",
+        "a.bz2",
+        "b.bz2"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "fixed",
+      "argv": [
+        "-F",
+        "a.",
+        "a.bz2",
+        "plain"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "quiet",
+      "argv": [
+        "-q",
+        "bravo",
+        "a.bz2"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "list",
+      "argv": [
+        "-l",
+        "bravo",
+        "a.bz2",
+        "b.bz2",
+        "plain"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "none",
+      "argv": [
+        "zulu",
+        "a.bz2"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "stdin",
+      "argv": [
+        "bravo"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "alternation",
+      "argv": [
+        "-n",
+        "^(bravo|delta)$",
+        "a.bz2",
+        "b.bz2"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "missing",
+      "argv": [
+        "alpha",
+        "no.bz2"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "invert",
+      "argv": [
+        "-v",
+        "a.$",
+        "a.bz2"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    }
+  ]
+}

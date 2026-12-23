@@ -30,7 +30,8 @@ window shows, and `Handled::NoChange` when it did not. After the call:
 - on `ResizeRequested`, call `win.apply_resize(w, h)` and lay out again at the new size;
 - on `FontChanged`, lay out again: the user chose another font or size, and the widths you
   measured are out of date;
-- on `CloseRequested`, exit.
+- on `CloseRequested`, exit, or ask first when work is unsaved. Either way, keep handling events: when a
+  request stays unanswered for 5 seconds, the next close offers to force the app to quit.
 
 Draw only after an event changed something, not on a timer.
 

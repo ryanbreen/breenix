@@ -1,0 +1,7 @@
+RANGE                                  SIZE   STATE REMOVABLE BLOCK  ZONES NODE
+0x0000000000000000-0x0000000017ffffff  384M offline             0-2 Normal 
+0x0000000048000000-0x0000000067ffffff  512M  online       yes  9-12 Normal 
+
+Memory block size:                128M
+Total online memory:              512M
+Total offline memory:             384M

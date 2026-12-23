@@ -184,7 +184,11 @@ fn scaled_drawing_publication_and_tool_centres() {
             assert_eq!(*b,expected,"drawn rectangle must follow UI scale");
         }
         for (a,b) in one.labels.iter().zip(&two.labels) {
-            assert_eq!((&b.0,b.1,b.2,b.3,b.4),(&a.0,a.1*2,a.2*2,a.3*2.0,Clip::new(a.4.x*2,a.4.y*2,a.4.w*2,a.4.h*2)),"text and clip must scale");
+            // A baseline is rounded down to a device pixel, so at scale two it may keep the half
+            // pixel that scale one drops: one device pixel lower, and no more.
+            let kept=b.2-a.2*2;
+            assert!((0..=1).contains(&kept),"{} is {kept} device pixels off",a.0);
+            assert_eq!((&b.0,b.1,b.3,b.4),(&a.0,a.1*2,a.3*2.0,Clip::new(a.4.x*2,a.4.y*2,a.4.w*2,a.4.h*2)),"text and clip must scale");
         }
         for n in &t2.children {
             let original=t1.children.iter().find(|a|a.key==n.key).unwrap();

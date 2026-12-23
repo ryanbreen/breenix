@@ -1,0 +1,14 @@
+show	macos-unsupported	host lacks the facility
+show	freebsd-unsupported	host lacks the facility
+show-then-list	macos-unsupported	host lacks the facility
+show-then-list	freebsd-unsupported	host lacks the facility
+arm	macos-unsupported	host lacks the facility
+arm	freebsd-unsupported	host lacks the facility
+verbose-all	macos-unsupported	host lacks the facility
+verbose-all	freebsd-unsupported	host lacks the facility
+verbose-after-flag	macos-unsupported	host lacks the facility
+verbose-after-flag	freebsd-unsupported	host lacks the facility
+verbose-no-flag	macos-unsupported	host lacks the facility
+verbose-no-flag	freebsd-unsupported	host lacks the facility
+program-arguments	macos-unsupported	host lacks the facility
+program-arguments	freebsd-unsupported	host lacks the facility

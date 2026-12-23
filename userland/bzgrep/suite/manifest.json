@@ -1,0 +1,392 @@
+{
+  "format": 1,
+  "program": "bzgrep",
+  "binary": "bzgrep",
+  "provenance": "bcapture --linux, using the bzip2 package's commands.",
+  "cases": [
+    {
+      "id": "match",
+      "argv": [
+        "bravo",
+        "a.bz2"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "several",
+      "argv": [
+        "-n",
+        "a",
+        "a.bz2",
+        "b.bz2",
+        "plain"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "ignore-case",
+      "argv": [
+        "-i",
+        "BRAVO",
+        "a.bz2",
+        "b.bz2"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "count",
+      "argv": [
+        "-c",
+        "a",
+        "a.bz2",
+        "b.bz2"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "fixed",
+      "argv": [
+        "-F",
+        "a.",
+        "a.bz2",
+        "plain"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "quiet",
+      "argv": [
+        "-q",
+        "bravo",
+        "a.bz2"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "list",
+      "argv": [
+        "-l",
+        "bravo",
+        "a.bz2",
+        "b.bz2",
+        "plain"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "none",
+      "argv": [
+        "zulu",
+        "a.bz2"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "stdin",
+      "argv": [
+        "bravo"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "no-name",
+      "argv": [
+        "-h",
+        "bravo",
+        "a.bz2",
+        "b.bz2",
+        "plain"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "with-name",
+      "argv": [
+        "-H",
+        "bravo",
+        "a.bz2"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "with-name-stdin",
+      "argv": [
+        "-Hn",
+        "bravo"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "invert",
+      "argv": [
+        "-vn",
+        "bravo",
+        "a.bz2",
+        "plain"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "word",
+      "argv": [
+        "-w",
+        "alpha",
+        "a.bz2",
+        "plain"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "line",
+      "argv": [
+        "-x",
+        "alpha",
+        "a.bz2",
+        "plain"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "only",
+      "argv": [
+        "-ob",
+        "a[lr]",
+        "a.bz2"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "max-count",
+      "argv": [
+        "-m1",
+        "a",
+        "a.bz2",
+        "b.bz2"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "extended",
+      "argv": [
+        "-E",
+        "br|ch",
+        "a.bz2"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "basic",
+      "argv": [
+        "-G",
+        "br\\|ch",
+        "a.bz2"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "long-options",
+      "argv": [
+        "--ignore-case",
+        "--line-number",
+        "--count",
+        "BRAVO",
+        "a.bz2",
+        "b.bz2"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "around",
+      "argv": [
+        "-C1",
+        "bravo",
+        "a.bz2"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "before",
+      "argv": [
+        "-B1",
+        "bravo",
+        "a.bz2"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "after",
+      "argv": [
+        "-A1",
+        "bravo",
+        "a.bz2"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "end-options",
+      "argv": [
+        "-n",
+        "--",
+        "-dash",
+        "d"
+      ],
+      "source": "gnu",
+      "fixture": "dash"
+    },
+    {
+      "id": "missing",
+      "argv": [
+        "alpha",
+        "no.bz2"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "missing-among",
+      "argv": [
+        "alpha",
+        "a.bz2",
+        "no.bz2",
+        "plain"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "recursive",
+      "argv": [
+        "-r",
+        "alpha",
+        "a.bz2"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "directories",
+      "argv": [
+        "-d",
+        "skip",
+        "alpha",
+        "a.bz2"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "bad-pattern",
+      "argv": [
+        "-E",
+        "a(",
+        "a.bz2"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "without-match",
+      "argv": [
+        "-L",
+        "bravo",
+        "a.bz2",
+        "b.bz2",
+        "plain"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "without-match-none",
+      "argv": [
+        "-L",
+        "zulu",
+        "a.bz2"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "list-none",
+      "argv": [
+        "-l",
+        "zulu",
+        "a.bz2"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "space-name",
+      "argv": [
+        "-H",
+        "bravo",
+        "sp ace.bz2",
+        "x;echo pwned"
+      ],
+      "source": "gnu",
+      "fixture": "names"
+    },
+    {
+      "id": "empty",
+      "argv": [
+        "a",
+        "empty",
+        "nil.bz2"
+      ],
+      "source": "gnu",
+      "fixture": "empty"
+    },
+    {
+      "id": "color",
+      "argv": [
+        "--color=always",
+        "bravo",
+        "a.bz2"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "null-data",
+      "argv": [
+        "-z",
+        "alpha",
+        "z"
+      ],
+      "source": "gnu",
+      "fixture": "zeros"
+    },
+    {
+      "id": "without-match-missing",
+      "argv": [
+        "-L",
+        "alpha",
+        "missing.bz2"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    }
+  ]
+}

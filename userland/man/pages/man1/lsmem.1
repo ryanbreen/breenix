@@ -1,0 +1,129 @@
+.TH LSMEM 1 "December 2026" Wonderland "User Commands"
+.SH NAME
+lsmem \- list the ranges of memory blocks and whether each is online
+.SH SYNOPSIS
+.B lsmem
+.RI [ options ]
+.SH DESCRIPTION
+lsmem reads the memory blocks the kernel lists under
+.IR /sys/devices/system/memory :
+the block size from
+.IR block_size_bytes ,
+and from each
+.I memoryN
+directory its
+.IR state ,
+.IR removable ,
+.IR valid_zones ,
+and the
+.I nodeN
+link that names its NUMA node. It prints a table of address ranges, merging
+neighboring blocks whose shown attributes agree, and then a summary of the
+block size and the memory online and offline.
+.PP
+A state of online or offline shows as itself, going-offline as on->off, and
+anything else as ?; all but online count as offline in the summary. The
+removable column is shown only for online blocks. Each zone word shows in
+its usual spelling (DMA, DMA32, Normal, Highmem, Movable, Device, or None),
+and a word that names no zone shows as Unknown.
+.PP
+Sizes are in units of 1024 with one decimal place, as in 1.5K or 128M,
+unless \-b is given.
+.SH OPTIONS
+.TP
+.BR \-a ", " \-\-all
+List each block on its own rather than merging ranges. Not with \-S.
+.TP
+.BR \-b ", " \-\-bytes
+Print sizes in bytes.
+.TP
+.BR \-J ", " \-\-json
+Print the table as JSON. Not with \-P, \-r, or \-\-summary=only.
+.TP
+.BR \-n ", " \-\-noheadings
+Leave out the header line.
+.TP
+.BR \-o ", " \-\-output " \fIlist\fR"
+Print the columns in the comma-separated
+.IR list ;
+a list that starts with + adds them to the default columns.
+.TP
+.B \-\-output\-all
+Print every column.
+.TP
+.BR \-P ", " \-\-pairs
+Print each row as
+.IR NAME = \(dqvalue\(dq
+pairs.
+.TP
+.BR \-r ", " \-\-raw
+Print each row with its cells separated by single spaces.
+.TP
+.BR \-S ", " \-\-split " \fIlist\fR"
+Merge neighboring blocks only while the columns in
+.I list
+agree, or all of them with
+.BR none .
+The columns that count are STATE, REMOVABLE, NODE, and ZONES; by default,
+those of them that are printed.
+.TP
+.BR \-s ", " \-\-sysroot " \fIdir\fR"
+Read
+.I dir/sys
+rather than
+.IR /sys .
+.TP
+.BR \-\-summary [ =\fIwhen\fR ]
+Print the summary
+.BR never ,
+.B always
+(the default when the option is not given), or
+.B only
+without the table (the meaning with no
+.IR when ).
+The summary follows only the table form.
+.TP
+.BR \-h ", " \-\-help
+Show the help and exit.
+.TP
+.BR \-V ", " \-\-version
+Show the version and exit.
+.SH COLUMNS
+.TP
+.B RANGE
+The first and last addresses of the range.
+.TP
+.B SIZE
+The size of the range.
+.TP
+.B STATE
+The state of the range's blocks.
+.TP
+.B REMOVABLE
+Whether the kernel may take the memory offline.
+.TP
+.B BLOCK
+The block number, or the first and last numbers of the range.
+.TP
+.B NODE
+The NUMA node.
+.TP
+.B ZONES
+The zones the memory may join, separated by /.
+.PP
+The default columns are RANGE, SIZE, STATE, REMOVABLE, and BLOCK.
+.SH EXIT STATUS
+0 on success, and 1 when an argument is refused or the blocks cannot be
+read.
+.SH NOTES
+A host without the directory reports that it cannot open it, and one whose
+directory lacks the block size reports that it does not support memory
+blocks. Breenix lists its memory blocks there (Breenix PR #4412).
+.SH EXAMPLE
+.EX
+lsmem
+lsmem \-a \-o BLOCK,STATE,ZONES
+lsmem \-\-summary=only \-b
+.EE
+.SH SEE ALSO
+free(1), chmem(8)
