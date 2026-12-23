@@ -99,7 +99,7 @@ fn reader_probe_reaches_content_instead_of_resize_chrome() {
     let methods = [
         "content_x", "content_y", "content_width", "content_height",
         "total_height", "frame", "hit_content", "input", "hit_resize_edge", "control_at",
-        "control_rect", "close_btn_rect", "minimize_btn_rect", "hit_close_button", "hit_minimize_button",
+        "controls", "control_rect",
     ].into_iter().map(|name| {
         let mut method = methods.iter().find_map(|item| match item {
             syn::ImplItem::Fn(method) if method.sig.ident == name => Some(method.clone()),
@@ -113,12 +113,6 @@ fn reader_probe_reaches_content_instead_of_resize_chrome() {
         .filter_map(|item| match item {
             syn::Item::Enum(mut item) if item.ident == "Control" => {
                 item.vis = syn::Visibility::Inherited;
-                Some(item.into_token_stream().to_string())
-            }
-            syn::Item::Impl(mut item) if matches!(item.self_ty.as_ref(), syn::Type::Path(ty) if ty.path.is_ident("Control")) => {
-                for member in &mut item.items {
-                    if let syn::ImplItem::Const(constant) = member { constant.vis = syn::Visibility::Inherited; }
-                }
                 Some(item.into_token_stream().to_string())
             }
             _ => None,
@@ -142,10 +136,10 @@ mod look;
 #[derive(Debug, PartialEq)]
 enum ResizeEdge {{ TopLeft, TopRight, BottomLeft, BottomRight, Left, Right, Top, Bottom }}
 {control}
-struct Window {{ x: i32, y: i32, width: usize, height: usize, chromeless: bool }}
+struct Window {{ x: i32, y: i32, width: usize, height: usize, chromeless: bool, fixed: bool }}
 impl Window {{ {methods} }}
 fn main() {{
-    let win = Window {{ x: {}, y: {}, width: {}, height: {}, chromeless: false }};
+    let win = Window {{ x: {}, y: {}, width: {}, height: {}, chromeless: false, fixed: false }};
     assert!(win.hit_content(74, 166));
     assert_eq!(win.hit_resize_edge(74, 166), None, "resize grab must leave client pixels alone");
     assert_eq!(win.hit_resize_edge(63, 166), Some(ResizeEdge::Left), "chrome still resizes");

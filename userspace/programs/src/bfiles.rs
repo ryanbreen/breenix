@@ -168,7 +168,7 @@ fn run_browser(start: Option<PathBuf>) -> Result<(), String> {
                     }
                 }
                 ui::Effect::Title(t) => {
-                    let _ = libbreenix::window::set_title(win.id(), t.as_bytes());
+                    let _ = win.set_title(&t);
                 }
                 ui::Effect::Quit => return Ok(()),
             }

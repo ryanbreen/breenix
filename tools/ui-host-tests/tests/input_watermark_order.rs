@@ -114,6 +114,10 @@ mod window {
         Ok(abi::MapTree::default())
     }
 
+    pub fn set_title(_: u64, _: &[u8]) -> Result<u64, Error> {
+        panic!("no title change in this test");
+    }
+
     pub fn resize(_: u64, _: u32, _: u32) -> Result<abi::Resize, Error> {
         panic!("no window resize in this test");
     }

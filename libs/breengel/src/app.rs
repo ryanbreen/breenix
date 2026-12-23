@@ -36,7 +36,6 @@
 use core::fmt;
 use std::time::{Duration, Instant};
 
-use libbreenix::window::abi::limits::MAX_TITLE;
 use libbreenix::{errno::Errno, error::Error, input::abi::{derived_source, source_order}};
 use libbui::focus::FocusChain;
 use libbui::input::PointerCapture;
@@ -458,9 +457,7 @@ impl<'a, A: App> Runner<'a, A> {
             win.set_animating(animating);
         }
         if let Some(title) = self.ui.title.take() {
-            // The kernel keeps so many bytes; cut a longer title between characters.
-            let end = (0..=title.len().min(MAX_TITLE)).rev().find(|&i| title.is_char_boundary(i)).unwrap_or(0);
-            if let Err(e) = libbreenix::window::set_title(win.id(), &title.as_bytes()[..end]) {
+            if let Err(e) = win.set_title(&title) {
                 eprintln!("{}: title: {e}", program());
             }
         }

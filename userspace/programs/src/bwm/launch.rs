@@ -13,7 +13,7 @@ fn show_error(path: &[u8], kind: children::LaunchError) {
     ERROR.with(|slot| {
         let mut slot = slot.borrow_mut();
         let result = (|| -> Result<(), libbreenix::error::Error> {
-            if let Some(error) = slot.as_mut() { window::set_title(error.id(), title.as_bytes())?; }
+            if let Some(error) = slot.as_mut() { error.set_title(title)?; }
             else { *slot = Some(breengel::Window::new_without_fonts(title.as_bytes(), look().error.size[0], look().error.size[1])?); }
             let error = slot.as_mut().unwrap();
             error.acquire(0)?;
