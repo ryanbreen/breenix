@@ -1,0 +1,68 @@
+.TH GETINO 1 "December 2026" Breenix "User Commands"
+.SH NAME
+getino \- print the inode number of a process's pidfd or namespace
+.SH SYNOPSIS
+.B getino
+[options] PID[:INODE]...
+.SH DESCRIPTION
+Print one inode number for each process: that of its pidfd, or that of one of
+its namespaces. The inode number of a pidfd is never used again while the
+system runs, so together with the PID it names one process for good, where the
+PID alone can come to name another.
+.PP
+With PID:INODE, getino first checks that the pidfd of the process has that
+inode number, and fails with "No such process" if it does not. A process that
+ends while getino reads its namespace fails in the same way.
+.SH OPTIONS
+.TP
+\fB\-\-pidfs\fR
+The pidfd. This is the default.
+.TP
+\fB\-\-cgroupns\fR
+The cgroup namespace.
+.TP
+\fB\-\-ipcns\fR
+The IPC namespace.
+.TP
+\fB\-\-mntns\fR
+The mount namespace.
+.TP
+\fB\-\-netns\fR
+The network namespace.
+.TP
+\fB\-\-pidns\fR
+The PID namespace.
+.TP
+\fB\-\-timens\fR
+The time namespace.
+.TP
+\fB\-\-userns\fR
+The user namespace.
+.TP
+\fB\-\-utsns\fR
+The UTS namespace.
+.TP
+\fB\-p\fR, \fB\-\-print\-pid\fR
+Print the PID and a colon before each inode number, in the form that getino takes back as an operand.
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Show a summary of the options and exit.
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Show the version and exit.
+.SH NOTES
+One option at most can choose what to print, though it can be repeated.
+The inode number of a pidfd, and so also PID:INODE, needs a kernel with pidfs
+(Linux 6.9). Reading a namespace needs permission to trace the process
+(ptrace(2)). A
+kernel without pidfds or namespaces makes getino fail with the reason that the
+kernel gives.
+.SH EXIT STATUS
+0 when every process was found, and 1 after the first error.
+.SH EXAMPLE
+.EX
+getino \-p $$
+getino \-\-utsns 1
+.EE
+.SH SEE ALSO
+lsns(8), nsenter(1), pidfd_open(2), namespaces(7)

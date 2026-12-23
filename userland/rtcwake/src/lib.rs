@@ -3,14 +3,14 @@
 //!
 //! The alarm goes through rtc(4)'s RTC_WKALM_SET and RTC_WKALM_RD requests,
 //! the clock's time through RTC_RD_TIME, and sleep through sysfs's
-//! /sys/power/state, which lists the states the kernel offers. Before
-//! touching the alarm for a sleep, `show`, or `disable` mode, rtcwake checks
-//! that the clock may wake the system, in
+//! /sys/power/state, which lists the states the kernel offers. Before a
+//! sleep or `off`, rtcwake checks that the clock may wake the system, in
 //! /sys/class/rtc/NAME/device/power/wakeup. Where a kernel lacks any of
 //! these, rtcwake reports the error the call returned.
 //!
 //! The order of the checks, the messages, and the arithmetic follow the
-//! reference as observed with a stand-in clock (see the suite's README).
+//! reference as observed with a stand-in clock, less its wakeup check in
+//! `show` and `disable` (see the suite's README).
 #![forbid(unsafe_code)]
 use bu_opt::{Arg::*, Spec};
 use bu_sys::klog::{RtcAlarm, RtcTime};
@@ -513,7 +513,9 @@ fn wake(o: &Options, zone: &Zone, now: i64, system: &mut dyn System, out: &mut d
     if let Err(e) = system.open() {
         return fail(err, format_args!("{shown}: unable to find device: {}", error_text(&e)));
     }
-    if !matches!(mode, "no" | "on") {
+    // Only a mode that leaves the system asleep or off needs the clock to wake
+    // it. sysfs-devices-power: a device that cannot has no wakeup file.
+    if !matches!(mode, "no" | "on" | "show" | "disable") {
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let wakeup = format!("/sys/class/rtc/{name}/device/power/wakeup");
         let enabled = match system.read(Path::new(&wakeup)) {

@@ -122,20 +122,9 @@ fn parse(arg: &OsStr, list: bool) -> Result<u64, OsString> {
         }
         return Ok(mask);
     }
-    let mut mask = 0;
-    for range in s.split(',') {
-        let (span, step) = range.split_once(':').unwrap_or((range, "1"));
-        let (lo, hi) = span.split_once('-').unwrap_or((span, span));
-        let n = |v: &str| v.parse::<usize>().map_err(|_| err());
-        let (lo, hi, step) = (n(lo)?, n(hi)?, n(step)?);
-        if lo > hi || hi >= 64 || step == 0 {
-            return Err(err());
-        }
-        for cpu in (lo..=hi).step_by(step) {
-            mask |= 1u64 << cpu
-        }
-    }
-    Ok(mask)
+    // A CPU past the native word is left out of the set, as the kernel leaves
+    // out one the machine lacks; a set left empty fails in set().
+    bu_sched::cpu_list(arg, false).map(|cpus| cpus.mask).ok_or_else(err)
 }
 fn report(
     out: &mut bu_diag::Reports,

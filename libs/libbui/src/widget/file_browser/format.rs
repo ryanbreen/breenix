@@ -30,13 +30,13 @@ pub fn size(bytes: u64) -> Vec<u8> {
     }
 }
 
-/// The date and time a file was changed, `secs` after the epoch, in local time
-/// (`offset` seconds east of UTC) as of `now`: `Today at 3:42 PM`, `Yesterday at 9:05 AM`,
+/// The date and time a file was changed, `secs` after the epoch, in local time (`offset` gives
+/// the seconds east of UTC at a time) as of `now`: `Today at 3:42 PM`, `Yesterday at 9:05 AM`,
 /// or `Dec 12, 2026 at 3:42 PM`.
-pub fn modified(secs: i64, now: i64, offset: i64) -> Vec<u8> {
-    let local = secs + offset;
+pub fn modified(secs: i64, now: i64, offset: fn(i64) -> i64) -> Vec<u8> {
+    let local = secs + offset(secs);
     let (day, second) = (local.div_euclid(86_400), local.rem_euclid(86_400));
-    let today = (now + offset).div_euclid(86_400);
+    let today = (now + offset(now)).div_euclid(86_400);
     let hour = second / 3600;
     let minute = second % 3600 / 60;
     let (h12, half) = match hour {
@@ -86,8 +86,15 @@ mod tests {
         assert_eq!(super::size(5_600_000), b"5.6 MB");
         // 2026-12-22 15:42 UTC, and the day before.
         let now = 1_797_954_120;
-        assert_eq!(super::modified(now, now, 0), b"Today at 3:42 PM");
-        assert_eq!(super::modified(now - 86_400, now, 0), b"Yesterday at 3:42 PM");
-        assert_eq!(super::modified(0, now, 0), b"Jan 1, 1970 at 12:00 AM");
+        assert_eq!(super::modified(now, now, |_| 0), b"Today at 3:42 PM");
+        assert_eq!(super::modified(now - 86_400, now, |_| 0), b"Yesterday at 3:42 PM");
+        assert_eq!(super::modified(0, now, |_| 0), b"Jan 1, 1970 at 12:00 AM");
+        // Five hours behind UTC, and four before November 2026: 10:42 AM on the same day.
+        let eastern = |secs| if secs < 1_793_512_800 { -4 * 3600 } else { -5 * 3600 };
+        let midnight = now - (10 * 3600 + 42 * 60);
+        assert_eq!(super::modified(midnight, now, eastern), b"Today at 12:00 AM");
+        assert_eq!(super::modified(midnight - 60, now, eastern), b"Yesterday at 11:59 PM");
+        // 2026-07-15 16:00 UTC is noon there in summer time, whatever the season now.
+        assert_eq!(super::modified(1_784_131_200, now, eastern), b"Jul 15, 2026 at 12:00 PM");
     }
 }

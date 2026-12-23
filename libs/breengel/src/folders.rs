@@ -13,9 +13,10 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 use std::sync::mpsc::{channel, Receiver, Sender};
 
-use libbui::widget::file_browser::{Answer, Entry, FolderSource, Place, PlaceIcon};
+use libbui::widget::file_browser::{Answer, Clock, Entry, FolderSource, Place, PlaceIcon};
 use libbui::widget::file_picker::PickerSource;
 
+use crate::local_time;
 
 /// One folder made, or why it could not be.
 type Made = (Vec<u8>, Result<(), Vec<u8>>);
@@ -77,6 +78,10 @@ impl FolderSource for Reader {
         let answer = self.answers.try_recv().ok()?;
         self.out.remove(&answer.0);
         Some(answer)
+    }
+
+    fn clock(&self) -> Option<Clock> {
+        Some(Clock { now: local_time::now(), zone: local_time::zone(), offset: local_time::offset })
     }
 }
 

@@ -1,0 +1,6 @@
+get	linux-unsupported	host lacks the facility
+get-named	linux-unsupported	host lacks the facility
+new-task	linux-unsupported	host lacks the facility
+new-command	linux-unsupported	host lacks the facility
+copy-tasks	linux-unsupported	host lacks the facility
+copy-command	linux-unsupported	host lacks the facility

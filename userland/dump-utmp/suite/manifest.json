@@ -1,0 +1,24 @@
+{
+  "format": 1,
+  "program": "dump-utmp",
+  "binary": "dump-utmp",
+  "provenance": "dump-utmp(8) over login records in utmp(5)'s 400-byte form.",
+  "cases": [
+    {"id":"plain","argv":["plain"],"source":"gnu","fixture":"utmp"},
+    {"id":"fields","argv":["fields"],"source":"gnu","fixture":"utmp"},
+    {"id":"reverse","argv":["-r","plain"],"source":"gnu","fixture":"utmp"},
+    {"id":"number","argv":["-n","2","plain"],"source":"gnu","fixture":"utmp"},
+    {"id":"reverse-number","argv":["--num=3","--reverse","plain"],"source":"gnu","fixture":"utmp"},
+    {"id":"two-files","argv":["plain","crash"],"source":"gnu","fixture":"utmp"},
+    {"id":"number-across","argv":["-n","9","plain","crash"],"source":"gnu","fixture":"utmp"},
+    {"id":"raw","argv":["-R","plain"],"source":"gnu","fixture":"utmp"},
+    {"id":"raw-reverse","argv":["--raw","-r","-n","2","plain"],"source":"gnu","fixture":"utmp"},
+    {"id":"stdin","argv":["-"],"source":"gnu","fixture":"utmp"},
+    {"id":"stdin-cut","argv":["-R","-"],"source":"gnu","fixture":"utmp"},
+    {"id":"partial","argv":["partial"],"source":"gnu","fixture":"utmp"},
+    {"id":"empty","argv":["empty","plain"],"source":"gnu","fixture":"utmp"},
+    {"id":"missing","argv":["missing","plain"],"source":"gnu","fixture":"utmp"},
+    {"id":"number-zero","argv":["-n","0","plain"],"source":"gnu","fixture":"utmp"},
+    {"id":"number-bad","argv":["-n","abc","plain"],"source":"gnu","fixture":"utmp"}
+  ]
+}

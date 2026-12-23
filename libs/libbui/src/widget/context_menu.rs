@@ -56,6 +56,7 @@ use alloc::vec::Vec;
 use libgfx::surface::Surface as FrameBuf;
 
 use super::menu_panel::{MenuEvent, MenuItem, MenuPanel, NO_ACTION};
+use super::placement::{along, room};
 use crate::input::{InputState, Key, KeyInput};
 use crate::rect::Rect;
 use crate::theme::Theme;
@@ -101,6 +102,11 @@ impl ContextMenu {
     /// The highlighted item's index.
     pub fn highlighted(&self) -> Option<usize> {
         self.panel.hovered()
+    }
+
+    /// Highlight item `i`, as a menu that opens on its present choice does.
+    pub fn highlight(&mut self, i: usize) {
+        self.panel.set_hovered(Some(i), &self.theme);
     }
 
     /// Whether the last `update` or `key` changed what the menu draws.
@@ -226,19 +232,11 @@ impl ContextMenu {
 /// The panel's rectangle for a menu opened at `at` inside `within`, its shadow included. A
 /// menu taller than the room tightens its rows, then scrolls (`MenuPanel`).
 fn place(panel: &MenuPanel, at: (i32, i32), within: Rect, theme: &Theme) -> Rect {
-    // How far the shadow reaches past each side of a panel.
-    let reach = super::group::floating_reach(&Rect::new(0, 0, 0, 0), theme);
-    let (left, top) = (within.x - reach.x, within.y - reach.y);
-    let (right, bottom) = (within.right() - reach.right(), within.bottom() - reach.bottom());
-    let room = Rect::new(left, top, (right - left).max(0), (bottom - top).max(0));
+    let room = room(within, theme);
     let (w, _) = panel.size(theme);
     let h = panel.fit_height(room.h, theme).unwrap_or(room.h.max(MenuPanel::least_height(theme)));
     let w = w.min(room.w);
-    let axis = |at: i32, size: i32, lo: i32, hi: i32| {
-        let start = if at + size > hi && at - size >= lo { at - size } else { at };
-        start.min(hi - size).max(lo)
-    };
-    Rect::new(axis(at.0, w, room.x, room.right()), axis(at.1, h, room.y, room.bottom()), w, h)
+    Rect::new(along(at.0, at.0, w, room.x, room.right()), along(at.1, at.1, h, room.y, room.bottom()), w, h)
 }
 
 impl super::Widget for ContextMenu {

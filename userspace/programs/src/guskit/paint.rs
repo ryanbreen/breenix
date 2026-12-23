@@ -2,11 +2,12 @@
 //!
 //! The chrome's colours, radii, hairlines, and type sizes are read from the look: bwm's `Look`
 //! (`super::chrome`) for the chrome's tones, accent, border line, and type, and the toolkit's
-//! `Theme` for its tab strip's tones, radii, and label size. libbui has no icon, swatch, or
-//! popover widget yet, so Gus Kit draws those itself from the same values.
+//! `Theme` for its tab strip's tones, radii, and label size. The toolkit draws the tool and size
+//! buttons, the popover's panel, and the tooltip (`super::panel`); the colour well, the hue and
+//! saturation picker, and the swatches are Gus Kit's own, from the same values.
 use super::{
     chrome, draw_label, layout, libgfx, node, shapes, App, CachedFont, Canvas, Clip,
-    Color, MenuBar, Point, Radius, Rect, Surface, Theme, LABELS,
+    Color, MenuBar, Point, Radius, Rect, Surface, Theme,
 };
 
 impl App {
@@ -51,39 +52,11 @@ fn framed(fb: &mut Surface, r: Rect, radius: i32, line: i32, fill: Color, edge: 
     libgfx::smooth::rounded_rect(fb, r.x + line, r.y + line, r.w - 2 * line, r.h - 2 * line, (radius - line).max(0), fill);
 }
 
-/// A stroke `w` pixels wide from one point to another, as square stamps along its line.
-fn stroke(fb: &mut Surface, (x0, y0): (i32, i32), (x1, y1): (i32, i32), w: i32, c: Color) {
-    let steps = (x1 - x0).abs().max((y1 - y0).abs()).max(1);
-    for i in 0..=steps {
-        let (x, y) = (x0 + (x1 - x0) * i / steps, y0 + (y1 - y0) * i / steps);
-        shapes::fill_rect(fb, x - w / 2, y - w / 2, w, w, c);
-    }
-}
-
-/// A tool's icon, drawn on a sixteen-unit grid in its square.
-fn icon(fb: &mut Surface, tool: usize, r: Rect, ink: Color, back: Color) {
-    let u = (r.w / 16).max(1);
-    let p = |x: i32, y: i32| (r.x + x * u, r.y + y * u);
-    match tool {
-        // Pen: a slanted barrel and its point.
-        0 => { stroke(fb, p(5, 11), p(12, 4), 3 * u, ink); stroke(fb, p(2, 14), p(4, 12), u, ink); }
-        // Brush: a handle and a round head of bristles.
-        1 => { stroke(fb, p(8, 8), p(14, 2), u, ink); let (x, y) = p(2, 7); libgfx::smooth::disc(fb, x, y, 7 * u, ink); }
-        2 => stroke(fb, p(2, 14), p(14, 2), u, ink),
-        3 => { let (x, y) = p(2, 4); framed(fb, Rect::new(x, y, 12 * u, 9 * u), 0, u, back, ink); }
-        // Ellipse: a ring.
-        4 => { let (x, y) = p(2, 2); libgfx::smooth::disc(fb, x, y, 12 * u, ink); libgfx::smooth::disc(fb, x + u, y + u, 10 * u, back); }
-        // Fill: a full pail and the drop it pours.
-        5 => {
-            let (x, y) = p(2, 6); framed(fb, Rect::new(x, y, 9 * u, 8 * u), u, u, ink, ink);
-            stroke(fb, p(3, 6), p(6, 2), u, ink); stroke(fb, p(6, 2), p(10, 6), u, ink);
-            let (x, y) = p(12, 9); libgfx::smooth::disc(fb, x, y, 3 * u, ink);
-        }
-        // Eraser: a block with its rubber end.
-        _ => {
-            let (x, y) = p(1, 5); framed(fb, Rect::new(x, y, 14 * u, 7 * u), u, u, back, ink);
-            let (x, y) = p(2, 6); shapes::fill_rect(fb, x, y, 5 * u, 5 * u, ink);
-        }
+/// A round knob `d` pixels across in `color`, centred at `(x, y)`: a white ring, dark outside,
+/// that shows on any colour.
+fn knob(fb: &mut Surface, x: i32, y: i32, d: i32, unit: i32, color: [u8; 3]) {
+    for (inset, c) in [(0, [40, 40, 40]), (unit, [255; 3]), (3 * unit, color)] {
+        libgfx::smooth::disc(fb, x - d / 2 + inset, y - d / 2 + inset, d - 2 * inset, rgb(c));
     }
 }
 
@@ -97,10 +70,8 @@ pub(super) fn render(fb: &mut Surface, app: &mut App, menu: &MenuBar, font: &mut
     let small = theme.launcher.inner_radius * s;
     let (body, label) = (look.label_size, theme.strip.text_size);
     let side = rgb(look.focused.title_bottom);
-    let raised = rgb(look.focused.title_top);
     let edge = rgb(look.focused.border);
     let accent = rgb(look.accent);
-    let (on, on_fill, idle) = (rgb(look.button_focused.text), look.button_focused.fill.map_or(raised, rgb), rgb(look.button_idle.text));
     let (strong, quiet) = (rgb(look.focused.title_text), theme.strip.text);
     // Input acknowledgments wait for this frame. Retain the hue-dependent picker
     // on the GPU so unchanged input redraws only copy its pixels.
@@ -108,7 +79,7 @@ pub(super) fn render(fb: &mut Surface, app: &mut App, menu: &MenuBar, font: &mut
         let mut palette = Surface::new(l.palette.w as usize, l.palette.h as usize, libgfx::surface::Format::BGRX)
             .map_err(|e| format!("picker surface: {e}"))?;
         palette.batch(|fb| {
-            fb.clear(raised);
+            fb.clear(theme.group.back);
             for x in 0..l.hue.w { let c = node::hsv_to_rgb(l.hue_at(l.hue.x + x), 255, 255); shapes::fill_rect(fb, x, l.hue.y - l.palette.y, 1, l.hue.h, rgb(c)); }
             for y in 0..l.sv.h { for x in 0..l.sv.w { let (s,v) = l.sv_at(l.sv.x + x, l.sv.y + y); let c = node::hsv_to_rgb(app.hue,s,v); fb.put_pixel((x + l.sv.x - l.palette.x) as usize, (y + l.sv.y - l.palette.y) as usize, rgb(c)); } }
         });
@@ -140,9 +111,9 @@ pub(super) fn render(fb: &mut Surface, app: &mut App, menu: &MenuBar, font: &mut
     app.canvas_surface=cached;
     let color = app.color();
     // The palette's controls change only with a choice: retain them, as the picker is, so a
-    // frame copies them once rather than drawing each icon, disc and swatch again.
+    // frame copies them once rather than drawing each button again.
     let c = l.controls();
-    let key = (app.tool, app.size, color, app.selected_color, app.recent, app.color_open);
+    let key = app.panel.controls(app.tool, app.size, color);
     if app.controls.as_ref().is_none_or(|(k, surface)| *k != key || surface.width() != c.w as usize || surface.height() != c.h as usize) {
         let mut surface = Surface::new(c.w as usize, c.h as usize, libgfx::surface::Format::BGRX)
             .map_err(|e| format!("palette surface: {e}"))?;
@@ -153,22 +124,9 @@ pub(super) fn render(fb: &mut Surface, app: &mut App, menu: &MenuBar, font: &mut
                 let r = at(r);
                 draw_label(fb, font.as_mut(), label, text, r.x, clip(r), quiet);
             }
-            for (i, text) in LABELS.iter().enumerate() {
-                let (r, icon_at, chosen) = (at(l.tools[i]), at(l.tool_icons[i]), i == app.tool);
-                let back = if chosen { on_fill } else { side };
-                if chosen { libgfx::smooth::rounded_rect(fb, r.x, r.y, r.w, r.h, radius, on_fill); }
-                icon(fb, i, icon_at, if chosen { accent } else { idle }, back);
-                let x = icon_at.x + icon_at.w + l.grid.step * s;
-                draw_label(fb, font.as_mut(), body, core::str::from_utf8(text).unwrap(), x, clip(r), if chosen { on } else { idle });
-            }
-            // Each size shows the disc its brush and eraser paint, at the image's scale.
-            for (i, &brush) in layout::BRUSH_RADII.iter().enumerate() {
-                let (r, chosen) = (at(l.sizes[i]), i == app.size);
-                if chosen { libgfx::smooth::rounded_rect(fb, r.x, r.y, r.w, r.h, radius, on_fill); }
-                let d = (2 * brush + 1) * s;
-                libgfx::smooth::disc(fb, r.x + (r.w - d) / 2, r.y + (r.h - d) / 2, d, if chosen { accent } else { idle });
-            }
-            framed(fb, at(l.well), radius, line, rgb(color), if app.color_open { accent } else { edge });
+            app.draw_controls(fb, theme);
+            let edge = match key.well() { (true, _) => accent, (_, true) => strong, _ => edge };
+            framed(fb, at(l.well), radius, line, rgb(color), edge);
         });
         surface.wait().map_err(|e| format!("palette rendering: {e}"))?;
         app.controls = Some((key, surface));
@@ -210,23 +168,36 @@ pub(super) fn render(fb: &mut Surface, app: &mut App, menu: &MenuBar, font: &mut
     let name = app.file.as_ref().and_then(|p| p.file_name()).map_or_else(|| "Untitled".into(), |n| n.to_string_lossy().into_owned());
     let x = draw_label(fb, font.as_mut(), body, &name, r.x, clip(r), strong);
     if !app.status().is_empty() { draw_label(fb, font.as_mut(), body, app.status(), r.x + x + 2 * l.grid.step * s, clip(r), quiet); }
-    if app.color_open {
-        framed(fb, l.popover, radius, line, raised, edge);
+    if app.panel.is_open() {
+        app.draw_popover(fb, theme);
         libgfx::blit::blit(fb, &app.palette.as_ref().expect("picker rendered above").1, l.palette.x, l.palette.y);
-        // A dot under the bar marks the chosen hue; the preview shows the colour chosen.
-        let d = l.grid.gap * s;
-        let x = l.hue.x + i32::from(app.hue) * l.hue.w / 360;
-        libgfx::smooth::disc(fb, x - d / 2, l.hue.y + l.hue.h + line, d, strong);
+        // A knob marks the hue on the bar, and one the shade in the square, unless the colour is
+        // a swatch's.
+        if app.selected_color.is_none() {
+            let d = l.hue.h - 2 * s;
+            // Placed in logical units and then scaled, as the rest of the window is.
+            let at = |v: i32, of: i32, side: i32| (v * (side / s) + of / 2) / of * s;
+            knob(fb, l.hue.x + at(i32::from(app.hue), 360, l.hue.w), l.hue.y + l.hue.h / 2, d, s, node::hsv_to_rgb(app.hue, 255, 255));
+            knob(fb, l.sv.x + at(i32::from(app.sat), 255, l.sv.w), l.sv.y + l.sv.h - at(i32::from(app.val), 255, l.sv.h), d, s, color);
+        }
         framed(fb, l.preview, small, line, rgb(color), edge);
         for (r, text) in [(l.presets_label, "Swatches"), (l.recent_label, "Recent")] {
             draw_label(fb, font.as_mut(), label, text, r.x, clip(r), quiet);
         }
         let swatches = l.presets.iter().enumerate().map(|(i, r)| (*r, node::preset(i))).chain(l.recent.iter().copied().zip(app.recent));
-        for (r, swatch) in swatches {
-            let chosen = app.selected_color == Some(swatch);
-            framed(fb, r, small, line, rgb(swatch), if chosen { accent } else { edge });
+        for (i, (r, swatch)) in swatches.enumerate() {
+            let edge = if app.panel.over() == Some(i) { strong } else { edge };
+            if app.selected_color == Some(swatch) {
+                // The chosen one stands inside a ring, clear of it.
+                let by = (l.grid.gap * s / 2).max(line);
+                framed(fb, Rect::new(r.x - by, r.y - by, r.w + 2 * by, r.h + 2 * by), small + by, by, theme.group.back, accent);
+                framed(fb, Rect::new(r.x + line, r.y + line, r.w - 2 * line, r.h - 2 * line), small, line, rgb(swatch), edge);
+            } else {
+                framed(fb, r, small, line, rgb(swatch), edge);
+            }
         }
     }
+    app.draw_tooltip(fb, theme);
     menu.draw(fb, theme);
     if let Some(picker) = &app.picker { picker.draw(fb, theme); }
     app.draw_modal(fb, theme);

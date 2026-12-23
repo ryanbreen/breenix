@@ -1,0 +1,2 @@
+{prog}: option '--l' is ambiguous; possibilities: '--list' '--list-ioctl'
+Try '{prog} --help' for more information.

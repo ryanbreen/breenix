@@ -1,0 +1,85 @@
+.TH SETPRIV 1 "December 2026" Breenix "User Commands"
+.SH NAME
+setpriv \- run a program with other privileges
+.SH SYNOPSIS
+.B setpriv
+[options] PROGRAM [ARGUMENT]...
+.br
+.B setpriv
+\-\-dump
+.SH DESCRIPTION
+Set the user and group IDs, capabilities, and other limits of this process,
+then run a program with them. Unlike su(1), setpriv asks for no password and
+starts no session: it can do only what the kernel allows the caller.
+.PP
+Everything is checked before the first change, and a change that fails ends
+setpriv before the program runs. One failure is passed over: a capability that
+is not both permitted and inheritable cannot be made ambient, and the program
+runs without it.
+.SH OPTIONS
+.TP
+\fB\-d\fR, \fB\-\-dump\fR
+Show the current privileges. Repeat it for more. No other option can go with it.
+.TP
+\fB\-\-list\-caps\fR
+List the capabilities that this kernel has.
+.TP
+\fB\-\-ruid\fR \fIUSER\fR, \fB\-\-euid\fR \fIUSER\fR, \fB\-\-reuid\fR \fIUSER\fR
+Set the real user ID, the effective user ID, or both, to a name or a number.
+.TP
+\fB\-\-rgid\fR \fIGROUP\fR, \fB\-\-egid\fR \fIGROUP\fR, \fB\-\-regid\fR \fIGROUP\fR
+Set the real group ID, the effective group ID, or both. One of the next four options has to say what becomes of the supplementary groups.
+.TP
+\fB\-\-groups\fR \fIGROUP\fR,..., \fB\-\-clear\-groups\fR, \fB\-\-keep\-groups\fR, \fB\-\-init\-groups\fR
+Use these supplementary groups, none, the present ones, or those of the user that \-\-ruid or \-\-reuid names.
+.TP
+\fB\-\-inh\-caps\fR \fICAPS\fR, \fB\-\-ambient\-caps\fR \fICAPS\fR, \fB\-\-bounding\-set\fR \fICAPS\fR
+Change a capability set. CAPS is a list such as +chown,\-kill or \-all. The bounding set can only lose capabilities.
+.TP
+\fB\-\-securebits\fR \fIBITS\fR
+Change the securebits: a list with + or \- before each of noroot, noroot_locked, no_setuid_fixup, no_setuid_fixup_locked, and keep_caps_locked.
+.TP
+\fB\-\-no\-new\-privs\fR, \fB\-\-nnp\fR
+Let neither the program nor its children gain privileges by running another.
+.TP
+\fB\-\-pdeathsig\fR keep|clear|\fISIGNAL\fR
+Have the kernel send the program SIGNAL when its parent ends, or clear or keep that setting.
+.TP
+\fB\-\-ptracer\fR \fIPID\fR|any|none
+Say which process can trace the program where Yama limits ptrace(2).
+.TP
+\fB\-\-selinux\-label\fR \fILABEL\fR
+Run in this SELinux context.
+.TP
+\fB\-\-apparmor\-profile\fR \fINAME\fR
+Refused: this setpriv cannot set an AppArmor profile.
+.TP
+\fB\-\-landlock\-access\fR \fIACCESS\fR
+Deny file system accesses with landlock(7): fs for all of them, or fs: and a list. \-\-help names them. Implies \-\-no\-new\-privs.
+.TP
+\fB\-\-landlock\-rule\fR \fIRULE\fR
+Allow some of the denied accesses beneath a path: path\-beneath:ACCESS,...:PATH. This option can be repeated.
+.TP
+\fB\-\-seccomp\-filter\fR \fIFILE\fR
+Load a system call filter, as enosys(1) writes with \-\-dump. Implies \-\-no\-new\-privs.
+.TP
+\fB\-\-reset\-env\fR
+Clear the environment, except for TERM, and set HOME, SHELL, USER, LOGNAME, and PATH for the new user.
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Show a summary of the options and exit.
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Show the version and exit.
+.SH NOTES
+A user or group ID that is out of range is refused.
+.SH EXIT STATUS
+The program's own status. 1 for a mistake in the arguments, 126 when the
+program cannot be run, and 127 when it is not found or a privilege cannot be
+set.
+.SH EXAMPLE
+.EX
+setpriv \-\-reuid daemon \-\-regid daemon \-\-init\-groups \-\-nnp id
+.EE
+.SH SEE ALSO
+su(1), runuser(1), enosys(1), capabilities(7), prctl(2), landlock(7), seccomp(2)

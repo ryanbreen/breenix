@@ -1,0 +1,33 @@
+show-loopback	run	unprivileged
+show-loopback	macos-unsupported	host lacks the facility
+show-loopback	freebsd-unsupported	host lacks the facility
+show-missing	run	unprivileged
+show-missing	macos-unsupported	host lacks the facility
+show-missing	freebsd-unsupported	host lacks the facility
+list-loopback	run	unprivileged
+list-loopback	macos-unsupported	host lacks the facility
+list-loopback	freebsd-unsupported	host lacks the facility
+stats	run	unprivileged
+stats	macos-unsupported	host lacks the facility
+stats	freebsd-unsupported	host lacks the facility
+add-refused	run	unprivileged
+add-refused	macos-unsupported	host lacks the facility
+add-refused	freebsd-unsupported	host lacks the facility
+add-gre	run	unprivileged
+add-gre	macos-unsupported	host lacks the facility
+add-gre	freebsd-unsupported	host lacks the facility
+add-sit	run	unprivileged
+add-sit	macos-unsupported	host lacks the facility
+add-sit	freebsd-unsupported	host lacks the facility
+change-refused	run	unprivileged
+change-refused	macos-unsupported	host lacks the facility
+change-refused	freebsd-unsupported	host lacks the facility
+del-missing	run	unprivileged
+del-missing	macos-unsupported	host lacks the facility
+del-missing	freebsd-unsupported	host lacks the facility
+add-no-mode	run	unprivileged
+add-key	run	unprivileged
+bad-address	run	unprivileged
+short-address	run	unprivileged
+short-address	macos-unsupported	host lacks the facility
+short-address	freebsd-unsupported	host lacks the facility

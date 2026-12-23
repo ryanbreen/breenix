@@ -43,6 +43,8 @@ pub fn file_error(error: &io::Error) -> String {
         Some(78) => "Function not implemented",
         Some(EIO) => "Input/output error",
         Some(ENXIO) => "No such device or address",
+        // ERANGE is 34 on every system.
+        Some(34) => "Numerical result out of range",
         Some(EBADF) => "Bad file descriptor",
         Some(ENODEV) => "No such device",
         Some(ENOTTY) => "Inappropriate ioctl for device",
@@ -94,6 +96,7 @@ pub fn file_error(error: &io::Error) -> String {
         Some(28) => "No space left on device",
         Some(30) => "Read-only file system",
         Some(31) => "Too many links",
+        Some(34) => "Numerical result out of range",
         Some(36) => "File name too long",
         Some(38) => "Function not implemented",
         Some(39) => "Directory not empty",

@@ -1,0 +1,6 @@
+others:1: problem: time warp (Thu Jan  1 00:00:00 1970 -> Fri Dec  1 08:00:00 2023)
+others:3: problem: missing login record for `pts/9'
+others:6: problem: missing login record for `pts/3'
+	bob                                  1.00
+	alice                                4.00
+	total        5.00
