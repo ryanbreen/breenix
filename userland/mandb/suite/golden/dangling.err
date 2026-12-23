@@ -1,0 +1,4 @@
+Updating index cache for path `/tmp/index/m/man1'. Wait...
+{prog}: can't resolve man1/missing.1
+{prog}: warning: /tmp/index/m/man1/badso.1: bad symlink or ROFF `.so' request
+done.

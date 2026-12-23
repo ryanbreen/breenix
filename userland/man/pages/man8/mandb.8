@@ -1,0 +1,139 @@
+.TH MANDB 8 "December 2026" "Wonderland" "System Administration"
+.SH NAME
+mandb \- create or update the index of the manual pages
+.SH SYNOPSIS
+\fBmandb\fR [\fIOPTION\fR...] [\fIMANPATH\fR]
+.SH DESCRIPTION
+Record the name and summary of every manual page in a hierarchy's index, for
+apropos(1), whatis(1), catman(8), and man(1). MANPATH lists the hierarchies,
+separated by colons. Without it they are manpath(1)'s, and for the superuser
+every hierarchy that the system's configuration names as well.
+.PP
+A hierarchy has section directories, such as man1, with a page in each file,
+such as ls.1 or ls.1.gz. mandb reads only the section directories in which a page
+was added, changed, or removed since the index was made, and everywhere the pages
+that only include another or are links, because what they stand for may have
+changed. It adds the pages that are new or changed, removes
+the entries of pages that are gone, and adds the formatted pages in cat1 and
+the like that have no source. Directories named for a language, such as de or
+fr.UTF\-8, are hierarchies too, and get indexes of their own.
+.PP
+It warns about files whose names or sections do not fit their directories,
+empty pages, pages that include a missing one, and pages without a usable NAME
+section, which lexgrog(1) shows how to check.
+.PP
+Only the superuser updates the indexes of the system's hierarchies. For anyone
+else mandb behaves as with -u.
+.SH OPTIONS
+.TP
+\fB\-c\fR, \fB\-\-create\fR
+Read every page again and replace each index.
+.TP
+\fB\-C\fR, \fB\-\-config\-file\fR=\fIFILE\fR
+Read FILE instead of ~/.manpath. The system's /etc/manpath.config is read
+after it (manpath(5)).
+.TP
+\fB\-d\fR, \fB\-\-debug\fR
+Show on standard error the configuration that was read.
+.TP
+\fB\-f\fR, \fB\-\-filename\fR=\fIFILE\fR
+Update only the entries of this page, in the hierarchy it is in. The next update
+without \-f reads the page's section directory again.
+.TP
+\fB\-p\fR, \fB\-\-no\-purge\fR
+Keep the entries of pages that are gone.
+.TP
+\fB\-q\fR, \fB\-\-quiet\fR
+Print no warnings and no progress. Errors are still reported.
+.TP
+\fB\-s\fR, \fB\-\-no\-straycats\fR
+Do not add formatted pages without a source.
+.TP
+\fB\-t\fR, \fB\-\-test\fR
+Only check the pages: print the warnings, and write nothing.
+.TP
+\fB\-u\fR, \fB\-\-user\-db\fR
+Leave the indexes of the system's hierarchies alone.
+.TP
+\fB\-?\fR, \fB\-\-help\fR
+Show the help and exit.
+.TP
+\fB\-\-usage\fR
+Show the synopsis and exit.
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Show the version and exit.
+.SH INDEX FORMAT
+The index is a text file in UTF-8, this project's own format. The first line is
+.PP
+.EX
+wonderland-man-index 1
+.EE
+.PP
+Each line after it has fields with a tab between them. In a field, \et is a tab,
+\en a newline, \e\e a backslash, and \exff a byte ff that is not UTF-8. A line that begins with D is a section
+directory, and has these fields:
+.IP
+the letter D, the directory's name, and its modification time in seconds and
+nanoseconds.
+.PP
+A directory without such a line is read at the next update. A line that begins
+with U is a file in a section directory that gave no entry, such as a page without
+a usable NAME section, and has these fields:
+.IP
+the letter U, the file's name, the section of its directory, and its
+modification time in seconds and nanoseconds.
+.PP
+A line that begins with E is a name, and has these fields:
+.IP
+the letter E, the name, the extension of its file (such as 3pm), the section
+of its directory (such as 3), the file's modification time in seconds and
+nanoseconds, the kind of entry, the page it stands for, the preprocessors the
+page needs (letters as in lexgrog(1)), the compression suffix of its file, and
+the summary.
+.PP
+The kinds are:
+.TP
+.B A
+A page.
+.TP
+.B B
+A page that only includes another, or a link to another.
+.TP
+.B C
+Another name in a page's NAME section. Only C and E name the page they stand
+for, and they leave the summary to that page's entry.
+.TP
+.B D
+A formatted page without a source.
+.TP
+.B E
+Another name in such a page.
+.PP
+An index is replaced whole by renaming a new file over it, so a reader never
+sees part of one.
+.SH EXIT STATUS
+0 when the indexes were updated, and 1 for a usage, configuration, or
+operational error, such as an index that cannot be written. The other hierarchies
+are still updated then. Warnings about pages do not change the status.
+.SH ENVIRONMENT
+.TP
+.B MANPATH
+The hierarchies to index when none are given, as manpath(1) explains.
+.SH FILES
+.TP
+.B index.db
+The index, in the directory that MANDB_MAP gives for the hierarchy
+(manpath(5)), or else in the hierarchy itself.
+.TP
+.B /etc/manpath.config, ~/.manpath
+The configuration.
+.SH EXAMPLES
+.EX
+mandb
+mandb -c ~/man
+mandb -t ~/man
+.EE
+.SH SEE ALSO
+apropos(1), lexgrog(1), man(1), manpath(1), whatis(1), manpath(5), accessdb(8),
+catman(8)

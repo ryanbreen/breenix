@@ -26,7 +26,8 @@ Letter case does not matter.
 .B MANPATH
 Search these colon-separated directories in order. An empty component
 inserts /usr/share/man. A directory holds pages such as man5/passwd.5
-and a whatis file built from their NAME lines.
+and an index of their NAME lines: the one that mandb(8) makes, or a
+whatis file.
 .TP
 .B MANWIDTH
 Set the output width in columns. Otherwise use the terminal width or 80.
@@ -43,3 +44,5 @@ man -f ed ex
 .SH LIMITS
 Only terminal output is available. The device options -t, -H, -X and -Z
 produce an error.
+.SH SEE ALSO
+apropos(1), manpath(1), nroff(1), whatis(1), mandb(8)

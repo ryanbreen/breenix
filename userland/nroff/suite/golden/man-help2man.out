@@ -1,0 +1,24 @@
+[4mLS[24m(1)                            User Commands                           [4mLS[24m(1)
+
+[1mNAME[0m
+       ls - list
+
+[1mSYNOPSIS[0m
+       [1mls [22m[[4mOPTION[24m]... [[4mFILE[24m]...
+
+[1mDESCRIPTION[0m
+       List information about the FILEs.
+
+       [1m-a[22m, [1m--all[0m
+              do not ignore entries starting with .
+
+       [1m--block-size[22m=[4mSIZE[0m
+              with   [1m-l[22m,  scale  sizes  by  SIZE  when  printing  them;  e.g.,
+              '--block-size=M'; see SIZE format below
+
+   [1mExit status:[0m
+       0      if OK,
+
+       1      if minor problems (e.g., cannot access subdirectory),
+
+GNU x                            January 2024                            [4mLS[24m(1)

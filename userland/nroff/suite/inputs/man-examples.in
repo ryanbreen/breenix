@@ -1,0 +1,20 @@
+.TH X 1
+.SH A
+Example:
+.EX
+  code   here
+    more	tab
+.EE
+after
+.PP
+.nf
+no fill
+  lines
+.fi
+.PP
+.in +4n
+.nf
+indented
+.fi
+.in
+back

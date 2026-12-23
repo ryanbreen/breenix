@@ -1,0 +1,19 @@
+a\h'5n'b\h'-2n'c
+.br
+a\h'|10n'b
+.br
+x\v'1'y\v'-1'z
+.br
+a\u b\d c
+.br
+\w'hello'u \w'\fBbo\fPld' \w''
+.br
+\kxabc\h'|\nxu'___
+.br
+\l'10n' \l'5n*'
+.br
+a\o'bc'd\zef
+.br
+line\x'1'extra
+.br
+next

@@ -1,0 +1,4 @@
+cat (1)              - concatenate files and print on the standard output
+Mixed (1)            - Upper Case words, files-and more
+sort (1)             - sort lines of text files
+zcat (1)             - print compressed files

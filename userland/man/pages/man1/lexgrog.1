@@ -1,0 +1,62 @@
+.TH LEXGROG 1 "December 2026" "Wonderland" "User Commands"
+.SH NAME
+lexgrog \- show the names and summary in a manual page
+.SH SYNOPSIS
+\fBlexgrog\fR [\fIOPTION\fR...] \fIFILE\fR...
+.SH DESCRIPTION
+Read the NAME section of each manual page as mandb(8) does, and print a line for
+every name in it, with its summary. Use it to check that a new page can be
+found with apropos(1) and whatis(1). FILE may be compressed, and may include
+another page with a .so request. A FILE of \- is standard input.
+.PP
+The section's title is NAME, or its translation in a number of languages. Its
+text has one or more names with commas between them, a dash, and a summary:
+.PP
+.EX
+\&.SH NAME
+foo, bar \e- program that does something
+.EE
+.PP
+A .br, .sp, or paragraph request begins another such line. Pages written with
+mdoc(7) macros use .Nm and .Nd instead.
+.SH OPTIONS
+.TP
+\fB\-c\fR, \fB\-\-cat\fR
+The files are formatted pages.
+.TP
+\fB\-d\fR, \fB\-\-debug\fR
+Accepted for compatibility.
+.TP
+\fB\-E\fR, \fB\-\-encoding\fR=\fIENCODING\fR
+The pages' character set. Without it, a page is in the set its first line
+declares, or else UTF-8 or ISO-8859-1.
+.TP
+\fB\-f\fR, \fB\-\-filters\fR
+Show the preprocessors each page needs, as letters: t for tbl, e for eqn, p for
+pic, g for grap, r for refer, and v for vgrind. A page may name them in a first
+line that begins with '\e" and a space.
+.TP
+\fB\-m\fR, \fB\-\-man\fR
+The files are page sources. This is the default.
+.TP
+\fB\-w\fR, \fB\-\-whatis\fR
+Show the names and summaries. This is the default, but not with -f.
+.TP
+\fB\-?\fR, \fB\-\-help\fR
+Show the help and exit.
+.TP
+\fB\-\-usage\fR
+Show the synopsis and exit.
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Show the version and exit.
+.SH EXIT STATUS
+0 when every page had a name and summary, 1 for a usage error, and 2 when a file
+could not be read or had no usable NAME section.
+.SH EXAMPLES
+.EX
+lexgrog man1/foo.1
+lexgrog -fw *.1
+.EE
+.SH SEE ALSO
+apropos(1), whatis(1), mandb(8)

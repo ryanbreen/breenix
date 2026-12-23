@@ -3,6 +3,16 @@
 version = 4
 
 [[package]]
+name = "accessdb"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-man",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
 name = "accton"
 version = "0.1.0"
 dependencies = [
@@ -64,6 +74,15 @@ version = "0.1.1"
 dependencies = [
  "bu-cron",
  "bu-diag",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
+name = "apropos"
+version = "0.1.0"
+dependencies = [
+ "bu-man",
  "bu-opt",
  "bu-sys",
 ]
@@ -302,6 +321,7 @@ dependencies = [
 name = "bu"
 version = "0.1.5"
 dependencies = [
+ "accessdb",
  "accton",
  "addgroup",
  "addpart",
@@ -310,6 +330,7 @@ dependencies = [
  "adjtimex",
  "agetty",
  "anacron",
+ "apropos",
  "ar",
  "arch",
  "arp",
@@ -347,6 +368,7 @@ dependencies = [
  "cal",
  "captoinfo",
  "cat",
+ "catman",
  "cfdisk",
  "chacl",
  "chage",
@@ -526,6 +548,7 @@ dependencies = [
  "less",
  "lessecho",
  "lesskey",
+ "lexgrog",
  "link",
  "ln",
  "loadkeys",
@@ -568,6 +591,10 @@ dependencies = [
  "lzop",
  "m4",
  "man",
+ "man-recode",
+ "manconv",
+ "mandb",
+ "manpath",
  "mapscrn",
  "mcookie",
  "md5sum",
@@ -607,6 +634,7 @@ dependencies = [
  "nohup",
  "nologin",
  "nproc",
+ "nroff",
  "nslookup",
  "ntpd",
  "numfmt",
@@ -810,6 +838,7 @@ dependencies = [
  "wc",
  "wdctl",
  "wget",
+ "whatis",
  "whereis",
  "which",
  "who",
@@ -847,6 +876,7 @@ dependencies = [
  "zless",
  "zmore",
  "znew",
+ "zsoelim",
  "zstd",
  "zstdcat",
  "zstdgrep",
@@ -1226,6 +1256,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "bu-man"
+version = "0.1.0"
+dependencies = [
+ "bu-bzip2",
+ "bu-diag",
+ "bu-flate",
+ "bu-locale",
+ "bu-lzw",
+ "bu-opt",
+ "bu-regex",
+ "bu-roff",
+ "bu-sys",
+ "bu-xz",
+ "bu-zstd",
+ "iconv",
+]
+
+[[package]]
 name = "bu-minix"
 version = "0.1.0"
 
@@ -1328,6 +1376,7 @@ name = "bu-roff"
 version = "0.1.0"
 dependencies = [
  "bu-bytes",
+ "bu-diag",
  "bu-locale",
 ]
 
@@ -1457,6 +1506,7 @@ dependencies = [
 name = "bu-versions"
 version = "0.1.0"
 dependencies = [
+ "accessdb",
  "accton",
  "addgroup",
  "addpart",
@@ -1465,6 +1515,7 @@ dependencies = [
  "adjtimex",
  "agetty",
  "anacron",
+ "apropos",
  "ar",
  "arch",
  "arp",
@@ -1499,6 +1550,7 @@ dependencies = [
  "cal",
  "captoinfo",
  "cat",
+ "catman",
  "cfdisk",
  "chacl",
  "chage",
@@ -1679,6 +1731,7 @@ dependencies = [
  "less",
  "lessecho",
  "lesskey",
+ "lexgrog",
  "link",
  "ln",
  "loadkeys",
@@ -1721,6 +1774,10 @@ dependencies = [
  "lzop",
  "m4",
  "man",
+ "man-recode",
+ "manconv",
+ "mandb",
+ "manpath",
  "mapscrn",
  "mcookie",
  "md5sum",
@@ -1760,6 +1817,7 @@ dependencies = [
  "nohup",
  "nologin",
  "nproc",
+ "nroff",
  "nslookup",
  "ntpd",
  "numfmt",
@@ -1963,6 +2021,7 @@ dependencies = [
  "wc",
  "wdctl",
  "wget",
+ "whatis",
  "whereis",
  "which",
  "who",
@@ -2000,6 +2059,7 @@ dependencies = [
  "zless",
  "zmore",
  "znew",
+ "zsoelim",
  "zstd",
  "zstdcat",
  "zstdgrep",
@@ -2154,6 +2214,18 @@ dependencies = [
  "bu-diag",
  "bu-io",
  "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
+name = "catman"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-flate",
+ "bu-man",
+ "bu-opt",
+ "bu-roff",
  "bu-sys",
 ]
 
@@ -3883,6 +3955,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "lexgrog"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-man",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
 name = "libbreenix"
 version = "0.1.0"
 dependencies = [
@@ -4290,9 +4372,49 @@ name = "man"
 version = "0.1.5"
 dependencies = [
  "bu-diag",
+ "bu-man",
  "bu-opt",
- "bu-regex",
  "bu-roff",
+ "bu-sys",
+]
+
+[[package]]
+name = "man-recode"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-flate",
+ "bu-man",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
+name = "manconv"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-man",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
+name = "mandb"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-man",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
+name = "manpath"
+version = "0.1.0"
+dependencies = [
+ "bu-man",
+ "bu-opt",
  "bu-sys",
 ]
 
@@ -4652,6 +4774,17 @@ dependencies = [
  "bu-io",
  "bu-opt",
  "bu-quote",
+ "bu-sys",
+]
+
+[[package]]
+name = "nroff"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-man",
+ "bu-opt",
+ "bu-roff",
  "bu-sys",
 ]
 
@@ -6600,6 +6733,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "whatis"
+version = "0.1.0"
+dependencies = [
+ "bu-man",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
 name = "whereis"
 version = "0.1.1"
 dependencies = [
@@ -6905,6 +7047,16 @@ dependencies = [
  "bu-diag",
  "bu-flate",
  "bu-lzw",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
+name = "zsoelim"
+version = "0.1.0"
+dependencies = [
+ "bu-flate",
+ "bu-man",
  "bu-opt",
  "bu-sys",
 ]

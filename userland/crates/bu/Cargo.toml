@@ -546,6 +546,17 @@ xzfgrep = { path = "../../xzfgrep" }
 xzgrep = { path = "../../xzgrep" }
 xzless = { path = "../../xzless" }
 xzmore = { path = "../../xzmore" }
+accessdb = { path = "../../accessdb" }
+apropos = { path = "../../apropos" }
+catman = { path = "../../catman" }
+lexgrog = { path = "../../lexgrog" }
+man-recode = { path = "../../man-recode" }
+manconv = { path = "../../manconv" }
+mandb = { path = "../../mandb" }
+manpath = { path = "../../manpath" }
+nroff = { path = "../../nroff" }
+whatis = { path = "../../whatis" }
+zsoelim = { path = "../../zsoelim" }
 # Wave 9 (console fonts and keyboards, shell archives, and info).
 psfaddtable = { path = "../../psfaddtable" }
 psfgettable = { path = "../../psfgettable" }

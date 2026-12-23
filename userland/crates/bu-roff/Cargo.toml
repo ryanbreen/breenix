@@ -7,6 +7,7 @@ publish.workspace = true
 
 [dependencies]
 bu-bytes = { path = "../bu-bytes" }
+bu-diag = { path = "../bu-diag" }
 bu-locale = { path = "../bu-locale" }
 
 [lints]

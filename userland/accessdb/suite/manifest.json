@@ -1,0 +1,56 @@
+{
+  "format": 1,
+  "program": "accessdb",
+  "binary": "accessdb",
+  "provenance": "man-db 2.13.1 accessdb in the pinned Debian image",
+  "cases": [
+    {
+      "id": "list",
+      "argv": [
+        "m/index.db"
+      ],
+      "source": "gnu",
+      "fixture": "indexed"
+    },
+    {
+      "id": "list-top",
+      "argv": [
+        "index.db"
+      ],
+      "source": "gnu",
+      "fixture": "pages"
+    },
+    {
+      "id": "list-links",
+      "argv": [
+        "m/index.db"
+      ],
+      "source": "gnu",
+      "fixture": "links"
+    },
+    {
+      "id": "missing",
+      "argv": [
+        "none"
+      ],
+      "source": "gnu",
+      "fixture": "indexed"
+    },
+    {
+      "id": "directory",
+      "argv": [
+        "m/none/index.db"
+      ],
+      "source": "gnu",
+      "fixture": "indexed"
+    },
+    {
+      "id": "bad-option",
+      "argv": [
+        "--nosuch"
+      ],
+      "source": "gnu",
+      "fixture": "indexed"
+    }
+  ]
+}

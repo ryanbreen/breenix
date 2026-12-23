@@ -1,0 +1,42 @@
+.de Sp
+.if t .sp .5v
+.if n .sp
+..
+.tr \(*W-
+.ds C+ C\v'-.1v'\h'-1p'\s-2+\h'-1p'+\s0\v'.1v'\h'-1p'
+.ie n \{\
+.    ds -- \(*W-
+.    ds PI pi
+.    if (\n(.H=4u)&(1m=24u) .ds -- \(*W\h'-12u'\(*W\h'-12u'-\"
+.    ds L" ""
+.    ds R" ""
+.    ds C` ""
+.    ds C' ""
+'br\}
+.el\{\
+.    ds -- \|\(em\|
+'br\}
+.ie \n(.g .ds Aq \(aq
+.el       .ds Aq '
+.if !\nF .nr F 0
+.if \nF>0 \{\
+.    de IX
+.    tm Index:\\$1\t\\n%\t"\\$2"
+..
+.\}
+.IX Title "PERL 1"
+.TH PERL 1 "2024-01-01" "perl v5" "Perl Guide"
+.if n .ad l
+.nh
+.SH NAME
+perl \- The \*(L"language\*(R" interpreter \*(-- x \*(C+
+.SH SYNOPSIS
+.IX Header "SYNOPSIS"
+\&\fBperl\fR	[\ \fB\-sTtuUWX\fR\ ]
+.Sp
+\&\f(CW\*(C`code\*(C'\fR
+.IP "\(bu" 4
+item
+.IP "2." 4
+.IX Item "2."
+item two
