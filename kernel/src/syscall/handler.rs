@@ -1,7 +1,7 @@
 // ╔══════════════════════════════════════════════════════════════════════════════╗
 // ║                         🚨 CRITICAL HOT PATH 🚨                               ║
 // ║                                                                              ║
-// ║  THIS FILE IS ON THE PROHIBITED MODIFICATIONS LIST.                          ║
+// ║  THIS FILE IS A TIER-1 FILE: see CLAUDE.md, "PROHIBITED CODE SECTIONS".      ║
 // ║                                                                              ║
 // ║  DO NOT ADD:                                                                 ║
 // ║    - log::*, serial_println!, or ANY serial output                           ║
@@ -11,18 +11,17 @@
 // ║    - Page table walks or memory mapping operations                           ║
 // ║    - Any code that takes more than ~100 cycles                               ║
 // ║                                                                              ║
-// ║  Timer interrupts fire every 1ms. Serial output takes 10,000+ cycles.        ║
-// ║  Adding a single log statement here will cause:                              ║
+// ║  Serial output takes 10,000+ cycles.                                         ║
+// ║  A log statement here can cause:                                             ║
 // ║    - clock_gettime precision tests to fail (need sub-ms timing)              ║
-// ║    - Userspace to never execute (timer fires before IRETQ completes)         ║
+// ║    - Userspace not to execute (timer fires before IRETQ completes)           ║
 // ║    - Infinite kernel loops and stack overflows                               ║
 // ║                                                                              ║
 // ║  To debug syscalls, use GDB: See CLAUDE.md "GDB-Only Kernel Debugging"       ║
 // ║                                                                              ║
-// ║  If you believe you need to modify this file, you MUST:                      ║
-// ║    1. Explain why GDB debugging is insufficient                              ║
-// ║    2. Get explicit user approval                                             ║
-// ║    3. Remove any added logging before committing                             ║
+// ║  A change here repairs a defect that lives here, or adds a feature that      ║
+// ║  belongs at system call entry (ruling DEV-666): small, in its own commit,    ║
+// ║  reviewed, and landed with boot evidence.                                    ║
 // ╚══════════════════════════════════════════════════════════════════════════════╝
 
 use super::{SyscallNumber, SyscallResult};
