@@ -11,6 +11,17 @@ use crate::types::{Fd, Pid, Tid};
 pub const PR_SET_CHILD_SUBREAPER: i32 = 0x42520007;
 pub const PR_GET_CHILD_SUBREAPER: i32 = 0x42520008;
 
+/// prctl(2)'s requests about capabilities and no_new_privs
+/// (`docs/users/capabilities.md`), with their published numbers (rust-lang
+/// libc crate), also in sys/prctl.h.
+pub const PR_CAPBSET_READ: i32 = 23;
+pub const PR_CAPBSET_DROP: i32 = 24;
+pub const PR_GET_SECUREBITS: i32 = 27;
+pub const PR_SET_SECUREBITS: i32 = 28;
+pub const PR_SET_NO_NEW_PRIVS: i32 = 38;
+pub const PR_GET_NO_NEW_PRIVS: i32 = 39;
+pub const PR_CAP_AMBIENT: i32 = 47;
+
 /// Adopt orphaned descendants at this process instead of the next subreaper
 /// ancestor or init. Not inherited by fork; kept across exec.
 pub fn set_child_subreaper(enabled: bool) -> Result<(), Error> {

@@ -1,5 +1,7 @@
 //! Shared process-control extensions in the C library's reserved BR namespace,
-//! and prctl(2)'s PR_SCHED_CORE, which Breenix does not support.
+//! prctl(2)'s requests about capabilities and no_new_privs
+//! (`syscall::capability`), and its PR_SCHED_CORE, which Breenix does not
+//! support.
 
 use super::errno::{EINVAL, ENOSYS, ESRCH};
 use super::{userptr::copy_to_user, SyscallResult};
@@ -22,7 +24,7 @@ pub const PR_SET_LOGIN_TAG: u64 = 0x4252_000b;
 pub const PR_GET_LOGIN_TAG: u64 = 0x4252_000c;
 pub const PR_KILL_LOGIN_TAG: u64 = 0x4252_000d;
 
-pub fn sys_prctl(option: u64, arg: u64, arg2: u64) -> SyscallResult {
+pub fn sys_prctl(option: u64, arg: u64, arg2: u64, arg3: u64, arg4: u64) -> SyscallResult {
     #[cfg(target_arch = "x86_64")]
     if option == crate::task::cpu_progress::PR_CPU_PROGRESS {
         return crate::task::cpu_progress::sys_cpu_progress(arg);
@@ -30,8 +32,11 @@ pub fn sys_prctl(option: u64, arg: u64, arg2: u64) -> SyscallResult {
     if option == crate::memory::heap::PR_HEAP_CASE {
         return crate::memory::heap::sys_heap_case(arg);
     }
+    // prctl(2) passes the option as an int: only its low 32 bits.
+    if let Some(answer) = super::capability::prctl(option as u32, [arg, arg2, arg3, arg4]) {
+        return answer;
+    }
     match option {
-        // prctl(2) passes the option as an int: only its low 32 bits.
         o if o as u32 as u64 == PR_SCHED_CORE => return SyscallResult::Err(EINVAL as u64),
         PR_SET_LOGIN_TAG => return result(crate::process::login_tag::set(arg)),
         PR_GET_LOGIN_TAG => return result(crate::process::login_tag::get(arg)),
