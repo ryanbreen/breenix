@@ -1182,8 +1182,7 @@ struct Mount<W: Wait + 'static> {
     // Booted-tree changes counted without MountLock: FIFO writes' time
     // stamps and queued namespace edits. Both contribute to ROOT_EPOCH.
     root_unlocked_changes: AtomicU64,
-    // The thread that stops a loop mount, and its deadline (`stop_limit`).
-    stopping: (core::sync::atomic::AtomicUsize, AtomicU64),
+    stopping: Stopping,
     signal: Arc<CommitSignal>,
     scrub_signal: Arc<CommitSignal>,
     // The open generation, read by touch() without the mount exclusion; the
@@ -1329,6 +1328,30 @@ impl Deferred {
     }
 }
 
+/// The thread that stops a loop mount (`stop_mount`), and its deadline.
+#[derive(Default)]
+struct Stopping {
+    thread: core::sync::atomic::AtomicUsize,
+    deadline: AtomicU64,
+    // Its refused reservations do not wait (`sync_mappings_that_fit`).
+    full: AtomicBool,
+}
+struct StoppingHold<'a>(&'a Stopping);
+impl Stopping {
+    /// EBUSY while another thread is in.
+    fn enter(&self, deadline: u64) -> Result<StoppingHold<'_>, Errno> {
+        self.thread.compare_exchange(0, thread_token(), Ordering::AcqRel, Ordering::Acquire)
+            .map_err(|_| Errno(EBUSY))?;
+        self.deadline.store(deadline, Ordering::Release);
+        Ok(StoppingHold(self))
+    }
+}
+impl Drop for StoppingHold<'_> {
+    fn drop(&mut self) {
+        self.0.full.store(false, Ordering::Release);
+        self.0.thread.store(0, Ordering::Release);
+    }
+}
 /// Holds the exact gate while legacy admission drops and reacquires MountLock.
 struct ExactAdmission<'a, W: Wait + 'static>(&'a BreenFs<W>);
 impl<W: Wait + 'static> Drop for ExactAdmission<'_, W> {
@@ -6589,7 +6612,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             root_frozen: AtomicBool::new(false),
             freeze: crate::fs::vfs::freeze::FreezeGate::new(),
             root_unlocked_changes: AtomicU64::new(0),
-            stopping: (core::sync::atomic::AtomicUsize::new(0), AtomicU64::new(0)),
+            stopping: Stopping::default(),
             writable,
             signal,
             scrub_signal,
@@ -7086,15 +7109,23 @@ impl<W: Wait + 'static> BreenFs<W> {
         };
         self.inner.signal.wait(observed, deadline)
     }
-    /// The deadline of the caller's waits while it stops this loop mount
-    /// and stages the last mapped pages; other callers have no deadline. A wait for the dirty limit
-    /// or for space can then be one for the filesystem with the device's file,
-    /// which can be frozen. ETIMEDOUT once it has passed.
+    /// The freeze gate, for the calls a loop device's worker makes.
+    fn enter_file_change(&self) -> Result<crate::fs::vfs::freeze::WriteHold<'_>, Errno> {
+        if crate::block::stacked::is_worker(thread_token()) {
+            self.inner.freeze.enter_worker()
+        } else {
+            self.inner.freeze.enter()
+        }
+    }
+    /// The deadline of the caller's waits while it stops this loop mount; other
+    /// callers have no deadline. A wait for the dirty limit or for space can
+    /// then be one for the filesystem with the device's file, which can be
+    /// frozen. ETIMEDOUT once it has passed.
     fn stop_limit(&self) -> Result<Option<u64>, Errno> {
-        if self.inner.stopping.0.load(Ordering::Acquire) != thread_token() {
+        if self.inner.stopping.thread.load(Ordering::Acquire) != thread_token() {
             return Ok(None);
         }
-        let deadline = self.inner.stopping.1.load(Ordering::Acquire);
+        let deadline = self.inner.stopping.deadline.load(Ordering::Acquire);
         if monotonic_ns() >= deadline { Err(Errno(ETIMEDOUT)) } else { Ok(Some(deadline)) }
     }
     fn check_node(&self, node: &VNode) -> Result<(), Errno> {
@@ -7969,6 +8000,10 @@ impl<W: Wait + 'static> BreenFs<W> {
                     return Err(error);
                 }
             };
+            if self.inner.stopping.full.load(Ordering::Acquire)
+                && self.inner.stopping.thread.load(Ordering::Acquire) == thread_token() {
+                return Err(Errno(ENOSPC));
+            }
             if limit.is_none() && state.pending.is_some() {
                 // A frozen generation's releases and grants settle only at its
                 // install. Wait for it before fixing this refusal's bound.
@@ -8666,24 +8701,42 @@ impl<W: Wait + 'static> BreenFs<W> {
             crate::memory::file_map::writeback_buffer().map_err(|_| Errno(ENOMEM))?
         } else { Vec::new() };
         let _sync = crate::memory::file_map::SyncMaps::new(&nodes);
-        let mut result = Ok(());
         for node in &nodes {
             if deadline.is_some_and(|limit| monotonic_ns() >= limit) {
                 return Err(Errno(ETIMEDOUT));
             }
             if node.map.has_dirty() {
                 if deadline.is_some() {
-                    // Another file's pages can have their space.
-                    match crate::memory::file_map::stage_range_with_buffer(node, 0, u64::MAX, &mut buffer) {
-                        Err(Errno(ENOSPC)) => result = Err(Errno(ENOSPC)),
-                        staged => staged?,
-                    }
+                    crate::memory::file_map::stage_range_with_buffer(node, 0, u64::MAX, &mut buffer)?;
                 } else {
                     crate::memory::file_map::sync_range(node, 0, u64::MAX)?;
                 }
             }
         }
-        result
+        Ok(())
+    }
+    /// Stage the mapped pages for which a full loop mount has space, at an
+    /// orderly shutdown, and pass over the others. `sync_mappings` has waited
+    /// for the space that commits give back, so this does not wait for more
+    /// (`Stopping::full`): each such wait can take two commits.
+    fn sync_mappings_that_fit(&self, deadline: u64) -> Result<(), Errno> {
+        let nodes = self.mapped_nodes(core::convert::identity)?;
+        let mut buffer = crate::memory::file_map::writeback_buffer().map_err(|_| Errno(ENOMEM))?;
+        let _sync = crate::memory::file_map::SyncMaps::new(&nodes);
+        for node in &nodes {
+            let mut next = 0;
+            while let Some(index) = node.map.dirty_indexes(next, u64::MAX).next() {
+                if monotonic_ns() >= deadline {
+                    return Err(Errno(ETIMEDOUT));
+                }
+                next = index + 1;
+                match crate::memory::file_map::stage_range_with_buffer(node, index, next, &mut buffer) {
+                    Err(Errno(ENOSPC)) => {}
+                    staged => staged?,
+                }
+            }
+        }
+        Ok(())
     }
     fn complete_mapping(&self, node: &VNode, first: u64, last: u64) -> bool {
         let state = self.inner.state.lock();
@@ -10617,32 +10670,28 @@ impl<W: Wait + 'static> BreenFs<W> {
         #[cfg(not(test))]
         let _custody = crate::task::thread::KillCustody::try_enter().ok_or(Errno(EINTR))?;
         let stacked = self.inner.device.stacked();
-        if stacked {
-            // Another thread is stopping this mount.
-            self.inner.stopping.0.compare_exchange(0, thread_token(), Ordering::AcqRel, Ordering::Acquire)
-                .map_err(|_| Errno(EBUSY))?;
-            self.inner.stopping.1.store(deadline, Ordering::Release);
-        }
+        // EBUSY while another thread stops this mount.
+        let _stopping = if stacked { Some(self.inner.stopping.enter(deadline)?) } else { None };
         // Mapping writeback can request commits before admission closes below.
         // Those shutdown generations must not perform background reclamation.
         self.inner.state.lock().reap_shutdown = true;
         // Writeback uses mutation admission, so stage before closing it.
-        let mapped = self.sync_mappings(Some(deadline));
-        if stacked {
-            self.inner.stopping.0.store(0, Ordering::Release);
-        }
+        let mut mapped = self.sync_mappings(Some(deadline));
         // Pages without space are lost when the machine goes down, whatever
         // this does. The rest of a loop mount is committed first, as the
         // filesystem with its file stops next.
         let full = stacked && removal.is_none() && mapped == Err(Errno(ENOSPC));
+        if full {
+            self.inner.stopping.full.store(true, Ordering::Release);
+            mapped = self.sync_mappings_that_fit(deadline);
+        }
         let late = stacked && mapped == Err(Errno(ETIMEDOUT));
-        if mapped == Err(Errno(ENOMEM)) || mapped == Err(Errno(ENOSPC)) && !full || late {
+        if mapped == Err(Errno(ENOMEM)) || mapped == Err(Errno(ENOSPC)) || late {
             self.inner.state.lock().reap_shutdown = false;
             // No storage failure occurred. Preserve admission, service and
             // dirty pins so the caller can retry teardown without data loss.
             return if late { Err(Errno(EBUSY)) } else { mapped };
         }
-        let mapped = if full { Ok(()) } else { mapped };
         // Close mutation admission before requesting the final generation.
         // The worker remains live until that generation's receipt completes.
         let signal = &self.inner.signal;
@@ -10732,7 +10781,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         // The last generation is settled, perhaps just in time. The worker of a
         // loop mount gets some more to end its pass. The mount stays closed if
         // that is not enough, and another stop finds the worker gone.
-        let deadline = if stacked { deadline.max(monotonic_ns().saturating_add(10_000_000_000)) } else { deadline };
+        let deadline = if stacked { monotonic_ns().saturating_add(10_000_000_000) } else { deadline };
         while signal.started.load(Ordering::Acquire) {
             let observed = signal.epoch();
             if monotonic_ns() >= deadline {

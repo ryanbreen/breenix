@@ -35,15 +35,6 @@ impl<W: Wait + 'static> BreenFs<W> {
         Ok(self.materialized(guard))
     }
 
-    /// The freeze gate, for the calls a loop device's worker makes.
-    pub(super) fn enter_file_change(&self) -> Result<crate::fs::vfs::freeze::WriteHold<'_>, Errno> {
-        if crate::block::stacked::is_worker(thread_token()) {
-            self.inner.freeze.enter_worker()
-        } else {
-            self.inner.freeze.enter()
-        }
-    }
-
     /// Admit `incoming` dirty bytes (docs/plans/e3-page-cache.md 11.4, 11.5).
     /// The pages are charged to the dirty limit before they become dirty, by
     /// one compare-and-add that fails past `limit`, and the exclusion returned
