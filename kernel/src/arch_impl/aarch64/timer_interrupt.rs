@@ -108,11 +108,40 @@ pub fn note_cpu_idle_change(cpu: usize, idle: bool) {
     }
 }
 
-/// Ticks `cpu` has been credited with by its timer interrupts.
+/// Ticks `cpu` has run for: those its timer interrupts credited, and those since
+/// the last one, which an idle CPU can take a second to credit.
 pub fn cpu_elapsed_ticks(cpu: usize) -> u64 {
-    CPU_ELAPSED_TICKS
-        .get(cpu)
-        .map_or(0, |ticks| ticks.load(Ordering::Relaxed))
+    credited_to_now(&CPU_LAST_TICK, cpu, || {
+        CPU_ELAPSED_TICKS
+            .get(cpu)
+            .map_or(0, |ticks| ticks.load(Ordering::Acquire))
+    })
+}
+
+/// The ticks of `cpu_elapsed_ticks` that `cpu` was idle for.
+pub fn cpu_idle_ticks(cpu: usize) -> u64 {
+    credited_to_now(&CPU_IDLE_SINCE, cpu, || {
+        crate::tracing::providers::counters::IDLE_TICK_TOTAL.get_cpu(cpu)
+    })
+}
+
+/// `credited` for `cpu` and the ticks from `since` to now, read again if `cpu`
+/// credited those meanwhile.
+fn credited_to_now(since: &[AtomicU64], cpu: usize, credited: impl Fn() -> u64) -> u64 {
+    let Some(since) = since.get(cpu) else {
+        return credited();
+    };
+    loop {
+        let from = since.load(Ordering::Acquire);
+        let ticks = credited();
+        if since.load(Ordering::Acquire) == from {
+            let open = match from {
+                NO_TICK_YET => 0,
+                from => crate::time::get_ticks().saturating_sub(from),
+            };
+            return ticks + open;
+        }
+    }
 }
 
 /// Per-CPU time quantum counters.
@@ -136,6 +165,13 @@ pub static TIMER_TICK_DAIF: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
 /// Per-CPU tick counter, incremented every timer tick.
 /// If CPU 0 stops receiving interrupts, its count will stall while others advance.
 pub static TIMER_TICK_COUNT: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
+
+/// The ticks each CPU's timer interrupts have accounted for, at most the longest
+/// tickless wait for each. The soft lockup detector and the CPU 0 alarm count
+/// these: an idle CPU's interrupts are up to that far apart, and one interrupt
+/// after the whole machine stood still says little more than that it did.
+static ALIVE_TICKS: [AtomicU64; crate::arch_impl::aarch64::constants::MAX_CPUS] =
+    [const { AtomicU64::new(0) }; crate::arch_impl::aarch64::constants::MAX_CPUS];
 
 /// Per-CPU idle loop iteration counter, incremented before each WFI.
 /// If CPU 0 stops receiving timer interrupts but this counter advances,
@@ -259,7 +295,7 @@ static RESET_QUANTUM_CALL_COUNT: AtomicU64 = AtomicU64::new(0);
 // it frames one bounded BXCAP capture with lock-free raw_serial_str() banners.
 // Fires once per stall and resets when one of those liveness signals resumes.
 
-/// Threshold in CPU0-local timer ticks before declaring a soft lockup.
+/// Threshold in CPU 0's `ALIVE_TICKS` before declaring a soft lockup.
 const LOCKUP_THRESHOLD_TICKS: u64 = TARGET_TIMER_HZ * 5;
 
 /// Last observed context switch count (CPU 0 only)
@@ -579,6 +615,34 @@ fn arm_timer(ticks: u64) {
     super::irq_mask_account::armed(ticks);
 }
 
+/// The idle loop, with interrupts masked, waits next with its tick stopped:
+/// interrupt it for what is due in `ns`, at most a second, or for an earlier
+/// fine deadline. `ahead` turns that time and a tick, in counts, into the time
+/// to arm for.
+pub fn arm_idle_wait(ns: u64, ahead: impl FnOnce(u64, u64) -> u64) {
+    let due = fine_interval((ns * super::timer::frequency_hz()).div_ceil(1_000_000_000), false);
+    let tick = TICKS_PER_INTERRUPT.load(Ordering::Relaxed);
+    arm_timer(ahead(due, tick));
+}
+
+/// The idle loop's wait ended, with interrupts still masked. Bring the global
+/// tick up to the counter and put the next timer interrupt within a tick. One
+/// that is already due stays as it is, for the unmask to take. Returns the tick,
+/// and for how many counts the interrupt has been due.
+pub fn restore_tick() -> (u64, u64) {
+    let (compare, now): (u64, u64);
+    // SAFETY: reads this CPU's own timer registers.
+    unsafe {
+        core::arch::asm!("mrs {}, cntv_cval_el0", out(reg) compare, options(nomem, nostack));
+        core::arch::asm!("isb", "mrs {}, cntvct_el0", out(reg) now, options(nomem, nostack));
+    }
+    let ticks = TICKS_PER_INTERRUPT.load(Ordering::Relaxed);
+    if compare.wrapping_sub(now) as i64 > ticks as i64 {
+        arm_timer(ticks);
+    }
+    (tick_now(), (now.wrapping_sub(compare) as i64).max(0) as u64)
+}
+
 #[inline(always)]
 fn trace_kernel_resume_timer_irq(frame: &Aarch64ExceptionFrame, kind: u16) {
     let thread_ptr =
@@ -702,40 +766,6 @@ pub extern "C" fn timer_interrupt_handler(frame: *const Aarch64ExceptionFrame) {
         let count = TIMER_TICK_COUNT[0].load(Ordering::Relaxed);
         if count <= 10 {
             emit_tick_breadcrumb(count);
-        }
-    }
-
-    // CPU0 divergence regression alarm.
-    //
-    // Installed by PR #334 (2026-04-22) after the CPU0 user-guard dispatch
-    // loop cost ~1 week to diagnose. The alarm fires a `panic!` at 30s
-    // uptime if CPU0's tick count is less than 10% of the max non-CPU0 CPU.
-    // This would have caught the guard loop on its first boot instead of
-    // letting users hunt "cursor doesn't work" symptoms for days.
-    //
-    // Trigger conditions:
-    //   - Any non-CPU0 CPU reaches tick 30000 (~30s of uptime)
-    //   - CPU0's tick count is < 10% of the max non-CPU0 tick count
-    //
-    // A panic is intentionally loud: this regression SHOULD make the
-    // system unbootable because silent degradation was the whole problem.
-    //
-    // Background: planning/cpu0-user-guard-autopsy/README.md.
-    if cpu_id >= 1 && cpu_id < 8 {
-        let this_cpu_ticks = TIMER_TICK_COUNT[cpu_id].load(Ordering::Relaxed);
-        if this_cpu_ticks == 30000 {
-            let cpu0 = TIMER_TICK_COUNT[0].load(Ordering::Relaxed);
-            let mut max_peer: u64 = 0;
-            for c in 1..8 {
-                let v = TIMER_TICK_COUNT[c].load(Ordering::Relaxed);
-                if v > max_peer {
-                    max_peer = v;
-                }
-            }
-            // 10% threshold: cpu0 * 10 < max_peer means cpu0 < 10% of max.
-            if cpu0.saturating_mul(10) < max_peer {
-                report_cpu0_regression(cpu0, max_peer);
-            }
         }
     }
 
@@ -898,22 +928,59 @@ pub extern "C" fn timer_interrupt_handler(frame: *const Aarch64ExceptionFrame) {
     } else {
         1
     };
+    let alive_ticks = elapsed_ticks.min(crate::task::idle_tick::LONGEST_WAIT_MS);
+    if let Some(alive) = ALIVE_TICKS.get(cpu_id) {
+        alive.fetch_add(alive_ticks, Ordering::Relaxed);
+    }
+
+    // CPU0 divergence regression alarm.
+    //
+    // Installed by PR #334 (2026-04-22) after the CPU0 user-guard dispatch
+    // loop cost ~1 week to diagnose. The alarm fires a `panic!` at 30s
+    // uptime if CPU0's tick count is less than 10% of the max non-CPU0 CPU.
+    // This would have caught the guard loop on its first boot instead of
+    // letting users hunt "cursor doesn't work" symptoms for days.
+    //
+    // Trigger conditions:
+    //   - Any non-CPU0 CPU reaches tick 30000 (~30s of uptime)
+    //   - CPU0's tick count is < 10% of the max non-CPU0 tick count
+    // Ticks are `ALIVE_TICKS`: an idle CPU 0 takes one interrupt a second.
+    //
+    // A panic is intentionally loud: this regression SHOULD make the
+    // system unbootable because silent degradation was the whole problem.
+    //
+    // Background: planning/cpu0-user-guard-autopsy/README.md.
+    if cpu_id >= 1 && cpu_id < 8 {
+        let this_cpu_ticks = ALIVE_TICKS[cpu_id].load(Ordering::Relaxed);
+        if this_cpu_ticks >= 30000 && this_cpu_ticks - alive_ticks < 30000 {
+            let cpu0 = ALIVE_TICKS[0].load(Ordering::Relaxed);
+            let mut max_peer: u64 = 0;
+            for c in 1..8 {
+                let v = ALIVE_TICKS[c].load(Ordering::Relaxed);
+                if v > max_peer {
+                    max_peer = v;
+                }
+            }
+            // 10% threshold: cpu0 * 10 < max_peer means cpu0 < 10% of max.
+            if cpu0.saturating_mul(10) < max_peer {
+                report_cpu0_regression(cpu0, max_peer);
+            }
+        }
+    }
 
     // Increment timer interrupt counter (used for debugging when needed)
     let _count = TIMER_INTERRUPT_COUNT.fetch_add(1, Ordering::Relaxed) + 1;
 
     // CPU 0 only: soft lockup detector
     if cpu_id == 0 {
-        let cpu0_tick = TIMER_TICK_COUNT[0].load(Ordering::Relaxed);
-        check_soft_lockup(cpu0_tick);
+        check_soft_lockup(ALIVE_TICKS[0].load(Ordering::Relaxed));
     }
 
     // CPU 0 only: record heartbeat as trace event (lock-free, ~5 instructions)
     // All xHCI diagnostic atomics remain for GDB inspection; no serial output.
     if cpu_id == 0 {
-        static CPU0_TICK: AtomicU64 = AtomicU64::new(0);
-        let cpu0_tick = CPU0_TICK.fetch_add(1, Ordering::Relaxed) + 1;
-        if cpu0_tick % 2000 == 0 {
+        let cpu0_tick = ALIVE_TICKS[0].load(Ordering::Relaxed);
+        if cpu0_tick / 2000 != (cpu0_tick - alive_ticks) / 2000 {
             crate::tracing::providers::irq::trace_heartbeat_marker(
                 (cpu0_tick / TARGET_TIMER_HZ) as u32,
             );
@@ -1116,7 +1183,7 @@ fn dump_gic_state() {
 ///
 /// Compares the current liveness counters against their last observed values.
 /// If no context switches, syscalls, or boot-test coordinator heartbeats occur for
-/// LOCKUP_THRESHOLD_TICKS CPU0-local timer interrupts (~5 seconds), it reports
+/// LOCKUP_THRESHOLD_TICKS of CPU 0's `ALIVE_TICKS` (~5 seconds), it reports
 /// the stall once through `dump_lockup_state`, which frames one bounded
 /// `BXCAP` capture. Its `THR` section reads scheduler-published atomics for
 /// the lock owner, current threads, and blocked waits.
@@ -1252,6 +1319,12 @@ fn emit_lockup_progress(stall_ticks: u64) {
     line.bytes(b" seconds (");
     line.dec(stall_ticks);
     line.bytes(b" ticks)\n");
+}
+
+/// The detector's clock.
+#[cfg(feature = "capture_lockup_oracle")]
+pub fn lockup_clock() -> u64 {
+    ALIVE_TICKS[0].load(Ordering::Relaxed)
 }
 
 /// The detector's real threshold, readable by the `capture_lockup_oracle`
