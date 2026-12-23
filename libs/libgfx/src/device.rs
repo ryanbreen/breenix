@@ -4,7 +4,8 @@
 //! GPU handles are not inherited across `fork`, so a child that draws gets a context of its
 //! own; the parent's handles are abandoned in the child without being destroyed there.
 
-use bgl::Context;
+use alloc::vec::Vec;
+use bgl::{Context, Fence};
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicU64, Ordering};
 #[cfg(target_os = "breenix")]
@@ -35,11 +36,69 @@ pub(crate) const TABLES: usize = 4;
 struct Slot {
     owner: AtomicU64,
     device: UnsafeCell<Option<Device>>,
+    kept: UnsafeCell<Kept>,
 }
-// SAFETY: `device` is only reached while the PID-tagged owner lock is held.
+// SAFETY: `device` and `kept` are only reached while the PID-tagged owner lock is held.
 unsafe impl Sync for Slot {}
 
-static SLOT: Slot = Slot { owner: AtomicU64::new(0), device: UnsafeCell::new(None) };
+static SLOT: Slot = Slot { owner: AtomicU64::new(0), device: UnsafeCell::new(None), kept: UnsafeCell::new(Kept::new()) };
+
+/// The draws a `Surface::batch` has made and not sent yet, all into one target. Everything
+/// else the process does with its device sends them first (`with`), and so does destroying a
+/// surface or texture (`settle`): a kept draw samples what its source held when it was drawn.
+struct Kept {
+    target: u64,
+    width: u32,
+    height: u32,
+    /// Each draw's scissor and commands.
+    segments: Vec<Vec<u32>>,
+    /// What became of the draws sent, until their surface's batch asks.
+    sent: Vec<Sent>,
+}
+
+struct Sent { target: u64, fence: Option<Fence>, error: Option<i64> }
+
+/// The most draws one submission carries, far below SUBMIT's draw cap.
+const KEPT_DRAWS: usize = 1024;
+
+impl Kept {
+    const fn new() -> Kept {
+        Kept { target: 0, width: 0, height: 0, segments: Vec::new(), sent: Vec::new() }
+    }
+
+    /// Send the kept draws on `context`. Returns whether the core no longer runs it (EIO).
+    fn send(&mut self, context: &mut Context) -> bool {
+        let segments = core::mem::take(&mut self.segments);
+        if segments.is_empty() { return false; }
+        let mut last = None;
+        let result = crate::surface::send_batch(&segments, &mut |words| {
+            context.begin(self.target, self.width, self.height);
+            context.append(words);
+            let sent = context.submit().inspect_err(|_| context.discard());
+            crate::surface::count_submission();
+            sent.map(|fence| last = Some(fence))
+        });
+        let at = self.sent.iter().position(|s| s.target == self.target).unwrap_or_else(|| {
+            self.sent.push(Sent { target: self.target, fence: None, error: None });
+            self.sent.len() - 1
+        });
+        let sent = &mut self.sent[at];
+        sent.fence = last.or(sent.fence);
+        sent.error = sent.error.or(result.err());
+        result == Err(-libbreenix::gpu::abi::errno::EIO)
+    }
+}
+
+/// When a use of the device sends the kept draws first.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Order {
+    /// Before it: it may change or destroy what they sample.
+    AfterKept,
+    /// Only if they draw into another target: it adds to this one's.
+    With(u64),
+    /// Not at all: it neither draws nor changes a resource they name.
+    Aside,
+}
 
 /// The calling process's id, or 0 when it cannot be read.
 pub(crate) fn pid() -> u64 {
@@ -58,35 +117,106 @@ pub(crate) fn with<R>(f: impl FnOnce(&mut Device) -> Result<R, i64>) -> Result<R
 pub(crate) fn with_requirements<R>(requirements: Option<u32>,
     f: impl FnOnce(&mut Device) -> Result<R, i64>,
 ) -> Result<R, i64> {
+    run(requirements, Order::AfterKept, |device, _| f(device))
+}
+
+/// As `with`, leaving a batch's kept draws kept: for an `f` that only reads the device, or
+/// makes a resource no kept draw names.
+pub(crate) fn aside<R>(f: impl FnOnce(&mut Device) -> Result<R, i64>) -> Result<R, i64> {
+    run(None, Order::Aside, |device, _| f(device))
+}
+
+struct Held<'a>(&'a AtomicU64, u64);
+impl Drop for Held<'_> {
+    fn drop(&mut self) { self.0.store(self.1 << 1, Ordering::Release); }
+}
+
+/// Lock this process's slot, as empty as a new one when a fork copied it.
+fn hold<'a>() -> Result<(Held<'a>, &'a mut Option<Device>, &'a mut Kept), i64> {
     let me = pid();
     if me == 0 { return Err(-libbreenix::gpu::abi::errno::EIO); }
     let inherited = acquire(&SLOT.owner, me);
-    struct Held<'a>(&'a AtomicU64, u64);
-    impl Drop for Held<'_> {
-        fn drop(&mut self) { self.0.store(self.1 << 1, Ordering::Release); }
-    }
-    let _held = Held(&SLOT.owner, me);
-    // A fork may snapshot Device mid-mutation while another thread owns it. Abandon
+    let held = Held(&SLOT.owner, me);
+    // A fork may snapshot the slot mid-mutation while another thread owns it. Abandon
     // those bytes without even reading or dropping the inherited Option's discriminant.
     if inherited {
-        unsafe { SLOT.device.get().write(None); }
+        // SAFETY: the PID-tagged lock is held.
+        unsafe { SLOT.device.get().write(None); SLOT.kept.get().write(Kept::new()); }
     }
-    // SAFETY: the PID-tagged lock is held for the rest of this call.
-    let slot = unsafe { &mut *SLOT.device.get() };
-    if slot.is_none() {
-        let requirements = requirements.unwrap_or(0);
-        *slot = Some(Device { context: Context::for_pipelines(requirements)?, requirements,
-            tables: [None; TABLES], declared: 0 });
+    // SAFETY: the PID-tagged lock is held until `held` drops, after the caller's last use.
+    Ok((held, unsafe { &mut *SLOT.device.get() }, unsafe { &mut *SLOT.kept.get() }))
+}
+
+fn run<R>(requirements: Option<u32>, order: Order,
+    f: impl FnOnce(&mut Device, &mut Kept) -> Result<R, i64>,
+) -> Result<R, i64> {
+    let (_held, slot, kept) = hold()?;
+    let make = |slot: &mut Option<Device>| -> Result<(), i64> {
+        if slot.is_none() {
+            let requirements = requirements.unwrap_or(0);
+            *slot = Some(Device { context: Context::for_pipelines(requirements)?, requirements,
+                tables: [None; TABLES], declared: 0 });
+        }
+        Ok(())
+    };
+    make(slot)?;
+    let first = match order {
+        Order::AfterKept => true,
+        Order::With(target) => kept.target != target,
+        Order::Aside => false,
+    };
+    if first && slot.as_mut().is_some_and(|device| kept.send(&mut device.context)) {
+        *slot = None;
+        make(slot)?;
     }
-    let device = slot.as_mut().expect("device created above");
+    let device = slot.as_mut().expect("device made above");
     if requirements.is_some_and(|r| r != device.requirements) {
         return Err(-libbreenix::gpu::abi::errno::EINVAL);
     }
-    let result = f(device);
+    let result = f(device, kept);
     if result.as_ref().err() == Some(&-libbreenix::gpu::abi::errno::EIO) {
         *slot = None;
     }
     result
+}
+
+/// Keep one draw into `target`, under the scissor `clip`, for the batch open on it.
+pub(crate) fn keep(target: u64, width: u32, height: u32, clip: [i32; 4],
+    draw: impl FnOnce(&mut Context),
+) -> Result<(), i64> {
+    run(None, Order::With(target), |device, kept| {
+        let context = &mut device.context;
+        context.begin(target, width, height);
+        let start = context.commands().len();
+        // The whole target's scissor too, so that each kept draw sets its own clip.
+        context.set_clip(clip);
+        draw(context);
+        (kept.target, kept.width, kept.height) = (target, width, height);
+        kept.segments.push(context.commands()[start..].to_vec());
+        context.discard();
+        if kept.segments.len() >= KEPT_DRAWS && kept.send(context) {
+            return Err(-libbreenix::gpu::abi::errno::EIO);
+        }
+        Ok(())
+    })
+}
+
+/// Send what the batch open on `target` kept: the fence of its last submission, and the first
+/// error of any of them.
+pub(crate) fn finish(target: u64) -> (Option<Fence>, Option<i64>) {
+    let sent = run(None, Order::AfterKept, |_, kept| {
+        Ok(kept.sent.iter().position(|s| s.target == target).map(|at| kept.sent.swap_remove(at)))
+    });
+    match sent {
+        Ok(sent) => sent.map_or((None, None), |s| (s.fence, s.error)),
+        Err(e) => (None, Some(e)),
+    }
+}
+
+/// Send any kept draws: the caller is about to destroy a resource they may sample.
+pub(crate) fn settle() {
+    let Ok((_held, slot, kept)) = hold() else { return };
+    if slot.as_mut().is_some_and(|device| kept.send(&mut device.context)) { *slot = None; }
 }
 
 impl Drop for Device {
@@ -181,8 +311,9 @@ pub(crate) fn retire() {
     let inherited = acquire(&SLOT.owner, me);
     // SAFETY: the PID-tagged slot lock is held.
     unsafe {
-        if inherited { SLOT.device.get().write(None); }
+        if inherited { SLOT.device.get().write(None); SLOT.kept.get().write(Kept::new()); }
         drop((&mut *SLOT.device.get()).take());
+        *SLOT.kept.get() = Kept::new();
     }
     SLOT.owner.store(me << 1, Ordering::Release);
 }

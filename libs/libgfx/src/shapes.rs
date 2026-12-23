@@ -19,7 +19,7 @@ fn shape(fb: &mut Surface, pipe: u32, colour: u32, visible: Box64, params: &[i32
     for (slot, v) in p.iter_mut().zip(params) {
         *slot = *v as u32;
     }
-    fb.submit_shape(|c| c.draw(pipe, colour, 0, 0, 0, &[Instance { rect: visible.corners(), params: p }]));
+    fb.submit(|c| c.draw(pipe, colour, 0, 0, 0, &[Instance { rect: visible.corners(), params: p }]));
 }
 
 /// The pixels of the half-open rectangle `(x, y, w, h)` (section 5.1): one `solid` instance.
@@ -29,7 +29,7 @@ pub fn fill_rect(fb: &mut Surface, x: i32, y: i32, w: i32, h: i32, color: Color)
         return;
     }
     work::add(1);
-    fb.submit_shape(|c| c.solid(word(color), &[r.corners()]));
+    fb.submit(|c| c.solid(word(color), &[r.corners()]));
     fb.mark(r);
 }
 
@@ -61,7 +61,7 @@ pub fn draw_rect(fb: &mut Surface, x: i32, y: i32, w: i32, h: i32, color: Color)
         }
     }
     if n > 0 {
-        fb.submit_shape(|c| c.solid(word(color), &visible[..n]));
+        fb.submit(|c| c.solid(word(color), &visible[..n]));
     }
     fb.mark(r);
 }
@@ -164,7 +164,7 @@ const fn shade_table() -> [u8; SHADE_WIDTH * SHADE_TILE] {
 
 /// The shade table's texture in the process's context, uploaded whole the first time.
 fn shade_texture() -> Result<Table, i64> {
-    device::with(|d| {
+    device::aside(|d| {
         d.table(3, |context| {
             let (w, h) = (SHADE_WIDTH as u32, SHADE_TILE as u32);
             let texture = gpu::texture_create(abi::format::R8, w, h)?;

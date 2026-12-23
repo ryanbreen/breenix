@@ -90,7 +90,7 @@ fn table_index(ch: char) -> u32 {
 /// The size's table texture in the process's context, uploaded whole the first time.
 fn texture(height: RasterHeight) -> Result<Table, i64> {
     let index = if matches!(height, RasterHeight::Size16) { 1 } else { 2 };
-    device::with(|d| {
+    device::aside(|d| {
         d.table(index, |context| {
             let (w, h) = (get_raster_width(FontWeight::Regular, height) as u32, height.val() as u32);
             let rows = table_rows(height);

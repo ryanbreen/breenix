@@ -137,7 +137,7 @@ pub static FONT_TABLE: [u8; 256 * 7] = {
 
 /// This table's texture in the process's context, uploaded whole the first time.
 fn texture() -> Result<Table, i64> {
-    device::with(|d| {
+    device::aside(|d| {
         d.table(0, |context| {
             let texture = gpu::texture_create(abi::format::R8, 1, FONT_TABLE.len() as u32)?;
             let rect = [0, 0, 1, FONT_TABLE.len() as u32];
