@@ -75,26 +75,27 @@ fn widget_set_reports_roles_values_flags_and_children() {
 
 #[test]
 fn scrolled_items_keep_keys_and_report_ancestor_clip_and_visibility() {
-    let theme = *Theme::active();
+    // The square look's rows start at the list's own edge.
+    let theme = Theme::fixture();
     let mut list = List::new(Rect::new(10, 20, 100, 40), 20, vec![
         ListItem::new("a", "Alpha"), ListItem::new("b", "Beta"), ListItem::new("c", "Gamma"),
     ]);
+    list.set_theme(&theme);
+    let keys = |nodes: &[libbui::tree::Node]| nodes.iter().map(|n| n.key.clone()).collect::<Vec<_>>();
     let ancestor = Rect::new(15, 20, 80, 35);
     let before = list.tree_nodes("list", Some("panel"), ancestor, &theme);
     assert_eq!(before[0].role, Role::List);
+    assert_eq!(keys(&before), ["list", "list/a", "list/b"]);
     assert!(before[1].flags.contains(&Flag::Visible));
-    assert!(!before[3].flags.contains(&Flag::Visible));
     list.set_offset(20);
     let after = list.tree_nodes("list", Some("panel"), ancestor, &theme);
-    assert_eq!(after[1].key, before[1].key);
-    assert_eq!(after[1].bounds, [10, 0, 100, 20]);
-    assert_eq!(after[1].clip, [15, 20, 80, 0]);
-    assert!(!after[1].flags.contains(&Flag::Visible));
-    assert_eq!(after[2].clip, [15, 20, 80, 20]);
-    assert_eq!(after[3].clip, [15, 40, 80, 15]);
+    assert_eq!(keys(&after), ["list", "list/b", "list/c"]);
+    assert_eq!(after[1].bounds, [10, 20, 100, 20]);
+    assert_eq!(after[1].clip, [15, 20, 80, 20]);
+    assert_eq!(after[2].clip, [15, 40, 80, 15]);
     list.update(&InputState::from_raw(20, 45, 1, 0, 1));
     assert_eq!(list.selected(), Some(2));
-    assert!(list.tree_nodes("list", None, ancestor, &theme)[3].flags.contains(&Flag::Selected));
+    assert!(list.tree_nodes("list", None, ancestor, &theme)[2].flags.contains(&Flag::Selected));
 }
 
 #[test]

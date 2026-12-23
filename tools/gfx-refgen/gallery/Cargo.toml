@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 description = "Draws every Widget Gallery page on the CPU reference raster, for builders to compare against"
 publish = false
+default-run = "gallery-render"
 
 [workspace]
 

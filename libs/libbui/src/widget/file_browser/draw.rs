@@ -15,6 +15,7 @@ use crate::rect::Rect;
 use crate::text;
 use crate::theme::Theme;
 use crate::tree::{Flag, Node, Role};
+use crate::widget::rows::fill_round as round;
 
 /// `label` as the look's font can draw it: the bitmap font has only ASCII, so the few other
 /// characters the browser writes become their ASCII spellings there.
@@ -41,14 +42,6 @@ pub(crate) fn fit(label: &[u8], width: i32, size: f32, theme: &Theme) -> Vec<u8>
 
 fn hline(fb: &mut FrameBuf, x: i32, y: i32, w: i32, c: Color) {
     shapes::fill_rect(fb, x, y, w, 1, c);
-}
-
-fn round(fb: &mut FrameBuf, r: Rect, radius: i32, c: Color) {
-    if radius <= 0 {
-        shapes::fill_rect(fb, r.x, r.y, r.w, r.h, c);
-    } else {
-        shapes::rounded_rect(fb, r.x, r.y, r.w, r.h, radius, c);
-    }
 }
 
 pub(super) fn draw(b: &FileBrowser, fb: &mut FrameBuf, theme: &Theme) {
@@ -153,16 +146,12 @@ pub(super) fn draw(b: &FileBrowser, fb: &mut FrameBuf, theme: &Theme) {
     // Rows.
     let list = l.list;
     shapes::push_clip(fb, libgfx::surface::Rect::new(list.x, list.y, list.w, list.h));
-    let first_row = (b.scroll / l.row_h.max(1)) as usize;
-    let shown = (list.h / l.row_h.max(1)) as usize + 2;
     let selection_back = if b.focused { theme.selected_focus } else { theme.selected_soft };
-    let scrolls = b.content_h() > list.h;
-    let inset = theme.space.s;
-    for row in first_row..(first_row + shown).min(b.model.rows.len()) {
-        let r = b.row_rect(row);
+    for row in b.rows.visible() {
+        let r = b.rows.row_rect(row);
         let info = b.model.rows[row];
         let tx = |depth: usize| r.x + theme.space.m + depth as i32 * l.indent + l.icon + 2;
-        let band = Rect::new(r.x + inset, r.y, r.w - 2 * inset - if scrolls { 8 } else { 0 }, r.h);
+        let band = b.rows.band(row, theme);
         match info.kind {
             RowKind::Loading => {
                 let label = b"Loading\xe2\x80\xa6";
@@ -192,17 +181,9 @@ pub(super) fn draw(b: &FileBrowser, fb: &mut FrameBuf, theme: &Theme) {
         let full = path::join(b.model.folder_path(info.folder), &entry.name);
         let selected = b.selection.contains(&full);
         if selected {
-            // Neighbouring selected rows join into one block: square where they meet.
-            round(fb, band, theme.radius, selection_back);
-            let r2 = theme.radius.max(0);
-            if b.row_selected(row.wrapping_sub(1)) {
-                shapes::fill_rect(fb, band.x, band.y, band.w, r2, selection_back);
-            }
-            if b.row_selected(row + 1) {
-                shapes::fill_rect(fb, band.x, band.bottom() - r2, band.w, r2, selection_back);
-            }
+            b.rows.draw_band(fb, row, selection_back, b.row_selected(row.wrapping_sub(1)), b.row_selected(row + 1), theme);
         } else if b.hover == Hover::Row(row) {
-            round(fb, band, theme.radius, mix(theme.panel_bg, theme.text_primary, 14));
+            b.rows.draw_band(fb, row, mix(theme.panel_bg, theme.text_primary, 14), false, false, theme);
         }
         let allowed = b.allowed(entry);
         let ink = if selected && b.focused { theme.text_active } else { theme.text_primary };
@@ -235,7 +216,7 @@ pub(super) fn draw(b: &FileBrowser, fb: &mut FrameBuf, theme: &Theme) {
                 Some(t) => fmt::modified(t, b.clock.0, b.clock.1),
                 None => "\u{2014}".as_bytes().to_vec(),
             };
-            let s = fit(&s, date_col.w - if scrolls { 12 } else { 0 }, small, theme);
+            let s = fit(&s, date_col.w - if b.rows.scrolls() { 12 } else { 0 }, small, theme);
             put(fb, &s, date_col.x, &r, small, quiet, theme);
         }
     }
@@ -249,14 +230,7 @@ pub(super) fn draw(b: &FileBrowser, fb: &mut FrameBuf, theme: &Theme) {
         rn.field.draw(fb, theme);
     }
     // The scroll thumb, over the rows' right edge.
-    if scrolls {
-        let t = b.thumb();
-        let live = b.thumb_drag.is_some() || b.hover == Hover::Thumb;
-        let w = if live { 8 } else { 6 };
-        let color = if live { theme.scroll_thumb_active } else { theme.scroll_thumb };
-        let r = Rect::new(t.right() - w - 3, t.y + 3, w, t.h - 6);
-        round(fb, r, w / 2, color);
-    }
+    b.rows.draw_bar(fb, b.hover == Hover::Thumb, theme);
     fb.pop_clip();
 
     if b.goto.is_some() {
@@ -361,14 +335,12 @@ pub(super) fn tree_nodes(b: &FileBrowser, key: &str, parent: Option<&str>, clip:
     }
     let rows = format!("{key}/rows");
     let mut list = node(&rows, Some(key), Role::List, "Files", b.layout.list, clip);
-    list.value = serde_json::json!({ "rows": b.model.rows.len(), "scroll": b.scroll, "hidden": b.model.show_hidden });
+    list.value = serde_json::json!({ "rows": b.model.rows.len(), "scroll": b.rows.scroll(), "hidden": b.model.show_hidden });
     out.push(list);
     let view = b.layout.list.intersection(clip);
-    let first = (b.scroll / b.layout.row_h.max(1)) as usize;
-    let shown = (b.layout.list.h / b.layout.row_h.max(1)) as usize + 2;
-    for row in first..(first + shown).min(b.model.rows.len()) {
+    for row in b.rows.visible() {
         let info = b.model.rows[row];
-        let r = b.row_rect(row);
+        let r = b.rows.row_rect(row);
         let k = format!("{rows}/{row}");
         let n = match info.kind {
             RowKind::Entry(_) => {
@@ -394,11 +366,7 @@ pub(super) fn tree_nodes(b: &FileBrowser, key: &str, parent: Option<&str>, clip:
         };
         out.push(n);
     }
-    if b.content_h() > b.layout.list.h {
-        let mut n = node(&format!("{key}/scroll"), Some(key), Role::ScrollThumb, "", b.thumb(), clip);
-        flag(&mut n, Flag::Pressed, b.thumb_drag.is_some());
-        out.push(n);
-    }
+    out.extend(b.rows.bar_nodes(key, clip, true));
     if let Some(rn) = &b.rename {
         use crate::widget::Widget;
         out.push(rn.field.tree_node(&format!("{key}/rename"), Some(key), clip));

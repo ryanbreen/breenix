@@ -72,6 +72,14 @@ Each control in `libbui::widget` is a value you keep between frames: `Button`, `
 
 Most controls also have `set_enabled(false)`, which stops them from reacting.
 
+A `List` takes its rows as `ListItem`s: a key, a name, and if you like an icon, a second line, or
+a section heading. Change them with `set_items`; the selection stays on the row with the same
+key. It reports `ListEvent::Selected(row)` when the selection moves and `ListEvent::Activated(row)`
+for a double-click or Return, and it scrolls by the wheel (`scroll`), its bar, and the keys. Call
+`set_time` before `key` so typing can jump to a name. Give it `empty_message` for when it has no
+rows, and draw a row's content yourself with `draw_with` if a name and a second line are not
+enough.
+
 ## Menus and shortcuts
 
 Turn a key press into libbui's form with `delivered.event.key_input()`. Shortcuts are written

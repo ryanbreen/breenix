@@ -233,13 +233,17 @@ impl Widgets {
             amount,
             status: Label::new(rect(layout::STATUS), b"PASS"),
             menu,
-            list: List::new(
-                rect(layout::LIST),
-                layout::ROW_HEIGHT,
-                (0..layout::LIST_ITEMS)
-                    .map(|i| ListItem::new(&format!("item-{i:02}"), &format!("Item {i:02}")))
-                    .collect(),
-            ),
+            list: {
+                let mut list = List::new(
+                    rect(layout::LIST),
+                    layout::ROW_HEIGHT,
+                    (0..layout::LIST_ITEMS)
+                        .map(|i| ListItem::new(&format!("item-{i:02}"), &format!("Item {i:02}")))
+                        .collect(),
+                );
+                list.set_theme(&theme);
+                list
+            },
             tabs,
             terminal: Terminal::new(),
             focus,
