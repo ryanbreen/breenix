@@ -1,0 +1,29 @@
+.TH XZLESS 1 "December 2026" "Wonderland" "User Commands"
+.SH NAME
+xzless \- browse xz or lzma compressed text with less
+.SH SYNOPSIS
+.B xzless [LESS-OPTION]... [FILE]...
+.SH DESCRIPTION
+Run less with xz as the preprocessor for each file and for standard input.
+Plain files pass through unchanged. Use Space to advance, b to turn
+back a page, / to search, and q to leave.
+.SH OPTIONS
+Options go to less. For example, \-N shows line numbers and
+\-F exits if the text fits on one screen.
+Use \-\- before names beginning with a dash.
+A first argument of \-\-help or \-\-version describes xzless itself.
+.SH ENVIRONMENT
+.B LESSOPEN
+is always set to
+.BR "||\-xz \-\-format=auto \-cdfqQ \-\- %s" .
+.B LESSMETACHARS
+is set to the characters special to the shell unless it already has a value.
+less quotes them in file names.
+.SH EXIT STATUS
+The status is that of less. Damaged data is reported by xz on standard error.
+.SH EXAMPLE
+.EX
+xzless -N history.xz
+.EE
+.SH SEE ALSO
+less(1), xz(1), xzmore(1), zless(1)

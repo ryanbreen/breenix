@@ -1,0 +1,6 @@
+RANGE                                  SIZE  STATE REMOVABLE BLOCK
+0x0000000000000000-0x000000001fffffff  512M online        no   0-3
+
+Memory block size:                128M
+Total online memory:              512M
+Total offline memory:               0B

@@ -50,9 +50,9 @@ extern "C" {
 }
 
 /// A path relative to an open directory, or to the current one. No call
-/// except `is_writable`, `pin_directory`, `open_write`, and
-/// `open_component(true)` follows a final symbolic link. Std resolves whole paths, so it has no
-/// safe equivalent of these calls.
+/// except `is_writable`, `pin_directory`, `open_write`, `open_read(true, _)`,
+/// `pin(true, _)`, and `open_component(true)` follows a final symbolic link.
+/// Std resolves whole paths, so it has no safe equivalent of these calls.
 #[derive(Clone, Copy)]
 pub struct Entry<'a> {
     pub parent: Option<&'a File>,
@@ -130,6 +130,25 @@ impl Entry<'_> {
     /// Open relative to the pinned parent without following links or waiting on a FIFO.
     pub fn open_read_nofollow(&self) -> io::Result<File> {
         self.open(abi::O_NOFOLLOW | abi::O_NONBLOCK, 0)
+    }
+
+    /// Open for reading without waiting on a FIFO, following a final link
+    /// only on request, and accepting only a directory on request.
+    pub fn open_read(&self, follow: bool, directory: bool) -> io::Result<File> {
+        self.open(abi::O_NONBLOCK | Self::lookup(follow, directory), 0)
+    }
+
+    /// `open_read` for a handle that names the file but cannot read it,
+    /// which needs no permission on the file and opens no device. Without
+    /// `follow`, a final link is itself the file.
+    #[cfg(target_os = "linux")]
+    pub fn pin(&self, follow: bool, directory: bool) -> io::Result<File> {
+        self.open(abi::O_PATH | Self::lookup(follow, directory), 0)
+    }
+
+    fn lookup(follow: bool, directory: bool) -> u32 {
+        let link = if follow { 0 } else { abi::O_NOFOLLOW };
+        link | if directory { abi::O_DIRECTORY } else { 0 }
     }
 
     /// Inspect the opened file before truncating. A substituted FIFO must not block.

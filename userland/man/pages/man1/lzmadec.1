@@ -1,0 +1,41 @@
+.TH LZMADEC 1 "December 2026" "Wonderland" "User Commands"
+.SH NAME
+lzmadec \- expand .lzma files to standard output
+.SH SYNOPSIS
+.B lzmadec [OPTION]... [FILE]...
+.SH DESCRIPTION
+Expand each .lzma file in turn and write the data to standard output. A dash or
+no operands reads standard input. Input files stay in place.
+Each file holds one stream with an end marker or a stored size. The format has
+no checksum, so some damage goes unnoticed.
+.PP
+Only this format is read, and no option comes from XZ_DEFAULTS or XZ_OPT.
+lzmadec stops at the first failure. The data before the fault may already be
+written, so check the exit status before using the result.
+.SH OPTIONS
+.TP
+.B \-d, \-\-decompress, \-\-uncompress
+.TQ
+.B \-k, \-\-keep
+.TQ
+.B \-c, \-\-stdout, \-\-to\-stdout
+.TQ
+.B \-Q, \-\-no\-warn
+Accepted for compatibility with xz. They select what lzmadec always does.
+.TP
+.B \-q, \-\-quiet
+Give this twice to hide errors. Wrong options are still reported.
+.TP
+.B \-h, \-\-help, \-V, \-\-version
+Show a summary or the version, then exit.
+.SH LIMITATIONS
+The sum of the literal context and literal position bits must be at most four,
+as for xz.
+.SH EXIT STATUS
+Return 0 if every file was expanded, or 1 for an error.
+.SH EXAMPLE
+.EX
+lzmadec notes.lzma | wc -l
+.EE
+.SH SEE ALSO
+lzcat(1), xz(1), xzdec(1)

@@ -1,0 +1,483 @@
+{
+  "format": 1,
+  "program": "xzgrep",
+  "binary": "xzgrep",
+  "provenance": "bcapture --linux, using the xz-utils package's commands.",
+  "cases": [
+    {
+      "id": "match",
+      "argv": [
+        "bravo",
+        "a.xz"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "several",
+      "argv": [
+        "-n",
+        "a",
+        "a.xz",
+        "b.xz",
+        "plain"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "ignore-case",
+      "argv": [
+        "-i",
+        "BRAVO",
+        "a.xz",
+        "b.xz"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "count",
+      "argv": [
+        "-c",
+        "a",
+        "a.xz",
+        "b.xz"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "fixed",
+      "argv": [
+        "-F",
+        "a.",
+        "a.xz",
+        "plain"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "quiet",
+      "argv": [
+        "-q",
+        "bravo",
+        "a.xz"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "list",
+      "argv": [
+        "-l",
+        "bravo",
+        "a.xz",
+        "b.xz",
+        "plain"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "none",
+      "argv": [
+        "zulu",
+        "a.xz"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "stdin",
+      "argv": [
+        "bravo"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "no-name",
+      "argv": [
+        "-h",
+        "bravo",
+        "a.xz",
+        "b.xz",
+        "plain"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "with-name",
+      "argv": [
+        "-H",
+        "bravo",
+        "a.xz"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "with-name-stdin",
+      "argv": [
+        "-Hn",
+        "bravo"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "invert",
+      "argv": [
+        "-vn",
+        "bravo",
+        "a.xz",
+        "plain"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "word",
+      "argv": [
+        "-w",
+        "alpha",
+        "a.xz",
+        "plain"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "line",
+      "argv": [
+        "-x",
+        "alpha",
+        "a.xz",
+        "plain"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "only",
+      "argv": [
+        "-ob",
+        "a[lr]",
+        "a.xz"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "max-count",
+      "argv": [
+        "-m1",
+        "a",
+        "a.xz",
+        "b.xz"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "extended",
+      "argv": [
+        "-E",
+        "br|ch",
+        "a.xz"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "basic",
+      "argv": [
+        "-G",
+        "br\\|ch",
+        "a.xz"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "long-options",
+      "argv": [
+        "--ignore-case",
+        "--line-number",
+        "--count",
+        "BRAVO",
+        "a.xz",
+        "b.xz"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "around",
+      "argv": [
+        "-C1",
+        "bravo",
+        "a.xz"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "before",
+      "argv": [
+        "-B1",
+        "bravo",
+        "a.xz"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "after",
+      "argv": [
+        "-A1",
+        "bravo",
+        "a.xz"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "end-options",
+      "argv": [
+        "-n",
+        "--",
+        "-dash",
+        "d"
+      ],
+      "source": "gnu",
+      "fixture": "dash"
+    },
+    {
+      "id": "missing",
+      "argv": [
+        "alpha",
+        "no.xz"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "missing-among",
+      "argv": [
+        "alpha",
+        "a.xz",
+        "no.xz",
+        "plain"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "recursive",
+      "argv": [
+        "-r",
+        "alpha",
+        "a.xz"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "directories",
+      "argv": [
+        "-d",
+        "skip",
+        "alpha",
+        "a.xz"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "bad-pattern",
+      "argv": [
+        "-E",
+        "a(",
+        "a.xz"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "without-match",
+      "argv": [
+        "-L",
+        "bravo",
+        "a.xz",
+        "b.xz",
+        "plain"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "without-match-none",
+      "argv": [
+        "-L",
+        "zulu",
+        "a.xz"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "list-none",
+      "argv": [
+        "-l",
+        "zulu",
+        "a.xz"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "space-name",
+      "argv": [
+        "-H",
+        "bravo",
+        "sp ace.xz",
+        "x;echo pwned"
+      ],
+      "source": "gnu",
+      "fixture": "names"
+    },
+    {
+      "id": "empty",
+      "argv": [
+        "a",
+        "empty",
+        "nil.xz"
+      ],
+      "source": "gnu",
+      "fixture": "empty"
+    },
+    {
+      "id": "color",
+      "argv": [
+        "--color=always",
+        "bravo",
+        "a.xz"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "patterns",
+      "argv": [
+        "-e",
+        "delta",
+        "-e",
+        "bravo",
+        "a.xz",
+        "b.xz"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "pattern-file",
+      "argv": [
+        "-f",
+        "pat",
+        "a.xz",
+        "b.xz"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "after-several",
+      "argv": [
+        "-A1",
+        "alpha",
+        "a.xz",
+        "b.xz"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "formats",
+      "argv": [
+        "-c",
+        "a",
+        "a.gz",
+        "a.bz2",
+        "a.lzma",
+        "a.zst",
+        "a.lzo"
+      ],
+      "source": "gnu",
+      "fixture": "formats"
+    },
+    {
+      "id": "newline-name",
+      "argv": [
+        "-H",
+        "bravo",
+        {
+          "hex": "610a772070776e65640a3b6563686f2078203e70776e65643b2e787a"
+        }
+      ],
+      "source": "gnu",
+      "fixture": "hostile",
+      "tree": [
+        "pwned"
+      ]
+    },
+    {
+      "id": "shell-name",
+      "argv": [
+        "-n",
+        "bravo",
+        {
+          "hex": "617c265c257327222e787a"
+        },
+        {
+          "hex": "610a772070776e65640a3b6563686f2078203e70776e65643b2e787a"
+        }
+      ],
+      "source": "gnu",
+      "fixture": "hostile",
+      "tree": [
+        "pwned"
+      ]
+    },
+    {
+      "id": "damaged",
+      "argv": [
+        "alpha",
+        "trunc.xz"
+      ],
+      "source": "gnu",
+      "fixture": "damaged"
+    },
+    {
+      "id": "null-data",
+      "argv": [
+        "-z",
+        "alpha",
+        "a.xz"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "select-files",
+      "argv": [
+        "--include=x",
+        "alpha",
+        "a.xz"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    }
+  ]
+}

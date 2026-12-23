@@ -1,0 +1,129 @@
+{
+  "format": 1,
+  "program": "xzfgrep",
+  "binary": "xzfgrep",
+  "provenance": "bcapture --linux, using the xz-utils package's commands.",
+  "cases": [
+    {
+      "id": "match",
+      "argv": [
+        "bravo",
+        "a.xz"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "several",
+      "argv": [
+        "-n",
+        "a",
+        "a.xz",
+        "b.xz",
+        "plain"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "ignore-case",
+      "argv": [
+        "-i",
+        "BRAVO",
+        "a.xz",
+        "b.xz"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "count",
+      "argv": [
+        "-c",
+        "a",
+        "a.xz",
+        "b.xz"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "fixed",
+      "argv": [
+        "-F",
+        "a.",
+        "a.xz",
+        "plain"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "quiet",
+      "argv": [
+        "-q",
+        "bravo",
+        "a.xz"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "list",
+      "argv": [
+        "-l",
+        "bravo",
+        "a.xz",
+        "b.xz",
+        "plain"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "none",
+      "argv": [
+        "zulu",
+        "a.xz"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "stdin",
+      "argv": [
+        "bravo"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "dot",
+      "argv": [
+        "alpha.",
+        "a.xz",
+        "plain"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "missing",
+      "argv": [
+        "alpha",
+        "no.xz"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "invert",
+      "argv": [
+        "-v",
+        "a.$",
+        "a.xz"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    }
+  ]
+}

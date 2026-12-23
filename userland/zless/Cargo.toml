@@ -10,4 +10,7 @@ workspace = true
 
 [dependencies]
 bu-diag = { path = "../crates/bu-diag" }
+bu-expand = { path = "../crates/bu-expand" }
+bu-screen = { path = "../crates/bu-screen" }
+bu-sys = { path = "../crates/bu-sys" }
 gzip = { path = "../gzip" }

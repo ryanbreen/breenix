@@ -1,0 +1,8 @@
+BLOCK   STATE
+  0-1  online
+    2 offline
+  5-6  online
+
+Memory block size:                128M
+Total online memory:              512M
+Total offline memory:             128M

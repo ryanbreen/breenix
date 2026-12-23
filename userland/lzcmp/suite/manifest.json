@@ -1,0 +1,124 @@
+{
+  "format": 1,
+  "program": "lzcmp",
+  "binary": "lzcmp",
+  "provenance": "bcapture --linux, using the xz-utils package's commands.",
+  "cases": [
+    {
+      "id": "same-one",
+      "argv": [
+        "a.lzma"
+      ],
+      "source": "gnu",
+      "fixture": "pair"
+    },
+    {
+      "id": "same-two",
+      "argv": [
+        "a.lzma",
+        "a"
+      ],
+      "source": "gnu",
+      "fixture": "pair"
+    },
+    {
+      "id": "silent",
+      "argv": [
+        "-s",
+        "a.lzma",
+        "b.lzma"
+      ],
+      "source": "gnu",
+      "fixture": "pair"
+    },
+    {
+      "id": "limit",
+      "argv": [
+        "-n3",
+        "a.lzma",
+        "b.lzma"
+      ],
+      "source": "gnu",
+      "fixture": "pair"
+    },
+    {
+      "id": "skip",
+      "argv": [
+        "-i8",
+        "a.lzma",
+        "b.lzma"
+      ],
+      "source": "gnu",
+      "fixture": "pair"
+    },
+    {
+      "id": "list",
+      "argv": [
+        "-l",
+        "a.lzma"
+      ],
+      "source": "gnu",
+      "fixture": "stale"
+    },
+    {
+      "id": "one-differs",
+      "argv": [
+        "a.lzma"
+      ],
+      "source": "gnu",
+      "fixture": "stale"
+    },
+    {
+      "id": "right-plain",
+      "argv": [
+        "a.lzma",
+        "b"
+      ],
+      "source": "gnu",
+      "fixture": "pair"
+    },
+    {
+      "id": "both-plain",
+      "argv": [
+        "a",
+        "b"
+      ],
+      "source": "gnu",
+      "fixture": "pair"
+    },
+    {
+      "id": "two",
+      "argv": [
+        "a.lzma",
+        "b.lzma"
+      ],
+      "source": "gnu",
+      "fixture": "pair"
+    },
+    {
+      "id": "list-two",
+      "argv": [
+        "-l",
+        "a.lzma",
+        "b.lzma"
+      ],
+      "source": "gnu",
+      "fixture": "pair"
+    },
+    {
+      "id": "no-operands",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "many",
+      "argv": [
+        "a.lzma",
+        "b.lzma",
+        "a.lzma"
+      ],
+      "source": "gnu",
+      "fixture": "pair"
+    }
+  ]
+}

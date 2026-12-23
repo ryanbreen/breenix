@@ -1,0 +1,34 @@
+{
+ "entries": [
+  {
+   "kind": "file",
+   "path": "mactab",
+   "text": "# Names for the cards.\nn 02:00:00:00:00:91\nm 02:00:00:00:00:92 # spare\n"
+  },
+  {
+   "kind": "file",
+   "path": "bad-mac",
+   "text": "# c\nx zz:00\n"
+  },
+  {
+   "kind": "file",
+   "path": "bad-mac-later",
+   "text": "n 02:00:00:00:00:91\n\n# c\n\nx zz:00\n"
+  },
+  {
+   "kind": "file",
+   "path": "one-word",
+   "text": "bad\n"
+  },
+  {
+   "kind": "file",
+   "path": "long-name",
+   "text": "aaaaaaaaaaaaaaaaaaaa 00:00:00:00:00:00\n"
+  },
+  {
+   "kind": "file",
+   "path": "comments",
+   "text": "# only a comment\n\n   \n  x\t02:00:00:00:00:93 more words # trailing\n"
+  }
+ ]
+}

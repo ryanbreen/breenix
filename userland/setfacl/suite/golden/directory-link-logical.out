@@ -1,0 +1,3 @@
+dl: u::rwx,u:4321:r--,g::r-x,m::r-x,o::r-x,*
+dl/sub: u::rwx,u:4321:r--,g::r-x,m::r-x,o::---,*
+dl/sub/x: u::rw-,u:4321:r--,g::---,m::r--,o::r--,*
