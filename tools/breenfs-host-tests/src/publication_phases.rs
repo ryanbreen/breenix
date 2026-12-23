@@ -1,7 +1,7 @@
 //! E24 coordinator ledger 583(x8): count the remaining publication phases.
 use super::*;
 use super::super::btree;
-use std::{cell::RefCell, collections::BTreeMap, sync::Mutex as HostMutex, time::Instant};
+use std::{cell::RefCell, collections::BTreeMap, mem::ManuallyDrop, sync::Mutex as HostMutex, time::Instant};
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct Counts {
@@ -17,12 +17,15 @@ pub(crate) fn visit(column: usize) {
         ROWS.with(|r| r.borrow_mut().entry(p).or_default().work[column] += 1);
     }});
 }
+// ManuallyDrop: std allocates to register a destructor, perhaps inside an
+// allocation sweep that would then abort.
 std::thread_local! {
-    static AFTER: RefCell<Option<(&'static str, Box<dyn FnOnce()>)>> = const { RefCell::new(None) };
+    static AFTER: RefCell<ManuallyDrop<Option<(&'static str, Box<dyn FnOnce()>)>>>
+        = const { RefCell::new(ManuallyDrop::new(None)) };
 }
 /// Run `hook` once, when this thread's next phase `name` ends.
 pub(super) fn after(name: &'static str, hook: impl FnOnce() + 'static) {
-    AFTER.with(|slot| *slot.borrow_mut() = Some((name, Box::new(hook))));
+    AFTER.with(|slot| **slot.borrow_mut() = Some((name, Box::new(hook))));
 }
 pub(super) struct Phase {
     previous: Option<&'static str>,

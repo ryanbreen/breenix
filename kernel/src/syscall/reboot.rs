@@ -37,7 +37,7 @@ pub fn ctrl_alt_del_pressed() {
 /// LINUX_REBOOT_CMD_RESTART" at once; with it off, "a SIGINT signal to be sent
 /// to init (process 1)". This kernel's restart first makes the filesystems
 /// read-only, as its reboot(2) restart does. If one of them asks for another try
-/// (EBUSY or ENOMEM, with its changes kept), PID 1 is told instead.
+/// with its changes kept (`keeps_changes`), PID 1 is told instead.
 pub fn take_ctrl_alt_del() {
     if !CTRL_ALT_DEL_PENDING.swap(false, Ordering::AcqRel) {
         return;
@@ -49,10 +49,7 @@ pub fn take_ctrl_alt_del() {
     let can_restart = true;
     if ctrl_alt_del_restarts() && can_restart {
         crate::serial_println!("[shutdown] ctrl-alt-del restart");
-        let kept = match crate::fs::vfs::shutdown() {
-            Err(error) => matches!(error.0, super::errno::EBUSY | super::errno::ENOMEM),
-            Ok(()) => false,
-        };
+        let kept = crate::fs::vfs::shutdown().is_err_and(crate::fs::vfs::keeps_changes);
         #[cfg(target_arch = "x86_64")]
         if !kept {
             crate::serial::flush_log();

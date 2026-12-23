@@ -114,7 +114,8 @@ outer one. If the outer one ever waited for the inner one, both would stop, so t
 7. **Shutdown thaws each filesystem before it stops one, and stops the loop mounts first** (`vfs/boot.rs`). Each has
    40 seconds, longer than the thread waits for memory (below). If one is not done by then the shutdown is refused,
    with its changes kept, and the filesystem with its file goes on. A Ctrl-Alt-Del restart is refused then too, and
-   init is asked instead. A loop mount that has failed does not refuse a shutdown.
+   init is asked instead. A loop mount that has failed does not refuse a shutdown, and one without space for some
+   mapped pages commits the rest and does not either.
 8. **No lock of the loop devices is held while a file's filesystem is waited for** (`loops.rs`). One lock covers each
    device's changes, so a detach that waits for a frozen filesystem has let go of it. The device is closing until
    then, and the filesystem with its file cannot be unmounted. An unmount notes its mount under the lock, so that no
@@ -131,8 +132,9 @@ other filesystems wait for the thaw too. Freeze the inner filesystem first to av
 
 An unmount of the inner filesystem waits for the thaw as well. It syncs first, while it can still be interrupted
 with the mount left as it was. If its last commit then has to wait again it is EBUSY after 10 seconds, with the
-changes kept and the mount in use as before; other mounts give their changes up at that point. Its last writes of
-mapped pages pass the dirty limit, where a wait has no end of its own.
+changes kept and the mount in use as before; other mounts give their changes up at that point. An EBUSY that comes
+after the last commit, while the mount's own thread still ends, leaves the mount without writes, and a second unmount
+finishes it.
 
 A request on a loop node waits for the thaw even when its caller is killed, since the thread may still be using the
 caller's memory. Init does not shut the machine down while such a process is left, so thaw the outer filesystem first.

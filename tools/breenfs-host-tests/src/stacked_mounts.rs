@@ -299,16 +299,22 @@ fn a_worker_refused_by_a_stop_that_ran_out_of_time_tries_again() {
     write(&fs, &node, 0, &[1; 4096]);
     fs.fsync(&node, false).unwrap();
     measurement::host_worker(&fs, true);
-    let stopping = fs.clone();
+    let (stopping, stored) = (fs.clone(), node.clone());
     super::publication_phases::after("mappings", move || {
+        // Without a page to stage, the stop's time ends after it has closed the
+        // mount to changes.
+        stored.map.shared_stores(&[], true);
         std::thread::scope(|scope| {
             let stop = scope.spawn(|| stopping.shutdown("stacked", 0));
             assert_eq!(stop.join().unwrap(), Err(Errno(EBUSY)));
         });
+        assert_eq!(stopping.inner.state.lock().stops, 1);
+        // Stores since, in the mapping that this pass has in hand.
+        stored.map.shared_stores(&[3; 4096], false);
+        stored.map.request_writeback();
         stopping.inner.root_frozen.store(true, Ordering::Release);
     });
     node.map.shared_stores(&[2; 4096], false);
-    node.map.request_writeback();
     fs.inner.signal.mappings.store(true, Ordering::Release);
     let _ = measurement::service(&fs);
     assert!(fs.inner.root_frozen.swap(false, Ordering::AcqRel), "the stop did not come during the pass");
@@ -352,12 +358,19 @@ fn a_stop_does_not_wait_at_the_dirty_limit() {
     while measurement::throttle_waits(&outer) == 0 {
         std::thread::yield_now();
     }
+    let writers = measurement::throttle_waits(&inner);
 
     let (tx, rx) = channel();
     let stop = {
         let inner = inner.clone();
-        std::thread::spawn(move || tx.send(inner.shutdown("stacked", monotonic_ns() + 200_000_000)).unwrap())
+        std::thread::spawn(move || tx.send(inner.shutdown("stacked", u64::MAX)).unwrap())
     };
+    // Both mounts count in the pool they share.
+    while measurement::throttle_waits(&inner) == writers && !stop.is_finished() {
+        std::thread::yield_now();
+    }
+    // Its time ends. The host's clock stands at 0.
+    inner.inner.stopping.1.store(0, Ordering::Release);
     let answer = rx.recv_timeout(Duration::from_secs(5));
     while !(stop.is_finished() && writer.is_finished()) {
         measurement::service(&outer).unwrap();
@@ -365,8 +378,46 @@ fn a_stop_does_not_wait_at_the_dirty_limit() {
     }
     stop.join().unwrap();
     writer.join().unwrap();
-    // Done, or refused with its changes kept, but not later than it was told.
-    assert!(matches!(answer, Ok(Ok(()) | Err(Errno(EBUSY)))), "the stop waited for the writer: {answer:?}");
+    // Its waits for space have the same limit.
+    inner.inner.stopping.1.store(0, Ordering::Release);
+    inner.inner.stopping.0.store(thread_token(), Ordering::Release);
+    let observed = inner.inner.signal.epoch();
+    assert_eq!(inner.mutation_wait(CostOp::Writeback, observed, None), Err(Errno(ETIMEDOUT)));
+    // Refused with its changes kept, and not later than it was told.
+    assert_eq!(answer, Ok(Err(Errno(EBUSY))), "the stop waited for the writer");
+    assert!(!inner.inner.state.lock().closed && inner.failure().is_none());
+}
+
+/// A store into a hole needs space that a full volume does not have. That page
+/// is lost at an orderly shutdown, but it does not keep the machine up, and
+/// what has its space is committed.
+#[test]
+fn a_full_loop_mount_commits_the_rest_at_a_shutdown() {
+    let (device, cache, fs) = mounted(0xb0, 3_640_017, true);
+    let named = |name: &[u8]| {
+        let ino = fs.create(ROOT_DIR, name, NewNode::Regular { attrs: InodeAttrs::new(0o100600, 0, 0) }).unwrap();
+        fs.open(ino).unwrap()
+    };
+    let (kept, holes, filler) = (named(b"kept"), named(b"holes"), named(b"filler"));
+    fs.resize(&holes, 8 * MIB as u64, false, &|_| Ok(())).unwrap();
+    let mut at = 0;
+    let full = loop {
+        let req = WriteReq { at: WriteAt::Offset(at), limit: u64::MAX, clear_setid: false };
+        match fs.write(&filler, req, &vec![1; MIB]) {
+            Ok(written) => at += written.bytes as u64,
+            Err(error) => break error.errno(),
+        }
+    };
+    assert_eq!(full, Errno(ENOSPC));
+    holes.map.shared_stores(&vec![2; 8 * MIB], false);
+    fs.setattr(kept.ino, SetAttr { mode: Some(0o620), ..SetAttr::default() }).unwrap();
+    assert_eq!(fs.requested_shutdown("stacked", u64::MAX), Err(Errno(ENOSPC)));
+    assert!(fs.inner.state.lock().closed && fs.failure().is_none());
+    assert_eq!(fs.requested_shutdown("stacked", u64::MAX), Ok(()));
+    drop((kept, holes, filler, fs));
+    let fs = BreenFs::mount_writable(device, cache, 3_640_018, 1).unwrap();
+    let ino = fs.lookup(ROOT_DIR, b"kept").unwrap();
+    assert_eq!(fs.getattr(ino).unwrap().attrs.mode & 0o777, 0o620, "a change with space was not committed");
 }
 
 /// ROOT_FREEZE makes writes to the booted tree fail, and a mount on a loop
