@@ -31,6 +31,34 @@ the `id` field. Each version keeps a separate runtime copy in
 architecture-named runtime directory, stage its pinned artifacts under a fresh
 output parent to create the versioned copy without modifying the box.
 
+## Move the x86-64 Rust library
+
+The x86-64 program build refuses a library that is not the commit
+`rust-fork.toml` pins. After that pin moves, capture the library on the Mac
+with the K5 Mac twin, record it, and stage a new version. It takes about two
+minutes, and needs no box and no boot. The compiler, Cargo, linker, and
+runtime stay the same, so they come from the version it replaces. `$twin` is
+the `bin/rustc` of the extracted compiler described below.
+
+```sh
+store="$HOME/.local/share/breenix/toolchain"
+old="$HOME/Library/Caches/breenix-devbox/toolchain-e6"  # and id, its current version
+userspace/programs/build.sh --arch x86_64 -p pgrep      # builds libc.a too
+scripts/rust-host/e6_toolchain.py capture --arch x86_64 --twin "$twin" --out "$store/e6/x86_64-new"
+scripts/rust-host/e6_toolchain.py record --arch x86_64 --twin "$twin" --capture "$store/e6/x86_64-new" \
+    --bld "$old/toolchain/$id/bin" --kd "$old/runtime/$id"
+scripts/devbox/toolchain.py stage --arch x86_64 --out "$old/toolchain" --fixture "$store/e6/x86_64-new" \
+    --artifacts DIR --cargo "$old/toolchain/$id/bin/cargo" \
+    --bld "$old/toolchain/$id/bin" --kd "$old/runtime/$id"
+```
+
+Build and capture in one [lane](../../docs/lanes.md) command, and record in
+your own worktree, because it changes a tracked file. `DIR` holds that
+version's `bin/rustc` and `lib/librustc_driver-*.so`, side by side. Put the new
+`MANIFEST.json`'s SHA-256 in `manifest_sha` in `bcargo`, replay the x86-64
+self-host and D1 Mac receipts under `toolchain/rust-host/`, and set
+`BREENIX_E6_DEVBOX` to the new version. The old one stays beside it.
+
 ## Build the x86 development image
 
 After the normal x86 userspace build, set `BREENIX_E6_DEVBOX` to the

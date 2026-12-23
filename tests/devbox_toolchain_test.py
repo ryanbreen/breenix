@@ -42,6 +42,10 @@ class DevBaseTest(unittest.TestCase):
                 record.parent.mkdir(parents=True)
                 record.write_text(json.dumps({f'mac_{tool}_sha256': dev_base.sha256(path)}))
 
+            (root / 'toolchain/rust-host/e6').mkdir()
+            (root / 'toolchain/rust-host/e6/x86_64.json').write_text(json.dumps({'fork': {'commit': 'a' * 40}}))
+            (root / 'rust-fork.toml').write_text(f'commit = "{"a" * 40}"\n')
+
             def build(args, **kwargs):
                 if '--target-dir' not in args:
                     return
@@ -59,6 +63,9 @@ class DevBaseTest(unittest.TestCase):
                     patch.object(subprocess, 'run', build):
                 out = dev_base.build(root, {'files': files})
                 self.assertEqual(dev_base.prebuilt(out, 'host').read_bytes(), b'host')
+                (root / 'rust-fork.toml').write_text(f'commit = "{"b" * 40}"\n')
+                with self.assertRaisesRegex(ValueError, 'is commit aaaaaaaa, but rust-fork.toml pins bbbbbbbb'):
+                    dev_base.build(root, {'files': files})
 
     def test_mac_twins_come_from_the_durable_store_without_the_environment(self):
         with tempfile.TemporaryDirectory() as tmp:

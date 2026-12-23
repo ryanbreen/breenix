@@ -3,7 +3,7 @@
     "Cargo.toml": "6601f1c4fa02bd1a3d1647ae23485bc5f1ab23d2",
     "Cargo.lock": "9d536ab12d25f4e3f26ce4f24f4234428027f29e",
     "bobj": "ec3106576f748c26ee5a75e13a9a264a200f55f7",
-    "bas": "ec47ee1a320a71bc64156837ca4cc3e5a2678841",
+    "bas": "abc7a83809ffab16842011edcb18e5c11bea90d6",
     "bld": "342534156ea18cda1eea2079baa544de82b0fc43",
     "bar": "b9d1ca8831b6ff1871065093cd3a74f48f73eafa",
     "bnm": "a238263518708af34bb7e145ba2ae975f41e6de5",
@@ -13,81 +13,81 @@
     "elfcheck": "4301ad02d2a56fb1489f740e2b5f687e8f1fdc56"
   },
   "inputs": {
-    "fixture/sysroot/lib/rustlib/x86_64-breenix/lib/liballoc-a055be916a781b3e.rlib": {
+    "fixture/sysroot/lib/rustlib/x86_64-breenix/lib/liballoc-ffb67904eee61136.rlib": {
       "size": 6532850,
-      "sha256": "8bd76bb7a1f225f68798ef51636b08657537097c9e028382025d07924fde3a50"
+      "sha256": "ff0daf205cdd42f815e6a38f5ef7d1439be711c48e86ff683ebb387ec5ac074e"
     },
-    "fixture/sysroot/lib/rustlib/x86_64-breenix/lib/libcfg_if-41b86280e53bc889.rlib": {
+    "fixture/sysroot/lib/rustlib/x86_64-breenix/lib/libcfg_if-cb6baef50295cf48.rlib": {
       "size": 9502,
-      "sha256": "1a18c0af77e6b9b7a11c9c55e5ffe0d008c8fd600cc16ef68a666c898e9d8bfb"
+      "sha256": "9f9b8d5f6f8ec835a64ab53b365b6f820350a9baeb6fde18b0f324f08d2028f3"
     },
-    "fixture/sysroot/lib/rustlib/x86_64-breenix/lib/libcompiler_builtins-e0a3f65e56c496ed.rlib": {
-      "size": 1411424,
-      "sha256": "e05de77dc8ae70bca9e70acc36f82d98a53fc06f9793f41de138cf7c5144a1dc"
+    "fixture/sysroot/lib/rustlib/x86_64-breenix/lib/libcompiler_builtins-1f27861daee71016.rlib": {
+      "size": 1414434,
+      "sha256": "6c5ba766350642fd7de00f0b20be10edda96ff03363626ddb2f5714cb2273827"
     },
-    "fixture/sysroot/lib/rustlib/x86_64-breenix/lib/libcore-e686f6a239cac1ab.rlib": {
-      "size": 56812740,
-      "sha256": "2c7e91c42c0a548bfaf7b49df9c3fe7d5da8f6913f24e48c0f5c98455710b794"
+    "fixture/sysroot/lib/rustlib/x86_64-breenix/lib/libcore-f54775694fbc466b.rlib": {
+      "size": 56812752,
+      "sha256": "13649bd23a14e5c65efaf6cfc8c3fe3e584960ede742853cf05e373c1458064f"
     },
-    "fixture/sysroot/lib/rustlib/x86_64-breenix/lib/libhashbrown-3ca425891f250763.rlib": {
+    "fixture/sysroot/lib/rustlib/x86_64-breenix/lib/libhashbrown-4dcae32801526017.rlib": {
       "size": 1395532,
-      "sha256": "67a036ce6bc4456368a55979204d3c7bee5f301014fba3b0d471b4e259e58ae3"
+      "sha256": "05058ab7577828c14bab01c1faf3287debfa557f317aeeafab6238fa73515f8c"
     },
-    "fixture/sysroot/lib/rustlib/x86_64-breenix/lib/liblibc-487ed0ee88815ccb.rlib": {
+    "fixture/sysroot/lib/rustlib/x86_64-breenix/lib/liblibc-3bb0ff44f058c95c.rlib": {
       "size": 991354,
-      "sha256": "1192d82fb8926b9825b140df086182a2c5e602daa55bc4d6cf94bcbba6943410"
+      "sha256": "65e43045d9539ad5fbccbf6c522cc91439bc6131c6b8c013cd5548f18e89641b"
     },
-    "fixture/sysroot/lib/rustlib/x86_64-breenix/lib/libpanic_abort-b8ff04451d630bfa.rlib": {
+    "fixture/sysroot/lib/rustlib/x86_64-breenix/lib/libpanic_abort-c62408c6da08ff41.rlib": {
       "size": 9656,
-      "sha256": "8ab04913baeb0b4b548b257989a13a8454803104c44537ee045ab5539e755dd8"
+      "sha256": "32f92975a44f18484eb37667dc5eac6b2d2c6ab432c745b72142d047df6c11fa"
     },
-    "fixture/sysroot/lib/rustlib/x86_64-breenix/lib/libpanic_unwind-f7818e9ad358389c.rlib": {
+    "fixture/sysroot/lib/rustlib/x86_64-breenix/lib/libpanic_unwind-fdcfe272f788032d.rlib": {
       "size": 18314,
-      "sha256": "7d5e25c9e2c05814da065a2d695a897ea9667c8852422e0837e803c9759119b0"
+      "sha256": "d9ca06fd09a238f96a2619673c39a091fa93e6cae43d35619145290b91986dd4"
     },
-    "fixture/sysroot/lib/rustlib/x86_64-breenix/lib/libproc_macro-9debac722ca87ec4.rlib": {
-      "size": 2418228,
-      "sha256": "f089bf389f1ebd0cb4a6221ed78fb193a730c297deeaeb4f8ef843f505990872"
+    "fixture/sysroot/lib/rustlib/x86_64-breenix/lib/libproc_macro-5bd4cd0a67795b2e.rlib": {
+      "size": 2419204,
+      "sha256": "c60b8c41d72d488c4741114577235135080cf039cb2cf7d61bd3abde14545d75"
     },
-    "fixture/sysroot/lib/rustlib/x86_64-breenix/lib/librustc_demangle-3c45b1f8e805db0b.rlib": {
-      "size": 333738,
-      "sha256": "58fc9e134f3f0b9bc21a469d4fd938f5036ba4808e3808c5638e92ff595adae0"
+    "fixture/sysroot/lib/rustlib/x86_64-breenix/lib/librustc_demangle-70b6df41f028ff1b.rlib": {
+      "size": 333736,
+      "sha256": "798c635ebc9678b5cc9ade7fd375fa1b0ca5d5df2d24ce0dc71b7f33bc87167b"
     },
-    "fixture/sysroot/lib/rustlib/x86_64-breenix/lib/librustc_literal_escaper-1b630deee7b7a5ac.rlib": {
+    "fixture/sysroot/lib/rustlib/x86_64-breenix/lib/librustc_literal_escaper-1534f19531bd8dd9.rlib": {
       "size": 83528,
-      "sha256": "4c8c7766d18089d464ddf3244c7aa1149eb54d22e3cf21cc3d5338caf7ef9cb3"
+      "sha256": "36c4760860dd87a111ecb20441c4448b11488fb9396b35c1d573fcb1916b7cc9"
     },
-    "fixture/sysroot/lib/rustlib/x86_64-breenix/lib/librustc_std_workspace_alloc-7dda9d3beaf20856.rlib": {
+    "fixture/sysroot/lib/rustlib/x86_64-breenix/lib/librustc_std_workspace_alloc-051c7b0364712881.rlib": {
       "size": 5876,
-      "sha256": "9df31f10c49fb9479a911efc4cea3e2763aa8c4f852ea37f6959d973b455405a"
+      "sha256": "0cae1e800673e0d93a70bbd479589d806ee2d591133118a0f822e2d3de8ab659"
     },
-    "fixture/sysroot/lib/rustlib/x86_64-breenix/lib/librustc_std_workspace_core-309615144b9a4c49.rlib": {
+    "fixture/sysroot/lib/rustlib/x86_64-breenix/lib/librustc_std_workspace_core-5fd7e06e7c8093bb.rlib": {
       "size": 9282,
-      "sha256": "c06545aa5105c1830be80451a92783f3ecd4044ab7cee69547067efecb7ec0bf"
+      "sha256": "b166fb5a694134cabc597fc34d64f0da9e8e5b1bec03a05b732ca642606de58b"
     },
-    "fixture/sysroot/lib/rustlib/x86_64-breenix/lib/librustc_std_workspace_std-48988359f5f5077e.rlib": {
+    "fixture/sysroot/lib/rustlib/x86_64-breenix/lib/librustc_std_workspace_std-91d3a6518858edf3.rlib": {
       "size": 10232,
-      "sha256": "82586269b18b1531dcb36e06704fa5949ce4ee0857eb7f68d26187735f407ae9"
+      "sha256": "b594f7c16d27aac34c9db82338075e7483d4f4b5c6e757c6a234e8d81f890ae1"
     },
-    "fixture/sysroot/lib/rustlib/x86_64-breenix/lib/libstd-122b5f21cbf68b66.rlib": {
-      "size": 10044378,
-      "sha256": "9c63c4b2efe8e2b75259478b62629ef38488c26f9fd24771f0d65b3923844a4d"
+    "fixture/sysroot/lib/rustlib/x86_64-breenix/lib/libstd-cbf561c4aefde9ef.rlib": {
+      "size": 10054992,
+      "sha256": "624cd8261cadb530ef62564a68b48afb163dca8d849efdb93ade0c93eeed6596"
     },
-    "fixture/sysroot/lib/rustlib/x86_64-breenix/lib/libstd_detect-b5c20498b2eb9824.rlib": {
+    "fixture/sysroot/lib/rustlib/x86_64-breenix/lib/libstd_detect-dff21e030d4a8a40.rlib": {
       "size": 538040,
-      "sha256": "377af1de5b8a9e6b6ed20793937d7c6396eb139e59ad86d0ac0adf6d8b03da51"
+      "sha256": "d19a3a86d421444e71569be58661c2089f5c10c88383a7e52b7ccac4a99b6548"
     },
-    "fixture/sysroot/lib/rustlib/x86_64-breenix/lib/libunwind-30369739733c3064.rlib": {
+    "fixture/sysroot/lib/rustlib/x86_64-breenix/lib/libunwind-a28fa845319a2036.rlib": {
       "size": 26742,
-      "sha256": "66915b17d80130ea7f034845c5629d273ad913976db2bebab942f0e0cce64c16"
+      "sha256": "d2cc6b98d08196342e01c4471166b02764c37a7d35f6604a3d8a94b8ecd4065f"
     },
     "fixture/targets/x86_64-breenix.json": {
       "size": 462,
       "sha256": "45352ffa715b651cb90667a3cec668f16165f7db93d1987e923410df0434d135"
     },
     "fixture/lib/libc.a": {
-      "size": 2752772,
-      "sha256": "6d5738ba980dbf87d9bc84265803f8b98a8f836457ef836f293440d19eb9252a"
+      "size": 2807464,
+      "sha256": "b665483e1ddc5475c6795757e249ddd5e00b1f4006959174d9eba803fce4668d"
     },
     "fixture/lib/linker.ld": {
       "size": 1187,
@@ -100,105 +100,105 @@
       "sha256": "b3e90b74fd944e6812a0e4a23ad89f98cdc4887c17faf82e8f6e767300be10d6"
     },
     "fixture/bin/cargo": {
-      "size": 34972680,
-      "sha256": "4af0de1d89b99abdf23e4164ee821af89e2b12ebd13b630eb27e05d37c14b6c9"
+      "size": 34989112,
+      "sha256": "c94f91a8521438c5bc4a69df5a7e2de28d7128b6bc637299bb17006f66b77556"
     },
     "bundle/bin/ld": {
       "size": 688160,
-      "sha256": "86901a7563070bf722efbdfe7e632465d42a8d3e7848f1b081ef5a23104bb3d3"
+      "sha256": "a5ad56fae017ce84a5c150c9e91cd245bdfc50116639c56b589e7fa55de7dd66"
     }
   },
   "packages": [
     {
       "package": "bobj",
-      "wall_ms": 773,
-      "peak_rss_bytes": 149651456,
-      "scratch_growth_bytes": 904780,
-      "retained_scratch_bytes": 904780,
+      "wall_ms": 499,
+      "peak_rss_bytes": 146784256,
+      "scratch_growth_bytes": 904705,
+      "retained_scratch_bytes": 904705,
       "exit_code": 0,
       "timed_out": false,
       "first_error": null,
       "output": "libbobj.rlib",
       "size": 331040,
-      "sha256": "4a30075f8563d8ca4f08fb78748a13ca494eb4d49be07a74085a578ee56a73a4"
+      "sha256": "5bf0c63d384c6fd69789f878c6479b71b8cd49bfe9bc4336cee562c5504e6a9f"
     },
     {
       "package": "bas",
-      "wall_ms": 2369,
-      "peak_rss_bytes": 230637568,
-      "scratch_growth_bytes": 3005991,
-      "retained_scratch_bytes": 3910771,
+      "wall_ms": 2469,
+      "peak_rss_bytes": 229048320,
+      "scratch_growth_bytes": 3039994,
+      "retained_scratch_bytes": 3944699,
       "exit_code": 0,
       "timed_out": false,
       "first_error": null,
       "output": "bas",
-      "size": 442456,
-      "sha256": "1b2f3b233598fb9d19dc434905bfb4da58d13891159b0bc8d73e4a5be69bb54c"
+      "size": 459144,
+      "sha256": "ab4417481296ef21ccd458b6cbb3a28e467c388a6d12e4abeefb36536ef02d56"
     },
     {
       "package": "bld",
-      "wall_ms": 3108,
-      "peak_rss_bytes": 258244608,
-      "scratch_growth_bytes": 3197933,
-      "retained_scratch_bytes": 7108704,
+      "wall_ms": 3127,
+      "peak_rss_bytes": 262307840,
+      "scratch_growth_bytes": 3222764,
+      "retained_scratch_bytes": 7167463,
       "exit_code": 0,
       "timed_out": false,
       "first_error": null,
       "output": "bld",
-      "size": 506080,
-      "sha256": "071a5bc0d9cb322f63d97dfcaf2ed4e551937884154d7c2827b2f7c60bdec05b"
+      "size": 518664,
+      "sha256": "925197479ca2b7631f56d86c4a575548fa2e2030d79598b7f3ba7c5437103161"
     },
     {
       "package": "bar",
-      "wall_ms": 319,
-      "peak_rss_bytes": 114360320,
-      "scratch_growth_bytes": 582969,
-      "retained_scratch_bytes": 7691673,
+      "wall_ms": 265,
+      "peak_rss_bytes": 112214016,
+      "scratch_growth_bytes": 616230,
+      "retained_scratch_bytes": 7783693,
       "exit_code": 0,
       "timed_out": false,
       "first_error": null,
       "output": "bar",
-      "size": 229192,
-      "sha256": "a5e2ca02a9c6ef5f60b0b14d83ca3fbd32ec02ed7087f40603d60c0981c889da"
+      "size": 245936,
+      "sha256": "448b84202b0b789d6f87918b0071f80dabaabdbd348ff4e8341b9c31c3a80695"
     },
     {
       "package": "bnm",
-      "wall_ms": 321,
-      "peak_rss_bytes": 122568704,
-      "scratch_growth_bytes": 662306,
-      "retained_scratch_bytes": 8353979,
+      "wall_ms": 337,
+      "peak_rss_bytes": 115343360,
+      "scratch_growth_bytes": 687248,
+      "retained_scratch_bytes": 8470941,
       "exit_code": 0,
       "timed_out": false,
       "first_error": null,
       "output": "bnm",
-      "size": 228936,
-      "sha256": "c99a984605ecbb4f8786f21d9befa79728ab29c1bef16ceec4e687369ddece89"
+      "size": 241520,
+      "sha256": "0fe5efea825a1c8a1e1e301f1388fde7807c44ddc8e6b697555de14387f47639"
     },
     {
       "package": "bcc",
-      "wall_ms": 8998,
-      "peak_rss_bytes": 489848832,
-      "scratch_growth_bytes": 12946837,
-      "retained_scratch_bytes": 21300816,
+      "wall_ms": 8964,
+      "peak_rss_bytes": 475774976,
+      "scratch_growth_bytes": 12979277,
+      "retained_scratch_bytes": 21450218,
       "exit_code": 0,
       "timed_out": false,
       "first_error": null,
       "output": "bcc",
-      "size": 1403504,
-      "sha256": "ad9f6482c50b9a3b9e29908c0e19c417482c4e88451f63d7ee8a70d0bf5f0aba"
+      "size": 1420232,
+      "sha256": "c2ee8af28e374f6a909f7f83c9f513b164d0cd11e6f8859f63cc952d1cb79407"
     },
     {
       "package": "bmake",
-      "wall_ms": 4195,
-      "peak_rss_bytes": 276316160,
-      "scratch_growth_bytes": 4327095,
-      "retained_scratch_bytes": 25627911,
+      "wall_ms": 3837,
+      "peak_rss_bytes": 271073280,
+      "scratch_growth_bytes": 4368661,
+      "retained_scratch_bytes": 25818879,
       "exit_code": 0,
       "timed_out": false,
       "first_error": null,
       "output": "bmake",
-      "size": 650664,
-      "sha256": "a11cddf3214c8e18d29e816b01af24e408744e48fad7b4061064415ddb3f3e47"
+      "size": 671656,
+      "sha256": "02f754da1b58a2666ad701c2ada2ae5b3830dc8cb6c4531b4c4925b11110bac2"
     }
   ]
 }
