@@ -12,6 +12,7 @@ macro_rules! pages {
 
 pages! {
     buttons,
+    icon_buttons,
     check_boxes,
     radio_buttons,
     switches,
@@ -28,6 +29,7 @@ pages! {
     tabs,
     menus,
     context_menus,
+    popovers,
     file_picker,
     file_browser,
     drag_and_drop,

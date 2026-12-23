@@ -315,13 +315,25 @@ fn the_clock_must_be_allowed_to_wake_the_system() {
     f.files.remove(Path::new("/sys/class/rtc/rtc0/device/power/wakeup"));
     let expected = "rtcwake: cannot open /sys/class/rtc/rtc0/device/power/wakeup: No such file or directory\n\
                     rtcwake: /dev/rtc0 not enabled for wakeup events\n";
-    assert_eq!(call(&mut f, &["-m", "show", "-u"]), (1, String::new(), expected.into()));
-    assert_eq!(call(&mut f, &["-m", "disable", "-u", "-v"]), (1, "Using UTC time.\n".into(), expected.into()));
-    // Setting an alarm without sleeping needs no permission to wake.
-    assert_eq!(call(&mut f, &["-m", "no", "-s", "60"]).0, 0);
+    for mode in ["mem", "off"] {
+        assert_eq!(call(&mut f, &["-m", mode, "-s", "60", "-u"]), (1, String::new(), expected.into()), "{mode}");
+    }
     f.files.insert("/sys/class/rtc/rtc0/device/power/wakeup".into(), b"disabled\n".to_vec());
     let expected = (1, String::new(), "rtcwake: /dev/rtc0 not enabled for wakeup events\n".into());
-    assert_eq!(call(&mut f, &["-m", "show"]), expected);
+    assert_eq!(call(&mut f, &["-m", "mem", "-s", "60"]), expected);
+    assert!(f.calls.is_empty(), "{:?}", f.calls);
+}
+
+#[test]
+fn modes_that_do_not_sleep_need_no_permission_to_wake() {
+    // sysfs-devices-power: a clock that cannot wake the system has no
+    // wakeup file. Its alarm can still be set, shown, and turned off.
+    let mut f = fake();
+    f.files.remove(Path::new("/sys/class/rtc/rtc0/device/power/wakeup"));
+    assert_eq!(call(&mut f, &["-m", "no", "-s", "60"]).0, 0);
+    assert_eq!(call(&mut f, &["-m", "show"]), (0, "alarm: on  Tue Dec 22 20:42:37 2026\n".into(), String::new()));
+    assert_eq!(call(&mut f, &["-m", "disable"]), (0, String::new(), String::new()));
+    assert_eq!(call(&mut f, &["-m", "show"]), (0, "alarm: off\n".into(), String::new()));
 }
 
 #[test]

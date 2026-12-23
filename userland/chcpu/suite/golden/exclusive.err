@@ -1,0 +1,1 @@
+{prog}: mutually exclusive arguments: --configure --disable --enable --deconfigure --dispatch

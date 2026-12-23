@@ -1,0 +1,33 @@
+{
+  "format": 1,
+  "program": "setpriv",
+  "binary": "setpriv",
+  "provenance": "setpriv(1), capabilities(7), prctl(2), and credentials(7). Each case runs a program that shows its new credentials.",
+  "cases": [
+    {"id":"reuid","argv":["--reuid","5","sh","-c","id -u; id -ru"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"regid","argv":["--reuid","5","--regid","6","--clear-groups","sh","-c","id -u; id -g; id -G"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"groups","argv":["--regid","6","--groups","7,8","sh","-c","id -g; id -G"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"keep-groups","argv":["--regid","6","--keep-groups","id","-g"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"init-groups","argv":["--reuid","65534","--regid","65534","--init-groups","id","-G"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"real-and-effective","argv":["--ruid","5","--euid","6","grep","Uid","/proc/self/status"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"real-group","argv":["--rgid","5","--egid","6","--clear-groups","grep","Gid","/proc/self/status"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"user-name","argv":["--reuid","root","id","-u"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"reset-env","argv":["--reset-env","sh","-c","echo $HOME $USER $LOGNAME"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"no-new-privs","argv":["--nnp","grep","NoNewPrivs","/proc/self/status"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"bounding-set","argv":["--bounding-set=-all","grep","CapBnd","/proc/self/status"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"inheritable","argv":["--inh-caps=-all","grep","CapInh","/proc/self/status"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"inheritable-one","argv":["--inh-caps=+setuid","grep","CapInh","/proc/self/status"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"ambient","argv":["--inh-caps=+setuid","--ambient-caps=+setuid","grep","CapAmb","/proc/self/status"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"exit-status","argv":["--reuid","5","false"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"no-arguments","argv":[],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"groups-required","argv":["--regid","5","true"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"bad-user","argv":["--reuid","nosuch","true"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"bad-group","argv":["--regid","nosuch","--clear-groups","true"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"two-group-options","argv":["--clear-groups","--keep-groups","true"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"bad-capability","argv":["--bounding-set=+bogus","true"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"bad-securebits","argv":["--securebits=+bogus","true"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"dump-and-program","argv":["--dump","true"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"unknown-option","argv":["-x"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"ambiguous","argv":["--re","5","true"],"source":"gnu","env":{"BTEST_ROOT":"1"}}
+  ]
+}

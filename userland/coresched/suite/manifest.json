@@ -1,0 +1,26 @@
+{
+  "format": 1,
+  "program": "coresched",
+  "binary": "coresched",
+  "provenance": "coresched(1) on a kernel without core scheduling, and its argument errors.",
+  "cases": [
+    {"id":"get","argv":[],"source":"gnu"},
+    {"id":"get-named","argv":["get","-s","2000000000"],"source":"gnu"},
+    {"id":"new-task","argv":["new","-d","2000000000"],"source":"gnu"},
+    {"id":"new-command","argv":["new","-t","pgid","--","echo","hi"],"source":"gnu"},
+    {"id":"copy-tasks","argv":["copy","-s","2000000000","-t","pid","-d","2000000000"],"source":"gnu"},
+    {"id":"copy-command","argv":["copy","-v","--source=2000000000","echo","hi"],"source":"gnu"},
+    {"id":"get-dest","argv":["get","-d","1"],"source":"gnu"},
+    {"id":"get-operand","argv":["get","extra"],"source":"gnu"},
+    {"id":"new-nothing","argv":["new","-v"],"source":"gnu"},
+    {"id":"new-source","argv":["new","-s","1","--","true"],"source":"gnu"},
+    {"id":"new-both","argv":["new","-d","1","--","true"],"source":"gnu"},
+    {"id":"copy-nothing","argv":["copy","-s","1"],"source":"gnu"},
+    {"id":"bad-type","argv":["new","--dest-type","bad","-d","1"],"source":"gnu"},
+    {"id":"bad-pid","argv":["-s","abc"],"source":"gnu"},
+    {"id":"zero-pid","argv":["new","--dest=0"],"source":"gnu"},
+    {"id":"bad-function","argv":["bogus"],"source":"gnu"},
+    {"id":"bad-option","argv":["-x"],"source":"gnu"},
+    {"id":"no-value","argv":["-s"],"source":"gnu"}
+  ]
+}

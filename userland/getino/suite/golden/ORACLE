@@ -1,0 +1,16 @@
+userns	sha256:6413490cd277fd1d9303eb7220547027be20de49c1d54dc13bcfa02e3cdac51e getino	util-linux-extra 2.42.4-1
+two-processes	sha256:6413490cd277fd1d9303eb7220547027be20de49c1d54dc13bcfa02e3cdac51e getino	util-linux-extra 2.42.4-1
+same-option-twice	sha256:6413490cd277fd1d9303eb7220547027be20de49c1d54dc13bcfa02e3cdac51e getino	util-linux-extra 2.42.4-1
+no-operand	sha256:6413490cd277fd1d9303eb7220547027be20de49c1d54dc13bcfa02e3cdac51e getino	util-linux-extra 2.42.4-1
+not-a-number	sha256:6413490cd277fd1d9303eb7220547027be20de49c1d54dc13bcfa02e3cdac51e getino	util-linux-extra 2.42.4-1
+trailing-text	sha256:6413490cd277fd1d9303eb7220547027be20de49c1d54dc13bcfa02e3cdac51e getino	util-linux-extra 2.42.4-1
+empty	sha256:6413490cd277fd1d9303eb7220547027be20de49c1d54dc13bcfa02e3cdac51e getino	util-linux-extra 2.42.4-1
+zero	sha256:6413490cd277fd1d9303eb7220547027be20de49c1d54dc13bcfa02e3cdac51e getino	util-linux-extra 2.42.4-1
+negative	sha256:6413490cd277fd1d9303eb7220547027be20de49c1d54dc13bcfa02e3cdac51e getino	util-linux-extra 2.42.4-1
+too-large	sha256:6413490cd277fd1d9303eb7220547027be20de49c1d54dc13bcfa02e3cdac51e getino	util-linux-extra 2.42.4-1
+bad-inode	sha256:6413490cd277fd1d9303eb7220547027be20de49c1d54dc13bcfa02e3cdac51e getino	util-linux-extra 2.42.4-1
+missing	sha256:6413490cd277fd1d9303eb7220547027be20de49c1d54dc13bcfa02e3cdac51e getino	util-linux-extra 2.42.4-1
+missing-namespace	sha256:6413490cd277fd1d9303eb7220547027be20de49c1d54dc13bcfa02e3cdac51e getino	util-linux-extra 2.42.4-1
+unknown-option	sha256:6413490cd277fd1d9303eb7220547027be20de49c1d54dc13bcfa02e3cdac51e getino	util-linux-extra 2.42.4-1
+unknown-long	sha256:6413490cd277fd1d9303eb7220547027be20de49c1d54dc13bcfa02e3cdac51e getino	util-linux-extra 2.42.4-1
+ambiguous	sha256:6413490cd277fd1d9303eb7220547027be20de49c1d54dc13bcfa02e3cdac51e getino	util-linux-extra 2.42.4-1
