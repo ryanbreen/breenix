@@ -113,7 +113,7 @@ fn replay(files: usize) {
             }
             state.files.retain_open_inodes(handles.iter().map(|n| n.as_ref().unwrap().ino).chain([2]).collect());
         }
-        for i in 0..64 { fs.remove(2, alloc::format!("file-{i:04}").as_bytes(), Remove { directory: false, expected: 16+i as u64, owner: 0, parent: InodeAttrs { mode: 0o40755, uid: 0, gid: 0 } }).unwrap(); }
+        for i in 0..64 { fs.remove(2, alloc::format!("file-{i:04}").as_bytes(), Remove { directory: false, expected: 16+i as u64, owner: 0, parent: InodeAttrs::new(0o40755, 0, 0) }).unwrap(); }
         fs.fsync(&root, false).unwrap();
         let before = fs.inner.state.lock().durable.generation;
         for group in 0..dirty/10 {

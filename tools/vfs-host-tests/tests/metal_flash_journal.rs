@@ -206,12 +206,12 @@ fn the_stub_refuses_a_journal_it_cannot_replay_and_unknown_incompat_bits() {
     assert_eq!(stub_reads(&malformed).err(), Some(Error::JournalMalformed));
     assert_eq!(Error::JournalMalformed.name(), "journal-malformed");
 
-    // Incompat bit 3 is unknown to both.
+    // Incompat bit 4 is unknown to both.
     let mut unknown = image;
     for block in (16..20).chain(TOTAL as usize - 4..TOTAL as usize) {
         let sb = &mut unknown[block * BLOCK..(block + 1) * BLOCK];
         if &sb[..8] == b"BREENFSS" {
-            sb[80] |= 8;
+            sb[80] |= 16;
             let crc = crc32c::checksum(&sb[12..]);
             sb[8..12].copy_from_slice(&crc.to_le_bytes());
         }

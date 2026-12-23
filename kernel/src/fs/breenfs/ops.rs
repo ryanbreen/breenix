@@ -27,7 +27,7 @@ const MAX_FILE_SIZE: u64 = (1u64 << 63) - 4096;
 // the first record under its ordinary name. For additional records use
 // a private namespace outside xattr(7), replacing the namespace prefix
 // so even a 255-byte name fits. The suffix stays byte-for-byte intact.
-const XATTR_PART: usize = 4096;
+pub(super) const XATTR_PART: usize = 4096;
 const PART_PREFIX: &[u8] = b"\xffBX";
 const XATTR_MAX: usize = 64 * 1024; // xattr(7)
 
@@ -52,16 +52,17 @@ pub fn xattr_edits_for(old: usize, new: usize) -> u64 {
 /// write's unit plans up to 256 EXTENT inserts for one run (vfs.rs
 /// `reserve_data`), so a batch's plan fits the room one unit reserves.
 pub(super) const TRIM_BATCH: usize = 16;
-/// What a commit needs to set ro_compat TRIM (review C2) and incompat
-/// INODE_FLAGS: whether a trim is
+/// What a commit needs to set ro_compat TRIM (review C2) and the incompat
+/// bits stored inodes need (INODE_FLAGS, POSIX_ACL): whether a trim is
 /// pending in the trees this view indexes, and whether one was pending at
 /// some point of the generation.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct TrimMark {
     pub pending: bool,
     pub seen: bool,
-    /// Some inode stored in this generation carries flags.
-    pub inode_flags: bool,
+    /// The incompat bits the inodes stored in this generation need
+    /// (`format::Inode::incompat`).
+    pub incompat: u64,
 }
 /// The open-inode set, shared copy-on-write with forks and copies; a
 /// change copies it fallibly first (review C6).
@@ -776,8 +777,8 @@ pub struct Files<'a, S: NodeStore + 'a> {
     // A trim was pending at some point of this generation, so a snapshot may
     // have copied its TRIM item to a root this view does not index (review C2).
     trim_seen: bool,
-    // Some stored inode carried flags this generation (INCOMPAT_INODE_FLAGS).
-    flags_seen: bool,
+    // The incompat bits the inodes stored this generation need (Inode::incompat).
+    incompat_seen: u64,
     // Decoded EXTENT items of recently read inodes; see ExtentMaps.
     extent_maps: RefCell<ExtentMaps>,
     // A namespace operation's edits while it computes them (DEV-79(3b)).
@@ -817,8 +818,8 @@ struct CopiedState {
     orphan_reach: Option<OrphanReach>,
     trims: OrderedMap<u64, u64>,
     trim_seen: bool,
-    // Some stored inode carried flags this generation (INCOMPAT_INODE_FLAGS).
-    flags_seen: bool,
+    // The incompat bits the inodes stored this generation need (Inode::incompat).
+    incompat_seen: u64,
 }
 /// One tree change a namespace operation stages before the transaction
 /// changes: the tree (an inode's tag), the inode that selects it, the key and
@@ -987,7 +988,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             orphan_reach: Cell::new(None),
             trims: OrderedMap::new(),
             trim_seen: false,
-            flags_seen: false,
+            incompat_seen: 0,
             extent_maps: RefCell::default(),
             staged: None,
         };
@@ -1076,7 +1077,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             orphan_reach: Cell::new(None),
             trims,
             trim_seen,
-            flags_seen: false,
+            incompat_seen: 0,
             extent_maps: RefCell::default(),
             staged: None,
         })
@@ -1764,7 +1765,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             orphan_reach,
             trims: self.trims.try_clone().map_err(|_| Error::ENOMEM)?,
             trim_seen: self.trim_seen,
-            flags_seen: self.flags_seen,
+            incompat_seen: self.incompat_seen,
         })
     }
     fn from_state(state: CopiedState, txn: Transaction<'a, S>) -> Self {
@@ -1793,7 +1794,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             orphan_reach: Cell::new(state.orphan_reach),
             trims: state.trims,
             trim_seen: state.trim_seen,
-            flags_seen: state.flags_seen,
+            incompat_seen: state.incompat_seen,
             // Built on first read, as cookies are.
             extent_maps: RefCell::default(),
             staged: None,
@@ -1884,6 +1885,18 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     /// Whether an error has poisoned this view's transaction.
     pub fn poisoned(&self) -> bool {
         self.txn.poisoned()
+    }
+    /// The transaction's change count, before an operation made of several
+    /// calls that must land whole, as `whole` makes one call land.
+    pub fn changes(&self) -> u64 {
+        self.txn.changes()
+    }
+    /// That operation failed: poison the transaction if it changed since
+    /// `before`, so commit refuses the part that ran.
+    pub fn poison_if_changed(&mut self, before: u64) {
+        if self.txn.changes() != before {
+            self.txn.poison();
+        }
     }
     /// The caller closes dirty-page admission before taking this tree view.
     /// Share only the root; descendants acquire extra references on later COW.
@@ -2427,7 +2440,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         #[cfg(test)]
         btree::measurement::mutation(4, 1);
         self.require_writable()?;
-        self.flags_seen |= inode.flags != 0;
+        self.incompat_seen |= inode.incompat();
         inode.parent ^= self.tag(inode.parent);
         self.insert(ino, self.inode_key(ino, format::INODE, 0), &inode.encode())
     }
@@ -4003,7 +4016,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     pub fn has_trims(&self) -> bool { !self.trims.is_empty() }
     /// This generation's trims, for ro_compat TRIM (review C2).
     pub(crate) fn trim_mark(&self) -> TrimMark {
-        TrimMark { pending: self.has_trims(), seen: self.trim_seen, inode_flags: self.flags_seen }
+        TrimMark { pending: self.has_trims(), seen: self.trim_seen, incompat: self.incompat_seen }
     }
     /// The size `ino`'s pending trim cuts its extents back to.
     pub fn pending_trim(&self, ino: u64) -> Option<u64> { self.trims.get(&ino).copied() }

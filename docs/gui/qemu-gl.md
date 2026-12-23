@@ -15,8 +15,8 @@ or SHA-256 in the script, and the bundle's `PINS` file lists them.
 
 QEMU itself comes from the private [breenix-qemu repository](https://github.com/ryanbreen/breenix-qemu),
 at the full `QEMU_COMMIT` in the recipe. It contains the UTM release and patch set, renderer
-attestation, renderer worker and ANGLE blob cache. Authenticated GitHub git access is required
-to build it. QEMU's `COPYING`, `COPYING.LIB`, `LICENSE` and per-file GPL-2.0-or-later and
+attestation, renderer worker, ANGLE blob cache, and Command key routing. Authenticated GitHub git
+access is required to build it. QEMU's `COPYING`, `COPYING.LIB`, `LICENSE` and per-file GPL-2.0-or-later and
 LGPL-2.1-or-later notices stay in that repository; Breenix carries the fetching recipe.
 
 - **Install:** `scripts/build-qemu-gl.sh` (about 9 minutes from clean at background priority with
@@ -27,6 +27,8 @@ LGPL-2.1-or-later notices stay in that repository; Breenix carries the fetching 
 - **Self-contained:** the bundle loads nothing from Homebrew. The Homebrew libraries the build
   links (and every Homebrew library they load) are copied in, and `PINS` records each formula's
   version, so upgrading Homebrew changes a bundle only when it is rebuilt.
+- **Python modules:** virglrenderer and SPICE generate code with yaml, six, and pyparsing. The script
+  fetches their pinned sources, so the build works with any Homebrew `python3`; none is bundled.
 - **Licences:** `Contents/Resources/licenses/` holds the licence texts of every component (QEMU,
   libfdt, ANGLE, libepoxy, virglrenderer, the SPICE server and protocol, and each bundled
   Homebrew formula) and a copy of `PINS`, which names the exact sources.
@@ -49,6 +51,23 @@ beside the usual `virtio-gpu-device`. One binary serves both frontends:
   window at full resolution and a 1280×800 guest shows at half that size (View → Zoom To Fit
   enlarges it);
 - no window (`--no-display`): `-display none` with SPICE GL on a local socket, no client attached.
+
+## The window's keys
+
+While the QEMU window has the keyboard, the guest gets every key, including each Command chord (as
+the Super modifier), whether the pointer is inside the window or not. These stay with the Mac:
+
+- the chords macOS takes before any application sees them, such as Command-Tab and Command-Space;
+- Control-Command-F, which enters and leaves full screen. It is the only shortcut in QEMU's menus;
+- Control-Option-G and Control-Option-1 to 9, QEMU's own pointer release and console switch.
+
+Quit, Hide, and Minimize are menu items with no key, so Command-Q in the guest cannot cut its power.
+Up to bundle b7, Command chords reached the guest only with the pointer inside the window; outside
+it, Command-Q opened QEMU's quit question and most other chords were dropped.
+
+The fork's `tests/breenix/test_cocoa_command_keys.py` checks this on a built bundle, named by
+`QEMU_GL_BINARY`. It sends the events inside its own QEMU process, off screen, and needs no
+Accessibility permission.
 
 ## Host renderer attestation
 

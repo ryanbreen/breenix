@@ -212,6 +212,16 @@ pub mod fs {
                 Ok(self)
             }
         }
+        /// The ACL fetch `held_open` makes: the stand-in filesystem stores no ACLs.
+        pub mod acl {
+            pub fn of_vnode(
+                _: &super::VNode,
+                _: crate::attrs::InodeAttrs,
+                _: &crate::permissions::Credentials,
+            ) -> Option<crate::attrs::posix_acl::Acl> {
+                None
+            }
+        }
         /// The fields of a getattr reply that the parent-directory checks read.
         pub struct NodeAttrs {
             pub attrs: crate::attrs::InodeAttrs,

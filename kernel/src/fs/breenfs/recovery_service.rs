@@ -711,8 +711,9 @@ fn prepare_trial(
             TrimMark {
                 pending: false,
                 seen: sb.ro_compat & format::RO_COMPAT_TRIM != 0,
-                // An edited inode keeps the flags it was read with, under the bit.
-                inode_flags: false,
+                // An edited inode keeps the flags and ACL markers it was read
+                // with, under their bits.
+                incompat: 0,
             },
             &mut |_, _| false,
         )
