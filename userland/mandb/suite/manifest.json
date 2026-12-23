@@ -1,0 +1,298 @@
+{
+  "format": 1,
+  "program": "mandb",
+  "binary": "mandb",
+  "provenance": "man-db 2.13.1 mandb in the pinned Debian image",
+  "cases": [
+    {
+      "id": "build",
+      "argv": [
+        "-u",
+        "m"
+      ],
+      "source": "gnu",
+      "fixture": "letters"
+    },
+    {
+      "id": "build-c",
+      "argv": [
+        "-u",
+        "-c",
+        "m"
+      ],
+      "source": "gnu",
+      "fixture": "letters"
+    },
+    {
+      "id": "build-create",
+      "argv": [
+        "-u",
+        "--create",
+        "m"
+      ],
+      "source": "gnu",
+      "fixture": "letters"
+    },
+    {
+      "id": "build-user",
+      "argv": [
+        "--user-db",
+        "m"
+      ],
+      "source": "gnu",
+      "fixture": "letters"
+    },
+    {
+      "id": "build-c-indexed",
+      "argv": [
+        "-u",
+        "-c",
+        "m"
+      ],
+      "source": "gnu",
+      "fixture": "indexed"
+    },
+    {
+      "id": "current",
+      "argv": [
+        "-u",
+        "m"
+      ],
+      "source": "gnu",
+      "fixture": "indexed"
+    },
+    {
+      "id": "current-quiet",
+      "argv": [
+        "-u",
+        "-q",
+        "m"
+      ],
+      "source": "gnu",
+      "fixture": "indexed"
+    },
+    {
+      "id": "quiet",
+      "argv": [
+        "-u",
+        "-q",
+        "m"
+      ],
+      "source": "gnu",
+      "fixture": "letters"
+    },
+    {
+      "id": "quiet-long",
+      "argv": [
+        "-u",
+        "--quiet",
+        "m"
+      ],
+      "source": "gnu",
+      "fixture": "letters"
+    },
+    {
+      "id": "no-purge",
+      "argv": [
+        "-u",
+        "-p",
+        "m"
+      ],
+      "source": "gnu",
+      "fixture": "letters"
+    },
+    {
+      "id": "no-purge-long",
+      "argv": [
+        "-u",
+        "--no-purge",
+        "m"
+      ],
+      "source": "gnu",
+      "fixture": "indexed"
+    },
+    {
+      "id": "test",
+      "argv": [
+        "-u",
+        "-t",
+        "m"
+      ],
+      "source": "gnu",
+      "fixture": "letters"
+    },
+    {
+      "id": "test-bogus",
+      "argv": [
+        "-u",
+        "-t",
+        "m"
+      ],
+      "source": "gnu",
+      "fixture": "bogus"
+    },
+    {
+      "id": "test-noname",
+      "argv": [
+        "-u",
+        "--test",
+        "m"
+      ],
+      "source": "gnu",
+      "fixture": "noname"
+    },
+    {
+      "id": "noname",
+      "argv": [
+        "-u",
+        "m"
+      ],
+      "source": "gnu",
+      "fixture": "noname"
+    },
+    {
+      "id": "noname-quiet",
+      "argv": [
+        "-u",
+        "-q",
+        "m"
+      ],
+      "source": "gnu",
+      "fixture": "noname"
+    },
+    {
+      "id": "dangling",
+      "argv": [
+        "-u",
+        "m"
+      ],
+      "source": "gnu",
+      "fixture": "dangling"
+    },
+    {
+      "id": "bogus",
+      "argv": [
+        "-u",
+        "m"
+      ],
+      "source": "gnu",
+      "fixture": "bogus"
+    },
+    {
+      "id": "bogus-quiet",
+      "argv": [
+        "-u",
+        "-q",
+        "m"
+      ],
+      "source": "gnu",
+      "fixture": "bogus"
+    },
+    {
+      "id": "wrong-section",
+      "argv": [
+        "-u",
+        "m"
+      ],
+      "source": "gnu",
+      "fixture": "wrong"
+    },
+    {
+      "id": "empty-page",
+      "argv": [
+        "-u",
+        "m"
+      ],
+      "source": "gnu",
+      "fixture": "empty"
+    },
+    {
+      "id": "stray-quiet",
+      "argv": [
+        "-u",
+        "-q",
+        "m"
+      ],
+      "source": "gnu",
+      "fixture": "stray"
+    },
+    {
+      "id": "no-straycats",
+      "argv": [
+        "-u",
+        "-s",
+        "m"
+      ],
+      "source": "gnu",
+      "fixture": "stray"
+    },
+    {
+      "id": "no-straycats-long",
+      "argv": [
+        "-u",
+        "--no-straycats",
+        "m"
+      ],
+      "source": "gnu",
+      "fixture": "stray"
+    },
+    {
+      "id": "missing",
+      "argv": [
+        "-u",
+        "none"
+      ],
+      "source": "gnu",
+      "fixture": "letters"
+    },
+    {
+      "id": "two-paths",
+      "argv": [
+        "-u",
+        "m:none"
+      ],
+      "source": "gnu",
+      "fixture": "letters"
+    },
+    {
+      "id": "no-pages",
+      "argv": [
+        "-u",
+        "m/man1"
+      ],
+      "source": "gnu",
+      "fixture": "letters"
+    },
+    {
+      "id": "file-quiet",
+      "argv": [
+        "-u",
+        "-q",
+        "-f",
+        "m/man1/alpha.1",
+        "m"
+      ],
+      "source": "gnu",
+      "fixture": "indexed"
+    },
+    {
+      "id": "file-elsewhere",
+      "argv": [
+        "-u",
+        "-f",
+        "none/man1/alpha.1",
+        "m"
+      ],
+      "source": "gnu",
+      "fixture": "indexed"
+    },
+    {
+      "id": "bad-option",
+      "argv": [
+        "--nosuch"
+      ],
+      "source": "gnu",
+      "fixture": "letters"
+    }
+  ]
+}

@@ -1,0 +1,21 @@
+.di D
+diverted text goes in here and is formatted now
+.br
+second
+.di
+size \n(dn \n(dl
+.br
+.nf
+.D
+.fi
+.box B
+boxed
+.box
+.B
+.br
+.da D
+appended
+.di
+.nf
+.D
+.D

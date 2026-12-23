@@ -168,7 +168,7 @@ fn parse_table(text: &'static str) -> Table {
 /// The approximation the reference writes for a character the target cannot
 /// represent. The C locale has its own table; other locales use C.UTF-8's.
 /// The tables are sorted by code point (see their headers for their source).
-fn transliterate(c: char, c_locale: bool) -> &'static [u8] {
+pub fn transliterate(c: char, c_locale: bool) -> &'static [u8] {
     static C_UTF8: OnceLock<Table> = OnceLock::new();
     static C: OnceLock<Table> = OnceLock::new();
     let table = if c_locale {

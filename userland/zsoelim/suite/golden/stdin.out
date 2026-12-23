@@ -1,0 +1,6 @@
+.lf 1 -
+before
+.lf 1 inc.1
+included
+.lf 3 -
+after

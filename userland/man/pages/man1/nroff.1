@@ -1,0 +1,110 @@
+.TH NROFF 1 "December 2026" "Wonderland" "User Commands"
+.SH NAME
+nroff \- format documents for a terminal
+.SH SYNOPSIS
+\fBnroff\fR [\fB\-bcehikpqstzCERSUV\fR] [\fIOPTION\fR...] [\fIFILE\fR...]
+.br
+\fBnroff\fR \fB\-man\fR [\fIFILE\fR...]
+.SH DESCRIPTION
+Format each FILE, or standard input, which is written in the roff(7) language,
+and write the text for a terminal. A FILE of \- is standard input. Output is in
+pages of 66 lines, except that manual pages are one long page.
+.SH OPTIONS
+.TP
+\fB\-c\fR
+Show bold and underlined text by overstriking, for less(1) and for printers. The
+default is terminal control sequences.
+.TP
+\fB\-d NAME\fR=\fITEXT\fR
+Define a string. Without =, the name is the first letter.
+.TP
+\fB\-h\fR
+Use tabs for wide spaces.
+.TP
+\fB\-i\fR
+Read standard input after the files.
+.TP
+\fB\-k\fR
+Find out each file's character set: the one its first line declares, or its second
+after another comment, or UTF-8, or else ISO-8859-1. Without -k and -K, input is ISO-8859-1.
+.TP
+\fB\-K\fR \fICODE\fR
+Like -k, with CODE for a file that declares no set and is not UTF-8.
+.TP
+\fB\-m\fR \fINAME\fR
+Use a macro package. The names an, man, andoc, and mandoc all mean the macros of
+manual pages, and -man is the usual spelling. There are no others.
+.TP
+\fB\-n\fR \fINUMBER\fR
+Number the first page NUMBER.
+.TP
+\fB\-o\fR \fILIST\fR
+Print only these pages, such as 1,4-6,9-.
+.TP
+\fB\-P\fR \fIOPTION\fR
+Pass an option to the output stage: -c and -h as here, and -i for slanted rather
+than underlined text.
+.TP
+\fB\-p\fR, \fB\-t\fR, \fB\-R\fR
+Run pic, tbl, or refer on a file that has requests for it. The program must be in
+PATH.
+.TP
+\fB\-r NAME\fR=\fINUMBER\fR
+Set a register. Without =, the name is the first letter. For manual pages, LL is
+the line length, LT the title length, IN the indentation, HY the hyphenation, and
+cR=0 makes pages.
+.TP
+\fB\-T\fR \fIDEVICE\fR
+Write utf8, latin1, or ascii text. Other devices are ignored.
+.TP
+\fB\-V\fR
+Print the groff command that would do the same, and exit.
+.TP
+\fB\-w\fR \fINAME\fR, \fB\-W\fR \fINAME\fR
+Accepted for compatibility.
+.TP
+\fB\-z\fR
+Print only the diagnostics.
+.TP
+\fB\-b\fR, \fB\-C\fR, \fB\-e\fR, \fB\-M\fR \fIDIRECTORY\fR, \fB\-q\fR, \fB\-s\fR, \fB\-S\fR, \fB\-U\fR
+Accepted for compatibility. The formatter always works as with -S: a document
+cannot run programs or write files.
+.TP
+\fB\-E\fR
+Print no warnings.
+.TP
+\fB\-\-help\fR
+Show the help and exit.
+.TP
+\fB\-v\fR, \fB\-\-version\fR
+Show the version and exit.
+.SH LANGUAGE
+The requests and escapes of roff that matter on a terminal work: filling,
+adjustment, hyphenation in English, indentation, tabs, fonts, macros, strings,
+registers, conditions, loops, diversions, environments, traps, and titles.
+Typesetter requests, such as those for kerning and point sizes, are accepted and
+have no effect. The requests that run programs or write files (.pso, .sy, .open,
+\&.opena, and .pi) are refused.
+.PP
+Pages that use the mdoc(7) macros are not supported, and are reported.
+.SH EXIT STATUS
+0 on success, 1 when a file could not be read or formatted, and 2 for a usage
+error. Warnings do not change the status.
+.SH ENVIRONMENT
+.TP
+.B GROFF_TYPESETTER
+The device when there is no -T.
+.TP
+.B GROFF_NO_SGR
+When set, overstrike as with -c.
+.TP
+.B LC_ALL, LC_CTYPE, LANG, LESSCHARSET
+When neither of those names a device, the first of these that is set chooses it by the
+character set in its value. The default is ascii.
+.SH EXAMPLES
+.EX
+nroff -man foo.1 | less -R
+nroff -man -rLL=60n foo.1
+.EE
+.SH SEE ALSO
+man(1), zsoelim(1), catman(8)

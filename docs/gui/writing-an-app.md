@@ -76,7 +76,7 @@ is that size scaled to the user's choice.
 ## Using a control
 
 Each control in `libbui::widget` is a value you keep between frames: `Button`, `Checkbox`,
-`RadioGroup`, `Switch`, `Label`, `Slider`, `TextField`, `List`, `ScrollBar`, `TabBar`, `MenuBar`,
+`RadioGroup`, `Switch`, `Label`, `Slider`, `TextField`, `List`, `ScrollView`, `TabBar`, `MenuBar`,
 `FilePicker`, and `FileBrowser`. Make it with its rectangle, then:
 
 - pass pointer input with `update(&InputState)` (or `pointer` for the file browser) and read
@@ -113,6 +113,36 @@ A `TabBar` owns its labels, which `set_label` changes, and shortens the ones tha
 selects a tab itself and reports `TabEvent::Selected(i)`; `Close(i)` and `Add` are requests, which
 you carry out with `remove_tab` and `add_tab`. Offer it each key before the rest of the window, so
 Control Tab works everywhere, and pass it the wheel with `scroll_by`.
+
+A `ScrollView` shows content larger than its rectangle. Tell it the size with
+`set_content(width, height)`, where 0 does not scroll that way, lay your content out from (0, 0),
+and draw it inside `draw_with`, each part where `place(part)` says it is. Give the view the pointer
+first: when `update` returns true, a bar took it. `wheel` and `key` scroll, and `reveal(part)`
+scrolls just enough to show a part, such as the control that takes the focus. After each event,
+if `wake()` returns a delay, start a timer with it and call `tick` when it fires, so that a
+press held on a bar goes on scrolling.
+
+A `Form` is a page of settings: sections of labelled rows on cards. Describe it, and it lays itself
+out, scrolls, moves the keyboard from row to row, and reports itself in the UI tree. A `Row` is a
+value, a button, a switch, a check box, a field, a password field, a `Stepper`, a `Choice` (a
+drop-down list), or a row you draw yourself, and a section can hold a list to select from in place
+of rows. Each has a key:
+
+```rust
+form.set_sections(vec![
+    Section::new("Desktop")
+        .row(Row::choice("wallpaper", "Wallpaper", ["Dusk", "Dawn"], wallpaper))
+        .row(Row::switch("login", "Open at login", at_login))
+        .note("Changes show at once."),
+]);
+```
+
+Call `set_sections` again whenever what it shows changes: a row whose key is still there keeps the
+focus, the press, and the text typed in it. `update` and `key` return a `FormEvent` that names the
+row, such as `Toggled("login", true)`. `step(forward)` moves the focus, and returns false past
+either end, where your next control takes it. To ask for more than a line or two in a dialog, give
+the form to `Dialog::with_form`, and read it when the dialog is answered. Preferences
+(`userspace/programs/src/bprefs/view.rs`) uses both.
 
 ## Menus and shortcuts
 

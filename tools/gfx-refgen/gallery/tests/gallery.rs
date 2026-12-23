@@ -67,6 +67,10 @@ fn a_click_on_each_sidebar_row_opens_its_page() {
     let mut g = Gallery::new(WIDTH, HEIGHT);
     let names = g.page_names();
     for i in (0..names.len()).rev() {
+        // The sidebar has more rows than the window is high: the wheel brings each into it.
+        let r = g.row(i);
+        g.pointer(&InputState::from_raw(r.x + r.w / 2, HEIGHT / 2, 0, 0, 0));
+        g.wheel(if r.y + r.h > HEIGHT { -100 } else if r.y < 0 { 100 } else { 0 });
         let r = g.row(i);
         click(&mut g, r.x + r.w / 2, r.y + r.h / 2);
         assert_eq!(g.current(), i, "row {i}");
@@ -74,8 +78,10 @@ fn a_click_on_each_sidebar_row_opens_its_page() {
         assert_eq!(tree.root.value["page"], names[i]);
         let row = tree.children.iter().find(|n| n.role == Role::Listitem && n.name == names[i]).unwrap();
         assert!(row.flags.contains(&Flag::Selected), "{}: row not selected", names[i]);
-        // The sidebar names each page, whichever is open.
-        assert_eq!(tree.children.iter().filter(|n| n.role == Role::Listitem && n.parent.as_deref() == Some("sidebar")).count(), names.len());
+        // The sidebar names each page whose row is in the window, whichever is open.
+        let seen: Vec<_> = (0..names.len()).filter(|&i| { let r = g.row(i); r.y + r.h > 0 && r.y < HEIGHT }).map(|i| names[i]).collect();
+        let rows = tree.children.iter().filter(|n| n.role == Role::Listitem && n.parent.as_deref() == Some("sidebar"));
+        assert_eq!(rows.map(|n| n.name.as_str()).collect::<Vec<_>>(), seen);
     }
 }
 

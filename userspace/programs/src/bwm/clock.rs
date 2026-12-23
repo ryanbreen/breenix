@@ -1,7 +1,4 @@
 //! UI-clock sampling and compositor progress, adapted from lane 2A (6e0001a6).
-#[path = "../clock_text.rs"]
-mod clock_text;
-pub(super) use clock_text::format_clock;
 use libbreenix::{ui_clock, window::abi};
 
 pub(super) struct Clock {

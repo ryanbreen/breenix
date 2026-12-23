@@ -153,9 +153,6 @@ fn idle_epoch_is_required_and_taskbar_uses_wall_time_on_scene_redraw() {
     // A separately required scene composite absorbs the current taskbar text.
     let sec = clock.scene_clock().unwrap();
     assert_eq!(sec as u64 * 1_000_000_000, ui_clock::wall_ns());
-    let mut text = [0; 11];
-    clock::format_clock(sec, &mut text);
-    assert_eq!(&text, b"19:00:02 ET");
     clock.presented(42);
     let ack = clock.acknowledgment(9);
     assert_eq!((ack.epoch, ack.presented, ack.flags), (2, 42, 0));

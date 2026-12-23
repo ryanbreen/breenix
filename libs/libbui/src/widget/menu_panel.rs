@@ -515,7 +515,7 @@ fn draw_check(fb: &mut FrameBuf, cell: &Rect, color: Color, theme: &Theme) {
 
 /// A chevron pointing up or down in the middle of `strip`, the scroll arrows: the lower or
 /// upper half of the look's smooth cross.
-fn draw_arrow(fb: &mut FrameBuf, strip: Rect, up: bool, theme: &Theme) {
+pub(super) fn draw_arrow(fb: &mut FrameBuf, strip: Rect, up: bool, theme: &Theme) {
     let s = fb.ui_scale() as i32;
     let reach = ((Metrics::of(theme).line * s * 2 + 2) / 5).min(strip.h * s * 2 / 3);
     let weight = ((theme.check_size * s + 4) / 9).max(2);

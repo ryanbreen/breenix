@@ -1,0 +1,92 @@
+{
+  "entries": [
+    {
+      "kind": "directory",
+      "path": "m",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "directory",
+      "path": "m/man1",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "file",
+      "path": "a",
+      "text": "one\n.so inc.1\ntwo\n",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "file",
+      "path": "inc.1",
+      "text": "included\n",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "file",
+      "path": "gone",
+      "text": ".so nosuch\nafter\n",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "file",
+      "path": "nested",
+      "text": ".so nest1\n",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "file",
+      "path": "nest1",
+      "text": "n1 start\n.so nest2\nn1 end\n",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "file",
+      "path": "nest2",
+      "text": "n2\n",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "file",
+      "path": "text",
+      "text": "foo\n .so inc.1\ntext .so inc.1\n.sop\n.if 1 .so inc.1\n",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "file",
+      "path": "short",
+      "text": "no newline",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "file",
+      "path": "short-inc",
+      "text": ".so short\nnext\n",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "file",
+      "path": "comment",
+      "text": ".\\\" .so inc.1\ntext\n",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "file",
+      "path": "blocks",
+      "text": ".de XX\n.so inc.1\n..\n",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "file",
+      "path": "m/man1/ref.1",
+      "text": ".so man1/real.1\n",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "file",
+      "path": "m/man1/real.1",
+      "text": "real\n",
+      "mtime": 1700000000
+    }
+  ]
+}

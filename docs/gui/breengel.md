@@ -534,6 +534,23 @@ newline. Anything else is malformed, including a file cut short.
   after *t*, whether or not the window receives events (`text/fontwatch-idle`). Breengel delivers
   `Event::FontChanged` to the window when a change is applied.
 
+### 9.4 `breengel::local_time`
+
+The clock in bwm's bar and on the login screen, the dates in Files and Get Info, and the file picker's dates
+are local time from one place, `breengel::local_time`. The zone is the system's: `/etc/localtime`, read
+with `bu-time`, as `date` and `ls` read it, and again after 10 seconds, so a zone set in Preferences shows
+without a restart. On a system without that file it is the zone in `/etc/desktop-zone`, one `TZ` value: the
+image ships US Eastern time there, an upgrade adds the file where it is missing and keeps a changed one, and
+choosing UTC in Preferences writes `UTC` to it. Without either file the zone is UTC. When the zone comes from
+`/etc/desktop-zone` and is not UTC, bdm gives the desktop session a `TZ` with it, so `date` and `ls` agree. A
+command in a session that started with that `TZ` keeps it until the next login. The desktop itself does not
+read `TZ`.
+
+An app that opens the picker or a browser does no work for this: they take the time and the zone from
+`breengel::folders::Reader`, and draw again when the local day or the zone changes. A window that draws dates
+itself, as Get Info does, draws again when `local_time::zone()` changes. The offset now does not tell two zones
+apart: New York and Lima have the same one in December, and not in July.
+
 ## 10. Font parsing
 
 `libfont::Font::parse(bytes) -> Result<Font, FontError>` accepts TrueType outlines (`glyf`) with `head`,

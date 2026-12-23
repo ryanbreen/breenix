@@ -1,0 +1,46 @@
+{
+  "entries": [
+    {
+      "kind": "directory",
+      "path": "a",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "directory",
+      "path": "b",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "directory",
+      "path": "a/man",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "directory",
+      "path": "b/man",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "directory",
+      "path": "b/man/foo",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "directory",
+      "path": "b/man/bar",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "file",
+      "path": "conf",
+      "text": "# a comment\nMANDATORY_MANPATH /m\n\nMANDB_MAP /x /cache/x\nMANDB_MAP /y\n",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "file",
+      "path": "bad",
+      "text": "BOGUS line here\n",
+      "mtime": 1700000000
+    }
+  ]
+}

@@ -1,0 +1,158 @@
+{
+  "entries": [
+    {
+      "kind": "directory",
+      "path": "m",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "directory",
+      "path": "m/man1",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "file",
+      "path": "plain.1",
+      "text": ".TH FOO 1\n.SH NAME\nfoo \\- does foo\n.SH B\nmore\n",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "file",
+      "path": "several.1",
+      "text": ".TH FOO 1\n.SH NAME\nfoo, bar, baz \\- does foo\nover lines\n.SH B\nmore\n",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "file",
+      "path": "breaks.1",
+      "text": ".TH A 1\n.SH NAME\nfoo, bar \\- one\n.br\nbaz \\- two\n.PP\nqux \\- three\n.SH B\nmore\n",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "file",
+      "path": "fonts.1",
+      "text": ".TH A 1\n.SH NAME\n\\fBfoo\\fR \\- does \\fIfoo\\fP \\s-1BAR\\s0 x\\ y\\&z\n.SH B\nmore\n",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "file",
+      "path": "macros.1",
+      "text": ".TH A 1\n.SH NAME\n.BR foo \", \" bar\n\\- does foo\n.SH B\nmore\n",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "file",
+      "path": "quoted.1",
+      "text": ".TH A 1\n.SH \"NAME\"\nfoo \\- does foo\n",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "file",
+      "path": "german.1",
+      "text": ".TH A 1\n.SH BEZEICHNUNG\nfoo \\- macht foo\n",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "file",
+      "path": "dash.1",
+      "text": ".TH A 1\n.SH NAME\nfoo-bar - does-foo things - twice\n",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "file",
+      "path": "emdash.1",
+      "text": ".TH A 1\n.SH NAME\nfoo \\(em does foo\n",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "file",
+      "path": "comment.1",
+      "text": ".TH A 1\n.SH NAME\nfoo \\- one \\\" comment\n.\\\" comment\nmore text\n.SH B\n",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "file",
+      "path": "mdoc.1",
+      "text": ".Dd x\n.Dt FOO 1\n.Os\n.Sh NAME\n.Nm foo ,\n.Nm bar\n.Nd does foo\n.Sh SYNOPSIS\n",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "file",
+      "path": "noname.1",
+      "text": ".TH A 1\n.SH DESCRIPTION\nfoo \\- does foo\n",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "file",
+      "path": "nodash.1",
+      "text": ".TH A 1\n.SH NAME\nfoo does foo\n.SH B\nmore\n",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "file",
+      "path": "empty.1",
+      "text": "",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "file",
+      "path": "latin.1",
+      "hex": "2e5448204120310a2e5348204e414d450a666f6f205c2d20636166e90a",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "file",
+      "path": "utf8.1",
+      "text": ".TH A 1\n.SH NAME\nfoo \\- café\n",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "file",
+      "path": "table.1",
+      "text": ".TH FOO 1\n.SH NAME\nfoo \\- x\n.SH B\n.TS\nl l.\na\tb\n.TE\n",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "file",
+      "path": "declared.1",
+      "text": "'\\\" te\n.TH FOO 1\n.SH NAME\nfoo \\- x\n",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "file",
+      "path": "all.1",
+      "text": ".TH FOO 1\n.SH NAME\nfoo \\- x\n.EQ\na\n.EN\n.PS\nbox\n.PE\n.[\n.]\n",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "file",
+      "path": "page.cat",
+      "text": "FOO(1)   Man   FOO(1)\n\nNAME\n       foo - does foo\n\nSYNOPSIS\n       foo\n",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "file",
+      "path": "bold.cat",
+      "text": "FOO(1)   Man   FOO(1)\n\nN\bNA\bAM\bME\bE\n       foo - does foo\n       again and again\n\nS\bSYNOPSIS\n       foo\n",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "file",
+      "path": "m/man1/real.1",
+      "text": ".TH REAL 1\n.SH NAME\nreal \\- a real page\n",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "file",
+      "path": "m/man1/ref.1",
+      "text": ".so man1/real.1\n",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "file",
+      "path": "m/man1/badref.1",
+      "text": ".so man1/none.1\n",
+      "mtime": 1700000000
+    }
+  ]
+}

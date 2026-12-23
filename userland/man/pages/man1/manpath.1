@@ -1,0 +1,70 @@
+.TH MANPATH 1 "December 2026" "Wonderland" "User Commands"
+.SH NAME
+manpath \- show the search path for manual pages
+.SH SYNOPSIS
+\fBmanpath\fR [\fIOPTION\fR...]
+.SH DESCRIPTION
+Print the hierarchies that man(1), apropos(1), and whatis(1) search, with colons
+between them.
+.PP
+If MANPATH is set, it is the path. If it begins or ends with a colon, or has two
+together, the configured path goes in that place.
+.PP
+The configured path has, for each directory in PATH, the hierarchies that
+manpath(5) maps it to. A directory that it does not map stands for man and
+share/man beside it or in it. The mandatory hierarchies follow. Those that do
+not exist are left out.
+.SH OPTIONS
+.TP
+\fB\-c\fR, \fB\-\-catpath\fR
+Print where the hierarchies' indexes and formatted pages are kept instead.
+.TP
+\fB\-C\fR, \fB\-\-config\-file\fR=\fIFILE\fR
+Read FILE instead of ~/.manpath. The system's /etc/manpath.config is read
+after it (manpath(5)).
+.TP
+\fB\-d\fR, \fB\-\-debug\fR
+Show on standard error the configuration that was read.
+.TP
+\fB\-g\fR, \fB\-\-global\fR
+Print every hierarchy that MANDB_MAP names.
+.TP
+\fB\-m\fR, \fB\-\-systems\fR=\fILIST\fR
+Print other systems' hierarchies, which are in directories of these names in each
+one. Names are separated by commas or colons, and "man" is this system, as is
+a list without any that exists.
+.TP
+\fB\-q\fR, \fB\-\-quiet\fR
+Do not warn that MANPATH is set.
+.TP
+\fB\-?\fR, \fB\-\-help\fR
+Show the help and exit.
+.TP
+\fB\-\-usage\fR
+Show the synopsis and exit.
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Show the version and exit.
+.SH EXIT STATUS
+0 on success, and 1 for a usage or configuration error.
+.SH ENVIRONMENT
+.TP
+.B MANPATH
+The path, or part of it.
+.TP
+.B PATH
+The directories whose manual pages the configured path has.
+.TP
+.B SYSTEM
+The value of -m when neither -m nor MANPATH is given.
+.SH FILES
+.TP
+.B /etc/manpath.config, ~/.manpath
+The configuration.
+.SH EXAMPLES
+.EX
+manpath -q
+MANPATH=$HOME/man: manpath -q
+.EE
+.SH SEE ALSO
+man(1), manpath(5), mandb(8)

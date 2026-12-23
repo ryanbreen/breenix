@@ -71,6 +71,8 @@ const SAVE: u16 = 6;
 const SAVE_AS: u16 = 7;
 const HOST_SESSION: u16 = 8;
 const JOIN_SESSION: u16 = 9;
+/// The timer a held press on a scroll bar's track scrolls on by.
+const SCROLL: u64 = 1;
 
 /// Host Session and Join Session (ruling DEV-650 (4)): the toolkit's dialog, its fields checked
 /// by `session_dialog`'s model.
@@ -150,8 +152,12 @@ struct App {
 impl App {
     fn resize_view(&mut self, width: u32, height: u32) {
         self.window = (width, height);
-        // The picker is laid out inside the client, so a resize lays it out again.
+        // The picker is laid out inside the client, so a resize lays it out again. The image
+        // stays scrolled as far as the new view lets it.
+        let (across, down) = self.layout.scroll.offset();
         self.layout = Layout::new(self.layout.scale as u32, width, height);
+        self.layout.scroll.set_content(self.width as i32, self.height as i32);
+        self.layout.scroll.set_offset(across, down);
         let window = self.logical_window();
         if let Some(p) = &mut self.picker { p.set_window(window, Theme::active()); }
         if let Some(d) = &mut self.session_dialog { d.dialog.layout(window); }
@@ -225,6 +231,7 @@ impl App {
             unsaved::Pending::New => {
                 if let Some(session)=&mut self.session { session.core.submit(DrawOp::Clear); } else { self.history.push(Canvas::new(self.width, self.height)); }
                 self.file = None; self.stroke = None; self.message.clear();
+                self.layout.scroll.set_offset(0, 0);
             }
             unsaved::Pending::Join => self.session_dialog = Some(SessionDialog::new(session_dialog::Mode::Join, self.logical_window())),
         }
@@ -282,6 +289,7 @@ impl App {
         if let Some(d) = &self.session_dialog { d.dialog.draw(fb, theme); }
         if let Some(q) = self.confirm.as_ref().filter(|q| q.shown()) { q.dialog.draw(fb, theme); }
     }
+    fn draw_bars(&self, fb: &mut Surface, theme: &Theme) { self.layout.scroll.draw(fb, theme); }
     fn action(&mut self, action: u16) {
         match action {
             HOST_SESSION if self.can_start_session() => self.session_dialog = Some(SessionDialog::new(session_dialog::Mode::Host, self.logical_window())),
@@ -357,6 +365,7 @@ impl App {
                 self.history.grow(self.width, self.height);
                 self.clean = image.digest(); self.history.push(image);
                 self.file = Some(path); self.message = message;
+                self.layout.scroll.set_offset(0, 0);
             }
             Ok(file_io::Completion::Exists(path)) => self.ask_replace(path),
             Err(e) => self.message = e,
@@ -381,15 +390,12 @@ impl App {
         });
         let places = breengel::folders::places(&home);
         let (window, theme) = (self.logical_window(), Theme::active());
-        let mut picker = if save_as {
+        self.picker = Some(if save_as {
             let name = self.file.as_deref().and_then(Path::file_name).map_or_else(|| b"Untitled.png".to_vec(), |n| n.as_bytes().to_vec());
             FilePicker::save(window, "Save As", places, &home, &start, save_kinds(), &name, theme)
         } else {
             FilePicker::open(window, places, &home, &start, image_kinds(), theme)
-        };
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-        picker.set_clock(now, 0);
-        self.picker = Some(picker);
+        });
         self.poll_picker();
     }
     /// Hand the picker's reads and new folders to the reader and act on what came back; whether
@@ -498,14 +504,14 @@ fn publish(win: &mut Window, app: &App, menu: &MenuBar, font_size: f32) {
     use breengel::tree::{Flag, Node, Role, Tree};
     let bounds = [0, 0, i64::from(win.width()), i64::from(win.height())];
     let l = app.layout;
-    let canvas_bounds = l.canvas(app.width, app.height).as_tree_rect();
+    let canvas = l.canvas(app.width, app.height);
+    let canvas_bounds = canvas.as_tree_rect();
     let mut children = vec![node::canvas(canvas_bounds, app.width, app.height, app.canvas().digest()), node::status(l.status.as_tree_rect(), &node::Status { tool: NAMES[app.tool], size: ["small", "medium", "large"][app.size], color: app.color(), undo: app.undo_depth(), redo: app.redo_depth(), dirty: app.dirty(), file: app.file.as_ref().and_then(|p| p.to_str()), message: app.status(), font_path: win.display_path(), font_size })];
-    let view = l.view(win.width() as i32, win.height() as i32);
-    children[0].clip = [canvas_bounds[0], canvas_bounds[1],
-        canvas_bounds[2].min(i64::from(view.w)), canvas_bounds[3].min(i64::from(view.h))];
+    children[0].clip = canvas.intersection(l.view(win.width() as i32, win.height() as i32)).as_tree_rect();
     if let Some(session)=&app.session { children.push(node::collab(bounds,&session.core.model)); }
     let logical = Rect::new(0, 0, win.width() as i32 / l.scale, win.height() as i32 / l.scale);
     let scaled = |mut n: Node| { n.bounds = n.bounds.map(|v| v * i64::from(l.scale)); n.clip = n.clip.map(|v| v * i64::from(l.scale)); n };
+    children.extend(l.scroll.bar_nodes("canvas", logical, Theme::active()).into_iter().map(scaled));
     children.extend(menu.tree_nodes("menu", Some("root"), logical, Theme::active()).into_iter().map(scaled));
     children.extend(node::tools(l.tools.map(|r| r.as_tree_rect()), NAMES[app.tool]));
     children.push(node::well(l.well.as_tree_rect(), app.color(), app.color_open));
@@ -637,6 +643,56 @@ fn invalidate(app: &mut App, redraw: &mut bool, delta: Option<Clip>) {
     app.damage = if *redraw { app.damage.zip(delta).map(|(a,b)| union(a,b)) } else { delta };
     *redraw = true;
 }
+/// Scroll the image: its bars, the wheel (across with Shift held), and the arrow, Page, Home,
+/// and End keys. An event it does not take is left to `dispatch_input`.
+fn scroll_image(app: &mut App, menu: &mut MenuBar, delivered: &breengel::Delivered, redraw: &mut bool) -> Option<Handled> {
+    // bwm's wheel events carry no modifiers.
+    if let Event::KeyPress { modifiers, .. } | Event::KeyRelease { modifiers, .. } = delivered.event { app.picking.held.shift = modifiers.shift; }
+    let (now, held, s) = (delivered.time_ns / 1_000_000, app.layout.scroll.held(), app.layout.scale);
+    let outside = InputState::from_raw(-1, -1, 0, u32::from(held), now);
+    if menu.is_open() || app.picker.is_some() || app.session_dialog.is_some() || app.confirm.is_some() {
+        // What opened over a dragged thumb has the pointer now.
+        if held { app.layout.scroll.update(&outside); }
+        return None;
+    }
+    // A stroke keeps the image still and the pointer to itself.
+    if app.stroke.is_some() { return matches!(delivered.event, Event::Scroll { .. }).then_some(Handled::NoChange); }
+    // The open picker lies over the image and its bars.
+    let over = |x, y| app.color_open && app.layout.popover.contains(x, y);
+    let shift = app.picking.held.shift;
+    let mut picker_closed = false;
+    let (taken, moved) = match delivered.event {
+        Event::Scroll { delta_x, delta_y } => {
+            let (dx, dy) = if shift { (delta_x.saturating_sub(delta_y), 0) } else { (delta_x, delta_y) };
+            (true, app.layout.scroll.wheel(dx, dy))
+        }
+        Event::MouseButton { button: breengel::buttons::LEFT, pressed, x, y } if held || !over(x, y) => {
+            let taken = app.layout.scroll.update(&InputState::from_raw(x / s, y / s, u32::from(pressed), u32::from(!pressed), now));
+            // Like any press outside the picker, one on a bar closes it.
+            picker_closed = taken && pressed && core::mem::take(&mut app.color_open);
+            (taken, app.layout.scroll.last_update_redraw() || picker_closed)
+        }
+        Event::MouseMove { x, y } => {
+            let (x, y) = if held || !over(x, y) { (x / s, y / s) } else { (-1, -1) };
+            let down = u32::from(held);
+            (app.layout.scroll.update(&InputState::from_raw(x, y, down, down, now)), app.layout.scroll.last_update_redraw())
+        }
+        // A drag goes on outside the window until its release.
+        Event::PointerLeave { .. } if !held => { app.layout.scroll.update(&outside); (false, app.layout.scroll.last_update_redraw()) }
+        Event::PointerCancel if held => { app.layout.scroll.update(&outside); (true, app.layout.scroll.last_update_redraw()) }
+        Event::Timer { id: SCROLL, .. } => (true, app.layout.scroll.tick(now)),
+        Event::KeyPress { .. } => (false, delivered.event.key_input().is_some_and(|input| app.layout.scroll.key(&input))),
+        _ => return None,
+    };
+    if !moved { return taken.then_some(Handled::NoChange); }
+    // The image's view with its hairline, and the bars in the margin beside it.
+    let (x, y) = (app.layout.canvas_x - app.layout.line, app.layout.canvas_y - app.layout.line);
+    let area = Clip::new(x, y, app.window.0 as i32 - x, app.window.1 as i32 - y);
+    invalidate(app, redraw, (!picker_closed).then_some(area));
+    // A press beside the bars that ends a hover still acts.
+    if !taken && matches!(delivered.event, Event::MouseButton { .. }) { dispatch_input(app, menu, delivered, redraw); }
+    Some(Handled::Redraw)
+}
 fn dispatch_input(app: &mut App, menu: &mut MenuBar, delivered: &breengel::Delivered, redraw: &mut bool) -> Handled {
     let modal = menu.is_open() || app.picker.is_some() || app.session_dialog.is_some() || app.confirm.is_some();
     let before = app.stroke_bounds();
@@ -678,9 +734,9 @@ fn present_frame(win: &mut Window, app: &mut App, menu: &MenuBar,
     font: &mut Option<CachedFont>, font_size: f32) -> Result<(), String> {
     let whole = Clip::new(0,0,win.width() as i32,win.height() as i32);
     let r = app.damage.unwrap_or(whole);
-    let mut damage = Clip::new(r.x.min(whole.w),r.y.min(whole.h),
-        (r.x+r.w).min(whole.w)-r.x.min(whole.w),
-        (r.y+r.h).min(whole.h)-r.y.min(whole.h));
+    // A scrolled image's rows can start before the window as well as end past it.
+    let (x, y) = (r.x.clamp(0, whole.w), r.y.clamp(0, whole.h));
+    let mut damage = Clip::new(x, y, (r.x+r.w).min(whole.w)-x, (r.y+r.h).min(whole.h)-y);
     if damage.is_empty() { damage = whole; }
     // ACQUIRE's replay is repair of this back buffer, not new frame
     // damage. Include it when drawing, but commit only this input's delta.
@@ -731,6 +787,8 @@ fn main() {
         }
         // Its menus stay inside the client however the window is sized.
         menu.set_area(Rect::new(0, 0, width, app.window.1 as i32 / app.layout.scale));
+        // The image a file or a session brought can be of another size.
+        app.layout.scroll.set_content(app.width as i32, app.height as i32);
         if app.poll_file_io() { invalidate(&mut app, &mut redraw, None); }
         if app.poll_picker() { invalidate(&mut app, &mut redraw, None); }
         if app.settle_question() { invalidate(&mut app, &mut redraw, None); }
@@ -762,10 +820,12 @@ fn main() {
                 _ => {}
             }
             if matches!(delivered.event, Event::FontChanged) { reload_font = true; app.controls = None; app.damage = None; redraw = true; return Handled::Redraw; }
-            dispatch_input(&mut app, &mut menu, delivered, &mut redraw)
+            scroll_image(&mut app, &mut menu, delivered, &mut redraw)
+                .unwrap_or_else(|| dispatch_input(&mut app, &mut menu, delivered, &mut redraw))
         };
         let result=if collaborating { win.dispatch(&mut dispatch) } else { win.wait_dispatch(wait_ns,&mut dispatch) };
         let count=result.unwrap_or_else(|e| { if matches!(e, libbreenix::error::Error::Os(libbreenix::errno::Errno::ETIMEDOUT)) { 0 } else { eprintln!("Gus Kit dispatch: {e}"); std::process::exit(1) } });
+        if let Some(delay_ms) = app.layout.scroll.wake() { win.timer(SCROLL, delay_ms, 0); }
         if let Some((width, height)) = resize {
             match win.apply_resize(width, height) {
                 Ok(()) => app.resize_view(width, height),
@@ -1060,6 +1120,48 @@ mod tests {
                     event: Event::MouseButton { button: breengel::buttons::LEFT, pressed, x, y } });
             }
             assert_ne!(app.canvas().digest(), digest, "scale {scale}: the view's last column takes no stroke");
+        }
+    }
+
+    #[test]
+    fn strokes_land_right_on_a_scrolled_canvas() {
+        for scale in [1, 2] {
+            let mut app = canvas_area_app(scale);
+            app.resize_view(1400 * scale, 1000 * scale);
+            app.resize_view(800 * scale, 600 * scale);
+            let (mut menu, mut redraw) = (menu(), false);
+            let s = scale as i32;
+            // As main's loop delivers an event.
+            let mut send = |app: &mut App, event: Event| {
+                let delivered = Delivered { serial: 1, time_ns: 1, clicks: 1, event };
+                scroll_image(app, &mut menu, &delivered, &mut redraw)
+                    .unwrap_or_else(|| dispatch_input(app, &mut menu, &delivered, &mut redraw))
+            };
+            // Two steps down, and with Shift held one across.
+            assert_eq!(send(&mut app, Event::Scroll { delta_x: 0, delta_y: -2 }), Handled::Redraw);
+            let shift = |shift| Modifiers { shift, ..Modifiers::default() };
+            send(&mut app, Event::KeyPress { ascii: 0, keycode: 42, modifiers: shift(true), text: String::new(), repeat: false });
+            send(&mut app, Event::Scroll { delta_x: 0, delta_y: -1 });
+            send(&mut app, Event::KeyRelease { keycode: 42, modifiers: shift(false) });
+            assert_eq!(app.layout.scroll.offset(), (40, 80));
+
+            let mut expected = app.canvas().clone();
+            expected.pencil(&[(40 + 10, 80 + 20), (40 + 30, 80 + 25)], app.color());
+            let at = |x: i32, y: i32| (app.layout.canvas_x + x * s, app.layout.canvas_y + y * s);
+            let ((x0, y0), (x1, y1)) = (at(10, 20), at(30, 25));
+            let button = |pressed, x, y| Event::MouseButton { button: breengel::buttons::LEFT, pressed, x, y };
+            send(&mut app, button(true, x0, y0));
+            assert_eq!(send(&mut app, Event::Scroll { delta_x: 0, delta_y: -1 }), Handled::NoChange, "a stroke keeps the image still");
+            send(&mut app, button(false, x1, y1));
+            assert_eq!(app.canvas().digest(), expected.digest(), "scale {scale}");
+
+            // A press on a bar scrolls, and leaves the drawing as it was.
+            let bar = app.layout.scroll.rect();
+            let (x, y) = ((bar.right() - 6) * s, (bar.y + 400) * s);
+            send(&mut app, button(true, x, y));
+            send(&mut app, button(false, x, y));
+            assert!(app.layout.scroll.offset().1 > 80);
+            assert_eq!(app.canvas().digest(), expected.digest(), "scale {scale}: a press on the bar drew");
         }
     }
 
