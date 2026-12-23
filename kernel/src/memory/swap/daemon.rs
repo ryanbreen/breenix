@@ -19,6 +19,13 @@ static WAKE: WaitQueueHead = WaitQueueHead::new();
 /// Moves at the end of each pass. Set once `swapd` runs.
 static PASSES: spin::Once<Progress> = spin::Once::new();
 
+/// How long pages the device had no memory for wait before they are tried again.
+const RETRY_NS: u64 = 200_000_000;
+
+/// The pages a pass looks at before it takes recently used ones too. Memory can
+/// be full of them, and a fault may be waiting for the pass.
+const SPARED: usize = 16 * 1024;
+
 /// Start `swapd`, at the first swapon(2). The caller is the only one
 /// (`Changing`). A failed start is tried again by the next swapon.
 pub(super) fn start() -> Result<(), u64> {
@@ -49,9 +56,11 @@ fn swapd() {
     let mut batch = Batch::new();
     loop {
         let asked = || WANTED.load(Ordering::SeqCst) != 0;
-        let _ = park::wait(&WAKE, asked, None, WaitMode::Uninterruptible);
+        let retry = batch.waiting().then(|| super::now() + RETRY_NS);
+        let _ = park::wait(&WAKE, asked, retry, WaitMode::Uninterruptible);
         let want = WANTED.swap(0, Ordering::SeqCst);
         if want == 0 {
+            batch.write();
             continue;
         }
         hand.pass(want.max(BATCH), &mut batch);
@@ -73,9 +82,10 @@ impl Hand {
     /// process was looked at twice: the first look may only clear the record
     /// of a page's use.
     fn pass(&mut self, want: usize, batch: &mut Batch) {
-        let mut freed = 0;
+        let mut freed = batch.write();
         let mut turns = 0;
-        while turns < 3 {
+        batch.looked = 0;
+        while turns < 3 && !batch.waiting() {
             let Some((pid, space)) = next_space(self.pid) else {
                 turns += 1;
                 *self = Self { pid: 0, address: 0 };
@@ -90,11 +100,12 @@ impl Hand {
                 // A process that is changing its mappings is left for later.
                 let Some(mapping) = space.try_write() else { break };
                 let mut tables = space.tables();
-                self.address = batch.fill(&mapping, &mut tables, self.address..USER_STACK_REGION_END, true);
+                let spare_used = batch.looked < SPARED;
+                self.address = batch.fill(&mapping, &mut tables, self.address..USER_STACK_REGION_END, spare_used);
                 drop(tables);
                 drop(mapping);
                 freed += batch.write();
-                if freed >= want || batch.refused {
+                if freed >= want || batch.refused || batch.waiting() {
                     return;
                 }
             }

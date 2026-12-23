@@ -151,6 +151,10 @@ impl<D> Areas<D> {
 }
 
 impl<D> Area<D> {
+    pub fn closed(&self) -> bool {
+        self.closed
+    }
+
     pub fn usage(&self) -> Usage {
         Usage { total: self.slots.total(), used: self.slots.used(), priority: self.priority }
     }

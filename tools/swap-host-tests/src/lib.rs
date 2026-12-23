@@ -146,6 +146,7 @@ fn pages_go_to_the_highest_priority_and_take_equal_ones_in_turn() {
     assert_eq!((taken[left], taken[right], taken[low], taken[lower]), (2, 2, 2, 0), "{order:?}");
     assert_ne!(order[0], order[1], "equal priorities take turns");
     areas.set_closed(low, true);
+    assert!(areas.get(low).unwrap().closed() && !areas.get(lower).unwrap().closed());
     assert_eq!(areas.take(7).unwrap().area(), lower, "a closed area takes no page");
     assert_eq!(areas.room(), 3);
     assert_eq!(areas.totals(), [12, 7, 7]);

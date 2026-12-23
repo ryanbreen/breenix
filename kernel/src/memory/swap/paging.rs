@@ -3,6 +3,7 @@
 use super::areas::Entry;
 use super::shadow::{self, Chunk};
 use super::{read_page, release, write_page, AREAS, PAGE, PAGES_IN, PAGES_OUT};
+use crate::block::BlockError;
 use crate::memory::address_space::{current, AddressSpace, Mapping, Tables, FAULT_MEMORY_WAITS};
 use crate::memory::anon_map;
 #[cfg(target_arch = "aarch64")]
@@ -50,18 +51,37 @@ fn swappable(vma: &Vma) -> bool {
         && vma.reservation == 0
 }
 
-/// Pages taken out of an address space, on their way to the device.
+/// Pages taken out of an address space, on their way to the device. The batch
+/// has the write's reference to each slot.
 pub(super) struct Batch {
+    /// The first `held`, oldest first.
     pages: [Option<(Entry, u64)>; BATCH],
     held: usize,
     /// No slot, or no memory to record a page with, was left for the last one.
     pub refused: bool,
     pub spare: Option<Box<Chunk>>,
+    /// The mapped pages looked at.
+    pub looked: usize,
+}
+
+impl Drop for Batch {
+    /// A page that was not written stays in the frame its slot names.
+    fn drop(&mut self) {
+        for (entry, _) in self.pages.iter_mut().filter_map(Option::take) {
+            release(entry);
+        }
+    }
 }
 
 impl Batch {
     pub fn new() -> Self {
-        Self { pages: [None; BATCH], held: 0, refused: false, spare: None }
+        Self { pages: [None; BATCH], held: 0, refused: false, spare: None, looked: 0 }
+    }
+
+    /// Whether pages are left that the device had no memory to take. They are
+    /// written first when `write` is called again.
+    pub fn waiting(&self) -> bool {
+        self.held != 0
     }
 
     /// Unmap pages in `range` that may go to swap, until the batch is full or
@@ -85,6 +105,7 @@ impl Batch {
             };
             let address = page.start_address().as_u64();
             at = address + PAGE;
+            self.looked += 1;
             if !mapping.vmas.find(address).is_some_and(swappable) || memory_locks.overlaps(address, at) {
                 continue;
             }
@@ -119,33 +140,47 @@ impl Batch {
     }
 
     /// Write the batch, with no lock held, and free the frames. Returns how
-    /// many were freed.
+    /// many were freed. A device that has no memory for a page leaves it and
+    /// those after it `waiting`.
     pub fn write(&mut self) -> usize {
         let mut freed = 0;
-        for (entry, frame) in self.pages[..core::mem::take(&mut self.held)].iter_mut().filter_map(Option::take) {
-            let device = AREAS.lock().get(entry.area()).expect("a slot in use keeps its area on").device.device.clone();
-            // SAFETY: the slot names the frame until `written` below, so it is
-            // not freed. No page table maps it, and readers only copy from it.
-            let wrote = write_page(device.as_ref().as_ref(), entry.page(), unsafe { &*bytes(frame) });
+        let mut done = 0;
+        while let Some((entry, frame)) = self.pages.get(done).copied().flatten() {
+            let device = {
+                let areas = AREAS.lock();
+                let area = areas.get(entry.area()).expect("a slot in use keeps its area on");
+                (!area.closed()).then(|| area.device.device.clone())
+            };
+            // An area being emptied, or one that failed, gets no more writes.
+            let wrote = device.map(|device| {
+                // SAFETY: the slot names the frame until `written` below, so it
+                // is not freed. No page table maps it, and readers only copy.
+                write_page(device.as_ref().as_ref(), entry.page(), unsafe { &*bytes(frame) })
+            });
+            if wrote == Some(Err(BlockError::OutOfMemory)) {
+                break;
+            }
+            self.pages[done] = None;
+            done += 1;
             let mut areas = AREAS.lock();
-            let done = wrote.is_ok().then(|| areas.written(entry));
-            if wrote.is_err() {
-                // The slot keeps the frame, so nothing is lost.
+            let written = (wrote == Some(Ok(()))).then(|| areas.written(entry));
+            if matches!(wrote, Some(Err(_))) {
+                // The slot keeps the frame, so the page is not lost.
                 areas.set_closed(entry.area(), true);
             }
             let left = areas.release(entry);
             drop(areas);
-            match wrote {
-                Ok(()) => {
-                    PAGES_OUT.fetch_add(1, Ordering::Relaxed);
-                }
-                Err(error) => log::error!("swap: a write failed ({error}); the area takes no more pages"),
+            if let Some(Err(error)) = wrote {
+                log::error!("swap: a write failed ({error}); the area takes no more pages");
             }
-            for frame in [done, left].into_iter().flatten() {
+            PAGES_OUT.fetch_add(u64::from(written.is_some()), Ordering::Relaxed);
+            for frame in [written, left].into_iter().flatten() {
                 super::free(frame);
                 freed += 1;
             }
         }
+        self.pages[..self.held].rotate_left(done);
+        self.held -= done;
         freed
     }
 }
@@ -178,7 +213,7 @@ pub(crate) fn page_out_current(range: Range<u64>) -> Result<(), u64> {
             from = batch.fill(&held.mapping, &mut held.tables, from..range.end, false);
         }
         batch.write();
-        if batch.refused {
+        if batch.refused || batch.waiting() {
             break;
         }
     }
