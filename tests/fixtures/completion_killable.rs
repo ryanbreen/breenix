@@ -49,6 +49,13 @@ mod time {
         pub fn frequency_hz() -> u64 { 1_000_000_000 }
     }
 }
+mod process {
+    pub mod seccomp {
+        // No thread of this check has a seccomp filter.
+        #[derive(Default)] pub struct EntryHook;
+        impl EntryHook { pub fn for_child(&self) -> Self { Self } }
+    }
+}
 mod signal {
     #[path = "@ROOT@/kernel/src/signal/constants.rs"] pub mod constants;
     #[path = "@ROOT@/kernel/src/signal/timer_signal.rs"] mod timer_signal;

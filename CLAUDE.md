@@ -77,15 +77,15 @@ Host tests validate code and tooling, and guest suites validate kernel execution
 
 ## 🚨 PROHIBITED CODE SECTIONS 🚨
 
-The following files carry the tightest constraints in the tree. They are hot paths: what is prohibited in them is *what you put there*, not the act of editing them. Neither tier needs operator approval first (rulings of 2026-08-12 and R156, 2026-09-04).
+The following files carry the tightest constraints in the tree. They are hot paths: what is prohibited in them is *what you put there*, not the act of editing them. Neither tier needs operator approval first (rulings of 2026-08-12, R156, 2026-09-04, and DEV-666, 2026-12-22).
 
-### Tier 1: highest scrutiny (edit only to repair a defect that lives here)
+### Tier 1: highest scrutiny (repairs that live here, and features that belong at system call entry)
 
-A Tier-1 file MAY be edited when the producing defect lives in it. Do not contort a fix to route around the file, and do not ship a known-live defect because its home is on this list. The conditions are:
+Edit a Tier-1 file when the defect lives in it. The system call entry files (`kernel/src/syscall/handler.rs`, `kernel/src/syscall/entry.asm`, and the ARM64 `syscall_entry.rs` and `syscall_entry.S`) may also be edited to add a feature that belongs there (ruling DEV-666). The timer files and `syscall/time.rs` take repairs only. Do not contort a change to route around a file, and do not ship a known-live defect because its home is on this list. The conditions are:
 
-1. **The defect must actually live here.** A Tier-1 edit is for repairing this file's own behaviour, not for instrumenting it, not for convenience, and not for working around a defect that lives elsewhere.
-2. **Minimal, and committed alone.** The smallest change that repairs the defect, in its own commit touching no other file, so the diff can be read on its own.
-3. **Separately reviewed, and explained in the PR body.** The PR says which file, why the defect lives there, why no non-Tier-1 change repairs it, and what the change costs on the path. A reviewer signs off on that commit specifically.
+1. **The change belongs here.** It repairs this file's own behaviour or, in a system call entry file, adds something that has to run at system call entry. It is not instrumentation, a convenience, or a workaround for a defect that lives elsewhere.
+2. **Small, and committed alone.** The smallest change that does the job, in its own commit (one commit may hold both architectures' entries), so the diff can be read on its own.
+3. **Separately reviewed, and explained in the PR body.** The PR says which file, why the change belongs there, and what it costs on the path. A reviewer signs off on that commit specifically.
 4. **The absolute constraints are unchanged.** In these files, still never: `log::*` / `serial_println!` / any logging macro, any lock (`try_lock()` with a direct-hardware fallback only), any heap allocation, any string formatting, any page-table walk or memory-mapping operation, any I/O. The timing budgets still bind -- interrupt handlers target <1000 cycles, and the syscall entry/exit path stays minimal. A change that adds any of those is refused whatever its justification.
 5. **Prove it on the hardware path.** A Tier-1 edit lands with boot evidence, not with a build.
 

@@ -1646,6 +1646,14 @@ pub fn current_thread_signals() -> Option<&'static crate::signal::ThreadSignals>
     current_cpu_thread().map(|thread| &*thread.signals)
 }
 
+/// The calling thread, when system call entry has work to do for it before the
+/// call runs (`EntryHook`): one test of a per-thread word. Called with the
+/// entry's preemption level held, which pins the per-CPU read.
+#[inline]
+pub fn entry_hooked() -> Option<&'static crate::signal::ThreadSignals> {
+    current_thread_signals().filter(|signals| signals.entry.armed())
+}
+
 /// Whether an exec by another thread of the calling thread's process has
 /// marked it to end (`ThreadSignals::exec_victim`, stored under
 /// PROCESS_MANAGER by `terminate_peers_for_exec`). False from a kernel

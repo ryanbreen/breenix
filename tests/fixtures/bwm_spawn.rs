@@ -132,7 +132,11 @@ impl Rows {
     fn live_row(&self, pid: &ProcessId) -> Option<&Process> { self.0.get(pid) }
     fn live_row_mut(&mut self, pid: &ProcessId) -> Option<&mut Process> { self.0.get_mut(pid) }
 }
+mod syscall {
+    #[path = "@ROOT@/kernel/src/syscall/errno.rs"] pub mod errno;
+}
 mod process {
+    #[path = "@ROOT@/kernel/src/process/seccomp.rs"] pub mod seccomp;
     pub mod limits {
         pub struct Limits;
         impl Limits {
@@ -247,6 +251,10 @@ fn child_term_is_deliverable_and_default_while_parent_remains_blocked() {
         parent.oom_score_adj = fs::procfs::oom_score_adj::Adj { value: 250, floor: 100 };
         parent.persona = 0x20000;
         parent.login_tag = 77;
+        // BPF_RET of SECCOMP_RET_ALLOW.
+        let mut filter = process::seccomp::Compiler::new(1).unwrap();
+        filter.push(process::seccomp::Insn { code: 6, jt: 0, jf: 0, k: 0x7fff_0000 }).unwrap();
+        parent.signals.thread.entry.add(filter.finish().unwrap()).unwrap();
         parent.signals.block_signals(sig_mask(SIGTERM));
         parent.signals.set_handler(SIGTERM, SignalAction { handler: 0x1000, ..SignalAction::default() });
         parent.signals.set_pending(SIGTERM);
@@ -263,6 +271,7 @@ fn child_term_is_deliverable_and_default_while_parent_remains_blocked() {
             assert!(m.ready_queue == [ProcessId(2)]);
             let child = m.processes.live_row_mut(&ProcessId(2)).unwrap();
             assert_eq!(child.signals.blocked(), 0);
+            assert_eq!(child.signals.thread.entry.count(), 1, "a spawned child escapes its creator's seccomp filter");
             assert!(child.signals.get_handler(SIGTERM).is_default());
             child.signals.set_pending(SIGTERM);
             assert_eq!(child.signals.next_deliverable_signal(), Some(SIGTERM));

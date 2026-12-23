@@ -3,8 +3,12 @@
 //! and of kernel wave 2 lane 1 (DEV-640(3)(h)): the execution domain (K49)
 //! and sched_attr with the nice quantum (K53); and of wave 2b (DEV-664(2)):
 //! the namespace links, their ioctls, and setns (K48 phase a), and the
-//! capability sets and requests (K50).
+//! capability sets and requests (K50). The seccomp filters (K51, ruling
+//! DEV-666) keep their tests in their own module.
 #![cfg(test)]
+#![feature(allocator_api)]
+
+extern crate alloc;
 
 #[path = "../../../kernel/src/syscall/errno.rs"]
 pub mod errno;
@@ -28,6 +32,8 @@ mod persona;
 mod sched_attr;
 #[path = "../../../kernel/src/task/nice_quantum.rs"]
 mod nice_quantum;
+#[path = "../../../kernel/src/process/seccomp.rs"]
+mod seccomp;
 #[path = "../../../kernel/src/process/namespace.rs"]
 pub mod namespace;
 #[path = "../../../kernel/src/syscall/namespace_rules.rs"]

@@ -13,6 +13,8 @@ pub mod process {
     pub const PR_SET_NO_NEW_PRIVS: i32 = 38;
     pub const PR_GET_NO_NEW_PRIVS: i32 = 39;
     pub const PR_CAP_AMBIENT: i32 = 47;
+    pub const PR_GET_SECCOMP: i32 = 21;
+    pub const PR_SET_SECCOMP: i32 = 22;
 }
 pub mod syscall {
     pub mod nr {
@@ -120,7 +122,7 @@ fn subreaper_prctl_routes_only_its_typed_argument_and_translates_errno() {
 }
 
 #[test]
-fn capability_prctls_pass_the_arguments_their_pages_give() {
+fn privilege_prctls_pass_the_arguments_their_pages_give() {
     PRCTL_RESULT.with(|result| result.set(1));
     // Each case: the request, the arguments given, and how many its page has.
     for (option, given, own) in [
@@ -131,6 +133,9 @@ fn capability_prctls_pass_the_arguments_their_pages_give() {
         (process::PR_CAPBSET_DROP, [40, 7, 8, 9], 1),
         (process::PR_SET_SECUREBITS, [3, 7, 8, 9], 1),
         (process::PR_GET_SECUREBITS, [6, 7, 8, 9], 0),
+        // Strict mode has the mode alone.
+        (process::PR_SET_SECCOMP, [1, 0x1000, 8, 9], 1),
+        (process::PR_GET_SECCOMP, [6, 7, 8, 9], 0),
     ] {
         let [a, b, c, d]: [i64; 4] = given;
         unsafe { assert_eq!(prctl(option, a, b, c, d), 1); }
@@ -138,6 +143,15 @@ fn capability_prctls_pass_the_arguments_their_pages_give() {
         passed[own..].fill(0);
         assert_eq!(PRCTL_CALL.with(Cell::get), Some((option as u64, passed)));
     }
+    // The filter mode has a struct sock_fprog pointer after it, laid out as
+    // the kernel reads it.
+    let mut allow = [SockFilter { code: 0x06, jt: 0, jf: 0, k: 0x7fff_0000 }];
+    let program = SockFprog { len: 1, filter: allow.as_mut_ptr() };
+    assert_eq!((size_of::<SockFilter>(), std::mem::offset_of!(SockFilter, k)), (8, 4));
+    assert_eq!((size_of::<SockFprog>(), std::mem::offset_of!(SockFprog, filter)), (16, 8));
+    let program: *const SockFprog = &program;
+    unsafe { assert_eq!(prctl(process::PR_SET_SECCOMP, 2i64, program), 1); }
+    assert_eq!(PRCTL_CALL.with(Cell::get), Some((22, [2, program as u64, 0, 0])));
     PRCTL_RESULT.with(|result| result.set(-22));
     unsafe { assert_eq!(prctl(process::PR_SET_NO_NEW_PRIVS, 0i64, 0i64, 0i64, 0i64), -1); }
     assert_eq!(pthread::errno(), 22);
