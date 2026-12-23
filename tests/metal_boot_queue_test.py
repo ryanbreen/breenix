@@ -81,6 +81,43 @@ class BootQueueTest(existing.StateTest):
         self.assertEqual(m.read_queue(), [])
         self.assertIsNone(m.read_lease())
 
+    def test_building_boot_leaves_the_machine_to_others_until_its_inputs_arrive(self):
+        self.ready()
+        args = SimpleNamespace(id='20261223T000001Z-metal', mode='suite', suite='network-shares', payload='image',
+                               session=False, wait=1, input=None, disk='root', target='main', task='',
+                               commit='a' * 40, inject=None, nmi=False)
+        with patch.object(m, 'load_site', return_value={}):
+            driver = boot.Driver(args)
+        steps = iter(('machine free', 'inputs ready', 'smb ready'))
+
+        def advance(_):
+            step = next(steps)
+            claim = m.read_json(driver.dir / 'claim.json')['status']
+            if step == 'smb ready':
+                # The helper clears its acknowledgments under this boot's lease, before staging.
+                self.assertEqual((claim, m.read_lease()['id']), ('claimed', args.id))
+                (driver.dir / 'smb-restart.ready').touch()
+                return
+            self.assertEqual((claim, m.read_queue()), ('building', []))
+            if step == 'machine free':
+                m.claim_lease({'id': 'other', 'pid': os.getpid()}, wait=False)
+                m.release_lease('other')
+            else:
+                inputs = driver.stage / 'inputs'
+                inputs.mkdir(parents=True)
+                (inputs / 'ready').touch()
+
+        def staged():
+            self.assertIsNone(next(steps, None))
+            self.assertEqual(m.read_lease()['id'], args.id)
+            raise boot.Finish(m.EXIT_CANCELLED, 'fixture reached staging')
+
+        with patch.object(boot.time, 'sleep', side_effect=advance), patch.object(m, 'holder_alive', return_value=True), \
+             patch.object(driver, 'heartbeat'), patch.object(driver, 'prepare_payload', side_effect=staged) as prepare, \
+             patch.object(driver, 'cleanup'):
+            self.assertEqual(driver.run(), m.EXIT_CANCELLED)
+        prepare.assert_called_once()
+
     def test_fifo_no_barging_dead_waiters_and_handoff_preserve_position(self):
         self.ready()
         m.claim_lease({'id': 'holder', 'pid': os.getpid()}, wait=False)
