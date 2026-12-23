@@ -477,8 +477,8 @@ fn main() {
     // A user's desktop does not: each check reads the screen back, and one that a client's next
     // frame interrupts starts again, for as long as anything animates.
     let check_clients = !user_desktop;
-    let check_prompt = check_clients && !strict_startup;
-    request_first_terminal(&mut prompt_watchers, &mut validation, &windows, 0, check_prompt);
+    let skip_prompt = strict_startup || user_desktop;
+    request_first_terminal(&mut prompt_watchers, &mut validation, &windows, 0, skip_prompt);
     let mut working_scene = PresentedScene { layers: Vec::new(), pointer: first_pointer };
 
     // The desktop outlives a clipboard that cannot open; clipboard clients then see ENOENT.
@@ -660,7 +660,7 @@ fn main() {
                     publish_transition(&windows, &stack, transition);
                 }
                 request_first_terminal(
-                    &mut prompt_watchers, &mut validation, &windows, first_new_order, check_prompt,
+                    &mut prompt_watchers, &mut validation, &windows, first_new_order, skip_prompt,
                 );
                 reconcile_stack(&windows, &mut stack, false);
                 if dragging.as_ref().and_then(|d| d.id()).is_some_and(|id| !windows.iter().any(|w| w.window_id == id))

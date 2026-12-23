@@ -6,9 +6,9 @@ pub(in super::super) fn request_first_terminal(
     queue: &mut ValidationQueue<PresentedScene>,
     windows: &[Window],
     first_new_order: u32,
-    check_prompt: bool,
+    strict_startup: bool,
 ) {
-    if !check_prompt || first_new_order != 0 {
+    if strict_startup || first_new_order != 0 {
         return;
     }
     for win in windows
