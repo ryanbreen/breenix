@@ -212,7 +212,7 @@ fn draw_panel(fb: &mut Surface, frame: look::Rect, fill: look::Rgb, border: look
 
 /// Draw a window's frame: its rounded outline, title bar and controls. The border's curves and
 /// the shadow blend over the windows beneath, so the compositor draws those. A chromeless
-/// window has the outline alone, and one that covers the screen has nothing.
+/// window has the outline alone, and one that covers the screen has no frame.
 pub(super) fn draw_window_frame(fb: &mut Surface, win: &Window, focused: bool,
                      ui_font: &mut Option<CachedFont>) {
     if win.chromeless {
@@ -601,7 +601,7 @@ pub(super) fn compose_partial_redraw(
 
 /// The visible client windows as the compositor stacks them, bottom to top: each one's
 /// shadow and frame (as `draw_window_frame` paints it) beneath its content. The open session
-/// menu is a frame with no client, over them all.
+/// menu is a frame with no client, over the windows.
 pub(super) fn frame_layers(windows: &[Window], stack: &Stack, layers: &mut Vec<Layer>) {
     let frame = |rect, focused| compositor::Frame { rect, focused, shadow_top: pxi(look().taskbar_height as i32) };
     layers.clear();

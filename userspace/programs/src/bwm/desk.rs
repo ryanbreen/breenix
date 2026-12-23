@@ -197,7 +197,7 @@ impl Window {
 
     /// What the desktop draws around the client: the frame, or for a chromeless window its
     /// border line alone, whose corners and shadow match a frame's. One that covers the screen
-    /// has nothing around it.
+    /// has no outline.
     pub(super) fn outline(&self) -> Option<look::Rect> {
         let frame = self.frame();
         if !self.chromeless { return Some(frame); }

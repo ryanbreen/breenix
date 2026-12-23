@@ -317,7 +317,7 @@ fn the_session_menu_opens_under_its_name_and_keeps_the_windows_below_it_from_the
     stack.add(1, false);
     assert!(desk::part_at(&desktop.windows, &stack, middle.0, middle.1).is_none());
 
-    // The item lights under the pointer, and the panel's margin does nothing.
+    // The item lights under the pointer, and a press on the panel's margin is ignored.
     assert_eq!(menu::hover(middle), Some(item));
     assert_eq!(menu::hover(middle), None);
     assert_eq!(menu::hover((panel[0], panel[1])), Some(item));

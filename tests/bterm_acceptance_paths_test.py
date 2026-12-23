@@ -59,7 +59,8 @@ impl HotkeyManager {
 {METHODS}
 }
 use route::*;
-mod key { pub const F1:u16=59; }
+mod key { pub const F1:u16=59; pub const ESC:u16=1; }
+mod menu { pub fn close()->bool { false } }
 mod input_keys { pub fn chord_key(code:u16)->u8 { if code==30 {b'a'} else {0} } }
 struct Event { code:u16, value:i32 }
 struct Stack;

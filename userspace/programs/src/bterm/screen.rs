@@ -148,7 +148,7 @@ impl Screen {
 
     // ── The history ────────────────────────────────────────────────────
 
-    /// Match the bar to the part of the history `emu` shows. A full-screen program has none.
+    /// Match the bar to the part of the history `emu` shows. A full-screen program shows no history.
     fn match_scroll(&mut self, emu: &TermEmu) {
         let rows = emu.vt.size().1 as i32;
         let history = if emu.vt.alternate_screen() { 0 } else { emu.vt.scrollback.lines.len() as i32 };

@@ -419,7 +419,7 @@ pub struct App {
     /// The window's place, which a sheet stands in the middle of.
     pub window: Rect,
     /// Lists the system's compiled time zones, for the sheet that sets one. The main loop
-    /// gives it; before that there are none.
+    /// gives it; until then the list is empty.
     pub zones: fn() -> Vec<String>,
 }
 

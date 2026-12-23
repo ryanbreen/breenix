@@ -63,7 +63,7 @@ pub fn draw_floating_with(fb: &mut FrameBuf, panel: &Rect, radius: i32, theme: &
 }
 
 /// The soft shadow of a rounded panel at `panel`, inside `floating_reach`: as dark at the
-/// panel's edge as the dialog's (`theme.dialog.shadow`), fading out to nothing over the rim in
+/// panel's edge as the dialog's (`theme.dialog.shadow`), fading out over the rim in
 /// layers a device pixel apart. The caller draws the panel over its middle.
 fn draw_shadow(fb: &mut FrameBuf, panel: &Rect, radius: i32, theme: &Theme) {
     let s = fb.ui_scale().max(1) as i32;

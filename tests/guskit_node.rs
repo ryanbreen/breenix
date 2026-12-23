@@ -32,4 +32,11 @@ fn picker_mapping_matches_restored_controls() {
     assert_eq!(node::hsv_to_rgb(240, 255, 255), [0,0,255]);
     assert_eq!(node::hsv_to_rgb(30, 255, 255), [255,128,0]);
     assert_eq!(node::hsv_to_rgb(45, 0, 42), [42; 3]);
+    // A swatch puts the knobs where its colour is; a grey leaves the hue where it was.
+    assert_eq!(node::rgb_to_hsv([42; 3]), (None, 0, 42));
+    for color in [[255, 0, 0], [255, 0, 128], [230, 126, 34], [39, 174, 96], [41, 128, 185], [12, 9, 200]] {
+        let (hue, sat, val) = node::rgb_to_hsv(color);
+        let back = node::hsv_to_rgb(hue.expect("a hue"), sat, val);
+        assert!(back.iter().zip(color).all(|(a, b)| a.abs_diff(b) <= 3), "{color:?} came back as {back:?}");
+    }
 }
