@@ -65,6 +65,8 @@ enum Without {
     TheSwitchedOut,
     /// An idle CPU arms no deadline.
     TheDeadline,
+    /// Each wait may be the longest, whenever the last timer interrupt was.
+    TheLimit,
 }
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
@@ -78,6 +80,8 @@ struct State {
     timer: [u64; CPUS],
     kick: [bool; CPUS],
     timer_interrupts: [u8; CPUS],
+    /// When each CPU took its last timer interrupt.
+    ticked: [u64; CPUS],
     /// Work, with the tick it was posted at or is due at.
     wake: Option<u64>,
     stranded: Option<u64>,
@@ -162,7 +166,8 @@ impl State {
                 let work = self.work() && without != Without::TheCheck
                     || self.switched_out[cpu].is_some() && without != Without::TheSwitchedOut;
                 let deadline = if without == Without::TheDeadline { NEVER } else { self.deadline[cpu] };
-                match wait_ns(work, self.now, deadline, 1..=LONGEST) {
+                let ticked = if without == Without::TheLimit { 0 } else { self.now - self.ticked[cpu] };
+                match wait_ns(work, self.now, deadline, ticked, 1..=LONGEST) {
                     Some(ticks) => At::Stop(ticks),
                     None => At::Wait,
                 }
@@ -202,6 +207,7 @@ impl State {
         }
         self.timer[cpu] = self.now + 1;
         self.timer_interrupts[cpu] += 1;
+        self.ticked[cpu] = self.now;
         if self.work() && without != Without::TheWake {
             for other in (0..cpus).filter(|&other| other != cpu) {
                 if self.stopped[other] {
@@ -247,6 +253,9 @@ impl State {
         if self.deadline.iter().any(|&deadline| deadline <= self.now) {
             return Some("a deadline passed unnoticed");
         }
+        if self.ticked[..cpus].iter().any(|&ticked| self.now - ticked > LONGEST) {
+            return Some("a CPU went too long without a timer interrupt");
+        }
         let ticks = self.ticks();
         for cpu in (0..cpus).filter(|&cpu| self.at[cpu] == At::Wait) {
             if self.stopped[cpu] && self.now > ticks.live_tick(cpu, self.now) {
@@ -272,6 +281,7 @@ fn explore(cpus: usize, script: &[Act], without: Without) -> (Option<&'static st
         timer: [1; CPUS],
         kick: [false; CPUS],
         timer_interrupts: [0; CPUS],
+        ticked: [0; CPUS],
         wake: None,
         stranded: None,
         takable: false,
@@ -318,6 +328,11 @@ const SCRIPTS: [&[Act]; 9] = [
     &[Act::Run, Act::Sleep(4), Act::Strand, Act::Release, Act::Defer],
 ];
 
+/// CPU 1 interrupts CPU 0 in every tick, as a busy device would.
+fn interrupted() -> Vec<Act> {
+    [Act::Run, Act::Wake].repeat(HORIZON as usize)
+}
+
 #[test]
 fn nothing_posted_at_any_point_of_idle_entry_is_left_behind() {
     for cpus in 2..=CPUS {
@@ -340,12 +355,22 @@ fn each_part_of_the_protocol_is_needed() {
         (hold, Without::TheWake),
         (switch_out, Without::TheSwitchedOut),
         (sleep, Without::TheDeadline),
+        (&interrupted(), Without::TheLimit),
     ] {
         assert!(explore(2, script, without).0.is_some(), "{script:?} did not need it");
     }
     // The CPU that leaves a thread behind takes it in its own next entry, so
     // one is stranded only where that entry comes before the stack is free.
     assert_eq!(explore(2, strand, Without::TheWake).0, None);
+}
+
+#[test]
+fn a_cpu_that_is_woken_again_and_again_still_takes_its_timer_interrupt() {
+    for cpus in 2..=CPUS {
+        let (left, ends) = explore(cpus, &interrupted(), Without::Nothing);
+        assert_eq!(left, None, "{cpus} CPUs");
+        assert!(!ends.is_empty(), "{cpus} CPUs never reached the horizon");
+    }
 }
 
 #[test]
@@ -362,11 +387,16 @@ fn an_idle_machine_takes_no_tick_until_its_longest_wait_ends() {
 
 #[test]
 fn a_wait_ends_at_the_deadline_or_the_longest_wait() {
-    assert_eq!(wait_ns(false, 100, u64::MAX, 50..=1_000), Some(1_000));
-    assert_eq!(wait_ns(false, 100, 350, 50..=1_000), Some(250));
-    assert_eq!(wait_ns(false, 100, 101, 50..=1_000), Some(50));
-    assert_eq!(wait_ns(false, 100, 0, 50..=1_000), Some(50));
-    assert_eq!(wait_ns(true, 100, 350, 50..=1_000), None);
+    assert_eq!(wait_ns(false, 100, u64::MAX, 0, 50..=1_000), Some(1_000));
+    assert_eq!(wait_ns(false, 100, 350, 0, 50..=1_000), Some(250));
+    assert_eq!(wait_ns(false, 100, 101, 0, 50..=1_000), Some(50));
+    assert_eq!(wait_ns(false, 100, 0, 0, 50..=1_000), Some(50));
+    assert_eq!(wait_ns(true, 100, 350, 0, 50..=1_000), None);
+    // The longest wait counts from the last timer interrupt.
+    assert_eq!(wait_ns(false, 100, u64::MAX, 400, 50..=1_000), Some(600));
+    assert_eq!(wait_ns(false, 100, 350, 990, 50..=1_000), Some(50));
+    assert_eq!(wait_ns(false, 100, 350, 1_000, 50..=1_000), None);
+    assert_eq!(wait_ns(false, 100, 350, u64::MAX, 50..=1_000), None);
 }
 
 #[test]

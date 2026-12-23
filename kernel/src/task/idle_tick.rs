@@ -16,8 +16,9 @@
 use core::ops::RangeInclusive;
 use core::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 
-/// The longest wait without a tick. CPU 0's timer interrupt looks for a soft
-/// lockup of 5 s, and each CPU's shows the others that its timer is alive.
+/// The longest a CPU goes without a timer interrupt, however often something
+/// else wakes it. CPU 0's looks for a soft lockup of 5 s, and each CPU's shows
+/// the others that its timer is alive.
 pub const LONGEST_WAIT_MS: u64 = 1_000;
 
 /// Set in a CPU's word while its tick is stopped. The rest is a tick: while
@@ -125,8 +126,18 @@ impl<const CPUS: usize> IdleTicks<CPUS> {
 /// keep the tick, as there is work a tick finds. The wait is for `deadline`, the
 /// earliest one the CPU answers for, within `waits`: one that passed since the
 /// CPU's last scheduler entry is worth an interrupt sooner than the next tick.
-pub fn wait_ns(work: bool, now: u64, deadline: u64, waits: RangeInclusive<u64>) -> Option<u64> {
-    (!work).then(|| deadline.saturating_sub(now).clamp(*waits.start(), *waits.end()))
+/// The longest wait counts from the CPU's last timer interrupt, `ticked` ago. A
+/// CPU that other interrupts keep waking would otherwise put its timer off each
+/// time. Once that long has passed the tick stays on, and no wake moves it.
+pub fn wait_ns(
+    work: bool,
+    now: u64,
+    deadline: u64,
+    ticked: u64,
+    waits: RangeInclusive<u64>,
+) -> Option<u64> {
+    let left = waits.end().saturating_sub(ticked);
+    (!work && left != 0).then(|| deadline.saturating_sub(now).min(left).max(*waits.start()))
 }
 
 /// An eighth of the time armed for, in the steps the estimate falls by.

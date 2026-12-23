@@ -75,6 +75,15 @@ fn tick_now() -> u64 {
     }
 }
 
+/// Ticks from `cpu`'s last timer interrupt to `tick`, or `u64::MAX` before its
+/// first.
+pub fn ticks_since_interrupt(cpu: usize, tick: u64) -> u64 {
+    match CPU_LAST_TICK[cpu].load(Ordering::Relaxed) {
+        NO_TICK_YET => u64::MAX,
+        last => tick.saturating_sub(last),
+    }
+}
+
 /// Credit `cpu` with the idle time from the start of its uncredited idle
 /// stretch to `tick`, keeping the stretch open from `tick` when `still_idle`.
 fn credit_idle(cpu: usize, tick: u64, still_idle: bool) {
@@ -616,13 +625,26 @@ fn arm_timer(ticks: u64) {
 }
 
 /// The idle loop, with interrupts masked, waits next with its tick stopped:
-/// interrupt it for what is due in `ns`, at most a second, or for an earlier
-/// fine deadline. `ahead` turns that time and a tick, in counts, into the time
-/// to arm for.
-pub fn arm_idle_wait(ns: u64, ahead: impl FnOnce(u64, u64) -> u64) {
+/// interrupt it for what is due `ns` after the counter read `from`, at most a
+/// second, or for an earlier fine deadline. `ahead` turns that time and a tick,
+/// in counts, into the time to arm for. The compare is set from `from` and not
+/// from the counter now, which a host that stops the CPU on the way here moves
+/// on; one that has passed by then interrupts at once.
+pub fn arm_idle_wait(from: u64, ns: u64, ahead: impl FnOnce(u64, u64) -> u64) {
     let due = fine_interval((ns * super::timer::frequency_hz()).div_ceil(1_000_000_000), false);
-    let tick = TICKS_PER_INTERRUPT.load(Ordering::Relaxed);
-    arm_timer(ahead(due, tick));
+    let armed = ahead(due, TICKS_PER_INTERRUPT.load(Ordering::Relaxed));
+    set_virtual_compare(from.wrapping_add(armed));
+    super::irq_mask_account::armed(armed);
+}
+
+/// Have this CPU's virtual timer interrupt at `compare`, or now if it has passed.
+fn set_virtual_compare(compare: u64) {
+    // SAFETY: writes this CPU's own timer registers. ENABLE=1, IMASK=0.
+    unsafe {
+        core::arch::asm!("msr cntv_cval_el0, {}", in(reg) compare, options(nomem, nostack));
+        core::arch::asm!("msr cntv_ctl_el0, {}", in(reg) 1u64, options(nomem, nostack));
+        core::arch::asm!("isb", options(nomem, nostack, preserves_flags));
+    }
 }
 
 /// The idle loop's wait ended, with interrupts still masked. Bring the global
@@ -944,7 +966,8 @@ pub extern "C" fn timer_interrupt_handler(frame: *const Aarch64ExceptionFrame) {
     // Trigger conditions:
     //   - Any non-CPU0 CPU reaches tick 30000 (~30s of uptime)
     //   - CPU0's tick count is < 10% of the max non-CPU0 tick count
-    // Ticks are `ALIVE_TICKS`: an idle CPU 0 takes one interrupt a second.
+    // Ticks are `ALIVE_TICKS`: an idle CPU 0 takes at least one timer interrupt
+    // a second, also when device interrupts keep waking it (`idle_tick::wait_ns`).
     //
     // A panic is intentionally loud: this regression SHOULD make the
     // system unbootable because silent degradation was the whole problem.

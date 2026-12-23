@@ -22,7 +22,8 @@
 //!   by, or was sent an interrupt at (`live_tick`).
 //! - Time: the wake brings the global tick up to the counter before it takes the
 //!   interrupt (`timer_interrupt::restore_tick`).
-//! - The lockup detector and the per-CPU tick counts: `LONGEST_WAIT_MS`.
+//! - The lockup detector, the CPU 0 alarm, and the per-CPU tick counts: a timer
+//!   interrupt at least every `LONGEST_WAIT_MS`, whatever else wakes the CPU.
 
 use super::{rq, MAX_CPUS, QUEUED_CPUS, SIGNAL_TIMERS_NEXT};
 use crate::arch_impl::aarch64::{context_switch, timer, timer_interrupt};
@@ -58,6 +59,9 @@ fn work_waiting() -> bool {
 /// and waits next. Stop its tick if nothing needs it: arm the timer for the
 /// earliest deadline alone. Returns whether `restart` must follow the wait.
 pub(crate) fn stop(cpu: usize) -> bool {
+    // The wait is armed from here. Read before the clock and the deadlines, so
+    // that a host that takes the CPU away on the way ends the wait no later.
+    let from = timer::rdtsc_serialized();
     let Some(tick) = timer::milliseconds_since_base() else {
         return false;
     };
@@ -70,11 +74,12 @@ pub(crate) fn stop(cpu: usize) -> bool {
     let deadline = rq::next_deadline(cpu).min(SIGNAL_TIMERS_NEXT.load(Ordering::Acquire));
     let now = crate::signal::monotonic_nanos();
     let waits = SHORTEST_WAIT_NS..=LONGEST_WAIT_MS * 1_000_000;
-    let Some(ns) = wait_ns(work, now, deadline, waits) else {
+    let ticked = timer_interrupt::ticks_since_interrupt(cpu, tick).saturating_mul(1_000_000);
+    let Some(ns) = wait_ns(work, now, deadline, ticked, waits) else {
         return false;
     };
     TICKS.stop(cpu, tick + ns / 1_000_000 + 1);
-    timer_interrupt::arm_idle_wait(ns, |wait, tick| TICKS.arm(cpu, wait, tick));
+    timer_interrupt::arm_idle_wait(from, ns, |wait, tick| TICKS.arm(cpu, wait, tick));
     true
 }
 
