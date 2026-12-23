@@ -13,32 +13,30 @@ use libcollab::wire::DrawOp;
 #[path = "guskit/node.rs"] mod node;
 #[path = "guskit/session_dialog.rs"] mod session_dialog;
 #[path = "guskit/unsaved.rs"] mod unsaved;
-use libbui::widget::dialog::{Dialog, DialogEvent, Kind};
+use libbui::widget::{dialog::{Dialog, DialogEvent, Kind}, form::{Form, Row, Section}};
 #[path = "guskit/save_barrier.rs"] mod save_barrier;
 #[path = "guskit/file_io.rs"] mod file_io;
 use canvas::{Canvas, History, Point, Radius};
 
-fn session_title(name: &str) -> String {
-    let mut end = name.len().min(libbreenix::window::abi::limits::MAX_TITLE - "Gus Kit ()".len());
-    while !name.is_char_boundary(end) { end -= 1; }
-    format!("Gus Kit ({})", &name[..end])
+/// The window's title: the session's name once there is one, else the drawing's file name.
+fn window_title(session: Option<&str>, file: Option<&Path>) -> String {
+    let cut = |name: &str, room: usize| {
+        let mut end = name.len().min(room);
+        while !name.is_char_boundary(end) { end -= 1; }
+        name[..end].to_owned()
+    };
+    let room = libbreenix::window::abi::limits::MAX_TITLE;
+    if let Some(name) = session { return format!("Gus Kit ({})", cut(name, room - "Gus Kit ()".len())); }
+    // A control character in a file's name is not part of a title.
+    let name = file.and_then(Path::file_name).map(|n| n.to_string_lossy().replace(char::is_control, "\u{fffd}"));
+    name.map_or_else(|| "Gus Kit".into(), |n| cut(&n, room))
 }
 
-fn update_session_title<E>(
-    title: &mut String,
-    collaborating: bool,
-    name: Option<&str>,
-    window: u64,
-    set_title: impl FnOnce(u64, &[u8]) -> Result<u64, E>,
-) -> Result<(), E> {
-    if !collaborating {
-        if let Some(name) = name {
-            let next = session_title(name);
-            if next != *title {
-                set_title(window, next.as_bytes())?;
-                *title = next;
-            }
-        }
+/// Give the window the title `next`, if it does not have it.
+fn retitle<E>(title: &mut String, next: String, window: u64, set_title: impl FnOnce(u64, &[u8]) -> Result<u64, E>) -> Result<(), E> {
+    if next != *title {
+        set_title(window, next.as_bytes())?;
+        *title = next;
     }
     Ok(())
 }
@@ -72,35 +70,44 @@ const SAVE: u16 = 6;
 const SAVE_AS: u16 = 7;
 const HOST_SESSION: u16 = 8;
 const JOIN_SESSION: u16 = 9;
+/// What the status line says after a save, until the drawing changes again.
+const SAVED: &str = "Saved";
 /// The timer a held press on a scroll bar's track scrolls on by.
 const SCROLL: u64 = 1;
 /// The timer that shows a tooltip once the pointer has rested.
 const TIP: u64 = 2;
 
-/// Host Session and Join Session (ruling DEV-650 (4)): the toolkit's dialog, its fields checked
-/// by `session_dialog`'s model.
+/// Host Session and Join Session (ruling DEV-650 (4)): the toolkit's dialog around a form, its
+/// fields checked by `session_dialog`'s model.
 struct SessionDialog {
-    model: session_dialog::Dialog, mode: session_dialog::Mode,
+    model: session_dialog::Dialog,
     dialog: Dialog,
 }
 impl SessionDialog {
     const CANCEL: u32 = 0;
     const START: u32 = 1;
+    /// The form's rows, which the published nodes are named after too.
+    const ADDRESS: &str = "session-address";
+    const NAME: &str = "session-name";
     fn new(mode: session_dialog::Mode, window: Rect) -> Self {
         let join = mode == session_dialog::Mode::Join;
-        let mut dialog = if join {
-            Dialog::new("Join a Session", "Enter the address of the computer hosting the drawing.").field("Address", "", 64)
+        let (title, message) = if join {
+            ("Join a Session", "Enter the address of the computer hosting the drawing.")
         } else {
-            Dialog::new("Host a Session", "Others on your network can join this drawing with its address.")
+            ("Host a Session", "Others on your network can join this drawing with its address.")
         };
-        dialog = dialog.field("Your name", "", 64)
+        let mut form = Form::new(Rect::new(0, 0, 0, 0));
+        let address = join.then(|| Row::field(Self::ADDRESS, "Address", 64));
+        form.set_sections(vec![Section::new("").rows(address.into_iter().chain([Row::field(Self::NAME, "Your name", 64)]))]);
+        let dialog = Dialog::new(title, message).with_form(form)
             .button(Self::CANCEL, "Cancel", Kind::Cancel)
             .button(Self::START, if join { "Join" } else { "Host" }, Kind::Default)
             .open(window, Theme::active());
-        Self { model: session_dialog::Dialog::new(mode), mode, dialog }
+        Self { model: session_dialog::Dialog::new(mode), dialog }
     }
-    fn address(&self) -> &str { if self.mode == session_dialog::Mode::Join { self.dialog.text(0) } else { "" } }
-    fn name(&self) -> &str { self.dialog.text(usize::from(self.mode == session_dialog::Mode::Join)) }
+    fn text(&self, key: &str) -> &str { self.dialog.form().map_or("", |form| form.text(key)) }
+    fn address(&self) -> &str { self.text(Self::ADDRESS) }
+    fn name(&self) -> &str { self.text(Self::NAME) }
     /// The model's verdict on an answer, its reason shown in the dialog when it refuses one.
     fn answer(&mut self, event: DialogEvent) -> Option<session_dialog::Outcome> {
         let outcome = match event {
@@ -115,8 +122,7 @@ impl SessionDialog {
     /// and its `session-address` and `session-name` fields.
     fn nodes(&self, message: &str, window: Rect, scale: i32) -> Vec<breengel::tree::Node> {
         let status = if self.model.status().is_empty() { message } else { self.model.status() };
-        let fields: &[&str] = if self.mode == session_dialog::Mode::Join { &["session-address", "session-name"] } else { &["session-name"] };
-        node::dialog(self.dialog.tree_nodes("session-dialog", Some("root"), window), "session-dialog", fields, serde_json::json!({"status": status}), scale)
+        node::dialog(self.dialog.tree_nodes("session-dialog", Some("root"), window), "session-dialog", &[Self::ADDRESS, Self::NAME], serde_json::json!({"status": status}), scale)
     }
 }
 /// What the file picker keeps between uses in a run: the reader that lists and makes folders off
@@ -205,7 +211,7 @@ impl App {
     fn canvas(&self) -> &Canvas { self.session.as_ref().map_or_else(|| self.history.canvas(), |s| &s.core.model.canvas) }
     fn undo_depth(&self) -> usize { self.session.as_ref().map_or_else(||self.history.undo_depth(),|s|s.core.model.undo_depth()) }
     fn redo_depth(&self) -> usize { if self.session.is_some() {0} else {self.history.redo_depth()} }
-    fn status(&self) -> &str { if !self.message.is_empty() { &self.message } else { self.session.as_ref().map_or("",|s|s.core.model.status.as_str()) } }
+    fn status(&self) -> &str { if !self.message.is_empty() && (self.message != SAVED || !self.dirty()) { &self.message } else { self.session.as_ref().map_or("",|s|s.core.model.status.as_str()) } }
     // Keep the ended session’s drawing and status available until another starts.
     fn can_start_session(&self) -> bool {
         self.session.as_ref().is_none_or(|session| session.core.model.state == "disconnected")
@@ -267,6 +273,16 @@ impl App {
         self.step(step);
         true
     }
+    /// Take in what the file worker, the picker, and a finished save brought since the last frame,
+    /// and give the scroll view the image's size, which they or a session can have changed.
+    /// Returns whether the window changed.
+    fn settle(&mut self) -> bool {
+        let (read, picked) = (self.poll_file_io(), self.poll_picker());
+        let asked = self.settle_question();
+        self.layout.scroll.set_content(self.width as i32, self.height as i32);
+        read || picked || asked
+    }
+    fn title(&self) -> String { window_title(self.session.as_ref().map(|s| s.core.model.name.as_str()), self.file.as_deref()) }
     /// An answer from the topmost dialog: the unsaved-changes question, then the session form.
     fn answer(&mut self, event: DialogEvent) {
         if self.confirm.as_ref().is_some_and(|q| q.shown()) {
@@ -372,7 +388,7 @@ impl App {
     }
     fn apply_file_result(&mut self, result: Result<file_io::Completion, String>) {
         match result {
-            Ok(file_io::Completion::Saved { path, clean }) => { self.clean = clean; self.file = Some(path); self.message = "Saved".into(); }
+            Ok(file_io::Completion::Saved { path, clean }) => { self.clean = clean; self.file = Some(path); self.message = SAVED.into(); }
             Ok(file_io::Completion::Opened { path, mut image, message }) => {
                 let (width, height) = image.dimensions();
                 self.width = self.width.max(width); self.height = self.height.max(height);
@@ -465,7 +481,13 @@ impl App {
             Choice::Size(i) => self.size = i,
             Choice::Hue(hue) => (self.hue, self.selected_color) = (hue, None),
             Choice::Shade(sat, val) => (self.sat, self.val, self.selected_color) = (sat, val, None),
-            Choice::Swatch(i) => self.selected_color = Some(self.recent.get(i.wrapping_sub(self.layout.presets.len())).copied().unwrap_or_else(|| node::preset(i))),
+            Choice::Swatch(i) => {
+                let color = self.recent.get(i.wrapping_sub(self.layout.presets.len())).copied().unwrap_or_else(|| node::preset(i));
+                // The hue bar and the square move to it too; a grey keeps the hue.
+                let (hue, sat, val) = node::rgb_to_hsv(color);
+                (self.hue, self.sat, self.val) = (hue.unwrap_or(self.hue), sat, val);
+                self.selected_color = Some(color);
+            }
         }
     }
     /// The left button and the pointer, which no menu or dialog has, at a device pixel. A press
@@ -479,7 +501,7 @@ impl App {
 }
 fn menu() -> MenuBar {
     let mut menu = MenuBar::new(Rect::new(0, 0, 800, 0), vec![
-        Menu { label: b"File", items: vec![MenuItem::new(b"New", NEW, Shortcut::cmd(b'N')), MenuItem::new(b"Open", OPEN, Shortcut::cmd(b'O')), MenuItem::new(b"Save", SAVE, Shortcut::cmd(b'S')), MenuItem::new(b"Save As", SAVE_AS, Shortcut::cmd_shift(b'S')), MenuItem::separator(), MenuItem::new(b"Close Window", QUIT, Shortcut::cmd(b'W')), MenuItem::new(b"Quit", QUIT, Shortcut::cmd(b'Q'))] },
+        Menu { label: b"File", items: vec![MenuItem::new(b"New", NEW, Shortcut::cmd(b'N')), MenuItem::new(b"Open...", OPEN, Shortcut::cmd(b'O')), MenuItem::new(b"Save", SAVE, Shortcut::cmd(b'S')), MenuItem::new(b"Save As...", SAVE_AS, Shortcut::cmd_shift(b'S')), MenuItem::separator(), MenuItem::new(b"Close Window", QUIT, Shortcut::cmd(b'W')), MenuItem::new(b"Quit", QUIT, Shortcut::cmd(b'Q'))] },
         Menu { label: b"Session", items: vec![MenuItem::new(b"Host Session...", HOST_SESSION, Shortcut::NONE), MenuItem::new(b"Join Session...", JOIN_SESSION, Shortcut::NONE)] },
         Menu { label: b"Edit", items: vec![MenuItem::disabled(b"Undo", UNDO, Shortcut::cmd(b'Z')), MenuItem::disabled(b"Redo", REDO, Shortcut::cmd_shift(b'Z'))] },
     ]);
@@ -613,6 +635,10 @@ fn handle(app: &mut App, menu: &mut MenuBar, delivered: &breengel::Delivered) ->
             app.picker_event(event);
             if !changed { return Handled::NoChange; }
         },
+        Event::Scroll { delta_x, delta_y } if app.dialog_mut().is_some() => {
+            let moved = app.dialog_mut().and_then(Dialog::form_mut).is_some_and(|form| form.wheel(delta_x, delta_y));
+            if !moved { return Handled::NoChange; }
+        },
         Event::MouseButton { button: breengel::buttons::LEFT, pressed, x, y } => {
             let input = InputState::from_raw(x / app.layout.scale,y / app.layout.scale, u32::from(pressed), u32::from(!pressed), delivered.time_ns / 1_000_000);
             if let Some(dialog) = app.dialog_mut() { let event = dialog.update(&input); app.answer(event); return Handled::Redraw; }
@@ -634,8 +660,10 @@ fn handle(app: &mut App, menu: &mut MenuBar, delivered: &breengel::Delivered) ->
         },
         Event::MouseMove { x,y } => {
             let input = InputState::from_raw(x / app.layout.scale, y / app.layout.scale, 0, 0, delivered.time_ns / 1_000_000);
+            let down = app.panel.down;
             if let Some(dialog) = app.dialog_mut() {
-                dialog.update(&input);
+                // A drag keeps the button down, so it selects in a field.
+                dialog.update(&InputState { mouse_down: down, ..input });
                 return if dialog.last_update_redraw() { Handled::Redraw } else { Handled::NoChange };
             }
             if app.confirm.as_ref().is_some_and(|q| q.shown()) { return Handled::NoChange; }
@@ -832,7 +860,7 @@ fn main() {
         let result=if host {collab::Session::host(address,port,&name,app.canvas().clone(),app.width,app.height)} else {collab::Session::join(address,port,&name)};
         app.session=Some(result.unwrap_or_else(|e| {eprintln!("Gus Kit session: {e}");std::process::exit(1)}));
     }
-    let mut title=app.session.as_ref().map_or_else(||"Gus Kit".into(),|s|session_title(&s.core.model.name));
+    let mut title=app.title();
     let mut win = Window::new(title.as_bytes(), window_width, window_height).unwrap_or_else(|e| { eprintln!("Gus Kit: {e}"); std::process::exit(1) });
     let mut menu = menu();
     let mut font = win.take_display_font();
@@ -849,11 +877,9 @@ fn main() {
         }
         // Its menus stay inside the client however the window is sized.
         menu.set_area(Rect::new(0, 0, width, app.window.1 as i32 / app.layout.scale));
-        // The image a file or a session brought can be of another size.
-        app.layout.scroll.set_content(app.width as i32, app.height as i32);
-        if app.poll_file_io() { invalidate(&mut app, &mut redraw, None); }
-        if app.poll_picker() { invalidate(&mut app, &mut redraw, None); }
-        if app.settle_question() { invalidate(&mut app, &mut redraw, None); }
+        if app.settle() { invalidate(&mut app, &mut redraw, None); }
+        retitle(&mut title, app.title(), win.id(), libbreenix::window::set_title)
+            .unwrap_or_else(|e| { eprintln!("Gus Kit title: {e}"); std::process::exit(1) });
         menu.set_enabled(HOST_SESSION, app.can_start_session()); menu.set_enabled(JOIN_SESSION, app.can_start_session());
         menu.set_enabled(UNDO, app.session.is_some() || app.undo_depth() > 0); menu.set_enabled(REDO, app.redo_depth() > 0);
         let presentation_failed = if redraw {
@@ -894,9 +920,6 @@ fn main() {
                 Err(e) => eprintln!("Gus Kit resize refused: {width}x{height}: {e}"),
             }
         }
-        let name = app.session.as_ref().map(|session| session.core.model.name.as_str());
-        update_session_title(&mut title, collaborating, name, win.id(), libbreenix::window::set_title)
-            .unwrap_or_else(|e| { eprintln!("Gus Kit title: {e}"); std::process::exit(1) });
         if reload_font {
             win.put_display_font(font.take());
             font = win.take_display_font();
@@ -948,16 +971,18 @@ mod tests {
 
     #[test]
     fn session_title_updates_the_registered_window_once_per_new_name() {
-        for (collaborating, name, previous, expected) in [
-            (false, None, "Gus Kit", None),
-            (false, Some("Host"), "Gus Kit", Some("Gus Kit (Host)")),
-            (true, Some("Host"), "Gus Kit (Host)", None),
-            (false, Some("Peer"), "Gus Kit (Host)", Some("Gus Kit (Peer)")),
-            (false, Some("Host"), "Gus Kit (Host)", None),
+        for (name, file, previous, expected) in [
+            (None, None, "Gus Kit", None),
+            (None, Some("/home/gus/fish.png"), "Gus Kit", Some("fish.png")),
+            (None, Some("/home/gus/a\u{1}b.png"), "fish.png", Some("a\u{fffd}b.png")),
+            (None, None, "fish.png", Some("Gus Kit")),
+            (Some("Host"), Some("/home/gus/fish.png"), "fish.png", Some("Gus Kit (Host)")),
+            (Some("Peer"), None, "Gus Kit (Host)", Some("Gus Kit (Peer)")),
+            (Some("Host"), None, "Gus Kit (Host)", None),
         ] {
             let mut title = previous.to_string();
             let mut requests = Vec::new();
-            update_session_title(&mut title, collaborating, name, 42, |id, bytes| {
+            retitle(&mut title, window_title(name, file.map(Path::new)), 42, |id, bytes| {
                 requests.push((id, bytes.to_vec()));
                 Ok::<u64, ()>(0)
             }).unwrap();
@@ -966,8 +991,8 @@ mod tests {
             assert_eq!(title, expected.unwrap_or(previous));
         }
 
-        assert_eq!(session_title(&"x".repeat(64)), format!("Gus Kit ({})", "x".repeat(54)));
-        let unicode = session_title(&"\u{1f3a8}".repeat(16));
+        assert_eq!(window_title(Some(&"x".repeat(64)), None), format!("Gus Kit ({})", "x".repeat(54)));
+        let unicode = window_title(Some(&"\u{1f3a8}".repeat(16)), None);
         assert_eq!(unicode, format!("Gus Kit ({})", "\u{1f3a8}".repeat(13)));
         assert!(unicode.len() <= libbreenix::window::abi::limits::MAX_TITLE);
     }
@@ -1014,6 +1039,10 @@ mod tests {
                 let hues: std::collections::BTreeSet<u16> = (l.hue.x..(l.hue.x + l.hue.w).min(right)).map(|x| l.hue_at(x)).collect();
                 assert_eq!((hues.len(), hues.first(), hues.last()), (360, Some(&0), Some(&359)), "{what}");
                 assert_eq!(l.hue_at(l.hue.x + l.hue.w / 3), 120, "{what}: a third of the bar is green");
+                // A client of 400 by 320 keeps the picker off the well (#4484).
+                let least = Layout::with_theme(scale, &theme, 400 * scale, 320 * scale);
+                let covered = least.popover.intersection(least.well);
+                assert!(covered.w <= 0 || covered.h <= 0, "{name} at scale {scale}: {:?} covers {:?}", least.popover, least.well);
                 // Too short a client for the full picker gets a shorter one, its parts apart too.
                 let foot = l.canvas_y + l.popover.h - s;
                 let short = Layout::with_theme(scale, &theme, right as u32, foot as u32);
@@ -1092,6 +1121,55 @@ mod tests {
         assert_eq!((app.color(), app.panel.is_open()), (node::hsv_to_rgb(120, 254, 254), true), "the square's corner");
     }
 
+    /// An image larger than the window has its scroll bars in the frame that first shows it, and
+    /// "Saved" stops showing at the next edit.
+    #[test]
+    fn a_larger_image_scrolls_in_its_first_frame_and_saved_lasts_until_an_edit() {
+        let dir = std::env::temp_dir().join(format!("guskit-larger-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("larger.png");
+        let mut app = unsaved_app(path.clone()).0;
+        app.settle();
+        let bars = |app: &App| app.layout.scroll.bar_nodes("canvas", Rect::new(0, 0, 800, 600), Theme::active()).len();
+        assert_eq!(bars(&app), 0);
+        app.save();
+        let finish = |app: &mut App| { app.start_file_io(); while app.file_busy() { app.settle(); std::thread::yield_now(); } };
+        finish(&mut app);
+        assert_eq!((app.status(), app.title().as_str()), ("Saved", "larger.png"));
+        app.stroke = Some(vec![(2, 2)]);
+        app.finish_stroke();
+        assert_eq!(app.status(), "", "the drawing has changed since");
+        let mut larger = unsaved_app(path.clone()).0;
+        larger.history.push(Canvas::new(1500, 1200));
+        (larger.width, larger.height) = (1500, 1200);
+        larger.save();
+        finish(&mut larger);
+        app.open_file(path);
+        finish(&mut app);
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!((app.width, app.height), (1500, 1200));
+        assert!(bars(&app) >= 2, "both bars show at once");
+    }
+
+    /// #4469: a drag across a field of the session form selects its text, and the caret's node
+    /// names the field's published node.
+    #[test]
+    fn a_drag_across_the_session_address_selects_it() {
+        let mut app = canvas_area_app(2);
+        let mut pointer = Pointer::new();
+        app.action(JOIN_SESSION);
+        pointer.send(&mut app, Event::Text { text: "10.0.2.2".into() });
+        let r = session_node(&app, "session-address").bounds.map(|v| v as i32);
+        let y = r[1] + r[3] / 2;
+        pointer.button(&mut app, true, (r[0] + 2, y));
+        assert_eq!(pointer.move_to(&mut app, (r[0] + r[2] - 2, y)), Handled::Redraw);
+        pointer.button(&mut app, false, (r[0] + r[2] - 2, y));
+        let caret = session_node(&app, "session-address/caret");
+        assert_eq!((caret.parent.as_deref(), &caret.value["selection"]), (Some("session-address"), &serde_json::json!([0, 8])));
+        pointer.send(&mut app, Event::Text { text: "h".into() });
+        assert_eq!(app.session_dialog.as_ref().unwrap().address(), "h", "typing replaces what was selected");
+    }
+
     #[test]
     fn a_tool_s_tooltip_shows_after_half_a_second_and_a_key_hides_it() {
         let mut app = canvas_area_app(1);
@@ -1121,7 +1199,7 @@ mod tests {
             // Narrower, wider again, and a client too narrow for the picker beside the palette,
             // which then opens over the palette's edge, or below the well. A shorter client has
             // no room there for its full height either.
-            for (width, height) in [(640, 600), (800, 600), (640, 600), (500, 600), (400, 600), (400, 480), (400, 400), (640, 300)] {
+            for (width, height) in [(640, 600), (800, 600), (640, 600), (500, 600), (400, 600), (400, 480), (400, 400), (400, 320), (640, 300)] {
                 let (right, foot) = (width * scale as i32, height * scale as i32);
                 app.resize_view(right as u32, foot as u32);
                 let l = app.layout;
@@ -1138,6 +1216,7 @@ mod tests {
                     assert!(x < right && y < foot);
                     click(&mut app, &mut menu, x, y);
                     assert_eq!(app.selected_color, Some(node::preset(i)), "{width}x{height} at {scale}: swatch {i}");
+                    assert_eq!(node::hsv_to_rgb(app.hue, app.sat, app.val), node::preset(i), "the bar and the square move to swatch {i}");
                 }
                 for (i, &r) in l.recent.iter().enumerate() {
                     let (x, y) = centre(r);
@@ -1485,7 +1564,7 @@ mod tests {
         assert!(app.confirm.is_none() && app.session_dialog.is_none() && app.dirty(), "Cancel keeps the drawing");
         app.action(JOIN_SESSION);
         press(&mut app, &mut menu, 32, command, "d");
-        assert!(app.session_dialog.as_ref().is_some_and(|d| d.mode == session_dialog::Mode::Join), "Don't Save goes on to Join");
+        assert!(app.session_dialog.as_ref().is_some_and(|d| d.dialog.title() == "Join a Session"), "Don't Save goes on to Join");
         app.attach_session(collab::session_fixture(collab::Core::join("Peer")), false);
         assert_eq!(app.file, None, "no Save writes the host's drawing over the window's file");
 
