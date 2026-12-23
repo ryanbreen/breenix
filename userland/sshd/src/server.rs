@@ -416,6 +416,12 @@ fn run_channel(
     account: &Account,
     command: SessionCommand,
 ) -> Result<(), SshError> {
+    // RFC 4254 section 6.5: the command string goes to the shell unchanged,
+    // and an argument string cannot carry a NUL byte.
+    if matches!(&command, SessionCommand::Exec(command) if command.contains(&0)) {
+        session.send_stderr(b"sshd: the command contains a NUL byte\n")?;
+        return session.finish(1);
+    }
     let program = match command {
         SessionCommand::Sftp => PipedProgram::Sftp {
             target_first: session.client_version().starts_with("SSH-2.0-OpenSSH_"),
@@ -440,7 +446,7 @@ fn run_shell(
     session: &mut ServerSession,
     peer: Ipv4Addr,
     account: &Account,
-    exec_command: Option<String>,
+    exec_command: Option<Vec<u8>>,
 ) -> Result<i32, SshError> {
     let fd = session.io().fd();
     let term = session.pty_term();
@@ -640,7 +646,7 @@ fn run_shell(
 }
 
 enum PipedProgram<'a> {
-    Exec(&'a str),
+    Exec(&'a [u8]),
     Sftp { target_first: bool },
 }
 
@@ -918,9 +924,9 @@ fn exec_shuttle(session: &mut ServerSession, outputs: [Fd; 2], input: Fd) -> Res
     result
 }
 
-fn c_string(value: &str) -> Vec<u8> {
+fn c_string(value: impl AsRef<[u8]>) -> Vec<u8> {
     let mut bytes: Vec<u8> = value
-        .as_bytes()
+        .as_ref()
         .iter()
         .map(|byte| if *byte == 0 { b'?' } else { *byte })
         .collect();
