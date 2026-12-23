@@ -100,18 +100,20 @@ pub struct IcmpSock {
     state: IrqSpinLock<State>,
 }
 
-struct Entry {
+pub(super) struct Entry {
     /// A datagram socket's identifier. A raw socket is entered without one.
     ident: Option<u16>,
     socket: Weak<Socket>,
 }
 
+/// The open ICMP sockets, and the ICMPv6 ones (`icmp6.rs`): an identifier
+/// belongs to one socket of either kind.
 static REGISTRY: IrqSpinLock<Vec<Entry>> = IrqSpinLock::new(Vec::new());
 /// The length of `REGISTRY`, so that receiving ICMP takes no lock while no ICMP
 /// socket is open.
 static ENTRIES: AtomicUsize = AtomicUsize::new(0);
 
-fn with_registry<R>(f: impl FnOnce(&mut Vec<Entry>) -> R) -> R {
+pub(super) fn with_registry<R>(f: impl FnOnce(&mut Vec<Entry>) -> R) -> R {
     let mut entries = REGISTRY.lock();
     let result = f(&mut entries);
     ENTRIES.store(entries.len(), Ordering::Release);
@@ -129,11 +131,7 @@ pub fn open(kind: u16) -> Result<Arc<Socket>, i32> {
     if raw {
         require(Operation::RawSocket).map_err(|errno| errno as i32)?;
     } else {
-        let (low, high) = ping_groups();
-        let caller = Credentials::current(false).map_err(|errno| errno as i32)?;
-        if !caller.in_group_between(low, high) {
-            return Err(EACCES);
-        }
+        may_ping()?;
     }
     let kind = if raw { SOCK_RAW } else { SOCK_DGRAM };
     let sock = IcmpSock { raw, state: IrqSpinLock::new(State::new()) };
@@ -144,15 +142,27 @@ pub fn open(kind: u16) -> Result<Arc<Socket>, i32> {
     Ok(sk)
 }
 
-fn enter(entries: &mut Vec<Entry>, ident: Option<u16>, sk: &Arc<Socket>) -> Result<(), i32> {
+/// EACCES unless the caller has a group in `ping_group_range` (icmp(7)).
+pub(super) fn may_ping() -> Result<(), i32> {
+    let (low, high) = ping_groups();
+    let caller = Credentials::current(false).map_err(|errno| errno as i32)?;
+    if caller.in_group_between(low, high) { Ok(()) } else { Err(EACCES) }
+}
+
+pub(super) fn enter(entries: &mut Vec<Entry>, ident: Option<u16>, sk: &Arc<Socket>) -> Result<(), i32> {
     entries.try_reserve(1).map_err(|_| ENOBUFS)?;
     entries.push(Entry { ident, socket: Arc::downgrade(sk) });
     Ok(())
 }
 
+/// Drop the entries of sockets that are gone.
+pub(super) fn forget_closed() {
+    with_registry(|entries| entries.retain(|entry| entry.socket.strong_count() != 0));
+}
+
 /// An identifier no entry has, searched for from a random one; EAGAIN when
 /// each is taken.
-fn free_ident(entries: &[Entry]) -> Result<u16, i32> {
+pub(super) fn free_ident(entries: &[Entry]) -> Result<u16, i32> {
     let idents = u16::MAX - FIRST_IDENT + 1;
     let start = (crate::random::next_u64() % u64::from(idents)) as u16;
     (0..idents)
@@ -184,15 +194,22 @@ impl Watchers {
         Some(Self(found))
     }
 
-    fn each(&self, mut f: impl FnMut(&Socket, &IcmpSock)) {
+    /// Each socket still open, of either IP version.
+    pub(super) fn each_socket(&self, mut f: impl FnMut(&Socket)) {
         for weak in &self.0 {
             // Outside the registry: dropping the last reference enters it.
             if let Some(sk) = weak.upgrade() {
-                if let SocketProto::Icmp(sock) = &sk.proto {
-                    f(&sk, sock);
-                }
+                f(&sk);
             }
         }
+    }
+
+    fn each(&self, mut f: impl FnMut(&Socket, &IcmpSock)) {
+        self.each_socket(|sk| {
+            if let SocketProto::Icmp(sock) = &sk.proto {
+                f(sk, sock);
+            }
+        });
     }
 
     /// Give a message to the sockets that receive it. Raw sockets see also one
@@ -469,7 +486,7 @@ impl ProtoOps for IcmpSock {
 
     fn release(&self, _sk: &Socket) {
         // The socket this one's entry refers to is gone by now.
-        with_registry(|entries| entries.retain(|entry| entry.socket.strong_count() != 0));
+        forget_closed();
         self.with_state(|s| {
             s.rx.clear();
             s.errors.clear();

@@ -2519,6 +2519,9 @@ that left it renamed; no case renames `eth0` or takes it down. `proc-dev/net-mul
 group it adds. `proc-dev/net-pmtu` sends UDP datagrams, some as fragments, to a documentation address
 (RFC 5737), and `proc-dev/net-packet` sends one ARP request for the default gateway.
 `proc-dev/net-tunnel` names only `tunl0`, which is not an interface, so no request reaches `eth0`'s DHCP client.
+`--case net-ipv6` selects the four `inet6-` cases and `net-multicast`. `proc-dev/inet6-neighbor` sends neighbor
+solicitations for one link-local address nobody has. The four set `ping_group_range` and put
+back what it was.
 `--case password-groundwork` selects `layout/greeter` and the cases in
 `accounts`, `su`, `sudo`, and `login`. It boots a disposable ext2 image made by
 `tools/account-staging/stage-greeter.py`, which removes the greeter rows from the

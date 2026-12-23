@@ -6,6 +6,7 @@ pub mod addr;
 pub mod control;
 pub mod datagram;
 pub mod icmp;
+pub mod icmp6;
 pub mod object;
 pub mod opts;
 pub mod packet;
