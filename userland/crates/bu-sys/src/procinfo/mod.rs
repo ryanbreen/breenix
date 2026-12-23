@@ -23,8 +23,8 @@ use macos as native;
 #[cfg(target_os = "macos")]
 pub use macos::{
     arguments, boot_time, descriptor, descriptors, directories, executable, memory, pids,
-    processor_ticks, regions, task, thread, thread_ids, Counters, Descriptor, Memory, Region,
-    Strings, Task, Thread,
+    processor_ticks, regions, task, thread, thread_ids, Counters, Descriptor, Internet, Memory,
+    Region, Strings, Task, Thread,
 };
 
 use std::{io, os::fd::BorrowedFd};

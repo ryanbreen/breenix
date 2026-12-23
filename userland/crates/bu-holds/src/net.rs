@@ -1,5 +1,6 @@
 //! proc_pid_net(5) and proc_pid_fd(5). The tables are system-wide.
 //! A readable descriptor links a row to a process. The UID can be shared.
+//! macOS has no such tables, and its descriptors carry their own addresses.
 use super::{number, split, File};
 use bu_proc::Proc;
 use std::{collections::HashMap, fs, io, net::Ipv4Addr};
@@ -32,6 +33,18 @@ pub enum Socket {
         listening: bool,
         path: Vec<u8>,
     },
+}
+
+impl From<bu_proc::Internet> for Socket {
+    fn from(s: bu_proc::Internet) -> Self {
+        let endpoint = |addr: std::net::SocketAddrV4| (*addr.ip(), addr.port());
+        Self::Inet(Inet {
+            protocol: if s.tcp { Protocol::Tcp } else { Protocol::Udp },
+            local: endpoint(s.local),
+            peer: s.peer.map(endpoint),
+            state: s.state,
+        })
+    }
 }
 
 #[derive(Default)]
@@ -104,6 +117,9 @@ fn unix(mut line: &[u8]) -> Option<(u64, Socket)> {
 }
 impl Sockets {
     pub fn load_inet(&mut self, p: &Proc, proto: Protocol) -> io::Result<()> {
+        if p.native() {
+            return Ok(());
+        }
         let data = p.read(format!("net/{}", proto.name()))?;
         self.0.extend(
             data.split(|&b| b == b'\n')
@@ -119,7 +135,10 @@ impl Sockets {
         Ok(())
     }
 
-    pub fn lookup(&self, file: &File) -> Option<&Socket> {
+    pub fn lookup<'a>(&'a self, file: &'a File) -> Option<&'a Socket> {
+        if file.socket.is_some() {
+            return file.socket.as_ref();
+        }
         if !file.fd.as_bytes().first()?.is_ascii_digit() {
             return None;
         }
