@@ -193,8 +193,8 @@ deploys a kernel slot together with a writable BreenFS clone of the running
 system, commits or rolls back the two together, and keeps `/home` and shared
 state such as `/etc` and `/root` outside the generation. The install moved
 from ext2 to BreenFS through a migration that compares manifests of both copies
-before cutover. Under ruling S27, persistent sessions, installs, and the resting state run only
-when the operator asks for one, and the machine stays off between test boots.
+before cutover. The R240 is a development machine that stays on and is updated in place,
+one change at a time.
 [Boot manager and persistent install](docs/metal/README.md#boot-manager-and-persistent-install) ·
 [Paired generations](docs/metal/paired-generations.md)
 
