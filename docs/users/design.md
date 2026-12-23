@@ -230,15 +230,16 @@ exists and `ifup -a --no-loopback` when `/etc/network/interfaces` exists, and pr
 `[init] network settings:` line for each. Without those files the kernel's own boot configuration stands.
 `init network-settings` runs the same step as a child. <!-- claim-lint:ok: userspace/programs/src/init_network.rs and the gui-apps preferences/network-settings case. -->
 
-**Date and time settings.** Preferences' Date & Time pane shows the clock as `date` prints it, the zone
-`/etc/localtime` links to (UTC without the file), whether network time is on, the servers
-`/etc/breenix/sntp-servers` lists, the `ntp` service's state from `/run/breenix/services`, and the time client's
+**Date and time settings.** Preferences' Date & Time pane shows the date, the time, and the zone's short name as
+`date` prints them, the zone `/etc/localtime` links to (UTC without the file), whether network time is on, the
+servers `/etc/breenix/sntp-servers` lists, the `ntp` service's state from `/run/breenix/services`, and the time client's
 last synchronization from `/run/breenix/ntp-state`. It reads them again each second while it shows. An
 administrator's change goes through bprefs-helper:
 - `zone NAME` points `/etc/localtime` at `/usr/share/zoneinfo/NAME` with a link published by rename. The name is
   letters, digits, and `_-+./`, its parts neither empty nor starting with a dot, and the file it names must stay
   inside the zone directory and begin with `TZif`. `UTC` writes `UTC` to `/etc/desktop-zone` and removes
-  `/etc/localtime`. Images ship no compiled zones yet, so `UTC` is the zone a stock system offers. Until it is
+  `/etc/localtime`. The sheet lists `UTC` and the compiled zones in the zone directory, starting at the present one.
+  Images ship no compiled zones yet, so `UTC` is the zone a stock system offers. Until it is
   chosen, the desktop shows the US Eastern time the image's `/etc/desktop-zone` holds (`docs/gui/breengel.md`
   section 9.4).
 - `network-time on SERVERS` replaces the server lines of `/etc/breenix/sntp-servers` with up to four host names or

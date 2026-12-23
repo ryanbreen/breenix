@@ -1,4 +1,4 @@
-//! Draw the windows of System Check, Breenix Log, Terminal, and the animated demos to PNG at
+//! Draw the windows of System Check, Log Viewer, Terminal, and the animated demos to PNG at
 //! scales 1 and 2: `apps-render <directory> <display font> <fixed-width font>` writes
 //! `<window>-x<scale>.png`, each as it opens and in the states that look different.
 use gallery_render::bcheck::view::{self as check, Status};
@@ -70,11 +70,14 @@ fn main() {
             ("log-search", &["/var/log/kernel.log"][..], "/thread"),
             ("log-found", &["/var/log/kernel.log"][..], "/thread\n"),
             ("log-waiting", &["/var/log/missing.log"][..], ""),
+            ("log-unreadable", &["/var/log/kernel.log"][..], ""),
         ] {
             let mut screen = Screen::new(paths.iter().map(|p| p.to_string()).collect());
             screen.mono.font = Some(font(mono));
             screen.mono.size = MONO;
-            if name != "log-waiting" {
+            if name == "log-unreadable" {
+                screen.tabs[0].error = Some("You do not have permission to read it.".into());
+            } else if name != "log-waiting" {
                 screen.tabs[0].open = true;
                 screen.tabs[0].tail.feed(kernel.as_bytes());
             }
@@ -89,6 +92,8 @@ fn main() {
         // A session with colours, then the states of the strip and the menu.
         let session = "\x1b[1;32muser@breenix\x1b[0m:\x1b[1;34m~/src\x1b[0m$ ls -l\r\n\
             total 24\r\n\
+            -rwsr-xr-x 1 root root 41200 Dec 22 09:02 \x1b[37;41mpasswd\x1b[0m\r\n\
+            drwxrwxrwt 2 root root  4096 Dec 22 09:03 \x1b[30;42mshared\x1b[0m\r\n\
             -rw-r--r-- 1 user user  1204 Dec 22 09:14 Makefile\r\n\
             drwxr-xr-x 2 user user  4096 Dec 22 09:20 \x1b[1;34minclude\x1b[0m\r\n\
             -rw-r--r-- 1 user user  8810 Dec 22 09:31 main.c\r\n\
@@ -102,6 +107,8 @@ fn main() {
             ("term-tabs", &["vi main.c", "top", "psh"][..], (w, h), (240, 14)),
             ("term-many", &["psh", "make", "vi main.c", "less README.md", "a build with a long title", "top", "ssh build", "psh"][..], (w, h), (500, 14)),
             ("term-menu", &["psh", "top"][..], (w, h), (-1, -1)),
+            ("term-selected", &["psh"][..], (w, h), (-1, -1)),
+            ("term-history", &["psh"][..], (w, h), (-1, -1)),
             ("term-small", &["psh", "top", "make"][..], (320, 200), (-1, -1)),
         ] {
             let mut screen = terminal::Screen::new(tabs[0]);
@@ -116,6 +123,15 @@ fn main() {
             let fit = screen.fit();
             let mut emu = TermEmu::new(fit.cols, fit.rows);
             emu.feed(session.as_bytes());
+            if name == "term-history" {
+                emu.feed((1..=90).map(|i| format!("\r\nline {i}")).collect::<String>().as_bytes());
+                emu.scroll(40);
+            }
+            if name == "term-selected" {
+                let (cells, s) = (screen.cells(), emu.vt.size());
+                emu.selection.press(cells.x + 15 * cells.w as i32, cells.y, cells, s);
+                emu.selection.release(cells.x + 30 * cells.w as i32, cells.y + 8 * cells.h as i32, cells, s);
+            }
             if name == "term-menu" {
                 let (cells, s) = (screen.cells(), emu.vt.size());
                 let place = |col: usize, row: usize| (cells.x + (col * cells.w) as i32, cells.y + (row * cells.h) as i32);

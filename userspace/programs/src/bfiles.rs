@@ -147,6 +147,8 @@ fn run_browser(start: Option<PathBuf>) -> Result<(), String> {
                 ui::Effect::Quit => return Ok(()),
             }
         }
+        let most = std::time::Duration::from_millis(if app.busy() { 30 } else { 1000 });
+        let rest = app.rest(most);
         let redraw = app.take_redraw() || first;
         if redraw {
             first = false;
@@ -157,7 +159,7 @@ fn run_browser(start: Option<PathBuf>) -> Result<(), String> {
                 eprintln!("bfiles: presentation refused: {e}");
             }
         }
-        let timeout = if app.busy() { 30_000_000 } else { 1_000_000_000 };
+        let timeout = rest.as_nanos() as u64;
         let mut resize = None;
         let mut changed = false;
         let result = win.wait_dispatch(timeout, |d| {

@@ -73,25 +73,8 @@ pub mod queue {
         os::fd::AsRawFd,
     };
 
-    #[repr(C)]
-    struct IoVec {
-        base: *mut u8,
-        len: usize,
-    }
-    #[repr(C)]
-    struct Header {
-        name: *mut u32,
-        namelen: u32,
-        iov: *mut IoVec,
-        iovlen: usize,
-        control: *mut u64,
-        controllen: usize,
-        flags: i32,
-    }
-    // SAFETY: Linux and Breenix use these socket(2) signatures and msghdr layout.
-    unsafe extern "C" {
-        fn recvmsg(fd: i32, msg: *mut Header, flags: i32) -> isize;
-    }
+    use crate::icmp6::{recvmsg, Header, Vector};
+
     pub fn enable(socket: &UdpSocket) -> io::Result<()> {
         // IP_RECVERR, IP_RECVTTL, and SO_TIMESTAMP.
         for (level, option) in [(0, 11), (0, 12), (1, 29)] {
@@ -120,17 +103,17 @@ pub mod queue {
     pub fn receive(socket: &UdpSocket, data: &mut [u8], errors: bool) -> io::Result<Message> {
         let mut name = [0u32; 4];
         let mut ancillary = [0u64; 32];
-        let mut iov = IoVec {
+        let mut iov = Vector {
             base: data.as_mut_ptr(),
             len: data.len(),
         };
         let mut msg = Header {
-            name: name.as_mut_ptr(),
-            namelen: 16,
-            iov: &mut iov,
-            iovlen: 1,
+            name: name.as_mut_ptr().cast(),
+            name_len: 16,
+            vectors: &mut iov,
+            vectors_len: 1,
             control: ancillary.as_mut_ptr(),
-            controllen: size_of_val(&ancillary),
+            control_len: size_of_val(&ancillary),
             flags: 0,
         };
         let flags = 0x40 | if errors { 0x2000 } else { 0 }; // MSG_DONTWAIT | MSG_ERRQUEUE
@@ -140,9 +123,9 @@ pub mod queue {
             return Err(io::Error::last_os_error());
         }
         if msg.flags & (8 | 32) != 0
-            || msg.namelen != 16
+            || msg.name_len != 16
             || n as usize > data.len()
-            || msg.controllen > size_of_val(&ancillary)
+            || msg.control_len > size_of_val(&ancillary)
             || name[0] as u16 != 2
         {
             return Err(io::Error::new(
@@ -157,7 +140,7 @@ pub mod queue {
         let control = ancillary
             .into_iter()
             .flat_map(u64::to_ne_bytes)
-            .take(msg.controllen)
+            .take(msg.control_len)
             .collect();
         Ok(Message {
             from,

@@ -18,10 +18,10 @@
   metal-run follow ID
 
 # claim-lint:ok: #1680 Reviewed tool contract against this function and the host tests in tests/metal_tools_test.py.
-`boot` returns as soon as the boot's driver unit holds (or waits for) the machine lease, printing the boot id, so
-the caller's ssh session can end. For a Breenix image (the default payload) it then builds the commit in the metal
-build container, detached, and streams the image inputs into the service container. Instance names and paths come from
-the host file named by BREENIX_METAL_HOST_ENV (default ~/.config/breenix-metal/host.env), never from the repository.
+`boot` returns once the boot's driver unit runs, printing the boot id, so the caller's ssh session can end. For a
+Breenix image (the default payload) it then builds the commit in the metal build container, detached, and streams
+the image inputs into the service container; only then does the driver ask for the machine lease. Instance names and
+paths come from the host file named by BREENIX_METAL_HOST_ENV (default ~/.config/breenix-metal/host.env), never from the repository.
 A suite boot may run several suites in turn: a list, or `all` (every main-path effort suite but those that need a 3D GPU),
 resolved against the commit's own docs/efforts/path.json and manifests (docs/suites/README.md, "Several suites in one boot").
 A tests boot builds the testing kernel (--features testing, as run.sh --tests does) and runs its test binaries until the
@@ -41,7 +41,6 @@ import runpy
 import subprocess
 import sys
 import time
-import threading
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import metal_prebuilt
@@ -138,20 +137,13 @@ def configure_smb(env, credential=None):
         raise SystemExit('network-shares: cannot deliver private SMB credentials')
 
 
-def wait_smb_ready(env, boot_id, suite, smb_helper=False):
-    """Hold image delivery until the leased helper has removed stale acknowledgments."""
-    if not smb_helper and 'network-shares' not in (suite or '').split(','):
-        return
-    directory = f'{STATE}/boots/{boot_id}'
-    deadline = time.monotonic() + 241 * 60
-    while time.monotonic() < deadline:
-        if in_metal(env, 'test', '-e', directory + '/smb-restart.ready', capture_output=True).returncode == 0:
-            return
-        if any(in_metal(env, 'test', '-e', directory + '/' + name, capture_output=True).returncode == 0
-               for name in ('smb-restart.failed', 'ended')):
-            raise ValueError('SMB helper did not prepare this boot')
-        time.sleep(0.5)
-    raise ValueError('SMB helper preparation watchdog expired')
+def preempt_resting(env, boot_id, **options):
+    """Ask a resting session to yield to this queued boot; a failure stops the boot."""
+    try:
+        runpy.run_path(str(HERE / 'resting_host.py'))['preempt'](boot_id, **options)
+    except Exception as error:
+        in_metal(env, 'python3', f'{TOOLS}/metal-boot', 'stop', boot_id)
+        raise SystemExit(f'persistent preemption failed: {type(error).__name__}: {error}') from None
 
 
 def incus(*arguments, **options):
@@ -599,7 +591,7 @@ def boot(args):
                              ['_build', boot_id, sha])
             subprocess.Popen([sys.executable, str(Path(__file__).resolve()), *build_command] + features + suite +
                              build_selection +
-                             tools_only + (['--smb-helper'] if smb else []) + (['--catchup'] if catchup else [])
+                             tools_only + (['--catchup'] if catchup else [])
                              + (['--migration-build'] if migration else [])
                              + (['--kernel-only'] if getattr(args, 'kernel_only', False) else [])
                              + (['--replace-usr'] if getattr(args, 'replace_usr', False) else [])
@@ -612,11 +604,7 @@ def boot(args):
                                   boot_id, sha], stdin=subprocess.DEVNULL,
                                  stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
     if not needs_build and not migration and '"status": "waiting"' in result.stdout:
-        try:
-            runpy.run_path(str(HERE / 'resting_host.py'))['preempt'](boot_id, only_persistent=True)
-        except Exception as error:
-            in_metal(env, 'python3', f'{TOOLS}/metal-boot', 'stop', boot_id)
-            raise SystemExit('persistent preemption failed: ' + type(error).__name__)
+        preempt_resting(env, boot_id, only_persistent=True)
     args.boot_id = boot_id
     if (args.mode == 'suite' and payload == 'image' and not transfer and not getattr(args, 'resuming', False)
             and not getattr(args, 'single_attempt', False)
@@ -689,7 +677,7 @@ def verify_prebuilt(env, artifact_id, sha, args):
         raise SystemExit('prebuilt refused before staging: ' + str(error)) from None
 
 
-def deliver_prebuilt(boot_id, sha, artifact_id, mode, features=None, suite=None, catchup=False, smb_helper=False):
+def deliver_prebuilt(boot_id, sha, artifact_id, mode, features=None, suite=None, catchup=False):
     """Detached verified handoff; the existing driver owns everything after inputs-ready."""
     validate_id(boot_id)
     env = host_env()
@@ -703,7 +691,6 @@ def deliver_prebuilt(boot_id, sha, artifact_id, mode, features=None, suite=None,
         metal_prebuilt.verify(source, commit=sha, tools_commit=deployed, mode=mode,
                               features=[features] if features else [], suite=suite)
         admit_prebuilt(env, sha, catchup)
-        runpy.run_path(str(HERE / 'resting_host.py'))['preempt'](boot_id)
         in_metal(env, 'rm', '-rf', stage, check=True)
         in_metal(env, 'mkdir', '-p', stage, check=True)
         sender = subprocess.Popen(['tar', '-C', str(source), '-cf', '-', '.'], stdout=subprocess.PIPE)
@@ -711,13 +698,13 @@ def deliver_prebuilt(boot_id, sha, artifact_id, mode, features=None, suite=None,
         sender.stdout.close()
         if sender.wait() or receiver.returncode:
             raise ValueError('prebuilt inputs could not be copied into the service container')
-        wait_smb_ready(env, boot_id, suite, smb_helper)
         in_metal(env, 'python3', f'{TOOLS}/metal-boot', 'inputs-ready', boot_id, check=True)
         print(json.dumps(dict(id=boot_id, prebuilt=artifact_id, builder='mac', status='delivered')), flush=True)
-        return 0
     except Exception as error:
         in_metal(env, 'python3', f'{TOOLS}/metal-boot', 'inputs-failed', boot_id, 'prebuilt refused: ' + str(error))
         return 1
+    preempt_resting(env, boot_id)
+    return 0
 
 
 def stub_sources(stub):
@@ -753,7 +740,7 @@ def push_devbox(env, tools, version):
     return remote
 
 
-def build(boot_id, sha, features=None, suite=None, tools_profile=None, catchup=False, smb_helper=False,
+def build(boot_id, sha, features=None, suite=None, tools_profile=None, catchup=False,
           migration=False, milestone=None, kernel_only=False, live=False, paired_tools=False, replace_manager=False,
           devbox=None, replace_usr=False):
     """Detached: build in the metal build container, stream the inputs into the boot's stage folder, signal the driver."""
@@ -770,16 +757,6 @@ def build(boot_id, sha, features=None, suite=None, tools_profile=None, catchup=F
             in_metal(env, 'python3', f'{TOOLS}/metal-boot', 'inputs-failed', boot_id, why)
         in_build(env, 'rm', '-rf', tools, out)
         return 1
-    preemption_errors = []
-    def preempt():
-        try:
-            runpy.run_path(str(HERE / 'resting_host.py'))['preempt'](boot_id)
-        except Exception as error:
-            preemption_errors.append(type(error).__name__ + ': ' + str(error))
-    preemption = None
-    if not live and not migration and tools_profile not in ('persistent-export', RECLAIM_PAYLOAD):
-        preemption = threading.Thread(target=preempt, daemon=True)
-        preemption.start()
     in_build(env, 'rm', '-rf', tools, check=True)
     in_build(env, 'mkdir', '-p', tools, check=True)
     # The slot and artifact helpers travel with metal-build: a commit builds under the deployed tools' rules.
@@ -852,16 +829,10 @@ def build(boot_id, sha, features=None, suite=None, tools_profile=None, catchup=F
     in_build(env, 'rm', '-rf', tools, out)
     if live:
         return 0
-    if preemption is not None:
-        preemption.join()
-    if preemption_errors:
-        return failed('persistent preemption failed: ' + preemption_errors[0])
-    try:
-        wait_smb_ready(env, boot_id, suite, smb_helper)
-    except ValueError as error:
-        return failed(str(error))
     in_metal(env, 'python3', f'{TOOLS}/metal-boot', 'inputs-ready', boot_id, check=True)
     print(f'[metal-run] inputs delivered after {time.time() - started:.0f} s', flush=True)
+    if not migration and tools_profile not in ('persistent-export', RECLAIM_PAYLOAD):
+        preempt_resting(env, boot_id)
     return 0
 
 
@@ -991,7 +962,6 @@ def argument_parser(automatic=False):
     p.add_argument('--suite')
     p.add_argument('--milestone')
     p.add_argument('--tools-profile', choices=('disk-readback', 'boot-manager', 'persistent-export', RECLAIM_PAYLOAD))
-    p.add_argument('--smb-helper', action='store_true')
     p.add_argument('--catchup', action='store_true')
     p.add_argument('--migration-build', action='store_true', help=argparse.SUPPRESS)
     sub.add_parser('_verify-migration').add_argument('id')
@@ -1002,7 +972,6 @@ def argument_parser(automatic=False):
     p.add_argument('--mode', required=True)
     p.add_argument('--features')
     p.add_argument('--suite')
-    p.add_argument('--smb-helper', action='store_true')
     p.add_argument('--catchup', action='store_true')
     p = sub.add_parser('_upgrade')
     p.add_argument('id')
@@ -1054,11 +1023,11 @@ def main():
     if args.command == 'install-persistent':
         return install_persistent(args)
     if args.command == '_build':
-        return build(args.id, args.sha, args.features, args.suite, args.tools_profile, args.catchup, args.smb_helper,
+        return build(args.id, args.sha, args.features, args.suite, args.tools_profile, args.catchup,
                      args.migration_build, args.milestone, args.kernel_only, replace_manager=args.replace_manager,
                      replace_usr=args.replace_usr)
     if args.command == '_prebuilt':
-        return deliver_prebuilt(args.id, args.sha, args.prebuilt, args.mode, args.features, args.suite, args.catchup, args.smb_helper)
+        return deliver_prebuilt(args.id, args.sha, args.prebuilt, args.mode, args.features, args.suite, args.catchup)
     env = host_env()
     if args.command == '_toolchain-ssh':
         return respond_to_powered_toolchain_boot(env, args.id, args.sha)

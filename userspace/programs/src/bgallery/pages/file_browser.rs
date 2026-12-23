@@ -91,7 +91,9 @@ impl Page {
     /// Serve the live copy's folder reads and say what it reported.
     fn after(&mut self, event: Event) -> bool {
         let read = self.live.exchange(&mut self.source);
-        let said = match event {
+        // A Go to that waited for a folder reports once the folder is read.
+        let went = self.live.take_event();
+        let said = match if went == Event::None { event } else { went } {
             Event::None | Event::Unhandled => None,
             Event::Navigated(p) => Some(format!("Showing {}", String::from_utf8_lossy(&p))),
             Event::SelectionChanged => {

@@ -181,7 +181,7 @@ impl SplitPane {
         let line = self.divider();
         if line.h <= 0 || self.rect.w <= 0 { return; }
         let color = if !self.enabled {
-            theme.separator
+            theme.separator.blend(theme.panel_bg, 120)
         } else if self.dragging || self.focused {
             theme.accent
         } else if self.hovered {

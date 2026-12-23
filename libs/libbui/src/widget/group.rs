@@ -26,12 +26,12 @@ pub fn draw_group(fb: &mut FrameBuf, card: &Rect, theme: &Theme) {
     drawing::rounded_rect(fb, card.x + line, card.y + line, card.w - 2 * line, card.h - 2 * line, (g.radius - line).max(0), g.back);
 }
 
-/// How far a floating panel's shadow rim reaches past its sides (`draw_floating`).
+/// How far a floating panel's shadow reaches past its sides (`draw_floating`).
 pub fn floating_rim(theme: &Theme) -> i32 {
     theme.space.s
 }
 
-/// What a floating panel at `panel` covers, its shadow rim included, which sits a hairline lower
+/// What a floating panel at `panel` covers, its shadow included, which sits a hairline lower
 /// than the panel's sides (`draw_floating`).
 pub fn floating_reach(panel: &Rect, theme: &Theme) -> Rect {
     let (line, rim) = (theme.border_width, floating_rim(theme));
@@ -42,17 +42,39 @@ pub fn floating_reach(panel: &Rect, theme: &Theme) -> Rect {
 
 /// Draw a panel that floats over a window's content, such as a sheet or a menu: the group's
 /// fill and corners inside a hairline in the look's border colour, standing off what is behind
-/// it on a rim of the look's shadow a hairline lower than its sides. A look with square
-/// controls draws it square.
+/// it on a soft shadow a hairline lower than its sides. A look with square controls draws the
+/// panel square, on a solid rim of its shadow colour.
 pub fn draw_floating(fb: &mut FrameBuf, panel: &Rect, theme: &Theme) {
+    draw_floating_with(fb, panel, theme.group.radius, theme);
+}
+
+/// `draw_floating` with corners of `radius`, as a tooltip has.
+pub fn draw_floating_with(fb: &mut FrameBuf, panel: &Rect, radius: i32, theme: &Theme) {
     let (line, rim) = (theme.border_width, floating_rim(theme));
-    let radius = if theme.radius > 0 { theme.group.radius } else { 0 };
-    let shape = |fb: &mut FrameBuf, x: i32, y: i32, w: i32, h: i32, r: i32, c: Color| {
-        if r > 0 { drawing::rounded_rect(fb, x, y, w, h, r, c) } else { drawing::fill_rect(fb, x, y, w, h, c) }
-    };
-    shape(fb, panel.x - rim, panel.y - rim + line, panel.w + 2 * rim, panel.h + 2 * rim, if radius > 0 { radius + rim } else { 0 }, theme.group.shadow);
-    shape(fb, panel.x, panel.y, panel.w, panel.h, radius, theme.border);
-    shape(fb, panel.x + line, panel.y + line, panel.w - 2 * line, panel.h - 2 * line, (radius - line).max(0), theme.group.back);
+    if theme.radius > 0 {
+        draw_shadow(fb, panel, radius, theme);
+        drawing::rounded_rect(fb, panel.x, panel.y, panel.w, panel.h, radius, theme.border);
+        drawing::rounded_rect(fb, panel.x + line, panel.y + line, panel.w - 2 * line, panel.h - 2 * line, (radius - line).max(0), theme.group.back);
+        return;
+    }
+    drawing::fill_rect(fb, panel.x - rim, panel.y - rim + line, panel.w + 2 * rim, panel.h + 2 * rim, theme.group.shadow);
+    drawing::fill_rect(fb, panel.x, panel.y, panel.w, panel.h, theme.border);
+    drawing::fill_rect(fb, panel.x + line, panel.y + line, panel.w - 2 * line, panel.h - 2 * line, theme.group.back);
+}
+
+/// The soft shadow of a rounded panel at `panel`, inside `floating_reach`: as dark at the
+/// panel's edge as the dialog's (`theme.dialog.shadow`), fading out over the rim in
+/// layers a device pixel apart. The caller draws the panel over its middle.
+fn draw_shadow(fb: &mut FrameBuf, panel: &Rect, radius: i32, theme: &Theme) {
+    let s = fb.ui_scale().max(1) as i32;
+    let (line, steps) = (theme.border_width * s, floating_rim(theme) * s);
+    let shade = (8 * i32::from(theme.dialog.shadow) / steps.max(1)).clamp(1, 255) as u8;
+    let (x, y, w, h, r) = (panel.x * s, panel.y * s, panel.w * s, panel.h * s, radius * s);
+    let hole = [x + r, y + r, w - 2 * r, h - 2 * r];
+    for spread in (1..=steps).rev() {
+        let drop = (spread * line + steps - 1) / steps;
+        libgfx::shapes::shade_rounded(fb, x - spread, y - spread + drop, w + 2 * spread, h + 2 * spread, r + spread, hole, Color::rgb(0, 0, 0), shade);
+    }
 }
 
 /// The hairlines between a group's rows, inset by the group's padding on the left.
@@ -152,7 +174,31 @@ pub fn draw_focus_ring(fb: &mut FrameBuf, rect: &Rect, radius: i32, scale: i32, 
     let ring = focus_ring(theme);
     let (width, out) = (ring.width * scale, (ring.gap + ring.width) * scale);
     let r = Rect::new(rect.x - out, rect.y - out, rect.w + 2 * out, rect.h + 2 * out);
-    let corner = (radius + out).min(r.w / 2).min(r.h / 2);
+    draw_ring(fb, &r, (radius + out).min(r.w / 2).min(r.h / 2), width, ring.color);
+}
+
+/// Draw a hairline with rounded corners over the edge of content that fills `rect` to its
+/// corners (logical units), and `outside` over what the corners cut off.
+pub fn draw_rounded_edge(fb: &mut FrameBuf, rect: &Rect, radius: i32, edge: Color, outside: Color, theme: &Theme) {
+    let s = fb.ui_scale().max(1) as i32;
+    let r = Rect::new(rect.x * s, rect.y * s, rect.w * s, rect.h * s);
+    let corner = (radius * s).min(r.w / 2).min(r.h / 2);
+    for (n, x, y) in [(0u64, r.x, r.y), (1, r.right() - corner, r.y), (2, r.x, r.bottom() - corner), (3, r.right() - corner, r.bottom() - corner)] {
+        let key = 0xC02E_0000_0000_0000u64 | n << 40 | corner as u64 & 0xffff;
+        libgfx::smooth::outline(fb, key, x, y, corner, corner, || {
+            let c = corner as f32;
+            // The quarter circle, closed at the square's own corner.
+            let mut points = quarter_ring(c, 0.0, n);
+            points.truncate(points.len() / 2);
+            points.push([if n & 1 == 0 { 0.0 } else { c }, if n & 2 == 0 { 0.0 } else { c }]);
+            alloc::vec![points]
+        }, outside);
+    }
+    draw_ring(fb, &r, corner, theme.border_width * s, edge);
+}
+
+/// A ring `width` wide inside `r`'s edge with corners of radius `corner`, in device pixels.
+fn draw_ring(fb: &mut FrameBuf, r: &Rect, corner: i32, width: i32, color: Color) {
     if width <= 0 || corner < width { return; }
     let (right, bottom) = (r.right() - corner, r.bottom() - corner);
     for (x, y, w, h) in [
@@ -161,11 +207,11 @@ pub fn draw_focus_ring(fb: &mut FrameBuf, rect: &Rect, radius: i32, scale: i32, 
         (r.x, r.y + corner, width, r.h - 2 * corner),
         (r.right() - width, r.y + corner, width, r.h - 2 * corner),
     ] {
-        if w > 0 && h > 0 { libgfx::shapes::fill_rect(fb, x, y, w, h, ring.color); }
+        if w > 0 && h > 0 { libgfx::shapes::fill_rect(fb, x, y, w, h, color); }
     }
     for (n, x, y) in [(0u64, r.x, r.y), (1, right, r.y), (2, r.x, bottom), (3, right, bottom)] {
         let key = 0xF0C5_0000_0000_0000u64 | n << 40 | (corner as u64 & 0xffff) << 16 | (width as u64 & 0xffff);
-        libgfx::smooth::outline(fb, key, x, y, corner, corner, || alloc::vec![quarter_ring(corner as f32, width as f32, n)], ring.color);
+        libgfx::smooth::outline(fb, key, x, y, corner, corner, || alloc::vec![quarter_ring(corner as f32, width as f32, n)], color);
     }
 }
 
