@@ -158,6 +158,18 @@ fn copy_utsname_field(field: &mut [u8; 65], value: &[u8]) {
     field[..len].copy_from_slice(&value[..len]);
 }
 
+/// The calling process's execution domain (personality(2)), read from the
+/// process table inside an interrupt-masked section as getppid reads it:
+/// PER_LINUX for a thread without a process.
+fn caller_persona() -> u32 {
+    crate::arch_without_interrupts(|| {
+        let thread_id = crate::task::scheduler::current_thread_id()?;
+        let guard = crate::process::manager();
+        guard.as_ref()?.find_process_by_thread(thread_id).map(|(_, process)| process.persona)
+    })
+    .unwrap_or(crate::process::persona::PER_LINUX)
+}
+
 /// uname - Get system identification
 pub fn sys_uname(buf_ptr: u64) -> SyscallResult {
     if buf_ptr == 0 {
@@ -174,14 +186,18 @@ pub fn sys_uname(buf_ptr: u64) -> SyscallResult {
     };
 
     use crate::fs::procfs::sysctl::{Sys, OSTYPE, RELEASE, VERSION};
+    // The release and machine follow the caller's execution domain
+    // (personality(2): UNAME26 and PER_LINUX32).
+    let persona = caller_persona();
+    let mut release = [0u8; 64];
     copy_utsname_field(&mut utsname.sysname, OSTYPE.as_bytes());
     utsname.nodename = Sys::Hostname.name_bytes();
-    copy_utsname_field(&mut utsname.release, RELEASE.as_bytes());
+    copy_utsname_field(&mut utsname.release, crate::process::persona::release(persona, RELEASE, &mut release));
     copy_utsname_field(&mut utsname.version, VERSION.as_bytes());
     #[cfg(target_arch = "x86_64")]
-    copy_utsname_field(&mut utsname.machine, b"x86_64");
+    copy_utsname_field(&mut utsname.machine, crate::process::persona::machine(persona, b"x86_64"));
     #[cfg(target_arch = "aarch64")]
-    copy_utsname_field(&mut utsname.machine, b"aarch64");
+    copy_utsname_field(&mut utsname.machine, crate::process::persona::machine(persona, b"aarch64"));
     utsname.domainname = Sys::Domainname.name_bytes();
 
     if super::userptr::copy_to_user(buf_ptr as *mut Utsname, &utsname).is_err() {

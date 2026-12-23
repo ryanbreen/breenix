@@ -4,7 +4,7 @@ use super::constants::*;
 use crate::memory::slab::{SlabBox, SIGNAL_HANDLERS_SLAB};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI8, AtomicU64, Ordering};
 
 /// Alternate signal stack configuration (matches Linux stack_t)
 ///
@@ -318,12 +318,29 @@ pub struct ThreadUsage {
     pub counts: [AtomicU64; 6],
     pub io: [AtomicU64; 6],
     pub processor: AtomicU64,
-    pub niced: AtomicBool,
+    /// The thread's nice value: its user time counts as nice time above 0,
+    /// and it sets the quantum a CPU gives the thread (`task::nice_quantum`).
+    nice: AtomicI8,
     pub idle: AtomicBool,
     pub admitted: AtomicBool,
     pub blocked_out: AtomicBool,
 }
 impl ThreadUsage {
+    #[inline]
+    pub fn nice(&self) -> i8 {
+        self.nice.load(Ordering::Relaxed)
+    }
+
+    #[inline]
+    pub fn niced(&self) -> bool {
+        self.nice() > 0
+    }
+
+    #[inline]
+    pub fn set_nice(&self, nice: i8) {
+        self.nice.store(nice, Ordering::Relaxed);
+    }
+
     #[inline]
     pub fn bump(&self, index: usize) {
         let count = &self.counts[index];

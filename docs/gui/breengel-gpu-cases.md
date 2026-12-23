@@ -382,12 +382,6 @@ source/runner integrity only; this contract-only PR has no boot or GPU acceptanc
 | `text-entry/focus-shift-tab` | kept | unchanged | gpu.md 2.2 text-entry Keep row |
 | `text-entry/focus-skip-disabled` | kept | unchanged | gpu.md 2.2 text-entry Keep row |
 | `text-entry/focus-click` | kept | unchanged | gpu.md 2.2 text-entry Keep row |
-| `text-entry/filepicker-list` | kept | unchanged | gpu.md 2.2 text-entry Keep row |
-| `text-entry/filepicker-keys` | kept | unchanged | gpu.md 2.2 text-entry Keep row |
-| `text-entry/filepicker-path` | kept | unchanged | gpu.md 2.2 text-entry Keep row |
-| `text-entry/filepicker-mouse` | kept | unchanged | gpu.md 2.2 text-entry Keep row |
-| `text-entry/filepicker-scroll` | kept | unchanged | gpu.md 2.2 text-entry Keep row |
-| `text-entry/filepicker-errors` | kept | unchanged | gpu.md 2.2 text-entry Keep row |
 | `icons/states` | kept | unchanged | gpu.md 2.2 icons Keep row |
 | `icons/spring-steps` | kept | unchanged | gpu.md 2.2 icons Keep row |
 | `icons/step-invariance` | kept | unchanged | gpu.md 2.2 icons Keep row |

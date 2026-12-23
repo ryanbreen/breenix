@@ -18,7 +18,7 @@ pub fn copy_paste() -> CaseResult {
     let row = i32::try_from(row).map_err(|_| "terminal row out of range")?;
     t.drag("grid", (x + w / 2, y + row * h + h / 2), &[(5 * w, 0)])?;
     t.wait_node("grid", |v| v["selection"]["text"] == "Picker")?;
-    t.key(46, &[Modifier::Ctrl, Modifier::Shift])?;
+    t.key(46, &[Modifier::Super])?;
     t.launch_next(&[b"/usr/bin/blauncher"], "\u{1}Launcher")?;
     t.key(47, &[Modifier::Ctrl])?;
     t.wait_node("apps", |v| v["query"] == "Picker" && v["rows"].as_array()
@@ -241,7 +241,7 @@ pub fn close_all_baseline() -> CaseResult {
     let baseline = processes()?;
     t.launch_next(&[b"/usr/bin/bterm"], "Terminal")?;
     t.expect_text("bsh />")?;
-    t.key(20, &[Modifier::Ctrl])?;
+    t.key(20, &[Modifier::Super])?;
     t.wait_node("grid", |v| v["tab_count"] == 2)?;
     t.expect_text("bsh />")?;
     t.launch_next(&[b"/usr/bin/blog"], "Log Viewer")?;

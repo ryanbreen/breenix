@@ -152,6 +152,8 @@ pub(crate) struct SpawnInherit {
     cwd: crate::fs::namei::SharedWorkingDir,
     nice: i8,
     oom_score_adj: crate::fs::procfs::oom_score_adj::Adj,
+    persona: u32,
+    login_tag: u64,
     ioprio: u16,
     limits: alloc::sync::Arc<super::limits::Limits>,
 }
@@ -1352,13 +1354,10 @@ impl ProcessManager {
                 process.cwd = inherit.cwd;
                 process.nice = inherit.nice;
                 process.oom_score_adj = inherit.oom_score_adj;
+                process.persona = inherit.persona;
+                process.login_tag = inherit.login_tag;
                 process.ioprio = inherit.ioprio;
-                process
-                    .signals
-                    .thread
-                    .usage
-                    .niced
-                    .store(process.nice > 0, core::sync::atomic::Ordering::Relaxed);
+                process.signals.thread.usage.set_nice(process.nice);
                 process
                     .fd_table
                     .set_limit(process.limits.get(crate::process::limits::NOFILE).soft);
@@ -1404,6 +1403,13 @@ impl ProcessManager {
                 .processes
                 .live_row(&parent_pid)
                 .ok_or("Parent process not found")?;
+            // A parent whose group is dying (a group exit, or a SIGKILL that
+            // found it inside this call) starts no process, as a fork refuses
+            // (`end_fork_copy`): a group or login-session kill that already
+            // passed it would miss the child.
+            if parent.group_exit_code.is_some() {
+                return Err("Parent process is exiting");
+            }
             let inherit = SpawnInherit {
                 exe_path,
                 parent: parent_pid,
@@ -1411,6 +1417,8 @@ impl ProcessManager {
                 cwd: parent.cwd.try_copy().map_err(|_| "spawn allocation failed")?,
                 nice: parent.nice,
                 oom_score_adj: parent.oom_score_adj,
+                persona: parent.persona,
+                login_tag: parent.login_tag,
                 ioprio: parent.ioprio,
                 limits: parent.limits.try_inherit().map_err(|_| "spawn allocation failed")?,
             };
@@ -1968,6 +1976,13 @@ impl ProcessManager {
                 .processes
                 .live_row(&parent_pid)
                 .ok_or("Parent process not found")?;
+            // A parent whose group is dying (a group exit, or a SIGKILL that
+            // found it inside this call) starts no process, as a fork refuses
+            // (`end_fork_copy`): a group or login-session kill that already
+            // passed it would miss the child.
+            if parent.group_exit_code.is_some() {
+                return Err("Parent process is exiting");
+            }
             let inherit = SpawnInherit {
                 exe_path,
                 parent: parent_pid,
@@ -1975,6 +1990,8 @@ impl ProcessManager {
                 cwd: parent.cwd.try_copy().map_err(|_| "spawn allocation failed")?,
                 nice: parent.nice,
                 oom_score_adj: parent.oom_score_adj,
+                persona: parent.persona,
+                login_tag: parent.login_tag,
                 ioprio: parent.ioprio,
                 limits: parent.limits.try_inherit().map_err(|_| "spawn allocation failed")?,
             };

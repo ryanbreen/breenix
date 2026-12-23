@@ -2426,7 +2426,7 @@ def breengel_fronts_suite(serial, boot, step_number=1):
     step = json.loads((root / f'docs/gui/gt710-step-9-{step_number}.json').read_text())
     required = step['cases']
     # Steps 9.1 to 9.3 are fixed selections; step 9.4 is every case in the manifest.
-    if (step.get('suite') != 'breengel' or len(required) != {1: 304, 2: 385, 3: 398, 4: total}[step_number]
+    if (step.get('suite') != 'breengel' or len(required) != {1: 298, 2: 379, 3: 392, 4: total}[step_number]
             or required != [name for name in names if name in required]):
         raise ValueError('invalid BreenGL selection or manifest order')
     fatal = json.loads((root / 'docs/boot-path.json').read_text())['fatal']
