@@ -3,7 +3,8 @@ fn check_channel_starts() {
 
     for (kind, argument) in [
         (b"shell".as_slice(), None),
-        (b"exec".as_slice(), Some(b"test command".as_slice())),
+        // One command string, kept byte for byte: separators, quotes, non-UTF-8.
+        (b"exec".as_slice(), Some(b"echo a;  echo 'b && c' > \xff".as_slice())),
         (b"subsystem".as_slice(), Some(b"sftp".as_slice())),
     ] {
         let label = std::str::from_utf8(kind).unwrap();
@@ -25,7 +26,7 @@ fn check_channel_starts() {
             SessionCommand::Shell => assert_eq!(kind, b"shell"),
             SessionCommand::Exec(command) => {
                 assert_eq!(kind, b"exec");
-                assert_eq!(Some(command.as_bytes()), argument);
+                assert_eq!(Some(command.as_slice()), argument);
             }
             SessionCommand::Sftp => assert_eq!(kind, b"subsystem"),
         }

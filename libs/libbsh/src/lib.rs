@@ -7,6 +7,7 @@
 //!   bsh              # Interactive REPL
 //!   bsh script.js    # Execute a script file
 //!   bsh -e 'code'    # Evaluate a string
+//!   bsh -c 'command' # Run one command line; POSIX shell syntax runs in /bin/sh -c
 
 mod bsh_alias;
 mod bsh_completion;
@@ -1926,6 +1927,11 @@ fn should_auto_exec(line: &str) -> bool {
 /// chain that exec() uses, which is essential for commands that produce
 /// large output (like curl).
 fn auto_exec_wrap(line: &str) -> String {
+    // A line in POSIX syntax (`ls | cat`, `make && ./a > log`) runs in
+    // /bin/sh -c, as with bsh -c; the shell reports its own errors.
+    if bsh_words::needs_posix_shell(line.trim().as_bytes()) {
+        return format!(r#"let __ec = run("/bin/sh", "-c", {}); if (__ec >= 128) {{ console.error("[bsh] command failed status=" + __ec); }}"#, bsh_words::js_string(line.trim()));
+    }
     let parts = match bsh_words::words(line) {
         Ok(parts) => parts,
         Err(why) => return format!("throw new Error({});", bsh_words::js_string(why)),
@@ -2408,7 +2414,34 @@ fn native_jobs(_args: &[JsValue], _strings: &mut StringPool, _heap: &mut ObjectH
     Ok(JsValue::undefined())
 }
 
+/// Whether `bsh -c` hands its command to the POSIX shell: a command line, not
+/// ECMAScript, whose syntax bsh's shorthand does not implement, or bytes that
+/// are not UTF-8 and so cannot be ECMAScript source.
+fn posix_command(command: &[u8]) -> bool {
+    std::str::from_utf8(command)
+        .map_or(true, |line| should_auto_exec(line) && bsh_words::needs_posix_shell(line.trim().as_bytes()))
+}
+
+/// Replace bsh with `/bin/sh -c COMMAND`, the command unchanged, so the
+/// shell's status, signals and standard streams are the command's own.
+fn exec_posix_shell(command: &[u8]) -> ! {
+    let command = [command, b"\0"].concat();
+    let argv = [b"sh\0".as_ptr(), b"-c\0".as_ptr(), command.as_ptr(), core::ptr::null()];
+    let error = match libbreenix::process::execv(b"/bin/sh\0", argv.as_ptr()) {
+        Ok(never) => match never {},
+        Err(error) => error,
+    };
+    eprintln!("bsh: cannot run /bin/sh: {error:?}");
+    std::process::exit(127);
+}
+
 pub fn main() {
+    // Before bsh ignores the job stop signals, which would survive exec.
+    if let [_, flag, command] = std::env::args_os().collect::<Vec<_>>().as_slice() {
+        if flag == "-c" && posix_command(command.as_bytes()) {
+            exec_posix_shell(command.as_bytes());
+        }
+    }
     let ign = libbreenix::signal::Sigaction::ignore();
     for sig in JOB_STOP_SIGNALS {
         let _ = libbreenix::signal::sigaction(sig, Some(&ign), None);
@@ -2439,7 +2472,40 @@ pub fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{history_js, LineEditor};
+    use super::{builtin_wrap, history_js, posix_command, LineEditor};
+    use breenish_js::object::ObjectHeap;
+    use breenish_js::string::StringPool;
+    use breenish_js::value::JsValue;
+    use std::sync::atomic::{AtomicI32, Ordering};
+
+    static EXIT_CODE: AtomicI32 = AtomicI32::new(-1);
+
+    fn record_exit(args: &[JsValue], _: &mut StringPool, _: &mut ObjectHeap) -> breenish_js::error::JsResult<JsValue> {
+        EXIT_CODE.store(args.first().map_or(0, |code| code.to_number() as i32), Ordering::SeqCst);
+        Ok(JsValue::undefined())
+    }
+
+    /// `bsh -c LINE` for an exit line, by the route bsh takes: /bin/sh -c,
+    /// or bsh's own `exit` shorthand evaluated as ECMAScript.
+    fn bsh_c_exit_status(line: &str) -> i32 {
+        if posix_command(line.as_bytes()) {
+            return std::process::Command::new("/bin/sh").args(["-c", line]).status().unwrap().code().unwrap();
+        }
+        let mut ctx = breenish_js::Context::new();
+        ctx.register_native("exit", record_exit);
+        EXIT_CODE.store(-1, Ordering::SeqCst);
+        ctx.eval(&builtin_wrap(line).unwrap()).unwrap_or_else(|_| panic!("{line:?} is not ECMAScript"));
+        EXIT_CODE.load(Ordering::SeqCst)
+    }
+
+    #[test]
+    fn exit_lines_exit_with_their_status() {
+        for (line, status) in [("exit 0;", 0), ("exit 0", 0), ("exit (37)", 37), ("logout\t(1 + 2)", 3),
+            ("exit 5 # why", 5), ("exit 4; exit 9", 4), ("exit (0 || 37)", 37), ("logout (1 && 9)", 9),
+            ("exit 3 && echo x", 3), ("exit $(false; echo 3)", 3)] {
+            assert_eq!(bsh_c_exit_status(line), status, "{line:?}");
+        }
+    }
 
     #[test]
     fn ctrl_c_ends_history_browsing() {

@@ -558,8 +558,20 @@ completes alias names with the other commands.
 ```bash
 bsh script.js         # Run a file
 bsh -e 'print(1+1)'   # Evaluate a string
+bsh -c 'ls /bin'      # Run one command line
 source("helpers.js")   # Load a file in the REPL
 ```
+
+`bsh -c` is how sshd runs `ssh host 'command'` for an account whose shell is
+bsh. A bare command or JavaScript runs in bsh. A command line that uses POSIX
+shell syntax bsh lacks (an unquoted `;`, `&`, `|`, `<`, `>`, parenthesis,
+`$`, backquote, `*`, `?`, `[`, newline, leading `#` or `~`, or a leading
+`NAME=value`, or `$` or a backquote inside double quotes) runs as
+`/bin/sh -c` with the string unchanged, so `bsh -c 'echo a; echo b'` prints
+`a` and `b`. A line that starts with `exit` or `logout` stays with bsh, whose
+argument is JavaScript: `bsh -c 'exit (0 || 37)'` exits 37. A `;`, `&`, `|`,
+newline, or comment outside parentheses, or a `$(`, still sends it to `/bin/sh`,
+so `bsh -c 'exit 0;'` exits 0.
 
 ---
 

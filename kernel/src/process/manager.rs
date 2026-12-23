@@ -143,6 +143,16 @@ pub(crate) struct PreparedExecImage {
     cred: super::credentials::ProcessCredentials,
 }
 
+/// The environment of init and of the test programs the kernel starts itself.
+/// A process started with fork, exec, or spawn gets its environment from its parent.
+const FIRST_ENVIRONMENT: [&[u8]; 5] = [
+    b"PATH=/bin:/sbin:/usr/local/cbin\0",
+    b"HOME=/home\0",
+    b"TERM=breenix\0",
+    b"USER=root\0",
+    b"SHELL=/bin/bsh\0",
+];
+
 /// What a spawned child takes from its parent, prepared before the child is
 /// built so the row has it when it is inserted (E1-13).
 pub(crate) struct SpawnInherit {
@@ -1134,7 +1144,7 @@ impl ProcessManager {
     ) -> Result<ProcessId, &'static str> {
         self.try_reserve_ready().map_err(|_| "process allocation failed")?;
         let pid = self.allocate_ordinary_pid();
-        self.build_process_with_argv_at(pid, name, image.into(), argv, cred, parent_pid, None, room)?;
+        self.build_process_with_argv_at(pid, name, image.into(), argv, &FIRST_ENVIRONMENT, cred, parent_pid, None, room)?;
         crate::task::fallible::push_reserved(&mut self.ready_queue, pid);
         Ok(pid)
     }
@@ -1146,6 +1156,7 @@ impl ProcessManager {
         name: String,
         image: crate::exec_elf::ProcessImage<'_>,
         argv: &[&[u8]],
+        envp: &[&[u8]],
         cred: &super::credentials::ProcessCredentials,
         parent_pid: Option<ProcessId>,
         inherit: Option<SpawnInherit>,
@@ -1265,16 +1276,9 @@ impl ProcessManager {
         space.mapping.memory_usage.code_size = code_size;
 
         // --- Stack: where exec puts it, pages the process page table owns ---
-        // The stack holds the argument list and the default environment, as
-        // exec's does (`exec::stack_size`).
-        let default_env: [&[u8]; 5] = [
-            b"PATH=/bin:/sbin:/usr/local/cbin\0",
-            b"HOME=/home\0",
-            b"TERM=breenix\0",
-            b"USER=root\0",
-            b"SHELL=/bin/bsh\0",
-        ];
-        let user_stack_size = crate::syscall::exec::stack_size(argv, &default_env)?;
+        // The stack holds the argument list and the environment, as exec's
+        // does (`exec::stack_size`).
+        let user_stack_size = crate::syscall::exec::stack_size(argv, envp)?;
         use crate::memory::layout::{USER_STACK_REGION_START, USER_STACK_SIZE};
         let stack_top = VirtAddr::new(USER_STACK_REGION_START + USER_STACK_SIZE as u64);
         let stack_bottom = stack_top - user_stack_size as u64;
@@ -1296,13 +1300,13 @@ impl ProcessManager {
         }
 
         // --- argv/envp/auxv (exec_process_with_argv's setup_argv_on_stack call) ---
-        process.cmdline_area = Some(Self::argv_area(stack_top.as_u64(), argv, &default_env));
+        process.cmdline_area = Some(Self::argv_area(stack_top.as_u64(), argv, envp));
         let initial_rsp = if let Some(ref page_table) = space.tables.table {
             Self::setup_argv_on_stack(
                 page_table,
                 stack_top.as_u64(),
                 argv,
-                &default_env,
+                envp,
                 ExecPlan::static_image(
                     loaded_elf.phdr_vaddr,
                     loaded_elf.phnum,
@@ -1387,6 +1391,7 @@ impl ProcessManager {
         name: String,
         image: impl Into<crate::exec_elf::ProcessImage<'a>>,
         argv: &[&[u8]],
+        envp: &[&[u8]],
         exe_path: Option<Vec<u8>>,
         room: crate::task::process_task::ReclaimRoom,
     ) -> Result<(ProcessId, Thread), &'static str> {
@@ -1433,7 +1438,7 @@ impl ProcessManager {
         self.try_reserve_ready().map_err(|_| "spawn allocation failed")?;
         let child_pid = self.allocate_ordinary_pid();
         let thread = self
-            .build_process_with_argv_at(child_pid, name, image.into(), argv, &cred, Some(parent_pid), Some(inherit), room)?
+            .build_process_with_argv_at(child_pid, name, image.into(), argv, envp, &cred, Some(parent_pid), Some(inherit), room)?
             .ok_or("spawned row has no main thread")?;
         crate::task::fallible::push_reserved(&mut self.ready_queue, child_pid);
         if let Some(parent) = self.processes.live_row_mut(&parent_pid) {
@@ -1675,7 +1680,7 @@ impl ProcessManager {
     ) -> Result<ProcessId, &'static str> {
         self.try_reserve_ready().map_err(|_| "process allocation failed")?;
         let pid = self.allocate_ordinary_pid();
-        self.build_process_with_argv_at(pid, name, image.into(), argv, cred, parent_pid, None, room)?;
+        self.build_process_with_argv_at(pid, name, image.into(), argv, &FIRST_ENVIRONMENT, cred, parent_pid, None, room)?;
         crate::task::fallible::push_reserved(&mut self.ready_queue, pid);
         Ok(pid)
     }
@@ -1687,6 +1692,7 @@ impl ProcessManager {
         name: String,
         image: crate::exec_elf::ProcessImage<'_>,
         argv: &[&[u8]],
+        envp: &[&[u8]],
         cred: &super::credentials::ProcessCredentials,
         parent_pid: Option<ProcessId>,
         inherit: Option<SpawnInherit>,
@@ -1797,16 +1803,9 @@ impl ProcessManager {
         // the process page table owns, returned with its other leaves.
         use crate::arch_impl::aarch64::constants::USER_STACK_REGION_START;
 
-        // The stack holds the argument list and the default environment, as
-        // exec's does (`exec::stack_size`).
-        let default_env: [&[u8]; 5] = [
-            b"PATH=/bin:/sbin:/usr/local/cbin\0",
-            b"HOME=/home\0",
-            b"TERM=breenix\0",
-            b"USER=root\0",
-            b"SHELL=/bin/bsh\0",
-        ];
-        let user_stack_size = crate::syscall::exec::stack_size(argv, &default_env)?;
+        // The stack holds the argument list and the environment, as exec's
+        // does (`exec::stack_size`).
+        let user_stack_size = crate::syscall::exec::stack_size(argv, envp)?;
 
         // Calculate userspace stack addresses
         let user_stack_top = USER_STACK_REGION_START;
@@ -1843,13 +1842,13 @@ impl ProcessManager {
 
         // Set up argc/argv/envp/auxv on the stack following Linux ABI
         // The stack is now mapped, so we can write to it via physical addresses
-        process.cmdline_area = Some(Self::argv_area(user_stack_top, argv, &default_env));
+        process.cmdline_area = Some(Self::argv_area(user_stack_top, argv, envp));
         let initial_sp = if let Some(ref page_table) = space.tables.table {
             Self::setup_argv_on_stack(
                 page_table,
                 user_stack_top,
                 argv,
-                &default_env,
+                envp,
                 ExecPlan::static_image(
                     loaded_elf.phdr_vaddr,
                     loaded_elf.phnum,
@@ -1918,6 +1917,7 @@ impl ProcessManager {
             name,
             image.into(),
             argv,
+            &FIRST_ENVIRONMENT,
             &super::credentials::ProcessCredentials::root(),
             None,
             None,
@@ -1960,6 +1960,7 @@ impl ProcessManager {
         name: String,
         image: impl Into<crate::exec_elf::ProcessImage<'a>>,
         argv: &[&[u8]],
+        envp: &[&[u8]],
         exe_path: Option<Vec<u8>>,
         room: crate::task::process_task::ReclaimRoom,
     ) -> Result<(ProcessId, Thread), &'static str> {
@@ -2006,7 +2007,7 @@ impl ProcessManager {
         self.try_reserve_ready().map_err(|_| "spawn allocation failed")?;
         let child_pid = self.allocate_ordinary_pid();
         let thread = self
-            .build_process_with_argv_at(child_pid, name, image.into(), argv, &cred, Some(parent_pid), Some(inherit), room)?
+            .build_process_with_argv_at(child_pid, name, image.into(), argv, envp, &cred, Some(parent_pid), Some(inherit), room)?
             .ok_or("spawned row has no main thread")?;
         crate::task::fallible::push_reserved(&mut self.ready_queue, child_pid);
         if let Some(parent) = self.processes.live_row_mut(&parent_pid) {
