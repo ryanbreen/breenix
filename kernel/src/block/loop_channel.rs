@@ -27,8 +27,8 @@ pub trait Backing: Send {
 
 #[derive(Clone, Copy)]
 enum Request {
-    Read { offset: u64, data: *mut u8, len: usize },
     /// `patient`: made again while it finds no memory (`patiently`).
+    Read { offset: u64, data: *mut u8, len: usize, patient: bool },
     Write { offset: u64, data: *const u8, len: usize, patient: bool },
     Sync,
     Size,
@@ -89,12 +89,12 @@ impl Channel {
         }
     }
 
-    pub fn read(&self, offset: u64, buf: &mut [u8]) -> Result<(), BlockError> {
-        self.call(Request::Read { offset, data: buf.as_mut_ptr(), len: buf.len() }).map(|_| ())
+    /// Without `patient`, a read or write that finds no memory is answered with
+    /// that at once, for a caller that makes it again itself.
+    pub fn read(&self, offset: u64, buf: &mut [u8], patient: bool) -> Result<(), BlockError> {
+        self.call(Request::Read { offset, data: buf.as_mut_ptr(), len: buf.len(), patient }).map(|_| ())
     }
 
-    /// Without `patient`, a write that finds no memory is answered with that at
-    /// once, for a caller that makes it again itself.
     pub fn write(&self, offset: u64, data: &[u8], patient: bool) -> Result<(), BlockError> {
         self.call(Request::Write { offset, data: data.as_ptr(), len: data.len(), patient }).map(|_| ())
     }
@@ -177,10 +177,11 @@ impl Channel {
                 return;
             }
             let reply = match request {
-                Request::Read { offset, data, len } => {
+                Request::Read { offset, data, len, patient } => {
                     // SAFETY: the caller lent `len` bytes for writing and waits for the reply.
                     let buf = unsafe { core::slice::from_raw_parts_mut(data, len) };
-                    patiently(|| file.read(offset, buf)).map(|()| 0)
+                    let mut read = || file.read(offset, buf);
+                    if patient { patiently(read) } else { read() }.map(|()| 0)
                 }
                 Request::Write { offset, data, len, patient } => {
                     // SAFETY: the caller lent `len` bytes and waits for the reply.

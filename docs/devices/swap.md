@@ -33,15 +33,17 @@ handle the mappings.
 **Out.** Under the mapping lock held alone, a batch of at most 32 pages is
 unmapped, recorded, and flushed from the TLBs. The locks are then dropped and
 the pages written. A slot names its page's frame until the write has reached the
-device, so a page wanted back early comes from memory. After a failed write the
-page stays in its frame and the area takes no more pages, whatever a later
-`swapoff` that fails does. A device that had no memory for the write, as a loop
-device on a file can, is asked again 200 ms later.
+device, and lends that frame, copy-on-write, to a page wanted back early. After a
+failed write the page stays in its frame and the area takes no more pages,
+whatever a later `swapoff` that fails does. A device that had no memory for the
+write, as a loop device on a file can, is asked again 200 ms later, and until then
+new pages go to the other areas.
 
 **In.** A fault on a swapped page takes a reference to the slot, drops the
 locks, reads the page into a new frame, and maps it if the entry is still the
 same. A read error is SIGBUS, and maps no page, unless another fault has brought
-the page back. The fault counts as a major fault. A kernel copy that may not
+the page back. A read that the device had no memory for waits for `swapd` and is
+made again, as often as a fault waits for a frame. The fault counts as a major fault. A kernel copy that may not
 sleep gets EFAULT, as it does for an absent page of a file; `futex(2)` brings the
 page back and tries again, with the deadline it had. So does `clone(2)` with
 `CLONE_CHILD_SETTID` when the page for the ID is in swap.
@@ -63,7 +65,8 @@ processes have is read once, into one frame that they share copy-on-write, so
 `swapoff` needs no more frames than the area has pages. While it runs, a fork
 first brings back the caller's pages in that area, so processes that fork cannot
 keep it on. If memory runs out, a read fails, a signal arrives, or ten seconds
-pass without progress, it fails and the area is on as before.
+pass without progress, it fails and the area is on as before, without the frames
+it had read pages into.
 
 **Cost with no swap on.** One test in the fault path, and one in fork.
 
@@ -81,7 +84,7 @@ pass without progress, it fails and the area is on as before.
   An open made before the permissions were taken away still reads it, so make the
   file with mode 0600.
 - No other loop device has any of an area's bytes: `swapon` is refused while one
-  does, and an attachment, a move, or a growth that would give it some is refused
+  does, or while one that did is still closing the file, and an attachment, a move, or a growth that would give it some is refused
   while the area is on. A file on BreenFS takes no other writes while a device that
   can be written has it. Root can still write to one on another filesystem.
 

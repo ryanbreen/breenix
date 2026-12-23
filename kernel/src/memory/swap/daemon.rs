@@ -67,14 +67,18 @@ pub(crate) fn ask(frames: usize, zones: usize) -> Option<(&'static Progress, u64
 
 fn swapd() {
     let mut hand = Hand { pid: 0, address: 0, last: 0, round: 1 };
-    let mut batch = Batch::new();
+    static PAUSE: WaitQueueHead = WaitQueueHead::new();
+    // Pages that a device had no memory for are in `late`, and in `batch` too
+    // once a second device is short.
+    let (mut batch, mut late) = (Batch::new(), Batch::new());
     loop {
         let asked = || WANTED.load(Ordering::SeqCst) != 0;
-        let retry = batch.waiting().then(|| super::now() + RETRY_NS);
+        let retry = late.waiting().then(|| super::now() + RETRY_NS);
         let _ = park::wait(&WAKE, asked, retry, WaitMode::Uninterruptible);
         let want = WANTED.swap(0, Ordering::SeqCst);
+        let mut freed = late.write() + batch.write();
+        set_short(&mut batch, &mut late);
         if want == 0 {
-            batch.write();
             continue;
         }
         // An earlier pass can have taken this request's zones with its own.
@@ -82,11 +86,28 @@ fn swapd() {
             0 => ANY_ZONE,
             zones => zones,
         };
-        hand.pass(want.max(BATCH), &mut batch);
+        freed = hand.pass(want.max(BATCH), freed, &mut batch, &mut late);
+        if freed == 0 && late.waiting() {
+            // Whoever waits for this pass gives up after a few. Each is to last
+            // until the device can have found memory.
+            let end = super::now() + RETRY_NS;
+            while super::now() < end {
+                let _ = park::wait(&PAUSE, || false, Some(end), WaitMode::Uninterruptible);
+            }
+        }
         if let Some(passes) = PASSES.get() {
             passes.advance();
         }
     }
+}
+
+/// Keep new pages from the areas that pages are waiting for, and make room for
+/// them in `batch` if `late` is empty.
+fn set_short(batch: &mut Batch, late: &mut Batch) {
+    if batch.waiting() && !late.waiting() {
+        batch.set_aside(late);
+    }
+    AREAS.lock().set_short(batch.short() | late.short());
 }
 
 /// Where the last pass stopped. The next goes on from there, so each page of
@@ -103,9 +124,9 @@ struct Hand {
 impl Hand {
     /// Write pages out until `want` frames are free, there is no slot, it has
     /// looked at `MOST_LOOKS`, or it has been round the processes twice: the
-    /// first look may only clear the record of a page's use.
-    fn pass(&mut self, want: usize, batch: &mut Batch) {
-        let mut freed = batch.write();
+    /// first look may only clear the record of a page's use. Returns the frames
+    /// that are free, of which there were `freed`.
+    fn pass(&mut self, want: usize, mut freed: usize, batch: &mut Batch, late: &mut Batch) -> usize {
         let mut turns = 0;
         batch.looked = 0;
         while turns < 3 && !batch.waiting() && batch.looked < MOST_LOOKS {
@@ -134,11 +155,15 @@ impl Hand {
                 drop(tables);
                 drop(mapping);
                 freed += batch.write();
+                if batch.waiting() {
+                    set_short(batch, late);
+                }
                 if freed >= want || batch.refused || batch.waiting() || batch.looked >= MOST_LOOKS {
-                    return;
+                    return freed;
                 }
             }
             (self.pid, self.address) = (pid + 1, 0);
         }
+        freed
     }
 }

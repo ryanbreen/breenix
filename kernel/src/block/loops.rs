@@ -200,6 +200,12 @@ impl View {
         Self { number, at }
     }
 
+    /// Whether the worker waits for memory. Swap makes a request again itself:
+    /// `swapd` needs its turn, as others wait for the memory it frees.
+    fn patient(&self) -> bool {
+        !claims::swap_on(extent(self.number))
+    }
+
     fn geometry(&self) -> Option<&Geometry> {
         self.at.as_ref().map(|(_, geometry)| geometry)
     }
@@ -293,7 +299,7 @@ impl BlockDevice for View {
     fn read_blocks(&self, start: u64, count: usize, buf: &mut [u8]) -> Result<(), BlockError> {
         let (target, offset, bytes) = self.locate(start, count, buf.len())?;
         let request = Request::begin(target.stats, Kind::Read);
-        target.channel.read(offset, &mut buf[..bytes])?;
+        target.channel.read(offset, &mut buf[..bytes], self.patient())?;
         request.completed(bytes);
         Ok(())
     }
@@ -306,10 +312,7 @@ impl BlockDevice for View {
             return Err(BlockError::IoError);
         }
         let request = Request::begin(target.stats, Kind::Write);
-        // `swapd` keeps a page there was no memory for and makes the write again
-        // itself, as others wait for it. No one else writes to a swap area.
-        let patient = !claims::swap_on(extent(self.number));
-        target.channel.write(offset, &buf[..bytes], patient)?;
+        target.channel.write(offset, &buf[..bytes], self.patient())?;
         request.completed(bytes);
         Ok(())
     }
@@ -528,11 +531,18 @@ fn mounted(number: u8) -> bool {
 fn shared(attachment: &Attachment, geometry: &Geometry, matters: impl Fn(u8, &Geometry) -> bool) -> bool {
     let file = |id: &FileId| (id.mount, id.inode);
     (0..=u8::MAX).filter(|number| *number != attachment.number).any(|number| {
-        let Some((other, at)) = view(number).at else { return false };
-        file(&other.file) == file(&attachment.file)
-            && at.bytes().start < geometry.bytes().end
-            && geometry.bytes().start < at.bytes().end
-            && matters(number, &at)
+        // One that is closing its file can have a write on its way to it.
+        let others = {
+            let state = slot(number).lock();
+            [state.attached.clone(), state.closing.clone()]
+        };
+        others.iter().flatten().any(|other| {
+            let at = *other.geometry.lock();
+            file(&other.file) == file(&attachment.file)
+                && at.bytes().start < geometry.bytes().end
+                && geometry.bytes().start < at.bytes().end
+                && matters(number, &at)
+        })
     })
 }
 

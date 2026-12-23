@@ -224,8 +224,8 @@ pub fn setup_cow_pages_with_vmas(
             return Ok(Some(cow_flags));
         }
 
-        // Read-only page (e.g., code) - share directly without CoW flag
-        // These pages can never be written, so no fault handling needed
+        // Read-only page (e.g., code) - share directly without CoW flag.
+        // mprotect(2) copies one before it may be written (`unshare_page`).
         child_page_table
             .map_page(page, frame, flags)
             .map_err(|_| "Failed to share read-only page")?;

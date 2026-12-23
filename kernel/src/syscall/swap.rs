@@ -1,10 +1,10 @@
 //! swapon(2) and swapoff(2) (docs/devices/swap.md).
 
-use super::errno::{EBUSY, EINVAL, EIO, ENOENT, ENOMEM, ENXIO, EROFS};
+use super::errno::{EBUSY, EINVAL, EIO, ENOENT, ENOMEM, EROFS};
 use super::userptr::copy_path_bytes_from_user;
 use super::SyscallResult;
 use crate::block::claims::Claim;
-use crate::block::{loops, BlockDevice};
+use crate::block::{loops, BlockDevice, BlockError};
 use crate::fs::devfs::{self, disks};
 use crate::fs::namei::{self, Target};
 use crate::memory::swap::header::{self, PAGE};
@@ -75,14 +75,16 @@ fn last_page(device: &dyn BlockDevice) -> Result<u32, u64> {
     let mut page = Box::<[u8; PAGE]>::try_new_zeroed().map_err(|_| ENOMEM as u64)?;
     // SAFETY: zeros are a valid array of bytes, and the box is this call's.
     let page = unsafe { page.assume_init_mut() };
-    areas::read_page(device, 0, page).map_err(|_| EIO as u64)?;
+    areas::read_page(device, 0, page).map_err(|error| match error {
+        BlockError::OutOfMemory => ENOMEM as u64,
+        _ => EIO as u64,
+    })?;
     header::last_page(page, bytes).ok_or(EINVAL as u64)
 }
 
 pub fn sys_swapoff(path: u64) -> SyscallResult {
     result((|| {
         require(Operation::Swap)?;
-        let device = disks::device(node(path)?).ok_or(ENXIO as u64)?;
-        areas::turn_off(device.extent())
+        areas::turn_off(node(path)?.name())
     })())
 }

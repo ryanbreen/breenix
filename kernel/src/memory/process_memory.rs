@@ -1988,6 +1988,18 @@ impl ProcessPageTable {
     /// that holds this address space's mapping lock, as for
     /// `leaf_under_mapping_lock`.
     pub(crate) fn next_mapped_page_under_mapping_lock(&self, start: u64, end: u64) -> Option<Page<Size4KiB>> {
+        self.next_mapped_page_in_steps(start, end, &mut usize::MAX).ok()
+    }
+
+    /// `next_mapped_page_under_mapping_lock`, looking at no more than `steps`
+    /// descriptors, which it counts down. Without a page, the address to go on
+    /// from.
+    pub(crate) fn next_mapped_page_in_steps(
+        &self,
+        start: u64,
+        end: u64,
+        steps: &mut usize,
+    ) -> Result<Page<Size4KiB>, u64> {
         fn skip(address: u64, shift: u32) -> u64 {
             ((address >> shift) + 1)
                 .checked_shl(shift)
@@ -1995,7 +2007,8 @@ impl ProcessPageTable {
         }
         let phys_offset = crate::memory::physical_memory_offset();
         let mut address = start & !0xfff;
-        while address < end {
+        while address < end && *steps != 0 {
+            *steps -= 1;
             // SAFETY: every table reached is a present table descriptor of this
             // address space, read through the physical-memory offset mapping.
             unsafe {
@@ -2027,12 +2040,12 @@ impl ProcessPageTable {
                 }
                 let l1 = &table(l2.addr())[((address >> 12) & 0x1ff) as usize];
                 if !l1.is_unused() && !absent(l1.flags()) {
-                    return Some(Page::containing_address(VirtAddr::new(address)));
+                    return Ok(Page::containing_address(VirtAddr::new(address)));
                 }
             }
             address += 4096;
         }
-        None
+        Err(address)
     }
 
     fn release_leaf_record(record: LeafRecord, frame: PhysFrame) {

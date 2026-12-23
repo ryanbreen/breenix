@@ -28,6 +28,8 @@ use x86_64::{
 /// Both bound how long the address space's locks are held.
 pub(super) const BATCH: usize = 32;
 const LOOKS: usize = 512;
+/// The descriptors one batch looks at, most of which can be empty.
+const STEPS: usize = 32 * LOOKS;
 
 /// A frame's bytes in the direct map.
 fn bytes(number: u64) -> *mut [u8; PAGE as usize] {
@@ -107,13 +109,17 @@ impl Batch {
         let Tables { table: Some(table), memory_locks, .. } = tables else { return range.end };
         let mut leaves = LeafBatch::new();
         let mut at = range.start;
+        let mut steps = STEPS;
         for _ in 0..LOOKS {
             if self.held == BATCH {
                 break;
             }
-            let Some(page) = table.next_mapped_page_under_mapping_lock(at, range.end) else {
-                at = range.end;
-                break;
+            let page = match table.next_mapped_page_in_steps(at, range.end, &mut steps) {
+                Ok(page) => page,
+                Err(on) => {
+                    at = on.min(range.end);
+                    break;
+                }
             };
             let address = page.start_address().as_u64();
             // A range whose pages must stay is passed in one step.
@@ -151,20 +157,38 @@ impl Batch {
                 continue;
             };
             leaves.push(leaf);
-            self.pages[self.held] = Some(Out { entry, frame: number(frame), address });
-            self.held += 1;
+            self.keep(Out { entry, frame: number(frame), address });
         }
         leaves.flush_keeping_frames();
         at
     }
 
+    /// The areas, a bit for each, that pages are `waiting` for.
+    pub fn short(&self) -> u32 {
+        self.pages.iter().flatten().fold(0, |areas, out| areas | 1 << out.entry.area())
+    }
+
+    /// Leave the pages that are `waiting` to `late`, which is empty, to go on
+    /// with other areas.
+    pub fn set_aside(&mut self, late: &mut Self) {
+        debug_assert!(!late.waiting());
+        core::mem::swap(&mut self.pages, &mut late.pages);
+        core::mem::swap(&mut self.held, &mut late.held);
+    }
+
     /// Write the batch, with no lock held, and free the frames. Returns how
     /// many were freed. A device that has no memory for a page leaves it and
-    /// those after it `waiting`.
+    /// the area's others `waiting`.
     pub fn write(&mut self) -> usize {
         let mut freed = 0;
-        let mut done = 0;
-        while let Some(Out { entry, frame, .. }) = self.pages.get(done).copied().flatten() {
+        let mut short = 0u32;
+        for index in 0..core::mem::take(&mut self.held) {
+            let Some(out) = self.pages[index].take() else { continue };
+            let Out { entry, frame, .. } = out;
+            if short >> entry.area() & 1 != 0 {
+                self.keep(out);
+                continue;
+            }
             let device = {
                 let areas = AREAS.lock();
                 let area = areas.get(entry.area()).expect("a slot in use keeps its area on");
@@ -177,10 +201,10 @@ impl Batch {
                 write_page(device.as_ref().as_ref(), entry.page(), unsafe { &*bytes(frame) })
             });
             if wrote == Some(Err(BlockError::OutOfMemory)) {
-                break;
+                short |= 1 << entry.area();
+                self.keep(out);
+                continue;
             }
-            self.pages[done] = None;
-            done += 1;
             let mut areas = AREAS.lock();
             let written = (wrote == Some(Ok(()))).then(|| areas.written(entry));
             if matches!(wrote, Some(Err(_))) {
@@ -194,13 +218,17 @@ impl Batch {
             }
             PAGES_OUT.fetch_add(u64::from(written.is_some()), Ordering::Relaxed);
             for frame in [written, left].into_iter().flatten() {
+                // A process may have it back already.
+                freed += usize::from(!super::is_shared(frame));
                 super::free(frame);
-                freed += 1;
             }
         }
-        self.pages[..self.held].rotate_left(done);
-        self.held -= done;
         freed
+    }
+
+    fn keep(&mut self, out: Out) {
+        self.pages[self.held] = Some(out);
+        self.held += 1;
     }
 
     /// Give up the writes still `waiting`, and say where their pages were.
@@ -251,9 +279,12 @@ pub(crate) fn page_out_current(range: Range<u64>) -> Result<(), u64> {
         }
     }
     // `swapd` does not know of these. Left as they are, each would keep its
-    // frame and a slot too, as those do that find no frame to come back to.
-    let _ = batch.give_up().into_iter().flatten().try_for_each(|address| bring_back(address).map(drop));
-    Ok(())
+    // frame and a slot too. The slot lends the frame, so this takes no memory.
+    let mut result = Ok(());
+    for address in batch.give_up().into_iter().flatten() {
+        result = result.and(bring_back(address).map(drop).map_err(Failed::errno));
+    }
+    result
 }
 
 /// Why a page could not be brought back.
@@ -313,6 +344,22 @@ pub(crate) fn look(
     })
 }
 
+/// Wait for `swapd` to look for memory, as a fault without a frame does, and as
+/// often.
+fn wait_for_memory(waits: &mut u32) -> Result<(), Failed> {
+    if *waits == FAULT_MEMORY_WAITS {
+        return Err(Failed::NoMemory);
+    }
+    *waits += 1;
+    let (passes, seen) = super::ask(BATCH, ANY_ZONE).ok_or(Failed::NoMemory)?;
+    match passes.wait_past(seen) {
+        ProgressEnd::Advanced | ProgressEnd::Woken if crate::task::park::kill_pending() => Err(Failed::Killed),
+        ProgressEnd::Advanced | ProgressEnd::Woken => Ok(()),
+        ProgressEnd::Killed => Err(Failed::Killed),
+        ProgressEnd::NoMemory | ProgressEnd::NotSleepable => Err(Failed::NoMemory),
+    }
+}
+
 /// A swapped page to bring back, with a reference to its slot, so the slot
 /// holds this page for as long as the read takes.
 pub(crate) struct SwapIn {
@@ -367,18 +414,21 @@ impl SwapIn {
         super::hold(entry).then(|| Self { page, entry })
     }
 
-    /// The first page of `space` from `from` up that is in area `index`.
+    /// The first page of `space` from `from` up that is in area `index`. The
+    /// locks are given up now and then, as other areas' pages can be many.
     pub(super) fn next_of(space: &AddressSpace, from: &mut u64, index: usize) -> Result<Option<Self>, u64> {
-        let _mapping = space.read();
-        let tables = space.tables();
-        let Some(table) = tables.table.as_deref() else { return Ok(None) };
-        while let Some((page, entry)) = table.swapped.next(*from, u64::MAX) {
-            *from = page + PAGE;
-            if entry.area() == index {
-                return Self::hold(page, entry).map(Some).ok_or(ENOMEM as u64);
+        loop {
+            let _mapping = space.read();
+            let tables = space.tables();
+            let Some(table) = tables.table.as_deref() else { return Ok(None) };
+            for _ in 0..LOOKS {
+                let Some((page, entry)) = table.swapped.next(*from, u64::MAX) else { return Ok(None) };
+                *from = page + PAGE;
+                if entry.area() == index {
+                    return Self::hold(page, entry).map(Some).ok_or(ENOMEM as u64);
+                }
             }
         }
-        Ok(None)
     }
 
     /// Bring the page back into `space`, unless it has changed there meanwhile.
@@ -399,15 +449,28 @@ impl SwapIn {
         tables.table.as_deref().is_some_and(|table| table.swapped.get(self.page) == Some(self.entry))
     }
 
-    /// While swapoff(2) empties the area, the first process to have the page
-    /// back leaves it in the slot for the others. Each with a copy of its own
-    /// could need many times the memory that the area has.
+    /// A slot that still has the page in a frame lends that, so a page wanted
+    /// back before its write has ended needs no memory. While swapoff(2) empties
+    /// the area, the first process to have a page back leaves it in the slot for
+    /// the others. Each with a copy of its own could need many times the memory
+    /// that the area has.
     fn fetch(&self) -> Result<Page4K, Failed> {
         if let Some(lent) = self.lent() {
             return Ok(Page4K::Lent(lent));
         }
-        let frame = Self::frame()?;
-        self.read(&frame)?;
+        let mut waits = 0;
+        let frame = loop {
+            match anon_map::user_frame() {
+                Some(frame) => break NewFrame(frame),
+                None => wait_for_memory(&mut waits)?,
+            }
+        };
+        while let Err(error) = self.read(&frame) {
+            if error != Failed::NoMemory {
+                return Err(error);
+            }
+            wait_for_memory(&mut waits)?;
+        }
         let mut areas = AREAS.lock();
         // The page's reference and this one are two.
         if areas.draining() == Some(self.entry.area()) && areas.references(self.entry) > 2 {
@@ -423,37 +486,12 @@ impl SwapIn {
         Ok(Page4K::Own(frame))
     }
 
-    /// The frame the slot has, while the area is being emptied.
+    /// The frame the slot has. The bytes in it do not change while the slot has
+    /// it, as a process that writes to the page gets a copy.
     fn lent(&self) -> Option<Lent> {
         let mut areas = AREAS.lock();
-        if areas.draining() != Some(self.entry.area()) {
-            return None;
-        }
         let held = areas.frame(self.entry)?;
         Lent::new(PhysFrame::containing_address(PhysAddr::new(held * PAGE)))
-    }
-
-    /// A frame, after waiting for `swapd` as a fault without one does.
-    fn frame() -> Result<NewFrame, Failed> {
-        let mut waits = 0;
-        loop {
-            if let Some(frame) = anon_map::user_frame() {
-                return Ok(NewFrame(frame));
-            }
-            if waits == FAULT_MEMORY_WAITS {
-                return Err(Failed::NoMemory);
-            }
-            waits += 1;
-            let (passes, seen) = super::ask(BATCH, ANY_ZONE).ok_or(Failed::NoMemory)?;
-            match passes.wait_past(seen) {
-                ProgressEnd::Advanced | ProgressEnd::Woken if crate::task::park::kill_pending() => {
-                    return Err(Failed::Killed);
-                }
-                ProgressEnd::Advanced | ProgressEnd::Woken => {}
-                ProgressEnd::Killed => return Err(Failed::Killed),
-                ProgressEnd::NoMemory | ProgressEnd::NotSleepable => return Err(Failed::NoMemory),
-            }
-        }
     }
 
     /// Fill `frame` with the page: from the frame the slot still names, or from
@@ -470,7 +508,10 @@ impl SwapIn {
             }
             areas.get(self.entry.area()).expect("a slot in use keeps its area on").device.device.clone()
         };
-        read_page(device.as_ref().as_ref(), self.entry.page(), into).map_err(|_| Failed::Io)?;
+        read_page(device.as_ref().as_ref(), self.entry.page(), into).map_err(|error| match error {
+            BlockError::OutOfMemory => Failed::NoMemory,
+            _ => Failed::Io,
+        })?;
         PAGES_IN.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }

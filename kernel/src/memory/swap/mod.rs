@@ -22,10 +22,11 @@ use self::slots::Slots;
 use super::address_space::AddressSpace;
 #[cfg(target_arch = "aarch64")]
 use super::arch_stub::{PhysAddr, PhysFrame};
-use crate::block::claims::{Claim, Extent};
+use crate::block::claims::Claim;
 use crate::block::{BlockDevice, BlockError};
 use crate::fs::devfs::entries::NodeName;
 use crate::irq_safe_mutex::IrqSafeMutex;
+use crate::process::ProcessId;
 use crate::syscall::errno::{EBUSY, EINTR, EINVAL, ENOMEM, EPERM};
 use crate::task::park::{self, WaitEnd, WaitMode};
 use crate::task::waitqueue::WaitQueueHead;
@@ -41,8 +42,9 @@ const PAGE: u64 = header::PAGE as u64;
 /// The device an area is on. The claim keeps mounts, writers, and other areas
 /// off its sectors until the area is off.
 struct Backing {
+    /// The node keeps this name while the claim stands: neither a table that
+    /// has a claimed partition nor a loop device that is claimed changes.
     name: NodeName,
-    extent: Extent,
     device: Arc<Box<dyn BlockDevice>>,
     _claim: Claim,
 }
@@ -84,9 +86,18 @@ fn write_page(device: &dyn BlockDevice, page: u64, bytes: &[u8; header::PAGE]) -
     device.write_blocks(first, count, bytes)
 }
 
-/// Free a frame a slot gave up.
+fn frame_at(number: u64) -> PhysFrame {
+    PhysFrame::containing_address(PhysAddr::new(number * PAGE))
+}
+
+/// Whether a page table or another slot has the frame too.
+fn is_shared(number: u64) -> bool {
+    super::frame_metadata::frame_is_shared(frame_at(number))
+}
+
+/// Free a frame a slot gave up, unless it is shared.
 fn free(number: u64) {
-    super::process_memory::ProcessPageTable::release_owned_frame(PhysFrame::containing_address(PhysAddr::new(number * PAGE)));
+    super::process_memory::ProcessPageTable::release_owned_frame(frame_at(number));
 }
 
 /// Give up a reference to a slot: a page table's, for a page it no longer has.
@@ -214,7 +225,6 @@ pub(crate) fn turn_on(
     daemon::start()?;
     let backing = Backing {
         name,
-        extent: device.extent(),
         device: Arc::try_new(device).map_err(|_| ENOMEM as u64)?,
         _claim: claim,
     };
@@ -227,13 +237,13 @@ pub(crate) fn turn_on(
     })
 }
 
-/// swapoff(2): bring back each page that is on the device `extent` names, and
-/// stop using it. On an error the area is on as before.
-pub(crate) fn turn_off(extent: Extent) -> Result<(), u64> {
+/// swapoff(2): bring back each page that is on the device `name`, and stop
+/// using it. On an error the area is on as before.
+pub(crate) fn turn_off(name: NodeName) -> Result<(), u64> {
     let _changing = Changing::enter()?;
     let index = {
         let mut areas = AREAS.lock();
-        let found = areas.iter().find(|(_, area)| area.device.extent == extent).map(|(index, _)| index);
+        let found = areas.iter().find(|(_, area)| area.device.name == name).map(|(index, _)| index);
         let index = found.ok_or(EINVAL as u64)?;
         areas.set_draining(index, true);
         index
@@ -241,6 +251,16 @@ pub(crate) fn turn_off(extent: Extent) -> Result<(), u64> {
     let emptied = empty(index);
     if emptied.is_err() {
         AREAS.lock().set_draining(index, false);
+        // The pages that came back to a frame for several processes are on the
+        // device too, and memory may be what was missing.
+        let mut from = 0;
+        loop {
+            let (frame, more) = AREAS.lock().unfill(index, &mut from);
+            frame.map(free);
+            if !more {
+                break;
+            }
+        }
     }
     emptied
 }
@@ -308,10 +328,7 @@ fn now() -> u64 {
 
 /// The highest process ID there is.
 fn last_process() -> u64 {
-    let last = crate::process::with_process_manager(|manager| {
-        manager.iter_processes().map(|(id, _)| id.as_u64()).max()
-    });
-    last.flatten().unwrap_or(0)
+    crate::process::with_process_manager(|manager| manager.last_pid()).flatten().map_or(0, ProcessId::as_u64)
 }
 
 /// The process with the lowest ID from `pid` to `last` that has an address
@@ -319,10 +336,9 @@ fn last_process() -> u64 {
 fn next_space(pid: u64, last: u64) -> Option<(u64, Arc<AddressSpace>)> {
     crate::process::with_process_manager(|manager| {
         manager
-            .iter_processes()
-            .filter(|(id, process)| (pid..=last).contains(&id.as_u64()) && process.address_space.is_some())
-            .min_by_key(|(id, _)| id.as_u64())
-            .and_then(|(id, process)| Some((id.as_u64(), process.address_space.clone()?)))
+            .processes_from(ProcessId::new(pid))
+            .take_while(|(id, _)| id.as_u64() <= last)
+            .find_map(|(id, process)| Some((id.as_u64(), process.address_space.clone()?)))
     })
     .flatten()
 }

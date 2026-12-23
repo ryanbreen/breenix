@@ -14,10 +14,14 @@
 
 use alloc::vec::Vec;
 
-/// A word is `frame << REFS_BITS | references`, or, with no references,
-/// `next free slot << REFS_BITS`.
+/// A word is `frame << REFS_BITS | REFILLED or 0 | references`, or, with no
+/// references, `next free slot << REFS_BITS`.
 const REFS_BITS: u32 = 24;
-const REFS: u64 = (1 << REFS_BITS) - 1;
+/// The device has the page as well as the frame.
+const REFILLED: u64 = 1 << (REFS_BITS - 1);
+const REFS: u64 = REFILLED - 1;
+/// The slots `unfill` looks at in one call.
+const LOOKS: usize = 512;
 /// Frame numbers fit the rest: 40 bits, or 52 bits of physical address, the
 /// most x86-64 and ARM64 have with 4 KiB pages.
 const FRAMES: u64 = 1 << (64 - REFS_BITS);
@@ -75,11 +79,9 @@ impl Slots {
     pub fn hold(&mut self, slot: u32) -> bool {
         let word = &mut self.words[slot as usize];
         assert!(*word & REFS != 0, "a free swap slot was referred to");
-        if *word & REFS == REFS {
-            return false;
-        }
-        *word += 1;
-        true
+        let room = *word & REFS != REFS;
+        *word += u64::from(room);
+        room
     }
 
     /// The frame the slot's page is still in.
@@ -98,11 +100,29 @@ impl Slots {
     }
 
     /// The page is in `frame` again, which is the slot's until its last
-    /// reference goes.
+    /// reference goes, or `unfill` takes it back.
     pub fn refill(&mut self, slot: u32, frame: u64) {
         assert!(self.frame(slot).is_none() && frame != 0 && frame < FRAMES);
-        self.words[slot as usize] |= frame << REFS_BITS;
+        self.words[slot as usize] |= frame << REFS_BITS | REFILLED;
         self.framed += 1;
+    }
+
+    /// Take back the next frame that `refill` gave a slot from `from` on, which
+    /// moves past the slots looked at. False once there is no more to look at.
+    #[must_use = "the frame is the caller's to free"]
+    pub fn unfill(&mut self, from: &mut usize) -> (Option<u64>, bool) {
+        let end = self.words.len().min(*from + LOOKS);
+        while *from < end {
+            let word = &mut self.words[*from];
+            *from += 1;
+            if *word & REFILLED != 0 {
+                let frame = *word >> REFS_BITS;
+                *word &= REFS;
+                self.framed -= 1;
+                return (Some(frame), true);
+            }
+        }
+        (None, end < self.words.len())
     }
 
     pub fn references(&self, slot: u32) -> u64 {

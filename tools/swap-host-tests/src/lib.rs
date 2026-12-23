@@ -116,7 +116,7 @@ fn references_and_frames_stop_at_what_a_word_holds() {
     while slots.hold(slot) {
         held += 1;
     }
-    assert_eq!(held, (1 << 24) - 1);
+    assert_eq!(held, (1 << 23) - 1);
     assert_eq!(slots.frame(slot), Some((1 << 40) - 1));
     for _ in 1..held {
         assert_eq!(slots.release(slot), None);
@@ -228,6 +228,43 @@ fn a_page_several_processes_have_goes_through_one_frame() {
     assert_eq!(areas.release(entry), None);
     assert_eq!(areas.release(entry), Some(9));
     assert_eq!(areas.totals(), [4, 0, 0]);
+}
+
+/// A swapoff(2) that fails takes those frames back, and no others: a page whose
+/// write failed is in its frame alone.
+#[test]
+fn a_swapoff_that_fails_takes_back_the_frames_it_gave() {
+    let mut areas = Areas::new();
+    let index = add(&mut areas, "disk", 1000, None);
+    let entries = entries(&mut areas, 1000);
+    for at in [2, 700, 999] {
+        areas.written(entries[at]);
+        areas.refill(entries[at], 5000 + at as u64);
+    }
+    let (mut frames, mut from) = (Vec::new(), 0);
+    loop {
+        let (frame, more) = areas.unfill(index, &mut from);
+        frames.extend(frame);
+        if !more {
+            break;
+        }
+    }
+    assert_eq!(frames, [5002, 5700, 5999]);
+    assert_eq!(areas.totals(), [1000, 1000, 997]);
+    assert_eq!((areas.frame(entries[2]), areas.references(entries[2])), (None, 2));
+    assert_eq!(areas.frame(entries[3]), Some(4));
+}
+
+#[test]
+fn an_area_short_of_memory_gets_no_page_and_the_next_one_does() {
+    let mut areas = Areas::new();
+    let first = add(&mut areas, "first", 4, Some(9));
+    let next = add(&mut areas, "next", 4, None);
+    areas.set_short(1 << first);
+    assert_eq!(areas.take(1).unwrap().area(), next);
+    assert_eq!(areas.room(), 7, "it can have pages again later");
+    areas.set_short(0);
+    assert_eq!(areas.take(2).unwrap().area(), first);
 }
 
 const MIB: u64 = 1 << 20;

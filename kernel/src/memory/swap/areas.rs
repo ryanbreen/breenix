@@ -56,11 +56,15 @@ pub struct Usage {
 pub struct Areas<D> {
     list: [Option<Area<D>>; MOST_AREAS],
     turn: u64,
+    /// The areas, a bit for each, whose device had no memory for a page that
+    /// `swapd` has still to write. They get no other page until it has.
+    short: u32,
 }
+const _: () = assert!(MOST_AREAS <= u32::BITS as usize);
 
 impl<D> Areas<D> {
     pub const fn new() -> Self {
-        Self { list: [const { None }; MOST_AREAS], turn: 0 }
+        Self { list: [const { None }; MOST_AREAS], turn: 0, short: 0 }
     }
 
     /// Turn an area on. Without a `priority` it gets one lower than each area
@@ -94,6 +98,7 @@ impl<D> Areas<D> {
     /// that has one. Areas of the same priority take turns (swapon(2)).
     pub fn take(&mut self, frame: u64) -> Option<Entry> {
         let area = (0..MOST_AREAS)
+            .filter(|&index| self.short >> index & 1 == 0)
             .filter(|&index| {
                 self.list[index].as_ref().is_some_and(|area| !area.closed() && area.slots.used() < area.slots.total())
             })
@@ -123,6 +128,15 @@ impl<D> Areas<D> {
 
     pub fn refill(&mut self, entry: Entry, frame: u64) {
         self.slots(entry).refill(entry.slot, frame);
+    }
+
+    /// `Slots::unfill` of area `index`.
+    pub fn unfill(&mut self, index: usize, from: &mut usize) -> (Option<u64>, bool) {
+        self.list[index].as_mut().map_or((None, false), |area| area.slots.unfill(from))
+    }
+
+    pub fn set_short(&mut self, short: u32) {
+        self.short = short;
     }
 
     pub fn references(&mut self, entry: Entry) -> u64 {

@@ -2681,6 +2681,19 @@ impl ProcessManager {
             .map(|(pid, p)| (*pid, p))
     }
 
+    /// The processes from `pid` on, in the order of their IDs. Tombstone-blind.
+    pub fn processes_from(&self, pid: ProcessId) -> impl Iterator<Item = (ProcessId, &Process)> {
+        self.processes
+            .range(pid..)
+            .filter(|(_, row)| !row.is_tombstone())
+            .map(|(pid, p)| (*pid, p))
+    }
+
+    /// The highest process ID in the table.
+    pub fn last_pid(&self) -> Option<ProcessId> {
+        self.processes.last_key_value().map(|(pid, _)| *pid)
+    }
+
     /// Iterate mutably over all processes. Tombstone-blind.
     pub fn iter_processes_mut(&mut self) -> impl Iterator<Item = (ProcessId, &mut Process)> {
         self.processes

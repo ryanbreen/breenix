@@ -463,10 +463,30 @@ fn k41_a_device_does_not_grow_into_a_swap_area() {
     let _: [(); 2] = [53, 54].map(|number| loops::detach(number).unwrap());
 }
 
-/// `swapd` keeps a page that the file had no memory for and tries again itself.
-/// Others wait for its writes, so they do not wait here.
+/// A write to a device that was detached can still be on its way to the file.
 #[test]
-fn k41_a_swap_write_without_memory_is_answered_at_once() {
+fn k41_a_device_that_closes_the_file_still_has_its_bytes() {
+    let file = FileId { mount: 0x6b, device: 1, inode: 9 };
+    let shared = image(512);
+    let nodes = [57, 58].map(opened);
+    for number in [57, 58] {
+        loops::attach(number, File(shared.clone()), file, Settings::NEW).unwrap();
+    }
+    nodes[1].write_block(0, &[1; 512]).unwrap();
+    shared.frozen.store(true, Ordering::SeqCst);
+    let detached = std::thread::spawn(|| loops::detach(58));
+    wait_for("the detach did not sync the file", || shared.syncs.load(Ordering::SeqCst) == 1);
+    let closing = loops::sole_swap(57);
+    shared.frozen.store(false, Ordering::SeqCst);
+    detached.join().unwrap().unwrap();
+    assert_eq!((closing, loops::sole_swap(57)), (Err(EBUSY), Ok(())));
+    loops::detach(57).unwrap();
+}
+
+/// Swap makes a request that the file had no memory for again itself. Others
+/// wait for the device's next request, so this one does not wait here.
+#[test]
+fn k41_swap_without_memory_is_answered_at_once() {
     let (_node, shared) = (opened(56), image(8 * 512));
     loops::attach(56, File(shared.clone()), FileId { mount: 0x6a, ..FILE }, Settings::NEW).unwrap();
     let swap = Claim::swap(loops::extent(56)).unwrap();
@@ -475,9 +495,9 @@ fn k41_a_swap_write_without_memory_is_answered_at_once() {
     assert_eq!(device.write_blocks(0, 1, &[7; 512]), Err(BlockError::OutOfMemory));
     assert_eq!(device.write_blocks(0, 1, &[7; 512]), Ok(()));
     assert_eq!(device.flush(), Ok(()), "a write made again is not a lost one");
-    // A page being read back has no other way.
     shared.no_memory.store(1, Ordering::SeqCst);
     let mut bytes = [0; 512];
+    assert_eq!(device.read_blocks(0, 1, &mut bytes), Err(BlockError::OutOfMemory));
     assert_eq!(device.read_blocks(0, 1, &mut bytes), Ok(()));
     assert_eq!(bytes, [7; 512]);
     drop((device, swap));
