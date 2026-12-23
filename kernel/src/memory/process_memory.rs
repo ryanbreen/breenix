@@ -1988,7 +1988,8 @@ impl ProcessPageTable {
     /// that holds this address space's mapping lock, as for
     /// `leaf_under_mapping_lock`.
     pub(crate) fn next_mapped_page_under_mapping_lock(&self, start: u64, end: u64) -> Option<Page<Size4KiB>> {
-        self.next_mapped_page_in_steps(start, end, &mut usize::MAX).ok()
+        let mut no_limit = usize::MAX;
+        self.next_mapped_page_in_steps(start, end, &mut no_limit).ok()
     }
 
     /// `next_mapped_page_under_mapping_lock`, looking at no more than `steps`
