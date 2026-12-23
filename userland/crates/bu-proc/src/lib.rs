@@ -9,6 +9,7 @@ use std::{
     ffi::OsString,
     fs,
     io::{self, Result},
+    net::SocketAddrV4,
     path::{Path, PathBuf},
     str::FromStr,
 };
@@ -21,6 +22,23 @@ pub struct Proc {
     /// The running macOS system, read natively.
     #[cfg(target_os = "macos")]
     native: bool,
+}
+/// An open descriptor's link text, the status of the file it refers to, and its
+/// fdinfo record, where each can be read.
+pub struct Open {
+    pub path: PathBuf,
+    pub metadata: Option<fs::Metadata>,
+    pub info: Option<Vec<u8>>,
+    /// macOS gives a socket's addresses with its descriptor. Elsewhere they are
+    /// in the tables under `net`, by inode.
+    pub internet: Option<Internet>,
+}
+/// An IPv4 socket. `state` is numbered as in proc_net_tcp's `st` field.
+pub struct Internet {
+    pub tcp: bool,
+    pub local: SocketAddrV4,
+    pub peer: Option<SocketAddrV4>,
+    pub state: u8,
 }
 pub type Fields = BTreeMap<Vec<u8>, Vec<u8>>;
 pub type Counters = BTreeMap<Vec<u8>, u64>;
@@ -319,6 +337,10 @@ impl Proc {
         mappings(&self.read(format!("{pid}/smaps"))?, Some(columns))
     }
     pub fn fd(&self, pid: u32) -> Result<BTreeMap<u32, PathBuf>> {
+        #[cfg(target_os = "macos")]
+        if self.native {
+            return native::links(pid);
+        }
         let mut links = BTreeMap::new();
         for n in ids(self.entries(format!("{pid}/fd"))?) {
             match self.read_link(format!("{pid}/fd/{n}")) {
@@ -330,6 +352,29 @@ impl Proc {
             }
         }
         Ok(links)
+    }
+    /// The descriptors of `fd`, with the files they refer to. macOS answers a
+    /// lookup of one descriptor from a list of them all, so there one pass reads
+    /// every record.
+    pub fn open_files(&self, pid: u32) -> Result<BTreeMap<u32, Open>> {
+        #[cfg(target_os = "macos")]
+        if self.native {
+            return native::open_files(pid);
+        }
+        let open = |(n, path)| {
+            let metadata = self.metadata(format!("{pid}/fd/{n}")).ok();
+            let info = self.read(format!("{pid}/fdinfo/{n}")).ok();
+            (
+                n,
+                Open {
+                    path,
+                    metadata,
+                    info,
+                    internet: None,
+                },
+            )
+        };
+        Ok(self.fd(pid)?.into_iter().map(open).collect())
     }
     pub fn user_id(&self, name: &[u8]) -> Result<Option<u32>> {
         if name.iter().all(u8::is_ascii_digit) {
