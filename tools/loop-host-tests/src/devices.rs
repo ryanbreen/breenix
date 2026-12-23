@@ -321,13 +321,14 @@ fn k40_a_kill_waits_for_a_request_to_end() {
     assert!(!taken, "a kill took the thread that has the device's turn");
     assert!(claim_for_kill(&word), "the request ended and the kill still waits");
 
-    // A thread that a kill took first does not begin a request.
+    // A thread that a kill took first does not begin a request, and its error
+    // is not the device's: BreenFS fails a mount for one of those.
     let view = loops::view(46);
     let refused = std::thread::spawn(move || {
         assert!(claim_for_kill(&custody_word()));
         view.read_block(0, &mut [0; 512])
     });
-    assert_eq!(refused.join().unwrap(), Err(BlockError::IoError));
+    assert_eq!(refused.join().unwrap(), Err(BlockError::KillClaimed));
     assert_eq!(node.read_block(0, &mut [0; 512]), Ok(()));
     loops::detach(46).unwrap();
 }

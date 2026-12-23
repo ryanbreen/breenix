@@ -4198,9 +4198,7 @@ impl<W: Wait> MountState<W> {
                 _ => None,
             };
             if let Some(failure) = self.metadata_error {
-                if matches!(failure.cause, super::btree::ReadCause::Driver(driver) if driver.context_refused())
-                    && !self.read_refusal_reported
-                {
+                if failure.cause.context_refused() && !self.read_refusal_reported {
                     self.read_refusal_reported = true;
                     log::error!("[breenfs] metadata read refused errno={} metadata_cause={} metadata_node={}",
                         EAGAIN, failure.cause, failure.addr);
@@ -13829,7 +13827,7 @@ fn read_cause_errno(cause: super::btree::ReadCause) -> Errno {
         ReadCause::Ahci(AhciReadError::AdmissionTimeout) => ETIMEDOUT,
         // The read gate could not allocate the read's waiter (#3384 review).
         ReadCause::Driver(failure) if failure.memory_refused() => ENOMEM,
-        ReadCause::Driver(failure) if failure.context_refused() => EAGAIN,
+        cause if cause.context_refused() => EAGAIN,
         // A no-wait pass's deferral; its operation reads and passes again.
         ReadCause::Deferred => EAGAIN,
         _ => EIO,

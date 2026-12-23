@@ -119,7 +119,7 @@ impl Channel {
         // A syscall has this protection already, and a page fault does not. So
         // a caller that a kill took first is in a fault, and is not to run on.
         let Some(_custody) = KillCustody::try_enter() else {
-            return Err(BlockError::IoError);
+            return Err(BlockError::KillClaimed);
         };
         let _turn = self.turn.lock();
         {

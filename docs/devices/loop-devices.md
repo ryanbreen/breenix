@@ -94,7 +94,8 @@ outer one. If the outer one ever waited for the inner one, both would stop, so t
    and waits, so the thread that takes the outer filesystem's locks does not hold the inner one's. The
    caller's buffer is lent, so the wait does not end early, for a kill either. A SIGKILL for a thread that waits
    here in a page fault stays pending until its request is done, as one in a syscall does. If it ended the thread
-   there, no later request would get the device's turn.
+   there, no later request would get the device's turn. A thread that the kill claimed before its request gets
+   `BlockError::KillClaimed` without one. BreenFS answers that with EAGAIN, and does not fail the volume for it.
 2. **That thread's writes pass the dirty limit** (`breenfs/vfs_admission.rs`, `block/stacked.rs`). At the limit a
    writer waits in line for pages to be written out. Those pages can be the inner filesystem's, whose commit waits
    for this thread. In exchange the thread syncs the file itself after each 8 MiB of writes.
