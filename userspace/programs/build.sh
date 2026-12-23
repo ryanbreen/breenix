@@ -15,6 +15,8 @@
 #                              (default: <repo>/build/cxx-runtime)
 #   BREENIX_LLVM_PORT_BUILDS    Parent of the per-arch K4 LLVM builds
 #                              (default: <repo>/build/llvm-port)
+#   BREENIX_E6_DEVBOX          With x86_64, take the commands of userland/ from this staged
+#                              development toolchain's build (scripts/devbox/README.md)
 #   BREENIX_RUSTC_PORT_BUILDS   K5 twin cache with hosted/{bin,lib} and an
 #                              optional hosted/maps (diagnostic link maps)
 #                              (default: <repo>/build/rustc-port)
@@ -880,6 +882,14 @@ while read -r group names; do
     fi
 done <<< "$BUILD_PLAN"
 
+# An image with the development toolchain holds the commands of userland/ as that toolchain
+# builds them (scripts/devbox/dev_base.py). Install those, and do not compile them here too.
+DEV_BASE=""
+if [[ "$ARCH" == x86_64 && -n "${BREENIX_E6_DEVBOX:-}" && -z "${BREENIX_DEV_BASE:-}" ]]; then
+    DEV_BASE="$(python3 "$PROJECT_ROOT/scripts/devbox/toolchain.py" programs --version "$BREENIX_E6_DEVBOX")"
+    BUILD_PLAN="$(grep -v '^userland ' <<< "$BUILD_PLAN")"
+fi
+
 # Step 2: Build all userspace binaries
 echo "[2/3] Building userspace ($ARCH)..."
 if ! build_rust_programs; then
@@ -1268,6 +1278,8 @@ if [ -d "$TESTS_DIR" ]; then
         SRC="$RELEASE_DIR/$BIN_NAME"
         if [[ "$BIN_NAME" == suite-rust-host ]]; then
             SRC="$HOSTED_RELEASE_DIR/$BIN_NAME"
+        elif [[ -n "$DEV_BASE" && " ${USERLAND_BINS[*]} " == *" $BIN_NAME "* ]]; then
+            SRC="$DEV_BASE/$BIN_NAME"
         fi
         DST="$TESTS_DIR/${ELF_NAME}.elf"
 

@@ -11,7 +11,8 @@ producers' expected inventory, the digests of the canonical target files, which
 must equal the E6 targets, and the digests of the libc archives, which must
 define the E6 startup symbol. write refuses an expected ELF that is missing, a
 legacy target or a legacy archive. check refuses the same, and an archive that
-changed after the ELFs were linked.
+changed after the ELFs were linked. The x86-64 commands that build.sh takes from the
+development toolchain (scripts/devbox/dev_base.py) link that toolchain's own E6 archive.
 
   userspace-manifest.py write --arch x86_64|aarch64 --expected NAME...
   userspace-manifest.py check --arch x86_64|aarch64 [--disk IMAGE] [--generation-record FILE]

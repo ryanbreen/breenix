@@ -61,8 +61,8 @@ self-host and D1 Mac receipts under `toolchain/rust-host/`, and set
 
 ## Build the x86 development image
 
-After the normal x86 userspace build, set `BREENIX_E6_DEVBOX` to the
-staged version directory above. The builder takes the pinned K5 and K7 Mac
+Set `BREENIX_E6_DEVBOX` to the staged version directory above, for the
+userspace build and the image build. The builder takes the pinned K5 and K7 Mac
 executables from the durable store under `~/.local/share/breenix`. Cargo is
 `pinned-inputs/<mac_cargo_sha256>` from [`k7/x86_64.json`](../../toolchain/rust-host/k7/x86_64.json).
 The compiler, with its driver and Mac standard library, is the archive
@@ -77,10 +77,11 @@ store as well as in any cache folder. Run
 recipe and selected sysroot. One Cargo call builds every package that agrees on the
 features of what it shares, so each program is the one that `btest install` builds alone.
 `target/dev-base/guest` keeps Cargo's outputs, so the next build compiles only what changed.
-`build.sh` builds the same commands with the host compiler and linker for the images that have
-no such toolchain. Both use the same temporary workspace layout from
-`userland/btest/bootstrap/workspace.sh` to keep checkout paths out of
-Cargo's crate hashes. The builder checks each SHA-256 against the Mac receipt and
+`userspace/programs/build.sh --arch x86_64` installs the commands built here. Without
+`BREENIX_E6_DEVBOX` it builds them with the host's compiler and linker, for images that
+have no development toolchain. `btest install` and this build use the same temporary
+workspace layout from `userland/btest/bootstrap/workspace.sh` to keep checkout paths
+out of Cargo's crate hashes. The builder checks each SHA-256 against the Mac receipt and
 reads the bytes back from ext2. The image records the source commit and
 installed paths in `/usr/lib/breenix/userland.json`. The paired publisher
 compares this inventory with the latest entry per package in shared
