@@ -188,6 +188,10 @@ pub fn unmount(target: &Target, flags: u64) -> Option<Result<Option<StagingDetac
         }
         let fs = registry::filesystem(mount.0).map_err(|e| e.0 as u64)?;
         let stop = || -> Result<(), u64> {
+            // A forced unmount can have taken it since it was looked up.
+            if registry::get_mount_info(mount.0).is_none() {
+                return Err(EINVAL as u64);
+            }
             // The last commit of a filesystem on a loop device waits for the
             // one its file is on, which can be frozen. That wait is here, where
             // a kill ends it with the mount as it was. The sync of a frozen

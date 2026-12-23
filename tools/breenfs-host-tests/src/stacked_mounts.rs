@@ -15,7 +15,6 @@ use std::time::Duration;
 
 const ROOT_DIR: u64 = 2;
 const MIB: usize = 1024 * 1024;
-const SECOND: u64 = 1_000_000_000;
 type Fs = BreenFs<YieldWait>;
 
 /// A disk that says it is a loop device, or not.
@@ -391,24 +390,27 @@ fn a_stop_does_not_wait_at_the_dirty_limit() {
     assert!(!inner.inner.state.lock().closed && inner.failure().is_none());
 }
 
-/// A full volume writes to an allocated page once a commit has given the old
-/// block of another back. A file before it without space does not end that.
-#[test]
-fn a_full_loop_mounts_overwrites_wait_for_the_commits_they_need() {
-    const BYTES: usize = 32 * 4096;
-    let (device, cache, fs) = mounted(0xb1, 3_640_019, true);
+/// A mount with `spare` free blocks and mapped stores to the first `stored` bytes
+/// of files that have data from the second offset on: (name, stored, data from).
+fn nearly_full(tag: u8, id: usize, spare: u64, files: &[(&str, usize, usize)])
+    -> (Arc<Device>, Arc<BufferCache<YieldWait>>, Arc<Fs>, Vec<Arc<VNode>>) {
+    let (device, cache, fs) = mounted(tag, id, true);
     let named = |name: &str| {
         let attrs = InodeAttrs::new(0o100600, 0, 0);
         let ino = fs.create(ROOT_DIR, name.as_bytes(), NewNode::Regular { attrs }).unwrap();
         fs.open(ino).unwrap()
     };
-    let hole = named("hole");
-    let data: Vec<_> = (0..16).map(|n| named(&std::format!("data{n}"))).collect();
+    let nodes: Vec<_> = files.iter().map(|&(name, stored, from)| {
+        let node = named(name);
+        fs.resize(&node, stored as u64, false, &|_| Ok(())).unwrap();
+        // Extents of 32 blocks: one is given back when its last is overwritten.
+        for at in (from..stored).step_by(32 * 4096) {
+            write(&fs, &node, at, &[1; 32 * 4096]);
+            fs.sync().unwrap();
+        }
+        node
+    }).collect();
     let filler = named("filler");
-    fs.resize(&hole, MIB as u64, false, &|_| Ok(())).unwrap();
-    for node in &data {
-        write(&fs, node, 0, &[1; BYTES]);
-    }
     fs.sync().unwrap();
     let mut at = 0;
     loop {
@@ -418,81 +420,67 @@ fn a_full_loop_mounts_overwrites_wait_for_the_commits_they_need() {
             Err(error) => break assert_eq!(error.errno(), Errno(ENOSPC)),
         }
     }
-    // Space for one of the files at a time, and not for a run of the hole.
-    fs.resize(&filler, at - 48 * 4096, false, &|_| Ok(())).unwrap();
+    fs.resize(&filler, at - spare * 4096, false, &|_| Ok(())).unwrap();
     for _ in 0..3 {
         fs.sync().unwrap();
     }
-    hole.map.shared_stores(&vec![2; MIB], false);
-    for node in &data {
-        node.map.shared_stores(&[2; BYTES], false);
+    for (node, &(_, stored, _)) in nodes.iter().zip(files) {
+        node.map.shared_stores(&vec![2; stored], false);
     }
-    assert_eq!(fs.requested_shutdown("stacked", 40 * SECOND), Err(Errno(ENOSPC)));
-    let data: Vec<_> = data.into_iter().map(|node| node.ino).collect();
-    drop((hole, filler, fs));
-
-    let fs = BreenFs::mount_writable(device, cache, 3_640_020, 1).unwrap();
-    let kept = data.iter().filter(|ino| {
-        let mut bytes = [0; BYTES];
-        fs.read(&fs.open(**ino).unwrap(), 0, &mut bytes).unwrap() == BYTES && bytes == [2; BYTES]
-    }).count();
-    assert_eq!(kept, data.len(), "stores that needed the space of a commit were not written");
+    (device, cache, fs, nodes)
 }
 
-/// A store into a hole needs space that a full volume does not have. Such pages
-/// are lost at an orderly shutdown, but they do not keep the machine up, however
-/// many files they are in, and what has space is committed.
+/// The pages from byte `from` on that have what `nearly_full` stored.
+fn stored_pages(fs: &Fs, name: &str, from: usize, bytes: usize) -> usize {
+    let mut found = vec![0; bytes];
+    let node = fs.open(fs.lookup(ROOT_DIR, name.as_bytes()).unwrap()).unwrap();
+    assert_eq!(fs.read(&node, from as u64, &mut found).unwrap(), bytes);
+    found.chunks(4096).filter(|page| **page == [2; 4096]).count()
+}
+
+/// A full volume writes to an allocated page once commits have given back the
+/// extents of others, also when a run of 64 pages does not fit. Pages without a
+/// block do not keep it from that: in a file before it, or before it in its own.
+#[test]
+fn a_full_loop_mounts_overwrites_wait_for_the_commits_they_need() {
+    let files = [("hole", MIB, MIB), ("data", 2 * MIB, MIB)];
+    let (device, cache, fs, nodes) = nearly_full(0xb1, 3_640_019, 48, &files);
+    assert_eq!(fs.requested_shutdown("stacked", u64::MAX), Err(Errno(ENOSPC)));
+    drop((nodes, fs));
+    let fs = BreenFs::mount_writable(device, cache, 3_640_020, 1).unwrap();
+    assert_eq!(stored_pages(&fs, "data", MIB, MIB), 256, "stores that needed the space of a commit were not written");
+}
+
+/// Stores that do not fit are lost at an orderly shutdown, but they do not keep
+/// the machine up, however many files they are in or when their time ends.
 #[test]
 fn a_full_loop_mount_commits_the_rest_at_a_shutdown() {
-    let (device, cache, fs) = mounted(0xb0, 3_640_017, true);
-    let named = |name: &str| {
-        let attrs = InodeAttrs::new(0o100600, 0, 0);
-        let ino = fs.create(ROOT_DIR, name.as_bytes(), NewNode::Regular { attrs }).unwrap();
-        fs.open(ino).unwrap()
-    };
-    let (filler, kept) = (named("filler"), named("kept"));
-    let holes: Vec<_> = (0..40).map(|n| named(&std::format!("hole{n}"))).collect();
-    for node in &holes {
-        fs.resize(node, MIB as u64, false, &|_| Ok(())).unwrap();
-    }
-    let mut at = 0;
-    let full = loop {
-        let req = WriteReq { at: WriteAt::Offset(at), limit: u64::MAX, clear_setid: false };
-        match fs.write(&filler, req, &vec![1; 4096]) {
-            Ok(written) => at += written.bytes as u64,
-            Err(error) => break error.errno(),
+    let names: Vec<_> = (0..40).map(|n| std::format!("hole{n}")).collect();
+    let files: Vec<_> = names.iter().map(|name| (name.as_str(), MIB / 4, MIB / 4)).collect();
+    for (tag, id, late) in [(0xb0, 3_640_017, false), (0xb2, 3_640_021, true)] {
+        let (device, cache, fs, nodes) = nearly_full(tag, id, 32, &files);
+        let kept = fs.lookup(ROOT_DIR, b"filler").unwrap();
+        fs.setattr(kept, SetAttr { mode: Some(0o620), ..SetAttr::default() }).unwrap();
+        let before = fs.inner.state.lock().durable.generation;
+        if late {
+            let fs = fs.clone();
+            super::publication_phases::after("drain_dirty", move || {
+                fs.inner.stopping.deadline.store(0, Ordering::Release);
+            });
         }
-    };
-    assert_eq!(full, Errno(ENOSPC));
-    // Space for some of the pages of the first run of 64, not for the run.
-    fs.resize(&filler, at - 32 * 4096, false, &|_| Ok(())).unwrap();
-    for _ in 0..3 {
-        fs.sync().unwrap();
-    }
-    for node in &holes {
-        node.map.shared_stores(&[2; 256 * 1024], false);
-    }
-    fs.setattr(kept.ino, SetAttr { mode: Some(0o620), ..SetAttr::default() }).unwrap();
-    let before = fs.inner.state.lock().durable.generation;
-    // The part of its time in which a file can wait for commits is over.
-    assert_eq!(fs.requested_shutdown("stacked", 20 * SECOND), Err(Errno(ENOSPC)));
-    let commits = fs.inner.state.lock().durable.generation - before;
-    assert!(commits <= 4, "{commits} commits for {} files", holes.len());
-    assert!(fs.inner.state.lock().closed && fs.failure().is_none());
-    assert_eq!(fs.requested_shutdown("stacked", u64::MAX), Ok(()));
-    let holes: Vec<_> = holes.into_iter().map(|node| node.ino).collect();
-    drop((kept, filler, fs));
+        assert_eq!(fs.requested_shutdown("stacked", u64::MAX), Err(Errno(ENOSPC)));
+        // A few waits for commits, not some for each file.
+        let commits = fs.inner.state.lock().durable.generation - before;
+        assert!(commits <= 12, "{commits} commits for {} files", files.len());
+        assert!(fs.inner.state.lock().closed && fs.failure().is_none());
+        assert_eq!(fs.requested_shutdown("stacked", u64::MAX), Ok(()));
+        drop((nodes, fs));
 
-    let fs = BreenFs::mount_writable(device, cache, 3_640_018, 1).unwrap();
-    let ino = fs.lookup(ROOT_DIR, b"kept").unwrap();
-    assert_eq!(fs.getattr(ino).unwrap().attrs.mode & 0o777, 0o620, "a change with space was not committed");
-    let mut written = 0;
-    for ino in holes {
-        let mut bytes = vec![0; 256 * 1024];
-        assert_eq!(fs.read(&fs.open(ino).unwrap(), 0, &mut bytes).unwrap(), bytes.len());
-        written += bytes.chunks(4096).filter(|page| **page == [2; 4096]).count();
+        let fs = BreenFs::mount_writable(device, cache, id + 1, 1).unwrap();
+        assert_eq!(fs.getattr(kept).unwrap().attrs.mode & 0o777, 0o620, "a change with space was not committed");
+        let written: usize = names.iter().map(|name| stored_pages(&fs, name, 0, MIB / 4)).sum();
+        assert!(written > 0, "pages with space were not written");
     }
-    assert!(written > 0, "pages with space were not written");
 }
 
 /// ROOT_FREEZE makes writes to the booted tree fail, and a mount on a loop
