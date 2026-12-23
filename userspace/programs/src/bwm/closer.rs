@@ -12,6 +12,8 @@ const REDRAW_NS: u64 = 16_000_000;
 struct Panel {
     window: breengel::Window,
     question: Question,
+    /// The app's name in it.
+    name: String,
     /// The UI scale it was opened at.
     scale: i32,
     /// Whether it has its place over the window it is about.
@@ -25,12 +27,17 @@ pub(super) struct Closer {
     panel: Option<Panel>,
 }
 
-/// What the windows of `owner` show it has done.
-fn shown(windows: &[Window], owner: u32) -> Vec<close::Shown> {
-    windows.iter().filter(|w| w.owner_pid == owner).filter_map(|w| {
-        let (commit, meta) = libbreenix::window::read_meta(w.window_id).ok()?;
-        Some(close::Shown { window: w.window_id, commit, handled: meta.processed_serial })
-    }).collect()
+/// What the windows of `owner` show it has done, read from the kernel now: a window it has just
+/// opened counts, though the main loop has not discovered it yet.
+fn shown(owner: u32) -> Vec<close::Shown> {
+    let mut listed = Vec::new();
+    if session::list_windows(&mut listed).is_err() { return Vec::new(); }
+    let mut shown: Vec<_> = listed.iter().filter(|w| w.owner_pid == owner).filter_map(|w| {
+        let (commit, meta) = libbreenix::window::read_meta(w.id).ok()?;
+        Some(close::Shown { window: w.id, commit, handled: meta.processed_serial })
+    }).collect();
+    shown.sort_by_key(|s| s.window);
+    shown
 }
 
 /// The app's name in the question: its window's title.
@@ -52,28 +59,34 @@ impl Closer {
     pub(super) fn close(&mut self, windows: &[Window], index: usize) {
         let Some(window) = windows.get(index) else { return };
         // Read what it has done before it can answer this request.
-        let shown = shown(windows, window.owner_pid);
+        let shown = shown(window.owner_pid);
         let now = libbreenix::ui_clock::now_ns();
         let stuck = self.close.request(window.window_id, window.owner_pid, shown, now);
         send_to(windows, index, Input::Close);
         if stuck {
             // A new window opens in front, with the focus.
             self.panel = None;
-            match Panel::open(&name(window), now) {
-                Ok(panel) => self.panel = Some(panel),
-                Err(error) => {
-                    eprintln!("[bwm] cannot ask about a stuck app: {error}");
-                    self.close.wait();
-                }
+            self.ask(name(window), now);
+        }
+    }
+
+    fn ask(&mut self, name: String, now: u64) {
+        match Panel::open(name, now) {
+            Ok(panel) => self.panel = Some(panel),
+            Err(error) => {
+                eprintln!("[bwm] cannot ask about a stuck app: {error}");
+                self.close.wait();
             }
         }
     }
 
-    /// Put a question just opened over the window it is about, inside the work area.
-    pub(super) fn place(&mut self, windows: &mut [Window]) {
-        let (Some(panel), Some((about, _))) = (self.panel.as_mut().filter(|p| !p.placed), self.close.asking()) else { return };
-        let Some([x0, y0, x1, y1]) = windows.iter().find(|w| w.window_id == about).map(|w| w.frame()) else { return };
-        let Some(own) = windows.iter_mut().find(|w| w.window_id == panel.window.id()) else { return };
+    /// Put a question just opened over the window it is about, inside the work area. The caller
+    /// stacks the window returned in front of the others, a stuck chromeless one included.
+    pub(super) fn place(&mut self, windows: &mut [Window]) -> Option<u64> {
+        let panel = self.panel.as_mut().filter(|p| !p.placed)?;
+        let (about, _) = self.close.asking()?;
+        let [x0, y0, x1, y1] = windows.iter().find(|w| w.window_id == about)?.frame();
+        let own = windows.iter_mut().find(|w| w.window_id == panel.window.id())?;
         let work = ui().layout.work;
         let place = |from: i32, to: i32, size: usize, start: i32, room: usize| {
             ((from + to - size as i32) / 2).min(start + room as i32 - size as i32).max(start)
@@ -81,6 +94,7 @@ impl Closer {
         own.x = place(x0, x1, own.width, work.x, work.width);
         own.y = place(y0, y1, own.height, work.y, work.height);
         panel.placed = true;
+        Some(own.window_id)
     }
 
     /// Withdraw the question if its app has answered or gone, and act on its answer.
@@ -89,13 +103,17 @@ impl Closer {
         self.close.retain(&windows.iter().map(|w| (w.window_id, w.owner_pid)).collect::<Vec<_>>());
         if let Some((_, owner)) = self.close.asking() {
             if self.close.deadline().is_some_and(|at| now >= at) {
-                self.close.look(&shown(windows, owner), now);
+                self.close.look(&shown(owner), now);
             }
         }
         let Some((about, owner)) = self.close.asking() else {
             self.panel = None;
             return;
         };
+        // The display changed scale: ask again at the new one.
+        if let Some(panel) = self.panel.take_if(|p| p.scale != ui().scale as i32) {
+            self.ask(panel.name, now);
+        }
         let Some(panel) = &mut self.panel else { return };
         match panel.answer(now) {
             None => panel.draw(now),
@@ -108,7 +126,7 @@ impl Closer {
                 let mut listed = Vec::new();
                 let owns = session::list_windows(&mut listed).is_ok()
                     && listed.iter().any(|w| w.id == about && w.owner_pid == owner);
-                if let Some(pid) = self.close.force_quit(&shown(windows, owner), now).filter(|_| owns) {
+                if let Some(pid) = self.close.force_quit(&shown(owner), now).filter(|_| owns) {
                     let _ = signal::kill(pid as i32, signal::SIGKILL);
                 }
                 self.panel = None;
@@ -122,14 +140,14 @@ impl Closer {
 }
 
 impl Panel {
-    fn open(name: &str, now: u64) -> Result<Self, libbreenix::error::Error> {
+    fn open(name: String, now: u64) -> Result<Self, libbreenix::error::Error> {
         // The window takes the session's look, and the question is measured in it.
         breengel::look::apply();
-        let question = Question::new(name, Theme::active());
+        let question = Question::new(&name, Theme::active());
         let (w, h) = question.size();
         let scale = ui().scale as u32;
         let window = breengel::Window::new_without_fonts(b"Not Responding", w * scale, h * scale)?;
-        let mut panel = Self { window, question, scale: scale as i32, placed: false, draw: Some(now) };
+        let mut panel = Self { window, question, name, scale: scale as i32, placed: false, draw: Some(now) };
         panel.draw(now);
         Ok(panel)
     }
@@ -145,7 +163,8 @@ impl Panel {
             answer = match &delivered.event {
                 Event::CloseRequested => Some(Answer::Wait),
                 Event::MouseButton { button: buttons::LEFT, pressed, x, y } => question.pointer(&pointer(*x, *y, *pressed, !*pressed)),
-                Event::MouseMove { x, y } => question.pointer(&pointer(*x, *y, false, false)),
+                Event::MouseMove { x, y } | Event::PointerLeave { x, y } => question.pointer(&pointer(*x, *y, false, false)),
+                Event::PointerCancel => { question.cancel(); None }
                 event => match event.key_input() {
                     Some(key) => question.key(&key),
                     None => return Handled::NoChange,

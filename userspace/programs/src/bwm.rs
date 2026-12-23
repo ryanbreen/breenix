@@ -634,7 +634,10 @@ fn main() {
             let first_new_order = next_creation_order;
             let changed = discover_windows(&mut windows, screen_w, screen_h, &mut next_creation_order, &mut win_defaults);
             if changed {
-                closer.place(&mut windows);
+                if let Some(id) = closer.place(&mut windows) {
+                    let transition = stack.add(id, true);
+                    publish_transition(&windows, &stack, transition);
+                }
                 request_first_terminal(
                     &mut prompt_watchers, &mut validation, &windows, first_new_order, strict_startup,
                 );
@@ -727,7 +730,9 @@ fn main() {
                         }
                     }
                     HotkeyAction::Close => closer.close(&windows, focus_index(&windows, &stack)),
-                    HotkeyAction::Exec(_) => execute_hotkey_action(action, &windows, &mut children),
+                    HotkeyAction::Exec(_) => if let Some(open) = execute_hotkey_action(action, &windows, &mut children) {
+                        closer.close(&windows, open);
+                    },
                 }
             }
 

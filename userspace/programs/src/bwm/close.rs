@@ -63,7 +63,11 @@ impl Close {
                 self.question = Some(Question { window, owner, look: now.saturating_add(LOOK_NS) });
                 return true;
             }
-            Some(request) => (request.sent, request.shown) = (now, shown),
+            Some(request) => {
+                // It has answered, so a question about it no longer stands.
+                (request.sent, request.shown) = (now, shown);
+                self.question = self.question.take().filter(|q| q.owner != owner);
+            }
             None => self.requests.push(Request { owner, sent: now, shown }),
         }
         false

@@ -51,6 +51,11 @@ impl Question {
     pub(super) fn pointer(&mut self, input: &InputState) -> Option<Answer> {
         answer(self.dialog.update(input))
     }
+
+    /// The pointer was taken away: a button held down is let go without answering.
+    pub(super) fn cancel(&mut self) {
+        self.dialog.update(&InputState::from_raw(-1, -1, 0, 1, 0));
+    }
 }
 
 fn answer(event: DialogEvent) -> Option<Answer> {

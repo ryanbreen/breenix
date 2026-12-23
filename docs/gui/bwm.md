@@ -2,16 +2,18 @@
 
 ## Closing a window
 
-The close button and the close hotkey both go through `Closer::close`, which sends the
-window a `CloseRequested` event and no signal (ruling DEV-658).
+The close button, the close hotkey, and the launcher's hotkey when the launcher is open go
+through `Closer::close`, which sends the window a `CloseRequested` event and no signal
+(ruling DEV-658).
 
 An app is stuck when it has left a close request unanswered for at least 5 seconds of UI
-time. bwm reads that from the window protocol: `READ_META` gives each of the
-app's windows its newest commit id and the last event serial the app has handled, and a
-change in either means the app has answered. An app whose own question is open still
-handles its events, so it is not stuck, however long the question stays open.
+time. bwm reads that from the window protocol: `READ_META` gives each of the app's windows
+its newest commit id and the last event serial the app has handled, and a change in
+either, or a window opened or closed, means the app has answered. An app whose own
+question is open still handles its events, so it is not stuck, however long the question
+stays open.
 
-Closing a stuck app again opens a bwm-owned window over it, which asks "NAME is not
+Closing a stuck app again opens a bwm-owned window in front of it, which asks "NAME is not
 responding" with Wait, the default, and Force Quit. Escape and the window's close button
 also mean Wait. Force Quit alone sends a signal: SIGKILL, to the window's owner.
 While the question is open bwm looks at the app twice a second and withdraws the question if

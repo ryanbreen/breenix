@@ -92,7 +92,18 @@ fn an_app_that_answers_while_the_question_is_open_is_not_killed() {
     app.hung = false;
     app.close_requested();
     assert_eq!(close.force_quit(&app.shown(), 21 * S), None);
-    // It hangs again: the five seconds start from the next request.
+    // Closing an app that has answered withdraws the question about it, though bwm has not looked.
+    app.hung = true;
+    assert!(!app.close(&mut close, 22 * S));
+    assert!(app.close(&mut close, 27 * S));
+    app.hung = false;
+    app.close_requested();
+    app.hung = true;
+    assert!(!app.close(&mut close, 27 * S + 1));
+    assert_eq!((close.asking(), close.force_quit(&app.shown(), 27 * S + 2)), (None, None));
+    // The five seconds start again from a request sent after it answered.
+    app.hung = false;
+    app.close_requested();
     app.hung = true;
     assert!(!app.close(&mut close, 30 * S));
     assert!(app.close(&mut close, 35 * S));
@@ -123,5 +134,10 @@ fn only_force_quit_answers_force_quit() {
         let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
         assert_eq!(q.pointer(&InputState::from_raw(x, y, 1, 0, 0)), None);
         assert_eq!(q.pointer(&InputState::from_raw(x, y, 0, 1, 0)), Some(answer));
+        // A press that was cancelled does not answer on a later release over the button.
+        let mut q = open();
+        q.pointer(&InputState::from_raw(x, y, 1, 0, 0));
+        q.cancel();
+        assert_eq!(q.pointer(&InputState::from_raw(x, y, 0, 1, 0)), None);
     }
 }

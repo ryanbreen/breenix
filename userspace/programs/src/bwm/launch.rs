@@ -43,7 +43,8 @@ pub(super) fn poll_errors(children: &mut children::Children) {
 
 // ─── Hotkey Action Execution ─────────────────────────────────────────────────
 
-pub(super) fn execute_hotkey_action(action: &HotkeyAction, windows: &[Window], children: &mut children::Children) {
+/// Run `action`'s program. The launcher's hotkey closes one already open: its index is returned.
+pub(super) fn execute_hotkey_action(action: &HotkeyAction, windows: &[Window], children: &mut children::Children) -> Option<usize> {
     match action {
         HotkeyAction::Exec(path) => {
             // For blauncher, toggle: if already open, close it; otherwise spawn
@@ -51,14 +52,11 @@ pub(super) fn execute_hotkey_action(action: &HotkeyAction, windows: &[Window], c
                 let launcher_idx = windows.iter().position(|w|
                     w.chromeless && w.title_len > 1 && w.title[0] == 1
                 );
-                if let Some(idx) = launcher_idx {
-                    send_to(windows, idx, Input::Close);
-                    return;
-                }
+                if launcher_idx.is_some() { return launcher_idx; }
             }
             if path.is_empty() || path.contains(&0) {
                 show_error(path, children::LaunchError::Other);
-                return;
+                return None;
             }
             let mut executable = path.to_vec();
             executable.push(0);
@@ -72,6 +70,7 @@ pub(super) fn execute_hotkey_action(action: &HotkeyAction, windows: &[Window], c
             // cycling needs mutable access to the stack and redraw state.
         }
     }
+    None
 }
 
 /// Drain exited children without blocking the compositor.
