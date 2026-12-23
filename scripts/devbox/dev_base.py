@@ -7,12 +7,16 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 import tomllib
 
 from rust_host_stage import ROOT, sha256
 from userland_programs import program_name
+
+sys.path.insert(0, str(ROOT / 'userspace/programs'))
+from build_plan import metadata, userland_calls
 
 # The durable home of the pinned Mac twins: pinned-inputs holds files named by their
 # SHA-256, and toolchain/ holds the compiler closure extracted from its stored archive.
@@ -44,7 +48,7 @@ def inputs():
     # The paired builder receives the Mac executables and their receipts.
     # Bind it to the actual source bytes, including btest's include_str! input.
     files = ['userland/Cargo.toml', 'userland/Cargo.lock', 'libs/libbreenix/src/layout.tsv',
-             'scripts/devbox/dev_base.py', 'scripts/userland_programs.py',
+             'scripts/devbox/dev_base.py', 'scripts/userland_programs.py', 'userspace/programs/build_plan.py',
              'toolchain/Cargo.toml', 'toolchain/Cargo.lock', 'rust-fork.toml']
     files += ['userland/btest/bootstrap/bcargo', 'userland/btest/bootstrap/workspace.sh']
     files += [f'toolchain/rust-host/{stage}/x86_64.json' for stage in ('k5', 'k7', 'e6')]
@@ -133,17 +137,20 @@ def build(version, manifest):
     subprocess.run(['cargo', 'build', '--offline', '--locked', '--release', '-p', 'bld',
                     '--bin', 'bld', '--manifest-path', ROOT / 'toolchain/Cargo.toml',
                     '--target-dir', linker_target], cwd=ROOT, env=env, check=True)
-    flags = [f'--sysroot={version}/sysroot', f'-Clinker={linker_target}/release/bld',
+    linker = linker_target / 'release/bld'
+    flags = [f'--sysroot={version}/sysroot', f'-Clinker={linker}',
              f'-Clink-arg=-T{lib}/linker.ld', f'-Lnative={lib}',
              '-Clink-arg=--allow-multiple-definition', '-Cdefault-linker-libraries=no',
              f'--remap-path-prefix={ROOT}=/breenix-src', '-Dwarnings']
     # Match bcargo's clean environment and offline release profile.
     env = dict(PATH=os.environ['PATH'], HOME=os.environ['HOME'], CARGO_HOME=str(out / 'cargo'),
-               RUSTC=str(rustc), RUST_TARGET_PATH=str(spec.parent), CARGO_BUILD_JOBS='4',
-               CARGO_TERM_COLOR='never')
-    guest = out / 'guest' / stamp
-    # Build one package at a time, as install does. Building the workspace
-    # together would unify bbench's bench feature into yes and btest.
+               RUSTC=str(rustc), RUST_TARGET_PATH=str(spec.parent), CARGO_TERM_COLOR='never')
+    if jobs := os.environ.get('CARGO_BUILD_JOBS'):
+        env['CARGO_BUILD_JOBS'] = jobs
+    # Cargo finds what a changed source reaches, but does not see a changed linker.
+    guest = out / 'guest' / sha256(linker)
+    # btest install builds one package at a time. Packages that agree on the features of
+    # what they share build the same programs in one call.
     # Cargo compiles everything again in a workspace at another path, so each build uses this one.
     view = out / 'dev-base-workspace'
     shutil.rmtree(view, ignore_errors=True)
@@ -153,15 +160,18 @@ def build(version, manifest):
                         ROOT / 'userland', view], check=True)
         # rustc can embed the absolute path of an inlined panic location.
         env['CARGO_ENCODED_RUSTFLAGS'] = '\x1f'.join([*flags, f'--remap-path-prefix={view}=/breenix-src'])
-        for name, _, _, _ in programs():
-            subprocess.run([cargo, 'build', '--offline', '--frozen', '--release', '-p', name,
+        packages = metadata('userland/Cargo.toml', '--locked')['packages']
+        for _, names in userland_calls(packages, [name for name, _, _, _ in programs()]):
+            subprocess.run([cargo, 'build', '--offline', '--frozen', '--release',
+                            *(f'--package={name}' for name in names),
                             '--manifest-path', view / 'Cargo.toml', '--target', spec,
                             '--target-dir', guest], cwd=out, env=env, check=True)
-            binary = out / name
-            shutil.copyfile(guest / target / 'release' / name, binary)
-            if view.name.encode() in binary.read_bytes():
-                raise ValueError(f'{name} embeds the temporary workspace path')
-            (out / f'{name}.sha256').write_text(f'{stamp} {sha256(binary)}\n')
+            for name in names:
+                binary = out / name
+                shutil.copyfile(guest / target / 'release' / name, binary)
+                if view.name.encode() in binary.read_bytes():
+                    raise ValueError(f'{name} embeds the temporary workspace path')
+                (out / f'{name}.sha256').write_text(f'{stamp} {sha256(binary)}\n')
     finally:
         shutil.rmtree(view)
     if stamp != inputs():

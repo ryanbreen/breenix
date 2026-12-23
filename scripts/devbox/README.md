@@ -73,9 +73,12 @@ from there. `BREENIX_MAC_RUSTC` and `BREENIX_MAC_CARGO` select other copies,
 and the builder checks both digests either way. Keep these inputs in the
 store as well as in any cache folder. Run
 `scripts/create_ext2_disk.sh --arch x86_64`. It builds the native
-`bld` from this checkout and links each userland binary separately with the frozen offline release
-recipe and selected sysroot. This keeps package features isolated just as in
-`btest install`. Both use the same temporary workspace layout from
+`bld` from this checkout and builds the userland binaries with the frozen offline release
+recipe and selected sysroot. One Cargo call builds every package that agrees on the
+features of what it shares, so each program is the one that `btest install` builds alone.
+`target/dev-base/guest` keeps Cargo's outputs, so the next build compiles only what changed.
+`build.sh` builds the same commands with the host compiler and linker for the images that have
+no such toolchain. Both use the same temporary workspace layout from
 `userland/btest/bootstrap/workspace.sh` to keep checkout paths out of
 Cargo's crate hashes. The builder checks each SHA-256 against the Mac receipt and
 reads the bytes back from ext2. The image records the source commit and

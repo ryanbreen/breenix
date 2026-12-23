@@ -60,6 +60,7 @@ class DevBaseTest(unittest.TestCase):
             with patch.dict(os.environ, twins), patch.object(dev_base, 'ROOT', root), \
                     patch.object(dev_base, 'inputs', return_value='0' * 64), \
                     patch.object(dev_base, 'programs', return_value=[('host', '/usr/bin/host', '0755', 0)]), \
+                    patch.object(dev_base, 'metadata', return_value={'packages': [{'name': 'host', 'dependencies': []}]}), \
                     patch.object(subprocess, 'run', build):
                 out = dev_base.build(root, {'files': files})
                 self.assertEqual(dev_base.prebuilt(out, 'host').read_bytes(), b'host')
