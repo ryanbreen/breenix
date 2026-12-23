@@ -21,8 +21,6 @@ mod network;
 mod network_time;
 #[path = "../userspace/programs/src/bprefs_helper/rules.rs"]
 mod rules;
-#[path = "../userspace/programs/src/secret_field.rs"]
-mod secret_field;
 #[path = "../userspace/programs/src/bprefs/secret_dialog.rs"]
 mod secret_dialog;
 #[path = "../userspace/programs/src/bprefs_helper/timeconf.rs"]

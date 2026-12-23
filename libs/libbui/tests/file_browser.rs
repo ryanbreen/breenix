@@ -297,3 +297,22 @@ fn b_nodes(b: &FileBrowser) -> Vec<String> {
         })
         .collect()
 }
+
+/// Files calls `forget_click` when a press becomes a drag: dropping an item back where it was
+/// and clicking it did open it (review of #4457).
+#[test]
+fn a_press_that_became_a_drag_is_not_half_of_a_double_click() {
+    use libbui::widget::Widget;
+    for (dragged, want) in [(false, Event::Open(vec![b"/home/gus/art.png".to_vec()])), (true, Event::None)] {
+        let (mut b, _) = browser(Choose::Many);
+        let nodes = b.tree_nodes("b", None, Rect::new(0, 0, 900, 560), Theme::active());
+        let row = nodes.iter().find(|n| n.name == "art.png").expect("the file is listed").bounds;
+        let (x, y) = ((row[0] + row[2] / 2) as i32, (row[1] + row[3] / 2) as i32);
+        b.pointer(&InputState::from_raw(x, y, 1, 0, 1000), Held::default());
+        if dragged {
+            b.forget_click();
+        }
+        b.pointer(&InputState::from_raw(x, y, 0, 1, 1100), Held::default());
+        assert_eq!(b.pointer(&InputState::from_raw(x, y, 1, 0, 1200), Held::default()), want, "dragged: {dragged}");
+    }
+}

@@ -36,7 +36,7 @@
 use core::fmt;
 use std::time::{Duration, Instant};
 
-use libbreenix::{errno::Errno, error::Error, input::abi::derived_source};
+use libbreenix::{errno::Errno, error::Error, input::abi::{derived_source, source_order}};
 use libbui::focus::FocusChain;
 use libbui::input::PointerCapture;
 use libbui::shortcut::types_text;
@@ -65,6 +65,8 @@ pub enum UiEvent<'a> {
     Key(KeyInput<'a>),
     /// Tab or a press moved `ui.focus` to this stop.
     Focus(Option<usize>),
+    /// The window got the keyboard, or lost it.
+    WindowFocus(bool),
     /// A timer from `Ui::timer`; `missed` counts the further periods that passed.
     Timer { id: u64, missed: u64 },
     /// Time for the animation `Ui::set_animating` started, once per frame.
@@ -108,6 +110,8 @@ pub struct Ui {
     title: Option<String>,
     poll: Option<Duration>,
     mono: Mono,
+    /// The user's display font, which libbui draws text in: its file, and its configured size.
+    display: (String, f32),
 }
 
 /// The user's fixed-width font, for an app whose content needs one.
@@ -136,6 +140,7 @@ impl Ui {
             title: None,
             poll: None,
             mono: Mono::default(),
+            display: (String::new(), 0.0),
         };
         ui.resized(width, height);
         ui
@@ -207,6 +212,13 @@ impl Ui {
     pub fn mono_path(&self) -> &str {
         &self.mono.path
     }
+    /// The user's display font, for an app that reports it. libbui's text is already in it.
+    pub fn display_path(&self) -> &str {
+        &self.display.0
+    }
+    pub fn display_size(&self) -> f32 {
+        self.display.1
+    }
 
     fn input(&self, held: bool) -> InputState {
         let (x, y) = self.pointer;
@@ -239,8 +251,9 @@ pub struct Runner<'a, A: App> {
     /// Animation time that came in this round and the app has not had yet.
     ticks: u64,
     max_ticks: u64,
-    /// The text of the last key press, which the compositor sends again as a text event.
-    typed: Option<String>,
+    /// The last key press that typed: its input event and text, which the compositor sends
+    /// again as a text event. A repeat's text comes only with the key.
+    typed: Option<(u64, String)>,
     /// The input event that gave the window the keyboard.
     focused_by: Option<u64>,
     resize: Option<(u32, u32)>,
@@ -359,23 +372,32 @@ impl<'a, A: App> Runner<'a, A> {
             }
             Event::FocusGained => {
                 self.focused_by = derived_source(serial).map(|(source, _)| source);
-                Handled::NoChange
+                self.send(&UiEvent::WindowFocus(true))
             }
             Event::PointerCancel | Event::FocusLost => {
                 self.focused_by = None;
                 self.ui.capture.cancel();
-                if self.ui.held { self.pointer(outside, outside, false) } else { Handled::NoChange }
+                let ended = if self.ui.held { self.pointer(outside, outside, false) } else { Handled::NoChange };
+                if !matches!(delivered.event, Event::FocusLost) { return ended; }
+                let left = self.send(&UiEvent::WindowFocus(false));
+                if ended == Handled::Redraw { ended } else { left }
             }
             Event::Scroll { delta_x, delta_y } if (*delta_x, *delta_y) != (0, 0) => {
                 self.send(&UiEvent::Wheel { dx: *delta_x, dy: *delta_y })
             }
-            event @ Event::KeyPress { text, .. } => {
-                self.typed = Some(text.clone()).filter(|t| !t.is_empty());
+            event @ Event::KeyPress { text, repeat, .. } => {
+                if !repeat {
+                    self.typed = source_order(serial).map(|(source, _)| (source, text.clone()));
+                }
                 event.key_input().map_or(Handled::NoChange, |key| self.key(&key))
             }
             // The compositor sends a key's text with the key and again on its own; text no key
             // press brought (an input method's, say) comes only on its own.
-            Event::Text { text } if self.typed.take().as_ref() != Some(text) && !text.is_empty() => {
+            Event::Text { text } => {
+                let again = self.typed.take().is_some_and(|(source, typed)| {
+                    typed == *text && source_order(serial).is_some_and(|(of, _)| of == source)
+                });
+                if again || text.is_empty() { return Handled::NoChange; }
                 self.send(&UiEvent::Key(KeyInput::text(text)))
             }
             Event::CloseRequested => self.close(),
@@ -422,7 +444,7 @@ impl<'a, A: App> Runner<'a, A> {
         });
         let fonts = core::mem::take(&mut self.fonts_changed);
         if fonts {
-            self.load_mono(win);
+            self.load_fonts(win);
         }
         if resized || fonts {
             self.ui.resized(win.width(), win.height());
@@ -441,12 +463,13 @@ impl<'a, A: App> Runner<'a, A> {
         }
     }
 
-    fn load_mono(&mut self, win: &mut Window) {
+    fn load_fonts(&mut self, win: &mut Window) {
         if let Some(font) = win.take_mono_font() {
             self.ui.mono.font = Some(font);
         }
         self.ui.mono.size = win.mono_size();
         self.ui.mono.path = win.mono_path().into();
+        self.ui.display = (win.display_path().into(), win.display_size());
     }
 
     fn draw(&mut self, win: &mut Window) -> Result<(), Error> {
@@ -508,7 +531,7 @@ pub fn run<A: App>(title: &str, size: (i32, i32), app: &mut A) -> Result<(), App
     let device = |v: i32| v.max(1) as u32 * scale;
     let mut win = Window::new(title.as_bytes(), device(size.0), device(size.1)).map_err(AppError::Open)?;
     let mut runner = Runner::new(app, (win.width(), win.height()), scale, win.id());
-    runner.load_mono(&mut win);
+    runner.load_fonts(&mut win);
     runner.layout();
     let mut polled = Instant::now();
     loop {

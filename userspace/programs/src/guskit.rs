@@ -72,9 +72,6 @@ const SAVE_AS: u16 = 7;
 const HOST_SESSION: u16 = 8;
 const JOIN_SESSION: u16 = 9;
 
-/// The window whose clipboard an open dialog's fields cut, copy, and paste with.
-static CLIPBOARD_WINDOW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
 /// Host Session and Join Session (ruling DEV-650 (4)): the toolkit's dialog, its fields checked
 /// by `session_dialog`'s model.
 struct SessionDialog {
@@ -548,8 +545,7 @@ fn handle(app: &mut App, menu: &mut MenuBar, delivered: &breengel::Delivered) ->
                 if !input.primary() { input.text = ""; }
                 // Space presses a focused button; in a field it is typed text.
                 if input.key == libbui::Key::Space && dialog.focused_button().is_none() { input.key = libbui::Key::Char; }
-                let window = CLIPBOARD_WINDOW.load(std::sync::atomic::Ordering::Relaxed);
-                let event = breengel::dialog_key(dialog, &input, window);
+                let event = dialog.key(&input);
                 app.answer(event);
             } else if let Some(picker) = &mut app.picker {
                 let Some(input) = delivered.event.key_input() else { return Handled::NoChange };
@@ -720,7 +716,6 @@ fn main() {
     }
     let mut title=app.session.as_ref().map_or_else(||"Gus Kit".into(),|s|session_title(&s.core.model.name));
     let mut win = Window::new(title.as_bytes(), window_width, window_height).unwrap_or_else(|e| { eprintln!("Gus Kit: {e}"); std::process::exit(1) });
-    CLIPBOARD_WINDOW.store(win.id(), std::sync::atomic::Ordering::Relaxed);
     let mut menu = menu();
     let mut font = win.take_display_font();
     let mut font_size = win.display_size();

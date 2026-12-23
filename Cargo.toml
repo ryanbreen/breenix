@@ -151,13 +151,7 @@ name = "boot_test_selection"
 name = "blauncher_catalog"
 
 [[test]]
-name = "blauncher_dismiss"
-
-[[test]]
 name = "blauncher_launch"
-
-[[test]]
-name = "blauncher_query"
 
 [[test]]
 name = "block_cache_structure"

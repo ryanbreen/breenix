@@ -51,12 +51,6 @@ palette!(
     }
 );
 palette!(
-    /// The launcher's panel.
-    LauncherColors {
-        back, search_back, search_border, text, dim, placeholder, cursor,
-    }
-);
-palette!(
     /// The paint program's tools.
     PaintColors { back, tool, tool_active, text, confirm_back }
 );
@@ -65,18 +59,16 @@ palette!(
     IconsColors { back, text, selected }
 );
 
-/// The launcher: its colours, and the animated border that runs around its panel.
+/// The launcher: the edge around its panel, which is a dialog's in its other colours.
 #[derive(Clone, Copy, Debug)]
 pub struct Launcher {
-    pub colors: LauncherColors,
-    /// The border's gradient, from its brightest point to the one opposite.
+    /// The edge's gradient, from the panel's top left corner to its bottom right one.
     pub border: [Color; 5],
-    /// The panel's outer radius, the border's width, and the radius inside it.
+    /// The panel's outer radius, the edge's width, and a small control's radius.
     pub radius: i32,
     pub border_width: i32,
     pub inner_radius: i32,
-    /// The search field's radius inside its one-pixel border, and a highlighted row's.
-    pub search_radius: i32,
+    /// A highlighted row's radius.
     pub row_radius: i32,
 }
 
@@ -228,14 +220,17 @@ pub struct DialogLook {
     pub good_text: Color,
 }
 
-/// Check boxes, radio buttons, switches, and sliders. What is on is the accent, and its hover
-/// and pressed fills are the default button's.
+/// Text fields, check boxes, radio buttons, switches, and sliders. What is on is the accent, and
+/// its hover and pressed fills are the default button's.
 #[derive(Clone, Copy, Debug)]
 pub struct Controls {
     pub switch_width: i32,
     pub switch_height: i32,
     /// A slider's thumb, across.
     pub thumb: i32,
+    /// A text field, and the quiet text an empty one shows.
+    pub field: Color,
+    pub field_hint: Color,
     /// A plain button.
     pub button: Color,
     pub button_hover: Color,
@@ -458,6 +453,8 @@ static CURRENT: Theme = Theme {
         switch_width: 34,
         switch_height: 20,
         thumb: 16,
+        field: Color::rgb(29, 32, 41),
+        field_hint: Color::rgb(118, 124, 142),
         button: Color::rgb(61, 66, 82),
         button_hover: Color::rgb(73, 79, 97),
         button_active: Color::rgb(88, 94, 115),
@@ -478,7 +475,6 @@ static CURRENT: Theme = Theme {
     log: LOG,
     fonts: FONTS,
     launcher: Launcher {
-        colors: LAUNCHER,
         border: [
             Color::rgb(0xFF, 0xFF, 0xFF),
             Color::rgb(0xA0, 0xC8, 0xF0),
@@ -487,9 +483,8 @@ static CURRENT: Theme = Theme {
             Color::rgb(0x30, 0x60, 0xB0),
         ],
         radius: 12,
-        border_width: 8,
+        border_width: 3,
         inner_radius: 4,
-        search_radius: 7,
         row_radius: 6,
     },
     paint: PAINT,
@@ -516,15 +511,6 @@ const FONTS: FontsColors = FontsColors {
     preview_border: Color::rgb(60, 60, 80),
     preview_label: Color::rgb(120, 120, 160),
     preview_text: Color::rgb(220, 220, 230),
-};
-const LAUNCHER: LauncherColors = LauncherColors {
-    back: Color::rgb(42, 45, 53),
-    search_back: Color::rgb(30, 32, 40),
-    search_border: Color::rgb(62, 66, 80),
-    text: Color::rgb(220, 220, 230),
-    dim: Color::rgb(130, 130, 145),
-    placeholder: Color::rgb(100, 100, 115),
-    cursor: Color::rgb(220, 220, 230),
 };
 const PAINT: PaintColors = PaintColors {
     back: Color::rgb(45, 45, 45),
@@ -654,6 +640,8 @@ static FIXTURE: Theme = Theme {
         switch_width: 40,
         switch_height: 18,
         thumb: 12,
+        field: Color::rgb(0, 32, 96),
+        field_hint: Color::rgb(128, 160, 255),
         button: Color::rgb(0, 96, 32),
         button_hover: Color::rgb(0, 160, 255),
         button_active: Color::rgb(255, 0, 128),
@@ -674,7 +662,6 @@ static FIXTURE: Theme = Theme {
     log: LOG.tinted(Tint::Vivid),
     fonts: FONTS.tinted(Tint::Vivid),
     launcher: Launcher {
-        colors: LAUNCHER.tinted(Tint::Vivid),
         border: [
             Color::rgb(255, 255, 0),
             Color::rgb(255, 160, 0),
@@ -685,7 +672,6 @@ static FIXTURE: Theme = Theme {
         radius: 9,
         border_width: 5,
         inner_radius: 3,
-        search_radius: 7,
         row_radius: 6,
     },
     paint: PAINT.tinted(Tint::Vivid),
@@ -805,6 +791,8 @@ static ALT: Theme = Theme {
         switch_width: 40,
         switch_height: 22,
         thumb: 18,
+        field: Color::rgb(255, 253, 248),
+        field_hint: Color::rgb(140, 131, 113),
         button: Color::rgb(222, 216, 204),
         button_hover: Color::rgb(206, 198, 182),
         button_active: Color::rgb(188, 179, 160),
@@ -825,7 +813,6 @@ static ALT: Theme = Theme {
     log: LOG.tinted(Tint::Negative),
     fonts: FONTS.tinted(Tint::Negative),
     launcher: Launcher {
-        colors: LAUNCHER.tinted(Tint::Negative),
         border: [
             Color::rgb(120, 40, 0),
             Color::rgb(160, 70, 20),
@@ -836,7 +823,6 @@ static ALT: Theme = Theme {
         radius: 16,
         border_width: 10,
         inner_radius: 6,
-        search_radius: 7,
         row_radius: 6,
     },
     paint: PAINT.tinted(Tint::Negative),

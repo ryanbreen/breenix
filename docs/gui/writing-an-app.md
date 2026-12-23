@@ -92,6 +92,14 @@ press can be taken back by moving off. Give the button that Return presses `Kind
 that loses something `Kind::Destructive`, and size a button with `preferred_width(theme)`. Use a
 `Switch` for a setting that takes effect at once, and a `Checkbox` for one that waits for a button.
 
+A `TextField` holds one line. Give it a `name`, and a `placeholder` if you like. `key` reports
+`TextEvent::Changed` when the text changed and `TextEvent::Submitted` for Return. Keep passing it
+the pointer while the button is down, so a drag can select past its side. Selecting, moving by words,
+undo, and Command X, C, and V are the field's own work; the runner connects the desktop's
+clipboard. Mark a wrong entry with `set_error(true)` and say why beside it. For a password add
+`.secret()`: it shows dots, reports only its length in the UI tree, and wipes its text; read it
+with `secret_bytes`.
+
 A `List` takes its rows as `ListItem`s: a key, a name, and if you like an icon, a second line, or
 a section heading. Change them with `set_items`; the selection stays on the row with the same
 key. It reports `ListEvent::Selected(row)` when the selection moves and `ListEvent::Activated(row)`
