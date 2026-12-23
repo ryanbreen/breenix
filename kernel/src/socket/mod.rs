@@ -8,6 +8,7 @@ pub mod datagram;
 pub mod icmp;
 pub mod object;
 pub mod opts;
+pub mod packet;
 mod ping_groups;
 pub mod tcp;
 pub mod types;

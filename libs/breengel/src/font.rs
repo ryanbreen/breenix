@@ -168,6 +168,8 @@ pub struct FontWatcher {
     last_check: Option<u64>,
     interval_ns: u64,
     enabled: bool,
+    /// Whether libbui draws this process's text in the display font.
+    shared: bool,
 }
 impl Default for FontWatcher {
     fn default() -> Self {
@@ -205,6 +207,7 @@ impl FontWatcher {
             last_check: Some(crate::clock::now_ns()),
             interval_ns: CHECK_NS,
             enabled: true,
+            shared: false,
         })
     }
     pub fn disabled() -> Self {
@@ -218,7 +221,20 @@ impl FontWatcher {
             last_check: None,
             interval_ns: CHECK_NS,
             enabled: false,
+            shared: false,
         }
+    }
+    /// Have libbui's widgets and text calls draw in the display font at its configured size,
+    /// now and after each change `poll` reports. A window does this with its own watcher.
+    pub fn share_with_widgets(&mut self) {
+        self.shared = true;
+        self.share();
+    }
+    /// libbui gets its own glyph cache over the parsed font, which it shares with this one's.
+    fn share(&self) {
+        let Some(font) = self.display_font.as_ref().filter(|_| self.shared) else { return };
+        let font = CachedFont::with_default_cache(font.font().clone());
+        libbui::text::set_font(Some(font), self.config.display_size);
     }
     /// Legacy poll-count hints cannot weaken the 250 ms minimum.
     pub fn set_poll_interval(&mut self, interval_ms: u32) {
@@ -318,6 +334,7 @@ impl FontWatcher {
         }
         self.config = config;
         self.config_stamp = Some(config_stamp);
+        if display { self.share(); }
         Ok(Some(FontChange { mono, display }))
     }
 }

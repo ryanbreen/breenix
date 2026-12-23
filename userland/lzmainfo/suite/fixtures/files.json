@@ -1,0 +1,44 @@
+{
+  "entries": [
+    {
+      "kind": "file",
+      "path": "a.lzma",
+      "hex": "5d00008000ffffffffffffffff00309b0a67248e5c2696fbb251e2b0dc0cec3355267e7a972effff99390000"
+    },
+    {
+      "kind": "file",
+      "path": "known.lzma",
+      "hex": "5d00008000140000000000000000309b0a67248e5c2696fbb251e2b0dc0cec3355267e7a972effff99390000"
+    },
+    {
+      "kind": "file",
+      "path": "plain",
+      "hex": "706c61696e20627261766f0a616c7068612e0a"
+    },
+    {
+      "kind": "file",
+      "path": "short",
+      "hex": "5d00008000ffffffff"
+    },
+    {
+      "kind": "file",
+      "path": "a.xz",
+      "hex": "fd377a585a000004e6d6b4460200210116000000742fe5a3010013616c7068610a627261766f0a636861726c69650a00e26a2850363d8f7600012c14f80a6d031fb6f37d010000000004595a"
+    },
+    {
+      "kind": "file",
+      "path": "settings.lzma",
+      "hex": "6500000100404b4c000000000000309b0a67248e5c2696fbb251e2b0dc0cec3355267e7a972effff99390000"
+    },
+    {
+      "kind": "file",
+      "path": "large.lzma",
+      "hex": "5d00000004000000c00000000000309b0a67248e5c2696fbb251e2b0dc0cec3355267e7a972effff99390000"
+    },
+    {
+      "kind": "file",
+      "path": "-dash",
+      "hex": "5d00008000ffffffffffffffff00309b0a67248e5c2696fbb251e2b0dc0cec3355267e7a972effff99390000"
+    }
+  ]
+}

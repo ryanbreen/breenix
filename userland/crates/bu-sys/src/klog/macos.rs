@@ -92,6 +92,10 @@ pub fn rtc(_: BorrowedFd<'_>, _: u64, _: &mut [i32; 9]) -> Result<()> {
     unsupported()
 }
 
+pub fn rtc_alarm(_: BorrowedFd<'_>, _: u64, _: &mut [i32; 10]) -> Result<()> {
+    unsupported()
+}
+
 pub fn published_rate() -> Result<i64> {
     unsupported()
 }

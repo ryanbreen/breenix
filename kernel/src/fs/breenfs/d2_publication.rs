@@ -43,7 +43,7 @@ fn name(index: usize) -> String {
 }
 
 fn grow(fs: &Fs) {
-    let attrs = InodeAttrs { mode: 0o777, uid: 0, gid: 0 };
+    let attrs = InodeAttrs::new(0o777, 0, 0);
     for i in 0..120 {
         let target = [b't'; 351];
         fs.create(2, name(i).as_bytes(), NewNode::Symlink {

@@ -1,0 +1,9 @@
+a.lzma:1:alpha
+a.lzma:2:bravo
+a.lzma:3:charlie
+b.lzma:1:alpha
+b.lzma:2:Bravo
+b.lzma:3:charlie
+b.lzma:4:delta
+plain:1:plain bravo
+plain:2:alpha.

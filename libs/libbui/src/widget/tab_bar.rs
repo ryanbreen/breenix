@@ -197,6 +197,49 @@ impl TabBar {
     pub fn last_update_redraw(&self) -> bool {
         self.redraw
     }
+    /// A key for the bar when it has the keyboard: Left and Right choose the tab beside the
+    /// selected one, Home and End the first and last, and the chosen tab scrolls into view.
+    /// Returns `ValueChanged(index)` when the selection moved.
+    pub fn key(&mut self, input: &crate::KeyInput<'_>) -> WidgetEvent {
+        use crate::Key;
+        self.redraw = false;
+        if !self.enabled || !self.focused || self.labels.is_empty() || input.primary() || input.alt {
+            return WidgetEvent::None;
+        }
+        let last = self.labels.len() - 1;
+        let to = match input.key {
+            Key::Left => self.selected.saturating_sub(1),
+            Key::Right => (self.selected + 1).min(last),
+            Key::Home => 0,
+            Key::End => last,
+            _ => return WidgetEvent::None,
+        };
+        if to == self.selected {
+            return WidgetEvent::None;
+        }
+        self.selected = to;
+        self.show(to);
+        self.redraw = true;
+        WidgetEvent::ValueChanged(to as f32)
+    }
+    /// Scroll overflowing tabs so tab `index` is whole in the bar, or as near as it fits.
+    fn show(&mut self, index: usize) {
+        if !self.overflowing() {
+            return;
+        }
+        let before = self.scroll;
+        self.scroll = self.scroll.min(index);
+        while self.scroll < index {
+            let t = self.tab_rect(index);
+            if t.x + t.w <= self.rect.x + self.rect.w {
+                break;
+            }
+            self.scroll += 1;
+        }
+        if self.scroll != before {
+            crate::layout::layout_changed();
+        }
+    }
     fn update_inner(&mut self, input: &InputState) -> WidgetEvent {
         self.hovered = self.hit_test(input.mouse_x, input.mouse_y);
 
@@ -247,7 +290,8 @@ impl TabBar {
                     shapes::rounded_rect(fb, r.x + self.strip.side, r.y + self.strip.rise, r.w - 2 * self.strip.side, h, h / 2, fill);
                 }
                 let color = if self.enabled && is_selected { strip.text_active } else { strip.text };
-                text::draw_label(fb, label, &r, self.strip.text_size, color, theme);
+                let inner = Rect::new(r.x + self.strip.side + theme.space.m, r.y, r.w - 2 * (self.strip.side + theme.space.m), r.h);
+                text::draw_label(fb, label, &inner, self.strip.text_size, color, theme);
                 continue;
             }
 

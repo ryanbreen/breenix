@@ -36,6 +36,24 @@ fn desktop_press_clears_launcher_focus_but_chrome_and_grabs_do_not() {
     assert_eq!(s.focus(), Some(20), "a captured drag is not a desktop click");
     assert!(out.focus.is_none());
 }
+
+#[test]
+fn login_screen_keeps_the_keyboard_when_a_press_misses_its_window() {
+    // A 5120x3200 display: the login window is 4096 wide, with 512 of the same field each side.
+    let login = [Content { id: 1, x: 512, y: 0, width: 4096, height: 3200 }];
+    let mut s = Stack::new();
+    s.add(1, true);
+    let mut r = Router::for_login();
+    for x in [200, 5000] {
+        let out = r.route(&mut s, &login, 1, (x, 1600), true, button(0x110, 1));
+        assert_eq!(s.focus(), Some(1), "a press at x={x}");
+        assert!(out.focus.is_none() && out.notices.is_empty());
+        r.route(&mut s, &login, 1, (x, 1600), true, button(0x110, 0));
+    }
+    let out = r.route(&mut s, &login, 1, (2560, 1600), true, button(0x110, 1));
+    assert!(has(&out.notices, 1, NoticeKind::Button { code: 0x110, pressed: true }, 2048, 1600));
+}
+
 fn button(code: u16, value: i32) -> Action { Action::Button { code, value } }
 fn has(notices: &[Notice], id: u64, kind: NoticeKind, x: i32, y: i32) -> bool {
     notices.contains(&Notice { id, kind, x, y })

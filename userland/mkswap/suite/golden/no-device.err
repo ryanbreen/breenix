@@ -1,0 +1,2 @@
+{prog}: error: Nowhere to set up swap on?
+Try '{prog} --help' for more information.

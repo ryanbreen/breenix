@@ -127,7 +127,7 @@ class CacheTests(unittest.TestCase):
     def test_content_key_tracks_source_script_toolchain_and_external_library(self):
         names = ['Cargo.lock', 'userspace/programs/Cargo.lock', 'userspace/source.rs', 'scripts/create_ext2_disk.sh', 'scripts/libc-clean-archive.py', 'rust-toolchain.toml']
         names += ['userland/sshd/src/main.rs', 'userland/Cargo.toml', 'userland/Cargo.lock']
-        names += ['scripts/userland_programs.py', 'userspace/programs/userland-image.py',
+        names += ['scripts/userland_programs.py', 'userspace/programs/build_plan.py',
                   'userland/sshd/Cargo.toml', 'libs/libbreenix/src/layout.tsv']
         console = ROOT / 'userspace/programs/src/suite_breengel/console_picture.rs'
         names += [str((console.parent / name).resolve().relative_to(ROOT))

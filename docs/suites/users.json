@@ -289,6 +289,26 @@
           "title": "MSG_OOB sends and receives an urgent byte, and a read stops at its mark"
         },
         {
+          "id": "net-rename",
+          "title": "SIOCSIFNAME renames a downed lo, keeping its index, and refuses an up, missing, taken, or invalid name and a user"
+        },
+        {
+          "id": "net-multicast",
+          "title": "SIOCADDMULTI and SIOCDELMULTI keep eth0's link-layer list in /proc/net/dev_mcast, and refuse lo, another family, a missing group, and a user"
+        },
+        {
+          "id": "net-pmtu",
+          "title": "IP_MTU_DISCOVER DO and PROBE refuse a datagram over the MTU, reported with it, DONT and WANT send it as RFC 791 fragments, and IP_MTU reads the path MTU"
+        },
+        {
+          "id": "net-packet",
+          "title": "A root-only AF_PACKET socket exchanges ARP with the gateway, reports sockaddr_ll addresses, and refuses what packet(7) does not do"
+        },
+        {
+          "id": "net-tunnel",
+          "title": "The tunnel requests are a stub: no tunnel exists (ENODEV), adding one is EOPNOTSUPP, and a user's add is EPERM"
+        },
+        {
           "id": "mount-flags",
           "title": "nosuid, nodev, noexec, and read-only mounts each refuse what mount(2) says and nothing else, and only root mounts"
         },
@@ -343,6 +363,62 @@
         {
           "id": "oom-score-adj",
           "title": "/proc/<pid>/oom_score_adj reads and writes -1000 to 1000, is inherited by fork, and keeps a user above the floor root set (EACCES)"
+        },
+        {
+          "id": "personality",
+          "title": "personality sets PER_LINUX with the flags it honours and refuses the rest (EINVAL), and fork, exec, uname, and /proc/<pid>/personality follow it"
+        },
+        {
+          "id": "sched-attr",
+          "title": "sched_setattr and sched_getattr agree on the 48- and 56-byte layouts, refuse a short or nonzero-tailed struct (EINVAL, E2BIG), and keep a user from lowering its nice value (EPERM)"
+        },
+        {
+          "id": "sched-clamp",
+          "title": "Utilization clamps are refused (EOPNOTSUPP) and change nothing"
+        },
+        {
+          "id": "sched-nice",
+          "title": "A nice 19 process set through sched_setattr gets under a quarter of a CPU it shares with a nice 0 one"
+        },
+        {
+          "id": "sched-core",
+          "title": "PR_SCHED_CORE is not supported (EINVAL)"
+        },
+        {
+          "id": "login-tag",
+          "title": "Root sets the login-session tag, fork, spawn, exec, setsid, and a change of user keep it, and a user may not set or signal by it (EPERM)"
+        },
+        {
+          "id": "login-tag-chain",
+          "title": "One SIGKILL by login-session tag ends a fork chain racing to outrun it"
+        },
+        {
+          "id": "sysfs-cpu",
+          "title": "/sys is sysfs; its CPU lists agree with /proc/stat, and a write to cpuN/online fails (EOPNOTSUPP)"
+        },
+        {
+          "id": "sysfs-memory",
+          "title": "Each memory block's sysfs directory reports it online and not removable, the blocks cover MemTotal, and a write to state fails (EOPNOTSUPP)"
+        },
+        {
+          "id": "hugepages",
+          "title": "meminfo, status, and sysfs report an empty huge-page pool; growing it fails (EOPNOTSUPP), MAP_HUGETLB and SHM_HUGETLB fail (ENOMEM for root, EPERM for a user), and MAP_HUGETLB on a bad descriptor fails (EBADF)"
+        },
+        {
+          "id": "no-proc-profile",
+          "title": "There is no /proc/profile (ENOENT), as on a kernel booted without profile="
+        },
+        {
+          "id": "watchdog-status",
+          "title": "/dev/watchdog's GETSUPPORT, GETSTATUS, GETBOOTSTATUS, and GETTIMELEFT agree with /sys/class/watchdog/watchdog0, which reads inactive again after magic close"
+        },
+        {
+          "id": "rtc-set-time",
+          "title": "Root's RTC_SET_TIME moves the RTC and puts it back (EIO on a firmware clock Breenix does not drive yet), bad dates fail (EINVAL), and a user's fails (EPERM)"
+        },
+        {
+          "id": "rtc-alarm",
+          "title": "RTC_ALM_SET, RTC_WKALM_SET, and RTC_AIE_ON/OFF set, read, enable, and disable the alarm for root only (EPERM), an alarm the clock cannot hold fails (EINVAL), and there is no /sys/power/state (ENOENT); a firmware clock Breenix does not drive yet refuses the six alarm requests (EINVAL)"
         },
         {
           "id": "proc-fd-other",

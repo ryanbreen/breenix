@@ -1,7 +1,7 @@
 use libbui::input::PointerCapture;
 use libbui::tree::{Flag, Role};
 use libbui::widget::{
-    button::Button, checkbox::Checkbox, file_picker::{FileEntry, FilePicker}, label::Label,
+    button::Button, checkbox::Checkbox, label::Label,
     list::{List, ListItem}, menu_bar::{Menu, MenuBar, MenuItem}, panel::Panel,
     scroll_bar::ScrollBar, slider::Slider, tab_bar::TabBar, text_field::TextField, Widget,
 };
@@ -61,43 +61,41 @@ fn widget_set_reports_roles_values_flags_and_children() {
         MenuItem::checkable(b"Show", 1, libbui::shortcut::Shortcut::NONE, true),
     ] }]);
     menu.layout(&theme);
-    menu.update(&InputState::from_raw(15, 25, 1, 0, 0), &theme);
+    // Press the heading where the look put it.
+    let file = menu.tree_nodes("menu", Some("root"), clip, &theme)[1].bounds;
+    let (fx, fy) = ((file[0] + file[2] / 2) as i32, (file[1] + file[3] / 2) as i32);
+    menu.update(&InputState::from_raw(fx, fy, 1, 0, 0), &theme);
     let m = menu.tree_nodes("menu", Some("root"), clip, &theme);
     assert_eq!(m.iter().map(|n| n.role).collect::<Vec<_>>(), vec![Role::Menubar, Role::Menu, Role::Menuitem]);
     assert!(m[1].flags.contains(&Flag::Expanded));
     assert!(m[2].flags.contains(&Flag::Checked));
     assert_eq!(m[2].parent.as_deref(), Some("menu/0"));
     assert!(m[2].clip[1] + m[2].clip[3] <= m[0].clip[1] + m[0].clip[3]);
-    let picker = FilePicker::new(r, b"/tmp".to_vec(), vec![FileEntry { name: b"note".to_vec(), is_dir: false, size: 3 }], &theme);
-    let p = picker.tree_nodes("picker", None, clip, &theme);
-    assert_eq!(p[0].role, Role::Dialog);
-    assert!(p.iter().any(|n| n.role == Role::Textfield && n.value == "/tmp"));
-    assert!(p.iter().any(|n| n.role == Role::Listitem && n.name == "note"));
-    assert_eq!(p.iter().filter(|n| n.role == Role::Button).count(), 2);
 }
 
 #[test]
 fn scrolled_items_keep_keys_and_report_ancestor_clip_and_visibility() {
-    let theme = *Theme::active();
+    // The square look's rows start at the list's own edge.
+    let theme = Theme::fixture();
     let mut list = List::new(Rect::new(10, 20, 100, 40), 20, vec![
         ListItem::new("a", "Alpha"), ListItem::new("b", "Beta"), ListItem::new("c", "Gamma"),
     ]);
+    list.set_theme(&theme);
+    let keys = |nodes: &[libbui::tree::Node]| nodes.iter().map(|n| n.key.clone()).collect::<Vec<_>>();
     let ancestor = Rect::new(15, 20, 80, 35);
     let before = list.tree_nodes("list", Some("panel"), ancestor, &theme);
     assert_eq!(before[0].role, Role::List);
+    assert_eq!(keys(&before), ["list", "list/a", "list/b"]);
     assert!(before[1].flags.contains(&Flag::Visible));
-    assert!(!before[3].flags.contains(&Flag::Visible));
     list.set_offset(20);
     let after = list.tree_nodes("list", Some("panel"), ancestor, &theme);
-    assert_eq!(after[1].key, before[1].key);
-    assert_eq!(after[1].bounds, [10, 0, 100, 20]);
-    assert_eq!(after[1].clip, [15, 20, 80, 0]);
-    assert!(!after[1].flags.contains(&Flag::Visible));
-    assert_eq!(after[2].clip, [15, 20, 80, 20]);
-    assert_eq!(after[3].clip, [15, 40, 80, 15]);
+    assert_eq!(keys(&after), ["list", "list/b", "list/c"]);
+    assert_eq!(after[1].bounds, [10, 20, 100, 20]);
+    assert_eq!(after[1].clip, [15, 20, 80, 20]);
+    assert_eq!(after[2].clip, [15, 40, 80, 15]);
     list.update(&InputState::from_raw(20, 45, 1, 0, 1));
     assert_eq!(list.selected(), Some(2));
-    assert!(list.tree_nodes("list", None, ancestor, &theme)[3].flags.contains(&Flag::Selected));
+    assert!(list.tree_nodes("list", None, ancestor, &theme)[2].flags.contains(&Flag::Selected));
 }
 
 #[test]

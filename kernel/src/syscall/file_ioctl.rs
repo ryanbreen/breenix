@@ -7,6 +7,7 @@ use super::errno::{EAGAIN, EINVAL, EOPNOTSUPP, EPERM, ERANGE, EROFS, ENOTTY};
 use super::SyscallResult;
 use crate::fs::attrs::inode_flags::{self, FS_IOC32_GETFLAGS, FS_IOC32_SETFLAGS, FS_IOC_GETFLAGS, FS_IOC_SETFLAGS};
 use crate::fs::vfs::fiemap::{self, Fiemap, FiemapExtent, FstrimRange, FIBMAP, FITRIM, FIEMAP_FLAG_SYNC, FS_IOC_FIEMAP};
+use crate::fs::vfs::freeze::{FIFREEZE, FITHAW};
 use crate::fs::vfs::VNode;
 
 /// The control `request` on `node`, open as descriptor `fd`. A request
@@ -18,6 +19,7 @@ pub fn dispatch(node: &VNode, fd: i32, request: u64, arg: u64) -> Option<Syscall
         FS_IOC_FIEMAP => map(node, arg),
         FIBMAP => fibmap(node, arg),
         FITRIM => fitrim(arg),
+        FIFREEZE | FITHAW => freeze(node, request == FIFREEZE),
         _ => return None,
     };
     Some(match result {
@@ -126,4 +128,16 @@ fn fitrim(arg: u64) -> Result<u64, i32> {
     }
     super::userptr::copy_from_user(arg as *const FstrimRange).map_err(fault)?;
     Err(EOPNOTSUPP)
+}
+
+/// FIFREEZE and FITHAW (fsfreeze(8)) on the filesystem holding `node`: root
+/// only (CAP_SYS_ADMIN). The argument is unused. A filesystem that cannot
+/// freeze answers EOPNOTSUPP; `fs::vfs::freeze` gives the other errors.
+fn freeze(node: &VNode, freeze: bool) -> Result<u64, i32> {
+    if !root() {
+        return Err(EPERM);
+    }
+    let fs = &node.filesystem;
+    let result = if freeze { fs.freeze() } else { fs.thaw() };
+    result.map(|()| 0).map_err(|error| error.0)
 }

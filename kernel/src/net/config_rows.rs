@@ -3,7 +3,7 @@
 use alloc::string::String;
 use core::fmt::{self, Write};
 
-use super::interface::Route;
+use super::interface::{Names, Route};
 
 const ENOMEM: i32 = 12;
 
@@ -67,7 +67,7 @@ fn route_line(
 
 /// The whole of /proc/net/route, in destination order. The reference and use
 /// counts are Linux's historical zeros; no route here sets a metric of TCP's.
-pub fn routes(out: &mut String, routes: &[Route]) -> Result<(), i32> {
+pub fn routes(out: &mut String, routes: &[Route], names: &Names) -> Result<(), i32> {
     route_line(out, |out| out.write_str(ROUTE))?;
     // The table is short, so print its routes by repeatedly taking the next
     // in (destination, prefix, position) order.
@@ -83,7 +83,7 @@ pub fn routes(out: &mut String, routes: &[Route]) -> Result<(), i32> {
             write!(
                 out,
                 "{}\t{:08X}\t{:08X}\t{:04X}\t0\t0\t{}\t{:08X}\t0\t0\t0",
-                route.link.map_or("*", |link| link.name()),
+                route.link.map_or("*", |link| names.text(link)),
                 u32::from_le_bytes(route.dst),
                 u32::from_le_bytes(route.gateway),
                 route.flags(),
@@ -112,5 +112,22 @@ pub fn arp_row(
             write!(out, "{}{byte:02x}", if at == 0 { "" } else { ":" })?;
         }
         writeln!(out, "     *        {device}")
+    })
+}
+
+/// /proc/net/igmp's heading. No interface here takes part in IGMP (RFC 2236)
+/// or joins an IPv4 group, so the file is this line alone.
+pub const IGMP: &str = "Idx\tDevice    : Count Querier\tGroup    Users Timer\tReporter\n";
+
+/// One line of /proc/net/dev_mcast: the interface's index and name, the
+/// address's users and global users, and the address in hex, in the columns
+/// Linux printed. SIOCADDMULTI's addresses are global ones with one user.
+pub fn dev_mcast_row(out: &mut String, index: i32, device: &str, mac: [u8; 6]) -> Result<(), i32> {
+    append(out, 64, |out| {
+        write!(out, "{index:<4} {device:<15} {:<5} {:<5} ", 1, 1)?;
+        for byte in mac {
+            write!(out, "{byte:02x}")?;
+        }
+        writeln!(out)
     })
 }

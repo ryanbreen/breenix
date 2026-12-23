@@ -13,7 +13,7 @@ use crate::rasterizer::{GlyphBitmap, SubpixelBitmap};
 
 use crate::alpha::{blend, div255};
 use crate::color::Color;
-use crate::framebuf::{Box64, FrameBuf};
+use crate::framebuf::{Box64, FrameBuf, Rect};
 use crate::work;
 
 /// U+FFFD REPLACEMENT CHARACTER.
@@ -66,7 +66,7 @@ pub fn decode_utf8(bytes: &[u8]) -> impl Iterator<Item = u32> + '_ {
 }
 
 /// Blend a coverage bitmap at (x, y) + its offsets, inside the surface and clip.
-fn blit_coverage(fb: &mut FrameBuf, bitmap: &GlyphBitmap, x: i64, y: i64, fg: Color) {
+pub fn blit_coverage(fb: &mut FrameBuf, bitmap: &GlyphBitmap, x: i64, y: i64, fg: Color) {
     let (bx, by) = (x + bitmap.x_offset as i64, y + bitmap.y_offset as i64);
     let rect = Box64 { x0: bx, y0: by, x1: bx + bitmap.width as i64, y1: by + bitmap.height as i64 };
     let v = rect.intersect(&fb.clip_box());
@@ -182,6 +182,25 @@ pub fn draw_text(fb: &mut FrameBuf, font: &mut CachedFont, text: &str, x: i32, y
 pub fn draw_text_bytes(fb: &mut FrameBuf, font: &mut CachedFont, bytes: &[u8], x: i32, y: i32, size: f32, fg: Color) -> i32 {
     let glyphs = glyphs_of(font, decode_utf8(bytes)).collect();
     draw_glyphs(fb, font, glyphs, x, y, size, fg)
+}
+
+/// One run of text for [`draw_runs`], as libgfx's.
+pub struct TextRun<'a> {
+    pub bytes: &'a [u8],
+    pub x: i32,
+    pub y: i32,
+    pub size: f32,
+    pub fg: Color,
+    pub clip: Rect,
+}
+
+/// Draw `runs`, each as `draw_text_bytes` draws it under its clip.
+pub fn draw_runs(fb: &mut FrameBuf, font: &mut CachedFont, runs: &[TextRun<'_>]) {
+    for r in runs {
+        fb.push_clip(r.clip);
+        draw_text_bytes(fb, font, r.bytes, r.x, r.y, r.size, r.fg);
+        fb.pop_clip();
+    }
 }
 
 /// The width `draw_text` returns, without drawing.

@@ -10,7 +10,9 @@
 //!
 //! `breengel-widgets current|fixture OUTPUT` renders with that theme. Under `current` the
 //! digests must equal the approvals made before the cases moved to the fixture theme; under
-//! `fixture` they are what a guest boot of the cases must capture.
+//! `fixture` they are what a guest boot of the cases must capture. The menu cases render only
+//! under `fixture`: the menu has changed since those approvals (ruling DEV-645), and under the
+//! product's look it draws rounded corners, which the CPU raster lacks.
 use gfx_refgen::{
     color::Color,
     shortcut::Shortcut,
@@ -18,7 +20,6 @@ use gfx_refgen::{
     widget::{
         button::Button,
         checkbox::Checkbox,
-        file_picker::{FileEntry, FilePicker},
         label::Label,
         menu_bar::{Menu, MenuBar, MenuItem},
         scroll_bar::ScrollBar,
@@ -55,18 +56,18 @@ fn test_menus() -> Vec<Menu> {
         Menu {
             label: b"File",
             items: vec![
-                MenuItem::new(b"New", 1, Shortcut::ctrl(b'N')),
-                MenuItem::disabled(b"Save", 2, Shortcut::ctrl(b'S')),
-                MenuItem::new(b"Save As", 3, Shortcut::ctrl_shift(b'S')),
+                MenuItem::new(b"New", 1, Shortcut::cmd(b'N')),
+                MenuItem::disabled(b"Save", 2, Shortcut::cmd(b'S')),
+                MenuItem::new(b"Save As", 3, Shortcut::cmd_shift(b'S')),
                 MenuItem::separator(),
-                MenuItem::new(b"Quit", 4, Shortcut::ctrl(b'Q')),
+                MenuItem::new(b"Quit", 4, Shortcut::cmd(b'Q')),
             ],
         },
         Menu {
             label: b"Edit",
             items: vec![
-                MenuItem::new(b"Copy", 5, Shortcut::ctrl(b'C')),
-                MenuItem::new(b"Paste", 6, Shortcut::ctrl(b'V')),
+                MenuItem::new(b"Copy", 5, Shortcut::cmd(b'C')),
+                MenuItem::new(b"Paste", 6, Shortcut::cmd(b'V')),
             ],
         },
     ]
@@ -80,7 +81,7 @@ fn open_menu(theme: &Theme) -> MenuBar {
     m
 }
 
-fn scenes(theme: &Theme) -> Vec<(&'static str, Surface)> {
+fn scenes(theme: &Theme, menus: bool) -> Vec<(&'static str, Surface)> {
     let mut out = Vec::new();
 
     let mut g = frame(100, 40);
@@ -120,16 +121,18 @@ fn scenes(theme: &Theme) -> Vec<(&'static str, Surface)> {
     ScrollBar::new(Rect::new(4, 0, 12, 200), 10_000, 100).draw(&mut g, theme);
     out.push(("widgets/scrollbar-thumb", g));
 
-    let m = open_menu(theme);
-    let mut g = frame(330, 140);
-    m.draw(&mut g, theme);
-    out.push(("widgets/menubar-open", g));
+    if menus {
+        let m = open_menu(theme);
+        let mut g = frame(330, 220);
+        m.draw(&mut g, theme);
+        out.push(("widgets/menubar-open", g));
 
-    let mut m = open_menu(theme);
-    for i in [hover(40, 60), press(40, 60), release(40, 60)] { m.update(&i, theme); }
-    let mut g = frame(330, 140);
-    m.draw(&mut g, theme);
-    out.push(("widgets/menu-disabled", g));
+        let mut m = open_menu(theme);
+        for i in [hover(40, 100), press(40, 100), release(40, 100)] { m.update(&i, theme); }
+        let mut g = frame(330, 220);
+        m.draw(&mut g, theme);
+        out.push(("widgets/menu-disabled", g));
+    }
 
     let mut b = Button::new(Rect::new(20, 20, 100, 24), b"OK");
     b.set_focused(true);
@@ -150,16 +153,6 @@ fn scenes(theme: &Theme) -> Vec<(&'static str, Surface)> {
     let mut g = frame(100, 50);
     f.draw(&mut g, theme);
     out.push(("text-entry/scroll-to-cursor", g));
-
-    let mut entries = vec![FileEntry { name: b"Dir".to_vec(), is_dir: true, size: 0 }];
-    for i in (0..5).rev() {
-        entries.push(FileEntry { name: format!("file{i:03}").into_bytes(), is_dir: false, size: 10 });
-    }
-    let mut p = FilePicker::new(Rect::new(0, 0, 300, 240), b"/data".to_vec(), entries, theme);
-    p.show_error(b"Permission denied");
-    let mut g = frame(320, 250);
-    p.draw(&mut g, theme);
-    out.push(("text-entry/filepicker-errors", g));
 
     out
 }
@@ -209,15 +202,15 @@ fn intent(picture: &[u8], w: usize, h: usize) -> Vec<u8> {
 
 fn main() {
     let mut args = std::env::args().skip(1);
-    let theme = match args.next().as_deref() {
-        Some("current") => Theme::current(), // look-guard:ok: reproduces the digests approved before the fixture swap
-        Some("fixture") => Theme::fixture(),
+    let (theme, menus) = match args.next().as_deref() {
+        Some("current") => (Theme::current(), false), // look-guard:ok: reproduces the digests approved before the fixture swap
+        Some("fixture") => (Theme::fixture(), true),
         other => panic!("theme current or fixture, not {other:?}"),
     };
     let out = std::path::PathBuf::from(args.next().expect("output directory"));
     assert!(args.next().is_none(), "unexpected argument");
     std::fs::create_dir_all(&out).expect("create the output directory");
-    for (case, surface) in scenes(&theme) {
+    for (case, surface) in scenes(&theme, menus) {
         let (w, h) = (surface.width(), surface.height());
         let picture = bgrx(&surface);
         let screen = intent(&picture, w, h);

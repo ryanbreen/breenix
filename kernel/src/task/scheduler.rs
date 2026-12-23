@@ -55,6 +55,7 @@
 #[cfg(feature = "boot_tests")]
 use super::thread::ThreadPrivilege;
 use super::thread::{CpuContext, VirtAddr};
+use super::nice_quantum::Rivals;
 use super::thread::{SchedPolicy, Thread, ThreadState, TimerPop, TimerPopRecord};
 #[cfg(target_arch = "x86_64")]
 use crate::log_serial_println;
@@ -4296,18 +4297,33 @@ impl Scheduler {
 
     /// Whether `tid`, chosen again on `cpu`, keeps the processor rather than
     /// handing it to another queued thread: a real-time thread ranked above
-    /// every other thread queued there, or one that holds the head of its
-    /// priority (`Thread::settle_outgoing`) and that none ranks above.
+    /// the other threads queued there, or one that holds the head of its
+    /// priority (`Thread::settle_outgoing`) and that no queued thread outranks. A
+    /// SCHED_OTHER or SCHED_BATCH thread holds the head while its turn lasts.
     fn policy_keeps_cpu(&self, tid: u64, cpu: usize, holds_head: bool) -> bool {
         if !POLICIES_IN_USE.load(Ordering::Acquire) {
             return false;
         }
         let mine = self.sched_rank(tid);
-        if mine <= SchedPolicy::DEFAULT.rank() {
+        let default = SchedPolicy::DEFAULT.rank();
+        if mine < default || (mine == default && !holds_head) {
             return false;
         }
         let other = self.best_queued_rank(cpu, Some(tid));
         mine > other || (holds_head && mine >= other)
+    }
+
+    /// The rivals of SCHED_OTHER or SCHED_BATCH thread `tid` queued on `cpu`
+    /// (`nice_quantum::rivals`); no rivals for a thread of another policy.
+    fn turn_rivals(&self, tid: u64, cpu: usize) -> Rivals {
+        let Some(mine) = self.get_thread(tid).and_then(|thread| thread.turn_key()) else {
+            return Rivals::None;
+        };
+        let queued = self.per_cpu_queues[cpu]
+            .iter()
+            .filter(|&&queued| queued != tid)
+            .map(|&queued| self.get_thread(queued).and_then(|thread| thread.turn_key()));
+        super::nice_quantum::rivals(mine, queued)
     }
 
     /// Outgoing thread `tid` is being switched out, still able to run when
@@ -4319,14 +4335,18 @@ impl Scheduler {
         if !POLICIES_IN_USE.load(Ordering::Acquire) {
             return false;
         }
+        let rivals = if runnable { self.turn_rivals(tid, Self::current_cpu_id()) } else { Rivals::None };
         let Some(thread) = self.get_thread_mut(tid) else {
             return false;
         };
         if runnable {
-            thread.settle_outgoing(crate::time::get_cpu_ticks())
+            let head = thread.settle_outgoing(crate::time::get_cpu_ticks(), rivals);
+            if let Some(left) = thread.turn_left() {
+                rearm_quantum(left);
+            }
+            head
         } else {
-            thread.sched.yielded = false;
-            thread.sched.head_on_requeue = false;
+            thread.settle_blocked(crate::time::get_cpu_ticks());
             false
         }
     }
@@ -5378,7 +5398,13 @@ impl Scheduler {
         if Some(next_thread_id) == self.cpu_state[current_cpu].current_thread
             && next_thread_id != self.cpu_state[current_cpu].idle_thread
             && any_other_queued
-            && !self.policy_keeps_cpu(next_thread_id, current_cpu, true)
+            && !self.policy_keeps_cpu(
+                next_thread_id,
+                current_cpu,
+                // A queued real-time thread popped here holds its head; a
+                // SCHED_OTHER one's turn was not settled, so it does not.
+                self.sched_rank(next_thread_id) > SchedPolicy::DEFAULT.rank(),
+            )
         {
             // Current thread was popped but other threads are waiting.
             // DON'T push current back to queue yet — defer until after context save.
@@ -10694,10 +10720,33 @@ pub fn thread_fate(tid: u64) -> Option<(bool, bool, bool)> {
 }
 
 /// Whether any thread has ever been given SCHED_FIFO, SCHED_RR or
-/// SCHED_IDLE. Until one has, every run queue is in arrival order and the
-/// scheduler keeps it that way without looking at policies.
+/// SCHED_IDLE, a boosted rank, or a nonzero nice value. Until one has, each
+/// run queue is in arrival order and the scheduler keeps it that way without
+/// looking at policies, and a turn ends at each reschedule.
 static POLICIES_IN_USE: core::sync::atomic::AtomicBool =
     core::sync::atomic::AtomicBool::new(false);
+
+/// A process's nice value was set to `nice` (setpriority, sched_setattr): from
+/// the first nonzero one, a SCHED_OTHER or SCHED_BATCH thread's turn lasts its
+/// quantum against threads of other nice values (`nice_quantum::keeps_turn`).
+pub fn note_nice(nice: i8) {
+    if nice != 0 {
+        POLICIES_IN_USE.store(true, Ordering::Release);
+    }
+}
+
+/// The executing CPU's current thread, switched out and holding its turn
+/// (`Thread::turn_left`), has `ticks` of it left: count the CPU's quantum
+/// from there. When the timer ended the quantum it restarted the count at
+/// the default 10 ticks, which a thread kept on the CPU would otherwise run
+/// whatever its own quantum. A thread that does not stay is replaced by a
+/// dispatch, which sets the quantum for the thread it installs.
+fn rearm_quantum(ticks: u32) {
+    #[cfg(target_arch = "x86_64")]
+    crate::per_cpu::set_quantum(ticks);
+    #[cfg(target_arch = "aarch64")]
+    crate::arch_impl::aarch64::timer_interrupt::set_quantum(ticks);
+}
 
 /// Change thread `tid`'s scheduling policy in one scheduler transaction
 /// (#1320): `change` is given the policy the thread has and returns the one

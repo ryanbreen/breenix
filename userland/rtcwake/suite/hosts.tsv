@@ -1,0 +1,16 @@
+no-time	run	unprivileged
+zero-seconds	run	unprivileged
+missing-device	run	unprivileged
+missing-device-path	run	unprivileged
+missing-device-disable	run	unprivileged
+missing-device-date	run	unprivileged
+missing-device-time	run	unprivileged
+missing-device-verbose	run	unprivileged
+bad-seconds	run	unprivileged
+bad-time	run	unprivileged
+bad-date	run	unprivileged
+bad-mode	run	unprivileged
+exclusive-times	run	unprivileged
+exclusive-scales	run	unprivileged
+bad-option	run	unprivileged
+no-value	run	unprivileged

@@ -42,11 +42,11 @@ use breengel::tree::{Flag, Node, Role, Tree};
 use breengel::{CachedFont, Event, Handled, Window};
 use hits::{Hit, Hits, Target};
 use layout::{Area, Frame, VISIBLE_IFACES};
-use libbui::text::ScaledText;
+use libbui::text::{self, Runs, ScaledText};
 use libbui::theme::Hue;
+use libbui::widget::dialog::{self, ButtonState, Kind};
 use libbui::widget::group::{self, BadgeKind};
 use libbui::{Rect, Theme};
-use libgfx::bitmap_font;
 use libgfx::color::Color;
 use libgfx::shapes;
 use libgfx::smooth;
@@ -99,51 +99,11 @@ fn load_datetime() -> Loaded<datetime::DateTime> {
     }
 }
 
-/// A frame's text, drawn after its shapes, each run clipped to its area and in its own size.
-#[derive(Default)]
-struct Text {
-    runs: Vec<(String, i32, i32, f32, Color, [i32; 4])>,
-    /// While set, each run is clipped to it as well: the scrolled column's viewport.
-    bound: Option<[i32; 4]>,
-}
-
 /// The overlap of two device rectangles, with a width or height of 0 when they do not meet.
 fn intersect(a: [i32; 4], b: [i32; 4]) -> [i32; 4] {
     let (x0, y0) = (a[0].max(b[0]), a[1].max(b[1]));
     let (x1, y1) = ((a[0] + a[2]).min(b[0] + b[2]), (a[1] + a[3]).min(b[1] + b[3]));
     [x0, y0, (x1 - x0).max(0), (y1 - y0).max(0)]
-}
-
-impl Text {
-    fn push(&mut self, text: impl Into<String>, x: i32, y: i32, t: &ScaledText, color: Color, clip: [i32; 4]) {
-        let clip = self.bound.map_or(clip, |b| intersect(clip, b));
-        self.runs.push((text.into(), x, y, t.size, color, clip));
-    }
-    /// `text` in the look's title weight: struck twice a device pixel apart at scale 2 when the
-    /// look's titles are medium, as bwm's window title is.
-    fn push_medium(&mut self, text: &str, x: i32, y: i32, t: &ScaledText, color: Color, clip: [i32; 4]) {
-        self.push(text, x, y, t, color, clip);
-        if Theme::active().text.medium && t.scale >= 2 {
-            self.push(text, x + 1, y, t, color, clip);
-        }
-    }
-    fn finish(self, fb: &mut Surface, font: Option<&mut CachedFont>) {
-        if let Some(font) = font {
-            let runs: Vec<ttf_font::TextRun<'_>> = self
-                .runs
-                .iter()
-                .map(|(text, x, y, size, fg, c)| ttf_font::TextRun { bytes: text.as_bytes(), x: *x, y: *y, size: *size, fg: *fg, clip: Clip::new(c[0], c[1], c[2], c[3]) })
-                .collect();
-            ttf_font::draw_runs(fb, font, &runs);
-        } else {
-            let (_, raster) = libbui::text::scaled_font(16.0, fb.ui_scale());
-            for (text, x, y, _, fg, c) in self.runs {
-                fb.push_clip(Clip::new(c[0], c[1], c[2], c[3]));
-                bitmap_font::draw_text_at(fb, text.as_bytes(), x.max(0) as usize, y.max(0) as usize, fg, raster);
-                fb.pop_clip();
-            }
-        }
-    }
 }
 
 /// The look's type sizes at the window's scale, the window's size in device pixels, and the
@@ -163,7 +123,7 @@ struct Painter {
 impl Painter {
     fn new(font: Option<&CachedFont>, scale: u32, w: i32, h: i32, f: Frame) -> Self {
         let sizes = Theme::active().text;
-        let at = |size| ScaledText::new(font, size, scale);
+        let at = |size| ScaledText::new(font, text::em(size), scale);
         Painter {
             display: at(sizes.display),
             title: at(sizes.title),
@@ -256,25 +216,11 @@ fn selection(fb: &mut Surface, p: &Painter, r: Area, focused: bool) {
 }
 
 /// A button whose label is `label_w` device pixels wide, centred in `r`.
-fn button(fb: &mut Surface, text: &mut Text, p: &Painter, r: [i32; 4], (label, label_w): (&str, i32), enabled: bool, focused: (bool, Color)) {
+fn button(fb: &mut Surface, text: &mut Runs, p: &Painter, r: [i32; 4], (label, label_w): (&str, i32), enabled: bool, focused: (bool, Color)) {
     let theme = Theme::active();
     control(fb, p, r, theme.widget_bg, focused);
     let color = if enabled { theme.text_primary } else { theme.text_secondary };
     text.push(label, r[0] + (r[2] - label_w) / 2, r[1] + p.middle(r[3], &p.body), &p.body, color, r);
-}
-
-/// A sheet's default button on the sheet: the accent's fill and its text, ringed by the
-/// look's focus ring while it has the focus.
-fn default_button(fb: &mut Surface, text: &mut Text, p: &Painter, r: [i32; 4], (label, label_w): (&str, i32), enabled: bool, focused: bool) {
-    let theme = Theme::active();
-    if !enabled {
-        return button(fb, text, p, r, (label, label_w), false, (focused, theme.group.back));
-    }
-    if focused {
-        focus_ring(fb, p, r, theme.group.back);
-    }
-    smooth::rounded_rect(fb, r[0], r[1], r[2], r[3], p.px(theme.radius), theme.accent);
-    text.push(label, r[0] + (r[2] - label_w) / 2, r[1] + p.middle(r[3], &p.body), &p.body, theme.text_active, r);
 }
 
 fn button_label(app: &App, b: Button) -> &'static str {
@@ -462,7 +408,7 @@ fn glyph(fb: &mut Surface, pane: Pane, r: [i32; 4]) {
 
 /// A round avatar `d` logical units across at (`x`, `y`), in the colour its account's name
 /// hashes to, with the account's initials in the look's glyph colour.
-fn avatar(fb: &mut Surface, text: &mut Text, p: &Painter, font: &mut Option<CachedFont>, (x, y, d): (i32, i32, i32), row: &UserRow, t: &ScaledText) {
+fn avatar(fb: &mut Surface, text: &mut Runs, p: &Painter, font: &mut Option<CachedFont>, (x, y, d): (i32, i32, i32), row: &UserRow, t: &ScaledText) {
     let theme = Theme::active();
     let color = group::hue(theme, group::avatar_hue(&row.name));
     let a = p.area([x, y, d, d]);
@@ -474,7 +420,7 @@ fn avatar(fb: &mut Surface, text: &mut Text, p: &Painter, font: &mut Option<Cach
 
 /// A badge pill whose right edge is at logical `right`, centred on a row at `r`: an
 /// administrator's in the accent's kind, a standard account's plain. Returns its left edge.
-fn badge(fb: &mut Surface, text: &mut Text, p: &Painter, font: &mut Option<CachedFont>, r: Area, right: i32, admin: bool) -> i32 {
+fn badge(fb: &mut Surface, text: &mut Runs, p: &Painter, font: &mut Option<CachedFont>, r: Area, right: i32, admin: bool) -> i32 {
     let theme = Theme::active();
     let (label, kind) = if admin { ("Administrator", BadgeKind::Accent) } else { ("Standard", BadgeKind::Plain) };
     let w = group::badge_width(measure_logical(font, label, &p.caption), theme);
@@ -489,7 +435,7 @@ fn badge(fb: &mut Surface, text: &mut Text, p: &Painter, font: &mut Option<Cache
 }
 
 /// The pane list: a tile and a name per pane, the chosen pane in the soft accent.
-fn sidebar(fb: &mut Surface, text: &mut Text, hits: &mut Vec<Hit>, app: &App, p: &Painter) {
+fn sidebar(fb: &mut Surface, text: &mut Runs, hits: &mut Vec<Hit>, app: &App, p: &Painter) {
     let theme = Theme::active();
     let side = layout::sidebar(theme, p.f);
     fill(fb, p.area(side), theme.sidebar.back);
@@ -512,14 +458,16 @@ fn sidebar(fb: &mut Surface, text: &mut Text, hits: &mut Vec<Hit>, app: &App, p:
 }
 
 /// The pane's header: its tile, its title, and its description.
-fn header(fb: &mut Surface, text: &mut Text, p: &Painter, pane: Pane) {
+fn header(fb: &mut Surface, text: &mut Runs, p: &Painter, pane: Pane) {
     let theme = Theme::active();
     let t = layout::header_tile(theme, p.f);
     group::draw_tile(fb, &rect(t), theme.tiles.large_radius, group::hue(theme, pane_hue(pane)));
     glyph(fb, pane, p.area(t));
     let (left, width) = layout::column(theme, p.f);
     let x = t[0] + t[2] + theme.space.l;
-    let clip = p.area([x, t[1], left + width - x, t[3]]);
+    // Two lines of a large font may stand taller than the tile, into the space around it.
+    let room = theme.space.m;
+    let clip = p.area([x, t[1] - room, left + width - x, t[3] + 2 * room]);
     let block = p.title.line_h + p.small.line_h;
     let top = clip[1] + (clip[3] - block) / 2;
     text.push_medium(pane.title(), clip[0], top, &p.title, theme.text_primary, clip);
@@ -527,7 +475,7 @@ fn header(fb: &mut Surface, text: &mut Text, p: &Painter, pane: Pane) {
 }
 
 /// A section caption over a card.
-fn caption(text: &mut Text, p: &Painter, a: Area, label: &str) {
+fn caption(text: &mut Runs, p: &Painter, a: Area, label: &str) {
     let theme = Theme::active();
     let d = p.area([a[0] + theme.group.pad, a[1], a[2] - theme.group.pad, a[3]]);
     text.push(label, d[0], d[1] + p.middle(d[3], &p.caption), &p.caption, theme.text_secondary, d);
@@ -535,7 +483,7 @@ fn caption(text: &mut Text, p: &Painter, a: Area, label: &str) {
 
 /// A card of label-and-value rows: the label on the left, the value on the right in the
 /// secondary colour, shortened to fit.
-fn facts(fb: &mut Surface, text: &mut Text, p: &Painter, font: &mut Option<CachedFont>, card: Area, rows: &[(&str, String)]) {
+fn facts(fb: &mut Surface, text: &mut Runs, p: &Painter, font: &mut Option<CachedFont>, card: Area, rows: &[(&str, String)]) {
     let theme = Theme::active();
     let g = theme.group;
     let heights = vec![g.row_height; rows.len()];
@@ -554,7 +502,7 @@ fn facts(fb: &mut Surface, text: &mut Text, p: &Painter, font: &mut Option<Cache
     }
 }
 
-fn about_pane(fb: &mut Surface, text: &mut Text, p: &Painter, font: &mut Option<CachedFont>, about: &about::About) {
+fn about_pane(fb: &mut Surface, text: &mut Runs, p: &Painter, font: &mut Option<CachedFont>, about: &about::About) {
     let theme = Theme::active();
     let (g, tiles) = (theme.group, theme.tiles);
     let (hardware, software) = (about::hardware_rows(about), about::software_rows(about));
@@ -618,7 +566,7 @@ fn sign_button(fb: &mut Surface, hits: &mut Vec<Hit>, app: &App, p: &Painter, b:
 }
 
 /// A button sized to its label with its right edge at logical `right`, centred on row `r`.
-fn row_button(fb: &mut Surface, text: &mut Text, hits: &mut Vec<Hit>, app: &App, p: &Painter, font: &mut Option<CachedFont>, b: Button, r: Area, right: i32, backdrop: Color) {
+fn row_button(fb: &mut Surface, text: &mut Runs, hits: &mut Vec<Hit>, app: &App, p: &Painter, font: &mut Option<CachedFont>, b: Button, r: Area, right: i32, backdrop: Color) {
     let theme = Theme::active();
     let label = button_label(app, b);
     let label_w = measure(font, label, &p.body);
@@ -634,7 +582,7 @@ fn row_button(fb: &mut Surface, text: &mut Text, hits: &mut Vec<Hit>, app: &App,
 
 /// An account's name over its login, starting at logical `x` on row `r` and ending before
 /// `right`, with the signed-in account marked after its name.
-fn names(text: &mut Text, p: &Painter, font: &mut Option<CachedFont>, user: &UserRow, me: bool, (x, right): (i32, i32), r: Area) {
+fn names(text: &mut Runs, p: &Painter, font: &mut Option<CachedFont>, user: &UserRow, me: bool, (x, right): (i32, i32), r: Area) {
     let theme = Theme::active();
     let d = p.area(r);
     let (x, right) = (p.px(x), p.px(right));
@@ -657,7 +605,7 @@ fn names(text: &mut Text, p: &Painter, font: &mut Option<CachedFont>, user: &Use
     }
 }
 
-fn users_pane(fb: &mut Surface, text: &mut Text, hits: &mut Vec<Hit>, app: &App, p: &Painter, font: &mut Option<CachedFont>, users: &Users) {
+fn users_pane(fb: &mut Surface, text: &mut Runs, hits: &mut Vec<Hit>, app: &App, p: &Painter, font: &mut Option<CachedFont>, users: &Users) {
     let theme = Theme::active();
     let (g, tiles, sp) = (theme.group, theme.tiles, theme.space);
     let l = layout::users(theme, p.f, users.rows.len(), app.unlisted());
@@ -735,7 +683,7 @@ fn users_pane(fb: &mut Surface, text: &mut Text, hits: &mut Vec<Hit>, app: &App,
 
 /// The Network pane: the interfaces, with the two changes that act on the chosen one under
 /// them, then a card of the settings, the name servers and the host name with their buttons.
-fn network_pane(fb: &mut Surface, text: &mut Text, hits: &mut Vec<Hit>, app: &App, p: &Painter, font: &mut Option<CachedFont>, n: &network::Network) {
+fn network_pane(fb: &mut Surface, text: &mut Runs, hits: &mut Vec<Hit>, app: &App, p: &Painter, font: &mut Option<CachedFont>, n: &network::Network) {
     let theme = Theme::active();
     let g = theme.group;
     let l = layout::network(theme, p.f, n.interfaces.len());
@@ -822,7 +770,7 @@ fn network_pane(fb: &mut Surface, text: &mut Text, hits: &mut Vec<Hit>, app: &Ap
 /// The Date & Time pane: the clock card and the network time card, each row with the button
 /// that changes it where there is one, then how long a manual time lasts or why a change is
 /// unavailable.
-fn datetime_pane(fb: &mut Surface, text: &mut Text, hits: &mut Vec<Hit>, app: &App, p: &Painter, font: &mut Option<CachedFont>, d: &datetime::DateTime) {
+fn datetime_pane(fb: &mut Surface, text: &mut Runs, hits: &mut Vec<Hit>, app: &App, p: &Painter, font: &mut Option<CachedFont>, d: &datetime::DateTime) {
     let theme = Theme::active();
     let g = theme.group;
     let l = layout::datetime(theme, p.f);
@@ -876,7 +824,7 @@ fn render(fb: &mut Surface, app: &App, scale: u32, font: &mut Option<CachedFont>
     let f = Frame::new([logical(w), logical(h)], app.scroll);
     let p = Painter::new(font.as_ref(), scale, w, h, f);
     let mut hits = Vec::new();
-    let mut text = Text::default();
+    let mut text = Runs::default();
     fb.clear(theme.panel_bg);
 
     sidebar(fb, &mut text, &mut hits, app, &p);
@@ -885,7 +833,7 @@ fn render(fb: &mut Surface, app: &App, scale: u32, font: &mut Option<CachedFont>
     let view = p.area(layout::viewport(theme, f));
     let column_hits = hits.len();
     fb.push_clip(Clip::new(view[0], view[1], view[2], view[3]));
-    text.bound = Some(view);
+    text.set_bound(Some(view));
     header(fb, &mut text, &p, app.pane);
     let failed = match (app.pane, &app.about, &app.users) {
         (Pane::About, Loaded::Failed(e), _) | (Pane::Users, _, Loaded::Failed(e)) => Some(e.clone()),
@@ -930,19 +878,19 @@ fn render(fb: &mut Surface, app: &App, scale: u32, font: &mut Option<CachedFont>
         _ => {}
     }
     fb.pop_clip();
-    text.bound = None;
+    text.set_bound(None);
     for hit in &mut hits[column_hits..] {
         hit.rect = intersect(hit.rect, view);
     }
     hits.retain(|hit| hit.rect[2] > 0 && hit.rect[3] > 0);
     let status = p.area(layout::status_line(theme, f));
     text.push(app.status.clone(), status[0], status[1] + p.middle(status[3], &p.small), &p.small, theme.text_secondary, status);
-    text.finish(fb, font.as_mut());
+    text.draw(fb, font.as_mut());
 
     // A sheet covers the window; only its controls take clicks.
     let Some(sheet) = &app.sheet else { return hits };
     hits.clear();
-    let mut text = Text::default();
+    let mut text = Runs::default();
     // A sheet that sets a password states the rule beside the new password, the field it
     // describes; any other sheet's message is its question, under its title. Its lines come
     // from the layout, which scrolls a sheet taller than the window.
@@ -956,24 +904,25 @@ fn render(fb: &mut Surface, app: &App, scale: u32, font: &mut Option<CachedFont>
     // The field narrows, down to four controls' height, when the window is too narrow for it.
     let room = p.w - 2 * p.px(sp.m) - 2 * pad - label_w - hint_w;
     let field_w = p.px(theme.field_width).min(room).max(p.px(4 * ch));
-    let sheet_w = (label_w + field_w + hint_w).max(measure(font, &sheet.title, &p.heading)).max(message_w) + 2 * pad;
-    let s = [((p.w - sheet_w) / 2).max(p.px(sp.m)), p.px(l.top), sheet_w, p.px(l.h)];
-    let line = p.px(theme.border_width);
-    let radius = p.px(theme.group.radius);
-    // The sheet stands off the pane on a rim of the look's shadow.
-    let rim = p.px(sp.s);
-    smooth::rounded_rect(fb, s[0] - rim, s[1] - rim + line, s[2] + 2 * rim, s[3] + 2 * rim, radius + rim, theme.group.shadow);
-    smooth::rounded_rect(fb, s[0], s[1], s[2], s[3], radius, theme.border);
-    smooth::rounded_rect(fb, s[0] + line, s[1] + line, s[2] - 2 * line, s[3] - 2 * line, (radius - line).max(0), theme.group.back);
+    // The toolkit's dialog draws in logical units, so the sheet's box keeps to whole ones.
+    let k = p.body.scale.max(1) as i32;
+    let whole = |n: i32| (n + k - 1) / k * k;
+    let logical = |r: [i32; 4]| Rect { x: r[0] / k, y: r[1] / k, w: r[2] / k, h: r[3] / k };
+    let sheet_w = whole((label_w + field_w + hint_w).max(measure(font, &sheet.title, &p.heading)).max(message_w) + 2 * pad);
+    let s = [((p.w - sheet_w) / 2).max(p.px(sp.m)) / k * k, p.px(l.top), sheet_w, p.px(l.h)];
+    // The pane behind is dimmed, and the sheet floats over it on the dialog's panel (ruling
+    // DEV-650 (1)); its fields stay Preferences' own, so a secret keeps to its wiped buffer.
+    dialog::draw_backdrop(fb, Rect { x: 0, y: 0, w: (p.w + k - 1) / k, h: (p.h + k - 1) / k }, theme);
+    dialog::draw_panel(fb, logical(s), theme);
     let x0 = s[0] + pad;
     let title_y = p.px(l.title);
     text.push_medium(&sheet.title, x0, title_y + p.middle(row, &p.heading), &p.heading, theme.text_primary, s);
     if let Some(y) = l.message {
         text.push(sheet.message.clone(), x0, p.px(y) + p.middle(row, &p.small), &p.small, theme.text_secondary, s);
     }
-    let note = if sheet.pending { Some("Working\u{2026}".to_string()) } else { sheet.error.clone() };
-    if let Some(note) = note {
-        text.push(note, x0, p.px(l.note) + p.middle(row, &p.body), &p.body, theme.text_primary, s);
+    let note = if sheet.pending { Some(("Working\u{2026}".to_string(), theme.text_primary)) } else { sheet.error.clone().map(|e| (e, theme.dialog.error_text)) };
+    if let Some((note, color)) = note {
+        text.push(note, x0, p.px(l.note) + p.middle(row, &p.body), &p.body, color, s);
     }
     let fx = x0 + label_w;
     let field_h = p.px(ch);
@@ -983,7 +932,9 @@ fn render(fb: &mut Surface, app: &App, scale: u32, font: &mut Option<CachedFont>
         text.push(field.label, x0, y + p.middle(field_h, &p.small), &p.small, theme.text_secondary, s);
         control(fb, &p, r, theme.panel_bg, (app.focus == Focus::Field(i), theme.group.back));
         let inside = [r[0] + p.px(sp.s), r[1], r[2] - p.px(2 * sp.s), r[3]];
-        text.push(field.shown(), r[0] + p.px(sp.m), y + p.middle(field_h, &p.body), &p.body, theme.text_primary, inside);
+        let shown = field.shown();
+        let x = layout::field_text_x(r[0] + p.px(sp.m), r[0] + r[2] - p.px(sp.m), measure(font, &shown, &p.body));
+        text.push(shown, x, y + p.middle(field_h, &p.body), &p.body, theme.text_primary, inside);
         if beside == Some(i) {
             text.push(sheet.message.clone(), r[0] + r[2] + p.px(sp.m), y + p.middle(field_h, &p.small), &p.small, theme.text_secondary, s);
         }
@@ -1004,16 +955,20 @@ fn render(fb: &mut Surface, app: &App, scale: u32, font: &mut Option<CachedFont>
         text.push("Administrator", b[0] + c + p.px(sp.m), y + p.middle(field_h, &p.body), &p.body, theme.text_primary, area);
         hits.push(Hit { target: Target::Control(Focus::Check), rect: area });
     }
+    // The dialog's buttons at the right, Cancel left of the confirm button. A change that
+    // removes something has a red button, and Return presses Cancel (DEV-650 (2)).
     let (ok_w, cancel_w) = (measure(font, sheet.confirm, &p.body), measure(font, "Cancel", &p.body));
-    let bw = ok_w.max(cancel_w) + p.px(2 * sp.xl);
+    let bw = whole(ok_w.max(cancel_w) + p.px(2 * theme.dialog.button_pad)).max(p.px(theme.dialog.button_min));
     let by = p.px(l.buttons);
-    let cancel = [s[0] + s[2] - pad - bw, by, bw, field_h];
-    let ok = [cancel[0] - p.px(sp.m) - bw, by, bw, field_h];
-    default_button(fb, &mut text, &p, ok, (sheet.confirm, ok_w), !sheet.pending, app.focus == Focus::Ok);
-    button(fb, &mut text, &p, cancel, ("Cancel", cancel_w), !sheet.pending, (app.focus == Focus::Cancel, theme.group.back));
+    let ok = [s[0] + s[2] - pad - bw, by, bw, field_h];
+    let cancel = [ok[0] - p.px(sp.m) - bw, by, bw, field_h];
+    let (ok_kind, cancel_kind) = if sheet.destructive() { (Kind::Destructive, Kind::Default) } else { (Kind::Default, Kind::Cancel) };
+    let state = |focus| ButtonState { focused: app.focus == focus, enabled: !sheet.pending, ..ButtonState::default() };
+    dialog::draw_button(fb, logical(cancel), "Cancel", cancel_kind, state(Focus::Cancel), theme);
+    dialog::draw_button(fb, logical(ok), sheet.confirm, ok_kind, state(Focus::Ok), theme);
     hits.push(Hit { target: Target::Control(Focus::Ok), rect: ok });
     hits.push(Hit { target: Target::Control(Focus::Cancel), rect: cancel });
-    text.finish(fb, font.as_mut());
+    text.draw(fb, font.as_mut());
     hits
 }
 
@@ -1278,14 +1233,12 @@ fn main() {
         let mut serial = false;
         let count = match win.wait_dispatch(100_000_000, |delivered| {
             serial |= delivered.serial != 0;
-            match delivered.event.clone() {
+            match delivered.event.clone().shortcuts_as_close() {
                 Event::KeyPress { keycode, modifiers, .. } => {
                     if MODIFIER_KEYS.contains(&keycode) {
                         return Handled::NoChange;
                     }
-                    if modifiers.ctrl && keycode == 16 {
-                        close = true;
-                    } else if let Some(key) = key_of(keycode, modifiers.shift) {
+                    if let Some(key) = key_of(keycode, modifiers.shift) {
                         app.key(key);
                     }
                 }

@@ -112,7 +112,7 @@ pub fn menu(tree: &Tree, stage: usize, scale: u32) -> Result<(), String> {
     bounds(
         tree,
         "menu",
-        [0, 0, 640, if stage == 1 { 66 } else { 22 }],
+        [0, 0, 640, if stage == 1 { 124 } else { 36 }],
         scale,
     )?;
     equal(
@@ -129,9 +129,11 @@ pub fn menu(tree: &Tree, stage: usize, scale: u32) -> Result<(), String> {
     )?;
     flag(tree, "menu/0", Flag::Expanded, stage == 1)?;
     if stage == 1 {
-        bounds(tree, "menu/0", [0, 22, 140, 44], scale)?;
+        bounds(tree, "menu/0", [3, 39, 190, 80], scale)?;
     }
-    for (key, name, value, y) in [("menu/0/0", "Choose", 7, 22), ("menu/0/1", "Reset", 8, 44)] {
+    // Under the fixture look: a 36-unit bar; the panel 3 below it and 3 in from the side, its
+    // shadow rim, a hairline low, to y 124; rows of 36 after 4 of padding; the narrowest panel, 190.
+    for (key, name, value, y) in [("menu/0/0", "Choose", 7, 43), ("menu/0/1", "Reset", 8, 79)] {
         let n = node(tree, key)?;
         equal(
             key,
@@ -141,12 +143,12 @@ pub fn menu(tree: &Tree, stage: usize, scale: u32) -> Result<(), String> {
         )?;
         equal(key, "name", json!(n.name), json!(name))?;
         equal(key, "value", n.value.clone(), json!(value))?;
-        bounds(tree, key, [0, y, 140, 22], scale)?;
+        bounds(tree, key, [3, y, 190, 36], scale)?;
         equal(
             key,
             "clip",
             json!(n.clip),
-            json!([0, y, 140, 22].map(|v| v * i64::from(scale))),
+            json!([3, y, 190, 36].map(|v| v * i64::from(scale))),
         )?;
         flag(tree, key, Flag::Visible, stage == 1)?;
         flag(tree, key, Flag::Enabled, true)?;
@@ -175,20 +177,25 @@ pub fn list(tree: &Tree, stage: usize, scale: u32) -> Result<(), String> {
         "list",
         "value",
         node(tree, "list")?.value.clone(),
-        if stage == 2 {
-            json!("item-07")
-        } else {
-            Value::Null
-        },
+        json!({
+            "count": 20,
+            "first": if stage == 0 { 0 } else { 4 },
+            "selected": if stage == 2 { Some("item-07") } else { None },
+        }),
     )?;
     flag(tree, "list", Flag::Focused, stage == 2)?;
     let offset = if stage == 0 { 0 } else { 80 };
     for i in 0i64..20 {
         let key = format!("list/item-{i:02}");
-        let n = node(tree, &key)?;
         let y = 150 + i * 20 - offset;
         let top = y.max(150);
         let height = (y + 20).min(250).saturating_sub(top).max(0);
+        if height == 0 {
+            let reported = tree.children.iter().any(|n| n.key == key);
+            equal(&key, "reported", json!(reported), json!(false))?;
+            continue;
+        }
+        let n = node(tree, &key)?;
         equal(&key, "name", json!(n.name), json!(format!("Item {i:02}")))?;
         equal(
             &key,
@@ -203,7 +210,7 @@ pub fn list(tree: &Tree, stage: usize, scale: u32) -> Result<(), String> {
             json!(n.clip),
             json!([20, top, 200, height].map(|v| v * i64::from(scale))),
         )?;
-        flag(tree, &key, Flag::Visible, height > 0)?;
+        flag(tree, &key, Flag::Visible, true)?;
         flag(tree, &key, Flag::Selected, stage == 2 && i == 7)?;
         flag(tree, &key, Flag::Enabled, true)?;
     }

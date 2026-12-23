@@ -1,0 +1,137 @@
+{
+  "format": 1,
+  "program": "xzless",
+  "binary": "xzless",
+  "provenance": "bcapture --linux, using the xz-utils package's commands.",
+  "cases": [
+    {
+      "id": "one",
+      "argv": [
+        "a.xz"
+      ],
+      "source": "gnu",
+      "fixture": "texts",
+      "env": {
+        "TERM": "dumb"
+      }
+    },
+    {
+      "id": "several",
+      "argv": [
+        "a.xz",
+        "plain",
+        "b.xz"
+      ],
+      "source": "gnu",
+      "fixture": "texts",
+      "env": {
+        "TERM": "dumb"
+      }
+    },
+    {
+      "id": "plain",
+      "argv": [
+        "plain"
+      ],
+      "source": "gnu",
+      "fixture": "texts",
+      "env": {
+        "TERM": "dumb"
+      }
+    },
+    {
+      "id": "empty",
+      "argv": [
+        "empty"
+      ],
+      "source": "gnu",
+      "fixture": "texts",
+      "env": {
+        "TERM": "dumb"
+      }
+    },
+    {
+      "id": "space-name",
+      "argv": [
+        "sp ace;x",
+        "a.xz"
+      ],
+      "source": "gnu",
+      "fixture": "texts",
+      "env": {
+        "TERM": "dumb"
+      }
+    },
+    {
+      "id": "number",
+      "argv": [
+        "-N",
+        "a.xz"
+      ],
+      "source": "gnu",
+      "fixture": "texts",
+      "env": {
+        "TERM": "dumb"
+      }
+    },
+    {
+      "id": "start",
+      "argv": [
+        "+2",
+        "a.xz"
+      ],
+      "source": "gnu",
+      "fixture": "texts",
+      "env": {
+        "TERM": "dumb"
+      }
+    },
+    {
+      "id": "missing",
+      "argv": [
+        "no.xz"
+      ],
+      "source": "gnu",
+      "fixture": "texts",
+      "env": {
+        "TERM": "dumb"
+      }
+    },
+    {
+      "id": "stdin",
+      "argv": [],
+      "source": "gnu",
+      "env": {
+        "TERM": "dumb"
+      }
+    },
+    {
+      "id": "shell-name",
+      "argv": [
+        {
+          "hex": "610a772070776e65640a3b6563686f2078203e70776e65643b2e787a"
+        }
+      ],
+      "source": "gnu",
+      "fixture": "hostile",
+      "env": {
+        "TERM": "dumb"
+      },
+      "tree": [
+        "pwned"
+      ]
+    },
+    {
+      "id": "formats",
+      "argv": [
+        "a.lzma",
+        "b.xz"
+      ],
+      "source": "gnu",
+      "fixture": "formats",
+      "env": {
+        "TERM": "dumb"
+      }
+    }
+  ]
+}

@@ -55,6 +55,18 @@ pub fn leaves_by_in(config: &NetConfig, dst: [u8; 4], device: Option<interface::
 
 pub fn net_lock_guard() {}
 
+/// The kernel's `path_mtu` with no estimate learned: TCP keeps its own.
+pub fn path_mtu(dst: [u8; 4], _mode: u8) -> u32 {
+    if is_local_addr(dst) { interface::LOOPBACK_MTU } else { config().mtu.into() }
+}
+
+/// The interface names the socket options read.
+pub mod control {
+    pub fn names() -> super::interface::Names {
+        super::interface::Names::DEFAULT
+    }
+}
+
 pub fn source_ip_in(config: &NetConfig, dst: [u8; 4]) -> [u8; 4] {
     if dst[0] == 127 {
         [127, 0, 0, 1]

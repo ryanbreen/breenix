@@ -1,0 +1,198 @@
+{
+  "format": 1,
+  "program": "bzdiff",
+  "binary": "bzdiff",
+  "provenance": "bcapture --linux, using the bzip2 package's commands.",
+  "cases": [
+    {
+      "id": "same-one",
+      "argv": [
+        "a.bz2"
+      ],
+      "source": "gnu",
+      "fixture": "pair"
+    },
+    {
+      "id": "same-two",
+      "argv": [
+        "a.bz2",
+        "a"
+      ],
+      "source": "gnu",
+      "fixture": "pair"
+    },
+    {
+      "id": "two",
+      "argv": [
+        "a.bz2",
+        "b.bz2"
+      ],
+      "source": "gnu",
+      "fixture": "pair"
+    },
+    {
+      "id": "labels",
+      "argv": [
+        "-u",
+        "-La",
+        "-Lb",
+        "a.bz2",
+        "b.bz2"
+      ],
+      "source": "gnu",
+      "fixture": "pair"
+    },
+    {
+      "id": "ignore-case",
+      "argv": [
+        "-i",
+        "a.bz2",
+        "b.bz2"
+      ],
+      "source": "gnu",
+      "fixture": "pair"
+    },
+    {
+      "id": "ignore-space",
+      "argv": [
+        "-iw",
+        "w.bz2",
+        "v.bz2"
+      ],
+      "source": "gnu",
+      "fixture": "space"
+    },
+    {
+      "id": "space",
+      "argv": [
+        "-w",
+        "w.bz2",
+        "v.bz2"
+      ],
+      "source": "gnu",
+      "fixture": "space"
+    },
+    {
+      "id": "left-plain",
+      "argv": [
+        "a",
+        "b.bz2"
+      ],
+      "source": "gnu",
+      "fixture": "pair"
+    },
+    {
+      "id": "right-plain",
+      "argv": [
+        "a.bz2",
+        "b"
+      ],
+      "source": "gnu",
+      "fixture": "pair"
+    },
+    {
+      "id": "both-plain",
+      "argv": [
+        "a",
+        "b"
+      ],
+      "source": "gnu",
+      "fixture": "pair"
+    },
+    {
+      "id": "one-differs",
+      "argv": [
+        "-U1",
+        "-Lx",
+        "-Ly",
+        "a.bz2"
+      ],
+      "source": "gnu",
+      "fixture": "stale"
+    },
+    {
+      "id": "report-same",
+      "argv": [
+        "-s",
+        "a.bz2",
+        "a"
+      ],
+      "source": "gnu",
+      "fixture": "pair"
+    },
+    {
+      "id": "side",
+      "argv": [
+        "-y",
+        "-W40",
+        "a.bz2",
+        "b.bz2"
+      ],
+      "source": "gnu",
+      "fixture": "pair"
+    },
+    {
+      "id": "rcs",
+      "argv": [
+        "-n",
+        "a.bz2",
+        "b.bz2"
+      ],
+      "source": "gnu",
+      "fixture": "pair"
+    },
+    {
+      "id": "ed",
+      "argv": [
+        "-e",
+        "a.bz2",
+        "b.bz2"
+      ],
+      "source": "gnu",
+      "fixture": "pair"
+    },
+    {
+      "id": "brief",
+      "argv": [
+        "-q",
+        "a.bz2",
+        "b"
+      ],
+      "source": "gnu",
+      "fixture": "pair"
+    },
+    {
+      "id": "missing",
+      "argv": [
+        "no.bz2"
+      ],
+      "source": "gnu",
+      "fixture": "pair"
+    },
+    {
+      "id": "missing-second",
+      "argv": [
+        "a.bz2",
+        "no"
+      ],
+      "source": "gnu",
+      "fixture": "pair"
+    },
+    {
+      "id": "found",
+      "argv": [
+        "a"
+      ],
+      "source": "gnu",
+      "fixture": "pair"
+    },
+    {
+      "id": "missing-plain",
+      "argv": [
+        "alone.bz2"
+      ],
+      "source": "gnu",
+      "fixture": "alone"
+    }
+  ]
+}

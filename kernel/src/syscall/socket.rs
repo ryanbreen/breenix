@@ -26,6 +26,8 @@ use crate::socket::{icmp, opts, tcp::TcpSock, udp::UdpSock, unix::UnixSock};
 
 const AF_UNIX: u16 = 1;
 const AF_INET: u16 = 2;
+/// The libc crate's AF_PACKET (packet(7)).
+const AF_PACKET: u16 = 17;
 /// Linux's AF_MAX (NPROTO): a family at or past it is EAFNOSUPPORT.
 const AF_MAX: i32 = 46;
 const SOCK_STREAM: u16 = 1;
@@ -265,6 +267,16 @@ fn check_kind(family: i32, kind: u16, protocol: i32) -> Result<(u16, u16, u16), 
             }
             Ok((AF_UNIX, kind, 0))
         }
+        // packet(7): SOCK_RAW and SOCK_DGRAM, as Linux answered SOCK_STREAM
+        // and SOCK_SEQPACKET with ESOCKTNOSUPPORT. The protocol is an
+        // ethertype in network order, so it fits 16 bits (else EINVAL).
+        AF_PACKET => {
+            if kind != SOCK_RAW && kind != SOCK_DGRAM {
+                return Err(ESOCKTNOSUPPORT);
+            }
+            let protocol = u16::try_from(protocol).map_err(|_| EINVAL)?;
+            Ok((AF_PACKET, kind, protocol))
+        }
         _ => Err(EAFNOSUPPORT),
     }
 }
@@ -278,6 +290,7 @@ fn create(family: i32, kind: u16, protocol: i32) -> Result<Arc<Socket>, i32> {
         }
         (AF_INET, _) if i32::from(protocol) == IPPROTO_ICMP => icmp::open(kind),
         (AF_INET, _) => Socket::new(AF_INET, SOCK_DGRAM, protocol, SocketProto::Udp(UdpSock::new()?)),
+        (AF_PACKET, _) => crate::socket::packet::open(kind, protocol),
         _ => Socket::new(AF_UNIX, kind, 0, SocketProto::Unix(UnixSock::new(kind))),
     }
 }

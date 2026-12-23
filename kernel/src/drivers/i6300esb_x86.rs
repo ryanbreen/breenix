@@ -34,7 +34,9 @@ pub(crate) fn discover() -> Result<Option<Deadline>, u64> {
     let page = crate::memory::map_mmio(bar.address & !0xfff, offset + 16)
         .map_err(|_| errno::ENOMEM as u64)?;
     device.enable_memory_space();
-    Ok(Some(Watchdog::new(PortBus { config, bar: page + offset })))
+    let watchdog = Watchdog::new(PortBus { config, bar: page + offset });
+    crate::fs::devfs::watchdog::record_boot_status(watchdog.previous_expired());
+    Ok(Some(watchdog))
 }
 
 impl Bus for PortBus {

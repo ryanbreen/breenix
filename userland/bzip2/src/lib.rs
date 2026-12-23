@@ -175,9 +175,7 @@ impl Options {
             if prefix.is_empty() {
                 return Ok(false);
             }
-            if !b"BZh".starts_with(&prefix)
-                && !matches!(&prefix[..], [b'B', b'Z', b'h', b'1'..=b'9'])
-            {
+            if is_plain(&prefix) {
                 out.write_all(&prefix)?;
                 io::copy(&mut input, &mut out)?;
                 return Ok(false);
@@ -563,6 +561,46 @@ fn preserve(path: &Path, out: &File, meta: &Metadata) -> io::Result<()> {
             .set_accessed(meta.accessed()?)
             .set_modified(meta.modified()?),
     )
+}
+
+/// In-process bzip2 -cdf for the search, comparison, and paging commands. Data
+/// without a bzip2 signature is copied unchanged.
+/// Whether `filter` copies data that begin with these four bytes, or with all
+/// there are, unchanged. A part of the signature is a file cut short.
+pub fn is_plain(head: &[u8]) -> bool {
+    !b"BZh".starts_with(head) && !matches!(head, [b'B', b'Z', b'h', b'1'..=b'9'])
+}
+
+pub fn filter(input: impl Read, output: impl Write) -> io::Result<()> {
+    let mut opts = Options {
+        name: "bzip2",
+        version: "",
+        mode: Mode::Decompress,
+        force: true,
+        quiet: true,
+        verbosity: 0,
+        width: 0,
+        stdout: true,
+        keep: true,
+        small: false,
+        level: 9,
+        meter: Meter::default(),
+    };
+    let mut out = io::BufWriter::new(output);
+    let result = opts.restore(input, &mut out);
+    let flushed = out.flush();
+    // A second attempt to flush on drop could write to a closed pipe again.
+    let _ = out.into_parts();
+    let reason = match result {
+        Ok(_) => return flushed,
+        Err(DecodeError::Io(e)) => return Err(e),
+        Err(DecodeError::Truncated) => "Compressed file ends unexpectedly",
+        Err(DecodeError::Corrupt) => "Data integrity error when decompressing",
+        Err(DecodeError::Magic) => "not a bzip2 file",
+        Err(DecodeError::Randomised) => "randomised blocks are unsupported",
+        Err(DecodeError::Limit) => "decoder work limit exceeded",
+    };
+    Err(io::Error::new(io::ErrorKind::InvalidData, reason))
 }
 
 pub fn main(argv: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {

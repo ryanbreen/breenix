@@ -47,7 +47,8 @@ pub fn expect_roles_keys(tree: &Tree, scale: u32) -> Result<(), String> {
     ] {
         expected.push((key.into(), role));
     }
-    for i in 0..LIST_ITEMS {
+    // A list reports only its rows in view.
+    for i in 0..(LIST[3] / ROW_HEIGHT) as usize {
         expected.push((format!("list/item-{i:02}"), Role::Listitem));
     }
     expected.extend([
@@ -107,18 +108,14 @@ pub fn expect_names_values(tree: &Tree, scripted: bool) -> Result<(), String> {
         (
             "list",
             "",
-            if scripted {
-                json!("item-01")
-            } else {
-                json!(null)
-            },
+            json!({"count": 20, "first": 0, "selected": if scripted { Some("item-01") } else { None }}),
         ),
     ] {
         let n = node(tree, key)?;
         equal(key, "name", n.name.as_str(), name)?;
         equal(key, "value", &n.value, &value)?;
     }
-    for i in 0..literals::LIST_ITEMS {
+    for i in 0..(literals::LIST[3] / literals::ROW_HEIGHT) as usize {
         let key = format!("list/item-{i:02}");
         equal(
             &key,
@@ -158,13 +155,18 @@ pub fn expect_hidden(tree: &Tree, offset: i32, scale: u32) -> Result<(), String>
     use literals::*;
     for i in 0..LIST_ITEMS {
         let key = format!("list/item-{i:02}");
-        let n = node(tree, &key)?;
         let y = LIST[1] + i as i32 * ROW_HEIGHT - offset;
         let top = y.max(LIST[1]);
         let height = (y + ROW_HEIGHT)
             .min(LIST[1] + LIST[3])
             .saturating_sub(top)
             .max(0);
+        // Rows scrolled out of view are not reported.
+        if height == 0 {
+            equal(&key, "reported", tree.children.iter().any(|n| n.key == key), false)?;
+            continue;
+        }
+        let n = node(tree, &key)?;
         equal(
             &key,
             "bounds",
@@ -181,7 +183,7 @@ pub fn expect_hidden(tree: &Tree, offset: i32, scale: u32) -> Result<(), String>
             &key,
             "visible",
             n.flags.contains(&Flag::Visible),
-            height > 0,
+            true,
         )?;
     }
     // Closed menu entries remain discoverable, but are not drawn.
@@ -483,7 +485,7 @@ mod guest {
                     app.click(30, 180)?;
                     app.click(485, 162)?;
                     app.click(25, 10)?;
-                    app.click(30, 33)?;
+                    app.click(30, 60)?;
                     app.click(330, 55)?;
                     app.wait(|tree| expect_names_values(tree, true))
                 }

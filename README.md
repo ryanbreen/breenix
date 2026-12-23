@@ -270,6 +270,13 @@ a topic branch and include the checks relevant to your change. See the project
 instructions for target rules, debugging, and test evidence.
 [Repository instructions](AGENTS.md) · [Development workflow](CLAUDE.md)
 
+Most of `userland/`, and `libs/libvt/`, come from
+[Wonderland](https://github.com/ryanbreen/wonderland) at the commit
+`userland/WONDERLAND` pins. When work needs a change in both repositories, open
+the two pull requests as a pair and link them. Land Wonderland's first, then pin
+Breenix to the merged commit, build the whole ARM64 userland, and land Breenix's.
+The work is done when both have landed.
+
 ## License
 
 Breenix is available under the PolyForm Noncommercial License 1.0.0.

@@ -49,6 +49,15 @@ pub(crate) fn named(suite: &str, only: Option<&str>) -> Option<&'static [&'stati
             "proc-dev/socket-options", "proc-dev/tcp-urgent",
         ]);
     }
+    if suite == "users" && only == Some("net-needs") {
+        return Some(&[
+            "proc-dev/net-rename", "proc-dev/net-multicast", "proc-dev/net-pmtu",
+            "proc-dev/net-packet", "proc-dev/net-tunnel",
+        ]);
+    }
+    if suite == "users" && only == Some("net-needs-eth0") {
+        return Some(&["proc-dev/net-pmtu", "proc-dev/net-packet"]);
+    }
     if suite == "users" && only == Some("net-raw-errors") {
         return Some(&["proc-dev/icmp-errors", "proc-dev/tcp-urgent"]);
     }
@@ -57,6 +66,18 @@ pub(crate) fn named(suite: &str, only: Option<&str>) -> Option<&'static [&'stati
             "proc-dev/pipe-size", "proc-dev/pidfd", "proc-dev/acct", "proc-dev/ctrl-alt-del",
             "proc-dev/oom-score-adj",
         ]);
+    }
+    if suite == "users" && only == Some("sched-needs") {
+        return Some(&[
+            "proc-dev/personality", "proc-dev/sched-attr", "proc-dev/sched-clamp", "proc-dev/sched-nice",
+            "proc-dev/sched-core", "proc-dev/login-tag", "proc-dev/login-tag-chain",
+        ]);
+    }
+    if suite == "users" && only == Some("report-needs") {
+        return Some(&["proc-dev/sysfs-cpu", "proc-dev/sysfs-memory", "proc-dev/hugepages", "proc-dev/no-proc-profile"]);
+    }
+    if suite == "users" && only == Some("devtime-needs") {
+        return Some(&["proc-dev/watchdog-status", "proc-dev/rtc-set-time", "proc-dev/rtc-alarm"]);
     }
     if suite == "users" && only == Some("mounts") {
         return Some(&[
@@ -76,6 +97,11 @@ pub(crate) fn named(suite: &str, only: Option<&str>) -> Option<&'static [&'stati
         return Some(&[
             "test-root/iflags-immutable", "test-root/iflags-append", "test-root/fiemap", "test-root/fitrim",
             "test-root/blkpg", "test-root/rename-exchange",
+        ]);
+    }
+    if suite == "filesystem" && only == Some("kernel-w2-fs") {
+        return Some(&[
+            "test-root/fsfreeze", "test-root/freeze-acl-unsupported", "test-root/acl-access", "test-root/acl-default",
         ]);
     }
     if suite != "console" { return None; }

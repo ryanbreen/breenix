@@ -452,6 +452,22 @@ impl<F: FileSystem + ?Sized> FileSystem for FaultFs<F> {
     fn xattr_as(&self, ino: u64, op: Xattr<'_>, cred: Option<&crate::fs::permissions::Credentials>) -> Result<usize, Errno> {
         self.inner.xattr_as(ino, op, cred)
     }
+    fn posix_acl(
+        &self,
+        ino: u64,
+        default: bool,
+    ) -> Result<Option<(crate::fs::attrs::InodeAttrs, crate::fs::attrs::posix_acl::Acl)>, Errno> {
+        self.inner.posix_acl(ino, default)
+    }
+    fn inherit_acls(&self, dir: u64, ino: u64, bits: u32) -> Result<(), Errno> {
+        self.inner.inherit_acls(dir, ino, bits)
+    }
+    fn freeze(&self) -> Result<(), Errno> {
+        self.inner.freeze()
+    }
+    fn thaw(&self) -> Result<(), Errno> {
+        self.inner.thaw()
+    }
 }
 
 fn mount_image(device: Box<dyn BlockDevice>) -> Result<FaultImage, Errno> {

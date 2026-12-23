@@ -27,6 +27,37 @@ pub fn get_child_subreaper() -> Result<bool, Error> {
     Ok(value != 0)
 }
 
+/// Breenix's login-session tag (`docs/users/login.md`): request IDs in the
+/// same BR namespace.
+pub const PR_SET_LOGIN_TAG: u64 = 0x4252_000b;
+pub const PR_GET_LOGIN_TAG: u64 = 0x4252_000c;
+pub const PR_KILL_LOGIN_TAG: u64 = 0x4252_000d;
+
+/// Give this process login-session tag `tag` (0 for no tag), which each process it
+/// starts inherits. Root only (EPERM).
+pub fn set_login_tag(tag: u64) -> Result<(), Error> {
+    let ret = unsafe { raw::syscall2(nr::PRCTL, PR_SET_LOGIN_TAG, tag) };
+    Error::from_syscall(ret as i64)?;
+    Ok(())
+}
+
+/// This process's login-session tag, 0 without one.
+pub fn login_tag() -> Result<u64, Error> {
+    let mut tag = 0u64;
+    let ret = unsafe { raw::syscall2(nr::PRCTL, PR_GET_LOGIN_TAG, &mut tag as *mut u64 as u64) };
+    Error::from_syscall(ret as i64)?;
+    Ok(tag)
+}
+
+/// Send `sig` to each process holding login-session tag `tag`, as kill(2)
+/// sends it; signal 0 asks only whether one exists. Root only (EPERM); ESRCH
+/// when no process holds the tag; EINVAL for tag 0 or an invalid signal.
+pub fn kill_login_tag(tag: u64, sig: i32) -> Result<(), Error> {
+    let ret = unsafe { raw::syscall3(nr::PRCTL, PR_KILL_LOGIN_TAG, tag, sig as u64) };
+    Error::from_syscall(ret as i64)?;
+    Ok(())
+}
+
 /// Result of a fork() call.
 pub enum ForkResult {
     /// We are the parent; contains the child's PID.

@@ -265,9 +265,6 @@ name = "bwm_clipboard_server"
 name = "bwm_clock_wake"
 
 [[test]]
-name = "bwm_close"
-
-[[test]]
 name = "bwm_display_settings"
 
 [[test]]
@@ -800,6 +797,9 @@ name = "log_capture_masked_structure"
 
 [[test]]
 name = "log_notice"
+
+[[test]]
+name = "login_tag_structure"
 
 [[test]]
 name = "loopback_pump_structure"

@@ -1,6 +1,9 @@
-//! gzip zless(1) and zmore(1). The less preprocessor receives the name
-//! as a quoted positional parameter, never as part of a shell command.
+//! gzip zless(1) and zmore(1), and the pagers of bzip2 and XZ Utils
+//! (`helpers`). The less preprocessor receives the name as a quoted
+//! positional parameter, never as part of a shell command.
 #![forbid(unsafe_code)]
+mod helpers;
+
 use std::{
     env,
     ffi::{OsStr, OsString},
@@ -9,7 +12,23 @@ use std::{
     process::{Command, ExitCode, Stdio},
 };
 
+/// The command in PAGER, split at white space. No shell is started.
+fn pager(default: &str) -> Command {
+    let value = env::var_os("PAGER").unwrap_or_default();
+    let mut words = value
+        .as_bytes()
+        .split(u8::is_ascii_whitespace)
+        .filter(|word| !word.is_empty())
+        .map(OsStr::from_bytes);
+    let mut cmd = Command::new(words.next().unwrap_or(OsStr::new(default)));
+    cmd.args(words);
+    cmd
+}
+
 fn page(name: &str, version: &str, argv: impl Iterator<Item = OsString>) -> io::Result<u8> {
+    if !matches!(name, "zless" | "zmore") {
+        return helpers::page(name, version, argv.skip(1).collect());
+    }
     let more = name == "zmore";
     let mut args = argv.skip(1).peekable();
     if let Some(arg) = args.peek() {
@@ -44,15 +63,7 @@ fn page(name: &str, version: &str, argv: impl Iterator<Item = OsString>) -> io::
         }
     }
     let mut cmd = if more {
-        let pager = env::var_os("PAGER").unwrap_or_default();
-        let mut words = pager
-            .as_bytes()
-            .split(u8::is_ascii_whitespace)
-            .filter(|word| !word.is_empty())
-            .map(OsStr::from_bytes);
-        let mut cmd = Command::new(words.next().unwrap_or(OsStr::new("more")));
-        cmd.args(words);
-        cmd
+        pager("more")
     } else {
         Command::new("less")
     };

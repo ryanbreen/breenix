@@ -1,0 +1,14 @@
+{
+  "entries": [
+    {
+      "kind": "file",
+      "path": "g.tgz",
+      "hex": "1f8b08000000000000ff4bcc29c848e44a2a4a2ccbe74ace482ccac94ce50200c8dcdfad14000000"
+    },
+    {
+      "kind": "file",
+      "path": "g.tar",
+      "hex": "616c7068610a427261766f0a636861726c69650a64656c74610a"
+    }
+  ]
+}

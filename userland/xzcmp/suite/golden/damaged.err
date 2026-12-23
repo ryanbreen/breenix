@@ -1,0 +1,2 @@
+xz: trunc.xz: Unexpected end of input
+cmp: EOF on /dev/fd/5 after byte 13, in line 3

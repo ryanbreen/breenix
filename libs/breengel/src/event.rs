@@ -63,8 +63,8 @@ pub enum Event {
     /// Render after dispatch, once for the whole epoch, rather than per tick.
     AnimationTick { time_ms: u64 },
     /// A key was pressed. `keycode` is the Linux key code, `text` the UTF-8 text the compositor
-    /// attached, `ascii` its first byte when that is printable ASCII (else 0), and `repeat`
-    /// marks an auto-repeat.
+    /// attached, `ascii` its first byte when that is printable ASCII and Command is up (else
+    /// 0), and `repeat` marks an auto-repeat.
     KeyPress { ascii: u8, keycode: u32, modifiers: Modifiers, text: String, repeat: bool },
     /// A key was released.
     KeyRelease { keycode: u32, modifiers: Modifiers },
@@ -120,7 +120,10 @@ impl Event {
         let text = String::from_utf8_lossy(raw.text()).into_owned();
         match raw.kind {
             event_kind::KEY_PRESS => Event::KeyPress {
+                // A Command chord is a shortcut, not typing: its letter stays in `text` for
+                // `key_input`, as a Control chord's control byte does, and `ascii` is 0.
                 ascii: match raw.text().first() {
+                    _ if modifiers.logo => 0,
                     Some(&b) if (0x20..0x7f).contains(&b) || b == b'\n' || b == b'\t' || b == 0x08 => b,
                     _ => 0,
                 },
@@ -153,6 +156,60 @@ impl Event {
             event_kind::OVERFLOW => Event::Overflow { lost: raw.lost },
             kind => Event::Unknown { kind },
         }
+    }
+}
+
+impl Event {
+    /// A key press as libbui's widgets and shortcut matching take it: the logical key from
+    /// the Linux key code, the modifiers, and the text the compositor attached; absent for
+    /// other events and for a bare modifier key. Match shortcuts on the result with
+    /// `libbui::shortcut::Shortcut::matches` rather than on key codes.
+    pub fn key_input(&self) -> Option<libbui::KeyInput<'_>> {
+        use libbui::Key;
+        let Event::KeyPress { keycode, modifiers, text, .. } = self else { return None };
+        let key = match *keycode {
+            keys::ESC => Key::Escape,
+            keys::BACKSPACE => Key::Backspace,
+            keys::TAB => Key::Tab,
+            keys::ENTER | 96 => Key::Enter,
+            57 => Key::Space,
+            keys::HOME => Key::Home,
+            keys::UP => Key::Up,
+            keys::PAGE_UP => Key::PageUp,
+            keys::LEFT => Key::Left,
+            keys::RIGHT => Key::Right,
+            keys::END => Key::End,
+            keys::DOWN => Key::Down,
+            keys::PAGE_DOWN => Key::PageDown,
+            keys::DELETE => Key::Delete,
+            // Shift, Control, Option and Command themselves.
+            29 | 42 | 54 | 56 | 97 | 100 | 125 | 126 => return None,
+            _ => Key::Char,
+        };
+        let text = match key {
+            Key::Char | Key::Space => text.as_str(),
+            _ => "",
+        };
+        Some(libbui::KeyInput { key, text, ..libbui::KeyInput::new(key) }.with_modifiers(
+            modifiers.shift,
+            modifiers.ctrl,
+            modifiers.alt,
+            modifiers.logo,
+        ))
+    }
+}
+
+impl Event {
+    /// Command (or Control) W, close the window, or Q, quit the app: what an app without
+    /// menus of its own does with them is close.
+    pub fn window_action(&self) -> Option<libbui::shortcut::WindowAction> {
+        self.key_input().as_ref().and_then(libbui::shortcut::window_action)
+    }
+
+    /// This event, with Command W or Q turned into a close request: for an app whose one
+    /// window closing ends it.
+    pub fn shortcuts_as_close(self) -> Event {
+        if self.window_action().is_some() { Event::CloseRequested } else { self }
     }
 }
 

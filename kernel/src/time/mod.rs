@@ -10,6 +10,7 @@ use core::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 #[cfg(target_arch = "aarch64")]
 pub mod firmware_rtc;
 pub mod rtc;
+pub mod rtc_alarm;
 #[path = "../../../libs/libbreenix/src/clock_slew.rs"]
 mod slew;
 mod discipline;

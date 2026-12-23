@@ -1,18 +1,22 @@
 //! File work starts only after the requesting input's busy frame commits.
 use super::{canvas::Canvas, save_barrier};
-use std::{path::PathBuf, thread::JoinHandle};
+use std::{path::{Path, PathBuf}, thread::JoinHandle};
 
 #[path = "files.rs"]
 mod files;
 
 pub enum Request {
     Save { path: Option<PathBuf>, image: Canvas, width: usize, height: usize },
-    SaveTo { path: PathBuf, image: Canvas, width: usize, height: usize },
+    /// Save to a path the picker chose; `replace` is whether the user agreed to replace a file
+    /// there. Without it, a file already there is kept.
+    SaveTo { path: PathBuf, image: Canvas, width: usize, height: usize, replace: bool },
     Open(PathBuf),
 }
 pub enum Completion {
     Saved { path: PathBuf, clean: [u8; 32] },
     Opened { path: PathBuf, image: Canvas, message: String },
+    /// A new save found a file at its path, which it left alone: ask before replacing it.
+    Exists(PathBuf),
 }
 impl Request {
     fn status(&self) -> &'static str { if matches!(self, Self::Open(_)) { "Loading" } else { "Saving" } }
@@ -33,8 +37,23 @@ impl Request {
                 let (image, message) = files::decode(&path.to_string_lossy(), &bytes, 0, 0)?;
                 Ok(Completion::Opened { path, image, message: message.unwrap_or_default() })
             }
-            Self::SaveTo { path, image, width, height } => {
+            Self::SaveTo { path, image, width, height, replace } => {
                 let bytes = files::encode(&path.to_string_lossy(), &image, width, height)?;
+                // A new file is created by this save alone and written through that handle, so a
+                // file another writer puts at the name, before or during the save, is left
+                // as it is; the save then asks, as for a file the listing showed.
+                if !replace {
+                    let file = match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+                        Ok(file) => file,
+                        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(Completion::Exists(path)),
+                        Err(e) => return Err(e.to_string()),
+                    };
+                    return Ok(if write_created(file, &path, &bytes)? {
+                        Completion::Saved { path, clean: image.digest() }
+                    } else {
+                        Completion::Exists(path)
+                    });
+                }
                 match save_barrier::save(&path, &bytes) {
                     libbreenix::atomic_file::SaveResult::Saved => Ok(Completion::Saved { path, clean: image.digest() }),
                     libbreenix::atomic_file::SaveResult::Failed(e) | libbreenix::atomic_file::SaveResult::Unconfirmed(e) => Err(e.to_string()),
@@ -71,6 +90,31 @@ impl Request {
     }
 }
 
+/// Writes a new file through the handle that created it, then reports whether `path` still names
+/// that file. False means another writer's file took the name, and it was left as it is. A share
+/// whose file numbers follow the name is checked by size as well.
+fn write_created(mut file: std::fs::File, path: &Path, bytes: &[u8]) -> Result<bool, String> {
+    use std::{io::Write, os::unix::fs::MetadataExt};
+    let holds = |file: &std::fs::File| -> std::io::Result<bool> {
+        let (open, named) = (file.metadata()?, std::fs::symlink_metadata(path)?);
+        Ok((open.dev(), open.ino(), open.len()) == (named.dev(), named.ino(), named.len()))
+    };
+    if let Err(e) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+        if holds(&file).unwrap_or(false) { let _ = std::fs::remove_file(path); }
+        return Err(e.to_string());
+    }
+    match holds(&file) {
+        Ok(true) => {}
+        Ok(false) => return Ok(false),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(format!("{} was moved or removed during the save", path.display())),
+        Err(e) => return Err(e.to_string()),
+    }
+    drop(file);
+    let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    std::fs::File::open(dir).and_then(|dir| dir.sync_all()).map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
 #[derive(Default)]
 pub enum State {
     #[default] Idle,
@@ -101,5 +145,28 @@ impl State {
         if !matches!(self, Self::Running(_, worker) if worker.is_finished()) { return None; }
         let Self::Running(_, worker) = std::mem::take(self) else { unreachable!() };
         Some(worker.join().unwrap_or_else(|_| Err("File worker failed".into())))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// Another writer renames its file onto the name after this save created it and before the
+    /// save writes: the other file is kept, and the save reports that the name is taken.
+    #[test]
+    fn a_new_save_keeps_a_file_renamed_onto_its_name_after_creating_it() {
+        let dir = std::env::temp_dir().join(format!("guskit-new-save-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("drawing.png");
+        let created = std::fs::OpenOptions::new().write(true).create_new(true).open(&path).unwrap();
+        std::fs::write(dir.join("other"), b"other").unwrap();
+        std::fs::rename(dir.join("other"), &path).unwrap();
+        assert_eq!(super::write_created(created, &path, b"\x89PNG ours"), Ok(false));
+        assert_eq!(std::fs::read(&path).unwrap(), b"other");
+        let fresh = dir.join("fresh.png");
+        let created = std::fs::OpenOptions::new().write(true).create_new(true).open(&fresh).unwrap();
+        assert_eq!(super::write_created(created, &fresh, b"\x89PNG ours"), Ok(true));
+        assert_eq!(std::fs::read(&fresh).unwrap(), b"\x89PNG ours");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

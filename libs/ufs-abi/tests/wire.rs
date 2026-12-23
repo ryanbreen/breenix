@@ -4,7 +4,7 @@ use ufs_abi::{Op, Reply, Request, MAX_DATA, MAX_MESSAGE, REPLY_HEADER, REQUEST_H
 fn operations_and_replies_round_trip() {
     let ops = [Op::Lookup, Op::Getattr, Op::Setattr, Op::Readdir, Op::Open, Op::Read,
         Op::Write, Op::Create, Op::Mkdir, Op::Unlink, Op::Rmdir, Op::Rename,
-        Op::Fsync, Op::Statfs, Op::Release];
+        Op::Fsync, Op::Statfs, Op::Release, Op::Parent, Op::RenameNew];
     let mut buf = vec![0; MAX_MESSAGE];
     for op in ops {
         let request = Request { id: 0x1020304050607080, op, node: 0x8877665544332211, payload: b"payload" };

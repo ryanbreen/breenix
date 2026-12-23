@@ -1,0 +1,25 @@
+{
+  "format": 1,
+  "program": "wdctl",
+  "binary": "wdctl",
+  "provenance": "wdctl(8) and the watchdog class files in sysfs; cases name devices that do not exist, so no watchdog is opened or read.",
+  "cases": [
+    {"id":"missing","argv":["/dev/nosuch"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"missing-two","argv":["/dev/nosuch","/dev/nosuch2"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"missing-oneline","argv":["-O","/dev/nosuch"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"missing-flags-only","argv":["-x","/dev/nosuch"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"missing-quiet-parts","argv":["-I","-T","-F","/dev/nosuch"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"flags","argv":["-f","overheat,ALARMONLY","/dev/nosuch"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"columns","argv":["-o","flag,DEVICE","-r","-n","/dev/nosuch"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"unknown-flag","argv":["-f","NOSUCH","/dev/nosuch"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"flag-trailing-comma","argv":["-f","KEEPALIVEPING,","/dev/nosuch"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"unknown-column","argv":["-o","FLAG,COLOR","/dev/nosuch"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"no-columns","argv":["-o","","/dev/nosuch"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"bad-timeout","argv":["-s","abc","/dev/nosuch"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"bad-pretimeout","argv":["-p","abc","/dev/nosuch"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"timeout-range","argv":["-s","99999999999","/dev/nosuch"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"governor-missing","argv":["-g","noop","/dev/nosuch"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"bad-option","argv":["-z"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"no-value","argv":["-o"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}}
+  ]
+}

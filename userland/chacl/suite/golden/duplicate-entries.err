@@ -1,0 +1,1 @@
+{prog}: access ACL 'u::rwx,g::r-x,o::r-x,m::r,u:4321:r,u:4321:w': Duplicate entries at entry 2

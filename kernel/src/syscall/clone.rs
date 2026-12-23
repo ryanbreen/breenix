@@ -565,7 +565,6 @@ pub fn sys_clone_thread(
     child_process.cred = parent.cred.clone();
     child_process.nice = parent.nice;
     child_process.oom_score_adj = parent.oom_score_adj;
-    child_process.signals.thread.usage.niced.store(child_process.nice > 0, core::sync::atomic::Ordering::Relaxed);
     // The creator's scheduling policy, which sched_setscheduler keeps in step
     // with the scheduler's copy. Under SCHED_RESET_ON_FORK a new thread does
     // not inherit a negative nice either.
@@ -573,6 +572,8 @@ pub fn sys_clone_thread(
     if creator_sched.is_some_and(|sched| sched.reset_on_fork) {
         child_process.nice = child_process.nice.max(0);
     }
+    // The nice value as the scheduler and CPU accounting read it.
+    child_process.signals.thread.usage.set_nice(child_process.nice);
     // A thread's CPU time is its process's: the group shares one account.
     if flags & CLONE_THREAD != 0 {
         child_process.reaper = parent.reaper.share_thread();

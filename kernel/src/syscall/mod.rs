@@ -34,7 +34,9 @@ pub mod handler;
 // - dispatcher is x86_64-only (ARM64 dispatch is in arch_impl/aarch64/syscall_entry.rs)
 // - handlers is shared across architectures (arch-specific parts are cfg-gated internally)
 pub mod affinity;
+pub mod personality;
 pub mod sched;
+pub mod sched_attr;
 pub mod audio;
 pub(crate) mod blocking_io;
 #[cfg(feature = "boot_tests")]
@@ -989,6 +991,23 @@ pub const PRCTL_SYSCALL_NUMBER: u64 = 157;
 #[cfg(target_arch = "aarch64")]
 pub const PRCTL_SYSCALL_NUMBER: u64 = 167;
 
+/// personality(2) (rust-lang libc crate, SYS_personality).
+#[cfg(target_arch = "x86_64")]
+pub const PERSONALITY_SYSCALL_NUMBER: u64 = 135;
+#[cfg(target_arch = "aarch64")]
+pub const PERSONALITY_SYSCALL_NUMBER: u64 = 92;
+
+/// sched_setattr(2) and sched_getattr(2) (rust-lang libc crate,
+/// SYS_sched_setattr and SYS_sched_getattr).
+#[cfg(target_arch = "x86_64")]
+pub const SCHED_SETATTR_SYSCALL_NUMBER: u64 = 314;
+#[cfg(target_arch = "x86_64")]
+pub const SCHED_GETATTR_SYSCALL_NUMBER: u64 = 315;
+#[cfg(target_arch = "aarch64")]
+pub const SCHED_SETATTR_SYSCALL_NUMBER: u64 = 274;
+#[cfg(target_arch = "aarch64")]
+pub const SCHED_GETATTR_SYSCALL_NUMBER: u64 = 275;
+
 #[cfg(target_arch = "x86_64")]
 const FLOCK_SYSCALL_NUMBER: u64 = 73;
 #[cfg(target_arch = "aarch64")]
@@ -1100,7 +1119,10 @@ pub fn dispatch_numbered(number: u64, a: [u64; 6]) -> Option<SyscallResult> {
         FALLOCATE_SYSCALL_NUMBER => fs::sys_fallocate(a[0] as i32, a[1] as u32, a[2] as i64, a[3] as i64),
         PREADV_SYSCALL_NUMBER => iovec::sys_preadv(a[0] as i32, a[1], a[2] as i32, a[3] as i64),
         PWRITEV_SYSCALL_NUMBER => iovec::sys_pwritev(a[0] as i32, a[1], a[2] as i32, a[3] as i64),
-        PRCTL_SYSCALL_NUMBER => prctl::sys_prctl(a[0], a[1]),
+        PRCTL_SYSCALL_NUMBER => prctl::sys_prctl(a[0], a[1], a[2]),
+        PERSONALITY_SYSCALL_NUMBER => personality::sys_personality(a[0]),
+        SCHED_SETATTR_SYSCALL_NUMBER => sched::sys_sched_setattr(a[0], a[1], a[2]),
+        SCHED_GETATTR_SYSCALL_NUMBER => sched::sys_sched_getattr(a[0], a[1], a[2], a[3]),
         FLOCK_SYSCALL_NUMBER => crate::fs::flock::sys_flock(a[0] as i32, a[1] as i32),
         REBOOT_SYSCALL_NUMBER => reboot::sys_reboot(a[0], a[1], a[2]),
         PIDFD_SEND_SIGNAL_SYSCALL_NUMBER => {

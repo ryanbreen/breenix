@@ -113,14 +113,14 @@ struct Thread;
 @SPAWN_INHERIT@
 struct Process {
     signals: SignalState, pgid: ProcessId, cwd: SharedWorkingDir, cred: (), nice: i8, ioprio: u16,
-    oom_score_adj: fs::procfs::oom_score_adj::Adj,
+    oom_score_adj: fs::procfs::oom_score_adj::Adj, persona: u32, login_tag: u64, group_exit_code: Option<i32>,
     limits: Arc<process::limits::Limits>, children: ChildList,
 }
 impl Process {
     fn loaded() -> Result<Self, std::alloc::AllocError> {
         Ok(Self {
             signals: @SIGNALS@, pgid: ProcessId(1), cwd: SharedWorkingDir, cred: (), nice: 0, ioprio: 0,
-            oom_score_adj: fs::procfs::oom_score_adj::Adj::default(),
+            oom_score_adj: fs::procfs::oom_score_adj::Adj::default(), persona: 0, login_tag: 0, group_exit_code: None,
             limits: Arc::new(process::limits::Limits), children: ChildList::new(),
         })
     }
@@ -179,6 +179,7 @@ impl Manager {
         @PRIORITIES@
         assert_eq!(process.ioprio, 16391);
         assert_eq!(process.oom_score_adj, fs::procfs::oom_score_adj::Adj { value: 250, floor: 100 });
+        assert_eq!((process.persona, process.login_tag), (0x20000, 77));
         child.limits = inherit.limits;
         self.processes.0.insert(pid, child);
         Ok(Some(Thread))
@@ -229,10 +230,6 @@ mod libbreenix {
 #[path = "@ROOT@/userspace/programs/src/bwm/children.rs"] mod children;
 enum HotkeyAction { Exec(Vec<u8>), Close, FocusNext, FocusPrev }
 struct Window { chromeless: bool, title_len: usize, title: [u8; 1] }
-struct Stack;
-enum Input { Close }
-fn send_to(_: &[Window], _: usize, _: Input) { panic!("unexpected close") }
-fn focus_index(_: &[Window], _: &Stack) -> usize { 0 }
 fn show_error(_: &[u8], _: children::LaunchError) { panic!("unexpected launch error") }
 @HOTKEY@
 
@@ -242,6 +239,8 @@ fn child_term_is_deliverable_and_default_while_parent_remains_blocked() {
         let mut parent = Process::loaded().unwrap();
         parent.ioprio = 16391;
         parent.oom_score_adj = fs::procfs::oom_score_adj::Adj { value: 250, floor: 100 };
+        parent.persona = 0x20000;
+        parent.login_tag = 77;
         parent.signals.block_signals(sig_mask(SIGTERM));
         parent.signals.set_handler(SIGTERM, SignalAction { handler: 0x1000, ..SignalAction::default() });
         parent.signals.set_pending(SIGTERM);
@@ -249,7 +248,7 @@ fn child_term_is_deliverable_and_default_while_parent_remains_blocked() {
         let rows = BTreeMap::from([(ProcessId(1), parent)]);
         KERNEL.with(|k| *k.borrow_mut() = Some(Manager { processes: Rows(rows), ready_queue: Vec::new(), arm, events: Vec::new() }));
         let mut children = children::Children::default();
-        execute_hotkey_action(&HotkeyAction::Exec(b"/usr/bin/bterm".to_vec()), &[], &Stack, &mut children);
+        assert_eq!(execute_hotkey_action(&HotkeyAction::Exec(b"/usr/bin/bterm".to_vec()), &[], &mut children), None);
         assert!(!children.is_empty());
         KERNEL.with(|k| {
             let mut k = k.borrow_mut();

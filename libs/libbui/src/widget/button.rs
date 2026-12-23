@@ -54,6 +54,16 @@ impl Button {
     pub fn last_update_redraw(&self) -> bool {
         self.redraw
     }
+    /// A key for the button: Space or Return clicks it when it has the keyboard.
+    pub fn key(&mut self, input: &crate::KeyInput<'_>) -> WidgetEvent {
+        self.redraw = false;
+        let plain = !input.primary() && !input.alt;
+        if self.enabled && self.focused && plain && matches!(input.key, crate::Key::Space | crate::Key::Enter) {
+            WidgetEvent::Clicked
+        } else {
+            WidgetEvent::None
+        }
+    }
     fn update_inner(&mut self, input: &InputState) -> WidgetEvent {
         self.hovered = self.rect.contains(input.mouse_x, input.mouse_y);
 
@@ -83,10 +93,12 @@ impl Button {
         };
         let square = theme.radius <= 0;
         widget::draw_frame(fb, &self.rect, theme, fill, self.focused && self.enabled && !square);
+        // A label too long for the button is shortened clear of its edges.
+        let side = theme.space.s.min(self.rect.w / 4);
         text::draw_text_centered(
             fb,
             self.label,
-            &self.rect,
+            &Rect::new(self.rect.x + side, self.rect.y, self.rect.w - 2 * side, self.rect.h),
             if self.enabled {
                 theme.text_primary
             } else {

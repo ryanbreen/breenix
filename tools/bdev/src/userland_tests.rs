@@ -704,6 +704,35 @@ fn one_command_can_be_synced_without_moving_the_boxs_commit() {
 }
 
 #[test]
+fn a_named_command_is_laid_out_as_the_image_has_it() {
+    let scratch = tempfile::tempdir().unwrap();
+    let at = |name: &str| scratch.path().join(name);
+    fs::create_dir_all(at("programs")).unwrap();
+    fs::write(at("programs/write.elf"), "write").unwrap();
+    fs::write(at("programs/bracket.elf"), "bracket").unwrap();
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let [root, programs, owners] =
+        ["root", "programs", "owners"].map(|name| at(name).display().to_string());
+    let tree = lay_out(&repo, &root, &programs, &owners).unwrap();
+    let file = |text: &str, mode: &str, gid| Node::File {
+        sha256: format!("{:x}", Sha256::digest(text)),
+        size: text.len() as u64,
+        mode: mode.into(),
+        uid: 0,
+        gid,
+    };
+    assert_eq!(tree["/usr/bin/write"].node, file("write", "2755", 5));
+    let only = ["[".to_owned()];
+    let changes = select(&tree, &Tree::new(), &BTreeSet::new(), &only, &Tree::new()).unwrap();
+    let files: Vec<_> = changes
+        .iter()
+        .filter(|change| !matches!(change.new.as_ref().unwrap().node, Node::Dir { .. }))
+        .map(|change| change.path.as_str())
+        .collect();
+    assert_eq!(files, ["/bin/[", "/usr/libexec/breenix/bracket"]);
+}
+
+#[test]
 fn a_local_command_with_a_shipped_name_stays() {
     let fixture = Fixture::new();
     fixture.installed("bin/cat", "cat");

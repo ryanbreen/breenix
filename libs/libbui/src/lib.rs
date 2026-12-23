@@ -8,6 +8,7 @@
 
 extern crate alloc;
 
+pub mod drag;
 pub mod focus;
 pub mod input;
 pub mod layout;
@@ -22,4 +23,4 @@ pub use input::{InputState, Key, KeyInput, WidgetEvent};
 pub use rect::Rect;
 pub use theme::Theme;
 
-mod drawing;
+pub mod drawing;

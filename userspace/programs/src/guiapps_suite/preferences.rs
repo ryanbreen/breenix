@@ -95,8 +95,9 @@ fn apply(t: &mut App, entries: &[&str], tick: bool) -> Result<Tree, String> {
         t.key(SPACE, &[])?;
         t.wait_tree(|tree| node(tree, "sheet").is_some_and(|v| v["admin"] == true))?;
     }
+    // Space presses the focused button; Return would press Cancel on a removal.
     tab_to(t, "ok")?;
-    t.key(ENTER, &[])?;
+    t.key(SPACE, &[])?;
     t.wait_tree(|tree| node(tree, "sheet").is_none_or(|v| v["pending"] == true))?;
     t.wait_tree(|tree| node(tree, "sheet").is_none_or(|v| v["pending"] == false))
 }

@@ -1,0 +1,136 @@
+# Writing a desktop app
+
+A short guide to a Breenix desktop app: a window from `breengel`'s app runner, controls from
+`libbui`, and an entry in the launcher. The Widget Gallery
+(`userspace/programs/src/bgallery.rs` and `userspace/programs/src/bgallery/`) does each step
+below and is the example to copy.
+
+## The app and its window
+
+An app is a value with four methods, and `breengel::app::run` does the rest. It opens the
+window at the display's scale, waits for events, draws when something changed, publishes the
+UI tree, and closes the window.
+
+```rust
+use breengel::app::{run, App, AppError, Ui, UiEvent};
+use breengel::{tree::Tree, Handled, Surface, Theme};
+
+impl App for MyApp {
+    fn event(&mut self, event: &UiEvent<'_>, ui: &mut Ui) -> Handled { /* what changed? */ }
+    fn draw(&mut self, fb: &mut Surface, theme: &Theme) { /* the whole window */ }
+    fn tree(&self) -> Tree { /* what it shows */ }
+    fn close(&mut self) -> bool { true } // optional
+}
+
+fn main() -> Result<(), AppError> {
+    run("My App", (900, 640), &mut MyApp::new())
+}
+```
+
+## Events
+
+Return `Handled::Redraw` when an event changed what the window shows, and `Handled::NoChange`
+when it did not, so an idle app does not draw. The events are:
+
+- `Layout`: place everything for `ui.size()`. It comes before the first frame, after a resize,
+  and after the user chose another font or size, when the widths you measured are out of date;
+- `Pointer`, `SecondaryPress`, and `Wheel`: the pointer, in the units you lay out in;
+- `Key`: a key and the text it types. Typed text arrives here once;
+- `Focus`: Tab or a press moved the keyboard to another stop of `ui.focus`;
+- `Timer`, `Frame`, and `Poll`: what you asked for with `ui.timer`, `ui.set_animating`, and
+  `ui.poll_every`. Animate only while something moves, and poll only what cannot send an
+  event, such as a file or a child process.
+
+`Ui` also holds `ui.capture`, for the control that a press belongs to, and has `set_title` and
+`quit`. When the user asks to close the window, the runner calls `close`. Return false to keep
+it open, for example to ask about unsaved work, and call `ui.quit()` once you are done. Do not
+block in any of these methods: an app that leaves a close request unanswered for 5 seconds can
+be forced to quit.
+
+## Laying out in logical units
+
+Everything the runner gives you and takes from you is in logical units: positions, sizes, and
+the tree's bounds. The drawing surface knows its scale (`ui_scale()`), and libbui's controls
+and text calls multiply by it for you. Take sizes, colors, and type sizes from the theme
+(for example `theme.control_height`, `theme.space.m`, and `theme.text.body`)
+instead of writing numbers of your own, so your app matches the others.
+
+Keep the part that lays out and draws in a file of its own that uses only `libbui` and
+`libgfx`, as System Check does with `bcheck/view.rs`. `tools/gfx-refgen/gallery` can then draw
+it on a host computer (`cargo run --bin apps-render`).
+
+## Drawing text
+
+`libbui::text` draws in the display font and size the user chose, as the controls do, and
+the runner keeps that font current:
+
+- `draw_in(surface, text, &rect, Align::Left, size, color, theme)` draws one line in a box,
+  centered from top to bottom, and shortens it with "…" when it is too long;
+- `fit(text, width, size, theme)` returns the shortened text, for a line you place yourself;
+- `wrap(text, width, size, theme)` returns the lines of a paragraph, each
+  `line_height_at(size, theme)` below the last.
+
+Pass a size from `theme.text`. When a box must hold text, size it with `text::em(size)`, which
+is that size scaled to the user's choice.
+
+## Using a control
+
+Each control in `libbui::widget` is a value you keep between frames: `Button`, `Checkbox`,
+`Label`, `Slider`, `TextField`, `List`, `ScrollBar`, `TabBar`, `MenuBar`, `FilePicker`, and
+`FileBrowser`. Make it with its rectangle, then:
+
+- pass pointer input with `update(&InputState)` (or `pointer` for the file browser) and read
+  what it reports;
+- pass keys with `key(&KeyInput)` while it has focus, and tell it with `set_focused`;
+- draw it with `draw(surface, theme)`;
+- ask `last_update_redraw()` (or `take_redraw()`) whether it needs drawing again.
+
+Most controls also have `set_enabled(false)`, which stops them from reacting.
+
+A `List` takes its rows as `ListItem`s: a key, a name, and if you like an icon, a second line, or
+a section heading. Change them with `set_items`; the selection stays on the row with the same
+key. It reports `ListEvent::Selected(row)` when the selection moves and `ListEvent::Activated(row)`
+for a double-click or Return, and it scrolls by the wheel (`scroll`), its bar, and the keys. Call
+`set_time` before `key` so typing can jump to a name. Give it `empty_message` for when it has no
+rows, and draw a row's content yourself with `draw_with` if a name and a second line are not
+enough.
+
+## Menus and shortcuts
+
+Shortcuts are written by the letter, `Shortcut::cmd(b'q')` or `Shortcut::cmd_shift(b'g')`, and match Command or
+Control with `shortcut.matches(&key)`. Give each `MenuItem` its shortcut, and let the bar find
+the item for a key with `menu_bar.match_key(&key)`. Check `shortcut::types_text(&key)` before
+typing a key's text, so Command or Control chords stay shortcuts. The runner answers Command
+W and Command Q itself, by asking `close`.
+
+## The UI tree
+
+`tree` returns a root node for the window and one node for each control you can see, with its
+role, name, state, and bounds. Tests read the window through it. Controls give their own nodes through the
+`Widget` trait (`tree_node` and `tree_nodes`). Keep the tree small: it travels in one 64 KiB
+page.
+
+## Adding the launcher entry
+
+1. Add a `[[bin]]` for the program in `userspace/programs/Cargo.toml`.
+2. Add its name to `STD_BINARIES` in `userspace/programs/build.sh`.
+3. Add a line to `userspace/programs/share/applications/catalog`: the name, a short
+   description, `gui`, and the program's path, separated by tabs.
+4. Add the matching row to the launch check in
+   `userspace/programs/src/guiapps_suite/desktop.rs`.
+
+`tests/blauncher_catalog.rs` and `tests/gui_apps_wiring.rs` check that these agree.
+
+## Adding a gallery page
+
+A new shared control gets a page in the Widget Gallery:
+
+1. Write `userspace/programs/src/bgallery/pages/<name>.rs` with a `Page` type that has
+   `new()` and implements `page::Page`. Lay out a "States" section with one captioned copy
+   of the control in each state, set through the control's own calls, and a "Try it" section
+   with a live copy that reports what it last did.
+2. Add `<name>` to the list in `userspace/programs/src/bgallery/pages/mod.rs`.
+
+Pages draw only through libbui, so `tools/gfx-refgen/gallery` can draw them on a host
+computer: `cargo run -- <folder> "<page name>"` writes the page as PNG files at scales 1 and
+2, and `cargo test` checks that each page draws and publishes its controls inside the window.

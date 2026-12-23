@@ -25,8 +25,12 @@ use std::os::unix::fs::MetadataExt;
 mod suite_disks;
 mod suite_mount;
 mod suite_net_config;
+mod suite_net_needs;
 mod suite_net_raw;
 mod suite_proc_needs;
+mod suite_sched_needs;
+mod suite_report_needs;
+mod suite_devtime_needs;
 mod suite_proc_devices;
 
 static SUITE: Suite = suite(
@@ -106,6 +110,11 @@ static SUITE: Suite = suite(
             case("icmp-errors", "Port unreachable and time exceeded reach the UDP, raw, and datagram sockets that drew them", suite_net_raw::icmp_errors),
             case("socket-options", "IP_PKTINFO, SO_TIMESTAMP, SO_BINDTODEVICE, SO_REUSEPORT, and TCP keepalive options read back and act", suite_net_raw::socket_options),
             case("tcp-urgent", "MSG_OOB sends and receives an urgent byte, and a read stops at its mark", suite_net_raw::tcp_urgent),
+            case("net-rename", "SIOCSIFNAME renames a downed lo, keeping its index, and refuses an up, missing, taken, or invalid name and a user", suite_net_needs::rename_interface),
+            case("net-multicast", "SIOCADDMULTI and SIOCDELMULTI keep eth0's link-layer list in /proc/net/dev_mcast, and refuse lo, another family, a missing group, and a user", suite_net_needs::multicast_list),
+            case("net-pmtu", "IP_MTU_DISCOVER DO and PROBE refuse a datagram over the MTU, reported with it, DONT and WANT send it as RFC 791 fragments, and IP_MTU reads the path MTU", suite_net_needs::path_mtu),
+            case("net-packet", "A root-only AF_PACKET socket exchanges ARP with the gateway, reports sockaddr_ll addresses, and refuses what packet(7) does not do", suite_net_needs::packet_socket),
+            case("net-tunnel", "The tunnel requests are a stub: no tunnel exists (ENODEV), adding one is EOPNOTSUPP, and a user's add is EPERM", suite_net_needs::tunnel_stub),
             case("mount-flags", "nosuid, nodev, noexec, and read-only mounts each refuse what mount(2) says and nothing else, and only root mounts", suite_mount::flags),
             case("mount-remount", "A remount makes a tmpfs read-only (EROFS) and back, is refused while a file is open for writing (EBUSY), and can change one mount alone", suite_mount::remount),
             case("mount-bind", "A bind mount shows a directory at a second place, and a move takes the mount and its open files along", suite_mount::bind_and_move),
@@ -120,6 +129,20 @@ static SUITE: Suite = suite(
             case("acct", "acct writes one version 3 record for each process that ends while it is on, naming a session leader's terminal, and only root may turn it on or off", suite_proc_needs::acct_records),
             case("ctrl-alt-del", "reboot CAD_ON and CAD_OFF and /proc/sys/kernel/ctrl-alt-del set one switch only root may change", suite_proc_needs::ctrl_alt_del),
             case("oom-score-adj", "/proc/<pid>/oom_score_adj reads and writes -1000 to 1000, is inherited by fork, and keeps a user above the floor root set (EACCES)", suite_proc_needs::oom_score_adj),
+            case("personality", "personality sets PER_LINUX with the flags it honours and refuses the rest (EINVAL), and fork, exec, uname, and /proc/<pid>/personality follow it", suite_sched_needs::personality_case),
+            case("sched-attr", "sched_setattr and sched_getattr agree on the 48- and 56-byte layouts, refuse a short or nonzero-tailed struct (EINVAL, E2BIG), and keep a user from lowering its nice value (EPERM)", suite_sched_needs::sched_attr),
+            case("sched-clamp", "Utilization clamps are refused (EOPNOTSUPP) and change nothing", suite_sched_needs::sched_clamp),
+            case("sched-nice", "A nice 19 process set through sched_setattr gets under a quarter of a CPU it shares with a nice 0 one", suite_sched_needs::sched_nice),
+            case("sched-core", "PR_SCHED_CORE is not supported (EINVAL)", suite_sched_needs::sched_core),
+            case("login-tag", "Root sets the login-session tag, fork, spawn, exec, setsid, and a change of user keep it, and a user may not set or signal by it (EPERM)", suite_sched_needs::login_tag),
+            case("login-tag-chain", "One SIGKILL by login-session tag ends a fork chain racing to outrun it", suite_sched_needs::login_tag_chain),
+            case("sysfs-cpu", "/sys is sysfs; its CPU lists agree with /proc/stat, and a write to cpuN/online fails (EOPNOTSUPP)", suite_report_needs::sysfs_cpu),
+            case("sysfs-memory", "Each memory block's sysfs directory reports it online and not removable, the blocks cover MemTotal, and a write to state fails (EOPNOTSUPP)", suite_report_needs::sysfs_memory),
+            case("hugepages", "meminfo, status, and sysfs report an empty huge-page pool; growing it fails (EOPNOTSUPP), MAP_HUGETLB and SHM_HUGETLB fail (ENOMEM for root, EPERM for a user), and MAP_HUGETLB on a bad descriptor fails (EBADF)", suite_report_needs::hugepages),
+            case("no-proc-profile", "There is no /proc/profile (ENOENT), as on a kernel booted without profile=", suite_report_needs::no_proc_profile),
+            case("watchdog-status", "/dev/watchdog's GETSUPPORT, GETSTATUS, GETBOOTSTATUS, and GETTIMELEFT agree with /sys/class/watchdog/watchdog0, which reads inactive again after magic close", suite_devtime_needs::watchdog_status),
+            case("rtc-set-time", "Root's RTC_SET_TIME moves the RTC and puts it back (EIO on a firmware clock Breenix does not drive yet), bad dates fail (EINVAL), and a user's fails (EPERM)", suite_devtime_needs::rtc_set_time),
+            case("rtc-alarm", "RTC_ALM_SET, RTC_WKALM_SET, and RTC_AIE_ON/OFF set, read, enable, and disable the alarm for root only (EPERM), an alarm the clock cannot hold fails (EINVAL), and there is no /sys/power/state (ENOENT); a firmware clock Breenix does not drive yet refuses the six alarm requests (EINVAL)", suite_devtime_needs::rtc_alarm),
             case("proc-fd-other", "Refuse descriptor and private process access across users", proc_fd_other),
             case("proc-environ-other", "Refuse another user’s initial environment", proc_environ_other),
             case("proc-exe-other-eacces", "A user cannot read another user's /proc/<pid>/exe (EACCES) and may read their own", proc_exe_other),

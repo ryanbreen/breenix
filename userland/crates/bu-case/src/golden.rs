@@ -213,6 +213,8 @@ pub fn normalize_stderr(bytes: &[u8], binary: &Path) -> Vec<u8> {
             ("Try '", " --help'"),
             (": Try '", " --help'"),
             (": missing operand after '", "'"),
+            // runcon(1) names itself as invoked on a kernel without SELinux.
+            (": ", " may be used only on a SELinux kernel\n"),
         ] {
             if let Some(rest) = line.strip_prefix(before.as_bytes()) {
                 for program in [path, name] {
@@ -242,4 +244,9 @@ fn diagnostic_names() {
             b"{prog}: missing operand after '{prog}'\n{prog}: Try '{prog} --help'\nTry '{prog} --help'\n{prog}: 'cmp' is a file\n"
         );
     }
+    let raw = b"runcon: /usr/bin/runcon may be used only on a SELinux kernel\nruncon: /x may be used\n";
+    assert_eq!(
+        normalize_stderr(raw, Path::new("/usr/bin/runcon")),
+        b"{prog}: {prog} may be used only on a SELinux kernel\n{prog}: /x may be used\n"
+    );
 }

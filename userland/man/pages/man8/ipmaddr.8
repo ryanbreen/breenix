@@ -1,0 +1,55 @@
+.TH IPMADDR 8 "December 2026" Breenix "Administration"
+.SH NAME
+ipmaddr \- show and change an interface's multicast addresses
+.SH SYNOPSIS
+.B ipmaddr
+.RB [ add " | " del ]
+.I address
+.B dev
+.I interface
+.br
+.B ipmaddr show
+.RB [ dev
+.IR interface ]
+.RB [ ipv4 " | " ipv6 " | " link " | " all ]
+.br
+.B ipmaddr \-V
+.SH DESCRIPTION
+.B show
+lists each interface's multicast groups by index: link-layer groups from
+/proc/net/dev_mcast, IPv4 groups from /proc/net/igmp, and IPv6 groups from
+/proc/net/igmp6, with each group's user count when it is more than one. A
+table the kernel lacks is skipped. A word that is no keyword names the
+interface to show, as dev does. Without a command, ipmaddr shows all.
+.PP
+.B add
+and
+.B del
+join and leave a link-layer group, given as hex bytes that colons may
+separate, with SIOCADDMULTI and SIOCDELMULTI (netdevice(7)). They need
+CAP_NET_ADMIN.
+.PP
+Commands may be shortened to a prefix, and so may the options, of the
+spellings below. The usage text names \-version, as the reference's does,
+but \-version and \-help are usage mistakes (status 3): the long forms of
+\-V and \-h take two dashes. The
+diagnostics carry no program name.
+.SH OPTIONS
+.TP
+.BR \-V ", " \-\-version
+Show the version and exit.
+.TP
+.BR \-h ", " \-\-help
+Show the usage on standard output and exit.
+.TP
+.BR \-s ", " \-stats
+Accepted and ignored.
+.SH EXIT STATUS
+0 on success, 1 when the kernel refuses a change, and 3 on a usage
+mistake.
+.SH EXAMPLE
+.EX
+ipmaddr show dev lo
+.EE
+.SH SEE ALSO
+ip(8), netdevice(7), proc(5)

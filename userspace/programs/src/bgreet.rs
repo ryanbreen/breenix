@@ -5,20 +5,29 @@
 //! of accounts and a password field, or, on a box whose account at uid 1000 still has
 //! the install lock, the first-boot form that sets that account's password. bgreet's
 //! own checks are that the two copies of a new password match and are long enough: it sends
-//! what was typed to bdm, wipes its fields, and shows bdm's answer. It ignores a
+//! what was typed to bdm, wipes its fields, and shows bdm's answer.
+//!
+//! It covers the whole display (ruling DEV-657): the splash's field and mark, the time, and
+//! one card. Its window has no frame, no controls, and no app bar entry, and it ignores a
 //! request to close; it ends when bdm ends it.
 //!
-//! Keys: Up and Down choose an account, Tab and Shift+Tab move the focus, Enter logs in
-//! (or sets the password), Backspace deletes a character, and Escape clears the
-//! password (or leaves the new-password form).
+//! Keys: Up and Down choose an account, Tab and Shift+Tab move the focus, Enter goes on, logs
+//! in, or sets the password, Backspace deletes a character, and Escape clears the password,
+//! then goes back to the accounts (or leaves the new-password form).
+#[path = "clock_text.rs"]
+mod clock_text;
 #[path = "bgreet/greeter_side.rs"]
 mod greeter_side;
+#[path = "bgreet/mark.rs"]
+mod mark;
 #[path = "bgreet/model.rs"]
 mod model;
 #[path = "bgreet/protocol.rs"]
 mod protocol;
 #[path = "secret_field.rs"]
 mod secret_field;
+#[path = "bgreet/tree.rs"]
+mod tree;
 #[path = "bgreet/view.rs"]
 mod view;
 /// The secret field's bound, which bprefs takes from its helper's wire format.
@@ -33,12 +42,16 @@ use protocol::frame_at;
 use std::io::{Read, Write};
 use std::os::fd::FromRawFd;
 use std::os::unix::net::UnixStream;
-use view::{Hit, Target};
+use libbreenix::window::abi::limits::MAX_DIMENSION;
+use libgfx::surface::{Format, Surface};
+use view::{Hit, Pointer, Target};
 
 /// The descriptor bdm's socket arrives at.
 const SOCKET_FD: i32 = 3;
 /// Keys that only modify others.
 const MODIFIER_KEYS: [u32; 8] = [29, 42, 54, 56, 97, 100, 125, 126];
+/// The accounts the test image's fixtures add, which the list puts last.
+const FIXTURES: &str = "/etc/breenix/test-fixtures";
 
 fn fail(why: &str) -> ! {
     eprintln!("[bgreet] {why}");
@@ -54,6 +67,7 @@ fn key_of(keycode: u32, shift: bool) -> Option<Key> {
         28 | 96 => Key::Enter,
         1 => Key::Escape,
         14 => Key::Backspace,
+        58 => Key::CapsLock,
         _ => return None,
     })
 }
@@ -114,20 +128,48 @@ impl Link {
     }
 }
 
-fn click(model: &mut Model, hits: &[Hit], x: i32, y: i32) -> Option<Vec<u8>> {
-    let hit = hits.iter().rev().find(|h| view::contains(h.rect, x, y))?;
-    match hit.target {
-        Target::Account(index) => {
+/// The left button went down on `target`: a field takes the keyboard, and an account is chosen
+/// with the keyboard in its password field. A button waits for the release.
+fn press(model: &mut Model, target: Target) {
+    match target {
+        Target::Account(index) if !model.busy() => {
             model.choose(index);
-            model.focus_on(model::Focus::Password);
-            None
+            model.pick();
         }
-        Target::Control(model::Focus::Submit) => model.submit(),
-        Target::Control(focus) => {
-            model.focus_on(focus);
-            None
-        }
+        Target::Page(index) => model.choose(index),
+        Target::Control(focus) if model.secret(focus).is_some() => model.focus_on(focus),
+        _ => {}
     }
+}
+
+/// The left button came up over the button it went down on.
+fn release(model: &mut Model, target: Target) -> Option<Vec<u8>> {
+    match target {
+        Target::Control(focus) if model.secret(focus).is_none() => model.press(focus),
+        _ => None,
+    }
+}
+
+/// The time to the minute, as "HH:MM ET".
+fn minute() -> String {
+    let mut text = [0; 11];
+    clock_text::format_clock((libbreenix::ui_clock::wall_ns() / 1_000_000_000) as i64, &mut text);
+    let text = String::from_utf8_lossy(&text);
+    format!("{}{}", &text[..5], &text[8..])
+}
+
+/// The mark, drawn once: each frame copies it.
+fn mark_surface(scale: u32) -> Option<Surface> {
+    let k = scale as usize;
+    let mut surface = Surface::new(view::MARK_W as usize * k, view::MARK_H as usize * k, Format::BGRX)
+        .map_err(|e| eprintln!("[bgreet] mark: {e:?}")).ok()?;
+    surface.clear(view::FIELD);
+    surface.batch(|fb| {
+        for ([x, y, w, h], color) in mark::rectangles(scale as u16) {
+            libgfx::shapes::fill_rect(fb, x, y, w, h, color);
+        }
+    });
+    Some(surface)
 }
 
 fn main() {
@@ -140,30 +182,45 @@ fn main() {
     let socket = unsafe { UnixStream::from_raw_fd(SOCKET_FD) };
     let mut link = Link { socket, input: Vec::with_capacity(MAX_REPLY) };
     let hello = link.hello();
-    let mut model = Model::new(hello).unwrap_or_else(|| fail("bdm's first frame is not HELLO"));
+    // An image without fixtures has no such file.
+    let record = std::fs::read_to_string(FIXTURES).unwrap_or_default();
+    let mut model = Model::new(hello, &model::fixture_names(&record)).unwrap_or_else(|| fail("bdm's first frame is not HELLO"));
     link.socket.set_nonblocking(true).unwrap_or_else(|e| fail(&format!("socket: {e}")));
 
-    let mut win = Window::new(b"Log In", view::WIN_W, view::WIN_H).unwrap_or_else(|e| fail(&format!("window: {e}")));
-    let scale = win.surface().map(|fb| fb.ui_scale()).unwrap_or(1);
-    if scale != 1 {
-        if let Err(e) = win.apply_resize(view::WIN_W * scale, view::WIN_H * scale) {
-            eprintln!("[bgreet] resize: {e}");
-        }
-    }
-    let mut font = win.take_display_font();
+    let mode = libbreenix::gpu::current_mode().unwrap_or_else(|e| fail(&format!("display mode: {e}")));
+    let mut scale = mode.scale;
+    // bwm draws no frame round a window whose title starts with this mark, keeps it off the app
+    // bar, and puts one of the display's size at its top left. On a display larger than a window
+    // may be, bwm centers it on the same field.
+    let [w, h] = [mode.width, mode.height].map(|n| n.min(MAX_DIMENSION));
+    let mut win = Window::new_without_fonts(b"\x01Log In", w, h).unwrap_or_else(|e| fail(&format!("window: {e}")));
+    let mut badge = mark_surface(scale);
     let mut hits: Vec<Hit> = Vec::new();
+    let mut pointer = Pointer::default();
+    let mut clock = minute();
     let mut redraw = true;
     println!("[bgreet] login screen shown");
     loop {
         if redraw {
             match win.surface() {
-                Ok(fb) => hits = view::render(fb, &model, scale, &mut font),
+                Ok(fb) => {
+                    // The display's scale can change with its mode, which resizes the window.
+                    if fb.ui_scale() != scale {
+                        scale = fb.ui_scale();
+                        badge = mark_surface(scale);
+                    }
+                    hits = view::render(fb, &model, &clock, pointer, |fb, x, y| {
+                        if let Some(badge) = &badge {
+                            libgfx::blit::blit(fb, badge, x * scale as i32, y * scale as i32);
+                        }
+                    });
+                }
                 Err(e) => {
                     model.wipe();
                     fail(&format!("surface: {e}"));
                 }
             }
-            view::publish(&mut win, &model, &hits);
+            tree::publish(&mut win, &model, &hits, scale);
             if let Err(e) = win.present() {
                 eprintln!("[bgreet] present: {e}");
             }
@@ -171,16 +228,17 @@ fn main() {
         }
         let mut outgoing: Vec<Vec<u8>> = Vec::new();
         let mut resize = None;
-        let mut reload_font = false;
         let mut changed = false;
         let mut serial = false;
         let count = match win.wait_dispatch(100_000_000, |delivered| {
             serial |= delivered.serial != 0;
+            let at = |x: i32, y: i32| view::at(&hits, x / scale as i32, y / scale as i32);
+            let before = pointer;
             // Matched in place: a clone would leave typed text in a String bgreet frees
             // unwiped.
             match &delivered.event {
-                Event::KeyPress { keycode, modifiers, .. } => {
-                    if MODIFIER_KEYS.contains(keycode) {
+                Event::KeyPress { keycode, modifiers, repeat, .. } => {
+                    if MODIFIER_KEYS.contains(keycode) || (*keycode == 58 && *repeat) {
                         return Handled::NoChange;
                     }
                     if let Some(key) = key_of(*keycode, modifiers.shift) {
@@ -188,12 +246,32 @@ fn main() {
                     }
                 }
                 // bwm also sends control text after Tab and Enter.
-                Event::Text { text } if !text.chars().all(char::is_control) => model.text(text),
+                Event::Text { text } if !text.chars().all(char::is_control) => outgoing.extend(model.text(text)),
                 Event::MouseButton { button: breengel::buttons::LEFT, pressed: true, x, y } => {
-                    outgoing.extend(click(&mut model, &hits, *x, *y));
+                    pointer.over = at(*x, *y);
+                    pointer.down = pointer.over;
+                    if let Some(target) = pointer.down {
+                        press(&mut model, target);
+                    }
+                }
+                Event::MouseButton { button: breengel::buttons::LEFT, pressed: false, x, y } => {
+                    pointer.over = at(*x, *y);
+                    if let Some(target) = pointer.down.take().filter(|&t| pointer.over == Some(t)) {
+                        outgoing.extend(release(&mut model, target));
+                    }
+                }
+                Event::MouseMove { x, y } | Event::PointerEnter { x, y } => {
+                    pointer.over = at(*x, *y);
+                    if pointer == before {
+                        return Handled::NoChange;
+                    }
+                }
+                Event::PointerLeave { .. } | Event::PointerCancel => pointer = Pointer::default(),
+                // The wheel moves through the accounts, a row a step.
+                Event::Scroll { delta_y, .. } if *delta_y != 0 && model.screen == model::Screen::People => {
+                    model.choose_from(-*delta_y);
                 }
                 Event::ResizeRequested { width, height } => resize = Some((*width, *height)),
-                Event::FontChanged => reload_font = true,
                 // The login screen stays until bdm ends it.
                 Event::CloseRequested | Event::Resized { .. } => return Handled::NoChange,
                 _ => return Handled::NoChange,
@@ -216,15 +294,13 @@ fn main() {
                 eprintln!("[bgreet] resize: {e}");
             }
         }
-        if reload_font {
-            win.put_display_font(font.take());
-            font = win.take_display_font();
-        }
         while let Some(reply) = link.poll() {
             model.reply(reply);
             redraw = true;
         }
-        redraw |= changed;
+        let now = minute();
+        redraw |= changed || now != clock;
+        clock = now;
         if !redraw && count != 0 && serial {
             if let Err(e) = win.commit_no_change() {
                 eprintln!("[bgreet] commit: {e}");

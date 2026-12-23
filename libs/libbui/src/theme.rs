@@ -41,7 +41,7 @@ macro_rules! palette {
 
 palette!(
     /// The log viewer.
-    LogColors { back, text, line_number, status_back, status_text, follow, missing, matched }
+    LogColors { back, text, line_number, matched }
 );
 palette!(
     /// The font picker.
@@ -51,18 +51,9 @@ palette!(
     }
 );
 palette!(
-    /// The self-check.
-    CheckColors {
-        back, text, title, rule, header_rule, category,
-        bar_back, bar_pass, bar_fail, bar_run,
-        pass, fail, running, pending,
-    }
-);
-palette!(
     /// The launcher's panel.
     LauncherColors {
-        back, search_back, search_border, hover, selected, text, dim, placeholder, hint, cursor,
-        gui_badge, cli_badge,
+        back, search_back, search_border, text, dim, placeholder, cursor,
     }
 );
 palette!(
@@ -206,6 +197,37 @@ pub struct Badge {
     pub mark: Color,
 }
 
+/// A dialog (`widget::dialog`, ruling DEV-650): a floating panel over its dimmed window.
+#[derive(Clone, Copy, Debug)]
+pub struct DialogLook {
+    /// The widest panel, whose text wraps inside it, and the narrowest.
+    pub width: i32,
+    pub min_width: i32,
+    /// The space between the panel's sides and its content.
+    pub pad: i32,
+    /// A button's height, its narrowest width, and the space beside its label.
+    pub button_height: i32,
+    pub button_min: i32,
+    pub button_pad: i32,
+    /// How much of `dim_color` covers the window behind, and how much black each of the eight
+    /// layers of the panel's shadow casts, out of 255.
+    pub dim: u8,
+    pub dim_color: Color,
+    pub shadow: u8,
+    /// The default button: the accent, and its hover and pressed fills.
+    pub default_hover: Color,
+    pub default_active: Color,
+    /// A destructive button: its fill, hover, pressed, and label.
+    pub danger: Color,
+    pub danger_hover: Color,
+    pub danger_active: Color,
+    pub danger_text: Color,
+    /// The text that says why the last answer failed.
+    pub error_text: Color,
+    /// Text that says something is right.
+    pub good_text: Color,
+}
+
 /// The one spacing scale that widgets and app layouts step by, smallest first.
 #[derive(Clone, Copy, Debug)]
 pub struct Space {
@@ -278,9 +300,9 @@ pub struct Theme {
     pub tiles: Tiles,
     pub badge: Badge,
     pub strip: Strip,
+    pub dialog: DialogLook,
     pub log: LogColors,
     pub fonts: FontsColors,
-    pub check: CheckColors,
     pub launcher: Launcher,
     pub paint: PaintColors,
     pub icons: IconsColors,
@@ -380,9 +402,27 @@ static CURRENT: Theme = Theme {
         text_active: Color::rgb(226, 229, 237),
         text: Color::rgb(150, 155, 170),
     },
+    dialog: DialogLook {
+        width: 420,
+        min_width: 320,
+        pad: 20,
+        button_height: 28,
+        button_min: 84,
+        button_pad: 16,
+        dim: 96,
+        dim_color: Color::rgb(0, 0, 0),
+        shadow: 12,
+        default_hover: Color::rgb(86, 144, 232),
+        default_active: Color::rgb(56, 110, 196),
+        danger: Color::rgb(92, 44, 50),
+        danger_hover: Color::rgb(112, 50, 56),
+        danger_active: Color::rgb(132, 56, 62),
+        danger_text: Color::rgb(255, 142, 134),
+        error_text: Color::rgb(255, 128, 120),
+        good_text: Color::rgb(80, 220, 100),
+    },
     log: LOG,
     fonts: FONTS,
-    check: CHECK,
     launcher: Launcher {
         colors: LAUNCHER,
         border: [
@@ -406,10 +446,6 @@ const LOG: LogColors = LogColors {
     back: Color::rgb(30, 30, 40),
     text: Color::rgb(204, 204, 204),
     line_number: Color::rgb(100, 100, 120),
-    status_back: Color::rgb(50, 50, 60),
-    status_text: Color::rgb(180, 180, 200),
-    follow: Color::rgb(100, 200, 100),
-    missing: Color::rgb(200, 100, 100),
     matched: Color::rgb(80, 70, 35),
 };
 const FONTS: FontsColors = FontsColors {
@@ -427,35 +463,14 @@ const FONTS: FontsColors = FontsColors {
     preview_label: Color::rgb(120, 120, 160),
     preview_text: Color::rgb(220, 220, 230),
 };
-const CHECK: CheckColors = CheckColors {
-    back: Color::rgb(18, 20, 32),
-    text: Color::rgb(210, 215, 225),
-    title: Color::rgb(80, 180, 255),
-    rule: Color::rgb(50, 60, 85),
-    header_rule: Color::rgb(50, 60, 90),
-    category: Color::rgb(100, 110, 140),
-    bar_back: Color::rgb(40, 44, 60),
-    bar_pass: Color::rgb(40, 200, 80),
-    bar_fail: Color::rgb(220, 50, 50),
-    bar_run: Color::rgb(60, 140, 255),
-    pass: Color::rgb(80, 220, 100),
-    fail: Color::rgb(240, 60, 60),
-    running: Color::rgb(80, 160, 255),
-    pending: Color::rgb(90, 95, 110),
-};
 const LAUNCHER: LauncherColors = LauncherColors {
     back: Color::rgb(42, 45, 53),
     search_back: Color::rgb(30, 32, 40),
     search_border: Color::rgb(62, 66, 80),
-    hover: Color::rgb(53, 56, 64),
-    selected: Color::rgb(40, 80, 160),
     text: Color::rgb(220, 220, 230),
     dim: Color::rgb(130, 130, 145),
     placeholder: Color::rgb(100, 100, 115),
-    hint: Color::rgb(80, 78, 90),
     cursor: Color::rgb(220, 220, 230),
-    gui_badge: Color::rgb(60, 200, 80),
-    cli_badge: Color::rgb(60, 120, 220),
 };
 const PAINT: PaintColors = PaintColors {
     back: Color::rgb(45, 45, 45),
@@ -562,9 +577,27 @@ static FIXTURE: Theme = Theme {
         text_active: Color::rgb(255, 224, 0),
         text: Color::rgb(0, 224, 255),
     },
+    dialog: DialogLook {
+        width: 380,
+        min_width: 260,
+        pad: 14,
+        button_height: 32,
+        button_min: 70,
+        button_pad: 10,
+        dim: 144,
+        dim_color: Color::rgb(64, 0, 0),
+        shadow: 48,
+        default_hover: Color::rgb(255, 180, 64),
+        default_active: Color::rgb(192, 96, 0),
+        danger: Color::rgb(255, 0, 0),
+        danger_hover: Color::rgb(255, 96, 96),
+        danger_active: Color::rgb(160, 0, 0),
+        danger_text: Color::rgb(255, 255, 255),
+        error_text: Color::rgb(255, 64, 255),
+        good_text: Color::rgb(64, 255, 64),
+    },
     log: LOG.tinted(Tint::Vivid),
     fonts: FONTS.tinted(Tint::Vivid),
-    check: CHECK.tinted(Tint::Vivid),
     launcher: Launcher {
         colors: LAUNCHER.tinted(Tint::Vivid),
         border: [
@@ -674,9 +707,27 @@ static ALT: Theme = Theme {
         text_active: Color::rgb(24, 20, 12),
         text: Color::rgb(96, 88, 72),
     },
+    dialog: DialogLook {
+        width: 460,
+        min_width: 340,
+        pad: 24,
+        button_height: 32,
+        button_min: 96,
+        button_pad: 20,
+        dim: 72,
+        dim_color: Color::rgb(60, 40, 20),
+        shadow: 48,
+        default_hover: Color::rgb(220, 110, 40),
+        default_active: Color::rgb(170, 70, 10),
+        danger: Color::rgb(250, 214, 206),
+        danger_hover: Color::rgb(244, 196, 186),
+        danger_active: Color::rgb(232, 172, 160),
+        danger_text: Color::rgb(170, 30, 20),
+        error_text: Color::rgb(176, 30, 20),
+        good_text: Color::rgb(20, 110, 40),
+    },
     log: LOG.tinted(Tint::Negative),
     fonts: FONTS.tinted(Tint::Negative),
-    check: CHECK.tinted(Tint::Negative),
     launcher: Launcher {
         colors: LAUNCHER.tinted(Tint::Negative),
         border: [

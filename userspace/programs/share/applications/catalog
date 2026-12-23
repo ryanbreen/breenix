@@ -1,5 +1,6 @@
 # Name, description, mode, and argument vector, separated by tabs.
 Terminal	Terminal emulator	gui	/usr/bin/bterm
+Files	Browse files and folders	gui	/usr/bin/bfiles
 System Check	System health	gui	/usr/bin/bcheck
 Log Viewer	View system logs	terminal	/usr/bin/less	--follow-name	+F	/var/log/kernel.log
 Bounce	Physics demo	gui	/usr/bin/bounce
@@ -7,6 +8,7 @@ Breenix Log	System log viewer	gui	/usr/bin/blog
 Font Picker	Configure fonts	gui	/usr/bin/bfontpicker
 Gus Kit	Paint pictures	gui	/usr/bin/guskit
 Preferences	System preferences	gui	/usr/bin/bprefs
+Widget Gallery	See every shared control	gui	/usr/bin/bgallery
 Shell	Breenix shell	terminal	/bin/bsh
 URL Fetch	Fetch URLs	terminal	/usr/bin/curl	--help
 cat	Display file contents	terminal	/bin/cat

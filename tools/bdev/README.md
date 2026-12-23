@@ -154,6 +154,8 @@ Serialize these runs with other users of the box, as for `sync`.
    `~/Library/Caches/breenix-devbox/userland/source` and builds the userspace
    and the ext2 image there with the scripts the image build uses, with Cargo
    offline. It stops if the build changed a tracked file, such as a lock file.
+   With `--only`, it builds and lays out the named commands alone, without an image.
+   For a commit from before `build.sh -p`, it still builds the whole image.
 4. It compares `/bin`, `/sbin`, and `/usr` in that image with the box, and prints
    `ADD`, `REPLACE`, or `REMOVE` for each difference. `--dry-run` ends here.
 5. It syncs the source tree as `sync --delete` does. Then it creates the sync's own

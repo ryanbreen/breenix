@@ -17,7 +17,7 @@ use libgfx_ref::ttf_font;
 use libgfx_ref::ttf_font::{Font,CachedFont};
 use breengel::font::{FontChange, FontWatchError, FontWatcher};
 use libbui::focus::FocusChain;
-use libbui::widget::{file_picker::FilePickerResult, label::Label, text_field::TextField};
+use libbui::widget::{file_browser::Held, label::Label, text_field::TextField};
 use libbui::{Key, KeyInput};
 
 pub(crate) const FONTWATCH: &[Case] = &[
@@ -115,7 +115,7 @@ pub(crate) const WIDGETS: &[Case] = &[
     ),
     pictured!(
         "menubar-shortcut",
-        "match_shortcut returns the item bound to Ctrl+S",
+        "match_key returns the item bound to Command or Control S",
         widgets_menubar_shortcut,
     ),
     pictured!(
@@ -216,36 +216,6 @@ pub(crate) const TEXT_ENTRY: &[Case] = &[
         "focus-click",
         "Clicking a focusable widget focuses it",
         text_entry_focus_click,
-    ),
-    pictured!(
-        "filepicker-list",
-        "The file picker lists the given entries, directories first, in byte order",
-        text_entry_filepicker_list,
-    ),
-    pictured!(
-        "filepicker-keys",
-        "Arrows move the selection and Enter opens it",
-        text_entry_filepicker_keys,
-    ),
-    pictured!(
-        "filepicker-path",
-        "Typing a path into the picker's text field navigates to it",
-        text_entry_filepicker_path,
-    ),
-    pictured!(
-        "filepicker-mouse",
-        "A click selects and a double click within the interval, by explicit timestamps, opens",
-        text_entry_filepicker_mouse,
-    ),
-    pictured!(
-        "filepicker-scroll",
-        "Lists longer than the view scroll by keys and wheel",
-        text_entry_filepicker_scroll,
-    ),
-    pictured!(
-        "filepicker-errors",
-        "A directory that cannot be read shows its error in the picker",
-        text_entry_filepicker_errors,
     ),
 ];
 
@@ -1152,24 +1122,26 @@ fn test_menus() -> Vec<Menu> {
         Menu {
             label: b"File",
             items: vec![
-                MenuItem::new(b"New", 1, Shortcut::ctrl(b'N')),
-                MenuItem::disabled(b"Save", 2, Shortcut::ctrl(b'S')),
-                MenuItem::new(b"Save As", 3, Shortcut::ctrl_shift(b'S')),
+                MenuItem::new(b"New", 1, Shortcut::cmd(b'N')),
+                MenuItem::disabled(b"Save", 2, Shortcut::cmd(b'S')),
+                MenuItem::new(b"Save As", 3, Shortcut::cmd_shift(b'S')),
                 MenuItem::separator(),
-                MenuItem::new(b"Quit", 4, Shortcut::ctrl(b'Q')),
+                MenuItem::new(b"Quit", 4, Shortcut::cmd(b'Q')),
             ],
         },
         Menu {
             label: b"Edit",
             items: vec![
-                MenuItem::new(b"Copy", 5, Shortcut::ctrl(b'C')),
-                MenuItem::new(b"Paste", 6, Shortcut::ctrl(b'V')),
+                MenuItem::new(b"Copy", 5, Shortcut::cmd(b'C')),
+                MenuItem::new(b"Paste", 6, Shortcut::cmd(b'V')),
             ],
         },
     ]
 }
 
-/// A menu bar at (10, 5), 300 wide, with File open; the File title is (10, 5, 43, 22).
+/// A menu bar at (10, 5), 300 wide, with File open. Under the fixture look the bar is 36 tall
+/// (rows 1.9 lines of 19), the File title is (13, 5, 47, 36), and File's panel is
+/// (13, 44, 206, 160): 4 above its first row, rows of 36, an 8-unit separator, and 4 below.
 fn open_menu() -> (MenuBar, Theme) {
     let theme = Theme::fixture();
     let mut m = MenuBar::new(Rect::new(10, 5, 300, 22), test_menus());
@@ -1188,19 +1160,23 @@ fn widgets_menubar_open() -> CaseResult {
         "14.3",
         "a press and release on the File title left its menu closed",
     )?;
-    let mut g = ui_frame(330, 140);
+    let mut g = ui_frame(330, 220);
     g.reset(PAPER);
     m.draw(&mut g.fb(), &theme);
     snapshot(&g)?;
-    let width=18+24+sans_width(b"Save As")+24+sans_width(b"Ctrl+Shift+S")+8;
-    let (dx,dy,dw,dh)=(10usize,27usize,width as usize,97usize);
+    // Each side pads the labels and shortcuts by 10; the panel stands 3 below the bar on a
+    // 3-unit rim of the look's shadow, a hairline (2) lower than its sides.
+    let width=10+sans_width(b"Save As")+20+sans_width(b"Ctrl+Shift+S")+10;
+    let (dx,dy,dw,dh)=(13usize,44usize,width as usize,160usize);
     for (x, y, want, what) in [
         (dx, dy + 30, theme.border, "its left border"),
         (dx + dw - 1, dy + 30, theme.border, "its right border"),
         (dx, dy + dh - 1, theme.border, "its bottom border"),
-        (dx + dw, dy + 30, PAPER, "the pixel right of it"),
-        (dx + 2, dy + dh - 3, theme.widget_bg, "its fill"),
-        (dx + 2, dy + dh, PAPER, "the pixel below it"),
+        (dx + dw, dy + 30, theme.group.shadow, "its shadow right of it"),
+        (dx + dw + 3, dy + 30, PAPER, "the pixel right of its shadow"),
+        (dx + 2, dy + dh - 3, theme.group.back, "its fill"),
+        (dx + 2, dy + dh + 4, theme.group.shadow, "its shadow below it"),
+        (dx + 2, dy + dh + 5, PAPER, "the pixel below its shadow"),
     ] {
         ensure(
             g.color(x*scale, y*scale) == want,
@@ -1212,19 +1188,20 @@ fn widgets_menubar_open() -> CaseResult {
             ),
         )?;
     }
+    // The first row is (13, 48, 206, 36); its label starts 10 in, its 16-unit em centred.
     let mut want = Guarded::bgrx(sans_width(b"New") as usize*scale, 16*scale);
-    want.reset(theme.widget_bg);
+    want.reset(theme.group.back);
     sans_draw(&mut want.fb(),b"New",0,0,theme.text_primary);
     for y in 0..16*scale {
         for x in 0..want.width {
-            let got = g.color((dx + 18)*scale + x, (dy + 3)*scale + y);
+            let got = g.color((dx + 10)*scale + x, (dy + 14)*scale + y);
             ensure(
                 got == want.color(x, y),
                 "14.3",
                 format!(
                     "the first item's label pixel ({},{}) is {}, the contract gives {}",
-                    dx + 18 + x,
-                    dy + 3 + y,
+                    dx + 10 + x,
+                    dy + 14 + y,
                     hex(got),
                     hex(want.color(x, y))
                 ),
@@ -1236,18 +1213,21 @@ fn widgets_menubar_open() -> CaseResult {
 
 fn widgets_menubar_shortcut() -> CaseResult {
     let m = MenuBar::new(Rect::new(0, 0, 300, 22), test_menus());
-    for (ascii, ctrl, shift, want) in [
-        (b'N', true, false, Some(1u16)),
-        (0x0E, true, false, Some(1)),
-        (b'n', true, false, Some(1)),
-        (b'S', true, true, Some(3)),
-        (b'C', true, false, Some(5)),
-        (b'S', true, false, None),
-        (b'Z', true, false, None),
-        (b'N', false, false, None),
+    // (text, ctrl, logo, shift): Command and Control both act; the letter typed decides.
+    for (text, ctrl, logo, shift, want) in [
+        ("n", false, true, false, Some(1u16)),
+        ("\x0e", true, false, false, Some(1)),
+        ("N", false, true, false, Some(1)),
+        ("S", false, true, true, Some(3)),
+        ("\x13", true, false, true, Some(3)),
+        ("c", false, true, false, Some(5)),
+        ("s", false, true, false, None),
+        ("z", false, true, false, None),
+        ("n", false, false, false, None),
     ] {
-        let got = m.match_shortcut(ascii, ctrl, shift, false);
-        ensure(got == want, "14.3", format!("match_shortcut({ascii:#04x}, ctrl {ctrl}, shift {shift}) gave {got:?}; the contract gives {want:?} (Save is disabled)"))?;
+        let input = KeyInput::text(text).with_modifiers(shift, ctrl, false, logo);
+        let got = m.match_key(&input);
+        ensure(got == want, "14.3", format!("match_key({text:?}, ctrl {ctrl}, logo {logo}, shift {shift}) gave {got:?}; the contract gives {want:?} (Save is disabled)"))?;
     }
     Ok(())
 }
@@ -1284,32 +1264,32 @@ fn widgets_menu_keys() -> CaseResult {
 fn widgets_menu_disabled() -> CaseResult {
     let scale=ui_scale();
     let (mut m, theme) = open_menu();
-    // Save, the disabled second item, is the row at y = 27 + 22 .. 27 + 44.
+    // Save, the disabled second item, is the row (13, 84, 206, 36); its label is at (23, 94).
     let mut got = Vec::new();
-    for i in [hover(40, 60), press(40, 60), release(40, 60)] {
+    for i in [hover(40, 100), press(40, 100), release(40, 100)] {
         let e = pointer_event("menu", i, |i| m.update(i, &theme));
         if e != MenuEvent::None {
             got.push(e);
         }
     }
     ensure(got.is_empty(), "14.3", format!("clicking the disabled item reported {got:?}; the contract does not let a disabled item be chosen"))?;
-    let mut g = ui_frame(330, 140);
+    let mut g = ui_frame(330, 220);
     g.reset(PAPER);
     m.draw(&mut g.fb(), &theme);
     snapshot(&g)?;
     let mut want = Guarded::bgrx(sans_width(b"Save") as usize*scale, 16*scale);
-    want.reset(theme.widget_bg);
+    want.reset(theme.group.back);
     sans_draw(&mut want.fb(),b"Save",0,0,theme.text_secondary);
     for y in 0..16*scale {
         for x in 0..want.width {
-            let got = g.color(28*scale + x, (27 + 22 + 3)*scale + y);
+            let got = g.color(23*scale + x, 94*scale + y);
             ensure(
                 got == want.color(x, y),
                 "14.3",
                 format!(
                     "the disabled label's pixel ({},{}) is {}, the contract dims it to {}",
-                    28 + x,
-                    52 + y,
+                    23 + x,
+                    94 + y,
                     hex(got),
                     hex(want.color(x, y))
                 ),
@@ -1472,25 +1452,19 @@ fn widgets_no_change_ack() -> CaseResult {
         "14.2",
         "stationary thumb drag requested redraw",
     )?;
-    let mut picker = picker_fixture(5);
-    pointer_event("picker", hover(500, 500), |i| picker.update(i));
-    ensure(
-        !picker.last_update_redraw(),
-        "14.2",
-        "unchanged picker requested redraw",
-    )?;
-    pointer_event("picker", press(50, 30), |i| picker.update(i));
-    ensure(
-        picker.last_update_redraw(),
-        "14.2",
-        "picker selection did not request redraw",
-    )?;
-    pointer_event("picker", release(50, 30), |i| picker.update(i));
-    ensure(
-        !picker.last_update_redraw(),
-        "14.2",
-        "picker release without drawing change requested redraw",
-    )?;
+    // The file picker: a hover that changes no part asks for no redraw; a press on its
+    // Cancel button does, and holding it still does not.
+    let mut picker = FilePicker::open(Rect::new(0, 0, 1200, 900), Vec::new(), b"/", b"/", Vec::new(), &Theme::fixture());
+    picker.take_redraw();
+    let Some(cancel) = picker.tree_nodes("picker", None, Rect::new(0, 0, 1200, 900)).into_iter()
+        .find(|n| n.key == "picker/cancel").map(|n| n.bounds) else { return at("14.2", "the picker has no Cancel button") };
+    let (cx, cy) = ((cancel[0] + cancel[2] / 2) as i32, (cancel[1] + cancel[3] / 2) as i32);
+    pointer_event("picker", hover(2, 2), |i| picker.pointer(i, Held::default()));
+    ensure(!picker.take_redraw(), "14.2", "unchanged picker requested redraw")?;
+    pointer_event("picker", press(cx, cy), |i| picker.pointer(i, Held::default()));
+    ensure(picker.take_redraw(), "14.2", "picker button press did not request redraw")?;
+    pointer_event("picker", hold(cx, cy), |i| picker.pointer(i, Held::default()));
+    ensure(!picker.take_redraw(), "14.2", "picker hold without drawing change requested redraw")?;
     let (mut menu, theme) = open_menu();
     pointer_event("menu", hover(500, 500), |i| menu.update(i, &theme));
     pointer_event("menu", hover(501, 501), |i| menu.update(i, &theme));
@@ -1757,167 +1731,6 @@ fn text_entry_focus_click() -> CaseResult {
         "15",
         "release moved focus without a press",
     )
-}
-
-fn text_entry_filepicker_list() -> CaseResult {
-    let theme = Theme::fixture();
-    let entry = |name: &[u8], is_dir: bool| FileEntry {
-        name: name.to_vec(),
-        is_dir,
-        size: 10,
-    };
-    let mut p = FilePicker::new(
-        Rect::new(0, 0, 300, 240),
-        b"/data".to_vec(),
-        vec![
-            entry(b"zeta", false),
-            entry(b"Beta", true),
-            entry(b"alpha", false),
-            entry(b"Alpha", true),
-            entry(b"beta", false),
-        ],
-        &theme,
-    );
-    // The list area is (1, 25, 298, 182). Ruling B26: its rows are FilePicker's own row
-    // height, the current font's text height plus 4, and each click lands mid-row.
-    let row_height = libbui::text::text_height(&theme) + 4;
-    for (row, want) in ["Alpha", "Beta", "alpha", "beta", "zeta"]
-        .iter()
-        .enumerate()
-    {
-        let y = 25 + row_height * row as i32 + row_height / 2;
-        pointer_event("file picker", press(50, y), |i| p.update(i));
-        pointer_event("file picker", release(50, y), |i| p.update(i));
-        let got = p
-            .selected_entry()
-            .map(|e| String::from_utf8_lossy(&e.name).into_owned());
-        ensure(got.as_deref() == Some(*want), "15", format!("row {row} lists {got:?}; directories first, then files, each in byte order, give {want:?}"))?;
-    }
-    Ok(())
-}
-
-fn text_entry_filepicker_keys() -> CaseResult {
-    let mut p = picker_fixture(5);
-    key_event("file picker", KeyInput::new(Key::Down), |i| p.key(i));
-    ensure(
-        p.selected_entry()
-            .is_some_and(|e| e.is_dir && e.name == b"Dir"),
-        "15",
-        "Down did not select first directory",
-    )?;
-    ensure(
-        key_event("file picker", KeyInput::new(Key::Enter), |i| p.key(i)) == FilePickerResult::NavigateDir(0),
-        "15",
-        "Enter did not open directory",
-    )?;
-    key_event("file picker", KeyInput::new(Key::Down), |i| p.key(i));
-    ensure(
-        key_event("file picker", KeyInput::new(Key::Enter), |i| p.key(i)) == FilePickerResult::Selected(1),
-        "15",
-        "Enter did not open first file",
-    )?;
-    key_event("file picker", KeyInput::new(Key::Up), |i| p.key(i));
-    ensure(
-        p.selected_entry().is_some_and(|e| e.name == b"Dir"),
-        "15",
-        "Up did not return to directory",
-    )
-}
-
-fn text_entry_filepicker_path() -> CaseResult {
-    let mut p = picker_fixture(5);
-    key_event("file picker", KeyInput::new(Key::Tab), |i| p.key(i));
-    key_event("file picker", KeyInput::new(Key::Home), |i| p.key(i));
-    key_event("file picker", shift_key(Key::End), |i| p.key(i));
-    key_event("file picker", KeyInput::text("/new/é"), |i| p.key(i));
-    ensure(
-        key_event("file picker", KeyInput::new(Key::Enter), |i| p.key(i))
-            == FilePickerResult::NavigatePath("/new/é".as_bytes().to_vec()),
-        "15",
-        "typed path did not emit exact navigation request",
-    )
-}
-
-fn text_entry_filepicker_mouse() -> CaseResult {
-    let mut p = picker_fixture(5);
-    for (time, x, want) in [
-        (1000, 50, FilePickerResult::Active),
-        (1401, 50, FilePickerResult::Active),
-        (1801, 55, FilePickerResult::Active),
-        (2201, 59, FilePickerResult::NavigateDir(0)),
-    ] {
-        let got = pointer_event("file picker", press(x, 30).with_time(time), |i| p.update(i));
-        ensure(
-            got == want,
-            "15",
-            format!("press at {time}ms x={x} gave {got:?}, expected {want:?}"),
-        )?;
-        pointer_event("file picker", release(x, 30).with_time(time), |i| p.update(i));
-    }
-    Ok(())
-}
-
-fn text_entry_filepicker_scroll() -> CaseResult {
-    let mut p = picker_fixture(60);
-    key_event("file picker", KeyInput::new(Key::End), |i| p.key(i));
-    ensure(
-        p.selected_entry().is_some_and(|e| e.name == b"file059") && p.scroll_offset() > 0,
-        "15",
-        "End did not reveal final row",
-    )?;
-    key_event("file picker", KeyInput::new(Key::Home), |i| p.key(i));
-    ensure(p.scroll_offset() == 0, "15", "Home did not scroll to start")?;
-    p.scroll(-1);
-    ensure(
-        p.scroll_offset() == 3,
-        "15",
-        "wheel did not scroll three rows",
-    )?;
-    p.scroll(1);
-    ensure(p.scroll_offset() == 0, "15", "wheel up did not scroll back")?;
-    key_event("file picker", KeyInput::new(Key::PageDown), |i| p.key(i));
-    ensure(
-        p.scroll_offset() > 0,
-        "15",
-        "PageDown did not reveal selected row beyond first page",
-    )?;
-    key_event("file picker", KeyInput::new(Key::PageUp), |i| p.key(i));
-    ensure(
-        p.scroll_offset() == 0,
-        "15",
-        "PageUp did not reveal top row",
-    )
-}
-
-fn text_entry_filepicker_errors() -> CaseResult {
-    let scale=ui_scale();
-    let mut p = picker_fixture(5);
-    p.show_error(b"Permission denied");
-    ensure(
-        p.error() == Some(&b"Permission denied"[..]) && p.selected_entry().is_none(),
-        "15",
-        "picker did not retain error and remove entries",
-    )?;
-    let mut g = ui_frame(320, 250);
-    g.reset(PAPER);
-    p.draw(&mut g.fb(), &Theme::fixture());
-    snapshot(&g)?;
-    let width = sans_width(b"Permission denied") as usize;
-    let mut expected = Guarded::bgrx(width*scale, 16*scale);
-    expected.reset(Theme::fixture().panel_bg);
-    sans_draw(&mut expected.fb(), b"Permission denied", 0, 0, Theme::fixture().text_primary);
-    for y in 0..16*scale {
-        for x in 0..width*scale {
-            ensure(g.color(x + 5*scale, y + 29*scale) == expected.color(x, y), "15",
-                format!("error text differs at {x},{y}"))?;
-        }
-    }
-    ensure(
-        key_event("file picker", KeyInput::new(Key::Enter), |i| p.key(i)) == FilePickerResult::Active,
-        "15",
-        "Enter activated a stale entry under error",
-    )?;
-    snapshot(&g)
 }
 
 // ---------------------------------------------------------------------------------------
@@ -2577,26 +2390,6 @@ fn focus_fixture() -> FocusChain {
     }
     f
 }
-fn picker_fixture(files: usize) -> FilePicker {
-    let mut entries = vec![FileEntry {
-        name: b"Dir".to_vec(),
-        is_dir: true,
-        size: 0,
-    }];
-    for i in (0..files).rev() {
-        entries.push(FileEntry {
-            name: format!("file{i:03}").into_bytes(),
-            is_dir: false,
-            size: 10,
-        });
-    }
-    FilePicker::new(
-        Rect::new(0, 0, 300, 240),
-        b"/data".to_vec(),
-        entries,
-        &Theme::fixture(),
-    )
-}
 
 struct FontFixture {
     root: std::path::PathBuf,
@@ -2676,6 +2469,8 @@ impl FontFixture {
 }
 impl Drop for FontFixture {
     fn drop(&mut self) {
+        // Later cases measure and draw libbui's widgets in its pinned font.
+        libbui::text::set_font(None, 14.0);
         if let Some(v) = &self.old_root {
             std::env::set_var("BREENIX_CONFIG_ROOT", v);
         } else {

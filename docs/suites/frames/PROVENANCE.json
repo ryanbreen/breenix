@@ -132,10 +132,10 @@
       "scene": "640x400 logical widget scene. Stages: initial; type hello; toggle Accept; set amount to 50 by clicking its center; submit once. Park pointer at logical (600,350) before each capture. s1.",
       "generator": "tools/gfx-refgen --bin ui-widgets",
       "command": "cargo run --release --manifest-path tools/gfx-refgen/Cargo.toml --bin ui-widgets -- form OUTPUT",
-      "sha256": "b9c53703a5606e29d4d7b4e8da66d40290c726dbe467b9b9808a28ba09f8179b",
-      "date": "2026-12-20",
-      "reviewer": "Claude Opus 5.5 (fixture-theme lane L5, DEV-544(3))",
-      "checked": "Re-rendered once from Theme::fixture() (DEV-543(2)(b)) with in-tree libbui draw code and libgfx-ref CPU primitives. tests/ui_stored_frames.rs regenerates and checks the PNG pin. No run capture is a reference.",
+      "sha256": "3d836a929b0f13ffa217aee6e0c6cb3835388d7890f1d87f663d4f35d5967308",
+      "date": "2026-12-22",
+      "reviewer": "Claude Opus 5.5 (roomier menus, DEV-645)",
+      "checked": "Re-rendered from Theme::fixture() after the menu bar took its sizes from the look (DEV-645), with in-tree libbui draw code and libgfx-ref CPU primitives. tests/ui_stored_frames.rs regenerates and checks the PNG pin. No run capture is a reference.",
       "license": "Original in-tree widget scene and renderers; no external source adapted."
     },
     {
@@ -144,10 +144,10 @@
       "scene": "640x400 logical widget scene. Stages: initial; type hello; toggle Accept; set amount to 50 by clicking its center; submit once. Park pointer at logical (600,350) before each capture. s2.",
       "generator": "tools/gfx-refgen --bin ui-widgets",
       "command": "cargo run --release --manifest-path tools/gfx-refgen/Cargo.toml --bin ui-widgets -- form OUTPUT",
-      "sha256": "f4ad9a815401057ef42aa5b0862e7e94b5e40715544374d2bb0ced7908459d42",
-      "date": "2026-12-20",
-      "reviewer": "Claude Opus 5.5 (fixture-theme lane L5, DEV-544(3))",
-      "checked": "Re-rendered once from Theme::fixture() (DEV-543(2)(b)) with in-tree libbui draw code and libgfx-ref CPU primitives. tests/ui_stored_frames.rs regenerates and checks the PNG pin. No run capture is a reference.",
+      "sha256": "27c7e57dd00f54209eef46f035b943b0383d432ba9585ea9ee5196904de34c92",
+      "date": "2026-12-22",
+      "reviewer": "Claude Opus 5.5 (roomier menus, DEV-645)",
+      "checked": "Re-rendered from Theme::fixture() after the menu bar took its sizes from the look (DEV-645), with in-tree libbui draw code and libgfx-ref CPU primitives. tests/ui_stored_frames.rs regenerates and checks the PNG pin. No run capture is a reference.",
       "license": "Original in-tree widget scene and renderers; no external source adapted."
     },
     {
@@ -156,10 +156,10 @@
       "scene": "640x400 logical widget scene. Stages: initial; type hello; toggle Accept; set amount to 50 by clicking its center; submit once. Park pointer at logical (600,350) before each capture. s1.",
       "generator": "tools/gfx-refgen --bin ui-widgets",
       "command": "cargo run --release --manifest-path tools/gfx-refgen/Cargo.toml --bin ui-widgets -- form OUTPUT",
-      "sha256": "36681e39baa7b5ef89f51a0d80d69a23d4afbeb437524a2a047ae5299710c43b",
-      "date": "2026-12-20",
-      "reviewer": "Claude Opus 5.5 (fixture-theme lane L5, DEV-544(3))",
-      "checked": "Re-rendered once from Theme::fixture() (DEV-543(2)(b)) with in-tree libbui draw code and libgfx-ref CPU primitives. tests/ui_stored_frames.rs regenerates and checks the PNG pin. No run capture is a reference.",
+      "sha256": "437eba0a476a55e3706e77352d77048b44ed01854f8d67eb5ae571f9d2b22c57",
+      "date": "2026-12-22",
+      "reviewer": "Claude Opus 5.5 (roomier menus, DEV-645)",
+      "checked": "Re-rendered from Theme::fixture() after the menu bar took its sizes from the look (DEV-645), with in-tree libbui draw code and libgfx-ref CPU primitives. tests/ui_stored_frames.rs regenerates and checks the PNG pin. No run capture is a reference.",
       "license": "Original in-tree widget scene and renderers; no external source adapted."
     },
     {
@@ -168,10 +168,10 @@
       "scene": "640x400 logical widget scene. Stages: initial; type hello; toggle Accept; set amount to 50 by clicking its center; submit once. Park pointer at logical (600,350) before each capture. s2.",
       "generator": "tools/gfx-refgen --bin ui-widgets",
       "command": "cargo run --release --manifest-path tools/gfx-refgen/Cargo.toml --bin ui-widgets -- form OUTPUT",
-      "sha256": "8d07c82a44155e668e1d7c7a7abed7e065191890457158c8a3810865aa9b0d54",
-      "date": "2026-12-20",
-      "reviewer": "Claude Opus 5.5 (fixture-theme lane L5, DEV-544(3))",
-      "checked": "Re-rendered once from Theme::fixture() (DEV-543(2)(b)) with in-tree libbui draw code and libgfx-ref CPU primitives. tests/ui_stored_frames.rs regenerates and checks the PNG pin. No run capture is a reference.",
+      "sha256": "8c25da1ed29838dc99e29de04b149fe218039eb3d38a21bb2ed5dcdb396a5730",
+      "date": "2026-12-22",
+      "reviewer": "Claude Opus 5.5 (roomier menus, DEV-645)",
+      "checked": "Re-rendered from Theme::fixture() after the menu bar took its sizes from the look (DEV-645), with in-tree libbui draw code and libgfx-ref CPU primitives. tests/ui_stored_frames.rs regenerates and checks the PNG pin. No run capture is a reference.",
       "license": "Original in-tree widget scene and renderers; no external source adapted."
     },
     {
@@ -180,10 +180,10 @@
       "scene": "640x400 logical widget scene. Stages: initial; type hello; toggle Accept; set amount to 50 by clicking its center; submit once. Park pointer at logical (600,350) before each capture. s1.",
       "generator": "tools/gfx-refgen --bin ui-widgets",
       "command": "cargo run --release --manifest-path tools/gfx-refgen/Cargo.toml --bin ui-widgets -- form OUTPUT",
-      "sha256": "588783e51dc8648494c6d9afb20b590ac6f0d0eddfda974bd988abc0315f77eb",
-      "date": "2026-12-20",
-      "reviewer": "Claude Opus 5.5 (fixture-theme lane L5, DEV-544(3))",
-      "checked": "Re-rendered once from Theme::fixture() (DEV-543(2)(b)) with in-tree libbui draw code and libgfx-ref CPU primitives. tests/ui_stored_frames.rs regenerates and checks the PNG pin. No run capture is a reference.",
+      "sha256": "72c36b90676153d024a6608de3bce8dea2dab54d1f157a40ce53d10beb4d01ab",
+      "date": "2026-12-22",
+      "reviewer": "Claude Opus 5.5 (roomier menus, DEV-645)",
+      "checked": "Re-rendered from Theme::fixture() after the menu bar took its sizes from the look (DEV-645), with in-tree libbui draw code and libgfx-ref CPU primitives. tests/ui_stored_frames.rs regenerates and checks the PNG pin. No run capture is a reference.",
       "license": "Original in-tree widget scene and renderers; no external source adapted."
     },
     {
@@ -192,10 +192,10 @@
       "scene": "640x400 logical widget scene. Stages: initial; type hello; toggle Accept; set amount to 50 by clicking its center; submit once. Park pointer at logical (600,350) before each capture. s2.",
       "generator": "tools/gfx-refgen --bin ui-widgets",
       "command": "cargo run --release --manifest-path tools/gfx-refgen/Cargo.toml --bin ui-widgets -- form OUTPUT",
-      "sha256": "a300d2dc265c15d9e864783d91ba83f59d82dd8ed9ca72c175f2f4eef3f5cb3e",
-      "date": "2026-12-20",
-      "reviewer": "Claude Opus 5.5 (fixture-theme lane L5, DEV-544(3))",
-      "checked": "Re-rendered once from Theme::fixture() (DEV-543(2)(b)) with in-tree libbui draw code and libgfx-ref CPU primitives. tests/ui_stored_frames.rs regenerates and checks the PNG pin. No run capture is a reference.",
+      "sha256": "e9bd7de9c51c76246b59ba34bdbca8171ace42c50850c9e7687a9b1cd20e0e53",
+      "date": "2026-12-22",
+      "reviewer": "Claude Opus 5.5 (roomier menus, DEV-645)",
+      "checked": "Re-rendered from Theme::fixture() after the menu bar took its sizes from the look (DEV-645), with in-tree libbui draw code and libgfx-ref CPU primitives. tests/ui_stored_frames.rs regenerates and checks the PNG pin. No run capture is a reference.",
       "license": "Original in-tree widget scene and renderers; no external source adapted."
     },
     {
@@ -204,10 +204,10 @@
       "scene": "640x400 logical widget scene. Stages: initial; type hello; toggle Accept; set amount to 50 by clicking its center; submit once. Park pointer at logical (600,350) before each capture. s1.",
       "generator": "tools/gfx-refgen --bin ui-widgets",
       "command": "cargo run --release --manifest-path tools/gfx-refgen/Cargo.toml --bin ui-widgets -- form OUTPUT",
-      "sha256": "2f4fbb56988e8fa5f995bd6af3b84b91e72a3734a4491a82e5da874986d27926",
-      "date": "2026-12-20",
-      "reviewer": "Claude Opus 5.5 (fixture-theme lane L5, DEV-544(3))",
-      "checked": "Re-rendered once from Theme::fixture() (DEV-543(2)(b)) with in-tree libbui draw code and libgfx-ref CPU primitives. tests/ui_stored_frames.rs regenerates and checks the PNG pin. No run capture is a reference.",
+      "sha256": "75d1d6b4eeeb1cb2c1900d8dc3ac8f8cfe3f9fea57bba8240ced5ffbdff9b9ad",
+      "date": "2026-12-22",
+      "reviewer": "Claude Opus 5.5 (roomier menus, DEV-645)",
+      "checked": "Re-rendered from Theme::fixture() after the menu bar took its sizes from the look (DEV-645), with in-tree libbui draw code and libgfx-ref CPU primitives. tests/ui_stored_frames.rs regenerates and checks the PNG pin. No run capture is a reference.",
       "license": "Original in-tree widget scene and renderers; no external source adapted."
     },
     {
@@ -216,10 +216,10 @@
       "scene": "640x400 logical widget scene. Stages: initial; type hello; toggle Accept; set amount to 50 by clicking its center; submit once. Park pointer at logical (600,350) before each capture. s2.",
       "generator": "tools/gfx-refgen --bin ui-widgets",
       "command": "cargo run --release --manifest-path tools/gfx-refgen/Cargo.toml --bin ui-widgets -- form OUTPUT",
-      "sha256": "c6a42a51d37c435aff633b9174da773dba4d854ab933147615610e8483f8dcfe",
-      "date": "2026-12-20",
-      "reviewer": "Claude Opus 5.5 (fixture-theme lane L5, DEV-544(3))",
-      "checked": "Re-rendered once from Theme::fixture() (DEV-543(2)(b)) with in-tree libbui draw code and libgfx-ref CPU primitives. tests/ui_stored_frames.rs regenerates and checks the PNG pin. No run capture is a reference.",
+      "sha256": "9da76d5ce6c4a13ba33f04a59cd8db17599192109f965d5a088ff96869025a27",
+      "date": "2026-12-22",
+      "reviewer": "Claude Opus 5.5 (roomier menus, DEV-645)",
+      "checked": "Re-rendered from Theme::fixture() after the menu bar took its sizes from the look (DEV-645), with in-tree libbui draw code and libgfx-ref CPU primitives. tests/ui_stored_frames.rs regenerates and checks the PNG pin. No run capture is a reference.",
       "license": "Original in-tree widget scene and renderers; no external source adapted."
     },
     {
@@ -228,10 +228,10 @@
       "scene": "640x400 logical widget scene. Stages: initial; type hello; toggle Accept; set amount to 50 by clicking its center; submit once. Park pointer at logical (600,350) before each capture. s1.",
       "generator": "tools/gfx-refgen --bin ui-widgets",
       "command": "cargo run --release --manifest-path tools/gfx-refgen/Cargo.toml --bin ui-widgets -- form OUTPUT",
-      "sha256": "b240f48262af64ec80e19b67ce8f2341a37645f9d544c80d2dde4b3b0b240616",
-      "date": "2026-12-20",
-      "reviewer": "Claude Opus 5.5 (fixture-theme lane L5, DEV-544(3))",
-      "checked": "Re-rendered once from Theme::fixture() (DEV-543(2)(b)) with in-tree libbui draw code and libgfx-ref CPU primitives. tests/ui_stored_frames.rs regenerates and checks the PNG pin. No run capture is a reference.",
+      "sha256": "049194300693d33d52d9a9d145f913d0597e228b0aa0f4544eef0578e24f1a59",
+      "date": "2026-12-22",
+      "reviewer": "Claude Opus 5.5 (roomier menus, DEV-645)",
+      "checked": "Re-rendered from Theme::fixture() after the menu bar took its sizes from the look (DEV-645), with in-tree libbui draw code and libgfx-ref CPU primitives. tests/ui_stored_frames.rs regenerates and checks the PNG pin. No run capture is a reference.",
       "license": "Original in-tree widget scene and renderers; no external source adapted."
     },
     {
@@ -240,10 +240,10 @@
       "scene": "640x400 logical widget scene. Stages: initial; type hello; toggle Accept; set amount to 50 by clicking its center; submit once. Park pointer at logical (600,350) before each capture. s2.",
       "generator": "tools/gfx-refgen --bin ui-widgets",
       "command": "cargo run --release --manifest-path tools/gfx-refgen/Cargo.toml --bin ui-widgets -- form OUTPUT",
-      "sha256": "de20dc1df40ae3ea002035a2e837aa236e0b254eaa8855b83dbf4d487cf9c315",
-      "date": "2026-12-20",
-      "reviewer": "Claude Opus 5.5 (fixture-theme lane L5, DEV-544(3))",
-      "checked": "Re-rendered once from Theme::fixture() (DEV-543(2)(b)) with in-tree libbui draw code and libgfx-ref CPU primitives. tests/ui_stored_frames.rs regenerates and checks the PNG pin. No run capture is a reference.",
+      "sha256": "c29cbb485d0d5e80a00722282844efe5464876c7405cf11da59a0eee332c0410",
+      "date": "2026-12-22",
+      "reviewer": "Claude Opus 5.5 (roomier menus, DEV-645)",
+      "checked": "Re-rendered from Theme::fixture() after the menu bar took its sizes from the look (DEV-645), with in-tree libbui draw code and libgfx-ref CPU primitives. tests/ui_stored_frames.rs regenerates and checks the PNG pin. No run capture is a reference.",
       "license": "Original in-tree widget scene and renderers; no external source adapted."
     },
     {
@@ -252,10 +252,10 @@
       "scene": "640x400 logical widget scene. Open Actions and choose action 7 (Choose). Park pointer at logical (600,350) before each capture. s1.",
       "generator": "tools/gfx-refgen --bin ui-widgets",
       "command": "cargo run --release --manifest-path tools/gfx-refgen/Cargo.toml --bin ui-widgets -- menu OUTPUT",
-      "sha256": "36681e39baa7b5ef89f51a0d80d69a23d4afbeb437524a2a047ae5299710c43b",
-      "date": "2026-12-20",
-      "reviewer": "Claude Opus 5.5 (fixture-theme lane L5, DEV-544(3))",
-      "checked": "Re-rendered once from Theme::fixture() (DEV-543(2)(b)) with in-tree libbui draw code and libgfx-ref CPU primitives. tests/ui_stored_frames.rs regenerates and checks the PNG pin. No run capture is a reference.",
+      "sha256": "437eba0a476a55e3706e77352d77048b44ed01854f8d67eb5ae571f9d2b22c57",
+      "date": "2026-12-22",
+      "reviewer": "Claude Opus 5.5 (roomier menus, DEV-645)",
+      "checked": "Re-rendered from Theme::fixture() after the menu bar took its sizes from the look (DEV-645), with in-tree libbui draw code and libgfx-ref CPU primitives. tests/ui_stored_frames.rs regenerates and checks the PNG pin. No run capture is a reference.",
       "license": "Original in-tree widget scene and renderers; no external source adapted."
     },
     {
@@ -264,10 +264,10 @@
       "scene": "640x400 logical widget scene. Open Actions and choose action 7 (Choose). Park pointer at logical (600,350) before each capture. s2.",
       "generator": "tools/gfx-refgen --bin ui-widgets",
       "command": "cargo run --release --manifest-path tools/gfx-refgen/Cargo.toml --bin ui-widgets -- menu OUTPUT",
-      "sha256": "8d07c82a44155e668e1d7c7a7abed7e065191890457158c8a3810865aa9b0d54",
-      "date": "2026-12-20",
-      "reviewer": "Claude Opus 5.5 (fixture-theme lane L5, DEV-544(3))",
-      "checked": "Re-rendered once from Theme::fixture() (DEV-543(2)(b)) with in-tree libbui draw code and libgfx-ref CPU primitives. tests/ui_stored_frames.rs regenerates and checks the PNG pin. No run capture is a reference.",
+      "sha256": "8c25da1ed29838dc99e29de04b149fe218039eb3d38a21bb2ed5dcdb396a5730",
+      "date": "2026-12-22",
+      "reviewer": "Claude Opus 5.5 (roomier menus, DEV-645)",
+      "checked": "Re-rendered from Theme::fixture() after the menu bar took its sizes from the look (DEV-645), with in-tree libbui draw code and libgfx-ref CPU primitives. tests/ui_stored_frames.rs regenerates and checks the PNG pin. No run capture is a reference.",
       "license": "Original in-tree widget scene and renderers; no external source adapted."
     },
     {
@@ -276,10 +276,10 @@
       "scene": "640x400 logical widget scene. Open Actions and choose action 7 (Choose). Park pointer at logical (600,350) before each capture. s1.",
       "generator": "tools/gfx-refgen --bin ui-widgets",
       "command": "cargo run --release --manifest-path tools/gfx-refgen/Cargo.toml --bin ui-widgets -- menu OUTPUT",
-      "sha256": "36681e39baa7b5ef89f51a0d80d69a23d4afbeb437524a2a047ae5299710c43b",
-      "date": "2026-12-20",
-      "reviewer": "Claude Opus 5.5 (fixture-theme lane L5, DEV-544(3))",
-      "checked": "Re-rendered once from Theme::fixture() (DEV-543(2)(b)) with in-tree libbui draw code and libgfx-ref CPU primitives. tests/ui_stored_frames.rs regenerates and checks the PNG pin. No run capture is a reference.",
+      "sha256": "437eba0a476a55e3706e77352d77048b44ed01854f8d67eb5ae571f9d2b22c57",
+      "date": "2026-12-22",
+      "reviewer": "Claude Opus 5.5 (roomier menus, DEV-645)",
+      "checked": "Re-rendered from Theme::fixture() after the menu bar took its sizes from the look (DEV-645), with in-tree libbui draw code and libgfx-ref CPU primitives. tests/ui_stored_frames.rs regenerates and checks the PNG pin. No run capture is a reference.",
       "license": "Original in-tree widget scene and renderers; no external source adapted."
     },
     {
@@ -288,10 +288,10 @@
       "scene": "640x400 logical widget scene. Open Actions and choose action 7 (Choose). Park pointer at logical (600,350) before each capture. s2.",
       "generator": "tools/gfx-refgen --bin ui-widgets",
       "command": "cargo run --release --manifest-path tools/gfx-refgen/Cargo.toml --bin ui-widgets -- menu OUTPUT",
-      "sha256": "8d07c82a44155e668e1d7c7a7abed7e065191890457158c8a3810865aa9b0d54",
-      "date": "2026-12-20",
-      "reviewer": "Claude Opus 5.5 (fixture-theme lane L5, DEV-544(3))",
-      "checked": "Re-rendered once from Theme::fixture() (DEV-543(2)(b)) with in-tree libbui draw code and libgfx-ref CPU primitives. tests/ui_stored_frames.rs regenerates and checks the PNG pin. No run capture is a reference.",
+      "sha256": "8c25da1ed29838dc99e29de04b149fe218039eb3d38a21bb2ed5dcdb396a5730",
+      "date": "2026-12-22",
+      "reviewer": "Claude Opus 5.5 (roomier menus, DEV-645)",
+      "checked": "Re-rendered from Theme::fixture() after the menu bar took its sizes from the look (DEV-645), with in-tree libbui draw code and libgfx-ref CPU primitives. tests/ui_stored_frames.rs regenerates and checks the PNG pin. No run capture is a reference.",
       "license": "Original in-tree widget scene and renderers; no external source adapted."
     },
     {
@@ -300,10 +300,10 @@
       "scene": "640x400 logical widget scene. Open Actions and choose action 7 (Choose). Park pointer at logical (600,350) before each capture. s1.",
       "generator": "tools/gfx-refgen --bin ui-widgets",
       "command": "cargo run --release --manifest-path tools/gfx-refgen/Cargo.toml --bin ui-widgets -- menu OUTPUT",
-      "sha256": "e1ec96abcb571ada16f17b135ce3fce78d3d4296855706e9afb4240c17191ee4",
-      "date": "2026-12-20",
-      "reviewer": "Claude Opus 5.5 (fixture-theme lane L5, DEV-544(3))",
-      "checked": "Re-rendered once from Theme::fixture() (DEV-543(2)(b)) with in-tree libbui draw code and libgfx-ref CPU primitives. tests/ui_stored_frames.rs regenerates and checks the PNG pin. No run capture is a reference.",
+      "sha256": "f5f642b8358a4074917c0c571457c7647e13a958527037c81e142f84c5ad2c63",
+      "date": "2026-12-22",
+      "reviewer": "Claude Opus 5.5 (roomier menus, DEV-645)",
+      "checked": "Re-rendered from Theme::fixture() after the menu bar took its sizes from the look (DEV-645), with in-tree libbui draw code and libgfx-ref CPU primitives. tests/ui_stored_frames.rs regenerates and checks the PNG pin. No run capture is a reference.",
       "license": "Original in-tree widget scene and renderers; no external source adapted."
     },
     {
@@ -312,10 +312,10 @@
       "scene": "640x400 logical widget scene. Open Actions and choose action 7 (Choose). Park pointer at logical (600,350) before each capture. s2.",
       "generator": "tools/gfx-refgen --bin ui-widgets",
       "command": "cargo run --release --manifest-path tools/gfx-refgen/Cargo.toml --bin ui-widgets -- menu OUTPUT",
-      "sha256": "60209bfd5cc9ddee184bf43d596a4026e8bce08b07f660d0102916263651189a",
-      "date": "2026-12-20",
-      "reviewer": "Claude Opus 5.5 (fixture-theme lane L5, DEV-544(3))",
-      "checked": "Re-rendered once from Theme::fixture() (DEV-543(2)(b)) with in-tree libbui draw code and libgfx-ref CPU primitives. tests/ui_stored_frames.rs regenerates and checks the PNG pin. No run capture is a reference.",
+      "sha256": "a22eced26237fd50dce040593c38652833e276b46cf3535938572b68253f6463",
+      "date": "2026-12-22",
+      "reviewer": "Claude Opus 5.5 (roomier menus, DEV-645)",
+      "checked": "Re-rendered from Theme::fixture() after the menu bar took its sizes from the look (DEV-645), with in-tree libbui draw code and libgfx-ref CPU primitives. tests/ui_stored_frames.rs regenerates and checks the PNG pin. No run capture is a reference.",
       "license": "Original in-tree widget scene and renderers; no external source adapted."
     },
     {
@@ -324,10 +324,10 @@
       "scene": "640x400 logical widget scene. Scroll list by -2 wheel units (80 logical pixels), then select item-07 at (120,220). Park pointer at logical (600,350) before each capture. s1.",
       "generator": "tools/gfx-refgen --bin ui-widgets",
       "command": "cargo run --release --manifest-path tools/gfx-refgen/Cargo.toml --bin ui-widgets -- list OUTPUT",
-      "sha256": "36681e39baa7b5ef89f51a0d80d69a23d4afbeb437524a2a047ae5299710c43b",
-      "date": "2026-12-20",
-      "reviewer": "Claude Opus 5.5 (fixture-theme lane L5, DEV-544(3))",
-      "checked": "Re-rendered once from Theme::fixture() (DEV-543(2)(b)) with in-tree libbui draw code and libgfx-ref CPU primitives. tests/ui_stored_frames.rs regenerates and checks the PNG pin. No run capture is a reference.",
+      "sha256": "437eba0a476a55e3706e77352d77048b44ed01854f8d67eb5ae571f9d2b22c57",
+      "date": "2026-12-22",
+      "reviewer": "Claude Opus 5.5 (roomier menus, DEV-645)",
+      "checked": "Re-rendered from Theme::fixture() after the menu bar took its sizes from the look (DEV-645), with in-tree libbui draw code and libgfx-ref CPU primitives. tests/ui_stored_frames.rs regenerates and checks the PNG pin. No run capture is a reference.",
       "license": "Original in-tree widget scene and renderers; no external source adapted."
     },
     {
@@ -336,10 +336,10 @@
       "scene": "640x400 logical widget scene. Scroll list by -2 wheel units (80 logical pixels), then select item-07 at (120,220). Park pointer at logical (600,350) before each capture. s2.",
       "generator": "tools/gfx-refgen --bin ui-widgets",
       "command": "cargo run --release --manifest-path tools/gfx-refgen/Cargo.toml --bin ui-widgets -- list OUTPUT",
-      "sha256": "8d07c82a44155e668e1d7c7a7abed7e065191890457158c8a3810865aa9b0d54",
-      "date": "2026-12-20",
-      "reviewer": "Claude Opus 5.5 (fixture-theme lane L5, DEV-544(3))",
-      "checked": "Re-rendered once from Theme::fixture() (DEV-543(2)(b)) with in-tree libbui draw code and libgfx-ref CPU primitives. tests/ui_stored_frames.rs regenerates and checks the PNG pin. No run capture is a reference.",
+      "sha256": "8c25da1ed29838dc99e29de04b149fe218039eb3d38a21bb2ed5dcdb396a5730",
+      "date": "2026-12-22",
+      "reviewer": "Claude Opus 5.5 (roomier menus, DEV-645)",
+      "checked": "Re-rendered from Theme::fixture() after the menu bar took its sizes from the look (DEV-645), with in-tree libbui draw code and libgfx-ref CPU primitives. tests/ui_stored_frames.rs regenerates and checks the PNG pin. No run capture is a reference.",
       "license": "Original in-tree widget scene and renderers; no external source adapted."
     },
     {
@@ -348,10 +348,10 @@
       "scene": "640x400 logical widget scene. Scroll list by -2 wheel units (80 logical pixels), then select item-07 at (120,220). Park pointer at logical (600,350) before each capture. s1.",
       "generator": "tools/gfx-refgen --bin ui-widgets",
       "command": "cargo run --release --manifest-path tools/gfx-refgen/Cargo.toml --bin ui-widgets -- list OUTPUT",
-      "sha256": "5e04898fb47ed4ed3f53299df3c48cd5112136ce74cc4e225a253f4c2df2dc0f",
-      "date": "2026-12-20",
-      "reviewer": "Claude Opus 5.5 (fixture-theme lane L5, DEV-544(3))",
-      "checked": "Re-rendered once from Theme::fixture() (DEV-543(2)(b)) with in-tree libbui draw code and libgfx-ref CPU primitives. tests/ui_stored_frames.rs regenerates and checks the PNG pin. No run capture is a reference.",
+      "sha256": "14fcb3f9045d92ba66d0d78dc22fb815e01030805488bf1dffbc953a03dd6ac1",
+      "date": "2026-12-22",
+      "reviewer": "Claude Opus 5.5 (roomier menus, DEV-645)",
+      "checked": "Re-rendered from Theme::fixture() after the menu bar took its sizes from the look (DEV-645), with in-tree libbui draw code and libgfx-ref CPU primitives. tests/ui_stored_frames.rs regenerates and checks the PNG pin. No run capture is a reference.",
       "license": "Original in-tree widget scene and renderers; no external source adapted."
     },
     {
@@ -360,10 +360,10 @@
       "scene": "640x400 logical widget scene. Scroll list by -2 wheel units (80 logical pixels), then select item-07 at (120,220). Park pointer at logical (600,350) before each capture. s2.",
       "generator": "tools/gfx-refgen --bin ui-widgets",
       "command": "cargo run --release --manifest-path tools/gfx-refgen/Cargo.toml --bin ui-widgets -- list OUTPUT",
-      "sha256": "1dec43190cfe25a3334b84fd49cc49cb8284f42ef43f810b75a255c5a9d7d6d5",
-      "date": "2026-12-20",
-      "reviewer": "Claude Opus 5.5 (fixture-theme lane L5, DEV-544(3))",
-      "checked": "Re-rendered once from Theme::fixture() (DEV-543(2)(b)) with in-tree libbui draw code and libgfx-ref CPU primitives. tests/ui_stored_frames.rs regenerates and checks the PNG pin. No run capture is a reference.",
+      "sha256": "088abe582653bf2fa4246f86e2fa35d909b0bb8165aa22d63040c2c93bbd788c",
+      "date": "2026-12-22",
+      "reviewer": "Claude Opus 5.5 (roomier menus, DEV-645)",
+      "checked": "Re-rendered from Theme::fixture() after the menu bar took its sizes from the look (DEV-645), with in-tree libbui draw code and libgfx-ref CPU primitives. tests/ui_stored_frames.rs regenerates and checks the PNG pin. No run capture is a reference.",
       "license": "Original in-tree widget scene and renderers; no external source adapted."
     },
     {
@@ -372,10 +372,10 @@
       "scene": "640x400 logical widget scene. Scroll list by -2 wheel units (80 logical pixels), then select item-07 at (120,220). Park pointer at logical (600,350) before each capture. s1.",
       "generator": "tools/gfx-refgen --bin ui-widgets",
       "command": "cargo run --release --manifest-path tools/gfx-refgen/Cargo.toml --bin ui-widgets -- list OUTPUT",
-      "sha256": "d4824b6e5eadf5d1fd756670ede8285987909692bfa39b414803c53d57749f23",
-      "date": "2026-12-20",
-      "reviewer": "Claude Opus 5.5 (fixture-theme lane L5, DEV-544(3))",
-      "checked": "Re-rendered once from Theme::fixture() (DEV-543(2)(b)) with in-tree libbui draw code and libgfx-ref CPU primitives. tests/ui_stored_frames.rs regenerates and checks the PNG pin. No run capture is a reference.",
+      "sha256": "799745dd38a3cb552b8521e431bde9de6187110b64654d0aa283f41ec807778f",
+      "date": "2026-12-22",
+      "reviewer": "Claude Opus 5.5 (roomier menus, DEV-645)",
+      "checked": "Re-rendered from Theme::fixture() after the menu bar took its sizes from the look (DEV-645), with in-tree libbui draw code and libgfx-ref CPU primitives. tests/ui_stored_frames.rs regenerates and checks the PNG pin. No run capture is a reference.",
       "license": "Original in-tree widget scene and renderers; no external source adapted."
     },
     {
@@ -384,10 +384,10 @@
       "scene": "640x400 logical widget scene. Scroll list by -2 wheel units (80 logical pixels), then select item-07 at (120,220). Park pointer at logical (600,350) before each capture. s2.",
       "generator": "tools/gfx-refgen --bin ui-widgets",
       "command": "cargo run --release --manifest-path tools/gfx-refgen/Cargo.toml --bin ui-widgets -- list OUTPUT",
-      "sha256": "2a2af27c4bd6f1e4c36083d722ec06a9884118496e83f684d17ec98889040b34",
-      "date": "2026-12-20",
-      "reviewer": "Claude Opus 5.5 (fixture-theme lane L5, DEV-544(3))",
-      "checked": "Re-rendered once from Theme::fixture() (DEV-543(2)(b)) with in-tree libbui draw code and libgfx-ref CPU primitives. tests/ui_stored_frames.rs regenerates and checks the PNG pin. No run capture is a reference.",
+      "sha256": "d59aae0a1948ed0c744f57ceeb174ca5f344c45a732385c66e4ca11b04f9f230",
+      "date": "2026-12-22",
+      "reviewer": "Claude Opus 5.5 (roomier menus, DEV-645)",
+      "checked": "Re-rendered from Theme::fixture() after the menu bar took its sizes from the look (DEV-645), with in-tree libbui draw code and libgfx-ref CPU primitives. tests/ui_stored_frames.rs regenerates and checks the PNG pin. No run capture is a reference.",
       "license": "Original in-tree widget scene and renderers; no external source adapted."
     }
   ]

@@ -22,8 +22,9 @@
 # Usage:
 #   ./userspace/programs/build.sh                  # x86_64 (default)
 #   ./userspace/programs/build.sh --arch aarch64   # aarch64
-#   ./userspace/programs/build.sh --arch aarch64 --userland-bin NAME
-#     Build one ordinary release command without staging an image.
+#   ./userspace/programs/build.sh --arch aarch64 -p NAME [-p NAME...] [--stage DIR]
+#     Build only the named programs, of userland/ or userspace/programs, and what they
+#     depend on, without installing them for an image. --stage copies each to DIR, as the image names it.
 #   ./userspace/programs/build.sh --hosted-bin NAME [--features FEATURES]
 #     Build a single bin into target/hosted for the selected architecture.
 #     For E25 self-host, use --hosted-bin suite-self-host --features self-host.
@@ -74,12 +75,13 @@ if [ -z "$INHERITED_BUILD_LOCK" ] || ! [ "$INHERITED_BUILD_LOCK" -ef "$USERSPACE
 fi
 
 usage() {
-    echo "Usage: $0 [--arch x86_64|aarch64] [--userland-bin NAME | --hosted-bin NAME [--features FEATURES] | --rust-host | --bunwind | --cxx-runtime | --llvm | --rustc | --rust-link | --cargo-suite | --dynamic | --kd-libc | --kd-loader | --bbench]" >&2
+    echo "Usage: $0 [--arch x86_64|aarch64] [-p NAME... [--stage DIR] | --hosted-bin NAME [--features FEATURES] | --rust-host | --bunwind | --cxx-runtime | --llvm | --rustc | --rust-link | --cargo-suite | --dynamic | --kd-libc | --kd-loader | --bbench]" >&2
     exit 2
 }
 
 ARCH="x86_64"
-USERLAND_BIN=""
+NAMED=()
+STAGE=""
 HOSTED_BIN=""
 HOSTED_FEATURES=()
 RUST_HOST=0
@@ -99,9 +101,14 @@ while [[ $# -gt 0 ]]; do
             ARCH="$2"
             shift 2
             ;;
-        --userland-bin)
+        -p)
             [[ -n "${2:-}" && "$2" != -* ]] || usage
-            USERLAND_BIN="$2"
+            NAMED+=("$2")
+            shift 2
+            ;;
+        --stage)
+            [[ -n "${2:-}" && "$2" != -* ]] || usage
+            STAGE="$2"
             shift 2
             ;;
         --hosted-bin)
@@ -163,7 +170,8 @@ while [[ $# -gt 0 ]]; do
             ;;
     esac
 done
-if [[ -n "$USERLAND_BIN" ]]; then
+[[ -z "$STAGE" || ${#NAMED[@]} -gt 0 ]] || usage
+if [[ ${#NAMED[@]} -gt 0 ]]; then
     [[ -z "$HOSTED_BIN" && ${#HOSTED_FEATURES[@]} == 0 &&
        $((RUST_HOST+BUNWIND+CXX_RUNTIME+LLVM+RUSTC_PORT+RUST_LINK+CARGO_SUITE+DYNAMIC+KD_LIBC+KD_LOADER+BBENCH)) == 0 ]] || usage
 fi
@@ -633,9 +641,41 @@ fi
 
 RUST_FORK_LIBRARY="${BREENIX_RUST_FORK_LIBRARY:-$PROJECT_ROOT/rust-fork/library}"
 
-build_userland_package() {
+# build_userland_packages PROFILE NAME...: build the packages in one Cargo call.
+build_userland_packages() {
+    local profile="$1" name packages=()
+    shift
+    for name in "$@"; do
+        packages+=(-p "$name" --bin "$name")
+    done
     cargo build --manifest-path "$PROJECT_ROOT/userland/Cargo.toml" --locked \
-        --target-dir "$SCRIPT_DIR/target" --target "$TARGET_JSON" --profile "$1" -p "$2" --bin "$2"
+        --target-dir "$SCRIPT_DIR/target" --target "$TARGET_JSON" --profile "$profile" "${packages[@]}"
+}
+
+# build_programs [ARGUMENT...]: the binaries of userspace/programs. After a change to what
+# they depend on, `cargo update --workspace` there brings Cargo.lock up to date.
+build_programs() {
+    cargo build --locked --release --target "$TARGET_JSON" "${LEGACY_GRAPHICS_FEATURES[@]}" "$@"
+}
+
+# Make each call that build_plan.py printed.
+build_plan() {
+    local group names name bins
+    while read -r group names; do
+        bins=()
+        for name in $names; do
+            bins+=(--bin "$name")
+        done
+        case "$group" in
+            programs) build_programs ${bins[@]+"${bins[@]}"} || return 1 ;;
+            # shellcheck disable=SC2086 # The names are separated by spaces.
+            userland) build_userland_packages release $names || return 1 ;;
+            # A separate Cargo invocation, so feature unification cannot enable
+            # libuitest's encoder for ordinary applications.
+            artifacts) build_programs --features ui-suite-artifacts "${bins[@]}" || return 1 ;;
+            *) echo "unknown build group $group" >&2; return 1 ;;
+        esac
+    done <<< "$BUILD_PLAN"
 }
 
 build_rust_programs() (
@@ -664,7 +704,7 @@ build_rust_programs() (
         link_map="$SCRIPT_DIR/target/hosted/$TARGET_DIR-hosted/release/$HOSTED_BIN.map"
         # Keep hosted ELFs out of the ordinary install pool. cargo rustc
         # passes the arguments after -- to this bin's rustc invocation only.
-        CARGO_PROFILE_RELEASE_PANIC=unwind cargo rustc --release -Z build-std=std,panic_unwind --target "$HOSTED_TARGET_JSON" --target-dir "$SCRIPT_DIR/target/hosted" \
+        CARGO_PROFILE_RELEASE_PANIC=unwind cargo rustc --locked --release -Z build-std=std,panic_unwind --target "$HOSTED_TARGET_JSON" --target-dir "$SCRIPT_DIR/target/hosted" \
             "${LEGACY_GRAPHICS_FEATURES[@]}" "${HOSTED_FEATURES[@]}" --bin "$HOSTED_BIN" -- \
             "-Clink-arg=-T$SCRIPT_DIR/linker-hosted.ld" -Clink-arg=--eh-frame-hdr "-Clink-arg=-Map=$link_map" "${extra_link_flags[@]}" || exit 1
         shasum -a 256 "$HOSTED_LIBC_RELEASE_DIR/libc.a" >> "$link_map"
@@ -673,18 +713,8 @@ build_rust_programs() (
         STD_METADATA_SEED="${BREENIX_STD_METADATA_SEED:-$FORK_COMMIT}"
         export __CARGO_TESTS_ONLY_SRC_ROOT="$RUST_FORK_LIBRARY"
         export RUSTFLAGS="$STD_RUSTFLAGS $IMAGE_SEED -C metadata=breenix_std_$STD_METADATA_SEED"
-        if [[ -n "$USERLAND_BIN" ]]; then
-            build_userland_package release "$USERLAND_BIN"
-            exit $?
-        fi
-        cargo build --release --target "$TARGET_JSON" "${LEGACY_GRAPHICS_FEATURES[@]}" || exit 1
-        for entry in "${USERLAND_BINS[@]}"; do
-            build_userland_package release "${entry%%:*}" || exit 1
-        done
-        # Build the evidence producers in a separate Cargo invocation so feature
-        # unification cannot enable libuitest's encoder for ordinary applications.
-        cargo build --release --target "$TARGET_JSON" "${LEGACY_GRAPHICS_FEATURES[@]}" \
-            --features ui-suite-artifacts --bin suite-ui-testing --bin suite-gui-apps --bin ui-runner-fixture_test || exit 1
+        build_plan || exit 1
+        [[ ${#NAMED[@]} -eq 0 ]] || exit 0
         printf "%s\n" "$STD_METADATA_SEED" > "$SCRIPT_DIR/target/$TARGET_DIR/release/std-metadata-seed"
     fi 2>&1 | sed 's/^/  /'
 )
@@ -707,11 +737,11 @@ if [[ "$BBENCH" == 1 ]]; then
         STD_METADATA_SEED="${BREENIX_STD_METADATA_SEED:-$FORK_COMMIT}"
         export __CARGO_TESTS_ONLY_SRC_ROOT="$RUST_FORK_LIBRARY"
         export RUSTFLAGS="$STD_RUSTFLAGS -C metadata=breenix_std_$STD_METADATA_SEED"
-        build_userland_package bbench bbench || exit 1
+        build_userland_packages bbench bbench || exit 1
         python3 "$PROJECT_ROOT/userland/bbench/build_exit.py" "$ARCH" \
             "target/$TARGET_DIR/bbench/bbench-exit" || exit 1
-        build_userland_package bbench-oz bbench || exit 1
-        build_userland_package bbench-o3 bbench
+        build_userland_packages bbench-oz bbench || exit 1
+        build_userland_packages bbench-o3 bbench
     ) 2>&1 | sed 's/^/  /'
     exit "${PIPESTATUS[0]}"
 fi
@@ -795,8 +825,20 @@ python3 "$PROJECT_ROOT/scripts/libc-duplicate-check.py" \
     --archive "$LIBC_RELEASE_DIR/libc.a" --tool-dir "$LIBC_TOOLS"
 echo ""
 
-if [[ -n "$USERLAND_BIN" ]]; then
+if [[ ${#NAMED[@]} -gt 0 ]]; then
+    BUILD_PLAN="$(python3 "$SCRIPT_DIR/build_plan.py" "${NAMED[@]}")"
     build_rust_programs
+    if [[ -n "$STAGE" ]]; then
+        mkdir -p "$STAGE"
+        while read -r _ names; do
+            for name in $names; do
+                installed="$name"
+                # As STD_BINARIES below has it.
+                [[ "$name" != hello_std_real ]] || installed=hello_world
+                cp "$SCRIPT_DIR/target/$TARGET_DIR/release/$name" "$STAGE/$installed.elf"
+            done
+        done <<< "$BUILD_PLAN"
+    fi
     exit 0
 fi
 
@@ -829,11 +871,14 @@ for source in "$PROJECT_ROOT/userspace/utilities"/*.c; do
 done
 
 # Ordinary seeds install each userland package.
-USERLAND_LIST="$(python3 "$SCRIPT_DIR/userland-image.py")"
+BUILD_PLAN="$(python3 "$SCRIPT_DIR/build_plan.py")"
 USERLAND_BINS=()
-while IFS= read -r entry; do
-    USERLAND_BINS+=("$entry")
-done <<< "$USERLAND_LIST"
+while read -r group names; do
+    if [[ "$group" == userland ]]; then
+        # shellcheck disable=SC2206 # The names are separated by spaces.
+        USERLAND_BINS+=($names)
+    fi
+done <<< "$BUILD_PLAN"
 
 # Step 2: Build all userspace binaries
 echo "[2/3] Building userspace ($ARCH)..."
@@ -1118,12 +1163,14 @@ STD_BINARIES=(
     "clip-set_test"
     "blog"
     "bfontpicker"
+    "bfiles"
     "collab-lan-host"
     "collab-lan-join"
     "guskit"
     "blauncher"
     "bprefs"
     "bprefs-helper"
+    "bgallery"
     "bdm"
     "bgreet"
     "bsession"

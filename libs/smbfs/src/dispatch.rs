@@ -109,12 +109,16 @@ impl<B: Backend> Namespace<B> {
                 }
                 Ok(vec![])
             }
-            Op::Rename => {
+            Op::Rename | Op::RenameNew => {
                 let p = r.u64().map_err(|_| 22)?;
                 let from = name(&mut r)?;
                 let to = name(&mut r)?;
                 r.finish().map_err(|_| 22)?;
-                self.rename(req.node, from, p, to)?;
+                if req.op == Op::Rename {
+                    self.rename(req.node, from, p, to)?
+                } else {
+                    self.rename_new(req.node, from, p, to)?
+                }
                 Ok(vec![])
             }
             Op::Fsync | Op::Release => {
