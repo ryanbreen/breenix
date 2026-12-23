@@ -14,7 +14,6 @@ pub(crate) fn classified(error: &str) -> Option<Errno> {
     Some(Errno(match error {
         "Cannot remove . or .." => EACCES,
         "Cannot remove root directory"
-        | "Directory is busy"
         | "Home ext2 mount is pinned"
         | "Root ext2 mount is pinned"
         | "The disk is open for writing" => EBUSY,

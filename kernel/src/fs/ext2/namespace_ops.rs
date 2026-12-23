@@ -223,15 +223,6 @@ impl Ext2Fs {
             return Err("Not a directory");
         }
 
-        // A held directory (a working directory) keeps its inode and blocks.
-        if self
-            .live_inodes
-            .get(target_inode_num)
-            .is_some_and(|object| !object.unused())
-        {
-            return Err("Directory is busy");
-        }
-
         // Read directory contents and check if empty
         let dir_data = self.read_directory(&target_inode)?;
         if !is_directory_empty(&dir_data) {
@@ -295,7 +286,8 @@ impl Ext2Fs {
         handle.object.orphan.store(true, Ordering::Release);
         match handle.release_sole() {
             Ok(object) => object.defer(),
-            // Another observer holds it; its last close queues the orphan.
+            // Someone holds the directory: it keeps its inode and blocks, and
+            // its last close queues the orphan.
             Err(handle) => drop(handle),
         }
 

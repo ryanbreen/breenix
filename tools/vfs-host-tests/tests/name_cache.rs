@@ -100,6 +100,11 @@ impl Mount {
                 },
             )
             .unwrap();
+        // A pin left on a removed directory, the cache's own included, would
+        // still answer for it.
+        if directory {
+            assert_eq!(self.fs.getattr(victim), Err(Errno(ENOENT)), "a pin outlived the directory's removal");
+        }
     }
 
     fn passes(&self) -> u64 {
@@ -713,10 +718,11 @@ fn unlink_and_rmdir_drop_positive_entries_and_allow_name_reuse() {
         owner: root.fs.getattr(dir).unwrap().attrs.uid,
         parent: root.fs.getattr(root.root).unwrap().attrs,
     };
-    assert_eq!(root.fs.remove(root.root, b"d", remove), Err(Errno(EBUSY)));
-    drop(open);
-    root.remove(root.root, b"d", dir, true);
+    assert_eq!(root.fs.remove(root.root, b"d", remove), Ok(()));
     assert_eq!(stat(b"/d", &cred), Err(ENOENT as u64));
+    assert_eq!(root.fs.getattr(dir).unwrap().nlink, 0);
+    drop(open);
+    assert_eq!(root.fs.getattr(dir), Err(Errno(ENOENT)));
     let replacement = root.file(root.root, b"d");
     assert_eq!(stat(b"/d", &cred).unwrap().ino, replacement);
 }
@@ -2132,8 +2138,8 @@ fn a_file_name_fill_keeps_a_colliding_file_name_in_a_free_way() {
 // directories D and E share one bucket; X is a directory elsewhere in the
 // set. After X, A, B, D and C fill, the bucket holds D in its first way and
 // C in its second, so E's fill must reuse C's way, or C's index entry is
-// lost and a later reuse of C's way unindexes E's pin: rmdir then counts
-// the cache's own pin and returns EBUSY.
+// lost and a later reuse of C's way unindexes E's pin: the cache's own pin
+// then outlives E's removal, which `Mount::remove` checks.
 #[test]
 fn a_directory_fill_reuses_a_file_in_its_bucket_second_way() {
     use crate::vfs::path_cache::cost_test;
@@ -2190,4 +2196,34 @@ fn a_directory_fill_reuses_a_file_in_its_bucket_second_way() {
         fill(name);
     }
     root.remove(dir, dir_e.as_bytes(), e, true);
+}
+
+/// mount(2): ENOENT for a target that rmdir(2) removes after the walk found it
+/// and before the mount claims it. BreenFS keeps no directory that only a walk
+/// holds, and tmpfs keeps its inode with no links.
+#[test]
+fn a_mount_target_removed_after_its_walk_is_enoent() {
+    use crate::{mount_ops::claim_cover, tmpfs::Tmpfs, vfs::mount_request::TmpfsOptions};
+    let (_registry, root) = fixture();
+    let cover = root.dir(root.root, b"tmp");
+    let id = mount::allocate_id().unwrap();
+    let tmpfs = Tmpfs::new(id, TmpfsOptions::default(), false).unwrap();
+    mount::register(mount::MountPoint::new(
+        id, b"/tmp".to_vec(), "tmpfs", MountFlags::default(), mount::Backend::Fs(tmpfs.clone()),
+        tmpfs.root().unwrap(), Some((root.id, cover)), Some((root.id, root.root)),
+    )).unwrap();
+    let cred = Credentials::kernel();
+    let on: [(usize, Arc<dyn FileSystem>, &[u8]); 2] = [(root.id, root.fs.clone(), b"/point"), (id, tmpfs, b"/tmp/point")];
+    let results = on.map(|(mount, fs, path)| {
+        let dir = fs.root().unwrap();
+        let attrs = InodeAttrs::new(0o755, 0, 0);
+        let ino = fs.create(dir, b"point", NewNode::Directory { attrs }).unwrap();
+        let point = walk(path, &cred).unwrap();
+        assert_eq!(claim_cover(&point).map(|(cover, _)| cover), Ok((mount, ino)));
+        let parent = fs.getattr(dir).unwrap().attrs;
+        fs.remove(dir, b"point", Remove { directory: true, expected: ino, owner: 0, parent }).unwrap();
+        claim_cover(&point).map(|(cover, _)| cover)
+    });
+    mount::unmount(id, true).unwrap();
+    assert_eq!(results, [Err(ENOENT as u64); 2]);
 }

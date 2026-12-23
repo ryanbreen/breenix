@@ -21,8 +21,9 @@ pub(super) struct Pins {
 
 struct PinEntry {
     node: Weak<VNode>,
-    // Only a directory descriptor or working directory blocks rmdir. Walks
-    // use the canonical node and can outlive the lookup that found it.
+    // A directory descriptor or working directory, which keeps a removed
+    // directory's last inode. Walks use the canonical node and can outlive
+    // the lookup that found it.
     directory: Weak<VNode>,
     owner: usize,
 }
@@ -636,7 +637,11 @@ impl Edit<'_> {
         }
         let at = now();
         if let Edit::Setattr(attrs) = self {
-            let mut inode = view.inode(store, dir)?;
+            let mut inode = match view.inode(store, dir) {
+                // The exact path knows a removed directory that is still held.
+                Err(Errno(ENOENT)) => return Ok(None),
+                inode => inode?,
+            };
             if attrs.expected.is_some_and(|expected| {
                 expected != InodeAttrs::new(inode.mode, inode.uid, inode.gid).with_acl(inode.acl as u8)
             }) {
@@ -678,11 +683,12 @@ impl Edit<'_> {
                 let child = view.directory(store, ino)?;
                 check(attributes(dir, parent)?, ino, child.uid)?;
                 crate::fs::attrs::inode_flags::may_change(child.flags).map_err(Errno)?;
-                if pins.lock().has_open((ino, child.created_generation)) {
-                    return Err(Errno(EBUSY));
-                }
                 if child.size != 0 {
                     return Err(Errno(ENOTEMPTY));
+                }
+                // The exact path keeps a held directory's last inode.
+                if pins.lock().has_open((ino, child.created_generation)) {
+                    return Ok(None);
                 }
                 parent.size = parent.size.checked_sub(1).ok_or(Errno(EIO))?;
                 parent.nlink = parent.nlink.checked_sub(1).ok_or(Errno(EIO))?;
@@ -1097,7 +1103,8 @@ impl<W: Wait + 'static> BreenFs<W> {
             if removing_dir
                 && pins.as_ref().expect("directory pin exclusion").has_open((draft.ino, draft.child.created_generation))
             {
-                return Err(Errno(EBUSY));
+                // Held since it was staged: stage it again, for the exact path.
+                continue;
             }
             assert_eq!(live.visible() + 1, seq);
             if live

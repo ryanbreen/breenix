@@ -8,14 +8,14 @@ use crate::fs::{
     attrs::InodeAttrs,
     errno::Errno,
     permissions::Credentials,
-    vfs::{file::OpenFile, mount, path_cache, VNode},
+    vfs::{file::OpenFile, mount, path_cache, NodeKind, VNode},
 };
 #[cfg(not(test))]
 use crate::ipc::fd::DirectoryFile;
 use crate::sync::SpinLock;
 #[cfg(test)]
 use crate::DirectoryFile;
-use crate::syscall::errno::{EACCES, ENOMEM};
+use crate::syscall::errno::{EACCES, EISDIR, ELOOP, ENOMEM, ENOTDIR};
 use namei::{Mount, Resolved, WorkingDir};
 
 #[cfg(not(test))]
@@ -30,10 +30,29 @@ pub const O_RDWR: u32 = 2;
 pub const O_CREAT: u32 = 0x40;
 pub const O_EXCL: u32 = 0x80;
 pub const O_TRUNC: u32 = 0x200;
+/// Must be a directory (open(2)); each architecture's number is its own.
+#[cfg(target_arch = "x86_64")]
+pub const O_DIRECTORY: u32 = 0x10000;
+#[cfg(target_arch = "aarch64")]
+pub const O_DIRECTORY: u32 = 0x4000;
 #[cfg(target_arch = "x86_64")]
 pub const O_NOFOLLOW: u32 = 0x20000;
 #[cfg(target_arch = "aarch64")]
 pub const O_NOFOLLOW: u32 = 0x8000;
+
+/// Refuse an open whose flags do not fit the kind of the file it names
+/// (open(2)). A symbolic link comes here only when O_NOFOLLOW kept it from
+/// being followed, and it is not a directory: with O_DIRECTORY it is ENOTDIR
+/// (#4238), and without it ELOOP.
+pub(crate) fn check_kind(kind: NodeKind, flags: u32) -> Result<(), u64> {
+    match kind {
+        NodeKind::Directory if flags & 3 != O_RDONLY => Err(EISDIR as u64),
+        NodeKind::Directory => Ok(()),
+        _ if flags & O_DIRECTORY != 0 => Err(ENOTDIR as u64),
+        NodeKind::Symlink => Err(ELOOP as u64),
+        _ => Ok(()),
+    }
+}
 
 pub(crate) fn follows_final(flags: u32) -> bool {
     flags & O_NOFOLLOW == 0 && flags & (O_CREAT | O_EXCL) != (O_CREAT | O_EXCL)

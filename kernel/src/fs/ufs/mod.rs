@@ -432,35 +432,8 @@ fn mount(source: u64, target: u64, fstype: u64, flags: u64, data: u64) -> Result
         userptr::copy_path_bytes_from_user(source)?
     };
     let raw = userptr::copy_path_bytes_from_user(target)?;
-    let point =
-        crate::syscall::metadata::resolve_at(crate::syscall::at_path::AT_FDCWD, &raw, true, &cred)
-            .map_err(|e| {
-                if e == ENOENT as u64 || e == ENOTDIR as u64 {
-                    EBUSY as u64
-                } else {
-                    e
-                }
-            })?;
-    let crate::fs::namei::Target::Inode { mount: covered_mount, ino: covered_ino, .. } = point.target else {
-        return Err(EBUSY as u64);
-    };
-    if point.is_mount_point() {
-        return Err(EBUSY as u64);
-    }
-    crate::fs::namei::working_dir(&point).map_err(|e| {
-        if e == ENOENT as u64 || e == ENOTDIR as u64 {
-            EBUSY as u64
-        } else {
-            e
-        }
-    })?;
-    let mut parent_path = raw;
-    parent_path.try_reserve(3).map_err(|_| ENOMEM as u64)?;
-    parent_path.extend_from_slice(b"/..");
-    let parent = crate::syscall::metadata::resolve_at(crate::syscall::at_path::AT_FDCWD, &parent_path, true, &cred)?;
-    let crate::fs::namei::Target::Inode { mount: parent_mount, ino: parent_ino, .. } = parent.target else {
-        return Err(EBUSY as u64);
-    };
+    // The claim keeps rmdir(2) away until the mount is registered.
+    let (point, cover, parent, _covering) = mount_ops::cover(raw, &cred)?;
     let mut binding = endpoint.binding.lock();
     if binding.is_some() {
         return Err(EBUSY as u64);
@@ -468,12 +441,10 @@ fn mount(source: u64, target: u64, fstype: u64, flags: u64, data: u64) -> Result
     let mut mounts = MOUNTS.lock();
     mounts.try_reserve(1).map_err(|_| ENOMEM as u64)?;
     let id = crate::fs::vfs::mount::allocate_id().map_err(|e| e.0 as u64)? as u64;
-    let covered_id = covered_mount.0;
-    let parent_id = parent_mount.0;
     let mut table_entry = crate::fs::vfs::mount::MountPoint::new(
         id as usize, point.path.clone(), "ufs", crate::fs::attrs::MountFlags::default(),
         crate::fs::vfs::mount::Backend::User(id), ufs_abi::payload::ROOT,
-        Some((covered_id, covered_ino)), Some((parent_id, parent_ino)));
+        Some(cover), Some(parent));
     table_entry.source = source;
     table_entry.custody = Some(Arc::try_new(point).map_err(|_| ENOMEM as u64)?);
     let mount = Arc::try_new(Mount {

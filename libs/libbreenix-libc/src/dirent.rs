@@ -22,6 +22,7 @@ extern "C" {
 }
 
 // Errnos, open/stat encodings and offsets below come from Breenix kernel syscall ABI.
+const ENOENT: i32 = 2;
 const EIO: i32 = 5;
 const EBADF: i32 = 9;
 const ENOMEM: i32 = 12;
@@ -150,10 +151,12 @@ unsafe fn next_record(d: &mut DirData) -> Result<Option<*const u8>, i32> {
             d.buf.as_mut_ptr() as u64,
             BUF_SIZE as u64,
         ) as i64;
-        if n < 0 {
+        // ENOENT: the directory was removed while the stream had it open. It has no
+        // entries (POSIX rmdir), so the stream is at its end.
+        if n < 0 && n != -(ENOENT as i64) {
             return Err((-n) as i32);
         }
-        if n == 0 {
+        if n <= 0 {
             d.eof = true;
             return Ok(None);
         }
