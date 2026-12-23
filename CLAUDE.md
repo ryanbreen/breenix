@@ -59,7 +59,8 @@ docs/              # Everything below, and each subsystem's design
   - `Kernel-sync: no`, or `Kernel-sync: yes, REASON`.
   - `Programs-sync: 3 (cpio, tar, unzip)`, or `Programs-sync: none`, or `Programs-sync: all, REASON`.
 - A program needs syncing when its built bytes change, so count each one that links a changed library, not the files edited. Past about ten names, give the count and the library or toolchain that causes it. `all` needs a reason the diff shows.
-- Do not guess the count. `cargo tree --manifest-path userland/Cargo.toml --workspace --target all --invert CRATE` lists the commands that can link a changed crate, without a build. `bdev --host HOST sync-userland --commit REF --dry-run` builds a commit and lists every installed file that differs from the box, including any differences it already had.
+- Do not guess the count. `cargo tree --manifest-path userland/Cargo.toml --workspace --target all --invert CRATE` lists the commands that can link a changed crate, without a build.
+- Sync without a dry run. The sync prints what it changes: compare that list with the commit's lines afterwards, and fix forward.
 - The pull request description and the merge commit carry the two lines with the totals for the whole pull request. Build, sync, and test only what they say.
 - Track work in GitHub Issues (`gh issue list`, `gh issue create`), not in Markdown TODO files.
 - Breenix never builds, tests or checks anything in GitHub Actions or any other hosted CI: the repository has no `.github/workflows`, and Actions is turned off for it. Never add a workflow file. Checks run locally, and their results go in the pull request.
