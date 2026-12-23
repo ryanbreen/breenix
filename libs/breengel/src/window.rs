@@ -427,7 +427,11 @@ impl Window {
             }
             let now = crate::clock::stamp();
             let until_timer = self.timers.next_deadline().saturating_mul(1_000_000).saturating_sub(now.now_ns);
-            let timeout = timeout_ns.min(until_timer).min(if self.animating { 16_000_000 } else { u64::MAX });
+            // An animation's frames are 16 ms apart, with the time it took to draw the last one included.
+            let until_frame = if self.animating {
+                self.ui_stamp.now_ns.saturating_add(16_000_000).saturating_sub(now.now_ns)
+            } else { u64::MAX };
+            let timeout = timeout_ns.min(until_timer).min(until_frame);
             let n = match window::read_events(self.id, &mut raw, block, timeout) {
                 Ok(n) => n,
                 Err(Error::Os(Errno::ETIMEDOUT)) => 0, // The timer wait expired normally.

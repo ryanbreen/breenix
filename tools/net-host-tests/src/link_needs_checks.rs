@@ -101,8 +101,12 @@ fn the_multicast_list_adds_once_deletes_once_and_prints_as_linux_does() {
     assert_eq!(multicast(&mut table, SIOCADDMULTI, "nosuch", 0, GROUP), Err(ENODEV));
     assert_eq!(table.multicast(), &[GROUP]);
     let mut row = String::new();
-    config_rows::dev_mcast_row(&mut row, 11, "eth0", GROUP).unwrap();
-    assert_eq!(row, "11   eth0            1     1     01005e0000fb\n");
+    // Added by SIOCADDMULTI, received for IPv6, and both, as Linux counts them.
+    for users in [(true, false), (false, true), (true, true)] {
+        config_rows::dev_mcast_row(&mut row, 11, "eth0", GROUP, users).unwrap();
+    }
+    let line = |users| format!("11   eth0            {users}     01005e0000fb\n");
+    assert_eq!(row, line("1     1") + &line("1     0") + &line("2     1"));
     assert_eq!(multicast(&mut table, SIOCDELMULTI, "eth0", 0, GROUP), Ok(Change::Multicast(false)));
     assert_eq!(multicast(&mut table, SIOCDELMULTI, "eth0", 0, GROUP), Err(ENOENT));
     for n in 0..interface_max_multicast() {

@@ -20,8 +20,6 @@ pub const MAX_ADDRESSES: usize = 8;
 pub const MAX_ROUTES: usize = 16;
 /// Link-layer multicast addresses `eth0` keeps; SIOCADDMULTI past them is ENOBUFS.
 pub const MAX_MULTICAST: usize = 16;
-/// `eth0`'s link-layer multicast list.
-pub type MulticastList = List<[u8; 6], MAX_MULTICAST>;
 /// Route slots that routes added by hand and aliases leave free, for the route
 /// to the network of `eth0`'s own address and a DHCP lease's default route.
 const LEASE_ROUTES: usize = 2;
@@ -522,11 +520,6 @@ impl Table {
     /// The link-layer multicast addresses `eth0` takes.
     pub fn multicast(&self) -> &[[u8; 6]] {
         self.multicast.as_slice()
-    }
-
-    /// A copy of that list, to read after the table's lock is released.
-    pub fn multicast_list(&self) -> MulticastList {
-        self.multicast
     }
 
     /// SIOCADDMULTI and SIOCDELMULTI on `link` with `mac`. As Linux answered:

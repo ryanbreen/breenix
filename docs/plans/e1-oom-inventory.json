@@ -4903,6 +4903,28 @@
    "reason": "try_reserve_exact secures the header and payload before the pushes and extends fill it. A refused echo reply is counted in RX_REPLY_DROPS before anything reaches IP."
   },
   {
+   "file": "kernel/src/net/icmpv6.rs",
+   "owner": "E1-16",
+   "error": "a refusal its caller leaves as a lost error message",
+   "rollback": "Reserve the whole message before any of it is written",
+   "functions": [
+    "error"
+   ],
+   "status": "converted",
+   "reason": "try_reserve_exact secures the header and the quoted packet the extends copy."
+  },
+  {
+   "file": "kernel/src/net/inet6.rs",
+   "owner": "E1-16",
+   "error": "an echo reply lost, as on a wire",
+   "rollback": "Reserve the whole reply before any of it is written",
+   "functions": [
+    "answer_echo"
+   ],
+   "status": "converted",
+   "reason": "try_reserve_exact secures the request's bytes, which the reply copies."
+  },
+  {
    "file": "kernel/src/net/ipv4.rs",
    "owner": "E1-16",
    "error": "ENOBUFS",
@@ -4935,6 +4957,17 @@
    ],
    "status": "converted",
    "reason": "try_reserve secures both lines, with every value at its 20-digit maximum, before the pushes fill them."
+  },
+  {
+   "file": "kernel/src/net/ipv6.rs",
+   "owner": "E1-16",
+   "error": "ENOBUFS",
+   "rollback": "Reserve the complete packet before passing it to any queue",
+   "functions": [
+    "build"
+   ],
+   "status": "converted",
+   "reason": "try_reserve_exact secures the header and the payload before the extends copy them."
   },
   {
    "file": "kernel/src/net/mod.rs",
@@ -5336,16 +5369,20 @@
    "error": "ENOMEM on receive copy, or a refusal its caller counts or leaves as the pending error",
    "rollback": "Reserve the packet's bytes and the queue slot before charging the queue, and the receive copy before a packet or an error leaves its queue",
    "functions": [
+    "Addr::tell_pktinfo",
+    "Addr::tell_ttl",
     "ErrorQueue::push",
     "ErrorQueue::take",
     "PacketQueue::push_back",
     "Report::tell",
+    "_::tell_pktinfo",
+    "_::tell_ttl",
     "Wants::tell",
     "copy",
     "give"
    ],
    "status": "converted",
-   "reason": "copy and give reserve exactly what they extend by, and both queues reserve a slot before push_back. ErrorQueue::take and Wants::tell push to ControlList, a fixed array, and Report::tell calls ErrorQueue::push."
+   "reason": "copy and give reserve exactly what they extend by, and both queues reserve a slot before push_back. ErrorQueue::take, Wants::tell, tell_pktinfo, and tell_ttl push to ControlList, a fixed array, and Report::tell calls ErrorQueue::push."
   },
   {
    "file": "kernel/src/socket/icmp.rs",
@@ -5360,6 +5397,18 @@
    ],
    "status": "converted",
    "reason": "enter reserves its slot before the push, echo_request its exact length before the extend, and Watchers::of the exact count before it clones the weak references. Watchers::deliver calls PacketQueue::push_back, which reserves."
+  },
+  {
+   "file": "kernel/src/socket/icmp6.rs",
+   "owner": "E1-16",
+   "error": "ENOBUFS on send; a message the socket misses on receive",
+   "rollback": "Reserve the request before IP output",
+   "functions": [
+    "Icmp6Sock::sendmsg",
+    "Watchers::deliver"
+   ],
+   "status": "converted",
+   "reason": "try_reserve_exact secures the request the extend copies. Watchers::deliver calls PacketQueue::push_back, which reserves."
   },
   {
    "file": "kernel/src/socket/object.rs",

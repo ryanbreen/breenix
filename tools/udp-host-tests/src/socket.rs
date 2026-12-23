@@ -4,13 +4,15 @@ pub mod addr {
         Unspec,
         UnspecInet { addr: [u8; 4], port: u16 },
         Inet { addr: [u8; 4], port: u16 },
+        Inet6 { addr: [u8; 16], port: u16, scope_id: u32 },
         Unix,
     }
 }
 pub mod object {
     use super::addr::SockAddr;
-    use super::control::{ControlList, PktInfo};
+    use super::control::{ControlList, PktInfo, PktInfo6};
     use super::icmp::IcmpSock;
+    use super::icmp6::Icmp6Sock;
     use super::opts::SockOpts;
     use super::udp::UdpSock;
     use crate::net::interface::Link;
@@ -26,6 +28,7 @@ pub mod object {
     pub enum SocketProto {
         Udp(UdpSock),
         Icmp(IcmpSock),
+        Icmp6(Icmp6Sock),
     }
     impl Socket {
         pub fn new(
@@ -46,6 +49,7 @@ pub mod object {
             match &self.proto {
                 SocketProto::Udp(udp) => udp,
                 SocketProto::Icmp(icmp) => icmp,
+                SocketProto::Icmp6(icmp) => icmp,
             }
         }
     }
@@ -54,6 +58,7 @@ pub mod object {
             match &mut self.proto {
                 SocketProto::Udp(udp) => udp.detach().release(self),
                 SocketProto::Icmp(icmp) => icmp.detach().release(self),
+                SocketProto::Icmp6(icmp) => icmp.detach().release(self),
             }
         }
     }
@@ -207,6 +212,7 @@ pub mod object {
         pub rights: Vec<()>,
         pub cred: (),
         pub info: Option<PktInfo>,
+        pub info6: Option<PktInfo6>,
     }
     pub struct RecvMsg {
         pub cap: usize,
@@ -250,6 +256,8 @@ pub mod control;
 pub mod datagram;
 #[path = "../../../kernel/src/socket/icmp.rs"]
 pub mod icmp;
+#[path = "../../../kernel/src/socket/icmp6.rs"]
+pub mod icmp6;
 #[path = "../../../kernel/src/socket/opts.rs"]
 pub mod opts;
 #[path = "../../../kernel/src/socket/ping_groups.rs"]

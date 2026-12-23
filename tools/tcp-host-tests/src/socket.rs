@@ -162,6 +162,12 @@ pub mod unix {
     pub type UnixSock = super::UnusedProtocol<true>;
 }
 
+pub mod icmp6 {
+    pub type Icmp6Sock = super::UnusedProtocol<false>;
+    pub fn open() -> Result<alloc::sync::Arc<super::object::Socket>, i32> {
+        unreachable!()
+    }
+}
 pub mod icmp {
     pub type IcmpSock = super::UnusedProtocol<false>;
     pub fn open(_: u16) -> Result<alloc::sync::Arc<super::object::Socket>, i32> {
