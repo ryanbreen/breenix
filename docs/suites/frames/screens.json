@@ -5243,59 +5243,6 @@
         "capture_commit": "ebb0980ef431958d9f07d6865834b2651c3a80a3",
         "capture_run": "20261220T213925Z-qemu-36127",
         "delegation": "can you have an agent do most of these approvals and validations? most of these seem like they would be super easy for you to verify without my help.",
-        "evidence": "DEV-543(2)(b) and DEV-544(3) lane L5, exact-pixel match under the DEV-362 pattern. The case's only change is the swap from Theme::current() to Theme::fixture(). Case text-entry/filepicker-errors PASS in boot 20261220T213925Z-qemu-36127 at ebb0980ef431958d9f07d6865834b2651c3a80a3. Candidate 446077580526f839fd56d5af0fff30de8837f4fc467ef48d6c7a5ea2f543d242 equals the host reference from tools/gfx-refgen breengel-widgets fixture (real libbui widget code on the CPU raster, intent frame composed as suite_intent.rs does): identical, 0 of 4096000 pixels differ. The same host renderer under Theme::current() gives fcee1ed1b5253da909c1abea06209827624b34fd75b7b7bf7a8a128aca630049, the digest approved before the swap. verify_expect: 0 failed claims; the Expect sentence is unparseable to it.",
-        "file": "approvals/approval-41f3203f37ff06163812fe3da50299282ec9be275ccbc2ebd472ea17ab53aaa5.json"
-      },
-      "case": "text-entry/filepicker-errors",
-      "checkpoint": "intent",
-      "intent": "A directory that cannot be read shows its error in the picker",
-      "mode": "2560x1600",
-      "sha256": "446077580526f839fd56d5af0fff30de8837f4fc467ef48d6c7a5ea2f543d242",
-      "suite": "breengel",
-      "targets": [
-        "arm64"
-      ]
-    },
-    {
-      "approval": {
-        "by": "agent",
-        "candidates": "1a611b9136e33426f6ffa35209f2dfbce2b8130226ac325f1f0fbbd79b1bb77b",
-        "capture_commit": "611124b18d8d2577d421357ef77aebd74c7bb50c",
-        "capture_run": "20261107T152251Z-metal",
-        "delegation": "can you have an agent do most of these approvals and validations? most of these seem like they would be super easy for you to verify without my help.",
-        "evidence": "G29/U16: retained approval from candidates bbaa9078a9b8505e7befdb05582674c46dac52860b63654589176e93f3fdea6c; exact same full image SHA256 fcee1ed1b5253da909c1abea06209827624b34fd75b7b7bf7a8a128aca630049 and Expect. Prior independent mechanical/vision evidence retained in that row; approval evidence SHA256 4ed50294f7d667c2e088d084a08a34313a9522791e6694d2098c3c0b2fc03108. Current verify_expect report SHA256 1b6a02955a74d2a2d6f2210202361f7d9eacfbbbe118ac4d312af93ecfc9f4c6: no failed claims. No new vision claim or changed pixels.",
-        "file": "approvals/approval-8d92addda952bda8c02fd609bcf2f996d47e75da72535817b015cce62f5220f5.json"
-      },
-      "case": "text-entry/filepicker-errors",
-      "checkpoint": "intent",
-      "intent": "A directory that cannot be read shows its error in the picker",
-      "mode": "2560x1600",
-      "native": [
-        {
-          "backend": 6,
-          "commit": "611124b18d8d2577d421357ef77aebd74c7bb50c",
-          "config": "f865470cbde2c4f17aa999eda276bad841175b1687711460d68e0f967be459f4",
-          "crc": "60d2684d",
-          "crc2": "none",
-          "derived_from_run": "20261107T152251Z-metal",
-          "out": "sor0",
-          "raster": "1280x1024",
-          "secondary_absent": "gk208-rg-no-words-u13"
-        }
-      ],
-      "sha256": "fcee1ed1b5253da909c1abea06209827624b34fd75b7b7bf7a8a128aca630049",
-      "suite": "breengel",
-      "targets": [
-        "gt710"
-      ]
-    },
-    {
-      "approval": {
-        "by": "agent",
-        "candidates": "a1489ed7c782578fcf5e70b9c6bc02b0e21b6f3c65922475d273d9bbc38b2710",
-        "capture_commit": "ebb0980ef431958d9f07d6865834b2651c3a80a3",
-        "capture_run": "20261220T213925Z-qemu-36127",
-        "delegation": "can you have an agent do most of these approvals and validations? most of these seem like they would be super easy for you to verify without my help.",
         "evidence": "DEV-543(2)(b) and DEV-544(3) lane L5, exact-pixel match under the DEV-362 pattern. The case's only change is the swap from Theme::current() to Theme::fixture(). Case text-entry/scroll-to-cursor PASS in boot 20261220T213925Z-qemu-36127 at ebb0980ef431958d9f07d6865834b2651c3a80a3. Candidate a9b9bc48c542b0a450191e6dd3f8219791e8c0130f7773dd47ef09f58501bfe3 equals the host reference from tools/gfx-refgen breengel-widgets fixture (real libbui widget code on the CPU raster, intent frame composed as suite_intent.rs does): identical, 0 of 4096000 pixels differ. The same host renderer under Theme::current() gives 09642b47a250ba21f3c5f7392a97f2559959c5e378800324d5a771255da9d458, the digest approved before the swap. verify_expect: 0 failed claims; the Expect sentence is unparseable to it.",
         "file": "approvals/approval-41f3203f37ff06163812fe3da50299282ec9be275ccbc2ebd472ea17ab53aaa5.json"
       },

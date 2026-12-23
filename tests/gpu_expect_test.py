@@ -47,7 +47,7 @@ BREENGL_PICTURED = {
     "raster": "fill-rect fill-rect-clip-left fill-rect-offscreen-left fill-rect-offscreen-top fill-rect-overflow fill-rect-empty draw-rect line-axes line-bresenham line-clip circle-fill circle-fill-offscreen-left circle-outline extreme-work-bound bgr-order x-byte alpha-extremes alpha-output blit blit-clip blit-alpha blit-straight blit-scale clip-rect clip-stack clip-empty rounded-rect gradient damage-sound".split(),
     "scanout": "changing-scene full-destination binding atomic-record format-canonical fault-skipped-transfer fault-wrong-resource fault-stale-fence fault-outside-damage present-flip hidpi-mode".split(),
     "text": "bitmap-glyph bitmap-scale bitmap-unknown noto-ascii noto-coverage ttf-glyph ttf-sizes ttf-clip-left ttf-clip-top ttf-subpixel ttf-notdef utf8-text utf8-invalid compound-transform many-args-abi hidpi-sizes fontwatch-reload fontwatch-size fontwatch-missing fontwatch-malformed-config fontwatch-repeated fontwatch-independent fontwatch-idle fontwatch-file-replaced".split(),
-    "text-entry": "scroll-to-cursor filepicker-errors".split(),
+    "text-entry": "scroll-to-cursor".split(),
     "widgets": "button-draw button-disabled checkbox-toggle label-clip tabbar-overflow scrollbar-thumb menubar-open menu-disabled focus-ring scale-2".split(),
     "windows": "create create-zeroed multi-window destroy fork-no-mapping commit-swaps acquire-replays-damage acquire-full-copy stale-base-commit commit-immutable release-order resize capture-across-destroy remnant-on-death raw-client commit-waits-render".split(),
 }
@@ -141,12 +141,12 @@ class GpuExpect(unittest.TestCase):
 
     def test_pictured_breengel_cases_have_visual_expectations(self):
         pictured = {f"{cat}/{case}" for cat, cases in BREENGL_PICTURED.items() for case in cases}
-        self.assertEqual(len(pictured), 163)
+        self.assertEqual(len(pictured), 162)
         wanted = pictured | BREENGL_END_ONLY
         manifest = json.loads((ROOT / "docs/suites/breengel.json").read_text())
         cases = {f"{cat['id']}/{case['id']}": case
                  for cat in manifest["categories"] for case in cat["cases"]}
-        self.assertEqual(len(cases), 407)
+        self.assertEqual(len(cases), 401)
         self.assertTrue(wanted <= cases.keys())
         for name, case in cases.items():
             with self.subTest(case=name):

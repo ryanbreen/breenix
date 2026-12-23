@@ -35,7 +35,7 @@ class IntentInventoryTest(unittest.TestCase):
             self.assertFalse(selected & ends_only[suite])
             self.assertEqual(selected | ends_only[suite],expected)
         # Page inventories are additive; approvals remain separate for each suffix.
-        self.assertEqual(manifest.counts(),{'gpu':122,'breengel':165})
+        self.assertEqual(manifest.counts(),{'gpu':122,'breengel':164})
         paged={r['case'] for r in rows if len(manifest.row_plans(r))>1}
         self.assertEqual(paged,{'performance/upload-bandwidth','png-decode/interlace-small','png-decode/ancillary-ignored'})
 

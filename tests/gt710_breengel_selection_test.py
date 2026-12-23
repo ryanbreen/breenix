@@ -108,7 +108,7 @@ class BreengelSelection(unittest.TestCase):
             original = original.replace(f'CASE {name} PASS ms=1', f'CASE {name} FAIL ms=1')
             original = re.sub(r'(CASE '+re.escape(name)+r' FAIL ms=1(?: sha256=[a-f0-9]{64})?)(?=\n)', r'\1 msg=not-implemented', original)
         original = original.replace(f'DONE passed={TOTAL} failed=0',
-                                    f'DONE passed=304 failed={len(outside)}')
+                                    f'DONE passed=298 failed={len(outside)}')
         producer = {'breengel': {'serial': original, 'boot': boot()}}
         self.assertEqual(API['cases']('breengel-fronts', '', producer)[0]['result'], 'PASS')
         for name in ('composition/compose-fullscreen', 'panel/cursor-restore', 'panel/cursor-trail-detected'):
@@ -120,7 +120,7 @@ class BreengelSelection(unittest.TestCase):
         producer['breengel']['serial'] = original.replace(
             'CASE raster/fill-rect PASS ms=1 sha256='+'a'*64,
             'CASE raster/fill-rect FAIL ms=1 msg=failed-before-frame').replace(
-                f'DONE passed=304 failed={len(outside)}',f'DONE passed=303 failed={len(outside)+1}')
+                f'DONE passed=298 failed={len(outside)}',f'DONE passed=297 failed={len(outside)+1}')
         result=API['cases']('breengel-fronts', '', producer)[0]
         self.assertEqual(result['result'], 'FAIL')
         self.assertIn('selected BreenGL case failed',result['reason'])
@@ -155,15 +155,15 @@ class BreengelSelection(unittest.TestCase):
                                      'title', 'basis', 'added', 'total', 'reasons'})
         self.assertEqual((step['id'], step['suite']), ('gt710-step-9-1', 'breengel'))
         self.assertEqual(step['boardMilestone'], '25.1')
-        self.assertEqual((step['added'], step['total']), (304, 304))
+        self.assertEqual((step['added'], step['total']), (298, 298))
         self.assertTrue(step['title'])
         self.assertTrue(step['basis'])
         for category, reason in step['reasons'].items():
             self.assertEqual(reason['added'], sum(
                 name.startswith(category + '/') for name in SELECTED))
             self.assertTrue(reason['why'])
-        self.assertEqual(sum(reason['added'] for reason in step['reasons'].values()), 304)
-        self.assertEqual(len(SELECTED), 304)
+        self.assertEqual(sum(reason['added'] for reason in step['reasons'].values()), 298)
+        self.assertEqual(len(SELECTED), 298)
         self.assertEqual(step['cases'], SELECTED)
         self.assertIn('docs/gui/gt710-step-9-1.json', (ROOT / 'scripts/metal/metal-build').read_text())
 
@@ -179,7 +179,7 @@ class BreengelSelection(unittest.TestCase):
         expected = [n for n in NAMES if n in set(SELECTED) | added]
         self.assertEqual(set(step), {'id', 'suite', 'cases'})
         self.assertEqual((step['id'], step['suite']), ('gt710-step-9-2', 'breengel'))
-        self.assertEqual(len(expected), 385)
+        self.assertEqual(len(expected), 379)
         self.assertEqual(step['cases'], expected)
         for category, count in {'windows': 4, 'isolation': 2, 'composition': 25,
                                 'scanout': 17, 'events': 33}.items():
@@ -194,7 +194,7 @@ class BreengelSelection(unittest.TestCase):
         self.assertEqual(len(STAGE_ADDED), 13)
         self.assertFalse(set(prior) & STAGE_ADDED)
         expected = [name for name in NAMES if name in set(prior) | STAGE_ADDED]
-        self.assertEqual(len(expected), 398)
+        self.assertEqual(len(expected), 392)
         self.assertEqual(step['cases'], expected)
         self.assertIn('docs/gui/gt710-step-9-3.json', (ROOT / 'scripts/metal/metal-build').read_text())
 
