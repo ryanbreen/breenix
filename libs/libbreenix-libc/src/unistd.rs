@@ -596,11 +596,27 @@ pub unsafe extern "C" fn prctl(option: i32, mut args: ...) -> i32 {
     // PR_SET_SECCOMP(2const): the filter mode (2) has a struct sock_fprog
     // pointer after it, and strict mode has nothing.
     if option == pr::PR_SET_SECCOMP && given[0] == 2 {
-        given[1] = args.arg::<*const u8>() as u64;
+        given[1] = args.arg::<*const SockFprog>() as u64;
     }
     let [a, b, c, d] = given;
     let result = libbreenix::raw::syscall5(libbreenix::syscall::nr::PRCTL, option as u64, a, b, c, d);
     crate::syscall_result_to_c_int(result as i64)
+}
+
+/// struct sock_filter of seccomp(2): one filter instruction.
+#[repr(C)]
+pub struct SockFilter {
+    pub code: u16,
+    pub jt: u8,
+    pub jf: u8,
+    pub k: u32,
+}
+
+/// struct sock_fprog of seccomp(2): how many instructions, and the first.
+#[repr(C)]
+pub struct SockFprog {
+    pub len: u16,
+    pub filter: *mut SockFilter,
 }
 
 extern "C" {

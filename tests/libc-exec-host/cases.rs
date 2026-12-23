@@ -143,10 +143,15 @@ fn privilege_prctls_pass_the_arguments_their_pages_give() {
         passed[own..].fill(0);
         assert_eq!(PRCTL_CALL.with(Cell::get), Some((option as u64, passed)));
     }
-    // The filter mode has a pointer after it.
-    let program = [0u64; 2];
-    unsafe { assert_eq!(prctl(process::PR_SET_SECCOMP, 2i64, program.as_ptr()), 1); }
-    assert_eq!(PRCTL_CALL.with(Cell::get), Some((22, [2, program.as_ptr() as u64, 0, 0])));
+    // The filter mode has a struct sock_fprog pointer after it, laid out as
+    // the kernel reads it.
+    let mut allow = [SockFilter { code: 0x06, jt: 0, jf: 0, k: 0x7fff_0000 }];
+    let program = SockFprog { len: 1, filter: allow.as_mut_ptr() };
+    assert_eq!((size_of::<SockFilter>(), std::mem::offset_of!(SockFilter, k)), (8, 4));
+    assert_eq!((size_of::<SockFprog>(), std::mem::offset_of!(SockFprog, filter)), (16, 8));
+    let program: *const SockFprog = &program;
+    unsafe { assert_eq!(prctl(process::PR_SET_SECCOMP, 2i64, program), 1); }
+    assert_eq!(PRCTL_CALL.with(Cell::get), Some((22, [2, program as u64, 0, 0])));
     PRCTL_RESULT.with(|result| result.set(-22));
     unsafe { assert_eq!(prctl(process::PR_SET_NO_NEW_PRIVS, 0i64, 0i64, 0i64, 0i64), -1); }
     assert_eq!(pthread::errno(), 22);
