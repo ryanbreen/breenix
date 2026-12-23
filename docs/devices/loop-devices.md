@@ -80,8 +80,9 @@ A filesystem believes that it alone writes its blocks. Three rules keep that so 
 - An attachment holds a copy of the caller's descriptor, so the file's own filesystem cannot be unmounted under it.
 - Each attachment, and each change of offset, limit, or block size, gives the device a new identity in the block
   cache, and what the cache keeps for the old one is dropped. A later file on the same number is not read through them.
-- Autoclear detaches the file when the last open or mount goes. A close can hold the process manager's lock, so it
-  only wakes the device's thread, which detaches shortly afterwards.
+- Autoclear detaches the file when the last open or mount goes, so an open right after that finds a device without a
+  file. A close can hold the process manager's lock, so it leaves the sync and the close of the file to the device's
+  thread. Until those are done, attaching another file is EBUSY.
 
 ## What may wait for what
 

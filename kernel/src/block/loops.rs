@@ -18,7 +18,7 @@
 //! file's filesystem can hold back, as a frozen one does.
 //!
 //! Lock order: CONTROL, then a slot's state. A close can hold PROCESS_MANAGER,
-//! so it takes only the slot's state, and the worker detaches the device.
+//! so it takes only the slot's state, and the worker closes the file.
 //! tools/loop-host-tests compiles this file.
 
 use super::claims::{mounted, Claim, Extent, Refused};
@@ -82,6 +82,8 @@ pub struct Attachment {
     settings: SpinLock<Settings>,
     /// BLKROSET's mark, for the opens and mounts after it. It goes with the file.
     marked_read_only: AtomicBool,
+    /// The last close took the file off its device: the worker closes it.
+    released: AtomicBool,
     stats: Option<&'static Stats>,
 }
 
@@ -162,13 +164,18 @@ pub fn attached(number: u8) -> Option<Handle> {
 
 impl Drop for Handle {
     fn drop(&mut self) {
+        // Off the device before the lock is, so the next open cannot find it.
         let last = {
             let mut state = slot(self.number).lock();
             state.users -= 1;
-            (state.users == 0 && state.autoclear).then(|| state.attached.clone()).flatten()
+            if state.users != 0 || !state.autoclear || state.attached.is_none() {
+                return;
+            }
+            state.close();
+            state.closing.clone()
         };
-        // Its worker looks again and detaches it.
         if let Some(last) = last {
+            last.released.store(true, Ordering::Release);
             last.channel.nudge();
         }
     }
@@ -382,11 +389,12 @@ pub fn attach(number: u8, file: impl Backing + 'static, id: FileId, settings: Se
         geometry: SpinLock::new(geometry),
         settings: SpinLock::new(settings),
         marked_read_only: AtomicBool::new(false),
+        released: AtomicBool::new(false),
         stats: stats::of(extent(number).disk, 0),
     }).map_err(|_| ENOMEM)?;
     let worker = attachment.clone();
     start(move || {
-        worker.channel.serve(file, thread_token(), || release_if_idle(&worker));
+        worker.channel.serve(file, thread_token(), || worker.released.load(Ordering::Acquire));
         closed(&worker);
         forget(worker.geometry.lock().identity);
     })?;
@@ -414,17 +422,6 @@ fn give(attachment: &Arc<Attachment>, autoclear: bool) -> Result<(), i32> {
     state.autoclear = autoclear;
     state.attached = Some(attachment.clone());
     Ok(())
-}
-
-/// The worker's question: take the device's file off it if autoclear is due.
-fn release_if_idle(worker: &Arc<Attachment>) -> bool {
-    let mut state = slot(worker.number).lock();
-    let ours = state.attached.as_ref().is_some_and(|attached| Arc::ptr_eq(attached, worker));
-    let due = ours && state.autoclear && state.users == 0;
-    if due {
-        state.close();
-    }
-    due
 }
 
 /// The file of `attachment` is closed.

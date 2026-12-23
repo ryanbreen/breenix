@@ -270,6 +270,35 @@ fn k40_autoclear_waits_for_a_mount_too() {
     wait_for("the unmount did not detach the device", || shared.closed.load(Ordering::SeqCst));
 }
 
+/// loop(4) ties autoclear to the last close, so an open right after it does not
+/// keep the file, whatever the worker is doing meanwhile.
+#[test]
+fn k40_an_open_after_the_last_close_does_not_find_the_file() {
+    let (node, shared) = (opened(45), image(4 * 512));
+    attach(45, &shared, Settings { autoclear: true, ..Settings::NEW }).unwrap();
+    // The worker is held in a sync, so it cannot see the last close before the
+    // next open.
+    shared.frozen.store(true, Ordering::SeqCst);
+    let view = loops::view(45);
+    let busy = std::thread::spawn(move || view.flush());
+    wait_for("the worker did not get the flush", || shared.syncs.load(Ordering::SeqCst) == 1);
+    drop(node);
+    let node = loops::open(45).unwrap();
+    let found = (loops::status(45).err(), node.num_blocks());
+    let next = image(8 * 512);
+    let early = attach(45, &next, Settings::NEW);
+    shared.frozen.store(false, Ordering::SeqCst);
+    assert_eq!(found, (Some(ENXIO), 0));
+    assert_eq!(node.read_block(0, &mut [0; 512]), Err(BlockError::OutOfBounds));
+    assert_eq!(early, Err(EBUSY), "the last file is still being closed");
+    assert_eq!(busy.join().unwrap(), Ok(()), "a request from before the close");
+
+    wait_for("the worker did not close the file", || attach(45, &next, Settings::NEW).is_ok());
+    assert!(shared.closed.load(Ordering::SeqCst));
+    assert_eq!((node.num_blocks(), loops::status(45).unwrap().flags), (8, 0));
+    loops::detach(45).unwrap();
+}
+
 #[test]
 fn k40_control_requests_add_find_and_remove_devices() {
     assert_eq!(loops::add(20), Ok(20));
