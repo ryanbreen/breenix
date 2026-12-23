@@ -85,18 +85,19 @@ pub fn sys_capget(hdrp: u64, datap: u64) -> SyscallResult {
 
 /// capset(hdrp, datap): succeeds for the sets the caller already has, and
 /// does not change them (`capability::check_set`). It acts on the caller alone:
-/// `hdrp->pid` is 0 or names the caller as in capget (EPERM for another).
+/// `hdrp->pid` is 0, the caller's own thread ID (also where a process has that
+/// number), or the caller's process ID. Another target is EPERM.
 pub fn sys_capset(hdrp: u64, datap: u64) -> SyscallResult {
     result((|| {
         let (header, elements) = header(hdrp)?;
         let elements = elements.ok_or(EINVAL as u64)?;
-        with_caller(|manager, caller| {
-            let own = match header.pid {
-                0 => true,
-                id => named(manager, id as i64 as u64).is_some_and(|(pid, _)| pid == caller),
-            };
-            if own { Ok(()) } else { Err(EPERM as u64) }
-        })?;
+        let target = header.pid as i64 as u64;
+        if target != 0 && crate::task::scheduler::current_thread_id() != Some(target) {
+            with_caller(|manager, caller| match named(manager, target) {
+                Some((pid, _)) if pid == caller => Ok(()),
+                _ => Err(EPERM as u64),
+            })?;
+        }
         if datap == 0 {
             return Err(EFAULT as u64);
         }

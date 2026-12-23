@@ -55,9 +55,10 @@ other set-ID programs run without their privilege and so refuse. <!-- claim-lint
 the kernel uses both for test requests. libbreenix has the same constants in `process`, and `CAPGET` and `CAPSET` in
 `syscall::nr`. There are no C wrappers for capget and capset, which capget(2) also says of glibc: use `syscall`.
 
-`pid` in capget and capset is 0 for the caller, or a process ID, or a thread ID that no process has. Breenix
-numbers threads and processes apart, so a number can be both; it then means the process, for each caller. A program
-that asks about itself passes 0, because its own `gettid` can also be another process's ID.
+`pid` in capget is 0 for the caller, or a process ID, or a thread ID that no process has. Breenix numbers threads and
+processes apart, so a number can be both; it then means the process, for each caller. A program that asks about
+itself passes 0, because its own `gettid` can also be another process's ID. capset acts on the caller alone, so there
+0 and the caller's own `gettid` both name the caller, and a target that is not the caller is EPERM.
 
 ## Sources
 
