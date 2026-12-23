@@ -320,15 +320,4 @@ impl Model {
         }
         (0..row).rev().find(|&i| self.rows[i].depth == depth - 1 && matches!(self.rows[i].kind, RowKind::Entry(_)))
     }
-
-    /// The first row after `from` (wrapping, `from` itself last) for which `ok` holds whose
-    /// name starts with `prefix`, ignoring ASCII case. Starting after `from` lets one letter
-    /// typed again step through the names that start with it.
-    pub fn jump(&self, from: usize, prefix: &[u8], ok: impl Fn(usize) -> bool) -> Option<usize> {
-        let n = self.rows.len();
-        (1..=n).map(|k| (from + k) % n).find(|&i| {
-            ok(i) && self.entry(&self.rows[i])
-                .is_some_and(|e| e.name.len() >= prefix.len() && e.name[..prefix.len()].eq_ignore_ascii_case(prefix))
-        })
-    }
 }

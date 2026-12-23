@@ -1,12 +1,16 @@
-use super::catalog::{self, Entry, Mode, ParseError};
+use super::catalog::{Entry, Mode, ParseError};
 use serde_json::{json, Value};
+use std::ops::Range;
 
-pub fn value(entries: &[Entry], errors: &[ParseError], query: &str, selected: usize, limit: usize, focused: bool, font_path: &str, font_size: f32) -> Value {
-    let rows: Vec<_> = catalog::filter(entries, query).into_iter().take(limit).map(|entry| json!({
+/// The launcher's state: the query, how many programs it found, and the ones in view.
+#[allow(clippy::too_many_arguments)]
+pub fn value(found: &[&Entry], errors: &[ParseError], query: &str, selected: Option<usize>, visible: Range<usize>, focused: bool, font_path: &str, font_size: f32) -> Value {
+    let first = visible.start;
+    let rows: Vec<_> = found[visible].iter().map(|entry| json!({
         "name": entry.name, "description": entry.description,
         "mode": match entry.mode { Mode::Gui => "gui", Mode::Terminal => "terminal" },
     })).collect();
-    let empty = if rows.is_empty() { Some("No matches") } else { None };
+    let empty = if found.is_empty() { Some("No matches") } else { None };
     let errors: Vec<_> = errors.iter().map(|error| json!({"line": error.line, "reason": error.reason})).collect();
-    json!({"query": query, "focused": if focused { Some("query") } else { None }, "selected": selected, "rows": rows, "errors": errors, "empty": empty, "font": {"path": font_path, "size": font_size}})
+    json!({"query": query, "focused": if focused { Some("query") } else { None }, "selected": selected, "count": found.len(), "first": first, "rows": rows, "errors": errors, "empty": empty, "font": {"path": font_path, "size": font_size}})
 }

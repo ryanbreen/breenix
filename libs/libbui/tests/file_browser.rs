@@ -268,6 +268,22 @@ fn inside_the_trash_the_path_bar_starts_at_the_trash_place() {
     assert_eq!(names, ["Computer", "home", "gus"]);
 }
 
+#[test]
+fn a_first_click_released_off_its_row_does_not_open_the_file_with_the_next() {
+    use libbui::widget::Widget;
+    let (mut b, _) = browser(Choose::One);
+    let nodes = b.tree_nodes("browser", None, Rect::new(0, 0, 900, 560), Theme::active());
+    let [x, y, w, h] = nodes.iter().find(|n| n.name == "notes.txt").expect("a row").bounds.map(|v| v as i32);
+    let mut at = |dy: i32, now: u32, before: u32, ms: u64| {
+        b.pointer(&InputState::from_raw(x + w / 2, y + h / 2 + dy, now, before, ms), Held::default())
+    };
+    at(0, 1, 0, 1000);
+    at(-2 * h, 0, 1, 1050);
+    assert_eq!(at(0, 1, 0, 1150), Event::None, "the only whole click opened the file");
+    at(0, 0, 1, 1200);
+    assert_eq!(at(0, 1, 0, 1300), Event::Open(vec![b"/home/gus/notes.txt".to_vec()]));
+}
+
 /// The semantic tree as "role name" lines.
 fn b_nodes(b: &FileBrowser) -> Vec<String> {
     use libbui::widget::Widget;
