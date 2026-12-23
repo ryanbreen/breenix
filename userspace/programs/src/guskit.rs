@@ -405,15 +405,12 @@ impl App {
         });
         let places = breengel::folders::places(&home);
         let (window, theme) = (self.logical_window(), Theme::active());
-        let mut picker = if save_as {
+        self.picker = Some(if save_as {
             let name = self.file.as_deref().and_then(Path::file_name).map_or_else(|| b"Untitled.png".to_vec(), |n| n.as_bytes().to_vec());
             FilePicker::save(window, "Save As", places, &home, &start, save_kinds(), &name, theme)
         } else {
             FilePicker::open(window, places, &home, &start, image_kinds(), theme)
-        };
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-        picker.set_clock(now, 0);
-        self.picker = Some(picker);
+        });
         self.poll_picker();
     }
     /// Hand the picker's reads and new folders to the reader and act on what came back; whether

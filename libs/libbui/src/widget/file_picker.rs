@@ -48,7 +48,7 @@ use crate::theme::Theme;
 use crate::tree::{Flag, Node, Role};
 use crate::widget::button::{draw_button, ButtonState, Kind as ButtonKind};
 use crate::widget::dialog::{replace, Dialog, DialogEvent};
-use crate::widget::file_browser::{path, Choose, Entry, Event, FileBrowser, FolderSource, Held, Place};
+use crate::widget::file_browser::{path, Choose, Clock, Entry, Event, FileBrowser, FolderSource, Held, Place};
 use crate::widget::text_field::{TextEvent, TextField};
 use crate::widget;
 
@@ -279,9 +279,10 @@ impl FilePicker {
         self.browser.set_time(time_ms);
     }
 
-    /// The time now and the local offset east of UTC, both in seconds, for the Modified column.
-    pub fn set_clock(&mut self, now: i64, offset: i64) {
-        self.browser.set_clock(now, offset);
+    /// The time and the zone for the Modified column. `exchange` takes them from a source that
+    /// has them.
+    pub fn set_clock(&mut self, clock: Clock) {
+        self.browser.set_clock(clock);
     }
 
     /// Whether a folder is being read or made: the app should wake soon.
@@ -297,8 +298,11 @@ impl FilePicker {
 
     // ---- The system ----
 
-    /// Hand the source the folders to read or make, and take in what it has done.
+    /// Hand the source the folders to read or make, and take in what it has done, and its clock.
     pub fn exchange(&mut self, source: &mut dyn PickerSource) -> PickerEvent {
+        if let Some(clock) = source.clock() {
+            self.set_clock(clock);
+        }
         for p in self.browser.take_requests() {
             source.request(&p);
         }
