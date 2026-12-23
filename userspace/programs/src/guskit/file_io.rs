@@ -40,8 +40,8 @@ impl Request {
             Self::SaveTo { path, image, width, height, replace } => {
                 let bytes = files::encode(&path.to_string_lossy(), &image, width, height)?;
                 // A new file is created by this save alone and written through that handle, so a
-                // file another writer puts at the name, before or during the save, is never
-                // written over; the save then asks, as for a file the listing showed.
+                // file another writer puts at the name, before or during the save, is left
+                // as it is; the save then asks, as for a file the listing showed.
                 if !replace {
                     let file = match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
                         Ok(file) => file,
