@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class TerminalRender(unittest.TestCase):
     def test_log_viewer_frame_work_and_incremental_pixels(self):
-        terminal = (ROOT / 'userspace/programs/src/bterm.rs').read_text()
+        terminal = (ROOT / 'userspace/programs/src/bterm/grid.rs').read_text()
         font = (ROOT / 'libs/libgfx/src/ttf_font.rs').read_text()
         fixture = (ROOT / 'tests/fixtures/bterm_render_host.rs').read_text()
         font_items = ['pub struct TextRun', 'pub fn draw_runs(', 'fn rasterize_text_runs(', 'fn draw_runs_mode(']
@@ -22,9 +22,9 @@ class TerminalRender(unittest.TestCase):
             if marker in font:
                 font_items.append(marker)
         code = '\n'.join(item(font, marker) for marker in font_items)
-        model = terminal[terminal.index('struct TermEmu {'):terminal.index('// ─── Tab ─')]
-        if 'mod paint;' in terminal:
-            model = 'mod paint {\n' + (ROOT / 'userspace/programs/src/bterm/paint.rs').read_text() + '\n}\n' + model
+        model = terminal[terminal.index('pub struct TermEmu {'):]
+        paint = (ROOT / 'userspace/programs/src/bterm/paint.rs').read_text()
+        model = 'use paint::Paint;\nuse selection::Selection;\nmod paint {\n' + paint + '\n}\n' + model
         fixture = fixture.replace('SELECTION_PATH', str(ROOT / 'userspace/programs/src/bterm/selection.rs'))
         fixture = fixture.replace('RECT_PATH', str(ROOT / 'libs/libbui/src/rect.rs'))
         fixture = fixture.replace('// FONT_CODE', code).replace('// TERMINAL_CODE', model)

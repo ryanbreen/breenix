@@ -42,7 +42,7 @@ use libbui::widget::file_picker::FilePicker;
 use libbui::widget::menu_bar::{Menu, MenuBar, MenuEvent, MenuItem};
 use libbui::widget::scroll_bar::ScrollBar;
 use libbui::widget::slider::Slider;
-use libbui::widget::tab_bar::TabBar;
+use libbui::widget::tab_bar::{TabBar, TabEvent};
 use libgfx_ref::color::Color;
 use libgfx_ref::framebuf::FrameBuf;
 use libgfx_ref::font as font5x7;

@@ -11,6 +11,8 @@ struct Notes {
     typed: String,
     log: Vec<String>,
     saved: bool,
+    /// Command and Control W and Q are its own keys.
+    own_keys: bool,
     stops: Vec<Rect>,
 }
 
@@ -43,6 +45,9 @@ impl App for Notes {
     }
     fn close(&mut self) -> bool {
         self.saved
+    }
+    fn close_keys(&self) -> bool {
+        !self.own_keys
     }
 }
 
@@ -124,6 +129,14 @@ fn close_can_be_refused() {
         runner.deliver(request);
         assert!(runner.quit(), "{request:?}");
     }
+    // A terminal's program gets them.
+    let mut app = Notes { saved: true, own_keys: true, ..Notes::default() };
+    let mut runner = started(&mut app);
+    for request in &requests[1..] {
+        runner.deliver(request);
+        assert!(!runner.quit(), "{request:?}");
+    }
+    assert_eq!(app.typed, "wq");
 }
 
 #[test]

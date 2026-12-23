@@ -4,9 +4,9 @@
 use libbui::shortcut::types_text;
 use libbui::text::{self, Align, Runs};
 use libbui::tree::{Flag, Node, Role, Tree};
-use libbui::widget::tab_bar::TabBar;
+use libbui::widget::tab_bar::{TabBar, TabEvent};
 use libbui::widget::{group, Widget};
-use libbui::{drawing, InputState, Key, KeyInput, Rect, Theme, WidgetEvent};
+use libbui::{drawing, InputState, Key, KeyInput, Rect, Theme};
 use libgfx::surface::Surface;
 use libgfx::ttf_font::CachedFont;
 
@@ -63,12 +63,8 @@ pub struct Screen {
 
 impl Screen {
     pub fn new(paths: Vec<String>) -> Self {
-        // The tab bar keeps its labels for the life of the process.
-        let labels = paths.iter().map(|path| {
-            let name = path.rsplit('/').next().unwrap_or(path);
-            &*Box::leak(name.as_bytes().to_vec().into_boxed_slice())
-        }).collect();
-        let bar = TabBar::new(Rect::new(0, 0, 0, 0), labels, Theme::active()).with_pills();
+        let labels = paths.iter().map(|path| path.rsplit('/').next().unwrap_or(path).as_bytes()).collect();
+        let bar = TabBar::new(Rect::new(0, 0, 0, 0), labels, Theme::active());
         let mut screen = Self {
             tabs: paths.into_iter().map(Tab::new).collect(),
             mono: Mono { size: 14.0, ..Mono::default() },
@@ -108,6 +104,9 @@ impl Screen {
     }
 
     pub fn key(&mut self, key: &KeyInput<'_>) -> bool {
+        if self.bar.key(key) != TabEvent::None {
+            return true;
+        }
         let selected = self.bar.selected();
         let typed = if types_text(key) { key.text } else { "" };
         let command = if self.tabs[selected].view.editing {
@@ -151,13 +150,18 @@ impl Screen {
         self.tabs[self.bar.selected()].view.editing
     }
 
-    pub fn wheel(&mut self, steps: i32) -> bool {
+    /// The wheel at `at` turned by `steps`: over the tabs it scrolls them.
+    pub fn wheel(&mut self, at: (i32, i32), steps: i32) -> bool {
+        if self.bar.rect().contains(at.0, at.1) {
+            self.bar.scroll_by(-steps);
+            return self.bar.last_update_redraw();
+        }
         self.tabs[self.bar.selected()].apply(Command::Wheel(steps), self.layout.visible);
         true
     }
 
     pub fn pointer(&mut self, input: &InputState) -> bool {
-        self.bar.update(input) != WidgetEvent::None || self.bar.last_update_redraw()
+        self.bar.update(input) != TabEvent::None || self.bar.last_update_redraw()
     }
 
     pub fn draw(&mut self, fb: &mut Surface, theme: &Theme) {
