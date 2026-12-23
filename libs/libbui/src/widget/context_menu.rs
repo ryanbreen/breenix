@@ -55,7 +55,7 @@
 use alloc::vec::Vec;
 use libgfx::surface::Surface as FrameBuf;
 
-use super::menu_panel::{MenuEvent, MenuItem, MenuPanel, NO_ACTION};
+use super::menu_panel::{max_width, MenuEvent, MenuItem, MenuPanel, NO_ACTION};
 use super::placement::{along, room};
 use crate::input::{InputState, Key, KeyInput};
 use crate::rect::Rect;
@@ -88,6 +88,18 @@ impl ContextMenu {
         panel.set_rect(place(&panel, at, within, theme), theme);
         crate::layout::layout_changed();
         Self { panel, theme: *theme, at, open: true, opening: true, moved: false, pressed_inside: false, strip_pressed: false, redraw: true }
+    }
+
+    /// Open `items` under `control`, `gap` below it, or above it where only that has the room:
+    /// as wide as the control, so their sides line up. Items that need more run on to the left.
+    pub fn open_under(items: Vec<MenuItem>, control: Rect, gap: i32, within: Rect, theme: &Theme) -> Self {
+        let mut menu = Self::open(items, (control.x, control.bottom() + gap), within, theme);
+        let room = room(within, theme);
+        let (w, h) = (control.w.max(menu.panel.content_width(theme)).min(max_width(theme).max(control.w)).min(room.w), menu.panel.rect().h);
+        let x = along(control.right() - w, control.right() - w, w, room.x, room.right());
+        let y = along(control.bottom() + gap, control.y - gap, h, room.y, room.bottom());
+        menu.panel.set_rect(Rect::new(x, y, w, h), theme);
+        menu
     }
 
     /// The panel's rectangle (without its shadow).

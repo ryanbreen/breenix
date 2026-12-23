@@ -1,14 +1,18 @@
 //! Drag and drop: libbui::drag.
 use libbui::drag::{self, Drag, DragEvent, DragLabel};
 use libbui::tree::{Node, Role};
+use libbui::widget::file_browser::Kind;
 use libbui::{InputState, Key, KeyInput, Rect, Theme};
 use libgfx::surface::Surface;
 
 use crate::page::{self, Layout, Reply};
 
 const FILES: [&str; 3] = ["Sample notes.txt", "Sample photo.png", "Sample list.csv"];
+const KINDS: [Kind; 3] = [Kind::Text, Kind::Image, Kind::Text];
 /// The drop targets; a drop on the second copies, as a drop on another disk does.
 const FOLDERS: [&str; 2] = ["Sample folder A", "Backup disk"];
+/// The row an emptied list shows, to start over.
+const RESTORE: &str = "Put the files back";
 const FILE_W: i32 = 180;
 const FILE_H: i32 = 32;
 const FOLDER_W: i32 = 150;
@@ -23,7 +27,12 @@ pub struct Page {
     /// The part of `area` the window shows: a drop lands only here, so a release past the
     /// window's edge cancels even over a folder scrolled out of view.
     shown: Rect,
+    /// Where the list's rows are; the files still in the list fill them from the top.
     files: [Rect; 3],
+    /// Which files were moved into the first folder.
+    moved: [bool; 3],
+    /// A press on the row that puts the moved files back.
+    restoring: bool,
     folders: [Rect; 2],
     held: [usize; 2],
     drag: Drag<usize>,
@@ -39,6 +48,8 @@ impl Page {
             area: none,
             shown: none,
             files: [none; 3],
+            moved: [false; 3],
+            restoring: false,
             folders: [none; 2],
             held: [0; 2],
             drag: Drag::default(),
@@ -53,10 +64,14 @@ impl Page {
         }
         self.folders.iter().position(|f| f.contains(x, y))
     }
+    /// The files still in the list, each with its row.
+    fn listed(&self) -> impl Iterator<Item = (usize, Rect)> + '_ {
+        (0..FILES.len()).filter(|&i| !self.moved[i]).zip(self.files)
+    }
     fn label(&self) -> Option<((i32, i32), DragLabel<'static>)> {
         let at = self.drag.at()?;
         let file = *self.drag.payload()?;
-        Some((at, DragLabel { name: FILES[file], count: 1, copying: self.under() == Some(1) }))
+        Some((at, DragLabel { icon: Some(KINDS[file]), name: FILES[file], count: 1, copying: self.under() == Some(1) }))
     }
 }
 
@@ -91,7 +106,7 @@ impl page::Page for Page {
         "Drag and drop"
     }
     fn about(&self) -> &'static str {
-        "Move items inside a window: a label follows the pointer, and an outline marks the target."
+        "Move items to a new place: a label follows the pointer, and an outline marks the target."
     }
     fn lay(&mut self, l: &mut Layout) {
         l.states();
@@ -100,16 +115,21 @@ impl page::Page for Page {
         let one = l.cell("One item", 160, 26);
         let many = l.cell("Three items, copying", 160, 26);
         self.labels = vec![
-            ("One item", one, at(one), DragLabel { name: "Sample notes.txt", count: 1, copying: false }),
-            ("Three items, copying", many, at(many), DragLabel { name: "Sample notes.txt", count: 3, copying: true }),
+            ("One item", one, at(one), DragLabel { icon: Some(Kind::Text), name: "Sample notes.txt", count: 1, copying: false }),
+            ("Three items, copying", many, at(many), DragLabel { icon: Some(Kind::Folder), name: "Sample notes.txt", count: 3, copying: true }),
         ];
+        // Text only, for what has no icon.
+        let bare = l.cell("No icon", 160, 26);
+        self.labels.push(("No icon", bare, at(bare), DragLabel { icon: None, name: "Sample text", count: 1, copying: false }));
         // The longest label, where the column has room for it; in a narrower one it would turn
         // to the pointer's left, as it does by a window's right edge.
         let longest = drag::LABEL_MAX + 2 * l.theme.space.m + 2;
         if l.inner_width() >= longest {
-            let long = l.cell("A long name, shortened", longest, 26);
+            // Two of the columns above, where they fit, so the target lines up with the third.
+            let span = longest.max(340).min(l.inner_width());
+            let long = l.cell("A long name, shortened", span, 26);
             let name = "Sample quarterly report with a very long name, final version.txt";
-            self.labels.push(("A long name, shortened", long, at(long), DragLabel { name, count: 1, copying: false }));
+            self.labels.push(("A long name, shortened", long, at(long), DragLabel { icon: Some(Kind::Text), name, count: 1, copying: false }));
         }
         self.target = l.cell("Drop target", FOLDER_W, FOLDER_H);
         let w = l.inner_width();
@@ -136,8 +156,11 @@ impl page::Page for Page {
         tile(fb, self.target, "Sample folder A", Some("Empty"), false, theme);
         drag::draw_drop_target(fb, self.target, theme);
         let lifted = self.drag.payload().copied();
-        for (i, f) in self.files.iter().enumerate() {
-            tile(fb, *f, FILES[i], None, lifted == Some(i), theme);
+        for (i, f) in self.listed() {
+            tile(fb, f, FILES[i], None, lifted == Some(i), theme);
+        }
+        if self.moved == [true; 3] {
+            tile(fb, self.files[0], RESTORE, None, self.restoring, theme);
         }
         let under = self.under();
         for (i, f) in self.folders.iter().enumerate() {
@@ -162,9 +185,24 @@ impl page::Page for Page {
     fn pointer(&mut self, input: &InputState) -> Reply {
         let mut pressed = None;
         if input.mouse_pressed {
-            if let Some(i) = self.files.iter().position(|f| f.contains(input.mouse_x, input.mouse_y)) {
+            let on = self.listed().find(|(_, f)| f.contains(input.mouse_x, input.mouse_y));
+            if let Some((i, _)) = on {
                 self.drag.arm((input.mouse_x, input.mouse_y), i);
                 pressed = Some(0);
+            }
+        }
+        if self.moved == [true; 3] {
+            let over = self.files[0].contains(input.mouse_x, input.mouse_y);
+            if input.mouse_pressed && over {
+                self.restoring = true;
+                return Reply { redraw: true, pressed: Some(0) };
+            }
+            if !input.mouse_down && core::mem::take(&mut self.restoring) {
+                if over {
+                    (self.moved, self.held[0]) = ([false; 3], 0);
+                    self.report = "Put the files back in the list".into();
+                }
+                return Reply { redraw: true, pressed: None };
             }
         }
         let armed = self.drag.is_armed();
@@ -174,6 +212,7 @@ impl page::Page for Page {
                 self.report = match self.folders.iter().position(|f| f.contains(at.0, at.1)) {
                     Some(0) => {
                         self.held[0] += 1;
+                        self.moved[payload] = true;
                         format!("Moved {} to {}", FILES[payload], FOLDERS[0])
                     }
                     Some(_) => {
@@ -209,8 +248,11 @@ impl page::Page for Page {
         out.push(page::node(page::key(parent, "Drop target"), parent, Role::Listitem, "Sample folder A", self.target, clip));
         let view = page::key(parent, "Try it");
         out.push(page::node(view.clone(), parent, Role::Canvas, "Files and folders", self.area, clip));
-        for (i, f) in self.files.iter().enumerate() {
-            out.push(page::node(format!("{view}/file-{}", i + 1), &view, Role::Listitem, FILES[i], *f, clip));
+        for (i, f) in self.listed() {
+            out.push(page::node(format!("{view}/file-{}", i + 1), &view, Role::Listitem, FILES[i], f, clip));
+        }
+        if self.moved == [true; 3] {
+            out.push(page::node(format!("{view}/restore"), &view, Role::Button, RESTORE, self.files[0], clip));
         }
         let under = self.under();
         for (i, f) in self.folders.iter().enumerate() {

@@ -2731,14 +2731,19 @@ class StagingTest(unittest.TestCase):
                    BUILD_REPO='/repo', BUILD_RUST_FORK='/rust', BUILD_CACHE='/cache')
         import io
         sender = Mock(stdout=io.BytesIO(), wait=Mock(return_value=0))
+        def yielded(boot_id):
+            # The driver queues only once its inputs are ready, and preemption waits for that queue entry.
+            self.assertEqual(service.call_args.args[3:], ('inputs-ready', boot_id))
+        preempt = Mock(side_effect=yielded)
         with patch.object(run, 'host_env', return_value=env), \
              patch.object(run, 'in_build', return_value=SimpleNamespace(returncode=0)) as builder, \
              patch.object(run, 'in_metal', return_value=SimpleNamespace(returncode=0, stdout='')) as service, \
-             patch.object(run.runpy, 'run_path', return_value={'preempt': Mock()}), \
+             patch.object(run.runpy, 'run_path', return_value={'preempt': preempt}), \
              patch.object(run, 'incus') as push, \
              patch.object(run.subprocess, 'Popen', return_value=sender), \
              patch.object(run.subprocess, 'run', return_value=SimpleNamespace(returncode=0)):
             self.assertEqual(run.build('20261017T000009Z-metal', 'a' * 40), 0)
+        preempt.assert_called_once()
         pushed = [call.args[2:4] for call in push.call_args_list if call.args[:2] == ('file', 'push')]
         expected = ['metal-build', 'metal_root.py', 'metal_probe.py', 'transfer_fixture.py',
                     'host-slots.py', 'gate-artifacts.py', 'gate-tree.py', 'effort-target-guard.py',

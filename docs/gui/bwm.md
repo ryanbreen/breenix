@@ -65,6 +65,18 @@ of this shutdown and launch behavior when ARM execution is released.
 
 A failed launch opens one bwm-owned BreenGL window. It identifies a missing executable, a fork failure, or another spawn error. A launch that has not presented a window within five seconds of UI time reports a timeout. Later errors replace its contents; closing the window dismisses it. Suite-mode point 34 can refuse one fork for a target caller.
 
+## Dragging between windows
+
+A drag that begins in one window can end in another. A small label with an icon, the item's name or "3 items",
+and a plus when the drop will copy follows the pointer. The window under the pointer outlines the place that
+will take the items. A window that hears a drag need not be in front, and a drop brings it there. Escape
+cancels the drag, as does a release over a place that does not take it. Files drags to and from its own windows this way;
+Option copies. The protocol is in [breengel.md, section 19.5](breengel.md#195-drags-between-windows-and-the-pointers-shape).
+
+The pointer is an I-beam over text that a press puts the caret in, a hand over a link, and arrows over a divider
+between columns, as the window under it asks. While a label shows, bwm does not check
+frames against the screen; it does so when the drag is over.
+
 ### Clipboard framing
 
 BCLIP001 SET accepts payloads through 16 MiB inclusive. Larger payloads are

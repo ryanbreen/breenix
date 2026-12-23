@@ -160,17 +160,18 @@ impl Tooltip {
 
     pub fn draw(&self, fb: &mut FrameBuf, theme: &Theme) {
         let (Some(r), Some(t)) = (self.rect(theme), &self.target) else { return };
-        let (line, rim, radius) = (theme.border_width, theme.space.xs, theme.radius);
-        let grown = |by: i32| if radius > 0 { radius + by } else { 0 };
-        fill_round(fb, Rect::new(r.x - rim, r.y - rim + line, r.w + 2 * rim, r.h + 2 * rim), grown(rim), theme.group.shadow);
-        fill_round(fb, r, radius, theme.border);
-        fill_round(fb, r.inset(line), grown(-line).max(0), theme.group.back);
+        if theme.radius > 0 {
+            super::group::draw_floating_with(fb, &r, theme.radius, theme);
+        } else {
+            let (line, rim) = (theme.border_width, theme.space.xs);
+            fill_round(fb, Rect::new(r.x - rim, r.y - rim + line, r.w + 2 * rim, r.h + 2 * rim), 0, theme.group.shadow);
+            fill_round(fb, r, 0, theme.border);
+            fill_round(fb, r.inset(line), 0, theme.group.back);
+        }
         let (pad_x, pad_y) = pad(theme);
         let (y, mut right) = (r.y + pad_y, r.right() - pad_x);
         if t.shortcut.is_some() {
-            // The key's column is as wide as the widest letter; end the letter itself at the pad.
-            let slack = shortcut_label::width(&t.shortcut, theme) - shortcut_width(&t.shortcut, theme);
-            shortcut_label::draw(fb, &t.shortcut, right + slack, y, theme.text_secondary, theme);
+            shortcut_label::draw(fb, &t.shortcut, right, y, theme.text_secondary, theme);
             right -= shortcut_width(&t.shortcut, theme) + theme.space.l;
         }
         let name = text::fit(&t.text, right - r.x - pad_x, theme.text.body, theme);

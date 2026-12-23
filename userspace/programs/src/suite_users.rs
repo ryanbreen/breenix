@@ -33,6 +33,7 @@ mod suite_report_needs;
 mod suite_devtime_needs;
 mod suite_loop_needs;
 mod suite_swap_needs;
+mod suite_cap_needs;
 mod suite_proc_devices;
 
 static SUITE: Suite = suite(
@@ -153,6 +154,10 @@ static SUITE: Suite = suite(
             case("swap-fork", "After a fork with pages in swap, parent and child each see the data from before it and their own changes, through more trips to swap", suite_swap_needs::across_fork),
             case("swap-off", "swapoff while two processes read and write swapped pages brings each page back unchanged and ends the area", suite_swap_needs::off_brings_pages_back),
             case("swap-pressure", "When locked memory fills the machine, pages go to swap without being asked, their data is intact, and swapoff brings the rest back once memory is free", suite_swap_needs::under_pressure),
+            case("no-new-privs", "no_new_privs takes only its documented arguments (EINVAL), cannot be cleared, stays one thread's own when a sibling changes the user IDs, and passes to fork, spawn, new threads, and exec", suite_cap_needs::no_new_privs),
+            case("nnp-set-id", "Under no_new_privs a set-user-ID and set-group-ID program runs with its caller's own IDs, by root or another user, from any thread", suite_cap_needs::nnp_set_id),
+            case("capget", "capget and /proc/<pid>/status report a full set at effective user ID 0 and an empty one for a user, in the version 1 and 3 layouts", suite_cap_needs::capget_sets),
+            case("cap-refusals", "Partial capability sets and securebits are refused for root (EINVAL), bounding-set drops and additions are refused (EPERM), and a refusal changes nothing", suite_cap_needs::cap_refusals),
             case("proc-fd-other", "Refuse descriptor and private process access across users", proc_fd_other),
             case("proc-environ-other", "Refuse another user’s initial environment", proc_environ_other),
             case("proc-exe-other-eacces", "A user cannot read another user's /proc/<pid>/exe (EACCES) and may read their own", proc_exe_other),

@@ -36,6 +36,7 @@ const _: () = assert!(libbui::secret_field::MAX_SECRET == wire::MAX_SECRET);
 use app::{Loaded, Pane, Users};
 use breengel::app::{run, App, AppError, Ui, UiEvent};
 use breengel::tree::Tree;
+use breengel::job::LOOK;
 use breengel::Handled;
 use helper_client::Pending;
 use libbui::Theme;
@@ -43,13 +44,13 @@ use libgfx::surface::Surface;
 use std::time::{Duration, Instant};
 use view::Prefs;
 
-/// How often a running change is looked at.
-const LOOK: Duration = Duration::from_millis(100);
 /// How often the Date & Time pane reads again, so its clock keeps time, and the Network pane
 /// while the DHCP client works.
 const FOLLOW: Duration = Duration::from_secs(1);
-/// The timer a held press on a scroll bar's track scrolls on by.
+/// The timer a held press on a scroll bar's track scrolls on by, and the one that ends what
+/// the foot says.
 const SCROLL: u64 = 1;
+const STATUS: u64 = 2;
 
 fn display_mode() -> Result<(u32, u32, u32), String> {
     libbreenix::gpu::current_mode().map(|m| (m.width, m.height, m.scale)).map_err(|e| format!("display mode: {e}"))
@@ -114,10 +115,14 @@ impl Preferences {
 
     /// Look at the running change, and read again what changes by itself; whether either
     /// changed the window.
-    fn poll(&mut self) -> bool {
+    fn poll(&mut self, now_ms: u64) -> bool {
         if let Some(result) = self.pending.as_mut().and_then(Pending::poll) {
             self.pending = None;
+            let done = result.is_ok();
             self.prefs.app.finished(result);
+            if done {
+                self.prefs.say(now_ms);
+            }
             return true;
         }
         if !self.follows() || self.read.elapsed() < FOLLOW {
@@ -146,8 +151,9 @@ impl App for Preferences {
             UiEvent::Wheel { dx, dy } => prefs.wheel(*dx, *dy),
             UiEvent::Key(key) => prefs.key(key),
             UiEvent::Timer { id: SCROLL, .. } => prefs.tick(ui.now_ms()),
+            UiEvent::Timer { id: STATUS, .. } => prefs.status_tick(ui.now_ms()),
             UiEvent::Poll => {
-                stale = self.poll();
+                stale = self.poll(ui.now_ms());
                 stale
             }
             _ => false,
@@ -166,6 +172,9 @@ impl App for Preferences {
         }
         if let Some(delay_ms) = self.prefs.wake() {
             ui.timer(SCROLL, delay_ms, 0);
+        }
+        if let Some(delay_ms) = self.prefs.status_wake() {
+            ui.timer(STATUS, delay_ms, 0);
         }
         ui.poll_every(if self.pending.is_some() { Some(LOOK) } else { self.follows().then_some(FOLLOW) });
         if changed { Handled::Redraw } else { Handled::NoChange }
@@ -204,6 +213,7 @@ fn show(pane: Pane) -> Result<(), AppError> {
     let mut app = app::App::new(uid, pane, about, users);
     app.replace_network(loaded(network::read()));
     app.replace_datetime(load_datetime());
+    app.zones = datetime::zones;
     let mut preferences = Preferences { prefs: Prefs::new(app), pending: None, read: Instant::now() };
     run("Preferences", view::WINDOW, &mut preferences)
 }

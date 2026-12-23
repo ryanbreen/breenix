@@ -1,7 +1,8 @@
 //! Host tests for the process interfaces of ruling DEV-618 lane (a): the
 //! pidfd rules (K47), the acct(5) record (K55), and oom_score_adj (K44);
 //! and of kernel wave 2 lane 1 (DEV-640(3)(h)): the execution domain (K49)
-//! and sched_attr with the nice quantum (K53).
+//! and sched_attr with the nice quantum (K53); and of wave 2b (DEV-664(2)):
+//! the capability sets and requests (K50).
 #![cfg(test)]
 
 #[path = "../../../kernel/src/syscall/errno.rs"]
@@ -26,6 +27,48 @@ mod persona;
 mod sched_attr;
 #[path = "../../../kernel/src/task/nice_quantum.rs"]
 mod nice_quantum;
+
+#[path = "../../../kernel/src/process/capability.rs"]
+mod capability;
+#[allow(dead_code)] // The tests make only capget and capset calls.
+#[path = "../../../kernel/src/syscall/capability.rs"]
+mod capability_calls;
+mod capability_rows;
+
+/// What `capability_calls` uses of the kernel, over `capability_rows`' table.
+mod process {
+    pub(crate) use crate::capability;
+    pub use crate::capability_rows::{manager, Process, ProcessId, ProcessManager};
+}
+mod task {
+    pub mod scheduler {
+        pub use crate::capability_rows::current_thread_id;
+    }
+}
+pub enum SyscallResult {
+    Ok(u64),
+    Err(u64),
+}
+/// User copies: the tests pass addresses of their own.
+mod userptr {
+    pub fn copy_from_user<T: Copy>(ptr: *const T) -> Result<T, u64> {
+        // SAFETY: a test passes the address of a live value of this type.
+        Ok(unsafe { ptr.read_unaligned() })
+    }
+    pub fn copy_to_user<T: Copy>(ptr: *mut T, value: &T) -> Result<(), u64> {
+        // SAFETY: as for copy_from_user.
+        unsafe { ptr.write_unaligned(*value) };
+        Ok(())
+    }
+    pub fn read_user_bytes(dst: *mut u8, src: u64, len: usize) -> Result<(), u64> {
+        // SAFETY: a test passes a buffer of capget(2)'s two data elements.
+        unsafe { std::ptr::copy(src as *const u8, dst, len) };
+        Ok(())
+    }
+    pub fn write_user_bytes(dst: u64, src: *const u8, len: usize) -> Result<(), u64> {
+        read_user_bytes(dst as *mut u8, src as u64, len)
+    }
+}
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -580,4 +623,121 @@ fn k53_a_reschedule_does_not_end_a_turn() {
     assert_eq!(of(&[Some((1, 19)), Some((1, -3))]), Rivals::OtherNice);
     assert_eq!(of(&[Some((1, 19)), Some((1, 0)), Some((1, 5))]), Rivals::OtherNice);
     assert_eq!(of(&[Some((1, 0)), Some((1, 5))]), Rivals::OtherNice);
+}
+
+/// K50: the sets follow the user IDs as capabilities(7) gives their "Effect of
+/// user ID changes on capabilities": effective is full at effective user ID
+/// 0, and permitted while any of the three IDs is 0. The values are those a
+/// Linux 7.0 kernel gave for the same IDs, with the 41 capabilities 0 to 40.
+#[test]
+fn k50_the_sets_follow_the_user_ids() {
+    use capability::{Sets, ALL};
+    assert_eq!(ALL, 0x1ff_ffff_ffff);
+    let sets = |effective, permitted| Sets { effective, permitted, inheritable: 0 };
+    for (ids, want) in [
+        ([0, 0, 0], sets(ALL, ALL)),
+        ([1000, 0, 0], sets(ALL, ALL)),
+        ([1000, 0, 1000], sets(ALL, ALL)),
+        ([1000, 1000, 0], sets(0, ALL)),
+        ([0, 1000, 1000], sets(0, ALL)),
+        ([1000, 1000, 1000], sets(0, 0)),
+    ] {
+        assert_eq!(Sets::of(ids), want, "{ids:?}");
+    }
+}
+
+/// K50: capset(2) takes the sets the caller has, ignoring bits past the last
+/// capability. Adding to the permitted set, an effective set outside the
+/// permitted one, and an unprivileged inheritable set are EPERM (capset(2));
+/// a smaller set, which the user IDs cannot express, is EINVAL.
+#[test]
+fn k50_capset_takes_only_the_current_sets() {
+    use capability::{check_set, Sets, ALL};
+    use syscall::errno::{EINVAL, EPERM};
+    let sets = |effective, permitted, inheritable| Sets { effective, permitted, inheritable };
+    let root = Sets::of([0, 0, 0]);
+    let user = Sets::of([1000, 1000, 1000]);
+    let toggled = Sets::of([1000, 1000, 0]);
+    for (now, new, want) in [
+        (root, root, Ok(())),
+        (root, sets(u64::MAX, u64::MAX, 1 << 63), Ok(())),
+        (root, sets(0, 0, 0), Err(EINVAL)),
+        (root, sets(ALL & !1, ALL, 0), Err(EINVAL)),
+        (root, sets(ALL & !(1 << 21), ALL & !(1 << 21), 0), Err(EINVAL)),
+        (root, sets(ALL, ALL, 1), Err(EINVAL)),
+        (root, sets(1, 0, 0), Err(EPERM)),
+        (user, user, Ok(())),
+        (user, sets(0, 1, 0), Err(EPERM)),
+        (user, sets(1, 0, 0), Err(EPERM)),
+        (user, sets(0, 0, 1), Err(EPERM)),
+        (user, root, Err(EPERM)),
+        (toggled, toggled, Ok(())),
+        // The IDs alone turn the effective set on.
+        (toggled, sets(ALL, ALL, 0), Err(EINVAL)),
+        (toggled, sets(0, 0, 0), Err(EINVAL)),
+    ] {
+        assert_eq!(check_set(now, new), want, "{now:?} to {new:?}");
+    }
+}
+
+/// K50: capget(2)'s three versions and their data elements.
+#[test]
+fn k50_versions_and_data_words() {
+    use capability::{elements, from_data, Data, Header, Sets, VERSION_3};
+    assert_eq!([0x1998_0330, 0x2007_1026, 0x2008_0522, 0, 5].map(elements), [Some(1), Some(2), Some(2), None, None]);
+    assert_eq!(VERSION_3, 0x2008_0522);
+    assert_eq!((std::mem::size_of::<Header>(), std::mem::size_of::<Data>()), (8, 12));
+    let data = Sets::of([0, 0, 0]).to_data();
+    assert_eq!(data[0], Data { effective: u32::MAX, permitted: u32::MAX, inheritable: 0 });
+    assert_eq!(data[1], Data { effective: 0x1ff, permitted: 0x1ff, inheritable: 0 });
+    assert_eq!(from_data(&data), Sets::of([0, 0, 0]));
+}
+
+/// K50: the prctl(2) requests about capabilities and no_new_privs, with the
+/// arguments and refusals a Linux 7.0 kernel gave, but for the two stubs that
+/// would shrink what root holds: dropping a capability from the bounding set
+/// is EPERM, and setting securebits is EINVAL for root and EPERM for a user.
+#[test]
+fn k50_prctl_requests() {
+    use capability::{request, Request::*};
+    use syscall::errno::{EINVAL, EPERM};
+    const BAD: Option<Result<capability::Request, i32>> = Some(Err(EINVAL));
+    let answer = |v| Some(Ok(Answer(v)));
+    // PR_SET_NO_NEW_PRIVS and PR_GET_NO_NEW_PRIVS.
+    assert_eq!(request(38, [1, 0, 0, 0]), Some(Ok(SetNoNewPrivs)));
+    for args in [[0, 0, 0, 0], [2, 0, 0, 0], [1, 1, 0, 0], [1, 0, 1, 0], [1, 0, 0, 1], [1 << 32 | 1, 0, 0, 0]] {
+        assert_eq!(request(38, args), BAD, "{args:?}");
+    }
+    assert_eq!(request(39, [0; 4]), Some(Ok(GetNoNewPrivs)));
+    for args in [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]] {
+        assert_eq!(request(39, args), BAD, "{args:?}");
+    }
+    // PR_CAPBSET_READ and PR_CAPBSET_DROP.
+    for cap in [0, 40] {
+        assert_eq!(request(23, [cap, 1, 1, 1]), answer(1));
+        // EINVAL would read as "past the last capability" to a caller that counts up.
+        assert_eq!(request(24, [cap, 0, 0, 0]), Some(Err(EPERM)));
+    }
+    for cap in [41, 63, 64, u64::MAX] {
+        assert_eq!(request(23, [cap, 0, 0, 0]), BAD);
+    }
+    // PR_GET_SECUREBITS and PR_SET_SECUREBITS.
+    assert_eq!(request(27, [1; 4]), answer(0));
+    assert_eq!(request(28, [0; 4]), Some(Ok(Privileged(Ok(0)))));
+    assert_eq!(request(28, [1, 0, 0, 0]), Some(Ok(Privileged(Err(EINVAL)))));
+    // PR_CAP_AMBIENT: IS_SET, RAISE, LOWER, CLEAR_ALL.
+    assert_eq!(request(47, [1, 40, 0, 0]), answer(0));
+    assert_eq!(request(47, [2, 0, 0, 0]), Some(Err(EPERM)));
+    assert_eq!(request(47, [3, 0, 0, 0]), answer(0));
+    assert_eq!(request(47, [4, 0, 0, 0]), answer(0));
+    for args in [
+        [1, 41, 0, 0], [1, u64::MAX, 0, 0], [1, 0, 1, 0], [1, 0, 0, 1], [2, 41, 0, 0], [3, 41, 0, 0],
+        [4, 1, 0, 0], [4, 0, 1, 0], [0, 0, 0, 0], [5, 0, 0, 0],
+    ] {
+        assert_eq!(request(47, args), BAD, "{args:?}");
+    }
+    // Not capability requests.
+    for option in [0, 7, 8, 36, 37, 62] {
+        assert_eq!(request(option, [0; 4]), None, "{option}");
+    }
 }

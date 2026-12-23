@@ -85,6 +85,7 @@ each upgrade and strict host-key checking fails.
 
 **Credentials.**
 - Credentials stay per process. Privilege is euid 0, with no capability split (POSIX.1e was withdrawn).
+  capget, capset, and the prctl requests about capabilities report that model ([capabilities](capabilities.md)).
 - setgroups and umask go through the same thread-group commit as setuid (K2). umask lives in the shared
   filesystem context, so it follows CLONE_FS like the working directory.
 - Add setresuid, setresgid, getresuid and getresgid on the existing ABI numbers (K5); unprivileged, each new ID
@@ -94,7 +95,7 @@ each upgrade and strict host-key checking fails.
 - NGROUPS_MAX is 65536.
 
 **exec** keeps today's permission and set-ID rules and adds two: set-ID bits are ignored on a nosuid mount (and
-later under ptrace), and a set-ID exec with fd 0, 1 or 2 closed gets `/dev/null` there. AT_SECURE needs no loader
+later under ptrace) and under [no_new_privs](capabilities.md), and a set-ID exec with fd 0, 1 or 2 closed gets `/dev/null` there. AT_SECURE needs no loader
 scrubbing because binaries are static.
 
 **One check on neutral attributes.** `may(cred, attrs, want)` works on `{mode, uid, gid}` (K12), and the
@@ -228,15 +229,16 @@ exists and `ifup -a --no-loopback` when `/etc/network/interfaces` exists, and pr
 `[init] network settings:` line for each. Without those files the kernel's own boot configuration stands.
 `init network-settings` runs the same step as a child. <!-- claim-lint:ok: userspace/programs/src/init_network.rs and the gui-apps preferences/network-settings case. -->
 
-**Date and time settings.** Preferences' Date & Time pane shows the clock as `date` prints it, the zone
-`/etc/localtime` links to (UTC without the file), whether network time is on, the servers
-`/etc/breenix/sntp-servers` lists, the `ntp` service's state from `/run/breenix/services`, and the time client's
+**Date and time settings.** Preferences' Date & Time pane shows the date, the time, and the zone's short name as
+`date` prints them, the zone `/etc/localtime` links to (UTC without the file), whether network time is on, the
+servers `/etc/breenix/sntp-servers` lists, the `ntp` service's state from `/run/breenix/services`, and the time client's
 last synchronization from `/run/breenix/ntp-state`. It reads them again each second while it shows. An
 administrator's change goes through bprefs-helper:
 - `zone NAME` points `/etc/localtime` at `/usr/share/zoneinfo/NAME` with a link published by rename. The name is
   letters, digits, and `_-+./`, its parts neither empty nor starting with a dot, and the file it names must stay
   inside the zone directory and begin with `TZif`. `UTC` writes `UTC` to `/etc/desktop-zone` and removes
-  `/etc/localtime`. Images ship no compiled zones yet, so `UTC` is the zone a stock system offers. Until it is
+  `/etc/localtime`. The sheet lists `UTC` and the compiled zones in the zone directory, starting at the present one.
+  Images ship no compiled zones yet, so `UTC` is the zone a stock system offers. Until it is
   chosen, the desktop shows the US Eastern time the image's `/etc/desktop-zone` holds (`docs/gui/breengel.md`
   section 9.4).
 - `network-time on SERVERS` replaces the server lines of `/etc/breenix/sntp-servers` with up to four host names or

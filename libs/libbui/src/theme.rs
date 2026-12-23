@@ -44,13 +44,6 @@ palette!(
     LogColors { back, text, line_number, matched }
 );
 palette!(
-    /// The font picker.
-    FontsColors {
-        back, text, selected, active, header, section, section_line, size, status_back,
-        preview_back, preview_border, preview_label, preview_text,
-    }
-);
-palette!(
     /// The paint program's tools.
     PaintColors { back, tool, tool_active, text, confirm_back }
 );
@@ -64,7 +57,8 @@ palette!(
 pub struct Launcher {
     /// The edge's gradient, from the panel's top left corner to its bottom right one.
     pub border: [Color; 5],
-    /// The panel's outer radius, the edge's width, and a small control's radius.
+    /// The panel's outer radius (the window manager's for a window, less its border line), the
+    /// edge's width, and a small control's radius.
     pub radius: i32,
     pub border_width: i32,
     pub inner_radius: i32,
@@ -337,7 +331,6 @@ pub struct Theme {
     pub dialog: DialogLook,
     pub controls: Controls,
     pub log: LogColors,
-    pub fonts: FontsColors,
     pub launcher: Launcher,
     pub paint: PaintColors,
     pub icons: IconsColors,
@@ -484,7 +477,6 @@ static CURRENT: Theme = Theme {
         disabled_knob: Color::rgb(122, 128, 145),
     },
     log: LOG,
-    fonts: FONTS,
     launcher: Launcher {
         border: [
             Color::rgb(0xFF, 0xFF, 0xFF),
@@ -493,7 +485,7 @@ static CURRENT: Theme = Theme {
             Color::rgb(0x40, 0x70, 0xC0),
             Color::rgb(0x30, 0x60, 0xB0),
         ],
-        radius: 12,
+        radius: 9,
         border_width: 3,
         inner_radius: 4,
         row_radius: 6,
@@ -507,21 +499,6 @@ const LOG: LogColors = LogColors {
     text: Color::rgb(204, 204, 204),
     line_number: Color::rgb(100, 100, 120),
     matched: Color::rgb(80, 70, 35),
-};
-const FONTS: FontsColors = FontsColors {
-    back: Color::rgb(30, 30, 40),
-    text: Color::rgb(204, 204, 204),
-    selected: Color::rgb(60, 60, 100),
-    active: Color::rgb(100, 200, 100),
-    header: Color::rgb(140, 140, 180),
-    section: Color::rgb(180, 180, 220),
-    section_line: Color::rgb(80, 80, 120),
-    size: Color::rgb(160, 160, 200),
-    status_back: Color::rgb(50, 50, 60),
-    preview_back: Color::rgb(38, 38, 50),
-    preview_border: Color::rgb(60, 60, 80),
-    preview_label: Color::rgb(120, 120, 160),
-    preview_text: Color::rgb(220, 220, 230),
 };
 const PAINT: PaintColors = PaintColors {
     back: Color::rgb(45, 45, 45),
@@ -675,7 +652,6 @@ static FIXTURE: Theme = Theme {
         disabled_knob: Color::rgb(0, 128, 128),
     },
     log: LOG.tinted(Tint::Vivid),
-    fonts: FONTS.tinted(Tint::Vivid),
     launcher: Launcher {
         border: [
             Color::rgb(255, 255, 0),
@@ -830,7 +806,6 @@ static ALT: Theme = Theme {
         disabled_knob: Color::rgb(248, 244, 236),
     },
     log: LOG.tinted(Tint::Negative),
-    fonts: FONTS.tinted(Tint::Negative),
     launcher: Launcher {
         border: [
             Color::rgb(120, 40, 0),
@@ -839,7 +814,7 @@ static ALT: Theme = Theme {
             Color::rgb(230, 160, 100),
             Color::rgb(250, 210, 170),
         ],
-        radius: 16,
+        radius: 12,
         border_width: 10,
         inner_radius: 6,
         row_radius: 6,

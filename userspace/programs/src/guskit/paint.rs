@@ -52,11 +52,11 @@ fn framed(fb: &mut Surface, r: Rect, radius: i32, line: i32, fill: Color, edge: 
     libgfx::smooth::rounded_rect(fb, r.x + line, r.y + line, r.w - 2 * line, r.h - 2 * line, (radius - line).max(0), fill);
 }
 
-/// A round knob `d` pixels across in `color`, centred at `(x, y)`: a white ring, dark outside,
-/// that shows on any colour.
-fn knob(fb: &mut Surface, x: i32, y: i32, d: i32, unit: i32, color: [u8; 3]) {
+/// A round knob in `color` that fills the square `r`: a white ring, dark outside, that shows on
+/// any colour.
+fn knob(fb: &mut Surface, r: Rect, unit: i32, color: [u8; 3]) {
     for (inset, c) in [(0, [40, 40, 40]), (unit, [255; 3]), (3 * unit, color)] {
-        libgfx::smooth::disc(fb, x - d / 2 + inset, y - d / 2 + inset, d - 2 * inset, rgb(c));
+        libgfx::smooth::disc(fb, r.x + inset, r.y + inset, r.w - 2 * inset, rgb(c));
     }
 }
 
@@ -163,23 +163,18 @@ pub(super) fn render(fb: &mut Surface, app: &mut App, menu: &MenuBar, font: &mut
     }
     fb.pop_clip();
     app.draw_bars(fb, theme);
-    // The status line names the image, then says what last happened to it.
+    // The status row names the image, then says what last happened to it.
     let r = l.status;
     let name = app.file.as_ref().and_then(|p| p.file_name()).map_or_else(|| "Untitled".into(), |n| n.to_string_lossy().into_owned());
-    let x = draw_label(fb, font.as_mut(), body, &name, r.x, clip(r), strong);
-    if !app.status().is_empty() { draw_label(fb, font.as_mut(), body, app.status(), r.x + x + 2 * l.grid.step * s, clip(r), quiet); }
+    let name = app.fit_name(font.as_mut(), body, &name, theme);
+    let name_w = draw_label(fb, font.as_mut(), body, &name, r.x, clip(r), strong);
+    app.draw_status(fb, name_w, theme);
     if app.panel.is_open() {
         app.draw_popover(fb, theme);
         libgfx::blit::blit(fb, &app.palette.as_ref().expect("picker rendered above").1, l.palette.x, l.palette.y);
-        // A knob marks the hue on the bar, and one the shade in the square, unless the colour is
-        // a swatch's.
-        if app.selected_color.is_none() {
-            let d = l.hue.h - 2 * s;
-            // Placed in logical units and then scaled, as the rest of the window is.
-            let at = |v: i32, of: i32, side: i32| (v * (side / s) + of / 2) / of * s;
-            knob(fb, l.hue.x + at(i32::from(app.hue), 360, l.hue.w), l.hue.y + l.hue.h / 2, d, s, node::hsv_to_rgb(app.hue, 255, 255));
-            knob(fb, l.sv.x + at(i32::from(app.sat), 255, l.sv.w), l.sv.y + l.sv.h - at(i32::from(app.val), 255, l.sv.h), d, s, color);
-        }
+        // A knob marks the hue on the bar, and one the shade in the square.
+        knob(fb, l.hue_knob(app.hue), s, node::hsv_to_rgb(app.hue, 255, 255));
+        knob(fb, l.shade_knob(app.sat, app.val), s, color);
         framed(fb, l.preview, small, line, rgb(color), edge);
         for (r, text) in [(l.presets_label, "Swatches"), (l.recent_label, "Recent")] {
             draw_label(fb, font.as_mut(), label, text, r.x, clip(r), quiet);
@@ -187,7 +182,7 @@ pub(super) fn render(fb: &mut Surface, app: &mut App, menu: &MenuBar, font: &mut
         let swatches = l.presets.iter().enumerate().map(|(i, r)| (*r, node::preset(i))).chain(l.recent.iter().copied().zip(app.recent));
         for (i, (r, swatch)) in swatches.enumerate() {
             let edge = if app.panel.over() == Some(i) { strong } else { edge };
-            if app.selected_color == Some(swatch) {
+            if color == swatch {
                 // The chosen one stands inside a ring, clear of it.
                 let by = (l.grid.gap * s / 2).max(line);
                 framed(fb, Rect::new(r.x - by, r.y - by, r.w + 2 * by, r.h + 2 * by), small + by, by, theme.group.back, accent);

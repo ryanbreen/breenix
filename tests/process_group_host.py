@@ -129,12 +129,16 @@ CHANGE
         #[test]
         fn credentials_commit_to_siblings_and_refusal_preserves_identity() {
             *crate::process::manager() = Some(crate::manager());
+            // no_new_privs belongs to the thread that set it (prctl(2)): a sibling's
+            // set-ID call neither clears it nor spreads the caller's.
+            crate::process::manager().as_mut().unwrap().processes.live_row_mut(&crate::ProcessId(11)).unwrap().cred.no_new_privs = true;
             assert_eq!(change_credentials(|c| c.setgid(1000)), SyscallResult::Ok(0));
             assert_eq!(change_credentials(|c| c.setuid(1000)), SyscallResult::Ok(0));
             for pid in [10, 11] {
                 let state = crate::process::manager();
                 let c = &state.as_ref().unwrap().processes.live_row(&crate::ProcessId(pid)).unwrap().cred;
                 assert_eq!((c.uid, c.euid, c.gid, c.egid), (1000, 1000, 1000, 1000));
+                assert_eq!(c.no_new_privs, pid == 11);
                 assert_eq!(state.as_ref().unwrap().processes.live_row(&crate::ProcessId(pid)).unwrap().published_identity.get(), (1000, 1000, 1000));
             }
             assert_eq!(change_credentials(|c| c.setuid(0)), SyscallResult::Err(1));

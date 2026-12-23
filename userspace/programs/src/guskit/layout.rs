@@ -138,7 +138,7 @@ impl Layout {
         let square = bar - step - inner;
         let full = Picker { columns: COLUMNS, swatch_h: header + (square - column).max(0) / 6, square, height: square.max(column) };
         // The short ones have eight to a row, the preview beside the first label, and a square
-        // as tall as that column: with swatches as tall as a control row, or as a header.
+        // as tall as that column: with swatches as tall as a control row, a header, or less.
         let short = |swatch_h: i32| {
             let height = header + rows(2, swatch_h) + step + header + swatch_h;
             Picker { columns: 2 * COLUMNS, swatch_h, square: height, height }
@@ -157,7 +157,8 @@ impl Layout {
             let (panel, covered) = (place(p), place(p).intersection(anchor));
             panel.bottom() <= client_h && (covered.w == 0 || covered.h == 0)
         };
-        let picker = [full, short(row)].into_iter().find(clear).unwrap_or(short(header));
+        // The last has swatches a gap shorter, for a client with only that much less room.
+        let picker = [full, short(row), short(header)].into_iter().find(clear).unwrap_or(short(header - gap));
         let popover = place(&picker);
         let (x0, hue_y) = (popover.x + step, popover.y + step);
         let sv_y = hue_y + header + step;
@@ -244,6 +245,24 @@ impl Layout {
     pub fn sv_at(&self, x: i32, y: i32) -> (u8, u8) {
         let end = self.sv.w - 1;
         super::node::sv_at((x - self.sv.x).clamp(0, end) as usize, (y - self.sv.y).clamp(0, end) as usize, self.sv.w as usize)
+    }
+    /// The square a knob takes on `r` with its middle `(x, y)` logical units from its corner, or as
+    /// near there as it stays inside.
+    fn knob(&self, r: Rect, x: i32, y: i32) -> Rect {
+        let d = self.hue.h - 2 * self.scale;
+        let at = |from: i32, side: i32, v: i32| from + (v * self.scale - d / 2).clamp(0, (side - d).max(0));
+        Rect::new(at(r.x, r.w, x), at(r.y, r.h, y), d, d)
+    }
+    /// The knob that marks a hue on the bar.
+    pub fn hue_knob(&self, hue: u16) -> Rect {
+        let bar = self.logical(self.hue);
+        self.knob(self.hue, (i32::from(hue) * bar.w + 180) / 360, bar.h / 2)
+    }
+    /// The knob that marks a shade in the square.
+    pub fn shade_knob(&self, sat: u8, val: u8) -> Rect {
+        let side = self.logical(self.sv).w;
+        let at = |v: u8| (i32::from(v) * side + 127) / 255;
+        self.knob(self.sv, at(sat), side - at(val))
     }
     /// The rows the palette's controls take, from the menu bar down, in device pixels: what a
     /// change of tool, size or colour repaints.

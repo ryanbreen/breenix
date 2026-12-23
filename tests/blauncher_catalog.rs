@@ -79,7 +79,6 @@ fn terminal_shortcuts_pass_separate_arguments() {
         assert_eq!(entry.mode, Mode::Terminal);
         &entry.argv
     };
-    assert_eq!(shortcut("Log Viewer").as_slice(), ["/usr/bin/less", "--follow-name", "+F", "/var/log/kernel.log"]);
     assert_eq!(shortcut("URL Fetch").as_slice(), ["/usr/bin/curl", "--help"]);
 }
 

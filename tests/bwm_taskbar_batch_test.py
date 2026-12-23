@@ -13,10 +13,7 @@ class TaskbarBatch(unittest.TestCase):
         import os
         source=Path(os.environ.get('BWM_CHROME_SOURCE',ROOT/'userspace/programs/src/bwm/chrome.rs'))
         chrome = source.read_text()
-        draw = '\n'.join(item(chrome, name) for name in ['\nfn clock_columns(', 'pub(super) fn draw_taskbar(', '\nfn draw_runs(', '\nfn text_top(', '\nfn menu_geometry(']).replace('pub(super)', '')
-        # The session menu's state, which the taskbar reads: closed here, as outside a session.
-        draw += '\nuse std::sync::atomic::{AtomicU8, Ordering};\n' + '\n'.join(line for line in chrome.splitlines()
-            if line.startswith(('const MENU_NONE:', 'const MENU_OPEN:', 'static MENU:', 'const LOG_OUT:')))
+        draw = '\n'.join(item(chrome, name) for name in ['\nfn clock_columns(', 'pub(super) fn draw_taskbar(', '\nfn draw_runs(', '\nfn text_top(']).replace('pub(super)', '')
         fixture = LOOK + r"""
 use std::collections::BTreeMap;
 type Color=u32;

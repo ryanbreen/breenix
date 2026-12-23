@@ -81,6 +81,25 @@
       "tree": [
         "pwned"
       ]
-    }
+    },
+    {"id": "context-default", "argv": ["-c", "-Lold", "-Lnew", "old.gz", "new.gz"], "source": "gnu", "fixture": "code"},
+    {"id": "function", "argv": ["-p", "-U1", "-Lold", "-Lnew", "old.gz", "new.gz"], "source": "gnu", "fixture": "code"},
+    {"id": "function-line", "argv": ["-F^int", "-C1", "-Lold", "-Lnew", "old.gz", "new.gz"], "source": "gnu", "fixture": "code"},
+    {"id": "digits", "argv": ["-u", "-2", "--suppress-blank-empty", "-Lold", "-Lnew", "old.gz", "new.gz"], "source": "gnu", "fixture": "code"},
+    {"id": "ed", "argv": ["-e", "old.gz", "new.gz"], "source": "gnu", "fixture": "code"},
+    {"id": "forward", "argv": ["-f", "old.gz", "new.gz"], "source": "gnu", "fixture": "code"},
+    {"id": "rcs", "argv": ["-n", "old.gz", "new.gz"], "source": "gnu", "fixture": "code"},
+    {"id": "narrow", "argv": ["-y", "-W40", "-t", "--tabsize=4", "--suppress-common-lines", "old.gz", "new.gz"], "source": "gnu", "fixture": "code"},
+    {"id": "left-column", "argv": ["-y", "-W40", "--left-column", "old.gz", "new.gz"], "source": "gnu", "fixture": "code"},
+    {"id": "ifdef", "argv": ["-DNEW", "old.gz", "new.gz"], "source": "gnu", "fixture": "code"},
+    {"id": "line-formats", "argv": ["--old-line-format=-%L", "--new-line-format=+%L", "--unchanged-line-format= %L", "old.gz", "new.gz"], "source": "gnu", "fixture": "code"},
+    {"id": "line-format", "argv": ["--line-format=%dn:%L", "old.gz", "new.gz"], "source": "gnu", "fixture": "code"},
+    {"id": "groups", "argv": ["--old-group-format=old:%<", "--new-group-format=new:%>", "--changed-group-format=was:%<now:%>", "--unchanged-group-format=", "old.gz", "new.gz"], "source": "gnu", "fixture": "code"},
+    {"id": "tuned", "argv": ["-d", "-H", "a.gz"], "source": "gnu", "fixture": "code"},
+    {"id": "normal", "argv": ["--normal", "-T", "--binary", "old.gz", "new.gz"], "source": "gnu", "fixture": "code"},
+    {"id": "colour", "argv": ["--color=always", "--palette=ad=35:de=36", "old.gz", "new.gz"], "source": "gnu", "fixture": "code"},
+    {"id": "identical", "argv": ["-s", "same.gz"], "source": "gnu", "fixture": "code"},
+    {"id": "loose", "argv": ["-bB", "-I^#", "--strip-trailing-cr", "l.gz"], "source": "gnu", "fixture": "loose"},
+    {"id": "tab-trail", "argv": ["-EZ", "t.gz"], "source": "gnu", "fixture": "loose"}
   ]
 }

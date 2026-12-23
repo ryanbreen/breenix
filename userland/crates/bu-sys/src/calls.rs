@@ -23,6 +23,8 @@ pub(crate) mod number {
     pub const CAPSET: usize = 126;
     pub const FSTATFS: usize = 138;
     pub const PRCTL: usize = 157;
+    pub const SWAPON: usize = 167;
+    pub const SWAPOFF: usize = 168;
     pub const UNSHARE: usize = 272;
     pub const SETNS: usize = 308;
     pub const SECCOMP: usize = 317;
@@ -43,6 +45,8 @@ pub(crate) mod number {
     pub const GETGROUPS: usize = 158;
     pub const PRCTL: usize = 167;
     pub const SOCKET: usize = 198;
+    pub const SWAPON: usize = 224;
+    pub const SWAPOFF: usize = 225;
     pub const WAIT4: usize = 260;
     pub const SETNS: usize = 268;
     pub const SECCOMP: usize = 277;

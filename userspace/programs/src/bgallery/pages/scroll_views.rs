@@ -68,6 +68,8 @@ impl Board {
 pub struct Page {
     states: Vec<(&'static str, Board)>,
     live: Board,
+    /// The tile a press went down on: it is chosen when the button comes up over it.
+    held: Option<i32>,
     focused: bool,
     report: String,
 }
@@ -75,7 +77,7 @@ pub struct Page {
 impl Page {
     pub fn new() -> Self {
         let live = Board::new(Rect::new(0, 0, 0, 0), 12, 10);
-        Self { states: Vec::new(), live, focused: false, report: String::new() }
+        Self { states: Vec::new(), live, held: None, focused: false, report: String::new() }
     }
 
     fn say(&mut self, how: &str) {
@@ -152,9 +154,15 @@ impl page::Page for Page {
         if self.live.view.offset() != before {
             self.say("pointer");
         }
-        if let Some(i) = self.live.at(x, y).filter(|_| input.mouse_pressed && !taken) {
-            self.choose(i);
-            redraw = true;
+        let over = self.live.at(x, y).filter(|_| !taken);
+        if input.mouse_pressed {
+            self.held = over;
+        } else if !input.mouse_down {
+            let held = self.held.take().filter(|_| input.mouse_released);
+            if let Some(i) = held.filter(|_| held == over) {
+                self.choose(i);
+                redraw = true;
+            }
         }
         Reply { redraw, pressed }
     }

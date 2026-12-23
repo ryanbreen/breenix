@@ -27,7 +27,7 @@ DRAIN
   app.open_file(path.clone());finish_file(&mut app);
   assert_eq!(app.canvas().pixels(),image.pixels(),"opening cropped the drawing");
   assert_eq!((app.width,app.height),(12,9));
-  app.save_to(path.clone());finish_file(&mut app);assert_eq!(app.message,"Saved");
+  app.save_to(path.clone(),true);finish_file(&mut app);assert_eq!(app.message,"Saved");
   let bytes=std::fs::read(path).unwrap();let (again,_)=files::decode(name,&bytes,12,9).unwrap();
   assert_eq!(again.pixels(),image.pixels(),"resaving lost off-screen pixels");
  }

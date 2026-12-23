@@ -167,6 +167,9 @@ pub mod nr {
     pub const SCHED_GETPARAM: u64 = 143;
     pub const SCHED_SETSCHEDULER: u64 = 144;
     pub const SCHED_GETSCHEDULER: u64 = 145;
+    // capget(2) and capset(2) (rust-lang libc crate numbers).
+    pub const CAPGET: u64 = 125;
+    pub const CAPSET: u64 = 126;
     // personality(2), sched_setattr(2), and sched_getattr(2) (rust-lang libc crate numbers).
     pub const PERSONALITY: u64 = 135;
     pub const SCHED_SETATTR: u64 = 314;
@@ -374,6 +377,9 @@ pub mod nr {
     pub const SCHED_GETPARAM: u64 = 121;
     pub const SCHED_SETSCHEDULER: u64 = 119;
     pub const SCHED_GETSCHEDULER: u64 = 120;
+    // capget(2) and capset(2) (rust-lang libc crate numbers).
+    pub const CAPGET: u64 = 90;
+    pub const CAPSET: u64 = 91;
     // personality(2), sched_setattr(2), and sched_getattr(2) (rust-lang libc crate numbers).
     pub const PERSONALITY: u64 = 92;
     pub const SCHED_SETATTR: u64 = 274;

@@ -8,15 +8,18 @@ use std::{
 };
 
 #[cfg(any(target_os = "linux", target_os = "breenix"))]
-const IPV6: u8 = 10;
+pub(crate) const IPV6: u8 = 10;
 #[cfg(target_os = "macos")]
-const IPV6: u8 = 30;
+pub(crate) const IPV6: u8 = 30;
 #[cfg(target_os = "freebsd")]
-const IPV6: u8 = 28;
+pub(crate) const IPV6: u8 = 28;
 
 #[repr(align(4))]
-struct Address([u8; 28]);
+pub(crate) struct Address(pub(crate) [u8; 28]);
 impl Address {
+    pub(crate) fn of(address: SocketAddr) -> Self {
+        Self::pair(address, 0).1
+    }
     fn pair(dest: SocketAddr, port: u16) -> (Self, Self, u32) {
         let mut local = Self([0; 28]);
         let (family, len) = if dest.is_ipv4() { (2, 16) } else { (IPV6, 28) };

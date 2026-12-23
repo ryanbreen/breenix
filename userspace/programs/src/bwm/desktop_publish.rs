@@ -1,5 +1,6 @@
 //! Reader-gated publication for the current compositor claim.
 use libbreenix::{error::Error, window::{self, abi::{self, cursor_shape, op}}};
+use breengel::tree::{Flag, Node, Role};
 use super::{desk::Control, desktop_tree::{Bounds, Chrome, WindowState}};
 
 /// Mappings belong to this compositor claim; external mappings count as readers.
@@ -21,10 +22,11 @@ impl Publisher {
         };
         Ok(Self { page, readers, serializations: 0 })
     }
-    /// `pointer` is the one on the screen, and `font` measures the bars' labels as it drew them.
+    /// `pointer` is the one on the screen, `font` measures the bars' labels as it drew them, and
+    /// `label` is a drag's, with where it lies.
     pub(super) fn publish(&mut self, windows: &[super::desk::Window], stack: &super::stack::Stack,
         screen: [i64; 2], clock: &[u8], pointer: Option<super::compositor::Pointer>,
-        font: &mut Option<libgfx::ttf_font::CachedFont>) -> Result<(), String> {
+        font: &mut Option<libgfx::ttf_font::CachedFont>, label: Option<((String, u32, bool), [i32; 4])>) -> Result<(), String> {
         // Only this mapped atomic load is added to an unattached main-loop turn.
         let readers = unsafe { &*(self.readers.addr as *const abi::TreeReaderState) }
             .readers.load(core::sync::atomic::Ordering::Acquire);
@@ -48,6 +50,11 @@ impl Publisher {
                 &super::chrome::desktop_bars(windows, clock, font), pointer, screen, before.scene_version);
             // The look bwm draws with, so a reference picture can say which look it shows.
             tree.root.value["look"] = serde_json::json!(super::config::look().name);
+            if let Some(((words, count, copying), rect)) = label {
+                let bounds = bounds(rect);
+                tree.children.push(Node { key: "drag-label".into(), parent: Some("desktop".into()), role: Role::Status, name: words,
+                    value: serde_json::json!({"count": count, "copy": copying}), bounds, clip: bounds, flags: vec![Flag::Enabled, Flag::Visible] });
+            }
             let mut after = abi::CompositorStatus::default();
             window::call(op::COMPOSITOR_STATUS, &mut after).map_err(|e| e.to_string())?;
             if before.claim_epoch != after.claim_epoch || before.scene_version != after.scene_version { return Ok(()); }
@@ -94,6 +101,8 @@ fn shape_name(shape: u32) -> &'static str {
         cursor_shape::RESIZE_EW => "resize-ew",
         cursor_shape::RESIZE_NWSE => "resize-nwse",
         cursor_shape::RESIZE_NESW => "resize-nesw",
+        cursor_shape::TEXT => "text",
+        cursor_shape::HAND => "hand",
         _ => "arrow",
     }
 }

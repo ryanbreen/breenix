@@ -20,6 +20,7 @@ mod event_kind {
     pub const FONT_CHANGED:u16=12; pub const COMPOSITOR_CHANGED:u16=13;
     pub const RESIZE_REQUESTED:u16=15; pub const POINTER_ENTER:u16=16;
     pub const POINTER_LEAVE:u16=17; pub const POINTER_CANCEL:u16=18;
+    pub const DRAG_OVER:u16=19; pub const DRAG_ENDED:u16=22; pub const LAST:u16=DRAG_ENDED;
 }
 mod limits { pub const MAX_DIMENSION:u32=4096; pub const EVENT_TEXT:usize=240; }
 pub struct WindowEvent { kind:u16, width:u32, height:u32, text_len:u32, clicks:u32 }
@@ -34,10 +35,12 @@ fn main() {
         assert!(!writable(&e), "nonzero clicks accepted for kind {}", kind);
     }
     e.clicks = 0;
-    for kind in [POINTER_ENTER, POINTER_LEAVE, POINTER_CANCEL] {
+    for kind in [POINTER_ENTER, POINTER_LEAVE, POINTER_CANCEL, DRAG_OVER, DRAG_ENDED] {
         e.kind = kind;
         assert!(writable(&e), "pointer transition rejected for kind {}", kind);
     }
+    e.kind = LAST + 1;
+    assert!(!writable(&e), "an unassigned kind was accepted");
 }
 '''
         with tempfile.TemporaryDirectory() as directory:

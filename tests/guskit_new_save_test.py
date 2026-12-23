@@ -1,6 +1,7 @@
 """Run Gus Kit's document actions against real image files on the host."""
 from pathlib import Path
 import os
+import re
 import subprocess
 import tempfile
 import unittest
@@ -28,14 +29,26 @@ def run_host(test, code):
 
 def file_methods(source, names):
     names = list(names) + ['file_busy', 'request_file', 'start_file_io', 'poll_file_io', 'apply_file_result']
-    return '\n'.join(item(source, f'fn {name}(') for name in dict.fromkeys(names))
+    return stand_ins(source, '\n'.join(item(source, f'fn {name}(') for name in dict.fromkeys(names)))
+
+
+def stand_ins(source, methods):
+    # These fixtures have no scroll view, picker, or name for what a save says.
+    saved = re.search(r'const SAVED: &str = ("[^"]*");', source).group(1)
+    methods = methods.replace('SAVED', saved).replace('self.layout.scroll.set_offset(0, 0);', '')
+    return methods + '\nfn ask_replace(&mut self, path: PathBuf) { panic!("asked to replace {path:?}"); }'
 
 
 def file_module():
     source = (ROOT / 'userspace/programs/src/guskit/file_io.rs').read_text().replace('//!', '//')
     source = source.replace('#[path = "files.rs"]\nmod files;', 'use super::files;')
     # These extracted fixtures exercise different subsets of the production request API.
-    return '#[allow(dead_code)] mod file_io { use super::libbreenix;\n' + source + '\n}'
+    return '#[allow(dead_code)] mod file_io { use super::libbreenix;\n' + job_module() + source + '\n}'
+
+
+def job_module():
+    # The file worker is breengel's job, which needs only std.
+    return f'#[allow(dead_code)] mod breengel {{ #[path = "{ROOT / "libs/breengel/src/job.rs"}"] pub mod job; }}\n'
 
 
 DRAIN = """
@@ -83,7 +96,7 @@ impl App {
 }
 DRAIN
 #[test] fn new_draw_save_preserves_photo() {
-    let dir=std::env::temp_dir().join(format!("guskit-new-save-{}",std::process::id()));
+    let dir=std::env::temp_dir().join(format!("guskit-new-draw-{}",std::process::id()));
     std::fs::create_dir(&dir).unwrap();
     std::env::set_var("HOME", &dir);
     let path=dir.join("photo.png");

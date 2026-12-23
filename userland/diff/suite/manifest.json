@@ -2,6 +2,7 @@
   "program": "diff",
   "binary": "diff",
   "format": 1,
+  "provenance": "In paginate, bcapture writes {time} for each field of the page header's date (tools/bcapture/src/tokens.rs).",
   "cases": [
     {
       "id": "normal",
@@ -356,6 +357,22 @@
     },
     {"id": "space-change", "argv": ["-b", "a", "b"], "source": "gnu", "fixture": "space"},
     {"id": "all-space", "argv": ["-w", "a", "b"], "source": "gnu", "fixture": "space"},
-    {"id": "tree-paths", "argv": ["-r", "left", "right"], "source": "gnu", "env": {"LC_ALL": "C"}, "fixture": "tree-paths"}
+    {"id": "tree-paths", "argv": ["-r", "left", "right"], "source": "gnu", "env": {"LC_ALL": "C"}, "fixture": "tree-paths"},
+    {"id": "context-default", "argv": ["-c", "-L", "old", "-L", "new", "old", "new"], "source": "gnu", "fixture": "code"},
+    {"id": "function", "argv": ["-p", "-U1", "--suppress-blank-empty", "-L", "old", "-L", "new", "old", "new"], "source": "gnu", "fixture": "code"},
+    {"id": "narrow", "argv": ["-y", "-W40", "-t", "--tabsize=4", "--suppress-common-lines", "old", "new"], "source": "gnu", "fixture": "code"},
+    {"id": "ifdef", "argv": ["-D", "NEW", "old", "new"], "source": "gnu", "fixture": "code"},
+    {"id": "line-formats", "argv": ["--old-line-format=-%L", "--new-line-format=+%L", "--unchanged-line-format= %L", "old", "new"], "source": "gnu", "fixture": "code"},
+    {"id": "new-group", "argv": ["--new-group-format=new:%>", "--unchanged-group-format=", "old", "new"], "source": "gnu", "fixture": "code"},
+    {"id": "minimal", "argv": ["-d", "a", "b"], "source": "gnu", "fixture": "code"},
+    {"id": "large-files", "argv": ["-H", "--horizon-lines=1", "a", "b"], "source": "gnu", "fixture": "code"},
+    {"id": "binary-text", "argv": ["--normal", "-a", "--binary", "nul1", "nul2"], "source": "gnu", "fixture": "code"},
+    {"id": "paginate", "argv": ["-l", "old", "new"], "source": "gnu", "fixture": "code", "env": {"BTEST_TIME": "1"}},
+    {"id": "one-way", "argv": ["-rP", "-X", "list", "l", "r"], "source": "gnu", "fixture": "folders"},
+    {"id": "start", "argv": ["-r", "-S", "more", "--no-dereference", "--", "l", "r"], "source": "gnu", "fixture": "folders"},
+    {"id": "name-case", "argv": ["-r", "--ignore-file-name-case", "-xzlink", "l", "r"], "source": "gnu", "fixture": "folders"},
+    {"id": "name-case-kept", "argv": ["-r", "--ignore-file-name-case", "--no-ignore-file-name-case", "-xzlink", "l", "r"], "source": "gnu", "fixture": "folders"},
+    {"id": "from-file", "argv": ["--from-file=one", "l/File", "r/file"], "source": "gnu", "fixture": "folders"},
+    {"id": "to-file", "argv": ["--to-file=one", "r/file", "l/gone"], "source": "gnu", "fixture": "folders"}
   ]
 }

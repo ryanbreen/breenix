@@ -447,6 +447,8 @@ pub(super) fn file_window() -> CaseResult {
 /// with 32-bit little-endian numbers; the document says how it was made.
 const VOLUME: &[u8] = include_bytes!("suite_loop_needs/volume.pack");
 const VOLUME_BYTES: u64 = 64 << 20;
+/// What statfs(2) answers for BreenFS, as in `root_expectations.rs`.
+const BREENFS_MAGIC: u64 = u64::from_le_bytes(*b"BREENFSS");
 
 /// Write the volume as a sparse file.
 pub(super) fn make_volume(path: &str) -> Checked {
@@ -500,12 +502,31 @@ fn not_mounted_twice(image: &str, at: &str) -> Checked {
     second.detach()
 }
 
+/// `image_on_breenfs` in /home, or, where that is another filesystem (the test
+/// root is ext2), in a volume mounted from a loop device there.
+pub(super) fn mounted_image() -> CaseResult {
+    let home = Dir::at(&format!("/home/users-{}-loop", super::pid()), 0o755, 0, 0)?;
+    if filesystem_type(&home.path)? == BREENFS_MAGIC {
+        return image_on_breenfs(&home).map_err(Into::into);
+    }
+    let (image, at) = (home.path("outer"), home.path("o"));
+    make_volume(&image)?;
+    ok("mkdir a mount point", super::mkdir(&at, 0o755))?;
+    let device = Loop::new()?;
+    device.attach(&image)?;
+    let volume = Mounted::disk(&node(device.number), at, 0)?;
+    // The directory goes before the volume it is on is unmounted.
+    Dir::at(&volume.path("inner"), 0o755, 0, 0).and_then(|dir| image_on_breenfs(&dir))?;
+    volume.unmount()?;
+    device.detach().map_err(Into::into)
+}
+
 /// What is written through a mounted image is in it after an unmount, a
 /// detach, and a new attach, and the device cannot be taken from the mount.
-pub(super) fn mounted_image() -> CaseResult {
+/// `dir` is on BreenFS, so this is BreenFS on BreenFS.
+fn image_on_breenfs(dir: &Dir) -> Checked {
     const LARGE: usize = 3 << 20;
-    // /home is BreenFS on each target, so this is BreenFS on BreenFS.
-    let dir = Dir::at(&format!("/home/users-{}-loop", super::pid()), 0o755, 0, 0)?;
+    want(filesystem_type(&dir.path)? == BREENFS_MAGIC, "the image is not on BreenFS")?;
     let (image, at) = (dir.path("image"), dir.path("m"));
     make_volume(&image)?;
     ok("mkdir a mount point", super::mkdir(&at, 0o755))?;
@@ -515,7 +536,7 @@ pub(super) fn mounted_image() -> CaseResult {
 
     device.attach(&image)?;
     let volume = Mounted::disk(&source, at.clone(), 0)?;
-    want(filesystem_type(&at)? == filesystem_type(&dir.path)?, "the image's filesystem is not the kind that holds it")?;
+    want(filesystem_type(&at)? == BREENFS_MAGIC, "the image's filesystem is not BreenFS")?;
     {
         let mut file = text("create", File::create(volume.path("large")))?;
         text("write", file.write_all(&large))?;
@@ -565,5 +586,5 @@ pub(super) fn mounted_image() -> CaseResult {
     let unmounted = volume.unmount();
     let gone = soon("the file is still attached after the unmount", || has_file(number).map(|has| !has));
     let removed = remove(number);
-    held.and(unmounted).and(gone).and(removed).map_err(Into::into)
+    held.and(unmounted).and(gone).and(removed)
 }

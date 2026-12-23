@@ -20,6 +20,7 @@ pages! {
     text,
     sliders,
     progress_bars,
+    status_lines,
     text_fields,
     lists,
     scroll_bars,

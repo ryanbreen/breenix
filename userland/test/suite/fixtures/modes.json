@@ -1,0 +1,9 @@
+{"entries": [
+  {"path": "s", "kind": "file", "text": "a", "mode": "0644"},
+  {"path": "empty", "kind": "file"},
+  {"path": "x", "kind": "file", "text": "a", "mode": "0755"},
+  {"path": "suid", "kind": "file", "text": "a", "mode": "4755"},
+  {"path": "sgid", "kind": "file", "text": "a", "mode": "2755"},
+  {"path": "sticky", "kind": "directory", "mode": "1777"},
+  {"path": "gone", "kind": "symlink", "target": "missing"}
+]}

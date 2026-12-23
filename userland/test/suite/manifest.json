@@ -191,6 +191,15 @@
     },
     {"id": "raw-bytes", "argv": [{"hex": "61ff62e9"}, "=", {"hex": "61e962ff"}], "source": "gnu"},
     {"id": "missing-right", "argv": ["a", "="], "source": "gnu"},
-    {"id": "native-name", "argv": ["-e", {"hex": "61ff62e9"}], "source": "gnu", "env": {}, "fixture": "native-name"}
+    {"id": "native-name", "argv": ["-e", {"hex": "61ff62e9"}], "source": "gnu", "env": {}, "fixture": "native-name"},
+    {"id": "integers", "argv": ["3", "-ne", "4", "-a", "3", "-lt", "4", "-a", "3", "-le", "3", "-a", "4", "-ge", "4"], "source": "gnu"},
+    {"id": "integers-false", "argv": ["4", "-ne", "4", "-o", "4", "-lt", "4", "-o", "5", "-le", "4", "-o", "3", "-ge", "4"], "source": "gnu"},
+    {"id": "strings", "argv": ["a", "!=", "b", "-a", "a", "<", "b", "-a", "b", ">", "a"], "source": "gnu"},
+    {"id": "strings-false", "argv": ["a", "!=", "a", "-o", "b", "<", "a", "-o", "a", ">", "b"], "source": "gnu"},
+    {"id": "modes", "argv": ["-u", "suid", "-a", "-g", "sgid", "-a", "-k", "sticky", "-a", "-s", "s", "-a", "-x", "sticky"], "source": "gnu", "fixture": "modes"},
+    {"id": "modes-false", "argv": ["-u", "s", "-o", "-g", "s", "-o", "-k", "s", "-o", "-s", "empty", "-o", "-x", "s"], "source": "gnu", "fixture": "modes"},
+    {"id": "access", "argv": ["-r", "s", "-a", "-w", "s", "-a", "-O", "s", "-a", "-G", "s", "-a", "!", "-r", "gone", "-a", "!", "-w", "gone", "-a", "!", "-O", "gone", "-a", "!", "-G", "gone"], "source": "gnu", "fixture": "modes"},
+    {"id": "devices", "argv": ["-c", "/dev/null", "-a", "!", "-b", "/dev/null", "-a", "!", "-p", "/dev/null", "-a", "!", "-S", "/dev/null", "-a", "!", "-c", "s"], "source": "gnu", "fixture": "modes"},
+    {"id": "terminal", "argv": ["-t", "0", "-a", "-t", "1", "-a", "!", "-t", "9"], "source": "gnu", "steps": [{"resize": true, "rows": 6, "cols": 40}, {"exit": true}]}
   ]
 }

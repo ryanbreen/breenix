@@ -1,0 +1,6 @@
+PING ::1 (::1) 56 data bytes
+[{time}] 64 bytes from ::1: icmp_seq=1 ttl=64 time={time} ms
+
+--- ::1 ping statistics ---
+1 packets transmitted, 1 received, 0% packet loss, time {time}ms
+rtt min/avg/max/mdev = {time}/{time}/{time}/0.000 ms

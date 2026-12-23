@@ -2,6 +2,7 @@
 use libbui::tree::{Node, Role};
 use libbui::widget::split_pane::{SplitEvent, SplitPane};
 use libbui::{InputState, KeyInput, Rect, Theme};
+use libgfx::color::Color;
 use libgfx::surface::Surface;
 
 use crate::page::{self, hover_at, press_at, Layout, Reply};
@@ -27,14 +28,16 @@ impl Page {
     }
 }
 
-/// The two panes of `split`, framed, each with a name and its width.
-fn panes(fb: &mut Surface, split: &SplitPane, theme: &Theme, names: [&str; 2]) {
+/// The two panes of `split`, framed, each with a name and its width, dimmed when disabled.
+fn panes(fb: &mut Surface, split: &SplitPane, enabled: bool, theme: &Theme, names: [&str; 2]) {
+    let dim = |ink: Color| if enabled { ink } else { ink.blend(theme.widget_bg, 110) };
+    let (ink, quiet) = (dim(theme.text_primary), dim(theme.text_secondary));
     let r = split.rect();
     page::round(fb, r.inset(-1), theme.radius, theme.border);
     page::round(fb, r, theme.radius - 1, theme.widget_bg);
     page::clip(fb, r);
     let first = split.first();
-    page::fill(fb, first, theme.widget_bg_active);
+    page::fill(fb, first, dim(theme.widget_bg_active));
     for (pane, name) in [first, split.second()].into_iter().zip(names) {
         if pane.w <= 0 {
             continue;
@@ -42,10 +45,10 @@ fn panes(fb: &mut Surface, split: &SplitPane, theme: &Theme, names: [&str; 2]) {
         let size = theme.text.small;
         let line = page::em(size) + 4;
         let text = page::fit(name, pane.w - 16, size, theme);
-        libbui::text::draw_text_at(fb, text.as_bytes(), pane.x + 8, pane.y + 8, size, theme.text_primary, theme);
+        libbui::text::draw_text_at(fb, text.as_bytes(), pane.x + 8, pane.y + 8, size, ink, theme);
         let wide = format!("{} wide", pane.w);
         let wide = page::fit(&wide, pane.w - 16, size, theme);
-        libbui::text::draw_text_at(fb, wide.as_bytes(), pane.x + 8, pane.y + 8 + line, size, theme.text_secondary, theme);
+        libbui::text::draw_text_at(fb, wide.as_bytes(), pane.x + 8, pane.y + 8 + line, size, quiet, theme);
     }
     fb.pop_clip();
     split.draw(fb, theme);
@@ -87,10 +90,10 @@ impl page::Page for Page {
         self.live.set_rect(Rect::new(area.x + 1, area.y + 1, 480.min(area.w - 2), 138));
     }
     fn draw(&self, fb: &mut Surface, theme: &Theme) {
-        for (_, s) in &self.states {
-            panes(fb, s, theme, ["Folders", "Files"]);
+        for (caption, s) in &self.states {
+            panes(fb, s, *caption != "Disabled", theme, ["Folders", "Files"]);
         }
-        panes(fb, &self.live, theme, ["Sidebar", "Content"]);
+        panes(fb, &self.live, true, theme, ["Sidebar", "Content"]);
     }
     fn stops(&self) -> usize {
         1

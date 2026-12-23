@@ -1,0 +1,2 @@
+{prog}: option argument contains garbage: x
+{prog}: this will become fatal error in the future

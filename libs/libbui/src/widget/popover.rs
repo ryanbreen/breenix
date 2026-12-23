@@ -113,7 +113,10 @@ impl Popover {
     pub fn draw(&self, fb: &mut FrameBuf, theme: &Theme) {
         // The arrow joins the panel's hairline: its edge first, then its fill over both edges.
         let line = theme.border_width;
-        self.draw_arrow(fb, -1, 1, theme.group.shadow, theme);
+        // A square look edges the arrow in its solid shadow, as it does the panel.
+        if theme.radius == 0 {
+            self.draw_arrow(fb, -1, 1, theme.group.shadow, theme);
+        }
         group::draw_floating(fb, &self.rect, theme);
         self.draw_arrow(fb, 0, line, theme.border, theme);
         self.draw_arrow(fb, line, line, theme.group.back, theme);

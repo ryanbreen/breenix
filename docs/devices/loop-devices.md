@@ -174,7 +174,8 @@ both root's alone.
 - Guest cases in the users suite, selected together as `--case loop-needs`: `proc-dev/loop-control`,
   `proc-dev/loop-file`, and `proc-dev/loop-mount`. The last mounts a BreenFS image from a file on BreenFS, writes to
   it, unmounts, detaches, attaches, and mounts again, and compares each byte. It also tries the refusals of "One
-  writer". Each case detaches what it attached.
+  writer". Where `/home` is another filesystem, as on the ext2 test root, the file is in a volume on a loop device of
+  its own, so a loop device on a file in a loop mount is tried there too. Each case detaches what it attached.
 
 The image that case uses is a fresh 64 MiB volume, the smallest BreenFS makes, stored without its runs of zeros in
 `userspace/programs/src/suite_loop_needs/volume.pack` (offset and length as 32-bit little-endian numbers, then the

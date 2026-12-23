@@ -13,6 +13,7 @@ pub mod drag;
 pub mod focus;
 pub mod input;
 pub mod layout;
+pub mod pointer;
 pub mod rect;
 pub mod secret_field;
 pub mod shortcut;

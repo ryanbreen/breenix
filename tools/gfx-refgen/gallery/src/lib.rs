@@ -1,7 +1,7 @@
 //! The Widget Gallery's own page and layout code, the launcher's, and libbui's widgets, drawn on the CPU
 //! reference raster. libgfx's anti-aliased shapes, which the reference raster lacks, are
 //! drawn here by 8 by 8 supersampling of the same outlines. The apps whose windows draw
-//! through libbui alone (System Check, Breenix Log, Terminal, and the animated demos) are here
+//! through libbui alone (System Check, Font Picker, Log Viewer, Terminal, and the animated demos) are here
 //! too.
 extern crate alloc;
 extern crate self as libbui;
@@ -164,6 +164,8 @@ pub mod symbols;
 pub mod drag;
 #[path = "../../../../libs/libbui/src/clipboard.rs"]
 pub mod clipboard;
+#[path = "../../../../libs/libbui/src/pointer.rs"]
+pub mod pointer;
 #[path = "../../../../libs/libbui/src/drawing.rs"]
 pub mod drawing;
 #[path = "../../../../libs/libbui/src/focus.rs"]
@@ -205,7 +207,16 @@ pub mod bcheck {
     pub mod readback;
     pub mod view;
 }
-/// Breenix Log's window.
+/// Font Picker's window.
+#[path = "../../../../userspace/programs/src/bfontpicker"]
+pub mod bfontpicker {
+    mod node;
+    pub mod view;
+}
+/// The row over Gus Kit's image, with the file's name and the status.
+#[path = "../../../../userspace/programs/src/guskit/status_row.rs"]
+pub mod guskit_status_row;
+/// Log Viewer's window.
 #[path = "../../../../userspace/programs/src/blog"]
 pub mod blog {
     pub mod layout;
