@@ -7,6 +7,10 @@
 use super::mount as registry;
 #[cfg(test)]
 use crate::statfs_support::mount as registry;
+#[cfg(not(test))]
+use crate::fs::namei;
+#[cfg(test)]
+use crate::fs::native_namei as namei;
 use crate::fs::tmpfs::Tmpfs;
 use crate::fs::vfs::{
     held_names,
@@ -18,6 +22,20 @@ use crate::fs::vfs::{
 use crate::fs::errno::Errno;
 use crate::syscall::errno::*;
 use alloc::{sync::Arc, vec::Vec};
+
+/// Claim the directory `point` resolved to, to mount on it. EBUSY if it is a
+/// mount already, and ENOENT if rmdir(2) removed it since the walk.
+pub fn claim_cover<P: AsRef<[u8]>>(point: &namei::Resolved<P>) -> Result<(InodeKey, registry::Claim), u64> {
+    let namei::Target::Inode { mount, ino, .. } = point.target else {
+        return Err(EBUSY as u64);
+    };
+    if point.is_mount_point() {
+        return Err(EBUSY as u64);
+    }
+    // Only a directory can be a working directory.
+    namei::working_dir(point)?;
+    Ok(((mount.0, ino), registry::mounting(mount.0, ino)?))
+}
 
 /// A directory that something is about to be mounted on.
 pub struct Place {
@@ -211,7 +229,7 @@ pub use entry::{call, cover, detach, tmpfs};
 mod entry {
     use super::*;
     use crate::fs::{
-        namei::{self, Target},
+        namei::Target,
         permissions::Credentials,
         vfs::mount_request::{Operation, Request},
     };
@@ -225,15 +243,7 @@ mod entry {
         cred: &Credentials,
     ) -> Result<(namei::Resolved<Vec<u8>>, InodeKey, InodeKey, registry::Claim), u64> {
         let point = resolve_at(AT_FDCWD, &raw, true, cred)?;
-        let Target::Inode { mount: covered_mount, ino: covered_ino, .. } = point.target else {
-            return Err(EBUSY as u64);
-        };
-        if point.is_mount_point() {
-            return Err(EBUSY as u64);
-        }
-        // Verify a directory and retain the resolved walk until after publication.
-        namei::working_dir(&point)?;
-        let claim = registry::mounting(covered_mount.0, covered_ino)?;
+        let (cover, claim) = claim_cover(&point)?;
         let mut parent_path = raw;
         parent_path.try_reserve(3).map_err(|_| ENOMEM as u64)?;
         parent_path.extend_from_slice(b"/..");
@@ -241,7 +251,7 @@ mod entry {
         let Target::Inode { mount: parent_mount, ino: parent_ino, .. } = parent.target else {
             return Err(EBUSY as u64);
         };
-        Ok((point, (covered_mount.0, covered_ino), (parent_mount.0, parent_ino), claim))
+        Ok((point, cover, (parent_mount.0, parent_ino), claim))
     }
 
     fn place(target: u64, cred: &Credentials) -> Result<Place, u64> {

@@ -2197,3 +2197,33 @@ fn a_directory_fill_reuses_a_file_in_its_bucket_second_way() {
     }
     root.remove(dir, dir_e.as_bytes(), e, true);
 }
+
+/// mount(2): ENOENT for a target that rmdir(2) removes after the walk found it
+/// and before the mount claims it. BreenFS keeps no directory that only a walk
+/// holds, and tmpfs keeps its inode with no links.
+#[test]
+fn a_mount_target_removed_after_its_walk_is_enoent() {
+    use crate::{mount_ops::claim_cover, tmpfs::Tmpfs, vfs::mount_request::TmpfsOptions};
+    let (_registry, root) = fixture();
+    let cover = root.dir(root.root, b"tmp");
+    let id = mount::allocate_id().unwrap();
+    let tmpfs = Tmpfs::new(id, TmpfsOptions::default(), false).unwrap();
+    mount::register(mount::MountPoint::new(
+        id, b"/tmp".to_vec(), "tmpfs", MountFlags::default(), mount::Backend::Fs(tmpfs.clone()),
+        tmpfs.root().unwrap(), Some((root.id, cover)), Some((root.id, root.root)),
+    )).unwrap();
+    let cred = Credentials::kernel();
+    let on: [(usize, Arc<dyn FileSystem>, &[u8]); 2] = [(root.id, root.fs.clone(), b"/point"), (id, tmpfs, b"/tmp/point")];
+    let results = on.map(|(mount, fs, path)| {
+        let dir = fs.root().unwrap();
+        let attrs = InodeAttrs::new(0o755, 0, 0);
+        let ino = fs.create(dir, b"point", NewNode::Directory { attrs }).unwrap();
+        let point = walk(path, &cred).unwrap();
+        assert_eq!(claim_cover(&point).map(|(cover, _)| cover), Ok((mount, ino)));
+        let parent = fs.getattr(dir).unwrap().attrs;
+        fs.remove(dir, b"point", Remove { directory: true, expected: ino, owner: 0, parent }).unwrap();
+        claim_cover(&point).map(|(cover, _)| cover)
+    });
+    mount::unmount(id, true).unwrap();
+    assert_eq!(results, [Err(ENOENT as u64); 2]);
+}
