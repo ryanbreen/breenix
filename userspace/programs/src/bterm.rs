@@ -8,7 +8,8 @@
 //!   Command W / Q      — close the active tab (the window with its last) / quit
 //!   Command + / - / 0  — larger, smaller, and default font size
 //!   Control Tab        — next tab, and with Shift the one before
-//!   Shift+PgUp/PgDn    — scroll history by a page; wheel scrolls three rows
+//!   Shift+PgUp/PgDn    — scroll history by a page; the wheel scrolls three rows, and the bar
+//!                        beside the grid shows how far back the view is
 //!
 //! The right button opens a menu with Copy, Paste, and the other tab commands. A shell tab also
 //! closes when its shell exits, and the last one closes the window. A `-e` tab keeps its
@@ -452,7 +453,11 @@ impl Terminal {
         }
         let event = self.screen.bar.update(input);
         let strip = self.tab_event(event, ui);
-        self.select(input, ui.scale() as i32) || strip
+        let (taken, scrolled) = self.screen.scroll_input(input, &mut self.tabs[self.screen.bar.selected()].emu);
+        if taken {
+            return scrolled || strip;
+        }
+        self.select(input, ui.scale() as i32) || strip || scrolled
     }
 
     /// Select text as the pointer drags over the grid. Whether another part is selected.
@@ -479,10 +484,7 @@ impl Terminal {
 
     /// Show earlier rows of the history, or later ones for a negative count.
     fn scroll(&mut self, rows: isize) -> bool {
-        let emu = &mut self.tab().emu;
-        emu.selection.clear();
-        emu.vt.scroll_view(rows);
-        emu.dirty = true;
+        self.tab().emu.scroll(rows);
         true
     }
 
@@ -560,6 +562,7 @@ impl Terminal {
             self.close_tab(index, ui);
         }
         self.quiet = if wrote { 0 } else { self.quiet.saturating_add(1) };
+        self.screen.scroll_tick(ui.now_ms(), &mut self.tabs[self.screen.bar.selected()].emu);
         self.tab().emu.dirty || renamed || !exited.is_empty()
     }
 

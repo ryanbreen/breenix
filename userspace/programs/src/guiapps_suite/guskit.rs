@@ -22,6 +22,8 @@ impl save_flow::SaveFlow for App {
     }
 }
 
+/// The title of a window that shows `file`.
+fn title(file: &str) -> &str { file.rsplit('/').next().unwrap_or(file) }
 fn launch() -> Result<App, String> {
     App::launch(&[b"/usr/bin/guskit", b"--canvas", b"200x120"], "Gus Kit")
 }
@@ -190,7 +192,7 @@ pub fn quit_unsaved() -> CaseResult {
 pub fn shortcuts() -> CaseResult {
     const FILE: &str = "/tmp/guskit-shortcuts.png";
     match std::fs::remove_file(FILE) { Ok(()) => (), Err(e) if e.kind() == std::io::ErrorKind::NotFound => (), Err(e) => return Err(e.to_string().into()) }
-    let mut t = App::launch(&[b"/usr/bin/guskit", b"--canvas", b"200x120", FILE.as_bytes()], "Gus Kit")?;
+    let mut t = App::launch(&[b"/usr/bin/guskit", b"--canvas", b"200x120", FILE.as_bytes()], title(FILE))?;
     for (key, name) in [(25,"pencil"), (48,"brush"), (38,"line"), (19,"rectangle"), (46,"circle"), (33,"fill"), (18,"eraser")] {
         t.key(key, &[])?; t.wait_node("status", |v| v["tool"] == name)?;
     }
@@ -234,10 +236,10 @@ pub fn save_open() -> CaseResult {
     for file in files {
         match std::fs::remove_file(file) { Ok(()) => (), Err(e) if e.kind() == std::io::ErrorKind::NotFound => (), Err(e) => return Err(e.to_string().into()) }
     }
-    let mut t = App::launch(&[b"/usr/bin/guskit", b"--canvas", b"200x120", files[0].as_bytes()], "Gus Kit")?;
+    let mut t = App::launch(&[b"/usr/bin/guskit", b"--canvas", b"200x120", files[0].as_bytes()], title(files[0]))?;
     for (index, file) in files.into_iter().enumerate() {
         let argv: &[&[u8]] = &[b"/usr/bin/guskit", b"--canvas", b"200x120", file.as_bytes()];
-        if index != 0 { t.launch_next(argv, "Gus Kit")?; }
+        if index != 0 { t.launch_next(argv, title(file))?; }
         stroke(&mut t, 10)?;
         let mut image = Expected::white(); image.horizontal(10, 40, 10);
         expect(&mut t, &image)?;
@@ -245,7 +247,7 @@ pub fn save_open() -> CaseResult {
         t.key(31, &[Modifier::Ctrl])?;
         t.wait_node("status", |v| v["dirty"] == false && v["message"] == "Saved")?;
         close(&mut t)?;
-        t.launch_next(argv, "Gus Kit")?;
+        t.launch_next(argv, title(file))?;
         expect(&mut t, &image)?;
         close(&mut t)?;
     }
@@ -261,7 +263,7 @@ pub fn save_fails_cleanly() -> CaseResult {
     std::fs::create_dir_all(DIR).map_err(|e| e.to_string())?;
     std::fs::set_permissions(DIR, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
     std::fs::write(FILE, PNG).map_err(|e| e.to_string())?;
-    let mut t = App::launch_as(&[b"/usr/bin/guskit", b"--canvas", b"200x120", FILE.as_bytes()], "Gus Kit", 1000)?;
+    let mut t = App::launch_as(&[b"/usr/bin/guskit", b"--canvas", b"200x120", FILE.as_bytes()], title(FILE), 1000)?;
     t.wait_node("status", |v| v["message"] == "" && v["dirty"] == false && v["file"] == FILE)?;
     stroke(&mut t, 10)?;
     t.wait_node("status", |v| v["dirty"] == true)?;
@@ -282,7 +284,7 @@ pub fn open_malformed() -> CaseResult {
     match std::fs::remove_dir_all(DIR) { Ok(()) => (), Err(e) if e.kind() == std::io::ErrorKind::NotFound => (), Err(e) => return Err(e.to_string().into()) }
     std::fs::create_dir_all(DIR).map_err(|e| e.to_string())?;
     std::fs::write(FILE, b"\x89PNG\r\n\x1a\n\0\0").map_err(|e| e.to_string())?;
-    let mut t = App::launch(&[b"/usr/bin/guskit", b"--canvas", b"200x120", INITIAL.as_bytes()], "Gus Kit")?;
+    let mut t = App::launch(&[b"/usr/bin/guskit", b"--canvas", b"200x120", INITIAL.as_bytes()], title(INITIAL))?;
     stroke(&mut t, 10)?;
     let mut image = Expected::white(); image.horizontal(10, 40, 10);
     expect(&mut t, &image)?;
@@ -354,7 +356,7 @@ pub fn smb_save_open() -> CaseResult {
     close_saved(&mut t)?;
     for ext in ["png", "bmp"] {
         let file = format!("{}/drawing.{ext}", folder.0);
-        t.launch_next(&[b"/usr/bin/guskit", b"--canvas", b"200x120", file.as_bytes()], "Gus Kit")?;
+        t.launch_next(&[b"/usr/bin/guskit", b"--canvas", b"200x120", file.as_bytes()], title(&file))?;
         expect(&mut t, &image)?;
         close_saved(&mut t)?;
     }
@@ -383,7 +385,7 @@ pub fn smb_save_fails_cleanly() -> CaseResult {
     };
     let before = std::fs::read(FILE).map_err(|e| e.to_string())?;
     if before.len() != 93 || hash(&before) != SHA256 { return Err("unexpected read-only drawing bytes".into()); }
-    let mut t = App::launch(&[b"/usr/bin/guskit", b"--canvas", b"200x120", FILE.as_bytes()], "Gus Kit")?;
+    let mut t = App::launch(&[b"/usr/bin/guskit", b"--canvas", b"200x120", FILE.as_bytes()], title(FILE))?;
     t.wait_node("status", |v| v["file"] == FILE && v["dirty"] == false && v["message"] == "")?;
     // The fixture is a 16x16 blue/white checkerboard, copied onto the white canvas.
     let mut image = Expected::white();
@@ -460,7 +462,7 @@ pub fn smb_share_gone() -> CaseResult {
     let names = directory_names(&dir)?;
     close_saved(&mut t)?;
     phase("close-done");
-    t.launch_next(&[b"/usr/bin/guskit", b"--canvas", b"200x120", file.as_bytes()], "Gus Kit")?;
+    t.launch_next(&[b"/usr/bin/guskit", b"--canvas", b"200x120", file.as_bytes()], title(&file))?;
     t.wait_node("status", |v| v["file"] == file && v["dirty"] == false)?;
     phase("reopen-done");
     stroke(&mut t, 20)?;

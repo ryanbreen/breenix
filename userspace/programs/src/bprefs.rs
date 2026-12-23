@@ -204,6 +204,7 @@ fn show(pane: Pane) -> Result<(), AppError> {
     let mut app = app::App::new(uid, pane, about, users);
     app.replace_network(loaded(network::read()));
     app.replace_datetime(load_datetime());
+    app.zones = datetime::zones;
     let mut preferences = Preferences { prefs: Prefs::new(app), pending: None, read: Instant::now() };
     run("Preferences", view::WINDOW, &mut preferences)
 }

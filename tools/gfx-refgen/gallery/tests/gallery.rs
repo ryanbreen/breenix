@@ -281,6 +281,21 @@ fn a_narrow_windows_live_buttons_and_pickers_cancel_take_clicks() {
 }
 
 #[test]
+fn a_tile_is_chosen_when_the_button_comes_up_over_it() {
+    let mut g = at_try_it("Scroll views", WIDTH, HEIGHT);
+    let [x, y, ..] = bounds(&g, "page/try-it").expect("the live view");
+    let (on, off) = ((x + 20, y + 20), (x - 20, y + 20));
+    let before = report(&g);
+    for (up, chosen) in [(off, false), (on, true)] {
+        g.pointer(&InputState::from_raw(on.0, on.1, 0, 0, 0));
+        g.pointer(&InputState::from_raw(on.0, on.1, 1, 0, 10));
+        assert_eq!(report(&g), before, "the press alone chooses nothing");
+        g.pointer(&InputState::from_raw(up.0, up.1, 0, 1, 20));
+        assert_eq!(report(&g).starts_with("Tile 1 in view"), chosen, "released at {up:?}");
+    }
+}
+
+#[test]
 fn the_live_labels_width_holds_across_a_relayout() {
     let label_w = |g: &Gallery| g.tree().children.into_iter().find(|n| n.key == "page/try-label").expect("live label").bounds[2];
     for (w, h) in [(WIDTH, HEIGHT), (600, 400), (320, 400)] {

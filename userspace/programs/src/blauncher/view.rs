@@ -11,7 +11,7 @@ use libbui::widget::list::{List, ListEvent, ListItem};
 use libbui::widget::text_field::{TextEvent, TextField};
 use libbui::widget::Widget;
 use libbui::{drawing, InputState, Key, KeyInput, Rect, Theme};
-use libgfx::surface::{Rect as Clip, Surface};
+use libgfx::surface::Surface;
 
 use super::catalog::{self, Entry, Mode, ParseError};
 use super::layout::Layout;
@@ -216,12 +216,13 @@ impl View {
 fn app_icon(app: &Entry) -> Option<Icon> {
     match app.argv.first().map(String::as_str) {
         Some("/usr/bin/bfiles") => Some(Icon::Files),
+        Some("/usr/bin/bterm") => Some(Icon::Program),
         _ if app.mode == Mode::Terminal => Some(Icon::Program),
         _ => None,
     }
 }
 
-/// The panel's rounded edge, lit from the top left: the look's gradient runs from corner to
+/// The panel's edge, lit from the top left, around a rounded middle: the look's gradient runs from corner to
 /// corner across it.
 fn draw_edge(fb: &mut Surface, (w, h): (i32, i32), theme: &Theme) {
     /// One colour covers this much of the edge.
@@ -235,10 +236,9 @@ fn draw_edge(fb: &mut Surface, (w, h): (i32, i32), theme: &Theme) {
         let stop = (at / 256) as usize;
         mix(look.border[stop], look.border[stop + 1], (at % 256) as u8)
     };
+    // The window manager rounds the window, so the corners are filled to their points.
     for (x, y) in [(0, 0), (w - r, 0), (0, h - r), (w - r, h - r)] {
-        drawing::push_clip(fb, Clip::new(x, y, r, r));
-        drawing::rounded_rect(fb, 0, 0, w, h, r, color(x + r / 2, y + r / 2));
-        fb.pop_clip();
+        drawing::fill_rect(fb, x, y, r, r, color(x + r / 2, y + r / 2));
     }
     for x in (r..w - r).step_by(STEP as usize) {
         let part = STEP.min(w - r - x);
