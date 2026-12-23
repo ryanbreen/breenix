@@ -144,7 +144,7 @@ pub(crate) struct PreparedExecImage {
 }
 
 /// The environment of init and of the test programs the kernel starts itself.
-/// Every other process gets its environment from the one that started it.
+/// A process started with fork, exec, or spawn gets its environment from its parent.
 const FIRST_ENVIRONMENT: [&[u8]; 5] = [
     b"PATH=/bin:/sbin:/usr/local/cbin\0",
     b"HOME=/home\0",
