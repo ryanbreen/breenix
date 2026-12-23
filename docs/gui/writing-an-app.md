@@ -75,7 +75,7 @@ is that size scaled to the user's choice.
 
 ## Using a control
 
-Each control in `libbui::widget` is a value you keep between frames: `Button`, `Checkbox`,
+Each control in `libbui::widget` is a value you keep between frames: `Button`, `IconButton`, `Checkbox`,
 `RadioGroup`, `Switch`, `Label`, `Slider`, `TextField`, `List`, `ScrollView`, `TabBar`, `MenuBar`,
 `FilePicker`, and `FileBrowser`. Make it with its rectangle, then:
 
@@ -121,6 +121,16 @@ first: when `update` returns true, a bar took it. `wheel` and `key` scroll, and 
 scrolls just enough to show a part, such as the control that takes the focus. After each event,
 if `wake()` returns a delay, start a timer with it and call `tick` when it fires, so that a
 press held on a bar goes on scrolling.
+
+An `IconButton` shows a drawing you give it, with a name and a shortcut, and `set_selected` keeps
+one lit, such as the tool in use. A `Tooltip` shows that name and shortcut once the pointer has
+rested for half a second: pass it each pointer event with your buttons' `hint()`s, use its `wake`
+and `tick` as above, call `hide` for a key or the wheel, and draw it last.
+
+A `Popover` is a panel with an arrow, beside the control that opened it. Keep it while it is open
+and give it the pointer and the keys first. When it reports `Closed`, for a press outside it or
+Escape, drop it, and keep that event from your other controls. Draw it over your content, and then what
+is in it, inside its `rect()`.
 
 A `Form` is a page of settings: sections of labelled rows on cards. Describe it, and it lays itself
 out, scrolls, moves the keyboard from row to row, and reports itself in the UI tree. A `Row` is a

@@ -34,9 +34,10 @@ class FrameRepair(unittest.TestCase):
         code = code.replace('// APP_METHODS', '\n'.join(item(app, f'    fn {name}(')
                             for name in ['stroke_bounds', 'content_damage']))
         code = code.replace('// CONSTANTS', '\n'.join(line for line in app.splitlines()
-                            if line.startswith(('const NAMES:', 'const LABELS:'))))
+                            if line.startswith('const NAMES:')))
         code = code.replace('// PRODUCTION', '\n'.join(item(app, f'fn {name}(')
-                            for name in ['rgb', 'clip', 'framed', 'stroke', 'icon', 'union', 'draw_label', 'render', 'present_frame']))
+                            for name in ['rgb', 'clip', 'framed', 'knob', 'union', 'draw_label', 'render', 'present_frame']))
+        code = code.replace('// PANEL_MODULE', 'mod panel {\n' + source('userspace/programs/src/guskit/panel.rs') + '\n}')
         code = code.replace('// LOOK_MODULE', '#[allow(dead_code)] #[path="' + str(ROOT / 'userspace/programs/src/bwm/look.rs') + '"] mod look;')
         # Match real GPU initialization and clipping, including clear under replay.
         code = code.replace('pixels:vec![Color::WHITE;', 'pixels:vec![Color::rgb(0,0,0);')
