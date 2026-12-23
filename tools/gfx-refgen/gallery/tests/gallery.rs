@@ -67,6 +67,10 @@ fn a_click_on_each_sidebar_row_opens_its_page() {
     let mut g = Gallery::new(WIDTH, HEIGHT);
     let names = g.page_names();
     for i in (0..names.len()).rev() {
+        // The sidebar has more rows than the window is high: the wheel brings each into it.
+        let r = g.row(i);
+        g.pointer(&InputState::from_raw(r.x + r.w / 2, HEIGHT / 2, 0, 0, 0));
+        g.wheel(if r.y + r.h > HEIGHT { -100 } else if r.y < 0 { 100 } else { 0 });
         let r = g.row(i);
         click(&mut g, r.x + r.w / 2, r.y + r.h / 2);
         assert_eq!(g.current(), i, "row {i}");
