@@ -238,7 +238,7 @@ fn inherited_environment() -> *const *const u8 {
 ///
 /// Creates a child process directly without fork+exec, avoiding
 /// MAP_SHARED page table duplication issues. The child inherits the
-/// parent's process group, session, and cwd.
+/// parent's process group, session, cwd, and environment.
 ///
 /// # Arguments
 /// * `path` - Null-terminated path to the ELF binary (e.g., b"/bin/blauncher\0")
@@ -249,7 +249,7 @@ fn inherited_environment() -> *const *const u8 {
 pub fn spawn(path: &[u8]) -> Result<Pid, Error> {
     debug_assert!(path.last() == Some(&0), "spawn path must be null-terminated");
     let ret = unsafe {
-        raw::syscall2(nr::SPAWN, path.as_ptr() as u64, 0)
+        raw::syscall3(nr::SPAWN, path.as_ptr() as u64, 0, inherited_environment() as u64)
     };
     Error::from_syscall(ret as i64).map(Pid::from_raw)
 }
@@ -265,7 +265,7 @@ pub fn spawn(path: &[u8]) -> Result<Pid, Error> {
 pub fn spawnv(path: &[u8], argv: *const *const u8) -> Result<Pid, Error> {
     debug_assert!(path.last() == Some(&0), "spawnv path must be null-terminated");
     let ret = unsafe {
-        raw::syscall2(nr::SPAWN, path.as_ptr() as u64, argv as u64)
+        raw::syscall3(nr::SPAWN, path.as_ptr() as u64, argv as u64, inherited_environment() as u64)
     };
     Error::from_syscall(ret as i64).map(Pid::from_raw)
 }

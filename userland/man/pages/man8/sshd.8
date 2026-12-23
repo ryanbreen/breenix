@@ -19,6 +19,10 @@ password or keyboard-interactive login, unknown users are refused, and
 root does not log in. The account must also pass the checks login makes:
 the account must not be expired, and its shell must be listed in /etc/shells.
 .PP
+A command request runs as the account's shell with \-c and the client's
+command string, byte for byte; a command containing a NUL byte is refused
+with status 1.
+.PP
 A session with a terminal gets a pseudoterminal owned by the account,
 and it is recorded in utmp, wtmp, and lastlog while it runs.
 A connection that ends without a key the account authorizes is recorded

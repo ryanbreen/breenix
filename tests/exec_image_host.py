@@ -89,15 +89,17 @@ fn spawn_keeps_every_argument_past_sixty_four() {
     let strings: Vec<Vec<u8>> = (0..300).map(|i| format!("argument-{i}\0").into_bytes()).collect();
     let mut vector: Vec<u64> = strings.iter().map(|s| s.as_ptr() as u64).collect();
     vector.push(0);
-    let args = Arguments::for_spawn(b"/bin/child", vector.as_ptr() as u64).unwrap();
+    let args = Arguments::for_spawn(b"/bin/child", vector.as_ptr() as u64, 0).unwrap();
     assert_eq!(args.slices().unwrap().0, strings.iter().map(Vec::as_slice).collect::<Vec<_>>());
 }
 #[test]
 fn spawn_names_the_program_when_the_list_is_absent_or_empty() {
     let empty = [0u64];
+    let home = b"HOME=/home/ud\0";
+    let environment = [home.as_ptr() as u64, 0];
     for vector in [0, empty.as_ptr() as u64] {
-        let args = Arguments::for_spawn(b"/bin/child", vector).unwrap();
-        assert_eq!(args.slices().unwrap().0, [b"/bin/child\0".as_slice()]);
+        let args = Arguments::for_spawn(b"/bin/child", vector, environment.as_ptr() as u64).unwrap();
+        assert_eq!(args.slices().unwrap(), (vec![b"/bin/child\0".as_slice()], vec![home.as_slice()]));
     }
 }
 #[test]
@@ -107,9 +109,9 @@ fn spawn_refuses_a_list_over_arg_max() {
     let fits = ARG_MAX / (string.len() + 8);
     let mut vector = vec![string.as_ptr() as u64; fits];
     vector.push(0);
-    assert_eq!(Arguments::for_spawn(b"/bin/child", vector.as_ptr() as u64).unwrap().slices().unwrap().0.len(), fits);
+    assert_eq!(Arguments::for_spawn(b"/bin/child", vector.as_ptr() as u64, 0).unwrap().slices().unwrap().0.len(), fits);
     vector.insert(0, string.as_ptr() as u64);
-    assert_eq!(Arguments::for_spawn(b"/bin/child", vector.as_ptr() as u64).err(), Some(E2BIG as u64));
+    assert_eq!(Arguments::for_spawn(b"/bin/child", vector.as_ptr() as u64, 0).err(), Some(E2BIG as u64));
 }
 #[test]
 fn mapped_elf_is_returned_without_another_read() {
@@ -186,7 +188,7 @@ builders = (ROOT / "kernel/src/process/manager.rs").read_text().split("    fn bu
 assert len(builders) == 2
 for builder in builders:
     builder = builder[:builder.index("Self::finish_build(")]
-    assert "exec::stack_size(argv, &default_env)?" in builder, "a spawned child's stack ignores its arguments"
+    assert "exec::stack_size(argv, envp)?" in builder, "a spawned child's stack ignores its arguments"
 # The production module's super is the harness root in this isolated compilation.
 production = (arguments + images).replace("super::", "")
 staging = f'#[allow(dead_code)] #[path = "{ROOT / "kernel/src/syscall/staging.rs"}"] mod staging;'

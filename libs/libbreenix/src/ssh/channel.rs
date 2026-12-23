@@ -65,7 +65,8 @@ impl Channel {
 /// Program selected by the client's RFC 4254 section 6.5 start request.
 pub enum SessionCommand {
     Shell,
-    Exec(String),
+    /// The command string's bytes as the client sent them.
+    Exec(Vec<u8>),
     Sftp,
 }
 
@@ -162,7 +163,7 @@ pub(super) fn server_handle_channel_request(
         b"exec" if setup => {
             let exec =
                 SshBuf::get_string(msg, &mut pos).ok_or(SshError::Protocol("bad exec command"))?;
-            command = Some(SessionCommand::Exec(String::from_utf8_lossy(exec).into_owned()));
+            command = Some(SessionCommand::Exec(exec.to_vec()));
             true
         }
         b"subsystem" if setup => {
