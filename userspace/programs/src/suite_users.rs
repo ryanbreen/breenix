@@ -30,6 +30,7 @@ mod suite_net_raw;
 mod suite_proc_needs;
 mod suite_sched_needs;
 mod suite_report_needs;
+mod suite_devtime_needs;
 mod suite_proc_devices;
 
 static SUITE: Suite = suite(
@@ -139,6 +140,9 @@ static SUITE: Suite = suite(
             case("sysfs-memory", "Each memory block's sysfs directory reports it online and not removable, the blocks cover MemTotal, and a write to state fails (EOPNOTSUPP)", suite_report_needs::sysfs_memory),
             case("hugepages", "meminfo, status, and sysfs report an empty huge-page pool; growing it fails (EOPNOTSUPP), MAP_HUGETLB and SHM_HUGETLB fail (ENOMEM for root, EPERM for a user), and MAP_HUGETLB on a bad descriptor fails (EBADF)", suite_report_needs::hugepages),
             case("no-proc-profile", "There is no /proc/profile (ENOENT), as on a kernel booted without profile=", suite_report_needs::no_proc_profile),
+            case("watchdog-status", "/dev/watchdog's GETSUPPORT, GETSTATUS, GETBOOTSTATUS, and GETTIMELEFT agree with /sys/class/watchdog/watchdog0, which reads inactive again after magic close", suite_devtime_needs::watchdog_status),
+            case("rtc-set-time", "Root's RTC_SET_TIME moves the RTC and puts it back (EIO on a firmware clock Breenix does not drive yet), bad dates fail (EINVAL), and a user's fails (EPERM)", suite_devtime_needs::rtc_set_time),
+            case("rtc-alarm", "RTC_ALM_SET, RTC_WKALM_SET, and RTC_AIE_ON/OFF set, read, enable, and disable the alarm for root only (EPERM), an alarm the clock cannot hold fails (EINVAL), and there is no /sys/power/state (ENOENT); a firmware clock Breenix does not drive yet refuses the six alarm requests (EINVAL)", suite_devtime_needs::rtc_alarm),
             case("proc-fd-other", "Refuse descriptor and private process access across users", proc_fd_other),
             case("proc-environ-other", "Refuse another user’s initial environment", proc_environ_other),
             case("proc-exe-other-eacces", "A user cannot read another user's /proc/<pid>/exe (EACCES) and may read their own", proc_exe_other),

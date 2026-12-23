@@ -13,8 +13,8 @@ mod text;
 mod sysfs_layout;
 
 use sysfs_layout::{
-    huge_page_refusal, lookup, meminfo_hugepages, BlockFile, Facts, Node, BLOCK_SIZE, HUGETLB_SHM_GROUP, ZONE_DMA32,
-    ZONE_NORMAL,
+    huge_page_refusal, lookup, meminfo_hugepages, BlockFile, Facts, Node, WatchdogFacts, BLOCK_SIZE,
+    HUGETLB_SHM_GROUP, ZONE_DMA32, ZONE_NORMAL,
 };
 
 struct Fixture {
@@ -22,9 +22,13 @@ struct Fixture {
     reported: u32,
     max: u32,
     ram: Vec<(u64, u64, usize)>,
+    watchdog: WatchdogFacts,
 }
 
 impl Facts for Fixture {
+    fn watchdog(&self) -> WatchdogFacts {
+        self.watchdog
+    }
     fn cpu_online(&self, cpu: u32) -> bool {
         self.online.contains(&cpu)
     }
@@ -55,7 +59,54 @@ fn machine() -> Fixture {
             (0x10_0000, 3 * GIB, ZONE_DMA32),
             (4 * GIB, 5 * GIB + BLOCK_SIZE / 2, ZONE_NORMAL),
         ],
+        watchdog: WatchdogFacts {
+            identity: "Breenix software timer",
+            active: false,
+            timeout: 120,
+            timeleft: 0,
+            status: 0,
+            bootstatus: 0,
+        },
     }
+}
+
+/// K63: sysfs-class-watchdog's read-only files for the one watchdog, with
+/// the same values the device's GET requests return; `status` in hex.
+#[test]
+fn k63_watchdog_class_files() {
+    let mut facts = machine();
+    assert_eq!(list("/sys", &facts), ["devices", "kernel", "class"]);
+    assert_eq!(list("/sys/class", &facts), ["watchdog"]);
+    assert_eq!(list("/sys/class/watchdog", &facts), ["watchdog0"]);
+    let dir = "/sys/class/watchdog/watchdog0";
+    assert_eq!(list(dir, &facts), ["identity", "state", "status", "bootstatus", "timeout", "timeleft"]);
+    assert_eq!(lookup("/sys/class/watchdog/watchdog1", &facts), None);
+    assert_eq!(read(&format!("{dir}/identity"), &facts), "Breenix software timer\n");
+    assert_eq!(read(&format!("{dir}/state"), &facts), "inactive\n");
+    assert_eq!(read(&format!("{dir}/status"), &facts), "0x0\n");
+    assert_eq!(read(&format!("{dir}/bootstatus"), &facts), "0\n");
+    assert_eq!(read(&format!("{dir}/timeout"), &facts), "120\n");
+    assert_eq!(read(&format!("{dir}/timeleft"), &facts), "0\n");
+    facts.watchdog = WatchdogFacts {
+        identity: "Intel 6300ESB timer",
+        active: true,
+        timeout: 30,
+        timeleft: 29,
+        status: 0x8000,
+        bootstatus: 0x20,
+    };
+    assert_eq!(read(&format!("{dir}/identity"), &facts), "Intel 6300ESB timer\n");
+    assert_eq!(read(&format!("{dir}/state"), &facts), "active\n");
+    assert_eq!(read(&format!("{dir}/status"), &facts), "0x8000\n");
+    assert_eq!(read(&format!("{dir}/bootstatus"), &facts), "32\n");
+    assert_eq!(read(&format!("{dir}/timeout"), &facts), "30\n");
+    assert_eq!(read(&format!("{dir}/timeleft"), &facts), "29\n");
+    for name in ["identity", "state", "status", "bootstatus", "timeout", "timeleft"] {
+        let node = lookup(&format!("{dir}/{name}"), &facts).unwrap();
+        assert!(!node.writable(), "{name}");
+        assert_eq!(node.mode(), 0o100444, "{name}");
+    }
+    assert_eq!(lookup(dir, &facts).unwrap().mode(), 0o040755);
 }
 
 fn read(path: &str, facts: &Fixture) -> String {

@@ -1,0 +1,229 @@
+//! Host tests for kernel wave 2 lane 4, devices and time: the watchdog
+//! status requests (K63) from `kernel/src/fs/devfs/watchdog_state.rs`, and
+//! the RTC alarm requests (K62) from `kernel/src/time/rtc_alarm.rs`.
+#![cfg(test)]
+
+#[path = "../../../kernel/src/fs/devfs/watchdog_state.rs"]
+mod watchdog_state;
+#[path = "../../../kernel/src/time/rtc_alarm.rs"]
+mod rtc_alarm;
+
+use rtc_alarm::{
+    accept, calendar, clock, daily_bytes, daily_fields, daily_tm, next_after, next_from, tm, Kind, WkAlrm, DAY,
+    RTC_AIE_OFF, RTC_AIE_ON, RTC_ALM_READ, RTC_ALM_SET, RTC_WKALM_RD, RTC_WKALM_SET,
+};
+use watchdog_state::{
+    boot_status, info, Timer, WDIOC_GETBOOTSTATUS, WDIOC_GETSTATUS, WDIOC_GETSUPPORT, WDIOC_GETTIMELEFT,
+    WDIOF_CARDRESET, WDIOF_KEEPALIVEPING, WDIOF_MAGICCLOSE, WDIOF_SETTIMEOUT,
+};
+
+/// ioctl(2)'s request encoding on x86_64 and aarch64: the direction in bits
+/// 30-31 (1 write, 2 read), the argument size in bits 16-29, the type in
+/// bits 8-15, and the number in bits 0-7.
+fn request(dir: u64, kind: u8, nr: u8, size: usize) -> u64 {
+    dir << 30 | (size as u64) << 16 | u64::from(kind) << 8 | u64::from(nr)
+}
+const NONE: u64 = 0;
+const WRITE: u64 = 1;
+const READ: u64 = 2;
+
+/// The watchdog API's requests: GETSUPPORT reads struct watchdog_info (two
+/// u32 fields and a 32-byte identity), the others an int.
+#[test]
+fn k63_request_numbers_and_watchdog_info_layout() {
+    assert_eq!(core::mem::size_of::<watchdog_state::Info>(), 40);
+    assert_eq!(WDIOC_GETSUPPORT, request(READ, b'W', 0, 40));
+    assert_eq!(WDIOC_GETSTATUS, request(READ, b'W', 1, 4));
+    assert_eq!(WDIOC_GETBOOTSTATUS, request(READ, b'W', 2, 4));
+    assert_eq!(WDIOC_GETTIMELEFT, request(READ, b'W', 10, 4));
+}
+
+/// The options name only what the backend can report: a card reset only
+/// for the timer that latches one, and a keepalive reply for both.
+#[test]
+fn k63_support_reports_only_what_the_backend_knows() {
+    let common = WDIOF_SETTIMEOUT | WDIOF_MAGICCLOSE | WDIOF_KEEPALIVEPING;
+    for hardware in [false, true] {
+        let info = info(hardware);
+        let expected = if hardware { common | WDIOF_CARDRESET } else { common };
+        assert_eq!(info.options, expected, "hardware {hardware}");
+        assert_eq!(info.firmware_version, 0);
+        let end = info.identity.iter().position(|&b| b == 0).expect("identity ends in NUL");
+        assert!(end > 0, "identity is not empty");
+        assert!(info.identity[end..].iter().all(|&b| b == 0));
+        assert_eq!(watchdog_state::identity(hardware).as_bytes(), &info.identity[..end]);
+    }
+    assert_ne!(watchdog_state::identity(false), watchdog_state::identity(true));
+    assert_eq!(boot_status(false), 0);
+    assert_eq!(boot_status(true), WDIOF_CARDRESET);
+}
+
+/// GETSTATUS reports a keepalive seen since it last asked, once; a status
+/// read that is not GETSTATUS (the sysfs file) leaves it.
+#[test]
+fn k63_status_reports_each_keepalive_once() {
+    let mut timer = Timer::new();
+    assert_eq!(timer.status(), 0);
+    assert!(timer.open(0), "open is a keepalive");
+    assert_eq!(timer.status(), WDIOF_KEEPALIVEPING);
+    assert_eq!(timer.take_status(), WDIOF_KEEPALIVEPING);
+    assert_eq!(timer.take_status(), 0);
+    timer.write(b"", 1);
+    assert_eq!(timer.take_status(), 0, "an empty write is not a keepalive");
+    timer.keepalive(2);
+    timer.write(b"V", 3);
+    assert_eq!(timer.take_status(), WDIOF_KEEPALIVEPING);
+    assert!(timer.set(5, 4));
+    assert_eq!(timer.take_status(), WDIOF_KEEPALIVEPING, "a new timeout restarts the count");
+}
+
+/// The time left in whole seconds, rounded down, while the timer runs; 0
+/// while it is stopped. Magic close stops the count; another close
+/// leaves it running.
+#[test]
+fn k63_time_left_and_state() {
+    let mut timer = Timer::new();
+    assert!(!timer.active());
+    assert_eq!(timer.time_left(0), 0);
+    assert!(timer.open(1_000));
+    assert!(timer.active());
+    assert_eq!(timer.time_left(1_000), 120);
+    assert_eq!(timer.time_left(1_001), 119);
+    assert_eq!(timer.time_left(120_000), 1);
+    assert_eq!(timer.time_left(120_999), 0);
+    assert_eq!(timer.time_left(121_000), 0);
+    assert_eq!(timer.time_left(500_000), 0);
+    assert!(timer.set(30, 2_000));
+    assert_eq!((timer.timeout(), timer.time_left(2_500)), (30, 29));
+    timer.close();
+    assert!(timer.active(), "a close without the magic character leaves it running");
+    let mut timer = Timer::new();
+    assert!(timer.open(0));
+    timer.write(b"V", 10);
+    timer.close();
+    assert!(!timer.active());
+    assert_eq!(timer.time_left(20), 0);
+}
+
+/// rtc(4)'s requests: the alarm enables carry no argument, the h:m:s alarm
+/// struct rtc_time (nine ints), and the wake alarm struct rtc_wkalrm.
+#[test]
+fn k62_request_numbers_and_wkalrm_layout() {
+    assert_eq!(core::mem::size_of::<WkAlrm>(), 40);
+    assert_eq!(core::mem::offset_of!(WkAlrm, time), 4);
+    assert_eq!(RTC_AIE_ON, request(NONE, b'p', 0x01, 0));
+    assert_eq!(RTC_AIE_OFF, request(NONE, b'p', 0x02, 0));
+    assert_eq!(RTC_ALM_SET, request(WRITE, b'p', 0x07, 36));
+    assert_eq!(RTC_ALM_READ, request(READ, b'p', 0x08, 36));
+    assert_eq!(RTC_WKALM_SET, request(WRITE, b'p', 0x0f, 40));
+    assert_eq!(RTC_WKALM_RD, request(READ, b'p', 0x10, 40));
+}
+
+/// struct rtc_time with struct tm's origins: a full date converts to and
+/// from Unix seconds, with the weekday and day of the year filled in.
+#[test]
+fn k62_calendar_round_trips() {
+    // 2024-02-29 23:59:58 UTC, a Thursday, day 59 of a leap year.
+    let leap = [58, 59, 23, 29, 1, 124, 4, 59, 0];
+    let stamp = calendar(&leap).unwrap();
+    assert_eq!(stamp, 1_709_251_198);
+    assert_eq!(tm(stamp), leap);
+    assert_eq!(tm(0), [0, 0, 0, 1, 0, 70, 4, 0, 0]);
+    // The weekday, day of the year, and DST flag are outputs only.
+    assert_eq!(calendar(&[58, 59, 23, 29, 1, 124, -1, -1, -1]), Some(stamp));
+    assert_eq!(calendar(&[59, 59, 23, 31, 11, 205, 0, 0, 0]), Some(4_291_747_199));
+    for bad in [
+        [0, 0, 0, 29, 1, 123, 0, 0, 0], // 2023 is not a leap year
+        [0, 0, 0, 31, 3, 124, 0, 0, 0], // April has 30 days
+        [0, 0, 0, 1, 12, 124, 0, 0, 0], // tm_mon is 0-11
+        [0, 0, 0, 0, 0, 124, 0, 0, 0],  // tm_mday is 1-31
+        [0, 0, 24, 1, 0, 124, 0, 0, 0],
+        [0, 60, 0, 1, 0, 124, 0, 0, 0],
+        [60, 0, 0, 1, 0, 124, 0, 0, 0],
+        [0, 0, 0, 1, 0, 69, 0, 0, 0], // before the Unix epoch
+        [0, 0, 0, 1, 0, 206, 0, 0, 0], // after 2105, past both clocks' range
+        [0, 0, 0, 1, 0, i32::MAX, 0, 0, 0],
+        [-1, 0, 0, 1, 0, 124, 0, 0, 0],
+    ] {
+        assert_eq!(calendar(&bad), None, "{bad:?}");
+    }
+    assert_eq!(clock(&[5, 4, 3, 0, 0, 0, 0, 0, 0]), Some(3 * 3600 + 4 * 60 + 5));
+    assert_eq!(clock(&[0, 0, 24, 0, 0, 0, 0, 0, 0]), None);
+}
+
+/// The next time of day at or after (`next_from`) or strictly after
+/// (`next_after`) a moment, across midnight.
+#[test]
+fn k62_next_time_of_day() {
+    let midnight = 1_709_251_200; // 2024-03-01 00:00:00
+    let now = midnight - 2; // 23:59:58
+    assert_eq!(next_from(now, 86_398), now);
+    assert_eq!(next_after(now, 86_398), now + DAY);
+    assert_eq!(next_from(now, 86_399), now + 1);
+    assert_eq!(next_from(now, 0), midnight);
+    assert_eq!(next_after(now, 1), midnight + 1);
+    assert_eq!(next_from(now, 3600), midnight + 3600);
+}
+
+/// An enabled alarm must lie ahead, less than a day ahead on a time-of-day
+/// alarm (a day ahead has today's time of day) and within 32 bits on a
+/// seconds counter. A disabled one only needs a valid date.
+#[test]
+fn k62_which_alarms_the_hardware_can_hold() {
+    let now = 1_000_000;
+    for kind in [Kind::Daily, Kind::Counter] {
+        assert_eq!(accept(kind, now, now, true), Err(22), "{kind:?}: now is not ahead");
+        assert_eq!(accept(kind, now, now - 5, true), Err(22));
+        assert_eq!(accept(kind, now, now + 1, true), Ok(()));
+        assert_eq!(accept(kind, now, now + DAY - 1, true), Ok(()));
+        assert_eq!(accept(kind, now, now - 5, false), Ok(()));
+    }
+    assert_eq!(accept(Kind::Daily, now, now + DAY, true), Err(22));
+    assert_eq!(accept(Kind::Counter, now, now + DAY, true), Ok(()));
+    assert_eq!(accept(Kind::Counter, now, now + DAY + 1, true), Ok(()));
+    assert_eq!(accept(Kind::Daily, now, u64::from(u32::MAX) + 1, false), Ok(()));
+    assert_eq!(accept(Kind::Counter, now, u64::from(u32::MAX) + 1, false), Err(22));
+}
+
+const BCD_12H: u8 = 0x00;
+const BINARY_24H: u8 = 0x06;
+const BCD_24H: u8 = 0x02;
+
+/// The CMOS alarm bytes in each data and hour mode, with the don't-care
+/// code (top two bits set) as -1; an out-of-range field is refused.
+#[test]
+fn k62_cmos_alarm_bytes() {
+    // [seconds, minutes, hours]
+    assert_eq!(daily_bytes([5, 30, 0], BCD_12H), [0x05, 0x30, 0x12]);
+    assert_eq!(daily_bytes([5, 30, 12], BCD_12H), [0x05, 0x30, 0x92]);
+    assert_eq!(daily_bytes([5, 30, 23], BCD_12H), [0x05, 0x30, 0x91]);
+    assert_eq!(daily_bytes([59, 59, 23], BINARY_24H), [59, 59, 23]);
+    assert_eq!(daily_bytes([0, 7, 19], BCD_24H), [0x00, 0x07, 0x19]);
+    assert_eq!(daily_bytes([-1, 7, -1], BCD_24H), [0xff, 0x07, 0xff]);
+    for status in [BCD_12H, BINARY_24H, BCD_24H] {
+        for hour in 0..24 {
+            for (second, minute) in [(0, 0), (59, 1), (30, 45)] {
+                let fields = [second, minute, hour];
+                let raw = daily_bytes(fields, status);
+                let now = 1_709_251_200; // midnight
+                let at = daily_tm(raw, status, false, now);
+                assert_eq!([at[0], at[1], at[2]], fields, "status {status:#x}");
+                assert_eq!(calendar(&at), Some(now + (hour * 3600 + minute * 60 + second) as u64));
+            }
+        }
+    }
+    let now = 1_709_251_200 + 10 * 3600; // 10:00:00
+    let earlier = daily_tm(daily_bytes([0, 0, 9], BINARY_24H), BINARY_24H, false, now);
+    assert_eq!(calendar(&earlier), Some(now + 23 * 3600), "an earlier time of day is tomorrow");
+    let wild = daily_tm([0xc5, 0x30, 0xff], BCD_24H, false, now);
+    assert_eq!(wild, [-1, 30, -1, -1, -1, -1, -1, -1, 0], "a don't-care field has no date");
+    // A day-of-month qualifier (register D on Intel's RTCs) fixes a date the
+    // bytes do not give, so the date reads -1 and the time of day stays.
+    let qualified = daily_tm(daily_bytes([1, 2, 3], BCD_24H), BCD_24H, true, now);
+    assert_eq!(qualified, [1, 2, 3, -1, -1, -1, -1, -1, 0]);
+    assert_eq!(daily_fields(&[5, 4, 3, 0, 0, 0, 0, 0, 0], true), Some([5, 4, 3]));
+    assert_eq!(daily_fields(&[-1, -1, -1, 0, 0, 0, 0, 0, 0], true), Some([-1, -1, -1]));
+    assert_eq!(daily_fields(&[-1, 4, 3, 0, 0, 0, 0, 0, 0], false), None);
+    assert_eq!(daily_fields(&[0, 0, 24, 0, 0, 0, 0, 0, 0], true), None);
+    assert_eq!(daily_fields(&[-2, 0, 0, 0, 0, 0, 0, 0, 0], true), None);
+}

@@ -259,8 +259,113 @@ fn console() -> Result<crate::tty::ctty::TtyRef, SyscallResult> {
     }
 }
 
-/// RTC_RD_TIME on /dev/rtc.
+/// Serializes the RTC's alarm requests and RTC_SET_TIME. A setter checks,
+/// programs, and checks again under it, so another setter cannot land in
+/// between or be undone by this one's rollback, and a reader sees an alarm
+/// before or after a change, not during one. Arguments are copied in before
+/// it is taken and results copied out after it is released.
+fn rtc_lock() -> crate::sync::SleepGuard<'static, ()> {
+    static SETTER: spin::Once<crate::sync::SleepLock<()>> = spin::Once::new();
+    SETTER.call_once(|| crate::sync::SleepLock::new(())).lock()
+}
+
+/// rtc(4)'s alarm requests (need K62); `time::rtc_alarm` holds the rules.
+/// Only root changes the alarm (EPERM, as for RTC_SET_TIME); a clock with no
+/// alarm Breenix drives refuses the six alarm requests with EINVAL. The
+/// argument is copied in before the clock is read, RTC_AIE_ON and RTC_AIE_OFF
+/// do not read the clock at all, and an enabled alarm is checked again against
+/// the clock once programmed: one now out of reach (its time passed, or the
+/// PC RTC's day was exceeded) is turned off and refused (EINVAL), and a clock
+/// that cannot be read then turns it off with EIO.
+fn rtc_alarm_ioctl(request: u64, arg: u64) -> Result<(), u64> {
+    use crate::time::rtc::{self, AlarmAt, AlarmTime};
+    use crate::time::rtc_alarm::{self as alarm, Kind, Tm, WkAlrm};
+    let einval = super::errno::EINVAL as u64;
+    let kind = rtc::alarm_kind().ok_or(einval)?;
+    let reads = matches!(request, alarm::RTC_ALM_READ | alarm::RTC_WKALM_RD);
+    if !reads && !matches!(super::handlers::sys_geteuid(), SyscallResult::Ok(0)) {
+        return Err(super::errno::EPERM as u64);
+    }
+    let now = || rtc::read_rtc_time().map_err(|_| EIO);
+    match request {
+        alarm::RTC_AIE_ON | alarm::RTC_AIE_OFF => {
+            let _setter = rtc_lock();
+            rtc::write_alarm(None, Some(request == alarm::RTC_AIE_ON)).map_err(|_| EIO)
+        }
+        alarm::RTC_ALM_SET => {
+            let tm: Tm = super::userptr::copy_from_user(arg as *const Tm)?;
+            let _setter = rtc_lock();
+            let time = match kind {
+                Kind::Daily => AlarmTime::Daily(alarm::daily_fields(&tm, true).ok_or(einval)?),
+                Kind::Counter => {
+                    let of_day = alarm::clock(&tm).ok_or(einval)?;
+                    let now = now()?;
+                    let at = alarm::next_after(now, of_day);
+                    alarm::accept(kind, now, at, false).map_err(|e| e as u64)?;
+                    AlarmTime::Counter(at as u32)
+                }
+            };
+            rtc::write_alarm(Some(time), None).map_err(|_| EIO)
+        }
+        alarm::RTC_WKALM_SET => {
+            let wake: WkAlrm = super::userptr::copy_from_user(arg as *const WkAlrm)?;
+            let at = alarm::calendar(&wake.time).ok_or(einval)?;
+            let time = match kind {
+                Kind::Daily => AlarmTime::Daily(alarm::daily_fields(&wake.time, false).ok_or(einval)?),
+                Kind::Counter => AlarmTime::Counter(at as u32),
+            };
+            let enabled = wake.enabled != 0;
+            let _setter = rtc_lock();
+            alarm::accept(kind, now()?, at, enabled).map_err(|e| e as u64)?;
+            rtc::write_alarm(Some(time), Some(enabled)).map_err(|_| EIO)?;
+            if !enabled {
+                return Ok(());
+            }
+            // A match that passed while the alarm was programmed would come a
+            // day late on the PC RTC; the PL031 counter would not match again.
+            let refused = match now() {
+                Ok(after) => alarm::accept(kind, after, at, true).err().map(|e| e as u64),
+                Err(e) => Some(e),
+            };
+            match refused {
+                None => Ok(()),
+                Some(e) => {
+                    rtc::write_alarm(None, Some(false)).map_err(|_| EIO)?;
+                    Err(e)
+                }
+            }
+        }
+        _ => {
+            // Under the lock, so no setter's change is seen halfway; it is
+            // released before the copy out.
+            let (now, state) = {
+                let _reader = rtc_lock();
+                let now = now()?;
+                (now, rtc::read_alarm(request == alarm::RTC_WKALM_RD).map_err(|_| EIO)?)
+            };
+            let time = match state.at {
+                AlarmAt::Daily { raw, status_b, qualified } => alarm::daily_tm(raw, status_b, qualified, now),
+                AlarmAt::Counter(at) => alarm::tm(u64::from(at)),
+            };
+            if request == alarm::RTC_ALM_READ {
+                return super::userptr::copy_to_user(arg as *mut Tm, &time);
+            }
+            let wake = WkAlrm { enabled: u8::from(state.enabled), pending: u8::from(state.pending), pad: [0; 2], time };
+            super::userptr::copy_to_user(arg as *mut WkAlrm, &wake)
+        }
+    }
+}
+
+/// rtc(4) on /dev/rtc0: RTC_RD_TIME, root's RTC_SET_TIME, and the alarm requests.
 fn rtc_ioctl(request: u64, arg: u64) -> SyscallResult {
+    use crate::time::rtc_alarm as alarm;
+    if matches!(request, alarm::RTC_AIE_ON | alarm::RTC_AIE_OFF | alarm::RTC_ALM_SET | alarm::RTC_ALM_READ
+        | alarm::RTC_WKALM_SET | alarm::RTC_WKALM_RD) {
+        return match rtc_alarm_ioctl(request, arg) {
+            Ok(()) => SyscallResult::Ok(0),
+            Err(e) => SyscallResult::Err(e),
+        };
+    }
     if request == 0x4024_700a { // RTC_SET_TIME: UTC calendar, root only.
         if !matches!(super::handlers::sys_geteuid(), SyscallResult::Ok(0)) {
             return SyscallResult::Err(1);
@@ -277,6 +382,7 @@ fn rtc_ioctl(request: u64, arg: u64) -> SyscallResult {
             month: (tm[4] + 1) as u8, day: tm[3] as u8,
             hour: tm[2] as u8, minute: tm[1] as u8, second: tm[0] as u8 };
         if dt.day > crate::time::rtc::days_in_month(dt.month, dt.year) { return SyscallResult::Err(22); }
+        let _setter = rtc_lock();
         return match crate::time::rtc::write_rtc_time(dt) {
             Ok(()) => SyscallResult::Ok(0), Err(_) => SyscallResult::Err(5),
         };
