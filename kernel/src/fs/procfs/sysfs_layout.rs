@@ -16,6 +16,11 @@
 //!   `/sys/kernel/mm/hugepages/hugepages-<size>kB` directory and its six
 //!   files, and the meminfo lines.
 //! - proc(5): `HugetlbPages` in `/proc/<pid>/status`.
+//! - The kernel's sysfs-class-watchdog ABI document (need K63):
+//!   `/sys/class/watchdog/watchdogN/` with read-only `identity`, `state`
+//!   ("active" or "inactive"), `status` and `bootstatus` (GETSTATUS's and
+//!   GETBOOTSTATUS's flags), `timeout`, and `timeleft`, in seconds. Breenix
+//!   writes `status` in hexadecimal with a 0x prefix and the rest in decimal.
 //! - Black-box reads of a Linux 6.8 x86_64 host's `/sys` (read-only cat and
 //!   ls): `block_size_bytes` is bare lowercase hexadecimal, `phys_index` is
 //!   eight hexadecimal digits, an empty CPU list is an empty line, cpu0 has
@@ -92,6 +97,32 @@ pub enum Node {
     Hugepages,
     HugeSize,
     Huge(HugeFile),
+    Class,
+    WatchdogClass,
+    Watchdog,
+    WatchdogFile(WatchdogFile),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WatchdogFile {
+    Identity,
+    State,
+    Status,
+    BootStatus,
+    Timeout,
+    TimeLeft,
+}
+
+/// The watchdog's state, as `/dev/watchdog`'s status requests report it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct WatchdogFacts {
+    pub identity: &'static str,
+    /// Whether the /dev/watchdog deadline is running.
+    pub active: bool,
+    pub timeout: i32,
+    pub timeleft: i32,
+    pub status: u32,
+    pub bootstatus: u32,
 }
 
 /// What the tree reports, read from the kernel at each call.
@@ -104,6 +135,8 @@ pub trait Facts {
     fn cpu_max(&self) -> u32;
     /// Each usable RAM range, `[start, end)` in bytes, with its zone.
     fn ram(&self, each: &mut dyn FnMut(u64, u64, usize));
+    /// The one watchdog, `/dev/watchdog`.
+    fn watchdog(&self) -> WatchdogFacts;
 }
 
 const CPU_LISTS: [(&str, CpuList); 5] = [
@@ -120,6 +153,14 @@ const BLOCK_FILES: [(&str, BlockFile); 6] = [
     ("phys_device", BlockFile::PhysDevice),
     ("removable", BlockFile::Removable),
     ("valid_zones", BlockFile::ValidZones),
+];
+const WATCHDOG_FILES: [(&str, WatchdogFile); 6] = [
+    ("identity", WatchdogFile::Identity),
+    ("state", WatchdogFile::State),
+    ("status", WatchdogFile::Status),
+    ("bootstatus", WatchdogFile::BootStatus),
+    ("timeout", WatchdogFile::Timeout),
+    ("timeleft", WatchdogFile::TimeLeft),
 ];
 const HUGE_FILES: [(&str, HugeFile); 6] = [
     ("nr_hugepages", HugeFile::NrHugepages),
@@ -175,6 +216,9 @@ impl Node {
                 | Self::Mm
                 | Self::Hugepages
                 | Self::HugeSize
+                | Self::Class
+                | Self::WatchdogClass
+                | Self::Watchdog
         )
     }
 
@@ -213,6 +257,10 @@ impl Node {
             Self::Mm => 8,
             Self::Hugepages => 9,
             Self::HugeSize => 10,
+            Self::Class => 11,
+            Self::WatchdogClass => 12,
+            Self::Watchdog => 13,
+            Self::WatchdogFile(file) => 0x300 + file as u64,
             Self::CpuList(list) => 0x100 + list as u64,
             Self::Huge(file) => 0x200 + file as u64,
             Self::CpuDir(cpu) => 0x1_0000 + u64::from(cpu) * 2,
@@ -228,6 +276,10 @@ impl Node {
         match (self, name) {
             (Root, "devices") => Some(Devices),
             (Root, "kernel") => Some(Kernel),
+            (Root, "class") => Some(Class),
+            (Class, "watchdog") => Some(WatchdogClass),
+            (WatchdogClass, "watchdog0") => Some(Watchdog),
+            (Watchdog, _) => WATCHDOG_FILES.iter().find(|(n, _)| *n == name).map(|&(_, f)| WatchdogFile(f)),
             (Devices, "system") => Some(System),
             (System, "cpu") => Some(Cpu),
             (System, "memory") => Some(Memory),
@@ -269,6 +321,14 @@ impl Node {
             Node::Root => {
                 push(format_args!("devices"))?;
                 push(format_args!("kernel"))?;
+                push(format_args!("class"))?;
+            }
+            Node::Class => push(format_args!("watchdog"))?,
+            Node::WatchdogClass => push(format_args!("watchdog0"))?,
+            Node::Watchdog => {
+                for (name, _) in WATCHDOG_FILES {
+                    push(format_args!("{name}"))?;
+                }
             }
             Node::Devices => push(format_args!("system"))?,
             Node::System => {
@@ -360,6 +420,17 @@ impl Node {
                 }
             },
             Node::Huge(_) => line(out, format_args!("0")),
+            Node::WatchdogFile(file) => {
+                let dog = facts.watchdog();
+                match file {
+                    WatchdogFile::Identity => line(out, format_args!("{}", dog.identity)),
+                    WatchdogFile::State => line(out, format_args!("{}", if dog.active { "active" } else { "inactive" })),
+                    WatchdogFile::Status => line(out, format_args!("{:#x}", dog.status)),
+                    WatchdogFile::BootStatus => line(out, format_args!("{}", dog.bootstatus)),
+                    WatchdogFile::Timeout => line(out, format_args!("{}", dog.timeout)),
+                    WatchdogFile::TimeLeft => line(out, format_args!("{}", dog.timeleft)),
+                }
+            }
             _ => Err(EISDIR),
         }
     }
