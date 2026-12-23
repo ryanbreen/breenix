@@ -610,6 +610,13 @@ impl Window {
         self.height
     }
 
+    /// Name the window: its title bar and its app bar button follow. The kernel keeps 64 bytes,
+    /// so a longer title is cut there, between characters.
+    pub fn set_title(&mut self, title: &str) -> Result<(), Error> {
+        let end = (0..=title.len().min(abi::limits::MAX_TITLE)).rev().find(|&i| title.is_char_boundary(i)).unwrap_or(0);
+        window::set_title(self.id, &title.as_bytes()[..end]).map(|_| ())
+    }
+
     /// Resize the window's buffers. The new buffers hold the old frame where the sizes
     /// overlap; a buffer held for drawing is given up. The kernel reports `Resized` (or
     /// `ResizeFailed`) through the window's events.

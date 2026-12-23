@@ -137,7 +137,7 @@ fn canned_stack_reports_literal_windows_in_policy_order() {
     let windows = [
         WindowState { id: 7, title: "Editor", owner: 81, bounds: [1000, 70, 320, 200], paint: [990, 65, 340, 220], input: [992, 62, 336, 216],
             content: [1003, 95, 314, 172], corners: 9, chrome: Some(Chrome {
-                title: [1000, 70, 320, 22], close: [1290, 73, 16, 16], minimize: [1260, 73, 16, 16] }) },
+                title: [1000, 70, 320, 22], close: [1290, 73, 16, 16], maximize: None, minimize: [1260, 73, 16, 16] }) },
         WindowState { id: 42, title: "\x01Palette", owner: 82, bounds: [-10, 20, 100, 80], paint: [-10, 20, 100, 80], input: [-10, 20, 100, 80],
             content: [-10, 20, 100, 80], corners: 0, chrome: None },
     ];

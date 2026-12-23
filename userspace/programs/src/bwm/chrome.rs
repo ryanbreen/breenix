@@ -126,18 +126,32 @@ fn text_top((y0, y1): (i32, i32), size: f32, ttf: &Option<CachedFont>) -> i32 {
     }
 }
 
-/// `text`, or as much of it as fits `room` pixels with an ellipsis after it.
+/// `text`, or as much of it as fits `room` pixels with an ellipsis after it. Where not even one
+/// character fits beside the ellipsis, the characters alone: they still name something.
 fn fitted<'a>(text: &'a [u8], room: i32, size: f32, ttf: &mut Option<CachedFont>) -> std::borrow::Cow<'a, [u8]> {
     let width = |text: &[u8], ttf: &mut Option<CachedFont>| { let (x0, x1) = ink(text, size, ttf); x1 - x0 };
     if width(text, ttf) <= room { return text.into(); }
     let mark: &[u8] = if ttf.is_some() { "\u{2026}".as_bytes() } else { b"." };
-    for end in (0..text.len()).rev() {
-        // Cut between characters.
-        if text[end] & 0xC0 == 0x80 { continue; }
-        let cut = [text[..end].trim_ascii_end(), mark].concat();
-        if width(&cut, ttf) <= room { return cut.into(); }
+    for mark in [mark, b""] {
+        for end in (1..text.len()).rev() {
+            // Cut between characters.
+            if text[end] & 0xC0 == 0x80 { continue; }
+            let cut = [text[..end].trim_ascii_end(), mark].concat();
+            if width(&cut, ttf) <= room { return cut.into(); }
+        }
     }
     Vec::new().into()
+}
+
+/// The columns `room` gives to `text` when it is centred on the column `middle`, or as near to
+/// it as it fits.
+fn centred(text: &[u8], middle: i32, room: [i32; 2], size: f32, ttf: &mut Option<CachedFont>) -> [i32; 2] {
+    let (x0, x1) = ink(text, size, ttf);
+    // A second strike may follow the text.
+    let wide = x1 - x0 + 1;
+    if wide >= room[1] - room[0] { return room; }
+    let left = (middle - wide / 2).clamp(room[0], room[1] - wide);
+    [left, left + wide]
 }
 
 /// Draw `text` centred in `area`, shortened when it is wider. `medium` weights it with a
@@ -154,6 +168,25 @@ fn draw_label(fb: &mut Surface, text: &[u8], area: look::Rect, size: f32, color:
     for strike in 0..=medium {
         draw_text_at(fb, &text, x + strike, y, color, ttf.as_mut().map(|font| (font, size)));
     }
+}
+
+/// A square's outline `weight` pixels wide, on whole pixels: maximize, and with a second square
+/// behind it, restore.
+fn draw_squares(fb: &mut Surface, x: i32, y: i32, side: i32, weight: i32, two: bool, color: Color) {
+    // The front square moves down and left by twice the stroke, so a stroke's width parts them.
+    let step = if two { 2 * weight } else { 0 };
+    let (front, top, small) = (side - step, y + step, side - 2 * weight - step);
+    fb.batch(|fb| {
+        let mut bar = |x: i32, y: i32, w: i32, h: i32| fill_rect(fb, x, y, w.max(0) as usize, h.max(0) as usize, color);
+        bar(x, top, front, weight);
+        bar(x, top + front - weight, front, weight);
+        bar(x, top + weight, weight, small);
+        bar(x + front - weight, top + weight, weight, small);
+        if two {
+            bar(x + step, y, front, weight);
+            bar(x + side - weight, y + weight, weight, front - weight);
+        }
+    });
 }
 
 /// Draw a floating window's frame: its rounded outline, title bar and controls. The border's
@@ -187,19 +220,24 @@ pub(super) fn draw_window_frame(fb: &mut Surface, win: &Window, focused: bool,
         }
     });
 
-    // The title is centred on the window, with the controls' width kept clear at both ends.
-    let leftmost = Control::ALL.iter().map(|control| win.control_rect(*control).0).min().unwrap_or(x1);
-    let reserved = x1 - leftmost + pxi(look().title_clear);
-    draw_label(fb, &win.title[..win.title_len], [x0 + reserved, y0, x1 - reserved, y0 + title_rows],
+    // The title is centred on the window. A long one moves away from the controls, and is
+    // shortened only when it fills the bar up to them.
+    let title = &win.title[..win.title_len];
+    let clear = pxi(look().title_clear);
+    let leftmost = win.controls().iter().map(|control| win.control_rect(*control).0).min().unwrap_or(x1);
+    let [left, right] = centred(title, (x0 + x1) / 2, [x0 + curve.max(clear), leftmost - clear],
+                                text_size(look().title_size), ui_font);
+    draw_label(fb, title, [left, y0, right, y0 + title_rows],
                text_size(look().title_size), rgb(style.title_text), look().title_medium, ui_font);
 
-    for control in Control::ALL {
+    for &control in win.controls() {
         let (bx, by, size, _) = win.control_rect(control);
         let (fill, glyph) = match (control, win.hovered == Some(control)) {
             (Control::Close, true) => (look().close_hover, look().hover_glyph),
             (_, true) => (look().control_hover, look().hover_glyph),
             (_, false) => (style.control, style.glyph),
         };
+        let fill = if win.held && win.hovered == Some(control) { look::pressed(fill) } else { fill };
         // The controls share one disc, inside the larger square that takes the click, and one
         // square of it for their glyphs.
         let disc = pxi(look().control_disc);
@@ -210,22 +248,25 @@ pub(super) fn draw_window_frame(fb: &mut Surface, win: &Window, focused: bool,
         match control {
             Control::Close => libgfx::smooth::cross(fb, gx, gy, side, weight, rgb(glyph)),
             Control::Minimize => libgfx::smooth::dash(fb, gx, gy, side, weight, rgb(glyph)),
+            // An outline looks as heavy as the other glyphs in a thinner stroke.
+            Control::Maximize => draw_squares(fb, gx, gy, side, (weight * 2 / 3).max(1), win.back.is_some(), rgb(glyph)),
         }
     }
 }
 
-/// Show the pointer's control as hovered and clear the last one. Returns the pixels that
-/// changed, repainted in the desktop target.
+/// Show the pointer's control as hovered, or as held down, and clear the last one. Returns the
+/// pixels that changed, repainted in the desktop target.
 pub(super) fn hover_control(gpu: &mut Compositor, windows: &mut [Window], stack: &Stack, clock: &[u8],
-    over: Option<(u64, Control)>, ui_font: &mut Option<CachedFont>,
+    over: Option<(u64, Control)>, held: bool, ui_font: &mut Option<CachedFont>,
 ) -> Option<[i32; 4]> {
     let mut changed: Option<[i32; 4]> = None;
     for win in windows.iter_mut() {
         let hovered = over.filter(|(id, _)| *id == win.window_id).map(|(_, control)| control);
-        if win.hovered == hovered { continue; }
-        win.hovered = hovered;
+        let held = held && hovered.is_some();
+        if (win.hovered, win.held) == (hovered, held) { continue; }
+        (win.hovered, win.held) = (hovered, held);
         if stack.minimized(win.window_id) { continue; }
-        let ((x0, y0, _, _), (x1, _, w, h)) = (win.minimize_btn_rect(), win.close_btn_rect());
+        let ((x0, y0, _, _), (x1, _, w, h)) = (win.control_rect(Control::Minimize), win.control_rect(Control::Close));
         let r = [x0, y0, x1 + w as i32, y0 + h as i32];
         changed = Some(changed.map_or(r, |c| [c[0].min(r[0]), c[1].min(r[1]), c[2].max(r[2]), c[3].max(r[3])]));
     }
@@ -444,31 +485,16 @@ pub(super) fn redraw_clock(fb: &mut Surface, text: &[u8], font: &mut Option<Cach
     fb.pop_clip();
 }
 
-/// The app bar's buttons, each with its window's index: what is drawn and what takes clicks.
+/// The app bar's buttons, each with its window's index, in the order the windows opened: what is
+/// drawn and what takes clicks.
 fn appbar_buttons(windows: &[Window], screen: [i32; 2], ui_font: &mut Option<CachedFont>) -> Vec<(usize, look::Rect)> {
-    let (sorted, n) = sorted_by_creation(windows);
-    let shown: Vec<usize> = sorted[..n].iter().copied().filter(|&i| !windows[i].chromeless).collect();
+    let mut shown: Vec<usize> = (0..windows.len()).filter(|&i| !windows[i].chromeless).collect();
+    shown.sort_by_key(|&i| windows[i].creation_order);
     let labels: Vec<i32> = shown.iter().map(|&i| {
         let (x0, x1) = ink(&windows[i].title[..windows[i].title_len], text_size(look().label_size), ui_font);
         x1 - x0
     }).collect();
     shown.into_iter().zip(look().appbar_buttons(&labels, screen, pxi(1))).collect()
-}
-
-/// Build indices sorted by creation_order (stable appbar layout).
-pub(super) fn sorted_by_creation(windows: &[Window]) -> ([usize; 16], usize) {
-    let n = windows.len().min(16);
-    let mut idx = [0usize; 16];
-    for i in 0..n { idx[i] = i; }
-    // Insertion sort (at most 16 elements)
-    for i in 1..n {
-        let mut j = i;
-        while j > 0 && windows[idx[j]].creation_order < windows[idx[j - 1]].creation_order {
-            idx.swap(j, j - 1);
-            j -= 1;
-        }
-    }
-    (idx, n)
 }
 
 pub(super) fn draw_appbar(fb: &mut Surface, windows: &[Window], stack: &Stack,
@@ -489,7 +515,8 @@ pub(super) fn draw_appbar(fb: &mut Surface, windows: &[Window], stack: &Stack,
         if let Some(fill) = pill.fill {
             libgfx::smooth::rounded_rect(fb, x0, y0, x1 - x0, y1 - y0, (y1 - y0) / 2, rgb(fill));
         }
-        let pad = pxi(look().button_pad);
+        // A button narrower than its label asks for gives up half its padding first.
+        let pad = pxi(look().button_pad) / 2;
         draw_label(fb, &win.title[..win.title_len], [x0 + pad, y0, x1 - pad, y1],
                    text_size(look().label_size), rgb(pill.text), false, ui_font);
         if pill.underline {

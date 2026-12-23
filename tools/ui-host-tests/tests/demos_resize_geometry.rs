@@ -1,4 +1,5 @@
-//! Drive the production discovery and grip geometry when Icon Kit is created.
+//! Drive the production discovery and geometry: the grips when Icon Kit is created, a title that
+//! changes, the title bar's controls, and a window at full size.
 use libbreenix::window::abi::{Plain, WinInfo};
 use libgfx::bitmap_font;
 use serde_json::json;
@@ -96,8 +97,7 @@ fn icon_kit_resize_edges_stay_reachable_at_both_scales() {
         let mut windows = Vec::new();
         let mut next_order = 1;
         let mut defaults = std::array::from_fn(|_| desk::WindowDefaults {
-            title: [0; 32],
-            title_len: 0,
+            title: [0; 64],
             x: 0,
             y: 0,
             width: 0,
@@ -177,5 +177,115 @@ fn icon_kit_resize_edges_stay_reachable_at_both_scales() {
                 assert_eq!(windows[index].content_width(), wanted_w as usize);
             }
         }
+    }
+}
+
+/// One desktop under test: the kernel's list of windows, and bwm's record of them.
+struct Desktop {
+    infos: Vec<WindowInfo>,
+    windows: Vec<desk::Window>,
+    order: u32,
+    defaults: [desk::WindowDefaults; MAX_DEFAULTS],
+}
+
+impl Desktop {
+    fn new(infos: Vec<WindowInfo>) -> Self {
+        let defaults = std::array::from_fn(|_| desk::WindowDefaults {
+            title: [0; 64],
+            x: 0,
+            y: 0,
+            width: 0,
+            height: 0,
+            valid: false,
+        });
+        let mut desktop = Self { infos, windows: Vec::new(), order: 0, defaults };
+        assert!(desktop.sync());
+        desktop
+    }
+
+    fn sync(&mut self) -> bool {
+        desk::sync_windows(&mut self.windows, SCREEN, &mut self.order, &mut self.defaults, &self.infos, || Some(0))
+    }
+
+    /// The app takes a new content size.
+    fn resize(&mut self, (width, height): (u32, u32)) {
+        (self.infos[0].width, self.infos[0].height) = (width, height);
+        assert!(self.sync());
+    }
+}
+
+#[test]
+fn a_title_follows_the_app_and_its_window_is_still_known_by_the_first() {
+    replace_ui(Ui::for_scale(SCREEN.0, SCREEN.1, 2));
+    let mut desktop = Desktop::new(vec![display_window(1, b"Gus Kit", 600, 400)]);
+    // The kernel's limit, 64 bytes, ending in a character of two.
+    let long = format!("{}\u{e9}", "x".repeat(62));
+    desktop.infos[0].title.copy_from_slice(long.as_bytes());
+    desktop.infos[0].title_len = 64;
+    assert!(desktop.sync(), "a new title is drawn");
+    assert_eq!(&desktop.windows[0].title[..desktop.windows[0].title_len], long.as_bytes());
+    assert!(!desktop.sync(), "the same title is not drawn again");
+
+    (desktop.windows[0].x, desktop.windows[0].y) = (700, 500);
+    let last = std::mem::take(&mut desktop.infos);
+    assert!(desktop.sync() && last.len() == 1);
+    desktop.infos = vec![display_window(2, b"Gus Kit", 600, 400)];
+    assert!(desktop.sync());
+    assert_eq!((desktop.windows[0].x, desktop.windows[0].y), (700, 500));
+}
+
+#[test]
+fn a_control_acts_only_when_it_is_released_over_itself() {
+    use desk::Control;
+    replace_ui(Ui::for_scale(SCREEN.0, SCREEN.1, 2));
+    let desktop = Desktop::new(vec![display_window(1, b"Below", 600, 400), display_window(2, b"Above", 600, 400)]);
+    let (windows, mut stack) = (&desktop.windows, Stack::new());
+    stack.add(1, false);
+    stack.add(2, false);
+    let middle = |i: usize, control| {
+        let (x, y, w, h) = windows[i].control_rect(control);
+        (x + w as i32 / 2, y + h as i32 / 2)
+    };
+    let press = gesture::Press { id: 2, control: Control::Close };
+    let over = |(x, y): (i32, i32)| press.over(desk::control_over(windows, &stack, x, y));
+    let (x, y) = middle(1, Control::Close);
+    assert!(over((x, y)));
+    // Off it onto the title bar, onto its neighbor, onto another window's Close, and onto the desktop.
+    let size = px(look().control_size) as i32;
+    assert!(!over((x, y + size)) && !over(middle(1, Control::Maximize)) && !over(middle(0, Control::Close)) && !over((5, 900)));
+}
+
+#[test]
+fn maximize_fills_the_room_between_the_bars_and_restore_goes_back() {
+    for scale in [1, 2] {
+        replace_ui(Ui::for_scale(SCREEN.0, SCREEN.1, scale));
+        let work = ui().layout.work;
+        let mut desktop = Desktop::new(vec![display_window(1, b"Terminal", 600, 400)]);
+        let start = desktop.windows[0].frame();
+
+        // It moves when its app takes the size, and not before.
+        let full = desktop.windows[0].toggle_full().unwrap();
+        assert_eq!(desktop.windows[0].frame(), start);
+        desktop.resize(full);
+        let filled = [work.x, work.y, work.x + work.width as i32, work.y + work.height as i32];
+        assert_eq!(desktop.windows[0].frame(), filled);
+        assert_eq!(desktop.windows[0].toggle_full(), Some((600, 400)));
+        desktop.resize((600, 400));
+        assert_eq!(desktop.windows[0].frame(), start);
+        assert!(desktop.windows[0].back.is_none());
+
+        // A terminal stops at a whole row, and still goes back.
+        desktop.windows[0].toggle_full().unwrap();
+        desktop.resize((full.0 - 3, full.1 - 7));
+        assert_eq!((desktop.windows[0].x, desktop.windows[0].y), (work.x, work.y));
+        assert_eq!(desktop.windows[0].toggle_full(), Some((600, 400)));
+        desktop.resize((600, 400));
+
+        // An app that keeps its size keeps its place, whatever size it takes for itself later.
+        desktop.windows[0].toggle_full().unwrap();
+        assert!(!desktop.sync());
+        desktop.resize((500, 300));
+        assert_eq!(desktop.windows[0].frame()[..2], start[..2]);
+        assert!(desktop.windows[0].back.is_none());
     }
 }

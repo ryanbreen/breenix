@@ -73,13 +73,18 @@ fn bwm_reads_the_grabbed_core_descriptor_instead_of_terminal_bytes() {
     let mut files = vec![root.join("userspace/programs/src/bwm.rs")];
     source_files(&root.join("userspace/programs/src/bwm"), &mut files);
     for file in files {
-        let source = fs::read_to_string(&file).unwrap();
+        let mut source = fs::read_to_string(&file).unwrap();
+        if file.ends_with("bwm/question.rs") {
+            // The toolkit's dialog takes its pointer as an `InputState`, made there from the
+            // events of bwm's own window and not from the device: its import and that one call.
+            for (allowed, rest) in [("use libbui::{InputState, ", "use libbui::{"), ("InputState::from_raw(", "from_raw(")] {
+                assert_eq!(source.matches(allowed).count(), 1, "{allowed} in {}", file.display());
+                source = source.replace(allowed, rest);
+            }
+        }
         for legacy in ["InputParser", "InputState", "stdin", "tcgetattr", "cfmakeraw",
                        "tcsetattr", "mouse_pos()", "mouse_state_with_scroll()", "key_state()",
                        "GET_MOUSE_POS", "target_arch"] {
-            // The toolkit's dialog takes its pointer as an `InputState`, made there from the
-            // events of bwm's own window and not from the device.
-            if legacy == "InputState" && file.ends_with("bwm/question.rs") { continue; }
             assert!(!source.contains(legacy), "{legacy} in {}", file.display());
         }
         let compact: String = source.chars().filter(|c| !c.is_whitespace()).collect();

@@ -36,7 +36,8 @@ impl Sizes {
             paint: [x - s, y - s, frame[2] + 2 * s, frame[3] + 2 * s],
             input: [x - self.grab, y - self.grab, frame[2] + 2 * self.grab, frame[3] + 2 * self.grab],
             content: [x + b, y + t + b, CLIENT[0], CLIENT[1]], corners: self.corner,
-            chrome: Some(Chrome { title: [x, y, frame[2], t], close: button(1), minimize: button(2) }) }
+            chrome: Some(Chrome { title: [x, y, frame[2], t], close: button(1),
+                maximize: Some((button(2), false)), minimize: button(3) }) }
     }
 
     /// Two overlapping windows, "Lower" at (30, 40) and "Upper" 50 pixels along each axis.

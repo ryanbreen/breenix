@@ -470,17 +470,19 @@ fn menu() -> MenuBar {
 /// Draw one line of text of logical `size` from `x`, its capitals centred on `row`'s middle and
 /// clipped to it; returns its width in device pixels.
 fn draw_label(fb: &mut Surface, font: Option<&mut CachedFont>, size: f32, text: &str, x: i32, row: Clip, color: Color) -> i32 {
+    let (s, logical) = (fb.ui_scale() as i32, size);
     let (size, raster) = libbui::text::scaled_font(size, fb.ui_scale());
     fb.push_clip(row);
-    let middle = row.y + row.h / 2;
+    // Placed in logical units and then scaled, so scale two is exactly twice scale one.
+    let middle = (row.y as f32 + row.h as f32 / 2.0) / s as f32;
     let width = if let Some(font) = font {
         // Capitals stand 0.729 em above the baseline in the sans faces Breenix ships.
-        // Rounded once, so an odd row's half pixel is not lost at scale one.
-        let y = (row.y as f32 + row.h as f32 / 2.0 + 0.3645 * size) as i32 - font.metrics(size).ascender as i32;
+        // Rounded once, so an odd row's half unit is not lost.
+        let y = (middle + 0.3645 * logical) as i32 * s - font.metrics(size).ascender as i32;
         ttf_font::draw_text(fb, font, text, x, y, size, color)
     } else {
         let height = bitmap_font::metrics_at(raster).char_height as i32;
-        bitmap_font::draw_text_at(fb, text.as_bytes(), x as usize, (middle - height / 2).max(0) as usize, color, raster);
+        bitmap_font::draw_text_at(fb, text.as_bytes(), x as usize, (middle as i32 * s - height / 2).max(0) as usize, color, raster);
         (text.len() * bitmap_font::metrics_at(raster).char_width) as i32
     };
     fb.pop_clip();

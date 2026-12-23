@@ -24,6 +24,16 @@ fn drag_tracks_id_after_reorder_and_ends_on_removal() {
     assert!(drag.motion(&[10, 20], (40, 50)).is_none());
 }
 
+/// A double-click's second press rides out the hand's tremor, and a real move turns it into a drag.
+#[test]
+fn a_double_click_ends_as_one_unless_the_title_bar_was_dragged() {
+    let mut drag = Drag::second(10, (20, 30), (10, 10), 4);
+    assert!(drag.motion(&[10], (24, 27)).is_none() && drag.double_click());
+    assert_eq!(drag.motion(&[10], (25, 30)), Some((0, (15, 10))));
+    assert!(!drag.double_click());
+    assert!(!Drag::new(10, (20, 30), (10, 10)).double_click());
+}
+
 #[test]
 fn resize_coalesces_until_list_changes_and_ignores_duplicates() {
     let mut queue = ResizeQueue::default();
