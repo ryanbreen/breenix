@@ -220,19 +220,18 @@ pub(super) fn kill() -> CaseResult {
     in_child("SECCOMP_RET_KILL_THREAD in a second thread", || {
         let threads = || read_text("/proc/self/status").ok()?.lines().find_map(|l| l.strip_prefix("Threads:\t")?.parse::<u32>().ok());
         let (tx, rx) = std::sync::mpsc::channel();
-        // Its result is not joined: the thread does not leave one.
-        let thread = std::thread::spawn(move || {
+        // It is not joined, nor its channel waited on: a thread killed inside a
+        // call does not unwind, so its sender stays open.
+        core::mem::forget(std::thread::spawn(move || {
             trip(KILL_THREAD);
             let _ = tx.send(());
-        });
-        let ran_on = rx.recv().is_ok();
-        core::mem::forget(thread);
-        if ran_on { return 1; }
+        }));
         let deadline = Instant::now() + Duration::from_secs(10);
         while threads() != Some(1) {
             if Instant::now() > deadline { return 2; }
             std::thread::sleep(Duration::from_millis(5));
         }
+        if rx.try_recv().is_ok() { return 1; }
         if getppid() <= 0 { return 3; }
         0
     })?;
@@ -263,14 +262,25 @@ fn thread_exec(program: &'static str, args: &'static [&'static str], filter: [In
     }
 }
 
+/// `/proc/<pid>/status` of a program the calling thread spawns.
+fn spawned_status() -> Result<String, String> {
+    let argv = [b"sleep\0".as_ptr(), b"10\0".as_ptr(), core::ptr::null()];
+    let spawned = process::spawnv(b"/bin/sleep\0", argv.as_ptr()).map_err(|e| format!("spawn /bin/sleep: {e}"))?.raw() as i32;
+    let shown = read_text(&format!("/proc/{spawned}/status"));
+    sc(nr::KILL, &[spawned as u64, SIGKILL as u64]);
+    wait(spawned)?;
+    shown
+}
+
 /// Fork, a new thread, spawn, and exec carry the filters; a thread's own
 /// filter does not reach the threads that were there before it.
 pub(super) fn inherit() -> CaseResult {
     as_account(Some(A), || {
-        let (inside, below) = with_thread(|| {
-            if set_nnp() != 0 || install(&on(nr::GETPPID, ERRNO | 77)) != 0 { return (0, 0); }
-            (getppid(), std::thread::spawn(getppid).join().unwrap_or(0))
+        let (inside, below, spawned) = with_thread(|| {
+            if set_nnp() != 0 || install(&on(nr::GETPPID, ERRNO | 77)) != 0 { return (0, 0, Err("no filter".into())); }
+            (getppid(), std::thread::spawn(getppid).join().unwrap_or(0), spawned_status())
         }, || {})?;
+        reports(&spawned?, "2", "1")?;
         refused("getppid in the thread with the filter", inside, 77)?;
         refused("getppid in a thread it started", below, 77)?;
         want(getppid() > 0 && mode() == 0, "a second thread's filter reached the first")?;
@@ -293,12 +303,7 @@ pub(super) fn inherit() -> CaseResult {
         })?;
         refused("getppid after a child's own filter", getppid(), 77)?;
         reports(&cat_after_exec("/proc/self/status")?, "2", "1")?;
-        let argv = [b"sleep\0".as_ptr(), b"10\0".as_ptr(), core::ptr::null()];
-        let spawned = process::spawnv(b"/bin/sleep\0", argv.as_ptr()).map_err(|e| format!("spawn /bin/sleep: {e}"))?.raw() as i32;
-        let shown = read_text(&format!("/proc/{spawned}/status"));
-        sc(nr::KILL, &[spawned as u64, SIGKILL as u64]);
-        wait(spawned)?;
-        reports(&shown?, "2", "1")
+        reports(&spawned_status()?, "2", "1")
     })
 }
 

@@ -118,16 +118,19 @@ pub fn refusal(thread: &ThreadSignals, number: u64, ip: u64, args: [u64; 6]) -> 
         Verdict::KillProcess => true,
     };
     // The status of a death by SIGSYS, whatever its disposition (seccomp(2)).
-    let code = crate::signal::delivery::fault_death_exit_code(SIGSYS);
-    let ending = crate::task::scheduler::current_thread_id()
+    let sigsys = crate::signal::delivery::fault_death_exit_code(SIGSYS);
+    let found = crate::task::scheduler::current_thread_id()
         .and_then(|tid| {
             crate::process::with_process_manager(|manager| {
-                let (pid, _) = manager.find_process_by_thread(tid)?;
+                let (pid, row) = manager.find_process_by_thread(tid)?;
+                // A process already ending keeps the status it ends with.
+                let code = row.group_exit_code.unwrap_or(sigsys);
                 // The last thread takes the process with it.
-                (process || !manager.group_has_other_live_rows(pid)).then_some(pid)
+                Some((code, (process || !manager.group_has_other_live_rows(pid)).then_some(pid)))
             })
         })
         .flatten();
+    let (code, ending) = found.unwrap_or((sigsys, None));
     if let Some(pid) = ending {
         crate::signal::delivery::terminate_thread_group_peers(pid, code);
     }

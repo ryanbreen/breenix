@@ -39,7 +39,8 @@ program (EINVAL) unless:
   returns of a constant or of A, and TAX and TXA.
 
 Such a program ends after at most as many steps as it has instructions. A thread's filters may hold 32768 instructions
-together, counting 4 more for each filter already there; the next one fails with ENOMEM.
+together, counting 4 more for each filter already there; the next one fails with ENOMEM. That bounds each thread, not
+each user: a user's total is bounded by its threads (RLIMIT_NPROC).
 
 ## Running filters
 
