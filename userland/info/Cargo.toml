@@ -1,0 +1,21 @@
+[package]
+name = "info"
+version = "0.1.0"
+edition.workspace = true
+license = "MIT OR Apache-2.0"
+publish.workspace = true
+
+[dependencies]
+bu-bzip2 = { path = "../crates/bu-bzip2" }
+bu-diag = { path = "../crates/bu-diag" }
+bu-flate = { path = "../crates/bu-flate" }
+bu-locale = { path = "../crates/bu-locale" }
+bu-opt = { path = "../crates/bu-opt" }
+bu-regex = { path = "../crates/bu-regex" }
+bu-screen = { path = "../crates/bu-screen" }
+bu-sys = { path = "../crates/bu-sys" }
+bu-xz = { path = "../crates/bu-xz" }
+bu-zstd = { path = "../crates/bu-zstd" }
+
+[lints]
+workspace = true

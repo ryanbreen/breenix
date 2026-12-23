@@ -1,0 +1,30 @@
+File: tea.info,  Node: Leaves,  Next: Water,  Prev: Top,  Up: Top
+
+1 Leaves
+********
+
+Loose leaves, not dust.
+
+* Menu:
+
+* Green::    Unoxidized.
+* Black::    Oxidized.
+
+File: tea.info,  Node: Green,  Next: Black,  Up: Leaves
+
+1.1 Green
+=========
+
+Use cooler water.  Café style.
+
+File: tea.info,  Node: Black,  Prev: Green,  Up: Leaves
+
+1.2 Black
+=========
+
+Use boiling water.(1)
+
+   ---------- Footnotes ----------
+
+   (1) At sea level.
+

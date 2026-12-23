@@ -1,6 +1,6 @@
 //! A look at what the compositor really shows: whether System Check's scroll bar is where the
 //! view put it.
-use libbui::Theme;
+use libbui::{Rect, Theme};
 
 use super::view::{View, HEIGHT, WIDTH};
 
@@ -10,7 +10,7 @@ use super::view::{View, HEIGHT, WIDTH};
 pub fn scroll_bar<E: core::fmt::Display>(
     view: &View, size: (i32, i32), scale: i32, capture: impl FnOnce(&mut [u8]) -> Result<(), E>,
 ) -> Option<String> {
-    let (track, _) = view.scrolled().filter(|(_, offset)| *offset == 0 && size == (WIDTH, HEIGHT))?;
+    let (track, thumb, _) = view.scrolled().filter(|(_, _, offset)| *offset == 0 && size == (WIDTH, HEIGHT))?;
     let (width, height) = (WIDTH * scale, HEIGHT * scale);
     let mut pixels = vec![0u8; (width * height * 4) as usize];
     if let Err(e) = capture(&mut pixels) {
@@ -18,8 +18,10 @@ pub fn scroll_bar<E: core::fmt::Display>(
     }
     let theme = Theme::active();
     let (x, y) = (track.x * scale, track.y * scale);
-    let exact = [(x, y, theme.scroll_track), (x + 3 * scale, y + 2 * scale, theme.scroll_thumb)].iter().all(|(x, y, want)| {
-        let at = ((y * width + x) * 4) as usize;
+    // The middle of the thumb, and of the track below it: both have rounded ends.
+    let below = Rect::new(track.x, thumb.bottom(), track.w, track.bottom() - thumb.bottom());
+    let exact = [(below, theme.scroll_track), (thumb, theme.scroll_thumb)].iter().all(|(part, want)| {
+        let at = ((part.center_y() * scale * width + part.center_x() * scale) * 4) as usize;
         pixels[at..at + 3] == [want.b, want.g, want.r]
     });
     Some(if exact {

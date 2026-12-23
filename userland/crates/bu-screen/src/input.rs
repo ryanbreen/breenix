@@ -1,7 +1,9 @@
 use bu_sys::{
     handlers::guard,
     isatty,
-    screen::{self, ECHO, ECHOCTL, ECHOE, ECHONL, ICANON, ICRNL, ISIG, ONLCR, OPOST, VMIN, VTIME},
+    screen::{
+        self, ECHO, ECHOCTL, ECHOE, ECHONL, ICANON, ICRNL, ISIG, ONLCR, OPOST, VLNEXT, VMIN, VTIME,
+    },
     set_terminal_attributes,
     signal::*,
     terminal::{window_size, Termios, TCSANOW},
@@ -36,6 +38,8 @@ pub enum InputMode {
     Raw,
     /// Raw keystrokes with output processing but no newline expansion.
     Editor,
+    /// Raw keystrokes and output like the editor's, with signal generation.
+    Reader,
     /// Single keys, with signal generation and literal CR and LF.
     Cbreak,
     /// Single keys, with signal generation and normal line endings.
@@ -161,6 +165,14 @@ impl Terminal {
                     attrs.c_lflag &= !ECHOE;
                     attrs.c_oflag = (self.saved.c_oflag | OPOST) & !ONLCR;
                 }
+            }
+            InputMode::Reader => {
+                // info/suite Linux PTY captures. ^V is a key, and not a quote:
+                // the reference moves the quote to a byte that no key sends.
+                screen::raw(&mut attrs)?;
+                attrs.c_lflag = self.saved.c_lflag & !(ICANON | ECHO | ECHONL) | ISIG;
+                attrs.c_oflag = (self.saved.c_oflag | OPOST) & !ONLCR;
+                attrs.c_cc[VLNEXT] = u8::MAX;
             }
             InputMode::Cbreak | InputMode::Prompt => {
                 attrs.c_lflag &= !(ICANON | ECHO | ECHONL);
