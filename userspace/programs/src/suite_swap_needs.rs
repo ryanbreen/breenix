@@ -428,7 +428,7 @@ pub(super) fn pages_out_and_in() -> CaseResult {
     let middle = pages.at + PAGE as u64;
     let unmapped = sc(MUNMAP, &[middle, PAGE as u64]);
     let answer = pages.advise(0..3, MADV_PAGEOUT);
-    // Before another mapping can get the address, as `pages` unmaps all three.
+    // Before another mapping can get the address: `pages` unmaps it too.
     let filled = sc(MMAP, &[middle, PAGE as u64, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, u64::MAX, 0]);
     ok("munmap the middle page", unmapped)?;
     ok("map the middle page again", filled)?;
