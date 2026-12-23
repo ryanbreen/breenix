@@ -1189,7 +1189,7 @@ fn switch_display(index: u32, gpu: &mut Compositor, windows: &mut [Window],
     let old = ui();
     let frames: Vec<_> = windows.iter().map(window_frame).collect();
     let (result, report) = libbreenix::gpu::set_mode_report(index);
-    let plan = switch_plan::switch_plan(old.mode, if result == 0 {
+    let mut plan = switch_plan::switch_plan(old.mode, if result == 0 {
         Ok(switch_plan::Mode { width: mode.width as usize, height: mode.height as usize, scale: mode.scale as usize })
     } else { Err(-result) }, &frames);
     if plan.refusal.is_some() {
@@ -1206,6 +1206,20 @@ fn switch_display(index: u32, gpu: &mut Compositor, windows: &mut [Window],
         return Err(format!("target allocation failed: {error}; restored mode {}", modes.current));
     }
     replace_ui(Ui::for_scale(plan.mode.width, plan.mode.height, plan.mode.scale));
+    for (i, window) in windows.iter_mut().enumerate() {
+        window.moving = None;
+        // A window at full size fills the new desktop, and its way back is scaled to it.
+        let Some(back) = window.back else { continue };
+        let [across, down] = frames[i].decoration;
+        let rect = placement::Rect { x: back.x, y: back.y, width: back.size.0 as usize + across, height: back.size.1 as usize + down };
+        let placement::Frame { rect, decoration } =
+            switch_plan::switch_plan(old.mode, Ok(plan.mode), &[placement::Frame { rect, ..frames[i] }]).windows[0].frame;
+        window.back = Some(Place { x: rect.x, y: rect.y,
+            size: ((rect.width - decoration[0]) as u32, (rect.height - decoration[1]) as u32) });
+        let full = window.full();
+        (plan.windows[i].frame.rect.x, plan.windows[i].frame.rect.y) = (full.x, full.y);
+        plan.windows[i].resize = Some(full.size.into());
+    }
     for ((window, planned), previous) in windows.iter_mut().zip(plan.windows).zip(frames) {
         window.x = planned.frame.rect.x;
         window.y = planned.frame.rect.y;
@@ -1219,20 +1233,7 @@ fn switch_display(index: u32, gpu: &mut Compositor, windows: &mut [Window],
         window.frame_checked = false;
         window.check_moved = 0;
         window.check_after_ms = monotonic_ms().unwrap_or(0) + 150;
-        window.moving = None;
-        // A window at full size fills the new desktop, and its way back is scaled to it.
-        let resize = if let Some(back) = window.back {
-            let [across, down] = previous.decoration;
-            let rect = placement::Rect { x: back.x, y: back.y, width: back.size.0 as usize + across, height: back.size.1 as usize + down };
-            let placement::Frame { rect, decoration } =
-                switch_plan::switch_plan(old.mode, Ok(plan.mode), &[placement::Frame { rect, ..previous }]).windows[0].frame;
-            window.back = Some(Place { x: rect.x, y: rect.y,
-                size: ((rect.width - decoration[0]) as u32, (rect.height - decoration[1]) as u32) });
-            let full = window.full();
-            (window.x, window.y) = (full.x, full.y);
-            Some(full.size.into())
-        } else { planned.resize };
-        if let Some([width, height]) = resize {
+        if let Some([width, height]) = planned.resize {
             input::send_id(window.window_id, Input::Resize { width, height });
         }
     }
