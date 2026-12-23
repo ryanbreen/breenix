@@ -351,7 +351,7 @@ fn main() {
     if ui_scale != 1 { win.apply_resize(WIN_W * ui_scale as u32, WIN_H * ui_scale as u32).expect("scaled self-check"); }
     let layout = Layout::new(ttf_font.as_ref(), font_size, ui_scale as u32, win.width() as i32, win.height() as i32);
     let visible_h = layout.visible_h() / ui_scale;
-    let mut total_h = content_height(&tests, &layout) / ui_scale;
+    let total_h = content_height(&tests, &layout) / ui_scale;
     let r = layout.scroll_rect();
     let bar_rect = Rect::new(r[0] / ui_scale, r[1] / ui_scale, r[2] / ui_scale, r[3] / ui_scale);
     let mut scroll_bar = ScrollBar::new(bar_rect, total_h, visible_h);
@@ -412,7 +412,7 @@ fn main() {
                     let layout = Layout::new(ttf_font.as_ref(), font_size, ui_scale as u32, width as i32, height as i32);
                     let r = layout.scroll_rect();
                     scroll_bar.set_rect(Rect::new(r[0] / ui_scale, r[1] / ui_scale, r[2] / ui_scale, r[3] / ui_scale));
-                    scroll_bar.set_dimensions(total_h, layout.visible_h() / ui_scale);
+                    scroll_bar.set_dimensions(content_height(&tests, &layout) / ui_scale, layout.visible_h() / ui_scale);
                 }
                 _ => {}
             }
@@ -426,10 +426,9 @@ fn main() {
         let resized = resize.is_some_and(|(width, height)| win.apply_resize(width, height).is_ok());
         if font_changed || resized {
             let layout = Layout::new(ttf_font.as_ref(), font_size, ui_scale as u32, win.width() as i32, win.height() as i32);
-            total_h = content_height(&tests, &layout) / ui_scale;
             let r = layout.scroll_rect();
             scroll_bar.set_rect(Rect::new(r[0] / ui_scale, r[1] / ui_scale, r[2] / ui_scale, r[3] / ui_scale));
-            scroll_bar.set_dimensions(total_h, layout.visible_h() / ui_scale);
+            scroll_bar.set_dimensions(content_height(&tests, &layout) / ui_scale, layout.visible_h() / ui_scale);
         }
         let mut changed = count != 0;
         if closing { if let Some((_, runner, _)) = active.as_mut() { runner.cancel(); } }

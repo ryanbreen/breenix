@@ -150,8 +150,8 @@ fn reload_is_paced_independent_atomic_and_tracks_inode_replacements() {
     );
     // A window's watcher gives libbui the display font, and gives it again when that changes.
     let width = || {
-        let theme = libbui::Theme::active();
-        libbui::text::text_width_at(b"Move 12 items to the Trash", theme.text.body, theme)
+        let theme = libbui::Theme { use_bitmap_font: false, ..*libbui::Theme::active() };
+        libbui::text::text_width_at(b"Move 12 items to the Trash", theme.text.body, &theme)
     };
     let pinned = width();
     w.share_with_widgets();

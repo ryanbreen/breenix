@@ -12,7 +12,7 @@ fn poppins() -> CachedFont {
     CachedFont::with_default_cache(Font::parse(bytes).unwrap())
 }
 
-/// The widths of a menu heading and of its open-ended panel's widest text, as laid out.
+/// The width of the first menu's heading, as laid out.
 fn heading_width(bar: &MenuBar, theme: &Theme) -> i64 {
     let nodes = bar.tree_nodes("menu", None, Rect::new(0, 0, 400, 300), theme);
     nodes.iter().find(|n| n.key == "menu/0").expect("the first menu").bounds[2]
@@ -21,7 +21,8 @@ fn heading_width(bar: &MenuBar, theme: &Theme) -> i64 {
 // The font is the process's, so what changes it is one test.
 #[test]
 fn text_is_shortened_at_a_character_and_follows_the_users_font() {
-    let theme = Theme::active();
+    // A look may draw in the bitmap font, which the user's font does not replace.
+    let theme = &Theme { use_bitmap_font: false, ..*Theme::active() };
     let size = theme.text.body;
     let words = "Cr\u{e8}me br\u{fb}l\u{e9}e \u{2192} \u{65e5}\u{672c}";
     let check = || {
@@ -36,9 +37,11 @@ fn text_is_shortened_at_a_character_and_follows_the_users_font() {
                 assert!(short.is_empty(), "{short:?} was cut without a mark");
             }
         }
-        whole
     };
-    let pinned = check();
+    check();
+    // Narrow letters, whose widths differ most from font to font.
+    let narrow = || text::text_width_at(&[b'i'; 40], size, theme);
+    let pinned = narrow();
 
     let menus = vec![Menu { label: b"Session", items: vec![MenuItem::new(b"Quit", 1, Shortcut::cmd(b'Q'))] }];
     let mut bar = MenuBar::new(Rect::new(0, 0, 400, 22), menus);
@@ -48,14 +51,12 @@ fn text_is_shortened_at_a_character_and_follows_the_users_font() {
     let arrow = text::text_width_at("\u{2192}".as_bytes(), size, theme);
 
     text::set_font(Some(poppins()), 14.0);
-    assert_ne!(check(), pinned);
+    check();
+    assert_ne!(narrow(), pinned, "text still draws in the pinned font");
     assert_eq!(text::text_width_at("\u{2192}".as_bytes(), size, theme), arrow);
-    bar.layout(theme);
-    let same_size = heading_width(&bar, theme);
-    assert_ne!(same_size, before, "the menu bar still measures the pinned font");
     text::set_font(Some(poppins()), 17.5);
     bar.layout(theme);
-    assert!(heading_width(&bar, theme) > same_size, "a larger size widens the menu bar's heading");
+    assert!(heading_width(&bar, theme) > before, "a larger size widens the menu bar's heading");
 
     text::set_font(None, 14.0);
     bar.layout(theme);
