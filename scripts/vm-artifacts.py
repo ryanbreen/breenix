@@ -118,12 +118,12 @@ def seal(root, run, source_commit):
     (run / 'build.json').write_text(json.dumps(build) + '\n')
 
 
-def seal_candidate(root, run, staging, commit, fault):
+def seal_candidate(root, run, staging, commit):
     run, staging = Path(run), Path(staging)
     if commit != git(root, 'rev-parse', 'HEAD') or git(root, 'status', '--porcelain'):
         raise ValueError('sources changed during candidate staging')
     # Another build at the same commit can stamp a different BUILD_ID.
-    # Check the copied bytes before injecting a fault or publishing a seal.
+    # Check the copied bytes before publishing a seal.
     build = json.loads((run / 'build.json').read_text())
     if build.get('sourceBuilt') is not True or build.get('commit') != commit:
         raise ValueError('candidate requires a source build at the current commit')
@@ -134,11 +134,8 @@ def seal_candidate(root, run, staging, commit, fault):
     kernel_sha = digest(staging / 'kernel')
     if kernel_sha != build['artifacts']['kernel']:
         raise ValueError('candidate kernel differs from the sealed build')
-    if fault == 'upgrade-no-ssh':
-        (staging / 'kernel').write_bytes(b'deliberately invalid verification kernel\n')
-        kernel_sha = digest(staging / 'kernel')
     generation = 'vm-' + secrets.token_hex(16)
-    seal = dict(commit=commit, generation=generation, injectedFault=fault or None,
+    seal = dict(commit=commit, generation=generation,
                 imageSha256=digest(staging / 'image'), kernelSha256=kernel_sha)
     # Invalidate the old seal before publishing either new artifact.
     (run / 'candidate.json').unlink(missing_ok=True)
@@ -910,7 +907,7 @@ if __name__ == '__main__':
             sys.exit(f'VM migration: {error}')
         sys.exit(0)
     if operation == 'seal-candidate':
-        if len(extra) != 2:
+        if len(extra) != 1:
             raise SystemExit('invalid candidate seal arguments')
         seal_candidate(root, run, value, *extra)
         sys.exit(0)

@@ -153,10 +153,6 @@ def main():
     # Use the ordinary parser to serialize only options understood by metal-run.
     ordinary = metal.argument_parser()._subparsers._group_actions[0].choices['boot']
     options = boot_options(args, ordinary)
-    if args.catchup or metal.catchup_from_env():
-        args.catchup = True
-        if '--catchup' not in options:
-            options.append('--catchup')
     if decision['builder'] == 'mac':
         repo = Path(__file__).resolve().parents[2]
         args.tools_commit = preflight_tools(repo, args.host, args.tools_commit)
@@ -181,8 +177,6 @@ def main():
             command += ['--suite', args.suite]
         if args.milestone:
             command += ['--milestone', args.milestone]
-        if args.catchup:
-            command.append('--catchup')
         # Stream build progress while retaining the final JSON receipt.
         with subprocess.Popen(command, stdout=subprocess.PIPE, text=True) as process:
             last = ''

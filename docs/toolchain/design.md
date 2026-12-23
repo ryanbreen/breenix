@@ -7,7 +7,7 @@ Design, 2026-10-20, from main at 718994f6. This document specifies future work; 
 - **D2:** we write our own C compiler, assembler, ELF linker and make, clean-room from the C, ELF and x86-64 ABI specifications. No ported compiler. Cross-building on the Mac and pushing the result covers the gap until ours builds on the box.
 - **S2:** toolchain code is architecture-independent where possible; iteration runs on the host harness and ARM64 QEMU, and the R240 carries the acceptance proofs.
 - **S5:** Rust on the box is deferred until our C toolchain rebuilds itself.
-- **D6:** the effort covers each target. x86-64 on the R240 leads, and the catch-up brings ARM64 QEMU, Parallels and VMware to the same bar; for this effort the catch-up is section 9's ARM64 port.
+- **D6:** the effort covers each target. x86-64 on the R240 leads, and ARM64 QEMU follows; for this effort that is section 9's ARM64 port.
 
 ## 1. Decision, implementation language and boundaries
 
@@ -120,7 +120,7 @@ Use the host harness and ARM64 QEMU for portable front-end/object/make iteration
 
 ## 9. ARM64 later: the catch-up
 
-Under D6 this port is the effort's catch-up: ARM64 QEMU, Parallels and VMware measure the `toolchain` categories once Breenix's tools emit and run ARM64 code there. Until then those targets show the categories as not run.
+ARM64 QEMU measures the `toolchain` categories once Breenix's tools emit and run ARM64 code there. Until then it shows them as not run.
 
 x86 code generation means a target-specific instruction selector, register allocator constraints, ABI classifier, assembler encoder and relocation backend, not an x86-specific C frontend. Share preprocessing, AST/types, semantic IR, diagnostics, archive handling, linker layout machinery and make. Hosting on ARM64 is already useful cross-compilation; emitting ARM64 is additional work.
 

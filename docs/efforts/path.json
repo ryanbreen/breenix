@@ -68,11 +68,8 @@
         }
       ],
       "targets": [
-        "arm64-qemu",
-        "parallels",
-        "vmware"
-      ],
-      "targetsNote": "As of 2026-10-18, x86-64 is measured on bare metal (the x86-metal path), rather than x86 QEMU. x86 hardware-profile milestones remain defined but are measured nowhere on the main path."
+        "arm64-qemu"
+      ]
     },
     {
       "id": "files-io",
@@ -194,11 +191,8 @@
         }
       ],
       "targets": [
-        "arm64-qemu",
-        "parallels",
-        "vmware"
-      ],
-      "targetsNote": "As of 2026-10-18, x86-64 is measured on bare metal (the x86-metal path), rather than x86 QEMU. x86 hardware-profile milestones remain defined but are measured nowhere on the main path."
+        "arm64-qemu"
+      ]
     },
     {
       "id": "directories",
@@ -307,11 +301,8 @@
         }
       ],
       "targets": [
-        "arm64-qemu",
-        "parallels",
-        "vmware"
-      ],
-      "targetsNote": "As of 2026-10-18, x86-64 is measured on bare metal (the x86-metal path), rather than x86 QEMU. x86 hardware-profile milestones remain defined but are measured nowhere on the main path."
+        "arm64-qemu"
+      ]
     },
     {
       "id": "processes",
@@ -410,11 +401,8 @@
         }
       ],
       "targets": [
-        "arm64-qemu",
-        "parallels",
-        "vmware"
-      ],
-      "targetsNote": "As of 2026-10-18, x86-64 is measured on bare metal (the x86-metal path), rather than x86 QEMU. x86 hardware-profile milestones remain defined but are measured nowhere on the main path."
+        "arm64-qemu"
+      ]
     },
     {
       "id": "signals",
@@ -522,11 +510,8 @@
         }
       ],
       "targets": [
-        "arm64-qemu",
-        "parallels",
-        "vmware"
-      ],
-      "targetsNote": "As of 2026-10-18, x86-64 is measured on bare metal (the x86-metal path), rather than x86 QEMU. x86 hardware-profile milestones remain defined but are measured nowhere on the main path."
+        "arm64-qemu"
+      ]
     },
     {
       "id": "time",
@@ -587,11 +572,8 @@
         }
       ],
       "targets": [
-        "arm64-qemu",
-        "parallels",
-        "vmware"
-      ],
-      "targetsNote": "As of 2026-10-18, x86-64 is measured on bare metal (the x86-metal path), rather than x86 QEMU. x86 hardware-profile milestones remain defined but are measured nowhere on the main path."
+        "arm64-qemu"
+      ]
     },
     {
       "id": "memory",
@@ -662,11 +644,8 @@
         }
       ],
       "targets": [
-        "arm64-qemu",
-        "parallels",
-        "vmware"
-      ],
-      "targetsNote": "As of 2026-10-18, x86-64 is measured on bare metal (the x86-metal path), rather than x86 QEMU. x86 hardware-profile milestones remain defined but are measured nowhere on the main path."
+        "arm64-qemu"
+      ]
     },
     {
       "id": "threads",
@@ -757,11 +736,8 @@
         }
       ],
       "targets": [
-        "arm64-qemu",
-        "parallels",
-        "vmware"
-      ],
-      "targetsNote": "As of 2026-10-18, x86-64 is measured on bare metal (the x86-metal path), rather than x86 QEMU. x86 hardware-profile milestones remain defined but are measured nowhere on the main path."
+        "arm64-qemu"
+      ]
     },
     {
       "id": "ipc",
@@ -832,11 +808,8 @@
         }
       ],
       "targets": [
-        "arm64-qemu",
-        "parallels",
-        "vmware"
-      ],
-      "targetsNote": "As of 2026-10-18, x86-64 is measured on bare metal (the x86-metal path), rather than x86 QEMU. x86 hardware-profile milestones remain defined but are measured nowhere on the main path."
+        "arm64-qemu"
+      ]
     },
     {
       "id": "terminals",
@@ -909,11 +882,8 @@
         }
       ],
       "targets": [
-        "arm64-qemu",
-        "parallels",
-        "vmware"
-      ],
-      "targetsNote": "As of 2026-10-18, x86-64 is measured on bare metal (the x86-metal path), rather than x86 QEMU. x86 hardware-profile milestones remain defined but are measured nowhere on the main path."
+        "arm64-qemu"
+      ]
     },
     {
       "id": "networking",
@@ -1003,11 +973,8 @@
         }
       ],
       "targets": [
-        "arm64-qemu",
-        "parallels",
-        "vmware"
-      ],
-      "targetsNote": "As of 2026-10-18, x86-64 is measured on bare metal (the x86-metal path), rather than x86 QEMU. x86 hardware-profile milestones remain defined but are measured nowhere on the main path."
+        "arm64-qemu"
+      ]
     },
     {
       "id": "libc",
@@ -1100,11 +1067,8 @@
         }
       ],
       "targets": [
-        "arm64-qemu",
-        "parallels",
-        "vmware"
-      ],
-      "targetsNote": "As of 2026-10-18, x86-64 is measured on bare metal (the x86-metal path), rather than x86 QEMU. x86 hardware-profile milestones remain defined but are measured nowhere on the main path."
+        "arm64-qemu"
+      ]
     },
     {
       "id": "rust-std",
@@ -1174,11 +1138,8 @@
         }
       ],
       "targets": [
-        "arm64-qemu",
-        "parallels",
-        "vmware"
-      ],
-      "targetsNote": "As of 2026-10-18, x86-64 is measured on bare metal (the x86-metal path), rather than x86 QEMU. x86 hardware-profile milestones remain defined but are measured nowhere on the main path."
+        "arm64-qemu"
+      ]
     },
     {
       "id": "utilities",
@@ -1241,11 +1202,8 @@
         }
       ],
       "targets": [
-        "arm64-qemu",
-        "parallels",
-        "vmware"
-      ],
-      "targetsNote": "As of 2026-10-18, x86-64 is measured on bare metal (the x86-metal path), rather than x86 QEMU. x86 hardware-profile milestones remain defined but are measured nowhere on the main path."
+        "arm64-qemu"
+      ]
     },
     {
       "id": "sdk",
@@ -1309,22 +1267,16 @@
         }
       ],
       "targets": [
-        "arm64-qemu",
-        "parallels",
-        "vmware"
-      ],
-      "targetsNote": "As of 2026-10-18, x86-64 is measured on bare metal (the x86-metal path), rather than x86 QEMU. x86 hardware-profile milestones remain defined but are measured nowhere on the main path."
+        "arm64-qemu"
+      ]
     },
     {
       "id": "gpu",
       "title": "GPU rendering",
-      "outcome": "Breenix renders on the GPU on every target: a clean-room, GL-style Breenix API whose command streams the kernel validates and bounds per process and translates for VirGL (ARM64 QEMU and Parallels) or SVGA3D DX (VMware), executed by a hardware GPU on each host, presented at 1280\u00d7800 and at 2560\u00d71600 with HiDPI scaling, and read back from the device pixel-exact under a declared deterministic rendering profile.",
+      "outcome": "Breenix renders on the GPU on every target: a clean-room, GL-style Breenix API whose command streams the kernel validates and bounds per process and translates for VirGL, executed by a hardware GPU on each host, presented at 1280\u00d7800 and at 2560\u00d71600 with HiDPI scaling, and read back from the device pixel-exact under a declared deterministic rendering profile.",
       "targets": [
-        "arm64-qemu",
-        "parallels",
-        "vmware"
+        "arm64-qemu"
       ],
-      "targetsNote": "As of 2026-10-18, x86-64 is measured on bare metal (the x86-metal path), rather than x86 QEMU. x86 hardware-profile milestones remain defined but are measured nowhere on the main path.",
       "suite": "gpu",
       "subsystems": [
         17,
@@ -1498,22 +1450,16 @@
         }
       ],
       "targets": [
-        "arm64-qemu",
-        "parallels",
-        "vmware"
-      ],
-      "targetsNote": "As of 2026-10-18, x86-64 is measured on bare metal (the x86-metal path), rather than x86 QEMU. x86 hardware-profile milestones remain defined but are measured nowhere on the main path."
+        "arm64-qemu"
+      ]
     },
     {
       "id": "breengel",
       "title": "BreenGL graphics library",
       "outcome": "Programs draw with BreenGL entirely on the GPU (clipped and alpha-blended shapes and blits, bitmap and TrueType text, PNG and BMP images, widgets and animated icons) exactly to its written contract, every installed graphical program draws through it, and the windows they commit through an authority-checked kernel interface are composed by the GPU and observed by device readback, pixel-exact on every target.",
       "targets": [
-        "arm64-qemu",
-        "parallels",
-        "vmware"
+        "arm64-qemu"
       ],
-      "targetsNote": "As of 2026-10-18, x86-64 is measured on bare metal (the x86-metal path), rather than x86 QEMU. x86 hardware-profile milestones remain defined but are measured nowhere on the main path.",
       "suite": "breengel",
       "subsystems": [
         17,
@@ -1672,11 +1618,9 @@
       "outcome": "Independent programs share one desktop: keyboard and pointer events from every target's devices reach bwm through the kernel's input core, and bwm composes, stacks, focuses, moves, resizes and closes their windows, routes input and the clipboard between them with a recorded outcome for every event, and recovers from hung, crashed or misbehaving clients and from its own death, on every target.",
       "targets": [
         "arm64-qemu",
-        "parallels",
-        "vmware",
         "x86-metal"
       ],
-      "targetsNote": "x86-64 leads on bare metal (the R240): lanes prove there first; ARM64 QEMU, Parallels and VMware await the operator's release for catch-up (operator choice, 2026-11-04).",
+      "targetsNote": "x86-64 leads on bare metal (the R240); ARM64 QEMU follows.",
       "suite": "window-manager",
       "subsystems": [
         17,
@@ -1835,11 +1779,9 @@
       "outcome": "Any GUI program can be driven by scripted keyboard, pointer and text input from inside the guest and judged by its committed frames and semantic tree at acknowledged clock epochs and causal barriers, deterministically and identically on every target, with every check shown able to fail and every failure leaving its evidence.",
       "targets": [
         "arm64-qemu",
-        "parallels",
-        "vmware",
         "x86-metal"
       ],
-      "targetsNote": "x86-64 leads on bare metal; ARM64 QEMU, Parallels and VMware await the operator's release for catch-up (operator choice, 2026-11-06).",
+      "targetsNote": "x86-64 leads on bare metal (the R240); ARM64 QEMU follows.",
       "suite": "ui-testing",
       "subsystems": [
         18,
@@ -1946,8 +1888,6 @@
       "outcome": "Breenix's desktop applications (bterm, blauncher, bfontpicker, blog with blogd, Gus Kit and bcheck, with the graphics demos) do their jobs correctly through real input on a real desktop, on every target.",
       "targets": [
         "arm64-qemu",
-        "parallels",
-        "vmware",
         "x86-metal"
       ],
       "targetsNote": "The R240 leads; ARM64 targets reach parity later.",
@@ -2173,11 +2113,9 @@
       ],
       "targets": [
         "arm64-qemu",
-        "parallels",
-        "vmware",
         "x86-metal"
       ],
-      "targetsNote": "x86-64 leads on bare metal (the R240): lanes prove there first, then the catch-up brings ARM64 QEMU, Parallels and VMware to the same bar (operator decision D6, 2026-10-20)."
+      "targetsNote": "x86-64 leads on bare metal (the R240); ARM64 QEMU follows."
     },
     {
       "id": "users",
@@ -2256,11 +2194,9 @@
       ],
       "targets": [
         "arm64-qemu",
-        "parallels",
-        "vmware",
         "x86-metal"
       ],
-      "targetsNote": "x86-64 leads on bare metal (the R240): lanes prove there first, then the catch-up brings ARM64 QEMU, Parallels and VMware to the same bar (operator decision D6, 2026-10-20)."
+      "targetsNote": "x86-64 leads on bare metal (the R240); ARM64 QEMU follows."
     },
     {
       "id": "filesystem",
@@ -2402,11 +2338,9 @@
       ],
       "targets": [
         "arm64-qemu",
-        "parallels",
-        "vmware",
         "x86-metal"
       ],
-      "targetsNote": "x86-64 leads on bare metal (the R240): lanes prove there first, then the catch-up brings ARM64 QEMU, Parallels and VMware to the same bar (operator decision D6, 2026-10-20)."
+      "targetsNote": "x86-64 leads on bare metal (the R240); ARM64 QEMU follows."
     },
     {
       "id": "toolchain",
@@ -2542,11 +2476,9 @@
       ],
       "targets": [
         "arm64-qemu",
-        "parallels",
-        "vmware",
         "x86-metal"
       ],
-      "targetsNote": "x86-64 leads on bare metal (the R240): lanes prove there first, then the catch-up brings ARM64 QEMU, Parallels and VMware to the same bar (operator decision D6, 2026-10-20)."
+      "targetsNote": "x86-64 leads on bare metal (the R240); ARM64 QEMU follows."
     }
   ]
 }

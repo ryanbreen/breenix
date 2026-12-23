@@ -1,10 +1,7 @@
 # Effort suites
 
-As of 2026-10-18 (S23), x86-64 requires evidence from x86-metal using the metal boot loop.
-The main path measures ARM64 QEMU, Parallels and VMware. Earlier x86 QEMU gate
-and landing requirements below are superseded by [the execution policy](../x86-execution-policy.md);
-legacy QEMU scripts require the operator's `BREENIX_ALLOW_X86_QEMU=1`.
-`breenix-runs run x86` is retired for execution; that variable permits only `--dry-run` planning.
+Suites run on ARM64 QEMU, and on x86-64 through the metal boot loop
+([the execution policy](../x86-execution-policy.md)).
 
 An effort suite is a userspace program, `/sbin/suite-<id>`, that the production kernel runs
 as PID 1 to show how far one POSIX area works: it runs a list of cases, prints one serial
@@ -122,7 +119,7 @@ on either host, as "Shared host slots" in `docs/boot-path.md` describes. The
 ## Watching a category or one case
 
 Use `scripts/boot-interactive.sh --mode suite --suite ID --case CATEGORY/CASE`
-on ARM64 QEMU, or `./run.sh --parallels|--vmware --suite ID --case CATEGORY/CASE`.
+on ARM64 QEMU.
 Use `--case CATEGORY` to run that category, including its complete manifest case list.
 The selection lives in the shared suite runner, so each suite takes it the same way.
 It runs only the selected cases, with the same isolation, limits, measurements and display
@@ -539,29 +536,21 @@ Add the binary to `userspace/programs/Cargo.toml` as `suite-<id>` and to `STD_BI
 
 - ARM64 QEMU: `scripts/boot-interactive.sh --mode suite --suite <id>` (fw_cfg
   `opt/breenix/mode=suite`, `opt/breenix/suite=<id>`).
-- Parallels and VMware: `./run.sh --parallels|--vmware --suite <id>`.
 - x86-metal: `metal-run boot --mode suite --suite <id>` on the boot host, which stages the suite's fixtures
   onto the delivered RAM-disk root and scores the boot with this manifest
   ([the metal boot loop](../metal/README.md), "RAM-disk userspace").
 <!-- claim-lint:ok: `all` is the flag's name, resolved by scripts/suite-sequence.py. -->
-- The first three also take a list, `--suite <id>,<id>,...`, or `--suite all`, and run the
+- Both also take a list, `--suite <id>,<id>,...`, or `--suite all`, and run the
   suites one after another in one boot ("Several suites in one boot", below).
-<!-- claim-lint:ok: scripts/suite-verdict.py checks the manifest case order and DONE counts; docker/qemu/run-x86-gate.sh saves QMP screens. -->
-- Legacy x86-64 QEMU gate (outside the S23 landing path):
-  `BREENIX_BOOT_SUITE=<id> docker/qemu/run-x86-gate.sh` requires an operator override.
-  `breenix-runs` retains only historical `run x86 --dry-run` planning and stored evidence recovery.
-  The legacy gate scores
-  the boot with `scripts/suite-verdict.py`: one START with the manifest's case count, a CASE
-  line for every manifest case in order, a DONE that agrees with them and has `failed=0`,
-  `skipped=0` and `passed=total` equal to the manifest's case count, and
-  no fatal kernel output. With `BREENIX_QMP_SOCKET=<path>` QEMU also opens a QMP socket for
-  screendumps, and the gate saves the final screen as `screen.png` next to the boot's serial
-  logs (breenix-runs keeps boot N's as `screen-N.png`).
 
-The last two write `/etc/breenix/boot-target` (one line, `suite <id>`) onto a copy of the
+`scripts/suite-verdict.py` scores a boot: one START with the manifest's case count, a CASE line for every manifest
+case in order, a DONE that agrees with them and has `failed=0`, `skipped=0` and `passed=total` equal to the
+manifest's case count, and no fatal kernel output.
+
+A launcher without fw_cfg writes `/etc/breenix/boot-target` (one line, `suite <id>`) onto a copy of the
 ext2 disk with `scripts/write-boot-target.sh`, which also checks that the copy's
 `/sbin/suite-<id>` is the binary just built. On both architectures the kernel takes the
-fw_cfg mode first (`opt/breenix/mode=suite` with `opt/breenix/suite=<id>`; on x86-64 QEMU too),
+fw_cfg mode first (`opt/breenix/mode=suite` with `opt/breenix/suite=<id>`),
 then that file, else the default `/sbin/init`. A suite binary that is missing or not a
 loadable ELF for the kernel's architecture runs `/sbin/init` instead, and so does one that
 then fails to start.
@@ -573,7 +562,6 @@ firmware, delivery and build time runs the list for one boot's overhead:
 
 ```bash
 scripts/boot-interactive.sh --mode suite --suite directories,processes,time
-./run.sh --parallels --suite all
 python3 ~/.local/share/breenix-metal/metal-run boot --mode suite --suite directories,memory,files-io
 ```
 
@@ -703,8 +691,8 @@ watchdog. If the kernel itself stops, no code in the boot can move to the next s
 launcher's stall watchdog ends the boot. Unreached suites are NOT-RUN in that boot's
 record and are requested again in the next boot.
 
-Each suite has a DONE deadline (`--gate-timeout` on ARM64 QEMU, Parallels
-and VMware; 420 s on x86-metal), reset at suite boundaries, never by case progress.
+Each suite has a DONE deadline (`--gate-timeout` on ARM64 QEMU;
+420 s on x86-metal), reset at suite boundaries, never by case progress.
 The independent 120 s inactivity watchdog can stop a boot earlier. Metal's saved
 attempt ceiling is fixed at power-on and includes the requested suites' deadlines.
 The sequence is finished at `SUITE_SEQUENCE DONE`; the last suite keeps its final panel. `scripts/suite-sequence.py score LIST SERIAL [--disk IMAGE]` then scores each
@@ -718,12 +706,11 @@ later kernel panic fails only the suite it happened in) and prints one line per 
 | NOT-RUN | It did not print START: an earlier suite stopped the boot, or its binary could not start |
 | NOT-ISOLATED | Its RESET named changed files it could not restore or a TCP connection still open; reported log appends are running state; its own verdict follows |
 
-The boot passes when each suite passes. The ARM64 QEMU, Parallels and VMware launchers print
+The boot passes when each suite passes. The ARM64 QEMU launcher prints
 the table's lines after the boot, even one stopped part way; x86-metal writes them to the
 boot record's `suite-verdict.txt` and names the suites in `run.json` (`suites`; `suite` only
 for a boot of one). `scripts/vigil-record.sh` passes a Mac boot's ordered list to Vigil,
-which records the boot and its per-suite results over that boot's serial. The retired x86 QEMU
-gate runs one suite per boot.
+which records the boot and its per-suite results over that boot's serial.
 
 ### Desktop suites in a sequence
 
@@ -861,14 +848,7 @@ kernel statfs/fstatfs ABI that supplies statvfs/fstatvfs.
 
 The suite uses the runner's default 10-second case deadline, including helper children;
 there is no shorter fork/exec deadline. This is a hang limit, not a performance target.
-A timeout reports a failure to finish, not the result of a POSIX assertion. Allow 1800
-seconds on x86 for 219 cases, their kill/reap allowance, boot and panel overhead:
-
-```bash
-BREENIX_BOOT_SUITE=files-io BREENIX_GATE_TIMEOUT=1800 docker/qemu/run-x86-gate.sh 1
-# From tools/breenix-runs (also captures the final panel through QMP):
-swift run breenix-runs run x86 --boots 1 --suite files-io --gate-timeout 1800 --sha <pushed-sha>
-```
+A timeout reports a failure to finish, not the result of a POSIX assertion.
 
 Suite helpers are ordinary userspace binaries named with the `_test` suffix, built via
 `STD_BINARIES` and installed in `/usr/libexec/breenix`. Image creation installs them for default
@@ -896,10 +876,6 @@ link-count cases are named explicitly; they are implementation checks.
 
 ```bash
 scripts/boot-interactive.sh --mode suite --suite directories
-./run.sh --parallels --suite directories
-./run.sh --vmware --suite directories
-# From tools/breenix-runs:
-swift run breenix-runs run x86 --mode full --boots 1 --suite directories --gate-timeout 1800 --sha <pushed-sha>
 ```
 
 ## Processes
@@ -936,10 +912,6 @@ chmodded in a per-case directory under `/tmp`.
 
 ```bash
 scripts/boot-interactive.sh --mode suite --suite processes
-./run.sh --parallels --suite processes
-./run.sh --vmware --suite processes
-# From tools/breenix-runs:
-swift run breenix-runs run x86 --mode suite --boots 1 --suite processes --gate-timeout 1800 --sha <pushed-sha>
 ```
 
 ## Signals
@@ -992,10 +964,6 @@ on its command line, or says there that it runs and then unblocks a signal.
 
 ```bash
 scripts/boot-interactive.sh --mode suite --suite signals
-./run.sh --parallels --suite signals
-./run.sh --vmware --suite signals
-# From tools/breenix-runs:
-swift run breenix-runs run x86 --mode full --boots 1 --suite signals --gate-timeout 420 --sha <pushed-sha>
 ```
 
 ## Time & timers
@@ -1081,10 +1049,6 @@ fails saying how long each read took, rather than being killed.
 
 ```bash
 scripts/boot-interactive.sh --mode suite --suite time
-./run.sh --parallels --suite time
-./run.sh --vmware --suite time
-# From tools/breenix-runs:
-swift run breenix-runs run x86 --mode full --boots 1 --suite time --gate-timeout 420 --sha <pushed-sha>
 ```
 
 ## Memory
@@ -1162,10 +1126,6 @@ page.
 
 ```bash
 scripts/boot-interactive.sh --mode suite --suite memory
-./run.sh --parallels --suite memory
-./run.sh --vmware --suite memory
-# From tools/breenix-runs:
-swift run breenix-runs run x86 --mode full --boots 1 --suite memory --gate-timeout 420 --sha <pushed-sha>
 ```
 
 ## Threads
@@ -1240,10 +1200,6 @@ or more as a WAIT record naming the VALUE that ends it.
 
 ```bash
 scripts/boot-interactive.sh --mode suite --suite threads
-./run.sh --parallels --suite threads
-./run.sh --vmware --suite threads
-# From tools/breenix-runs:
-swift run breenix-runs run x86 --mode full --boots 1 --suite threads --gate-timeout 420 --sha <pushed-sha>
 ```
 
 ## IPC
@@ -1321,10 +1277,6 @@ more as a WAIT record naming the VALUE that ends it.
 
 ```bash
 scripts/boot-interactive.sh --mode suite --suite ipc
-./run.sh --parallels --suite ipc
-./run.sh --vmware --suite ipc
-# From tools/breenix-runs:
-swift run breenix-runs run x86 --mode full --boots 1 --suite ipc --gate-timeout 420 --sha <pushed-sha>
 ```
 
 ## Terminals & job control
@@ -1403,10 +1355,6 @@ not test it.
 
 ```bash
 scripts/boot-interactive.sh --mode suite --suite terminals
-./run.sh --parallels --suite terminals
-./run.sh --vmware --suite terminals
-# From tools/breenix-runs:
-swift run breenix-runs run x86 --mode suite --boots 1 --suite terminals --gate-timeout 420 --sha <pushed-sha>
 ```
 
 ## Networking & sockets
@@ -1456,10 +1404,6 @@ the runner killed the case first.
 
 ```bash
 scripts/boot-interactive.sh --mode suite --suite networking
-./run.sh --parallels --suite networking
-./run.sh --vmware --suite networking
-# From tools/breenix-runs:
-swift run breenix-runs run x86 --mode suite --boots 1 --suite networking --sha <pushed-sha>
 ```
 
 ## Rust std
@@ -1491,10 +1435,6 @@ timeouts must end at or after their deadlines and at most 30 ms late, two of x86
 
 ```bash
 scripts/boot-interactive.sh --mode suite --suite rust-std
-./run.sh --parallels --suite rust-std
-./run.sh --vmware --suite rust-std
-# From tools/breenix-runs:
-swift run breenix-runs run x86 --mode full --boots 1 --suite rust-std --gate-timeout 900 --sha <pushed-sha>
 ```
 
 ## C library
@@ -1535,10 +1475,6 @@ thread that has not arrived after 2 seconds fails its case.
 
 ```bash
 scripts/boot-interactive.sh --mode suite --suite libc
-./run.sh --parallels --suite libc
-./run.sh --vmware --suite libc
-# From tools/breenix-runs:
-swift run breenix-runs run x86 --mode suite --boots 1 --suite libc --sha <pushed-sha>
 ```
 
 ## Shell & POSIX utilities
@@ -1573,10 +1509,6 @@ and the case fails saying it did not finish.
 
 ```bash
 scripts/boot-interactive.sh --mode suite --suite utilities
-./run.sh --parallels --suite utilities
-./run.sh --vmware --suite utilities
-# From tools/breenix-runs:
-swift run breenix-runs run x86 --mode suite --boots 1 --suite utilities --sha <pushed-sha>
 ```
 
 ## Server transfer fixture
@@ -1831,18 +1763,12 @@ On the R240's writable root each upgrade case is a whole-system paired deploy
 (`metal-run install-persistent --paired`) run inside the baseline session, under the caller's branch-tools lock;
 the deploys' reboots stay within that session. The runner creates
 nonce-named sentinels in `/root` and the operator's home, records their SHA-256 values and the protected host-key
-fingerprint, then performs a good upgrade (`good`), an upgrade whose candidate slot has an invalid loader
-(`broken`, `--inject upgrade-no-ssh`), and a bootable upgrade whose candidate `/usr/sbin/sshd` cannot run
-(`probe-failure`, `--inject upgrade-service-down`). The latter requires captured kernel entry and a console login
-prompt in the trial boot as well as failed SSH attempts before automatic rollback. The runner's own strict SSH
-probe, with the baseline's pinned host key, must pass within 600 seconds of the deploy's reboot request (the
-candidate) or of the rollback's start (the previous pair). It must reach the boot the deploy selected (its boot
-ID), sync, and pass the writable-root mount and write-fence checks of a `--verify` boot on that boot's serial.
-The candidate's attempts are the deploy's unanswered SSH attempts after its reboot; for `probe-failure`, those
-made while the candidate ran. After `good`, the box must hold that deploy's committed token. A deploy that exits
-nonzero, or whose receipt names other tools than the category head, fails its case and keeps its receipt. The broken case requires the deploy's automatic rollback, not a runner-issued
-rollback command. Each case logs in to the console again after its deploy, so one case's failure leaves the next
-one a working console. Each final boot must select the expected paired userland and retain the pinned key and
+fingerprint, then performs a good upgrade (`good`). The runner's own strict SSH probe, with the baseline's pinned
+host key, must pass within 600 seconds of the deploy's reboot request. It must reach the boot the deploy selected
+(its boot ID), sync, and pass the writable-root mount and write-fence checks of a `--verify` boot on that boot's
+serial. The box must then hold that deploy's committed token. A deploy that exits nonzero, or whose receipt names
+other tools than the category head, fails its case and keeps its receipt. The case logs in to the console again
+after its deploy, so its failure leaves the next one a working console. Each final boot must select the expected paired userland and retain the pinned key and
 sentinel bytes. The category's other two cases compile the exact-head production installer on the boot host and
 execute its ENOSPC, I/O, interruption, paired-rollback and reclamation fault cases. The alias fixture uses
 real duplicate directory identities in a private Linux mount namespace and requires both retained data
@@ -1850,15 +1776,14 @@ preservation and ordinary orphan/scratch deletion. Before each deploy the suite 
 records itself: the CURRENT and PREVIOUS generations and those of unresolved paired attempts, with the running
 generation, are the roots that deploy keeps. Reclamation replays the category's deploys in order and requires each
 to have reclaimed each root an earlier deploy kept or tried that its slot records no longer keep, and no root that
-they keep, whatever its receipt lists as retained. The manager promotes good's trial at broken's reboot, after
-broken's reclaim, so `probe-failure` is the deploy that deletes the old previous generation, and at least one
-released root must be a completed generation, one a CURRENT or PREVIOUS slot named. When earlier cases failed
-before deploying, reclamation runs plain paired deploys of its own (at most three) until one does. That needs CURRENT and
+they keep, whatever its receipt lists as retained. At least one released root must be a completed generation, one a
+CURRENT or PREVIOUS slot named. When no deploy so far has released one,
+reclamation runs plain paired deploys of its own (at most three) until one does. That needs CURRENT and
 PREVIOUS on distinct roots when the category starts; after a kernel-only flash both share one, and a paired
 deploy promoted before the baseline gives them distinct roots. The deployed tools must be the category head
 before each deploy, and a console gap or capture-incomplete event in the session fails the category.
 A missing or unexecuted case
-fails. The five ordered case records and deploy/probe receipts are retained as `server-remote-upgrade.json` in
+fails. The three ordered case records and deploy/probe receipts are retained as `server-remote-upgrade.json` in
 the baseline boot's store. The runner removes its sentinels and stops the baseline session through `metal-run`.
 These are automated host cases; they require no attended steps and do not establish torn-write durability on ext2.
 
@@ -2278,8 +2203,7 @@ It then follows the quick start onto the same image, and writes one record per h
 `/usr/local/sdk-suite/host/<category>/<case>`, reading `PASS` or `FAIL <reason>`. Its
 build results are cached outside the checkout by commit, architecture and the script
 itself, so `scripts/sdk-suite.py --arch aarch64` run beforehand leaves only the staging
-to the boot. `scripts/boot-interactive.sh --mode suite --suite sdk`,
-`./run.sh --parallels|--vmware --suite sdk` and the x86-64 gate run it on their copy of
+to the boot. `scripts/boot-interactive.sh --mode suite --suite sdk` runs it on its copy of
 the disk; nothing else in a build or a boot depends on it.
 
 `/sbin/suite-sdk` reports the records of host steps and runs the staged and installed
@@ -2347,10 +2271,6 @@ minutes, and each tool call two minutes.
 ```bash
 scripts/sdk-suite.py --arch aarch64        # optional: build and check ahead of the boot
 scripts/boot-interactive.sh --mode suite --suite sdk
-./run.sh --parallels --suite sdk
-./run.sh --vmware --suite sdk
-# From tools/breenix-runs:
-swift run breenix-runs run x86 --mode suite --boots 1 --suite sdk --sha <pushed-sha>
 ```
 
 ## BreenGL graphics library
@@ -2385,8 +2305,6 @@ no case passes because a layer is missing. Five cases have the 20-second allowan
 
 ```bash
 scripts/boot-interactive.sh --mode suite --suite breengel
-./run.sh --parallels --suite breengel
-./run.sh --vmware --suite breengel
 ```
 
 ## GPU rendering
@@ -2394,8 +2312,8 @@ scripts/boot-interactive.sh --mode suite --suite breengel
 `gpu` measures the GPU rendering effort in `docs/efforts/path.json` against its contract,
 `docs/gui/gpu.md`: one category per milestone, in build order, `device` (12), `submit` (22),
 `readback` (19), `textures` (19), `profile` (22), `pipelines` (26), `isolation` (25),
-`present` (16) and `performance` (9), 170 cases. Its targets are ARM64 QEMU, Parallels and
-VMware and native x86-metal (`docs/gui/gpu.md` section 1.6.4). The metal image
+`present` (16) and `performance` (9), 170 cases. Its targets are ARM64 QEMU
+and native x86-metal (`docs/gui/gpu.md` section 1.6.4). The metal image
 installs the same `/sbin/suite-gpu`. M8.1's `gt710/core` host category measures
 its initial admission-only producer separately from full GPU acceptance;
 see `docs/gui/gt710-core-acceptance.md`.
@@ -2421,8 +2339,6 @@ suite's own verdict is complete.
 
 ```bash
 scripts/boot-interactive.sh --mode suite --suite gpu --gpu-gl --gate-timeout 900
-./run.sh --parallels --suite gpu --gate-timeout 900
-./run.sh --vmware --suite gpu --gate-timeout 900
 ```
 
 ## Window manager

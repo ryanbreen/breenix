@@ -240,8 +240,7 @@ def wonderland_cargo_tests():
 # The launchers and helpers scripts/build-host-test-tools.sh builds, and the checks that run them.
 HOST_TEST_TOOLS = "inputs:host-test-tools"
 HOST_TEST_TOOL_USERS = {
-    "tests/effort_target_guard_test.py", "tests/metal_console_test.py",
-    "tests/metal_tools_test.py", "tests/x86_qemu_policy_test.py",
+    "tests/metal_console_test.py", "tests/metal_tools_test.py", "tests/x86_qemu_policy_test.py",
 }
 
 PORT_INPUTS = {
@@ -786,7 +785,7 @@ def uncovered_features(root=ROOT):
     sources = []
     for base in ("scripts", "docker", "xtask/src", "src"):
         for path in _walk(root, base, "*"):
-            if path.is_file() and "claim_lint_corpus" not in path.parts and path.suffix not in (".json", ".md"):
+            if path.is_file() and path.suffix not in (".json", ".md"):
                 sources.append(path.read_text(errors="replace"))
     if (root / "run.sh").exists():
         sources.append((root / "run.sh").read_text(errors="replace"))

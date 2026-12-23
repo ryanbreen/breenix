@@ -161,8 +161,6 @@ Validation for this unit:
 - x86-64 production kernel build: exit 0, 116.11 s, no warnings.
 - ARM64 production kernel build: exit 0, 0.37 s, cached artifacts; no new
   warnings, with the existing pinned-core future-compatibility notice.
-- `scripts/claim-lint.py`: exit 0; explicit file and commit-message invocations
-  also exit 0. Logs are retained in the local 24.15p evidence directory.
 
 No tests are repeated after the check commit, report commit or push. There is
 no runtime fix to accept in this unit, and no guest result is inferred from the

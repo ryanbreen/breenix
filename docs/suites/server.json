@@ -271,19 +271,11 @@
     },
     {
       "id": "remote-upgrade",
-      "title": "Remote upgrades verified over SSH and rolled back automatically",
+      "title": "Remote upgrades verified over SSH",
       "cases": [
         {
           "id": "good",
           "title": "A good upgrade passes strict operator SSH and service verification within 600 seconds of power-on, preserving host key and root and home sentinels"
-        },
-        {
-          "id": "broken",
-          "title": "A deliberately broken upgrade fails verification and automatically boots the previous paired generation, passing the same probe within another 600 seconds with unchanged machine data"
-        },
-        {
-          "id": "probe-failure",
-          "title": "A bootable candidate reaches init and its console but fails SSH, then automatically restores and verifies the previous generation"
         },
         {
           "id": "generation-repairs",

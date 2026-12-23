@@ -6,7 +6,7 @@ It builds the clean checkout it runs in, beside that checkout's outputs. Run it 
 
 lanes.py run --task WORDS --commit SHA -- scripts/metal/metal-build-local --host HOST
          [--kernel-only | --mode suite --suite console] [--features testing]
-         [--tools-commit HEAD] [--catchup]
+         [--tools-commit HEAD]
 
 --kernel-only builds no program. metal-run install-persistent --kernel-only --prebuilt ID takes it.
 """
@@ -198,12 +198,6 @@ def build(args, repo, checkout, cache):
             raise ValueError('--features is not supported by the selected tools commit')
         if args.suite:
             args.suite = resolve_suites(tools, checkout, args.suite)
-        guard = tmp / 'effort-target-guard.py'
-        guard.write_text(git(repo, 'show', policy_commit + ':scripts/effort-target-guard.py') + '\n')
-        check = subprocess.run([sys.executable, str(guard), '--repo', str(checkout), '--commit', commit,
-                                '--target', 'x86-metal', *(['--catchup'] if args.catchup else [])])
-        if check.returncode:
-            raise ValueError('the freshly fetched origin/main effort-target guard refused the commit')
         run([str(checkout / 'scripts/rust-fork.sh'), 'verify'])
         # Preflight the selected commit's toolchains and all native cross tools.
         for workspace in (checkout, checkout / 'userspace/programs', checkout / 'libs/libbreenix-libc',
@@ -219,7 +213,6 @@ def build(args, repo, checkout, cache):
         os.environ.setdefault('CARGO_BUILD_JOBS', '4')
         os.environ.setdefault('CARGO_HOME', str(Path.home() / '.cargo'))
         os.environ.update(TMPDIR=str(tmp), BREENIX_GATE_TMP=str(tmp),
-                          BREENIX_TARGET_POLICY_CHECKED=f'x86-metal:{commit}',
                           BREENIX_REPRODUCIBLE_EXT2='1')
         for name in ('CARGO_TARGET_DIR', 'CARGO_BUILD_TARGET_DIR', 'HOST_SLOTS_HELPER', 'BREENIX_SLOT_SESSION',
                      'BREENIX_GATE_CACHE_DIR', 'RUSTUP_TOOLCHAIN', 'BREENIX_RUST_FORK_LIBRARY',
@@ -228,14 +221,14 @@ def build(args, repo, checkout, cache):
         out.mkdir()
         options = argparse.Namespace(id=artifact_id, sha=commit, root=str(cache), stub=str(tools / 'scripts/metal/efi-stub'),
                                      features=args.features, suite=args.suite or '', milestone=args.milestone,
-                                     guard_target='x86-metal', local=True, clone=str(checkout),
+                                     local=True, clone=str(checkout),
                                      kernel_only=args.kernel_only)
         if helper.inner(options):
             raise ValueError('Mac payload build failed; see retained output logs')
         elapsed = round(time.monotonic() - started, 3)
         build_record = json.loads((out / 'build.json').read_text())
         build_record.update(builder='mac', toolsCommit=tools_commit, mode=args.mode, wallSeconds=elapsed,
-                            catchup=bool(args.catchup), nice=os.getpriority(os.PRIO_PROCESS, 0))
+                            nice=os.getpriority(os.PRIO_PROCESS, 0))
         if args.transfer_artifact:
             facts = metal_prebuilt.snapshot_transfer_input(args.transfer_artifact, out / transfer_fixture.ARTIFACT)
             build_record['transferInput'] = facts
@@ -270,7 +263,6 @@ def main():
     parser.add_argument('--transfer-artifact', type=Path, help='include a Mac artifact as a hashed transfer fixture boot input')
     parser.add_argument('--features', default='')
     parser.add_argument('--kernel-only', action='store_true', help='build the production kernel without programs')
-    parser.add_argument('--catchup', action='store_true')
     args = parser.parse_args()
     for name in ('metal-build-local', 'metal_prebuilt.py', 'metal_root.py'):
         committed = run(['git', '-C', args.source_repo, 'show',

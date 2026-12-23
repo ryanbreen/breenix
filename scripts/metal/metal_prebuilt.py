@@ -48,7 +48,7 @@ def create(root, tools_commit, mode, toolchain, rust_pin, policy_commit):
     manifest = dict(version=1, builder='mac', builderHost='apple-silicon-macos', commit=build['commit'],
                     toolsCommit=tools_commit, mode=mode, profile=build['profile'], features=build['features'],
                     suite=build.get('suite'), toolchain=toolchain, rustPin=rust_pin,
-                    policyCommit=policy_commit, catchup=bool(build.get('catchup', False)), artifacts=inventory(root))
+                    policyCommit=policy_commit, artifacts=inventory(root))
     (root / 'manifest.json').write_text(json.dumps(manifest, indent=2, sort_keys=True) + '\n')
     return manifest
 

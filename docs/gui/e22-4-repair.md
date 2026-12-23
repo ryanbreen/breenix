@@ -146,14 +146,6 @@ expression. Its same ordered operations pass 1/1 under `-Dwarnings`. This and
 the report do not change guest code; they do not justify repeating the console
 boot. PR #2801 remains open and unmerged.
 
-Claim-lint results: changed prose, this report, the runtime commit message and
-the final source-fixture message exit 0. Auditing the earlier pushed check
-messages finds wording-only exit-1 findings in `113f5dba` (glyph-coverage wording),
-`40117ef7` and `8d457998` (zero-valued negative fixtures). Their executable
-checks passed the documented red/green sequence. History was not rewritten to
-change those messages.
-
-
 ## Continuation after the coordinator released the hold
 
 Coordinator ledger line 335 (2026-11-08 08:37 ET) accepts the missing historical
@@ -208,14 +200,6 @@ for x86 and ARM64 with `CARGO_BUILD_JOBS=4` under `taskpolicy -b`, with 0
 compiler warnings and errors. Logs are `/tmp/e22-proof/build-x86.log` and
 `build-arm.log`. Kernel source is unchanged; the earlier ARM kernel evidence
 stands. ARM runtime and its canonical-scene pin remain #2770.
-
-Claim-lint: the corrected #2802 issue body, the lifecycle check and its commit
-message, changed prose and the follow-up report message exit 0. The first #2802
-body invocation flagged wording in an instruction; the posted body was corrected.
-The initial report lint finding was corrected. The pushed repair message in
-`5a7ff2a6` retains a wording-only lint finding about compiler warning counts;
-the logs above give the numeric counts. History was not rewritten.
-`git diff --check` exits 0 after removing a trailing blank in the check commit.
 
 ## Repaired runtime: cases pass, capture completeness fails
 

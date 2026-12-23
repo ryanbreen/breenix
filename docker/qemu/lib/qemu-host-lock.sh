@@ -287,11 +287,8 @@ _qhl_verdict_banner() {
 qemu_host_lock_acquire() {
     _qhl_resolve_bin "${1:-}" || exit 1
     local qemu_bin="$_QHL_RESOLVED_BIN"
-    # Every x86-64 QEMU boot passes here: refuse effort work that has not reached its catch-up
-    # (scripts/effort-target-guard.py; a launcher that already checked this commit stamps it).
     if [ "$qemu_bin" = qemu-system-x86_64 ]; then
         source "$_QHL_REPO/scripts/x86-qemu-policy.sh"
-        python3 "$_QHL_REPO/scripts/effort-target-guard.py" --repo "$_QHL_REPO" --target x86 >/dev/null || exit 1
     fi
     if [ "$_QHL_SLOT_ENROLLED" = 1 ]; then
         if [ "$(uname -s)" != Darwin ]; then host_slot_release x86-build; fi

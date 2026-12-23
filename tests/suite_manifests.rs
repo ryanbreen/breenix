@@ -1656,10 +1656,10 @@ fn skip_calls_are_found_exactly() {
     assert!(!calls_skip("use libbreenix::suite::{fail, skip}; // skip(\"x\")\nfn c() { let s = \"skip(1)\"; let skipped = 0; }".parse().unwrap()));
 }
 
-/// The target ids an effort in `docs/efforts/path.json` may list, in the order a list gives them: the ids
-/// `scripts/effort-target-guard.py` uses (docs/efforts/README.md, "Targets"). `x86-metal` marks an effort that
+/// The target ids an effort in `docs/efforts/path.json` may list, in the order a list gives them
+/// (docs/efforts/README.md, "Targets"). `x86-metal` marks an effort that
 /// x86-64 leads on bare metal; alone it belongs in `metal.json`.
-const TARGETS: [&str; 5] = ["arm64-qemu", "parallels", "vmware", "x86", "x86-metal"];
+const TARGETS: [&str; 2] = ["arm64-qemu", "x86-metal"];
 
 /// Problems with the efforts' optional `targets` and `targetsNote`: a list must be non-empty, known ids in
 /// `TARGETS` order without repeats; a note is one line of text and only sits beside a list.
@@ -1709,14 +1709,6 @@ fn effort_target_errors(path: &Value) -> Vec<String> {
 #[test]
 fn effort_targets_are_known_and_ordered() {
     let root = repo_root();
-    let guard = fs::read_to_string(root.join("scripts/effort-target-guard.py")).unwrap();
-    let line = guard.lines().find(|line| line.starts_with("TARGETS = (")).expect("TARGETS in the guard");
-    let mut guarded: Vec<&str> = line.split('\'').skip(1).step_by(2).collect();
-    guarded.sort_unstable();
-    let mut ours = TARGETS.to_vec();
-    ours.sort_unstable();
-    assert_eq!(guarded, ours, "the guard's TARGETS and this test's differ");
-
     let path: Value =
         serde_json::from_str(&fs::read_to_string(root.join("docs/efforts/path.json")).unwrap()).unwrap();
     let errors = effort_target_errors(&path);
@@ -1734,22 +1726,20 @@ fn effort_target_lists_are_checked() {
     }
     let profiles = serde_json::json!([{ "id": "hw", "measure": { "profiles": "first-userspace" } }]);
     assert!(check(serde_json::json!({ "id": "a" })).is_empty());
-    assert!(check(serde_json::json!({ "id": "a", "targets": ["arm64-qemu", "vmware"], "targetsNote": "later" }))
+    assert!(check(serde_json::json!({ "id": "a", "targets": ["arm64-qemu", "x86-metal"], "targetsNote": "later" }))
         .is_empty());
-    assert!(check(serde_json::json!({ "id": "a", "targets": ["arm64-qemu", "parallels", "vmware"], "milestones": profiles })).is_empty());
-    assert!(check(serde_json::json!({ "id": "a", "targets": ["arm64-qemu", "parallels", "vmware", "x86-metal"] })).is_empty());
+    assert!(check(serde_json::json!({ "id": "a", "targets": ["arm64-qemu"], "milestones": profiles })).is_empty());
     for bad in [
         serde_json::json!({ "id": "a", "targetsNote": "no list" }),
         serde_json::json!({ "id": "a", "targets": [] }),
-        serde_json::json!({ "id": "a", "targets": "vmware" }),
+        serde_json::json!({ "id": "a", "targets": "arm64-qemu" }),
         serde_json::json!({ "id": "a", "targets": ["qemu"] }),
         serde_json::json!({ "id": "a", "targets": ["x86-64"] }),
         serde_json::json!({ "id": "a", "targets": ["x86-metal"] }),
-        serde_json::json!({ "id": "a", "targets": ["vmware", "parallels"] }),
         serde_json::json!({ "id": "a", "targets": ["x86-metal", "arm64-qemu"] }),
-        serde_json::json!({ "id": "a", "targets": ["vmware", "vmware"] }),
-        serde_json::json!({ "id": "a", "targets": ["vmware"], "targetsNote": "" }),
-        serde_json::json!({ "id": "a", "targets": ["vmware"], "targetsNote": "two\nlines" }),
+        serde_json::json!({ "id": "a", "targets": ["arm64-qemu", "arm64-qemu"] }),
+        serde_json::json!({ "id": "a", "targets": ["arm64-qemu"], "targetsNote": "" }),
+        serde_json::json!({ "id": "a", "targets": ["arm64-qemu"], "targetsNote": "two\nlines" }),
     ] {
         assert_eq!(check(bad.clone()).len(), 1, "{bad}");
     }

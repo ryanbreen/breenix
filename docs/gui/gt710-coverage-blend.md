@@ -145,27 +145,3 @@ without warnings. The builds use `CARGO_BUILD_JOBS=4` under `taskpolicy -b`. No 
 is part of this unit. Shared-suite pixels, performance bounds, the console
 330 s handoff deadline and the GPU suite's own elapsed-time report remain
 the acceptance contract.
-
-Claim checks so far:
-
-```
-claim-lint: scripts/claim-lint.py --files tests/gt710_coverage_cost_test.py tests/gt710_coverage_cost_test.rs -> exit 0
-claim-lint: scripts/claim-lint.py --commit-msg /tmp/gt710-coverage-blend/check-message -> exit 0
-claim-lint: scripts/claim-lint.py -> exit 1 (unquantified comment; reworded)
-claim-lint: scripts/claim-lint.py --files docs/gui/gt710-coverage-blend.md -> exit 1 (two phrases; reworded)
-claim-lint: scripts/claim-lint.py --files docs/gui/gt710-coverage-blend.md -> exit 0
-claim-lint: scripts/claim-lint.py -> exit 0
-```
-
-Final claim checks:
-
-```
-claim-lint: scripts/claim-lint.py --files docs/gui/gt710-coverage-blend.md -> exit 0
-claim-lint: scripts/claim-lint.py --commit-msg /tmp/gt710-coverage-blend/change-message -> exit 0
-claim-lint: scripts/claim-lint.py -> exit 0
-claim-lint: scripts/claim-lint.py --files docs/gui/gt710-coverage-blend.md -> exit 0
-```
-
-The linter skips extensionless files, including the scorer and notices; the
-compact transport and source mapping were reviewed directly and exercised
-by the round-trip check where applicable.

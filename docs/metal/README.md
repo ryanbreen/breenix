@@ -1,8 +1,8 @@
 # x86-metal: the bare-metal boot loop
 
 `x86-metal` is a physical x86-64 server reached by UEFI HTTP boot. Kernels reach it over the network, its console
-comes back over the management controller's serial-over-LAN (SOL), and the boot loop powers it off after each
-attempt. This file is the target's contract: how a kernel is delivered, how the console is captured, the deadlines
+comes back over the management controller's serial-over-LAN (SOL), and the boot loop powers it off after a
+test boot. This file is the target's contract: how a kernel is delivered, how the console is captured, the deadlines
 and exit statuses, the machine service and its reaper, the boot record, the disk rule and the clean-room rule. The
 tools are in `scripts/metal/`; their host tests are `tests/metal_tools_test.py`.
 The staging tests require `mke2fs` and `debugfs` from e2fsprogs: install with
@@ -363,12 +363,6 @@ the initiator's value.
 
 ## One boot
 
-`metal-run boot --branch BRANCH --catchup` (or `BREENIX_CATCHUP=1`) records
-`catchup: true` in `run.json`; it does not override metal ancestry or permit
-main-path effort history. `metal-build` fetches the guard from origin/main for
-both ordinary and catch-up boots, so the target branch cannot supply its own
-admission policy.
-
 `metal-run boot` (on the boot host) starts the driver as `metal-boot-<id>` in the service container and returns once
 the unit runs, so the caller's ssh session can end. The driver first waits up to 4 hours for the build to deliver its
 inputs ("Gets its payload" below), with `building` in `claim.json` and no place in the queue: other boots, and a
@@ -395,9 +389,7 @@ resting session, use the machine meanwhile. Payloads without a build go straight
    `metal-run.json` and retain `manifest.json`. Automatic choices add `buildChoice`
    to both records, including host builds. Direct host-build records keep their
    existing schema. On the host path, `metal-build` runs in the build container: a private clone of the commit,
-   the effort-target guard from a freshly fetched origin/main (the deployed guard for `--catchup`;
-   `--target x86-metal` once origin/main's guard knows that target; until then
-   `--target x86`, recorded as the stand-in), the pinned Rust library snapshotted into the tree as the x86 gate does,
+   the pinned Rust library snapshotted into the tree as the x86 gate does,
    then, under one `metal-build` lease, userspace and the ext2 root through `scripts/gate-artifacts.py --metal`, the
    production kernel (no features; an xHCI fault boot's kernel adds only `xhci_fault_inject`) and its UEFI image,
    and the delivery stub from the deployed tools, each refused on
@@ -1061,8 +1053,7 @@ SHA-256, reads back the trial copy on the ESP, and flushes its attempt record be
 is `/sbin/init` before publishing the durable confirmation on BreenFS. That boot continues under
 the same lease. A later firmware boot promotes the confirmed image into CURRENT and retains
 the previous image. Without confirmation, a reset or power cycle uses the existing CURRENT.
-A loader that returns to firmware triggers a cold reset. `--inject upgrade-no-ssh` exercises
-that path with an invalid loader. The live command reports the outcome and SSH timings in
+A loader that returns to firmware triggers a cold reset. The live command reports the outcome and SSH timings in
 `live-flash.json` under the persistent boot record.
 
 Installing the paired manager requires an approved, powered-off network installer boot with
@@ -1094,8 +1085,9 @@ when the persistent system cannot stage its own kernel. Start with the machine p
    with `nosuid,nodev`.
 3. The boot host authenticates over SSH with strict host-key checking and checks init's started services,
    the selected root identity and mount flags reported by `/proc/mounts`, `/home` readability and the exact
-   system and home write fence. The verifier has 600 seconds from power-on. A failed candidate that
-   was promoted triggers a slot swap and verification of the restored kernel under the same lease.
+   system and home write fence. The verifier has 600 seconds from power-on. A promoted candidate that
+   answers SSH and fails its check triggers a slot swap and verification of the restored kernel under the same
+   lease. One that does not answer is left as it is; the old kernel stays in the boot menu as PREVIOUS.
    `upgrade-result.json` and each boot's `ssh-verification.json` record the result. Follow the staging boot
    and wait for its `upgrade-result.json` to say `verified` before continuing. A successful staging exit
    only confirms the handoff. A `rolled-back` result confirms recovery to the old kernel.
@@ -1141,12 +1133,10 @@ reads that version's `MANIFEST.json` and the `/lib` runtime it lists over the pi
 build writes them into the new root only after `scripts/devbox/toolchain.py release` matches them to the
 commit's E6 pins. A box whose toolchain is not the commit's needs a staged version named by
 `BREENIX_E6_DEVBOX`. The trial stays up after SSH
-confirms the generation and the installer reads back the staged inventory. `--inject paired-no-commit`
-exercises the automatic rollback. `--inject upgrade-no-ssh` gives the trial slot an invalid loader, and
-`--inject upgrade-service-down` a `/usr/sbin/sshd` that cannot run (server remote-upgrade's broken and
-probe-failure cases); each exits 0 only after the rollback. The deploy's receipt (`live-flash.json` in the
-session's record) records the roots it retained and reclaimed, the reboot and rollback start times, and the
-SSH attempts the trial left unanswered. `metal-run install-persistent --rollback` swaps CURRENT and PREVIOUS with
+confirms the generation and the installer reads back the staged inventory. A trial that answers SSH and fails its
+check is rolled back. One that does not answer within 600 seconds is left as it is, and CURRENT boots at the next
+reset. The deploy's receipt (`live-flash.json` in the
+session's record) records the roots it retained and reclaimed. `metal-run install-persistent --rollback` swaps CURRENT and PREVIOUS with
 their respective roots. `metal-run boot --persistent --entry previous` selects the previous pair once.
 Kernel-only flashes reuse the selected root. Run paired deployments under the operator's R240 deploy lock.
 The command also holds the boot host's live-flash lock. Paired deployment and rollback keep `/home` and shared
@@ -1776,7 +1766,7 @@ mismatched one is refused.
 # Build and upload only. This neither launches a boot nor deploys tools.
 scripts/lanes.py run --task 'R240 console' --commit origin/main -- \
     scripts/metal/metal-build-local --host HOST --mode suite --suite console
-# Optional: --tools-commit COMMIT, --catchup.
+# Optional: --tools-commit COMMIT.
 # Testing kernels use --mode tests; diagnostic features use --features FEATURE.
 # --kernel-only builds a kernel without programs, for install-persistent --kernel-only.
 ```
@@ -1794,7 +1784,7 @@ same Breenix hash implementation, using raw Linux system calls and no host C lib
 The output retains `build.json`, UEFI and ext2 images, stub, manager, staging hash
 helper, definitions and (for tests) the BXTEST disk. `manifest.json` names the
 kernel commit, tools commit, mode, profile, features, suite, compiler identities,
-Rust library pin, builder platform, build catch-up selection, admission-policy commit, and SHA-256 and byte size
+Rust library pin, builder platform, and SHA-256 and byte size
 of each payload file, including build metadata and definitions. The command
 prints an ID and build/upload wall times. SSH uploads to a private temporary
 directory, publishing `~/.local/state/breenix-metal/prebuilt/ID` only after transfer
@@ -1812,9 +1802,7 @@ python3 ~/.local/share/breenix-metal/metal-run boot --build-on-host --mode suite
 
 The tools identities on the host and service must both match the manifest.
 Refusals before launch are
-recorded in `~/.local/state/breenix-metal/prebuilt-refusals.jsonl`. A fresh origin
-effort-target guard runs before a prebuilt launch and again before handoff, with
-the boot's catch-up selection. claim-lint:ok: #2699; verify_prebuilt and deliver_prebuilt in scripts/metal/metal-run run admit_prebuilt; resolve_suites in scripts/metal/metal-build-local resolves the selector.
+recorded in `~/.local/state/breenix-metal/prebuilt-refusals.jsonl`.
 The Mac resolves `--suite all` and named suite lists against payload
 definitions; retries may select pending suites in their original order.
 Root filesystem recipes and their helpers come from the payload commit.

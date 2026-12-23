@@ -12,9 +12,8 @@ manifest is `docs/suites/filesystem.json`. The program this belongs to is [the s
   QEMU, and the R240 carries the acceptance proofs.
 - **S4:** the ext2 partitions stay read-only after migration until two upgrades succeed on the new filesystem, and
   are then reclaimed.
-- **D6:** the effort covers each target. x86-64 on the R240 leads, and the catch-up brings ARM64 QEMU, Parallels
-  and VMware to the same bar. Each VM gets its own persistent install (S10), so the migration of section 6 runs
-  there too.
+- **D6:** the effort covers each target. x86-64 on the R240 leads, and ARM64 QEMU follows.
+  The VM gets its own persistent install (S10), so the migration of section 6 runs there too.
 
 **Clean-room sources:** CRC-32C (RFC 3720), SipHash-2-4 (Aumasson and Bernstein, 2012), SHA-256 (FIPS 180-4), GPT
 (UEFI 2.10), FLUSH CACHE EXT (ATA ACS-3), pax (POSIX.1-2017), and Rodeh's reference-counted copy-on-write B-trees
@@ -556,6 +555,5 @@ Milestones 1–2 need little R240 time and 3–9 need no R240 time; 11–12 foll
 and the users effort's accounts. The suite is named after the effort rather than `breenfs`, because its first two
 categories measure the interface and the cache on ext2.
 
-**Catch-up (D6).** After a milestone is accepted on the R240, the same categories pass on ARM64 QEMU, Parallels and
-VMware. Power cuts on a VM are a hard stop of the VM process during a commit; that is a weaker test than removing
+**ARM64 QEMU (D6)** runs the same categories. Power cuts on a VM are a hard stop of the VM process during a commit; that is a weaker test than removing
 power from a drive with a volatile write cache, and the R240's cycles remain the power-loss evidence.

@@ -80,7 +80,7 @@ class InstallTranscriptTest(unittest.TestCase):
                              'BREENIX-BOOT 2\ntarget persistent-install\nuserland vm-first\n')
 
     def test_failed_first_next_rolls_back_to_the_flat_root(self):
-        # A first NEXT that fails verification (upgrade-no-ssh) has no CURRENT to fall
+        # A first NEXT that fails verification has no CURRENT to fall
         # back to: rollback returns the run to the flat build root, and a replacement installs.
         with tempfile.TemporaryDirectory() as directory:
             run = Path(directory)

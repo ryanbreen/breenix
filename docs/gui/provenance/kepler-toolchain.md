@@ -56,17 +56,6 @@ TGSI catalogue directly as input to Mesa nv50_ir, instead of adding NIR and
 its wider dependency closure. Device execution remains the future correctness
 oracle for the translator and SPH/linkage setup.
 
-Claim-lint does not inspect C/C++, firmware, JSON, extensionless files or patch
-content. Its prose/Rust/Python coverage is recorded separately from the host
-compiler/asset gate. Imported upstream whitespace and unified-patch context
-are retained; the handwritten-file whitespace check passed.
-
-```text
-claim-lint: scripts/claim-lint.py                          -> exit 0
-claim-lint: scripts/claim-lint.py --files /tmp/kepler-pr-body.md -> exit 0
-claim-lint: scripts/claim-lint.py --commit-msg /tmp/kepler-commit.txt -> exit 0
-```
-
 ## PR 2490 review fixes
 
 CMake now probes for `endian.h` and defines `HAVE_ENDIAN_H` when found,

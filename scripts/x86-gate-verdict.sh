@@ -96,9 +96,6 @@ printf '%s\n' "$strand_output"
 # the resulting shell printed nothing and exited 0. The gate scored 6 of its 19
 # verdict tests green against that broken tool, this one among them, so the
 # check is not hypothetical.
-# claim-lint:ok: the arm is covered by
-# a_census_that_exits_zero_without_a_summary_line_is_not_a_pass in
-# tests/x86_gate_verdict_test.rs.
 case "$strand_rc" in
     0)
         case "$strand_output" in

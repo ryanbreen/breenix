@@ -245,8 +245,7 @@ while [[ $# -gt 0 ]]; do
             echo "  --case CATEGORY[/CASE]     Run one suite category or case (not full-suite evidence)"
             echo "  --suite ID                 Parallels/VMware: run effort suite ID (docs/suites/ID.json) as PID 1"
             echo "  --suite ID,ID,...|all      Parallels/VMware: run several suites in one boot, in order"
-            echo "  --dry-run                  Check target policy and exit before building or booting"
-            echo "  BREENIX_CATCHUP=1          Allow effort catch-up on Parallels/VMware; recorded in metadata"
+            echo "  --dry-run                  Check the options and exit before building or booting"
             echo "  BREENIX_PARALLELS_3D=off   Parallels: create the VM with 3D acceleration off (attestation control)"
             echo "  BREENIX_VMWARE_POINTER=relative  VMware: tablet disabled, VNC buttons and wheel go to the USB mouse"
             echo "  --retina                   VMware: keep the firmware's display autodetection (default: capped at 1280x800); both VMs show the GPU core's display at native Retina resolution"
@@ -279,9 +278,6 @@ if [ "$HEADLESS" = true ]; then
     if [ "$VMWARE" = true ]; then export BREENIX_VMWARE_NOGUI=1; fi
 fi
 
-# Refuse effort work on x86-64, Parallels and VMware before builds, VM setup or host-slot
-# supervision. The supervised re-exec (BREENIX_SLOT_SESSION) inherits the normalized
-# BREENIX_CATCHUP and the checked stamp, so the check and its launch line run once.
 TARGET=arm64-qemu
 if [ "$ARCH" = x86_64 ]; then TARGET=x86; fi
 if [ "$PARALLELS" = true ]; then TARGET=parallels
@@ -290,25 +286,8 @@ fi
 if [ "$TARGET" = x86 ] && [ "$DRY_RUN" != true ]; then
     source "$BREENIX_ROOT/scripts/x86-qemu-policy.sh"
 fi
-if [ -z "${BREENIX_SLOT_SESSION:-}" ]; then
-    case "$(printf %s "${BREENIX_CATCHUP:-}" | tr '[:upper:]' '[:lower:]')" in
-        ''|0|false|no) BREENIX_CATCHUP=0 ;;
-        1|true|yes) BREENIX_CATCHUP=1 ;;
-        *)
-            echo "BREENIX_CATCHUP must be 1, true or yes for the catch-up, or 0, false, no or unset; got '$BREENIX_CATCHUP'" >&2
-            exit 1
-            ;;
-    esac
-    export BREENIX_CATCHUP
-    echo "Breenix target=$TARGET BREENIX_CATCHUP=$BREENIX_CATCHUP dry-run=$DRY_RUN"
-    if [ "$TARGET" != arm64-qemu ]; then
-        POLICY_SHA=$(python3 "$BREENIX_ROOT/scripts/effort-target-guard.py" --repo "$BREENIX_ROOT" \
-            --target "$TARGET") || exit 1
-        export BREENIX_TARGET_POLICY_CHECKED="$TARGET:$POLICY_SHA"
-    fi
-fi
 if [ "$DRY_RUN" = true ]; then
-    echo "Target policy accepted; no build or boot requested."
+    echo "Options accepted for target=$TARGET; no build or boot requested."
     exit 0
 fi
 # shellcheck source=docker/qemu/lib/qemu-host-lock.sh
@@ -455,13 +434,12 @@ if [ -n "$KERNEL_FEATURES" ]; then
     KERNEL_FEATURE_ARGS=(--features "$KERNEL_FEATURES")
 fi
 
-# Keep host launch policy beside this run's serial, including successful catch-up overrides.
+# Keep the target and commit beside this run's serial.
 record_launch_metadata() {
-    python3 - "$SERIAL_LOG.launch.json" "$TARGET" "${BREENIX_CATCHUP:-0}" "$(git rev-parse HEAD)" <<'PYLAUNCH'
+    python3 - "$SERIAL_LOG.launch.json" "$TARGET" "$(git rev-parse HEAD)" <<'PYLAUNCH'
 import json, sys
 from pathlib import Path
-Path(sys.argv[1]).write_text(json.dumps({'target': sys.argv[2], 'catchup': sys.argv[3] == '1',
-                                       'commit': sys.argv[4]}) + '\n')
+Path(sys.argv[1]).write_text(json.dumps({'target': sys.argv[2], 'commit': sys.argv[3]}) + '\n')
 PYLAUNCH
 }
 
