@@ -1,0 +1,95 @@
+.TH LSNS 8 "December 2026" Breenix "Administration"
+.SH NAME
+lsns \- list namespaces
+.SH SYNOPSIS
+.B lsns
+[options] [NAMESPACE]
+.SH DESCRIPTION
+List the namespaces that the processes in /proc belong to, along with those
+that a mount or a child namespace keeps. With NAMESPACE, an inode number, list
+the processes in that namespace.
+.PP
+An ordinary user sees only the processes whose namespaces it may read
+(ptrace(2)).
+.SH OPTIONS
+.TP
+\fB\-J\fR, \fB\-\-json\fR
+Print JSON.
+.TP
+\fB\-l\fR, \fB\-\-list\fR
+Print a plain list in place of a tree.
+.TP
+\fB\-n\fR, \fB\-\-noheadings\fR
+Leave out the headings.
+.TP
+\fB\-o\fR, \fB\-\-output\fR \fILIST\fR
+Print these columns, named with commas between them. +LIST adds columns to the usual ones.
+.TP
+\fB\-\-output\-all\fR
+Print every column.
+.TP
+\fB\-P\fR, \fB\-\-persistent\fR
+Print only namespaces without a process.
+.TP
+\fB\-p\fR, \fB\-\-task\fR \fIPID\fR
+Print only the namespaces of this process.
+.TP
+\fB\-Q\fR, \fB\-\-filter\fR \fIEXPR\fR
+Print only the rows that match an expression, such as 'TYPE == "net" and NPROCS > 1'. lsfd(1) describes the language.
+.TP
+\fB\-r\fR, \fB\-\-raw\fR
+Print the values without alignment.
+.TP
+\fB\-u\fR, \fB\-\-notruncate\fR
+Accepted. No column is ever cut short.
+.TP
+\fB\-W\fR, \fB\-\-nowrap\fR
+Print the values of NSFS with a comma between them, not on lines of their own.
+.TP
+\fB\-t\fR, \fB\-\-type\fR \fITYPE\fR
+Print only this type: mnt, net, ipc, user, pid, uts, cgroup, or time. This option can be repeated.
+.TP
+\fB\-T\fR, \fB\-\-tree\fR[=\fIRELATION\fR]
+Draw a tree. RELATION is owner (the default), parent, or process.
+.TP
+\fB\-H\fR, \fB\-\-list\-columns\fR
+List the columns.
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Show a summary of the options and exit.
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Show the version and exit.
+.SH COLUMNS
+.TP
+\fBNS\fR
+Inode number of the namespace.
+.TP
+\fBTYPE\fR
+Its type.
+.TP
+\fBPATH\fR
+A path to it under /proc.
+.TP
+\fBNPROCS\fR
+The number of processes in it.
+.TP
+\fBPID, PPID, COMMAND, UID, USER\fR
+Its process with the lowest PID, with the parent, command line, and user of that process.
+.TP
+\fBNETNSID\fR
+The ID that the caller's network namespace has for it.
+.TP
+\fBNSFS\fR
+Where it is mounted.
+.TP
+\fBPNS, ONS\fR
+Its parent and its owner.
+.SH EXIT STATUS
+0 on success, and 1 on an error or when NAMESPACE is not found.
+.SH EXAMPLE
+.EX
+lsns \-t net \-o NS,PID,NSFS
+.EE
+.SH SEE ALSO
+nsenter(1), unshare(1), getino(1), lsfd(1), namespaces(7), ioctl_nsfs(2)

@@ -1,0 +1,44 @@
+.TH DUMP-UTMP 8 "December 2026" Wonderland "Administration"
+.SH NAME
+dump-utmp \- print login records
+.SH SYNOPSIS
+.B dump\-utmp
+[\fIoptions\fR] \fIfile\fR...
+.SH DESCRIPTION
+Print the login records (utmp(5)) in each
+.IR file ,
+one per line, with the fields separated by a vertical bar: the user, the
+terminal, the record's type, its ID, the process ID, the host, and the time.
+A
+.I file
+of \- is standard input. The system's files are /var/log/wtmp and /run/utmp.
+.PP
+A NUL in an ID shows as a space, and a byte that does not print as a question
+mark. A partial record at the end of a file is left out.
+.SH OPTIONS
+.TP
+.BR \-n ", " \-\-num " " \fInumber\fR
+Stop after this many records in all.
+.TP
+.BR \-r ", " \-\-reverse
+Print each file's records from the last to the first.
+.TP
+.BR \-R ", " \-\-raw
+Copy the records as they are.
+.TP
+.BR \-h ", " \-\-help
+Show the help and exit.
+.TP
+.B \-\-version
+Show the version and exit.
+.SH EXIT STATUS
+0, or 1 when no file is named or the number is refused. A file that cannot be
+read, and an option that dump\-utmp does not know, are reported and passed
+over.
+.SH EXAMPLE
+.EX
+dump-utmp -r -n 5 /var/log/wtmp
+dump-utmp --raw /var/log/wtmp | dump-utmp -
+.EE
+.SH SEE ALSO
+ac(1), last(1), who(1), utmp(5)

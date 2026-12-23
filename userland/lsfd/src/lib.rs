@@ -1,6 +1,5 @@
 //! lsfd(1), proc_pid_fd(5), and proc_pid_fdinfo(5).
 #![forbid(unsafe_code)]
-mod filter;
 use bu_holds::{
     escaped, files,
     net::{Protocol, Socket, Sockets},
@@ -14,6 +13,7 @@ use std::{
 };
 const DEFAULT: &str = "COMMAND,PID,USER,ASSOC,XMODE,TYPE,SOURCE,MNTID,INODE,NAME";
 const COLUMNS:&str="COMMAND PID UID USER ASSOC FD MODE XMODE TYPE STTYPE SOURCE MAJ:MIN MNTID INODE NAME KNAME POS SIZE DELETED SOCK.PROTONAME SOCK.LISTENING SOCK.STATE";
+const NUMBERS: [&str; 7] = ["PID", "UID", "FD", "MNTID", "INODE", "POS", "SIZE"];
 fn column(word: &[u8]) -> io::Result<String> {
     COLUMNS
         .split_whitespace()
@@ -78,7 +78,9 @@ fn run(argv: impl Iterator<Item = OsString>) -> io::Result<()> {
                                 )
                             }
                         }
-                        b'Q' => filters.push(filter::parse(value)?),
+                        b'Q' => filters.push(bu_filter::parse(value, &|word| {
+                            column(word).map(|name| (name.clone(), NUMBERS.contains(&name.as_str())))
+                        })?),
                         _ => {
                             if let Some(extra) = value.strip_prefix(b"+") {
                                 columns.push(b',');
@@ -269,5 +271,3 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
         }
     }
 }
-#[cfg(test)]
-mod tests;

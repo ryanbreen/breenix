@@ -1,0 +1,31 @@
+{
+  "entries": [
+    {"kind": "directory", "path": "etc"},
+    {"kind": "directory", "path": "sys"},
+    {"kind": "directory", "path": "sys/devices"},
+    {"kind": "directory", "path": "sys/devices/system"},
+    {"kind": "directory", "path": "sys/devices/system/memory"},
+    {"kind": "directory", "path": "sys/devices/system/memory/memory0"},
+    {"kind": "directory", "path": "sys/devices/system/memory/memory1"},
+    {"kind": "directory", "path": "sys/devices/system/memory/memory2"},
+    {"kind": "directory", "path": "sys/devices/system/memory/memory3"},
+    {"kind": "directory", "path": "sys/devices/system/memory/memory4"},
+    {"kind": "directory", "path": "sys/devices/system/memory/memory5"},
+    {"kind": "file", "path": "etc/passwd", "text": "root:x:0:0:root:/root:/bin/sh\n"},
+    {"kind": "file", "path": "etc/group", "text": "root:x:0:\n"},
+    {"kind": "file", "path": "etc/shadow", "mode": "0600", "text": "root:*:20000:0:99999:7:::\n"},
+    {"kind": "file", "path": "sys/devices/system/memory/block_size_bytes", "text": "8000000\n"},
+    {"kind": "file", "path": "sys/devices/system/memory/memory0/state", "text": "online\n"},
+    {"kind": "file", "path": "sys/devices/system/memory/memory0/valid_zones", "text": "DMA32\n"},
+    {"kind": "file", "path": "sys/devices/system/memory/memory1/state", "text": "online\n"},
+    {"kind": "file", "path": "sys/devices/system/memory/memory1/valid_zones", "text": "Normal\n"},
+    {"kind": "file", "path": "sys/devices/system/memory/memory2/state", "text": "offline\n"},
+    {"kind": "file", "path": "sys/devices/system/memory/memory2/valid_zones", "text": "DMA32\n"},
+    {"kind": "file", "path": "sys/devices/system/memory/memory3/state", "text": "offline\n"},
+    {"kind": "file", "path": "sys/devices/system/memory/memory3/valid_zones", "text": "DMA32 Normal\n"},
+    {"kind": "file", "path": "sys/devices/system/memory/memory4/state", "text": "offline\n"},
+    {"kind": "file", "path": "sys/devices/system/memory/memory4/valid_zones", "text": "none\n"},
+    {"kind": "file", "path": "sys/devices/system/memory/memory5/state", "text": "offline\n"},
+    {"kind": "file", "path": "sys/devices/system/memory/memory5/valid_zones", "text": "Movable\n"}
+  ]
+}

@@ -2,6 +2,7 @@
 //! widths differ between the arm64 ABI and the x86 compatibility ABI.
 #![forbid(unsafe_code)]
 use std::{
+    cmp::Ordering,
     ffi::OsStr,
     fs::{self, File, OpenOptions},
     io::{self, Read, Seek, SeekFrom, Write},
@@ -94,6 +95,22 @@ impl Layout {
             .into_iter()
             .find(|l| data.len().is_multiple_of(l.size()))
             .ok_or_else(invalid)
+    }
+    /// The width to read any data at, a file with a partial record at its end
+    /// included: the one at which more records begin with a type utmp(5)
+    /// names. The length decides only between equals, since a partial record
+    /// can bring it to a multiple of the other width.
+    pub fn guess(data: &[u8]) -> Self {
+        let typed = |layout: Self| {
+            data.chunks(layout.size())
+                .filter(|r| matches!(r, [1..=9, 0, ..]))
+                .count()
+        };
+        match typed(Self::Wide).cmp(&typed(Self::Compat)) {
+            Ordering::Greater => Self::Wide,
+            Ordering::Less => Self::Compat,
+            Ordering::Equal => Self::detect(data).unwrap_or(Self::native()),
+        }
     }
 }
 fn invalid() -> io::Error {
@@ -262,8 +279,7 @@ fn named(path: &OsStr, data: io::Result<Vec<u8>>) -> io::Result<Vec<Record>> {
             ));
         }
     };
-    // A length that fits neither record width is read at the native width.
-    let layout = Layout::detect(&data).unwrap_or_else(|_| Layout::native());
+    let layout = Layout::guess(&data);
     Ok(data
         .chunks_exact(layout.size())
         .map(|b| Record::decode(b, layout))
@@ -292,6 +308,20 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].user, b"zeta");
         assert!(named(OsStr::new("short"), Ok(vec![7])).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_partial_file_is_read_at_the_width_its_records_have() {
+        for layout in [Layout::Compat, Layout::Wide] {
+            let row = Record { kind: USER, user: b"zeta".to_vec(), seconds: 5, ..Default::default() };
+            let data = row.encode(layout).unwrap().repeat(3);
+            // The tail can also bring the length to a multiple of the other
+            // width: 1152 is three records of 384 bytes, and 800 two of 400.
+            for (whole, tail) in [(2, 100), (2, 352), (1, 368), (2, 32), (1, 16)] {
+                let cut = &data[..layout.size() * whole + tail];
+                assert!(Layout::guess(cut) == layout, "{whole} records and {tail} bytes");
+            }
+        }
     }
 
     #[test]

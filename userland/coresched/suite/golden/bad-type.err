@@ -1,0 +1,2 @@
+{prog}: 'bad' is an invalid option. Must be one of pid/tgid/pgid
+Try '{prog} --help' for more information.

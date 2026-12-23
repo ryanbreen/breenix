@@ -1,0 +1,17 @@
+[package]
+name = "losetup"
+version = "0.1.0"
+edition.workspace = true
+license = "MIT OR Apache-2.0"
+publish.workspace = true
+
+[dependencies]
+bu-diag = { path = "../crates/bu-diag" }
+bu-intarg = { path = "../crates/bu-intarg" }
+bu-mount = { path = "../crates/bu-mount" }
+bu-opt = { path = "../crates/bu-opt" }
+bu-sys = { path = "../crates/bu-sys" }
+bu-table = { path = "../crates/bu-table" }
+
+[lints]
+workspace = true

@@ -1,0 +1,2 @@
+{prog}: option '--map' is ambiguous; possibilities: '--map-user' '--map-users' '--map-group' '--map-groups' '--map-root-user' '--map-current-user' '--map-auto' '--map-subids'
+Try '{prog} --help' for more information.

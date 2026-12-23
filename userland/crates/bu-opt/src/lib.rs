@@ -142,9 +142,25 @@ pub fn getopt_partial<'a>(
     table: &[Spec],
     args: &'a [OsString],
 ) -> (Parsed<'a>, Result<(), OsString>) {
+    partial(table, args, std::env::var_os("POSIXLY_CORRECT").is_some())
+}
+
+/// [`getopt_partial`] for a command that runs another: options end at the
+/// first operand.
+pub fn getopt_leading<'a>(
+    table: &[Spec],
+    args: &'a [OsString],
+) -> (Parsed<'a>, Result<(), OsString>) {
+    partial(table, args, true)
+}
+
+fn partial<'a>(
+    table: &[Spec],
+    args: &'a [OsString],
+    stop_at_operand: bool,
+) -> (Parsed<'a>, Result<(), OsString>) {
     let mut parsed = Parsed::default();
-    let posix = std::env::var_os("POSIXLY_CORRECT").is_some();
-    let result = read(table, args, posix, |_| false, &mut parsed);
+    let result = read(table, args, stop_at_operand, |_| false, &mut parsed);
     (parsed, result)
 }
 
