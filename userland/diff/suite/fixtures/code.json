@@ -1,0 +1,8 @@
+{"entries": [
+  {"path": "old", "kind": "file", "text": "int one(void)\n{\n\tint a = 1;\n\n\treturn a;\n}\nint two(void)\n{\n\tint b = 2;\n\tint c = 3;\n\n\treturn b;\n}\n"},
+  {"path": "new", "kind": "file", "text": "int one(void)\n{\n\tint a = 1;\n\n\treturn a;\n}\nint two(void)\n{\n\tint c = 4;\n\n\treturn b;\n\t/* end */\n}\n"},
+  {"path": "a", "kind": "file", "text": "a\nb\nc\na\nb\nb\na\nx\ny\n"},
+  {"path": "b", "kind": "file", "text": "c\nb\na\nb\na\nc\ny\n"},
+  {"path": "nul1", "kind": "file", "text": "one\u0000\ntwo\n"},
+  {"path": "nul2", "kind": "file", "text": "one\u0000\nTWO\n"}
+]}

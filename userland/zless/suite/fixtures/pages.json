@@ -1,0 +1,12 @@
+{"entries": [
+  {"path": "pages.gz", "kind": "file", "hex": "1f8b08000000000002ff258c410e80200c04effb0a3f63e2d9f8010d459a103050517f2f2da79d7637b3c72bec28e4b02deb3cc3e7bbc07323fd4d3ebfa8d42881f80c82c469140717078a56c943b1ef257011eab72a06b0b7acfc8ed4b991d9145468d025493efcd0984dbb8f000000"},
+  {"path": "grid.gz", "kind": "file", "hex": "1f8b08000000000002ff4dcc510a80201045d1ff59855bd1d47219534e2a5888b97f7a41507fe7c2cccbc2519d7c0805ab941a655421ad416eadca45c6c0abf45e10d384d8f25bf6f9883c40e740a9513a790fee255d34cf50eadc70b02cbf9910befd1b0c0f6ed081000000"},
+  {"path": "wide.gz", "kind": "file", "hex": "1f8b08000000000002ff737472763130343236313533b7b04c4c4a4e494d4bcfc8ccf2750c71f6c8cec9cdcb2f282c2a2e292d2bafa8ace22a4e4dcecf4be10200a2a81f8135000000"},
+  {"path": "ctrl.gz", "kind": "file", "hex": "1f8b08000000000002ff8be7705470e270e24acbcfe74c4a2ce2928e3636cc2d4a4d918e36c8e5020034afb40b1d000000"},
+  {"path": "codes.gz", "kind": "file", "hex": "1f8b08000000000002ff8be7705470e270e24acbcfe74c4a2ce2e54acd4be1020053b7512515000000"},
+  {"path": "blank.gz", "kind": "file", "hex": "1f8b08000000000002ff2bc92fe00282a4fc9292fc5c2e0073745ba00e000000"},
+  {"path": "words.gz", "kind": "file", "hex": "1f8b08000000000002ff1dca410ec0200c03c13baff0e74c89841229b8c0f3293dee6ac209ad805a92a8f126aa4d62d8c6e0a483f634c1edc29bfdbf5aec1f53b314e9c5b9550e12eaf3984d000000"},
+  {"path": "tiny.gz", "kind": "file", "hex": "1f8b08000000000002ffcbcf4be52a29cfe70200e60bba1208000000"},
+  {"path": "keys", "kind": "file", "text": "#command\nZ goto-end\nY quit\n"},
+  {"path": "refs", "kind": "file", "text": "bird\tpages.gz\t/^red bird$/\n"}
+]}

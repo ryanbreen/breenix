@@ -1,0 +1,20 @@
+int one(void)
+{
+	int a = 1;
+
+	return a;
+}
+int two(void)
+{
+#ifndef NEW
+	int b = 2;
+	int c = 3;
+#else /* NEW */
+	int c = 4;
+#endif /* NEW */
+
+	return b;
+#ifdef NEW
+	/* end */
+#endif /* NEW */
+}
