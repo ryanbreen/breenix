@@ -90,7 +90,9 @@ pub fn remove(mount: u64, node: u64, parent: Option<u64>, name: &[u8], dir: bool
     empty(named(mount, if dir { Op::Rmdir } else { Op::Unlink }, parent, name, None)?)
 }
 
-pub fn rename(mount: u64, node: u64, parent: u64, old: &[u8], new_parent: u64, new: &[u8], trailing_slash: bool, cred: &Credentials) -> Result<(), u64> {
+/// `replace` false is RENAME_NOREPLACE: the daemon's RenameNew refuses a name taken since the
+/// lookup here.
+pub fn rename(mount: u64, node: u64, parent: u64, old: &[u8], new_parent: u64, new: &[u8], replace: bool, trailing_slash: bool, cred: &Credentials) -> Result<(), u64> {
     let source = lookup(mount, parent, old)?;
     if source.node != node { return Err(ENOENT as u64); }
     parent_access(mount, parent, cred, Some(source.uid))?;
@@ -100,6 +102,7 @@ pub fn rename(mount: u64, node: u64, parent: u64, old: &[u8], new_parent: u64, n
         Err(e) => return Err(e),
     };
     parent_access(mount, new_parent, cred, dest.map(|a| a.uid))?;
+    if !replace && dest.is_some() { return Err(EEXIST as u64); }
     if trailing_slash && !attrs(source).is_dir() { return Err(ENOTDIR as u64); }
     if let Some(dest) = dest {
         if attrs(source).is_dir() != attrs(dest).is_dir() {
@@ -113,7 +116,7 @@ pub fn rename(mount: u64, node: u64, parent: u64, old: &[u8], new_parent: u64, n
     w.name(old).map_err(|_| EINVAL as u64)?;
     w.name(new).map_err(|_| EINVAL as u64)?;
     let len = w.len();
-    empty(request(mount, Op::Rename, parent, &bytes[..len])?)
+    empty(request(mount, if replace { Op::Rename } else { Op::RenameNew }, parent, &bytes[..len])?)
 }
 
 pub fn truncate(mount: u64, node: u64, length: u64, cred: &Credentials) -> Result<(), u64> {

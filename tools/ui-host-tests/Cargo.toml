@@ -57,6 +57,10 @@ name = "blauncher_node"
 path = "../../tests/blauncher_node.rs"
 
 [[test]]
+name = "bfiles_ops"
+path = "../../tests/bfiles_ops.rs"
+
+[[test]]
 name = "bprefs_helper_request"
 path = "../../tests/bprefs_helper_request.rs"
 
