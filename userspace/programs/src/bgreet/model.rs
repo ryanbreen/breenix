@@ -110,7 +110,7 @@ pub struct Model {
     pub caps: bool,
     pub message: Option<&'static str>,
     /// Return was pressed on a form that is not ready, with no typing since.
-    tried: bool,
+    pub tried: bool,
     /// How many characters each field held when its text was sent and wiped.
     sent: [usize; 3],
     /// A request is with bdm; input waits for its answer.
@@ -272,6 +272,7 @@ impl Model {
         }
         if index != self.selected {
             self.password.clear();
+            self.reveal = false;
             self.edited();
         }
         self.expanded |= index >= self.people;
@@ -328,18 +329,19 @@ impl Model {
     }
 
     /// Typed text goes to the focused secret field; from the list it goes to the chosen
-    /// account's, and from a button to the form's first. Control characters are not typed.
-    pub fn text(&mut self, text: &str) {
+    /// account's, and from a button to the form's first. A space presses a focused button; the
+    /// frame to send to bdm when that makes one. Control characters are not typed.
+    pub fn text(&mut self, text: &str) -> Option<Vec<u8>> {
         if self.busy() {
-            return;
+            return None;
         }
         if self.field().is_none() {
-            if text == " " {
-                return;
+            if text == " " && self.focus != Focus::Accounts {
+                return self.press(self.focus);
             }
             self.pick();
             self.focus = match self.screen {
-                Screen::People => return,
+                Screen::People => return None,
                 Screen::Password => Focus::Password,
                 Screen::Setup | Screen::Renew => Focus::New,
             };
@@ -348,6 +350,7 @@ impl Model {
             field.push_str(text);
         }
         self.edited();
+        None
     }
 
     /// A key; the frame to send to bdm when it submits one.
@@ -378,6 +381,7 @@ impl Model {
                 _ => {
                     self.wipe();
                     self.edited();
+                    self.reveal = false;
                     self.focus = order[0];
                 }
             },

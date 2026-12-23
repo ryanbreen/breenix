@@ -520,7 +520,7 @@ def status(vm):
 OPERATOR_RESET = 'operator-first-boot-reset'
 # bdm reads the account once, when it shows the login screen, so it has to start again after the
 # reset; init restarts it. A guest without a desktop has no bdm.
-RESTART_LOGIN = 'pids=$(pidof bdm) || exit 0; kill -TERM $pids'
+RESTART_LOGIN = 'pids=$(pidof bdm); case $? in 0) kill -TERM $pids ;; 1) ;; *) exit 1 ;; esac'
 
 
 def reset_operator_once(vm, user, uid):
@@ -541,9 +541,12 @@ def reset_operator_once(vm, user, uid):
         return
     for option in ('-d', '-l'):
         vm.guest(f'sudo -n /usr/bin/passwd {option} {shlex.quote(user)}', check=True)
-    vm.guest(f'sudo -n /bin/sh -c {shlex.quote(RESTART_LOGIN)}', check=True)
+    # Recorded before the restart: were that to fail, another reset could undo a password chosen since.
     marker.write_text(f'{user}\n')
-    print(f'{user} now chooses a password at the login screen')
+    if vm.guest(f'sudo -n /bin/sh -c {shlex.quote(RESTART_LOGIN)}').returncode:
+        print(f'{user} chooses a password at the login screen after a reboot: bdm could not be restarted')
+    else:
+        print(f'{user} now chooses a password at the login screen')
 
 
 def provision(vm, version):

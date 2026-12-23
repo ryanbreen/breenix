@@ -47,6 +47,8 @@ const MARK_GAP: i32 = 16;
 pub enum Target {
     Account(usize),
     Control(Focus),
+    /// The track beside a list, above or below its thumb: choose this account, a page away.
+    Page(usize),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -211,19 +213,21 @@ fn secret(pen: &mut Pen, model: &Model, focus: Focus, r: Rect, pointer: Pointer)
     if model.reveal && !model.busy() {
         let typed = model.secret(focus).map_or("", |s| std::str::from_utf8(s.bytes()).unwrap_or(""));
         let size = theme.text.heading;
-        let width = |c: char| text_width_at(c.encode_utf8(&mut [0; 4]).as_bytes(), size, theme);
+        // Each character's bytes, borrowed from the field.
+        let part = |at: usize, c: char| &typed.as_bytes()[at..at + c.len_utf8()];
+        let width = |at: usize, c: char| text_width_at(part(at, c), size, theme);
         // The end of a long entry is what is being typed, so the start gives way.
         let (mut from, mut room) = (typed.len(), text.w);
         for (at, c) in typed.char_indices().rev() {
-            room -= width(c);
+            room -= width(at, c);
             if room < 0 {
                 break;
             }
             from = at;
         }
-        for c in typed[from..].chars() {
-            draw_label_at(pen.fb, c.encode_utf8(&mut [0; 4]).as_bytes(), end, &r, size, ink, theme);
-            end += width(c);
+        for (at, c) in typed.char_indices().filter(|&(at, _)| at >= from) {
+            draw_label_at(pen.fb, part(at, c), end, &r, size, ink, theme);
+            end += width(at, c);
         }
     } else {
         const DOT: i32 = 7;
@@ -410,6 +414,10 @@ pub fn render(fb: &mut Surface, model: &Model, clock: &str, pointer: Pointer, ma
             let thumb = Rect::new(first.right() + 8, first.y + tall * (shown.start - all.start) as i32 / n, 4, tall * shown.len() as i32 / n);
             pen.round(Rect::new(thumb.x, first.y, thumb.w, tall), 2, theme.scroll_track);
             pen.round(thumb, 2, theme.scroll_thumb_active);
+            // The whole margin beside the rows takes the press, above and below the thumb's middle.
+            let (x, w, middle) = (first.right() + 1, CARD_PAD - 2, thumb.center_y());
+            hits.push(Hit { target: Target::Page(shown.start.saturating_sub(SHOWN).max(all.start)), rect: Rect::new(x, first.y, w, middle - first.y) });
+            hits.push(Hit { target: Target::Page((shown.end + SHOWN).min(all.end) - 1), rect: Rect::new(x, middle, w, last.bottom() - middle) });
         }
     }
     for (row, r) in rows {

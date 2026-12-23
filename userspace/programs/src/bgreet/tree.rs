@@ -1,6 +1,6 @@
 //! The login screen's UI tree. A secret field reports its length and not its text, whether
 //! or not the screen shows the characters.
-use crate::model::{Focus, Model, Screen};
+use crate::model::{Focus, Model, Screen, Tone};
 use crate::view::{back_label, fields, submit_label, Hit, Target};
 use breengel::tree::{Flag, Node, Role, Tree};
 use breengel::Window;
@@ -45,6 +45,7 @@ pub fn publish(win: &mut Window, model: &Model, hits: &[Hit], scale: u32) {
         "message": model.message,
         "notice": model.notice,
         "ready": model.ready(),
+        "tried": model.tried,
         "caps": model.caps,
         "pending": model.pending,
         "accepted": model.accepted,
@@ -61,7 +62,8 @@ pub fn publish(win: &mut Window, model: &Model, hits: &[Hit], scale: u32) {
         }
     }
     for &(focus, label) in fields(model) {
-        let value = json!({"secret": true, "length": model.secret(focus).map_or(0, |s| s.chars()), "hint": model.hint(focus).map(|(text, _)| text)});
+        let value = json!({"secret": true, "length": model.secret(focus).map_or(0, |s| s.chars()), "hint": model.hint(focus).map(|(text, _)| text),
+            "refused": model.hint(focus).is_some_and(|(_, tone)| tone == Tone::Bad)});
         let r = bounds(Target::Control(focus)).unwrap_or(all);
         children.push(node(focus.key(), Some("greeter"), Role::Textfield, label, value, r, flags(focus, live, &[Flag::Editable])));
     }

@@ -174,10 +174,12 @@ and no frame or controls. It is still a window of that bwm; showing the login sc
 work.
 
 The card lists the people first, the account at uid 1000 at the top and chosen. The accounts that the test image's
-record `/etc/breenix/test-fixtures` names come last, behind "Other accounts". Choosing a person, or typing, brings
+record `/etc/breenix/test-fixtures` names come last, behind "Other accounts". Five rows of each group show at a time;
+the arrow keys, the wheel, and a press beside the rows, above or below the thumb, move through the rest. Choosing a person, or typing, brings
 their password field with the keyboard in it; with one person the card starts there. A refusal shows "Incorrect
 password" under the field and keeps the person. A form's button is the width of its fields and cannot be pressed until
-the entries are ready; Return submits, or moves to the field that needs attention. "Show" shows the characters typed.
+the entries are ready; Return submits, or moves to the field that needs attention. "Show" shows the characters typed,
+until another account is chosen or Escape clears them.
 "Caps Lock is on" counts presses of the key since the login screen started, because bwm does not report the lock's
 state; bwm types the same letters either way.
 

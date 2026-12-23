@@ -380,6 +380,16 @@ fn people_come_first_and_fixtures_stay_behind_their_row() {
     assert_eq!((m.screen, m.password.chars()), (Screen::Password, 0));
     m.key(Key::Escape);
     assert_eq!(m.screen, Screen::People);
+    // A password may start with a space, and Show does not outlast the entry it was pressed for.
+    m.text(" s");
+    m.press(Focus::Reveal);
+    assert_eq!((m.password.bytes(), m.reveal), (&b" s"[..], true));
+    m.key(Key::Up);
+    assert_eq!((m.selected, m.password.chars(), m.reveal), (0, 0, false));
+    m.text("s");
+    m.press(Focus::Reveal);
+    m.key(Key::Escape);
+    assert_eq!((m.password.chars(), m.reveal), (0, false));
     // One person is not asked to choose, and an image with fixtures alone lists them.
     let one = Model::new(with(vec![listed("ud", 2004), listed("owner", 1000)]), &fixtures).unwrap();
     assert_eq!((one.screen, one.focus, one.selected), (Screen::Password, Focus::Password, 0));

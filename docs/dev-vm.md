@@ -105,6 +105,7 @@ which ends a desktop session, so the
 login screen asks for a new password at its first-boot form
 ([login.md](users/login.md), "First boot"). The file `operator-first-boot-reset`
 in the VM directory records that, so later provisions leave the password alone.
+If bdm cannot be restarted, provision says so, and the form appears after a reboot.
 `build` and `upgrade` still stage the site's password hash; an upgrade before
 the first-boot form is used puts that hash back.
 

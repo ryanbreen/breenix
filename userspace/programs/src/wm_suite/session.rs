@@ -868,9 +868,10 @@ pub fn wrong_password() -> CaseResult {
     check(stopped == 0, &format!("bdm exited with wait status {stopped}"))
 }
 
-/// What the login screen says under a field, if the tree has that field.
-fn field_hint<'a>(tree: &'a libuitest::tree::Tree, key: &str) -> Option<&'a str> {
-    tree.children.iter().find(|n| n.key == key).and_then(|n| n.value["hint"].as_str())
+/// What the login screen says is wrong under a field, if it refuses that field.
+fn field_refusal<'a>(tree: &'a libuitest::tree::Tree, key: &str) -> Option<&'a str> {
+    let field = tree.children.iter().find(|n| n.key == key).filter(|n| n.value["refused"] == true)?;
+    field.value["hint"].as_str()
 }
 
 /// The keyboard on the first-boot form.
@@ -906,14 +907,17 @@ pub fn first_boot() -> CaseResult {
         &format!("the first-boot form is not for {BOX} with its new password focused: {}", root(&tree)))?;
     let mut attempt = FirstBoot(login_keyboard()?);
     attempt.fill("password one", "password two")?;
-    let refused = |t: &libuitest::tree::Tree| root(t)["screen"] == "setup" && root(t)["ready"] == false && root(t)["pending"] == false;
-    greeter.wait("the mismatch refusal", 2000, |t| refused(t) && field_length(t, "confirm") == Some(12)
-        && field_hint(t, "confirm") == Some("The passwords do not match"))?;
+    // `tried` says that Return was handled and refused; typing leaves it false.
+    let refused = |t: &libuitest::tree::Tree, length: u64| root(t)["tried"] == true && root(t)["pending"] == false
+        && field_length(t, "new") == Some(length) && field_length(t, "confirm") == Some(length);
+    greeter.wait("the mismatch refusal", 2000, |t| refused(t, 12)
+        && field_refusal(t, "confirm") == Some("The passwords do not match") && field_refusal(t, "new").is_none())?;
     attempt.clear()?;
     greeter.wait("the cleared fields", 2000, |t| field_length(t, "new") == Some(0) && root(t)["focus"] == "new")?;
     attempt.fill("seven c", "seven c")?;
     // Return puts the keyboard back in the field that is too short.
-    greeter.wait("the length refusal", 2000, |t| refused(t) && field_length(t, "confirm") == Some(7) && root(t)["focus"] == "new")?;
+    greeter.wait("the length refusal", 2000, |t| refused(t, 7) && root(t)["focus"] == "new"
+        && field_refusal(t, "new") == Some("At least 8 characters") && field_refusal(t, "confirm").is_none())?;
     check(shadow_field(BOX)? == b"!", "a refused first password changed the shadow line")?;
     let chosen = "first boot password";
     attempt.clear()?;

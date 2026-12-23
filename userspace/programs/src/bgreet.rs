@@ -42,6 +42,7 @@ use protocol::frame_at;
 use std::io::{Read, Write};
 use std::os::fd::FromRawFd;
 use std::os::unix::net::UnixStream;
+use libbreenix::window::abi::limits::MAX_DIMENSION;
 use libgfx::surface::{Format, Surface};
 use view::{Hit, Pointer, Target};
 
@@ -135,6 +136,7 @@ fn press(model: &mut Model, target: Target) {
             model.choose(index);
             model.pick();
         }
+        Target::Page(index) => model.choose(index),
         Target::Control(focus) if model.secret(focus).is_some() => model.focus_on(focus),
         _ => {}
     }
@@ -186,11 +188,13 @@ fn main() {
     link.socket.set_nonblocking(true).unwrap_or_else(|e| fail(&format!("socket: {e}")));
 
     let mode = libbreenix::gpu::current_mode().unwrap_or_else(|e| fail(&format!("display mode: {e}")));
-    let scale = mode.scale;
+    let mut scale = mode.scale;
     // bwm draws no frame round a window whose title starts with this mark, keeps it off the app
-    // bar, and puts one of the display's size at its top left.
-    let mut win = Window::new_without_fonts(b"\x01Log In", mode.width, mode.height).unwrap_or_else(|e| fail(&format!("window: {e}")));
-    let badge = mark_surface(scale);
+    // bar, and puts one of the display's size at its top left. On a display larger than a window
+    // may be, bwm centers it on the same field.
+    let [w, h] = [mode.width, mode.height].map(|n| n.min(MAX_DIMENSION));
+    let mut win = Window::new_without_fonts(b"\x01Log In", w, h).unwrap_or_else(|e| fail(&format!("window: {e}")));
+    let mut badge = mark_surface(scale);
     let mut hits: Vec<Hit> = Vec::new();
     let mut pointer = Pointer::default();
     let mut clock = minute();
@@ -199,11 +203,18 @@ fn main() {
     loop {
         if redraw {
             match win.surface() {
-                Ok(fb) => hits = view::render(fb, &model, &clock, pointer, |fb, x, y| {
-                    if let Some(badge) = &badge {
-                        libgfx::blit::blit(fb, badge, x * scale as i32, y * scale as i32);
+                Ok(fb) => {
+                    // The display's scale can change with its mode, which resizes the window.
+                    if fb.ui_scale() != scale {
+                        scale = fb.ui_scale();
+                        badge = mark_surface(scale);
                     }
-                }),
+                    hits = view::render(fb, &model, &clock, pointer, |fb, x, y| {
+                        if let Some(badge) = &badge {
+                            libgfx::blit::blit(fb, badge, x * scale as i32, y * scale as i32);
+                        }
+                    });
+                }
                 Err(e) => {
                     model.wipe();
                     fail(&format!("surface: {e}"));
@@ -235,7 +246,7 @@ fn main() {
                     }
                 }
                 // bwm also sends control text after Tab and Enter.
-                Event::Text { text } if !text.chars().all(char::is_control) => model.text(text),
+                Event::Text { text } if !text.chars().all(char::is_control) => outgoing.extend(model.text(text)),
                 Event::MouseButton { button: breengel::buttons::LEFT, pressed: true, x, y } => {
                     pointer.over = at(*x, *y);
                     pointer.down = pointer.over;
