@@ -174,13 +174,14 @@ fn mutation_is_green_red_green_with_default_and_one_job() {
 #[test]
 fn a_change_selects_the_suites_that_read_it_and_the_public_tree_suite() {
     let fixture = Fixture::new();
-    for name in ["exact", "directory", "sibling", "public_tree"] {
+    for name in ["exact", "directory", "relative", "sibling", "public_tree"] {
         fixture.suite(name, false);
     }
     // Each suite's reads, as a structure suite spells them.
     for (name, read) in [
         ("exact", r#"root().join("kernel/src/net/tcp.rs")"#),
         ("directory", r#"files_under("kernel/src/net")"#),
+        ("relative", r#"["tcp.rs"].map(|entry| format!("kernel/src/net/{entry}"))"#),
         ("sibling", r#"root().join("kernel/src/net/udp.rs")"#),
     ] {
         let path = fixture.0.join(format!("tests/{name}_structure.rs"));
@@ -205,7 +206,7 @@ fn a_change_selects_the_suites_that_read_it_and_the_public_tree_suite() {
     assert!(output.status.success(), "{output:?}");
     assert_eq!(
         fs::read_to_string(fixture.1.borrow().join("stems")).unwrap(),
-        "directory_structure\nexact_structure\npublic_tree_structure\n"
+        "directory_structure\nexact_structure\npublic_tree_structure\nrelative_structure\n"
     );
 }
 

@@ -3,7 +3,8 @@
 #
 # It runs public_tree_structure and the tests/*_structure.rs suites that read a file the checkout
 # changes from its merge base with origin/main: those whose source names the file, or quotes a
-# directory above it. A checkout without that base runs every suite.
+# directory above it, alone or as the start of a format string ("kernel/src/{entry}"). A checkout
+# without that base runs every suite.
 #
 # Suites compile with scripts/run-structure-tests.sh, not `cargo test`, which would replace the
 # kernel binary under target/ that a gate has just built. Logs and suite binaries go in a private
@@ -48,7 +49,8 @@ _gsp_select() {
         printf '%s\n' "$path"
         while [[ "$path" == */* ]]; do
             path="${path%/*}"
-            printf '"%s"\n"%s/"\n"/%s"\n"/%s/"\n' "$path" "$path" "$path" "$path"
+            # "dir/{ is a format string: the suite lists its files relative to dir.
+            printf '"%s"\n"%s/"\n"/%s"\n"/%s/"\n"%s/{\n' "$path" "$path" "$path" "$path" "$path"
         done
     done <"$log_dir/changed" | sort -u >"$log_dir/patterns"
     while IFS= read -r path; do
