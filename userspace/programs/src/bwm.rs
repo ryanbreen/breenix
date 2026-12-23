@@ -87,6 +87,8 @@ use desk::*;
 #[path = "bwm/stack.rs"]
 mod stack;
 use stack::Stack;
+#[path = "bwm/menu.rs"]
+mod menu;
 #[path = "bwm/chrome.rs"]
 mod chrome;
 use chrome::*;
@@ -170,7 +172,7 @@ fn main() {
     print!("[bwm] settings font.size={} clock.visible={}\n", settings().font_size, settings().clock_visible);
     let signal_wake = initialize_shutdown();
     if !greeter && std::env::var_os("BREENIX_SESSION").is_some_and(|session| session == "desktop") {
-        chrome::enable_session_menu();
+        menu::enable();
     }
     print!("[bwm] Breenix Window Manager starting... (v2-chromeless-skip)\n");
 
@@ -713,6 +715,12 @@ fn main() {
                             Chord::None => {}
                         }
                     }
+                    // Escape closes an open session menu, and goes no further.
+                    if !consumed && event.code == key::ESC && menu::close() {
+                        compose_full_redraw(&mut gpu, &windows, &stack, &clock_text, &mut ui_font);
+                        full_redraw = true;
+                        consumed = true;
+                    }
                     if consumed { consumed_keys.insert(slot); }
                 }
                 timing.key(event, stack.focus(), consumed, libbreenix::ui_clock::now_ns());
@@ -870,22 +878,20 @@ fn main() {
 
                 // A content grab owns further presses from its device, including over chrome.
                 if new_click && !was_grabbed {
-                    let on_taskbar = mouse_y < px(look().taskbar_height) as i32;
+                    let on_menu = mouse_y < px(look().taskbar_height) as i32 || menu::covers(mouse_x, mouse_y);
                     // A press anywhere else closes an open session menu, and still acts.
-                    if !on_taskbar && chrome::close_menu() {
+                    if !on_menu && menu::close() {
                         compose_full_redraw(&mut gpu, &windows, &stack, &clock_text, &mut ui_font);
                         full_redraw = true;
                     }
-                    if on_taskbar {
+                    if on_menu {
                         // The taskbar's one control is a desktop session's menu.
-                        match chrome::taskbar_click(mouse_x, mouse_y, &mut ui_font) {
-                            chrome::BarClick::Nothing => (),
-                            chrome::BarClick::Menu => {
-                                compose_full_redraw(&mut gpu, &windows, &stack, &clock_text, &mut ui_font);
-                                full_redraw = true;
-                            }
-                            chrome::BarClick::LogOut => log_out(),
+                        let press = menu::press(menu_name(&mut ui_font), (mouse_x, mouse_y));
+                        if press != menu::Press::Nothing {
+                            compose_full_redraw(&mut gpu, &windows, &stack, &clock_text, &mut ui_font);
+                            full_redraw = true;
                         }
+                        if press == menu::Press::LogOut { log_out(); }
                     }
                     // Check appbar area
                     else if mouse_y >= (screen_h - px(look().appbar_height)) as i32 {
@@ -975,8 +981,11 @@ fn main() {
                 Some((_, Part::Edge(edge))) if pressing.is_none() => edge_shape(edge),
                 _ => cursor_shape::ARROW,
             };
-            if let Some([x0, y0, x1, y1]) = hover_control(&mut gpu, &mut windows, &stack, &clock_text, over,
-                pressing.is_some(), &mut ui_font) {
+            let lit = [
+                hover_control(&mut gpu, &mut windows, &stack, &clock_text, over, pressing.is_some(), &mut ui_font),
+                hover_menu(&mut gpu, &windows, &stack, &clock_text, (mouse_x, mouse_y), &mut ui_font),
+            ];
+            for [x0, y0, x1, y1] in lit.into_iter().flatten() {
                 (dirty_x0, dirty_y0) = (dirty_x0.min(x0), dirty_y0.min(y0));
                 (dirty_x1, dirty_y1) = (dirty_x1.max(x1), dirty_y1.max(y1));
                 content_dirty = true;
@@ -1327,6 +1336,7 @@ fn pointer_content_enabled(windows: &[Window], stack: &Stack, (x, y): (i32, i32)
     if y < px(look().taskbar_height) as i32 || y >= screen_h.saturating_sub(px(look().appbar_height)) as i32 {
         return false;
     }
+    if menu::covers(x, y) { return false; }
     // Chrome and its resize margin occlude lower content as in the existing hit path.
     ordered_windows(windows, stack).rev().filter(|w| !stack.minimized(w.window_id))
         .find(|w| w.hit_any(x, y) || w.hit_resize_edge(x, y).is_some())

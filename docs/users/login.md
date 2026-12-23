@@ -134,7 +134,7 @@ owners of registered windows, so bsession cannot read it. Then bsession starts e
 absolute path and its arguments per line, with `#` starting a comment. It restarts bwm when bwm fails, and it
 ends the session when bwm exits with the log out status (10) or fails three times within 5 seconds of starting.
 
-In a session (`BREENIX_SESSION=desktop`), the taskbar's name opens a menu whose Log out item ends bwm with
+In a session (`BREENIX_SESSION=desktop`), the taskbar's name opens a menu below it whose Log out item ends bwm with
 that status. bsession then sends SIGTERM to its process group and exits. bdm first gives the seat back to
 `greeter`, so a process left of the session loses the display, the compositor, input, and sound. bdm is the session's
 subreaper, so the session is exactly bdm's descendants, and each of them holds the session's login-session tag

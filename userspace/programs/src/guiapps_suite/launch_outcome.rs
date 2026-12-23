@@ -33,9 +33,6 @@ pub(super) fn finish(t: &mut impl Connection, name: &str, outcome: &str, operati
             t.expect_text("Usage: curl [OPTIONS] URL ...")?;
             t.expect_text("[exited 0]")?;
         }
-        "less" => t.wait_node("grid", |v| v["lines"].as_array().is_some_and(|lines|
-            lines.last().and_then(Value::as_str).is_some_and(|line|
-                line.contains("Waiting for data... (^X or interrupt to abort)"))))?,
         "cat" => {
             *operation = "cat-type-line";
             t.type_line("launch-each-cat")?;

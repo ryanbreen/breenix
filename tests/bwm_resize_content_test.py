@@ -12,6 +12,9 @@ const RESIZE_GRAB: usize = 8;
 thread_local! { static SCALE: std::cell::Cell<usize> = const { std::cell::Cell::new(1) }; }
 fn px(n: usize) -> usize { SCALE.with(|s| n * s.get()) }
 fn pxi(n: i32) -> i32 { px(n as usize) as i32 }
+struct Mode { width: usize, height: usize }
+struct Ui { mode: Mode }
+fn ui() -> Ui { Ui { mode: Mode { width: 2560, height: 1600 } } }
 #[derive(Debug, PartialEq)]
 enum ResizeEdge { TopLeft, TopRight, BottomLeft, BottomRight, Left, Right, Top, Bottom }
 CONTROL
@@ -70,7 +73,7 @@ fn client_edges_and_frame() {
     def test_rounded_corners_resize_and_the_shadow_is_never_hit(self):
         """The client has no pixels past the curve, and a click on the shadow falls through."""
         self.run_window(["content_x", "content_y", "content_width", "content_height", "total_height",
-                         "frame", "content_rect", "corners", "title_rect", "bounds", "hit_title", "hit_any", "hit_content", "input",
+                         "frame", "outline", "content_rect", "corners", "title_rect", "bounds", "hit_title", "hit_any", "hit_content", "input",
                          "hit_resize_edge", "control_at", "controls", "control_rect"], r'''
 #[test]
 fn corners_and_shadow() {

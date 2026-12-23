@@ -107,7 +107,7 @@ pub(super) enum Part { Edge(ResizeEdge), Control(Control), Title, Body }
 /// The topmost window at a point between the bars, and its part there.
 pub(super) fn part_at(windows: &[Window], stack: &Stack, x: i32, y: i32) -> Option<(usize, Part)> {
     let work = ui().layout.work;
-    if y < work.y || y >= work.y + work.height as i32 { return None; }
+    if y < work.y || y >= work.y + work.height as i32 || menu::covers(x, y) { return None; }
     stack.order().iter().rev().filter(|id| !stack.minimized(**id)).find_map(|id| {
         let i = windows.iter().position(|w| w.window_id == *id)?;
         let win = &windows[i];
@@ -195,6 +195,17 @@ impl Window {
         [self.x, self.y, self.x + self.width as i32, self.y + self.total_height() as i32]
     }
 
+    /// What the desktop draws around the client: the frame, or for a chromeless window its
+    /// border line alone, whose corners and shadow match a frame's. One that covers the screen
+    /// has nothing around it.
+    pub(super) fn outline(&self) -> Option<look::Rect> {
+        let frame = self.frame();
+        if !self.chromeless { return Some(frame); }
+        let (screen, line) = (ui().mode, pxi(look().border_line));
+        let covers = frame[0] <= 0 && frame[1] <= 0 && frame[2] >= screen.width as i32 && frame[3] >= screen.height as i32;
+        (!covers).then(|| [frame[0] - line, frame[1] - line, frame[2] + line, frame[3] + line])
+    }
+
     /// The client's pixels, before the frame's rounded corners cut them.
     pub(super) fn content_rect(&self) -> look::Rect {
         let (x, y) = (self.content_x(), self.content_y());
@@ -203,7 +214,7 @@ impl Window {
 
     /// The side in pixels of the squares at the frame's corners that its curve cuts.
     pub(super) fn corners(&self) -> i32 {
-        if self.chromeless || !look().rounded(self.frame(), pxi(1)) { 0 } else { pxi(look().radius) }
+        if self.outline().is_some_and(|frame| look().rounded(frame, pxi(1))) { pxi(look().radius) } else { 0 }
     }
 
     /// The title bar: what takes a press that moves the window.
@@ -234,8 +245,7 @@ impl Window {
     /// What the window paints: its frame and the shadow around it. The shadow only darkens
     /// what lies under it; no hit test reaches it.
     pub(super) fn bounds(&self) -> (i32, i32, i32, i32) {
-        let frame = self.frame();
-        let [x0, y0, x1, y1] = if self.chromeless { frame } else { look().reach(frame, pxi(1)) };
+        let [x0, y0, x1, y1] = self.outline().map_or(self.frame(), |frame| look().reach(frame, pxi(1)));
         (x0, y0, x1, y1)
     }
 
