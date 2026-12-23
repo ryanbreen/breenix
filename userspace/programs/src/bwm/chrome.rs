@@ -329,9 +329,9 @@ fn background_rows(w: usize, h: usize, mut y0: usize, end: usize, mut emit: impl
 
 // ─── Taskbar & App Bar ──────────────────────────────────────────────────────
 
-pub(super) fn format_clock(utc_secs: i64, buf: &mut [u8; 11]) {
-    if !settings().clock_visible { buf.fill(b' '); return; }
-    super::clock::format_clock(utc_secs, buf);
+pub(super) fn format_clock(utc_secs: i64, text: &mut Vec<u8>) {
+    text.clear();
+    if settings().clock_visible { text.extend_from_slice(breengel::local_time::clock(utc_secs).as_bytes()); }
 }
 
 /// A bar over rows `y0..y1`: `tint` with the wallpaper showing through it. Windows do not:

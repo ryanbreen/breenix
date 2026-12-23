@@ -8,16 +8,16 @@ pub fn runtime_dir(uid: u32) -> String {
 }
 
 /// `login` (the shared login environment, `bu_login::session::login_environment`)
-/// followed by MAIL, `BREENIX_SESSION=desktop`, and `BREENIX_RUNTIME_DIR`. A
-/// variable `login` already sets is not set twice.
-pub fn session(login: Vec<String>, name: &str, uid: u32) -> Vec<String> {
+/// followed by MAIL, `BREENIX_SESSION=desktop`, `BREENIX_RUNTIME_DIR`, and, with a
+/// `zone`, TZ. A variable `login` already sets is not set twice.
+pub fn session(login: Vec<String>, name: &str, uid: u32, zone: Option<&str>) -> Vec<String> {
     let mut environment = login;
     let added = [
         format!("MAIL=/var/mail/{name}"),
         "BREENIX_SESSION=desktop".to_owned(),
         format!("BREENIX_RUNTIME_DIR={}", runtime_dir(uid)),
     ];
-    for variable in added {
+    for variable in added.into_iter().chain(zone.map(|zone| format!("TZ={zone}"))) {
         let key = variable.split('=').next().unwrap_or("");
         if !environment.iter().any(|set| set.split('=').next() == Some(key)) {
             environment.push(variable);

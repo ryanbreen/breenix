@@ -103,7 +103,7 @@ fn give_back(seat: &Seat, greeter: &Account) {
 /// its input and its runtime directory's `session.log` on its output, and execs
 /// bsession with the session's environment and no variable of bdm's.
 fn start(seat: &Seat, account: &Account, runtime: &str) -> Result<u64, String> {
-    let environment: Vec<CString> = environment::session(login::login_environment(account, None), &account.name, account.uid)
+    let environment: Vec<CString> = environment::session(login::login_environment(account, None), &account.name, account.uid, breengel::local_time::session_zone().as_deref())
         .into_iter().map(CString::new).collect::<Result<_, _>>().map_err(|_| "a NUL byte in the environment")?;
     let mut envp: Vec<*const u8> = environment.iter().map(|v| v.as_ptr().cast()).collect();
     envp.push(core::ptr::null());
