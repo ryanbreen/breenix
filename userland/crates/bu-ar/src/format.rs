@@ -248,7 +248,8 @@ fn header(out: &mut dyn Write, name: &[u8], attrs: Option<Attributes>, size: u64
     Ok(())
 }
 
-pub(super) fn write(
+/// Write an archive. `STRIPPED` leaves out a symbol index that would name no symbol.
+pub(super) fn write<const STRIPPED: bool>(
     out: &mut File,
     archive: &mut Option<File>,
     members: &[Member],
@@ -284,7 +285,7 @@ pub(super) fn write(
         table.push(b'\n');
     }
     out.write_all(if thin { THIN } else { MAGIC })?;
-    if index.present {
+    if index.present && !(STRIPPED && index.is_empty()) {
         let size = index.size();
         let mut pos = MAGIC.len() + HEADER + size;
         if !table.is_empty() {

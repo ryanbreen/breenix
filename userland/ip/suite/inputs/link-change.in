@@ -1,0 +1,12 @@
+link add name test2 address 02:00:00:00:00:05 broadcast 02:00:00:00:00:ff mtu 1400 index 42 numtxqueues 2 numrxqueues 2 txqueuelen 500 gso_max_size 60000 gso_max_segs 100 gro_max_size 50000 gso_ipv4_max_size 40000 gro_ipv4_max_size 30000 type dummy
+link set dev test2 addrgenmode none
+link set dev test2 up arp off multicast off allmulticast on promisc on dynamic on group 7 alias tested
+link property add dev test2 altname test-alias
+link show test-alias
+link set dev test2 down
+link set dev test2 name test3 mode dormant state dormant netns 1
+link add link test0 name test4 type vlan id 7
+link show dev test3
+link show type vlan
+link delete dev test4
+link show type vlan

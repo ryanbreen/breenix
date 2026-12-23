@@ -1,5 +1,5 @@
-//! PKWARE APPNOTE 6.3.10 §§4.3–4.6. Positions are absolute, single-disk
-//! offsets. Validate the index and physical extents before output.
+//! PKWARE APPNOTE 6.3.10 §§4.3–4.6. Positions are absolute offsets in the
+//! volumes put end to end. Validate the index and physical extents before output.
 use super::*;
 use std::io::SeekFrom;
 
@@ -44,10 +44,26 @@ fn at<const N: usize>(r: &mut (impl Read + Seek), position: u64) -> Result<[u8; 
 pub(super) struct Directory {
     pub entries: Vec<Member>,
     pub comment: Vec<u8>,
+    /// Bytes in front of the first entry.
+    pub stub: u64,
+    /// How far all offsets were off, when a loose read corrected them.
+    pub shift: u64,
+    /// Entries whose local header has another CRC, from a loose read.
+    pub mismatched: Vec<usize>,
 }
 
 impl Directory {
     pub fn read(r: &mut (impl Read + Seek), work: &mut Work) -> Result<Self> {
+        Self::read_with(r, work, &[0], false)
+    }
+    /// Read an archive whose volumes start at `starts`. A loose read is for
+    /// repairs: it corrects offsets that are all off by the same distance.
+    pub fn read_with(
+        r: &mut (impl Read + Seek),
+        work: &mut Work,
+        starts: &[u64],
+        loose: bool,
+    ) -> Result<Self> {
         // §§4.3.14–16. Only a candidate whose comment ends at EOF can
         // terminate the archive. The comment length is an unsigned short.
         let eof = r.seek(SeekFrom::End(0))?;
@@ -64,7 +80,12 @@ impl Directory {
             .ok_or_else(|| bad(MISSING_END))?;
         let h = &tail[pos..];
         let mut end = eof - tail_len + pos as u64;
-        check(long(h, 4) == 0)?;
+        let volume = usize::from(short(h, 4));
+        let single = starts.len() == 1;
+        check(volume + 1 == starts.len())?;
+        let base = *starts
+            .get(usize::from(short(h, 6)))
+            .ok_or_else(|| bad("invalid ZIP directory"))?;
         let mut count = u64::from(short(h, 10));
         let mut size = u64::from(long(h, 12));
         let mut start = u64::from(long(h, 16));
@@ -96,7 +117,16 @@ impl Directory {
             }
             end = offset;
         }
-        check(short(h, 8) == short(h, 10) && start.checked_add(size) == Some(end))?;
+        start = start
+            .checked_add(base)
+            .ok_or_else(|| bad("invalid ZIP directory"))?;
+        let shift = start
+            .checked_add(size)
+            .and_then(|n| end.checked_sub(n))
+            .ok_or_else(|| bad("invalid ZIP directory"))?;
+        check(!single || short(h, 8) == short(h, 10))?;
+        check(shift == 0 || loose && single)?;
+        start += shift;
         if size > DIRECTORY_LIMIT || count > MEMBER_LIMIT || count > size / 46 {
             return Err(bad("ZIP directory exceeds limit"));
         }
@@ -107,7 +137,11 @@ impl Directory {
         let mut entries = Vec::with_capacity(count as usize);
         let mut remaining = OUTPUT_LIMIT;
         for _ in 0..count {
-            let member = central_entry(&mut rest)?;
+            let mut member = central_entry(&mut rest, starts)?;
+            member.offset = member
+                .offset
+                .checked_add(shift)
+                .ok_or_else(|| bad("invalid ZIP directory"))?;
             remaining = remaining
                 .checked_sub(member.size)
                 .ok_or_else(|| bad("ZIP output size exceeds limit"))?;
@@ -119,15 +153,21 @@ impl Directory {
         let mut order: Vec<_> = (0..entries.len()).collect();
         order.sort_unstable_by_key(|&i| entries[i].offset);
         let mut boundary = start;
+        let mut mismatched = Vec::new();
         for i in order.into_iter().rev() {
             let entry = &mut entries[i];
             let offset = entry.offset;
-            entry.locate(r, boundary, work)?;
+            if !entry.locate(r, boundary, work, loose)? {
+                mismatched.push(i);
+            }
             boundary = offset;
         }
         Ok(Self {
             entries,
             comment: h[22..].to_vec(),
+            stub: boundary,
+            shift,
+            mismatched,
         })
     }
 }
@@ -183,7 +223,7 @@ fn supported(flags: u16, method: u16) -> Result<()> {
     }
 }
 
-fn central_entry(data: &mut &[u8]) -> Result<Member> {
+fn central_entry(data: &mut &[u8], starts: &[u64]) -> Result<Member> {
     // §§4.3.12 and 4.4.2–17. Unix creators store st_mode in the upper
     // attribute word. Preserve name bytes regardless of the language bit.
     let h = take(data, 46)?;
@@ -198,7 +238,7 @@ fn central_entry(data: &mut &[u8]) -> Result<Member> {
     let comment = take(data, short(h, 32) as usize)?;
     let size = extra.expand(long(h, 24))?;
     let compressed = extra.expand(long(h, 20))?;
-    let offset = extra.expand(long(h, 42))?;
+    let mut offset = extra.expand(long(h, 42))?;
     let disk = short(h, 34);
     if disk == u16::MAX {
         check(
@@ -214,7 +254,10 @@ fn central_entry(data: &mut &[u8]) -> Result<Member> {
             ) == 0,
         )?;
     } else {
-        check(disk == 0)?
+        offset = starts
+            .get(usize::from(disk))
+            .and_then(|start| offset.checked_add(*start))
+            .ok_or_else(|| bad("invalid ZIP directory"))?;
     }
     let unix = if h[5] == 3 {
         u32::from(short(h, 40))
@@ -269,8 +312,97 @@ fn central_entry(data: &mut &[u8]) -> Result<Member> {
     })
 }
 
+/// The CRC, compressed size, and size after data that start at `start`.
+fn descriptor(r: &mut (impl Read + Seek), start: u64, big: bool) -> Result<(u32, u64, u64)> {
+    let mut at = start;
+    loop {
+        r.seek(SeekFrom::Start(at))?;
+        let mut data = Vec::new();
+        r.take(64 << 10).read_to_end(&mut data)?;
+        for (i, d) in data.windows(16).enumerate() {
+            if !d.starts_with(b"PK\x07\x08") {
+                continue;
+            }
+            let here = at + i as u64;
+            let (packed, size) = if big {
+                let d = self::at::<24>(r, here)?;
+                (wide(&d, 8), wide(&d, 16))
+            } else {
+                (long(d, 8).into(), long(d, 12).into())
+            };
+            if packed == here - start {
+                return Ok((long(d, 4), packed, size));
+            }
+        }
+        if data.len() < 16 {
+            return Err(bad("the data are cut off"));
+        }
+        at += data.len() as u64 - 15;
+    }
+}
+
 impl Member {
-    fn locate(&mut self, r: &mut (impl Read + Seek), bound: u64, work: &mut Work) -> Result<()> {
+    /// Read the directory entry at the current position, for a repair.
+    pub(super) fn central(r: &mut (impl Read + Seek), room: u64) -> Result<Self> {
+        let mut data = Vec::new();
+        r.take(room.min(46 + 3 * u64::from(u16::MAX)))
+            .read_to_end(&mut data)?;
+        central_entry(&mut &data[..], &[0])
+    }
+    /// Read a local header at `at` without a directory. Its data have to
+    /// end by `len`, the size of the file.
+    pub(super) fn salvage(r: &mut (impl Read + Seek), at: u64, len: u64) -> Result<Self> {
+        let h = self::at::<30>(r, at)?;
+        let (flags, method) = (short(&h, 6), short(&h, 8));
+        supported(flags, method)?;
+        let name = bytes(r, short(&h, 26).into(), PATH_LIMIT)?;
+        check(!name.is_empty() && !name.contains(&0))?;
+        let fields = bytes(r, short(&h, 28).into(), u16::MAX as usize)?;
+        let mut extra = Extra::parse(&fields)?;
+        let mut size = extra.expand(long(&h, 22))?;
+        let mut compressed = extra.expand(long(&h, 18))?;
+        let mut crc = long(&h, 14);
+        let extra_at = at + 30 + name.len() as u64;
+        let offset = extra_at + fields.len() as u64;
+        if flags & DESCRIPTOR != 0 && compressed == 0 {
+            // §4.3.9: the sizes follow the data. Take the first descriptor
+            // that agrees with its own position.
+            (crc, compressed, size) = descriptor(r, offset, extra.zip64.is_some())?;
+        }
+        if offset.checked_add(compressed).is_none_or(|end| end > len) {
+            return Err(bad("the data are cut off"));
+        }
+        let kind = if name.ends_with(b"/") { DIR } else { FILE };
+        Ok(Self {
+            creator: 0,
+            needed: short(&h, 4),
+            attr: 0,
+            external: 0,
+            extra: Vec::new(),
+            local_extra: (extra_at, fields.len() as u16),
+            name,
+            comment: Vec::new(),
+            flags,
+            method,
+            offset,
+            compressed,
+            size,
+            crc,
+            kind,
+            mode: if kind == DIR { 0o755 } else { 0o644 },
+            modified: extra.modified,
+            dos: long(&h, 10),
+        })
+    }
+    /// Find the data behind the local header. False means that the header has
+    /// another CRC than the directory.
+    fn locate(
+        &mut self,
+        r: &mut (impl Read + Seek),
+        bound: u64,
+        work: &mut Work,
+        loose: bool,
+    ) -> Result<bool> {
         // §§4.3.7–9. Use compressed size to locate the descriptor.
         let overlap = || bad("overlapping ZIP entries");
         let room = bound
@@ -300,7 +432,8 @@ impl Member {
         let packed = extra.expand(long(&h, 18))?;
         let descriptor = self.flags & DESCRIPTOR != 0;
         let agrees = |local, central| local == central || descriptor && local == 0;
-        if !agrees(u64::from(long(&h, 14)), u64::from(self.crc)) {
+        let same = agrees(u64::from(long(&h, 14)), u64::from(self.crc));
+        if !same && !loose {
             return Err(bad("inconsistent ZIP CRC"));
         }
         if !agrees(size, self.size)
@@ -329,6 +462,6 @@ impl Member {
                 return Err(bad("invalid ZIP data descriptor"));
             }
         }
-        Ok(())
+        Ok(same)
     }
 }

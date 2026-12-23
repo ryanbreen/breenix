@@ -1,0 +1,33 @@
+
+kinds.o:     file format elf64-littleaarch64
+
+
+Disassembly of section .text:
+
+0000000000000000 <main_task>:
+   0:	94000005 	bl	14 <helper>
+   4:	94000000 	bl	0 <outside>	4: R_AARCH64_CALL26	outside
+   8:	90000000 	adrp	x0, 0 <main_task>	8: R_AARCH64_ADR_PREL_PG_HI21	table
+   c:	f9400000 	ldr	x0, [x0]	c: R_AARCH64_LDST64_ABS_LO12_NC	table
+  10:	d65f03c0 	ret
+
+0000000000000014 <helper>:
+  14:	d65f03c0 	ret
+
+0000000000000018 <_Z5scaleid>:
+  18:	d503201f 	nop
+  1c:	d65f03c0 	ret
+
+0000000000000020 <maybe>:
+  20:	d65f03c0 	ret
+
+0000000000000024 <chosen>:
+  24:	d65f03c0 	ret
+
+0000000000000028 <chosen_local>:
+  28:	d65f03c0 	ret
+
+Disassembly of section .text.pair:
+
+0000000000000000 <pair>:
+   0:	d65f03c0 	ret

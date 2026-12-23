@@ -1,0 +1,3 @@
+127.5.0.2 lladdr 02:00:00:00:00:07 PERMANENT proto static 
+127.5.0.3 lladdr 02:00:00:00:00:08 NOARP 
+127.7.0.4 dev test1 managed INCOMPLETE 

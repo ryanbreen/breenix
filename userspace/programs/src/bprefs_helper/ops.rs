@@ -59,7 +59,13 @@ fn failure(program: &str, status: std::process::ExitStatus, stderr: &[u8]) -> St
 }
 
 fn run(program: &str, args: &[&[u8]]) -> Result<(), String> {
+    run_in(None, program, args)
+}
+
+/// `run` with `zone` as the `TZ` the command reads local times in.
+fn run_in(zone: Option<String>, program: &str, args: &[&[u8]]) -> Result<(), String> {
     let out = command(program)
+        .envs(zone.map(|zone| ("TZ", zone)))
         .args(args.iter().map(|a| OsStr::from_bytes(a)))
         .output()
         .map_err(|e| format!("{program}: {e}"))?;
@@ -195,18 +201,20 @@ fn sync_dir(dir: &Path) -> Result<(), String> {
     std::fs::File::open(dir).and_then(|d| d.sync_all()).map_err(|e| format!("{}: {e}", dir.display()))
 }
 
-/// Point /etc/localtime at the zone `name` under /usr/share/zoneinfo, or
-/// remove it for UTC. The desktop has a zone of its own for a system without
-/// that file, so UTC is written there first. The zone must be a compiled zone
-/// (a TZif file) that stays inside the zone directory once its links are
-/// followed. The new link is made beside /etc/localtime and renamed over it,
-/// so a crash leaves the old zone or the new one.
+/// Point /etc/localtime at the zone `name` under /usr/share/zoneinfo. The zone
+/// must be a compiled zone (a TZif file) that stays inside the zone directory
+/// once its links are followed. The new link is made beside /etc/localtime and
+/// renamed over it. UTC, and a zone in `timeconf::RULES` with no compiled file,
+/// go to /etc/desktop-zone instead, and /etc/localtime is then removed. So a
+/// crash leaves the old zone or the new one.
 fn zone(name: &str) -> Result<(), String> {
     use std::os::unix::fs::symlink;
     let localtime = Path::new(timeconf::LOCALTIME);
     let Some(etc) = localtime.parent() else { return Err(format!("{}: not a file path", timeconf::LOCALTIME)) };
-    if name == timeconf::UTC {
-        publish(DESKTOP_ZONE, format!("{}\n", timeconf::UTC).as_bytes())?;
+    let path = Path::new(timeconf::ZONEINFO).join(name);
+    let rule = timeconf::RULES.iter().find(|(zone, _)| *zone == name && (name == timeconf::UTC || !path.exists()));
+    if let Some((_, rule)) = rule {
+        publish(DESKTOP_ZONE, format!("{rule}\n").as_bytes())?;
         match std::fs::remove_file(localtime) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -215,7 +223,6 @@ fn zone(name: &str) -> Result<(), String> {
         return sync_dir(etc);
     }
     let missing = || format!("no such time zone: {name}");
-    let path = Path::new(timeconf::ZONEINFO).join(name);
     let zoneinfo = std::fs::canonicalize(timeconf::ZONEINFO).map_err(|_| missing())?;
     let real = std::fs::canonicalize(&path).map_err(|_| missing())?;
     if !real.starts_with(&zoneinfo) {
@@ -285,10 +292,10 @@ fn network_time(on: bool, servers: &[String]) -> Result<(), String> {
     Err(if back.is_empty() { why } else { format!("{why}; {}", back.join("; ")) })
 }
 
-/// Set the clock to `local`, a local date and time date reads in the
-/// system's zone, then let the time client's next synchronization step.
+/// Set the clock to `local`, a local date and time date reads in the zone the
+/// desktop shows, then let the time client's next synchronization step.
 fn set_time(local: &str) -> Result<(), String> {
-    run(DATE, &[b"-s", local.as_bytes()])?;
+    run_in(breengel::local_time::session_zone(), DATE, &[b"-s", local.as_bytes()])?;
     match std::fs::remove_file(NTP_STEPPED) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),

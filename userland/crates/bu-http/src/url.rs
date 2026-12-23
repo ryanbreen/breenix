@@ -64,7 +64,7 @@ pub fn encode(bytes: &[u8]) -> Vec<u8> {
     }
     out
 }
-fn path(raw: &[u8]) -> Result<Vec<u8>> {
+fn path(raw: &[u8], braces: bool) -> Result<Vec<u8>> {
     if raw.len() > 8192 {
         return Err(invalid());
     }
@@ -94,7 +94,18 @@ fn path(raw: &[u8]) -> Result<Vec<u8>> {
         }
     }
     result.extend(&raw[p.len()..]);
-    let target = encode(&result);
+    let target = if braces {
+        let pieces: Vec<_> = result
+            .split_inclusive(|b| matches!(b, b'{' | b'}'))
+            .flat_map(|piece| match piece.split_last() {
+                Some((&brace @ (b'{' | b'}'), text)) => [encode(text), vec![brace]].concat(),
+                _ => encode(piece),
+            })
+            .collect();
+        pieces
+    } else {
+        encode(&result)
+    };
     if target.len() > 8192 {
         return Err(invalid());
     }
@@ -103,9 +114,13 @@ fn path(raw: &[u8]) -> Result<Vec<u8>> {
 impl Url {
     /// A URL the user typed or listed, which can carry a login.
     pub fn parse(bytes: &[u8]) -> Result<Self> {
-        Self::read(bytes, true)
+        Self::read(bytes, true, false)
     }
-    fn read(bytes: &[u8], trusted: bool) -> Result<Self> {
+    /// Like parse, keeping braces as they are for a server that wants them.
+    pub fn parse_braces(bytes: &[u8]) -> Result<Self> {
+        Self::read(bytes, true, true)
+    }
+    fn read(bytes: &[u8], trusted: bool, braces: bool) -> Result<Self> {
         if bytes.len() > 8192 {
             return Err(invalid());
         }
@@ -118,9 +133,9 @@ impl Url {
             },
             None => (Scheme::Http, bytes),
         };
-        Self::absolute(scheme, raw, trusted)
+        Self::absolute(scheme, raw, trusted, braces)
     }
-    fn absolute(scheme: Scheme, raw: &[u8], trusted: bool) -> Result<Self> {
+    fn absolute(scheme: Scheme, raw: &[u8], trusted: bool, braces: bool) -> Result<Self> {
         let end = raw
             .iter()
             .position(|b| b"/?#".contains(b))
@@ -178,7 +193,7 @@ impl Url {
             authority: authority.to_ascii_lowercase(),
             port,
             login,
-            target: path(&raw[end..])?,
+            target: path(&raw[end..], braces)?,
         })
     }
     pub fn path(&self) -> &[u8] {
@@ -213,20 +228,20 @@ impl Url {
     pub fn resolve(&self, reference: &[u8]) -> Result<Self> {
         let raw = split(reference.trim_ascii(), b'#').0;
         if let Some(rest) = raw.strip_prefix(b"//") {
-            return Self::absolute(self.scheme, rest, false);
+            return Self::absolute(self.scheme, rest, false, false);
         }
         if split(split(raw, b'/').0, b'?').0.contains(&b':') {
             if !raw.windows(3).any(|w| w == b"://") {
                 return Err(invalid());
             }
-            return Self::read(raw, false);
+            return Self::read(raw, false, false);
         }
         let mut new = self.clone();
         new.target = match raw.first() {
             None => self.target.clone(),
-            Some(b'/') => path(raw)?,
-            Some(b'?') => path(&[self.path(), raw].concat())?,
-            _ => path(&[self.dir(), raw].concat())?,
+            Some(b'/') => path(raw, false)?,
+            Some(b'?') => path(&[self.path(), raw].concat(), false)?,
+            _ => path(&[self.dir(), raw].concat(), false)?,
         };
         Ok(new)
     }

@@ -5,6 +5,7 @@
 //! memory grows in proportion to the pages read. The user bounds those with
 //! --quota and --level.
 use super::*;
+use bu_walk::matches_bytes;
 use links::Links;
 use std::{
     collections::{hash_map::RandomState, HashMap, HashSet, VecDeque},
@@ -36,6 +37,8 @@ pub(super) struct Walk {
     pending: VecDeque<Link>,
     saved: HashMap<(u64, u64), Saved>,
     pub robots: Option<Vec<u8>>,
+    /// The robots.txt of other hosts, by origin, for -H.
+    pub others: HashMap<Vec<u8>, Vec<u8>>,
     pub auth: auth::Auth,
 }
 impl Walk {
@@ -48,6 +51,7 @@ impl Walk {
             pending: VecDeque::new(),
             saved: HashMap::new(),
             robots: None,
+            others: HashMap::new(),
             auth: auth::Auth::new(root.clone(), login),
         };
         walk.visit(&root);
@@ -81,6 +85,19 @@ impl Walk {
                 Some(level) => depth < level,
             }
     }
+    /// Whether a page at this depth is read for links. -p always wants what
+    /// a page needs.
+    pub fn reads(&self, opt: &Options, depth: usize) -> bool {
+        opt.requisites || self.descend(opt, depth)
+    }
+    /// Whether the URL is on the server that the walk began at.
+    pub fn home(&self, url: &Url, no_parent: bool) -> bool {
+        self.root.allows(url, no_parent)
+            || self
+                .secure
+                .as_ref()
+                .is_some_and(|root| root.allows(url, no_parent))
+    }
     pub fn enqueue(
         &mut self,
         base: &Rc<Url>,
@@ -91,12 +108,16 @@ impl Walk {
         let Ok(url) = base.resolve(reference) else {
             return Ok(());
         };
-        if !self.root.allows(&url, opt.no_parent)
-            && !self
-                .secure
-                .as_ref()
-                .is_some_and(|root| root.allows(&url, opt.no_parent))
-        {
+        let home = self.home(&url, false);
+        let near = if home {
+            self.home(&url, opt.no_parent)
+        } else {
+            opt.span && url.scheme != Scheme::Ftp
+        };
+        let relative = !reference.starts_with(b"/") && !reference.windows(3).any(|w| w == b"://");
+        // An unwanted page can still lead to wanted files.
+        let useful = wants(opt, &url) || leads(&url) && self.reads(opt, depth + 1);
+        if !near || opt.relative && !relative || !follows(opt, &url) || !useful {
             return Ok(());
         }
         let full = |_| io::Error::other("not enough memory to follow more links");
@@ -106,7 +127,7 @@ impl Walk {
             && !self
                 .robots
                 .as_deref()
-                .is_some_and(|rules| blocked(rules, url.path()))
+                .is_some_and(|rules| home && blocked(rules, url.path()))
         {
             self.pending.push_back(Link {
                 base: base.clone(),
@@ -135,8 +156,11 @@ impl Walk {
         }
         let base = links.base.and_then(|base| page.resolve(&base).ok());
         let base = Rc::new(base.unwrap_or_else(|| page.clone()));
-        for link in links.found {
-            self.enqueue(&base, &link, depth, opt)?;
+        let all = !opt.requisites || self.descend(opt, depth);
+        for (link, mark) in links.found.iter().zip(&links.marks) {
+            if all || mark.real && mark.inline {
+                self.enqueue(&base, link, depth, opt)?;
+            }
         }
         Ok(())
     }
@@ -147,6 +171,10 @@ impl Walk {
         saved.page |= page;
         saved.nested = nested;
         Ok(())
+    }
+    /// Whether this walk saved the file, and so has read its links.
+    pub fn saved(&self, file: &File) -> Result<bool> {
+        Ok(self.saved.contains_key(&identity(file)?))
     }
     /// Whether another page of this walk needs the file kept as it is. Plain
     /// pages with one local name replace each other, as `/` and `/index.html`
@@ -203,11 +231,70 @@ impl Walk {
             .collect()
     }
 }
-fn identity(file: &File) -> Result<(u64, u64)> {
+pub fn identity(file: &File) -> Result<(u64, u64)> {
     let meta = file.metadata()?;
     Ok((meta.dev(), meta.ino()))
 }
-fn blocked(rules: &[u8], path: &[u8]) -> bool {
+/// Whether -I, -X, -D, and --exclude-domains let the walk go to a URL.
+fn follows(opt: &Options, url: &Url) -> bool {
+    let host = |domain: &Vec<u8>| {
+        let domain = domain
+            .strip_prefix(b".")
+            .unwrap_or(domain)
+            .to_ascii_lowercase();
+        let rest = url.host.strip_suffix(&domain[..]);
+        rest.is_some_and(|rest| rest.is_empty() || rest.ends_with(b"."))
+    };
+    let path = url::decode(url.dir());
+    let path = path.strip_suffix(b"/").unwrap_or(&path);
+    // A plain name covers what is below it. A pattern stands for whole
+    // directories, one part at a time.
+    let inside = |name: &Vec<u8>| {
+        let name = name.strip_prefix(b"/").unwrap_or(name);
+        let name = [b"/", name.strip_suffix(b"/").unwrap_or(name)].concat();
+        let name = name.strip_suffix(b"/").unwrap_or(&name);
+        if wild(name) {
+            let (names, parts) = (name.split(|b| *b == b'/'), path.split(|b| *b == b'/'));
+            names.clone().count() == parts.clone().count()
+                && names.zip(parts).all(|(n, p)| matches_bytes(n, p, false))
+        } else {
+            path.strip_prefix(name)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(b"/"))
+        }
+    };
+    (opt.domains.is_empty() || opt.domains.iter().any(host))
+        && !opt.other_domains.iter().any(host)
+        && (opt.include.is_empty() || opt.include.iter().any(inside))
+        && !opt.exclude.iter().any(inside)
+}
+fn wild(name: &[u8]) -> bool {
+    name.iter().any(|b| b"*?[".contains(b))
+}
+fn last(url: &Url) -> &[u8] {
+    &url.path()[url.dir().len()..]
+}
+/// Whether -A and -R keep a file. Each entry is a suffix, or a pattern for
+/// the whole name. The query is not a part of the name.
+pub(super) fn wants(opt: &Options, url: &Url) -> bool {
+    let name = match last(url) {
+        b"" => b"index.html".to_vec(),
+        name => url::decode(name),
+    };
+    let fits = |entry: &Vec<u8>| {
+        if wild(entry) {
+            matches_bytes(entry, &name, false)
+        } else {
+            name.ends_with(entry)
+        }
+    };
+    (opt.accept.is_empty() || opt.accept.iter().any(fits)) && !opt.reject.iter().any(fits)
+}
+/// Whether the name says that the URL has links.
+fn leads(url: &Url) -> bool {
+    let name = last(url).to_ascii_lowercase();
+    name.is_empty() || name.ends_with(b".html") || name.ends_with(b".htm")
+}
+pub(super) fn blocked(rules: &[u8], path: &[u8]) -> bool {
     let specific = rules.split(|b| *b == 10).any(|line| {
         let (key, value) = split(split(line, b'#').0, b':');
         key.trim_ascii().eq_ignore_ascii_case(b"user-agent")

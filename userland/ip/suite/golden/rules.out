@@ -1,0 +1,5 @@
+0:	from all lookup local proto kernel
+100:	from 127.5.0.0/16 to 127.6.0.0/16 tos 0x10 fwmark 0x3/0xff iif lo oif test0 lookup 100 proto static
+200:	from 127.5.0.0/16 ipproto tcp sport 10-20 dport 30 blackhole proto unspec
+32766:	from all lookup main proto kernel
+32767:	from all lookup default proto kernel

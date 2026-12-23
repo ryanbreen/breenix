@@ -1,0 +1,6 @@
+unicast default table main proto boot scope global 
+	nexthop via 127.5.0.2 dev test0 weight 1 
+	nexthop via 127.7.0.2 dev test1 weight 1 
+unicast 127.5.0.0/24 dev test0 table main proto kernel scope link src 127.5.0.1 
+unicast 127.7.0.0/24 dev test1 table main proto kernel scope link src 127.7.0.1 
+unicast 127.21.0.0/16 via 127.7.0.2 dev test1 table main proto boot scope global 

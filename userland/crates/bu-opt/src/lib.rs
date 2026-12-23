@@ -11,6 +11,7 @@ pub enum Arg {
     Optional,
 }
 
+#[derive(Clone, Copy)]
 pub struct Spec {
     long: bool,
     name: &'static str,
@@ -45,6 +46,38 @@ impl Spec {
             long: false,
         }
     }
+    /// A short option that takes an attached value, with no long spelling.
+    pub const fn short_optional(name: &'static str, short: char) -> Self {
+        Self {
+            name,
+            short: Some(short),
+            arg: Arg::Optional,
+            long: false,
+        }
+    }
+}
+
+impl Spec {
+    /// The key that a parsed option carries.
+    pub const fn name(&self) -> &'static str {
+        self.name
+    }
+}
+
+/// The options that a command's --help leaves out, for the command's own test.
+pub fn unlisted(table: &[Spec], help: &str) -> Vec<String> {
+    let listed = |option: &str| {
+        help.split(|c: char| c.is_whitespace() || ",[=".contains(c))
+            .any(|word| word == option)
+    };
+    table
+        .iter()
+        .flat_map(|s| {
+            let long = s.long.then(|| format!("--{}", s.name));
+            long.into_iter().chain(s.short.map(|c| format!("-{c}")))
+        })
+        .filter(|option| !listed(option))
+        .collect()
 }
 
 #[derive(Debug, PartialEq, Eq)]

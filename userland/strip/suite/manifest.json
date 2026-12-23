@@ -68,6 +68,304 @@
       "tree": [
         "out.a"
       ]
+    },
+    {
+      "id": "keep-symbol",
+      "source": "gnu",
+      "argv": [
+        "-K",
+        "helper",
+        "-K",
+        "table",
+        "-o",
+        "out",
+        "kinds.o"
+      ],
+      "fixture": "kinds",
+      "tree": [
+        "out"
+      ]
+    },
+    {
+      "id": "keep-files",
+      "source": "gnu",
+      "argv": [
+        "-g",
+        "--keep-file-symbols",
+        "-o",
+        "out",
+        "kinds.o"
+      ],
+      "fixture": "kinds",
+      "tree": [
+        "out"
+      ]
+    },
+    {
+      "id": "keep-sections",
+      "source": "gnu",
+      "argv": [
+        "--strip-unneeded",
+        "--keep-section-symbols",
+        "-o",
+        "out",
+        "kinds.o"
+      ],
+      "fixture": "kinds",
+      "tree": [
+        "out"
+      ]
+    },
+    {
+      "id": "one-symbol",
+      "source": "gnu",
+      "argv": [
+        "-N",
+        "limit",
+        "-o",
+        "out",
+        "kinds.o"
+      ],
+      "fixture": "kinds",
+      "tree": [
+        "out"
+      ]
+    },
+    {
+      "id": "wildcard",
+      "source": "gnu",
+      "argv": [
+        "-w",
+        "-N",
+        "*_word",
+        "-N",
+        "!weak*",
+        "-o",
+        "out",
+        "kinds.o"
+      ],
+      "fixture": "kinds",
+      "tree": [
+        "out"
+      ]
+    },
+    {
+      "id": "locals",
+      "source": "gnu",
+      "argv": [
+        "-x",
+        "-o",
+        "out",
+        "kinds.o"
+      ],
+      "fixture": "kinds",
+      "tree": [
+        "out"
+      ]
+    },
+    {
+      "id": "temporaries",
+      "source": "gnu",
+      "argv": [
+        "-X",
+        "-o",
+        "out",
+        "kinds.o"
+      ],
+      "fixture": "kinds",
+      "tree": [
+        "out"
+      ]
+    },
+    {
+      "id": "keep-section",
+      "source": "gnu",
+      "argv": [
+        "-R",
+        ".[cn]*",
+        "--keep-section=.comment",
+        "-o",
+        "out",
+        "kinds.o"
+      ],
+      "fixture": "kinds",
+      "tree": [
+        "out"
+      ]
+    },
+    {
+      "id": "relocations",
+      "source": "gnu",
+      "argv": [
+        "--remove-relocations=.data",
+        "-o",
+        "out",
+        "kinds.o"
+      ],
+      "fixture": "kinds",
+      "tree": [
+        "out"
+      ]
+    },
+    {
+      "id": "no-headers",
+      "source": "gnu",
+      "argv": [
+        "--strip-section-headers",
+        "-o",
+        "out",
+        "lines.so"
+      ],
+      "fixture": "lines",
+      "tree": [
+        "out"
+      ]
+    },
+    {
+      "id": "dates",
+      "source": "gnu",
+      "argv": [
+        "-U",
+        "-p",
+        "-o",
+        "out.a",
+        "dated.a"
+      ],
+      "fixture": "dated",
+      "tree": [
+        {
+          "path": "out.a",
+          "mtime": true
+        }
+      ]
+    },
+    {
+      "id": "no-dates",
+      "source": "gnu",
+      "argv": [
+        "-D",
+        "-o",
+        "out.a",
+        "dated.a"
+      ],
+      "fixture": "dated",
+      "tree": [
+        "out.a"
+      ]
+    },
+    {
+      "id": "only-debug",
+      "source": "gnu",
+      "argv": [
+        "--only-keep-debug",
+        "-o",
+        "out",
+        "lines.so"
+      ],
+      "fixture": "lines",
+      "tree": [
+        "out"
+      ]
+    },
+    {
+      "id": "dwo",
+      "source": "gnu",
+      "argv": [
+        "--strip-dwo",
+        "-o",
+        "out",
+        "split.o"
+      ],
+      "fixture": "dwo",
+      "tree": [
+        "out"
+      ]
+    },
+    {
+      "id": "target",
+      "source": "gnu",
+      "argv": [
+        "-v",
+        "-F",
+        "elf64-littleaarch64",
+        "-o",
+        "out",
+        "kinds.o"
+      ],
+      "fixture": "kinds",
+      "tree": [
+        "out"
+      ]
+    },
+    {
+      "id": "formats",
+      "source": "gnu",
+      "argv": [
+        "-I",
+        "elf64-littleaarch64",
+        "-O",
+        "elf64-littleaarch64",
+        "--no-merge-notes",
+        "-o",
+        "out",
+        "kinds.o"
+      ],
+      "fixture": "kinds",
+      "tree": [
+        "out"
+      ]
+    },
+    {
+      "id": "arguments",
+      "source": "gnu",
+      "argv": [
+        "@args"
+      ],
+      "fixture": "kinds",
+      "tree": [
+        "out"
+      ]
+    },
+    {
+      "id": "failure",
+      "source": "gnu",
+      "argv": [
+        "-N",
+        "outside",
+        "kinds.o"
+      ],
+      "fixture": "kinds",
+      "tree": [
+        "kinds.o"
+      ]
+    },
+    {
+      "id": "mixed",
+      "source": "gnu",
+      "argv": [
+        "-g",
+        "mixed.a"
+      ],
+      "fixture": "mixed",
+      "tree": [
+        "mixed.a"
+      ]
+    },
+    {
+      "id": "raw",
+      "source": "gnu",
+      "argv": [
+        "-v",
+        "-F",
+        "binary",
+        "-o",
+        "out",
+        "kinds.o"
+      ],
+      "fixture": "kinds",
+      "tree": [
+        "out"
+      ]
     }
   ]
 }

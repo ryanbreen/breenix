@@ -472,7 +472,7 @@ pub fn helper_set_id() -> CaseResult {
     if (meta.mode() & 0o7777, meta.uid(), meta.gid()) != (0o4755, 0, 0) {
         return Err(format!("{HELPER} is mode {:o} {}:{}", meta.mode() & 0o7777, meta.uid(), meta.gid()).into());
     }
-    libbreenix::layout::check_setid(Path::new("/"), true)?;
+    breenix_suite::layout::check_setid(Path::new("/"), true)?;
     // Usage and a malformed request are refused before anything is read.
     let (code, line) = helper(Some("ua"), "shell", &[])?;
     if code != 2 || !line.starts_with("bprefs-helper: usage:") {
@@ -920,18 +920,22 @@ fn ntp_service() -> Result<Option<(String, u64, u64)>, String> {
     Ok(Some((field("state="), field("pid=").parse().unwrap_or(0), field("starts=").parse().unwrap_or(0))))
 }
 
-/// The zone name /etc/localtime gives: UTC without the file.
+/// The zone name /etc/localtime gives: without the file, the desktop's zone.
 fn system_zone() -> Result<Option<String>, String> {
     match std::fs::read_link(LOCALTIME) {
         Ok(target) => Ok(target.to_string_lossy().strip_prefix(&format!("{ZONEINFO}/")).map(str::to_string)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Some("UTC".into())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(match breengel::local_time::session_zone().as_deref() {
+            None => Some("UTC".into()),
+            Some("EST5EDT,M3.2.0,M11.1.0") => Some("America/New_York".into()),
+            Some(_) => None,
+        }),
         Err(e) => Err(format!("{LOCALTIME}: {e}")),
     }
 }
 
-/// `date` with `args` as the system's zone reads it.
+/// `date` with `args` as the zone the desktop shows reads it.
 fn date(args: &[&str]) -> Result<String, String> {
-    let out = Command::new("/bin/date").args(args).env_remove("TZ").stdin(Stdio::null()).output().map_err(|e| format!("date: {e}"))?;
+    let out = Command::new("/bin/date").args(args).env_remove("TZ").envs(breengel::local_time::session_zone().map(|zone| ("TZ", zone))).stdin(Stdio::null()).output().map_err(|e| format!("date: {e}"))?;
     if !out.status.success() {
         return Err(format!("date {args:?}: {} {}", out.status, String::from_utf8_lossy(&out.stderr).trim()));
     }

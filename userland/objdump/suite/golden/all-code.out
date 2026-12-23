@@ -1,0 +1,30 @@
+
+kinds.o:     file format elf64-littleaarch64
+
+
+Disassembly of section .data:
+
+0000000000000000 <table>:
+   0:	00000000 	udf	#0
+   4:	00000000 	udf	#0
+   8:	00000000 	udf	#0
+   c:	00000000 	udf	#0
+  10:	00000000 	udf	#0
+  14:	00000000 	udf	#0
+
+0000000000000018 <private_word>:
+  18:	00000007 	udf	#7
+
+000000000000001c <weak_word>:
+  1c:	00000008 	udf	#8
+
+0000000000000020 <only_one>:
+  20:	00000009 	udf	#9
+
+0000000000000024 <café>:
+  24:	0000000a 	udf	#10
+
+Disassembly of section .bss:
+
+0000000000000000 <counter>:
+   0:	00000000 	udf	#0

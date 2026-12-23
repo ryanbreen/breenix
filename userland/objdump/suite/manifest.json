@@ -69,27 +69,30 @@
     },
     {
       "id": "disassemble-d",
-      "source": "manual",
+      "source": "gnu",
       "argv": [
         "-d",
         "demo"
-      ]
+      ],
+      "fixture": "versions"
     },
     {
       "id": "disassemble-all",
-      "source": "manual",
+      "source": "gnu",
       "argv": [
         "-D",
         "demo"
-      ]
+      ],
+      "fixture": "versions"
     },
     {
       "id": "disassemble-source",
-      "source": "manual",
+      "source": "gnu",
       "argv": [
         "-S",
         "demo"
-      ]
+      ],
+      "fixture": "versions"
     },
     {
       "id": "archive",
@@ -127,6 +130,343 @@
         "features.so"
       ],
       "fixture": "features"
+    },
+    {
+      "id": "instructions",
+      "source": "gnu",
+      "argv": [
+        "-d",
+        "isa.o"
+      ],
+      "fixture": "isa"
+    },
+    {
+      "id": "code",
+      "source": "gnu",
+      "argv": [
+        "-d",
+        "-r",
+        "-w",
+        "kinds.o"
+      ],
+      "fixture": "kinds"
+    },
+    {
+      "id": "all-code",
+      "source": "gnu",
+      "argv": [
+        "-D",
+        "-z",
+        "-j",
+        ".data",
+        "-j",
+        ".bss",
+        "kinds.o"
+      ],
+      "fixture": "kinds"
+    },
+    {
+      "id": "source",
+      "source": "gnu",
+      "argv": [
+        "-S",
+        "-l",
+        "lines.o"
+      ],
+      "fixture": "lines"
+    },
+    {
+      "id": "source-comment",
+      "source": "gnu",
+      "argv": [
+        "--source-comment=;; ",
+        "--file-start-context",
+        "lines.o"
+      ],
+      "fixture": "lines"
+    },
+    {
+      "id": "source-prefix",
+      "source": "gnu",
+      "argv": [
+        "-S",
+        "--prefix=.",
+        "--prefix-strip=0",
+        "lines.o"
+      ],
+      "fixture": "lines"
+    },
+    {
+      "id": "machine",
+      "source": "gnu",
+      "argv": [
+        "-d",
+        "-EL",
+        "-b",
+        "elf64-littleaarch64",
+        "-m",
+        "aarch64",
+        "-M",
+        "no-aliases",
+        "-F",
+        "-j",
+        ".text",
+        "kinds.o"
+      ],
+      "fixture": "kinds"
+    },
+    {
+      "id": "bare-code",
+      "source": "gnu",
+      "argv": [
+        "-d",
+        "--no-show-raw-insn",
+        "--no-addresses",
+        "lines.so"
+      ],
+      "fixture": "lines"
+    },
+    {
+      "id": "prefix-addresses",
+      "source": "gnu",
+      "argv": [
+        "-d",
+        "--prefix-addresses",
+        "--show-raw-insn",
+        "lines.o"
+      ],
+      "fixture": "lines"
+    },
+    {
+      "id": "range",
+      "source": "gnu",
+      "argv": [
+        "-d",
+        "--start-address=0x10394",
+        "--stop-address=0x103b0",
+        "--adjust-vma=0x10000",
+        "lines.so"
+      ],
+      "fixture": "lines"
+    },
+    {
+      "id": "jumps",
+      "source": "gnu",
+      "argv": [
+        "-d",
+        "--visualize-jumps",
+        "--insn-width=8",
+        "--disassembler-color=off",
+        "lines.so"
+      ],
+      "fixture": "lines"
+    },
+    {
+      "id": "colors",
+      "source": "gnu",
+      "argv": [
+        "-d",
+        "--disassembler-color=on",
+        "-j",
+        ".plt",
+        "lines.so"
+      ],
+      "fixture": "lines"
+    },
+    {
+      "id": "every-label",
+      "source": "gnu",
+      "argv": [
+        "-d",
+        "--show-all-symbols",
+        "-j",
+        ".text",
+        "lines.so"
+      ],
+      "fixture": "lines"
+    },
+    {
+      "id": "demangle",
+      "source": "gnu",
+      "argv": [
+        "-t",
+        "-C",
+        "--special-syms",
+        "--no-recurse-limit",
+        "--recurse-limit",
+        "kinds.o"
+      ],
+      "fixture": "kinds"
+    },
+    {
+      "id": "everything",
+      "source": "gnu",
+      "argv": [
+        "-x",
+        "-U",
+        "hex",
+        "kinds.o"
+      ],
+      "fixture": "kinds"
+    },
+    {
+      "id": "dynamic-relocations",
+      "source": "gnu",
+      "argv": [
+        "-R",
+        "lines.so"
+      ],
+      "fixture": "lines"
+    },
+    {
+      "id": "decompress",
+      "source": "gnu",
+      "argv": [
+        "-s",
+        "-Z",
+        "-j",
+        ".debug_str",
+        "packed.o"
+      ],
+      "fixture": "lines"
+    },
+    {
+      "id": "dwarf",
+      "source": "gnu",
+      "argv": [
+        "-W",
+        "lines.o"
+      ],
+      "fixture": "lines"
+    },
+    {
+      "id": "dwarf-depth",
+      "source": "gnu",
+      "argv": [
+        "--dwarf=info",
+        "--dwarf-depth=2",
+        "--dwarf-start=0x44",
+        "lines.o"
+      ],
+      "fixture": "lines"
+    },
+    {
+      "id": "links",
+      "source": "gnu",
+      "argv": [
+        "-Wa",
+        "-WK",
+        "part.o"
+      ],
+      "fixture": "split"
+    },
+    {
+      "id": "no-links",
+      "source": "gnu",
+      "argv": [
+        "-Wk",
+        "-WN",
+        "part.o"
+      ],
+      "fixture": "split"
+    },
+    {
+      "id": "linked-files",
+      "source": "gnu",
+      "argv": [
+        "-h",
+        "-L",
+        "part.o"
+      ],
+      "fixture": "split"
+    },
+    {
+      "id": "debugging",
+      "source": "gnu",
+      "argv": [
+        "-g",
+        "lines.o"
+      ],
+      "fixture": "lines"
+    },
+    {
+      "id": "tags",
+      "source": "gnu",
+      "argv": [
+        "-e",
+        "lines.o"
+      ],
+      "fixture": "lines"
+    },
+    {
+      "id": "stabs",
+      "source": "gnu",
+      "argv": [
+        "-G",
+        "stabs.o"
+      ],
+      "fixture": "formats"
+    },
+    {
+      "id": "ctf",
+      "source": "gnu",
+      "argv": [
+        "--ctf=.ctf",
+        "--ctf-parent=.ctf",
+        "types.o"
+      ],
+      "fixture": "formats"
+    },
+    {
+      "id": "sframe",
+      "source": "gnu",
+      "argv": [
+        "--sframe=.sframe",
+        "types.o"
+      ],
+      "fixture": "formats"
+    },
+    {
+      "id": "arguments",
+      "source": "gnu",
+      "argv": [
+        "@args"
+      ],
+      "fixture": "kinds"
+    },
+    {
+      "id": "gnu-compressed",
+      "source": "gnu",
+      "argv": [
+        "-s",
+        "-Z",
+        "-j",
+        ".zdebug_info",
+        "gnu.o"
+      ],
+      "fixture": "gnu"
+    },
+    {
+      "id": "gnu-dwarf",
+      "source": "gnu",
+      "argv": [
+        "-W",
+        "-d",
+        "-l",
+        "gnu.o"
+      ],
+      "fixture": "gnu"
+    },
+    {
+      "id": "no-links-lines",
+      "source": "gnu",
+      "argv": [
+        "-WN",
+        "-d",
+        "-l",
+        "bare.o"
+      ],
+      "fixture": "debuglink"
     }
   ]
 }

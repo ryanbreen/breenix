@@ -117,7 +117,7 @@ operations below call it or the parent policy built on it:
 | /proc | Pid directories stay listable. `exe`, `kernel_output` and any later `fd`, `environ` or `mem` use the ptrace-read rule (K9). `kmsg` and `trace/*` are root-only. Owners shown are the process's euid and egid. |
 | devfs | Real owners and modes, checked at open (K7). `null`, `zero`, `full` (device names in `kernel/src/fs/devfs/mod.rs`<!-- claim-lint:ok: kernel/src/fs/devfs/mod.rs -->), `tty` and `ptmx` 0666; `console` 0600 root; `tty1`–`tty6` 0620 root:tty, given to the user at login and returned at logout, when getty also revokes the terminal from the descriptors still open on it (vhangup); `vcs*` 0600 root; `rtc0` 0444; `seat0`, the console seat, 0600 root:root at boot, given to an account only by root (its `SEAT_ASSIGN` ioctl, or fchown and fchmod on an open descriptor). An ext2 device inode opens its device by its own owner and mode on a mount without `nodev`, and is refused (EACCES) on a `nodev` mount such as `/home`. Making one is device mknod, which only root may do, so an account cannot mint a device (ruling S13). |
 | fd passing | SCM_RIGHTS moves an open description with its access mode and no recheck, as POSIX intends. |
-| Privileged operations | One list in `kernel/src/process/privilege.rs`: clock_settime, sethostname, chroot, raising hard rlimits, TCP and UDP ports below 1024 (K8), device mknod, framebuffer, audio and GPU calls outside the session's devices (the display take-over, the first mode set, the compositor claim, the input event reader and sound admit root and the owner of `/dev/seat0`; when root assigns the seat again, the compositor claim and the display ownership of a process that is not root end in that step, each input reader opened before the assignment reads end of file, and the sound stream stops; ARM64 window authority follows `docs/gui/breengel.md` section 17.4: LIST is filtered by the owner's effective uid except for root and the compositor; event writing and geometry remain compositor-only, with owner-mediated resizing under B41/B46; x86-64 keeps the v1 framebuffer path under B42), revoking a terminal (vhangup), reboot, and the trace controls. Refusals are EPERM, or EACCES for ports. |
+| Privileged operations | One list in `kernel/src/process/privilege.rs`: clock_settime, sethostname, chroot, setns ([namespaces.md](namespaces.md)), raising hard rlimits, TCP and UDP ports below 1024 (K8), device mknod, framebuffer, audio and GPU calls outside the session's devices (the display take-over, the first mode set, the compositor claim, the input event reader and sound admit root and the owner of `/dev/seat0`; when root assigns the seat again, the compositor claim and the display ownership of a process that is not root end in that step, each input reader opened before the assignment reads end of file, and the sound stream stops; ARM64 window authority follows `docs/gui/breengel.md` section 17.4: LIST is filtered by the owner's effective uid except for root and the compositor; event writing and geometry remain compositor-only, with owner-mediated resizing under B41/B46; x86-64 keeps the v1 framebuffer path under B42), revoking a terminal (vhangup), reboot, and the trace controls. Refusals are EPERM, or EACCES for ports. |
 
 **Storage.** ext2 keeps its mode and split 32-bit owners, with no ACLs. The filesystem effort's `fs-interface` exposes
 `InodeAttrs { mode, uid, gid, nlink, times }` with the checks staying in the VFS; the CoW filesystem stores the same
@@ -230,23 +230,24 @@ exists and `ifup -a --no-loopback` when `/etc/network/interfaces` exists, and pr
 `init network-settings` runs the same step as a child. <!-- claim-lint:ok: userspace/programs/src/init_network.rs and the gui-apps preferences/network-settings case. -->
 
 **Date and time settings.** Preferences' Date & Time pane shows the date, the time, and the zone's short name as
-`date` prints them, the zone `/etc/localtime` links to (UTC without the file), whether network time is on, the
+`date` prints them in the zone the desktop shows, that zone (the one `/etc/localtime` links to, or without that
+file the one in `/etc/desktop-zone`: `docs/gui/breengel.md` section 9.4), whether network time is on, the
 servers `/etc/breenix/sntp-servers` lists, the `ntp` service's state from `/run/breenix/services`, and the time client's
 last synchronization from `/run/breenix/ntp-state`. It reads them again each second while it shows. An
 administrator's change goes through bprefs-helper:
 - `zone NAME` points `/etc/localtime` at `/usr/share/zoneinfo/NAME` with a link published by rename. The name is
   letters, digits, and `_-+./`, its parts neither empty nor starting with a dot, and the file it names must stay
-  inside the zone directory and begin with `TZif`. `UTC` writes `UTC` to `/etc/desktop-zone` and removes
-  `/etc/localtime`. The sheet lists `UTC` and the compiled zones in the zone directory, starting at the present one.
-  Images ship no compiled zones yet, so `UTC` is the zone a stock system offers. Until it is
-  chosen, the desktop shows the US Eastern time the image's `/etc/desktop-zone` holds (`docs/gui/breengel.md`
-  section 9.4).
+  inside the zone directory and begin with `TZif`. Two zones need no compiled file: `UTC`, and `America/New_York`,
+  the US Eastern time an image's `/etc/desktop-zone` holds. For `UTC`, and for `America/New_York` where the
+  directory lacks it, the helper writes the zone's `TZ` value to `/etc/desktop-zone` and removes `/etc/localtime`.
+  The sheet lists those two and the compiled zones, starting at the present one. Images ship no compiled zones
+  yet, so those two are what a stock system offers.
 - `network-time on SERVERS` replaces the server lines of `/etc/breenix/sntp-servers` with up to four host names or
   addresses (an empty list leaves the servers DHCP gives) and keeps the comments, writes `on` to `/etc/breenix/network-time`,
   and runs `svc restart ntp`. `network-time off` writes `off` and runs `svc stop ntp`. When svc fails, both files
   get back what they held. ntp_client reads the flag when it starts and, when it says `off`, exits 0 without
   synchronizing, so the service stays down across boots.
-- `time YYYY-MM-DD HH:MM:SS` runs `date -s` with the local time, between 2000 and 2099, and removes
+- `time YYYY-MM-DD HH:MM:SS` runs `date -s` with the local time in the zone shown, between 2000 and 2099, and removes
   `/run/breenix/ntp-stepped` so the next synchronization steps the clock back rather than slewing. The helper
   refuses it while network time is on. `date -s` sets the system clock only, so a manual time lasts until the next
   boot, and the pane and its sheet say so. <!-- claim-lint:ok: tests/bprefs_timeconf.rs, tests/bprefs_helper_request.rs, and the gui-apps preferences datetime cases. -->

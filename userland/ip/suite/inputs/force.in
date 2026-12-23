@@ -1,0 +1,4 @@
+link set dev test0 mtu 1300
+link set dev test9 mtu 1300
+link set dev test1 mtu 1200
+link show dev test1

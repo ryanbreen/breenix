@@ -913,7 +913,12 @@ dependencies = [
  "zstdcat",
  "zstdgrep",
  "zstdless",
+ "zstdmt",
 ]
+
+[[package]]
+name = "bu-a64"
+version = "0.1.0"
 
 [[package]]
 name = "bu-accounts"
@@ -1080,13 +1085,23 @@ name = "bu-dwarf"
 version = "0.1.0"
 
 [[package]]
+name = "bu-dwarfdump"
+version = "0.1.0"
+
+[[package]]
 name = "bu-elf"
 version = "0.1.0"
 dependencies = [
  "bu-ar",
  "bu-crc",
+ "bu-demangle",
  "bu-diag",
+ "bu-dwarfdump",
+ "bu-flate",
+ "bu-frames",
  "bu-opt",
+ "bu-walk",
+ "bu-zstd",
 ]
 
 [[package]]
@@ -1153,6 +1168,13 @@ name = "bu-fmt"
 version = "0.1.0"
 
 [[package]]
+name = "bu-frames"
+version = "0.1.0"
+dependencies = [
+ "bu-flate",
+]
+
+[[package]]
 name = "bu-ftp"
 version = "0.1.0"
 dependencies = [
@@ -1191,6 +1213,7 @@ dependencies = [
 name = "bu-http"
 version = "0.1.0"
 dependencies = [
+ "bu-flate",
  "bu-hash",
  "bu-sys",
 ]
@@ -2156,6 +2179,7 @@ dependencies = [
  "zstdcat",
  "zstdgrep",
  "zstdless",
+ "zstdmt",
 ]
 
 [[package]]
@@ -4954,7 +4978,7 @@ dependencies = [
 name = "nm"
 version = "0.1.1"
 dependencies = [
- "bu-demangle",
+ "bu-dwarf",
  "bu-elf",
 ]
 
@@ -5053,7 +5077,9 @@ dependencies = [
 name = "objdump"
 version = "0.1.1"
 dependencies = [
- "bu-demangle",
+ "bu-a64",
+ "bu-ar",
+ "bu-dwarf",
  "bu-elf",
 ]
 
@@ -5457,7 +5483,6 @@ dependencies = [
 name = "readelf"
 version = "0.1.1"
 dependencies = [
- "bu-demangle",
  "bu-elf",
 ]
 
@@ -6107,6 +6132,8 @@ version = "0.1.1"
 dependencies = [
  "bu-diag",
  "bu-inet",
+ "bu-netcfg",
+ "bu-opt",
  "bu-proc",
  "libbreenix",
 ]
@@ -7025,6 +7052,7 @@ dependencies = [
  "bu-sys",
  "bu-time",
  "bu-tls",
+ "bu-walk",
  "libbreenix",
 ]
 
@@ -7362,7 +7390,9 @@ name = "zstd"
 version = "0.1.5"
 dependencies = [
  "bu-diag",
+ "bu-flate",
  "bu-sys",
+ "bu-xz",
  "bu-zstd",
 ]
 
@@ -7385,4 +7415,11 @@ name = "zstdless"
 version = "0.1.5"
 dependencies = [
  "bu-diag",
+]
+
+[[package]]
+name = "zstdmt"
+version = "0.1.5"
+dependencies = [
+ "zstd",
 ]

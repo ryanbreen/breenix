@@ -56,8 +56,10 @@ pub(super) fn draw(b: &FileBrowser, fb: &mut FrameBuf, theme: &Theme) {
     if side.w > 0 {
         shapes::fill_rect(fb, side.x, side.y, side.w, side.h, theme.sidebar.back);
         shapes::fill_rect(fb, side.right() - 1, side.y, 1, side.h, theme.separator);
-        let heading = Rect::new(side.x + theme.space.l, side.y + theme.space.l, side.w, 16);
-        put(fb, b"Places", heading.x, &heading, theme.text.caption, theme.text_secondary, theme);
+        if l.place_names {
+            let heading = Rect::new(side.x + theme.space.l, side.y + theme.space.l, side.w, 16);
+            put(fb, b"Places", heading.x, &heading, theme.text.caption, theme.text_secondary, theme);
+        }
         let current = b
             .places
             .iter()
@@ -80,6 +82,9 @@ pub(super) fn draw(b: &FileBrowser, fb: &mut FrameBuf, theme: &Theme) {
             };
             let x = r.x + theme.space.m;
             icons::draw(fb, icon, x, r.y + (r.h - l.icon) / 2, l.icon, &palette);
+            if !l.place_names {
+                continue;
+            }
             let tx = x + l.icon + theme.space.m;
             let name = fit(&place.name, r.right() - tx - theme.space.s, body, theme);
             put(fb, &name, tx, &r, body, theme.text_primary, theme);

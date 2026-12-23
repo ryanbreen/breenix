@@ -18,9 +18,10 @@ static ARMS: AtomicUsize = AtomicUsize::new(0);
 static OUTPUT: std::sync::Mutex<Vec<u8>> = std::sync::Mutex::new(Vec::new());
 static SWEEPS: AtomicUsize = AtomicUsize::new(0);
 static BOOT_WORK: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
+mod layout { pub const TABLE: &str = ""; }
 mod etc_reconcile {
     // Init's boot work (`etc_reconcile::prepare`): record which root it was asked to prepare.
-    pub fn prepare(root: &std::path::Path) -> Result<Vec<String>, String> {
+    pub fn prepare(root: &std::path::Path, _: &str) -> Result<Vec<String>, String> {
         crate::BOOT_WORK.lock().unwrap().push(root.to_path_buf()); Ok(Vec::new())
     }
 }

@@ -9,5 +9,6 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+bu-flate = { path = "../bu-flate" }
 bu-hash = { path = "../bu-hash" }
 bu-sys = { path = "../bu-sys" }

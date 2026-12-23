@@ -133,6 +133,12 @@ pub fn sys_ioctl(fd: u64, request: u64, arg: u64) -> SyscallResult {
                 Err(e) => SyscallResult::Err(e),
             };
         }
+        if let Some(file) = object.as_any().downcast_ref::<super::namespace::NamespaceFile>() {
+            return match file.ioctl(request, arg) {
+                Ok(n) => SyscallResult::Ok(n),
+                Err(e) => SyscallResult::Err(e),
+            };
+        }
         if let Some(input) = object.as_any().downcast_ref::<crate::input::stream::InputFile>() {
             return match input.ioctl(request, arg) {
                 Ok(n) => SyscallResult::Ok(n), Err(e) => SyscallResult::Err(e),

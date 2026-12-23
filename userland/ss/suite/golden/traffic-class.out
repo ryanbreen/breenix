@@ -1,0 +1,2 @@
+Recv-Q Send-Q Local Address:Port  Peer Address:Port  
+0      0          {loopback}:40002    {loopback}:domain tos:0x10 class_id:0x6 cgroup:/

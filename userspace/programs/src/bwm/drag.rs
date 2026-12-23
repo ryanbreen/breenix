@@ -11,7 +11,9 @@ pub(super) const ANSWER_NS: u64 = 1_000_000_000;
 pub(super) enum Heard {
     /// The drag is over the window, or was dropped on it, at a point of its content.
     Over { x: i32, y: i32, modifiers: u32 },
-    Drop { x: i32, y: i32, modifiers: u32 },
+    /// `released` is when the button came up. The window may hear of it later, and drops into
+    /// what was at the point then.
+    Drop { x: i32, y: i32, modifiers: u32, released: u64 },
     Leave,
     Ended,
 }
@@ -26,7 +28,16 @@ struct Target {
     x: i32,
     y: i32,
     modifiers: u32,
-    answer: Option<Answer>,
+    /// What it said last, and the point it said it of.
+    answer: Option<(Answer, (i32, i32))>,
+}
+
+#[derive(Clone, Copy)]
+struct Released {
+    /// When the button came up.
+    at: u64,
+    /// When the wait for the answer ends.
+    until: u64,
 }
 
 struct Active {
@@ -34,8 +45,8 @@ struct Active {
     device: u32,
     offer: Offer,
     target: Option<Target>,
-    /// Released over a window that has not answered: when to give up on it.
-    released: Option<u64>,
+    /// Released over a window that has not answered.
+    released: Option<Released>,
 }
 
 /// A drop its window has not finished with.
@@ -65,11 +76,11 @@ impl Drags {
     /// What the label by the pointer shows, and whether a release would copy.
     pub(super) fn label(&self) -> Option<(&Offer, bool)> {
         let active = self.active.as_ref().filter(|a| a.released.is_none())?;
-        Some((&active.offer, active.target.is_some_and(|t| t.answer == Some(Answer::Copy))))
+        Some((&active.offer, active.target.is_some_and(|t| matches!(t.answer, Some((Answer::Copy, _))))))
     }
 
     pub(super) fn deadline(&self) -> Option<u64> {
-        self.active.as_ref().and_then(|a| a.released)
+        self.active.as_ref().and_then(|a| a.released).map(|r| r.until)
     }
 
     /// `source` drags `offer` with the button of `device`, which it held until now.
@@ -99,36 +110,39 @@ impl Drags {
         notices
     }
 
-    /// The button came up. A window that has not answered yet may still do so until
-    /// `ANSWER_NS` from `now`.
-    pub(super) fn release(&mut self, now: u64) -> Vec<Notice> {
+    /// The button came up at `at`, and the caller got to it `now`, which can be later: the drop
+    /// tells the first. A window that has not answered yet may still do so until `ANSWER_NS`
+    /// from `now`, and so may one whose `No` was for a point the pointer has left:
+    /// it may take the drag here. A yes stands, since the window looks for the target itself as it drops.
+    pub(super) fn release(&mut self, at: u64, now: u64) -> Vec<Notice> {
         let Some(active) = self.active.as_mut() else { return Vec::new() };
         match active.target {
-            Some(Target { answer: None, .. }) => {
-                active.released = Some(now.saturating_add(ANSWER_NS));
+            Some(Target { answer: Some((Answer::Move | Answer::Copy, _)), .. }) => self.land(at),
+            Some(t) if t.answer != Some((Answer::No, (t.x, t.y))) => {
+                active.released = Some(Released { at, until: now.saturating_add(ANSWER_NS) });
                 Vec::new()
             }
-            Some(Target { answer: Some(Answer::Move | Answer::Copy), .. }) => self.land(),
             _ => self.cancel(),
         }
     }
 
-    fn land(&mut self) -> Vec<Notice> {
+    fn land(&mut self, released: u64) -> Vec<Notice> {
         let Some(Active { source, offer, target: Some(target), .. }) = self.active.take() else { return Vec::new() };
         let Target { window, x, y, modifiers, .. } = target;
         self.dropped.push(Dropped { source, window, data: offer.data });
-        vec![(window, Heard::Drop { x, y, modifiers })]
+        vec![(window, Heard::Drop { x, y, modifiers, released })]
     }
 
-    /// `window` says what a release over it would do. Ignored from a window the drag is not over.
-    pub(super) fn answer(&mut self, window: u64, answer: Answer) -> Vec<Notice> {
+    /// `window` says what a release at `at` in it would do. Ignored from a window the drag is not over.
+    pub(super) fn answer(&mut self, window: u64, answer: Answer, at: (i32, i32)) -> Vec<Notice> {
         let Some(active) = self.active.as_mut() else { return Vec::new() };
         let Some(target) = active.target.as_mut().filter(|t| t.window == window) else { return Vec::new() };
-        target.answer = Some(answer);
+        target.answer = Some((answer, at));
         match (active.released, answer) {
             (None, _) => Vec::new(),
+            (Some(_), Answer::No) if at != (target.x, target.y) => Vec::new(),
             (Some(_), Answer::No) => self.cancel(),
-            (Some(_), _) => self.land(),
+            (Some(released), _) => self.land(released.at),
         }
     }
 
@@ -155,7 +169,8 @@ impl Drags {
     /// window behind.
     pub(super) fn settle(&mut self, open: impl Fn(u64) -> bool, shown: impl Fn(u64) -> bool, now: u64) -> Vec<Notice> {
         let mut notices = Vec::new();
-        if self.active.as_ref().is_some_and(|a| a.released.is_some_and(|end| now >= end)
+        let late = self.deadline().is_some_and(|end| now >= end);
+        if self.active.as_ref().is_some_and(|a| late
             || !open(a.source) || a.target.is_some_and(|t| !shown(t.window))) {
             notices = self.cancel();
         }

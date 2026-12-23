@@ -1,465 +1,499 @@
 #![forbid(unsafe_code)]
-use bu_elf::{cli::*, Elf};
-use std::{ffi::OsString, io::Write, process::ExitCode};
+use bu_elf::{
+    cli::*,
+    debug::{self, Request, Tool},
+    names::{self as spelling, Names},
+    Elf, Section,
+};
+use std::{
+    borrow::Cow, cell::RefCell, collections::HashSet, ffi::OsStr, ffi::OsString, fs, io::Write,
+    os::unix::ffi::OsStrExt, process::ExitCode,
+};
+mod code;
+mod headers;
+mod jumps;
+mod names;
+mod source;
+mod tables;
+
+const fn flag(name: &'static str, short: Option<char>) -> Spec {
+    Spec::new(name, short, Arg::Flag)
+}
+const fn value(name: &'static str, short: Option<char>) -> Spec {
+    Spec::new(name, short, Arg::Required)
+}
+const fn choice(name: &'static str) -> Spec {
+    Spec::new(name, None, Arg::Optional)
+}
+const TABLE: [Spec; 57] = [
+    flag("archive-headers", Some('a')),
+    flag("file-headers", Some('f')),
+    flag("section-headers", Some('h')),
+    flag("headers", None),
+    flag("private-headers", Some('p')),
+    value("private", Some('P')),
+    flag("all-headers", Some('x')),
+    flag("syms", Some('t')),
+    flag("dynamic-syms", Some('T')),
+    flag("reloc", Some('r')),
+    flag("dynamic-reloc", Some('R')),
+    flag("full-contents", Some('s')),
+    flag("disassemble-all", Some('D')),
+    flag("source", Some('S')),
+    choice("source-comment"),
+    flag("debugging", Some('g')),
+    flag("debugging-tags", Some('e')),
+    flag("stabs", Some('G')),
+    choice("dwarf"),
+    Spec::short_optional("W", 'W'),
+    Spec::short_only("process-links", 'L'),
+    choice("ctf"),
+    flag("decompress", Some('Z')),
+    value("section", Some('j')),
+    value("target", Some('b')),
+    value("architecture", Some('m')),
+    value("disassembler-options", Some('M')),
+    value("endian", None),
+    Spec::short_value("E", 'E'),
+    flag("file-start-context", None),
+    value("include", Some('I')),
+    flag("line-numbers", Some('l')),
+    flag("inlines", None),
+    flag("file-offsets", Some('F')),
+    flag("disassemble-zeroes", Some('z')),
+    value("start-address", None),
+    value("stop-address", None),
+    flag("no-addresses", None),
+    flag("prefix-addresses", None),
+    flag("show-raw-insn", None),
+    flag("no-show-raw-insn", None),
+    value("insn-width", None),
+    value("adjust-vma", None),
+    flag("show-all-symbols", None),
+    flag("special-syms", None),
+    value("prefix", None),
+    value("prefix-strip", None),
+    choice("visualize-jumps"),
+    value("disassembler-color", None),
+    value("unicode", Some('U')),
+    flag("wide", Some('w')),
+    flag("info", Some('i')),
+    flag("help", Some('H')),
+    flag("version", Some('V')),
+    Spec::short_only("version", 'v'),
+    Spec::short_only("disassemble", 'd'),
+    choice("disassemble"),
+];
+/// The options that select a report.
+const REPORTS: [&str; 23] = [
+    "archive-headers",
+    "file-headers",
+    "section-headers",
+    "headers",
+    "private-headers",
+    "private",
+    "all-headers",
+    "syms",
+    "dynamic-syms",
+    "reloc",
+    "dynamic-reloc",
+    "full-contents",
+    "disassemble",
+    "disassemble-all",
+    "source",
+    "source-comment",
+    "debugging",
+    "debugging-tags",
+    "stabs",
+    "dwarf",
+    "W",
+    "ctf",
+    "sframe",
+];
+const INFO: &str = "Formats: elf64-littleaarch64 and elf64-x86-64, in ELF files and in ar archives.
+Disassembly: aarch64 (the A64 instructions).";
+
+fn options() -> Vec<Spec> {
+    [&TABLE[..], &spelling::SPECS, &debug::SPECS].concat()
+}
+
+#[test]
+fn help_names_every_option() {
+    let help = include_str!("help.txt");
+    // The help writes -E with its two values, -EB and -EL.
+    assert_eq!(unlisted(&options(), help), ["-E"]);
+}
+
 pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
+    let table = options();
     run(
         "objdump",
         env!("CARGO_PKG_VERSION"),
         argv,
-        &[
-            Spec::new("archive-headers", Some('a'), Arg::Flag),
-            Spec::new("file-headers", Some('f'), Arg::Flag),
-            Spec::new("section-headers", Some('h'), Arg::Flag),
-            Spec::new("headers", None, Arg::Flag),
-            Spec::new("private-headers", Some('p'), Arg::Flag),
-            Spec::new("all-headers", Some('x'), Arg::Flag),
-            Spec::new("syms", Some('t'), Arg::Flag),
-            Spec::new("dynamic-syms", Some('T'), Arg::Flag),
-            Spec::new("reloc", Some('r'), Arg::Flag),
-            Spec::new("dynamic-reloc", Some('R'), Arg::Flag),
-            Spec::new("full-contents", Some('s'), Arg::Flag),
-            Spec::new("section", Some('j'), Arg::Required),
-            Spec::new("demangle", Some('C'), Arg::Optional),
-            Spec::new("disassemble", Some('d'), Arg::Optional),
-            Spec::new("disassemble-all", Some('D'), Arg::Flag),
-            Spec::new("source", Some('S'), Arg::Flag),
-            Spec::new("file-offsets", Some('F'), Arg::Flag),
-            Spec::new("start-address", None, Arg::Required),
-            Spec::new("stop-address", None, Arg::Required),
-            Spec::new("adjust-vma", None, Arg::Required),
-            Spec::new("special-syms", None, Arg::Flag),
-            Spec::new("wide", Some('w'), Arg::Flag),
-            Spec::new("help", Some('H'), Arg::Flag),
-            Spec::new("version", Some('V'), Arg::Flag),
-        ],
-        r#"Usage: objdump [OPTIONS] FILE ...
-  -a               show member attributes in archives
-  -f, -h, -p, -x   file, section, private, or all headers
-  -t, -T, -C       symbols, dynamic symbols, or decoded C++ names
-  -r, -R           relocations or dynamic relocations
-  -s, -j NAME      dump bytes or select a section
-  -d, -D, -S       disassembly is unavailable"#,
+        &table,
+        include_str!("help.txt").trim_end(),
         execute,
     )
 }
 
-fn execute(a: &Args, w: &mut dyn Write) -> Result {
-    if a.last(&["disassemble", "disassemble-all", "source"])
-        .is_some()
-    {
-        return Err(bad("disassembly is not available in this build"));
+/// One object, and how to report it.
+struct View<'a, 'e> {
+    a: &'e Args<'a>,
+    e: &'e Elf<'a>,
+    names: &'e Names,
+    adjust: u64,
+    lo: u64,
+    hi: u64,
+    /// The names given to -j that a section has had.
+    found: &'e RefCell<HashSet<Vec<u8>>>,
+}
+impl<'a> View<'a, '_> {
+    /// What --adjust-vma adds to the addresses in a section.
+    fn shift(&self, s: &Section) -> u64 {
+        if headers::debugging(s) {
+            0
+        } else {
+            self.adjust
+        }
     }
-    if a.0.options.is_empty() {
+    fn base(&self, s: &Section) -> u64 {
+        s.addr.wrapping_add(self.shift(s))
+    }
+    fn selected(&self, name: &[u8]) -> bool {
+        let mut wanted = self.a.0.options.iter().filter(|o| o.name == "section");
+        if !self.a.has("section") {
+            return true;
+        }
+        let chosen = wanted.any(|o| o.value.is_some_and(|v| v.as_bytes() == name));
+        if chosen {
+            self.found.borrow_mut().insert(name.to_vec());
+        }
+        chosen
+    }
+    /// A section's bytes, expanded if --decompress asks for that.
+    fn contents(&self, index: usize) -> Result<Cow<'a, [u8]>> {
+        if self.a.has("decompress") {
+            self.e.contents(index).map_err(bad)
+        } else {
+            Ok(Cow::Borrowed(self.e.sections[index].data))
+        }
+    }
+}
+
+/// The sections that the reports are about, which leave out the file's own tables.
+fn shown(s: &Section) -> bool {
+    s.visible() || s.kind == 17
+}
+
+fn refused(a: &Args, option: &str, message: &str) -> std::io::Error {
+    let value = String::from_utf8_lossy(a.get(option).unwrap_or_default()).into_owned();
+    std::io::Error::other(format!("--{option}: {message}: {value}"))
+}
+
+/// An address, which may be negative.
+fn address(a: &Args, option: &str, default: u64) -> Result<u64> {
+    let Some(text) = a.get(option) else {
+        return Ok(default);
+    };
+    let text = std::str::from_utf8(text).map_err(|_| refused(a, option, "bad number"))?;
+    let (sign, digits) = text.strip_prefix('-').map_or((false, text), |n| (true, n));
+    let n = match digits.strip_prefix("0x").or(digits.strip_prefix("0X")) {
+        Some(digits) => u64::from_str_radix(digits, 16),
+        None if digits.len() > 1 && digits.starts_with('0') => u64::from_str_radix(digits, 8),
+        None => digits.parse(),
+    }
+    .map_err(|_| refused(a, option, "bad number"))?;
+    Ok(if sign { n.wrapping_neg() } else { n })
+}
+
+/// The bounds, the shift, and the checks that need no file.
+struct Setup {
+    names: Names,
+    request: Request,
+    lo: u64,
+    hi: u64,
+    adjust: u64,
+    found: RefCell<HashSet<Vec<u8>>>,
+}
+impl Setup {
+    fn view<'a, 'e>(&'e self, a: &'e Args<'a>, e: &'e Elf<'a>) -> View<'a, 'e> {
+        View {
+            a,
+            e,
+            names: &self.names,
+            adjust: self.adjust,
+            lo: self.lo,
+            hi: self.hi,
+            found: &self.found,
+        }
+    }
+}
+
+fn execute(a: &Args, w: &mut dyn Write) -> Result {
+    if a.has("info") {
+        return writeln!(w, "{INFO}");
+    }
+    let links = a.has("process-links");
+    if a.last(&REPORTS).is_none() && !links {
         return Err(bad("select at least one operation"));
     }
-    let number = |k, default| -> Result<u64> {
-        let Some(v) = a.get(k) else {
-            return Ok(default);
-        };
-        let v = std::str::from_utf8(v).map_err(|_| bad("invalid address"))?;
-        let (sign, v) = v.strip_prefix('-').map_or((false, v), |n| (true, n));
-        let n = if let Some(n) = v.strip_prefix("0x") {
-            u64::from_str_radix(n, 16)
-        } else {
-            v.parse()
-        }
-        .map_err(|_| bad("invalid address"))?;
-        Ok(if sign { n.wrapping_neg() } else { n })
+    target(a)?;
+    if a.has("endian") && !matches!(a.get("endian"), Some(b"big" | b"little")) {
+        return Err(refused(a, "endian", "unrecognized type"));
+    }
+    if a.has("E") && !matches!(a.get("E"), Some(b"B" | b"L")) {
+        return Err(refused(a, "E", "unrecognized type"));
+    }
+    // ELF names its own machine, so another one changes nothing.
+    let foreign = a.get("architecture").filter(|m| !m.starts_with(b"aarch64"));
+    if let Some(name) = foreign {
+        let name = String::from_utf8_lossy(name);
+        eprintln!("objdump: can't use supplied machine {name}")
+    }
+    if let Some(color) = a.get("disassembler-color") {
+        code::colors(a, "disassembler-color", Some(color))?;
+    }
+    code::width(a)?;
+    let mut request = Request::new(a, "dwarf", "W", w)?;
+    if a.last(&["debugging", "debugging-tags"]).is_some() {
+        request.options.all()
+    }
+    let setup = Setup {
+        names: Names::new(a)?,
+        request,
+        lo: address(a, "start-address", 0)?,
+        hi: address(a, "stop-address", u64::MAX)?,
+        adjust: address(a, "adjust-vma", 0)?,
+        found: RefCell::default(),
     };
-    let lo = number("start-address", 0)?;
-    let hi = number("stop-address", u64::MAX)?;
-    let adj = number("adjust-vma", 0)?;
-    let selected = |name: &[u8]| {
-        !a.has("section")
-            || a.0
-                .options
-                .iter()
-                .any(|o| o.name == "section" && o.value.unwrap().as_encoded_bytes() == name)
-    };
-    let all = a.has("all-headers");
-    let report = ArchiveReport::Members;
-    objects(a, w, report, |e: &Elf, file, archive, w| {
-        let versions = if all || a.has("private-headers") || a.has("dynamic-syms") {
-            e.versions().map_err(bad)?
+    if a.has("stop-address") && setup.lo >= setup.hi {
+        return Err(bad(
+            "error: the stop address should be after the start address",
+        ));
+    }
+    let result = objects(a, w, ArchiveReport::Members, |e, file, archive, w| {
+        let followed = if setup.request.any || links {
+            debug::follow(&setup.request, e, file, "objdump", w)?
         } else {
-            Default::default()
+            Vec::new()
         };
-        let (format, arch) = match e.machine {
-            183 => ("elf64-littleaarch64", "aarch64"),
-            62 => ("elf64-x86-64", "i386:x86-64"),
-            _ => ("elf64-little", "UNKNOWN!"),
-        };
-        writeln!(w)?;
-        w.write_all(file)?;
-        writeln!(w, ":     file format {format}")?;
-        if let Some((_, header)) = archive.filter(|_| a.has("archive-headers") || all) {
-            header.write(w)?;
-        }
         let mut failed = false;
-        if all || a.has("file-headers") {
-            let mut flags = 0;
-            let mut names = vec![];
-            for (mask, label, on) in [
-                (
-                    1,
-                    "HAS_RELOC",
-                    e.kind == 1 && e.sections.iter().any(|s| matches!(s.kind, 4 | 9)),
-                ),
-                (2, "EXEC_P", e.kind == 2),
-                (
-                    16,
-                    "HAS_SYMS",
-                    e.sections.iter().any(|s| matches!(s.kind, 2 | 11)),
-                ),
-                (64, "DYNAMIC", e.kind == 3),
-                (256, "D_PAGED", matches!(e.kind, 2 | 3)),
-            ] {
-                if on {
-                    flags |= mask;
-                    names.push(label)
-                }
-            }
-            writeln!(
-                w,
-                "architecture: {arch}, flags 0x{flags:08x}:\n{}\nstart address {:#018x}",
-                names.join(", "),
-                e.entry.wrapping_add(adj)
-            )?;
-        }
-        if all || a.has("private-headers") {
-            if !e.programs.is_empty() {
-                writeln!(w, "\nProgram Header:")?
-            }
-            for p in &e.programs {
-                let t = match p.kind {
-                    1 => "LOAD",
-                    2 => "DYNAMIC",
-                    3 => "INTERP",
-                    4 => "NOTE",
-                    6 => "PHDR",
-                    7 => "TLS",
-                    0x6474e550 => "EH_FRAME",
-                    0x6474e551 => "STACK",
-                    0x6474e552 => "RELRO",
-                    // The pinned objdump prints PT_GNU_PROPERTY numerically.
-                    0x6474e553 => "0x6474e553",
-                    _ => "UNKNOWN",
-                };
-                let flags: String = "rwx"
-                    .chars()
-                    .enumerate()
-                    .map(|(i, c)| if p.flags & (4 >> i) != 0 { c } else { '-' })
-                    .collect();
-                writeln!(w,"{t:>8} off    {:#018x} vaddr {:#018x} paddr {:#018x} align 2**{}\n         filesz {:#018x} memsz {:#018x} flags {flags}",p.offset,p.addr,p.paddr,p.align.max(1).ilog2(),p.filesz,p.memsz)?
-            }
-            let entries = e.dynamic().map_err(bad)?;
-            if !entries.is_empty() {
-                writeln!(w, "\nDynamic Section:")?
-            }
-            for &(tag, val) in &entries {
-                if tag == 0 {
-                    break;
-                }
-                match bu_elf::dynamic_tag(tag) {
-                    "UNKNOWN" => write!(w, "  {tag:<#20x} ")?,
-                    name => write!(w, "  {name:20} ")?,
-                }
-                if matches!(tag, 1 | 14 | 15 | 29) {
-                    w.write_all(
-                        bu_elf::string(e.dynstr(&entries).map_err(bad)?, val).map_err(bad)?,
-                    )?;
-                    writeln!(w)?
-                } else {
-                    writeln!(w, "{val:#018x}")?
-                }
-            }
-            if !versions.definitions.is_empty() {
-                writeln!(w, "\nVersion definitions:")?;
-                for d in &versions.definitions {
-                    write!(w, "{} {:#04x} {:#010x} ", d.index, d.flags, d.hash)?;
-                    w.write_all(d.name)?;
-                    if !d.parents.is_empty() {
-                        write!(w, "\n\t")?;
-                        for (_, parent) in &d.parents {
-                            w.write_all(parent)?;
-                            write!(w, " ")?;
-                        }
-                    }
-                    writeln!(w)?;
-                }
-            }
-            if !versions.needs.is_empty() {
-                writeln!(w, "\nVersion References:")?;
-                for need in &versions.needs {
-                    write!(w, "  required from ")?;
-                    w.write_all(need.file)?;
-                    writeln!(w, ":")?;
-                    for v in &need.requirements {
-                        write!(w, "    {:#010x} {:#04x} {:02} ", v.hash, v.flags, v.index)?;
-                        w.write_all(v.name)?;
-                        writeln!(w)?;
-                    }
-                }
-            }
-            if e.machine == 183 {
-                writeln!(
-                    w,
-                    "private flags = {:#x}:",
-                    u32::from_le_bytes(e.bytes[48..52].try_into().unwrap())
-                )?
-            }
-        }
-        writeln!(w)?;
-        if all || a.has("section-headers") || a.has("headers") {
-            writeln!(w,"Sections:\nIdx Name          Size      VMA               LMA               File off  Algn")?;
-            for (idx, (i, s)) in e
-                .sections
-                .iter()
-                .enumerate()
-                .filter(|(_, s)| s.visible())
-                .enumerate()
-            {
-                if !selected(s.name) {
-                    continue;
-                }
-                let addr = s.addr.wrapping_add(adj);
-                let lma = e
-                    .programs
-                    .iter()
-                    .find(|p| p.kind == 1 && s.addr >= p.addr && s.addr - p.addr < p.memsz)
-                    .map_or(addr, |p| addr.wrapping_sub(p.addr).wrapping_add(p.paddr));
-                write!(w, "{idx:3} ")?;
-                field(w, s.name, 13)?;
-                write!(
-                    w,
-                    " {:08x}  {addr:016x}  {lma:016x}  {:08x}  2**{}",
-                    s.size,
-                    s.offset,
-                    s.align.max(1).ilog2()
-                )?;
-                let mut properties = vec![];
-                for (on, label) in [
-                    (s.kind != 8, "CONTENTS"),
-                    (s.flags & 2 != 0, "ALLOC"),
-                    (s.flags & 2 != 0 && s.kind != 8, "LOAD"),
-                    (
-                        e.sections
-                            .iter()
-                            .any(|r| matches!(r.kind, 4 | 9) && r.info as usize == i),
-                        "RELOC",
-                    ),
-                    (s.flags & 1 == 0, "READONLY"),
-                    (s.flags & 4 != 0, "CODE"),
-                    (s.flags & 6 == 2 && s.kind != 8, "DATA"),
-                    (s.name.starts_with(b".debug"), "DEBUGGING"),
-                ] {
-                    if on {
-                        properties.push(label)
-                    }
-                }
-                writeln!(
-                    w,
-                    "{}{}",
-                    if a.has("wide") {
-                        "  "
-                    } else {
-                        "\n                  "
-                    },
-                    properties.join(", ")
-                )?;
-            }
-        }
-        for (kind, enabled) in [(2, all || a.has("syms")), (11, a.has("dynamic-syms"))] {
-            if !enabled {
-                continue;
-            }
-            writeln!(
-                w,
-                "{}SYMBOL TABLE:",
-                if kind == 11 { "DYNAMIC " } else { "" }
-            )?;
-            if let Some(t) = e.sections.iter().find(|s| s.kind == kind) {
-                for (i, s) in e.symbols(t).map_err(bad)?.iter().enumerate().skip(1) {
-                    if e.machine == 183 && s.mapping() && !a.has("special-syms") {
-                        continue;
-                    }
-                    let section = e.section_name(s.shndx);
-                    let bind = match (s.bind(), s.shndx) {
-                        (2, _) => " w",
-                        (_, 0) => "  ",
-                        (0, _) => "l ",
-                        _ => "g ",
-                    };
-                    let flags = match s.kind() {
-                        3 => "d ",
-                        4 => "df",
-                        _ => match (kind == 11, s.kind()) {
-                            (true, 1) => "DO",
-                            (true, 2) => "DF",
-                            (true, _) => "D ",
-                            (false, 1) => " O",
-                            (false, 2) => " F",
-                            _ => "  ",
-                        },
-                    };
-                    write!(w, "{:016x} {bind}   {flags} ", s.value)?;
-                    w.write_all(section)?;
-                    write!(w, "\t{:016x} ", s.size)?;
-                    if kind == 11 {
-                        version_column(w, &versions, t, i)?;
-                    }
-                    let name = if s.kind() == 3 { section } else { s.name };
-                    if a.has("demangle") {
-                        w.write_all(&bu_demangle::demangle(name, true))?
-                    } else {
-                        w.write_all(name)?
-                    }
-                    writeln!(w)?
-                }
+        for link in &followed {
+            let linked = Elf::parse(&link.bytes).map_err(bad)?;
+            if links {
+                let v = setup.view(a, &linked);
+                failed |= !object(&v, &setup.request, link.name(), None, true, w)?
             } else {
-                if kind == 11 {
-                    let mut err = std::io::stderr().lock();
-                    err.write_all(b"objdump: ")?;
-                    err.write_all(file)?;
-                    writeln!(err, ": not a dynamic object")?;
-                    failed = true
-                }
-                writeln!(w, "no symbols")?;
-            }
-            writeln!(w, "\n")?
-        }
-        for s in e.sections.iter().filter(|s| matches!(s.kind, 4 | 9)) {
-            let dynamic = s.flags & 2 != 0;
-            if dynamic && !a.has("dynamic-reloc") || !dynamic && !all && !a.has("reloc") {
-                continue;
-            }
-            let name = e
-                .sections
-                .get(s.info as usize)
-                .ok_or_else(|| bad("bad relocation target"))?
-                .name;
-            if !selected(name) {
-                continue;
-            }
-            if dynamic {
-                writeln!(w, "DYNAMIC RELOCATION RECORDS")?
-            } else {
-                write!(w, "RELOCATION RECORDS FOR [")?;
-                w.write_all(name)?;
-                writeln!(w, "]:")?
-            }
-            writeln!(w, "OFFSET           TYPE              VALUE")?;
-            for r in e.relocations(s).map_err(bad)? {
-                if !(lo..hi).contains(&r.offset) {
-                    continue;
-                }
-                write!(w, "{:016x} {:17} ", r.offset, r.kind)?;
-                if let Some(sym) = r.symbol {
-                    w.write_all(if sym.kind() == 3 {
-                        e.section_name(sym.shndx)
-                    } else {
-                        sym.name
-                    })?
-                } else {
-                    write!(w, "*ABS*")?
-                }
-                if let Some(v) = r.addend.filter(|x| *x != 0) {
-                    write!(
-                        w,
-                        "{}{:#018x}",
-                        if v < 0 { '-' } else { '+' },
-                        v.unsigned_abs()
-                    )?
-                }
-                writeln!(w)?
-            }
-            writeln!(w, "\n")?;
-        }
-        if a.has("full-contents") {
-            for s in e
-                .sections
-                .iter()
-                .filter(|s| s.visible() && selected(s.name))
-            {
-                let base = s.addr.wrapping_add(adj);
-                let start = lo.saturating_sub(base) as usize;
-                let end = (hi.saturating_sub(base) as usize).min(s.data.len());
-                if start >= end {
-                    continue;
-                }
-                write!(w, "Contents of section ")?;
-                w.write_all(s.name)?;
-                if a.has("file-offsets") {
-                    write!(w, " (starting at offset: {:#x})", s.offset + start as u64)?
-                }
-                writeln!(w, ":")?;
-                dump(
-                    w,
-                    &s.data[start..end],
-                    base.wrapping_add(start as u64),
-                    false,
-                )?
+                debug::report(&setup.request, &linked, Some(link.name()), Tool::Objdump, w)?
             }
         }
+        let v = setup.view(a, e);
+        let archive = archive.map(|(_, header)| header);
+        let alone = followed.is_empty() && a.last(&["debugging", "debugging-tags"]).is_none();
+        failed |= !object(&v, &setup.request, file, archive, !alone, w)?;
         if failed {
             Err(bad(""))
         } else {
             Ok(())
         }
-    })
+    });
+    let mut missing = false;
+    let found = setup.found.into_inner();
+    // The reference looks at the names only until one of them is found.
+    let given = a.0.options.iter().filter(|o| o.name == "section");
+    for name in given.filter_map(|o| o.value).filter(|_| found.is_empty()) {
+        w.flush()?;
+        eprintln!(
+            "objdump: section '{}' mentioned in a -j option, but not found in any input file",
+            name.display()
+        );
+        missing = true;
+    }
+    match result {
+        Ok(()) if missing || foreign.is_some() => Err(bad("")),
+        other => other,
+    }
 }
 
-fn version_column(
+/// Write each report that was asked for, in the reference's order. False if one failed.
+fn object(
+    v: &View,
+    request: &Request,
+    file: &[u8],
+    archive: Option<bu_ar::Header>,
+    titled: bool,
     w: &mut dyn Write,
-    versions: &bu_elf::versions::Versions,
-    t: &bu_elf::Section,
-    i: usize,
-) -> Result {
-    let mut label = Vec::new();
-    let Some(raw) = versions.symbol_index(t, i) else {
-        return Ok(());
+) -> Result<bool> {
+    let (a, e) = (v.a, v.e);
+    let all = a.has("all-headers");
+    let mut done = true;
+    let versioned = ["private-headers", "syms", "dynamic-syms", "dynamic-reloc"];
+    let versions = if all || a.last(&versioned).is_some() {
+        e.versions().map_err(bad)?
+    } else {
+        Default::default()
     };
-    match versions.lookup(raw) {
-        None if raw & 0x7fff == 0 => (),
-        Some(v) if v.hidden || v.imported => {
-            label.push(b'(');
-            label.extend(v.name);
-            label.push(b')');
-        }
-        version => {
-            label.push(b' ');
-            label.extend(version.map_or(b"Base".as_slice(), |v| v.name));
+    // Tags stand alone, so that a program can read them, and so does a part of the
+    // DWARF tree.
+    let part = request.options.start.is_some_and(|n| n > 0);
+    let banner = !a.has("debugging-tags") && !part;
+    if banner {
+        writeln!(w)?;
+        w.write_all(file)?;
+        writeln!(w, ":     file format {}", headers::format(e).0)?;
+    }
+    if all || a.has("archive-headers") {
+        match &archive {
+            Some(header) => header.write(w)?,
+            None => {
+                w.write_all(file)?;
+                writeln!(w)?
+            }
         }
     }
-    field(w, &label, 12)?;
-    write!(w, " ")
+    if all || a.has("file-headers") {
+        headers::file(v, w)?
+    }
+    if all || a.has("private-headers") {
+        headers::private(v, &versions, w)?
+    }
+    if a.has("private") {
+        w.flush()?;
+        eprintln!("objdump: option -P/--private not supported by this file")
+    }
+    if banner {
+        writeln!(w)?
+    }
+    if all || a.last(&["section-headers", "headers"]).is_some() {
+        headers::sections(v, w)?
+    }
+    if all || a.has("syms") {
+        tables::symbols(v, false, &versions, w)?;
+        writeln!(w, "\n")?
+    }
+    if a.has("dynamic-syms") {
+        if !e.sections.iter().any(|s| s.kind == 11) {
+            complain_about(file, "not a dynamic object", w)?;
+            done = false
+        }
+        tables::symbols(v, true, &versions, w)?;
+        writeln!(w, "\n")?
+    }
+    let origin = titled.then_some(file);
+    debug::report(request, e, origin, Tool::Objdump, w)?;
+    if a.has("ctf") {
+        done &= section(v, file, a.get("ctf").unwrap_or(b".ctf"), Kind::Ctf, w)?
+    }
+    if a.has("sframe") {
+        done &= section(
+            v,
+            file,
+            a.get("sframe").unwrap_or(b".sframe"),
+            Kind::Frames,
+            w,
+        )?
+    }
+    if a.has("stabs") {
+        tables::stabs(e, w)?
+    }
+    // The debugging data that tells source lines comes from the object or the file it names.
+    let path = std::path::Path::new(OsStr::from_bytes(file));
+    let positions = ["line-numbers", "source", "source-comment"];
+    let positions = a.last(&positions).is_some();
+    let lines = [&b".debug_line"[..], b".zdebug_line"];
+    let bare = positions && lines.iter().all(|name| e.section(name).is_none());
+    let linked = if bare {
+        debug::debuglink(e, path).0
+    } else {
+        None
+    };
+    let linked = linked
+        .as_ref()
+        .map(|l| Elf::parse(&l.bytes).map_err(bad))
+        .transpose()?;
+    let data = positions.then(|| linked.as_ref().unwrap_or(e).debugging());
+    let age = if archive.is_some() {
+        None
+    } else {
+        fs::metadata(path).and_then(|m| m.modified()).ok()
+    };
+    let source = || {
+        let Some(data) = &data else {
+            return Ok(None);
+        };
+        let debug = bu_dwarf::Debug::parse(|name| data.get(name));
+        source::Source::new(a, debug, age).map(Some)
+    };
+    let disassembly = ["disassemble", "disassemble-all", "source", "source-comment"];
+    let disassembly = a.last(&disassembly).is_some();
+    if (all || a.has("reloc")) && !disassembly {
+        tables::relocations(v, false, &versions, source()?, w)?
+    }
+    if a.has("dynamic-reloc") && !disassembly {
+        if e.kind == 1 || !e.sections.iter().any(|s| s.kind == 6) {
+            writeln!(w, "DYNAMIC RELOCATION RECORDS")?;
+            complain_about(file, "not a dynamic object", w)?;
+            eprintln!(
+                "objdump: failed to read relocs in: {}\nobjdump: error message was: invalid operation",
+                String::from_utf8_lossy(file)
+            );
+            done = false
+        } else {
+            tables::relocations(v, true, &versions, None, w)?
+        }
+    }
+    if a.has("full-contents") {
+        tables::contents(v, w)?
+    }
+    if disassembly {
+        code::Code::new(v, source()?)?.run(w)?
+    }
+    Ok(done)
 }
 
-#[test]
-fn absent_and_local_version_columns() {
-    use bu_elf::{versions::VERSYM, Section};
-    let mut header = [0u8; 64];
-    header[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
-    header[20] = 1;
-    header[52] = 64;
-    let mut e = Elf::parse(&header).unwrap();
-    e.sections.push(Section {
-        kind: 11,
-        size: 48,
-        entsize: 24,
-        ..Section::default()
-    });
-    let mut out = Vec::new();
-    version_column(&mut out, &e.versions().unwrap(), &e.sections[0], 0).unwrap();
-    e.sections.push(Section {
-        kind: VERSYM,
-        size: 4,
-        data: &[0, 0, 1, 0],
-        ..Section::default()
-    });
-    let versions = e.versions().unwrap();
-    for i in 0..2 {
-        version_column(&mut out, &versions, &e.sections[0], i).unwrap();
+fn complain_about(file: &[u8], message: &str, w: &mut dyn Write) -> Result {
+    w.flush()?;
+    let mut err = std::io::stderr().lock();
+    err.write_all(&[b"objdump: ", file, b": "].concat())?;
+    writeln!(err, "{message}")
+}
+
+#[derive(PartialEq)]
+enum Kind {
+    Ctf,
+    Frames,
+}
+/// The report of a section of type data or of unwind data.
+fn section(v: &View, file: &[u8], name: &[u8], kind: Kind, w: &mut dyn Write) -> Result<bool> {
+    let e = v.e;
+    let find = |name: &[u8]| e.sections.iter().position(|s| s.name == name);
+    let problem = match find(name) {
+        None => {
+            write!(w, "No ")?;
+            w.write_all(name)?;
+            writeln!(w, " section present\n")?;
+            None
+        }
+        Some(index) => {
+            let result = if kind == Kind::Ctf {
+                let (symbols, strings) = match (find(b".dynsym"), find(b".dynstr")) {
+                    (Some(symbols), Some(strings)) => (Some(symbols), Some(strings)),
+                    _ => (find(b".symtab"), find(b".strtab")),
+                };
+                debug::ctf(v.a, e, index, symbols, strings, Tool::Objdump, w)?
+            } else {
+                debug::sframe(e, index, Tool::Objdump, w)?
+            };
+            match result {
+                Ok(()) => return Ok(true),
+                Err(text) => Some(text),
+            }
+        }
+    };
+    w.flush()?;
+    if let Some(text) = problem.filter(|t| !t.is_empty()) {
+        eprintln!("objdump: {text}")
     }
-    assert_eq!(out, b"              Base        ");
+    complain_about(file, "file format not recognized", w)?;
+    Ok(false)
 }

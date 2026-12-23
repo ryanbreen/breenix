@@ -1,0 +1,8 @@
+{
+  "entries": [
+    {"kind": "file", "path": "text.gz", "hex": "1f8b08000000000000ff0bc9284a4de54acb2f2de20af1087275e50200ecfc430811000000"},
+    {"kind": "file", "path": "text.xz", "hex": "fd377a585a000004e6d6b4460200210116000000742fe5a301001054687265650a666f75720a54485245450a000000003ab93db460f97b7a00012911320a700e1fb6f37d010000000004595a"},
+    {"kind": "file", "path": "text.lzma", "hex": "5d00008000ffffffffffffffff002a1a0a4670605e797a2d8ab9e75b78af7e579404fffffccbb000"},
+    {"kind": "file", "path": "text", "text": "Three\nfour\nTHREE\n"}
+  ]
+}

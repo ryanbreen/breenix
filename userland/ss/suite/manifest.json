@@ -64,6 +64,422 @@
       "env": {
         "LOOPBACK_PEER": "1"
       }
+    },
+    {
+      "id": "bound-sockets",
+      "argv": [
+        "-tulpn"
+      ],
+      "source": "gnu",
+      "fixture": "sockets",
+      "env": {
+        "BU_NETCFG_ROOT": ".",
+        "LOOPBACK_PEER": "1"
+      }
+    },
+    {
+      "id": "summary",
+      "argv": [
+        "-s"
+      ],
+      "source": "gnu",
+      "fixture": "sockets",
+      "env": {
+        "BU_NETCFG_ROOT": ".",
+        "LOOPBACK_PEER": "1",
+        "BTEST_TIME": "1"
+      }
+    },
+    {
+      "id": "connected",
+      "argv": [
+        "-t",
+        "-r"
+      ],
+      "source": "gnu",
+      "fixture": "sockets",
+      "env": {
+        "BU_NETCFG_ROOT": ".",
+        "LOOPBACK_PEER": "1"
+      }
+    },
+    {
+      "id": "versions",
+      "argv": [
+        "-4",
+        "-t",
+        "-a"
+      ],
+      "source": "gnu",
+      "fixture": "sockets",
+      "env": {
+        "BU_NETCFG_ROOT": ".",
+        "LOOPBACK_PEER": "1"
+      }
+    },
+    {
+      "id": "version-six",
+      "argv": [
+        "-6",
+        "-H",
+        "-n",
+        "-a",
+        "-A",
+        "tcp,udp"
+      ],
+      "source": "gnu",
+      "fixture": "sockets",
+      "env": {
+        "BU_NETCFG_ROOT": ".",
+        "LOOPBACK_PEER": "1"
+      }
+    },
+    {
+      "id": "states",
+      "argv": [
+        "-t",
+        "-n",
+        "state",
+        "fin-wait-2",
+        "state",
+        "close-wait"
+      ],
+      "source": "gnu",
+      "fixture": "sockets",
+      "env": {
+        "BU_NETCFG_ROOT": ".",
+        "LOOPBACK_PEER": "1"
+      }
+    },
+    {
+      "id": "extended",
+      "argv": [
+        "-u",
+        "-a",
+        "-e"
+      ],
+      "source": "gnu",
+      "fixture": "sockets",
+      "env": {
+        "BU_NETCFG_ROOT": ".",
+        "LOOPBACK_PEER": "1"
+      }
+    },
+    {
+      "id": "tcp-info",
+      "argv": [
+        "-t",
+        "-i",
+        "-m",
+        "-n"
+      ],
+      "source": "gnu",
+      "fixture": "sockets",
+      "env": {
+        "BU_NETCFG_ROOT": ".",
+        "LOOPBACK_PEER": "1",
+        "BTEST_TIME": "1"
+      }
+    },
+    {
+      "id": "tcp-rates",
+      "argv": [
+        "-t",
+        "-i",
+        "-o",
+        "state",
+        "established",
+        "sport",
+        "=",
+        ":22"
+      ],
+      "source": "gnu",
+      "fixture": "sockets",
+      "env": {
+        "BU_NETCFG_ROOT": ".",
+        "LOOPBACK_PEER": "1",
+        "BTEST_TIME": "1"
+      }
+    },
+    {
+      "id": "timers",
+      "argv": [
+        "-t",
+        "-o",
+        "-n",
+        "dst",
+        "127.0.0.0/8"
+      ],
+      "source": "gnu",
+      "fixture": "sockets",
+      "env": {
+        "BU_NETCFG_ROOT": ".",
+        "LOOPBACK_PEER": "1"
+      }
+    },
+    {
+      "id": "raw",
+      "argv": [
+        "-w",
+        "-a"
+      ],
+      "source": "gnu",
+      "fixture": "sockets",
+      "env": {
+        "BU_NETCFG_ROOT": ".",
+        "LOOPBACK_PEER": "1"
+      }
+    },
+    {
+      "id": "unix",
+      "argv": [
+        "-x",
+        "-a"
+      ],
+      "source": "gnu",
+      "fixture": "sockets",
+      "env": {
+        "BU_NETCFG_ROOT": ".",
+        "LOOPBACK_PEER": "1"
+      }
+    },
+    {
+      "id": "unix-details",
+      "argv": [
+        "-x",
+        "-e",
+        "-p",
+        "-m"
+      ],
+      "source": "gnu",
+      "fixture": "sockets",
+      "env": {
+        "BU_NETCFG_ROOT": ".",
+        "LOOPBACK_PEER": "1"
+      }
+    },
+    {
+      "id": "packet",
+      "argv": [
+        "-0",
+        "-p",
+        "-a"
+      ],
+      "source": "gnu",
+      "fixture": "sockets",
+      "env": {
+        "BU_NETCFG_ROOT": ".",
+        "LOOPBACK_PEER": "1"
+      }
+    },
+    {
+      "id": "netlink",
+      "argv": [
+        "-f",
+        "netlink",
+        "-a",
+        "src",
+        "rtnl:4242"
+      ],
+      "source": "gnu",
+      "fixture": "sockets",
+      "env": {
+        "BU_NETCFG_ROOT": ".",
+        "LOOPBACK_PEER": "1"
+      }
+    },
+    {
+      "id": "query",
+      "argv": [
+        "-A",
+        "unix_seqpacket,unix_stream,raw",
+        "-l"
+      ],
+      "source": "gnu",
+      "fixture": "sockets",
+      "env": {
+        "BU_NETCFG_ROOT": ".",
+        "LOOPBACK_PEER": "1"
+      }
+    },
+    {
+      "id": "filter-file",
+      "argv": [
+        "-t",
+        "-a",
+        "-F",
+        "expression"
+      ],
+      "source": "gnu",
+      "fixture": "sockets",
+      "env": {
+        "BU_NETCFG_ROOT": ".",
+        "LOOPBACK_PEER": "1"
+      }
+    },
+    {
+      "id": "oneline",
+      "argv": [
+        "-O",
+        "-t",
+        "-m",
+        "-e",
+        "--tos",
+        "--cgroup"
+      ],
+      "source": "gnu",
+      "fixture": "sockets",
+      "env": {
+        "BU_NETCFG_ROOT": ".",
+        "LOOPBACK_PEER": "1"
+      }
+    },
+    {
+      "id": "traffic-class",
+      "argv": [
+        "-u",
+        "--tos",
+        "--cgroup"
+      ],
+      "source": "gnu",
+      "fixture": "sockets",
+      "env": {
+        "BU_NETCFG_ROOT": ".",
+        "LOOPBACK_PEER": "1"
+      }
+    },
+    {
+      "id": "socket-options",
+      "argv": [
+        "-t",
+        "-l",
+        "--inet-sockopt"
+      ],
+      "source": "gnu",
+      "fixture": "sockets",
+      "env": {
+        "BU_NETCFG_ROOT": ".",
+        "LOOPBACK_PEER": "1"
+      }
+    },
+    {
+      "id": "expression",
+      "argv": [
+        "-t",
+        "-a",
+        "-n",
+        "!",
+        "(",
+        "sport",
+        ">=",
+        ":443",
+        "or",
+        "dport",
+        "!=",
+        ":22",
+        ")",
+        "or",
+        "fwmark",
+        "=",
+        "7"
+      ],
+      "source": "gnu",
+      "fixture": "sockets",
+      "env": {
+        "BU_NETCFG_ROOT": ".",
+        "LOOPBACK_PEER": "1"
+      }
+    },
+    {
+      "id": "device",
+      "argv": [
+        "-a",
+        "-u",
+        "dev",
+        "=",
+        "lo"
+      ],
+      "source": "gnu",
+      "fixture": "sockets",
+      "env": {
+        "BU_NETCFG_ROOT": ".",
+        "LOOPBACK_PEER": "1"
+      }
+    },
+    {
+      "id": "tables",
+      "argv": [
+        "-t",
+        "-w",
+        "-n",
+        "-p",
+        "-o",
+        "state",
+        "connected",
+        "state",
+        "closed"
+      ],
+      "source": "gnu",
+      "fixture": "tables",
+      "env": {
+        "BU_NETCFG_ROOT": ".",
+        "LOOPBACK_PEER": "1"
+      }
+    },
+    {
+      "id": "tables-local",
+      "argv": [
+        "-A",
+        "packet",
+        "-a",
+        "src",
+        "*"
+      ],
+      "source": "gnu",
+      "fixture": "tables",
+      "env": {
+        "BU_NETCFG_ROOT": ".",
+        "LOOPBACK_PEER": "1"
+      }
+    },
+    {
+      "id": "name",
+      "argv": [
+        "-nlt",
+        "src",
+        "localhost"
+      ],
+      "source": "gnu",
+      "fixture": "names",
+      "env": {
+        "BU_NETCFG_ROOT": "."
+      }
+    },
+    {
+      "id": "name-six",
+      "argv": [
+        "-nlt6",
+        "src",
+        "localhost"
+      ],
+      "source": "gnu",
+      "fixture": "names",
+      "env": {
+        "BU_NETCFG_ROOT": "."
+      }
+    },
+    {
+      "id": "name-other",
+      "argv": [
+        "-nlt6",
+        "src",
+        "127.0.0.1"
+      ],
+      "source": "gnu",
+      "fixture": "names",
+      "env": {
+        "BU_NETCFG_ROOT": "."
+      }
     }
   ]
 }

@@ -1,0 +1,11 @@
+POST /echo HTTP/1.1
+Cache-Control: no-cache
+Content-Length: 7
+Content-Type: application/x-www-form-urlencoded
+Host: {loopback}:49417
+Pragma: no-cache
+Referer: http://from/
+User-Agent: agent/1
+X-Probe: yes
+
+a=1&b=2

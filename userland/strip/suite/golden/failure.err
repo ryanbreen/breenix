@@ -1,0 +1,1 @@
+{prog}: not stripping symbol `outside' because it is named in a relocation
