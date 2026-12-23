@@ -71,7 +71,7 @@ pub(crate) fn resolve(
         let held = start.as_ref().and_then(|start| namei::lookup_held_directory(name, start, cred));
         if let Some((node, mount, attrs)) = held {
             if path_cache::topology() == topology {
-                check_open_access(attrs.attrs, flags, cred)?;
+                check_node_open_access(&*node.filesystem, node.ino, attrs.attrs, flags, cred)?;
                 return Ok(DirectoryOpen::FromDescriptor { node, mount });
             }
         }
@@ -79,8 +79,32 @@ pub(crate) fn resolve(
     namei::resolve_directory_open_from(name, follows_final(flags), start, cred).map(DirectoryOpen::Walked)
 }
 
-/// The caller needs read/write access as requested, including write for truncation.
+/// The caller needs read/write access as requested, including write for
+/// truncation. A file with an access ACL refuses everyone but root and its
+/// owner here; `check_node_open_access` reads the ACL first.
 pub(super) fn check_open_access(attrs: InodeAttrs, flags: u32, cred: &Credentials) -> Result<(), u64> {
+    check_open_access_acl(attrs, None, flags, cred)
+}
+
+/// `check_open_access` for inode `ino` of `fs`, with its access ACL (acl(5)).
+pub(super) fn check_node_open_access(
+    fs: &dyn crate::fs::vfs::FileSystem,
+    ino: u64,
+    attrs: InodeAttrs,
+    flags: u32,
+    cred: &Credentials,
+) -> Result<(), u64> {
+    let acl = crate::fs::vfs::acl::access(fs, ino, attrs, cred);
+    check_open_access_acl(attrs, acl.as_ref(), flags, cred)
+}
+
+/// `check_open_access` with the file's access ACL, when it has one.
+pub(super) fn check_open_access_acl(
+    attrs: InodeAttrs,
+    acl: Option<&crate::fs::attrs::posix_acl::Acl>,
+    flags: u32,
+    cred: &Credentials,
+) -> Result<(), u64> {
     // O_PATH requires search on the prefix (checked by namei). Search on
     // the held directory itself is checked at fchdir or relative lookup.
     if flags & O_PATH != 0 || cred.euid == 0 {
@@ -97,7 +121,7 @@ pub(super) fn check_open_access(attrs: InodeAttrs, flags: u32, cred: &Credential
     if flags & O_TRUNC != 0 {
         wanted |= 0o2;
     }
-    if cred.may(attrs, wanted) {
+    if cred.may_acl(attrs, acl, wanted) {
         Ok(())
     } else {
         Err(EACCES as u64)

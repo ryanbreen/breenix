@@ -420,9 +420,8 @@ impl FrozenCommit {
         sb.ring = 0;
         sb.next_root_id = sb.next_root_id.max(txn.next_root_id());
         sb.free_blocks = txn.free_blocks(base_free).ok_or(Error::EIO)?;
-        if trims.inode_flags {
-            sb.incompat |= format::INCOMPAT_INODE_FLAGS;
-        }
+        // INODE_FLAGS and POSIX_ACL: once a stored inode needs one, it stays set.
+        sb.incompat |= trims.incompat;
         let view = txn.view();
         // ro_compat TRIM is set while some root holds a TRIM item (review C2).
         // The roots are read only when a trim could have reached a root the

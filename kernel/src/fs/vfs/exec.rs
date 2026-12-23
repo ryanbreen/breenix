@@ -137,7 +137,8 @@ pub(crate) fn read_image<T>(
         errno
     })?;
     image_kind(attrs.kind)?;
-    if require_read && !cred.may(attrs.attrs, 4) {
+    let acl = crate::fs::vfs::acl::access(fs, node.ino, attrs.attrs, cred);
+    if require_read && !cred.may_acl(attrs.attrs, acl.as_ref(), 4) {
         return Err(Errno(EACCES));
     }
     let mut execution = attrs.attrs;
@@ -147,7 +148,7 @@ pub(crate) fn read_image<T>(
     if node.map.may_change_exec_image() {
         execution.mode &= !0o6000;
     }
-    let identity = cred.may_exec(execution, flags).map_err(|errno| {
+    let identity = cred.may_exec_acl(execution, acl.as_ref(), flags).map_err(|errno| {
         trace(b'$');
         Errno(errno)
     })?;

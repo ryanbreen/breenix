@@ -96,6 +96,11 @@ pub(crate) fn named(suite: &str, only: Option<&str>) -> Option<&'static [&'stati
             "test-root/blkpg", "test-root/rename-exchange",
         ]);
     }
+    if suite == "filesystem" && only == Some("kernel-w2-fs") {
+        return Some(&[
+            "test-root/fsfreeze", "test-root/freeze-acl-unsupported", "test-root/acl-access", "test-root/acl-default",
+        ]);
+    }
     if suite != "console" { return None; }
     if only == Some("console-requests") {
         return Some(&[

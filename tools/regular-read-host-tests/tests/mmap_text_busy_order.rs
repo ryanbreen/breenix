@@ -84,8 +84,11 @@ fn the_request_keeps_its_open_description_through_publication() {
     let syscall = compact(&syscall);
     assert_eq!(syscall.matches("mapping_source(").count(), 1);
     assert_eq!(syscall.matches("letfile=").count(), 1);
+    // MAP_HUGETLB (K70) refuses after the descriptor resolves; any other
+    // regular source is the request's own.
     assert!(syscall.contains(
-        "matchmapping_source(fdasi32,length,prot,flags,offset){Ok(MappingSource::Regular(file))=>Some(file),",
+        "matchmapping_source(fdasi32,length,prot,flags,offset){Ok(_)ifhuge=>returnrefuse_huge(),\
+         Ok(MappingSource::Regular(file))=>Some(file),",
     ));
     assert_eq!(syscall.matches("map_file(").count(), 1);
     assert!(syscall.contains("ifletSome(file)=file{returnmatchmap_file(&file,"));

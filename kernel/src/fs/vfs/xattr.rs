@@ -1,7 +1,7 @@
 //! xattr(7) namespace policy. Backends check the inode in the same
 //! view used to read or edit the attribute, including after admission waits.
 use super::Xattr;
-use crate::fs::{attrs::InodeAttrs, errno::Errno, permissions::Credentials};
+use crate::fs::{attrs::{posix_acl, InodeAttrs}, errno::Errno, permissions::Credentials};
 use crate::syscall::errno::{E2BIG, EACCES, EINVAL, EOPNOTSUPP, EPERM};
 
 // xattr(7) VFS limits, excluding the terminating NUL of an individual name.
@@ -16,10 +16,23 @@ pub fn visible(name: &[u8], cred: Option<&Credentials>) -> bool {
     };
     name.starts_with(b"user.")
         || name.starts_with(b"security.")
+        || is_acl(name)
         || (name.starts_with(b"trusted.") && cred.privileged())
 }
 
-pub fn check(op: &Xattr<'_>, attrs: InodeAttrs, cred: Option<&Credentials>) -> Result<(), Errno> {
+/// The two `system` attributes Breenix implements: a file's POSIX ACLs
+/// (acl(5)). Other `system.` names are EOPNOTSUPP.
+pub fn is_acl(name: &[u8]) -> bool {
+    name == posix_acl::ACCESS_NAME || name == posix_acl::DEFAULT_NAME
+}
+
+/// `acl` is the file's access ACL when `attrs` marks one (`Credentials::may_acl`).
+pub fn check(
+    op: &Xattr<'_>,
+    attrs: InodeAttrs,
+    acl: Option<&posix_acl::Acl>,
+    cred: Option<&Credentials>,
+) -> Result<(), Errno> {
     let Some(cred) = cred else {
         return Ok(());
     };
@@ -54,8 +67,15 @@ pub fn check(op: &Xattr<'_>, attrs: InodeAttrs, cred: Option<&Credentials>) -> R
             {
                 return Err(Errno(EPERM));
             }
-            if !cred.may(attrs, if write { 2 } else { 4 }) {
+            if !cred.may_acl(attrs, acl, if write { 2 } else { 4 }) {
                 return Err(Errno(EACCES));
+            }
+        }
+        // acl_set_file(3) and acl_delete_def_file(3): the owner or a
+        // privileged caller changes an ACL; anyone may read one, as stat(2).
+        b"system" if is_acl(name) => {
+            if write && !cred.privileged() && cred.euid != attrs.uid {
+                return Err(Errno(EPERM));
             }
         }
         b"trusted" if !cred.privileged() => return Err(Errno(if write { EPERM } else { ENODATA })),

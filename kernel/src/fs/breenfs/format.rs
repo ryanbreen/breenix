@@ -37,8 +37,19 @@ pub const INCOMPAT_INODE_FLAGS: u64 = 4;
 /// The inode flags the format stores: FS_IMMUTABLE_FL, FS_APPEND_FL and
 /// FS_NODUMP_FL, ext2 i_flags values (ioctl_iflags(2)).
 pub const INODE_FLAGS_KNOWN: u32 = 0x10 | 0x20 | 0x40;
+/// incompat bit 3: some inode a checkpoint stored has a POSIX ACL (bytes
+/// 116..120, acl(5)). A reader that ignored the marker would decide access
+/// on the mode bits alone and grant what an ACL entry denies: an older
+/// reader refuses the volume. Once set it stays set.
+pub const INCOMPAT_POSIX_ACL: u64 = 8;
+/// The inode's ACL marker bits: an access ACL (`system.posix_acl_access`)
+/// and a default ACL (`system.posix_acl_default`) are stored as xattrs:
+/// `attrs::posix_acl::ACCESS` (1) and `DEFAULT` (2). The offline tools
+/// build this file without the kernel's attrs module, so the values are
+/// spelled here; the codec test checks both against it.
+pub const INODE_ACL_KNOWN: u32 = 1 | 2;
 /// The incompat bits this writer implements.
-pub const INCOMPAT_KNOWN: u64 = INCOMPAT_BASE | INCOMPAT_JOURNAL | INCOMPAT_INODE_FLAGS;
+pub const INCOMPAT_KNOWN: u64 = INCOMPAT_BASE | INCOMPAT_JOURNAL | INCOMPAT_INODE_FLAGS | INCOMPAT_POSIX_ACL;
 /// REF kind 4: the journal region (one REF, refcount 1, no CRCs).
 pub const REF_KIND_JOURNAL: u8 = 4;
 /// The largest journal region one REF describes (256 MiB).
@@ -382,6 +393,9 @@ pub struct Inode {
     /// Inode flags (`attrs::inode_flags`, ioctl_iflags(2)); nonzero only with
     /// INCOMPAT_INODE_FLAGS.
     pub flags: u32,
+    /// ACL markers (`INODE_ACL_KNOWN`); nonzero only with INCOMPAT_POSIX_ACL.
+    /// The ACLs themselves are the inode's `system.posix_acl_*` xattrs.
+    pub acl: u32,
 }
 impl Inode {
     pub fn encode(&self) -> [u8; 128] {
@@ -401,11 +415,17 @@ impl Inode {
         put_time(&mut b, 88, self.ctime);
         put_time(&mut b, 100, self.btime);
         put(&mut b, 112, &self.flags.to_le_bytes());
+        put(&mut b, 116, &self.acl.to_le_bytes());
         b
+    }
+    /// The incompat bits a checkpoint storing this inode needs.
+    pub fn incompat(&self) -> u64 {
+        (if self.flags != 0 { INCOMPAT_INODE_FLAGS } else { 0 })
+            | if self.acl != 0 { INCOMPAT_POSIX_ACL } else { 0 }
     }
     pub fn decode(b: &[u8]) -> Result<Self, Error> {
         need(b, 128)?;
-        if b[116..128] != [0; 12] || u32at(b, 112) & !INODE_FLAGS_KNOWN != 0 {
+        if b[120..128] != [0; 8] || u32at(b, 112) & !INODE_FLAGS_KNOWN != 0 || u32at(b, 116) & !INODE_ACL_KNOWN != 0 {
             return Err(Error::Invalid);
         }
         Ok(Self {
@@ -424,6 +444,7 @@ impl Inode {
             ctime: get_time(b, 88)?,
             btime: get_time(b, 100)?,
             flags: u32at(b, 112),
+            acl: u32at(b, 116),
         })
     }
 }

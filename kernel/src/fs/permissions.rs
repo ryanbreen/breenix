@@ -1,8 +1,9 @@
 //! Credential snapshots and the one POSIX access check.
 //!
 //! A permission decision on a file goes through `Credentials::may`, which
-//! reads only the neutral attributes `{mode, uid, gid}` (`fs::attrs`), whatever
-//! filesystem or virtual node they come from.
+//! reads only the neutral attributes `{mode, uid, gid, acl}` (`fs::attrs`),
+//! whatever filesystem or virtual node they come from, or through `may_acl`
+//! with the file's access ACL (acl(5)) when it has one.
 
 pub use super::attrs::{InodeAttrs, MountFlags};
 use alloc::sync::Arc;
@@ -75,10 +76,28 @@ impl Credentials {
     /// file's group, else the others'; a class does not fall through to the
     /// next. Root is granted read and write, and execute when the file is a
     /// directory or has an execute bit in one of the three classes.
+    ///
+    /// A file marked as having an access ACL is checked fail-closed here:
+    /// only root and the owner, whose answers need no ACL entry, can be
+    /// granted. The VFS checks on filesystem inodes (`vfs::acl`) pass its
+    /// entries to `may_acl` instead; a check without them refuses the caller
+    /// rather than grant from the mode.
     pub fn may(&self, attrs: InodeAttrs, wanted: u32) -> bool {
+        self.may_acl(attrs, None, wanted)
+    }
+
+    /// `may` with the file's access ACL, `acl`, read when `attrs` marks one:
+    /// acl(5)'s access check algorithm for a caller who is neither root nor
+    /// the owner. With no entries given for a marked file the answer is no.
+    pub fn may_acl(&self, attrs: InodeAttrs, acl: Option<&super::attrs::posix_acl::Acl>, wanted: u32) -> bool {
         let mode = attrs.mode;
         if self.privileged() {
             return wanted & 1 == 0 || attrs.is_dir() || mode & 0o111 != 0;
+        }
+        if attrs.has_access_acl() && self.euid != attrs.uid {
+            return acl.is_some_and(|acl| {
+                acl.grants(mode, attrs.uid, attrs.gid, self.euid, |gid| self.in_group(gid), wanted)
+            });
         }
         let granted = if self.euid == attrs.uid {
             (mode >> 6) & 7
@@ -99,8 +118,18 @@ impl Credentials {
         attrs: InodeAttrs,
         flags: MountFlags,
     ) -> Result<crate::process::credentials::ExecIdentity, i32> {
+        self.may_exec_acl(attrs, None, flags)
+    }
+
+    /// `may_exec` with the program's access ACL (`may_acl`).
+    pub fn may_exec_acl(
+        &self,
+        attrs: InodeAttrs,
+        acl: Option<&super::attrs::posix_acl::Acl>,
+        flags: MountFlags,
+    ) -> Result<crate::process::credentials::ExecIdentity, i32> {
         const EACCES: i32 = 13;
-        if flags.noexec || !self.may(attrs, 1) {
+        if flags.noexec || !self.may_acl(attrs, acl, 1) {
             return Err(EACCES);
         }
         Ok(crate::process::credentials::ExecIdentity::of(attrs, flags.nosuid))
@@ -144,6 +173,32 @@ mod tests {
         assert!(!root.may(attrs(10, 20, 0o100000), 1));
         assert!(root.may(attrs(10, 20, 0o100001), 1));
         assert!(root.may(attrs(10, 20, 0o040000), 1));
+    }
+
+    #[test]
+    fn an_access_acl_decides_for_everyone_but_root_and_the_owner() {
+        use crate::fs::attrs::posix_acl::{self, Acl};
+        // owner 10 rw-, user 11 ---, group 20 r--, mask rw-, other rw-.
+        let mut value = posix_acl::VERSION.to_le_bytes().to_vec();
+        for (tag, perm, id) in [(posix_acl::USER_OBJ, 6u16, u32::MAX), (posix_acl::USER, 0, 11),
+            (posix_acl::GROUP_OBJ, 4, u32::MAX), (posix_acl::MASK, 6, u32::MAX), (posix_acl::OTHER, 6, u32::MAX)]
+        {
+            value.extend_from_slice(&tag.to_le_bytes());
+            value.extend_from_slice(&perm.to_le_bytes());
+            value.extend_from_slice(&id.to_le_bytes());
+        }
+        let acl = Acl::parse(&value).unwrap().unwrap();
+        let file = attrs(10, 20, 0o100666).with_acl(posix_acl::ACCESS);
+        let named = credentials(11, 30, &[]);
+        // The mode alone would give user 11 the other class's rw-.
+        assert!(named.may(attrs(10, 20, 0o100666), 4));
+        assert!(!named.may_acl(file, Some(&acl), 4), "the named entry denies");
+        assert!(!named.may(file, 4), "no entries given: fail closed");
+        let stranger = credentials(12, 30, &[]);
+        assert!(stranger.may_acl(file, Some(&acl), 6) && !stranger.may(file, 4));
+        assert!(credentials(10, 30, &[]).may(file, 6), "the owner needs no entry");
+        assert!(Credentials::kernel().may(file, 6), "root needs no entry");
+        assert!(!credentials(13, 20, &[]).may_acl(file, Some(&acl), 2), "the owning group's entry decides");
     }
 
     #[test]
