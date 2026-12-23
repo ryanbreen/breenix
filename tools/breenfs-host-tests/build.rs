@@ -267,7 +267,7 @@ fn main() {
         "    pub(crate) fn refuse_text_busy(",
         "    pub(crate) fn has_dirty(",
         "    pub(crate) fn dirty_indexes(",
-        "    pub(crate) fn has_unstaged(",
+        "    pub(crate) fn unstaged(",
         "    pub(crate) fn nonempty(",
         "    pub(crate) fn needs_service(",
         "    pub(crate) fn idle(",
