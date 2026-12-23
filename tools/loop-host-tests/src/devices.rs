@@ -452,6 +452,8 @@ fn k40_an_unmount_of_the_files_filesystem_is_refused() {
         loops::detach(27).unwrap();
     })
     .unwrap();
+    // Mount 0 is one that a forced unmount took away since the file was opened.
+    assert_eq!(attach(0), Err(EBUSY));
     attach(0x55).unwrap();
     loops::detach(27).unwrap();
 }

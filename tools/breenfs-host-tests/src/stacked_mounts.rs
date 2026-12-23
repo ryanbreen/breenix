@@ -288,6 +288,87 @@ fn a_loop_mount_outlives_a_stop_that_ran_out_of_time() {
     assert_eq!(read[..], [[4; 100], [5; 100]].concat());
 }
 
+/// The commit worker's pass over the mappings can meet the closed admission of
+/// a stop that then runs out of time. The refusal is the stop's, not the
+/// storage's, though the mount is open again when the worker looks. (Here the
+/// root freeze stands in for the closed admission: the stop is over by then.)
+#[test]
+fn a_worker_refused_by_a_stop_that_ran_out_of_time_tries_again() {
+    let (_, _, fs) = mounted(0xad, 3_640_014, true);
+    let node = create(&fs);
+    write(&fs, &node, 0, &[1; 4096]);
+    fs.fsync(&node, false).unwrap();
+    measurement::host_worker(&fs, true);
+    let stopping = fs.clone();
+    super::publication_phases::after("mappings", move || {
+        std::thread::scope(|scope| {
+            let stop = scope.spawn(|| stopping.shutdown("stacked", 0));
+            assert_eq!(stop.join().unwrap(), Err(Errno(EBUSY)));
+        });
+        stopping.inner.root_frozen.store(true, Ordering::Release);
+    });
+    node.map.shared_stores(&[2; 4096], false);
+    node.map.request_writeback();
+    fs.inner.signal.mappings.store(true, Ordering::Release);
+    let _ = measurement::service(&fs);
+    assert!(fs.inner.root_frozen.swap(false, Ordering::AcqRel), "the stop did not come during the pass");
+    assert_eq!(fs.failure(), None);
+    // The stores are still there to be written.
+    for _ in 0..4 {
+        measurement::service(&fs).unwrap();
+    }
+    assert!(!node.map.has_dirty(), "the worker forgot the mapping");
+}
+
+/// A stop writes out the stores of mappings, for which a writer would wait at
+/// the dirty limit. A stop has a time limit, and waits there would pass it.
+#[test]
+fn a_stop_does_not_wait_at_the_dirty_limit() {
+    let (_, _, inner) = mounted(0xae, 3_640_015, true);
+    let (_, _, outer) = mounted(0xaf, 3_640_016, false);
+    let (inside, backing) = (create(&inner), create(&outer));
+    let stored = inner.create(ROOT_DIR, b"stored", NewNode::Regular { attrs: InodeAttrs::new(0o100600, 0, 0) }).unwrap();
+    let stored = inner.open(stored).unwrap();
+    write(&inner, &stored, 0, &[1; 4096]);
+    inner.fsync(&stored, false).unwrap();
+    outer.fsync(&backing, false).unwrap();
+
+    // limit 1024 pages (4 MiB), which the outer mount's writer fills.
+    measurement::share_dirty_pool(&inner, &outer);
+    measurement::fix_dirtyable(&inner, 5_120);
+    for fs in [&inner, &outer] {
+        measurement::host_worker(fs, true);
+    }
+    write(&inner, &inside, 0, &[1; 4096]);
+    stored.map.shared_stores(&[2; 4096], false);
+    let writer = {
+        let (outer, backing) = (outer.clone(), backing.clone());
+        std::thread::spawn(move || {
+            for n in 0..6 {
+                write(&outer, &backing, n * MIB, &vec![1; MIB]);
+            }
+        })
+    };
+    while measurement::throttle_waits(&outer) == 0 {
+        std::thread::yield_now();
+    }
+
+    let (tx, rx) = channel();
+    let stop = {
+        let inner = inner.clone();
+        std::thread::spawn(move || tx.send(inner.shutdown("stacked", monotonic_ns() + 200_000_000)).unwrap())
+    };
+    let answer = rx.recv_timeout(Duration::from_secs(5));
+    while !(stop.is_finished() && writer.is_finished()) {
+        measurement::service(&outer).unwrap();
+        measurement::service(&inner).unwrap();
+    }
+    stop.join().unwrap();
+    writer.join().unwrap();
+    // Done, or refused with its changes kept, but not later than it was told.
+    assert!(matches!(answer, Ok(Ok(()) | Err(Errno(EBUSY)))), "the stop waited for the writer: {answer:?}");
+}
+
 /// ROOT_FREEZE makes writes to the booted tree fail, and a mount on a loop
 /// device does not survive a failed write.
 #[test]

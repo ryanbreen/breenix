@@ -76,6 +76,15 @@ enum Current<'a> {
     Loop(loops::View),
 }
 
+impl Current<'_> {
+    fn writing(&self) -> &'static SleepMutex<()> {
+        match self {
+            Self::Disk(_) => &WRITING,
+            Self::Loop(view) => &FILE_WRITING[(view.file() % 256) as usize],
+        }
+    }
+}
+
 impl core::ops::Deref for Current<'_> {
     type Target = dyn BlockDevice;
 
@@ -91,9 +100,11 @@ impl core::ops::Deref for Current<'_> {
 /// sector each read it, change it, and write it back.
 static WRITING: SleepMutex<()> = SleepMutex::new(());
 
-/// The same for each loop device: a write to one waits as long as the
-/// filesystem with its file is frozen, and the other disks do not wait with it.
-static LOOP_WRITING: [SleepMutex<()>; 256] = [const { SleepMutex::new(()) }; 256];
+/// The same for the loop devices, by their files, since two devices can have
+/// the same one: a write waits as long as the filesystem with the file is
+/// frozen, and the other disks do not wait with it. Two files can share a lock,
+/// which costs time alone.
+static FILE_WRITING: [SleepMutex<()>; 256] = [const { SleepMutex::new(()) }; 256];
 
 impl DiskFile {
     /// `exclusive` is O_EXCL, which open(2) gives a meaning without O_CREAT
@@ -122,12 +133,6 @@ impl DiskFile {
         self.node.device_type()
     }
 
-    fn writing(&self) -> &'static SleepMutex<()> {
-        match self.node {
-            Node::Loop(number) => &LOOP_WRITING[usize::from(number)],
-            Node::Disk { .. } => &WRITING,
-        }
-    }
 
     fn current(&self) -> Current<'_> {
         match self.node {
@@ -175,7 +180,7 @@ impl DiskFile {
                     return Err(EBADF as u64);
                 }
                 let (first, count) = bytes::sectors(self.device.as_ref(), offset, length).ok_or(EINVAL as u64)?;
-                let _writing = self.writing().enter()?;
+                let _writing = WRITING.enter()?;
                 self.device.discard(first, count).map_err(|error| match error {
                     crate::block::BlockError::Unsupported => EOPNOTSUPP as u64,
                     crate::block::BlockError::OutOfBounds => EINVAL as u64,
@@ -229,8 +234,8 @@ impl DiskFile {
 
     /// Write where `at` says, given the device's size.
     fn write_to(&self, data: &[u8], at: impl FnOnce(u64) -> u64) -> Result<u64, u64> {
-        let _writing = self.writing().enter()?;
         let device = self.current();
+        let _writing = device.writing().enter()?;
         let offset = at(bytes::size(&*device));
         bytes::write(&*device, offset, data).map(|count| count as u64).map_err(errno)
     }

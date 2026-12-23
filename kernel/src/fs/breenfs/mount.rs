@@ -187,18 +187,19 @@ pub fn unmount(target: &Target, flags: u64) -> Option<Result<Option<StagingDetac
             return registry::unmount(mount.0, flags != 0).map(|()| None).map_err(|error| error.0 as u64);
         }
         let fs = registry::filesystem(mount.0).map_err(|e| e.0 as u64)?;
-        // The last commit of a filesystem on a loop device waits for the one
-        // its file is on, which can be frozen. That wait is here, where a kill
-        // ends it with the mount as it was. The sync of a frozen mount does
-        // not write, and the shutdown would thaw it, so it is thawed first. If the wait comes
-        // back later, the shutdown is EBUSY at its deadline.
-        if fs.stacked() {
-            let _ = fs.thaw();
-            if fs.sync() == Err(crate::fs::errno::Errno(EINTR)) {
-                return Err(EINTR as u64);
-            }
-        }
         let stop = || -> Result<(), u64> {
+            // The last commit of a filesystem on a loop device waits for the
+            // one its file is on, which can be frozen. That wait is here, where
+            // a kill ends it with the mount as it was. The sync of a frozen
+            // mount does not write, and the shutdown would thaw it, so it is
+            // thawed first. If the wait comes back later, the shutdown is EBUSY
+            // at its deadline.
+            if fs.stacked() {
+                let _ = fs.thaw();
+                if fs.sync() == Err(crate::fs::errno::Errno(EINTR)) {
+                    return Err(EINTR as u64);
+                }
+            }
             fs.shutdown("umount", native_deadline()).map_err(|e| e.0 as u64)?;
             if let Err(error) = registry::unmount(mount.0, flags != 0) {
                 // Custody can refuse removal; keep the registered mount usable.

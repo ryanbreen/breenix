@@ -185,6 +185,11 @@ pub struct View {
 }
 
 impl View {
+    /// A number for the file, the same for each device that has it.
+    pub fn file(&self) -> u64 {
+        self.at.as_ref().map_or(0, |(attached, _)| attached.file.inode.wrapping_add(attached.file.mount as u64))
+    }
+
     fn new(number: u8, attached: Option<Arc<Attachment>>) -> Self {
         let at = attached.map(|attached| {
             let geometry = *attached.geometry.lock();
@@ -399,8 +404,11 @@ pub fn attach(number: u8, file: impl Backing + 'static, id: FileId, settings: Se
 /// Make `attachment` its device's, if the device is free.
 fn give(attachment: &Arc<Attachment>, autoclear: bool) -> Result<(), i32> {
     let leaving = control().lock();
+    // A forced unmount can have ended since the file was opened.
+    let mount = attachment.file.mount;
+    let going = leaving.contains(&mount) || !still_mounted(mount);
     let mut state = slot(attachment.number).lock();
-    if state.attached.is_some() || state.closing.is_some() || leaving.contains(&attachment.file.mount) {
+    if going || state.attached.is_some() || state.closing.is_some() {
         return Err(EBUSY);
     }
     state.autoclear = autoclear;
@@ -665,6 +673,16 @@ pub fn listing(number: u8) -> Option<(u64, Option<&'static Stats>)> {
 #[cfg(not(test))]
 pub fn thread_token() -> usize {
     crate::fs::breenfs::node_cache::thread_token()
+}
+
+#[cfg(not(test))]
+fn still_mounted(mount: usize) -> bool {
+    crate::fs::vfs::mount::get_mount_info(mount).is_some()
+}
+
+#[cfg(test)]
+fn still_mounted(mount: usize) -> bool {
+    mount != 0
 }
 
 #[cfg(not(test))]

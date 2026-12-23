@@ -1411,6 +1411,8 @@ struct MountState<W: Wait + 'static> {
     scrub_state: u32,
     mount: usize,
     closed: bool,
+    // How often a stop closed admission. One that is refused opens it again.
+    stops: u64,
     nodes: OrderedMap<u64, NodeState>,
     overlay: Option<Arc<overlay::Overlay>>,
     // The cache index (docs/plans/e3-page-cache.md 4.2): each opened file's
@@ -6542,6 +6544,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                 scrub_state: SCRUB_IDLE,
                 mount,
                 closed: false,
+                stops: 0,
                 nodes: OrderedMap::new(),
                 overlay: None,
                 caches: CacheIndex::default(),
@@ -8449,12 +8452,12 @@ impl<W: Wait + 'static> BreenFs<W> {
                 }
             }
         }
-        let (retry_ns, reservation_pressure) = {
+        let (retry_ns, reservation_pressure, stops) = {
             let mut state = self.inner.state.lock();
             // A charge a refused write took and did not publish ends here
             // (docs/plans/e3-page-cache.md 11.5).
             state.settle_dirty(false);
-            (state.mapping_retry_ns, state.reservation_pressure && !state.publication_blocked())
+            (state.mapping_retry_ns, state.reservation_pressure && !state.publication_blocked(), state.stops)
         };
         if reservation_pressure && self.commit_generation(now_ns)? {
             return Ok(true);
@@ -8466,8 +8469,11 @@ impl<W: Wait + 'static> BreenFs<W> {
                     let mut state = self.inner.state.lock();
                     // Shutdown can close admission while a service snapshot is in
                     // flight. Its own staged generation owns that final barrier.
+                    // One that was refused has opened it again by now, and the
+                    // mappings are still this worker's to write.
                     let deferred = error == Errno(EAGAIN)
-                        && self.inner.worker_deferred.swap(false, Ordering::AcqRel);
+                        && self.inner.worker_deferred.swap(false, Ordering::AcqRel)
+                        || error == Errno(EROFS) && !state.failed && state.stops != stops;
                     if error == Errno(ENOMEM) || error == Errno(ENOSPC) || deferred {
                         // Keep dirty custody. Defer ENOSPC to the next interval.
                         // Pressure publication wakes this worker and creates new
@@ -10591,7 +10597,23 @@ impl<W: Wait + 'static> BreenFs<W> {
         // Those shutdown generations must not perform background reclamation.
         self.inner.state.lock().reap_shutdown = true;
         // Writeback uses mutation admission, so stage before closing it.
-        let mapped = self.sync_mappings(Some(deadline));
+        let stacked = self.inner.device.stacked();
+        let mapped = {
+            // A wait at the dirty limit has no deadline, so the stop of a loop
+            // mount stages past the limit, as a loop device's worker does.
+            let _past_the_limit = if stacked {
+                match crate::block::stacked::Worker::enter(thread_token()) {
+                    Ok(worker) => Some(worker),
+                    Err(_) => {
+                        self.inner.state.lock().reap_shutdown = false;
+                        return Err(Errno(ENOMEM));
+                    }
+                }
+            } else {
+                None
+            };
+            self.sync_mappings(Some(deadline))
+        };
         if mapped == Err(Errno(ENOMEM)) || mapped == Err(Errno(ENOSPC)) {
             self.inner.state.lock().reap_shutdown = false;
             // No storage failure occurred. Preserve admission, service and
@@ -10601,6 +10623,13 @@ impl<W: Wait + 'static> BreenFs<W> {
         // Close mutation admission before requesting the final generation.
         // The worker remains live until that generation's receipt completes.
         let signal = &self.inner.signal;
+        // What a failed commit staged would refuse the blocks of the next mount
+        // of a loop device, which outlives this one.
+        let discard_abandoned = || {
+            if stacked && self.inner.writable {
+                self.inner.cache.buffers().discard_abandoned(self.inner.device.identity());
+            }
+        };
         let (waited_before, waits_before) = {
             let mut state = self.inner.state.lock();
             if state.closed {
@@ -10618,17 +10647,18 @@ impl<W: Wait + 'static> BreenFs<W> {
                     let kept = state.with_caches_mut(core::mem::take);
                     drop(state);
                     drop(kept);
+                    discard_abandoned();
                     return teardown_result(removal, result);
                 }
                 return Err(Errno(EBUSY));
             }
             state.closed = true;
+            state.stops += 1;
             state.memory_waiting()
         };
         // The time can pass while the filesystem that holds a loop device's file
         // is frozen or short of memory. No storage has failed, so the mount
         // keeps its changes and stays open for another try.
-        let stacked = self.inner.device.stacked();
         if let Err(error) = self.stop_scrub(deadline) {
             if !stacked {
                 return Err(error);
@@ -10671,6 +10701,9 @@ impl<W: Wait + 'static> BreenFs<W> {
         signal.worker.wake();
         #[cfg(test)]
         signal.started.store(false, Ordering::Release);
+        // The last generation is settled. A loop mount's worker has the end
+        // of its pass left, and the mount cannot be opened again.
+        let deadline = if stacked { u64::MAX } else { deadline };
         while signal.started.load(Ordering::Acquire) {
             let observed = signal.epoch();
             if monotonic_ns() >= deadline {
@@ -10692,10 +10725,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             state.with_caches_mut(core::mem::take)
         };
         drop(kept);
-        if stacked {
-            // What a failed commit staged would refuse the next mount's blocks.
-            self.inner.cache.buffers().forget_device(self.inner.device.identity());
-        }
+        discard_abandoned();
         teardown_result(removal, result)
     }
     fn stop_scrub(&self, deadline: u64) -> Result<(), Errno> {

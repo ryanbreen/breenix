@@ -934,18 +934,19 @@ impl<W: Wait> BufferCache<W> {
     fn request_commits(&self) {
         use core::ops::Bound::{Excluded, Unbounded};
         let mut start = Unbounded;
-        while let Some((key, holder)) = self.with(|state| {
+        while let Some((key, request_commit)) = self.with(|state| {
             state.buffers.range(start).find_map(|&(key, ref entry)| {
                 if let BufferState::Dirty { group, .. } = &entry.status {
                     if !group.requested.swap(true, Ordering::Relaxed) {
-                        return Some((key, group.clone()));
+                        // Not the group, whose holders can submit it (`discard`).
+                        return Some((key, group.request_commit.clone()));
                     }
                 }
                 None
             })
         }) {
             start = Excluded(key);
-            (holder.request_commit)();
+            request_commit();
         }
     }
 
@@ -1724,11 +1725,17 @@ impl<W: Wait> BufferCache<W> {
         self.discard(device.identity(), false);
     }
 
-    /// Give back what the cache keeps for an identity that no device will have
-    /// again, a loop device's after its file is detached (`loops`): its clean
-    /// blocks, the blocks whose write failed, the staged blocks of a commit
-    /// that failed before it submitted them, and its admission queue. What is
-    /// still in use stays.
+    /// Drop what a stopped writer of the device leaves: its clean blocks, the
+    /// blocks whose write failed, and the staged blocks of a commit that failed
+    /// before it submitted them. What is still in use stays, and so does the
+    /// admission queue, which another mount of the device can have reserved.
+    pub fn discard_abandoned(&self, identity: usize) {
+        self.discard(identity, true);
+    }
+
+    /// `discard_abandoned`, and the admission queue too, for an identity that no
+    /// device will have again: a loop device's after its file is detached
+    /// (`loops`).
     pub fn forget_device(&self, identity: usize) {
         self.discard(identity, true);
         self.with(|state| {

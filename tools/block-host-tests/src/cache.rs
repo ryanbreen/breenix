@@ -68,6 +68,22 @@ fn a_forgotten_device_gives_back_what_a_failed_commit_staged() {
     cache.submit(&*device, &next).wait().unwrap();
 }
 
+/// The cache asks a commit's holder for room through a callback of the group.
+/// That is not a holder that can submit it.
+#[test]
+fn a_request_for_a_commit_does_not_keep_a_failed_commits_blocks() {
+    let device = Arc::new(RecordingDevice::default());
+    let cache = Arc::new(BufferCache::new(HostWait::new(device.clone())));
+    let (asked, identity) = (Arc::downgrade(&cache), device.identity());
+    let group = WriteGroup::hold(&*device, Arc::new(move || {
+        asked.upgrade().unwrap().forget_device(identity);
+    }));
+    cache.write(&*device, group.clone(), 1, &[9; SIZE]).unwrap();
+    drop(group);
+    cache.release_clean();
+    assert_eq!(cache.status(&*device, 1), None);
+}
+
 #[test]
 fn flush_orders_later_writes() {
     for hold in [false, true] {

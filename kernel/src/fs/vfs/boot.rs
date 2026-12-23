@@ -650,12 +650,12 @@ pub fn shutdown() -> Result<(), Errno> {
     // Loop mounts first, each with more time than a loop device's worker waits
     // for memory (`loop_channel`). One that is not done by then has kept its
     // changes, and the filesystem with its file must not stop before it does,
-    // so the shutdown is refused.
+    // so the shutdown is refused. The changes of one that has failed (EIO) are
+    // lost already, as when it is unmounted, and do not keep the machine up.
     for (id, fs) in mounts.iter().filter(|(_, fs)| fs.stacked()) {
         match stop(*id, fs, seconds_from_now(40)) {
-            Err(Errno(EIO)) => result = Err(Errno(EIO)),
+            Ok(()) | Err(Errno(EIO)) => {}
             Err(error) => return Err(error),
-            Ok(()) => {}
         }
     }
     let deadline = seconds_from_now(10);
