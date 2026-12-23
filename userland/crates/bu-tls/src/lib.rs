@@ -14,7 +14,7 @@ mod ec;
 mod poly1305;
 mod record;
 mod x25519;
-pub use client::Client;
+pub use client::{Authorities, Client};
 #[cfg(any(test, feature = "fixture"))]
 pub mod fixture;
 use record::*;

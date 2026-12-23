@@ -332,9 +332,9 @@ fn clear_volatile(root: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Apply the table's `home` rows. A row whose account the image lacks is skipped.
-fn link_home_commands(root: &Path) -> Result<()> {
-    for line in crate::layout::TABLE.lines() {
+/// Apply the layout table's `home` rows. A row whose account the image lacks is skipped.
+fn link_home_commands(root: &Path, layout: &str) -> Result<()> {
+    for line in layout.lines() {
         let row: Vec<_> = line.split_whitespace().collect();
         let ["home", source, directory, uid] = row[..] else { continue };
         let uid = uid.parse().map_err(|_| "invalid layout user")?;
@@ -403,7 +403,8 @@ fn trial(root: &Path, booted: &str) -> bool {
     fs::read(flash.join("committed")).ok().as_deref() != Some(format!("{token}\n").as_bytes())
 }
 
-pub fn prepare(root: &Path) -> Result<Report> {
+/// Init's boot work on /etc, /run and /tmp. `layout` is the text of layout.tsv.
+pub fn prepare(root: &Path, layout: &str) -> Result<Report> {
     // A writable persistent root keeps its own layout metadata and accounts,
     // and its /etc outlives each image. Its factory files follow the same
     // rule as any root: unchanged defaults take the new image's, and local
@@ -411,12 +412,12 @@ pub fn prepare(root: &Path) -> Result<Report> {
     if persistent_root(root).is_some() {
         clear_volatile(root)?;
         let report = selected(root, false)?;
-        link_home_commands(root)?;
+        link_home_commands(root, layout)?;
         return Ok(report);
     }
     // Existing generations may predate new standard directories and log modes.
     // Account contents remain governed by the machine-owned reconciliation rule.
-    for line in crate::layout::TABLE.lines() {
+    for line in layout.lines() {
         let row: Vec<_> = line.split_whitespace().collect();
         if row.len() != 5 || !matches!(row[0], "dir" | "file") { continue; }
         let path = root.join(row[1]);
@@ -435,7 +436,7 @@ pub fn prepare(root: &Path) -> Result<Report> {
     }
     clear_volatile(root)?;
     let report = reconcile_selected(root)?;
-    link_home_commands(root)?;
+    link_home_commands(root, layout)?;
     Ok(report)
 }
 
@@ -480,6 +481,7 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
     static NEXT: AtomicUsize = AtomicUsize::new(0);
+    fn prepare(root: &Path) -> Result<Report> { super::prepare(root, include_str!("layout.tsv")) }
     struct Tree(PathBuf);
     impl Tree {
         fn new() -> Self {

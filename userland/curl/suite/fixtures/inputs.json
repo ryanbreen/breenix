@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {"path": "up.txt", "kind": "file", "text": "line one\nline two\n"},
+    {"path": "lines", "kind": "file", "text": "a\r\nb\n"},
+    {"path": "logins", "kind": "file", "text": "machine 127.0.0.1 login me password secret\n"},
+    {"path": "part", "kind": "file", "text": "012"},
+    {"path": "old.txt", "kind": "file", "text": "old\n", "mtime": 1700000000},
+    {"path": "jar", "kind": "file", "text": "# Netscape HTTP Cookie File\n\n127.0.0.1\tFALSE\t/\tFALSE\t0\tvisit\t7\n#HttpOnly_127.0.0.1\tFALSE\t/\tFALSE\t4102444800\tuser\tann\n127.0.0.1\tFALSE\t/\tFALSE\t946684800\told\tgone\n127.0.0.1\tFALSE\t/elsewhere\tFALSE\t0\tother\tno\nexample.test\tFALSE\t/\tFALSE\t0\tforeign\tno\n"}
+  ]
+}

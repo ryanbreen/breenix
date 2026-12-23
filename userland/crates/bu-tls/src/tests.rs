@@ -161,3 +161,38 @@ fn record_authentication() {
             .is_err());
     }
 }
+
+#[test]
+fn only_the_named_authority_counts() {
+    use crate::{Authorities, Client};
+    let connect = |roots: Option<&[u8]>| {
+        let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let _ = fixture::serve(listener.accept().unwrap().0);
+        });
+        let stream = std::net::TcpStream::connect(address).unwrap();
+        let result = match roots {
+            Some(text) => {
+                let roots = Authorities::read(text).unwrap();
+                Client::connect_trusting(stream, b"127.0.0.1", &roots).map(drop)
+            }
+            None => Client::connect(stream, b"127.0.0.1", true).map(drop),
+        };
+        server.join().unwrap();
+        result.is_ok()
+    };
+    let own = fixture::identity();
+    assert!(connect(Some(&own)));
+    assert!(!connect(None));
+    // The same name with another key: the point that mirrors the generator.
+    let other = hex("b01cbd1c01e58065711814b583f061e9d431cca994cea1313449bf97c840ae0a");
+    let mut stranger = own.clone();
+    let at = own
+        .windows(32)
+        .position(|w| w[..4] == [0x4f, 0xe3, 0x42, 0xe2]);
+    let at = at.unwrap();
+    stranger[at..at + 32].copy_from_slice(&other);
+    assert!(!connect(Some(&stranger)));
+    assert!(Authorities::read(b"no certificate").is_none());
+}

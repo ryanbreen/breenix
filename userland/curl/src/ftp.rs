@@ -3,14 +3,9 @@
 //! log in, PWD, one CWD for each directory of the path, then EPSV (or PASV),
 //! TYPE, and the transfer.
 use super::*;
-use crate::transfer::{connect, destination, transport, Connection, Report, TIME, URL};
+use crate::transfer::{connect, destination, sending, transport, Connection, Report, TIME, URL};
 use bu_http::url::decode;
-use std::{
-    fs::File,
-    io::BufReader,
-    net::{SocketAddr, TcpStream},
-    time::Duration,
-};
+use std::{fs::File, io::BufReader, net::SocketAddr, time::Duration};
 
 const WEIRD: Error = (8, "Weird server reply");
 const MISSING: Error = (78, "The file does not exist");
@@ -141,7 +136,8 @@ impl Control<'_> {
             })?;
         self.reply()
     }
-    fn data(&mut self, timeout: Option<Duration>) -> Result<TcpStream> {
+    /// Open the data connection, which has the same deadline as this one.
+    fn data(&mut self, timeout: Option<Duration>) -> Result<Connection> {
         let mut peer = self.input.get_ref().tcp.peer_addr().map_err(transport)?;
         let mut line = self.send(b"EPSV", None)?;
         if line[0] == b'5' && peer.is_ipv4() {
@@ -149,9 +145,7 @@ impl Control<'_> {
         }
         let port = bu_ftp::passive_port(&line).map_err(|_| (13, "Weird server reply to PASV"))?;
         peer.set_port(port);
-        let stream = bu_inet::connect(peer, timeout).map_err(|_| (7, "Failed to connect"))?;
-        stream.set_read_timeout(timeout).map_err(transport)?;
-        Ok(stream)
+        self.input.get_ref().beside(peer, timeout)
     }
     fn binary(&mut self, on: bool) -> Result<()> {
         match self.send(b"TYPE", Some(if on { b"I" } else { b"A" }))?[0] {
@@ -226,6 +220,7 @@ pub(crate) struct Job<'a> {
     pub(crate) path: Option<&'a OsStr>,
     pub(crate) offset: u64,
     pub(crate) upload: Option<&'a [u8]>,
+    pub(crate) rate: Option<u64>,
     pub(crate) deadline: Option<std::time::Instant>,
 }
 
@@ -288,8 +283,9 @@ fn session(
         if c.send(b"STOR", Some(&file))?[0] != b'1' {
             return Err(upload);
         }
-        data.write_all(bytes)
-            .map_err(|_| (55, "Failed sending data"))?;
+        bu_http::Paced::new(&mut data, job.rate, job.deadline)
+            .write_all(bytes)
+            .map_err(sending)?;
         drop(data);
         if c.reply()?[0] != b'2' {
             return Err(upload);
@@ -343,6 +339,13 @@ fn session(
         }
         return out.finish();
     }
+    if opts.has("remote-time") {
+        let line = c.send(b"MDTM", Some(&file))?;
+        let date = Some(&line).filter(|l| l.starts_with(b"213 "));
+        info.modified = date
+            .and_then(|line| mdtm(line))
+            .and_then(|date| bu_http::date::parse(date.as_bytes()));
+    }
     let mut data = c.data(timeout)?;
     c.binary(true)?;
     let reply = c.send(b"SIZE", Some(&file))?;
@@ -373,9 +376,10 @@ fn session(
         });
     }
     let mut out = Lazy::new(opts, job.path, job.offset);
+    let mut paced = bu_http::Paced::new(&mut out, job.rate, job.deadline);
     let copied = match limit {
-        Some(n) => io::copy(&mut (&mut data).take(n), &mut out),
-        None => io::copy(&mut data, &mut out),
+        Some(n) => io::copy(&mut (&mut data).take(n), &mut paced),
+        None => io::copy(&mut data, &mut paced),
     };
     drop(data);
     info.size = out.count;
@@ -437,7 +441,7 @@ pub(crate) fn tftp(opts: &Options, job: &Job, info: &mut Report) -> Result<()> {
 
 /// The upload named by -T: a file, or standard input for "-". The first two
 /// lines of the reference's complaint appear even with -s.
-pub(crate) fn upload(opts: &Options) -> Result<Option<Vec<u8>>> {
+pub(crate) fn upload(opts: &Options) -> Result<Option<Payload>> {
     let Some(name) = opts.get("upload-file") else {
         return Ok(None);
     };
@@ -458,5 +462,5 @@ pub(crate) fn upload(opts: &Options) -> Result<Option<Vec<u8>>> {
         );
         return Err((26, "Failed to open/read local data from file/application"));
     }
-    Ok(Some(bytes))
+    Ok(Some(Payload { bytes, kind: None }))
 }
