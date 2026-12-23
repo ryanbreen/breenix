@@ -26,6 +26,20 @@ impl Drag {
     }
 }
 
+/// Where dragged windows were and are since the last composed frame. A pointer reports motion
+/// faster than frames are drawn, so the motions between two frames share one repaint.
+#[derive(Default)]
+pub(super) struct Moved { area: Option<(i32, i32, i32, i32)> }
+impl Moved {
+    /// A window with bounds `old` now has bounds `new`.
+    pub(super) fn step(&mut self, old: (i32, i32, i32, i32), new: (i32, i32, i32, i32)) {
+        let join = |a: (i32, i32, i32, i32), b: (i32, i32, i32, i32)| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3));
+        self.area = Some(self.area.map_or(old, |area| join(area, old))).map(|area| join(area, new));
+    }
+    /// The area the next frame repaints, once.
+    pub(super) fn take(&mut self) -> Option<(i32, i32, i32, i32)> { self.area.take() }
+}
+
 /// A title bar control held down. It acts when it is released over itself, unless the pointer has
 /// left it since the press.
 #[derive(Clone, Copy)]

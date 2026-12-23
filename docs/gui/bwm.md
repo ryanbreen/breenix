@@ -74,8 +74,16 @@ cancels the drag, as does a release over a place that does not take it. Files dr
 Option copies. The protocol is in [breengel.md, section 19.5](breengel.md#195-drags-between-windows-and-the-pointers-shape).
 
 The pointer is an I-beam over text that a press puts the caret in, a hand over a link, and arrows over a divider
-between columns, as the window under it asks. While a label shows, bwm does not check
-frames against the screen; it does so when the drag is over.
+between columns, as the window under it asks.
+
+## Moving a window, and checking frames
+
+A pointer can report motion faster than a large window repaints. bwm takes the motions as they come, and publishes and repaints
+the dragged window once per frame, at its newest place.
+
+The login screen's bwm and the suites' desktops read each new client's first frame back from the screen and compare
+it, which the boot milestones require. They wait while a window is moved or resized, or a drag's label shows. bwm in a
+user's desktop session (`BREENIX_SESSION=desktop`) checks its own bare desktop as it starts, and does not check clients.
 
 ### Clipboard framing
 
