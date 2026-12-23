@@ -682,7 +682,8 @@ fn k50_prctl_requests() {
     // PR_CAPBSET_READ and PR_CAPBSET_DROP.
     for cap in [0, 40] {
         assert_eq!(request(23, [cap, 1, 1, 1]), answer(1));
-        assert_eq!(request(24, [cap, 0, 0, 0]), Some(Ok(Privileged(Err(EINVAL)))));
+        // EINVAL would read as "past the last capability" to a caller that counts up.
+        assert_eq!(request(24, [cap, 0, 0, 0]), Some(Err(EPERM)));
     }
     for cap in [41, 63, 64, u64::MAX] {
         assert_eq!(request(23, [cap, 0, 0, 0]), BAD);

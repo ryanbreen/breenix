@@ -133,10 +133,10 @@ fn sibling_change_keeps_it() -> Checked {
     })
 }
 
-/// The `ids` report of `program` run by a second thread that set
-/// no_new_privs, in a process whose first thread has not: exec from a thread
-/// that does not lead its process.
-fn thread_exec(program: &str) -> Result<HashMap<String, String>, CaseError> {
+/// The `ids` report of `program` run by a second thread, which sets
+/// no_new_privs first if `attribute`, in a process whose first thread has
+/// not: exec from a thread that does not lead its process.
+fn thread_exec(program: &str, attribute: bool) -> Result<HashMap<String, String>, CaseError> {
     let (r, w) = io::pipe()?;
     match process::fork()? {
         ForkResult::Child => {
@@ -145,7 +145,7 @@ fn thread_exec(program: &str) -> Result<HashMap<String, String>, CaseError> {
             let program = program.to_string();
             let fd = w.raw() as i64;
             let _ = std::thread::spawn(move || {
-                if set_nnp() == 0 { exec(&program, &["p", "ids", "FD"], Some(fd)); }
+                if !attribute || set_nnp() == 0 { exec(&program, &["p", "ids", "FD"], Some(fd)); }
                 process::exit(3)
             })
             .join();
@@ -156,7 +156,7 @@ fn thread_exec(program: &str) -> Result<HashMap<String, String>, CaseError> {
             let out = read_all(r);
             let _ = io::close(r);
             let status = wait(child.raw() as i32)?;
-            want(status == 0, format!("a thread's exec under no_new_privs ended with status {status:#x}"))?;
+            want(status == 0, format!("a thread's exec ended with status {status:#x}"))?;
             Ok(String::from_utf8_lossy(&out).lines()
                 .filter_map(|line| line.split_once('=').map(|(k, v)| (k.to_string(), v.to_string())))
                 .collect())
@@ -182,13 +182,17 @@ pub(super) fn nnp_set_id() -> CaseResult {
         report_is(report, "secure", "0", what)?;
         report_is(report, "nnp", "1", what)
     };
-    for (program, owner) in [(&other, "another user"), (&root, "root")] {
+    for (program, owner, uid) in [(&other, "another user", UB), (&root, "root", 0)] {
+        let what = format!("a set-ID program of {owner} run by a thread without no_new_privs");
+        let report = thread_exec(program, false)?;
+        report_is(&report, "resuid", &ids([UA, uid, uid]), &what)?;
+        report_is(&report, "nnp", "0", &what)?;
         let (report, _) = helper_report(program, args, || {
             become_account(A)?;
             ok("PR_SET_NO_NEW_PRIVS", set_nnp()).map(|_| ())
         })?;
         plain(&report, &format!("a set-ID program of {owner} under no_new_privs"))?;
-        plain(&thread_exec(program)?, &format!("a set-ID program of {owner} run by a thread under no_new_privs"))?;
+        plain(&thread_exec(program, true)?, &format!("a set-ID program of {owner} run by a thread under no_new_privs"))?;
     }
     // Set by root here, then carried through fork and the change of user.
     ok("PR_SET_NO_NEW_PRIVS", set_nnp())?;
@@ -216,6 +220,7 @@ pub(super) fn capget_sets() -> CaseResult {
     as_account(None, || {
         expect("root", capget(V3, 0), (0, V3, ROOT))?;
         expect("root by its process ID", capget(V3, pid()), (0, V3, ROOT))?;
+        expect("root by its thread ID", capget(V3, gettid() as i32), (0, V3, ROOT))?;
         expect("version 1", capget(V1, 0), (0, V1, [ROOT[0], UNTOUCHED[1]]))?;
         expect("an unknown version", capget(5, 0), (-EINVAL, V3, UNTOUCHED))?;
         expect("PID -1", capget(V3, -1), (-EINVAL, V3, UNTOUCHED))?;
@@ -242,8 +247,8 @@ pub(super) fn capget_sets() -> CaseResult {
 }
 
 /// Requests the euid-0 model cannot honour are refused and leave the sets alone:
-/// root's partial sets, bounding-set drops, and securebits (EINVAL), and
-/// each addition (EPERM).
+/// root's partial sets and securebits (EINVAL), its bounding-set drops
+/// (EPERM), and each addition by a user (EPERM).
 pub(super) fn cap_refusals() -> CaseResult {
     let less = |bit: u32| [[ROOT[0][0] & !(1 << bit), ROOT[0][1] & !(1 << bit), 0], ROOT[1]];
     as_account(None, || {
@@ -265,7 +270,8 @@ pub(super) fn cap_refusals() -> CaseResult {
             want(prctl(PR_CAP_AMBIENT, [IS_SET, cap, 0, 0]) == 0, format!("capability {cap} is in the ambient set"))?;
         }
         refused("PR_CAPBSET_READ past the last", prctl(PR_CAPBSET_READ, [LAST_CAP + 1, 0, 0, 0]), EINVAL)?;
-        refused("root's PR_CAPBSET_DROP", prctl(PR_CAPBSET_DROP, [21, 0, 0, 0]), EINVAL)?;
+        refused("root's PR_CAPBSET_DROP", prctl(PR_CAPBSET_DROP, [21, 0, 0, 0]), EPERM)?;
+        refused("root's PR_CAPBSET_DROP past the last", prctl(PR_CAPBSET_DROP, [LAST_CAP + 1, 0, 0, 0]), EINVAL)?;
         want(prctl(PR_CAPBSET_READ, [21, 0, 0, 0]) == 1, "a refused PR_CAPBSET_DROP dropped the capability")?;
         refused("PR_CAP_AMBIENT_IS_SET past the last", prctl(PR_CAP_AMBIENT, [IS_SET, LAST_CAP + 1, 0, 0]), EINVAL)?;
         refused("PR_CAP_AMBIENT_RAISE", prctl(PR_CAP_AMBIENT, [RAISE, 0, 0, 0]), EPERM)?;

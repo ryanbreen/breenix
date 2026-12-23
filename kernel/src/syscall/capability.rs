@@ -43,8 +43,10 @@ fn header(at: u64) -> Result<(Header, Option<usize>), u64> {
 
 /// capget(hdrp, datap): the capability sets of thread `hdrp->pid` (0 for the
 /// caller). With a null `datap` it reports no sets, and succeeds for an unknown
-/// version, so that a program can ask for the preferred one. `pid` is a process
-/// ID, or a thread ID where no process has it: Breenix numbers the two apart.
+/// version, so that a program can ask for the preferred one. `pid` is the
+/// caller's thread ID, a process ID, or a thread ID that no process has:
+/// Breenix numbers the two apart, and a caller that names its own thread must
+/// not read another process's sets.
 pub fn sys_capget(hdrp: u64, datap: u64) -> SyscallResult {
     result((|| {
         let (header, elements) = header(hdrp)?;
@@ -55,8 +57,8 @@ pub fn sys_capget(hdrp: u64, datap: u64) -> SyscallResult {
             return Err(EINVAL as u64);
         }
         let named = header.pid as u64;
-        let sets = with_caller(|manager, caller, _| {
-            let pid = if named == 0 { caller } else { ProcessId::new(named) };
+        let sets = with_caller(|manager, caller, tid| {
+            let pid = if named == 0 || named == tid { caller } else { ProcessId::new(named) };
             manager
                 .get_process(pid)
                 .or_else(|| manager.find_process_by_thread(named).map(|(_, row)| row))

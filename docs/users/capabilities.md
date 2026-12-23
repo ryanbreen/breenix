@@ -6,9 +6,10 @@ Kernel wave 2b, need K50 (rulings DEV-640(3)(b) and DEV-664(2)).
 |-----------|-------|--------------------|
 | `prctl(2)` `PR_SET_NO_NEW_PRIVS`, `PR_GET_NO_NEW_PRIVS` | Real | An exec by the thread confers no set-ID identity |
 | `capget(2)` | Real | The sets the user IDs give, for the caller or another process |
-| `capset(2)` | Stub for a change | Succeeds for the sets the caller has. EINVAL for a smaller set, EPERM for a larger one |
+| `capset(2)` | Stub for a change | Succeeds for the sets the caller has. EPERM for an addition that capset(2) forbids. EINVAL for a change it allows but the user IDs cannot express: a smaller set, a nonempty inheritable set for root, or turning the effective set on without a change of user ID |
 | `PR_CAPBSET_READ`, `PR_CAP_AMBIENT_IS_SET`, `PR_GET_SECUREBITS` | Real | 1, 0, and 0 |
-| `PR_CAPBSET_DROP`, `PR_SET_SECUREBITS` with a nonzero value | Stub | EINVAL for root, EPERM for a user |
+| `PR_CAPBSET_DROP` | Stub | EPERM for a capability that exists. EINVAL for root past the last one, so a loop that stops at EINVAL does not take the refusal for the end |
+| `PR_SET_SECUREBITS` with a nonzero value | Stub | EINVAL for root, EPERM for a user |
 | `PR_CAP_AMBIENT_RAISE` | Refused | EPERM: no capability is inheritable |
 | `PR_CAP_AMBIENT_LOWER`, `PR_CAP_AMBIENT_CLEAR_ALL`, `PR_SET_SECUREBITS` 0 | Real | 0: already so. `PR_SET_SECUREBITS` is EPERM for a user |
 
@@ -54,8 +55,8 @@ other set-ID programs run without their privilege and so refuse. <!-- claim-lint
 the kernel uses both for test requests. libbreenix has the same constants in `process`, and `CAPGET` and `CAPSET` in
 `syscall::nr`. There are no C wrappers for capget and capset, which capget(2) also says of glibc: use `syscall`.
 
-capget's `pid` is a process ID. Breenix numbers threads and processes apart, so a thread ID works only where no
-process has that number.
+capget's `pid` is the caller's own thread ID or a process ID. Breenix numbers threads and processes apart, so
+another thread's ID works only where no process has that number.
 
 ## Sources
 
