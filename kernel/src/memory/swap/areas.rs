@@ -154,8 +154,4 @@ impl<D> Area<D> {
     pub fn usage(&self) -> Usage {
         Usage { total: self.slots.total(), used: self.slots.used(), priority: self.priority }
     }
-
-    pub fn closed(&self) -> bool {
-        self.closed
-    }
 }

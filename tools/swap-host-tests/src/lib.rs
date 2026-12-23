@@ -16,7 +16,7 @@ mod shadow;
 #[path = "../../../kernel/src/memory/swap/slots.rs"]
 mod slots;
 
-use areas::{Areas, Entry, MOST_AREAS};
+use areas::{Areas, Entry, Usage, MOST_AREAS};
 use header::{last_page, request, Request, PAGE};
 use shadow::Shadow;
 use slots::Slots;
@@ -156,6 +156,7 @@ fn an_area_goes_only_when_it_is_empty_and_thirty_two_fit() {
     let mut areas = Areas::new();
     let index = add(&mut areas, "only", 4, None);
     let entry = areas.take(3).unwrap();
+    assert_eq!(areas.get(index).unwrap().usage(), Usage { total: 4, used: 1, priority: -1 });
     assert!(areas.remove(index).is_none());
     areas.written(entry);
     assert_eq!(areas.release(entry), None);
@@ -205,6 +206,8 @@ fn a_shadow_finds_its_pages_in_order_and_ends_empty() {
     assert_eq!(shadow.next(2 * MIB + 4096, 40 * MIB), None, "nothing before the end");
     assert_eq!(shadow.pages_in(2 * MIB, 40 * MIB + 0x5000), 2);
     assert_eq!(shadow.pages_in(0, u64::MAX), 5);
+    assert_eq!(areas.frame(entries[0]), Some(1), "a page is in its frame until it is written");
+    assert_eq!(entries[4].page(), 5, "slot 0 is the header");
 
     let mut gone = Vec::new();
     shadow.clear(2 * MIB, 40 * MIB + 0x5000, |entry| gone.push(entry));

@@ -43,7 +43,8 @@ fn page_at(address: u64) -> Page<Size4KiB> {
 /// Whether a mapping's pages may go to swap: private memory with no file and no
 /// shared object behind it, and no mmap still installing its pages.
 fn swappable(vma: &Vma) -> bool {
-    vma.flags.contains(MmapFlags::ANONYMOUS | MmapFlags::PRIVATE)
+    vma.flags.contains(MmapFlags::ANONYMOUS)
+        && vma.flags.contains(MmapFlags::PRIVATE)
         && vma.backing.is_none()
         && vma.shm.is_none()
         && vma.reservation == 0
