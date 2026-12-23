@@ -200,9 +200,9 @@ pub(super) fn snapshot() -> Result<Vec<(u64, u64, bool, u64)>, i32> {
         let registry = FILES.lock();
         files.try_reserve(registry.len()).map_err(|_| errno::ENOMEM)?;
         for (key, locks) in registry.iter() {
-            // Same synthetic devices and mount numbering as sys_fstat.
+            // The same devices as sys_fstat.
             let (dev, ino) = match key {
-                FileKey::Inode { mount, inode, .. } => (*mount as u64 + 1, *inode),
+                FileKey::Inode { mount, inode, .. } => (super::vfs::device_number(*mount, *inode), *inode),
                 FileKey::Pipe(ino) => (0xffff0001, *ino),
                 FileKey::Device(ino) => (0xffff0002, *ino),
                 FileKey::DevfsDirectory => (0xffff0002, 1),

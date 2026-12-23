@@ -88,6 +88,18 @@ pub struct NodeTimes {
     pub btime: Option<Timestamp>,
 }
 
+/// The bits of an inode number that name its tree, when one mounted storage
+/// serves several (`breenfs::ops::TREE_TAGS`). 0 on every other filesystem.
+pub const TREE_BITS: u64 = 3 << 62;
+
+/// stat(2)'s `st_dev` for inode `ino` of storage `mount` (`VNode::mount`).
+/// Each tree of a storage has its own number, since link(2) and rename(2)
+/// refuse to cross between them, and binds of one tree share it. The tree is
+/// in bits 28 and 29, which stay in the minor number.
+pub const fn device_number(mount: usize, ino: u64) -> u64 {
+    (mount as u64 + 1) | (ino & TREE_BITS) >> 34
+}
+
 /// An open inode. The opaque backend pin retains its incarnation; dropping it
 /// must do no I/O. Opens of one incarnation share its size and mapping state.
 pub struct VNode {

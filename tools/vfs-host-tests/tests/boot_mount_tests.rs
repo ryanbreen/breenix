@@ -207,6 +207,19 @@ fn formats() -> [Format; 2] {
     ]
 }
 
+/// Field 3 of the mountinfo line for the mount at `path`.
+fn mountinfo_device(path: &str) -> String {
+    let text = String::from_utf8(crate::mount_ops::info(b"/").unwrap()).unwrap();
+    let rows: Vec<Vec<_>> = text.lines().map(|line| line.split(' ').collect()).collect();
+    rows.iter().find(|row| row[4] == path).unwrap()[2].to_owned()
+}
+
+/// What stat(2) shows for `node`, printed as mountinfo prints it.
+fn stat_device(node: &crate::vfs::VNode) -> String {
+    let (major, minor) = crate::vfs::mountinfo::device_numbers(crate::vfs::device_number(node.mount, node.ino));
+    format!("{major}:{minor}")
+}
+
 #[test]
 fn persistent_root_is_writable_with_existing_data_binds() {
     let _registry = crate::statfs_support::TEST_MOUNTS.lock().unwrap();
@@ -234,6 +247,13 @@ fn persistent_root_is_writable_with_existing_data_binds() {
     let marker = root.open(root.lookup(base, b"generation").unwrap()).unwrap();
     let root_node = root.open(root_file).unwrap();
     let etc_node = shared.open(etc_file).unwrap();
+    // One writer serves both trees, and link(2) does not cross between them.
+    assert_eq!(root_node.mount, etc_node.mount);
+    assert_eq!(mountinfo_device("/"), stat_device(&root_node));
+    assert_ne!(stat_device(&root_node), stat_device(&etc_node));
+    for path in ["/root", "/etc", "/var", "/opt", "/srv", "/tmp", "/run"] {
+        assert_eq!(mountinfo_device(path), stat_device(&etc_node), "{path}");
+    }
     let mut bytes = [0; 2];
     assert_eq!(root.read(&marker, 0, &mut bytes), Ok(2));
     assert_eq!(&bytes, b"os");
@@ -370,6 +390,8 @@ fn root_volume_unmount_releases_staging_custody() {
     };
     assert_eq!((entered, staged_root), (id, STAGING_TREE | 2));
     let draft = mount::filesystem(id).unwrap();
+    let devices = ["/", "/run", "/run/breenix/paired/stage"].map(mountinfo_device);
+    assert_eq!(devices.iter().collect::<std::collections::BTreeSet<_>>().len(), 3, "{devices:?}");
     assert_eq!(draft.getattr(draft.lookup(staged_root, b"generation").unwrap()).unwrap().kind, NodeKind::Regular);
     let staged_write = || {
         let ino = match draft.lookup(staged_root, b"staged") {

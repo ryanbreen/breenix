@@ -9,7 +9,7 @@ use super::loop_channel::Backing;
 use super::loops::FileId;
 use super::BlockError;
 use crate::fs::errno::Errno;
-use crate::fs::vfs::{FileSystem, VNode, WriteAt, WriteReq};
+use crate::fs::vfs::{device_number, FileSystem, VNode, WriteAt, WriteReq};
 use crate::ipc::fd::{FdKind, FileDescriptor, RegularFile};
 use crate::memory::file_map::{DiskFile, MapState};
 use crate::syscall::errno::{EBADF, EINVAL, ENOMEM};
@@ -36,7 +36,7 @@ impl File {
         let FdKind::RegularFile(file) = &entry.kind else { return Err(EINVAL) };
         let id = FileId {
             mount: file.open.node.mount,
-            device: file.mount_id as u64 + 1,
+            device: device_number(file.mount_id, file.open.node.ino),
             inode: file.open.node.ino,
         };
         if !entry.readable() {

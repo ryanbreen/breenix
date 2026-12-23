@@ -13,7 +13,7 @@ use crate::fs::namei;
 use crate::fs::native_namei as namei;
 use crate::fs::tmpfs::Tmpfs;
 use crate::fs::vfs::{
-    held_names,
+    device_number, held_names,
     mount_request::tmpfs_options,
     mount_table::InodeKey,
     mountinfo::{device_numbers, push_line, Line},
@@ -167,7 +167,7 @@ pub fn info(within: &[u8]) -> Result<Vec<u8>, Errno> {
             Some(fs) => {
                 let node = fs.open(row.root)?;
                 // stat(2)'s st_dev for a file here.
-                device = node.mount as u64 + 1;
+                device = device_number(node.mount, node.ino);
                 (root, _) = names::path_from(fs.root()?, &node)?;
                 read_only = fs.failure().is_some() || fs.read_only()?;
                 fs.super_options(&mut options).map_err(out_of_memory)?;

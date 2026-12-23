@@ -1265,7 +1265,7 @@ fn descriptor_stat(source: StatSource<'_>) -> Result<Stat, u64> {
                 Ok(attrs) => attrs,
                 Err(error) => return Err(error.into()),
             };
-            stat.st_dev = (mount_id as u64) + 1;
+            stat.st_dev = crate::fs::vfs::device_number(mount_id, attrs.ino);
             stat.st_ino = attrs.ino;
             stat.st_mode = attrs.attrs.mode;
             stat.st_uid = attrs.attrs.uid;
@@ -1345,7 +1345,7 @@ fn fill_handle_stat(
 }
 
 fn fill_node_stat(stat: &mut Stat, attrs: &crate::fs::vfs::NodeAttrs, mount: usize) {
-    stat.st_dev = (mount as u64) + 1;
+    stat.st_dev = crate::fs::vfs::device_number(mount, attrs.ino);
     stat.st_ino = attrs.ino;
     stat.st_mode = attrs.attrs.mode;
     stat.st_uid = attrs.attrs.uid;

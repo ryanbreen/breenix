@@ -1966,7 +1966,7 @@ fn generate_locks() -> Result<String, i32> {
     for (key, row) in locks::snapshot().map_err(oom)? {
         id += 1;
         reports::lock(&mut out, id, "POSIX", row.kind == locks::LockKind::Write,
-            row.owner, key.mount_id as u64 + 1, key.inode, row.range.start, row.range.end).map_err(oom)?;
+            row.owner, crate::fs::vfs::device_number(key.mount_id, key.inode), key.inode, row.range.start, row.range.end).map_err(oom)?;
     }
     for (dev, ino, write, pid) in flock::snapshot().map_err(oom)? {
         id += 1;
