@@ -124,7 +124,7 @@ fn a_spawned_app_gets_the_session_and_default_signals_on_both_spawn_paths() {
     let binary = dir.join("spawn-check");
     fs::write(&source, fixture).unwrap();
     let build = Command::new("rustc").args(["--edition=2021", "--test", "-Dwarnings"])
-        .args(["--cfg", "feature=\"std\"", "--check-cfg", "cfg(feature, values(\"std\"))"])
+        .args(["--cfg", "feature=\"std\"", "--check-cfg", "cfg(test)", "--check-cfg", "cfg(feature, values(\"std\"))"])
         .arg(&source).arg("-o").arg(&binary).output().unwrap();
     assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
     let session = ["HOME=/home/ud", "USER=ud", "LOGNAME=ud", "SHELL=/bin/bsh", "PATH=/usr/bin:/bin:/usr/local/bin"];
