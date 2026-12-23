@@ -39,9 +39,6 @@ unsafe extern "C" {
     fn getuid() -> u32;
 }
 
-/// Where the pointer is when it is outside the window: over no row and no control.
-const OUTSIDE: (i32, i32) = (-1, -1);
-
 const USAGE: &str = "usage: bfiles [FOLDER] | bfiles --info PATH";
 
 /// Start a program without a shell.
@@ -134,7 +131,7 @@ fn run_browser(start: Option<PathBuf>) -> Result<(), String> {
     let mut right = false;
     let mut shape = pointer::Followed::default();
     // Where the pointer is, in logical units, or outside the window.
-    let mut pointed = OUTSIDE;
+    let mut pointed = ui::OUTSIDE;
     // Where the desktop's drag last was, as its event gave it.
     let mut over = (0, 0);
     let mut places_checked = Instant::now();
@@ -228,15 +225,15 @@ fn run_browser(start: Option<PathBuf>) -> Result<(), String> {
                 }
                 // Outside the window it is over no row. A press that began inside keeps it.
                 Event::PointerLeave { .. } if !down && !right => {
-                    pointed = OUTSIDE;
-                    app.pointer(&InputState::from_raw(OUTSIDE.0, OUTSIDE.1, 0, 0, t));
+                    pointed = ui::OUTSIDE;
+                    app.pointer_leave(t);
                 }
                 Event::DragOver { x, y, modifiers, kind } => {
                     over = (*x, *y);
                     app.drag_over((x / s, y / s), modifiers.alt, || if kind == ui::FILES { drag::read(id).ok() } else { None });
                 }
                 Event::DragLeave => app.drag_leave(),
-                Event::DragDrop { x, y, modifiers } => app.drag_drop((x / s, y / s), modifiers.alt),
+                Event::DragDrop { x, y, modifiers } => app.drag_drop((x / s, y / s), modifiers.alt, d.time_ns),
                 Event::DragEnded => app.drag_ended(),
                 Event::Scroll { delta_y, .. } => app.wheel(*delta_y),
                 Event::PointerCancel => {

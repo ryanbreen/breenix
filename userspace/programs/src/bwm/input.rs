@@ -119,7 +119,8 @@ pub(super) fn send_id(id: u64, input: Input) {
     } else {
         core_input::abi::derived_serial(source.serial, derived).expect("input derivation")
     };
-    event.time_ns = source.time_ns;
+    // A drop has its release's time already.
+    if event.time_ns == 0 { event.time_ns = source.time_ns; }
     // A drag's notice can come between input events, and brings the keys held then.
     event.modifiers |= source.flags;
     context.accounted |= raw;

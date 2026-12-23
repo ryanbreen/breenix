@@ -71,7 +71,7 @@ fn a_drop_reaches_the_window_under_the_pointer() {
     desk.drags.answer(SOURCE, Answer::Move, (10, 10));
     desk.drags.answer(TARGET, Answer::Copy, (10, 10));
     assert!(desk.drags.label().is_some_and(|(_, copying)| copying));
-    assert_eq!(desk.drags.release(0), [(TARGET, Heard::Drop { x: 10, y: 10, modifiers: 0 })]);
+    assert_eq!(desk.drags.release(3), [(TARGET, Heard::Drop { x: 10, y: 10, modifiers: 0, released: 3 })]);
     assert!(!desk.drags.active());
     // The target can still read the data, and the source hears once the work is done.
     assert!(desk.drags.read(TARGET).is_some());
@@ -109,10 +109,10 @@ fn escape_a_closed_target_and_no_taker_drop_nothing() {
     let mut desk = over();
     assert_eq!(desk.aim((300, 300)), [(TARGET, Heard::Leave)]);
     assert_eq!(desk.drags.release(0), [(SOURCE, Heard::Ended)]);
-    // A release waits for a slow answer, though not for ever.
+    // A release waits for a slow answer, though not for ever, and the drop still says when it was.
     let mut desk = over();
     assert!(desk.drags.release(5).is_empty() && !desk.drags.active());
-    assert_eq!(desk.drags.answer(TARGET, Answer::Move, (70, 40)), [(TARGET, Heard::Drop { x: 70, y: 40, modifiers: 0 })]);
+    assert_eq!(desk.drags.answer(TARGET, Answer::Move, (70, 40)), [(TARGET, Heard::Drop { x: 70, y: 40, modifiers: 0, released: 5 })]);
     let mut desk = over();
     desk.drags.release(5);
     assert_eq!(desk.drags.deadline(), Some(5 + ANSWER_NS));
@@ -133,7 +133,7 @@ fn a_no_for_a_point_the_pointer_has_left_does_not_cancel_the_drop() {
         assert!(desk.drags.answer(TARGET, Answer::No, (70, 40)).is_empty());
         desk
     };
-    assert_eq!(released().drags.answer(TARGET, Answer::Move, (80, 40)), [(TARGET, Heard::Drop { x: 80, y: 40, modifiers: 0 })]);
+    assert_eq!(released().drags.answer(TARGET, Answer::Move, (80, 40)), [(TARGET, Heard::Drop { x: 80, y: 40, modifiers: 0, released: 5 })]);
     assert_eq!(released().drags.answer(TARGET, Answer::No, (80, 40)), [(TARGET, Heard::Leave), (SOURCE, Heard::Ended)]);
 }
 

@@ -101,9 +101,9 @@ impl DragDesk {
                     kind[..offer.kind.len()].copy_from_slice(offer.kind.as_bytes());
                     Input::DragOver { x, y, modifiers, kind, len: offer.kind.len() as u32 }
                 }
-                Heard::Drop { x, y, modifiers } => {
+                Heard::Drop { x, y, modifiers, released } => {
                     self.landed = Some(window);
-                    Input::DragDrop { x, y, modifiers }
+                    Input::DragDrop { x, y, modifiers, released }
                 }
                 Heard::Leave => Input::DragLeave,
                 Heard::Ended => Input::DragEnded,

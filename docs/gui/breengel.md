@@ -1466,14 +1466,16 @@ its words, count, and plus as a `status` node named `drag-label` in the desktop'
 | --- | --- | --- |
 | `DragOver` | the window whose content is under the pointer, the source too | `x`, `y`, `modifiers`, and the offer's kind in `text` |
 | `DragLeave` | the window it was over, when it leaves or is cancelled | |
-| `DragDrop` | the window it was released over | `x`, `y`, `modifiers` |
+| `DragDrop` | the window it was released over | `x`, `y`, `modifiers`, and the release's time in `time_ns` |
 | `DragEnded` | the source, once the drag was cancelled or its drop is finished | |
 
 `DragOver` comes again when the pointer or the modifiers change. A window that knows the kind reads the data
 with `drag::read`, marks its target, and answers with `drag::answer`: `No`, `Move`, or `Copy`, which puts the plus on
 the label. It answers each `DragOver`, with the point that event gave, and again if what is at that point changes.
-A release where the last answer is `Move` or `Copy` is a `DragDrop`, and the window comes to the front. It looks at
-the target again, does the work, and calls `drag::finish`, even if it found no work to do. Where the answer for the
+A release where the last answer is `Move` or `Copy` is a `DragDrop`, and the window comes to the front. It finds
+the target that was at the point at the event's time, by `ui_clock`, since its content may have scrolled between the
+release and the event. It does the work and calls `drag::finish`, even if it found no work to do. Files also holds
+its rows still for a quarter of a second before a drag near their top or bottom scrolls them. Where the answer for the
 point is `No`, or no window is under the pointer, the release cancels. A window that has not answered yet, or whose
 `No` was for an earlier point, has one second to answer after the release.
 Escape, the source or the target closing, and the target being minimized cancel too. A cancelled

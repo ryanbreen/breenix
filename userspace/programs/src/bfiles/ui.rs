@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use breengel::drag::{Answer as Takes, Offer};
+use libbreenix::ui_clock;
 use libbui::drag::{self, Drag, DragEvent, DragLabel};
 use libbui::shortcut::Shortcut;
 use libbui::tree::{Flag, Node, Role};
@@ -123,6 +124,9 @@ struct Running {
     dropped: bool,
 }
 
+/// The folder a drop would go into, and its outline.
+type Target = (Vec<u8>, Rect);
+
 /// A drag over this window that the desktop carries, from another window or this one.
 struct Incoming {
     paths: Vec<Vec<u8>>,
@@ -130,10 +134,18 @@ struct Incoming {
     option: bool,
     /// What the desktop last heard a release would do.
     told: Option<Takes>,
+    /// The targets at `at` as the rows scrolled, each with the UI clock's time it became one:
+    /// a drop goes into the one there at the release, which this window hears of later.
+    aims: Vec<(u64, Option<Target>)>,
 }
 
-/// How often a drag held near the rows' top or bottom scrolls them.
+/// How long a drag is held near the rows' top or bottom before they scroll, so that a quick
+/// drop there finds them where they were, and how often they scroll from then on.
+const SCROLL_AFTER: Duration = Duration::from_millis(250);
 const SCROLL_EVERY: Duration = Duration::from_millis(25);
+
+/// Where the pointer is when it is outside the window: over no row and no control.
+pub const OUTSIDE: (i32, i32) = (-1, -1);
 
 /// The status bar's height and the toolbar buttons' size, in logical units.
 const STATUS_H: i32 = 30;
@@ -161,9 +173,10 @@ pub struct App {
     /// A drag of this window's own, until the desktop takes it over.
     drag: Drag<Vec<Vec<u8>>>,
     incoming: Option<Incoming>,
-    scrolled: Instant,
-    /// The drop target under a drag, and its outline.
-    target: Option<(Vec<u8>, Rect)>,
+    /// When the rows next scroll, while a drag is where it scrolls them.
+    scroll_at: Option<Instant>,
+    /// The drop target under a drag.
+    target: Option<Target>,
     /// A press on one of several selected rows: select it alone on release, unless it dragged.
     collapse: Option<Vec<u8>>,
     /// Select these once the shown folder lists them.
@@ -280,7 +293,7 @@ impl App {
             queue: VecDeque::new(),
             drag: Drag::default(),
             incoming: None,
-            scrolled: Instant::now(),
+            scroll_at: None,
             target: None,
             collapse: None,
             pending_select: Vec::new(),
@@ -365,6 +378,8 @@ impl App {
             self.h = h;
             self.lay_out();
         }
+        // A new size in device pixels can be the same in logical units, and still needs drawing.
+        self.redraw = true;
     }
 
     /// Place everything in the window again: its size, what is open, or the font has changed.
@@ -695,7 +710,14 @@ impl App {
         }
     }
 
-    /// The pointer left the window, or the compositor took it.
+    /// The pointer left the window with no button held.
+    pub fn pointer_leave(&mut self, time_ms: u64) {
+        self.pointer(&InputState::from_raw(OUTSIDE.0, OUTSIDE.1, 0, 0, time_ms));
+        // It is above the menu bar's bottom there, so the rows have not heard of it.
+        self.unhover();
+    }
+
+    /// The compositor took the pointer.
     pub fn pointer_cancel(&mut self) {
         if self.drag.is_armed() || self.drag.is_dragging() {
             self.drag.cancel();
@@ -732,19 +754,25 @@ impl App {
     /// A drag the desktop carries is at (`x`, `y`) over this window, with Option held or not.
     /// `read` gives the files it drags, if that is what they are.
     pub fn drag_over(&mut self, at: (i32, i32), option: bool, read: impl FnOnce() -> Option<Vec<u8>>) {
-        let paths: Vec<Vec<u8>> = match self.incoming.take() {
-            Some(i) => i.paths,
+        let (paths, mut aims) = match self.incoming.take() {
+            Some(i) if i.at == at => (i.paths, i.aims),
+            Some(i) => (i.paths, Vec::new()),
             None => {
+                self.scroll_at = None;
                 self.menu.close();
                 self.context = None;
                 self.tooltip.hide();
                 self.unhover();
                 let data = read().unwrap_or_default();
-                data.split(|&b| b == 0).filter(|p| p.first() == Some(&b'/')).map(<[u8]>::to_vec).collect()
+                let paths = data.split(|&b| b == 0).filter(|p| p.first() == Some(&b'/')).map(<[u8]>::to_vec).collect();
+                (paths, Vec::new())
             }
         };
         self.aim(at, &paths);
-        self.incoming = Some(Incoming { paths, at, option, told: None });
+        aims.push((ui_clock::now_ns(), self.target.clone()));
+        self.incoming = Some(Incoming { paths, at, option, told: None, aims });
+        // An answer not sent yet was for an earlier point.
+        self.effects.retain(|e| !matches!(e, Effect::Takes(_)));
         self.tell();
     }
 
@@ -759,8 +787,6 @@ impl App {
         };
         if i.told != Some(takes) {
             i.told = Some(takes);
-            // Only the newest answer counts.
-            self.effects.retain(|e| !matches!(e, Effect::Takes(_)));
             self.effects.push(Effect::Takes(takes));
         }
     }
@@ -772,10 +798,18 @@ impl App {
         self.redraw = true;
     }
 
-    /// The desktop's drag was released at (`x`, `y`).
-    pub fn drag_drop(&mut self, at: (i32, i32), option: bool) {
-        let paths = self.incoming.take().map(|i| i.paths).unwrap_or_default();
+    /// The desktop's drag was released at (`x`, `y`), when the UI clock was at `released`.
+    pub fn drag_drop(&mut self, at: (i32, i32), option: bool, released: u64) {
+        let (paths, aims) = match self.incoming.take() {
+            Some(i) if i.at == at => (i.paths, i.aims),
+            i => (i.map(|i| i.paths).unwrap_or_default(), Vec::new()),
+        };
         self.aim(at, &paths);
+        // The rows may have scrolled since. The first target stands for a release this window
+        // had not caught up with.
+        if let Some((_, then)) = aims.iter().rfind(|(since, _)| *since <= released).or(aims.first()) {
+            self.target = then.clone().filter(|_| self.dialog.is_none());
+        }
         self.drop_on(paths, option, true);
     }
 
@@ -808,13 +842,21 @@ impl App {
     /// Scroll the rows under a drag, whether or not the pointer moves.
     fn scroll_under_drag(&mut self) {
         let step = self.scroll_step();
-        if step == 0 || self.scrolled.elapsed() < SCROLL_EVERY {
+        if step == 0 {
+            self.scroll_at = None;
             return;
         }
-        self.scrolled = Instant::now();
+        let now = Instant::now();
+        if now < *self.scroll_at.get_or_insert(now + SCROLL_AFTER) {
+            return;
+        }
+        self.scroll_at = Some(now + SCROLL_EVERY);
         self.browser.scroll_by(step);
-        if let Some(i) = self.incoming.take() {
+        if let Some(mut i) = self.incoming.take() {
             self.aim(i.at, &i.paths);
+            if i.aims.last().is_none_or(|(_, last)| *last != self.target) {
+                i.aims.push((ui_clock::now_ns(), self.target.clone()));
+            }
             self.incoming = Some(i);
             self.tell();
         } else if let (Some(at), Some(dragged)) = (self.drag.at(), self.drag.payload().cloned()) {
