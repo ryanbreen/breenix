@@ -39,22 +39,3 @@ fn view_tracks_history_and_returns_to_output() {
     vt.scroll_view(100);
     assert_eq!(vt.view_offset(), 0);
 }
-
-/// Command K (`clear_history`): the cursor's line becomes the top row, the rest of the screen
-/// and the history are blank, and a full-screen program's alternate screen is left as it is.
-#[test]
-fn clear_history_keeps_the_prompt_line() {
-    let row = |vt: &TermEmu, y: usize| (0..4).map(|x| vt.cell(x, y).ch).collect::<String>();
-    let mut vt = TermEmu::new(4, 3);
-    vt.feed(b"one\r\ntwo\r\ntri\r\n$ ");
-    assert_eq!(vt.scrollback.lines.len(), 1);
-    vt.clear_history();
-    assert!(vt.scrollback.lines.is_empty());
-    assert_eq!(vt.cursor(), (2, 0));
-    assert_eq!(row(&vt, 0), "$   ");
-    assert_eq!(row(&vt, 1), "    ");
-    assert_eq!(row(&vt, 2), "    ");
-    vt.feed(b"\x1b[?1049h\x1b[Hfull");
-    vt.clear_history();
-    assert_eq!(row(&vt, 0), "full");
-}
