@@ -94,7 +94,8 @@ def run(task, branch, commit, command):
     def taken(state):
         state['lanes'][number - 1].update(task=task, branch=branch, since=now())
         state['waiting'] = [entry for entry in state['waiting'] if entry['pid'] != os.getpid()]
-    update(taken)
+    busy = sum(lane['task'] is not None for lane in update(taken)['lanes'])
+    jobs = min(12, max(4, os.cpu_count() // busy))
     try:
         if not folder.exists():
             git(ROOT, 'worktree', 'add', '--quiet', '--lock', '--detach', folder, held=held)
@@ -105,7 +106,7 @@ def run(task, branch, commit, command):
         subprocess.run([folder / 'scripts/rust-fork.sh', 'sync'], check=True, stdout=sys.stderr, pass_fds=held)
         environment = {name: value for name, value in os.environ.items() if name not in (
             'CARGO_TARGET_DIR', 'CARGO_BUILD_TARGET_DIR', 'BREENIX_RUST_FORK_LIBRARY')}
-        with subprocess.Popen(command, cwd=folder, env={**environment, 'CARGO_BUILD_JOBS': '4'},
+        with subprocess.Popen(command, cwd=folder, env={**environment, 'CARGO_BUILD_JOBS': str(jobs)},
                               pass_fds=held) as child:
             for name in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
                 signal.signal(name, lambda received, _: child.send_signal(received))
