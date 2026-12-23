@@ -237,6 +237,9 @@ mod arch_impl {
     }
 }
 
+/// What a sent interrupt tells the stall checks; no part of the protocol.
+mod tickless { pub fn note_kick(_: usize) {} }
+
 /// `kick_scheduling_epoch` (exit-time retirement), extracted with the section,
 /// sends through this; it is no part of the wake protocol modeled here.
 fn send_sgi_outside_scheduler_lock(_: u32, _: usize) {

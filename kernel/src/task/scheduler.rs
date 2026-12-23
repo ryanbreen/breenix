@@ -366,6 +366,8 @@ use deadline_heap::DeadlineHeap;
 mod placement;
 mod rq;
 #[cfg(target_arch = "aarch64")]
+pub(crate) mod tickless;
+#[cfg(target_arch = "aarch64")]
 pub(crate) use rq::{Dispatch, PivotToken};
 mod timer_groups;
 
@@ -390,11 +392,12 @@ fn last_interrupt_return_tick(cpu: usize) -> u64 {
     crate::arch_impl::x86_64::smp::credited_to_tick(cpu)
 }
 
-/// Elsewhere a CPU is live by its scheduler entries alone.
-#[cfg(not(target_arch = "x86_64"))]
+/// aarch64: the latest tick at which `cpu`, idle, was waiting as it said it
+/// would or woke. Otherwise it is live by its scheduler entries alone.
+#[cfg(target_arch = "aarch64")]
 #[inline(always)]
-fn last_interrupt_return_tick(_cpu: usize) -> u64 {
-    0
+fn last_interrupt_return_tick(cpu: usize) -> u64 {
+    tickless::live_tick(cpu)
 }
 
 /// x86_64: the tick at which each CPU last returned from an interrupt with
@@ -415,8 +418,8 @@ fn last_dispatchable_return_tick(cpu: usize) -> u64 {
 }
 
 #[cfg(target_arch = "aarch64")]
-fn last_dispatchable_return_tick(_cpu: usize) -> u64 {
-    0
+fn last_dispatchable_return_tick(cpu: usize) -> u64 {
+    tickless::live_tick(cpu)
 }
 
 #[cfg(all(target_arch = "aarch64", feature = "boot_tests"))]
@@ -782,6 +785,7 @@ fn deliver_resched_sgi(target: usize, elidable: bool) {
         }
     }
     RESCHED_SGI_SENT.fetch_add(1, Ordering::Relaxed);
+    tickless::note_kick(target);
     crate::arch_impl::aarch64::gic::send_sgi(
         crate::arch_impl::aarch64::constants::SGI_RESCHEDULE as u8,
         target as u8,

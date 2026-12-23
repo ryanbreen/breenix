@@ -293,6 +293,9 @@ impl Dispatch {
                     if let Some(pid) = thread.owner_pid {
                         observe_exit_kick(pid);
                     }
+                    // Idle passes free what it leaves, some of it once every
+                    // CPU has entered the scheduler twice.
+                    scheduler::tickless::hold();
                 } else if !thread.state.is_blocked() {
                     thread.charge_cpu(crate::time::get_cpu_ticks());
                     thread.set_ready();

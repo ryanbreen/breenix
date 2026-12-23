@@ -514,6 +514,12 @@ static NEXT_CHECK: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(u64::MAX) }; 
 #[cfg(target_arch = "aarch64")]
 static NEXT_DEADLINE: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(u64::MAX) }; MAX_CPUS];
 
+/// The earliest deadline in `cpu`'s heap, for its timer while it waits idle.
+#[cfg(target_arch = "aarch64")]
+pub(super) fn next_deadline(cpu: usize) -> u64 {
+    NEXT_DEADLINE[cpu].load(Ordering::Acquire)
+}
+
 fn publish_next_check(cpu: usize, deadline: u64) {
     #[cfg(target_arch = "aarch64")]
     NEXT_DEADLINE[cpu].store(deadline, Ordering::Release);

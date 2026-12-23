@@ -1034,6 +1034,8 @@ pub extern "C" fn timer_interrupt_handler(frame: *const Aarch64ExceptionFrame) {
     if scheduler::is_cpu_idle(cpu_id) || scheduler::timer_deadline_due() {
         scheduler::set_need_resched();
     }
+    // This CPU's tick is on; those of idle CPUs may be off.
+    scheduler::tickless::wake_for_work(cpu_id);
 
     if let (Some(kind), false) = (resume_irq_kind, frame.is_null()) {
         trace_kernel_resume_timer_irq(unsafe { &*frame }, kind | 0x100);

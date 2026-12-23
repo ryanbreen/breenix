@@ -1986,6 +1986,9 @@ fn reclaim_daemon() {
         BOOT_RECLAIM_DAEMON_PASSES.fetch_add(1, Ordering::Relaxed);
         reclaim_deferred_process_resources();
         reclaim_daemon_sleep(if reclaim_work_queued() {
+            // A receipt waits for every CPU to enter the scheduler.
+            #[cfg(target_arch = "aarch64")]
+            scheduler::tickless::hold();
             RECLAIM_DAEMON_RETRY_NS
         } else {
             RECLAIM_DAEMON_IDLE_NS
@@ -2120,7 +2123,7 @@ fn reclaim_work_queued() -> bool {
 
 /// Block on the scheduler's timer heap for `interval_ns`, releasing the CPU
 /// immediately rather than retaining it in HLT until the next timer tick.
-fn reclaim_daemon_sleep(interval_ns: u64) {
+pub(super) fn reclaim_daemon_sleep(interval_ns: u64) {
     use crate::task::thread::ThreadState;
 
     let Some(tid) = scheduler::current_thread_id() else {

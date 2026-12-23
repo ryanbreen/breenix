@@ -10831,6 +10831,15 @@ static PROCESS_TESTS: &[TestDef] = &[
         timeout_ms: 5000,
         stage: TestStage::SerialBoot,
     },
+    // SerialBoot: the parallel cohort keeps every CPU busy.
+    #[cfg(target_arch = "aarch64")]
+    TestDef {
+        name: "idle_cpu_waits_without_a_tick",
+        func: crate::task::scheduler::tickless::idle_cpu_waits_without_a_tick_test,
+        arch: Arch::Aarch64,
+        timeout_ms: 10000,
+        stage: TestStage::SerialBoot,
+    },
     TestDef {
         name: "switched_out_owner_gate",
         func: crate::task::scheduler::switched_out_owner_gate_test,
