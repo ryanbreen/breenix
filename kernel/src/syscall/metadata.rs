@@ -9,10 +9,6 @@ use super::at_path::AT_FDCWD;
 const AT_SYMLINK_NOFOLLOW: u32 = 0x100;
 const AT_EMPTY_PATH: u32 = 0x1000;
 
-pub(crate) fn descriptor(fd: i32) -> Result<FdKind, u64> {
-    descriptor_entry(fd).map(|entry| entry.kind)
-}
-
 pub(crate) fn descriptor_entry(fd: i32) -> Result<FileDescriptor, u64> {
     snapshot(fd, FdTableInner::get)
 }
