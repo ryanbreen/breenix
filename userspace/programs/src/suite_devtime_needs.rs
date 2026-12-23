@@ -100,7 +100,7 @@ fn ok(what: &str, ret: i64) -> Checked {
     want(ret == 0, format!("{what} returned {ret}"))
 }
 
-fn message(error: CaseError) -> String {
+pub(super) fn message(error: CaseError) -> String {
     match error {
         CaseError::Fail(msg) | CaseError::Skip(msg) => msg,
     }

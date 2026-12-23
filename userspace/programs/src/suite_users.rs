@@ -25,6 +25,7 @@ use std::os::unix::fs::MetadataExt;
 mod suite_disks;
 mod suite_mount;
 mod suite_net_config;
+mod suite_net_ipv6;
 mod suite_net_needs;
 mod suite_net_raw;
 mod suite_proc_needs;
@@ -32,6 +33,8 @@ mod suite_sched_needs;
 mod suite_report_needs;
 mod suite_devtime_needs;
 mod suite_namespace_needs;
+mod suite_loop_needs;
+mod suite_swap_needs;
 mod suite_cap_needs;
 mod suite_seccomp;
 mod suite_proc_devices;
@@ -118,6 +121,10 @@ static SUITE: Suite = suite(
             case("net-pmtu", "IP_MTU_DISCOVER DO and PROBE refuse a datagram over the MTU, reported with it, DONT and WANT send it as RFC 791 fragments, and IP_MTU reads the path MTU", suite_net_needs::path_mtu),
             case("net-packet", "A root-only AF_PACKET socket exchanges ARP with the gateway, reports sockaddr_ll addresses, and refuses what packet(7) does not do", suite_net_needs::packet_socket),
             case("net-tunnel", "The tunnel requests are a stub: no tunnel exists (ENODEV), adding one is EOPNOTSUPP, and a user's add is EPERM", suite_net_needs::tunnel_stub),
+            case("inet6-loopback", "A user in ping_group_range pings ::1 with ICMPv6 echo requests alone, under the kernel's identifier, and is told the reply's address, interface, and hop limit", suite_net_ipv6::loopback),
+            case("inet6-link", "/proc/net/if_inet6 lists ::1 and the link-local address made from eth0's hardware address, which joins its groups, answers this host, and needs its interface named (EINVAL)", suite_net_ipv6::link),
+            case("inet6-neighbor", "An echo request to a link-local address nobody has sends three neighbor solicitations (RFC 4861) and is reported unreachable (EHOSTUNREACH)", suite_net_ipv6::neighbor),
+            case("inet6-stubs", "TCP, UDP, and raw sockets over IPv6 are stubs (EAFNOSUPPORT), and so are its group, MTU, packet information, and traffic class options (ENOPROTOOPT)", suite_net_ipv6::stubs),
             case("mount-flags", "nosuid, nodev, noexec, and read-only mounts each refuse what mount(2) says and nothing else, and only root mounts", suite_mount::flags),
             case("mount-remount", "A remount makes a tmpfs read-only (EROFS) and back, is refused while a file is open for writing (EBUSY), and can change one mount alone", suite_mount::remount),
             case("mount-bind", "A bind mount shows a directory at a second place, and a move takes the mount and its open files along", suite_mount::bind_and_move),
@@ -151,6 +158,14 @@ static SUITE: Suite = suite(
             case("ns-ioctls", "NS_GET_NSTYPE, NS_GET_USERNS, and NS_GET_OWNER_UID describe an initial namespace, which has no parent (EPERM for pid and user, EINVAL for the rest)", suite_namespace_needs::ioctls),
             case("ns-setns", "setns joins each initial namespace by its file or by a pidfd, refuses the caller's own user namespace, a mismatched type (EINVAL), and a reaped process (ESRCH), and is root's alone (EPERM)", suite_namespace_needs::joins),
             case("ns-setns-caller", "Joining the mount namespace returns a chrooted process to its root, and is refused while the root is shared (EINVAL); a threaded process may not join a time namespace (EUSERS)", suite_namespace_needs::caller_state),
+            case("loop-control", "/dev/loop-control finds, adds (EEXIST, EINVAL), and removes (ENODEV, EBUSY) loop devices, and a loop device's requests are root's alone (EACCES to open, EPERM to ask); LOOP_CHANGE_FD and the older status requests fail (ENOTTY), as do partition scans, encryption, and direct I/O (EINVAL)", suite_loop_needs::control_requests),
+            case("loop-file", "A loop device reads and writes its file's bytes within the offset and limit it was given, keeps them over a detach, grows with LOOP_SET_CAPACITY, refuses writers when read-only (EROFS), and detaches at the last close", suite_loop_needs::file_window),
+            case("loop-mount", "Files written through a BreenFS image mounted from a loop device are intact after an unmount, a detach, a new attach, and a mount; detaching, moving, or writing the mounted device fails (EBUSY)", suite_loop_needs::mounted_image),
+            case("swap-requests", "swapon and swapoff are root's (EPERM), take only a block device with a swap header (EINVAL, ENOENT, EROFS), and refuse one that is mounted, open for writing, or swap already (EBUSY); a device that is swap is not mounted, written, moved, or detached (EBUSY)", suite_swap_needs::requests),
+            case("swap-pages", "Pages that MADV_PAGEOUT writes to swap come back with their data for the program and for read and write, are counted in /proc/swaps, meminfo, sysinfo, status, and vmstat, and give their slots back when discarded or unmapped", suite_swap_needs::pages_out_and_in),
+            case("swap-fork", "After a fork with pages in swap, parent and child each see the data from before it and their own changes, through more trips to swap", suite_swap_needs::across_fork),
+            case("swap-off", "swapoff while two processes read and write swapped pages brings each page back unchanged and ends the area", suite_swap_needs::off_brings_pages_back),
+            case("swap-pressure", "When locked memory fills the machine, pages go to swap without being asked, their data is intact, and swapoff brings the rest back once memory is free", suite_swap_needs::under_pressure),
             case("no-new-privs", "no_new_privs takes only its documented arguments (EINVAL), cannot be cleared, stays one thread's own when a sibling changes the user IDs, and passes to fork, spawn, new threads, and exec", suite_cap_needs::no_new_privs),
             case("nnp-set-id", "Under no_new_privs a set-user-ID and set-group-ID program runs with its caller's own IDs, by root or another user, from any thread", suite_cap_needs::nnp_set_id),
             case("capget", "capget and /proc/<pid>/status report a full set at effective user ID 0 and an empty one for a user, in the version 1 and 3 layouts", suite_cap_needs::capget_sets),

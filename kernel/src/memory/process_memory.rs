@@ -141,6 +141,8 @@ pub struct ProcessPageTable {
     /// Pages copy-on-write faults copied into this space (`cow_copies`).
     cow_copies: u64,
     pub(crate) resident: crate::task::accounting::Resident,
+    /// The pages of this space that are in swap.
+    pub(crate) swapped: super::swap::shadow::Shadow,
     /// Superseded VMAs keep shared writer custody until this root retires.
     retired_vmas: super::vma_index::VmaIndex,
     /// x86_64: another row ran on the space this table served
@@ -303,6 +305,23 @@ impl LeafBatch {
 
     /// Invalidate every held leaf's translation, then release its frame.
     pub fn finish(&mut self) {
+        self.flush();
+        for leaf in self.leaves[..self.len].iter_mut().filter_map(Option::take) {
+            ProcessPageTable::release_leaf_record(leaf.record, leaf.frame);
+        }
+        self.len = 0;
+    }
+
+    /// Invalidate the held leaves' translations. Each frame keeps the leaf's
+    /// reference, for whoever holds the frame's number to give up with
+    /// `ProcessPageTable::release_owned_frame` (`memory::swap`).
+    pub(crate) fn flush_keeping_frames(&mut self) {
+        self.flush();
+        self.leaves[..self.len].fill_with(|| None);
+        self.len = 0;
+    }
+
+    fn flush(&self) {
         let Some(root) = self.leaves[0].as_ref().map(|leaf| leaf.root) else {
             return;
         };
@@ -311,10 +330,6 @@ impl LeafBatch {
             *page = leaf.record.page;
         }
         crate::memory::tlb::flush_user_pages(root, &pages[..self.len]);
-        for leaf in self.leaves[..self.len].iter_mut().filter_map(Option::take) {
-            ProcessPageTable::release_leaf_record(leaf.record, leaf.frame);
-        }
-        self.len = 0;
     }
 }
 
@@ -1008,6 +1023,7 @@ impl ProcessPageTable {
             space: next_address_space(),
             cow_copies: 0,
             resident: Default::default(),
+            swapped: super::swap::shadow::Shadow::new(),
             retired_vmas: super::vma_index::VmaIndex::new(),
         };
 
@@ -1159,6 +1175,7 @@ impl ProcessPageTable {
             space: next_address_space(),
             cow_copies: 0,
             resident: Default::default(),
+            swapped: super::swap::shadow::Shadow::new(),
             retired_vmas: super::vma_index::VmaIndex::new(),
             #[cfg(target_arch = "x86_64")]
             space_shared: true,
@@ -1652,6 +1669,18 @@ impl ProcessPageTable {
         frame: PhysFrame<Size4KiB>,
         flags: PageTableFlags,
     ) -> Result<(), &'static str> {
+        self.map_page_as(page, frame, flags, flags.contains(PageTableFlags::USER_ACCESSIBLE))
+    }
+
+    /// `map_page`, for a page that is the process's (`user_mapping`) even when
+    /// `flags` give the process no access to it, as PROT_NONE does.
+    pub(crate) fn map_page_as(
+        &mut self,
+        page: Page<Size4KiB>,
+        frame: PhysFrame<Size4KiB>,
+        flags: PageTableFlags,
+        user_mapping: bool,
+    ) -> Result<(), &'static str> {
         self.assert_not_copying();
         log::trace!(
             "ProcessPageTable::map_page called for page {:#x}",
@@ -1666,8 +1695,7 @@ impl ProcessPageTable {
             // First, ensure we're not trying to map kernel/non-canonical addresses as user pages.
             // Use the arch-specific canonical boundary instead of an x86_64 constant.
             let page_addr = page.start_address().as_u64();
-            if page_addr >= USER_STACK_REGION_END && flags.contains(PageTableFlags::USER_ACCESSIBLE)
-            {
+            if page_addr >= USER_STACK_REGION_END && user_mapping {
                 log::error!(
                     "Attempting to map kernel address {:#x} as user-accessible!",
                     page_addr
@@ -1690,7 +1718,6 @@ impl ProcessPageTable {
                 );
                 return Err("Cannot map into an inherited root page-table slot");
             }
-            let user_mapping = flags.contains(PageTableFlags::USER_ACCESSIBLE);
 
             // CRITICAL FIX: Check if page is already mapped before attempting to map
             // This handles the case where L3 tables are shared between processes
@@ -1758,7 +1785,7 @@ impl ProcessPageTable {
             // Page is not mapped, proceed with mapping
             // CRITICAL FIX: Use map_to_with_table_flags to ensure USER_ACCESSIBLE
             // is set on intermediate page tables (PML4, PDPT, PD) not just the final PT entry
-            let table_flags = if flags.contains(PageTableFlags::USER_ACCESSIBLE) {
+            let table_flags = if user_mapping {
                 // For user pages, intermediate tables need USER_ACCESSIBLE too
                 PageTableFlags::PRESENT | PageTableFlags::WRITABLE | PageTableFlags::USER_ACCESSIBLE
             } else {
@@ -1961,6 +1988,19 @@ impl ProcessPageTable {
     /// that holds this address space's mapping lock, as for
     /// `leaf_under_mapping_lock`.
     pub(crate) fn next_mapped_page_under_mapping_lock(&self, start: u64, end: u64) -> Option<Page<Size4KiB>> {
+        let mut no_limit = usize::MAX;
+        self.next_mapped_page_in_steps(start, end, &mut no_limit).ok()
+    }
+
+    /// `next_mapped_page_under_mapping_lock`, looking at no more than `steps`
+    /// descriptors, which it counts down. Without a page, the address to go on
+    /// from.
+    pub(crate) fn next_mapped_page_in_steps(
+        &self,
+        start: u64,
+        end: u64,
+        steps: &mut usize,
+    ) -> Result<Page<Size4KiB>, u64> {
         fn skip(address: u64, shift: u32) -> u64 {
             ((address >> shift) + 1)
                 .checked_shl(shift)
@@ -1968,7 +2008,8 @@ impl ProcessPageTable {
         }
         let phys_offset = crate::memory::physical_memory_offset();
         let mut address = start & !0xfff;
-        while address < end {
+        while address < end && *steps != 0 {
+            *steps -= 1;
             // SAFETY: every table reached is a present table descriptor of this
             // address space, read through the physical-memory offset mapping.
             unsafe {
@@ -2000,12 +2041,12 @@ impl ProcessPageTable {
                 }
                 let l1 = &table(l2.addr())[((address >> 12) & 0x1ff) as usize];
                 if !l1.is_unused() && !absent(l1.flags()) {
-                    return Some(Page::containing_address(VirtAddr::new(address)));
+                    return Ok(Page::containing_address(VirtAddr::new(address)));
                 }
             }
             address += 4096;
         }
-        None
+        Err(address)
     }
 
     fn release_leaf_record(record: LeafRecord, frame: PhysFrame) {
@@ -2019,12 +2060,46 @@ impl ProcessPageTable {
         }
     }
 
+    /// Give up the reference an owned leaf left on `frame`
+    /// (`LeafBatch::flush_keeping_frames`). The last one frees the frame.
+    pub(crate) fn release_owned_frame(frame: PhysFrame) {
+        Self::release_leaf_record(LeafRecord { page: 0, mapping: LeafMapping::Owned }, frame);
+    }
+
+    /// Whether the CPU has used a mapped page since this was last asked, for
+    /// swap's choice of pages. The caller holds the page-table lock. No flush:
+    /// a use through a translation some CPU still holds is missed, which only
+    /// makes the page look older.
+    #[cfg(target_arch = "x86_64")]
+    pub(crate) fn take_accessed(&mut self, page: Page<Size4KiB>) -> bool {
+        let Some((_, flags)) = self.leaf_under_mapping_lock(page) else { return false };
+        if !flags.contains(PageTableFlags::ACCESSED) {
+            return false;
+        }
+        // SAFETY: the frame and the permissions stay as they are.
+        match unsafe { self.mapper.update_flags(page, flags - PageTableFlags::ACCESSED) } {
+            Ok(flush) => {
+                flush.ignore();
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// The ARM64 tables are built with the access flag set, and this kernel does
+    /// not clear it, so they do not say.
+    #[cfg(target_arch = "aarch64")]
+    pub(crate) fn take_accessed(&mut self, _page: Page<Size4KiB>) -> bool {
+        false
+    }
+
     /// Release mapped user leaves exactly once while the caller owns a dead or
     /// never-published address space. The record proves custody of the virtual
     /// mapping; its current descriptor supplies the frame identity so a CoW
     /// replacement does not change the record's ownership key.
     pub(crate) fn release_mapped_leaves(&mut self) {
         self.assert_not_copying();
+        self.swapped.clear(0, u64::MAX, super::swap::release);
         if self.leaves.released {
             return;
         }
@@ -2059,6 +2134,12 @@ impl ProcessPageTable {
     /// the caller's frame budget, which is also used by table retirement.
     pub(crate) fn release_mapped_leaves_bounded(&mut self, budget: &mut u32) -> RetireProgress {
         self.assert_not_copying();
+        while !self.swapped.is_empty() {
+            if *budget == 0 {
+                return RetireProgress::Budgeted;
+            }
+            self.swapped.clear_some(budget, super::swap::release_frame);
+        }
         if self.leaves.released {
             return RetireProgress::Complete;
         }
@@ -2286,11 +2367,15 @@ impl ProcessPageTable {
 
     /// `store_user_u32`, telling a refusal from a word the table does not
     /// store to: Err when the word lies in a copy-on-write page whose private
-    /// copy could not be made, Ok(false) when the word is unaligned, outside
+    /// copy could not be made, or in a swapped page, Ok(false) when the word is unaligned, outside
     /// user space, unmapped or read-only.
     pub(crate) fn try_store_user_u32(&mut self, addr: u64, value: u32, pid: u64) -> Result<bool, &'static str> {
         if self.store_user_u32(addr, value, pid) {
             return Ok(true);
+        }
+        if self.swapped.get(addr).is_some() {
+            super::swap::refuse_fork();
+            return Err("the page is in swap");
         }
         let still_cow = addr % 4 == 0
             && addr < USER_STACK_REGION_END
@@ -2411,9 +2496,10 @@ impl ProcessPageTable {
                 return false;
             }
         };
-        let copied = self.map_page(page, new_frame, new_flags).is_ok();
+        // The process's page, though a PROT_NONE one has no user access.
+        let copied = self.map_page_as(page, new_frame, new_flags, true).is_ok();
         if !copied {
-            let _ = self.map_page(page, old_frame, old_flags);
+            let _ = self.map_page_as(page, old_frame, old_flags, true);
         }
         // Make the new descriptor visible to the table walker before EL0 resumes.
         #[cfg(target_arch = "aarch64")]
@@ -2433,6 +2519,30 @@ impl ProcessPageTable {
         crate::tracing::providers::process::trace_cow_copy(pid as u16, (far >> 12) as u16);
 
         true
+    }
+
+    /// Give the process a frame of its own for a page of a private mapping that
+    /// is about to be writable. Without write permission a page can have its
+    /// frame in common with another process, after a fork or a swapoff(2), and
+    /// not be marked copy-on-write. False when there is no memory for the copy.
+    pub(crate) fn unshare_page(&mut self, page: Page<Size4KiB>, pid: u64) -> bool {
+        let address = page.start_address().as_u64();
+        let Some((frame, flags)) = self.leaf_under_mapping_lock(page) else { return true };
+        if is_cow_page(flags) {
+            return self.resolve_cow_write(address, pid);
+        }
+        if !self.owns_image_page(address) || !crate::memory::frame_metadata::frame_is_shared(frame) {
+            return true;
+        }
+        if self.update_page_flags(page, make_cow_flags(flags)).is_err() {
+            return false;
+        }
+        let copied = self.resolve_cow_write(address, pid);
+        if !copied {
+            // With the mark, a write that is not permitted would get a copy.
+            let _ = self.update_page_flags(page, flags);
+        }
+        copied
     }
 
     /// Only image-owned leaves are writable through the unpublished ELF loader.
@@ -2812,6 +2922,7 @@ impl ProcessPageTable {
 impl Drop for ProcessPageTable {
     fn drop(&mut self) {
         self.assert_not_copying();
+        self.swapped.clear(0, u64::MAX, super::swap::release);
         // A retired root was unregistered before its frame went back, and the
         // address may already be a new space's root. Any other disposition
         // keeps the frame, so the address cannot be reissued and the entry

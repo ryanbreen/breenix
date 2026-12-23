@@ -722,6 +722,9 @@ impl MemoryOverlay {
 }
 
 impl BlockDevice for MemoryOverlay {
+    fn stacked(&self) -> bool {
+        self.inner.stacked()
+    }
     fn read_block(&self, block_num: u64, buf: &mut [u8]) -> Result<(), crate::block::BlockError> {
         let size = self.inner.block_size();
         if let Some(sector) = self.sectors.lock().get(&block_num) {

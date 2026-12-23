@@ -140,7 +140,7 @@ pub fn tap(bytes: &[u8], outgoing: bool, sender: Option<&Socket>) {
         return;
     };
     if frame.pkttype == link_layer::PACKET_MULTICAST
-        && !link_layer::passes_multicast_list(bytes, crate::net::multicast_groups().as_slice())
+        && !bytes.first_chunk().is_some_and(crate::net::passes_multicast)
     {
         return;
     }

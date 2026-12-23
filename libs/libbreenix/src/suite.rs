@@ -552,6 +552,8 @@ pub const NAMED_CASE_ALLOWANCES: &[(&str, &str, u64)] = &[
     // Eighteen sequential launches share a case deadline below the suite stall watchdog.
     ("gui-apps", "desktop/launch-each", 80_000),
     ("time", "clocks/rate-counter", 25_000),
+    // It fills the machine's memory: 32 GiB on the R240, a page at a time in four processes.
+    ("users", "proc-dev/swap-pressure", 60_000),
     ("toolchain", "linker/links-reference-objects", 30_000),
     ("toolchain", "c-core/corpus-three-producers", 45_000),
     ("toolchain", "c-core/hello-over-ssh", 60_000),

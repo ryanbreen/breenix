@@ -11,6 +11,11 @@ pub mod cache;
 pub mod cache_kernel;
 pub mod cache_report;
 pub mod claims;
+pub mod loop_abi;
+pub mod loop_channel;
+pub mod loop_file;
+pub mod loops;
+pub mod stacked;
 pub mod stats;
 pub mod table;
 
@@ -498,6 +503,11 @@ pub trait BlockDevice: Send + Sync {
     /// Whether the backing device refuses writes.
     fn is_read_only(&self) -> bool { false }
 
+    /// Whether the sectors are a file on another filesystem (a loop device),
+    /// so that a request here waits for that filesystem, which must not wait
+    /// for this device in turn (docs/devices/loop-devices.md, "What may wait
+    /// for what").
+    fn stacked(&self) -> bool { false }
     /// Hardware backend used for a device-specific write grant.
     fn hardware_disk(&self) -> Option<HardwareDisk> { None }
 

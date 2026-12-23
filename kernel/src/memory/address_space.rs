@@ -21,7 +21,7 @@ use alloc::vec::Vec;
 
 pub use super::address_space_core::{
     install_absent, FaultEnv, FaultMode, FaultSteps, Installed, Lookup, NoTarget, PageInstall, Resolution,
-    FAULT_LOCK_TRIES,
+    FAULT_LOCK_TRIES, FAULT_MEMORY_WAITS,
 };
 use super::process_memory::ProcessPageTable;
 use super::vma::Vma;
@@ -121,11 +121,14 @@ pub struct Tables {
     /// Top of the user stack, fixed when it is allocated.
     pub stack_top: u64,
     pub memory_locks: super::locked::MemoryLocks,
+    /// The last of `swapd`'s rounds that came by. The rows of one process's
+    /// threads share the space.
+    pub swap_round: u64,
 }
 
 impl Tables {
     pub fn new(table: Option<Box<ProcessPageTable>>) -> Self {
-        Self { table, stack_bottom: 0, stack_top: 0, memory_locks: Default::default() }
+        Self { table, stack_bottom: 0, stack_top: 0, memory_locks: Default::default(), swap_round: 0 }
     }
 }
 
@@ -310,6 +313,8 @@ pub struct MemorySnapshot {
     pub locked: u64,
     /// Pages copy-on-write faults copied into the space (`ProcessPageTable::cow_copies`).
     pub cow_copies: u64,
+    /// Pages in swap.
+    pub swapped_pages: u64,
 }
 
 impl MemorySnapshot {
@@ -337,6 +342,7 @@ impl MemorySnapshot {
             table_frames: tables.table.as_ref().map_or(0, |table| table.table_frames()),
             locked: tables.memory_locks.bytes(),
             cow_copies: tables.table.as_ref().map_or(0, |table| table.cow_copies()),
+            swapped_pages: tables.table.as_ref().map_or(0, |table| table.swapped.pages()),
         }
     }
 
@@ -348,9 +354,9 @@ impl MemorySnapshot {
 
 /// The kernel's side of `resolve_fault` (E2.9, docs/plans/e2-sleepable-contexts.md
 /// §5.2): a fault parks through `task::park` on the progress sequence it
-/// read. Reclaim has no progress sequence to wait on (E1 frees no memory on
-/// demand yet), so a fault that finds no frame does not wait: it fails as out
-/// of memory, E1's rule.
+/// read. A fault that finds no frame waits for a pass of `swapd` when there is
+/// room in swap. Otherwise it fails as out of memory, E1's rule, since memory is
+/// not freed on demand.
 pub struct KernelFaultEnv;
 
 static FAULT_RESTARTS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
@@ -363,7 +369,7 @@ impl FaultEnv for KernelFaultEnv {
     }
 
     fn reclaim(&self) -> Option<(&crate::sync::Progress, u64)> {
-        None
+        super::swap::ask(1, super::swap::ANY_ZONE)
     }
 
     fn restarted(&self, restarts: u32) {

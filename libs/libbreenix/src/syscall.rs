@@ -232,6 +232,8 @@ pub mod nr {
     pub const SETHOSTNAME: u64 = 170;
     pub const SETDOMAINNAME: u64 = 171;
     pub const SYSLOG: u64 = 103;
+    pub const SWAPON: u64 = 167;
+    pub const SWAPOFF: u64 = 168;
     pub const IOPRIO_SET: u64 = 251;
     pub const IOPRIO_GET: u64 = 252;
     // epoll
@@ -476,6 +478,8 @@ pub mod nr {
     pub const SETHOSTNAME: u64 = 161;
     pub const SETDOMAINNAME: u64 = 162;
     pub const SYSLOG: u64 = 116;
+    pub const SWAPON: u64 = 224;
+    pub const SWAPOFF: u64 = 225;
     pub const IOPRIO_SET: u64 = 30;
     pub const IOPRIO_GET: u64 = 31;
     // epoll

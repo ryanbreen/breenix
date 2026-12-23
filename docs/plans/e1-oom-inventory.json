@@ -126,6 +126,63 @@
    "reason": "The resize follows a try_reserve_exact of the same length."
   },
   {
+   "file": "kernel/src/fs/procfs/mod.rs",
+   "owner": "E1-20",
+   "error": "ENOMEM from the open or read of /proc/swaps",
+   "rollback": "before the read returns bytes",
+   "functions": [
+    "generate_swaps"
+   ],
+   "status": "converted",
+   "reason": "The report grows a TryString, and its name buffer has a fixed size."
+  },
+  {
+   "file": "kernel/src/memory/swap/mod.rs",
+   "owner": "E1-12",
+   "error": "ENOMEM from the open or read of /proc/swaps",
+   "rollback": "before the read returns bytes",
+   "functions": [
+    "list"
+   ],
+   "status": "converted",
+   "reason": "The pushes follow a try_reserve_exact of the most areas there can be."
+  },
+  {
+   "file": "kernel/src/memory/swap/paging.rs",
+   "owner": "E1-12",
+   "error": "the page stays mapped",
+   "rollback": "before the page is unmapped",
+   "functions": [
+    "Batch::fill"
+   ],
+   "status": "converted",
+   "reason": "The insert is Shadow::insert, which is fallible; the other pushes are into arrays."
+  },
+  {
+   "file": "kernel/src/memory/swap/shadow.rs",
+   "owner": "E1-12",
+   "error": "the page stays mapped; ENOMEM or EAGAIN from fork",
+   "rollback": "before the page is unmapped or the child is published",
+   "functions": [
+    "Shadow::copy_from",
+    "Shadow::insert",
+    "Table::insert"
+   ],
+   "status": "converted",
+   "reason": "A table is made with try_new_zeroed, and the inserts store into one."
+  },
+  {
+   "file": "kernel/src/memory/swap/slots.rs",
+   "owner": "E1-12",
+   "error": "ENOMEM from swapon(2)",
+   "rollback": "before the area is on",
+   "functions": [
+    "Slots::new"
+   ],
+   "status": "converted",
+   "reason": "The resize follows a try_reserve_exact of the same length."
+  },
+  {
    "file": "kernel/src/block/claims.rs",
    "owner": "E1-18",
    "error": "ENOMEM from mount(2) or open(2)",
@@ -215,6 +272,18 @@
    "status": "converted"
   },
   {
+   "file": "kernel/src/block/loops.rs",
+   "owner": "E1-18",
+   "error": "ENOMEM from umount(2) or a listing of /dev",
+   "rollback": "before the unmount begins, or before the listing is returned",
+   "functions": [
+    "numbers",
+    "without_files"
+   ],
+   "status": "converted",
+   "reason": "Each push follows a try_reserve of one entry."
+  },
+  {
    "file": "kernel/src/block/mod.rs",
    "owner": "E1-18",
    "error": "I/O error from fallible discovery; boot callers diagnose a refusal or use a boot expectation",
@@ -254,6 +323,17 @@
     "try_device"
    ],
    "status": "converted"
+  },
+  {
+   "file": "kernel/src/block/stacked.rs",
+   "owner": "E1-18",
+   "error": "BlockError::OutOfMemory",
+   "rollback": "before the worker takes a request",
+   "functions": [
+    "Worker::enter"
+   ],
+   "status": "converted",
+   "reason": "The push follows a try_reserve of one entry."
   },
   {
    "file": "kernel/src/block/table.rs",
@@ -1625,10 +1705,11 @@
    "rollback": "before the flag or the listing is published",
    "functions": [
     "hardware::list",
-    "hardware::mark_read_only"
+    "hardware::mark_read_only",
+    "hardware::nodes"
    ],
    "status": "converted",
-   "reason": "list reserves a disk's entry and those of its partitions before it pushes them. mark_read_only reserves one entry."
+   "reason": "list reserves a disk's entry and those of its partitions before it pushes them. mark_read_only reserves one entry. nodes reserves the disks and the loop devices before it fills the list."
   },
   {
    "file": "kernel/src/fs/devfs/entries.rs",
@@ -4695,7 +4776,7 @@
     "OwnedTableFrames::record",
     "OwnedTableFrames::reserve",
     "PrepareTables::install",
-    "ProcessPageTable::map_page",
+    "ProcessPageTable::map_page_as",
     "ProcessPageTable::new",
     "ProcessPageTable::prepare_user_range",
     "ProcessPageTable::read_user_bytes",
@@ -4820,6 +4901,28 @@
    "reason": "try_reserve_exact secures the header and payload before the pushes and extends fill it. A refused echo reply is counted in RX_REPLY_DROPS before anything reaches IP."
   },
   {
+   "file": "kernel/src/net/icmpv6.rs",
+   "owner": "E1-16",
+   "error": "a refusal its caller leaves as a lost error message",
+   "rollback": "Reserve the whole message before any of it is written",
+   "functions": [
+    "error"
+   ],
+   "status": "converted",
+   "reason": "try_reserve_exact secures the header and the quoted packet the extends copy."
+  },
+  {
+   "file": "kernel/src/net/inet6.rs",
+   "owner": "E1-16",
+   "error": "an echo reply lost, as on a wire",
+   "rollback": "Reserve the whole reply before any of it is written",
+   "functions": [
+    "answer_echo"
+   ],
+   "status": "converted",
+   "reason": "try_reserve_exact secures the request's bytes, which the reply copies."
+  },
+  {
    "file": "kernel/src/net/ipv4.rs",
    "owner": "E1-16",
    "error": "ENOBUFS",
@@ -4852,6 +4955,17 @@
    ],
    "status": "converted",
    "reason": "try_reserve secures both lines, with every value at its 20-digit maximum, before the pushes fill them."
+  },
+  {
+   "file": "kernel/src/net/ipv6.rs",
+   "owner": "E1-16",
+   "error": "ENOBUFS",
+   "rollback": "Reserve the complete packet before passing it to any queue",
+   "functions": [
+    "build"
+   ],
+   "status": "converted",
+   "reason": "try_reserve_exact secures the header and the payload before the extends copy them."
   },
   {
    "file": "kernel/src/net/mod.rs",
@@ -5253,16 +5367,20 @@
    "error": "ENOMEM on receive copy, or a refusal its caller counts or leaves as the pending error",
    "rollback": "Reserve the packet's bytes and the queue slot before charging the queue, and the receive copy before a packet or an error leaves its queue",
    "functions": [
+    "Addr::tell_pktinfo",
+    "Addr::tell_ttl",
     "ErrorQueue::push",
     "ErrorQueue::take",
     "PacketQueue::push_back",
     "Report::tell",
+    "_::tell_pktinfo",
+    "_::tell_ttl",
     "Wants::tell",
     "copy",
     "give"
    ],
    "status": "converted",
-   "reason": "copy and give reserve exactly what they extend by, and both queues reserve a slot before push_back. ErrorQueue::take and Wants::tell push to ControlList, a fixed array, and Report::tell calls ErrorQueue::push."
+   "reason": "copy and give reserve exactly what they extend by, and both queues reserve a slot before push_back. ErrorQueue::take, Wants::tell, tell_pktinfo, and tell_ttl push to ControlList, a fixed array, and Report::tell calls ErrorQueue::push."
   },
   {
    "file": "kernel/src/socket/icmp.rs",
@@ -5277,6 +5395,18 @@
    ],
    "status": "converted",
    "reason": "enter reserves its slot before the push, echo_request its exact length before the extend, and Watchers::of the exact count before it clones the weak references. Watchers::deliver calls PacketQueue::push_back, which reserves."
+  },
+  {
+   "file": "kernel/src/socket/icmp6.rs",
+   "owner": "E1-16",
+   "error": "ENOBUFS on send; a message the socket misses on receive",
+   "rollback": "Reserve the request before IP output",
+   "functions": [
+    "Icmp6Sock::sendmsg",
+    "Watchers::deliver"
+   ],
+   "status": "converted",
+   "reason": "try_reserve_exact secures the request the extend copies. Watchers::deliver calls PacketQueue::push_back, which reserves."
   },
   {
    "file": "kernel/src/socket/object.rs",

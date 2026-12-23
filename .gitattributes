@@ -13,6 +13,9 @@ tools/breenix-runs/Tests/Fixtures/05-runtime-anti-vacuity-strict-serial.txt -tex
 # capture and extended with required marker fields, including console CR bytes.
 tests/fixtures/udp-socket-lock-aarch64-serial.txt -text
 
+# A packed BreenFS volume a users suite case unpacks (docs/devices/loop-devices.md).
+userspace/programs/src/suite_loop_needs/volume.pack binary
+
 # Frozen reference copies (ruling 30, #1719): byte-identical to breengel-cpu-393, so
 # `git diff --check` skips them. This list must equal scripts/frozen-copies.json;
 # scripts/check-frozen-copies.py fails otherwise.

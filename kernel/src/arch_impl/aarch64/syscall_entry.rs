@@ -200,7 +200,7 @@ pub(crate) fn handle_el0_syscall(frame: &mut Aarch64ExceptionFrame) {
             crate::syscall::handlers::end_thread_group_peers((arg1 as i32) & 0xff);
             sys_exit_aarch64((arg1 as i32) & 0xff, Some(custody), true)
         }
-        Some(SyscallNumber::Fork) => sys_fork_aarch64(frame, crate::syscall::clone::ForkClone::FORK),
+        Some(SyscallNumber::Fork) => fork_again_after_swap(frame, crate::syscall::clone::ForkClone::FORK),
         Some(SyscallNumber::Exec) => {
             let exec_result = sys_exec_aarch64(frame, arg1, arg2, arg3);
             super::trace::trace_exec(b'H');
@@ -238,7 +238,7 @@ pub(crate) fn handle_el0_syscall(frame: &mut Aarch64ExceptionFrame) {
             // snapshot parent registers.
             if crate::syscall::clone::is_fork_style(arg1, arg2) {
                 match crate::syscall::clone::ForkClone::from_args(arg1, arg2, arg3, arg4, arg5) {
-                    Ok(clone) => sys_fork_aarch64(frame, clone),
+                    Ok(clone) => fork_again_after_swap(frame, clone),
                     Err(errno) => (-(errno as i64)) as u64,
                 }
             } else {
@@ -1471,6 +1471,12 @@ fn sys_fork_aarch64(frame: &Aarch64ExceptionFrame, clone: crate::syscall::clone:
             (-12_i64) as u64 // -ENOMEM
         }
     }
+}
+
+/// Fork, and again once a page in swap that the fork needs is back.
+fn fork_again_after_swap(frame: &Aarch64ExceptionFrame, clone: crate::syscall::clone::ForkClone) -> u64 {
+    let failed = |errno: u64| (errno as i64).wrapping_neg() as u64;
+    crate::memory::swap::forking(clone.child_set_tid, failed, || sys_fork_aarch64(frame, clone))
 }
 
 // =============================================================================

@@ -12,10 +12,21 @@ pub fn validate(euid: u32, flags: u64) -> Result<(), u64> {
     Ok(())
 }
 
-/// The disk and partition of `/dev/disk<N>` or `/dev/disk<N>p<M>`. Partitions
-/// count from 1, and 0 stands for the whole disk.
-pub fn parse(euid: u32, flags: u64, source: &[u8]) -> Result<(u8, u8), u64> {
+/// The device a mount names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// `/dev/disk<N>` or `/dev/disk<N>p<M>`. Partitions count from 1, and 0
+    /// stands for the whole disk.
+    Disk(u8, u8),
+    /// `/dev/loop<N>`.
+    Loop(u8),
+}
+
+pub fn parse(euid: u32, flags: u64, source: &[u8]) -> Result<Source, u64> {
     validate(euid, flags)?;
+    if let Some(number) = source.strip_prefix(b"/dev/loop") {
+        return decimal(number).map(Source::Loop).ok_or(EINVAL as u64);
+    }
     let numbers = source.strip_prefix(b"/dev/disk").ok_or(EINVAL as u64)?;
     let mut numbers = numbers.splitn(2, |&byte| byte == b'p');
     let disk = numbers.next().and_then(decimal).ok_or(EINVAL as u64)?;
@@ -23,7 +34,7 @@ pub fn parse(euid: u32, flags: u64, source: &[u8]) -> Result<(u8, u8), u64> {
         Some(part) => decimal(part).filter(|&part| part != 0).ok_or(EINVAL as u64)?,
         None => 0,
     };
-    Ok((disk, part))
+    Ok(Source::Disk(disk, part))
 }
 
 /// A number up to 255 without a sign or leading zeros.

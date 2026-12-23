@@ -65,13 +65,15 @@ pub(crate) mod stage {
 /// run maps the pages after it too (`fault_ahead`). No PROCESS_MANAGER, and
 /// no sleep: the signal of an access that cannot complete is the caller's to
 /// raise. A fault taken on an absent entry (`absent`) whose page another
-/// fault has mapped since runs again (`fault_ahead::fill`).
+/// fault has mapped since runs again (`fault_ahead::fill`). The pages from
+/// `limit` up are not looked at: the first of them is in swap.
 pub(crate) fn handle_fault(
     space: &super::address_space::AddressSpace,
     mapping: &super::address_space::Mapping,
     address: u64,
     access: Access,
     absent: bool,
+    limit: u64,
 ) -> FaultOutcome {
     let Some(vma) = mapping.vmas.find(address) else {
         return FaultOutcome::NotFile;
@@ -101,7 +103,7 @@ pub(crate) fn handle_fault(
     stage::mark(stage::LOOKUP);
     // A reserved VMA's fill ends before it plans a run (`fault_ahead::fill`).
     let region = super::fault_ahead::Region {
-        end: vma.end.as_u64(),
+        end: vma.end.as_u64().min(limit),
         reserved: vma.reservation != 0,
         ahead: super::fault_ahead::goes_ahead(vma.flags.bits(), prot.bits(), vma.shm.is_some())
             .then_some(&vma.ahead),
@@ -170,11 +172,7 @@ impl super::fault_ahead::ZeroFill for Anon<'_> {
     }
 
     fn publish(&self) {
-        // SAFETY: a barrier only. x86 orders the stores already.
-        #[cfg(target_arch = "aarch64")]
-        unsafe {
-            core::arch::asm!("dsb ishst", options(nostack, preserves_flags));
-        }
+        order_frame_stores();
         stage::mark(stage::ZERO);
     }
 
@@ -187,6 +185,16 @@ impl super::fault_ahead::ZeroFill for Anon<'_> {
         publish_new_entries(first, pages);
         stage::mark(stage::TLB);
         stage::pages(pages);
+    }
+}
+
+/// Order the stores that filled a frame before the page-table write that maps
+/// it. x86 orders them already.
+pub(crate) fn order_frame_stores() {
+    // SAFETY: a barrier only.
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        core::arch::asm!("dsb ishst", options(nostack, preserves_flags));
     }
 }
 
@@ -231,7 +239,7 @@ impl super::fault_ahead::ZeroFill for Anon<'_> {
 /// `invlpg` per page published.
 /// claim-lint:ok: Intel SDM Vol. 3A 4.10.4.3 (quoted above); tests/anon_new_entry_publish_structure.rs pins the x86 body.
 #[cfg(target_arch = "aarch64")]
-fn publish_new_entries(_first: u64, _pages: usize) {
+pub(crate) fn publish_new_entries(_first: u64, _pages: usize) {
     // SAFETY: barriers only.
     unsafe {
         core::arch::asm!("dsb ishst", "isb", options(nostack, preserves_flags));
@@ -239,7 +247,7 @@ fn publish_new_entries(_first: u64, _pages: usize) {
 }
 
 #[cfg(target_arch = "x86_64")]
-fn publish_new_entries(_first: u64, _pages: usize) {
+pub(crate) fn publish_new_entries(_first: u64, _pages: usize) {
     // No invalidation: each entry replaced one whose P flag was 0 (above).
 }
 
@@ -316,7 +324,7 @@ fn anonymous_protection(vma: &super::vma::Vma) -> Option<Protection> {
 
 pub(crate) use crate::ipc::shmem::resolve_page as resolve_shm_page;
 
-fn permitted(prot: Protection, access: Access) -> bool {
+pub(crate) fn permitted(prot: Protection, access: Access) -> bool {
     match access {
         Access::Read => prot.contains(Protection::READ) || prot.contains(Protection::WRITE),
         Access::Write => prot.contains(Protection::WRITE),

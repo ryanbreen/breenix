@@ -1,0 +1,374 @@
+//! Swap: private anonymous pages on a block device (docs/devices/swap.md).
+//!
+//! This file holds the areas and turns them on and off. `paging` moves pages,
+//! and `daemon` decides when.
+//!
+//! Lock order: an address space's mapping lock, its page-table lock, then
+//! `AREAS`, which is a leaf. No lock is held across device I/O.
+
+pub(crate) mod areas;
+mod daemon;
+pub(crate) mod header;
+mod paging;
+pub(crate) mod report;
+pub(crate) mod shadow;
+pub(crate) mod slots;
+
+pub(crate) use daemon::{ask, ANY_ZONE};
+pub(crate) use paging::{bring_back, look, page_out_current, Failed, Found, SwapIn};
+
+use self::areas::{Areas, Entry, Usage};
+use self::slots::Slots;
+use super::address_space::AddressSpace;
+#[cfg(target_arch = "aarch64")]
+use super::arch_stub::{PhysAddr, PhysFrame};
+use crate::block::claims::Claim;
+use crate::block::{BlockDevice, BlockError};
+use crate::fs::devfs::entries::NodeName;
+use crate::irq_safe_mutex::IrqSafeMutex;
+use crate::process::ProcessId;
+use crate::syscall::errno::{EBUSY, EINTR, EINVAL, ENOMEM, EPERM};
+use crate::task::park::{self, WaitEnd, WaitMode};
+use crate::task::waitqueue::WaitQueueHead;
+use alloc::boxed::Box;
+use alloc::sync::Arc;
+use alloc::vec::Vec;
+use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+#[cfg(target_arch = "x86_64")]
+use x86_64::{structures::paging::PhysFrame, PhysAddr};
+
+const PAGE: u64 = header::PAGE as u64;
+
+/// The device an area is on. The claim keeps mounts, writers, and other areas
+/// off its sectors until the area is off.
+struct Backing {
+    /// The node keeps this name while the claim stands: neither a table that
+    /// has a claimed partition nor a loop device that is claimed changes.
+    name: NodeName,
+    device: Arc<Box<dyn BlockDevice>>,
+    _claim: Claim,
+}
+
+// Interrupts stay off while it is held: a page table's teardown gives entries
+// up wherever the table is retired.
+static AREAS: IrqSafeMutex<Areas<Backing>> = IrqSafeMutex::new(Areas::new());
+
+/// The areas that are on.
+static ON: AtomicUsize = AtomicUsize::new(0);
+
+/// Pages read from and written to swap since boot (proc_vmstat(5) pswpin and
+/// pswpout).
+static PAGES_IN: AtomicU64 = AtomicU64::new(0);
+static PAGES_OUT: AtomicU64 = AtomicU64::new(0);
+
+/// Whether any page may be in swap: the one test the fault path and fork make
+/// while no area is on. Read it under the address space's mapping lock. A page
+/// goes to swap with that lock held alone, after the count was raised, so
+/// whoever takes the lock next sees both.
+#[inline]
+pub(crate) fn on() -> bool {
+    ON.load(Ordering::Relaxed) != 0
+}
+
+/// One page of `device`, at the direct map's `bytes`.
+fn blocks(device: &dyn BlockDevice, page: u64) -> (u64, usize) {
+    let each = header::PAGE / device.block_size();
+    (page * each as u64, each)
+}
+
+pub(crate) fn read_page(device: &dyn BlockDevice, page: u64, bytes: &mut [u8; header::PAGE]) -> Result<(), BlockError> {
+    let (first, count) = blocks(device, page);
+    device.read_blocks(first, count, bytes)
+}
+
+fn write_page(device: &dyn BlockDevice, page: u64, bytes: &[u8; header::PAGE]) -> Result<(), BlockError> {
+    let (first, count) = blocks(device, page);
+    device.write_blocks(first, count, bytes)
+}
+
+fn frame_at(number: u64) -> PhysFrame {
+    PhysFrame::containing_address(PhysAddr::new(number * PAGE))
+}
+
+/// Whether a page table or another slot has the frame too.
+fn is_shared(number: u64) -> bool {
+    super::frame_metadata::frame_is_shared(frame_at(number))
+}
+
+/// Free a frame a slot gave up, unless it is shared.
+fn free(number: u64) {
+    super::process_memory::ProcessPageTable::release_owned_frame(frame_at(number));
+}
+
+/// Give up a reference to a slot: a page table's, for a page it no longer has.
+pub(crate) fn release(entry: Entry) {
+    release_frame(entry);
+}
+
+/// `release`, and whether that freed a frame.
+pub(crate) fn release_frame(entry: Entry) -> bool {
+    let frame = AREAS.lock().release(entry);
+    if let Some(frame) = frame {
+        free(frame);
+    }
+    frame.is_some()
+}
+
+/// Take another reference to a slot.
+fn hold(entry: Entry) -> bool {
+    AREAS.lock().hold(entry)
+}
+
+/// Take a reference to a slot for a fork's child. Refused while swapoff(2) is
+/// emptying the area. A child would have the page to bring back after its parent
+/// has, and processes that fork fast enough would keep the area on.
+pub(crate) fn share(entry: Entry) -> Result<(), shadow::NoMemory> {
+    let mut areas = AREAS.lock();
+    if areas.draining() == Some(entry.area()) {
+        refuse_fork();
+        return Err(shadow::NoMemory);
+    }
+    areas.hold(entry).then_some(()).ok_or(shadow::NoMemory)
+}
+
+/// The forks that failed for a page in swap that the parent is to have back
+/// first.
+static FORKS_REFUSED: AtomicU64 = AtomicU64::new(0);
+
+/// The fork that is running fails for a page in swap: `forking` is to bring it
+/// back.
+pub(crate) fn refuse_fork() {
+    FORKS_REFUSED.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Run `fork`, and again each time it was refused for a page in swap, once
+/// that is back: one in an area that is being emptied, or the one that holds
+/// the word `child_tid`, where the fork stores the child's ID. One that ran out
+/// of memory while another was refused is made again too, and fails again.
+pub(crate) fn forking<T: PartialEq>(
+    child_tid: Option<u64>,
+    failed: impl Fn(u64) -> T,
+    mut fork: impl FnMut() -> T,
+) -> T {
+    loop {
+        let refused = FORKS_REFUSED.load(Ordering::Relaxed);
+        let result = fork();
+        if result != failed(ENOMEM as u64) || FORKS_REFUSED.load(Ordering::Relaxed) == refused {
+            return result;
+        }
+        let leaving = AREAS.lock().draining();
+        let back = match (leaving, super::address_space::current()) {
+            (Some(index), Some(space)) => bring_all_back(&space, index, park::kill_pending),
+            _ => Ok(()),
+        };
+        let word = child_tid.map_or(Ok(false), bring_back);
+        if back.is_err() || word.is_err() || park::kill_pending() {
+            return result;
+        }
+    }
+}
+
+/// swapon(2) and swapoff(2) one at a time, so an area keeps its place in the
+/// list while either works on it.
+struct Changing;
+
+static CHANGING: AtomicBool = AtomicBool::new(false);
+static CHANGED: WaitQueueHead = WaitQueueHead::new();
+
+impl Changing {
+    fn enter() -> Result<Self, u64> {
+        let free = || !CHANGING.swap(true, Ordering::Acquire);
+        loop {
+            if free() {
+                return Ok(Self);
+            }
+            let idle = || !CHANGING.load(Ordering::Relaxed);
+            match park::wait(&CHANGED, idle, None, WaitMode::Interruptible) {
+                Ok(WaitEnd::Condition | WaitEnd::Woken | WaitEnd::Timeout) => {}
+                Ok(WaitEnd::NoMemory) => return Err(ENOMEM as u64),
+                Ok(WaitEnd::Interrupted(_) | WaitEnd::Killed) | Err(_) => return Err(EINTR as u64),
+            }
+        }
+    }
+}
+
+impl Drop for Changing {
+    fn drop(&mut self) {
+        CHANGING.store(false, Ordering::Release);
+        CHANGED.wake_up();
+    }
+}
+
+/// swapon(2): use `device`, whose sectors `claim` holds, through its slots.
+pub(crate) fn turn_on(
+    name: NodeName,
+    device: Box<dyn BlockDevice>,
+    claim: Claim,
+    slots: Slots,
+    priority: Option<i32>,
+) -> Result<(), u64> {
+    let _changing = Changing::enter()?;
+    daemon::start()?;
+    let backing = Backing {
+        name,
+        device: Arc::try_new(device).map_err(|_| ENOMEM as u64)?,
+        _claim: claim,
+    };
+    ON.fetch_add(1, Ordering::Relaxed);
+    let added = AREAS.lock().add(backing, slots, priority);
+    // swapon(2): EPERM when the most areas there can be are on.
+    added.map(|_| ()).map_err(|_refused| {
+        ON.fetch_sub(1, Ordering::Relaxed);
+        EPERM as u64
+    })
+}
+
+/// swapoff(2): bring back each page that is on the device `name`, and stop
+/// using it. On an error the area is on as before.
+pub(crate) fn turn_off(name: NodeName) -> Result<(), u64> {
+    let _changing = Changing::enter()?;
+    let index = {
+        let mut areas = AREAS.lock();
+        let found = areas.iter().find(|(_, area)| area.device.name == name).map(|(index, _)| index);
+        let index = found.ok_or(EINVAL as u64)?;
+        areas.set_draining(index, true);
+        index
+    };
+    let emptied = empty(index);
+    if emptied.is_err() {
+        AREAS.lock().set_draining(index, false);
+        // The pages that came back to a frame for several processes are on the
+        // device too, and memory may be what was missing.
+        let mut from = 0;
+        loop {
+            let (frame, more) = AREAS.lock().unfill(index, &mut from);
+            frame.map(free);
+            if !more {
+                break;
+            }
+        }
+    }
+    emptied
+}
+
+/// How long `empty` goes on when it finds no page of the area in an address
+/// space and slots stay in use: by a page table that is being built or taken down,
+/// or a write on its way.
+const PATIENCE_NS: u64 = 10_000_000_000;
+const PAUSE_NS: u64 = 20_000_000;
+
+fn empty(index: usize) -> Result<(), u64> {
+    static PAUSE: WaitQueueHead = WaitQueueHead::new();
+    let mut progress = (0, now());
+    loop {
+        // A process made after the round began has its turn in the next.
+        let last = last_process();
+        let mut pid = 0;
+        while let Some((found, space)) = next_space(pid, last) {
+            pid = found + 1;
+            bring_all_back(&space, index, || {
+                park::kill_pending() || crate::syscall::check_signals_for_eintr().is_some()
+            })?;
+        }
+        let (removed, used) = {
+            let mut areas = AREAS.lock();
+            let removed = areas.remove(index);
+            (removed, areas.get(index).map_or(0, |area| area.usage().used))
+        };
+        if let Some(area) = removed {
+            ON.fetch_sub(1, Ordering::Relaxed);
+            // The claim, the device, and the slots go with no lock held.
+            drop(area);
+            return Ok(());
+        }
+        if used != progress.0 {
+            progress = (used, now());
+        } else if now() - progress.1 > PATIENCE_NS {
+            return Err(EBUSY as u64);
+        }
+        match park::wait(&PAUSE, || false, Some(now() + PAUSE_NS), WaitMode::Interruptible) {
+            Ok(WaitEnd::Interrupted(_) | WaitEnd::Killed) | Err(_) => return Err(EINTR as u64),
+            Ok(WaitEnd::NoMemory) => return Err(ENOMEM as u64),
+            Ok(WaitEnd::Condition | WaitEnd::Woken | WaitEnd::Timeout) => {}
+        }
+    }
+}
+
+/// Bring each page of `space` that is in area `index` back, until a signal
+/// that ends the call, which `stop` looks for.
+fn bring_all_back(space: &AddressSpace, index: usize, stop: impl Fn() -> bool) -> Result<(), u64> {
+    let mut from = 0;
+    loop {
+        if stop() {
+            return Err(EINTR as u64);
+        }
+        let Some(page) = SwapIn::next_of(space, &mut from, index)? else { return Ok(()) };
+        page.run(space).map_err(Failed::errno)?;
+    }
+}
+
+fn now() -> u64 {
+    let (seconds, nanos) = crate::time::get_monotonic_time_ns();
+    (seconds as u64).saturating_mul(1_000_000_000).saturating_add(nanos as u64)
+}
+
+/// Sleep until `end`. False when a signal that `mode` admits ended it.
+fn sleep_until(end: u64, mode: WaitMode) -> bool {
+    static PAUSE: WaitQueueHead = WaitQueueHead::new();
+    while now() < end {
+        match park::wait(&PAUSE, || false, Some(end), mode) {
+            Ok(WaitEnd::Interrupted(_) | WaitEnd::Killed) => return false,
+            Ok(WaitEnd::Condition | WaitEnd::Woken | WaitEnd::Timeout) => {}
+            // There was no memory to wait with. Others get the CPU even so.
+            Ok(WaitEnd::NoMemory) | Err(_) => park::retry_pause(),
+        }
+    }
+    true
+}
+
+/// The highest process ID there is.
+fn last_process() -> u64 {
+    crate::process::with_process_manager(|manager| manager.last_pid()).flatten().map_or(0, ProcessId::as_u64)
+}
+
+/// The process with the lowest ID from `pid` to `last` that has an address
+/// space.
+fn next_space(pid: u64, last: u64) -> Option<(u64, Arc<AddressSpace>)> {
+    crate::process::with_process_manager(|manager| {
+        manager
+            .processes_from(ProcessId::new(pid))
+            .take_while(|(id, _)| id.as_u64() <= last)
+            .find_map(|(id, process)| Some((id.as_u64(), process.address_space.clone()?)))
+    })
+    .flatten()
+}
+
+/// The areas' names and use, for `/proc/swaps`.
+pub(crate) fn list() -> Result<Vec<(NodeName, Usage)>, u64> {
+    let mut list = Vec::new();
+    list.try_reserve_exact(areas::MOST_AREAS).map_err(|_| ENOMEM as u64)?;
+    list.extend(AREAS.lock().iter().map(|(_, area)| (area.device.name, area.usage())));
+    Ok(list)
+}
+
+/// In pages: the size of swap, what is free, and what is on a device and in
+/// memory too.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Totals {
+    pub total: u64,
+    pub free: u64,
+    pub cached: u64,
+}
+
+pub(crate) fn totals() -> Totals {
+    if !on() {
+        return Totals::default();
+    }
+    let [total, used, cached] = AREAS.lock().totals();
+    Totals { total, free: total - used, cached }
+}
+
+/// Pages read from swap and written to it since boot.
+pub(crate) fn traffic() -> (u64, u64) {
+    (PAGES_IN.load(Ordering::Relaxed), PAGES_OUT.load(Ordering::Relaxed))
+}

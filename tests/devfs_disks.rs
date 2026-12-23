@@ -30,7 +30,7 @@ fn random_read_limits() {
 fn existing_devices() -> Vec<DeviceType> {
     use DeviceType::*;
     let mut devices = vec![Null, InputEvents, Uinput, Ufs, Kmsg, ScreenEvidence, ConsoleSerial,
-        Random, Urandom, Watchdog, Zero, Full, Console, Tty, Rtc, Ptmx, Tty0];
+        Random, Urandom, Watchdog, Zero, Full, Console, Tty, Rtc, Ptmx, Tty0, Seat, LoopControl];
     devices.extend((1..=6).map(Vt));
     devices.extend((0..=6).map(Vcs));
     devices.extend((0..=6).map(Vcsa));
@@ -49,7 +49,7 @@ fn disks_and_partitions_have_distinct_names_inodes_and_numbers() {
                 part => (DeviceType::Partition(disk, part), format!("disk{disk}p{part}")),
             };
             assert!(inodes.insert(device.inode()), "{name} shares inode {}", device.inode());
-            let node = disks::Node { disk, part };
+            let node = disks::Node::Disk { disk, part };
             assert_eq!((node.device_type(), disks::Node::of(device)), (device, Some(node)));
             assert_eq!(node.name(), name.as_str());
             assert_eq!(disks::Node::named(&name), Some(node));
@@ -61,6 +61,16 @@ fn disks_and_partitions_have_distinct_names_inodes_and_numbers() {
             assert!(numbers.insert(rdev), "{name} shares device number {rdev:#x}");
         }
     }
+    // devices.txt: block major 7 is the loop devices, by number.
+    for number in 0..=u8::MAX {
+        let (node, name) = (disks::Node::Loop(number), format!("loop{number}"));
+        assert!(inodes.insert(node.device_type().inode()), "{name} shares an inode");
+        assert_eq!((node.device_type(), disks::Node::of(DeviceType::Loop(number))), (DeviceType::Loop(number), Some(node)));
+        assert_eq!(node.name(), name.as_str());
+        assert_eq!(disks::Node::named(&name), Some(node));
+        assert_eq!(node.numbers(), (7, u32::from(number)));
+        assert!(numbers.insert(disks::rdev(7, u32::from(number))), "{name} shares a device number");
+    }
     // Disk numbers stay as they were: major 8 and the disk as the minor.
     assert_eq!(disks::rdev(8, 3), 0x803);
     let attrs = disks::attrs();
@@ -69,7 +79,8 @@ fn disks_and_partitions_have_distinct_names_inodes_and_numbers() {
 
 #[test]
 fn only_the_exact_name_finds_a_disk_node() {
-    for name in ["disk", "disk01", "disk256", "disk1p", "disk1p0", "disk1p01", "disk1p256", "disk1p1p1", "diskp1", "disk+1", "disk1p+1", "1p1", "null"] {
+    for name in ["disk", "disk01", "disk256", "disk1p", "disk1p0", "disk1p01", "disk1p256", "disk1p1p1", "diskp1", "disk+1", "disk1p+1", "1p1", "null",
+        "loop", "loop01", "loop256", "loop1p1", "loop+1", "loop-control"] {
         assert_eq!(disks::Node::named(name), None, "{name}");
     }
 }

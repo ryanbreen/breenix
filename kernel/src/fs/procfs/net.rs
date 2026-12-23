@@ -4,8 +4,10 @@ use alloc::vec::Vec;
 
 pub(super) fn list_entries() -> Result<Vec<String>, i32> {
     let mut entries = Vec::new();
-    entries.try_reserve_exact(9).map_err(|_| -12)?;
-    for listed in ["arp", "dev", "dev_mcast", "igmp", "pnp", "route", "snmp", "tcp", "tcp_stats"] {
+    entries.try_reserve_exact(10).map_err(|_| -12)?;
+    for listed in [
+        "arp", "dev", "dev_mcast", "if_inet6", "igmp", "pnp", "route", "snmp", "tcp", "tcp_stats",
+    ] {
         let mut name = String::new();
         name.try_reserve_exact(listed.len()).map_err(|_| -12)?;
         name.push_str(listed);
