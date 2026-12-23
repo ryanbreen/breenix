@@ -430,6 +430,31 @@ impl Progress {
         }
     }
 
+    /// Park until the sequence differs from `seen`, through a kill and a
+    /// refused queue entry: for a caller that cannot leave before the change,
+    /// such as one that lent its memory to the thread that makes it.
+    #[cfg(not(test))]
+    #[track_caller]
+    pub fn wait_moved(&self, seen: u64) {
+        use crate::task::park::{self, WaitEnd, WaitMode};
+        while self.seq() == seen {
+            park::announce(&self.parker.waiters);
+            let end = park::wait(&self.parker.queue, || self.seq() != seen, None, WaitMode::Uninterruptible);
+            park::withdraw(&self.parker.waiters);
+            match end {
+                // A context that may not park: the receipt is written; spin.
+                Err(_) => core::hint::spin_loop(),
+                Ok(WaitEnd::Killed | WaitEnd::NoMemory) => park::retry_pause(),
+                Ok(_) => {}
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub fn wait_moved(&self, seen: u64) {
+        self.wait_past(seen);
+    }
+
     /// Host builds: park on the condition variable until the sequence moves.
     #[cfg(test)]
     pub fn wait_past(&self, seen: u64) -> ProgressEnd {

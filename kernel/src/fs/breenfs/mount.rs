@@ -49,8 +49,14 @@ pub fn mount(source: u64, target: u64, options: MountFlags, data: u64, cred: &Cr
         (crate::block::provisioning_device(path).map_err(|_| ENODEV as u64)?, None)
     } else {
         use crate::{block::claims::Claim, fs::devfs::disks};
-        let (disk, part) = mount_args::parse(cred.euid, flags, &source)?;
-        let (device, claim) = disks::claimed(disks::Node { disk, part }, Claim::mount)?;
+        let node = match mount_args::parse(cred.euid, flags, &source)? {
+            mount_args::Source::Disk(disk, part) => disks::Node::Disk { disk, part },
+            mount_args::Source::Loop(number) => disks::Node::Loop(number),
+        };
+        let (device, claim) = disks::claimed(node, Claim::mount)?;
+        if let disks::Node::Loop(number) = node {
+            crate::block::loops::sole_mount(number).map_err(|errno| errno as u64)?;
+        }
         (device, Some(claim))
     };
     let device: Arc<dyn BlockDevice> = device.into();
@@ -181,13 +187,37 @@ pub fn unmount(target: &Target, flags: u64) -> Option<Result<Option<StagingDetac
             return registry::unmount(mount.0, flags != 0).map(|()| None).map_err(|error| error.0 as u64);
         }
         let fs = registry::filesystem(mount.0).map_err(|e| e.0 as u64)?;
-        let deadline = native_deadline();
-        fs.shutdown("umount", deadline).map_err(|e| e.0 as u64)?;
-        if let Err(error) = registry::unmount(mount.0, flags != 0) {
-            // Custody can refuse removal; keep the registered mount usable.
-            fs.init_service().map_err(|e| e.0 as u64)?;
-            return Err(error.0 as u64);
-        }
+        let stop = || -> Result<(), u64> {
+            // A forced unmount can have taken it since it was looked up.
+            if registry::get_mount_info(mount.0).is_none() {
+                return Err(EINVAL as u64);
+            }
+            // The last commit of a filesystem on a loop device waits for the
+            // one its file is on, which can be frozen. That wait is here, where
+            // a kill ends it with the mount as it was. The sync of a frozen
+            // mount does not write, and the shutdown would thaw it, so it is
+            // thawed first. If the wait comes back later, the shutdown is EBUSY
+            // at its deadline.
+            if fs.stacked() {
+                let _ = fs.thaw();
+                if fs.sync() == Err(crate::fs::errno::Errno(EINTR)) {
+                    return Err(EINTR as u64);
+                }
+            }
+            fs.shutdown("umount", native_deadline()).map_err(|e| e.0 as u64)?;
+            if let Err(error) = registry::unmount(mount.0, flags != 0) {
+                // Custody can refuse removal; keep the registered mount usable.
+                fs.init_service().map_err(|e| e.0 as u64)?;
+                return Err(error.0 as u64);
+            }
+            Ok(())
+        };
+        // A refused unmount must not have stopped the writes of a filesystem
+        // on a loop device whose file is here.
+        #[cfg(not(test))]
+        crate::block::loops::without_files(mount.0, stop).map_err(|errno| errno as u64)??;
+        #[cfg(test)]
+        stop()?;
         Ok(None)
     })())
 }

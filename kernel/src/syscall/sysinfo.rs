@@ -40,6 +40,7 @@ pub fn sys_sysinfo(out: u64) -> SyscallResult {
         let guard = crate::process::manager();
         guard.as_ref().map_or(0, |manager| manager.process_count())
     };
+    let swap = crate::memory::swap::totals();
     let info = SysInfo {
         uptime: (secs + (nanos != 0) as u64) as i64,
         loads: crate::task::usage::loads(),
@@ -47,8 +48,8 @@ pub fn sys_sysinfo(out: u64) -> SyscallResult {
         freeram: stats.total_bytes.saturating_sub(used),
         sharedram: 0,
         bufferram: 0,
-        totalswap: 0,
-        freeswap: 0,
+        totalswap: swap.total * 4096,
+        freeswap: swap.free * 4096,
         procs: procs.min(u16::MAX as usize) as u16,
         pad: 0,
         pad2: 0,

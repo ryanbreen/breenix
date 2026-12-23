@@ -224,14 +224,23 @@ pub fn setup_cow_pages_with_vmas(
             return Ok(Some(cow_flags));
         }
 
-        // Read-only page (e.g., code) - share directly without CoW flag
-        // These pages can never be written, so no fault handling needed
+        // Read-only page (e.g., code) - share directly without CoW flag.
+        // mprotect(2) copies one before it may be written (`unshare_page`).
         child_page_table
             .map_page(page, frame, flags)
             .map_err(|_| "Failed to share read-only page")?;
         pages_shared += 1;
         Ok(None)
     })?;
+    // A page in swap gets no frame: the child refers to the same slot, and
+    // each process reads a copy of its own.
+    if !parent_page_table.swapped.is_empty() {
+        let skipped = |addr: u64| skip.iter().any(|&(start, end)| start <= addr && addr < end);
+        child_page_table
+            .swapped
+            .copy_from(&parent_page_table.swapped, skipped, crate::memory::swap::share)
+            .map_err(|_| "Failed to share a swapped page")?;
+    }
     Ok(pages_shared)
 }
 

@@ -1853,7 +1853,7 @@ fn d8_accepted_prefix_retries_while_the_normal_heap_is_refusing() {
     assert_eq!(read_at(&cold, &cold_node, BLOCK_SIZE as u64, SUCCESSOR.len()), SUCCESSOR);
 }
 
-fn enable_deferred_metadata<W: Wait + 'static>(fs: &BreenFs<W>) {
+pub(super) fn enable_deferred_metadata<W: Wait + 'static>(fs: &BreenFs<W>) {
     // Room for independent host fixtures when libtest runs them in parallel.
     let mut state = fs.inner.state.lock();
     state.deferred = Some(Deferred::new(8 * 1024 * 1024 * 1024).unwrap());

@@ -126,6 +126,63 @@
    "reason": "The resize follows a try_reserve_exact of the same length."
   },
   {
+   "file": "kernel/src/fs/procfs/mod.rs",
+   "owner": "E1-20",
+   "error": "ENOMEM from the open or read of /proc/swaps",
+   "rollback": "before the read returns bytes",
+   "functions": [
+    "generate_swaps"
+   ],
+   "status": "converted",
+   "reason": "The report grows a TryString, and its name buffer has a fixed size."
+  },
+  {
+   "file": "kernel/src/memory/swap/mod.rs",
+   "owner": "E1-12",
+   "error": "ENOMEM from the open or read of /proc/swaps",
+   "rollback": "before the read returns bytes",
+   "functions": [
+    "list"
+   ],
+   "status": "converted",
+   "reason": "The pushes follow a try_reserve_exact of the most areas there can be."
+  },
+  {
+   "file": "kernel/src/memory/swap/paging.rs",
+   "owner": "E1-12",
+   "error": "the page stays mapped",
+   "rollback": "before the page is unmapped",
+   "functions": [
+    "Batch::fill"
+   ],
+   "status": "converted",
+   "reason": "The insert is Shadow::insert, which is fallible; the other pushes are into arrays."
+  },
+  {
+   "file": "kernel/src/memory/swap/shadow.rs",
+   "owner": "E1-12",
+   "error": "the page stays mapped; ENOMEM or EAGAIN from fork",
+   "rollback": "before the page is unmapped or the child is published",
+   "functions": [
+    "Shadow::copy_from",
+    "Shadow::insert",
+    "Table::insert"
+   ],
+   "status": "converted",
+   "reason": "A table is made with try_new_zeroed, and the inserts store into one."
+  },
+  {
+   "file": "kernel/src/memory/swap/slots.rs",
+   "owner": "E1-12",
+   "error": "ENOMEM from swapon(2)",
+   "rollback": "before the area is on",
+   "functions": [
+    "Slots::new"
+   ],
+   "status": "converted",
+   "reason": "The resize follows a try_reserve_exact of the same length."
+  },
+  {
    "file": "kernel/src/block/claims.rs",
    "owner": "E1-18",
    "error": "ENOMEM from mount(2) or open(2)",
@@ -215,6 +272,18 @@
    "status": "converted"
   },
   {
+   "file": "kernel/src/block/loops.rs",
+   "owner": "E1-18",
+   "error": "ENOMEM from umount(2) or a listing of /dev",
+   "rollback": "before the unmount begins, or before the listing is returned",
+   "functions": [
+    "numbers",
+    "without_files"
+   ],
+   "status": "converted",
+   "reason": "Each push follows a try_reserve of one entry."
+  },
+  {
    "file": "kernel/src/block/mod.rs",
    "owner": "E1-18",
    "error": "I/O error from fallible discovery; boot callers diagnose a refusal or use a boot expectation",
@@ -254,6 +323,17 @@
     "try_device"
    ],
    "status": "converted"
+  },
+  {
+   "file": "kernel/src/block/stacked.rs",
+   "owner": "E1-18",
+   "error": "BlockError::OutOfMemory",
+   "rollback": "before the worker takes a request",
+   "functions": [
+    "Worker::enter"
+   ],
+   "status": "converted",
+   "reason": "The push follows a try_reserve of one entry."
   },
   {
    "file": "kernel/src/block/table.rs",
@@ -1626,10 +1706,11 @@
    "rollback": "before the flag or the listing is published",
    "functions": [
     "hardware::list",
-    "hardware::mark_read_only"
+    "hardware::mark_read_only",
+    "hardware::nodes"
    ],
    "status": "converted",
-   "reason": "list reserves a disk's entry and those of its partitions before it pushes them. mark_read_only reserves one entry."
+   "reason": "list reserves a disk's entry and those of its partitions before it pushes them. mark_read_only reserves one entry. nodes reserves the disks and the loop devices before it fills the list."
   },
   {
    "file": "kernel/src/fs/devfs/entries.rs",
@@ -4697,7 +4778,7 @@
     "OwnedTableFrames::record",
     "OwnedTableFrames::reserve",
     "PrepareTables::install",
-    "ProcessPageTable::map_page",
+    "ProcessPageTable::map_page_as",
     "ProcessPageTable::new",
     "ProcessPageTable::prepare_user_range",
     "ProcessPageTable::read_user_bytes",

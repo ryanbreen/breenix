@@ -12,6 +12,10 @@
 //! Mounts do not exclude mounts (BreenFS decides which of its mounts may share
 //! a device), and writers do not exclude writers, as open(2) has no rule
 //! against two.
+//!
+//! A swap area claims its sectors against a mount, a writer, and another swap
+//! area. It does not hold the rest of its disk: a swap partition sits
+//! beside the partitions the system mounts.
 
 use crate::block::BlockDevice;
 use crate::irq_safe_mutex::IrqSafeMutex;
@@ -39,6 +43,15 @@ impl Extent {
 enum Role {
     Mount,
     Writer,
+    Swap,
+}
+
+fn excludes((held, by): &(Extent, Role), extent: &Extent, role: Role) -> bool {
+    if *by == Role::Swap || role == Role::Swap {
+        held.overlaps(extent)
+    } else {
+        *by != role && held.disk == extent.disk
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,9 +81,13 @@ impl Claim {
         Self::take(extent, Role::Writer)
     }
 
+    pub fn swap(extent: Extent) -> Result<Self, Refused> {
+        Self::take(extent, Role::Swap)
+    }
+
     fn take(extent: Extent, role: Role) -> Result<Self, Refused> {
         let mut claims = CLAIMS.lock();
-        if claims.iter().any(|(held, by)| *by != role && held.disk == extent.disk) {
+        if claims.iter().any(|claim| excludes(claim, &extent, role)) {
             return Err(Refused::Busy);
         }
         claims.try_reserve(1).map_err(|_| Refused::NoMemory)?;
@@ -116,7 +133,12 @@ pub fn mounted(extent: Extent) -> bool {
     CLAIMS.lock().iter().any(|(held, role)| *role == Role::Mount && held.disk == extent.disk)
 }
 
-/// Whether a mount or an open for writing claims any of these sectors of the
+/// Whether any of these sectors are in a swap area.
+pub fn swap_on(extent: Extent) -> bool {
+    CLAIMS.lock().iter().any(|(held, role)| *role == Role::Swap && held.overlaps(&extent))
+}
+
+/// Whether a mount, a swap area, or an open for writing claims any of these sectors of the
 /// disk covered by `whole`. A writer of the whole disk does not count: it is
 /// the one changing the table, as for `partition_open_for_writing`.
 pub fn in_use(extent: Extent, whole: Extent) -> bool {
@@ -173,6 +195,31 @@ mod tests {
         drop(Claim::mount(one).unwrap());
         assert!(mounted(one), "one mount's end released the other's claim");
         drop(mount);
+    }
+
+    #[test]
+    fn a_swap_area_excludes_every_other_use_of_its_own_sectors() {
+        const DISK: usize = 0xc1a1_0005;
+        let (whole, one, two) = (at(DISK, 0, 1000), at(DISK, 100, 100), at(DISK, 200, 100));
+        let swap = Claim::swap(one).unwrap();
+        for extent in [one, whole] {
+            for take in [Claim::mount, Claim::writer, Claim::swap] {
+                assert_eq!(take(extent).unwrap_err(), Refused::Busy, "{extent:?}");
+            }
+            assert!(swap_on(extent), "{extent:?}");
+        }
+        // A swap partition sits beside the partitions the system mounts.
+        assert!(!swap_on(two));
+        let mount = Claim::mount(two).unwrap();
+        drop(swap);
+        assert!(!swap_on(whole));
+        drop(Claim::swap(one).unwrap());
+        assert_eq!(Claim::swap(two).unwrap_err(), Refused::Busy);
+        assert_eq!(Claim::swap(whole).unwrap_err(), Refused::Busy);
+        drop(mount);
+        let writer = Claim::writer(whole).unwrap();
+        assert_eq!(Claim::swap(one).unwrap_err(), Refused::Busy);
+        drop(writer);
     }
 
     #[test]

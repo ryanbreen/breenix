@@ -13,6 +13,8 @@
 //! - `/dev/tty0` - The foreground virtual terminal
 //! - `/dev/tty1` .. `/dev/tty8` - The virtual terminals
 //! - `/dev/disk0` .. and `/dev/disk0p1` .. - The disks and their partitions, for root
+//! - `/dev/loop-control` and `/dev/loop0` .. - The loop devices, for root
+//!   (`docs/devices/loop-devices.md`)
 //! - `/dev/vcs`, `/dev/vcsa` and their numbered forms - The terminals' screens
 //!   (`docs/console/contract.md` section 3)
 //! - `/dev/seat0` - The console seat, which root assigns (`seat.rs`)
@@ -41,6 +43,7 @@ pub(crate) use kmsg::write as audit_write;
 mod device_type;
 pub mod disks;
 pub mod disk_file;
+pub mod loop_ioctl;
 pub use device_type::DeviceType;
 mod screen_capture;
 pub mod input;
@@ -114,7 +117,8 @@ impl DeviceType {
             return node.name();
         }
         let name = match self {
-            DeviceType::Disk(_) | DeviceType::Partition(..) => "", // Named above.
+            DeviceType::Disk(_) | DeviceType::Partition(..) | DeviceType::Loop(_) => "", // Named above.
+            DeviceType::LoopControl => "loop-control",
             DeviceType::Null => "null",
             DeviceType::Random => "random",
             DeviceType::Urandom => "urandom",
@@ -160,7 +164,8 @@ impl DeviceType {
     /// clock is read-only.
     pub fn attrs(&self) -> crate::fs::attrs::InodeAttrs {
         let (permissions, gid) = match self {
-            DeviceType::Disk(_) | DeviceType::Partition(..) => return disks::attrs(),
+            DeviceType::Disk(_) | DeviceType::Partition(..) | DeviceType::Loop(_) => return disks::attrs(),
+            DeviceType::LoopControl => (0o600, 0),
             DeviceType::Random | DeviceType::Urandom => (0o666, 0),
             DeviceType::Watchdog => (0o600, 0),
             DeviceType::Null | DeviceType::Zero | DeviceType::Full | DeviceType::Tty | DeviceType::Ptmx => (0o666, 0),
@@ -251,6 +256,8 @@ pub fn init() {
     devfs.devices.push(DeviceNode::new(DeviceType::Random, 1, 8));
     devfs.devices.push(DeviceNode::new(DeviceType::Urandom, 1, 9));
     devfs.devices.push(DeviceNode::new(DeviceType::Watchdog, 10, 130));
+    // devices.txt: 10 is the miscellaneous devices, and 237 is loop-control.
+    devfs.devices.push(DeviceNode::new(DeviceType::LoopControl, 10, 237));
     devfs.devices.push(DeviceNode::new(DeviceType::Zero, 1, 5)); // /dev/zero
     devfs.devices.push(DeviceNode::new(DeviceType::Full, 1, 7)); // full(4)
 
@@ -339,7 +346,7 @@ pub fn list_devices() -> Result<Vec<String>, u64> {
     names.push(String::from("shm"));
     names.push(String::from("mqueue"));
     drop(devfs);
-    names.extend(disks::list()?.iter().map(|disk| String::from(&*disk.node.device_type.name())));
+    names.extend(disks::nodes()?.iter().map(|disk| String::from(&*disk.device_type.name())));
     Ok(names)
 }
 
@@ -353,7 +360,7 @@ pub fn directory_entries() -> Result<Vec<entries::DirectoryEntry>, u64> {
             .map(|d| (d.device_type.name(), d.device_type.inode())),
     )?;
     drop(devfs);
-    let disks = disks::list()?;
+    let disks = disks::nodes()?;
     entries.try_reserve_exact(disks.len() + 1 + links::LINKS.len()).map_err(|_| 12u64)?;
     entries.push(entries::DirectoryEntry {
         name: "bus".into(), ino: crate::fs::procfs::bus::Node::DevBus.inode(), kind: 4,
@@ -362,8 +369,8 @@ pub fn directory_entries() -> Result<Vec<entries::DirectoryEntry>, u64> {
         name: name.into(), ino, kind: 10, // DT_LNK, getdents(2)
     }));
     entries.extend(disks.iter().map(|disk| entries::DirectoryEntry {
-        name: disk.node.device_type.name(),
-        ino: disk.node.device_type.inode(),
+        name: disk.device_type.name(),
+        ino: disk.device_type.inode(),
         kind: 6, // DT_BLK
     }));
     Ok(entries)
@@ -378,7 +385,7 @@ pub fn is_initialized() -> bool {
 pub fn device_read(device_type: DeviceType, buf: &mut [u8]) -> Result<usize, i32> {
     match device_type {
         // An open disk is a `disk_file::DiskFile`, not this type.
-        DeviceType::Disk(_) | DeviceType::Partition(..) => Err(-crate::syscall::errno::ENXIO),
+        DeviceType::Disk(_) | DeviceType::Partition(..) | DeviceType::Loop(_) => Err(-crate::syscall::errno::ENXIO),
         // sys_read handles this device with its open description's cursor.
         DeviceType::Random | DeviceType::Urandom => {
             if device_type == DeviceType::Random && !crate::random::is_ready() {
@@ -392,7 +399,7 @@ pub fn device_read(device_type: DeviceType, buf: &mut [u8]) -> Result<usize, i32
         DeviceType::Kmsg => Err(-crate::syscall::errno::EBADF),
         DeviceType::ScreenEvidence | DeviceType::ConsoleSerial => Err(-13), // Write-only sinks.
         DeviceType::InputEvents | DeviceType::Uinput | DeviceType::Ufs => Err(-22),
-        DeviceType::Seat => Err(-22), // The seat has only its ioctl.
+        DeviceType::Seat | DeviceType::LoopControl => Err(-22), // These have only their ioctls.
         DeviceType::Rtc => Err(-22), // RTC data is read through RTC_RD_TIME.
         DeviceType::Ptmx => Err(-6), // Opening /dev/ptmx gives a master, never this device.
         DeviceType::Null => {
@@ -426,8 +433,8 @@ pub fn device_read(device_type: DeviceType, buf: &mut [u8]) -> Result<usize, i32
 /// Device file operations - write to device
 pub fn device_write(device_type: DeviceType, buf: &[u8]) -> Result<usize, i32> {
     match device_type {
-        DeviceType::Disk(_) | DeviceType::Partition(..) => Err(crate::syscall::errno::ENXIO),
-        DeviceType::InputEvents | DeviceType::Uinput | DeviceType::Ufs | DeviceType::Seat => Err(22),
+        DeviceType::Disk(_) | DeviceType::Partition(..) | DeviceType::Loop(_) => Err(crate::syscall::errno::ENXIO),
+        DeviceType::InputEvents | DeviceType::Uinput | DeviceType::Ufs | DeviceType::Seat | DeviceType::LoopControl => Err(22),
         DeviceType::Random | DeviceType::Urandom => {
             crate::random::mix_input(buf);
             Ok(buf.len())

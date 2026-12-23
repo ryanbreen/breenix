@@ -28,6 +28,10 @@ impl NodeName {
         Self::build(format_args!("disk{disk}p{part}"))
     }
 
+    pub fn loop_device(number: u8) -> Self {
+        Self::build(format_args!("loop{number}"))
+    }
+
     fn build(name: core::fmt::Arguments<'_>) -> Self {
         struct Out([u8; NodeName::BUILT], usize);
         impl core::fmt::Write for Out {

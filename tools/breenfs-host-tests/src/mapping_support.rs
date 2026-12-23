@@ -51,6 +51,7 @@ struct MapInner {
     writable_shared: usize,
     exec_loads: usize,
     write_opens: usize,
+    disks: usize,
     writeback_cursor: u64,
     writeback_epoch: u64,
     stale_view: bool,
@@ -402,6 +403,7 @@ impl MapState {
                     writable_shared: 0,
                     exec_loads: 0,
                     write_opens: 0,
+                    disks: 0,
                     writeback_cursor: 0,
                     writeback_epoch: 0,
                     stale_view: false,
@@ -439,6 +441,14 @@ impl MapState {
     /// these frames below is done by file_map.rs, not by the test's caller.
     pub fn shared_stores(&self, bytes: &[u8], writable: bool) {
         self.shared_stores_at(0, bytes, writable);
+    }
+    /// Take back the stores to the pages with an odd index.
+    pub fn clean_odd_pages(&self) {
+        let mut inner = self.state.inner.lock();
+        let odd: Vec<_> = inner.pages.keys().filter(|index| index % 2 == 1).collect();
+        for index in odd {
+            inner.pages.set_dirty(index, false);
+        }
     }
     /// `shared_stores` to the pages from `first` on. The cache holds no
     /// other page afterwards.

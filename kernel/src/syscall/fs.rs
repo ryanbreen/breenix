@@ -2766,7 +2766,7 @@ fn handle_devfs_open(
     if device.device_type == devfs::DeviceType::Uinput {
         return open_input(Some(true), None, flags, namespace_node, reserved);
     }
-    if matches!(device.device_type, devfs::DeviceType::Disk(_) | devfs::DeviceType::Partition(..)) {
+    if devfs::disks::Node::of(device.device_type).is_some() {
         return open_disk(device.device_type, flags, namespace_node, reserved);
     }
     if device.device_type == devfs::DeviceType::Ptmx {
@@ -3118,7 +3118,7 @@ fn open_input(
     }
 }
 
-/// A new open of a disk or partition, whose permissions have been checked.
+/// A new open of a disk, partition, or loop device, whose permissions have been checked.
 fn disk_descriptor(device: crate::fs::devfs::DeviceType, flags: u32) -> Result<crate::ipc::fd::FileDescriptor, u64> {
     let (writes, exclusive) = (flags & 3 != O_RDONLY, flags & O_EXCL != 0);
     let file = crate::fs::devfs::disk_file::DiskFile::open(device, writes, exclusive)?;

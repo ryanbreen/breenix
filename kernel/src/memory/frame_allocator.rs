@@ -622,7 +622,7 @@ fn publish(ranges: &'static RangeSet, meta: &'static FrameMetaMap) {
 /// The zone of the frame at `pa`: `DMA32` when the address a device sees for
 /// it (the IPA in a virtual machine, `platform_config::kernel_va_to_ipa`) ends
 /// at or below 4 GiB (5.2).
-fn zone_of(pa: u64) -> usize {
+pub(crate) fn zone_of(pa: u64) -> usize {
     #[cfg(target_arch = "aarch64")]
     let bus = crate::platform_config::kernel_va_to_ipa(crate::arch_impl::aarch64::constants::HHDM_BASE + pa);
     #[cfg(target_arch = "x86_64")]

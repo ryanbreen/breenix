@@ -82,6 +82,15 @@ pub(crate) fn named(suite: &str, only: Option<&str>) -> Option<&'static [&'stati
     if suite == "users" && only == Some("namespace-needs") {
         return Some(&["proc-dev/ns-links", "proc-dev/ns-ioctls", "proc-dev/ns-setns", "proc-dev/ns-setns-caller"]);
     }
+    if suite == "users" && only == Some("loop-needs") {
+        return Some(&["proc-dev/loop-control", "proc-dev/loop-file", "proc-dev/loop-mount"]);
+    }
+    if suite == "users" && only == Some("swap-needs") {
+        return Some(&[
+            "proc-dev/swap-requests", "proc-dev/swap-pages", "proc-dev/swap-fork", "proc-dev/swap-off",
+            "proc-dev/swap-pressure",
+        ]);
+    }
     if suite == "users" && only == Some("cap-needs") {
         return Some(&["proc-dev/no-new-privs", "proc-dev/nnp-set-id", "proc-dev/capget", "proc-dev/cap-refusals"]);
     }

@@ -321,6 +321,11 @@ mod entry {
         if flags == 0 && registry::unmounts_alone(mount.0, *ino) && is_working_dir_on(mount.0) {
             return Some(Err(EBUSY as u64));
         }
-        unmount(mount.0, *ino, flags != 0).map(|done| done.map_err(u64::from))
+        let stop = || unmount(mount.0, *ino, flags != 0).map(|done| done.map_err(u64::from));
+        if !registry::unmounts_alone(mount.0, *ino) || registry::is_bind(mount.0) {
+            return stop();
+        }
+        // A file here that a loop device has is not given up, forced or not.
+        crate::block::loops::without_files(mount.0, stop).unwrap_or_else(|errno| Some(Err(errno as u64)))
     }
 }
