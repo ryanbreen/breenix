@@ -352,7 +352,44 @@ class DevVmTest(unittest.TestCase):
                 devvm.kernel(self.vm)
             self.assertEqual(cargo.call_count, 1)
             found = {path.name: path.read_text() for path in self.vm.run.iterdir() if path.stat().st_size}
-        self.assertEqual(found, {'kernel': 'new', 'system.img': 'old', 'source-commit': 'old'})
+        self.assertEqual(found, {'kernel': 'new', 'kernel.previous': 'old', 'system.img': 'old', 'source-commit': 'old'})
+
+    def test_kernels_that_do_not_boot_never_replace_the_last_one_that_did(self):
+        vm = self.vm
+        kernel, previous = vm.run / 'kernel', vm.run / 'kernel.previous'
+        kernel.write_text('first')
+
+        def swap(text):
+            with tempfile.TemporaryDirectory() as temporary:
+                built = Path(temporary) / 'target/aarch64-breenix-kernel/release/kernel-aarch64'
+                built.parent.mkdir(parents=True)
+                built.write_text(text)
+                with patch.object(devvm, 'ROOT', Path(temporary)), patch.object(devvm.subprocess, 'run'), \
+                        patch.object(devvm.os, 'setpriority'), patch('sys.stdout', io.StringIO()):
+                    devvm.kernel(vm)
+
+        def start(login):
+            # The launcher copies kernel to boot-kernel before QEMU runs (vm-artifacts.py verify).
+            launch = lambda *_, **__: shutil.copyfile(kernel, vm.run / 'boot-kernel') and unittest.mock.Mock(pid=1)
+            with patch.object(devvm, 'ssh_answers', return_value=True), patch.object(devvm, 'status'), \
+                    patch.object(vm, 'processes', return_value=[]), \
+                    patch.object(vm, 'qemu', side_effect=[None, 123]), \
+                    patch.object(vm, 'guest', return_value=subprocess.CompletedProcess([], login)), \
+                    patch.object(devvm.subprocess, 'Popen', side_effect=launch), \
+                    patch.object(devvm.os, 'setpriority'):
+                devvm.start(vm)
+
+        start(0)
+        for broken in ('second', 'third'):
+            swap(broken)
+            self.assertEqual((kernel.read_text(), previous.read_text()), (broken, 'first'))
+            with self.assertRaisesRegex(ValueError, 'SSH'):
+                start(255)
+        swap('fourth')
+        self.assertEqual(previous.read_text(), 'first')
+        start(0)
+        swap('fifth')
+        self.assertEqual(previous.read_text(), 'fourth')
 
     def test_build_never_replaces_an_existing_vm(self):
         (self.vm.run / 'home.img').write_bytes(b'work')

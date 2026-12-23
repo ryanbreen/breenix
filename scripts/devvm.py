@@ -22,6 +22,7 @@ key known before the first login and a launcher detached from its shell.
 import argparse
 from contextlib import contextmanager
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -98,6 +99,9 @@ class DevVm:
         self.qemu_pid = self.base / 'qemu.pid'
         self.log = self.base / 'launch.log'
         self.queued = self.run / 'queued'
+        # The copy QEMU starts from, and the digest of the last one that answered over SSH.
+        self.boot_kernel = self.run / 'boot-kernel'
+        self.kernel_booted = self.run / 'kernel-booted'
 
     @contextmanager
     def changing(self):
@@ -278,21 +282,33 @@ def build_environment():
             if name not in ('CARGO_TARGET_DIR', 'CARGO_BUILD_TARGET_DIR', 'BREENFS_TOOLS_DIR')}
 
 
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
 def kernel(vm):
     """Build this checkout's kernel and give it to the VM, whose next start boots it. The disks stay.
 
     source-commit goes on naming the commit of the system disk. The running kernel names its own in
-    /proc/version. The VM may run meanwhile, because QEMU starts from its launcher's private copy."""
+    /proc/version. The VM may run meanwhile, because QEMU starts from its launcher's private copy.
+
+    kernel.previous keeps the last kernel that start reached over SSH. A swap after one that did not
+    boot leaves it alone. The first swap of a VM with no such record keeps the kernel it replaces."""
     vm.require_built()
     os.setpriority(os.PRIO_PROCESS, 0, NICE)
     subprocess.run(['cargo', 'build', '--release', '--target', 'aarch64-breenix-kernel.json',
                     '-Z', 'build-std=core,alloc', '-Z', 'build-std-features=compiler-builtins-mem',
                     '-p', 'kernel', '--bin', 'kernel-aarch64'], check=True, cwd=ROOT, env=build_environment())
     with vm.changing():
-        staged = vm.run / 'kernel.new'
+        current, previous, staged = (vm.run / name for name in ('kernel', 'kernel.previous', 'kernel.new'))
+        booted = vm.kernel_booted.exists() and vm.kernel_booted.read_text() == digest(vm.boot_kernel)
+        if booted or not previous.exists():
+            shutil.copyfile(vm.boot_kernel if booted else current, staged)
+            staged.replace(previous)
         shutil.copyfile(ROOT / 'target/aarch64-breenix-kernel/release/kernel-aarch64', staged)
-        staged.replace(vm.run / 'kernel')
-    print('the next start boots this kernel; stop and start the VM')
+        staged.replace(current)
+    print(f'the next start boots this kernel; stop and start the VM. If it does not boot: '
+          f'stop --force, cp {previous} {current}, start')
 
 
 def assemble(vm, version, commit=None, path=None):
@@ -474,6 +490,7 @@ def start(vm, display=True, collab_port=None):
         launcher.terminate()
         launcher.wait()
         raise
+    vm.kernel_booted.write_text(digest(vm.boot_kernel))
     # The display launcher resets the niceness it inherits, so set it on QEMU itself.
     os.setpriority(os.PRIO_PROCESS, pid, NICE)
     vm.qemu_pid.write_text(f'{pid}\n')

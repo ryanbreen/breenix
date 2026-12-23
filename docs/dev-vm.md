@@ -78,6 +78,16 @@ The VM can go on running during the build, and both disks stay as they are.
 `/proc/version` in the guest names the kernel's commit. `vm/source-commit` still
 names the system disk's.
 
+`vm/kernel.previous` keeps the last kernel that `start` reached over SSH, or, at a
+VM's first swap, the kernel that was replaced. A second swap after one that does not
+boot leaves it alone. To go back to it:
+
+```sh
+scripts/devvm.sh stop --force     # if QEMU still runs
+cd ~/Library/Caches/breenix-devvm/aarch64/vm && cp kernel.previous kernel && cd -
+scripts/devvm.sh start
+```
+
 ## Upgrade the system
 
 This is for a disk format change or a repair. Other changes need only the two
