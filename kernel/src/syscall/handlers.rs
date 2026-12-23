@@ -1612,7 +1612,7 @@ pub fn sys_clone_fork_with_frame(
     let mut parent_context = crate::task::thread::CpuContext::from_syscall_frame(frame);
     clone.apply_to_context(&mut parent_context);
     crate::memory::swap::forking(clone.child_set_tid, SyscallResult::Err, || {
-        sys_fork_with_parent_context(parent_context.clone(), clone)
+        sys_fork_with_parent_context(parent_context.clone(), clone.clone())
     })
 }
 

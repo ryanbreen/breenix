@@ -213,9 +213,12 @@ fn by_cwd(change: Change) -> SyscallResult {
         Err(errno) => return SyscallResult::Err(errno),
     };
     let target = match namei::current_working_dir() {
-        namei::WorkingDir::Root => vfs::mount::may_write(namei::Mount::root().0)
-            .and_then(|()| vfs::mount::filesystem(namei::Mount::root().0))
-            .and_then(|fs| fs.root().and_then(|ino| fs.open(ino)).map(|node| (fs, node))),
+        namei::WorkingDir::Root => {
+            let root = namei::Mount::root(cred.space);
+            vfs::mount::may_write(root.0)
+                .and_then(|()| vfs::mount::filesystem(root.0))
+                .and_then(|fs| fs.open(root.root_inode()).map(|node| (fs, node)))
+        }
         namei::WorkingDir::Fs { mount, dir } => {
             vfs::mount::may_write(mount.0).and_then(|()| vfs::names::held(&dir))
         }

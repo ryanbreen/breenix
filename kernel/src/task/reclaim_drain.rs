@@ -79,6 +79,7 @@ pub fn reclaim_deferred_process_resources() -> bool {
     crate::socket::object::drain_release_queue();
     crate::fs::ufs::wake_deferred();
     crate::fs::flock::wake_deferred();
+    crate::process::namespaces::kick();
     let progressed = reclaim_deferred_process_resources_for_pass(my_pass, false);
     RECLAIM_DRAIN_ACTIVE.store(false, Ordering::Release);
     reclaim_preempt_enable();

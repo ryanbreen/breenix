@@ -12,6 +12,7 @@ use super::SyscallResult;
 use crate::ipc::fd::status_flags::{O_CLOEXEC, O_NONBLOCK, O_RDWR};
 use crate::ipc::fd::{FdKind, FileDescriptor};
 use crate::ipc::object::IpcFile;
+use crate::process::namespaces::Namespaces;
 use crate::process::{ProcessId, ProcessManager};
 use crate::signal::ThreadSignals;
 use crate::task::thread::CpuAccount;
@@ -60,9 +61,9 @@ impl PidFd {
 }
 
 impl PidFd {
-    /// Whether setns(2) may read the namespaces of the process this names:
-    /// EPERM unless the caller may inspect it, and ESRCH once it has ended.
-    pub(crate) fn may_read_namespaces(&self) -> Result<(), u64> {
+    /// The namespaces of the process this names, for setns(2): EPERM unless
+    /// the caller may inspect it, and ESRCH once it has ended.
+    pub(crate) fn namespaces(&self) -> Result<Namespaces, u64> {
         let own = crate::fs::procfs::current_pid();
         let identity = crate::process::privilege::current_identity()?;
         crate::process::with_process_manager(|manager| {
@@ -72,7 +73,7 @@ impl PidFd {
                 return Err(EPERM as u64);
             }
             match life(manager, self.pid, self.thread) {
-                Life::Running => Ok(()),
+                Life::Running => Ok(row.namespaces.clone()),
                 Life::Exited | Life::Reaped => Err(ESRCH as u64),
             }
         })

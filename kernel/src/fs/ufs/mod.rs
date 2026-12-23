@@ -108,11 +108,10 @@ impl Mount {
 }
 
 pub fn get(id: u64) -> Result<Arc<Mount>, u64> {
-    MOUNTS
-        .lock()
-        .iter()
-        .find(|m| m.id == id)
-        .cloned()
+    let made_as = |id: u64| MOUNTS.lock().iter().find(|m| m.id == id).cloned();
+    // A copy of the mount in another namespace has a number of its own.
+    made_as(id)
+        .or_else(|| made_as(crate::fs::vfs::mount::bridge(id)?))
         .ok_or(ENOTCONN as u64)
 }
 
@@ -404,6 +403,7 @@ fn mount(source: u64, target: u64, fstype: u64, flags: u64, data: u64) -> Result
     match &fstype[..] {
         b"breenfs" => return crate::fs::breenfs::mount::mount(source, target, flags, data, &cred),
         b"tmpfs" => return mount_ops::tmpfs(source, target, flags, data, &cred),
+        b"proc" => return mount_ops::procfs(source, target, flags, data, &cred),
         b"ufs" => {}
         // mount(2): "filesystemtype not configured in the kernel".
         _ => return Err(ENODEV as u64),
@@ -445,6 +445,7 @@ fn mount(source: u64, target: u64, fstype: u64, flags: u64, data: u64) -> Result
         id as usize, point.path.clone(), "ufs", crate::fs::attrs::MountFlags::default(),
         crate::fs::vfs::mount::Backend::User(id), ufs_abi::payload::ROOT,
         Some(cover), Some(parent));
+    table_entry.space = cred.space;
     table_entry.source = source;
     table_entry.custody = Some(Arc::try_new(point).map_err(|_| ENOMEM as u64)?);
     let mount = Arc::try_new(Mount {
@@ -479,17 +480,12 @@ fn umount(target: u64, flags: u64) -> Result<(), u64> {
     args::require_root(cred.euid)?;
     detach::validate_flags(flags)?;
     let raw = userptr::copy_path_bytes_from_user(target)?;
-    // Only the target is needed. The walk's pin on a staging root would
-    // count as a staged node in use, which refuses the unmount.
-    let target =
-        crate::syscall::metadata::resolve_at(crate::syscall::at_path::AT_FDCWD, &raw, true, &cred)?
-            .target;
-    if let Some(result) = mount_ops::detach(&target, flags) {
-        return result;
-    }
-    if let Some(result) = crate::fs::breenfs::mount::unmount(&target, flags) {
-        return result?.map_or(Ok(()), |staging| staging.finish());
-    }
+    let point = crate::syscall::metadata::resolve_at(crate::syscall::at_path::AT_FDCWD, &raw, true, &cred)?;
+    mount_ops::unmount_at(point, flags, &cred)
+}
+
+/// umount2(2) for a daemon's mount.
+pub(crate) fn detach(target: crate::fs::namei::Target, flags: u64) -> Result<(), u64> {
     detach::mounted(target, flags)
 }
 

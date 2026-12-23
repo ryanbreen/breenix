@@ -18,6 +18,7 @@ pub mod limits;
 pub mod login_tag;
 pub mod manager;
 pub mod namespace;
+pub mod namespaces;
 pub mod persona;
 pub mod privilege;
 pub mod process;
@@ -587,12 +588,16 @@ where
 /// receipt only into this function; PM is out of scope before the receipt is
 /// enqueued and before notification redemption enters scheduler/SERIAL code.
 pub fn exit_process_and_retire(pid: ProcessId, exit_code: i32) -> ExitOutcome {
-    // SEM_UNDO adjustments are applied, and the working directory released,
-    // before the commit below makes the row a zombie its parent can reap.
+    // SEM_UNDO adjustments are applied, and the working directory and the
+    // namespaces released, before the commit below makes the row a zombie its
+    // parent can reap.
     crate::ipc::sysv::row_exit(pid);
     crate::window::row_exit(pid);
-    let released = with_process_manager(|pm| pm.get_process_mut(pid).map(|process| process.cwd.release()));
+    let released = with_process_manager(|pm| {
+        pm.get_process_mut(pid).map(|process| (process.cwd.release(), process.namespaces.release()))
+    });
     drop(released);
+    namespaces::kick();
     // Captured before PM, as `handle_thread_exit` does: no scheduler state is
     // consulted while PM is held.
     let report_claimer = crate::task::scheduler::current_thread_id().unwrap_or(0);

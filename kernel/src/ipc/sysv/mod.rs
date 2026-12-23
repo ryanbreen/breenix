@@ -1,8 +1,10 @@
 //! System V IPC (XSI): message queues, semaphore sets and shared memory
 //! segments, named by keys and identifiers.
 //!
-//! Each class keeps its objects in one table behind an `IrqSafeMutex`
-//! (`msg::SYSV_MSG`, `sem::SYSV_SEM`, `shm::SYSV_SHM`). A table is a leaf: no
+//! Each class keeps an IPC namespace's objects in one table behind an
+//! `IrqSafeMutex`: `msg::SYSV_MSG`, `sem::SYSV_SEM`, and `shm::SYSV_SHM` for
+//! the initial namespace, and `ipc::namespace::Tables` for another. A caller
+//! names its own namespace's (`Caller`). A table is a leaf: no
 //! code holding one takes PROCESS_MANAGER, the scheduler or user memory, so
 //! callers read their credentials and copy user data in before locking, copy
 //! out after unlocking, and wake sleepers after unlocking. A sleeper waits on
@@ -12,8 +14,8 @@
 //! on ARM64, on x86-64 when the deferred-exit queue is full). The second
 //! applies the row's SEM_UNDO adjustments there but wakes no one, since a
 //! wake can take the scheduler lock, which ranks above PROCESS_MANAGER: it
-//! marks the sets' sleepers, and `wake_deferred` wakes them from the exit
-//! hooks that run with no lock held, or from the next semaphore call.
+//! lists the sets' sleepers (`OWED`), and `wake_deferred` wakes them from the
+//! exit hooks that run with no lock held, or from the next semaphore call.
 
 pub mod msg;
 pub mod sem;
@@ -21,7 +23,9 @@ pub mod shm;
 pub mod state;
 
 use crate::fs::permissions::Credentials;
+use crate::ipc::namespace::Ipc;
 use crate::ipc::wait::{IpcDeadline, WaitEnd};
+use crate::irq_safe_mutex::IrqSafeMutex;
 use crate::process::process::Process;
 use crate::process::ProcessId;
 use crate::signal::constants::{NSIG, SIG_DFL};
@@ -50,6 +54,22 @@ pub(crate) struct Caller {
     pub pid: i32,
     /// The calling task's row, which SEM_UNDO lists are kept by.
     pub row: u64,
+    /// The IPC namespace its calls name objects in.
+    ipc: Ipc,
+}
+
+impl Caller {
+    pub fn msg(&self) -> &IrqSafeMutex<msg::Queues> {
+        self.ipc.msg()
+    }
+
+    pub fn sem(&self) -> &IrqSafeMutex<sem::SemTable> {
+        self.ipc.sem()
+    }
+
+    pub fn shm(&self) -> &IrqSafeMutex<shm::Segments> {
+        self.ipc.shm()
+    }
 }
 
 pub(crate) fn caller() -> Result<Caller, u64> {
@@ -58,13 +78,15 @@ pub(crate) fn caller() -> Result<Caller, u64> {
         SyscallResult::Ok(pid) => pid as i32,
         SyscallResult::Err(_) => 0,
     };
-    let row = crate::task::scheduler::current_thread_id()
+    let (row, ipc) = crate::task::scheduler::current_thread_id()
         .and_then(|tid| {
-            crate::process::with_process_manager(|manager| manager.find_process_by_thread(tid).map(|(row, _)| row.as_u64()))
-                .flatten()
+            crate::process::with_process_manager(|manager| {
+                manager.find_process_by_thread(tid).map(|(row, p)| (row.as_u64(), p.namespaces.ipc()))
+            })
+            .flatten()
         })
-        .unwrap_or(0);
-    Ok(Caller { cred, pid, row })
+        .unwrap_or((0, Ipc::INITIAL));
+    Ok(Caller { cred, pid, row, ipc })
 }
 
 /// The time the structures report, in seconds since the epoch.
@@ -79,11 +101,18 @@ pub(crate) struct Waiters {
     changes: AtomicU64,
     removed: AtomicBool,
     /// A change made under PROCESS_MANAGER that these sleepers have not
-    /// been woken for yet.
+    /// been woken for yet: they are on `OWED`.
     wake_owed: AtomicBool,
+    /// The next on `OWED`.
+    next_owed: IrqSafeMutex<Option<Arc<Waiters>>>,
 }
 
-/// Whether some set's sleepers are owed a wake (`Waiters::owe_wake`).
+/// The sleepers owed a wake (`Waiters::owe_wake`), of any namespace: the
+/// first, and each holds the next, so owing one allocates nothing. Taken
+/// inside PROCESS_MANAGER, and before a `next_owed`.
+static OWED: IrqSafeMutex<Option<Arc<Waiters>>> = IrqSafeMutex::new(None);
+
+/// Whether `OWED` may hold any.
 static WAKES_OWED: AtomicBool = AtomicBool::new(false);
 
 impl Waiters {
@@ -94,6 +123,7 @@ impl Waiters {
             changes: AtomicU64::new(0),
             removed: AtomicBool::new(false),
             wake_owed: AtomicBool::new(false),
+            next_owed: IrqSafeMutex::new(None),
         })
             .map_err(|_| ENOMEM)
     }
@@ -135,13 +165,21 @@ impl Waiters {
 
     /// Owe the sleepers a wake, for a caller that holds PROCESS_MANAGER and
     /// so may not wake them: `wake_deferred` does, later.
-    fn owe_wake(&self) {
-        self.wake_owed.store(true, Ordering::SeqCst);
+    fn owe_wake(self: Arc<Self>) {
+        let mut first = OWED.lock();
+        if !self.wake_owed.swap(true, Ordering::SeqCst) {
+            *self.next_owed.lock() = first.take();
+            *first = Some(self);
+        }
         WAKES_OWED.store(true, Ordering::SeqCst);
     }
 
-    fn take_owed_wake(&self) -> bool {
-        self.wake_owed.swap(false, Ordering::SeqCst)
+    fn take_owed_wake() -> Option<Arc<Self>> {
+        let mut first = OWED.lock();
+        let owed = first.take()?;
+        *first = owed.next_owed.lock().take();
+        owed.wake_owed.store(false, Ordering::SeqCst);
+        Some(owed)
     }
 
     /// Room on the queue for `sleepers` registrations at once, so that a
@@ -198,33 +236,25 @@ pub(crate) fn wake_deferred() {
     if !WAKES_OWED.swap(false, Ordering::SeqCst) {
         return;
     }
-    loop {
-        let owed = {
-            let table = sem::SYSV_SEM.lock();
-            let found = table.ids.iter().find_map(|(_, e)| e.obj.waiters.take_owed_wake().then(|| e.obj.waiters.clone()));
-            found
-        };
-        match owed {
-            Some(w) => w.wake(),
-            None => return,
-        }
+    while let Some(owed) = Waiters::take_owed_wake() {
+        owed.wake();
     }
 }
 
-/// Task `row`, of process `pid`, drops its SEM_UNDO list; when it held the
+/// Task `row`, of process `pid`, drops its SEM_UNDO list in `ipc`; when it held the
 /// last reference, the list's adjustments are applied, held to the
 /// semaphores' range, and the processes waiting on those sets are woken.
 /// `under_pm` when the caller holds PROCESS_MANAGER, which the SEM table
 /// nests inside: nothing holding the SEM table takes PROCESS_MANAGER, and
 /// the wakes are then owed rather than made.
-fn task_exit(row: u64, pid: i32, under_pm: bool) {
-    let Some(list) = sem::SYSV_SEM.lock().undo.leave(row) else { return };
+fn task_exit(ipc: &Ipc, row: u64, pid: i32, under_pm: bool) {
+    let Some(list) = ipc.sem().lock().undo.leave(row) else { return };
     // One set at a time, waking its sleepers with the table unlocked, so
     // that exit allocates nothing.
     loop {
         let t = now();
         let woken = {
-            let mut guard = sem::SYSV_SEM.lock();
+            let mut guard = ipc.sem().lock();
             let sem::SemTable { ids, undo } = &mut *guard;
             let Some((semid, adj)) = undo.take(list) else { return };
             ids.get_mut(semid).map(|entry| {
@@ -243,13 +273,11 @@ fn task_exit(row: u64, pid: i32, under_pm: bool) {
     }
 }
 
-/// Row `row`'s task and its process, read from PROCESS_MANAGER.
-fn task_of(row: ProcessId) -> Option<(u64, i32)> {
-    crate::process::with_process_manager(|manager| {
-        let p = manager.get_process(row)?;
-        Some((row.as_u64(), p.thread_group_id.unwrap_or(row.as_u64()) as i32))
-    })
-    .flatten()
+/// A row's task, its process, and its IPC namespace's objects, read under
+/// PROCESS_MANAGER.
+fn task_of(row: ProcessId, process: &Process) -> (Ipc, u64, i32) {
+    let task = row.as_u64();
+    (process.namespaces.ipc(), task, process.thread_group_id.unwrap_or(task) as i32)
 }
 
 /// Row `pid` is about to end: its task leaves its SEM_UNDO list, before the
@@ -257,9 +285,19 @@ fn task_of(row: ProcessId) -> Option<(u64, i32)> {
 /// where exit_sem runs before exit_notify. Called with no lock held.
 pub fn row_exit(pid: ProcessId) {
     wake_deferred();
-    if let Some((row, tgid)) = task_of(pid) {
-        task_exit(row, tgid, false);
+    let task = crate::process::with_process_manager(|manager| manager.get_process(pid).map(|p| task_of(pid, p)));
+    if let Some((ipc, row, tgid)) = task.flatten() {
+        task_exit(&ipc, row, tgid, false);
     }
+}
+
+/// The calling task moves to another IPC namespace (unshare(2), setns(2)), or
+/// gives up its share of a SEM_UNDO list (CLONE_SYSVSEM): it leaves the list,
+/// as it does on exit. Called with no lock held.
+pub fn leave_undo() -> Result<(), u64> {
+    let me = caller()?;
+    task_exit(&me.ipc, me.row, me.pid, false);
+    Ok(())
 }
 
 /// Row `pid` has ended: a SEM_UNDO list its task joined after `row_exit` ran
@@ -275,13 +313,10 @@ pub fn row_exited(pid: ProcessId) {
 pub fn thread_exit(thread_id: u64) {
     wake_deferred();
     let task = crate::process::with_process_manager(|manager| {
-        manager
-            .find_process_by_thread(thread_id)
-            .map(|(row, p)| (row.as_u64(), p.thread_group_id.unwrap_or(row.as_u64()) as i32))
-    })
-    .flatten();
-    if let Some((row, tgid)) = task {
-        task_exit(row, tgid, false);
+        manager.find_process_by_thread(thread_id).map(|(row, p)| task_of(row, p))
+    });
+    if let Some((ipc, row, tgid)) = task.flatten() {
+        task_exit(&ipc, row, tgid, false);
     }
 }
 
@@ -291,38 +326,38 @@ pub fn thread_exit(thread_id: u64) {
 /// sets' sleepers are woken once the lock is gone, by the exit hook the
 /// deferred-exit drain runs for this row.
 pub fn row_dying_locked(process: &Process) {
-    let row = process.id.as_u64();
-    task_exit(row, process.thread_group_id.unwrap_or(row) as i32, true);
+    let (ipc, row, tgid) = task_of(process.id, process);
+    task_exit(&ipc, row, tgid, true);
 }
 
-/// A semop with SEM_UNDO by task `row` of process `pid` has finished: if
-/// the row ended while the call ran, after its exit hooks, the list it
-/// rejoined is left now.
-pub(crate) fn semop_finished(row: u64, pid: i32) {
+/// A semop with SEM_UNDO by `me` has finished: if the row ended while the
+/// call ran, after its exit hooks, the list it rejoined is left now.
+pub(crate) fn semop_finished(me: &Caller) {
     let ended = crate::process::with_process_manager(|manager| {
-        manager.get_process(ProcessId::new(row)).is_none_or(|p| p.is_terminated())
+        manager.get_process(ProcessId::new(me.row)).is_none_or(|p| p.is_terminated())
     })
     .unwrap_or(true);
     if ended {
-        task_exit(row, pid, false);
+        task_exit(&me.ipc, me.row, me.pid, false);
     }
 }
 
 /// clone with CLONE_SYSVSEM, with PROCESS_MANAGER held and before `child`
-/// is published: the new task shares its creator's SEM_UNDO list. ENOMEM.
-pub fn share_undo(parent: ProcessId, child: ProcessId) -> Result<(), i32> {
-    sem::SYSV_SEM.lock().undo.share(parent.as_u64(), child.as_u64())
+/// is published: the new task shares its creator's SEM_UNDO list, in the
+/// creator's IPC namespace, `ipc`, which it stays in. ENOMEM.
+pub fn share_undo(ipc: &Ipc, parent: ProcessId, child: ProcessId) -> Result<(), i32> {
+    ipc.sem().lock().undo.share(parent.as_u64(), child.as_u64())
 }
 
 /// An exec moved task `old`'s row to process ID `new`
 /// (`ProcessManager::exec_take_over_group`), with PROCESS_MANAGER held: the
-/// task keeps its SEM_UNDO list under its new ID.
-pub fn rename_undo(old: ProcessId, new: ProcessId) {
-    sem::SYSV_SEM.lock().undo.rename(old.as_u64(), new.as_u64());
+/// task keeps its SEM_UNDO list in `ipc` under its new ID.
+pub fn rename_undo(ipc: &Ipc, old: ProcessId, new: ProcessId) {
+    ipc.sem().lock().undo.rename(old.as_u64(), new.as_u64());
 }
 
 /// Undo `share_undo` for a clone that failed before publishing `child`; the
 /// creator still refers to the list, so nothing is applied.
-pub fn unshare_undo(child: ProcessId) {
-    let _ = sem::SYSV_SEM.lock().undo.leave(child.as_u64());
+pub fn unshare_undo(ipc: &Ipc, child: ProcessId) {
+    let _ = ipc.sem().lock().undo.leave(child.as_u64());
 }

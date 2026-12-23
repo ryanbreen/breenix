@@ -49,12 +49,14 @@ pub enum Hold {
     Personality,
     /// `ns`, the directory of namespace links (namespaces(7)).
     Ns,
+    /// proc_pid_mounts(5): as public as `Mountinfo`.
+    Mounts,
     NsLink(NsLink),
 }
 impl Hold {
-    pub const NAMES: [&'static str; 14] = [
+    pub const NAMES: [&'static str; 15] = [
         "fd", "fdinfo", "cwd", "root", "environ", "comm", "limits", "statm", "io", "maps", "smaps", "mountinfo",
-        "personality", "ns",
+        "personality", "ns", "mounts",
     ];
     pub fn parse(name: &str) -> Option<Self> {
         use Hold::*;
@@ -73,6 +75,7 @@ impl Hold {
             "mountinfo" => Mountinfo,
             "personality" => Personality,
             "ns" => Ns,
+            "mounts" => Mounts,
             _ => {
                 let (dir, n) = name.split_once('/')?;
                 if dir == "ns" {
@@ -88,7 +91,7 @@ impl Hold {
         })
     }
     pub fn private(self) -> bool {
-        !matches!(self, Self::Comm | Self::Limits | Self::Statm | Self::Mountinfo)
+        !matches!(self, Self::Comm | Self::Limits | Self::Statm | Self::Mountinfo | Self::Mounts)
     }
     pub fn link(self) -> bool {
         matches!(self, Self::Cwd | Self::Root | Self::Link(_) | Self::NsLink(_))
@@ -110,9 +113,10 @@ impl Hold {
             Mountinfo => 11,
             Personality => 12,
             Ns => 13,
-            NsLink(link) => 14 + link.slot(),
-            Link(n) => 24 + 2 * n as usize,
-            Info(n) => 25 + 2 * n as usize,
+            Mounts => 14,
+            NsLink(link) => 15 + link.slot(),
+            Link(n) => 25 + 2 * n as usize,
+            Info(n) => 26 + 2 * n as usize,
         }
     }
 }
@@ -124,7 +128,7 @@ fn descriptor_and_process_visibility() {
     for (i, name) in Hold::NAMES.into_iter().enumerate() {
         let h = Hold::parse(name).unwrap();
         assert_eq!(h.slot(), i);
-        assert_eq!(h.private(), !matches!(name, "comm" | "limits" | "statm" | "mountinfo"));
+        assert_eq!(h.private(), !matches!(name, "comm" | "limits" | "statm" | "mountinfo" | "mounts"));
         assert_eq!(h.link(), matches!(name, "cwd" | "root"));
     }
     assert_eq!(Hold::parse("fd/0"), Some(Hold::Link(0)));

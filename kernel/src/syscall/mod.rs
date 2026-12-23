@@ -991,6 +991,17 @@ pub const SETNS_SYSCALL_NUMBER: u64 = 308;
 #[cfg(target_arch = "aarch64")]
 pub const SETNS_SYSCALL_NUMBER: u64 = 268;
 
+/// unshare(2) and pivot_root(2) (rust-lang libc crate, SYS_unshare and
+/// SYS_pivot_root).
+#[cfg(target_arch = "x86_64")]
+pub const UNSHARE_SYSCALL_NUMBER: u64 = 272;
+#[cfg(target_arch = "aarch64")]
+pub const UNSHARE_SYSCALL_NUMBER: u64 = 97;
+#[cfg(target_arch = "x86_64")]
+pub const PIVOT_ROOT_SYSCALL_NUMBER: u64 = 155;
+#[cfg(target_arch = "aarch64")]
+pub const PIVOT_ROOT_SYSCALL_NUMBER: u64 = 41;
+
 /// acct(2) (rust-lang libc crate, SYS_acct).
 #[cfg(target_arch = "x86_64")]
 pub const ACCT_SYSCALL_NUMBER: u64 = 163;
@@ -1169,6 +1180,8 @@ pub fn dispatch_numbered(number: u64, a: [u64; 6]) -> Option<SyscallResult> {
         }
         PIDFD_OPEN_SYSCALL_NUMBER => pidfd::sys_pidfd_open(a[0], a[1]),
         SETNS_SYSCALL_NUMBER => namespace::sys_setns(a[0] as i32, a[1] as u32),
+        UNSHARE_SYSCALL_NUMBER => namespace::sys_unshare(a[0]),
+        PIVOT_ROOT_SYSCALL_NUMBER => namespace::sys_pivot_root(a[0], a[1]),
         ACCT_SYSCALL_NUMBER => crate::process::acct::sys_acct(a[0]),
         ADJTIMEX_SYSCALL_NUMBER => clocks::sys_adjtimex(a[0]),
         #[cfg(target_arch = "aarch64")]

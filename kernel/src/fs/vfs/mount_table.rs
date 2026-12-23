@@ -68,8 +68,14 @@ impl Drop for MountHold {
     }
 }
 
+/// The mount namespace the boot makes. Every other one is a copy of a
+/// namespace, with a number of its own (`MountTable::copy_space`).
+pub const INITIAL: usize = 0;
+
 pub struct Entry<B> {
     pub id: usize,
+    /// The mount namespace that shows the mount: the covered directory's.
+    pub space: usize,
     pub device_id: u64,
     /// The pathname the mount was made at, or last moved to. A rename above a
     /// mount point leaves it behind: a mount that covers a directory is found
@@ -102,6 +108,7 @@ impl<B> Entry<B> {
     ) -> Self {
         Self {
             id,
+            space: INITIAL,
             device_id: id as u64,
             path,
             kind,
@@ -123,6 +130,31 @@ impl<B> Entry<B> {
     pub fn flags(&self) -> MountFlags {
         self.state.flags()
     }
+
+    /// The mount whose filesystem this one shows: itself, or for a bind and
+    /// for a copy in another namespace the mount that filesystem was made as.
+    pub fn storage(&self) -> usize {
+        self.bind.map_or(self.id, |(storage, _)| storage)
+    }
+
+    /// Whether this is the root of a mount namespace.
+    pub fn is_space_root(&self) -> bool {
+        self.cover.is_none() && self.path == b"/"
+    }
+
+    /// The final component of the name it was mounted at. Empty for a root,
+    /// and for a mount stacked on one.
+    pub fn name(&self) -> &[u8] {
+        self.path.rsplit(|byte| *byte == b'/').next().unwrap_or_default()
+    }
+}
+
+/// Where pivot_root(2) puts the old root.
+pub struct PutOld {
+    pub path: Vec<u8>,
+    pub cover: InodeKey,
+    pub parent: InodeKey,
+    pub custody: Option<Arc<dyn Send + Sync>>,
 }
 
 /// What a system call under way will do to a directory it has claimed.
@@ -156,8 +188,19 @@ impl<B> MountTable<B> {
         Ok(id)
     }
 
-    pub fn insert(&mut self, entry: Entry<B>) -> Result<(), Errno> {
-        if self.entries.iter().any(|m| m.id == entry.id) || self.taken(&entry.path, entry.cover) {
+    /// Add a mount, in the namespace of the directory it covers. ENOENT when
+    /// that directory's mount left a created namespace meanwhile.
+    pub fn insert(&mut self, mut entry: Entry<B>) -> Result<(), Errno> {
+        if let Some((on, _)) = entry.cover {
+            entry.space = match self.get(on) {
+                Some(covering) => covering.space,
+                None if entry.space != INITIAL => return Err(Errno(ENOENT)),
+                None => INITIAL,
+            };
+        }
+        if self.entries.iter().any(|m| m.id == entry.id)
+            || self.taken(entry.space, &entry.path, entry.cover, entry.parent)
+        {
             return Err(Errno(EBUSY));
         }
         self.entries.try_reserve(1).map_err(|_| Errno(ENOMEM))?;
@@ -167,11 +210,180 @@ impl<B> MountTable<B> {
     }
 
     /// Whether something is mounted there already: on the directory `cover`,
-    /// or at the same name when either mount covers no directory.
-    fn taken(&self, path: &[u8], cover: Option<InodeKey>) -> bool {
+    /// or at the same name of one namespace when either mount covers no
+    /// directory. Two different parents make two names of one text.
+    fn taken(&self, space: usize, path: &[u8], cover: Option<InodeKey>, parent: Option<InodeKey>) -> bool {
         self.entries.iter().any(|m| match (m.cover, cover) {
             (Some(theirs), Some(ours)) => theirs == ours,
-            _ => m.path == path,
+            _ => {
+                m.space == space && m.path == path
+                    && (m.parent.is_none() || parent.is_none() || m.parent == parent)
+            }
+        })
+    }
+
+    /// The root mount of namespace `space`.
+    pub fn root(&self, space: usize) -> Option<&Entry<B>> {
+        self.entries.iter().find(|m| m.space == space && m.is_space_root())
+    }
+
+    /// The mount that `key`, a directory a walk reached, leads to through the
+    /// mounts stacked on it.
+    pub fn topmost(&self, key: InodeKey) -> usize {
+        let mut at = key;
+        // Each step enters another mount, so the table's length bounds them.
+        for _ in 0..self.entries.len() {
+            let Some(next) = self.enter(at) else { break };
+            at = next;
+        }
+        at.0
+    }
+
+    /// Whether a mount other than `id` shows the same filesystem. For a mount
+    /// that shows a `tree` of its own in a filesystem others show as well,
+    /// only one of that tree counts.
+    pub fn shared(&self, id: usize, tree: bool) -> bool {
+        let Some(entry) = self.get(id) else { return false };
+        let shows = |m: &Entry<B>| m.bind.unwrap_or((m.id, m.root));
+        self.entries.iter().any(|m| {
+            m.id != id && if tree { shows(m) == shows(entry) } else { m.storage() == entry.storage() }
+        })
+    }
+
+    /// Whether another mount is on mount `id`.
+    pub fn covered(&self, id: usize) -> bool {
+        self.get(id).is_some_and(|entry| self.is_covered(entry))
+    }
+
+    /// Copy namespace `from` as a new one (mount_namespaces(7), CLONE_NEWNS):
+    /// every mount again, with an id and flags of its own, on the copy of the
+    /// mount it was on. `share` gives a copy its backend, or none for a mount
+    /// the copy leaves out. Returns the new namespace, and each mount with
+    /// its copy. An error leaves the table as it was.
+    pub fn copy_space(
+        &mut self,
+        from: usize,
+        share: impl Fn(&Entry<B>) -> Option<B>,
+    ) -> Result<(usize, Vec<(usize, usize)>), Errno> {
+        let space = self.allocate_id()?;
+        let count = self.entries.iter().filter(|m| m.space == from).count();
+        let mut ids = Vec::new();
+        ids.try_reserve_exact(count).map_err(|_| Errno(ENOMEM))?;
+        let mut copies = Vec::new();
+        copies.try_reserve_exact(count).map_err(|_| Errno(ENOMEM))?;
+        self.entries.try_reserve(count).map_err(|_| Errno(ENOMEM))?;
+        let mut next_id = self.next_id;
+        for entry in self.entries.iter().filter(|m| m.space == from) {
+            let Some(backend) = share(entry) else { continue };
+            let state = MountState {
+                flags: AtomicU8::new(MountState::pack(entry.flags())),
+                writers: AtomicUsize::new(0),
+            };
+            ids.push((entry.id, next_id));
+            copies.push(Entry {
+                id: next_id,
+                space,
+                device_id: entry.device_id,
+                path: copy_bytes(&entry.path)?,
+                kind: entry.kind,
+                backend,
+                root: entry.root,
+                cover: entry.cover,
+                parent: entry.parent,
+                bind: Some(entry.bind.unwrap_or((entry.id, entry.root))),
+                subtree: entry.subtree,
+                source: copy_bytes(&entry.source)?,
+                custody: entry.custody.clone(),
+                state: Arc::try_new(state).map_err(|_| Errno(ENOMEM))?,
+            });
+            next_id = next_id.checked_add(1).ok_or(Errno(ENOSPC))?;
+        }
+        let copied = |key: InodeKey| Some((ids.iter().find(|(old, _)| *old == key.0)?.1, key.1));
+        // A mount on one that was left out, or has gone, is left out too.
+        copies.retain_mut(|entry| {
+            let on = |key: Option<InodeKey>| match key {
+                None => Some(None),
+                Some(key) => copied(key).map(Some),
+            };
+            let (Some(cover), Some(parent)) = (on(entry.cover), on(entry.parent)) else { return false };
+            (entry.cover, entry.parent) = (cover, parent);
+            true
+        });
+        self.next_id = next_id;
+        self.entries.append(&mut copies);
+        Ok((space, ids))
+    }
+
+    /// Make mount `new` the root of its namespace, and put the root it had at
+    /// `old` (pivot_root(2)). A refusal leaves the table as it was. Returns the
+    /// custody of the directory `new` covered, for release outside the lock.
+    pub fn pivot(&mut self, new: usize, old: PutOld) -> Result<Option<Arc<dyn Send + Sync>>, Errno> {
+        let entering = self.get(new).ok_or(Errno(ENOENT))?;
+        let was = self.root(entering.space).ok_or(Errno(EINVAL))?.id;
+        // "new_root or put_old is on the current root mount."
+        if new == was || old.cover.0 == was {
+            return Err(Errno(EBUSY));
+        }
+        // "put_old is not at or underneath new_root."
+        if !self.above(old.cover.0).any(|at| at == new) {
+            return Err(Errno(EINVAL));
+        }
+        if self.enter(old.cover).is_some() {
+            return Err(Errno(EBUSY));
+        }
+        let entry = self.get_mut(new).ok_or(Errno(ENOENT))?;
+        entry.path.clear();
+        entry.path.push(b'/');
+        (entry.cover, entry.parent) = (None, None);
+        let released = entry.custody.take();
+        let entry = self.get_mut(was).ok_or(Errno(EINVAL))?;
+        entry.path = old.path;
+        (entry.cover, entry.parent) = (Some(old.cover), Some(old.parent));
+        entry.custody = old.custody;
+        Ok(released)
+    }
+
+    /// Mount `id`, the one it is on, and so on up to its namespace's root.
+    fn above(&self, id: usize) -> impl Iterator<Item = usize> + '_ {
+        let mut at = Some(id);
+        core::iter::from_fn(move || {
+            let id = at?;
+            let on = self.get(id).and_then(|entry| entry.parent.or(entry.cover));
+            at = on.map(|key| key.0).filter(|next| *next != id);
+            Some(id)
+        })
+    }
+
+    /// Take mount `id` and every mount below it out of their namespace, into a
+    /// new one that no process is in (umount2(2), MNT_DETACH).
+    pub fn split(&mut self, id: usize) -> Result<usize, Errno> {
+        let from = self.get(id).ok_or(Errno(ENOENT))?.space;
+        let space = self.allocate_id()?;
+        let mut below = Vec::new();
+        below.try_reserve_exact(self.entries.len()).map_err(|_| Errno(ENOMEM))?;
+        for entry in self.entries.iter().filter(|m| m.space == from) {
+            if self.above(entry.id).any(|at| at == id) {
+                below.push(entry.id);
+            }
+        }
+        for entry in self.entries.iter_mut().filter(|m| below.contains(&m.id)) {
+            entry.space = space;
+        }
+        Ok(space)
+    }
+
+    /// A mount of namespace `space` that no other mount there is on.
+    pub fn leaf(&self, space: usize) -> Option<usize> {
+        let mut mounts = self.entries.iter().filter(|m| m.space == space);
+        mounts.find(|m| !self.is_covered(m)).map(|m| m.id)
+    }
+
+    /// Whether another mount is on `entry`. In the initial namespace the
+    /// virtual filesystems, which cover no directory, do not count.
+    fn is_covered(&self, entry: &Entry<B>) -> bool {
+        self.entries.iter().any(|m| {
+            m.id != entry.id && (m.cover.is_some_and(|key| key.0 == entry.id)
+                || entry.space != INITIAL && m.parent.is_some_and(|key| key.0 == entry.id))
         })
     }
 
@@ -231,11 +443,15 @@ impl<B> MountTable<B> {
         Ok(())
     }
 
-    /// The backend can take no more writes: the mount becomes read-only
-    /// whatever is open through it. Whether that changed its flags.
+    /// The backend can take no more writes: the mount, and each copy of it in
+    /// another namespace, becomes read-only whatever is open through it.
+    /// Whether that changed their flags.
     pub fn force_read_only(&mut self, id: usize) -> Option<bool> {
-        let state = &self.get(id)?.state;
-        Some(state.flags.fetch_or(1, Ordering::AcqRel) & 1 == 0)
+        let shows = |m: &&Entry<B>| m.id == id || m.space != INITIAL && m.storage() == id;
+        self.entries.iter().filter(shows).fold(None, |changed, entry| {
+            let changes = entry.state.flags.fetch_or(1, Ordering::AcqRel) & 1 == 0;
+            Some(changed.unwrap_or(false) || changes)
+        })
     }
 
     /// Files open for writing through the mount.
@@ -263,14 +479,10 @@ impl<B> MountTable<B> {
         }
         // "target is a descendant of source": follow the mounts that contain
         // the target up to the namespace root.
-        let mut above = Some(cover.0);
-        while let Some(at) = above {
-            if at == id {
-                return Err(Errno(ELOOP));
-            }
-            above = self.get(at).and_then(|entry| entry.parent).map(|key| key.0).filter(|next| *next != at);
+        if self.above(cover.0).any(|at| at == id) {
+            return Err(Errno(ELOOP));
         }
-        if self.taken(&path, Some(cover)) {
+        if self.taken(moving.space, &path, Some(cover), Some(parent)) {
             return Err(Errno(EBUSY));
         }
         let entry = self.get_mut(id).ok_or(Errno(ENOENT))?;
@@ -299,7 +511,7 @@ impl<B> MountTable<B> {
 
     /// The one name of a directory that several mounts of its storage show.
     fn stored(&self, (id, ino): InodeKey) -> InodeKey {
-        (self.get(id).and_then(|m| m.bind).map_or(id, |(storage, _)| storage), ino)
+        (self.get(id).map_or(id, Entry::storage), ino)
     }
 
     /// Claim directory `key`, so that no mount is made on a directory while it
@@ -335,21 +547,45 @@ impl<B> MountTable<B> {
             .iter()
             .position(|m| m.id == id)
             .ok_or(Errno(ENOENT))?;
-        let children = self.entries.iter().any(|m| {
-            m.id != id && (m.cover.is_some_and(|k| k.0 == id) || m.bind.is_some_and(|k| k.0 == id))
-        });
-        if children || !force && Arc::strong_count(&self.entries[at].state) != 1 {
+        // In the initial namespace a bind keeps the mount it shows. A copy in
+        // another namespace holds the filesystem, not this mount of it.
+        let entry = &self.entries[at];
+        let children = self.is_covered(entry)
+            || entry.space == INITIAL && self.entries.iter().any(|m| {
+                m.id != id && m.space == INITIAL && m.bind.is_some_and(|key| key.0 == id)
+            });
+        if children || !force && Arc::strong_count(&entry.state) != 1 {
             return Err(Errno(EBUSY));
         }
         Ok(self.entries.remove(at))
     }
 
+    /// The mount of the initial namespace that holds `path`.
     pub fn find_mount(&self, path: &[u8]) -> Option<usize> {
         self.entries
             .iter()
-            .filter(|m| within(path, &m.path))
+            .filter(|m| m.space == INITIAL && within(path, &m.path))
             .max_by_key(|m| m.path.len())
             .map(|m| m.id)
+    }
+}
+
+fn copy_bytes(bytes: &[u8]) -> Result<Vec<u8>, Errno> {
+    let mut copy = Vec::new();
+    copy.try_reserve_exact(bytes.len()).map_err(|_| Errno(ENOMEM))?;
+    copy.extend_from_slice(bytes);
+    Ok(copy)
+}
+
+/// `path` as named from the directory `within`, if it is there.
+pub fn below<'a>(path: &'a [u8], within: &[u8]) -> Option<&'a [u8]> {
+    if within == b"/" {
+        return Some(path);
+    }
+    match path.strip_prefix(within)? {
+        [] => Some(b"/"),
+        rest if rest[0] == b'/' => Some(rest),
+        _ => None,
     }
 }
 

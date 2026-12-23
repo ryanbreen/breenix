@@ -368,6 +368,9 @@ pub struct Process {
     /// Current working directory, shared by the threads of a process. Its
     /// pathname is derived from the directory.
     pub cwd: crate::fs::namei::SharedWorkingDir,
+    /// The mount, UTS, and IPC namespaces, of the row alone: threads can be in
+    /// different ones. Fork, clone, and spawn copy them, and exec keeps them.
+    pub namespaces: super::namespaces::Namespaces,
 
     /// Process name (for debugging)
     pub name: String,
@@ -624,6 +627,7 @@ impl Process {
             cpu: alloc::sync::Arc::try_new(crate::task::thread::CpuAccount::new(id.as_u64()))?,
             // Default working directory is root
             cwd: crate::fs::namei::SharedWorkingDir::try_new()?,
+            namespaces: super::namespaces::Namespaces::default(),
             name,
             forked_without_exec: false,
             exe_path: None,
@@ -685,6 +689,7 @@ impl Process {
         // forking.
         child.persona = parent.persona;
         child.login_tag = parent.login_tag;
+        child.namespaces = parent.namespaces.clone();
         child.reaper = parent.reaper.try_fork_child()?;
         child.forked_without_exec = true;
         Ok(child)

@@ -1,11 +1,13 @@
 //! /dev/mqueue: the queue names as a directory, as Linux's mqueue
-//! filesystem shows them. Listing it lists the queues, opening a name opens
+//! filesystem shows them. The names are those of the caller's IPC namespace,
+//! where Linux's mount keeps those of the process that mounted it. Listing it
+//! lists the queues, opening a name opens
 //! (or with O_CREAT creates) that queue as mq_open would, without forcing
 //! close-on-exec, reading the descriptor gives the queue's status text, and
 //! unlinking a name is mq_unlink.
 
 use super::store;
-use super::{MqFile, MQ_NAMES};
+use super::MqFile;
 use crate::fs::devfs::entries::MQUEUE_DIRECTORY_INO;
 use crate::fs::permissions::Credentials;
 use crate::ipc::fd::{FdKind, FileDescriptor};
@@ -61,7 +63,7 @@ fn fill_directory(st: &mut Stat) {
 
 /// The queue `name` names, if any.
 fn lookup(name: &[u8]) -> Option<Arc<super::MessageQueue>> {
-    MQ_NAMES.lock().get(name).cloned()
+    crate::ipc::namespace::current().queues().lock().get(name).cloned()
 }
 
 pub fn virtual_entry(path: &str) -> Option<Option<bool>> {
@@ -169,7 +171,7 @@ const DEV_DIRECTORY_INO: u64 = 1;
 impl MqDirectory {
     /// The records from position `from` that fit in `count` bytes and in one
     /// stack batch, the position after the last, and whether an entry was
-    /// left out. Built under MQ_NAMES, with no user memory touched and no
+    /// left out. Built under the names' lock, with no user memory touched and no
     /// allocation. A record's d_off is the position after it.
     fn batch(from: u64, count: usize) -> (DirentBatch, u64, bool) {
         let mut out = DirentBatch::new();
@@ -182,7 +184,8 @@ impl MqDirectory {
                 at = position + 1;
             }
         }
-        let names = MQ_NAMES.lock();
+        let ipc = crate::ipc::namespace::current();
+        let names = ipc.queues().lock();
         loop {
             let next = names.iter().filter(|(_, q)| q.ino() + 2 >= at).min_by_key(|(_, q)| q.ino());
             let Some((name, queue)) = next else {

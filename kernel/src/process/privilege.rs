@@ -68,6 +68,10 @@ pub enum Operation {
     Accounting,
     /// Joining a namespace (setns(2)).
     JoinNamespace,
+    /// Making a namespace (unshare(2), clone(2)).
+    NewNamespace,
+    /// Changing the root mount of a mount namespace (pivot_root(2)).
+    PivotRoot,
     /// Turning swap on or off (swapon(2)).
     Swap,
     /// Setting a login-session tag, or signalling the processes that hold

@@ -2,6 +2,7 @@
 //! proc_sys_kernel(5), proc_sys_fs(5), and the documented interfaces in
 //! admin-guide/sysctl/{kernel,net,vm} and networking/ip-sysctl.
 use crate::irq_safe_mutex::IrqSafeMutex;
+use crate::process::namespaces::with_names;
 use crate::process::privilege::{require, Operation};
 use crate::socket::icmp::{ping_groups, set_ping_groups};
 use crate::syscall::errno::{EINVAL, EROFS};
@@ -81,10 +82,27 @@ const fn field(bytes: &[u8]) -> Field {
     out
 }
 
+/// The names of one UTS namespace (uts_namespaces(7)).
 // uname runs preemptibly. Hold the IRQ-safe lock only for a fixed-size
 // copy. Keep user access, allocation and formatting outside it.
-static HOST: IrqSafeMutex<Field> = IrqSafeMutex::new(field(b"breenix"));
-static DOMAIN: IrqSafeMutex<Field> = IrqSafeMutex::new(field(b"(none)"));
+pub struct Names {
+    host: IrqSafeMutex<Field>,
+    domain: IrqSafeMutex<Field>,
+}
+
+/// The initial namespace's.
+pub static INITIAL_NAMES: Names = Names {
+    host: IrqSafeMutex::new(field(b"breenix")),
+    domain: IrqSafeMutex::new(field(b"(none)")),
+};
+
+impl Names {
+    /// The names a new namespace starts with, copied from these.
+    pub fn copy(&self) -> Self {
+        let (host, domain) = (*self.host.lock(), *self.domain.lock());
+        Self { host: IrqSafeMutex::new(host), domain: IrqSafeMutex::new(domain) }
+    }
+}
 
 impl Sys {
     pub fn name(self) -> &'static str {
@@ -130,16 +148,17 @@ impl Sys {
         )
     }
 
-    fn storage(self) -> &'static IrqSafeMutex<Field> {
+    fn storage(self, names: &Names) -> &IrqSafeMutex<Field> {
         match self {
-            Self::Hostname => &HOST,
-            Self::Domainname => &DOMAIN,
+            Self::Hostname => &names.host,
+            Self::Domainname => &names.domain,
             _ => unreachable!(),
         }
     }
 
+    /// The name in the caller's UTS namespace.
     pub fn name_bytes(self) -> Field {
-        *self.storage().lock()
+        with_names(|names| *self.storage(names).lock())
     }
 
     pub(crate) fn set_name(self, bytes: &[u8]) -> Result<(), u64> {
@@ -147,7 +166,7 @@ impl Sys {
             return Err(EINVAL as u64);
         }
         let value = field(bytes);
-        *self.storage().lock() = value;
+        with_names(|names| *self.storage(names).lock() = value);
         Ok(())
     }
 
@@ -158,18 +177,20 @@ impl Sys {
                 require(Operation::SetHostName)?;
                 // sysctl_writes_strict: serialize the offset with the value.
                 // Consume the whole write even when the field is full.
-                let mut value = self.storage().lock();
-                let pos = cursor.load(Ordering::Relaxed) as usize;
-                if pos < NAME_MAX && !value[..pos].contains(&0) {
-                    let end = bytes
-                        .iter()
-                        .take(NAME_MAX - pos)
-                        .position(|&b| b == 0 || b == b'\n')
-                        .unwrap_or(bytes.len().min(NAME_MAX - pos));
-                    value[pos..pos + end].copy_from_slice(&bytes[..end]);
-                    value[pos + end..].fill(0);
-                }
-                cursor.store(pos.saturating_add(bytes.len()) as u64, Ordering::Relaxed);
+                with_names(|names| {
+                    let mut value = self.storage(names).lock();
+                    let pos = cursor.load(Ordering::Relaxed) as usize;
+                    if pos < NAME_MAX && !value[..pos].contains(&0) {
+                        let end = bytes
+                            .iter()
+                            .take(NAME_MAX - pos)
+                            .position(|&b| b == 0 || b == b'\n')
+                            .unwrap_or(bytes.len().min(NAME_MAX - pos));
+                        value[pos..pos + end].copy_from_slice(&bytes[..end]);
+                        value[pos + end..].fill(0);
+                    }
+                    cursor.store(pos.saturating_add(bytes.len()) as u64, Ordering::Relaxed);
+                });
                 Ok(())
             }
             Self::Printk => {

@@ -22,5 +22,6 @@ pub use pipe::create_pipe;
 pub mod object;
 pub mod wait;
 pub mod mqueue;
+pub mod namespace;
 pub mod shmem;
 pub mod sysv;

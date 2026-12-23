@@ -17,7 +17,12 @@ pub(crate) struct Msq {
     waiters: Arc<Waiters>,
 }
 
-pub(crate) static SYSV_MSG: IrqSafeMutex<IpcIds<Msq>> = IrqSafeMutex::new(IpcIds::new(MSGMNI));
+/// The queues of one IPC namespace.
+pub(crate) type Queues = IpcIds<Msq>;
+pub(crate) const EMPTY: Queues = IpcIds::new(MSGMNI);
+
+/// The initial namespace's.
+pub(crate) static SYSV_MSG: IrqSafeMutex<Queues> = IrqSafeMutex::new(EMPTY);
 
 fn err(e: i32) -> SyscallResult {
     SyscallResult::Err(e as u64)
@@ -30,7 +35,7 @@ pub fn sys_msgget(key: i32, flags: u32) -> SyscallResult {
         Err(e) => return err(e as i32),
     };
     let t = now();
-    let mut ids = SYSV_MSG.lock();
+    let mut ids = me.msg().lock();
     match ids.resolve(key, flags) {
         Err(e) => err(e),
         Ok(Some(id)) => match ids.get(id) {
@@ -79,7 +84,7 @@ pub fn sys_msgsnd(id: i32, msgp: u64, msgsz: u64, flags: u32) -> SyscallResult {
     let mut slept: Option<Arc<Waiters>> = None;
     loop {
         let t = now();
-        let mut ids = SYSV_MSG.lock();
+        let mut ids = me.msg().lock();
         if Waiters::gone(&slept, ids.get(id).map(|e| &e.obj.waiters)) {
             return err(EIDRM);
         }
@@ -146,7 +151,7 @@ pub fn sys_msgrcv(id: i32, msgp: u64, msgsz: u64, msgtyp: i64, flags: u32) -> Sy
     let mut slept: Option<Arc<Waiters>> = None;
     let msg = loop {
         let t = now();
-        let mut ids = SYSV_MSG.lock();
+        let mut ids = me.msg().lock();
         if Waiters::gone(&slept, ids.get(id).map(|e| &e.obj.waiters)) {
             return err(EIDRM);
         }
@@ -197,7 +202,7 @@ pub fn sys_msgctl(id: i32, cmd: u32, buf: u64) -> SyscallResult {
     match cmd {
         IPC_STAT | MSG_STAT | MSG_STAT_ANY => {
             let (ds, result) = {
-                let ids = SYSV_MSG.lock();
+                let ids = me.msg().lock();
                 // MSG_STAT and MSG_STAT_ANY take an index into the table and
                 // return the identifier of the queue there; MSG_STAT_ANY
                 // skips the read permission check.
@@ -219,7 +224,7 @@ pub fn sys_msgctl(id: i32, cmd: u32, buf: u64) -> SyscallResult {
         }
         IPC_INFO | MSG_INFO => {
             let (info, max) = {
-                let ids = SYSV_MSG.lock();
+                let ids = me.msg().lock();
                 let usage = (cmd == MSG_INFO).then(|| {
                     let (msgs, bytes) =
                         ids.iter().fold((0, 0), |(n, b), (_, e)| (n + e.obj.q.qnum(), b + e.obj.q.cbytes));
@@ -240,7 +245,7 @@ pub fn sys_msgctl(id: i32, cmd: u32, buf: u64) -> SyscallResult {
             let (uid, gid, mode) = state::perm_set_fields(&ds);
             let qbytes = state::msqid_qbytes(&ds);
             let t = now();
-            let mut ids = SYSV_MSG.lock();
+            let mut ids = me.msg().lock();
             let Some(entry) = ids.get_mut(id) else { return err(EINVAL) };
             if !entry.perm.owned_by(me.cred.euid) {
                 return err(EPERM);
@@ -264,7 +269,7 @@ pub fn sys_msgctl(id: i32, cmd: u32, buf: u64) -> SyscallResult {
             SyscallResult::Ok(0)
         }
         IPC_RMID => {
-            let mut ids = SYSV_MSG.lock();
+            let mut ids = me.msg().lock();
             let Some(entry) = ids.get(id) else { return err(EINVAL) };
             if !entry.perm.owned_by(me.cred.euid) {
                 return err(EPERM);

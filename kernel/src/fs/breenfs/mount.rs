@@ -83,6 +83,7 @@ pub fn mount(source: u64, target: u64, options: MountFlags, data: u64, cred: &Cr
         Some(cover),
         Some(parent),
     );
+    entry.space = cred.space;
     entry.source = source;
     entry.custody = Some(Arc::try_new(point).map_err(|_| ENOMEM as u64)?);
     // Publish after validating the source, recovery state and mount point.
@@ -170,7 +171,7 @@ pub fn unmount(target: &Target, flags: u64) -> Option<Result<Option<StagingDetac
     };
     if registry::get_mount_info(mount.0)?.1 != "breenfs"
         || registry::root_inode(mount.0)? != *ino
-        || registry::covered_directory(mount.0).is_none()
+        || registry::stays(mount.0)
     {
         return None;
     }
@@ -178,15 +179,22 @@ pub fn unmount(target: &Target, flags: u64) -> Option<Result<Option<StagingDetac
         // A staging mount first (3.2): a staged node in use refuses removal,
         // even forced, since detach could not then release the tree. The
         // table's busy check follows, under the same exclusion; then detach.
+        // A copy in another namespace keeps the staged tree, and any other
+        // mount of the filesystem keeps that: then only this mount goes.
         if let Some(writer) = system_writer(mount.0).filter(|writer| writer.is_staging_root(*ino)) {
+            if let Some(done) = registry::unmount_shared(mount.0, true, flags != 0) {
+                return done.map(|()| None).map_err(|error| error.0 as u64);
+            }
             writer.unpublish_staging(|| registry::unmount(mount.0, flags != 0))
                 .map_err(|error| error.0 as u64)?;
             return Ok(Some(StagingDetach(writer)));
         }
-        if registry::is_bind(mount.0) {
-            return registry::unmount(mount.0, flags != 0).map(|()| None).map_err(|error| error.0 as u64);
+        if let Some(done) = registry::unmount_shared(mount.0, false, flags != 0) {
+            return done.map(|()| None).map_err(|error| error.0 as u64);
         }
         let fs = registry::filesystem(mount.0).map_err(|e| e.0 as u64)?;
+        #[cfg(not(test))]
+        let storage = registry::storage_of(mount.0).ok_or(EINVAL as u64)?;
         let stop = || -> Result<(), u64> {
             // A forced unmount can have taken it since it was looked up.
             if registry::get_mount_info(mount.0).is_none() {
@@ -205,8 +213,9 @@ pub fn unmount(target: &Target, flags: u64) -> Option<Result<Option<StagingDetac
                 }
             }
             fs.shutdown("umount", native_deadline()).map_err(|e| e.0 as u64)?;
-            if let Err(error) = registry::unmount(mount.0, flags != 0) {
-                // Custody can refuse removal; keep the registered mount usable.
+            if let Err(error) = registry::unmount_last(mount.0, flags != 0) {
+                // Custody, or a namespace that copied the mount since, can
+                // refuse removal; keep the registered mount usable.
                 fs.init_service().map_err(|e| e.0 as u64)?;
                 return Err(error.0 as u64);
             }
@@ -215,7 +224,7 @@ pub fn unmount(target: &Target, flags: u64) -> Option<Result<Option<StagingDetac
         // A refused unmount must not have stopped the writes of a filesystem
         // on a loop device whose file is here.
         #[cfg(not(test))]
-        crate::block::loops::without_files(mount.0, stop).map_err(|errno| errno as u64)??;
+        crate::block::loops::without_files(storage, stop).map_err(|errno| errno as u64)??;
         #[cfg(test)]
         stop()?;
         Ok(None)

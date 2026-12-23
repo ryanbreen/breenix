@@ -3,7 +3,8 @@
 use super::{pid_path, text::Text, Hold};
 use crate::fs::namei::{self, Mount, WorkingDir};
 use crate::ipc::fd::{FdKind, FileDescriptor};
-use crate::process::{namespace, privilege, process::Process, ProcessId};
+use crate::fs::vfs::{mount, mount_ops};
+use crate::process::{namespace, namespaces, privilege, process::Process, ProcessId};
 use crate::syscall::{held_open::PathOnly, namespace::NamespaceFile};
 use alloc::{string::String, vec::Vec};
 use core::fmt::{self, Write};
@@ -38,13 +39,14 @@ fn parse(path: &str) -> Option<(u64, Hold)> {
     let (id, pid_path::Entry::Holds(h)) = pid_path::parse(path)? else {
         return None;
     };
-    Some((
-        match id {
-            pid_path::Pid::Caller => super::current_pid()?,
-            pid_path::Pid::Number(n) => n,
-        },
-        h,
-    ))
+    Some((number(id)?, h))
+}
+
+fn number(id: pid_path::Pid) -> Option<u64> {
+    match id {
+        pid_path::Pid::Caller => super::current_pid(),
+        pid_path::Pid::Number(n) => Some(n),
+    }
 }
 
 pub(crate) fn authorize(path: &str) -> Result<(), u64> {
@@ -101,15 +103,57 @@ pub(crate) fn follow_fd(path: &str) -> Option<Result<HeldFd, u64>> {
     match parse(path)? {
         (pid, Hold::Link(n)) => Some(descriptor(pid, n)),
         (pid, Hold::NsLink(link)) => {
-            Some(inspect(pid, |_| Ok(())).and_then(|()| NamespaceFile::opened(link.kind(), 0)))
+            Some(namespace_of(pid, link).and_then(|namespace| NamespaceFile::opened(namespace, 0)))
         }
         _ => None,
     }
 }
 
+fn namespace_of(pid: u64, link: namespace::Link) -> Result<namespaces::Namespace, u64> {
+    inspect(pid, |p| p.namespaces.get(link.kind()))
+}
+
 /// namespaces(7): the type and inode number a namespace link shows.
-fn namespace_text(kind: namespace::Kind) -> Result<Vec<u8>, u64> {
-    rendered(format_args!("{}:[{}]", kind.name(), kind.inode()))
+fn namespace_text(namespace: &namespaces::Namespace) -> Result<Vec<u8>, u64> {
+    rendered(format_args!("{namespace:?}"))
+}
+
+/// The namespace file a bind mount shows, open.
+pub(crate) fn mounted_object(object: &dyn mount::Pinned) -> Result<HeldFd, u64> {
+    let file = object.as_any().downcast_ref::<NamespaceFile>().ok_or(22u64)?;
+    NamespaceFile::opened(file.0.clone(), 0)
+}
+
+/// The directory `/proc/<pid>/root` or `/proc/<pid>/cwd` names, with its
+/// process's mount namespace, when it is not in `own`, the caller's: no
+/// pathname names it there. In `own` the link's text does (`target`). The
+/// pathname of an executable of another mount namespace could name another
+/// file in `own`, so following it is ENOENT.
+pub(crate) fn follow_dir(path: &str, own: usize) -> Option<Result<(WorkingDir, usize), u64>> {
+    if !namespaces::any_created() {
+        return None;
+    }
+    let (id, entry) = pid_path::parse(path)?;
+    let root = match entry {
+        pid_path::Entry::Holds(Hold::Root) => true,
+        pid_path::Entry::Holds(Hold::Cwd) => false,
+        pid_path::Entry::Exe => {
+            let theirs = inspect(number(id)?, |p| Ok(p.namespaces.space())).ok()?;
+            return (theirs != own).then_some(Err(2));
+        }
+        _ => return None,
+    };
+    // A refusal is `target`'s to report.
+    let (dir, theirs) = inspect(number(id)?, |p| {
+        Ok((if root { p.cwd.root_dir() } else { p.cwd.get() }, p.namespaces.space()))
+    })
+    .ok()?;
+    let at = match &dir {
+        WorkingDir::Fs { mount, .. } => mount::space_of(mount.0),
+        WorkingDir::User { mount, .. } => mount::space_of(*mount as usize),
+        WorkingDir::Root | WorkingDir::Virtual(_) => Some(theirs),
+    };
+    (at != Some(own)).then_some(Ok((dir, theirs)))
 }
 
 pub(crate) fn held_node(fd: &HeldFd) -> Option<(usize, alloc::sync::Arc<crate::fs::vfs::VNode>)> {
@@ -151,7 +195,8 @@ impl crate::fs::vfs::held_names::HeldName {
             Ok(attrs) if attrs.nlink == 0 => true,
             // Another hard link can outlive this name.
             Ok(_) if inside => {
-                let cred = crate::fs::permissions::Credentials::kernel();
+                let mut cred = crate::fs::permissions::Credentials::kernel();
+                cred.space = mount::space_of(self.mount).unwrap_or(mount::INITIAL);
                 match namei::resolve_attrs_from(path, false, None, &cred) {
                     Ok(found) => !matches!(found.target, namei::Target::Inode { mount, ino, .. }
                         if mount.0 == self.mount && ino == self.ino),
@@ -177,10 +222,7 @@ pub(super) fn target(pid: u64, h: Hold) -> Result<Vec<u8>, u64> {
     }
     match h {
         Hold::Link(n) => fd_target(descriptor(pid, n)?),
-        Hold::NsLink(link) => {
-            inspect(pid, |_| Ok(()))?;
-            namespace_text(link.kind())
-        }
+        Hold::NsLink(link) => namespace_text(&namespace_of(pid, link)?),
         _ => Err(22),
     }
 }
@@ -190,8 +232,8 @@ fn fd_target(fd: HeldFd) -> Result<Vec<u8>, u64> {
     if let Some(held) = PathOnly::held(&fd.kind) {
         return fd_target(held.try_snapshot().map_err(|e| e as u64)?);
     }
-    if let Some(kind) = NamespaceFile::of(&fd.kind) {
-        return namespace_text(kind);
+    if let Some(namespace) = NamespaceFile::of(&fd.kind) {
+        return namespace_text(namespace);
     }
     let name = match &fd.kind {
         RegularFile(f) => return f.name.as_ref().ok_or(2u64)?.shown(),
@@ -258,11 +300,19 @@ fn info(fd: HeldFd) -> Result<Vec<u8>, u64> {
             position, inode, ..
         } => (position, 0, inode),
         _ => match NamespaceFile::of(&fd.kind) {
-            Some(kind) => (0, 0, kind.inode()),
+            Some(namespace) => (0, 0, namespace.inode()),
             None => fd.namespace_node.map_or((0, 0, 0), |n| (0, n.mount, n.ino)),
         },
     };
     rendered(format_args!("pos:\t{pos}\nflags:\t0{flags:o}\nmnt_id:\t{mount}\nino:\t{ino}\n"))
+}
+
+/// `/proc/mounts`: the caller's (proc_pid_mounts(5)).
+pub(super) fn own_mounts() -> Result<Vec<u8>, u64> {
+    match super::current_pid() {
+        Some(pid) => read(pid, Hold::Mounts),
+        None => Ok(mount::mounts_text(mount::INITIAL, b"/")),
+    }
 }
 
 pub(super) fn read(pid: u64, h: Hold) -> Result<Vec<u8>, u64> {
@@ -299,14 +349,20 @@ pub(super) fn read(pid: u64, h: Hold) -> Result<Vec<u8>, u64> {
                 h == Hold::Smaps,
             )
         }
-        // proc_pid_mountinfo(5): the mounts as named from the process's root.
-        Hold::Mountinfo => {
-            let root = {
+        // proc_pid_mountinfo(5), proc_pid_mounts(5): the mounts of the
+        // process's mount namespace, as named from its root.
+        Hold::Mountinfo | Hold::Mounts => {
+            let (root, space) = {
                 let guard = crate::process::manager();
                 let process = guard.as_ref().and_then(|m| m.get_process(id));
-                process.filter(|p| !p.is_terminated()).ok_or(2u64)?.cwd.root_dir()
+                let process = process.filter(|p| !p.is_terminated()).ok_or(2u64)?;
+                (process.cwd.root_dir(), process.namespaces.space())
             };
-            crate::fs::vfs::mount_ops::info(&namei::physical_path(&root)?).map_err(|e| e.0 as u64)
+            let (space, root) = namei::placed(&root, space)?;
+            if h == Hold::Mounts {
+                return Ok(mount::mounts_text(space, &root));
+            }
+            mount_ops::info(space, &root).map_err(|e| e.0 as u64)
         }
         // proc_pid_statm(5), in pages. lib and dt are obsolete.
         Hold::Statm => {

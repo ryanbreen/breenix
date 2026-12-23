@@ -2,9 +2,10 @@
 //! operations on them and the system calls (`calls.rs`), which
 //! `syscall/mqueue.rs` routes by number.
 //!
-//! A queue lives while its name is in `MQ_NAMES` or a descriptor refers to
-//! it: mq_unlink removes the name, and the last reference frees the queue
-//! and its charge in `MQ_USAGE`.
+//! A queue lives while its name is in its IPC namespace's names or a
+//! descriptor refers to it: mq_unlink removes the name, and the last reference
+//! frees the queue and its charge in `MQ_USAGE`. The initial namespace's names
+//! are `MQ_NAMES`; `ipc::namespace` finds the caller's.
 //!
 //! A send finds a waiting receiver before it queues: the message goes to the
 //! receiver directly and the queue's depth does not change. A receive that
@@ -22,7 +23,7 @@
 //! reserved when the process registers (`Delivery`), so sending it needs no
 //! memory and cannot find the queue full.
 //!
-//! Locks: `MQ_NAMES`, then a queue's `inner`, then `MQ_USAGE`, then a wait
+//! Locks: a table of names, then a queue's `inner`, then `MQ_USAGE`, then a wait
 //! queue's lock, then the scheduler. No queue lock is held while user memory
 //! is copied, a thread is woken, a signal is sent or PROCESS_MANAGER is
 //! taken, and no two queues' `inner` locks are held at once. The locks taken
@@ -51,8 +52,12 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 
-/// Queue names, without their leading slash, and the queues they name.
-pub static MQ_NAMES: IrqSafeMutex<NameTable<Arc<MessageQueue>>> = IrqSafeMutex::new(NameTable::new());
+/// Queue names, without their leading slash, and the queues they name: those
+/// of the initial IPC namespace.
+pub static MQ_NAMES: IrqSafeMutex<QueueNames> = IrqSafeMutex::new(NameTable::new());
+
+/// The names of one IPC namespace.
+pub type QueueNames = NameTable<Arc<MessageQueue>>;
 
 /// The queues that exist and each real user's RLIMIT_MSGQUEUE charge.
 static MQ_USAGE: IrqSafeMutex<Usage> = IrqSafeMutex::new(Usage::new());
@@ -542,7 +547,8 @@ fn open(
             Arc::try_new(MqFile::new(queue)).map_err(|_| ENOMEM as u64)?;
         FileDescriptor::try_opened(FdKind::Ipc(file), fd_oflag)
     };
-    let mut names = MQ_NAMES.lock();
+    let ipc = crate::ipc::namespace::current();
+    let mut names = ipc.queues().lock();
     if let Some(queue) = names.get(name) {
         if oflag & (O_CREAT | O_EXCL) == O_CREAT | O_EXCL {
             return Err(EEXIST as u64);
@@ -575,7 +581,8 @@ fn open(
 /// it. The queue directory is sticky on Linux, so another user's unlink is
 /// EPERM there, which this follows.
 pub(crate) fn unlink(name: &[u8], cred: &Credentials) -> Result<(), u64> {
-    let mut names = MQ_NAMES.lock();
+    let ipc = crate::ipc::namespace::current();
+    let mut names = ipc.queues().lock();
     let queue = names.get(name).ok_or(ENOENT as u64)?;
     let owner = queue.inner.lock().uid;
     if cred.euid != 0 && cred.euid != owner {

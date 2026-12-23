@@ -78,7 +78,12 @@ impl Segment {
     }
 }
 
-pub(crate) static SYSV_SHM: IrqSafeMutex<IpcIds<Segment>> = IrqSafeMutex::new(IpcIds::new(SHMMNI));
+/// The segments of one IPC namespace.
+pub(crate) type Segments = IpcIds<Segment>;
+pub(crate) const EMPTY: Segments = IpcIds::new(SHMMNI);
+
+/// The initial namespace's.
+pub(crate) static SYSV_SHM: IrqSafeMutex<Segments> = IrqSafeMutex::new(EMPTY);
 
 fn err(e: i32) -> SyscallResult {
     SyscallResult::Err(e as u64)
@@ -110,7 +115,7 @@ pub fn sys_shmget(key: i32, size: u64, flags: u32) -> SyscallResult {
         Err(e) => return err(e as i32),
     };
     let existing = {
-        let ids = SYSV_SHM.lock();
+        let ids = me.shm().lock();
         match ids.resolve(key, flags) {
             Err(e) => return err(e),
             Ok(Some(id)) => match ids.get(id) {
@@ -141,7 +146,7 @@ pub fn sys_shmget(key: i32, size: u64, flags: u32) -> SyscallResult {
         Err(e) => return SyscallResult::Err(e),
     };
     let t = now();
-    let mut ids = SYSV_SHM.lock();
+    let mut ids = me.shm().lock();
     // Another process may have made the key meanwhile.
     if key != state::IPC_PRIVATE {
         if let Ok(Some(id)) = ids.resolve(key, flags) {
@@ -199,7 +204,7 @@ pub fn sys_shmat(id: i32, addr: u64, flags: u32) -> SyscallResult {
     };
     let rdonly = flags & SHM_RDONLY != 0;
     let (obj, segsz) = {
-        let mut ids = SYSV_SHM.lock();
+        let mut ids = me.shm().lock();
         let obj = match live(&mut ids, id) {
             Ok(obj) => obj,
             Err(e) => return err(e),
@@ -317,7 +322,7 @@ pub fn sys_shmctl(id: i32, cmd: u32, buf: u64) -> SyscallResult {
     let result = match cmd {
         IPC_STAT | SHM_STAT | SHM_STAT_ANY => {
             let ds = {
-                let mut ids = SYSV_SHM.lock();
+                let mut ids = me.shm().lock();
                 // SHM_STAT and SHM_STAT_ANY take an index into the table and
                 // return the identifier of the segment there; SHM_STAT_ANY
                 // skips the read permission check.
@@ -353,7 +358,7 @@ pub fn sys_shmctl(id: i32, cmd: u32, buf: u64) -> SyscallResult {
         }
         IPC_INFO | SHM_INFO => {
             let (info, len, max) = {
-                let ids = SYSV_SHM.lock();
+                let ids = me.shm().lock();
                 let max = ids.highest_index_where(|e| e.obj.exists());
                 if cmd == IPC_INFO {
                     (state::shminfo(), SHMINFO_SIZE, max)
@@ -383,7 +388,7 @@ pub fn sys_shmctl(id: i32, cmd: u32, buf: u64) -> SyscallResult {
             };
             let limit = memlock_limit();
             let privileged = me.cred.euid == 0;
-            let mut ids = SYSV_SHM.lock();
+            let mut ids = me.shm().lock();
             match live(&mut ids, id) {
                 Err(e) => err(e),
                 Ok(obj) => {
@@ -427,7 +432,7 @@ pub fn sys_shmctl(id: i32, cmd: u32, buf: u64) -> SyscallResult {
             }
             let (uid, gid, mode) = state::perm_set_fields(&ds);
             let t = now();
-            let mut ids = SYSV_SHM.lock();
+            let mut ids = me.shm().lock();
             match live(&mut ids, id) {
                 Err(e) => err(e),
                 Ok(obj) => {
@@ -447,7 +452,7 @@ pub fn sys_shmctl(id: i32, cmd: u32, buf: u64) -> SyscallResult {
             }
         }
         IPC_RMID => {
-            let mut ids = SYSV_SHM.lock();
+            let mut ids = me.shm().lock();
             match live(&mut ids, id) {
                 Err(e) => err(e),
                 Ok(obj) => match ids.get(id) {

@@ -1672,6 +1672,8 @@ fn sys_unlink_from(dirfd: i32, pathname: u64) -> SyscallResult {
             return ufs_status(crate::fs::ufs::path::remove(mount, node, parent, resolved.final_name(), false, &cred));
         }
         Target::Absent { .. } => return SyscallResult::Err(ENOENT as u64),
+        // unlink(2): the name is a mount point.
+        Target::Virtual if resolved.entered.is_some() => return SyscallResult::Err(super::errno::EBUSY as u64),
         Target::Virtual => return SyscallResult::Err(EPERM as u64),
         Target::Inode { mount, .. } => {
             if let Err(errno) = crate::fs::vfs::mount::may_write(mount.0) { return SyscallResult::Err(errno.into()); }
