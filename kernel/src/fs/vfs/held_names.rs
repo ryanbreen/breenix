@@ -2,8 +2,8 @@
 //! proc_pid_maps(5).
 //!
 //! A name is text in this table and takes no reference on the file's
-//! directory: `rmdir` refuses a held directory with EBUSY, and an open file
-//! must not cause that. `sys_rename` rewrites the names its edit moved.
+//! directory: `rename` does not replace a held directory (EBUSY), and an open
+//! file must not cause that. `sys_rename` rewrites the names its edit moved.
 //! The names are for display, not for lookup or permission checks.
 use crate::fs::errno::Errno;
 use crate::sync::SpinLock;

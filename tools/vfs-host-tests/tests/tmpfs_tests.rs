@@ -150,9 +150,11 @@ fn names_links_and_directories_follow_posix() {
     assert_eq!(remove(&fs, ROOT, b"a", true), Err(Errno(ENOTEMPTY)));
     assert_eq!(remove(&fs, ROOT, b"a", false), Err(Errno(EISDIR)));
     assert_eq!(remove(&fs, ROOT, b"f", true), Err(Errno(ENOTDIR)));
-    // A directory someone holds stays, as on this kernel's other filesystems.
+    // A rename does not replace a directory someone holds, as on this
+    // kernel's other filesystems.
     let held = fs.open(b).unwrap();
-    assert_eq!(remove(&fs, a, b"b", true), Err(Errno(EBUSY)));
+    dir(&fs, ROOT, b"c");
+    assert_eq!(rename(&fs, (ROOT, b"c"), (a, b"b"), RenameMode::Replace), Err(Errno(EBUSY)));
     drop(held);
     remove(&fs, a, b"b", true).unwrap();
     assert_eq!(fs.getattr(a).unwrap().nlink, 2);

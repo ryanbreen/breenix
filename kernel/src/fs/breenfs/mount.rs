@@ -38,7 +38,7 @@ pub fn mount(source: u64, target: u64, options: MountFlags, data: u64, cred: &Cr
     let raw = userptr::copy_path_bytes_from_user(target)?;
     if source == b"root-volume" {
         let name = mount_args::parse_root(data.as_deref())?.ok_or(EINVAL as u64)?;
-        let (point, cover, parent) = cover(raw, cred)?;
+        let (point, cover, parent, _covering) = cover(raw, cred)?;
         let path = point.path.clone();
         let custody: Arc<dyn Send + Sync> = Arc::try_new(point).map_err(|_| ENOMEM as u64)?;
         return mount_root_volume(name, flags, path, cover, parent, custody);
@@ -64,7 +64,7 @@ pub fn mount(source: u64, target: u64, options: MountFlags, data: u64, cred: &Cr
         return Err(EINVAL as u64);
     }
 
-    let (point, cover, parent) = cover(raw, cred)?;
+    let (point, cover, parent, _covering) = cover(raw, cred)?;
     let id = registry::allocate_id().map_err(|e| e.0 as u64)?;
     let cache = crate::block::cache_kernel::system_cache();
     let fs = BreenFs::mount_named_cached(device, cache, id, data.as_deref(), !options.read_only)

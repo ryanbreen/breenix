@@ -16,14 +16,9 @@ use crate::fs::vfs::RenameMode;
 use crate::ipc::fd::FdKind;
 
 /// Open flags (POSIX compatible)
-pub use super::open_directory::{O_CREAT, O_EXCL, O_NOATIME, O_NOFOLLOW, O_RDONLY, O_RDWR, O_TRUNC, O_WRONLY};
+pub use super::open_directory::{O_CREAT, O_DIRECTORY, O_EXCL, O_NOATIME, O_NOFOLLOW, O_RDONLY, O_RDWR, O_TRUNC, O_WRONLY};
 #[allow(dead_code)] // Part of POSIX open() API
 pub const O_APPEND: u32 = 0x400;
-/// O_DIRECTORY - must be a directory
-#[cfg(target_arch = "x86_64")]
-pub const O_DIRECTORY: u32 = 0x10000;
-#[cfg(target_arch = "aarch64")]
-pub const O_DIRECTORY: u32 = 0x4000;
 
 /// Linux dirent64 structure for getdents64 syscall
 ///
@@ -705,9 +700,7 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
             let file = PathFile { kind: 0, path: String::new(), node: virtual_node::SyntheticNode::Named };
             return install_path(file, flags, hold.map(|held| (node, held)));
         }
-        if attrs.kind == NodeKind::Symlink { return SyscallResult::Err(ELOOP as u64); }
-        if is_dir && flags & 3 != O_RDONLY { return SyscallResult::Err(EISDIR as u64); }
-        if !is_dir && flags & O_DIRECTORY != 0 { return SyscallResult::Err(ENOTDIR as u64); }
+        if let Err(errno) = open_directory::check_kind(attrs.kind, flags) { return SyscallResult::Err(errno); }
         if is_reg && (flags & 3 != O_RDONLY || flags & O_TRUNC != 0) {
             match fs.read_only() {
                 Ok(false) if !refuses_writes => {},
@@ -1721,12 +1714,19 @@ fn remove_entry(
         super::fifo_policy::check_parent_edit(&attrs, cred, Some(victim.attrs.uid), acl.as_ref())
             .map_err(|errno| Errno(errno as i32))?;
         crate::fs::attrs::inode_flags::may_change(victim.flags).map_err(Errno)?;
-        match fs.remove(parent.ino, resolved.final_name(), Remove {
+        let remove = || fs.remove(parent.ino, resolved.final_name(), Remove {
             directory,
             expected: victim.ino,
             owner: victim.attrs.uid,
             parent: attrs.attrs,
-        }) {
+        });
+        // Each attempt claims the directory it is about to remove.
+        let removed = if directory {
+            crate::fs::vfs::mount::removing(parent.mount, victim.ino, remove)
+        } else {
+            remove()
+        };
+        match removed {
             Err(Errno(super::errno::EAGAIN)) => continue,
             result => return result,
         }
@@ -1907,7 +1907,9 @@ fn sys_rename_from(olddirfd: i32, oldpath: u64, newdirfd: i32, newpath: u64, mod
 /// * ENOENT - Directory does not exist
 /// * ENOTDIR - pathname is not a directory
 /// * ENOTEMPTY - Directory is not empty
-/// * EBUSY - Directory is in use (e.g., mount point or current directory)
+/// * EBUSY - Directory is a mount point, or a mount shows it (MS_BIND). One
+///   that is only open, or a working directory, is removed: its holder keeps
+///   an unlinked directory with no entries
 /// * EINVAL - pathname is "." or ends with "/."
 /// * EIO - I/O error
 pub fn sys_rmdir(pathname: u64) -> SyscallResult {

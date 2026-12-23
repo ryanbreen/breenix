@@ -1653,6 +1653,12 @@ struct NodeState {
     // file off between its parts.
     splitting: bool,
     close_settled: bool,
+    // The last inode of a directory removed while someone holds it (rmdir(2)).
+    // The tree no longer has it: a directory gets no ORPHAN item
+    // (docs/fs/breenfs-format.md F5), so recovery sees a plain rmdir. Its
+    // holders' attribute calls read this, and `prune_node` drops it with the
+    // entry after the last close.
+    removed: Option<Box<Inode>>,
 }
 impl NodeState {
     fn with_vnode<R>(&self, overlay: Option<&overlay::Overlay>, read: impl FnOnce(&Weak<VNode>) -> R) -> Option<R> {
@@ -3722,6 +3728,25 @@ impl<W: Wait> MountState<W> {
                 .count() as u64;
         }
         attributes(ino, inode)
+    }
+    /// The last inode of a removed directory that someone still holds.
+    fn removed(&mut self, ino: u64) -> Option<&mut Inode> {
+        let entry = self.nodes.get_mut(&ino)?;
+        if entry.vnode_count(self.overlay.as_deref()) == 0 {
+            return None;
+        }
+        entry.removed.as_deref_mut()
+    }
+    /// An attribute change through a removed directory's holder. ENOENT for
+    /// any other inode the tree does not hold.
+    fn set_removed(&mut self, ino: u64, attrs: &SetAttr) -> Result<(), Errno> {
+        let inode = self.removed(ino).ok_or(Errno(ENOENT))?;
+        if attrs.expected.is_some_and(|expected| {
+            expected != InodeAttrs::new(inode.mode, inode.uid, inode.gid).with_acl(inode.acl as u8)
+        }) {
+            return Err(Errno(EAGAIN));
+        }
+        ops::apply_attrs(inode, &inode_changes(*attrs), now()).map_err(errno)
     }
     fn directory(&mut self, ino: u64) -> Result<NodeAttrs, Errno> {
         let attrs = self.attrs(ino)?;
@@ -7322,7 +7347,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         #[cfg(all(target_arch = "aarch64", feature = "profile"))]
         let mut lap = crate::profile::Lap::start();
         state.writable()?;
-        let (mut state, (grant, victim, pin)) = self.reserve_with_pressure(cost, state, || self.mutation_admission_lock(cost), |state| {
+        let (mut state, (grant, victim, pin, removed)) = self.reserve_with_pressure(cost, state, || self.mutation_admission_lock(cost), |state| {
             let parent = state.directory(dir)?;
             let result = state.files.lookup(dir, name);
             let victim = state.observed(result)?;
@@ -7333,19 +7358,24 @@ impl<W: Wait + 'static> BreenFs<W> {
             }
             check(parent, victim, inode.uid)?;
             crate::fs::attrs::inode_flags::may_change(inode.flags).map_err(Errno)?;
-            // Match ext2's held-directory policy before testing emptiness.
+            let mut removed = None;
             if directory && victim_kind == NodeKind::Directory {
+                if inode.size != 0 {
+                    return Err(Errno(ENOTEMPTY).into());
+                }
                 state.path_cache.invalidate_name(dir, name, true);
-                let busy = match &state.overlay {
+                let held = match &state.overlay {
                     Some(readers) => readers.pins.lock().has_open((victim, inode.created_generation)),
                     None => state.nodes.get(&victim).is_some_and(|entry| entry.vnode_count(None) != 0),
                 };
-                if busy {
-                    return Err(Errno(EBUSY).into());
+                if held {
+                    // Allocated before the first change, so a refusal is ENOMEM.
+                    let last = Inode { nlink: 0, acl: 0, ctime: now(), ..inode };
+                    removed = Some(Box::try_new(last).map_err(|_| Errno(ENOMEM))?);
                 }
             }
             state.root_change(dir, &self.inner.root_frozen)?;
-            let pin = if !directory && inode.nlink == 1 {
+            let pin = if removed.is_some() || !directory && inode.nlink == 1 {
                 self.retain_namespace_victim(state, victim, inode)?
             } else { None };
             let operation = if directory { Operation::Rmdir } else { Operation::Unlink };
@@ -7359,7 +7389,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             } else {
                 Some(estimated?)
             };
-            Ok((grant, victim, pin))
+            Ok((grant, victim, pin, removed))
         })?;
         #[cfg(all(target_arch = "aarch64", feature = "profile"))]
         lap.lap(crate::profile::WORK_RE_RESERVE);
@@ -7379,6 +7409,10 @@ impl<W: Wait + 'static> BreenFs<W> {
         }
         if !directory {
             state.ask_for_orphans(ORPHAN_LIMIT);
+        }
+        if let Some(entry) = state.nodes.get_mut(&victim).filter(|_| removed.is_some()) {
+            entry.links = 0;
+            entry.removed = removed;
         }
         let orphan = Self::take_orphan_cache_pin(&mut state, victim);
         state.forget_unlinked_cache(victim);
@@ -7690,7 +7724,10 @@ impl<W: Wait + 'static> BreenFs<W> {
             return Ok(FrontStep::Full(state));
         }
         state.writable()?;
-        let current = state.attrs(ino)?;
+        let current = match state.attrs(ino) {
+            Err(Errno(ENOENT)) => return state.set_removed(ino, attrs).map(|()| FrontStep::Done(Ok(()))),
+            current => current?,
+        };
         if attrs.expected.is_some_and(|expected| current.attrs != expected) {
             return Err(Errno(EAGAIN));
         }
@@ -11918,12 +11955,19 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         Ok((1 << 63) - 4096)
     }
     fn getattr(&self, ino: u64) -> Result<NodeAttrs, Errno> {
-        if let Some(attrs) = self.read_deferred(ino, |view, store| attributes(ino, view.inode(store, ino)?)) {
-            return attrs;
-        }
-        match self.pathname_cache(ino) {
-            Some(cache) => cache.getattr(ino, || self.read_attr_snapshot(ino)),
-            None => self.read_attrs(ino),
+        let attrs = match self.read_deferred(ino, |view, store| attributes(ino, view.inode(store, ino)?)) {
+            Some(attrs) => attrs,
+            None => match self.pathname_cache(ino) {
+                Some(cache) => cache.getattr(ino, || self.read_attr_snapshot(ino)),
+                None => self.read_attrs(ino),
+            },
+        };
+        match attrs {
+            Err(Errno(ENOENT)) => {
+                let mut state = self.inner.state.lock_interruptible()?;
+                attributes(ino, *state.removed(ino).ok_or(Errno(ENOENT))?)
+            }
+            attrs => attrs,
         }
     }
     fn getattr_for_directory_open(&self, ino: u64) -> Result<NodeAttrs, Errno> {
@@ -12312,7 +12356,13 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         };
         state.writable()?;
         let (mut state, grant) = self.reserve_with_pressure(CostOp::Setattr, state, || self.mutation_admission_lock(CostOp::Setattr), |state| {
-            let current = state.attrs(ino)?;
+            let current = match state.attrs(ino) {
+                Err(Errno(ENOENT)) => {
+                    state.set_removed(ino, &attrs)?;
+                    return Ok(None);
+                }
+                current => current?,
+            };
             if attrs
                 .expected
                 .is_some_and(|expected| current.attrs != expected)
@@ -12320,10 +12370,9 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
                 return Err(Errno(EAGAIN).into());
             }
             state.root_change(ino, &self.inner.root_frozen)?;
-            let grant = state.reserve_metadata(&[ino], 1, false, false, Operation::Allocate)?;
-
-            Ok(grant)
+            Ok(Some(state.reserve_metadata(&[ino], 1, false, false, Operation::Allocate)?))
         })?;
+        let Some(grant) = grant else { return Ok(()) };
         let _edit = self.inner.costs.span(CostOp::Setattr, CostPhase::Edit);
         let result = state.files.setattr(
             ino,

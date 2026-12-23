@@ -36,7 +36,9 @@ impl OpenFile {
     }
 
     /// `dirents` with each name lent to the sink for its call
-    /// (`FileSystem::readdir_names`).
+    /// (`FileSystem::readdir_names`). A directory removed while this
+    /// description holds it is ENOENT at any position (getdents(2)); the C
+    /// library's readdir gives its caller the end of the stream.
     pub fn dirent_names(
         &self,
         mut pos: u64,

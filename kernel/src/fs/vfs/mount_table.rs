@@ -125,8 +125,19 @@ impl<B> Entry<B> {
     }
 }
 
+/// What a system call under way will do to a directory it has claimed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Claimed {
+    /// Mount on it, or show it as a bind's root.
+    Mount,
+    Removal,
+}
+
 pub struct MountTable<B> {
     entries: Vec<Entry<B>>,
+    /// Directories claimed now, each named by its storage. A directory can
+    /// have several claims of one kind, but not one of each kind.
+    claims: Vec<(InodeKey, Claimed)>,
     next_id: usize,
 }
 
@@ -134,6 +145,7 @@ impl<B> MountTable<B> {
     pub const fn new() -> Self {
         Self {
             entries: Vec::new(),
+            claims: Vec::new(),
             next_id: 1,
         }
     }
@@ -283,6 +295,38 @@ impl<B> MountTable<B> {
             .iter()
             .find(|m| m.cover == Some(key))
             .map(|m| (m.id, m.root))
+    }
+
+    /// The one name of a directory that several mounts of its storage show.
+    fn stored(&self, (id, ino): InodeKey) -> InodeKey {
+        (self.get(id).and_then(|m| m.bind).map_or(id, |(storage, _)| storage), ino)
+    }
+
+    /// Claim directory `key`, so that no mount is made on a directory while it
+    /// is removed. EBUSY while the other kind of claim is held, and for the
+    /// removal of a directory that a mount covers or shows as its root.
+    /// Returns the name to `release` it by.
+    pub fn claim(&mut self, key: InodeKey, claimed: Claimed) -> Result<InodeKey, Errno> {
+        let key = self.stored(key);
+        let in_use = || {
+            self.entries.iter().any(|m| {
+                m.cover.map(|cover| self.stored(cover)) == Some(key) || m.bind == Some(key)
+            })
+        };
+        if self.claims.iter().any(|(at, other)| *at == key && *other != claimed)
+            || claimed == Claimed::Removal && in_use()
+        {
+            return Err(Errno(EBUSY));
+        }
+        self.claims.try_reserve(1).map_err(|_| Errno(ENOMEM))?;
+        self.claims.push((key, claimed));
+        Ok(key)
+    }
+
+    pub fn release(&mut self, key: InodeKey, claimed: Claimed) {
+        if let Some(at) = self.claims.iter().position(|held| *held == (key, claimed)) {
+            self.claims.swap_remove(at);
+        }
     }
 
     pub fn remove(&mut self, id: usize, force: bool) -> Result<Entry<B>, Errno> {

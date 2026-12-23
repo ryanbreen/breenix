@@ -1,6 +1,6 @@
 //! Kernel mount registry. Backends and covers share one identity space.
 use super::{
-    mount_table::{Entry, InodeKey, MountHold, MountPin, MountTable},
+    mount_table::{Claimed, Entry, InodeKey, MountHold, MountPin, MountTable},
     FileSystem,
 };
 pub use crate::fs::attrs::MountFlags;
@@ -475,6 +475,43 @@ pub fn namespace_view() -> NamespaceView {
 pub fn is_mount_root(id: usize, ino: u64) -> bool {
     let table = mount_table();
     table.get(id).is_some_and(|m| m.root == ino) || table.enter((id, ino)).is_some()
+}
+
+/// A claim on a directory (`MountTable::claim`), held outside the table lock.
+pub struct Claim {
+    key: InodeKey,
+    claimed: Claimed,
+}
+
+impl Claim {
+    fn new(key: InodeKey, claimed: Claimed) -> Result<Self, Errno> {
+        Ok(Claim { key: mount_table().claim(key, claimed)?, claimed })
+    }
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        mount_table().release(self.key, self.claimed);
+    }
+}
+
+/// Run `remove`, which removes directory `ino` of mount `id`. EBUSY if a mount
+/// covers the directory or is a bind of it (rmdir(2)). `remove` can wait, for a
+/// frozen filesystem's thaw among others, and no mount is made there meanwhile.
+pub fn removing(id: usize, ino: u64, remove: impl FnOnce() -> Result<(), Errno>) -> Result<(), Errno> {
+    let _claim = Claim::new((id, ino), Claimed::Removal)?;
+    remove()
+}
+
+/// Claim directory `ino` of mount `id` for a mount on it, or for a bind of it.
+/// The caller holds the claim until the mount is registered. EBUSY while
+/// rmdir(2) is removing the directory, and ENOENT once it has.
+pub fn mounting(id: usize, ino: u64) -> Result<Claim, Errno> {
+    let claim = Claim::new((id, ino), Claimed::Mount)?;
+    if filesystem(id)?.getattr(ino)?.nlink == 0 {
+        return Err(Errno(crate::syscall::errno::ENOENT));
+    }
+    Ok(claim)
 }
 
 pub fn path_is_mount(path: &[u8]) -> bool {

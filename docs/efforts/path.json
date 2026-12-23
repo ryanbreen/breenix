@@ -223,7 +223,8 @@
           "measure": {
             "suite": "directories",
             "categories": [
-              "mkdir-rmdir"
+              "mkdir-rmdir",
+              "held"
             ]
           }
         },

@@ -803,7 +803,7 @@ impl FileSystem for Tmpfs {
         }
         self.writable()?;
         if which.directory {
-            removable(&state, ino)?;
+            empty(&state, ino)?;
         }
         unlink(&mut state, dir, name, ino)
     }
@@ -854,7 +854,7 @@ impl FileSystem for Tmpfs {
                 match (directory(source_attrs), directory(attrs)) {
                     (true, false) => return Err(Errno(ENOTDIR)),
                     (false, true) => return Err(Errno(EISDIR)),
-                    (true, true) => removable(&state, victim)?,
+                    (true, true) => replaceable(&state, victim)?,
                     (false, false) => {}
                 }
             }
@@ -1125,17 +1125,19 @@ impl FileSystem for Tmpfs {
     }
 }
 
-/// Whether directory `ino` can be removed: empty (ENOTEMPTY), and not "in use
-/// by the system" (POSIX rmdir, EBUSY), which a handle on it means here, as
-/// on this kernel's other filesystems.
-fn removable(state: &State, ino: u64) -> Result<(), Errno> {
-    if !state.dir(ino)?.is_empty() {
-        return Err(Errno(ENOTEMPTY));
-    }
+/// Whether a rename can replace directory `ino`: empty (ENOTEMPTY), and not
+/// "in use by the system" (POSIX rename, EBUSY), which a handle on it means
+/// here, as on this kernel's other filesystems.
+fn replaceable(state: &State, ino: u64) -> Result<(), Errno> {
+    empty(state, ino)?;
     if state.node(ino)?.live.opens.load(Ordering::SeqCst) != 0 {
         return Err(Errno(EBUSY));
     }
     Ok(())
+}
+
+fn empty(state: &State, ino: u64) -> Result<(), Errno> {
+    if state.dir(ino)?.is_empty() { Ok(()) } else { Err(Errno(ENOTEMPTY)) }
 }
 
 /// Take `name` in `dir`, which names `ino`, away.

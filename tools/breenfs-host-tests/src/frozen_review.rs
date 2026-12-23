@@ -2526,15 +2526,25 @@ fn ks2_rmdir_distinguishes_walks_from_held_directories() {
         NewNode::Directory { attrs: InodeAttrs::new(0o755, 0, 0) }).unwrap();
     publish_open(&fs);
     let walk = fs.lookup_open(&fs.open(ROOT_DIR).unwrap(), b"dir").unwrap();
-    let held = fs.hold_directory(walk.clone()).unwrap();
     let remove = || fs.remove_entry(ROOT_DIR, b"dir", true, |_, _, _| Ok(()));
-    assert_eq!(remove(), Err(Errno(EBUSY)));
-    drop(held);
     remove().unwrap();
     assert_eq!(walk.ino, dir);
     assert_eq!(fs.lookup(ROOT_DIR, b"dir"), Err(Errno(ENOENT)));
     assert!(matches!(fs.hold_directory(walk), Err(Errno(ENOENT))));
+    // A held one keeps its last inode until the holder lets go (DEV-675(1)(c)).
+    let dir = fs.create(ROOT_DIR, b"dir",
+        NewNode::Directory { attrs: InodeAttrs::new(0o755, 0, 0) }).unwrap();
+    let held = fs.hold_directory(fs.open(dir).unwrap()).unwrap();
+    remove().unwrap();
+    assert_eq!(fs.lookup(ROOT_DIR, b"dir"), Err(Errno(ENOENT)));
+    assert_eq!(fs.getattr(dir).unwrap().nlink, 0);
     publish_open(&fs);
+    // Its attributes still change once the removal is published.
+    fs.setattr(dir, SetAttr { mode: Some(0o700), ..SetAttr::default() }).unwrap();
+    assert_eq!(fs.getattr(dir).unwrap().attrs.mode & 0o777, 0o700);
+    drop(held);
+    publish_open(&fs);
+    assert_eq!(fs.getattr(dir), Err(Errno(ENOENT)));
 }
 
 #[test]

@@ -69,10 +69,14 @@ pub mod raw {
     pub static MAX: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(128);
     pub static ERROR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     pub static LONG_NAME: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    /// The directory was removed: getdents(2) gives ENOENT.
+    pub static REMOVED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     pub unsafe fn syscall3(_: u64, _: u64, buffer: u64, _: u64) -> u64 {
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if n > MAX.load(std::sync::atomic::Ordering::Relaxed) {
-            return if ERROR.load(std::sync::atomic::Ordering::Relaxed) {
+            return if REMOVED.load(std::sync::atomic::Ordering::Relaxed) {
+                (-2i64) as u64
+            } else if ERROR.load(std::sync::atomic::Ordering::Relaxed) {
                 (-5i64) as u64
             } else {
                 0
@@ -272,6 +276,28 @@ mod dirent_regressions {
             free((*list).cast());
             free(list.cast());
             crate::raw::MAX.store(128, Ordering::Relaxed);
+        }
+    }
+    /// POSIX readdir: null with errno unchanged at the end of the stream, which
+    /// is where a stream on a removed directory is (POSIX rmdir).
+    #[test]
+    fn a_removed_directorys_stream_ends_without_an_error() {
+        let _shared = crate::shared_state();
+        unsafe {
+            crate::raw::NEXT.store(1, Ordering::Relaxed);
+            crate::raw::MAX.store(0, Ordering::Relaxed);
+            crate::raw::REMOVED.store(true, Ordering::Relaxed);
+            let d = opendir(b"mock\0".as_ptr());
+            set_errno(123);
+            let ended = readdir(d).is_null();
+            let after = *crate::__errno_location();
+            let mut entry = core::mem::MaybeUninit::<Dirent>::uninit();
+            let mut result = entry.as_mut_ptr();
+            let code = readdir_r(d, entry.as_mut_ptr(), &mut result);
+            crate::raw::REMOVED.store(false, Ordering::Relaxed);
+            crate::raw::MAX.store(128, Ordering::Relaxed);
+            free(d.cast());
+            assert_eq!((ended, after, code, result.is_null()), (true, 123, 0, true));
         }
     }
     #[test]

@@ -1575,6 +1575,7 @@
     "BreenFs::mapped_nodes",
     "BreenFs::mapping_descriptor_counts",
     "BreenFs::open_locked",
+    "BreenFs::remove_entry",
     "BreenFs::rename",
     "BreenFs::resize",
     "BreenFs::service_mappings",
@@ -2525,6 +2526,7 @@
    "rollback": "before the dentry, fd or lock is published",
    "functions": [
     "Entry::new",
+    "MountTable::claim",
     "MountTable::insert"
    ]
   },
