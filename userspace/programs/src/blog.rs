@@ -37,8 +37,7 @@ use libbreenix::io;
 use libbreenix::time;
 use libbreenix::types::Fd;
 
-use libgfx::bitmap_font;
-use libgfx::ttf_font;
+use libbui::text::Runs;
 use libgfx::color::Color;
 use libgfx::shapes;
 use libgfx::surface::Surface;
@@ -141,37 +140,14 @@ struct FontState {
     layout: Layout,
 }
 
-/// A frame's text, drawn after its fills, which it does not overlap: each line as
-/// `ttf_font::draw_text` draws it, with the lines' glyphs sharing draws.
-struct Text {
-    lines: Vec<(Vec<u8>, usize, usize, Color)>,
-}
-
-impl Text {
-    fn draw_text(&mut self, text: &[u8], x: usize, y: usize, color: Color) {
-        // TrueType draws invalid UTF-8 as "?", as it did line by line.
-        let bytes = if core::str::from_utf8(text).is_ok() { text.to_vec() } else { b"?".to_vec() };
-        self.lines.push((bytes, x, y, color));
-    }
-
-    fn finish(self, fb: &mut Surface, fonts: &mut FontState) {
-        if let Some(ref mut font) = fonts.ttf {
-            let clip = libgfx::surface::Rect::new(0, 0, fb.width() as i32, fb.height() as i32);
-            let runs: Vec<ttf_font::TextRun<'_>> = self.lines.iter().map(|(bytes, x, y, fg)| ttf_font::TextRun {
-                bytes, x: *x as i32, y: *y as i32, size: fonts.layout.text.size, fg: *fg, clip,
-            }).collect();
-            ttf_font::draw_runs(fb, font, &runs);
-        } else {
-            for (bytes, x, y, fg) in &self.lines {
-                bitmap_font::draw_text_at(fb, bytes, *x, *y, *fg, fonts.layout.text.raster);
-            }
-        }
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Rendering
 // ---------------------------------------------------------------------------
+
+/// A line's bytes as the log shows them: "?" for one that is not UTF-8.
+fn shown(line: &[u8]) -> &[u8] {
+    if core::str::from_utf8(line).is_ok() { line } else { b"?" }
+}
 
 fn render(
     win: &mut Window,
@@ -189,7 +165,9 @@ fn render(
     };
     let w = fb.width() as i32;
     let colors = &Theme::active().log;
-    let mut text = Text { lines: Vec::new() };
+    let mut text = Runs::default();
+    let (font, all) = (fonts.layout.text, [0, 0, w, fb.height() as i32]);
+    let mut draw = |line: &[u8], x: usize, y: usize, color: Color| text.push(shown(line), x as i32, y as i32, &font, color, all);
 
     fb.clear(colors.back);
     tab_bar.draw(fb, theme);
@@ -214,12 +192,12 @@ fn render(
         let msg = msg.as_bytes();
         let msg_x = (w as usize).saturating_sub(msg.len() * char_w) / 2;
         let msg_y = (content.y + content.h / 2) as usize;
-        text.draw_text(msg, msg_x, msg_y, colors.missing);
+        draw(msg, msg_x, msg_y, colors.missing);
     } else if tab.line_count() == 0 {
         let msg = b"(empty)";
         let msg_x = (w as usize).saturating_sub(msg.len() * char_w) / 2;
         let msg_y = (content.y + content.h / 2) as usize;
-        text.draw_text(msg, msg_x, msg_y, colors.line_number);
+        draw(msg, msg_x, msg_y, colors.line_number);
     } else {
         for i in 0..visible_lines {
             let line_idx = tab.view.offset + i;
@@ -231,7 +209,7 @@ fn render(
             // Line number
             let mut num_buf = [b' '; 5];
             format_line_number(&mut num_buf, tab.tail.line_number(line_idx));
-            text.draw_text(&num_buf, left, y, colors.line_number);
+            draw(&num_buf, left, y, colors.line_number);
 
             // Line content, truncated to fit
             if tab.view.matched == Some(line_idx) { shapes::fill_rect(fb, content.x, y as i32, content.w, line_h as i32, colors.matched); }
@@ -239,7 +217,7 @@ fn render(
             let max_chars = right.saturating_sub(line_x) / char_w;
             let display_len = line.len().min(max_chars);
             if display_len > 0 {
-                text.draw_text(&line[..display_len], line_x, y, colors.text);
+                draw(&line[..display_len], line_x, y, colors.text);
             }
         }
     }
@@ -250,7 +228,7 @@ fn render(
 
     let search_text = format!("/{}", tab.view.draft());
     let path_bytes = if tab.view.editing { search_text.as_bytes() } else { tab.path.as_bytes() };
-    text.draw_text(path_bytes, left, status_y as usize + pad, colors.status_text);
+    draw(path_bytes, left, status_y as usize + pad, colors.status_text);
 
     let mut info_buf = [0u8; 40];
     let info_len = format_line_info(
@@ -259,14 +237,14 @@ fn render(
         tab.tail.line_number(tab.line_count()).saturating_sub(1),
     );
     let info_x = (w as usize / 2).saturating_sub(info_len * char_w / 2);
-    text.draw_text(&info_buf[..info_len], info_x, status_y as usize + pad, colors.status_text);
+    draw(&info_buf[..info_len], info_x, status_y as usize + pad, colors.status_text);
 
     if tab.view.follow {
         let label = b"[FOLLOW]";
         let label_x = right.saturating_sub(label.len() * char_w);
-        text.draw_text(label, label_x, status_y as usize + pad, colors.follow);
+        draw(label, label_x, status_y as usize + pad, colors.follow);
     }
-    text.finish(fb, fonts);
+    text.draw(fb, fonts.ttf.as_mut());
 }
 
 fn publish_tree(win: &mut Window, tabs: &[LogTab], selected: usize, visible: usize, fonts: &FontState) {

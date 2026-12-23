@@ -115,25 +115,6 @@ pub struct Dialog {
     ring: bool,
 }
 
-/// `text` broken at spaces into lines no wider than `width` at logical em `size`; a word wider
-/// than that stands on its own line.
-fn wrap(text: &str, width: i32, size: f32, theme: &Theme) -> Vec<String> {
-    let mut lines = Vec::new();
-    for paragraph in text.split('\n') {
-        let mut line = String::new();
-        for word in paragraph.split(' ').filter(|w| !w.is_empty()) {
-            let joined = if line.is_empty() { String::from(word) } else { format!("{line} {word}") };
-            if !line.is_empty() && text::text_width_at(joined.as_bytes(), size, theme) > width {
-                lines.push(core::mem::replace(&mut line, String::from(word)));
-            } else {
-                line = joined;
-            }
-        }
-        lines.push(line);
-    }
-    lines
-}
-
 impl Dialog {
     /// A dialog asking `title`, explained by `message` (which may be empty).
     pub fn new(title: &str, message: &str) -> Self {
@@ -260,13 +241,13 @@ impl Dialog {
         let mut content = wanted.into_iter().max().unwrap_or(0).clamp(least, most).max(buttons.min(most));
         // A message that wraps is balanced: the narrowest width that keeps its line count, so
         // its last line is not a lone word. The panel narrows with it, down to what else needs.
-        let lines = wrap(&self.message, content, m.body, &theme);
+        let lines = text::wrap(&self.message, content, m.body, &theme);
         let mut measure = content;
         if lines.len() > 1 {
-            while measure > least && wrap(&self.message, measure - 4, m.body, &theme).len() == lines.len() {
+            while measure > least && text::wrap(&self.message, measure - 4, m.body, &theme).len() == lines.len() {
                 measure -= 4;
             }
-            let longest = wrap(&self.message, measure, m.body, &theme).iter()
+            let longest = text::wrap(&self.message, measure, m.body, &theme).iter()
                 .map(|l| text::text_width_at(l.as_bytes(), m.body, &theme)).max().unwrap_or(0);
             content = [wanted[0], wanted[2], wanted[3], longest].into_iter().max().unwrap_or(0).clamp(least, content);
         }
@@ -274,10 +255,10 @@ impl Dialog {
 
         // Lay out from the panel's top at 0, then move everything down to centre it.
         let mut y = d.pad;
-        self.title_lines = wrap(&self.title, content, m.title, &theme).into_iter().map(|l| { let at = y; y += m.title_line; (l, at) }).collect();
+        self.title_lines = text::wrap(&self.title, content, m.title, &theme).into_iter().map(|l| { let at = y; y += m.title_line; (l, at) }).collect();
         if !self.message.is_empty() {
             y += sp.s + sp.xs;
-            self.message_lines = wrap(&self.message, measure.min(content), m.body, &theme).into_iter().map(|l| { let at = y; y += m.body_line; (l, at) }).collect();
+            self.message_lines = text::wrap(&self.message, measure.min(content), m.body, &theme).into_iter().map(|l| { let at = y; y += m.body_line; (l, at) }).collect();
         } else {
             self.message_lines.clear();
         }
@@ -291,7 +272,7 @@ impl Dialog {
         self.error_lines = match &self.error {
             Some(e) => {
                 y += sp.m;
-                wrap(e, content, m.small, &theme).into_iter().map(|l| { let at = y; y += m.small_line; (l, at) }).collect()
+                text::wrap(e, content, m.small, &theme).into_iter().map(|l| { let at = y; y += m.small_line; (l, at) }).collect()
             }
             None => Vec::new(),
         };

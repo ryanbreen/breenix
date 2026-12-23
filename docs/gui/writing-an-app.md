@@ -28,7 +28,8 @@ window shows, and `Handled::NoChange` when it did not. After the call:
 - if events arrived but the window looks the same, call `win.commit_no_change()` so the
   desktop knows you handled them;
 - on `ResizeRequested`, call `win.apply_resize(w, h)` and lay out again at the new size;
-- on `FontChanged`, lay out again;
+- on `FontChanged`, lay out again: the user chose another font or size, and the widths you
+  measured are out of date;
 - on `CloseRequested`, exit.
 
 Draw only after an event changed something, not on a timer.
@@ -41,6 +42,20 @@ The drawing surface knows its scale (`ui_scale()`), and libbui's controls and te
 multiply by it for you. Take sizes, colors, and type sizes from `libbui::Theme::active()`
 (for example `theme.control_height`, `theme.space.m`, and `theme.text.body`)
 instead of writing numbers of your own, so your app matches the others.
+
+## Drawing text
+
+`libbui::text` draws in the display font and size the user chose, as the controls do, and
+`breengel` keeps that font current:
+
+- `draw_in(surface, text, &rect, Align::Left, size, color, theme)` draws one line in a box,
+  centered from top to bottom, and shortens it with "…" when it is too long;
+- `fit(text, width, size, theme)` returns the shortened text, for a line you place yourself;
+- `wrap(text, width, size, theme)` returns the lines of a paragraph, each
+  `line_height_at(size, theme)` below the last.
+
+Pass a size from `theme.text`. When a box must hold text, size it with `text::em(size)`, which
+is that size scaled to the user's choice.
 
 ## Using a control
 

@@ -120,9 +120,11 @@ impl Checkbox {
         let text_x = box_x + size + if square { theme.spacing } else { theme.space.m };
         let th = text::text_height(theme);
         let text_y = self.rect.y + (self.rect.h - th) / 2;
+        let label = alloc::string::String::from_utf8_lossy(self.label);
+        let label = text::fit(&label, self.rect.right() - text_x, theme.text.body, theme);
         text::draw_text(
             fb,
-            self.label,
+            label.as_bytes(),
             text_x,
             text_y,
             if self.enabled {

@@ -19,11 +19,11 @@ use verdict::Verdict;
 use libbreenix::time;
 
 use libgfx::color::Color;
-use libgfx::font;
 use libgfx::shapes;
 use libgfx::surface::Surface;
 use libgfx::ttf_font;
 
+use libbui::text::{Runs, ScaledText};
 use libbui::Rect;
 use libbui::widget::progress::{Progress, ProgressBar};
 use libbui::widget::scroll_bar::ScrollBar;
@@ -104,49 +104,11 @@ fn content_height(tests: &[TestDef], layout: &Layout) -> i32 {
     y
 }
 
-/// A frame's text, drawn after its fills, which it does not overlap: each string as
-/// `ttf_font::draw_text` draws it (or the 5x7 font at its scale without TrueType), with the
-/// strings' glyphs sharing draws.
-#[derive(Default)]
-struct Text {
-    strings: Vec<(String, i32, i32, f32, Color, usize)>,
-}
-
-impl Text {
-    fn finish(self, fb: &mut Surface, ttf: Option<&mut CachedFont>) {
-        if let Some(f) = ttf {
-            let clip = libgfx::surface::Rect::new(0, 0, fb.width() as i32, fb.height() as i32);
-            let runs: Vec<ttf_font::TextRun<'_>> = self.strings.iter().map(|(text, x, y, size, fg, _)| ttf_font::TextRun {
-                bytes: text.as_bytes(), x: *x, y: *y, size: *size, fg: *fg, clip,
-            }).collect();
-            ttf_font::draw_runs(fb, f, &runs);
-        } else {
-            for (text, x, y, _, fg, scale) in &self.strings {
-                font::draw_text(fb, text.as_bytes(), *x as usize, *y as usize, *fg, *scale);
-            }
-        }
-    }
-}
-
-/// Queue text in the TrueType font if available, else the bitmap font at `bitmap_scale`.
-fn draw_text_scaled(
-    text_out: &mut Text,
-    text: &str,
-    x: i32,
-    y: i32,
-    size: f32,
-    color: Color,
-    bitmap_scale: usize,
-) {
-    text_out.strings.push((String::from(text), x, y, size, color, bitmap_scale));
-}
-
-/// Measure text width using TTF font if available, falling back to bitmap.
-fn measure_text(ttf: Option<&mut CachedFont>, text: &str, size: f32, bitmap_scale: usize) -> i32 {
-    if let Some(f) = ttf {
-        ttf_font::text_width(f, text, size)
-    } else {
-        font::text_width(text.as_bytes(), bitmap_scale) as i32
+/// The device width of `text` in `t`'s size.
+fn measure_text(ttf: Option<&mut CachedFont>, text: &str, t: &ScaledText) -> i32 {
+    match ttf {
+        Some(font) => ttf_font::text_width(font, text, t.size),
+        None => text.chars().count() as i32 * t.cell_w,
     }
 }
 
@@ -190,21 +152,19 @@ fn render(fb: &mut Surface, tests: &[TestDef], scroll_offset: i32, ttf: &mut Opt
     let h = fb.height() as i32;
     let layout = Layout::new(ttf.as_ref(), font_size, fb.ui_scale(), w, h);
     let px = |n| layout.text.px(n);
-    let font_size = layout.text.size;
-    let bitmap_scale = layout.text.scale as usize;
     let content = layout.content;
     let (margin, inner_w) = (content.x, content.w);
     let colors = &libbui::Theme::active().check;
-    let mut text = Text::default();
+    let (body, all) = (layout.text, [0, 0, w, h]);
+    let mut text = Runs::default();
 
     // Background
     fb.clear(colors.back);
 
     // Title
     let title = "BREENIX SELF-CHECK";
-    let title_size = font_size * 2.0;
-    let title_w = measure_text(ttf.as_mut(), title, title_size, 2 * bitmap_scale);
-    draw_text_scaled(&mut text, title, (w - title_w) / 2, content.y, title_size, colors.title, 2 * bitmap_scale);
+    let title_w = measure_text(ttf.as_mut(), title, &layout.title);
+    text.push(title, (w - title_w) / 2, content.y, &layout.title, colors.title, all);
 
     // Header line
     shapes::fill_rect(fb, margin, layout.bar_y - px(8), inner_w, px(1), colors.header_rule);
@@ -239,8 +199,8 @@ fn render(fb: &mut Surface, tests: &[TestDef], scroll_offset: i32, ttf: &mut Opt
             }
             // Only draw if visible
             if y >= visible_top && y + layout.category_h <= visible_bottom {
-                let cat_tw = measure_text(ttf.as_mut(), cat_label, font_size, bitmap_scale);
-                draw_text_scaled(&mut text, cat_label, margin, y, font_size, colors.category, bitmap_scale);
+                let cat_tw = measure_text(ttf.as_mut(), cat_label, &body);
+                text.push(cat_label, margin, y, &body, colors.category, all);
                 shapes::fill_rect(fb, margin + cat_tw + px(4), y + px(3),
                                   layout.list_w - cat_tw - px(4), px(1), colors.rule);
             }
@@ -260,10 +220,13 @@ fn render(fb: &mut Surface, tests: &[TestDef], scroll_offset: i32, ttf: &mut Opt
                 TestStatus::Running => (">>", colors.running),
                 TestStatus::Pending => ("..", colors.pending),
             };
-            draw_text_scaled(&mut text, icon, margin + px(2), y, font_size, icon_color, bitmap_scale);
+            text.push(icon, margin + px(2), y, &body, icon_color, all);
 
             // Test name
-            draw_text_scaled(&mut text, &test.name, margin + 3 * layout.text.cell_w + px(4), y, font_size, colors.text, bitmap_scale);
+            let (name_x, label_x) = (margin + 3 * layout.text.cell_w + px(4), w / 2);
+            let look = libbui::Theme::active();
+            let name = libbui::text::fit(&test.name, (label_x - name_x) / px(1) - look.space.m, look.text.body, look);
+            text.push(name.as_ref(), name_x, y, &body, colors.text, all);
 
             // Status label
             let (label, label_color): (&str, Color) = match test.status {
@@ -272,8 +235,7 @@ fn render(fb: &mut Surface, tests: &[TestDef], scroll_offset: i32, ttf: &mut Opt
                 TestStatus::Running => ("RUN ", colors.running),
                 TestStatus::Pending => ("    ", colors.pending),
             };
-            let label_x = w / 2;
-            draw_text_scaled(&mut text, label, label_x, y, font_size, label_color, bitmap_scale);
+            text.push(label, label_x, y, &body, label_color, all);
 
 
         }
@@ -288,8 +250,8 @@ fn render(fb: &mut Surface, tests: &[TestDef], scroll_offset: i32, ttf: &mut Opt
     let mut footer_buf = [0u8; 48];
     let footer_len = format_footer(&mut footer_buf, totals.passed, totals.failed, totals.total - totals.completed());
     let footer_str = core::str::from_utf8(&footer_buf[..footer_len]).unwrap_or("");
-    draw_text_scaled(&mut text, footer_str, margin, footer_y, font_size, colors.text, bitmap_scale);
-    text.finish(fb, ttf.as_mut());
+    text.push(footer_str, margin, footer_y, &body, colors.text, all);
+    text.draw(fb, ttf.as_mut());
 }
 
 // ---------------------------------------------------------------------------
@@ -382,13 +344,14 @@ fn main() {
         Ok(win) => win,
         Err(_) => { run_headless(&mut tests); std::process::exit(exit_code(&tests)); }
     };
-    let mut ttf_font = win.take_mono_font();
-    let font_size = if win.mono_size() >= 6.0 { win.mono_size() } else { 10.0 };
+    let mut ttf_font = win.take_display_font();
+    let body = libbui::Theme::active().text.body;
+    let mut font_size = libbui::text::em(body);
     let ui_scale = win.surface().expect("self-check surface").ui_scale() as i32;
     if ui_scale != 1 { win.apply_resize(WIN_W * ui_scale as u32, WIN_H * ui_scale as u32).expect("scaled self-check"); }
     let layout = Layout::new(ttf_font.as_ref(), font_size, ui_scale as u32, win.width() as i32, win.height() as i32);
     let visible_h = layout.visible_h() / ui_scale;
-    let total_h = content_height(&tests, &layout) / ui_scale;
+    let mut total_h = content_height(&tests, &layout) / ui_scale;
     let r = layout.scroll_rect();
     let bar_rect = Rect::new(r[0] / ui_scale, r[1] / ui_scale, r[2] / ui_scale, r[3] / ui_scale);
     let mut scroll_bar = ScrollBar::new(bar_rect, total_h, visible_h);
@@ -424,6 +387,7 @@ fn main() {
     let sleep = libbreenix::types::Timespec { tv_sec: 0, tv_nsec: 50_000_000 };
     loop {
         let mut resize = None;
+        let mut font_changed = false;
         let count = win.dispatch(|delivered| {
             match delivered.event.clone().shortcuts_as_close() {
                 Event::KeyPress { keycode, ascii, .. } => match keycode {
@@ -443,6 +407,7 @@ fn main() {
                 Event::PointerCancel => { scroll_bar.update(&pointer.cancel(ui_scale, delivered.time_ns / 1_000_000)); }
                 Event::CloseRequested => closing = true,
                 Event::ResizeRequested { width, height } => resize = Some((width, height)),
+                Event::FontChanged => font_changed = true,
                 Event::Resized { width, height } => {
                     let layout = Layout::new(ttf_font.as_ref(), font_size, ui_scale as u32, width as i32, height as i32);
                     let r = layout.scroll_rect();
@@ -453,13 +418,18 @@ fn main() {
             }
             Handled::Redraw
         }).unwrap_or_else(|error| { eprintln!("[bcheck] dispatch: {error}"); closing = true; 0 });
-        if let Some((width, height)) = resize {
-            if win.apply_resize(width, height).is_ok() {
-                let layout = Layout::new(ttf_font.as_ref(), font_size, ui_scale as u32, win.width() as i32, win.height() as i32);
-                let r = layout.scroll_rect();
-                scroll_bar.set_rect(Rect::new(r[0] / ui_scale, r[1] / ui_scale, r[2] / ui_scale, r[3] / ui_scale));
-                scroll_bar.set_dimensions(total_h, layout.visible_h() / ui_scale);
-            }
+        if font_changed {
+            win.put_display_font(ttf_font.take());
+            ttf_font = win.take_display_font();
+            font_size = libbui::text::em(body);
+        }
+        let resized = resize.is_some_and(|(width, height)| win.apply_resize(width, height).is_ok());
+        if font_changed || resized {
+            let layout = Layout::new(ttf_font.as_ref(), font_size, ui_scale as u32, win.width() as i32, win.height() as i32);
+            total_h = content_height(&tests, &layout) / ui_scale;
+            let r = layout.scroll_rect();
+            scroll_bar.set_rect(Rect::new(r[0] / ui_scale, r[1] / ui_scale, r[2] / ui_scale, r[3] / ui_scale));
+            scroll_bar.set_dimensions(total_h, layout.visible_h() / ui_scale);
         }
         let mut changed = count != 0;
         if closing { if let Some((_, runner, _)) = active.as_mut() { runner.cancel(); } }

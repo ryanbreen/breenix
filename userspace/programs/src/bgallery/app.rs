@@ -422,7 +422,7 @@ impl Gallery {
             let label = "Last reported";
             let y = r.y + (r.h - em(theme.text.small)) / 2;
             libbui::text::draw_text_at(fb, label.as_bytes(), r.x + page::PAD, y, theme.text.small, theme.text_secondary, theme);
-            let lx = r.x + page::PAD + 96;
+            let lx = r.x + page::PAD + (libbui::text::text_width_at(label.as_bytes(), theme.text.small, theme) + theme.space.l).max(96);
             let said = self.pages[self.current].report();
             let said = if said.is_empty() { "Nothing yet" } else { said };
             let color = if self.pages[self.current].report().is_empty() { theme.text_secondary } else { theme.text_primary };

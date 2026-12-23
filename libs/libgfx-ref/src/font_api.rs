@@ -1,14 +1,16 @@
 //! CPU glyph rasterization for independent suite expectations.
-use alloc::vec::Vec;
+use alloc::{sync::Arc, vec::Vec};
 use core::ops::Deref;
 use libfont::{FontError, GlyphLayout, ScaledMetrics};
 use crate::cache::{self, GlyphCache, CacheStats};
 use crate::rasterizer::{rasterize, rasterize_subpixel, GlyphBitmap, SubpixelBitmap};
 
-pub struct Font(libfont::Font);
+/// A clone shares the parsed file, as libgfx's does.
+#[derive(Clone)]
+pub struct Font(Arc<libfont::Font>);
 impl Deref for Font { type Target = libfont::Font; fn deref(&self) -> &Self::Target { &self.0 } }
 impl Font {
-    pub fn parse(bytes: &[u8]) -> Result<Self, FontError> { libfont::Font::parse(bytes).map(Self) }
+    pub fn parse(bytes: &[u8]) -> Result<Self, FontError> { libfont::Font::parse(bytes).map(|f| Self(Arc::new(f))) }
     pub fn size26(size: f32) -> Result<i32, FontError> { libfont::Font::size26(size) }
     /// Rasterize a glyph at `pixel_size` (section 8.3); `BadSize` outside 1 to 1,024.
     pub fn rasterize_glyph(&self, glyph: u16, pixel_size: f32) -> Result<GlyphBitmap, FontError> {

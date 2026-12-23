@@ -84,12 +84,15 @@ pub struct Window {
 
 impl Window {
     /// Create and register a window. When registration fails, the window just created is
-    /// destroyed before the error is returned.
+    /// destroyed before the error is returned. libbui draws in the desktop's display font from
+    /// here on, and in the new one before each `FontChanged`.
     pub fn new(title: &[u8], width: u32, height: u32) -> Result<Self, Error> {
-        Self::with_watcher(title, width, height, FontWatcher::new())
+        let mut fonts = FontWatcher::new();
+        fonts.share_with_widgets();
+        Self::with_watcher(title, width, height, fonts)
     }
 
-    /// A window that neither loads nor polls the system fonts.
+    /// A window that neither loads nor polls the system fonts; libbui keeps its pinned one.
     pub fn new_without_fonts(title: &[u8], width: u32, height: u32) -> Result<Self, Error> {
         Self::with_watcher(title, width, height, FontWatcher::disabled())
     }

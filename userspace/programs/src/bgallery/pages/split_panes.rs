@@ -43,7 +43,8 @@ fn panes(fb: &mut Surface, split: &SplitPane, theme: &Theme, names: [&str; 2]) {
         let line = page::em(size) + 4;
         let text = page::fit(name, pane.w - 16, size, theme);
         libbui::text::draw_text_at(fb, text.as_bytes(), pane.x + 8, pane.y + 8, size, theme.text_primary, theme);
-        let wide = page::fit(&format!("{} wide", pane.w), pane.w - 16, size, theme);
+        let wide = format!("{} wide", pane.w);
+        let wide = page::fit(&wide, pane.w - 16, size, theme);
         libbui::text::draw_text_at(fb, wide.as_bytes(), pane.x + 8, pane.y + 8 + line, size, theme.text_secondary, theme);
     }
     fb.pop_clip();
