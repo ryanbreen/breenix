@@ -55,8 +55,6 @@ pub mod http;
 pub mod image;
 pub mod io;
 #[cfg(feature = "std")]
-pub mod layout;
-#[cfg(feature = "std")]
 pub mod etc_reconcile;
 pub mod memory;
 pub mod process;

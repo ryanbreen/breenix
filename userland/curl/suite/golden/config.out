@@ -1,0 +1,8 @@
+POST /echo HTTP/1.1
+Content-Length: 3
+Content-Type: application/x-www-form-urlencoded
+Host: {loopback}:49416
+User-Agent: agent/2
+X-Quoted: a "b"
+
+k=v
