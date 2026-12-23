@@ -52,6 +52,9 @@ fn app(uid: u32, group: &[u8]) -> App {
     app
 }
 
+/// A window with room for the areas the click tests make up.
+const CLIENT: [i32; 2] = [760, 560];
+
 fn select(app: &mut App, login: &str) {
     app.selected = match &app.users {
         Loaded::Ready(users) => users.rows.iter().position(|r| r.login == login).expect("listed"),
@@ -380,7 +383,7 @@ fn a_queued_click_never_acts_on_a_frame_drawn_for_another_selection() {
     app.focus = Focus::Users;
     let drawn = vec![Hit { target: Target::Control(Focus::Button(Button::ChangePassword)), rect: [400, 300, 120, 24] }];
     let mut hits = Hits::default();
-    hits.redrawn(drawn, &app);
+    hits.redrawn(drawn, CLIENT, &app);
     app.key(Key::Down);
     assert_eq!(app.selected_row().map(|r| r.login.as_str()), Some("ua"));
     hits.button(&mut app, true, 410, 310);
@@ -411,10 +414,10 @@ fn a_sheet_control_acts_only_on_a_release_over_it_after_a_press_on_it() {
         // Released outside, with a frame drawn while the button is down.
         let mut app = open();
         let mut hits = Hits::default();
-        hits.redrawn(drawn(), &app);
+        hits.redrawn(drawn(), CLIENT, &app);
         send(&mut hits, &mut app, true, ON);
         assert!(!acted(&app), "{control:?} acted on the press");
-        hits.redrawn(drawn(), &app);
+        hits.redrawn(drawn(), CLIENT, &app);
         send(&mut hits, &mut app, false, OFF);
         assert!(!acted(&app), "{control:?} acted though the button was released outside");
         // Pressed elsewhere and released on it.
@@ -429,20 +432,52 @@ fn a_sheet_control_acts_only_on_a_release_over_it_after_a_press_on_it() {
         // Another view was drawn while the button was down, then the same sheet again.
         send(&mut hits, &mut app, true, ON);
         app.key(Key::Escape);
-        hits.redrawn(Vec::new(), &app);
+        hits.redrawn(Vec::new(), CLIENT, &app);
         let mut app = open();
-        hits.redrawn(drawn(), &app);
+        hits.redrawn(drawn(), CLIENT, &app);
         send(&mut hits, &mut app, false, ON);
         assert!(!acted(&app), "{control:?} acted on a press meant for an earlier sheet");
 
         // A press and a release on it, with a frame drawn between them, act once.
         send(&mut hits, &mut app, true, ON);
-        hits.redrawn(drawn(), &app);
+        hits.redrawn(drawn(), CLIENT, &app);
         send(&mut hits, &mut app, false, ON);
         assert!(acted(&app), "{control:?} did not act on a click");
         send(&mut hits, &mut app, false, ON);
         assert!(acted(&app), "{control:?} acted twice on one click");
     }
+}
+
+/// A short window cuts off the lower part of the Remove User sheet's buttons, and the window
+/// manager still reports a release below the window to the window that took the press. A release
+/// on the hidden part of Remove is outside the window, so the account and its home folder stay.
+#[test]
+fn a_release_on_the_part_of_a_button_the_window_cuts_off_does_not_act() {
+    const SHORT: [i32; 2] = [760, 156];
+    let t = Theme::active();
+    let mut app = app(1000, GROUP_TWO_ADMINS);
+    select(&mut app, "ua");
+    app.activate(Focus::Button(Button::Remove));
+    app.text("mine-pw");
+    layout::settle_scroll(t, SHORT, &mut app);
+    let sheet = app.sheet.as_ref().expect("the Remove User sheet");
+    let top = layout::sheet_of(t, Frame::new(SHORT, 0), sheet, sheet.scroll).buttons;
+    let (edge, bottom) = (SHORT[1], top + t.control_height);
+    assert!(top < edge && edge < bottom, "the window cuts Remove, at {top}..{bottom}, in two");
+    let drawn = || vec![Hit { target: Target::Control(Focus::Ok), rect: [600, top, 80, t.control_height] }];
+
+    let mut hits = Hits::default();
+    hits.redrawn(drawn(), SHORT, &app);
+    hits.button(&mut app, true, 640, edge - 1);
+    hits.button(&mut app, false, 640, edge);
+    assert!(!app.submit, "a release below the window removed the account");
+    // That release ended the press, so a later one on the visible part is ignored.
+    hits.button(&mut app, false, 640, edge - 1);
+    assert!(!app.submit, "the press outlived its release below the window");
+    // The visible part still takes a click.
+    hits.button(&mut app, true, 640, edge - 1);
+    hits.button(&mut app, false, 640, edge - 1);
+    assert!(app.submit, "a click on the visible part of Remove did nothing");
 }
 
 /// While the helper runs, its sheet's confirm button is drawn disabled: a second click must not

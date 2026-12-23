@@ -47,24 +47,28 @@ impl View {
     }
 }
 
-/// A frame's hit areas, the view they were drawn for, and the control the left button went down
-/// on. A control acts when the button is released over it: a press that is dragged off does
-/// not act, and neither does a release whose press began elsewhere.
+/// A frame's hit areas, the window's size they were drawn at, the view they were drawn for, and
+/// the control the left button went down on. A control acts when the button is released over it:
+/// a press that is dragged off does not act, and neither does a release whose press began
+/// elsewhere.
 #[derive(Default)]
 pub struct Hits {
     list: Vec<Hit>,
+    client: [i32; 2],
     view: Option<View>,
     pressed: Option<Focus>,
 }
 
 impl Hits {
-    /// Take a new frame's areas. A press carries over while the window shows the same view.
-    pub fn redrawn(&mut self, list: Vec<Hit>, app: &App) {
+    /// Take the areas of a new frame, drawn in a window `client` device pixels wide and high. A
+    /// press carries over while the window shows the same view.
+    pub fn redrawn(&mut self, list: Vec<Hit>, client: [i32; 2], app: &App) {
         let view = Some(View::of(app));
         if self.view != view {
             self.pressed = None;
         }
         self.list = list;
+        self.client = client;
         self.view = view;
     }
 
@@ -85,10 +89,13 @@ impl Hits {
 
     /// The left button went down or up at (`x`, `y`) in device pixels. An event earlier in the
     /// batch that changed what the window shows leaves the areas stale, and the button is
-    /// ignored rather than acting on a control that has moved or now means something else.
+    /// ignored rather than acting on a control that has moved or now means something else. So is
+    /// a button outside the window: the window that took a press is also sent its release from
+    /// anywhere on the screen, and an area can reach past the window's edge, out of sight.
     pub fn button(&mut self, app: &mut App, down: bool, x: i32, y: i32) {
         let pressed = self.pressed.take();
-        if self.view != Some(View::of(app)) {
+        let [w, h] = self.client;
+        if self.view != Some(View::of(app)) || !contains([0, 0, w, h], x, y) {
             return;
         }
         let Some(hit) = self.list.iter().rev().find(|h| contains(h.rect, x, y)) else { return };

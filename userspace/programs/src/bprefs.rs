@@ -1206,7 +1206,8 @@ fn main() {
                     // The layout follows the client's size; keep the focus in sight in it.
                     let logical = |n: usize| n as i32 / scale.max(1) as i32;
                     layout::settle_scroll(Theme::active(), [logical(fb.width()), logical(fb.height())], &mut app);
-                    hits.redrawn(render(fb, &app, scale, &mut font), &app);
+                    let client = [fb.width() as i32, fb.height() as i32];
+                    hits.redrawn(render(fb, &app, scale, &mut font), client, &app);
                 }
                 Err(e) => {
                     eprintln!("bprefs: surface: {e}");
