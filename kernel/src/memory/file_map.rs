@@ -4238,6 +4238,13 @@ pub(crate) fn fill_for_fault(handle: &VNode, index: u64, first: u64, last: u64) 
 
 /// The readahead a stream's demand ending at `end` asks for (`populate_stream`).
 fn read_ahead(node: &Arc<VNode>, end: u64, miss: Option<u64>, hit: Option<u64>, stream: &SpinLock<Readahead>) {
+    // A queued window claims its pages until the one readahead worker fills
+    // it. On a loop mount that fill waits for the loop device's worker, which
+    // may wait for a page of a window queued behind it
+    // (docs/devices/loop-devices.md).
+    if node.filesystem.stacked() {
+        return;
+    }
     let max = readahead_max();
     let window = {
         let mut stream = stream.lock();
@@ -4984,7 +4991,8 @@ fn queue_window(
 /// `readahead_max` pages it had before.
 pub(crate) fn advise_willneed(node: &Arc<VNode>, first: u64, count: u64) -> usize {
     let max = readahead_max();
-    if !matches!(node.filesystem.cache_policy(), CachePolicy::Native) || !start_readahead_worker() {
+    // As `read_ahead`: a loop mount queues no windows.
+    if node.filesystem.stacked() || !matches!(node.filesystem.cache_policy(), CachePolicy::Native) || !start_readahead_worker() {
         // Readahead is advisory. A cache miss or pressure cannot change the
         // outcome of ordinary reads from the descriptor.
         let _ = populate(node, first, count.min(u64::from(max)));

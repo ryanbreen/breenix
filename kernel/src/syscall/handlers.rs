@@ -4006,7 +4006,7 @@ fn do_pwrite64(fd: i32, buf_ptr: u64, count: u64, offset: i64) -> SyscallResult 
 /// EPERM for a write to the contents of an immutable file, or of an
 /// append-only one by a description that does not append (`appending`,
 /// O_APPEND), whenever the description was opened (ioctl_iflags(2)).
-fn may_write_contents(fs: &dyn crate::fs::vfs::FileSystem, ino: u64, appending: bool) -> Result<(), u64> {
+pub(crate) fn may_write_contents(fs: &dyn crate::fs::vfs::FileSystem, ino: u64, appending: bool) -> Result<(), u64> {
     use crate::fs::attrs::inode_flags;
     if fs.inode_flags() & inode_flags::FIXED == 0 {
         return Ok(());

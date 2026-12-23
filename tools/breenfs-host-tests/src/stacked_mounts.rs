@@ -1,0 +1,157 @@
+//! K40 (docs/devices/loop-devices.md, "What may wait for what"): a mount
+//! whose device is a file on another mount (a loop device). Its worker writes
+//! that file while the mount's own commit waits for it, so what the
+//! worker's write can wait for must not wait for the mount.
+use super::*;
+use super::fill_interface::{layout, map_bytes, superblock, Disk, YieldWait};
+use super::super::commit::DeviceStore;
+use crate::block::cache::PressureWait;
+use crate::block::stacked::Worker;
+use crate::memory::file_map::{advise_willneed, readahead_charged};
+use crate::memory::readahead::Cost;
+use alloc::vec;
+use std::sync::{atomic::AtomicBool as HostFlag, mpsc::channel};
+use std::time::Duration;
+
+const ROOT_DIR: u64 = 2;
+const MIB: usize = 1024 * 1024;
+type Fs = BreenFs<YieldWait>;
+
+/// A disk that says it is a loop device, or not.
+struct Device(Arc<Disk>, bool);
+
+impl BlockDevice for Device {
+    fn stacked(&self) -> bool {
+        self.1
+    }
+    fn read_block(&self, block: u64, buf: &mut [u8]) -> Result<(), BlockError> {
+        self.0.read_block(block, buf)
+    }
+    fn read_blocks(&self, start: u64, count: usize, buf: &mut [u8]) -> Result<(), BlockError> {
+        self.0.read_blocks(start, count, buf)
+    }
+    fn write_block(&self, block: u64, buf: &[u8]) -> Result<(), BlockError> {
+        self.0.write_block(block, buf)
+    }
+    fn block_size(&self) -> usize {
+        self.0.block_size()
+    }
+    fn num_blocks(&self) -> u64 {
+        self.0.num_blocks()
+    }
+    fn flush(&self) -> Result<(), BlockError> {
+        self.0.flush()
+    }
+}
+
+fn mounted(tag: u8, id: usize, stacked: bool) -> (Arc<Device>, Arc<BufferCache<YieldWait>>, Arc<Fs>) {
+    const BLOCKS: u64 = 16_384;
+    let disk = Arc::new(Disk::with_blocks(BLOCKS));
+    let sb = Superblock { total_blocks: BLOCKS, ..superblock(tag) };
+    let mut files = Files::format(DeviceStore(disk.as_ref()), &sb).unwrap();
+    files.fsync(disk.as_ref(), &mut Committer::format(sb)).unwrap();
+    drop(files);
+    let device = Arc::new(Device(disk, stacked));
+    let cache = Arc::new(BufferCache::new(YieldWait));
+    let fs = BreenFs::mount_writable(device.clone(), cache.clone(), id, 1).unwrap();
+    (device, cache, fs)
+}
+
+fn write(fs: &Fs, node: &VNode, offset: usize, bytes: &[u8]) {
+    let req = WriteReq { at: WriteAt::Offset(offset as u64), limit: u64::MAX, clear_setid: false };
+    assert_eq!(fs.write(node, req, bytes).ok().map(|written| written.bytes), Some(bytes.len()));
+}
+
+fn create(fs: &Fs) -> Arc<VNode> {
+    let ino = fs.create(ROOT_DIR, b"f", NewNode::Regular { attrs: InodeAttrs::new(0o100600, 0, 0) }).unwrap();
+    fs.open(ino).unwrap()
+}
+
+/// The inner mount holds the whole dirty limit, and a writer to it waits at
+/// the head of the queue. Only a commit of the inner mount frees pages, and
+/// that commit writes the outer mount through the loop device's worker. The
+/// worker's write must therefore not join the queue.
+#[test]
+fn a_loop_devices_worker_writes_past_a_full_dirty_limit() {
+    let (_, _, inner) = mounted(0xa1, 3_640_001, true);
+    let (_, _, outer) = mounted(0xa2, 3_640_002, false);
+    // limit 1024 pages (4 MiB). No pass runs until the check runs one.
+    measurement::share_dirty_pool(&inner, &outer);
+    measurement::fix_dirtyable(&inner, 5_120);
+    for fs in [&inner, &outer] {
+        measurement::host_worker(fs, true);
+    }
+    let (inside, backing) = (create(&inner), create(&outer));
+    let wrote = Arc::new(HostFlag::new(false));
+    let writer = {
+        let (inner, inside, wrote) = (inner.clone(), inside.clone(), wrote.clone());
+        std::thread::spawn(move || {
+            for n in 0..6 {
+                write(&inner, &inside, n * MIB, &vec![1; MIB]);
+            }
+            wrote.store(true, Ordering::Release);
+        })
+    };
+    let pool = inner.inner.state.lock().dirty_charge.clone();
+    while pool.pool().throttle_waits() == 0 {
+        std::thread::yield_now();
+    }
+    let (tx, rx) = channel();
+    let worker = {
+        let (outer, backing) = (outer.clone(), backing.clone());
+        std::thread::spawn(move || {
+            let _worker = Worker::enter(super::super::node_cache::thread_token()).unwrap();
+            write(&outer, &backing, 0, &vec![2; MIB]);
+            tx.send(()).unwrap();
+        })
+    };
+    let ended = rx.recv_timeout(Duration::from_secs(5));
+    assert!(!wrote.load(Ordering::Acquire), "the inner writer was not waiting");
+    // Let both end before the check can fail.
+    while !(wrote.load(Ordering::Acquire) && worker.is_finished()) {
+        measurement::service(&inner).unwrap();
+        measurement::service(&outer).unwrap();
+    }
+    writer.join().unwrap();
+    worker.join().unwrap();
+    assert!(ended.is_ok(), "the worker waited behind the writer it serves");
+}
+
+/// A mount under cache pressure may submit another mount's ready group. The
+/// outer mount must not be the one to submit the inner one's: it would wait
+/// for a worker that writes the outer mount.
+#[test]
+fn a_peer_never_submits_a_loop_mounts_group() {
+    for (tag, stacked, relief) in [(0xa3, false, PressureWait::Progress), (0xa4, true, PressureWait::Unavailable)] {
+        let (device, cache, fs) = mounted(tag, 3_640_000 + usize::from(tag), stacked);
+        let group = fs.write_group().unwrap();
+        cache.write(device.as_ref(), group.clone(), 12_000, &vec![3; device.block_size()]).unwrap();
+        let publisher = Disk::with_blocks(8);
+        assert_eq!(cache.relieve_publication_pressure(&publisher), relief, "stacked {stacked}");
+        cache.submit(device.as_ref(), &group).wait().unwrap();
+    }
+}
+
+/// One thread fills the readahead windows in turn, and a queued window holds its
+/// pages until it is filled. A window of a loop mount could wait for a worker
+/// that waits for a page of a window queued behind it.
+#[test]
+fn a_loop_mount_queues_no_readahead() {
+    for (tag, stacked) in [(0x59, false), (0x5a, true)] {
+        let disk = Arc::new(Disk::new());
+        let (ino, _, shadow) = layout(&disk, tag, &[(0, 256)]);
+        let device = Arc::new(Device(disk, stacked));
+        let cache = Arc::new(BufferCache::new(YieldWait));
+        let fs = BreenFs::mount(device, cache, 3_640_100 + usize::from(tag), 1).unwrap();
+        let node = fs.open(ino).unwrap();
+        let queued = advise_willneed(&node, 128, 64);
+        assert_eq!(queued != 0, !stacked, "WILLNEED queued {queued} windows, stacked {stacked}");
+        while crate::memory::file_map::readahead_pass() {}
+
+        let stream = crate::sync::SpinLock::new(crate::memory::readahead::Readahead::new());
+        assert!(crate::memory::file_map::populate_for_mmap(&node, 0, 4, Some(&stream), true).is_ok());
+        assert_eq!(readahead_charged() != Cost::default(), !stacked, "a stream's window, stacked {stacked}");
+        while crate::memory::file_map::readahead_pass() {}
+        assert!(map_bytes(&node, shadow.len() as u64).unwrap() == shadow, "the file's bytes, stacked {stacked}");
+    }
+}

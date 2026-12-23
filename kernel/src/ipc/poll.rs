@@ -171,8 +171,8 @@ pub fn poll_fd(fd_entry: &FileDescriptor, events: i16) -> i16 {
                 DeviceType::ScreenEvidence | DeviceType::ConsoleSerial => { revents |= events & events::POLLOUT; }
                 DeviceType::Rtc => {} // Its requests are ioctls; no alarm event is read from it.
                 DeviceType::InputEvents | DeviceType::Uinput | DeviceType::Ufs => {}
-                DeviceType::Seat => {} // Only its ioctl.
-                DeviceType::Disk(_) | DeviceType::Partition(..) => {} // Open as a `DiskFile`.
+                DeviceType::Seat | DeviceType::LoopControl => {} // Only its ioctl.
+                DeviceType::Disk(_) | DeviceType::Partition(..) | DeviceType::Loop(_) => {} // Open as a `DiskFile`.
                 DeviceType::Ptmx => {} // Never an open descriptor: open gives a master.
                 DeviceType::Null => {
                     // /dev/null: always readable (returns EOF), always writable

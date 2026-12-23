@@ -49,8 +49,11 @@ pub fn mount(source: u64, target: u64, options: MountFlags, data: u64, cred: &Cr
         (crate::block::provisioning_device(path).map_err(|_| ENODEV as u64)?, None)
     } else {
         use crate::{block::claims::Claim, fs::devfs::disks};
-        let (disk, part) = mount_args::parse(cred.euid, flags, &source)?;
-        let (device, claim) = disks::claimed(disks::Node { disk, part }, Claim::mount)?;
+        let node = match mount_args::parse(cred.euid, flags, &source)? {
+            mount_args::Source::Disk(disk, part) => disks::Node::Disk { disk, part },
+            mount_args::Source::Loop(number) => disks::Node::Loop(number),
+        };
+        let (device, claim) = disks::claimed(node, Claim::mount)?;
         (device, Some(claim))
     };
     let device: Arc<dyn BlockDevice> = device.into();

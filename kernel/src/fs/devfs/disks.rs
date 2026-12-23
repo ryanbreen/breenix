@@ -1,5 +1,6 @@
 //! The disks and their partitions as root-owned block nodes: `/dev/disk<N>` and
-//! `/dev/disk<N>p<M>`. `disk_file` is an open one.
+//! `/dev/disk<N>p<M>`, and the loop devices, `/dev/loop<N>` (`block::loops`).
+//! `disk_file` is an open one.
 
 use super::entries::NodeName;
 use super::DeviceType;
@@ -7,59 +8,69 @@ use crate::fs::attrs::InodeAttrs;
 
 // Separate from the character devices and the shm/mqueue directory inodes.
 pub(super) const DISK_INODES: u64 = 0x2000;
+pub(super) const LOOP_INODES: u64 = 0x3000;
 pub(super) const PARTITION_INODES: u64 = 0x2_0000;
 
 /// The major numbers, from the kernel's published device list (devices.txt):
-/// 8 is SCSI disks, and 259, "Block Extended Major", holds partitions whose
+/// 7 is loop devices, 8 is SCSI disks, and 259, "Block Extended Major", holds partitions whose
 /// numbers do not fit beside their disk's.
+const LOOP_MAJOR: u32 = 7;
 const DISK_MAJOR: u32 = 8;
 const PARTITION_MAJOR: u32 = 259;
 
-/// A disk, or partition `part` (from 1) of it. `part` 0 is the whole disk.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Node {
-    pub disk: u8,
-    pub part: u8,
+pub enum Node {
+    /// A disk, or partition `part` (from 1) of it. `part` 0 is the whole disk.
+    Disk { disk: u8, part: u8 },
+    Loop(u8),
 }
 
 impl Node {
     pub fn of(device: DeviceType) -> Option<Self> {
         match device {
-            DeviceType::Disk(disk) => Some(Self { disk, part: 0 }),
-            DeviceType::Partition(disk, part) => Some(Self { disk, part }),
+            DeviceType::Disk(disk) => Some(Self::Disk { disk, part: 0 }),
+            DeviceType::Partition(disk, part) => Some(Self::Disk { disk, part }),
+            DeviceType::Loop(number) => Some(Self::Loop(number)),
             _ => None,
         }
     }
 
     pub fn device_type(self) -> DeviceType {
-        match self.part {
-            0 => DeviceType::Disk(self.disk),
-            part => DeviceType::Partition(self.disk, part),
+        match self {
+            Self::Disk { disk, part: 0 } => DeviceType::Disk(disk),
+            Self::Disk { disk, part } => DeviceType::Partition(disk, part),
+            Self::Loop(number) => DeviceType::Loop(number),
         }
     }
 
     pub fn name(self) -> NodeName {
-        match self.part {
-            0 => NodeName::disk(self.disk),
-            part => NodeName::partition(self.disk, part),
+        match self {
+            Self::Disk { disk, part: 0 } => NodeName::disk(disk),
+            Self::Disk { disk, part } => NodeName::partition(disk, part),
+            Self::Loop(number) => NodeName::loop_device(number),
         }
     }
 
     /// The node a name gives, when the name is exactly that node's.
     pub fn named(name: &str) -> Option<Self> {
-        let numbers = name.strip_prefix("disk")?;
-        let (disk, part) = match numbers.split_once('p') {
-            Some((disk, part)) => (disk.parse().ok()?, part.parse().ok()?),
-            None => (numbers.parse().ok()?, 0),
+        let node = if let Some(number) = name.strip_prefix("loop") {
+            Self::Loop(number.parse().ok()?)
+        } else {
+            let numbers = name.strip_prefix("disk")?;
+            let (disk, part) = match numbers.split_once('p') {
+                Some((disk, part)) => (disk.parse().ok()?, part.parse().ok()?),
+                None => (numbers.parse().ok()?, 0),
+            };
+            Self::Disk { disk, part }
         };
-        let node = Self { disk, part };
         (node.name() == name).then_some(node)
     }
 
     pub fn numbers(self) -> (u32, u32) {
-        match self.part {
-            0 => (DISK_MAJOR, u32::from(self.disk)),
-            part => (PARTITION_MAJOR, u32::from(self.disk) << 8 | u32::from(part)),
+        match self {
+            Self::Disk { disk, part: 0 } => (DISK_MAJOR, u32::from(disk)),
+            Self::Disk { disk, part } => (PARTITION_MAJOR, u32::from(disk) << 8 | u32::from(part)),
+            Self::Loop(number) => (LOOP_MAJOR, u32::from(number)),
         }
     }
 }
@@ -77,8 +88,8 @@ pub fn attrs() -> InodeAttrs {
 // The numbers and names above are also compiled directly by the host check.
 #[cfg(not(test))]
 mod hardware {
-    use super::{Node, DISK_INODES, PARTITION_INODES};
-    use crate::block::{claims::{self, Claim, Extent, Refused}, partition::Partition, read_only, stats, table, BlockDevice};
+    use super::{Node, DISK_INODES, LOOP_INODES, PARTITION_INODES};
+    use crate::block::{claims::{self, Claim, Extent, Refused}, loops, partition::Partition, read_only, stats, table, BlockDevice};
     use crate::fs::devfs::DeviceNode;
     use crate::sync::SpinLock;
     use crate::syscall::errno::{EBUSY, EINVAL, EIO, ENOMEM, ENXIO};
@@ -110,7 +121,7 @@ mod hardware {
     static READ_ONLY: SpinLock<Vec<Extent>> = SpinLock::new(Vec::new());
 
     /// BLKROSET on a disk covers its partitions too.
-    fn set_read_only(extent: Extent) -> bool {
+    pub fn set_read_only(extent: Extent) -> bool {
         READ_ONLY.lock().iter().any(|set| {
             *set == extent || (set.first == 0 && set.overlaps(&extent))
         })
@@ -160,13 +171,21 @@ mod hardware {
     }
 
     /// The disk or partition a node names.
+    ///
+    /// Of a loop device this is the file it has now, for a mount: an open of
+    /// the node is of its number (`disk_file`).
     pub fn device(node: Node) -> Option<Box<dyn BlockDevice>> {
-        let disk = devices().into_iter().nth(usize::from(node.disk))?;
-        let device = if node.part == 0 {
-            disk
-        } else {
-            let table = partitions(disk.as_ref()).ok()?;
-            cut(disk, table.iter().find(|entry| entry.number == node.part)?)?
+        let device: Box<dyn BlockDevice> = match node {
+            Node::Loop(number) => Box::try_new(loops::attached(number)?).ok()?,
+            Node::Disk { disk, part } => {
+                let disk = devices().into_iter().nth(usize::from(disk))?;
+                if part == 0 {
+                    disk
+                } else {
+                    let table = partitions(disk.as_ref()).ok()?;
+                    cut(disk, table.iter().find(|entry| entry.number == part)?)?
+                }
+            }
         };
         if set_read_only(device.extent()) {
             return read_only::try_device(device).ok();
@@ -178,6 +197,10 @@ mod hardware {
     /// holds the whole disk: a write to the install's table, its loader, or a
     /// neighbouring partition can lose the install too.
     pub fn holds_install(extent: Extent) -> Result<bool, table::Error> {
+        // A file is not where the install is.
+        if loops::is_loop(extent.disk) {
+            return Ok(false);
+        }
         match devices().iter().find(|disk| disk.identity() == extent.disk) {
             Some(disk) => table::holds_install(disk.as_ref()),
             None => Err(table::Error::Unreadable),
@@ -196,9 +219,9 @@ mod hardware {
         pub stats: Option<&'static stats::Stats>,
     }
 
-    /// The disks, each followed by its partitions. Found on lookup, as devfs
-    /// can initialize before the storage drivers. A disk whose table cannot be
-    /// read is listed alone.
+    /// The disks, each followed by its partitions, and the loop devices that
+    /// have a file. Found on lookup, as devfs can initialize before the storage
+    /// drivers. A disk whose table cannot be read is listed alone.
     pub fn list() -> Result<Vec<Listed>, u64> {
         let mut listed = Vec::new();
         for (index, disk) in devices().into_iter().take(256).enumerate() {
@@ -211,7 +234,7 @@ mod hardware {
             let block = disk.block_size() as u64;
             listed.try_reserve(1 + table.len()).map_err(|_| ENOMEM as u64)?;
             let mut add = |part, first, sectors: u64| listed.push(Listed {
-                node: node(Node { disk: index as u8, part }),
+                node: node(Node::Disk { disk: index as u8, part }),
                 bytes: sectors * block,
                 stats: stats::of(identity, first),
             });
@@ -220,11 +243,33 @@ mod hardware {
                 add(entry.number, entry.first, entry.sectors);
             }
         }
+        for number in loops::numbers().map_err(|errno| errno as u64)? {
+            if let Some((bytes, stats)) = loops::listing(number) {
+                listed.try_reserve(1).map_err(|_| ENOMEM as u64)?;
+                listed.push(Listed { node: node(Node::Loop(number)), bytes, stats });
+            }
+        }
         Ok(listed)
     }
 
+    /// Each node in `/dev`: what `list` gives, and the loop devices without a
+    /// file.
+    pub fn nodes() -> Result<Vec<DeviceNode>, u64> {
+        let listed = list()?;
+        let loops = loops::numbers().map_err(|errno| errno as u64)?;
+        let mut nodes = Vec::new();
+        nodes.try_reserve_exact(listed.len() + loops.len()).map_err(|_| ENOMEM as u64)?;
+        nodes.extend(listed.into_iter().map(|disk| disk.node)
+            .filter(|disk| !matches!(disk.device_type, crate::fs::devfs::DeviceType::Loop(_))));
+        nodes.extend(loops.into_iter().map(|number| node(Node::Loop(number))));
+        Ok(nodes)
+    }
+
     fn find(wanted: Node) -> Option<DeviceNode> {
-        device(wanted)?;
+        match wanted {
+            Node::Disk { .. } => drop(device(wanted)?),
+            Node::Loop(number) => loops::exists(number).then_some(())?,
+        }
         Some(node(wanted))
     }
 
@@ -233,9 +278,12 @@ mod hardware {
     }
 
     pub fn lookup_by_inode(inode: u64) -> Option<DeviceNode> {
-        let wanted = match inode.checked_sub(PARTITION_INODES) {
-            Some(number) => Node { disk: u8::try_from(number >> 8).ok()?, part: number as u8 },
-            None => Node { disk: u8::try_from(inode.checked_sub(DISK_INODES)?).ok()?, part: 0 },
+        let wanted = if let Some(number) = inode.checked_sub(PARTITION_INODES) {
+            Node::Disk { disk: u8::try_from(number >> 8).ok()?, part: number as u8 }
+        } else if let Some(number) = inode.checked_sub(LOOP_INODES) {
+            Node::Loop(u8::try_from(number).ok()?)
+        } else {
+            Node::Disk { disk: u8::try_from(inode.checked_sub(DISK_INODES)?).ok()?, part: 0 }
         };
         find(wanted)
     }
@@ -263,6 +311,6 @@ mod hardware {
 
 #[cfg(not(test))]
 pub use hardware::{
-    change_table, claimed, device, holds_install, list, lookup, lookup_by_inode, mark_read_only, read_table_again,
-    table_errno,
+    change_table, claimed, device, holds_install, list, lookup, lookup_by_inode, mark_read_only, nodes,
+    read_table_again, set_read_only, table_errno,
 };

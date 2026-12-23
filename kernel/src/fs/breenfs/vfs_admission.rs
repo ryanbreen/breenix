@@ -72,8 +72,17 @@ impl<W: Wait + 'static> BreenFs<W> {
             // The commit worker charges past the queue: the writers in it
             // wait for the worker's progress.
             let worker = self.is_worker();
-            let may_charge = worker || ticket.as_ref().map_or_else(|| pool.queue.idle(), QueueTicket::turn);
-            if may_charge && pool.try_charge(&dirty, pages, limits.limit) {
+            // A loop device's worker charges past the queue and past the
+            // limit: the dirty pages that fill it may be those of the mount
+            // whose commit waits for this write (docs/devices/loop-devices.md).
+            // It bounds what it leaves unsynced itself.
+            let stacked = crate::block::stacked::is_worker(thread_token());
+            if stacked && pool.count.charged().saturating_add(pages) > limits.limit {
+                pool.ask_all();
+            }
+            let limit = if stacked { u64::MAX } else { limits.limit };
+            let may_charge = worker || stacked || ticket.as_ref().map_or_else(|| pool.queue.idle(), QueueTicket::turn);
+            if may_charge && pool.try_charge(&dirty, pages, limit) {
                 state.dirty_in_flight = pages;
                 if let Some(ticket) = ticket.take() {
                     ticket.depart();

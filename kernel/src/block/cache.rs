@@ -1715,7 +1715,12 @@ impl<W: Wait> BufferCache<W> {
     /// later backend allocated at the same identity from seeing old media bytes.
     /// In-flight and transaction-owned buffers keep their completion state.
     pub fn discard_clean(&self, device: &dyn BlockDevice) {
-        let identity = device.identity();
+        self.forget_device(device.identity());
+    }
+
+    /// `discard_clean` by identity, for a loop device's that no device has
+    /// any more (`loops`).
+    pub fn forget_device(&self, identity: usize) {
         self.with(|state| {
             use core::ops::Bound::{Excluded, Included};
             let mut lower = Included((identity, 0));

@@ -633,6 +633,12 @@ pub fn shutdown() -> Result<(), Errno> {
         .saturating_add(10_000_000_000);
     let mut mounts = storage()?;
     mounts.reverse();
+    // A loop mount's last commit writes the file its device is on, so a frozen
+    // filesystem under one is thawed before either stops. One that is not
+    // frozen refuses the thaw and stays as it was.
+    for (_, fs) in &mounts {
+        let _ = fs.thaw();
+    }
     let mut result = Ok(());
     for (id, fs) in mounts {
         let info = super::mount::get_mount_info(id).ok_or(Errno(EIO))?;

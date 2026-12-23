@@ -18,6 +18,7 @@ pub struct WriteTicket {
 /// but filesystems may use 1024, 2048, or 4096 byte blocks).
 pub trait BlockDevice: Send + Sync {
     fn is_read_only(&self) -> bool { false }
+    fn stacked(&self) -> bool { false }
     fn hardware_disk(&self) -> Option<HardwareDisk> { None }
 
     /// Stable allocation-quarantine identity, retained by operation-local wrappers.
@@ -198,6 +199,8 @@ pub mod read_only;
 
 #[path = "../../../kernel/src/block/claims.rs"]
 pub mod claims;
+#[path = "../../../kernel/src/block/stacked.rs"]
+pub mod stacked;
 #[path = "../../../kernel/src/block/stats.rs"]
 pub mod stats;
 #[path = "../../../kernel/src/block/gpt.rs"]

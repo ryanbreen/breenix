@@ -850,6 +850,9 @@ mod lock_order;
 #[path = "../../../../tools/breenfs-host-tests/src/dirty_limit_checks.rs"]
 mod dirty_limit_checks;
 #[cfg(test)]
+#[path = "../../../../tools/breenfs-host-tests/src/stacked_mounts.rs"]
+mod stacked_mounts;
+#[cfg(test)]
 #[path = "../../../../tools/breenfs-host-tests/src/fsync_growth.rs"]
 mod fsync_growth;
 #[cfg(test)]
@@ -8669,6 +8672,15 @@ impl<W: Wait + 'static> BreenFs<W> {
             signal.pressure.store(true, Ordering::Release);
             signal.worker.wake();
         }).map_err(|_| Errno(ENOMEM))?;
+        if self.inner.device.stacked() {
+            // Not ready for a peer: the filesystem that holds this device's
+            // file could be the one to submit it, and would wait for a write
+            // to itself (docs/devices/loop-devices.md).
+            return match WriteGroup::hold(self.inner.device.as_ref(), request) {
+                WriteGroup::Refused => Err(Errno(ENOMEM)),
+                group => Ok(group),
+            };
+        }
         WriteGroup::try_ready_hold(self.inner.device.clone(), request).map_err(|_| Errno(ENOMEM))
     }
     fn commit_generation(&self, now_ns: u64) -> Result<bool, Errno> {
@@ -11197,6 +11209,9 @@ fn resize<W: Wait + 'static>(
 }
 
 impl<W: Wait + 'static> FileSystem for BreenFs<W> {
+    fn stacked(&self) -> bool {
+        self.inner.device.stacked()
+    }
     fn ioctl(&self, node: &VNode, request: u64, arg: u64) -> Result<u64, Errno> {
         self.check_node(node)?;
         // The requests that change the volume wait out a freeze.
@@ -12910,6 +12925,9 @@ impl<W: Wait + 'static> GenerationView<W> {
 }
 
 impl<W: Wait + 'static> FileSystem for GenerationView<W> {
+    fn stacked(&self) -> bool {
+        self.writer.stacked()
+    }
     fn kind(&self) -> Result<&'static str, Errno> {
         self.writer.kind()
     }

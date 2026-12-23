@@ -1,15 +1,18 @@
-//! An open disk or partition node. Each open has a position of its own, shared
+//! An open disk, partition, or loop device node. Each open has a position of its own, shared
 //! by the descriptors that share its open description.
 //!
 //! An open for writing is refused with EBUSY, for root too, while a filesystem
 //! is mounted from any part of the same disk, or while the disk carries the
 //! persistent install. Until it closes, a mount from that disk is refused
 //! (`block::claims`). Root may open for reading at any time.
+//!
+//! An open loop device is of its number: it can have no file yet, and it reads
+//! and writes whatever file it has at the time (`block::loops`).
 
 use super::disks::{self, Node};
 use super::DeviceType;
-use crate::block::claims::{self, Claim, Extent};
-use crate::block::{bytes, BlockDevice};
+use crate::block::claims::{self, Claim, Extent, Refused};
+use crate::block::{bytes, loops, BlockDevice};
 use crate::ipc::object::{Deliver, IpcFile};
 use crate::ipc::sleep_mutex::SleepMutex;
 use crate::syscall::errno::*;
@@ -76,16 +79,18 @@ impl DiskFile {
     pub fn open(device_type: DeviceType, writes: bool, exclusive: bool) -> Result<Arc<Self>, u64> {
         let node = Node::of(device_type).ok_or(ENXIO as u64)?;
         // Claimed before the install is looked for, so no mount comes between.
-        let (device, claim) = if writes {
-            let (device, claim) = disks::claimed(node, Claim::writer)?;
-            (device, Some(claim))
-        } else {
-            (disks::device(node).ok_or(ENXIO as u64)?, None)
+        let (device, claim) = match (node, writes) {
+            (Node::Loop(number), _) => open_loop(number, writes)?,
+            (_, true) => {
+                let (device, claim) = disks::claimed(node, Claim::writer)?;
+                (device, Some(claim))
+            }
+            (_, false) => (disks::device(node).ok_or(ENXIO as u64)?, None),
         };
         if (writes || exclusive) && in_use(device.extent())? {
             return Err(EBUSY as u64);
         }
-        if writes && device.is_read_only() {
+        if writes && (device.is_read_only() || disks::set_read_only(device.extent())) {
             return Err(EROFS as u64);
         }
         Arc::try_new(Self { node, device, position: SleepMutex::new(0), claim }).map_err(|_| ENOMEM as u64)
@@ -96,6 +101,11 @@ impl DiskFile {
     }
 
     pub fn ioctl(&self, request: u64, arg: u64) -> Result<u64, u64> {
+        if let Node::Loop(number) = self.node {
+            if let Some(result) = super::loop_ioctl::device(number, request, arg) {
+                return result;
+            }
+        }
         match request {
             BLKGETSIZE64 => userptr::copy_to_user(arg as *mut u64, &bytes::size(self.device.as_ref()))?,
             BLKSSZGET => userptr::copy_to_user(arg as *mut i32, &(self.device.block_size() as i32))?,
@@ -185,6 +195,17 @@ impl DiskFile {
         let _writing = WRITING.enter()?;
         bytes::write(self.device.as_ref(), offset, data).map(|count| count as u64).map_err(errno)
     }
+}
+
+/// An open of loop device `number`, claimed when it `writes`. Its extent does
+/// not change with its file, so it needs no second look (`find_claimed`).
+fn open_loop(number: u8, writes: bool) -> Result<(Box<dyn BlockDevice>, Option<Claim>), u64> {
+    let device = Box::try_new(loops::open(number).ok_or(ENXIO as u64)?).map_err(|_| ENOMEM as u64)?;
+    let claim = writes.then(|| Claim::writer(device.extent())).transpose().map_err(|refused| match refused {
+        Refused::Busy => EBUSY as u64,
+        Refused::NoMemory => ENOMEM as u64,
+    })?;
+    Ok((device, claim))
 }
 
 /// Whether a filesystem is mounted from the disk these sectors are on, or the

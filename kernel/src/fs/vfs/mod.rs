@@ -550,6 +550,9 @@ pub trait FileSystem: core::any::Any + Send + Sync {
     // Mount
     fn kind(&self) -> Result<&'static str, Errno>;
     fn root(&self) -> Result<u64, Errno>;
+    /// Whether its device's sectors are a file on another filesystem
+    /// (`BlockDevice::stacked`).
+    fn stacked(&self) -> bool { false }
     fn statfs(&self) -> Result<StatFs, Errno>;
     fn sync(&self) -> Result<(), Errno>;
     /// Verify mounted storage with backend I/O before a watchdog feed.

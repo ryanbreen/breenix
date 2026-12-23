@@ -1,0 +1,74 @@
+//! loop(4)'s requests on `/dev/loop-control` and on an open `/dev/loop<N>`
+//! (docs/devices/loop-devices.md). Each one is root's alone.
+
+use crate::block::loop_abi::*;
+use crate::block::{loop_file::File, loops};
+use crate::fs::permissions::Credentials;
+use crate::syscall::errno::*;
+use crate::syscall::{metadata, userptr};
+
+fn root() -> Result<(), u64> {
+    admit(Credentials::current(false)?.euid).map_err(|errno| errno as u64)
+}
+
+/// `/dev/loop-control`. Each request answers with the device's number.
+pub fn control(request: u64, arg: u64) -> Result<u64, u64> {
+    let answer = match request {
+        LOOP_CTL_ADD | LOOP_CTL_REMOVE | LOOP_CTL_GET_FREE => {
+            root()?;
+            match request {
+                LOOP_CTL_ADD => loops::add(arg as i64),
+                LOOP_CTL_REMOVE => loops::remove(arg as i64),
+                _ => loops::get_free(),
+            }
+        }
+        _ => Err(ENOTTY),
+    };
+    answer.map(u64::from).map_err(|errno| errno as u64)
+}
+
+/// A request on an open `/dev/loop<number>`, if it is a loop device's.
+pub fn device(number: u8, request: u64, arg: u64) -> Option<Result<u64, u64>> {
+    if !(LOOP_SET_FD..=LOOP_CONFIGURE).contains(&request) {
+        return None;
+    }
+    Some(root().and_then(|()| dispatch(number, request, arg)).map(|()| 0))
+}
+
+fn dispatch(number: u8, request: u64, arg: u64) -> Result<(), u64> {
+    let done = match request {
+        LOOP_SET_FD => return attach(number, arg as i32, |writable| {
+            Ok(Settings { read_only: !writable, ..Settings::NEW })
+        }),
+        LOOP_CONFIGURE => {
+            let config: Config = userptr::copy_from_user(arg as *const Config)?;
+            return attach(number, config.fd as i32, |writable| Settings::configured(&config, writable));
+        }
+        LOOP_CLR_FD => loops::detach(number),
+        LOOP_SET_STATUS64 => {
+            let info: Info64 = userptr::copy_from_user(arg as *const Info64)?;
+            loops::set_status(number, &info)
+        }
+        LOOP_GET_STATUS64 => {
+            let info = loops::status(number).map_err(|errno| errno as u64)?;
+            return userptr::copy_to_user(arg as *mut Info64, &info);
+        }
+        LOOP_SET_CAPACITY => loops::set_capacity(number),
+        LOOP_SET_BLOCK_SIZE => loops::set_block_size(number, arg),
+        // Direct I/O is off, and turning it on is a stub.
+        LOOP_SET_DIRECT_IO => loops::status(number).and_then(|_| if arg == 0 { Ok(()) } else { Err(EINVAL) }),
+        // LOOP_CHANGE_FD, and the status requests with the older structure.
+        _ => Err(ENOTTY),
+    };
+    done.map_err(|errno| errno as u64)
+}
+
+fn attach(number: u8, fd: i32, settings: impl FnOnce(bool) -> Result<Settings, i32>) -> Result<(), u64> {
+    let entry = metadata::io_entry(fd)?;
+    let writable = entry.writable();
+    let (file, id) = File::new(entry).map_err(|errno| errno as u64)?;
+    let settings = settings(writable).map_err(|errno| errno as u64)?;
+    loops::attach(number, file, id, settings).map_err(|errno| errno as u64)?;
+    // BLKROSET on the number was about the file before this one.
+    super::disks::mark_read_only(loops::extent(number), false)
+}
