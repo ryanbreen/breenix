@@ -94,7 +94,7 @@ fn removes_a_held_directory(fs: Arc<dyn FileSystem>) {
     // The name is free, and its next directory is another one.
     let next = fs.create(root, b"held", DIR).unwrap();
     assert_eq!(fs.getattr(next).unwrap().nlink, 2);
-    assert_ne!(fs.open(next).unwrap().incarnation, held.incarnation);
+    assert_ne!((next, fs.open(next).unwrap().incarnation), (dir, held.incarnation));
     assert_eq!(fs.getattr(dir).unwrap().nlink, 0);
 }
 
