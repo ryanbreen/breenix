@@ -98,6 +98,8 @@ class LoadChoiceTest(unittest.TestCase):
                     self.assertIn('testing', build.call_args.args[0])
                     command = build.call_args.args[0]
                     self.assertEqual(command[command.index('--tools-commit') + 1], 'b' * 40)
+                    self.assertEqual(Path(command[1]).name, 'lanes.py')
+                    self.assertEqual(command[command.index('--commit') + 1], 'a' * 40)
                     self.assertEqual(forwarded[forwarded.index('--sha') + 1], 'a' * 40)
                 else:
                     self.assertNotIn('--prebuilt', forwarded)
@@ -186,7 +188,7 @@ class RetentionTest(unittest.TestCase):
             self.assertEqual((base / '20261103T000002Z-metal/payload').read_bytes(), b'fixture')
             self.assertFalse(list(base.glob('*.upload')))
 
-    def test_local_outputs_are_bounded_and_abandoned_trees_removed(self):
+    def test_local_outputs_are_bounded_and_running_builds_stay(self):
         local = load_script('metal-build-local')
         with tempfile.TemporaryDirectory() as temporary:
             cache = Path(temporary)
@@ -194,11 +196,19 @@ class RetentionTest(unittest.TestCase):
                 path = cache / f'breenix-metal-20261103t00000{index}z-metal-out'
                 path.mkdir()
                 os.utime(path, (time.time() - index, time.time() - index))
-            abandoned = cache / 'breenix-metal-20261103t000000z-metal-tmp'
-            abandoned.mkdir()
+                (cache / f'20261103T00000{index}Z-metal-receipt.json').touch()
+            # Another lane builds these two now. The third is from a build that was killed.
+            running = [cache / f'breenix-metal-20261103t000009z-metal{suffix}' for suffix in ('-tmp', '-out')]
+            abandoned = cache / 'breenix-metal-20261101t000000z-metal-tmp'
+            for path in (*running, abandoned):
+                path.mkdir()
+            os.utime(running[1], (time.time() - 60, time.time() - 60))
+            os.utime(abandoned, (0, 0))
             local.prune_outputs(cache)
             self.assertFalse(abandoned.exists())
-            self.assertEqual(len(list(cache.glob('*-out'))), 3)
+            self.assertTrue(all(path.exists() for path in running))
+            self.assertEqual(len(list(cache.glob('*-out'))), 4)
+            self.assertEqual(len(list(cache.glob('*-receipt.json'))), 3)
 
 
 if __name__ == '__main__':

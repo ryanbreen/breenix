@@ -873,13 +873,19 @@ def run(runner, args):
                 boot_id = old.stdout.decode(errors='replace').strip()
                 if old.returncode or not BOOT_ID.fullmatch(boot_id):
                     raise ValueError('persistent SSH did not identify /sbin/init as PID 1; use --recovery')
-                branch = args.branch or 'main'
-                commit = args.sha or runner['resolve'](env, branch)
-                if args.sha:
-                    runner['verify_target'](env, commit, branch)
+                prebuilt = getattr(args, 'prebuilt', None)
+                if prebuilt:
+                    source, commit = runner['kernel_prebuilt'](prebuilt, args.sha)
+                else:
+                    branch = args.branch or 'main'
+                    commit = args.sha or runner['resolve'](env, branch)
+                    if args.sha:
+                        runner['verify_target'](env, commit, branch)
                 token = secrets.token_hex(16)
                 inputs_id = time.strftime('%Y%m%dT%H%M%SZ', time.gmtime()) + '-metal'
-                if runner['build'](inputs_id, commit, kernel_only=True, live=True):
+                if prebuilt:
+                    runner['stage_prebuilt'](env, source, inputs_id)
+                elif runner['build'](inputs_id, commit, kernel_only=True, live=True):
                     raise ValueError('live candidate build failed')
                 receipt = guest(f'sudo -n /bin/cat {GUEST}/committed')
                 acknowledged = receipt.stdout.decode(errors='replace').strip()

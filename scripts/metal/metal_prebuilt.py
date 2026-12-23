@@ -53,7 +53,7 @@ def create(root, tools_commit, mode, toolchain, rust_pin, policy_commit):
     return manifest
 
 
-def verify(root, *, commit, tools_commit, mode, features, suite, staged=False):
+def verify(root, *, commit, tools_commit, mode, features, suite, staged=False, kernel_only=False):
     root = Path(root)
     # The upload receiver holds LOCK_EX while pruning. Refresh
     # last-use time before releasing it, protecting queued deliveries/retries.
@@ -62,10 +62,10 @@ def verify(root, *, commit, tools_commit, mode, features, suite, staged=False):
             lock = stack.enter_context((root.parent / '.upload.lock').open('a'))
             fcntl.flock(lock, fcntl.LOCK_SH)
         return _verify(root, commit=commit, tools_commit=tools_commit, mode=mode,
-                       features=features, suite=suite, staged=staged)
+                       features=features, suite=suite, staged=staged, kernel_only=kernel_only)
 
 
-def _verify(root, *, commit, tools_commit, mode, features, suite, staged=False):
+def _verify(root, *, commit, tools_commit, mode, features, suite, staged, kernel_only):
     root = Path(root)
     require_legacy(root)
     manifest = json.loads((root / 'manifest.json').read_text())
@@ -89,7 +89,11 @@ def _verify(root, *, commit, tools_commit, mode, features, suite, staged=False):
     if not manifest.get('toolchain') or not manifest.get('rustPin') or not manifest.get('builderHost'):
         raise ValueError('missing prebuilt compiler/builder identity')
     build = json.loads((root / 'build.json').read_text())
-    required = {'build.json', 'uefi.img', 'ext2.img', 'stub.efi', 'manager.efi', 'sha512-crypt'}
+    if build.get('kernelOnly', False) is not kernel_only:
+        raise ValueError('a kernel-only payload is for install-persistent --kernel-only, and it takes no other')
+    required = {'build.json', 'uefi.img', 'stub.efi', 'manager.efi'}
+    if not kernel_only:
+        required.update(('ext2.img', 'sha512-crypt'))
     required.update('definition/' + name for name in build['definition'])
     if mode == 'tests' or 'testing' in ','.join(features).split(','):
         required.add('test-binaries.img')

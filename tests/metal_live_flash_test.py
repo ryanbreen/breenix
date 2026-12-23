@@ -3,6 +3,7 @@ import contextlib
 import hashlib
 import importlib.machinery
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -13,6 +14,7 @@ import sys
 import threading
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 
@@ -467,6 +469,34 @@ class FlashPathTest(unittest.TestCase):
                 self.assertEqual(live.call_count, int(expected == 'live'))
                 self.assertEqual(network.call_count, int(expected == 'network'))
 
+
+    def test_a_prebuilt_kernel_is_flashed_without_a_build(self):
+        flash = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'scripts/metal/metal_live_flash.py'))
+        calls = []
+
+        def service(env, *words, **options):
+            if 'prepare' in words:
+                calls.append(words[words.index('prepare') + 1:][0:3:2])
+                raise ValueError('prepared')
+            return subprocess.CompletedProcess([], 0, '{"lease": "20261103T000000Z-metal"}', '')
+
+        @contextlib.contextmanager
+        def access(context):
+            yield lambda script, **options: subprocess.CompletedProcess([], 0, b'1-2-3\n', b'')
+
+        def unexpected(*words, **options):
+            self.fail('the machine waited for a build or a branch')
+        runner = dict(host_env=dict, in_metal=service, STATE='/state', TOOLS='/tools', build=unexpected,
+                      resolve=unexpected, verify_target=unexpected,
+                      kernel_prebuilt=lambda name, sha: (Path('/payload') / name, 'a' * 40),
+                      stage_prebuilt=lambda env, source, boot: calls.append((boot, source)))
+        args = SimpleNamespace(sha=None, branch=None, inject=None, prebuilt='ID')
+        with tempfile.TemporaryDirectory() as home, patch.dict(flash['run'].__globals__, guest_access=access), \
+                patch.object(Path, 'home', return_value=Path(home)), contextlib.redirect_stderr(io.StringIO()) as error:
+            self.assertEqual(flash['run'](runner, args), 1)
+        self.assertIn('prepared', error.getvalue())
+        (boot, source), prepared = calls
+        self.assertEqual((source, prepared), (Path('/payload/ID'), (boot, 'a' * 40)))
 
     def test_ssh_health_uses_privileged_pid1_inspection(self):
         module = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'scripts/metal/metal_live_flash.py'))

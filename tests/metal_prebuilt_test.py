@@ -67,6 +67,20 @@ class ManifestTest(unittest.TestCase):
             self.assertLess(time.time() - uploaded.stat().st_mtime, 5)
             self.assertTrue((uploaded.parent / '.upload.lock').is_file())
 
+    def test_a_kernel_only_payload_has_no_root_and_starts_no_other_boot(self):
+        for name in ('ext2.img', 'sha512-crypt'):
+            (self.root / name).unlink()
+        self.build.update(suite=None, kernelOnly=True)
+        (self.root / 'build.json').write_text(json.dumps(self.build))
+        p.create(self.root, self.tools, 'default', dict(rustc='pinned'), dict(commit='c' * 40), 'd' * 40)
+        with self.assertRaisesRegex(ValueError, 'kernel-only'):
+            self.verify(mode='default', suite=None)
+        run = load_script('metal-run')
+        with patch.object(run, 'prebuilt_path', return_value=self.root):
+            self.assertEqual(run.kernel_prebuilt('20261103T000000Z-metal'), (self.root, self.commit))
+            with self.assertRaisesRegex(ValueError, 'commit mismatch'):
+                run.kernel_prebuilt('20261103T000000Z-metal', 'e' * 40)
+
     def test_retry_accepts_only_ordered_built_suites(self):
         self.build['suite'] = 'console,gpu,time'
         (self.root / 'build.json').write_text(json.dumps(self.build))
@@ -233,6 +247,18 @@ class HostRecordTest(StateTest):
 
 
 class PortableRootTest(unittest.TestCase):
+    def test_a_warm_target_folder_gives_this_invocations_image(self):
+        builder = load_script('metal-build')
+        with tempfile.TemporaryDirectory() as temporary:
+            clone = Path(temporary)
+            messages = clone / 'messages'
+            rows = [dict(reason='build-script-executed', package_id='kernel', out_dir='/kernel'),
+                    dict(reason='build-script-executed', package_id='breenix', out_dir='/this'),
+                    dict(reason='compiler-artifact', package_id='breenix', target=dict(name='qemu-uefi'),
+                         manifest_path=str(clone / 'Cargo.toml')), dict(reason='build-finished', success=True)]
+            messages.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+            self.assertEqual(builder.uefi_image(messages, clone), Path('/this/breenix-uefi.img'))
+
     def test_mac_artifact_recipe_uses_guest_file_modes_under_private_umask(self):
         builder = load_script('metal-build')
         with tempfile.TemporaryDirectory() as temporary:
@@ -275,6 +301,8 @@ class PortableRootTest(unittest.TestCase):
             local.git(repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.com',
                       'commit', '-qm', 'stub source fixture')
             local.git(repo, 'remote', 'add', 'origin', str(repo))
+            lane = root / 'lane'
+            local.git(repo, 'worktree', 'add', '-q', '--detach', str(lane))
             for relative in sources.values():
                 (repo / relative).write_bytes(b'dirty source must stay out\n')
 
@@ -288,9 +316,11 @@ class PortableRootTest(unittest.TestCase):
                     self.assertEqual(stub_source.read_bytes(), relative.encode())
                 raise SnapshotChecked
 
-            args = SimpleNamespace(sha='HEAD', tools_commit='HEAD')
+            args = SimpleNamespace(sha='HEAD', tools_commit='HEAD', kernel_only=False)
+            with self.assertRaisesRegex(ValueError, 'uncommitted work'):
+                local.build(args, repo, repo, cache)
             with patch.object(local, 'load_build', side_effect=inspect_snapshot), self.assertRaises(SnapshotChecked):
-                local.build(args, repo, cache)
+                local.build(args, repo, lane, cache)
 
     def test_local_resolver_uses_payload_definitions_for_all_and_named_lists(self):
         local = load_script('metal-build-local')

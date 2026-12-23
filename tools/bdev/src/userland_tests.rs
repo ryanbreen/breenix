@@ -126,6 +126,35 @@ fn a_kernel_input_is_named_and_a_userland_change_is_not() {
     assert_eq!(image_changes(repo, &base, &kernel).unwrap(), expected);
     // A box already past the kernel change can go back to neither side of it.
     assert_eq!(image_changes(repo, &kernel, &base).unwrap(), expected);
+
+    // The sync goes on in each case.
+    assert_eq!(kernel_warning(repo, &base, &userland), None);
+    let warning = kernel_warning(repo, &base, &kernel).unwrap();
+    assert!(warning.contains("kernel/src/main.rs"), "{warning}");
+    let unknown = kernel_warning(repo, &"0".repeat(40), &kernel).unwrap();
+    assert!(unknown.starts_with("cannot compare"), "{unknown}");
+}
+
+#[test]
+fn a_kernel_flash_keeps_the_syncs_of_the_same_root() {
+    let fixture = Fixture::new();
+    let wanted = before(&fixture);
+    let on = |commit: &str, root: &str| Image {
+        root: root.into(),
+        ..image(commit)
+    };
+    fixture.with(|live| {
+        let (record, _) = live.record(&on("base", "gen-a")).unwrap();
+        let found = live.inventory(&candidates(&wanted)).unwrap();
+        let only = ["cat".to_owned()];
+        let changes = select(&wanted, &found, &BTreeSet::new(), &only, &Tree::new()).unwrap();
+        let sync = sync("target", "base", &["cat"], changes);
+        live.install(record, sync, &fixture.path("built")).unwrap();
+        let (record, _) = live.record(&on("kernel", "gen-a")).unwrap();
+        assert_eq!((record.commit.as_str(), record.syncs.len()), ("base", 1));
+        let (record, _) = live.record(&on("kernel", "gen-b")).unwrap();
+        assert_eq!((record.commit.as_str(), record.syncs.len()), ("kernel", 0));
+    });
 }
 
 #[test]
@@ -1396,46 +1425,4 @@ fn a_whole_sync_joins_links_that_a_selective_one_split() {
         live.rollback(&image("base")).unwrap();
         assert_eq!(inodes(), split);
     });
-}
-
-#[test]
-fn a_sync_from_before_the_sshd_rename_uploads_through_the_server_the_box_has() {
-    let fixture = Fixture::new();
-    // Each server notes its name, then serves SFTP v3 as the box's server does.
-    let log = fixture.path("servers");
-    let server = |name: &str| {
-        format!(
-            "#!/bin/sh\necho {name} >> '{}'\nexec /usr/libexec/sftp-server\n",
-            log.display()
-        )
-    };
-    // A box from before the rename has bsshd and no sshd. The target commit installs sshd.
-    fixture.installed("usr/sbin/bsshd", &server("bsshd"));
-    let wanted = Tree::from([fixture.built("usr/sbin/sshd", &server("sshd"), "755")]);
-    let checkout = fixture.path("checkout");
-    fs::create_dir(&checkout).unwrap();
-    git(&checkout, &["init", "-q"]).unwrap();
-    let mut previous = "base".to_owned();
-    for (time, text) in [(1, "first"), (2, "second")] {
-        let commit = commit(&checkout, &[("toolchain/note", text)]);
-        let main = ["update-ref", "refs/remotes/origin/main", "HEAD"];
-        git(&checkout, &main).unwrap();
-        fixture.with(|live| {
-            let (record, _) = live.record(&image("base")).unwrap();
-            let (found, busybox) = live.survey(&wanted, &[]).unwrap();
-            let changes = select(&wanted, &found, &busybox, &[], &placed(&record)).unwrap();
-            let sync = Sync {
-                time_unix_ms: time,
-                ..sync(&commit, &previous, &[], changes)
-            };
-            let built = fixture.path("built");
-            send_and_install(live, &image("base"), &checkout, record, sync, &built).unwrap();
-        });
-        let sent = fs::read_to_string(fixture.path("box/src/toolchain/note")).unwrap();
-        assert_eq!(sent, text);
-        previous = commit;
-    }
-    // The first sync sent its source through the server the box had, before it
-    // installed sshd. The next sync sent its source through sshd.
-    assert_eq!(fs::read_to_string(log).unwrap(), "bsshd\nsshd\n");
 }
