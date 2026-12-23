@@ -10,6 +10,9 @@ mod render_requirements;
 #[allow(dead_code)]
 #[path = "../userspace/programs/src/bwm/pace.rs"]
 mod pace;
+#[allow(dead_code)]
+#[path = "../userspace/programs/src/bwm/viewer.rs"]
+mod viewer;
 #[path = "../userspace/programs/src/bwm/input_keys.rs"]
 mod input_keys;
 
@@ -29,7 +32,9 @@ fn core_keys_keep_linux_codes_modifiers_and_releases() {
             for value in [0, 1] {
                 let events = input_keys::events(source(code, value, flags), &[]);
                 let text = value == 1 && [key::ESC, key::ENTER, key::TAB, 14].contains(&code);
-                assert_eq!(events.len(), if text { 2 } else { 1 }, "code={code} flags={flags} value={value}");
+                // A Command chord keeps its text on the key press but has no text event.
+                let typed = text && flags != modifier::SUPER;
+                assert_eq!(events.len(), if typed { 2 } else { 1 }, "code={code} flags={flags} value={value}");
                 let e = events[0];
                 assert_eq!(e.kind, if value == 0 { abi::event_kind::KEY_RELEASE } else { abi::event_kind::KEY_PRESS });
                 assert_eq!((e.keycode, e.modifiers), (code as u32, flags));
@@ -60,7 +65,8 @@ fn printable_and_terminal_control_presses_emit_text() {
     }
     for flags in [modifier::SUPER, modifier::ALT] {
         let events = input_keys::events(source(key::C, 1, flags), &[]);
-        assert_eq!(events.len(), 2);
+        // Holding Command types no letter into any field; Option still types.
+        assert_eq!(events.len(), if flags & modifier::SUPER != 0 { 1 } else { 2 });
         assert_eq!((events[0].keycode, events[0].modifiers, events[0].text_len), (key::C as u32, flags, 1));
         assert_eq!(events[0].text[0], b'c');
     }

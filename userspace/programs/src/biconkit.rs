@@ -25,7 +25,7 @@ fn main() {
             let (preview_x, preview_y) = layout.logical_point(preview_x, preview_y);
             let count=win.wait_dispatch(100_000_000, |d| {
                 serial |= d.serial != 0;
-                match d.event {
+                match d.event.clone().shortcuts_as_close() {
                     Event::CloseRequested => close=true,
                     Event::ResizeRequested {width,height} => { resize=Some((width,height)); redraw=true; },
                     Event::Resized {..} => redraw=true,

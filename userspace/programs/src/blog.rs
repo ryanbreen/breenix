@@ -400,7 +400,7 @@ fn main() {
         let mut resize_requested = None;
         let mut reload_font = false;
         let event_count = win.dispatch(|delivered| {
-            match delivered.event.clone() {
+            match delivered.event.clone().shortcuts_as_close() {
                 Event::KeyPress { ascii, keycode, .. } => {
                     let sel = tab_bar.selected();
                     let command = if tabs[sel].view.editing {

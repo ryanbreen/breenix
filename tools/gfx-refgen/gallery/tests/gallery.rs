@@ -375,3 +375,64 @@ fn a_click_on_cancel_cancels_where_the_bar_runs_past_the_windows_bottom() {
     }
     panic!("no window height leaves Cancel in view with the bar's detail line near the bottom");
 }
+
+#[test]
+fn the_live_context_menu_opens_on_a_right_click_chooses_and_closes_with_escape() {
+    let mut g = at_try_it("Context menus", WIDTH, HEIGHT);
+    let area = bounds(&g, "page/try-it").expect("live area");
+    let (x, y) = (area[0] + area[2] / 2, area[1] + area[3] / 2);
+    assert!(g.secondary(x, y));
+    assert_eq!(g.focus(), Focus::Stop(0));
+    // Paste is dimmed until something is copied.
+    let item = |g: &Gallery, j: usize| g.tree().children.into_iter().find(|n| n.key == format!("page/try-it/menu/{j}"));
+    assert!(!item(&g, 5).expect("Paste").flags.contains(&Flag::Enabled));
+    click_node(&mut g, "page/try-it/menu/4");
+    assert_eq!(report(&g), "Chose Copy (pointer)");
+    assert!(item(&g, 4).is_none(), "the menu closes once an item is chosen");
+    assert!(g.secondary(x, y));
+    assert!(item(&g, 5).expect("Paste").flags.contains(&Flag::Enabled));
+    g.key(&KeyInput::new(Key::Escape));
+    assert_eq!(report(&g), "Closed with Escape");
+    assert!(item(&g, 5).is_none());
+}
+
+/// The Context menus page scrolled so its Try it area runs past the window's bottom, with the
+/// live menu opened by a right-click 52 units above that bottom.
+fn menu_near_the_windows_bottom() -> Gallery {
+    let mut g = Gallery::new(WIDTH, HEIGHT);
+    g.open(g.page_names().iter().position(|n| *n == "Context menus").unwrap());
+    let c = g.content();
+    g.pointer(&InputState::from_raw(c.x + c.w / 2, HEIGHT / 2, 0, 0, 0));
+    g.wheel(-14);
+    assert_eq!(g.scroll(), 560);
+    let area = bounds(&g, "page/try-it").expect("live area");
+    assert!(area[1] + area[3] > HEIGHT, "the area ends in view: {area:?}");
+    let (x, y) = (area[0] + 40, HEIGHT - 52);
+    assert!(g.secondary(x, y));
+    g.pointer(&InputState::from_raw(x, y, 0, 0, 0));
+    g
+}
+
+#[test]
+fn the_live_menu_opens_inside_the_part_of_its_area_the_window_shows() {
+    let g = menu_near_the_windows_bottom();
+    let tree = g.tree();
+    let menu = tree.children.iter().find(|n| n.key == "page/try-it/menu").expect("the menu");
+    assert!(menu.bounds[1] + menu.bounds[3] <= i64::from(HEIGHT), "the menu runs below the window: {:?}", menu.bounds);
+    for j in [0, 1, 3, 4, 5, 7, 8] {
+        let n = tree.children.iter().find(|n| n.key == format!("page/try-it/menu/{j}"));
+        assert!(n.is_some_and(|n| n.flags.contains(&Flag::Visible)), "item {j} cannot be seen");
+    }
+}
+
+#[test]
+fn a_press_on_the_sidebar_only_closes_the_live_menu() {
+    let mut g = menu_near_the_windows_bottom();
+    let page = g.current();
+    let buttons = g.page_names().iter().position(|n| *n == "Buttons").unwrap();
+    let row = g.row(buttons);
+    click(&mut g, row.x + row.w / 2, row.y + row.h / 2);
+    assert_eq!(g.current(), page, "the press that closed the menu also opened another page");
+    assert!(bounds(&g, "page/try-it/menu/0").is_none(), "the menu stayed open");
+    assert_eq!(report(&g), "Closed by a press outside it; that press went no further");
+}

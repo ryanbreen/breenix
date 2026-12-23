@@ -2686,7 +2686,7 @@ Probe and the suite panels are covered by `breengel/panel`.
   Parser bounds: at most 16 CSI parameters, each clamped to 9,999; a sequence longer than
   256 bytes or an OSC longer than 512 bytes is discarded; CAN and SUB abort a sequence; invalid UTF-8 becomes
   one U+FFFD per maximal invalid subpart. Scrollback keeps 1,000 lines. Mouse selection copies through the
-  bwm clipboard. A tab is either a **shell tab** (Ctrl+T, and the default first tab, so a new window shows a
+  bwm clipboard. A tab is either a **shell tab** (Command T, and the default first tab, so a new window shows a
   prompt) or an **exec tab** (`-e`). An exec tab shows its child's exit status and stays until closed.
   Closing a tab sends SIGHUP to its session. bterm propagates its size with
   `TIOCSWINSZ`, which sends SIGWINCH to the foreground process group. **Streaming witnesses:** the `terminal`
@@ -2827,17 +2827,17 @@ the sequence three ways: whole, byte by byte, and in seeded random chunks.
 - `winsize-initial` — stty size reports the grid's rows and columns.
 - `winsize-resize` — After a window resize, the foreground job acknowledges SIGWINCH and reads the new size.
 - `resize-keeps-text` — A resize keeps the text in the surviving rows and columns.
-- `new-tab` — Ctrl+T opens a tab running a new shell.
-- `close-tab` — Ctrl+W closes the tab and ends its process group.
+- `new-tab` — Command T opens a tab running a new shell.
+- `close-tab` — Command W closes the tab and ends its process group.
 - `tab-isolation` — Output in one tab never appears in another.
 - `tab-switch-mouse` — Clicking a tab shows that tab's grid.
 - `tab-switch-keys` — Ctrl+Page Down and Ctrl+Page Up switch tabs.
 - `tab-churn` — 50 tab open and close cycles return memory, descriptors and processes to the baseline.
-- `font-size-keys` — Ctrl++ enlarges the cells, shrinks the grid and updates the size the PTY reports.
+- `font-size-keys` — Command + enlarges the cells, shrinks the grid and updates the size the PTY reports.
 - `font-change-live` — A fonts.conf change redraws the grid with newly rasterized glyphs of the new font.
 - `history` — Up recalls the previous command line.
-- `paste` — Ctrl+Shift+V writes the clipboard text to the PTY.
-- `select-copy` — A mouse selection and Ctrl+Shift+C put that text on the clipboard.
+- `paste` — Command V writes the clipboard text to the PTY.
+- `select-copy` — A mouse selection and Command C put that text on the clipboard.
 - `scrollback` — After 200 lines, scrolling up shows the earlier lines.
 - `scrollback-limit` — Scrollback keeps the last 1,000 lines and drops older ones.
 - `throughput` — For 1 MiB of numbered lines, the commit with `pty-consumed` = 1 MiB carries the independently computed stream and row digests, at least sixteen intermediate commits carry the matching prefix digests for their byte and row counts, and the final screen and scrollback hold the last lines.
