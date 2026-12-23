@@ -212,11 +212,12 @@ pub fn access(bits: u32) -> &'static str {
     }
 }
 
-/// A date as Get Info shows it: "Tuesday, December 22, 2026 at 3:42 PM" (`offset` east of UTC).
-pub fn long_date(secs: i64, offset: i64) -> String {
+/// A date as Get Info shows it: "Tuesday, December 22, 2026 at 3:42 PM" (`offset` gives the
+/// seconds east of UTC at a time).
+pub fn long_date(secs: i64, offset: fn(i64) -> i64) -> String {
     const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
     const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-    let local = secs + offset;
+    let local = secs + offset(secs);
     let days = local.div_euclid(86_400);
     let (y, m, d) = civil(days);
     let s = local.rem_euclid(86_400);
@@ -242,7 +243,7 @@ pub fn height(info: &Info, theme: &Theme) -> i32 {
 }
 
 /// Draw `info` filling a `WIDTH` by `height(info)` logical window.
-pub fn draw(fb: &mut Surface, info: &Info, offset: i64, theme: &Theme) {
+pub fn draw(fb: &mut Surface, info: &Info, offset: fn(i64) -> i64, theme: &Theme) {
     let t = theme;
     let (w, h) = (fb.width() as i32 / fb.ui_scale() as i32, fb.height() as i32 / fb.ui_scale() as i32);
     shapes::fill_rect(fb, 0, 0, w, h, t.panel_bg);

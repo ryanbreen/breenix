@@ -208,7 +208,7 @@ fn main() {
 
     // Clock state
     let mut clock = clock::Clock::new(std::env::var_os("BREENIX_UI_CLOCK").is_some());
-    let mut clock_text = [0u8; 11];
+    let mut clock_text = Vec::new();
     format_clock(clock.wall_sec(), &mut clock_text);
     // Metadata discovery does not paint clients over the verified bare desktop.
     // Prepare surviving titles in the first atlas batch alongside GPU targets.

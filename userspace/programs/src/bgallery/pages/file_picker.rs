@@ -2,7 +2,7 @@
 //! sample folders that exist only here. Each state is drawn as it appears over a window: the
 //! window dimmed, the picker's panel in the middle.
 use libbui::tree::Node;
-use libbui::widget::file_browser::{Answer, Entry, FolderSource, Held, Place, PlaceIcon};
+use libbui::widget::file_browser::{Answer, Clock, Entry, FolderSource, Held, Place, PlaceIcon};
 use libbui::widget::file_picker::{FileKind, FilePicker, PickerEvent, PickerSource};
 use libbui::widget::Widget;
 use libbui::{InputState, Key, KeyInput, Rect, Theme};
@@ -110,14 +110,14 @@ fn settle(p: &mut FilePicker) {
 
 fn open(r: Rect, start: &[u8], theme: &Theme) -> FilePicker {
     let mut p = FilePicker::open(r, places(), HOME, start, images(), theme);
-    p.set_clock(NOW, 0);
+    p.set_clock(Clock { now: NOW, zone: 0, offset: |_| 0 });
     settle(&mut p);
     p
 }
 
 fn save(r: Rect, name: &str, theme: &Theme) -> FilePicker {
     let mut p = FilePicker::save(r, "Save As", places(), HOME, HOME, image_kinds(), name.as_bytes(), theme);
-    p.set_clock(NOW, 0);
+    p.set_clock(Clock { now: NOW, zone: 0, offset: |_| 0 });
     settle(&mut p);
     p
 }
