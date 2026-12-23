@@ -1,49 +1,170 @@
 .TH ZSTD 1 "December 2026" "Wonderland" "User Commands"
 .SH NAME
-zstd \- compress files or check Zstandard frames
+zstd \- compress or restore Zstandard files
 .SH SYNOPSIS
 .B zstd
-[ \-dctfqkr ] [ \-o output ] [ file ... ]
+[ \-dtlcfkqrv ] [ \-LEVEL ] [ \-o output ] [ file ... ]
 .SH DESCRIPTION
-With no files, read standard input and write standard output.
-By default, append .zst to each input name and keep the original.
-A dash selects standard input. Use two dashes before names starting with a dash.
-.SH OPTIONS
+Compress each file to a file with .zst behind its name, and keep the original.
+With no files, or with a dash, read standard input and write standard output.
+Use two dashes before names that start with a dash.
+.PP
+unzstd is zstd \-d, zstdcat is zstd \-dcf, and zstdmt is zstd \-T0.
+N may end in K, KiB, M, or MiB.
+.SH OPERATION
 .TP
-.B \-d, \-\-decompress
-Decode successive frames. Check the size and checksum when present.
+.B \-z, \-\-compress
+Compress. This is the default for zstd and zstdmt.
+.TP
+.B \-d, \-\-decompress, \-\-uncompress
+Restore the original, and check its size and checksum when the frame holds them.
+Files made by gzip, xz, and lzma are read too.
 .TP
 .B \-t, \-\-test
-Validate by decoding to a sink.
+Restore the files without writing them.
+.TP
+.B \-l, \-\-list
+Describe compressed files: frames, sizes, ratio, and checksum. Add \-v for more.
+.SH FILES
 .TP
 .B \-c, \-\-stdout
-Send results to standard output.
+Write to standard output.
 .TP
 .B \-o file
-Select an output name for a single input.
+Write to this file. The results of several inputs follow each other in it.
+When one of them fails, the file stays as it was.
 .TP
-.B \-f, \-\-force
-Allow replacement of existing regular files. With \-dc, also pass through unrecognized data.
+.B \-\-output\-dir\-flat dir
+Write the results into one directory.
 .TP
-.B \-k, \-\-keep
-Retain source files. Use \-\-rm to remove a source after successful file output.
+.B \-\-output\-dir\-mirror dir
+Write the results into a copy of the input's directory tree.
+Symbolic links below dir are not followed.
 .TP
-.B \-q, \-\-quiet
-Lower the message level. Failures are still reported; give the option
-twice to suppress diagnostics for individual files.
+.B \-\-filelist file
+Read names from a file, one on each line.
 .TP
 .B \-r
 Descend into directories.
 .TP
-.B \-1 ... \-22, \-\-fast
-Select a compression level. Levels adjust the match table size. Several levels share the same size.
+.B \-f, \-\-force
+Replace existing files, follow symbolic links, and write to a terminal.
+A result never replaces an input, even one that is skipped, a dictionary, or an earlier result of the same run:
+that is an error, and its input stays.
+With \-dc, also copy data that is not compressed.
+.TP
+.B \-k, \-\-keep
+Keep the inputs. This is the default.
+.TP
+.B \-\-rm
+Remove each input after its own result is complete and in place.
+An input whose conversion fails stays, as does one whose result goes to a device, and so do all inputs with \-c.
+An error does not undo the files before it: they stay converted, and their inputs stay removed.
+.TP
+.B \-\-sparse, \-\-no\-sparse
+Leave holes for long runs of zeros in restored files, or write them out.
+.TP
+.B \-\-pass\-through, \-\-no\-pass\-through
+With \-d, copy inputs that are not compressed, or refuse them.
+.TP
+.B \-\-exclude\-compressed
+Skip files whose suffix belongs to a compressed format.
+.SH COMPRESSION
+.TP
+.B \-1 ... \-19
+Select a level, from the fastest to the smallest. The default is 3.
+.TP
+.B \-\-ultra
+Allow levels 20 to 22, which take more memory in both directions.
+.TP
+.B \-\-fast[=N]
+Go below level 1. Higher numbers are faster.
+.TP
+.B \-\-long[=N]
+Find repeats far apart, in a window of 2^N bytes. The default is 27.
+Restoring takes the same option when N is above 27.
+.TP
+.B \-\-adapt[=min=N,max=N]
+Raise or lower the level as fast as the output is taken.
+.TP
+.B \-TN, \-\-threads=N
+Compress pieces of the input in N threads. 0 takes one for each core.
+The number of \-T, \-B, or \-M stands right behind the letter.
+.TP
+.B \-\-single\-thread
+Compress in one thread.
+.TP
+.B \-\-auto\-threads=physical, \-\-auto\-threads=logical
+Choose the cores that \-T0 counts.
+.TP
+.B \-BN
+Set the size of the piece for each thread.
+.TP
+.B \-\-rsyncable
+Restart at points that the contents choose, so that similar inputs give similar results.
+.TP
+.B \-D file
+Compress or restore with a dictionary. Both directions need the same one.
+.TP
+.B \-\-patch\-from=file
+Use an older version of the input as the dictionary, so that the result is a small patch.
+.TP
+.B \-\-zstd=NAME=N,...
+Set single parameters: wlog, clog, hlog, slog, mml, tlen, strat, ovlog, lhlog, lmml, lblog, and lhrlog.
+.TP
+.B \-\-show\-default\-cparams
+Show the parameters that the level selects.
+.TP
+.B \-\-format=FORMAT
+Write zstd, gzip, xz, or lzma.
+.TP
+.B \-\-priority=rt
+Accepted; it changes nothing.
+.SH FRAMES
 .TP
 .B \-C, \-\-check, \-\-no\-check
-Enable or omit the output checksum. The default is enabled.
+Store a checksum, or verify it. This is the default.
+.TP
+.B \-\-content\-size, \-\-no\-content\-size
+Store the size of the original, or leave it out.
+.TP
+.B \-\-no\-dictID
+Leave out the number of the dictionary.
+.TP
+.B \-\-stream\-size=N
+State the exact size of standard input, which the frame then holds.
+Another size is an error. 0 means that the size is unknown.
+The other formats ignore this option.
+.TP
+.B \-\-size\-hint=N
+State the likely size of standard input.
+.TP
+.B \-\-target\-compressed\-block\-size=N
+Aim for blocks of N bytes.
+.TP
+.B \-MN, \-\-memory=N
+Refuse to restore a frame whose window needs more memory. The default is 128 MiB.
+.SH MESSAGES
+.TP
+.B \-q, \-\-quiet
+Show errors only. Given twice, show nothing.
+.TP
+.B \-v, \-\-verbose
+Show more.
+.TP
+.B \-\-progress, \-\-no\-progress
+Show or hide the counter.
+.TP
+.B \-h, \-H, \-\-help
+Show help.
+.TP
+.B \-V, \-\-version
+Show the version.
 .SH ENVIRONMENT
-ZSTD_CLEVEL supplies a default compression level.
+ZSTD_CLEVEL supplies a default level, and ZSTD_NBTHREADS a default for \-T.
 .SH LIMITS
-The encoder uses one worker and searches within each block.
-Decoding supports windows up to 128 MiB. External dictionaries are unsupported.
+Results differ in size from those of other encoders. Every Zstandard reader takes them.
+Dictionaries can be used but not trained: the \-\-train options are not supported,
+and neither are the benchmark (\-b), \-\-trace, and the lz4 format.
 .SH SEE ALSO
-unzstd(1), zstdcat(1), tar(1)
+unzstd(1), zstdcat(1), zstdmt(1), zstdgrep(1), zstdless(1), tar(1)

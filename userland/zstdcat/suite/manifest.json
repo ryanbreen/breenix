@@ -19,6 +19,20 @@
       ],
       "source": "gnu"
     },
-    {"id": "missing", "argv": ["absent.zst"], "source": "gnu"}
+    {"id": "missing", "argv": ["absent.zst"], "source": "gnu"},
+    {"id": "plain", "argv": ["-k", "text.zst", "b"], "source": "gnu", "fixture": "files"},
+    {"id": "no-pass-through", "argv": ["--no-pass-through", "text.zst", "b"], "source": "gnu", "fixture": "files"},
+    {"id": "other-formats", "argv": ["text.gz", "text.xz", "text.lzma"], "source": "gnu", "fixture": "files"},
+    {"id": "remove", "argv": ["-dcf", "--rm", "text.zst"], "source": "gnu", "fixture": "files", "tree": ["text.zst"]},
+    {"id": "output", "argv": ["-o", "out", "text.zst"], "source": "gnu", "fixture": "files", "tree": ["out"]},
+    {"id": "test", "argv": ["-t", "text.zst"], "source": "gnu", "fixture": "files"},
+    {"id": "damaged", "argv": ["sum.zst", "text.zst"], "source": "gnu", "fixture": "files"},
+    {"id": "no-checksum", "argv": ["--no-check", "-v", "sum.zst"], "source": "gnu", "fixture": "files"},
+    {"id": "list", "argv": ["-l", "text.zst"], "source": "gnu", "fixture": "files"},
+    {"id": "compress", "argv": ["-z", "b"], "source": "gnu", "fixture": "files"},
+    {"id": "dictionary", "argv": ["-D", "dict", "one.zst"], "source": "gnu", "fixture": "dictionary"},
+    {"id": "patch", "argv": ["--patch-from=one", "patch.zst"], "source": "gnu", "fixture": "dictionary"},
+    {"id": "wide", "argv": ["--long=31"], "source": "gnu"},
+    {"id": "names", "argv": ["-r", "--filelist", "names"], "source": "gnu", "fixture": "tree"}
   ]
 }

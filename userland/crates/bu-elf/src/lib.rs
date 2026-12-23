@@ -46,12 +46,17 @@ pub struct Elf<'a> {
     pub programs: Vec<Program<'a>>,
 }
 pub mod cli;
+pub mod contents;
+pub mod debug;
 pub mod edit;
+pub mod names;
 mod tables;
 pub mod versions;
 pub use tables::*;
 
 type Result<T> = std::result::Result<T, &'static str>;
+/// The diagnostic for a file that is not a little-endian ELF64 object.
+pub const FORMAT: &str = "file format not recognized";
 const BAD: &str = "invalid ELF table";
 fn region(b: &[u8], off: u64, len: u64) -> Result<&[u8]> {
     let end = off.checked_add(len).ok_or(BAD)?;
@@ -78,7 +83,7 @@ impl<'a> Elf<'a> {
             || word(b, 20) != 1
             || half(b, 52) != 64
         {
-            return Err("expected little-endian ELF64");
+            return Err(FORMAT);
         }
         let (shoff, phoff) = (long(b, 40), long(b, 32));
         let mut n = half(b, 60) as u64;
@@ -140,7 +145,12 @@ impl<'a> Elf<'a> {
                 filesz,
                 memsz: long(p, 40),
                 align: long(p, 48),
-                data: region(b, offset, filesz)?,
+                // An emptied segment may keep an offset past the end of the file.
+                data: if filesz == 0 {
+                    &[]
+                } else {
+                    region(b, offset, filesz)?
+                },
             });
         }
         Ok(Self {
@@ -163,20 +173,22 @@ impl<'a> Elf<'a> {
             return Err(BAD);
         }
         let names = self.sections.get(s.link as usize).ok_or(BAD)?.data;
-        s.data
-            .chunks_exact(24)
-            .map(|b| {
-                Ok(Symbol {
-                    name: string(names, word(b, 0) as u64)?,
-                    info: b[4],
-                    other: b[5],
-                    shndx: half(b, 6),
-                    value: long(b, 8),
-                    size: long(b, 16),
-                })
-            })
-            .collect()
+        read_symbols(s.data, names)
     }
+}
+fn read_symbols<'a>(data: &[u8], names: &'a [u8]) -> Result<Vec<Symbol<'a>>> {
+    data.chunks_exact(24)
+        .map(|b| {
+            Ok(Symbol {
+                name: string(names, word(b, 0) as u64)?,
+                info: b[4],
+                other: b[5],
+                shndx: half(b, 6),
+                value: long(b, 8),
+                size: long(b, 16),
+            })
+        })
+        .collect()
 }
 
 pub fn dynamic_tag(tag: u64) -> &'static str {

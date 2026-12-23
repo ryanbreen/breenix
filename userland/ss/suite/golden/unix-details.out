@@ -1,0 +1,6 @@
+Netid State Recv-Q Send-Q Local Address:Port    Peer Address:Port   Process                                                                                            
+u_dgr ESTAB 0      0      /tmp/datagram 6232712            * 0       users:(("server",pid=10,fd=19)) skmem:(r0,rb212992,t0,tb212992,f0,w0,o0,bl0,d0) <-> ino:3 dev:0/77
+u_str ESTAB 0      0                  * 6232711            * 0       users:(("server",pid=10,fd=18)) skmem:(r0,rb212992,t0,tb212992,f0,w0,o0,bl0,d0) <->               
+u_dgr ESTAB 0      0                  * 6232713            * 6232712 users:(("server",pid=10,fd=20)) skmem:(r0,rb212992,t0,tb212992,f0,w0,o0,bl0,d0) <->               
+u_str ESTAB 0      768                * 6232715            * 6232716 users:(("server",pid=10,fd=22)) skmem:(r0,rb212992,t768,tb212992,f0,w0,o0,bl0,d0) <->             
+u_str ESTAB 6      0                  * 6232716            * 6232715 users:(("server",pid=10,fd=23)) skmem:(r0,rb212992,t0,tb212992,f0,w0,o0,bl0,d0) <->               

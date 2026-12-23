@@ -159,6 +159,9 @@ impl Index {
         Ok(())
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.members.is_empty()
+    }
     pub fn size(&self) -> usize {
         4 + 4 * self.members.len() + self.names.len().next_multiple_of(2)
     }

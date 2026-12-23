@@ -1,0 +1,3 @@
+State      Recv-Q Send-Q Local Address:Port  Peer Address:Port 
+CLOSE-WAIT 1      0          {loopback}:22       {loopback}:40001
+FIN-WAIT-2 0      0          {loopback}:40001    {loopback}:22   

@@ -1,0 +1,14 @@
+
+lines.so:     file format elf64-littleaarch64
+
+
+Disassembly of section .text:
+
+0000000000010394 <entry+0xffec>:
+   10394:	b9400c41 	ldr	w1, [x2, #12]
+   10398:	11000421 	add	w1, w1, #0x1
+   1039c:	b9000c41 	str	w1, [x2, #12]
+   103a0:	0b000020 	add	w0, w1, w0
+   103a4:	d65f03c0 	ret
+   103a8:	a9bd7bfd 	stp	x29, x30, [sp, #-48]!
+   103ac:	910003fd 	mov	x29, sp

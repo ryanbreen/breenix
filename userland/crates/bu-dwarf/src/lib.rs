@@ -69,8 +69,7 @@ impl<'a> Reader<'a> {
                     10 => self.num(1)?,
                     _ => self.uleb()?,
                 };
-                self.take(len as usize)?;
-                0
+                return Some((len, self.take(len as usize)?));
             }
             5 | 18 | 38 | 42 => self.num(2)?,
             6 | 19 | 28 | 40 | 44 => self.num(4)?,
@@ -114,6 +113,8 @@ struct Unit<'a> {
     files: Vec<Source<'a>>,
     rows: Vec<Row>,
     functions: Vec<Function<'a>>,
+    /// The variables that have one fixed address, which `lo` holds.
+    variables: Vec<Function<'a>>,
     base: &'a [u8],
 }
 struct Row {
@@ -131,6 +132,8 @@ struct Function<'a> {
     name: &'a [u8],
     call_file: usize,
     call_line: u64,
+    file: usize,
+    line: u64,
     origin: u64,
     inline: bool,
 }
@@ -309,6 +312,7 @@ fn line_unit<'a>(mut data: Reader<'a>, width: usize, strings: &Strings<'a>) -> O
         files,
         rows,
         functions: vec![],
+        variables: vec![],
         base: b"",
     })
 }
@@ -352,6 +356,7 @@ fn info_unit<'a>(
     }
     let mut names = BTreeMap::new();
     let mut functions = vec![];
+    let mut variables = vec![];
     let mut line_table = None;
     let mut base = b"".as_slice();
     while !data.0.is_empty() {
@@ -366,6 +371,7 @@ fn info_unit<'a>(
             ..Function::default()
         };
         let mut relative = false;
+        let mut fixed = false;
         for &(key, form, constant) in attrs {
             let (value, text) = if form == 33 {
                 (constant, b"".as_slice())
@@ -383,15 +389,27 @@ fn info_unit<'a>(
                 }
                 27 if *tag == 17 => base = text,
                 49 | 71 => function.origin = value,
+                58 => function.file = value as usize,
+                59 => function.line = value,
+                // DW_OP_addr, alone in the location of a variable.
+                2 if *tag == 52 && text.len() == 1 + address && text[0] == 3 => {
+                    function.lo = Reader(&text[1..]).num(address)?;
+                    function.hi = function.lo;
+                    fixed = true;
+                }
                 88 => function.call_file = value as usize,
                 89 => function.call_line = value,
                 _ => {}
             }
         }
-        if matches!(tag, 29 | 46) {
+        if matches!(tag, 29 | 46 | 52) {
             let position = (size - cursor) as u64;
             if !function.name.is_empty() {
-                names.insert(position, function.name);
+                names.insert(position, (function.name, function.file, function.line));
+            }
+            if fixed {
+                variables.push(function);
+                continue;
             }
             if relative {
                 function.hi = function.lo.checked_add(function.hi)?
@@ -402,13 +420,17 @@ fn info_unit<'a>(
         }
     }
     let unit = units.get_mut(&line_table?)?;
-    for function in &mut functions {
-        if let Some(name) = names.get(&function.origin) {
-            function.name = name
+    for function in functions.iter_mut().chain(&mut variables) {
+        if let Some(&(name, file, line)) = names.get(&function.origin) {
+            function.name = name;
+            if function.line == 0 {
+                (function.file, function.line) = (file, line)
+            }
         }
     }
     unit.base = base;
     unit.functions = functions;
+    unit.variables = variables;
     Some(())
 }
 
@@ -444,6 +466,21 @@ impl<'a> Debug<'a> {
             info_unit(unit, width, abbrev, &strings, &mut units);
         }
         Self(units)
+    }
+
+    /// The file and line that declare the function or the variable at an address.
+    pub fn declaration(&self, address: u64, function: bool) -> Option<(Vec<u8>, u64)> {
+        self.0.values().find_map(|unit| {
+            let list = if function {
+                &unit.functions
+            } else {
+                &unit.variables
+            };
+            let found = list
+                .iter()
+                .find(|f| f.lo == address && !f.inline && f.line != 0)?;
+            Some((unit.path(found.file), found.line))
+        })
     }
 
     pub fn frames(&self, pc: u64) -> Vec<Frame<'a>> {

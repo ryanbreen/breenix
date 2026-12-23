@@ -1,0 +1,7 @@
+rule add from 127.5.0.0/16 to 127.6.0.0/16 tos 0x10 fwmark 0x3/0xff iif lo oif test0 priority 100 uidrange 5-10 ipproto tcp sport 10-20 dport 30 table 100 protocol static realms 3/4 suppress_prefixlength 8 suppress_ifgroup 7
+rule add not from 127.5.0.1 priority 200 prohibit
+rule add priority 210 goto 32766
+rule show
+rule del priority 200
+rule flush protocol static
+rule show

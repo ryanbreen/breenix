@@ -1,0 +1,28 @@
+
+kinds.o:     file format elf64-littleaarch64
+
+
+Disassembly of section .text:
+
+0000000000000000 <main_task> (File Offset: 0x48):
+   0:	94000005 	bl	14 <helper> (File Offset: 0x5c)
+   4:	94000000 	bl	0 <outside> (File Offset: 0x48)
+   8:	90000000 	adrp	x0, 0 <main_task> (File Offset: 0x48)
+   c:	f9400000 	ldr	x0, [x0]
+  10:	d65f03c0 	ret
+
+0000000000000014 <helper> (File Offset: 0x5c):
+  14:	d65f03c0 	ret
+
+0000000000000018 <_Z5scaleid> (File Offset: 0x60):
+  18:	d503201f 	hint	#0x0
+  1c:	d65f03c0 	ret
+
+0000000000000020 <maybe> (File Offset: 0x68):
+  20:	d65f03c0 	ret
+
+0000000000000024 <chosen> (File Offset: 0x6c):
+  24:	d65f03c0 	ret
+
+0000000000000028 <chosen_local> (File Offset: 0x70):
+  28:	d65f03c0 	ret

@@ -61,3 +61,32 @@ fn edit_and_extract_binary_member() {
     member.decode(&mut source, &mut output, &mut work).unwrap();
     assert_eq!(output, input);
 }
+
+#[test]
+fn a_set_of_files_is_placed_whole_or_not_at_all() {
+    let dir = std::env::temp_dir().join(format!("zip-place-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let set = |names: [&str; 3]| {
+        names.map(|name| {
+            let staged = dir.join(name.replace('/', "-") + ".new");
+            let (guard, mut file) = bu_sys::ScratchFile::create(staged).unwrap();
+            file.write_all(b"new").unwrap();
+            (guard, dir.join(name))
+        })
+    };
+    let names = || {
+        let entries = fs::read_dir(&dir).unwrap();
+        let mut names: Vec<_> = entries.map(|e| e.unwrap().file_name()).collect();
+        names.sort();
+        names
+    };
+    fs::write(dir.join("a"), b"old").unwrap();
+    // The third name lies in a directory that is missing.
+    assert!(volumes::place(set(["a", "b", "absent/c"]).into()).is_err());
+    assert_eq!(names(), ["a"]);
+    assert_eq!(fs::read(dir.join("a")).unwrap(), b"old");
+    volumes::place(set(["a", "b", "c"]).into()).unwrap();
+    assert_eq!(names(), ["a", "b", "c"]);
+    assert_eq!(fs::read(dir.join("a")).unwrap(), b"new");
+    fs::remove_dir_all(&dir).unwrap();
+}

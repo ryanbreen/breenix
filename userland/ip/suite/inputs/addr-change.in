@@ -1,0 +1,13 @@
+addr add 127.5.0.1/24 dev test0 broadcast + label test0:a scope host metric 50 proto 5 valid_lft 7200 preferred_lft 0 noprefixroute
+addr add 127.5.0.3 peer 127.6.0.3/24 dev test0 anycast 127.5.0.77
+addr show dev test0 dynamic deprecated
+addr change 127.5.0.1/24 dev test0 valid_lft 7200 preferred_lft 3600
+addr replace 127.7.0.1/16 dev test1 valid_lft forever
+addr del 127.5.0.3 peer 127.6.0.3/24 dev test0
+addr del ::1/128 dev lo
+addr add ::1/64 dev lo home nodad optimistic noprefixroute
+addr show dev lo
+addr show dev test1
+addr flush dev test1 scope host
+addr show dev test1
+addr show dev test0

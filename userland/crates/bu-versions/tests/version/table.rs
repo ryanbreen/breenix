@@ -596,6 +596,7 @@ const COMMANDS: &[Row] = &[
     ("zstdcat", "zstdcat", portable!(::zstdcat::main)),
     ("zstdgrep", "zstdgrep", portable!(::zstdgrep::main)),
     ("zstdless", "zstdless", portable!(::zstdless::main)),
+    ("zstdmt", "zstdmt", portable!(::zstdmt::main)),
 ];
 // Installed names without a package of their own (bu's PUBLIC and NAMES).
 #[rustfmt::skip]

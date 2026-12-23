@@ -10,6 +10,12 @@ bu-diag = { path = "../bu-diag" }
 bu-ar = { path = "../bu-ar" }
 bu-opt = { path = "../bu-opt" }
 bu-crc = { path = "../bu-crc" }
+bu-demangle = { path = "../bu-demangle" }
+bu-dwarfdump = { path = "../bu-dwarfdump" }
+bu-flate = { path = "../bu-flate" }
+bu-frames = { path = "../bu-frames" }
+bu-walk = { path = "../bu-walk" }
+bu-zstd = { path = "../bu-zstd" }
 
 [lints]
 workspace = true

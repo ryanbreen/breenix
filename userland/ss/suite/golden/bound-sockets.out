@@ -1,0 +1,6 @@
+Netid State  Recv-Q Send-Q Local Address:Port Peer Address:PortProcess                         
+udp   UNCONN 0      0       {loopback}%lo:53        {wildcard}:*    users:(("server",pid=10,fd=10))
+udp   UNCONN 0      0              [::1]:123          [::]:*    users:(("server",pid=10,fd=12))
+tcp   LISTEN 0      128          {wildcard}:8080      {wildcard}:*    users:(("server",pid=10,fd=4)) 
+tcp   LISTEN 0      5          {loopback}:22        {wildcard}:*    users:(("server",pid=10,fd=3)) 
+tcp   LISTEN 0      7              [::1]:443          [::]:*    users:(("server",pid=10,fd=5)) 

@@ -1,0 +1,16 @@
+
+stabs.o:     file format elf64-littleaarch64
+
+Contents of .stab section:
+
+Symnum n_type n_othr n_desc n_value  n_strx String
+
+-1     HdrSym 0      7      0000000000000043 1     
+0      SO     0      0      0000000000000000 9      stab.c
+1      LSYM   0      0      0000000000000000 16     int:t1=r1;-2147483648;2147483647;
+2      FUN    0      3      0000000000000000 50     main:F1
+3      SLINE  0      4      0000000000000000 0      
+4      GSYM   0      0      0000000000000000 58     count:G1
+5      SLINE  0      5      0000000000000000 0      
+6      SO     0      0      0000000000000000 0      
+

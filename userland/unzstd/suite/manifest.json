@@ -54,6 +54,26 @@
       "fixture": "file"
     },
     {"id": "missing", "argv": ["absent.zst"], "source": "gnu"},
-    {"id": "unsupported", "argv": ["-c"], "source": "gnu"}
+    {"id": "unsupported", "argv": ["-c"], "source": "gnu"},
+    {"id": "dictionary", "argv": ["-c", "-D", "dict", "one.zst", "two.zst"], "source": "gnu", "fixture": "dictionary"},
+    {"id": "no-dictionary", "argv": ["-c", "one.zst"], "source": "gnu", "fixture": "dictionary"},
+    {"id": "patch", "argv": ["--patch-from", "one", "patch.zst"], "source": "gnu", "fixture": "dictionary", "tree": ["patch"]},
+    {"id": "window", "argv": ["wide.zst"], "source": "gnu", "fixture": "frames", "tree": ["wide"]},
+    {"id": "long", "argv": ["-v", "-q", "--long=31", "wide.zst"], "source": "gnu", "fixture": "frames", "tree": ["wide"]},
+    {"id": "memory", "argv": ["-c", "--memory=2MiB", "-C", "flat.zst"], "source": "gnu", "fixture": "frames"},
+    {"id": "checksum", "argv": ["-C", "--rm", "sum.zst", "cut.zst"], "source": "gnu", "fixture": "frames", "tree": ["sum.zst", "sum", "cut.zst", "cut"]},
+    {"id": "no-checksum", "argv": ["-c", "--no-check", "sum.zst"], "source": "gnu", "fixture": "frames"},
+    {"id": "damaged", "argv": ["-c", "bad.zst"], "source": "gnu", "fixture": "frames"},
+    {"id": "trailing", "argv": ["-c", "junk.zst"], "source": "gnu", "fixture": "frames"},
+    {"id": "exists", "argv": ["b.zst"], "source": "gnu", "fixture": "frames", "tree": ["b"]},
+    {"id": "no-directory", "argv": ["text.zst", "-o", "absent/text"], "source": "gnu", "fixture": "frames"},
+    {"id": "two", "argv": ["-f", "--no-progress", "text.zst", "b.zst"], "source": "gnu", "fixture": "frames", "tree": [{"path": "text", "mtime": true}, "b"]},
+    {"id": "joined", "argv": ["--rm", "-q", "-o", "both", "text.zst", "b.zst"], "source": "gnu", "fixture": "frames", "tree": ["both", "text.zst", "b.zst"]},
+    {"id": "list", "argv": ["-l", "b.zst", "text.zst"], "source": "gnu", "fixture": "frames"},
+    {"id": "suffixes", "argv": ["text.xz", "archive.tgz"], "source": "gnu", "fixture": "formats", "tree": ["text", "archive.tar"]},
+    {"id": "unknown-suffix", "argv": ["-f", "text", "text.gz"], "source": "gnu", "fixture": "formats", "tree": ["text"]},
+    {"id": "mirror", "argv": ["-r", "--output-dir-mirror", "out", "d"], "source": "gnu", "fixture": "tree", "tree": ["out"]},
+    {"id": "compress", "argv": ["-z", "-19", "text"], "source": "gnu", "fixture": "plain", "tree": ["text.zst"]},
+    {"id": "bad-option", "argv": ["-q", "--nosuch"], "source": "gnu"}
   ]
 }

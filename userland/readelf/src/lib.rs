@@ -1,58 +1,169 @@
 #![forbid(unsafe_code)]
-use bu_elf::{cli::*, Elf};
-use std::{ffi::OsString, io::Write, process::ExitCode};
+use bu_elf::{
+    cli::*,
+    debug::{self, Request, Tool},
+    names::{self, Names},
+    string,
+    versions::Versions,
+    Elf, Section,
+};
+use std::{ffi::OsString, io::Write, os::unix::ffi::OsStrExt, process::ExitCode};
+mod detail;
+mod dumps;
+mod histogram;
+mod notes;
+mod relocs;
+mod relr;
+mod sections;
+mod symbols;
+mod version;
+
+const fn flag(name: &'static str, short: Option<char>) -> Spec {
+    Spec::new(name, short, Arg::Flag)
+}
+const fn value(name: &'static str, short: Option<char>) -> Spec {
+    Spec::new(name, short, Arg::Required)
+}
+const TABLE: [Spec; 41] = [
+    flag("archive-index", Some('c')),
+    flag("file-header", Some('h')),
+    flag("program-headers", Some('l')),
+    flag("segments", None),
+    flag("section-headers", Some('S')),
+    flag("sections", None),
+    flag("section-details", Some('t')),
+    flag("headers", Some('e')),
+    flag("all", Some('a')),
+    flag("symbols", Some('s')),
+    flag("syms", None),
+    flag("dyn-syms", None),
+    flag("lto-syms", None),
+    flag("relocs", Some('r')),
+    flag("dynamic", Some('d')),
+    flag("notes", Some('n')),
+    flag("section-groups", Some('g')),
+    flag("version-info", Some('V')),
+    flag("arch-specific", Some('A')),
+    flag("unwind", Some('u')),
+    flag("histogram", Some('I')),
+    flag("lint", Some('L')),
+    flag("enable-checks", None),
+    value("hex-dump", Some('x')),
+    value("string-dump", Some('p')),
+    value("relocated-dump", Some('R')),
+    value("display-section", Some('j')),
+    flag("decompress", Some('z')),
+    Spec::new("debug-dump", None, Arg::Optional),
+    Spec::short_optional("w", 'w'),
+    Spec::short_only("process-links", 'P'),
+    value("ctf", None),
+    value("ctf-symbols", None),
+    value("ctf-strings", None),
+    flag("use-dynamic", Some('D')),
+    flag("extra-sym-info", Some('X')),
+    flag("no-extra-sym-info", None),
+    flag("silent-truncation", Some('T')),
+    value("sym-base", None),
+    value("unicode", Some('U')),
+    flag("wide", Some('W')),
+];
+/// The options that only change how others report. None of them is an operation.
+const MODIFIERS: [&str; 15] = [
+    "ctf-parent",
+    "ctf-strings",
+    "ctf-symbols",
+    "debug-dump",
+    "decompress",
+    "dwarf-depth",
+    "dwarf-start",
+    "extra-sym-info",
+    "no-extra-sym-info",
+    "process-links",
+    "silent-truncation",
+    "sym-base",
+    "unicode",
+    "use-dynamic",
+    "wide",
+];
+
+fn options() -> Vec<Spec> {
+    let own = [flag("help", Some('H')), flag("version", Some('v'))];
+    [&TABLE[..], &names::SPECS, &debug::SPECS, &own].concat()
+}
+
+#[test]
+fn help_names_every_option() {
+    let help = include_str!("help.txt");
+    assert_eq!(unlisted(&options(), help), [""; 0]);
+}
+
 pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
+    let table = options();
     run(
         "readelf",
         env!("CARGO_PKG_VERSION"),
         argv,
-        &[
-            Spec::new("archive-index", Some('c'), Arg::Flag),
-            Spec::new("file-header", Some('h'), Arg::Flag),
-            Spec::new("program-headers", Some('l'), Arg::Flag),
-            Spec::new("segments", None, Arg::Flag),
-            Spec::new("section-headers", Some('S'), Arg::Flag),
-            Spec::new("sections", None, Arg::Flag),
-            Spec::new("headers", Some('e'), Arg::Flag),
-            Spec::new("all", Some('a'), Arg::Flag),
-            Spec::new("symbols", Some('s'), Arg::Flag),
-            Spec::new("syms", None, Arg::Flag),
-            Spec::new("dyn-syms", None, Arg::Flag),
-            Spec::new("relocs", Some('r'), Arg::Flag),
-            Spec::new("dynamic", Some('d'), Arg::Flag),
-            Spec::new("notes", Some('n'), Arg::Flag),
-            Spec::new("wide", Some('W'), Arg::Flag),
-            Spec::new("hex-dump", Some('x'), Arg::Required),
-            Spec::new("string-dump", Some('p'), Arg::Required),
-            Spec::new("demangle", Some('C'), Arg::Optional),
-            Spec::new("no-demangle", None, Arg::Flag),
-            Spec::new("sym-base", None, Arg::Required),
-            Spec::new("help", Some('H'), Arg::Flag),
-            Spec::new("version", Some('v'), Arg::Flag),
-            Spec::new("section-groups", Some('g'), Arg::Flag),
-            Spec::new("version-info", Some('V'), Arg::Flag),
-            Spec::new("arch-specific", Some('A'), Arg::Flag),
-            Spec::new("unwind", Some('u'), Arg::Flag),
-            Spec::new("silent-truncation", Some('T'), Arg::Flag),
-        ],
-        r#"Usage: readelf [OPTIONS] FILE ...
-  -h, -l, -S, -e   file, program, section, or all headers
-  -s, --dyn-syms   symbol tables or dynamic symbols
-  -d, -r, -n       dynamic entries, relocations, or notes
-  -c               list the archive index and member offsets
-  -V               symbol versions, definitions, and requirements
-  -x SEC, -p SEC   hexadecimal bytes or strings by section name or number
-  -W, -C           wide columns or decoded C++ names"#,
+        &table,
+        include_str!("help.txt").trim_end(),
         execute,
     )
 }
 
-use bu_elf::{string, versions::Versions, Section};
-mod version;
+/// One object, and how to report it.
+struct View<'a, 'e> {
+    a: &'e Args<'a>,
+    e: &'e Elf<'a>,
+    names: &'e Names,
+    versions: Versions<'a>,
+    wide: bool,
+    /// The name of a file that another object's debugging link led to.
+    linked: Option<String>,
+}
+impl View<'_, '_> {
+    /// "this file", or the linked file that the report is about.
+    fn file(&self) -> String {
+        match &self.linked {
+            Some(name) => format!("linked file '{name}'"),
+            None => "this file".into(),
+        }
+    }
+    /// How a table's title starts: "Symbol table", or "In linked file 'x' symbol section".
+    fn title(&self, w: &mut dyn Write, own: &str, linked: &str) -> Result {
+        match &self.linked {
+            Some(name) => write!(w, "\nIn linked file '{name}' {linked} '"),
+            None => write!(w, "\n{own} '"),
+        }
+    }
+    fn has(&self, names: &[&str]) -> bool {
+        self.a.last(names).is_some()
+    }
+}
+
 fn execute(a: &Args, w: &mut dyn Write) -> Result {
-    if a.0.operands.is_empty() || a.0.options.is_empty() {
+    let mut request = Request::new(a, "debug-dump", "w", w)?;
+    let names = Names::new(a)?;
+    let lint = a.last(&["lint", "enable-checks"]).is_some();
+    let reports = a.0.options.iter().any(|o| {
+        !MODIFIERS.contains(&o.name)
+            && !matches!(o.name, "w" | "lint" | "enable-checks")
+            && !names::SPECS.iter().any(|spec| spec.name() == o.name)
+    });
+    if !reports && !request.any && !lint {
+        return Err(bad("select an operation"));
+    }
+    if a.0.operands.is_empty() {
         return Err(bad("select an operation and a file"));
     }
+    // The checks alone run every report but those on frames.
+    let alone = lint && !reports && !request.any;
+    if alone {
+        request
+            .options
+            .letters(b"aAcgiklmoOprRst")
+            .map_err(bad_text)?;
+        request.any = true;
+    }
+    let all = a.has("all") || alone;
     let report = if a.has("archive-index") {
         ArchiveReport::Index
     } else {
@@ -71,121 +182,148 @@ fn execute(a: &Args, w: &mut dyn Write) -> Result {
                 writeln!(w)?
             }
         }
-        let all = a.has("all");
-        let versions = if all
-            || a.last(&["relocs", "syms", "symbols", "dyn-syms", "version-info"])
-                .is_some()
-        {
-            e.versions().map_err(bad)?
-        } else {
-            Default::default()
-        };
-        let headers = all || a.has("headers");
-        let wide = a.has("wide");
-        if headers || a.has("file-header") {
-            header(e, w)?
+        if a.has("archive-index") && archive.is_none() {
+            w.flush()?;
+            eprintln!(
+                "readelf: Error: File {} is not an archive so its index cannot be displayed.",
+                path.escape_ascii()
+            );
         }
-        if headers || a.has("section-headers") || a.has("sections") {
-            sections(e, w, wide, headers)?
+        if lint {
+            sections::check(e, w)?;
         }
-        if headers || a.has("program-headers") || a.has("segments") {
-            segments(e, w, wide, headers)?
-        }
-        if all || a.has("section-groups") {
-            let mut groups = e.sections.iter().filter(|s| s.kind == 17).peekable();
-            if groups.peek().is_none() {
-                writeln!(w, "\nThere are no section groups in this file.")?
-            }
-            for g in groups {
-                write!(w, "\nSection group ")?;
-                w.write_all(g.name)?;
-                writeln!(w, " has {} members", g.data.len().saturating_sub(4) / 4)?
-            }
-        }
-        if all || a.has("dynamic") {
-            dynamic(e, w)?
-        }
-        if all || a.has("relocs") {
-            let mut found = false;
-            for s in e.sections.iter().filter(|s| matches!(s.kind, 4 | 9 | 19)) {
-                found = true;
-                if s.kind == 19 {
-                    relr::report(e, s, w)?
-                } else {
-                    relocs(e, s, w, wide, &versions)?
-                }
-            }
-            if !found {
-                writeln!(w, "\nThere are no relocations in this file.")?
-            }
-        }
-        if all || a.has("unwind") {
-            writeln!(
-                w,
-                "\nThe decoding of unwind sections for machine type {} is not currently supported.",
-                if e.machine == 183 {
-                    "AArch64"
-                } else {
-                    "Advanced Micro Devices X86-64"
-                }
-            )?
-        }
-        if all || a.has("symbols") || a.has("syms") || a.has("dyn-syms") {
-            for s in &e.sections {
-                if s.kind == 11 || s.kind == 2 && (all || a.has("symbols") || a.has("syms")) {
-                    symbols(a, e, s, w, &versions)?
-                }
-            }
-        }
-        if all || a.has("version-info") {
-            version::report(e, &versions, w)?;
-        }
-        for opt in &a.0.options {
-            if matches!(opt.name, "string-dump" | "hex-dump") {
-                let name = opt.value.unwrap().as_encoded_bytes();
-                let (i, s) = e
-                    .sections
-                    .iter()
-                    .enumerate()
-                    .find(|(i, s)| s.name == name || i.to_string().as_bytes() == name)
-                    .ok_or_else(|| bad("section not found"))?;
-                let hex = opt.name == "hex-dump";
-                write!(
-                    w,
-                    "\n{} dump of section '",
-                    if hex { "Hex" } else { "String" }
-                )?;
-                w.write_all(s.name)?;
-                writeln!(w, "':")?;
-                if hex {
-                    if e.sections
-                        .iter()
-                        .any(|r| matches!(r.kind, 4 | 9) && r.info as usize == i)
-                    {
-                        writeln!(w," NOTE: This section has relocations against it, but these have NOT been applied to this dump.")?
-                    }
-                    dump(w, s.data, s.addr, true)?;
-                } else {
-                    let mut pos = 0;
-                    for str in s.data.split(|b| *b == 0) {
-                        if let Some(j) = str.iter().position(|b| (32..127).contains(b)) {
-                            write!(w, "  [{:6x}]  ", pos + j)?;
-                            w.write_all(&str[j..])?;
-                            writeln!(w)?
-                        }
-                        pos += str.len() + 1;
-                    }
-                }
-                writeln!(w)?;
-            }
-        }
-        if all || a.has("notes") {
-            for s in e.sections.iter().filter(|s| s.kind == 7) {
-                notes(e.machine, s, w, wide)?
-            }
-        }
-        Ok(())
+        object(a, &names, &request, all, e, path, w)
     })
+}
+
+fn bad_text(text: String) -> std::io::Error {
+    std::io::Error::other(text)
+}
+
+fn view<'a, 'e>(
+    a: &'e Args<'a>,
+    names: &'e Names,
+    all: bool,
+    e: &'e Elf<'a>,
+    linked: Option<String>,
+) -> Result<View<'a, 'e>> {
+    const VERSIONED: [&str; 5] = ["relocs", "syms", "symbols", "dyn-syms", "display-section"];
+    let versions = if all || a.last(&VERSIONED).is_some() {
+        // As with the symbols, the dynamic segment serves where no section does.
+        let sections = !a.has("use-dynamic") || e.sections.iter().any(|s| s.kind == 11);
+        let versions = if sections {
+            e.versions()
+        } else {
+            e.dynamic_versions()
+        };
+        versions.map_err(bad)?
+    } else {
+        Default::default()
+    };
+    Ok(View {
+        a,
+        e,
+        names,
+        versions,
+        wide: a.has("wide"),
+        linked,
+    })
+}
+
+fn object(
+    a: &Args,
+    names: &Names,
+    request: &Request,
+    all: bool,
+    e: &Elf,
+    path: &[u8],
+    w: &mut dyn Write,
+) -> Result {
+    let main = view(a, names, all, e, None)?;
+    tables(&main, all, w)?;
+    let mut done = dumps::sections(&main, w)?;
+    let links = if request.any || a.has("process-links") {
+        debug::follow(request, e, path, "readelf", w)?
+    } else {
+        Vec::new()
+    };
+    let origin = (!links.is_empty()).then_some(path);
+    debug::report(request, e, origin, Tool::Readelf, w)?;
+    for link in &links {
+        let linked = Elf::parse(&link.bytes).map_err(bad)?;
+        if a.has("process-links") {
+            let name = String::from_utf8_lossy(link.name()).into_owned();
+            let view = view(a, names, all, &linked, Some(name))?;
+            tables(&view, all, w)?;
+            done &= dumps::sections(&view, w)?;
+            if all || a.has("notes") {
+                notes::report(&view, w)?;
+            }
+        }
+        debug::report(request, &linked, Some(link.name()), Tool::Readelf, w)?;
+    }
+    if all || a.has("notes") {
+        notes::report(&main, w)?;
+    }
+    if done {
+        Ok(())
+    } else {
+        // The warning is the diagnostic.
+        Err(bad(""))
+    }
+}
+
+/// The reports on the object as a whole, in the reference's order.
+fn tables(v: &View, all: bool, w: &mut dyn Write) -> Result {
+    let e = v.e;
+    let headers = all || v.has(&["headers"]);
+    let header = headers || v.has(&["file-header"]);
+    if header {
+        file_header(v, w)?
+    }
+    if headers || v.has(&["section-headers", "sections", "section-details"]) {
+        sections::report(v, header, w)?
+    }
+    if all || v.has(&["section-groups"]) {
+        sections::groups(v, w)?
+    }
+    if headers || v.has(&["program-headers", "segments"]) {
+        detail::segments(v, header, w)?
+    }
+    if all || v.has(&["dynamic"]) {
+        detail::dynamic(v, w)?
+    }
+    if all || v.has(&["relocs"]) {
+        relocs::report(v, w)?
+    }
+    if all || v.has(&["unwind"]) {
+        writeln!(
+            w,
+            "\nThe decoding of unwind sections for machine type {} is not currently supported.",
+            machine(e)
+        )?
+    }
+    if all || v.has(&["symbols", "syms", "dyn-syms"]) {
+        symbols::report(v, all || v.has(&["symbols", "syms"]), w)?
+    }
+    if v.has(&["lto-syms"]) {
+        symbols::lto(v, w)?
+    }
+    if all || v.has(&["histogram"]) {
+        histogram::report(e, w)?
+    }
+    if all || v.has(&["version-info"]) {
+        version::report(v, w)?;
+    }
+    Ok(())
+}
+
+fn machine(e: &Elf) -> &'static str {
+    match e.machine {
+        183 => "AArch64",
+        62 => "Advanced Micro Devices X86-64",
+        _ => "<unknown>",
+    }
 }
 fn file_kind(e: &Elf) -> &'static str {
     match e.kind {
@@ -205,8 +343,13 @@ fn file_kind(e: &Elf) -> &'static str {
         _ => "NONE (None)",
     }
 }
-fn header(e: &Elf, w: &mut dyn Write) -> Result {
-    write!(w, "ELF Header:\n  Magic:   ")?;
+fn file_header(v: &View, w: &mut dyn Write) -> Result {
+    let e = v.e;
+    write!(w, "ELF Header")?;
+    if v.linked.is_some() {
+        write!(w, " in {}", v.file())?
+    }
+    write!(w, ":\n  Magic:   ")?;
     for b in &e.bytes[..16] {
         write!(w, "{b:02x} ")?
     }
@@ -214,11 +357,6 @@ fn header(e: &Elf, w: &mut dyn Write) -> Result {
         0 => "UNIX - System V",
         3 => "UNIX - GNU",
         9 => "UNIX - FreeBSD",
-        _ => "<unknown>",
-    };
-    let machine = match e.machine {
-        183 => "AArch64",
-        62 => "Advanced Micro Devices X86-64",
         _ => "<unknown>",
     };
     writeln!(
@@ -230,7 +368,7 @@ fn header(e: &Elf, w: &mut dyn Write) -> Result {
   OS/ABI:                            {abi}
   ABI Version:                       {}
   Type:                              {}
-  Machine:                           {machine}
+  Machine:                           {}
   Version:                           0x1
   Entry point address:               {:#x}
   Start of program headers:          {} (bytes into file)
@@ -244,6 +382,7 @@ fn header(e: &Elf, w: &mut dyn Write) -> Result {
   Section header string table index: {}",
         e.bytes[8],
         file_kind(e),
+        machine(e),
         e.entry,
         e.phoff,
         e.shoff,
@@ -255,236 +394,3 @@ fn header(e: &Elf, w: &mut dyn Write) -> Result {
         e.shstrndx
     )
 }
-fn sections(e: &Elf, w: &mut dyn Write, wide: bool, headers: bool) -> Result {
-    if e.sections.is_empty() {
-        return writeln!(w, "\nThere are no sections in this file.");
-    }
-    if !headers {
-        writeln!(
-            w,
-            "There are {} section headers, starting at offset {:#x}:",
-            e.sections.len(),
-            e.shoff
-        )?
-    }
-    writeln!(w, "\nSection Headers:")?;
-    if wide {
-        writeln!(w,"  [Nr] Name              Type            Address          Off    Size   ES Flg Lk Inf Al")?
-    } else {
-        writeln!(w,"  [Nr] Name              Type             Address           Offset\n       Size              EntSize          Flags  Link  Info  Align")?
-    }
-    for (i, s) in e.sections.iter().enumerate() {
-        let kind = match s.kind {
-            0 => "NULL",
-            1 => "PROGBITS",
-            2 => "SYMTAB",
-            3 => "STRTAB",
-            4 => "RELA",
-            5 => "HASH",
-            6 => "DYNAMIC",
-            7 => "NOTE",
-            8 => "NOBITS",
-            9 => "REL",
-            10 => "SHLIB",
-            11 => "DYNSYM",
-            14 => "INIT_ARRAY",
-            15 => "FINI_ARRAY",
-            16 => "PREINIT_ARRAY",
-            17 => "GROUP",
-            18 => "SYMTAB SECTION INDICES",
-            19 => "RELR",
-            0x6ffffff6 => "GNU_HASH",
-            bu_elf::versions::VERSYM => "VERSYM",
-            bu_elf::versions::VERNEED => "VERNEED",
-            bu_elf::versions::VERDEF => "VERDEF",
-            _ => "UNKNOWN",
-        };
-        let fl: String = [
-            (0, 'W'),
-            (1, 'A'),
-            (2, 'X'),
-            (4, 'M'),
-            (5, 'S'),
-            (6, 'I'),
-            (7, 'L'),
-            (8, 'O'),
-            (9, 'G'),
-            (10, 'T'),
-            (11, 'C'),
-            (31, 'E'),
-        ]
-        .into_iter()
-        .filter_map(|(n, c)| (s.flags & (1u64 << n) != 0).then_some(c))
-        .collect();
-        write!(w, "  [{i:2}] ")?;
-        field(w, s.name, 17)?;
-        if wide {
-            writeln!(
-                w,
-                " {kind:15} {:016x} {:06x} {:06x} {:02x} {fl:>3} {:2} {:3} {:2}",
-                s.addr, s.offset, s.size, s.entsize, s.link, s.info, s.align
-            )?
-        } else {
-            writeln!(w," {kind:16} {:016x}  {:08x}\n       {:016x}  {:016x} {fl:>3}      {:2}   {:3}     {}",s.addr,s.offset,s.size,s.entsize,s.link,s.info,s.align)?
-        }
-    }
-    writeln!(
-        w,
-        "Key to Flags:
-  W (write), A (alloc), X (execute), M (merge), S (strings), I (info),
-  L (link order), O (extra OS processing required), G (group), T (TLS),
-  C (compressed), x (unknown), o (OS specific), E (exclude),
-  D (mbind), p (processor specific)"
-    )
-}
-fn symbols(a: &Args, e: &Elf, s: &Section, w: &mut dyn Write, versions: &Versions) -> Result {
-    let syms = e.symbols(s).map_err(bad)?;
-    write!(w, "\nSymbol table '")?;
-    w.write_all(s.name)?;
-    writeln!(
-        w,
-        "' contains {} entries:\n   Num:    Value          Size Type    Bind   Vis      Ndx Name",
-        syms.len()
-    )?;
-    for (i, sym) in syms.iter().enumerate() {
-        let bind = match sym.bind() {
-            0 => "LOCAL",
-            1 => "GLOBAL",
-            2 => "WEAK",
-            10 => "UNIQUE",
-            _ => "UNKNOWN",
-        };
-        let kind = match sym.kind() {
-            0 => "NOTYPE",
-            1 => "OBJECT",
-            2 => "FUNC",
-            3 => "SECTION",
-            4 => "FILE",
-            5 => "COMMON",
-            6 => "TLS",
-            10 => "IFUNC",
-            _ => "UNKNOWN",
-        };
-        let vis = ["DEFAULT", "INTERNAL", "HIDDEN", "PROTECTED"][(sym.other & 3) as usize];
-        let idx = match sym.shndx {
-            0 => "UND".into(),
-            65521 => "ABS".into(),
-            65522 => "COM".into(),
-            i => i.to_string(),
-        };
-        let size = match a.get("sym-base") {
-            Some(b"16") => format!("{:#x}", sym.size),
-            Some(b"8") => format!("0{:o}", sym.size),
-            _ => sym.size.to_string(),
-        };
-        write!(
-            w,
-            "{i:6}: {:016x} {size:>5} {kind:7} {bind:6} {vis:8} {idx:>3} ",
-            sym.value
-        )?;
-        let raw = if sym.kind() == 3 {
-            e.section_name(sym.shndx)
-        } else {
-            sym.name
-        };
-        let decoded;
-        let name = if a.last(&["demangle", "no-demangle"]) == Some("demangle") {
-            decoded = bu_demangle::demangle(raw, true);
-            decoded.as_slice()
-        } else {
-            raw
-        };
-        let mut suffix = Vec::new();
-        if let Some(v) = versions.symbol(s, i) {
-            if sym.shndx != 0xfff1 || v.name != raw {
-                v.suffix(&mut suffix, true);
-            }
-        }
-        symbol_name(w, name, &suffix, a.has("wide"))?;
-        writeln!(w)?
-    }
-    Ok(())
-}
-fn symbol_name(w: &mut dyn Write, name: &[u8], suffix: &[u8], wide: bool) -> Result {
-    let available = 21usize.saturating_sub(suffix.len());
-    if !wide && name.len() > available {
-        w.write_all(&name[..available.saturating_sub(5)])?;
-        w.write_all(b"[...]")?
-    } else {
-        w.write_all(name)?
-    }
-    w.write_all(suffix)?;
-    Ok(())
-}
-
-#[test]
-fn long_version_suffix_limits_short_names() {
-    let mut out = Vec::new();
-    symbol_name(&mut out, b"errno", b"@GLIBC_PRIVATE (18)", false).unwrap();
-    assert_eq!(out, b"[...]@GLIBC_PRIVATE (18)");
-}
-
-fn relocs(e: &Elf, s: &Section, w: &mut dyn Write, wide: bool, versions: &Versions) -> Result {
-    let rows = e.relocations(s).map_err(bad)?;
-    write!(w, "\nRelocation section '")?;
-    w.write_all(s.name)?;
-    writeln!(
-        w,
-        "' at offset {:#x} contains {} {}:",
-        s.offset,
-        rows.len(),
-        if rows.len() == 1 { "entry" } else { "entries" }
-    )?;
-    if wide {
-        write!(w,"    Offset             Info             Type               Symbol's Value  Symbol's Name")?
-    } else {
-        write!(
-            w,
-            "  Offset          Info           Type           Sym. Value    Sym. Name"
-        )?
-    }
-    writeln!(w, "{}", if s.kind == 4 { " + Addend" } else { "" })?;
-    for r in rows {
-        if wide {
-            write!(w, "{:016x}  {:016x} {:22} ", r.offset, r.info, r.kind)?
-        } else {
-            write!(w, "{:012x}  {:012x} {:17.17} ", r.offset, r.info, r.kind)?
-        }
-        if let Some(sym) = r.symbol {
-            write!(w, "{:016x} ", sym.value)?;
-            let name = if sym.kind() == 3 {
-                e.section_name(sym.shndx)
-            } else {
-                sym.name
-            };
-            if !wide && name.len() > 22 {
-                w.write_all(&name[..17])?;
-                w.write_all(b"[...]")?;
-            } else {
-                w.write_all(name)?;
-            }
-            if let Some(v) = versions.symbol(&e.sections[s.link as usize], (r.info >> 32) as usize)
-            {
-                let mut suffix = Vec::new();
-                v.suffix(&mut suffix, false);
-                w.write_all(&suffix)?;
-            }
-        } else if let Some(n) = r.addend {
-            writeln!(w, "{:19}{n:x}", "")?;
-            continue;
-        }
-        if let Some(n) = r.addend {
-            write!(
-                w,
-                " {} {:x}",
-                if n < 0 { "-" } else { "+" },
-                n.unsigned_abs()
-            )?
-        }
-        writeln!(w)?
-    }
-    Ok(())
-}
-mod detail;
-mod relr;
-use detail::*;
