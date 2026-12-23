@@ -40,7 +40,6 @@ use libbreenix::types::Fd;
 use libbui::text::Runs;
 use libgfx::color::Color;
 use libgfx::shapes;
-use libgfx::surface::Surface;
 
 
 // ---------------------------------------------------------------------------
