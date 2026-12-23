@@ -366,7 +366,9 @@ impl MenuBar {
         shapes::fill_rect(fb, self.rect.x, self.rect.y, self.rect.w, self.rect.h, theme.panel_bg);
         // A hairline along its foot.
         let line = theme.border_width;
-        shapes::fill_rect(fb, self.rect.x, self.rect.bottom() - line, self.rect.w, line, theme.border);
+        // The hairline that parts a window's strips everywhere else, or the square look's border.
+        let foot = if theme.radius > 0 { theme.separator } else { theme.border };
+        shapes::fill_rect(fb, self.rect.x, self.rect.bottom() - line, self.rect.w, line, foot);
 
         // ── Top-level labels ──────────────────────────────────────────────
         // Headings past a narrow bar's end are cut off there, as `hit_top` stops there.
