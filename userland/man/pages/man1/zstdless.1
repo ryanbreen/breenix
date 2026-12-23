@@ -9,6 +9,8 @@ Run less with each file, decoded by zstd as less opens it.
 Data that is not Zstandard passes through unchanged.
 With no names, read standard input.
 Pass pager flags before the names. For example, \-S clips long lines.
+less(1) describes them all. A command such as +G or +F runs when the first
+file opens.
 Use two dashes to protect a file name beginning with a dash.
 .PP
 A file that cannot be read is reported by zstd and then by less, which

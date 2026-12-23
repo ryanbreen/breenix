@@ -53,6 +53,30 @@
       "source": "gnu",
       "fixture": "find"
     },
-    {"id": "missing", "argv": ["x", "absent.zst"], "source": "gnu"}
+    {"id": "missing", "argv": ["x", "absent.zst"], "source": "gnu"},
+    {"id": "missing-beside-match", "argv": ["cat", "absent.zst", "log.zst"], "source": "gnu", "fixture": "log"},
+    {"id": "extended", "argv": ["-En", "^(cat|ID).*[0-9]", "log.zst"], "source": "gnu", "fixture": "log"},
+    {"id": "basic", "argv": ["-Gn", "c\\(a\\)t\\|ID", "log.zst"], "source": "gnu", "fixture": "log"},
+    {"id": "perl", "argv": ["-Po", "ID=\\K\\d+", "log.zst"], "source": "gnu", "fixture": "log"},
+    {"id": "words", "argv": ["-win", "cat", "log.zst"], "source": "gnu", "fixture": "log"},
+    {"id": "exact", "argv": ["-vxc", "cat 42", "log.zst"], "source": "gnu", "fixture": "log"},
+    {"id": "case-kept", "argv": ["-y", "--no-ignore-case", "-n", "CAT", "log.zst"], "source": "gnu", "fixture": "log"},
+    {"id": "colour", "argv": ["--color=always", "cat", "log.zst"], "source": "gnu", "fixture": "log"},
+    {"id": "list", "argv": ["-l", "cat", "log.zst", "b"], "source": "gnu", "fixture": "log"},
+    {"id": "unlisted", "argv": ["-L", "cat", "log.zst", "b"], "source": "gnu", "fixture": "log"},
+    {"id": "limit", "argv": ["-m1", "-nA1", "cat", "log.zst"], "source": "gnu", "fixture": "log"},
+    {"id": "before", "argv": ["-nB1", "--group-separator=gap", "nap\\|42", "log.zst"], "source": "gnu", "fixture": "log"},
+    {"id": "around", "argv": ["-nC1", "--no-group-separator", "alpha\\|42", "log.zst"], "source": "gnu", "fixture": "log"},
+    {"id": "offsets", "argv": ["-HobT", "cat", "log.zst"], "source": "gnu", "fixture": "log"},
+    {"id": "passed-on", "argv": ["-sU", "--line-buffered", "-Dread", "cat", "log.zst"], "source": "gnu", "fixture": "log"},
+    {"id": "label", "argv": ["-H", "--label=input", "cat"], "source": "gnu"},
+    {"id": "binary-files", "argv": ["--binary-files=text", "-c", "hit", "bin.zst"], "source": "gnu", "fixture": "log"},
+    {"id": "binary-skip", "argv": ["-I", "hit", "bin.zst"], "source": "gnu", "fixture": "log"},
+    {"id": "patterns", "argv": ["-ah", "-e", "nap", "log.zst", "b"], "source": "gnu", "fixture": "log"},
+    {"id": "pattern-file", "argv": ["-f", "pat", "log.zst"], "source": "gnu", "fixture": "log"},
+    {"id": "null", "argv": ["-zc", "hit", "bin.zst"], "source": "gnu", "fixture": "log"},
+    {"id": "null-name", "argv": ["-Zl", "cat", "log.zst"], "source": "gnu", "fixture": "log"},
+    {"id": "recursive", "argv": ["-r", "--include=*.zst", "--exclude-dir=q", "cat", "log.zst"], "source": "gnu", "fixture": "log"},
+    {"id": "excluded", "argv": ["-R", "-dskip", "--exclude=*.txt", "--exclude-from=pat", "cat", "log.zst"], "source": "gnu", "fixture": "log"}
   ]
 }

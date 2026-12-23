@@ -147,6 +147,7 @@ fn page_file(
     let mut hist_index = 0usize;
     let mut status = false;
     let mut filename = true;
+    let mut partial = true;
     let mut setup = false;
     let mut initial_target = None;
     let mut bottom_align = false;
@@ -176,7 +177,8 @@ fn page_file(
         } else {
             false
         };
-        if arrived && (following || waiting_end || !opt.more || first || advance > 0) {
+        // Data beyond a full page leaves the page and its prompt as they are.
+        if arrived && (following || waiting_end || partial || advance > 0) {
             changed = true
         }
         if following && opt.close && src.pipe && src.eof {
@@ -337,7 +339,10 @@ fn page_file(
             if label.is_empty() {
                 label.push(b':')
             }
-            if !following {
+            // Until the page fills or the input ends, the next paint is still
+            // the first one.
+            partial = !src.eof && page.next.byte >= src.len && (!opt.more || first);
+            if !following && !partial {
                 filename = false
             }
             if bottom_align && page.rows.len() < full {
@@ -357,7 +362,7 @@ fn page_file(
             if opt.more && opt.quit && page.end && !page.pause {
                 return Ok(Action::Next);
             }
-            first = false;
+            first = partial && !opt.more;
             once = None;
             changed = false;
         }
@@ -698,7 +703,7 @@ fn page_file(
                         once = Some(lines)
                     } else if !page.end {
                         advance = lines;
-                        unread = (opt.unread && (lines >= height || opt.any_unread && lines > 1))
+                        unread = (opt.unread && (lines >= step || opt.any_unread && lines > 1))
                             .then_some(page.next.byte);
                         if opt.forward_limit.is_some_and(|n| lines > n) {
                             display.repaint()

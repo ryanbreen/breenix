@@ -10,13 +10,14 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use breengel::drag::{Answer as Takes, Offer};
 use libbui::drag::{self, Drag, DragEvent, DragLabel};
 use libbui::shortcut::Shortcut;
 use libbui::tree::{Flag, Node, Role};
 use libbui::widget::dialog::{Dialog, DialogEvent, Kind as ButtonKind};
 use libbui::widget::file_browser::icons::{self, Icon, Palette};
 use libbui::widget::file_browser::{
-    path, Action, Choose, Column, Event as BrowserEvent, FileBrowser, FolderSource, Held, Place, PlaceIcon, Sort,
+    path, Action, Choose, Column, Event as BrowserEvent, FileBrowser, FolderSource, Held, Kind, Place, PlaceIcon, Sort,
 };
 use libbui::widget::context_menu::ContextMenu;
 use libbui::widget::menu_bar::{bar_height, Menu, MenuBar, MenuEvent, MenuItem};
@@ -41,7 +42,16 @@ pub enum Effect {
     Title(String),
     /// Close the window and end.
     Quit,
+    /// Hand the drag under way to the desktop; `handed_over` follows if it takes it.
+    Drag(Offer),
+    /// Say what a release of the drag over this window would do.
+    Takes(Takes),
+    /// A drop on this window has done its work.
+    Finish,
 }
+
+/// What a drag of files offers: their paths, each ended by a NUL.
+pub const FILES: &str = "files";
 
 // Menu actions.
 const NEW_WINDOW: u16 = 1;
@@ -109,7 +119,21 @@ struct Running {
     bar: ProgressBar,
     /// Select what the operation made, once listed, when it ends in the shown folder.
     select: bool,
+    /// It is a drop's: the window the items came from hears when it ends.
+    dropped: bool,
 }
+
+/// A drag over this window that the desktop carries, from another window or this one.
+struct Incoming {
+    paths: Vec<Vec<u8>>,
+    at: (i32, i32),
+    option: bool,
+    /// What the desktop last heard a release would do.
+    told: Option<Takes>,
+}
+
+/// How often a drag held near the rows' top or bottom scrolls them.
+const SCROLL_EVERY: Duration = Duration::from_millis(25);
 
 /// The status bar's height and the toolbar buttons' size, in logical units.
 const STATUS_H: i32 = 30;
@@ -132,8 +156,12 @@ pub struct App {
     option: bool,
     dialog: Option<(Dialog, Asking)>,
     running: Option<Running>,
-    queue: VecDeque<(Op, bool)>,
+    /// Operations waiting for the running one: whether each selects, and whether it is a drop's.
+    queue: VecDeque<(Op, bool, bool)>,
+    /// A drag of this window's own, until the desktop takes it over.
     drag: Drag<Vec<Vec<u8>>>,
+    incoming: Option<Incoming>,
+    scrolled: Instant,
     /// The drop target under a drag, and its outline.
     target: Option<(Vec<u8>, Rect)>,
     /// A press on one of several selected rows: select it alone on release, unless it dragged.
@@ -251,6 +279,8 @@ impl App {
             running: None,
             queue: VecDeque::new(),
             drag: Drag::default(),
+            incoming: None,
+            scrolled: Instant::now(),
             target: None,
             collapse: None,
             pending_select: Vec::new(),
@@ -283,9 +313,10 @@ impl App {
         std::mem::take(&mut self.redraw) | browser
     }
 
-    /// Whether the loop should wake soon: a folder or an operation is under way.
+    /// Whether the loop should wake soon: a folder or an operation is under way, or a drag is
+    /// held where it scrolls.
     pub fn busy(&self) -> bool {
-        self.browser.loading() || self.running.is_some() || !self.pending_select.is_empty() || self.pending_rename.is_some()
+        self.scroll_step() != 0 || self.browser.loading() || self.running.is_some() || !self.pending_select.is_empty() || self.pending_rename.is_some()
     }
 
     pub fn set_time(&mut self, time_ms: u64) {
@@ -565,13 +596,19 @@ impl App {
                     }
                     self.collapse = None;
                     let dragged = self.drag.payload().cloned().unwrap_or_default();
-                    self.aim(x, y, &dragged);
+                    if event == DragEvent::Started {
+                        let (name, icon) = self.face(&dragged);
+                        let data = dragged.iter().flat_map(|p| p.iter().copied().chain([0])).collect();
+                        self.effects.push(Effect::Drag(Offer { kind: FILES.into(), name, count: dragged.len() as u32, icon, data }));
+                    }
+                    self.aim((x, y), &dragged);
+                    self.redraw = true;
                     return;
                 }
                 DragEvent::Dropped { payload, at } => {
                     // The drag gave its payload to the event, so aim with the event's.
-                    self.aim(at.0, at.1, &payload);
-                    self.drop_on(payload);
+                    self.aim(at, &payload);
+                    self.drop_on(payload, self.option, false);
                     return;
                 }
                 DragEvent::Cancelled => {
@@ -675,36 +712,139 @@ impl App {
 
     // ---- Drag and drop ----
 
-    /// Find the drop target under (`x`, `y`): a folder that is not one of the dragged items,
-    /// nor inside one, not the folder they are already in, and not inside a trashed item.
-    fn aim(&mut self, x: i32, y: i32, dragged: &[Vec<u8>]) {
-        let target = self.browser.drop_target_at(x, y).filter(|(folder, _)| {
-            let into_itself = dragged.iter().any(|d| path::within(folder, d));
-            let already_there = dragged.iter().all(|d| path::split(d).0 == folder.as_slice());
-            !into_itself && !already_there && self.trash.takes_drops(&path_of(folder))
-        });
-        // Near the rows' top or bottom, scroll.
-        let step = self.drag.edge_scroll(self.browser.list_rect());
-        if step != 0 {
-            self.browser.scroll_by(step);
+    /// Whether a drag of this window's own is under way.
+    pub fn dragging(&self) -> bool {
+        self.drag.is_dragging()
+    }
+
+    /// The desktop has taken this window's drag: it comes back as `drag_over` while it is over
+    /// this window.
+    pub fn handed_over(&mut self) {
+        self.drag.cancel();
+        self.target = None;
+        self.unhover();
+    }
+
+    /// A drag the desktop carries is at (`x`, `y`) over this window, with Option held or not.
+    /// `read` gives the files it drags, if that is what they are.
+    pub fn drag_over(&mut self, at: (i32, i32), option: bool, read: impl FnOnce() -> Option<Vec<u8>>) {
+        let (paths, told): (Vec<Vec<u8>>, _) = match self.incoming.take() {
+            Some(i) => (i.paths, i.told),
+            None => {
+                self.menu.close();
+                self.context = None;
+                self.tooltip.hide();
+                self.unhover();
+                let data = read().unwrap_or_default();
+                (data.split(|&b| b == 0).filter(|p| p.first() == Some(&b'/')).map(<[u8]>::to_vec).collect(), None)
+            }
+        };
+        self.aim(at, &paths);
+        self.incoming = Some(Incoming { paths, at, option, told });
+        self.tell();
+    }
+
+    /// Tell the desktop what a release would do, when that changes.
+    fn tell(&mut self) {
+        let Some(i) = &mut self.incoming else { return };
+        let takes = match &self.target {
+            None => Takes::No,
+            Some((folder, _)) if i.option && path_of(folder) != self.trash.files => Takes::Copy,
+            Some(_) => Takes::Move,
+        };
+        if i.told != Some(takes) {
+            i.told = Some(takes);
+            self.effects.push(Effect::Takes(takes));
         }
-        self.target = target;
+    }
+
+    /// The desktop's drag left this window, or was cancelled.
+    pub fn drag_leave(&mut self) {
+        self.incoming = None;
+        self.target = None;
         self.redraw = true;
     }
 
-    fn drop_on(&mut self, payload: Vec<Vec<u8>>) {
+    /// The desktop's drag was released at (`x`, `y`).
+    pub fn drag_drop(&mut self, at: (i32, i32), option: bool) {
+        let paths = self.incoming.take().map(|i| i.paths).unwrap_or_default();
+        self.aim(at, &paths);
+        self.drop_on(paths, option, true);
+    }
+
+    /// A drag that began in this window is over, and so is what its drop did.
+    pub fn drag_ended(&mut self) {
+        self.browser.refresh();
+        self.redraw = true;
+    }
+
+    /// No row or place is under the pointer: a drag has it.
+    fn unhover(&mut self) {
+        self.browser.pointer(&InputState::from_raw(-1, -1, 0, 0, self.now_ms), Held::default());
+        self.hover = None;
+        self.redraw = true;
+    }
+
+    /// The name and icon a drag of `items` shows.
+    fn face(&self, items: &[Vec<u8>]) -> (String, Option<Kind>) {
+        let Some(first) = items.first() else { return Default::default() };
+        let name = String::from_utf8_lossy(path::split(first).1).into_owned();
+        (name, self.browser.entry_at(first).map(|e| e.kind()))
+    }
+
+    /// How far a drag under way scrolls the rows now: it is near their top or bottom.
+    fn scroll_step(&self) -> i32 {
+        let at = self.incoming.as_ref().filter(|i| !i.paths.is_empty()).map(|i| i.at).or(self.drag.at());
+        at.filter(|_| self.dialog.is_none()).map_or(0, |at| drag::edge_scroll(at, self.browser.list_rect()))
+    }
+
+    /// Scroll the rows under a drag, whether or not the pointer moves.
+    fn scroll_under_drag(&mut self) {
+        let step = self.scroll_step();
+        if step == 0 || self.scrolled.elapsed() < SCROLL_EVERY {
+            return;
+        }
+        self.scrolled = Instant::now();
+        self.browser.scroll_by(step);
+        if let Some(i) = self.incoming.take() {
+            self.aim(i.at, &i.paths);
+            self.incoming = Some(i);
+            self.tell();
+        } else if let (Some(at), Some(dragged)) = (self.drag.at(), self.drag.payload().cloned()) {
+            self.aim(at, &dragged);
+        }
+    }
+
+    /// Find the drop target under a point: a folder that is not one of the dragged items,
+    /// nor inside one, not the folder they are already in, and not inside a trashed item.
+    fn aim(&mut self, (x, y): (i32, i32), dragged: &[Vec<u8>]) {
+        let open = self.dialog.is_none();
+        let target = self.browser.drop_target_at(x, y).filter(|(folder, _)| {
+            let into_itself = dragged.iter().any(|d| path::within(folder, d));
+            let already_there = dragged.iter().all(|d| path::split(d).0 == folder.as_slice());
+            open && !into_itself && !already_there && self.trash.takes_drops(&path_of(folder))
+        });
+        self.redraw |= target != self.target;
+        self.target = target;
+    }
+
+    /// Move or copy the dragged items into the target; `dropped` when the desktop carried them.
+    fn drop_on(&mut self, payload: Vec<Vec<u8>>, copy: bool, dropped: bool) {
+        self.redraw = true;
         let Some((folder, _)) = self.target.take() else {
-            self.redraw = true;
+            if dropped {
+                self.effects.push(Effect::Finish);
+            }
             return;
         };
         let sources: Vec<PathBuf> = payload.iter().map(|p| path_of(p)).collect();
         let into = path_of(&folder);
         if into == self.trash.files {
             let op = Op::Trash { sources, trash: self.trash.clone(), now: self.local_now };
-            return self.start(op, false);
+            return self.start_for(op, false, dropped);
         }
-        let op = if self.option { Op::Copy { sources, into } } else { Op::Move { sources, into } };
-        self.start(op, true);
+        let op = if copy { Op::Copy { sources, into } } else { Op::Move { sources, into } };
+        self.start_for(op, true, dropped);
     }
 
     // ---- Actions ----
@@ -927,18 +1067,27 @@ impl App {
     // ---- Operations ----
 
     fn start(&mut self, op: Op, select: bool) {
+        self.start_for(op, select, false);
+    }
+
+    fn start_for(&mut self, op: Op, select: bool, dropped: bool) {
         if self.running.is_some() {
-            self.queue.push_back((op, select));
+            self.queue.push_back((op, select, dropped));
             return;
         }
         let title = op.title();
         match Job::start(op) {
             Ok(job) => {
                 let bar = ProgressBar::new(Rect::new(0, 0, 200, 40)).title(title).detail("Preparing\u{2026}").cancellable(true);
-                self.running = Some(Running { job, bar, select });
+                self.running = Some(Running { job, bar, select, dropped });
                 self.lay_out();
             }
-            Err(e) => self.notice("The operation couldn\u{2019}t start.", &e.to_string()),
+            Err(e) => {
+                self.notice("The operation couldn\u{2019}t start.", &e.to_string());
+                if dropped {
+                    self.effects.push(Effect::Finish);
+                }
+            }
         }
     }
 
@@ -956,6 +1105,7 @@ impl App {
             went => self.browser_event(went),
         }
         self.poll_job();
+        self.scroll_under_drag();
         if !self.pending_select.is_empty() {
             let wanted = std::mem::take(&mut self.pending_select);
             if wanted.iter().any(|p| self.browser.entry_at(p).is_some()) {
@@ -1007,7 +1157,10 @@ impl App {
     }
 
     fn finish(&mut self, outcome: Outcome) {
-        let select = self.running.take().is_some_and(|r| r.select);
+        let (select, dropped) = self.running.take().map_or((false, false), |r| (r.select, r.dropped));
+        if dropped {
+            self.effects.push(Effect::Finish);
+        }
         self.browser.refresh();
         if select {
             let here = self.browser.folder().to_vec();
@@ -1019,8 +1172,8 @@ impl App {
             self.notice("Some items couldn\u{2019}t be finished.", &message);
         }
         self.lay_out();
-        if let Some((op, select)) = self.queue.pop_front() {
-            self.start(op, select);
+        if let Some((op, select, dropped)) = self.queue.pop_front() {
+            self.start_for(op, select, dropped);
         }
         self.sync_menus();
     }
@@ -1252,8 +1405,8 @@ impl App {
             m.draw(fb, t);
         }
         if let (true, Some(at), Some(items)) = (self.drag.is_dragging(), self.drag.at(), self.drag.payload()) {
-            let name = items.first().map(|p| String::from_utf8_lossy(path::split(p).1).into_owned()).unwrap_or_default();
-            drag::draw_drag_label(fb, at, &DragLabel { name: &name, count: items.len(), copying: self.option }, t);
+            let (name, icon) = self.face(items);
+            drag::draw_drag_label(fb, at, &DragLabel { icon, name: &name, count: items.len(), copying: self.option }, t);
         }
         if let Some((d, _)) = &self.dialog {
             d.draw(fb, t);
@@ -1277,7 +1430,25 @@ impl App {
         let whole = Rect::new(0, 0, self.w, self.h);
         let mut out = Vec::new();
         out.extend(self.menu.tree_nodes("menu", Some("root"), whole, theme));
-        out.extend(self.browser.tree_nodes("browser", Some("root"), whole, theme));
+        let mut browser = self.browser.tree_nodes("browser", Some("root"), whole, theme);
+        if let Some((_, r)) = &self.target {
+            // The rows' empty space stands for the shown folder; otherwise a row or a place.
+            let (x, y) = (i64::from(r.x + r.w / 2), i64::from(r.y + r.h / 2));
+            let all = *r == self.browser.list_rect();
+            let marked = browser.iter_mut().find(|n| {
+                let [bx, by, bw, bh] = n.bounds;
+                if all { n.key == "browser/rows" } else { n.role == Role::Listitem && x >= bx && x < bx + bw && y >= by && y < by + bh }
+            });
+            if let Some(n) = marked {
+                n.flags.push(Flag::Hovered);
+            }
+        }
+        out.extend(browser);
+        if let (true, Some(at), Some(items)) = (self.drag.is_dragging(), self.drag.at(), self.drag.payload()) {
+            let (name, icon) = self.face(items);
+            let label = DragLabel { icon, name: &name, count: items.len(), copying: self.option };
+            out.push(drag::drag_label_node("drag-label", Some("root"), at, &label, whole, theme));
+        }
         for (tool, r) in self.tool_rects() {
             let name = tool_name(tool);
             let mut flags = vec![Flag::Visible];

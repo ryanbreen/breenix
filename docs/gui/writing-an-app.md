@@ -47,6 +47,21 @@ it open, for example to ask about unsaved work, and call `ui.quit()` once you ar
 block in any of these methods: an app that leaves a close request unanswered for 5 seconds can
 be forced to quit.
 
+## Work that takes time
+
+Read files, scan a folder, and wait for another program in a `breengel::job::Job`, which runs a
+closure on a thread of its own while the window goes on answering:
+
+```rust
+self.scan = Some(Job::start("font-scan", move |worker| scan(&folder, worker))?);
+```
+
+The closure can report parts done with `worker.progress(done, total)`, and should stop when
+`worker.cancelled()` is true. After each event, call `ui.poll_every` with `job::LOOK` while
+the job is `running()`, and turn it off when it is not. On `Poll`, take the result with
+`poll()`, which gives it once. After `cancel()`, or once the job is dropped, the result does not
+arrive, even if the work was already done. Do not cancel a write that must finish.
+
 ## Laying out in logical units
 
 Everything the runner gives you and takes from you is in logical units: positions, sizes, and
@@ -77,7 +92,7 @@ is that size scaled to the user's choice.
 
 Each control in `libbui::widget` is a value you keep between frames: `Button`, `IconButton`, `Checkbox`,
 `RadioGroup`, `Switch`, `Label`, `Slider`, `TextField`, `List`, `ScrollView`, `TabBar`, `MenuBar`,
-`FilePicker`, and `FileBrowser`. Make it with its rectangle, then:
+`FilePicker`, `FileBrowser`, and `StatusLine`. Make it with its rectangle, then:
 
 - pass pointer input with `update(&InputState)` (or `pointer` for the file browser) and read
   what it reports;
@@ -153,6 +168,25 @@ row, such as `Toggled("login", true)`. `step(forward)` moves the focus, and retu
 either end, where your next control takes it. To ask for more than a line or two in a dialog, give
 the form to `Dialog::with_form`, and read it when the dialog is answered. Preferences
 (`userspace/programs/src/bprefs/view.rs`) uses both.
+
+A `StatusLine` says how the last thing went. `show(StatusKind::Success, "Saved", now_ms)` has a check
+mark and ends after five seconds, as a `Note` does. An `Error` stays until you show something else
+or call `clear`, so the user cannot miss it. `set_rest` is what it says in between, such as a count
+or a hint. Use its `wake` and `tick` as above.
+
+## The pointer's shape
+
+A `TextField` and a `SplitPane` ask for the I-beam and the resize arrows themselves, once you pass them the pointer. For a
+part you draw, call `libbui::pointer::want(Shape::Hand)` (or `Text`, or `ResizeColumns`) while you handle a `Pointer` event over it.
+With no request the pointer is the arrow.
+
+## Dragging
+
+`libbui::drag::Drag` turns a press into a drag inside your window; the gallery's Drag and drop page is an example. To let the
+drag end in another window, call `breengel::drag::start` when it has `Started`, and drop your own `Drag` if that
+succeeds. The windows that take such a drag get window events that `app::run` does not pass on yet, so an app that takes
+one runs its own loop, as Files does (`userspace/programs/src/bfiles.rs`). [breengel.md, section
+19.5](breengel.md#195-drags-between-windows-and-the-pointers-shape) says what to answer.
 
 ## Menus and shortcuts
 

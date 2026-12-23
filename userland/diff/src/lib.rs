@@ -252,12 +252,11 @@ fn run(p: bu_opt::Parsed, args: &[std::ffi::OsString]) -> Result<u8> {
         vec![(names.remove(0), names.remove(0))]
     };
     for s in args {
-        if s == "--"
-            || job
-                .p
-                .operands
-                .iter()
-                .any(|operand| std::ptr::eq(*operand, s.as_os_str()))
+        if job
+            .p
+            .operands
+            .iter()
+            .any(|operand| std::ptr::eq(*operand, s.as_os_str()))
         {
             continue;
         }

@@ -297,6 +297,27 @@ class Pager(unittest.TestCase):
             os.write(self.master, b"\x18q")
             self.assertEqual(self.child.wait(timeout=5), 0)
 
+    def test_late_arrow_key(self):
+        # The wait for the rest of a key starts at its Escape, not at launch.
+        self.launch(PAGES)
+        self.until(b"pipe.in")
+        time.sleep(0.2)
+        os.write(self.master, b"\x1bOB")
+        self.until(b"red fox")
+        os.write(self.master, b"q")
+        self.assertEqual(self.child.wait(timeout=5), 0)
+
+    def test_short_pipe_ends_late(self):
+        # The page of a short pipe counts as the first until the pipe ends.
+        self.launch("-Ps?nfirst:later.", pipe=True)
+        self.child.stdin.write(b"one\ntwo\n")
+        self.child.stdin.flush()
+        self.until(b"first")
+        self.child.stdin.close()
+        self.assertIn(b"\x1b[4;1Hone", self.until(b"two"))
+        os.write(self.master, b"q")
+        self.assertEqual(self.child.wait(timeout=5), 0)
+
     def test_open_pipe(self):
         self.launch(pipe=True)
         write = self.child.stdin.write

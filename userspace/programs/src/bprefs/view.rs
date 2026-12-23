@@ -13,6 +13,7 @@ use libbui::widget::file_browser::icons::mix;
 use libbui::widget::form::{self, Form, FormEvent, Part, Row, Section};
 use libbui::widget::group::{self, BadgeKind};
 use libbui::widget::list::{List, ListEvent, ListItem};
+use libbui::widget::status_line::{StatusKind, StatusLine};
 use libbui::widget::Widget;
 use libbui::{drawing, InputState, Key, KeyInput, Rect, Theme};
 use libgfx::smooth;
@@ -37,6 +38,8 @@ pub struct Prefs {
     pub app: App,
     panes: List,
     form: Form,
+    /// `app.status` at the foot, for as long as it shows.
+    status: StatusLine,
     size: (i32, i32),
     /// Whether the window shows the present rows. A press that comes before it does was aimed
     /// at what the rows were, such as another account's button (DEV-635(2)(b)).
@@ -49,7 +52,7 @@ impl Prefs {
         let rows = PANES.iter().map(|p| ListItem::new(p.key(), p.title())).collect();
         let mut panes = List::new(NOWHERE, theme.sidebar.row_height, rows).bare(theme.sidebar.back);
         panes.select(PANES.iter().position(|p| *p == app.pane));
-        let mut prefs = Self { app, panes, form: Form::new(NOWHERE), size: WINDOW, drawn: false };
+        let mut prefs = Self { app, panes, form: Form::new(NOWHERE), status: StatusLine::new(NOWHERE), size: WINDOW, drawn: false };
         prefs.layout(WINDOW);
         prefs
     }
@@ -71,8 +74,15 @@ impl Prefs {
         Rect::new(0, 0, self.size.0, self.size.1)
     }
 
-    /// The line at the foot that says what the last change did, once there was one.
-    fn status(&self) -> Rect {
+    /// Say `app.status`, what the change that just finished did, for a while.
+    pub fn say(&mut self, now_ms: u64) {
+        if !self.app.status.is_empty() {
+            self.status.show(StatusKind::Success, self.app.status.as_str(), now_ms);
+        }
+    }
+
+    /// The strip at the foot that says what the last change did, while it does.
+    fn foot(&self) -> Rect {
         let theme = Theme::active();
         let h = if self.app.status.is_empty() { 0 } else { theme.group.row_height };
         let x = theme.sidebar.width;
@@ -81,9 +91,11 @@ impl Prefs {
 
     /// Show the app's state as it is now.
     pub fn refresh(&mut self) {
-        let status = self.status();
+        let (foot, theme) = (self.foot(), Theme::active());
         self.form.set_sections(sections(&self.app));
-        self.form.set_rect(Rect::new(status.x, 0, status.w, status.y));
+        self.form.set_rect(Rect::new(foot.x, 0, foot.w, foot.y));
+        let pad = theme.space.xxl + theme.group.pad;
+        self.status.set_rect(Rect::new(foot.x + pad, foot.y, (foot.w - 2 * pad).max(0), foot.h));
     }
 
     /// The rows are about to stand for something else: a press in progress is not for them.
@@ -214,6 +226,19 @@ impl Prefs {
         }
     }
 
+    /// How long to wait before `status_tick`, which ends the message at the foot.
+    pub fn status_wake(&mut self) -> Option<u64> {
+        self.status.wake()
+    }
+    pub fn status_tick(&mut self, now_ms: u64) -> bool {
+        let ended = self.status.tick(now_ms);
+        if ended {
+            self.app.status.clear();
+            self.refresh();
+        }
+        ended
+    }
+
     /// The window shows the present rows from now on, so presses are for them.
     pub fn shows(&mut self) {
         self.drawn = true;
@@ -236,12 +261,10 @@ impl Prefs {
         });
         let app = &self.app;
         self.form.draw_with(fb, theme, |fb, part| draw_part(fb, app, &part, theme));
-        let status = self.status();
-        if status.h > 0 {
-            drawing::fill_rect(fb, status.x, status.y, status.w, line, theme.separator);
-            let pad = theme.space.xxl + theme.group.pad;
-            let at = Rect::new(status.x + pad, status.y, (status.w - 2 * pad).max(0), status.h);
-            text::draw_in(fb, &app.status, &at, Align::Left, theme.text.small, theme.text_secondary, theme);
+        let foot = self.foot();
+        if foot.h > 0 {
+            drawing::fill_rect(fb, foot.x, foot.y, foot.w, line, theme.separator);
+            self.status.draw(fb, theme);
         }
         if let Some(sheet) = &app.sheet {
             sheet.dialog.draw(fb, theme);
@@ -281,7 +304,7 @@ impl Prefs {
         }
         children.append(&mut parts);
         if !app.status.is_empty() {
-            children.push(node("status", Some("prefs"), Role::Status, &app.status, self.status(), window));
+            children.push(self.status.tree_node("status", Some("prefs"), window));
         }
 
         if let Some(sheet) = &app.sheet {

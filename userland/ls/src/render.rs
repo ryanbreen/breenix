@@ -118,7 +118,7 @@ impl Listing<'_> {
                     let _ = write!(c.bytes, "%{b:02X}");
                 }
             }
-            c.append(b"\x1b\\", 0);
+            c.append(b"\x07", 0);
         }
         let painted = self.colors.paint(color, &quoted);
         if self.o.dired && path.is_some() {
@@ -131,7 +131,7 @@ impl Listing<'_> {
         }
         c.append(&painted, width(&quoted));
         if link.is_some() {
-            c.append(b"\x1b]8;;\x1b\\", 0)
+            c.append(b"\x1b]8;;\x07", 0)
         }
         let show = match self.o.mark {
             Indicator::None => false,
@@ -372,10 +372,10 @@ fn columns(out: &mut impl Write, cells: &[Cell], o: &Options) -> io::Result<()> 
                 };
                 let Some(c) = cells.get(i) else { break };
                 while pos < next {
-                    let step = if o.tab == 0 { 1 } else { o.tab - pos % o.tab };
-                    if step > 1 && step <= next - pos {
+                    // A tab needs a stop past the next column (case across).
+                    if o.tab != 0 && next / o.tab > (pos + 1) / o.tab {
                         out.write_all(b"\t")?;
-                        pos += step
+                        pos += o.tab - pos % o.tab
                     } else {
                         out.write_all(b" ")?;
                         pos += 1
