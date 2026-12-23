@@ -30,6 +30,7 @@ const EHOSTUNREACH: i32 = 113;
 const IPPROTO_IPV6: i32 = 41;
 const IPV6_UNICAST_HOPS: i32 = 16;
 const IPV6_JOIN_GROUP: i32 = 20;
+const IPV6_LEAVE_GROUP: i32 = 21;
 const IPV6_MTU_DISCOVER: i32 = 23;
 const IPV6_MTU: i32 = 24;
 const IPV6_RECVERR: i32 = 25;
@@ -37,6 +38,7 @@ const IPV6_RECVPKTINFO: i32 = 49;
 const IPV6_PKTINFO: i32 = 50;
 const IPV6_RECVHOPLIMIT: i32 = 51;
 const IPV6_HOPLIMIT: i32 = 52;
+const IPV6_RECVTCLASS: i32 = 66;
 const IPV6_TCLASS: i32 = 67;
 const MSG_DONTWAIT: u64 = 0x40;
 const MSG_ERRQUEUE: u64 = 0x2000;
@@ -278,7 +280,9 @@ pub(super) fn stubs() -> CaseResult {
     }
     with_ping_groups(0, 0, || {
         let sock = open()?;
-        for option in [IPV6_JOIN_GROUP, IPV6_MTU_DISCOVER, IPV6_MTU, IPV6_PKTINFO, IPV6_TCLASS] {
+        for option in [
+            IPV6_JOIN_GROUP, IPV6_LEAVE_GROUP, IPV6_MTU_DISCOVER, IPV6_MTU, IPV6_PKTINFO, IPV6_RECVTCLASS, IPV6_TCLASS,
+        ] {
             refused(&format!("setting option {option}"), sock.set(IPPROTO_IPV6, option, &[0; 20]), ENOPROTOOPT)?;
             want(sock.get_int(IPPROTO_IPV6, option) == Err(-ENOPROTOOPT), format!("option {option} reads"))?;
         }

@@ -854,8 +854,9 @@ fn ipv6_options_keep_linuxs_ranges_and_the_rest_are_refused() {
     assert_eq!((set(&sk, IPV6_MULTICAST_IF, 7), set(&sk, IPV6_MULTICAST_IF, -1)), (Err(ENODEV), Err(ENODEV)));
     set(&sk, IPV6_MULTICAST_IF, 2).unwrap();
     assert_eq!(get(&sk, IPV6_MULTICAST_IF), Ok(2));
-    // Documented stubs: IPV6_MTU_DISCOVER, IPV6_MTU, IPV6_TCLASS, IPV6_JOIN_GROUP.
-    for name in [23, 24, 67, 20] {
+    // Documented stubs: IPV6_JOIN_GROUP, IPV6_LEAVE_GROUP, IPV6_MTU_DISCOVER,
+    // IPV6_MTU, IPV6_PKTINFO, IPV6_RECVTCLASS, IPV6_TCLASS.
+    for name in [20, 21, 23, 24, 50, 66, 67] {
         assert_eq!((set(&sk, name, 1), get(&sk, name)), (Err(ENOPROTOOPT), Err(ENOPROTOOPT)));
     }
     // An IPv4 socket refuses them, and this one refuses IPv4's options.
