@@ -1,7 +1,7 @@
 //! Moving pages out to swap and back.
 
 use super::areas::Entry;
-use super::daemon::ANY_ZONE;
+use super::daemon::{ANY_ZONE, RETRY_NS};
 use super::shadow::Spare;
 use super::{read_page, release, write_page, AREAS, PAGE, PAGES_IN, PAGES_OUT};
 use crate::block::BlockError;
@@ -16,6 +16,7 @@ use crate::memory::vma::{MmapFlags, Protection, Vma};
 use crate::signal::constants::{SIGBUS, SIGSEGV};
 use crate::sync::ProgressEnd;
 use crate::syscall::errno::{EINTR, EINVAL, EIO, ENOMEM};
+use crate::task::park::WaitMode;
 use core::ops::Range;
 use core::sync::atomic::Ordering;
 #[cfg(target_arch = "x86_64")]
@@ -344,6 +345,10 @@ pub(crate) fn look(
     })
 }
 
+/// How long a page is read again while its device has no memory for that. The
+/// page is on the device, and a shortage passes.
+const READ_PATIENCE_NS: u64 = 30_000_000_000;
+
 /// Wait for `swapd` to look for memory, as a fault without a frame does, and as
 /// often.
 fn wait_for_memory(waits: &mut u32) -> Result<(), Failed> {
@@ -449,11 +454,11 @@ impl SwapIn {
         tables.table.as_deref().is_some_and(|table| table.swapped.get(self.page) == Some(self.entry))
     }
 
-    /// A slot that still has the page in a frame lends that, so a page wanted
-    /// back before its write has ended needs no memory. While swapoff(2) empties
-    /// the area, the first process to have a page back leaves it in the slot for
-    /// the others. Each with a copy of its own could need many times the memory
-    /// that the area has.
+    /// A slot that still has the page in a frame, and that this page alone
+    /// refers to, lends the frame, so a page whose write was given up needs no
+    /// memory. While swapoff(2) empties the area, the first process to have a
+    /// page back leaves it in the slot for the others. Each with a copy of its
+    /// own could need many times the memory that the area has.
     fn fetch(&self) -> Result<Page4K, Failed> {
         if let Some(lent) = self.lent() {
             return Ok(Page4K::Lent(lent));
@@ -465,11 +470,18 @@ impl SwapIn {
                 None => wait_for_memory(&mut waits)?,
             }
         };
+        let mut until = None;
         while let Err(error) = self.read(&frame) {
-            if error != Failed::NoMemory {
+            let now = super::now();
+            if error != Failed::NoMemory || now >= *until.get_or_insert(now + READ_PATIENCE_NS) {
                 return Err(error);
             }
-            wait_for_memory(&mut waits)?;
+            // `swapd` may help, but the device's own writes can be what it waits
+            // for, and an area that is being emptied has no pass to wait for.
+            let _ = super::ask(BATCH, ANY_ZONE);
+            if !super::sleep_until(now + RETRY_NS, WaitMode::Killable) {
+                return Err(Failed::Killed);
+            }
         }
         let mut areas = AREAS.lock();
         // The page's reference and this one are two.
@@ -486,10 +498,16 @@ impl SwapIn {
         Ok(Page4K::Own(frame))
     }
 
-    /// The frame the slot has. The bytes in it do not change while the slot has
-    /// it, as a process that writes to the page gets a copy.
+    /// The frame the slot has, if it is to be lent (`fetch`). The bytes in it do
+    /// not change while the slot has it, as a process that writes to the page
+    /// gets a copy. That takes a frame, so a page is not lent while its write is
+    /// on the way.
     fn lent(&self) -> Option<Lent> {
         let mut areas = AREAS.lock();
+        // The page's reference and this one are two.
+        if areas.draining() != Some(self.entry.area()) && areas.references(self.entry) != 2 {
+            return None;
+        }
         let held = areas.frame(self.entry)?;
         Lent::new(PhysFrame::containing_address(PhysAddr::new(held * PAGE)))
     }

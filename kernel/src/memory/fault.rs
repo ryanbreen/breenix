@@ -12,7 +12,14 @@
 //! the interrupted context's interrupt state restored. Any other kernel
 //! access to user memory resolves as before E2.9, without parking.
 use super::address_space::{AddressSpace, FaultMode, FaultSteps, KernelFaultEnv, Lookup, NoTarget, Resolution};
+#[cfg(target_arch = "aarch64")]
+use super::arch_stub::{Page, Size4KiB, VirtAddr};
 use super::file_map::{Access, FaultOutcome};
+#[cfg(target_arch = "x86_64")]
+use x86_64::{
+    structures::paging::{Page, Size4KiB},
+    VirtAddr,
+};
 
 /// The context a fault resolves in, from the handler's entry to its
 /// release, which comes before the handler raises a signal or returns. Each
@@ -93,6 +100,17 @@ pub(crate) fn lookup_of(outcome: FaultOutcome) -> Lookup<NoTarget> {
         FaultOutcome::Resolved => Lookup::Resolved,
         FaultOutcome::Signal(signal) => Lookup::Signal(signal),
         FaultOutcome::OutOfMemory => Lookup::NoMemory,
+    }
+}
+
+/// What a write fault is that copy-on-write did not resolve: one without a
+/// frame for the copy when the page still has the mark. The caller holds the
+/// page-table lock.
+pub(crate) fn cow_unresolved(table: &super::process_memory::ProcessPageTable, address: u64) -> Lookup<NoTarget> {
+    let page = Page::<Size4KiB>::containing_address(VirtAddr::new(address));
+    match table.leaf_under_mapping_lock(page) {
+        Some((_, flags)) if super::process_memory::is_cow_page(flags) => Lookup::NoMemory,
+        _ => Lookup::Unhandled,
     }
 }
 

@@ -328,7 +328,7 @@ impl BlockDevice for View {
     fn flush(&self) -> Result<(), BlockError> {
         let Some((target, _)) = &self.at else { return Ok(()) };
         let request = Request::begin(target.stats, Kind::Flush);
-        target.channel.sync()?;
+        target.channel.sync(self.patient())?;
         request.completed(0);
         Ok(())
     }

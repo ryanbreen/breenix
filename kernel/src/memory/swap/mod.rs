@@ -326,6 +326,20 @@ fn now() -> u64 {
     (seconds as u64).saturating_mul(1_000_000_000).saturating_add(nanos as u64)
 }
 
+/// Sleep until `end`. False when a signal that `mode` admits ended it.
+fn sleep_until(end: u64, mode: WaitMode) -> bool {
+    static PAUSE: WaitQueueHead = WaitQueueHead::new();
+    while now() < end {
+        match park::wait(&PAUSE, || false, Some(end), mode) {
+            Ok(WaitEnd::Interrupted(_) | WaitEnd::Killed) => return false,
+            Ok(WaitEnd::Condition | WaitEnd::Woken | WaitEnd::Timeout) => {}
+            // There was no memory to wait with. Others get the CPU even so.
+            Ok(WaitEnd::NoMemory) | Err(_) => park::retry_pause(),
+        }
+    }
+    true
+}
+
 /// The highest process ID there is.
 fn last_process() -> u64 {
     crate::process::with_process_manager(|manager| manager.last_pid()).flatten().map_or(0, ProcessId::as_u64)

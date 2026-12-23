@@ -25,8 +25,8 @@ static WAKE: WaitQueueHead = WaitQueueHead::new();
 /// Moves at the end of each pass. Set once `swapd` runs.
 static PASSES: spin::Once<Progress> = spin::Once::new();
 
-/// How long pages the device had no memory for wait before they are tried again.
-const RETRY_NS: u64 = 200_000_000;
+/// How long a page the device had no memory for waits before it is tried again.
+pub(super) const RETRY_NS: u64 = 200_000_000;
 
 /// The pages a pass looks at before it takes recently used ones too. Memory can
 /// be full of them, and a fault may be waiting for the pass.
@@ -67,7 +67,6 @@ pub(crate) fn ask(frames: usize, zones: usize) -> Option<(&'static Progress, u64
 
 fn swapd() {
     let mut hand = Hand { pid: 0, address: 0, last: 0, round: 1 };
-    static PAUSE: WaitQueueHead = WaitQueueHead::new();
     // Pages that a device had no memory for are in `late`, and in `batch` too
     // once a second device is short.
     let (mut batch, mut late) = (Batch::new(), Batch::new());
@@ -90,10 +89,7 @@ fn swapd() {
         if freed == 0 && late.waiting() {
             // Whoever waits for this pass gives up after a few. Each is to last
             // until the device can have found memory.
-            let end = super::now() + RETRY_NS;
-            while super::now() < end {
-                let _ = park::wait(&PAUSE, || false, Some(end), WaitMode::Uninterruptible);
-            }
+            super::sleep_until(super::now() + RETRY_NS, WaitMode::Uninterruptible);
         }
         if let Some(passes) = PASSES.get() {
             passes.advance();

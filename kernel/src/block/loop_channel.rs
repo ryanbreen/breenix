@@ -30,7 +30,7 @@ enum Request {
     /// `patient`: made again while it finds no memory (`patiently`).
     Read { offset: u64, data: *mut u8, len: usize, patient: bool },
     Write { offset: u64, data: *const u8, len: usize, patient: bool },
-    Sync,
+    Sync { patient: bool },
     Size,
     Private,
     Stop,
@@ -89,8 +89,8 @@ impl Channel {
         }
     }
 
-    /// Without `patient`, a read or write that finds no memory is answered with
-    /// that at once, for a caller that makes it again itself.
+    /// Without `patient`, a request that finds no memory is answered with that
+    /// at once, for a caller that makes it again itself.
     pub fn read(&self, offset: u64, buf: &mut [u8], patient: bool) -> Result<(), BlockError> {
         self.call(Request::Read { offset, data: buf.as_mut_ptr(), len: buf.len(), patient }).map(|_| ())
     }
@@ -99,8 +99,8 @@ impl Channel {
         self.call(Request::Write { offset, data: data.as_ptr(), len: data.len(), patient }).map(|_| ())
     }
 
-    pub fn sync(&self) -> Result<(), BlockError> {
-        self.call(Request::Sync).map(|_| ())
+    pub fn sync(&self, patient: bool) -> Result<(), BlockError> {
+        self.call(Request::Sync { patient }).map(|_| ())
     }
 
     pub fn size(&self) -> Result<u64, BlockError> {
@@ -188,7 +188,7 @@ impl Channel {
                     let data = unsafe { core::slice::from_raw_parts(data, len) };
                     writes.write(&file, offset, data, patient).map(|()| 0)
                 }
-                Request::Sync => writes.sync(&file).map(|()| 0),
+                Request::Sync { patient } => writes.sync(&file, patient).map(|()| 0),
                 Request::Size => patiently(|| file.size()),
                 Request::Private => patiently(|| file.private()).map(u64::from),
                 Request::Stop => break true,
@@ -198,7 +198,7 @@ impl Channel {
         // After the last close there is no one to tell of an error: a user who
         // wanted to know has flushed.
         // One that was not written is not synced, as a sync can wait for a thaw.
-        let synced = if writes.any() { writes.sync(&file) } else { Ok(()) };
+        let synced = if writes.any() { writes.sync(&file, true) } else { Ok(()) };
         drop(file);
         drop(worker);
         if stopping {
@@ -243,8 +243,8 @@ impl Unsynced {
         result
     }
 
-    fn sync(&mut self, file: &impl Backing) -> Result<(), BlockError> {
-        let result = patiently(|| file.sync());
+    fn sync(&mut self, file: &impl Backing, patient: bool) -> Result<(), BlockError> {
+        let result = if patient { patiently(|| file.sync()) } else { file.sync() };
         if result.is_ok() {
             self.bytes = 0;
         }
