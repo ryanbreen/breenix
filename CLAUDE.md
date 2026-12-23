@@ -11,7 +11,7 @@ FreeBSD standard practice and puts quality before speed. `AGENTS.md` is a link t
 - One change has the R240 at a time, for minutes. Before its turn, merge current main and build. Bring one kernel and the changed programs from that same commit, run only the cases the change can affect, and hand over. The coordinating session gives out the turns.
 - Do not compile or test what a change cannot affect.
 - No GPL or other copyleft code, and nothing from NVIDIA's proprietary driver. Permissive sources (nouveau's MIT files, envytools, Mesa) may be cited. Never commit VBIOS contents or other card firmware dumps.
-- The C library is clean-room, written from ISO C, POSIX and the Linux man pages. Never port, vendor or read musl, glibc, newlib or bionic, including when debugging. Syscall numbers and struct layouts are interface facts and may come from the published ABI headers or kernel documentation; implementations may not. `libs/libbreenix-libc` is the library, and no new work may depend on musl or glibc.
+- The C library is clean-room, written from ISO C, POSIX and the Linux man pages. Never port, vendor, or link musl, glibc, newlib, bionic, or any other existing libc, and never read, copy, or adapt another libc's source, including when debugging. Syscall numbers and struct layouts are interface facts and may come from the published ABI headers or kernel documentation; implementations may not. `libs/libbreenix-libc` is the library, and no new work may depend on musl or glibc.
 - BusyBox is not part of Breenix (ruling DEV-559): no build, image, test, fixture, or oracle uses it.
 - Follow the [clean-room OS research rule](.claude/skills/os-research/SKILL.md), which prohibits reading other OS implementations, copyleft emulator source, or other libc implementations.
 - Never change a shared suite, case, runner or threshold to make one backend pass. Fix the defect at its source.
@@ -108,7 +108,7 @@ Edit a Tier-1 file when the defect lives in it. The system call entry files (`ke
 | `kernel/src/gdt.rs` | GDT/TSS - rarely needs changes |
 | `kernel/src/per_cpu.rs` | Per-CPU data - used in hot paths |
 
-An edit to either tier says where the defect lives, adds no logging, leaves no temporary debug code, and lands with boot evidence.
+An edit to either tier says why the change belongs in that file, leaves no temporary debug code, and lands with boot evidence. In both tiers, look for these red flags: `log::*` macros, `serial_println!`, `format!` or any other string formatting, raw serial port writes (`out dx, al` to 0x3F8), and any other I/O.
 
 ## Interrupt and Syscall Development - CRITICAL PATH REQUIREMENTS
 
@@ -126,6 +126,8 @@ The interrupt and syscall paths stay pristine. The timer fires about every milli
 - NO logging on the hot path
 - NO diagnostic tracing by default
 - Frame transitions must be minimal
+
+Before approving a change to interrupt or syscall code, check that it has no `serial_println!` or logging macro, no page table operation, no lock without a `try_lock()` fallback, and no heap allocation, and that its timing-critical paths are marked with comments.
 
 If assembly calls a logging function that was removed, provide an empty `#[no_mangle]` stub rather than changing the assembly. See `kernel/src/interrupts/timer.rs`.
 
