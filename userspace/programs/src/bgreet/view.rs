@@ -7,7 +7,7 @@
 //! drawn one at a time from the field's own buffer, without a copy in a string.
 use crate::model::{Focus, Model, Screen, Tone, STARTING};
 use crate::protocol::Listed;
-use libbui::text::{draw_label_at, draw_text_medium_at, line_height_at, text_width_at, wrap};
+use libbui::text::{draw_in, draw_label_at, draw_text_medium_at, fit, line_height_at, text_width_at, wrap, Align};
 use libbui::widget::dialog::{draw_button, draw_panel, ButtonState, Column, Kind};
 use libbui::widget::group;
 use libbui::{Rect, Theme};
@@ -106,21 +106,6 @@ pub fn fields(model: &Model) -> &'static [(Focus, &'static str)] {
     }
 }
 
-/// `text`, cut to `width` with an ellipsis.
-fn fit(text: &str, width: i32, size: f32, theme: &Theme) -> String {
-    if text_width_at(text.as_bytes(), size, theme) <= width {
-        return text.into();
-    }
-    let mut cut: Vec<char> = text.chars().collect();
-    while cut.pop().is_some() {
-        let short = cut.iter().collect::<String>().trim_end().to_owned() + "\u{2026}";
-        if text_width_at(short.as_bytes(), size, theme) <= width {
-            return short;
-        }
-    }
-    String::new()
-}
-
 /// `text` in lines of about equal length, no wider than `width`.
 fn balanced(text: &str, width: i32, size: f32, theme: &Theme) -> Vec<String> {
     let lines = wrap(text, width, size, theme);
@@ -135,14 +120,6 @@ fn balanced(text: &str, width: i32, size: f32, theme: &Theme) -> Vec<String> {
     wrap(text, narrow, size, theme)
 }
 
-/// Where a line stands across its row.
-#[derive(Clone, Copy)]
-enum Align {
-    Left,
-    Middle,
-    Right,
-}
-
 struct Pen<'a> {
     fb: &'a mut Surface,
     theme: &'a Theme,
@@ -151,13 +128,7 @@ struct Pen<'a> {
 impl Pen<'_> {
     /// One line in `r`, its capitals in the middle of the row.
     fn label(&mut self, text: &str, r: Rect, align: Align, size: f32, color: Color) {
-        let free = r.w - text_width_at(text.as_bytes(), size, self.theme);
-        let x = r.x + match align {
-            Align::Left => 0,
-            Align::Middle => free / 2,
-            Align::Right => free,
-        };
-        draw_label_at(self.fb, text.as_bytes(), x, &r, size, color, self.theme);
+        draw_in(self.fb, text, &r, align, size, color, self.theme);
     }
 
     /// A line in the look's title weight, in the middle of `r`.
@@ -176,7 +147,7 @@ impl Pen<'_> {
     /// An account's round avatar with its initials, as Preferences draws it.
     fn avatar(&mut self, name: &str, login: &str, r: Rect, size: f32) {
         self.round(r, r.w / 2, group::hue(self.theme, group::avatar_hue(login.as_bytes())));
-        self.label(&group::initials(name, login), r, Align::Middle, size, self.theme.tiles.glyph);
+        self.label(&group::initials(name, login), r, Align::Center, size, self.theme.tiles.glyph);
     }
 }
 
@@ -250,7 +221,7 @@ fn secret(pen: &mut Pen, model: &Model, focus: Focus, r: Rect, pointer: Pointer)
         pen.round(part, theme.radius, theme.widget_bg_hover);
     }
     let word = if model.reveal { "Hide" } else { "Show" };
-    pen.label(word, part, Align::Middle, theme.text.small, if model.busy() { theme.text_secondary } else { theme.badge.accent_text });
+    pen.label(word, part, Align::Center, theme.text.small, if model.busy() { theme.text_secondary } else { theme.badge.accent_text });
 }
 
 /// The login name, when it says more than the full name does.
@@ -427,12 +398,12 @@ pub fn render(fb: &mut Surface, model: &Model, clock: &str, pointer: Pointer, ma
             Row::Title(text, size) => pen.title(text, r, size),
             Row::Text(text) => {
                 let text = fit(&text, r.w, theme.text.body, theme);
-                pen.label(&text, r, Align::Middle, theme.text.body, LABEL);
+                pen.label(&text, r, Align::Center, theme.text.body, LABEL);
             }
             Row::Notice(text) => {
                 pen.round(r, theme.radius + 2, theme.widget_bg_active);
                 let text = fit(text, r.w - 16, theme.text.body, theme);
-                pen.label(&text, r, Align::Middle, theme.text.body, theme.text_primary);
+                pen.label(&text, r, Align::Center, theme.text.body, theme.text_primary);
             }
             Row::Person(index) => {
                 let target = Target::Account(index);
@@ -448,7 +419,7 @@ pub fn render(fb: &mut Surface, model: &Model, clock: &str, pointer: Pointer, ma
                 }
                 let sign = if model.expanded { "\u{25be}" } else { "\u{25b8}" };
                 let inside = Rect::new(r.x + 10, r.y, r.w - 20, r.h);
-                pen.label(sign, Rect::new(inside.x + 10, r.y, 12, r.h), Align::Middle, theme.text.body, LABEL);
+                pen.label(sign, Rect::new(inside.x + 10, r.y, 12, r.h), Align::Center, theme.text.body, LABEL);
                 pen.label("Other accounts", Rect::new(inside.x + PERSON_AVATAR + 12, r.y, inside.w, r.h), Align::Left, theme.text.body, LABEL);
                 pen.label(&(model.accounts.len() - model.people).to_string(), inside, Align::Right, theme.text.small, LABEL);
                 hit(target, r);
@@ -490,7 +461,7 @@ pub fn render(fb: &mut Surface, model: &Model, clock: &str, pointer: Pointer, ma
                 } else if pointer.over == Some(target) && live {
                     pen.round(r, theme.radius, theme.widget_bg_hover);
                 }
-                pen.label(label, r, Align::Middle, theme.text.body, if live { theme.badge.accent_text } else { theme.text_secondary });
+                pen.label(label, r, Align::Center, theme.text.body, if live { theme.badge.accent_text } else { theme.text_secondary });
                 hit(target, r);
             }
         }
