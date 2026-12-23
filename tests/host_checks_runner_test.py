@@ -450,7 +450,6 @@ class SelectionAndReportTests(unittest.TestCase):
             report = hc.build_report(self.checks(), [("python-tests", "tests/x.py", "helper")],
                                      hc.load_records(directory), {"head": "abc"})
         self.assertIn("| python-tests | 2 | 1 | 1 | 0 | 0 | 0 | 1 |", report)
-        # Quoted tool output sits in a fenced block, which claim-lint does not read as claims.
         self.assertIn("```text\ntwo  exit 101  build\n    error[E0425]: boom\n```", report)
         self.assertIn("| `boot_tests` | 101 | 1 | 1 | gate.sh |", report)
         self.assertIn("| python-tests | `tests/x.py` | helper |", report)
@@ -734,7 +733,7 @@ class CoverageTests(unittest.TestCase):
                          "kernel-arm64:boot_tests,percpu_stack_custody_oracle", "kernel-x86:disable_x86_prod_init",
                          "kernel-x86:kthread_stress_test", "kernel-x86:vmnet", "kernel-arm64:gpu_fault_acceptance",
                          "rust-crates:tests/serial_rx_host", "rust-toolchain:bcc", "rust-userland:sshd",
-                         "python-scripts:scripts/test_claim_lint.py", "python-sdk:sdk/tests/image_test.py"):
+                         "python-sdk:sdk/tests/image_test.py"):
             self.assertIn(expected, ids)
         # The graphics driver runs these crates one test at a time; their work counters are process-wide.
         graphics = next(c for c in checks if c.id == "rust-crates:libs/libgfx-ref")
@@ -747,8 +746,7 @@ class CoverageTests(unittest.TestCase):
         self.assertEqual(el2.guard_allow, ("qemu-system-aarch64",))
         self.assertNotIn("python-tests:tests/arm64_el2_handoff_test.py", ids)
         by_id = {c.id: c for c in checks}
-        for name in ("effort_target_guard", "x86_qemu_policy"):
-            self.assertIn(hc.HOST_TEST_TOOLS, by_id[f"python-tests:tests/{name}_test.py"].after)
+        self.assertIn(hc.HOST_TEST_TOOLS, by_id["python-tests:tests/x86_qemu_policy_test.py"].after)
         self.assertIn(hc.HOST_TEST_TOOLS, ids)
         excluded = {path for _, path, _ in exclusions}
         for name in ("blob_cache", "egl_init", "renderer"):

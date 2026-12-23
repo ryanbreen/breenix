@@ -41,8 +41,7 @@ import time
 HERE = Path(__file__).resolve().parent
 # The gate's settings that shape what the build phase builds; the boot half reads the rest itself.
 FORWARDED = ('BREENIX_GATE_FRESH', 'BREENIX_BOOT_SUITE', 'BREENIX_QEMU_PROFILE', 'BREENIX_QEMU_STORAGE',
-             'BREENIX_GATE_KERNEL_FEATURES', 'BREENIX_TARGET_POLICY_CHECKED', 'BREENIX_CATCHUP',
-             'BREENIX_SLOT_WORKTREE', 'BREENIX_SLOT_COMMIT')
+             'BREENIX_GATE_KERNEL_FEATURES', 'BREENIX_SLOT_WORKTREE', 'BREENIX_SLOT_COMMIT')
 # Outputs a previous build left in the VM's tree; removed first, so a file the build no longer
 # produces cannot boot.
 STALE = ('userspace/programs/*.elf', 'target/test_binaries.img',

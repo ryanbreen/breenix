@@ -82,11 +82,11 @@ class VmOps:
         return {name.upper(): record[name]['userland'] if record.get(name) else
                 ('flat' if name == 'current' else 'empty') for name in ('current', 'previous', 'next')}
 
-    def stage(self, inject=None):
-        self.command('stage-candidate', *(['--inject', inject] if inject else []))
+    def stage(self):
+        self.command('stage-candidate')
         candidate = json.loads((self.run / 'candidate.json').read_text())
-        if candidate.get('commit') != self.sha or candidate.get('injectedFault') != inject:
-            raise ValueError('candidate seal does not match this commit and fault')
+        if candidate.get('commit') != self.sha:
+            raise ValueError('candidate seal does not match this commit')
         return candidate
 
     def install(self):
@@ -132,7 +132,7 @@ class VmOps:
             raise
 
     def transition(self, operation):
-        if operation not in ('promote', 'rollback'): raise ValueError('invalid upgrade transition')
+        if operation != 'promote': raise ValueError('invalid upgrade transition')
         self.command(operation)
 
     def stop(self, machine, console=None, force=False):
@@ -264,9 +264,9 @@ class QemuUpgrade(UpgradeSuite):
         self.ops.stop(self.machine, self.console, force=force)
         self.active, self.console = None, None
 
-    def install(self, inject=None):
+    def install(self):
         refs = self.ops.references()
-        candidate = self.ops.stage(inject)
+        candidate = self.ops.stage()
         # vm_install.prepare answers the installer with the candidate as NEXT,
         # as the firmware's staged NEXT slot does on metal.
         refs['NEXT'] = candidate['generation']
@@ -291,59 +291,42 @@ class QemuUpgrade(UpgradeSuite):
         self.select(self.ops.boot('current'))
         super().prepare()
 
-    def attempt(self, broken, bootable=False):
-        name = 'probe-failure' if bootable else 'broken' if broken else 'good'
+    def attempt(self, name='good'):
         before = self.snapshot()
         self.stop()
-        result = self.install('upgrade-service-down' if bootable else 'upgrade-no-ssh' if broken else None)
+        result = self.install()
         self.results[name] = result
         try:
             if result['previousGeneration'] != before['generation']:
                 raise ValueError('upgrade did not retain the original paired generation')
-            try:
-                self.select(self.ops.boot('next'))
-                result['verification'] = self.verify(result['candidateGeneration'])
-            except Exception as error:
-                result['launchError'] = type(error).__name__ + ': ' + str(error)
-                result['verification'] = dict(passed=False, sshAttempts=0, error=result['launchError'])
-                if self.ops.machine.boot != result['install']:
-                    self.select(self.ops.machine)
-            serial = self.machine.read('serial.txt') if self.active is not None else ''
-            result['candidateBooted'] = 'Breenix ARM64 Kernel Starting' in serial and 'Breenix login: ' in serial
-            passed = result['verification']['passed']
-            # A failed, bootable SSH candidate can still power off via its root
-            # console. An invalid kernel must be stopped via this run's QMP.
-            self.stop(force=not passed and not result['candidateBooted'])
-            if passed:
-                self.ops.transition('promote')
-                result['outcome'] = 'verified'
-                self.select(self.ops.boot('current'))
-            else:
-                self.ops.transition('rollback')
-                self.select(self.ops.boot('current'))
-                result['rollback'] = self.verify(result['previousGeneration'])
-                if not result['rollback']['passed']: raise ValueError('previous generation failed S21 recovery')
-                result['outcome'] = 'rolled-back'
+            self.select(self.ops.boot('next'))
+            result['verification'] = self.verify(result['candidateGeneration'])
+            if not result['verification']['passed']:
+                raise ValueError('candidate generation failed S21 verification')
+            self.stop()
+            self.ops.transition('promote')
+            result['outcome'] = 'verified'
+            self.select(self.ops.boot('current'))
             self.connect()
             after = self.snapshot()
-            expected = result['previousGeneration'] if not passed else result['candidateGeneration']
-            if after['generation'] != expected: raise ValueError('current slot selected another paired userland')
+            if after['generation'] != result['candidateGeneration']:
+                raise ValueError('current slot selected another paired userland')
             result['observations'] = [before, after]
-            if result.get('launchError'):
-                raise ValueError('candidate launch failed; current recovered: ' + result['launchError'])
-            self.host['upgrade_cases']['upgrade'](result, broken, self.baseline, bootable=bootable)
+            self.host['upgrade_cases']['upgrade'](result, self.baseline)
         finally:
             self.machines[result['install']].write('upgrade-result.json', result)
 
     def physical_reclamation(self):
+        # The install after good is the one that releases good's PREVIOUS.
         old = self.results['good']['recoveredReferences']['PREVIOUS']
-        broken = self.results['broken']
-        if old in ('flat', 'empty') or old in broken['recoveredReferences'].values():
+        self.attempt('reclamation')
+        later = self.results['reclamation']
+        if old in ('flat', 'empty') or old in later['recoveredReferences'].values():
             raise ValueError('physical reclamation needs an unreferenced completed generation')
-        serial = self.read(broken['install'], 'serial.txt')
+        serial = self.read(later['install'], 'serial.txt')
         if not re.search(r'(?m)^\[persistent\] reclaimed: ' + re.escape(old) + r'\r?$', serial):
             raise ValueError('physical installer did not reclaim the unreferenced generation')
-        self.results['physicalReclamation'] = dict(generation=old, install=broken['install'])
+        self.results['physicalReclamation'] = dict(generation=old, install=later['install'])
 
     def restore_console(self):
         pass

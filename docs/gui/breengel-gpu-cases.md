@@ -121,11 +121,6 @@ A stage error is recorded separately from the body result; it does not certify t
 later assertions. The PR records the final boot's per-case first failures against these
 owners, including any assertion not reached.
 
-### Lint records
-
-`claim-lint: scripts/claim-lint.py --base f0ed099e -> exit 0` checks the branch prose.
-Commit-message and PR-body lint records are retained in the PR description.
-
 ### Minor findings
 
 Fixed: guard both ends and check the canary after rejected uploads; set the composed

@@ -40,7 +40,7 @@ final class CLIHelpTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         let process = Process()
         process.executableURL = package.appendingPathComponent(".build/debug/breenix-runs")
-        process.arguments = ["run", "x86", "--catchup"]
+        process.arguments = ["run", "x86"]
         process.currentDirectoryURL = root
         process.environment = ["PATH": "/nonexistent", "BREENIX_ALLOW_X86_QEMU": "1",
                                "BREENIX_RUNS_STORE": root.appendingPathComponent("store").path]

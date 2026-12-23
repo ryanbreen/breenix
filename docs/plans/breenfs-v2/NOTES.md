@@ -492,14 +492,6 @@ predict a create at or below 6 us. Iterations 94-106.
   single `full` runs of one binary move up to 25%, so these are not separated either.
 - **Claim discipline.**
 
-  ```
-  claim-lint: scripts/claim-lint.py                          -> exit 1 (26 wording findings, reworded)
-  claim-lint: scripts/claim-lint.py                          -> exit 0
-  claim-lint: scripts/claim-lint.py --commit-msg <msg>       -> exit 0
-  claim-lint: scripts/claim-lint.py --files <pr-body>        -> exit 1 (1 unquantified "none", reworded)
-  claim-lint: scripts/claim-lint.py --files <pr-body>        -> exit 0
-  ```
-
 ## DEV-304 round (2026-12-07, night)
 
 Brief: DEV-304(4), rig check 2 now (the piece-sum gate withdrawn), predictions first; carve the

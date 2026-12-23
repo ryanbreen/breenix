@@ -1,6 +1,6 @@
 """Boot-host side of S21. Private SSH keys stay on the boot host.
 
-The leased driver alone powers the machine and chooses rollback; this worker only
+The leased driver alone powers the machine and chooses the slot; this worker only
 answers each verification boot with an authenticated receipt.
 """
 import json

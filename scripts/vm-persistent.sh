@@ -7,7 +7,7 @@
 # vm-persistent.sh qemu boot --run-dir DIR --mode console|desktop [--no-display] [--kernel FILE] [--slot current|next]
 #                               [--memory-mib MIB] [--ssh-port PORT] [--collab-port PORT]
 # vm-persistent.sh qemu promote|rollback --run-dir DIR
-# vm-persistent.sh qemu stage-candidate --run-dir DIR [--inject upgrade-no-ssh|upgrade-service-down]
+# vm-persistent.sh qemu stage-candidate --run-dir DIR
 # vm-persistent.sh qemu install --run-dir DIR
 # vm-persistent.sh qemu migrate|check-manifests|cutover|rescue|return --run-dir DIR
 # vm-persistent.sh qemu probe-migration --run-dir DIR --identity FILE --host-key FILE
@@ -25,7 +25,7 @@
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 umask 077
-usage() { echo 'usage: vm-persistent.sh qemu build|boot|fault-boot|reboot|stop|promote|rollback|stage-candidate|install|migrate|check-manifests|cutover|rescue|return|probe-migration|begin-retirement|reclaim-ext2 --run-dir DIR [--operator-account FILE [--system-image IMAGE | --fault panic-reboot|watchdog] | --mode console|desktop [--no-display] [--kernel FILE] [--slot current|next] [--memory-mib MIB] [--ssh-port PORT] [--collab-port PORT] | --keep | --inject feeder-hang|health-hang|upgrade-no-ssh|upgrade-service-down | --identity FILE --host-key FILE]' >&2; exit 2; }
+usage() { echo 'usage: vm-persistent.sh qemu build|boot|fault-boot|reboot|stop|promote|rollback|stage-candidate|install|migrate|check-manifests|cutover|rescue|return|probe-migration|begin-retirement|reclaim-ext2 --run-dir DIR [--operator-account FILE [--system-image IMAGE | --fault panic-reboot|watchdog] | --mode console|desktop [--no-display] [--kernel FILE] [--slot current|next] [--memory-mib MIB] [--ssh-port PORT] [--collab-port PORT] | --keep | --inject feeder-hang|health-hang | --identity FILE --host-key FILE]' >&2; exit 2; }
 [ "$#" -ge 2 ] && [ "$1" = qemu ] || usage
 op=$2; shift 2
 case "$op" in build|boot|fault-boot|reboot|stop|promote|rollback|stage-candidate|install|migrate|check-manifests|cutover|rescue|return|probe-migration|begin-retirement|reclaim-ext2) ;; *) usage ;; esac
@@ -80,8 +80,7 @@ case "$op" in
           case "$slot" in ''|current|next) ;; *) usage ;; esac; slot=${slot:-current} ;;
     fault-boot) [ -z "$system$account$kernel$mode$fault$slot" ] || usage
                 case "$inject" in ""|feeder-hang|health-hang) ;; *) usage ;; esac; mode=console ;;
-    stage-candidate) [ -z "$fault$system$account$kernel$mode$slot" ] || usage
-                     case "$inject" in ""|upgrade-no-ssh|upgrade-service-down) ;; *) usage ;; esac ;;
+    stage-candidate) [ -z "$inject$fault$system$account$kernel$mode$slot" ] || usage ;;
     probe-migration) [ -z "$inject$fault$system$account$kernel$mode$slot" ] || usage
                      [ -f "$identity" ] && [ -f "$host_key" ] || usage ;;
     reboot|stop|promote|rollback|install|migrate|check-manifests|cutover|rescue|return|begin-retirement|reclaim-ext2)
@@ -227,12 +226,7 @@ if [ "$op" = stage-candidate ]; then
     cmp -s "$candidate_tmp/account" "$candidate_tmp/readback" || { echo 'operator account staging failed' >&2; exit 1; }
     account_stat=$(debugfs -R 'stat /etc/breenix/operator-account' "$candidate_tmp/image" 2>/dev/null)
     [[ $account_stat =~ Mode:[[:space:]]+0600 ]] && [[ $account_stat =~ User:[[:space:]]+0[[:space:]]+Group:[[:space:]]+0 ]] || { echo 'operator account metadata staging failed' >&2; exit 1; }
-    if [ "$inject" = upgrade-service-down ]; then
-        debugfs -w -R 'rm /usr/sbin/sshd' "$candidate_tmp/image" >/dev/null 2>&1
-        debugfs -R 'stat /usr/sbin/sshd' "$candidate_tmp/image" > "$candidate_tmp/stat" 2> "$candidate_tmp/error"
-        ! grep -q 'Inode:' "$candidate_tmp/stat" && grep -q 'File not found' "$candidate_tmp/error" || { echo 'SSH fault did not remove the candidate daemon' >&2; exit 1; }
-    fi
-    python3 -B "$ROOT/scripts/vm-artifacts.py" seal-candidate "$ROOT" "$run" "$candidate_tmp" "$source_commit" "$inject"
+    python3 -B "$ROOT/scripts/vm-artifacts.py" seal-candidate "$ROOT" "$run" "$candidate_tmp" "$source_commit"
     exit 0
 fi
 if [ "$op" = promote ] || [ "$op" = rollback ]; then

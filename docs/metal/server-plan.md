@@ -1,8 +1,8 @@
 # The server program: Breenix as a persistent Unix server
 
 Plan, 2026-10-20, from main at 718994f6. It defines four efforts in `docs/efforts/path.json`, after the existing
-ones: `server`, `users`, `filesystem` and `toolchain`. x86-64 on the R240 leads the four, and the catch-up brings
-ARM64 QEMU, Parallels and VMware to the same bar. Two independent design passes surveyed the machine and the options;
+ones: `server`, `users`, `filesystem` and `toolchain`. x86-64 on the R240 leads the four, and
+ARM64 QEMU follows. Two independent design passes surveyed the machine and the options;
 the operator's decisions and the coordinator's rulings below chose among them. The detailed designs are:
 
 - [the copy-on-write filesystem](../fs/breenfs-design.md) (D1, the `filesystem` effort);
@@ -23,19 +23,16 @@ Operator decisions, 2026-10-20 (times ET):
   and x86-64 ABI specifications. No ported compiler. Cross-building on the Mac and pushing the result covers the
   gap until ours builds on the box.
 - **D3 Always-on (7:05 PM):** the persistent install is the R240's resting state. Test boots preempt it cleanly,
-  and the lab returns to it when the queue empties. A reboot path, the BMC watchdog, and remote upgrades with
-  automatic rollback.
+  and the lab returns to it when the queue empties. A reboot path, the BMC watchdog, and remote upgrades that
+  keep the previous kernel in the boot menu.
 - **D4 Access (7:05 PM):** LAN only (a DHCP reservation, port 22, no WAN forward), keys only, an operator account
   for daily use, and root over SSH off once that account exists.
 - **D5 Users (7:20 PM):** "a normal Unix file system layout ... I log in, not as root, I log in as myself ...
   permissions built into the system and non-root users ... a first class implementation." A users effort: full
   credentials in the kernel, accounts and their tools, su and a sudo-style admin path, the standard filesystem
   layout with owners and modes, and logging in as the operator's own account on the console and over SSH.
-- **D6 Each target (8:00 PM):** these are not x86-only efforts. They cover each target (the R240, ARM64 QEMU,
-  Parallels and VMware), each VM gets its own persistent install, and each effort's plan tests each target. x86 is
-  the lead target, as ARM64 QEMU leads GPU and BreenGL: inside these efforts, lanes iterate and are accepted on the
-  R240 first, then the catch-up brings ARM64 QEMU, Parallels and VMware to the same bar. Effort names drop the `metal-`
-  prefix.
+- **D6 Each target (8:00 PM):** these are not x86-only efforts. They cover the R240 and ARM64 QEMU, and the
+  VM gets its own persistent install. Lanes are accepted on the R240 first. Effort names drop the `metal-` prefix.
 
 Coordinator rulings:
 
@@ -59,9 +56,9 @@ Coordinator rulings:
   boot manager's test path), with no back door in the persistent install.
 - **S12:** the operator logs in to `/bin/bsh`; `bsh -c COMMAND` runs an SSH exec request and returns its command status.
   POSIX scripts request `sh -c` explicitly. Upgrades change the operator shell while preserving passwords and authorized keys.
-- **S10:** a persistent VM install mirrors the R240's: a persistent disk image per VM (system and home partitions,
-  the generation and shared-state layout, upgrade and rollback), booted by each launcher in a persistent mode that
-  keeps the disk across boots, separate from the disposable test disks. It is part of the server effort's catch-up.
+- **S10:** a persistent VM install mirrors the R240's: a persistent disk image (system and home partitions,
+  the generation and shared-state layout, upgrade and rollback), booted in a persistent mode that
+  keeps the disk across boots, separate from the disposable test disks.
 
 ## What the R240 has today
 
@@ -92,15 +89,9 @@ The server's own `users` step is the `users` effort, which replaces it (users de
 effort's `ssh-keys` milestone comes first, and the users effort's milestones follow it before the rest of the server
 milestones.
 
-**Targets.** Each effort lists `["arm64-qemu", "parallels", "vmware", "x86-metal"]`. `x86-metal` in a main-path
+**Targets.** Each effort lists `["arm64-qemu", "x86-metal"]`. `x86-metal` in a main-path
 effort's list marks an effort that x86-64 leads on bare metal ([the efforts README](../efforts/README.md), "Targets").
-The x86 tab shows the four efforts measured on the R240, and the main tab measures them on the VMs once the catch-up
-lands.
-
-**Lanes.** A lane is `<effort>/<lane>` (for example `server/services`), or a `metal-*` lane as `metal-fix/ssh-doors`
-already is. `scripts/effort-target-guard.py` lets a lane of an effort that lists `x86-metal` boot on the R240 once it
-is pushed to origin, keeps it off Parallels and VMware until the catch-up (`--catchup`), and allows ARM64 QEMU at
-any time. A lane that also carries another main-path effort's unmerged work stays refused on the R240.
+The x86 tab shows the four efforts measured on the R240, and the main tab measures them on ARM64 QEMU.
 
 **Measures.** Each milestone is measured by categories of its effort's suite (or, for `deliver`, of the `server`
 suite). The four manifests are skeletons: their categories are named and have no cases yet, and each category's cases
@@ -154,16 +145,12 @@ root.
    a one-shot choice is consumed; reboot and watchdog resets return to current; one strict authenticated SSH
    check succeeds on the returned install (S20, amended by operator ruling S25).
 9. **`remote-upgrade` (`server/remote-upgrade`).** `install-persistent` from the boot host ends with an SSH probe of
-   the verification boot and rolls back automatically when it does not answer. Validating the generation repairs
+   the verification boot; one that does not answer is left as it is, with the previous kernel in the boot menu. Validating the generation repairs
    (#2114) and reclamation (#2117) is part of this milestone.
-   *R240 acceptance:* one upgrade whose verification boot answers, and one deliberately broken upgrade that rolls back by
-   itself, with the host-key fingerprint and the `/root` and `/home` sentinels unchanged.
+   *R240 acceptance:* one upgrade whose verification boot answers, with the host-key fingerprint and the `/root` and `/home` sentinels unchanged.
 
-**Catch-up (D6, S10).** After a milestone is accepted on the R240, its categories pass on ARM64 QEMU, Parallels and
-VMware. Each VM gets a persistent disk image (system and home partitions, the generation and shared-state layout,
-upgrade and rollback), booted by its launcher in a persistent mode that keeps the disk across boots, separate from
-the disposable test disks. The watchdog acceptance uses the R240's BMC; each VM's reset path is defined by the lane that
-brings `watchdog` to it.
+**ARM64 QEMU (D6, S10).** The VM gets a persistent disk image (S10). The watchdog acceptance uses the R240's BMC; the
+VM's reset path is defined by the lane that brings `watchdog` to it.
 
 ## Order across the efforts
 
@@ -175,8 +162,8 @@ brings `watchdog` to it.
    `format` through `snapshots`; and the toolchain effort's `deliver` (after the users effort's `login`, uploading
    into `/home/operator` as `operator`) through `cc-hello`, which are userland work on ext2.
 4. The rest of the server milestones; `operator-login` before `resting-state`.
-5. Last: the filesystem effort's `power-cut` and `persistent-root`, which need reboot, the watchdog, automatic
-   rollback and the accounts in place.
+5. Last: the filesystem effort's `power-cut` and `persistent-root`, which need reboot, the watchdog,
+   remote upgrade, and the accounts in place.
 
 These efforts run alongside ARM's BreenGL work. Their code is disjoint from the GPU, BreenGL and window-manager code;
 the shared resource is R240 time, which the machine service's single lease serializes.

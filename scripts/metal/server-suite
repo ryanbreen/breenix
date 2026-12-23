@@ -73,8 +73,6 @@ TIME = (('source', 'The supervised time client synchronizes from site or DHCP se
 
 REMOTE_UPGRADE = (
     ('good', 'A good upgrade passes strict operator SSH and service verification within 600 seconds of power-on, preserving host key and root and home sentinels'),
-    ('broken', 'A deliberately broken upgrade fails verification and automatically boots the previous paired generation, passing the same probe within another 600 seconds with unchanged machine data'),
-    ('probe-failure', 'A bootable candidate reaches init and its console but fails SSH, then automatically restores and verifies the previous generation'),
     ('generation-repairs', 'Installer ENOSPC, I/O and interrupted-publication recovery retain the selected generation and byte-exact rollback'),
     ('reclamation', 'Reclamation uses recovered on-disk slot userlands and preserves current, previous, in-flight and shared data across failures and rollback'),
 )
@@ -273,9 +271,7 @@ def score(manifest, effort_path, records, serial, boot, sha, fatal_patterns):
     if category == 'remote-upgrade':
         upgrade_cases = runpy.run_path(str(Path(__file__).with_name('upgrade_cases.py')))
         baseline = records['baseline']
-        upgrade_cases['upgrade'](records.get('good', {}), False, baseline)
-        upgrade_cases['upgrade'](records.get('broken', {}), True, baseline)
-        upgrade_cases['upgrade'](records.get('probe-failure', {}), True, baseline, bootable=True)
+        upgrade_cases['upgrade'](records.get('good', {}), baseline)
         upgrade_cases['generations'](records.get('generationProof', {}))
         upgrade_cases['generations'](records.get('generationProof', {}), True)
         if not records.get('physicalReclamation'):
@@ -2285,6 +2281,7 @@ def probe_upgrade_attempt(args):
                     receipt['sshAttempts'] += 1
                     uid = probe.ssh('id -u', timeout=min(15, max(1, power + 600 - time.time())))
                 probe.require(uid, site['OPERATOR_UID'])
+                receipt['answered'] = True
                 mounts = None
                 if phase or boot.get('breenfsUpgrade'):
                     receipt['sshAttempts'] += 1

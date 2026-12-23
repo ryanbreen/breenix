@@ -2,7 +2,7 @@
 #
 # Run a host-side structural ratchet file without going through `cargo test`.
 #
-# WHY THIS EXISTS (review round 1 of #789 slice 2, finding M3)
+# WHY THIS EXISTS
 #
 # `cargo test -p breenix --test teardown_structure` cannot reach these tests on
 # a machine that lacks the forked Rust library: the root crate's build script
@@ -15,25 +15,8 @@
 # that parse source with syn/quote/proc-macro2 or read JSON with serde_json get
 # those crates from the standalone tools/structure-deps crate (see below).
 #
-# WHAT THIS DOES AND DOES NOT DO
-#
-# As of R191/PR-1 (planning/green-program/gates/
-# GATE-TOOLING-STRUCTURE-PREFLIGHT-PR1-2026-09-06.md), this script DOES run in
-# a gate: docker/qemu/lib/gate-structure-preflight.sh's
-# gate_structure_preflight function calls it once per discovered
-# tests/*_structure.rs file, and all four boot gates (4/4, pinned by
-# tests/gate_structure_preflight_wiring_structure.rs) --
-# run-aarch64-boot-test-strict.sh, run-aarch64-prod-profile-boot-test.sh,
-# run-x86-boot-tests.sh and run-x86-prod-profile-boot-test.sh -- source that
-# lib and call the function before building or booting anything, so a ratchet
-# in one of these files is now enforced on every one of those four gate runs,
-# not only when a person or an agent runs this script by hand. This
-# repository still has no GitHub Actions CI, so nothing runs a gate on every
-# commit automatically; the ratchet's enforcement is tied to a gate
-# invocation, whoever or whatever triggers it.
-#
 # Usage:
-#   scripts/run-structure-tests.sh                       # discovered suites, shared preflight
+#   scripts/run-structure-tests.sh                       # the suites that read what this branch changed
 #   scripts/run-structure-tests.sh teardown_structure    # one file, whole file
 #   scripts/run-structure-tests.sh teardown_structure scheduler_lock
 #                                                        # one file, filtered

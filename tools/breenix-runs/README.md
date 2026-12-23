@@ -1,10 +1,7 @@
 # Breenix Runs
 
-As of 2026-10-18 (S23), x86-64 requires evidence from x86-metal using the metal boot loop.
-The main path measures ARM64 QEMU, Parallels and VMware. Earlier x86 QEMU gate
-and landing requirements below are superseded by [the execution policy](../../docs/x86-execution-policy.md);
-`breenix-runs run x86` cannot execute QEMU, including with `BREENIX_ALLOW_X86_QEMU=1`;
-the variable permits only historical `--dry-run` planning.
+`breenix-runs run x86` cannot execute QEMU; `BREENIX_ALLOW_X86_QEMU=1` permits only historical `--dry-run`
+planning ([the execution policy](../../docs/x86-execution-policy.md)).
 
 SwiftPM tooling for ARM64 local QEMU runs and for inspecting stored ARM64 and x86 evidence.
 
@@ -65,7 +62,6 @@ make app
 harvest and cleanup commands without executing them. It requires
 `BREENIX_ALLOW_X86_QEMU=1`; the override does not enable execution. `--boots`,
 `--mode`, `--suite` and `--hardware` select inputs to this historical plan.
-`--catchup` is forwarded to the effort target policy check.
 
 `recover x86 <run-id>` stops and harvests a previously stored remote run, retains
 its original verdict, and removes its remote evidence directory after saving

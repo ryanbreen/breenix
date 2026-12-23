@@ -468,14 +468,5 @@ Validation for this unit:
   exit 0, no warnings, 61 seconds. The changed native module is x86-only;
   shared ARM GPU code was not changed.
 
-Claim-lint invocation record:
-
-- `scripts/claim-lint.py --files tests/gt710_gr_live_unwind_test.py tests/fixtures/gt710_gr_live_unwind.rs`: exit 0.
-- `scripts/claim-lint.py --commit-msg /tmp/gt710-live-check-msg.txt`: exit 1
-  for unquantified wording; exit 0 after changing it to the measured 3/3 count.
-- `scripts/claim-lint.py`: exit 1 for two new comments; the comments were
-  clarified without changing runtime behavior. Final invocation: exit 0.
-- `scripts/claim-lint.py --commit-msg /tmp/gt710-live-fix-msg.txt`: exit 0.
-
 No boot was performed in this unit. Hardware acceptance, console timing and
 the milestone gate remain for the acceptance unit on the final PR tree.

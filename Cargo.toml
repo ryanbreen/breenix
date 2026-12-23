@@ -697,9 +697,6 @@ name = "kernel_no_neon_guard"
 name = "kick_tick_host"
 
 [[test]]
-name = "launcher_smoke_xhci_evidence_structure"
-
-[[test]]
 name = "layout_setid"
 
 [[test]]
@@ -836,12 +833,6 @@ name = "net_rx_claim"
 
 [[test]]
 name = "page_cache_lock_order_structure"
-
-[[test]]
-name = "parallels_capture_structure"
-
-[[test]]
-name = "parallels_kill_by_name_structure"
 
 [[test]]
 name = "park_contract_structure"
@@ -1213,9 +1204,6 @@ name = "x86_boot_tests_profile_structure"
 name = "x86_breakpoint"
 
 [[test]]
-name = "x86_gate_verdict_test"
-
-[[test]]
 name = "x86_idle_flush_aged_structure"
 
 [[test]]
@@ -1229,9 +1217,6 @@ name = "x86_msi_message"
 
 [[test]]
 name = "x86_pointer_syscall"
-
-[[test]]
-name = "x86_qemu_profiles_structure"
 
 [[test]]
 name = "x86_smp_enum_structure"

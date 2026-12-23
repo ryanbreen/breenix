@@ -1,5 +1,5 @@
 {
-  "about": "Files kept byte-identical to their source tag (coordinator ruling 30, #1719). scripts/check-frozen-copies.py fails if a listed file's bytes differ from its sha256, or if any file other than these is exempt from whitespace checks; scripts/claim-lint.py skips exactly these files.",
+  "about": "Files kept byte-identical to their source tag (coordinator ruling 30, #1719). scripts/check-frozen-copies.py fails if a listed file's bytes differ from its sha256, or if any file other than these is exempt from whitespace checks.",
   "copies": [
     {
       "path": "libs/libgfx-ref/src/error.rs",

@@ -99,13 +99,8 @@ fn scripts_asserting_oracle_fail() -> Vec<PathBuf> {
         .into_iter()
         .filter(|path| {
             // A file that is not valid UTF-8 cannot carry the literal, so it is
-            // not a member of this census and reading it is not an error. The
-            // specimen: `python3 scripts/test_claim_lint.py` -- 1 of the 2
-            // claim-discipline commands a round runs -- imports
-            // `scripts/claim-lint.py` and leaves
-            // `scripts/__pycache__/claim-lint.cpython-*.pyc` behind, and the
-            // panic this replaces then reddened this ratchet on a tree
-            // whose 8 of 8 censused scripts were correctly wired.
+            // not a member of this census and reading it is not an error
+            // (a stray `scripts/__pycache__/*.pyc`, for one).
             fs::read_to_string(path)
                 .map(|text| text.contains(ORACLE_FAIL_LITERAL))
                 .unwrap_or(false)
@@ -119,7 +114,7 @@ fn scripts_asserting_oracle_fail() -> Vec<PathBuf> {
 ///
 /// R157: this reader used `read_to_string(...).unwrap_or_else(panic!)`,
 /// which panicked on any non-UTF8 file reaching this filter (e.g. a stray
-/// `scripts/__pycache__/*.pyc` left by `python3 scripts/claim-lint.py`). A
+/// `scripts/__pycache__/*.pyc`). A
 /// gate script is text by construction, so a file that fails to decode as
 /// UTF-8 is not a member of this census and is skipped rather than fatal.
 fn missing_ready_lost_wiring(scripts: &[PathBuf]) -> Vec<PathBuf> {

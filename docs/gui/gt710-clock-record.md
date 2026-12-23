@@ -55,17 +55,6 @@ performance checks and nine existing bulk/final-upload checks passed. The x86
 production `cargo build --release --bin qemu-uefi` completed without warnings.
 The decoder's scoped `clippy-driver -Dwarnings` check passed. No boot was run.
 
-Claim checks for this round:
-
-```
-claim-lint: scripts/claim-lint.py --files tests/gt710_clock_test.py tests/gt710_clock_report_test.py tests/gt710_performance_report_test.py -> exit 1 (license prose annotations added)
-claim-lint: scripts/claim-lint.py --commit-msg /tmp/gt710-clock-record/check-message -> exit 0
-claim-lint: scripts/claim-lint.py -> exit 0
-```
-
-The lint excludes extensionless files, including the scorer and notices; those
-were reviewed directly. The implementation commit message is checked as prose.
-
 ## VBIOS performance levels (G24, unit 24.7-vbios-perf)
 
 Inventory decodes the existing validated ROM image once, after `board::parse`.
@@ -128,22 +117,6 @@ on that final source. The initial x86 release build passed without warnings;
 the final-source `cargo build --release --features testing,gt710_core_probe
 --bin qemu-uefi` build passed without warnings in 1m30s. ARM code is
 unchanged: the native module is x86-only, so this unit needs no ARM build.
-
-Claim checks for this unit:
-
-```
-claim-lint: scripts/claim-lint.py --files tests/gt710_vbios_perf_test.py -> exit 1 (MIT notice annotation corrected)
-claim-lint: scripts/claim-lint.py --commit-msg /tmp/gt710-vbios-perf/check-message -> exit 0
-claim-lint: scripts/claim-lint.py --files kernel/src/gpu/gk208/perf.rs kernel/src/gpu/gk208/clock.rs tests/gt710_vbios_perf_test.py tests/gt710_clock_test.py docs/gui/gt710-clock-record.md -> exit 0
-claim-lint: scripts/claim-lint.py -> exit 0
-```
-
-The default claim check excludes extensionless notices and the scorer; their
-changed source references and read-only decoding were reviewed directly.
-
-```
-claim-lint: scripts/claim-lint.py --commit-msg /tmp/gt710-vbios-perf/change-message -> exit 0
-```
 
 ## Live observation
 

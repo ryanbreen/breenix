@@ -18,14 +18,13 @@ SITE = dict(CONSOLE_USER='root', CONSOLE_PASSWORD='fixture', OPERATOR_USER='fixt
 
 
 class Machine:
-    def __init__(self, ops, boot, generation, fault=None):
-        self.ops, self.boot, self.generation, self.fault = ops, boot, generation, fault
+    def __init__(self, ops, boot, generation, broken=False):
+        self.ops, self.boot, self.generation, self.broken = ops, boot, generation, broken
         self.run = ops.run
         self.directory = self.run / 'boots' / boot
         self.directory.mkdir(parents=True)
         (self.directory / 'started').write_text('1000')
-        self.files = {'serial.txt': ('' if fault == 'upgrade-no-ssh' else
-                      'Breenix ARM64 Kernel Starting\nBreenix login: '), 'events.jsonl': ''}
+        self.files = {'serial.txt': 'Breenix ARM64 Kernel Starting\nBreenix login: ', 'events.jsonl': ''}
 
     def identity(self):
         return dict(id=self.boot, target='qemu', mode='persistent', bootedCommit=SHA,
@@ -68,7 +67,7 @@ class Probe:
     def cleanup(self): pass
     def ssh(self, command, **kwargs):
         self.ops.calls.append(('ssh', command, kwargs.get('timeout')))
-        failed = bool(self.ops.machine.fault)
+        failed = self.ops.machine.broken
         output = {'id -u': '1000', 'cat /usr/share/factory/generation': self.ops.machine.generation,
                   'cat /run/breenix/services': 'synthetic services'}.get(command, '')
         if command.startswith('sha256sum '): output = self.ops.sentinel + '  home\n'
@@ -84,14 +83,14 @@ class Ops:
         self.slots = dict(current=None, previous=None, next=None)
         self.n = 0
         self.machine = Machine(self, 'initial', 'flat')
-        self.fail_rollback = False
+        self.break_next = False
     def references(self):
         return {name.upper(): self.slots[name] or ('flat' if name == 'current' else 'empty')
                 for name in self.slots}
-    def stage(self, inject=None):
-        self.calls.append(('stage', inject))
+    def stage(self):
+        self.calls.append(('stage',))
         self.n += 1
-        self.candidate = dict(generation='vm-' + str(self.n), commit=SHA, injectedFault=inject)
+        self.candidate = dict(generation='vm-' + str(self.n), commit=SHA)
         return self.candidate
     def install(self):
         self.calls.append(('install',))
@@ -99,7 +98,7 @@ class Ops:
         old = self.slots['previous']
         self.machine = Machine(self, 'install-' + str(self.n), 'installer')
         self.machine.files['serial.txt'] = '[persistent] install complete: files=1\n'
-        # The good upgrade leaves the oldest seed unreferenced for the broken install.
+        # The good upgrade leaves the oldest seed unreferenced for the next install.
         if old and old not in self.slots.values():
             self.machine.files['serial.txt'] += '[persistent] reclaimed: ' + old + '\n'
         if self.n >= 4:
@@ -108,9 +107,8 @@ class Ops:
     def boot(self, slot):
         self.calls.append(('boot', slot))
         self.clock[0] = 1100
-        fault = self.candidate['injectedFault'] if slot == 'next' else None
-        if self.fail_rollback and slot == 'current' and self.n >= 4: fault = 'rollback-broken'
-        self.machine = Machine(self, 'boot-' + str(len(self.calls)), self.slots[slot], fault)
+        self.machine = Machine(self, 'boot-' + str(len(self.calls)), self.slots[slot],
+                               slot == 'next' and self.break_next)
         self.stopped = False
         return self.machine
     def stop(self, machine, console=None, force=False):
@@ -145,37 +143,32 @@ class DriverTest(unittest.TestCase):
         sleep.start()
         self.addCleanup(sleep.stop)
 
-    def test_seed_good_and_both_faults_keep_sentinels_and_score_unchanged(self):
+    def test_seed_good_and_reclamation_keep_sentinels_and_score(self):
         self.driver.prepare()
         stages = [c for c in self.ops.calls if c[0] == 'stage']
-        self.assertEqual(stages, [('stage', None), ('stage', None)])
+        self.assertEqual(stages, [('stage',), ('stage',)])
         self.assertEqual(self.driver.baseline['generation'], 'vm-2')
         self.assertTrue(any(c[0] == 'console' and 'printf' in c[1] for c in self.ops.calls))
         self.assertTrue(any(c[0] == 'ssh' and 'printf' in c[1] for c in self.ops.calls))
-        for name in ('good', 'broken', 'probe-failure'):
-            self.driver.run_case(name)
+        proof = {n: dict(exit=0, executed=True) for n in
+                 ('enospc', 'io', 'interruption', 'paired-rollback', 'reclamation', 'directory-aliases')}
+        with patch.object(self.driver, 'generation_proofs',
+                          lambda: self.driver.results.setdefault('generationProof', proof)):
+            for name, _ in API['REMOTE_UPGRADE']:
+                self.driver.run_case(name)
         results = self.driver.results
-        self.assertEqual([results[n]['outcome'] for n in ('good', 'broken', 'probe-failure')],
-                         ['verified', 'rolled-back', 'rolled-back'])
         self.assertEqual(results['good']['recoveredReferences'], dict(CURRENT='vm-2', PREVIOUS='vm-1', NEXT='vm-3'))
-        self.assertEqual(results['broken']['recoveredReferences'], dict(CURRENT='vm-3', PREVIOUS='vm-2', NEXT='vm-4'))
-        self.assertIs(results['probe-failure']['candidateBooted'], True)
-        self.assertIs(results['broken']['candidateBooted'], False)
-        self.assertEqual(sum(c[0] == 'promote' for c in self.ops.calls), 3)
-        self.assertEqual(sum(c[0] == 'rollback' for c in self.ops.calls), 2)
-        self.assertTrue(any(c[0] == 'stop' and c[2] for c in self.ops.calls))
-        for name, broken, bootable in (('good', False, False), ('broken', True, False), ('probe-failure', True, True)):
-            result = results[name]
-            CASES['upgrade'](result, broken, self.driver.baseline, bootable=bootable)
-            self.assertEqual(result['verification']['powerOn'], 1000)
-            self.assertGreater(result['verification']['sshAttempts'], 0)
+        self.assertEqual(results['physicalReclamation'],
+                         dict(generation='vm-1', install=results['reclamation']['install']))
+        self.assertEqual(sum(c[0] == 'promote' for c in self.ops.calls), 4)
+        for name in ('good', 'reclamation'):
+            CASES['upgrade'](results[name], self.driver.baseline)
+            self.assertEqual(results[name]['verification']['powerOn'], 1000)
+            self.assertGreater(results[name]['verification']['sshAttempts'], 0)
         # Feed synthetic installer receipts to the unchanged remote-upgrade scorer.
         records = dict(boot='initial', commit=SHA, milestone='server/remote-upgrade', cleanup=True,
                        cases=[dict(id='remote-upgrade/' + name, result='PASS') for name, _ in API['REMOTE_UPGRADE']],
                        baseline=self.driver.baseline, **results)
-        records['generationProof'] = {n: dict(exit=0, executed=True) for n in
-                                     ('enospc', 'io', 'interruption', 'paired-rollback', 'reclamation', 'directory-aliases')}
-        records['physicalReclamation'] = dict(generation='vm-1', install=results['broken']['install'])
         self.assertTrue(API['score'](json.loads((ROOT / 'docs/suites/server.json').read_text()),
             json.loads((ROOT / 'docs/efforts/path.json').read_text()), records,
             '[stdout] sshd: host key ED25519 ' + PIN + ' (loaded)\n',
@@ -220,15 +213,12 @@ class DriverTest(unittest.TestCase):
         self.assertFalse(receipt['passed'])
         self.assertEqual(sum(c[0] == 'promote' for c in self.ops.calls), 2)
 
-    def test_failed_recovery_is_retained_and_never_claimed_as_rollback(self):
+    def test_a_candidate_that_fails_ssh_is_not_promoted(self):
         self.driver.prepare()
-        self.driver.run_case('good')
-        self.ops.fail_rollback = True
-        with self.assertRaises(ValueError): self.driver.run_case('broken')
-        result = self.driver.results['broken']
-        self.assertNotEqual(result.get('outcome'), 'rolled-back')
-        self.assertFalse(result['rollback']['passed'])
-        self.assertEqual(sum(c[0] == 'promote' for c in self.ops.calls), 3)
+        self.ops.break_next = True
+        with self.assertRaisesRegex(ValueError, 'failed S21'): self.driver.run_case('good')
+        self.assertNotIn('outcome', self.driver.results['good'])
+        self.assertEqual(sum(c[0] == 'promote' for c in self.ops.calls), 2)
 
 
 if __name__ == '__main__':

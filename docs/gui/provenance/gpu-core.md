@@ -798,7 +798,7 @@ Its rasterizer, float helpers, work counter and error definitions are byte-ident
 `libs/libfont/src/` files. Adapters use the existing LineSegment structure; they add no raster algorithm.
 The rendering input is flattened font geometry and sorted crossings; the expected coverage is consumed
 only by the suite's comparison and is not uploaded. Under ruling 30 (#1719) the four files are listed in
-`scripts/frozen-copies.json` with their source tag and SHA-256. Claim-lint and `git diff --check` skip exactly
+`scripts/frozen-copies.json` with their source tag and SHA-256. `git diff --check` skips exactly
 those files, and `scripts/check-frozen-copies.py` fails if their bytes change. The suite's expectation
 modules include them directly (ruling 32); no crate wraps them.
 
@@ -1655,15 +1655,6 @@ existing completion encoder, and the final PR #2357 review. No external
 implementation source was used. The remaining boot-settle, preparation-quota,
 CURRENT_MODE refusal-coverage and stage-restore questions are tracked in #2358.
 
-Claim-lint round notes (review m1; private temporary inputs shown by basename):
-
-- `python3 scripts/claim-lint.py --base 3c897ba8`: exit 1 (28 findings), then exit 1 (2 findings), then exit 0 after wording corrections.
-- `python3 scripts/claim-lint.py --files pr2357-followup.md`: exit 1, then exit 0 after wording correction.
-- `python3 scripts/claim-lint.py --commit-msg pr2357-merge-msg.txt`: exit 0.
-- `python3 scripts/claim-lint.py --commit-msg pr2357-context-msg.txt`: exit 0.
-- `python3 scripts/claim-lint.py --commit-msg pr2357-completion-msg.txt`: exit 0.
-
-
 ## B31: Final review validation and remaining non-GL blocker
 
 The final executable changes were built and booted at `54797eb5` after merging
@@ -1693,13 +1684,6 @@ The handoff implementation from `fbdcb593` is already an ancestor of main;
 This separate failure is #2360; the review's M3 remains open because a passing
 non-GL memory gate is unavailable. No acceptance check was relaxed and no
 unrelated handoff repair was folded into the catch-up. PR #2357 stays open.
-
-Claim-lint final notes (temporary inputs shown by basename):
-
-- `python3 scripts/claim-lint.py --base 3c897ba8`: exit 0.
-- `python3 scripts/claim-lint.py --files pr2357-body.md pr2357-comment.md`: exit 1 (wording of incomplete validation), then exit 0.
-- `python3 scripts/claim-lint.py --commit-msg pr2357-evidence-msg.txt`: exit 0.
-
 
 ## B32: Complete landing validation after the non-GL handoff repair
 

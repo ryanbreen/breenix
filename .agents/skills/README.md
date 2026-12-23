@@ -2,8 +2,8 @@
 
 This directory holds the skills that coding agents use when working on Breenix. Each
 subdirectory is one skill: a `SKILL.md` with its instructions, plus any helper scripts it needs.
-The repository's working rules live in [`AGENTS.md`](../../AGENTS.md) and
-[`CLAUDE.md`](../../CLAUDE.md); where a skill and those files disagree, the root files win.
+The repository's working rules live in [`CLAUDE.md`](../../CLAUDE.md), which `AGENTS.md`
+links to; where a skill and that file disagree, that file wins.
 
 ## Installing them in Claude Code
 
@@ -45,6 +45,6 @@ checkout of the repository:
 
 - Breenix runs no builds or tests in hosted CI. Every check runs locally, so no skill here
   creates or edits workflow files.
-- Kernel tracing and GDB come before logging: see the tracing and GDB sections of `CLAUDE.md`.
+- Kernel tracing comes before logging: see the tracing section of `CLAUDE.md`.
 - Each skill's helper scripts locate the repository root from their own path, so run them from
   anywhere inside the checkout.

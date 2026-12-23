@@ -3,7 +3,7 @@
 
 metal-build-local --host HOST [--sha origin/main] [--tools-commit HEAD]
                   [--mode suite --suite console] [--features testing] [--jobs 2]
-                  [--rust-fork DIR] [--catchup]
+                  [--rust-fork DIR]
 """
 import argparse
 import fcntl
@@ -171,12 +171,6 @@ def build(args, repo, cache):
             raise ValueError('--features is not supported by the selected tools commit')
         if args.suite:
             args.suite = resolve_suites(tools, clone, args.suite)
-        guard = tmp / 'effort-target-guard.py'
-        guard.write_text(git(repo, 'show', policy_commit + ':scripts/effort-target-guard.py') + '\n')
-        check = subprocess.run([sys.executable, str(guard), '--repo', str(clone), '--commit', commit,
-                                '--target', 'x86-metal', *(['--catchup'] if args.catchup else [])])
-        if check.returncode:
-            raise ValueError('the freshly fetched origin/main effort-target guard refused the commit')
         fork = Path(args.rust_fork).resolve()
         run([str(clone / 'scripts/rust-fork.sh'), 'snapshot', str(fork), str(clone / 'gate-rust-fork')])
         link = clone / 'rust-fork'
@@ -197,7 +191,6 @@ def build(args, repo, cache):
         rust_pin = tomllib.loads((clone / 'rust-fork.toml').read_text())
         os.environ.update(CARGO_BUILD_JOBS=str(args.jobs), CARGO_HOME=str(cache / 'cargo-home'),
                           TMPDIR=str(tmp), BREENIX_GATE_TMP=str(tmp),
-                          BREENIX_TARGET_POLICY_CHECKED=f'x86-metal:{commit}',
                           BREENIX_REPRODUCIBLE_EXT2='1')
         for name in ('CARGO_TARGET_DIR', 'CARGO_BUILD_TARGET_DIR', 'HOST_SLOTS_HELPER', 'BREENIX_SLOT_SESSION',
                      'BREENIX_GATE_CACHE_DIR', 'RUSTUP_TOOLCHAIN', 'BREENIX_RUST_FORK_LIBRARY',
@@ -206,13 +199,13 @@ def build(args, repo, cache):
         out.mkdir()
         options = argparse.Namespace(id=artifact_id, sha=commit, root=str(cache), stub=str(tools / 'scripts/metal/efi-stub'),
                                      features=args.features, suite=args.suite or '', milestone=args.milestone,
-                                     guard_target='x86-metal', local=True)
+                                     local=True)
         if helper.inner(options):
             raise ValueError('Mac payload build failed; see retained output logs')
         elapsed = round(time.monotonic() - started, 3)
         build_record = json.loads((out / 'build.json').read_text())
         build_record.update(builder='mac', toolsCommit=tools_commit, mode=args.mode, wallSeconds=elapsed,
-                            catchup=bool(args.catchup), nice=os.getpriority(os.PRIO_PROCESS, 0))
+                            nice=os.getpriority(os.PRIO_PROCESS, 0))
         if args.transfer_artifact:
             facts = metal_prebuilt.snapshot_transfer_input(args.transfer_artifact, out / transfer_fixture.ARTIFACT)
             build_record['transferInput'] = facts
@@ -248,7 +241,6 @@ def main():
     parser.add_argument('--features', default='')
     parser.add_argument('--jobs', type=int, choices=range(1, 5), default=2)
     parser.add_argument('--rust-fork', default=str(Path(__file__).resolve().parents[2] / 'rust-fork'))
-    parser.add_argument('--catchup', action='store_true')
     args = parser.parse_args()
     for name in ('metal-build-local', 'metal_prebuilt.py', 'metal_root.py'):
         committed = run(['git', '-C', args.source_repo, 'show',

@@ -33,21 +33,16 @@
 #     order-independent for the same reason: the completion marker and the
 #     snapshot that follows it are located by position within ONE capture, not
 #     by position in a concatenation of all of them.
-#     claim-lint:ok: the ordering, two-boot and age-ordering arms are covered
-#     by tests/x86_gate_verdict_test.rs.
 #   * Every marker is validated. Malformed ones are counted and skipped, so one
 #     truncated trailing marker cannot discard an otherwise readable red
 #     reading; the highest-seq VALID snapshot still decides.
-#     claim-lint:ok: both truncation shapes are covered by
-#     tests/x86_gate_verdict_test.rs.
 #
 # WHAT THE VERDICT DOES AND DOES NOT SAY
 #   A snapshot is the ledger's state at one instant. A listed thread was saved
 #   blocked and had not been restored AS OF THAT SNAPSHOT; it may have resumed
 #   afterwards. The emitted sentence says exactly that, and the snapshot's
 #   `seq` and `tick` are printed with it.
-#   claim-lint:ok: the emission contract is the one #775 ruling R137 sets and
-#   the age arms are covered by tests/x86_gate_verdict_test.rs.
+#   The emission contract is the one #775 ruling R137 sets.
 #
 #   The emission is rate-LIMITED, not periodic. `kstrandd` sleeps on the
 #   scheduler timer, so the cadence does not need the CPU to idle, but the
@@ -90,9 +85,7 @@
 #   prints it, and scripts/x86-gate-verdict.sh's rc=4 sentence, the tests and
 #   the docs all read the number back out of what is printed here rather than
 #   restating it -- finding F4.
-#   claim-lint:ok: the bound, its derivation, its single-copy property and all
-#   3 age arms are covered by tests/x86_gate_verdict_test.rs and
-#   tests/dispatch_strand_census_structure.rs.
+#   tests/dispatch_strand_census_structure.rs covers its single copy.
 #
 # Usage:  scripts/x86-strand-census.sh <serial-log> [<serial-log> ...]
 # Output: one line per listed stranded thread, a provenance/cadence line, an
@@ -124,8 +117,6 @@
 #         The two UNREADABLE rc=2 classes -- no valid snapshot at all, and
 #         snapshots from more than one boot -- still short-circuit ahead of all
 #         of them, because no verdict can be computed from those inputs at all.
-# claim-lint:ok: the 5 exit classes and the 1-outranks-2 precedence are covered
-# by tests/x86_gate_verdict_test.rs.
 
 set -euo pipefail
 
@@ -163,7 +154,7 @@ BEGIN {
     # script computes. Accepting rather than requiring them is deliberate. The
     # committed round-4 captures of 775 under
     # planning/green-program/sockets/serials/775/ carry the eight-field
-    # form and are replayed verbatim by tests/x86_gate_verdict_test.rs, so a
+    # form, so a
     # shape check that demanded eighteen fields would score those real
     # captures malformed. What holds the ten new fields on live bytes is the
     # DISPATCH_FACT_ORACLE pin in docker/qemu/run-x86-boot-tests.sh, not this
@@ -172,8 +163,7 @@ BEGIN {
     # NOTE: this comment sits INSIDE the single-quoted awk program, so it
     # carries no apostrophe and no backtick. One apostrophe here terminates
     # the program string and what is left prints 0 lines and exits 0; the
-    # first draft of this very comment did exactly that, and
-    # tests/x86_gate_verdict_test.rs caught it.
+    # first draft of this very comment did exactly that.
     valid_re = "^\\[DISPATCH_STRAND_CENSUS:seq=[0-9]+:tick=[0-9]+:ms=[0-9]+:saved=[0-9]+:stranded=[0-9]+:tids=(-|[0-9]+(,[0-9]+)*):tid_overflow=[0-9]+:ledger_overflow=[0-9]+(:[a-z_]+=[0-9]+)*\\]$"
     best_seq = -1
     valid = 0
@@ -338,8 +328,6 @@ END {
     # A RED READING IS NEVER MASKED (finding F1): a named strand outranks an
     # overflowed ledger, a stale age and a truncated capture alike, because
     # each of those three makes the reading worse than it looks, never better.
-    # claim-lint:ok: the order and its anti-masking arms are covered by
-    # tests/x86_gate_verdict_test.rs.
     if (stranded > 0) {
         printf "STRAND_CENSUS: threads_saved_blocked=%d stranded=%d lines=%d\n", saved, stranded, NR
         exit 1

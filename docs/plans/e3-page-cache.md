@@ -1373,7 +1373,7 @@ The PRs are in dependency order. Each is reviewable on its own and follows the p
   adds, and so cannot be red on the old tree, says so;
 - its tests run once, at its final head (DEV-30);
 - it builds with 0 new warnings on x86-64 and ARM64;
-- it runs claim-lint and gets the other model family's review, including a clean-room provenance check;
+- it gets the other model family's review, including a clean-room provenance check;
 - no PR runs an effort's suites. x86 evidence comes from the coordinator's batched R240 flash once QEMU shows
   the gain (DEV-31(2)), and from the program's one final run (DEV-30(2));
 - the coordinator records a QEMU bbench series before and after each PR whose "Rows" line names a row

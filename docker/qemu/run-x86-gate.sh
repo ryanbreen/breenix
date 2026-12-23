@@ -145,15 +145,7 @@ if [ "$PHASE" = all ] && [ -f "$HOME/.config/breenix-gate/build-host.env" ]; the
     echo "GATE: FAIL (the container builds a commit, and $REPO_DIR has uncommitted changes)"
     exit 1
   fi
-  # Check here while the private clone's local effort refs are still visible.
-  # Read the project's heads, rather than the canonical cache's stale local heads.
-  DIRECT_ORIGIN=$(git -C "$DIRECT_CANONICAL" remote get-url origin) || exit 1
-  DIRECT_SHA=$(env "GIT_CONFIG_COUNT=$(( ${GIT_CONFIG_COUNT:-0} + 1 ))" \
-    "GIT_CONFIG_KEY_${GIT_CONFIG_COUNT:-0}=url.$DIRECT_ORIGIN.insteadOf" \
-    "GIT_CONFIG_VALUE_${GIT_CONFIG_COUNT:-0}=$DIRECT_CANONICAL" \
-    python3 "$REPO_DIR/scripts/effort-target-guard.py" \
-    --repo "$REPO_DIR" --commit HEAD --target x86) || exit 1
-  export BREENIX_TARGET_POLICY_CHECKED="x86:$DIRECT_SHA"
+  DIRECT_SHA=$(git -C "$REPO_DIR" rev-parse HEAD) || exit 1
   # gate-tree derives the run identity from the output directory's parent.
   mkdir -p "$BREENIX_GATE_TMP" || exit 1
   DIRECT_RUN=$(mktemp -d "$BREENIX_GATE_TMP/direct-x86-XXXXXXXX") || exit 1

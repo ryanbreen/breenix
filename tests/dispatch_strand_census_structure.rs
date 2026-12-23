@@ -215,8 +215,7 @@ fn replacement_census_is_wired_to_save_restore_exit_heartbeat_and_completion() {
     // PR-1 of the critical-path logging drain APPENDS ten `DispatchLogFact`
     // fields after `ledger_overflow`. The eight fields this suite and
     // scripts/x86-strand-census.sh read keep their names, their order and
-    // their position, which is what lets the committed #775 round-4 captures
-    // still be replayed by tests/x86_gate_verdict_test.rs. The ten appended
+    // their position. The ten appended
     // fields are pinned by tests/dispatch_fact_census_structure.rs. #1885
     // appends `waiting` after them.
     assert!(census.contains(":tid_overflow={}:ledger_overflow={}{}:waiting={}]"));
@@ -334,8 +333,7 @@ fn host_consumers_have_no_removed_record_dependency() {
     // from #766's measured wake-to-dispatch distribution that TIGHTENS when
     // #766 lands, so a literal here would be a second place to update and a
     // false ratchet the day it is missed -- this repository's binding lesson
-    // from the census ratchets of #549 and #551. What holds the value on real
-    // bytes is tests/x86_gate_verdict_test.rs; what holds the SINGLE-COPY
+    // from the census ratchets of #549 and #551. What holds the SINGLE-COPY
     // property is the_staleness_bound_has_exactly_one_copy_in_the_repository
     // below (finding F4).
     assert!(strand_gate.contains("stale_limit_ms = "));
@@ -496,7 +494,6 @@ fn the_staleness_bound_has_exactly_one_copy_in_the_repository() {
     // assertion above passes vacuously.
     for expected in [
         "x86-gate-verdict.sh",
-        "x86_gate_verdict_test.rs",
         "dispatch_strand_census_structure.rs",
     ] {
         assert!(
