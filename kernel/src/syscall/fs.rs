@@ -1716,7 +1716,7 @@ pub fn sys_rename(oldpath: u64, newpath: u64) -> SyscallResult {
     sys_rename_from(AT_FDCWD, oldpath, AT_FDCWD, newpath, RenameMode::Replace)
 }
 fn sys_rename_from(olddirfd: i32, oldpath: u64, newdirfd: i32, newpath: u64, mode: RenameMode) -> SyscallResult {
-    use super::errno::{EBUSY, EINVAL, ENOENT, EOPNOTSUPP, EXDEV};
+    use super::errno::{EBUSY, EINVAL, ENOENT, EXDEV};
     use crate::fs::{errno::Errno, namei::{Last, Target}, vfs::{names, NodeKind}};
 
     // rename acts on the names themselves: neither final symlink is followed.
@@ -1757,13 +1757,12 @@ fn sys_rename_from(olddirfd: i32, oldpath: u64, newdirfd: i32, newpath: u64, mod
         (Target::User { mount, node, parent }, Target::User { mount: dest_mount, parent: dest_parent, .. }) => {
             if node == 0 { return SyscallResult::Err(ENOENT as u64); }
             if mount != dest_mount { return SyscallResult::Err(EXDEV as u64); }
-            // The userspace filesystem protocol has no no-replace rename and no exchange.
-            if mode == RenameMode::NoReplace { return SyscallResult::Err(EOPNOTSUPP as u64); }
+            // The userspace filesystem protocol has no exchange.
             if exchange { return SyscallResult::Err(EINVAL as u64); }
             let (Some(parent), Some(dest_parent)) = (parent, dest_parent) else { return SyscallResult::Err(EBUSY as u64); };
             let cred = match current_file_credentials() { Ok(c) => c, Err(e) => return SyscallResult::Err(e) };
             return ufs_status(crate::fs::ufs::path::rename(mount, node, parent, old.final_name(), dest_parent,
-                new.final_name(), old.trailing_slash || new.trailing_slash, &cred));
+                new.final_name(), mode == RenameMode::Replace, old.trailing_slash || new.trailing_slash, &cred));
         }
         (Target::User { node: 0, .. }, _) => return SyscallResult::Err(ENOENT as u64),
         (Target::User { .. }, _) | (_, Target::User { .. }) => return SyscallResult::Err(EXDEV as u64),

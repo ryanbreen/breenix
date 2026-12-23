@@ -172,6 +172,22 @@ byte inside a printable character as C1. bdm gives each child 10 seconds to reac
 not. When either exits, bdm ends both and starts them again; five in a row that each end within 60 seconds of
 starting end bdm, and init then restarts it.
 
+The login screen covers the display (ruling DEV-657): the splash's field and mark, the time at the top right, and one
+card in the middle that is as tall as what it holds. bwm in greeter mode uses its `login` look, which has no taskbar
+and no app bar and paints the splash's field, whatever look is configured, and bgreet's window has the display's size
+and no frame or controls. It is still a window of that bwm; showing the login screen without a window manager is later
+work.
+
+The card lists the people first, the account at uid 1000 at the top and chosen. The accounts that the test image's
+record `/etc/breenix/test-fixtures` names come last, behind "Other accounts". Five rows of each group show at a time;
+the arrow keys, the wheel, and a press beside the rows, above or below the thumb, move through the rest. Choosing a person, or typing, brings
+their password field with the keyboard in it; with one person the card starts there. A refusal shows "Incorrect
+password" under the field and keeps the person. A form's button is the width of its fields and cannot be pressed until
+the entries are ready; Return submits, or moves to the field that needs attention. "Show" shows the characters typed,
+until another account is chosen or Escape clears them.
+"Caps Lock is on" counts presses of the key since the login screen started, because bwm does not report the lock's
+state; bwm types the same letters either way.
+
 The socket carries frames of a 16-bit little-endian length and a body (`userspace/programs/src/bgreet/protocol.rs`).
 bdm's first frame, HELLO, names what to show and the accounts to list: those with a uid from 1000 to 65533, a
 portable name of at most 32 characters, a login shell listed in `/etc/shells`, and a name `/etc/passwd` does not
@@ -192,7 +208,8 @@ starts the account's session as above, and shows the login screen again when the
 The box account is the listed account at uid 1000 (`docs/users/layout.md`). When its shadow password field is
 empty or exactly `!`, the lock useradd and an install leave, and a login would accept the account (it has not
 expired and its shell is listed), the login screen shows the first-boot form before anything else: a new password and its confirmation, at least 8 characters (Unicode scalar values; bytes that are
-not UTF-8 count one each), at most 1,024 bytes, and no NUL. bgreet refuses a mismatch and a short password itself;
+not UTF-8 count one each), at most 1,024 bytes, and no NUL. The form states the length rule before any mistake and
+says under the second field, as it is typed, whether the two match; bgreet sends neither a mismatch nor a short password.
 bdm checks the length again and re-reads the shadow field for each SETUP. `bu_shadow::first_password` writes a
 500,000-round SHA-512-crypt hash and today's change day, and only over an empty field or `!`, under the account
 database's lock, so a SETUP that races an administrator's change is refused. bdm writes
@@ -203,7 +220,8 @@ shell is not listed. `passwd -l` on an account with no hash leaves exactly `!`, 
 install lock: the shadow field alone cannot tell an administrator's lock of a hashless account from a fresh install.
 
 The ARM64 dev VM's operator account is reset to `!` once by `scripts/devvm.sh provision` (a marker in the VM's base
-directory records it), so the operator chooses that password at the first-boot form. Dev VM builds and upgrades
+directory records it), and provision then restarts bdm, so the first-boot form appears and the operator chooses that
+password there. Dev VM builds and upgrades
 still stage the site's password hash as before; an upgrade before the first-boot form is used puts that hash back.
 R240 test roots keep staging their passwords.
 

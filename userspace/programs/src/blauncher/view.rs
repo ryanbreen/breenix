@@ -208,6 +208,15 @@ impl State {
 const ICON: i32 = 24;
 const ICON_GAP: i32 = 10;
 
+/// The icon a program shows in the list, for the programs that have one of their own.
+fn app_icon(app: &catalog::Entry) -> Option<Icon> {
+    match app.argv.first().map(String::as_str) {
+        Some("/usr/bin/bfiles") => Some(Icon::Files),
+        _ if app.mode == catalog::Mode::Terminal => Some(Icon::Program),
+        _ => None,
+    }
+}
+
 pub fn render(
     fb: &mut Surface, w: usize, h: usize,
     state: &State,
@@ -286,15 +295,15 @@ pub fn render(
         let Some(app) = filtered.get(row.index) else { return };
         let r = row.rect;
         let tile = Rect::new(r.x + ICON_GAP, r.y + (r.h - ICON) / 2, ICON, ICON);
-        if app.mode == catalog::Mode::Gui {
+        if let Some(icon) = app_icon(app) {
+            icons::draw(fb, icon, tile.x, tile.y, ICON, &palette);
+        } else {
             let hue = group::avatar_hue(app.name.as_bytes());
             group::draw_tile(fb, &tile, theme.tiles.radius, group::hue(theme, hue));
             let initial: String = app.name.chars().take(1).flat_map(char::to_uppercase).collect();
             let glyph_w = measure_text_ttf(ttf.as_mut(), &initial, font_size, raster);
             text.push(initial, px(tile.x) + (px(ICON) - glyph_w) / 2, px(tile.y) + (px(ICON) - char_h) / 2,
                 font_size, theme.tiles.glyph, view);
-        } else {
-            icons::draw(fb, Icon::Program, tile.x, tile.y, ICON, &palette);
         }
         let x = px(tile.right() + ICON_GAP);
         let width = px(r.right() - ICON_GAP) - x;
