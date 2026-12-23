@@ -40,8 +40,8 @@ program (EINVAL) unless:
 
 Such a program ends after at most as many steps as it has instructions. A thread's filters may hold 32768 instructions
 together, counting 4 more for each filter already there; the next one fails with ENOMEM. That bounds each thread, not
-each user. A full thread holds about 512 KiB of kernel memory, and no user or process is charged for it. RLIMIT_NPROC
-bounds a user's threads, and so the total, but it is unlimited by default; then only the system's thread limit does.
+each user. A full thread holds about 512 KiB of kernel memory, and no user or process is charged for it. RLIMIT_NPROC,
+unlimited by default, bounds a user's threads but not the total: an open pidfd keeps an ended thread's filters.
 
 ## Running filters
 
