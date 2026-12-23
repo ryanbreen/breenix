@@ -951,11 +951,16 @@ fn removed_while_open(p: &str) -> CaseResult {
     let held = Directory::open(p)?;
     let fd = held.file.fd();
     let ino = fs::fstat(fd)?.st_ino;
+    let mut stream = std::fs::read_dir(p).map_err(|e| e.to_string())?;
     fs::rmdir(p)?;
     errno(observed::stat(p, false), 2)?;
     let gone = fs::fstat(fd)?;
     check(gone.st_ino == ino && gone.is_dir() && gone.st_nlink == 0, "fstat does not show an unlinked directory")?;
-    check(dirents(fd)?.is_empty(), "a removed directory lists entries")?;
+    // getdents(2) gives ENOENT, and readdir(3) the end of the stream.
+    let mut records = [0u8; 256];
+    let read = request(nr::GETDENTS64, [fd.raw(), records.as_mut_ptr() as u64, records.len() as u64, 0]);
+    check(matches!(read, Err(Error::Os(libbreenix::Errno::ENOENT))), "getdents64 of a removed directory is not ENOENT")?;
+    check(stream.next().is_none(), "readdir of a removed directory is not at its end")?;
     errno(at(nr::OPENAT, fd, "new", [u64::from(O_CREAT | O_RDWR), 0o666]), 2)?;
     errno(at(nr::MKDIRAT, fd, "new", [0o777, 0]), 2)?;
     request(nr::FCHMOD, [fd.raw(), 0o700, 0, 0])?;

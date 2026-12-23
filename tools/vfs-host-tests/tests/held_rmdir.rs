@@ -47,11 +47,12 @@ fn rmdir(fs: &dyn FileSystem, dir: u64, name: &[u8]) -> Result<(), Errno> {
     fs.remove(dir, name, Remove { directory: true, expected, owner, parent: fs.getattr(dir)?.attrs })
 }
 
-fn listed(fs: &Arc<dyn FileSystem>, node: &Arc<VNode>) -> Vec<Vec<u8>> {
+/// getdents64 through the holder's descriptor at `pos`, and the names it gave.
+fn listed(fs: &Arc<dyn FileSystem>, node: &Arc<VNode>, pos: u64) -> (Result<u64, Errno>, Vec<Vec<u8>>) {
     let mut names = Vec::new();
     let open = OpenFile::new(fs.clone(), node.clone());
-    open.dirents(0, &mut |entry, _| { names.push(entry.name); Ok(true) }).unwrap();
-    names
+    let end = open.dirents(pos, &mut |entry, _| { names.push(entry.name); Ok(true) });
+    (end, names)
 }
 
 /// The contract BreenFS, tmpfs, and ext2 share, on an empty root.
@@ -70,7 +71,10 @@ fn removes_a_held_directory(fs: Arc<dyn FileSystem>) {
     assert_eq!(fs.getattr(root).unwrap().nlink, links);
     let gone = fs.getattr(dir).unwrap();
     assert_eq!((gone.ino, gone.kind, gone.nlink), (dir, NodeKind::Directory, 0));
-    assert_eq!(listed(&fs, &held), Vec::<Vec<u8>>::new());
+    // getdents(2): ENOENT, before the dots and after them.
+    for pos in [0, 2] {
+        assert_eq!(listed(&fs, &held, pos), (Err(Errno(ENOENT)), Vec::new()));
+    }
 
     let file = fs.create(root, b"file", FILE).unwrap();
     let absent = Err(Errno(ENOENT));

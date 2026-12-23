@@ -2,7 +2,6 @@
 //! with the caller, so duplicated descriptors can share their position lock.
 use super::{DirEnt, DirName, FileSystem, NodeKind, VNode};
 use crate::fs::errno::Errno;
-use crate::syscall::errno::ENOENT;
 use alloc::sync::Arc;
 use core::sync::atomic::AtomicU64;
 
@@ -38,19 +37,9 @@ impl OpenFile {
 
     /// `dirents` with each name lent to the sink for its call
     /// (`FileSystem::readdir_names`). A directory removed while this
-    /// description holds it has an empty listing, without dots (POSIX rmdir).
+    /// description holds it is ENOENT at any position (getdents(2)); the C
+    /// library's readdir gives its caller the end of the stream.
     pub fn dirent_names(
-        &self,
-        pos: u64,
-        emit: &mut dyn FnMut(DirName<'_>, u64) -> Result<bool, Errno>,
-    ) -> Result<u64, Errno> {
-        match self.live_dirent_names(pos, emit) {
-            Err(Errno(ENOENT)) if self.fs.getattr(self.node.ino)?.nlink == 0 => Ok(pos),
-            listed => listed,
-        }
-    }
-
-    fn live_dirent_names(
         &self,
         mut pos: u64,
         emit: &mut dyn FnMut(DirName<'_>, u64) -> Result<bool, Errno>,
