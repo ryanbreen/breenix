@@ -116,7 +116,8 @@ it had read pages into.
   back is not also kept in swap.
 - A header that lists bad pages is refused with EINVAL.
 - `SWAP_FLAG_DISCARD` discards the whole area once, at `swapon`, if the device
-  can. Freed pages are not discarded one by one.
+  can. Freed pages are not discarded one by one, so with the policy for those
+  alone (`swapon --discard=pages`) nothing is discarded.
 - A swap file is refused with EINVAL. Use a partition or a loop device. While the
   filesystem that holds a loop device's file is frozen, pages in that area cannot
   be written or read, and their processes wait for the thaw. `swapd` waits too if

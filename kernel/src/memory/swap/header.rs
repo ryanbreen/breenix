@@ -20,23 +20,29 @@ const VERSION: u32 = 1;
 pub const SWAP_FLAG_PREFER: u32 = 0x8000;
 pub const SWAP_FLAG_PRIO_MASK: u32 = 0x7fff;
 pub const SWAP_FLAG_DISCARD: u32 = 0x1_0000;
+/// With SWAP_FLAG_DISCARD, one of its two parts alone (swapon(8), --discard):
+/// the whole area at swapon, or pages as they are freed.
+pub const SWAP_FLAG_DISCARD_ONCE: u32 = 0x2_0000;
+pub const SWAP_FLAG_DISCARD_PAGES: u32 = 0x4_0000;
+const DISCARDS: u32 = SWAP_FLAG_DISCARD | SWAP_FLAG_DISCARD_ONCE | SWAP_FLAG_DISCARD_PAGES;
 
 /// What a swapon(2) flags argument asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Request {
     /// SWAP_FLAG_PREFER's priority; without the flag the kernel chooses one.
     pub priority: Option<i32>,
+    /// Discard the whole area first.
     pub discard: bool,
 }
 
 /// A flag this kernel does not know is refused (EINVAL).
 pub fn request(flags: u32) -> Option<Request> {
-    if flags & !(SWAP_FLAG_PREFER | SWAP_FLAG_PRIO_MASK | SWAP_FLAG_DISCARD) != 0 {
+    if flags & !(SWAP_FLAG_PREFER | SWAP_FLAG_PRIO_MASK | DISCARDS) != 0 {
         return None;
     }
     Some(Request {
         priority: (flags & SWAP_FLAG_PREFER != 0).then_some((flags & SWAP_FLAG_PRIO_MASK) as i32),
-        discard: flags & SWAP_FLAG_DISCARD != 0,
+        discard: flags & SWAP_FLAG_DISCARD != 0 && flags & DISCARDS != SWAP_FLAG_DISCARD | SWAP_FLAG_DISCARD_PAGES,
     })
 }
 

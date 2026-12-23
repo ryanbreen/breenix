@@ -61,8 +61,26 @@ fn flags_give_a_priority_or_leave_it_to_the_kernel() {
     assert_eq!(request(0x8000), Some(Request { priority: Some(0), discard: false }));
     assert_eq!(request(0xffff), Some(Request { priority: Some(32767), discard: false }));
     assert_eq!(request(0x1_8005), Some(Request { priority: Some(5), discard: true }));
-    assert_eq!(request(0x2_0000), None);
+    assert_eq!(request(0x8_0000), None);
     assert_eq!(request(1 << 31), None);
+}
+
+/// swapon(8), --discard: `once` is the whole area at swapon, `pages` is freed
+/// pages alone, and without a policy it is both. The flags are what our swapon
+/// sends for each.
+#[test]
+fn a_discard_policy_says_whether_the_whole_area_goes() {
+    for (flags, priority, discard) in [
+        (0x1_0000, None, true),
+        (0x3_0000, None, true),
+        (0x5_0000, None, false),
+        (0x7_0000, None, true),
+        (0x5_8005, Some(5), false),
+        // A policy says how to discard, not to do it.
+        (0x2_0000, None, false),
+    ] {
+        assert_eq!(request(flags), Some(Request { priority, discard }), "{flags:#x}");
+    }
 }
 
 #[test]
