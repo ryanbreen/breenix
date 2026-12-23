@@ -46,7 +46,7 @@
 //!
 //! Places ([`Place`]), the first folder, one or several selected ([`Choose`]), which files
 //! are dimmed and cannot be opened ([`FileBrowser::set_filter`]), and the clock the Modified
-//! column reads dates against ([`FileBrowser::set_clock`]).
+//! column reads dates against, for a source without a clock ([`FileBrowser::set_clock`]).
 
 pub mod format;
 pub mod icons;
@@ -84,6 +84,10 @@ pub trait FolderSource {
     /// One finished read: the folder and its entries, or a message saying why it could not be
     /// read.
     fn poll(&mut self) -> Option<Answer>;
+    /// The time now, and the seconds east of UTC at any time, for the Modified column.
+    fn clock(&self) -> Option<(i64, fn(i64) -> i64)> {
+        None
+    }
 }
 
 /// A sidebar place's icon.
@@ -233,7 +237,11 @@ pub struct FileBrowser {
     rename: Option<Rename>,
     filter: Option<Filter>,
     focused: bool,
-    clock: (i64, i64),
+    /// The time now, and the local seconds east of UTC at a time.
+    now: i64,
+    offset: fn(i64) -> i64,
+    /// `offset` at `now`, as last asked.
+    east: i64,
     redraw: bool,
     /// Room the shell keeps at the path bar's left and right for its own controls.
     bar_room: (i32, i32),
@@ -288,7 +296,9 @@ impl FileBrowser {
             rename: None,
             filter: None,
             focused: true,
-            clock: (0, 0),
+            now: 0,
+            offset: |_| 0,
+            east: 0,
             redraw: true,
             bar_room: (0, 0),
         };
@@ -402,10 +412,14 @@ impl FileBrowser {
         entry.is_dir || self.filter.as_ref().is_none_or(|keep| keep(entry))
     }
 
-    /// The time now and the local offset east of UTC, both in seconds, for the Modified column.
-    pub fn set_clock(&mut self, now: i64, offset: i64) {
-        if self.clock != (now, offset) {
-            self.clock = (now, offset);
+    /// The time now in seconds after the epoch, and the local seconds east of UTC at any time,
+    /// for the Modified column. `exchange` takes them from a source that has them.
+    pub fn set_clock(&mut self, now: i64, offset: fn(i64) -> i64) {
+        // What the column shows changes with the day and the zone, not with each second.
+        let shown = |now: i64, east: i64| ((now + east).div_euclid(86_400), east);
+        let old = shown(self.now, core::mem::replace(&mut self.east, offset(now)));
+        (self.now, self.offset) = (now, offset);
+        if old != shown(now, self.east) {
             self.touch();
         }
     }
@@ -579,9 +593,12 @@ impl FileBrowser {
 
     // ---- Folder reading ----
 
-    /// Hand the source the folders asked for and take in what it has read. Returns whether the
-    /// browser changed.
+    /// Hand the source the folders asked for and take in what it has read, and its clock.
+    /// Returns whether a folder arrived.
     pub fn exchange(&mut self, source: &mut dyn FolderSource) -> bool {
+        if let Some((now, offset)) = source.clock() {
+            self.set_clock(now, offset);
+        }
         for p in self.model.take_requests() {
             source.request(&p);
         }

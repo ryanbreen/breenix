@@ -213,7 +213,7 @@ pub(super) fn draw(b: &FileBrowser, fb: &mut FrameBuf, theme: &Theme) {
         }
         if date_col.w > 0 {
             let s = match entry.modified {
-                Some(t) => fmt::modified(t, b.clock.0, b.clock.1),
+                Some(t) => fmt::modified(t, b.now, b.offset),
                 None => "\u{2014}".as_bytes().to_vec(),
             };
             let s = fit(&s, date_col.w - if b.rows.scrolls() { 12 } else { 0 }, small, theme);

@@ -279,8 +279,9 @@ impl FilePicker {
         self.browser.set_time(time_ms);
     }
 
-    /// The time now and the local offset east of UTC, both in seconds, for the Modified column.
-    pub fn set_clock(&mut self, now: i64, offset: i64) {
+    /// The time now in seconds after the epoch, and the local seconds east of UTC at any time,
+    /// for the Modified column. `exchange` takes them from a source that has them.
+    pub fn set_clock(&mut self, now: i64, offset: fn(i64) -> i64) {
         self.browser.set_clock(now, offset);
     }
 
@@ -297,8 +298,11 @@ impl FilePicker {
 
     // ---- The system ----
 
-    /// Hand the source the folders to read or make, and take in what it has done.
+    /// Hand the source the folders to read or make, and take in what it has done, and its clock.
     pub fn exchange(&mut self, source: &mut dyn PickerSource) -> PickerEvent {
+        if let Some((now, offset)) = source.clock() {
+            self.set_clock(now, offset);
+        }
         for p in self.browser.take_requests() {
             source.request(&p);
         }

@@ -62,7 +62,7 @@ fn places() -> Vec<Place> {
 
 fn browser(r: Rect, start: &[u8], choose: Choose, theme: &Theme) -> FileBrowser {
     let mut b = FileBrowser::new(r, places(), HOME, start, choose, theme);
-    b.set_clock(NOW, 0);
+    b.set_clock(NOW, |_| 0);
     b.exchange(&mut Samples::default());
     b
 }

@@ -236,7 +236,8 @@ administrator's change goes through bprefs-helper:
 - `zone NAME` points `/etc/localtime` at `/usr/share/zoneinfo/NAME` with a link published by rename. The name is
   letters, digits, and `_-+./`, its parts neither empty nor starting with a dot, and the file it names must stay
   inside the zone directory and begin with `TZif`. `UTC` removes `/etc/localtime`. Images ship no compiled zones
-  yet, so `UTC` is the zone a stock system offers.
+  yet, so `UTC` is the zone a stock system offers. The desktop shows US Eastern time on a system without the file
+  (`docs/gui/breengel.md` section 9.4).
 - `network-time on SERVERS` replaces the server lines of `/etc/breenix/sntp-servers` with up to four host names or
   addresses (an empty list leaves the servers DHCP gives) and keeps the comments, writes `on` to `/etc/breenix/network-time`,
   and runs `svc restart ntp`. `network-time off` writes `off` and runs `svc stop ntp`. When svc fails, both files
