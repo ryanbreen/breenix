@@ -24,7 +24,7 @@
 #   ./userspace/programs/build.sh --arch aarch64   # aarch64
 #   ./userspace/programs/build.sh --arch aarch64 -p NAME [-p NAME...] [--stage DIR]
 #     Build only the named programs, of userland/ or userspace/programs, and what they
-#     depend on, without installing them for an image. --stage copies each to DIR/NAME.elf.
+#     depend on, without installing them for an image. --stage copies each to DIR, as the image names it.
 #   ./userspace/programs/build.sh --hosted-bin NAME [--features FEATURES]
 #     Build a single bin into target/hosted for the selected architecture.
 #     For E25 self-host, use --hosted-bin suite-self-host --features self-host.
@@ -652,9 +652,10 @@ build_userland_packages() {
         --target-dir "$SCRIPT_DIR/target" --target "$TARGET_JSON" --profile "$profile" "${packages[@]}"
 }
 
-# build_programs [ARGUMENT...]: the binaries of userspace/programs.
+# build_programs [ARGUMENT...]: the binaries of userspace/programs. After a change to what
+# they depend on, `cargo update --workspace` there brings Cargo.lock up to date.
 build_programs() {
-    cargo build --release --target "$TARGET_JSON" "${LEGACY_GRAPHICS_FEATURES[@]}" "$@"
+    cargo build --locked --release --target "$TARGET_JSON" "${LEGACY_GRAPHICS_FEATURES[@]}" "$@"
 }
 
 # Make each call that build_plan.py printed.
@@ -703,7 +704,7 @@ build_rust_programs() (
         link_map="$SCRIPT_DIR/target/hosted/$TARGET_DIR-hosted/release/$HOSTED_BIN.map"
         # Keep hosted ELFs out of the ordinary install pool. cargo rustc
         # passes the arguments after -- to this bin's rustc invocation only.
-        CARGO_PROFILE_RELEASE_PANIC=unwind cargo rustc --release -Z build-std=std,panic_unwind --target "$HOSTED_TARGET_JSON" --target-dir "$SCRIPT_DIR/target/hosted" \
+        CARGO_PROFILE_RELEASE_PANIC=unwind cargo rustc --locked --release -Z build-std=std,panic_unwind --target "$HOSTED_TARGET_JSON" --target-dir "$SCRIPT_DIR/target/hosted" \
             "${LEGACY_GRAPHICS_FEATURES[@]}" "${HOSTED_FEATURES[@]}" --bin "$HOSTED_BIN" -- \
             "-Clink-arg=-T$SCRIPT_DIR/linker-hosted.ld" -Clink-arg=--eh-frame-hdr "-Clink-arg=-Map=$link_map" "${extra_link_flags[@]}" || exit 1
         shasum -a 256 "$HOSTED_LIBC_RELEASE_DIR/libc.a" >> "$link_map"
@@ -831,7 +832,10 @@ if [[ ${#NAMED[@]} -gt 0 ]]; then
         mkdir -p "$STAGE"
         while read -r _ names; do
             for name in $names; do
-                cp "$SCRIPT_DIR/target/$TARGET_DIR/release/$name" "$STAGE/$name.elf"
+                installed="$name"
+                # As STD_BINARIES below has it.
+                [[ "$name" != hello_std_real ]] || installed=hello_world
+                cp "$SCRIPT_DIR/target/$TARGET_DIR/release/$name" "$STAGE/$installed.elf"
             done
         done <<< "$BUILD_PLAN"
     fi

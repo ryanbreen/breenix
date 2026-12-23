@@ -13,6 +13,7 @@ scripts/lanes.py status
 `run` locks the first free lane, moves it with `git switch`, syncs the pinned Rust library, and
 runs the command there at nice 15 with `CARGO_BUILD_JOBS=4`. When the six are taken, it tries
 again five seconds later. The lock ends when the command does, even if `run` itself was killed.
+If it was killed while it prepared the lane, the lock ends when that step does.
 
 - `--branch` puts the lane on that branch, and leaves the branch free when the command ends. git
   refuses a branch that another checkout has; use `--commit` for it.
@@ -34,5 +35,5 @@ replaced as a whole at each change:
 ```
 
 A lane with a null task is idle, and `since` says since when. It is null if the lane has not been
-used. A null branch beside a task means `--commit`. A task killed with SIGKILL leaves its entry
-until the next change. `lanes.py status` corrects the file, then prints it.
+used. A null branch beside a task means `--commit`. A task that was killed can leave its
+entry until the next change. `lanes.py status` corrects the file, then prints it.

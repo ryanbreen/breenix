@@ -69,7 +69,8 @@ if __name__ == "__main__":
     if "--target" in flags and "--crate-type" in flags and "--out-dir" in flags:
         image_flags(flags)
         if flags[flags.index("--crate-type") + 1] == "bin":
-            status = subprocess.run([compiler, *flags]).returncode
+            # rustc takes its job tokens from descriptors that Cargo opened.
+            status = subprocess.run([compiler, *flags], close_fds=False).returncode
             if status:
                 sys.exit(status if status > 0 else 128 - status)
             record_link_inputs(flags)

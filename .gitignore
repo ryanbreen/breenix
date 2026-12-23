@@ -19,6 +19,7 @@ Cargo.lock
 !toolchain/Cargo.lock
 !tools/structure-deps/Cargo.lock
 !userland/Cargo.lock
+!userspace/programs/Cargo.lock
 
 # Build directories
 build/

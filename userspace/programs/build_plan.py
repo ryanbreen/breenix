@@ -22,8 +22,10 @@ from userland_programs import program_name
 # Built with a feature that must not reach libuitest in the ordinary applications.
 ARTIFACTS = ('suite-ui-testing', 'suite-gui-apps', 'ui-runner-fixture_test')
 HOSTED = ('suite-rust-host',)
-# scripts/install-layout.sh installs these names as links to a program with another name.
-LINKS = {'[': 'bracket', 'sh': 'psh', 'ash': 'psh', 'c++filt': 'cxxfilt', 'mklost+found': 'mklost-found'}
+# Installed names of a program with another name: links that scripts/install-layout.sh makes,
+# and the one program that build.sh renames.
+LINKS = {'[': 'bracket', 'sh': 'psh', 'ash': 'psh', 'c++filt': 'cxxfilt', 'mklost+found': 'mklost-found',
+         'hello_world': 'hello_std_real'}
 
 
 def metadata(manifest, *options):
@@ -108,7 +110,7 @@ def plan(names, metadata, programs, layout):
 
 def main():
     names = sys.argv[1:]
-    # Only a named program needs this list. --no-deps, because that workspace's lock file is not in git.
+    # Only a named program needs this list, and it needs no dependencies.
     programs = [name for package in metadata('userspace/programs/Cargo.toml', '--no-deps')['packages']
                 for name in binaries(package)] if names else []
     layout = (ROOT / 'libs/libbreenix/src/layout.tsv').read_text()

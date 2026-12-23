@@ -13,6 +13,10 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 
 
+# A step of the lane's preparation that says its pid and stays, if the test asks it to.
+HOLD = '#!/bin/sh\n[ "$LANES_TEST_HOLD" != {} ] || {{ echo $$ > "$LANES_TEST_PID"; exec sleep 100; }}\n'
+
+
 class LanesTest(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -22,11 +26,15 @@ class LanesTest(unittest.TestCase):
         (self.repo / 'scripts').mkdir(parents=True)
         shutil.copy2(ROOT / 'scripts/lanes.py', self.repo / 'scripts')
         fork = self.repo / 'scripts/rust-fork.sh'
-        fork.write_text('#!/bin/sh\n')
+        fork.write_text(HOLD.format('sync'))
         fork.chmod(0o755)
         (self.repo / 'same').write_text('same')
         (self.repo / 'edited').write_text('one')
         self.git('init', '--quiet', '-b', 'main')
+        hook = self.repo / '.git/hooks/post-checkout'
+        hook.parent.mkdir(exist_ok=True)
+        hook.write_text(HOLD.format('checkout'))
+        hook.chmod(0o755)
         self.git('add', '.')
         self.commit('one')
         self.git('switch', '--quiet', '-c', 'topic')
@@ -40,9 +48,10 @@ class LanesTest(unittest.TestCase):
     def commit(self, message):
         self.git('-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '--quiet', '-am', message)
 
-    def start(self, *arguments):
+    def start(self, *arguments, **environment):
         process = subprocess.Popen(['python3', self.repo / 'scripts/lanes.py', *arguments], text=True,
-                                   env={**os.environ, 'BREENIX_LANES_DIR': str(self.lanes)}, stdout=subprocess.PIPE)
+                                   env={**os.environ, 'BREENIX_LANES_DIR': str(self.lanes), **environment},
+                                   stdout=subprocess.PIPE)
         self.addCleanup(process.stdout.close)
         return process
 
@@ -80,6 +89,21 @@ class LanesTest(unittest.TestCase):
             task.terminate()
             task.wait()
         self.assertEqual({lane['task'] for lane in self.status()['lanes']}, {None})
+
+    def test_a_lane_stays_taken_while_a_killed_task_is_still_preparing_it(self):
+        pipe = self.repo.parent / 'pid'
+        os.mkfifo(pipe)
+        for lane, (step, kill) in enumerate([('checkout', signal.SIGKILL), ('sync', signal.SIGKILL),
+                                             ('sync', signal.SIGINT)], 1):
+            with self.subTest(step=step, signal=kill.name):
+                task = self.start('run', '--task', step, '--commit', 'main', '--', 'true',
+                                  LANES_TEST_HOLD=step, LANES_TEST_PID=str(pipe))
+                held = pipe.read_text().strip()
+                self.addCleanup(subprocess.run, ['kill', held], stderr=subprocess.DEVNULL)
+                task.send_signal(kill)
+                task.wait()
+                self.assertEqual(self.status()['lanes'][lane - 1]['task'], step)
+                self.assertEqual(self.run_in('--commit', 'main', '--', 'pwd'), [f'{self.lanes}/lane-{lane + 1}'])
 
     def test_a_move_keeps_unchanged_files_and_uncommitted_work(self):
         show = ['--', 'sh', '-c', 'python3 -c "import os; print(os.stat(\'same\').st_mtime_ns)"; cat edited']

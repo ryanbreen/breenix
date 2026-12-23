@@ -1078,7 +1078,7 @@ fn checkout(repo: &Path, source: &Path, commit: &str) -> Result<()> {
 
 /// Read what scripts/install-layout.sh put under `root`. `owners` is its list of the owners
 /// that an unprivileged build cannot set.
-pub(super) fn layout_tree(root: &Path, owners: &str) -> Result<Tree> {
+fn layout_tree(root: &Path, owners: &str) -> Result<Tree> {
     let owners: BTreeMap<&Path, &str> = owners
         .lines()
         .filter_map(|line| line.split_once('\t'))
@@ -1128,6 +1128,42 @@ pub(super) fn layout_tree(root: &Path, owners: &str) -> Result<Tree> {
     Ok(tree)
 }
 
+/// Run one step of a build at nice 15, in `source` and without the network.
+fn step(source: &Path, path: &OsString, owners: Option<&str>, words: &[&str]) -> Result<()> {
+    eprintln!("bdev: {}", words.join(" "));
+    let status = Command::new("/usr/bin/nice")
+        .args(["-n", "15", "/bin/sh", "-c", "umask 022; exec \"$@\"", "sh"])
+        .arg(source.join(words[0]))
+        .args(&words[1..])
+        .current_dir(source)
+        .env("PATH", path)
+        .env("CARGO_NET_OFFLINE", "true")
+        .env("CARGO_BUILD_JOBS", "8")
+        .env("BREENIX_REPRODUCIBLE_EXT2", "1")
+        .env_remove("CARGO_TARGET_DIR")
+        .env_remove("CARGO_BUILD_TARGET_DIR")
+        .env_remove("BREENIX_RUST_FORK_LIBRARY")
+        .envs(owners.map(|owners| ("BREENIX_EXT2_OWNERS", owners)))
+        .stdin(Stdio::null())
+        .stdout(io::stderr())
+        .status()?;
+    if !status.success() {
+        return Err(format!("{} failed ({status})", words.join(" ")).into());
+    }
+    Ok(())
+}
+
+/// Lay out the programs in `programs` under `root`, and list their owners in `owners`.
+pub(super) fn lay_out(source: &Path, root: &str, programs: &str, owners: &str) -> Result<Tree> {
+    fs::create_dir_all(Path::new(root).join("etc/breenix"))?;
+    // The script is not executable.
+    let script = ["/bin/sh", "scripts/install-layout.sh"];
+    let table = "libs/libbreenix/src/layout.tsv";
+    let words = [&script[..], &[root, programs, table]].concat();
+    step(source, &search_path(), Some(owners), &words)?;
+    layout_tree(Path::new(root), &fs::read_to_string(owners)?)
+}
+
 /// Build the userland as the image does, without the kernel or network. With named commands,
 /// build and lay out only their programs.
 fn build(source: &Path, arch: &str, only: &[String]) -> Result<(tempfile::TempDir, Tree)> {
@@ -1145,41 +1181,21 @@ fn build(source: &Path, arch: &str, only: &[String]) -> Result<(tempfile::TempDi
     if named {
         recipe[1].extend(only.iter().flat_map(|name| ["-p", name.as_str()]));
         recipe[1].extend(["--stage", &programs]);
-        let table = "libs/libbreenix/src/layout.tsv";
-        recipe.push(vec!["scripts/install-layout.sh", &root, &programs, table]);
-        fs::create_dir_all(files.path().join("root/etc/breenix"))?;
     } else {
         recipe.push(vec!["scripts/create_ext2_disk.sh", "--arch", arch]);
     }
     let state = git_state(source)?;
     for words in recipe {
-        eprintln!("bdev: {}", words.join(" "));
-        let status = Command::new("/usr/bin/nice")
-            .args(["-n", "15", "/bin/sh", "-c", "umask 022; exec \"$@\"", "sh"])
-            .arg(source.join(words[0]))
-            .args(&words[1..])
-            .current_dir(source)
-            .env("PATH", &path)
-            .env("CARGO_NET_OFFLINE", "true")
-            .env("CARGO_BUILD_JOBS", "8")
-            .env("BREENIX_REPRODUCIBLE_EXT2", "1")
-            .env_remove("CARGO_TARGET_DIR")
-            .env_remove("CARGO_BUILD_TARGET_DIR")
-            .env_remove("BREENIX_RUST_FORK_LIBRARY")
-            .envs(named.then_some(("BREENIX_EXT2_OWNERS", &owners)))
-            .stdin(Stdio::null())
-            .stdout(io::stderr())
-            .status()?;
-        if !status.success() {
-            return Err(format!("{} failed ({status})", words[0]).into());
-        }
+        step(source, &path, None, &words)?;
     }
+    let laid_out = named
+        .then(|| lay_out(source, &root, &programs, &owners))
+        .transpose()?;
     // Cargo rewrites a stale lock file, so a clean tree also shows that the locks held.
     if git_state(source)? != state {
         return Err("the build changed its sources".into());
     }
-    if named {
-        let tree = layout_tree(Path::new(&root), &fs::read_to_string(&owners)?)?;
+    if let Some(tree) = laid_out {
         // The changes name files under this directory.
         for directory in ROOTS {
             fs::rename(

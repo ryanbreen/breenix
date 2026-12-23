@@ -75,9 +75,12 @@ class IncrementalTests(unittest.TestCase):
             env.update(RUSTC_WRAPPER=str(ROOT / 'userspace/programs/image-rustc.py'),
                        RUSTFLAGS=f'-L native={archive.parent}')
             def fresh():
-                output = subprocess.check_output(['cargo', 'build', '--offline', '--target', host,
-                                                  '--message-format=json'], cwd=project, env=env, text=True)
-                return [message['fresh'] for message in map(json.loads, output.splitlines())
+                done = subprocess.run(['cargo', 'build', '--offline', '--target', host, '--message-format=json'],
+                                      cwd=project, env=env, capture_output=True, text=True)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                # Such as rustc's warning that the wrapper closed Cargo's jobserver.
+                self.assertNotIn('warning', done.stderr + done.stdout)
+                return [message['fresh'] for message in map(json.loads, done.stdout.splitlines())
                         if message['reason'] == 'compiler-artifact']
             self.assertEqual((fresh(), fresh()), ([False], [True]))
             edited = time.time_ns() + 2_000_000_000

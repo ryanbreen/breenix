@@ -20,8 +20,10 @@ DIRECTORY = Path(os.environ.get('BREENIX_LANES_DIR') or Path.home() / 'Library/C
 LANES = range(1, 7)
 
 
-def git(directory, *args):
-    return subprocess.run(['git', '-C', directory, *args], check=True, stdout=subprocess.PIPE, text=True).stdout.strip()
+def git(directory, *args, held=()):
+    """Run git. `held` is the lock of the lane it works in, which git then has too."""
+    return subprocess.run(['git', '-C', directory, *args], check=True, stdout=subprocess.PIPE, text=True,
+                          pass_fds=held).stdout.strip()
 
 
 def lock(number):
@@ -72,7 +74,7 @@ def take(task):
         for number in LANES:
             if handle := lock(number):
                 folder = DIRECTORY / f'lane-{number}'
-                if not (folder.exists() and git(folder, 'status', '--porcelain')):
+                if not (folder.exists() and git(folder, 'status', '--porcelain', held=[handle.fileno()])):
                     return number, folder, handle
                 print(f'lanes: passing over {folder}, which has uncommitted work', file=sys.stderr)
                 handle.close()
@@ -83,7 +85,11 @@ def take(task):
 
 def run(task, branch, commit, command):
     where = [branch] if branch else ['--detach', git(ROOT, 'rev-parse', '--verify', f'{commit}^{{commit}}')]
+    # Python would kill the step that Ctrl-C interrupts, but not what that step started.
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
     number, folder, handle = take(task)
+    # Each step has the lock too, so the lane stays taken if only this process is killed.
+    held = [handle.fileno()]
 
     def taken(state):
         state['lanes'][number - 1].update(task=task, branch=branch, since=now())
@@ -91,22 +97,21 @@ def run(task, branch, commit, command):
     update(taken)
     try:
         if not folder.exists():
-            git(ROOT, 'worktree', 'add', '--quiet', '--lock', '--detach', folder)
+            git(ROOT, 'worktree', 'add', '--quiet', '--lock', '--detach', folder, held=held)
         # git switch leaves alone each file that does not differ, so Cargo finds it unchanged.
-        git(folder, 'switch', '--quiet', *where)
+        git(folder, 'switch', '--quiet', *where, held=held)
         os.setpriority(os.PRIO_PROCESS, 0, max(15, os.getpriority(os.PRIO_PROCESS, 0)))
         # git does not hold the pinned Rust library. An unchanged pin leaves its files alone.
-        subprocess.run([folder / 'scripts/rust-fork.sh', 'sync'], check=True, stdout=sys.stderr)
+        subprocess.run([folder / 'scripts/rust-fork.sh', 'sync'], check=True, stdout=sys.stderr, pass_fds=held)
         environment = {name: value for name, value in os.environ.items() if name not in (
             'CARGO_TARGET_DIR', 'CARGO_BUILD_TARGET_DIR', 'BREENIX_RUST_FORK_LIBRARY')}
-        # The command has the lock too, so the lane stays taken if only this process is killed.
         with subprocess.Popen(command, cwd=folder, env={**environment, 'CARGO_BUILD_JOBS': '4'},
-                              pass_fds=[handle.fileno()]) as child:
+                              pass_fds=held) as child:
             for name in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
                 signal.signal(name, lambda received, _: child.send_signal(received))
             status = child.wait()
-        if branch and not git(folder, 'status', '--porcelain'):
-            git(folder, 'switch', '--quiet', '--detach')  # Only one checkout can have a branch.
+        if branch and not git(folder, 'status', '--porcelain', held=held):
+            git(folder, 'switch', '--quiet', '--detach', held=held)  # Only one checkout can have a branch.
         return status if status >= 0 else 128 - status
     finally:
         handle.close()

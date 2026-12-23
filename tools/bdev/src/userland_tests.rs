@@ -708,20 +708,12 @@ fn a_named_command_is_laid_out_as_the_image_has_it() {
     let scratch = tempfile::tempdir().unwrap();
     let at = |name: &str| scratch.path().join(name);
     fs::create_dir_all(at("programs")).unwrap();
-    fs::create_dir_all(at("root/etc/breenix")).unwrap();
     fs::write(at("programs/write.elf"), "write").unwrap();
     fs::write(at("programs/bracket.elf"), "bracket").unwrap();
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let status = std::process::Command::new("sh")
-        .arg(repo.join("scripts/install-layout.sh"))
-        .args([at("root"), at("programs")])
-        .arg(repo.join("libs/libbreenix/src/layout.tsv"))
-        .env("BREENIX_EXT2_OWNERS", at("owners"))
-        .status()
-        .unwrap();
-    assert!(status.success());
-    let owners = fs::read_to_string(at("owners")).unwrap();
-    let tree = layout_tree(&at("root"), &owners).unwrap();
+    let [root, programs, owners] =
+        ["root", "programs", "owners"].map(|name| at(name).display().to_string());
+    let tree = lay_out(&repo, &root, &programs, &owners).unwrap();
     let file = |text: &str, mode: &str, gid| Node::File {
         sha256: format!("{:x}", Sha256::digest(text)),
         size: text.len() as u64,
