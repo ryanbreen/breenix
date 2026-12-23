@@ -49,6 +49,15 @@ pub trait Page {
     }
     /// The time, in milliseconds, of the next key.
     fn set_time(&mut self, _time_ms: u64) {}
+    /// While a live control waits to do more, how many milliseconds later to call `tick`; each
+    /// wait is given once.
+    fn wake(&mut self) -> Option<u64> {
+        None
+    }
+    /// The wait is over: true when the page should be drawn again.
+    fn tick(&mut self, _now_ms: u64) -> bool {
+        false
+    }
     /// Wheel `steps` (positive up) at (`x`, `y`): true when a live control scrolled.
     fn wheel(&mut self, _x: i32, _y: i32, _steps: i32) -> bool {
         false

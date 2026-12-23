@@ -139,6 +139,7 @@ impl App {
     fn dirty(&self)->bool {false}
     fn logical_window(&self)->Rect {Rect::new(0,0,self.window.0 as i32/self.layout.scale,self.window.1 as i32/self.layout.scale)}
     fn draw_modal(&self,_:&mut Surface,_:&Theme) {}
+    fn draw_bars(&self,_:&mut Surface,_:&Theme) {}
     // APP_METHODS
 }
 struct Window {scale:u32,tree:Option<libbui::tree::Tree>}

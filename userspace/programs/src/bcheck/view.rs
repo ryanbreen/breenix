@@ -4,9 +4,9 @@
 use libbui::text::{self, Align};
 use libbui::tree::{Flag, Node, Role, Tree};
 use libbui::widget::progress::{Progress, ProgressBar, TRACK};
-use libbui::widget::scroll_bar::ScrollBar;
+use libbui::widget::scroll_view::ScrollView;
 use libbui::widget::{group, Widget};
-use libbui::{drawing, theme::Hue, InputState, Key, KeyInput, Rect, Theme};
+use libbui::{drawing, theme::Hue, InputState, KeyInput, Rect, Theme};
 use libgfx::color::Color;
 use libgfx::smooth;
 use libgfx::surface::Surface;
@@ -93,17 +93,16 @@ pub struct View {
     title: Rect,
     detail: Rect,
     bar: Rect,
-    list: Rect,
+    list: ScrollView,
     sections: Vec<Section>,
-    scroll: ScrollBar,
 }
 
 impl View {
     pub fn new(checks: Vec<Check>) -> Self {
         let empty = Rect::new(0, 0, 0, 0);
         let mut view = Self {
-            checks, size: (0, 0), mark: empty, title: empty, detail: empty, bar: empty, list: empty,
-            sections: Vec::new(), scroll: ScrollBar::new(empty, 0, 0),
+            checks, size: (0, 0), mark: empty, title: empty, detail: empty, bar: empty, list: ScrollView::new(empty),
+            sections: Vec::new(),
         };
         view.layout((WIDTH, HEIGHT));
         view
@@ -127,7 +126,7 @@ impl View {
         self.bar = Rect::new(sp.xl, self.mark.bottom() + sp.l, inner, TRACK);
 
         let top = self.bar.bottom() + sp.xl;
-        self.list = Rect::new(0, top, w, (h - top).max(0));
+        self.list.set_rect(Rect::new(0, top, w, (h - top).max(0)));
         let caption_h = text::line_height_at(theme.text.small, theme);
         let mut y = sp.l;
         self.sections.clear();
@@ -151,38 +150,38 @@ impl View {
                 }
             }
         }
-        let width = ScrollBar::DEFAULT_WIDTH;
-        self.scroll.set_rect(Rect::new(w - width, self.list.y, width, self.list.h));
-        self.scroll.set_dimensions(y + sp.xl, self.list.h);
+        // The cards keep clear of the bar, so the list is no wider than the window.
+        self.list.set_content(0, y + sp.xl);
     }
 
     pub fn pointer(&mut self, input: &InputState) -> bool {
-        self.scroll.update(input);
-        self.scroll.last_update_redraw()
+        self.list.update(input);
+        self.list.last_update_redraw()
     }
 
-    pub fn wheel(&mut self, steps: i32) -> bool {
-        self.scroll.scroll(steps);
-        self.scroll.last_update_redraw()
+    pub fn wheel(&mut self, dx: i32, dy: i32) -> bool {
+        self.list.wheel(dx, dy)
     }
 
     pub fn key(&mut self, key: &KeyInput<'_>) -> bool {
-        // The bar scrolls in steps of 40 units.
-        let page = (self.list.h / 40 - 1).max(1);
-        self.wheel(match key.key {
-            Key::Up => 1,
-            Key::Down => -1,
-            Key::PageUp => page,
-            Key::PageDown | Key::Space => -page,
-            Key::Home => i32::MAX,
-            Key::End => -i32::MAX,
-            _ => return false,
-        })
+        self.list.key(key)
     }
 
-    /// The scroll bar's track, and how far the list is scrolled, when there is more to see.
-    pub fn scrolled(&self) -> Option<(Rect, i32)> {
-        self.scroll.can_scroll().then(|| (self.scroll.rect(), self.scroll.offset()))
+    /// While the scroll bar's track is held: how long to wait before `tick`, and what it moves.
+    pub fn wake(&mut self) -> Option<u64> {
+        self.list.wake()
+    }
+
+    pub fn tick(&mut self, now_ms: u64) -> bool {
+        self.list.tick(now_ms)
+    }
+
+    /// The scroll bar's track and thumb, and how far the list is scrolled, when there is more
+    /// to see.
+    pub fn scrolled(&self) -> Option<(Rect, Rect, i32)> {
+        let nodes = self.list.bar_nodes("rows", self.list.rect(), Theme::active());
+        let at = |n: &Node| Rect::new(n.bounds[0] as i32, n.bounds[1] as i32, n.bounds[2] as i32, n.bounds[3] as i32);
+        Some((at(nodes.first()?), at(nodes.get(1)?), self.list.offset().1))
     }
 
     fn totals(&self) -> Totals {
@@ -241,32 +240,26 @@ impl View {
         text::draw_in(fb, &detail, &self.detail, Align::Left, theme.text.small, theme.text_secondary, theme);
         self.progress().draw(fb, theme);
 
-        let list = self.list;
+        let list = self.list.rect();
         drawing::fill_rect(fb, 0, list.y - theme.border_width, list.w, theme.border_width, theme.separator);
-        drawing::push_clip(fb, libgfx::surface::Rect::new(list.x, list.y, list.w, list.h));
-        for section in &self.sections {
-            let (caption, card) = (self.place(section.caption), self.place(section.card));
-            if card.bottom() <= list.y || caption.y >= list.bottom() {
-                continue;
-            }
-            let name = category_name(&self.checks[section.first].category);
-            text::draw_in(fb, name, &caption, Align::Left, theme.text.small, theme.text_secondary, theme);
-            group::draw_group(fb, &card, theme);
-            group::draw_rules(fb, &card, &section.rows, theme);
-            for (i, check) in self.checks[section.first..].iter().take(section.rows.len()).enumerate() {
-                let row = group::row_rect(&card, &section.rows, i);
-                if row.bottom() > list.y && row.y < list.bottom() {
-                    draw_row(fb, check, row, theme);
+        self.list.draw_with(fb, theme, |fb| {
+            for section in &self.sections {
+                let (caption, card) = (self.list.place(section.caption), self.list.place(section.card));
+                if card.bottom() <= list.y || caption.y >= list.bottom() {
+                    continue;
+                }
+                let name = category_name(&self.checks[section.first].category);
+                text::draw_in(fb, name, &caption, Align::Left, theme.text.small, theme.text_secondary, theme);
+                group::draw_group(fb, &card, theme);
+                group::draw_rules(fb, &card, &section.rows, theme);
+                for (i, check) in self.checks[section.first..].iter().take(section.rows.len()).enumerate() {
+                    let row = group::row_rect(&card, &section.rows, i);
+                    if row.bottom() > list.y && row.y < list.bottom() {
+                        draw_row(fb, check, row, theme);
+                    }
                 }
             }
-        }
-        fb.pop_clip();
-        self.scroll.draw(fb, theme);
-    }
-
-    /// Where the list's `r` is in the window.
-    fn place(&self, r: Rect) -> Rect {
-        Rect::new(r.x, r.y + self.list.y - self.scroll.offset(), r.w, r.h)
+        });
     }
 
     pub fn tree(&self) -> Tree {
@@ -291,10 +284,8 @@ impl View {
                 Rect::new(self.title.x, self.title.y, self.title.w, self.title.h + self.detail.h)),
             self.progress().tree_node("progress", Some("rows"), window),
         ];
-        if self.scroll.can_scroll() {
-            children.extend(self.scroll.tree_nodes("scroll", Some("rows"), window, Theme::active()));
-        }
-        Tree { root: node("rows", None, Role::List, "Rows", node::rows(&rows, self.scroll.offset()), window), children }
+        children.extend(self.list.bar_nodes("rows", window, Theme::active()));
+        Tree { root: node("rows", None, Role::List, "Rows", node::rows(&rows, self.list.offset().1), window), children }
     }
 }
 
