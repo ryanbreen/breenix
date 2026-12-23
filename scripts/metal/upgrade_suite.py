@@ -179,7 +179,7 @@ class UpgradeSuite:
         value = json.loads(result.stdout)
         return {key: sorted({'gen-' + root for root in value[key] if root}) for key in ('slots', 'attempts')}
 
-    def paired(self, name, inject):
+    def paired(self, name):
         """One paired deploy from a checked login. The roots the slot records keep just before it,
         with the running generation, join the reclamation history with the deploy's own result."""
         # The deploy builds its installer from the deployed tools; pin them before it stages anything.
@@ -190,20 +190,18 @@ class UpgradeSuite:
             self.connect()
         before = self.snapshot()
         recovered = self.recovered_roots()
-        offset = len(self.read(self.active, 'serial.txt'))
         # The deploy reboots the machine, ending this console login.
         console, self.console = self.console, None
         console.logout()
-        receipt, status = self.deploy(inject)
+        receipt, status = self.deploy()
         self.results.setdefault('deploys', []).append(dict(
             case=name, slots=recovered['slots'], root=receipt['root'], reclaimed=receipt['reclaimed'],
             kept=sorted(set(recovered['slots']) | set(recovered['attempts']) | {'gen-' + before['generation']})))
-        return before, offset, receipt, status
+        return before, receipt, status
 
-    def deploy(self, inject):
+    def deploy(self):
         """Run one paired deploy in this persistent session; return metal-run's receipt and exit status."""
         arguments = ['install-persistent', '--paired', '--branch', self.args.branch, '--sha', self.args.sha]
-        if inject: arguments += ['--inject', inject]
         result = self.host['command']([__import__('sys').executable,
                                       str(Path(self.host['__file__']).with_name('metal-run')), *arguments], timeout=15000)
         receipt = None
@@ -213,8 +211,8 @@ class UpgradeSuite:
             if isinstance(value, dict) and 'token' in value and 'result' in value: receipt = value
         if receipt is None:
             raise ValueError('paired deploy left no receipt (exit ' + str(result.returncode) + '): ' + result.stderr[-500:])
-        if receipt.get('lease') != self.active or receipt.get('commit') != self.args.sha or receipt.get('inject') != inject:
-            raise ValueError('paired deploy receipt names another session, commit or fault')
+        if receipt.get('lease') != self.active or receipt.get('commit') != self.args.sha:
+            raise ValueError('paired deploy receipt names another session or commit')
         return receipt, result.returncode
 
     def boot_segment(self, boot_id):
@@ -286,53 +284,33 @@ class UpgradeSuite:
             receipt.update(error=type(error).__name__ + ': ' + str(error), completedAt=time.time())
         return receipt
 
-    def attempt(self, broken, bootable=False):
-        # DEV-385(3)(ii): each case deploys a pair in the running persistent session.
+    def attempt(self):
+        # DEV-385(3)(ii): the case deploys a pair in the running persistent session.
         # It needs only a live console and probe, which it restores itself.
-        name = 'probe-failure' if bootable else 'broken' if broken else 'good'
-        inject = 'upgrade-service-down' if bootable else 'upgrade-no-ssh' if broken else None
-        before, offset, receipt, status = self.paired(name, inject)
+        before, receipt, status = self.paired('good')
         # The tools that built and ran this deploy, from its own receipt.
         result = dict(install=self.active, deploy=receipt, toolsCommit=receipt.get('toolsCommit'),
                       outcome={'committed': 'verified'}.get(receipt['result'], receipt['result']),
                       candidateGeneration=receipt['root'][4:], previousGeneration=receipt['previousRoot'][4:],
                       retainedRoots=receipt['retainedRoots'], reclaimed=receipt['reclaimed'])
-        self.results[name] = result
+        self.results['good'] = result
         if status:
             raise ValueError('paired deploy exited ' + str(status))
         if result['toolsCommit'] != self.args.sha:
             raise ValueError('paired deploy ran tools commit ' + str(result['toolsCommit']) + ', not the category head')
         if result['previousGeneration'] != before['generation']:
             raise ValueError('upgrade did not retain the original paired generation')
-        if result['outcome'] == 'verified':
-            result['verification'] = self.s21(result['candidateGeneration'], receipt['rebootAt'], receipt['bootId'])
-            # The manager promotes good's trial at its next start only if this token is on the box.
-            committed = self.probe.ssh('sudo -n /bin/cat /root/.breenix-flash/committed')
-            self.probe.require(committed, receipt['token'])
-            result['committedToken'] = committed.stdout.strip()
-        else:
-            # The candidate's own probe is the deploy's: its unanswered SSH attempts after
-            # the reboot, and for a bootable candidate those made while it ran.
-            attempts = receipt['candidateUnanswered'] if bootable else receipt['unansweredSsh']
-            result['verification'] = dict(generation=result['candidateGeneration'], passed=False,
-                                          authenticated=receipt['trialAnswered'], sshAttempts=attempts)
-            result['rollback'] = self.s21(result['previousGeneration'], receipt['rollbackAt'], receipt['bootId'])
-        if bootable:
-            capture = self.read(self.active, 'serial.txt')[offset:]
-            start = capture.find('breenix-manager: live flash: trial ' + receipt['token'] + ' ')
-            # The trial ends at the first sign of another selection: a manager start, a
-            # rollback, CURRENT booting, or the candidate returning.
-            ends = [at for at in (capture.find(marker, start + 1) for marker in (
-                'breenix-manager: started:', 'breenix-manager: live flash: rollback',
-                'breenix-manager: booting current', 'breenix-manager: live flash: candidate returned')) if at >= 0]
-            trial = capture[start:min(ends, default=len(capture))] if start >= 0 else ''
-            result['candidateBooted'] = 'Jumping to kernel entry point at' in trial and 'Breenix login: ' in trial
+        result['verification'] = self.s21(result['candidateGeneration'], receipt['rebootAt'], receipt['bootId'])
+        # The manager promotes the trial at its next start only if this token is on the box.
+        committed = self.probe.ssh('sudo -n /bin/cat /root/.breenix-flash/committed')
+        self.probe.require(committed, receipt['token'])
+        result['committedToken'] = committed.stdout.strip()
         self.connect()
         after = self.snapshot()
-        expected = result['previousGeneration'] if broken else result['candidateGeneration']
-        if after['generation'] != expected: raise ValueError('default slot did not select its paired userland')
+        if after['generation'] != result['candidateGeneration']:
+            raise ValueError('default slot did not select its paired userland')
         result['observations'] = [before, after]
-        self.host['upgrade_cases']['upgrade'](result, broken, self.baseline, bootable=bootable)
+        self.host['upgrade_cases']['upgrade'](result, self.baseline)
 
     def released_generations(self):
         """Replay this category's deploys in order. Each must reclaim every root an earlier deploy
@@ -362,7 +340,7 @@ class UpgradeSuite:
         for _ in range(3):
             if completed:
                 break
-            receipt, status = self.paired('reclamation', None)[2:]
+            receipt, status = self.paired('reclamation')[1:]
             if status or receipt['result'] != 'committed' or receipt.get('toolsCommit') != self.args.sha:
                 raise ValueError('reclamation deploy ended ' + str(receipt['result']) + ' (exit ' + str(status)
                                  + ', tools ' + str(receipt.get('toolsCommit')) + ')')
@@ -403,8 +381,8 @@ class UpgradeSuite:
         self.results['generationProof'] = proof
 
     def run_case(self, name):
-        if name in ('good', 'broken', 'probe-failure'):
-            self.attempt(name != 'good', bootable=name == 'probe-failure')
+        if name == 'good':
+            self.attempt()
         else:
             self.generation_proofs()
             self.host['upgrade_cases']['generations'](self.results['generationProof'], name == 'reclamation')

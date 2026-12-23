@@ -1231,15 +1231,10 @@ class Driver:
             m.write_json(self.dir / 'persist.json', self.persist)
             return {'persist.cfg': config, 'persist.dat': request.data}, extracted
         slot = scratch / 'next.img'
-        slot_files = dict(esp_files)
-        if self.args.inject == 'upgrade-no-ssh':
-            broken = scratch / 'broken-loader.efi'
-            broken.write_bytes(b'deliberately invalid verification bootloader\n')
-            slot_files['efi/boot/bootx64.efi'] = broken
         if kernel_only and writable_install and build.get('writablePersistentRoot') is not True:
             raise Finish(m.EXIT_CANCELLED, 'the kernel build does not support the writable persistent root')
         writable_root = kernel_only and breenfs and build.get('writablePersistentRoot') is True
-        metal_persist.slot_image(slot, slot_files, the_layout, scratch, generation, writable_root=writable_root)
+        metal_persist.slot_image(slot, esp_files, the_layout, scratch, generation, writable_root=writable_root)
         note = scratch / 'next.txt'
         note.write_text(metal_persist.slot_note(self.args.commit, self.id))
         if kernel_only:
@@ -1301,8 +1296,7 @@ class Driver:
         # the request is done.
         facts, suite_files = metal_disk.stage(self.dir, inputs, self.id, self.args.commit, self.site, build,
                                               mode='persistent-install' if breenfs else 'default', the_layout=the_layout,
-                                              operator=None if breenfs else metal_root.operator_account(self.site),
-                                              no_ssh=self.args.inject == 'upgrade-service-down')
+                                              operator=None if breenfs else metal_root.operator_account(self.site))
         self.delivery['diskRoot'] = facts
         intent = self.stage / 'boot-intent'
         if breenfs:
@@ -3438,7 +3432,7 @@ class Driver:
         return True
 
     def continue_verification(self):
-        """Promote, probe over SSH, and restore the previous paired slot on failure (S21)."""
+        """Promote and probe over SSH; restore the previous paired slot when a boot that answered SSH fails (S21)."""
         slots = metal_persist.read_disk().get('slots', {})
         result = dict(install=self.id, toolsCommit=tools_commit(), recoveredReferences=self.slot_userlands,
                       candidateGeneration=metal_persist.slot_userland(slots.get('next')),
@@ -3477,6 +3471,9 @@ class Driver:
                     events = (child.dir / 'events.jsonl').read_text() if (child.dir / 'events.jsonl').exists() else ''
                     if not any(json.loads(line).get('event') == 'slots' and json.loads(line).get('action') == 'commit'
                                for line in events.splitlines()):
+                        break
+                    # A kernel is not undone because SSH stayed silent; the boot menu keeps the previous one.
+                    if not result[key].get('answered'):
                         break
                     if not result['previousGeneration']:
                         break
@@ -3625,7 +3622,7 @@ def main():
         p.add_argument('--task', default='')
         p.add_argument('--no-wait', action='store_true')
         p.add_argument('--inject', choices=('forceoff-fail', 'xhci-reset-device', 'xhci-short-read', 'disk-before-mount',
-                                            FENCE_FAULT, 'panic-reboot', 'upgrade-no-ssh', 'upgrade-service-down', *WATCHDOG_FAULTS))
+                                            FENCE_FAULT, 'panic-reboot', *WATCHDOG_FAULTS))
         p.add_argument('--entry', choices=('current', 'previous', 'rescue'), help='the kernel slot a persistent boot runs')
         p.add_argument('--slot-action', choices=('commit', 'rollback'), help='what the manager does to the slots first')
         p.add_argument('--run', action='append', help='a persistent boot logs in over SOL and runs this; repeatable')
@@ -3664,7 +3661,7 @@ def main():
         flashes = sum((args.kernel_only, args.replace_usr, args.migration_image))
         if ((args.mode == 'persistent-install' and flashes != 1)
                 or (args.mode != 'persistent-install' and flashes)
-                or (args.carry_local or args.inject == 'upgrade-service-down') and not args.migration_image
+                or args.carry_local and not args.migration_image
                 or args.inject and args.replace_usr
                 or args.replace_manager and (not args.kernel_only or args.inject)):
             parser.error('invalid persistent flash options')

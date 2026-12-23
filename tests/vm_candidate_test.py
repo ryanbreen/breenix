@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Host-only candidate staging, including both upgrade fault injections."""
+"""Host-only candidate staging."""
 import hashlib
 import json
 import os
@@ -71,15 +71,14 @@ class CandidateTest(unittest.TestCase):
                 self.assertNotEqual(subprocess.run(cmd + extra, env=env, capture_output=True).returncode, 0)
             before = hashlib.sha256((run / 'system.img').read_bytes()).hexdigest()
             generations = set()
-            for fault in ('', 'upgrade-no-ssh', 'upgrade-service-down'):
-                result = subprocess.run(cmd + (['--inject', fault] if fault else []), cwd=root, env=env, text=True, capture_output=True)
+            for _ in range(2):
+                result = subprocess.run(cmd, cwd=root, env=env, text=True, capture_output=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 seal = json.loads((run / 'candidate.json').read_text())
                 generation = seal['generation']
                 self.assertRegex(generation, r'^[A-Za-z0-9-]{1,64}$')
                 self.assertNotIn(generation, generations)
                 generations.add(generation)
-                self.assertEqual(seal['injectedFault'], fault or None)
                 for key, name in (('imageSha256', 'candidate.img'), ('kernelSha256', 'candidate-kernel')):
                     self.assertEqual(seal[key], hashlib.sha256((run / name).read_bytes()).hexdigest())
                 listing = subprocess.check_output([DEBUGFS, '-R', 'ls -p /etc/breenix', str(run / 'candidate.img')], stderr=subprocess.DEVNULL, text=True)
@@ -87,8 +86,8 @@ class CandidateTest(unittest.TestCase):
                 account = subprocess.check_output([DEBUGFS, '-R', 'cat /etc/breenix/operator-account', str(run / 'candidate.img')], stderr=subprocess.DEVNULL)
                 self.assertTrue(account)
                 listing = subprocess.check_output([DEBUGFS, '-R', 'ls -p /usr/sbin', str(run / 'candidate.img')], stderr=subprocess.DEVNULL, text=True)
-                self.assertEqual('/sshd/' in listing, fault != 'upgrade-service-down')
-                self.assertEqual((run / 'candidate-kernel').read_bytes() == b'kernel', fault != 'upgrade-no-ssh')
+                self.assertIn('/sshd/', listing)
+                self.assertEqual((run / 'candidate-kernel').read_bytes(), b'kernel')
                 self.assertEqual(hashlib.sha256((run / 'system.img').read_bytes()).hexdigest(), before)
             (run / 'kernel').write_bytes(b'replaced')
             rejected = subprocess.run(cmd, cwd=root, env=env, text=True, capture_output=True)

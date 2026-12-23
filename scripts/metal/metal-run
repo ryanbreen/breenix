@@ -284,23 +284,20 @@ def install_persistent(args):
     kernel_only = not (replace_usr or migration_image)
     explicit_flash = paired or replace_usr or migration_image or getattr(args, 'kernel_only', False)
     if (explicit_flash and (args.rollback or getattr(args, 'add_breenfs', False))
-            or carry_local and not migration_image
-            or args.inject == 'upgrade-service-down' and not (migration_image or paired)
-            or args.inject and replace_usr):
+            or carry_local and not migration_image):
         raise SystemExit('invalid persistent flash options')
     replace_manager = getattr(args, 'replace_manager', False)
-    if (paired and getattr(args, 'recovery', False)
-            or not paired and args.inject == 'paired-no-commit'):
-        raise SystemExit('--paired uses the live flash; --inject paired-no-commit needs --paired')
+    if paired and getattr(args, 'recovery', False):
+        raise SystemExit('--paired uses the live flash')
     if replace_manager and (not getattr(args, 'recovery', False) or not kernel_only
-                            or args.rollback or args.inject or getattr(args, 'add_breenfs', False)):
+                            or args.rollback or getattr(args, 'add_breenfs', False)):
         raise SystemExit('--replace-manager requires --kernel-only --recovery without another action')
     if getattr(args, 'add_breenfs', False):
-        if args.rollback or args.inject or not args.branch or not args.sha:
+        if args.rollback or not args.branch or not args.sha:
             raise SystemExit('--add-breenfs needs a pinned branch and commit, without other install actions')
         return migration_boot(args, 'add')
     if args.rollback:
-        if args.sha or args.branch or args.inject:
+        if args.sha or args.branch:
             raise SystemExit('--rollback boots the installed slots; it takes no commit')
         return boot(argparse.Namespace(**dict(common, payload='persistent', mode='persistent', persistent=True,
                                               slot_action='rollback', verify=True)))
@@ -312,7 +309,7 @@ def install_persistent(args):
         raise SystemExit('--replace-usr needs BREENIX_E6_DEVBOX and BREENIX_DEV_BASE (scripts/devbox)')
     options = argparse.Namespace(**dict(common, payload='image', mode='persistent-install', sha=args.sha,
                                             branch=args.branch, disk=None if kernel_only else 'root',
-                                            inject=getattr(args, 'inject', None), kernel_only=kernel_only,
+                                            kernel_only=kernel_only,
                                             replace_usr=replace_usr, migration_image=migration_image, carry_local=carry_local,
                                             replace_manager=replace_manager))
     status = boot(options)
@@ -921,8 +918,6 @@ def argument_parser(automatic=False):
     p.add_argument('--branch')
     p.add_argument('--add-breenfs', action='store_true', help='append the two BreenFS GPT partitions')
     p.add_argument('--rollback', action='store_true', help='swap the current and previous kernel slots')
-    p.add_argument('--inject', choices=('upgrade-no-ssh', 'upgrade-service-down', 'paired-no-commit'),
-                   help='force a trial rollback')
     options = p.add_mutually_exclusive_group()
     options.add_argument('--kernel-only', action='store_true', help='replace the kernel (default)')
     options.add_argument('--paired', action='store_true', help='stage and try a new kernel and system root together')
