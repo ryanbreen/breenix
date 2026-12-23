@@ -1,12 +1,14 @@
-//! Draw the windows of System Check, Log Viewer, Terminal, and the animated demos to PNG at
+//! Draw the windows of System Check, Font Picker, Log Viewer, Terminal, and the animated demos to PNG at
 //! scales 1 and 2: `apps-render <directory> <display font> <fixed-width font>` writes
 //! `<window>-x<scale>.png`, each as it opens and in the states that look different.
 use gallery_render::bcheck::view::{self as check, Status};
+use gallery_render::bfontpicker::view as fonts;
 use gallery_render::blog::screen::{self as log, Screen};
 use gallery_render::bterm::{grid::TermEmu, screen as terminal};
 use gallery_render::scene::{Area, Scene, HEIGHT, WIDTH};
 use gallery_render::surface::Surface;
 use gallery_render::ttf_font::{CachedFont, Font};
+use gallery_render::widget::status_line::StatusKind;
 use gallery_render::{bounce, confetti, demo, particles, png, rectangles, text, InputState, Key, KeyInput, Theme};
 
 /// The configured sizes a new system has.
@@ -16,6 +18,21 @@ const MONO: f32 = 10.0;
 fn font(path: &str) -> CachedFont {
     let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("{path}: {e}"));
     CachedFont::with_default_cache(Font::parse(&bytes).expect("font"))
+}
+
+/// The fonts a new system has, and one file that is not a font.
+fn shipped_fonts() -> Vec<fonts::Entry> {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../fonts");
+    let files = std::fs::read_dir(dir).expect("fonts").map(|f| f.expect("font").path());
+    let entry = |path: std::path::PathBuf| {
+        let name = path.file_stem().unwrap().to_string_lossy().replace('-', " ");
+        let font = Font::parse(&std::fs::read(&path).expect("font")).map_err(|e| format!("{e:?}"));
+        let mono = ["Mono", "Code", "Hack", "Inconsolata"].iter().any(|part| name.contains(part));
+        fonts::Entry { path: path.to_string_lossy().into_owned(), name, mono, font }
+    };
+    let mut out: Vec<_> = files.filter(|path| path.extension().is_some_and(|e| e == "ttf")).map(entry).collect();
+    out.push(fonts::Entry { path: "x".into(), name: "Broken download".into(), mono: false, font: Err("missing or unreadable post table".into()) });
+    out
 }
 
 fn main() {
@@ -35,6 +52,47 @@ fn main() {
     };
 
     for scale in [1, 2] {
+        let setting = |name: &str, size| fonts::Setting {
+            path: concat!(env!("CARGO_MANIFEST_DIR"), "/../../../fonts/").to_string() + name, size,
+        };
+        let whole = (fonts::WIDTH, fonts::HEIGHT);
+        for (name, size, select, tabs) in [
+            ("fonts", whole, "DejaVuSansMono", 0),
+            ("fonts-reading", whole, "", 0),
+            ("fonts-none", whole, "", 0),
+            ("fonts-saved", whole, "Hack Regular", 0),
+            ("fonts-focus", whole, "Hack Regular", 2),
+            ("fonts-interface", whole, "Lora Regular", 1),
+            ("fonts-large", whole, "Lora Regular", 0),
+            ("fonts-broken", whole, "Broken download", 0),
+            ("fonts-small", (320, 260), "Hack Regular", 0),
+        ] {
+            let mut view = fonts::View::new(setting("DejaVuSansMono.ttf", 10.5), setting("DejaVuSans.ttf", DISPLAY));
+            match name {
+                "fonts-reading" => assert!(view.reading(12, 32)),
+                "fonts-none" => view.set_fonts(Vec::new(), "There are no fonts in /usr/share/fonts".into()),
+                _ => view.set_fonts(shipped_fonts(), String::new()),
+            }
+            if name == "fonts-large" {
+                view.display.size = 48.0;
+            }
+            view.layout(size);
+            view.key(&KeyInput::text(select), 0);
+            for _ in 0..tabs {
+                view.key(&KeyInput::new(Key::Tab), 0);
+            }
+            match name {
+                "fonts-saved" => {
+                    view.mono.path = setting("Hack-Regular.ttf", 0.0).path;
+                    view.refresh();
+                    view.status.show(StatusKind::Success, "Fixed-width text now uses Hack Regular", 0);
+                }
+                "fonts-broken" | "fonts-small" => view.status.show(StatusKind::Error, "Couldn\u{2019}t save: Permission denied (os error 13)", 0),
+                _ => {}
+            }
+            write(name, size, scale, &mut |fb| view.draw(fb, Theme::active()));
+        }
+
         for (name, size, done, failed) in [
             ("check-start", (check::WIDTH, check::HEIGHT), 0, &[][..]),
             ("check-running", (check::WIDTH, check::HEIGHT), 9, &[5][..]),

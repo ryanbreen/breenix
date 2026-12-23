@@ -38,6 +38,7 @@ pub mod app;
 pub mod clock;
 pub mod timer;
 pub mod folders;
+pub mod job;
 pub mod local_time;
 pub mod font;
 pub mod look;
