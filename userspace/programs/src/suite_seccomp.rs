@@ -171,7 +171,14 @@ pub(super) fn errno() -> CaseResult {
             if getppid() != expected { 2 } else { 0 }
         })?;
     }
-    Ok(())
+    // The refused call did not run: a pipe whose close was refused still works.
+    in_child("a refused close", || {
+        let Ok((r, w)) = io::pipe() else { return 1 };
+        if set_nnp() != 0 || install(&on(nr::CLOSE, ERRNO | 80)) != 0 { return 2; }
+        if [r, w].iter().any(|fd| sc(nr::CLOSE, &[fd.raw()]) != -80) { return 3; }
+        let mut byte = [0u8; 1];
+        if io::write(w, b"k").ok() != Some(1) || io::read(r, &mut byte).ok() != Some(1) || byte != *b"k" { 4 } else { 0 }
+    })
 }
 
 /// The status of a forked child that runs `f` and then exits 0.
