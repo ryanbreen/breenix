@@ -125,6 +125,9 @@ pub(super) fn report(space: &AddressSpace, exe: &[u8], detail: bool) -> Result<V
                         r.locked += 4;
                     }
                 });
+                for r in &mut rows {
+                    r.swap = t.swapped.pages_in(r.start, r.end) * 4;
+                }
             }
         }
     }

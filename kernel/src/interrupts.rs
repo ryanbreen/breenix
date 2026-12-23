@@ -915,7 +915,7 @@ fn handle_cow_fault(
         if resolve_cow_write(page_table, faulting_addr, cr3) {
             crate::memory::address_space::Lookup::Resolved
         } else {
-            crate::memory::address_space::Lookup::Unhandled
+            crate::memory::fault::cow_unresolved(page_table, faulting_addr.as_u64())
         }
     }))
 }

@@ -87,6 +87,10 @@ pub mod block {
         pub bytes: usize,
     }
     pub trait BlockDevice: Send + Sync {
+        /// As the kernel trait: whether its sectors are another filesystem's file.
+        fn stacked(&self) -> bool {
+            false
+        }
         fn identity(&self) -> usize {
             self as *const Self as *const () as usize
         }

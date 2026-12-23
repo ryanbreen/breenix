@@ -86,6 +86,7 @@ pub mod session;
 pub mod signal;
 pub mod socket;
 mod staging;
+mod swap;
 pub mod sysinfo;
 pub mod timers;
 pub mod wait;
@@ -637,7 +638,7 @@ pub enum ErrorCode {
 }
 
 /// System call result type
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub enum SyscallResult {
     Ok(u64),
     Err(u64),
@@ -1072,6 +1073,15 @@ const SETDOMAINNAME_SYSCALL_NUMBER: u64 = 162;
 const SYSLOG_SYSCALL_NUMBER: u64 = 103;
 #[cfg(target_arch = "aarch64")]
 const SYSLOG_SYSCALL_NUMBER: u64 = 116;
+// Rust libc 0.2.191 Linux SYS_swapon / SYS_swapoff.
+#[cfg(target_arch = "x86_64")]
+const SWAPON_SYSCALL_NUMBER: u64 = 167;
+#[cfg(target_arch = "aarch64")]
+const SWAPON_SYSCALL_NUMBER: u64 = 224;
+#[cfg(target_arch = "x86_64")]
+const SWAPOFF_SYSCALL_NUMBER: u64 = 168;
+#[cfg(target_arch = "aarch64")]
+const SWAPOFF_SYSCALL_NUMBER: u64 = 225;
 // Rust libc 0.2.191 Linux SYS_ioprio_set / SYS_ioprio_get.
 #[cfg(target_arch = "x86_64")]
 const IOPRIO_SET_SYSCALL_NUMBER: u64 = 251;
@@ -1183,6 +1193,8 @@ pub fn dispatch_numbered(number: u64, a: [u64; 6]) -> Option<SyscallResult> {
         SETHOSTNAME_SYSCALL_NUMBER => sysinfo::sys_sethostname(a[0], a[1]),
         SETDOMAINNAME_SYSCALL_NUMBER => sysinfo::sys_setdomainname(a[0], a[1]),
         SYSLOG_SYSCALL_NUMBER => crate::log_buffer::sys_syslog(a[0], a[1], a[2]),
+        SWAPON_SYSCALL_NUMBER => swap::sys_swapon(a[0], a[1] as u32),
+        SWAPOFF_SYSCALL_NUMBER => swap::sys_swapoff(a[0]),
         xattr_nr::SETXATTR..=xattr_nr::FREMOVEXATTR => xattr::dispatch(number, a),
         IOPRIO_SET_SYSCALL_NUMBER => ioprio::sys_ioprio_set(a[0], a[1], a[2]),
         IOPRIO_GET_SYSCALL_NUMBER => ioprio::sys_ioprio_get(a[0], a[1]),

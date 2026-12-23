@@ -10,6 +10,12 @@ fn status_reports_page_table_frames_in_kibibytes() {
 }
 
 #[test]
+fn status_reports_swapped_pages_in_kibibytes() {
+    assert_eq!(status_memory::vm_swap(0).to_string(), "VmSwap:\t0 kB\n");
+    assert_eq!(status_memory::vm_swap(25).to_string(), "VmSwap:\t100 kB\n");
+}
+
+#[test]
 fn status_uses_the_process_page_table_count() {
     let source = include_str!("../kernel/src/fs/procfs/mod.rs");
     let status = source.split("fn generate_pid_status(").nth(1).unwrap()

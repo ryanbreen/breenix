@@ -3060,7 +3060,7 @@ fn handle_cow_fault_arm64(far: u64, iss: u32, from_el0: bool, regime: &crate::me
             crate::task::usage::fault(false);
             Lookup::Resolved
         } else {
-            Lookup::Unhandled
+            crate::memory::fault::cow_unresolved(page_table, far)
         }
     });
     lap.lap(cow_stats::work::COW_EXIT);

@@ -175,7 +175,8 @@ pub fn read_again(disk: &dyn BlockDevice) -> Result<(), Error> {
     known(disk)?;
     let table = Arc::try_new(read(disk)?).map_err(|_| Error::NoMemory)?;
     let mut tables = TABLES.lock();
-    if claims::mounted(disk.extent()) || claims::partition_open_for_writing(disk.extent()) {
+    let whole = disk.extent();
+    if claims::mounted(whole) || claims::swap_on(whole) || claims::partition_open_for_writing(whole) {
         return Err(Error::Busy);
     }
     let known = tables.iter_mut().find(|(known, _)| *known == disk.identity());

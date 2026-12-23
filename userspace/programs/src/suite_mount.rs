@@ -24,27 +24,33 @@ const PROT_EXEC: u64 = 4;
 const ST_RDONLY: u64 = 1;
 const ST_NOEXEC: u64 = 8;
 
-fn mount(source: &str, target: &str, kind: &str, flags: u64, data: &str) -> i64 {
+pub(super) fn mount(source: &str, target: &str, kind: &str, flags: u64, data: &str) -> i64 {
     let [source, target, kind, data] = [source, target, kind, data].map(super::cpath);
     let at = |text: &std::ffi::CString| text.as_ptr() as u64;
     sc(nr::MOUNT, &[at(&source), at(&target), at(&kind), flags, at(&data)])
 }
 
-fn umount(target: &str, flags: u32) -> i64 {
+pub(super) fn umount(target: &str, flags: u32) -> i64 {
     let target = super::cpath(target);
     sc(nr::UMOUNT2, &[target.as_ptr() as u64, u64::from(flags)])
 }
 
 /// A mount the case made, detached when the case ends however it ends.
-struct Mounted(String);
+pub(super) struct Mounted(String);
 
 impl Mounted {
-    fn tmpfs(at: String, flags: u64, data: &str) -> Result<Self, String> {
+    /// The BreenFS volume on the block device `source`.
+    pub(super) fn disk(source: &str, at: String, flags: u64) -> Result<Self, String> {
+        ok(&format!("mount {source}"), mount(source, &at, "breenfs", flags, ""))?;
+        Ok(Self(at))
+    }
+
+    pub(super) fn tmpfs(at: String, flags: u64, data: &str) -> Result<Self, String> {
         ok("mount a tmpfs", mount("scratch", &at, "tmpfs", flags, data))?;
         Ok(Self(at))
     }
 
-    fn path(&self, name: &str) -> String {
+    pub(super) fn path(&self, name: &str) -> String {
         format!("{}/{name}", self.0)
     }
 
@@ -53,7 +59,7 @@ impl Mounted {
     }
 
     /// Unmount, which must succeed once the case has closed its files.
-    fn unmount(self) -> Checked {
+    pub(super) fn unmount(self) -> Checked {
         ok(&format!("umount {}", self.0), umount(&self.0, 0)).map(|_| ())
     }
 }

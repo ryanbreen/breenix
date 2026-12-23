@@ -19,6 +19,11 @@ impl MemoryLocks {
         self.ranges.iter().any(|&(a, b)| a < end && start < b)
     }
 
+    /// Where the locked range that holds `address` ends.
+    pub fn end_of(&self, address: u64) -> Option<u64> {
+        self.ranges.iter().find(|&&(start, end)| start <= address && address < end).map(|&(_, end)| end)
+    }
+
     pub fn additional(&self, start: u64, end: u64) -> u64 {
         end - start
             - self

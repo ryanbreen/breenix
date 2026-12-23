@@ -71,9 +71,12 @@ pub mod read_failure;
 #[path = "../../../kernel/src/block/claims.rs"]
 pub mod claims;
 
+#[path = "../../../kernel/src/block/stacked.rs"]
+pub mod stacked;
+
 /// Host fixture for the synchronous kernel block-device surface.
 pub mod block {
-    pub use crate::{claims, read_failure};
+    pub use crate::{claims, read_failure, stacked};
     use read_failure::VirtioReadFailure;
     pub use crate::buffer_cache as cache;
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -97,6 +100,10 @@ pub mod block {
     pub trait BlockDevice: Send + Sync {
         /// As the kernel trait: a device is writable unless it says otherwise.
         fn is_read_only(&self) -> bool {
+            false
+        }
+        /// As the kernel trait: whether its sectors are another filesystem's file.
+        fn stacked(&self) -> bool {
             false
         }
         fn identity(&self) -> usize {

@@ -159,6 +159,7 @@ fn main() {
         "pub(crate) fn read_hits(",
         // Exec admission and the running-image write rule (E3-3) are production.
         "impl Drop for WriteOpen",
+        "impl Drop for DiskFile",
         "impl Drop for ExecLoad",
         "pub(crate) struct ExecImage",
         "impl<'a> ExecImage<'a>",
@@ -203,7 +204,7 @@ fn main() {
         "struct CacheNodes;", "struct DescLinks;", "const SPARE_NODES", "const PAGE_ENTRY_BYTES",
         "pub(crate) const RECLAIM_BATCH",
         "pub(crate) const FAULT_AROUND_PAGES",
-        "pub(crate) struct WriteOpen(", "struct ExecLoad(", "pub(crate) const TEXT_BUSY"] {
+        "pub(crate) struct WriteOpen(", "pub(crate) struct DiskFile(", "static DISK_FILES", "struct ExecLoad(", "pub(crate) const TEXT_BUSY"] {
         let start = source.find(marker).unwrap_or_else(|| panic!("missing {marker}"));
         let end = start + source[start..].find(";\n").unwrap();
         out.push_str(&source[start..=end]);
@@ -260,9 +261,13 @@ fn main() {
         "    pub(crate) fn abandon_population(",
         "    pub(crate) fn writable_shared(",
         "    pub(crate) fn open_writer(",
+        "    pub(crate) fn back_disk(",
+        "    pub(crate) fn disks(",
+        "    pub(crate) fn backs_disk(",
         "    pub(crate) fn refuse_text_busy(",
         "    pub(crate) fn has_dirty(",
         "    pub(crate) fn dirty_indexes(",
+        "    pub(crate) fn unstaged(",
         "    pub(crate) fn nonempty(",
         "    pub(crate) fn needs_service(",
         "    pub(crate) fn idle(",
