@@ -53,8 +53,7 @@ palette!(
 palette!(
     /// The launcher's panel.
     LauncherColors {
-        back, search_back, search_border, hover, selected, text, dim, placeholder, hint, cursor,
-        gui_badge, cli_badge,
+        back, search_back, search_border, text, dim, placeholder, cursor,
     }
 );
 palette!(
@@ -225,6 +224,8 @@ pub struct DialogLook {
     pub danger_text: Color,
     /// The text that says why the last answer failed.
     pub error_text: Color,
+    /// Text that says something is right.
+    pub good_text: Color,
 }
 
 /// The one spacing scale that widgets and app layouts step by, smallest first.
@@ -418,6 +419,7 @@ static CURRENT: Theme = Theme {
         danger_active: Color::rgb(132, 56, 62),
         danger_text: Color::rgb(255, 142, 134),
         error_text: Color::rgb(255, 128, 120),
+        good_text: Color::rgb(80, 220, 100),
     },
     log: LOG,
     fonts: FONTS,
@@ -465,15 +467,10 @@ const LAUNCHER: LauncherColors = LauncherColors {
     back: Color::rgb(42, 45, 53),
     search_back: Color::rgb(30, 32, 40),
     search_border: Color::rgb(62, 66, 80),
-    hover: Color::rgb(53, 56, 64),
-    selected: Color::rgb(40, 80, 160),
     text: Color::rgb(220, 220, 230),
     dim: Color::rgb(130, 130, 145),
     placeholder: Color::rgb(100, 100, 115),
-    hint: Color::rgb(80, 78, 90),
     cursor: Color::rgb(220, 220, 230),
-    gui_badge: Color::rgb(60, 200, 80),
-    cli_badge: Color::rgb(60, 120, 220),
 };
 const PAINT: PaintColors = PaintColors {
     back: Color::rgb(45, 45, 45),
@@ -597,6 +594,7 @@ static FIXTURE: Theme = Theme {
         danger_active: Color::rgb(160, 0, 0),
         danger_text: Color::rgb(255, 255, 255),
         error_text: Color::rgb(255, 64, 255),
+        good_text: Color::rgb(64, 255, 64),
     },
     log: LOG.tinted(Tint::Vivid),
     fonts: FONTS.tinted(Tint::Vivid),
@@ -726,6 +724,7 @@ static ALT: Theme = Theme {
         danger_active: Color::rgb(232, 172, 160),
         danger_text: Color::rgb(170, 30, 20),
         error_text: Color::rgb(176, 30, 20),
+        good_text: Color::rgb(20, 110, 40),
     },
     log: LOG.tinted(Tint::Negative),
     fonts: FONTS.tinted(Tint::Negative),

@@ -82,15 +82,17 @@ libgfx={path="../libgfx"}
 libbreenix={path="../libbreenix"}
 ''')
             app = (ROOT / 'userspace/programs/src/blauncher.rs').read_text()
-            helpers = '\n'.join(item(app, name) for name in (
+            view = (ROOT / 'userspace/programs/src/blauncher/view.rs').read_text()
+            helpers = '\n'.join(item(view, name) for name in (
                 'fn abs_f32(', 'fn floor_f32(', 'fn fmod_pos(', 'fn lerp_color(',
                 'fn gradient_color(', 'fn border_perimeter_pos(', 'fn color_of(',
                 'fn draw_sinuous_border('))
             constants = '\n'.join(re.findall(
-                r'^const (?:PANEL_W|PADDING|SEARCH_H|ITEM_H|MAX_VISIBLE|BORDER_SEGMENT):[^\n]+', app, re.M))
+                r'^const (?:PANEL_W|PADDING|SEARCH_H|ITEM_H|MAX_VISIBLE):[^\n]+', app, re.M)
+                + re.findall(r'^const BORDER_SEGMENT:[^\n]+', view, re.M))
             sizes = app[app.index('    let panel_w ='):app.index('    // Create chromeless window')]
             sizes += app[app.index('    let device_w ='):app.index('    if win.width()')]
-            render = item(app, 'fn render(')
+            render = item(view, 'pub fn render(')
             background = render[render.index('    let launcher ='):render.index('    // Search field border')]
             metrics = (ROOT / 'libs/libbui/src/text/metrics.rs').read_text().replace('use super::scaled_font;', '')
             scaled_font = item((ROOT / 'libs/libbui/src/text.rs').read_text(), 'pub fn scaled_font(')
@@ -115,7 +117,9 @@ fn main() {{
     let font_size=14.; let errors: &[()]=&[];
     for ui_scale in [1,2] {{
         libbreenix::SCALE.store(ui_scale,std::sync::atomic::Ordering::Relaxed);
+        let screen_h=800*ui_scale as i32;
         {sizes}
+        let _=panel_max_h;
         let mut fb=Surface::new(device_w as usize,device_h as usize,libgfx::surface::Format::BGRX).unwrap();
         background(&mut fb,device_w as usize,device_h as usize);
         let mapped=fb.error().map(|e|libbreenix::errno::Errno::from_raw(-e));

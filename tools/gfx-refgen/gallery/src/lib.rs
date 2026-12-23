@@ -1,4 +1,4 @@
-//! The Widget Gallery's own page and layout code, and libbui's widgets, drawn on the CPU
+//! The Widget Gallery's own page and layout code, the launcher's, and libbui's widgets, drawn on the CPU
 //! reference raster. libgfx's anti-aliased shapes, which the reference raster lacks, are
 //! drawn here by 8 by 8 supersampling of the same outlines. The apps whose windows draw
 //! through libbui alone (System Check, Breenix Log, and the animated demos) are here too.
@@ -213,6 +213,16 @@ pub mod confetti;
 pub mod demo;
 #[path = "../../../../userspace/programs/src/rectangles/scene.rs"]
 pub mod rectangles;
+/// The launcher's panel, as `/usr/bin/blauncher` draws it.
+#[path = "."]
+pub mod launcher {
+    #[path = "../../../../userspace/programs/src/blauncher/catalog.rs"]
+    pub mod catalog;
+    #[path = "../../../../userspace/programs/src/blauncher/layout.rs"]
+    pub mod layout;
+    #[path = "../../../../userspace/programs/src/blauncher/view.rs"]
+    pub mod view;
+}
 
 /// The gallery's window at `scale`, drawn.
 pub fn draw(gallery: &app::Gallery, scale: u32) -> surface::Surface {

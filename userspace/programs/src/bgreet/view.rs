@@ -183,7 +183,7 @@ impl Pen<'_> {
 fn tone(tone: Tone, theme: &Theme) -> Color {
     match tone {
         Tone::Quiet => LABEL,
-        Tone::Good => theme.check.pass,
+        Tone::Good => theme.dialog.good_text,
         Tone::Bad => theme.dialog.error_text,
     }
 }
