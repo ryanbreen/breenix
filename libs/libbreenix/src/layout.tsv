@@ -271,6 +271,54 @@ bin addpart usr/bin 0755 0
 bin delpart usr/bin 0755 0
 bin resizepart usr/bin 0755 0
 bin exch usr/bin 0755 0
+bin mkswap usr/bin 0755 0
+bin swaplabel usr/bin 0755 0
+bin getsubids usr/bin 0755 0
+bin readprofile usr/bin 0755 0
+bin chcon usr/bin 0755 0
+bin runcon usr/bin 0755 0
+bin setarch usr/bin 0755 0
+bin linux32 usr/bin 0755 0
+bin linux64 usr/bin 0755 0
+bin uname26 usr/bin 0755 0
+bin i386 usr/bin 0755 0
+bin x86_64 usr/bin 0755 0
+bin fsfreeze usr/bin 0755 0
+bin getfacl usr/bin 0755 0
+bin setfacl usr/bin 0755 0
+bin chacl usr/bin 0755 0
+bin lsmem usr/bin 0755 0
+bin hugetop usr/bin 0755 0
+bin arping usr/bin 0755 0
+bin ipmaddr usr/bin 0755 0
+bin nameif usr/bin 0755 0
+bin rtcwake usr/bin 0755 0
+bin wdctl usr/bin 0755 0
+bin bzcmp usr/bin 0755 0
+bin bzdiff usr/bin 0755 0
+bin bzegrep usr/bin 0755 0
+bin bzfgrep usr/bin 0755 0
+bin bzgrep usr/bin 0755 0
+bin bzless usr/bin 0755 0
+bin bzmore usr/bin 0755 0
+bin bzip2recover usr/bin 0755 0
+bin lzcmp usr/bin 0755 0
+bin lzdiff usr/bin 0755 0
+bin lzegrep usr/bin 0755 0
+bin lzfgrep usr/bin 0755 0
+bin lzgrep usr/bin 0755 0
+bin lzless usr/bin 0755 0
+bin lzmore usr/bin 0755 0
+bin lzmadec usr/bin 0755 0
+bin lzmainfo usr/bin 0755 0
+bin xzcmp usr/bin 0755 0
+bin xzdec usr/bin 0755 0
+bin xzdiff usr/bin 0755 0
+bin xzegrep usr/bin 0755 0
+bin xzfgrep usr/bin 0755 0
+bin xzgrep usr/bin 0755 0
+bin xzless usr/bin 0755 0
+bin xzmore usr/bin 0755 0
 bin resize usr/bin 0755 0
 bin script usr/bin 0755 0
 bin scriptreplay usr/bin 0755 0
@@ -603,3 +651,7 @@ links usr/libexec/breenix/bu bu zstd unzstd zstdcat zstdgrep zstdless
 links usr/libexec/breenix/bu bu setleds kbdrate setvtrgb mapscrn resizecons setterm
 links usr/libexec/breenix/bu bu choom pipesz waitpid accton sa lastcomm dump-acct ctrlaltdel
 links usr/libexec/breenix/bu bu chattr lsattr filefrag fstrim blkdiscard partx addpart delpart resizepart exch
+links usr/libexec/breenix/bu bu mkswap swaplabel getsubids readprofile chcon runcon
+links usr/libexec/breenix/bu bu setarch linux32 linux64 uname26 i386 x86_64 fsfreeze getfacl setfacl chacl lsmem hugetop
+links usr/libexec/breenix/bu bu arping ipmaddr nameif rtcwake wdctl
+links usr/libexec/breenix/bu bu bzcmp bzdiff bzegrep bzfgrep bzgrep bzless bzmore bzip2recover lzcmp lzdiff lzegrep lzfgrep lzgrep lzless lzmore lzmadec lzmainfo xzcmp xzdec xzdiff xzegrep xzfgrep xzgrep xzless xzmore

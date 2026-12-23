@@ -1,0 +1,14 @@
+------> a.bz2 <------
+alpha
+bravo
+charlie
+--More--(Next file: plain) 
+------> plain <------
+plain bravo
+alpha.
+--More--(Next file: b.bz2) 
+------> b.bz2 <------
+alpha
+Bravo
+charlie
+delta

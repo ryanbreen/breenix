@@ -1,0 +1,2 @@
+{prog}: error removing access acl on "missing": No such file or directory
+{prog}: error removing default acl on "missing": No such file or directory

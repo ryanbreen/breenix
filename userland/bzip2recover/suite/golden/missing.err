@@ -1,0 +1,2 @@
+bzip2recover 1.0.8: extracts blocks from damaged .bz2 files.
+{prog}: can't read `no.bz2'

@@ -1,0 +1,272 @@
+{
+  "format": 1,
+  "program": "xzdiff",
+  "binary": "xzdiff",
+  "provenance": "bcapture --linux, using the xz-utils package's commands.",
+  "cases": [
+    {
+      "id": "same-one",
+      "argv": [
+        "a.xz"
+      ],
+      "source": "gnu",
+      "fixture": "pair"
+    },
+    {
+      "id": "same-two",
+      "argv": [
+        "a.xz",
+        "a"
+      ],
+      "source": "gnu",
+      "fixture": "pair"
+    },
+    {
+      "id": "two",
+      "argv": [
+        "a.xz",
+        "b.xz"
+      ],
+      "source": "gnu",
+      "fixture": "pair"
+    },
+    {
+      "id": "labels",
+      "argv": [
+        "-u",
+        "-La",
+        "-Lb",
+        "a.xz",
+        "b.xz"
+      ],
+      "source": "gnu",
+      "fixture": "pair"
+    },
+    {
+      "id": "ignore-case",
+      "argv": [
+        "-i",
+        "a.xz",
+        "b.xz"
+      ],
+      "source": "gnu",
+      "fixture": "pair"
+    },
+    {
+      "id": "ignore-space",
+      "argv": [
+        "-iw",
+        "w.xz",
+        "v.xz"
+      ],
+      "source": "gnu",
+      "fixture": "space"
+    },
+    {
+      "id": "space",
+      "argv": [
+        "-w",
+        "w.xz",
+        "v.xz"
+      ],
+      "source": "gnu",
+      "fixture": "space"
+    },
+    {
+      "id": "left-plain",
+      "argv": [
+        "a",
+        "b.xz"
+      ],
+      "source": "gnu",
+      "fixture": "pair"
+    },
+    {
+      "id": "right-plain",
+      "argv": [
+        "a.xz",
+        "b"
+      ],
+      "source": "gnu",
+      "fixture": "pair"
+    },
+    {
+      "id": "both-plain",
+      "argv": [
+        "a",
+        "b"
+      ],
+      "source": "gnu",
+      "fixture": "pair"
+    },
+    {
+      "id": "one-differs",
+      "argv": [
+        "-U1",
+        "-Lx",
+        "-Ly",
+        "a.xz"
+      ],
+      "source": "gnu",
+      "fixture": "stale"
+    },
+    {
+      "id": "report-same",
+      "argv": [
+        "-s",
+        "a.xz",
+        "a"
+      ],
+      "source": "gnu",
+      "fixture": "pair"
+    },
+    {
+      "id": "side",
+      "argv": [
+        "-y",
+        "-W40",
+        "a.xz",
+        "b.xz"
+      ],
+      "source": "gnu",
+      "fixture": "pair"
+    },
+    {
+      "id": "rcs",
+      "argv": [
+        "-n",
+        "a.xz",
+        "b.xz"
+      ],
+      "source": "gnu",
+      "fixture": "pair"
+    },
+    {
+      "id": "ed",
+      "argv": [
+        "-e",
+        "a.xz",
+        "b.xz"
+      ],
+      "source": "gnu",
+      "fixture": "pair"
+    },
+    {
+      "id": "brief",
+      "argv": [
+        "-q",
+        "a.xz",
+        "b"
+      ],
+      "source": "gnu",
+      "fixture": "pair"
+    },
+    {
+      "id": "no-operands",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "many",
+      "argv": [
+        "a.xz",
+        "b.xz",
+        "a.xz"
+      ],
+      "source": "gnu",
+      "fixture": "pair"
+    },
+    {
+      "id": "txz",
+      "argv": [
+        "t.txz"
+      ],
+      "source": "gnu",
+      "fixture": "txz"
+    },
+    {
+      "id": "tlz",
+      "argv": [
+        "u.tlz"
+      ],
+      "source": "gnu",
+      "fixture": "tlz"
+    },
+    {
+      "id": "tgz",
+      "argv": [
+        "g.tgz"
+      ],
+      "source": "gnu",
+      "fixture": "tgz"
+    },
+    {
+      "id": "dash-suffix",
+      "argv": [
+        "p-xz"
+      ],
+      "source": "gnu",
+      "fixture": "dash-suffix"
+    },
+    {
+      "id": "no-suffix",
+      "argv": [
+        "a"
+      ],
+      "source": "gnu",
+      "fixture": "pair"
+    },
+    {
+      "id": "stdin",
+      "argv": [
+        "-",
+        "b"
+      ],
+      "source": "gnu",
+      "fixture": "pair"
+    },
+    {
+      "id": "formats",
+      "argv": [
+        "a.gz",
+        "a.lzma"
+      ],
+      "source": "gnu",
+      "fixture": "formats"
+    },
+    {
+      "id": "lzop",
+      "argv": [
+        "a.lzo",
+        "a.zst"
+      ],
+      "source": "gnu",
+      "fixture": "formats"
+    },
+    {
+      "id": "damaged",
+      "argv": [
+        "trunc.xz",
+        "a.xz"
+      ],
+      "source": "gnu",
+      "fixture": "damaged"
+    },
+    {
+      "id": "shell-name",
+      "argv": [
+        {
+          "hex": "610a772070776e65640a3b6563686f2078203e70776e65643b2e787a"
+        },
+        {
+          "hex": "627c26257327222e787a"
+        }
+      ],
+      "source": "gnu",
+      "fixture": "hostile",
+      "tree": [
+        "pwned"
+      ]
+    }
+  ]
+}

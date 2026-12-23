@@ -19,6 +19,7 @@ pub mod diagnostics;
 pub mod shapes;
 pub mod stage;
 pub mod surface;
+pub mod symbols;
 pub mod work;
 
 pub mod ttf_font;

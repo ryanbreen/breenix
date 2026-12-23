@@ -196,6 +196,51 @@ pub fn rtc_set(fd: BorrowedFd<'_>, t: &RtcTime) -> io::Result<()> {
     backend::rtc(fd, RTC_SET_TIME, &mut copy)
 }
 
+/// rtc(4) struct rtc_wkalrm: whether the alarm is enabled, whether it is
+/// pending, and its time. In memory the two flags are the first two bytes,
+/// then two bytes of padding align the struct rtc_time that follows.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct RtcAlarm {
+    pub enabled: bool,
+    pub pending: bool,
+    pub time: RtcTime,
+}
+
+/// RTC_WKALM_SET, _IOW('p', 0x0f, struct rtc_wkalrm), and RTC_WKALM_RD,
+/// _IOR('p', 0x10, struct rtc_wkalrm). rtc(4) names both; the numbers are
+/// the published header's encoding of those definitions for the 40-byte
+/// record (the libc crate has no binding for them).
+const RTC_WKALM_SET: u64 = 0x4028_700f;
+const RTC_WKALM_RD: u64 = 0x8028_7010;
+
+impl RtcAlarm {
+    fn record(&self) -> [i32; 10] {
+        let mut words = [0; 10];
+        words[0] = i32::from_ne_bytes([u8::from(self.enabled), u8::from(self.pending), 0, 0]);
+        words[1..].copy_from_slice(&self.time);
+        words
+    }
+}
+
+/// Read the wake alarm (RTC_WKALM_RD).
+pub fn rtc_alarm_read(fd: BorrowedFd<'_>) -> io::Result<RtcAlarm> {
+    let mut words = [0; 10];
+    backend::rtc_alarm(fd, RTC_WKALM_RD, &mut words)?;
+    let flags = words[0].to_ne_bytes();
+    let mut time = [0; 9];
+    time.copy_from_slice(&words[1..]);
+    Ok(RtcAlarm {
+        enabled: flags[0] != 0,
+        pending: flags[1] != 0,
+        time,
+    })
+}
+
+/// Set, or with `enabled` false clear, the wake alarm (RTC_WKALM_SET).
+pub fn rtc_alarm_set(fd: BorrowedFd<'_>, alarm: &RtcAlarm) -> io::Result<()> {
+    backend::rtc_alarm(fd, RTC_WKALM_SET, &mut alarm.record())
+}
+
 /// Store 0 to one byte per page of `buffer`, so its pages are resident before
 /// a reader times or measures it. Callers pass a newly allocated buffer of 0
 /// bytes; the store is volatile, so the compiler keeps it although the byte

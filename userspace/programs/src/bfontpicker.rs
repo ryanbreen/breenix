@@ -534,7 +534,7 @@ fn main() {
     loop {
         let mut resize = None;
         let event_count = win.dispatch(|delivered| {
-            match delivered.event.clone() {
+            match delivered.event.clone().shortcuts_as_close() {
                 Event::KeyPress { ascii, keycode, .. } => {
                     match keycode {
                         KEY_UP => {

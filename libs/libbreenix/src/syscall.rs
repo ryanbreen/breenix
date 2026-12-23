@@ -167,6 +167,10 @@ pub mod nr {
     pub const SCHED_GETPARAM: u64 = 143;
     pub const SCHED_SETSCHEDULER: u64 = 144;
     pub const SCHED_GETSCHEDULER: u64 = 145;
+    // personality(2), sched_setattr(2), and sched_getattr(2) (rust-lang libc crate numbers).
+    pub const PERSONALITY: u64 = 135;
+    pub const SCHED_SETATTR: u64 = 314;
+    pub const SCHED_GETATTR: u64 = 315;
     pub const SCHED_GET_PRIORITY_MAX: u64 = 146;
     pub const SCHED_GET_PRIORITY_MIN: u64 = 147;
     pub const SCHED_RR_GET_INTERVAL: u64 = 148;
@@ -368,6 +372,10 @@ pub mod nr {
     pub const SCHED_GETPARAM: u64 = 121;
     pub const SCHED_SETSCHEDULER: u64 = 119;
     pub const SCHED_GETSCHEDULER: u64 = 120;
+    // personality(2), sched_setattr(2), and sched_getattr(2) (rust-lang libc crate numbers).
+    pub const PERSONALITY: u64 = 92;
+    pub const SCHED_SETATTR: u64 = 274;
+    pub const SCHED_GETATTR: u64 = 275;
     pub const YIELD: u64 = 124;
     pub const SCHED_GET_PRIORITY_MAX: u64 = 125;
     pub const SCHED_GET_PRIORITY_MIN: u64 = 126;

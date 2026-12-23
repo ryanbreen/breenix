@@ -1,6 +1,7 @@
 //! sched_setscheduler, sched_getscheduler, sched_setparam, sched_getparam,
 //! sched_get_priority_max, sched_get_priority_min and sched_rr_get_interval
-//! (#1320).
+//! (#1320), and sched_setattr and sched_getattr (K53; the structure and its
+//! checks are `syscall::sched_attr`).
 //!
 //! A policy belongs to a thread: `pid` names a thread ID, 0 the caller, as on
 //! Linux. The scheduler honours it (`SchedPolicy`). A caller may change
@@ -11,8 +12,9 @@
 //! policy: a thread or process its holder creates starts with SCHED_OTHER in
 //! place of a real-time policy, and an unprivileged caller cannot clear it.
 
-use super::errno::{EFAULT, EINVAL, EPERM, ESRCH};
-use super::userptr::{copy_from_user, copy_to_user};
+use super::errno::{E2BIG, EFAULT, EINVAL, EPERM, ESRCH};
+use super::sched_attr;
+use super::userptr::{copy_from_user, copy_to_user, read_user_bytes, write_user_bytes};
 use super::SyscallResult;
 use crate::task::thread::SchedPolicy;
 
@@ -82,6 +84,21 @@ fn set(pid: u64, policy: Option<u8>, reset_on_fork: Option<bool>, param: u64) ->
         return Err(EINVAL as u64);
     }
     let priority: i32 = copy_from_user(param as *const i32).map_err(|_| EFAULT as u64)?;
+    apply(pid, policy, reset_on_fork, priority, None)
+}
+
+/// Give thread `pid` `policy` and `reset_on_fork` (each kept when not
+/// given), `priority`, and its row `nice` when that is given
+/// (sched_setattr(2)), after checking each and the caller's permission. An
+/// unprivileged caller may not lower the nice value (EPERM, sched_setattr(2);
+/// setpriority(2) refuses the same with EACCES).
+fn apply(
+    pid: u64,
+    policy: Option<u8>,
+    reset_on_fork: Option<bool>,
+    priority: i32,
+    nice: Option<i8>,
+) -> Result<u64, u64> {
     let (tid, may, rtprio) = target(pid)?;
     let _serial = POLICY_CHANGE.lock();
     let old = crate::task::scheduler::sched_policy(tid).ok_or(ESRCH as u64)?;
@@ -116,11 +133,21 @@ fn set(pid: u64, policy: Option<u8>, reset_on_fork: Option<bool>, param: u64) ->
         ..SchedPolicy::DEFAULT
     };
     // The process row's copy of the thread is what fork and clone inherit.
+    // An unprivileged caller's nice value is checked under the same hold
+    // that stores it, so a setpriority between the two cannot be undone.
     {
         let mut guard = crate::process::manager();
         if let Some((_, process)) = guard.as_mut().and_then(|m| m.find_process_by_thread_mut(tid)) {
+            if rtprio.is_some() && nice.is_some_and(|nice| nice < process.nice) {
+                return Err(EPERM as u64);
+            }
             if let Some(thread) = process.main_thread.as_mut().filter(|t| t.id == tid) {
                 thread.sched = sched;
+            }
+            if let Some(nice) = nice {
+                process.nice = nice;
+                process.signals.thread.usage.set_nice(nice);
+                crate::task::scheduler::note_nice(nice);
             }
         }
     }
@@ -251,4 +278,81 @@ pub fn sys_sched_rr_get_interval(pid: u64, interval: u64) -> SyscallResult {
         copy_to_user(interval as *mut super::time::Timespec, &ts).map_err(|_| EFAULT as u64)?;
         Ok(0)
     }))
+}
+
+/// sched_setattr(2) E2BIG: tell the caller the size of Breenix's structure.
+fn refuse_size(attr: u64) -> Result<u64, u64> {
+    copy_to_user(attr as *mut u32, &sched_attr::SIZE).map_err(|_| EFAULT as u64)?;
+    Err(E2BIG as u64)
+}
+
+/// The thread argument of sched_setattr(2) and sched_getattr(2), a pid_t:
+/// its low 32 bits as a signed int (the libc crate's `pid_t` is `i32`).
+/// A negative ID is EINVAL.
+fn thread_arg(pid: u64) -> Result<u64, u64> {
+    let pid = pid as u32 as i32;
+    if pid < 0 {
+        return Err(EINVAL as u64);
+    }
+    Ok(pid as u64)
+}
+
+/// sched_setattr(pid, attr, flags): the policy, priority, flags, and nice
+/// value of thread `pid` (0: the caller) from a struct sched_attr of the
+/// size its first field gives. Fields a shorter structure lacks read as 0;
+/// bytes a longer one has past Breenix's 56 must be 0, or the call fails
+/// with E2BIG and writes 56 into `attr.size`.
+pub fn sys_sched_setattr(pid: u64, attr: u64, flags: u64) -> SyscallResult {
+    result((|| {
+        let pid = thread_arg(pid)?;
+        if attr == 0 || flags as u32 != 0 {
+            return Err(EINVAL as u64);
+        }
+        let size: u32 = copy_from_user(attr as *const u32).map_err(|_| EFAULT as u64)?;
+        let size = match sched_attr::set_size(size) {
+            Ok(size) => size as usize,
+            Err(e) if e == E2BIG => return refuse_size(attr),
+            Err(e) => return Err(e as u64),
+        };
+        let mut bytes = [0u8; sched_attr::SIZE as usize];
+        let known = size.min(bytes.len());
+        read_user_bytes(bytes.as_mut_ptr(), attr, known)?;
+        let mut at = known;
+        while at < size {
+            let mut extra = [0u8; 64];
+            let n = (size - at).min(extra.len());
+            let from = attr.checked_add(at as u64).ok_or(EFAULT as u64)?;
+            read_user_bytes(extra.as_mut_ptr(), from, n)?;
+            if extra[..n].iter().any(|&b| b != 0) {
+                return refuse_size(attr);
+            }
+            at += n;
+        }
+        let request = sched_attr::request(&sched_attr::SchedAttr::from_bytes(&bytes)).map_err(|e| e as u64)?;
+        apply(pid, Some(request.policy), Some(request.reset_on_fork), request.priority, request.nice)
+    })())
+}
+
+/// sched_getattr(pid, attr, size, flags): thread `pid`'s policy and
+/// attributes, at most `size` bytes of them (sched_attr::get_size).
+pub fn sys_sched_getattr(pid: u64, attr: u64, size: u64, flags: u64) -> SyscallResult {
+    result((|| {
+        let pid = thread_arg(pid)?;
+        if attr == 0 || flags as u32 != 0 {
+            return Err(EINVAL as u64);
+        }
+        let len = sched_attr::get_size(size as u32).map_err(|e| e as u64)?;
+        let (tid, _, _) = target(pid)?;
+        // Policy and nice value from one setattr's result, not two.
+        let (sched, nice) = {
+            let _serial = POLICY_CHANGE.lock();
+            let sched = crate::task::scheduler::sched_policy(tid).ok_or(ESRCH as u64)?;
+            let guard = crate::process::manager();
+            let nice = guard.as_ref().and_then(|m| m.find_process_by_thread(tid)).map(|(_, p)| p.nice).ok_or(ESRCH as u64)?;
+            (sched, nice)
+        };
+        let bytes = sched_attr::report(sched.policy, sched.priority, sched.reset_on_fork, nice).to_bytes();
+        write_user_bytes(attr, bytes.as_ptr(), len)?;
+        Ok(0)
+    })())
 }

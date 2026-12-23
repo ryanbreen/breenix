@@ -44,6 +44,8 @@
 mod net;
 mod socket_tables;
 pub mod bus;
+pub mod sysfs;
+mod sysfs_layout;
 mod pid_stat;
 mod reports;
 pub mod report;
@@ -95,6 +97,8 @@ pub fn sysctl_attrs(path: &str) -> Option<crate::fs::attrs::InodeAttrs> {
 pub enum ProcEntryType {
     Sysctl(Sys),
     Bus(bus::Node),
+    /// A node of the sysfs tree at /sys (K69, K70).
+    Sysfs(sysfs::Node),
     /// /proc/uptime - system uptime
     Uptime,
     /// /proc/version - kernel version
@@ -213,6 +217,10 @@ pub enum ProcEntryType {
     NetArp,
     /// /proc/net/dev - interface counters
     NetDev,
+    /// /proc/net/dev_mcast - each interface's link-layer multicast list
+    NetDevMcast,
+    /// /proc/net/igmp - IPv4 multicast groups joined, proc_pid_net(5)
+    NetIgmp,
     /// /proc/net/route - the routing table
     NetRoute,
     /// /proc/net/snmp - IP, ICMP, TCP, and UDP counters
@@ -284,6 +292,7 @@ impl ProcEntryType {
     pub fn name(&self) -> &'static str {
         match self {
             ProcEntryType::Bus(_) => "bus",
+            ProcEntryType::Sysfs(_) => "sys",
             ProcEntryType::Sysctl(node) => node.name(),
             ProcEntryType::Uptime => "uptime",
             ProcEntryType::Version => "version",
@@ -351,6 +360,8 @@ impl ProcEntryType {
             ProcEntryType::NetPnp => "pnp",
             ProcEntryType::NetArp => "arp",
             ProcEntryType::NetDev => "dev",
+            ProcEntryType::NetDevMcast => "dev_mcast",
+            ProcEntryType::NetIgmp => "igmp",
             ProcEntryType::NetRoute => "route",
             ProcEntryType::NetSnmp => "snmp",
             ProcEntryType::NetTcp => "tcp",
@@ -406,6 +417,7 @@ impl ProcEntryType {
     pub fn path(&self) -> &'static str {
         match self {
             ProcEntryType::Bus(_) => "/proc/bus",
+            ProcEntryType::Sysfs(_) => "/sys",
             ProcEntryType::Sysctl(node) => node.path(),
             ProcEntryType::Uptime => "/proc/uptime",
             ProcEntryType::Version => "/proc/version",
@@ -473,6 +485,8 @@ impl ProcEntryType {
             ProcEntryType::NetPnp => "/proc/net/pnp",
             ProcEntryType::NetArp => "/proc/net/arp",
             ProcEntryType::NetDev => "/proc/net/dev",
+            ProcEntryType::NetDevMcast => "/proc/net/dev_mcast",
+            ProcEntryType::NetIgmp => "/proc/net/igmp",
             ProcEntryType::NetRoute => "/proc/net/route",
             ProcEntryType::NetSnmp => "/proc/net/snmp",
             ProcEntryType::NetTcp => "/proc/net/tcp",
@@ -530,6 +544,8 @@ impl ProcEntryType {
         match self {
             // Breenix static proc inode range following /proc/block (600).
             ProcEntryType::Bus(node) => node.inode(),
+            // Unique within sysfs's own device number (`sysfs::DEVICE`).
+            ProcEntryType::Sysfs(node) => node.inode(),
             ProcEntryType::Sysctl(node) => 700 + *node as u64,
             ProcEntryType::Uptime => 1,
             ProcEntryType::Version => 2,
@@ -602,6 +618,8 @@ impl ProcEntryType {
             ProcEntryType::NetRoute => 408,
             ProcEntryType::NetSnmp => 409,
             ProcEntryType::Dhcp => 410,
+            ProcEntryType::NetDevMcast => 411,
+            ProcEntryType::NetIgmp => 412,
             ProcEntryType::NetTcpStats => 403,
             ProcEntryType::FbconDir => 500,
             ProcEntryType::FbconCheck => 501,
@@ -649,6 +667,7 @@ impl ProcEntryType {
     /// Check if this is a directory
     pub fn is_directory(&self) -> bool {
         if let Self::Bus(node) = self { return node.directory(); }
+        if let Self::Sysfs(node) = self { return node.directory(); }
         if let Self::Sysctl(node) = self {
             return node.directory();
         }
@@ -687,9 +706,9 @@ pub fn task_inode(tid: u64, slot: u64) -> u64 {
 }
 
 /// The names in a process directory, in listing order.
-pub const PID_DIR_ENTRIES: [&str; 18] = [
+pub const PID_DIR_ENTRIES: [&str; 19] = [
     "status", "stat", "cmdline", "exe", "task", "fd", "fdinfo", "cwd", "root", "environ", "comm", "limits",
-    "statm", "io", "maps", "smaps", "mountinfo", "oom_score_adj",
+    "statm", "io", "maps", "smaps", "mountinfo", "oom_score_adj", "personality",
 ];
 
 /// A procfs entry node
@@ -801,6 +820,8 @@ pub fn init() {
         NetPnp,
         NetArp,
         NetDev,
+        NetDevMcast,
+        NetIgmp,
         NetRoute,
         NetSnmp,
         Dhcp,
@@ -853,6 +874,8 @@ pub fn init() {
 
     // Register mount point
     crate::fs::vfs::mount::mount("/proc", "procfs");
+    // sysfs is served through the same machinery (K69).
+    crate::fs::vfs::mount::mount("/sys", "sysfs");
 }
 
 /// Look up an entry by path (without /proc prefix)
@@ -891,6 +914,9 @@ pub fn lookup(name: &str) -> Option<ProcEntry> {
 pub fn lookup_by_path(path: &str) -> Option<ProcEntry> {
     if let Some(node) = bus::lookup(path) {
         return Some(ProcEntry::new(ProcEntryType::Bus(node)));
+    }
+    if let Some(node) = sysfs::lookup(path) {
+        return Some(ProcEntry::new(ProcEntryType::Sysfs(node)));
     }
     // Try static entries first (under PROCFS lock)
     {
@@ -966,6 +992,8 @@ pub fn list_entries() -> Result<Vec<String>, i32> {
                     | ProcEntryType::NetPnp
                     | ProcEntryType::NetArp
                     | ProcEntryType::NetDev
+                    | ProcEntryType::NetDevMcast
+                    | ProcEntryType::NetIgmp
                     | ProcEntryType::NetRoute
                     | ProcEntryType::NetSnmp
                     | ProcEntryType::NetTcp
@@ -1010,6 +1038,7 @@ pub fn list_entries() -> Result<Vec<String>, i32> {
 /// names only what it found there.
 pub fn directory_child(dir: &str, name: &str) -> Option<ProcEntryType> {
     if let Some(node) = bus::child(dir, name) { return Some(ProcEntryType::Bus(node)); }
+    if let Some(node) = sysfs::child(dir, name) { return Some(ProcEntryType::Sysfs(node)); }
     if let Some((pid_path::Pid::Number(pid), pid_path::Entry::Holds(h))) = pid_path::parse(dir) {
         return Some(ProcEntryType::Holds(
             pid,
@@ -1228,6 +1257,7 @@ pub fn read_entry(entry_type: ProcEntryType) -> Result<Vec<u8>, i32> {
             node.read(root)
         }
         ProcEntryType::Sysctl(node) => sysctl_values::read(node),
+        ProcEntryType::Sysfs(node) => sysfs::read(node),
         ProcEntryType::CompositorStatus => {
             let caller = crate::window::Caller::current().map_err(|e| -e)?;
             crate::window::status::text(&caller).map(|s| s.into_bytes()).map_err(|e| -e)
@@ -1450,6 +1480,8 @@ pub fn read_entry(entry_type: ProcEntryType) -> Result<Vec<u8>, i32> {
         ProcEntryType::NetDir => listing(list_net_entries()?),
         ProcEntryType::NetArp => crate::net::control::proc_net_arp().map(String::into_bytes),
         ProcEntryType::NetDev => crate::net::control::proc_net_dev().map(String::into_bytes),
+        ProcEntryType::NetDevMcast => crate::net::control::proc_net_dev_mcast().map(String::into_bytes),
+        ProcEntryType::NetIgmp => crate::net::control::proc_net_igmp().map(String::into_bytes),
         ProcEntryType::NetRoute => crate::net::control::proc_net_route().map(String::into_bytes),
         ProcEntryType::NetSnmp => crate::net::control::proc_net_snmp().map(String::into_bytes),
         ProcEntryType::Dhcp => crate::net::dhcp::proc_dhcp().map(String::into_bytes),
@@ -1755,6 +1787,7 @@ fn generate_meminfo() -> Result<String, i32> {
         heap_peak_kb,
     ).map_err(oom)?;
     system::meminfo(&mut output, slab_kb)?;
+    sysfs::meminfo(&mut output)?;
     append_zone_meminfo(&mut output)?;
     Ok(output.finish())
 }
@@ -2380,10 +2413,13 @@ fn generate_pid_status(pid: u64, tid: Option<u64>) -> Result<String, i32> {
     fields.append_fmt(format_args!(
         "Tgid:\t{group}\nThreads:\t{threads}\nGroups:\t{}\nVmPeak:\t{} kB\nVmHWM:\t{} kB\n\
          SigPnd:\t{:016x}\nShdPnd:\t{:016x}\nSigBlk:\t{:016x}\nSigIgn:\t{ignored:016x}\nSigCgt:\t{caught:016x}\n\
-         Cpus_allowed:\t{}\nCpus_allowed_list:\t{}\nvoluntary_ctxt_switches:\t{}\nnonvoluntary_ctxt_switches:\t{}\n",
+         Cpus_allowed:\t{}\nCpus_allowed_list:\t{}\nvoluntary_ctxt_switches:\t{}\nnonvoluntary_ctxt_switches:\t{}\n\
+         LoginTag:\t{}\n",
         groups.as_str(), memory.peak_bytes.max(memory.mapped) / 1024, memory.peak_pages * 4,
         signals.pending_set() & !signals.process_pending, signals.process_pending, signals.blocked(),
         allowed.as_str(), cpus.as_str(), usage.voluntary, usage.forced,
+        // Breenix's login-session tag (`process::login_tag`), 0 without one.
+        process.login_tag,
     ))?;
 
     let ppid = match process.parent {
@@ -2434,6 +2470,7 @@ fn generate_pid_status(pid: u64, tid: Option<u64>) -> Result<String, i32> {
          VmLck:\t{} kB\n\
          VmRSS:\t{} kB\n\
          {}\
+         HugetlbPages:\t0 kB\n\
          CpuTicks:\t{}\n\
          CpuTimeUs:\t{}\n\
          CpuSampleTicks:\t{}\n\

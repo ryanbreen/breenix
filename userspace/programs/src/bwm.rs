@@ -109,6 +109,10 @@ mod clock;
 mod clock_wake;
 #[path = "bwm/close.rs"]
 mod close;
+#[path = "bwm/closer.rs"]
+mod closer;
+#[path = "bwm/question.rs"]
+mod question;
 #[path = "bwm/wake.rs"]
 mod wake;
 #[path = "bwm/shutdown.rs"]
@@ -310,7 +314,7 @@ fn main() {
     let mut stream = input::Stream::new();
     let mut timing = timing::Timing::new();
     let mut children = children::Children::default();
-    let mut closing = close::Close::for_process(libbreenix::process::getpid().map_or(0, |pid| pid.raw() as u32));
+    let mut closer = closer::Closer::new();
     let mut clicks = timing::Clicks::new();
     let mut consumed_keys = std::collections::BTreeSet::new();
     let (mut mouse_x, mut mouse_y) = (0, 0);
@@ -502,7 +506,7 @@ fn main() {
             (full_redraw || content_dirty || windows_dirty) && hold.is_none(), display_lost, now, monotonic_ns,
             wake::Deadlines {
                 presentation: hold,
-                closing: closing.deadline(),
+                closing: closer.deadline(),
                 clipboard: clipboard.as_ref().and_then(|c| c.deadline()).into_iter().chain(display_server.as_ref().and_then(|s| s.deadline())).min(),
                 repeat: timing.deadline(),
                 launch: children.deadline(),
@@ -514,7 +518,6 @@ fn main() {
                 } else { None }.into_iter().chain(validation.prompt_deadline_ms()).min(),
                 wall: (wall != 0).then_some(wall),
             });
-        let timeout = closing.timeout_ms(now, timeout);
         let hold = if display_lost { None } else { hold };
         let clock_hold = hold.into_iter().chain(clock_pace.deadline()).min();
         let timeout = wake::wait_ns(timeout, pacing_ns(), clock_hold);
@@ -631,6 +634,10 @@ fn main() {
             let first_new_order = next_creation_order;
             let changed = discover_windows(&mut windows, screen_w, screen_h, &mut next_creation_order, &mut win_defaults);
             if changed {
+                if let Some(id) = closer.place(&mut windows) {
+                    let transition = stack.add(id, true);
+                    publish_transition(&windows, &stack, transition);
+                }
                 request_first_terminal(
                     &mut prompt_watchers, &mut validation, &windows, first_new_order, strict_startup,
                 );
@@ -646,18 +653,6 @@ fn main() {
             }
             // A committed client frame is composed without repainting the desktop.
             windows_dirty |= gpu.pending();
-        }
-
-        closing.retain(|id, owner| windows.iter().any(|w| w.window_id == id && w.owner_pid == owner));
-        let close_now = libbreenix::ui_clock::now_ns();
-        if closing.has_due(close_now) {
-            let mut listed = Vec::new();
-            if session::list_windows(&mut listed).is_ok() {
-                closing.retain(|id, owner| listed.iter().any(|w| w.id == id && w.owner_pid == owner));
-                closing.due(close_now, |pid, _| {
-                    let _ = signal::kill(pid as i32, signal::SIGKILL);
-                });
-            }
         }
 
         send_pointer_notices(pointer_routes.reconcile(&stack, &pointer_contents(&windows)));
@@ -734,7 +729,10 @@ fn main() {
                             full_redraw = true;
                         }
                     }
-                    _ => execute_hotkey_action(action, &windows, &stack, &mut children),
+                    HotkeyAction::Close => closer.close(&windows, focus_index(&windows, &stack)),
+                    HotkeyAction::Exec(_) => if let Some(open) = execute_hotkey_action(action, &windows, &mut children) {
+                        closer.close(&windows, open);
+                    },
                 }
             }
 
@@ -927,11 +925,7 @@ fn main() {
                             } else if clicked_title {
                                 // Check chrome buttons before starting drag
                                 if windows[top].hit_close_button(mouse_x, mouse_y) {
-                                    match closing.request(id, windows[top].owner_pid, libbreenix::ui_clock::now_ns()) {
-                                        close::Action::Request => send_to(&windows, top, Input::Close),
-                                        close::Action::Term(pid) => { let _ = signal::kill(pid as i32, signal::SIGTERM); }
-                                        _ => {}
-                                    }
+                                    closer.close(&windows, top);
                                 } else if windows[top].hit_minimize_button(mouse_x, mouse_y) {
                                     let transition = stack.minimize(windows[top].window_id);
                                     publish_transition(&windows, &stack, transition);
@@ -957,6 +951,8 @@ fn main() {
             input::finish();
             timing.focus(stack.focus());
         }
+
+        closer.service(&windows);
 
         // Device retirement may follow a release evicted by reader pressure.
         // Run after the batch so queued clicks keep their source-time ordering.

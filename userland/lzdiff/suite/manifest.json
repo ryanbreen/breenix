@@ -1,0 +1,128 @@
+{
+  "format": 1,
+  "program": "lzdiff",
+  "binary": "lzdiff",
+  "provenance": "bcapture --linux, using the xz-utils package's commands.",
+  "cases": [
+    {
+      "id": "same-one",
+      "argv": [
+        "a.lzma"
+      ],
+      "source": "gnu",
+      "fixture": "pair"
+    },
+    {
+      "id": "same-two",
+      "argv": [
+        "a.lzma",
+        "a"
+      ],
+      "source": "gnu",
+      "fixture": "pair"
+    },
+    {
+      "id": "two",
+      "argv": [
+        "a.lzma",
+        "b.lzma"
+      ],
+      "source": "gnu",
+      "fixture": "pair"
+    },
+    {
+      "id": "labels",
+      "argv": [
+        "-u",
+        "-La",
+        "-Lb",
+        "a.lzma",
+        "b.lzma"
+      ],
+      "source": "gnu",
+      "fixture": "pair"
+    },
+    {
+      "id": "ignore-case",
+      "argv": [
+        "-i",
+        "a.lzma",
+        "b.lzma"
+      ],
+      "source": "gnu",
+      "fixture": "pair"
+    },
+    {
+      "id": "ignore-space",
+      "argv": [
+        "-iw",
+        "w.lzma",
+        "v.lzma"
+      ],
+      "source": "gnu",
+      "fixture": "space"
+    },
+    {
+      "id": "space",
+      "argv": [
+        "-w",
+        "w.lzma",
+        "v.lzma"
+      ],
+      "source": "gnu",
+      "fixture": "space"
+    },
+    {
+      "id": "left-plain",
+      "argv": [
+        "a",
+        "b.lzma"
+      ],
+      "source": "gnu",
+      "fixture": "pair"
+    },
+    {
+      "id": "right-plain",
+      "argv": [
+        "a.lzma",
+        "b"
+      ],
+      "source": "gnu",
+      "fixture": "pair"
+    },
+    {
+      "id": "both-plain",
+      "argv": [
+        "a",
+        "b"
+      ],
+      "source": "gnu",
+      "fixture": "pair"
+    },
+    {
+      "id": "brief",
+      "argv": [
+        "-q",
+        "a.lzma",
+        "b"
+      ],
+      "source": "gnu",
+      "fixture": "pair"
+    },
+    {
+      "id": "no-operands",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "many",
+      "argv": [
+        "a.lzma",
+        "b.lzma",
+        "a.lzma"
+      ],
+      "source": "gnu",
+      "fixture": "pair"
+    }
+  ]
+}

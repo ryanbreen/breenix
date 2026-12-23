@@ -122,6 +122,12 @@ pub fn fill() -> CaseResult {
     Ok(t.finish()?)
 }
 
+/// Answer the open unsaved-changes question with Don't Save, which quits: Tab moves from
+/// Save, the default, round to Don't Save, and Space presses it.
+pub(super) fn dont_save(t: &mut App) -> Result<(), String> {
+    t.key(15, &[])?;
+    t.key_exit(57, 0)
+}
 fn absent(t: &mut App, key: &str) -> Result<(), String> {
     let tree = t.tree()?;
     if tree.root.key == key || tree.children.iter().any(|node| node.key == key) {
@@ -174,7 +180,7 @@ pub fn quit_unsaved() -> CaseResult {
     t.wait_node("status", |v| v["dirty"] == true)?;
     t.key(1, &[])?; absent(&mut t, "confirm")?;
     t.key(16, &[Modifier::Ctrl])?; t.wait_node("confirm", |_| true)?;
-    t.key_exit(32, 0)?;
+    dont_save(&mut t)?;
     Ok(t.finish()?)
 }
 
@@ -219,7 +225,7 @@ pub fn save_open() -> CaseResult {
         t.key(49, &[Modifier::Ctrl])?;
         t.key(16, &[Modifier::Ctrl])?;
         t.wait_node("confirm", |_| true)?;
-        t.key_exit(32, 0)
+        dont_save(t)
     }
     let files = ["/tmp/a.bmp", "/tmp/a.png"];
     for file in files {
@@ -277,7 +283,8 @@ pub fn open_malformed() -> CaseResult {
     stroke(&mut t, 10)?;
     let mut image = Expected::white(); image.horizontal(10, 40, 10);
     expect(&mut t, &image)?;
-    t.key(24, &[Modifier::Ctrl])?; t.wait_node("open", |_| true)?;
+    // The picker starts in the drawing's folder; once it is listed, Down selects bad.png.
+    t.key(24, &[Modifier::Ctrl])?; t.wait_node("open", |v| v["loading"] == false)?;
     t.key(108, &[])?; t.key(28, &[])?;
     t.wait_node("status", |v| v["message"].as_str().is_some_and(|s| s.starts_with("PNG decode:")))?;
     expect(&mut t, &image)?;
@@ -308,8 +315,9 @@ fn require_shares(case: &str) -> Result<(), String> {
 fn save_as(t: &mut App, path: &str) -> Result<(), String> {
     t.key(31, &[Modifier::Ctrl, Modifier::Shift])?;
     t.wait_node("save-as", |_| true)?;
-    t.key(15, &[])?; // Focus the path field.
-    t.key(102, &[])?; // Home, then select the existing directory.
+    // The name field has the keys: Home, then Shift End selects the whole name, and a typed
+    // path with a slash saves there.
+    t.key(102, &[])?;
     t.key(107, &[Modifier::Shift])?;
     t.type_text(path)?;
     t.key(28, &[])
@@ -319,7 +327,7 @@ fn close_saved(t: &mut App) -> Result<(), String> {
     t.key(49, &[Modifier::Ctrl])?;
     t.key(16, &[Modifier::Ctrl])?;
     t.wait_node("confirm", |_| true)?;
-    t.key_exit(32, 0)
+    dont_save(t)
 }
 
 pub fn smb_save_open() -> CaseResult {
@@ -515,7 +523,7 @@ pub fn smb_share_gone() -> CaseResult {
     // Witness the app's exit and window destruction before retiring the fixture.
     t.key(16, &[Modifier::Ctrl])?;
     t.wait_node("confirm", |_| true)?;
-    t.key_exit(32, 0)?;
+    dont_save(&mut t)?;
     t.finish()?;
     std::fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
     std::mem::forget(folder);

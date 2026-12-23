@@ -1,0 +1,1 @@
+{prog}: access ACL 'u::rwx,u::r,g::r-x,o::r-x': Multiple entries of same type at entry 1

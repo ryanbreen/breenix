@@ -167,6 +167,12 @@ pub fn rtc(fd: BorrowedFd<'_>, request: u64, t: &mut [i32; 9]) -> Result<()> {
     result(unsafe { ioctl(fd.as_raw_fd(), request as usize, t.as_mut_ptr()) }.into()).map(|_| ())
 }
 
+/// RTC_WKALM_RD writes, and RTC_WKALM_SET reads, the ten ints of `a`.
+pub fn rtc_alarm(fd: BorrowedFd<'_>, request: u64, a: &mut [i32; 10]) -> Result<()> {
+    // SAFETY: both requests touch exactly one struct rtc_wkalrm, the exclusive array.
+    result(unsafe { ioctl(fd.as_raw_fd(), request as usize, a.as_mut_ptr()) }.into()).map(|_| ())
+}
+
 /// Breenix's shared clock page has no Linux counterpart.
 pub fn published_rate() -> Result<i64> {
     Err(ErrorKind::Unsupported.into())

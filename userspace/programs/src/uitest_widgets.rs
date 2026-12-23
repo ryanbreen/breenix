@@ -300,7 +300,7 @@ impl Widgets {
     pub fn pointer(&mut self, input: &InputState) {
         self.pointer = (input.mouse_x, input.mouse_y);
         let hit =
-            if self.menu.is_open() || rect(layout::MENU).contains(input.mouse_x, input.mouse_y) {
+            if self.menu.is_open() || self.menu.rect().contains(input.mouse_x, input.mouse_y) {
                 Some(MENU)
             } else {
                 [

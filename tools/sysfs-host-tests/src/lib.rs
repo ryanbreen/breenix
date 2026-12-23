@@ -1,0 +1,209 @@
+//! Host tests for the sysfs tree of kernel wave 2 lane 3: CPU and memory
+//! block reporting (K69) and the empty huge-page pool (K70), from the pure
+//! layout in `kernel/src/fs/procfs/sysfs_layout.rs`.
+#![cfg(test)]
+
+extern crate alloc;
+
+#[allow(dead_code)] // The layout uses only `render`.
+#[path = "../../../kernel/src/fs/procfs/text.rs"]
+mod text;
+#[allow(dead_code)] // SYSFS_MAGIC is the kernel's statfs answer; vfs-host-tests checks it.
+#[path = "../../../kernel/src/fs/procfs/sysfs_layout.rs"]
+mod sysfs_layout;
+
+use sysfs_layout::{
+    huge_page_refusal, lookup, meminfo_hugepages, BlockFile, Facts, Node, BLOCK_SIZE, HUGETLB_SHM_GROUP, ZONE_DMA32,
+    ZONE_NORMAL,
+};
+
+struct Fixture {
+    online: Vec<u32>,
+    reported: u32,
+    max: u32,
+    ram: Vec<(u64, u64, usize)>,
+}
+
+impl Facts for Fixture {
+    fn cpu_online(&self, cpu: u32) -> bool {
+        self.online.contains(&cpu)
+    }
+    fn cpus_reported(&self) -> u32 {
+        self.reported
+    }
+    fn cpu_max(&self) -> u32 {
+        self.max
+    }
+    fn ram(&self, each: &mut dyn FnMut(u64, u64, usize)) {
+        for &(start, end, zone) in &self.ram {
+            each(start, end, zone);
+        }
+    }
+}
+
+const GIB: u64 = 1 << 30;
+
+/// An x86-like map: low memory, RAM to 3 GiB, a hole to 4 GiB, and RAM
+/// above it, cut at 4 GiB as the frame allocator cuts zones.
+fn machine() -> Fixture {
+    Fixture {
+        online: vec![0, 1, 3],
+        reported: 4,
+        max: 16,
+        ram: vec![
+            (0x1000, 0x9f000, ZONE_DMA32),
+            (0x10_0000, 3 * GIB, ZONE_DMA32),
+            (4 * GIB, 5 * GIB + BLOCK_SIZE / 2, ZONE_NORMAL),
+        ],
+    }
+}
+
+fn read(path: &str, facts: &Fixture) -> String {
+    let node = lookup(path, facts).unwrap_or_else(|| panic!("{path} missing"));
+    let mut out = String::new();
+    node.read(facts, &mut out).unwrap_or_else(|e| panic!("{path}: {e}"));
+    out
+}
+
+fn list(path: &str, facts: &Fixture) -> Vec<String> {
+    lookup(path, facts).unwrap().list(facts).unwrap()
+}
+
+/// cputopology's lists in cpuset(7)'s format: a CPU the firmware reported
+/// that did not come online is present, possible, and offline.
+#[test]
+fn k69_cpu_lists_follow_the_online_and_present_cpus() {
+    let mut facts = machine();
+    let cpu = |name: &str, facts: &Fixture| read(&format!("/sys/devices/system/cpu/{name}"), facts);
+    assert_eq!(cpu("online", &facts), "0-1,3\n");
+    assert_eq!(cpu("present", &facts), "0-3\n");
+    assert_eq!(cpu("possible", &facts), "0-3\n");
+    assert_eq!(cpu("offline", &facts), "2\n");
+    assert_eq!(cpu("kernel_max", &facts), "15\n");
+    facts.online = vec![0, 1, 2, 3];
+    assert_eq!(cpu("offline", &facts), "\n", "an empty list is an empty line");
+    // Firmware that reported 0 CPUs: the online CPUs are the present ones.
+    facts.reported = 0;
+    facts.online = vec![0, 1];
+    assert_eq!(cpu("present", &facts), "0-1\n");
+}
+
+/// One directory per present CPU; cpu0 has no online file, the others have
+/// a 0644 file reporting their state.
+#[test]
+fn k69_cpu_directories_and_online_files() {
+    let facts = machine();
+    let names = list("/sys/devices/system/cpu", &facts);
+    assert_eq!(names, ["online", "possible", "present", "offline", "kernel_max", "cpu0", "cpu1", "cpu2", "cpu3"]);
+    for missing in ["cpu4", "cpu01", "cpu", "cpu-1", "cpu0/online"] {
+        assert_eq!(lookup(&format!("/sys/devices/system/cpu/{missing}"), &facts), None, "{missing}");
+    }
+    let online = lookup("/sys/devices/system/cpu/cpu1/online", &facts).unwrap();
+    assert!(online.writable());
+    assert_eq!(online.mode(), 0o100644);
+    assert_eq!(read("/sys/devices/system/cpu/cpu1/online", &facts), "1\n");
+    assert_eq!(read("/sys/devices/system/cpu/cpu2/online", &facts), "0\n");
+    let list_file = lookup("/sys/devices/system/cpu/online", &facts).unwrap();
+    assert!(!list_file.writable());
+    assert_eq!(list_file.mode(), 0o100444);
+}
+
+/// memory-hotplug's blocks: one per block-sized window holding RAM, named
+/// by start address over block size, each listed once.
+#[test]
+fn k69_memory_blocks_cover_ram_and_skip_holes() {
+    let facts = machine();
+    let per_gib = GIB / BLOCK_SIZE;
+    let blocks: Vec<u64> = list("/sys/devices/system/memory", &facts)
+        .iter()
+        .filter_map(|name| name.strip_prefix("memory")?.parse().ok())
+        .collect();
+    let expected: Vec<u64> = (0..3 * per_gib).chain(4 * per_gib..=5 * per_gib).collect();
+    assert_eq!(blocks, expected, "two ranges in block 0 name it once; the hole has none");
+    assert_eq!(list("/sys/devices/system/memory", &facts)[0], "block_size_bytes");
+    assert_eq!(lookup(&format!("/sys/devices/system/memory/memory{}", 3 * per_gib), &facts), None);
+    assert_eq!(read("/sys/devices/system/memory/block_size_bytes", &facts), "8000000\n");
+    let high = 4 * per_gib;
+    let dir = format!("/sys/devices/system/memory/memory{high}");
+    assert_eq!(read(&format!("{dir}/phys_index"), &facts), format!("{high:08x}\n"));
+    assert_eq!(read(&format!("{dir}/state"), &facts), "online\n");
+    assert_eq!(read(&format!("{dir}/online"), &facts), "1\n");
+    assert_eq!(read(&format!("{dir}/removable"), &facts), "0\n");
+    assert_eq!(read(&format!("{dir}/valid_zones"), &facts), "Normal\n");
+    assert_eq!(read("/sys/devices/system/memory/memory0/valid_zones", &facts), "DMA32\n");
+    for file in [BlockFile::State, BlockFile::Online] {
+        assert!(Node::BlockFile(0, file).writable());
+    }
+    assert!(!Node::BlockFile(0, BlockFile::PhysIndex).writable());
+}
+
+/// A block whose RAM is in two zones gets the guide's value for a block
+/// managed by multiple zones.
+#[test]
+fn k69_a_block_in_two_zones_reports_none() {
+    let mut facts = machine();
+    facts.ram = vec![(0, BLOCK_SIZE / 2, ZONE_DMA32), (BLOCK_SIZE / 2, BLOCK_SIZE, ZONE_NORMAL)];
+    assert_eq!(read("/sys/devices/system/memory/memory0/valid_zones", &facts), "none\n");
+    assert_eq!(list("/sys/devices/system/memory", &facts), ["block_size_bytes", "memory0"]);
+}
+
+/// hugetlbpage's directory for the one size reported, its six files at 0,
+/// the three pool settings writable (refused by the kernel), and meminfo's
+/// lines with values ending at column 24.
+#[test]
+fn k70_the_pool_is_empty() {
+    let facts = machine();
+    assert_eq!(list("/sys/kernel/mm/hugepages", &facts), ["hugepages-2048kB"]);
+    let dir = "/sys/kernel/mm/hugepages/hugepages-2048kB";
+    let files = list(dir, &facts);
+    assert_eq!(files.len(), 6);
+    for file in &files {
+        let path = format!("{dir}/{file}");
+        assert_eq!(read(&path, &facts), "0\n", "{path}");
+        let node = lookup(&path, &facts).unwrap();
+        assert_eq!(node.writable(), file.starts_with("nr_"), "{path}");
+    }
+    let mut meminfo = String::new();
+    meminfo_hugepages(&mut meminfo).unwrap();
+    assert_eq!(
+        meminfo,
+        "HugePages_Total:       0\nHugePages_Free:        0\nHugePages_Rsvd:        0\n\
+         HugePages_Surp:        0\nHugepagesize:       2048 kB\nHugetlb:               0 kB\n"
+    );
+}
+
+/// mmap(2) and shmget(2): a huge-page request from a caller with the
+/// privilege (euid 0 in Breenix's model) or in the exempt group gets the
+/// empty pool's ENOMEM; any other caller gets EPERM.
+#[test]
+fn k70_huge_requests_refuse_by_privilege() {
+    assert_eq!(HUGETLB_SHM_GROUP, 0);
+    assert_eq!(huge_page_refusal(true, false), 12);
+    assert_eq!(huge_page_refusal(true, true), 12);
+    assert_eq!(huge_page_refusal(false, true), 12);
+    assert_eq!(huge_page_refusal(false, false), 1);
+}
+
+/// Paths outside /sys, a file's children, and the errors for reading a
+/// directory and listing a file; inodes are distinct.
+#[test]
+fn k69_lookup_edges_and_inodes() {
+    let facts = machine();
+    assert_eq!(lookup("/sys", &facts), Some(Node::Root));
+    assert_eq!(lookup("/sys/", &facts), Some(Node::Root));
+    assert_eq!(Node::Root.mode(), 0o040555);
+    assert_eq!(lookup("/system", &facts), None);
+    assert_eq!(lookup("/sys/devices/system/cpu/online/x", &facts), None);
+    let mut out = String::new();
+    assert_eq!(Node::Cpu.read(&facts, &mut out), Err(-21));
+    assert_eq!(lookup("/sys/devices/system/cpu/online", &facts).unwrap().list(&facts), Err(-20));
+    let mut seen = std::collections::BTreeSet::new();
+    let mut walk = vec![String::from("/sys")];
+    while let Some(path) = walk.pop() {
+        let node = lookup(&path, &facts).unwrap();
+        assert!(seen.insert(node.inode()), "{path} repeats inode {}", node.inode());
+        if node.directory() {
+            walk.extend(node.list(&facts).unwrap().into_iter().map(|name| format!("{path}/{name}")));
+        }
+    }
+}

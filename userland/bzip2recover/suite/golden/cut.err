@@ -1,0 +1,7 @@
+bzip2recover 1.0.8: extracts blocks from damaged .bz2 files.
+{prog}: searching for block boundaries ...
+   block 1 runs from 80 to 2940
+   block 2 runs from 2989 to 6232 (incomplete)
+{prog}: splitting into blocks
+   writing block 1 to `rec00001cut.bz2' ...
+{prog}: finished

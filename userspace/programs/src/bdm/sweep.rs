@@ -4,8 +4,10 @@
 //! handed to bdm rather than to init. A session's process therefore stays a
 //! descendant of bdm, however it detached (a new session, a double fork), and
 //! the session is exactly bdm's descendants. A process the user started some other
-//! way, over SSH for example, is not one of them and is left alone. Until the
-//! kernel's login-session tag (K7) lands this is how bdm finds the session.
+//! way, over SSH for example, is not one of them and is left alone. bdm signals
+//! the session's login-session tag as well (`session.rs`), which also reaches a
+//! process forked between two looks at the table; this scan still covers a
+//! leader that could not take the tag.
 
 /// The process and parent IDs in one `/proc/<pid>/stat` line: `pid (comm) state
 /// ppid ...`. The command name may hold spaces and parentheses, so the fields

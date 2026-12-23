@@ -42,10 +42,14 @@ pub enum Hold {
     Smaps,
     /// proc_pid_mountinfo(5). Anyone may read it, as /proc/mounts.
     Mountinfo,
+    /// proc_pid_personality(5): private, as the page's ptrace access check
+    /// makes it.
+    Personality,
 }
 impl Hold {
-    pub const NAMES: [&'static str; 12] = [
+    pub const NAMES: [&'static str; 13] = [
         "fd", "fdinfo", "cwd", "root", "environ", "comm", "limits", "statm", "io", "maps", "smaps", "mountinfo",
+        "personality",
     ];
     pub fn parse(name: &str) -> Option<Self> {
         use Hold::*;
@@ -62,6 +66,7 @@ impl Hold {
             "maps" => Maps,
             "smaps" => Smaps,
             "mountinfo" => Mountinfo,
+            "personality" => Personality,
             _ => {
                 let (dir, n) = name.split_once('/')?;
                 let fd = i32::try_from(number(n)?).ok()?;
@@ -94,8 +99,9 @@ impl Hold {
             Maps => 9,
             Smaps => 10,
             Mountinfo => 11,
-            Link(n) => 12 + 2 * n as usize,
-            Info(n) => 13 + 2 * n as usize,
+            Personality => 12,
+            Link(n) => 13 + 2 * n as usize,
+            Info(n) => 14 + 2 * n as usize,
         }
     }
 }

@@ -70,7 +70,102 @@ pub mod smooth {
     pub fn rounded_rect(_: &mut Surface, _: i32, _: i32, _: i32, _: i32, _: i32, _: Color) {
         panic!("the CPU raster draws no anti-aliased rounded rectangle");
     }
+    /// Two crossed strokes (menus' check marks and scroll arrows): libgfx::smooth's outline,
+    /// through the reference rasterizer, blended inside the clip.
+    pub fn cross(fb: &mut Surface, x: i32, y: i32, side: i32, weight: i32, color: Color) {
+        if side <= 0 {
+            return;
+        }
+        let h = weight as f32 * 0.353_553_4;
+        let (a, b) = (h, side as f32 - h);
+        let mut segments = Vec::new();
+        for polygon in [
+            [[a + h, a - h], [b + h, b - h], [b - h, b + h], [a - h, a + h]],
+            [[b + h, a + h], [a + h, b + h], [a - h, b - h], [b - h, a - h]],
+        ] {
+            for (i, p) in polygon.iter().enumerate() {
+                let q = polygon[(i + 1) % polygon.len()];
+                segments.push(libgfx_ref::outline::LineSegment { x0: p[0], y0: p[1], x1: q[0], y1: q[1] });
+            }
+        }
+        let side = side as usize;
+        let image = libgfx_ref::rasterizer::rasterize(&segments, side, side, 0, 0).expect("cross raster");
+        let clip = fb.clip();
+        for row in 0..side {
+            for col in 0..side {
+                let (px, py) = (x + col as i32, y + row as i32);
+                let cover = image.coverage[row * side + col];
+                if cover == 0 || px < clip.x || py < clip.y || px >= clip.x + clip.w || py >= clip.y + clip.h {
+                    continue;
+                }
+                let under = fb.get_pixel(px as usize, py as usize);
+                fb.put_pixel(px as usize, py as usize, color.blend(under, cover));
+            }
+        }
+    }
+    /// A modifier key's symbol: libgfx::smooth's outline, through the reference rasterizer
+    /// and coverage blend that model the GPU's glyph path.
+    pub fn symbol(fb: &mut Surface, x: i32, y: i32, side: i32, weight: i32, symbol: crate::symbols::Symbol, color: Color) {
+        if side <= 0 {
+            return;
+        }
+        let mut segments = Vec::new();
+        for polygon in crate::symbols::outline(symbol, side as f32, weight as f32) {
+            for (i, a) in polygon.iter().enumerate() {
+                let b = polygon[(i + 1) % polygon.len()];
+                segments.push(libgfx_ref::outline::LineSegment { x0: a[0], y0: a[1], x1: b[0], y1: b[1] });
+            }
+        }
+        let side = side as usize;
+        let image = libgfx_ref::rasterizer::rasterize(&segments, side, side, 0, 0).expect("symbol raster");
+        libgfx_ref::ttf_font::blit_coverage(fb, &image, x as i64, y as i64, color);
+    }
+    /// libgfx::smooth::outline on the CPU: the contours filled by the nonzero rule, each
+    /// pixel covered by the share of its 8 by 8 sample points inside, over what is there.
+    #[allow(clippy::too_many_arguments)]
+    pub fn outline(fb: &mut Surface, _key: u64, x: i32, y: i32, w: i32, h: i32,
+        contours: impl FnOnce() -> Vec<Vec<[f32; 2]>>, color: Color) {
+        let contours = contours();
+        let winding = |px: f32, py: f32| {
+            let mut n = 0i32;
+            for c in &contours {
+                for i in 0..c.len() {
+                    let ([ax, ay], [bx, by]) = (c[i], c[(i + 1) % c.len()]);
+                    if (ay <= py) != (by <= py) {
+                        let cross = (bx - ax) * (py - ay) - (px - ax) * (by - ay);
+                        n += if by > ay { (cross > 0.0) as i32 } else { -((cross < 0.0) as i32) };
+                    }
+                }
+            }
+            n != 0
+        };
+        let clip = fb.clip();
+        for py in 0..h {
+            for px in 0..w {
+                let (sx, sy) = (x + px, y + py);
+                if sx < clip.x || sy < clip.y || sx >= clip.x + clip.w || sy >= clip.y + clip.h
+                    || sx < 0 || sy < 0 || sx as usize >= fb.width() || sy as usize >= fb.height() {
+                    continue;
+                }
+                let mut hits = 0u32;
+                for j in 0..8 {
+                    for i in 0..8 {
+                        hits += winding(px as f32 + (i as f32 + 0.5) / 8.0, py as f32 + (j as f32 + 0.5) / 8.0) as u32;
+                    }
+                }
+                if hits == 0 {
+                    continue;
+                }
+                let a = hits * 255 / 64;
+                let u = fb.get_pixel(sx as usize, sy as usize);
+                let mix = |c: u8, b: u8| ((c as u32 * a + b as u32 * (255 - a) + 127) / 255) as u8;
+                fb.put_pixel(sx as usize, sy as usize, Color::rgb(mix(color.r, u.r), mix(color.g, u.g), mix(color.b, u.b)));
+            }
+        }
+    }
 }
+#[path = "../../../libs/libgfx/src/symbols.rs"]
+pub mod symbols;
 #[path = "../../../libs/libbui/src/drawing.rs"]
 pub mod drawing;
 #[path = "../../../libs/libbui/src/focus.rs"]

@@ -218,7 +218,6 @@
 296	breengel	widgets/focus-ring	300	140	2560	1600	-	-
 297	breengel	widgets/scale-2	400	160	2560	1600	-	-
 298	breengel	text-entry/scroll-to-cursor	200	100	2560	1600	-	-
-299	breengel	text-entry/filepicker-errors	640	500	2560	1600	-	-
 300	breengel	icons/step-invariance	256	256	2560	1600	-	-
 301	breengel	icons/settles	256	256	2560	1600	-	-
 302	breengel	icons/reset	256	256	2560	1600	-	-

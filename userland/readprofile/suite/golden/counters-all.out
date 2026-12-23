@@ -1,0 +1,10 @@
+    10 startup                                    1.2500
+	0xffffffff81000000	startup+0	10
+     5 alpha                                      0.6250
+	0xffffffff81000008	alpha+0	5
+     3 beta                                       0.3750
+	0xffffffff81000010	beta+0	0
+     7 gamma                                      0.8750
+	0xffffffff81000018	gamma+0	7
+     2 *unknown*
+    25 total                                      0.7812

@@ -1,8 +1,35 @@
 //! Single-line Unicode scalar editing with selection and horizontal scrolling.
 use crate::input::{Key, KeyInput};
+use crate::shortcut::{self, standard};
 use crate::{text, widget};
 use crate::{InputState, Rect, Theme, WidgetEvent};
 use alloc::string::String;
+use alloc::vec::Vec;
+
+/// How many edits Command Z can take back.
+const UNDO_DEPTH: usize = 100;
+
+/// What Command X, C, or V asks of the clipboard.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClipboardRequest {
+    Copy,
+    Cut,
+    Paste,
+}
+
+/// The kind of the last edit, so a run of typing undoes as one step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Edit {
+    Typing,
+    Deleting,
+    Other,
+}
+
+struct Snapshot {
+    text: String,
+    cursor: usize,
+    anchor: usize,
+}
 use libgfx::surface::Surface as FrameBuf;
 use crate::drawing as shapes;
 
@@ -19,6 +46,9 @@ pub struct TextField {
     /// What places the caret, scrolls, and maps a click to a character: the theme the field is
     /// drawn with, whose font sets the glyphs' advances.
     theme: Theme,
+    undo: Vec<Snapshot>,
+    redo: Vec<Snapshot>,
+    last_edit: Edit,
 }
 impl TextField {
     /// A field measured with the look this process draws with.
@@ -34,6 +64,17 @@ impl TextField {
             enabled: true,
             redraw: false,
             theme: *Theme::active(),
+            undo: Vec::new(),
+            redo: Vec::new(),
+            last_edit: Edit::Other,
+        }
+    }
+    /// Move the field to `rect`, keeping its text, caret, selection, and focus.
+    pub fn set_rect(&mut self, rect: Rect) {
+        if self.rect != rect {
+            self.rect = rect;
+            crate::layout::layout_changed();
+            self.reveal();
         }
     }
     /// Measure with `theme`, the one a scene draws this field with when it is not the
@@ -69,6 +110,15 @@ impl TextField {
     pub fn selection(&self) -> Option<(usize, usize)> {
         (self.cursor != self.anchor)
             .then_some((self.cursor.min(self.anchor), self.cursor.max(self.anchor)))
+    }
+    /// Select characters `start..end`, the caret at `end` (as a Save As name field selects the
+    /// name without its extension).
+    pub fn select(&mut self, start: usize, end: usize) {
+        let len = self.text.chars().count();
+        self.anchor = start.min(len);
+        self.cursor = end.min(len);
+        self.reveal();
+        self.redraw = true;
     }
     fn byte(&self, index: usize) -> usize {
         self.text
@@ -111,6 +161,79 @@ impl TextField {
         self.redraw = true;
         true
     }
+    /// What a key press asks of the desktop clipboard, if anything: Command X, C, or V with
+    /// this field focused. The caller does the clipboard's part, as breengel's
+    /// `text_field_key` does: copy `selected_text`, then `cut_selection` for Cut;
+    /// `paste` the clipboard's text for Paste.
+    pub fn clipboard_request(&self, input: &KeyInput<'_>) -> Option<ClipboardRequest> {
+        if !self.focused || !self.enabled {
+            return None;
+        }
+        if standard::COPY.matches(input) {
+            Some(ClipboardRequest::Copy)
+        } else if standard::CUT.matches(input) {
+            Some(ClipboardRequest::Cut)
+        } else if standard::PASTE.matches(input) {
+            Some(ClipboardRequest::Paste)
+        } else {
+            None
+        }
+    }
+    /// Delete the selection as one undoable edit.
+    pub fn cut_selection(&mut self) {
+        if self.selection().is_some() {
+            self.remember(Edit::Other);
+            self.insert_str("");
+        }
+    }
+    /// Paste `value` over the selection as one undoable edit, on one line.
+    pub fn paste(&mut self, value: &str) -> bool {
+        let line: String = value.chars().map(|c| if c == '\n' || c == '\r' || c == '\t' { ' ' } else { c }).collect();
+        let line = line.trim_end_matches(' ');
+        self.remember(Edit::Other);
+        let pasted = self.insert_str(line);
+        if !pasted {
+            self.undo.pop();
+        }
+        pasted
+    }
+    /// Remember the text before an edit, so Command Z can bring it back. Typing a run of
+    /// characters (or deleting one by one) is one step, as on a Mac.
+    fn remember(&mut self, edit: Edit) {
+        if edit != Edit::Other && edit == self.last_edit {
+            return;
+        }
+        self.last_edit = edit;
+        if self.undo.len() == UNDO_DEPTH {
+            self.undo.remove(0);
+        }
+        self.undo.push(Snapshot { text: self.text.clone(), cursor: self.cursor, anchor: self.anchor });
+        self.redo.clear();
+    }
+    fn restore(&mut self, undo: bool) {
+        let (from, to) = if undo { (&mut self.undo, &mut self.redo) } else { (&mut self.redo, &mut self.undo) };
+        let Some(snapshot) = from.pop() else { return };
+        to.push(Snapshot { text: core::mem::replace(&mut self.text, snapshot.text), cursor: self.cursor, anchor: self.anchor });
+        self.cursor = snapshot.cursor;
+        self.anchor = snapshot.anchor;
+        self.last_edit = Edit::Other;
+        self.redraw = true;
+    }
+    /// Where Option Left or Right lands from `from`: the start of this or the previous
+    /// word, or the end of this or the next one.
+    fn word_stop(&self, from: usize, forward: bool) -> usize {
+        let chars: Vec<char> = self.text.chars().collect();
+        let word = |c: char| c.is_alphanumeric() || c == '_';
+        let mut at = from;
+        if forward {
+            while at < chars.len() && !word(chars[at]) { at += 1; }
+            while at < chars.len() && word(chars[at]) { at += 1; }
+        } else {
+            while at > 0 && !word(chars[at - 1]) { at -= 1; }
+            while at > 0 && word(chars[at - 1]) { at -= 1; }
+        }
+        at
+    }
     pub fn key(&mut self, input: &KeyInput<'_>) -> WidgetEvent {
         self.redraw = false;
         if !self.focused || !self.enabled {
@@ -118,44 +241,61 @@ impl TextField {
         }
         let old = (self.cursor, self.anchor, self.scroll);
         let len = self.text.chars().count();
-        match input.key {
-            Key::Char if !input.ctrl && !input.alt => {
-                self.insert_str(input.text);
-            }
-            Key::Space if !input.ctrl && !input.alt => {
-                self.insert_str(" ");
-            }
-            Key::Backspace | Key::Delete => {
-                if self.selection().is_none() {
-                    if input.key == Key::Backspace && self.cursor > 0 {
-                        self.anchor = self.cursor - 1;
+        // Command is the Mac's line key and Option its word key; Control works as Command.
+        let line = input.logo || input.ctrl;
+        let word = input.alt && !line;
+        if standard::UNDO.matches(input) || standard::REDO.matches(input) {
+            self.restore(standard::UNDO.matches(input));
+        } else if standard::SELECT_ALL.matches(input) {
+            self.anchor = 0;
+            self.cursor = len;
+        } else {
+            match input.key {
+                Key::Char if shortcut::types_text(input) && !input.alt => {
+                    self.remember(Edit::Typing);
+                    self.insert_str(input.text);
+                }
+                Key::Space if shortcut::types_text(input) && !input.alt => {
+                    self.remember(Edit::Typing);
+                    self.insert_str(" ");
+                }
+                Key::Backspace | Key::Delete => {
+                    let backward = input.key == Key::Backspace;
+                    if self.selection().is_none() {
+                        self.anchor = match (backward, line, word) {
+                            (true, true, _) => 0,
+                            (false, true, _) => len,
+                            (_, false, true) => self.word_stop(self.cursor, !backward),
+                            (true, false, false) => self.cursor.saturating_sub(1),
+                            (false, false, false) => (self.cursor + 1).min(len),
+                        };
                     }
-                    if input.key == Key::Delete && self.cursor < len {
-                        self.anchor = self.cursor + 1;
+                    if self.selection().is_some() {
+                        self.remember(if line || word { Edit::Other } else { Edit::Deleting });
+                        self.insert_str("");
                     }
                 }
-                if self.selection().is_some() {
-                    self.insert_str("");
-                }
-            }
-            Key::Left | Key::Right | Key::Home | Key::End => {
-                self.cursor = match input.key {
-                    Key::Home => 0,
-                    Key::End => len,
-                    Key::Left if !input.shift && self.selection().is_some() => {
-                        self.cursor.min(self.anchor)
+                Key::Left | Key::Right | Key::Home | Key::End => {
+                    let collapse = !input.shift && self.selection().is_some() && !line && !word;
+                    self.cursor = match input.key {
+                        Key::Home => 0,
+                        Key::End => len,
+                        Key::Left if line => 0,
+                        Key::Right if line => len,
+                        Key::Left if collapse => self.cursor.min(self.anchor),
+                        Key::Right if collapse => self.cursor.max(self.anchor),
+                        Key::Left if word => self.word_stop(self.cursor, false),
+                        Key::Right if word => self.word_stop(self.cursor, true),
+                        Key::Left => self.cursor.saturating_sub(1),
+                        _ => (self.cursor + 1).min(len),
+                    };
+                    if !input.shift {
+                        self.anchor = self.cursor;
                     }
-                    Key::Right if !input.shift && self.selection().is_some() => {
-                        self.cursor.max(self.anchor)
-                    }
-                    Key::Left => self.cursor.saturating_sub(1),
-                    _ => (self.cursor + 1).min(len),
-                };
-                if !input.shift {
-                    self.anchor = self.cursor;
+                    self.last_edit = Edit::Other;
                 }
+                _ => {}
             }
-            _ => {}
         }
         self.reveal();
         self.redraw |= old != (self.cursor, self.anchor, self.scroll);
@@ -175,6 +315,7 @@ impl TextField {
                 self.redraw |= self.cursor != cursor || self.anchor != cursor;
                 self.cursor = cursor;
                 self.anchor = cursor;
+                self.last_edit = Edit::Other;
                 self.reveal();
             }
         }

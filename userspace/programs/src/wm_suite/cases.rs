@@ -1272,17 +1272,36 @@ pub fn client_exec() -> CaseResult {
 pub fn close_unresponsive() -> CaseResult {
     let (d, mut c) = one()?;
     let close = d.point(&format!("close-{}", c.id))?;
+    // Stopped, the owner reads no events and commits no frame.
+    c.child.freeze()?;
     d.click(close.0, close.1)?;
-    c.await_event("ignored first close", |e| e.kind == kind::CLOSE_REQUESTED)?;
     d.click(close.0, close.1)?;
+    // bwm waits five seconds from the first request before it calls an app stuck.
+    time::sleep_ms(5000)?;
+    let question = || -> Result<bool, String> {
+        Ok(listed()?.iter().any(|w| {
+            &w.title[..w.title_len as usize] == b"Not Responding"
+                && w.commit_id > 0
+                && w.flags & abi::win_flags::FOCUSED != 0
+        }))
+    };
+    check(!question()?, "bwm asked about a stuck owner before it was closed again")?;
+    d.click(close.0, close.1)?;
+    until(1000, "closing a stuck owner again asks about it", question)?;
+    check(
+        c.child.status()?.is_none(),
+        "closing a stuck owner killed it before Force Quit",
+    )?;
+    // Wait has the focus; Tab moves to Force Quit and Space presses it.
+    hostkeys("tab,space")?;
     let mut status = None;
-    until(1000, "second close terminates unresponsive owner", || {
+    until(1000, "Force Quit kills the stuck owner", || {
         status = c.child.status()?;
         Ok(status.is_some())
     })?;
     check(
-        status.unwrap() & 127 == signal::SIGTERM,
-        "second close did not send SIGTERM",
+        status.unwrap() & 127 == signal::SIGKILL,
+        "Force Quit did not send SIGKILL",
     )
 }
 pub fn compositor_steal() -> CaseResult {
