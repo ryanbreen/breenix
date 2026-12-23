@@ -1112,6 +1112,8 @@ struct Staging {
     _claim: MountedRoot,
 }
 
+const _: () = assert!(ops::TREE_TAGS == crate::fs::vfs::TREE_BITS);
+
 fn staged(ino: u64) -> bool {
     ino & ops::TREE_TAGS == ops::STAGING_TREE
 }

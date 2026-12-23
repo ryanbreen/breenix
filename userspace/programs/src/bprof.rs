@@ -88,8 +88,8 @@ fn dump(path: &str) {
 /// Print `MOUNT INODE PATH` for each regular file that `wanted` names as
 /// `MOUNT:INODE`, found by walking the tree from `/` without following
 /// symbolic links (the pseudo-filesystems /proc, /dev and /sys are skipped).
-/// A file on mount M has st_dev M + 1 (`fill_node_stat` in
-/// kernel/src/syscall/fs.rs). The dump names images only for files opened or
+/// A file on mount M has M + 1 in the low 28 bits of st_dev (`device_number` in
+/// kernel/src/fs/vfs/mod.rs). The dump names images only for files opened or
 /// exec'd while started; this names the rest, such as a worker exec'd before
 /// the capture. Unreadable directories are skipped.
 fn paths(wanted: &[String]) {
@@ -123,10 +123,11 @@ fn paths(wanted: &[String]) {
                 }
                 continue;
             }
-            if !metadata.is_file() || metadata.dev() == 0 {
+            let device = metadata.dev() & 0xfff_ffff;
+            if !metadata.is_file() || device == 0 {
                 continue;
             }
-            let key = (metadata.dev() - 1, metadata.ino());
+            let key = (device - 1, metadata.ino());
             if let Some(index) = want.iter().position(|wanted| *wanted == key) {
                 want.swap_remove(index);
                 println!("{} {} {}", key.0, key.1, path.display());

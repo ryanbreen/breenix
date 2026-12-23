@@ -61,7 +61,7 @@ It takes any commit, and `--only NAME` sends just the named programs. When the
 commit changes the kernel or another input of the boot image, it says so and
 goes on.
 [bdev](../tools/bdev/README.md#update-a-running-boxs-userland) describes the
-record it keeps, its rollback, and what it leaves to the next image.
+record it keeps and what it leaves to the next image.
 
 ## Change the kernel
 

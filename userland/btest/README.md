@@ -96,10 +96,9 @@ Rollback undoes one entry at a time. It checks the SHA-256 at the last
 entry's recorded path. If the file is missing or differs, rollback leaves
 the files and history unchanged.
 
-`bdev sync-userland` installs a whole commit's userland and keeps its own record,
-`/var/lib/btest/userland-sync.json`, and its own
-[rollback](../../tools/bdev/README.md#update-a-running-boxs-userland). It does not
-change `installed.json`, so `btest rollback` refuses a package it has replaced.
+[`bdev sync-userland`](../../tools/bdev/README.md#update-a-running-boxs-userland) installs
+a whole commit's userland and keeps its own record, `/var/lib/btest/userland-sync.json`.
+It does not change `installed.json`, so `btest rollback` refuses a package it has replaced.
 
 If a package moved from `/usr/bin` to `/bin`, rollback restores or removes
 the copy in `/usr/bin` and leaves the image copy in `/bin` alone. The recorded
