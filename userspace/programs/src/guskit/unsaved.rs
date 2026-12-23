@@ -64,6 +64,11 @@ impl Question {
         if self.phase == Phase::Naming { self.phase = Phase::Saving; self.dialog.set_error(None); }
     }
 
+    /// The save found a file at the name given, and the picker asks again.
+    pub fn renaming(&mut self) {
+        if self.phase == Phase::Saving { self.phase = Phase::Naming; }
+    }
+
     /// The picker closed without a name.
     pub fn naming_cancelled(&mut self) -> Step {
         if self.phase != Phase::Naming { return Step::Wait; }

@@ -20,7 +20,6 @@ use gfx_refgen::{
     widget::{
         button::Button,
         checkbox::Checkbox,
-        file_picker::{FileEntry, FilePicker},
         label::Label,
         menu_bar::{Menu, MenuBar, MenuItem},
         scroll_bar::ScrollBar,
@@ -154,16 +153,6 @@ fn scenes(theme: &Theme, menus: bool) -> Vec<(&'static str, Surface)> {
     let mut g = frame(100, 50);
     f.draw(&mut g, theme);
     out.push(("text-entry/scroll-to-cursor", g));
-
-    let mut entries = vec![FileEntry { name: b"Dir".to_vec(), is_dir: true, size: 0 }];
-    for i in (0..5).rev() {
-        entries.push(FileEntry { name: format!("file{i:03}").into_bytes(), is_dir: false, size: 10 });
-    }
-    let mut p = FilePicker::new(Rect::new(0, 0, 300, 240), b"/data".to_vec(), entries, theme);
-    p.show_error(b"Permission denied");
-    let mut g = frame(320, 250);
-    p.draw(&mut g, theme);
-    out.push(("text-entry/filepicker-errors", g));
 
     out
 }
