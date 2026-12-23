@@ -382,7 +382,7 @@ impl Terminal {
             return ui.quit();
         }
         self.tabs.remove(index);
-        self.screen.bar.remove_tab(index);
+        self.screen.remove_tab(index);
         self.tab().emu.invalidate();
     }
 

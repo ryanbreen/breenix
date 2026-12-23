@@ -1,4 +1,4 @@
-use libbui::tree::{Node, Role};
+use libbui::tree::{Flag, Node, Role};
 use libbui::widget::tab_bar::{TabBar, TabEvent};
 use libbui::widget::Widget;
 use libbui::{InputState, Key, KeyInput, Rect, Theme};
@@ -57,6 +57,17 @@ fn a_tab_or_button_acts_on_a_release_where_it_was_pressed() {
     assert_eq!(drag(&mut bar, two, two), TabEvent::Selected(1));
     // The app closes and adds tabs, not the bar.
     assert_eq!((bar.selected(), bar.count()), (1, 2));
+}
+
+#[test]
+fn a_button_cut_off_with_its_tab_is_not_reported() {
+    let mut bar = bar(290, vec![b"one", b"two", b"three", b"four"]);
+    let cut = node(&bar, "three").unwrap();
+    assert!(cut.clip[2] > 0 && cut.clip[2] < cut.bounds[2]);
+    bar.update(&InputState::from_raw(cut.clip[0] as i32 + 10, 14, 0, 0, 0));
+    assert!(node(&bar, "three").unwrap().flags.contains(&Flag::Hovered));
+    assert!(node(&bar, "Close three").is_none());
+    assert!(node(&bar, "Close one").is_some());
 }
 
 #[test]

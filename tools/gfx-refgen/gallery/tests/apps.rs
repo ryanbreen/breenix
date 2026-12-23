@@ -216,3 +216,26 @@ fn the_terminal_repaints_what_its_menu_covered() {
         assert!(frame(&mut screen, &mut emu) == before, "the menu left a mark at scale {scale}");
     }
 }
+
+/// A program can exit while the button is down on its tab's Close Tab.
+#[test]
+fn a_menu_does_not_outlive_the_tab_it_was_opened_on() {
+    // The tab with the menu ends, and then another one does.
+    for (ended, chosen) in [(0, None), (1, Some((true, Some(Action::CloseTab))))] {
+        let mut screen = terminal::Screen::new("one");
+        screen.bar.add_tab("two");
+        screen.layout((terminal::WIDTH, terminal::HEIGHT), 1);
+        screen.open_menu((200, 100), false);
+        let tree = screen.tree(&TermEmu::new(80, 24));
+        let close = tree.children.iter().find(|n| n.role == Role::Menuitem && n.name == "Close Tab").unwrap();
+        let [x, y, w, h] = close.bounds;
+        let (x, y) = ((x + w / 2) as i32, (y + h / 2) as i32);
+        for (down, before) in [(0, 0), (1, 0)] {
+            screen.menu_input(|menu| menu.update(&InputState::from_raw(x, y, down, before, 0)));
+        }
+        screen.remove_tab(ended);
+        let release = screen.menu_input(|menu| menu.update(&InputState::from_raw(x, y, 0, 1, 0)));
+        assert_eq!(release, chosen, "tab {ended} ended");
+        assert_eq!(screen.bar.count(), 1);
+    }
+}

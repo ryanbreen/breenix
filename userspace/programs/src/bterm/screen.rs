@@ -125,6 +125,11 @@ impl Screen {
         Geometry { x: self.grid.x, y: self.grid.y, w: self.cell.0, h: self.cell.1 }
     }
 
+    /// Take a closed tab out of the strip.
+    pub fn remove_tab(&mut self, index: usize) {
+        self.bar.remove_tab(index);
+    }
+
     // ── The menu ───────────────────────────────────────────────────────
 
     /// Open the menu at `at`. `selected` is whether there is text to copy.
