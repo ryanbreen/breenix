@@ -2,9 +2,8 @@
 Terminal	Terminal emulator	gui	/usr/bin/bterm
 Files	Browse files and folders	gui	/usr/bin/bfiles
 System Check	System health	gui	/usr/bin/bcheck
-Log Viewer	View system logs	terminal	/usr/bin/less	--follow-name	+F	/var/log/kernel.log
+Log Viewer	Follow the system log	gui	/usr/bin/blog
 Bounce	Physics demo	gui	/usr/bin/bounce
-Breenix Log	System log viewer	gui	/usr/bin/blog
 Font Picker	Configure fonts	gui	/usr/bin/bfontpicker
 Gus Kit	Paint pictures	gui	/usr/bin/guskit
 Preferences	System preferences	gui	/usr/bin/bprefs

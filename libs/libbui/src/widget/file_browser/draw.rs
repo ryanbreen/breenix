@@ -171,8 +171,18 @@ pub(super) fn draw(b: &FileBrowser, fb: &mut FrameBuf, theme: &Theme) {
                 icons::draw(fb, Icon::Error, x, r.y + (r.h - 14) / 2, 14, &palette);
                 let mut line = b"Can\xe2\x80\x99t open this folder: ".to_vec();
                 line.extend_from_slice(message);
-                let line = fit(&line, band.right() - x - 20 - theme.space.m, small, theme);
-                put(fb, &line, x + 14 + theme.space.s, &r, small, mix(palette.error, theme.text_primary, 90), theme);
+                let (at, ink) = (x + 14 + theme.space.s, mix(palette.error, theme.text_primary, 90));
+                let room = band.right() - at - theme.space.m;
+                // The shown folder's own message has the rows under it to itself, and wraps.
+                let lines = if b.model.rows.len() == 1 {
+                    text::wrap(&String::from_utf8_lossy(&plain(&line, theme)), room, small, theme)
+                } else {
+                    alloc::vec![String::from_utf8_lossy(&fit(&line, room, small, theme)).into_owned()]
+                };
+                let step = text::line_height_at(small, theme);
+                for (i, line) in lines.iter().enumerate() {
+                    put(fb, line.as_bytes(), at, &Rect::new(r.x, r.y + i as i32 * step, r.w, r.h), small, ink, theme);
+                }
                 continue;
             }
             RowKind::Entry(_) => {}
@@ -203,7 +213,7 @@ pub(super) fn draw(b: &FileBrowser, fb: &mut FrameBuf, theme: &Theme) {
         let nx = ix + l.icon + theme.space.s * 2;
         // A name being edited is drawn by its field; the row's size and date stay.
         if !b.rename.as_ref().is_some_and(|rn| rn.path == full) {
-            let name = fit(&entry.name, name_col.right() - nx, body, theme);
+            let name = fit(&entry.name, b.name_end() - nx, body, theme);
             put(fb, &name, nx, &r, body, ink, theme);
         }
         if size_col.w > 0 {
@@ -242,12 +252,7 @@ fn draw_goto(b: &FileBrowser, fb: &mut FrameBuf, theme: &Theme, palette: &Palett
     let Some(g) = &b.goto else { return };
     let panel = b.goto_panel();
     let group = &theme.group;
-    for k in (1..=3).rev() {
-        let spread = Rect::new(panel.x - k, panel.y - k + 2, panel.w + 2 * k, panel.h + 2 * k);
-        round(fb, spread, group.radius + k, mix(theme.panel_bg, group.shadow, (255 / (k + 1)) as u8));
-    }
-    round(fb, panel, group.radius, group.edge);
-    round(fb, panel.inset(1), (group.radius - 1).max(0), group.back);
+    crate::widget::group::draw_floating(fb, &panel, theme);
     let title = Rect::new(panel.x + theme.space.l, panel.y + theme.space.l, panel.w, 18);
     put(fb, b"Go to folder", title.x, &title, theme.text.heading, theme.text_primary, theme);
     g.field.draw(fb, theme);

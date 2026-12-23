@@ -217,11 +217,14 @@ impl<'t> Layout<'t> {
     /// reported. Returns the live copy's area.
     pub fn try_it(&mut self, h: i32) -> Rect {
         self.section("Try it");
-        let line = self.theme.control_height.max(em(self.theme.text.small) + 12);
-        let card = Rect::new(self.x, self.y, self.w, h + 2 * PAD + line);
+        let small = em(self.theme.text.small);
+        let line = self.theme.control_height.max(small + 12);
+        // Under the line's text, the padding the card has everywhere else.
+        let foot = (PAD - (line - small) / 2).max(0);
+        let card = Rect::new(self.x, self.y, self.w, h + 2 * PAD + line + foot);
         self.cards.push(card);
         self.y += card.h;
-        self.report = Some(Rect::new(card.x, card.y + card.h - line, card.w, line));
+        self.report = Some(Rect::new(card.x, card.y + card.h - foot - line, card.w, line));
         Rect::new(card.x + PAD, card.y + PAD, card.w - 2 * PAD, h)
     }
 

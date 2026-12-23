@@ -9,6 +9,8 @@ use crate::page::{self, Layout, Reply};
 const FILES: [&str; 3] = ["Sample notes.txt", "Sample photo.png", "Sample list.csv"];
 /// The drop targets; a drop on the second copies, as a drop on another disk does.
 const FOLDERS: [&str; 2] = ["Sample folder A", "Backup disk"];
+/// The row an emptied list shows, to start over.
+const RESTORE: &str = "Put the files back";
 const FILE_W: i32 = 180;
 const FILE_H: i32 = 32;
 const FOLDER_W: i32 = 150;
@@ -23,7 +25,12 @@ pub struct Page {
     /// The part of `area` the window shows: a drop lands only here, so a release past the
     /// window's edge cancels even over a folder scrolled out of view.
     shown: Rect,
+    /// Where the list's rows are; the files still in the list fill them from the top.
     files: [Rect; 3],
+    /// Which files were moved into the first folder.
+    moved: [bool; 3],
+    /// A press on the row that puts the moved files back.
+    restoring: bool,
     folders: [Rect; 2],
     held: [usize; 2],
     drag: Drag<usize>,
@@ -39,6 +46,8 @@ impl Page {
             area: none,
             shown: none,
             files: [none; 3],
+            moved: [false; 3],
+            restoring: false,
             folders: [none; 2],
             held: [0; 2],
             drag: Drag::default(),
@@ -52,6 +61,10 @@ impl Page {
             return None;
         }
         self.folders.iter().position(|f| f.contains(x, y))
+    }
+    /// The files still in the list, each with its row.
+    fn listed(&self) -> impl Iterator<Item = (usize, Rect)> + '_ {
+        (0..FILES.len()).filter(|&i| !self.moved[i]).zip(self.files)
     }
     fn label(&self) -> Option<((i32, i32), DragLabel<'static>)> {
         let at = self.drag.at()?;
@@ -136,8 +149,11 @@ impl page::Page for Page {
         tile(fb, self.target, "Sample folder A", Some("Empty"), false, theme);
         drag::draw_drop_target(fb, self.target, theme);
         let lifted = self.drag.payload().copied();
-        for (i, f) in self.files.iter().enumerate() {
-            tile(fb, *f, FILES[i], None, lifted == Some(i), theme);
+        for (i, f) in self.listed() {
+            tile(fb, f, FILES[i], None, lifted == Some(i), theme);
+        }
+        if self.moved == [true; 3] {
+            tile(fb, self.files[0], RESTORE, None, self.restoring, theme);
         }
         let under = self.under();
         for (i, f) in self.folders.iter().enumerate() {
@@ -162,9 +178,24 @@ impl page::Page for Page {
     fn pointer(&mut self, input: &InputState) -> Reply {
         let mut pressed = None;
         if input.mouse_pressed {
-            if let Some(i) = self.files.iter().position(|f| f.contains(input.mouse_x, input.mouse_y)) {
+            let on = self.listed().find(|(_, f)| f.contains(input.mouse_x, input.mouse_y));
+            if let Some((i, _)) = on {
                 self.drag.arm((input.mouse_x, input.mouse_y), i);
                 pressed = Some(0);
+            }
+        }
+        if self.moved == [true; 3] {
+            let over = self.files[0].contains(input.mouse_x, input.mouse_y);
+            if input.mouse_pressed && over {
+                self.restoring = true;
+                return Reply { redraw: true, pressed: Some(0) };
+            }
+            if !input.mouse_down && core::mem::take(&mut self.restoring) {
+                if over {
+                    (self.moved, self.held[0]) = ([false; 3], 0);
+                    self.report = "Put the files back in the list".into();
+                }
+                return Reply { redraw: true, pressed: None };
             }
         }
         let armed = self.drag.is_armed();
@@ -174,6 +205,7 @@ impl page::Page for Page {
                 self.report = match self.folders.iter().position(|f| f.contains(at.0, at.1)) {
                     Some(0) => {
                         self.held[0] += 1;
+                        self.moved[payload] = true;
                         format!("Moved {} to {}", FILES[payload], FOLDERS[0])
                     }
                     Some(_) => {
@@ -209,8 +241,11 @@ impl page::Page for Page {
         out.push(page::node(page::key(parent, "Drop target"), parent, Role::Listitem, "Sample folder A", self.target, clip));
         let view = page::key(parent, "Try it");
         out.push(page::node(view.clone(), parent, Role::Canvas, "Files and folders", self.area, clip));
-        for (i, f) in self.files.iter().enumerate() {
-            out.push(page::node(format!("{view}/file-{}", i + 1), &view, Role::Listitem, FILES[i], *f, clip));
+        for (i, f) in self.listed() {
+            out.push(page::node(format!("{view}/file-{}", i + 1), &view, Role::Listitem, FILES[i], f, clip));
+        }
+        if self.moved == [true; 3] {
+            out.push(page::node(format!("{view}/restore"), &view, Role::Button, RESTORE, self.files[0], clip));
         }
         let under = self.under();
         for (i, f) in self.folders.iter().enumerate() {

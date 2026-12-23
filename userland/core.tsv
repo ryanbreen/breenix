@@ -309,7 +309,9 @@ nameif
 nano
 nc
 netstat
+newgidmap
 newgrp
+newuidmap
 newusers
 ngettext
 nice
@@ -340,6 +342,7 @@ pidof
 pidstat
 pidwait
 ping
+ping6
 pinky
 pipesz
 pkill
@@ -448,6 +451,8 @@ sudo
 sulogin
 sum
 swaplabel
+swapoff
+swapon
 switch_root
 sync
 sysctl
@@ -636,6 +641,7 @@ crates/bu-run
 crates/bu-sched
 crates/bu-screen
 crates/bu-shadow
+crates/bu-subid
 crates/bu-sudoers
 crates/bu-swap
 crates/bu-sys

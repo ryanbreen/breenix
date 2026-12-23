@@ -1,7 +1,7 @@
 //! The Widget Gallery's own page and layout code, the launcher's, and libbui's widgets, drawn on the CPU
 //! reference raster. libgfx's anti-aliased shapes, which the reference raster lacks, are
 //! drawn here by 8 by 8 supersampling of the same outlines. The apps whose windows draw
-//! through libbui alone (System Check, Breenix Log, Terminal, and the animated demos) are here
+//! through libbui alone (System Check, Log Viewer, Terminal, and the animated demos) are here
 //! too.
 extern crate alloc;
 extern crate self as libbui;
@@ -205,7 +205,7 @@ pub mod bcheck {
     pub mod readback;
     pub mod view;
 }
-/// Breenix Log's window.
+/// Log Viewer's window.
 #[path = "../../../../userspace/programs/src/blog"]
 pub mod blog {
     pub mod layout;

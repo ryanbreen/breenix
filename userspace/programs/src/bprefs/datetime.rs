@@ -7,6 +7,7 @@
 //! shows the error. A file that does not exist is a state, not a failure.
 use crate::network_time;
 use crate::timeconf::{self, is_comment_or_blank};
+use std::io::Read;
 use std::process::{Command, Stdio};
 
 const DATE: &str = "/bin/date";
@@ -144,6 +145,36 @@ fn optional(path: &str) -> Result<Option<Vec<u8>>, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(format!("{path}: {e}")),
     }
+}
+
+/// The names of the compiled zones under `/usr/share/zoneinfo`: files that begin `TZif`. Its
+/// `posix` and `right` folders, which repeat the zones, are left out.
+pub fn zones() -> Vec<String> {
+    let mut out = Vec::new();
+    let mut folders = vec![String::new()];
+    while let Some(folder) = folders.pop() {
+        let Ok(entries) = std::fs::read_dir(format!("{}/{folder}", timeconf::ZONEINFO)) else { continue };
+        for entry in entries.flatten() {
+            let Ok(name) = entry.file_name().into_string() else { continue };
+            let name = if folder.is_empty() { name } else { format!("{folder}/{name}") };
+            if timeconf::zone_name(name.as_bytes()).is_err() || name == "posix" || name == "right" {
+                continue;
+            }
+            if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                folders.push(name);
+            } else if compiled(&entry.path()) {
+                out.push(name);
+            }
+        }
+    }
+    out
+}
+
+fn compiled(path: &std::path::Path) -> bool {
+    let mut magic = [0; 4];
+    std::fs::metadata(path).is_ok_and(|m| m.is_file())
+        && std::fs::File::open(path).and_then(|mut file| file.read_exact(&mut magic)).is_ok()
+        && magic == *b"TZif"
 }
 
 /// The clock in the system's zone, as `date` shows it.
