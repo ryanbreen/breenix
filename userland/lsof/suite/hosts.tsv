@@ -1,6 +1,6 @@
 internet	macos-unsupported	host lacks the facility
 datagram	macos-unsupported	host lacks the facility
-bound	unsupported	host lacks the facility
+bound	freebsd-unsupported	host lacks the facility
 pid	freebsd-unsupported	host lacks the facility
 user	freebsd-unsupported	host lacks the facility
 internet	freebsd-unsupported	host lacks the facility
