@@ -854,7 +854,7 @@ fn main() {
                     if matches!(action, Action::Cancel) { drags.cancel(); }
                     else if routed.release_edge && event.code == key::BUTTON_LEFT {
                         drags.aim(&windows, &stack, (mouse_x, mouse_y), stream.modifiers.into(), screen_h);
-                        drags.release();
+                        drags.release(event.time_ns);
                     }
                 }
 
