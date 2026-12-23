@@ -10,6 +10,21 @@ pub fn cascade_position(desktop: [usize; 4], window: [usize; 2], scale: usize, i
      axis(desktop[1], desktop[3], window[1], 10 * scale))
 }
 
+/// Where a new window opens: at `remembered`, where one with its title last was, or else down and
+/// to the right of that while it fits, or else in the cascade, from `index` on. It takes the first
+/// of these places that no window in `taken` (their top-left corners) is at, or so near that this
+/// one would hide it. A window with no such place takes the first.
+pub fn open_position(desktop: [usize; 4], window: [usize; 2], scale: usize, index: usize, remembered: Option<(i32, i32)>, taken: &[(i32, i32)]) -> (i32, i32) {
+    let (apart, step) = (20 * scale as i32, 50 * scale as i32);
+    let inside = |at: i32, axis: usize| at >= desktop[axis] as i32 && at as usize + window[axis] <= desktop[axis] + desktop[axis + 2];
+    let beside = remembered.into_iter().flat_map(|(x, y)| (1..64).map(move |i| (x + i * step, y + i * step)))
+        .filter(|&(x, y)| inside(x, 0) && inside(y, 1));
+    let cascade = (index..index + 64).map(|i| cascade_position(desktop, window, scale, i));
+    let mut places = remembered.into_iter().chain(beside).chain(cascade).peekable();
+    let first = places.peek().copied().unwrap_or_default();
+    places.find(|(x, y)| taken.iter().all(|t| (t.0 - x).abs() >= apart || (t.1 - y).abs() >= apart)).unwrap_or(first)
+}
+
 /// A pixel rectangle, with a signed origin for windows that are off-screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[allow(dead_code)] // The mode-change integration will consume this layout API.

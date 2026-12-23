@@ -39,7 +39,8 @@ use std::time::{Duration, Instant};
 use libbreenix::{errno::Errno, error::Error, input::abi::{derived_source, source_order}};
 use libbui::focus::FocusChain;
 use libbui::input::PointerCapture;
-use libbui::pointer::Shape;
+use libbui::layout::logical;
+use libbui::pointer::{Followed, Shape};
 use libbui::shortcut::types_text;
 use libbui::tree::Tree;
 use libbui::{InputState, Key, KeyInput, Theme};
@@ -154,7 +155,7 @@ impl Ui {
     }
 
     fn resized(&mut self, width: u32, height: u32) {
-        self.size = ((width / self.scale) as i32, (height / self.scale) as i32);
+        self.size = (logical(width as usize, self.scale), logical(height as usize, self.scale));
     }
 
     /// The window's size.
@@ -267,9 +268,7 @@ pub struct Runner<'a, A: App> {
     fonts_changed: bool,
     /// Whether the tree had a reader at the last frame.
     read: bool,
-    /// The pointer's shape after the last pointer event, and as the compositor last heard it.
-    shape: Shape,
-    told: Shape,
+    shape: Followed,
 }
 
 impl<'a, A: App> Runner<'a, A> {
@@ -287,8 +286,7 @@ impl<'a, A: App> Runner<'a, A> {
             resize: None,
             fonts_changed: false,
             read: false,
-            shape: Shape::Arrow,
-            told: Shape::Arrow,
+            shape: Followed::default(),
         }
     }
 
@@ -327,8 +325,18 @@ impl<'a, A: App> Runner<'a, A> {
         let focus = if now == before { Handled::NoChange } else { self.send(&UiEvent::Focus(now)) };
         libbui::pointer::take();
         let pointer = self.send(&UiEvent::Pointer(input));
-        self.shape = libbui::pointer::take();
+        self.follow(true);
         if focus == Handled::Redraw { focus } else { pointer }
+    }
+
+    /// Settle the pointer's shape after an event.
+    fn follow(&mut self, pointer: bool) {
+        let mut shape = core::mem::take(&mut self.shape);
+        shape.after(pointer, || {
+            let still = self.ui.input(self.ui.held);
+            self.send(&UiEvent::Pointer(still));
+        });
+        self.shape = shape;
     }
 
     fn key(&mut self, key: &KeyInput<'_>) -> Handled {
@@ -358,6 +366,12 @@ impl<'a, A: App> Runner<'a, A> {
 
     /// Take one window event.
     pub fn deliver(&mut self, delivered: &Delivered) -> Handled {
+        let handled = self.take(delivered);
+        self.follow(false);
+        handled
+    }
+
+    fn take(&mut self, delivered: &Delivered) -> Handled {
         let Delivered { serial, time_ns, .. } = *delivered;
         if let Event::AnimationTick { time_ms } = delivered.event {
             self.ui.now_ms = time_ms;
@@ -432,6 +446,12 @@ impl<'a, A: App> Runner<'a, A> {
     /// The interval `Ui::poll_every` set has passed.
     pub fn poll(&mut self) {
         self.send(&UiEvent::Poll);
+        self.follow(false);
+    }
+
+    /// The pointer's shape, if the desktop has not heard it yet.
+    pub fn pointer_news(&mut self) -> Option<Shape> {
+        self.shape.news()
     }
 
     /// End a round of events: what to do now. `reader` is whether something reads the window's
@@ -475,10 +495,9 @@ impl<'a, A: App> Runner<'a, A> {
                 eprintln!("{}: title: {e}", program());
             }
         }
-        if self.shape != self.told {
+        if let Some(shape) = self.pointer_news() {
             // On the login screen bwm does not listen, and the pointer stays the arrow.
-            let _ = crate::drag::pointer(win.id(), self.shape);
-            self.told = self.shape;
+            let _ = crate::drag::pointer(win.id(), shape);
         }
     }
 
@@ -494,16 +513,23 @@ impl<'a, A: App> Runner<'a, A> {
     fn draw(&mut self, win: &mut Window) -> Result<(), Error> {
         let app = &mut *self.app;
         win.surface()?.batch(|fb| app.draw(fb, Theme::active()));
-        win.set_tree(scaled(self.app.tree(), i64::from(self.ui.scale)));
+        win.set_tree(scaled(self.app.tree(), i64::from(self.ui.scale), [win.width().into(), win.height().into()]));
         win.present()
     }
 }
 
-/// `tree` in device pixels, as a window publishes it.
-fn scaled(mut tree: Tree, scale: i64) -> Tree {
+/// `tree` in device pixels, as a window of `size` publishes it. The last logical unit may lie
+/// partly outside the window, where it is not shown.
+fn scaled(mut tree: Tree, scale: i64, size: [i64; 2]) -> Tree {
     for node in core::iter::once(&mut tree.root).chain(&mut tree.children) {
         node.bounds = node.bounds.map(|v| v * scale);
         node.clip = node.clip.map(|v| v * scale);
+        for axis in [0, 1] {
+            node.clip[axis + 2] = node.clip[axis + 2].min(size[axis] - node.clip[axis]).max(0);
+        }
+    }
+    for axis in [0, 1] {
+        tree.root.bounds[axis + 2] = tree.root.bounds[axis + 2].min(size[axis]);
     }
     tree
 }
