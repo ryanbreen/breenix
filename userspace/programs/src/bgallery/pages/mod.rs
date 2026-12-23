@@ -23,6 +23,7 @@ pages! {
     lists,
     scroll_bars,
     scroll_views,
+    forms,
     split_panes,
     tabs,
     menus,

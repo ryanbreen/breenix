@@ -543,17 +543,20 @@ pub fn sole_mount(number: u8) -> Result<(), i32> {
 }
 
 /// Do `unmount`, which stops the writes of `mount` (`FileId::mount`): EBUSY
-/// while a device has a file on it, and no device gets one there meanwhile. The
-/// mount's own count of open files refuses the unmount too, but only after the
-/// writes were stopped, and a mount on the device does not survive a failed
-/// write. The unmount can take long, so CONTROL is not held.
+/// while a device has a file on it or another unmount of it goes on, and no
+/// device gets one there meanwhile. The mount's own count of open files refuses
+/// the unmount too, but only after the writes were stopped, and a mount on the
+/// device does not survive a failed write. The unmount can take long, so
+/// CONTROL is not held.
 pub fn without_files<T>(mount: usize, unmount: impl FnOnce() -> T) -> Result<T, i32> {
     let mut leaving = control().lock();
     let used = (0..=u8::MAX).any(|number| {
         let state = slot(number).lock();
         state.attached.iter().chain(&state.closing).any(|attachment| attachment.file.mount == mount)
     });
-    if used {
+    // Of two unmounts, one could be refused after it stopped the writes, and
+    // start them again while the other takes the mount for stopped.
+    if used || leaving.contains(&mount) {
         return Err(EBUSY);
     }
     leaving.try_reserve(1).map_err(|_| ENOMEM)?;

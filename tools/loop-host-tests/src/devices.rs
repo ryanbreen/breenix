@@ -455,6 +455,9 @@ fn k40_an_unmount_of_the_files_filesystem_is_refused() {
         assert_eq!(attach(0x55), Err(EBUSY));
         assert_eq!(attach(0x56), Ok(()));
         loops::detach(27).unwrap();
+        // Another unmount of it could find it stopped, and take it away after
+        // this one was refused and started it again.
+        assert_eq!(loops::without_files(0x55, || panic!("two unmounts at once")), Err(EBUSY));
     })
     .unwrap();
     // Mount 0 is one that a forced unmount took away since the file was opened.
