@@ -92,6 +92,11 @@ pub enum Input {
     Close,
     Overflow { lost: u32 },
     Resize { width: u32, height: u32 },
+    /// `kind` names what is dragged.
+    DragOver { x: i32, y: i32, modifiers: u32, kind: [u8; 240], len: u32 },
+    DragLeave,
+    DragDrop { x: i32, y: i32, modifiers: u32 },
+    DragEnded,
 }
 
 /// Encode a policy notice or a core input event before source stamping.
@@ -157,6 +162,17 @@ pub fn event(input: Input) -> abi::WindowEvent {
             event.width = width;
             event.height = height;
         }
+        Input::DragOver { x, y, modifiers, kind: name, len } => {
+            event.kind = kind::DRAG_OVER;
+            (event.x, event.y, event.modifiers) = (x, y, modifiers);
+            (event.text, event.text_len) = (name, len);
+        }
+        Input::DragDrop { x, y, modifiers } => {
+            event.kind = kind::DRAG_DROP;
+            (event.x, event.y, event.modifiers) = (x, y, modifiers);
+        }
+        Input::DragLeave => event.kind = kind::DRAG_LEAVE,
+        Input::DragEnded => event.kind = kind::DRAG_ENDED,
     }
     event
 }

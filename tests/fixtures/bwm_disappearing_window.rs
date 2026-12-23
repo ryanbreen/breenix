@@ -15,7 +15,7 @@ mod abi {pub mod pipeline {pub const SOLID:u32=1;}}
 const RETRY_MS:u64=2000;fn pointer_colours()->[u32;2]{[0xffffff,0]}
 #[derive(Clone,Copy)]pub struct Pointer;
 pub struct Layer {pub window_id:u64,pub content:[i32;4],pub frame:Option<Frame>}
-#[derive(Clone,Copy)]pub struct Frame;
+#[derive(Clone,Copy)]pub struct Frame {pub rect:[i32;4],pub focused:bool,pub shadow_top:i32}
 #[derive(Debug)]enum FrameError {NotOwner,Failed(String)}
 pub struct Sampled {pub id:u64,pub sample:u64,pub commit_id:u64,pub width:u32,pub height:u32}
 #[derive(Default)]pub struct Timing {pub presented_ns:u64,pub prepare_ns:u64}
@@ -24,6 +24,7 @@ mod libuitest {pub mod startup {pub fn mark(_:&str){}pub fn at(_:&str,_:u64){}}}
 mod libbreenix {pub mod time {pub fn sleep_ms(_:u64)->Result<(),()>{Ok(())}}}
 fn monotonic_ns()->u64{0}fn monotonic_ms()->u64{0}
 struct Desktop;impl Desktop {fn wait(&self)->Result<(),i64>{Ok(())}fn handle(&self)->u64{1}}
+struct Label {face:Desktop,rect:[i32;4]}
 struct Workspace;impl Workspace {fn prepare_clients(&mut self,_:&[Sampled]){}}
 fn pointer_rects(_:Pointer,_:i32)->(Vec<[i32;4]>,Vec<[i32;4]>){(vec![],vec![])}
 mod encode {
@@ -53,11 +54,11 @@ fn call<T>(operation:u32,value:&mut T)->i64 {
   },_=>panic!("unexpected operation")
  }})
 }
-struct Compositor {desktop:Desktop,context:u64,width:u32,height:u32,full:bool,scanout:[u64;2],next:usize,scene:u64,last_timing:Timing,last_serial:u64,sampled:Vec<Sampled>,check_workspace:Workspace,appbar_top:i32,scale:i32}
+struct Compositor {desktop:Desktop,context:u64,width:u32,height:u32,full:bool,scanout:[u64;2],next:usize,scene:u64,last_timing:Timing,last_serial:u64,sampled:Vec<Sampled>,check_workspace:Workspace,appbar_top:i32,scale:i32,label:Option<Label>}
 impl Compositor {
- fn new()->Self{Self{desktop:Desktop,context:41,width:128,height:80,full:true,scanout:[4,5],next:0,scene:3,last_timing:Timing::default(),last_serial:0,sampled:vec![],check_workspace:Workspace,appbar_top:70,scale:1}}
+ fn new()->Self{Self{desktop:Desktop,context:41,width:128,height:80,full:true,scanout:[4,5],next:0,scene:3,last_timing:Timing::default(),last_serial:0,sampled:vec![],check_workspace:Workspace,appbar_top:70,scale:1,label:None}}
  fn damage_rects(&self,_:bool,_:&[[i32;4]],_:&[wabi::Rect])->Vec<[i32;4]>{vec![[0,0,128,80]]}
- fn encode_window(&self,_:&mut Vec<u32>,_:Frame,_:Option<(u64,[i32;4])>,_:[i32;4]){panic!("the fixture's window has no frame")}
+ fn encode_window(&self,_:&mut Vec<u32>,_:Frame,_:Option<(u64,[i32;4])>,_:[i32;4],_:[i32;2]){panic!("the fixture's window has no frame")}
  // Occlusion is bwm_occlusion's subject: here the layers and the desktop draw the whole of `d`.
  fn visible(&self,d:[i32;4],layers:&[Layer],_:&[Option<(u64,[i32;4])>])->(Vec<Option<[i32;4]>>,Option<[i32;4]>){(vec![Some(d);layers.len()],Some(d))}
  // COMPOSE_METHODS

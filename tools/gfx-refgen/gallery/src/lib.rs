@@ -164,6 +164,8 @@ pub mod symbols;
 pub mod drag;
 #[path = "../../../../libs/libbui/src/clipboard.rs"]
 pub mod clipboard;
+#[path = "../../../../libs/libbui/src/pointer.rs"]
+pub mod pointer;
 #[path = "../../../../libs/libbui/src/drawing.rs"]
 pub mod drawing;
 #[path = "../../../../libs/libbui/src/focus.rs"]

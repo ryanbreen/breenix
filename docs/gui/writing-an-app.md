@@ -174,6 +174,20 @@ mark and ends after five seconds, as a `Note` does. An `Error` stays until you s
 or call `clear`, so the user cannot miss it. `set_rest` is what it says in between, such as a count
 or a hint. Use its `wake` and `tick` as above.
 
+## The pointer's shape
+
+A `TextField` and a `SplitPane` ask for the I-beam and the resize arrows themselves, once you pass them the pointer. For a
+part you draw, call `libbui::pointer::want(Shape::Hand)` (or `Text`, or `ResizeColumns`) while you handle a `Pointer` event over it.
+With no request the pointer is the arrow.
+
+## Dragging
+
+`libbui::drag::Drag` turns a press into a drag inside your window; the gallery's Drag and drop page is an example. To let the
+drag end in another window, call `breengel::drag::start` when it has `Started`, and drop your own `Drag` if that
+succeeds. The windows that take such a drag get window events that `app::run` does not pass on yet, so an app that takes
+one runs its own loop, as Files does (`userspace/programs/src/bfiles.rs`). [breengel.md, section
+19.5](breengel.md#195-drags-between-windows-and-the-pointers-shape) says what to answer.
+
 ## Menus and shortcuts
 
 Shortcuts are written by the letter, `Shortcut::cmd(b'q')` or `Shortcut::cmd_shift(b'g')`, and match Command or
