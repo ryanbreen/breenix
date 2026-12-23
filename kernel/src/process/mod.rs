@@ -17,6 +17,7 @@ pub mod fork;
 pub mod limits;
 pub mod login_tag;
 pub mod manager;
+pub mod namespace;
 pub mod persona;
 pub mod privilege;
 pub mod process;

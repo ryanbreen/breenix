@@ -9,7 +9,7 @@ mod watchdog_state;
 mod rtc_alarm;
 
 use rtc_alarm::{
-    accept, calendar, clock, daily_bytes, daily_fields, daily_tm, next_after, next_from, tm, Kind, WkAlrm, DAY,
+    accept, calendar, clock, daily_bytes, daily_fields, daily_tm, next_after, next_from, tm, wake_time, Kind, WkAlrm, DAY,
     RTC_AIE_OFF, RTC_AIE_ON, RTC_ALM_READ, RTC_ALM_SET, RTC_WKALM_RD, RTC_WKALM_SET,
 };
 use watchdog_state::{
@@ -226,4 +226,18 @@ fn k62_cmos_alarm_bytes() {
     assert_eq!(daily_fields(&[-1, 4, 3, 0, 0, 0, 0, 0, 0], false), None);
     assert_eq!(daily_fields(&[0, 0, 24, 0, 0, 0, 0, 0, 0], true), None);
     assert_eq!(daily_fields(&[-2, 0, 0, 0, 0, 0, 0, 0, 0], true), None);
+}
+
+/// sysfs `wakealarm`: the moment an enabled alarm will next match, absent for
+/// a disabled alarm or one whose moment has passed, and an error for an
+/// enabled alarm whose date the clock does not fix.
+#[test]
+fn k62_the_sysfs_wake_time() {
+    let now = 1_709_251_200;
+    assert_eq!(wake_time(true, &tm(now + 60), now), Ok(Some(now + 60)));
+    assert_eq!(wake_time(false, &tm(now + 60), now), Ok(None));
+    assert_eq!(wake_time(true, &tm(now - 1), now), Ok(None), "a counter's match has passed");
+    let wild = daily_tm([0xc5, 0x30, 0xff], BCD_24H, false, now);
+    assert_eq!(wake_time(true, &wild, now), Err(5));
+    assert_eq!(wake_time(false, &wild, now), Ok(None));
 }

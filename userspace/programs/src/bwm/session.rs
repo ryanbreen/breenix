@@ -95,7 +95,8 @@ pub enum Input {
     /// `kind` names what is dragged.
     DragOver { x: i32, y: i32, modifiers: u32, kind: [u8; 240], len: u32 },
     DragLeave,
-    DragDrop { x: i32, y: i32, modifiers: u32 },
+    /// `released` is the event's time: the button came up then, perhaps before this is sent.
+    DragDrop { x: i32, y: i32, modifiers: u32, released: u64 },
     DragEnded,
 }
 
@@ -167,8 +168,9 @@ pub fn event(input: Input) -> abi::WindowEvent {
             (event.x, event.y, event.modifiers) = (x, y, modifiers);
             (event.text, event.text_len) = (name, len);
         }
-        Input::DragDrop { x, y, modifiers } => {
+        Input::DragDrop { x, y, modifiers, released } => {
             event.kind = kind::DRAG_DROP;
+            event.time_ns = released;
             (event.x, event.y, event.modifiers) = (x, y, modifiers);
         }
         Input::DragLeave => event.kind = kind::DRAG_LEAVE,

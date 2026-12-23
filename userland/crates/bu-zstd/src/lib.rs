@@ -7,11 +7,19 @@ use std::{
 };
 mod checksum;
 mod decode;
+mod dict;
 mod encode;
 mod entropy;
+mod list;
+mod matcher;
+mod params;
+mod write;
 use checksum::Hash;
-pub use decode::decode;
-pub use encode::encode;
+pub use decode::{decode, decode_with, Limits};
+pub use dict::Dictionary;
+pub use encode::{encode, encode_with, Settings};
+pub use list::{list, Listing};
+pub use params::{Long, Params, MAX_LEVEL, MIN_LEVEL};
 
 /// Decode recognized frames and pass other input through as zstdcat does.
 pub fn cat(input: impl Read, mut out: impl Write) -> Result<()> {
@@ -65,23 +73,55 @@ pub fn failed(file: &OsStr, reason: &str) -> Vec<u8> {
 const BLOCK: usize = 128 << 10;
 const MAGIC: u32 = 0xfd2fb528;
 fn invalid() -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, "invalid Zstandard frame")
+    fault(Fault::Corrupt)
 }
-/// The input does not start with a frame.
-#[derive(Debug)]
-struct Unsupported;
-impl std::fmt::Display for Unsupported {
+/// What went wrong with a frame, for a command that words it itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fault {
+    /// The input does not start with a frame.
+    Unsupported,
+    /// The input is too short to tell.
+    Short,
+    /// Something that is not a frame follows a good one.
+    Trailing,
+    Empty,
+    Truncated,
+    Corrupt,
+    Checksum,
+    Dictionary,
+    /// The frame needs a window over the limit.
+    Window {
+        need: u64,
+        limit: u64,
+    },
+    /// The input's size is not the size that was announced.
+    Size,
+}
+impl std::fmt::Display for Fault {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("unsupported format")
+        f.write_str(match self {
+            Self::Unsupported => "unsupported format",
+            Self::Short => "unknown header",
+            Self::Trailing | Self::Truncated | Self::Corrupt => "invalid Zstandard frame",
+            Self::Empty => "unexpected end of file",
+            Self::Checksum => "Zstandard checksum mismatch",
+            Self::Dictionary => "Zstandard dictionary mismatch",
+            Self::Window { .. } => "Zstandard window over the memory limit",
+            Self::Size => "input size differs from the size given",
+        })
     }
 }
-impl std::error::Error for Unsupported {}
-fn unsupported() -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, Unsupported)
+impl std::error::Error for Fault {}
+fn fault(kind: Fault) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, kind)
+}
+/// The fault behind `e`, when a frame caused it.
+pub fn fault_of(e: &io::Error) -> Option<Fault> {
+    e.get_ref()?.downcast_ref().copied()
 }
 /// True when `e` reports input that does not start with a Zstandard frame.
 pub fn is_unsupported(e: &io::Error) -> bool {
-    e.get_ref().is_some_and(|inner| inner.is::<Unsupported>())
+    matches!(fault_of(e), Some(Fault::Unsupported | Fault::Short))
 }
 fn check(ok: bool) -> Result<()> {
     if ok {
@@ -122,7 +162,7 @@ struct Cell {
     base: usize,
     bits: usize,
 }
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Table {
     log: usize,
     cells: Vec<Cell>,
@@ -162,23 +202,24 @@ impl Table {
         }
         Self { log, cells }
     }
-    fn predefined(i: usize) -> Self {
+    /// Section 3.1.1.3.2.2, for literal lengths, offsets, and match lengths.
+    fn standard(i: usize) -> (&'static [i32], usize) {
         match i {
-            0 => Self::build(
+            0 => (
                 &[
                     4, 3, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 3,
                     2, 1, 1, 1, 1, 1, -1, -1, -1, -1,
                 ],
                 6,
             ),
-            1 => Self::build(
+            1 => (
                 &[
                     1, 1, 1, 1, 1, 1, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, -1, -1,
                     -1, -1, -1,
                 ],
                 5,
             ),
-            _ => Self::build(
+            _ => (
                 &[
                     1, 4, 3, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
                     1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, -1, -1, -1, -1, -1,
@@ -187,5 +228,9 @@ impl Table {
                 6,
             ),
         }
+    }
+    fn predefined(i: usize) -> Self {
+        let (counts, log) = Self::standard(i);
+        Self::build(counts, log)
     }
 }

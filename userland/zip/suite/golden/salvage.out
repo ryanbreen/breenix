@@ -1,0 +1,8 @@
+Fix archive (-FF) - salvage what can
+	zip warning: Missing end (EOCDR) signature - either this archive
+                     is not readable or the end is damaged
+Is this a single-disk archive?  (y/n):   Assuming single-disk archive
+Scanning for entries...
+ copying: text  (17 bytes)
+ copying: b  (4 bytes)
+ copying: c  (4 bytes)

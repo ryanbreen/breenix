@@ -90,6 +90,7 @@ zstd = { path = "../../zstd" }
 zstdcat = { path = "../../zstdcat" }
 zstdgrep = { path = "../../zstdgrep" }
 zstdless = { path = "../../zstdless" }
+zstdmt = { path = "../../zstdmt" }
 dosfsck = { path = "../../dosfsck" }
 dosfslabel = { path = "../../dosfslabel" }
 dumpe2fs = { path = "../../dumpe2fs" }

@@ -33,7 +33,10 @@ fn long_version_names_keep_row_spacing() {
     assert_eq!(out, b"(LIBSELINUX_1.0) (GLIBC_ABI_DT_RELR)    ");
 }
 
-pub(super) fn report(e: &Elf, versions: &Versions, w: &mut dyn Write) -> Result {
+pub(super) fn report(v: &View, w: &mut dyn Write) -> Result {
+    let e = v.e;
+    // This report is on the sections, whatever -D says. Reading them checks their links.
+    let versions = e.versions().map_err(bad)?;
     let mut found = false;
     for s in &e.sections {
         let (kind, count) = match s.kind {
@@ -43,6 +46,8 @@ pub(super) fn report(e: &Elf, versions: &Versions, w: &mut dyn Write) -> Result 
             _ => continue,
         };
         found = true;
+        let link = e.sections.get(s.link as usize);
+        let link = link.ok_or_else(|| bad("invalid version section link"))?;
         write!(w, "\nVersion {kind} section '")?;
         w.write_all(s.name)?;
         writeln!(
@@ -55,7 +60,7 @@ pub(super) fn report(e: &Elf, versions: &Versions, w: &mut dyn Write) -> Result 
             " Addr: {:#018x}  Offset: {:#010x}  Link: {} (",
             s.addr, s.offset, s.link
         )?;
-        w.write_all(e.sections[s.link as usize].name)?;
+        w.write_all(link.name)?;
         writeln!(w, ")")?;
         match s.kind {
             VERSYM => {
@@ -115,7 +120,7 @@ pub(super) fn report(e: &Elf, versions: &Versions, w: &mut dyn Write) -> Result 
         }
     }
     if !found {
-        writeln!(w, "\nNo version information found in this file.")?;
+        writeln!(w, "\nNo version information found in {}.", v.file())?;
     }
     Ok(())
 }

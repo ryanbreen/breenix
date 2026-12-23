@@ -1,0 +1,271 @@
+
+demo:     file format elf64-littleaarch64
+
+
+Disassembly of section .interp:
+
+0000000000000238 <.interp>:
+ 238:	62696c2f 	.inst	0x62696c2f ; undefined
+ 23c:	2d646c2f 	ldp	s15, s27, [x1, #-224]
+ 240:	756e696c 	.inst	0x756e696c ; undefined
+ 244:	61612d78 	.inst	0x61612d78 ; undefined
+ 248:	36686372 	tbz	w18, #13, eb4 <twice@plt-0xf50c>
+ 24c:	6f732e34 	.inst	0x6f732e34 ; undefined
+ 250:	Address 0x250 is out of bounds.
+
+
+Disassembly of section .dynsym:
+
+0000000000000258 <.dynsym>:
+	...
+ 270:	00000001 	udf	#1
+ 274:	00000012 	udf	#18
+	...
+ 288:	00000007 	udf	#7
+ 28c:	00000012 	udf	#18
+	...
+
+Disassembly of section .gnu.version:
+
+00000000000002a0 <.gnu.version>:
+ 2a0:	00020000 	.inst	0x00020000 ; undefined
+ 2a4:	Address 0x2a4 is out of bounds.
+
+
+Disassembly of section .gnu.version_r:
+
+00000000000002a8 <.gnu.version_r>:
+ 2a8:	00020001 	.inst	0x00020001 ; undefined
+ 2ac:	0000000f 	udf	#15
+ 2b0:	00000010 	udf	#16
+ 2b4:	00000000 	udf	#0
+ 2b8:	00464f21 	.inst	0x00464f21 ; undefined
+ 2bc:	00020000 	.inst	0x00020000 ; undefined
+ 2c0:	0000001a 	udf	#26
+ 2c4:	00000010 	udf	#16
+ 2c8:	00464f22 	.inst	0x00464f22 ; undefined
+ 2cc:	00030000 	.inst	0x00030000 ; undefined
+ 2d0:	00000020 	udf	#32
+ 2d4:	00000000 	udf	#0
+
+Disassembly of section .gnu.hash:
+
+00000000000002d8 <.gnu.hash>:
+ 2d8:	00000001 	udf	#1
+ 2dc:	00000003 	udf	#3
+ 2e0:	00000001 	udf	#1
+ 2e4:	0000001a 	udf	#26
+	...
+
+Disassembly of section .hash:
+
+00000000000002f4 <.hash>:
+ 2f4:	00000003 	udf	#3
+ 2f8:	00000003 	udf	#3
+ 2fc:	00000002 	udf	#2
+	...
+ 310:	00000001 	udf	#1
+
+Disassembly of section .dynstr:
+
+0000000000000314 <.dynstr>:
+ 314:	69777400 	ldpsw	x0, x29, [x0, #-72]
+ 318:	6e006563 	.inst	0x6e006563 ; undefined
+ 31c:	76747865 	.inst	0x76747865 ; undefined
+ 320:	6c006c61 	stnp	d1, d27, [x3]
+ 324:	61706269 	.inst	0x61706269 ; undefined
+ 328:	732e7269 	.inst	0x732e7269 ; undefined
+ 32c:	5041006f 	adr	x15, 8233a <nextval@plt+0x71f6a>
+ 330:	00315f49 	.inst	0x00315f49 ; NYI
+ 334:	5f495041 	.inst	0x5f495041 ; undefined
+ 338:	002e0032 	.inst	0x002e0032 ; NYI
+
+Disassembly of section .rela.dyn:
+
+0000000000000340 <.rela.dyn>:
+ 340:	00030578 	.inst	0x00030578 ; undefined
+ 344:	00000000 	udf	#0
+ 348:	00000403 	udf	#1027
+ 34c:	00000000 	udf	#0
+ 350:	00010388 	.inst	0x00010388 ; undefined
+ 354:	00000000 	udf	#0
+
+Disassembly of section .rela.plt:
+
+0000000000000358 <.rela.plt>:
+ 358:	00020568 	.inst	0x00020568 ; undefined
+ 35c:	00000000 	udf	#0
+ 360:	00000402 	udf	#1026
+ 364:	00000001 	udf	#1
+	...
+ 370:	00020570 	.inst	0x00020570 ; undefined
+ 374:	00000000 	udf	#0
+ 378:	00000402 	udf	#1026
+ 37c:	00000002 	udf	#2
+	...
+
+Disassembly of section .text:
+
+0000000000010388 <.text>:
+   10388:	9400000e 	bl	103c0 <twice@plt>
+   1038c:	94000011 	bl	103d0 <nextval@plt>
+   10390:	d65f03c0 	ret
+
+Disassembly of section .plt:
+
+00000000000103a0 <twice@plt-0x20>:
+   103a0:	a9bf7bf0 	stp	x16, x30, [sp, #-16]!
+   103a4:	90000090 	adrp	x16, 20000 <nextval@plt+0xfc30>
+   103a8:	f942b211 	ldr	x17, [x16, #1376]
+   103ac:	91158210 	add	x16, x16, #0x560
+   103b0:	d61f0220 	br	x17
+   103b4:	d503201f 	nop
+   103b8:	d503201f 	nop
+   103bc:	d503201f 	nop
+
+00000000000103c0 <twice@plt>:
+   103c0:	90000090 	adrp	x16, 20000 <nextval@plt+0xfc30>
+   103c4:	f942b611 	ldr	x17, [x16, #1384]
+   103c8:	9115a210 	add	x16, x16, #0x568
+   103cc:	d61f0220 	br	x17
+
+00000000000103d0 <nextval@plt>:
+   103d0:	90000090 	adrp	x16, 20000 <nextval@plt+0xfc30>
+   103d4:	f942ba11 	ldr	x17, [x16, #1392]
+   103d8:	9115c210 	add	x16, x16, #0x570
+   103dc:	d61f0220 	br	x17
+
+Disassembly of section .dynamic:
+
+00000000000203e0 <.dynamic>:
+   203e0:	0000001d 	udf	#29
+   203e4:	00000000 	udf	#0
+   203e8:	00000026 	udf	#38
+   203ec:	00000000 	udf	#0
+   203f0:	00000001 	udf	#1
+   203f4:	00000000 	udf	#0
+   203f8:	0000000f 	udf	#15
+   203fc:	00000000 	udf	#0
+   20400:	0000001e 	udf	#30
+   20404:	00000000 	udf	#0
+   20408:	00000008 	udf	#8
+   2040c:	00000000 	udf	#0
+   20410:	6ffffffb 	.inst	0x6ffffffb ; undefined
+   20414:	00000000 	udf	#0
+   20418:	08000001 	stxrb	w0, w1, [x0]
+   2041c:	00000000 	udf	#0
+   20420:	00000015 	udf	#21
+	...
+   20430:	00000007 	udf	#7
+   20434:	00000000 	udf	#0
+   20438:	00000340 	udf	#832
+   2043c:	00000000 	udf	#0
+   20440:	00000008 	udf	#8
+   20444:	00000000 	udf	#0
+   20448:	00000018 	udf	#24
+   2044c:	00000000 	udf	#0
+   20450:	00000009 	udf	#9
+   20454:	00000000 	udf	#0
+   20458:	00000018 	udf	#24
+   2045c:	00000000 	udf	#0
+   20460:	6ffffff9 	.inst	0x6ffffff9 ; undefined
+   20464:	00000000 	udf	#0
+   20468:	00000001 	udf	#1
+   2046c:	00000000 	udf	#0
+   20470:	00000017 	udf	#23
+   20474:	00000000 	udf	#0
+   20478:	00000358 	udf	#856
+   2047c:	00000000 	udf	#0
+   20480:	00000002 	udf	#2
+   20484:	00000000 	udf	#0
+   20488:	00000030 	udf	#48
+   2048c:	00000000 	udf	#0
+   20490:	00000003 	udf	#3
+   20494:	00000000 	udf	#0
+   20498:	00020550 	.inst	0x00020550 ; undefined
+   2049c:	00000000 	udf	#0
+   204a0:	00000014 	udf	#20
+   204a4:	00000000 	udf	#0
+   204a8:	00000007 	udf	#7
+   204ac:	00000000 	udf	#0
+   204b0:	00000006 	udf	#6
+   204b4:	00000000 	udf	#0
+   204b8:	00000258 	udf	#600
+   204bc:	00000000 	udf	#0
+   204c0:	0000000b 	udf	#11
+   204c4:	00000000 	udf	#0
+   204c8:	00000018 	udf	#24
+   204cc:	00000000 	udf	#0
+   204d0:	00000005 	udf	#5
+   204d4:	00000000 	udf	#0
+   204d8:	00000314 	udf	#788
+   204dc:	00000000 	udf	#0
+   204e0:	0000000a 	udf	#10
+   204e4:	00000000 	udf	#0
+   204e8:	00000028 	udf	#40
+   204ec:	00000000 	udf	#0
+   204f0:	6ffffef5 	.inst	0x6ffffef5 ; undefined
+   204f4:	00000000 	udf	#0
+   204f8:	000002d8 	udf	#728
+   204fc:	00000000 	udf	#0
+   20500:	00000004 	udf	#4
+   20504:	00000000 	udf	#0
+   20508:	000002f4 	udf	#756
+   2050c:	00000000 	udf	#0
+   20510:	6ffffff0 	.inst	0x6ffffff0 ; undefined
+   20514:	00000000 	udf	#0
+   20518:	000002a0 	udf	#672
+   2051c:	00000000 	udf	#0
+   20520:	6ffffffe 	.inst	0x6ffffffe ; undefined
+   20524:	00000000 	udf	#0
+   20528:	000002a8 	udf	#680
+   2052c:	00000000 	udf	#0
+   20530:	6fffffff 	.inst	0x6fffffff ; undefined
+   20534:	00000000 	udf	#0
+   20538:	00000001 	udf	#1
+	...
+
+Disassembly of section .got.plt:
+
+0000000000020550 <.got.plt>:
+	...
+   20568:	000103a0 	.inst	0x000103a0 ; undefined
+   2056c:	00000000 	udf	#0
+   20570:	000103a0 	.inst	0x000103a0 ; undefined
+   20574:	00000000 	udf	#0
+
+Disassembly of section .data:
+
+0000000000030578 <.data>:
+	...
+
+Disassembly of section .comment:
+
+0000000000000000 <.comment>:
+   0:	6b6e694c 	.inst	0x6b6e694c ; undefined
+   4:	203a7265 	.inst	0x203a7265 ; undefined
+   8:	20444c4c 	.inst	0x20444c4c ; undefined
+   c:	312e3032 	adds	w18, w1, #0xb8c
+  10:	2820372e 	stnp	w14, w13, [x25, #-256]
+  14:	70747468 	adr	x8, e8ea3 <nextval@plt+0xd8ad3>
+  18:	2f2f3a73 	.inst	0x2f2f3a73 ; undefined
+  1c:	68746967 	.inst	0x68746967 ; undefined
+  20:	632e6275 	.inst	0x632e6275 ; undefined
+  24:	722f6d6f 	ands	w15, w11, #0xfffe1fff
+  28:	2d747375 	ldp	s21, s28, [x27, #-96]
+  2c:	676e616c 	.inst	0x676e616c ; undefined
+  30:	766c6c2f 	.inst	0x766c6c2f ; undefined
+  34:	72702d6d 	.inst	0x72702d6d ; undefined
+  38:	63656a6f 	.inst	0x63656a6f ; undefined
+  3c:	69672e74 	ldpsw	x20, x11, [x19, #-200]
+  40:	64652074 	fmul	z20.h, z3.h, z5.h[4]
+  44:	36363536 	tbz	w22, #6, ffffffffffffc6e8 <nextval@plt+0xfffffffffffec318>
+  48:	65333735 	bfmls	z21.h, p5/m, z25.h, z19.h
+  4c:	62313262 	.inst	0x62313262 ; undefined
+  50:	33613030 	.inst	0x33613030 ; undefined
+  54:	38373866 	.inst	0x38373866 ; undefined
+  58:	31653531 	adds	w17, w9, #0x94d, lsl #12
+  5c:	37666634 	tbnz	w20, #12, ffffffffffffcd20 <nextval@plt+0xfffffffffffec950>
+  60:	64663636 	.inst	0x64663636 ; undefined
+  64:	66653635 	.inst	0x66653635 ; undefined
+  68:	00293234 	.inst	0x00293234 ; NYI

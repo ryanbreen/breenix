@@ -21,10 +21,18 @@
 //!   ("active" or "inactive"), `status` and `bootstatus` (GETSTATUS's and
 //!   GETBOOTSTATUS's flags), `timeout`, and `timeleft`, in seconds. Breenix
 //!   writes `status` in hexadecimal with a 0x prefix and the rest in decimal.
+//! - The kernel's sysfs-class-rtc ABI document (need K62):
+//!   `/sys/class/rtc/rtcN/` with `name`, `date` (YYYY-MM-DD), `time`
+//!   (hh:mm:ss, 24-hour), `since_epoch`, `hctosys` (1 when the clock gave the
+//!   system its time at boot), and `wakealarm` (the alarm's time in seconds
+//!   since the epoch); the sysfs-dev document's `dev`, `MAJOR:MINOR`. By the
+//!   sysfs-devices-power document, a device that cannot wake the system from
+//!   a sleep state has no `power/wakeup` file; Breenix has no sleep states.
 //! - Black-box reads of a Linux 6.8 x86_64 host's `/sys` (read-only cat and
 //!   ls): `block_size_bytes` is bare lowercase hexadecimal, `phys_index` is
 //!   eight hexadecimal digits, an empty CPU list is an empty line, cpu0 has
-//!   no `online` file, and the writable files are mode 0644.
+//!   no `online` file, the writable files are mode 0644, and `wakealarm` is
+//!   an empty file with no alarm set.
 //!
 //! Breenix has no CPU or memory hotplug and no huge-page pool, so the tree
 //! reports that truthfully: the possible CPUs are the present ones, each
@@ -101,6 +109,33 @@ pub enum Node {
     WatchdogClass,
     Watchdog,
     WatchdogFile(WatchdogFile),
+    RtcClass,
+    Rtc,
+    RtcFile(RtcFile),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RtcFile {
+    Name,
+    Dev,
+    Date,
+    Time,
+    SinceEpoch,
+    HcToSys,
+    WakeAlarm,
+}
+
+/// What is fixed about the clock behind `/dev/rtc0`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RtcFacts {
+    pub name: &'static str,
+    /// The device node's numbers.
+    pub major: u32,
+    pub minor: u32,
+    /// Whether the system clock was set from this clock at boot.
+    pub set_system_clock: bool,
+    /// Whether it has an alarm Breenix drives.
+    pub alarm: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -137,6 +172,12 @@ pub trait Facts {
     fn ram(&self, each: &mut dyn FnMut(u64, u64, usize));
     /// The one watchdog, `/dev/watchdog`.
     fn watchdog(&self) -> WatchdogFacts;
+    /// The one real-time clock, `/dev/rtc0`, when the machine has one.
+    fn rtc(&self) -> Option<RtcFacts>;
+    /// The clock's time: seconds since the epoch, and struct rtc_time.
+    fn rtc_time(&self) -> Result<(u64, [i32; 9]), i32>;
+    /// When the clock's alarm will next match; absent while it is off.
+    fn rtc_wake(&self) -> Result<Option<u64>, i32>;
 }
 
 const CPU_LISTS: [(&str, CpuList); 5] = [
@@ -161,6 +202,15 @@ const WATCHDOG_FILES: [(&str, WatchdogFile); 6] = [
     ("bootstatus", WatchdogFile::BootStatus),
     ("timeout", WatchdogFile::Timeout),
     ("timeleft", WatchdogFile::TimeLeft),
+];
+const RTC_FILES: [(&str, RtcFile); 7] = [
+    ("name", RtcFile::Name),
+    ("dev", RtcFile::Dev),
+    ("date", RtcFile::Date),
+    ("time", RtcFile::Time),
+    ("since_epoch", RtcFile::SinceEpoch),
+    ("hctosys", RtcFile::HcToSys),
+    ("wakealarm", RtcFile::WakeAlarm),
 ];
 const HUGE_FILES: [(&str, HugeFile); 6] = [
     ("nr_hugepages", HugeFile::NrHugepages),
@@ -219,6 +269,8 @@ impl Node {
                 | Self::Class
                 | Self::WatchdogClass
                 | Self::Watchdog
+                | Self::RtcClass
+                | Self::Rtc
         )
     }
 
@@ -260,7 +312,10 @@ impl Node {
             Self::Class => 11,
             Self::WatchdogClass => 12,
             Self::Watchdog => 13,
+            Self::RtcClass => 14,
+            Self::Rtc => 15,
             Self::WatchdogFile(file) => 0x300 + file as u64,
+            Self::RtcFile(file) => 0x400 + file as u64,
             Self::CpuList(list) => 0x100 + list as u64,
             Self::Huge(file) => 0x200 + file as u64,
             Self::CpuDir(cpu) => 0x1_0000 + u64::from(cpu) * 2,
@@ -280,6 +335,9 @@ impl Node {
             (Class, "watchdog") => Some(WatchdogClass),
             (WatchdogClass, "watchdog0") => Some(Watchdog),
             (Watchdog, _) => WATCHDOG_FILES.iter().find(|(n, _)| *n == name).map(|&(_, f)| WatchdogFile(f)),
+            (Class, "rtc") => Some(RtcClass),
+            (RtcClass, "rtc0") => facts.rtc().map(|_| Rtc),
+            (Rtc, _) => rtc_files(facts).find(|(n, _)| *n == name).map(|(_, f)| RtcFile(f)),
             (Devices, "system") => Some(System),
             (System, "cpu") => Some(Cpu),
             (System, "memory") => Some(Memory),
@@ -323,7 +381,20 @@ impl Node {
                 push(format_args!("kernel"))?;
                 push(format_args!("class"))?;
             }
-            Node::Class => push(format_args!("watchdog"))?,
+            Node::Class => {
+                push(format_args!("watchdog"))?;
+                push(format_args!("rtc"))?;
+            }
+            Node::RtcClass => {
+                if facts.rtc().is_some() {
+                    push(format_args!("rtc0"))?;
+                }
+            }
+            Node::Rtc => {
+                for (name, _) in rtc_files(facts) {
+                    push(format_args!("{name}"))?;
+                }
+            }
             Node::WatchdogClass => push(format_args!("watchdog0"))?,
             Node::Watchdog => {
                 for (name, _) in WATCHDOG_FILES {
@@ -431,9 +502,37 @@ impl Node {
                     WatchdogFile::TimeLeft => line(out, format_args!("{}", dog.timeleft)),
                 }
             }
+            Node::RtcFile(file) => {
+                let rtc = facts.rtc().ok_or(ENOENT)?;
+                match file {
+                    RtcFile::Name => line(out, format_args!("{}", rtc.name)),
+                    RtcFile::Dev => line(out, format_args!("{}:{}", rtc.major, rtc.minor)),
+                    RtcFile::HcToSys => line(out, format_args!("{}", u8::from(rtc.set_system_clock))),
+                    RtcFile::SinceEpoch => line(out, format_args!("{}", facts.rtc_time()?.0)),
+                    // struct rtc_time: tm_mon counts from 0 and tm_year from 1900.
+                    RtcFile::Date => {
+                        let [_, _, _, day, month, year, ..] = facts.rtc_time()?.1;
+                        line(out, format_args!("{:04}-{:02}-{day:02}", year + 1900, month + 1))
+                    }
+                    RtcFile::Time => {
+                        let [second, minute, hour, ..] = facts.rtc_time()?.1;
+                        line(out, format_args!("{hour:02}:{minute:02}:{second:02}"))
+                    }
+                    RtcFile::WakeAlarm => match facts.rtc_wake()? {
+                        Some(at) => line(out, format_args!("{at}")),
+                        None => Ok(()),
+                    },
+                }
+            }
             _ => Err(EISDIR),
         }
     }
+}
+
+/// The clock's files: `wakealarm` only when it has an alarm.
+fn rtc_files(facts: &dyn Facts) -> impl Iterator<Item = (&'static str, RtcFile)> {
+    let alarm = facts.rtc().is_some_and(|rtc| rtc.alarm);
+    RTC_FILES.into_iter().filter(move |&(_, file)| alarm || file != RtcFile::WakeAlarm)
 }
 
 /// `cpus` in the list format: ascending ranges joined by commas, a range of
@@ -505,6 +604,7 @@ pub fn huge_page_refusal(privileged: bool, in_shm_group: bool) -> u64 {
 }
 
 // errno(3) values, negated as procfs readers return them.
+const ENOENT: i32 = -2;
 const ENOMEM: i32 = -12;
 const ENOTDIR: i32 = -20;
 const EISDIR: i32 = -21;

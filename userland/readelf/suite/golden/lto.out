@@ -1,0 +1,5 @@
+
+LTO Symbol table '.gnu.lto_.symtab.6dd5d0cd' contains:
+  Comdat_Key       Kind  Visibility     Size      Slot Name
+           -        DEF     DEFAULT 00000000  000000c5 _add
+           -        DEF     DEFAULT 00000000  000000c7 _total

@@ -1,51 +1,211 @@
 .TH ZIP 1 "December 2026" "Wonderland" "User Commands"
 .SH NAME
-zip \- create or update a ZIP archive
+zip \- create, change, or repair a ZIP archive
 .SH SYNOPSIS
 .B zip
-[ \-rqj0\-9 ] archive file ...
+[ option ... ] archive [ file ... ] [ \-x pattern ... ] [ \-i pattern ... ]
 .SH DESCRIPTION
-Name the archive first. A name without an extension gains .zip.
-Use a dash as the archive name for standard output or as a member for standard input.
-Named archives are replaced only after the new contents have been written.
-.SH OPTIONS
+Add the files to the archive, or replace the entries that it has for them.
+An archive name without a dot gains .zip.
+Use a dash as the archive for standard output, or as a file for standard input.
+An archive is replaced only after the new one has been written.
+.PP
+Options can stand anywhere, and long ones can be cut short.
+A value follows its option directly, after =, or as the next argument.
+Quote patterns, so that zip and not the shell expands them:
+? is any character, * any number of them with slashes too, and [a\-f] one of a list.
+.SH ACTIONS
 .TP
-.B \-r
-Walk directories. Add \-D to leave out directory records.
+.B \-u, \-\-update
+Replace entries that are older than their files, and add new files.
 .TP
-.B \-j
-Store only the last component of each path.
+.B \-f, \-\-freshen
+Replace entries that are older than their files. Without names, look at every entry.
 .TP
-.B \-0
-Store bytes without compression. Levels \-1 through \-9 use DEFLATE.
-For a regular file in a named archive, zip stores the original bytes
-if compression would not save space.
+.B \-FS, \-\-filesync
+Make the archive match the files: replace changed entries, and delete those without a file.
 .TP
-.B \-u, \-f
-Update members from newer files. Only \-u also adds new names.
+.B \-d, \-\-delete
+Delete the entries that match the names or patterns.
 .TP
-.B \-d
-Remove names matching the supplied patterns.
+.B \-U, \-\-copy\-entries
+Copy the matching entries to the archive named by \-\-out.
 .TP
-.B \-i, \-x
-Include or exclude names by pattern. End a list with a separate @ argument.
+.B \-A, \-\-adjust\-sfx
+Correct the offsets of an archive that stands behind other data, such as a self\-extracting one.
 .TP
-.B \-@
-Read one input name per line from standard input.
+.B \-J, \-\-junk\-sfx
+Remove the data in front of an archive.
 .TP
-.B \-y
+.B \-F, \-\-fix
+Repair an archive whose directory is mostly whole, and write it to \-\-out.
+.TP
+.B \-FF, \-\-fixfix
+Search a damaged archive for entries, and write those that are whole to \-\-out.
+.TP
+.B \-sf, \-\-show\-files
+List the entries that the command would work on, and stop. Without files, list the archive.
+.TP
+.B \-su, \-\-show\-unicode, \-sU, \-\-show\-just\-unicode
+The same, with the Unicode names escaped beside the plain ones, or instead of them.
+.SH CHOOSING FILES
+.TP
+.B \-r, \-\-recurse\-paths
+Descend into directories.
+.TP
+.B \-R, \-\-recurse\-patterns
+Descend from the current directory, and take the files that match the patterns.
+.TP
+.B \-i, \-\-include, \-x, \-\-exclude
+Take only the names that match a pattern, or leave them out.
+The list ends at the next option or at a separate @.
+.TP
+.B \-@, \-\-names\-stdin
+Read names from standard input, one on each line.
+.TP
+.B \-t date, \-\-from\-date, \-tt date, \-\-before\-date
+Take files changed on or after the date, or before it. Write mmddyyyy or yyyy\-mm\-dd.
+.TP
+.B \-D, \-\-no\-dir\-entries
+Make no entries for directories.
+.TP
+.B \-y, \-\-symlinks
 Store symbolic links as links.
 .TP
-.B \-z
-Read an archive comment up to a line containing a single dot.
+.B \-FI, \-\-fifo
+Read named pipes, which are skipped otherwise.
 .TP
-.B \-q
-Omit progress messages.
+.B \-MM, \-\-must\-match
+Stop when a name matches nothing or a file cannot be read.
+.TP
+.B \-nw, \-\-no\-wild
+Take names and patterns literally.
+.TP
+.B \-ws, \-\-wild\-stop\-dirs
+Stop * at a slash. Write ** to go across.
+.TP
+.B \-RE, \-\-regex
+Accepted; patterns always allow [list], unless \-nw is given.
+.SH STORING
+.TP
+.B \-0 ... \-9
+Store without compression, or compress from the fastest to the smallest. The default is 6.
+After \-0, only \-Z turns compression on again.
+A file that would not shrink is stored.
+.TP
+.B \-Z method, \-\-compression\-method
+Use store, deflate, or bzip2.
+.TP
+.B \-n suffixes, \-\-suffixes
+Store files with these suffixes, such as .gif:.zip.
+.TP
+.B \-j, \-\-junk\-paths, \-p, \-\-paths
+Store only the last part of each name, or the whole. The whole is the default.
+.TP
+.B \-k, \-\-DOS\-names
+Shorten names to eight characters and three, and mark the entries as made by MS\-DOS.
+.TP
+.B \-l, \-\-to\-crlf, \-ll, \-\-from\-crlf
+Turn the line ends of text into CR LF, or CR LF into LF.
+.TP
+.B \-X, \-\-no\-extra
+Leave out the owner and the times in seconds.
+.TP
+.B \-c, \-\-entry\-comments, \-z, \-\-archive\-comment
+Read one line for each entry as its comment, or an archive comment up to a line with a single dot.
+.TP
+.B \-UN=action, \-\-unicode
+Say what to do when a Unicode name does not belong to its entry: quit, warn, ignore, or no.
+escape writes such characters as #U and their number, and utf8 stores names in UTF\-8.
+.SH OUTPUT
+.TP
+.B \-O file, \-\-out, \-\-output\-file
+Write a new archive, and leave the old one alone.
+The file cannot be the old archive or one of its volumes.
+.TP
+.B \-DF, \-\-difference\-archive
+Write only new and changed files to \-\-out.
+.TP
+.B \-g, \-\-grow
+Add to the archive.
+.TP
+.B \-s size, \-\-split\-size
+Split the archive into volumes of this size, at least 64k. They are named .z01, .z02, and so on, and the last one .zip.
+\-s 0 with \-\-out joins them.
+No volume is kept when one would replace another, or a file named as an input, even one that is left out.
+.TP
+.B \-sv, \-\-split\-verbose
+Report each volume.
+.TP
+.B \-b dir, \-\-temp\-path
+Put the temporary file in this directory.
+.TP
+.B \-o, \-\-latest\-time
+Give the archive the time of its newest entry.
+.TP
+.B \-T, \-\-test
+Test the new archive before it replaces the old one.
+.TP
+.B \-TT command, \-\-unzip\-command
+Use this command for \-T. The archive's name goes in place of {}, or at the end.
+The volumes of a split archive stand beside it.
+.TP
+.B \-m, \-\-move
+Delete the files after the archive is in place.
+Nothing is deleted when the archive fails, or when its test does.
+.SH MESSAGES
+.TP
+.B \-q, \-\-quiet, \-v, \-\-verbose
+Say less, or more.
+.TP
+.B \-db, \-dc, \-du, \-dv
+Show the bytes, entries, original sizes, and volume numbers. A dash behind one turns it off.
+.TP
+.B \-dd, \-dg, \-ds size
+Show a dot for each 10 MiB, or for each size, of every file or of the whole archive.
+.TP
+.B \-lf file, \-\-logfile\-path, \-la, \-\-log\-append, \-li, \-\-log\-info
+Write a log, add to an old one, and include the messages.
+.TP
+.B \-sc, \-\-show\-command
+Show the command line, and stop.
+.TP
+.B \-h, \-h2, \-L, \-so, \-v
+Alone, show help, more help, the license, the options, or the version.
+.SH ENVIRONMENT
+The words in ZIPOPT and ZIP are read in front of the command line.
+.SH EXIT STATUS
+.TP
+.B 0
+The archive is complete.
+.TP
+.B 3
+The archive is damaged.
+.TP
+.B 8
+The test of the new archive failed.
+.TP
+.B 9
+\-sc ended the command.
+.TP
+.B 12
+There was nothing to do.
+.TP
+.B 15
+The archive cannot be put in its place.
+.TP
+.B 16
+The options are wrong.
+.TP
+.B 18
+A file could not be read. The others are in the archive, except with \-MM.
 .SH LIMITS
-File contents pass through fixed-size buffers. Memory for names and
+File contents pass through fixed\-size buffers. Memory for names and
 directory records grows with the number of members.
 Large files, large offsets, and long streams of unknown size use ZIP64.
 Use a ZIP64 reader for these archives.
-Output is single\-disk and unencrypted.
+.PP
+Encryption (\-e and \-P) and pauses between volumes (\-sp and \-sb) are not supported.
+unzip reads single files, so join volumes first: zip \-s 0 big.zip \-\-out whole.zip
 .SH SEE ALSO
 unzip(1), zipinfo(1), zipnote(1), zipsplit(1)

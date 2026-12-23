@@ -1,0 +1,12 @@
+[package]
+name = "zstdmt"
+version = "0.1.5"
+edition.workspace = true
+license = "MIT OR Apache-2.0"
+publish.workspace = true
+
+[dependencies]
+zstd = { path = "../zstd" }
+
+[lints]
+workspace = true

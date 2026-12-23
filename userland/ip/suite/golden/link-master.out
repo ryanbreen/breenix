@@ -1,0 +1,1 @@
+103: test2@test1: <BROADCAST> mtu 1500 qdisc noop master br0 state DOWN mode DEFAULT group default qlen 1000\    link/ether 02:00:00:00:00:04 brd ff:ff:ff:ff:ff:ff

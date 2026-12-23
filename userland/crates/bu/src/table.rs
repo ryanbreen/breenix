@@ -595,4 +595,5 @@ const COMMANDS: &[Command] = &[
     ("zstdcat", "zstd", Pipe::Ignore, zstdcat::main),
     ("zstdgrep", "zstdgrep", Pipe::Ignore, zstdgrep::main),
     ("zstdless", "zstdless", Pipe::Ignore, zstdless::main),
+    ("zstdmt", "zstd", Pipe::Ignore, zstdmt::main),
 ];

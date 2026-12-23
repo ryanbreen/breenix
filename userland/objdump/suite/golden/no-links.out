@@ -1,0 +1,9 @@
+The .debug_info section contains link(s) to dwo file(s):
+
+  Name:      part.dwo
+  Directory: .
+
+
+
+part.o:     file format elf64-littleaarch64
+

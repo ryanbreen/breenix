@@ -141,6 +141,327 @@
         "features.so"
       ],
       "fixture": "features"
+    },
+    {
+      "id": "all",
+      "source": "gnu",
+      "argv": [
+        "-a",
+        "plain.o"
+      ],
+      "fixture": "kinds"
+    },
+    {
+      "id": "headers",
+      "source": "gnu",
+      "argv": [
+        "-e",
+        "-W",
+        "lines.so"
+      ],
+      "fixture": "lines"
+    },
+    {
+      "id": "groups",
+      "source": "gnu",
+      "argv": [
+        "-g",
+        "kinds.o"
+      ],
+      "fixture": "kinds"
+    },
+    {
+      "id": "details",
+      "source": "gnu",
+      "argv": [
+        "-t",
+        "kinds.o"
+      ],
+      "fixture": "kinds"
+    },
+    {
+      "id": "lto",
+      "source": "gnu",
+      "argv": [
+        "--lto-syms",
+        "lto.o"
+      ],
+      "fixture": "formats"
+    },
+    {
+      "id": "base",
+      "source": "gnu",
+      "argv": [
+        "-s",
+        "-W",
+        "--sym-base=16",
+        "plain.o"
+      ],
+      "fixture": "kinds"
+    },
+    {
+      "id": "demangle",
+      "source": "gnu",
+      "argv": [
+        "-s",
+        "-C",
+        "--no-recurse-limit",
+        "--recurse-limit",
+        "plain.o"
+      ],
+      "fixture": "kinds"
+    },
+    {
+      "id": "mangled",
+      "source": "gnu",
+      "argv": [
+        "-s",
+        "-C",
+        "--no-demangle",
+        "-T",
+        "plain.o"
+      ],
+      "fixture": "kinds"
+    },
+    {
+      "id": "unicode",
+      "source": "gnu",
+      "argv": [
+        "-s",
+        "-W",
+        "-U",
+        "escape",
+        "kinds.o"
+      ],
+      "fixture": "kinds"
+    },
+    {
+      "id": "symbol-info",
+      "source": "gnu",
+      "argv": [
+        "-s",
+        "-W",
+        "-X",
+        "lines.so"
+      ],
+      "fixture": "lines"
+    },
+    {
+      "id": "no-symbol-info",
+      "source": "gnu",
+      "argv": [
+        "-s",
+        "-W",
+        "-X",
+        "--no-extra-sym-info",
+        "lines.so"
+      ],
+      "fixture": "lines"
+    },
+    {
+      "id": "unwind",
+      "source": "gnu",
+      "argv": [
+        "-u",
+        "-A",
+        "lines.o"
+      ],
+      "fixture": "lines"
+    },
+    {
+      "id": "dynamic-table",
+      "source": "gnu",
+      "argv": [
+        "-D",
+        "-s",
+        "-r",
+        "lines.so"
+      ],
+      "fixture": "lines"
+    },
+    {
+      "id": "lint",
+      "source": "gnu",
+      "argv": [
+        "-L",
+        "-h",
+        "lines.so"
+      ],
+      "fixture": "lines"
+    },
+    {
+      "id": "relocated",
+      "source": "gnu",
+      "argv": [
+        "-R",
+        ".debug_aranges",
+        "lines.o"
+      ],
+      "fixture": "lines"
+    },
+    {
+      "id": "section",
+      "source": "gnu",
+      "argv": [
+        "-j",
+        ".rela.data",
+        "-j",
+        ".rodata.str1.1",
+        "kinds.o"
+      ],
+      "fixture": "kinds"
+    },
+    {
+      "id": "decompress",
+      "source": "gnu",
+      "argv": [
+        "-z",
+        "-p",
+        ".debug_str",
+        "packed.o"
+      ],
+      "fixture": "lines"
+    },
+    {
+      "id": "dwarf",
+      "source": "gnu",
+      "argv": [
+        "-w",
+        "lines.o"
+      ],
+      "fixture": "lines"
+    },
+    {
+      "id": "dwarf-depth",
+      "source": "gnu",
+      "argv": [
+        "--debug-dump=info",
+        "--dwarf-depth=2",
+        "--dwarf-start=0x44",
+        "lines.o"
+      ],
+      "fixture": "lines"
+    },
+    {
+      "id": "links",
+      "source": "gnu",
+      "argv": [
+        "-wa",
+        "-wK",
+        "part.o"
+      ],
+      "fixture": "split"
+    },
+    {
+      "id": "no-links",
+      "source": "gnu",
+      "argv": [
+        "-wk",
+        "-wN",
+        "part.o"
+      ],
+      "fixture": "split"
+    },
+    {
+      "id": "linked-files",
+      "source": "gnu",
+      "argv": [
+        "-P",
+        "-S",
+        "part.o"
+      ],
+      "fixture": "split"
+    },
+    {
+      "id": "ctf",
+      "source": "gnu",
+      "argv": [
+        "--ctf=.ctf",
+        "--ctf-parent=.ctf",
+        "--ctf-symbols=.symtab",
+        "--ctf-strings=.strtab",
+        "types.o"
+      ],
+      "fixture": "formats"
+    },
+    {
+      "id": "sframe",
+      "source": "gnu",
+      "argv": [
+        "--sframe=.sframe",
+        "types.o"
+      ],
+      "fixture": "formats"
+    },
+    {
+      "id": "histogram",
+      "source": "gnu",
+      "argv": [
+        "-I",
+        "lines.so"
+      ],
+      "fixture": "lines"
+    },
+    {
+      "id": "arguments",
+      "source": "gnu",
+      "argv": [
+        "@args"
+      ],
+      "fixture": "kinds"
+    },
+    {
+      "id": "dynamic-versions",
+      "source": "gnu",
+      "argv": [
+        "-W",
+        "-D",
+        "-s",
+        "-r",
+        "-V",
+        "headless"
+      ],
+      "fixture": "headless"
+    },
+    {
+      "id": "gnu-compressed",
+      "source": "gnu",
+      "argv": [
+        "-z",
+        "-x",
+        ".zdebug_info",
+        "gnu.o"
+      ],
+      "fixture": "gnu"
+    },
+    {
+      "id": "gnu-dwarf",
+      "source": "gnu",
+      "argv": [
+        "-w",
+        "gnu.o"
+      ],
+      "fixture": "gnu"
+    },
+    {
+      "id": "dynamic-section",
+      "source": "gnu",
+      "argv": [
+        "-D",
+        "--dyn-syms",
+        "demo"
+      ],
+      "fixture": "versions"
+    },
+    {
+      "id": "dynamic-headless",
+      "source": "gnu",
+      "argv": [
+        "-D",
+        "--dyn-syms",
+        "headless"
+      ],
+      "fixture": "headless"
     }
   ]
 }

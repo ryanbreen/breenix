@@ -12,8 +12,11 @@ pub const LOCALTIME: &str = "/etc/localtime";
 /// The site's time servers, which the time client reads (one or more names
 /// per line; `#` starts a comment line).
 pub const SNTP_SERVERS: &str = "/etc/breenix/sntp-servers";
-/// The zone a system without `/etc/localtime` keeps.
+/// The zone of a system without either file.
 pub const UTC: &str = "UTC";
+/// The zones a system has without a compiled file, each with the `TZ` value /etc/desktop-zone holds
+/// for it. Images ship with the last.
+pub const RULES: [(&str, &str); 2] = [(UTC, UTC), ("America/New_York", "EST5EDT,M3.2.0,M11.1.0")];
 /// The longest zone name taken (the longest IANA name is 32 bytes).
 pub const MAX_ZONE: usize = 128;
 /// The most time servers the pane writes.

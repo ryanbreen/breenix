@@ -3,12 +3,42 @@
 unzstd \- restore files compressed with Zstandard
 .SH SYNOPSIS
 .B unzstd
-[ \-cfktq ] [ \-o output ] [ file ... ]
+[ \-cfktlqrv ] [ \-o output ] [ file ... ]
 .SH DESCRIPTION
-Start zstd in decompression mode. Remove .zst from output names and expand .tzst to .tar.
-Use \-c for standard output, \-t to check without saving, or \-o to name one result.
-Existing files require \-f. Use \-q to quiet errors.
-Keep the source with \-k or remove it after success with \-\-rm.
+Restore each file, as zstd \-d does. Remove .zst from its name, and turn .tzst into .tar.
+Files with the suffixes .gz, .tgz, .xz, .txz, and .lzma are restored too.
 With no file names, decode standard input.
+.SH OPTIONS
+Options are those of zstd(1). These are the usual ones:
+.TP
+.B \-c
+Write to standard output.
+.TP
+.B \-o file
+Write to this file. The results of several inputs follow each other in it.
+.TP
+.B \-t, \-l
+Check the files, or describe them, and write nothing.
+.TP
+.B \-f
+Replace existing files.
+.TP
+.B \-\-rm
+Remove each input after its result is complete. An input that is damaged stays.
+.TP
+.B \-\-output\-dir\-flat dir, \-\-output\-dir\-mirror dir
+Write the results into a directory, or into a copy of the input's tree there.
+.TP
+.B \-D file, \-\-patch\-from=file
+Use the dictionary, or the older version, that the file was compressed with.
+.TP
+.B \-\-long=N, \-MN
+Allow windows of 2^N bytes, or memory up to N.
+.TP
+.B \-\-no\-check
+Don't verify checksums.
+.TP
+.B \-q
+Show errors only. Given twice, show nothing.
 .SH SEE ALSO
 zstd(1), zstdcat(1)

@@ -84,8 +84,9 @@ pub enum Event {
     DragOver { x: i32, y: i32, modifiers: Modifiers, kind: String },
     /// The drag that was over this window left it, or was cancelled.
     DragLeave,
-    /// The drag this window accepted was released here. Call `drag::finish` once the drop has
-    /// done its work.
+    /// The drag this window accepted was released here. `Delivered::time_ns` is when, on
+    /// `ui_clock`: a window that scrolls under a drag drops into what was here then. Call
+    /// `drag::finish` once the drop has done its work.
     DragDrop { x: i32, y: i32, modifiers: Modifiers },
     /// The drag this window started is over, and so is whatever its drop did: what it dragged
     /// may have moved.

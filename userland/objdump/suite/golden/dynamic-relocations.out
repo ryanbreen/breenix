@@ -1,0 +1,10 @@
+
+lines.so:     file format elf64-littleaarch64
+
+DYNAMIC RELOCATION RECORDS
+OFFSET           TYPE              VALUE
+0000000000001fd8 R_AARCH64_GLOB_DAT  elsewhere
+0000000000001fe0 R_AARCH64_GLOB_DAT  visible
+0000000000002000 R_AARCH64_JUMP_SLOT  call_out
+
+

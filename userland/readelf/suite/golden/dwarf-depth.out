@@ -1,0 +1,74 @@
+ <1><44>: Abbrev Number: 4 (DW_TAG_base_type)
+    <45>   DW_AT_byte_size   : 4
+    <46>   DW_AT_encoding    : 5	(signed)
+    <47>   DW_AT_name        : int
+ <1><4b>: Abbrev Number: 5 (DW_TAG_array_type)
+    <4c>   DW_AT_type        : <0x44>
+    <50>   DW_AT_sibling     : <0x5b>
+ <2><54>: ...
+ <1><5b>: Abbrev Number: 7 (DW_TAG_base_type)
+    <5c>   DW_AT_byte_size   : 8
+    <5d>   DW_AT_encoding    : 7	(unsigned)
+    <5e>   DW_AT_name        : (indirect string, offset: 0): long unsigned int
+ <1><62>: Abbrev Number: 8 (DW_TAG_variable)
+    <63>   DW_AT_name        : (indirect string, offset: 0x95): hidden
+    <67>   DW_AT_decl_file   : 1
+    <68>   DW_AT_decl_line   : 2
+    <69>   DW_AT_decl_column : 12
+    <6a>   DW_AT_type        : <0x4b>
+ <1><6e>: Abbrev Number: 9 (DW_TAG_variable)
+    <6f>   DW_AT_name        : (indirect string, offset: 0x75): elsewhere
+    <73>   DW_AT_decl_file   : 1
+    <74>   DW_AT_decl_line   : 3
+    <75>   DW_AT_decl_column : 12
+    <76>   DW_AT_type        : <0x44>
+    <7a>   DW_AT_external    : 1
+    <7a>   DW_AT_declaration : 1
+ <1><7a>: Abbrev Number: 10 (DW_TAG_subprogram)
+    <7b>   DW_AT_external    : 1
+    <7b>   DW_AT_name        : (indirect string, offset: 0x8c): call_out
+    <7f>   DW_AT_decl_file   : 1
+    <80>   DW_AT_decl_line   : 4
+    <81>   DW_AT_decl_column : 12
+    <82>   DW_AT_prototyped  : 1
+    <82>   DW_AT_type        : <0x44>
+    <86>   DW_AT_declaration : 1
+    <86>   DW_AT_sibling     : <0x90>
+ <2><8a>: ...
+ <1><90>: Abbrev Number: 12 (DW_TAG_subprogram)
+    <91>   DW_AT_external    : 1
+    <91>   DW_AT_name        : (indirect string, offset: 0x9c): entry
+    <95>   DW_AT_decl_file   : 1
+    <96>   DW_AT_decl_line   : 20
+    <97>   DW_AT_decl_column : 5
+    <98>   DW_AT_prototyped  : 1
+    <98>   DW_AT_type        : <0x44>
+    <9c>   DW_AT_low_pc      : 0x18
+    <a4>   DW_AT_high_pc     : 0x6c
+    <ac>   DW_AT_frame_base  : 1 byte block: 9c 	(DW_OP_call_frame_cfa)
+    <ae>   DW_AT_call_all_calls: 1
+    <ae>   DW_AT_sibling     : <0x154>
+ <2><b2>: ...
+ <1><154>: Abbrev Number: 21 (DW_TAG_subprogram)
+    <155>   DW_AT_name        : (indirect string, offset: 0x1a): helper
+    <159>   DW_AT_decl_file   : 1
+    <15a>   DW_AT_decl_line   : 13
+    <15b>   DW_AT_decl_column : 1
+    <15c>   DW_AT_prototyped  : 1
+    <15c>   DW_AT_type        : <0x44>
+    <160>   DW_AT_low_pc      : 0
+    <168>   DW_AT_high_pc     : 0x18
+    <170>   DW_AT_frame_base  : 1 byte block: 9c 	(DW_OP_call_frame_cfa)
+    <172>   DW_AT_call_all_calls: 1
+    <172>   DW_AT_sibling     : <0x19e>
+ <2><176>: ...
+ <1><19e>: Abbrev Number: 23 (DW_TAG_subprogram)
+    <19f>   DW_AT_name        : (indirect string, offset: 0x7f): square
+    <1a3>   DW_AT_decl_file   : 1
+    <1a4>   DW_AT_decl_line   : 6
+    <1a5>   DW_AT_decl_column : 19
+    <1a6>   DW_AT_prototyped  : 1
+    <1a6>   DW_AT_type        : <0x44>
+    <1aa>   DW_AT_inline      : 3	(declared as inline and inlined)
+ <2><1ab>: ...
+ <1><1b6>: Abbrev Number: 0

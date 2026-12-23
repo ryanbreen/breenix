@@ -13,7 +13,7 @@ mod text;
 mod sysfs_layout;
 
 use sysfs_layout::{
-    huge_page_refusal, lookup, meminfo_hugepages, BlockFile, Facts, Node, WatchdogFacts, BLOCK_SIZE,
+    huge_page_refusal, lookup, meminfo_hugepages, BlockFile, Facts, Node, RtcFacts, WatchdogFacts, BLOCK_SIZE,
     HUGETLB_SHM_GROUP, ZONE_DMA32, ZONE_NORMAL,
 };
 
@@ -23,9 +23,22 @@ struct Fixture {
     max: u32,
     ram: Vec<(u64, u64, usize)>,
     watchdog: WatchdogFacts,
+    rtc: Option<RtcFacts>,
+    /// The clock's time, as Unix seconds and struct rtc_time.
+    rtc_time: Result<(u64, [i32; 9]), i32>,
+    rtc_wake: Result<Option<u64>, i32>,
 }
 
 impl Facts for Fixture {
+    fn rtc(&self) -> Option<RtcFacts> {
+        self.rtc
+    }
+    fn rtc_time(&self) -> Result<(u64, [i32; 9]), i32> {
+        self.rtc_time
+    }
+    fn rtc_wake(&self) -> Result<Option<u64>, i32> {
+        self.rtc_wake
+    }
     fn watchdog(&self) -> WatchdogFacts {
         self.watchdog
     }
@@ -67,7 +80,58 @@ fn machine() -> Fixture {
             status: 0,
             bootstatus: 0,
         },
+        rtc: Some(RtcFacts { name: "pc-cmos", major: 254, minor: 0, set_system_clock: true, alarm: true }),
+        // 2026-03-02 04:05:06 UTC, a Monday, day 60.
+        rtc_time: Ok((1_772_424_306, [6, 5, 4, 2, 2, 126, 1, 60, 0])),
+        rtc_wake: Ok(None),
     }
+}
+
+/// K62: sysfs-class-rtc's seven files for the one clock, mode 0444 here;
+/// `wakealarm` is empty with no alarm set.
+#[test]
+fn k62_rtc_class_files() {
+    let mut facts = machine();
+    assert_eq!(list("/sys/class/rtc", &facts), ["rtc0"]);
+    assert_eq!(lookup("/sys/class/rtc/rtc1", &facts), None);
+    let dir = "/sys/class/rtc/rtc0";
+    assert_eq!(list(dir, &facts), ["name", "dev", "date", "time", "since_epoch", "hctosys", "wakealarm"]);
+    let file = |name: &str, facts: &Fixture| read(&format!("{dir}/{name}"), facts);
+    assert_eq!(file("name", &facts), "pc-cmos\n");
+    assert_eq!(file("dev", &facts), "254:0\n");
+    assert_eq!(file("date", &facts), "2026-03-02\n");
+    assert_eq!(file("time", &facts), "04:05:06\n");
+    assert_eq!(file("since_epoch", &facts), "1772424306\n");
+    assert_eq!(file("hctosys", &facts), "1\n");
+    assert_eq!(file("wakealarm", &facts), "");
+    facts.rtc_wake = Ok(Some(1_772_424_366));
+    assert_eq!(file("wakealarm", &facts), "1772424366\n");
+    for name in list(dir, &facts) {
+        assert_eq!(lookup(&format!("{dir}/{name}"), &facts).unwrap().mode(), 0o100444, "{name}");
+    }
+    // The device cannot wake a sleeping system, so by sysfs-devices-power
+    // it has no power/wakeup file.
+    assert_eq!(lookup(&format!("{dir}/device"), &facts), None);
+}
+
+/// A clock that fails to read is an error, not a made-up time; a clock
+/// with no alarm has no wakealarm; and with no clock the class is empty.
+#[test]
+fn k62_rtc_class_without_a_time_an_alarm_or_a_clock() {
+    let mut facts = machine();
+    facts.rtc_time = Err(-5);
+    facts.rtc_wake = Err(-5);
+    for name in ["date", "time", "since_epoch", "wakealarm"] {
+        let node = lookup(&format!("/sys/class/rtc/rtc0/{name}"), &facts).unwrap();
+        assert_eq!(node.read(&facts, &mut String::new()), Err(-5), "{name}");
+    }
+    facts.rtc = facts.rtc.map(|rtc| RtcFacts { set_system_clock: false, alarm: false, ..rtc });
+    assert_eq!(read("/sys/class/rtc/rtc0/hctosys", &facts), "0\n");
+    assert_eq!(lookup("/sys/class/rtc/rtc0/wakealarm", &facts), None);
+    assert!(!list("/sys/class/rtc/rtc0", &facts).iter().any(|name| name == "wakealarm"));
+    facts.rtc = None;
+    assert!(list("/sys/class/rtc", &facts).is_empty());
+    assert_eq!(lookup("/sys/class/rtc/rtc0", &facts), None);
 }
 
 /// K63: sysfs-class-watchdog's read-only files for the one watchdog, with
@@ -76,7 +140,7 @@ fn machine() -> Fixture {
 fn k63_watchdog_class_files() {
     let mut facts = machine();
     assert_eq!(list("/sys", &facts), ["devices", "kernel", "class"]);
-    assert_eq!(list("/sys/class", &facts), ["watchdog"]);
+    assert_eq!(list("/sys/class", &facts), ["watchdog", "rtc"]);
     assert_eq!(list("/sys/class/watchdog", &facts), ["watchdog0"]);
     let dir = "/sys/class/watchdog/watchdog0";
     assert_eq!(list(dir, &facts), ["identity", "state", "status", "bootstatus", "timeout", "timeleft"]);

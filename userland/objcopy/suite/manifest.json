@@ -87,6 +87,509 @@
       "tree": [
         "out"
       ]
+    },
+    {
+      "id": "binding",
+      "source": "gnu",
+      "argv": [
+        "--redefine-sym",
+        "helper=aid",
+        "--globalize-symbol",
+        "aid",
+        "-L",
+        "table",
+        "-W",
+        "main_task",
+        "kinds.o",
+        "out"
+      ],
+      "fixture": "kinds",
+      "tree": [
+        "out"
+      ]
+    },
+    {
+      "id": "weaken",
+      "source": "gnu",
+      "argv": [
+        "--weaken",
+        "--localize-hidden",
+        "--elf-stt-common=yes",
+        "kinds.o",
+        "out"
+      ],
+      "fixture": "kinds",
+      "tree": [
+        "out"
+      ]
+    },
+    {
+      "id": "lists",
+      "source": "gnu",
+      "argv": [
+        "--localize-symbols=hide",
+        "--globalize-symbols=show",
+        "--weaken-symbols=weak",
+        "--redefine-syms=names",
+        "kinds.o",
+        "out"
+      ],
+      "fixture": "kinds",
+      "tree": [
+        "out"
+      ]
+    },
+    {
+      "id": "strip-lists",
+      "source": "gnu",
+      "argv": [
+        "-g",
+        "--keep-file-symbols",
+        "--remove-relocations=.data",
+        "--strip-symbols=drop",
+        "--strip-unneeded-symbols=spare",
+        "--strip-unneeded-symbol",
+        "counter",
+        "--keep-symbols=keep",
+        "kinds.o",
+        "out"
+      ],
+      "fixture": "kinds",
+      "tree": [
+        "out"
+      ]
+    },
+    {
+      "id": "public",
+      "source": "gnu",
+      "argv": [
+        "-G",
+        "main_task",
+        "--keep-global-symbols=public",
+        "kinds.o",
+        "out"
+      ],
+      "fixture": "kinds",
+      "tree": [
+        "out"
+      ]
+    },
+    {
+      "id": "prefixes",
+      "source": "gnu",
+      "argv": [
+        "--prefix-symbols=pre_",
+        "--prefix-alloc-sections=.y",
+        "--prefix-sections=.x",
+        "kinds.o",
+        "out"
+      ],
+      "fixture": "kinds",
+      "tree": [
+        "out"
+      ]
+    },
+    {
+      "id": "add-symbol",
+      "source": "gnu",
+      "argv": [
+        "--add-symbol",
+        "here=.text:0x8,function,global",
+        "--add-symbol",
+        "fixed=0x40",
+        "--add-symbol",
+        "inner=.data:4,local,object",
+        "kinds.o",
+        "out"
+      ],
+      "fixture": "kinds",
+      "tree": [
+        "out"
+      ]
+    },
+    {
+      "id": "addresses",
+      "source": "gnu",
+      "argv": [
+        "--set-start=0x40",
+        "--change-start=4",
+        "--change-addresses=0x1000",
+        "kinds.o",
+        "out"
+      ],
+      "fixture": "kinds",
+      "tree": [
+        "out"
+      ]
+    },
+    {
+      "id": "section-address",
+      "source": "gnu",
+      "argv": [
+        "--change-section-address",
+        ".text=0x100",
+        "--change-section-vma",
+        ".data+0x20",
+        "--change-section-lma",
+        ".data-4",
+        "--change-warnings",
+        "--no-change-warnings",
+        "--change-section-address",
+        ".nosuch=0x100",
+        "kinds.o",
+        "out"
+      ],
+      "fixture": "kinds",
+      "tree": [
+        "out"
+      ]
+    },
+    {
+      "id": "section-flags",
+      "source": "gnu",
+      "argv": [
+        "--set-section-flags",
+        ".comment=alloc,readonly,data",
+        "--set-section-alignment",
+        ".text=64",
+        "--update-section",
+        ".data=note",
+        "--add-gnu-debuglink=note",
+        "kinds.o",
+        "out"
+      ],
+      "fixture": "kinds",
+      "tree": [
+        "out"
+      ]
+    },
+    {
+      "id": "interleave",
+      "source": "gnu",
+      "argv": [
+        "-i",
+        "8",
+        "--interleave-width=2",
+        "-b",
+        "2",
+        "-j",
+        ".text",
+        "-O",
+        "binary",
+        "lines.so",
+        "out"
+      ],
+      "fixture": "lines",
+      "tree": [
+        "out"
+      ]
+    },
+    {
+      "id": "flat",
+      "source": "gnu",
+      "argv": [
+        "-O",
+        "binary",
+        "--gap-fill=0xff",
+        "--pad-to=0x2100",
+        "--reverse-bytes=4",
+        "-j",
+        ".text",
+        "-j",
+        ".data",
+        "lines.so",
+        "out"
+      ],
+      "fixture": "lines",
+      "tree": [
+        "out"
+      ]
+    },
+    {
+      "id": "raw",
+      "source": "gnu",
+      "argv": [
+        "-I",
+        "binary",
+        "-O",
+        "binary",
+        "--reverse-bytes=2",
+        "-i",
+        "4",
+        "-b",
+        "1",
+        "--gap-fill=0x2e",
+        "--pad-to=8",
+        "note",
+        "out"
+      ],
+      "fixture": "kinds",
+      "tree": [
+        "out"
+      ]
+    },
+    {
+      "id": "dwo",
+      "source": "gnu",
+      "argv": [
+        "--extract-dwo",
+        "split.o",
+        "out"
+      ],
+      "fixture": "dwo",
+      "tree": [
+        "out"
+      ]
+    },
+    {
+      "id": "no-dwo",
+      "source": "gnu",
+      "argv": [
+        "--strip-dwo",
+        "-v",
+        "split.o",
+        "out"
+      ],
+      "fixture": "dwo",
+      "tree": [
+        "out"
+      ]
+    },
+    {
+      "id": "symbols-only",
+      "source": "gnu",
+      "argv": [
+        "--extract-symbol",
+        "-F",
+        "elf64-littleaarch64",
+        "kinds.o",
+        "out"
+      ],
+      "fixture": "kinds",
+      "tree": [
+        "out"
+      ]
+    },
+    {
+      "id": "decompress",
+      "source": "gnu",
+      "argv": [
+        "--decompress-debug-sections",
+        "packed.o",
+        "out"
+      ],
+      "fixture": "lines",
+      "tree": [
+        "out"
+      ]
+    },
+    {
+      "id": "import",
+      "source": "gnu",
+      "argv": [
+        "-I",
+        "binary",
+        "-O",
+        "elf64-littleaarch64",
+        "-B",
+        "aarch64",
+        "note",
+        "out"
+      ],
+      "fixture": "kinds",
+      "tree": [
+        "out"
+      ]
+    },
+    {
+      "id": "discard",
+      "source": "gnu",
+      "argv": [
+        "-x",
+        "-R",
+        ".[cn]*",
+        "--keep-section=.comment",
+        "kinds.o",
+        "out"
+      ],
+      "fixture": "kinds",
+      "tree": [
+        "out"
+      ]
+    },
+    {
+      "id": "wildcard",
+      "source": "gnu",
+      "argv": [
+        "-X",
+        "-w",
+        "-N",
+        "*_word",
+        "-N",
+        "!weak*",
+        "kinds.o",
+        "out"
+      ],
+      "fixture": "kinds",
+      "tree": [
+        "out"
+      ]
+    },
+    {
+      "id": "unneeded",
+      "source": "gnu",
+      "argv": [
+        "--strip-unneeded",
+        "-K",
+        "greeting",
+        "--keep-section-symbols",
+        "--no-merge-notes",
+        "kinds.o",
+        "out"
+      ],
+      "fixture": "kinds",
+      "tree": [
+        "out"
+      ]
+    },
+    {
+      "id": "only-debug",
+      "source": "gnu",
+      "argv": [
+        "--only-keep-debug",
+        "lines.so",
+        "out"
+      ],
+      "fixture": "lines",
+      "tree": [
+        "out"
+      ]
+    },
+    {
+      "id": "no-headers",
+      "source": "gnu",
+      "argv": [
+        "--strip-section-headers",
+        "lines.so",
+        "out"
+      ],
+      "fixture": "lines",
+      "tree": [
+        "out"
+      ]
+    },
+    {
+      "id": "dates",
+      "source": "gnu",
+      "argv": [
+        "-U",
+        "-p",
+        "-S",
+        "dated.a",
+        "out.a"
+      ],
+      "fixture": "dated",
+      "tree": [
+        {
+          "path": "out.a",
+          "mtime": true
+        }
+      ]
+    },
+    {
+      "id": "no-dates",
+      "source": "gnu",
+      "argv": [
+        "-D",
+        "-S",
+        "dated.a",
+        "out.a"
+      ],
+      "fixture": "dated",
+      "tree": [
+        "out.a"
+      ]
+    },
+    {
+      "id": "arguments",
+      "source": "gnu",
+      "argv": [
+        "@args"
+      ],
+      "fixture": "kinds",
+      "tree": [
+        "out"
+      ]
+    },
+    {
+      "id": "failure",
+      "source": "gnu",
+      "argv": [
+        "--update-section",
+        ".nosuch=note",
+        "kinds.o"
+      ],
+      "fixture": "kinds",
+      "tree": [
+        "kinds.o"
+      ]
+    },
+    {
+      "id": "raw-archive",
+      "source": "gnu",
+      "argv": [
+        "-F",
+        "binary",
+        "dated.a"
+      ],
+      "fixture": "dated",
+      "tree": [
+        "dated.a"
+      ]
+    },
+    {
+      "id": "raw-last",
+      "source": "gnu",
+      "argv": [
+        "-v",
+        "-I",
+        "elf64-littleaarch64",
+        "-F",
+        "binary",
+        "kinds.o",
+        "out"
+      ],
+      "fixture": "kinds",
+      "tree": [
+        "out"
+      ]
+    },
+    {
+      "id": "flat-archive",
+      "source": "gnu",
+      "argv": [
+        "-O",
+        "binary",
+        "dated.a",
+        "out"
+      ],
+      "fixture": "dated",
+      "tree": [
+        "dated.a"
+      ]
+    },
+    {
+      "id": "decompress-short",
+      "source": "gnu",
+      "argv": [
+        "--decompress-debug-sections",
+        "short.o",
+        "out"
+      ],
+      "fixture": "short",
+      "tree": [
+        "out"
+      ]
     }
   ]
 }

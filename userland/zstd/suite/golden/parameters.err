@@ -1,0 +1,9 @@
+text (17 bytes)
+ - windowLog     : 10
+ - chainLog      : 7
+ - hashLog       : 7
+ - searchLog     : 7
+ - minMatch      : 3
+ - targetLength  : 256
+ - strategy      : ZSTD_btultra (8)
+text                 :176.47%   (    17 B =>     30 B, text.zst) 

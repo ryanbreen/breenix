@@ -1,6 +1,6 @@
 //! Gus Kit drawing window.
 use breengel::{Color, Event, Handled, Surface, Window};
-use libbui::{InputState, Rect, Theme, shortcut::Shortcut, widget::menu_bar::{Menu, MenuBar, MenuEvent, MenuItem}};
+use libbui::{InputState, Rect, Theme, pointer::Followed, shortcut::Shortcut, widget::menu_bar::{Menu, MenuBar, MenuEvent, MenuItem}};
 use libgfx;
 use libgfx::{bitmap_font, shapes, ttf_font::{self, CachedFont}, surface::Rect as Clip};
 use libbui::widget::{file_browser::Held, file_picker::{FileKind, FilePicker, PickerEvent}, status_line::StatusKind};
@@ -231,8 +231,11 @@ impl App {
     fn request_quit(&mut self) { self.request(unsaved::Pending::Quit); }
     /// The window in logical units, which a dialog centres itself over.
     fn logical_window(&self) -> Rect {
-        Rect::new(0, 0, self.window.0 as i32 / self.layout.scale, self.window.1 as i32 / self.layout.scale)
+        let units = |device| libbui::layout::logical(device as usize, self.layout.scale as u32);
+        Rect::new(0, 0, units(self.window.0), units(self.window.1))
     }
+    /// A point outside the window, in device pixels.
+    fn outside(&self) -> (i32, i32) { (-self.layout.scale, -self.layout.scale) }
     /// Do `pending` now, or first ask about the unsaved changes it would lose.
     fn request(&mut self, pending: unsaved::Pending) {
         // One question at a time: a close while one is open, or while the picker it opened
@@ -250,7 +253,10 @@ impl App {
             unsaved::Pending::Quit => self.quit = true,
             unsaved::Pending::Open => self.open_picker(false),
             unsaved::Pending::New => {
-                if let Some(session)=&mut self.session { session.core.submit(DrawOp::Clear); } else { self.history.push(Canvas::new(self.width, self.height)); }
+                let blank = Canvas::new(self.width, self.height);
+                // Nobody has drawn on the new drawing yet, so there is no work to lose.
+                self.clean = blank.digest();
+                if let Some(session)=&mut self.session { session.core.submit(DrawOp::Clear); } else { self.history.push(blank); }
                 self.file = None; self.stroke = None; self.message.clear();
                 self.layout.scroll.set_offset(0, 0);
             }
@@ -581,7 +587,7 @@ fn publish(win: &mut Window, app: &App, menu: &MenuBar, font_size: f32) {
     let mut children = vec![node::canvas(canvas_bounds, app.width, app.height, app.canvas().digest()), node::status(l.status.as_tree_rect(), &node::Status { tool: NAMES[app.tool], size: ["small", "medium", "large"][app.size], color: app.color(), undo: app.undo_depth(), redo: app.redo_depth(), dirty: app.dirty(), file: app.file.as_ref().and_then(|p| p.to_str()), message: app.status(), font_path: win.display_path(), font_size })];
     children[0].clip = canvas.intersection(l.view(win.width() as i32, win.height() as i32)).as_tree_rect();
     if let Some(session)=&app.session { children.push(node::collab(bounds,&session.core.model)); }
-    let logical = Rect::new(0, 0, win.width() as i32 / l.scale, win.height() as i32 / l.scale);
+    let logical = app.logical_window();
     let scaled = |mut n: Node| { n.bounds = n.bounds.map(|v| v * i64::from(l.scale)); n.clip = n.clip.map(|v| v * i64::from(l.scale)); n };
     children.extend(l.scroll.bar_nodes("canvas", logical, Theme::active()).into_iter().map(scaled));
     children.extend(menu.tree_nodes("menu", Some("root"), logical, Theme::active()).into_iter().map(scaled));
@@ -724,6 +730,11 @@ fn handle(app: &mut App, menu: &mut MenuBar, delivered: &breengel::Delivered) ->
                 else if before == app.look() { return Handled::NoChange; }
             }
         },
+        // No row or button of a picker or a dialog is under a pointer outside the window.
+        Event::PointerLeave { .. } if !app.panel.down && !app.picking.down && (app.picker.is_some() || app.dialog_mut().is_some()) => {
+            let (x, y) = app.outside();
+            return handle(app, menu, &breengel::Delivered { event: Event::MouseMove { x, y }, ..delivered.clone() });
+        }
         // A drag goes on outside the window until its release.
         Event::PointerLeave { .. } if app.panel.down => return Handled::NoChange,
         Event::PointerLeave { .. } | Event::PointerCancel => {
@@ -907,16 +918,20 @@ fn main() {
     let mut font_size = win.display_size();
     let mut redraw = true;
     let mut menu_width = 0;
+    let mut shape = Followed::default();
+    // Where the pointer is, in device pixels.
+    let mut pointed = app.outside();
     loop {
         // The menu bar, and the rule under it, span the window.
-        let width = app.window.0 as i32 / app.layout.scale;
+        let window = app.logical_window();
+        let width = window.w;
         if width != menu_width {
             menu.set_rect(Rect::new(0, 0, width, menu.height()));
             menu.layout(Theme::active());
             menu_width = width;
         }
         // Its menus stay inside the client however the window is sized.
-        menu.set_area(Rect::new(0, 0, width, app.window.1 as i32 / app.layout.scale));
+        menu.set_area(window);
         if app.settle() { invalidate(&mut app, &mut redraw, None); }
         retitle(&mut title, app.title(), win.id(), libbreenix::window::set_title)
             .unwrap_or_else(|e| { eprintln!("Gus Kit title: {e}"); std::process::exit(1) });
@@ -950,10 +965,23 @@ fn main() {
                 _ => {}
             }
             if matches!(delivered.event, Event::FontChanged) { reload_font = true; app.controls = None; app.damage = None; redraw = true; return Handled::Redraw; }
-            deliver(&mut app, &mut menu, delivered, &mut redraw)
+            let of_pointer = matches!(delivered.event, Event::MouseMove { .. } | Event::MouseButton { button: breengel::buttons::LEFT, .. } | Event::PointerLeave { .. });
+            match delivered.event {
+                Event::MouseMove { x, y } | Event::MouseButton { x, y, .. } => pointed = (x, y),
+                Event::PointerLeave { .. } => pointed = app.outside(),
+                _ => {}
+            }
+            libbui::pointer::take();
+            let handled = deliver(&mut app, &mut menu, delivered, &mut redraw);
+            shape.after(of_pointer, || {
+                let still = breengel::Delivered { event: Event::MouseMove { x: pointed.0, y: pointed.1 }, ..delivered.clone() };
+                deliver(&mut app, &mut menu, &still, &mut redraw);
+            });
+            if redraw { Handled::Redraw } else { handled }
         };
         let result=if collaborating { win.dispatch(&mut dispatch) } else { win.wait_dispatch(wait_ns,&mut dispatch) };
         let count=result.unwrap_or_else(|e| { if matches!(e, libbreenix::error::Error::Os(libbreenix::errno::Errno::ETIMEDOUT)) { 0 } else { eprintln!("Gus Kit dispatch: {e}"); std::process::exit(1) } });
+        if let Some(shape) = shape.news() { let _ = breengel::drag::pointer(win.id(), shape); }
         if let Some(delay_ms) = app.layout.scroll.wake() { win.timer(SCROLL, delay_ms, 0); }
         if let Some(delay_ms) = app.panel.tooltip.wake() { win.timer(TIP, delay_ms, 0); }
         if let Some((width, height)) = resize {
@@ -1603,6 +1631,29 @@ mod tests {
         assert!(std::fs::read(&path).unwrap().starts_with(b"\x89PNG\r\n\x1a\n"));
         assert!(!app.dirty());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// DEV-678 (5): a new drawing nobody has touched closes with no question, and a name the
+    /// person chose not to give is no error.
+    #[test]
+    fn an_untouched_new_drawing_and_a_cancelled_name_bring_no_complaint() {
+        let command = Modifiers { logo: true, ..Modifiers::default() };
+        let (mut app, mut menu) = unsaved_app(PathBuf::from("/nowhere/drawing.png"));
+        app.action(NEW);
+        press(&mut app, &mut menu, 32, command, "d");
+        assert!(app.confirm.is_none() && app.file.is_none() && !app.dirty());
+        app.history.push({ let mut c = app.canvas().clone(); c.pencil(&[(1, 1)], [9, 9, 9]); c });
+        app.request_quit();
+        press(&mut app, &mut menu, 28, Modifiers::default(), "");
+        assert!(app.picker.is_some(), "Save asks for a name");
+        app.picker_event(PickerEvent::Cancel);
+        let q = app.confirm.as_ref().expect("the question is back");
+        assert!(q.shown() && q.dialog.error().is_none(), "{:?}", q.dialog.error());
+        app.step(unsaved::Step::Dismiss);
+        app.action(NEW);
+        press(&mut app, &mut menu, 32, command, "d");
+        app.request_quit();
+        assert!(app.quit && app.confirm.is_none(), "an untouched new drawing closes at once");
     }
 
     /// DEV-650 (3): a save that fails keeps the window open, and the question shows why.

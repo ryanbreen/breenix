@@ -1,7 +1,7 @@
 //! The unsaved-changes question (ruling DEV-650 (3)): Don't Save does what was asked, Cancel
 //! keeps the drawing open, and Save saves first, asking for a name if the drawing is unnamed,
 //! then does what was asked. After a save that fails or is cancelled, the drawing stays open
-//! and the question comes back with the reason under it.
+//! and the question comes back, with the reason under it if the save failed.
 use libbui::widget::dialog::{unsaved, Dialog, DialogEvent};
 use libbui::{Rect, Theme};
 
@@ -73,7 +73,7 @@ impl Question {
     pub fn naming_cancelled(&mut self) -> Step {
         if self.phase != Phase::Naming { return Step::Wait; }
         self.phase = Phase::Asking;
-        self.dialog.set_error(Some("The drawing was not saved."));
+        self.dialog.set_error(None);
         Step::Wait
     }
 
