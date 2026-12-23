@@ -32,8 +32,8 @@ pub struct Slots {
     /// The first free slot, or 0.
     free: u32,
     used: u32,
-    /// Slots whose page is still in a frame.
-    framed: u32,
+    /// Slots whose page is in a frame and on the device.
+    cached: u32,
 }
 
 impl Slots {
@@ -43,7 +43,7 @@ impl Slots {
         let mut words = Vec::new();
         words.try_reserve_exact(count).ok()?;
         words.extend((0..count as u64).map(|slot| if slot == u64::from(last) { 0 } else { (slot + 1) << REFS_BITS }));
-        Some(Self { words, free: u32::from(last != 0), used: 0, framed: 0 })
+        Some(Self { words, free: u32::from(last != 0), used: 0, cached: 0 })
     }
 
     pub fn total(&self) -> u32 {
@@ -54,8 +54,8 @@ impl Slots {
         self.used
     }
 
-    pub fn framed(&self) -> u32 {
-        self.framed
+    pub fn cached(&self) -> u32 {
+        self.cached
     }
 
     /// Take a free slot for the page in `frame`, with two references: the
@@ -69,7 +69,6 @@ impl Slots {
         self.free = (*word >> REFS_BITS) as u32;
         *word = frame << REFS_BITS | 2;
         self.used += 1;
-        self.framed += 1;
         Some(slot)
     }
 
@@ -95,7 +94,6 @@ impl Slots {
     pub fn written(&mut self, slot: u32) -> u64 {
         let frame = self.frame(slot).expect("a swap slot was written once");
         self.words[slot as usize] &= REFS;
-        self.framed -= 1;
         frame
     }
 
@@ -104,7 +102,7 @@ impl Slots {
     pub fn refill(&mut self, slot: u32, frame: u64) {
         assert!(self.frame(slot).is_none() && frame != 0 && frame < FRAMES);
         self.words[slot as usize] |= frame << REFS_BITS | REFILLED;
-        self.framed += 1;
+        self.cached += 1;
     }
 
     /// Take back the next frame that `refill` gave a slot from `from` on, which
@@ -118,7 +116,7 @@ impl Slots {
             if *word & REFILLED != 0 {
                 let frame = *word >> REFS_BITS;
                 *word &= REFS;
-                self.framed -= 1;
+                self.cached -= 1;
                 return (Some(frame), true);
             }
         }
@@ -139,10 +137,10 @@ impl Slots {
         if *word & REFS != 0 {
             return None;
         }
+        self.cached -= u32::from(*word & REFILLED != 0);
         *word = u64::from(self.free) << REFS_BITS;
         self.free = slot;
         self.used -= 1;
-        self.framed -= u32::from(frame.is_some());
         frame
     }
 }

@@ -112,8 +112,10 @@ it had read pages into.
 
 - The plan put swap entries in the page tables. They are in a side table.
 - Pages are chosen by going round in turn. There is no LRU list.
-- `SwapCached` counts pages whose frame has not been given up yet. A page read
-  back is not also kept in swap.
+- `SwapCached` counts pages that the device has and a frame has too. Those are
+  the ones `swapoff` has read back for several processes: any other page read
+  back leaves swap, and one whose write has not ended, or failed, is not on the
+  device.
 - A header that lists bad pages is refused with EINVAL.
 - `SWAP_FLAG_DISCARD` discards the whole area once, at `swapon`, if the device
   can. Freed pages are not discarded one by one, so with the policy for those

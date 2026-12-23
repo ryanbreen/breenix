@@ -178,11 +178,11 @@ impl<D> Areas<D> {
         self.iter().filter(|(_, area)| !area.closed()).map(|(_, area)| u64::from(area.slots.total() - area.slots.used())).sum()
     }
 
-    /// The areas' pages, those in use, and those still in a frame.
+    /// The areas' pages, those in use, and those of them in a frame too.
     pub fn totals(&self) -> [u64; 3] {
-        self.iter().fold([0; 3], |[total, used, framed], (_, area)| {
+        self.iter().fold([0; 3], |[total, used, cached], (_, area)| {
             let slots = &area.slots;
-            [total + u64::from(slots.total()), used + u64::from(slots.used()), framed + u64::from(slots.framed())]
+            [total + u64::from(slots.total()), used + u64::from(slots.used()), cached + u64::from(slots.cached())]
         })
     }
 }

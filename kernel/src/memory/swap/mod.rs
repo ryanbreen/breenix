@@ -351,7 +351,8 @@ pub(crate) fn list() -> Result<Vec<(NodeName, Usage)>, u64> {
     Ok(list)
 }
 
-/// In pages: the size of swap, what is free, and what is still in memory too.
+/// In pages: the size of swap, what is free, and what is on a device and in
+/// memory too.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Totals {
     pub total: u64,

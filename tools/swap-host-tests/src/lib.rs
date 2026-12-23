@@ -94,11 +94,11 @@ fn a_slot_is_given_out_again_only_after_its_last_reference() {
     // The process gives the page up while its write is still going out, so the
     // slot stays: a new page there could be overwritten by the old one.
     assert_eq!(slots.release(first), None);
-    assert_eq!((slots.used(), slots.framed()), (3, 3));
+    assert_eq!((slots.used(), slots.cached()), (3, 0));
     assert_eq!(slots.take(73), None);
     assert_eq!(slots.written(first), 70);
     assert_eq!(slots.release(first), None);
-    assert_eq!((slots.used(), slots.framed()), (2, 2));
+    assert_eq!((slots.used(), slots.cached()), (2, 0));
     assert_eq!(slots.take(74), Some(first));
     // A read in progress keeps a written slot too.
     let slot = others[0];
@@ -120,8 +120,9 @@ fn a_failed_write_leaves_the_page_in_its_frame() {
     let slot = slots.take(9).unwrap();
     assert_eq!(slots.release(slot), None, "the write ended without `written`");
     assert_eq!(slots.frame(slot), Some(9));
+    assert_eq!(slots.cached(), 0, "the device does not have the page");
     assert_eq!(slots.release(slot), Some(9));
-    assert_eq!((slots.used(), slots.framed()), (0, 0));
+    assert_eq!((slots.used(), slots.cached()), (0, 0));
 }
 
 #[test]
@@ -152,10 +153,10 @@ fn a_slot_read_back_keeps_its_frame_for_the_others() {
     slots.written(slot);
     assert_eq!((slots.frame(slot), slots.references(slot)), (None, 2));
     slots.refill(slot, 12);
-    assert_eq!((slots.frame(slot), slots.framed()), (Some(12), 1));
+    assert_eq!((slots.frame(slot), slots.cached()), (Some(12), 1));
     assert_eq!(slots.release(slot), None, "one is left");
     assert_eq!(slots.release(slot), Some(12), "the slot gives its frame up at the end");
-    assert_eq!((slots.used(), slots.framed()), (0, 0));
+    assert_eq!((slots.used(), slots.cached()), (0, 0));
 }
 
 fn add(areas: &mut Areas<&'static str>, name: &'static str, last: u32, priority: Option<i32>) -> usize {
@@ -184,7 +185,7 @@ fn pages_go_to_the_highest_priority_and_take_equal_ones_in_turn() {
     assert!(areas.get(low).unwrap().closed() && !areas.get(lower).unwrap().closed());
     assert_eq!(areas.take(7).unwrap().area(), lower, "a closed area takes no page");
     assert_eq!(areas.room(), 3);
-    assert_eq!(areas.totals(), [12, 7, 7]);
+    assert_eq!(areas.totals(), [12, 7, 0]);
 }
 
 /// A swapoff that fails leaves the area on as before, and an area whose device
@@ -260,6 +261,7 @@ fn a_swapoff_that_fails_takes_back_the_frames_it_gave() {
         areas.written(entries[at]);
         areas.refill(entries[at], 5000 + at as u64);
     }
+    assert_eq!(areas.totals(), [1000, 1000, 3], "the pages the device has too");
     let (mut frames, mut from) = (Vec::new(), 0);
     loop {
         let (frame, more) = areas.unfill(index, &mut from);
@@ -269,7 +271,7 @@ fn a_swapoff_that_fails_takes_back_the_frames_it_gave() {
         }
     }
     assert_eq!(frames, [5002, 5700, 5999]);
-    assert_eq!(areas.totals(), [1000, 1000, 997]);
+    assert_eq!(areas.totals(), [1000, 1000, 0]);
     assert_eq!((areas.frame(entries[2]), areas.references(entries[2])), (None, 2));
     assert_eq!(areas.frame(entries[3]), Some(4));
 }
