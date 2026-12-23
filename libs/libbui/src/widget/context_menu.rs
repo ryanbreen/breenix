@@ -104,6 +104,11 @@ impl ContextMenu {
         self.panel.hovered()
     }
 
+    /// Highlight item `i`, as a menu that opens on its present choice does.
+    pub fn highlight(&mut self, i: usize) {
+        self.panel.set_hovered(Some(i), &self.theme);
+    }
+
     /// Whether the last `update` or `key` changed what the menu draws.
     pub fn last_update_redraw(&self) -> bool {
         self.redraw

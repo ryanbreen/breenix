@@ -126,6 +126,28 @@ and give it the pointer and the keys first. When it reports `Closed`, for a pres
 Escape, drop it, and keep that event from your other controls. Draw it over your content, and then what
 is in it, inside its `rect()`.
 
+A `Form` is a page of settings: sections of labelled rows on cards. Describe it, and it lays itself
+out, scrolls, moves the keyboard from row to row, and reports itself in the UI tree. A `Row` is a
+value, a button, a switch, a check box, a field, a password field, a `Stepper`, a `Choice` (a
+drop-down list), or a row you draw yourself, and a section can hold a list to select from in place
+of rows. Each has a key:
+
+```rust
+form.set_sections(vec![
+    Section::new("Desktop")
+        .row(Row::choice("wallpaper", "Wallpaper", ["Dusk", "Dawn"], wallpaper))
+        .row(Row::switch("login", "Open at login", at_login))
+        .note("Changes show at once."),
+]);
+```
+
+Call `set_sections` again whenever what it shows changes: a row whose key is still there keeps the
+focus, the press, and the text typed in it. `update` and `key` return a `FormEvent` that names the
+row, such as `Toggled("login", true)`. `step(forward)` moves the focus, and returns false past
+either end, where your next control takes it. To ask for more than a line or two in a dialog, give
+the form to `Dialog::with_form`, and read it when the dialog is answered. Preferences
+(`userspace/programs/src/bprefs/view.rs`) uses both.
+
 ## Menus and shortcuts
 
 Shortcuts are written by the letter, `Shortcut::cmd(b'q')` or `Shortcut::cmd_shift(b'g')`, and match Command or
