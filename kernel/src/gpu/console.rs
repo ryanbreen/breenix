@@ -144,14 +144,12 @@ pub(super) fn handed_off() {
     }
 }
 
-/// Wake the render thread from `wait_for_work`. It comes off the queue before it is woken,
-/// as `notify`'s waiters do: callers may hold the core's lock.
+/// Wake the render thread from `wait_for_work`. The wake goes through the queue, which ends
+/// the thread's wait: made runnable alone, it would sleep on until its deadline. It takes no
+/// scheduler lock, since callers may hold the core's lock.
 #[cfg(target_arch = "aarch64")]
 fn wake_render_thread() {
-    let mut taken = [0u64; 1];
-    if WORK.take_waiters(&mut taken) == 1 {
-        crate::task::scheduler::wake_waitqueue_thread(taken[0]);
-    }
+    WORK.wake_up_deferred();
 }
 
 /// Block the render thread until `pump` has something to do: a restore asked for, the first
