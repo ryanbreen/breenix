@@ -1,0 +1,68 @@
+.TH IPTUNNEL 8 "December 2026" Breenix "Administration"
+.SH NAME
+iptunnel \- show and change IP tunnels
+.SH SYNOPSIS
+.B iptunnel
+[\-s] show [NAME] [PARAMETER]...
+.br
+.B iptunnel
+add | change | del [NAME] [PARAMETER]...
+.br
+.B iptunnel
+\-V | \-\-version | \-h | \-\-help
+.SH DESCRIPTION
+Create, change, delete, and show devices that carry packets inside IPv4: IPv4
+(mode ipip), IPv6 (mode sit), or either with the GRE protocol (mode gre). ip(8)
+does the same with its tunnel object.
+.PP
+A word can be cut short: a for add, d for del, and s for show. list is the same
+as show. With \-s, show also prints each tunnel's counters.
+.PP
+show without NAME prints every tunnel, and with an address, a device, or a key
+only those that match it. With a mode and no NAME, show prints only the base
+device of that mode (tunl0, gre0, or sit0), whatever the other parameters
+select. A DEVICE that does not exist is still an error.
+add without NAME lets the kernel name the device. A change needs
+the CAP_NET_ADMIN capability.
+.SH PARAMETERS
+.TP
+\fBmode ipip | gre | sit\fR
+The kind of tunnel. A NAME that starts with one of these words needs no mode.
+.TP
+\fBremote ADDR, local ADDR\fR
+The addresses at the two ends, or any. A multicast remote address needs a local one.
+.TP
+\fBdev DEVICE\fR
+The device that carries the tunnel's packets.
+.TP
+\fBttl N | inherit\fR
+The time to live of the outer packets, 1 to 255, or that of the packet inside.
+.TP
+\fBtos N | inherit\fR
+The type of service, in hexadecimal, or that of the packet inside.
+.TP
+\fBkey K, ikey K, okey K\fR
+The GRE key, in both directions, in, or out: a number or a dotted quad.
+.TP
+\fBseq, iseq, oseq\fR
+GRE sequence numbers.
+.TP
+\fBcsum, icsum, ocsum\fR
+GRE checksums.
+.TP
+\fBnopmtudisc\fR
+Do not discover the path's MTU. A fixed ttl needs the discovery.
+.SH DIAGNOSTICS
+A diagnostic from the kernel starts with "ioctl:" and has no program name, as
+in net\-tools. "ioctl: No such device" means that there is no such tunnel, or
+that the kernel lacks the kind.
+.SH EXIT STATUS
+0 on success. 1 for an address that is not one, 3 for bad usage, and 255 when a
+tunnel is refused.
+.SH EXAMPLE
+.EX
+iptunnel add tun1 mode gre remote REMOTE local LOCAL ttl 64
+iptunnel show tun1
+.EE
+.SH SEE ALSO
+ip(8), ifconfig(8), route(8), netdevice(7)

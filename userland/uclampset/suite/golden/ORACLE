@@ -1,0 +1,12 @@
+command	sha256:08c8e9d153d325cee2a11e1d115991fdb8528056fa86a84bc5c8a770813db3d7 uclampset	util-linux 2.41.5-0+deb13u1
+command-verbose	sha256:08c8e9d153d325cee2a11e1d115991fdb8528056fa86a84bc5c8a770813db3d7 uclampset	util-linux 2.41.5-0+deb13u1
+no-process	sha256:08c8e9d153d325cee2a11e1d115991fdb8528056fa86a84bc5c8a770813db3d7 uclampset	util-linux 2.41.5-0+deb13u1
+system	sha256:08c8e9d153d325cee2a11e1d115991fdb8528056fa86a84bc5c8a770813db3d7 uclampset	util-linux 2.41.5-0+deb13u1
+system-min	sha256:08c8e9d153d325cee2a11e1d115991fdb8528056fa86a84bc5c8a770813db3d7 uclampset	util-linux 2.41.5-0+deb13u1
+no-tasks	sha256:08c8e9d153d325cee2a11e1d115991fdb8528056fa86a84bc5c8a770813db3d7 uclampset	util-linux 2.41.5-0+deb13u1
+no-command	sha256:08c8e9d153d325cee2a11e1d115991fdb8528056fa86a84bc5c8a770813db3d7 uclampset	util-linux 2.41.5-0+deb13u1
+bad-min	sha256:08c8e9d153d325cee2a11e1d115991fdb8528056fa86a84bc5c8a770813db3d7 uclampset	util-linux 2.41.5-0+deb13u1
+bad-max	sha256:08c8e9d153d325cee2a11e1d115991fdb8528056fa86a84bc5c8a770813db3d7 uclampset	util-linux 2.41.5-0+deb13u1
+bad-pid	sha256:08c8e9d153d325cee2a11e1d115991fdb8528056fa86a84bc5c8a770813db3d7 uclampset	util-linux 2.41.5-0+deb13u1
+bad-option	sha256:08c8e9d153d325cee2a11e1d115991fdb8528056fa86a84bc5c8a770813db3d7 uclampset	util-linux 2.41.5-0+deb13u1
+no-value	sha256:08c8e9d153d325cee2a11e1d115991fdb8528056fa86a84bc5c8a770813db3d7 uclampset	util-linux 2.41.5-0+deb13u1

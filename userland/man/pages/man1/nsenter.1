@@ -1,0 +1,98 @@
+.TH NSENTER 1 "December 2026" Breenix "User Commands"
+.SH NAME
+nsenter \- run a program in the namespaces of another process
+.SH SYNOPSIS
+.B nsenter
+[options] [PROGRAM [ARGUMENT]...]
+.SH DESCRIPTION
+Enter namespaces, then run a program in them, or $SHELL (/bin/sh by default)
+when none is named. Each namespace is that of the target process (\-t), or the
+one that =FILE names, such as a mount that unshare(1) made.
+.SH NAMESPACES
+.TP
+\fB\-a\fR, \fB\-\-all\fR
+Every namespace of the target that differs from the caller's own. This needs /proc, and fails without it.
+.TP
+\fB\-m\fR, \fB\-\-mount\fR[=\fIFILE\fR]
+The mount namespace.
+.TP
+\fB\-u\fR, \fB\-\-uts\fR[=\fIFILE\fR]
+The UTS namespace: host name and domain name.
+.TP
+\fB\-i\fR, \fB\-\-ipc\fR[=\fIFILE\fR]
+The IPC namespace: System V IPC and POSIX message queues.
+.TP
+\fB\-n\fR, \fB\-\-net\fR[=\fIFILE\fR]
+The network namespace.
+.TP
+\fB\-p\fR, \fB\-\-pid\fR[=\fIFILE\fR]
+The PID namespace.
+.TP
+\fB\-U\fR, \fB\-\-user\fR[=\fIFILE\fR]
+The user namespace.
+.TP
+\fB\-C\fR, \fB\-\-cgroup\fR[=\fIFILE\fR]
+The cgroup namespace.
+.TP
+\fB\-T\fR, \fB\-\-time\fR[=\fIFILE\fR]
+The time namespace.
+.TP
+\fB\-N\fR, \fB\-\-net\-socket\fR \fIFD\fR
+The network namespace of the target's socket with this descriptor.
+.TP
+\fB\-\-user\-parent\fR
+With \-\-user, the parent of that user namespace. Without it, the parent of the user namespace that owns the first other namespace given.
+.SH OPTIONS
+.TP
+\fB\-t\fR, \fB\-\-target\fR \fIPID\fR
+The target process.
+.TP
+\fB\-S\fR, \fB\-\-setuid\fR \fIUID\fR|follow, \fB\-G\fR, \fB\-\-setgid\fR \fIGID\fR|follow
+Run with this ID, or with the target's. In a user namespace the default is 0. \-\-setgid also clears the supplementary groups.
+.TP
+\fB\-\-preserve\-credentials\fR
+Keep the user and group IDs in a user namespace.
+.TP
+\fB\-\-keep\-caps\fR
+Keep the capabilities of the user namespace in the program, whatever its user ID.
+.TP
+\fB\-r\fR, \fB\-\-root\fR[=\fIDIR\fR]
+Set the root directory, by default the target's.
+.TP
+\fB\-w\fR, \fB\-\-wd\fR[=\fIDIR\fR]
+Set the working directory, by default the target's. DIR is opened before the namespaces are entered.
+.TP
+\fB\-W\fR, \fB\-\-wdns\fR=\fIDIR\fR
+Set the working directory to DIR as it is inside the namespaces.
+.TP
+\fB\-e\fR, \fB\-\-env\fR
+Use the environment of the target.
+.TP
+\fB\-F\fR, \fB\-\-no\-fork\fR
+Do not start the program as a child. A PID namespace holds only children of the process that enters it, so by default nsenter forks for one.
+.TP
+\fB\-c\fR, \fB\-\-join\-cgroup\fR
+Move to the cgroup of the target.
+.TP
+\fB\-Z\fR, \fB\-\-follow\-context\fR
+Run in the SELinux context of the target. This changes nothing on a kernel that does not run SELinux, and fails if /proc/filesystems cannot tell.
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Show a summary of the options and exit.
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Show the version and exit.
+.SH NOTES
+Entering a namespace needs the CAP_SYS_ADMIN capability in the user namespace
+that owns it. nsenter enters a user namespace last, or first when the caller
+needs its capabilities for the others.
+.SH EXIT STATUS
+The program's own status. 1 when nsenter fails, 126 when the program cannot be
+run, and 127 when it is not found.
+.SH EXAMPLE
+.EX
+nsenter \-t 1234 \-a sh
+nsenter \-t 1234 \-n ss \-tln
+.EE
+.SH SEE ALSO
+unshare(1), lsns(8), getino(1), setns(2), namespaces(7)

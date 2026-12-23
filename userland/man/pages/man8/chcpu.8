@@ -1,0 +1,62 @@
+.TH CHCPU 8 "December 2026" Wonderland "Administration"
+.SH NAME
+chcpu \- change the state of CPUs
+.SH SYNOPSIS
+.B chcpu
+{\fB\-e\fR | \fB\-d\fR | \fB\-c\fR | \fB\-g\fR} \fIcpu\-list\fR
+.br
+.B chcpu
+\fB\-p\fR \fImode\fR
+.br
+.B chcpu
+\fB\-r\fR
+.SH DESCRIPTION
+Set CPUs online or offline through the files of /sys/devices/system/cpu, and
+on machines that have the means, configure them, set how they are dispatched,
+or look for new ones.
+.PP
+A
+.I cpu\-list
+is numbers and ranges joined by commas, such as 1,3\-5. A range may have a
+step, so 0\-6:2 is 0, 2, 4, and 6. A CPU's number is at most 63.
+.SH OPTIONS
+.TP
+.BR \-e ", " \-\-enable " " \fIcpu\-list\fR
+Set these CPUs online. A CPU must be configured first where the machine has
+that state.
+.TP
+.BR \-d ", " \-\-disable " " \fIcpu\-list\fR
+Set these CPUs offline.
+.TP
+.BR \-c ", " \-\-configure " " \fIcpu\-list\fR
+Configure these CPUs, which makes them available to this system.
+.TP
+.BR \-g ", " \-\-deconfigure " " \fIcpu\-list\fR
+Deconfigure these CPUs, which must be offline.
+.TP
+.BR \-p ", " \-\-dispatch " " \fImode\fR
+Set the dispatching mode to horizontal, which spreads the work over every
+CPU, or vertical, which gathers it on a few.
+.TP
+.BR \-r ", " \-\-rescan
+Look for CPUs that were added or removed.
+.TP
+.BR \-h ", " \-\-help
+Show the help and exit.
+.TP
+.BR \-V ", " \-\-version
+Show the version and exit.
+.SH EXIT STATUS
+0 when every CPU is in the state asked for, 64 when some CPU in the list did
+not change, and 1 for any other failure.
+.SH NOTES
+Changing a CPU needs root. Breenix keeps its CPUs online: it refuses a change
+to one with "Operation not supported", and the first CPU has no such file. It
+has nothing to configure, dispatch, or rescan.
+.SH EXAMPLE
+.EX
+chcpu -d 2-3
+chcpu --enable 1,4
+.EE
+.SH SEE ALSO
+lscpu(1), taskset(1)

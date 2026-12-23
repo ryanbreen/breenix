@@ -1,0 +1,108 @@
+.TH LOSETUP 8 "December 2026" Breenix "Administration"
+.SH NAME
+losetup \- set up and control loop devices
+.SH SYNOPSIS
+.B losetup
+[options] [LOOPDEV]
+.br
+.B losetup
+[options] \-f | LOOPDEV FILE
+.SH DESCRIPTION
+A loop device shows a file as a block device, so the file can hold a file
+system or a partition table. losetup sets devices up, detaches them, and lists
+them. LOOPDEV can be written loop0 for /dev/loop0. A name with a slash in it,
+such as ./loop0, is a path as it stands.
+.PP
+With no option, and with \-a or \-l, losetup prints a table of the devices in
+use. With LOOPDEV alone it prints one line about that device.
+.PP
+A change needs permission to open the device, which root usually has.
+.SH OPTIONS
+.TP
+\fB\-a\fR, \fB\-\-all\fR
+List every device in use, a line for each. With \-l or \-J, print the table.
+.TP
+\fB\-d\fR, \fB\-\-detach\fR \fILOOPDEV\fR...
+Detach these devices. One that is still mounted or open is detached at its last close.
+.TP
+\fB\-D\fR, \fB\-\-detach\-all\fR
+Detach every device in use.
+.TP
+\fB\-f\fR, \fB\-\-find\fR
+Print the first unused device. With FILE, set that device up.
+.TP
+\fB\-c\fR, \fB\-\-set\-capacity\fR \fILOOPDEV\fR
+Read the size of the file again, after it has changed.
+.TP
+\fB\-j\fR, \fB\-\-associated\fR \fIFILE\fR
+List the devices that show FILE. With \-o, only those that start at that offset.
+.TP
+\fB\-L\fR, \fB\-\-nooverlap\fR
+Refuse a file whose data another device already shows. With \-f, use the device that shows exactly this data. With \-r too, that device must be read\-only.
+.TP
+\fB\-o\fR, \fB\-\-offset\fR \fINUM\fR
+Start NUM bytes into the file. NUM can have a suffix, such as K, M, G, KiB, or KB.
+.TP
+\fB\-\-sizelimit\fR \fINUM\fR
+Show at most NUM bytes of the file.
+.TP
+\fB\-b\fR, \fB\-\-sector\-size\fR \fINUM\fR
+Set the logical sector size, a power of two from 512 up to the page size.
+.TP
+\fB\-P\fR, \fB\-\-partscan\fR
+Have the kernel look for partitions.
+.TP
+\fB\-r\fR, \fB\-\-read\-only\fR
+Refuse writes to the device.
+.TP
+\fB\-\-direct\-io\fR[=on|off]
+Read and write the file without the page cache.
+.TP
+\fB\-\-loop\-ref\fR \fISTRING\fR
+Set the reference string that the REF column shows.
+.TP
+\fB\-\-show\fR
+Print the name of the device after \-f FILE sets it up.
+.TP
+\fB\-v\fR, \fB\-\-verbose\fR
+Accepted for compatibility.
+.TP
+\fB\-J\fR, \fB\-\-json\fR
+Print the table as JSON, also with \-a, \-j, or LOOPDEV.
+.TP
+\fB\-l\fR, \fB\-\-list\fR
+Print the table.
+.TP
+\fB\-n\fR, \fB\-\-noheadings\fR
+Leave out the table's headings.
+.TP
+\fB\-O\fR, \fB\-\-output\fR \fICOLUMNS\fR
+Print these columns. +COLUMNS adds columns to the usual ones. \-\-help lists them all.
+.TP
+\fB\-\-output\-all\fR
+Print every column.
+.TP
+\fB\-\-raw\fR
+Print the values without alignment.
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Show a summary of the options and exit.
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Show the version and exit.
+.SH NOTES
+A part of the file past its last whole sector is out of reach, and losetup
+warns about a file too small or a size that is not a multiple of 512.
+.PP
+A kernel without loop devices has no device to open, so losetup reports "No
+such file or directory".
+.SH EXIT STATUS
+0 on success, and 1 on an error.
+.SH EXAMPLE
+.EX
+truncate \-s 64M disk.img
+losetup \-P \-f \-\-show disk.img
+losetup \-d /dev/loop0
+.EE
+.SH SEE ALSO
+mount(8), partx(8), lsblk(8), truncate(1), loop(4)

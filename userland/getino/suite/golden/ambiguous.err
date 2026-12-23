@@ -1,0 +1,2 @@
+{prog}: option '--pid' is ambiguous; possibilities: '--pidfs' '--pidns'
+Try '{prog} --help' for more information.

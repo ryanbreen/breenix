@@ -1,0 +1,24 @@
+{
+  "format": 1,
+  "program": "getino",
+  "binary": "getino",
+  "provenance": "getino(1), pidfd_open(2), and ioctl_nsfs(2). The user namespace of a worker that never left the first one has a fixed inode number.",
+  "cases": [
+    {"id":"userns","argv":["--userns","{pid}"],"source":"gnu","env":{"BTEST_PROCESS":"alive"}},
+    {"id":"two-processes","argv":["--userns","{pid}","{peer_pid}"],"source":"gnu","env":{"BTEST_PROCESS":"alive"}},
+    {"id":"same-option-twice","argv":["--userns","--userns","{pid}"],"source":"gnu","env":{"BTEST_PROCESS":"alive"}},
+    {"id":"no-operand","argv":[],"source":"gnu"},
+    {"id":"not-a-number","argv":["abc"],"source":"gnu"},
+    {"id":"trailing-text","argv":["1x"],"source":"gnu"},
+    {"id":"empty","argv":[""],"source":"gnu"},
+    {"id":"zero","argv":["0"],"source":"gnu"},
+    {"id":"negative","argv":["--","-1"],"source":"gnu"},
+    {"id":"too-large","argv":["99999999999999999999"],"source":"gnu"},
+    {"id":"bad-inode","argv":["1:x"],"source":"gnu"},
+    {"id":"missing","argv":["99999999"],"source":"gnu"},
+    {"id":"missing-namespace","argv":["--utsns","99999999"],"source":"gnu"},
+    {"id":"unknown-option","argv":["-x"],"source":"gnu"},
+    {"id":"unknown-long","argv":["--bogus"],"source":"gnu"},
+    {"id":"ambiguous","argv":["--pid","1"],"source":"gnu"}
+  ]
+}

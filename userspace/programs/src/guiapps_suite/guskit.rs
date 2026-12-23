@@ -36,7 +36,8 @@ pub(super) fn open_picker(t: &mut App) -> Result<(), String> {
 }
 /// Open the picker and choose a green: a third of the way along the hue bar, then four fifths
 /// across the square and a fifth down. Returns the colour the status line then reports, which
-/// the square's size, set by the look, decides to the unit.
+/// the square's size, set by the look, decides to the unit. Escape then closes the picker,
+/// which would take the next press on the canvas for itself.
 pub(super) fn pick_green(t: &mut App) -> Result<[u8; 3], String> {
     open_picker(t)?;
     let tree = t.tree()?;
@@ -46,6 +47,8 @@ pub(super) fn pick_green(t: &mut App) -> Result<[u8; 3], String> {
     t.drag("sv", ((sv[2] * 4 / 5) as i32, (sv[3] / 5) as i32), &[])?;
     let chosen = core::cell::Cell::new(None);
     t.wait_node("status", |v| { chosen.set(green(&v["color"])); chosen.get().is_some() })?;
+    t.key(1, &[])?;
+    t.wait_node("color-well", |v| v["open"] == false)?;
     chosen.get().ok_or_else(|| "the status line shows no green".into())
 }
 /// A colour of hue 120 that is not grey: red and blue equal, and below green.

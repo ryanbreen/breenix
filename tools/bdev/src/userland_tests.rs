@@ -733,6 +733,47 @@ fn a_named_command_is_laid_out_as_the_image_has_it() {
 }
 
 #[test]
+fn a_build_may_see_origin_main_move_but_not_its_own_sources() {
+    let files = tempfile::tempdir().unwrap();
+    let repo = files.path();
+    git(repo, &["init", "-q"]).unwrap();
+    git(repo, &["config", "core.fileMode", "false"]).unwrap();
+    let main = |to: &str| git(repo, &["update-ref", "refs/remotes/origin/main", to]).unwrap();
+    let old = commit(repo, &[(".gitignore", "/target\n"), ("Cargo.lock", "old")]);
+    let layout = "mkdir -p \"$1/bin\" \"$1/sbin\" \"$1/usr\"\n: > \"$BREENIX_EXT2_OWNERS\"\n";
+    let fork = "#!/bin/sh\ngit update-ref refs/remotes/origin/main HEAD\n";
+    let head = commit(
+        repo,
+        &[
+            ("scripts/rust-fork.sh", fork),
+            ("scripts/install-layout.sh", layout),
+            ("userspace/programs/build_plan.py", ""),
+            ("userspace/programs/build.sh", "#!/bin/sh\n"),
+        ],
+    );
+    for script in ["scripts/rust-fork.sh", "userspace/programs/build.sh"] {
+        fs::set_permissions(repo.join(script), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let only = ["cat".to_owned()];
+
+    // The move also makes the checkout's commit an ancestor of origin/main.
+    main(&old);
+    build(repo, "aarch64", &only).unwrap();
+    let moved = git(repo, &["rev-parse", "origin/main"]).unwrap();
+    assert_eq!(String::from_utf8(moved).unwrap().trim(), head);
+
+    commit(
+        repo,
+        &[(
+            "userspace/programs/build.sh",
+            "#!/bin/sh\necho new > Cargo.lock\n",
+        )],
+    );
+    let error = build(repo, "aarch64", &only).err().unwrap();
+    assert_eq!(error.to_string(), "the build changed its sources");
+}
+
+#[test]
 fn a_local_command_with_a_shipped_name_stays() {
     let fixture = Fixture::new();
     fixture.installed("bin/cat", "cat");
