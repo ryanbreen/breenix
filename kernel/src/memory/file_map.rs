@@ -2769,6 +2769,15 @@ impl MapState {
         })
     }
 
+    /// Whether a page from `first` up to `last` has a store that no writeback
+    /// has staged: `writeback_snapshot` would write it.
+    pub(crate) fn has_unstaged(&self, first: u64, last: u64) -> bool {
+        let inner = self.state.inner.lock();
+        let receipt = PG_RECEIPT | PG_RECEIPT_GEN;
+        inner.pages.dirty(first, last)
+            .any(|(_, page)| inner.writable_shared != 0 || page.desc().pflags() & receipt != receipt)
+    }
+
     pub(crate) fn request_writeback(&self) {
         if self.has_dirty() {
             self.requeue_writeback();

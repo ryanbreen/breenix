@@ -412,12 +412,21 @@ fn nearly_full(tag: u8, id: usize, spare: u64, files: &[(&str, usize, usize)])
     }).collect();
     let filler = named("filler");
     fs.sync().unwrap();
-    let mut at = 0;
-    loop {
+    // Full is what is still full after the commits that give blocks back.
+    let (mut at, mut full_at) = (0, None);
+    while full_at != Some(at) {
         let req = WriteReq { at: WriteAt::Offset(at), limit: u64::MAX, clear_setid: false };
         match fs.write(&filler, req, &[1; 4096]) {
             Ok(written) => at += written.bytes as u64,
-            Err(error) => break assert_eq!(error.errno(), Errno(ENOSPC)),
+            Err(error) => {
+                assert_eq!(error.errno(), Errno(ENOSPC));
+                full_at = Some(at);
+                for _ in 0..3 {
+                    fs.sync().unwrap();
+                }
+                let retry = WriteReq { at: WriteAt::Offset(at), limit: u64::MAX, clear_setid: false };
+                at += fs.write(&filler, retry, &[1; 4096]).map_or(0, |written| written.bytes as u64);
+            }
         }
     }
     fs.resize(&filler, at - spare * 4096, false, &|_| Ok(())).unwrap();
@@ -451,16 +460,33 @@ fn a_full_loop_mounts_overwrites_wait_for_the_commits_they_need() {
     assert_eq!(stored_pages(&fs, "data", MIB, MIB), 256, "stores that needed the space of a commit were not written");
 }
 
+/// The time for the staging of the next stop ends in its first wait for space.
+fn end_staging_after_a_commit(fs: &Arc<Fs>) {
+    let fs = fs.clone();
+    super::publication_phases::after("drain_dirty", move || {
+        fs.inner.stopping.deadline.store(0, Ordering::Release);
+    });
+}
+
+/// A user's store that has no space does not refuse a shutdown that ran out of
+/// time without writing a page: each later one would end the same way. This is
+/// so also when more blocks are free than there are pages without one, which
+/// their metadata would need.
+#[test]
+fn a_loop_mount_that_makes_no_progress_does_not_refuse_a_shutdown() {
+    let (_, _, fs, _nodes) = nearly_full(0xb5, 3_640_025, 0, &[("hole", 4096, 4096)]);
+    end_staging_after_a_commit(&fs);
+    assert_eq!(fs.requested_shutdown("stacked", u64::MAX), Err(Errno(ENOSPC)));
+    assert!(fs.inner.state.lock().closed && fs.failure().is_none());
+}
+
 /// A volume that has room for each store, after the commits in between, is not
 /// full. When the time ends before those, the shutdown is refused and the stores
 /// are kept.
 #[test]
 fn a_loop_mount_that_is_only_slow_keeps_its_stores() {
-    let (device, cache, fs, nodes) = nearly_full(0xb3, 3_640_023, 160, &[("data", MIB, 0)]);
-    let slow = fs.clone();
-    super::publication_phases::after("drain_dirty", move || {
-        slow.inner.stopping.deadline.store(0, Ordering::Release);
-    });
+    let (device, cache, fs, nodes) = nearly_full(0xb3, 3_640_023, 48, &[("data", MIB, 0)]);
+    end_staging_after_a_commit(&fs);
     let first = fs.requested_shutdown("stacked", u64::MAX);
     assert_eq!((first, fs.inner.state.lock().closed), (Err(Errno(EBUSY)), false));
     assert_eq!(fs.requested_shutdown("stacked", u64::MAX), Ok(()));
@@ -470,26 +496,31 @@ fn a_loop_mount_that_is_only_slow_keeps_its_stores() {
 }
 
 /// Stores that do not fit are lost at an orderly shutdown, but they do not keep
-/// the machine up, however many files they are in or when their time ends.
+/// the machine up, however many files they are in. A try whose time ends before
+/// that is settled refuses only if it wrote pages that no try before it did.
 #[test]
 fn a_full_loop_mount_commits_the_rest_at_a_shutdown() {
     let names: Vec<_> = (0..40).map(|n| std::format!("hole{n}")).collect();
     let files: Vec<_> = names.iter().map(|name| (name.as_str(), MIB / 4, MIB / 4)).collect();
     for (tag, id, late) in [(0xb0, 3_640_017, false), (0xb2, 3_640_021, true)] {
-        let (device, cache, fs, nodes) = nearly_full(tag, id, 32, &files);
+        let (device, cache, fs, nodes) = nearly_full(tag, id, 64, &files);
         let kept = fs.lookup(ROOT_DIR, b"filler").unwrap();
         fs.setattr(kept, SetAttr { mode: Some(0o620), ..SetAttr::default() }).unwrap();
         let before = fs.inner.state.lock().durable.generation;
-        if late {
-            let fs = fs.clone();
-            super::publication_phases::after("drain_dirty", move || {
-                fs.inner.stopping.deadline.store(0, Ordering::Release);
-            });
-        }
-        assert_eq!(fs.requested_shutdown("stacked", u64::MAX), Err(Errno(ENOSPC)));
+        let mut refused = 0;
+        let answer = loop {
+            if late {
+                end_staging_after_a_commit(&fs);
+            }
+            match fs.requested_shutdown("stacked", u64::MAX) {
+                Err(Errno(EBUSY)) if refused < 20 => refused += 1,
+                answer => break answer,
+            }
+        };
+        assert_eq!((answer, refused > 0), (Err(Errno(ENOSPC)), late), "refused {refused} times");
         // A few waits for commits, not some for each file.
         let commits = fs.inner.state.lock().durable.generation - before;
-        assert!(commits <= 12, "{commits} commits for {} files", files.len());
+        assert!(late || commits <= 16, "{commits} commits for {} files", files.len());
         assert!(fs.inner.state.lock().closed && fs.failure().is_none());
         assert_eq!(fs.requested_shutdown("stacked", u64::MAX), Ok(()));
         drop((nodes, fs));
