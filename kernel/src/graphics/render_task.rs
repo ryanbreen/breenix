@@ -56,7 +56,9 @@ fn render_thread_main_kthread() {
         #[cfg(target_arch = "aarch64")]
         if crate::gpu::display_active() {
             crate::gpu::console::pump();
-            wait_for_next_tick();
+            if !crate::gpu::console::wait_for_work() {
+                wait_for_next_tick();
+            }
             continue;
         }
         // Only the current foreground display owner authorizes cursor writes
