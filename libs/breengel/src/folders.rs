@@ -13,7 +13,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 use std::sync::mpsc::{channel, Receiver, Sender};
 
-use libbui::widget::file_browser::{Answer, Entry, FolderSource, Place, PlaceIcon};
+use libbui::widget::file_browser::{Answer, Clock, Entry, FolderSource, Place, PlaceIcon};
 use libbui::widget::file_picker::PickerSource;
 
 use crate::local_time;
@@ -80,8 +80,8 @@ impl FolderSource for Reader {
         Some(answer)
     }
 
-    fn clock(&self) -> Option<(i64, fn(i64) -> i64)> {
-        Some((local_time::now(), local_time::offset))
+    fn clock(&self) -> Option<Clock> {
+        Some(Clock { now: local_time::now(), zone: local_time::zone(), offset: local_time::offset })
     }
 }
 

@@ -122,8 +122,8 @@ root, and gives the seat to the account. It makes `/run/bwm` and `/run/user/<uid
 the session leader. The leader starts a new session, closes the descriptors above the standard three, takes the
 account's groups and IDs, login.defs' umask, and the home directory, puts `/dev/null` on its input and
 `session.log` in the runtime directory (0600, opened as the account) on its output, and runs `/usr/bin/bsession`
-with login's environment plus `MAIL`, `BREENIX_SESSION=desktop`, `BREENIX_RUNTIME_DIR`, and, on a system without
-`/etc/localtime`, `TZ` with the zone the desktop shows (`docs/gui/breengel.md` section 9.4). bdm records the session in utmp,
+with login's environment plus `MAIL`, `BREENIX_SESSION=desktop`, `BREENIX_RUNTIME_DIR`, and, when the desktop's zone
+comes from `/etc/desktop-zone` and is not UTC, `TZ` with that zone (`docs/gui/breengel.md` section 9.4). bdm records the session in utmp,
 wtmp, and lastlog on the line `seat0`, and writes an authentication log line (`bdm[pid] ... tty=seat0`).
 
 bsession runs as the account. It starts bwm with the write end of a pipe at descriptor 3, named by

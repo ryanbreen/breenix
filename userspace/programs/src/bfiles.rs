@@ -238,8 +238,14 @@ fn run_info(path: &Path) -> Result<(), String> {
     let title = format!("{} Info", info.name());
     let mut win = Window::new(title.as_bytes(), dw, dh).map_err(|e| format!("window: {e}"))?;
     let mut redraw = true;
+    let mut zone = local_time::zone();
     loop {
         if info.poll() {
+            redraw = true;
+        }
+        // The dates shown are of any season, so any new zone can change them.
+        if zone != local_time::zone() {
+            zone = local_time::zone();
             redraw = true;
         }
         if redraw {

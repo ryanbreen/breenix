@@ -1,9 +1,10 @@
 //! Local time as the desktop shows it: the clock in its bar and on the login screen, and the
 //! dates in Files and the file picker.
 //!
-//! The zone is the system's, `/etc/localtime`, read with the code `date` and `ls` use. A system
-//! without that file shows US Eastern time. A `TZ` in an app's environment does not count here, so
-//! the windows and the bar show the same time.
+//! The zone is the system's, `/etc/localtime`, read with the code `date` and `ls` use. Without that
+//! file it is the one `/etc/desktop-zone` holds, as a `TZ` value: images ship US Eastern time there,
+//! and Preferences writes UTC there when UTC is chosen. Without either file it is UTC. A `TZ` in an
+//! app's environment does not count here, so the windows and the bar show the same time.
 
 use std::io;
 use std::path::Path;
@@ -13,26 +14,82 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use bu_time::{Timestamp, Zone};
 
 const SYSTEM_ZONE: &str = "/etc/localtime";
-/// The zone of a system without `/etc/localtime`, as a `TZ` value.
-const DEFAULT_ZONE: &str = "EST5EDT,M3.2.0,M11.1.0";
-/// How long a zone is used before the file is read again, so a new one shows without a restart.
+const DESKTOP_ZONE: &str = "/etc/desktop-zone";
+/// How long a zone is used before the files are read again, so a new one shows without a restart.
 const KEEP: Duration = Duration::from_secs(10);
 
-static ZONE: Mutex<Option<(Instant, Zone)>> = Mutex::new(None);
-
-fn zone_of(file: io::Result<Vec<u8>>) -> Zone {
-    file.ok().and_then(|bytes| Zone::tzif(&bytes).ok())
-        .or_else(|| Zone::posix(DEFAULT_ZONE).ok())
-        .unwrap_or_else(Zone::utc)
+/// What names the zone.
+#[derive(Debug, PartialEq, Eq)]
+enum Source {
+    /// `/etc/localtime`: a compiled zone.
+    System(Vec<u8>),
+    /// `/etc/desktop-zone`, on a system without `/etc/localtime`: a `TZ` value.
+    Desktop(String),
 }
 
-fn with_zone<T>(take: impl FnOnce(&Zone) -> T) -> T {
-    let mut kept = ZONE.lock().unwrap_or_else(PoisonError::into_inner);
-    if kept.as_ref().is_some_and(|(read, _)| read.elapsed() >= KEEP) {
-        *kept = None;
+impl Source {
+    fn read(system: &Path, desktop: &Path) -> Self {
+        match std::fs::read(system) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                Self::Desktop(std::fs::read_to_string(desktop).unwrap_or_default().trim().into())
+            }
+            file => Self::System(file.unwrap_or_default()),
+        }
     }
-    let (_, zone) = kept.get_or_insert_with(|| (Instant::now(), zone_of(std::fs::read(SYSTEM_ZONE))));
-    take(zone)
+
+    fn installed() -> Self {
+        Self::read(Path::new(SYSTEM_ZONE), Path::new(DESKTOP_ZONE))
+    }
+
+    fn zone(&self) -> Zone {
+        match self {
+            Self::System(bytes) => Zone::tzif(bytes),
+            Self::Desktop(tz) => Zone::load(Some(tz)),
+        }
+        .unwrap_or_else(|_| Zone::utc())
+    }
+
+    /// The `TZ` a session needs for `date` and `ls` to use this zone. They read `/etc/localtime`
+    /// themselves, and are in UTC without it.
+    fn session(self) -> Option<String> {
+        match self {
+            Self::Desktop(tz) if !matches!(tz.as_str(), "" | "UTC") => Some(tz),
+            _ => None,
+        }
+    }
+}
+
+/// The zone in use, when its source was read, and how many other zones came before it.
+struct Kept {
+    read: Instant,
+    source: Source,
+    zone: Zone,
+    changes: u64,
+}
+
+impl Kept {
+    fn new(source: Source) -> Self {
+        Self { read: Instant::now(), zone: source.zone(), source, changes: 0 }
+    }
+
+    fn renew(&mut self, source: Source) {
+        self.read = Instant::now();
+        if source != self.source {
+            (self.zone, self.source) = (source.zone(), source);
+            self.changes += 1;
+        }
+    }
+}
+
+static KEPT: Mutex<Option<Kept>> = Mutex::new(None);
+
+fn with_kept<T>(take: impl FnOnce(&Kept) -> T) -> T {
+    let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
+    let kept = kept.get_or_insert_with(|| Kept::new(Source::installed()));
+    if kept.read.elapsed() >= KEEP {
+        kept.renew(Source::installed());
+    }
+    take(kept)
 }
 
 /// `secs` after the epoch in `zone`, in one of `date`'s formats; empty outside the calendar.
@@ -55,12 +112,18 @@ fn clock_in(zone: &Zone, secs: i64) -> String {
 
 /// Seconds east of UTC at `secs` after the epoch. A date in July and one in December can differ.
 pub fn offset(secs: i64) -> i64 {
-    with_zone(|zone| offset_in(zone, secs))
+    with_kept(|kept| offset_in(&kept.zone, secs))
 }
 
 /// `secs` after the epoch as a clock shows it: `15:42:07 ET`.
 pub fn clock(secs: i64) -> String {
-    with_zone(|zone| clock_in(zone, secs))
+    with_kept(|kept| clock_in(&kept.zone, secs))
+}
+
+/// Another number once the zone is another, even one with the same offset now: a window that shows
+/// dates draws them again then.
+pub fn zone() -> u64 {
+    with_kept(|kept| kept.changes)
 }
 
 /// The time now, in seconds after the epoch.
@@ -68,10 +131,10 @@ pub fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
 
-/// The `TZ` that makes a desktop session's commands show the desktop's time, on a system without
-/// `/etc/localtime`. `date` and `ls` read that file where it exists.
-pub fn session_zone() -> Option<&'static str> {
-    (!Path::new(SYSTEM_ZONE).exists()).then_some(DEFAULT_ZONE)
+/// The `TZ` that makes a desktop session's commands show the desktop's time, where they would not
+/// without it.
+pub fn session_zone() -> Option<String> {
+    Source::installed().session()
 }
 
 #[cfg(test)]
@@ -100,13 +163,44 @@ mod tests {
 
     #[test]
     fn the_system_s_zone_sets_the_clock_and_the_offset_of_each_date() {
-        let paris = zone_of(Ok(compiled("CET-1CEST,M3.5.0,M10.5.0/3")));
+        let paris = Source::System(compiled("CET-1CEST,M3.5.0,M10.5.0/3")).zone();
         assert_eq!((clock_in(&paris, JANUARY), clock_in(&paris, JULY)), ("13:00:00 CET".into(), "14:00:00 CEST".into()));
         assert_eq!((offset_in(&paris, JANUARY), offset_in(&paris, JULY)), (3600, 7200));
+        assert_eq!(offset_in(&Source::System(compiled("NST3:30")).zone(), JANUARY), -(3 * 3600 + 1800));
+    }
 
-        let none = zone_of(Err(io::ErrorKind::NotFound.into()));
-        assert_eq!((clock_in(&none, JANUARY), clock_in(&none, JULY)), ("07:00:00 ET".into(), "08:00:00 ET".into()));
-        assert_eq!((offset_in(&none, JANUARY), offset_in(&none, JULY)), (-5 * 3600, -4 * 3600));
-        assert_eq!(offset_in(&zone_of(Ok(compiled("NST3:30"))), JANUARY), -(3 * 3600 + 1800));
+    /// A system through its zones: as installed, with UTC chosen in Preferences, with a zone chosen,
+    /// and with neither file.
+    #[test]
+    fn a_system_without_a_zone_file_shows_the_desktop_s_zone_and_utc_once_chosen() {
+        const EASTERN: &str = "EST5EDT,M3.2.0,M11.1.0";
+        let dir = std::env::temp_dir().join(format!("breengel-local-time-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (system, desktop) = (dir.join("localtime"), dir.join("desktop-zone"));
+        let clocks = |zone: &Zone| (clock_in(zone, JANUARY), clock_in(zone, JULY));
+
+        std::fs::write(&desktop, format!("{EASTERN}\n")).unwrap();
+        let mut kept = Kept::new(Source::read(&system, &desktop));
+        assert_eq!(clocks(&kept.zone), ("07:00:00 ET".into(), "08:00:00 ET".into()));
+        assert_eq!(Source::read(&system, &desktop).session().as_deref(), Some(EASTERN));
+        kept.renew(Source::read(&system, &desktop));
+        assert_eq!(kept.changes, 0, "the same zone, read again");
+
+        std::fs::write(&desktop, "UTC\n").unwrap();
+        kept.renew(Source::read(&system, &desktop));
+        assert_eq!(clocks(&kept.zone), ("12:00:00 UTC".into(), "12:00:00 UTC".into()));
+        assert_eq!((kept.changes, Source::read(&system, &desktop).session()), (1, None));
+
+        // Lima has Eastern's offset in January and not in July.
+        for (changes, tz, july) in [(2, EASTERN, -4 * 3600), (3, "PET5", -5 * 3600)] {
+            std::fs::write(&system, compiled(tz)).unwrap();
+            kept.renew(Source::read(&system, &desktop));
+            assert_eq!((kept.changes, offset_in(&kept.zone, JANUARY), offset_in(&kept.zone, JULY)), (changes, -5 * 3600, july));
+            assert_eq!(Source::read(&system, &desktop).session(), None);
+        }
+
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(offset_in(&Source::read(&system, &desktop).zone(), JANUARY), 0);
     }
 }

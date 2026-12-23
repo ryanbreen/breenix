@@ -908,8 +908,8 @@ impl App {
 
     /// Take in what folder reads and the running operation have done.
     pub fn exchange(&mut self, source: &mut dyn FolderSource) {
-        if let Some((now, offset)) = source.clock() {
-            self.local_now = now + offset(now);
+        if let Some(clock) = source.clock() {
+            self.local_now = clock.now + (clock.offset)(clock.now);
         }
         if self.browser.exchange(source) {
             self.redraw = true;
