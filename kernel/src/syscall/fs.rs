@@ -594,7 +594,7 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
                     Ok(file) if flags & O_DIRECTORY != 0 && file.kind != S_IFDIR => {
                         SyscallResult::Err(ENOTDIR as u64)
                     }
-                    Ok(file) => entered_through(install_path(file, flags, None), through),
+                    Ok(file) => install_path(file, flags, None, through.as_ref()),
                     Err(e) => SyscallResult::Err(e),
                 };
             }
@@ -612,7 +612,7 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
             {
                 return SyscallResult::Err(ELOOP as u64);
             }
-            return entered_through(open_virtual(path, flags, mode), through);
+            return open_virtual(path, flags, mode, through.as_ref());
         }
 
         if let Target::User { mount, node, parent } = resolved.target {
@@ -684,7 +684,7 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
             if flags & O_DIRECTORY != 0 { return SyscallResult::Err(ENOTDIR as u64); }
             // Keep the VNode for live fstat without opening a FIFO or device.
             let file = PathFile { kind: 0, path: String::new(), node: virtual_node::SyntheticNode::Named };
-            return install_path(file, flags, hold.map(|held| (node, held)));
+            return install_path(file, flags, hold.map(|held| (node, held)), None);
         }
         if let Err(errno) = open_directory::check_kind(attrs.kind, flags) { return SyscallResult::Err(errno); }
         if is_reg && (flags & 3 != O_RDONLY || flags & O_TRUNC != 0) {
@@ -759,39 +759,32 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
     }
 }
 
-/// Open the entry a virtual filesystem looks up as `path`.
-fn open_virtual(path: &str, flags: u32, mode: u32) -> SyscallResult {
-    if let Some(result) = crate::ipc::mqueue::dev::open_path(path, flags, mode) {
+/// Open the entry a virtual filesystem looks up as `path`. A directory's new
+/// description has the mount `through` it was entered by before a descriptor
+/// shows it: that places it for fchdir and openat, and without it there is no
+/// `..`.
+fn open_virtual(path: &str, flags: u32, mode: u32, through: Option<&MountHold>) -> SyscallResult {
+    if let Some(result) = crate::ipc::mqueue::dev::open_path(path, flags, mode, through) {
         return result;
     }
-    if let Some(result) = crate::ipc::shmem::open_path(path, flags, mode) {
+    if let Some(result) = crate::ipc::shmem::open_path(path, flags, mode, through) {
         return result;
     }
     // The descriptor nodes use the same read-only, per-open snapshot
     // and directory machinery as procfs, also under /dev/bus.
     if crate::fs::procfs::bus::lookup(path).is_some() {
-        return handle_procfs_open(path, flags);
+        return handle_procfs_open(path, flags, through);
     }
-    if path == "/dev" {
-        return handle_devfs_directory_open(flags);
+    match path {
+        "/dev" => return handle_devfs_directory_open(flags, through),
+        "/dev/pts" => return handle_devpts_directory_open(flags, through),
+        "/dev/input" => return open_input(None, None, flags, None, None, through),
+        _ => {}
     }
     if let Some(device_name) = path.strip_prefix("/dev/") {
         return handle_devfs_open(device_name, flags, None, None);
     }
-    handle_procfs_open(path, flags)
-}
-
-/// Give a virtual directory's new description the mount it was entered through,
-/// which places it for fchdir and openat. Until it has one, it has no `..`.
-fn entered_through(opened: SyscallResult, through: Option<MountHold>) -> SyscallResult {
-    if let (SyscallResult::Ok(fd), Some(through)) = (&opened, through) {
-        if let Ok(entry) = super::metadata::descriptor_entry(*fd as i32) {
-            if entry.kind.virtual_directory().is_some() {
-                entry.on_mount(Some(through));
-            }
-        }
-    }
-    opened
+    handle_procfs_open(path, flags, through)
 }
 
 // A metadata-only description. Native files use the descriptor's namespace
@@ -828,12 +821,16 @@ impl crate::ipc::object::IpcFile for PathFile {
     }
 }
 
-fn install_path(file: PathFile, flags: u32, node: Option<crate::ipc::fd::MountedNode>) -> SyscallResult {
+fn install_path(
+    file: PathFile, flags: u32, node: Option<crate::ipc::fd::MountedNode>, through: Option<&MountHold>,
+) -> SyscallResult {
+    // Only a directory keeps the mount it was entered through.
+    let through = through.filter(|_| file.kind == S_IFDIR);
     let Ok(file) = alloc::sync::Arc::try_new(file) else {
         return SyscallResult::Err(super::errno::ENOMEM as u64);
     };
     match crate::ipc::fd::FileDescriptor::try_opened(FdKind::Ipc(file), flags) {
-        Ok(entry) => sys_open_install(None, entry.with_inode(node)),
+        Ok(entry) => sys_open_install(None, entry.with_inode(node).on_mount(through.map(MountHold::again))),
         Err(e) => SyscallResult::Err(e),
     }
 }
@@ -2550,7 +2547,7 @@ fn access_resolved(
 ///
 /// For directories (/proc, /proc/trace, /proc/[pid]), returns a ProcfsDirectory fd.
 /// For files, generates the content at open time and stores it in a ProcfsFile fd.
-fn handle_procfs_open(path: &str, flags: u32) -> SyscallResult {
+fn handle_procfs_open(path: &str, flags: u32, through: Option<&MountHold>) -> SyscallResult {
     use crate::ipc::fd::{FdKind, FileDescriptor};
 
     let normalized = path.trim_end_matches('/');
@@ -2607,7 +2604,7 @@ fn handle_procfs_open(path: &str, flags: u32) -> SyscallResult {
             owner: crate::fs::procfs::owner(normalized),
         };
         let fd_entry = match FileDescriptor::try_opened(fd_kind, flags) {
-            Ok(entry) => entry,
+            Ok(entry) => entry.on_mount(through.map(MountHold::again)),
             Err(e) => return SyscallResult::Err(e),
         };
 
@@ -2747,14 +2744,6 @@ fn handle_devfs_open(
         return handle_devpts_open(pty_name, flags, reserved);
     }
 
-    if device_name == "input" {
-        return open_input(None, None, flags, namespace_node, reserved);
-    }
-    // Check for /dev/pts directory itself
-    if device_name == "pts" {
-        return handle_devpts_directory_open(flags);
-    }
-
     // Look up the device in static devfs
     let mut device = match devfs::lookup(device_name) {
         Some(d) => d,
@@ -2781,13 +2770,13 @@ fn handle_devfs_open(
     // seat's owner (`devfs::seat`); /dev/uinput stays root's, so only root injects.
     if device.device_type == devfs::DeviceType::InputEvents {
         let Some(admission) = devfs::seat::admit(&cred) else { return SyscallResult::Err(13) }; // EACCES
-        return open_input(Some(false), Some(admission), flags, namespace_node, reserved);
+        return open_input(Some(false), Some(admission), flags, namespace_node, reserved, None);
     }
     if !cred.may(device.device_type.attrs(), wanted) {
         return SyscallResult::Err(13); // EACCES
     }
     if device.device_type == devfs::DeviceType::Uinput {
-        return open_input(Some(true), None, flags, namespace_node, reserved);
+        return open_input(Some(true), None, flags, namespace_node, reserved, None);
     }
     if devfs::disks::Node::of(device.device_type).is_some() {
         return open_disk(device.device_type, flags, namespace_node, reserved);
@@ -3098,10 +3087,12 @@ fn open_ptmx(
 
 /// Each input open creates one independently queued reader or virtual device.
 /// A reader is taken back when the seat is next assigned; `seat` is the
-/// admission an event reader was opened under.
+/// admission an event reader was opened under. With no `injector` it opens the
+/// directory /dev/input, entered through the mount `through`.
 fn open_input(
     injector: Option<bool>, seat: Option<crate::fs::devfs::seat::Admission>, flags: u32,
     namespace_node: Option<crate::ipc::fd::MountedNode>, reserved: Option<ReservedSlot>,
+    through: Option<&MountHold>,
 ) -> SyscallResult {
     use crate::ipc::fd::FileDescriptor;
     if injector.is_none() && flags & (3 | O_CREAT | O_TRUNC) != 0 {
@@ -3129,7 +3120,8 @@ fn open_input(
         },
     };
     let entry = match FileDescriptor::try_opened(FdKind::Ipc(object), flags) {
-        Ok(entry) => entry.with_inode(namespace_node), Err(e) => return SyscallResult::Err(e),
+        Ok(entry) => entry.with_inode(namespace_node).on_mount(through.map(MountHold::again)),
+        Err(e) => return SyscallResult::Err(e),
     };
     let Some(tid) = crate::task::scheduler::current_thread_id() else { return SyscallResult::Err(3); };
     let mut guard = crate::process::manager();
@@ -3256,7 +3248,7 @@ fn open_tty_slave(
 /// Handle opening the /dev/pts directory itself
 ///
 /// Returns a directory fd that can be used with getdents64 to list PTY slaves.
-fn handle_devpts_directory_open(flags: u32) -> SyscallResult {
+fn handle_devpts_directory_open(flags: u32, through: Option<&MountHold>) -> SyscallResult {
     use crate::ipc::fd::FileDescriptor;
 
     log::debug!("handle_devpts_directory_open: opening /dev/pts directory");
@@ -3290,7 +3282,7 @@ fn handle_devpts_directory_open(flags: u32) -> SyscallResult {
 
     // Allocate file descriptor with DevptsDirectory kind
     let fd_entry = match FileDescriptor::try_opened(FdKind::DevptsDirectory { position: 0 }, flags) {
-        Ok(entry) => entry,
+        Ok(entry) => entry.on_mount(through.map(MountHold::again)),
         Err(e) => return SyscallResult::Err(e),
     };
     match process.fd_table.alloc_with_entry(fd_entry) {
@@ -3308,7 +3300,7 @@ fn handle_devpts_directory_open(flags: u32) -> SyscallResult {
 ///
 /// # Arguments
 /// * `_flags` - Open flags (O_DIRECTORY expected)
-fn handle_devfs_directory_open(flags: u32) -> SyscallResult {
+fn handle_devfs_directory_open(flags: u32, through: Option<&MountHold>) -> SyscallResult {
     use crate::ipc::fd::FileDescriptor;
 
     log::debug!("handle_devfs_directory_open: opening /dev directory");
@@ -3342,7 +3334,7 @@ fn handle_devfs_directory_open(flags: u32) -> SyscallResult {
 
     // Allocate file descriptor with DevfsDirectory kind
     let fd_entry = match FileDescriptor::try_opened(FdKind::DevfsDirectory { position: 0 }, flags) {
-        Ok(entry) => entry,
+        Ok(entry) => entry.on_mount(through.map(MountHold::again)),
         Err(e) => return SyscallResult::Err(e),
     };
     match process.fd_table.alloc_with_entry(fd_entry) {

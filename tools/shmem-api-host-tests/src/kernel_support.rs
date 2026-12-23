@@ -303,7 +303,7 @@ impl ReleasedLeaf {
 }
 
 pub mod fd {
-    use crate::ipc::object::IpcFile;
+    use crate::{fs::vfs::mount_table::MountHold, ipc::object::IpcFile};
     use std::{collections::BTreeMap, sync::Arc};
     #[derive(Clone, Debug)]
     pub enum FdKind {
@@ -313,10 +313,14 @@ pub mod fd {
     pub struct FileDescriptor {
         pub kind: FdKind,
         flags: u32,
+        pub mount: Option<MountHold>,
     }
     impl FileDescriptor {
         pub fn try_opened(kind: FdKind, flags: u32) -> Result<Self, u64> {
-            Ok(Self { kind, flags })
+            Ok(Self { kind, flags, mount: None })
+        }
+        pub fn on_mount(self, mount: Option<MountHold>) -> Self {
+            Self { mount, ..self }
         }
         pub fn readable(&self) -> bool {
             self.flags & 3 != 1

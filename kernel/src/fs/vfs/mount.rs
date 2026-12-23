@@ -270,6 +270,19 @@ pub fn shown(storage: usize) -> bool {
     mount_table().iter().any(|entry| entry.storage() == storage)
 }
 
+/// The mount a daemon's directory held open is walked from: `entered`, which it
+/// was opened through, or once that has gone the mount of namespace `space`, the
+/// caller's, that shows the same filesystem, which was mounted as `storage`.
+pub fn reached(entered: usize, storage: usize, space: usize) -> usize {
+    let table = mount_table();
+    if table.get(entered).is_some() {
+        return entered;
+    }
+    let shows = |entry: &&MountPoint| entry.space == space && entry.storage() == storage;
+    let own = table.iter().find(shows).map(|entry| entry.id);
+    own.unwrap_or(entered)
+}
+
 /// The bridge behind a daemon's mount `id`, or behind a copy of it.
 pub fn bridge(id: u64) -> Option<u64> {
     match mount_table().get(id as usize)?.backend {

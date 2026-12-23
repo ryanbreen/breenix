@@ -49,7 +49,9 @@ fn directory_with_cache(fd: FileDescriptor, cache: vfs::path_cache::OpenCache) -
     if let FdKind::Ipc(ref object) = fd.kind {
         if let Some(file) = object.as_any().downcast_ref::<crate::fs::ufs::file::UfsFile>() {
             if !file.directory { return Err(ENOTDIR as u64); }
-            return Ok(namei::WorkingDir::User { mount: file.entered, node: file.node, handle: object.clone() });
+            let space = Credentials::current(false)?.space;
+            let mount = vfs::mount::reached(file.entered as usize, file.mount as usize, space) as u64;
+            return Ok(namei::WorkingDir::User { mount, node: file.node, handle: object.clone() });
         }
     }
     let FdKind::Directory(dir) = fd.kind else {

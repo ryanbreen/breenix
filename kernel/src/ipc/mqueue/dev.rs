@@ -10,6 +10,7 @@ use super::store;
 use super::MqFile;
 use crate::fs::devfs::entries::MQUEUE_DIRECTORY_INO;
 use crate::fs::permissions::Credentials;
+use crate::fs::vfs::mount_table::MountHold;
 use crate::ipc::fd::{FdKind, FileDescriptor};
 use crate::ipc::object::{DirentBatch, IpcFile};
 use crate::syscall::errno::{EACCES, EINVAL, EISDIR, ENOENT, ENOMEM, ENOTDIR, ESRCH};
@@ -74,10 +75,11 @@ pub fn virtual_entry(path: &str) -> Option<Option<bool>> {
     })
 }
 
-/// open(2) of the directory or of a queue name.
-pub fn open_path(path: &str, flags: u32, mode: u32) -> Option<SyscallResult> {
+/// open(2) of the directory, entered through the mount `through`, or of a queue
+/// name.
+pub fn open_path(path: &str, flags: u32, mode: u32, through: Option<&MountHold>) -> Option<SyscallResult> {
     Some(result(match entry(path)? {
-        Entry::Directory => open_directory(flags),
+        Entry::Directory => open_directory(flags, through),
         Entry::Name(_) if flags & O_DIRECTORY != 0 => Err(ENOTDIR as u64),
         Entry::Name(name) => store::check_name(name)
             .and_then(|()| super::calls::open_descriptor(name, flags, mode, None, flags)),
@@ -85,13 +87,13 @@ pub fn open_path(path: &str, flags: u32, mode: u32) -> Option<SyscallResult> {
     }))
 }
 
-fn open_directory(flags: u32) -> Result<u64, u64> {
+fn open_directory(flags: u32, through: Option<&MountHold>) -> Result<u64, u64> {
     if flags & 3 != 0 || flags & (O_CREAT | O_TRUNC) != 0 {
         return Err(EISDIR as u64);
     }
     let file: Arc<dyn IpcFile> =
         Arc::try_new(MqDirectory { position: AtomicU64::new(0) }).map_err(|_| ENOMEM as u64)?;
-    let descriptor = FileDescriptor::try_opened(FdKind::Ipc(file), flags)?;
+    let descriptor = FileDescriptor::try_opened(FdKind::Ipc(file), flags)?.on_mount(through.map(MountHold::again));
     let tid = crate::task::scheduler::current_thread_id().ok_or(ESRCH as u64)?;
     crate::process::with_process_manager(|manager| {
         let (_, process) = manager.find_process_by_thread_mut(tid).ok_or(ESRCH as u64)?;

@@ -607,10 +607,38 @@ fn a_copy_is_bound_and_described_after_the_original_goes() {
     mount_ops::bind(copy.of(id), fs.open(sub).unwrap(), place).unwrap();
     let bound = copy.walk(b"/b").unwrap().0;
     assert_eq!(registry::storage_of(bound), Some(id));
-    // fstatfs(2) of a file there asks for the mount its filesystem was made as.
-    assert!(registry::fsid(id).is_some());
+    // fstatfs(2) of a file there asks for the mount its filesystem was made as,
+    // and statfs(2) of its pathname for the copy or the bind.
+    let made_as = registry::fsid(id);
+    assert!(made_as.is_some());
+    assert_eq!([registry::fsid(copy.of(id)), registry::fsid(bound)], [made_as; 2]);
+    assert_ne!(registry::fsid(copy.of(tree.root)), made_as);
     drop(copy);
     assert_eq!(registry::fsid(id), None);
+}
+
+// openat(2) and fchdir(2) by a descriptor of a daemon's directory that was
+// opened in a mount namespace that has ended since.
+#[test]
+fn a_daemons_directory_is_reached_after_the_namespace_it_was_opened_in() {
+    let tree = Tree::new();
+    let Place { path, cover, parent, custody, claim: _claim } = tree.at_root(b"a");
+    let id = registry::allocate_id().unwrap();
+    let user = registry::Backend::User(id as u64);
+    let mut entry = registry::MountPoint::new(id, path, "ufs", RW, user, 1, Some(cover), Some(parent));
+    entry.custody = Some(custody);
+    registry::register_user(entry).unwrap();
+    let (first, second) = (Copy::new(), Copy::new());
+    let opened = first.of(id);
+    assert_eq!(registry::reached(opened, id, second.space), opened);
+    drop(first);
+    assert_eq!(registry::reached(opened, id, second.space), second.of(id));
+    assert_eq!(registry::reached(opened, id, registry::INITIAL), id);
+    // One opened before unshare(2), once its own mount has gone.
+    registry::unmount(id, true).unwrap();
+    assert_eq!(registry::reached(id, id, second.space), second.of(id));
+    // A namespace without the filesystem is not led into one that has it.
+    assert_eq!(registry::reached(id, id, registry::INITIAL), id);
 }
 
 /// A namespace file, by its number.

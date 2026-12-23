@@ -402,12 +402,14 @@ impl<B> MountTable<B> {
     pub fn get(&self, id: usize) -> Option<&Entry<B>> {
         self.entries.iter().find(|m| m.id == id)
     }
-    /// statfs identity belongs to the mount, independently of backend type or
-    /// device. An open file asks for the mount its filesystem was made as, which
-    /// lasts while a copy in another namespace still shows that filesystem.
+    /// statfs identity belongs to the filesystem, independently of backend type
+    /// or device: the mount it was made as, for a bind and for a copy in another
+    /// namespace too. An open file asks for that mount itself, which can have
+    /// gone while another still shows the filesystem.
     pub fn fsid(&self, id: usize) -> Option<[i32; 2]> {
-        let known = self.entries.iter().any(|m| m.id == id || m.storage() == id);
-        known.then_some([id as i32, (id as u64 >> 32) as i32])
+        let entry = self.entries.iter().find(|m| m.id == id || m.storage() == id)?;
+        let made_as = entry.storage() as u64;
+        Some([made_as as i32, (made_as >> 32) as i32])
     }
     pub fn device_id(&self, id: usize) -> Option<u64> {
         self.get(id).map(|entry| entry.device_id)

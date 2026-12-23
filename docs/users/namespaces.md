@@ -82,6 +82,9 @@ A call changes only the caller's own mount namespace. A mount of another one, re
 filesystem stops when no namespace shows it. rmdir(2) of a directory that is a mount point in any namespace is EBUSY,
 where Linux detaches the other namespace's mount.
 
+Every mount of one filesystem has the same `f_fsid` in statfs(2) and fstatfs(2). A descriptor of a directory on a
+daemon's filesystem goes on in the caller's own mount of it once the mount it was opened through has gone.
+
 `/proc/<pid>/root` and `/proc/<pid>/cwd` lead to the directory itself. A caller that has called chroot(2) cannot use
 them, or a descriptor's link followed by more of a pathname, to leave its root: ENOENT, where Linux lets a caller that
 may inspect the process through. A program run through a mount of another namespace gets no identity from its set-ID
