@@ -10,6 +10,16 @@ pub fn cascade_position(desktop: [usize; 4], window: [usize; 2], scale: usize, i
      axis(desktop[1], desktop[3], window[1], 10 * scale))
 }
 
+/// Where a new window opens: the first place of the cascade, from `index` on, that no window in
+/// `taken` (their top-left corners) is at or so near that it would be hidden behind this one. A
+/// window with no room to move takes the first place.
+pub fn open_position(desktop: [usize; 4], window: [usize; 2], scale: usize, index: usize, taken: &[(i32, i32)]) -> (i32, i32) {
+    let apart = 20 * scale as i32;
+    (index..index + 64).map(|i| cascade_position(desktop, window, scale, i))
+        .find(|(x, y)| taken.iter().all(|t| (t.0 - x).abs() >= apart || (t.1 - y).abs() >= apart))
+        .unwrap_or_else(|| cascade_position(desktop, window, scale, index))
+}
+
 /// A pixel rectangle, with a signed origin for windows that are off-screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[allow(dead_code)] // The mode-change integration will consume this layout API.

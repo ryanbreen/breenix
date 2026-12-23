@@ -75,8 +75,8 @@ impl DragDesk {
                 return Some(wire::reply(device.map(|_| &[][..])));
             }
             Request::Read => return Some(wire::reply(self.drags.read(window).filter(|_| owned))),
-            Request::Answer(answer) if owned => {
-                let notices = self.drags.answer(window, answer);
+            Request::Answer { answer, at } if owned => {
+                let notices = self.drags.answer(window, answer, at);
                 self.send(notices);
             }
             Request::Finish if owned => {

@@ -68,8 +68,8 @@ fn a_drop_reaches_the_window_under_the_pointer() {
     assert!(desk.aim((60, 30)).is_empty(), "a still pointer says nothing twice");
     assert!(desk.drags.read(SOURCE).is_none() && desk.drags.read(TARGET) == Some(&offer().data));
     // The source's late answer is not the target's.
-    desk.drags.answer(SOURCE, Answer::Move);
-    desk.drags.answer(TARGET, Answer::Copy);
+    desk.drags.answer(SOURCE, Answer::Move, (10, 10));
+    desk.drags.answer(TARGET, Answer::Copy, (10, 10));
     assert!(desk.drags.label().is_some_and(|(_, copying)| copying));
     assert_eq!(desk.drags.release(0), [(TARGET, Heard::Drop { x: 10, y: 10, modifiers: 0 })]);
     assert!(!desk.drags.active());
@@ -89,22 +89,22 @@ fn escape_a_closed_target_and_no_taker_drop_nothing() {
     };
     // Escape.
     let mut desk = over();
-    desk.drags.answer(TARGET, Answer::Move);
+    desk.drags.answer(TARGET, Answer::Move, (70, 40));
     assert_eq!(desk.drags.cancel(), cancelled);
     assert!(desk.drags.release(0).is_empty(), "the release after Escape");
     // The target closes: the drag does not fall to the window behind it.
     let mut desk = over();
-    desk.drags.answer(TARGET, Answer::Move);
+    desk.drags.answer(TARGET, Answer::Move, (70, 40));
     assert_eq!(desk.drags.settle(|id| id == SOURCE, |id| id == SOURCE, 0), cancelled);
     assert!(desk.drags.release(0).is_empty());
     // The target closes with a drop still unfinished: the source hears that it is over.
     let mut desk = over();
-    desk.drags.answer(TARGET, Answer::Move);
+    desk.drags.answer(TARGET, Answer::Move, (70, 40));
     desk.drags.release(0);
     assert_eq!(desk.drags.settle(|id| id == SOURCE, |id| id == SOURCE, 0), [(SOURCE, Heard::Ended)]);
     // The target does not take it, and then no window is under the pointer.
     let mut desk = over();
-    desk.drags.answer(TARGET, Answer::No);
+    desk.drags.answer(TARGET, Answer::No, (70, 40));
     assert_eq!(desk.drags.release(0), cancelled);
     let mut desk = over();
     assert_eq!(desk.aim((300, 300)), [(TARGET, Heard::Leave)]);
@@ -112,7 +112,7 @@ fn escape_a_closed_target_and_no_taker_drop_nothing() {
     // A release waits for a slow answer, though not for ever.
     let mut desk = over();
     assert!(desk.drags.release(5).is_empty() && !desk.drags.active());
-    assert_eq!(desk.drags.answer(TARGET, Answer::Move), [(TARGET, Heard::Drop { x: 70, y: 40, modifiers: 0 })]);
+    assert_eq!(desk.drags.answer(TARGET, Answer::Move, (70, 40)), [(TARGET, Heard::Drop { x: 70, y: 40, modifiers: 0 })]);
     let mut desk = over();
     desk.drags.release(5);
     assert_eq!(desk.drags.deadline(), Some(5 + ANSWER_NS));
@@ -121,8 +121,25 @@ fn escape_a_closed_target_and_no_taker_drop_nothing() {
 }
 
 #[test]
+fn a_no_for_a_point_the_pointer_has_left_does_not_cancel_the_drop() {
+    // The window refused the drag beside a folder; the pointer moves onto it and lets go at once.
+    let released = || {
+        let mut desk = Desk::dragging();
+        desk.aim((120, 60));
+        desk.drags.answer(TARGET, Answer::No, (70, 40));
+        desk.aim((130, 60));
+        assert!(desk.drags.release(5).is_empty(), "it waits for the answer for the folder");
+        // An answer that was already on its way is still not the folder's.
+        assert!(desk.drags.answer(TARGET, Answer::No, (70, 40)).is_empty());
+        desk
+    };
+    assert_eq!(released().drags.answer(TARGET, Answer::Move, (80, 40)), [(TARGET, Heard::Drop { x: 80, y: 40, modifiers: 0 })]);
+    assert_eq!(released().drags.answer(TARGET, Answer::No, (80, 40)), [(TARGET, Heard::Leave), (SOURCE, Heard::Ended)]);
+}
+
+#[test]
 fn requests_arrive_whole_from_any_split_and_bad_ones_are_refused() {
-    let sent = [Request::Start(offer()), Request::Answer(Answer::Copy), Request::Read, Request::Pointer(6), Request::Finish];
+    let sent = [Request::Start(offer()), Request::Answer { answer: Answer::Copy, at: (-3, 70) }, Request::Read, Request::Pointer(6), Request::Finish];
     let bytes: Vec<u8> = sent.iter().flat_map(|r| r.encode(7)).collect();
     let mut requests = Requests::default();
     let mut got = Vec::new();

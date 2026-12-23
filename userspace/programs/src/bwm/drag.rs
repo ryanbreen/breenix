@@ -26,7 +26,8 @@ struct Target {
     x: i32,
     y: i32,
     modifiers: u32,
-    answer: Option<Answer>,
+    /// What it said last, and the point it said it of.
+    answer: Option<(Answer, (i32, i32))>,
 }
 
 struct Active {
@@ -65,7 +66,7 @@ impl Drags {
     /// What the label by the pointer shows, and whether a release would copy.
     pub(super) fn label(&self) -> Option<(&Offer, bool)> {
         let active = self.active.as_ref().filter(|a| a.released.is_none())?;
-        Some((&active.offer, active.target.is_some_and(|t| t.answer == Some(Answer::Copy))))
+        Some((&active.offer, active.target.is_some_and(|t| matches!(t.answer, Some((Answer::Copy, _))))))
     }
 
     pub(super) fn deadline(&self) -> Option<u64> {
@@ -100,15 +101,16 @@ impl Drags {
     }
 
     /// The button came up. A window that has not answered yet may still do so until
-    /// `ANSWER_NS` from `now`.
+    /// `ANSWER_NS` from `now`, and so may one whose `No` was for a point the pointer has left:
+    /// it may take the drag here. A yes stands, since the window looks at the point again as it drops.
     pub(super) fn release(&mut self, now: u64) -> Vec<Notice> {
         let Some(active) = self.active.as_mut() else { return Vec::new() };
         match active.target {
-            Some(Target { answer: None, .. }) => {
+            Some(Target { answer: Some((Answer::Move | Answer::Copy, _)), .. }) => self.land(),
+            Some(t) if t.answer != Some((Answer::No, (t.x, t.y))) => {
                 active.released = Some(now.saturating_add(ANSWER_NS));
                 Vec::new()
             }
-            Some(Target { answer: Some(Answer::Move | Answer::Copy), .. }) => self.land(),
             _ => self.cancel(),
         }
     }
@@ -120,13 +122,14 @@ impl Drags {
         vec![(window, Heard::Drop { x, y, modifiers })]
     }
 
-    /// `window` says what a release over it would do. Ignored from a window the drag is not over.
-    pub(super) fn answer(&mut self, window: u64, answer: Answer) -> Vec<Notice> {
+    /// `window` says what a release at `at` in it would do. Ignored from a window the drag is not over.
+    pub(super) fn answer(&mut self, window: u64, answer: Answer, at: (i32, i32)) -> Vec<Notice> {
         let Some(active) = self.active.as_mut() else { return Vec::new() };
         let Some(target) = active.target.as_mut().filter(|t| t.window == window) else { return Vec::new() };
-        target.answer = Some(answer);
+        target.answer = Some((answer, at));
         match (active.released, answer) {
             (None, _) => Vec::new(),
+            (Some(_), Answer::No) if at != (target.x, target.y) => Vec::new(),
             (Some(_), Answer::No) => self.cancel(),
             (Some(_), _) => self.land(),
         }

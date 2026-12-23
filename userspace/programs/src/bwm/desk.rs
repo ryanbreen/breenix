@@ -408,10 +408,11 @@ pub(super) fn sync_windows(
                     let cy = (screen_h as i32 / 5).min(screen_h as i32 - total_h as i32);
                     (cx.max(0), cy.max(0), total_w, total_h)
                 } else {
-                    let (x, y) = placement::cascade_position(
+                    let taken: Vec<_> = windows.iter().filter(|w| !w.chromeless).map(|w| (w.x, w.y)).collect();
+                    let (x, y) = placement::open_position(
                         [0, px(look().taskbar_height), screen_w,
                          screen_h.saturating_sub(px(look().taskbar_height) + px(look().appbar_height))],
-                        [total_w, total_h], ui().scale, n,
+                        [total_w, total_h], ui().scale, n, &taken,
                     );
                     (x, y, total_w, total_h)
                 }

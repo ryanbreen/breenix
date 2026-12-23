@@ -340,7 +340,11 @@ impl App {
 
     pub fn set_focused(&mut self, focused: bool) {
         self.browser.set_focused(focused);
-        if !focused {
+        if focused {
+            // The kernel has no way to watch a folder, so the folders are read again when
+            // the person comes back from another program, which may have changed them.
+            self.browser.refresh();
+        } else {
             self.tooltip.hide();
             self.held = Held::default();
             self.option = false;
@@ -728,23 +732,24 @@ impl App {
     /// A drag the desktop carries is at (`x`, `y`) over this window, with Option held or not.
     /// `read` gives the files it drags, if that is what they are.
     pub fn drag_over(&mut self, at: (i32, i32), option: bool, read: impl FnOnce() -> Option<Vec<u8>>) {
-        let (paths, told): (Vec<Vec<u8>>, _) = match self.incoming.take() {
-            Some(i) => (i.paths, i.told),
+        let paths: Vec<Vec<u8>> = match self.incoming.take() {
+            Some(i) => i.paths,
             None => {
                 self.menu.close();
                 self.context = None;
                 self.tooltip.hide();
                 self.unhover();
                 let data = read().unwrap_or_default();
-                (data.split(|&b| b == 0).filter(|p| p.first() == Some(&b'/')).map(<[u8]>::to_vec).collect(), None)
+                data.split(|&b| b == 0).filter(|p| p.first() == Some(&b'/')).map(<[u8]>::to_vec).collect()
             }
         };
         self.aim(at, &paths);
-        self.incoming = Some(Incoming { paths, at, option, told });
+        self.incoming = Some(Incoming { paths, at, option, told: None });
         self.tell();
     }
 
-    /// Tell the desktop what a release would do, when that changes.
+    /// Tell the desktop what a release would do: for each point the drag comes to, and when the
+    /// rows scroll under it.
     fn tell(&mut self) {
         let Some(i) = &mut self.incoming else { return };
         let takes = match &self.target {
@@ -754,6 +759,8 @@ impl App {
         };
         if i.told != Some(takes) {
             i.told = Some(takes);
+            // Only the newest answer counts.
+            self.effects.retain(|e| !matches!(e, Effect::Takes(_)));
             self.effects.push(Effect::Takes(takes));
         }
     }

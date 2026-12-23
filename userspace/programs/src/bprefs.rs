@@ -68,7 +68,7 @@ fn load(uid: u32) -> (Loaded<about::About>, Loaded<Users>) {
 
 fn load_datetime() -> Loaded<datetime::DateTime> {
     match libbreenix::time::now_monotonic() {
-        Ok(now) => loaded(datetime::read((now.as_nanos() / 1_000_000) as u64)),
+        Ok(now) => loaded(datetime::read((now.as_nanos() / 1_000_000) as u64, breengel::local_time::session_zone().as_deref())),
         Err(e) => Loaded::Failed(format!("monotonic clock: {e:?}")),
     }
 }

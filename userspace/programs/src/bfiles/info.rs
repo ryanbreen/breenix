@@ -7,6 +7,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver};
 
+use libbui::layout::logical;
 use libbui::widget::file_browser::format as fmt;
 use libbui::widget::file_browser::icons::{self, Icon, Palette};
 use libbui::widget::file_browser::{Entry, Kind};
@@ -245,7 +246,7 @@ pub fn height(info: &Info, theme: &Theme) -> i32 {
 /// Draw `info` filling a `WIDTH` by `height(info)` logical window.
 pub fn draw(fb: &mut Surface, info: &Info, offset: fn(i64) -> i64, theme: &Theme) {
     let t = theme;
-    let (w, h) = (fb.width() as i32 / fb.ui_scale() as i32, fb.height() as i32 / fb.ui_scale() as i32);
+    let (w, h) = (logical(fb.width(), fb.ui_scale()), logical(fb.height(), fb.ui_scale()));
     shapes::fill_rect(fb, 0, 0, w, h, t.panel_bg);
     let palette = Palette::of(t);
     let pad = t.space.xl;

@@ -87,6 +87,7 @@ impl ContextMenu {
         let mut panel = MenuPanel::new(items);
         panel.set_rect(place(&panel, at, within, theme), theme);
         crate::layout::layout_changed();
+        crate::pointer::cover(true);
         Self { panel, theme: *theme, at, open: true, opening: true, moved: false, pressed_inside: false, strip_pressed: false, redraw: true }
     }
 
@@ -237,7 +238,17 @@ impl ContextMenu {
     fn close(&mut self) -> MenuEvent {
         self.open = false;
         crate::layout::layout_changed();
+        crate::pointer::cover(false);
         MenuEvent::Closed
+    }
+}
+
+/// An app may also close a menu by dropping it.
+impl Drop for ContextMenu {
+    fn drop(&mut self) {
+        if self.open {
+            crate::pointer::cover(false);
+        }
     }
 }
 
