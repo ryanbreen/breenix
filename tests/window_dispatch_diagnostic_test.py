@@ -2,6 +2,7 @@
 
 A requested finite idle timeout is returned without a failure diagnostic;
 other errors retain the full diagnostic and their original return value.
+An animating window waits for what is left of its frame after drawing.
 """
 from pathlib import Path
 import subprocess
@@ -33,13 +34,21 @@ mod abi {
 mod window {
  use super::*;
  pub fn read_events(id: u64, _: &mut [abi::WindowEvent], block: bool, timeout: u64) -> Result<usize, Error> {
-  assert_eq!((id, block, timeout), (42, true, 100_000_000));
+  let expected = match std::env::args().nth(1).as_deref() {
+   Some("drew") => 9_000_000, // 7 ms of the frame's 16 went to drawing.
+   Some("drew-long") => 0,
+   _ => 100_000_000,
+  };
+  assert_eq!((id, block, timeout), (42, true, expected));
   Err(Error::Os(if std::env::args().nth(1).as_deref() == Some("eio") { Errno::EIO } else { Errno::ETIMEDOUT }))
  }
 }
 mod clock {
  #[derive(Clone, Copy)] pub struct Stamp { pub epoch: u64, pub now_ns: u64 }
- pub fn stamp() -> Stamp { Stamp { epoch: 0, now_ns: 0 } }
+ pub fn stamp() -> Stamp {
+  Stamp { epoch: 0, now_ns: match std::env::args().nth(1).as_deref() {
+   Some("drew") => 107_000_000, Some("drew-long") => 140_000_000, _ => 0 } }
+ }
  pub fn configured() -> bool { false }
 }
 mod libbreenix { pub mod time {
@@ -66,6 +75,10 @@ fn main() {
   animating: false, clock_redraw: false, ui_stamp: clock::stamp() };
  match std::env::args().nth(1).as_deref() {
   Some("eio") => assert!(matches!(win.read(true, 100_000_000), Err(Error::Os(Errno::EIO)))),
+  Some("drew" | "drew-long") => {
+   (win.animating, win.ui_stamp.now_ns) = (true, 100_000_000);
+   assert!(matches!(win.read(true, u64::MAX), Ok(events) if events.is_empty()));
+  }
   Some("infinite") => assert!(matches!(win.read_error("idle-read-events", true, u64::MAX, Error::Os(Errno::ETIMEDOUT)), Error::Os(Errno::ETIMEDOUT))),
   _ => assert!(matches!(win.read(true, 100_000_000), Err(Error::Os(Errno::ETIMEDOUT)))),
  }
@@ -85,6 +98,9 @@ fn main() {
             subprocess.run(compiler + ['-Dwarnings', str(path / 'check.rs'), '-o', str(path / 'check')], check=True)
             timeout = subprocess.run([str(path / 'check')], capture_output=True, text=True, check=True)
             self.assertNotIn('WINDOW_READ_ERROR', timeout.stderr)
+            for mode in ['drew', 'drew-long']:
+                with self.subTest(mode=mode):
+                    subprocess.run([str(path / 'check'), mode], check=True)
             for mode, errno, timeout_ns in [('eio', 'EIO', '100000000'),
                                              ('infinite', 'ETIMEDOUT', '18446744073709551615')]:
                 with self.subTest(mode=mode):

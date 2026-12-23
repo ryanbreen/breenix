@@ -11,8 +11,10 @@
 //! number, so it survives a detach and sees the next attachment.
 //!
 //! Two devices can have one file. Each mounted filesystem believes that it is
-//! the only writer of its blocks, so a mount is refused when another device
-//! with a common part of the file is mounted (`sole_mount`).
+//! the only writer of its blocks, and a swap area is one too, so either is
+//! refused when another device with a common part of the file is mounted or
+//! swap (`sole_mount`). No other device has any of a swap area's bytes at all
+//! (`sole_swap`).
 //!
 //! CONTROL is one lock for each device, so it is not held during I/O that the
 //! file's filesystem can hold back, as a frozen one does.
@@ -21,13 +23,13 @@
 //! so it takes only the slot's state, and the worker closes the file.
 //! tools/loop-host-tests compiles this file.
 
-use super::claims::{mounted, Claim, Extent, Refused};
+use super::claims::{self, Claim, Extent, Refused};
 use super::loop_abi::{block_size, Info64, Settings};
 use super::loop_channel::{Backing, Channel};
 use super::stats::{self, Kind, Request, Stats};
 use super::{BlockDevice, BlockError};
 use crate::sync::{IrqSpinLock, SleepLock, SpinLock};
-use crate::syscall::errno::{EBUSY, EEXIST, EINVAL, EIO, ENODEV, ENOMEM, ENOSPC, ENXIO};
+use crate::syscall::errno::{EACCES, EBUSY, EEXIST, EINVAL, EIO, ENODEV, ENOMEM, ENOSPC, ENXIO};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::ops::Range;
@@ -205,6 +207,12 @@ impl View {
         Self { number, at }
     }
 
+    /// Whether the worker waits for memory. Swap makes a request again itself:
+    /// `swapd` needs its turn, as others wait for the memory it frees.
+    fn patient(&self) -> bool {
+        !claims::swap_on(extent(self.number))
+    }
+
     fn geometry(&self) -> Option<&Geometry> {
         self.at.as_ref().map(|(_, geometry)| geometry)
     }
@@ -298,7 +306,7 @@ impl BlockDevice for View {
     fn read_blocks(&self, start: u64, count: usize, buf: &mut [u8]) -> Result<(), BlockError> {
         let (target, offset, bytes) = self.locate(start, count, buf.len())?;
         let request = Request::begin(target.stats, Kind::Read);
-        target.channel.read(offset, &mut buf[..bytes])?;
+        target.channel.read(offset, &mut buf[..bytes], self.patient())?;
         request.completed(bytes);
         Ok(())
     }
@@ -311,7 +319,7 @@ impl BlockDevice for View {
             return Err(BlockError::IoError);
         }
         let request = Request::begin(target.stats, Kind::Write);
-        target.channel.write(offset, &buf[..bytes])?;
+        target.channel.write(offset, &buf[..bytes], self.patient())?;
         request.completed(bytes);
         Ok(())
     }
@@ -327,7 +335,7 @@ impl BlockDevice for View {
     fn flush(&self) -> Result<(), BlockError> {
         let Some((target, _)) = &self.at else { return Ok(()) };
         let request = Request::begin(target.stats, Kind::Flush);
-        target.channel.sync()?;
+        target.channel.sync(self.patient())?;
         request.completed(0);
         Ok(())
     }
@@ -415,8 +423,10 @@ fn give(attachment: &Arc<Attachment>, autoclear: bool) -> Result<(), i32> {
     // A forced unmount can have ended since the file was opened.
     let mount = attachment.file.mount;
     let going = leaving.contains(&mount) || !still_mounted(mount);
+    let geometry = *attachment.geometry.lock();
+    let swap = swap_elsewhere(attachment, &geometry);
     let mut state = slot(attachment.number).lock();
-    if going || state.attached.is_some() || state.closing.is_some() {
+    if going || swap || state.attached.is_some() || state.closing.is_some() {
         return Err(EBUSY);
     }
     state.autoclear = autoclear;
@@ -501,30 +511,72 @@ pub fn set_capacity(number: u8) -> Result<(), i32> {
         return attachment.relocate(settings, sectors);
     }
     let grown = Geometry { sectors, ..was };
-    if mounted(extent(number)) && mounted_elsewhere(&attachment, &grown) {
+    if swap_elsewhere(&attachment, &grown) || mounted(number) && mounted_elsewhere(&attachment, &grown) {
         return Err(EBUSY);
     }
     *attachment.geometry.lock() = grown;
     Ok(())
 }
 
-/// Whether another device that has some of the same bytes of `attachment`'s
-/// file is mounted. Two that cannot be written do not matter to each other.
-/// Under CONTROL, so no window moves.
-fn mounted_elsewhere(attachment: &Attachment, geometry: &Geometry) -> bool {
+/// Whether a filesystem or a swap area has device `number`.
+fn mounted(number: u8) -> bool {
+    claims::mounted(extent(number)) || claims::swap_on(extent(number))
+}
+
+/// Whether `matters` holds of another device that has some of the same bytes of
+/// `attachment`'s file. Under CONTROL, so no window moves.
+fn shared(attachment: &Attachment, geometry: &Geometry, matters: impl Fn(u8, &Geometry) -> bool) -> bool {
     let file = |id: &FileId| (id.mount, id.inode);
     (0..=u8::MAX).filter(|number| *number != attachment.number).any(|number| {
-        let Some((other, at)) = view(number).at else { return false };
-        file(&other.file) == file(&attachment.file)
-            && !(at.read_only && geometry.read_only)
-            && at.bytes().start < geometry.bytes().end
-            && geometry.bytes().start < at.bytes().end
-            && mounted(extent(number))
+        // One that is closing its file can have a write on its way to it.
+        let others = {
+            let state = slot(number).lock();
+            [state.attached.clone(), state.closing.clone()]
+        };
+        others.iter().flatten().any(|other| {
+            let at = *other.geometry.lock();
+            file(&other.file) == file(&attachment.file)
+                && at.bytes().start < geometry.bytes().end
+                && geometry.bytes().start < at.bytes().end
+                && matters(number, &at)
+        })
     })
 }
 
-/// A mount of device `number` asks, once it holds its claim: EBUSY while a
-/// filesystem is mounted from the same bytes through another device. Of two
+/// Whether some of the same bytes are `mounted` through another device. Two that
+/// cannot be written do not matter to each other. Under CONTROL.
+fn mounted_elsewhere(attachment: &Attachment, geometry: &Geometry) -> bool {
+    shared(attachment, geometry, |number, at| !(at.read_only && geometry.read_only) && mounted(number))
+}
+
+/// Whether some of the same bytes are swap through another device. Under
+/// CONTROL.
+fn swap_elsewhere(attachment: &Attachment, geometry: &Geometry) -> bool {
+    shared(attachment, geometry, |number, _| claims::swap_on(extent(number)))
+}
+
+/// A swapon of device `number` asks once it holds its claim. EACCES when the
+/// file is not root's alone, since whoever can read it can read each page that
+/// goes to swap. EBUSY while a descriptor opened before that can write the file,
+/// or another device has some of the same bytes: a write through either would
+/// change a page in swap. No device gets them while the area is on (`give`,
+/// `relocate`, `set_capacity`), and only root can open the file.
+pub fn sole_swap(number: u8) -> Result<(), i32> {
+    let attachment = current(number)?;
+    if !attachment.channel.private().map_err(errno)? {
+        return Err(EACCES);
+    }
+    if attachment.channel.written_elsewhere().map_err(errno)? {
+        return Err(EBUSY);
+    }
+    let _control = control().lock();
+    unchanged(number, &attachment)?;
+    let geometry = *attachment.geometry.lock();
+    if shared(&attachment, &geometry, |_, _| true) { Err(EBUSY) } else { Ok(()) }
+}
+
+/// A mount of device `number` asks once it holds its claim:
+/// EBUSY while the same bytes are mounted or swap through another device. Of two
 /// mounts that ask at once, both can be refused, but one at most goes on.
 pub fn sole_mount(number: u8) -> Result<(), i32> {
     let _control = control().lock();
@@ -587,19 +639,19 @@ impl Attachment {
     /// device's.
     fn relocate(&self, settings: Settings, sectors: u64) -> Result<(), i32> {
         let _unmounted = unmounted(self.number)?;
-        let old = {
-            let mut geometry = self.geometry.lock();
-            let old = geometry.identity;
-            *geometry = Geometry {
-                identity: NEXT_IDENTITY.fetch_add(1, Ordering::Relaxed),
-                offset: settings.offset,
-                block: settings.block_size,
-                sectors,
-                read_only: geometry.read_only,
-            };
-            old
+        let old = *self.geometry.lock();
+        let geometry = Geometry {
+            identity: NEXT_IDENTITY.fetch_add(1, Ordering::Relaxed),
+            offset: settings.offset,
+            block: settings.block_size,
+            sectors,
+            read_only: old.read_only,
         };
-        forget(old);
+        if swap_elsewhere(self, &geometry) {
+            return Err(EBUSY);
+        }
+        *self.geometry.lock() = geometry;
+        forget(old.identity);
         Ok(())
     }
 }

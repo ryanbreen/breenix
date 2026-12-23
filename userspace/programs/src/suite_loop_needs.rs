@@ -33,11 +33,11 @@ const ETXTBSY: i64 = 26;
 const EROFS: i64 = 30;
 const ENXIO: i64 = 6;
 
-const LOOP_SET_FD: u64 = 0x4c00;
-const LOOP_CLR_FD: u64 = 0x4c01;
+pub(super) const LOOP_SET_FD: u64 = 0x4c00;
+pub(super) const LOOP_CLR_FD: u64 = 0x4c01;
 const LOOP_SET_STATUS: u64 = 0x4c02;
 const LOOP_GET_STATUS: u64 = 0x4c03;
-const LOOP_SET_STATUS64: u64 = 0x4c04;
+pub(super) const LOOP_SET_STATUS64: u64 = 0x4c04;
 const LOOP_GET_STATUS64: u64 = 0x4c05;
 const LOOP_CHANGE_FD: u64 = 0x4c06;
 const LOOP_SET_CAPACITY: u64 = 0x4c07;
@@ -63,11 +63,11 @@ const S_IFBLK: u32 = 0o060000;
 /// loop(4)'s `struct loop_info64`.
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct Info {
+pub(super) struct Info {
     device: u64,
     inode: u64,
     rdevice: u64,
-    offset: u64,
+    pub(super) offset: u64,
     size_limit: u64,
     number: u32,
     encrypt_type: u32,
@@ -89,7 +89,7 @@ struct Config {
     reserved: [u64; 8],
 }
 
-const NOTHING: Info = Info {
+pub(super) const NOTHING: Info = Info {
     device: 0,
     inode: 0,
     rdevice: 0,
@@ -105,7 +105,7 @@ const NOTHING: Info = Info {
     init: [0; 2],
 };
 
-fn request(fd: i64, request: u64, arg: u64) -> i64 {
+pub(super) fn request(fd: i64, request: u64, arg: u64) -> i64 {
     sc(IOCTL, &[fd as u64, request, arg])
 }
 
@@ -123,7 +123,7 @@ fn status(fd: i64) -> Result<Info, i64> {
     }
 }
 
-fn node(number: i64) -> String {
+pub(super) fn node(number: i64) -> String {
     format!("/dev/loop{number}")
 }
 
@@ -133,7 +133,7 @@ fn control() -> Result<i64, String> {
 
 /// Wait up to 3 s for `done`: the device's own thread detaches it after its
 /// last close.
-fn soon(what: &str, mut done: impl FnMut() -> Result<bool, String>) -> Checked {
+pub(super) fn soon(what: &str, mut done: impl FnMut() -> Result<bool, String>) -> Checked {
     let start = Instant::now();
     while !done()? {
         want(start.elapsed() < Duration::from_secs(3), format!("3 s later {what}"))?;
@@ -168,16 +168,16 @@ fn remove(number: i64) -> Checked {
 
 /// A device the case made and holds open for reading, since an open for writing
 /// would keep a mount away. The number goes away again with it.
-struct Loop {
-    number: i64,
-    fd: i64,
+pub(super) struct Loop {
+    pub(super) number: i64,
+    pub(super) fd: i64,
     /// The device has a file this case gave it. Another program can attach to
     /// a number it did not make, so without this the file could be that one's.
     attached: Cell<bool>,
 }
 
 impl Loop {
-    fn new() -> Result<Self, String> {
+    pub(super) fn new() -> Result<Self, String> {
         let control = control()?;
         let added = (0..256).map(|number| request(control, LOOP_CTL_ADD, number)).find(|added| *added != -EEXIST);
         close(control);
@@ -188,7 +188,7 @@ impl Loop {
     }
 
     /// LOOP_CONFIGURE with `file` open for writing, or for reading alone.
-    fn configure(&self, file: &str, write: bool, block_size: u32, info: Info) -> i64 {
+    pub(super) fn configure(&self, file: &str, write: bool, block_size: u32, info: Info) -> i64 {
         let fd = open(file, if write { O_RDWR } else { O_RDONLY } | O_CLOEXEC, 0);
         if fd < 0 {
             return fd;
@@ -201,12 +201,12 @@ impl Loop {
         result
     }
 
-    fn attach(&self, file: &str) -> Checked {
+    pub(super) fn attach(&self, file: &str) -> Checked {
         ok("LOOP_CONFIGURE", self.configure(file, true, 0, NOTHING)).map(|_| ())
     }
 
     /// Detach the file, which is gone from the device when the request returns.
-    fn detach(&self) -> Checked {
+    pub(super) fn detach(&self) -> Checked {
         let detached = request(self.fd, LOOP_CLR_FD, 0);
         // EIO is a failed sync of a file that is detached even so.
         self.attached.set(self.attached.get() && detached != 0 && detached != -EIO);
@@ -214,7 +214,7 @@ impl Loop {
         refused("the status of a detached device", status(self.fd).map_or_else(|error| error, |_| 0), ENXIO)
     }
 
-    fn data(&self, write: bool) -> Result<File, String> {
+    pub(super) fn data(&self, write: bool) -> Result<File, String> {
         OpenOptions::new()
             .read(true)
             .write(write)
@@ -235,7 +235,7 @@ impl Drop for Loop {
     }
 }
 
-fn text<T>(what: &str, result: std::io::Result<T>) -> Result<T, String> {
+pub(super) fn text<T>(what: &str, result: std::io::Result<T>) -> Result<T, String> {
     result.map_err(|e| format!("{what}: {e}"))
 }
 
@@ -246,7 +246,7 @@ fn read_at(file: &mut File, offset: u64, length: usize) -> Result<Vec<u8>, Strin
     Ok(bytes)
 }
 
-fn write_at(file: &mut File, offset: u64, bytes: &[u8]) -> Checked {
+pub(super) fn write_at(file: &mut File, offset: u64, bytes: &[u8]) -> Checked {
     text("seek", file.seek(SeekFrom::Start(offset)))?;
     text("write", file.write_all(bytes))
 }
@@ -453,7 +453,7 @@ const VOLUME_BYTES: u64 = 64 << 20;
 const BREENFS_MAGIC: u64 = u64::from_le_bytes(*b"BREENFSS");
 
 /// Write the volume as a sparse file.
-fn make_volume(path: &str) -> Checked {
+pub(super) fn make_volume(path: &str) -> Checked {
     let mut file = text("create the volume", File::create(path))?;
     text("size the volume", file.set_len(VOLUME_BYTES))?;
     let mut left = VOLUME;

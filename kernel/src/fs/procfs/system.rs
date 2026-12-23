@@ -72,6 +72,7 @@ pub(super) fn stat() -> Result<String, i32> {
     Ok(out.finish())
 }
 fn vm() -> accounting::Vm {
+    let (swapped_in, swapped_out) = crate::memory::swap::traffic();
     accounting::Vm {
         input: usage::INPUT.aggregate(),
         output: usage::OUTPUT.aggregate(),
@@ -80,6 +81,8 @@ fn vm() -> accounting::Vm {
         free: crate::memory::frame_allocator::memory_stats().free_frames as u64,
         dirty: crate::fs::breenfs::vfs::dirty_limit_counts()[0],
         writing: crate::memory::file_map::writeback_pages(),
+        swapped_in,
+        swapped_out,
         shmem: 0,
         anon: 0,
         mapped: 0,

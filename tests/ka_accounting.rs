@@ -37,13 +37,15 @@ fn system_reports() {
         free: 102,
         dirty: 7,
         writing: 2,
+        swapped_in: 5,
+        swapped_out: 6,
         shmem: 9,
         anon: 32,
         mapped: 17,
         slab: 44,
     };
     vm.vmstat(&mut s).unwrap();
-    assert_eq!(s,"pgpgin 4\npgpgout 8\npswpin 0\npswpout 0\npgfault 14\npgmajfault 3\nnr_free_pages 102\nnr_dirty 7\nnr_writeback 2\n");
+    assert_eq!(s,"pgpgin 4\npgpgout 8\npswpin 5\npswpout 6\npgfault 14\npgmajfault 3\nnr_free_pages 102\nnr_dirty 7\nnr_writeback 2\n");
     s.clear();
     vm.meminfo(&mut s).unwrap();
     assert_eq!(s,"Shmem: 36 kB\nSReclaimable: 0 kB\nSUnreclaim: 44 kB\nDirty: 28 kB\nWriteback: 8 kB\nAnonPages: 128 kB\nMapped: 68 kB\n");

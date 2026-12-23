@@ -4518,7 +4518,7 @@ const RETURN_LEASE_BOOT_FIXTURE_CALLS: &[(&str, &str, usize)] = &[
 ];
 #[rustfmt::skip]
 const TABLE_RECORDER_SITES: &[(&str, &str, usize)] = &[
-    ("kernel/src/memory/process_memory.rs", "impl ProcessPageTable::fn map_page", 1),
+    ("kernel/src/memory/process_memory.rs", "impl ProcessPageTable::fn map_page_as", 1),
     ("kernel/src/memory/process_memory.rs", "impl ProcessPageTable::fn update_page_flags", 1),
 ];
 #[rustfmt::skip]
@@ -7786,7 +7786,7 @@ fn validate_process_page_table_counter_inventory(sources: &[(String, String)]) -
         return Err(());
     }
     let retire = function_body(process_memory, "retire_bounded");
-    let map_page = function_body(process_memory, "map_page");
+    let map_page = function_body(process_memory, "map_page_as");
     let task = source(sources, "kernel/src/task/process_task.rs");
     let cleanup_bodies = module_function_bodies(process_memory)
         .remove("cleanup_for_exec")
@@ -7835,7 +7835,7 @@ fn validate_root_slot_custody(sources: &[(String, String)]) -> Result<(), ()> {
     {
         return Err(());
     }
-    let map = function_body(process_memory, "map_page");
+    let map = function_body(process_memory, "map_page_as");
     let refusal = map
         .find("root_custody == RootSlotCustody::Inherited")
         .ok_or(())?;
@@ -7936,7 +7936,7 @@ fn validate_leaf_custody(sources: &[(String, String)]) -> Result<(), ()> {
     let manager = source(sources, "kernel/src/process/manager.rs");
     let arm_elf = source(sources, "kernel/src/arch_impl/aarch64/elf.rs");
 
-    let map = function_body(process_memory, "map_page");
+    let map = function_body(process_memory, "map_page_as");
     let reserve = map.find(".try_reserve_page(page_addr)").ok_or(())?;
     // The reservation makes every level of the page's record path, each by a
     // fallible allocation, so the insert after the frame reference cannot fail.

@@ -1584,7 +1584,9 @@ pub fn sys_fork_with_frame(frame: &super::handler::SyscallFrame) -> SyscallResul
     let parent_context = crate::task::thread::CpuContext::from_syscall_frame(frame);
 
     // Call fork with the complete parent context
-    sys_fork_with_parent_context(parent_context, super::clone::ForkClone::FORK)
+    crate::memory::swap::forking(None, SyscallResult::Err, || {
+        sys_fork_with_parent_context(parent_context.clone(), super::clone::ForkClone::FORK)
+    })
 }
 
 /// A fork-style clone (`clone::is_fork_style`): fork, with what the flags ask
@@ -1604,7 +1606,9 @@ pub fn sys_clone_fork_with_frame(
     };
     let mut parent_context = crate::task::thread::CpuContext::from_syscall_frame(frame);
     clone.apply_to_context(&mut parent_context);
-    sys_fork_with_parent_context(parent_context, clone)
+    crate::memory::swap::forking(clone.child_set_tid, SyscallResult::Err, || {
+        sys_fork_with_parent_context(parent_context.clone(), clone)
+    })
 }
 
 /// sys_fork with full parent context - captures all registers from syscall frame

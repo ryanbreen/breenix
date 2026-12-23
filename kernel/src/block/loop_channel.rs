@@ -23,14 +23,21 @@ pub trait Backing: Send {
     fn sync(&self) -> Result<(), BlockError>;
     /// The file's length in bytes.
     fn size(&self) -> Result<u64, BlockError>;
+    /// Whether the file is root's and its mode lets no other user open it.
+    fn private(&self) -> Result<bool, BlockError>;
+    /// Whether another descriptor can write the file.
+    fn written_elsewhere(&self) -> Result<bool, BlockError>;
 }
 
 #[derive(Clone, Copy)]
 enum Request {
-    Read { offset: u64, data: *mut u8, len: usize },
-    Write { offset: u64, data: *const u8, len: usize },
-    Sync,
+    /// `patient`: made again while it finds no memory (`patiently`).
+    Read { offset: u64, data: *mut u8, len: usize, patient: bool },
+    Write { offset: u64, data: *const u8, len: usize, patient: bool },
+    Sync { patient: bool },
     Size,
+    Private,
+    WrittenElsewhere,
     Stop,
 }
 
@@ -87,20 +94,30 @@ impl Channel {
         }
     }
 
-    pub fn read(&self, offset: u64, buf: &mut [u8]) -> Result<(), BlockError> {
-        self.call(Request::Read { offset, data: buf.as_mut_ptr(), len: buf.len() }).map(|_| ())
+    /// Without `patient`, a request that finds no memory is answered with that
+    /// at once, for a caller that makes it again itself.
+    pub fn read(&self, offset: u64, buf: &mut [u8], patient: bool) -> Result<(), BlockError> {
+        self.call(Request::Read { offset, data: buf.as_mut_ptr(), len: buf.len(), patient }).map(|_| ())
     }
 
-    pub fn write(&self, offset: u64, data: &[u8]) -> Result<(), BlockError> {
-        self.call(Request::Write { offset, data: data.as_ptr(), len: data.len() }).map(|_| ())
+    pub fn write(&self, offset: u64, data: &[u8], patient: bool) -> Result<(), BlockError> {
+        self.call(Request::Write { offset, data: data.as_ptr(), len: data.len(), patient }).map(|_| ())
     }
 
-    pub fn sync(&self) -> Result<(), BlockError> {
-        self.call(Request::Sync).map(|_| ())
+    pub fn sync(&self, patient: bool) -> Result<(), BlockError> {
+        self.call(Request::Sync { patient }).map(|_| ())
     }
 
     pub fn size(&self) -> Result<u64, BlockError> {
         self.call(Request::Size)
+    }
+
+    pub fn private(&self) -> Result<bool, BlockError> {
+        self.call(Request::Private).map(|private| private != 0)
+    }
+
+    pub fn written_elsewhere(&self) -> Result<bool, BlockError> {
+        self.call(Request::WrittenElsewhere).map(|written| written != 0)
     }
 
     /// End the worker. When this returns the file is closed, and synced unless
@@ -174,18 +191,21 @@ impl Channel {
                 return;
             }
             let reply = match request {
-                Request::Read { offset, data, len } => {
+                Request::Read { offset, data, len, patient } => {
                     // SAFETY: the caller lent `len` bytes for writing and waits for the reply.
                     let buf = unsafe { core::slice::from_raw_parts_mut(data, len) };
-                    patiently(|| file.read(offset, buf)).map(|()| 0)
+                    let mut read = || file.read(offset, buf);
+                    if patient { patiently(read) } else { read() }.map(|()| 0)
                 }
-                Request::Write { offset, data, len } => {
+                Request::Write { offset, data, len, patient } => {
                     // SAFETY: the caller lent `len` bytes and waits for the reply.
                     let data = unsafe { core::slice::from_raw_parts(data, len) };
-                    writes.write(&file, offset, data).map(|()| 0)
+                    writes.write(&file, offset, data, patient).map(|()| 0)
                 }
-                Request::Sync => writes.sync(&file).map(|()| 0),
+                Request::Sync { patient } => writes.sync(&file, patient).map(|()| 0),
                 Request::Size => patiently(|| file.size()),
+                Request::Private => patiently(|| file.private()).map(u64::from),
+                Request::WrittenElsewhere => file.written_elsewhere().map(u64::from),
                 Request::Stop => break true,
             };
             self.reply(reply);
@@ -193,7 +213,7 @@ impl Channel {
         // After the last close there is no one to tell of an error: a user who
         // wanted to know has flushed.
         // One that was not written is not synced, as a sync can wait for a thaw.
-        let synced = if writes.any() { writes.sync(&file) } else { Ok(()) };
+        let synced = if writes.any() { writes.sync(&file, true) } else { Ok(()) };
         drop(file);
         drop(worker);
         if stopping {
@@ -216,23 +236,30 @@ impl Unsynced {
         self.bytes != 0 || self.failed.is_some()
     }
 
-    fn write(&mut self, file: &impl Backing, offset: u64, data: &[u8]) -> Result<(), BlockError> {
-        let result = patiently(|| file.write(offset, data));
+    fn write(&mut self, file: &impl Backing, offset: u64, data: &[u8], patient: bool) -> Result<(), BlockError> {
+        let call = |once: &dyn Fn() -> Result<(), BlockError>| if patient { patiently(once) } else { once() };
+        let mut result = call(&|| file.write(offset, data));
         self.bytes += data.len() as u64;
-        if let Err(error) = result {
-            self.failed = Some(error);
-        } else if self.bytes >= MOST_UNSYNCED {
+        let full = result.is_ok() && self.bytes >= MOST_UNSYNCED;
+        if full {
+            result = call(&|| file.sync());
+        }
+        // A caller that is not patient makes the write again, and with it a sync
+        // that found no memory, so no data is missing.
+        let again = !patient && result == Err(BlockError::OutOfMemory);
+        if full && !again {
             self.bytes = 0;
-            if let Err(error) = patiently(|| file.sync()) {
+        }
+        if let Err(error) = result {
+            if !again {
                 self.failed = Some(error);
-                return Err(error);
             }
         }
         result
     }
 
-    fn sync(&mut self, file: &impl Backing) -> Result<(), BlockError> {
-        let result = patiently(|| file.sync());
+    fn sync(&mut self, file: &impl Backing, patient: bool) -> Result<(), BlockError> {
+        let result = if patient { patiently(|| file.sync()) } else { file.sync() };
         if result.is_ok() {
             self.bytes = 0;
         }

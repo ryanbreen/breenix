@@ -7,6 +7,10 @@ use alloc::vec::Vec;
 
 const AF_UNIX: u16 = 1;
 const AF_INET: u16 = 2;
+const AF_INET6: u16 = 10;
+/// sizeof(struct sockaddr_in6): family, port, flow label, address, and scope
+/// (ipv6(7)).
+const INET6_LEN: usize = 28;
 const UNIX_LEN: usize = 110;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -14,6 +18,9 @@ pub enum SockAddr {
     Unspec,
     UnspecInet { addr: [u8; 4], port: u16 },
     Inet { addr: [u8; 4], port: u16 },
+    /// ipv6(7)'s address. No flow label is managed here, so `sin6_flowinfo` is
+    /// passed over in one read and 0 in one written.
+    Inet6 { addr: [u8; 16], port: u16, scope_id: u32 },
     Unix(UnixName),
     /// A packet(7) socket's `struct sockaddr_ll`.
     Packet(LinkAddr),
@@ -57,6 +64,22 @@ fn decode(bytes: &[u8], family: u16) -> Result<SockAddr, i32> {
                 }),
                 _ => Err(EAFNOSUPPORT),
             }
+        }
+        AF_INET6 => {
+            if supplied == 0 {
+                return Ok(SockAddr::Unspec);
+            }
+            // Linux took a connect(2) 4 bytes short of the scope; bind(2) and
+            // each call here want the whole structure.
+            let bytes = bytes.first_chunk::<INET6_LEN>().ok_or(EINVAL)?;
+            if supplied != AF_INET6 {
+                return Err(EAFNOSUPPORT);
+            }
+            Ok(SockAddr::Inet6 {
+                addr: core::array::from_fn(|n| bytes[8 + n]),
+                port: u16::from_be_bytes([bytes[2], bytes[3]]),
+                scope_id: u32::from_ne_bytes([bytes[24], bytes[25], bytes[26], bytes[27]]),
+            })
         }
         AF_UNIX => {
             if bytes.len() > UNIX_LEN {
@@ -109,6 +132,13 @@ fn encode(addr: &SockAddr) -> Result<([u8; UNIX_LEN + 1], usize), i32> {
             bytes[2..4].copy_from_slice(&port.to_be_bytes());
             bytes[4..8].copy_from_slice(addr);
             16
+        }
+        SockAddr::Inet6 { addr, port, scope_id } => {
+            bytes[..2].copy_from_slice(&AF_INET6.to_ne_bytes());
+            bytes[2..4].copy_from_slice(&port.to_be_bytes());
+            bytes[8..24].copy_from_slice(addr);
+            bytes[24..INET6_LEN].copy_from_slice(&scope_id.to_ne_bytes());
+            INET6_LEN
         }
         SockAddr::Unix(name) => {
             bytes[..2].copy_from_slice(&AF_UNIX.to_ne_bytes());
@@ -178,6 +208,20 @@ mod tests {
                 port: 8080
             })
         );
+    }
+    #[test]
+    fn inet6_takes_the_whole_structure_or_another_family() {
+        let addr = SockAddr::Inet6 { addr: core::array::from_fn(|n| n as u8), port: 0x1234, scope_id: 2 };
+        let (mut bytes, n) = encode(&addr).unwrap();
+        assert_eq!((n, &bytes[..8]), (28, &[10, 0, 0x12, 0x34, 0, 0, 0, 0][..]));
+        assert_eq!((bytes[8], bytes[23], &bytes[24..28]), (0, 15, &2u32.to_ne_bytes()[..]));
+        assert_eq!(decode(&bytes[..n], AF_INET6), Ok(addr));
+        assert_eq!(decode(&bytes[..27], AF_INET6), Err(EINVAL));
+        for (family, result) in [(0, Ok(SockAddr::Unspec)), (AF_INET, Err(EAFNOSUPPORT))] {
+            bytes[..2].copy_from_slice(&family.to_ne_bytes());
+            assert_eq!(decode(&bytes[..n], AF_INET6), result);
+        }
+        assert_eq!(decode(&[0, 0], AF_INET6), Ok(SockAddr::Unspec));
     }
     #[test]
     fn unix_names_preserve_abstract_length() {

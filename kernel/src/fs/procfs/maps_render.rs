@@ -46,6 +46,7 @@ struct Row<'a> {
     dirty: [u64; 2],
     locked: u64,
     referenced: u64,
+    swap: u64,
 }
 
 fn render(rows: Vec<Row<'_>>, detail: bool) -> Result<Vec<u8>, u64> {
@@ -83,7 +84,7 @@ fn render(rows: Vec<Row<'_>>, detail: bool) -> Result<Vec<u8>, u64> {
                 ("Private_Dirty", r.dirty[0]),
                 ("Referenced", r.referenced),
                 ("Anonymous", anon),
-                ("Swap", 0),
+                ("Swap", r.swap),
                 ("KernelPageSize", 4),
                 ("MMUPageSize", 4),
                 ("Locked", r.locked),

@@ -1984,6 +1984,12 @@ fn page_daemon() {
         );
         if ran.is_some() {
             PAGE_DAEMON_PASSES.fetch_add(1, Ordering::Relaxed);
+            // What clean pages did not give, `swapd` looks for in the same zones.
+            let wants = pressure_wants();
+            let zones = (0..wants.len()).filter(|&zone| wants[zone] != 0).fold(0, |zones, zone| zones | 1 << zone);
+            if zones != 0 {
+                let _ = super::swap::ask(wants.iter().sum(), zones);
+            }
         }
         report_refusals(&mut reported);
     }
@@ -2741,6 +2747,11 @@ impl MapState {
             .bindings
             .try_reserve(1)
             .map_err(|_| "Out of memory for file binding")
+    }
+
+    /// Open descriptions with write access to this file (`WriteOpen`).
+    pub(crate) fn write_opens(&self) -> usize {
+        self.state.inner.lock().write_opens
     }
 
     /// Bindings that can store into this file without another fault.

@@ -216,6 +216,8 @@ class ProgressTest(unittest.TestCase):
             ('console', 'getty/independent-sessions'): 30_000,
             ('users', 'ssh/openssh-operator'): 30_000,
             ('users', 'ssh/openssh-root-refused'): 30_000,
+            # It fills the machine's memory, 32 GiB on the R240.
+            ('users', 'proc-dev/swap-pressure'): 60_000,
             # Network shares runs at the default except for its large SMB save (#3109).
             ('network-shares', 'smb/atomic-save'): 20_000,
         }

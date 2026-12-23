@@ -148,13 +148,15 @@ pub struct Vm {
     pub free: u64,
     pub dirty: u64,
     pub writing: u64,
+    pub swapped_in: u64,
+    pub swapped_out: u64,
     pub shmem: u64,
     pub anon: u64,
     pub mapped: u64,
     pub slab: u64,
 }
 impl Vm {
-    /// proc_vmstat(5). No swap device.
+    /// proc_vmstat(5).
     pub fn vmstat(&self, out: &mut impl Write) -> fmt::Result {
         writeln!(
             out,
@@ -162,7 +164,7 @@ impl Vm {
             self.input / 1024,
             self.output / 1024
         )?;
-        writeln!(out, "pswpin 0\npswpout 0")?;
+        writeln!(out, "pswpin {}\npswpout {}", self.swapped_in, self.swapped_out)?;
         writeln!(
             out,
             "pgfault {}\npgmajfault {}",

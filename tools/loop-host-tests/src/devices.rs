@@ -5,7 +5,7 @@ use crate::block::loop_abi::*;
 use crate::block::loop_channel::Backing;
 use crate::block::loops::{self, FileId, Handle};
 use crate::block::{stacked, BlockDevice, BlockError};
-use crate::syscall::errno::{EBUSY, EEXIST, EINVAL, EIO, ENODEV, ENXIO};
+use crate::syscall::errno::{EACCES, EBUSY, EEXIST, EINVAL, EIO, ENODEV, ENXIO};
 use crate::task::thread::{claim_for_kill, custody_word};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -28,6 +28,10 @@ struct Shared {
     /// The threads that did I/O, and whether each was known as a worker.
     callers: Mutex<Vec<(ThreadId, bool)>>,
     closed: AtomicBool,
+    /// Others than root may open the file.
+    open_to_others: AtomicBool,
+    /// Another descriptor can write the file.
+    written_elsewhere: AtomicBool,
 }
 
 struct File(Arc<Shared>);
@@ -82,6 +86,12 @@ impl Backing for File {
     }
     fn size(&self) -> Result<u64, BlockError> {
         Ok(self.0.bytes.lock().unwrap().len() as u64)
+    }
+    fn private(&self) -> Result<bool, BlockError> {
+        Ok(!self.0.open_to_others.load(Ordering::SeqCst))
+    }
+    fn written_elsewhere(&self) -> Result<bool, BlockError> {
+        Ok(self.0.written_elsewhere.load(Ordering::SeqCst))
     }
 }
 
@@ -461,10 +471,132 @@ fn k40_a_part_of_a_file_is_mounted_through_one_device() {
     assert_eq!(loops::sole_mount(30), Err(EBUSY));
     drop(second);
     assert_eq!(loops::sole_mount(30), Ok(()));
+
+    // A swap area writes its bytes as a mount does.
+    let swap = Claim::swap(loops::extent(32)).unwrap();
+    assert_eq!([30, 32].map(loops::sole_mount), [Err(EBUSY), Ok(())]);
+    drop(swap);
     for number in 30..=34 {
         loops::detach(number).unwrap();
     }
     drop(nodes);
+}
+
+/// Another device with the same bytes could change a page that is in swap, or
+/// show it to whoever may read that device. One that is only attached counts,
+/// since it can be opened later.
+#[test]
+fn k41_no_other_device_has_the_bytes_of_a_swap_area() {
+    let file = FileId { mount: 0x67, device: 1, inode: 9 };
+    let shared = image(16 * 512);
+    let window = |offset, sectors: u64| Settings { offset, size_limit: sectors * 512, ..Settings::NEW };
+    let attach = |number, settings| loops::attach(number, File(shared.clone()), file, settings);
+    let _nodes = [50, 51, 52].map(opened);
+    attach(50, window(0, 8)).unwrap();
+    for read_only in [false, true] {
+        attach(51, Settings { read_only, ..window(7 * 512, 8) }).unwrap();
+        assert_eq!(loops::sole_swap(50), Err(EBUSY), "read_only {read_only}");
+        loops::detach(51).unwrap();
+    }
+    attach(51, window(8 * 512, 4)).unwrap();
+    let swap = Claim::swap(loops::extent(50)).unwrap();
+    assert_eq!(loops::sole_swap(50), Ok(()));
+
+    // Nor does one get them while the area is on.
+    for read_only in [false, true] {
+        assert_eq!(attach(52, Settings { read_only, ..window(0, 1) }), Err(EBUSY), "read_only {read_only}");
+    }
+    let status = loops::status(51).unwrap();
+    assert_eq!(loops::set_status(51, &Info64 { offset: 7 * 512, ..status }), Err(EBUSY));
+    loops::set_status(51, &Info64 { offset: 9 * 512, ..status }).unwrap();
+    drop(swap);
+    attach(52, window(0, 1)).unwrap();
+    let _: [(); 3] = [50, 51, 52].map(|number| loops::detach(number).unwrap());
+}
+
+/// A device grows when its file does, which must not reach a swap area's bytes.
+#[test]
+fn k41_a_device_does_not_grow_into_a_swap_area() {
+    let file = FileId { mount: 0x68, device: 1, inode: 9 };
+    let shared = image(4 * 512);
+    let nodes = [53, 54].map(opened);
+    let attach = |number, settings| loops::attach(number, File(shared.clone()), file, settings);
+    attach(53, Settings::NEW).unwrap();
+    shared.bytes.lock().unwrap().resize(8 * 512, 0);
+    attach(54, Settings { offset: 4 * 512, ..Settings::NEW }).unwrap();
+    let swap = Claim::swap(loops::extent(54)).unwrap();
+    assert_eq!(loops::sole_swap(54), Ok(()));
+    assert_eq!(loops::set_capacity(53), Err(EBUSY));
+    assert_eq!(nodes[0].num_blocks(), 4);
+    drop(swap);
+    loops::set_capacity(53).unwrap();
+    assert_eq!(nodes[0].num_blocks(), 8);
+    let _: [(); 2] = [53, 54].map(|number| loops::detach(number).unwrap());
+}
+
+/// A write to a device that was detached can still be on its way to the file.
+#[test]
+fn k41_a_device_that_closes_the_file_still_has_its_bytes() {
+    let file = FileId { mount: 0x6b, device: 1, inode: 9 };
+    let shared = image(512);
+    let nodes = [57, 58].map(opened);
+    for number in [57, 58] {
+        loops::attach(number, File(shared.clone()), file, Settings::NEW).unwrap();
+    }
+    nodes[1].write_block(0, &[1; 512]).unwrap();
+    shared.frozen.store(true, Ordering::SeqCst);
+    let detached = std::thread::spawn(|| loops::detach(58));
+    wait_for("the detach did not sync the file", || shared.syncs.load(Ordering::SeqCst) == 1);
+    let closing = loops::sole_swap(57);
+    shared.frozen.store(false, Ordering::SeqCst);
+    detached.join().unwrap().unwrap();
+    assert_eq!((closing, loops::sole_swap(57)), (Err(EBUSY), Ok(())));
+    loops::detach(57).unwrap();
+}
+
+/// Swap makes a request that the file had no memory for again itself. Others
+/// wait for the device's next request, so this one does not wait here.
+#[test]
+fn k41_swap_without_memory_is_answered_at_once() {
+    let (_node, shared) = (opened(56), image(8 * 512));
+    loops::attach(56, File(shared.clone()), FileId { mount: 0x6a, ..FILE }, Settings::NEW).unwrap();
+    let swap = Claim::swap(loops::extent(56)).unwrap();
+    let device = loops::attached(56).unwrap();
+    shared.no_memory.store(1, Ordering::SeqCst);
+    assert_eq!(device.write_blocks(0, 1, &[7; 512]), Err(BlockError::OutOfMemory));
+    assert_eq!(device.write_blocks(0, 1, &[7; 512]), Ok(()));
+    assert_eq!(device.flush(), Ok(()), "a write made again is not a lost one");
+    shared.no_memory.store(1, Ordering::SeqCst);
+    let mut bytes = [0; 512];
+    assert_eq!(device.read_blocks(0, 1, &mut bytes), Err(BlockError::OutOfMemory));
+    assert_eq!(device.read_blocks(0, 1, &mut bytes), Ok(()));
+    assert_eq!(bytes, [7; 512]);
+    drop((device, swap));
+    loops::detach(56).unwrap();
+}
+
+/// Whoever can read the file can read each page that goes to swap in it.
+#[test]
+fn k41_a_file_open_to_others_is_not_for_swap() {
+    let (_node, shared) = (opened(55), image(4 * 512));
+    loops::attach(55, File(shared.clone()), FileId { mount: 0x69, ..FILE }, Settings::NEW).unwrap();
+    shared.open_to_others.store(true, Ordering::SeqCst);
+    assert_eq!(loops::sole_swap(55), Err(EACCES));
+    shared.open_to_others.store(false, Ordering::SeqCst);
+    assert_eq!(loops::sole_swap(55), Ok(()));
+    loops::detach(55).unwrap();
+}
+
+/// The file's mode does not stop a descriptor opened before it was root's.
+#[test]
+fn k41_a_file_that_another_can_write_is_not_for_swap() {
+    let (_node, shared) = (opened(59), image(4 * 512));
+    loops::attach(59, File(shared.clone()), FileId { mount: 0x6c, ..FILE }, Settings::NEW).unwrap();
+    shared.written_elsewhere.store(true, Ordering::SeqCst);
+    assert_eq!(loops::sole_swap(59), Err(EBUSY));
+    shared.written_elsewhere.store(false, Ordering::SeqCst);
+    assert_eq!(loops::sole_swap(59), Ok(()));
+    loops::detach(59).unwrap();
 }
 
 #[test]
