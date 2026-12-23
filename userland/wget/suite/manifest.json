@@ -381,6 +381,438 @@
       "env": {
         "LOOPBACK_PEER": "1"
       }
+    },
+    {
+      "id": "http-login",
+      "argv": [
+        "-q",
+        "-O",
+        "-",
+        "--http-user=u",
+        "--http-password=p",
+        "http://127.0.0.1:49417/auth"
+      ],
+      "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      }
+    },
+    {
+      "id": "early-login",
+      "argv": [
+        "-q",
+        "-O",
+        "-",
+        "--auth-no-challenge",
+        "--user=u",
+        "--password=p",
+        "http://127.0.0.1:49417/echo"
+      ],
+      "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      }
+    },
+    {
+      "id": "post-data",
+      "argv": [
+        "-q",
+        "-O",
+        "-",
+        "--post-data=a=1&b=2",
+        "--header=X-Probe: yes",
+        "-U",
+        "agent/1",
+        "--referer=http://from/",
+        "--no-cache",
+        "http://127.0.0.1:49417/echo"
+      ],
+      "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      }
+    },
+    {
+      "id": "post-file",
+      "argv": [
+        "-q",
+        "-O",
+        "-",
+        "--post-file=body",
+        "http://127.0.0.1:49417/echo"
+      ],
+      "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      },
+      "fixture": "inputs"
+    },
+    {
+      "id": "put-file",
+      "argv": [
+        "-q",
+        "-O",
+        "-",
+        "--method=PUT",
+        "--body-file=body",
+        "http://127.0.0.1:49417/echo"
+      ],
+      "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      },
+      "fixture": "inputs"
+    },
+    {
+      "id": "patch-data",
+      "argv": [
+        "-q",
+        "-O",
+        "-",
+        "--method=PATCH",
+        "--body-data=x=1",
+        "http://127.0.0.1:49417/echo"
+      ],
+      "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      }
+    },
+    {
+      "id": "quota",
+      "argv": [
+        "-q",
+        "-r",
+        "-Q",
+        "1",
+        "-nH",
+        "http://127.0.0.1:49417/site/"
+      ],
+      "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      },
+      "tree": [
+        "site"
+      ]
+    },
+    {
+      "id": "level",
+      "argv": [
+        "-q",
+        "-r",
+        "-l",
+        "1",
+        "-nH",
+        "--cut-dirs=1",
+        "-P",
+        "got",
+        "http://127.0.0.1:49417/site/"
+      ],
+      "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      },
+      "tree": [
+        "got"
+      ]
+    },
+    {
+      "id": "accept",
+      "argv": [
+        "-q",
+        "-r",
+        "-nd",
+        "-P",
+        "got",
+        "-A",
+        "*.png,txt",
+        "http://127.0.0.1:49417/site/"
+      ],
+      "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      },
+      "tree": [
+        "got"
+      ]
+    },
+    {
+      "id": "reject",
+      "argv": [
+        "-q",
+        "-r",
+        "-nH",
+        "-np",
+        "-P",
+        "got",
+        "-R",
+        "png,*.css",
+        "http://127.0.0.1:49417/site/"
+      ],
+      "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      },
+      "tree": [
+        "got"
+      ]
+    },
+    {
+      "id": "include",
+      "argv": [
+        "-q",
+        "-r",
+        "-nH",
+        "-P",
+        "got",
+        "-I",
+        "/site",
+        "-X",
+        "/site/sub",
+        "http://127.0.0.1:49417/site/"
+      ],
+      "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      },
+      "tree": [
+        "got"
+      ]
+    },
+    {
+      "id": "span",
+      "argv": [
+        "-q",
+        "-r",
+        "-l",
+        "1",
+        "-H",
+        "-D",
+        "localhost",
+        "-P",
+        "got",
+        "-A",
+        "far.html",
+        "http://127.0.0.1:49417/site/"
+      ],
+      "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      },
+      "tree": [
+        "got"
+      ]
+    },
+    {
+      "id": "offline",
+      "argv": [
+        "-q",
+        "-p",
+        "-k",
+        "-K",
+        "-E",
+        "-nH",
+        "-P",
+        "got",
+        "http://127.0.0.1:49417/site/"
+      ],
+      "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      },
+      "tree": [
+        "got"
+      ]
+    },
+    {
+      "id": "offline-site",
+      "argv": [
+        "-q",
+        "-r",
+        "-l",
+        "1",
+        "-k",
+        "-E",
+        "-nH",
+        "-P",
+        "got",
+        "http://127.0.0.1:49417/site/"
+      ],
+      "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      },
+      "tree": [
+        "got"
+      ]
+    },
+    {
+      "id": "keep",
+      "argv": [
+        "-q",
+        "-nc",
+        "-i",
+        "urls"
+      ],
+      "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      },
+      "fixture": "inputs",
+      "tree": [
+        "a.txt",
+        "a.txt.1",
+        "b.txt"
+      ]
+    },
+    {
+      "id": "given-name",
+      "argv": [
+        "-q",
+        "--content-disposition",
+        "http://127.0.0.1:49417/named"
+      ],
+      "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      },
+      "tree": [
+        "named",
+        "given.txt"
+      ]
+    },
+    {
+      "id": "last-name",
+      "argv": [
+        "-q",
+        "--trust-server-names",
+        "--max-redirect=1",
+        "http://127.0.0.1:49417/old"
+      ],
+      "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      },
+      "tree": [
+        "old",
+        "new.txt"
+      ]
+    },
+    {
+      "id": "log",
+      "argv": [
+        "-nv",
+        "-o",
+        "log",
+        "-4",
+        "http://127.0.0.1:49417/files/a.txt"
+      ],
+      "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      },
+      "tree": [
+        "a.txt"
+      ]
+    },
+    {
+      "id": "retry-busy",
+      "argv": [
+        "-q",
+        "-O",
+        "-",
+        "-t",
+        "4",
+        "--waitretry=1",
+        "--retry-on-http-error=503",
+        "-T",
+        "9",
+        "--connect-timeout=5",
+        "--read-timeout=5",
+        "http://127.0.0.1:49417/flaky"
+      ],
+      "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      }
+    },
+    {
+      "id": "slow",
+      "argv": [
+        "-q",
+        "-w",
+        "1",
+        "--random-wait",
+        "--limit-rate=100k",
+        "-O",
+        "-",
+        "http://127.0.0.1:49417/files/a",
+        "http://127.0.0.1:49417/files/b"
+      ],
+      "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      }
+    },
+    {
+      "id": "cookies",
+      "argv": [
+        "-q",
+        "-O",
+        "-",
+        "--save-cookies=jar",
+        "--keep-session-cookies",
+        "http://127.0.0.1:49417/login"
+      ],
+      "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      }
+    },
+    {
+      "id": "cookies-sent",
+      "argv": [
+        "-q",
+        "-O",
+        "-",
+        "--load-cookies=jar",
+        "http://127.0.0.1:49417/echo"
+      ],
+      "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      },
+      "fixture": "inputs"
+    },
+    {
+      "id": "packed",
+      "argv": [
+        "-q",
+        "-O",
+        "-",
+        "--compression=auto",
+        "http://127.0.0.1:49417/packed"
+      ],
+      "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      }
+    },
+    {
+      "id": "authority",
+      "argv": [
+        "-q",
+        "-O",
+        "-",
+        "--ca-certificate=ca.pem",
+        "https://127.0.0.1:49405/secure"
+      ],
+      "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      },
+      "fixture": "authority"
     }
   ]
 }

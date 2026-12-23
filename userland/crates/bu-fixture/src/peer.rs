@@ -5,6 +5,7 @@ mod clients;
 mod download;
 #[path = "../../../ntpd/suite/peer.rs"]
 mod ntp;
+mod site;
 mod submission;
 use std::{
     io::{self, Read, Write},
@@ -81,9 +82,27 @@ pub fn port(program: &str, id: &str) -> Option<u16> {
         ("whois", "local") => 49415,
         ("curl", "fail" | "fail-shown") => 49414,
         ("curl", "found") => 49401,
+        ("curl", "authority") => 49405,
+        ("curl", "names") => 49418,
+        ("wget", "authority") => 49405,
         ("wget", "recursive") => 49404,
         ("wget", "spider-found") => 49386,
         ("nc", "zero") => 49387,
+        // The option cases of curl and wget share one small site each.
+        (
+            "curl",
+            "form" | "query" | "data" | "json" | "upload" | "logins" | "limits" | "any-login"
+            | "bearer" | "error-body" | "headers" | "part" | "rest" | "config" | "startup" | "jar"
+            | "jar-sent" | "proxy" | "connect-to" | "trusted" | "since" | "retry" | "into"
+            | "literal",
+        ) => 49416,
+        (
+            "wget",
+            "http-login" | "early-login" | "post-data" | "post-file" | "put-file" | "patch-data"
+            | "quota" | "level" | "accept" | "reject" | "include" | "span" | "offline"
+            | "offline-site" | "keep" | "given-name" | "last-name" | "log" | "retry-busy" | "slow"
+            | "cookies" | "cookies-sent" | "packed",
+        ) => 49417,
         // start() binds no socket for CLOSED, so these cases see a refusal.
         ("whois" | "telnet" | "rdate", "refused") => CLOSED,
         _ => return None,
@@ -105,7 +124,7 @@ impl Peer {
             return Ok(p);
         };
         let addr = (Ipv4Addr::LOCALHOST, port);
-        if matches!(port, 49355 | 49357 | 49360 | 49363..=49368 | 49386 | 49387 | 49401..=49407 | 49409..=49415 | 49421..=49430 | 49451 | 49453 | 49454)
+        if matches!(port, 49355 | 49357 | 49360 | 49363..=49368 | 49386 | 49387 | 49401..=49407 | 49409..=49418 | 49421..=49430 | 49451 | 49453 | 49454)
         {
             let listener = TcpListener::bind(addr)?;
             p.listener = Some(listener.try_clone()?);
@@ -126,10 +145,11 @@ impl Peer {
                         check(&query == b"object\r\n")?;
                         stream.write_all(b"key: one\r\nkey: two\r\n")
                     }
-                    49401..=49404 | 49406..=49407 | 49409 | 49411..=49412 | 49414 => {
+                    49401..=49404 | 49406..=49407 | 49409 | 49411..=49412 | 49414 | 49418 => {
                         download::serve(stream, listener, port)
                     }
                     49421..=49430 => advisory::serve(stream, listener, port),
+                    49416 | 49417 => site::serve(stream, listener, port),
                     49386 => clients::spider(stream, listener),
                     49387 => clients::probe(stream),
                     49405 => bu_tls::fixture::serve(stream),

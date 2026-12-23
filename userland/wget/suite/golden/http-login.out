@@ -1,0 +1,4 @@
+GET /auth HTTP/1.1
+Authorization: Basic dTpw
+Host: {loopback}:49417
+

@@ -49,7 +49,7 @@ fn proof(input: &[u8]) -> Vec<u8> {
     }
     der(48, &[&der(2, &[&r]), &der(2, &[&s])])
 }
-fn identity() -> Vec<u8> {
+pub(crate) fn identity() -> Vec<u8> {
     let alg = bytes("300a06082a8648ce3d040302");
     let name = bytes("300c310a300806035504030c0154");
     let dates = der(48, &[b"\x17\r200101000000Z", b"\x17\r491231235959Z"]);
@@ -68,6 +68,25 @@ fn identity() -> Vec<u8> {
             &pubkey,
         ],
     );
+    // A CA certificate for localhost and the loopback address, so a client can
+    // name it with --cacert (RFC 5280 sections 4.2.1.6 and 4.2.1.9).
+    let names = der(
+        48,
+        &[
+            &der(0x82, &[b"localhost"]),
+            &der(0x87, &[&std::net::Ipv4Addr::LOCALHOST.octets()]),
+        ],
+    );
+    let extensions = der(
+        48,
+        &[
+            &der(
+                48,
+                &[&bytes("0603551d130101ff"), &der(4, &[&bytes("30030101ff")])],
+            ),
+            &der(48, &[&bytes("0603551d11"), &der(4, &[&names])]),
+        ],
+    );
     let tbs = der(
         48,
         &[
@@ -77,6 +96,7 @@ fn identity() -> Vec<u8> {
             &dates,
             &name,
             &spki,
+            &der(0xa3, &[&extensions]),
         ],
     );
     der(48, &[&tbs, &alg, &der(3, &[&[0], &proof(&tbs)])])

@@ -39,8 +39,7 @@ fn existing_downloads() -> Result<()> {
         file: Some(f),
         modified: Some(SystemTime::now()),
         offset: 0,
-        written: false,
-        nested: false,
+        ..Default::default()
     };
     let mut walk = spider::Walk::new(base.clone(), None);
     walk.robots = Some(Vec::new());
@@ -49,12 +48,7 @@ fn existing_downloads() -> Result<()> {
         timestamp: true,
         ..Default::default()
     };
-    let mut job = Job {
-        opt: &opt,
-        output: None,
-        status: 0,
-        received: 0,
-    };
+    let mut job = Job::new(&opt);
     let unchanged = web::get(&mut job, &base, &mut target, &mut walk, 0);
     target.file.as_ref().unwrap().set_len(3)?;
     target.offset = 3;
@@ -139,21 +133,9 @@ fn large_mirror() -> Result<()> {
         file: Some(file),
         modified: Some(UNIX_EPOCH),
         offset: 0,
-        written: false,
-        nested: false,
+        ..Default::default()
     };
-    let result = web::get(
-        &mut Job {
-            opt: &opt,
-            output: None,
-            status: 0,
-            received: 0,
-        },
-        &url,
-        &mut target,
-        &mut walk,
-        0,
-    );
+    let result = web::get(&mut Job::new(&opt), &url, &mut target, &mut walk, 0);
     let saved = std::fs::read(&name)?;
     std::fs::remove_file(name)?;
     result?;
@@ -196,21 +178,9 @@ fn resume_complete() -> Result<()> {
         file: Some(file),
         modified: None,
         offset: 16,
-        written: false,
-        nested: false,
+        ..Default::default()
     };
-    let result = web::get(
-        &mut Job {
-            opt: &opt,
-            output: None,
-            status: 0,
-            received: 0,
-        },
-        &url,
-        &mut target,
-        &mut walk,
-        0,
-    );
+    let result = web::get(&mut Job::new(&opt), &url, &mut target, &mut walk, 0);
     std::fs::remove_file(name)?;
     result?;
     assert!(walk.queue().iter().any(|url| url.path() == b"/child"));
@@ -256,7 +226,7 @@ fn document_base() -> Result<()> {
 #[test]
 fn option_spellings() -> Result<()> {
     let (opts, _) = Options::parse(
-        ["-rnp", "--no-check-cert", "--out=file", "url"]
+        ["-rnp", "--no-check-cert", "--output-d=file", "url"]
             .into_iter()
             .map(OsString::from),
     )?;
@@ -280,22 +250,11 @@ fn directory_redirect() -> Result<()> {
         ..Default::default()
     };
     let mut walk = spider::Walk::new(url.clone(), None);
-    let mut target = Target::new(&opt, &url, &mut walk)?;
-    let result = web::get(
-        &mut Job {
-            opt: &opt,
-            output: None,
-            status: 0,
-            received: 0,
-        },
-        &url,
-        &mut target,
-        &mut walk,
-        0,
-    );
+    let mut target = Target::new(&opt, &url, &mut walk, false)?;
+    let result = web::get(&mut Job::new(&opt), &url, &mut target, &mut walk, 0);
     let saved = std::fs::read(dir.join("docs/index.html"));
-    let child = Target::new(&opt, &url.resolve(b"/docs/one.html")?, &mut walk);
-    let again = Target::new(&opt, &url, &mut walk);
+    let child = Target::new(&opt, &url.resolve(b"/docs/one.html")?, &mut walk, false);
+    let again = Target::new(&opt, &url, &mut walk, false);
     std::fs::remove_dir_all(dir)?;
     result?;
     assert_eq!(saved?, b"page");
@@ -362,12 +321,7 @@ fn post_data_and_see_other() -> Result<()> {
         ]
         .into_iter(),
     )?;
-    let mut job = Job {
-        opt: &opt,
-        output: None,
-        status: 0,
-        received: 0,
-    };
+    let mut job = Job::new(&opt);
     job.run(urls)?;
     let seen = worker.join().unwrap()?;
     let saved = std::fs::read(&name)?;
