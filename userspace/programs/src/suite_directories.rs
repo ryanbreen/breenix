@@ -649,6 +649,13 @@ static SUITE: Suite = suite("directories", "Directories & links", &[
         case("parent-nlink", "ext2 mkdir and rmdir update the parent directory link count", mkdir_rmdir_parent_nlink),
         case("reclaim", "rmdir returns the directory's inode and block to the filesystem's free counts", mkdir_rmdir_reclaim),
     ]),
+    category("held", "rmdir & open of held directories", &[
+        case("open", "rmdir removes an open empty directory, whose descriptor keeps an unlinked, empty one that takes no new entry", held_open),
+        case("nonempty", "rmdir of an open directory with entries fails with ENOTEMPTY", held_nonempty),
+        case("cwd", "rmdir removes a working directory, from which a new name is ENOENT", held_cwd),
+        case("mount-point", "rmdir of a mount point fails with EBUSY, and a held directory on tmpfs is removed", held_mount_point),
+        case("directory-link", "O_DIRECTORY with O_NOFOLLOW on a symlink fails with ENOTDIR", held_directory_link),
+    ]),
     category("readdir", "readdir & seekdir", &[
         case("entries", "readdir returns every child exactly once without imposing lexical order", readdir_entries),
         case("dot", "readdir includes dot with the directory inode", readdir_dot),
@@ -712,7 +719,7 @@ static SUITE: Suite = suite("directories", "Directories & links", &[
         case("relative-create", "mkdir and rename with relative paths operate in the working directory", cwd_relative_create),
         case("renamed", "getcwd follows a renamed working directory to its new pathname", cwd_renamed),
         case("ancestor-renamed", "getcwd follows a renamed ancestor of the working directory", cwd_ancestor_renamed),
-        case("removed", "rmdir of cwd returns EBUSY or Linux getcwd of removed cwd returns ENOENT", cwd_removed),
+        case("removed", "rmdir removes a working directory, whose getcwd fails with ENOENT", cwd_removed),
         case("small-buffer", "getcwd with an insufficient buffer fails with ERANGE", cwd_small_buffer),
         case("not-dir", "chdir to a regular file fails with ENOTDIR and keeps cwd", cwd_not_dir),
         case("missing", "chdir to a missing path fails with ENOENT and keeps cwd", cwd_missing),
@@ -930,6 +937,92 @@ fn mkdir_rmdir_reclaim() -> CaseResult {
     fail(format!(
         "after {N} rmdirs free inodes and blocks are {now:?}, not {base:?}"
     ))
+}
+
+/// The raw return of a call on `name` in the directory `fd` holds.
+fn at(n: u64, fd: Fd, name: &str, args: [u64; 2]) -> i64 {
+    let name = cpath(name);
+    // SAFETY: the NUL-terminated name lives through the call.
+    unsafe { raw::syscall4(n, fd.raw(), name.as_ptr() as u64, args[0], args[1]) as i64 }
+}
+
+/// rmdir(2) of the empty directory `p` while a descriptor holds it.
+fn removed_while_open(p: &str) -> CaseResult {
+    let held = Directory::open(p)?;
+    let fd = held.file.fd();
+    let ino = fs::fstat(fd)?.st_ino;
+    fs::rmdir(p)?;
+    errno(observed::stat(p, false), 2)?;
+    let gone = fs::fstat(fd)?;
+    check(gone.st_ino == ino && gone.is_dir() && gone.st_nlink == 0, "fstat does not show an unlinked directory")?;
+    check(dirents(fd)?.is_empty(), "a removed directory lists entries")?;
+    errno(at(nr::OPENAT, fd, "new", [u64::from(O_CREAT | O_RDWR), 0o666]), 2)?;
+    errno(at(nr::MKDIRAT, fd, "new", [0o777, 0]), 2)?;
+    request(nr::FCHMOD, [fd.raw(), 0o700, 0, 0])?;
+    check(fs::fstat(fd)?.st_mode & 0o7777 == 0o700, "fchmod of a removed directory was lost")?;
+    request(nr::FSYNC, [fd.raw(), 0, 0, 0])?;
+    // The name makes another directory, and the descriptor keeps the first.
+    fs::mkdir(p, 0o755)?;
+    check(stat(p, false)?.st_nlink == 2 && fs::fstat(fd)?.st_nlink == 0, "the new directory is the removed one")?;
+    fs::rmdir(p)?;
+    Ok(())
+}
+
+fn held_open() -> CaseResult {
+    let f = Tree::new()?;
+    removed_while_open(&f.dir("dir")?)
+}
+
+fn held_nonempty() -> CaseResult {
+    let f = Tree::new()?;
+    let p = f.dir("dir")?;
+    let entry = f.file("dir/file", b"data")?;
+    let _held = Directory::open(&p)?;
+    errno(observed::rmdir(&p), 39)?;
+    bytes(&entry, b"data")
+}
+
+fn held_cwd() -> CaseResult {
+    let f = Tree::new()?;
+    let p = f.dir("dir")?;
+    process::chdir(&cpath(&p))?;
+    fs::rmdir(&p)?;
+    errno(observed::stat(&p, false), 2)?;
+    errno(observed::mkdir("new", 0o777), 2)?;
+    errno(observed::open("new", O_CREAT | O_RDWR), 2)?;
+    process::chdir(b"/\0")?;
+    Ok(())
+}
+
+fn held_mount_point() -> CaseResult {
+    let f = Tree::new()?;
+    let p = f.dir("mount")?;
+    let (target, kind) = (cpath(&p), cpath("tmpfs"));
+    // SAFETY: the NUL-terminated strings live through the call; tmpfs takes no data.
+    let mounted = unsafe {
+        raw::syscall5(nr::MOUNT, kind.as_ptr() as u64, target.as_ptr() as u64, kind.as_ptr() as u64, 0, 0)
+    };
+    Error::from_syscall(mounted as i64)?;
+    let result = (|| {
+        errno(observed::rmdir(&p), 16)?;
+        let inner = format!("{p}/dir");
+        fs::mkdir(&inner, 0o755)?;
+        removed_while_open(&inner)
+    })();
+    request(nr::UMOUNT2, [target.as_ptr() as u64, 0, 0, 0])?;
+    result?;
+    fs::rmdir(&p)?;
+    Ok(())
+}
+
+fn held_directory_link() -> CaseResult {
+    let f = Tree::new()?;
+    let d = f.dir("dir")?;
+    let link = f.sym("link", &d)?;
+    errno(observed::open(&link, O_RDONLY | O_DIRECTORY | O_NOFOLLOW), 20)?;
+    errno(observed::open(&link, O_RDONLY | O_NOFOLLOW), 40)?;
+    File::open(&link, O_RDONLY | O_DIRECTORY)?;
+    Ok(())
 }
 
 fn readdir_entries() -> CaseResult {
@@ -1620,21 +1713,10 @@ fn cwd_removed() -> CaseResult {
     let f = Tree::new()?;
     let d = f.dir("dir")?;
     process::chdir(&cpath(&d))?;
-    // POSIX rmdir permits EBUSY for a cwd; successful removal makes getcwd
-    // ENOENT a Linux ABI policy check, rather than a universal POSIX rule.
-    match fs::rmdir(&d) {
-        Err(Error::Os(libbreenix::Errno::EBUSY)) => {
-            check(
-                stat(".", false)?.st_ino == stat(&d, false)?.st_ino,
-                "EBUSY changed cwd",
-            )?;
-            check(cwd()? == d, "EBUSY changed pathname")
-        }
-        other => {
-            other?;
-            errno(observed::getcwd(&mut [0; 256]), 2)
-        }
-    }
+    // POSIX rmdir permits EBUSY for a cwd. Removing it is this kernel's policy
+    // (DEV-675), and getcwd(2) then documents ENOENT.
+    fs::rmdir(&d)?;
+    errno(observed::getcwd(&mut [0; 256]), 2)
 }
 
 fn cwd_small_buffer() -> CaseResult {
@@ -1927,8 +2009,8 @@ fn permissions_chmod_dir() -> CaseResult {
     let fd = File::open(&p, O_RDONLY | O_DIRECTORY)?;
     request(nr::FCHMOD, [fd.fd().raw(), 0o2750, 0, 0])?;
     check(fs::fstat(fd.fd())?.st_mode & 0o177777 == 0o42750, "fchmod directory mode or type differs")?;
-    // A counted directory handle follows the existing cwd EBUSY policy.
-    errno(observed::rmdir(&p), 16)?;
+    // The descriptor's calls go on working on the removed directory.
+    fs::rmdir(&p)?;
     request(nr::FCHOWN, [fd.fd().raw(), 1001, 1001, 0])?;
     unprivileged()?;
     request(nr::FCHOWN, [fd.fd().raw(), u32::MAX as u64, 1001, 0])?;

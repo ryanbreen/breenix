@@ -65,6 +65,32 @@
       ]
     },
     {
+      "id": "held",
+      "title": "rmdir & open of held directories",
+      "cases": [
+        {
+          "id": "open",
+          "title": "rmdir removes an open empty directory, whose descriptor keeps an unlinked, empty one that takes no new entry"
+        },
+        {
+          "id": "nonempty",
+          "title": "rmdir of an open directory with entries fails with ENOTEMPTY"
+        },
+        {
+          "id": "cwd",
+          "title": "rmdir removes a working directory, from which a new name is ENOENT"
+        },
+        {
+          "id": "mount-point",
+          "title": "rmdir of a mount point fails with EBUSY, and a held directory on tmpfs is removed"
+        },
+        {
+          "id": "directory-link",
+          "title": "O_DIRECTORY with O_NOFOLLOW on a symlink fails with ENOTDIR"
+        }
+      ]
+    },
+    {
       "id": "readdir",
       "title": "readdir & seekdir",
       "cases": [
@@ -310,7 +336,7 @@
         },
         {
           "id": "removed",
-          "title": "rmdir of cwd returns EBUSY or Linux getcwd of removed cwd returns ENOENT"
+          "title": "rmdir removes a working directory, whose getcwd fails with ENOENT"
         },
         {
           "id": "small-buffer",
