@@ -28,7 +28,7 @@ for lane in image sync-cache; do
         cp -R "$(dirname "$fork")" "$snapshot"
         cp -R "$(dirname "$fork")-hosted" "$snapshot-hosted"
         export BREENIX_RUST_FORK_LIBRARY="$root/$snapshot/library"
-        nice -n 15 userspace/programs/build.sh --arch aarch64 --userland-bin cat
+        nice -n 15 userspace/programs/build.sh --arch aarch64 -p cat
         cp userspace/programs/target/aarch64-breenix/release/cat stage/bin/cat
         # C commands also carry Rust code from the image's static libc.
         nice -n 15 scripts/breenix-cc --arch aarch64 -O2 userspace/sdk-suite/hello.c -o stage/bin/hello

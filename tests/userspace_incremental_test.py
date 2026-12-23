@@ -59,6 +59,31 @@ class IncrementalTests(unittest.TestCase):
             os.utime(linker, ns=(edited, edited))
             self.assertFalse(build())
 
+    def test_a_changed_libc_relinks_a_userland_command(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp).resolve()
+            (project / 'src').mkdir()
+            (project / 'libc').mkdir()
+            (project / 'Cargo.toml').write_text('[package]\nname="command"\nversion="0.1.0"\nedition="2021"\n')
+            (project / 'src/main.rs').write_text('fn main() {}\n')
+            archive = project / 'libc/libc.a'
+            archive.write_bytes(b'!<arch>\n')
+            host = next(line.split(': ')[1] for line in subprocess.check_output(['rustc', '-vV'], text=True).splitlines()
+                        if line.startswith('host:'))
+            env = {key: value for key, value in os.environ.items()
+                   if key not in ('CARGO_ENCODED_RUSTFLAGS', 'CARGO_TARGET_DIR', 'CARGO_BUILD_TARGET_DIR')}
+            env.update(RUSTC_WRAPPER=str(ROOT / 'userspace/programs/image-rustc.py'),
+                       RUSTFLAGS=f'-L native={archive.parent}')
+            def fresh():
+                output = subprocess.check_output(['cargo', 'build', '--offline', '--target', host,
+                                                  '--message-format=json'], cwd=project, env=env, text=True)
+                return [message['fresh'] for message in map(json.loads, output.splitlines())
+                        if message['reason'] == 'compiler-artifact']
+            self.assertEqual((fresh(), fresh()), ([False], [True]))
+            edited = time.time_ns() + 2_000_000_000
+            os.utime(archive, ns=(edited, edited))
+            self.assertEqual(fresh(), [False])
+
     def test_install_validation_rejects_removed_target_despite_stale_executable(self):
         source = (ROOT / 'userspace/programs/build.sh').read_text()
         validation = source[source.index('CURRENT_TARGETS='):source.index('# Check producer names')]

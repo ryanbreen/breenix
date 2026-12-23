@@ -70,6 +70,9 @@ checkout at the desired commit or supply another local commit to build in
 a temporary checkout. The same site file and staged toolchain are required.
 Prepare the pinned Rust library as for a source build. If using a snapshot,
 its pins and overlay must match the requested revision.
+On a Mac with [build lanes](lanes.md), run the upgrade in one, which has the
+last build's outputs:
+`scripts/lanes.py run --task 'dev VM upgrade' --commit REF -- scripts/devvm.sh upgrade --sha HEAD`.
 
 ```sh
 scripts/devvm.sh stop

@@ -14,6 +14,7 @@ use std::env;
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -1075,19 +1076,83 @@ fn checkout(repo: &Path, source: &Path, commit: &str) -> Result<()> {
     Ok(())
 }
 
-/// Run the image recipe that scripts/vm-persistent.sh runs, without the kernel or network.
-fn build(source: &Path, arch: &str) -> Result<(tempfile::TempDir, Tree)> {
+/// Read what scripts/install-layout.sh put under `root`. `owners` is its list of the owners
+/// that an unprivileged build cannot set.
+pub(super) fn layout_tree(root: &Path, owners: &str) -> Result<Tree> {
+    let owners: BTreeMap<&Path, &str> = owners
+        .lines()
+        .filter_map(|line| line.split_once('\t'))
+        .map(|(owner, path)| (Path::new(path), owner))
+        .collect();
+    let mut tree = Tree::new();
+    let mut pending: Vec<_> = ROOTS.map(|path| root.join(&path[1..])).into();
+    while let Some(file) = pending.pop() {
+        let name = file.strip_prefix(root)?.to_str().ok_or("name is not UTF-8")?;
+        let path = format!("/{name}");
+        if path == IMAGE_RECORDS {
+            continue;
+        }
+        let metadata = fs::symlink_metadata(&file)?;
+        let mode = format!("{:o}", metadata.permissions().mode() & 0o7777);
+        let (uid, gid) = owners
+            .get(file.as_path())
+            .and_then(|owner| owner.split_once(':'))
+            .unwrap_or(("0", "0"));
+        let (uid, gid) = (uid.parse()?, gid.parse()?);
+        let node = if metadata.is_symlink() {
+            let target = fs::read_link(&file)?.into_os_string().into_string();
+            Node::Link {
+                target: target.map_err(|_| format!("{path}: link target is not UTF-8"))?,
+            }
+        } else if metadata.is_dir() {
+            for entry in fs::read_dir(&file)? {
+                pending.push(entry?.path());
+            }
+            Node::Dir { mode, uid, gid }
+        } else {
+            let bytes = fs::read(&file)?;
+            Node::File {
+                sha256: format!("{:x}", Sha256::digest(&bytes)),
+                size: bytes.len() as u64,
+                mode,
+                uid,
+                gid,
+            }
+        };
+        let inode = metadata.ino().to_string();
+        tree.insert(path, Entry { inode, node });
+    }
+    Ok(tree)
+}
+
+/// Build the userland as the image does, without the kernel or network. With named commands,
+/// build and lay out only their programs.
+fn build(source: &Path, arch: &str, only: &[String]) -> Result<(tempfile::TempDir, Tree)> {
     let path = search_path();
-    let recipe: [&[&str]; 3] = [
-        &["scripts/rust-fork.sh", "sync"],
-        &["userspace/programs/build.sh", "--arch", arch],
-        &["scripts/create_ext2_disk.sh", "--arch", arch],
+    fs::create_dir_all(source.join("target"))?;
+    let files = tempfile::tempdir_in(source.join("target"))?;
+    let at = |name: &str| files.path().join(name).display().to_string();
+    let (programs, root, owners) = (at("programs"), at("root"), at("owners"));
+    // The target commit has its own recipe, and an older one has no named builds.
+    let named = !only.is_empty() && source.join("userspace/programs/build_plan.py").exists();
+    let mut recipe = vec![
+        vec!["scripts/rust-fork.sh", "sync"],
+        vec!["userspace/programs/build.sh", "--arch", arch],
     ];
+    if named {
+        recipe[1].extend(only.iter().flat_map(|name| ["-p", name.as_str()]));
+        recipe[1].extend(["--stage", &programs]);
+        let table = "libs/libbreenix/src/layout.tsv";
+        recipe.push(vec!["scripts/install-layout.sh", &root, &programs, table]);
+        fs::create_dir_all(files.path().join("root/etc/breenix"))?;
+    } else {
+        recipe.push(vec!["scripts/create_ext2_disk.sh", "--arch", arch]);
+    }
     let state = git_state(source)?;
     for words in recipe {
         eprintln!("bdev: {}", words.join(" "));
         let status = Command::new("/usr/bin/nice")
-            .args(["-n", "15"])
+            .args(["-n", "15", "/bin/sh", "-c", "umask 022; exec \"$@\"", "sh"])
             .arg(source.join(words[0]))
             .args(&words[1..])
             .current_dir(source)
@@ -1098,6 +1163,7 @@ fn build(source: &Path, arch: &str) -> Result<(tempfile::TempDir, Tree)> {
             .env_remove("CARGO_TARGET_DIR")
             .env_remove("CARGO_BUILD_TARGET_DIR")
             .env_remove("BREENIX_RUST_FORK_LIBRARY")
+            .envs(named.then_some(("BREENIX_EXT2_OWNERS", &owners)))
             .stdin(Stdio::null())
             .stdout(io::stderr())
             .status()?;
@@ -1109,12 +1175,19 @@ fn build(source: &Path, arch: &str) -> Result<(tempfile::TempDir, Tree)> {
     if git_state(source)? != state {
         return Err("the build changed its sources".into());
     }
+    if named {
+        let tree = layout_tree(Path::new(&root), &fs::read_to_string(&owners)?)?;
+        // The changes name files under this directory.
+        for directory in ROOTS {
+            fs::rename(format!("{root}{directory}"), files.path().join(&directory[1..]))?;
+        }
+        return Ok((files, tree));
+    }
     let image = source.join(if arch == "aarch64" {
         "target/ext2-aarch64.img"
     } else {
         "target/ext2.img"
     });
-    let files = tempfile::tempdir_in(source.join("target"))?;
     let tree = image_tree(&image, files.path(), &path)?;
     Ok((files, tree))
 }
@@ -1250,7 +1323,7 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
     if !state.ancestor_of_main {
         return Err(format!("{commit} is not on origin/main").into());
     }
-    let (files, wanted) = build(&source, &arch)?;
+    let (files, wanted) = build(&source, &arch, &only)?;
 
     on_box(&mut |live, image| {
         // The box was free for other work during the build.
