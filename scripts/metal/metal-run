@@ -693,7 +693,8 @@ def push_devbox(env, tools, version):
     return remote
 
 
-def build(boot_id, sha, features=None, suite=None, tools_profile=None, migration=False, milestone=None, kernel_only=False, live=False, paired_tools=False, replace_manager=False,
+def build(boot_id, sha, features=None, suite=None, tools_profile=None,
+          migration=False, milestone=None, kernel_only=False, live=False, paired_tools=False, replace_manager=False,
           devbox=None, replace_usr=False):
     """Detached: build in the metal build container, stream the inputs into the boot's stage folder, signal the driver."""
     validate_id(boot_id)

@@ -1181,7 +1181,3 @@ The branch head (`98de2fa2`) was then re-smoked directly:
   and run individually via `scripts/run-structure-tests.sh <stem>` (a
   symlinked `rust-fork/` in the worktree was not needed — these suites are
   std-only per that script's own header comment): 41 passed, 0 failed.
-- `python3 scripts/test_claim_lint.py`: exit 0 — the tool's documented MISS
-  cases (known, disclosed exemption gaps in the historical corpus, not
-  regressions) are unchanged from its own baseline; the suite itself
-  reports success.

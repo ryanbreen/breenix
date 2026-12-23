@@ -1,9 +1,7 @@
 # The boot path
 
-As of 2026-10-18 (S23), x86-64 requires evidence from x86-metal using the metal boot loop.
-The main path measures ARM64 QEMU, Parallels and VMware. Earlier x86 QEMU gate
-and landing requirements below are superseded by [the execution policy](x86-execution-policy.md);
-legacy QEMU commands require the operator's `BREENIX_ALLOW_X86_QEMU=1`.
+The path is measured on ARM64 QEMU, and on x86-64 through the metal boot loop
+([the execution policy](x86-execution-policy.md)).
 
 Breenix is brought up one milestone at a time, in the order a boot exercises it: arch
 bring-up, interrupts and time, devices, filesystems, the scheduler, the first userspace
@@ -35,7 +33,7 @@ devices milestone requires four class stages on each architecture: a storage dev
 and read, and a network device found. Each driver reports them through
 `kernel/src/drivers/device_class.rs`, which prints a `[devices] storage found:`,
 `storage initialized:`, `storage read:` or `network found:` line whatever the driver:
-QEMU's VirtIO and E1000, the Parallels and VMware devices, or the R240's AHCI disk and
+QEMU's VirtIO and E1000, or the R240's AHCI disk and
 BCM5720. "Found" comes from bus enumeration (a PCI class code, a VirtIO MMIO device ID,
 or a platform controller whose registers answer), "initialized" from a storage driver that
 attached a disk, and "read" from the completed root ext2 superblock read through the block layer.
@@ -80,13 +78,7 @@ the SIGKILL cleanup delay above can outlive the supervisor's slot lease.
 Boots start without waiting for host load to fall. Keep the VM window open on a Mac
 (`--display`); apply background policy to builds rather than an entire landing-gate command.
 
-Parallels VMs get the same class: `run.sh` creates each one with the system flag
-`vm.vcpuprio=6`, so `prl_vm_app` starts its vCPU threads at user-interactive QoS
-(priority 46) instead of the default class (priority 31) and declines later requests
-to change it. `run.sh` refuses to start a VM whose `config.pvs` does not carry the flag.
-
-QEMU-HVF remains a separate target from Parallels and VMware: its VirtIO
-devices and emulated GICv3 remain QEMU's. QEMU 11.0.3 supports that GIC with
+On QEMU-HVF the VirtIO devices and the emulated GICv3 are QEMU's. QEMU 11.0.3 supports that GIC with
 HVF. Its MMIO emulator requires ESR.ISV=1. ARM64 VirtIO device registers,
 GIC registers and fw_cfg use shared register-indirect assembly helpers;
 DMA-ring RAM retains Rust volatile accesses. Compiler-selected address-writeback
@@ -96,17 +88,9 @@ instructions cannot be emulated by this QEMU version.
 `boot-path.json`):
 
 - `tests` (default): the testing kernel and its test loader. This is the gate above.
-  Parallels and VMware boot the testing kernel with `./run.sh --parallels --tests` and
-  `./run.sh --vmware --tests`, which wait for the kernel's `USERSPACE TEST REPORT DONE`
-  line (or fatal output, or the `--gate-timeout` deadline), then stop the VM.
 - `probe`: the production kernel runs `/sbin/probe` as PID 1, which checks one
   subsystem per line (`PROBE <id> OK|FAIL ...`) and ends with `PROBE DONE`.
-  Parallels and VMware run it with `./run.sh --parallels --probe` and
-  `./run.sh --vmware --probe`: the same production kernel selects `/sbin/probe`
-  from a boot-target file containing `probe` on a copy of the ext2 disk. These
-  runners request Vigil mode `probe` ([vigil#2](https://github.com/ryanbreen/vigil/issues/2)
-  tracks the constructor overriding it to `default`), wait for `PROBE DONE`, stop
-  the VM, and exit nonzero for a missing completion or `failed>0`. The x86-64
+  The x86-64
   production kernel runs `/sbin/probe` for the same boot-target file (the x86-metal
   storage boots use it; `docs/metal/README.md`, "The disks").
 - `shell`: the production kernel runs `/sbin/init shell`, a bsh prompt on the serial
@@ -147,14 +131,11 @@ instructions cannot be emulated by this QEMU version.
   (`--suite ID`, passed as `-fw_cfg name=opt/breenix/suite,string=ID`). The suite runs the
   case of `docs/suites/ID.json`, prints `SUITE ID START`, one `SUITE ID CASE` line per case and
   `SUITE ID DONE passed=P failed=F skipped=S total=N`, and leaves its scored panel on screen
-  (`docs/suites/README.md`). Parallels and VMware boot a suite with
-  `./run.sh --parallels|--vmware --suite ID`, and the x86-64 gate with
-  `BREENIX_BOOT_SUITE=ID docker/qemu/run-x86-gate.sh`: both write `/etc/breenix/boot-target`
-  (one line, `suite ID`, or `suite ID case CATEGORY/CASE` for `--case CATEGORY/CASE`) onto a copy of the ext2 disk. The kernel takes the fw_cfg mode
-  first (x86-64 QEMU reads fw_cfg too, for `default` and `suite`), then that file, else
+  (`docs/suites/README.md`). The kernel takes the fw_cfg mode
+  first, then `/etc/breenix/boot-target` (one line, `suite ID`, or `suite ID case CATEGORY/CASE`), else
   `default`. Suite mode exercises the kernel milestones and the first userspace process: the
   suite's `START` and `DONE` lines show PID 1 running in user mode and making syscalls.
-  `--case CATEGORY/CASE` selects one case on ARM64 QEMU, Parallels and VMware. QEMU passes
+  `--case CATEGORY/CASE` selects one case on ARM64 QEMU. QEMU passes
   it through `opt/breenix/case`; the kernel forwards `--case CATEGORY/CASE` in the
   suite's argv. START and DONE carry `only=CATEGORY/CASE`, which marks the run as not
   full-suite evidence. Unknown IDs fail with the valid IDs (see `docs/suites/README.md`).
@@ -163,15 +144,11 @@ instructions cannot be emulated by this QEMU version.
   to watch for fatal output. It stops the VM, validates the records against the
   manifest and releases the shared boot slot. A missing DONE or fatal kernel
   output fails the boot; its idle exit and `--gate-timeout` DONE deadline also
-  stop unfinished suites. Parallels and VMware stop the VM, record the result and
-  release the boot slot after scoring DONE. VMware deletes only the stopped bundle exclusively created by the current
-  runner; unowned bundles are never swept. `--suite --test` on Parallels
-  waits for DONE before its timed screenshot and exit; VMware rejects `--test`.
-  `--gate-timeout N` sets the DONE deadline (default 1800 seconds for ARM64 QEMU
-  suites and Parallels/VMware suites and probes); QEMU enforces it even when
+  stop unfinished suites.
+  `--gate-timeout N` sets the DONE deadline (default 1800 seconds for
+  suites); QEMU enforces it even when
   `--idle-exit 0` disables idle shutdown.
-  <!-- claim-lint:ok: bundle ownership is run.sh's exclusive creation (the comments at its bundle cleanup and creation). -->
-  The `default` boot (what Parallels and VMware run without `--suite` or `--probe`) measures that
+  The `default` boot measures that
   milestone by init's `[init] Breenix init starting (PID 1)` and `[init] Boot script completed`,
   and the runtimes milestone by bwm's start, first frame and first client frame.
 
@@ -200,70 +177,18 @@ The required testing programs use Breenix's Rust runtime; legacy musl C
 programs are outside this gate, pending replacement by Breenix's own C library.
 The DNS tests fork a UDP resolver bound to guest loopback; they verify exact
 local A answers and NXDOMAIN responses without external DNS or Google access.
-This also exercises DNS on VMware while its host NAT repair (#1202) is pending;
-it does not establish that VMware can reach an external network.
 
 ## Shared host slots
 
-The x86 gate details below describe the retired QEMU path, available only with an
-operator override. They are not a landing checklist. Use the x86-metal boot loop
-for x86-64 evidence. ARM64 boots use the Mac boot slot; builds use four Cargo jobs
-and background priority, and boots run at normal priority with their windows open.
-Do not wait for a quiet host.
-
-Use `docker/qemu/run-x86-gate.sh` for queued x86 builds and boots: the helper
-provides `x86-build` leases and one `x86-boot` lease. Run Inspector installs its current
-helper outside the tested checkout, including when testing an older revision.
-Historical gates hold both leases for their whole run. Launchers sourcing
-`docker/qemu/lib/qemu-host-lock.sh` also enroll in the host queue; on Linux they
-hold a build lease until boot admission. Mac builds remain unrestricted.
-
-The gate VM boots; it does not build. When the VM's private host file
-(`~/.config/breenix-gate/build-host.env`) names the x86 build container and the commit
-carries `scripts/x86-gate-build.py`, `scripts/gate-tree.py` runs the gate's build phase
-(`BREENIX_GATE_PHASE=build`) in that container over ssh, then the boot phase in the VM. Missing
-configuration or a commit without that builder fails before building; there is no VM build
-fallback. A direct `docker/qemu/run-x86-gate.sh N MODE` in a clean private clone of the VM's
-canonical repository hands the whole gate to `scripts/gate-tree.py` for the clone's commit,
-in one cached tree shared by direct calls, with a unique run directory beneath
-`BREENIX_GATE_TMP`. Before handoff, the target guard checks the private clone's local effort
-refs against the project's remote heads and forwards the checked commit stamp. A gate-cache
-tree asking for both phases comes from an older launcher and is refused. Each tree's `origin`
-is the canonical repository's own remote, so the boot's effort target guard reads the
-project's branches rather than the canonical cache's stale local ones. The container keeps its lane checkout leased until its outputs finish streaming. The
-container's cpuset is the boot host's shared CPUs, outside the cores reserved for the gate
-VM, at the lowest CPU priority and with its own memory limit. It checks the commit out at
-the same path as the VM's tree, because the launcher has absolute paths compiled in, and
-builds there exactly as the VM did: `scripts/gate-artifacts.py` publishes userspace only
-after its candidate and clean-verification builds compare byte-identical, in the
-container's own cache, which holds no metal entries. The launcher, the UEFI image it
-names, the disks and the ELFs come back to the VM's tree (holes kept), with the build's
-logs in the run's `gate-tmp/build-logs-container/` and its result, including the CPUs it
-ran on, in `gate-tmp/x86-build.json`. The kernel ELF stays in the container's tree. The
-container's `x86-build` leases are its own: their count is its CPUs over each build's 4
-Cargo jobs, bounded by its memory limit over 4 GiB a build (`build_slots` in
-`scripts/host-slots.py`), and no boot waits for them or freezes them. Two metal builds
-compiling on the shared cores through a whole time-suite boot left it at 92/92 (run
-`20261017T205020Z-x86_64-gate-4f09`). A commit without the build phase still builds in
-the VM, as below.
-
-A guest's vCPUs are host threads, and a guest charges the time a busy host leaves them
-unscheduled as running, so timing cases fail on a loaded host. A build inside the gate VM
-shares the boot's vCPUs, so an x86 boot first holds every build lease in the VM (after
-builds queued before it, ahead of those queued after it), then its boot lease, and keeps
-both until it ends: no build runs in the gate VM during a boot. A boot request queues for
-both in one step, and a session holding a build lease (a historical gate) gives it up while
-it waits for all of them, so two boots never wait on each other. claim-lint:ok: the lease order is pinned in
-`tests/host_slots_test.py` (`test_boot_holds_every_build_lease_until_it_ends`, `test_two_sessions_holding_build_leases_both_take_the_boot`).
+ARM64 boots use the Mac boot slot; builds use four Cargo jobs and background priority, and boots run at normal
+priority with their windows open. Do not wait for a quiet host.
 
 Every launcher calls `host_slot_quiet`, with the manifests of the suites it runs, just
-before it starts its VM: `scripts/boot-interactive.sh`, each VM path of `run.sh`, and
-`docker/qemu/run-x86-gate.sh` before each boot, which also covers Run Inspector. No boot
+before it starts its VM. No boot
 waits for a quiet host by default: the wait held the boot lease behind other work, for up to
-45 minutes on the Mac and 35 minutes in the x86 gate VM, while every other lane queued, and
-on the Mac it measured no smaller guest stalls (#1376, #1383). Boots record their load (and,
-in the x86 gate VM, the vCPU gap and steal) so a timing failure can be compared with main
-under the same load. Nothing limits other work on either host. For one invocation,
+45 minutes on the Mac, while every other lane queued, and
+on the Mac it measured no smaller guest stalls (#1376, #1383). Boots record their load so a timing failure can be compared with main
+under the same load. Nothing limits other work on the host. For one invocation,
 `BREENIX_QUIET=1` or `0` forces or skips the wait, and `BREENIX_QUIET_MAX_LOAD`,
 `BREENIX_QUIET_MAX_GAP_MS` and `BREENIX_QUIET_MAX_WAIT` (seconds) replace the thresholds
 and the cap.
@@ -275,15 +200,8 @@ ones) and at release, and whether a quiet host was required and found. On Linux 
 carries the vCPU gap at the start and the steal time from the start to the verdict: the
 physical host's contention as the gate VM saw it.
 
-Each x86 gate boot also keeps `host-stall.jsonl` beside its serials, written by
-`scripts/x86-gate-host-stall-sampler.py` while the boot runs, sampled at a 20 ms period: the guest's TSC
-(this host's TSC plus KVM's offset for the guest), each gate VM CPU's steal, and each of the
-guest's vCPU threads' run delay, run time, host CPU and state. The guest cannot write it.
-`scripts/score-sigkill-teardown.py` reads it to decide whether a SIGKILL kick window the
-guest calls starved was starved by the host.
-
 Use `scripts/boot-interactive.sh` or `run.sh` for a Mac boot. The shared helper
-queues QEMU, Parallels and VMware behind one Mac lease. VM deployment and the
+queues VMs behind one Mac lease. VM deployment and the
 suite panel are part of that lifetime. Stop the run to stop its VM and free the
 lease. An unqueued running, paused or suspended Breenix VM must be stopped by its
 owner before a queued deployment can proceed; launchers must not stop or delete
@@ -307,7 +225,7 @@ The worker removes private homes during cleanup, including after a killed handle
 For one deliberately unqueued **manual Mac boot**, prefix the command with
 `BREENIX_BOOT_NO_QUEUE=1`. Keep it scoped to that command. Retain the legacy
 per-binary QEMU lock even for a bypass; VM cleanup remains limited to the run's
-own registered VM. x86 and VMware gates must ignore this variable.
+own registered VM.
 
 Run the helper tests without a VM with `python3 tests/host_slots_test.py`.
 
@@ -345,9 +263,7 @@ old and a /proc scan of command lines, current directories and open files finds 
 owning process, including gates killed before DONE.
 Evidence is harvested after the lane lease ends and retained remotely after a disconnect.
 
-The x86 gate runs one suite per boot and refuses a list: suites now hand PID 1 to the
-next without the keyboard acknowledgement its boundary capture waited on. Lists run on
-ARM64 QEMU, Parallels, VMware and x86-metal ("Several suites in one boot" in
+Lists of suites run on ARM64 QEMU and x86-metal ("Several suites in one boot" in
 `docs/suites/README.md`).
 
 <!-- claim-lint:ok: running owners are kept by testTerminalTombstonesArePrunedButRunningAndRecentClaimsRemain in
@@ -438,7 +354,7 @@ Nothing else tracks regressions.
 
 Vigil's Breenix page reads this file, runs boots, and shows the ladder live.
 
-`boot-interactive.sh`, native `run.sh` gates and x86 gate runners stop
+`boot-interactive.sh` stops
 an unfinished boot after
 120 seconds without classified test progress, independently of the hard deadline
 or raw-serial idle exit. Shell and desktop sessions keep their interactive idle
@@ -454,9 +370,7 @@ which also carries kernel debug output.
 Loader announcements and diagnostic records do not extend the deadline.
 A stall exits nonzero and retains serial plus a neighboring `*.stall.json`
 record containing the last progress line, last userspace progress line, their
-sources and timestamps, and the UTC stop time. x86 gate watchers use the userspace
-serial as the sidecar's stable location. Mac serial defaults include run identity.
-The x86 gate relays Unix socket serial channels into files as bytes arrive.
+sources and timestamps, and the UTC stop time. Mac serial defaults include run identity.
 Run Inspector retains a typed `stalled` verdict and installs a compressed helper
 bundle outside the tested checkout. Historical source keeps its original policy
 unless the caller sets `BREENIX_WATCH_HISTORICAL=1`; that option enrolls owned

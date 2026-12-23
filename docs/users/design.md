@@ -19,8 +19,8 @@ The program this belongs to is [the server plan](../metal/server-plan.md).
 - **S9:** root gets its own password from a private site field (`ROOT_PASSWORD_HASH`, a hash kept out of the repository) for
   su and the console; root cannot log in over SSH. A broken `operator` account is recovered by a test-root boot, with no
   back door in the persistent install.
-- **D6** (8:00 PM): the effort covers each target. x86-64 on the R240 leads, and the catch-up brings ARM64 QEMU,
-  Parallels and VMware to the same bar, each VM with its own persistent install (S10).
+- **D6** (8:00 PM): the effort covers each target. x86-64 on the R240 leads, and ARM64 QEMU
+  follows with its own persistent install (S10).
 
 References: POSIX.1-2024 (XBD 4.5; XSH exec, setuid, kill, chmod, chown, utimensat, umask,
 link, unlink, rename), FHS 3.0, the SHA-crypt specification, RFC 4252/4254, and the passwd(5), group(5) and
@@ -388,8 +388,8 @@ forks and some start threads, which the suite manifests classify as concurrency 
 
 ## 7. The `users` effort
 
-In `docs/efforts/path.json` after `server`, with targets ARM64 QEMU, Parallels, VMware and x86-metal (D6). Lanes
-iterate on ARM64 QEMU and are accepted on the R240 first; the catch-up then brings the VMs to the same bar. Each R240 item
+In `docs/efforts/path.json` after `server`, with targets ARM64 QEMU and x86-metal (D6). Lanes
+iterate on ARM64 QEMU and are accepted on the R240. Each R240 item
 below is one metal-run sequence at the lane's final head, selecting that row's milestone with `--milestone users/<milestone-id>`. The `users` suite has no cases yet: each category's cases
 arrive with the lane that implements it.
 

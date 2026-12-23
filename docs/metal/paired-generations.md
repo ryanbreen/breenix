@@ -506,26 +506,17 @@ as the persistent session. The manager's next startup promotes the trial to CURR
 naming the old root, becomes PREVIOUS. `live-flash.json` gains `root`, `previousRoot`, `inventorySha256`,
 `carried` (the on-box changes moved aside), `deletedOnBox` (managed paths deleted on the box) and `onBox` (the on-box paths kept).
 
-**Rollback.** If `committed` does not become durable (no SSH or a failed check within 600 s, a reset, a power cut,
-or a loader that returns), the next boot finds an unacknowledged attempt. The manager boots CURRENT, which names the
-old root (`Outcome::Rollback`, live_sequence.rs). The host records the rollback only after reading the old kernel
-commit and `/` source `gen-<old>` over SSH. The failed generation stays as a reclaimable root.
+**Rollback.** If a reset, a power cut, or a loader that returns ends the trial before `committed` is durable, the
+next boot finds an unacknowledged attempt, and the manager boots CURRENT, which names the old root
+(`Outcome::Rollback`, live_sequence.rs). The failed generation stays as a reclaimable root.
 
-**The host makes that next boot happen.** Today the deadline path raises `no matching SSH and PID 1 receipt after
-reboot; CURRENT will boot on the next power cycle` and returns (metal_live_flash.py:277), so an uncommitted trial
-can stay up as the persistent session until someone power-cycles the box. PR B replaces both failure exits with
-one `force_rollback(token)`:
-- if the trial answers SSH with the expected boot ID, `sudo -n /sbin/reboot` under the boot-ID guard the flash
-  already uses;
-- otherwise, or if no new manager start appears on the serial within 120 s of that reboot, a reset of the
-  persistent lease through metal-boot's own power control (the `power_off(hung=True)` path, then power on). The
-  tool asks the boot loop for it and does not contact the management controller itself;
-- then the same wait as a flash: the manager's `live flash: rollback <token>` and `booting current <commit>`
-  lines, then SSH on the old pair, then the receipt `result=rolled-back`. If that also fails, the tool reports
-  the box as needing the recovery route and stops.
-
-The three triggers take this path: a failed commit check (section 5, the three conditions), the 600 s deadline,
-and `--inject paired-no-commit`.
+A trial that does not answer SSH within 600 s is left as it is. The deploy fails and says so, and CURRENT boots at
+the next reset. A trial that answers SSH but fails the commit check takes `force_rollback`:
+`sudo -n /sbin/reboot` under the boot-ID guard the flash already uses, or a reset of the persistent lease through
+metal-boot's own power control if no new manager start appears on the serial within 120 s. The host then waits for
+the manager's `live flash: rollback <token>` and `booting current <commit>` lines and SSH on the old pair, and
+writes the receipt `result=rolled-back`. If that also fails, the tool reports the box as needing the recovery
+route and stops.
 
 `metal-run install-persistent --rollback` swaps CURRENT and PREVIOUS, both kernel and root, as it does today.
 
@@ -699,8 +690,8 @@ Scope: sections 4, 5 (apart from 5.1) and 6.
 - `userspace/programs/src/persistent_install/paired.rs`: subcommands `protocol`, `reclaim`, `begin`, `have`,
   `apply`, `verify`, `publish` and `abort`, reusing `Copier`, `local`, `layout::record` and `check_setid`.
 - `libs/libbreenix/src/layout.tsv`: `dir usr/lib/breenix`.
-- `scripts/metal/metal_live_flash.py` and `metal-run`: `install-persistent --paired [--sha|--branch]
-  [--inject paired-no-commit]`. This covers the inventory encoder for a legacy userland tree, the object set, the
+- `scripts/metal/metal_live_flash.py` and `metal-run`: `install-persistent --paired [--sha|--branch]`.
+  This covers the inventory encoder for a legacy userland tree, the object set, the
   steps, the commit check, the receipts and the retained set.
 - `scripts/devbox/README.md`: the toolchain selection.
 - `docs/metal/README.md`, "Kernel flash and /usr replacement": the paired deploy replaces the rollback paragraph's
@@ -709,7 +700,7 @@ Scope: sections 4, 5 (apart from 5.1) and 6.
 | Test | Where | Checks | Red on the old code because |
 |---|---|---|---|
 | T-B1 apply over a fixture clone | `tests/persistent_install/` host test, beside `tests/metal_replace_usr_host.rs` | A fixture clone with a baseline, an inventory and objects. After apply and verify: the payload rows equal the inventory; a pet file at an unmanaged path is kept; a locally changed managed file is moved to `.breenix-carried/<prev>/` with set-ID cleared; a dropped, unchanged managed file is removed; a multi-call hard-link group across `/bin` and `/sbin`, a symlink and set-ID `su` are exact; a symlink whose target the clone lacks is rebuilt from its object; two independent rows with one SHA-256 end as two inodes; a group whose members match on their own but are two inodes in the clone, and a group one of whose members is linked to a pet path, are each rebuilt as one inode with the group's link count; `paired have` reports neither group as satisfied; mount points are untouched; a rerun after a cut at each file is idempotent. Path safety (4.0): with a pet symlink at `usr/lib` pointing outside the tree, at `usr/lib/breenix/rust-current`, and at `opt/breenix/rust`, the conversion and apply refuse, and the symlinks' targets (a fixture file standing in for one in `/home`) are byte-for-byte unchanged. Toolchain: the conversion leaves a fixture PREVIOUS root, which lacked the file, with `usr/lib/breenix/rust-current` naming the old ID before shared `CURRENT` becomes a symlink, and a read-only retained root refuses it; verify fails when the draft's `/lib/libc.so` differs from the selected version's `runtime` entry. Deletions and baselines: a managed file deleted on the box and still in the inventory is restored and listed in `deletedOnBox`; with no baseline, a pet edit to a payload file is carried; a baseline with an unknown header refuses before the clone. Epoch custody: begin, apply and publish run in sequence, and publish compares the E1 that begin recorded after apply has removed `.breenix-incoming` and the unmount has run; a recorded boot ID that differs from the fixture's refuses publish. | The check commit's stub routes `apply` to today's only in-place path, `replace_usr`, which leaves `/bin`, `/sbin` and `/lib` unchanged |
-| T-B3 host flow | `tests/metal_live_flash_test.py` | `prepare --paired`: the slot intent names the new generation; the manifest carries the root line only for a version-2 manager. The retained set keeps the physical PREVIOUS's root when an acknowledged trial is not promoted (a stale base or a foreign NEXT), and drops a root only after a `promoted` line removes it from both physical slots. The commit check needs `/` to be `gen-<new>` `rw` plus the verify digest. A rollback receipt needs the old commit and `gen-<old>`. Pending keys: begin and publish refuse while `var/lib/accounts/pending/` holds a file, and the reboot command's guard does too. Forced rollback: a fixture trial that does not answer SSH reaches the deadline and `force_rollback` requests the lease reset; one that answers but fails the commit check gets the guarded reboot; neither returns before reading the rollback lines and SSH on the old pair, and neither writes `committed`. Staging order: the tool and the inventory are published, and `paired protocol` answers, before `paired begin`; the eight box subcommands and the cold verify invoke the staged tool path, not `/sbin/persistent-install`. | Today's `prepare` names CURRENT's userland (metal_live_flash.py:100) |
+| T-B3 host flow | `tests/metal_live_flash_test.py` | `prepare --paired`: the slot intent names the new generation; the manifest carries the root line only for a version-2 manager. The retained set keeps the physical PREVIOUS's root when an acknowledged trial is not promoted (a stale base or a foreign NEXT), and drops a root only after a `promoted` line removes it from both physical slots. The commit check needs `/` to be `gen-<new>` `rw` plus the verify digest. A rollback receipt needs the old commit and `gen-<old>`. Pending keys: begin and publish refuse while `var/lib/accounts/pending/` holds a file, and the reboot command's guard does too. A fixture trial that does not answer SSH is left as it is; one that answers but fails the commit check gets the guarded reboot, and the host reads the rollback lines and SSH on the old pair before it returns; neither writes `committed`. Staging order: the tool and the inventory are published, and `paired protocol` answers, before `paired begin`; the eight box subcommands and the cold verify invoke the staged tool path, not `/sbin/persistent-install`. | Today's `prepare` names CURRENT's userland (metal_live_flash.py:100) |
 
 **The live run on the R240** is the only box activity. It goes through the one-reboot path, under the
 persistent lease, with no netboot and no suites. Steps:
@@ -723,28 +714,11 @@ persistent lease, with no netboot and no suites. Steps:
    - `live-flash.json` (`result=committed`, `root=gen-<id1>`, `previousRoot`, `inventorySha256`, `carried`, `onBox`);
    - the serial's `live flash: trial` line;
    - `/proc/mounts` and the cold verify digest.
-2. **One forced rollback.** A second paired deploy with `--inject paired-no-commit`, built from a different
-   commit: the first parent of step 1's main commit (`<main>^1`), which is also a production kernel with writable
-   persistent root support. So the kernel and the root each identify the slot on their own. The trial boots
-   `gen-<id2>`. The host reads SSH on it and writes a marker file into `gen-<id2>`'s `/usr/share`. The inject
-   then fails the commit check, and the host takes the production path, `force_rollback` (section 5), with no
-   reboot of its own. Evidence:
-   - `result=rolled-back`;
-   - the kernel: the trial's `live flash: trial <token> <main^1>` line, then `live flash: rollback <token>` and
-     `booting current <main>`, the step-1 commit, which differs from the trial's;
-   - the root: `/` = `gen-<id1>`, named only by the step-1 image's sealed intent;
-   - the marker absent.
+2. **Reclaim.** After `paired reclaim`, a `SNAPSHOT_NEXT` listing shows `gen-<id1>`, the generation that was
+   running before step 1, and the default tree.
+3. **End state.** The box is left on the main pair (step 1), answering SSH. PID 1 is `/sbin/init`.
 
-   The 600 s branch with no SSH is not run live: T-B3 drives it with a fixture that does not answer, and checks
-   that `force_rollback` asks the boot loop for the lease reset.
-
-   `upgrade-no-ssh`'s invalid loader stops before the kernel mounts the new root, so it cannot show the root
-   returning. This inject can.
-3. **Reclaim.** `paired reclaim` deletes `gen-<id2>`. A `SNAPSHOT_NEXT` listing shows `gen-<id1>`, the generation
-   that was running before step 1 (physical PREVIOUS once step 2's reboot has promoted step 1) and the default tree.
-4. **End state.** The box is left on the main pair (step 1), answering SSH. PID 1 is `/sbin/init`.
-
-That is three reboots in total (one in step 1, two in step 2), plus the step-0 flash if it is needed.
+That is one reboot, plus the step-0 flash if it is needed.
 
 ## 10. Deviations from the ruling's wording (DEV-39(2))
 
@@ -763,11 +737,7 @@ That is three reboots in total (one in step 1, two in step 2), plus the step-0 f
   manager first. When it is installed, the live run writes version 2, and its evidence adds the manifest's byte
   length and version line beside the manager's `live flash: trial` line. Without the replacement, T-C1 and T-C3
   are the only checks of those two, and the receipt says the live run used version 1.
-- **The live run's forced rollback uses a new inject, `paired-no-commit`**, instead of `upgrade-no-ssh`. A broken
-  loader stops before the new root is mounted.
 - **No home snapshot**, unlike the netbooted BreenFS upgrade, because DEV-40 leaves `/home` untouched.
-- **The forced rollback's trial is built from `<main>^1`, not from main**, because two pairs built from one kernel
-  commit cannot show that the kernel rolled back separately from the root (section 9, live run step 2).
 - **A root without a baseline carries its differing payload paths** instead of following `LocalFiles::inspect`'s
   `legacy_image` rule, because that rule would replace a pet edit on such a root without keeping a copy (4.3).
 - **The boot manager's ESP slot layout changes (PR C)**. This is an on-disk format change, so it is listed for the
@@ -923,7 +893,7 @@ Review of PR #3273 (the same rule):
   that flash.
 - #3226 is open. The upload is bounded (4.2), and the host stops before uploading more than 1 GiB.
 - The manager's version-2 check reaches the box at the next manager replacement, which the coordinator schedules.
-  Until then, a missing root costs one failed trial, ended by `force_rollback` (section 5) at the 600 s deadline.
+  Until then, a missing root costs one failed trial (section 5).
 - **DEV-47 approves the ESP slot layout change.** The coordinator schedules the manager replacement after
   PR B, PR C and the DEV-45 fix merge. The ordering in DEV-47(4) governs the live run.
 - The replacement builds both EFI applications from `--sha`, including the delivery stub that verifies the

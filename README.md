@@ -1,8 +1,7 @@
 # Breenix
 
 Breenix is a POSIX-oriented operating system with a kernel written in Rust. It
-runs on ARM64 in QEMU, Parallels Desktop, and VMware Fusion, and on x86-64 only
-on bare metal. It has a clean-room C library, a port of the Rust standard
+runs on ARM64 in QEMU, and on x86-64 on bare metal. It has a clean-room C library, a port of the Rust standard
 library, the Breenish shell (`bsh`), POSIX utilities, users and permissions,
 an SSH server, and a native C toolchain.
 [Shell guide](docs/user-guide/bsh-shell-guide.md) · [Users design](docs/users/design.md) ·
@@ -42,12 +41,12 @@ milestone has one measure: boot-path stages (13 milestones), suite categories
 that must pass (188), or POSIX system interfaces that must each be backed by a
 dispatched syscall (10, one per POSIX-area effort from Files & I/O through
 Networking). Kernel bring-up's seventh milestone is a retained x86 hardware
-profile, outside main-path scoring. The plan lists ARM64 QEMU, Parallels, and VMware as targets for 25 of 25
+profile, outside main-path scoring. The plan lists ARM64 QEMU as a target for 25 of 25
 efforts. The window
 manager, UI test framework, and GUI applications are also measured on x86-64
 bare metal. For the unattended server, users and permissions, copy-on-write
-filesystem, and building on the box, x86-64 bare metal leads and the ARM64
-targets catch up. Milestone state is scored from boot evidence by tooling
+filesystem, and building on the box, x86-64 bare metal leads and ARM64
+QEMU follows. Milestone state is scored from boot evidence by tooling
 outside this repository, so this table lists milestones, not completion.
 [Effort definitions and measurement](docs/efforts/README.md) ·
 [Main effort plan](docs/efforts/path.json)
@@ -163,25 +162,11 @@ scripts/build-qemu-gl.sh
 scripts/boot-interactive.sh --mode desktop --gpu-gl
 ```
 
-### Parallels and VMware
-
-On Apple Silicon, install the hypervisor you plan to use. Parallels needs
-`prlctl` and `prl_disk_tool`. VMware Fusion needs `mtools` for its boot disk.
-Add the ARM64 UEFI Rust target once, then run the launcher for your hypervisor.
-It builds the loader, kernel, and userspace disk. [VM launcher](run.sh)
-
-```sh
-rustup target add aarch64-unknown-uefi
-./run.sh --parallels
-# Or use VMware Fusion
-./run.sh --vmware
-```
-
 ## x86-64 bare metal
 
 The x86-64 target is a Dell PowerEdge R240 with a GeForce GT 710 GPU. The
 `metal-run` boot loop stages the kernel and boot image for UEFI HTTP boot,
-captures serial output, and powers the machine off when the run ends. A test
+captures serial output, and powers the machine off when a test boot ends. A test
 boot rewrites only the disk's test root partition.
 [Bare-metal boot loop](docs/metal/README.md)
 
@@ -258,7 +243,7 @@ an ext2 image. An application can build outside the Breenix source tree.
 | `userland/` | Rust std programs, including the SSH server and the `bbench` benchmarks |
 | `toolchain/` | Native C toolchain and its test corpus |
 | `sdk/` | SDK builder, drivers, templates, and tests |
-| `parallels-loader/` | ARM64 UEFI loader for Parallels and VMware |
+| `parallels-loader/` | ARM64 UEFI loader |
 | `scripts/`, `xtask/`, `docker/` | Build, image, boot, and test tooling |
 | `tests/`, `tools/` | Host tests, run inspector, and other development tools |
 | `docs/` | Boot contracts, effort plans, suite manifests, and subsystem guides |
