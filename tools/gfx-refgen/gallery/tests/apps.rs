@@ -1,11 +1,12 @@
-//! The windows of System Check, Breenix Log, Terminal, and the animated demos, drawn and reported on the
+//! The windows of System Check, Log Viewer, Terminal, and the animated demos, drawn and reported on the
 //! host as the apps draw and report them on the desktop.
 use gallery_render::bcheck::{readback, view as check};
 use gallery_render::blog::screen::{self as log, Screen};
-use gallery_render::bterm::{grid::TermEmu, readback as terminal_readback, screen as terminal, shortcuts::Action};
+use gallery_render::bterm::{grid::TermEmu, paint::Paint, readback as terminal_readback, screen as terminal, shortcuts::Action};
 use gallery_render::scene::{Area, Scene};
 use gallery_render::surface::Surface;
 use gallery_render::tree::{Role, Tree};
+use gallery_render::widget::Widget;
 use gallery_render::{bounce, confetti, demo, particles, rectangles, InputState, Key, KeyInput, Theme};
 
 const SIZES: [(i32, i32); 3] = [(400, 300), (300, 200), (69, 50)];
@@ -106,6 +107,10 @@ fn system_check_reads_back_only_a_scroll_bar_it_drew() {
     }
 }
 
+fn pixels(fb: &Surface) -> Vec<gallery_render::color::Color> {
+    (0..fb.height()).flat_map(|y| (0..fb.width()).map(move |x| fb.get_pixel(x, y))).collect()
+}
+
 fn node<'a>(tree: &'a Tree, key: &str) -> &'a gallery_render::tree::Node {
     core::iter::once(&tree.root).chain(&tree.children).find(|n| n.key == key).unwrap_or_else(|| panic!("no {key}"))
 }
@@ -145,6 +150,21 @@ fn the_log_follows_searches_and_reports_the_font_it_draws_with() {
     assert!(rows(&screen) < small);
     let font = node(&screen.tree(), "status").value["font"].clone();
     assert_eq!((font["path"].as_str(), font["size"].as_f64()), (Some("/fonts/other.ttf"), Some(28.0)));
+}
+
+#[test]
+fn a_log_that_cannot_be_read_says_why() {
+    let mut screen = Screen::new(vec!["/var/log/a.log".into()]);
+    let paint = |screen: &mut Screen| {
+        let mut fb = Surface::logical(log::WIDTH, log::HEIGHT, 1);
+        screen.draw(&mut fb, Theme::active());
+        (node(&screen.tree(), "status").value["state"].clone(), pixels(&fb))
+    };
+    let waiting = paint(&mut screen);
+    screen.tabs[0].error = Some("You do not have permission to read it.".into());
+    let unreadable = paint(&mut screen);
+    assert_eq!((&waiting.0, &unreadable.0), (&"waiting".into(), &"unreadable".into()));
+    assert!(waiting.1 != unreadable.1, "the window still says that it waits");
 }
 
 #[test]
@@ -191,9 +211,7 @@ fn the_terminal_repaints_what_its_menu_covered() {
             screen.draw_tabs(&mut fb, Theme::active());
             screen.draw_grid(&mut fb, emu);
             screen.draw_menu(&mut fb, Theme::active());
-            let pixels: Vec<_> = (0..fb.height()).flat_map(|y| (0..fb.width()).map(move |x| (x, y)))
-                .map(|(x, y)| fb.get_pixel(x, y)).collect();
-            pixels
+            pixels(&fb)
         };
         let before = frame(&mut screen, &mut emu);
         let line = terminal_readback::tab_strip(size, scale as i32, |out| -> Result<(), String> {
@@ -215,6 +233,50 @@ fn the_terminal_repaints_what_its_menu_covered() {
         assert_eq!(chosen, Some((true, Some(Action::Paste))));
         assert!(frame(&mut screen, &mut emu) == before, "the menu left a mark at scale {scale}");
     }
+}
+
+/// A selection is one colour across text of any colours, and text on a coloured background,
+/// selected or not, can be read.
+#[test]
+fn coloured_and_selected_terminal_text_can_be_read() {
+    let mut emu = TermEmu::new(16, 16);
+    for bg in 0..16 {
+        for fg in 0..16 {
+            emu.feed(format!("\x1b[38;5;{fg};48;5;{bg}mA").as_bytes());
+        }
+    }
+    let channel = |v: u8| { let v = f64::from(v) / 255.0; if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) } };
+    let light = |c: libvt::Color| 0.2126 * channel(c.r) + 0.7152 * channel(c.g) + 0.0722 * channel(c.b) + 0.05;
+    let ratio = |(a, b)| { let (a, b) = (light(a), light(b)); a.max(b) / a.min(b) };
+    let mut behind = Vec::new();
+    for cell in (0..256).map(|i| emu.vt.cell(i % 16, i / 16)).filter(|cell| cell.fg != cell.bg) {
+        let selected = Paint::colors(cell, true);
+        behind.push(selected.1);
+        assert!(ratio(selected) >= 4.5, "selected {:?} on {:?}: {:.2}", cell.fg, cell.bg, ratio(selected));
+        let plain = Paint::colors(cell, false);
+        assert!(plain.1 == libvt::BG_COLOR || ratio(plain) >= 4.5, "{:?} on {:?}: {:.2}", cell.fg, cell.bg, ratio(plain));
+    }
+    assert!(behind.len() > 200 && behind.iter().all(|c| *c == behind[0]));
+}
+
+#[test]
+fn the_terminals_scroll_bar_moves_through_the_history() {
+    let mut screen = terminal::Screen::new("psh");
+    screen.layout((terminal::WIDTH, terminal::HEIGHT), 1);
+    let fit = screen.fit();
+    let mut emu = TermEmu::new(fit.cols, fit.rows);
+    let (x, top, bottom) = (terminal::WIDTH - 5, screen.bar.rect().bottom() + 3, terminal::HEIGHT - 6);
+    let mut drag = |emu: &mut TermEmu, from: i32, to: i32| {
+        [(from, 0, 0), (from, 1, 0), (to, 1, 1), (to, 0, 1)].map(|(y, now, before)| screen.scroll_input(&InputState::from_raw(x, y, now, before, 0), emu).0)
+    };
+    // Without a history there is no bar, and a press there is the grid's.
+    assert_eq!(drag(&mut emu, bottom, top), [false; 4]);
+    emu.feed("line\r\n".repeat(300).as_bytes());
+    let history = emu.vt.scrollback.lines.len();
+    assert!(history > 200 && drag(&mut emu, bottom, top)[1]);
+    assert_eq!(emu.vt.view_offset(), history, "dragged to the first line");
+    drag(&mut emu, top, bottom);
+    assert_eq!(emu.vt.view_offset(), 0, "and back to the last");
 }
 
 /// A program can exit while the button is down on its tab's Close Tab.

@@ -7,9 +7,11 @@
 use libbui::tree::{Flag, Node, Role, Tree};
 use libbui::widget::context_menu::ContextMenu;
 use libbui::widget::menu_panel::{MenuAction, MenuEvent, MenuItem};
+use libbui::widget::scroll_bar::ScrollBar;
 use libbui::widget::tab_bar::TabBar;
 use libbui::widget::Widget;
-use libbui::{layout, text, Rect, Theme};
+use libbui::{drawing, text, InputState, Rect, Theme};
+use libgfx::color::Color;
 use libgfx::surface::Surface;
 use libgfx::ttf_font::CachedFont;
 
@@ -55,6 +57,8 @@ pub struct Screen {
     scale: i32,
     grid: Rect,
     cell: (usize, usize),
+    /// Beside the grid, in rows of the selected tab's history.
+    scroll: ScrollBar,
 }
 
 impl Screen {
@@ -72,6 +76,7 @@ impl Screen {
             scale: 1,
             grid: none,
             cell: (1, 1),
+            scroll: ScrollBar::new(none, 1, 1),
         }
     }
 
@@ -87,9 +92,16 @@ impl Screen {
         self.bar.layout(Theme::active());
         self.bar.set_rect(Rect::new(0, 0, size.0, strip));
         self.menu = None;
-        let area = Rect::new(0, strip * self.scale, size.0 * self.scale, (size.1 - strip).max(0) * self.scale);
-        self.grid = layout::content_rect(area, scale);
         self.cell = cells::cell_dims(self.mono.font.as_mut(), self.font_size, scale);
+        let (bar, inset) = (ScrollBar::DEFAULT_WIDTH, Theme::active().content_inset);
+        let height = (size.1 - strip).max(0);
+        self.scroll.set_rect(Rect::new(size.0 - bar, strip, bar, height));
+        // As many rows as fit with half the inset above and below them. What is left of another
+        // row is shared by the two margins, so neither looks like a row that is missing.
+        let (height, cell) = (height * self.scale, self.cell.1 as i32);
+        let rows = ((height - inset * self.scale) / cell).max(1) * cell;
+        self.grid = Rect::new(inset * self.scale, strip * self.scale + (height - rows).max(0) / 2,
+            (size.0 - inset - bar.max(inset)).max(0) * self.scale, rows.min(height));
     }
 
     fn default_size(&self) -> f32 {
@@ -132,6 +144,36 @@ impl Screen {
             self.close_menu();
         }
         self.bar.remove_tab(index);
+    }
+
+    // ── The history ────────────────────────────────────────────────────
+
+    /// Match the bar to the part of the history `emu` shows. A full-screen program has none.
+    fn match_scroll(&mut self, emu: &TermEmu) {
+        let rows = emu.vt.size().1 as i32;
+        let history = if emu.vt.alternate_screen() { 0 } else { emu.vt.scrollback.lines.len() as i32 };
+        self.scroll.set_dimensions(history + rows, rows);
+        self.scroll.set_offset(history - emu.vt.view_offset() as i32);
+    }
+
+    /// Give the scroll bar the pointer. Whether the bar took it, and whether the window changed.
+    pub fn scroll_input(&mut self, input: &InputState, emu: &mut TermEmu) -> (bool, bool) {
+        self.match_scroll(emu);
+        let taken = self.scroll.update(input);
+        let moved = self.follow_scroll(emu);
+        (taken, moved || self.scroll.last_update_redraw())
+    }
+
+    /// Scroll on toward a press held on the bar's track. Whether the view moved.
+    pub fn scroll_tick(&mut self, now_ms: u64, emu: &mut TermEmu) -> bool {
+        self.scroll.held() && self.scroll.tick(now_ms) && self.follow_scroll(emu)
+    }
+
+    fn follow_scroll(&mut self, emu: &mut TermEmu) -> bool {
+        let rows = self.scroll.max_scroll() - self.scroll.offset() - emu.vt.view_offset() as i32;
+        if rows == 0 || !self.scroll.can_scroll() { return false; }
+        emu.scroll(rows as isize);
+        true
     }
 
     // ── The menu ───────────────────────────────────────────────────────
@@ -194,6 +236,10 @@ impl Screen {
         let top = self.bar.rect().bottom() * self.scale;
         let area = Rect::new(0, top, fb.width() as i32, fb.height() as i32 - top);
         emu.render(fb, area, self.grid, self.cell.0, self.cell.1, size, raster, self.mono.font.as_mut());
+        self.match_scroll(emu);
+        let (r, back) = (self.scroll.rect(), libvt::BG_COLOR);
+        drawing::fill_rect(fb, r.x, r.y, r.w, r.h, Color::rgb(back.r, back.g, back.b));
+        self.scroll.draw(fb, Theme::active());
     }
 
     pub fn draw_menu(&mut self, fb: &mut Surface, theme: &Theme) {
