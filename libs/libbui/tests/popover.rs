@@ -24,6 +24,11 @@ fn a_popover_opens_beside_its_control_inside_the_window_and_an_outside_press_clo
         let corner = Rect::new(350, 270, 40, 20);
         assert_eq!(open(corner, Side::Right).rect().right(), 350 - Popover::GAP);
         assert_eq!(open(corner, Side::Below).rect().bottom(), 270 - Popover::GAP);
+        // Where neither that side nor its opposite has the room, it turns to one across from them.
+        let (wide, tall) = (Rect::new(100, 40, 200, 20), Rect::new(180, 80, 40, 140));
+        assert_eq!(open(wide, Side::Right).rect(), Rect::new(140, 60 + Popover::GAP, 120, 100));
+        assert_eq!(open(Rect { y: 240, ..wide }, Side::Left).rect().bottom(), 240 - Popover::GAP);
+        assert_eq!(open(tall, Side::Below).rect(), Rect::new(220 + Popover::GAP, 100, 120, 100));
         for side in [Side::Above, Side::Below, Side::Left, Side::Right] {
             for anchor in [middle, corner, Rect::new(2, 2, 40, 20), Rect::new(100, 40, 200, 220)] {
                 let (popover, covers) = (open(anchor, side), open(anchor, side).covers(theme));
@@ -82,4 +87,12 @@ fn a_tooltip_shows_after_half_a_second_of_rest_with_its_shortcut() {
     assert_eq!(node(&tip).unwrap().0, "Share");
     at(&mut tip, 200, 0, 0, 2800);
     assert_eq!(node(&tip), None, "off the buttons it goes");
+    // Laid out again, it asks for a new wait: the app may have dropped the last one, as the
+    // gallery does when it turns to another page.
+    at(&mut tip, 20, 0, 0, 2900);
+    assert_eq!(tip.wake(), Some(500));
+    at(&mut tip, 200, 0, 0, 3000);
+    tip.set_rect(WINDOW);
+    at(&mut tip, 20, 0, 0, 4000);
+    assert_eq!(tip.wake(), Some(500));
 }

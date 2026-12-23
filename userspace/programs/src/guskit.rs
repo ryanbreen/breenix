@@ -1112,8 +1112,8 @@ mod tests {
                     event: Event::MouseButton { button: breengel::buttons::LEFT, pressed, x, y } });
             };
             // Narrower, wider again, and a client too narrow for the picker beside the palette,
-            // which then opens over the palette's edge.
-            for (width, height) in [(640, 600), (800, 600), (640, 600), (500, 600)] {
+            // which then opens over the palette's edge, or below the well.
+            for (width, height) in [(640, 600), (800, 600), (640, 600), (500, 600), (400, 600)] {
                 let (right, foot) = (width * scale as i32, height * scale as i32);
                 app.resize_view(right as u32, foot as u32);
                 let l = app.layout;
@@ -1137,6 +1137,13 @@ mod tests {
                     click(&mut app, &mut menu, x, y);
                     assert_eq!(app.selected_color, Some(app.recent[i]), "{width}x{height} at {scale}: recent {i}");
                 }
+                // The well stays clear of the picker, so a click on it closes the picker, and
+                // chooses nothing; the next opens it for the next size.
+                let color = app.color();
+                click(&mut app, &mut menu, x, y);
+                assert_eq!((app.panel.is_open(), app.color()), (false, color), "{width}x{height} at {scale}: the well closes the picker");
+                click(&mut app, &mut menu, x, y);
+                assert!(app.panel.is_open());
             }
         }
     }
