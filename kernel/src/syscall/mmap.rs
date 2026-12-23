@@ -995,8 +995,9 @@ pub fn sys_mprotect(addr: u64, length: u64, prot: u32) -> SyscallResult {
     // keeps its contents: once a page loses WRITE, its CoW flag must not turn
     // a forbidden write into an allowed copy. So does a page of a private
     // mapping that gains WRITE while another process has its frame too. A refusal undoes the file parts
-    // prepared so far, so the PTEs, bindings and VMAs are as they were; the
-    // private copies stay, unchanged in content.
+    // prepared so far, so the bindings and VMAs are as they were. The private
+    // copies stay, unchanged in content, and may be writable already: after
+    // ENOMEM, POSIX lets the protection of some pages have changed.
     if plans.try_reserve(file_parts).is_err() {
         return SyscallResult::Err(ErrorCode::OutOfMemory as u64);
     }
