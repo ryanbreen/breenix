@@ -623,13 +623,6 @@ pub fn init_services() -> Result<(), Errno> {
     Ok(())
 }
 
-/// Whether a filesystem that answers a shutdown with `error` has kept its
-/// changes and can be asked again.
-#[cfg(not(test))]
-pub fn keeps_changes(error: Errno) -> bool {
-    matches!(error.0, EBUSY | ENOMEM | ENOSPC)
-}
-
 #[cfg(not(test))]
 pub fn shutdown() -> Result<(), Errno> {
     // The home mount shuts down before root, as it did before the trait move.
@@ -670,12 +663,7 @@ pub fn shutdown() -> Result<(), Errno> {
     let deadline = seconds_from_now(10);
     for (id, fs) in mounts.iter().filter(|(_, fs)| !fs.stacked()) {
         // Finish the other barriers under the same deadline even on failure.
-        // A refusal counts before a failure, whose changes are lost already.
-        let stopped = stop(*id, fs, deadline);
-        result = match stopped {
-            Err(error) if keeps_changes(error) => stopped,
-            _ => result.and(stopped),
-        };
+        result = result.and(stop(*id, fs, deadline));
     }
     result
 }
