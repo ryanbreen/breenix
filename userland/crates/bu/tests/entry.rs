@@ -1,5 +1,4 @@
 //! Run each entry in a fresh process because commands can exit or change signals.
-//! The commands that only Breenix links are covered by the guest suite in btest/bu.
 use std::ffi::OsString;
 use std::process::{Command, ExitCode};
 
