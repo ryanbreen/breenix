@@ -385,10 +385,14 @@ fn bind_device(socket: &UdpSocket, name: &[u8], index: u32) -> io::Result<()> {
 }
 
 /// The address this host would send from to reach the target, found by
-/// connecting a UDP socket, which sends nothing. The device is an interface's
-/// name and index.
+/// connecting a datagram socket, which sends nothing. The device is an
+/// interface's name and index.
 pub fn source(target: SocketAddrV6, device: Option<(&[u8], u32)>) -> io::Result<SocketAddrV6> {
+    #[cfg(not(target_os = "breenix"))]
     let probe = UdpSocket::bind((Ipv6Addr::UNSPECIFIED, 0))?;
+    // Breenix has no UDP over IPv6, only echo sockets.
+    #[cfg(target_os = "breenix")]
+    let probe = Socket::open(false).map_err(|(error, _)| error)?.socket;
     if let Some((name, index)) = device {
         // Without the right to bind, the routing table's choice has to do.
         let _ = bind_device(&probe, name, index);

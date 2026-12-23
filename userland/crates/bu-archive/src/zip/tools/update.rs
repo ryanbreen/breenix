@@ -671,6 +671,7 @@ impl Zip {
         item.length = length;
         if let Some(m) = meta {
             item.path = Some(p.to_owned());
+            item.read = Some(m.clone());
             if m.is_symlink() {
                 item.length = m.len();
             } else if !dir {
@@ -1108,7 +1109,14 @@ impl Zip {
                     Err(e) if e.kind() == io::ErrorKind::DirectoryNotEmpty => Ok(()),
                     other => other,
                 }
+            } else if self
+                .metadata(p)
+                .is_ok_and(|now| item.read.as_ref().is_none_or(|read| changed(read, &now)))
+            {
+                // A log can have been rotated or extended since it was read.
+                Err(io::Error::other("changed after it was read"))
             } else {
+                // This can also be a link whose file is gone by now.
                 fs::remove_file(p)
             };
             if let Err(e) = result {
@@ -1121,6 +1129,13 @@ impl Zip {
         }
         Ok(status)
     }
+}
+
+/// Whether the file read is no longer the one found, or has other data.
+fn changed(read: &fs::Metadata, now: &fs::Metadata) -> bool {
+    let id = |m: &fs::Metadata| (m.dev(), m.ino());
+    let data = |m: &fs::Metadata| (m.len(), m.mtime(), m.mtime_nsec());
+    id(read) != id(now) || read.is_file() && data(read) != data(now)
 }
 
 /// Put a finished file in place, also from another file system.

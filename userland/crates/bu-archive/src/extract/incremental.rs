@@ -30,8 +30,9 @@ pub(super) fn children(dir: &File, budget: &mut usize) -> Result<Vec<CString>> {
         let fd = libbreenix::types::Fd::from_raw(dir.as_raw_fd() as u64);
         let mut buffer = vec![0; 32768];
         loop {
-            let len = libbreenix::fs::getdents64(fd, &mut buffer)
-                .map_err(|err| io::Error::other(err.to_string()))?;
+            let len = libbreenix::fs::getdents64(fd, &mut buffer).map_err(
+                |libbreenix::error::Error::Os(errno)| io::Error::from_raw_os_error(errno as i32),
+            )?;
             if len == 0 {
                 break;
             }
@@ -144,8 +145,12 @@ impl Root {
             let (parent, leaf) = self.parent(&e.name, false)?;
             directory(&parent, &leaf, false)?
         };
-        self.moves(o, data)
-            .map_err(|err| io::Error::new(err.kind(), format!("dumpdir rename: {err}")))?;
+        self.moves(o, data).map_err(|err| {
+            io::Error::new(
+                err.kind(),
+                format!("dumpdir rename: {}", bu_diag::file_error(&err)),
+            )
+        })?;
         let keep = dumpdir::names(data);
         let mut budget = unpack::METADATA_LIMIT;
         for child in children(&dir, &mut budget)? {

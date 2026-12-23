@@ -150,9 +150,17 @@ fn id(m: &Metadata) -> Id {
     (m.dev(), m.ino())
 }
 
+/// Whether the file read is no longer the one found, or has other data.
+fn changed(read: &Metadata, now: &Metadata) -> bool {
+    let data = |m: &Metadata| (m.len(), m.mtime(), m.mtime_nsec());
+    id(read) != id(now) || read.is_file() && data(read) != data(now)
+}
+
 pub struct Run<'a> {
     o: &'a Options,
     dictionary: Option<Dictionary>,
+    /// The file that the dictionary came from.
+    source: Option<Id>,
     /// What no output may replace: the inputs, also those that are skipped, and
     /// the outputs placed so far.
     taken: RefCell<BTreeSet<Id>>,
@@ -171,9 +179,12 @@ impl<'a> Run<'a> {
         // An input can be a link: both it and its file count.
         let found = inputs.flat_map(|f| [fs::symlink_metadata(f), fs::metadata(f)]);
         let taken = RefCell::new(found.flatten().map(|m| id(&m)).collect());
+        let source = o.dictionary.as_ref().or(o.patch_from.as_ref());
+        let source = source.and_then(|f| fs::metadata(f).ok()).map(|m| id(&m));
         Self {
             o,
             dictionary,
+            source,
             taken,
         }
     }
@@ -490,6 +501,16 @@ impl<'a> Run<'a> {
                     .map_err(|e| failed(name, &e))?,
             )
         } else {
+            // The outputs can need the dictionary, so --rm must not take it.
+            // The reference also refuses to compress it without --rm.
+            let guarded = !self.restores() || self.o.remove;
+            if guarded && fs::metadata(path).is_ok_and(|m| Some(id(&m)) == self.source) {
+                return Err(line(&[
+                    b"zstd: cannot use ",
+                    name,
+                    b" as an input file and dictionary \n",
+                ]));
+            }
             if self.excluded(path) {
                 return Ok((0, 0));
             }
@@ -499,8 +520,9 @@ impl<'a> Run<'a> {
             if m.is_dir() {
                 return Err(line(&[b"zstd: ", name, b" is a directory -- ignored \n"]));
             }
-            meta = Some(m);
-            File::open(path).map_err(|e| failed(name, &e))?
+            let file = File::open(path).map_err(|e| failed(name, &e))?;
+            meta = Some(file.metadata().map_err(|e| failed(name, &e))?);
+            file
         };
         // Only a regular file has a size to rely on.
         let size = match &meta {
@@ -537,6 +559,12 @@ impl<'a> Run<'a> {
         let mut target = self.target(dest, meta.as_ref())?;
         let sizes = self.finish(input, Sink::One(&mut target), (name, &label), size, place)?;
         if self.keep(target, meta.as_ref())? && self.o.remove && !stdin {
+            // Another file can have the name by now, or this one more data.
+            let now = fs::metadata(path).map_err(|e| failed(name, &e))?;
+            if meta.is_some_and(|read| changed(&read, &now)) {
+                let why = b" changed after it was read; not removed \n";
+                return Err(line(&[b"zstd: ", name, why]));
+            }
             fs::remove_file(path).map_err(|e| failed(name, &e))?;
         }
         Ok(sizes)
@@ -685,7 +713,12 @@ impl<'a> Run<'a> {
             [0x1f, 0x8b, _, _, ..] => {
                 let mut work = bu_flate::Work::default();
                 let mut whole = BufReader::new(whole);
-                bu_flate::decode(&mut whole, &mut out, bu_flate::Format::Gzip, &mut work)?;
+                let stats =
+                    bu_flate::decode(&mut whole, &mut out, bu_flate::Format::Gzip, &mut work)?;
+                if stats.trailing {
+                    out.flush()?;
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, Fault::Trailing));
+                }
             }
             [0xfd, b'7', b'z', b'X', b'Z', 0] | [0x5d, 0, 0, ..] => {
                 let options = bu_xz::Options::default();

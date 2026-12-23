@@ -34,7 +34,8 @@ data or leaves the chosen directory there:
 - an input that fails while several join with `-o` leaves an older output as it was;
 - no output replaces an input, even a skipped one, a dictionary, or an earlier output
   of the run. That file fails, and the files before it stay converted;
-- `--rm` keeps an input whose output goes to a device;
+- `--rm` keeps an input whose output goes to a device, one that changed after it was
+  read, and, also with `-d`, the dictionary;
 - no output takes the name of its own temporary file, in any spelling;
 - `--output-dir-mirror` follows no link below its directory, and no output directory
   leads to a device through a link;

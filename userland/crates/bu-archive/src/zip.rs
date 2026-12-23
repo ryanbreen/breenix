@@ -5,7 +5,7 @@ mod decode;
 mod directory;
 pub mod tools;
 
-use super::{bad, bytes, extract, path, DIR, FILE, PATH_LIMIT, SYM, TYPE};
+use super::{bad, bytes, extract, path, reason, DIR, FILE, PATH_LIMIT, SYM, TYPE};
 use bu_time::{Timestamp, Zone};
 use std::{
     collections::BTreeSet,
@@ -411,7 +411,10 @@ pub fn run_with_args(version: &str, argv: impl Iterator<Item = OsString>) -> Exi
         Options::parse(version, argv).and_then(|opts| opts.map_or(Ok(()), |o| o.run(&mut work)));
     let status = match result {
         Ok(()) => ExitCode::SUCCESS,
-        Err(err) => bu_diag::Diagnostics("unzip").error(err, bu_diag::TROUBLE),
+        Err(err) => match reason(&err) {
+            Some(text) => bu_diag::Diagnostics("unzip").error(text, bu_diag::TROUBLE),
+            None => bu_diag::TROUBLE.into(),
+        },
     };
     if limit.is_some() {
         eprintln!("BTEST_STEPS={}", work.steps);

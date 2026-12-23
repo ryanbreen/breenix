@@ -4,6 +4,7 @@ use super::*;
 use std::hash::{BuildHasher, RandomState};
 
 pub(crate) struct Destination {
+    base: Vec<u8>,
     root: File,
     replace: bool,
     mask: u32,
@@ -26,7 +27,12 @@ impl Destination {
         let root = walk(File::open(start)?, base, true)?;
         let mask = bu_sys::replace_umask(0);
         bu_sys::replace_umask(mask);
+        let mut base = base.to_vec();
+        if !base.is_empty() && !base.ends_with(b"/") {
+            base.push(b'/');
+        }
         Ok(Self {
+            base,
             root,
             replace,
             mask,
@@ -45,11 +51,7 @@ impl Destination {
         // A cleaned name cannot start at the root or name its parent.
         let mut parts = name.rsplitn(2, |&b| b == b'/');
         let leaf = CString::new(parts.next().unwrap_or_default())?;
-        let parent = walk(
-            self.root.try_clone()?,
-            parts.next().unwrap_or_default(),
-            true,
-        )?;
+        let parent = self.parent(parts.next().unwrap_or_default(), name, kind)?;
         let attr = Attr {
             mode: mode & 0o777 & !self.mask,
             owner: None,
@@ -101,6 +103,30 @@ impl Destination {
             return Err(err);
         }
         Ok(())
+    }
+
+    /// Open the directory `parent` for a member. The message for a part that is
+    /// not a directory is what the reference prints when a file is in the way.
+    fn parent(&self, parent: &[u8], name: &[u8], kind: u32) -> Result<File> {
+        let mut dir = self.root.try_clone()?;
+        let mut shown = self.base.clone();
+        for part in parent.split(|&b| b == b'/').filter(|p| !p.is_empty()) {
+            shown.extend_from_slice(part);
+            dir = directory(&dir, &CString::new(part)?, true).map_err(|err| {
+                if err.kind() != io::ErrorKind::NotADirectory {
+                    return err;
+                }
+                report(&[
+                    b"checkdir error:  ",
+                    &reporting::named(&shown),
+                    b" exists but is not directory\n                 unable to process ",
+                    &reporting::named(name),
+                    if kind == DIR { b"/.\n" } else { b".\n" },
+                ])
+            })?;
+            shown.push(b'/');
+        }
+        Ok(dir)
     }
 
     pub(crate) fn finish(self) -> Result<()> {

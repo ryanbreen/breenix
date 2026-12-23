@@ -3,9 +3,10 @@
 //! refusals where the reference loses data.
 use std::{
     fs,
+    io::Write,
     os::unix::fs::{symlink, MetadataExt},
     path::PathBuf,
-    process::{Command, Output},
+    process::{Command, Output, Stdio},
 };
 
 struct Scratch(PathBuf);
@@ -229,6 +230,66 @@ fn removal_waits_for_an_output_in_place() {
     assert!(!dir.exists("good"));
     assert_eq!(dir.zstd(&["-dc", "good.zst"]).stdout, b"second\n");
     assert_eq!(dir.read("device"), b"third\n");
+}
+
+#[test]
+fn removal_keeps_the_dictionary() {
+    let dir = Scratch::new("dictionary");
+    dir.directories(&["data"]);
+    let words = numbered(0..50);
+    dir.write("data/dict", &words);
+    dir.write("data/log", &words[100..]);
+    let out = dir.zstd(&["-r", "--rm", "-D", "data/dict", "data"]);
+    assert_eq!(out.status.code(), Some(1));
+    let said = b"zstd: cannot use data/dict as an input file and dictionary \n";
+    assert!(out.stderr.starts_with(said));
+    assert_eq!(dir.read("data/dict"), words);
+    assert!(!dir.exists("data/dict.zst") && !dir.exists("data/log"));
+    let back = dir.zstd(&["-dc", "-D", "data/dict", "data/log.zst"]);
+    assert_eq!(back.stdout, words[100..]);
+    // A frame can be the dictionary of another one.
+    fs::rename(dir.0.join("data/log.zst"), dir.0.join("frame.zst")).unwrap();
+    let args = ["-d", "--rm", "-D", "frame.zst", "frame.zst"];
+    assert_eq!(dir.zstd(&args).status.code(), Some(1));
+    assert!(dir.exists("frame.zst"));
+}
+
+#[test]
+fn data_after_a_gzip_stream_is_an_error() {
+    let dir = Scratch::new("trailing");
+    dir.write("log", b"first\n");
+    assert!(dir.zstd(&["--format=gzip", "--rm", "log"]).status.success());
+    let mut data = dir.read("log.gz");
+    data.extend(b"more data");
+    dir.write("log.gz", &data);
+    let out = dir.zstd(&["-d", "--rm", "log.gz"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(out.stderr, b"zstd: log.gz: unsupported format \n");
+    assert_eq!(dir.read("log.gz"), data);
+    assert!(!dir.exists("log"));
+}
+
+#[test]
+fn removal_keeps_a_file_that_changed_after_it_was_read() {
+    let dir = Scratch::new("rotated");
+    // zstd reads a pipe until it is closed, which leaves time for the change.
+    let made = Command::new("mkfifo").arg(dir.0.join("log")).status();
+    assert!(made.unwrap().success());
+    let zstd = Command::new(env!("CARGO_BIN_EXE_zstd"))
+        .args(["-f", "--rm", "log"])
+        .current_dir(&dir.0)
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut pipe = fs::File::create(dir.0.join("log")).unwrap();
+    pipe.write_all(b"first\n").unwrap();
+    fs::rename(dir.0.join("log"), dir.0.join("log.1")).unwrap();
+    dir.write("log", b"second\n");
+    drop(pipe);
+    let out = zstd.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(dir.read("log"), b"second\n");
+    assert_eq!(dir.zstd(&["-dc", "log.zst"]).stdout, b"first\n");
 }
 
 #[test]
