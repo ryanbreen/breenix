@@ -354,8 +354,10 @@ main-path effort history. `metal-build` fetches the guard from origin/main for
 both ordinary and catch-up boots, so the target branch cannot supply its own
 admission policy.
 
-`metal-run boot` (on the boot host) starts the driver as `metal-boot-<id>` in the service container and returns as
-soon as the unit holds, or waits for, the machine lease, so the caller's ssh session can end. The driver then:
+`metal-run boot` (on the boot host) starts the driver as `metal-boot-<id>` in the service container and returns once
+the unit runs, so the caller's ssh session can end. The driver first waits up to 4 hours for the build to deliver its
+inputs ("Gets its payload" below), with `building` in `claim.json` and no place in the queue: other boots, and a
+resting session, use the machine meanwhile. Payloads without a build go straight to the queue. The driver then:
 
 1. **Queues for the lease** (FIFO admission under `lease.lock`, one holder at a time). Unattended boots wait
    up to 240 minutes by default; `--wait MIN` sets a shorter bound (more than zero through 240).
@@ -364,8 +366,11 @@ soon as the unit holds, or waits for, the machine lease, so the caller's ssh ses
    `metal-run status`. Cancelled, dead and expired waiters leave the queue. A boot that waited keeps its one
    boot record and runs normally, without a refusal record. A timed-out wait or quarantined lease returns 75.
    The powered lease carries the boot id, the driver's unit, a heartbeat refreshed each 5 s and, from power-on,
-   the attempt's absolute ceiling. claim-lint:ok: tests/metal_boot_queue_test.py exercises FIFO handoff, cancellation, bounds and launch output.
-2. **Gets its payload.** A host build is the default. For a Mac build,
+   the attempt's absolute ceiling. `metal-run` asks a resting session to yield once the boot is queued, and a boot that
+   uses the SMB server waits here for `smb-restart` to clear its old acknowledgments.
+   claim-lint:ok: tests/metal_boot_queue_test.py exercises the build wait, FIFO handoff, cancellation, bounds and launch output.
+2. **Gets its payload.** The delivered inputs are checked and assembled under the lease, because the image names the
+   disk's current layout. A host build is the default. For a Mac build,
    `metal-build-local` builds and uploads the payload, and
    `metal-run boot --prebuilt ID` verifies its complete
    inventory, kernel commit, tools commit, mode, features and suite before launch

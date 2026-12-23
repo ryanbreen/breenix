@@ -21,7 +21,7 @@ START = re.compile(r'SUITE (network-shares|gui-apps) START\b.*\r?')
 BEGIN = re.compile(r'SUITE_SEQUENCE BEGIN suites=([^ ]+) .*\r?')
 
 
-def prepare(boot, remote, incus, instance, minutes=240):
+def prepare(boot, remote, incus, instance, minutes=480):
     """Reset reserved acknowledgments under this boot's lease, before image delivery."""
     directory = '/var/lib/breenix-metal/boots/' + boot
     deadline = time.monotonic() + minutes * 60
@@ -36,7 +36,7 @@ def prepare(boot, remote, incus, instance, minutes=240):
                                '-name', '.restarted-*', '-delete', capture_output=True, timeout=30)
                 return result.returncode == 0 and remote('touch', directory + '/smb-restart.ready',
                                                          capture_output=True, timeout=30).returncode == 0
-            if status != 'waiting':
+            if status not in ('building', 'waiting'):
                 return False
         time.sleep(0.5)
     return False

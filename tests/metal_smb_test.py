@@ -163,8 +163,15 @@ class SmbStagingTest(unittest.TestCase):
                 server.assert_called_once()
                 helper = load_script('smb-restart')
                 def claimed(*args, **kwargs):
-                    return SimpleNamespace(returncode=1 if args[0] == 'test' else 0, stdout='{"status":"claimed"}')
-                self.assertTrue(helper.prepare('20261110T000000Z-metal', claimed, runner.incus, 'fixture-smb'))
+                    return SimpleNamespace(returncode=1 if args[0] == 'test' else 0)
+                statuses = iter(('building', 'waiting', 'claimed'))
+                def admitted(*args, **kwargs):
+                    if args[0] != 'cat':
+                        return claimed(*args)
+                    server.assert_called_once()
+                    return SimpleNamespace(returncode=0, stdout=json.dumps(dict(status=next(statuses))))
+                with patch.object(helper.time, 'sleep'):
+                    self.assertTrue(helper.prepare('20261110T000000Z-metal', admitted, runner.incus, 'fixture-smb'))
                 self.assertEqual(server.call_count, 2)
                 self.assertIn('/srv/smb/rw', server.call_args.args)
                 self.assertIn('-delete', server.call_args.args)
@@ -212,8 +219,6 @@ class SmbStagingTest(unittest.TestCase):
                     self.assertEqual(configure.call_count, int(needs_smb))
                     self.assertEqual(sum('smb-restart' in call.args[0][1] for call in processes.call_args_list),
                                      int(needs_smb))
-                    build = next(call.args[0] for call in processes.call_args_list if '_build' in call.args[0])
-                    self.assertEqual('--smb-helper' in build, needs_smb)
         deploy = Path(metal_root.__file__).with_name('metal-deploy').read_text()
         self.assertRegex(deploy, r"\busers-hostssh\b[^\n]*\bsmb-restart\b")
 
