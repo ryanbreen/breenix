@@ -14,6 +14,7 @@ pages! {
     buttons,
     check_boxes,
     labels,
+    text,
     sliders,
     progress_bars,
     text_fields,

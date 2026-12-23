@@ -2469,6 +2469,8 @@ impl FontFixture {
 }
 impl Drop for FontFixture {
     fn drop(&mut self) {
+        // Later cases measure and draw libbui's widgets in its pinned font.
+        libbui::text::set_font(None, 14.0);
         if let Some(v) = &self.old_root {
             std::env::set_var("BREENIX_CONFIG_ROOT", v);
         } else {

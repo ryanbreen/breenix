@@ -26,7 +26,7 @@
 //! Tree: a `progressbar` named by the title, value `{fraction, detail}` (`fraction` is null for
 //! an unknown total and the segments' sum otherwise), and Cancel as a child `button`.
 
-use alloc::{borrow::Cow, format, string::String, vec::Vec};
+use alloc::{format, string::String, vec::Vec};
 use libgfx::color::Color;
 use libgfx::surface::Surface as FrameBuf;
 
@@ -83,24 +83,6 @@ pub struct ProgressBar {
 /// A fraction made safe to draw: NaN is 0, and the result is within 0..=1.
 fn clamp01(f: f32) -> f32 {
     if f.is_nan() { 0.0 } else { f.clamp(0.0, 1.0) }
-}
-
-/// `text` shortened with an ellipsis at a character boundary so it fits `width` logical units at
-/// em `size`.
-pub(crate) fn fit<'a>(text: &'a str, width: i32, size: f32, theme: &Theme) -> Cow<'a, str> {
-    let measure = |s: &str| text::text_width_at(s.as_bytes(), size, theme);
-    if text.is_empty() || measure(text) <= width { return Cow::Borrowed(text); }
-    // The bitmap font has no ellipsis glyph.
-    let mark = if theme.use_bitmap_font { "..." } else { "\u{2026}" };
-    let ends: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
-    // The most whole characters that fit with the mark after them.
-    let (mut lo, mut hi) = (0usize, ends.len() - 1);
-    while lo < hi {
-        let mid = (lo + hi).div_ceil(2);
-        if measure(&format!("{}{mark}", text[..ends[mid]].trim_end())) <= width { lo = mid; } else { hi = mid - 1; }
-    }
-    if lo == 0 { return Cow::Borrowed(if measure(mark) <= width { mark } else { "" }); }
-    Cow::Owned(format!("{}{mark}", text[..ends[lo]].trim_end()))
 }
 
 impl ProgressBar {
@@ -270,7 +252,7 @@ impl ProgressBar {
     pub fn draw(&self, fb: &mut FrameBuf, theme: &Theme) {
         let track = self.track;
         if let Some(title) = &self.title {
-            let line = fit(title, self.text_w, theme.text.body, theme);
+            let line = text::fit(title, self.text_w, theme.text.body, theme);
             let color = if self.enabled { theme.text_primary } else { theme.text_secondary };
             text::draw_text_at(fb, line.as_bytes(), self.rect.x, self.rect.y, theme.text.body, color, theme);
         }
@@ -292,7 +274,7 @@ impl ProgressBar {
             self.cancel.draw(fb, theme);
         }
         if let Some(detail) = &self.detail {
-            let line = fit(detail, self.text_w, theme.text.small, theme);
+            let line = text::fit(detail, self.text_w, theme.text.small, theme);
             text::draw_text_at(fb, line.as_bytes(), self.rect.x, self.detail_y, theme.text.small, theme.text_secondary, theme);
         }
     }

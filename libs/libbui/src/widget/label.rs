@@ -34,20 +34,12 @@ impl Label {
     pub fn draw(&self, fb: &mut FrameBuf, theme: &Theme) {
         let color = self.color.unwrap_or(theme.text_primary);
         crate::drawing::push_clip(fb, libgfx::surface::Rect::new(self.rect.x, self.rect.y, self.rect.w, self.rect.h));
-        if text::text_width(self.text, theme) <= self.rect.w {
-            text::draw_text(fb, self.text, self.rect.x, self.rect.y, color, theme);
-        } else {
-            let mut end = 0;
-            while end < self.text.len() {
-                let mut candidate = alloc::vec::Vec::from(&self.text[..end + 1]);
-                candidate.extend_from_slice(b"...");
-                if text::text_width(&candidate, theme) > self.rect.w { break; }
-                end += 1;
-            }
-            let mut clipped = alloc::vec::Vec::from(&self.text[..end]);
-            clipped.extend_from_slice(b"...");
-            text::draw_text(fb, &clipped, self.rect.x, self.rect.y, color, theme);
-        }
+        let line = alloc::string::String::from_utf8_lossy(self.text);
+        // Three dots, as this widget's approved picture has. A box too narrow for them shows
+        // what it can of them.
+        let mut line = text::fit_with(&line, self.rect.w, theme.text.body, theme, "...");
+        if line.is_empty() && !self.text.is_empty() { line = "...".into(); }
+        text::draw_text(fb, line.as_bytes(), self.rect.x, self.rect.y, color, theme);
         fb.pop_clip();
     }
 }
