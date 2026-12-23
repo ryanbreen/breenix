@@ -36,6 +36,7 @@ mod event;
 mod clipboard;
 pub mod app;
 pub mod clock;
+pub mod drag;
 pub mod timer;
 pub mod folders;
 pub mod job;

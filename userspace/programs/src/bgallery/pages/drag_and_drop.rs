@@ -1,12 +1,14 @@
 //! Drag and drop: libbui::drag.
 use libbui::drag::{self, Drag, DragEvent, DragLabel};
 use libbui::tree::{Node, Role};
+use libbui::widget::file_browser::Kind;
 use libbui::{InputState, Key, KeyInput, Rect, Theme};
 use libgfx::surface::Surface;
 
 use crate::page::{self, Layout, Reply};
 
 const FILES: [&str; 3] = ["Sample notes.txt", "Sample photo.png", "Sample list.csv"];
+const KINDS: [Kind; 3] = [Kind::Text, Kind::Image, Kind::Text];
 /// The drop targets; a drop on the second copies, as a drop on another disk does.
 const FOLDERS: [&str; 2] = ["Sample folder A", "Backup disk"];
 /// The row an emptied list shows, to start over.
@@ -69,7 +71,7 @@ impl Page {
     fn label(&self) -> Option<((i32, i32), DragLabel<'static>)> {
         let at = self.drag.at()?;
         let file = *self.drag.payload()?;
-        Some((at, DragLabel { name: FILES[file], count: 1, copying: self.under() == Some(1) }))
+        Some((at, DragLabel { icon: Some(KINDS[file]), name: FILES[file], count: 1, copying: self.under() == Some(1) }))
     }
 }
 
@@ -104,7 +106,7 @@ impl page::Page for Page {
         "Drag and drop"
     }
     fn about(&self) -> &'static str {
-        "Move items inside a window: a label follows the pointer, and an outline marks the target."
+        "Move items to a new place: a label follows the pointer, and an outline marks the target."
     }
     fn lay(&mut self, l: &mut Layout) {
         l.states();
@@ -113,16 +115,19 @@ impl page::Page for Page {
         let one = l.cell("One item", 160, 26);
         let many = l.cell("Three items, copying", 160, 26);
         self.labels = vec![
-            ("One item", one, at(one), DragLabel { name: "Sample notes.txt", count: 1, copying: false }),
-            ("Three items, copying", many, at(many), DragLabel { name: "Sample notes.txt", count: 3, copying: true }),
+            ("One item", one, at(one), DragLabel { icon: Some(Kind::Text), name: "Sample notes.txt", count: 1, copying: false }),
+            ("Three items, copying", many, at(many), DragLabel { icon: Some(Kind::Folder), name: "Sample notes.txt", count: 3, copying: true }),
         ];
+        // Text only, for what has no icon.
+        let bare = l.cell("No icon", 160, 26);
+        self.labels.push(("No icon", bare, at(bare), DragLabel { icon: None, name: "Sample text", count: 1, copying: false }));
         // The longest label, where the column has room for it; in a narrower one it would turn
         // to the pointer's left, as it does by a window's right edge.
         let longest = drag::LABEL_MAX + 2 * l.theme.space.m + 2;
         if l.inner_width() >= longest {
             let long = l.cell("A long name, shortened", longest, 26);
             let name = "Sample quarterly report with a very long name, final version.txt";
-            self.labels.push(("A long name, shortened", long, at(long), DragLabel { name, count: 1, copying: false }));
+            self.labels.push(("A long name, shortened", long, at(long), DragLabel { icon: Some(Kind::Text), name, count: 1, copying: false }));
         }
         self.target = l.cell("Drop target", FOLDER_W, FOLDER_H);
         let w = l.inner_width();

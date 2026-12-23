@@ -6,7 +6,7 @@
 //! userspace: within each damaged rectangle of its persistent scene target C, the desktop,
 //! then each window bottom to top (its shadow blended over what lies beneath, its frame's
 //! rounded outline from D, its content from the alias inside that outline, and the curve of
-//! its border), the app bar from D and the pointer on top. The desktop and each window are
+//! its border), the app bar from D, a drag's label, and the pointer on top. The desktop and each window are
 //! encoded within the bounds of what the app bar and the opaque parts of the windows above
 //! leave of them, and not at all where those cover them. The stream ends with the copy of C into
 //! whichever of the two scanout targets A and B is not shown. COMPOSITE (window op 19)
@@ -93,6 +93,15 @@ pub struct Pointer {
     pub x: i32,
     pub y: i32,
     pub shape: u32,
+}
+
+/// The label beside the pointer during a drag, over everything but the pointer: a face, with
+/// the outline and shadow of a window behind the front one.
+pub struct Label {
+    pub face: Surface,
+    pub copying: bool,
+    /// Where it lies (x0, y0, x1, y1).
+    pub rect: [i32; 4],
 }
 
 /// What a read-back of the scanout (target 0) showed.
@@ -203,6 +212,8 @@ pub struct Compositor {
     pub desktop: Surface,
     /// The background alone, which each repaint of the desktop copies.
     pub background: Surface,
+    /// Frames are not checked while there is one.
+    pub label: Option<Label>,
     sampled: Vec<Sampled>,
     check_first: u64,
     check_workspace: CheckWorkspace,
@@ -271,6 +282,7 @@ impl Compositor {
             next: 0,
             desktop,
             background,
+            label: None,
             sampled: Vec::new(),
             check_first: 0,
             check_workspace: CheckWorkspace::default(),
@@ -426,6 +438,9 @@ impl Compositor {
         const EINVAL: i64 = -(wabi::errno::EINVAL as i64);
         const EIO: i64 = -(wabi::errno::EIO as i64);
         self.desktop.wait().map_err(|e| FrameError::Failed(format!("desktop drawing: errno {}", -e)))?;
+        if let Some(label) = &self.label {
+            label.face.wait().map_err(|e| FrameError::Failed(format!("label drawing: errno {}", -e)))?;
+        }
         let deadline = monotonic_ms() + RETRY_MS;
         loop {
             let mut q = wabi::SceneSnapshot::ZERO;
@@ -563,7 +578,7 @@ impl Compositor {
             for ((layer, content), v) in layers.iter().zip(&contents).zip(shown) {
                 let Some(v) = v else { continue };
                 match layer.frame {
-                    Some(frame) => self.encode_window(out, frame, *content, v),
+                    Some(frame) => self.encode_window(out, frame, *content, v, [frame.shadow_top, self.appbar_top]),
                     None => if let Some((sample, r)) = *content {
                         copy(out, sample, [r[0], r[1]], r, v);
                     }
@@ -571,6 +586,10 @@ impl Compositor {
             }
             // The app bar stays above the windows.
             copy(out, desktop, [0, 0], [0, self.appbar_top, w, h], d);
+            if let Some(label) = &self.label {
+                let frame = Frame { rect: label.rect, focused: false, shadow_top: 0 };
+                self.encode_window(out, frame, Some((label.face.handle(), label.rect)), d, [0, h]);
+            }
             if let Some(p) = pointer {
                 let [fill, outline] = pointer_colours();
                 let (white, black) = pointer_rects(p, self.scale);
@@ -625,10 +644,11 @@ impl Compositor {
     }
 
     /// One framed window within `d`: its shadow over what lies beneath, its outline from the
-    /// desktop and its client's `content`, then its border's curves over their stepped edge.
-    fn encode_window(&self, out: &mut Vec<u32>, frame: Frame, content: Option<(u64, [i32; 4])>, d: [i32; 4]) {
+    /// desktop and its client's `content`, then its border's curves over their stepped edge. The
+    /// shadow darkens only the rows from `shadow[0]` up to `shadow[1]`.
+    fn encode_window(&self, out: &mut Vec<u32>, frame: Frame, content: Option<(u64, [i32; 4])>, d: [i32; 4], shadow: [i32; 2]) {
         let s = self.scale;
-        let shaded = [d[0], d[1].max(frame.shadow_top), d[2], d[3].min(self.appbar_top)];
+        let shaded = [d[0], d[1].max(shadow[0]), d[2], d[3].min(shadow[1])];
         for pieces in look::active().shadow_pieces(frame.rect, frame.focused, s, shaded) {
             self.encode_over(out, &pieces);
         }
@@ -1226,12 +1246,56 @@ const RESIZE_NESW: &[&[u8]] = &[
     b" ######",
 ];
 
+/// Over text a press puts the caret in.
+const TEXT: &[&[u8]] = &[
+    b"### ###",
+    b"#oo#oo#",
+    b"###o###",
+    b"  #o#",
+    b"  #o#",
+    b"  #o#",
+    b"  #o#",
+    b"  #o#",
+    b"  #o#",
+    b"  #o#",
+    b"  #o#",
+    b"  #o#",
+    b"  #o#",
+    b"###o###",
+    b"#oo#oo#",
+    b"### ###",
+];
+
+/// Over a link: a hand with a finger up.
+const HAND: &[&[u8]] = &[
+    b"     ##",
+    b"    #oo#",
+    b"    #oo#",
+    b"    #oo#",
+    b"    #oo#",
+    b"    #oo###",
+    b"    #oo#oo###",
+    b"    #oo#oo#oo##",
+    b" ## #oo#oo#oo#o#",
+    b"#oo##ooooooooooo#",
+    b"#ooo#ooooooooooo#",
+    b" #ooooooooooooo#",
+    b"  #oooooooooooo#",
+    b"  #oooooooooooo#",
+    b"   #oooooooooo#",
+    b"   #oooooooooo#",
+    b"    #oooooooo#",
+    b"    ##########",
+];
+
 fn pointer_bitmap(shape: u32) -> &'static [&'static [u8]] {
     match shape {
         cursor_shape::RESIZE_NS => RESIZE_NS,
         cursor_shape::RESIZE_EW => RESIZE_EW,
         cursor_shape::RESIZE_NWSE => RESIZE_NWSE,
         cursor_shape::RESIZE_NESW => RESIZE_NESW,
+        cursor_shape::TEXT => TEXT,
+        cursor_shape::HAND => HAND,
         _ => ARROW,
     }
 }
@@ -1242,6 +1306,8 @@ fn hotspot(shape: u32) -> (i32, i32) {
         cursor_shape::RESIZE_NS => (4, 8),
         cursor_shape::RESIZE_EW => (7, 4),
         cursor_shape::RESIZE_NWSE | cursor_shape::RESIZE_NESW => (7, 7),
+        cursor_shape::TEXT => (3, 8),
+        cursor_shape::HAND => (5, 0),
         _ => (0, 0),
     }
 }

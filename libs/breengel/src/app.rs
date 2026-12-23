@@ -39,6 +39,7 @@ use std::time::{Duration, Instant};
 use libbreenix::{errno::Errno, error::Error, input::abi::{derived_source, source_order}};
 use libbui::focus::FocusChain;
 use libbui::input::PointerCapture;
+use libbui::pointer::Shape;
 use libbui::shortcut::types_text;
 use libbui::tree::Tree;
 use libbui::{InputState, Key, KeyInput, Theme};
@@ -266,6 +267,9 @@ pub struct Runner<'a, A: App> {
     fonts_changed: bool,
     /// Whether the tree had a reader at the last frame.
     read: bool,
+    /// The pointer's shape after the last pointer event, and as the compositor last heard it.
+    shape: Shape,
+    told: Shape,
 }
 
 impl<'a, A: App> Runner<'a, A> {
@@ -283,6 +287,8 @@ impl<'a, A: App> Runner<'a, A> {
             resize: None,
             fonts_changed: false,
             read: false,
+            shape: Shape::Arrow,
+            told: Shape::Arrow,
         }
     }
 
@@ -319,7 +325,9 @@ impl<'a, A: App> Runner<'a, A> {
         let before = self.ui.focus.focused();
         let now = self.ui.focus.update(&input);
         let focus = if now == before { Handled::NoChange } else { self.send(&UiEvent::Focus(now)) };
+        libbui::pointer::take();
         let pointer = self.send(&UiEvent::Pointer(input));
+        self.shape = libbui::pointer::take();
         if focus == Handled::Redraw { focus } else { pointer }
     }
 
@@ -466,6 +474,11 @@ impl<'a, A: App> Runner<'a, A> {
             if let Err(e) = win.set_title(&title) {
                 eprintln!("{}: title: {e}", program());
             }
+        }
+        if self.shape != self.told {
+            // On the login screen bwm does not listen, and the pointer stays the arrow.
+            let _ = crate::drag::pointer(win.id(), self.shape);
+            self.told = self.shape;
         }
     }
 
