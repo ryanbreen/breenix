@@ -93,6 +93,14 @@ fn pidfd(pid: i32) -> Result<Owned, String> {
     ok("pidfd_open", sc(nr::PIDFD_OPEN, &[pid as u64, 0])).map(Owned)
 }
 
+/// The `ino` field of the descriptor's proc_pid_fdinfo(5) entry.
+fn fdinfo_inode(fd: &Owned) -> Result<u64, String> {
+    let path = format!("/proc/self/fdinfo/{}", fd.0);
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("reading {path}: {e}"))?;
+    let ino = text.lines().find_map(|line| line.strip_prefix("ino:")).and_then(|ino| ino.trim().parse().ok());
+    ino.ok_or_else(|| format!("{path} has no inode number: {text:?}"))
+}
+
 /// The names getdents64 lists in `dir`, sorted, or the errno.
 fn names_in(dir: &str) -> Result<Vec<String>, String> {
     let mut names = Vec::new();
@@ -107,7 +115,8 @@ fn names_in(dir: &str) -> Result<Vec<String>, String> {
 
 /// namespaces(7): ten links, each reading `type:[inode]` and naming a
 /// read-only nsfs file whose st_dev and st_ino are the same for each process.
-/// Another user's links are private.
+/// A descriptor's fdinfo gives that st_ino too. Another user's links are
+/// private.
 pub(super) fn links() -> CaseResult {
     let listed = names_in("/proc/self/ns")?;
     want(listed.iter().map(String::as_str).eq(LINKS.iter().map(|l| l.0)), format!("/proc/self/ns lists {listed:?}"))?;
@@ -118,6 +127,11 @@ pub(super) fn links() -> CaseResult {
         want((own.st_dev, own.st_ino) == (init.st_dev, init.st_ino), format!("{name}: init's namespace differs"))?;
         let text = readlink(&link(name)).map_err(|e| format!("readlink {name}: {e}"))?;
         want(text == format!("{kind}:[{}]", own.st_ino), format!("{name} reads {text:?}, inode {}", own.st_ino))?;
+        for (how, flags) in [("open", O_RDONLY), ("O_PATH", O_PATH)] {
+            let fd = Owned(ok(&format!("{how} ns/{name}"), open(&link(name), flags | O_CLOEXEC, 0))?);
+            let shown = fdinfo_inode(&fd)?;
+            want(shown == own.st_ino, format!("{name} ({how}): fdinfo inode {shown}, st_ino {}", own.st_ino))?;
+        }
         if !name.ends_with("_for_children") {
             nodes.push(own.st_ino);
         }
