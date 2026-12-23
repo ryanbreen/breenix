@@ -25,7 +25,7 @@ fn drag_tracks_id_after_reorder_and_ends_on_removal() {
 }
 
 /// Motions arrive faster than a large window repaints. A repaint for each one falls further behind
-/// the pointer frame by frame, so bwm repaints once per frame, over all the places the window was.
+/// the pointer frame by frame, so bwm repaints once per frame, over the union of the places the window was.
 #[test]
 fn the_motions_between_two_frames_share_one_repaint() {
     let mut moved = Moved::default();
