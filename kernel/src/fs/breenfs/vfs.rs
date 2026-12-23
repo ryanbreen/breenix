@@ -1333,7 +1333,7 @@ impl Deferred {
 struct Stopping {
     thread: core::sync::atomic::AtomicUsize,
     deadline: AtomicU64,
-    // Its refused reservations do not wait (`sync_mappings_that_fit`).
+    // Its refused reservations do not wait (`stage_in_rounds`).
     full: AtomicBool,
 }
 struct StoppingHold<'a>(&'a Stopping);
@@ -8715,45 +8715,122 @@ impl<W: Wait + 'static> BreenFs<W> {
         }
         Ok(())
     }
-    /// Stage the mapped pages for which a full loop mount has space, at an
-    /// orderly shutdown, and pass over the others. First each file waits for the
-    /// space that commits give back, which overwriting a page needs, and does so
-    /// again as long as that leaves fewer files refused. Then what was refused is
-    /// tried page by page without a wait (`Stopping::full`). A wait can take two
-    /// commits, so the first part ends 25 seconds before the deadline. The
-    /// second ends 15 seconds before it, which leaves the last commit its time.
-    fn sync_mappings_that_fit(&self, deadline: u64) -> Result<(), Errno> {
-        const SECOND: u64 = 1_000_000_000;
-        let ended = |seconds: u64| monotonic_ns() >= deadline.saturating_sub(seconds * SECOND);
-        let nodes = self.mapped_nodes(core::convert::identity)?;
+    /// Stage the mapped pages of a loop mount at an orderly shutdown. True if
+    /// the volume had no space for some, which are passed over. This ends 15
+    /// seconds before the deadline, so that the last commit has its time:
+    /// ETIMEDOUT then, unless the volume has fewer blocks than were wanted.
+    fn sync_mappings_that_fit(&self, deadline: u64) -> Result<bool, Errno> {
+        let stopping = &self.inner.stopping;
+        stopping.deadline.store(deadline.saturating_sub(15_000_000_000), Ordering::Release);
+        stopping.full.store(true, Ordering::Release);
+        let mut full = false;
+        let result = self.stage_in_rounds(&mut full);
+        stopping.full.store(false, Ordering::Release);
+        stopping.deadline.store(deadline, Ordering::Release);
+        match result {
+            Err(Errno(ETIMEDOUT)) if full => Ok(true),
+            result => result.map(|()| full),
+        }
+    }
+    /// Each round tries the dirty pages without a wait for space
+    /// (`Stopping::full`), then waits once, for the commits that give space back.
+    /// So the waits do not grow with the files or the pages. They end when three
+    /// in a row have not let another page in. Overwriting the last block in use
+    /// of an extent gives the extent back, so the pages that have blocks come
+    /// before those in holes.
+    fn stage_in_rounds(&self, full: &mut bool) -> Result<(), Errno> {
+        const STALLED: usize = 3;
+        if self.inner.state.lock_interruptible()?.failed { return Err(Errno(EIO)); }
+        let mut nodes = self.mapped_nodes(core::convert::identity)?;
+        nodes.retain(|node| node.map.has_dirty());
+        if nodes.is_empty() {
+            return Ok(());
+        }
         let mut buffer = crate::memory::file_map::writeback_buffer().map_err(|_| Errno(ENOMEM))?;
         let _sync = crate::memory::file_map::SyncMaps::new(&nodes);
         // Whether the pages have their space.
         let mut stage = |node: &VNode, first, last| {
+            self.stop_limit()?;
             match crate::memory::file_map::stage_range_with_buffer(node, first, last, &mut buffer) {
                 Err(Errno(ENOSPC)) => Ok(false),
                 staged => staged.map(|()| true),
             }
         };
-        let (mut before, mut refused) = (usize::MAX, nodes.len());
-        while refused != 0 && refused < before && !ended(25) {
-            before = core::mem::take(&mut refused);
-            for node in &nodes {
-                refused += usize::from(ended(25) || !stage(node, 0, u64::MAX)?);
-            }
-        }
-        self.inner.stopping.full.store(true, Ordering::Release);
-        for node in &nodes {
-            let mut next = 0;
-            while let Some(index) = node.map.dirty_indexes(next, u64::MAX).next() {
-                if ended(15) {
-                    return Ok(());
+        for allocated in [true, false] {
+            let (mut fewest, mut stalled) = (u64::MAX, 0);
+            loop {
+                let (mut refused, mut wanted) = (0, None);
+                for node in &nodes {
+                    let mut next = 0;
+                    while let Some((first, last)) = self.dirty_run(node, next, allocated)? {
+                        next = last;
+                        if stage(node, first, last)? {
+                            continue;
+                        }
+                        for index in first..last {
+                            if !stage(node, index, index + 1)? {
+                                refused += 1;
+                                wanted.get_or_insert((node, index));
+                                *full = refused > self.unused_blocks();
+                            }
+                        }
+                    }
                 }
-                next = index + 1;
-                stage(node, index, next)?;
+                let Some((node, index)) = wanted else {
+                    *full = false;
+                    break;
+                };
+                stalled = if refused < fewest { 0 } else { stalled + 1 };
+                fewest = fewest.min(refused);
+                if stalled == STALLED {
+                    *full = true;
+                    break;
+                }
+                self.inner.stopping.full.store(false, Ordering::Release);
+                let waited = stage(node, index, index + 1);
+                self.inner.stopping.full.store(true, Ordering::Release);
+                waited?;
             }
         }
         Ok(())
+    }
+    /// The blocks that data can have now or once commits have given them back. A
+    /// reservation can be refused while there are some: the open generation's
+    /// own hold more than they use until it is committed.
+    fn unused_blocks(&self) -> u64 {
+        let state = self.inner.state.lock();
+        let quarantined = state.durable_pending.and_then(PendingSummary::census).map_or(0, |(blocks, _)| blocks);
+        state.durable.free_blocks.saturating_sub(state.durable.global_reserve).saturating_add(quarantined)
+    }
+    /// The first dirty pages of `node` from page `next` on, at most 64: any, or
+    /// those that have blocks.
+    fn dirty_run(&self, node: &VNode, mut next: u64, allocated: bool) -> Result<Option<(u64, u64)>, Errno> {
+        const PAGES: u64 = 64;
+        let block = BLOCK_SIZE as u64;
+        let region = |page: u64, data: bool| {
+            self.passes(&mut metadata(|_: &Self, state: &mut MountState<W>| {
+                let mut size = state.regular(node.ino)?.size;
+                if !data {
+                    // The end of the run is enough: the file can go on for long.
+                    size = size.min((page + PAGES) * block);
+                }
+                let result = state.files.seek_region(node.ino, size, page * block, data, core::iter::empty());
+                state.observed(result)
+            }))
+        };
+        while let Some(index) = node.map.dirty_indexes(next, u64::MAX).next() {
+            self.stop_limit()?;
+            if !allocated {
+                return Ok(Some((index, index + PAGES)));
+            }
+            let Some(data) = region(index, true)? else { break };
+            next = data / block;
+            if next <= index {
+                let hole = region(index, false)?.map_or(index + 1, |end| end.div_ceil(block));
+                return Ok(Some((index, hole.clamp(index + 1, index + PAGES))));
+            }
+        }
+        Ok(None)
     }
     fn complete_mapping(&self, node: &VNode, first: u64, last: u64) -> bool {
         let state = self.inner.state.lock();
@@ -10693,14 +10770,15 @@ impl<W: Wait + 'static> BreenFs<W> {
         // Those shutdown generations must not perform background reclamation.
         self.inner.state.lock().reap_shutdown = true;
         // Writeback uses mutation admission, so stage before closing it.
-        let mut mapped = self.sync_mappings(Some(deadline));
         // Pages without space are lost when the machine goes down, whatever
         // this does. The rest of a loop mount is committed first, as the
         // filesystem with its file stops next.
-        let full = stacked && removal.is_none() && mapped == Err(Errno(ENOSPC));
-        if full {
-            mapped = self.sync_mappings_that_fit(deadline);
-        }
+        let mut full = false;
+        let mapped = if stacked && removal.is_none() {
+            self.sync_mappings_that_fit(deadline).map(|passed_over| full = passed_over)
+        } else {
+            self.sync_mappings(Some(deadline))
+        };
         let late = stacked && mapped == Err(Errno(ETIMEDOUT));
         if mapped == Err(Errno(ENOMEM)) || mapped == Err(Errno(ENOSPC)) || late {
             self.inner.state.lock().reap_shutdown = false;
