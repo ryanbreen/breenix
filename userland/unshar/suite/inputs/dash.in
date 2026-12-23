@@ -1,0 +1,4 @@
+#!/bin/sh
+echo one > one
+echo made one
+exit 0

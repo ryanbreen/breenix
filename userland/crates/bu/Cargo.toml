@@ -546,6 +546,20 @@ xzfgrep = { path = "../../xzfgrep" }
 xzgrep = { path = "../../xzgrep" }
 xzless = { path = "../../xzless" }
 xzmore = { path = "../../xzmore" }
+# Wave 9 (console fonts and keyboards, shell archives, and info).
+psfaddtable = { path = "../../psfaddtable" }
+psfgettable = { path = "../../psfgettable" }
+psfstriptable = { path = "../../psfstriptable" }
+psfxtable = { path = "../../psfxtable" }
+kbdinfo = { path = "../../kbdinfo" }
+getkeycodes = { path = "../../getkeycodes" }
+loadunimap = { path = "../../loadunimap" }
+showconsolefont = { path = "../../showconsolefont" }
+unicode_start = { path = "../../unicode_start" }
+unicode_stop = { path = "../../unicode_stop" }
+shar = { path = "../../shar" }
+unshar = { path = "../../unshar" }
+info = { path = "../../info" }
 fadvise = { path = "../../fadvise" }
 ipcmk = { path = "../../ipcmk" }
 lsclocks = { path = "../../lsclocks" }

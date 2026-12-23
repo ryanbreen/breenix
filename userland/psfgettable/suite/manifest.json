@@ -1,0 +1,23 @@
+{
+  "format": 1,
+  "program": "psfgettable",
+  "binary": "psfgettable",
+  "provenance": "PC Screen Font (https://en.wikipedia.org/wiki/PC_Screen_Font) and psfgettable(1).",
+  "cases": [
+    {"id": "table", "argv": ["table.psf"], "source": "gnu", "fixture": "fonts"},
+    {"id": "no-table", "argv": ["plain.psf"], "source": "gnu", "fixture": "fonts"},
+    {"id": "sequences", "argv": ["sequences.psf"], "source": "gnu", "fixture": "fonts"},
+    {"id": "wide", "argv": ["wide.psf"], "source": "gnu", "fixture": "fonts"},
+    {"id": "first-form", "argv": ["one-table.psf"], "source": "gnu", "fixture": "fonts"},
+    {"id": "first-form-sequences", "argv": ["one-sequences.psf"], "source": "gnu", "fixture": "fonts"},
+    {"id": "first-form-512", "argv": ["one-512.psf"], "source": "gnu", "fixture": "fonts"},
+    {"id": "file", "argv": ["table.psf", "out"], "source": "gnu", "fixture": "fonts", "tree": ["out"]},
+    {"id": "stdin", "argv": ["-"], "source": "gnu", "fixture": "fonts"},
+    {"id": "stdin-to-stdout", "argv": ["-", "-"], "source": "gnu", "fixture": "fonts"},
+    {"id": "missing", "argv": ["missing"], "source": "gnu", "fixture": "fonts"},
+    {"id": "dash-name", "argv": ["-x"], "source": "gnu", "fixture": "fonts"},
+    {"id": "not-a-font", "argv": ["bare.fnt"], "source": "gnu", "fixture": "fonts"},
+    {"id": "empty", "argv": ["empty", "out"], "source": "gnu", "fixture": "fonts", "tree": ["out"]},
+    {"id": "no-directory", "argv": ["table.psf", "missing/out"], "source": "gnu", "fixture": "fonts"}
+  ]
+}

@@ -1,0 +1,24 @@
+File: snack.info,  Node: Top,  Next: Biscuits,  Up: (dir)
+
+Snacks
+******
+
+* Menu:
+
+* Biscuits::
+* Invoking snack::
+
+File: snack.info,  Node: Biscuits,  Next: Invoking snack,  Prev: Top,  Up: Top
+
+1 Biscuits
+**********
+
+Plain ones.
+
+File: snack.info,  Node: Invoking snack,  Prev: Biscuits,  Up: Top
+
+2 Invoking snack
+****************
+
+     snack [-v]
+

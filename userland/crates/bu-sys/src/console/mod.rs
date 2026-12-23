@@ -10,10 +10,11 @@
 //! Breenix and Linux take the same numbers for the console switching and
 //! routing requests, the keyboard mode, and the screen query, and for the
 //! lights, repeat, colour map, screen map, resize, and blanking requests
-//! (Breenix's K56 to K60 and K71). The keymap,
-//! function string, compose, scancode, and font tables hold Breenix's own
-//! encodings (docs/console/contract.md sections 1.5 and 9.3), so other hosts
-//! refuse those as unsupported. macOS has no virtual consoles and no frame
+//! (Breenix's K56 to K60 and K71), and for reading the scancode table and
+//! reading and loading the Unicode map. The keymap, function string,
+//! compose, and font tables, and the keycodes setkeycodes assigns, hold
+//! Breenix's own encodings (docs/console/contract.md sections 1.5 and 9.3),
+//! so other hosts refuse those as unsupported. macOS has no virtual consoles and no frame
 //! buffer device, so no descriptor there takes any of these requests.
 
 #[cfg(target_os = "breenix")]
@@ -57,6 +58,7 @@ const VT_UNLOCKSWITCH: u64 = 0x560c;
 const TIOCLINUX: u64 = 0x541c;
 const TIOCCONS: u64 = 0x541d;
 // ioctl_console(2).
+const KDGETMODE: u64 = 0x4b3b;
 const KDGKBMODE: u64 = 0x4b44;
 const KDSKBMODE: u64 = 0x4b45;
 const KDGKBENT: u64 = 0x4b46;
@@ -69,8 +71,15 @@ const KDGETKEYCODE: u64 = 0x4b4c;
 const KDSETKEYCODE: u64 = 0x4b4d;
 const GIO_UNIMAP: u64 = 0x4b66;
 const PIO_UNIMAP: u64 = 0x4b67;
+const PIO_UNIMAPCLR: u64 = 0x4b68;
 const GIO_FONTX: u64 = 0x4b6b;
 const PIO_FONTX: u64 = 0x4b6c;
+const KDGKBMETA: u64 = 0x4b62;
+/// ioctl_console(2) names KDFONTOP without its record. The number, the
+/// record's fields, and the values KD_FONT_OP_GET takes come from tracing
+/// kbd's showconsolefont's system calls against a stand-in console.
+const KDFONTOP: u64 = 0x4b72;
+const KD_FONT_OP_GET: u32 = 1;
 /// Breenix's built-in typeface (contract section 1.5).
 const VT_FONTRESET: u64 = 0x56b1;
 // ioctl_list(2) (Debian buster) numbers. The LED bits, the 48-byte colour
@@ -102,17 +111,14 @@ const FBIOGET_VSCREENINFO: u64 = 0x4600;
 const SCREENINFO: usize = 160;
 
 /// Requests whose records hold Breenix's own encodings.
-const BREENIX_TABLES: [u64; 13] = [
+const BREENIX_TABLES: [u64; 10] = [
     KDGKBENT,
     KDSKBENT,
     KDGKBSENT,
     KDSKBSENT,
     KDGKBDIACR,
     KDSKBDIACR,
-    KDGETKEYCODE,
     KDSETKEYCODE,
-    GIO_UNIMAP,
-    PIO_UNIMAP,
     GIO_FONTX,
     PIO_FONTX,
     VT_FONTRESET,
@@ -123,7 +129,8 @@ const BREENIX_TABLES: [u64; 13] = [
 /// a descriptor that answers KDGETLED is reported as the missing request.
 /// A descriptor that is not a console keeps its ENOTTY. Once the kernel
 /// serves one, its answer passes through unchanged.
-const BREENIX_PENDING: [(u64, &str); 4] = [
+const BREENIX_PENDING: [(u64, &str); 5] = [
+    (KDGKBMETA, "KDGKBMETA"),
     (KDGKBLED, "KDGKBLED"),
     (KDSKBLED, "KDSKBLED"),
     (GIO_UNISCRNMAP, "GIO_UNISCRNMAP"),
@@ -245,6 +252,22 @@ pub fn set_log(fd: &File, n: u8) -> Result<()> {
 pub fn log(fd: &File) -> Result<u8> {
     let mut record = [17, 0];
     request(fd, TIOCLINUX, Arg::Record(&mut record)).map(|n| n as u8)
+}
+
+/// KDGETMODE: whether the console shows text (KD_TEXT, 0) or graphics
+/// (KD_GRAPHICS, 1).
+pub fn display_mode(fd: &File) -> Result<i32> {
+    let mut record = [0u8; 4];
+    request(fd, KDGETMODE, Arg::Record(&mut record))?;
+    Ok(i32::from_ne_bytes(record))
+}
+
+/// KDGKBMETA: how the Meta key is sent, as the high bit (K_METABIT, 3) or as
+/// an escape before the character (K_ESCPREFIX, 4).
+pub fn meta_mode(fd: &File) -> Result<i32> {
+    let mut record = [0u8; 4];
+    request(fd, KDGKBMETA, Arg::Record(&mut record))?;
+    Ok(i32::from_ne_bytes(record))
 }
 
 /// KDGKBMODE: the keyboard mode (K_RAW 0 to K_OFF 4).
@@ -376,6 +399,49 @@ pub fn font(fd: &File) -> Result<(u16, Vec<Glyph>)> {
     Ok((height, glyphs))
 }
 
+/// The console font's glyph width, height, and count.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FontSize {
+    pub width: u32,
+    pub height: u32,
+    pub count: u32,
+}
+
+// struct console_font_op on LP64: the operation, flags, width, height, glyph
+// count, padding, and glyph pointer.
+fn font_op_record(op: u32, width: u32, height: u32, count: u32) -> [u8; 32] {
+    let mut record = [0u8; 32];
+    for (bytes, field) in record
+        .chunks_exact_mut(4)
+        .zip([op, 0, width, height, count])
+    {
+        bytes.copy_from_slice(&field.to_ne_bytes());
+    }
+    record
+}
+
+/// The size of the console font, without its glyphs. Breenix answers from
+/// GIO_FONTX, whose glyphs are 8 pixels wide; a count of 0 is its built-in
+/// typeface. Elsewhere KDFONTOP answers, given room for the largest font.
+pub fn font_size(fd: &File) -> Result<FontSize> {
+    if cfg!(target_os = "breenix") {
+        let (height, glyphs) = font(fd)?;
+        return Ok(FontSize {
+            width: 8,
+            height: height.into(),
+            count: glyphs.len() as u32,
+        });
+    }
+    let mut record = font_op_record(KD_FONT_OP_GET, 32, 32, 4096);
+    request(fd, KDFONTOP, Arg::Record(&mut record))?;
+    let field = |i: usize| u32::from_ne_bytes(record[4 * i..4 * i + 4].try_into().unwrap());
+    Ok(FontSize {
+        width: field(2),
+        height: field(3),
+        count: field(4),
+    })
+}
+
 /// PIO_FONTX: install `glyphs` (at most GLYPHS_MAX) with cell `height`.
 pub fn set_font(fd: &File, height: u16, glyphs: &[Glyph]) -> Result<()> {
     if glyphs.len() > GLYPHS_MAX {
@@ -412,9 +478,15 @@ pub fn unicode_map(fd: &File) -> Result<Vec<[u16; 2]>> {
     Ok(entries)
 }
 
-/// PIO_UNIMAP: replace the Unicode map.
+/// PIO_UNIMAP: replace the Unicode map. Breenix's request replaces the map
+/// whole; Linux's adds to it, so there PIO_UNIMAPCLR clears it first
+/// (ioctl_console(2)). Its record, struct unimapinit, is three shorts of hash
+/// table advice, and zeros leave the sizes to the kernel.
 pub fn set_unicode_map(fd: &File, pairs: &[[u16; 2]]) -> Result<()> {
     let count = u16::try_from(pairs.len()).map_err(|_| ErrorKind::InvalidInput)?;
+    if !cfg!(target_os = "breenix") {
+        request(fd, PIO_UNIMAPCLR, Arg::Record(&mut [0u8; 6]))?;
+    }
     let mut copy = pairs.to_vec();
     let mut record = map_record(count, copy.as_mut_ptr() as u64);
     request(fd, PIO_UNIMAP, Arg::Record(&mut record)).map(drop)
@@ -631,6 +703,12 @@ mod tests {
         assert_eq!(record[..2], 3u16.to_ne_bytes());
         assert_eq!(record[8..], 9u64.to_ne_bytes());
         assert_eq!(keycode_record(0xef, 112)[..4], 0xefu32.to_ne_bytes());
+        let record = font_op_record(1, 8, 16, 256);
+        assert_eq!(record[..4], 1u32.to_ne_bytes());
+        assert_eq!(record[8..12], 8u32.to_ne_bytes());
+        assert_eq!(record[12..16], 16u32.to_ne_bytes());
+        assert_eq!(record[16..20], 256u32.to_ne_bytes());
+        assert_eq!(record[20..], [0; 12]);
     }
 
     #[test]
@@ -647,6 +725,13 @@ mod tests {
             enotty
         );
         assert_eq!(resize(&null, 25, 80).unwrap_err().raw_os_error(), enotty);
+        assert_eq!(display_mode(&null).unwrap_err().raw_os_error(), enotty);
+        assert_eq!(meta_mode(&null).unwrap_err().raw_os_error(), enotty);
+        assert_eq!(font_size(&null).unwrap_err().raw_os_error(), enotty);
+        assert_eq!(keycode(&null, 1).unwrap_err().raw_os_error(), enotty);
+        assert_eq!(unicode_map(&null).unwrap_err().raw_os_error(), enotty);
+        let e = set_unicode_map(&null, &[[0x41, 1]]).unwrap_err();
+        assert_eq!(e.raw_os_error(), enotty);
         let e = blank(&null, Blank::Query).unwrap_err();
         assert_eq!(e.raw_os_error(), enotty);
     }
