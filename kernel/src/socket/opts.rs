@@ -137,7 +137,9 @@ pub struct SockOpts {
     pub multicast_hops: u8,
     pub multicast_if: Option<Link>,
     pub multicast_loop: bool,
-    /// IPV6_V6ONLY, on by default here: no IPv6 socket carries IPv4.
+    /// IPV6_V6ONLY, on by default here: no IPv6 socket carries IPv4. Clearing
+    /// it is kept and read back, with no other effect: the one IPv6 socket here
+    /// is ICMPv6's, which refuses an IPv4-mapped address (EINVAL) either way.
     pub v6only: bool,
     /// IP_MTU_DISCOVER: how the socket's datagrams meet an MTU too small
     /// for them (`net::ip_output_as`).
