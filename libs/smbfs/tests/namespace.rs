@@ -241,8 +241,11 @@ impl Backend for Fake {
             }
             SetInfo::Rename {
                 name,
-                replace_if_exists: true,
+                replace_if_exists,
             } => {
+                if !replace_if_exists && self.files.contains_key(name) {
+                    return Err(0xc0000035);
+                }
                 self.files.remove(name);
                 for path in self.handles.values_mut() {
                     if *path == old || path.starts_with(&format!("{old}\\")) {
@@ -337,7 +340,11 @@ fn mutations_and_rename_rekey_open_subtree() {
     let file = fs.lookup(child.node, "file", 0).unwrap();
     assert_eq!(fs.rmdir(ROOT, "dir"), Err(39));
     let count = fs.backend().queries;
-    fs.rename(ROOT, "dir", ROOT, "target").unwrap();
+    assert_eq!(fs.rename_new(ROOT, "dir", ROOT, "target"), Err(17));
+    assert_eq!(fs.path(file.node).unwrap(), "dir\\child\\file");
+    fs.rename_new(ROOT, "dir", ROOT, "moved").unwrap();
+    assert_eq!(fs.path(file.node).unwrap(), "moved\\child\\file");
+    fs.rename(ROOT, "moved", ROOT, "target").unwrap();
     fs.getattr(file.node, 1).unwrap();
     assert!(fs.backend().queries > count);
     assert_eq!(fs.path(file.node).unwrap(), "target\\child\\file");

@@ -72,6 +72,7 @@ daemon uses epoch times. ctime may be synthesized from mtime by the bridge.
 | Unlink | parent | name | empty |
 | Rmdir | parent | name | empty |
 | Rename | old parent | new_parent:u64, old_name, new_name | empty; atomically replaces destination |
+| RenameNew (opcode 17) | old parent | as Rename | empty; fails with EEXIST, before any change, when new_name is taken |
 | Fsync | node | handle:u64 | empty (files and directories) |
 | Statfs | any node | empty | seven u64: bsize, blocks, bfree, bavail, files, ffree, namelen |
 | Release | node | handle:u64 | empty |
