@@ -1,0 +1,2 @@
+{prog}: cannot read information about /dev/nosuch: No such file or directory
+{prog}: cannot read information about /dev/nosuch2: No such file or directory

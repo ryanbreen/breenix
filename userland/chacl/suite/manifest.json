@@ -1,0 +1,32 @@
+{
+  "format": 1,
+  "program": "chacl",
+  "binary": "chacl",
+  "provenance": "chacl(1), acl_from_text(3), and acl(5); refused ACLs and files that do not exist, which fail alike on every filesystem.",
+  "cases": [
+    {"id":"set-missing","argv":["u::rw-,g::r--,o::---","missing"],"source":"gnu"},
+    {"id":"set-long-words","argv":["user::rwx,group::r-x,other::r-x,mask::rwx","missing"],"source":"gnu"},
+    {"id":"set-blanks","argv":["u::rwx, g::r-x, o::r-x","missing"],"source":"gnu"},
+    {"id":"set-named","argv":["u::rwx,g::r-x,o::r--,u:4327:r--,m::r-x","missing","gone"],"source":"gnu"},
+    {"id":"both-missing","argv":["-b","u::rwx,g::r-x,o::---,u:4328:r--,m::r-x","u::rwx,g::---,o::---","missing"],"source":"gnu"},
+    {"id":"default-missing","argv":["-d","u::rwx,g::r-x,o::r--","missing"],"source":"gnu"},
+    {"id":"recursive-missing","argv":["-r","u::rwx,g::r-x,o::---","missing"],"source":"gnu"},
+    {"id":"remove-access-missing","argv":["-R","missing"],"source":"gnu"},
+    {"id":"remove-default-missing","argv":["-D","missing"],"source":"gnu"},
+    {"id":"remove-both-missing","argv":["-B","missing"],"source":"gnu"},
+    {"id":"list-missing","argv":["-l","missing1","missing2","missing3","missing4"],"source":"gnu"},
+    {"id":"owner-only","argv":["u::rwx","missing"],"source":"gnu"},
+    {"id":"no-other","argv":["u::rwx,g::r-x","missing"],"source":"gnu"},
+    {"id":"no-group","argv":["u::rwx,o::r-x","missing"],"source":"gnu"},
+    {"id":"no-owner","argv":["g::rwx,o::r-x","missing"],"source":"gnu"},
+    {"id":"no-mask","argv":["u::rwx,g::r-x,o::r-x,u:4321:r","missing"],"source":"gnu"},
+    {"id":"duplicate-entries","argv":["u::rwx,g::r-x,o::r-x,m::r,u:4321:r,u:4321:w","missing"],"source":"gnu"},
+    {"id":"two-owners","argv":["u::rwx,u::r,g::r-x,o::r-x","missing"],"source":"gnu"},
+    {"id":"bad-default","argv":["-d","u::rwx,o::r-x","missing"],"source":"gnu"},
+    {"id":"bad-second","argv":["-b","u::rwx,g::r-x,o::r-x","u::rwx","missing"],"source":"gnu"},
+    {"id":"bad-word","argv":["bogus","missing"],"source":"gnu"},
+    {"id":"bad-tag","argv":["u::rwx,g::r-x,o::r-x,x::r","missing"],"source":"gnu"},
+    {"id":"no-perms","argv":["u::rwx,g::r-x,o::r-x,u:4321","missing"],"source":"gnu"},
+    {"id":"recursive-path-as-acl","argv":["-r","f"],"source":"gnu"}
+  ]
+}

@@ -31,7 +31,11 @@ pub const RTENTRY: usize = 120;
 const RT_DEV: std::ops::Range<usize> = 88..96;
 
 /// The ifreq operations of netdevice(7) that the network commands use.
-const INTERFACE: [u32; 11] = [
+/// SIOCSIFNAME reads ifr_newname, and SIOCADDMULTI and SIOCDELMULTI read
+/// ifr_hwaddr, and SIOCGIFNAME reads ifr_ifindex and writes ifr_name, each
+/// within the ifreq.
+const INTERFACE: [u32; 15] = [
+    0x8910, // SIOCGIFNAME
     0x8913, // SIOCGIFFLAGS
     0x8914, // SIOCSIFFLAGS
     0x8915, // SIOCGIFADDR
@@ -40,7 +44,10 @@ const INTERFACE: [u32; 11] = [
     0x891c, // SIOCSIFNETMASK
     0x8921, // SIOCGIFMTU
     0x8922, // SIOCSIFMTU
+    0x8923, // SIOCSIFNAME
     0x8927, // SIOCGIFHWADDR
+    0x8931, // SIOCADDMULTI
+    0x8932, // SIOCDELMULTI
     0x8933, // SIOCGIFINDEX
     0x8942, // SIOCGIFTXQLEN
 ];
@@ -93,6 +100,8 @@ pub fn rtnetlink(request: &[u8]) -> Result<Vec<u8>> {
     }
     backend::rtnetlink(request)
 }
+
+pub mod packet;
 
 /// Whether this host's kernel takes these requests and publishes the
 /// proc(5) network tables the commands read.

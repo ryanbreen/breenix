@@ -1,0 +1,91 @@
+.TH ARPING 8 "December 2026" Breenix "Administration"
+.SH NAME
+arping \- send ARP requests to a neighbour
+.SH SYNOPSIS
+.B arping
+[options]
+.I destination
+.SH DESCRIPTION
+Send ARP requests for
+.I destination
+on one interface and report each reply with the replier's hardware address
+and the round trip time. The first requests are link-layer broadcasts;
+after the first reply, arping asks the replier directly unless \-b is given.
+It sends one request a second until interrupted, or until \-c or \-w stops
+it, and then prints how many it sent and how many replies came.
+.PP
+arping uses a packet socket (packet(7)), which needs CAP_NET_RAW. The
+interface is the one \-I names, or else the one the route to
+.I destination
+uses: the output interface of the route the kernel resolves, asked for
+with rtnetlink(7)'s RTM_GETROUTE, so local and policy routes count. An
+address given with \-s is part of that request, so a rule for that source
+counts too. When the kernel cannot name an interface, arping stops rather
+than guess. With \-I, arping looks up no route for the interface and needs
+no rtnetlink. The interface must be up and able to do ARP.
+.SH OPTIONS
+.TP
+.BI \-c " count"
+Stop after
+.I count
+requests, or with \-w, after
+.I count
+replies.
+.TP
+.BI \-w " seconds"
+Stop after
+.I seconds
+seconds, whatever the interval: no wait runs past them, and no request
+goes out after them.
+.TP
+.BI \-i " seconds"
+The time between requests, one second by default.
+.TP
+.BI \-I " interface"
+Send on
+.IR interface .
+.TP
+.BI \-s " address"
+The source address to send from, which must be one of this host's.
+.TP
+.B \-f
+Stop at the first reply.
+.TP
+.B \-q
+Print nothing.
+.TP
+.B \-b
+Broadcast every request.
+.TP
+.B \-D
+Duplicate address detection: send from 0.0.0.0 and stop at the first reply,
+which means the address is in use.
+.TP
+.B \-U
+Unsolicited ARP: announce
+.I destination
+as this host's address, to update the neighbours' caches.
+.TP
+.B \-A
+As \-U, with ARP replies rather than requests.
+.TP
+.BR \-V ", " \-\-version
+Show the version and exit with 0.
+.TP
+.B \-h
+Show the usage on standard error and exit with 2, as the reference does.
+.TP
+.B \-\-help
+Show the usage on standard output and exit with 0.
+.SH EXIT STATUS
+0 when a reply came, and 1 when none did; with \-c and \-w, 0 only when
+.I count
+replies came. With \-D, 0 when no reply came, and 1 when one did. \-U and
+\-A exit with 0. A setup failure or a usage mistake exits with 2, and an
+option value out of range with 1.
+.SH EXAMPLE
+.EX
+arping -c 3 -I eth0 ADDRESS
+.EE
+.SH SEE ALSO
+arp(8), ip(8), packet(7)

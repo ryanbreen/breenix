@@ -1,0 +1,24 @@
+{
+  "format": 1,
+  "program": "rtcwake",
+  "binary": "rtcwake",
+  "provenance": "rtcwake(8); cases stop before opening a clock, or name one that does not exist, so no alarm is set and nothing sleeps.",
+  "cases": [
+    {"id":"no-time","argv":["-m","no","-u"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"zero-seconds","argv":["-m","no","-u","-s","0"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"missing-device","argv":["-d","nosuch","-m","show","-u"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"missing-device-path","argv":["-d","/dev/nosuch","-m","no","-u","-s","60"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"missing-device-disable","argv":["-m","disable","-l","-d","nosuch"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"missing-device-date","argv":["-n","-m","no","-u","--date","+5min","-d","nosuch"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"missing-device-time","argv":["-m","no","-u","-t","1797980000","-d","nosuch"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"missing-device-verbose","argv":["-v","-m","no","-u","-s","60","-d","nosuch"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"bad-seconds","argv":["-m","no","-u","-s","1x"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"bad-time","argv":["-m","no","-u","-t","1797980000x"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"bad-date","argv":["-m","no","-u","--date","garbage"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"bad-mode","argv":["-m","bogus","-s","60"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"exclusive-times","argv":["-m","no","-u","-s","60","-t","1797980000"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"exclusive-scales","argv":["-l","-u","-m","show"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"bad-option","argv":["-z"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"no-value","argv":["-s"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}}
+  ]
+}

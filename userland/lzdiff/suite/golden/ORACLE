@@ -1,0 +1,13 @@
+same-one	sha256:d1b19f8cacbe37a3c0395dc212b8a13ee85c17e3e9e5f9664133d79937f68aee lzdiff	xz-utils 5.8.1-1+deb13u2
+same-two	sha256:d1b19f8cacbe37a3c0395dc212b8a13ee85c17e3e9e5f9664133d79937f68aee lzdiff	xz-utils 5.8.1-1+deb13u2
+two	sha256:d1b19f8cacbe37a3c0395dc212b8a13ee85c17e3e9e5f9664133d79937f68aee lzdiff	xz-utils 5.8.1-1+deb13u2
+labels	sha256:d1b19f8cacbe37a3c0395dc212b8a13ee85c17e3e9e5f9664133d79937f68aee lzdiff	xz-utils 5.8.1-1+deb13u2
+ignore-case	sha256:d1b19f8cacbe37a3c0395dc212b8a13ee85c17e3e9e5f9664133d79937f68aee lzdiff	xz-utils 5.8.1-1+deb13u2
+ignore-space	sha256:d1b19f8cacbe37a3c0395dc212b8a13ee85c17e3e9e5f9664133d79937f68aee lzdiff	xz-utils 5.8.1-1+deb13u2
+space	sha256:d1b19f8cacbe37a3c0395dc212b8a13ee85c17e3e9e5f9664133d79937f68aee lzdiff	xz-utils 5.8.1-1+deb13u2
+left-plain	sha256:d1b19f8cacbe37a3c0395dc212b8a13ee85c17e3e9e5f9664133d79937f68aee lzdiff	xz-utils 5.8.1-1+deb13u2
+right-plain	sha256:d1b19f8cacbe37a3c0395dc212b8a13ee85c17e3e9e5f9664133d79937f68aee lzdiff	xz-utils 5.8.1-1+deb13u2
+both-plain	sha256:d1b19f8cacbe37a3c0395dc212b8a13ee85c17e3e9e5f9664133d79937f68aee lzdiff	xz-utils 5.8.1-1+deb13u2
+brief	sha256:d1b19f8cacbe37a3c0395dc212b8a13ee85c17e3e9e5f9664133d79937f68aee lzdiff	xz-utils 5.8.1-1+deb13u2
+no-operands	sha256:d1b19f8cacbe37a3c0395dc212b8a13ee85c17e3e9e5f9664133d79937f68aee lzdiff	xz-utils 5.8.1-1+deb13u2
+many	sha256:d1b19f8cacbe37a3c0395dc212b8a13ee85c17e3e9e5f9664133d79937f68aee lzdiff	xz-utils 5.8.1-1+deb13u2

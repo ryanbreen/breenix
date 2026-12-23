@@ -1,0 +1,24 @@
+{
+  "entries": [
+    {
+      "kind": "file",
+      "path": "5-mib",
+      "hex": "5d00005000ffffffffffffffff00309b0a67248e5c2696fbb251e2b0dc0cec3355267e7a972effff99390000"
+    },
+    {
+      "kind": "file",
+      "path": "zero",
+      "hex": "5d00000000ffffffffffffffff00309b0a67248e5c2696fbb251e2b0dc0cec3355267e7a972effff99390000"
+    },
+    {
+      "kind": "file",
+      "path": "4-gib",
+      "hex": "5dfeffffff140000000000000000309b0a67248e5c2696fbb251e2b0dc0cec3355267e7a972effff99390000"
+    },
+    {
+      "kind": "file",
+      "path": "huge",
+      "hex": "5d00005000000000000000004000309b0a67248e5c2696fbb251e2b0dc0cec3355267e7a972effff99390000"
+    }
+  ]
+}

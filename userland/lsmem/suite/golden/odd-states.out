@@ -1,0 +1,12 @@
+RANGE                                  SIZE   STATE REMOVABLE BLOCK
+0x0000000000000000-0x0000000007ffffff  128M offline               0
+0x0000000008000000-0x000000000fffffff  128M  online       yes     1
+0x0000000010000000-0x0000000017ffffff  128M on->off               2
+0x0000000048000000-0x000000004fffffff  128M  online       yes     9
+0x0000000050000000-0x0000000057ffffff  128M  online       yes    10
+0x0000000058000000-0x000000005fffffff  128M  online        no    11
+0x0000000060000000-0x0000000067ffffff  128M       ?              12
+
+Memory block size:                128M
+Total online memory:              512M
+Total offline memory:             384M

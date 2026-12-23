@@ -1,0 +1,4 @@
+{prog}: cannot get access ACL on 'missing1': No such file or directory
+{prog}: cannot get access ACL on 'missing2': No such file or directory
+{prog}: cannot get access ACL on 'missing3': No such file or directory
+{prog}: cannot get access ACL on 'missing4': No such file or directory

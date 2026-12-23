@@ -1,0 +1,45 @@
+.TH BZDIFF 1 "December 2026" "Wonderland" "User Commands"
+.SH NAME
+bzdiff \- show line differences between bzip2 files
+.SH SYNOPSIS
+.B bzdiff [OPTION]... FILE [FILE]
+.SH DESCRIPTION
+With one operand, compare a bzip2 file and the plain file named without its
+suffix. The suffixes are .bz2 and .bz, and .tbz2 and .tbz, which stand for
+\&.tar. A name without one of them selects the plain file, and .bz2 is added to
+find the bzip2 file.
+.PP
+With two operands, expand each one that has such a suffix or holds bzip2 data,
+and run
+.B diff
+on the results. Use a dash to read standard input.
+.PP
+The comparison runs on pipes. Messages from diff can name a pipe
+or standard input instead of the original file. File names are data. No shell
+sees them, and no temporary file is written.
+.SH OPTIONS
+Options go to diff and may follow operands. Use \-\- to end option processing.
+.TP
+.B \-u, \-L LABEL
+Show a unified diff. Give \-L twice to label both sides.
+.TP
+.B \-i, \-w
+Ignore case or white space.
+.TP
+.B \-q
+Report whether the inputs differ without listing changes.
+.TP
+.B \-v, \-\-version, \-\-help
+Show the version or a summary, then exit.
+.SH EXIT STATUS
+Return 0 for equal inputs, 1 for differences, or 2 for trouble.
+A missing file or a wrong number of operands is described on standard output
+with status 1, as in bzip2 1.0.8. There is one exception. When the only operand
+is a bzip2 file and its plain file is missing, diff reports that file on
+standard error with status 2. Damaged data gives status 2.
+.SH EXAMPLE
+.EX
+bzdiff -u before.bz2 after.bz2
+.EE
+.SH SEE ALSO
+bzcmp(1), bzip2(1), diff(1), zdiff(1)
