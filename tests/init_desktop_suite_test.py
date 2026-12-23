@@ -200,12 +200,12 @@ pub mod bu_initctl {
  impl Records { pub fn boot(&self) -> Result<(), String> { Ok(()) } }
  pub fn records() -> Records { Records }
 }
-pub mod breenix_suite { pub use crate::libbreenix::suite; }
+pub mod breenix_suite { pub use crate::libbreenix::suite; pub mod layout { pub const TABLE: &str = ""; } }
 pub mod libbreenix {
  pub mod etc_reconcile {
   pub struct Report { pub conflicts: Vec<String> }
-  impl Report { pub fn restored_line(&self) -> Option<String> { None } }
-  pub fn prepare(_: &::std::path::Path) -> Result<Report, String> { crate::event("prepare"); Ok(Report { conflicts: vec![] }) }
+  impl Report { pub fn lines(&self) -> Vec<String> { vec![] } pub fn restored_line(&self) -> Option<String> { None } }
+  pub fn prepare(_: &::std::path::Path, _: &str) -> Result<Report, String> { crate::event("prepare"); Ok(Report { conflicts: vec![] }) }
  }
  pub mod time {
   pub struct Stamp { pub tv_sec: u64, pub tv_nsec: u64 }

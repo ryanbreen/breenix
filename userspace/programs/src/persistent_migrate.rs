@@ -8,11 +8,11 @@ mod migrate;
 mod finish;
 
 use abi::{SnapshotRequest, SnapshotStatus, SNAPSHOT_CREATE, SNAPSHOT_STATUS};
+use breenix_suite::layout;
 use libbreenix::{
     crypto::sha256,
     error::Error,
     fs::{mount, umount2},
-    layout,
     syscall::{nr, raw},
 };
 use migrate::{Mounts, Paths};
