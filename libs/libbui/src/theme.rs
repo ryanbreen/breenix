@@ -72,7 +72,7 @@ pub struct Launcher {
     pub row_radius: i32,
 }
 
-/// A strip of pill tabs (`TabBar::with_pills`). Its tones continue the window manager's title
+/// A strip of pill tabs (`widget::tab_bar`). Its tones continue the window manager's title
 /// bar, which it lies below, with a lighter pill for the active tab.
 #[derive(Clone, Copy, Debug)]
 pub struct Strip {
@@ -81,14 +81,21 @@ pub struct Strip {
     /// The space above and below a pill, and half the space between two.
     pub rise: i32,
     pub side: i32,
-    /// The widest tab, and the strip's margin beside the first one.
+    /// The widest tab, the narrowest before the strip scrolls, and the strip's margin beside
+    /// the first one.
     pub width: i32,
+    pub min_width: i32,
     pub margin: i32,
+    /// The side of a tab's close button and of the add button.
+    pub button: i32,
     /// The em of a tab's label.
     pub text_size: f32,
     pub back: Color,
     pub active: Color,
     pub hover: Color,
+    /// The disc behind a close or add button under the pointer, and while it is pressed.
+    pub button_hover: Color,
+    pub button_active: Color,
     pub text_active: Color,
     pub text: Color,
 }
@@ -418,15 +425,19 @@ static CURRENT: Theme = Theme {
         mark: Color::rgb(110, 170, 255),
     },
     strip: Strip {
-        height: 24,
+        height: 28,
         rise: 3,
         side: 1,
-        width: 160,
+        width: 180,
+        min_width: 96,
         margin: 4,
+        button: 16,
         text_size: 11.0,
         back: Color::rgb(36, 39, 49),
         active: Color::rgb(62, 67, 83),
         hover: Color::rgb(47, 51, 63),
+        button_hover: Color::rgb(86, 92, 112),
+        button_active: Color::rgb(108, 115, 138),
         text_active: Color::rgb(226, 229, 237),
         text: Color::rgb(150, 155, 170),
     },
@@ -609,11 +620,15 @@ static FIXTURE: Theme = Theme {
         rise: 4,
         side: 2,
         width: 120,
+        min_width: 60,
         margin: 6,
+        button: 12,
         text_size: 12.0,
         back: Color::rgb(64, 32, 0),
         active: Color::rgb(0, 128, 128),
         hover: Color::rgb(128, 0, 0),
+        button_hover: Color::rgb(0, 64, 192),
+        button_active: Color::rgb(192, 0, 128),
         text_active: Color::rgb(255, 224, 0),
         text: Color::rgb(0, 224, 255),
     },
@@ -760,11 +775,15 @@ static ALT: Theme = Theme {
         rise: 5,
         side: 3,
         width: 200,
+        min_width: 110,
         margin: 10,
+        button: 18,
         text_size: 13.0,
         back: Color::rgb(232, 226, 214),
         active: Color::rgb(250, 246, 238),
         hover: Color::rgb(216, 208, 192),
+        button_hover: Color::rgb(200, 190, 170),
+        button_active: Color::rgb(180, 168, 144),
         text_active: Color::rgb(24, 20, 12),
         text: Color::rgb(96, 88, 72),
     },

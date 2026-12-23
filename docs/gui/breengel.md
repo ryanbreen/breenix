@@ -734,9 +734,9 @@ its label in `text_secondary`, its background unchanged, and reports no events.
 - **Label**: text wider than its bounds is drawn cut at the last whole glyph that fits with `...` (three <!-- claim-lint:ok: Normative requirement in docs/gui/gpu.md section 2 and docs/gui/breengel-gpu-rulings.md; not measured lane acceptance. -->
   dots, width from §8.3 advances), and nothing outside the bounds.
 - **Tab bar** `(x, y, w, h)` of `n` tabs: tabs are at least `text_width(label) + 16` wide; when they fit,
-  tab `i` is `(x + i·⌊w / n⌋, y, ⌊w / n⌋, h)`. A release over tab `j` other than the selected one selects it
-  and reports `ValueChanged(j)`. When they do not fit, the bar scrolls (`scroll_by(tabs)`) so that every tab
-  can be brought into view and selected.
+  tab `i` is `(x + i·⌊w / n⌋, y, ⌊w / n⌋, h)`. A press and release on tab `j` other than the selected one
+  selects it and reports `Selected(j)`. When they do not fit, the bar scrolls (`scroll_by(tabs)`) to bring the
+  others into view.
 - **Scroll bar** `(x, y, w, h)` over content `C` with view `V`: `max_scroll = max(C − V, 0)`; the thumb is
   `max(⌊V / C × h⌋, 20)` pixels long, capped at `h`, at `y + ⌊offset / max_scroll × (h − thumb)⌋`. It is
   drawn as the track `(x, y, w, h)` in `scroll_track` and the thumb `(x + 2, thumb_y + 1, w − 4, thumb − 2)` in
@@ -919,7 +919,8 @@ architecture only.
 `FrameStage` is `{ id: u64, frame: u64, stage: u32, reserved: u32 }` at offsets
 0, 8, 16 and 20. `FRAME_STAGE` accepts an owner-supplied frame identity and stage
 0 through 6 (begin, acquired, tab draw finished, terminal render finished, tree
-built, present begin, present end); `reserved` must be zero. It only records
+built, present begin, present end); `reserved` must be zero. Terminal records stages 1 through 4,
+the parts of a frame that are its own; `breengel::app` acquires and presents. It only records
 observations in the existing bounded window-pipeline ring, without waking the
 compositor, changing a watermark or advancing a frame. It is available in
 production and has no per-boot enable switch. Diagnostic failure does not change

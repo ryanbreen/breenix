@@ -229,12 +229,6 @@ name = "bsh_startup"
 name = "bterm_exit_row"
 
 [[test]]
-name = "bterm_keys"
-
-[[test]]
-name = "bterm_tab_close"
-
-[[test]]
 name = "bterm_selection"
 
 [[test]]

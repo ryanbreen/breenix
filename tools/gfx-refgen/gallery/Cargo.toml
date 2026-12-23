@@ -12,6 +12,7 @@ default-run = "gallery-render"
 libgfx-ref = { path = "../../../libs/libgfx-ref" }
 libfont = { path = "../../../libs/libfont" }
 libimg = { path = "../../../libs/libimg" }
+libvt = { path = "../../../libs/libvt" }
 libimg-encode = { path = "../../../libs/libimg-encode" }
 serde_json = "=1.0.154"
 

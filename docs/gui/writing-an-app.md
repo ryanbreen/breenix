@@ -108,13 +108,20 @@ for a double-click or Return, and it scrolls by the wheel (`scroll`), its bar, a
 rows, and draw a row's content yourself with `draw_with` if a name and a second line are not
 enough.
 
+A `TabBar` owns its labels, which `set_label` changes, and shortens the ones that do not fit.
+`.closable()` gives the tabs close buttons and `.with_add()` puts an add button after them. It
+selects a tab itself and reports `TabEvent::Selected(i)`; `Close(i)` and `Add` are requests, which
+you carry out with `remove_tab` and `add_tab`. Offer it each key before the rest of the window, so
+Control Tab works everywhere, and pass it the wheel with `scroll_by`.
+
 ## Menus and shortcuts
 
 Shortcuts are written by the letter, `Shortcut::cmd(b'q')` or `Shortcut::cmd_shift(b'g')`, and match Command or
 Control with `shortcut.matches(&key)`. Give each `MenuItem` its shortcut, and let the bar find
 the item for a key with `menu_bar.match_key(&key)`. Check `shortcut::types_text(&key)` before
 typing a key's text, so Command or Control chords stay shortcuts. The runner answers Command
-W and Command Q itself, by asking `close`.
+W and Command Q itself, by asking `close`; an app that uses them for something else, as Terminal
+does, returns false from `close_keys`.
 
 ## The UI tree
 
