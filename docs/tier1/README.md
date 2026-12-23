@@ -1,9 +1,10 @@
 # Tier-1 change records
 
-CLAUDE.md ("PROHIBITED CODE SECTIONS") lets a Tier-1 file change only to repair
-a defect that lives in it, in a minimal commit of its own, separately reviewed,
-and landed with boot evidence. Each record here says, for one change, which
-file and commit, why the defect lives there, what the change costs on the
+CLAUDE.md ("PROHIBITED CODE SECTIONS") lets a Tier-1 file change to repair a
+defect that lives in it or, at system call entry, to add a feature that belongs
+there, in a small commit of its own, separately reviewed, and landed with boot
+evidence. Each record here says, for one change, which file and commit, why the
+change belongs there, what the change costs on the
 path, who reviewed it and where, and which boot carried it. A pull request
 body is not enough on its own once the pull request has merged.
 

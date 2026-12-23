@@ -4,8 +4,9 @@
  * exec and is not inherited by fork.
  * Request IDs are our reserved "BR" namespace (ASCII B=0x42, R=0x52 in the
  * implementation's execution character set), followed by an ordinal.
- * The requests about capabilities and no_new_privs keep the numbers and the
- * long arguments prctl(2) publishes. Other requests return ENOSYS. */
+ * The requests about capabilities, no_new_privs, and seccomp keep the numbers
+ * and the long arguments prctl(2) publishes; PR_SET_SECCOMP's second one is
+ * a struct sock_fprog *. Other requests return ENOSYS. */
 #ifndef _SYS_PRCTL_H
 #define _SYS_PRCTL_H
 
@@ -20,6 +21,8 @@
 #define PR_SET_CHILD_SUBREAPER 0x42520007
 #define PR_GET_CHILD_SUBREAPER 0x42520008
 
+#define PR_GET_SECCOMP 21
+#define PR_SET_SECCOMP 22
 #define PR_CAPBSET_READ 23
 #define PR_CAPBSET_DROP 24
 #define PR_GET_SECUREBITS 27
