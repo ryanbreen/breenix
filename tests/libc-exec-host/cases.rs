@@ -6,6 +6,13 @@ extern crate self as libbreenix;
 pub mod process {
     pub const PR_SET_CHILD_SUBREAPER: i32 = 0x42520007;
     pub const PR_GET_CHILD_SUBREAPER: i32 = 0x42520008;
+    pub const PR_CAPBSET_READ: i32 = 23;
+    pub const PR_CAPBSET_DROP: i32 = 24;
+    pub const PR_GET_SECUREBITS: i32 = 27;
+    pub const PR_SET_SECUREBITS: i32 = 28;
+    pub const PR_SET_NO_NEW_PRIVS: i32 = 38;
+    pub const PR_GET_NO_NEW_PRIVS: i32 = 39;
+    pub const PR_CAP_AMBIENT: i32 = 47;
 }
 pub mod syscall {
     pub mod nr {
@@ -13,9 +20,9 @@ pub mod syscall {
     }
 }
 pub mod raw {
-    pub unsafe fn syscall2(number: u64, option: u64, arg: u64) -> u64 {
+    pub unsafe fn syscall5(number: u64, option: u64, a: u64, b: u64, c: u64, d: u64) -> u64 {
         assert_eq!(number, super::syscall::nr::PRCTL);
-        super::PRCTL_CALL.with(|call| call.set(Some((option, arg))));
+        super::PRCTL_CALL.with(|call| call.set(Some((option, [a, b, c, d]))));
         super::PRCTL_RESULT.with(|result| result.get() as u64)
     }
 }
@@ -23,7 +30,7 @@ pub fn syscall_result_to_c_int(result: i64) -> i32 {
     if result < 0 { pthread::set_errno(-result as i32); -1 } else { result as i32 }
 }
 thread_local! {
-    static PRCTL_CALL: Cell<Option<(u64, u64)>> = const { Cell::new(None) };
+    static PRCTL_CALL: Cell<Option<(u64, [u64; 4])>> = const { Cell::new(None) };
     static PRCTL_RESULT: Cell<i64> = const { Cell::new(0) };
 }
 
@@ -103,11 +110,35 @@ fn unsupported_prctl_reads_no_optional_arguments() {
 fn subreaper_prctl_routes_only_its_typed_argument_and_translates_errno() {
     PRCTL_RESULT.with(|result| result.set(0));
     unsafe { assert_eq!(prctl(process::PR_SET_CHILD_SUBREAPER, 1i32), 0); }
-    assert_eq!(PRCTL_CALL.with(Cell::get), Some((0x42520007, 1)));
+    assert_eq!(PRCTL_CALL.with(Cell::get), Some((0x42520007, [1, 0, 0, 0])));
     let mut flag = 0i32;
     unsafe { assert_eq!(prctl(process::PR_GET_CHILD_SUBREAPER, &mut flag as *mut i32), 0); }
-    assert_eq!(PRCTL_CALL.with(Cell::get), Some((0x42520008, &mut flag as *mut i32 as u64)));
+    assert_eq!(PRCTL_CALL.with(Cell::get), Some((0x42520008, [&mut flag as *mut i32 as u64, 0, 0, 0])));
     PRCTL_RESULT.with(|result| result.set(-14));
     unsafe { assert_eq!(prctl(process::PR_GET_CHILD_SUBREAPER, core::ptr::null_mut::<i32>()), -1); }
     assert_eq!(pthread::errno(), 14);
+}
+
+#[test]
+fn capability_prctls_pass_the_arguments_their_pages_give() {
+    PRCTL_RESULT.with(|result| result.set(1));
+    // Each case: the request, the arguments given, and how many its page has.
+    for (option, given, own) in [
+        (process::PR_SET_NO_NEW_PRIVS, [1, 0, 0, 4], 4),
+        (process::PR_GET_NO_NEW_PRIVS, [0, 0, 0, 5], 4),
+        (process::PR_CAP_AMBIENT, [1, 40, 0, 6], 4),
+        (process::PR_CAPBSET_READ, [40, 7, 8, 9], 1),
+        (process::PR_CAPBSET_DROP, [40, 7, 8, 9], 1),
+        (process::PR_SET_SECUREBITS, [3, 7, 8, 9], 1),
+        (process::PR_GET_SECUREBITS, [6, 7, 8, 9], 0),
+    ] {
+        let [a, b, c, d]: [i64; 4] = given;
+        unsafe { assert_eq!(prctl(option, a, b, c, d), 1); }
+        let mut passed = given.map(|v| v as u64);
+        passed[own..].fill(0);
+        assert_eq!(PRCTL_CALL.with(Cell::get), Some((option as u64, passed)));
+    }
+    PRCTL_RESULT.with(|result| result.set(-22));
+    unsafe { assert_eq!(prctl(process::PR_SET_NO_NEW_PRIVS, 0i64, 0i64, 0i64, 0i64), -1); }
+    assert_eq!(pthread::errno(), 22);
 }
