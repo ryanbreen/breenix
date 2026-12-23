@@ -112,6 +112,7 @@ fn scenes(theme: &Theme, menus: bool) -> Vec<(&'static str, Surface)> {
         tabs.update(&release(20, 18));
     }
     tabs.scroll_by(-100);
+    tabs.update(&press(20, 18));
     tabs.update(&release(20, 18));
     let mut g = frame(100, 50);
     tabs.draw(&mut g, theme);
