@@ -560,13 +560,17 @@ fn swap_elsewhere(attachment: &Attachment, geometry: &Geometry) -> bool {
 
 /// A swapon of device `number` asks once it holds its claim. EACCES when the
 /// file is not root's alone, since whoever can read it can read each page that
-/// goes to swap. EBUSY while another device has some of the same bytes: a write
-/// through it would change a page in swap. No device gets them while the area is
-/// on (`give`, `relocate`, `set_capacity`).
+/// goes to swap. EBUSY while a descriptor opened before that can write the file,
+/// or another device has some of the same bytes: a write through either would
+/// change a page in swap. No device gets them while the area is on (`give`,
+/// `relocate`, `set_capacity`), and only root can open the file.
 pub fn sole_swap(number: u8) -> Result<(), i32> {
     let attachment = current(number)?;
     if !attachment.channel.private().map_err(errno)? {
         return Err(EACCES);
+    }
+    if attachment.channel.written_elsewhere().map_err(errno)? {
+        return Err(EBUSY);
     }
     let _control = control().lock();
     unchanged(number, &attachment)?;

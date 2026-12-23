@@ -2749,6 +2749,11 @@ impl MapState {
             .map_err(|_| "Out of memory for file binding")
     }
 
+    /// Open descriptions with write access to this file (`WriteOpen`).
+    pub(crate) fn write_opens(&self) -> usize {
+        self.state.inner.lock().write_opens
+    }
+
     /// Bindings that can store into this file without another fault.
     pub(crate) fn writable_shared(&self) -> usize {
         self.state.inner.lock().writable_shared

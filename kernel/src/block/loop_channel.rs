@@ -23,6 +23,8 @@ pub trait Backing: Send {
     fn size(&self) -> Result<u64, BlockError>;
     /// Whether the file is root's and its mode lets no other user open it.
     fn private(&self) -> Result<bool, BlockError>;
+    /// Whether another descriptor can write the file.
+    fn written_elsewhere(&self) -> Result<bool, BlockError>;
 }
 
 #[derive(Clone, Copy)]
@@ -33,6 +35,7 @@ enum Request {
     Sync { patient: bool },
     Size,
     Private,
+    WrittenElsewhere,
     Stop,
 }
 
@@ -109,6 +112,10 @@ impl Channel {
 
     pub fn private(&self) -> Result<bool, BlockError> {
         self.call(Request::Private).map(|private| private != 0)
+    }
+
+    pub fn written_elsewhere(&self) -> Result<bool, BlockError> {
+        self.call(Request::WrittenElsewhere).map(|written| written != 0)
     }
 
     /// End the worker. When this returns the file is closed, and synced unless
@@ -191,6 +198,7 @@ impl Channel {
                 Request::Sync { patient } => writes.sync(&file, patient).map(|()| 0),
                 Request::Size => patiently(|| file.size()),
                 Request::Private => patiently(|| file.private()).map(u64::from),
+                Request::WrittenElsewhere => file.written_elsewhere().map(u64::from),
                 Request::Stop => break true,
             };
             self.reply(reply);

@@ -29,6 +29,8 @@ struct Shared {
     closed: AtomicBool,
     /// Others than root may open the file.
     open_to_others: AtomicBool,
+    /// Another descriptor can write the file.
+    written_elsewhere: AtomicBool,
 }
 
 struct File(Arc<Shared>);
@@ -86,6 +88,9 @@ impl Backing for File {
     }
     fn private(&self) -> Result<bool, BlockError> {
         Ok(!self.0.open_to_others.load(Ordering::SeqCst))
+    }
+    fn written_elsewhere(&self) -> Result<bool, BlockError> {
+        Ok(self.0.written_elsewhere.load(Ordering::SeqCst))
     }
 }
 
@@ -514,6 +519,18 @@ fn k41_a_file_open_to_others_is_not_for_swap() {
     shared.open_to_others.store(false, Ordering::SeqCst);
     assert_eq!(loops::sole_swap(55), Ok(()));
     loops::detach(55).unwrap();
+}
+
+/// The file's mode does not stop a descriptor opened before it was root's.
+#[test]
+fn k41_a_file_that_another_can_write_is_not_for_swap() {
+    let (_node, shared) = (opened(59), image(4 * 512));
+    loops::attach(59, File(shared.clone()), FileId { mount: 0x6c, ..FILE }, Settings::NEW).unwrap();
+    shared.written_elsewhere.store(true, Ordering::SeqCst);
+    assert_eq!(loops::sole_swap(59), Err(EBUSY));
+    shared.written_elsewhere.store(false, Ordering::SeqCst);
+    assert_eq!(loops::sole_swap(59), Ok(()));
+    loops::detach(59).unwrap();
 }
 
 #[test]

@@ -85,8 +85,12 @@ it had read pages into.
   file with mode 0600.
 - No other loop device has any of an area's bytes: `swapon` is refused while one
   does, or while one that did is still closing the file, and an attachment, a move, or a growth that would give it some is refused
-  while the area is on. A file on BreenFS takes no other writes while a device that
-  can be written has it. Root can still write to one on another filesystem.
+  while the area is on.
+- No descriptor opened earlier can write to an area. `swapon` is refused while
+  any but the loop device's own can write the file: one that was opened before
+  the file was root's, or a copy of the one it was attached with. After that only
+  root can open the file. BreenFS refuses root's writes too while a device that
+  can be written has the file. tmpfs and ext2 do not.
 
 ## Errors
 
@@ -97,6 +101,7 @@ it had read pages into.
 | a name that does not exist | ENOENT |
 | mounted, open for writing, already swap, or on the installed system's disk | EBUSY |
 | a loop device while another device has some of the same bytes | EBUSY |
+| a loop device while another descriptor can write its file | EBUSY |
 | a loop device on a file that is not root's, or that the group or others may use | EACCES |
 | a loop device that is given, moved to, or grows into bytes of an area | EBUSY |
 | `LOOP_CLR_FD`, or a new offset, limit, or block size, of a loop device that is swap | EBUSY |

@@ -124,4 +124,11 @@ impl Backing for File {
     fn private(&self) -> Result<bool, BlockError> {
         self.call(|fs, node| fs.getattr(node.ino).map(|node| node.attrs.uid == 0 && node.attrs.mode & 0o077 == 0))
     }
+
+    /// The caller's descriptor, or a copy of it, has the same description, and
+    /// any other that can write has one that the file counts.
+    fn written_elsewhere(&self) -> Result<bool, BlockError> {
+        let own = usize::from(self.entry.writable());
+        Ok(self.entry.shares_description() || self.regular()?.open.node.map.write_opens() > own)
+    }
 }
