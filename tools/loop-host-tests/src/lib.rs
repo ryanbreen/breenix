@@ -9,6 +9,7 @@ pub mod block;
 #[path = "../../../kernel/src/syscall/errno.rs"]
 pub mod errno;
 pub mod sync;
+pub mod task;
 
 pub mod syscall {
     pub use crate::errno;

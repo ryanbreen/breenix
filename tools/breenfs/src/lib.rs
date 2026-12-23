@@ -72,6 +72,7 @@ pub mod block {
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
     pub enum BlockError {
         IoError,
+        KillClaimed,
         VirtioRead(VirtioReadFailure),
         AhciRead(read_failure::AhciReadError),
         OutOfMemory,

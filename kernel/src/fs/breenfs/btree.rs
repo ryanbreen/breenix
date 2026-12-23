@@ -205,6 +205,9 @@ pub enum ReadCause {
     Device,
     Ahci(crate::block::read_failure::AhciReadError),
     Driver(crate::block::read_failure::VirtioReadFailure),
+    /// A loop device refused a caller that a kill has claimed, and issued
+    /// no request (`BlockError::KillClaimed`).
+    KillClaimed,
     Verification,
     Allocation,
     /// A no-wait pass found the node absent from memory and recorded it
@@ -219,17 +222,19 @@ impl From<crate::block::BlockError> for ReadCause {
             BlockError::AhciRead(error) => Self::Ahci(error),
             BlockError::VirtioRead(failure) => Self::Driver(failure),
             BlockError::OutOfMemory => Self::Allocation,
+            BlockError::KillClaimed => Self::KillClaimed,
             _ => Self::Device,
         }
     }
 }
 impl ReadCause {
     pub(crate) fn pre_issue(self) -> bool {
-        matches!(self, Self::Ahci(error) if error.pre_issue())
+        matches!(self, Self::Ahci(error) if error.pre_issue()) || self == Self::KillClaimed
     }
 
     pub fn name(self) -> &'static str {
         match self {
+            Self::KillClaimed => "io-context",
             cause if cause.pre_issue() => "pre-issue",
             Self::Driver(failure) if failure.memory_refused() => "allocation",
             Self::Driver(failure) if failure.context_refused() => "io-context",

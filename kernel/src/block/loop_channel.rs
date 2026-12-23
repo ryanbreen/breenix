@@ -5,11 +5,13 @@
 //! waits for the worker to finish rather than calling the outer filesystem
 //! under them. One request is in progress at a time. The caller lends the
 //! worker its buffer, so it does not return before the worker is done with
-//! it, not even for a kill.
+//! it, not even for a kill. A kill that came in the middle would leave the
+//! device's turn taken for good, so it waits for the request (`KillCustody`).
 
 use super::loops::{now_ns, pause};
 use super::{stacked, BlockError};
 use crate::sync::{Progress, SleepLock, SpinLock};
+use crate::task::thread::KillCustody;
 
 /// The file behind a loop device. Only the worker calls it, and the worker
 /// drops it. A call that finds no memory (`OutOfMemory`) is made again.
@@ -131,6 +133,11 @@ impl Channel {
     }
 
     fn call(&self, request: Request) -> Result<u64, BlockError> {
+        // A syscall has this protection already, and a page fault does not. So
+        // a caller that a kill took first is in a fault, and is not to run on.
+        let Some(_custody) = KillCustody::try_enter() else {
+            return Err(BlockError::KillClaimed);
+        };
         let _turn = self.turn.lock();
         {
             let mut state = self.state.lock();
