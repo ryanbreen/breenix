@@ -178,9 +178,8 @@ fn main() {
     libuitest::startup::mark("config-ready");
     print!("[bwm] settings font.size={} clock.visible={}\n", settings().font_size, settings().clock_visible);
     let signal_wake = initialize_shutdown();
-    if !greeter && std::env::var_os("BREENIX_SESSION").is_some_and(|session| session == "desktop") {
-        menu::enable();
-    }
+    let user_desktop = !greeter && std::env::var_os("BREENIX_SESSION").is_some_and(|session| session == "desktop");
+    if user_desktop { menu::enable(); }
     print!("[bwm] Breenix Window Manager starting... (v2-chromeless-skip)\n");
 
     if let Err(e) = libbreenix::graphics::take_over_display() {
@@ -333,6 +332,7 @@ fn main() {
     let mut pointer_routes = if greeter { pointer_route::Router::for_login() } else { pointer_route::Router::new() };
     let mut chrome_device = None;
     let mut dragging: Option<gesture::Drag> = None;
+    let mut moved = gesture::Moved::default();
     let mut resizing: Option<gesture::Resize> = None;
     let mut pressing: Option<gesture::Press<Control>> = None;
     let mut content_dirty = false;
@@ -473,7 +473,12 @@ fn main() {
     let mut full_redraw = false;
     let mut validation: ValidationQueue<PresentedScene> = ValidationQueue::new();
     let mut prompt_watchers = chrome::prompt_watch::Watchers::default();
-    request_first_terminal(&mut prompt_watchers, &mut validation, &windows, 0, strict_startup);
+    // The login screen and the suites' desktops check their clients' frames against the screen.
+    // A user's desktop does not: each check reads the screen back, and one that a client's next
+    // frame interrupts starts again, for as long as anything animates.
+    let check_clients = !user_desktop;
+    let skip_prompt = strict_startup || user_desktop;
+    request_first_terminal(&mut prompt_watchers, &mut validation, &windows, 0, skip_prompt);
     let mut working_scene = PresentedScene { layers: Vec::new(), pointer: first_pointer };
 
     // The desktop outlives a clipboard that cannot open; clipboard clients then see ENOENT.
@@ -523,7 +528,7 @@ fn main() {
                 clipboard: clipboard.as_ref().and_then(|c| c.deadline()).into_iter().chain(display_server.as_ref().and_then(|s| s.deadline())).min(),
                 repeat: timing.deadline(),
                 launch: children.deadline(),
-                check_after_ms: if resizing.is_none() && !drags.active() {
+                check_after_ms: if resizing.is_none() && dragging.is_none() && !drags.active() {
                     windows.iter().filter(|w| (validation.pending(w.window_id)
                         || validation.prompt_ready(w.window_id, gpu.sampled_commit(w.window_id)))
                         && shown.iter().any(|(id, _)| *id == w.window_id))
@@ -655,7 +660,7 @@ fn main() {
                     publish_transition(&windows, &stack, transition);
                 }
                 request_first_terminal(
-                    &mut prompt_watchers, &mut validation, &windows, first_new_order, strict_startup,
+                    &mut prompt_watchers, &mut validation, &windows, first_new_order, skip_prompt,
                 );
                 reconcile_stack(&windows, &mut stack, false);
                 if dragging.as_ref().and_then(|d| d.id()).is_some_and(|id| !windows.iter().any(|w| w.window_id == id))
@@ -811,27 +816,13 @@ fn main() {
                         let new_x = x.clamp(px(32) as i32 - windows[win_idx].width as i32, screen_w as i32 - px(32) as i32);
                         let new_y = y.max(px(look().taskbar_height) as i32);
                         if new_x != windows[win_idx].x || new_y != windows[win_idx].y {
-                            // Capture old bounds before moving
-                            let (ox0, oy0, ox1, oy1) = windows[win_idx].bounds();
+                            let old = windows[win_idx].bounds();
                             windows[win_idx].resize_right = None;
                             windows[win_idx].resize_bottom = None;
                             windows[win_idx].moving = None;
                             windows[win_idx].x = new_x;
                             windows[win_idx].y = new_y;
-                            // Publish the window's new place for composition
-                            update_kernel_z_order(&windows, &stack);
-                            // Dirty region = union of old and new bounds
-                            let (nx0, ny0, nx1, ny1) = windows[win_idx].bounds();
-                            let dr_x0 = ox0.min(nx0).max(0) as usize;
-                            let dr_y0 = oy0.min(ny0).max(0) as usize;
-                            let dr_x1 = ox1.max(nx1) as usize;
-                            let dr_y1 = oy1.max(ny1) as usize;
-                            compose_partial_redraw(&mut gpu, &windows, &stack, &clock_text, dr_x0, dr_y0, dr_x1, dr_y1, &mut ui_font);
-                            dirty_x0 = dirty_x0.min(dr_x0 as i32);
-                            dirty_y0 = dirty_y0.min(dr_y0 as i32);
-                            dirty_x1 = dirty_x1.max(dr_x1 as i32);
-                            dirty_y1 = dirty_y1.max(dr_y1 as i32);
-                            content_dirty = true;
+                            moved.step(old, windows[win_idx].bounds());
                         }
                     } else if let Some(resize) = resizing.as_ref().filter(|_| chrome_active) {
                         if let Some(win_idx) = windows.iter().position(|w| w.window_id == resize.id) {
@@ -1042,7 +1033,7 @@ fn main() {
 
         validation.retain_clients(|id| windows.iter().any(|w| w.window_id == id));
         prompt_watchers.retain(|id| validation.prompt_pending(id));
-        for win in windows.iter().filter(|w| !w.frame_checked) {
+        for win in windows.iter().filter(|w| check_clients && !w.frame_checked) {
             validation.first_frame(win.window_id);
         }
 
@@ -1066,6 +1057,15 @@ fn main() {
                 }
                 let pointer = Pointer { x: mouse_x, y: mouse_y, shape: active_cursor_shape };
                 let mut damage = Vec::new();
+                // However many motions a frame covers, the dragged window is published and
+                // repainted once, at its newest place.
+                if let Some((x0, y0, x1, y1)) = moved.take() {
+                    let area = [x0.max(0), y0.max(0), x1.min(screen_w as i32), y1.min(screen_h as i32)];
+                    let [x0, y0, x1, y1] = area.map(|edge| edge.max(0) as usize);
+                    update_kernel_z_order(&windows, &stack);
+                    compose_partial_redraw(&mut gpu, &windows, &stack, &clock_text, x0, y0, x1, y1, &mut ui_font);
+                    damage.push(area);
+                }
                 if full_redraw {
                     damage.push([0, 0, screen_w as i32, screen_h as i32]);
                 } else if content_dirty {
@@ -1162,7 +1162,7 @@ fn main() {
                 process::exit(1);
             }
             clock.acknowledged();
-            let moving = resizing.is_some() || gpu.label.is_some();
+            let moving = resizing.is_some() || dragging.is_some() || gpu.label.is_some();
             run_deferred_check(&mut validation, &mut gpu, &mut windows, &mut poll_fds, moving, strict_startup);
             prompt_watchers.retain(|id| validation.prompt_pending(id));
         }

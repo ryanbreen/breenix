@@ -3,7 +3,7 @@ mod gesture;
 #[allow(dead_code)] // Only the sizes are read here.
 #[path = "../userspace/programs/src/bwm/look.rs"]
 mod look;
-use gesture::{Drag, Edge, Press, Resize, ResizeQueue};
+use gesture::{Drag, Edge, Moved, Press, Resize, ResizeQueue};
 
 /// What the frame adds to its content, and the two bars, in logical units.
 fn chrome() -> (u32, u32, u32, u32) {
@@ -22,6 +22,24 @@ fn drag_tracks_id_after_reorder_and_ends_on_removal() {
     assert_eq!(windows, [(20, (40, 40)), (10, (20, 20))]);
     assert!(drag.motion(&[20], (40, 50)).is_none());
     assert!(drag.motion(&[10, 20], (40, 50)).is_none());
+}
+
+/// Motions arrive faster than a large window repaints. A repaint for each one falls further behind
+/// the pointer frame by frame, so bwm repaints once per frame, over the union of the places the window was.
+#[test]
+fn the_motions_between_two_frames_share_one_repaint() {
+    let mut moved = Moved::default();
+    for (from, to) in [((10, 50), (30, 40)), ((30, 40), (5, 60)), ((5, 60), (12, 55))] {
+        let bounds = |(x, y): (i32, i32)| (x, y, x + 100, y + 80);
+        moved.step(bounds(from), bounds(to));
+    }
+    assert_eq!(moved.take(), Some((5, 40, 130, 140)));
+    assert_eq!(moved.take(), None);
+
+    let bwm = include_str!("../userspace/programs/src/bwm.rs");
+    let motion = &bwm[bwm.find("dragging.as_mut()").unwrap()..bwm.find("resizing.as_ref().filter(|_| chrome_active)").unwrap()];
+    assert!(motion.contains("moved.step("));
+    assert!(!motion.contains("redraw(") && !motion.contains("update_kernel_z_order("), "a motion draws nothing itself");
 }
 
 /// A double-click's second press rides out the hand's tremor, and a real move turns it into a drag.

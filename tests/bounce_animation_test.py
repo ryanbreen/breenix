@@ -30,6 +30,8 @@ mod clock {
     pub use breengel::clock::{Participant, Stamp};
     thread_local! {
         pub static MONO: Cell<u64> = const { Cell::new(0) };
+        /// When the last wait ended, and so the last frame began.
+        pub static FRAME: Cell<u64> = const { Cell::new(0) };
         pub static WALL: Cell<u64> = const { Cell::new(0) };
     }
     static REAL_READS: AtomicU64 = AtomicU64::new(0);
@@ -53,8 +55,10 @@ mod window {
             assert_eq!(ns, 0);
             return Ok(0);
         }
-        assert_eq!(ns, 16_000_000);
-        clock::MONO.set(clock::MONO.get() + ns);
+        let now = clock::MONO.get();
+        assert_eq!(ns, (clock::FRAME.get() + 16_000_000).saturating_sub(now), "what is left of the frame");
+        clock::MONO.set(now + ns);
+        clock::FRAME.set(now + ns);
         Err(Error::Os(Errno::ETIMEDOUT))
     }
 }
@@ -73,6 +77,7 @@ impl Client {
 fn play(mut frame: impl FnMut(&mut Client, &mut dyn FnMut(&Delivered) -> Handled, usize),
        frames: usize) -> sim::Simulation {
     clock::MONO.set(0);
+    clock::FRAME.set(0);
     let mut win = Client { animating: true, ..Default::default() };
     let mut app = Bounce::new(0);
     let mut runner = Runner::new(&mut app, (400, 300), 1, 1);
