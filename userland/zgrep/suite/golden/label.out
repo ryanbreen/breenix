@@ -1,0 +1,4 @@
+input:alpha cat
+input:concat
+input:cat 42
+input:x-cat-x

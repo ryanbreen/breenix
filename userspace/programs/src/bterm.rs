@@ -477,6 +477,9 @@ impl Terminal {
         } else if input.mouse_released {
             emu.selection.release(x, y, cells, size);
         }
+        if on_grid {
+            libbui::pointer::want(libbui::pointer::Shape::Text);
+        }
         let changed = emu.selection.bounds() != before;
         emu.dirty |= changed;
         changed

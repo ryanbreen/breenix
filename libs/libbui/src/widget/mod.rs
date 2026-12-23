@@ -22,6 +22,7 @@ pub mod scroll_view;
 pub mod shortcut_label;
 pub mod slider;
 pub mod split_pane;
+pub mod status_line;
 pub mod stepper;
 pub mod switch;
 pub mod tab_bar;

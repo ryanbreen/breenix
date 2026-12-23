@@ -893,6 +893,19 @@
       "source": "gnu",
       "fixture": "starts"
     },
-    {"id": "listing", "argv": ["root/sub/A.txt", "-ls"], "source": "gnu", "fixture": "tree", "steps": [{"resize": true, "rows": 24, "cols": 132}, {"wait": " -rw-r-----   1 ", "row": 1, "any_col": true}, {"wait": "        3 Feb 13  2009 root/sub/A.txt", "row": 1, "any_col": true}, {"exit": true, "terminal_only": true}]}
+    {"id": "listing", "argv": ["root/sub/A.txt", "-ls"], "source": "gnu", "fixture": "tree", "steps": [{"resize": true, "rows": 24, "cols": 132}, {"wait": " -rw-r-----   1 ", "row": 1, "any_col": true}, {"wait": "        3 Feb 13  2009 root/sub/A.txt", "row": 1, "any_col": true}, {"exit": true, "terminal_only": true}]},
+    {"id": "physical-last", "argv": ["-L", "-P", "Link", "gone", "-type", "l"], "source": "gnu", "fixture": "kinds"},
+    {"id": "fold", "argv": ["-O3", "f", "d/g", "Link", "gone", "-ipath", "D/*", "-iregex", "D/G", "-o", "-lname", "f", "-o", "-ilname", "MISS*"], "source": "gnu", "fixture": "kinds"},
+    {"id": "owners", "argv": ["/", "-maxdepth", "0", "-user", "root", "-uid", "0", "-group", "0", "-gid", "0", "!", "-nouser", "!", "-nogroup"], "source": "gnu"},
+    {"id": "access", "argv": ["f", "d", "gone", "-maxdepth", "0", "-printf", "%p", "(", "-readable", "-printf", " r", "-o", "-true", ")", "(", "-writable", "-printf", " w", "-o", "-true", ")", "(", "-executable", "-printf", " x", "-o", "-true", ")", "-printf", "\\n"], "source": "gnu", "fixture": "kinds"},
+    {"id": "one-filesystem", "argv": ["d", "-xdev", "!", "-fstype", "proc"], "source": "gnu", "fixture": "kinds"},
+    {"id": "follow", "argv": ["Link", "gone", "-follow", "-type", "f"], "source": "gnu", "fixture": "kinds"},
+    {"id": "recent", "argv": ["f", "-ctime", "-2", "-cmin", "-60", "-atime", "-2", "-amin", "-60", "!", "-used", "+1", "-daystart", "-mtime", "+5000"], "source": "gnu", "fixture": "kinds"},
+    {"id": "stale", "argv": ["f", "-ctime", "+1", "-o", "-cmin", "+60", "-o", "-atime", "+1", "-o", "-amin", "+60"], "source": "gnu", "fixture": "kinds"},
+    {"id": "files-from", "argv": ["-files0-from", "list", "-type", "f"], "source": "gnu", "fixture": "kinds"},
+    {"id": "output-files", "argv": ["f", "x", "-fprint0", "names", "-fprintf", "sizes", "%f %s\\n"], "source": "gnu", "fixture": "kinds", "tree": ["names", "sizes"]},
+    {"id": "ask", "argv": ["f", "x", "-ok", "echo", "got", "{}", ";"], "source": "gnu", "fixture": "kinds"},
+    {"id": "ask-local", "argv": ["d/g", "-okdir", "echo", "got", "{}", ";"], "source": "gnu", "fixture": "kinds"},
+    {"id": "file-listing", "argv": ["f", "-fls", "/dev/stdout"], "source": "gnu", "fixture": "kinds", "steps": [{"resize": true, "rows": 24, "cols": 132}, {"wait": " -rw-r--r--   1 ", "row": 1, "any_col": true}, {"wait": "        3 Feb 13  2009 f", "row": 1, "any_col": true}, {"exit": true, "terminal_only": true}]}
   ]
 }

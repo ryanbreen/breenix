@@ -46,8 +46,10 @@ impl Kind {
         message
     }
     /// bzgrep passes grep's NUL modes on. zgrep and xzgrep refuse them.
+    /// zstdgrep passes everything on (cases null and recursive).
     fn refuses(self, option: &str) -> bool {
         match option {
+            _ if self == Self::Zstd => false,
             "directories"
             | "recursive"
             | "dereference-recursive"
@@ -120,10 +122,10 @@ impl Search {
                 match key {
                     "help" => {
                         let formats = self.kind.formats();
-                        let modes = if self.kind == Kind::Bzip2 {
-                            "Directory traversal and file selection are unavailable."
-                        } else {
-                            "Directory traversal, file selection, and NUL modes are unavailable."
+                        let modes = match self.kind {
+                            Kind::Bzip2 => "Directory traversal and file selection are unavailable.",
+                            Kind::Zstd => "Directory options are accepted, but only the named files are searched.",
+                            Kind::Gzip | Kind::Xz => "Directory traversal, file selection, and NUL modes are unavailable.",
                         };
                         info(format_args!("Usage: {name} [GREP-OPTION]... PATTERN [FILE]...\nSearch {formats}. With -e or -f, omit PATTERN.\nUse -H for labels, -h to hide them, and - for standard input.\n{modes}"))?;
                         std::process::exit(0)
@@ -151,6 +153,11 @@ impl Search {
                 for (offset, &c) in bytes.iter().enumerate().skip(1) {
                     match c {
                         b'z' | b'Z' if self.kind == Kind::Bzip2 => {}
+                        b'r' | b'R' | b'z' | b'Z' if self.kind == Kind::Zstd => {}
+                        b'd' if self.kind == Kind::Zstd => {
+                            value_at = Some(offset + 1);
+                            break;
+                        }
                         b'd' | b'r' | b'R' | b'z' | b'Z' => {
                             let option = format!("-{}", char::from(c));
                             return Err(self.kind.unsupported(OsStr::new(&option)));
@@ -275,7 +282,12 @@ impl Search {
         if file != "-" {
             cmd.arg("--label").arg(file);
         }
-        let mut child = cmd.args(&self.options).stdin(Stdio::piped()).spawn()?;
+        cmd.args(&self.options);
+        if self.kind == Kind::Zstd {
+            // Without an operand, -r would search the working directory.
+            cmd.arg("-");
+        }
+        let mut child = cmd.stdin(Stdio::piped()).spawn()?;
         let stream = child.stdin.take().unwrap();
         if let Some(family) = self.kind.family() {
             let input = Input::open(family.reader(file), file);
@@ -373,9 +385,9 @@ pub fn run_with_args(name: &str, version: &str, argv: impl Iterator<Item = OsStr
             return 2.into();
         }
     };
-    // bzgrep succeeds only if every file has a match (case several). The
-    // others need one match in all.
-    let every = search.kind == Kind::Bzip2;
+    // bzgrep and zstdgrep succeed only if every file has a match (cases
+    // several and list). The others need one match in all.
+    let every = matches!(search.kind, Kind::Bzip2 | Kind::Zstd);
     let mut status = u8::from(!every);
     for file in &files {
         match search.one(name, file, files.len() > 1) {

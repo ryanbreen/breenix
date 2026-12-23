@@ -166,6 +166,8 @@ pub mod smooth {
 }
 #[path = "../../../libs/libgfx/src/symbols.rs"]
 pub mod symbols;
+#[path = "../../../libs/libbui/src/pointer.rs"]
+pub mod pointer;
 #[path = "../../../libs/libbui/src/clipboard.rs"]
 pub mod clipboard;
 #[path = "../../../libs/libbui/src/drawing.rs"]

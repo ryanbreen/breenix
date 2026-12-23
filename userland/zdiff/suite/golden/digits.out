@@ -1,0 +1,12 @@
+--- old
++++ new
+@@ -7,7 +7,7 @@
+ int two(void)
+ {
+-	int b = 2;
+-	int c = 3;
++	int c = 4;
+
+ 	return b;
++	/* end */
+ }
