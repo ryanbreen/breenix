@@ -1,0 +1,4 @@
+GET /echo HTTP/1.1
+Authorization: Basic bWU6c2VjcmV0
+Host: {loopback}:49416
+
