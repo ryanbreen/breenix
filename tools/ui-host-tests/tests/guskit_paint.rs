@@ -248,6 +248,8 @@ impl App {
     }
     /// The open dialog draws itself through the toolkit, outside these pixel checks.
     fn draw_modal(&self, _: &mut Surface, _: &Theme) {}
+    /// The bars, which no image here needs, draw through the toolkit too.
+    fn draw_bars(&self, _: &mut Surface, _: &Theme) {}
 }
 
 fn window() -> Surface {
