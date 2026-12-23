@@ -2,7 +2,7 @@
 
 use super::areas::Entry;
 use super::daemon::{ANY_ZONE, RETRY_NS};
-use super::shadow::Spare;
+use super::shadow::{hold_page, Spare};
 use super::{read_page, release, write_page, AREAS, PAGE, PAGES_IN, PAGES_OUT};
 use crate::block::BlockError;
 use crate::memory::address_space::{current, AddressSpace, Mapping, Tables, FAULT_MEMORY_WAITS};
@@ -584,8 +584,12 @@ pub(crate) fn bring_back(address: u64) -> Result<bool, Failed> {
     let found = {
         let _mapping = space.read();
         let page = address & !(PAGE - 1);
-        let entry = space.tables().table.as_deref().and_then(|table| table.swapped.get(page));
-        entry.map(|entry| SwapIn::hold(page, entry).ok_or(Failed::NoMemory))
+        hold_page(
+            space.tables(),
+            |tables| tables.table.as_deref().map(|table| &table.swapped),
+            page,
+            |entry| SwapIn::hold(page, entry).ok_or(Failed::NoMemory),
+        )
     };
     match found {
         Some(page) => page?.run(&space).map(|()| true),

@@ -18,8 +18,9 @@ mod slots;
 
 use areas::{Areas, Entry, Usage, MOST_AREAS};
 use header::{last_page, request, Request, PAGE};
-use shadow::{NoMemory, Shadow, Spare};
+use shadow::{hold_page, NoMemory, Shadow, Spare};
 use std::collections::BTreeMap;
+use std::sync::Mutex;
 use slots::Slots;
 
 fn page(version: u32, last: u32, bad: u32, signature: &[u8; 10]) -> [u8; PAGE] {
@@ -430,6 +431,34 @@ fn a_shadow_agrees_with_a_map() {
     let mut rest = Vec::new();
     shadow.clear(0, u64::MAX, |entry| rest.push(entry));
     assert_eq!(rest, map.into_values().collect::<Vec<_>>());
+}
+
+/// mlock(2) or futex(2) looks for a page as another thread's fault brings it
+/// back. The fault runs whole between the lookup and its reference if the lock
+/// lets it, and would free the slot that the reference is about to be to.
+#[test]
+fn a_lookup_refers_to_the_slot_before_another_thread_can_free_it() {
+    let mut areas = Areas::new();
+    add(&mut areas, "disk", 1, None);
+    let entry = areas.take(7).unwrap();
+    areas.written(entry);
+    assert_eq!(areas.release(entry), None, "the write's reference");
+    let shadow = Mutex::new(Shadow::new());
+    shadow.lock().unwrap().insert(4096, entry, &mut Spare::default()).unwrap();
+    let fault = |areas: &mut Areas<&'static str>| {
+        let Ok(mut shadow) = shadow.try_lock() else { return false };
+        let _ = areas.release(shadow.remove(4096).unwrap());
+        true
+    };
+
+    let held = hold_page(shadow.lock().unwrap(), |shadow| Some(&**shadow), 4096, |entry| {
+        fault(&mut areas);
+        areas.hold(entry)
+    });
+    assert_eq!(held, Some(true));
+    assert!(fault(&mut areas), "the lookup kept the lock");
+    assert_eq!(areas.references(entry), 1, "the lookup's own is left");
+    assert_eq!(hold_page(shadow.lock().unwrap(), |shadow| Some(&**shadow), 4096, |_| ()), None);
 }
 
 /// Fork: the child refers to the slots its parent does, except in the ranges

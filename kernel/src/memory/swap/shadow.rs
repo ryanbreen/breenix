@@ -310,3 +310,18 @@ impl Shadow {
         Ok(())
     }
 }
+
+/// Look for the page at `address`, and take a reference to its slot with
+/// `hold` before `tables`, the guard of the lock the table is under, goes. Once
+/// it has gone another thread can bring the page back and give up the slot's
+/// last reference.
+pub fn hold_page<G, T>(
+    tables: G,
+    shadow: impl FnOnce(&G) -> Option<&Shadow>,
+    address: u64,
+    hold: impl FnOnce(Entry) -> T,
+) -> Option<T> {
+    let held = shadow(&tables)?.get(address).map(hold);
+    drop(tables);
+    held
+}
