@@ -64,6 +64,7 @@ pub mod slab;
 pub mod slab_cache;
 pub mod span_arena;
 pub mod stack;
+pub(crate) mod swap;
 pub(crate) mod stack_growth;
 pub mod table_prepare;
 pub mod table_reclaim;

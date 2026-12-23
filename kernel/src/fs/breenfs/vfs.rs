@@ -850,6 +850,9 @@ mod lock_order;
 #[path = "../../../../tools/breenfs-host-tests/src/dirty_limit_checks.rs"]
 mod dirty_limit_checks;
 #[cfg(test)]
+#[path = "../../../../tools/breenfs-host-tests/src/stacked_mounts.rs"]
+mod stacked_mounts;
+#[cfg(test)]
 #[path = "../../../../tools/breenfs-host-tests/src/fsync_growth.rs"]
 mod fsync_growth;
 #[cfg(test)]
@@ -1179,6 +1182,7 @@ struct Mount<W: Wait + 'static> {
     // Booted-tree changes counted without MountLock: FIFO writes' time
     // stamps and queued namespace edits. Both contribute to ROOT_EPOCH.
     root_unlocked_changes: AtomicU64,
+    stopping: Stopping,
     signal: Arc<CommitSignal>,
     scrub_signal: Arc<CommitSignal>,
     // The open generation, read by touch() without the mount exclusion; the
@@ -1324,6 +1328,40 @@ impl Deferred {
     }
 }
 
+/// What a stop of a loop mount found when it staged its mapped pages.
+#[derive(Default)]
+struct StopFound {
+    // It wrote stores that no call before it had written.
+    staged: bool,
+    // The volume had no space for a page.
+    refused: bool,
+    // Nor did the commits that were waited for give it any.
+    full: bool,
+}
+/// The thread that stops a loop mount (`stop_mount`), and its deadline.
+#[derive(Default)]
+struct Stopping {
+    thread: core::sync::atomic::AtomicUsize,
+    deadline: AtomicU64,
+    // Its refused reservations do not wait (`stage_in_rounds`).
+    full: AtomicBool,
+}
+struct StoppingHold<'a>(&'a Stopping);
+impl Stopping {
+    /// EBUSY while another thread is in.
+    fn enter(&self, deadline: u64) -> Result<StoppingHold<'_>, Errno> {
+        self.thread.compare_exchange(0, thread_token(), Ordering::AcqRel, Ordering::Acquire)
+            .map_err(|_| Errno(EBUSY))?;
+        self.deadline.store(deadline, Ordering::Release);
+        Ok(StoppingHold(self))
+    }
+}
+impl Drop for StoppingHold<'_> {
+    fn drop(&mut self) {
+        self.0.full.store(false, Ordering::Release);
+        self.0.thread.store(0, Ordering::Release);
+    }
+}
 /// Holds the exact gate while legacy admission drops and reacquires MountLock.
 struct ExactAdmission<'a, W: Wait + 'static>(&'a BreenFs<W>);
 impl<W: Wait + 'static> Drop for ExactAdmission<'_, W> {
@@ -1408,6 +1446,8 @@ struct MountState<W: Wait + 'static> {
     scrub_state: u32,
     mount: usize,
     closed: bool,
+    // How often a stop closed admission. One that is refused opens it again.
+    stops: u64,
     nodes: OrderedMap<u64, NodeState>,
     overlay: Option<Arc<overlay::Overlay>>,
     // The cache index (docs/plans/e3-page-cache.md 4.2): each opened file's
@@ -6098,7 +6138,9 @@ impl<W: Wait + 'static> BreenFs<W> {
                 continue;
             }
             if let Some(node) = entry.vnode(state.overlay.as_deref()).or_else(|| entry.mapped.clone()) {
-                epoch.writable_mappings += node.map.writable_shared() as u64;
+                // A loop device's writes would fail while the freeze holds, and
+                // a mount on the device with them.
+                epoch.writable_mappings += (node.map.writable_shared() + node.map.disks()) as u64;
                 epoch.dirty_files += u64::from(node.map.has_dirty());
             }
         }
@@ -6362,6 +6404,9 @@ impl<W: Wait + 'static> BreenFs<W> {
         let report = |details: core::fmt::Arguments<'_>| Self::mount_receipt(device.as_ref(), boot, details);
         let ram = metadata_ram_bytes();
         // D8 activation follows overlay readers and the remaining producers.
+        // It also needs rule 6 of docs/devices/loop-devices.md kept: a write holds
+        // the mount's one exact-edit gate as it waits at the dirty limit, and a
+        // loop device's worker needs that gate.
         const DEFERRED_ADMISSION: bool = false;
         // The queue and exact producers share the live reservation ledger
         // (DEV-217(2)'s competing-allocation and durable-reopen check).
@@ -6534,6 +6579,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                 scrub_state: SCRUB_IDLE,
                 mount,
                 closed: false,
+                stops: 0,
                 nodes: OrderedMap::new(),
                 overlay: None,
                 caches: CacheIndex::default(),
@@ -6576,6 +6622,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             root_frozen: AtomicBool::new(false),
             freeze: crate::fs::vfs::freeze::FreezeGate::new(),
             root_unlocked_changes: AtomicU64::new(0),
+            stopping: Stopping::default(),
             writable,
             signal,
             scrub_signal,
@@ -7066,7 +7113,30 @@ impl<W: Wait + 'static> BreenFs<W> {
     }
     fn mutation_wait(&self, op: CostOp, observed: u64, deadline: Option<u64>) -> Result<(), Errno> {
         let _wait = self.inner.costs.span(op, CostPhase::Wait);
+        let deadline = match deadline {
+            None => self.stop_limit()?,
+            given => given,
+        };
         self.inner.signal.wait(observed, deadline)
+    }
+    /// The freeze gate, for the calls a loop device's worker makes.
+    fn enter_file_change(&self) -> Result<crate::fs::vfs::freeze::WriteHold<'_>, Errno> {
+        if crate::block::stacked::is_worker(thread_token()) {
+            self.inner.freeze.enter_worker()
+        } else {
+            self.inner.freeze.enter()
+        }
+    }
+    /// The deadline of the caller's waits while it stops this loop mount; other
+    /// callers have no deadline. A wait for the dirty limit or for space can
+    /// then be one for the filesystem with the device's file, which can be
+    /// frozen. ETIMEDOUT once it has passed.
+    fn stop_limit(&self) -> Result<Option<u64>, Errno> {
+        if self.inner.stopping.thread.load(Ordering::Acquire) != thread_token() {
+            return Ok(None);
+        }
+        let deadline = self.inner.stopping.deadline.load(Ordering::Acquire);
+        if monotonic_ns() >= deadline { Err(Errno(ETIMEDOUT)) } else { Ok(Some(deadline)) }
     }
     fn check_node(&self, node: &VNode) -> Result<(), Errno> {
         if node.mount != self.inner.id
@@ -7940,6 +8010,10 @@ impl<W: Wait + 'static> BreenFs<W> {
                     return Err(error);
                 }
             };
+            if self.inner.stopping.full.load(Ordering::Acquire)
+                && self.inner.stopping.thread.load(Ordering::Acquire) == thread_token() {
+                return Err(Errno(ENOSPC));
+            }
             if limit.is_none() && state.pending.is_some() {
                 // A frozen generation's releases and grants settle only at its
                 // install. Wait for it before fixing this refusal's bound.
@@ -8441,12 +8515,12 @@ impl<W: Wait + 'static> BreenFs<W> {
                 }
             }
         }
-        let (retry_ns, reservation_pressure) = {
+        let (retry_ns, reservation_pressure, stops) = {
             let mut state = self.inner.state.lock();
             // A charge a refused write took and did not publish ends here
             // (docs/plans/e3-page-cache.md 11.5).
             state.settle_dirty(false);
-            (state.mapping_retry_ns, state.reservation_pressure && !state.publication_blocked())
+            (state.mapping_retry_ns, state.reservation_pressure && !state.publication_blocked(), state.stops)
         };
         if reservation_pressure && self.commit_generation(now_ns)? {
             return Ok(true);
@@ -8458,8 +8532,11 @@ impl<W: Wait + 'static> BreenFs<W> {
                     let mut state = self.inner.state.lock();
                     // Shutdown can close admission while a service snapshot is in
                     // flight. Its own staged generation owns that final barrier.
+                    // One that was refused has opened it again by now, and the
+                    // mappings are still this worker's to write.
                     let deferred = error == Errno(EAGAIN)
-                        && self.inner.worker_deferred.swap(false, Ordering::AcqRel);
+                        && self.inner.worker_deferred.swap(false, Ordering::AcqRel)
+                        || error == Errno(EROFS) && !state.failed && state.stops != stops;
                     if error == Errno(ENOMEM) || error == Errno(ENOSPC) || deferred {
                         // Keep dirty custody. Defer ENOSPC to the next interval.
                         // Pressure publication wakes this worker and creates new
@@ -8648,6 +8725,129 @@ impl<W: Wait + 'static> BreenFs<W> {
         }
         Ok(())
     }
+    /// Stage the mapped pages of a loop mount at an orderly shutdown. True if
+    /// the volume had no space for some, which are passed over. This ends 15
+    /// seconds before the deadline, so that the last commit has its time. It is
+    /// ETIMEDOUT then if this call wrote some pages, so that the next can go on
+    /// from there. If it only had pages refused, the next would end the same
+    /// way, and a user's stores could refuse each shutdown.
+    fn sync_mappings_that_fit(&self, deadline: u64) -> Result<bool, Errno> {
+        let stopping = &self.inner.stopping;
+        stopping.deadline.store(deadline.saturating_sub(15_000_000_000), Ordering::Release);
+        stopping.full.store(true, Ordering::Release);
+        let mut found = StopFound::default();
+        let result = self.stage_in_rounds(&mut found);
+        stopping.full.store(false, Ordering::Release);
+        stopping.deadline.store(deadline, Ordering::Release);
+        match result {
+            Err(Errno(ETIMEDOUT)) if found.full || found.refused && !found.staged => Ok(true),
+            result => result.map(|()| found.full),
+        }
+    }
+    /// Each round tries the dirty pages without a wait for space
+    /// (`Stopping::full`), then waits once, for the commits that give space back.
+    /// So the waits do not grow with the files or the pages. They end when three
+    /// in a row have not let another page in. Overwriting the last block in use
+    /// of an extent gives the extent back, so the pages that have blocks come
+    /// before those in holes.
+    fn stage_in_rounds(&self, found: &mut StopFound) -> Result<(), Errno> {
+        const STALLED: usize = 3;
+        // How many runs a round looks up the blocks of. It takes those after
+        // them as they come, so that it gets to them in a second or two.
+        const LOOKS: usize = 65_536;
+        if self.inner.state.lock_interruptible()?.failed { return Err(Errno(EIO)); }
+        let mut nodes = self.mapped_nodes(core::convert::identity)?;
+        nodes.retain(|node| node.map.has_dirty());
+        if nodes.is_empty() {
+            return Ok(());
+        }
+        let mut buffer = crate::memory::file_map::writeback_buffer().map_err(|_| Errno(ENOMEM))?;
+        let _sync = crate::memory::file_map::SyncMaps::new(&nodes);
+        // Whether the pages have their space.
+        let mut stage = |found: &mut StopFound, node: &VNode, first, last| {
+            self.stop_limit()?;
+            let unstaged = node.map.unstaged(first, last);
+            let result = crate::memory::file_map::stage_range_with_buffer(node, first, last, &mut buffer);
+            // A refused range can have got its first pages in.
+            let left = if result.is_ok() { 0 } else { node.map.unstaged(first, last) };
+            found.staged |= left < unstaged;
+            match result {
+                Err(Errno(ENOSPC)) => {
+                    found.refused = true;
+                    Ok(false)
+                }
+                staged => staged.map(|()| true),
+            }
+        };
+        for allocated in [true, false] {
+            let (mut fewest, mut stalled) = (usize::MAX, 0);
+            loop {
+                let (mut refused, mut wanted) = (0, None);
+                let mut looks = if allocated { LOOKS } else { 0 };
+                for node in &nodes {
+                    let mut next = 0;
+                    while let Some((first, last)) = self.dirty_run(node, next, &mut looks)? {
+                        next = last;
+                        if stage(found, node, first, last)? {
+                            continue;
+                        }
+                        for index in node.map.dirty_indexes(first, last) {
+                            if !stage(found, node, index, index + 1)? {
+                                refused += 1;
+                                wanted.get_or_insert((node, index));
+                            }
+                        }
+                    }
+                }
+                let Some((node, index)) = wanted else {
+                    found.full = false;
+                    break;
+                };
+                stalled = if refused < fewest { 0 } else { stalled + 1 };
+                fewest = fewest.min(refused);
+                if stalled == STALLED {
+                    found.full = true;
+                    break;
+                }
+                self.inner.stopping.full.store(false, Ordering::Release);
+                let waited = stage(found, node, index, index + 1);
+                self.inner.stopping.full.store(true, Ordering::Release);
+                waited?;
+            }
+        }
+        Ok(())
+    }
+    /// The first dirty pages of `node` from page `next` on, at most 64: those
+    /// that have blocks, as long as there are `looks` left, then any.
+    fn dirty_run(&self, node: &VNode, mut next: u64, looks: &mut usize) -> Result<Option<(u64, u64)>, Errno> {
+        const PAGES: u64 = 64;
+        let block = BLOCK_SIZE as u64;
+        let region = |page: u64, data: bool| {
+            self.passes(&mut metadata(|_: &Self, state: &mut MountState<W>| {
+                let mut size = state.regular(node.ino)?.size;
+                if !data {
+                    // The end of the run is enough: the file can go on for long.
+                    size = size.min((page + PAGES) * block);
+                }
+                let result = state.files.seek_region(node.ino, size, page * block, data, core::iter::empty());
+                state.observed(result)
+            }))
+        };
+        while let Some(index) = node.map.dirty_indexes(next, u64::MAX).next() {
+            self.stop_limit()?;
+            if *looks == 0 {
+                return Ok(Some((index, index + PAGES)));
+            }
+            *looks -= 1;
+            let Some(data) = region(index, true)? else { break };
+            next = data / block;
+            if next <= index {
+                let hole = region(index, false)?.map_or(index + 1, |end| end.div_ceil(block));
+                return Ok(Some((index, hole.clamp(index + 1, index + PAGES))));
+            }
+        }
+        Ok(None)
+    }
     fn complete_mapping(&self, node: &VNode, first: u64, last: u64) -> bool {
         let state = self.inner.state.lock();
         if state.failed || !node.map.complete_writeback_through(first, last, state.durable.generation) {
@@ -8669,6 +8869,15 @@ impl<W: Wait + 'static> BreenFs<W> {
             signal.pressure.store(true, Ordering::Release);
             signal.worker.wake();
         }).map_err(|_| Errno(ENOMEM))?;
+        if self.inner.device.stacked() {
+            // Not ready for a peer: the filesystem that holds this device's
+            // file could be the one to submit it, and would wait for a write
+            // to itself (docs/devices/loop-devices.md).
+            return match WriteGroup::hold(self.inner.device.as_ref(), request) {
+                WriteGroup::Refused => Err(Errno(ENOMEM)),
+                group => Ok(group),
+            };
+        }
         WriteGroup::try_ready_hold(self.inner.device.clone(), request).map_err(|_| Errno(ENOMEM))
     }
     fn commit_generation(&self, now_ns: u64) -> Result<bool, Errno> {
@@ -10570,20 +10779,39 @@ impl<W: Wait + 'static> BreenFs<W> {
         // if SIGKILL arrives, as with the other lock-owning kernel sections.
         #[cfg(not(test))]
         let _custody = crate::task::thread::KillCustody::try_enter().ok_or(Errno(EINTR))?;
+        let stacked = self.inner.device.stacked();
+        // EBUSY while another thread stops this mount.
+        let _stopping = if stacked { Some(self.inner.stopping.enter(deadline)?) } else { None };
         // Mapping writeback can request commits before admission closes below.
         // Those shutdown generations must not perform background reclamation.
         self.inner.state.lock().reap_shutdown = true;
         // Writeback uses mutation admission, so stage before closing it.
-        let mapped = self.sync_mappings(Some(deadline));
-        if mapped == Err(Errno(ENOMEM)) || mapped == Err(Errno(ENOSPC)) {
+        // Pages without space are lost when the machine goes down, whatever
+        // this does. The rest of a loop mount is committed first, as the
+        // filesystem with its file stops next.
+        let mut full = false;
+        let mapped = if stacked && removal.is_none() {
+            self.sync_mappings_that_fit(deadline).map(|passed_over| full = passed_over)
+        } else {
+            self.sync_mappings(Some(deadline))
+        };
+        let late = stacked && mapped == Err(Errno(ETIMEDOUT));
+        if mapped == Err(Errno(ENOMEM)) || mapped == Err(Errno(ENOSPC)) || late {
             self.inner.state.lock().reap_shutdown = false;
             // No storage failure occurred. Preserve admission, service and
             // dirty pins so the caller can retry teardown without data loss.
-            return mapped;
+            return if late { Err(Errno(EBUSY)) } else { mapped };
         }
         // Close mutation admission before requesting the final generation.
         // The worker remains live until that generation's receipt completes.
         let signal = &self.inner.signal;
+        // What a failed commit staged would refuse the blocks of the next mount
+        // of a loop device, which outlives this one.
+        let discard_abandoned = || {
+            if stacked && self.inner.writable {
+                self.inner.cache.buffers().discard_abandoned(self.inner.device.identity());
+            }
+        };
         let (waited_before, waits_before) = {
             let mut state = self.inner.state.lock();
             if state.closed {
@@ -10601,14 +10829,29 @@ impl<W: Wait + 'static> BreenFs<W> {
                     let kept = state.with_caches_mut(core::mem::take);
                     drop(state);
                     drop(kept);
+                    discard_abandoned();
                     return teardown_result(removal, result);
                 }
                 return Err(Errno(EBUSY));
             }
             state.closed = true;
+            state.stops += 1;
             state.memory_waiting()
         };
-        self.stop_scrub(deadline)?;
+        // The time can pass while the filesystem that holds a loop device's file
+        // is frozen or short of memory. No storage has failed, so the mount
+        // keeps its changes and stays open for another try.
+        if let Err(error) = self.stop_scrub(deadline) {
+            if !stacked {
+                return Err(error);
+            }
+            let mut state = self.inner.state.lock();
+            state.closed = false;
+            state.reap_shutdown = false;
+            drop(state);
+            self.request_eviction();
+            return Err(Errno(EBUSY));
+        }
         let result = mapped.and_then(|()| self.sync_generation(Some(deadline), true));
         if let Err(error) = result {
             let mut state = self.inner.state.lock();
@@ -10623,11 +10866,15 @@ impl<W: Wait + 'static> BreenFs<W> {
             // passed while N waits for memory. Reopen admission and report
             // ENOMEM, so the caller can retry teardown, as after a refused
             // writeback above. The scrub stopped above stays stopped.
-            let refused = !state.failed && (error == Errno(ENOMEM) || (error == Errno(ETIMEDOUT) && waited));
+            let late = error == Errno(ETIMEDOUT);
+            let refused = !state.failed && (error == Errno(ENOMEM) || (late && (waited || stacked)));
             if refused {
                 state.closed = false;
                 state.reap_shutdown = false;
-                return Err(Errno(ENOMEM));
+                drop(state);
+                // The worker found no mapping to serve while this was closed.
+                self.request_eviction();
+                return Err(Errno(if late && !waited { EBUSY } else { ENOMEM }));
             }
             state.fail("shutdown-sync", error);
         }
@@ -10641,10 +10888,14 @@ impl<W: Wait + 'static> BreenFs<W> {
         signal.worker.wake();
         #[cfg(test)]
         signal.started.store(false, Ordering::Release);
+        // The last generation is settled, perhaps just in time. The worker of a
+        // loop mount gets some more to end its pass. The mount stays closed if
+        // that is not enough, and another stop finds the worker gone.
+        let deadline = if stacked { monotonic_ns().saturating_add(10_000_000_000) } else { deadline };
         while signal.started.load(Ordering::Acquire) {
             let observed = signal.epoch();
             if monotonic_ns() >= deadline {
-                return Err(Errno(ETIMEDOUT));
+                return Err(Errno(if stacked { EBUSY } else { ETIMEDOUT }));
             }
             if signal.started.load(Ordering::Acquire) {
                 signal.wait(observed, Some(deadline))?;
@@ -10662,7 +10913,8 @@ impl<W: Wait + 'static> BreenFs<W> {
             state.with_caches_mut(core::mem::take)
         };
         drop(kept);
-        teardown_result(removal, result)
+        discard_abandoned();
+        teardown_result(removal, if full { result.and(Err(Errno(ENOSPC))) } else { result })
     }
     fn stop_scrub(&self, deadline: u64) -> Result<(), Errno> {
         let signal = &self.inner.scrub_signal;
@@ -11193,10 +11445,27 @@ fn resize<W: Wait + 'static>(
     fs.check_node(node)?;
     let _exact = fs.begin_exact_file_edit(node.ino, CostOp::Resize)?;
     let _io = node.map.io_exclusive();
+    refuse_disk_file(node)?;
     edit()
 }
 
+/// The file of a loop device that can be written is changed only by the
+/// device's worker. Another writer would hold the I/O lock as it waits at the
+/// dirty limit, which can be for the filesystem on the device, whose commit
+/// waits for the worker to take that lock. ETXTBSY is what write-opens and
+/// truncations of a running image get (open(2), truncate(2)). The caller
+/// holds the I/O lock exclusive.
+pub(super) fn refuse_disk_file(node: &VNode) -> Result<(), Errno> {
+    if node.map.backs_disk() && !crate::block::stacked::is_worker(thread_token()) {
+        return Err(Errno(ETXTBSY));
+    }
+    Ok(())
+}
+
 impl<W: Wait + 'static> FileSystem for BreenFs<W> {
+    fn stacked(&self) -> bool {
+        self.inner.device.stacked()
+    }
     fn ioctl(&self, node: &VNode, request: u64, arg: u64) -> Result<u64, Errno> {
         self.check_node(node)?;
         // The requests that change the volume wait out a freeze.
@@ -11923,13 +12192,13 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         }))
     }
     fn fsync(&self, node: &VNode, _: bool) -> Result<(), Errno> {
-        let _frozen = self.inner.freeze.enter()?;
+        let _frozen = self.enter_file_change()?;
         let result = self.fsync_seen(node, None);
         if result == Err(Errno(ENOMEM)) { report_nomem("fsync", node.ino); }
         result
     }
     fn fsync_description(&self, node: &VNode, _: bool, seen: &AtomicU64) -> Result<(), Errno> {
-        let _frozen = self.inner.freeze.enter()?;
+        let _frozen = self.enter_file_change()?;
         let result = self.fsync_seen(node, Some(seen));
         if result == Err(Errno(ENOMEM)) { report_nomem("fsync", node.ino); }
         result
@@ -12431,7 +12700,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         Ok(())
     }
     fn write(&self, node: &VNode, req: WriteReq, bytes: &[u8]) -> Result<WriteResult, WriteError> {
-        let _frozen = self.inner.freeze.enter()?;
+        let _frozen = self.enter_file_change()?;
         // The work runs in a closure so an ENOMEM it returns is reported (`report_nomem`).
         let result = (|| -> Result<WriteResult, WriteError> {
             let _mutation = i7::exception("mutation");
@@ -12448,6 +12717,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             // all.
             // claim-lint:ok: tools/breenfs-host-tests/src/read_cache.rs a_read_sees_all_of_a_concurrent_two_page_write_or_none.
             let _io = node.map.io_exclusive();
+            refuse_disk_file(node)?;
             let part = self.write_part_bytes();
             #[cfg(any(test, feature = "profile"))]
             drop(entry);
@@ -12910,6 +13180,9 @@ impl<W: Wait + 'static> GenerationView<W> {
 }
 
 impl<W: Wait + 'static> FileSystem for GenerationView<W> {
+    fn stacked(&self) -> bool {
+        self.writer.stacked()
+    }
     fn kind(&self) -> Result<&'static str, Errno> {
         self.writer.kind()
     }

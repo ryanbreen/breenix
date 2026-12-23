@@ -53,7 +53,7 @@ fn the_zero_fill_publishes_new_entries_with_barriers_on_arm64() {
     for broadcast in ["flush_new_mapping", "flush_new_run", "tlb::", "tlbi"] {
         assert!(!flush.contains(broadcast), "Anon::flush calls {broadcast}:\n{flush}");
     }
-    let arm64 = item(&anon, "#[cfg(target_arch = \"aarch64\")]\nfn publish_new_entries(");
+    let arm64 = item(&anon, "#[cfg(target_arch = \"aarch64\")]\npub(crate) fn publish_new_entries(");
     assert!(arm64.contains("dsb ishst") && arm64.contains("isb"), "ARM64 publish:\n{arm64}");
     assert!(!arm64.contains("tlbi") && !arm64.contains("tlb::"), "ARM64 publish invalidates:\n{arm64}");
 }
@@ -67,7 +67,7 @@ fn the_zero_fill_publishes_new_entries_with_barriers_on_arm64() {
 #[test]
 fn the_zero_fill_publishes_new_entries_without_invalidation_on_x86() {
     let anon = code(&source("kernel/src/memory/anon_map.rs"));
-    let x86 = item(&anon, "#[cfg(target_arch = \"x86_64\")]\nfn publish_new_entries(");
+    let x86 = item(&anon, "#[cfg(target_arch = \"x86_64\")]\npub(crate) fn publish_new_entries(");
     for invalidation in ["flush_new_mapping", "flush_tlb", "tlb::", "invlpg", "Cr3"] {
         assert!(!x86.contains(invalidation), "x86 publish invalidates ({invalidation}):\n{x86}");
     }

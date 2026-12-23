@@ -12,7 +12,14 @@
 //! the interrupted context's interrupt state restored. Any other kernel
 //! access to user memory resolves as before E2.9, without parking.
 use super::address_space::{AddressSpace, FaultMode, FaultSteps, KernelFaultEnv, Lookup, NoTarget, Resolution};
+#[cfg(target_arch = "aarch64")]
+use super::arch_stub::{Page, Size4KiB, VirtAddr};
 use super::file_map::{Access, FaultOutcome};
+#[cfg(target_arch = "x86_64")]
+use x86_64::{
+    structures::paging::{Page, Size4KiB},
+    VirtAddr,
+};
 
 /// The context a fault resolves in, from the handler's entry to its
 /// release, which comes before the handler raises a signal or returns. Each
@@ -96,6 +103,17 @@ pub(crate) fn lookup_of(outcome: FaultOutcome) -> Lookup<NoTarget> {
     }
 }
 
+/// What a write fault is that copy-on-write did not resolve: one without a
+/// frame for the copy when the page still has the mark. The caller holds the
+/// page-table lock.
+pub(crate) fn cow_unresolved(table: &super::process_memory::ProcessPageTable, address: u64) -> Lookup<NoTarget> {
+    let page = Page::<Size4KiB>::containing_address(VirtAddr::new(address));
+    match table.leaf_under_mapping_lock(page) {
+        Some((_, flags)) if super::process_memory::is_cow_page(flags) => Lookup::NoMemory,
+        _ => Lookup::Unhandled,
+    }
+}
+
 /// A fault in a private anonymous, shared-memory or file mapping of
 /// `space` (`memory::anon_map`, then `memory::file_map`). A page of a VMA
 /// an mmap is still installing (`Vma::reservation`) waits for the mmap's
@@ -106,6 +124,9 @@ pub(crate) fn lookup_of(outcome: FaultOutcome) -> Lookup<NoTarget> {
 /// runs here once `resolve` has dropped the mapping lock, and the access runs
 /// again and maps the page. A fault that may not park takes `absent_bound`'s
 /// SIGBUS, which a kernel copy turns into EFAULT through its fixup.
+///
+/// A page in swap is brought back the same way (`swap::SwapIn`). With no swap
+/// on, that costs the fault one test.
 ///
 /// `absent` says the fault was taken on an absent entry (x86's P bit clear,
 /// an ARM64 translation fault), so a page another fault has mapped since is
@@ -122,15 +143,25 @@ pub(crate) fn mapping_fault(
     crate::tracing::providers::counters::MAPPING_FAULT_TOTAL.increment();
     let may_fill = regime.mode == FaultMode::Sleepable;
     let mut fill = None;
+    let mut swapped = None;
     let resolution = resolve(regime, space, from_user, |mapping| {
         super::anon_map::stage::mark(super::anon_map::stage::LOCK);
         // A restarted lookup decides afresh.
         fill = None;
+        swapped = None;
         if super::anon_map::reserved_page_absent(space, mapping.vmas.find(address), address) {
             return Lookup::WaitMapping;
         }
         super::anon_map::stage::mark(super::anon_map::stage::LOOKUP);
-        lookup_of(match super::anon_map::handle_fault(space, mapping, address, access, absent) {
+        let mut limit = u64::MAX;
+        if super::swap::on() {
+            let slot = if may_fill { Some(&mut swapped) } else { None };
+            match super::swap::look(space, mapping, address, access, slot) {
+                super::swap::Found::NotSwapped(next) => limit = next,
+                super::swap::Found::Fault(outcome) => return lookup_of(outcome),
+            }
+        }
+        lookup_of(match super::anon_map::handle_fault(space, mapping, address, access, absent, limit) {
             FaultOutcome::NotFile => {
                 let slot = if may_fill { Some(&mut fill) } else { None };
                 let outcome = super::file_map::handle_fault(space, mapping, address, access, slot);
@@ -149,6 +180,19 @@ pub(crate) fn mapping_fault(
             }
         })
     });
+    if let Some(page) = swapped.filter(|_| resolution == Resolution::Resolved) {
+        // No VM lock is held here either.
+        let result = regime.steps.step(|| match page.run(space) {
+            Ok(()) => Resolution::Resolved,
+            Err(super::swap::Failed::Killed) => Resolution::Killed,
+            Err(super::swap::Failed::NoMemory) => Resolution::OutOfMemory,
+            Err(super::swap::Failed::Io) => Resolution::Signal(crate::signal::constants::SIGBUS),
+        });
+        if result == Resolution::Resolved {
+            crate::task::usage::fault(true);
+        }
+        return result;
+    }
     let filled = fill.is_some();
     let result = match fill {
         // No VM lock is held here (section 15 of the design).

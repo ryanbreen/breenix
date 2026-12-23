@@ -68,6 +68,8 @@ pub enum Operation {
     Accounting,
     /// Joining a namespace (setns(2)).
     JoinNamespace,
+    /// Turning swap on or off (swapon(2)).
+    Swap,
     /// Setting a login-session tag, or signalling the processes that hold
     /// one (`docs/users/login.md`).
     LoginTag,

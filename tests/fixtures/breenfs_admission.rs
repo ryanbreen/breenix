@@ -12,6 +12,12 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 #[path = "@ROOT@/kernel/src/fs/breenfs/vfs_admission.rs"]
 mod admission;
 
+// The caller is no loop device's worker, and does not stop the mount
+// (docs/devices/loop-devices.md).
+mod block {
+    pub mod stacked { pub fn is_worker(_: usize) -> bool { false } }
+}
+
 const BLOCK_SIZE: usize = 4096;
 // limit 2048 pages, background 1024: the 40 MiB host fixture.
 const LIMIT: u64 = 2048;
@@ -43,13 +49,15 @@ impl Progress {
 }
 struct Queue;
 impl Queue { fn idle(&self) -> bool { true } }
-struct Pool { progress: Progress, queue: Queue, charged: Cell<u64>, throttles: Cell<usize> }
+struct Charged(Cell<u64>);
+impl Charged { fn charged(&self) -> u64 { self.0.get() } }
+struct Pool { progress: Progress, queue: Queue, count: Charged, throttles: Cell<usize> }
 impl Pool {
     fn limits(&self) -> Limits { Limits { limit: LIMIT, background: LIMIT / 2 } }
     fn writers(&self) -> u64 { 1 }
     fn try_charge(&self, _: &DirtyMount, pages: u64, limit: u64) -> bool {
-        let fits = self.charged.get() + pages <= limit;
-        if fits { self.charged.set(self.charged.get() + pages); }
+        let fits = self.count.charged() + pages <= limit;
+        if fits { self.count.0.set(self.count.charged() + pages); }
         fits
     }
     fn note_throttle(&self) { self.throttles.set(self.throttles.get() + 1); }
@@ -73,7 +81,7 @@ impl<W> MountState<W> {
     fn writable(&self) -> Result<(), Errno> { Ok(()) }
     fn settle_dirty(&mut self, _: bool) {
         self.dirty_in_flight = 0;
-        self.dirty_charge.pool.charged.set(self.dirty_bytes.div_ceil(BLOCK_SIZE as u64));
+        self.dirty_charge.pool.count.0.set(self.dirty_bytes.div_ceil(BLOCK_SIZE as u64));
     }
 }
 struct Lock<T>(RefCell<T>);
@@ -105,6 +113,7 @@ mod cause { pub const RQ_PUBLISH: usize = 3; }
 fn cause_count(slot: usize, n: u64) { assert_eq!((slot, n), (cause::RQ_PUBLISH, 1)); }
 
 impl<W: Wait + 'static> BreenFs<W> {
+    fn stop_limit(&self) -> Result<Option<u64>, Errno> { Ok(None) }
     fn materialized<'a>(&self, state: MountGuard<'a, MountState<W>>) -> MountGuard<'a, MountState<W>> {
         state
     }
@@ -127,7 +136,7 @@ impl<W: Wait + 'static> BreenFs<W> {
 fn fixture(worker: usize, detached: bool) -> BreenFs<()> {
     let pool: &'static Pool = Box::leak(Box::new(Pool {
         progress: Progress { state: RefCell::new(None), worker: Cell::new(worker), waits: Cell::new(0) },
-        queue: Queue, charged: Cell::new(0), throttles: Cell::new(0),
+        queue: Queue, count: Charged(Cell::new(0)), throttles: Cell::new(0),
     }));
     // One page below the limit: a 64-page charge does not fit.
     let state = Rc::new(Lock(RefCell::new(MountState {
@@ -156,7 +165,7 @@ fn worker_publishes_its_own_generation_past_the_limit() {
     let fs = fixture(CALLER, false);
     let admitted = fs.admit(64 * 4096, CostOp::Writeback).unwrap();
     assert_eq!(admitted.dirty_in_flight, 64);
-    assert!(fs.pool.charged.get() <= LIMIT);
+    assert!(fs.pool.count.charged() <= LIMIT);
     drop(admitted);
     assert_eq!(fs.commits.get(), 1);
     assert_eq!(fs.pool.progress.waits.get(), 0);
@@ -181,7 +190,7 @@ fn foreground_writer_waits_for_progress_and_never_publishes() {
             let admitted = fs.admit(64 * 4096, cost).unwrap();
             assert_eq!(admitted.dirty_in_flight, 64);
             drop(admitted);
-            assert!(fs.pool.charged.get() <= LIMIT);
+            assert!(fs.pool.count.charged() <= LIMIT);
             assert_eq!(fs.commits.get(), 0, "{cost:?}");
             assert_eq!(fs.pool.progress.waits.get(), 1, "{cost:?}");
             assert_eq!(fs.pool.throttles.get(), 1, "{cost:?}");

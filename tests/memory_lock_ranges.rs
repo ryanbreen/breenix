@@ -42,6 +42,7 @@ fn unmapping_and_clearing_release_charges_and_future_policy() {
     locks.reserve_split().unwrap();
     locks.remove(0, 20480);
     assert_eq!(locks.ranges, [(20480, 24576)]);
+    assert_eq!([16384, 20480, 20481, 24576].map(|at| locks.end_of(at)), [None, Some(24576), Some(24576), None]);
     locks.future = true;
     locks.onfault = true;
     locks.clear();

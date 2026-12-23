@@ -435,6 +435,7 @@ impl BlockDevice for PublicationDevice<'_> {
     fn is_read_only(&self) -> bool { self.device.is_read_only() }
     #[cfg(not(test))]
     fn hardware_disk(&self) -> Option<HardwareDisk> { self.device.hardware_disk() }
+    fn stacked(&self) -> bool { self.device.stacked() }
     fn identity(&self) -> usize { self.device.identity() }
     fn block_size(&self) -> usize { self.device.block_size() }
     fn max_single_write_bytes(&self) -> usize { self.device.max_single_write_bytes() }

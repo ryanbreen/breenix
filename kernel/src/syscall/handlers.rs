@@ -1584,7 +1584,9 @@ pub fn sys_fork_with_frame(frame: &super::handler::SyscallFrame) -> SyscallResul
     let parent_context = crate::task::thread::CpuContext::from_syscall_frame(frame);
 
     // Call fork with the complete parent context
-    sys_fork_with_parent_context(parent_context, super::clone::ForkClone::FORK)
+    crate::memory::swap::forking(None, SyscallResult::Err, || {
+        sys_fork_with_parent_context(parent_context.clone(), super::clone::ForkClone::FORK)
+    })
 }
 
 /// A fork-style clone (`clone::is_fork_style`): fork, with what the flags ask
@@ -1604,7 +1606,9 @@ pub fn sys_clone_fork_with_frame(
     };
     let mut parent_context = crate::task::thread::CpuContext::from_syscall_frame(frame);
     clone.apply_to_context(&mut parent_context);
-    sys_fork_with_parent_context(parent_context, clone)
+    crate::memory::swap::forking(clone.child_set_tid, SyscallResult::Err, || {
+        sys_fork_with_parent_context(parent_context.clone(), clone)
+    })
 }
 
 /// sys_fork with full parent context - captures all registers from syscall frame
@@ -4006,7 +4010,7 @@ fn do_pwrite64(fd: i32, buf_ptr: u64, count: u64, offset: i64) -> SyscallResult 
 /// EPERM for a write to the contents of an immutable file, or of an
 /// append-only one by a description that does not append (`appending`,
 /// O_APPEND), whenever the description was opened (ioctl_iflags(2)).
-fn may_write_contents(fs: &dyn crate::fs::vfs::FileSystem, ino: u64, appending: bool) -> Result<(), u64> {
+pub(crate) fn may_write_contents(fs: &dyn crate::fs::vfs::FileSystem, ino: u64, appending: bool) -> Result<(), u64> {
     use crate::fs::attrs::inode_flags;
     if fs.inode_flags() & inode_flags::FIXED == 0 {
         return Ok(());

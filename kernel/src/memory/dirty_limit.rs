@@ -17,6 +17,9 @@
 //! `limit / 2`. Each mount's charge is a count of its
 //! own ([`MountCharge`]) that the charge updates, and the lone part claims it
 //! while it reads 0, so two writers overlapping on one mount cannot both take it.
+//! A loop device's worker passes no `limit` (`breenfs::vfs_admission`): the
+//! pages at the limit may wait for its write, and it syncs what it wrote after
+//! each `loop_channel::MOST_UNSYNCED` bytes.
 //!
 //! Units are frames. The module has no kernel dependency.
 

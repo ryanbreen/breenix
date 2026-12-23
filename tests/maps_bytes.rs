@@ -26,6 +26,7 @@ mod maps {
                     start: 1,
                     end: 2,
                     label: b"/exe\xfe\\012",
+                    swap: 12,
                     ..Row::default()
                 },
                 Row {
@@ -47,6 +48,9 @@ mod maps {
                 "{:?}",
                 headers[1]
             );
+            let swap: Vec<_> = data.split(|b| *b == b'\n').filter(|l| l.starts_with(b"Swap:")).collect();
+            let expected: &[&[u8]] = &[b"Swap:       12 kB", b"Swap:        0 kB"];
+            assert_eq!(swap, if detail { expected } else { &[] });
             assert_eq!(
                 data.windows(8).filter(|w| *w == b"VmFlags:").count(),
                 if detail { 2 } else { 0 }

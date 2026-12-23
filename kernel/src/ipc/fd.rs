@@ -528,6 +528,12 @@ impl FileDescriptor {
         self.description.writer.call_once(|| writer);
     }
 
+    /// Whether another descriptor, in a table, a message, or a running call, is
+    /// a copy of this one.
+    pub(crate) fn shares_description(&self) -> bool {
+        Arc::strong_count(&self.description) > 1
+    }
+
     /// The open clock when the description was created.
     pub fn opened(&self) -> u64 {
         self.opened
