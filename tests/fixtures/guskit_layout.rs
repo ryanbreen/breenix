@@ -147,6 +147,7 @@ impl App {
     fn draw_modal(&self,_:&mut Surface,_:&Theme) {}
     fn draw_bars(&self,_:&mut Surface,_:&Theme) {}
     // The status line, the buttons, the popover's panel, and the tooltip do too.
+    fn fit_name(&self,_:Option<&mut CachedFont>,_:f32,name:&str,_:&Theme)->String {name.into()}
     fn draw_status(&self,_:&mut Surface,_:i32,_:&Theme) {}
     fn draw_controls(&self,_:&mut Surface,_:&Theme) {}
     fn draw_popover(&self,_:&mut Surface,_:&Theme) {}

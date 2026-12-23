@@ -211,6 +211,9 @@ pub mod bfontpicker {
     mod node;
     pub mod view;
 }
+/// The row over Gus Kit's image, with the file's name and the status.
+#[path = "../../../../userspace/programs/src/guskit/status_row.rs"]
+pub mod guskit_status_row;
 /// Log Viewer's window.
 #[path = "../../../../userspace/programs/src/blog"]
 pub mod blog {

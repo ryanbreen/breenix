@@ -44,6 +44,8 @@ const CODE: [&str; 5] = [
     "$ ls -l ~/Documents | sort > list.txt",
 ];
 const PREVIEW_LEAST: i32 = 96;
+/// The least room beside the button for the status; with less it has a row of its own.
+const STATUS_LEAST: i32 = 160;
 
 const NOWHERE: Rect = Rect { x: 0, y: 0, w: 0, h: 0 };
 // The rows of the form at the right.
@@ -208,25 +210,36 @@ impl View {
         let side = self.side();
         self.list.set_theme(theme);
         self.list.set_rect(Rect::new(0, sp.m, side - theme.border_width, (h - sp.m).max(0)));
-        let foot = self.foot();
+        let (foot, own_row) = self.foot();
         self.form.set_theme(theme);
         self.form.set_rect(Rect::new(side, 0, foot.w, foot.y));
-        // As wide as the longer of its labels, so it stays put when the font comes into use.
-        let button_w = Button::new(NOWHERE, "Use This Font").preferred_width(theme).min(foot.w * 3 / 5);
-        self.button.rect = Rect::new(foot.right() - sp.xxl - button_w, foot.y + (foot.h - theme.control_height) / 2, button_w, theme.control_height);
+        let button_w = self.button_width();
+        self.button.rect = Rect::new(foot.right() - sp.xxl - button_w, foot.bottom() - sp.l - theme.control_height, button_w, theme.control_height);
         let x = foot.x + sp.xxl;
-        self.status.set_rect(Rect::new(x, foot.y, (self.button.rect.x - sp.l - x).max(0), foot.h));
+        self.status.set_rect(if own_row {
+            Rect::new(x, foot.y + sp.l, (foot.right() - sp.xxl - x).max(0), StatusLine::height(theme))
+        } else {
+            Rect::new(x, foot.y, (self.button.rect.x - sp.l - x).max(0), foot.h)
+        });
         self.refresh();
     }
     /// The list's width, which a narrow window shares with the preview.
     fn side(&self) -> i32 {
         Theme::active().sidebar.width.min(self.size.0 * 2 / 5)
     }
-    /// The strip under the preview, with what the last change did and the button.
-    fn foot(&self) -> Rect {
+    /// As wide as the longer of its labels, so it stays put when the font comes into use.
+    fn button_width(&self) -> i32 {
+        let room = (self.size.0 - self.side()).max(0);
+        Button::new(NOWHERE, "Use This Font").preferred_width(Theme::active()).min(room * 3 / 5)
+    }
+    /// The strip under the preview, with what the last change did and the button, and whether
+    /// the first has a row of its own above the button.
+    fn foot(&self) -> (Rect, bool) {
         let (theme, side) = (Theme::active(), self.side());
-        let h = theme.control_height + 2 * theme.space.l;
-        Rect::new(side, (self.size.1 - h).max(0), (self.size.0 - side).max(0), h)
+        let (sp, w) = (theme.space, (self.size.0 - side).max(0));
+        let own_row = w - 2 * sp.xxl - self.button_width() - sp.l < STATUS_LEAST;
+        let h = theme.control_height + 2 * sp.l + if own_row { StatusLine::height(theme) + sp.m } else { 0 };
+        (Rect::new(side, (self.size.1 - h).max(0), w, h), own_row)
     }
 
     // ---- What the user does ----
@@ -366,7 +379,8 @@ impl View {
             }
         });
 
-        let room = Rect::new(side, 0, self.foot().w, self.foot().y);
+        let (foot, _) = self.foot();
+        let room = Rect::new(side, 0, foot.w, foot.y);
         if self.reading.is_some() {
             self.progress().draw(fb, theme);
         } else if self.fonts.is_empty() {
@@ -392,7 +406,6 @@ impl View {
         }
         self.glyphs = glyphs;
 
-        let foot = self.foot();
         if !self.fonts.is_empty() || self.status.message().is_some() {
             drawing::fill_rect(fb, foot.x, foot.y, foot.w, line, theme.separator);
             self.status.draw(fb, theme);
@@ -404,7 +417,7 @@ impl View {
 
     fn progress(&self) -> ProgressBar {
         let (done, total) = self.reading.unwrap_or_default();
-        let (side, foot) = (self.side(), self.foot());
+        let (side, (foot, _)) = (self.side(), self.foot());
         let w = 260.min(foot.w - 2 * Theme::active().space.xl).max(0);
         let mut bar = ProgressBar::new(Rect::new(0, 0, w, 0)).title("Reading fonts").detail(format!("{done} of {total}"));
         bar.set(Progress::Fraction(done as f32 / total.max(1) as f32));

@@ -71,6 +71,22 @@ impl StatusLine {
     pub fn height(theme: &Theme) -> i32 {
         text::line_height_at(theme.text.small, theme).max(theme.check_size)
     }
+    /// The width at which its text is not shortened.
+    pub fn width(&self, theme: &Theme) -> i32 {
+        self.lead(theme) + text::text_width_at(self.text().as_bytes(), theme.text.small, theme)
+    }
+    /// The mark's hue, if what it says now has a mark.
+    fn mark(&self) -> Option<Hue> {
+        match self.message()?.0 {
+            StatusKind::Note => None,
+            StatusKind::Success => Some(Hue::Green),
+            StatusKind::Error => Some(Hue::Red),
+        }
+    }
+    /// What the mark and the space after it take.
+    fn lead(&self, theme: &Theme) -> i32 {
+        if self.mark().is_some() { theme.check_size + theme.space.s } else { 0 }
+    }
     pub fn rect(&self) -> Rect {
         self.rect
     }
@@ -121,13 +137,8 @@ impl StatusLine {
     pub fn draw(&self, fb: &mut FrameBuf, theme: &Theme) {
         let kind = self.message.as_ref().map(|m| m.kind);
         let ink = if kind == Some(StatusKind::Error) { theme.dialog.error_text } else { theme.text_secondary };
-        let mark = match kind {
-            Some(StatusKind::Success) => Some(Hue::Green),
-            Some(StatusKind::Error) => Some(Hue::Red),
-            _ => None,
-        };
+        let (mark, lead) = (self.mark(), self.lead(theme));
         let size = theme.text.small;
-        let lead = if mark.is_some() { theme.check_size + theme.space.s } else { 0 };
         let room = (self.rect.w - lead).max(0);
         let line = text::fit(self.text(), room, size, theme);
         if line.is_empty() {

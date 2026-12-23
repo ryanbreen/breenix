@@ -3,7 +3,7 @@ use breengel::{Color, Event, Handled, Surface, Window};
 use libbui::{InputState, Rect, Theme, shortcut::Shortcut, widget::menu_bar::{Menu, MenuBar, MenuEvent, MenuItem}};
 use libgfx;
 use libgfx::{bitmap_font, shapes, ttf_font::{self, CachedFont}, surface::Rect as Clip};
-use libbui::widget::{file_browser::Held, file_picker::{FileKind, FilePicker, PickerEvent}, status_line::{StatusKind, StatusLine}};
+use libbui::widget::{file_browser::Held, file_picker::{FileKind, FilePicker, PickerEvent}, status_line::StatusKind};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
@@ -58,6 +58,8 @@ fn chrome() -> &'static look::Look {
 }
 #[path = "guskit/layout.rs"] mod layout;
 use layout::Layout;
+#[path = "guskit/status_row.rs"] mod status_row;
+use status_row::StatusRow;
 #[path = "guskit/panel.rs"] mod panel;
 use panel::{Choice, Panel};
 const NAMES: [&str; 7] = ["pencil", "brush", "line", "rectangle", "circle", "fill", "eraser"];
@@ -319,15 +321,29 @@ impl App {
         if let Some(q) = self.confirm.as_ref().filter(|q| q.shown()) { q.dialog.draw(fb, theme); }
     }
     fn draw_bars(&self, fb: &mut Surface, theme: &Theme) { self.layout.scroll.draw(fb, theme); }
-    /// Say what last happened, from `x` pixels to the window's right edge.
-    fn draw_status(&self, fb: &mut Surface, x: i32, theme: &Theme) {
-        if self.status().is_empty() { return; }
+    /// The file's name and what last happened, up to the window's right edge.
+    fn status_row(&self, theme: &Theme) -> StatusRow {
         let l = &self.layout;
-        let (x, row) = (x / l.scale, l.status);
+        let row = l.logical(l.status);
         let right = self.logical_window().w - theme.space.l;
-        let mut line = StatusLine::new(Rect::new(x, row.y / l.scale, right - x, row.h / l.scale));
-        line.show(self.status_kind(), self.status(), 0);
-        line.draw(fb, theme);
+        StatusRow::new(Rect::new(row.x, row.y, right - row.x, row.h), 2 * l.grid.step, self.status_kind(), self.status())
+    }
+    /// The file's name as the status row has room for it, in the font and size `draw_label` draws.
+    fn fit_name(&self, font: Option<&mut CachedFont>, size: f32, name: &str, theme: &Theme) -> String {
+        let s = self.layout.scale;
+        let (size, raster) = libbui::text::scaled_font(size, s as u32);
+        let logical = |width: i32| (width + s - 1) / s;
+        let row = self.status_row(theme);
+        match font {
+            Some(font) => row.name(name, "\u{2026}", theme, |text| logical(ttf_font::text_width(font, text, size))),
+            // The bitmap font has no ellipsis.
+            None => row.name(name, "...", theme, |text| logical((text.len() * bitmap_font::metrics_at(raster).char_width) as i32)),
+        }.into_owned()
+    }
+    /// Say what last happened, after a name `name_w` pixels wide.
+    fn draw_status(&self, fb: &mut Surface, name_w: i32, theme: &Theme) {
+        let s = self.layout.scale;
+        self.status_row(theme).draw(fb, (name_w + s - 1) / s, theme);
     }
     /// Draw the tool and size buttons on the palette's retained surface.
     fn draw_controls(&self, fb: &mut Surface, theme: &Theme) {

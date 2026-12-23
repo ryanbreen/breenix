@@ -87,7 +87,7 @@ fn main() {
                     view.refresh();
                     view.status.show(StatusKind::Success, "Fixed-width text now uses Hack Regular", 0);
                 }
-                "fonts-broken" => view.status.show(StatusKind::Error, "Couldn\u{2019}t save: Permission denied (os error 13)", 0),
+                "fonts-broken" | "fonts-small" => view.status.show(StatusKind::Error, "Couldn\u{2019}t save: Permission denied (os error 13)", 0),
                 _ => {}
             }
             write(name, size, scale, &mut |fb| view.draw(fb, Theme::active()));

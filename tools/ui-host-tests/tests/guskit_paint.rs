@@ -249,6 +249,9 @@ impl App {
     /// The bars, which no image here needs, draw through the toolkit too.
     fn draw_bars(&self, _: &mut Surface, _: &Theme) {}
     /// So do the status line, the buttons, the popover's panel, and the tooltip.
+    fn fit_name(&self, _: Option<&mut CachedFont>, _: f32, name: &str, _: &Theme) -> String {
+        name.into()
+    }
     fn draw_status(&self, _: &mut Surface, _: i32, _: &Theme) {}
     fn draw_controls(&self, _: &mut Surface, _: &Theme) {}
     fn draw_popover(&self, _: &mut Surface, _: &Theme) {}

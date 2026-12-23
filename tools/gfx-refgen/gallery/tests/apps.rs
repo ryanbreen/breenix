@@ -4,11 +4,13 @@ use gallery_render::bcheck::{readback, view as check};
 use gallery_render::bfontpicker::view as fonts;
 use gallery_render::blog::screen::{self as log, Screen};
 use gallery_render::bterm::{grid::TermEmu, paint::Paint, readback as terminal_readback, screen as terminal, shortcuts::Action};
+use gallery_render::guskit_status_row::StatusRow;
 use gallery_render::scene::{Area, Scene};
 use gallery_render::surface::Surface;
 use gallery_render::tree::{Role, Tree};
+use gallery_render::widget::status_line::{StatusKind, StatusLine};
 use gallery_render::widget::Widget;
-use gallery_render::{bounce, confetti, demo, particles, rectangles, InputState, Key, KeyInput, Theme};
+use gallery_render::{bounce, confetti, demo, particles, rectangles, text, InputState, Key, KeyInput, Rect, Theme};
 
 const SIZES: [(i32, i32); 3] = [(400, 300), (300, 200), (69, 50)];
 
@@ -325,4 +327,57 @@ fn font_picker_uses_the_font_chosen_in_its_list() {
     let Some(fonts::Action::Use(i)) = press(&mut view, Key::Enter, "") else { panic!("Return uses the font") };
     assert_eq!(view.fonts[i].name, "Serif");
     assert_eq!(press(&mut view, Key::Char, "-"), Some(fonts::Action::Resize { mono: false, size: 16.0 }));
+}
+
+/// The button takes most of a narrow window's foot, and a failed save must still say so.
+#[test]
+fn font_picker_shows_a_failed_save_in_a_narrow_window() {
+    let setting = |name: &str| fonts::Setting { path: format!("/f/{name}.ttf"), size: 14.0 };
+    for size in [(260, 300), (320, 260), (fonts::WIDTH, fonts::HEIGHT)] {
+        let mut view = fonts::View::new(setting("Other"), setting("Sans"));
+        let hack = fonts::Entry { path: "/f/Hack.ttf".into(), name: "Hack".into(), mono: true, font: Ok(font().font().clone()) };
+        view.set_fonts(vec![hack], String::new());
+        view.layout(size);
+        view.key(&KeyInput::new(Key::Enter), 0);
+        assert_eq!(view.take_action(), Some(fonts::Action::Use(0)));
+        let mut drawn = |error: &str| {
+            view.status.show(StatusKind::Error, error, 0);
+            let mut fb = Surface::logical(size.0, size.1, 1);
+            view.draw(&mut fb, Theme::active());
+            pixels(&fb)
+        };
+        assert!(drawn("Couldn\u{2019}t save") != drawn("Read-only"), "{size:?} does not show the error's words");
+    }
+}
+
+/// A long file name makes room for the status, which is drawn whole while the row can hold it.
+#[test]
+fn a_long_file_name_leaves_room_for_gus_kits_status() {
+    let theme = Theme::active();
+    let measure = |s: &str| text::text_width_at(s.as_bytes(), theme.text.body, theme);
+    let long = "holiday-".repeat(12);
+    // What a window 480 wide leaves beside the palette.
+    let (row, gap) = (Rect::new(136, 0, 332, 24), 16);
+    assert!(measure(&long) > 300);
+    let draw = |paint: &dyn Fn(&mut Surface)| {
+        let mut fb = Surface::logical(480, 24, 2);
+        paint(&mut fb);
+        pixels(&fb)
+    };
+    let blank = draw(&|_| {});
+    // With an error the row can hold beside a name, and with one that needs the whole row.
+    for (error, named) in [("Save failed: Read-only share", true), ("Save /mnt/share/holiday.png failed: ".repeat(3).as_str(), false)] {
+        let status = StatusRow::new(row, gap, StatusKind::Error, error);
+        let name = status.name(&long, "\u{2026}", theme, measure);
+        assert_eq!(name.is_empty(), !named, "{name}");
+        assert!(!named || name.starts_with("holi") && name.ends_with('\u{2026}'), "{name}");
+        let x = if named { row.x + measure(&name) + gap } else { row.x };
+        let shown = draw(&|fb| status.draw(fb, measure(&name), theme));
+        let mut whole = StatusLine::new(Rect::new(x, row.y, if named { 1000 } else { row.w }, row.h));
+        whole.show(StatusKind::Error, error, 0);
+        assert!(shown != blank && shown == draw(&|fb| whole.draw(fb, theme)), "{error}");
+    }
+    // A name with room stays whole, beside a status or alone.
+    assert_eq!(StatusRow::new(row, gap, StatusKind::Success, "Saved").name("a.png", "\u{2026}", theme, measure), "a.png");
+    assert_eq!(StatusRow::new(row, gap, StatusKind::Error, "").name(&long[..32], "\u{2026}", theme, measure), &long[..32]);
 }
