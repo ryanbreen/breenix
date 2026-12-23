@@ -719,7 +719,8 @@ its label in `text_secondary`, its background unchanged, and reports no events.
   A press inside followed by a release inside reports exactly one `Clicked`, on the release; a press inside
   released outside reports none.
 - **Checkbox** `(x, y, w, h)`: a 14 × 14 box at `(x, y + (h − 14) / 2)`. A press inside the rectangle followed
-  by a release inside toggles it and reports `Toggled(new state)`, on the release. Checked, the box is filled with `accent` and the mark is the two lines
+  by a release inside toggles it and reports `Toggled(new state)`, on the release. Checked,
+  the box is filled with `accent` and the mark is the two lines
   `(bx + 3, by + 7) → (bx + 5, by + 10)` and `(bx + 5, by + 10) → (bx + 11, by + 3)` in `text_primary`
   (section 5.3); then the box border in `border`; the label follows at `bx + 14 + spacing`. Space toggles a
   focused checkbox.

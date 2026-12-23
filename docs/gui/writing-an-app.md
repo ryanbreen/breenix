@@ -76,8 +76,8 @@ is that size scaled to the user's choice.
 ## Using a control
 
 Each control in `libbui::widget` is a value you keep between frames: `Button`, `Checkbox`,
-`RadioGroup`, `Switch`, `Label`, `Slider`, `TextField`, `List`, `ScrollBar`, `TabBar`, `MenuBar`, `FilePicker`, and
-`FileBrowser`. Make it with its rectangle, then:
+`RadioGroup`, `Switch`, `Label`, `Slider`, `TextField`, `List`, `ScrollBar`, `TabBar`, `MenuBar`,
+`FilePicker`, and `FileBrowser`. Make it with its rectangle, then:
 
 - pass pointer input with `update(&InputState)` (or `pointer` for the file browser) and read
   what it reports;
