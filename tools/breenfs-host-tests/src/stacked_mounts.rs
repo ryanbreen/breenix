@@ -15,6 +15,7 @@ use std::time::Duration;
 
 const ROOT_DIR: u64 = 2;
 const MIB: usize = 1024 * 1024;
+const SECOND: u64 = 1_000_000_000;
 type Fs = BreenFs<YieldWait>;
 
 /// A disk that says it is a loop device, or not.
@@ -390,6 +391,54 @@ fn a_stop_does_not_wait_at_the_dirty_limit() {
     assert!(!inner.inner.state.lock().closed && inner.failure().is_none());
 }
 
+/// A full volume writes to an allocated page once a commit has given the old
+/// block of another back. A file before it without space does not end that.
+#[test]
+fn a_full_loop_mounts_overwrites_wait_for_the_commits_they_need() {
+    const BYTES: usize = 32 * 4096;
+    let (device, cache, fs) = mounted(0xb1, 3_640_019, true);
+    let named = |name: &str| {
+        let attrs = InodeAttrs::new(0o100600, 0, 0);
+        let ino = fs.create(ROOT_DIR, name.as_bytes(), NewNode::Regular { attrs }).unwrap();
+        fs.open(ino).unwrap()
+    };
+    let hole = named("hole");
+    let data: Vec<_> = (0..16).map(|n| named(&std::format!("data{n}"))).collect();
+    let filler = named("filler");
+    fs.resize(&hole, MIB as u64, false, &|_| Ok(())).unwrap();
+    for node in &data {
+        write(&fs, node, 0, &[1; BYTES]);
+    }
+    fs.sync().unwrap();
+    let mut at = 0;
+    loop {
+        let req = WriteReq { at: WriteAt::Offset(at), limit: u64::MAX, clear_setid: false };
+        match fs.write(&filler, req, &[1; 4096]) {
+            Ok(written) => at += written.bytes as u64,
+            Err(error) => break assert_eq!(error.errno(), Errno(ENOSPC)),
+        }
+    }
+    // Space for one of the files at a time, and not for a run of the hole.
+    fs.resize(&filler, at - 48 * 4096, false, &|_| Ok(())).unwrap();
+    for _ in 0..3 {
+        fs.sync().unwrap();
+    }
+    hole.map.shared_stores(&vec![2; MIB], false);
+    for node in &data {
+        node.map.shared_stores(&[2; BYTES], false);
+    }
+    assert_eq!(fs.requested_shutdown("stacked", 40 * SECOND), Err(Errno(ENOSPC)));
+    let data: Vec<_> = data.into_iter().map(|node| node.ino).collect();
+    drop((hole, filler, fs));
+
+    let fs = BreenFs::mount_writable(device, cache, 3_640_020, 1).unwrap();
+    let kept = data.iter().filter(|ino| {
+        let mut bytes = [0; BYTES];
+        fs.read(&fs.open(**ino).unwrap(), 0, &mut bytes).unwrap() == BYTES && bytes == [2; BYTES]
+    }).count();
+    assert_eq!(kept, data.len(), "stores that needed the space of a commit were not written");
+}
+
 /// A store into a hole needs space that a full volume does not have. Such pages
 /// are lost at an orderly shutdown, but they do not keep the machine up, however
 /// many files they are in, and what has space is committed.
@@ -425,7 +474,8 @@ fn a_full_loop_mount_commits_the_rest_at_a_shutdown() {
     }
     fs.setattr(kept.ino, SetAttr { mode: Some(0o620), ..SetAttr::default() }).unwrap();
     let before = fs.inner.state.lock().durable.generation;
-    assert_eq!(fs.requested_shutdown("stacked", u64::MAX), Err(Errno(ENOSPC)));
+    // The part of its time in which a file can wait for commits is over.
+    assert_eq!(fs.requested_shutdown("stacked", 20 * SECOND), Err(Errno(ENOSPC)));
     let commits = fs.inner.state.lock().durable.generation - before;
     assert!(commits <= 4, "{commits} commits for {} files", holes.len());
     assert!(fs.inner.state.lock().closed && fs.failure().is_none());

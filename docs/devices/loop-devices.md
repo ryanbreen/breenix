@@ -114,9 +114,10 @@ outer one. If the outer one ever waited for the inner one, both would stop, so t
 7. **Shutdown thaws each filesystem before it stops one, and stops the loop mounts first** (`vfs/boot.rs`). Each has
    40 seconds, longer than the thread waits for memory (below). If one is not done by then the shutdown is refused,
    with its changes kept, and the filesystem with its file goes on. A loop mount that has failed does not refuse a
-   shutdown. One without space for some mapped pages commits those that fit and its other changes, and does not
-   refuse it either. Ctrl-Alt-Del, when it restarts the machine itself, does so whatever the filesystems answer:
-   reboot(2) gives it the action of LINUX_REBOOT_CMD_RESTART, which is immediate.
+   shutdown. One without space for some mapped pages does not refuse it either. It commits its other changes, and
+   those of the pages that fit in the time it has. Ctrl-Alt-Del, when it restarts the machine itself, does so
+   whatever the filesystems answer: reboot(2) gives it the action of LINUX_REBOOT_CMD_RESTART, which is immediate. If
+   a loop mount has refused then, the changes since the last commit of the other filesystems are lost too.
 8. **No lock of the loop devices is held while a file's filesystem is waited for** (`loops.rs`). One lock covers each
    device's changes, so a detach that waits for a frozen filesystem has let go of it. The device is closing until
    then, and the filesystem with its file cannot be unmounted. An unmount notes its mount under the lock, so that no

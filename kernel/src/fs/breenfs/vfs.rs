@@ -8716,24 +8716,41 @@ impl<W: Wait + 'static> BreenFs<W> {
         Ok(())
     }
     /// Stage the mapped pages for which a full loop mount has space, at an
-    /// orderly shutdown, and pass over the others. `sync_mappings` has waited
-    /// for the space that commits give back, so this does not wait for more
-    /// (`Stopping::full`): each such wait can take two commits.
+    /// orderly shutdown, and pass over the others. First each file waits for the
+    /// space that commits give back, which overwriting a page needs, and does so
+    /// again as long as that leaves fewer files refused. Then what was refused is
+    /// tried page by page without a wait (`Stopping::full`). A wait can take two
+    /// commits, so the first part ends 25 seconds before the deadline. The
+    /// second ends 15 seconds before it, which leaves the last commit its time.
     fn sync_mappings_that_fit(&self, deadline: u64) -> Result<(), Errno> {
+        const SECOND: u64 = 1_000_000_000;
+        let ended = |seconds: u64| monotonic_ns() >= deadline.saturating_sub(seconds * SECOND);
         let nodes = self.mapped_nodes(core::convert::identity)?;
         let mut buffer = crate::memory::file_map::writeback_buffer().map_err(|_| Errno(ENOMEM))?;
         let _sync = crate::memory::file_map::SyncMaps::new(&nodes);
+        // Whether the pages have their space.
+        let mut stage = |node: &VNode, first, last| {
+            match crate::memory::file_map::stage_range_with_buffer(node, first, last, &mut buffer) {
+                Err(Errno(ENOSPC)) => Ok(false),
+                staged => staged.map(|()| true),
+            }
+        };
+        let (mut before, mut refused) = (usize::MAX, nodes.len());
+        while refused != 0 && refused < before && !ended(25) {
+            before = core::mem::take(&mut refused);
+            for node in &nodes {
+                refused += usize::from(ended(25) || !stage(node, 0, u64::MAX)?);
+            }
+        }
+        self.inner.stopping.full.store(true, Ordering::Release);
         for node in &nodes {
             let mut next = 0;
             while let Some(index) = node.map.dirty_indexes(next, u64::MAX).next() {
-                if monotonic_ns() >= deadline {
-                    return Err(Errno(ETIMEDOUT));
+                if ended(15) {
+                    return Ok(());
                 }
                 next = index + 1;
-                match crate::memory::file_map::stage_range_with_buffer(node, index, next, &mut buffer) {
-                    Err(Errno(ENOSPC)) => {}
-                    staged => staged?,
-                }
+                stage(node, index, next)?;
             }
         }
         Ok(())
@@ -10682,7 +10699,6 @@ impl<W: Wait + 'static> BreenFs<W> {
         // filesystem with its file stops next.
         let full = stacked && removal.is_none() && mapped == Err(Errno(ENOSPC));
         if full {
-            self.inner.stopping.full.store(true, Ordering::Release);
             mapped = self.sync_mappings_that_fit(deadline);
         }
         let late = stacked && mapped == Err(Errno(ETIMEDOUT));
