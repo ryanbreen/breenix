@@ -80,20 +80,25 @@ pub fn sys_capset(hdrp: u64, datap: u64) -> SyscallResult {
     result((|| {
         let (header, elements) = header(hdrp)?;
         let elements = elements.ok_or(EINVAL as u64)?;
-        let now = with_caller(|manager, pid, tid| {
+        with_caller(|_, pid, tid| {
             let named = header.pid as i64 as u64;
             if named != 0 && named != tid && named != pid.as_u64() {
                 return Err(EPERM as u64);
             }
-            manager.get_process(pid).map(sets).ok_or(ESRCH as u64)
+            Ok(())
         })?;
         if datap == 0 {
             return Err(EFAULT as u64);
         }
         let mut data = [Data::default(); 2];
         read_user_bytes(data.as_mut_ptr() as *mut u8, datap, elements * core::mem::size_of::<Data>())?;
-        capability::check_set(now, capability::from_data(&data)).map_err(|errno| errno as u64)?;
-        Ok(0)
+        let new = capability::from_data(&data);
+        // The sets as they are after the copy: another thread may have changed
+        // the process's user IDs during it.
+        with_caller(|manager, pid, _| {
+            let now = manager.get_process(pid).map(sets).ok_or(ESRCH as u64)?;
+            capability::check_set(now, new).map(|()| 0).map_err(|errno| errno as u64)
+        })
     })())
 }
 
