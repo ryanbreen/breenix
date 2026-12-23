@@ -41,6 +41,18 @@ def git(*args, tree=TREE):
 
 
 class RustcPort(unittest.TestCase):
+    def assert_pinned_compiler(self, commit):
+        """The hosted pin descends from the compiler's commit and changed no compiler source.
+
+        A pin move that changes only library/ keeps the recorded compiler builds."""
+        fork = ROOT / 'rust-fork'
+        require_paths(self, fork / '.git')
+        pin = tomllib.loads((ROOT / 'rust-fork.toml').read_text())['hosted']['commit']
+        self.assertEqual(git('merge-base', commit, pin, tree=fork), commit)
+        for path in ('compiler', 'src/llvm-project'):
+            self.assertEqual(git('rev-parse', f'{commit}:{path}', tree=fork),
+                             git('rev-parse', f'{pin}:{path}', tree=fork), path)
+
     def test_aarch64_libc_so_one_process_state(self):
         stage = Path(os.environ.get('BREENIX_KD_BUILD_DIR',
                                     ROOT / 'userspace/programs/target/kd/aarch64'))
@@ -328,8 +340,7 @@ class RustcPort(unittest.TestCase):
                 self.assertNotEqual(data.find(value.encode()), -1, f'hosted rustc identity field: {value}')
 
         record = json.loads((RECORDS.parent / 'k5/x86_64.json').read_text())
-        pin = tomllib.loads((ROOT / 'rust-fork.toml').read_text())['hosted']['commit']
-        self.assertEqual(commit, pin)
+        self.assert_pinned_compiler(commit)
         self.assertEqual(record['sysroot'], {
             'rustc_version': banner, 'commit_hash': commit, 'files_sha256': digests,
         })
@@ -442,8 +453,7 @@ class RustcPort(unittest.TestCase):
                 self.assertNotEqual(data.find(value.encode()), -1, f'hosted rustc identity field: {value}')
 
         record = json.loads((RECORDS.parent / 'k5/aarch64.json').read_text())
-        pin = tomllib.loads((ROOT / 'rust-fork.toml').read_text())['hosted']['commit']
-        self.assertEqual(commit, pin)
+        self.assert_pinned_compiler(commit)
         self.assertEqual(record['sysroot'], {
             'rustc_version': banner, 'commit_hash': commit, 'files_sha256': digests,
         })
@@ -747,7 +757,7 @@ class RustcPort(unittest.TestCase):
         self.assertEqual(record['exit_status'], 0)
 
         pin = tomllib.loads((ROOT / 'rust-fork.toml').read_text())['hosted']['commit']
-        self.assertEqual(record['rust_commit'], pin)
+        self.assert_pinned_compiler(record['rust_commit'])
         fork = ROOT / 'rust-fork'
         require_paths(self, fork / 'compiler/rustc/Cargo.toml', fork / 'src/llvm-project/llvm/CMakeLists.txt')
         self.assertEqual(record['compiler_tree'], git('rev-parse', f'{pin}:compiler', tree=fork))
@@ -801,7 +811,7 @@ class RustcPort(unittest.TestCase):
         fork = ROOT / 'rust-fork'
         require_paths(self, fork / 'compiler/rustc/Cargo.toml', fork / 'src/llvm-project/llvm/CMakeLists.txt')
         pin = tomllib.loads((ROOT / 'rust-fork.toml').read_text())['hosted']['commit']
-        self.assertEqual(record['rust_commit'], pin)
+        self.assert_pinned_compiler(record['rust_commit'])
         self.assertEqual(record['compiler_tree'], git('rev-parse', f'{pin}:compiler', tree=fork))
         self.assertEqual(record['llvm_commit'],
                          git('ls-tree', pin, 'src/llvm-project', tree=fork).split()[2])
