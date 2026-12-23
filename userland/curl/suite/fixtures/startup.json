@@ -1,0 +1,6 @@
+{
+  "entries": [
+    {"path": ".curlrc", "kind": "file", "text": "header = \"X-Startup: yes\"\n"},
+    {"path": "settings", "kind": "file", "text": "# Requests take their options from here.\nsilent\nurl = \"http://127.0.0.1:49416/echo\"\nheader = \"X-Quoted: a \\\"b\\\"\"\n--user-agent agent/2\ndata: k=v\n"}
+  ]
+}

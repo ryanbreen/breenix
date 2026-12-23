@@ -250,7 +250,7 @@ fn attrs(path: &Path, mode: u32, uid: u32, gid: u32, directory: bool) -> CaseRes
         &format!("{}: owner {}:{} mode {:o}, expected {}:{} {:o}", path.display(), meta.uid(), meta.gid(), meta.mode() & 0o7777, uid, gid, mode))
 }
 fn fhs_paths() -> CaseResult {
-    for line in libbreenix::layout::TABLE.lines() {
+    for line in breenix_suite::layout::TABLE.lines() {
         let row: Vec<_> = line.split_whitespace().collect();
         if row.len() != 5 || !matches!(row[0], "dir" | "file") { continue; }
         let mode = u32::from_str_radix(row[2], 8).map_err(|e| e.to_string())?;
@@ -284,7 +284,7 @@ fn greeter() -> CaseResult {
 }
 fn sudo_policy() -> CaseResult { attrs(Path::new("/etc/sudoers"), 0o440, 0, 0, false) }
 fn setuid_set() -> CaseResult {
-    libbreenix::layout::check_setid(Path::new("/"), true)?;
+    breenix_suite::layout::check_setid(Path::new("/"), true)?;
     Ok(())
 }
 fn admin_setuid_set() -> CaseResult {

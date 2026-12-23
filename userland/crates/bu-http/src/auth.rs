@@ -284,10 +284,12 @@ impl Digest {
     }
 }
 
-fn basic(login: &Login) -> Vec<u8> {
+/// The value of an Authorization or a Proxy-Authorization field for a login
+/// written USER:PASSWORD.
+pub fn basic_field(login: &[u8]) -> Vec<u8> {
     const CODE: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = b"Basic ".to_vec();
-    for chunk in [&login.user[..], &login.password].join(&b':').chunks(3) {
+    for chunk in login.chunks(3) {
         let mut word = [0; 3];
         word[..chunk.len()].copy_from_slice(chunk);
         let bits = u32::from_be_bytes([0, word[0], word[1], word[2]]);
@@ -318,7 +320,8 @@ impl Auth {
             session: None,
         }
     }
-    fn covers(&self, url: &Url) -> bool {
+    /// Whether a URL belongs to the origin that the login is for.
+    pub fn covers(&self, url: &Url) -> bool {
         self.origin.allows(url, false)
     }
     /// The Authorization value for a request, if a session applies to it.
@@ -342,7 +345,7 @@ impl Auth {
             return None;
         }
         Some(match method {
-            Method::Basic => basic(login),
+            Method::Basic => basic_field(&[&login.user[..], &login.password].join(&b':')),
             Method::Digest(digest) => digest.field(login, verb, &url.target, body),
         })
     }
@@ -432,15 +435,12 @@ mod tests {
     #[test]
     fn rfc7617_examples() {
         assert_eq!(
-            basic(&login(b"Aladdin", b"open sesame")),
+            basic_field(b"Aladdin:open sesame"),
             b"Basic QWxhZGRpbjpvcGVuIHNlc2FtZQ=="
         );
-        assert_eq!(
-            basic(&login(b"test", b"123\xc2\xa3")),
-            b"Basic dGVzdDoxMjPCow=="
-        );
+        assert_eq!(basic_field(b"test:123\xc2\xa3"), b"Basic dGVzdDoxMjPCow==");
         // The same bytes from a Latin-1 terminal pass through unchanged.
-        assert_eq!(basic(&login(b"a", b"\xa3")), b"Basic YTqj");
+        assert_eq!(basic_field(b"a:\xa3"), b"Basic YTqj");
     }
 
     // RFC 7616 section 3.9.1, both algorithms.

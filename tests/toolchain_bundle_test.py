@@ -603,7 +603,7 @@ class ToolchainBundleTest(unittest.TestCase):
         self.assertTrue(archive.is_file(), f"fixture is missing {path}")
         self.assertEqual(archive.read_bytes()[:8], b"!<arch>\n")
         fork = tomllib.loads((ROOT / "rust-fork.toml").read_text())["commit"]
-        self.assertTrue(fork.startswith("666252fd"))
+        self.assertTrue(fork.startswith("de49f71b"))
         self.assertEqual(self.record.get("brt"), {
             "cargoPackage": "brt",
             "path": path,

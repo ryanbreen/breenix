@@ -1,0 +1,8 @@
+{
+  "entries": [
+    {"path": "body", "kind": "file", "text": "line one\nline two\n"},
+    {"path": "urls", "kind": "file", "text": "http://127.0.0.1:49417/files/a.txt\nhttp://127.0.0.1:49417/files/b.txt\n"},
+    {"path": "a.txt", "kind": "file", "text": "mine\n"},
+    {"path": "jar", "kind": "file", "text": "# Netscape HTTP Cookie File\n\n127.0.0.1\tFALSE\t/\tFALSE\t0\tvisit\t7\n#HttpOnly_127.0.0.1\tFALSE\t/\tFALSE\t4102444800\tuser\tann\n127.0.0.1\tFALSE\t/\tFALSE\t946684800\told\tgone\n127.0.0.1\tFALSE\t/elsewhere\tFALSE\t0\tother\tno\nexample.test\tFALSE\t/\tFALSE\t0\tforeign\tno\n"}
+  ]
+}

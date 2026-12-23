@@ -1,0 +1,10 @@
+POST /echo HTTP/1.1
+Accept: application/json
+Content-Length: 7
+Content-Type: application/json
+Cookie: k=v
+Host: {loopback}:49416
+Referer: http://from/
+User-Agent: agent/1
+
+{"a":1}
