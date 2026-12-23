@@ -27,6 +27,8 @@ pub mod event_queue;
 pub mod executor;
 pub mod exit_tally;
 pub mod fallible;
+#[cfg(target_arch = "aarch64")]
+pub(crate) mod idle_tick;
 pub mod nice_quantum;
 pub mod park;
 pub mod park_core;

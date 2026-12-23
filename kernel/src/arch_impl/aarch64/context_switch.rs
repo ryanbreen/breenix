@@ -1881,6 +1881,14 @@ pub(crate) fn deferred_requeue_contains(thread_id: u64) -> bool {
         .any(|slot| slot.load(Ordering::Acquire) == thread_id)
 }
 
+/// Whether `cpu` switched out a thread that only its next exception, or its
+/// next pass through the scheduler, puts back on a run queue.
+pub(crate) fn deferred_requeue_waiting(cpu: usize) -> bool {
+    DEFERRED_REQUEUE
+        .get(cpu)
+        .is_some_and(|slot| slot.load(Ordering::Acquire) != 0)
+}
+
 /// Per-CPU call counters, advanced before the sampling decision. Relaxed
 /// ordering gates sampling, not synchronization. Registered drop counters
 /// count skipped calls independently of the ring's retained entries.
@@ -7318,14 +7326,16 @@ fn idle_enter_scheduler_if_needed() -> bool {
 //
 // When changing this loop, keep those invariants in mind:
 //   - Don't re-add the idle-loop `rearm_timer()` that F20e removed (handler-
-//     level re-arm from e4e16b68 covers this)
+//     level re-arm from e4e16b68 covers this). `tickless::stop` and `restart`
+//     move the compare around the WFI alone, and `restart` leaves a compare
+//     that has passed for the handler
 //   - Don't change the DAIF mask width without citing Linux arch_local_irq_disable
 //   - Don't add a CPU0-specific branch here (the previous guard was what
 //     caused the week-long "CPU0 regression" — see
 //     planning/cpu0-user-guard-autopsy/README.md)
 //
-// The regression alarm in timer_interrupt.rs fires if CPU0 tick_count
-// diverges from peer CPUs at 30s uptime.
+// The regression alarm in timer_interrupt.rs (`check_cpu0`) fires if CPU 0
+// neither ticks nor waits here for most of 30 s in which a peer ticks.
 pub extern "C" fn idle_loop_arm64() -> ! {
     // Get CPU ID once (cheap MRS).
     let cpu_id = crate::arch_impl::aarch64::percpu::Aarch64PerCpu::cpu_id() as usize;
@@ -7336,8 +7346,10 @@ pub extern "C" fn idle_loop_arm64() -> ! {
     // (`scheduler::deliver_resched_sgi`), and the gate check sees it.
     crate::task::scheduler::idle_mark_awake(cpu_id);
     // Poll before waiting when this CPU has just come back from running a
-    // thread; a wake that found no thread to run does not poll again.
+    // thread and its polls pay (`PollRecord`); a wake that found no thread to
+    // run does not poll again.
     let mut poll = true;
+    let mut polls = crate::task::idle_tick::PollRecord::new();
     loop {
         run_deferred_reclamation();
         // Lines posted on paths that may not log are written out from thread
@@ -7345,11 +7357,14 @@ pub extern "C" fn idle_loop_arm64() -> ! {
         crate::serial_line::write_notices_from_thread();
 
         // With interrupts enabled, poll the gate for a while before waiting.
-        if poll {
-            crate::task::scheduler::idle_poll_for_work(cpu_id, || {
+        if poll && polls.poll_now() {
+            let checks = core::cell::Cell::new(0u32);
+            let found = crate::task::scheduler::idle_poll_for_work(cpu_id, || {
+                checks.set(checks.get().saturating_add(1));
                 let (need, isr) = idle_gate_state();
                 need || isr
             });
+            polls.note(found, checks.get());
         }
 
         unsafe {
@@ -7399,6 +7414,11 @@ pub extern "C" fn idle_loop_arm64() -> ! {
             continue;
         }
 
+        // With no work for a tick to find, the timer is armed for this CPU's
+        // next deadline alone, and the tick is on again before the interrupt
+        // that ends the wait is taken (`scheduler::tickless`).
+        let tick_stopped = crate::task::scheduler::tickless::stop(cpu_id);
+
         // A pending interrupt wakes the masked WFI, and the unmask after it
         // takes the interrupt.
         super::irq_mask_account::closing();
@@ -7406,10 +7426,14 @@ pub extern "C" fn idle_loop_arm64() -> ! {
             core::arch::asm!(
                 "dsb sy", // Match Linux cpu_do_idle() before WFI
                 "wfi",    // Wait for interrupt with IRQ/FIQ masked
-                "msr daifclr, #0xf",
-                "isb",
                 options(nomem, nostack)
             );
+        }
+        if tick_stopped {
+            crate::task::scheduler::tickless::restart(cpu_id);
+        }
+        unsafe {
+            core::arch::asm!("msr daifclr, #0xf", "isb", options(nomem, nostack));
         }
         crate::task::scheduler::idle_mark_awake(cpu_id);
 

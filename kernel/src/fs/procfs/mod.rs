@@ -2042,7 +2042,7 @@ fn generate_slabinfo() -> Result<String, i32> {
 fn generate_stat() -> Result<String, i32> {
     use crate::tracing::providers::counters::{
         COW_FAULT_TOTAL, CTX_SWITCH_TOTAL, MAPPING_FAULT_TOTAL, EXEC_TOTAL, FORK_TOTAL, GPU_BYTES_UPLOADED,
-        GPU_FULL_UPLOADS, GPU_PARTIAL_UPLOADS, IDLE_TICK_TOTAL, IRQ_TOTAL, SYSCALL_TOTAL,
+        GPU_FULL_UPLOADS, GPU_PARTIAL_UPLOADS, IRQ_TOTAL, SYSCALL_TOTAL,
         TIMER_TICK_TOTAL,
     };
     use core::fmt::Write;
@@ -2054,7 +2054,10 @@ fn generate_stat() -> Result<String, i32> {
 
     for cpu in 0..num_cpus {
         let ticks = procfs_cpu_ticks(cpu);
-        let idle = IDLE_TICK_TOTAL.get_cpu(cpu);
+        #[cfg(target_arch = "aarch64")]
+        let idle = crate::arch_impl::aarch64::timer_interrupt::cpu_idle_ticks(cpu);
+        #[cfg(not(target_arch = "aarch64"))]
+        let idle = crate::tracing::providers::counters::IDLE_TICK_TOTAL.get_cpu(cpu);
         write!(out, "cpu{} {} {}\n", cpu, ticks, idle).map_err(oom)?;
     }
 
@@ -2155,10 +2158,11 @@ fn procfs_online_cpus() -> usize {
     }
 }
 
-/// Ticks `cpu` has run for, the total its idle ticks are part of. Each CPU is
-/// credited with the ticks since its previous credit -- on aarch64 by its timer
-/// interrupt, on x86_64 on each interrupt return through the scheduler -- so
-/// the count keeps up with the global tick when interrupts are late.
+/// Ticks `cpu` has run for, the total its idle ticks are part of. On aarch64
+/// they are the global ticks since its first timer interrupt. On x86_64 each CPU
+/// is credited on each interrupt return through the scheduler with the ticks
+/// since its previous credit, so the count keeps up with the global tick when
+/// interrupts are late.
 fn procfs_cpu_ticks(cpu: usize) -> u64 {
     #[cfg(target_arch = "aarch64")]
     {

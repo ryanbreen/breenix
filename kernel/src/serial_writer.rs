@@ -21,7 +21,7 @@
 //! (including prompts) is handed on after 100 ms by the idle drain. The screen
 //! grid still receives terminal bytes immediately; only shared serial needs
 //! record assembly. Fatal, lock-free hardware writers remain emergency paths.
-use core::sync::atomic::{AtomicU8, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 /// A writer to the console port.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -146,6 +146,7 @@ impl TerminalLines {
         self.open_thread = (bytes.last() != Some(&b'\n')).then_some(line.thread);
         self.retained -= line.len;
         self.len -= 1;
+        TERMINAL_WAITING.store(self.len != 0, Ordering::Relaxed);
         // Keep first-fragment order while recycling the fixed buffers.
         for at in 0..self.len { self.partial.swap(at, at + 1); }
         self.partial[self.len].len = 0;
@@ -176,6 +177,7 @@ impl TerminalLines {
                     self.partial[at].thread = thread;
                     self.partial[at].started = now;
                     self.len += 1;
+                    TERMINAL_WAITING.store(true, Ordering::Relaxed);
                 }
                 let n = remaining.len().min(LINE_BYTES - self.retained);
                 let line = &mut self.partial[at];
@@ -195,6 +197,16 @@ impl TerminalLines {
 // this lock. Interrupts stay masked across the copy and port handoff, so a
 // holder cannot be switched out underneath another producer on the same CPU.
 static TERMINAL_LINES: spin::Mutex<TerminalLines> = spin::Mutex::new(TerminalLines::new());
+
+/// Whether `TERMINAL_LINES` holds a line, written under its lock and read by an
+/// idle CPU that would stop its tick: `drain_terminal` is due within
+/// `PARTIAL_LINE_MS`.
+static TERMINAL_WAITING: AtomicBool = AtomicBool::new(false);
+
+#[cfg(target_arch = "aarch64")]
+pub(crate) fn terminal_waiting() -> bool {
+    TERMINAL_WAITING.load(Ordering::Relaxed)
+}
 
 /// Assemble console userspace output at its producer, across write(2)s and
 /// ONLCR chunks. The sink must hand each supplied slice to serial in one piece.
@@ -233,6 +245,7 @@ pub fn discard_terminal() {
         let mut lines = TERMINAL_LINES.lock();
         for line in &mut lines.partial { line.len = 0; line.complete = false; }
         lines.len = 0;
+        TERMINAL_WAITING.store(false, Ordering::Relaxed);
         lines.retained = 0;
         lines.open_thread = None;
     });

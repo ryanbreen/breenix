@@ -3965,7 +3965,8 @@ fn test_irq_enable_disable() -> TestResult {
 /// guarantee. It refuses — never repairs — a masked entry, pins the measurement
 /// with the same preempt guard `test_timer_delay` uses, and requires the
 /// executing CPU's own `TIMER_TICK_COUNT` slot to advance *and* every CPU that
-/// was online when the window opened to advance as well, inside a hard deadline.
+/// was online when the window opened to advance as well, inside a hard deadline,
+/// with idle CPUs held to their tick (`tickless::hold`).
 /// Nothing is loosened: the window is not widened, the test is not retried on
 /// failure, and no failure rate is admitted. The only re-measurement is
 /// `test_timer_delay`'s host-starvation discipline — a large adjacent `CNTVCT`
@@ -4388,6 +4389,9 @@ fn test_timer_interrupt_running() -> TestResult {
                 if outstanding == 0 {
                     break;
                 }
+                // An idle CPU has its timer off until there is something to
+                // tick for. This CPU's tick wakes it, and its own must follow.
+                crate::task::scheduler::tickless::hold();
 
                 // Snapshots on both sides bracket every CNTVCT sample. Credit
                 // uses the previous after-snapshot and this before-snapshot, so
@@ -10829,6 +10833,15 @@ static PROCESS_TESTS: &[TestDef] = &[
         func: crate::task::scheduler::idle_pick_teardown_token_gate_test,
         arch: Arch::Aarch64,
         timeout_ms: 5000,
+        stage: TestStage::SerialBoot,
+    },
+    // SerialBoot: the parallel cohort keeps every CPU busy.
+    #[cfg(target_arch = "aarch64")]
+    TestDef {
+        name: "idle_cpu_waits_without_a_tick",
+        func: crate::task::scheduler::tickless::idle_cpu_waits_without_a_tick_test,
+        arch: Arch::Aarch64,
+        timeout_ms: 10000,
         stage: TestStage::SerialBoot,
     },
     TestDef {

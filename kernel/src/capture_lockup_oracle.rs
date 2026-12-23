@@ -163,7 +163,7 @@ fn cpu_id() -> u64 {
 
 #[inline(always)]
 fn cpu0_ticks() -> u64 {
-    crate::arch_impl::aarch64::timer_interrupt::TIMER_TICK_COUNT[0].load(Ordering::Relaxed)
+    crate::arch_impl::aarch64::timer_interrupt::lockup_clock()
 }
 
 #[inline(always)]

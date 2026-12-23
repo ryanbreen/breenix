@@ -662,6 +662,12 @@ fn exit_lines_pending() -> bool {
     EXIT_WAITING.load(Ordering::Acquire) != 0
 }
 
+/// Whether `write_notices` has a record to write, or a census that will be due.
+#[cfg(target_arch = "aarch64")]
+pub(crate) fn records_waiting() -> bool {
+    exit_lines_pending() || census_pending()
+}
+
 /// Compose `args` into a free slot and post it; false when 32 of 32 slots are taken.
 /// A line longer than a slot keeps its first bytes and its newline.
 fn post_exit_line(args: core::fmt::Arguments) -> bool {
