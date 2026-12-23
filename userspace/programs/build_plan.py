@@ -25,7 +25,7 @@ HOSTED = ('suite-rust-host',)
 # Installed names of a program with another name: links that scripts/install-layout.sh makes,
 # and the one program that build.sh renames.
 LINKS = {'[': 'bracket', 'sh': 'psh', 'ash': 'psh', 'c++filt': 'cxxfilt', 'mklost+found': 'mklost-found',
-         'hello_world': 'hello_std_real'}
+         **dict.fromkeys(('linux32', 'linux64', 'uname26', 'i386', 'x86_64'), 'setarch'), 'hello_world': 'hello_std_real'}
 
 
 def metadata(manifest, *options):
