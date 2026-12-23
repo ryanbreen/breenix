@@ -8,11 +8,13 @@ CASE = "snapshot_mount::native_unmount_refuses_custody_and_keeps_the_mount_avail
 
 
 def main():
-    ufs = (ROOT / "kernel/src/fs/ufs/mod.rs").read_text()
-    start = ufs.index("fn umount(")
-    call = ufs.index("crate::fs::breenfs::mount::unmount(&target, flags)", start)
-    fallback = ufs.index("detach::mounted(target, flags)", start)
-    assert call < fallback, "native roots must dispatch before the UFS detach"
+    ops = (ROOT / "kernel/src/fs/vfs/mount_ops.rs").read_text()
+    start = ops.index("fn unmount_one(")
+    daemon = ops.index("if registry::is_user(id) {", start)
+    detach = ops.index("crate::fs::ufs::detach(", start)
+    done = ops.index("\n        }", detach)
+    call = ops.index("crate::fs::breenfs::mount::unmount(&target, flags)", start)
+    assert daemon < detach < done < call, "only a daemon's mount may go to the UFS detach"
     result = subprocess.run(
         ["cargo", "test", "--manifest-path", "tools/vfs-host-tests/Cargo.toml", "--lib",
          "--", "--exact", CASE],

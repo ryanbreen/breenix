@@ -46,6 +46,7 @@ struct Process {
     parent: Option<ProcessId>,
     pgid: u64,
     cwd: Cwd,
+    namespaces: Namespaces,
     fd_table: Fds,
     clear_child_tid: Option<u64>,
     exit_reclaim_room: Option<task::process_task::ReclaimRoom>,
@@ -55,6 +56,13 @@ impl Process {
     fn try_fork_child(_: ProcessId, name: String, entry_point: u64, _: &Self, fd_table: Fds) -> Result<Self, ()> {
         Ok(Self { name, entry_point, fd_table, ..Self::default() })
     }
+}
+/// The number of the process's mount namespace.
+#[derive(Default)]
+struct Namespaces(u64);
+impl Namespaces {
+    fn ipc(&self) {}
+    fn enter(&mut self, fresh: &u64, _: &Cwd) { self.0 = *fresh; }
 }
 #[derive(Default)]
 struct Cwd(u64);
@@ -91,7 +99,7 @@ impl LiveRow for BTreeMap<ProcessId, Process> {
     fn live_row(&self, pid: &ProcessId) -> Option<&Process> { self.get(pid) }
 }
 
-struct SharedUndo(Option<ProcessId>);
+struct SharedUndo(Option<((), ProcessId)>);
 // The fields end_fork_copy and the copy read, which this fixture does not
 // compile, are checked through the value begin_fork returns.
 #[allow(dead_code)]
@@ -132,6 +140,7 @@ mod syscall {
             pub share_fs: bool, pub share_files: bool,
             pub share_undo: bool, pub child_clear_tid: Option<u64>,
             pub child_set_tid: Option<u64>,
+            pub namespaces: Option<u64>,
         }
     }
     pub mod exec {
@@ -141,7 +150,7 @@ mod syscall {
 mod ipc {
     pub mod fd { pub(crate) type FdTable = crate::Fds; }
     pub mod sysv {
-        pub fn share_undo(_: crate::ProcessId, _: crate::ProcessId) -> Result<(), ()> { Ok(()) }
+        pub fn share_undo(_: &(), _: crate::ProcessId, _: crate::ProcessId) -> Result<(), ()> { Ok(()) }
     }
 }
 mod tty { pub mod ctty {
@@ -177,7 +186,7 @@ fn worker_forks_through_its_shared_address_space_with_its_own_context() {
         }),
     ]) };
     let flags = syscall::clone::ForkClone {
-        share_files: true, child_set_tid: Some(0x7000), ..Default::default()
+        share_files: true, child_set_tid: Some(0x7000), namespaces: Some(3), ..Default::default()
     };
     let room = Some(task::process_task::ReclaimRoom);
     let fork = manager.begin_fork(worker, Box::new(ProcessPageTable(0x2000)), &flags, room)
@@ -188,6 +197,7 @@ fn worker_forks_through_its_shared_address_space_with_its_own_context() {
     assert_eq!(fork.child_process.parent, Some(worker));
     assert_eq!(fork.child_process.name, "worker");
     assert_eq!(fork.child_process.cwd.0, 6);
+    assert_eq!(fork.child_process.namespaces.0, 3);
     assert_eq!(fork.child_process.fd_table.0, 7);
     assert!(Arc::ptr_eq(&fork.parent_space, &space));
     assert!(fork.child_mapping.is_none());

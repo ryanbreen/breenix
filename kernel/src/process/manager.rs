@@ -160,6 +160,7 @@ pub(crate) struct SpawnInherit {
     parent: ProcessId,
     pgid: ProcessId,
     cwd: crate::fs::namei::SharedWorkingDir,
+    namespaces: super::namespaces::Namespaces,
     nice: i8,
     oom_score_adj: crate::fs::procfs::oom_score_adj::Adj,
     persona: u32,
@@ -217,7 +218,7 @@ pub(crate) struct ForkCopy {
 
 /// A fork child's share of its parent's SEM_UNDO adjustments, given back when
 /// the child is never published. A published child gives it back as it exits.
-pub(crate) struct SharedUndo(Option<ProcessId>);
+pub(crate) struct SharedUndo(Option<(crate::ipc::namespace::Ipc, ProcessId)>);
 
 impl SharedUndo {
     /// The child was published: its exit now gives the share back.
@@ -228,8 +229,8 @@ impl SharedUndo {
 
 impl Drop for SharedUndo {
     fn drop(&mut self) {
-        if let Some(child) = self.0.take() {
-            crate::ipc::sysv::unshare_undo(child);
+        if let Some((ipc, child)) = self.0.take() {
+            crate::ipc::sysv::unshare_undo(&ipc, child);
         }
     }
 }
@@ -614,7 +615,7 @@ impl ProcessManager {
                 child_row.parent = Some(leader);
             }
         }
-        crate::ipc::sysv::rename_undo(pid, leader);
+        crate::ipc::sysv::rename_undo(&row.namespaces.ipc(), pid, leader);
         row.publish_identity();
         self.processes.insert(leader, row);
         for queued in self.ready_queue.iter_mut().filter(|queued| **queued == pid) {
@@ -1357,6 +1358,7 @@ impl ProcessManager {
                 process.parent = Some(inherit.parent);
                 process.pgid = inherit.pgid;
                 process.cwd = inherit.cwd;
+                process.namespaces = inherit.namespaces;
                 process.nice = inherit.nice;
                 process.oom_score_adj = inherit.oom_score_adj;
                 process.persona = inherit.persona;
@@ -1422,6 +1424,7 @@ impl ProcessManager {
                 parent: parent_pid,
                 pgid: parent.pgid,
                 cwd: parent.cwd.try_copy().map_err(|_| "spawn allocation failed")?,
+                namespaces: parent.namespaces.clone(),
                 nice: parent.nice,
                 oom_score_adj: parent.oom_score_adj,
                 persona: parent.persona,
@@ -1992,6 +1995,7 @@ impl ProcessManager {
                 parent: parent_pid,
                 pgid: parent.pgid,
                 cwd: parent.cwd.try_copy().map_err(|_| "spawn allocation failed")?,
+                namespaces: parent.namespaces.clone(),
                 nice: parent.nice,
                 oom_score_adj: parent.oom_score_adj,
                 persona: parent.persona,
@@ -3599,13 +3603,17 @@ impl ProcessManager {
         } else {
             parent.cwd.try_copy().map_err(|_| "fork allocation failed")?
         };
+        if let Some(fresh) = &clone.namespaces {
+            child_process.namespaces.enter(fresh, &child_process.cwd);
+        }
         child_process.clear_child_tid = clone.child_clear_tid;
 
         let root = parent_space.root();
         let child_space = child_page_table.address_space();
         let undo = if clone.share_undo {
-            crate::ipc::sysv::share_undo(parent_pid, child_pid).map_err(|_| "fork allocation failed")?;
-            SharedUndo(Some(child_pid))
+            let ipc = parent.namespaces.ipc();
+            crate::ipc::sysv::share_undo(&ipc, parent_pid, child_pid).map_err(|_| "fork allocation failed")?;
+            SharedUndo(Some((ipc, child_pid)))
         } else {
             SharedUndo(None)
         };

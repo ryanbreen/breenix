@@ -1,5 +1,6 @@
 //! /dev/shm hooks and descriptor methods shared by both syscall dispatchers.
 use super::{map_range, MappingOrigin, ShmObject};
+use crate::fs::vfs::mount_table::MountHold;
 use crate::ipc::fd::{FdKind, FileDescriptor};
 use crate::ipc::object::{DirentBatch, IpcFile};
 use crate::irq_safe_mutex::IrqSafeMutex;
@@ -306,7 +307,9 @@ fn result(r: Result<u64, u64>) -> SyscallResult {
     }
 }
 
-pub fn open_path(path: &str, flags: u32, mode: u32) -> Option<SyscallResult> {
+/// open(2) of the directory, entered through the mount `through`, or of an
+/// object's name.
+pub fn open_path(path: &str, flags: u32, mode: u32, through: Option<&MountHold>) -> Option<SyscallResult> {
     let name = match component(path)? {
         Ok(name) => name,
         Err(e) => return Some(SyscallResult::Err(e)),
@@ -340,7 +343,8 @@ pub fn open_path(path: &str, flags: u32, mode: u32) -> Option<SyscallResult> {
                 cookie: IrqSafeMutex::new(0),
             })
             .map_err(|_| errno::ENOMEM as u64)?;
-            return slot.install(FileDescriptor::try_opened(FdKind::Ipc(file), flags)?);
+            let entry = FileDescriptor::try_opened(FdKind::Ipc(file), flags)?;
+            return slot.install(entry.on_mount(through.map(MountHold::again)));
         }
         if flags & crate::syscall::fs::O_DIRECTORY != 0 {
             return Err(errno::ENOTDIR as u64);

@@ -1,19 +1,50 @@
 //! Mount crossings and directory ancestry for pathname resolution.
 use super::*;
 
-/// The namespace root as `Mount::root()` and its `root_inode` name it, from
-/// the walk's copy of the mount table, or the live table for the live view.
-pub(super) fn namespace_root(view: &mounts::NamespaceView) -> Node {
-    let (mount, root) = view.root();
+/// The root of the namespace a walk is in, from the walk's copy of the mount
+/// table, or the live table for the live view and for another namespace.
+pub(super) fn namespace_root(here: &mounts::Here<'_>) -> Node {
+    let (mount, root) = here.root();
     Node::Fs(Mount(mount), root)
 }
-pub(super) fn top(stack: &[Frame<'_>], view: &mounts::NamespaceView) -> Node {
-    stack.last().map_or_else(|| namespace_root(view), |frame| frame.node)
+pub(super) fn top(stack: &[Frame<'_>], here: &mounts::Here<'_>) -> Node {
+    stack.last().map_or_else(|| namespace_root(here), |frame| frame.node)
+}
+
+/// The frame where `stack` enters a virtual filesystem, the mount entered, and
+/// the pathname that filesystem's entries are looked up by.
+fn entry(stack: &[Frame<'_>]) -> Option<(usize, usize, &'static str)> {
+    stack.iter().enumerate().find_map(|(at, frame)| match frame.node {
+        Node::Virtual(Some((mount, name))) if !name.is_empty() => Some((at, mount, name)),
+        _ => None,
+    })
+}
+
+/// The mount through which `stack` is in a virtual filesystem.
+pub(super) fn virtual_mount(stack: &[Frame<'_>]) -> Option<usize> {
+    entry(stack).map(|(_, mount, _)| mount)
+}
+
+/// The pathname of `stack`: below a virtual filesystem's mount, the one its
+/// entries are looked up by, wherever it is mounted.
+pub(super) fn virtual_text(stack: &[Frame<'_>]) -> Result<Vec<u8>, u64> {
+    let Some((at, _, name)) = entry(stack) else { return join(stack) };
+    let mut path = path_bytes::copy_bytes(name.as_bytes())?;
+    if at + 1 < stack.len() {
+        let rest = join(&stack[at + 1..])?;
+        path.try_reserve(rest.len()).map_err(|_| 12u64)?;
+        path.extend_from_slice(&rest);
+    }
+    if path.len() >= PATH_MAX {
+        return Err(ENAMETOOLONG as u64);
+    }
+    Ok(path)
 }
 
 pub(super) fn is_mount_point(target: Target, path: &[u8]) -> bool {
     match target {
         Target::Inode { mount, ino, .. } => mounts::is_mount_root(mount.0, ino),
+        // A virtual filesystem mounted inside another one.
         Target::Virtual => mounts::path_is_mount(path),
         Target::Absent { .. } => false,
         Target::User { node, .. } => node == ufs_abi::payload::ROOT,
@@ -22,8 +53,9 @@ pub(super) fn is_mount_point(target: Target, path: &[u8]) -> bool {
 
 /// Walk `..` entries from directory `ino` up to its filesystem's root,
 /// naming each pinned directory by its parent's current entry. A concurrent
-/// rename that removes that entry returns ENOENT.
-pub(super) fn ancestry<'a>(mount: Mount, mut node: Arc<VNode>) -> Result<Vec<Frame<'a>>, u64> {
+/// rename that removes that entry returns ENOENT. The mounts lead on to the
+/// root of the mount namespace, returned with the frames.
+pub(super) fn ancestry<'a>(mount: Mount, mut node: Arc<VNode>) -> Result<(Vec<Frame<'a>>, usize), u64> {
     let mut frames = Vec::<Frame<'a>>::new();
     let root = mount.root_inode();
     let mut length = 0usize;
@@ -47,24 +79,30 @@ pub(super) fn ancestry<'a>(mount: Mount, mut node: Arc<VNode>) -> Result<Vec<Fra
         #[cfg(all(target_arch = "aarch64", feature = "profile"))]
         lap.lap(crate::profile::WORK_ANC_FRAME);
     }
-    if mount != Mount::root() {
-        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
-        let mut lap = crate::profile::Lap::start();
-        let ((native, parent), name) = mounts::attachment(mount.0).ok_or(ENOENT as u64)?;
-        let covered = mounts::filesystem(native)?.open(parent)?;
-        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
-        lap.lap(crate::profile::WORK_ANC_ATTACH);
-        let mut prefix = ancestry(Mount(native), covered)?;
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    let mut lap = crate::profile::Lap::start();
+    let ((native, parent), name) = match mounts::attachment(mount.0).ok_or(ENOENT as u64)? {
+        mounts::Attachment::Root(space) => {
+            frames.reverse();
+            return Ok((frames, space));
+        }
+        mounts::Attachment::On(parent, name) => (parent, name),
+    };
+    let covered = mounts::filesystem(native)?.open(parent)?;
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    lap.lap(crate::profile::WORK_ANC_ATTACH);
+    let (mut prefix, space) = ancestry(Mount(native), covered)?;
+    // pivot_root(2) can stack the old root on the new one, where it has no
+    // name of its own.
+    if !name.is_empty() {
         prefix.try_reserve(1).map_err(|_| 12u64)?;
         prefix.push(Frame {
             name: Cow::Owned(name),
             node: Node::Fs(mount, root),
             pin: Some(node),
         });
-        prefix.try_reserve(frames.len()).map_err(|_| 12u64)?;
-        prefix.extend(frames.into_iter().rev());
-        return Ok(prefix);
     }
-    frames.reverse();
-    Ok(frames)
+    prefix.try_reserve(frames.len()).map_err(|_| 12u64)?;
+    prefix.extend(frames.into_iter().rev());
+    Ok((prefix, space))
 }

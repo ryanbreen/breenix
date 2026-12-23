@@ -146,12 +146,17 @@ fn fixture() -> (MutexGuard<'static, ()>, Mount) {
     (registry, root)
 }
 
+/// A directory of a virtual filesystem that no mount shows.
+fn in_virtual(path: &str) -> WorkingDir {
+    WorkingDir::Virtual { mount: None, path: path.into() }
+}
+
 #[test]
 fn fd_links_retain_identity_and_propagate_inspection_failure() {
     let (_registry, _root) = fixture();
     let cred = Credentials::kernel();
     let walk = |name: &[u8], follow| {
-        resolve_from(name, follow, Some(WorkingDir::Virtual("/proc/1/fd".into())), &cred)
+        resolve_from(name, follow, Some(in_virtual("/proc/1/fd")), &cred)
     };
     assert_eq!(walk(b"3", true).unwrap().held.unwrap().0, 73);
     assert!(walk(b"3", false).unwrap().held.is_none());
@@ -166,7 +171,7 @@ fn fd_directory_walk_uses_held_node() {
     let child = root.file(dir, b"child");
     *HELD_NODE.lock().unwrap() = Some(root.fs.open(dir).unwrap());
     let walk = |path: &[u8]| resolve_from(path, true,
-        Some(WorkingDir::Virtual("/proc/1/fd".into())), &Credentials::kernel());
+        Some(in_virtual("/proc/1/fd")), &Credentials::kernel());
     let nested = walk(b"5/child");
     let slash = walk(b"5/");
     HELD_NODE.lock().unwrap().take();
@@ -181,7 +186,7 @@ fn fd_follow_exposes_native_target_and_pin() {
     let ino = root.file(root.root, b"file");
     *HELD_NODE.lock().unwrap() = Some(root.fs.open(ino).unwrap());
     let result = resolve_from(b"5", true,
-        Some(WorkingDir::Virtual("/proc/1/fd".into())), &Credentials::kernel());
+        Some(in_virtual("/proc/1/fd")), &Credentials::kernel());
     HELD_NODE.lock().unwrap().take();
     let resolved = result.unwrap();
     assert!(matches!(resolved.target, Target::Inode { ino: n, .. } if n == ino));
@@ -196,13 +201,13 @@ fn virtual_dirfd_walks_children_without_native_inodes() {
     let (_registry, _root) = fixture();
     let cred = Credentials::kernel();
     for (base, child, expected) in [("/proc", "1", "/proc/1"), ("/dev", "pts", "/dev/pts")] {
-        let start = WorkingDir::Virtual(base.into());
+        let start = in_virtual(base);
         let result = open_directory::resolve(child.as_bytes(), O_NOFOLLOW, Some(start), &cred,
             crate::vfs::path_cache::topology());
         assert!(matches!(result, Ok(DirectoryOpen::Walked(node))
             if node.virtual_path() == Some(expected) && !node.virtual_absent));
     }
-    let start = WorkingDir::Virtual("/proc/1".into());
+    let start = in_virtual("/proc/1");
     let status = resolve_attrs_from(b"status", false, Some(start), &cred).unwrap();
     assert_eq!(status.virtual_path(), Some("/proc/1/status"));
     assert!(!status.virtual_absent);

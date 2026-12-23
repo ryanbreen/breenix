@@ -1,13 +1,16 @@
 //! /dev/mqueue: the queue names as a directory, as Linux's mqueue
-//! filesystem shows them. Listing it lists the queues, opening a name opens
+//! filesystem shows them. The names are those of the caller's IPC namespace,
+//! where Linux's mount keeps those of the process that mounted it. Listing it
+//! lists the queues, opening a name opens
 //! (or with O_CREAT creates) that queue as mq_open would, without forcing
 //! close-on-exec, reading the descriptor gives the queue's status text, and
 //! unlinking a name is mq_unlink.
 
 use super::store;
-use super::{MqFile, MQ_NAMES};
+use super::MqFile;
 use crate::fs::devfs::entries::MQUEUE_DIRECTORY_INO;
 use crate::fs::permissions::Credentials;
+use crate::fs::vfs::mount_table::MountHold;
 use crate::ipc::fd::{FdKind, FileDescriptor};
 use crate::ipc::object::{DirentBatch, IpcFile};
 use crate::syscall::errno::{EACCES, EINVAL, EISDIR, ENOENT, ENOMEM, ENOTDIR, ESRCH};
@@ -61,7 +64,7 @@ fn fill_directory(st: &mut Stat) {
 
 /// The queue `name` names, if any.
 fn lookup(name: &[u8]) -> Option<Arc<super::MessageQueue>> {
-    MQ_NAMES.lock().get(name).cloned()
+    crate::ipc::namespace::current().queues().lock().get(name).cloned()
 }
 
 pub fn virtual_entry(path: &str) -> Option<Option<bool>> {
@@ -72,10 +75,11 @@ pub fn virtual_entry(path: &str) -> Option<Option<bool>> {
     })
 }
 
-/// open(2) of the directory or of a queue name.
-pub fn open_path(path: &str, flags: u32, mode: u32) -> Option<SyscallResult> {
+/// open(2) of the directory, entered through the mount `through`, or of a queue
+/// name.
+pub fn open_path(path: &str, flags: u32, mode: u32, through: Option<&MountHold>) -> Option<SyscallResult> {
     Some(result(match entry(path)? {
-        Entry::Directory => open_directory(flags),
+        Entry::Directory => open_directory(flags, through),
         Entry::Name(_) if flags & O_DIRECTORY != 0 => Err(ENOTDIR as u64),
         Entry::Name(name) => store::check_name(name)
             .and_then(|()| super::calls::open_descriptor(name, flags, mode, None, flags)),
@@ -83,13 +87,13 @@ pub fn open_path(path: &str, flags: u32, mode: u32) -> Option<SyscallResult> {
     }))
 }
 
-fn open_directory(flags: u32) -> Result<u64, u64> {
+fn open_directory(flags: u32, through: Option<&MountHold>) -> Result<u64, u64> {
     if flags & 3 != 0 || flags & (O_CREAT | O_TRUNC) != 0 {
         return Err(EISDIR as u64);
     }
     let file: Arc<dyn IpcFile> =
         Arc::try_new(MqDirectory { position: AtomicU64::new(0) }).map_err(|_| ENOMEM as u64)?;
-    let descriptor = FileDescriptor::try_opened(FdKind::Ipc(file), flags)?;
+    let descriptor = FileDescriptor::try_opened(FdKind::Ipc(file), flags)?.on_mount(through.map(MountHold::again));
     let tid = crate::task::scheduler::current_thread_id().ok_or(ESRCH as u64)?;
     crate::process::with_process_manager(|manager| {
         let (_, process) = manager.find_process_by_thread_mut(tid).ok_or(ESRCH as u64)?;
@@ -169,7 +173,7 @@ const DEV_DIRECTORY_INO: u64 = 1;
 impl MqDirectory {
     /// The records from position `from` that fit in `count` bytes and in one
     /// stack batch, the position after the last, and whether an entry was
-    /// left out. Built under MQ_NAMES, with no user memory touched and no
+    /// left out. Built under the names' lock, with no user memory touched and no
     /// allocation. A record's d_off is the position after it.
     fn batch(from: u64, count: usize) -> (DirentBatch, u64, bool) {
         let mut out = DirentBatch::new();
@@ -182,7 +186,8 @@ impl MqDirectory {
                 at = position + 1;
             }
         }
-        let names = MQ_NAMES.lock();
+        let ipc = crate::ipc::namespace::current();
+        let names = ipc.queues().lock();
         loop {
             let next = names.iter().filter(|(_, q)| q.ino() + 2 >= at).min_by_key(|(_, q)| q.ino());
             let Some((name, queue)) = next else {

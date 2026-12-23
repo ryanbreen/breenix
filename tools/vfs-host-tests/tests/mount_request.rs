@@ -25,6 +25,11 @@ fn flags_select_one_operation_in_the_order_mount_2_gives() {
         (4096 | 1, Operation::Bind, MountFlags { read_only: true, ..NONE }),
         (4096 | 8192 | 1024, Operation::Bind, NONE),
         (8192 | 1024 | 16384, Operation::Move, NONE),
+        // A mount here is private already, so MS_PRIVATE and MS_SLAVE, with
+        // and without MS_REC, have nothing to change.
+        (1 << 18, Operation::Private, NONE),
+        (1 << 18 | 16384, Operation::Private, NONE),
+        (1 << 19 | 16384, Operation::Private, NONE),
         // MS_MGC_VAL in the top 16 bits is ignored; so is MS_SILENT.
         (0xc0ed_0000 | 4, Operation::New, MountFlags { nodev: true, ..NONE }),
         (0x8000 | (1 << 21), Operation::New, NONE),
@@ -36,9 +41,10 @@ fn flags_select_one_operation_in_the_order_mount_2_gives() {
 
 #[test]
 fn a_flag_this_kernel_does_not_enforce_is_refused() {
-    // MS_SYNCHRONOUS, MS_NOATIME, MS_REC alone and on a bind, the four
-    // propagation types, and a bit mount(2) does not name.
-    for word in [16, 1024, 16384, 4096 | 16384, 1 << 17, 1 << 18, 1 << 19, 1 << 20, 32 | 1024, 1 << 40] {
+    // MS_SYNCHRONOUS, MS_NOATIME, MS_REC alone and on a bind, MS_UNBINDABLE,
+    // MS_SHARED, two propagation types at once, and a bit mount(2) does not
+    // name.
+    for word in [16, 1024, 16384, 4096 | 16384, 1 << 17, 1 << 20, 3 << 18, 32 | 1024, 1 << 40] {
         assert_eq!(parse(word).err(), Some(Errno(EINVAL)), "{word:#x}");
     }
 }

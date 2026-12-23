@@ -18,13 +18,16 @@ pub struct Credentials {
     pub euid: u32,
     pub egid: u32,
     pub umask: u32,
+    /// The mount namespace a pathname is looked up in (`fs::vfs::mount`),
+    /// read with the identity, once for a whole walk.
+    pub space: usize,
     groups: Arc<Vec<u32>>,
 }
 
 impl Credentials {
     /// The identity kernel threads act with: user and group 0, no mask.
     pub fn kernel() -> Self {
-        Self { euid: 0, egid: 0, umask: 0, groups: Arc::new(Vec::new()) }
+        Self { euid: 0, egid: 0, umask: 0, space: 0, groups: Arc::new(Vec::new()) }
     }
 
     /// The calling thread's effective (or, with `real`, real) user and group,
@@ -45,6 +48,7 @@ impl Credentials {
                     euid: if real { ids.uid } else { ids.euid },
                     egid: if real { ids.gid } else { ids.egid },
                     umask: process.cwd.umask(),
+                    space: process.namespaces.space(),
                     groups: ids.groups.clone(),
                 });
             }
@@ -145,6 +149,7 @@ mod tests {
             euid: uid,
             egid: gid,
             umask: 0,
+            space: 0,
             groups: Arc::new(groups.to_vec()),
         }
     }

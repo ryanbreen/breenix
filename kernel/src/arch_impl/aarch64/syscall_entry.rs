@@ -1477,7 +1477,7 @@ fn sys_fork_aarch64(frame: &Aarch64ExceptionFrame, clone: crate::syscall::clone:
 /// Fork, and again once a page in swap that the fork needs is back.
 fn fork_again_after_swap(frame: &Aarch64ExceptionFrame, clone: crate::syscall::clone::ForkClone) -> u64 {
     let failed = |errno: u64| (errno as i64).wrapping_neg() as u64;
-    crate::memory::swap::forking(clone.child_set_tid, failed, || sys_fork_aarch64(frame, clone))
+    crate::memory::swap::forking(clone.child_set_tid, failed, || sys_fork_aarch64(frame, clone.clone()))
 }
 
 // =============================================================================

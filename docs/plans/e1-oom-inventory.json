@@ -2066,10 +2066,11 @@
    "error": "ENOMEM",
    "rollback": "drop the unpublished ancestry and mount pins",
    "functions": [
-    "ancestry"
+    "ancestry",
+    "virtual_text"
    ],
    "status": "converted",
-   "reason": "#3347 restores the E1-14 row after ancestry moved from namei.rs."
+   "reason": "#3347 restores the E1-14 row after ancestry moved from namei.rs. virtual_text reserves the length it appends."
   },
   {
    "file": "kernel/src/fs/path_bytes.rs",
@@ -2527,7 +2528,11 @@
    "functions": [
     "Entry::new",
     "MountTable::claim",
-    "MountTable::insert"
+    "MountTable::copy_space",
+    "MountTable::insert",
+    "MountTable::pivot",
+    "MountTable::split",
+    "copy_bytes"
    ]
   },
   {
@@ -2602,8 +2607,10 @@
    "rollback": "before the table changes, or discard the unpublished text",
    "functions": [
     "Text::write_str",
+    "bind_object",
     "entry::cover",
-    "entry::place",
+    "entry::pivot_root",
+    "entry::placed",
     "move_mount"
    ],
    "status": "converted",
@@ -6621,7 +6628,7 @@
    "error": "ENOMEM",
    "rollback": "before the walk returns a resolution: the stack and paths are the walk's own",
    "functions": [
-    "frames_with_cache",
+    "virtual_frames",
     "walk_in"
    ],
    "status": "converted",

@@ -54,10 +54,10 @@ pub mod procfs {
     }
     pub fn lookup_by_path(path: &str) -> Option<ProcEntry> {
         let ino = match path {
-            "/proc/1" => 1,
+            "/proc/1" | "/proc/self" => 1,
             "/proc/trace/teardown" => 6,
             "/proc/1/status" => 5,
-            "/proc/1/fd" => 7,
+            "/proc/1/fd" | "/proc/self/fd" => 7,
             "/proc/1/fd/3" => 8,
             "/proc/kmsg" => 2,
             "/proc/breenix/boot-serial" => 3,
@@ -70,6 +70,7 @@ pub mod procfs {
     pub struct HeldFd(pub u64);
     impl HeldFd {
         pub fn mount_flags(&self) -> crate::attrs::MountFlags { Default::default() }
+        pub fn mount(&self) -> Option<&crate::mount_table::MountHold> { None }
     }
     pub static HELD_NODE: std::sync::Mutex<Option<std::sync::Arc<crate::vfs::VNode>>> =
         std::sync::Mutex::new(None);
@@ -84,6 +85,22 @@ pub mod procfs {
             "/proc/1/fd/4" => Some(Err(13)),
             _ => None,
         }
+    }
+    /// Where `/proc/1/cwd` leads: a mount's root directory, and its namespace.
+    pub static HELD_DIR: std::sync::Mutex<Option<(usize, usize)>> = std::sync::Mutex::new(None);
+    pub fn follow_dir(
+        path: &str,
+        _own: usize,
+    ) -> Option<Result<(crate::fs::native_namei::WorkingDir, usize), u64>> {
+        use crate::fs::native_namei::{Mount, WorkingDir};
+        let held = *HELD_DIR.lock().unwrap();
+        let (mount, space) = held.filter(|_| path == "/proc/1/cwd")?;
+        let fs = crate::statfs_support::mount::filesystem(mount).unwrap();
+        let node = fs.open(fs.root().unwrap()).unwrap();
+        Some(Ok((WorkingDir::Fs { mount: Mount(mount), dir: node }, space)))
+    }
+    pub fn mounted_object(object: &dyn crate::statfs_support::mount::Pinned) -> Result<HeldFd, u64> {
+        Ok(HeldFd(*object.as_any().downcast_ref::<u64>().unwrap()))
     }
     pub fn link_target(_: &str) -> Option<Result<Vec<u8>, u64>> { None }
     fn lookup(name: &str) -> Option<ProcEntry> {

@@ -6,10 +6,20 @@ pub mod process {
     pub struct Process {
         pub cred: credentials::ProcessCredentials,
         pub cwd: Cwd,
+        pub namespaces: Namespaces,
     }
-    pub struct Manager;
+    pub struct Namespaces;
+    impl Namespaces {
+        pub fn space(&self) -> usize { 0 }
+    }
+    std::thread_local! {
+        /// The directories of the process this thread is, or none for a
+        /// thread of the kernel's own.
+        pub static DIRS: core::cell::RefCell<Option<Cwd>> = const { core::cell::RefCell::new(None) };
+    }
+    pub struct Manager(Process);
     impl Manager {
-        pub fn find_process_by_thread(&self, _tid: u64) -> Option<(u64, &Process)> { None }
+        pub fn find_process_by_thread(&self, _tid: u64) -> Option<(u64, &Process)> { Some((1, &self.0)) }
     }
     pub struct ManagerGuard(Option<Manager>);
     impl core::ops::Deref for ManagerGuard {
@@ -17,14 +27,21 @@ pub mod process {
 
         fn deref(&self) -> &Self::Target { &self.0 }
     }
-    pub fn manager() -> ManagerGuard { ManagerGuard(None) }
+    pub fn manager() -> ManagerGuard {
+        let dirs = DIRS.with(|dirs| dirs.borrow().as_ref().map(Cwd::share));
+        ManagerGuard(dirs.map(|cwd| {
+            Manager(Process { cred: credentials::ProcessCredentials::root(), cwd, namespaces: Namespaces })
+        }))
+    }
 }
 pub mod task {
     pub mod thread {
         pub fn current_kill_pending() -> bool { false }
     }
     pub mod scheduler {
-        pub fn current_thread_id() -> Option<u64> { None }
+        pub fn current_thread_id() -> Option<u64> {
+            super::super::process::DIRS.with(|dirs| dirs.borrow().is_some()).then_some(1)
+        }
         pub fn thread_is_user(_tid: u64) -> bool { false }
     }
 }

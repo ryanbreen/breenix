@@ -8,8 +8,10 @@
 //! existing single-threaded process architecture while supporting std::thread.
 
 use super::SyscallResult;
+use crate::process::namespaces::Fresh;
 use crate::process::process::Process;
 use crate::task::thread::{CpuContext, Thread, ThreadPrivilege};
+use alloc::sync::Arc;
 
 /// Clone flags (Linux-compatible)
 const CLONE_VM: u64 = 0x00000100;
@@ -40,7 +42,7 @@ pub fn is_fork_style(flags: u64, child_stack: u64) -> bool {
 /// What a fork-style clone asks of its child beyond a plain fork's copy
 /// (`is_fork_style`). Its arguments follow Linux's clone order: flags, stack,
 /// parent_tid, then child_tid and tls on x86-64, tls and child_tid on ARM64.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 pub struct ForkClone {
     /// CLONE_FILES: the child shares the parent's descriptor table.
     pub share_files: bool,
@@ -48,6 +50,9 @@ pub struct ForkClone {
     pub share_fs: bool,
     /// CLONE_SYSVSEM: the child shares the parent's SEM_UNDO adjustments.
     pub share_undo: bool,
+    /// CLONE_NEWNS, CLONE_NEWUTS, CLONE_NEWIPC: the namespaces made for the
+    /// child, which it enters instead of the parent's.
+    pub namespaces: Option<Arc<Fresh>>,
     /// The child's user stack pointer; the parent's when absent.
     stack: Option<u64>,
     /// CLONE_SETTLS: the child's thread pointer.
@@ -66,6 +71,7 @@ impl ForkClone {
         share_files: false,
         share_fs: false,
         share_undo: false,
+        namespaces: None,
         stack: None,
         tls: None,
         parent_tid: None,
@@ -87,7 +93,8 @@ impl ForkClone {
             | CLONE_SETTLS
             | CLONE_PARENT_SETTID
             | CLONE_CHILD_SETTID
-            | CLONE_CHILD_CLEARTID;
+            | CLONE_CHILD_CLEARTID
+            | crate::syscall::namespace_rules::KINDS as u64;
         let einval = Err(super::errno::EINVAL as u64);
         if flags & !SUPPORTED != 0 || flags & CSIGNAL != SIGCHLD {
             return einval;
@@ -106,10 +113,12 @@ impl ForkClone {
             return Err(super::errno::EPERM as u64);
         }
         let given = |flag: u64, addr: u64| (flags & flag != 0 && addr != 0).then_some(addr);
+        let namespaces = Fresh::for_clone(flags)?;
         Ok(Self {
             share_files: flags & CLONE_FILES != 0,
             share_fs: flags & CLONE_FS != 0,
             share_undo: flags & CLONE_SYSVSEM != 0,
+            namespaces,
             stack: (stack != 0).then_some(stack),
             tls: (flags & CLONE_SETTLS != 0).then_some(tls),
             parent_tid: given(CLONE_PARENT_SETTID, parent_tid),
@@ -233,6 +242,13 @@ pub fn sys_clone_thread(
     #[cfg(target_arch = "x86_64")]
     crate::task::scheduler::reclaim_terminated_threads();
 
+    // The namespaces the flags ask for, made before the process manager is
+    // taken. A refused clone drops them after it.
+    let namespaces = match Fresh::for_clone(flags) {
+        Ok(namespaces) => namespaces,
+        Err(errno) => return SyscallResult::Err(errno),
+    };
+
     // What admitting the new thread allocates, and its thread-index slot,
     // before the process manager is taken and before the child is published
     // (DEV-68(2)). The allocations below come before the row is inserted or
@@ -273,7 +289,7 @@ pub fn sys_clone_thread(
     {
         return SyscallResult::Err(super::errno::EAGAIN as u64);
     }
-    let (parent_tg_id, parent_cwd, parent_lock_owner, parent_signals) = {
+    let (parent_tg_id, parent_cwd, parent_ipc, parent_lock_owner, parent_signals) = {
         let process = manager
             .get_process(parent_pid)
             .expect("admitted clone parent remains present under process-manager guard");
@@ -306,7 +322,7 @@ pub fn sys_clone_thread(
         let Ok(signals) = signals else {
             return SyscallResult::Err(super::errno::ENOMEM as u64);
         };
-        (tg_id, cwd, process.lock_owner.clone(), signals)
+        (tg_id, cwd, process.namespaces.ipc(), process.lock_owner.clone(), signals)
     };
 
     // P5b: refuse a CLONE_VM join into the designated init's thread group. This returns
@@ -381,7 +397,7 @@ pub fn sys_clone_thread(
     // from before the row is published until it exits. Without it the child
     // starts with none, as after fork.
     let shares_undo = flags & CLONE_SYSVSEM != 0;
-    if shares_undo && crate::ipc::sysv::share_undo(parent_pid, child_pid).is_err() {
+    if shares_undo && crate::ipc::sysv::share_undo(&parent_ipc, parent_pid, child_pid).is_err() {
         return SyscallResult::Err(super::errno::ENOMEM as u64);
     }
 
@@ -391,7 +407,7 @@ pub fn sys_clone_thread(
         Err(reason) => {
             log::error!("clone: failed to allocate kernel stack: {}", reason);
             if shares_undo {
-                crate::ipc::sysv::unshare_undo(child_pid);
+                crate::ipc::sysv::unshare_undo(&parent_ipc, child_pid);
             }
             return SyscallResult::Err(super::errno::ENOMEM as u64);
         }
@@ -447,7 +463,7 @@ pub fn sys_clone_thread(
     #[cfg(target_arch = "x86_64")]
     if crate::tls::register_thread_tls(child_thread_id, tls_block).is_err() {
         if shares_undo {
-            crate::ipc::sysv::unshare_undo(child_pid);
+            crate::ipc::sysv::unshare_undo(&parent_ipc, child_pid);
         }
         return SyscallResult::Err(super::errno::ENOMEM as u64);
     }
@@ -556,7 +572,7 @@ pub fn sys_clone_thread(
         .and_then(|empty| Process::try_fork_child(child_pid, child_name, entry_point, parent, empty).map_err(|_| ()));
     let Ok(mut child_process) = child_row else {
         if shares_undo {
-            crate::ipc::sysv::unshare_undo(child_pid);
+            crate::ipc::sysv::unshare_undo(&parent_ipc, child_pid);
         }
         return enomem();
     };
@@ -598,6 +614,9 @@ pub fn sys_clone_thread(
         child_process.lock_owner = parent_lock_owner;
     }
     child_process.cwd = parent_cwd;
+    if let Some(fresh) = &namespaces {
+        child_process.namespaces.enter(fresh, &child_process.cwd);
+    }
     // Threads of a process share its signal dispositions (sys_sigaction keeps
     // the group's copies in step) and start with the creator's signal mask.
     child_process.signals = parent_signals;
@@ -640,7 +659,7 @@ pub fn sys_clone_thread(
         Ok(thread) => thread,
         Err(_) => {
             if shares_undo {
-                crate::ipc::sysv::unshare_undo(child_pid);
+                crate::ipc::sysv::unshare_undo(&parent_ipc, child_pid);
             }
             return enomem();
         }

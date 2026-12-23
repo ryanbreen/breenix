@@ -54,7 +54,7 @@ pub mod oom_score_adj;
 mod pid_path;
 pub(crate) use pid_path::command_name;
 mod holds;
-pub(crate) use holds::{authorize, follow_fd, held_node, list_held, HeldFd};
+pub(crate) use holds::{authorize, follow_dir, follow_fd, held_node, list_held, mounted_object, HeldFd};
 mod maps;
 pub use pid_path::Hold;
 mod system;
@@ -716,9 +716,9 @@ pub fn task_inode(tid: u64, slot: u64) -> u64 {
 }
 
 /// The names in a process directory, in listing order.
-pub const PID_DIR_ENTRIES: [&str; 20] = [
+pub const PID_DIR_ENTRIES: [&str; 21] = [
     "status", "stat", "cmdline", "exe", "task", "fd", "fdinfo", "cwd", "root", "environ", "comm", "limits",
-    "statm", "io", "maps", "smaps", "mountinfo", "oom_score_adj", "personality", "ns",
+    "statm", "io", "maps", "smaps", "mountinfo", "oom_score_adj", "personality", "ns", "mounts",
 ];
 
 /// A procfs entry node
@@ -1402,7 +1402,7 @@ pub fn read_entry(entry_type: ProcEntryType) -> Result<Vec<u8>, i32> {
             crate::serial_line::capture_pending_exit_lines();
             text(crate::log_buffer::read_all().map_err(oom))
         },
-        ProcEntryType::Mounts => Ok(generate_mounts()),
+        ProcEntryType::Mounts => holds::own_mounts().map_err(|e| -(e as i32)),
         ProcEntryType::XhciDir => {
             listing(list_xhci_entries()?)
         }
@@ -2196,10 +2196,6 @@ fn generate_cowinfo() -> Result<String, i32> {
     ))
 }
 
-/// Generate /proc/mounts content (mounted filesystems)
-fn generate_mounts() -> Vec<u8> {
-    crate::fs::vfs::mount::mounts_text()
-}
 
 /// Generate /proc/pids content (newline-separated PID list)
 fn generate_pids() -> Result<String, i32> {
@@ -2832,10 +2828,11 @@ pub(crate) fn current_pid() -> Option<u64> {
         .map(|(pid, process)| process.thread_group_id.unwrap_or(pid.as_u64()))
 }
 
-/// The pathname `/proc/<pid>/exe` names: ENOENT once the process has
+/// The pathname `/proc/<pid>/exe` names, from the caller's root, and whether it
+/// is below that root (`namei::shown_path`): ENOENT once the process has
 /// exited, and EACCES unless the caller may inspect the process
 /// (`process::privilege::may_inspect`).
-fn exe_target(pid: u64) -> Result<Vec<u8>, u64> {
+fn exe_target(pid: u64) -> Result<(Vec<u8>, bool), u64> {
     use crate::syscall::errno::{EACCES, ENOENT};
     let own = current_pid() == Some(pid);
     let inspector = crate::process::privilege::current_identity()?;
@@ -2859,7 +2856,7 @@ fn exe_target(pid: u64) -> Result<Vec<u8>, u64> {
         .try_reserve_exact(exe_path.len())
         .map_err(|_| crate::syscall::errno::ENOMEM as u64)?;
     target.extend_from_slice(&exe_path);
-    Ok(target)
+    Ok(crate::fs::namei::shown_path(target))
 }
 
 /// The caller's process directory, relative to /proc, as `/proc/self` names it.
@@ -2892,7 +2889,8 @@ pub fn link_target(path: &str) -> Option<Result<Vec<u8>, u64>> {
                 pid_path::Pid::Caller => current_pid(),
                 pid_path::Pid::Number(pid) => Some(pid),
             };
-            Some(pid.ok_or(crate::syscall::errno::ENOENT as u64).and_then(exe_target))
+            let target = pid.ok_or(crate::syscall::errno::ENOENT as u64).and_then(exe_target);
+            Some(target.map(|(text, _)| text))
         }
         _ => None,
     }

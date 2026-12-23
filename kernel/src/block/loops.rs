@@ -729,7 +729,7 @@ pub fn thread_token() -> usize {
 
 #[cfg(not(test))]
 fn still_mounted(mount: usize) -> bool {
-    crate::fs::vfs::mount::get_mount_info(mount).is_some()
+    crate::fs::vfs::mount::shown(mount)
 }
 
 #[cfg(test)]

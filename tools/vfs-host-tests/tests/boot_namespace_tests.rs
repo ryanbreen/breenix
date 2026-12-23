@@ -72,7 +72,7 @@ fn read_only_root_has_writable_breenfs_tmp_and_run() {
     })
     .unwrap();
     assert_eq!(
-        mount::mounts_text(),
+        mount::mounts_text(0, b"/"),
         b"none / ext2 ro 0 0\nnone /tmp breenfs rw 0 0\nnone /run breenfs rw 0 0\n"
     );
 
@@ -238,7 +238,7 @@ fn volatile_mounts_replace_read_only_generation_binds() {
     })
     .unwrap();
     assert_eq!(
-        mount::mounts_text(),
+        mount::mounts_text(0, b"/"),
         b"none / ext2 ro 0 0\nnone /tmp breenfs rw 0 0\nnone /run breenfs rw 0 0\n"
     );
     for id in [

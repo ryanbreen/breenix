@@ -4,7 +4,7 @@ use crate::syscall::errno::ENOMEM;
 use alloc::vec::Vec;
 
 /// The fields in the page's order. There are no optional fields (7): this
-/// kernel has one mount namespace and no propagation.
+/// kernel's mounts are all private, with no propagation between namespaces.
 pub struct Line<'a> {
     /// (1) mount ID.
     pub id: usize,

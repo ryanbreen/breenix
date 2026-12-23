@@ -3,8 +3,8 @@ use crate::{
     attrs::{InodeAttrs, MountFlags},
     errno::Errno,
     host_mounts::Fixture,
-    mount_table::{Entry, MountTable},
-    syscall_errno::{EBUSY, EINVAL, ELOOP},
+    mount_table::{Claimed, Entry, MountTable, PutOld, INITIAL},
+    syscall_errno::{EBUSY, EINVAL, ELOOP, ENOENT},
     vfs::{FileSystem, NewNode, RenameMode},
 };
 
@@ -334,4 +334,133 @@ fn a_refused_move_changes_nothing() {
     assert_eq!(table.get(inner).unwrap().path, b"/a/b");
     assert_eq!(table.get(other).unwrap().path, b"/c");
     assert_eq!(table.enter((root, 10)), Some((outer, 1)));
+}
+
+/// `/`, a mount on it, a mount on that, and a bind of the first at `/b`.
+fn small_tree(table: &mut MountTable<()>) -> [usize; 4] {
+    let flags = MountFlags::default();
+    let root = add(table, b"/", flags, 2, None, None);
+    let outer = add(table, b"/a", flags, 1, Some((root, 10)), Some((root, 2)));
+    let inner = add(table, b"/a/in", flags, 1, Some((outer, 5)), Some((outer, 1)));
+    let bind = add(table, b"/b", flags, 1, Some((root, 11)), Some((root, 2)));
+    table.set_bind(bind, (outer, 1)).unwrap();
+    [root, outer, inner, bind]
+}
+
+// mount_namespaces(7): "the mount list of the namespace is a copy of the mount
+// list of the caller's previous mount namespace", and changes there are not
+// seen here.
+#[test]
+fn a_copied_namespace_has_the_same_tree_and_changes_alone() {
+    let mut table = MountTable::new();
+    let [root, outer, inner, bind] = small_tree(&mut table);
+    let (space, copies) = table.copy_space(INITIAL, |_| Some(())).unwrap();
+    assert_ne!(space, INITIAL);
+    let copy = |id| copies.iter().find(|(from, _)| *from == id).unwrap().1;
+    let ids: Vec<_> = table.iter().map(|entry| entry.id).collect();
+    assert_eq!(ids.len(), 8);
+    assert!(ids.iter().all(|id| ids.iter().filter(|other| *other == id).count() == 1), "{ids:?}");
+    // Each copy is on the copy of what its original is on, and shows the
+    // filesystem its original shows.
+    assert_eq!(table.root(space).unwrap().id, copy(root));
+    assert_eq!(table.root(INITIAL).unwrap().id, root);
+    assert_eq!(table.enter((copy(root), 10)), Some((copy(outer), 1)));
+    assert_eq!(table.enter((copy(outer), 5)), Some((copy(inner), 1)));
+    for (id, storage) in [(root, root), (outer, outer), (inner, inner), (bind, outer)] {
+        assert_eq!(table.get(copy(id)).unwrap().storage(), storage);
+        assert_eq!(table.get(copy(id)).unwrap().space, space);
+    }
+    // Its flags are its own, and so are its mounts.
+    let read_only = MountFlags { read_only: true, ..MountFlags::default() };
+    table.set_flags(copy(outer), read_only).unwrap();
+    assert!(!table.get(outer).unwrap().flags().read_only);
+    let made = add(&mut table, b"/new", MountFlags::default(), 1, Some((copy(root), 12)), Some((copy(root), 2)));
+    assert_eq!(table.get(made).unwrap().space, space, "a mount is in the namespace of what it covers");
+    assert_eq!(table.enter((root, 12)), None);
+    assert_eq!(table.find_mount(b"/new/x"), Some(root));
+    table.remove(copy(inner), false).unwrap();
+    assert_eq!(table.enter((outer, 5)), Some((inner, 1)));
+    // A copy holds the filesystem and not the mount, so either goes first.
+    assert!(table.shared(inner, false) == false && table.shared(outer, false));
+    table.remove(inner, false).unwrap();
+    table.remove(bind, false).unwrap();
+    table.remove(outer, false).unwrap();
+    assert!(table.shared(copy(outer), false), "the copied bind shows it still");
+    // A directory that a mount covers in any namespace cannot be removed.
+    assert_eq!(table.claim((root, 10), Claimed::Removal), Err(Errno(EBUSY)));
+}
+
+#[test]
+fn a_copy_leaves_out_what_its_maker_does() {
+    let mut table = MountTable::new();
+    let [root, outer, inner, bind] = small_tree(&mut table);
+    let before = table.iter().count();
+    let (space, _) = table.copy_space(INITIAL, |entry| (entry.id != outer).then_some(())).unwrap();
+    // And what is on that mount, which would have nowhere to be.
+    let kept: Vec<_> = table.iter().filter(|m| m.space == space).map(|m| m.path.clone()).collect();
+    assert_eq!(kept, [b"/".to_vec(), b"/b".to_vec()]);
+    assert_eq!(table.iter().count(), before + 2);
+    let _ = (root, inner, bind);
+}
+
+// pivot_root(2): the restrictions under "ERRORS" and "NOTES", and the result.
+#[test]
+fn a_pivot_changes_the_root_of_one_namespace() {
+    let mut table = MountTable::new();
+    let [root, outer, inner, _] = small_tree(&mut table);
+    let (space, copies) = table.copy_space(INITIAL, |_| Some(())).unwrap();
+    let copy = |id| copies.iter().find(|(from, _)| *from == id).unwrap().1;
+    let (was, new, below) = (copy(root), copy(outer), copy(inner));
+    let old = |cover: (usize, u64)| PutOld { path: b"/old".to_vec(), cover, parent: (cover.0, 1), custody: None };
+    let refused = |table: &mut MountTable<()>, id, cover, errno| {
+        assert_eq!(table.pivot(id, old(cover)).err(), Some(Errno(errno)));
+        assert_eq!(table.root(space).unwrap().id, was);
+    };
+    refused(&mut table, was, (was, 30), EBUSY);
+    refused(&mut table, new, (was, 30), EBUSY); // put_old is on the current root
+    refused(&mut table, below, (new, 30), EINVAL); // put_old is not below new_root
+    refused(&mut table, new, (new, 5), EBUSY); // something is mounted there
+    table.pivot(new, old((new, 30))).unwrap();
+    assert_eq!(table.root(space).unwrap().id, new);
+    assert_eq!(table.enter((new, 30)), Some((was, 2)));
+    assert_eq!(table.enter((new, 5)), Some((below, 1)), "a mount below the new root moves with it");
+    assert_eq!(table.enter((was, 10)), None);
+    // The other namespace is as it was.
+    assert_eq!(table.root(INITIAL).unwrap().id, root);
+    assert_eq!(table.enter((root, 10)), Some((outer, 1)));
+    // `pivot_root . .` stacks the old root on the new one.
+    table.pivot(was, old((was, 31))).unwrap();
+    table.pivot(new, PutOld { path: b"/".to_vec(), cover: (new, 1), parent: (new, 1), custody: None }).unwrap();
+    assert_eq!(table.root(space).unwrap().id, new);
+    assert_eq!(table.topmost((new, 1)), was);
+}
+
+// umount2(2), MNT_DETACH, and the end of a namespace: every mount goes, after
+// those on it.
+#[test]
+fn a_namespace_ends_from_its_leaves_down() {
+    let mut table = MountTable::new();
+    let [root, ..] = small_tree(&mut table);
+    let (space, copies) = table.copy_space(INITIAL, |_| Some(())).unwrap();
+    let copied_outer = copies[1].1;
+    let detached = table.split(copied_outer).unwrap();
+    let paths = |table: &MountTable<()>, space| {
+        table.iter().filter(|m| m.space == space).map(|m| m.path.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(paths(&table, detached), [b"/a".to_vec(), b"/a/in".to_vec()]);
+    assert_eq!(paths(&table, space), [b"/".to_vec(), b"/b".to_vec()]);
+    for space in [detached, space] {
+        while let Some(id) = table.leaf(space) {
+            table.remove(id, true).unwrap();
+        }
+        assert_eq!(paths(&table, space), Vec::<Vec<u8>>::new());
+    }
+    assert_eq!(table.iter().count(), 4);
+    assert_eq!(table.root(INITIAL).unwrap().id, root);
+    // A mount whose directory's namespace ended meanwhile has nowhere to go.
+    let id = table.allocate_id().unwrap();
+    let mut late = Entry::new(id, b"/x".to_vec(), "fixture", MountFlags::default(), (), 1,
+        Some((copied_outer, 9)), Some((copied_outer, 1)));
+    late.space = detached;
+    assert_eq!(table.insert(late), Err(Errno(ENOENT)));
 }

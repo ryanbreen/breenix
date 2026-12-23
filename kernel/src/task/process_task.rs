@@ -1505,12 +1505,14 @@ impl ProcessScheduler {
         // that is anyone's working directory, and a reaped row stays resident
         // until its address space retires (when the exit queued it, at the
         // next drain), so a parent that reaps the child and then removes the
-        // directory it ran in would find it busy. Dropped after PM.
+        // directory it ran in would find it busy. The namespaces go with it.
+        // Dropped after PM.
         let released = crate::process::manager()
             .as_mut()
             .and_then(|manager| manager.find_process_by_thread_mut(thread_id))
-            .map(|(_, process)| process.cwd.release());
+            .map(|(_, process)| (process.cwd.release(), process.namespaces.release()));
         drop(released);
+        crate::process::namespaces::kick();
         // Capture the claimer before taking PM. This is a separate scheduler-only
         // acquisition; no scheduler state is consulted while PM is live.
         let report_claimer = scheduler::current_thread_id().unwrap_or(thread_id);

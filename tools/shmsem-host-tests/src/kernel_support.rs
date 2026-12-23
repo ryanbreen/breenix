@@ -288,7 +288,7 @@ impl ReleasedLeaf {
 }
 
 pub mod fd {
-    use crate::ipc::object::IpcFile;
+    use crate::{fs::vfs::mount_table::MountHold, ipc::object::IpcFile};
     use std::sync::Arc;
     #[derive(Clone, Debug)]
     pub enum FdKind {
@@ -302,6 +302,10 @@ pub mod fd {
     impl FileDescriptor {
         pub fn try_opened(kind: FdKind, flags: u32) -> Result<Self, u64> {
             Ok(Self { kind, flags })
+        }
+        /// No case here opens through a mount, so there is no hold to keep.
+        pub fn on_mount(self, _: Option<MountHold>) -> Self {
+            self
         }
         pub fn readable(&self) -> bool {
             self.flags & 3 != 1

@@ -1,6 +1,7 @@
 //! The kinds of namespace and the links that name them in `/proc/<pid>/ns`
-//! (namespaces(7)). Breenix has one namespace of each kind, the initial one,
-//! and each process is in those eight, so a kind names its namespace.
+//! (namespaces(7)). A process can have a mount, UTS, or IPC namespace of its
+//! own (`process::namespaces`); of each other kind there is the initial one,
+//! which every process is in.
 
 /// One kind of namespace, and the initial namespace of that kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,7 +36,7 @@ impl Kind {
 
     /// The CLONE_NEW* flag that names the kind to setns(2) and that
     /// NS_GET_NSTYPE returns (rust-lang libc crate, Linux).
-    pub fn flag(self) -> u32 {
+    pub const fn flag(self) -> u32 {
         match self {
             Kind::Cgroup => 0x0200_0000,
             Kind::Ipc => 0x0800_0000,

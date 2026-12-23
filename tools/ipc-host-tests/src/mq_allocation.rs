@@ -14,6 +14,19 @@ use std::sync::{
     Arc,
 };
 
+/// The initial IPC namespace's names.
+pub struct Ipc;
+
+impl Ipc {
+    pub fn queues(&self) -> &'static IrqSafeMutex<admission::QueueNames> {
+        &admission::MQ_NAMES
+    }
+}
+
+pub fn initial() -> Ipc {
+    Ipc
+}
+
 #[derive(Debug)]
 pub struct MqNotify;
 
@@ -55,6 +68,7 @@ mod admission {
             cwd: Dirs { umask: 0 },
             limits: process::limits::Limits,
             fd_table: crate::fd::FdTable::empty(),
+            namespaces: process::Namespaces,
         }
     }
 

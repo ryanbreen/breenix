@@ -20,14 +20,19 @@ pub(crate) struct Sems {
     pub(crate) waiters: Arc<Waiters>,
 }
 
-/// Every semaphore set, and every task's SEM_UNDO adjustments.
+/// The semaphore sets of one IPC namespace, and the SEM_UNDO adjustments of
+/// its tasks.
 pub(crate) struct SemTable {
     pub(crate) ids: IpcIds<Sems>,
     pub(crate) undo: UndoLists,
 }
 
-pub(crate) static SYSV_SEM: IrqSafeMutex<SemTable> =
-    IrqSafeMutex::new(SemTable { ids: IpcIds::new(SEMMNI), undo: UndoLists::new() });
+impl SemTable {
+    pub(crate) const EMPTY: Self = Self { ids: IpcIds::new(SEMMNI), undo: UndoLists::new() };
+}
+
+/// The initial namespace's.
+pub(crate) static SYSV_SEM: IrqSafeMutex<SemTable> = IrqSafeMutex::new(SemTable::EMPTY);
 
 fn err(e: i32) -> SyscallResult {
     SyscallResult::Err(e as u64)
@@ -46,7 +51,7 @@ pub fn sys_semget(key: i32, nsems: i32, flags: u32) -> SyscallResult {
         Err(e) => return err(e as i32),
     };
     let t = now();
-    let mut table = SYSV_SEM.lock();
+    let mut table = me.sem().lock();
     match table.ids.resolve(key, flags) {
         Err(e) => err(e),
         Ok(Some(id)) => match table.ids.get(id) {
@@ -137,7 +142,7 @@ pub fn sys_semtimedop(id: i32, sops: u64, nsops: u64, timeout: u64) -> SyscallRe
     };
     let result = semop_as(&me, id, &ops, undoes, wanted, &deadline);
     if undoes {
-        super::semop_finished(me.row, me.pid);
+        super::semop_finished(&me);
     }
     result
 }
@@ -153,7 +158,7 @@ fn semop_as(me: &Caller, id: i32, ops: &[SemOp], undoes: bool, wanted: u32, dead
     let mut room = 0;
     loop {
         let t = now();
-        let mut guard = SYSV_SEM.lock();
+        let mut guard = me.sem().lock();
         let SemTable { ids, undo } = &mut *guard;
         if Waiters::gone(&slept, ids.get(id).map(|e| &e.obj.waiters)) {
             return err(EIDRM);
@@ -223,7 +228,7 @@ fn semop_as(me: &Caller, id: i32, ops: &[SemOp], undoes: bool, wanted: u32, dead
         let seen = w.seen();
         drop(guard);
         let end = w.wait(seen, deadline);
-        if let Some(entry) = SYSV_SEM.lock().ids.get_mut(id).filter(|e| Arc::ptr_eq(&e.obj.waiters, &w)) {
+        if let Some(entry) = me.sem().lock().ids.get_mut(id).filter(|e| Arc::ptr_eq(&e.obj.waiters, &w)) {
             entry.obj.set.waiters.retain(|w| w.tid != tid);
         }
         match end {
@@ -271,7 +276,7 @@ pub fn sys_semctl(id: i32, num: i32, cmd: u32, arg: u64) -> SyscallResult {
             }
             let (uid, gid, mode) = state::perm_set_fields(ds);
             let t = now();
-            let mut table = SYSV_SEM.lock();
+            let mut table = me.sem().lock();
             let Some(entry) = table.ids.get_mut(id) else { return err(EINVAL) };
             if !entry.perm.owned_by(me.cred.euid) {
                 return err(EPERM);
@@ -283,7 +288,7 @@ pub fn sys_semctl(id: i32, num: i32, cmd: u32, arg: u64) -> SyscallResult {
             SyscallResult::Ok(0)
         }
         IPC_RMID => {
-            let mut table = SYSV_SEM.lock();
+            let mut table = me.sem().lock();
             let Some(entry) = table.ids.get(id) else { return err(EINVAL) };
             if !entry.perm.owned_by(me.cred.euid) {
                 return err(EPERM);
@@ -307,7 +312,7 @@ pub fn sys_semctl(id: i32, num: i32, cmd: u32, arg: u64) -> SyscallResult {
                 return err(ERANGE);
             }
             let t = now();
-            let mut guard = SYSV_SEM.lock();
+            let mut guard = me.sem().lock();
             let SemTable { ids, undo } = &mut *guard;
             let Some(entry) = ids.get_mut(id) else { return err(EINVAL) };
             if !in_set(&entry.obj.set) {
@@ -326,7 +331,7 @@ pub fn sys_semctl(id: i32, num: i32, cmd: u32, arg: u64) -> SyscallResult {
         }
         SETALL => {
             let (nsems, w) = {
-                let table = SYSV_SEM.lock();
+                let table = me.sem().lock();
                 let Some(entry) = table.ids.get(id) else { return err(EINVAL) };
                 if !ipcperms(&entry.perm, &me.cred, WRITE) {
                     return err(EACCES);
@@ -344,7 +349,7 @@ pub fn sys_semctl(id: i32, num: i32, cmd: u32, arg: u64) -> SyscallResult {
                 *v = u16::from_ne_bytes([b[0], b[1]]);
             }
             let t = now();
-            let mut guard = SYSV_SEM.lock();
+            let mut guard = me.sem().lock();
             let SemTable { ids, undo } = &mut *guard;
             let Some(entry) = ids.get_mut(id).filter(|e| Arc::ptr_eq(&e.obj.waiters, &w)) else {
                 return err(EIDRM);
@@ -360,7 +365,7 @@ pub fn sys_semctl(id: i32, num: i32, cmd: u32, arg: u64) -> SyscallResult {
         }
         IPC_INFO | SEM_INFO => {
             let (info, max) = {
-                let table = SYSV_SEM.lock();
+                let table = me.sem().lock();
                 let usage = (cmd == SEM_INFO)
                     .then(|| (table.ids.in_use(), table.ids.iter().map(|(_, e)| e.obj.set.nsems()).sum()));
                 (state::seminfo(usage), table.ids.highest_index())
@@ -372,7 +377,7 @@ pub fn sys_semctl(id: i32, num: i32, cmd: u32, arg: u64) -> SyscallResult {
         }
         IPC_STAT | SEM_STAT | SEM_STAT_ANY | GETVAL | GETPID | GETNCNT | GETZCNT | GETALL => {
             let reply = {
-                let table = SYSV_SEM.lock();
+                let table = me.sem().lock();
                 // SEM_STAT and SEM_STAT_ANY take an index into the table and
                 // return the identifier of the set there; SEM_STAT_ANY skips
                 // the read permission check.

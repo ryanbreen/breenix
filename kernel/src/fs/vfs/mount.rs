@@ -3,6 +3,7 @@ use super::{
     mount_table::{Claimed, Entry, InodeKey, MountHold, MountPin, MountTable},
     FileSystem,
 };
+pub use super::mount_table::{PutOld, INITIAL};
 pub use crate::fs::attrs::MountFlags;
 use crate::fs::errno::Errno;
 use crate::fs::vfs::path_cache;
@@ -12,8 +13,20 @@ use spin::Mutex;
 
 pub enum Backend {
     Fs(Arc<dyn FileSystem>),
+    /// A daemon's mount, by its bridge's number.
     User(u64),
     Virtual,
+    /// A namespace file (`/proc/<pid>/ns`) bound onto a file.
+    Object(Arc<dyn Pinned>),
+}
+
+/// What a bind of a namespace file holds: the mount keeps the namespace.
+pub trait Pinned: Send + Sync {
+    /// The `type:[inode]` text proc_pid_mountinfo(5) shows as its root.
+    fn label(&self) -> Result<Vec<u8>, u64>;
+    /// The mount namespace it holds, for a file of that type.
+    fn space(&self) -> Option<usize>;
+    fn as_any(&self) -> &dyn core::any::Any;
 }
 pub type MountPoint = Entry<Backend>;
 static MOUNT_TABLE: Mutex<MountTable<Backend>> = Mutex::new(MountTable::new());
@@ -123,6 +136,9 @@ pub const HOME_FLAGS: MountFlags = MountFlags {
     noexec: false,
 };
 
+/// st_dev of the files in devfs.
+pub const DEVFS_DEVICE: u64 = 0xffff_0002;
+
 pub fn allocate_id() -> Result<usize, Errno> {
     mount_table().allocate_id()
 }
@@ -211,10 +227,119 @@ pub(crate) fn is_bind(id: usize) -> bool {
     mount_table().get(id).is_some_and(|entry| entry.bind.is_some())
 }
 
-pub fn attachment(id: usize) -> Option<(InodeKey, Vec<u8>)> {
+/// Where a mount is in its namespace.
+pub enum Attachment {
+    /// It is the root of this namespace.
+    Root(usize),
+    /// It is on this name of this directory.
+    On(InodeKey, Vec<u8>),
+}
+
+pub fn attachment(id: usize) -> Option<Attachment> {
     let table = mount_table();
     let entry = table.get(id)?;
-    Some((entry.parent?, entry.path.rsplit(|b| *b == b'/').next()?.to_vec()))
+    if entry.is_space_root() {
+        return Some(Attachment::Root(entry.space));
+    }
+    Some(Attachment::On(entry.parent?, entry.name().to_vec()))
+}
+
+/// The root directory of mount namespace `space`.
+pub fn root_of(space: usize) -> Option<InodeKey> {
+    mount_table().root(space).map(|entry| (entry.id, entry.root))
+}
+
+/// The mount namespace that shows mount `id`.
+pub fn space_of(id: usize) -> Option<usize> {
+    Some(mount_table().get(id)?.space)
+}
+
+/// The mount umount2(2) takes at directory `ino` of mount `id`: the last one
+/// stacked there.
+pub fn topmost(id: usize, ino: u64) -> usize {
+    mount_table().topmost((id, ino))
+}
+
+/// The mount whose filesystem mount `id` shows (`Entry::storage`).
+pub fn storage_of(id: usize) -> Option<usize> {
+    mount_table().get(id).map(Entry::storage)
+}
+
+/// Whether a mount shows the filesystem that was mounted as `storage`.
+pub fn shown(storage: usize) -> bool {
+    mount_table().iter().any(|entry| entry.storage() == storage)
+}
+
+/// The mount a daemon's directory held open is walked from: `entered`, which it
+/// was opened through, or once that has gone the mount of namespace `space`, the
+/// caller's, that shows the same filesystem, which was mounted as `storage`.
+pub fn reached(entered: usize, storage: usize, space: usize) -> usize {
+    let table = mount_table();
+    if table.get(entered).is_some() {
+        return entered;
+    }
+    let shows = |entry: &&MountPoint| entry.space == space && entry.storage() == storage;
+    let own = table.iter().find(shows).map(|entry| entry.id);
+    own.unwrap_or(entered)
+}
+
+/// The bridge behind a daemon's mount `id`, or behind a copy of it.
+pub fn bridge(id: u64) -> Option<u64> {
+    match mount_table().get(id as usize)?.backend {
+        Backend::User(bridge) => Some(bridge),
+        _ => None,
+    }
+}
+
+/// The namespace file mounted as `id`.
+pub fn object(id: usize) -> Option<Arc<dyn Pinned>> {
+    match &mount_table().get(id)?.backend {
+        Backend::Object(object) => Some(object.clone()),
+        _ => None,
+    }
+}
+
+/// Copy mount namespace `from` for a process that leaves it: the new
+/// namespace, and each mount with its copy. A bind of a mount namespace's file
+/// stays behind, so no namespace can hold itself.
+pub fn copy_space(from: usize) -> Result<(usize, Vec<(usize, usize)>), Errno> {
+    let mut table = mount_table();
+    let copy = table.copy_space(from, |entry| match &entry.backend {
+        Backend::Fs(fs) => Some(Backend::Fs(fs.clone())),
+        Backend::User(bridge) => Some(Backend::User(*bridge)),
+        Backend::Virtual => Some(Backend::Virtual),
+        Backend::Object(object) => object.space().is_none().then(|| Backend::Object(object.clone())),
+    })?;
+    changed(&table);
+    Ok(copy)
+}
+
+/// Make mount `new` the root of its namespace (pivot_root(2)).
+pub fn pivot(new: usize, old: PutOld) -> Result<(), Errno> {
+    let released = {
+        let mut table = mount_table();
+        let released = table.pivot(new, old)?;
+        changed(&table);
+        released
+    };
+    // The directory it covered is released outside the table lock.
+    drop(released);
+    Ok(())
+}
+
+/// Take mount `id` and those below it out of their namespace
+/// (`MountTable::split`).
+pub fn split(id: usize) -> Result<usize, Errno> {
+    let mut table = mount_table();
+    let space = table.split(id)?;
+    changed(&table);
+    Ok(space)
+}
+
+/// A mount of `space` that no other is on, and its root's inode.
+pub fn leaf(space: usize) -> Option<(usize, u64)> {
+    let table = mount_table();
+    table.leaf(space).and_then(|id| table.get(id)).map(|entry| (entry.id, entry.root))
 }
 
 /// Virtual filesystems retain their boot registration order and ids.
@@ -233,7 +358,7 @@ pub fn mount(path: &str, kind: &'static str) -> usize {
         parent,
     );
     if path == "/dev" && kind == "devfs" {
-        entry.device_id = 0xffff0002;
+        entry.device_id = DEVFS_DEVICE;
     }
     table
         .insert(entry)
@@ -246,11 +371,12 @@ pub fn mount(path: &str, kind: &'static str) -> usize {
 // x86 registers virtual filesystems before storage; ARM registers them after it.
 // Fill their named covers from registered parent roots in either boot order.
 fn attach_virtual_parents(table: &mut MountTable<Backend>) {
-    let parents: Vec<_> = table.iter().filter(|m| matches!(m.backend, Backend::Virtual))
+    let named = |m: &&MountPoint| m.space == INITIAL && at_name(m);
+    let parents: Vec<_> = table.iter().filter(named)
         .filter_map(|m| {
             let slash = m.path.iter().rposition(|b| *b == b'/')?;
             let parent_path = if slash == 0 { b"/".as_slice() } else { &m.path[..slash] };
-            let parent = table.iter().find(|p| p.path == parent_path)?;
+            let parent = table.iter().find(|p| p.space == INITIAL && p.path == parent_path)?;
             Some((m.id, (parent.id, parent.root)))
         }).collect();
     for (id, parent) in parents {
@@ -275,14 +401,36 @@ pub fn root_inode(id: usize) -> Option<u64> {
 pub enum Entered {
     Fs(usize, u64),
     User(u64, u64),
-    Virtual,
+    /// A virtual filesystem's mount, and the pathname its entries are looked
+    /// up by wherever it is mounted.
+    Virtual(usize, &'static str),
+    /// A namespace file's mount.
+    Object(usize),
 }
 fn entered(entry: &MountPoint) -> Entered {
     match entry.backend {
         Backend::Fs(_) => Entered::Fs(entry.id, entry.root),
-        Backend::User(id) => Entered::User(id, entry.root),
-        Backend::Virtual => Entered::Virtual,
+        Backend::User(_) => Entered::User(entry.id as u64, entry.root),
+        Backend::Virtual => Entered::Virtual(entry.id, virtual_name(entry.kind)),
+        Backend::Object(_) => Entered::Object(entry.id),
     }
+}
+
+/// The pathname that devfs, procfs, and sysfs look their own entries up by.
+/// Empty for a kind that is only ever reached through one of them.
+pub fn virtual_name(kind: &str) -> &'static str {
+    match kind {
+        "devfs" => "/dev",
+        "procfs" => "/proc",
+        "sysfs" => "/sys",
+        _ => "",
+    }
+}
+
+/// Whether `entry` is a virtual filesystem found by its name, as the boot
+/// mounts them. One that mount(2) made covers a directory.
+fn at_name(entry: &MountPoint) -> bool {
+    matches!(entry.backend, Backend::Virtual) && entry.cover.is_none()
 }
 
 /// Inode covers retain their identity when an ancestor is renamed.
@@ -296,10 +444,19 @@ pub fn enter(key: InodeKey) -> Option<Entered> {
 /// final component select them without locking an unrelated storage backend.
 pub fn virtual_cover(parent: InodeKey, name: &[u8]) -> Option<Entered> {
     let table = mount_table();
-    let found = table.iter().find(|m| matches!(m.backend, Backend::Virtual)
-        && m.parent == Some(parent)
-        && m.path.rsplit(|b| *b == b'/').next() == Some(name)).map(entered);
+    let found = table.iter().find(|m| at_name(m) && m.parent == Some(parent) && m.name() == name)
+        .map(entered);
     found
+}
+
+/// Whether a namespace file is bound onto a file in namespace `space`, so
+/// that a walk there must look for a mount on what is not a directory too.
+fn covers_files(space: usize) -> bool {
+    any_object(&mount_table(), space)
+}
+
+fn any_object(table: &MountTable<Backend>, space: usize) -> bool {
+    table.iter().any(|m| m.space == space && matches!(m.backend, Backend::Object(_)))
 }
 
 const VIEW_COVERS: usize = 16;
@@ -323,8 +480,10 @@ const VIEW_NAME: usize = 16;
 /// question, the namespace root included, from the table when it is asked,
 /// as the walk did before views, and its `stale` is false.
 pub struct NamespaceView {
-    /// The namespace root's mount and root inode, as `find_mount("/")` and
-    /// `root_inode` give them (`usize::MAX` and 0 with no `/` entry).
+    /// The mount namespace the view is of, the caller's.
+    space: usize,
+    /// The namespace root's mount and root inode, as `root_of` gives them
+    /// (`usize::MAX` and 0 with no `/` entry).
     mount: usize,
     root: u64,
     /// The path cache's topology generation, read under the same acquisition.
@@ -332,40 +491,55 @@ pub struct NamespaceView {
     fs: Result<Arc<dyn FileSystem>, Errno>,
     covers: [(InodeKey, Entered); VIEW_COVERS],
     cover_count: usize,
-    virtuals: [(InodeKey, u8, [u8; VIEW_NAME]); VIEW_VIRTUALS],
+    virtuals: [(InodeKey, u8, [u8; VIEW_NAME], Entered); VIEW_VIRTUALS],
     virtual_count: usize,
+    /// As `covers_files`. False for the live view, which asks.
+    files: bool,
     complete: bool,
     live: bool,
 }
+
+const NO_COVER: (InodeKey, Entered) = ((0, 0), Entered::Fs(0, 0));
+const NO_VIRTUAL: (InodeKey, u8, [u8; VIEW_NAME], Entered) = ((0, 0), 0, [0; VIEW_NAME], Entered::Fs(0, 0));
 
 impl NamespaceView {
     /// A view with no copied entry, whose `stale` is false: each question
     /// reads the live table, one acquisition per question, as main's walk
     /// did. A walk whose copied views keep going stale finishes on it.
-    pub fn live() -> Self {
+    pub fn live(space: usize) -> Self {
         NamespaceView {
+            space,
             mount: usize::MAX,
             root: 0,
             topology: 0,
             fs: Err(Errno(crate::syscall::errno::ENOENT)),
-            covers: [((0, 0), Entered::Virtual); VIEW_COVERS],
+            covers: [NO_COVER; VIEW_COVERS],
             cover_count: 0,
-            virtuals: [((0, 0), 0, [0; VIEW_NAME]); VIEW_VIRTUALS],
+            virtuals: [NO_VIRTUAL; VIEW_VIRTUALS],
             virtual_count: 0,
+            files: false,
             complete: false,
             live: true,
         }
     }
 
+    /// The mount namespace the view is of.
+    pub fn space(&self) -> usize {
+        self.space
+    }
+
     /// The namespace root's mount and root inode (`usize::MAX` and 0 with no
-    /// `/` entry): copied, or for the live view read as `Mount::root()` and
-    /// `root_inode` read them.
+    /// `/` entry): copied, or for the live view read as `root_of` reads them.
     pub fn root(&self) -> (usize, u64) {
         if self.live {
-            let mount = find_mount("/").unwrap_or(usize::MAX);
-            return (mount, root_inode(mount).unwrap_or(0));
+            return root_of(self.space).unwrap_or((usize::MAX, 0));
         }
         (self.mount, self.root)
+    }
+
+    /// Whether a namespace file is mounted on a file of the namespace.
+    pub fn covers_files(&self) -> bool {
+        if self.live { covers_files(self.space) } else { self.files }
     }
 
     pub(crate) fn snapshot_root(&self) -> Option<(usize, u64)> {
@@ -398,8 +572,8 @@ impl NamespaceView {
         }
         self.virtuals[..self.virtual_count]
             .iter()
-            .any(|(at, length, bytes)| *at == parent && &bytes[..usize::from(*length)] == name)
-            .then_some(Entered::Virtual)
+            .find(|(at, length, bytes, _)| *at == parent && &bytes[..usize::from(*length)] == name)
+            .map(|(.., entered)| *entered)
     }
 
     /// Whether a virtual filesystem may be mounted on a name in directory
@@ -407,7 +581,7 @@ impl NamespaceView {
     /// directory, or any table this view did not copy whole.
     pub fn virtual_parent(&self, ino: u64) -> bool {
         !self.complete
-            || self.virtuals[..self.virtual_count].iter().any(|((_, at), _, _)| *at == ino)
+            || self.virtuals[..self.virtual_count].iter().any(|((_, at), ..)| *at == ino)
     }
 
     /// As `covered_parent(id)`, from the live table.
@@ -427,8 +601,8 @@ impl NamespaceView {
             *slot = (key, entered(entry));
             self.cover_count += 1;
         }
-        if let (Backend::Virtual, Some(parent)) = (&entry.backend, entry.parent) {
-            let name = entry.path.rsplit(|b| *b == b'/').next().unwrap_or_default();
+        if let (true, Some(parent)) = (at_name(entry), entry.parent) {
+            let name = entry.name();
             let Some(slot) = self.virtuals.get_mut(self.virtual_count) else { return false };
             if name.len() > VIEW_NAME {
                 return false;
@@ -436,21 +610,61 @@ impl NamespaceView {
             slot.0 = parent;
             slot.1 = name.len() as u8;
             slot.2[..name.len()].copy_from_slice(name);
+            slot.3 = entered(entry);
             self.virtual_count += 1;
         }
         true
     }
 }
 
-/// Copy the namespace root, its filesystem and the table's crossings under
-/// one acquisition.
-pub fn namespace_view() -> NamespaceView {
+/// Where a walk asks about the directory it is in: its own namespace's view,
+/// or, in another namespace's directory (a descriptor or a `/proc/<pid>` link
+/// leads there), the live table, which names each mount once for them all.
+#[derive(Clone, Copy)]
+pub struct Here<'v> {
+    view: &'v NamespaceView,
+    elsewhere: Option<usize>,
+}
+
+impl<'v> Here<'v> {
+    pub fn new(view: &'v NamespaceView, space: Option<usize>) -> Self {
+        Here { view, elsewhere: space.filter(|space| *space != view.space) }
+    }
+
+    /// The root of the namespace, which `..` does not leave.
+    pub fn root(&self) -> (usize, u64) {
+        match self.elsewhere {
+            Some(space) => root_of(space).unwrap_or((usize::MAX, 0)),
+            None => self.view.root(),
+        }
+    }
+
+    pub fn filesystem(&self, id: usize) -> Result<Arc<dyn FileSystem>, Errno> {
+        self.view.filesystem(id)
+    }
+
+    pub fn enter(&self, key: InodeKey) -> Option<Entered> {
+        if self.elsewhere.is_some() { enter(key) } else { self.view.enter(key) }
+    }
+
+    pub fn virtual_cover(&self, parent: InodeKey, name: &[u8]) -> Option<Entered> {
+        if self.elsewhere.is_some() { virtual_cover(parent, name) } else { self.view.virtual_cover(parent, name) }
+    }
+
+    pub fn covers_files(&self) -> bool {
+        self.elsewhere.map_or_else(|| self.view.covers_files(), covers_files)
+    }
+}
+
+/// Copy the root of namespace `space`, its filesystem, and the namespace's
+/// crossings under one acquisition.
+pub fn namespace_view(space: usize) -> NamespaceView {
     use crate::syscall::errno::{ENOENT, EOPNOTSUPP};
     let table = mount_table();
-    let id = table.find_mount(b"/");
-    let entry = id.and_then(|id| table.get(id));
+    let entry = table.root(space);
     let mut view = NamespaceView {
-        mount: id.unwrap_or(usize::MAX),
+        space,
+        mount: entry.map_or(usize::MAX, |entry| entry.id),
         root: entry.map_or(0, |entry| entry.root),
         topology: path_cache::topology(),
         fs: match entry.map(|entry| &entry.backend) {
@@ -458,14 +672,15 @@ pub fn namespace_view() -> NamespaceView {
             Some(_) => Err(Errno(EOPNOTSUPP)),
             None => Err(Errno(ENOENT)),
         },
-        covers: [((0, 0), Entered::Virtual); VIEW_COVERS],
+        covers: [NO_COVER; VIEW_COVERS],
         cover_count: 0,
-        virtuals: [((0, 0), 0, [0; VIEW_NAME]); VIEW_VIRTUALS],
+        virtuals: [NO_VIRTUAL; VIEW_VIRTUALS],
         virtual_count: 0,
+        files: any_object(&table, space),
         complete: true,
         live: false,
     };
-    view.complete = table.iter().all(|entry| view.copy(entry));
+    view.complete = table.iter().filter(|entry| entry.space == space).all(|entry| view.copy(entry));
     drop(table);
     #[cfg(test)]
     acquisition_test::viewed();
@@ -518,10 +733,20 @@ pub fn path_is_mount(path: &[u8]) -> bool {
     mount_table().iter().any(|m| m.path == path)
 }
 
-/// Bind entries share the adapter's storage identity.
+/// One mount of each filesystem: the one it was made as, or once that is
+/// unmounted a copy of it in another namespace.
 pub fn storage_mounts() -> Vec<usize> {
-    mount_table().iter().filter(|m| matches!(m.backend, Backend::Fs(_)) && m.bind.is_none())
-        .map(|m| m.id).collect()
+    let table = mount_table();
+    let stands_for = |m: &&MountPoint| {
+        matches!(m.backend, Backend::Fs(_)) && match m.bind {
+            None => true,
+            Some((storage, _)) => {
+                table.get(storage).is_none()
+                    && table.iter().find(|other| other.storage() == storage).is_some_and(|first| first.id == m.id)
+            }
+        }
+    };
+    table.iter().filter(stands_for).map(|m| m.id).collect()
 }
 
 pub fn bind_home_if_unmounted() {
@@ -604,9 +829,7 @@ pub(crate) fn held_directory_mount(
     let mut next_cover = covers.iter_mut();
     let mut complete = true;
     for entry in table.iter() {
-        if matches!(entry.backend, Backend::Virtual) && entry.parent == Some(parent)
-            && entry.path.rsplit(|byte| *byte == b'/').next() == Some(name)
-        {
+        if at_name(entry) && entry.parent == Some(parent) && entry.name() == name {
             return None;
         }
         if let Some((mount, ino)) = entry.cover {
@@ -699,16 +922,17 @@ pub fn set_flags(id: usize, flags: MountFlags) -> Result<(), Errno> {
 /// shows. It can become read-only at 0 (mount(2), EBUSY).
 pub fn filesystem_writers(id: usize) -> usize {
     let table = mount_table();
-    let storage = |entry: &MountPoint| entry.bind.map_or(entry.id, |(storage, _)| storage);
-    let Some(of) = table.get(id).map(storage) else { return 0 };
-    table.iter().filter(|entry| storage(entry) == of).map(|entry| table.writers(entry.id)).sum()
+    let Some(of) = table.get(id).map(Entry::storage) else { return 0 };
+    table.iter().filter(|entry| entry.storage() == of).map(|entry| table.writers(entry.id)).sum()
 }
 
 /// Where mount `id` is mounted now, named from the directory it covers: a
 /// rename above a mount point, or a move of a mount above it, changes the
-/// name and not the mount. `/` and the virtual filesystems cover no directory
-/// and keep the name they were registered with. The answer is empty for a
-/// mount that has gone, or that a rename put out of reach of a pathname.
+/// name and not the mount. `/` and the boot's virtual filesystems cover no
+/// directory and keep the name they were registered with; in a copy of the
+/// namespace, where pivot_root(2) can move the root below them, that is a name
+/// in the directory that holds it. The answer is empty for a mount that has
+/// gone, or that a rename put out of reach of a pathname.
 pub fn mount_point(id: usize) -> Result<Option<Vec<u8>>, Errno> {
     use crate::syscall::errno::{ENOENT, ENOMEM};
     let mut path: Vec<u8> = Vec::new();
@@ -718,22 +942,33 @@ pub fn mount_point(id: usize) -> Result<Option<Vec<u8>>, Errno> {
         let (mut above, next) = {
             let table = mount_table();
             let Some(entry) = table.get(at) else { return Ok(None) };
-            match entry.cover {
-                Some(cover) => (Vec::new(), Some(cover)),
-                None => {
-                    let mut name = Vec::new();
-                    name.try_reserve_exact(entry.path.len()).map_err(|_| Errno(ENOMEM))?;
-                    name.extend_from_slice(&entry.path);
-                    (name, None)
+            let (text, next): (&[&[u8]], _) = match (entry.cover, entry.parent) {
+                // A file is named from its directory, as the walk found it.
+                (Some(_), Some(parent)) if matches!(entry.backend, Backend::Object(_)) => {
+                    (&[b"/", entry.name()], Some(parent))
                 }
-            }
+                (Some(cover), _) => (&[], Some(cover)),
+                (None, Some(parent)) if entry.space != INITIAL => (&[b"/", entry.name()], Some(parent)),
+                _ => (&[&entry.path], None),
+            };
+            let mut name = Vec::new();
+            name.try_reserve_exact(text.iter().map(|part| part.len()).sum()).map_err(|_| Errno(ENOMEM))?;
+            text.iter().for_each(|part| name.extend_from_slice(part));
+            (name, next)
         };
         if let Some((on, ino)) = next {
-            let (Ok(fs), Some(root)) = (filesystem(on), root_inode(on)) else { return Ok(None) };
-            match fs.open(ino).and_then(|node| crate::fs::vfs::names::path_from(root, &node)) {
-                Ok((name, true)) => above = name,
-                Ok((_, false)) | Err(Errno(ENOENT)) => return Ok(None),
-                Err(error) => return Err(error),
+            let Some(root) = root_inode(on) else { return Ok(None) };
+            // A mount stacked on another is at that one's own name.
+            if ino != root {
+                let Ok(fs) = filesystem(on) else { return Ok(None) };
+                let mut name = match fs.open(ino).and_then(|node| crate::fs::vfs::names::path_from(root, &node)) {
+                    Ok((name, true)) => name,
+                    Ok((_, false)) | Err(Errno(ENOENT)) => return Ok(None),
+                    Err(error) => return Err(error),
+                };
+                name.try_reserve(above.len()).map_err(|_| Errno(ENOMEM))?;
+                name.extend_from_slice(&above);
+                above = name;
             }
         } else if above == b"/" && !path.is_empty() {
             above.clear();
@@ -785,7 +1020,7 @@ pub fn bind_source(id: usize) -> Result<BindSource, Errno> {
     source.try_reserve_exact(entry.source.len()).map_err(|_| Errno(ENOMEM))?;
     source.extend_from_slice(&entry.source);
     Ok(BindSource {
-        storage: entry.bind.map_or(entry.id, |(storage, _)| storage),
+        storage: entry.storage(),
         fs: fs.clone(),
         kind: entry.kind,
         flags: entry.flags(),
@@ -805,9 +1040,11 @@ pub struct InfoRow {
     pub device_id: u64,
     pub fs: Option<Arc<dyn FileSystem>>,
     pub user: bool,
+    /// What a namespace file's mount shows as its root.
+    pub label: Vec<u8>,
 }
 
-pub fn info_rows() -> Result<Vec<InfoRow>, Errno> {
+pub fn info_rows(space: usize) -> Result<Vec<InfoRow>, Errno> {
     let no_memory = |_| Errno(crate::syscall::errno::ENOMEM);
     let copy = |bytes: &[u8]| {
         let mut out = Vec::new();
@@ -818,7 +1055,7 @@ pub fn info_rows() -> Result<Vec<InfoRow>, Errno> {
     let table = mount_table();
     let mut rows = Vec::new();
     rows.try_reserve_exact(table.iter().count()).map_err(no_memory)?;
-    for entry in table.iter() {
+    for entry in table.iter().filter(|entry| entry.space == space) {
         rows.push(InfoRow {
             id: entry.id,
             parent: entry.parent.map_or(entry.id, |(parent, _)| parent),
@@ -829,9 +1066,13 @@ pub fn info_rows() -> Result<Vec<InfoRow>, Errno> {
             device_id: entry.device_id,
             fs: match &entry.backend {
                 Backend::Fs(fs) => Some(fs.clone()),
-                Backend::User(_) | Backend::Virtual => None,
+                Backend::User(_) | Backend::Virtual | Backend::Object(_) => None,
             },
             user: matches!(entry.backend, Backend::User(_)),
+            label: match &entry.backend {
+                Backend::Object(object) => object.label().map_err(|errno| Errno(errno as i32))?,
+                _ => Vec::new(),
+            },
         });
     }
     Ok(rows)
@@ -839,25 +1080,95 @@ pub fn info_rows() -> Result<Vec<InfoRow>, Errno> {
 
 /// Whether `ino` is the root directory of mount `id`, and its unmount needs
 /// only the table's entry removed: a tmpfs, whose contents go with it, or a
-/// bind.
+/// bind or a copy while another mount shows what it does.
 pub fn unmounts_alone(id: usize, ino: u64) -> bool {
-    mount_table().get(id).is_some_and(|entry| {
-        entry.root == ino && entry.cover.is_some() && (entry.subtree || entry.kind == "tmpfs")
+    alone(&mount_table(), id, ino)
+}
+
+fn alone(table: &MountTable<Backend>, id: usize, ino: u64) -> bool {
+    table.get(id).is_some_and(|entry| {
+        entry.root == ino && (entry.cover.is_some() || entry.space != INITIAL)
+            && (entry.kind == "tmpfs"
+                || entry.subtree && table.shared(id, false)
+                || entry.space != INITIAL && table.shared(id, true))
     })
 }
 
+/// Unmount what `unmounts_alone`, asked and done as one step. None for
+/// another mount.
+pub fn unmount_alone(id: usize, ino: u64, force: bool) -> Option<Result<(), Errno>> {
+    let table = mount_table();
+    alone(&table, id, ino).then_some(())?;
+    Some(remove(table, id, force))
+}
+
+/// Whether no other mount shows the filesystem of mount `id`.
+pub fn is_last(id: usize) -> bool {
+    !mount_table().shared(id, false)
+}
+
+/// Whether mount `id` is the root of the initial namespace, which stays.
+pub fn stays(id: usize) -> bool {
+    mount_table().get(id).is_none_or(|entry| entry.cover.is_none() && entry.space == INITIAL)
+}
+
+/// Whether another mount is on mount `id`.
+pub fn covered(id: usize) -> bool {
+    mount_table().covered(id)
+}
+
+/// The virtual filesystem mounted as `id`: the kind's name.
+pub fn virtual_kind(id: usize) -> Option<&'static str> {
+    let table = mount_table();
+    let entry = table.get(id)?;
+    matches!(entry.backend, Backend::Virtual).then_some(entry.kind)
+}
+
+/// Whether mount `id` is a daemon's.
+pub fn is_user(id: usize) -> bool {
+    matches!(mount_table().get(id).map(|entry| &entry.backend), Some(Backend::User(_)))
+}
+
 pub fn unmount(id: usize, force: bool) -> Result<(), Errno> {
-    let removed = {
-        let mut table = mount_table();
-        let entry = table.remove(id, force)?;
-        changed(&table);
-        entry
-    };
-    if let Backend::Fs(fs) = &removed.backend {
+    let table = mount_table();
+    remove(table, id, force)
+}
+
+/// `unmount` for a mount whose filesystem another one shows too, asked and
+/// done as one step. None for the only one: its filesystem is stopped first,
+/// and then `unmount_last` removes it. `tree` as in `MountTable::shared`.
+pub fn unmount_shared(id: usize, tree: bool, force: bool) -> Option<Result<(), Errno>> {
+    let table = mount_table();
+    table.shared(id, tree).then_some(())?;
+    Some(remove(table, id, force))
+}
+
+/// `unmount` for a mount whose filesystem the caller has stopped. EBUSY if a
+/// new namespace has copied the mount since: the caller starts it again.
+pub fn unmount_last(id: usize, force: bool) -> Result<(), Errno> {
+    let table = mount_table();
+    if table.shared(id, false) {
+        return Err(Errno(crate::syscall::errno::EBUSY));
+    }
+    remove(table, id, force)
+}
+
+fn remove(
+    mut table: spin::MutexGuard<'static, MountTable<Backend>>,
+    id: usize,
+    force: bool,
+) -> Result<(), Errno> {
+    let removed = table.remove(id, force)?;
+    changed(&table);
+    let storage = removed.storage();
+    let shown = table.iter().any(|entry| entry.storage() == storage);
+    drop(table);
+    if let (Backend::Fs(fs), false) = (&removed.backend, shown) {
         if let Some(cache) = fs.pathname_cache(removed.root) {
-            cache.detach(id);
+            cache.detach(storage);
         }
     }
+    // The covered directory's custody goes outside the table lock.
     drop(removed);
     Ok(())
 }
@@ -874,23 +1185,29 @@ pub fn register_user(mut entry: MountPoint) -> Result<(), Errno> {
 }
 
 /// Preserve the existing proc text, including byte escaping for daemon mounts.
-pub fn mounts_text() -> Vec<u8> {
+/// The mounts of namespace `space`, for a process whose root directory is
+/// `within` (`mount_ops::below`).
+pub fn mounts_text(space: usize, within: &[u8]) -> Vec<u8> {
     use alloc::format;
     let table = mount_table();
-    let native: Vec<_> = table.iter().filter(|m| !matches!(m.backend, Backend::User(_)))
+    let here = || table.iter().filter(|m| m.space == space);
+    let native: Vec<_> = here().filter(|m| !matches!(m.backend, Backend::User(_)))
         .map(|m| {
             let source = if m.path == b"/" { m.source.clone() } else { Vec::new() };
             let fs = match &m.backend { Backend::Fs(fs) => Some(fs.clone()), _ => None };
             (m.id, source, m.path.clone(), m.kind, m.flags(), fs)
         }).collect();
     let mut out = Vec::new();
-    let users: Vec<_> = table.iter().filter(|m| matches!(m.backend, Backend::User(_)))
+    let users: Vec<_> = here().filter(|m| matches!(m.backend, Backend::User(_)))
         .map(|m| (m.id, m.source.clone(), m.path.clone())).collect();
     drop(table);
     // A mount point that cannot be named now keeps the name it was given.
-    let now = |id, given| mount_point(id).ok().flatten().unwrap_or(given);
+    let now = |id, given| {
+        let path = mount_point(id).ok().flatten().unwrap_or(given);
+        super::mount_table::below(&path, within).map(|path| path.to_vec())
+    };
     for (id, source, path, kind, mut flags, fs) in native {
-        let path = now(id, path);
+        let Some(path) = now(id, path) else { continue };
         let failure = fs.as_ref().and_then(|fs| fs.failure());
         if failure.is_some() { flags.read_only = true; }
         let mut options = flags.options();
@@ -902,10 +1219,12 @@ pub fn mounts_text() -> Vec<u8> {
             source, String::from_utf8_lossy(&path), kind, options).as_bytes());
     }
     for (id, source, path) in users {
-        out.extend_from_slice(&crate::fs::ufs::mounts_line::format_mount_line(&source, &now(id, path)));
+        let Some(path) = now(id, path) else { continue };
+        out.extend_from_slice(&crate::fs::ufs::mounts_line::format_mount_line(&source, &path));
     }
     out
 }
+
 pub fn remount_read_only(id: usize) -> Result<(), &'static str> {
     let mut table = mount_table();
     if table.force_read_only(id).ok_or("Mount disappeared")? {

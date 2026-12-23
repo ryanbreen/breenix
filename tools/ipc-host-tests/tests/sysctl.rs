@@ -46,6 +46,14 @@ mod syscall {
     }
 }
 mod process {
+    pub mod namespaces {
+        use crate::sysctl::{Names, INITIAL_NAMES};
+        thread_local! { pub static OWN: std::cell::RefCell<Option<Names>> = const { std::cell::RefCell::new(None) }; }
+        /// The calling thread's names, once it has its own.
+        pub fn with_names<R>(f: impl FnOnce(&Names) -> R) -> R {
+            OWN.with_borrow(|own| f(own.as_ref().unwrap_or(&INITIAL_NAMES)))
+        }
+    }
     pub mod privilege {
         use std::cell::Cell;
         thread_local! { pub static ROOT: Cell<bool> = const { Cell::new(false) }; }
@@ -90,6 +98,31 @@ use process::privilege::ROOT;
 use std::sync::atomic::AtomicU64;
 use syscall::SyscallResult as R;
 use sysctl::Sys;
+
+/// uts_namespaces(7): a new namespace starts with a copy of the names, and
+/// neither side sees what the other sets then. A thread has the initial ones
+/// until `OWN` holds some, so this one leaves the shared names alone.
+#[test]
+fn a_uts_namespace_has_names_of_its_own() {
+    use names::sys_sethostname;
+    use process::namespaces::OWN;
+    use sysctl::{Names, INITIAL_NAMES};
+    let set = |name: &[u8]| sys_sethostname(name.as_ptr() as u64, name.len() as u64);
+    let host = |names: Names| {
+        let was = OWN.replace(Some(names));
+        let host = Sys::Hostname.name_bytes();
+        (host, OWN.replace(was).unwrap())
+    };
+    ROOT.set(true);
+    OWN.set(Some(INITIAL_NAMES.copy()));
+    assert_eq!(set(b"outer"), R::Ok(0));
+    let outer = OWN.take().unwrap();
+    OWN.set(Some(outer.copy()));
+    assert_eq!(&Sys::Hostname.name_bytes()[..6], b"outer\0");
+    assert_eq!(set(b"inner"), R::Ok(0));
+    assert_eq!(&Sys::Hostname.name_bytes()[..6], b"inner\0");
+    assert_eq!(&host(outer).0[..6], b"outer\0");
+}
 
 #[test]
 fn names_share_uts_bytes_and_recheck_permission() {

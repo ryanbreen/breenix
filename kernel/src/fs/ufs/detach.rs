@@ -10,17 +10,22 @@ pub(super) fn validate_flags(flags: u64) -> Result<(), u64> {
 }
 
 pub(super) fn mounted(target: crate::fs::namei::Target, flags: u64) -> Result<(), u64> {
+    let crate::fs::namei::Target::User { mount: id, node: ufs_abi::payload::ROOT, .. } = target else {
+        return Err(EINVAL as u64);
+    };
     let mount = {
         let mut mounts = MOUNTS.lock();
-        let index = mounts
-            .iter()
-            .position(|m| matches!(target, crate::fs::namei::Target::User { mount, node: ufs_abi::payload::ROOT, .. } if mount == m.id))
-            .ok_or(EINVAL as u64)?;
+        let bridge = crate::fs::vfs::mount::bridge(id).ok_or(EINVAL as u64)?;
+        let index = mounts.iter().position(|m| m.id == bridge).ok_or(EINVAL as u64)?;
         let mut state = mounts[index].state.lock();
+        // Another namespace shows the filesystem too: only this mount goes.
+        if let Some(done) = crate::fs::vfs::mount::unmount_shared(id as usize, false, flags != 0 || state.dead) {
+            return done.map_err(|e| e.0 as u64);
+        }
         if flags == 0 && !state.dead && state.open_files != 0 {
             return Err(EBUSY as u64);
         }
-        crate::fs::vfs::mount::unmount(mounts[index].id as usize, flags != 0 || state.dead)
+        crate::fs::vfs::mount::unmount_last(id as usize, flags != 0 || state.dead)
             .map_err(|e| e.0 as u64)?;
         // Detach invalidates existing handles as well as pathname access.
         // FileLease keeps their mount storage alive until the final close.

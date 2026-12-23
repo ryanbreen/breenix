@@ -22,7 +22,10 @@ static DELIVERED: AtomicU32 = AtomicU32::new(0);
 macro_rules! trace_count { ($($token:tt)*) => { () }; }
 #[macro_export]
 macro_rules! proof_cover { ($($token:tt)*) => { () }; }
-mod process { pub fn process_manager_held_on_current_cpu() -> bool { false } }
+mod process {
+    pub fn process_manager_held_on_current_cpu() -> bool { false }
+    pub mod namespaces { pub fn kick() {} }
+}
 mod tracing { pub mod providers { pub mod teardown {
     pub fn scheduler_scope_active() -> bool { false }
 } } }
