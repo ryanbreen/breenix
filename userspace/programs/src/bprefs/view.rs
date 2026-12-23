@@ -9,9 +9,11 @@ use libbui::text::{self, Align};
 use libbui::theme::Hue;
 use libbui::tree::{Flag, Node, Role, Tree};
 use libbui::widget::dialog::DialogEvent;
-use libbui::widget::form::{Form, FormEvent, Part, Row, Section};
+use libbui::widget::file_browser::icons::mix;
+use libbui::widget::form::{self, Form, FormEvent, Part, Row, Section};
 use libbui::widget::group::{self, BadgeKind};
 use libbui::widget::list::{List, ListEvent, ListItem};
+use libbui::widget::status_line::{StatusKind, StatusLine};
 use libbui::widget::Widget;
 use libbui::{drawing, InputState, Key, KeyInput, Rect, Theme};
 use libgfx::smooth;
@@ -36,6 +38,8 @@ pub struct Prefs {
     pub app: App,
     panes: List,
     form: Form,
+    /// `app.status` at the foot, for as long as it shows.
+    status: StatusLine,
     size: (i32, i32),
     /// Whether the window shows the present rows. A press that comes before it does was aimed
     /// at what the rows were, such as another account's button (DEV-635(2)(b)).
@@ -48,7 +52,7 @@ impl Prefs {
         let rows = PANES.iter().map(|p| ListItem::new(p.key(), p.title())).collect();
         let mut panes = List::new(NOWHERE, theme.sidebar.row_height, rows).bare(theme.sidebar.back);
         panes.select(PANES.iter().position(|p| *p == app.pane));
-        let mut prefs = Self { app, panes, form: Form::new(NOWHERE), size: WINDOW, drawn: false };
+        let mut prefs = Self { app, panes, form: Form::new(NOWHERE), status: StatusLine::new(NOWHERE), size: WINDOW, drawn: false };
         prefs.layout(WINDOW);
         prefs
     }
@@ -70,8 +74,15 @@ impl Prefs {
         Rect::new(0, 0, self.size.0, self.size.1)
     }
 
-    /// The line at the foot that says what the last change did, once there was one.
-    fn status(&self) -> Rect {
+    /// Say `app.status`, what the change that just finished did, for a while.
+    pub fn say(&mut self, now_ms: u64) {
+        if !self.app.status.is_empty() {
+            self.status.show(StatusKind::Success, self.app.status.as_str(), now_ms);
+        }
+    }
+
+    /// The strip at the foot that says what the last change did, while it does.
+    fn foot(&self) -> Rect {
         let theme = Theme::active();
         let h = if self.app.status.is_empty() { 0 } else { theme.group.row_height };
         let x = theme.sidebar.width;
@@ -80,9 +91,11 @@ impl Prefs {
 
     /// Show the app's state as it is now.
     pub fn refresh(&mut self) {
-        let status = self.status();
+        let (foot, theme) = (self.foot(), Theme::active());
         self.form.set_sections(sections(&self.app));
-        self.form.set_rect(Rect::new(status.x, 0, status.w, status.y));
+        self.form.set_rect(Rect::new(foot.x, 0, foot.w, foot.y));
+        let pad = theme.space.xxl + theme.group.pad;
+        self.status.set_rect(Rect::new(foot.x + pad, foot.y, (foot.w - 2 * pad).max(0), foot.h));
     }
 
     /// The rows are about to stand for something else: a press in progress is not for them.
@@ -213,6 +226,19 @@ impl Prefs {
         }
     }
 
+    /// How long to wait before `status_tick`, which ends the message at the foot.
+    pub fn status_wake(&mut self) -> Option<u64> {
+        self.status.wake()
+    }
+    pub fn status_tick(&mut self, now_ms: u64) -> bool {
+        let ended = self.status.tick(now_ms);
+        if ended {
+            self.app.status.clear();
+            self.refresh();
+        }
+        ended
+    }
+
     /// The window shows the present rows from now on, so presses are for them.
     pub fn shows(&mut self) {
         self.drawn = true;
@@ -235,12 +261,10 @@ impl Prefs {
         });
         let app = &self.app;
         self.form.draw_with(fb, theme, |fb, part| draw_part(fb, app, &part, theme));
-        let status = self.status();
-        if status.h > 0 {
-            drawing::fill_rect(fb, status.x, status.y, status.w, line, theme.separator);
-            let pad = theme.space.xxl + theme.group.pad;
-            let at = Rect::new(status.x + pad, status.y, (status.w - 2 * pad).max(0), status.h);
-            text::draw_in(fb, &app.status, &at, Align::Left, theme.text.small, theme.text_secondary, theme);
+        let foot = self.foot();
+        if foot.h > 0 {
+            drawing::fill_rect(fb, foot.x, foot.y, foot.w, line, theme.separator);
+            self.status.draw(fb, theme);
         }
         if let Some(sheet) = &app.sheet {
             sheet.dialog.draw(fb, theme);
@@ -280,7 +304,7 @@ impl Prefs {
         }
         children.append(&mut parts);
         if !app.status.is_empty() {
-            children.push(node("status", Some("prefs"), Role::Status, &app.status, self.status(), window));
+            children.push(self.status.tree_node("status", Some("prefs"), window));
         }
 
         if let Some(sheet) = &app.sheet {
@@ -368,6 +392,8 @@ fn name_part(parts: &mut Vec<Node>, from: &str, mut as_node: Node, value: Value)
 fn entry_value(sheet: &app::Sheet, e: &app::Entry) -> Value {
     if e.secret {
         json!({"secret": true, "length": sheet.chars(e.key)})
+    } else if !e.options.is_empty() {
+        json!({"secret": false, "text": String::from_utf8_lossy(sheet.entry(e.key)), "options": e.options})
     } else {
         json!({"secret": false, "text": String::from_utf8_lossy(sheet.entry(e.key))})
     }
@@ -497,11 +523,15 @@ fn facts(caption: &str, rows: Vec<(&'static str, String)>) -> Section {
 fn about_sections(about: &about::About, theme: &Theme) -> Vec<Section> {
     let t = theme.text;
     let lines: i32 = [t.display, t.body, t.small].iter().map(|size| text::line_height_at(*size, theme)).sum();
-    vec![
+    let mut out = vec![
         Section::new("").row(Row::custom(HERO, theme.tiles.hero.max(lines) + 2 * theme.group.pad)),
         facts("Hardware", about::hardware_rows(about)),
-        facts("Software", about::software_rows(about)),
-    ]
+    ];
+    let software = about::software_rows(about);
+    if !software.is_empty() {
+        out.push(facts("Software", software));
+    }
+    out
 }
 
 fn users_sections(app: &App, users: &Users, theme: &Theme) -> Vec<Section> {
@@ -546,14 +576,6 @@ fn network_sections(app: &App, n: &network::Network) -> Vec<Section> {
         ListItem::new(&i.name, &name).detail(&format!("{addresses}  \u{b7}  {}", method_label(i, &n.pnp)))
     }).collect();
     let gateway = n.gateway.as_ref().map_or_else(|| "None".to_string(), |(gw, dev)| format!("{gw} on {dev}"));
-    let client = match &n.client {
-        Some(c) => {
-            let state = capitalized(&c.state.to_lowercase());
-            c.address.as_ref().map_or_else(|| state.clone(), |address| format!("{state} ({address})"))
-        }
-        None if n.pnp.dhcp => "DHCP".to_string(),
-        None => "Manual".to_string(),
-    };
     let button = |b: Button, label: &str, value: &str| Row::button(b.key(), label, "Change\u{2026}").showing(value).enabled(app.available(b));
     vec![
         Section::new("Interfaces")
@@ -566,20 +588,26 @@ fn network_sections(app: &App, n: &network::Network) -> Vec<Section> {
             .row(button(Button::SetDns, "DNS servers", &list(&n.nameservers)))
             .row(button(Button::SetHostname, "Host name", &n.hostname))
             .row(Row::value("gateway-now", "Gateway", &gateway))
-            .row(Row::value("client", "DHCP client", &client)),
+            .row(Row::value("client", "DHCP", &dhcp_label(n))),
     ]
 }
 
 fn datetime_sections(app: &App, d: &datetime::DateTime) -> Vec<Section> {
     let servers = if d.servers.is_empty() { "From DHCP".to_string() } else { d.servers.join(", ") };
     let synced = match &d.sync {
-        None => "Not this boot".to_string(),
+        None => "Not since this computer started".to_string(),
         Some(s) => {
-            let ago = d.now_ms.saturating_sub(s.last_ms) / 1000;
-            let times = if s.syncs == 1 { "once".to_string() } else { format!("{} times", s.syncs) };
-            format!("{ago} s ago from {} servers ({times} this boot)", s.source)
+            let from = match s.source.as_str() {
+                "site" => ", from the servers above",
+                "dhcp" => ", from the servers DHCP gave",
+                "manual" => ", from a server named by hand",
+                _ => "",
+            };
+            format!("{}{from}", ago(d.now_ms.saturating_sub(s.last_ms) / 1000))
         }
     };
+    // The date, the time, and the zone's short name, without its offset.
+    let clock = d.clock.rsplit_once(' ').map_or(d.clock.as_str(), |(clock, _offset)| clock);
     let button = |b: Button, label: &str, value: &str, press: &str| Row::button(b.key(), label, press).showing(value).enabled(app.available(b));
     let (now, turn) = if d.network_time { ("On", "Turn Off\u{2026}") } else { ("Off", "Turn On\u{2026}") };
     // How long a manual time lasts while one can be set, or why it cannot be.
@@ -588,7 +616,7 @@ fn datetime_sections(app: &App, d: &datetime::DateTime) -> Vec<Section> {
     };
     vec![
         Section::new("Clock")
-            .row(button(Button::SetTime, "Date and time", &d.clock, "Set\u{2026}"))
+            .row(button(Button::SetTime, "Date and time", clock, "Set\u{2026}"))
             .row(button(Button::SetZone, "Time zone", &d.zone.shown(), "Change\u{2026}"))
             .note(&lasts),
         Section::new("Network Time")
@@ -631,14 +659,44 @@ fn reasons(why: impl Iterator<Item = &'static str>) -> String {
     out.join(" ")
 }
 
+/// How long ago `seconds` is, in its largest whole unit.
+fn ago(seconds: u64) -> String {
+    let (n, unit) = match seconds {
+        0..60 => return "Less than a minute ago".into(),
+        60..3600 => (seconds / 60, "minute"),
+        3600..86400 => (seconds / 3600, "hour"),
+        _ => (seconds / 86400, "day"),
+    };
+    format!("{n} {unit}{} ago", if n == 1 { "" } else { "s" })
+}
+
 /// The time client's service, in words.
 fn service_label(service: &Option<datetime::Service>) -> String {
-    match service {
-        None => "Not supervised".into(),
-        Some(s) if s.state == "running" => format!("Running (process {})", s.pid),
-        Some(s) if s.state == "done" => "Not running".into(),
-        Some(s) => capitalized(&s.state),
+    match service.as_ref().map(|s| s.state.as_str()) {
+        None | Some("done" | "stopped") => "Not running".into(),
+        Some("waiting") => "Waiting to start".into(),
+        Some("backoff") => "Starting again after it failed".into(),
+        Some("crash-loop") => "Stopped: it failed too many times".into(),
+        Some(state) => capitalized(state),
     }
+}
+
+/// What the kernel's DHCP client is doing, in words, with the address it holds.
+fn dhcp_label(n: &network::Network) -> String {
+    let Some(client) = &n.client else {
+        return if n.pnp.dhcp { "In use".into() } else { "Not used".into() };
+    };
+    let words = match client.state.as_str() {
+        "static" => return "Not used: the address is static".into(),
+        "released" => return "Off: the address was given back".into(),
+        "INIT" | "SELECTING" => "Looking for a server",
+        "REQUESTING" => "Asking for an address",
+        "BOUND" => "Connected",
+        "REBOOTING" => "Checking the last address",
+        "RENEWING" | "REBINDING" => "Renewing the address",
+        other => other,
+    };
+    client.address.as_ref().map_or_else(|| words.to_string(), |address| format!("{words} ({address})"))
 }
 
 /// How an interface is configured, for the list: its stanza's method, or,
@@ -648,8 +706,8 @@ fn method_label(iface: &network::Iface, pnp: &network::Pnp) -> String {
         (Some(c), _) if c.method == "dhcp" => "DHCP".into(),
         (Some(c), _) if c.method == "static" => "Static".into(),
         (Some(c), _) => c.method.clone(),
-        (None, true) => "DHCP (boot)".into(),
-        (None, false) => "Manual (boot)".into(),
+        (None, true) => "DHCP".into(),
+        (None, false) => "Set at startup".into(),
     }
 }
 
@@ -705,12 +763,12 @@ fn draw_part(fb: &mut Surface, app: &App, part: &Part<'_>, theme: &Theme) -> boo
         }
         (ACCOUNT, _) => {
             if let Some(user) = app.selected_row() {
-                draw_account(fb, app, user, inner, (tiles.avatar_large, t.heading), theme);
+                draw_account(fb, app, user, inner, (tiles.avatar_large, t.heading), false, theme);
             }
         }
         (USERS, Some(i)) => {
             if let Some(user) = app.user(i) {
-                draw_account(fb, app, user, inner, (tiles.avatar, t.caption), theme);
+                draw_account(fb, app, user, inner, (tiles.avatar, t.caption), part.selected, theme);
             }
         }
         _ => return false,
@@ -736,9 +794,12 @@ fn draw_lines(fb: &mut Surface, r: Rect, lines: &[(&str, f32, bool)], theme: &Th
 }
 
 /// An account in `r`: a round picture with its initials, its name over its login, whether it is
-/// yours, and its type at the right.
-fn draw_account(fb: &mut Surface, app: &App, user: &UserRow, r: Rect, (side, initials): (i32, f32), theme: &Theme) {
+/// yours, and its type at the right. On a selected row the quiet parts take inks that read on
+/// the highlight.
+fn draw_account(fb: &mut Surface, app: &App, user: &UserRow, r: Rect, (side, initials): (i32, f32), selected: bool, theme: &Theme) {
     let (sp, t) = (theme.space, theme.text);
+    let quiet = form::selected_quiet(theme);
+    let (mark, below) = if selected { (quiet, quiet) } else { (theme.badge.mark, theme.text_secondary) };
     let picture = Rect::new(r.x, r.y + (r.h - side) / 2, side, side);
     group::draw_tile(fb, &picture, side / 2, group::hue(theme, group::avatar_hue(&user.name)));
     text::draw_in(fb, &group::initials(&user.full_name, &user.login), &picture, Align::Center, initials, theme.tiles.glyph, theme);
@@ -746,8 +807,9 @@ fn draw_account(fb: &mut Surface, app: &App, user: &UserRow, r: Rect, (side, ini
     let (label, kind) = if user.admin { ("Administrator", BadgeKind::Accent) } else { ("Standard", BadgeKind::Plain) };
     let (w, h) = (group::badge_width(text::text_width_at(label.as_bytes(), t.caption, theme), theme), theme.badge.height);
     let pill = Rect::new(r.right() - w, r.y + (r.h - h) / 2, w, h);
-    group::draw_badge_back(fb, &pill, kind, theme);
-    text::draw_in(fb, label, &pill, Align::Center, t.caption, group::badge_colors(kind, theme).1, theme);
+    let (back, ink) = if selected { (mix(theme.selected_focus, theme.text_primary, 40), theme.text_primary) } else { group::badge_colors(kind, theme) };
+    drawing::rounded_rect(fb, pill.x, pill.y, pill.w, pill.h, pill.h / 2, back);
+    text::draw_in(fb, label, &pill, Align::Center, t.caption, ink, theme);
 
     // An account whose full name is empty or is its login shows the login once.
     let name = name_of(user);
@@ -762,9 +824,9 @@ fn draw_account(fb: &mut Surface, app: &App, user: &UserRow, r: Rect, (side, ini
     text::draw_in(fb, &name, &line, Align::Left, t.body, theme.text_primary, theme);
     if you > 0 {
         let after = x + text::text_width_at(name.as_bytes(), t.body, theme) + sp.m;
-        text::draw_in(fb, "You", &Rect::new(after, y, you + 1, name_h), Align::Left, t.caption, theme.badge.mark, theme);
+        text::draw_in(fb, "You", &Rect::new(after, y, you + 1, name_h), Align::Left, t.caption, mark, theme);
     }
-    text::draw_in(fb, login, &Rect::new(x, y + name_h, room, login_h), Align::Left, t.small, theme.text_secondary, theme);
+    text::draw_in(fb, login, &Rect::new(x, y + name_h, room, login_h), Align::Left, t.small, below, theme);
 }
 
 /// A pane's coloured tile with its glyph: an "i" for About, a head and shoulders for Users, a

@@ -22,6 +22,7 @@ pub fn os_str(bytes: &[u8]) -> &std::ffi::OsStr {
 }
 
 pub mod accounts;
+mod calls;
 pub mod configuration;
 pub mod console;
 pub mod cpu;
@@ -34,14 +35,22 @@ mod file_status;
 pub use file_status::birth_time;
 pub mod handlers;
 pub mod icmp;
+pub mod icmp6;
 pub mod klog;
+pub mod loopdev;
+pub mod namespace;
 pub mod netcfg;
 pub mod nis;
 pub mod acl;
 pub mod persona;
+pub mod privilege;
 pub mod procctl;
 pub mod procinfo;
+pub mod sched;
+pub mod swap;
 pub mod sysinfo;
+pub mod trace;
+pub mod tunnel;
 pub mod util;
 #[cfg(any(target_os = "macos", target_os = "freebsd"))]
 pub mod utmpx;

@@ -1040,7 +1040,8 @@ Argument structures (offsets in bytes):
 - `RecordQuery`: `serial: u64 @0`, `ptr: u64 @8` (a `CompositeRecord`), `len: u32 @16`, reserved `@20`.
 - `Readback`: `dst: u64 @0`, `dst_len: u64 @8`, `record: u64 @16` (an `ObservationRecord`),
   `record_len: u32 @24` (1,024), reserved `@28`, *out* `serial: u64 @32`, *out* `reason:u32 @40`, reserved u32 `@44`.
-- `Cursor`: `shape: u32 @0` (0 arrow, 1 to 4 the resize shapes, 5 hidden), `visible: u32 @4`, `x: i32 @8`,
+- `Cursor`: `shape: u32 @0` (0 arrow, 1 to 4 the resize shapes, 5 hidden; 6 text
+  and 7 hand are bwm's own to draw, and refused here), `visible: u32 @4`, `x: i32 @8`,
   `y: i32 @12`.
 - `Give`: `pid: u32 @0`, reserved `@4`.
 - `MetaQuery`: `id: u64 @0`, `meta: u64 @8` (pointer to a `Meta` the kernel fills), *out* `commit_id: u64 @16` (the
@@ -1378,20 +1379,21 @@ The claim is singleton, not an ownership-stack entry. The stage normally needs n
 | 68 | `text_len: u32` | bytes of `text`, at most 240 |
 | 72 | `lost: u32` | events lost before this one, `Overflow` only |
 | 76 | `clicks: u32` | pointer-button click count; other kinds require 0 |
-| 80 | `text: [u8; 240]` | UTF-8, `KeyPress` (the text the compositor attached) and `Text` |
+| 80 | `text: [u8; 240]` | UTF-8, `KeyPress` (the text the compositor attached), `Text`, and `DragOver` (what kind of data) |
 
 <!-- claim-lint:ok: Normative event kinds specified by coordinator B41 and #2312. -->
 Kinds: 1 `KeyPress`, 2 `KeyRelease`, 3 `Text`, 4 `PointerMove`, 5 `PointerButton`, 6 `Scroll`,
 7 `FocusGained`, 8 `FocusLost`, 9 `CloseRequested`, 10 `Resized`, 11 `ResizeFailed`, 12 `FontChanged`
-(made by Breengel, section 9.3), 13 `CompositorChanged`, 14 `Overflow`, 15 `ResizeRequested`, 16 `PointerEnter`, 17 `PointerLeave`, 18 `PointerCancel`. No field carries another field's
+(made by Breengel, section 9.3), 13 `CompositorChanged`, 14 `Overflow`, 15 `ResizeRequested`, 16 `PointerEnter`, 17 `PointerLeave`, 18 `PointerCancel`,
+19 `DragOver`, 20 `DragLeave`, 21 `DragDrop`, 22 `DragEnded` (section 19.5). No field carries another field's
 meaning. Breengel maps an unknown kind to `Event::Unknown { kind }`, never to a key press.
 The ABI's `event_kind::LAST` names the highest assigned kind. The unknown-kind
-example is `LAST + 1` (19 after PointerCancel), as required by W12.
+example is `LAST + 1` (23 after DragEnded), as required by W12.
 
 ### 19.2 Delivery
 
 <!-- claim-lint:ok: Normative request validation specified by coordinator B41 and #2312. -->
-- `WRITE_EVENTS` (compositor only) queues events on one window's ring of 64. A kind outside 1 to 18, the kind
+- `WRITE_EVENTS` (compositor only) queues events on one window's ring of 64. A kind outside 1 to 22, the kind
   Breengel makes (`FontChanged`), a kind the kernel makes (`Resized`, `ResizeFailed`, `CompositorChanged`), a `ResizeRequested` whose width or height is outside 1 to 4,096 (section 17.2) or a
   `text_len` above 240 is EINVAL, and nothing in that call is delivered.
   Writing to a destroyed window is ENOENT.
@@ -1452,6 +1454,51 @@ a frame acquired after its handler returned is committed. Serials Breengel refus
 metadata the newest successfully published commit owns, with that commit's id. Pending acceptance
 does not advance this watermark; a rejected accepted id can be skipped. There is no asynchronous
 render-failure event: late EIO is delivered once by ACQUIRE, with WindowEvent still exactly 320 bytes.
+
+### 19.5 Drags between windows, and the pointer's shape
+
+An app starts a drag by itself: `libbui::drag::Drag` finds that a press has moved 4 units. It then calls
+`breengel::drag::start(window, offer)` with what it drags, and from there the compositor owns the pointer.
+The app hears no release of that press. bwm draws the label, over everything but the pointer, and keeps
+its words, count, and plus as a `status` node named `drag-label` in the desktop's tree.
+
+| Event | To | Fields |
+| --- | --- | --- |
+| `DragOver` | the window whose content is under the pointer, the source too | `x`, `y`, `modifiers`, and the offer's kind in `text` |
+| `DragLeave` | the window it was over, when it leaves or is cancelled | |
+| `DragDrop` | the window it was released over | `x`, `y`, `modifiers` |
+| `DragEnded` | the source, once the drag was cancelled or its drop is finished | |
+
+`DragOver` comes again when the pointer or the modifiers change. A window that knows the kind reads the data
+with `drag::read`, marks its target, and answers with `drag::answer`: `No`, `Move`, or `Copy`, which puts the plus on
+the label. It answers again only when that changes. A release where the answer is `Move` or `Copy` is a
+`DragDrop`, and the window comes to the front. It looks at the target again, does the work, and
+calls `drag::finish`, even if it found no work to do. Where the answer is `No`, or no window is under the
+pointer, the release cancels. A window that has not answered yet has one second to do so after the release.
+Escape, the source or the target closing, and the target being minimized cancel too. A cancelled
+drag moves and copies no files.
+
+The requests travel over `/run/bwm/drag`, a socket that a process keeps open. Each is a 24-byte header, with
+little-endian numbers: `BDRAG001`, the request (`u32`), the body's length (`u32`), and the window (`u64`). The window must
+belong to the process at the other end.
+
+| Request | Body | Reply |
+| --- | --- | --- |
+| 1 start | count, icon, and the lengths of the kind and the name (each `u32`), then the kind (1 to 240 bytes), the name (at most 1,024), and the data (at most 1 MiB) | a status |
+| 2 read | | a status and the data |
+| 3 answer | `u32`: 0 no, 1 move, 2 copy | |
+| 4 finish | | |
+| 5 pointer | `u32`: a `cursor_shape` | |
+
+A reply is a `u32` status (0, or 1 for refused), the data's length (`u32`), and the data. `start` is refused unless
+the window holds the left button, so a release that is already on its way ends the app's own drag as before.
+An app whose `start` fails keeps the drag inside its window. That is so on the login screen, where
+bwm does not open the socket.
+
+Request 5 is the pointer's shape over a window's content, until the window sends another. bwm draws it while
+the pointer is over that window, or while the window holds a press. During a drag and over a window's frame the
+shape is bwm's. Apps do not call it: a libbui control asks for its shape with `libbui::pointer::want` as it handles the
+pointer, and `app::run` sends the last one asked for when it changes.
 
 ## 20. Scanout observation
 

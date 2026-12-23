@@ -1,5 +1,6 @@
 # Workspace member paths. Top-level members are commands.
 # Dispatcher and support packages
+ac
 accessdb
 accton
 addgroup
@@ -49,9 +50,11 @@ chacl
 chage
 chattr
 chcon
+chcpu
 chfn
 chgpasswd
 chgrp
+chmem
 chmod
 choom
 chown
@@ -69,6 +72,7 @@ colcrt
 colrm
 column
 comm
+coresched
 cp
 cpio
 cron
@@ -103,6 +107,7 @@ dosfsck
 dosfslabel
 du
 dump-acct
+dump-utmp
 dumpe2fs
 dumpkeys
 e2freefrag
@@ -114,6 +119,7 @@ echo
 ed
 egrep
 elfedit
+enosys
 env
 envsubst
 ex
@@ -158,6 +164,7 @@ getconf
 getent
 getfacl
 getfattr
+getino
 getkeycodes
 getopt
 getsubids
@@ -205,6 +212,7 @@ ipcmk
 ipcrm
 ipcs
 ipmaddr
+iptunnel
 irqtop
 isosize
 join
@@ -238,6 +246,7 @@ logoutd
 logrotate
 logsave
 look
+losetup
 ls
 lsattr
 lsblk
@@ -249,6 +258,7 @@ lsirq
 lslocks
 lslogins
 lsmem
+lsns
 lsof
 lspci
 lsusb
@@ -299,7 +309,9 @@ nameif
 nano
 nc
 netstat
+newgidmap
 newgrp
+newuidmap
 newusers
 ngettext
 nice
@@ -310,6 +322,7 @@ nohup
 nologin
 nproc
 nroff
+nsenter
 nslookup
 ntpd
 numfmt
@@ -323,11 +336,13 @@ passwd
 paste
 patch
 pathchk
+peekfd
 pgrep
 pidof
 pidstat
 pidwait
 ping
+ping6
 pinky
 pipesz
 pkill
@@ -398,6 +413,7 @@ setfont
 setkeycodes
 setleds
 setpgid
+setpriv
 setsid
 setterm
 setvtrgb
@@ -435,6 +451,8 @@ sudo
 sulogin
 sum
 swaplabel
+swapoff
+swapon
 switch_root
 sync
 sysctl
@@ -471,6 +489,7 @@ tsort
 tty
 tune2fs
 tzselect
+uclampset
 ul
 umount
 uname
@@ -483,6 +502,7 @@ unix2dos
 unlink
 unlzma
 unshar
+unshare
 unxz
 unzip
 unzstd
@@ -581,6 +601,7 @@ crates/bu-elf
 crates/bu-expand
 crates/bu-ext2
 crates/bu-fat
+crates/bu-filter
 crates/bu-flate
 crates/bu-fmt
 crates/bu-ftp
@@ -609,6 +630,7 @@ crates/bu-opt
 crates/bu-pager
 crates/bu-part
 crates/bu-pcre
+crates/bu-privilege
 crates/bu-probe
 crates/bu-proc
 crates/bu-psf
@@ -619,10 +641,12 @@ crates/bu-run
 crates/bu-sched
 crates/bu-screen
 crates/bu-shadow
+crates/bu-subid
 crates/bu-sudoers
 crates/bu-swap
 crates/bu-sys
 crates/bu-syslog
+crates/bu-table
 crates/bu-telnet
 crates/bu-terminfo
 crates/bu-tftp

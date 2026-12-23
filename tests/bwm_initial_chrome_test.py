@@ -17,7 +17,8 @@ struct CachedFont;struct Window{window_id:u64,chromeless:bool,start:usize,end:us
 struct Stack;impl Stack{fn minimized(&self,id:u64)->bool{id==3}fn focus(&self)->Option<u64>{Some(2)}}
 fn ordered_windows<'a>(w:&'a[Window],_:&Stack)->impl Iterator<Item=&'a Window>{w.iter()}
 fn draw_taskbar(f:&mut Surface,c:&[u8],_:&mut Option<CachedFont>){f.taskbar_draws+=1;f.pixels[..8].fill(c[0]);}
-fn draw_window_frame(f:&mut Surface,w:&Window,focus:bool,_:&mut Option<CachedFont>){f.pixels[w.start..w.end].fill(if focus{9}else{7});}
+fn draw_window_frame(f:&mut Surface,w:&Window,focus:bool,_:&mut Option<CachedFont>){if w.chromeless{return}f.pixels[w.start..w.end].fill(if focus{9}else{7});}
+fn draw_menu(_:&mut Surface,_:&mut Option<CachedFont>){}
 fn draw_appbar(f:&mut Surface,w:&[Window],_:&Stack,_:&mut Option<CachedFont>){f.pixels[56..].fill(w.len() as u8);}
 mod libgfx{pub mod blit{pub fn blit(d:&mut super::super::Surface,b:&super::super::Surface,_:i32,_:i32){d.background_copies+=1;d.pixels.clone_from(&b.pixels);}}}
 mod libuitest{pub mod startup{pub fn mark(_:&str){}}}

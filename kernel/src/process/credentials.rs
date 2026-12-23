@@ -39,6 +39,11 @@ pub struct ProcessCredentials {
     /// Effective IDs changed at or since exec. Only a plain exec resets
     /// this protection (PR_SET_DUMPABLE(2const), ptrace(2)).
     pub inspection_blocked: bool,
+    /// PR_SET_NO_NEW_PRIVS(2const): an exec confers no identity. It is the
+    /// thread's own, and no call clears it: fork, clone, spawn, and exec
+    /// carry it with these credentials, and a sibling's change of IDs
+    /// leaves it (`adopt`).
+    pub no_new_privs: bool,
 }
 
 /// What an executable file confers at exec: its owner when its set-user-ID
@@ -91,7 +96,14 @@ impl ProcessCredentials {
             sgid: 0,
             groups: Arc::try_new(Vec::new())?,
             inspection_blocked: false,
+            no_new_privs: false,
         })
+    }
+
+    /// Take the identity another thread of this process has changed to. The IDs
+    /// and groups are the process's; no_new_privs stays this thread's.
+    pub fn adopt(&mut self, changed: &Self) {
+        *self = Self { no_new_privs: self.no_new_privs, ..changed.clone() };
     }
 
     pub fn privileged(&self) -> bool {
@@ -185,7 +197,10 @@ impl ProcessCredentials {
 
     /// The credentials an exec of `image` leaves: its set-ID bits replace the
     /// effective IDs, then the saved IDs take the effective ones, whether or
-    /// not any bit was set.
+    /// not any bit was set. Under no_new_privs the bits are ignored
+    /// (PR_SET_NO_NEW_PRIVS(2const)), whoever the caller is. Each exec of
+    /// both architectures takes its credentials from here
+    /// (`ProcessManager::credentials_after_exec`).
     ///
     /// `shared_fs` says another process shares the caller's working
     /// directory, root directory and umask (CLONE_FS) and outlives the exec.
@@ -196,6 +211,7 @@ impl ProcessCredentials {
     /// created with, while the program runs with an identity the sharer lacks.
     pub fn after_exec(&self, image: ExecIdentity, shared_fs: bool) -> Self {
         let mut new = self.clone();
+        let image = if self.no_new_privs { ExecIdentity::default() } else { image };
         if let Some(uid) = image.uid {
             new.euid = uid;
         }
@@ -338,6 +354,41 @@ mod tests {
         group.gid = 6;
         group.setregid(6, 6).unwrap();
         assert!(!peer.may_inspect(&group));
+    }
+
+    #[test]
+    fn exec_under_no_new_privs_gains_nothing() {
+        let set_id = ExecIdentity { uid: Some(0), gid: Some(0) };
+        let mut me = user(5, 6);
+        assert_eq!((me.after_exec(set_id, false).euid, me.no_new_privs), (0, false));
+        me.no_new_privs = true;
+        let ran = me.after_exec(set_id, false);
+        assert_eq!([ran.uid, ran.euid, ran.suid, ran.gid, ran.egid, ran.sgid], [5, 5, 5, 6, 6, 6]);
+        assert!(ran.no_new_privs && !ran.secure() && !ran.inspection_blocked);
+        // The same exec from root keeps what root already holds.
+        let mut root = ProcessCredentials::root();
+        root.no_new_privs = true;
+        let ran = root.after_exec(ExecIdentity { uid: Some(5), gid: Some(6) }, false);
+        assert_eq!((ran.euid, ran.egid, ran.no_new_privs), (0, 0, true));
+        // An effective ID the caller already had stays, and becomes the saved one.
+        let mut toggled = user(5, 6);
+        (toggled.euid, toggled.no_new_privs) = (7, true);
+        let ran = toggled.after_exec(set_id, false);
+        assert_eq!((ran.uid, ran.euid, ran.suid), (5, 7, 7));
+    }
+
+    #[test]
+    fn a_sibling_commit_keeps_each_threads_no_new_privs() {
+        for (caller, sibling) in [(true, false), (false, true), (true, true)] {
+            let mut changed = ProcessCredentials::root();
+            changed.no_new_privs = caller;
+            changed.setuid(5).unwrap();
+            let mut row = ProcessCredentials::root();
+            row.no_new_privs = sibling;
+            row.adopt(&changed);
+            assert_eq!((row.uid, row.euid, row.suid, row.no_new_privs), (5, 5, 5, sibling));
+            assert!(row.inspection_blocked);
+        }
     }
 
     #[test]

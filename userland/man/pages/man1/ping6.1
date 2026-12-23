@@ -1,0 +1,200 @@
+.TH PING6 1 "December 2026" Wonderland "User Commands"
+.SH NAME
+ping6 \- measure IPv6 echo delivery and delay
+.SH SYNOPSIS
+.B ping6
+[\fIoptions\fR]
+.I host
+.br
+.B ping \-6
+[\fIoptions\fR]
+.I host
+.SH DESCRIPTION
+Send ICMPv6 echo requests to
+.I host
+until interrupted or the count is reached, and print each reply and the
+totals. ping6 and
+.B ping \-6
+are one program.
+.PP
+.I host
+is a name or an IPv6 address. A link\-local address needs the interface as
+well. Add a percent sign and its name to the address, as in
+.BR %eth0 ,
+or use
+.BR \-I .
+.PP
+The interrupt signal prints the totals and stops. The quit signal prints the
+totals so far and goes on.
+.SH OPTIONS
+.TP
+.BR \-c ", " \-\-count " \fInumber\fR"
+Stop after this many replies. With
+.BR \-w ,
+wait for them until the deadline.
+.TP
+.BR \-i ", " \-\-interval " \fIseconds\fR"
+Allow this many seconds between requests, with a fraction if needed. The
+default is 1.
+.TP
+.BR \-W ", " \-\-linger " \fIseconds\fR"
+With no reply at all, wait this long after the last request. The default is
+10, and 0 sets no limit.
+.TP
+.BI \-w " seconds"
+Stop after this many seconds, however many requests have gone out.
+.TP
+.BR \-s ", " \-\-size " \fIbytes\fR"
+Send this many data bytes after the eight\-byte header. The default is 56.
+A request with fewer than 16 has no room for the time, so its reply shows
+none. The maximum is 65527.
+.TP
+.BI \-I " interface"
+Send from this interface, or from this address.
+.TP
+.BI \-t " hops"
+The hop limit of the requests, from 0 to 255.
+.TP
+.B \-n
+Print addresses only, and look up no names.
+.TP
+.B \-H
+Print names, even for a numeric
+.IR host .
+.TP
+.BR \-q ", " \-\-quiet
+Print the heading and the summary only.
+.TP
+.B \-v
+Mark duplicate replies to multicast, and show the echo identifier.
+.TP
+.B \-3
+Always print three decimals of a time.
+.TP
+.B \-4
+Refused here. With ping, it asks for IPv4.
+.TP
+.B \-6
+Use IPv6, which ping6 always does.
+.TP
+.B \-a
+Ring the bell for each reply.
+.TP
+.B \-A
+Send the next request when a reply arrives.
+.TP
+.B \-B
+Keep the source address chosen at the start.
+.TP
+.B \-C
+Connect the socket to the host.
+.TP
+.B \-d
+Set SO_DEBUG on the socket.
+.TP
+.B \-D
+Print the time of day before each line, in seconds since 1970.
+.TP
+.BI \-e " identifier"
+Use this echo identifier. 0 picks one, and uses a raw socket.
+.TP
+.B \-f
+Flood: print a dot for each request, and take one back for each reply.
+.TP
+.BI \-l " number"
+Send this many requests at the start without waiting. Only the superuser may
+send more than 3.
+.TP
+.B \-L
+Do not receive multicast requests on this host.
+.TP
+.BI \-m " mark"
+Mark the packets for the kernel's routing rules.
+.TP
+.BI \-M " way"
+Path MTU discovery:
+.BR do ,
+.BR want ,
+.BR probe ,
+or
+.BR dont .
+.TP
+.B \-O
+Say which reply is missing before the next request goes out.
+.TP
+.BI \-p " pattern"
+Fill the data with these hexadecimal bytes, at most 16.
+.TP
+.BI \-Q " class"
+The traffic class, from 0 to 255, in decimal, or in hexadecimal after 0x.
+.TP
+.B \-r
+Send only to a host on an attached network.
+.TP
+.BI \-S " bytes"
+The size of the socket's send buffer.
+.TP
+.B \-U
+Time a reply when ping6 reads it, not when it arrives.
+.TP
+.BR \-b ", " \-R ", " "\-T \fIoption\fR"
+These are for IPv4. They are accepted, and they do nothing here.
+.TP
+.BR \-h ", " \-\-help
+Show the help and exit.
+.TP
+.BR \-V ", " \-\-version
+Show the version and exit.
+.PP
+Flow labels
+.RB ( \-F )
+and node information queries
+.RB ( \-N )
+are not supported.
+.SH ACCESS
+The system must allow an ICMPv6 datagram socket or a raw ICMPv6 socket.
+A raw socket needs privilege.
+.SH EXIT STATUS
+.TP
+0
+A reply came, and with both \-c and \-w, all of them.
+.TP
+1
+No reply came, or too few came before the deadline. Also a value for
+.BR \-c ", " \-e ", " \-l ", " \-m ", " \-s ", " \-S ", " \-t ", or " \-w
+that is not a whole number, or is out of the option's range.
+.TP
+2
+Another error, such as a usage error or an unknown host. Also a bad value for
+.BR \-M ", " \-p ", " \-Q ", or " \-T ,
+and a value for
+.B \-i
+or
+.B \-W
+that is empty or negative, contains nan or inf, or is 2147483.648 or more.
+Without privilege, also more than 3 for
+.BR \-l ,
+and an interval under 0.002 seconds unless
+.B \-A
+is given.
+.PP
+Other text in a value for
+.B \-i
+or
+.B \-W
+is not an error. ping6 prints a warning, uses the number that the value starts
+with, or 0 if it starts with none, and goes on, so the status can still be 0.
+For example,
+.B \-W 1x
+waits one second, and
+.B \-W invalid
+sets no limit.
+.SH NOTES
+On a kernel without IPv6 sockets, ping6 reports the error that socket(2)
+gives and exits with status 2.
+.SH EXAMPLE
+.EX
+ping6 -c 3 ::1
+.EE
+.SH SEE ALSO
+ping(1), traceroute(1), ip(8), icmp6(7)

@@ -89,7 +89,7 @@ fn scenario(open:bool,save_as:bool) {
         };
         let mut win=Window{handled:0,since_pixel:vec![],font_watcher:FontWatcher,held:0,tree:String::new(),fail:false};
         win.deliver(&[abi::WindowEvent{serial:41}],&mut |_| {
-            if open {app.open_file(path.clone())} else if save_as {app.save_to(path.clone())} else {app.save()}
+            if open {app.open_file(path.clone())} else if save_as {app.save_to(path.clone(),true)} else {app.save()}
             Handled::Redraw
         });
         // A refused presentation must not let pending I/O escape.

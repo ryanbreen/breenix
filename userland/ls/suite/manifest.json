@@ -2,7 +2,7 @@
   "format": 1,
   "program": "ls",
   "binary": "ls",
-  "provenance": "proc-self-fd uses bcapture --linux with stdin redirected from /dev/null inside the container to match btest. Only the pipe inode numbers and PID use {time}.",
+  "provenance": "bcapture --linux redirects stdin from /dev/null inside the container to match btest, and writes the tokens (tools/bcapture/src/tokens.rs). {time} stands for the pipe inode numbers and the PID in proc-self-fd, for the inode number, the owner, and the author in numeric, and for the block count in kibibytes, whose unit tests/block_unit.rs checks. {uname:n} stands for the host name in hyperlink.",
   "cases": [
     {
       "id": "versions",
@@ -142,6 +142,32 @@
       ],
       "source": "manual",
       "fixture": "cve-2003-0854-width-memory"
-    }
+    },
+    {"id": "almost-all", "argv": ["-ABp"], "source": "gnu", "fixture": "mixed"},
+    {"id": "file-type", "argv": ["--file-type", "--hide=big"], "source": "gnu", "fixture": "mixed"},
+    {"id": "indicator-style", "argv": ["--indicator-style=classify", "--sort=extension", "a.txt", "b.sh", "link"], "source": "gnu", "fixture": "mixed"},
+    {"id": "numeric", "argv": ["-ino", "--author", "--time-style=+%Y", "a.txt"], "source": "gnu", "fixture": "mixed", "env": {"BTEST_TIME": "1"}},
+    {"id": "changed", "argv": ["-gGc", "--time-style=+old\nrecent", "a.txt"], "source": "gnu", "fixture": "mixed"},
+    {"id": "accessed", "argv": ["-gGu", "--time-style=+old\nrecent", "a.txt"], "source": "gnu", "fixture": "mixed"},
+    {"id": "time-word", "argv": ["-gG", "--time=status", "--time-style=+old\nrecent", "a.txt"], "source": "gnu", "fixture": "mixed"},
+    {"id": "full-time", "argv": ["--full-time", "-gG", "a.txt"], "source": "gnu", "fixture": "mixed"},
+    {"id": "escape", "argv": ["-b", "odd"], "source": "gnu", "fixture": "odd-names"},
+    {"id": "quote-name", "argv": ["-Q", "odd"], "source": "gnu", "fixture": "odd-names"},
+    {"id": "literal", "argv": ["-N", "odd"], "source": "gnu", "fixture": "odd-names", "env": {"QUOTING_STYLE": "c"}},
+    {"id": "hide-control", "argv": ["-q", "odd"], "source": "gnu", "fixture": "odd-names"},
+    {"id": "show-control", "argv": ["-q", "--show-control-chars", "odd"], "source": "gnu", "fixture": "odd-names"},
+    {"id": "decimal", "argv": ["-gG", "--si", "--time-style=+", "big"], "source": "gnu", "fixture": "mixed"},
+    {"id": "block-size", "argv": ["-gG", "--block-size=1K", "--time-style=+", "big"], "source": "gnu", "fixture": "mixed"},
+    {"id": "kibibytes", "argv": ["-sk", "big"], "source": "gnu", "fixture": "mixed", "env": {"BTEST_TIME": "1", "LS_BLOCK_SIZE": "human-readable"}},
+    {"id": "follow-operand", "argv": ["-FH", "link", "dlink"], "source": "gnu", "fixture": "mixed"},
+    {"id": "follow-directory", "argv": ["-F", "--dereference-command-line-symlink-to-dir", "link", "dlink"], "source": "gnu", "fixture": "mixed"},
+    {"id": "commas", "argv": ["-m", "-w20", "grid"], "source": "gnu", "fixture": "grid"},
+    {"id": "across", "argv": ["-x", "-w30", "-T4", "grid"], "source": "gnu", "fixture": "grid"},
+    {"id": "extension", "argv": ["-X", "--format=single-column", "grid"], "source": "gnu", "fixture": "grid"},
+    {"id": "zero", "argv": ["--zero", "--sort=width", "grid"], "source": "gnu", "fixture": "grid"},
+    {"id": "unsorted", "argv": ["-U", "b.sh", "a.txt"], "source": "gnu", "fixture": "mixed"},
+    {"id": "directory-order", "argv": ["-f", "b.sh", "a.txt"], "source": "gnu", "fixture": "mixed"},
+    {"id": "context", "argv": ["-Z", "a.txt"], "source": "gnu", "fixture": "mixed"},
+    {"id": "hyperlink", "argv": ["--hyperlink=always", "-d", "/"], "source": "gnu"}
   ]
 }

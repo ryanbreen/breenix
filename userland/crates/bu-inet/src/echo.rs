@@ -103,6 +103,13 @@ fn quoted(ip: &[u8], dest: SocketAddrV4, id: u16, seq: u16) -> bool {
 #[derive(Clone, Copy)]
 pub struct Sent(Instant, SystemTime);
 impl Sent {
+    pub fn now() -> Self {
+        Self(Instant::now(), SystemTime::now())
+    }
+    /// The time of day of the send.
+    pub fn wall(self) -> SystemTime {
+        self.1
+    }
     pub fn elapsed(self, arrival: Option<SystemTime>) -> Duration {
         let elapsed = self.0.elapsed();
         arrival
@@ -186,7 +193,7 @@ impl Probe {
         } else {
             request(self.id, seq, self.size)
         };
-        let sent = Sent(Instant::now(), SystemTime::now());
+        let sent = Sent::now();
         if socket.send_to(&bytes, self.target)? != bytes.len() {
             return Err(io::ErrorKind::WriteZero.into());
         }

@@ -82,6 +82,9 @@ pub(crate) fn named(suite: &str, only: Option<&str>) -> Option<&'static [&'stati
     if suite == "users" && only == Some("loop-needs") {
         return Some(&["proc-dev/loop-control", "proc-dev/loop-file", "proc-dev/loop-mount"]);
     }
+    if suite == "users" && only == Some("cap-needs") {
+        return Some(&["proc-dev/no-new-privs", "proc-dev/nnp-set-id", "proc-dev/capget", "proc-dev/cap-refusals"]);
+    }
     if suite == "users" && only == Some("mounts") {
         return Some(&[
             "proc-dev/mount-flags", "proc-dev/mount-remount", "proc-dev/mount-bind",

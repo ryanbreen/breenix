@@ -18,8 +18,9 @@ Use `bcapture --linux` for the part 3 manifest rows and add
 `--cross-decode tar` for `checked-links`. The `ignores` fixture records
 that GNU tar 1.35 matches the local `*.tmp` glob against nested paths
 too. The VCS case reads both a Git rule and a CVS rule below it.
-The ID maps cover the reference account and the first sixteen IDs
-allocated by the account store, starting at 1000. Explicit owner and
+The ID maps cover root, 65534, and the account that runs the case, whose
+IDs vary by host: the `mapping` fixture sets `owner_ids`, so its `{uid}`
+and `{gid}` become the IDs of the files' owner. Explicit owner and
 group values exercise the precedence of a matching rule.
 
 The `check-link` capture creates a second link at record 32, inside

@@ -26,10 +26,12 @@ mod ui;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use breengel::drag;
 use breengel::folders::{self, Reader};
 use breengel::local_time;
 use breengel::tree::{Flag, Node, Role, Tree};
 use breengel::{Event, Handled, Window};
+use libbui::pointer::{self, Shape};
 use libbui::{InputState, Key, Theme};
 
 unsafe extern "C" {
@@ -126,6 +128,7 @@ fn run_browser(start: Option<PathBuf>) -> Result<(), String> {
     let mut mods = Mods::default();
     let mut down = false;
     let mut right = false;
+    let mut shape = Shape::Arrow;
     let mut places_checked = Instant::now();
     let mut first = true;
     loop {
@@ -145,8 +148,23 @@ fn run_browser(start: Option<PathBuf>) -> Result<(), String> {
                     let _ = win.set_title(&t);
                 }
                 ui::Effect::Quit => return Ok(()),
+                // Refused, as on an older compositor, the drag stays this window's own.
+                ui::Effect::Drag(offer) => {
+                    if app.dragging() && drag::start(win.id(), offer).is_ok() {
+                        down = false;
+                        app.handed_over();
+                    }
+                }
+                ui::Effect::Takes(takes) => {
+                    let _ = drag::answer(win.id(), takes);
+                }
+                ui::Effect::Finish => {
+                    let _ = drag::finish(win.id());
+                }
             }
         }
+        let most = std::time::Duration::from_millis(if app.busy() { 30 } else { 1000 });
+        let rest = app.rest(most);
         let redraw = app.take_redraw() || first;
         if redraw {
             first = false;
@@ -157,9 +175,11 @@ fn run_browser(start: Option<PathBuf>) -> Result<(), String> {
                 eprintln!("bfiles: presentation refused: {e}");
             }
         }
-        let timeout = if app.busy() { 30_000_000 } else { 1_000_000_000 };
+        let timeout = rest.as_nanos() as u64;
         let mut resize = None;
         let mut changed = false;
+        let mut wanted = shape;
+        let id = win.id();
         let result = win.wait_dispatch(timeout, |d| {
             let t = d.time_ns / 1_000_000;
             app.set_time(t);
@@ -180,6 +200,7 @@ fn run_browser(start: Option<PathBuf>) -> Result<(), String> {
                 Event::MouseButton { button, pressed, x, y } if *button == breengel::buttons::LEFT => {
                     down = *pressed;
                     app.pointer(&InputState::from_raw(x / s, y / s, u32::from(*pressed), u32::from(!*pressed), t));
+                    wanted = pointer::take();
                 }
                 // The right button opens the context menu; while it is open, its release and
                 // moves with it held reach the menu, which takes whichever button is held.
@@ -194,7 +215,14 @@ fn run_browser(start: Option<PathBuf>) -> Result<(), String> {
                 Event::MouseMove { x, y } => {
                     let b = u32::from(down || (right && app.context_open()));
                     app.pointer(&InputState::from_raw(x / s, y / s, b, b, t));
+                    wanted = pointer::take();
                 }
+                Event::DragOver { x, y, modifiers, kind } => {
+                    app.drag_over((x / s, y / s), modifiers.alt, || if kind == ui::FILES { drag::read(id).ok() } else { None });
+                }
+                Event::DragLeave => app.drag_leave(),
+                Event::DragDrop { x, y, modifiers } => app.drag_drop((x / s, y / s), modifiers.alt),
+                Event::DragEnded => app.drag_ended(),
                 Event::Scroll { delta_y, .. } => app.wheel(*delta_y),
                 Event::PointerCancel => {
                     down = false;
@@ -225,6 +253,10 @@ fn run_browser(start: Option<PathBuf>) -> Result<(), String> {
                 Ok(()) => app.resize(w as i32 / s, h as i32 / s),
                 Err(e) => eprintln!("bfiles: resize refused: {w}x{h}: {e}"),
             }
+        }
+        if wanted != shape {
+            shape = wanted;
+            let _ = drag::pointer(win.id(), shape);
         }
         if count != 0 && !changed {
             let _ = win.commit_no_change();

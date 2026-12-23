@@ -1,0 +1,64 @@
+.TH CHMEM 8 "December 2026" Wonderland "Administration"
+.SH NAME
+chmem \- set memory online or offline
+.SH SYNOPSIS
+.B chmem
+[\fIoptions\fR] {\fB\-e\fR | \fB\-d\fR} {\fIsize\fR | \fIrange\fR | \fB\-b\fR \fIblockrange\fR}
+.SH DESCRIPTION
+Set blocks of the machine's memory online or offline, through the files of
+/sys/devices/system/memory. lsmem(1) lists the blocks and their size.
+.PP
+A
+.I size
+is in MiB, or takes a suffix such as m, g, or t. It must be a multiple of the
+block size. chmem enables blocks from the lowest one up, and disables them
+from the highest one down, passing over those the kernel refuses.
+.PP
+A
+.I range
+is two addresses in the form 0xSTART\-0xEND, as lsmem shows them. A
+.I blockrange
+is a block number, or two joined by a hyphen.
+.PP
+Without \-\-zone, a block that can join the Movable zone does so, which lets
+it go offline again.
+.SH OPTIONS
+.TP
+.BR \-b ", " \-\-blocks
+The operand is a block number or a range of them.
+.TP
+.BR \-d ", " \-\-disable
+Set the memory offline.
+.TP
+.BR \-e ", " \-\-enable
+Set the memory online.
+.TP
+.BR \-z ", " \-\-zone " " \fIzone\fR
+Change only blocks that can be in this zone: DMA, DMA32, Normal, Highmem,
+Movable, or Device. Case does not matter. A block whose zones the system does
+not tell is never taken offline with this option. When it does not tell those
+of the first block, \-\-enable ignores the option with a warning.
+.TP
+.BR \-v ", " \-\-verbose
+Report each block.
+.TP
+.BR \-h ", " \-\-help
+Show the help and exit.
+.TP
+.BR \-V ", " \-\-version
+Show the version and exit.
+.SH EXIT STATUS
+0 when all of the memory was set, 64 when part of it was, and 1 when none
+was or an option is refused. Memory in a range that was already in the state
+asked for counts as set.
+.SH NOTES
+Changing memory needs root. Breenix lists its memory blocks and keeps them
+all online: it refuses each change with "Operation not supported".
+.SH EXAMPLE
+.EX
+chmem --enable 1g
+chmem -v -d 0x0000000180000000-0x00000001ffffffff
+chmem -e -b 10-12
+.EE
+.SH SEE ALSO
+lsmem(1)

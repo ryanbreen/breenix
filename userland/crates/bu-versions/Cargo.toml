@@ -14,6 +14,7 @@ name = "version"
 harness = false
 
 [dev-dependencies]
+ac = { path = "../../ac" }
 accessdb = { path = "../../accessdb" }
 accton = { path = "../../accton" }
 addgroup = { path = "../../addgroup" }
@@ -63,9 +64,11 @@ chacl = { path = "../../chacl" }
 chage = { path = "../../chage" }
 chattr = { path = "../../chattr" }
 chcon = { path = "../../chcon" }
+chcpu = { path = "../../chcpu" }
 chfn = { path = "../../chfn" }
 chgpasswd = { path = "../../chgpasswd" }
 chgrp = { path = "../../chgrp" }
+chmem = { path = "../../chmem" }
 chmod = { path = "../../chmod" }
 choom = { path = "../../choom" }
 chown = { path = "../../chown" }
@@ -83,6 +86,7 @@ colcrt = { path = "../../colcrt" }
 colrm = { path = "../../colrm" }
 column = { path = "../../column" }
 comm = { path = "../../comm" }
+coresched = { path = "../../coresched" }
 cp = { path = "../../cp" }
 cpio = { path = "../../cpio" }
 cron = { path = "../../cron" }
@@ -117,6 +121,7 @@ dosfsck = { path = "../../dosfsck" }
 dosfslabel = { path = "../../dosfslabel" }
 du = { path = "../../du" }
 dump-acct = { path = "../../dump-acct" }
+dump-utmp = { path = "../../dump-utmp" }
 dumpe2fs = { path = "../../dumpe2fs" }
 dumpkeys = { path = "../../dumpkeys" }
 e2freefrag = { path = "../../e2freefrag" }
@@ -128,6 +133,7 @@ echo = { path = "../../echo" }
 ed = { path = "../../ed" }
 egrep = { path = "../../egrep" }
 elfedit = { path = "../../elfedit" }
+enosys = { path = "../../enosys" }
 env = { path = "../../env" }
 envsubst = { path = "../../envsubst" }
 ex = { path = "../../ex" }
@@ -172,6 +178,7 @@ getconf = { path = "../../getconf" }
 getent = { path = "../../getent" }
 getfacl = { path = "../../getfacl" }
 getfattr = { path = "../../getfattr" }
+getino = { path = "../../getino" }
 getkeycodes = { path = "../../getkeycodes" }
 getopt = { path = "../../getopt" }
 getsubids = { path = "../../getsubids" }
@@ -219,6 +226,7 @@ ipcmk = { path = "../../ipcmk" }
 ipcrm = { path = "../../ipcrm" }
 ipcs = { path = "../../ipcs" }
 ipmaddr = { path = "../../ipmaddr" }
+iptunnel = { path = "../../iptunnel" }
 irqtop = { path = "../../irqtop" }
 isosize = { path = "../../isosize" }
 join = { path = "../../join" }
@@ -252,6 +260,7 @@ logoutd = { path = "../../logoutd" }
 logrotate = { path = "../../logrotate" }
 logsave = { path = "../../logsave" }
 look = { path = "../../look" }
+losetup = { path = "../../losetup" }
 ls = { path = "../../ls" }
 lsattr = { path = "../../lsattr" }
 lsblk = { path = "../../lsblk" }
@@ -263,6 +272,7 @@ lsirq = { path = "../../lsirq" }
 lslocks = { path = "../../lslocks" }
 lslogins = { path = "../../lslogins" }
 lsmem = { path = "../../lsmem" }
+lsns = { path = "../../lsns" }
 lsof = { path = "../../lsof" }
 lspci = { path = "../../lspci" }
 lsusb = { path = "../../lsusb" }
@@ -313,7 +323,9 @@ nameif = { path = "../../nameif" }
 nano = { path = "../../nano" }
 nc = { path = "../../nc" }
 netstat = { path = "../../netstat" }
+newgidmap = { path = "../../newgidmap" }
 newgrp = { path = "../../newgrp" }
+newuidmap = { path = "../../newuidmap" }
 newusers = { path = "../../newusers" }
 ngettext = { path = "../../ngettext" }
 nice = { path = "../../nice" }
@@ -324,6 +336,7 @@ nohup = { path = "../../nohup" }
 nologin = { path = "../../nologin" }
 nproc = { path = "../../nproc" }
 nroff = { path = "../../nroff" }
+nsenter = { path = "../../nsenter" }
 nslookup = { path = "../../nslookup" }
 ntpd = { path = "../../ntpd" }
 numfmt = { path = "../../numfmt" }
@@ -337,11 +350,13 @@ passwd = { path = "../../passwd" }
 paste = { path = "../../paste" }
 patch = { path = "../../patch" }
 pathchk = { path = "../../pathchk" }
+peekfd = { path = "../../peekfd" }
 pgrep = { path = "../../pgrep" }
 pidof = { path = "../../pidof" }
 pidstat = { path = "../../pidstat" }
 pidwait = { path = "../../pidwait" }
 ping = { path = "../../ping" }
+ping6 = { path = "../../ping6" }
 pinky = { path = "../../pinky" }
 pipesz = { path = "../../pipesz" }
 pkill = { path = "../../pkill" }
@@ -412,6 +427,7 @@ setfont = { path = "../../setfont" }
 setkeycodes = { path = "../../setkeycodes" }
 setleds = { path = "../../setleds" }
 setpgid = { path = "../../setpgid" }
+setpriv = { path = "../../setpriv" }
 setsid = { path = "../../setsid" }
 setterm = { path = "../../setterm" }
 setvtrgb = { path = "../../setvtrgb" }
@@ -449,6 +465,8 @@ sudo = { path = "../../sudo" }
 sulogin = { path = "../../sulogin" }
 sum = { path = "../../sum" }
 swaplabel = { path = "../../swaplabel" }
+swapoff = { path = "../../swapoff" }
+swapon = { path = "../../swapon" }
 switch_root = { path = "../../switch_root" }
 sync = { path = "../../sync" }
 sysctl = { path = "../../sysctl" }
@@ -485,6 +503,7 @@ tsort = { path = "../../tsort" }
 tty = { path = "../../tty" }
 tune2fs = { path = "../../tune2fs" }
 tzselect = { path = "../../tzselect" }
+uclampset = { path = "../../uclampset" }
 ul = { path = "../../ul" }
 umount = { path = "../../umount" }
 uname = { path = "../../uname" }
@@ -497,6 +516,7 @@ unix2dos = { path = "../../unix2dos" }
 unlink = { path = "../../unlink" }
 unlzma = { path = "../../unlzma" }
 unshar = { path = "../../unshar" }
+unshare = { path = "../../unshare" }
 unxz = { path = "../../unxz" }
 unzip = { path = "../../unzip" }
 unzstd = { path = "../../unzstd" }

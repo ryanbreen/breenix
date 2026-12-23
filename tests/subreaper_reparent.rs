@@ -98,12 +98,20 @@ pub mod syscall {{
             Ok(())
         }}
     }}
+    // The capability requests' handler takes PR_SET_NO_NEW_PRIVS here, and
+    // answers with its arguments, so a request that lost one shows.
+    pub mod capability {{
+        pub fn prctl(option: u32, args: [u64; 4]) -> Option<crate::syscall::SyscallResult> {{
+            (option == 38).then(|| crate::syscall::SyscallResult::Err(args[0] * 1000 + args[1] * 100 + args[2] * 10 + args[3]))
+        }}
+    }}
     #[path = {path:?}]
     pub mod prctl;
 }}
 #[test]
 fn requests() {{
-    use syscall::{{prctl::sys_prctl, SyscallResult::{{Ok, Err}}}};
+    use syscall::{{prctl, SyscallResult::{{Ok, Err}}}};
+    let sys_prctl = |option, a, b| prctl::sys_prctl(option, a, b, 0, 0);
     *process::manager() = Some(process::Manager {{ row: process::Row {{ reaper: ReaperState::try_new_process().unwrap() }} }});
     let mut value = [99i32, 123i32];
     assert_eq!(sys_prctl(0x42520008, value.as_mut_ptr() as u64, 0), Ok(0));
@@ -130,6 +138,8 @@ fn requests() {{
     assert_eq!(sys_prctl(0x4252000b, 7, 0), Err(1007));
     assert_eq!(sys_prctl(0x4252000c, 8, 0), Err(2008));
     assert_eq!(sys_prctl(0x4252000d, 4, 9), Err(3409));
+    assert_eq!(prctl::sys_prctl(38, 1, 2, 3, 4), Err(1234));
+    assert_eq!(prctl::sys_prctl(0x1_0000_0026, 1, 2, 3, 4), Err(1234));
 }}
 "#));
 }
@@ -279,7 +289,7 @@ fn shared_dispatch_and_public_request_ids() {
     let dispatch = fs::read_to_string(root.join("kernel/src/syscall/mod.rs")).unwrap();
     assert!(dispatch.contains("pub const PRCTL_SYSCALL_NUMBER: u64 = 157;"));
     assert!(dispatch.contains("pub const PRCTL_SYSCALL_NUMBER: u64 = 167;"));
-    assert!(item(&dispatch, "pub fn dispatch_numbered(").contains("PRCTL_SYSCALL_NUMBER => prctl::sys_prctl(a[0], a[1], a[2])"));
+    assert!(item(&dispatch, "pub fn dispatch_numbered(").contains("PRCTL_SYSCALL_NUMBER => prctl::sys_prctl(a[0], a[1], a[2], a[3], a[4])"));
     let prctl = fs::read_to_string(root.join("kernel/src/syscall/prctl.rs")).unwrap();
     assert!(prctl.contains("0x42520007"));
     assert!(prctl.contains("0x42520008"));

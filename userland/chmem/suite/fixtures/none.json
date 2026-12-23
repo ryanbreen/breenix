@@ -1,0 +1,12 @@
+{
+  "entries": [
+    {"kind": "directory", "path": "etc"},
+    {"kind": "directory", "path": "sys"},
+    {"kind": "directory", "path": "sys/devices"},
+    {"kind": "directory", "path": "sys/devices/system"},
+    {"kind": "directory", "path": "sys/devices/system/cpu"},
+    {"kind": "file", "path": "etc/passwd", "text": "root:x:0:0:root:/root:/bin/sh\n"},
+    {"kind": "file", "path": "etc/group", "text": "root:x:0:\n"},
+    {"kind": "file", "path": "etc/shadow", "mode": "0600", "text": "root:*:20000:0:99999:7:::\n"}
+  ]
+}

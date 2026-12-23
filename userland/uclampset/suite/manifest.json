@@ -1,0 +1,20 @@
+{
+  "format": 1,
+  "program": "uclampset",
+  "binary": "uclampset",
+  "provenance": "uclampset(1) on a kernel without utilization clamps, and its argument errors.",
+  "cases": [
+    {"id":"command","argv":["-m","100","-M","200","echo","hi"],"source":"gnu"},
+    {"id":"command-verbose","argv":["-v","-R","-M","1024","echo","hi"],"source":"gnu"},
+    {"id":"no-process","argv":["-p","2000000000"],"source":"gnu"},
+    {"id":"system","argv":["-s"],"source":"gnu"},
+    {"id":"system-min","argv":["--system","-m","100"],"source":"gnu"},
+    {"id":"no-tasks","argv":["-a","-p","2000000000"],"source":"gnu"},
+    {"id":"no-command","argv":["-m","100"],"source":"gnu"},
+    {"id":"bad-min","argv":["-m","x","echo","hi"],"source":"gnu"},
+    {"id":"bad-max","argv":["-M","1.5","echo","hi"],"source":"gnu"},
+    {"id":"bad-pid","argv":["--pid","abc"],"source":"gnu"},
+    {"id":"bad-option","argv":["-x"],"source":"gnu"},
+    {"id":"no-value","argv":["-p"],"source":"gnu"}
+  ]
+}

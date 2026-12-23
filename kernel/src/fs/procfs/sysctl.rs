@@ -36,6 +36,7 @@ catalog! {
     Shmall => "/kernel/shmall",
     Shmmni => "/kernel/shmmni",
     Ngroups => "/kernel/ngroups_max",
+    CapLastCap => "/kernel/cap_last_cap",
     Timeslice => "/kernel/sched_rr_timeslice_ms",
     Random => "/kernel/random",
     Uuid => "/kernel/random/uuid",

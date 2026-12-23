@@ -27,6 +27,7 @@ use libgfx::surface::Surface as FrameBuf;
 
 use crate::drawing as shapes;
 use crate::input::{InputState, Key, KeyInput};
+use crate::pointer;
 use crate::rect::Rect;
 use crate::theme::Theme;
 use crate::tree::{Flag, Node, Role};
@@ -143,6 +144,7 @@ impl SplitPane {
         if !self.enabled { return SplitEvent::None; }
         let over = self.grab().contains(input.mouse_x, input.mouse_y);
         self.hovered = over && !input.mouse_down || self.dragging;
+        if self.hovered || over && input.mouse_pressed { pointer::want(pointer::Shape::ResizeColumns); }
         if input.mouse_pressed && over {
             if self.last_press.is_some_and(|t| input.time_ms.saturating_sub(t) <= DOUBLE_CLICK_MS) {
                 self.last_press = None;
@@ -181,7 +183,7 @@ impl SplitPane {
         let line = self.divider();
         if line.h <= 0 || self.rect.w <= 0 { return; }
         let color = if !self.enabled {
-            theme.separator
+            theme.separator.blend(theme.panel_bg, 120)
         } else if self.dragging || self.focused {
             theme.accent
         } else if self.hovered {

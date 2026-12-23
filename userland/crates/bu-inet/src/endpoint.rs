@@ -24,6 +24,13 @@ pub fn fields(line: &[u8]) -> impl Iterator<Item = &[u8]> {
         .split(u8::is_ascii_whitespace)
         .filter(|s| !s.is_empty())
 }
+/// The first name /etc/hosts gives an address.
+pub fn hosts_name(ip: IpAddr) -> Option<Vec<u8>> {
+    config("/etc/hosts").ok()?.split(|b| *b == b'\n').find_map(|line| {
+        let mut words = fields(line);
+        (words.next().and_then(crate::parse_ip) == Some(ip)).then(|| words.next().map(Vec::from)).flatten()
+    })
+}
 pub fn service(name: &[u8], proto: &[u8]) -> io::Result<u16> {
     if let Ok(p) = std::str::from_utf8(name).unwrap_or("").parse() {
         return Ok(p);
@@ -92,6 +99,11 @@ pub fn endpoints(host: &[u8], port: u16) -> io::Result<Vec<SocketAddr>> {
 /// libc wording cannot leak into client diagnostics.
 pub fn reason(error: &io::Error) -> String {
     use io::ErrorKind::*;
+    // EMSGSIZE, for which std has no kind.
+    let too_long = if cfg!(any(target_os = "linux", target_os = "breenix")) { 90 } else { 40 };
+    if error.raw_os_error() == Some(too_long) {
+        return "Message too long".into();
+    }
     match error.kind() {
         ConnectionRefused => "Connection refused",
         ConnectionReset => "Connection reset by peer",
@@ -99,6 +111,7 @@ pub fn reason(error: &io::Error) -> String {
         HostUnreachable => "No route to host",
         NetworkUnreachable => "Network is unreachable",
         AddrInUse => "Address already in use",
+        AddrNotAvailable => "Cannot assign requested address",
         _ => {
             let text = error.to_string();
             return match text.split_once(" (os error ") {

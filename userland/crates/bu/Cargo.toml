@@ -20,8 +20,15 @@ bu-pager = { path = "../bu-pager" }
 
 [dependencies]
 chgpasswd = { path = "../../chgpasswd" }
+enosys = { path = "../../enosys" }
+getino = { path = "../../getino" }
+iptunnel = { path = "../../iptunnel" }
+losetup = { path = "../../losetup" }
+lsns = { path = "../../lsns" }
 newusers = { path = "../../newusers" }
 groupmems = { path = "../../groupmems" }
+nsenter = { path = "../../nsenter" }
+peekfd = { path = "../../peekfd" }
 pwconv = { path = "../../pwconv" }
 pwunconv = { path = "../../pwunconv" }
 grpconv = { path = "../../grpconv" }
@@ -38,6 +45,7 @@ objcopy = { path = "../../objcopy" }
 objdump = { path = "../../objdump" }
 ranlib = { path = "../../ranlib" }
 readelf = { path = "../../readelf" }
+setpriv = { path = "../../setpriv" }
 size = { path = "../../size" }
 strip = { path = "../../strip" }
 debugfs = { path = "../../debugfs" }
@@ -51,6 +59,7 @@ socat = { path = "../../socat" }
 iconv = { path = "../../iconv" }
 locale = { path = "../../locale" }
 localedef = { path = "../../localedef" }
+unshare = { path = "../../unshare" }
 zic = { path = "../../zic" }
 zdump = { path = "../../zdump" }
 tzselect = { path = "../../tzselect" }
@@ -517,6 +526,12 @@ runcon = { path = "../../runcon" }
 setarch = { path = "../../setarch" }
 fsfreeze = { path = "../../fsfreeze" }
 lsmem = { path = "../../lsmem" }
+ac = { path = "../../ac" }
+chcpu = { path = "../../chcpu" }
+chmem = { path = "../../chmem" }
+coresched = { path = "../../coresched" }
+dump-utmp = { path = "../../dump-utmp" }
+uclampset = { path = "../../uclampset" }
 getfacl = { path = "../../getfacl" }
 setfacl = { path = "../../setfacl" }
 chacl = { path = "../../chacl" }
@@ -581,6 +596,11 @@ cron = { path = "../../cron" }
 expiry = { path = "../../expiry" }
 lslogins = { path = "../../lslogins" }
 logoutd = { path = "../../logoutd" }
+newgidmap = { path = "../../newgidmap" }
+newuidmap = { path = "../../newuidmap" }
+ping6 = { path = "../../ping6" }
+swapoff = { path = "../../swapoff" }
+swapon = { path = "../../swapon" }
 
 [[test]]
 name = "entry"

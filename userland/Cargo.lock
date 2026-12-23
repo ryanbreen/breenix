@@ -3,6 +3,18 @@
 version = 4
 
 [[package]]
+name = "ac"
+version = "0.1.0"
+dependencies = [
+ "bu-acct",
+ "bu-diag",
+ "bu-opt",
+ "bu-sys",
+ "bu-time",
+ "bu-utmp",
+]
+
+[[package]]
 name = "accessdb"
 version = "0.1.0"
 dependencies = [
@@ -321,6 +333,7 @@ dependencies = [
 name = "bu"
 version = "0.1.5"
 dependencies = [
+ "ac",
  "accessdb",
  "accton",
  "addgroup",
@@ -374,9 +387,11 @@ dependencies = [
  "chage",
  "chattr",
  "chcon",
+ "chcpu",
  "chfn",
  "chgpasswd",
  "chgrp",
+ "chmem",
  "chmod",
  "choom",
  "chown",
@@ -394,6 +409,7 @@ dependencies = [
  "colrm",
  "column",
  "comm",
+ "coresched",
  "cp",
  "cpio",
  "cron",
@@ -428,6 +444,7 @@ dependencies = [
  "dosfslabel",
  "du",
  "dump-acct",
+ "dump-utmp",
  "dumpe2fs",
  "dumpkeys",
  "e2freefrag",
@@ -439,6 +456,7 @@ dependencies = [
  "ed",
  "egrep",
  "elfedit",
+ "enosys",
  "env",
  "envsubst",
  "ex",
@@ -483,6 +501,7 @@ dependencies = [
  "getent",
  "getfacl",
  "getfattr",
+ "getino",
  "getkeycodes",
  "getopt",
  "getsubids",
@@ -530,6 +549,7 @@ dependencies = [
  "ipcrm",
  "ipcs",
  "ipmaddr",
+ "iptunnel",
  "irqtop",
  "isosize",
  "join",
@@ -563,6 +583,7 @@ dependencies = [
  "logrotate",
  "logsave",
  "look",
+ "losetup",
  "ls",
  "lsattr",
  "lsblk",
@@ -574,6 +595,7 @@ dependencies = [
  "lslocks",
  "lslogins",
  "lsmem",
+ "lsns",
  "lsof",
  "lspci",
  "lsusb",
@@ -624,7 +646,9 @@ dependencies = [
  "nano",
  "nc",
  "netstat",
+ "newgidmap",
  "newgrp",
+ "newuidmap",
  "newusers",
  "ngettext",
  "nice",
@@ -635,6 +659,7 @@ dependencies = [
  "nologin",
  "nproc",
  "nroff",
+ "nsenter",
  "nslookup",
  "ntpd",
  "numfmt",
@@ -648,11 +673,13 @@ dependencies = [
  "paste",
  "patch",
  "pathchk",
+ "peekfd",
  "pgrep",
  "pidof",
  "pidstat",
  "pidwait",
  "ping",
+ "ping6",
  "pinky",
  "pipesz",
  "pkill",
@@ -723,6 +750,7 @@ dependencies = [
  "setkeycodes",
  "setleds",
  "setpgid",
+ "setpriv",
  "setsid",
  "setterm",
  "setvtrgb",
@@ -760,6 +788,8 @@ dependencies = [
  "sulogin",
  "sum",
  "swaplabel",
+ "swapoff",
+ "swapon",
  "switch_root",
  "sync",
  "sysctl",
@@ -796,6 +826,7 @@ dependencies = [
  "tty",
  "tune2fs",
  "tzselect",
+ "uclampset",
  "ul",
  "umount",
  "uname",
@@ -808,6 +839,7 @@ dependencies = [
  "unlink",
  "unlzma",
  "unshar",
+ "unshare",
  "unxz",
  "unzip",
  "unzstd",
@@ -1094,6 +1126,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "bu-filter"
+version = "0.1.0"
+dependencies = [
+ "bu-regex",
+]
+
+[[package]]
 name = "bu-fixture"
 version = "0.1.0"
 dependencies = [
@@ -1334,6 +1373,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "bu-privilege"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-intarg",
+ "bu-sys",
+]
+
+[[package]]
 name = "bu-probe"
 version = "0.1.0"
 dependencies = [
@@ -1393,6 +1441,7 @@ dependencies = [
 name = "bu-sched"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-proc",
  "bu-sys",
 ]
@@ -1419,6 +1468,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "bu-subid"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-privilege",
+ "bu-sys",
+]
+
+[[package]]
 name = "bu-sudoers"
 version = "0.1.0"
 dependencies = [
@@ -1429,6 +1487,12 @@ dependencies = [
 [[package]]
 name = "bu-swap"
 version = "0.1.0"
+dependencies = [
+ "bu-mount",
+ "bu-probe",
+ "bu-sys",
+ "bu-uuid",
+]
 
 [[package]]
 name = "bu-sys"
@@ -1443,6 +1507,14 @@ name = "bu-syslog"
 version = "0.1.0"
 dependencies = [
  "bu-time",
+]
+
+[[package]]
+name = "bu-table"
+version = "0.1.0"
+dependencies = [
+ "bu-locale",
+ "bu-mount",
 ]
 
 [[package]]
@@ -1506,6 +1578,7 @@ dependencies = [
 name = "bu-versions"
 version = "0.1.0"
 dependencies = [
+ "ac",
  "accessdb",
  "accton",
  "addgroup",
@@ -1556,9 +1629,11 @@ dependencies = [
  "chage",
  "chattr",
  "chcon",
+ "chcpu",
  "chfn",
  "chgpasswd",
  "chgrp",
+ "chmem",
  "chmod",
  "choom",
  "chown",
@@ -1576,6 +1651,7 @@ dependencies = [
  "colrm",
  "column",
  "comm",
+ "coresched",
  "cp",
  "cpio",
  "cron",
@@ -1610,6 +1686,7 @@ dependencies = [
  "dosfslabel",
  "du",
  "dump-acct",
+ "dump-utmp",
  "dumpe2fs",
  "dumpkeys",
  "e2freefrag",
@@ -1621,6 +1698,7 @@ dependencies = [
  "ed",
  "egrep",
  "elfedit",
+ "enosys",
  "env",
  "envsubst",
  "ex",
@@ -1666,6 +1744,7 @@ dependencies = [
  "getent",
  "getfacl",
  "getfattr",
+ "getino",
  "getkeycodes",
  "getopt",
  "getsubids",
@@ -1713,6 +1792,7 @@ dependencies = [
  "ipcrm",
  "ipcs",
  "ipmaddr",
+ "iptunnel",
  "irqtop",
  "isosize",
  "join",
@@ -1746,6 +1826,7 @@ dependencies = [
  "logrotate",
  "logsave",
  "look",
+ "losetup",
  "ls",
  "lsattr",
  "lsblk",
@@ -1757,6 +1838,7 @@ dependencies = [
  "lslocks",
  "lslogins",
  "lsmem",
+ "lsns",
  "lsof",
  "lspci",
  "lsusb",
@@ -1807,7 +1889,9 @@ dependencies = [
  "nano",
  "nc",
  "netstat",
+ "newgidmap",
  "newgrp",
+ "newuidmap",
  "newusers",
  "ngettext",
  "nice",
@@ -1818,6 +1902,7 @@ dependencies = [
  "nologin",
  "nproc",
  "nroff",
+ "nsenter",
  "nslookup",
  "ntpd",
  "numfmt",
@@ -1831,11 +1916,13 @@ dependencies = [
  "paste",
  "patch",
  "pathchk",
+ "peekfd",
  "pgrep",
  "pidof",
  "pidstat",
  "pidwait",
  "ping",
+ "ping6",
  "pinky",
  "pipesz",
  "pkill",
@@ -1906,6 +1993,7 @@ dependencies = [
  "setkeycodes",
  "setleds",
  "setpgid",
+ "setpriv",
  "setsid",
  "setterm",
  "setvtrgb",
@@ -1943,6 +2031,8 @@ dependencies = [
  "sulogin",
  "sum",
  "swaplabel",
+ "swapoff",
+ "swapon",
  "switch_root",
  "sync",
  "sysctl",
@@ -1979,6 +2069,7 @@ dependencies = [
  "tty",
  "tune2fs",
  "tzselect",
+ "uclampset",
  "ul",
  "umount",
  "uname",
@@ -1991,6 +2082,7 @@ dependencies = [
  "unlink",
  "unlzma",
  "unshar",
+ "unshare",
  "unxz",
  "unzip",
  "unzstd",
@@ -2279,6 +2371,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "chcpu"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-sched",
+ "bu-sys",
+ "lsmem",
+]
+
+[[package]]
 name = "chfn"
 version = "0.1.1"
 dependencies = [
@@ -2297,6 +2400,17 @@ name = "chgrp"
 version = "0.1.5"
 dependencies = [
  "chown",
+]
+
+[[package]]
+name = "chmem"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-intarg",
+ "bu-opt",
+ "bu-sys",
+ "lsmem",
 ]
 
 [[package]]
@@ -2468,6 +2582,17 @@ dependencies = [
  "bu-locale",
  "bu-opt",
  "bu-quote",
+ "bu-sys",
+]
+
+[[package]]
+name = "coresched"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-intarg",
+ "bu-opt",
+ "bu-sched",
  "bu-sys",
 ]
 
@@ -2814,6 +2939,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "dump-utmp"
+version = "0.1.0"
+dependencies = [
+ "bu-acct",
+ "bu-diag",
+ "bu-opt",
+ "bu-sys",
+ "bu-time",
+ "bu-utmp",
+]
+
+[[package]]
 name = "dumpe2fs"
 version = "0.1.1"
 dependencies = [
@@ -2898,6 +3035,16 @@ name = "elfedit"
 version = "0.1.1"
 dependencies = [
  "bu-elf",
+]
+
+[[package]]
+name = "enosys"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-intarg",
+ "bu-opt",
+ "bu-sys",
 ]
 
 [[package]]
@@ -3349,6 +3496,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "getino"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-intarg",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
 name = "getkeycodes"
 version = "0.1.0"
 dependencies = [
@@ -3373,6 +3530,7 @@ name = "getsubids"
 version = "0.1.0"
 dependencies = [
  "bu-diag",
+ "bu-subid",
  "bu-sys",
 ]
 
@@ -3804,6 +3962,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "iptunnel"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-sys",
+]
+
+[[package]]
 name = "irqtop"
 version = "0.1.1"
 dependencies = [
@@ -4126,6 +4292,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "losetup"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-intarg",
+ "bu-mount",
+ "bu-opt",
+ "bu-sys",
+ "bu-table",
+]
+
+[[package]]
 name = "ls"
 version = "0.1.5"
 dependencies = [
@@ -4189,6 +4367,7 @@ name = "lsfd"
 version = "0.1.1"
 dependencies = [
  "bu-diag",
+ "bu-filter",
  "bu-holds",
  "bu-mount",
  "bu-proc",
@@ -4238,6 +4417,20 @@ dependencies = [
  "bu-diag",
  "bu-opt",
  "bu-sys",
+ "bu-table",
+]
+
+[[package]]
+name = "lsns"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-filter",
+ "bu-mount",
+ "bu-opt",
+ "bu-proc",
+ "bu-sys",
+ "bu-table",
 ]
 
 [[package]]
@@ -4692,10 +4885,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "newgidmap"
+version = "0.1.0"
+dependencies = [
+ "bu-subid",
+ "bu-sys",
+]
+
+[[package]]
 name = "newgrp"
 version = "0.1.1"
 dependencies = [
  "bu-shadow",
+]
+
+[[package]]
+name = "newuidmap"
+version = "0.1.0"
+dependencies = [
+ "bu-subid",
+ "bu-sys",
 ]
 
 [[package]]
@@ -4785,6 +4994,17 @@ dependencies = [
  "bu-man",
  "bu-opt",
  "bu-roff",
+ "bu-sys",
+]
+
+[[package]]
+name = "nsenter"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-intarg",
+ "bu-opt",
+ "bu-privilege",
  "bu-sys",
 ]
 
@@ -4922,6 +5142,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "peekfd"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-intarg",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
 name = "pgrep"
 version = "0.1.5"
 dependencies = [
@@ -4961,10 +5191,18 @@ name = "ping"
 version = "0.1.1"
 dependencies = [
  "bu-diag",
+ "bu-dns",
  "bu-inet",
  "bu-opt",
  "bu-sys",
  "libbreenix",
+]
+
+[[package]]
+name = "ping6"
+version = "0.1.0"
+dependencies = [
+ "ping",
 ]
 
 [[package]]
@@ -5621,6 +5859,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "setpriv"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-intarg",
+ "bu-opt",
+ "bu-privilege",
+ "bu-sys",
+]
+
+[[package]]
 name = "setsid"
 version = "0.1.5"
 dependencies = [
@@ -5978,6 +6227,30 @@ dependencies = [
  "bu-swap",
  "bu-sys",
  "bu-uuid",
+]
+
+[[package]]
+name = "swapoff"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-swap",
+ "bu-sys",
+]
+
+[[package]]
+name = "swapon"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-intarg",
+ "bu-opt",
+ "bu-swap",
+ "bu-sys",
+ "bu-table",
+ "bu-uuid",
+ "lsmem",
 ]
 
 [[package]]
@@ -6339,6 +6612,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "uclampset"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-intarg",
+ "bu-opt",
+ "bu-proc",
+ "bu-sched",
+ "bu-sys",
+]
+
+[[package]]
 name = "ul"
 version = "0.1.1"
 dependencies = [
@@ -6448,6 +6733,17 @@ version = "0.1.0"
 dependencies = [
  "bu-diag",
  "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
+name = "unshare"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-intarg",
+ "bu-opt",
+ "bu-privilege",
  "bu-sys",
 ]
 

@@ -1,0 +1,1 @@
+{prog}: Core scheduling is not supported on this system. Either SMT is unavailable or your kernel does not support CONFIG_SCHED_CORE.

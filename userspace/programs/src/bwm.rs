@@ -87,6 +87,8 @@ use desk::*;
 #[path = "bwm/stack.rs"]
 mod stack;
 use stack::Stack;
+#[path = "bwm/menu.rs"]
+mod menu;
 #[path = "bwm/chrome.rs"]
 mod chrome;
 use chrome::*;
@@ -102,6 +104,13 @@ mod clipboard;
 mod clipboard_server;
 #[path = "bwm/clipboard_socket.rs"]
 mod clipboard_socket;
+
+#[path = "bwm/drag.rs"]
+mod drag;
+#[path = "bwm/drag_socket.rs"]
+mod drag_socket;
+#[path = "bwm/drag_desk.rs"]
+mod drag_desk;
 
 #[path = "bwm/clock.rs"]
 mod clock;
@@ -170,7 +179,7 @@ fn main() {
     print!("[bwm] settings font.size={} clock.visible={}\n", settings().font_size, settings().clock_visible);
     let signal_wake = initialize_shutdown();
     if !greeter && std::env::var_os("BREENIX_SESSION").is_some_and(|session| session == "desktop") {
-        chrome::enable_session_menu();
+        menu::enable();
     }
     print!("[bwm] Breenix Window Manager starting... (v2-chromeless-skip)\n");
 
@@ -472,6 +481,7 @@ fn main() {
         clipboard_socket::Server::open().map_err(|e| eprintln!("[bwm] clipboard socket: {e}")).ok()
     };
     let mut display_server = display_socket::Server::open().map_err(|e| eprintln!("[bwm] display socket: {e}")).ok();
+    let mut drags = drag_desk::DragDesk::open(greeter);
     let mut poll_fds = vec![
         io::PollFd { fd: stream.fd(), events: io::poll_events::POLLIN as i16, revents: 0 },
         io::PollFd { fd: scene_fd, events: io::poll_events::POLLIN as i16, revents: 0 },
@@ -509,11 +519,11 @@ fn main() {
             (full_redraw || content_dirty || windows_dirty) && hold.is_none(), display_lost, now, monotonic_ns,
             wake::Deadlines {
                 presentation: hold,
-                closing: closer.deadline(),
+                closing: closer.deadline().into_iter().chain(drags.deadline()).min(),
                 clipboard: clipboard.as_ref().and_then(|c| c.deadline()).into_iter().chain(display_server.as_ref().and_then(|s| s.deadline())).min(),
                 repeat: timing.deadline(),
                 launch: children.deadline(),
-                check_after_ms: if resizing.is_none() {
+                check_after_ms: if resizing.is_none() && !drags.active() {
                     windows.iter().filter(|w| (validation.pending(w.window_id)
                         || validation.prompt_ready(w.window_id, gpu.sampled_commit(w.window_id)))
                         && shown.iter().any(|(id, _)| *id == w.window_id))
@@ -531,6 +541,7 @@ fn main() {
         poll_fds.push(io::PollFd { fd: signal_wake.fd(), events: io::poll_events::POLLIN as i16, revents: 0 });
         if let Some(clipboard) = &clipboard { clipboard.append_poll(&mut poll_fds); }
         if let Some(server) = &display_server { server.append_poll(&mut poll_fds); }
+        drags.append_poll(&mut poll_fds);
         for fd in poll_fds.iter_mut() {
             fd.revents = 0;
         }
@@ -541,6 +552,7 @@ fn main() {
         prompt_watchers.retain(|id| validation.prompt_pending(id));
         signal_wake.drain();
         if let Some(clipboard) = &mut clipboard { clipboard.service(&poll_fds, libbreenix::ui_clock::now_ns()); }
+        drags.service(&poll_fds, &mut pointer_routes, &ui_font);
         let mut switched = false;
         if let Some(server) = &mut display_server {
             server.service(&poll_fds, libbreenix::ui_clock::now_ns(), |command| {
@@ -660,6 +672,7 @@ fn main() {
         }
 
         send_pointer_notices(pointer_routes.reconcile(&stack, &pointer_contents(&windows)));
+        drags.settle(&windows, &stack);
 
         // Dirty rect tracking is shared by the records drained in this epoch.
         let mut dirty_x0 = i32::MAX;
@@ -713,6 +726,14 @@ fn main() {
                             Chord::None => {}
                         }
                     }
+                    // Escape closes an open session menu, and goes no further.
+                    if !consumed && event.code == key::ESC && menu::close() {
+                        compose_full_redraw(&mut gpu, &windows, &stack, &clock_text, &mut ui_font);
+                        full_redraw = true;
+                        consumed = true;
+                    }
+                    // Escape cancels a drag, whichever window has the keyboard.
+                    if !consumed && event.code == key::ESC && drags.cancel() { consumed = true; }
                     if consumed { consumed_keys.insert(slot); }
                 }
                 timing.key(event, stack.focus(), consumed, libbreenix::ui_clock::now_ns());
@@ -757,10 +778,9 @@ fn main() {
                 };
                 let chrome_active = chrome_device == Some(event.device)
                     && (dragging.is_some() || resizing.is_some() || pressing.is_some());
-                let enabled = !chrome_active && pointer_content_enabled(
+                let enabled = !chrome_active && !drags.active() && pointer_content_enabled(
                     &windows, &stack, (new_mx, new_my), screen_h,
                 );
-                let was_grabbed = pointer_routes.grabbed(event.device);
                 let routed = pointer_routes.route(&mut stack, &pointer_contents(&windows),
                     event.device, (new_mx, new_my), enabled, action);
                 if let Some(transition) = routed.focus {
@@ -768,8 +788,14 @@ fn main() {
                     compose_full_redraw(&mut gpu, &windows, &stack, &clock_text, &mut ui_font);
                     full_redraw = true;
                 }
-                let new_click = routed.press_edge && event.code == key::BUTTON_LEFT
-                    && !pointer_routes.grabbed(event.device);
+                // A press elsewhere closes an open session menu, and still acts.
+                if menu::dismiss(&routed, (new_mx, new_my)) {
+                    compose_full_redraw(&mut gpu, &windows, &stack, &clock_text, &mut ui_font);
+                    full_redraw = true;
+                }
+                // A content grab owns further presses from its device, including over chrome.
+                let new_click = routed.fresh_press && event.code == key::BUTTON_LEFT
+                    && !pointer_routes.grabbed(event.device) && !drags.active();
                 let release_chrome = routed.release_edge && event.code == key::BUTTON_LEFT
                     && chrome_device == Some(event.device);
                 send_timed_pointer_notices(routed.notices, &mut clicks, event, (new_mx, new_my));
@@ -824,6 +850,14 @@ fn main() {
 
                 }
 
+                if drags.device() == Some(event.device) {
+                    if matches!(action, Action::Cancel) { drags.cancel(); }
+                    else if routed.release_edge && event.code == key::BUTTON_LEFT {
+                        drags.aim(&windows, &stack, (mouse_x, mouse_y), stream.modifiers.into(), screen_h);
+                        drags.release();
+                    }
+                }
+
                 // Release: end drag or route release event.
                 // Per-endpoint button tracking in the kernel prevents dual USB HID
                 // endpoints from racing (one endpoint can't cancel the other's press).
@@ -868,24 +902,15 @@ fn main() {
                     pressing = None;
                 }
 
-                // A content grab owns further presses from its device, including over chrome.
-                if new_click && !was_grabbed {
-                    let on_taskbar = mouse_y < px(look().taskbar_height) as i32;
-                    // A press anywhere else closes an open session menu, and still acts.
-                    if !on_taskbar && chrome::close_menu() {
-                        compose_full_redraw(&mut gpu, &windows, &stack, &clock_text, &mut ui_font);
-                        full_redraw = true;
-                    }
-                    if on_taskbar {
+                if new_click {
+                    if menu::takes((mouse_x, mouse_y)) {
                         // The taskbar's one control is a desktop session's menu.
-                        match chrome::taskbar_click(mouse_x, mouse_y, &mut ui_font) {
-                            chrome::BarClick::Nothing => (),
-                            chrome::BarClick::Menu => {
-                                compose_full_redraw(&mut gpu, &windows, &stack, &clock_text, &mut ui_font);
-                                full_redraw = true;
-                            }
-                            chrome::BarClick::LogOut => log_out(),
+                        let press = menu::press(menu_name(&mut ui_font), (mouse_x, mouse_y));
+                        if press != menu::Press::Nothing {
+                            compose_full_redraw(&mut gpu, &windows, &stack, &clock_text, &mut ui_font);
+                            full_redraw = true;
                         }
+                        if press == menu::Press::LogOut { log_out(); }
                     }
                     // Check appbar area
                     else if mouse_y >= (screen_h - px(look().appbar_height)) as i32 {
@@ -950,16 +975,27 @@ fn main() {
             }
 
             send_pointer_notices(pointer_routes.reconcile(&stack, &pointer_contents(&windows)));
+            drags.aim(&windows, &stack, (mouse_x, mouse_y), stream.modifiers.into(), screen_h);
             input::finish();
             timing.focus(stack.focus());
         }
 
         closer.service(&windows);
 
+        // The windows under a still pointer can change, and a drag may have just begun.
+        drags.aim(&windows, &stack, (mouse_x, mouse_y), stream.modifiers.into(), screen_h);
+        if let Some(id) = drags.take_landed() {
+            let transition = stack.raise(id);
+            publish_transition(&windows, &stack, transition);
+            compose_full_redraw(&mut gpu, &windows, &stack, &clock_text, &mut ui_font);
+            full_redraw = true;
+        }
+
         // Device retirement may follow a release evicted by reader pressure.
         // Run after the batch so queued clicks keep their source-time ordering.
         if input_ready {
             timing::retire_unregistered(&mut clicks, &mut consumed_keys, |device| stream.registered(device));
+            if drags.device().is_some_and(|device| !stream.registered(device)) { drags.cancel(); }
         }
 
         for repeat in timing.due(libbreenix::ui_clock::now_ns(), stack.focus()) {
@@ -970,13 +1006,17 @@ fn main() {
         if dragging.is_none() && resizing.is_none() {
             // While a control is held, only it lights.
             let over = control_over(&windows, &stack, mouse_x, mouse_y)
-                .filter(|at| pressing.is_none_or(|press| press.over(Some(*at))));
+                .filter(|at| !drags.active() && pressing.is_none_or(|press| press.over(Some(*at))));
             let hover_shape = match part_at(&windows, &stack, mouse_x, mouse_y) {
-                Some((_, Part::Edge(edge))) if pressing.is_none() => edge_shape(edge),
-                _ => cursor_shape::ARROW,
+                _ if drags.active() || pressing.is_some() => cursor_shape::ARROW,
+                Some((_, Part::Edge(edge))) if pointer_routes.holder().is_none() => edge_shape(edge),
+                _ => drags.shape(pointer_routes.over()),
             };
-            if let Some([x0, y0, x1, y1]) = hover_control(&mut gpu, &mut windows, &stack, &clock_text, over,
-                pressing.is_some(), &mut ui_font) {
+            let lit = [
+                hover_control(&mut gpu, &mut windows, &stack, &clock_text, over, pressing.is_some(), &mut ui_font),
+                hover_menu(&mut gpu, &windows, &stack, &clock_text, (mouse_x, mouse_y), &mut ui_font),
+            ];
+            for [x0, y0, x1, y1] in lit.into_iter().flatten() {
                 (dirty_x0, dirty_y0) = (dirty_x0.min(x0), dirty_y0.min(y0));
                 (dirty_x1, dirty_y1) = (dirty_x1.max(x1), dirty_y1.max(y1));
                 content_dirty = true;
@@ -984,6 +1024,8 @@ fn main() {
             cursor_dirty |= active_cursor_shape != hover_shape;
             active_cursor_shape = hover_shape;
         }
+
+        cursor_dirty |= drags.follow(&mut gpu, (mouse_x, mouse_y));
 
         // ── 4. Update chrome on real UI-clock seconds ──
         if clock.due() && clock_pace.ready(pacing_ns(),
@@ -1037,6 +1079,7 @@ fn main() {
                     damage.extend(drawn_pointer.map(|p| compositor::pointer_footprint(p, ui().scale as i32)));
                     damage.push(compositor::pointer_footprint(pointer, ui().scale as i32));
                 }
+                damage.extend(drags.take_damage());
                 frame_layers(&windows, &stack, &mut working_scene.layers);
                 working_scene.pointer = pointer;
                 let frame = gpu.compose(&working_scene.layers, cursor_pointer(pointer), &damage);
@@ -1101,7 +1144,7 @@ fn main() {
         }
         if let Some(publisher) = &mut desktop_tree {
             if let Err(error) = publisher.publish(&windows, &stack, [screen_w as i64, screen_h as i64],
-                &clock_text, drawn_pointer, &mut ui_font) {
+                &clock_text, drawn_pointer, &mut ui_font, drags.label().zip(gpu.label.as_ref().map(|l| l.rect))) {
                 eprintln!("[bwm] compositor tree publication failed: {}", error);
             }
         }
@@ -1119,7 +1162,8 @@ fn main() {
                 process::exit(1);
             }
             clock.acknowledged();
-            run_deferred_check(&mut validation, &mut gpu, &mut windows, &mut poll_fds, resizing.is_some(), strict_startup);
+            let moving = resizing.is_some() || gpu.label.is_some();
+            run_deferred_check(&mut validation, &mut gpu, &mut windows, &mut poll_fds, moving, strict_startup);
             prompt_watchers.retain(|id| validation.prompt_pending(id));
         }
     }
@@ -1327,6 +1371,7 @@ fn pointer_content_enabled(windows: &[Window], stack: &Stack, (x, y): (i32, i32)
     if y < px(look().taskbar_height) as i32 || y >= screen_h.saturating_sub(px(look().appbar_height)) as i32 {
         return false;
     }
+    if menu::covers(x, y) { return false; }
     // Chrome and its resize margin occlude lower content as in the existing hit path.
     ordered_windows(windows, stack).rev().filter(|w| !stack.minimized(w.window_id))
         .find(|w| w.hit_any(x, y) || w.hit_resize_edge(x, y).is_some())

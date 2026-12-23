@@ -1,0 +1,93 @@
+.TH SWAPOFF 8 "December 2026" Wonderland "Administration"
+.SH NAME
+swapoff \- stop swapping to devices and files
+.SH SYNOPSIS
+.B swapoff
+[\fB\-v\fR]
+.IR area ...
+.br
+.B swapoff \-a
+[\fB\-v\fR]
+.SH DESCRIPTION
+Ask the kernel to stop using each
+.I area
+for swapping. The kernel first brings the area's pages back to main memory,
+which can take a while. It refuses if there is no room for them.
+.PP
+An
+.I area
+is a path, or a tag:
+.BR LABEL= ,
+.BR UUID= ,
+.BR PARTLABEL= ,
+or
+.BR PARTUUID= .
+A tag also finds an area in use whose header holds it.
+Only the superuser may stop swapping.
+.SH OPTIONS
+.TP
+.BR \-a ", " \-\-all
+Stop swapping to every area that /proc/swaps lists, and to those of the swap
+entries in /etc/fstab. An entry whose area is not in use is no error.
+.TP
+.BR \-v ", " \-\-verbose
+Say what is done.
+.TP
+.BI \-L " label"
+Stop swapping to the area with this label.
+.TP
+.BI \-U " uuid"
+Stop swapping to the area with this UUID.
+.TP
+.BR \-h ", " \-\-help
+Show the help and exit.
+.TP
+.BR \-V ", " \-\-version
+Show the version and exit.
+.SH EXIT STATUS
+.TP
+0
+Success.
+.TP
+2
+There was not enough memory for the pages.
+.TP
+4
+An area could not be stopped for another reason.
+.TP
+16
+A usage error, or a caller who is not the superuser.
+.TP
+32
+Every area of \-a failed.
+.TP
+64
+Some of the areas of \-a failed.
+.TP
+255
+A tag names no area.
+.PP
+With more than one
+.IR area ,
+or with areas and
+.BR \-a ,
+the status is the bitwise OR of the status of each. For example, 6 means that
+there was not enough memory for one area, and that another could not be
+stopped for another reason. Test for 255 first, since it holds every bit. The
+areas of
+.B \-a
+count together, as 32 or 64. A caller who is not the superuser gets 16 at the
+first refusal, whatever came before it.
+.SH FILES
+/etc/fstab, /proc/swaps, /dev/disk/by\-label, /dev/disk/by\-uuid
+.SH NOTES
+A kernel without swap support answers
+.RB \(lq "Function not implemented" \(rq,
+which swapoff reports for each area.
+.SH EXAMPLE
+.EX
+swapoff -v /var/swap
+swapoff -a
+.EE
+.SH SEE ALSO
+mkswap(8), swapon(8), swapoff(2), fstab(5)

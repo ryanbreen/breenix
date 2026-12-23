@@ -1,0 +1,5 @@
+warp:1: problem: time warp (Thu Jan  1 00:00:00 1970 -> Fri Dec  1 09:00:00 2023)
+warp:2: problem: time warp (Fri Dec  1 09:00:00 2023 -> Fri Dec  1 05:00:00 2023)
+warp:4: problem: missing login record for `pts/0'
+	bob                                  1.00
+	total        1.00
