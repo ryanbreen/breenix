@@ -97,17 +97,13 @@ impl Job<'_> {
             return Err("too many file labels".into());
         }
         let raw = if let Format::SideBySide(w) = self.format {
-            let columns = if self.has("expand-tabs") {
-                Diff::expanded_columns
-            } else {
-                Diff::columns
-            };
-            columns(
-                d,
+            d.columns(
                 w,
                 self.has("left-column"),
                 self.has("suppress-common-lines"),
                 self.color,
+                self.tab,
+                self.has("expand-tabs"),
             )
         } else {
             d.render(self.format, [&x, &y], self.color)
@@ -194,11 +190,7 @@ impl Job<'_> {
                 out.extend_from_slice(&line[..prefix])
             }
             if self.has("expand-tabs")
-                && (prefix > 0
-                    || matches!(
-                        self.format,
-                        Format::SideBySide(_) | Format::Ed | Format::ForwardEd
-                    ))
+                && (prefix > 0 || matches!(self.format, Format::Ed | Format::ForwardEd))
             {
                 let mut col = 0;
                 for &c in data {

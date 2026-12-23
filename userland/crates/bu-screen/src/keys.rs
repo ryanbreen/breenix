@@ -157,7 +157,10 @@ pub struct Decoder {
 impl Decoder {
     pub fn push(&mut self, bytes: &[u8]) {
         self.pending.extend_from_slice(bytes);
-        self.since.get_or_insert_with(Instant::now);
+        // With no byte waiting, the clock starts at the next one.
+        if !self.pending.is_empty() {
+            self.since.get_or_insert_with(Instant::now);
+        }
     }
     /// Whether bytes wait for the rest of a key, which may not come. The text
     /// of a paste does not count.

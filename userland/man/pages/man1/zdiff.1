@@ -21,11 +21,19 @@ Options may follow operands. Use \-\- to end option processing.
 .B \-u, \-L LABEL
 Show a unified diff. Give \-L twice to label both sides.
 .TP
-.B \-i, \-w
-Ignore case or white space.
+.B \-c, \-e, \-n, \-y
+Show a context diff, an ed script, an RCS diff, or two columns.
+.TP
+.B \-i, \-b, \-w, \-B, \-I RE
+Ignore case, changed spacing, all white space, blank lines, or changes whose
+lines all match an expression.
 .TP
 .B \-q
-Report whether the inputs differ without listing changes.
+Report whether the inputs differ without listing changes. Use \-s to
+report equal inputs too.
+.PP
+The other options that compare two files work as diff(1) describes.
+Directory options have no effect on two streams.
 .SH EXIT STATUS
 Return 0 for equal inputs, 1 for differences, or 2 for trouble.
 .SH EXAMPLE

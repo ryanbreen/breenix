@@ -16,8 +16,27 @@ Test for nonempty or empty text. Compare strings with =, !=, < or >. Quote
 shell metacharacters.
 .TP
 .B \-e FILE, \-f FILE, \-d FILE
-Check for an existing path, regular file or directory. Use -L for a
-symbolic link including a dangling one.
+Check for an existing path, regular file or directory. Use -L or -h for a
+symbolic link, including a dangling one.
+.TP
+.B \-b FILE, \-c FILE, \-p FILE, \-S FILE
+Check for a block device, character device, named pipe, or socket.
+.TP
+.B \-s FILE, \-N FILE
+Check that a file is not empty, or that it changed since it was last read.
+.TP
+.B \-r FILE, \-w FILE, \-x FILE
+Check that you can read, write, or execute a file. On a directory, -x means
+that you can search it.
+.TP
+.B \-O FILE, \-G FILE
+Check that a file belongs to your effective user or group.
+.TP
+.B \-u FILE, \-g FILE, \-k FILE
+Check for the set-user-ID, set-group-ID, or sticky bit.
+.TP
+.B \-t FD
+Check that a file descriptor number is open on a terminal.
 .TP
 .B A \-ef B, A \-nt B, A \-ot B
 Test for the same file or for A newer or older than B.
