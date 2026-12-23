@@ -346,7 +346,11 @@ impl Fixture {
             );
         }
         tool("tools/rm", "exec /bin/rm \"$@\"");
-        tool("tools/tar", "exec /usr/bin/tar \"$@\"");
+        // The first Breenix tar refuses this option, and a box can still have it.
+        tool(
+            "tools/tar",
+            "case \" $* \" in *' --same-owner '*) exit 1 ;; esac\nexec /usr/bin/tar \"$@\"",
+        );
         // -L, which the box's survey uses, follows symbolic links as Breenix's does.
         tool(
             "tools/stat",
@@ -650,7 +654,7 @@ fn a_sync_installs_changed_bytes_and_records_them() {
             format!("{:x}", Sha256::digest("new cat"))
         );
 
-        let placed = placed(&live.record(&image("base")).unwrap().0);
+        let placed = placed(&live.record(&image("base")).unwrap().0, &look());
         assert_eq!(placed.get("/bin/cat"), look().get("/bin/cat"));
         assert_eq!(placed.get("/usr/bin/tar"), None);
         // The same commit again selects no change, and another image starts afresh.
@@ -958,6 +962,79 @@ fn a_command_that_is_a_link_brings_the_file_it_runs() {
     assert_eq!(paths(), [bracket]);
 }
 
+/// Sync the fixture to `wanted`, knowing what the recorded syncs put there.
+fn sync_to(
+    fixture: &Fixture,
+    live: &Live<'_>,
+    commit: &str,
+    time: u64,
+    wanted: &Tree,
+) -> bsync::Result<Record> {
+    let (record, _) = live.record(&image("base")).unwrap();
+    let found = live.inventory(&candidates(wanted)).unwrap();
+    let placed = placed(&record, &found);
+    let changes = select(wanted, &found, &BTreeSet::new(), &[], &placed).unwrap();
+    let mut next = sync(commit, &record.commit, &[], changes);
+    next.time_unix_ms = time;
+    live.install(record, next, &fixture.path("built"))
+}
+
+#[test]
+fn a_replacement_that_a_stopped_sync_did_not_reach_still_moves() {
+    let fixture = Fixture::new();
+    fixture.installed("bin/cat", "old cat");
+    let first = Tree::from([fixture.built("usr/bin/tool", "one", "755")]);
+    fixture.with(|live| {
+        sync_to(&fixture, live, "first", 1, &first).unwrap();
+        // /bin/cat comes before /usr/bin/tool, so its failure leaves the first tool there.
+        let second = Tree::from([
+            fixture.built("bin/cat", "new cat", "755"),
+            fixture.built("usr/bin/tool", "two", "755"),
+        ]);
+        let mv = fixture.first("mv", "case $3 in */bin/cat) exit 1 ;; esac");
+        sync_to(&fixture, live, "second", 2, &second).unwrap_err();
+        fs::write(fixture.path("tools/mv"), mv).unwrap();
+        let tool = fs::read_to_string(fixture.path("box/usr/bin/tool")).unwrap();
+        assert_eq!(tool, "one");
+
+        let third = Tree::from([
+            fixture.built("bin/cat", "new cat", "755"),
+            fixture.built("bin/tool", "three", "755"),
+        ]);
+        sync_to(&fixture, live, "third", 3, &third).unwrap();
+        assert_eq!(
+            fixture.contents(),
+            [
+                "bin/cat 755 new cat",
+                "bin/tool 755 three",
+                "usr/bin/",
+                "usr/lib/",
+                "usr/sbin/",
+            ]
+        );
+    });
+}
+
+#[test]
+fn a_sync_can_add_a_directory_beside_its_stage() {
+    let fixture = Fixture::new();
+    let node = Node::Dir {
+        mode: "755".into(),
+        uid: fixture.uid,
+        gid: fixture.gid,
+    };
+    let wanted = Tree::from([
+        ("/usr/lib/sysctl.d".into(), entry("directory", node)),
+        fixture.built("usr/lib/sysctl.d/50.conf", "setting", "644"),
+    ]);
+    install(&fixture, &wanted).unwrap();
+    let names = fs::read_dir(fixture.path("box/usr/lib")).unwrap();
+    let names: Vec<_> = names.map(|entry| entry.unwrap().file_name()).collect();
+    assert_eq!(names, ["sysctl.d"]);
+    let text = fs::read_to_string(fixture.path("box/usr/lib/sysctl.d/50.conf")).unwrap();
+    assert_eq!(text, "setting");
+}
+
 #[test]
 fn a_sync_that_stopped_is_finished_by_the_next_one() {
     let fixture = Fixture::new();
@@ -970,15 +1047,8 @@ fn a_sync_that_stopped_is_finished_by_the_next_one() {
         fixture.built("bin/tar", "tar", "755"),
     ]);
     fixture.with(|live| {
-        let install = |commit: &str, time: u64, wanted: &Tree| {
-            let (record, _) = live.record(&image("base")).unwrap();
-            let found = live.inventory(&candidates(wanted)).unwrap();
-            let placed = placed(&record);
-            let changes = select(wanted, &found, &BTreeSet::new(), &[], &placed).unwrap();
-            let mut next = sync(commit, &record.commit, &[], changes);
-            next.time_unix_ms = time;
-            live.install(record, next, &fixture.path("built"))
-        };
+        let install =
+            |commit: &str, time: u64, wanted: &Tree| sync_to(&fixture, live, commit, time, wanted);
         let shown = || {
             let (record, stopped) = live.record(&image("base")).unwrap();
             status(&record, stopped)
@@ -1054,7 +1124,10 @@ fn a_record_of_an_older_sync_is_read() {
         fs::write(fixture.path(&path), text).unwrap();
         let (record, stopped) = fixture.with(|live| live.record(&image("base")).unwrap());
         assert_eq!((record.commit.as_str(), stopped), (commit, name == "next"));
-        assert_eq!(placed(&record)["/bin/cat"].inode, "2:35");
+        assert_eq!(
+            record.syncs[0].changes[0].new.as_ref().unwrap().inode,
+            "2:35"
+        );
     }
 }
 
@@ -1194,7 +1267,10 @@ fn new_files_wait_beside_the_programs_and_only_records_go_to_var() {
         names.iter().map(|name| name.to_string()).collect()
     };
     // The test link is the only other name in a live directory, and it is gone again.
-    assert_eq!(named("", "bin"), names(&["/.userland-sync-1", "/cat"]));
+    assert_eq!(
+        named("", "bin"),
+        names(&["/.userland-sync-1-probe", "/cat"])
+    );
     assert_eq!(fixture.contents()[0], "bin/cat 755 new");
     assert_eq!(
         fixture.contents()[1..],

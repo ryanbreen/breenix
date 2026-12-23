@@ -260,12 +260,14 @@ pub(super) fn image_changes(repo: &Path, base: &str, target: &str) -> Result<Vec
     Ok(paths)
 }
 
-/// What the recorded syncs last put at each path. A path they removed stays listed, because
-/// a sync that stopped can have recorded a removal that it did not get to.
-pub(super) fn placed(record: &Record) -> Tree {
+/// The entries of `live` that a recorded sync put there. Any sync counts, not only the last
+/// one to name a path: one that stopped can have recorded a change that it did not get to.
+pub(super) fn placed(record: &Record, live: &Tree) -> Tree {
     let changes = record.syncs.iter().flat_map(|sync| &sync.changes);
     changes
-        .filter_map(|change| Some((change.path.clone(), change.new.clone()?)))
+        .filter_map(|change| Some((&change.path, change.new.as_ref()?)))
+        .filter(|(path, new)| live.get(*path) == Some(*new))
+        .map(|(path, new)| (path.clone(), new.clone()))
         .collect()
 }
 
@@ -436,11 +438,13 @@ look() {
     printf '%s\t%s\t%s\n' "$kind" "$1" "$detail"
 }
 # A rename replaces a file whole only within one mount. Device numbers do not settle that:
-# two mounts can show one file system. So link a file of the stage into the directory.
+# two mounts can show one file system. So link a file of the stage into the directory. The
+# directory can be the stage's own parent, where the stage has its name.
 together() {
+    probe=$2/${1##*/}-probe
     : > "$1/new-probe"
-    ln -PT "$1/new-probe" "$2/${1##*/}" || fail "$2 cannot take files from $1"
-    rm -f "$2/${1##*/}"
+    ln -PT "$1/new-probe" "$probe" || fail "$2 cannot take files from $1"
+    rm -f "$probe"
 }
 identity() { stat -c '%d:%i' "$1" 2> /dev/null || :; }
 changed() { fail "changed on the box during the sync: $1"; }
@@ -518,6 +522,8 @@ impl Live<'_> {
 
     /// Send the new files' bytes to the sync's directory in one stream, a compressed tar.
     /// Links and directories are made there instead. The caller checks what arrived.
+    /// The box's tar can be an older one than this commit's, and as root each restores owners
+    /// unasked, so it gets no option for that: the first ones refuse --same-owner.
     fn send(&self, sync: &Sync, files: &Path, sent: &[(usize, &Node)]) -> Result<()> {
         let directory = self.at(&sync.directory());
         let mut gzip = Command::new("/usr/bin/gzip")
@@ -537,7 +543,6 @@ impl Live<'_> {
                 "-C",
                 &directory,
                 "--numeric-owner",
-                "--same-owner",
             ])
             .stdin(gzip.stdout.take().expect("piped"))
             .stdout(Stdio::piped())
@@ -1279,7 +1284,7 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
             eprintln!("bdev: the last sync stopped partway; this one starts from what it left");
         }
         let (found, busybox) = live.survey(&wanted, &only)?;
-        let changes = select(&wanted, &found, &busybox, &only, &placed(&record))?;
+        let changes = select(&wanted, &found, &busybox, &only, &placed(&record, &found))?;
         for change in &changes {
             let label = match (&change.old, &change.new) {
                 (_, None) => "REMOVE",
