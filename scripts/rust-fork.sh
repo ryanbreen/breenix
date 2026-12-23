@@ -75,6 +75,14 @@ def hosted_checkout(checkout):
 def overlay_digest():
     return hashlib.sha256(OVERLAY.read_bytes()).hexdigest()
 
+def matches(receipt, item):
+    """Whether a snapshot still holds the pin and the overlay, unmodified."""
+    if not receipt.exists():
+        return False
+    metadata = json.loads(receipt.read_text())
+    return (metadata.get('commit'), metadata.get('overlay')) == (item['commit'], overlay_digest()) \
+        and fingerprint(receipt.parent) == metadata['digest']
+
 def snapshot(source, destination, pin):
     if destination.exists():
         shutil.rmtree(destination)
@@ -152,7 +160,8 @@ try:
             modules.append('src/llvm-project')
         if modules:
             run(checkout, 'submodule', 'update', '--init', '--depth', '1', *modules)
-        if hosted:
+        # A new snapshot has new file times, and Cargo then rebuilds the hosted library.
+        if hosted and not matches(hosted_checkout(checkout) / '.rust-fork-snapshot.json', hosted):
             snapshot(checkout, hosted_checkout(checkout), hosted)
     elif command in ('check-reachable', 'check-release'):
         # Main may only name a fork commit on the fork's integration branch; lanes name their own.
@@ -174,12 +183,6 @@ try:
             destination = root / 'rust-fork-e6'
             current = destination / '.rust-fork-snapshot.json'
             hosted_current = hosted_checkout(destination) / '.rust-fork-snapshot.json'
-            def matches(receipt, item):
-                if not receipt.exists():
-                    return False
-                metadata = json.loads(receipt.read_text())
-                return (metadata.get('commit'), metadata.get('overlay')) == (item['commit'], overlay_digest()) \
-                    and fingerprint(receipt.parent) == metadata['digest']
             if not matches(current, pin) or (hosted and not matches(hosted_current, hosted)):
                 # Standard output carries only the library path.
                 with contextlib.redirect_stdout(sys.stderr):
