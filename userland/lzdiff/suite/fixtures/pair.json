@@ -1,0 +1,24 @@
+{
+  "entries": [
+    {
+      "kind": "file",
+      "path": "a.lzma",
+      "hex": "5d00008000ffffffffffffffff00309b0a67248e5c2696fbb251e2b0dc0cec3355267e7a972effff99390000"
+    },
+    {
+      "kind": "file",
+      "path": "b.lzma",
+      "hex": "5d00008000ffffffffffffffff00309b0a67248e5bb373289a673b97bb2d3eccea83a241d7ddab5f97ef4cbbfffd4cb000"
+    },
+    {
+      "kind": "file",
+      "path": "a",
+      "hex": "616c7068610a627261766f0a636861726c69650a"
+    },
+    {
+      "kind": "file",
+      "path": "b",
+      "hex": "616c7068610a427261766f0a636861726c69650a64656c74610a"
+    }
+  ]
+}

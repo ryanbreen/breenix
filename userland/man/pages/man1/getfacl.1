@@ -1,0 +1,122 @@
+.TH GETFACL 1 "December 2026" Wonderland "User Commands"
+.SH NAME
+getfacl \- show the access control lists of files
+.SH SYNOPSIS
+.B getfacl
+.RB [ \-aceEsRLPtpndvh ]
+.IR file " ..."
+.SH DESCRIPTION
+For each
+.IR file ,
+getfacl prints its name, owner, and group, then its access control list
+(ACL), and for a directory its default ACL, in the long text form of
+acl(5), one entry a line:
+.PP
+.EX
+# file: somedir
+# owner: lisa
+# group: staff
+# flags: -s-
+user::rwx
+user:joe:rwx\t#effective:r-x
+group::r-x
+mask::r-x
+other::r-x
+default:user::rwx
+default:group::r-x
+default:other::---
+.EE
+.PP
+The flags line shows the set-user-ID, set-group-ID, and sticky bits, and
+appears only when one is set. An entry that the mask limits to fewer
+permissions than it names is followed by its effective permissions, after
+a tab, or on a terminal after the tabs that bring them near column 40.
+A blank line follows each file.
+.PP
+A file whose filesystem keeps no ACL, or on a host without ACLs, shows the
+three entries its permission bits give. A
+.I file
+of
+.B \-
+reads the names of the files from the standard input, one a line.
+Leading slashes are removed from the names shown, with a warning, unless
+\-p is given, and a leading
+.B ./
+is dropped. In a name shown, a backslash, a space, and each other blank or
+control character is written as a backslash and three octal digits
+.RB ( report\e040
+for
+.RB \(lq "report " \(rq),
+so
+.B setfacl \-\-restore
+reads back the same name.
+.SH OPTIONS
+.TP
+.BR \-a ", " \-\-access
+Show the access ACL. With neither \-a nor \-d, both lists are shown.
+.TP
+.BR \-d ", " \-\-default
+Show the default ACL; alone, its entries have no
+.B default:
+prefix.
+.TP
+.BR \-c ", " \-\-omit\-header
+Leave out the comment lines.
+.TP
+.BR \-e ", " \-\-all\-effective
+Show the effective permissions of every entry the mask limits.
+.TP
+.BR \-E ", " \-\-no\-effective
+Show no effective permissions.
+.TP
+.BR \-s ", " \-\-skip\-base
+Pass over files whose ACL has only the three base entries.
+.TP
+.BR \-R ", " \-\-recursive
+List the files in each directory too, in the order the directory gives
+them.
+.TP
+.BR \-L ", " \-\-logical
+Follow symbolic links found while walking a directory.
+.TP
+.BR \-P ", " \-\-physical
+Follow no symbolic links: a link named on the command line is passed over.
+By default, a link named on the command line is followed and a link found
+while walking is passed over.
+.TP
+.BR \-t ", " \-\-tabular
+Show the access and default ACLs side by side, one row per entry, with the
+owner and owning group's tags in capitals and each permission the mask
+takes away in capitals.
+.TP
+.BR \-p ", " \-\-absolute\-names
+Keep leading slashes.
+.TP
+.BR \-n ", " \-\-numeric
+Show user and group IDs rather than names.
+.TP
+.B \-\-one\-file\-system
+Do not walk into other filesystems.
+.TP
+.BR \-v ", " \-\-version
+Show the version and exit.
+.TP
+.BR \-h ", " \-\-help
+Show the help and exit.
+.SH EXIT STATUS
+0 on success, 1 when a file cannot be read, and 2 for a usage error.
+.SH NOTES
+Linux and Breenix keep ACLs in the
+.B system.posix_acl_access
+and
+.B system.posix_acl_default
+extended attributes; Breenix keeps them on BreenFS (Breenix PR #4422) and
+answers EOPNOTSUPP on its other filesystems. macOS and FreeBSD keep other
+kinds of ACL, which getfacl does not show.
+.SH EXAMPLE
+.EX
+getfacl file
+getfacl \-R \-c dir
+.EE
+.SH SEE ALSO
+setfacl(1), chacl(1), acl(5)

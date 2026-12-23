@@ -91,6 +91,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "arping"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-inet",
+ "bu-sys",
+]
+
+[[package]]
 name = "attr"
 version = "0.1.1"
 dependencies = [
@@ -304,6 +313,7 @@ dependencies = [
  "ar",
  "arch",
  "arp",
+ "arping",
  "attr",
  "awk",
  "b2sum",
@@ -325,11 +335,20 @@ dependencies = [
  "bu-sys",
  "bunzip2",
  "bzcat",
+ "bzcmp",
+ "bzdiff",
+ "bzegrep",
+ "bzfgrep",
+ "bzgrep",
  "bzip2",
+ "bzip2recover",
+ "bzless",
+ "bzmore",
  "cal",
  "captoinfo",
  "cat",
  "cfdisk",
+ "chacl",
  "chage",
  "chattr",
  "chcon",
@@ -431,6 +450,7 @@ dependencies = [
  "fsck-minix",
  "fsck-msdos",
  "fsck-vfat",
+ "fsfreeze",
  "fstrim",
  "ftp",
  "ftpd",
@@ -439,6 +459,7 @@ dependencies = [
  "gawk",
  "getconf",
  "getent",
+ "getfacl",
  "getfattr",
  "getopt",
  "getsubids",
@@ -466,6 +487,7 @@ dependencies = [
  "host",
  "hostid",
  "hostname",
+ "hugetop",
  "hwclock",
  "iconv",
  "id",
@@ -483,6 +505,7 @@ dependencies = [
  "ipcmk",
  "ipcrm",
  "ipcs",
+ "ipmaddr",
  "irqtop",
  "isosize",
  "join",
@@ -523,11 +546,21 @@ dependencies = [
  "lsirq",
  "lslocks",
  "lslogins",
+ "lsmem",
  "lsof",
  "lspci",
  "lsusb",
  "lzcat",
+ "lzcmp",
+ "lzdiff",
+ "lzegrep",
+ "lzfgrep",
+ "lzgrep",
+ "lzless",
  "lzma",
+ "lzmadec",
+ "lzmainfo",
+ "lzmore",
  "lzop",
  "m4",
  "man",
@@ -556,6 +589,7 @@ dependencies = [
  "mpstat",
  "mv",
  "namei",
+ "nameif",
  "nano",
  "nc",
  "netstat",
@@ -628,6 +662,7 @@ dependencies = [
  "rmdir",
  "rnano",
  "route",
+ "rtcwake",
  "run-parts",
  "runcon",
  "runlevel",
@@ -645,6 +680,8 @@ dependencies = [
  "sed",
  "sendmail",
  "seq",
+ "setarch",
+ "setfacl",
  "setfattr",
  "setfont",
  "setkeycodes",
@@ -758,6 +795,7 @@ dependencies = [
  "watch",
  "watchdog",
  "wc",
+ "wdctl",
  "wget",
  "whereis",
  "which",
@@ -770,6 +808,14 @@ dependencies = [
  "xxd",
  "xz",
  "xzcat",
+ "xzcmp",
+ "xzdec",
+ "xzdiff",
+ "xzegrep",
+ "xzfgrep",
+ "xzgrep",
+ "xzless",
+ "xzmore",
  "yes",
  "ypdomainname",
  "zcat",
@@ -808,6 +854,13 @@ dependencies = [
  "bu-diag",
  "bu-sys",
  "bu-time",
+]
+
+[[package]]
+name = "bu-acl"
+version = "0.1.0"
+dependencies = [
+ "bu-sys",
 ]
 
 [[package]]
@@ -959,6 +1012,19 @@ dependencies = [
  "bu-crc",
  "bu-diag",
  "bu-opt",
+]
+
+[[package]]
+name = "bu-expand"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-lzo",
+ "bu-xz",
+ "bu-zstd",
+ "bzip2",
+ "gzip",
+ "xz",
 ]
 
 [[package]]
@@ -1897,12 +1963,69 @@ dependencies = [
 ]
 
 [[package]]
+name = "bzcmp"
+version = "0.1.0"
+dependencies = [
+ "zdiff",
+]
+
+[[package]]
+name = "bzdiff"
+version = "0.1.0"
+dependencies = [
+ "zdiff",
+]
+
+[[package]]
+name = "bzegrep"
+version = "0.1.0"
+dependencies = [
+ "zgrep",
+]
+
+[[package]]
+name = "bzfgrep"
+version = "0.1.0"
+dependencies = [
+ "zgrep",
+]
+
+[[package]]
+name = "bzgrep"
+version = "0.1.0"
+dependencies = [
+ "zgrep",
+]
+
+[[package]]
 name = "bzip2"
 version = "0.1.5"
 dependencies = [
  "bu-bzip2",
  "bu-diag",
  "bu-sys",
+]
+
+[[package]]
+name = "bzip2recover"
+version = "0.1.0"
+dependencies = [
+ "bu-bzip2",
+ "bu-diag",
+]
+
+[[package]]
+name = "bzless"
+version = "0.1.0"
+dependencies = [
+ "zless",
+]
+
+[[package]]
+name = "bzmore"
+version = "0.1.0"
+dependencies = [
+ "zless",
 ]
 
 [[package]]
@@ -1944,6 +2067,15 @@ dependencies = [
  "bu-screen",
  "bu-sys",
  "sfdisk",
+]
+
+[[package]]
+name = "chacl"
+version = "0.1.0"
+dependencies = [
+ "bu-acl",
+ "bu-diag",
+ "bu-sys",
 ]
 
 [[package]]
@@ -2926,6 +3058,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "fsfreeze"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
 name = "fstrim"
 version = "0.1.0"
 dependencies = [
@@ -3015,6 +3156,16 @@ dependencies = [
  "bu-dns",
  "bu-inet",
  "bu-opt",
+]
+
+[[package]]
+name = "getfacl"
+version = "0.1.0"
+dependencies = [
+ "bu-acl",
+ "bu-diag",
+ "bu-opt",
+ "bu-sys",
 ]
 
 [[package]]
@@ -3261,6 +3412,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "hugetop"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-screen",
+ "bu-sys",
+ "bu-time",
+]
+
+[[package]]
 name = "hwclock"
 version = "0.1.5"
 dependencies = [
@@ -3432,6 +3594,14 @@ dependencies = [
  "bu-proc",
  "bu-sys",
  "bu-time",
+]
+
+[[package]]
+name = "ipmaddr"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-sys",
 ]
 
 [[package]]
@@ -3832,6 +4002,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "lsmem"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
 name = "lsof"
 version = "0.1.5"
 dependencies = [
@@ -3867,10 +4046,75 @@ dependencies = [
 ]
 
 [[package]]
+name = "lzcmp"
+version = "0.1.0"
+dependencies = [
+ "zdiff",
+]
+
+[[package]]
+name = "lzdiff"
+version = "0.1.0"
+dependencies = [
+ "zdiff",
+]
+
+[[package]]
+name = "lzegrep"
+version = "0.1.0"
+dependencies = [
+ "zgrep",
+]
+
+[[package]]
+name = "lzfgrep"
+version = "0.1.0"
+dependencies = [
+ "zgrep",
+]
+
+[[package]]
+name = "lzgrep"
+version = "0.1.0"
+dependencies = [
+ "zgrep",
+]
+
+[[package]]
+name = "lzless"
+version = "0.1.0"
+dependencies = [
+ "zless",
+]
+
+[[package]]
 name = "lzma"
 version = "0.1.5"
 dependencies = [
  "xz",
+]
+
+[[package]]
+name = "lzmadec"
+version = "0.1.0"
+dependencies = [
+ "xzdec",
+]
+
+[[package]]
+name = "lzmainfo"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
+name = "lzmore"
+version = "0.1.0"
+dependencies = [
+ "zless",
 ]
 
 [[package]]
@@ -4133,6 +4377,15 @@ dependencies = [
  "bu-io",
  "bu-opt",
  "bu-sys",
+]
+
+[[package]]
+name = "nameif"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-sys",
+ "bu-syslog",
 ]
 
 [[package]]
@@ -4817,6 +5070,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "rtcwake"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-sys",
+ "bu-time",
+]
+
+[[package]]
 name = "run-parts"
 version = "0.1.1"
 dependencies = [
@@ -4971,12 +5234,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "setarch"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
 name = "setconsole"
 version = "0.1.5"
 dependencies = [
  "bu-run",
  "bu-sys",
  "bu-vt",
+]
+
+[[package]]
+name = "setfacl"
+version = "0.1.0"
+dependencies = [
+ "bu-acl",
+ "bu-diag",
+ "bu-opt",
+ "bu-sys",
 ]
 
 [[package]]
@@ -6064,6 +6346,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "wdctl"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
 name = "wget"
 version = "0.1.1"
 dependencies = [
@@ -6183,6 +6474,65 @@ dependencies = [
 ]
 
 [[package]]
+name = "xzcmp"
+version = "0.1.0"
+dependencies = [
+ "zdiff",
+]
+
+[[package]]
+name = "xzdec"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-sys",
+ "bu-xz",
+]
+
+[[package]]
+name = "xzdiff"
+version = "0.1.0"
+dependencies = [
+ "zdiff",
+]
+
+[[package]]
+name = "xzegrep"
+version = "0.1.0"
+dependencies = [
+ "zgrep",
+]
+
+[[package]]
+name = "xzfgrep"
+version = "0.1.0"
+dependencies = [
+ "zgrep",
+]
+
+[[package]]
+name = "xzgrep"
+version = "0.1.0"
+dependencies = [
+ "zgrep",
+]
+
+[[package]]
+name = "xzless"
+version = "0.1.0"
+dependencies = [
+ "zless",
+]
+
+[[package]]
+name = "xzmore"
+version = "0.1.0"
+dependencies = [
+ "zless",
+]
+
+[[package]]
 name = "yes"
 version = "0.1.5"
 dependencies = [
@@ -6216,6 +6566,7 @@ name = "zdiff"
 version = "0.1.5"
 dependencies = [
  "bu-diag",
+ "bu-expand",
  "bu-sys",
  "gzip",
 ]
@@ -6256,6 +6607,7 @@ name = "zgrep"
 version = "0.1.5"
 dependencies = [
  "bu-diag",
+ "bu-expand",
  "bu-opt",
  "bu-sys",
  "bu-zstd",
@@ -6303,6 +6655,9 @@ name = "zless"
 version = "0.1.5"
 dependencies = [
  "bu-diag",
+ "bu-expand",
+ "bu-screen",
+ "bu-sys",
  "gzip",
 ]
 

@@ -1,0 +1,32 @@
+{
+ "entries": [
+  {
+   "kind": "directory",
+   "path": "d"
+  },
+  {
+   "kind": "directory",
+   "path": "e"
+  },
+  {
+   "kind": "file",
+   "path": "f",
+   "text": "x\n"
+  },
+  {
+   "kind": "symlink",
+   "path": "dl",
+   "target": "d"
+  },
+  {
+   "kind": "symlink",
+   "path": "fl",
+   "target": "f"
+  },
+  {
+   "kind": "symlink",
+   "path": "broken",
+   "target": "missing"
+  }
+ ]
+}

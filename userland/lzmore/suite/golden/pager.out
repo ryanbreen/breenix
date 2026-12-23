@@ -1,0 +1,9 @@
+------> a.lzma <------
+1:alpha
+2:bravo
+3:charlie
+------> b.lzma <------
+1:alpha
+2:Bravo
+3:charlie
+4:delta

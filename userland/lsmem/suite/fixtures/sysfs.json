@@ -1,0 +1,1071 @@
+{
+ "entries": [
+  {
+   "kind": "directory",
+   "path": "breenix"
+  },
+  {
+   "kind": "directory",
+   "path": "breenix/sys"
+  },
+  {
+   "kind": "directory",
+   "path": "breenix/sys/devices"
+  },
+  {
+   "kind": "directory",
+   "path": "breenix/sys/devices/system"
+  },
+  {
+   "kind": "directory",
+   "path": "breenix/sys/devices/system/memory"
+  },
+  {
+   "kind": "file",
+   "path": "breenix/sys/devices/system/memory/block_size_bytes",
+   "text": "8000000\n"
+  },
+  {
+   "kind": "directory",
+   "path": "breenix/sys/devices/system/memory/memory0"
+  },
+  {
+   "kind": "file",
+   "path": "breenix/sys/devices/system/memory/memory0/state",
+   "text": "online\n"
+  },
+  {
+   "kind": "file",
+   "path": "breenix/sys/devices/system/memory/memory0/removable",
+   "text": "0\n"
+  },
+  {
+   "kind": "file",
+   "path": "breenix/sys/devices/system/memory/memory0/valid_zones",
+   "text": "DMA32\n"
+  },
+  {
+   "kind": "file",
+   "path": "breenix/sys/devices/system/memory/memory0/phys_index",
+   "text": "00000000\n"
+  },
+  {
+   "kind": "file",
+   "path": "breenix/sys/devices/system/memory/memory0/phys_device",
+   "text": "0\n"
+  },
+  {
+   "kind": "directory",
+   "path": "breenix/sys/devices/system/memory/memory1"
+  },
+  {
+   "kind": "file",
+   "path": "breenix/sys/devices/system/memory/memory1/state",
+   "text": "online\n"
+  },
+  {
+   "kind": "file",
+   "path": "breenix/sys/devices/system/memory/memory1/removable",
+   "text": "0\n"
+  },
+  {
+   "kind": "file",
+   "path": "breenix/sys/devices/system/memory/memory1/valid_zones",
+   "text": "DMA32\n"
+  },
+  {
+   "kind": "file",
+   "path": "breenix/sys/devices/system/memory/memory1/phys_index",
+   "text": "00000001\n"
+  },
+  {
+   "kind": "file",
+   "path": "breenix/sys/devices/system/memory/memory1/phys_device",
+   "text": "0\n"
+  },
+  {
+   "kind": "directory",
+   "path": "breenix/sys/devices/system/memory/memory2"
+  },
+  {
+   "kind": "file",
+   "path": "breenix/sys/devices/system/memory/memory2/state",
+   "text": "online\n"
+  },
+  {
+   "kind": "file",
+   "path": "breenix/sys/devices/system/memory/memory2/removable",
+   "text": "0\n"
+  },
+  {
+   "kind": "file",
+   "path": "breenix/sys/devices/system/memory/memory2/valid_zones",
+   "text": "none\n"
+  },
+  {
+   "kind": "file",
+   "path": "breenix/sys/devices/system/memory/memory2/phys_index",
+   "text": "00000002\n"
+  },
+  {
+   "kind": "file",
+   "path": "breenix/sys/devices/system/memory/memory2/phys_device",
+   "text": "0\n"
+  },
+  {
+   "kind": "directory",
+   "path": "breenix/sys/devices/system/memory/memory3"
+  },
+  {
+   "kind": "file",
+   "path": "breenix/sys/devices/system/memory/memory3/state",
+   "text": "online\n"
+  },
+  {
+   "kind": "file",
+   "path": "breenix/sys/devices/system/memory/memory3/removable",
+   "text": "0\n"
+  },
+  {
+   "kind": "file",
+   "path": "breenix/sys/devices/system/memory/memory3/valid_zones",
+   "text": "Normal\n"
+  },
+  {
+   "kind": "file",
+   "path": "breenix/sys/devices/system/memory/memory3/phys_index",
+   "text": "00000003\n"
+  },
+  {
+   "kind": "file",
+   "path": "breenix/sys/devices/system/memory/memory3/phys_device",
+   "text": "0\n"
+  },
+  {
+   "kind": "directory",
+   "path": "mixed"
+  },
+  {
+   "kind": "directory",
+   "path": "mixed/sys"
+  },
+  {
+   "kind": "directory",
+   "path": "mixed/sys/devices"
+  },
+  {
+   "kind": "directory",
+   "path": "mixed/sys/devices/system"
+  },
+  {
+   "kind": "directory",
+   "path": "mixed/sys/devices/system/memory"
+  },
+  {
+   "kind": "file",
+   "path": "mixed/sys/devices/system/memory/block_size_bytes",
+   "text": "8000000\n"
+  },
+  {
+   "kind": "directory",
+   "path": "mixed/sys/devices/system/node"
+  },
+  {
+   "kind": "directory",
+   "path": "mixed/sys/devices/system/node/node0"
+  },
+  {
+   "kind": "directory",
+   "path": "mixed/sys/devices/system/node/node1"
+  },
+  {
+   "kind": "directory",
+   "path": "mixed/sys/devices/system/memory/memory0"
+  },
+  {
+   "kind": "file",
+   "path": "mixed/sys/devices/system/memory/memory0/state",
+   "text": "online\n"
+  },
+  {
+   "kind": "file",
+   "path": "mixed/sys/devices/system/memory/memory0/removable",
+   "text": "0\n"
+  },
+  {
+   "kind": "file",
+   "path": "mixed/sys/devices/system/memory/memory0/valid_zones",
+   "text": "DMA32\n"
+  },
+  {
+   "kind": "file",
+   "path": "mixed/sys/devices/system/memory/memory0/phys_index",
+   "text": "00000000\n"
+  },
+  {
+   "kind": "file",
+   "path": "mixed/sys/devices/system/memory/memory0/phys_device",
+   "text": "0\n"
+  },
+  {
+   "kind": "symlink",
+   "path": "mixed/sys/devices/system/memory/memory0/node0",
+   "target": "../../node/node0"
+  },
+  {
+   "kind": "directory",
+   "path": "mixed/sys/devices/system/memory/memory1"
+  },
+  {
+   "kind": "file",
+   "path": "mixed/sys/devices/system/memory/memory1/state",
+   "text": "online\n"
+  },
+  {
+   "kind": "file",
+   "path": "mixed/sys/devices/system/memory/memory1/removable",
+   "text": "1\n"
+  },
+  {
+   "kind": "file",
+   "path": "mixed/sys/devices/system/memory/memory1/valid_zones",
+   "text": "DMA32 Normal\n"
+  },
+  {
+   "kind": "file",
+   "path": "mixed/sys/devices/system/memory/memory1/phys_index",
+   "text": "00000001\n"
+  },
+  {
+   "kind": "file",
+   "path": "mixed/sys/devices/system/memory/memory1/phys_device",
+   "text": "0\n"
+  },
+  {
+   "kind": "symlink",
+   "path": "mixed/sys/devices/system/memory/memory1/node0",
+   "target": "../../node/node0"
+  },
+  {
+   "kind": "directory",
+   "path": "mixed/sys/devices/system/memory/memory2"
+  },
+  {
+   "kind": "file",
+   "path": "mixed/sys/devices/system/memory/memory2/state",
+   "text": "offline\n"
+  },
+  {
+   "kind": "file",
+   "path": "mixed/sys/devices/system/memory/memory2/removable",
+   "text": "1\n"
+  },
+  {
+   "kind": "file",
+   "path": "mixed/sys/devices/system/memory/memory2/valid_zones",
+   "text": "Normal Movable\n"
+  },
+  {
+   "kind": "file",
+   "path": "mixed/sys/devices/system/memory/memory2/phys_index",
+   "text": "00000002\n"
+  },
+  {
+   "kind": "file",
+   "path": "mixed/sys/devices/system/memory/memory2/phys_device",
+   "text": "0\n"
+  },
+  {
+   "kind": "symlink",
+   "path": "mixed/sys/devices/system/memory/memory2/node0",
+   "target": "../../node/node0"
+  },
+  {
+   "kind": "directory",
+   "path": "mixed/sys/devices/system/memory/memory5"
+  },
+  {
+   "kind": "file",
+   "path": "mixed/sys/devices/system/memory/memory5/state",
+   "text": "online\n"
+  },
+  {
+   "kind": "file",
+   "path": "mixed/sys/devices/system/memory/memory5/removable",
+   "text": "1\n"
+  },
+  {
+   "kind": "file",
+   "path": "mixed/sys/devices/system/memory/memory5/valid_zones",
+   "text": "Normal\n"
+  },
+  {
+   "kind": "file",
+   "path": "mixed/sys/devices/system/memory/memory5/phys_index",
+   "text": "00000005\n"
+  },
+  {
+   "kind": "file",
+   "path": "mixed/sys/devices/system/memory/memory5/phys_device",
+   "text": "0\n"
+  },
+  {
+   "kind": "symlink",
+   "path": "mixed/sys/devices/system/memory/memory5/node1",
+   "target": "../../node/node1"
+  },
+  {
+   "kind": "directory",
+   "path": "mixed/sys/devices/system/memory/memory6"
+  },
+  {
+   "kind": "file",
+   "path": "mixed/sys/devices/system/memory/memory6/state",
+   "text": "online\n"
+  },
+  {
+   "kind": "file",
+   "path": "mixed/sys/devices/system/memory/memory6/removable",
+   "text": "1\n"
+  },
+  {
+   "kind": "file",
+   "path": "mixed/sys/devices/system/memory/memory6/valid_zones",
+   "text": "Normal\n"
+  },
+  {
+   "kind": "file",
+   "path": "mixed/sys/devices/system/memory/memory6/phys_index",
+   "text": "00000006\n"
+  },
+  {
+   "kind": "file",
+   "path": "mixed/sys/devices/system/memory/memory6/phys_device",
+   "text": "0\n"
+  },
+  {
+   "kind": "symlink",
+   "path": "mixed/sys/devices/system/memory/memory6/node1",
+   "target": "../../node/node1"
+  },
+  {
+   "kind": "directory",
+   "path": "odd"
+  },
+  {
+   "kind": "directory",
+   "path": "odd/sys"
+  },
+  {
+   "kind": "directory",
+   "path": "odd/sys/devices"
+  },
+  {
+   "kind": "directory",
+   "path": "odd/sys/devices/system"
+  },
+  {
+   "kind": "directory",
+   "path": "odd/sys/devices/system/memory"
+  },
+  {
+   "kind": "file",
+   "path": "odd/sys/devices/system/memory/block_size_bytes",
+   "text": "8000000\n"
+  },
+  {
+   "kind": "directory",
+   "path": "odd/sys/devices/system/memory/memory0"
+  },
+  {
+   "kind": "file",
+   "path": "odd/sys/devices/system/memory/memory0/state",
+   "text": "offline\n"
+  },
+  {
+   "kind": "file",
+   "path": "odd/sys/devices/system/memory/memory0/removable",
+   "text": "0\n"
+  },
+  {
+   "kind": "file",
+   "path": "odd/sys/devices/system/memory/memory0/valid_zones",
+   "text": "Normal\n"
+  },
+  {
+   "kind": "file",
+   "path": "odd/sys/devices/system/memory/memory0/phys_index",
+   "text": "00000000\n"
+  },
+  {
+   "kind": "file",
+   "path": "odd/sys/devices/system/memory/memory0/phys_device",
+   "text": "0\n"
+  },
+  {
+   "kind": "directory",
+   "path": "odd/sys/devices/system/memory/memory1"
+  },
+  {
+   "kind": "file",
+   "path": "odd/sys/devices/system/memory/memory1/state",
+   "text": "online\n"
+  },
+  {
+   "kind": "file",
+   "path": "odd/sys/devices/system/memory/memory1/removable",
+   "text": "1\n"
+  },
+  {
+   "kind": "file",
+   "path": "odd/sys/devices/system/memory/memory1/valid_zones",
+   "text": "Normal\n"
+  },
+  {
+   "kind": "file",
+   "path": "odd/sys/devices/system/memory/memory1/phys_index",
+   "text": "00000001\n"
+  },
+  {
+   "kind": "file",
+   "path": "odd/sys/devices/system/memory/memory1/phys_device",
+   "text": "0\n"
+  },
+  {
+   "kind": "directory",
+   "path": "odd/sys/devices/system/memory/memory2"
+  },
+  {
+   "kind": "file",
+   "path": "odd/sys/devices/system/memory/memory2/state",
+   "text": "going-offline\n"
+  },
+  {
+   "kind": "file",
+   "path": "odd/sys/devices/system/memory/memory2/removable",
+   "text": "1\n"
+  },
+  {
+   "kind": "file",
+   "path": "odd/sys/devices/system/memory/memory2/valid_zones",
+   "text": "Normal\n"
+  },
+  {
+   "kind": "file",
+   "path": "odd/sys/devices/system/memory/memory2/phys_index",
+   "text": "00000002\n"
+  },
+  {
+   "kind": "file",
+   "path": "odd/sys/devices/system/memory/memory2/phys_device",
+   "text": "0\n"
+  },
+  {
+   "kind": "directory",
+   "path": "odd/sys/devices/system/memory/memory9"
+  },
+  {
+   "kind": "file",
+   "path": "odd/sys/devices/system/memory/memory9/state",
+   "text": "online\n"
+  },
+  {
+   "kind": "file",
+   "path": "odd/sys/devices/system/memory/memory9/removable",
+   "text": "1\n"
+  },
+  {
+   "kind": "file",
+   "path": "odd/sys/devices/system/memory/memory9/valid_zones",
+   "text": "Normal\n"
+  },
+  {
+   "kind": "file",
+   "path": "odd/sys/devices/system/memory/memory9/phys_index",
+   "text": "00000009\n"
+  },
+  {
+   "kind": "file",
+   "path": "odd/sys/devices/system/memory/memory9/phys_device",
+   "text": "0\n"
+  },
+  {
+   "kind": "directory",
+   "path": "odd/sys/devices/system/memory/memory10"
+  },
+  {
+   "kind": "file",
+   "path": "odd/sys/devices/system/memory/memory10/state",
+   "text": "online\n"
+  },
+  {
+   "kind": "file",
+   "path": "odd/sys/devices/system/memory/memory10/removable",
+   "text": "1\n"
+  },
+  {
+   "kind": "file",
+   "path": "odd/sys/devices/system/memory/memory10/valid_zones",
+   "text": "Normal\n"
+  },
+  {
+   "kind": "file",
+   "path": "odd/sys/devices/system/memory/memory10/phys_index",
+   "text": "0000000a\n"
+  },
+  {
+   "kind": "file",
+   "path": "odd/sys/devices/system/memory/memory10/phys_device",
+   "text": "0\n"
+  },
+  {
+   "kind": "directory",
+   "path": "odd/sys/devices/system/memory/memory11"
+  },
+  {
+   "kind": "file",
+   "path": "odd/sys/devices/system/memory/memory11/state",
+   "text": "online\n"
+  },
+  {
+   "kind": "file",
+   "path": "odd/sys/devices/system/memory/memory11/phys_index",
+   "text": "0000000b\n"
+  },
+  {
+   "kind": "file",
+   "path": "odd/sys/devices/system/memory/memory11/phys_device",
+   "text": "0\n"
+  },
+  {
+   "kind": "directory",
+   "path": "odd/sys/devices/system/memory/memory12"
+  },
+  {
+   "kind": "file",
+   "path": "odd/sys/devices/system/memory/memory12/removable",
+   "text": "0\n"
+  },
+  {
+   "kind": "file",
+   "path": "odd/sys/devices/system/memory/memory12/valid_zones",
+   "text": "Normal\n"
+  },
+  {
+   "kind": "file",
+   "path": "odd/sys/devices/system/memory/memory12/phys_index",
+   "text": "0000000c\n"
+  },
+  {
+   "kind": "file",
+   "path": "odd/sys/devices/system/memory/memory12/phys_device",
+   "text": "0\n"
+  },
+  {
+   "kind": "directory",
+   "path": "odd/sys/devices/system/memory/power"
+  },
+  {
+   "kind": "file",
+   "path": "odd/sys/devices/system/memory/uevent",
+   "text": "x\n"
+  },
+  {
+   "kind": "directory",
+   "path": "kib"
+  },
+  {
+   "kind": "directory",
+   "path": "kib/sys"
+  },
+  {
+   "kind": "directory",
+   "path": "kib/sys/devices"
+  },
+  {
+   "kind": "directory",
+   "path": "kib/sys/devices/system"
+  },
+  {
+   "kind": "directory",
+   "path": "kib/sys/devices/system/memory"
+  },
+  {
+   "kind": "file",
+   "path": "kib/sys/devices/system/memory/block_size_bytes",
+   "text": "600\n"
+  },
+  {
+   "kind": "directory",
+   "path": "kib/sys/devices/system/memory/memory0"
+  },
+  {
+   "kind": "file",
+   "path": "kib/sys/devices/system/memory/memory0/state",
+   "text": "online\n"
+  },
+  {
+   "kind": "file",
+   "path": "kib/sys/devices/system/memory/memory0/removable",
+   "text": "0\n"
+  },
+  {
+   "kind": "file",
+   "path": "kib/sys/devices/system/memory/memory0/valid_zones",
+   "text": "Normal\n"
+  },
+  {
+   "kind": "file",
+   "path": "kib/sys/devices/system/memory/memory0/phys_index",
+   "text": "00000000\n"
+  },
+  {
+   "kind": "file",
+   "path": "kib/sys/devices/system/memory/memory0/phys_device",
+   "text": "0\n"
+  },
+  {
+   "kind": "directory",
+   "path": "kib/sys/devices/system/memory/memory1"
+  },
+  {
+   "kind": "file",
+   "path": "kib/sys/devices/system/memory/memory1/state",
+   "text": "online\n"
+  },
+  {
+   "kind": "file",
+   "path": "kib/sys/devices/system/memory/memory1/removable",
+   "text": "0\n"
+  },
+  {
+   "kind": "file",
+   "path": "kib/sys/devices/system/memory/memory1/valid_zones",
+   "text": "Normal\n"
+  },
+  {
+   "kind": "file",
+   "path": "kib/sys/devices/system/memory/memory1/phys_index",
+   "text": "00000001\n"
+  },
+  {
+   "kind": "file",
+   "path": "kib/sys/devices/system/memory/memory1/phys_device",
+   "text": "0\n"
+  },
+  {
+   "kind": "directory",
+   "path": "kib/sys/devices/system/memory/memory2"
+  },
+  {
+   "kind": "file",
+   "path": "kib/sys/devices/system/memory/memory2/state",
+   "text": "offline\n"
+  },
+  {
+   "kind": "file",
+   "path": "kib/sys/devices/system/memory/memory2/removable",
+   "text": "0\n"
+  },
+  {
+   "kind": "file",
+   "path": "kib/sys/devices/system/memory/memory2/valid_zones",
+   "text": "Normal\n"
+  },
+  {
+   "kind": "file",
+   "path": "kib/sys/devices/system/memory/memory2/phys_index",
+   "text": "00000002\n"
+  },
+  {
+   "kind": "file",
+   "path": "kib/sys/devices/system/memory/memory2/phys_device",
+   "text": "0\n"
+  },
+  {
+   "kind": "directory",
+   "path": "gib"
+  },
+  {
+   "kind": "directory",
+   "path": "gib/sys"
+  },
+  {
+   "kind": "directory",
+   "path": "gib/sys/devices"
+  },
+  {
+   "kind": "directory",
+   "path": "gib/sys/devices/system"
+  },
+  {
+   "kind": "directory",
+   "path": "gib/sys/devices/system/memory"
+  },
+  {
+   "kind": "file",
+   "path": "gib/sys/devices/system/memory/block_size_bytes",
+   "text": "48000000\n"
+  },
+  {
+   "kind": "directory",
+   "path": "gib/sys/devices/system/memory/memory0"
+  },
+  {
+   "kind": "file",
+   "path": "gib/sys/devices/system/memory/memory0/state",
+   "text": "online\n"
+  },
+  {
+   "kind": "file",
+   "path": "gib/sys/devices/system/memory/memory0/removable",
+   "text": "0\n"
+  },
+  {
+   "kind": "file",
+   "path": "gib/sys/devices/system/memory/memory0/valid_zones",
+   "text": "Normal\n"
+  },
+  {
+   "kind": "file",
+   "path": "gib/sys/devices/system/memory/memory0/phys_index",
+   "text": "00000000\n"
+  },
+  {
+   "kind": "file",
+   "path": "gib/sys/devices/system/memory/memory0/phys_device",
+   "text": "0\n"
+  },
+  {
+   "kind": "directory",
+   "path": "gib/sys/devices/system/memory/memory1"
+  },
+  {
+   "kind": "file",
+   "path": "gib/sys/devices/system/memory/memory1/state",
+   "text": "online\n"
+  },
+  {
+   "kind": "file",
+   "path": "gib/sys/devices/system/memory/memory1/removable",
+   "text": "0\n"
+  },
+  {
+   "kind": "file",
+   "path": "gib/sys/devices/system/memory/memory1/valid_zones",
+   "text": "Normal\n"
+  },
+  {
+   "kind": "file",
+   "path": "gib/sys/devices/system/memory/memory1/phys_index",
+   "text": "00000001\n"
+  },
+  {
+   "kind": "file",
+   "path": "gib/sys/devices/system/memory/memory1/phys_device",
+   "text": "0\n"
+  },
+  {
+   "kind": "directory",
+   "path": "gib/sys/devices/system/memory/memory2"
+  },
+  {
+   "kind": "file",
+   "path": "gib/sys/devices/system/memory/memory2/state",
+   "text": "offline\n"
+  },
+  {
+   "kind": "file",
+   "path": "gib/sys/devices/system/memory/memory2/removable",
+   "text": "0\n"
+  },
+  {
+   "kind": "file",
+   "path": "gib/sys/devices/system/memory/memory2/valid_zones",
+   "text": "Normal\n"
+  },
+  {
+   "kind": "file",
+   "path": "gib/sys/devices/system/memory/memory2/phys_index",
+   "text": "00000002\n"
+  },
+  {
+   "kind": "file",
+   "path": "gib/sys/devices/system/memory/memory2/phys_device",
+   "text": "0\n"
+  },
+  {
+   "kind": "directory",
+   "path": "bytes"
+  },
+  {
+   "kind": "directory",
+   "path": "bytes/sys"
+  },
+  {
+   "kind": "directory",
+   "path": "bytes/sys/devices"
+  },
+  {
+   "kind": "directory",
+   "path": "bytes/sys/devices/system"
+  },
+  {
+   "kind": "directory",
+   "path": "bytes/sys/devices/system/memory"
+  },
+  {
+   "kind": "file",
+   "path": "bytes/sys/devices/system/memory/block_size_bytes",
+   "text": "3e8\n"
+  },
+  {
+   "kind": "directory",
+   "path": "bytes/sys/devices/system/memory/memory0"
+  },
+  {
+   "kind": "file",
+   "path": "bytes/sys/devices/system/memory/memory0/state",
+   "text": "online\n"
+  },
+  {
+   "kind": "file",
+   "path": "bytes/sys/devices/system/memory/memory0/removable",
+   "text": "0\n"
+  },
+  {
+   "kind": "file",
+   "path": "bytes/sys/devices/system/memory/memory0/valid_zones",
+   "text": "Normal\n"
+  },
+  {
+   "kind": "file",
+   "path": "bytes/sys/devices/system/memory/memory0/phys_index",
+   "text": "00000000\n"
+  },
+  {
+   "kind": "file",
+   "path": "bytes/sys/devices/system/memory/memory0/phys_device",
+   "text": "0\n"
+  },
+  {
+   "kind": "directory",
+   "path": "bytes/sys/devices/system/memory/memory1"
+  },
+  {
+   "kind": "file",
+   "path": "bytes/sys/devices/system/memory/memory1/state",
+   "text": "online\n"
+  },
+  {
+   "kind": "file",
+   "path": "bytes/sys/devices/system/memory/memory1/removable",
+   "text": "0\n"
+  },
+  {
+   "kind": "file",
+   "path": "bytes/sys/devices/system/memory/memory1/valid_zones",
+   "text": "Normal\n"
+  },
+  {
+   "kind": "file",
+   "path": "bytes/sys/devices/system/memory/memory1/phys_index",
+   "text": "00000001\n"
+  },
+  {
+   "kind": "file",
+   "path": "bytes/sys/devices/system/memory/memory1/phys_device",
+   "text": "0\n"
+  },
+  {
+   "kind": "directory",
+   "path": "bytes/sys/devices/system/memory/memory2"
+  },
+  {
+   "kind": "file",
+   "path": "bytes/sys/devices/system/memory/memory2/state",
+   "text": "offline\n"
+  },
+  {
+   "kind": "file",
+   "path": "bytes/sys/devices/system/memory/memory2/removable",
+   "text": "0\n"
+  },
+  {
+   "kind": "file",
+   "path": "bytes/sys/devices/system/memory/memory2/valid_zones",
+   "text": "Normal\n"
+  },
+  {
+   "kind": "file",
+   "path": "bytes/sys/devices/system/memory/memory2/phys_index",
+   "text": "00000002\n"
+  },
+  {
+   "kind": "file",
+   "path": "bytes/sys/devices/system/memory/memory2/phys_device",
+   "text": "0\n"
+  },
+  {
+   "kind": "directory",
+   "path": "tib"
+  },
+  {
+   "kind": "directory",
+   "path": "tib/sys"
+  },
+  {
+   "kind": "directory",
+   "path": "tib/sys/devices"
+  },
+  {
+   "kind": "directory",
+   "path": "tib/sys/devices/system"
+  },
+  {
+   "kind": "directory",
+   "path": "tib/sys/devices/system/memory"
+  },
+  {
+   "kind": "file",
+   "path": "tib/sys/devices/system/memory/block_size_bytes",
+   "text": "10000000000\n"
+  },
+  {
+   "kind": "directory",
+   "path": "tib/sys/devices/system/memory/memory0"
+  },
+  {
+   "kind": "file",
+   "path": "tib/sys/devices/system/memory/memory0/state",
+   "text": "online\n"
+  },
+  {
+   "kind": "file",
+   "path": "tib/sys/devices/system/memory/memory0/removable",
+   "text": "0\n"
+  },
+  {
+   "kind": "file",
+   "path": "tib/sys/devices/system/memory/memory0/valid_zones",
+   "text": "Normal\n"
+  },
+  {
+   "kind": "file",
+   "path": "tib/sys/devices/system/memory/memory0/phys_index",
+   "text": "00000000\n"
+  },
+  {
+   "kind": "file",
+   "path": "tib/sys/devices/system/memory/memory0/phys_device",
+   "text": "0\n"
+  },
+  {
+   "kind": "directory",
+   "path": "tib/sys/devices/system/memory/memory1"
+  },
+  {
+   "kind": "file",
+   "path": "tib/sys/devices/system/memory/memory1/state",
+   "text": "online\n"
+  },
+  {
+   "kind": "file",
+   "path": "tib/sys/devices/system/memory/memory1/removable",
+   "text": "0\n"
+  },
+  {
+   "kind": "file",
+   "path": "tib/sys/devices/system/memory/memory1/valid_zones",
+   "text": "Normal\n"
+  },
+  {
+   "kind": "file",
+   "path": "tib/sys/devices/system/memory/memory1/phys_index",
+   "text": "00000001\n"
+  },
+  {
+   "kind": "file",
+   "path": "tib/sys/devices/system/memory/memory1/phys_device",
+   "text": "0\n"
+  },
+  {
+   "kind": "directory",
+   "path": "tib/sys/devices/system/memory/memory2"
+  },
+  {
+   "kind": "file",
+   "path": "tib/sys/devices/system/memory/memory2/state",
+   "text": "offline\n"
+  },
+  {
+   "kind": "file",
+   "path": "tib/sys/devices/system/memory/memory2/removable",
+   "text": "0\n"
+  },
+  {
+   "kind": "file",
+   "path": "tib/sys/devices/system/memory/memory2/valid_zones",
+   "text": "Normal\n"
+  },
+  {
+   "kind": "file",
+   "path": "tib/sys/devices/system/memory/memory2/phys_index",
+   "text": "00000002\n"
+  },
+  {
+   "kind": "file",
+   "path": "tib/sys/devices/system/memory/memory2/phys_device",
+   "text": "0\n"
+  },
+  {
+   "kind": "directory",
+   "path": "nosize"
+  },
+  {
+   "kind": "directory",
+   "path": "nosize/sys"
+  },
+  {
+   "kind": "directory",
+   "path": "nosize/sys/devices"
+  },
+  {
+   "kind": "directory",
+   "path": "nosize/sys/devices/system"
+  },
+  {
+   "kind": "directory",
+   "path": "nosize/sys/devices/system/memory"
+  },
+  {
+   "kind": "directory",
+   "path": "nosize/sys/devices/system/memory/memory0"
+  },
+  {
+   "kind": "file",
+   "path": "nosize/sys/devices/system/memory/memory0/state",
+   "text": "online\n"
+  },
+  {
+   "kind": "file",
+   "path": "nosize/sys/devices/system/memory/memory0/removable",
+   "text": "0\n"
+  },
+  {
+   "kind": "file",
+   "path": "nosize/sys/devices/system/memory/memory0/valid_zones",
+   "text": "Normal\n"
+  },
+  {
+   "kind": "file",
+   "path": "nosize/sys/devices/system/memory/memory0/phys_index",
+   "text": "00000000\n"
+  },
+  {
+   "kind": "file",
+   "path": "nosize/sys/devices/system/memory/memory0/phys_device",
+   "text": "0\n"
+  }
+ ]
+}

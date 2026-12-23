@@ -1,0 +1,123 @@
+{
+  "format": 1,
+  "program": "bzcmp",
+  "binary": "bzcmp",
+  "provenance": "bcapture --linux, using the bzip2 package's commands.",
+  "cases": [
+    {
+      "id": "same-one",
+      "argv": [
+        "a.bz2"
+      ],
+      "source": "gnu",
+      "fixture": "pair"
+    },
+    {
+      "id": "same-two",
+      "argv": [
+        "a.bz2",
+        "a"
+      ],
+      "source": "gnu",
+      "fixture": "pair"
+    },
+    {
+      "id": "silent",
+      "argv": [
+        "-s",
+        "a.bz2",
+        "b.bz2"
+      ],
+      "source": "gnu",
+      "fixture": "pair"
+    },
+    {
+      "id": "limit",
+      "argv": [
+        "-n3",
+        "a.bz2",
+        "b.bz2"
+      ],
+      "source": "gnu",
+      "fixture": "pair"
+    },
+    {
+      "id": "skip",
+      "argv": [
+        "-i8",
+        "a.bz2",
+        "b.bz2"
+      ],
+      "source": "gnu",
+      "fixture": "pair"
+    },
+    {
+      "id": "list",
+      "argv": [
+        "-l",
+        "a.bz2"
+      ],
+      "source": "gnu",
+      "fixture": "stale"
+    },
+    {
+      "id": "one-differs",
+      "argv": [
+        "a.bz2"
+      ],
+      "source": "gnu",
+      "fixture": "stale"
+    },
+    {
+      "id": "right-plain",
+      "argv": [
+        "a.bz2",
+        "b"
+      ],
+      "source": "gnu",
+      "fixture": "pair"
+    },
+    {
+      "id": "both-plain",
+      "argv": [
+        "a",
+        "b"
+      ],
+      "source": "gnu",
+      "fixture": "pair"
+    },
+    {
+      "id": "missing",
+      "argv": [
+        "no.bz2"
+      ],
+      "source": "gnu",
+      "fixture": "pair"
+    },
+    {
+      "id": "missing-second",
+      "argv": [
+        "a.bz2",
+        "no"
+      ],
+      "source": "gnu",
+      "fixture": "pair"
+    },
+    {
+      "id": "found",
+      "argv": [
+        "a"
+      ],
+      "source": "gnu",
+      "fixture": "pair"
+    },
+    {
+      "id": "missing-plain",
+      "argv": [
+        "alone.bz2"
+      ],
+      "source": "gnu",
+      "fixture": "alone"
+    }
+  ]
+}
