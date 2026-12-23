@@ -60,13 +60,13 @@ pub(super) fn vm_image_record(config_path: &Path) -> Result<Option<PathBuf>> {
         .filter(|path| path.is_file()))
 }
 
-pub(super) fn lock_workspace(cache: &Path) -> Result<fs::File> {
+pub(super) fn lock(cache: &Path, name: &str) -> Result<fs::File> {
     fs::create_dir_all(cache)?;
     let lock = OpenOptions::new()
         .create(true)
         .write(true)
         .truncate(false)
-        .open(cache.join("workspace.lock"))?;
+        .open(cache.join(name))?;
     lock.lock()?;
     Ok(lock)
 }
@@ -82,7 +82,6 @@ pub(super) fn with_host(
         .as_deref()
         .ok_or_else(|| format!("{}: cache is not set", config_path.display()))?;
     validate_box(&config.source, cache)?;
-    let _lock = lock_workspace(&home()?.join("Library/Caches/breenix-devbox"))?;
     let (connection, peer) = Connection::open(&config)?;
     action(&BoxPaths {
         host: &peer,
@@ -107,6 +106,8 @@ struct Connection<'a> {
     config: &'a Config,
     directory: tempfile::TempDir,
     options: Vec<String>,
+    /// One command at a time uses a box, by whatever alias. Other boxes do not wait for it.
+    _lock: fs::File,
 }
 
 impl<'a> Connection<'a> {
@@ -133,11 +134,21 @@ impl<'a> Connection<'a> {
                 .output()?,
             "resolve SSH alias",
         )?;
-        let user = std::str::from_utf8(&settings)?
-            .lines()
-            .find_map(|line| line.strip_prefix("user "))
+        let settings = std::str::from_utf8(&settings)?;
+        let setting = |name: &str| {
+            settings
+                .lines()
+                .find_map(|line| line.strip_prefix(name)?.strip_prefix(' '))
+                .unwrap_or_default()
+        };
+        let user = Some(setting("user"))
             .filter(|user| identifier(user))
             .ok_or("ssh -G did not return a usable user")?;
+        let name = format!("{}-{}.lock", setting("hostname"), setting("port"));
+        let lock = lock(
+            &home()?.join("Library/Caches/breenix-devbox/boxes"),
+            &name.replace('/', "_"),
+        )?;
         let peer = format!("{user}@{}", config.host);
         // macOS limits UNIX socket path length. Give each master a short, private path.
         let directory = tempfile::tempdir_in("/tmp")?;
@@ -178,6 +189,7 @@ impl<'a> Connection<'a> {
                 config,
                 directory,
                 options,
+                _lock: lock,
             },
             peer,
         ))
@@ -324,7 +336,6 @@ pub(super) fn test(config_path: Option<&Path>, selectors: &[String]) -> Result<E
     let cache = home.join("Library/Caches/breenix-devbox");
     let runs = cache.join("runs");
     fs::create_dir_all(&runs)?;
-    let _lock = lock_workspace(&cache)?;
     let (connection, peer) = Connection::open(&config)?;
     let remote = BoxPaths {
         host: &peer,

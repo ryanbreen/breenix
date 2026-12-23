@@ -134,20 +134,26 @@ def build(version, manifest):
     guest = out / 'guest' / stamp
     # Build one package at a time, as install does. Building the workspace
     # together would unify bbench's bench feature into yes and btest.
-    with tempfile.TemporaryDirectory(dir=out) as view:
+    # Cargo compiles everything again in a workspace at another path, so each build uses this one.
+    view = out / 'dev-base-workspace'
+    shutil.rmtree(view, ignore_errors=True)
+    view.mkdir()
+    try:
         subprocess.run(['/bin/sh', ROOT / 'userland/btest/bootstrap/workspace.sh',
                         ROOT / 'userland', view], check=True)
         # rustc can embed the absolute path of an inlined panic location.
         env['CARGO_ENCODED_RUSTFLAGS'] = '\x1f'.join([*flags, f'--remap-path-prefix={view}=/breenix-src'])
         for name, _, _, _ in programs():
             subprocess.run([cargo, 'build', '--offline', '--frozen', '--release', '-p', name,
-                            '--manifest-path', Path(view) / 'Cargo.toml', '--target', spec,
+                            '--manifest-path', view / 'Cargo.toml', '--target', spec,
                             '--target-dir', guest], cwd=out, env=env, check=True)
             binary = out / name
             shutil.copyfile(guest / target / 'release' / name, binary)
-            if Path(view).name.encode() in binary.read_bytes():
+            if view.name.encode() in binary.read_bytes():
                 raise ValueError(f'{name} embeds the temporary workspace path')
             (out / f'{name}.sha256').write_text(f'{stamp} {sha256(binary)}\n')
+    finally:
+        shutil.rmtree(view)
     if stamp != inputs():
         raise ValueError('dev base sources changed during build')
     return out
