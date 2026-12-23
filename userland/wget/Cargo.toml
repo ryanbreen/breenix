@@ -17,6 +17,7 @@ bu-quote = { path = "../crates/bu-quote" }
 bu-ftp = { path = "../crates/bu-ftp" }
 bu-sys = { path = "../crates/bu-sys" }
 bu-time = { path = "../crates/bu-time" }
+bu-walk = { path = "../crates/bu-walk" }
 
 [target.'cfg(target_os = "breenix")'.dependencies]
 libbreenix.workspace = true

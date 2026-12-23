@@ -11,7 +11,7 @@ use signature::{Algorithm, Key};
 use std::io;
 use std::net::IpAddr;
 use std::time::{SystemTime, UNIX_EPOCH};
-pub(crate) use store::anchors;
+pub(crate) use store::{anchors, import};
 
 pub(crate) fn verify(
     chain: &[Vec<u8>],

@@ -290,6 +290,99 @@ fn ftp_upload_appends_the_file_name() {
 }
 
 #[test]
+fn ftp_upload_keeps_to_the_rate() {
+    let dir = scratch("ftp-rate");
+    let (url, peer) = ftp_peer();
+    let start = std::time::Instant::now();
+    let target = format!("{url}/x");
+    let out = curl(
+        &["-sS", "--limit-rate", "42", "-T", "hello.txt", &target],
+        &dir,
+    );
+    // 21 bytes at 42 bytes a second.
+    assert!(start.elapsed() >= Duration::from_millis(490));
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(peer.join().unwrap().1, b"hello from the bench\n");
+    // The time limit also ends a slow upload.
+    let (url, peer) = ftp_peer();
+    let target = format!("{url}/x");
+    let slow = [
+        "-sS",
+        "-m",
+        "1",
+        "--limit-rate",
+        "4",
+        "-T",
+        "hello.txt",
+        &target,
+    ];
+    assert_eq!(curl(&slow, &dir).status.code(), Some(28));
+    drop(peer);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// An FTP server that accepts a transfer and then sends nothing. It takes a
+/// little of an upload now and then if `sips`. It gives up after ten seconds.
+fn stalled_ftp_peer(sips: bool) -> String {
+    let control = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let data = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let url = format!("ftp://{}/x", control.local_addr().unwrap());
+    thread::spawn(move || {
+        let (stream, _) = control.accept().unwrap();
+        let mut out = &stream;
+        out.write_all(b"220 ready.\r\n").unwrap();
+        for line in BufReader::new(&stream).lines() {
+            let line = line.unwrap();
+            let reply = match line.split(' ').next().unwrap() {
+                "USER" => "230 Login successful.".to_owned(),
+                "PWD" => "257 \"/\" is the current directory.".to_owned(),
+                "EPSV" => format!(
+                    "229 Entering Extended Passive Mode (|||{}|).",
+                    data.local_addr().unwrap().port()
+                ),
+                "TYPE" => "200 Type set.".to_owned(),
+                "SIZE" => "213 5".to_owned(),
+                _ => "150 Opening data connection.".to_owned(),
+            };
+            out.write_all(format!("{reply}\r\n").as_bytes()).unwrap();
+            if reply.starts_with("150") {
+                break;
+            }
+        }
+        let (mut conn, _) = data.accept().unwrap();
+        for _ in 0..100 {
+            if sips && conn.read(&mut [0; 1 << 18]).unwrap_or(0) == 0 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+    });
+    url
+}
+
+#[test]
+fn the_time_limit_ends_a_stalled_ftp_transfer() {
+    let dir = scratch("ftp-stall");
+    // More than the buffers of the sockets hold.
+    std::fs::write(dir.join("large"), vec![7; 32 << 20]).unwrap();
+    let limited = ["--limit-rate", "100m", "-T", "large"];
+    for (sips, args) in [
+        (false, &limited[..]),
+        (true, &limited),
+        (false, &["-T", "large"]),
+        (true, &["-T", "large"]),
+        (false, &[]),
+    ] {
+        let url = stalled_ftp_peer(sips);
+        let start = std::time::Instant::now();
+        let out = curl(&[&["-sS", "-m", "1", &url], args].concat(), &dir);
+        assert_eq!(out.status.code(), Some(28), "{sips} {args:?} {out:?}");
+        assert!(start.elapsed() < Duration::from_secs(4), "{sips} {args:?}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn http_put_and_method_conflicts() {
     let dir = scratch("http-put");
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
