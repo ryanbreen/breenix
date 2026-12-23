@@ -22,12 +22,13 @@ import sys
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
-CURRENT_BUNDLE = '10.0.12-utm-4d73aaf0-b7'
+CURRENT_BUNDLE = '10.0.12-utm-4d73aaf0-b8'
 ACCEPTED_BUNDLES = {
-    # Retained A.3 records name this historical artifact.
+    # Retained A.3 records name these historical artifacts.
     '10.0.12-utm-4d73aaf0-b6':
         '22d535323fa9ea1621c05b810d217818d58e3fed01178b68b5487ae8dcb60877',
     '10.0.12-utm-4d73aaf0-b7': '02673d08f54bb898d86caabde146626066955a086b93e2f04c15441bbd7d0b36',
+    '10.0.12-utm-4d73aaf0-b8': '43b94de9007ccc1793e5470b8e98657d90b067142284959f905822d470240a6b',
 }
 SUITE_LABELS = ('wm-elapsed', 'supervisor-restart', 'first-composite', 'positive-click',
                 'click-release', 'reap', 'latency-median', 'latency-max',
@@ -64,7 +65,7 @@ def check_chain(argv):
     require(Path(exported).resolve() == wrapper, 'unexpected exported shell launcher')
     qemu = Path(output([str(ROOT / 'scripts/build-qemu-gl.sh'), '--print-path']))
     require(Path(argv[1]).resolve() == qemu.resolve(), 'unexpected QEMU executable at argv 1')
-    require(qemu.parents[3].name == CURRENT_BUNDLE, 'expected current b7 bundle')
+    require(qemu.parents[3].name == CURRENT_BUNDLE, 'expected current b8 bundle')
     require(sha(qemu) == ACCEPTED_BUNDLES[CURRENT_BUNDLE], 'QEMU identity mismatch')
     subprocess.run(['codesign', '--verify', '--deep', '--strict', str(qemu.parents[2])], check=True)
 
