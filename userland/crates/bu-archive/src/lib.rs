@@ -122,6 +122,26 @@ fn path(b: &[u8]) -> &Path {
 fn bad(s: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, s)
 }
+
+/// A failure whose message is already on stderr. Only the exit status is left.
+#[derive(Debug)]
+struct Reported;
+impl std::fmt::Display for Reported {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("already reported")
+    }
+}
+impl std::error::Error for Reported {}
+/// Write `lines` to stderr in the reference's form.
+fn report(lines: &[&[u8]]) -> io::Error {
+    let _ = io::stderr().write_all(&lines.concat());
+    io::Error::other(Reported)
+}
+/// The text for a failure that ends the command, unless stderr already has it.
+fn reason(err: &io::Error) -> Option<String> {
+    let told = err.get_ref().is_some_and(|e| e.is::<Reported>());
+    (!told).then(|| bu_diag::file_error(err))
+}
 fn digits(s: &[u8], base: u32) -> Result<u64> {
     std::str::from_utf8(s)
         .ok()
@@ -308,11 +328,11 @@ pub fn run_with_args(
         let _ = bu_sys::process::kill(std::process::id() as i32, bu_sys::signal::SIGPIPE);
         return ExitCode::FAILURE;
     }
-    if let Err(e) = &result {
-        let _ = writeln!(io::stderr(), "{prog}: {e}");
+    if let Some(text) = result.as_ref().err().and_then(reason) {
+        let _ = writeln!(io::stderr(), "{prog}: {text}");
         if is_tar
             && matches!(
-                e.to_string().as_str(),
+                text.as_str(),
                 "This does not look like a tar archive"
                     | "Skipping to next header"
                     | "This does not look like a tar archive\ntar: Skipping to next header"

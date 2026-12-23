@@ -260,7 +260,10 @@ impl Root {
     pub(super) fn enter_top(&mut self, top: &[u8]) -> Result<()> {
         // An earlier member may have written a file or queued a symlink here.
         if self.files.contains(top) || self.symlinks.contains_key(top) {
-            return Err(io::ErrorKind::NotADirectory.into());
+            return Err(io::Error::new(
+                io::ErrorKind::NotADirectory,
+                "Not a directory",
+            ));
         }
         // Follow links in the command-line destination. Member walks start at
         // the resulting descriptor and do not follow links.
@@ -291,9 +294,41 @@ impl Root {
             if self.symlinks.contains_key(&prefix) {
                 return Err(bad("symbolic link in member path"));
             }
-            dir = directory(&dir, &CString::new(part)?, create)?;
+            dir = directory(&dir, &CString::new(part)?, create).inspect_err(|err| {
+                if create && !self.tar && err.kind() == io::ErrorKind::NotADirectory {
+                    let shown = reporting::named(&prefix);
+                    report(&[b"cpio: `", &shown, b"' exists but is not a directory\n"]);
+                }
+            })?;
         }
         Ok((dir, CString::new(leaf)?))
+    }
+    /// The reference's message for a member below something that is not a
+    /// directory. Captured from tar and cpio with a file in the way.
+    fn below(&self, e: &Entry, err: io::Error) -> io::Error {
+        if err.kind() != io::ErrorKind::NotADirectory || e.hard {
+            return err;
+        }
+        let action = match e.kind() {
+            FILE => "Cannot open".into(),
+            DIR => "Cannot mkdir".into(),
+            SYM => format!(
+                "Cannot create symlink to {}",
+                bu_quote::locale(OsStr::from_bytes(&e.link))
+            ),
+            _ => return err,
+        };
+        let text = format!("{action}: {}", bu_diag::file_error(&err));
+        if self.tar {
+            return replace::message(&e.name, &text);
+        }
+        report(&[
+            b"cpio: ",
+            &reporting::named(&e.name),
+            b": ",
+            text.as_bytes(),
+            b"\n",
+        ])
     }
     fn restore_directory(&self, name: &[u8], attr: &Attr) -> Result<()> {
         let (parent, leaf) = self.parent(name, false)?;
@@ -308,7 +343,9 @@ impl Root {
         }
     }
     pub fn add(&mut self, o: &Options, e: &Entry, r: &mut impl Read) -> Result<()> {
-        let (parent, leaf) = self.parent(&e.name, self.parents)?;
+        let (parent, leaf) = self
+            .parent(&e.name, self.parents)
+            .map_err(|err| self.below(e, err))?;
         if !o.tar && !o.unconditional && e.kind() != DIR {
             #[cfg(target_os = "breenix")]
             let existing = entry(&parent, &leaf).pin_nofollow();

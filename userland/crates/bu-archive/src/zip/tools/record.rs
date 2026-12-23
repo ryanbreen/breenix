@@ -41,6 +41,8 @@ pub(super) struct Item {
     pub verb: Verb,
     /// The file system object behind a new entry, for messages and -m.
     pub path: Option<PathBuf>,
+    /// That object as it was when it was read.
+    pub read: Option<fs::Metadata>,
     /// An operand names this entry, so -c asks for its comment.
     pub picked: bool,
     /// The entry that this one replaces, kept if the file can't be read.
@@ -546,6 +548,7 @@ impl Item {
             },
             verb: Verb::Add,
             path: None,
+            read: None,
             picked: true,
             old: None,
             ends: None,
@@ -561,6 +564,7 @@ impl Item {
             method: Method::Store,
             verb: Verb::Keep,
             path: None,
+            read: None,
             picked: false,
             old: None,
             ends: None,
@@ -743,7 +747,10 @@ impl Archive {
             let mut file = None;
             if let Input::File(path) = &item.input {
                 match (File::open(path), &mut progress) {
-                    (Ok(f), _) => file = Some(f),
+                    (Ok(f), _) => {
+                        item.read = Some(f.metadata()?);
+                        file = Some(f);
+                    }
                     (Err(cause), Some(p)) => {
                         p.unreadable(item, cause)?;
                         item.path = None;

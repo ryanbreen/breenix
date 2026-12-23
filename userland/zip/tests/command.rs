@@ -129,6 +129,38 @@ fn a_failed_test_keeps_the_archive_and_the_files() {
 }
 
 #[test]
+fn moving_keeps_a_file_that_changed_after_it_was_read() {
+    let dir = Scratch::new("rotated");
+    // The test command runs between the reading and the removal.
+    for (change, left) in [
+        ("mv log log.1 && echo second > log", &b"second\n"[..]),
+        ("echo second >> log", b"first\nsecond\n"),
+    ] {
+        dir.write("log", b"first\n");
+        dir.write("other", b"third\n");
+        // The archive's name follows the command, and is a comment here.
+        let test = format!("{change} #");
+        let out = dir.zip(&["-m0", "-T", "-TT", &test, "a.zip", "log", "other"]);
+        assert_eq!(out.status.code(), Some(18), "{change}");
+        let said = "zip warning: could not delete log: changed after it was read";
+        assert!(text(&out.stdout).contains(said), "{}", text(&out.stdout));
+        assert_eq!(dir.read("log"), left);
+        assert!(!dir.exists("other"));
+        let made = dir.read("a.zip");
+        assert!(made.windows(6).any(|w| w == b"first\n"));
+        fs::remove_file(dir.0.join("a.zip")).unwrap();
+    }
+    // A link and its file can both go, in either order.
+    for (link, file) in [("a", "b"), ("b", "a")] {
+        dir.write(file, b"first\n");
+        symlink(file, dir.0.join(link)).unwrap();
+        assert!(dir.zip(&["-m", "both.zip", "a", "b"]).status.success());
+        assert!(!dir.exists("a") && !dir.exists("b"));
+        fs::remove_file(dir.0.join("both.zip")).unwrap();
+    }
+}
+
+#[test]
 fn moving_keeps_a_file_that_cannot_be_read() {
     let dir = Scratch::new("move");
     dir.write("a", b"first\n");
