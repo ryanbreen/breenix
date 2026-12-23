@@ -78,8 +78,9 @@ fn a_click_on_each_sidebar_row_opens_its_page() {
         assert_eq!(tree.root.value["page"], names[i]);
         let row = tree.children.iter().find(|n| n.role == Role::Listitem && n.name == names[i]).unwrap();
         assert!(row.flags.contains(&Flag::Selected), "{}: row not selected", names[i]);
-        // The sidebar names each page, whichever is open.
-        assert_eq!(tree.children.iter().filter(|n| n.role == Role::Listitem && n.parent.as_deref() == Some("sidebar")).count(), names.len());
+        // The sidebar names each page whose row shows, whichever is open.
+        let shown = (0..names.len()).map(|j| g.row(j)).filter(|r| r.y + r.h > 0 && r.y < HEIGHT).count();
+        assert_eq!(tree.children.iter().filter(|n| n.role == Role::Listitem && n.parent.as_deref() == Some("sidebar")).count(), shown);
     }
 }
 

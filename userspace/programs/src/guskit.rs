@@ -60,8 +60,9 @@ fn chrome() -> &'static look::Look {
 }
 #[path = "guskit/layout.rs"] mod layout;
 use layout::Layout;
+#[path = "guskit/panel.rs"] mod panel;
+use panel::{Choice, Panel};
 const NAMES: [&str; 7] = ["pencil", "brush", "line", "rectangle", "circle", "fill", "eraser"];
-const LABELS: [&[u8]; 7] = [b"Pen", b"Brush", b"Line", b"Rectangle", b"Ellipse", b"Fill", b"Eraser"];
 const NEW: u16 = 1;
 const QUIT: u16 = 2;
 const UNDO: u16 = 3;
@@ -73,6 +74,8 @@ const HOST_SESSION: u16 = 8;
 const JOIN_SESSION: u16 = 9;
 /// The timer a held press on a scroll bar's track scrolls on by.
 const SCROLL: u64 = 1;
+/// The timer that shows a tooltip once the pointer has rested.
+const TIP: u64 = 2;
 
 /// Host Session and Join Session (ruling DEV-650 (4)): the toolkit's dialog, its fields checked
 /// by `session_dialog`'s model.
@@ -125,9 +128,9 @@ struct Picking { files: breengel::folders::Reader, last: Option<Vec<u8>>, held: 
 /// The images Gus Kit opens, and the kinds it saves.
 fn image_kinds() -> Vec<FileKind> { vec![FileKind::new("Images", &["png", "bmp"])] }
 fn save_kinds() -> Vec<FileKind> { vec![FileKind::new("PNG image", &["png"]), FileKind::new("BMP image", &["bmp"])] }
-/// What the palette's controls show: the tool, the size, the colour, the chosen swatch, the
-/// recent colours, and whether the picker is open.
-type ControlsKey = (usize, usize, [u8; 3], Option<[u8; 3]>, [[u8; 3]; 8], bool);
+/// The colours the colour popover shows: the hue, the saturation and the value chosen, the
+/// chosen swatch, and the recent colours.
+type Colors = (u16, u8, u8, Option<[u8; 3]>, [[u8; 3]; 8]);
 struct App {
     layout: Layout,
     /// The window's size: only its view of the image takes the pointer.
@@ -138,13 +141,13 @@ struct App {
     stroke: Option<Vec<Point>>, selected_color: Option<[u8; 3]>, recent: [[u8; 3]; 8], quit: bool,
     /// The unsaved-changes question, while one is open.
     confirm: Option<unsaved::Question>,
-    /// Whether the hue and saturation picker is open beside the colour well.
-    color_open: bool,
+    /// The palette's buttons, the colour well's popover, and the tooltip.
+    panel: Panel,
     file: Option<PathBuf>, message: String, picker: Option<FilePicker>, picking: Picking,
     file_io: file_io::State,
     palette: Option<(u16, Surface)>,
     /// The palette's retained controls, and the choices they show.
-    controls: Option<(ControlsKey, Surface)>,
+    controls: Option<(panel::Controls, Surface)>,
     canvas_surface: Option<(Canvas, Surface)>,
     session: Option<collab::Session>,
     session_dialog: Option<SessionDialog>,
@@ -158,6 +161,7 @@ impl App {
         self.layout = Layout::new(self.layout.scale as u32, width, height);
         self.layout.scroll.set_content(self.width as i32, self.height as i32);
         self.layout.scroll.set_offset(across, down);
+        self.panel.lay_out(&self.layout, Theme::active());
         let window = self.logical_window();
         if let Some(p) = &mut self.picker { p.set_window(window, Theme::active()); }
         if let Some(d) = &mut self.session_dialog { d.dialog.layout(window); }
@@ -290,6 +294,17 @@ impl App {
         if let Some(q) = self.confirm.as_ref().filter(|q| q.shown()) { q.dialog.draw(fb, theme); }
     }
     fn draw_bars(&self, fb: &mut Surface, theme: &Theme) { self.layout.scroll.draw(fb, theme); }
+    /// Draw the tool and size buttons on the palette's retained surface.
+    fn draw_controls(&self, fb: &mut Surface, theme: &Theme) {
+        self.panel.draw_controls(fb, self.layout.controls().y / self.layout.scale, self.tool, self.size, theme);
+    }
+    fn draw_popover(&self, fb: &mut Surface, theme: &Theme) { self.panel.draw_popover(fb, theme); }
+    fn draw_tooltip(&self, fb: &mut Surface, theme: &Theme) { self.panel.tooltip.draw(fb, theme); }
+    /// What a choice in the palette, or the pointer over it, changes on the screen.
+    fn look(&self) -> panel::Look<Colors> {
+        let colors = (self.hue, self.sat, self.val, self.selected_color, self.recent);
+        self.panel.look(self.panel.controls(self.tool, self.size, self.color()), colors, Theme::active())
+    }
     fn action(&mut self, action: u16) {
         match action {
             HOST_SESSION if self.can_start_session() => self.session_dialog = Some(SessionDialog::new(session_dialog::Mode::Host, self.logical_window())),
@@ -447,21 +462,21 @@ impl App {
             if color != [255; 3] && !self.recent.contains(&color) { self.recent.copy_within(0..7, 1); self.recent[0] = color; }
         }
     }
-    fn press(&mut self, x: i32, y: i32) {
-        let l = self.layout;
-        // The open picker takes presses inside it; any other press closes it and still acts.
-        let open = core::mem::take(&mut self.color_open);
-        if open && l.popover.contains(x, y) {
-            self.color_open = true;
-            if l.hue.contains(x, y) { self.hue = l.hue_at(x); self.selected_color = None; }
-            if l.sv.contains(x, y) { (self.sat, self.val) = l.sv_at(x, y); self.selected_color = None; }
-            if let Some(i) = l.presets.iter().position(|r| r.contains(x, y)) { self.selected_color = Some(node::preset(i)); }
-            if let Some(i) = l.recent.iter().position(|r| r.contains(x, y)) { self.selected_color = Some(self.recent[i]); }
-            return;
+    fn choose(&mut self, choice: Choice) {
+        match choice {
+            Choice::Tool(i) => self.tool = i,
+            Choice::Size(i) => self.size = i,
+            Choice::Hue(hue) => (self.hue, self.selected_color) = (hue, None),
+            Choice::Shade(sat, val) => (self.sat, self.val, self.selected_color) = (sat, val, None),
+            Choice::Swatch(i) => self.selected_color = Some(self.recent.get(i.wrapping_sub(self.layout.presets.len())).copied().unwrap_or_else(|| node::preset(i))),
         }
-        if l.well.contains(x, y) { self.color_open = !open; return; }
-        if let Some(i) = l.tools.iter().position(|r| r.contains(x, y)) { self.tool = i; return; }
-        if let Some(i) = l.sizes.iter().position(|r| r.contains(x, y)) { self.size = i; return; }
+    }
+    /// The left button and the pointer, which no menu or dialog has, at a device pixel. A press
+    /// on the image starts a stroke, unless the colour popover was open: that press only closes it.
+    fn pointer(&mut self, input: &InputState, x: i32, y: i32) {
+        let open = self.panel.is_open();
+        if let Some(choice) = self.panel.pointer(input, (x, y), &self.layout, Theme::active()) { self.choose(choice); }
+        if open || !input.mouse_pressed { return; }
         if self.session.as_ref().is_none_or(|s|s.core.model.state == "connected") { if let Some(point) = self.point(x, y) { self.stroke = Some(vec![point]); } }
     }
 }
@@ -516,9 +531,9 @@ fn publish(win: &mut Window, app: &App, menu: &MenuBar, font_size: f32) {
     let scaled = |mut n: Node| { n.bounds = n.bounds.map(|v| v * i64::from(l.scale)); n.clip = n.clip.map(|v| v * i64::from(l.scale)); n };
     children.extend(l.scroll.bar_nodes("canvas", logical, Theme::active()).into_iter().map(scaled));
     children.extend(menu.tree_nodes("menu", Some("root"), logical, Theme::active()).into_iter().map(scaled));
-    children.extend(node::tools(l.tools.map(|r| r.as_tree_rect()), NAMES[app.tool]));
-    children.push(node::well(l.well.as_tree_rect(), app.color(), app.color_open));
-    if app.color_open { children.push(node::hue(l.hue.as_tree_rect())); children.push(node::sv(l.sv.as_tree_rect())); }
+    children.extend(app.panel.nodes(app.tool, app.size, logical, Theme::active()).into_iter().map(scaled));
+    children.push(node::well(l.well.as_tree_rect(), app.color(), app.panel.is_open()));
+    if app.panel.is_open() { children.push(node::hue(l.hue.as_tree_rect())); children.push(node::sv(l.sv.as_tree_rect())); }
     if let Some(p) = &app.picker {
         let key = if p.mode() == libbui::widget::file_picker::Mode::Save { "save-as" } else { "open" };
         children.extend(p.tree_nodes(key, Some("root"), logical).into_iter().map(scaled));
@@ -534,7 +549,9 @@ fn handle(app: &mut App, menu: &mut MenuBar, delivered: &breengel::Delivered) ->
                 app.message = format!("{}: file operation already in progress", app.file_io.status().unwrap_or("File operation")); Handled::Redraw
             }
             Event::PointerCancel | Event::MouseButton { pressed: false, .. } => {
-                if app.stroke.take().is_some() { Handled::Redraw } else { Handled::NoChange }
+                let before = app.look();
+                app.panel.leave();
+                if app.stroke.take().is_some() || before != app.look() { Handled::Redraw } else { Handled::NoChange }
             }
             _ => Handled::NoChange,
         };
@@ -569,9 +586,9 @@ fn handle(app: &mut App, menu: &mut MenuBar, delivered: &breengel::Delivered) ->
             }
             // An open menu takes the keys, so Escape closes it before it closes the colour picker.
             else if menu.is_open() { if let MenuEvent::Activated(action) = delivered.event.key_input().map_or(MenuEvent::None, |input| menu.key(&input)) { app.action(action); } }
-            else if app.color_open && keycode == 1 { app.color_open = false; }
+            else if delivered.event.key_input().is_some_and(|input| app.panel.key(&input)) {}
             else if let Some(action) = delivered.event.key_input().and_then(|input| menu.match_key(&input)) { app.action(action); }
-            else if !modifiers.ctrl && !modifiers.alt && !modifiers.logo { match ascii.to_ascii_lowercase() { b'p' => app.tool=0, b'b' => app.tool=1, b'l' => app.tool=2, b'r' => app.tool=3, b'c' => app.tool=4, b'f' => app.tool=5, b'e' => app.tool=6, b'1'..=b'3' => app.size=(ascii-b'1') as usize, _ => {} } }
+            else if !modifiers.ctrl && !modifiers.alt && !modifiers.logo { if let Some(choice) = panel::shortcut(ascii) { app.choose(choice); } }
         },
         Event::Text { ref text } if app.dialog_mut().is_some() => {
             // bwm also emits control text after Tab/Enter key actions.
@@ -610,9 +627,13 @@ fn handle(app: &mut App, menu: &mut MenuBar, delivered: &breengel::Delivered) ->
                 app.picker_event(event);
                 return Handled::Redraw;
             }
+            // The open popover takes the press, even one on the menu bar.
             let was_open = menu.is_open();
-            if let MenuEvent::Activated(action) = menu.update(&input, Theme::active()) { app.action(action); }
-            if !was_open && !menu.is_open() { if pressed { app.press(x,y); } else { if let Some(point) = app.point(x,y) { if let Some(stroke) = &mut app.stroke { stroke.push(point); } } app.finish_stroke(); } }
+            if !app.panel.is_open() { if let MenuEvent::Activated(action) = menu.update(&input, Theme::active()) { app.action(action); } }
+            if !was_open && !menu.is_open() {
+                app.pointer(&input, x, y);
+                if !pressed { if let Some(point) = app.point(x,y) { if let Some(stroke) = &mut app.stroke { stroke.push(point); } } app.finish_stroke(); }
+            }
         },
         Event::MouseMove { x,y } => {
             let input = InputState::from_raw(x / app.layout.scale, y / app.layout.scale, 0, 0, delivered.time_ns / 1_000_000);
@@ -631,10 +652,20 @@ fn handle(app: &mut App, menu: &mut MenuBar, delivered: &breengel::Delivered) ->
                 if !changed && app.picker.is_some() { return Handled::NoChange; }
             }
             else if menu.is_open() { let input = InputState::from_raw(x / app.layout.scale, y / app.layout.scale, 0, 0, delivered.time_ns / 1_000_000); menu.update(&input, Theme::active()); }
-            else if let (Some(point), Some(stroke)) = (app.point(x,y), &mut app.stroke) { stroke.push(point); }
-            else { return Handled::NoChange; }
+            else {
+                let (before, down) = (app.look(), app.panel.down);
+                app.pointer(&InputState { mouse_down: down, ..input }, x, y);
+                if let (Some(point), Some(stroke)) = (app.point(x,y), &mut app.stroke) { stroke.push(point); }
+                else if before == app.look() { return Handled::NoChange; }
+            }
         },
-        Event::PointerCancel => { if app.stroke.take().is_none() { return Handled::NoChange; } },
+        // A drag goes on outside the window until its release.
+        Event::PointerLeave { .. } if app.panel.down => return Handled::NoChange,
+        Event::PointerLeave { .. } | Event::PointerCancel => {
+            let before = app.look();
+            app.panel.leave();
+            if app.stroke.take().is_none() && before == app.look() { return Handled::NoChange; }
+        },
         _ => return Handled::NoChange,
     }
     menu.set_enabled(HOST_SESSION, app.can_start_session()); menu.set_enabled(JOIN_SESSION, app.can_start_session());
@@ -660,23 +691,21 @@ fn scroll_image(app: &mut App, menu: &mut MenuBar, delivered: &breengel::Deliver
     }
     // A stroke keeps the image still and the pointer to itself.
     if app.stroke.is_some() { return matches!(delivered.event, Event::Scroll { .. }).then_some(Handled::NoChange); }
-    // The open picker lies over the image and its bars.
-    let over = |x, y| app.color_open && app.layout.popover.contains(x, y);
+    // The open popover has the pointer.
+    let open = app.panel.is_open();
     let shift = app.picking.held.shift;
-    let mut picker_closed = false;
     let (taken, moved) = match delivered.event {
+        Event::Scroll { .. } if open => (true, false),
         Event::Scroll { delta_x, delta_y } => {
             let (dx, dy) = if shift { (delta_x.saturating_sub(delta_y), 0) } else { (delta_x, delta_y) };
             (true, app.layout.scroll.wheel(dx, dy))
         }
-        Event::MouseButton { button: breengel::buttons::LEFT, pressed, x, y } if held || !over(x, y) => {
-            let taken = app.layout.scroll.update(&InputState::from_raw(x / s, y / s, u32::from(pressed), u32::from(!pressed), now));
-            // Like any press outside the picker, one on a bar closes it.
-            picker_closed = taken && pressed && core::mem::take(&mut app.color_open);
-            (taken, app.layout.scroll.last_update_redraw() || picker_closed)
+        Event::MouseButton { button: breengel::buttons::LEFT, pressed, x, y } if held || !open => {
+            (app.layout.scroll.update(&InputState::from_raw(x / s, y / s, u32::from(pressed), u32::from(!pressed), now)), app.layout.scroll.last_update_redraw())
         }
         Event::MouseMove { x, y } => {
-            let (x, y) = if held || !over(x, y) { (x / s, y / s) } else { (-1, -1) };
+            // A press the image or the palette has does not light a bar up.
+            let (x, y) = if held || !(open || app.panel.down) { (x / s, y / s) } else { (-1, -1) };
             let down = u32::from(held);
             (app.layout.scroll.update(&InputState::from_raw(x, y, down, down, now)), app.layout.scroll.last_update_redraw())
         }
@@ -687,19 +716,52 @@ fn scroll_image(app: &mut App, menu: &mut MenuBar, delivered: &breengel::Deliver
         Event::KeyPress { .. } => (false, delivered.event.key_input().is_some_and(|input| app.layout.scroll.key(&input))),
         _ => return None,
     };
-    if !moved { return taken.then_some(Handled::NoChange); }
-    // The image's view with its hairline, and the bars in the margin beside it.
-    let (x, y) = (app.layout.canvas_x - app.layout.line, app.layout.canvas_y - app.layout.line);
-    let area = Clip::new(x, y, app.window.0 as i32 - x, app.window.1 as i32 - y);
-    invalidate(app, redraw, (!picker_closed).then_some(area));
-    // A press beside the bars that ends a hover still acts.
-    if !taken && matches!(delivered.event, Event::MouseButton { .. }) { dispatch_input(app, menu, delivered, redraw); }
-    Some(Handled::Redraw)
+    if moved {
+        // The image's view with its hairline, and the bars in the margin beside it.
+        let (x, y) = (app.layout.canvas_x - app.layout.line, app.layout.canvas_y - app.layout.line);
+        invalidate(app, redraw, Some(Clip::new(x, y, app.window.0 as i32 - x, app.window.1 as i32 - y)));
+    }
+    let mut left = false;
+    match delivered.event {
+        // A pointer that came to the bars left the palette.
+        Event::MouseMove { .. } if taken => left = change_panel(app, redraw, Panel::leave),
+        // An event beside the bars that ends a hover there still acts.
+        Event::MouseButton { .. } | Event::MouseMove { .. } | Event::PointerLeave { .. } if moved && !taken => { dispatch_input(app, menu, delivered, redraw); }
+        _ => {}
+    }
+    if moved || left { Some(Handled::Redraw) } else { taken.then_some(Handled::NoChange) }
+}
+/// Change the palette outside `dispatch_input`; returns whether that shows.
+fn change_panel(app: &mut App, redraw: &mut bool, change: impl FnOnce(&mut Panel)) -> bool {
+    let before = app.look();
+    change(&mut app.panel);
+    let damage = before.damage(&app.look(), &app.layout);
+    if let Some(r) = damage { invalidate(app, redraw, Some(Clip::new(r.x, r.y, r.w, r.h))); }
+    damage.is_some()
+}
+/// Act on one of the window's events.
+fn deliver(app: &mut App, menu: &mut MenuBar, delivered: &breengel::Delivered, redraw: &mut bool) -> Handled {
+    let changed = match delivered.event {
+        Event::Timer { id: TIP, .. } => {
+            let shows = change_panel(app, redraw, |p| { p.tooltip.tick(delivered.time_ns / 1_000_000); });
+            return if shows { Handled::Redraw } else { Handled::NoChange };
+        }
+        Event::MouseButton { button, pressed, .. } => {
+            if button == breengel::buttons::LEFT { app.panel.down = pressed; }
+            change_panel(app, redraw, |p| { p.tooltip.hide(); })
+        }
+        Event::PointerCancel => { app.panel.down = false; false }
+        // What a key, the wheel, or a close opens or moves has no tooltip over it.
+        Event::KeyPress { .. } | Event::Scroll { .. } | Event::CloseRequested => change_panel(app, redraw, |p| { p.tooltip.hide(); }),
+        _ => false,
+    };
+    let handled = scroll_image(app, menu, delivered, redraw).unwrap_or_else(|| dispatch_input(app, menu, delivered, redraw));
+    if changed { Handled::Redraw } else { handled }
 }
 fn dispatch_input(app: &mut App, menu: &mut MenuBar, delivered: &breengel::Delivered, redraw: &mut bool) -> Handled {
     let modal = menu.is_open() || app.picker.is_some() || app.session_dialog.is_some() || app.confirm.is_some();
     let before = app.stroke_bounds();
-    let controls = (app.tool,app.size,app.hue,app.sat,app.val,app.selected_color,app.recent,app.color_open);
+    let look = app.look();
     // What the status line shows, which a choice in the palette leaves as it was.
     let shown = (!matches!(delivered.event, Event::MouseMove { .. })).then(|| (app.status().to_owned(), app.file.clone()));
     let handled = handle(app, menu, delivered);
@@ -712,19 +774,19 @@ fn dispatch_input(app: &mut App, menu: &mut MenuBar, delivered: &breengel::Deliv
                 let r = l.canvas_part(r.x, r.y, r.w, r.h);
                 Clip::new(r.x,r.y,r.w,r.h)
             }).reduce(union);
+            // The palette's controls, and the popover and the tooltip, which lie over the image.
+            let panel = look.damage(&app.look(), &l).map(|r| Clip::new(r.x,r.y,r.w,r.h));
             if matches!(delivered.event, Event::MouseMove { .. }) {
-                stroke
+                stroke.into_iter().chain(panel).reduce(union)
             } else {
                 let mut r = app.content_damage();
                 if let Some(stroke) = stroke { r = union(r,stroke); }
-                if controls != (app.tool,app.size,app.hue,app.sat,app.val,app.selected_color,app.recent,app.color_open) {
-                    // The palette's controls, and the picker, which opens over the image. The
-                    // status line sits apart from both, so it joins them only if it changed too.
-                    let [c, p] = [l.controls(), l.popover].map(|c| Clip::new(c.x,c.y,c.w,c.h));
+                if let Some(panel) = panel {
+                    // The status line sits apart from them, so it joins them only if it changed too.
                     let s = l.status;
                     let same = r == Clip::new(s.x,s.y,s.w,s.h)
                         && shown.is_some_and(|(message, file)| message == app.status() && file == app.file);
-                    r = if same { union(c,p) } else { union(r,union(c,p)) };
+                    r = if same { panel } else { union(r,panel) };
                 }
                 Some(r)
             }
@@ -767,7 +829,7 @@ fn main() {
         else { layout.content_size(window_width,window_height) };
     let next=options.file;
     let image = Canvas::new(width,height); let clean = image.digest();
-    let mut app = App { damage: None, window: (window_width, window_height), layout, width,height,history: History::new(image),clean,tool:0,size:0,hue:0,sat:0,val:0,stroke:None,selected_color:None,recent:[[0,0,0],[255,0,0],[0,255,0],[0,0,255],[255,255,0],[255,0,255],[0,255,255],[128,128,128]],confirm:None,quit:false,color_open:false,file:next.map(PathBuf::from),message:String::new(),picker:None,picking:Picking::default(),palette:None,controls:None,canvas_surface:None,session:None,session_dialog:None,file_io:file_io::State::default() };
+    let mut app = App { damage: None, window: (window_width, window_height), layout, width,height,history: History::new(image),clean,tool:0,size:0,hue:0,sat:0,val:0,stroke:None,selected_color:None,recent:[[0,0,0],[255,0,0],[0,255,0],[0,0,255],[255,255,0],[255,0,255],[0,255,255],[128,128,128]],confirm:None,quit:false,panel:Panel::new(&layout),file:next.map(PathBuf::from),message:String::new(),picker:None,picking:Picking::default(),palette:None,controls:None,canvas_surface:None,session:None,session_dialog:None,file_io:file_io::State::default() };
     if let Some(path) = app.file.clone() { if path.exists() { app.apply_file_result(file_io::Request::Open(path).run()); } }
     if let Some((host,address,port,name))=options.session {
         let result=if host {collab::Session::host(address,port,&name,app.canvas().clone(),app.width,app.height)} else {collab::Session::join(address,port,&name)};
@@ -823,12 +885,12 @@ fn main() {
                 _ => {}
             }
             if matches!(delivered.event, Event::FontChanged) { reload_font = true; app.controls = None; app.damage = None; redraw = true; return Handled::Redraw; }
-            scroll_image(&mut app, &mut menu, delivered, &mut redraw)
-                .unwrap_or_else(|| dispatch_input(&mut app, &mut menu, delivered, &mut redraw))
+            deliver(&mut app, &mut menu, delivered, &mut redraw)
         };
         let result=if collaborating { win.dispatch(&mut dispatch) } else { win.wait_dispatch(wait_ns,&mut dispatch) };
         let count=result.unwrap_or_else(|e| { if matches!(e, libbreenix::error::Error::Os(libbreenix::errno::Errno::ETIMEDOUT)) { 0 } else { eprintln!("Gus Kit dispatch: {e}"); std::process::exit(1) } });
         if let Some(delay_ms) = app.layout.scroll.wake() { win.timer(SCROLL, delay_ms, 0); }
+        if let Some(delay_ms) = app.panel.tooltip.wake() { win.timer(TIP, delay_ms, 0); }
         if let Some((width, height)) = resize {
             match win.apply_resize(width, height) {
                 Ok(()) => app.resize_view(width, height),
@@ -881,7 +943,7 @@ mod tests {
         let image = Canvas::new(options.width, options.height);
         App { damage: None, window: (4096, 4096), layout: smallest(scale), width:options.width,height:options.height,
             clean:image.digest(),history:History::new(image),tool:0,size:0,hue:0,sat:0,val:0,
-            stroke:None,selected_color:None,recent:[[0;3];8],confirm:None,quit:false,color_open:false,file:None,
+            stroke:None,selected_color:None,recent:[[0;3];8],confirm:None,quit:false,panel:Panel::new(&smallest(scale)),file:None,
             message:String::new(),picker:None,picking:Picking::default(),
             palette:None,controls:None,canvas_surface:None,session:None,session_dialog:None,file_io:file_io::State::default() }
     }
@@ -937,16 +999,14 @@ mod tests {
                 let mut controls = vec![l.tools_header, l.sizes_header, l.colors_header, l.well];
                 controls.extend(l.tools); controls.extend(l.sizes);
                 apart_inside(&controls, l.sidebar, (right, foot), &what);
-                for (icon, row) in l.tool_icons.iter().zip(l.tools) {
-                    assert!(icon.x >= row.x && icon.y >= row.y && icon.x + icon.w <= row.x + row.w && icon.y + icon.h <= row.y + row.h);
-                }
                 // The largest brush's disc fits its button, and the picker opens clear of the
-                // palette and the status line, inside the client, and each swatch is a target
-                // there.
+                // palette's controls and the status line, inside the client, and each swatch is
+                // a target there.
                 let d = (2 * layout::BRUSH_RADII[2] + 1) * s;
                 assert!(l.sizes.iter().all(|r| r.w >= d && r.h >= d));
                 let side = l.sidebar;
-                assert!(l.popover.x >= side.x + side.w && l.view(4096, 4096).x >= side.x + side.w);
+                assert!(l.view(4096, 4096).x >= side.x + side.w);
+                assert!(controls.iter().all(|r| r.right() < l.popover.x), "{what}: {:?}", l.popover);
                 assert!(l.popover.y >= l.status.y + l.status.h && l.popover.x + l.popover.w <= right
                     && l.popover.y + l.popover.h <= foot, "{what}: {:?}", l.popover);
                 let mut parts = vec![l.hue, l.sv, l.preview, l.presets_label, l.recent_label];
@@ -961,37 +1021,87 @@ mod tests {
         }
     }
 
+    /// The window's pointer events, as main's loop delivers them.
+    struct Pointer { menu: MenuBar, redraw: bool, now_ms: u64 }
+    impl Pointer {
+        fn new() -> Self { Self { menu: menu(), redraw: false, now_ms: 1000 } }
+        fn send(&mut self, app: &mut App, event: Event) -> Handled {
+            app.damage = None;
+            self.redraw = false;
+            self.now_ms += 10;
+            deliver(app, &mut self.menu, &Delivered { serial: 1, time_ns: self.now_ms * 1_000_000, clicks: 1, event }, &mut self.redraw)
+        }
+        fn button(&mut self, app: &mut App, pressed: bool, (x, y): (i32, i32)) { self.send(app, Event::MouseButton { button: breengel::buttons::LEFT, pressed, x, y }); }
+        fn click(&mut self, app: &mut App, at: (i32, i32)) { for pressed in [true, false] { self.button(app, pressed, at); } }
+        fn move_to(&mut self, app: &mut App, (x, y): (i32, i32)) -> Handled { self.send(app, Event::MouseMove { x, y }) }
+    }
+    fn centre(r: Rect) -> (i32, i32) { (r.x + r.w / 2, r.y + r.h / 2) }
+
     #[test]
-    fn the_colour_well_opens_the_picker_and_a_press_outside_closes_it_and_still_draws() {
+    fn a_press_outside_the_colour_popover_only_closes_it() {
         let mut app = canvas_area_app(2);
-        let mut menu = menu();
-        let click = |app: &mut App, menu: &mut MenuBar, r: Rect, dx: i32, dy: i32| for pressed in [true, false] {
-            handle(app, menu, &Delivered { serial:1, time_ns:1, clicks:1,
-                event: Event::MouseButton { button: breengel::buttons::LEFT, pressed, x: r.x + dx, y: r.y + dy } });
-        };
-        let l = app.layout;
-        click(&mut app, &mut menu, l.hue, l.hue.w / 3, 2);
-        assert_eq!(app.hue, 0, "the closed picker takes no press");
-        click(&mut app, &mut menu, l.well, 2, 2);
-        assert!(app.color_open);
-        click(&mut app, &mut menu, l.hue, l.hue.w / 3, 2);
-        let (dx, dy) = (l.sv.w * 80 / 100, l.sv.h * 19 / 100);
-        click(&mut app, &mut menu, l.sv, dx, dy);
-        assert!(app.color_open, "choosing in the picker keeps it open");
-        let (s, v) = l.sv_at(l.sv.x + dx, l.sv.y + dy);
-        assert_eq!((app.hue, app.color()), (120, node::hsv_to_rgb(120, s, v)));
-        click(&mut app, &mut menu, l.presets[5], 2, 2);
-        assert!(app.color_open, "a swatch is chosen inside the picker");
-        assert_eq!(app.color(), node::preset(5));
-        click(&mut app, &mut menu, l.tools[1], 2, 2);
-        assert!(!app.color_open, "a press outside the picker closes it");
-        assert_eq!(app.tool, 1, "and still acts");
-        click(&mut app, &mut menu, l.well, 2, 2);
+        let (l, mut pointer) = (app.layout, Pointer::new());
+        pointer.click(&mut app, centre(l.hue));
+        assert_eq!(app.hue, 0, "the closed popover takes no press");
+        app.stroke = None;
+        let session = libbui::widget::Widget::tree_nodes(&pointer.menu, "m", None, Rect::new(0, 0, 4096, 4096), Theme::active())
+            .into_iter().find(|n| n.key == "m/1").unwrap().bounds.map(|v| v as i32 * l.scale);
         let digest = app.canvas().digest();
         let image = l.canvas(app.width, app.height);
-        click(&mut app, &mut menu, image, 35, 39);
-        assert!(!app.color_open);
-        assert_ne!(app.canvas().digest(), digest, "the press that closes the picker still draws");
+        for (what, at) in [("a tool", centre(l.tools[1])), ("the well", centre(l.well)), ("the menu bar", (session[0] + session[2] / 2, session[1] + session[3] / 2)),
+            ("the image", (l.popover.right() + 60, image.y + 39))] {
+            pointer.click(&mut app, centre(l.well));
+            assert!(app.panel.is_open(), "the well opens it");
+            pointer.click(&mut app, centre(l.presets[5]));
+            assert!(app.panel.is_open() && app.color() == node::preset(5), "a swatch is chosen inside it");
+            pointer.click(&mut app, at);
+            assert!(!app.panel.is_open(), "{what}: a press outside closes it");
+            assert_eq!((app.tool, pointer.menu.is_open(), app.canvas().digest()), (0, false, digest), "{what}: and does nothing else");
+        }
+        pointer.click(&mut app, centre(l.tools[1]));
+        assert_eq!(app.tool, 1, "the next press acts");
+    }
+
+    #[test]
+    fn the_hue_and_the_shade_follow_a_drag_until_its_release() {
+        let mut app = canvas_area_app(2);
+        let (l, mut pointer) = (app.layout, Pointer::new());
+        pointer.click(&mut app, centre(l.well));
+        let (y, green) = (centre(l.hue).1, l.hue.x + l.hue.w / 3);
+        pointer.button(&mut app, true, (l.hue.x, y));
+        assert_eq!(app.hue, 0);
+        assert_eq!(pointer.move_to(&mut app, (green, y)), Handled::Redraw);
+        assert_eq!(app.hue, 120);
+        let popover = l.popover;
+        assert!(app.damage.is_some_and(|d| d.x <= popover.x && d.x + d.w >= popover.right() && d.y <= popover.y && d.y + d.h >= popover.bottom()), "{:?}", app.damage);
+        // Off the bar and past the window's edge the drag goes on, at the nearest hue.
+        for (at, hue) in [((green, l.sv.bottom()), 120), ((9000, y), 359), ((-50, -50), 0), ((green, y), 120)] {
+            pointer.move_to(&mut app, at);
+            assert_eq!((app.hue, app.panel.is_open()), (hue, true), "{at:?}");
+        }
+        pointer.button(&mut app, false, (green, y));
+        pointer.move_to(&mut app, (l.hue.x, y));
+        assert_eq!(app.hue, 120, "the release ends the drag");
+        pointer.button(&mut app, true, centre(l.sv));
+        pointer.move_to(&mut app, (l.sv.right() + 500, l.sv.y - 500));
+        pointer.button(&mut app, false, (l.sv.right() + 500, l.sv.y - 500));
+        assert_eq!((app.color(), app.panel.is_open()), (node::hsv_to_rgb(120, 254, 254), true), "the square's corner");
+    }
+
+    #[test]
+    fn a_tool_s_tooltip_shows_after_half_a_second_and_a_key_hides_it() {
+        let mut app = canvas_area_app(1);
+        let (l, mut pointer) = (app.layout, Pointer::new());
+        let tip = |app: &App| app.panel.nodes(0, 0, Rect::new(0, 0, 4096, 4096), Theme::active()).into_iter().find(|n| n.key == "tooltip").map(|n| (n.name, n.value));
+        pointer.move_to(&mut app, centre(l.tools[1]));
+        let delay = app.panel.tooltip.wake().expect("resting on a tool starts the timer");
+        pointer.now_ms += delay;
+        assert_eq!(pointer.send(&mut app, Event::Timer { id: TIP, missed: 0 }), Handled::Redraw);
+        assert_eq!(tip(&app), Some(("Brush".into(), "B".into())));
+        let shown = app.damage.expect("only the tooltip is painted");
+        assert!(shown.h < 60, "{shown:?}");
+        assert_eq!(pointer.send(&mut app, Event::Scroll { delta_x: 0, delta_y: 0 }), Handled::Redraw);
+        assert_eq!((tip(&app), app.damage), (None, Some(shown)), "what it covered is painted again");
     }
 
     #[test]
@@ -1004,7 +1114,6 @@ mod tests {
                 handle(app, menu, &Delivered { serial:1, time_ns:1, clicks:1,
                     event: Event::MouseButton { button: breengel::buttons::LEFT, pressed, x, y } });
             };
-            let centre = |r: Rect| (r.x + r.w / 2, r.y + r.h / 2);
             // Narrower, wider again, and a client too narrow for the picker beside the palette,
             // which then opens over the palette's edge.
             for (width, height) in [(640, 600), (800, 600), (640, 600), (500, 600)] {
@@ -1013,8 +1122,8 @@ mod tests {
                 let l = app.layout;
                 assert_eq!(l.popover, Layout::new(scale, right as u32, foot as u32).popover, "{width}x{height} at {scale}");
                 let (x, y) = centre(l.well);
-                if !app.color_open { click(&mut app, &mut menu, x, y); }
-                assert!(app.color_open);
+                if !app.panel.is_open() { click(&mut app, &mut menu, x, y); }
+                assert!(app.panel.is_open());
                 // The bar's last column inside the client picks the last hue.
                 let last = (l.hue.x + l.hue.w).min(right) - 1;
                 click(&mut app, &mut menu, last, l.hue.y + l.hue.h / 2);
@@ -1174,7 +1283,7 @@ mod tests {
             let image = Canvas::new(20, 20);
             let mut app = App { damage: None, window: (4096, 4096), layout: smallest(1), width:20,height:20,clean:image.digest(),history:History::new(image),
                 tool:0,size:0,hue:0,sat:0,val:0,stroke:None,selected_color:None,recent:[[0;3];8],
-                confirm:None,quit:false,color_open:false,file:None,message:String::new(),picker:None,picking:Picking::default(),palette:None,controls:None,canvas_surface:None,
+                confirm:None,quit:false,panel:Panel::new(&smallest(1)),file:None,message:String::new(),picker:None,picking:Picking::default(),palette:None,controls:None,canvas_surface:None,
                 session:Some(collab::session_fixture(collab::Core::join("Peer"))),session_dialog:None,file_io:file_io::State::default() };
             app.action(JOIN_SESSION);
             assert!(app.session_dialog.is_none(), "a pending join still owns its session");
@@ -1202,7 +1311,7 @@ mod tests {
         let image = Canvas::new(200, 120);
         let mut app = App { damage: None, window: (4096, 4096), layout: smallest(2), width:200,height:120,clean:image.digest(),history:History::new(image),
             tool:0,size:0,hue:0,sat:0,val:0,stroke:None,selected_color:None,recent:[[0;3];8],
-            confirm:None,quit:false,color_open:false,file:None,message:String::new(),picker:None,picking:Picking::default(),palette:None,controls:None,canvas_surface:None,session:None,session_dialog:None,file_io:file_io::State::default() };
+            confirm:None,quit:false,panel:Panel::new(&smallest(2)),file:None,message:String::new(),picker:None,picking:Picking::default(),palette:None,controls:None,canvas_surface:None,session:None,session_dialog:None,file_io:file_io::State::default() };
         let mut menu = menu();
         app.action(JOIN_SESSION);
         // A press at the centre of a field's published (device) bounds focuses that field.
@@ -1228,7 +1337,7 @@ mod tests {
         let image = Canvas::new(200, 120);
         let mut app = App { damage: None, window: (4096, 4096), layout: smallest(1), width:200,height:120,clean:image.digest(),history:History::new(image),
             tool:0,size:0,hue:0,sat:0,val:0,stroke:None,selected_color:None,recent:[[0;3];8],
-            confirm:None,quit:false,color_open:false,file:None,message:String::new(),picker:None,picking:Picking::default(),palette:None,controls:None,canvas_surface:None,session:None,session_dialog:None,file_io:file_io::State::default() };
+            confirm:None,quit:false,panel:Panel::new(&smallest(1)),file:None,message:String::new(),picker:None,picking:Picking::default(),palette:None,controls:None,canvas_surface:None,session:None,session_dialog:None,file_io:file_io::State::default() };
         let mut menu = menu();
         app.action(JOIN_SESSION);
         // bwm sends KeyPress, Text and KeyRelease for a physical printable key.
@@ -1257,7 +1366,7 @@ mod tests {
         let image = Canvas::new(200, 120);
         let mut app = App { damage: None, window: (4096, 4096), layout: smallest(1), width:200,height:120,clean:image.digest(),history:History::new(image),
             tool:0,size:0,hue:0,sat:0,val:0,stroke:None,selected_color:None,recent:[[0;3];8],
-            confirm:None,quit:false,color_open:false,file:None,message:String::new(),picker:None,picking:Picking::default(),palette:None,controls:None,canvas_surface:None,session:None,session_dialog:None,file_io:file_io::State::default() };
+            confirm:None,quit:false,panel:Panel::new(&smallest(1)),file:None,message:String::new(),picker:None,picking:Picking::default(),palette:None,controls:None,canvas_surface:None,session:None,session_dialog:None,file_io:file_io::State::default() };
         let mut menu = menu();
         app.action(JOIN_SESSION);
         // App::type_text sends one TEXT source (libuitest app.rs/pointer_live.rs).
@@ -1291,7 +1400,7 @@ mod tests {
         let image = Canvas::new(8, 8);
         let mut app = App { damage: None, window: (1600, 1200), layout: Layout::new(2, 1600, 1200), width:8,height:8,clean:image.digest(),history:History::new(image),
             tool:0,size:0,hue:0,sat:0,val:0,stroke:None,selected_color:None,recent:[[0;3];8],
-            confirm:None,quit:false,color_open:false,file:Some(file),message:String::new(),picker:None,picking:Picking::default(),palette:None,controls:None,canvas_surface:None,session:None,session_dialog:None,file_io:file_io::State::default() };
+            confirm:None,quit:false,panel:Panel::new(&Layout::new(2, 1600, 1200)),file:Some(file),message:String::new(),picker:None,picking:Picking::default(),palette:None,controls:None,canvas_surface:None,session:None,session_dialog:None,file_io:file_io::State::default() };
         app.history.push({ let mut c = app.canvas().clone(); c.pencil(&[(1, 1)], [9, 9, 9]); c });
         (app, menu())
     }
@@ -1406,7 +1515,7 @@ mod tests {
         let image = Canvas::new(8, 8);
         let mut app = App { damage: None, window: (4096, 4096), layout: smallest(1), width:8,height:8,clean:image.digest(),history:History::new(image),
             tool:0,size:0,hue:0,sat:0,val:0,stroke:None,selected_color:None,recent:[[0;3];8],
-            confirm:None,quit:false,color_open:false,file:Some(dir.join("a.png")),message:String::new(),picker:None,picking:Picking::default(),palette:None,controls:None,canvas_surface:None,session:None,session_dialog:None,file_io:file_io::State::default() };
+            confirm:None,quit:false,panel:Panel::new(&smallest(1)),file:Some(dir.join("a.png")),message:String::new(),picker:None,picking:Picking::default(),palette:None,controls:None,canvas_surface:None,session:None,session_dialog:None,file_io:file_io::State::default() };
         let mut menu = menu();
         // The main loop's work between events: the picker's folder reads, then the file write.
         let settle = |app: &mut App| {
@@ -1482,27 +1591,16 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// Escape closes an open menu first, even with the colour picker open beside it.
     #[test]
-    fn escape_closes_the_open_menu_before_the_colour_picker() {
+    fn escape_closes_the_colour_popover_and_a_tool_s_key_leaves_it_open() {
         let mut app = canvas_area_app(2);
-        app.color_open = true;
-        let mut menu = menu();
-        let s = app.layout.scale;
-        let session = libbui::widget::Widget::tree_nodes(&menu, "m", None, Rect::new(0, 0, 4096, 4096), Theme::active())
-            .into_iter().find(|n| n.key == "m/1").unwrap().bounds;
-        let (x, y) = ((session[0] + session[2] / 2) as i32 * s, (session[1] + session[3] / 2) as i32 * s);
-        for pressed in [true, false] {
-            handle(&mut app, &mut menu, &Delivered { serial:1, time_ns:1, clicks:1,
-                event: Event::MouseButton { button: breengel::buttons::LEFT, pressed, x, y } });
-        }
-        assert!(menu.is_open(), "a click on Session opens it");
-        let escape = Delivered { serial:2, time_ns:2, clicks:0,
-            event: Event::KeyPress { keycode:1, ascii:0, text:"\u{1b}".into(), modifiers:Modifiers::default(), repeat:false } };
-        handle(&mut app, &mut menu, &escape);
-        assert!(!menu.is_open() && app.color_open, "the first Escape closes the menu only");
-        handle(&mut app, &mut menu, &escape);
-        assert!(!app.color_open, "the next Escape closes the colour picker");
+        let (well, mut pointer) = (centre(app.layout.well), Pointer::new());
+        pointer.click(&mut app, well);
+        let mut key = |app: &mut App, keycode, ascii| pointer.send(app, Event::KeyPress { keycode, ascii, text: (ascii as char).to_string(), modifiers: Modifiers::default(), repeat: false });
+        key(&mut app, 48, b'b');
+        assert!(app.panel.is_open() && app.tool == 1);
+        key(&mut app, 1, 0x1b);
+        assert!(!app.panel.is_open());
     }
 
     #[test]
@@ -1510,7 +1608,7 @@ mod tests {
         let image = Canvas::new(200, 120);
         let mut app = App { damage: None, window: (4096, 4096), layout: smallest(1), width:200,height:120,clean:image.digest(),history:History::new(image),
             tool:0,size:0,hue:0,sat:0,val:0,stroke:None,selected_color:None,recent:[[0;3];8],
-            confirm:None,quit:false,color_open:false,file:None,message:String::new(),picker:None,picking:Picking::default(),palette:None,controls:None,canvas_surface:None,session:None,session_dialog:None,file_io:file_io::State::default() };
+            confirm:None,quit:false,panel:Panel::new(&smallest(1)),file:None,message:String::new(),picker:None,picking:Picking::default(),palette:None,controls:None,canvas_surface:None,session:None,session_dialog:None,file_io:file_io::State::default() };
         let mut menu = menu();
         let l = app.layout;
         let (x, y) = (l.canvas_x + 20, l.canvas_y + 10);
