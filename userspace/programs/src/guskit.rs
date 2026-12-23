@@ -1014,6 +1014,13 @@ mod tests {
                 let hues: std::collections::BTreeSet<u16> = (l.hue.x..(l.hue.x + l.hue.w).min(right)).map(|x| l.hue_at(x)).collect();
                 assert_eq!((hues.len(), hues.first(), hues.last()), (360, Some(&0), Some(&359)), "{what}");
                 assert_eq!(l.hue_at(l.hue.x + l.hue.w / 3), 120, "{what}: a third of the bar is green");
+                // Too short a client for the full picker gets a shorter one, its parts apart too.
+                let foot = l.canvas_y + l.popover.h - s;
+                let short = Layout::with_theme(scale, &theme, right as u32, foot as u32);
+                assert!(short.popover.h < l.popover.h, "{what}, shorter: {:?}", short.popover);
+                let mut parts = vec![short.hue, short.sv, short.preview, short.presets_label, short.recent_label];
+                parts.extend(short.presets); parts.extend(short.recent);
+                apart_inside(&parts, short.popover, (right, foot), &format!("{what}, shorter"));
             }
         }
     }
@@ -1112,8 +1119,9 @@ mod tests {
                     event: Event::MouseButton { button: breengel::buttons::LEFT, pressed, x, y } });
             };
             // Narrower, wider again, and a client too narrow for the picker beside the palette,
-            // which then opens over the palette's edge, or below the well.
-            for (width, height) in [(640, 600), (800, 600), (640, 600), (500, 600), (400, 600)] {
+            // which then opens over the palette's edge, or below the well. A shorter client has
+            // no room there for its full height either.
+            for (width, height) in [(640, 600), (800, 600), (640, 600), (500, 600), (400, 600), (400, 480), (400, 400), (640, 300)] {
                 let (right, foot) = (width * scale as i32, height * scale as i32);
                 app.resize_view(right as u32, foot as u32);
                 let l = app.layout;
