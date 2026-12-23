@@ -69,6 +69,10 @@ name = "bfiles_ops"
 path = "../../tests/bfiles_ops.rs"
 
 [[test]]
+name = "bfiles_window"
+path = "../../tests/bfiles_window.rs"
+
+[[test]]
 name = "bprefs_helper_request"
 path = "../../tests/bprefs_helper_request.rs"
 

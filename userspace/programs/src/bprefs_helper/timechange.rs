@@ -6,8 +6,8 @@ use crate::timeconf::is_comment_or_blank;
 /// One date and time change bprefs-helper makes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TimeChange {
-    /// Point /etc/localtime at a zone, or remove it for UTC and write UTC to
-    /// /etc/desktop-zone.
+    /// Point /etc/localtime at a zone, or remove it and write the zone's rule
+    /// to /etc/desktop-zone.
     Zone(String),
     /// Turn network time on with these servers (an empty list: the
     /// servers DHCP gives), or off.

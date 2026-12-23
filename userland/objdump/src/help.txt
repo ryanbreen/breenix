@@ -1,0 +1,93 @@
+Usage: objdump OPTION... [FILE]...
+Show the contents of ELF objects, of executables, and of the members of archives.
+With no FILE, read a.out. An operand @FILE is replaced with the words in FILE.
+
+Reports:
+  -a, --archive-headers    the archive header of each member
+  -f, --file-headers       the format, the machine, and the start address
+  -p, --private-headers    the program headers, dynamic section, and versions
+  -h, --headers, --section-headers
+                           the section headers
+  -x, --all-headers        all of: -a -f -p -h -r -t
+  -t, --syms               the symbol table
+  -T, --dynamic-syms       the dynamic symbol table
+  -r, --reloc              the relocations of each section
+  -R, --dynamic-reloc      the relocations that the dynamic linker applies
+  -s, --full-contents      the bytes of each section
+  -d, --disassemble        the instructions in sections that hold code
+      --disassemble=SYMBOL the instructions of one function
+  -D, --disassemble-all    the bytes of every section, read as instructions
+  -S, --source             -d with the source lines, if their files are found
+      --source-comment[=TEXT]
+                           -S with TEXT before each source line (default "# ")
+  -G, --stabs              the entries of a .stab section
+      --ctf[=SECTION]      CTF type data (.ctf)
+      --sframe[=SECTION]   SFrame unwind data (.sframe)
+  -P, --private=WORDS      accepted; ELF files have no reports of this kind
+  -i, --info               the formats and machines that objdump knows
+  -H, --help               this text
+  -v, -V, --version        the version
+
+Debugging data:
+  -g, --debugging          every DWARF report
+  -e, --debugging-tags     the same without the line that names the file
+  -W[LETTERS], --dwarf[=NAME,...]
+                           a=abbrev, A=addr, r=aranges, c=cu_index, L=decodedline,
+                           f=frames, F=frames-interp, g=gdb_index, i=info, o=loc,
+                           m=macro, p=pubnames, t=pubtypes, R=Ranges, l=rawline,
+                           s=str, O=str-offsets, u=trace_abbrev, T=trace_aranges,
+                           U=trace_info, k=links; all but L and F without a choice
+  -WK, --dwarf=follow-links
+                           read the files that debugging links name (the default)
+  -WN, --dwarf=no-follow-links
+                           read only the named file
+  -L, --process-links      give the other reports on the linked files too
+      --dwarf-depth=N      leave out entries at depth N or more
+      --dwarf-start=N      start at the entry with offset N
+      --ctf-parent=NAME    the CTF archive member that holds shared types
+
+What to read:
+  -j, --section=NAME       only this section; may be repeated
+  -b, --target=FORMAT      the object format; ELF files tell their own
+  -m, --architecture=NAME  the machine; ELF files tell their own
+  -Z, --decompress         expand compressed sections first
+      --start-address=N    leave out what comes before address N
+      --stop-address=N     leave out address N and what comes after it
+      --adjust-vma=N       add N to every address
+  -I, --include=DIR        look for source files in DIR too
+      --prefix=DIR         put DIR before absolute source paths
+      --prefix-strip=N     drop N leading directories from those paths first
+
+How to write instructions:
+  -M, --disassembler-options=WORD,...
+                           aliases, no-aliases, notes, or no-notes
+  -EB, -EL, --endian=big, --endian=little
+                           the byte order of data between the instructions, which
+                           are always little-endian
+  -l, --line-numbers       show the function, the file, and the line
+      --inlines            with -l, show the calls that were inlined too
+      --file-start-context show a source file from its first line on
+  -z, --disassemble-zeroes show runs of zeros in full
+  -F, --file-offsets       show the offset in the file beside each symbol
+      --prefix-addresses   show the full address and symbol on each line
+      --no-addresses       leave the addresses out
+      --show-raw-insn      show the encodings, also with --prefix-addresses
+      --no-show-raw-insn   leave the encodings out
+      --insn-width=N       show N bytes on each line
+      --show-all-symbols   show every symbol at an address
+      --visualize-jumps[=color|extended-color|off]
+                           draw a line from each jump to its target
+      --disassembler-color=off|terminal|on|extended
+                           color the parts of each instruction
+
+Names and layout:
+      --special-syms       show mapping symbols in the symbol table
+  -C, --demangle[=STYLE]   decode C++ names; STYLE is none, auto, or gnu-v3
+      --no-demangle        show names as they are stored (the default)
+      --recurse-limit, --recursion-limit
+                           limit the nesting of decoded names (the default)
+      --no-recurse-limit, --no-recursion-limit
+                           raise that limit
+  -U, --unicode=MODE       show other characters as default, locale, escape, hex,
+                           highlight, or invalid
+  -w, --wide               do not split lines

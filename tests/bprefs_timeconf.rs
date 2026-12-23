@@ -118,12 +118,15 @@ fn the_servers_file_keeps_its_comments_and_replaces_its_servers() {
 
 #[test]
 fn the_zone_is_named_by_its_link_into_the_zone_directory() {
-    assert_eq!(datetime::zone_of(None), Zone::Utc);
-    assert_eq!(datetime::zone_of(None).name(), Some("UTC"));
-    assert_eq!(datetime::zone_of(Some("/usr/share/zoneinfo/Europe/Paris")), Zone::Named("Europe/Paris".into()));
-    assert_eq!(datetime::zone_of(Some("/usr/share/zoneinfo/Europe/Paris")).name(), Some("Europe/Paris"));
+    assert_eq!(datetime::zone_of(None, None).name(), Some("UTC"));
+    // Without the file it is the zone the bar and Files show, by its name if it has one (DEV-678 (1)).
+    assert_eq!(datetime::zone_of(None, Some("EST5EDT,M3.2.0,M11.1.0")).name(), Some("America/New_York"));
+    let other = datetime::zone_of(None, Some("PET5"));
+    assert_eq!((other.name(), other.shown()), (None, "PET5".into()));
+    assert_eq!(datetime::zone_of(Some("/usr/share/zoneinfo/Europe/Paris"), None), Zone::Named("Europe/Paris".into()));
+    assert_eq!(datetime::zone_of(Some("/usr/share/zoneinfo/Europe/Paris"), None).name(), Some("Europe/Paris"));
     for elsewhere in ["/tmp/zone", "../usr/share/zoneinfo/UTC", "/usr/share/zoneinfo/../../../tmp/zone", "/usr/share/zoneinfoX/UTC"] {
-        let zone = datetime::zone_of(Some(elsewhere));
+        let zone = datetime::zone_of(Some(elsewhere), None);
         assert_eq!(zone, Zone::Link(elsewhere.into()));
         assert_eq!((zone.name(), zone.shown()), (None, format!("Linked to {elsewhere}")));
     }

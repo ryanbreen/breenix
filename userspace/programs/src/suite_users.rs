@@ -31,6 +31,7 @@ mod suite_proc_needs;
 mod suite_sched_needs;
 mod suite_report_needs;
 mod suite_devtime_needs;
+mod suite_namespace_needs;
 mod suite_loop_needs;
 mod suite_swap_needs;
 mod suite_cap_needs;
@@ -146,6 +147,11 @@ static SUITE: Suite = suite(
             case("watchdog-status", "/dev/watchdog's GETSUPPORT, GETSTATUS, GETBOOTSTATUS, and GETTIMELEFT agree with /sys/class/watchdog/watchdog0, which reads inactive again after magic close", suite_devtime_needs::watchdog_status),
             case("rtc-set-time", "Root's RTC_SET_TIME moves the RTC and puts it back (EIO on a firmware clock Breenix does not drive yet), bad dates fail (EINVAL), and a user's fails (EPERM)", suite_devtime_needs::rtc_set_time),
             case("rtc-alarm", "RTC_ALM_SET, RTC_WKALM_SET, and RTC_AIE_ON/OFF set, read, enable, and disable the alarm for root only (EPERM), an alarm the clock cannot hold fails (EINVAL), and there is no /sys/power/state (ENOENT); a firmware clock Breenix does not drive yet refuses the six alarm requests (EINVAL)", suite_devtime_needs::rtc_alarm),
+            case("rtcwake", "/sys/class/rtc/rtc0 agrees with /dev/rtc0's requests, a device held with O_PATH opens through /proc/self/fd with its own permission check (EACCES), and rtcwake shows, sets, and disables the alarm, which is off at the end", suite_devtime_needs::rtcwake_class),
+            case("ns-links", "/proc/<pid>/ns has ten links whose text, st_dev, and st_ino agree between processes; each names a read-only nsfs file no one may open for writing (EPERM), and another user's are private (EACCES)", suite_namespace_needs::links),
+            case("ns-ioctls", "NS_GET_NSTYPE, NS_GET_USERNS, and NS_GET_OWNER_UID describe an initial namespace, which has no parent (EPERM for pid and user, EINVAL for the rest)", suite_namespace_needs::ioctls),
+            case("ns-setns", "setns joins each initial namespace by its file or by a pidfd, refuses the caller's own user namespace, a mismatched type (EINVAL), and a reaped process (ESRCH), and is root's alone (EPERM)", suite_namespace_needs::joins),
+            case("ns-setns-caller", "Joining the mount namespace returns a chrooted process to its root, and is refused while the root is shared (EINVAL); a threaded process may not join a time namespace (EUSERS)", suite_namespace_needs::caller_state),
             case("loop-control", "/dev/loop-control finds, adds (EEXIST, EINVAL), and removes (ENODEV, EBUSY) loop devices, and a loop device's requests are root's alone (EACCES to open, EPERM to ask); LOOP_CHANGE_FD and the older status requests fail (ENOTTY), as do partition scans, encryption, and direct I/O (EINVAL)", suite_loop_needs::control_requests),
             case("loop-file", "A loop device reads and writes its file's bytes within the offset and limit it was given, keeps them over a detach, grows with LOOP_SET_CAPACITY, refuses writers when read-only (EROFS), and detaches at the last close", suite_loop_needs::file_window),
             case("loop-mount", "Files written through a BreenFS image mounted from a loop device are intact after an unmount, a detach, a new attach, and a mount; detaching, moving, or writing the mounted device fails (EBUSY)", suite_loop_needs::mounted_image),

@@ -1,0 +1,14 @@
+
+String dump of section '.debug_str':
+  [     0]  long unsigned int
+  [    12]  visible
+  [    1a]  helper
+  [    21]  elsewhere
+  [    2b]  calls
+  [    31]  square
+  [    38]  total
+  [    3e]  call_out
+  [    47]  GNU C17 14.2.0 -mlittle-endian -mabi=lp64 -g -gz=zlib -O1 -fasynchronous-unwind-tables
+  [    9e]  hidden
+  [    a5]  entry
+

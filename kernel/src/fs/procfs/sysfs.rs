@@ -5,11 +5,14 @@ use super::sysfs_layout::{self as layout, Facts};
 use super::text::{oom, Text};
 use alloc::{string::String, vec::Vec};
 
-pub use super::sysfs_layout::{Node, WatchdogFacts, SYSFS_MAGIC};
+pub use super::sysfs_layout::{Node, RtcFacts, WatchdogFacts, SYSFS_MAGIC};
 
 /// stat(2) `st_dev` for sysfs, beside procfs's 0xffff0004 and the other
 /// virtual filesystems' numbers.
 pub const DEVICE: u64 = 0xffff_0008;
+
+/// errno(3) EIO, negated as procfs readers return it: the clock did not read.
+const EIO: i32 = -5;
 
 struct Live;
 
@@ -42,6 +45,32 @@ impl Facts for Live {
 
     fn watchdog(&self) -> WatchdogFacts {
         crate::fs::devfs::watchdog::report()
+    }
+
+    fn rtc(&self) -> Option<RtcFacts> {
+        use crate::{fs::devfs, time::rtc};
+        // By number: fstat asks with the process manager locked, and this
+        // lookup neither allocates nor goes on to the disk table.
+        let (major, minor) = devfs::RTC_NUMBERS;
+        devfs::lookup_by_rdev(devfs::disks::rdev(major, minor))?;
+        Some(RtcFacts {
+            name: rtc::name(),
+            major,
+            minor,
+            set_system_clock: rtc::get_boot_wall_time() != 0,
+            alarm: rtc::alarm_kind().is_some(),
+        })
+    }
+
+    fn rtc_time(&self) -> Result<(u64, [i32; 9]), i32> {
+        let now = crate::time::rtc::read_rtc_time().map_err(|_| EIO)?;
+        Ok((now, crate::time::rtc_alarm::tm(now)))
+    }
+
+    fn rtc_wake(&self) -> Result<Option<u64>, i32> {
+        // Without the pending flag, reading the file clears no alarm match.
+        let (now, alarm, time) = crate::syscall::ioctl::rtc_alarm_state(false).map_err(|_| EIO)?;
+        crate::time::rtc_alarm::wake_time(alarm.enabled, &time, now).map_err(|e| -e)
     }
 }
 

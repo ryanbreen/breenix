@@ -1,0 +1,16 @@
+[ {
+        "ifindex": 103,
+        "link": "test1",
+        "ifname": "test2",
+        "flags": [ "BROADCAST" ],
+        "mtu": 1500,
+        "qdisc": "noop",
+        "master": "br0",
+        "operstate": "DOWN",
+        "linkmode": "DEFAULT",
+        "group": "default",
+        "txqlen": 1000,
+        "link_type": "ether",
+        "address": "02:00:00:00:00:04",
+        "broadcast": "ff:ff:ff:ff:ff:ff"
+    } ]

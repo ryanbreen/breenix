@@ -1,0 +1,6 @@
+Netid State      Recv-Q Send-Q Local Address:Port  Peer Address:Port Process                                                    
+raw   UNCONN     0      0            {wildcard}:1          {wildcard}:*     users:(("server",pid=10,fd=13))                           
+tcp   CLOSE-WAIT 1      0          {loopback}:22       {loopback}:40001 users:(("server",pid=10,fd=9))                            
+tcp   ESTAB      2      0          {loopback}:40000    {loopback}:22    users:(("server",pid=10,fd=6))  timer:(keepalive,119min,0)
+tcp   FIN-WAIT-2 0      0          {loopback}:40001    {loopback}:22    users:(("server",pid=10,fd=8))  timer:(keepalive,119min,0)
+tcp   ESTAB      5      0          {loopback}:22       {loopback}:40000 users:(("server",pid=10,fd=7))                            

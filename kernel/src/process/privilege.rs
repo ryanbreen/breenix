@@ -66,6 +66,8 @@ pub enum Operation {
     OomScoreFloor,
     /// Turning process accounting on or off (acct(2)).
     Accounting,
+    /// Joining a namespace (setns(2)).
+    JoinNamespace,
     /// Turning swap on or off (swapon(2)).
     Swap,
     /// Setting a login-session tag, or signalling the processes that hold

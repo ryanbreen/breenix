@@ -3,6 +3,11 @@
 mod accounting;
 #[path = "../kernel/src/task/cpu_time.rs"]
 mod cpu_time;
+#[path = "../kernel/src/process/namespace.rs"]
+pub mod namespace;
+mod process {
+    pub use crate::namespace;
+}
 #[path = "../kernel/src/fs/procfs/pid_path.rs"]
 mod pid_path;
 use accounting::*;

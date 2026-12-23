@@ -1,0 +1,11 @@
+route add 127.9.0.0/16 via 127.5.0.2 dev test0 metric 7 proto static src 127.5.0.1 mtu lock 1300 advmss 1200 window 9000 rtt 30ms rttvar 5ms reordering 4 cwnd 10 ssthresh 20 realms 3/4 rto_min 200ms initcwnd 11 initrwnd 12 features ecn quickack 1 congctl reno fastopen_no_cookie 1 onlink
+route add default nexthop via 127.5.0.3 dev test0 weight 2 nexthop via 127.7.0.3 dev test1 weight 3
+route append 127.9.0.0/16 via 127.5.0.4 dev test0 metric 7
+route show
+route replace 127.9.0.0/16 via 127.5.0.5 dev test0 metric 7
+route add 127.11.0.0/16 dev test1 metric 1
+route change 127.11.0.0/16 dev test0 metric 1
+route del 127.9.0.0/16 metric 7
+route add blackhole 127.10.0.0/16
+route flush type blackhole
+route show

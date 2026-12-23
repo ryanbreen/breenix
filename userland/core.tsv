@@ -576,7 +576,9 @@ zstd
 zstdcat
 zstdgrep
 zstdless
+zstdmt
 crates/bu
+crates/bu-a64
 crates/bu-accounts
 crates/bu-acct
 crates/bu-acl
@@ -597,6 +599,7 @@ crates/bu-diag
 crates/bu-diff
 crates/bu-dns
 crates/bu-dwarf
+crates/bu-dwarfdump
 crates/bu-elf
 crates/bu-expand
 crates/bu-ext2
@@ -604,6 +607,7 @@ crates/bu-fat
 crates/bu-filter
 crates/bu-flate
 crates/bu-fmt
+crates/bu-frames
 crates/bu-ftp
 crates/bu-hash
 crates/bu-holds

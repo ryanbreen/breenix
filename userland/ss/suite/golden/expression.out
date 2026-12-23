@@ -1,0 +1,4 @@
+State      Recv-Q Send-Q Local Address:Port Peer Address:Port 
+LISTEN     0      5          {loopback}:22        {wildcard}:*    
+CLOSE-WAIT 1      0          {loopback}:22      {loopback}:40001
+ESTAB      5      0          {loopback}:22      {loopback}:40000

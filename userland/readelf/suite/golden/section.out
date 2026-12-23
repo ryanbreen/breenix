@@ -1,0 +1,10 @@
+
+Relocation section '.rela.data' at offset 0x778 contains 3 entries:
+  Offset          Info           Type           Sym. Value    Sym. Name + Addend
+000000000000  001a00000101 R_AARCH64_ABS64   0000000000000000 main_task + 0
+000000000008  001b00000101 R_AARCH64_ABS64   0000000000000000 outside + 0
+000000000010  002000000101 R_AARCH64_ABS64   0000000000000000 weak_missing + 0
+
+Hex dump of section '.rodata.str1.1':
+  0x00000000 68656c6c 6f006c6f 00                hello.lo.
+

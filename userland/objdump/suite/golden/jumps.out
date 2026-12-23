@@ -1,0 +1,61 @@
+
+lines.so:     file format elf64-littleaarch64
+
+
+Disassembly of section .plt:
+
+0000000000000360 <.plt>:
+ 360:	a9bf7bf0          	stp	x16, x30, [sp, #-16]!
+ 364:	b0000010          	adrp	x16, 1000 <__GNU_EH_FRAME_HDR+0xbe8>
+ 368:	f947fe11          	ldr	x17, [x16, #4088]
+ 36c:	913fe210          	add	x16, x16, #0xff8
+ 370:	d61f0220          	br	x17
+ 374:	d503201f          	nop
+ 378:	d503201f          	nop
+ 37c:	d503201f          	nop
+
+0000000000000380 <call_out@plt>:
+ 380:	d0000010          	adrp	x16, 2000 <call_out>
+ 384:	f9400211          	ldr	x17, [x16]
+ 388:	91000210          	add	x16, x16, #0x0
+ 38c:	d61f0220          	br	x17
+
+Disassembly of section .text:
+
+0000000000000390 <helper>:
+ 390:	d0000002          	adrp	x2, 2000 <call_out>
+ 394:	b9400c41          	ldr	w1, [x2, #12]
+ 398:	11000421          	add	w1, w1, #0x1
+ 39c:	b9000c41          	str	w1, [x2, #12]
+ 3a0:	0b000020          	add	w0, w1, w0
+ 3a4:	d65f03c0          	ret
+
+00000000000003a8 <entry>:
+ 3a8:	       a9bd7bfd          	stp	x29, x30, [sp, #-48]!
+ 3ac:	       910003fd          	mov	x29, sp
+ 3b0:	       a90153f3          	stp	x19, x20, [sp, #16]
+ 3b4:	       a9025bf5          	stp	x21, x22, [sp, #32]
+ 3b8:	       2a0003f6          	mov	w22, w0
+ 3bc:	       b0000000          	adrp	x0, 1000 <__GNU_EH_FRAME_HDR+0xbe8>
+ 3c0:	       f947f000          	ldr	x0, [x0, #4064]
+ 3c4:	       b9400014          	ldr	w20, [x0]
+ 3c8:	       710002df          	cmp	w22, #0x0
+ 3cc:	,----- 5400014d          	b.le	3f4 <entry+0x4c>
+ 3d0:	|      52800013          	mov	w19, #0x0                   	// #0
+ 3d4:	|  ,-> 1b137e75          	mul	w21, w19, w19
+ 3d8:	|  |   2a1303e0          	mov	w0, w19
+ 3dc:	|  |   97ffffed          	bl	390 <helper>
+ 3e0:	|  |   0b150000          	add	w0, w0, w21
+ 3e4:	|  |   0b000294          	add	w20, w20, w0
+ 3e8:	|  |   11000673          	add	w19, w19, #0x1
+ 3ec:	|  |   6b1302df          	cmp	w22, w19
+ 3f0:	|  '-- 54ffff21          	b.ne	3d4 <entry+0x2c>  // b.any
+ 3f4:	'----> b0000000          	adrp	x0, 1000 <__GNU_EH_FRAME_HDR+0xbe8>
+ 3f8:	       f947ec00          	ldr	x0, [x0, #4056]
+ 3fc:	       b9400000          	ldr	w0, [x0]
+ 400:	       97ffffe0          	bl	380 <call_out@plt>
+ 404:	       0b140000          	add	w0, w0, w20
+ 408:	       a94153f3          	ldp	x19, x20, [sp, #16]
+ 40c:	       a9425bf5          	ldp	x21, x22, [sp, #32]
+ 410:	       a8c37bfd          	ldp	x29, x30, [sp], #48
+ 414:	       d65f03c0          	ret

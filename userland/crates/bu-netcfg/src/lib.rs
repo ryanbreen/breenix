@@ -3,6 +3,7 @@
 //! Each file is limited to 1 MiB and each table to 4096 rows.
 #![forbid(unsafe_code)]
 mod control;
+pub mod kernel;
 mod routes;
 pub use routes::*;
 mod wire;
@@ -290,4 +291,58 @@ pub fn flag_names(flags: u32, ip: bool) -> Vec<&'static str> {
         }
     }
     v
+}
+/// Match a shell pattern: `*`, `?`, and `[...]`. ip-address(8) and ss(8).
+pub fn glob(pattern: &[u8], text: &[u8]) -> bool {
+    match pattern.split_first() {
+        None => text.is_empty(),
+        Some((b'*', rest)) => (0..=text.len()).any(|i| glob(rest, &text[i..])),
+        Some((b'?', rest)) => !text.is_empty() && glob(rest, &text[1..]),
+        Some((b'[', rest)) => match rest.iter().skip(1).position(|&b| b == b']') {
+            Some(end) if !text.is_empty() => {
+                let (mut set, after) = (&rest[..end + 1], &rest[end + 2..]);
+                let negated = matches!(set.first(), Some(b'!' | b'^'));
+                if negated {
+                    set = &set[1..]
+                }
+                let mut found = false;
+                while let [first, more @ ..] = set {
+                    if let [b'-', last, more @ ..] = more {
+                        found |= (*first..=*last).contains(&text[0]);
+                        set = more
+                    } else {
+                        found |= *first == text[0];
+                        set = more
+                    }
+                }
+                found != negated && glob(after, &text[1..])
+            }
+            _ => false,
+        },
+        Some((&b, rest)) => text.first() == Some(&b) && glob(rest, &text[1..]),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::glob;
+
+    #[test]
+    fn label_patterns() {
+        for (pattern, text, matches) in [
+            ("test0:*", "test0:a", true),
+            ("test0:*", "test0", false),
+            ("t[!a-d]st?", "test0", true),
+            ("t[a-d]st?", "test0", false),
+            ("*0", "test0", true),
+            ("t[e", "te", false),
+            ("[]]", "]", true),
+        ] {
+            assert_eq!(
+                glob(pattern.as_bytes(), text.as_bytes()),
+                matches,
+                "{pattern} {text}"
+            );
+        }
+    }
 }

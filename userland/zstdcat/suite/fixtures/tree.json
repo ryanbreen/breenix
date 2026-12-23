@@ -1,0 +1,7 @@
+{
+  "entries": [
+    {"kind": "directory", "path": "d"},
+    {"kind": "file", "path": "d/a.zst", "hex": "28b52ffd241189000054687265650a666f75720a54485245450aabd3ef5f"},
+    {"kind": "file", "path": "names", "text": "d/a.zst\n"}
+  ]
+}

@@ -1,0 +1,70 @@
+
+lines.o:     file format elf64-littleaarch64
+
+
+Disassembly of section .text:
+
+0000000000000000 <helper>:
+;; int visible = 3;
+;; static int hidden[4];
+;; extern int elsewhere;
+;; extern int call_out(int);
+;; 
+;; static inline int square(int x)
+;; {
+;;     return x * x;
+;; }
+;; 
+;; __attribute__((noinline))
+;; static int
+;; helper(int a)
+;; {
+;;     static int calls;
+;;     calls++;
+   0:	90000002 	adrp	x2, 0 <helper>
+   4:	b9400041 	ldr	w1, [x2]
+   8:	11000421 	add	w1, w1, #0x1
+   c:	b9000041 	str	w1, [x2]
+;;     return a + hidden[a & 3] + calls;
+;; }
+  10:	0b000020 	add	w0, w1, w0
+  14:	d65f03c0 	ret
+
+0000000000000018 <entry>:
+;; 
+;; int entry(int a)
+;; {
+  18:	a9bd7bfd 	stp	x29, x30, [sp, #-48]!
+  1c:	910003fd 	mov	x29, sp
+  20:	a90153f3 	stp	x19, x20, [sp, #16]
+  24:	a9025bf5 	stp	x21, x22, [sp, #32]
+  28:	2a0003f6 	mov	w22, w0
+;;     int total = visible;
+  2c:	90000000 	adrp	x0, 0 <helper>
+  30:	b9400014 	ldr	w20, [x0]
+;;     for (int i = 0; i < a; i++)
+  34:	710002df 	cmp	w22, #0x0
+  38:	5400014d 	b.le	60 <entry+0x48>
+  3c:	52800013 	mov	w19, #0x0                   	// #0
+;;     return x * x;
+  40:	1b137e75 	mul	w21, w19, w19
+;;         total += square(i) + helper(i);
+  44:	2a1303e0 	mov	w0, w19
+  48:	97ffffee 	bl	0 <helper>
+  4c:	0b150000 	add	w0, w0, w21
+  50:	0b000294 	add	w20, w20, w0
+;;     for (int i = 0; i < a; i++)
+  54:	11000673 	add	w19, w19, #0x1
+  58:	6b1302df 	cmp	w22, w19
+  5c:	54ffff21 	b.ne	40 <entry+0x28>  // b.any
+;;     return total + call_out(elsewhere);
+  60:	90000000 	adrp	x0, 0 <elsewhere>
+  64:	f9400000 	ldr	x0, [x0]
+  68:	b9400000 	ldr	w0, [x0]
+  6c:	94000000 	bl	0 <call_out>
+;; }
+  70:	0b140000 	add	w0, w0, w20
+  74:	a94153f3 	ldp	x19, x20, [sp, #16]
+  78:	a9425bf5 	ldp	x21, x22, [sp, #32]
+  7c:	a8c37bfd 	ldp	x29, x30, [sp], #48
+  80:	d65f03c0 	ret

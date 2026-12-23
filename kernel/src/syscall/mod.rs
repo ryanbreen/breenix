@@ -64,6 +64,8 @@ mod file_ioctl;
 pub mod iovec;
 mod iovec_range;
 pub mod metadata;
+pub mod namespace;
+pub mod namespace_rules;
 pub(crate) mod at_path;
 pub(crate) mod held_open;
 mod open_directory;
@@ -982,6 +984,12 @@ pub const REBOOT_SYSCALL_NUMBER: u64 = 142;
 pub const PIDFD_SEND_SIGNAL_SYSCALL_NUMBER: u64 = 424;
 pub const PIDFD_OPEN_SYSCALL_NUMBER: u64 = 434;
 
+/// setns(2) (rust-lang libc crate, SYS_setns).
+#[cfg(target_arch = "x86_64")]
+pub const SETNS_SYSCALL_NUMBER: u64 = 308;
+#[cfg(target_arch = "aarch64")]
+pub const SETNS_SYSCALL_NUMBER: u64 = 268;
+
 /// acct(2) (rust-lang libc crate, SYS_acct).
 #[cfg(target_arch = "x86_64")]
 pub const ACCT_SYSCALL_NUMBER: u64 = 163;
@@ -1152,6 +1160,7 @@ pub fn dispatch_numbered(number: u64, a: [u64; 6]) -> Option<SyscallResult> {
             signal::sys_pidfd_send_signal(a[0] as i32, a[1] as i32, a[2], a[3] as u32)
         }
         PIDFD_OPEN_SYSCALL_NUMBER => pidfd::sys_pidfd_open(a[0], a[1]),
+        SETNS_SYSCALL_NUMBER => namespace::sys_setns(a[0] as i32, a[1] as u32),
         ACCT_SYSCALL_NUMBER => crate::process::acct::sys_acct(a[0]),
         ADJTIMEX_SYSCALL_NUMBER => clocks::sys_adjtimex(a[0]),
         #[cfg(target_arch = "aarch64")]

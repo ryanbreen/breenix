@@ -1,0 +1,2 @@
+route add default dev test0 metric 5 pref high expires 7200 mtu 1300
+route show

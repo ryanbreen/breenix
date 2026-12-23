@@ -7,7 +7,6 @@ publish.workspace = true
 
 [dependencies]
 bu-elf = { path = "../crates/bu-elf" }
-bu-demangle = { path = "../crates/bu-demangle" }
 
 [lints]
 workspace = true

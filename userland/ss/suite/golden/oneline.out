@@ -1,0 +1,5 @@
+State      Recv-Q Send-Q Local Address:Port  Peer Address:Port                                                                                                                                              
+CLOSE-WAIT 1      0          {loopback}:ssh      {loopback}:40001 ino:6232702 sk:110f8 fwmark:0x7 cgroup:/ --> tos:0 class_id:0 cgroup:/ skmem:(r896,rb131072,t0,tb2626560,f3200,w0,o0,bl0,d0)                
+ESTAB      5      0          {loopback}:ssh      {loopback}:40000 ino:6232700 sk:110f9 fwmark:0x7 cgroup:/ <-> tos:0 class_id:0 cgroup:/ skmem:(r901,rb131072,t0,tb2626560,f3195,w0,o0,bl0,d0)                
+ESTAB      2      0          {loopback}:40000    {loopback}:ssh   timer:(keepalive,119min,0) ino:6232699 sk:110fa cgroup:/ <-> tos:0 class_id:0 cgroup:/ skmem:(r898,rb131072,t0,tb2626560,f3198,w0,o0,bl0,d0)
+FIN-WAIT-2 0      0          {loopback}:40001    {loopback}:ssh   timer:(keepalive,119min,0) ino:6232701 sk:110fb cgroup:/ <-- tos:0 class_id:0 cgroup:/ skmem:(r0,rb131072,t0,tb2626560,f0,w0,o0,bl0,d0)     

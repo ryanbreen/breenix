@@ -300,6 +300,29 @@ fn b_nodes(b: &FileBrowser) -> Vec<String> {
         .collect()
 }
 
+/// In a narrow picker the sidebar was a quarter of the width, and cut "Home" to "H..." (DEV-678 (6)).
+#[test]
+fn places_have_room_for_their_whole_names_or_only_their_icons() {
+    use libbui::widget::Widget;
+    let theme = Theme::active();
+    let side = |b: &FileBrowser| b.tree_nodes("b", None, Rect::new(0, 0, 900, 560), theme).iter().find(|n| n.key == "b/places").unwrap().bounds[2] as i32;
+    let icons = 16 + 4 * theme.space.m;
+    let (mut b, _) = browser(Choose::One);
+    let whole = |name: &str| icons + libbui::text::text_width_at(name.as_bytes(), theme.text.body, theme) + theme.space.s;
+    for w in [900, 520, 440, 360, 300, 240, 160] {
+        b.set_rect(Rect::new(0, 0, w, 560), theme);
+        let named = side(&b);
+        assert!(named == icons || named >= whole("Computer"), "{named} of {w}");
+        assert!(w < 360 || named != icons, "the names fit in {w}");
+    }
+    // A place that comes later, such as a share, is measured too.
+    b.set_rect(Rect::new(0, 0, 440, 560), theme);
+    let mut places = b.places().to_vec();
+    places.push(Place::new(b"Holiday photos", b"/net/photos", PlaceIcon::Shared));
+    b.set_places(places);
+    assert!(side(&b) == icons || side(&b) >= whole("Holiday photos"), "{}", side(&b));
+}
+
 /// Files calls `forget_click` when a press becomes a drag: dropping an item back where it was
 /// and clicking it did open it (review of #4457).
 #[test]

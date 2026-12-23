@@ -656,16 +656,16 @@ fn network_time_sheets_turn_it_off_or_on_with_the_listed_servers() {
 fn root_sets_a_zone_and_a_time_without_a_password() {
     let mut prefs = time(0, false);
     press(&mut prefs, "set-zone");
-    // With no zone compiled there is only UTC, and the sheet says why.
-    assert!(sheet(&prefs).entries[0].options == ["UTC"] && sheet(&prefs).message.contains("zic"));
+    // With no zone compiled there are the two in `timeconf::RULES`, and the sheet says how to add more.
+    assert!(sheet(&prefs).entries[0].options == ["UTC", "America/New_York"] && sheet(&prefs).message.contains("zic"));
     key(&mut prefs, Key::Escape);
     prefs.app.zones = || ["Europe/Paris", "Asia/Kolkata"].map(String::from).to_vec();
     press(&mut prefs, "set-zone");
     assert_eq!(entries(&prefs), ["zone"]);
-    assert_eq!(sheet(&prefs).entries[0].options, ["UTC", "Asia/Kolkata", "Europe/Paris"]);
+    assert_eq!(sheet(&prefs).entries[0].options, ["UTC", "America/New_York", "Asia/Kolkata", "Europe/Paris"]);
     assert_eq!(sheet(&prefs).entry("zone"), b"UTC", "the present zone");
     // Down opens the list, and Return picks from it without pressing Apply.
-    for k in [Key::Down, Key::Down, Key::Down, Key::Enter] {
+    for k in [Key::Down, Key::Down, Key::Down, Key::Down, Key::Enter] {
         key(&mut prefs, k);
     }
     assert!(sheet(&prefs).entry("zone") == b"Europe/Paris" && !prefs.app.submit);

@@ -1,0 +1,22 @@
+default via 127.7.0.2 dev test1 
+127.30.0.0/16 dev test0 scope link 
+127.31.0.0/16 tos 0x10 dev test0 scope link realms 1/5 
+127.32.0.0/16 dev test0 scope link realms 1/none 
+127.33.0.0/16 dev test0 proto static scope link realm 5 
+default via 127.7.0.2 dev test1 
+127.30.0.0/16 dev test0 scope link 
+127.31.0.0/16 tos 0x10 dev test0 scope link realms 1/5 
+127.32.0.0/16 dev test0 scope link realms 1/none 
+127.33.0.0/16 dev test0 proto static scope link realm 5 
+default via 127.7.0.2 dev test1 table 101 
+default dev test1 table 101 metric 5 pref medium
+127.31.0.0/16 tos 0x10 dev test0 scope link realms 1/5 
+127.32.0.0/16 dev test0 scope link realms 1/none 
+127.32.0.0/16 dev test0 scope link 
+127.31.0.0/16 tos 0x10 dev test0 scope link 
+127.31.0.0/16 dev test0 scope link realms 1/5 
+0:	from all lookup local
+202:	from all lookup 100 proto static
+32766:	from all lookup main
+32767:	from all lookup default
+127.5.0.2 dev test0 lladdr 02:00:00:00:00:05 PERMANENT proto static 

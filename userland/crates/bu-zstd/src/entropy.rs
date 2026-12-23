@@ -2,12 +2,13 @@
 use super::*;
 
 fn bits(data: &[u8], p: usize, n: usize) -> Result<usize> {
-    check(p + n <= data.len() * 8)?;
-    let mut v = 0;
-    for i in (p..p + n).rev() {
-        v = (v << 1) | usize::from((data[i / 8] >> (i % 8)) & 1)
-    }
-    Ok(v)
+    // No field is longer than 32 bits, so 8 bytes hold it at any offset.
+    check(p + n <= data.len() * 8 && n <= 32)?;
+    let mut bytes = [0; 8];
+    let rest = &data[p / 8..];
+    let len = rest.len().min(8);
+    bytes[..len].copy_from_slice(&rest[..len]);
+    Ok((u64::from_le_bytes(bytes) >> (p % 8) & ((1 << n) - 1)) as usize)
 }
 pub(super) struct Reverse<'a> {
     data: &'a [u8],
@@ -98,7 +99,7 @@ fn weights(b: &mut &[u8]) -> Result<Vec<usize>> {
     Ok(out)
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Tree {
     log: usize,
     slots: Vec<(u8, usize)>,

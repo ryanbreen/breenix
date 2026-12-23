@@ -1,0 +1,5 @@
+{
+  "entries": [
+    {"kind":"file","path":"change.sh","text":"ip link add name test0 index 101 address 02:00:00:00:00:03 type dummy\nip link add name test1 index 102 address 02:00:00:00:00:04 type dummy\nip link set test0 addrgenmode none\nip link set test1 addrgenmode none\nip link set test0 up\nip link set test1 up\nip addr add 127.5.0.1/24 dev test0\nip addr add 127.7.0.1/24 dev test1\nip route del local 127.0.0.0/8 dev lo table local\nip route add default nexthop via 127.5.0.2 dev test0 nexthop via 127.7.0.2 dev test1\nip route add 127.21.0.0/16 via 127.7.0.2 dev test1\nip rule add from 127.5.0.0/16 priority 201 table 100\nip rule add to 127.6.0.0/16 priority 202 table 100 realms 5\nip rule add priority 203 dscp 5 table 100\nip rule add priority 204 dscp 5/0x7 table 100\nip rule add priority 205 sport 10 table 100\nip rule add priority 206 sport 10/0xff table 100\nip rule add priority 207 fwmark 0/0xff table 100\nip rule add priority 208 nop\n"}
+  ]
+}
