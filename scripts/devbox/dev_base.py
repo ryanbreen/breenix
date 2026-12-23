@@ -64,6 +64,47 @@ def inputs():
     return digest.hexdigest()
 
 
+def sources():
+    """The SHA-256 of each file that the linker or a program can be compiled from."""
+    found = {}
+    for top in ('userland', 'libs', 'toolchain/bld', 'toolchain/bobj', 'toolchain/elfcheck'):
+        for directory, below, names in os.walk(ROOT / top):
+            below[:] = [name for name in below if name != 'target']
+            for name in names:
+                path = Path(directory, name)
+                if path.is_file():
+                    found[str(path.relative_to(ROOT))] = sha256(path)
+    return found
+
+
+def save(record, digests):
+    draft = record.with_suffix('.tmp')
+    draft.write_text(json.dumps(digests, indent=0) + '\n')
+    draft.replace(record)
+
+
+def show_changes(out):
+    """Give each source that differs from the last build's a new time, and return what this build reads.
+
+    Cargo compares times, not bytes. A file put back from a copy that kept its old time
+    would otherwise leave the programs that were built from the bytes it replaced.
+    """
+    record = out / 'sources.json'
+    digests = sources()
+    if record.is_file():
+        built = json.loads(record.read_text())
+        for name, digest in digests.items():
+            if built.get(name) != digest:
+                os.utime(ROOT / name)
+    else:
+        # Nothing says what these were built from.
+        for outputs in ('.host', 'guest'):
+            shutil.rmtree(out / outputs, ignore_errors=True)
+    # Before Cargo runs, because a build that fails also leaves outputs.
+    save(record, digests)
+    return digests
+
+
 def mac_twins():
     """Return the pinned Mac rustc and Cargo.
 
@@ -131,6 +172,7 @@ def build(version, manifest):
         if sha256(path) != files[str(path.relative_to(version))]['sha256']:
             raise ValueError(f'{path} differs from the pinned toolchain')
 
+    building = show_changes(out)
     # Keep the native linker build outside the guest command namespace.
     linker_target = out / '.host'
     env = dict(os.environ, CARGO_ENCODED_RUSTFLAGS='-Dwarnings')
@@ -147,7 +189,7 @@ def build(version, manifest):
                RUSTC=str(rustc), RUST_TARGET_PATH=str(spec.parent), CARGO_TERM_COLOR='never')
     if jobs := os.environ.get('CARGO_BUILD_JOBS'):
         env['CARGO_BUILD_JOBS'] = jobs
-    # Cargo finds what a changed source reaches, but does not see a changed linker.
+    # Cargo finds what a changed source reaches (show_changes), but does not see a changed linker.
     guest = out / 'guest' / sha256(linker)
     # btest install builds one package at a time. Packages that agree on the features of
     # what they share build the same programs in one call.
@@ -174,6 +216,10 @@ def build(version, manifest):
                 (out / f'{name}.sha256').write_text(f'{stamp} {sha256(binary)}\n')
     finally:
         shutil.rmtree(view)
+        # Cargo may have read either version of a file that changed meanwhile.
+        if (after := sources()) != building:
+            save(out / 'sources.json', {name: digest for name, digest in after.items()
+                                        if building.get(name) == digest})
     if stamp != inputs():
         raise ValueError('dev base sources changed during build')
     return out

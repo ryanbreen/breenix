@@ -68,6 +68,33 @@ class DevBaseTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'is commit aaaaaaaa, but rust-fork.toml pins bbbbbbbb'):
                     dev_base.build(root, {'files': files})
 
+    def test_a_source_restored_with_its_old_time_is_compiled_again(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(dev_base, 'ROOT', Path(tmp)):
+            root, out = Path(tmp), Path(tmp) / 'target/dev-base'
+            changed, other = root / 'userland/yes/src/lib.rs', root / 'libs/libbreenix/src/lib.rs'
+            for path in (changed, other):
+                path.parent.mkdir(parents=True)
+                path.write_text('fn first() {}')
+                os.utime(path, (1000, 1000))
+            stale = out / 'guest/unknown'
+            stale.mkdir(parents=True)
+            dev_base.show_changes(out)
+            self.assertFalse(stale.exists())
+            changed.write_text('fn experiment() {}')
+            os.utime(changed, (2000, 2000))
+            dev_base.show_changes(out)
+            # The programs built now are newer than the copy that comes back.
+            built = out / 'yes'
+            built.touch()
+            changed.write_text('fn first() {}')
+            os.utime(changed, (1000, 1000))
+            dev_base.show_changes(out)
+            self.assertGreaterEqual(changed.stat().st_mtime_ns, built.stat().st_mtime_ns)
+            self.assertEqual(other.stat().st_mtime, 1000)
+            os.utime(changed, (1000, 1000))
+            dev_base.show_changes(out)
+            self.assertEqual(changed.stat().st_mtime, 1000)
+
     def test_mac_twins_come_from_the_durable_store_without_the_environment(self):
         with tempfile.TemporaryDirectory() as tmp:
             root, store = Path(tmp) / 'repo', Path(tmp) / 'store'

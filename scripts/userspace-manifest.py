@@ -12,9 +12,11 @@ must equal the E6 targets, and the digests of the libc archives, which must
 define the E6 startup symbol. write refuses an expected ELF that is missing, a
 legacy target or a legacy archive. check refuses the same, and an archive that
 changed after the ELFs were linked. The x86-64 commands that build.sh takes from the
-development toolchain (scripts/devbox/dev_base.py) link that toolchain's own E6 archive.
+development toolchain (scripts/devbox/dev_base.py) link that toolchain's own E6 archive,
+not one of these. write records that toolchain, and check then refuses the ELFs unless
+BREENIX_E6_DEVBOX is set: only an image that holds the toolchain takes its commands.
 
-  userspace-manifest.py write --arch x86_64|aarch64 --expected NAME...
+  userspace-manifest.py write --arch x86_64|aarch64 [--toolchain ID] --expected NAME...
   userspace-manifest.py check --arch x86_64|aarch64 [--disk IMAGE] [--generation-record FILE]
 
 --disk also refuses a disk image packed before the installed userspace last
@@ -116,14 +118,14 @@ def omitted(expected, elfs):
     return sorted(f'{name}.elf' for name in expected if f'{name}.elf' not in elfs)
 
 
-def write(arch, expected):
+def write(arch, expected, toolchain=None):
     expected = sorted(set(expected))
     elfs = inventory(arch)
     missing = omitted(expected, elfs)
     if missing:
         raise ValueError(f'expected {arch} ELFs are missing: {", ".join(missing)}')
     text = json.dumps(dict(arch=arch, sources=fingerprint(arch), elfs=elfs, expected=expected,
-                           generation=generation(arch)), indent=1, sort_keys=True) + '\n'
+                           generation=generation(arch), toolchain=toolchain), indent=1, sort_keys=True) + '\n'
     path = elf_dir(arch) / MANIFEST
     if not path.is_file() or path.read_text() != text:
         path.write_text(text)
@@ -138,6 +140,9 @@ def check(arch, disk):
     manifest = json.loads(path.read_text())
     if manifest.get('arch') != arch:
         return f'{path} records {manifest.get("arch")}, not {arch}; {rebuild}'
+    if manifest.get('toolchain') and not os.environ.get('BREENIX_E6_DEVBOX'):
+        return (f'the installed commands are those of the development toolchain {manifest["toolchain"]}; '
+                f'set BREENIX_E6_DEVBOX for an image that holds it, or, without it, {rebuild}')
     if manifest.get('sources') != fingerprint(arch):
         return f'userspace sources changed since the installed {arch} ELFs were built; {rebuild}'
     recorded, actual = manifest.get('elfs', {}), inventory(arch)
@@ -174,12 +179,13 @@ def main():
                         help='check: write the checked arch and generation here for the seed')
     parser.add_argument('--expected', nargs='+', default=[],
                         help='write: the ELF names (without .elf) the producers install')
+    parser.add_argument('--toolchain', help='write: the development toolchain whose commands are installed')
     args = parser.parse_args()
     if args.operation == 'write' and not args.expected:
         parser.error('write needs the producers\' --expected inventory')
     try:
         if args.operation == 'write':
-            return write(args.arch, args.expected)
+            return write(args.arch, args.expected, args.toolchain)
         error = check(args.arch, args.disk)
     except ValueError as failure:
         error = str(failure)
