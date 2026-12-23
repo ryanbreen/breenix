@@ -1087,7 +1087,10 @@ pub(super) fn layout_tree(root: &Path, owners: &str) -> Result<Tree> {
     let mut tree = Tree::new();
     let mut pending: Vec<_> = ROOTS.map(|path| root.join(&path[1..])).into();
     while let Some(file) = pending.pop() {
-        let name = file.strip_prefix(root)?.to_str().ok_or("name is not UTF-8")?;
+        let name = file
+            .strip_prefix(root)?
+            .to_str()
+            .ok_or("name is not UTF-8")?;
         let path = format!("/{name}");
         if path == IMAGE_RECORDS {
             continue;
@@ -1179,7 +1182,10 @@ fn build(source: &Path, arch: &str, only: &[String]) -> Result<(tempfile::TempDi
         let tree = layout_tree(Path::new(&root), &fs::read_to_string(&owners)?)?;
         // The changes name files under this directory.
         for directory in ROOTS {
-            fs::rename(format!("{root}{directory}"), files.path().join(&directory[1..]))?;
+            fs::rename(
+                format!("{root}{directory}"),
+                files.path().join(&directory[1..]),
+            )?;
         }
         return Ok((files, tree));
     }
@@ -1243,7 +1249,9 @@ pub(super) fn booted_image(remote: &BoxPaths<'_>, vm: Option<&Path>) -> Result<I
         commit.strip_suffix("-dirty").unwrap_or(commit).to_owned()
     };
     if commit.len() != 40 || !commit.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err("the box does not record a valid running kernel commit; flash it instead".into());
+        return Err(
+            "the box does not record a valid running kernel commit; flash it instead".into(),
+        );
     }
     let mounts = String::from_utf8(remote.run(&["/bin/cat", "/proc/mounts"])?)?;
     let root = mounts
