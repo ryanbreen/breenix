@@ -456,6 +456,11 @@ sadf = { path = "../../sadf" }
 sar = { path = "../../sar" }
 sshd = { path = "../../sshd" }
 telnetd = { path = "../../telnetd" }
+wdctl = { path = "../../wdctl" }
+rtcwake = { path = "../../rtcwake" }
+nameif = { path = "../../nameif" }
+ipmaddr = { path = "../../ipmaddr" }
+arping = { path = "../../arping" }
 
 # The guest keeps these commands in bu as well as in standalone binaries.
 chvt = { path = "../../chvt" }
@@ -509,6 +514,38 @@ readprofile = { path = "../../readprofile" }
 getsubids = { path = "../../getsubids" }
 chcon = { path = "../../chcon" }
 runcon = { path = "../../runcon" }
+setarch = { path = "../../setarch" }
+fsfreeze = { path = "../../fsfreeze" }
+lsmem = { path = "../../lsmem" }
+getfacl = { path = "../../getfacl" }
+setfacl = { path = "../../setfacl" }
+chacl = { path = "../../chacl" }
+hugetop = { path = "../../hugetop" }
+bzcmp = { path = "../../bzcmp" }
+bzdiff = { path = "../../bzdiff" }
+bzegrep = { path = "../../bzegrep" }
+bzfgrep = { path = "../../bzfgrep" }
+bzgrep = { path = "../../bzgrep" }
+bzip2recover = { path = "../../bzip2recover" }
+bzless = { path = "../../bzless" }
+bzmore = { path = "../../bzmore" }
+lzcmp = { path = "../../lzcmp" }
+lzdiff = { path = "../../lzdiff" }
+lzegrep = { path = "../../lzegrep" }
+lzfgrep = { path = "../../lzfgrep" }
+lzgrep = { path = "../../lzgrep" }
+lzless = { path = "../../lzless" }
+lzmadec = { path = "../../lzmadec" }
+lzmainfo = { path = "../../lzmainfo" }
+lzmore = { path = "../../lzmore" }
+xzcmp = { path = "../../xzcmp" }
+xzdec = { path = "../../xzdec" }
+xzdiff = { path = "../../xzdiff" }
+xzegrep = { path = "../../xzegrep" }
+xzfgrep = { path = "../../xzfgrep" }
+xzgrep = { path = "../../xzgrep" }
+xzless = { path = "../../xzless" }
+xzmore = { path = "../../xzmore" }
 [target.'cfg(target_os = "breenix")'.dependencies]
 fadvise = { path = "../../fadvise" }
 ipcmk = { path = "../../ipcmk" }

@@ -1,0 +1,76 @@
+.TH HUGETOP 1 "December 2026" Wonderland "User Commands"
+.SH NAME
+hugetop \- show the huge pages of the system and of each process
+.SH SYNOPSIS
+.B hugetop
+[\fB\-d\fR \fIsecs\fR] [\fB\-n\fR] [\fB\-o\fR] [\fB\-H\fR]
+.SH DESCRIPTION
+hugetop shows the huge page pools and the processes that hold huge pages.
+The first line is the program name and the time. The summary follows: one
+line for all nodes together, or one per NUMA node with \-n, each pool as its
+page size and its free and total pages, as in
+.IP
+node(s): 2.0Mi \- 5/8, 1.0Gi \- 1/2
+.PP
+Then come the processes that hold huge pages, each with its process ID, its
+shared and private huge pages, and its command name.
+.PP
+Without \-o, hugetop redraws the display on the terminal every few seconds
+until q is typed or it is interrupted. With \-o, it writes the display once
+to the standard output; lines are cut to the terminal's width, or to 80
+columns when the output is not a terminal.
+.SH OPTIONS
+.TP
+.BR \-d ", " \-\-delay " \fIsecs\fR"
+Redraw every
+.I secs
+seconds, a positive whole number. The default is 3.
+.TP
+.BR \-n ", " \-\-numa
+Show a summary line for each NUMA node.
+.TP
+.BR \-o ", " \-\-once
+Write the display once and exit.
+.TP
+.BR \-H ", " \-\-human
+Show the processes' huge pages as sizes (Ki, Mi, Gi, and so on) rather than
+as counts of pages.
+.TP
+.BR \-h ", " \-\-help
+Show the help and exit.
+.TP
+.BR \-V ", " \-\-version
+Show the version and exit.
+.SH EXIT STATUS
+0 on success, and 1 when an argument is refused, the system has no per-node
+huge page attributes, or the terminal cannot be used.
+.SH FILES
+.TP
+.I /sys/devices/system/node/node*/hugepages/hugepages\-*kB/
+Each node's pools, with
+.I nr_hugepages
+and
+.IR free_hugepages .
+.TP
+.I /proc/*/smaps_rollup
+Each process's
+.I Shared_Hugetlb
+and
+.I Private_Hugetlb
+totals.
+.TP
+.I /proc/meminfo
+.IR Hugepagesize ,
+the page size the counts are in.
+.SH NOTES
+A system that lists no NUMA nodes, or a node without the
+.I hugepages
+directory, has no per-node huge page attributes, and hugetop writes
+\(lqPer NUMA node huge page attributes not supported\(rq and exits 1.
+Breenix lists no nodes, so it answers so.
+.SH EXAMPLE
+.EX
+hugetop -o -n -H
+.EE
+.SH SEE ALSO
+proc(5), top(1)

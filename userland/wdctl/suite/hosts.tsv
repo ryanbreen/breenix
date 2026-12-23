@@ -1,0 +1,17 @@
+missing	run	unprivileged
+missing-two	run	unprivileged
+missing-oneline	run	unprivileged
+missing-flags-only	run	unprivileged
+missing-quiet-parts	run	unprivileged
+flags	run	unprivileged
+columns	run	unprivileged
+unknown-flag	run	unprivileged
+flag-trailing-comma	run	unprivileged
+unknown-column	run	unprivileged
+no-columns	run	unprivileged
+bad-timeout	run	unprivileged
+bad-pretimeout	run	unprivileged
+timeout-range	run	unprivileged
+governor-missing	run	unprivileged
+bad-option	run	unprivileged
+no-value	run	unprivileged

@@ -1,0 +1,98 @@
+{
+  "format": 1,
+  "program": "bzless",
+  "binary": "bzless",
+  "provenance": "bcapture --linux, using the bzip2 package's commands.",
+  "cases": [
+    {
+      "id": "one",
+      "argv": [
+        "a.bz2"
+      ],
+      "source": "gnu",
+      "fixture": "texts",
+      "env": {
+        "TERM": "dumb"
+      }
+    },
+    {
+      "id": "several",
+      "argv": [
+        "a.bz2",
+        "plain",
+        "b.bz2"
+      ],
+      "source": "gnu",
+      "fixture": "texts",
+      "env": {
+        "TERM": "dumb"
+      }
+    },
+    {
+      "id": "plain",
+      "argv": [
+        "plain"
+      ],
+      "source": "gnu",
+      "fixture": "texts",
+      "env": {
+        "TERM": "dumb"
+      }
+    },
+    {
+      "id": "empty",
+      "argv": [
+        "empty"
+      ],
+      "source": "gnu",
+      "fixture": "texts",
+      "env": {
+        "TERM": "dumb"
+      }
+    },
+    {
+      "id": "space-name",
+      "argv": [
+        "sp ace;x",
+        "a.bz2"
+      ],
+      "source": "gnu",
+      "fixture": "texts",
+      "env": {
+        "TERM": "dumb"
+      }
+    },
+    {
+      "id": "stdin",
+      "argv": [],
+      "source": "gnu",
+      "env": {
+        "TERM": "dumb"
+      }
+    },
+    {
+      "id": "missing",
+      "argv": [
+        "no.bz2"
+      ],
+      "source": "gnu",
+      "fixture": "texts",
+      "env": {
+        "TERM": "dumb"
+      }
+    },
+    {
+      "id": "missing-among",
+      "argv": [
+        "a.bz2",
+        "no",
+        "plain"
+      ],
+      "source": "gnu",
+      "fixture": "texts",
+      "env": {
+        "TERM": "dumb"
+      }
+    }
+  ]
+}

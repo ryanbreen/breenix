@@ -1,0 +1,7 @@
+# file: .
+# owner: root
+# group: wheel
+user::rwx
+group::r-x
+other::r-x
+

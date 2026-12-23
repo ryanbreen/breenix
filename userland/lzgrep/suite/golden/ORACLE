@@ -1,0 +1,11 @@
+match	sha256:d1b19f8cacbe37a3c0395dc212b8a13ee85c17e3e9e5f9664133d79937f68aee lzgrep	xz-utils 5.8.1-1+deb13u2
+several	sha256:d1b19f8cacbe37a3c0395dc212b8a13ee85c17e3e9e5f9664133d79937f68aee lzgrep	xz-utils 5.8.1-1+deb13u2
+ignore-case	sha256:d1b19f8cacbe37a3c0395dc212b8a13ee85c17e3e9e5f9664133d79937f68aee lzgrep	xz-utils 5.8.1-1+deb13u2
+count	sha256:d1b19f8cacbe37a3c0395dc212b8a13ee85c17e3e9e5f9664133d79937f68aee lzgrep	xz-utils 5.8.1-1+deb13u2
+fixed	sha256:d1b19f8cacbe37a3c0395dc212b8a13ee85c17e3e9e5f9664133d79937f68aee lzgrep	xz-utils 5.8.1-1+deb13u2
+quiet	sha256:d1b19f8cacbe37a3c0395dc212b8a13ee85c17e3e9e5f9664133d79937f68aee lzgrep	xz-utils 5.8.1-1+deb13u2
+list	sha256:d1b19f8cacbe37a3c0395dc212b8a13ee85c17e3e9e5f9664133d79937f68aee lzgrep	xz-utils 5.8.1-1+deb13u2
+none	sha256:d1b19f8cacbe37a3c0395dc212b8a13ee85c17e3e9e5f9664133d79937f68aee lzgrep	xz-utils 5.8.1-1+deb13u2
+stdin	sha256:d1b19f8cacbe37a3c0395dc212b8a13ee85c17e3e9e5f9664133d79937f68aee lzgrep	xz-utils 5.8.1-1+deb13u2
+missing	sha256:d1b19f8cacbe37a3c0395dc212b8a13ee85c17e3e9e5f9664133d79937f68aee lzgrep	xz-utils 5.8.1-1+deb13u2
+invert	sha256:d1b19f8cacbe37a3c0395dc212b8a13ee85c17e3e9e5f9664133d79937f68aee lzgrep	xz-utils 5.8.1-1+deb13u2

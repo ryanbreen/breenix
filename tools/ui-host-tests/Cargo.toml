@@ -69,6 +69,10 @@ name = "bprefs_helper_rules"
 path = "../../tests/bprefs_helper_rules.rs"
 
 [[test]]
+name = "bwm_close"
+path = "../../tests/bwm_close.rs"
+
+[[test]]
 name = "bprefs_model"
 path = "../../tests/bprefs_model.rs"
 

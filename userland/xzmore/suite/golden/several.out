@@ -1,0 +1,12 @@
+------> a.xz <------
+alpha
+bravo
+charlie
+------> plain <------
+plain bravo
+alpha.
+------> b.xz <------
+alpha
+Bravo
+charlie
+delta

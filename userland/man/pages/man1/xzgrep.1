@@ -1,0 +1,51 @@
+.TH XZGREP 1 "December 2026" "Wonderland" "User Commands"
+.SH NAME
+xzgrep \- search compressed or plain files for matching lines
+.SH SYNOPSIS
+.B xzgrep [GREP-OPTION]... [PATTERN] [FILE]...
+.SH DESCRIPTION
+Expand each file and search the result with
+.BR grep .
+The suffix of a name selects its format: .gz, .z, .Z, .tgz, and .taz for gzip,
+\&.bz2, .tbz, and .tbz2 for bzip2, .lzo and .tzo for lzop, .zst and .tzst for
+zstd, and .lz4 for lz4. Any other file is read as xz, lzma, or lzip data, or as
+plain text. Only .lz4 files need another command, lz4, to be installed.
+Patterns use basic regular expressions unless a matcher option selects another syntax.
+A dash or an empty file list reads standard input. Input files stay in place.
+.PP
+File names are data. No shell sees them, so a name can hold spaces, newlines,
+quotes, or any other character.
+.SH OPTIONS
+Options may follow operands. Use \-\- to end option processing.
+.TP
+.B \-e PATTERN, \-f FILE
+Supply one or more patterns instead of a positional pattern.
+Use \-f \- to read patterns from standard input.
+.TP
+.B \-H, \-h
+Show or hide the file name on each line. Names appear by default when you
+supply several files.
+.TP
+.B \-i, \-n, \-c, \-l, \-v, \-q
+Ignore case, number lines, count matching lines, list matching files,
+select the lines that do not match, or suppress output. Other search options are
+described in grep(1).
+.TP
+.B \-V, \-\-version, \-\-help
+Show the version or a summary, then exit.
+.PP
+Recursive search, directory actions, inclusion and exclusion filters,
+and NUL modes are unsupported.
+.SH ENVIRONMENT
+.B GREP
+selects the search command. It can hold options, separated by white space, and
+then replaces the initial matcher.
+.SH EXIT STATUS
+Return 0 if some file has a match, 1 if none has, or 2 for an error, which
+includes a missing file and damaged data.
+.SH EXAMPLE
+.EX
+xzgrep -n '^error' log.xz
+.EE
+.SH SEE ALSO
+grep(1), xz(1), xzegrep(1), xzfgrep(1), zgrep(1)

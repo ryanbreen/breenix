@@ -1,6 +1,7 @@
 //! In-process gzip -cdfq for the search, comparison, and paging commands.
 //! Keep the normal format dispatch, integrity checks, and byte diagnostics.
 use super::*;
+use std::os::unix::fs::FileExt;
 
 fn options() -> Options {
     let mut opts = Options::default();
@@ -53,7 +54,21 @@ impl Input {
         Ok(Self { state, path, file })
     }
 
-    fn stream(mut self, output: impl Write) -> Result<(), (PathBuf, io::Error)> {
+    /// Whether `expand` copies the data unchanged. False if only reading a
+    /// pipe could tell.
+    pub fn is_plain(&self) -> bool {
+        let mut magic = [0; 2];
+        self.file
+            .as_ref()
+            .is_some_and(|file| match file.read_at(&mut magic, 0) {
+                Ok(2) => !matches!(magic, [31, 30 | 31 | 139 | 157 | 160] | [b'P', b'K']),
+                Ok(_) => true,
+                Err(_) => false,
+            })
+    }
+
+    /// Write the expanded data, or give the path to report with an error.
+    pub fn expand(mut self, output: impl Write) -> Result<(), (PathBuf, io::Error)> {
         let mut out = BufWriter::new(output);
         let result = if let Some(file) = self.file {
             self.state.convert(file, &mut out, Some(&self.path), None)
@@ -70,25 +85,30 @@ impl Input {
     }
 
     pub fn filter(self, output: impl Write) -> io::Result<()> {
-        self.stream(output).map_err(report)
+        self.expand(output).map_err(refused)
     }
 }
 
-fn report((path, e): (PathBuf, io::Error)) -> io::Error {
+/// Report a failure in gzip's words.
+pub fn report(name: &OsStr, e: io::Error) {
+    Run::report_error(name, e);
+}
+
+fn refused((path, e): (PathBuf, io::Error)) -> io::Error {
     if e.kind() == io::ErrorKind::BrokenPipe {
         return e;
     }
-    Run::report_error(path.as_os_str(), e);
+    report(path.as_os_str(), e);
     io::Error::other("decompression failed")
 }
 
 pub fn filter(name: &OsStr, output: impl Write) -> io::Result<()> {
-    Input::open(name).map_err(report)?.filter(output)
+    Input::open(name).map_err(refused)?.filter(output)
 }
 
 /// zmore sends diagnostics to the pager alongside the expanded text.
 pub fn page(name: &OsStr, output: &mut impl Write) -> io::Result<()> {
-    match Input::open(name).and_then(|input| input.stream(&mut *output)) {
+    match Input::open(name).and_then(|input| input.expand(&mut *output)) {
         Err((_, e)) if e.kind() == io::ErrorKind::BrokenPipe => Err(e),
         Err((path, e)) => Run::write_error(output, path.as_os_str(), e),
         Ok(()) => Ok(()),

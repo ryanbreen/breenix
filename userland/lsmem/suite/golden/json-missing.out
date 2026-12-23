@@ -1,0 +1,61 @@
+{
+   "memory": [
+      {
+         "range": "0x0000000000000000-0x0000000007ffffff",
+         "size": "128M",
+         "state": "offline",
+         "removable": false,
+         "block": "0",
+         "node": null,
+         "zones": "Normal"
+      },{
+         "range": "0x0000000008000000-0x000000000fffffff",
+         "size": "128M",
+         "state": "online",
+         "removable": true,
+         "block": "1",
+         "node": null,
+         "zones": "Normal"
+      },{
+         "range": "0x0000000010000000-0x0000000017ffffff",
+         "size": "128M",
+         "state": "on->off",
+         "removable": false,
+         "block": "2",
+         "node": null,
+         "zones": "Normal"
+      },{
+         "range": "0x0000000048000000-0x000000004fffffff",
+         "size": "128M",
+         "state": "online",
+         "removable": true,
+         "block": "9",
+         "node": null,
+         "zones": "Normal"
+      },{
+         "range": "0x0000000050000000-0x0000000057ffffff",
+         "size": "128M",
+         "state": "online",
+         "removable": true,
+         "block": "10",
+         "node": null,
+         "zones": "Normal"
+      },{
+         "range": "0x0000000058000000-0x000000005fffffff",
+         "size": "128M",
+         "state": "online",
+         "removable": false,
+         "block": "11",
+         "node": null,
+         "zones": null
+      },{
+         "range": "0x0000000060000000-0x0000000067ffffff",
+         "size": "128M",
+         "state": "?",
+         "removable": false,
+         "block": "12",
+         "node": null,
+         "zones": "Normal"
+      }
+   ]
+}

@@ -1,0 +1,15 @@
+show-missing	sha256:1d5ca79ae746d507b4ea652b4f92cd05576ed7b41e86a7d30af2bb2098656c82 ipmaddr	net-tools 2.10-1.3
+show-missing-family	sha256:1d5ca79ae746d507b4ea652b4f92cd05576ed7b41e86a7d30af2bb2098656c82 ipmaddr	net-tools 2.10-1.3
+show-missing-link	sha256:1d5ca79ae746d507b4ea652b4f92cd05576ed7b41e86a7d30af2bb2098656c82 ipmaddr	net-tools 2.10-1.3
+show-missing-inet6	sha256:1d5ca79ae746d507b4ea652b4f92cd05576ed7b41e86a7d30af2bb2098656c82 ipmaddr	net-tools 2.10-1.3
+show-word-device	sha256:1d5ca79ae746d507b4ea652b4f92cd05576ed7b41e86a7d30af2bb2098656c82 ipmaddr	net-tools 2.10-1.3
+show-short	sha256:1d5ca79ae746d507b4ea652b4f92cd05576ed7b41e86a7d30af2bb2098656c82 ipmaddr	net-tools 2.10-1.3
+show-list	sha256:1d5ca79ae746d507b4ea652b4f92cd05576ed7b41e86a7d30af2bb2098656c82 ipmaddr	net-tools 2.10-1.3
+show-dash-device	sha256:1d5ca79ae746d507b4ea652b4f92cd05576ed7b41e86a7d30af2bb2098656c82 ipmaddr	net-tools 2.10-1.3
+stats	sha256:1d5ca79ae746d507b4ea652b4f92cd05576ed7b41e86a7d30af2bb2098656c82 ipmaddr	net-tools 2.10-1.3
+add-refused	sha256:1d5ca79ae746d507b4ea652b4f92cd05576ed7b41e86a7d30af2bb2098656c82 ipmaddr	net-tools 2.10-1.3
+add-short	sha256:1d5ca79ae746d507b4ea652b4f92cd05576ed7b41e86a7d30af2bb2098656c82 ipmaddr	net-tools 2.10-1.3
+add-bare-hex	sha256:1d5ca79ae746d507b4ea652b4f92cd05576ed7b41e86a7d30af2bb2098656c82 ipmaddr	net-tools 2.10-1.3
+add-odd-pair	sha256:1d5ca79ae746d507b4ea652b4f92cd05576ed7b41e86a7d30af2bb2098656c82 ipmaddr	net-tools 2.10-1.3
+del-refused	sha256:1d5ca79ae746d507b4ea652b4f92cd05576ed7b41e86a7d30af2bb2098656c82 ipmaddr	net-tools 2.10-1.3
+delete-refused	sha256:1d5ca79ae746d507b4ea652b4f92cd05576ed7b41e86a7d30af2bb2098656c82 ipmaddr	net-tools 2.10-1.3

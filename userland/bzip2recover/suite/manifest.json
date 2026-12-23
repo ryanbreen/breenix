@@ -1,0 +1,148 @@
+{
+  "format": 1,
+  "program": "bzip2recover",
+  "binary": "bzip2recover",
+  "provenance": "bcapture --linux, using the bzip2 package's bzip2recover.",
+  "cases": [
+    {
+      "id": "many",
+      "argv": [
+        "many.bz2"
+      ],
+      "source": "gnu",
+      "fixture": "many",
+      "tree": [
+        "many.bz2",
+        "rec00001many.bz2",
+        "rec00002many.bz2",
+        "rec00003many.bz2",
+        "rec00004many.bz2",
+        "rec00005many.bz2"
+      ]
+    },
+    {
+      "id": "one",
+      "argv": [
+        "one.bz2"
+      ],
+      "source": "gnu",
+      "fixture": "many",
+      "tree": [
+        "one.bz2",
+        "rec00001one.bz2",
+        "rec00002one.bz2"
+      ]
+    },
+    {
+      "id": "no-suffix",
+      "argv": [
+        "bare"
+      ],
+      "source": "gnu",
+      "fixture": "many",
+      "tree": [
+        "rec00001bare",
+        "rec00001bare.bz2"
+      ]
+    },
+    {
+      "id": "damaged",
+      "argv": [
+        "bad.bz2"
+      ],
+      "source": "gnu",
+      "fixture": "damaged",
+      "tree": [
+        "rec00001bad.bz2",
+        "rec00002bad.bz2",
+        "rec00003bad.bz2",
+        "rec00004bad.bz2",
+        "rec00005bad.bz2"
+      ]
+    },
+    {
+      "id": "cut",
+      "argv": [
+        "cut.bz2"
+      ],
+      "source": "gnu",
+      "fixture": "damaged",
+      "tree": [
+        "rec00001cut.bz2",
+        "rec00002cut.bz2",
+        "rec00003cut.bz2",
+        "rec00004cut.bz2",
+        "rec00005cut.bz2"
+      ]
+    },
+    {
+      "id": "exists",
+      "argv": [
+        "one.bz2"
+      ],
+      "source": "gnu",
+      "fixture": "exists",
+      "tree": [
+        "rec00001one.bz2"
+      ]
+    },
+    {
+      "id": "directory-name",
+      "argv": [
+        "sub/one.bz2"
+      ],
+      "source": "gnu",
+      "fixture": "sub",
+      "tree": [
+        "sub/rec00001one.bz2",
+        "rec00001one.bz2"
+      ]
+    },
+    {
+      "id": "shell-name",
+      "argv": [
+        "sp ace;x.bz2"
+      ],
+      "source": "gnu",
+      "fixture": "sub",
+      "tree": [
+        "rec00001sp ace;x.bz2",
+        "x.bz2"
+      ]
+    },
+    {
+      "id": "no-blocks",
+      "argv": [
+        "nil.bz2"
+      ],
+      "source": "gnu",
+      "fixture": "many",
+      "tree": [
+        "rec00001nil.bz2"
+      ]
+    },
+    {
+      "id": "plain",
+      "argv": [
+        "plain"
+      ],
+      "source": "gnu",
+      "fixture": "many"
+    },
+    {
+      "id": "empty",
+      "argv": [
+        "empty"
+      ],
+      "source": "gnu",
+      "fixture": "many"
+    },
+    {
+      "id": "missing",
+      "argv": [
+        "no.bz2"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

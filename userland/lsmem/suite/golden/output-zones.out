@@ -1,0 +1,10 @@
+RANGE                                          ZONES
+0x0000000000000000-0x0000000007ffffff          DMA32
+0x0000000008000000-0x000000000fffffff   DMA32/Normal
+0x0000000010000000-0x0000000017ffffff Normal/Movable
+0x0000000028000000-0x000000002fffffff         Normal
+0x0000000030000000-0x0000000037ffffff         Normal
+
+Memory block size:                128M
+Total online memory:              512M
+Total offline memory:             128M

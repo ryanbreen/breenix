@@ -1,0 +1,18 @@
+{
+ "entries": [
+  {"kind": "file", "path": "f", "text": "", "mode": "0640"},
+  {"kind": "file", "path": "g", "text": "", "mode": "0755"},
+  {"kind": "file", "path": "h", "text": "", "mode": "2770"},
+  {"kind": "directory", "path": "d", "mode": "0755"},
+  {"kind": "directory", "path": "d/sub", "mode": "0750"},
+  {"kind": "file", "path": "d/sub/x", "text": "", "mode": "0604"},
+  {"kind": "symlink", "path": "l", "target": "f"},
+  {"kind": "symlink", "path": "dl", "target": "d"},
+  {"kind": "file", "path": "spec", "text": "user:4321:rwx\n# comment\ngroup:4322:r-x   # trailing\n\nmask::rwx\n", "mode": "0644"},
+  {"kind": "file", "path": "setspec", "text": "user::rw-\ngroup::r--\nother::---\nuser:4321:r--\n", "mode": "0644"},
+  {"kind": "file", "path": "rm", "text": "user:4321\ngroup:4322\n", "mode": "0644"},
+  {"kind": "file", "path": "bad", "text": "user:4321:rwx\nbogus\n", "mode": "0644"},
+  {"kind": "file", "path": "backup", "text": "# file: f\n# owner: root\n# group: root\nuser::rw-\ngroup::r--\nother::---\n\n# file: g\nuser::rwx\nuser:4321:r-x\ngroup::r-x\nmask::r-x\nother::r-x\n", "mode": "0644"},
+  {"kind": "file", "path": "broken", "text": "# file: f\nuser::rw-\nbogus\n", "mode": "0644"}
+ ]
+}

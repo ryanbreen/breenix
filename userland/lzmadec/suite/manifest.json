@@ -1,0 +1,302 @@
+{
+  "format": 1,
+  "program": "lzmadec",
+  "binary": "lzmadec",
+  "provenance": "bcapture --linux, using the xzdec package's decoder.",
+  "cases": [
+    {
+      "id": "one",
+      "argv": [
+        "a.lzma"
+      ],
+      "source": "gnu",
+      "fixture": "texts",
+      "tree": [
+        "a.lzma"
+      ]
+    },
+    {
+      "id": "several",
+      "argv": [
+        "a.lzma",
+        "b.lzma"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "stdin",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "dash",
+      "argv": [
+        "a.lzma",
+        "-",
+        "b.lzma"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "xz-options",
+      "argv": [
+        "-dkcqQ",
+        "a.lzma"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "decompress",
+      "argv": [
+        "-d",
+        "a.lzma"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "keep",
+      "argv": [
+        "-k",
+        "a.lzma"
+      ],
+      "source": "gnu",
+      "fixture": "texts",
+      "tree": [
+        "a.lzma"
+      ]
+    },
+    {
+      "id": "stdout",
+      "argv": [
+        "-c",
+        "a.lzma"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "quiet",
+      "argv": [
+        "-q",
+        "a.lzma"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "no-warn",
+      "argv": [
+        "-Q",
+        "a.lzma"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "long-options",
+      "argv": [
+        "--decompress",
+        "--uncompress",
+        "--keep",
+        "--stdout",
+        "--to-stdout",
+        "--quiet",
+        "--no-warn",
+        "a.lzma"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "after-operand",
+      "argv": [
+        "a.lzma",
+        "-c",
+        "b.lzma"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "end-options",
+      "argv": [
+        "--",
+        "-dash"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "other-format",
+      "argv": [
+        "plain"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "empty",
+      "argv": [
+        "empty"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "missing",
+      "argv": [
+        "no.lzma",
+        "a.lzma"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "stops",
+      "argv": [
+        "a.lzma",
+        "plain",
+        "b.lzma"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "directory",
+      "argv": [
+        "."
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "quiet-once",
+      "argv": [
+        "-q",
+        "plain"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "quiet-twice",
+      "argv": [
+        "-qq",
+        "plain"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "quiet-option",
+      "argv": [
+        "-qqx",
+        "a.lzma"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "bad-option",
+      "argv": [
+        "-t",
+        "a.lzma"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "bad-long",
+      "argv": [
+        "--bogus",
+        "a.lzma"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "no-value",
+      "argv": [
+        "--stdout=x",
+        "a.lzma"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "cut",
+      "argv": [
+        "cut",
+        "a.lzma"
+      ],
+      "source": "gnu",
+      "fixture": "damaged"
+    },
+    {
+      "id": "head",
+      "argv": [
+        "head",
+        "a.lzma"
+      ],
+      "source": "gnu",
+      "fixture": "damaged"
+    },
+    {
+      "id": "bad",
+      "argv": [
+        "bad",
+        "a.lzma"
+      ],
+      "source": "gnu",
+      "fixture": "damaged"
+    },
+    {
+      "id": "tail",
+      "argv": [
+        "tail",
+        "a.lzma"
+      ],
+      "source": "gnu",
+      "fixture": "damaged"
+    },
+    {
+      "id": "sizes",
+      "argv": [
+        "known",
+        "odd"
+      ],
+      "source": "gnu",
+      "fixture": "sizes"
+    },
+    {
+      "id": "xz-file",
+      "argv": [
+        "a.xz"
+      ],
+      "source": "gnu",
+      "fixture": "other"
+    },
+    {
+      "id": "dictionaries",
+      "argv": [
+        "5-mib",
+        "zero",
+        "4-gib"
+      ],
+      "source": "gnu",
+      "fixture": "headers"
+    },
+    {
+      "id": "huge",
+      "argv": [
+        "huge"
+      ],
+      "source": "gnu",
+      "fixture": "headers"
+    }
+  ]
+}
