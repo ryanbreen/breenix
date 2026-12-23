@@ -88,5 +88,27 @@ class CaptureLibc(unittest.TestCase):
                 self.assertFalse((repo / 'out').exists())
 
 
+class RecordCommit(unittest.TestCase):
+    def test_a_record_names_the_commits_its_capture_was_built_from(self):
+        from unittest import mock
+        import tempfile
+        with tempfile.TemporaryDirectory() as temp:
+            work = Path(temp)
+            for name in ('twin', 'bld', 'ld-breenix.so', 'libc.so'):
+                (work / name).write_bytes(name.encode())
+            (work / 'capture').mkdir()
+            # Neither commit is the one rust-fork.toml pins.
+            (work / 'capture/generation.json').write_text(json.dumps({
+                'compiler': {'sha256': e6_toolchain.sha256(work / 'twin')},
+                'std_patch_sha256': e6_toolchain.sha256(e6_toolchain.OVERLAY),
+                'targets': {'x86_64-breenix': {'fork_commit': 'a' * 40},
+                            'x86_64-breenix-hosted': {'fork_commit': 'b' * 40}}}))
+            with mock.patch.object(e6_toolchain, 'RECORDS', work / 'records'), \
+                    mock.patch.object(e6_toolchain, 'corpus_digest', return_value=''):
+                path = e6_toolchain.write_record('x86_64', work / 'capture', work / 'twin', work, work)
+            fork = json.loads(path.read_text())['fork']
+            self.assertEqual((fork['commit'], fork['hosted_commit']), ('a' * 40, 'b' * 40))
+
+
 if __name__ == '__main__':
     unittest.main()

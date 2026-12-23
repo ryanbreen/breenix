@@ -32,7 +32,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import tomllib
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts'))
@@ -121,18 +120,20 @@ def corpus_digest(twin, sysroot, arch):
 
 
 def write_record(arch, out, twin, kd, bld):
-    pins = tomllib.loads((ROOT / 'rust-fork.toml').read_text())
     generation = json.loads((out / 'generation.json').read_text())
     if generation['compiler']['sha256'] != sha256(twin):
         raise ValueError(f'{out} was not built by {twin}')
     if generation['std_patch_sha256'] != sha256(OVERLAY):
         raise ValueError(f'{out} predates the current E6 std overlay; capture again')
+    # The commits the capture was built from; rust-fork.toml may have moved since.
+    commits = {name: target['fork_commit'] for name, target in generation['targets'].items()}
     files = {str(path.relative_to(out)): sha256(path) for path in sorted(out.rglob('*'))
              if path.is_file() and path.name != 'generation.json'}
     record = {
         'arch': arch,
         'compiler': generation['compiler'],
-        'fork': {'commit': pins['commit'], 'hosted_commit': pins['hosted']['commit'],
+        'fork': {'commit': commits[f'{arch}-breenix'],
+                 'hosted_commit': commits[f'{arch}-breenix-hosted'],
                  'overlay_sha256': generation['std_patch_sha256']},
         'targets': {f'targets/{name}': sha256(ROOT / name) for name in target_files(arch)},
         'files_sha256': files,
