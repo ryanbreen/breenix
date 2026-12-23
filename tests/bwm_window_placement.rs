@@ -28,13 +28,16 @@ fn a_new_window_never_opens_on_top_of_an_open_one() {
     let desktop = [0, 56, 2560, 1400];
     let mut open: Vec<_> = (0..3).map(|i| placement::cascade_position(desktop, [1924, 1268], 2, i)).collect();
     open.remove(0);
-    for _ in 0..4 {
-        let (x, y) = placement::open_position(desktop, [1924, 1268], 2, open.len(), &open);
+    // The first two have no remembered place, and the others the one their title was last at,
+    // where a window is still open.
+    for remembered in [None, None, Some((34, 57)), Some((34, 57)), Some((34, 57)), Some((34, 57))] {
+        let (x, y) = placement::open_position(desktop, [1924, 1268], 2, open.len(), remembered, &open);
         assert!(open.iter().all(|o| (o.0 - x).abs() >= 40 || (o.1 - y).abs() >= 40), "({x}, {y}) covers one of {open:?}");
         open.push((x, y));
     }
+    assert_eq!(placement::open_position(desktop, [1924, 1268], 2, 3, Some((-90, 700)), &[]), (-90, 700), "a free place is kept as it was");
     // A window as large as the desktop has one place.
-    assert_eq!(placement::open_position(desktop, [2560, 1400], 2, 1, &[(0, 56)]), (0, 56));
+    assert_eq!(placement::open_position(desktop, [2560, 1400], 2, 1, None, &[(0, 56)]), (0, 56));
 }
 
 #[test]

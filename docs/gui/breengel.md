@@ -1499,7 +1499,9 @@ bwm does not open the socket.
 Request 5 is the pointer's shape over a window's content, until the window sends another. bwm draws it while
 the pointer is over that window, or while the window holds a press. During a drag and over a window's frame the
 shape is bwm's. Apps do not call it: a libbui control asks for its shape with `libbui::pointer::want` as it handles the
-pointer, and `app::run` sends the last one asked for when it changes.
+pointer, and `app::run` sends the last one asked for when it changes. A context menu that opens has the arrow, and
+after it closes the app gets the pointer once more where it is, so the shape is right before the next move. An app
+with its own loop, as Files and Gus Kit have, does the same with `libbui::pointer::Followed`.
 
 ## 20. Scanout observation
 

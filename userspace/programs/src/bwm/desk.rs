@@ -394,10 +394,10 @@ pub(super) fn sync_windows(
         };
 
         // Adopt published positions before saved defaults or initial placement.
+        let remembered = find_window_defaults(&title, win_defaults).map(|(x, y, _, _)| (x, y));
         let (win_x, win_y, win_w, win_h) = match adopt::frame_origin(info, chromeless, ui().scale)
-            .map(|(x, y)| (x, y, total_w, total_h))
-            .or_else(|| find_window_defaults(&title, win_defaults)) {
-            Some((dx, dy, _, _)) => (dx, dy, total_w, total_h),
+            .or(remembered.filter(|_| chromeless)) {
+            Some((dx, dy)) => (dx, dy, total_w, total_h),
             None => {
                 if chromeless && total_w >= screen_w && total_h >= screen_h {
                     (0i32, 0i32, total_w, total_h)
@@ -412,7 +412,7 @@ pub(super) fn sync_windows(
                     let (x, y) = placement::open_position(
                         [0, px(look().taskbar_height), screen_w,
                          screen_h.saturating_sub(px(look().taskbar_height) + px(look().appbar_height))],
-                        [total_w, total_h], ui().scale, n, &taken,
+                        [total_w, total_h], ui().scale, n, remembered, &taken,
                     );
                     (x, y, total_w, total_h)
                 }

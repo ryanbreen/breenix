@@ -255,7 +255,7 @@ fn run_browser(start: Option<PathBuf>) -> Result<(), String> {
                 Event::FontChanged => app.lay_out(),
                 _ => return Handled::NoChange,
             }
-            let of_pointer = matches!(d.event, Event::MouseMove { .. } | Event::MouseButton { .. } | Event::PointerLeave { .. });
+            let of_pointer = matches!(d.event, Event::MouseMove { .. } | Event::MouseButton { button: breengel::buttons::LEFT, .. } | Event::PointerLeave { .. });
             let held = u32::from(down);
             shape.after(of_pointer, || app.pointer(&InputState::from_raw(pointed.0, pointed.1, held, held, t)));
             changed = true;

@@ -965,7 +965,7 @@ fn main() {
                 _ => {}
             }
             if matches!(delivered.event, Event::FontChanged) { reload_font = true; app.controls = None; app.damage = None; redraw = true; return Handled::Redraw; }
-            let of_pointer = matches!(delivered.event, Event::MouseMove { .. } | Event::MouseButton { .. } | Event::PointerLeave { .. });
+            let of_pointer = matches!(delivered.event, Event::MouseMove { .. } | Event::MouseButton { button: breengel::buttons::LEFT, .. } | Event::PointerLeave { .. });
             match delivered.event {
                 Event::MouseMove { x, y } | Event::MouseButton { x, y, .. } => pointed = (x, y),
                 Event::PointerLeave { .. } => pointed = app.outside(),
