@@ -496,6 +496,9 @@ Alt+Shift+Tab = focus_prev
 HOTKEYS
             echo "  Created /etc/hotkeys.conf"
 
+            # The time zone of the desktop without /etc/localtime (breengel::local_time): US Eastern.
+            echo "EST5EDT,M3.2.0,M11.1.0" > /mnt/ext2/etc/desktop-zone
+
             # What a desktop session starts after bwm (bsession; the file
             # ~/.config/breenix/autostart in a home replaces it). This block
             # is a single-quoted sh -c argument: no apostrophes in it.
@@ -821,6 +824,9 @@ Alt+Tab      = focus_next
 Alt+Shift+Tab = focus_prev
 HOTKEYS
     echo "  Created /etc/hotkeys.conf"
+
+    # The time zone of the desktop without /etc/localtime (breengel::local_time): US Eastern.
+    echo "EST5EDT,M3.2.0,M11.1.0" > "$MOUNT_DIR/etc/desktop-zone"
 
     # What a desktop session starts after bwm (bsession; a user's
     # ~/.config/breenix/autostart replaces it).
