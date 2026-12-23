@@ -230,6 +230,16 @@ impl Gallery {
     pub fn pointer(&mut self, input: &InputState) -> bool {
         self.pointer = (input.mouse_x, input.mouse_y);
         (self.held, self.time_ms) = (input.mouse_down, input.time_ms);
+        if self.pages[self.current].holds_pointer() {
+            // The page's open menu sees the event first; a press outside closes it and is used
+            // up, so it neither opens a sidebar page nor moves a scroll bar.
+            let reply = self.pages[self.current].pointer(input);
+            let mut redraw = reply.redraw || self.hovered_row.take().is_some();
+            if let Some(stop) = reply.pressed {
+                redraw |= self.set_focus_where(Focus::Stop(stop), false);
+            }
+            return redraw;
+        }
         let mut redraw = false;
         let before = self.side.offset();
         if self.side.update(input) {
@@ -344,7 +354,8 @@ impl Gallery {
     /// again.
     pub fn secondary(&mut self, x: i32, y: i32) -> bool {
         self.pointer = (x, y);
-        if !self.content().contains(x, y) || self.bar.can_scroll() && self.bar_rect().contains(x, y) {
+        let outside = !self.content().contains(x, y) || self.bar.can_scroll() && self.bar_rect().contains(x, y);
+        if outside && !self.pages[self.current].holds_pointer() {
             return false;
         }
         let reply = self.pages[self.current].secondary(x, y);

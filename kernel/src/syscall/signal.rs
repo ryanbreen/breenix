@@ -53,6 +53,24 @@ pub fn sys_kill(pid: i64, sig: i32) -> SyscallResult {
     }
 }
 
+/// Send `sig` from the caller, as kill(2) sends it, to each process whose
+/// rows hold login-session tag `tag`, once each however many threads it has
+/// (`process::login_tag::kill` checks the caller and the arguments).
+///
+/// The processes are visited in thread-group ID order, as kill(-pgid) visits
+/// its group's, and IDs only increase: a process a holder forks before the
+/// walk reaches its thread group ID is found by the walk. A holder that is
+/// inside fork, clone, or spawn when SIGKILL finds it is marked as exiting
+/// (`claim_kill_locked` sets `group_exit_code`), and each of those refuses to
+/// publish a child for a parent so marked. So one SIGKILL leaves no holder
+/// alive that was forked from a holder it found.
+/// claim-lint:ok: userspace/programs/src/suite_sched_needs.rs (login-tag-chain)
+pub(crate) fn send_signal_to_login_tag(tag: u64, sig: u32) -> SyscallResult {
+    let sender = current_sender();
+    let info = sender.info(SI_USER);
+    send_signal_to_each(|p| p.login_tag == tag, sig, sender, info)
+}
+
 /// rt_sigqueueinfo(pid, sig, info) - sigqueue: send `sig` to process `pid`
 /// with the caller's siginfo, whose si_errno and si_value its SA_SIGINFO
 /// handler is given. A thread may give a si_code of SI_USER or above, or
@@ -924,17 +942,26 @@ fn send_signal_to_each(
     let mut sent = false;
     let mut refused = false;
     let mut cursor = None;
+    let mut found_again = None;
     loop {
         let next = match manager().as_ref() {
             Some(manager) => next_process_after(manager, cursor, &member),
             None => None,
         };
         let Some((group, pid)) = next else { break };
-        cursor = Some(group);
         match send_signal_to_process(pid, sig, sender, info) {
             SyscallResult::Ok(_) => sent = true,
+            // The row left `pid` after it was found: an exec by a thread
+            // other than the leader moves its row to the thread group ID
+            // (`exec_take_over_group`). Find the group once more, so the
+            // process is signalled under its new row.
+            SyscallResult::Err(e) if e == ESRCH as u64 && found_again != Some(group) => {
+                found_again = Some(group);
+                continue;
+            }
             SyscallResult::Err(e) => refused |= e == EPERM as u64,
         }
+        cursor = Some(group);
     }
     if sent {
         SyscallResult::Ok(0)

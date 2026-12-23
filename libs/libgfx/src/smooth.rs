@@ -143,6 +143,13 @@ pub fn outline(fb: &mut Surface, key: u64, x: i32, y: i32, w: i32, h: i32,
     });
 }
 
+/// A modifier key's symbol (`crate::symbols`) in the `side`-pixel square at `(x, y)`,
+/// stroked `weight` pixels wide.
+pub fn symbol(fb: &mut Surface, x: i32, y: i32, side: i32, weight: i32, symbol: crate::symbols::Symbol, color: Color) {
+    let key = 0x5E7B_0000_0000_0000u64 | (symbol as u64) << 32 | (weight as u64 & 0xffff) << 16 | (side as u64 & 0xffff);
+    outline(fb, key, x, y, side, side, || crate::symbols::outline(symbol, side as f32, weight as f32), color);
+}
+
 /// `(x, y, w, h)` with corners of radius `r`, at most half of either side: its straight
 /// parts and its four corners in one submission.
 pub fn rounded_rect(fb: &mut Surface, x: i32, y: i32, w: i32, h: i32, r: i32, color: Color) {

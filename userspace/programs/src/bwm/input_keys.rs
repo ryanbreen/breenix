@@ -73,7 +73,10 @@ pub(super) fn events(source: Event, payload: &[u8]) -> Vec<abi::WindowEvent> {
                 repeat: source.value == 2,
                 text,
             }));
-            if let Some(text) = text {
+            // A Command chord is a shortcut: the key press carries its letter for matching,
+            // but no field may type it.
+            let command = source.flags & input::modifier::SUPER != 0;
+            if let Some(text) = text.filter(|_| !command) {
                 let mut bytes = [0; 240];
                 bytes[0] = text;
                 events.push(session::event(Input::Text { bytes, len: 1 }));

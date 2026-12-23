@@ -143,6 +143,47 @@ impl Shortcut {
     }
 }
 
+/// The desktop's standard shortcuts (DEV-649 (2)), for the apps that have the action.
+pub mod standard {
+    use super::Shortcut;
+    pub const UNDO: Shortcut = Shortcut::cmd(b'z');
+    pub const REDO: Shortcut = Shortcut::cmd_shift(b'z');
+    pub const CUT: Shortcut = Shortcut::cmd(b'x');
+    pub const COPY: Shortcut = Shortcut::cmd(b'c');
+    pub const PASTE: Shortcut = Shortcut::cmd(b'v');
+    pub const SELECT_ALL: Shortcut = Shortcut::cmd(b'a');
+    pub const NEW: Shortcut = Shortcut::cmd(b'n');
+    pub const OPEN: Shortcut = Shortcut::cmd(b'o');
+    pub const SAVE: Shortcut = Shortcut::cmd(b's');
+    pub const SAVE_AS: Shortcut = Shortcut::cmd_shift(b's');
+    /// Close the window.
+    pub const CLOSE: Shortcut = Shortcut::cmd(b'w');
+    /// Quit the app.
+    pub const QUIT: Shortcut = Shortcut::cmd(b'q');
+    pub const PREFERENCES: Shortcut = Shortcut::cmd(b',');
+    pub const ZOOM_IN: Shortcut = Shortcut::cmd(b'+');
+    pub const ZOOM_OUT: Shortcut = Shortcut::cmd(b'-');
+    pub const ZOOM_RESET: Shortcut = Shortcut::cmd(b'0');
+}
+
+/// What Command W or Command Q asks of a window, for an app with no menu of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowAction {
+    Close,
+    Quit,
+}
+
+/// Command (or Control) W closes the window and Command Q quits the app.
+pub fn window_action(input: &KeyInput) -> Option<WindowAction> {
+    if standard::CLOSE.matches(input) {
+        Some(WindowAction::Close)
+    } else if standard::QUIT.matches(input) {
+        Some(WindowAction::Quit)
+    } else {
+        None
+    }
+}
+
 /// The character typed with a shortcut, as its key's unshifted base: Control's control
 /// bytes become their letters, letters fold to lowercase, and shifted US punctuation folds
 /// to its key. Navigation keys and empty text give no character.

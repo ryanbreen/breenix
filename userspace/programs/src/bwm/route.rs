@@ -270,27 +270,30 @@ impl HotkeyManager {
                     self.tap_count = 1;
                 }
                 self.tap_release_ns = now_ns;
+            }
+        }
 
-                // Fire the matching multi-tap binding (e.g. double-tap Super).
-                if self.cooldown == 0 {
-                    for binding in &self.bindings {
-                        if binding.key == 0
-                            && binding.modifiers == modifier::SUPER
-                            && binding.taps == self.tap_count
-                        {
-                            self.cooldown = 30;
-                            self.tap_count = 0;
-                            self.tap_release_ns = 0;
-                            return Some(binding.action.clone());
-                        }
-                    }
-                }
+        // A multi-tap binding (double-tap Super) fires on the clean release of its last
+        // tap, not on the press (tests/bterm_acceptance_paths_test.py): a Command chord that starts right after a tap (Super
+        // down, then Z) clears the count before Super comes back up.
+        let super_was = (prev & modifier::SUPER) != 0;
+        let super_now = (current_mods & modifier::SUPER) != 0;
+        if super_was && !super_now && !self.super_combo_used
+            && self.tap_modifier == modifier::SUPER && self.cooldown == 0
+        {
+            let tapped = self.tap_count;
+            if let Some(binding) = self.bindings.iter().find(|binding| {
+                binding.key == 0 && binding.modifiers == modifier::SUPER && binding.taps == tapped
+            }) {
+                self.cooldown = 30;
+                self.tap_count = 0;
+                self.tap_release_ns = 0;
+                return Some(binding.action.clone());
             }
         }
 
         // Reset combo tracking when Super is released so the next clean
         // tap sequence isn't suppressed by a stale combo flag.
-        let super_now = (current_mods & modifier::SUPER) != 0;
         if !super_now {
             self.super_combo_used = false;
         }

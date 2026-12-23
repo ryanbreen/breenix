@@ -1,5 +1,7 @@
 //! Host tests for the process interfaces of ruling DEV-618 lane (a): the
-//! pidfd rules (K47), the acct(5) record (K55), and oom_score_adj (K44).
+//! pidfd rules (K47), the acct(5) record (K55), and oom_score_adj (K44);
+//! and of kernel wave 2 lane 1 (DEV-640(3)(h)): the execution domain (K49)
+//! and sched_attr with the nice quantum (K53).
 #![cfg(test)]
 
 #[path = "../../../kernel/src/syscall/errno.rs"]
@@ -18,6 +20,12 @@ mod acct_queue;
 mod accounting;
 #[path = "../../../kernel/src/fs/procfs/oom_score_adj.rs"]
 mod oom_score_adj;
+#[path = "../../../kernel/src/process/persona.rs"]
+mod persona;
+#[path = "../../../kernel/src/syscall/sched_attr.rs"]
+mod sched_attr;
+#[path = "../../../kernel/src/task/nice_quantum.rs"]
+mod nice_quantum;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -324,4 +332,252 @@ fn k47_pidfd_send_signal_checks_its_siginfo() {
     assert_eq!(send_info(10, 10, 0, false), Err(EPERM));
     assert_eq!(send_info(10, 10, -6, false), Err(EPERM));
     assert_eq!(send_info(10, 10, 0, true), Ok(()));
+}
+
+/// personality(2): 0xffffffff queries; PER_LINUX, and PER_LINUX32 where a
+/// 32-bit domain exists, take the flags whose effect holds (UNAME26,
+/// ADDR_NO_RANDOMIZE, and the two "No effect" flags); any other domain
+/// or flag is refused with EINVAL ("unable to change the personality").
+#[test]
+fn k49_personality_takes_the_domains_and_flags_it_can_honour() {
+    use persona::{request, Request, ADDR_NO_RANDOMIZE, PER_LINUX, PER_LINUX32, SHORT_INODE, UNAME26, WHOLE_SECONDS};
+    assert_eq!(request(0xffff_ffff, true), Ok(Request::Query));
+    // A sign-extended -1 is the same query: the domain is a 32-bit value.
+    assert_eq!(request(u64::MAX, false), Ok(Request::Query));
+    assert_eq!(request(u64::from(PER_LINUX), false), Ok(Request::Set(0)));
+    let flags = UNAME26 | ADDR_NO_RANDOMIZE | SHORT_INODE | WHOLE_SECONDS;
+    assert_eq!(request(u64::from(flags), false), Ok(Request::Set(flags)));
+    assert_eq!(request(u64::from(PER_LINUX32 | UNAME26), true), Ok(Request::Set(PER_LINUX32 | UNAME26)));
+    // personality(2): on 64-bit ARM, PER_LINUX32 is refused where 32-bit
+    // programs cannot run, as they cannot on Breenix.
+    assert_eq!(request(u64::from(PER_LINUX32), false), Err(EINVAL));
+    // READ_IMPLIES_EXEC (W^X stays), MMAP_PAGE_ZERO, ADDR_COMPAT_LAYOUT,
+    // ADDR_LIMIT_32BIT, ADDR_LIMIT_3GB, STICKY_TIMEOUTS, FDPIC_FUNCPTRS.
+    for flag in [0x040_0000u64, 0x010_0000, 0x020_0000, 0x080_0000, 0x800_0000, 0x400_0000, 0x008_0000] {
+        assert_eq!(request(flag, true), Err(EINVAL), "{flag:#x}");
+    }
+    // Another execution domain: PER_BSD (6), PER_SVR4 (0x68 with its flags'
+    // low byte), PER_LINUX32_3GB's domain with ADDR_LIMIT_3GB.
+    for domain in [6u64, 0x0068, 0x0800_0008] {
+        assert_eq!(request(domain, true), Err(EINVAL), "{domain:#x}");
+    }
+}
+
+/// uname(2) under the execution domain: PER_LINUX32 names the 32-bit
+/// machine, and UNAME26 reports 2.6.(40+x) for release MAJOR.x.
+#[test]
+fn k49_uname_follows_the_execution_domain() {
+    use persona::{machine, release, PER_LINUX32, UNAME26};
+    assert_eq!(machine(0, b"x86_64"), b"x86_64");
+    assert_eq!(machine(PER_LINUX32, b"x86_64"), b"i686");
+    assert_eq!(machine(PER_LINUX32 | UNAME26, b"x86_64"), b"i686");
+    let mut buf = [0u8; 64];
+    assert_eq!(release(0, "0.1.0", &mut buf), b"0.1.0");
+    assert_eq!(release(UNAME26, "0.1.0", &mut buf), b"2.6.41.0");
+    assert_eq!(release(UNAME26, "3.7", &mut buf), b"2.6.47");
+    assert_eq!(release(UNAME26, "6.18-rc1", &mut buf), b"2.6.58-rc1");
+    // A release without a minor number is reported as it is.
+    assert_eq!(release(UNAME26, "breenix", &mut buf), b"breenix");
+}
+
+/// struct sched_attr as sched_setattr(2) lays it out: VER0 is the first 48
+/// bytes, and the utilization fields bring it to 56.
+#[test]
+fn k53_sched_attr_layout() {
+    use sched_attr::{SchedAttr, SIZE, VER0};
+    assert_eq!((VER0, SIZE), (48, 56));
+    let attr = SchedAttr {
+        size: 56, policy: 2, flags: 1, nice: -3, priority: 7, runtime: 8, deadline: 9, period: 10, util_min: 11,
+        util_max: 1024,
+    };
+    let bytes = attr.to_bytes();
+    assert_eq!(&bytes[0..4], &56u32.to_ne_bytes());
+    assert_eq!(&bytes[4..8], &2u32.to_ne_bytes());
+    assert_eq!(&bytes[8..16], &1u64.to_ne_bytes());
+    assert_eq!(&bytes[16..20], &(-3i32).to_ne_bytes());
+    assert_eq!(&bytes[20..24], &7u32.to_ne_bytes());
+    assert_eq!(&bytes[40..48], &10u64.to_ne_bytes());
+    assert_eq!(&bytes[48..52], &11u32.to_ne_bytes());
+    assert_eq!(&bytes[52..56], &1024u32.to_ne_bytes());
+    assert_eq!(SchedAttr::from_bytes(&bytes), attr);
+}
+
+/// The sizes the two calls take: below VER0 is EINVAL; sched_getattr takes
+/// up to a page and copies at most its own 56 bytes; sched_setattr reads
+/// what it is given, and a size beyond a page is E2BIG.
+#[test]
+fn k53_sched_attr_sizes() {
+    use sched_attr::{get_size, set_size};
+    const E2BIG: i32 = 7;
+    assert_eq!(get_size(47), Err(EINVAL));
+    assert_eq!(get_size(48), Ok(48));
+    assert_eq!(get_size(56), Ok(56));
+    assert_eq!(get_size(4096), Ok(56));
+    assert_eq!(get_size(4097), Err(EINVAL));
+    assert_eq!(set_size(0), Err(EINVAL));
+    assert_eq!(set_size(47), Err(EINVAL));
+    assert_eq!(set_size(48), Ok(48));
+    assert_eq!(set_size(64), Ok(64));
+    assert_eq!(set_size(4097), Err(E2BIG));
+}
+
+/// sched_setattr(2)'s checks: an unknown flag, a deadline flag, or a policy
+/// or priority sched_setscheduler would refuse is EINVAL; a utilization
+/// clamp is EOPNOTSUPP (DEV-640(3)(c)); the nice value applies to
+/// SCHED_OTHER and SCHED_BATCH, clamped to -20..19 as setpriority(2) does.
+#[test]
+fn k53_sched_setattr_checks() {
+    use sched_attr::{request, Request, SchedAttr};
+    const EOPNOTSUPP: i32 = 95;
+    let attr = |policy: u32, flags: u64, nice: i32, priority: u32| SchedAttr {
+        size: 48, policy, flags, nice, priority, ..SchedAttr::default()
+    };
+    assert_eq!(
+        request(&attr(0, 0, 5, 0)),
+        Ok(Request { policy: 0, priority: 0, reset_on_fork: false, nice: Some(5) })
+    );
+    assert_eq!(
+        request(&attr(1, 1, 5, 50)),
+        Ok(Request { policy: 1, priority: 50, reset_on_fork: true, nice: None })
+    );
+    assert_eq!(request(&attr(3, 0, 40, 0)).map(|r| r.nice), Ok(Some(19)));
+    assert_eq!(request(&attr(0, 0, -40, 0)).map(|r| r.nice), Ok(Some(-20)));
+    assert_eq!(request(&attr(5, 0, -5, 0)).map(|r| r.nice), Ok(None));
+    // Clamps, alone or with SCHED_FLAG_KEEP_ALL as uclampset sends them.
+    for flags in [0x20, 0x40, 0x60, 0x18 | 0x20] {
+        assert_eq!(request(&attr(0, flags, 0, 0)), Err(EOPNOTSUPP), "{flags:#x}");
+    }
+    // RECLAIM, DL_OVERRUN, KEEP_POLICY, KEEP_PARAMS, and an unknown bit.
+    for flags in [0x02, 0x04, 0x08, 0x10, 0x80, 0x80 | 0x20] {
+        assert_eq!(request(&attr(0, flags, 0, 0)), Err(EINVAL), "{flags:#x}");
+    }
+    // SCHED_DEADLINE (6) and unknown policies; real-time priority 0 or 100;
+    // a priority with a normal policy.
+    for bad in [attr(6, 0, 0, 0), attr(4, 0, 0, 0), attr(7, 0, 0, 0), attr(1, 0, 0, 0), attr(2, 0, 0, 100), attr(0, 0, 0, 1)] {
+        assert_eq!(request(&bad), Err(EINVAL), "{bad:?}");
+    }
+}
+
+/// sched_getattr(2)'s report: the kernel's size, the policy and its flag,
+/// the nice value, and an unclamped thread's whole utilization range.
+#[test]
+fn k53_sched_getattr_reports_the_thread() {
+    use sched_attr::{report, SchedAttr};
+    assert_eq!(
+        report(2, 30, true, -4),
+        SchedAttr { size: 56, policy: 2, flags: 1, nice: -4, priority: 30, util_max: 1024, ..SchedAttr::default() }
+    );
+    assert_eq!(report(0, 0, false, 0).flags, 0);
+}
+
+/// The nice quantum (`task::nice_quantum`) as the timer and a round-robin run
+/// queue apply it: two CPU-bound threads that each run a whole quantum in turn
+/// on one CPU. Nice 0 keeps the timer's 10-tick quantum; each step of nice is
+/// sched(7)'s factor of 1.25 within rounding; nice 19 gets one tick in eleven,
+/// where equal turns gave it half; and the bounds hold at both ends.
+#[test]
+fn k53_nice_divides_a_shared_cpu() {
+    use nice_quantum::{ticks, BASE_TICKS, MAX_TICKS};
+    assert_eq!(ticks(0), BASE_TICKS);
+    assert_eq!(BASE_TICKS, 10);
+    let all: Vec<u32> = (-20..=19).map(ticks).collect();
+    assert!(all.windows(2).all(|w| w[0] >= w[1]), "{all:?}");
+    assert_eq!((ticks(-20), ticks(-11), ticks(-10)), (MAX_TICKS, MAX_TICKS, 93));
+    assert_eq!((ticks(1), ticks(5), ticks(9), ticks(19)), (8, 3, 1, 1));
+    assert_eq!((ticks(-128), ticks(127)), (MAX_TICKS, 1));
+    // Where rounding is small, neighbours differ by 1.25 within 5%.
+    for nice in -10..=0 {
+        let ratio = f64::from(ticks(nice)) / f64::from(ticks(nice + 1));
+        assert!((ratio / 1.25 - 1.0).abs() < 0.05, "nice {nice}: {ratio}");
+    }
+    // Round robin: each runs its quantum, then the other does.
+    let share = |a: i8, b: i8, total: u32| {
+        let (mut ran, mut used, mut turn) = ([0u32; 2], 0, 0);
+        while used < total {
+            let q = ticks(if turn == 0 { a } else { b }).min(total - used);
+            ran[turn] += q;
+            used += q;
+            turn ^= 1;
+        }
+        ran
+    };
+    assert_eq!(share(0, 0, 1100), [550, 550]);
+    assert_eq!(share(0, 19, 1100), [1000, 100]);
+    assert_eq!(share(-20, 0, 1100), [1000, 100]);
+}
+
+/// CPU-bound SCHED_OTHER threads at the nice values `nice` share one CPU
+/// that reschedules at each tick, for a timer deadline or a wakeup as well
+/// as at the end of a quantum: the R240's sched-nice boot. The run queue is
+/// in arrival order. At each reschedule the running thread, having run one
+/// more tick of its turn, keeps the CPU when `keeps` says so and otherwise
+/// goes behind the others, its turn over. Returns the ticks each ran.
+fn split_under_reschedules(
+    nice: &[i8],
+    total: u32,
+    keeps: impl Fn(u64, u32, bool, nice_quantum::Rivals) -> bool,
+) -> Vec<u32> {
+    use nice_quantum::{rivals, ticks};
+    const RANK: u8 = 1;
+    let mut ran = vec![0u32; nice.len()];
+    let mut queue: std::collections::VecDeque<usize> = (0..nice.len()).collect();
+    let mut used = 0u64;
+    for _ in 0..total {
+        let turn = queue[0];
+        ran[turn] += 1;
+        used += 1;
+        let queued = queue.iter().skip(1).map(|&other| Some((RANK, nice[other])));
+        let seen = rivals((RANK, nice[turn]), queued);
+        if !keeps(used, ticks(nice[turn]), false, seen) {
+            used = 0;
+            queue.rotate_left(1);
+        }
+    }
+    ran
+}
+
+/// K53: a reschedule that is not the end of a quantum does not end a turn
+/// (`nice_quantum::keeps_turn`). Under the rule before it, which ended each
+/// turn at each reschedule, nice 0 and nice 19 split the CPU evenly
+/// whatever their quanta; under it they split it 10:1, as the quanta give,
+/// and nice 5 gets its 3 ticks to nice 0's 10. Each thread keeps that share
+/// when a peer at its own nice value competes too: nice 0, 0 and 5 split the
+/// CPU 10:10:3, not 1:1:3. Threads that all share one nice value still take
+/// turns at each reschedule, a turn ends at a yield, and a thread with no
+/// rival of its rank queued lets the CPU look for other work.
+#[test]
+fn k53_a_reschedule_does_not_end_a_turn() {
+    use nice_quantum::{keeps_turn, rivals, Rivals};
+    let old_rule = |_: u64, _: u32, _: bool, _: Rivals| false;
+    let split = |nice: &[i8], total| split_under_reschedules(nice, total, keeps_turn);
+    assert_eq!(split_under_reschedules(&[0, 19], 1100, old_rule), [550, 550]);
+    assert_eq!(split(&[0, 19], 1100), [1000, 100]);
+    assert_eq!(split(&[19, 0], 1100), [100, 1000]);
+    assert_eq!(split(&[0, 5], 1300), [1000, 300]);
+    assert_eq!(split(&[0, 0], 1100), [550, 550]);
+    // Mixed queues: a peer at the same nice value does not cost a thread
+    // its weighted share, in any arrival order.
+    assert_eq!(split(&[0, 0, 5], 1150), [500, 500, 150]);
+    assert_eq!(split(&[5, 0, 0], 1150), [150, 500, 500]);
+    assert_eq!(split(&[0, 5, 0], 1150), [500, 150, 500]);
+    assert_eq!(split(&[0, 0, 19], 1050), [500, 500, 50]);
+    assert_eq!(split(&[0, 5, 5], 1600), [1000, 300, 300]);
+    assert_eq!(split(&[0, 0, 0], 1500), [500, 500, 500]);
+
+    assert!(keeps_turn(9, 10, false, Rivals::OtherNice));
+    assert!(!keeps_turn(10, 10, false, Rivals::OtherNice));
+    assert!(!keeps_turn(1, 10, true, Rivals::OtherNice));
+    assert!(!keeps_turn(1, 10, false, Rivals::SameNice));
+    assert!(!keeps_turn(1, 10, false, Rivals::None));
+
+    // Rank 1 at nice 0: threads of another rank, or of no nice-set turns
+    // (no value), are no rivals; one at another nice value makes the queue
+    // mixed whatever else is queued.
+    let of = |queued: &[Option<(u8, i8)>]| rivals((1, 0), queued.iter().copied());
+    assert_eq!(of(&[]), Rivals::None);
+    assert_eq!(of(&[None, Some((2, 0)), Some((0, 0))]), Rivals::None);
+    assert_eq!(of(&[Some((1, 0)), Some((2, 5))]), Rivals::SameNice);
+    assert_eq!(of(&[Some((1, 19)), Some((1, -3))]), Rivals::OtherNice);
+    assert_eq!(of(&[Some((1, 19)), Some((1, 0)), Some((1, 5))]), Rivals::OtherNice);
+    assert_eq!(of(&[Some((1, 0)), Some((1, 5))]), Rivals::OtherNice);
 }

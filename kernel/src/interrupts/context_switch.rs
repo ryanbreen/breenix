@@ -596,8 +596,12 @@ pub extern "C" fn check_need_resched_and_switch(
         // Linux clears this in schedule_tail() after context switch.
         crate::per_cpu::clear_preempt_active();
 
-        // Reset the timer quantum for the new thread
-        super::timer::reset_quantum();
+        // Reset the timer quantum for the new thread: its own, which its
+        // nice value sets (`Thread::quantum_ticks`).
+        match crate::per_cpu::current_thread() {
+            Some(thread) => crate::per_cpu::set_quantum(thread.quantum_ticks()),
+            None => super::timer::reset_quantum(),
+        }
     }
 }
 
