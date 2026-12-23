@@ -289,12 +289,12 @@ impl Shadow {
     /// Give this space, which has no swapped pages, the entries `other` has
     /// outside the ranges `skip` takes. `hold` takes a reference for each. An
     /// error leaves the entries copied so far, which are this space's own.
-    pub fn copy_from<E: From<NoMemory>>(
+    pub fn copy_from(
         &mut self,
         other: &Self,
         skip: impl Fn(u64) -> bool,
-        mut hold: impl FnMut(Entry) -> Result<(), E>,
-    ) -> Result<(), E> {
+        mut hold: impl FnMut(Entry) -> Result<(), NoMemory>,
+    ) -> Result<(), NoMemory> {
         let mut from = 0;
         while let Some((address, entry)) = other.next(from, u64::MAX) {
             from = address + (1 << PAGE_SHIFT);

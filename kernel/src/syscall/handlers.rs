@@ -1823,7 +1823,7 @@ fn sys_fork_with_parent_context(
         Err(e) => {
             drop(manager_guard);
             log::error!("sys_fork: Failed to fork process: {}", e);
-            SyscallResult::Err(crate::memory::swap::fork_errno(e))
+            SyscallResult::Err(ENOMEM as u64)
         }
     }
 }

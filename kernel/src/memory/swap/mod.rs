@@ -119,55 +119,41 @@ fn hold(entry: Entry) -> bool {
     AREAS.lock().hold(entry)
 }
 
-/// Why a fork's copy did not get the parent's swapped pages.
-pub(crate) enum NotShared {
-    NoMemory,
-    /// swapoff(2) is emptying the area. A child would have the page to bring
-    /// back after its parent has, and processes that fork fast enough would keep
-    /// the area on.
-    Leaving,
-}
-
-impl From<shadow::NoMemory> for NotShared {
-    fn from(_: shadow::NoMemory) -> Self {
-        Self::NoMemory
-    }
-}
-
-/// Take a reference to a slot for a fork's child.
-pub(crate) fn share(entry: Entry) -> Result<(), NotShared> {
+/// Take a reference to a slot for a fork's child. Refused while swapoff(2) is
+/// emptying the area. A child would have the page to bring back after its parent
+/// has, and processes that fork fast enough would keep the area on.
+pub(crate) fn share(entry: Entry) -> Result<(), shadow::NoMemory> {
     let mut areas = AREAS.lock();
     if areas.draining() == Some(entry.area()) {
-        Err(NotShared::Leaving)
-    } else if areas.hold(entry) {
-        Ok(())
-    } else {
-        Err(NotShared::NoMemory)
+        refuse_fork();
+        return Err(shadow::NoMemory);
     }
+    areas.hold(entry).then_some(()).ok_or(shadow::NoMemory)
 }
 
-/// A fork's refusal for a page in swap that the parent is to have back first.
-pub(crate) const FORK_REFUSED: &str = "a page the fork needs is in swap";
-/// Its place among the errnos until `forking` has seen it. No system call
-/// returns it.
-const FORK_AGAIN: u64 = 0xffff;
+/// The forks that failed for a page in swap that the parent is to have back
+/// first.
+static FORKS_REFUSED: AtomicU64 = AtomicU64::new(0);
 
-/// The errno for a fork that failed with `error`.
-pub(crate) fn fork_errno(error: &str) -> u64 {
-    if error == FORK_REFUSED { FORK_AGAIN } else { ENOMEM as u64 }
+/// The fork that is running fails for a page in swap: `forking` is to bring it
+/// back.
+pub(crate) fn refuse_fork() {
+    FORKS_REFUSED.fetch_add(1, Ordering::Relaxed);
 }
 
 /// Run `fork`, and again each time it was refused for a page in swap, once
 /// that is back: one in an area that is being emptied, or the one that holds
-/// the word `child_tid`, where the fork stores the child's ID.
+/// the word `child_tid`, where the fork stores the child's ID. One that ran out
+/// of memory while another was refused is made again too, and fails again.
 pub(crate) fn forking<T: PartialEq>(
     child_tid: Option<u64>,
     failed: impl Fn(u64) -> T,
     mut fork: impl FnMut() -> T,
 ) -> T {
     loop {
+        let refused = FORKS_REFUSED.load(Ordering::Relaxed);
         let result = fork();
-        if result != failed(FORK_AGAIN) {
+        if result != failed(ENOMEM as u64) || FORKS_REFUSED.load(Ordering::Relaxed) == refused {
             return result;
         }
         let leaving = AREAS.lock().draining();
@@ -177,7 +163,7 @@ pub(crate) fn forking<T: PartialEq>(
         };
         let word = child_tid.map_or(Ok(false), bring_back);
         if back.is_err() || word.is_err() || park::kill_pending() {
-            return failed(ENOMEM as u64);
+            return result;
         }
     }
 }

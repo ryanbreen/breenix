@@ -2374,7 +2374,8 @@ impl ProcessPageTable {
             return Ok(true);
         }
         if self.swapped.get(addr).is_some() {
-            return Err(super::swap::FORK_REFUSED);
+            super::swap::refuse_fork();
+            return Err("the page is in swap");
         }
         let still_cow = addr % 4 == 0
             && addr < USER_STACK_REGION_END

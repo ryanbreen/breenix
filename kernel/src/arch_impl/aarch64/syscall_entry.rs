@@ -1428,9 +1428,9 @@ fn sys_fork_aarch64(frame: &Aarch64ExceptionFrame, clone: crate::syscall::clone:
                 (-12_i64) as u64 // -ENOMEM
             }
         }
-        Err(e) => {
+        Err(_e) => {
             drop(manager_guard);
-            (crate::memory::swap::fork_errno(e) as i64).wrapping_neg() as u64
+            (-12_i64) as u64 // -ENOMEM
         }
     }
 }
