@@ -4822,9 +4822,6 @@ fn resolved_statfs(resolved: &crate::fs::namei::Resolved<alloc::vec::Vec<u8>>) -
         },
         Target::Absent { .. } => Err(super::errno::ENOENT as u64),
         Target::Virtual if resolved.virtual_absent => Err(super::errno::ENOENT as u64),
-        Target::Virtual if resolved.held.as_ref().is_some_and(|held| NamespaceFile::of(&held.kind).is_some()) => {
-            Ok(virtual_statfs(NSFS_MAGIC))
-        }
         Target::Virtual => mounted_virtual_statfs(
             core::str::from_utf8(&resolved.path).map_err(|_| super::errno::ENOENT as u64)?,
             virtual_magic(&resolved.path),
@@ -4856,7 +4853,10 @@ pub fn sys_statfs(pathname: u64, buf: u64) -> SyscallResult {
         Ok(r) => r,
         Err(e) => return e,
     };
-    let stat = match resolved_statfs(&resolved) {
+    // A link in /proc/<pid>/ns names an nsfs file, which is on no mount.
+    let namespace = resolved.held.as_ref().is_some_and(|held| NamespaceFile::of(&held.kind).is_some());
+    let stat = if namespace { Ok(virtual_statfs(NSFS_MAGIC)) } else { resolved_statfs(&resolved) };
+    let stat = match stat {
         Ok(s) => s,
         Err(e) => return SyscallResult::Err(e),
     };
