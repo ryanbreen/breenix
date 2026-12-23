@@ -1,0 +1,70 @@
+.TH CORESCHED 1 "December 2026" Wonderland "User Commands"
+.SH NAME
+coresched \- show or change the core scheduling cookie of tasks
+.SH SYNOPSIS
+.B coresched
+[\fBget\fR] [\fB\-s\fR \fIpid\fR]
+.br
+.B coresched new
+[\fB\-t\fR \fItype\fR] {\fB\-d\fR \fIpid\fR | [\fB\-\-\fR] \fIcommand\fR [\fIargument\fR...]}
+.br
+.B coresched copy
+[\fB\-s\fR \fIpid\fR] [\fB\-t\fR \fItype\fR] {\fB\-d\fR \fIpid\fR | [\fB\-\-\fR] \fIcommand\fR [\fIargument\fR...]}
+.SH DESCRIPTION
+A kernel with core scheduling lets two tasks run at the same time on the
+threads of one CPU core only when their cookies are equal. Tasks that do not
+trust each other are given different cookies. A task starts with its
+parent's cookie, and 0 stands for none.
+.PP
+The first operand is the function:
+.TP
+.B get
+Show the cookie of a task. This is the default.
+.TP
+.B new
+Give a task a new cookie, or run
+.I command
+with one.
+.TP
+.B copy
+Give a task the cookie of the source, or run
+.I command
+with it.
+.PP
+Put \-\- before a command that has options of its own.
+.SH OPTIONS
+.TP
+.BR \-s ", " \-\-source " " \fIpid\fR
+The task whose cookie to read. The default is coresched itself.
+.TP
+.BR \-d ", " \-\-dest " " \fIpid\fR
+The task whose cookie to change.
+.TP
+.BR \-t ", " \-\-dest\-type " " \fItype\fR
+What \-\-dest names: pid for one thread, tgid for a whole process, or pgid
+for a process group. The default is tgid.
+.TP
+.BR \-v ", " \-\-verbose
+Report each cookie that is set, on standard error.
+.TP
+.BR \-h ", " \-\-help
+Show the help and exit.
+.TP
+.BR \-V ", " \-\-version
+Show the version and exit.
+.SH EXIT STATUS
+The command's status once it runs; 1 when an option is refused or the kernel
+refuses the change; 126 when the command cannot be run, and 127 when it is
+not found.
+.SH NOTES
+Reading or changing the cookie of another user's task needs the permissions
+of ptrace(2). Breenix has no core scheduling. There, and on a machine whose
+cores have one thread, coresched says that the system does not support it.
+.SH EXAMPLE
+.EX
+coresched new -- ./untrusted --flag
+coresched get -s 1234
+coresched copy -s 1234 -d 5678
+.EE
+.SH SEE ALSO
+prctl(2), taskset(1)

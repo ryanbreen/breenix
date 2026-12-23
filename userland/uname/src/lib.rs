@@ -87,7 +87,7 @@ pub fn run_with_args(
     }
     let fields = match bu_sys::system_fields() {
         Ok(fields) => fields,
-        Err(e) => return diag.error(e, 1),
+        Err(e) => return diag.error(format!("cannot get system name: {}", bu_diag::file_error(&e)), 1),
     };
     let mut selected: Vec<_> = parsed
         .options

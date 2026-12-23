@@ -1,0 +1,5 @@
+command	unsupported	host lacks the facility
+command-verbose	unsupported	host lacks the facility
+no-process	unsupported	host lacks the facility
+system	linux-unsupported	host lacks the facility
+system-min	linux-unsupported	host lacks the facility

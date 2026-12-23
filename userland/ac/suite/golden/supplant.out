@@ -1,0 +1,4 @@
+supplant:1: problem: time warp (Thu Jan  1 00:00:00 1970 -> Fri Dec  1 09:00:00 2023)
+supplant:2: problem: duplicate record for line `pts/0'
+	bob                                  2.00
+	total        2.00

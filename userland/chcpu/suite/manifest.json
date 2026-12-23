@@ -1,0 +1,31 @@
+{
+  "format": 1,
+  "program": "chcpu",
+  "binary": "chcpu",
+  "provenance": "chcpu(8) over the fixture's own sys/devices/system/cpu, which is /sys for the case (BTEST_ACCOUNTS), and its argument errors.",
+  "cases": [
+    {"id":"enable","argv":["-e","4"],"source":"gnu","fixture":"six","env":{"BTEST_ROOT":"1","BTEST_ACCOUNTS":"1"},"tree":["sys/devices/system/cpu/cpu4/online","sys/devices/system/cpu/cpu5/online"]},
+    {"id":"enable-range","argv":["--enable","3-5"],"source":"gnu","fixture":"six","env":{"BTEST_ROOT":"1","BTEST_ACCOUNTS":"1"},"tree":["sys/devices/system/cpu/cpu4/online","sys/devices/system/cpu/cpu5/online"]},
+    {"id":"disable","argv":["-d","1,3"],"source":"gnu","fixture":"six","env":{"BTEST_ROOT":"1","BTEST_ACCOUNTS":"1"},"tree":["sys/devices/system/cpu/cpu1/online","sys/devices/system/cpu/cpu2/online","sys/devices/system/cpu/cpu3/online"]},
+    {"id":"disable-step","argv":["--disable","1-5:2"],"source":"gnu","fixture":"six","env":{"BTEST_ROOT":"1","BTEST_ACCOUNTS":"1"}},
+    {"id":"fixed-cpu","argv":["-d","0-2"],"source":"gnu","fixture":"six","env":{"BTEST_ROOT":"1","BTEST_ACCOUNTS":"1"},"tree":["sys/devices/system/cpu/cpu1/online","sys/devices/system/cpu/cpu2/online"]},
+    {"id":"missing-cpu","argv":["-d","1,9"],"source":"gnu","fixture":"six","env":{"BTEST_ROOT":"1","BTEST_ACCOUNTS":"1"}},
+    {"id":"not-configurable","argv":["-c","4"],"source":"gnu","fixture":"six","env":{"BTEST_ROOT":"1","BTEST_ACCOUNTS":"1"}},
+    {"id":"no-dispatch","argv":["-p","vertical"],"source":"gnu","fixture":"six","env":{"BTEST_ROOT":"1","BTEST_ACCOUNTS":"1"}},
+    {"id":"no-rescan","argv":["-r"],"source":"gnu","fixture":"six","env":{"BTEST_ROOT":"1","BTEST_ACCOUNTS":"1"}},
+    {"id":"configure","argv":["-c","4-5"],"source":"gnu","fixture":"other","env":{"BTEST_ROOT":"1","BTEST_ACCOUNTS":"1"},"tree":["sys/devices/system/cpu/cpu5/configure"]},
+    {"id":"deconfigure","argv":["--deconfigure","4,5"],"source":"gnu","fixture":"other","env":{"BTEST_ROOT":"1","BTEST_ACCOUNTS":"1"},"tree":["sys/devices/system/cpu/cpu4/configure"]},
+    {"id":"dispatch","argv":["--dispatch","vertical"],"source":"gnu","fixture":"other","env":{"BTEST_ROOT":"1","BTEST_ACCOUNTS":"1"},"tree":["sys/devices/system/cpu/dispatching"]},
+    {"id":"rescan","argv":["--rescan"],"source":"gnu","fixture":"other","env":{"BTEST_ROOT":"1","BTEST_ACCOUNTS":"1"},"tree":["sys/devices/system/cpu/rescan"]},
+    {"id":"refused","argv":["-e","1-3"],"source":"gnu","fixture":"fixed","env":{"BTEST_ROOT":"1","BTEST_ACCOUNTS":"1"},"tree":["sys/devices/system/cpu/cpu3/online"]},
+    {"id":"bad-list","argv":["-e","abc"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"empty-list","argv":["-d",""],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"backward-list","argv":["-d","3-1"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"bad-mode","argv":["-p","bogus"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"exclusive","argv":["-e","1","-d","2"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"operand","argv":["-r","extra"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"no-action","argv":[],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"no-value","argv":["-e"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"bad-option","argv":["-x"],"source":"gnu","env":{"BTEST_ROOT":"1"}}
+  ]
+}

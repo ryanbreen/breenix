@@ -1,0 +1,31 @@
+{
+  "format": 1,
+  "program": "nsenter",
+  "binary": "nsenter",
+  "provenance": "nsenter(1), setns(2), and namespaces(7). The target is process 1 or the caller's own namespaces.",
+  "cases": [
+    {"id":"uts","argv":["-t","1","-u","echo","in"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"long","argv":["--target","1","--uts","--ipc","echo","in"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"all","argv":["-t","1","-a","echo","in"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"mount-net","argv":["-t","1","-m","-n","echo","in"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"cgroup","argv":["-t","1","-C","echo","in"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"pid","argv":["-t","1","-p","sh","-c","exit 7"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"pid-no-fork","argv":["-t","1","-p","-F","echo","in"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"file","argv":["--uts=/proc/self/ns/uts","echo","in"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"two-files","argv":["--uts=/proc/self/ns/uts","--net=/proc/self/ns/net","echo","in"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"ids","argv":["-t","1","-u","-S","5","-G","6","sh","-c","id -u; id -g"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"root","argv":["-t","1","-u","--root=/","--wd=/","pwd"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"directory","argv":["-t","1","-u","--wd=/usr","pwd"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"inner-directory","argv":["-t","1","-m","--wdns=/usr","pwd"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"exit-status","argv":["-t","1","-u","false"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"own-user","argv":["-t","1","-U","true"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"no-target","argv":["-u","true"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"missing-file","argv":["--uts=missing","true"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"bad-target","argv":["-t","abc","-u","true"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"bad-uid","argv":["-t","1","-S","x","true"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"bad-descriptor","argv":["-t","1","-N","x","true"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"two-directories","argv":["-t","1","--wd=/","--wdns=/","true"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"unknown-option","argv":["-x"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"ambiguous","argv":["--u"],"source":"gnu","env":{"BTEST_ROOT":"1"}}
+  ]
+}
