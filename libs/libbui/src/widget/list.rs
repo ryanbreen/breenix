@@ -120,7 +120,8 @@ impl List {
             }
             let color = if !self.enabled { theme.text_secondary }
                 else if chosen && !square { theme.text_active } else { theme.text_primary };
-            text::draw_text(fb, item.name.as_bytes(), row.x + inset,
+            let name = text::fit(&item.name, row.w - 2 * inset, theme.text.body, theme);
+            text::draw_text(fb, name.as_bytes(), row.x + inset,
                 row.y + (row.h - text::text_height(theme)) / 2, color, theme);
         }
         fb.pop_clip();

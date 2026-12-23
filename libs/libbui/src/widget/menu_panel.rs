@@ -299,7 +299,9 @@ impl MenuPanel {
                 draw_shortcut(fb, &item.shortcut, dd.right() - m.pad_x, ty, shortcut_color, theme);
                 room -= sw + m.shortcut_gap;
             }
-            text::draw_text(fb, &fit(&item.label, room, theme), label_x, ty, label_color, theme);
+            let label = String::from_utf8_lossy(&item.label);
+            let label = text::fit(&label, room, theme.text.body, theme);
+            text::draw_text(fb, label.as_bytes(), label_x, ty, label_color, theme);
         }
         fb.pop_clip();
         // A scrolling panel's arrows, where rows are hidden that way.
@@ -482,30 +484,6 @@ pub fn max_width(theme: &Theme) -> i32 {
 fn starts_with(label: &[u8], c: char) -> bool {
     let first = core::str::from_utf8(label).ok().and_then(|s| s.chars().next());
     first.is_some_and(|f| f == c || f.to_ascii_lowercase() == c.to_ascii_lowercase())
-}
-
-/// `label`, shortened at a character boundary with an ellipsis to fit `room` units.
-fn fit<'a>(label: &'a [u8], room: i32, theme: &Theme) -> Cow<'a, [u8]> {
-    if text::text_width(label, theme) <= room {
-        return Cow::Borrowed(label);
-    }
-    let ellipsis: &[u8] = if theme.use_bitmap_font { b"..." } else { "\u{2026}".as_bytes() };
-    let mut end = label.len();
-    while end > 0 {
-        end -= 1;
-        while end > 0 && (label[end] & 0xC0) == 0x80 {
-            end -= 1;
-        }
-        let mut short = label[..end].to_vec();
-        while short.last() == Some(&b' ') {
-            short.pop();
-        }
-        short.extend_from_slice(ellipsis);
-        if text::text_width(&short, theme) <= room {
-            return Cow::Owned(short);
-        }
-    }
-    Cow::Owned(ellipsis.to_vec())
 }
 
 /// The width a shortcut takes at a row's right.

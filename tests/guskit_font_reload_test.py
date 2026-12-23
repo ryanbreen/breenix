@@ -22,18 +22,27 @@ impl Window {
     // METHODS
     fn display_size(&self) -> f32 { 17.0 }
 }
+struct App { window: (u32, u32), laid_out: Vec<(u32, u32)> }
+impl App {
+    fn resize_view(&mut self, width: u32, height: u32) { self.laid_out.push((width, height)); }
+}
 fn main() {
     let mut win = Window { display_font: None };
     win.put_display_font(Some(1));
     let mut font = win.take_display_font();
     let mut font_size = 0.0;
+    let mut app = App { window: (900, 700), laid_out: Vec::new() };
     assert_eq!(font, Some(1));
     for (replacement, expected) in [(None, 1), (Some(2), 2), (None, 2)] {
         if replacement.is_some() { win.display_font = replacement; }
         let reload_font = true;
+        let mut menu_width = 900;
+        app.laid_out.clear();
         // RELOAD
         assert_eq!(font, Some(expected));
         assert_eq!(font_size, 17.0);
+        // The menu bar, and an open dialog or picker, are laid out again in the new font.
+        assert_eq!((menu_width, &app.laid_out[..]), (0, &[(900, 700)][..]));
     }
 }
 '''.replace('// METHODS', methods).replace('// RELOAD', reload)

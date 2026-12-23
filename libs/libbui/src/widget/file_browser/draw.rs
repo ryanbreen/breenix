@@ -36,27 +36,7 @@ fn put(fb: &mut FrameBuf, label: &[u8], x: i32, rect: &Rect, size: f32, color: C
 
 /// `text` cut to `width` logical units at `size`, ending in an ellipsis when cut.
 pub(crate) fn fit(label: &[u8], width: i32, size: f32, theme: &Theme) -> Vec<u8> {
-    if width <= 0 {
-        return Vec::new();
-    }
-    let label = &plain(label, theme)[..];
-    if text::text_width_at(label, size, theme) <= width {
-        return label.to_vec();
-    }
-    let s = String::from_utf8_lossy(label);
-    let ends: Vec<usize> = s.char_indices().map(|(i, _)| i).skip(1).chain([s.len()]).collect();
-    let (mut lo, mut hi) = (0usize, ends.len());
-    let dots = plain("\u{2026}".as_bytes(), theme);
-    let with = |n: usize| {
-        let mut v = s.as_bytes()[..if n == 0 { 0 } else { ends[n - 1] }].to_vec();
-        v.extend_from_slice(&dots);
-        v
-    };
-    while lo < hi {
-        let mid = (lo + hi).div_ceil(2);
-        if text::text_width_at(&with(mid), size, theme) <= width { lo = mid } else { hi = mid - 1 }
-    }
-    with(lo)
+    text::fit(&String::from_utf8_lossy(&plain(label, theme)), width, size, theme).into_owned().into_bytes()
 }
 
 fn hline(fb: &mut FrameBuf, x: i32, y: i32, w: i32, c: Color) {
@@ -103,6 +83,7 @@ pub(super) fn draw(b: &FileBrowser, fb: &mut FrameBuf, theme: &Theme) {
                 PlaceIcon::Shared => Icon::Shared,
                 PlaceIcon::Computer => Icon::Computer,
                 PlaceIcon::Folder => Icon::Folder,
+                PlaceIcon::Trash => Icon::Trash,
             };
             let x = r.x + theme.space.m;
             icons::draw(fb, icon, x, r.y + (r.h - l.icon) / 2, l.icon, &palette);
@@ -122,12 +103,11 @@ pub(super) fn draw(b: &FileBrowser, fb: &mut FrameBuf, theme: &Theme) {
             round(fb, *r, theme.radius, theme.widget_bg_hover);
         }
         let mut x = r.x + theme.space.m;
-        let icon = if *i == 0 { Some(Icon::Computer) } else if b.is_home(*i) { Some(Icon::Home) } else { None };
+        let (label, icon) = b.part_face(*i);
         if let Some(icon) = icon {
             icons::draw(fb, icon, x, r.y + (r.h - l.icon) / 2, l.icon, &palette);
             x += l.icon + theme.space.s;
         }
-        let label: &[u8] = if *i == 0 { b"Computer" } else { parts[*i].0 };
         let label = fit(label, r.right() - x - theme.space.s, body, theme);
         let color = if last { theme.text_primary } else { theme.text_secondary };
         put(fb, &label, x, r, body, color, theme);
@@ -240,11 +220,11 @@ pub(super) fn draw(b: &FileBrowser, fb: &mut FrameBuf, theme: &Theme) {
         let ix = d.right();
         icons::draw(fb, Icon::of(entry.kind(), expanded), ix, r.y + (r.h - l.icon) / 2, l.icon, &dot);
         let nx = ix + l.icon + theme.space.s * 2;
-        if b.rename.as_ref().is_some_and(|rn| rn.path == full) {
-            continue;
+        // A name being edited is drawn by its field; the row's size and date stay.
+        if !b.rename.as_ref().is_some_and(|rn| rn.path == full) {
+            let name = fit(&entry.name, name_col.right() - nx, body, theme);
+            put(fb, &name, nx, &r, body, ink, theme);
         }
-        let name = fit(&entry.name, name_col.right() - nx, body, theme);
-        put(fb, &name, nx, &r, body, ink, theme);
         if size_col.w > 0 {
             let s = if entry.is_dir { "\u{2014}".as_bytes().to_vec() } else { fmt::size(entry.size) };
             let w = text::text_width_at(&s, small, theme);
@@ -360,7 +340,7 @@ pub(super) fn tree_nodes(b: &FileBrowser, key: &str, parent: Option<&str>, clip:
     }
     let parts = path::parts(&b.root);
     for (r, i) in b.part_rects() {
-        let label = if i == 0 { String::from("Computer") } else { name(parts[i].0) };
+        let label = name(b.part_face(i).0);
         let mut n = node(&format!("{key}/path/{i}"), Some(key), Role::Button, &label, r, clip);
         n.value = name(parts[i].1).into();
         out.push(n);

@@ -34,6 +34,7 @@ fn files_replace_directories_and_open_unlinked_handles() {
     assert_eq!(request(&mut t, Op::Read, a.node, &read), b"\0\0\0hello");
     create(&mut t, dir.node, "b", Op::Create);
     let rename = payload(|w| { w.u64(dir.node).unwrap(); w.name(b"a").unwrap(); w.name(b"b").unwrap(); });
+    assert_eq!(t.serve(&Request { id: 7, op: Op::RenameNew, node: dir.node, payload: &rename }), Err(17));
     request(&mut t, Op::Rename, dir.node, &rename);
     let list = request(&mut t, Op::Readdir, dir.node, &0u64.to_le_bytes());
     let mut list = Reader::new(&list);

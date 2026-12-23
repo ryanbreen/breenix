@@ -33,6 +33,8 @@ pub enum Op {
     Statfs,
     Release,
     Parent,
+    /// Rename, but EEXIST when the new name is taken.
+    RenameNew,
 }
 
 impl TryFrom<u16> for Op {
@@ -55,6 +57,7 @@ impl TryFrom<u16> for Op {
             14 => Ok(Self::Statfs),
             15 => Ok(Self::Release),
             16 => Ok(Self::Parent),
+            17 => Ok(Self::RenameNew),
             _ => Err(Error),
         }
     }

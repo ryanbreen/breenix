@@ -69,6 +69,8 @@ struct Device {
 pub(super) struct Router {
     devices: BTreeMap<u32, Device>,
     hover: Option<(u32, Content)>,
+    /// Whether a press on the bare field takes the keyboard from the focused window.
+    field_clears_focus: bool,
     point: (i32, i32),
 }
 impl Router {
@@ -76,8 +78,13 @@ impl Router {
         Self {
             devices: BTreeMap::new(),
             hover: None,
+            field_clears_focus: true,
             point: (0, 0),
         }
+    }
+    /// The login screen's router: a press beside its window leaves the keyboard with it.
+    pub(super) fn for_login() -> Self {
+        Self { field_clears_focus: false, ..Self::new() }
     }
     pub(super) fn grabbed(&self, device: u32) -> bool {
         self.devices.get(&device).is_some_and(|d| d.grab.is_some())
@@ -217,7 +224,7 @@ impl Router {
                             },
                             point,
                         ));
-                    } else if content_enabled && code == 0x110 {
+                    } else if content_enabled && self.field_clears_focus && code == 0x110 {
                         out.focus = Some(stack.clear_focus());
                     }
                 }

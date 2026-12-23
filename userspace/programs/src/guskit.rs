@@ -782,6 +782,10 @@ fn main() {
             win.put_display_font(font.take());
             font = win.take_display_font();
             font_size = win.display_size();
+            // The menus and an open dialog or picker measured their text in the old font.
+            menu_width = 0;
+            let (width, height) = app.window;
+            app.resize_view(width, height);
         }
         let mut session_changed = false;
         if let Some(session)=&mut app.session {

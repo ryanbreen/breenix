@@ -55,6 +55,8 @@ libimg = { path = "../../libs/libimg" }
 # PNG encoding for suite expectations (B26) and Gus Kit file saves (DEV-116(3)).
 libimg-encode = { path = "../../libs/libimg-encode" }
 libbsh = { path = "../../libs/libbsh" }
+# The splash's artwork, which the login screen continues (ruling DEV-657).
+breenix-logo = { path = "../../libs/breenix-logo" }
 libicon = { path = "../../libs/libicon" }
 
 [[bin]]
@@ -649,6 +651,10 @@ path = "src/guskit.rs"
 [[bin]]
 name = "bfontpicker"
 path = "src/bfontpicker.rs"
+
+[[bin]]
+name = "bfiles"
+path = "src/bfiles.rs"
 
 [[bin]]
 name = "blauncher"

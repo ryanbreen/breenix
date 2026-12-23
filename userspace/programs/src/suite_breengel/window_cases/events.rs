@@ -370,6 +370,8 @@ impl FontRoot {
 
 impl Drop for FontRoot {
     fn drop(&mut self) {
+        // Later cases measure and draw libbui's widgets in its pinned font.
+        libbui::text::set_font(None, 14.0);
         match &self.old {
             Some(v) => std::env::set_var("BREENIX_CONFIG_ROOT", v),
             None => std::env::remove_var("BREENIX_CONFIG_ROOT"),

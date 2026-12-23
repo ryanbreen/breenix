@@ -321,7 +321,8 @@ pub(super) fn sync_windows(
                 } else if chromeless {
                     // Center small chromeless windows on screen
                     let cx = (screen_w as i32 - total_w as i32) / 2;
-                    let cy = screen_h as i32 / 5; // Spotlight-style: 1/5 from top
+                    // Spotlight-style: 1/5 from top, or higher when that would pass the bottom.
+                    let cy = (screen_h as i32 / 5).min(screen_h as i32 - total_h as i32);
                     (cx.max(0), cy.max(0), total_w, total_h)
                 } else {
                     let (x, y) = placement::cascade_position(
@@ -335,7 +336,7 @@ pub(super) fn sync_windows(
         };
 
         print!("[bwm] Discovered window '{}' (id={}, {}x{}{}) at ({},{}) z={}\n",
-            core::str::from_utf8(&title[..title_len]).unwrap_or("?"),
+            core::str::from_utf8(&title[usize::from(chromeless)..title_len]).unwrap_or("?"),
             info.id, info.width, info.height,
             if chromeless { " chromeless" } else { "" },
             win_x, win_y, info.z);

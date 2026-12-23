@@ -1,5 +1,5 @@
 //! The dialog's answers and keys (ruling DEV-650 (2), (3)).
-use libbui::widget::dialog::{unsaved, Dialog, DialogEvent};
+use libbui::widget::dialog::{unsaved, Column, Dialog, DialogEvent};
 use libbui::{InputState, Key, KeyInput, Rect, Theme};
 
 fn open() -> Dialog {
@@ -71,6 +71,28 @@ fn buttons_answer_on_release_and_fields_keep_their_keys() {
     assert_eq!(d.text(0), "a b");
     assert_eq!(d.key(&KeyInput::new(Key::Enter)), DialogEvent::Chose(2));
     assert_eq!(d.key(&KeyInput::new(Key::Escape)), DialogEvent::Chose(1));
+}
+
+/// A card is as tall as its rows, stands in the middle of it, and ends one
+/// padding below its last row, a trailing gap included (ruling DEV-657(5)).
+#[test]
+fn a_card_is_as_tall_as_its_rows_and_centred() {
+    let place = |screen: Rect| {
+        let mut c = Column::new(300, 20);
+        c.row(40);
+        c.gap(10);
+        let last = c.row(30);
+        c.gap(50);
+        let (panel, rows) = c.place(screen);
+        (panel, rows[0], rows[last])
+    };
+    for screen in [Rect::new(0, 0, 1280, 800), Rect::new(7, 9, 1920, 1080)] {
+        let (panel, first, last) = place(screen);
+        assert_eq!((panel.h, first.y - panel.y, panel.bottom() - last.bottom()), (120, 20, 20));
+        assert_eq!((panel.center_x(), panel.center_y()), (screen.center_x(), screen.center_y()));
+        assert_eq!((last.x - panel.x, panel.right() - last.right(), last.y - first.bottom()), (20, 20, 10));
+    }
+    assert_eq!(place(Rect::new(0, 0, 640, 60)).0.y, 0, "a card taller than its screen starts at the top");
 }
 
 /// A Command chord that no button answers goes to the focused field (ruling DEV-649 (2)):
