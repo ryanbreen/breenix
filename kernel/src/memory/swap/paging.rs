@@ -528,6 +528,8 @@ impl SwapIn {
         };
         read_page(device.as_ref().as_ref(), self.entry.page(), into).map_err(|error| match error {
             BlockError::OutOfMemory => Failed::NoMemory,
+            // The device was not asked: a kill has this thread.
+            BlockError::KillClaimed => Failed::Killed,
             _ => Failed::Io,
         })?;
         PAGES_IN.fetch_add(1, Ordering::Relaxed);
