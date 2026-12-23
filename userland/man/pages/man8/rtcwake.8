@@ -1,0 +1,111 @@
+.TH RTCWAKE 8 "December 2026" Breenix "Administration"
+.SH NAME
+rtcwake \- sleep until a real-time clock's alarm wakes the system
+.SH SYNOPSIS
+.B rtcwake
+[options]
+.RB [ \-s
+.I seconds
+|
+.B \-t
+.I time_t
+|
+.B \-\-date
+.IR timestamp ]
+.SH DESCRIPTION
+Set the wake alarm of a real-time clock, /dev/rtc0 unless \-d names
+another, and put the system to sleep until it fires. The alarm is set with
+rtc(4)'s RTC_WKALM_SET request, after the clock's own time is read with
+RTC_RD_TIME, and sleeping writes the mode to /sys/power/state.
+.PP
+Before it opens the device, in every mode and in a dry run, rtcwake checks
+that the device's number, through any link, is one that a clock under
+/sys/class/rtc lists in its dev file, and otherwise stops with "not a
+real-time clock": opening some other devices has effects of its own, and
+opening a watchdog starts its timer. rtcwake holds the device without
+opening it (open(2)'s O_PATH) while it checks, then opens only the device
+it held, so a link changed in between is not followed. Where O_PATH is
+missing, no device is taken for a clock.
+.PP
+Before it
+sets an alarm to wake the system, rtcwake checks
+/sys/class/rtc/NAME/device/power/wakeup, and stops when the clock may not
+wake it. When the system is awake again, the spent alarm is turned off.
+.PP
+Whether the clock keeps UTC or local time comes from the third line of the
+adjust file, /etc/adjtime, unless \-u or \-l says. Without the file, rtcwake
+assumes UTC and says so.
+.SH MODES
+.TP
+.IR standby ", " freeze ", " mem ", " disk
+A sleep state from /sys/power/state. The default is suspend, which is
+written as it is.
+.TP
+.B off
+Set the alarm and run shutdown -h -P now.
+.TP
+.B no
+Set the alarm and do nothing more.
+.TP
+.B on
+Set the alarm and wait on the clock until it fires, without sleeping.
+.TP
+.B disable
+Turn off an alarm that is set.
+.TP
+.B show
+Show the alarm that is set.
+.SH OPTIONS
+.TP
+.BR \-s ", " \-\-seconds " \fIseconds\fR"
+Wake that many seconds from now.
+.TP
+.BR \-t ", " \-\-time " \fItime_t\fR"
+Wake at that many seconds after the epoch, which must be in the future.
+.TP
+.BI \-\-date " timestamp"
+Wake at a date and time: YYYYMMDDhhmmss, YYYY-MM-DD hh:mm[:ss], hh:mm[:ss]
+today, today, tomorrow, @seconds, or an offset such as +5min.
+.TP
+.BR \-m ", " \-\-mode " \fImode\fR"
+The mode, from MODES.
+.TP
+.BR \-d ", " \-\-device " \fIname\fR"
+The clock, such as rtc1, under /dev.
+.TP
+.BR \-n ", " \-\-dry\-run
+Do everything but set the alarm and sleep.
+.TP
+.BR \-a ", " \-\-auto
+Read the clock's time scale from the adjust file (the default).
+.TP
+.BR \-A ", " \-\-adjfile " \fIfile\fR"
+Read
+.I file
+in place of /etc/adjtime.
+.TP
+.BR \-u ", " \-\-utc
+The clock keeps UTC.
+.TP
+.BR \-l ", " \-\-local
+The clock keeps local time.
+.TP
+.B \-\-list\-modes
+List the modes this system offers and exit.
+.TP
+.BR \-v ", " \-\-verbose
+Say what rtcwake reads and does.
+.TP
+.BR \-h ", " \-\-help
+Show the help and exit.
+.TP
+.BR \-V ", " \-\-version
+Show the version and exit.
+.SH EXIT STATUS
+0 on success, 1 on an error, and 127 when off finds no shutdown command.
+.SH EXAMPLE
+.EX
+rtcwake -m no -s 3600
+.EE
+.SH SEE ALSO
+rtc(4), hwclock(8), shutdown(8)

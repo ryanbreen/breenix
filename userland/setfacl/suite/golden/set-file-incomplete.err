@@ -1,0 +1,1 @@
+{prog}: g: Malformed access ACL `user:4321:rwx,group:4322:r-x,mask::rwx': Missing or wrong entry at entry 1

@@ -1,0 +1,1 @@
+{prog}: access ACL 'g::rwx,o::r-x': Missing or wrong entry at entry 0

@@ -17,15 +17,18 @@ pub use encode::encode;
 pub fn cat(input: impl Read, mut out: impl Write) -> Result<()> {
     use io::BufRead;
     let mut input = io::BufReader::new(input);
-    let prefix = input.fill_buf()?;
-    if prefix.starts_with(&MAGIC.to_le_bytes())
-        || matches!(prefix, [0x50..=0x5f, 0x2a, 0x4d, 0x18, ..])
-    {
-        decode(input, out)
-    } else {
+    if is_plain(input.fill_buf()?) {
         io::copy(&mut input, &mut out)?;
         out.flush()
+    } else {
+        decode(input, out)
     }
+}
+
+/// Whether `cat` copies data that begin with these bytes unchanged. Four
+/// bytes are enough.
+pub fn is_plain(head: &[u8]) -> bool {
+    !head.starts_with(&MAGIC.to_le_bytes()) && !matches!(head, [0x50..=0x5f, 0x2a, 0x4d, 0x18, ..])
 }
 
 pub fn filter(file: &OsStr, out: impl Write) -> Result<()> {

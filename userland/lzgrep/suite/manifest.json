@@ -1,0 +1,119 @@
+{
+  "format": 1,
+  "program": "lzgrep",
+  "binary": "lzgrep",
+  "provenance": "bcapture --linux, using the xz-utils package's commands.",
+  "cases": [
+    {
+      "id": "match",
+      "argv": [
+        "bravo",
+        "a.lzma"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "several",
+      "argv": [
+        "-n",
+        "a",
+        "a.lzma",
+        "b.lzma",
+        "plain"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "ignore-case",
+      "argv": [
+        "-i",
+        "BRAVO",
+        "a.lzma",
+        "b.lzma"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "count",
+      "argv": [
+        "-c",
+        "a",
+        "a.lzma",
+        "b.lzma"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "fixed",
+      "argv": [
+        "-F",
+        "a.",
+        "a.lzma",
+        "plain"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "quiet",
+      "argv": [
+        "-q",
+        "bravo",
+        "a.lzma"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "list",
+      "argv": [
+        "-l",
+        "bravo",
+        "a.lzma",
+        "b.lzma",
+        "plain"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "none",
+      "argv": [
+        "zulu",
+        "a.lzma"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "stdin",
+      "argv": [
+        "bravo"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "missing",
+      "argv": [
+        "alpha",
+        "no.lzma"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    },
+    {
+      "id": "invert",
+      "argv": [
+        "-v",
+        "a.$",
+        "a.lzma"
+      ],
+      "source": "gnu",
+      "fixture": "texts"
+    }
+  ]
+}

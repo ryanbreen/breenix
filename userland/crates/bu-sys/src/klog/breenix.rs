@@ -176,6 +176,20 @@ pub fn rtc(fd: BorrowedFd<'_>, request: u64, t: &mut [i32; 9]) -> Result<()> {
     .map(|_| ())
 }
 
+/// RTC_WKALM_RD writes, and RTC_WKALM_SET reads, the ten ints of `a`.
+pub fn rtc_alarm(fd: BorrowedFd<'_>, request: u64, a: &mut [i32; 10]) -> Result<()> {
+    // SAFETY: both requests touch exactly one struct rtc_wkalrm, the exclusive array.
+    result(unsafe {
+        syscall3(
+            nr::IOCTL,
+            fd.as_raw_fd() as u64,
+            request,
+            a.as_mut_ptr() as u64,
+        )
+    })
+    .map(|_| ())
+}
+
 /// Read the rate the userspace realtime fast path consumes, independently of
 /// the parameters adjtimex returns. Only this one atomic is sampled.
 pub fn published_rate() -> Result<i64> {

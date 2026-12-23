@@ -1,0 +1,17 @@
+missing	sha256:1d5ca79ae746d507b4ea652b4f92cd05576ed7b41e86a7d30af2bb2098656c82 wdctl	util-linux 2.41.5-0+deb13u1
+missing-two	sha256:1d5ca79ae746d507b4ea652b4f92cd05576ed7b41e86a7d30af2bb2098656c82 wdctl	util-linux 2.41.5-0+deb13u1
+missing-oneline	sha256:1d5ca79ae746d507b4ea652b4f92cd05576ed7b41e86a7d30af2bb2098656c82 wdctl	util-linux 2.41.5-0+deb13u1
+missing-flags-only	sha256:1d5ca79ae746d507b4ea652b4f92cd05576ed7b41e86a7d30af2bb2098656c82 wdctl	util-linux 2.41.5-0+deb13u1
+missing-quiet-parts	sha256:1d5ca79ae746d507b4ea652b4f92cd05576ed7b41e86a7d30af2bb2098656c82 wdctl	util-linux 2.41.5-0+deb13u1
+flags	sha256:1d5ca79ae746d507b4ea652b4f92cd05576ed7b41e86a7d30af2bb2098656c82 wdctl	util-linux 2.41.5-0+deb13u1
+columns	sha256:1d5ca79ae746d507b4ea652b4f92cd05576ed7b41e86a7d30af2bb2098656c82 wdctl	util-linux 2.41.5-0+deb13u1
+unknown-flag	sha256:1d5ca79ae746d507b4ea652b4f92cd05576ed7b41e86a7d30af2bb2098656c82 wdctl	util-linux 2.41.5-0+deb13u1
+flag-trailing-comma	sha256:1d5ca79ae746d507b4ea652b4f92cd05576ed7b41e86a7d30af2bb2098656c82 wdctl	util-linux 2.41.5-0+deb13u1
+unknown-column	sha256:1d5ca79ae746d507b4ea652b4f92cd05576ed7b41e86a7d30af2bb2098656c82 wdctl	util-linux 2.41.5-0+deb13u1
+no-columns	sha256:1d5ca79ae746d507b4ea652b4f92cd05576ed7b41e86a7d30af2bb2098656c82 wdctl	util-linux 2.41.5-0+deb13u1
+bad-timeout	sha256:1d5ca79ae746d507b4ea652b4f92cd05576ed7b41e86a7d30af2bb2098656c82 wdctl	util-linux 2.41.5-0+deb13u1
+bad-pretimeout	sha256:1d5ca79ae746d507b4ea652b4f92cd05576ed7b41e86a7d30af2bb2098656c82 wdctl	util-linux 2.41.5-0+deb13u1
+timeout-range	sha256:1d5ca79ae746d507b4ea652b4f92cd05576ed7b41e86a7d30af2bb2098656c82 wdctl	util-linux 2.41.5-0+deb13u1
+governor-missing	sha256:1d5ca79ae746d507b4ea652b4f92cd05576ed7b41e86a7d30af2bb2098656c82 wdctl	util-linux 2.41.5-0+deb13u1
+bad-option	sha256:1d5ca79ae746d507b4ea652b4f92cd05576ed7b41e86a7d30af2bb2098656c82 wdctl	util-linux 2.41.5-0+deb13u1
+no-value	sha256:1d5ca79ae746d507b4ea652b4f92cd05576ed7b41e86a7d30af2bb2098656c82 wdctl	util-linux 2.41.5-0+deb13u1

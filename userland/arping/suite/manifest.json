@@ -1,0 +1,20 @@
+{
+  "format": 1,
+  "program": "arping",
+  "binary": "arping",
+  "provenance": "arping(8) and packet(7), run by an ordinary account, which the kernel refuses a packet socket; option values are checked before that.",
+  "cases": [
+    {"id":"refused","argv":["-c","1","127.0.0.1"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"refused-device","argv":["-c","1","-I","lo","127.0.0.1"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"refused-dad","argv":["-D","-c","1","-I","lo","127.0.0.1"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"refused-unsolicited","argv":["-U","-c","1","127.0.0.1"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"refused-answer","argv":["-A","-c","1","127.0.0.1"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"refused-quiet","argv":["-q","-f","-b","-w","2","-i","1","127.0.0.1"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"refused-source","argv":["-s","127.0.0.1","-c","1","127.0.0.1"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"bad-count","argv":["-c","abc","127.0.0.1"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"zero-count","argv":["-c","0","127.0.0.1"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"negative-deadline","argv":["-w","-1","127.0.0.1"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"fraction-interval","argv":["-i","0.2","127.0.0.1"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"large-interval","argv":["-i","2147483648","127.0.0.1"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}}
+  ]
+}

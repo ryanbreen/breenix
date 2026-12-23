@@ -1,0 +1,14 @@
+{
+ "entries": [
+  {"kind": "file", "path": "f", "text": "", "mode": "0640"},
+  {"kind": "file", "path": "g", "text": "", "mode": "4755"},
+  {"kind": "file", "path": "h", "text": "", "mode": "2770"},
+  {"kind": "directory", "path": "d", "mode": "0755"},
+  {"kind": "directory", "path": "d/sub", "mode": "0750"},
+  {"kind": "file", "path": "d/sub/x", "text": "", "mode": "0604"},
+  {"kind": "directory", "path": "e", "mode": "0700"},
+  {"kind": "symlink", "path": "e/lnk", "target": "../f"},
+  {"kind": "symlink", "path": "l", "target": "f"},
+  {"kind": "symlink", "path": "dl", "target": "d"}
+ ]
+}

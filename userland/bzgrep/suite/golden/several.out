@@ -1,0 +1,9 @@
+a.bz2:1:alpha
+a.bz2:2:bravo
+a.bz2:3:charlie
+b.bz2:1:alpha
+b.bz2:2:Bravo
+b.bz2:3:charlie
+b.bz2:4:delta
+plain:1:plain bravo
+plain:2:alpha.

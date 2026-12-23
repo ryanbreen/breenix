@@ -1,0 +1,16 @@
+no-time	sha256:1d5ca79ae746d507b4ea652b4f92cd05576ed7b41e86a7d30af2bb2098656c82 rtcwake	util-linux 2.41.5-0+deb13u1
+zero-seconds	sha256:1d5ca79ae746d507b4ea652b4f92cd05576ed7b41e86a7d30af2bb2098656c82 rtcwake	util-linux 2.41.5-0+deb13u1
+missing-device	sha256:1d5ca79ae746d507b4ea652b4f92cd05576ed7b41e86a7d30af2bb2098656c82 rtcwake	util-linux 2.41.5-0+deb13u1
+missing-device-path	sha256:1d5ca79ae746d507b4ea652b4f92cd05576ed7b41e86a7d30af2bb2098656c82 rtcwake	util-linux 2.41.5-0+deb13u1
+missing-device-disable	sha256:1d5ca79ae746d507b4ea652b4f92cd05576ed7b41e86a7d30af2bb2098656c82 rtcwake	util-linux 2.41.5-0+deb13u1
+missing-device-date	sha256:1d5ca79ae746d507b4ea652b4f92cd05576ed7b41e86a7d30af2bb2098656c82 rtcwake	util-linux 2.41.5-0+deb13u1
+missing-device-time	sha256:1d5ca79ae746d507b4ea652b4f92cd05576ed7b41e86a7d30af2bb2098656c82 rtcwake	util-linux 2.41.5-0+deb13u1
+missing-device-verbose	sha256:1d5ca79ae746d507b4ea652b4f92cd05576ed7b41e86a7d30af2bb2098656c82 rtcwake	util-linux 2.41.5-0+deb13u1
+bad-seconds	sha256:1d5ca79ae746d507b4ea652b4f92cd05576ed7b41e86a7d30af2bb2098656c82 rtcwake	util-linux 2.41.5-0+deb13u1
+bad-time	sha256:1d5ca79ae746d507b4ea652b4f92cd05576ed7b41e86a7d30af2bb2098656c82 rtcwake	util-linux 2.41.5-0+deb13u1
+bad-date	sha256:1d5ca79ae746d507b4ea652b4f92cd05576ed7b41e86a7d30af2bb2098656c82 rtcwake	util-linux 2.41.5-0+deb13u1
+bad-mode	sha256:1d5ca79ae746d507b4ea652b4f92cd05576ed7b41e86a7d30af2bb2098656c82 rtcwake	util-linux 2.41.5-0+deb13u1
+exclusive-times	sha256:1d5ca79ae746d507b4ea652b4f92cd05576ed7b41e86a7d30af2bb2098656c82 rtcwake	util-linux 2.41.5-0+deb13u1
+exclusive-scales	sha256:1d5ca79ae746d507b4ea652b4f92cd05576ed7b41e86a7d30af2bb2098656c82 rtcwake	util-linux 2.41.5-0+deb13u1
+bad-option	sha256:1d5ca79ae746d507b4ea652b4f92cd05576ed7b41e86a7d30af2bb2098656c82 rtcwake	util-linux 2.41.5-0+deb13u1
+no-value	sha256:1d5ca79ae746d507b4ea652b4f92cd05576ed7b41e86a7d30af2bb2098656c82 rtcwake	util-linux 2.41.5-0+deb13u1

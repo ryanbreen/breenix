@@ -1,0 +1,18 @@
+{
+  "format": 1,
+  "program": "hugetop",
+  "binary": "hugetop",
+  "provenance": "hugetop(1) from procps-ng 4.0.7: the delay checks, which come before the huge page tree is read, so no case depends on the machine's memory.",
+  "cases": [
+    {"id":"delay-zero","argv":["-d","0"],"source":"gnu"},
+    {"id":"delay-negative","argv":["-d","-1"],"source":"gnu"},
+    {"id":"delay-word","argv":["-d","abc"],"source":"gnu"},
+    {"id":"delay-fraction","argv":["-d","1.5"],"source":"gnu"},
+    {"id":"delay-suffix","argv":["--delay=2x"],"source":"gnu"},
+    {"id":"delay-long-zero","argv":["--delay","0"],"source":"gnu"},
+    {"id":"delay-joined","argv":["-d0"],"source":"gnu"},
+    {"id":"delay-empty","argv":["-d",""],"source":"gnu"},
+    {"id":"delay-once-word","argv":["-o","-d","x"],"source":"gnu"},
+    {"id":"delay-numa-zero","argv":["-n","-H","-d","0"],"source":"gnu"}
+  ]
+}

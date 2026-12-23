@@ -22,8 +22,8 @@ const AT_REMOVEDIR: u64 = 0x200;
 const O_CLOEXEC: u32 = 0x80000;
 
 /// A path relative to an open directory, or to the current one. No call
-/// except `is_writable`, `pin_directory`, `open_write`, and
-/// `open_component(true)` follows a final symbolic link.
+/// except `is_writable`, `pin_directory`, `open_write`, `open_read(true, _)`,
+/// and `open_component(true)` follows a final symbolic link.
 #[derive(Clone, Copy)]
 pub struct Entry<'a> {
     pub parent: Option<&'a File>,
@@ -112,6 +112,14 @@ impl Entry<'_> {
     /// Open relative to the pinned parent without following links or waiting on a FIFO.
     pub fn open_read_nofollow(&self) -> io::Result<File> {
         self.open(O_NOFOLLOW | O_NONBLOCK, 0)
+    }
+
+    /// Open for reading without waiting on a FIFO, following a final link
+    /// only on request, and accepting only a directory on request.
+    pub fn open_read(&self, follow: bool, directory: bool) -> io::Result<File> {
+        let link = if follow { 0 } else { O_NOFOLLOW };
+        let kind = if directory { O_DIRECTORY } else { 0 };
+        self.open(O_NONBLOCK | O_CLOEXEC | link | kind, 0)
     }
 
     /// Inspect the opened file before truncating. A substituted FIFO must not block.

@@ -1,0 +1,8 @@
+user::rwx
+group::---
+other::---
+
+user::rw-
+group::r--
+other::---
+

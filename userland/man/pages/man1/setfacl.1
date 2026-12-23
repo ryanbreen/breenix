@@ -1,0 +1,167 @@
+.TH SETFACL 1 "December 2026" Wonderland "User Commands"
+.SH NAME
+setfacl \- change the access control lists of files
+.SH SYNOPSIS
+.B setfacl
+.RB [ \-bkndRLP ]
+.RB { \-m | \-M | \-x | \-X " ...}"
+.IR file " ..."
+.br
+.B setfacl
+.RB [ \-P ]
+.BI \-\-restore= file
+.SH DESCRIPTION
+setfacl changes the access control lists (ACLs) of files and directories.
+Commands come before the files they apply to, in order; a command after a
+file starts a new list for the files after it. A
+.I file
+of
+.B \-
+reads the names of the files from the standard input, one a line.
+.PP
+Unless a mask entry is given, or \-n, the mask of each ACL a command
+changes is set to the union of the permissions of the named users, the
+owning group, and the named groups. A default ACL that gets an entry takes
+the owner, owning group, and other entries it lacks from the access ACL.
+.PP
+An access ACL of only the three base entries is written with chmod(2),
+keeping the set-user-ID, set-group-ID, and sticky bits, so it can be
+written where the filesystem keeps no ACL. Any other ACL is written as the
+ACL attribute, which such a filesystem refuses.
+.SH ACL ENTRIES
+Entries are separated by commas, with blanks allowed beside the colons:
+.TP
+.RB [ d [ efault ]:] [ u [ ser ]:] \fIuid\fR [: \fIperms\fR]
+A named user, or the owner when
+.I uid
+is empty.
+.TP
+.RB [ d [ efault ]:] g [ roup ]: \fIgid\fR [: \fIperms\fR]
+A named group, or the owning group when
+.I gid
+is empty.
+.TP
+.RB [ d [ efault ]:] m [ ask ][:] [: \fIperms\fR]
+The mask.
+.TP
+.RB [ d [ efault ]:] o [ ther ][:] [: \fIperms\fR]
+Others.
+.PP
+A
+.I uid
+or
+.I gid
+is a name or a number; a backslash and three octal digits stand for a
+byte.
+.I perms
+are the letters r, w, and x, each at most once, and dashes, which are
+ignored, or one octal digit. X grants execute to a directory or a file that
+some entry may already execute. Entries to set need
+.IR perms ;
+entries to remove take none.
+.SH OPTIONS
+.TP
+.BR \-m ", " \-\-modify " \fIacl\fR"
+Add or change the entries.
+.TP
+.BR \-M ", " \-\-modify\-file " \fIfile\fR"
+Add or change the entries in
+.IR file ,
+one a line, where
+.B #
+starts a comment, as getfacl writes them;
+.B \-
+is the standard input.
+.TP
+.BR \-x ", " \-\-remove " \fIacl\fR"
+Remove the entries; removing an absent entry is not an error.
+.TP
+.BR \-X ", " \-\-remove\-file " \fIfile\fR"
+Remove the entries in
+.IR file .
+.TP
+.BI \-\-set " acl"
+Replace the access ACL with the entries, and the default ACL with the
+default entries if there are any.
+.TP
+.BI \-\-set\-file " file"
+The same, from
+.IR file .
+.TP
+.BR \-b ", " \-\-remove\-all
+Remove every entry but the three base entries, and the default ACL.
+.TP
+.BR \-k ", " \-\-remove\-default
+Remove the default ACL.
+.TP
+.BR \-n ", " \-\-no\-mask
+Do not recalculate the mask; add one, as the owning group's, only where
+named entries need it.
+.TP
+.B \-\-mask
+Recalculate the mask even when one is given.
+.TP
+.BR \-d ", " \-\-default
+Apply the entries to the default ACL; a
+.B default:
+prefix is then an error.
+.TP
+.BR \-R ", " \-\-recursive
+Apply the commands to the files in each directory too.
+.TP
+.BR \-L ", " \-\-logical
+Follow symbolic links found while walking a directory.
+.TP
+.BR \-P ", " \-\-physical
+Follow no symbolic links: a link named on the command line is passed over.
+.TP
+.BI \-\-restore= file
+Set the ACLs, owners, groups, and special bits that
+.I file
+gives in the form
+.B getfacl \-R
+writes, its names' octal escapes decoded. Each file is looked up once, and
+every change goes to the file found then; a name that ends in / or /. must
+be a directory's. The owner and group are set first, then the ACLs, and
+the special bits last. Special bits a block does not name are cleared.
+When a change fails, the ones before it are undone, so the file keeps its
+owner, group, ACLs, and mode; an undo that fails is reported with the ACL
+or owner it could not put back. With
+.BR \-P ,
+a block whose path has a symbolic link in it, as its last name or as a
+directory on the way, is passed over; each name is looked up in the
+directory opened before it.
+.TP
+.B \-\-test
+Change nothing; for each file print its name and the access and default
+ACLs it would get, in the short text form, with
+.B *
+for a list that would not change.
+.TP
+.BR \-v ", " \-\-version
+Show the version and exit.
+.TP
+.BR \-h ", " \-\-help
+Show the help and exit.
+.SH EXIT STATUS
+0 on success, 1 when a file cannot be changed or its new ACL is not valid,
+and 2 for a usage error or an ACL argument or file that cannot be read.
+.SH NOTES
+Linux and Breenix keep ACLs in extended attributes; Breenix keeps them on
+BreenFS (Breenix PR #4422), where only the owner or root may set one and a
+default ACL needs a directory, and answers EOPNOTSUPP on its other
+filesystems. macOS and FreeBSD answer EOPNOTSUPP for every ACL attribute.
+.PP
+On Linux with /proc mounted,
+.B \-\-restore
+needs no permission to read a file; elsewhere it reports a file it cannot
+open for reading and leaves it unchanged.
+.SH EXAMPLE
+.EX
+setfacl \-m u:lisa:r file
+setfacl \-m m::rx file
+setfacl \-x g:staff file
+getfacl file1 | setfacl \-\-set\-file=\- file2
+.EE
+.SH SEE ALSO
+getfacl(1), chacl(1), chmod(1), acl(5)

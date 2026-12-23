@@ -1,0 +1,12 @@
+many	sha256:d1b19f8cacbe37a3c0395dc212b8a13ee85c17e3e9e5f9664133d79937f68aee bzip2recover	bzip2 1.0.8-6
+one	sha256:d1b19f8cacbe37a3c0395dc212b8a13ee85c17e3e9e5f9664133d79937f68aee bzip2recover	bzip2 1.0.8-6
+no-suffix	sha256:d1b19f8cacbe37a3c0395dc212b8a13ee85c17e3e9e5f9664133d79937f68aee bzip2recover	bzip2 1.0.8-6
+damaged	sha256:d1b19f8cacbe37a3c0395dc212b8a13ee85c17e3e9e5f9664133d79937f68aee bzip2recover	bzip2 1.0.8-6
+cut	sha256:d1b19f8cacbe37a3c0395dc212b8a13ee85c17e3e9e5f9664133d79937f68aee bzip2recover	bzip2 1.0.8-6
+exists	sha256:d1b19f8cacbe37a3c0395dc212b8a13ee85c17e3e9e5f9664133d79937f68aee bzip2recover	bzip2 1.0.8-6
+directory-name	sha256:d1b19f8cacbe37a3c0395dc212b8a13ee85c17e3e9e5f9664133d79937f68aee bzip2recover	bzip2 1.0.8-6
+shell-name	sha256:d1b19f8cacbe37a3c0395dc212b8a13ee85c17e3e9e5f9664133d79937f68aee bzip2recover	bzip2 1.0.8-6
+no-blocks	sha256:d1b19f8cacbe37a3c0395dc212b8a13ee85c17e3e9e5f9664133d79937f68aee bzip2recover	bzip2 1.0.8-6
+plain	sha256:d1b19f8cacbe37a3c0395dc212b8a13ee85c17e3e9e5f9664133d79937f68aee bzip2recover	bzip2 1.0.8-6
+empty	sha256:d1b19f8cacbe37a3c0395dc212b8a13ee85c17e3e9e5f9664133d79937f68aee bzip2recover	bzip2 1.0.8-6
+missing	sha256:d1b19f8cacbe37a3c0395dc212b8a13ee85c17e3e9e5f9664133d79937f68aee bzip2recover	bzip2 1.0.8-6

@@ -1,0 +1,29 @@
+.TH BZLESS 1 "December 2026" "Wonderland" "User Commands"
+.SH NAME
+bzless \- page bzip2 compressed or plain text with less
+.SH SYNOPSIS
+.B bzless [\-\-] [FILE]...
+.SH DESCRIPTION
+Show each file in less, one after another. A heading names each file. Plain
+files are shown as they are. If a file does not exist, look for the same name
+with .bz2 added.
+.PP
+Between files a prompt names the next one. Press s to skip it, q or e to
+leave, or any other key to go on.
+.PP
+A dash or no operands reads standard input. If standard output is not a
+terminal, copy the expanded text there as bzcat does, with the headings and
+prompts but without waiting for a key.
+.SH OPTIONS
+Use \-\- before a leading file name that starts with a dash.
+A first argument of \-\-help or \-\-version shows a summary or the version.
+Every other argument is a file name.
+.SH EXIT STATUS
+Return 0, or 1 if data is damaged. A missing file is reported and does not
+change the status, as in bzip2 1.0.8.
+.SH EXAMPLE
+.EX
+bzless first.bz2 second.bz2
+.EE
+.SH SEE ALSO
+bzip2(1), bzmore(1), less(1), zless(1)
