@@ -451,6 +451,24 @@ fn a_full_loop_mounts_overwrites_wait_for_the_commits_they_need() {
     assert_eq!(stored_pages(&fs, "data", MIB, MIB), 256, "stores that needed the space of a commit were not written");
 }
 
+/// A volume that has room for each store, after the commits in between, is not
+/// full. When the time ends before those, the shutdown is refused and the stores
+/// are kept.
+#[test]
+fn a_loop_mount_that_is_only_slow_keeps_its_stores() {
+    let (device, cache, fs, nodes) = nearly_full(0xb3, 3_640_023, 160, &[("data", MIB, 0)]);
+    let slow = fs.clone();
+    super::publication_phases::after("drain_dirty", move || {
+        slow.inner.stopping.deadline.store(0, Ordering::Release);
+    });
+    let first = fs.requested_shutdown("stacked", u64::MAX);
+    assert_eq!((first, fs.inner.state.lock().closed), (Err(Errno(EBUSY)), false));
+    assert_eq!(fs.requested_shutdown("stacked", u64::MAX), Ok(()));
+    drop((nodes, fs));
+    let fs = BreenFs::mount_writable(device, cache, 3_640_024, 1).unwrap();
+    assert_eq!(stored_pages(&fs, "data", 0, MIB), 256);
+}
+
 /// Stores that do not fit are lost at an orderly shutdown, but they do not keep
 /// the machine up, however many files they are in or when their time ends.
 #[test]

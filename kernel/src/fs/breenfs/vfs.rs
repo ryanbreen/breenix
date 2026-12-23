@@ -8718,7 +8718,7 @@ impl<W: Wait + 'static> BreenFs<W> {
     /// Stage the mapped pages of a loop mount at an orderly shutdown. True if
     /// the volume had no space for some, which are passed over. This ends 15
     /// seconds before the deadline, so that the last commit has its time:
-    /// ETIMEDOUT then, unless the volume was found full.
+    /// ETIMEDOUT then, unless the volume has fewer blocks than were wanted.
     fn sync_mappings_that_fit(&self, deadline: u64) -> Result<bool, Errno> {
         let stopping = &self.inner.stopping;
         stopping.deadline.store(deadline.saturating_sub(15_000_000_000), Ordering::Release);
@@ -8741,7 +8741,11 @@ impl<W: Wait + 'static> BreenFs<W> {
     fn stage_in_rounds(&self, full: &mut bool) -> Result<(), Errno> {
         const STALLED: usize = 3;
         if self.inner.state.lock_interruptible()?.failed { return Err(Errno(EIO)); }
-        let nodes = self.mapped_nodes(core::convert::identity)?;
+        let mut nodes = self.mapped_nodes(core::convert::identity)?;
+        nodes.retain(|node| node.map.has_dirty());
+        if nodes.is_empty() {
+            return Ok(());
+        }
         let mut buffer = crate::memory::file_map::writeback_buffer().map_err(|_| Errno(ENOMEM))?;
         let _sync = crate::memory::file_map::SyncMaps::new(&nodes);
         // Whether the pages have their space.
@@ -8753,7 +8757,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             }
         };
         for allocated in [true, false] {
-            let (mut fewest, mut stalled) = (usize::MAX, 0);
+            let (mut fewest, mut stalled) = (u64::MAX, 0);
             loop {
                 let (mut refused, mut wanted) = (0, None);
                 for node in &nodes {
@@ -8767,15 +8771,19 @@ impl<W: Wait + 'static> BreenFs<W> {
                             if !stage(node, index, index + 1)? {
                                 refused += 1;
                                 wanted.get_or_insert((node, index));
-                                *full = true;
+                                *full = refused > self.unused_blocks();
                             }
                         }
                     }
                 }
-                let Some((node, index)) = wanted else { break };
+                let Some((node, index)) = wanted else {
+                    *full = false;
+                    break;
+                };
                 stalled = if refused < fewest { 0 } else { stalled + 1 };
                 fewest = fewest.min(refused);
                 if stalled == STALLED {
+                    *full = true;
                     break;
                 }
                 self.inner.stopping.full.store(false, Ordering::Release);
@@ -8786,6 +8794,14 @@ impl<W: Wait + 'static> BreenFs<W> {
         }
         Ok(())
     }
+    /// The blocks that data can have now or once commits have given them back. A
+    /// reservation can be refused while there are some: the open generation's
+    /// own hold more than they use until it is committed.
+    fn unused_blocks(&self) -> u64 {
+        let state = self.inner.state.lock();
+        let quarantined = state.durable_pending.and_then(PendingSummary::census).map_or(0, |(blocks, _)| blocks);
+        state.durable.free_blocks.saturating_sub(state.durable.global_reserve).saturating_add(quarantined)
+    }
     /// The first dirty pages of `node` from page `next` on, at most 64: any, or
     /// those that have blocks.
     fn dirty_run(&self, node: &VNode, mut next: u64, allocated: bool) -> Result<Option<(u64, u64)>, Errno> {
@@ -8793,12 +8809,17 @@ impl<W: Wait + 'static> BreenFs<W> {
         let block = BLOCK_SIZE as u64;
         let region = |page: u64, data: bool| {
             self.passes(&mut metadata(|_: &Self, state: &mut MountState<W>| {
-                let size = state.regular(node.ino)?.size;
+                let mut size = state.regular(node.ino)?.size;
+                if !data {
+                    // The end of the run is enough: the file can go on for long.
+                    size = size.min((page + PAGES) * block);
+                }
                 let result = state.files.seek_region(node.ino, size, page * block, data, core::iter::empty());
                 state.observed(result)
             }))
         };
         while let Some(index) = node.map.dirty_indexes(next, u64::MAX).next() {
+            self.stop_limit()?;
             if !allocated {
                 return Ok(Some((index, index + PAGES)));
             }
