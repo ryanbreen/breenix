@@ -3,7 +3,7 @@
 //! initial namespaces. Numbers and constants are the rust-lang libc crate's;
 //! NSFS_MAGIC is statfs(2)'s.
 use super::{
-    as_account, as_user, chdir, close, cpath, mkdir, ok, open, pid, refused, sc, stat, wait, want, Checked, Dir,
+    as_account, as_user, chdir, close, cpath, mkdir, ok, open, pid, refused, sc, stat, wait, want, Dir,
     A, CLONE_FS, EACCES, EPERM, ESRCH, O_CLOEXEC, O_RDONLY, O_RDWR, O_WRONLY, SIGCHLD,
 };
 use breenix_suite::suite::CaseResult;
@@ -191,7 +191,7 @@ pub(super) fn ioctls() -> CaseResult {
 }
 
 /// setns(2) through a namespace file and through a pidfd: root joins each
-/// initial namespace but the user one, and a user none.
+/// initial namespace but the user one, and a user is refused.
 pub(super) fn joins() -> CaseResult {
     let init = pidfd(1)?;
     as_account(None, || {

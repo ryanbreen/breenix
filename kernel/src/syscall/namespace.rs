@@ -22,7 +22,7 @@ use alloc::sync::Arc;
 
 /// statfs(2)'s NSFS_MAGIC.
 pub const NSFS_MAGIC: u64 = 0x6e73_6673;
-/// st_dev of every namespace file, apart from procfs's own (namespaces(7)).
+/// st_dev of a namespace file, distinct from procfs's own.
 const DEVICE: u64 = 0xffff_0009;
 
 /// An open namespace.
@@ -30,7 +30,7 @@ const DEVICE: u64 = 0xffff_0009;
 pub struct NamespaceFile(Kind);
 
 impl NamespaceFile {
-    /// A close-on-exec or plain read-only descriptor, as `flags` says.
+    /// A new descriptor for the namespace, with open(2)'s `flags`.
     pub(crate) fn opened(kind: Kind, flags: u32) -> Result<FileDescriptor, u64> {
         let file = Arc::try_new(Self(kind)).map_err(|_| ENOMEM as u64)?;
         FileDescriptor::try_opened(FdKind::Ipc(file), flags)
@@ -78,7 +78,7 @@ impl IpcFile for NamespaceFile {
         NSFS_MAGIC
     }
 
-    /// Always ready, as a regular file is (poll(2)).
+    /// Ready for reading and writing, as a regular file is (poll(2)).
     fn poll_events(&self) -> i16 {
         crate::ipc::poll::events::POLLIN | crate::ipc::poll::events::POLLOUT
     }
@@ -127,7 +127,7 @@ fn setns(fd: i32, nstype: u32) -> Result<(), u64> {
     let tid = crate::task::scheduler::current_thread_id().ok_or(ESRCH as u64)?;
     // The checks and the move are one step under PROCESS_MANAGER, so no
     // thread can begin to share the directories in between.
-    let left = crate::process::with_process_manager(|manager| {
+    let left = crate::process::with_process_manager(|manager| -> Result<_, u64> {
         let (pid, process) = manager.find_process_by_thread(tid).ok_or(ESRCH as u64)?;
         let caller = Caller {
             privileged,

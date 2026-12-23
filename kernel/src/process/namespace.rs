@@ -1,6 +1,6 @@
 //! The kinds of namespace and the links that name them in `/proc/<pid>/ns`
 //! (namespaces(7)). Breenix has one namespace of each kind, the initial one,
-//! and each process is in all eight, so a kind names its namespace.
+//! and each process is in those eight, so a kind names its namespace.
 
 /// One kind of namespace, and the initial namespace of that kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
