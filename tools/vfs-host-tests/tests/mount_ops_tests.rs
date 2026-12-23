@@ -3,7 +3,7 @@
 use crate::{
     attrs::{InodeAttrs, MountFlags},
     errno::Errno,
-    fs::native_namei::{resolve_from, Target},
+    fs::native_namei::{self, resolve_from, Mount, SharedWorkingDir, Target, WorkingDir},
     mount_ops::{self, Place},
     permissions::Credentials,
     statfs_support::{mount as registry, TEST_MOUNTS},
@@ -448,6 +448,169 @@ fn a_walk_can_enter_another_namespace_by_a_magic_link() {
     assert_eq!(above, Err(ENOENT as u64), "`..` at its root stays there, and it has no /b");
     drop(copy);
     registry::unmount(proc, true).unwrap();
+}
+
+/// The calling thread as a process, with a working and a root directory of its
+/// own, until this is dropped.
+struct Caller;
+
+impl Caller {
+    fn new() -> Self {
+        crate::process::DIRS.with(|dirs| *dirs.borrow_mut() = Some(SharedWorkingDir::default()));
+        Caller
+    }
+
+    fn walk(&self, path: &[u8]) -> Result<native_namei::Resolved<Vec<u8>>, u64> {
+        resolve_from(path, true, None, &Credentials::kernel())
+    }
+
+    fn chroot(&self, path: &[u8]) {
+        native_namei::set_root(native_namei::working_dir(&self.walk(path).unwrap()).unwrap()).unwrap();
+    }
+
+    /// chdir(2), and the pathname getcwd(2) then gives.
+    fn chdir(&self, path: &[u8]) -> Result<Vec<u8>, u64> {
+        let dir = native_namei::working_dir(&self.walk(path)?)?;
+        crate::process::DIRS.with(|dirs| dirs.borrow().as_ref().unwrap().replace(dir));
+        native_namei::working_dir_path_bytes(&native_namei::current_working_dir())
+    }
+}
+
+impl Drop for Caller {
+    fn drop(&mut self) {
+        crate::process::DIRS.with(|dirs| dirs.borrow_mut().take());
+        native_namei::no_root_changed();
+    }
+}
+
+/// `/proc`, and procfs mounted on `/a/proc` as well, where `/a` is a tmpfs.
+/// The ids of the three.
+fn two_procs(tree: &Tree) -> (usize, usize, usize) {
+    directory(tree.fs.as_ref(), tree.fs.root().unwrap(), b"proc");
+    let proc = registry::mount("/proc", "procfs");
+    let a = tree.tmpfs(b"a", RW, b"");
+    let (fs, node) = root_of(a);
+    directory(fs.as_ref(), node.ino, b"proc");
+    let place = tree.place(a, node.ino, b"proc", b"/a/proc");
+    mount_ops::new_virtual(place, "procfs", RW, b"proc".to_vec()).unwrap();
+    let inner = registry::list_mounts().into_iter().map(|(id, ..)| id).max().unwrap();
+    (proc, a, inner)
+}
+
+// getcwd(3) and `..` in procfs mounted elsewhere than on /proc.
+#[test]
+fn a_directory_of_a_virtual_filesystem_is_where_it_is_mounted() {
+    let tree = Tree::new();
+    let (_, a, inner) = two_procs(&tree);
+    let caller = Caller::new();
+    assert_eq!(caller.chdir(b"/a/proc").unwrap(), b"/a/proc");
+    assert_eq!(caller.walk(b".").unwrap().entered, Some(inner));
+    // Its entries are looked up by their names from /proc.
+    assert_eq!(caller.walk(b"1/status").unwrap().virtual_path(), Some("/proc/1/status"));
+    assert!(matches!(caller.walk(b"..").unwrap().target, Target::Inode { mount, .. } if mount.0 == a));
+    assert_eq!(caller.chdir(b"1").unwrap(), b"/a/proc/1");
+    assert_eq!(caller.chdir(b"../..").unwrap(), b"/a");
+    assert_eq!(caller.chdir(b"/proc/1").unwrap(), b"/proc/1");
+    assert_eq!(caller.chdir(b"../..").unwrap(), b"/");
+    // Without its mount it has entries, and nothing above it.
+    caller.chdir(b"/a/proc/1").unwrap();
+    registry::unmount(inner, true).unwrap();
+    assert_eq!(caller.walk(b"status").unwrap().virtual_path(), Some("/proc/1/status"));
+    assert_eq!(caller.walk(b"../..").map(|found| found.path), Err(ENOENT as u64));
+}
+
+// chroot(2): "/" and ".." do not lead out of the new root, from a directory or
+// by a link of a virtual filesystem mounted there.
+#[test]
+fn a_virtual_filesystem_does_not_lead_out_of_a_chroot() {
+    let tree = Tree::new();
+    let (proc, a, inner) = two_procs(&tree);
+    let (fs, node) = root_of(a);
+    directory(fs.as_ref(), node.ino, b"dev");
+    let place = tree.place(a, node.ino, b"dev", b"/a/dev");
+    mount_ops::new_virtual(place, "devfs", RW, b"dev".to_vec()).unwrap();
+    let caller = Caller::new();
+    caller.chroot(b"/a");
+    let at_root = |path: &[u8]| {
+        let found = caller.walk(path).unwrap();
+        assert!(matches!(found.target, Target::Inode { mount, ino, .. } if (mount.0, ino) == (a, node.ino)), "{path:?}");
+    };
+    assert_eq!(caller.chdir(b"/proc").unwrap(), b"/proc");
+    at_root(b"..");
+    at_root(b"../../..");
+    assert_eq!(caller.chdir(b"/proc/1").unwrap(), b"/proc/1");
+    at_root(b"../../..");
+    // As fchdir(2) and openat(2) have it, from a descriptor.
+    let held = |mount| Some(WorkingDir::Virtual { mount, path: "/proc".into() });
+    let from = |mount, path: &[u8]| resolve_from(path, true, held(mount), &Credentials::kernel());
+    let above = from(Some(inner), b"../..").unwrap();
+    assert!(matches!(above.target, Target::Inode { mount, .. } if mount.0 == a));
+    assert!(from(None, b"../..").is_err());
+    // One from before the chroot is outside it, and named by nothing there.
+    assert_eq!(native_namei::working_dir_path_bytes(&held(Some(proc)).unwrap()), Err(ENOENT as u64));
+    // /dev/fd is /proc/self/fd, from the caller's root.
+    at_root(b"/dev/fd/../../..");
+}
+
+// proc_pid_root(5) after a chroot(2) that some other process made, and by a
+// caller whose own root is changed.
+#[test]
+fn only_a_chrooted_caller_is_kept_from_another_namespace() {
+    use crate::namei_support::procfs::HELD_DIR;
+    let tree = Tree::new();
+    two_procs(&tree);
+    let copy = Copy::new();
+    let caller = Caller::new();
+    caller.chroot(b"/a");
+    caller.chroot(b"/");
+    // The caller's root is `/a` still, and every later walk looks roots up.
+    *HELD_DIR.lock().unwrap() = Some((copy.of(tree.root), copy.space));
+    let jailed = caller.walk(b"/proc/1/cwd").map(|found| found.path);
+    crate::process::DIRS.with(|dirs| *dirs.borrow_mut() = Some(SharedWorkingDir::default()));
+    let free = caller.walk(b"/proc/1/cwd/a");
+    *HELD_DIR.lock().unwrap() = None;
+    assert_eq!(jailed, Err(ENOENT as u64));
+    assert_eq!(free.unwrap().mount(), Some(Mount(copy.of(at(b"/a")))));
+}
+
+// mount_namespaces(7), and execve(2)'s nosuid: a program of another
+// namespace's mount confers no identity.
+#[test]
+fn an_exec_through_another_namespace_is_nosuid() {
+    let tree = Tree::new();
+    let copy = Copy::new();
+    let found = |space| {
+        let mut cred = Credentials::kernel();
+        cred.space = space;
+        resolve_from(b"/a", true, None, &cred).unwrap()
+    };
+    let (here, there) = (found(0), found(copy.space));
+    assert_eq!(here.exec_flags(0), Some(RW));
+    assert_eq!(there.exec_flags(copy.space), Some(RW));
+    let nosuid = MountFlags { nosuid: true, ..RW };
+    assert_eq!((here.exec_flags(copy.space), there.exec_flags(0)), (Some(nosuid), Some(nosuid)));
+    assert_eq!(here.mount(), Some(Mount(tree.root)));
+}
+
+// mount_namespaces(7): a copy is a mount like any other once the one it was
+// made from has gone.
+#[test]
+fn a_copy_is_bound_and_described_after_the_original_goes() {
+    let tree = Tree::new();
+    let id = tree.tmpfs(b"a", RW, b"");
+    let (fs, node) = root_of(id);
+    let sub = directory(fs.as_ref(), node.ino, b"sub");
+    let copy = Copy::new();
+    mount_ops::unmount(id, node.ino, false).unwrap().unwrap();
+    assert!(registry::filesystem(id).is_err());
+    let place = tree.place(copy.of(tree.root), tree.fs.root().unwrap(), b"b", b"/b");
+    mount_ops::bind(copy.of(id), fs.open(sub).unwrap(), place).unwrap();
+    let bound = copy.walk(b"/b").unwrap().0;
+    assert_eq!(registry::storage_of(bound), Some(id));
+    // fstatfs(2) of a file there asks for the mount its filesystem was made as.
+    assert!(registry::fsid(id).is_some());
+    drop(copy);
+    assert_eq!(registry::fsid(id), None);
 }
 
 /// A namespace file, by its number.

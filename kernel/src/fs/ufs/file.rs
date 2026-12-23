@@ -15,7 +15,12 @@ use ufs_abi::{
 pub(super) type Gate = crate::ipc::sleep_mutex::SleepMutex<()>;
 
 pub struct UfsFile {
+    /// The daemon's own mount, which the file reaches while the daemon serves
+    /// it, whatever becomes of the namespace it was opened in.
     pub mount: u64,
+    /// The mount the file was opened through: `mount`, or a copy of it in
+    /// another mount namespace.
+    pub entered: u64,
     pub node: u64,
     pub directory: bool,
     parent: u64,
@@ -75,6 +80,8 @@ impl UfsFile {
         use crate::syscall::fs::{O_CREAT, O_DIRECTORY, O_EXCL, O_TRUNC};
         let lease = super::open_file(mount)?;
         let creating = node == 0;
+        let entered = mount;
+        let mount = lease.mount.id;
         let mut created = false;
         if flags & O_TRUNC != 0 && flags & 3 == 0 {
             return Err(EACCES as u64);
@@ -163,6 +170,7 @@ impl UfsFile {
         r.finish().map_err(|_| EIO as u64)?;
         let mut file = Self {
             mount,
+            entered,
             node: attr.node,
             directory,
             parent: parent.unwrap_or(attr.node),

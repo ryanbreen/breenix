@@ -6628,7 +6628,7 @@
    "error": "ENOMEM",
    "rollback": "before the walk returns a resolution: the stack and paths are the walk's own",
    "functions": [
-    "frames_with_cache",
+    "virtual_frames",
     "walk_in"
    ],
    "status": "converted",

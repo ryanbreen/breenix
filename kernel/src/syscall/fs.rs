@@ -556,6 +556,9 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
         let writes = !special && (flags & 3 != O_RDONLY || flags & O_TRUNC != 0);
         let hold = resolved.mount().filter(|_| directory_mount.is_none())
             .map(|mount| crate::fs::vfs::mount::hold(mount.0, writes));
+        // The mount a virtual directory is entered through, which can have gone
+        // from under a directory held there.
+        let through = resolved.virtual_mount.and_then(|mount| crate::fs::vfs::mount::hold(mount, false).ok());
         // A mount edit since the walk began could pair the walk's target with
         // another revision of the table; resolve again before acting.
         // These retries have their own budget, and once it is spent the
@@ -591,7 +594,7 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
                     Ok(file) if flags & O_DIRECTORY != 0 && file.kind != S_IFDIR => {
                         SyscallResult::Err(ENOTDIR as u64)
                     }
-                    Ok(file) => install_path(file, flags, None),
+                    Ok(file) => entered_through(install_path(file, flags, None), through),
                     Err(e) => SyscallResult::Err(e),
                 };
             }
@@ -609,24 +612,7 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
             {
                 return SyscallResult::Err(ELOOP as u64);
             }
-            if let Some(result) = crate::ipc::mqueue::dev::open_path(path, flags, mode) {
-                return result;
-            }
-            if let Some(result) = crate::ipc::shmem::open_path(path, flags, mode) {
-                return result;
-            }
-            // The descriptor nodes use the same read-only, per-open snapshot
-            // and directory machinery as procfs, also under /dev/bus.
-            if crate::fs::procfs::bus::lookup(path).is_some() {
-                return handle_procfs_open(path, flags);
-            }
-            if path == "/dev" {
-                return handle_devfs_directory_open(flags);
-            }
-            if let Some(device_name) = path.strip_prefix("/dev/") {
-                return handle_devfs_open(device_name, flags, None, None);
-            }
-            return handle_procfs_open(path, flags);
+            return entered_through(open_virtual(path, flags, mode), through);
         }
 
         if let Target::User { mount, node, parent } = resolved.target {
@@ -771,6 +757,41 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
         }
         return installed;
     }
+}
+
+/// Open the entry a virtual filesystem looks up as `path`.
+fn open_virtual(path: &str, flags: u32, mode: u32) -> SyscallResult {
+    if let Some(result) = crate::ipc::mqueue::dev::open_path(path, flags, mode) {
+        return result;
+    }
+    if let Some(result) = crate::ipc::shmem::open_path(path, flags, mode) {
+        return result;
+    }
+    // The descriptor nodes use the same read-only, per-open snapshot
+    // and directory machinery as procfs, also under /dev/bus.
+    if crate::fs::procfs::bus::lookup(path).is_some() {
+        return handle_procfs_open(path, flags);
+    }
+    if path == "/dev" {
+        return handle_devfs_directory_open(flags);
+    }
+    if let Some(device_name) = path.strip_prefix("/dev/") {
+        return handle_devfs_open(device_name, flags, None, None);
+    }
+    handle_procfs_open(path, flags)
+}
+
+/// Give a virtual directory's new description the mount it was entered through,
+/// which places it for fchdir and openat. Until it has one, it has no `..`.
+fn entered_through(opened: SyscallResult, through: Option<MountHold>) -> SyscallResult {
+    if let (SyscallResult::Ok(fd), Some(through)) = (&opened, through) {
+        if let Ok(entry) = super::metadata::descriptor_entry(*fd as i32) {
+            if entry.kind.virtual_directory().is_some() {
+                entry.on_mount(Some(through));
+            }
+        }
+    }
+    opened
 }
 
 // A metadata-only description. Native files use the descriptor's namespace
@@ -5245,7 +5266,8 @@ fn ufs_status(result: Result<(), u64>) -> SyscallResult {
 
 pub(crate) fn fill_user_stat(mount: u64, node: u64, stat: &mut Stat) -> Result<(), u64> {
     let attr = crate::fs::ufs::path::getattr(mount, node)?;
-    stat.st_dev = 0x8000_0000_0000_0000 | mount;
+    // The daemon's own number: every copy of the mount shows the same files.
+    stat.st_dev = 0x8000_0000_0000_0000 | crate::fs::ufs::get(mount)?.id;
     stat.st_ino = attr.node;
     stat.st_mode = attr.mode;
     stat.st_nlink = attr.nlink as _;

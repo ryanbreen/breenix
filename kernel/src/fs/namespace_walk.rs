@@ -11,20 +11,24 @@ pub(super) fn top(stack: &[Frame<'_>], here: &mounts::Here<'_>) -> Node {
     stack.last().map_or_else(|| namespace_root(here), |frame| frame.node)
 }
 
-/// The frame where `stack` enters a virtual filesystem, and the pathname that
-/// filesystem's entries are looked up by.
-fn entry(stack: &[Frame<'_>]) -> Option<(usize, &'static str)> {
-    let named = |frame: &Frame<'_>| match frame.node {
-        Node::Virtual(Some((_, name))) if !name.is_empty() => Some(name),
+/// The frame where `stack` enters a virtual filesystem, the mount entered, and
+/// the pathname that filesystem's entries are looked up by.
+fn entry(stack: &[Frame<'_>]) -> Option<(usize, usize, &'static str)> {
+    stack.iter().enumerate().find_map(|(at, frame)| match frame.node {
+        Node::Virtual(Some((mount, name))) if !name.is_empty() => Some((at, mount, name)),
         _ => None,
-    };
-    stack.iter().enumerate().find_map(|(at, frame)| Some((at, named(frame)?)))
+    })
+}
+
+/// The mount through which `stack` is in a virtual filesystem.
+pub(super) fn virtual_mount(stack: &[Frame<'_>]) -> Option<usize> {
+    entry(stack).map(|(_, mount, _)| mount)
 }
 
 /// The pathname of `stack`: below a virtual filesystem's mount, the one its
 /// entries are looked up by, wherever it is mounted.
 pub(super) fn virtual_text(stack: &[Frame<'_>]) -> Result<Vec<u8>, u64> {
-    let Some((at, name)) = entry(stack) else { return join(stack) };
+    let Some((at, _, name)) = entry(stack) else { return join(stack) };
     let mut path = path_bytes::copy_bytes(name.as_bytes())?;
     if at + 1 < stack.len() {
         let rest = join(&stack[at + 1..])?;
@@ -35,14 +39,6 @@ pub(super) fn virtual_text(stack: &[Frame<'_>]) -> Result<Vec<u8>, u64> {
         return Err(ENAMETOOLONG as u64);
     }
     Ok(path)
-}
-
-/// An absolute link target of the virtual filesystem `stack` is in: how many
-/// frames lead to its mount, and what the target names below it.
-pub(super) fn own_name<'t>(stack: &[Frame<'_>], target: &'t [u8]) -> Option<(usize, &'t [u8])> {
-    let (at, name) = entry(stack)?;
-    let rest = target.strip_prefix(name.as_bytes())?;
-    (rest.is_empty() || rest.starts_with(b"/")).then_some((at + 1, rest))
 }
 
 pub(super) fn is_mount_point(target: Target, path: &[u8]) -> bool {

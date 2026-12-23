@@ -12,6 +12,8 @@ pub type InodeKey = (usize, u64);
 /// lock.
 #[derive(Debug)]
 pub struct MountState {
+    /// The mount's number, which no other mount is ever given.
+    id: usize,
     flags: AtomicU8,
     writers: AtomicUsize,
 }
@@ -44,6 +46,11 @@ pub struct MountHold {
 }
 
 impl MountHold {
+    /// The mount held, which may have left the table.
+    pub fn id(&self) -> usize {
+        self.state.id
+    }
+
     pub fn flags(&self) -> MountFlags {
         self.state.flags()
     }
@@ -121,6 +128,7 @@ impl<B> Entry<B> {
             source: Vec::new(),
             custody: None,
             state: Arc::new(MountState {
+                id,
                 flags: AtomicU8::new(MountState::pack(flags)),
                 writers: AtomicUsize::new(0),
             }),
@@ -276,6 +284,7 @@ impl<B> MountTable<B> {
         for entry in self.entries.iter().filter(|m| m.space == from) {
             let Some(backend) = share(entry) else { continue };
             let state = MountState {
+                id: next_id,
                 flags: AtomicU8::new(MountState::pack(entry.flags())),
                 writers: AtomicUsize::new(0),
             };
@@ -393,12 +402,12 @@ impl<B> MountTable<B> {
     pub fn get(&self, id: usize) -> Option<&Entry<B>> {
         self.entries.iter().find(|m| m.id == id)
     }
-    /// statfs identity belongs to the mount, independently of backend type or device.
+    /// statfs identity belongs to the mount, independently of backend type or
+    /// device. An open file asks for the mount its filesystem was made as, which
+    /// lasts while a copy in another namespace still shows that filesystem.
     pub fn fsid(&self, id: usize) -> Option<[i32; 2]> {
-        self.get(id).map(|entry| {
-            let id = entry.id as u64;
-            [id as i32, (id >> 32) as i32]
-        })
+        let known = self.entries.iter().any(|m| m.id == id || m.storage() == id);
+        known.then_some([id as i32, (id as u64 >> 32) as i32])
     }
     pub fn device_id(&self, id: usize) -> Option<u64> {
         self.get(id).map(|entry| entry.device_id)

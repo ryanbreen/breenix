@@ -177,7 +177,7 @@ mod ufs_abi {
 
 #[path = "../../kernel/src/fs/namespace_walk.rs"]
 mod namespace_walk;
-use namespace_walk::{ancestry, is_mount_point, own_name, top, virtual_text};
+use namespace_walk::{ancestry, is_mount_point, top, virtual_mount, virtual_text};
 
 fn assert_path(mount: usize, ino: u64, path: &[u8]) {
     let (frames, space) = ancestry(Mount(mount), Arc::new(VNode { ino })).unwrap();
@@ -202,8 +202,8 @@ fn generation_and_shared_directory_ancestry_stay_in_the_selected_namespace() {
     }
 }
 
-/// procfs mounted on /tmp/p looks its entries up as /proc's, and its own
-/// absolute links stay in it.
+/// procfs mounted on /tmp/p looks its entries up as /proc's, and a walk below
+/// it keeps the mount it went through.
 #[test]
 fn a_virtual_filesystem_names_its_entries_wherever_it_is_mounted() {
     let frame = |name: &'static [u8], node| Frame { name: Cow::Borrowed(name), node, pin: None };
@@ -216,9 +216,8 @@ fn a_virtual_filesystem_names_its_entries_wherever_it_is_mounted() {
     assert_eq!(virtual_text(&stack).unwrap(), b"/proc/1/ns");
     assert_eq!(virtual_text(&stack[..2]).unwrap(), b"/proc");
     assert_eq!(join(&stack).unwrap(), b"/tmp/p/1/ns");
-    assert_eq!(own_name(&stack, b"/proc/1"), Some((2, b"/1".as_slice())));
-    assert_eq!(own_name(&stack, b"/processes"), None);
-    assert_eq!(own_name(&stack[..1], b"/proc/1"), None);
+    assert_eq!(virtual_mount(&stack), Some(9));
+    assert_eq!(virtual_mount(&stack[..1]), None);
 }
 
 #[test]

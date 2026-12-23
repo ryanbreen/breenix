@@ -37,25 +37,26 @@ fn snapshot(
 }
 
 pub(crate) fn directory(fd: i32) -> Result<namei::WorkingDir, u64> {
-    directory_of(descriptor(fd)?)
+    directory_of(descriptor_entry(fd)?)
 }
 
 /// The directory an open descriptor holds; ENOTDIR for a non-directory.
-pub(crate) fn directory_of(kind: FdKind) -> Result<namei::WorkingDir, u64> {
-    directory_with_cache(kind, vfs::path_cache::OpenCache::Fill)
+pub(crate) fn directory_of(fd: FileDescriptor) -> Result<namei::WorkingDir, u64> {
+    directory_with_cache(fd, vfs::path_cache::OpenCache::Fill)
 }
 
-fn directory_with_cache(kind: FdKind, cache: vfs::path_cache::OpenCache) -> Result<namei::WorkingDir, u64> {
-    if let Some(path) = kind.virtual_directory() {
-        return super::exec::copy_string(path).map(namei::WorkingDir::Virtual);
+fn directory_with_cache(fd: FileDescriptor, cache: vfs::path_cache::OpenCache) -> Result<namei::WorkingDir, u64> {
+    if let Some(path) = fd.kind.virtual_directory() {
+        let mount = fd.mount().map(|held| held.id());
+        return Ok(namei::WorkingDir::Virtual { mount, path: super::exec::copy_string(path)? });
     }
-    if let FdKind::Ipc(ref object) = kind {
+    if let FdKind::Ipc(ref object) = fd.kind {
         if let Some(file) = object.as_any().downcast_ref::<crate::fs::ufs::file::UfsFile>() {
             if !file.directory { return Err(ENOTDIR as u64); }
-            return Ok(namei::WorkingDir::User { mount: file.mount, node: file.node, handle: object.clone() });
+            return Ok(namei::WorkingDir::User { mount: file.entered, node: file.node, handle: object.clone() });
         }
     }
-    let FdKind::Directory(dir) = kind else {
+    let FdKind::Directory(dir) = fd.kind else {
         return Err(ENOTDIR as u64);
     };
     let (mount, dir) = {
@@ -105,7 +106,7 @@ pub(crate) fn directory_open_start_at(
     path: &[u8],
 ) -> Result<Option<namei::WorkingDir>, u64> {
     super::at_path::directory_start(fd, path.starts_with(b"/"), |fd| {
-        directory_with_cache(descriptor(fd)?, vfs::path_cache::OpenCache::ExistingOnly)
+        directory_with_cache(descriptor_entry(fd)?, vfs::path_cache::OpenCache::ExistingOnly)
     })
 }
 
@@ -222,7 +223,7 @@ fn by_cwd(change: Change) -> SyscallResult {
         namei::WorkingDir::Fs { mount, dir } => {
             vfs::mount::may_write(mount.0).and_then(|()| vfs::names::held(&dir))
         }
-        namei::WorkingDir::Virtual(_) | namei::WorkingDir::User { .. } => return SyscallResult::Err(EOPNOTSUPP as u64),
+        namei::WorkingDir::Virtual { .. } | namei::WorkingDir::User { .. } => return SyscallResult::Err(EOPNOTSUPP as u64),
     };
     match target {
         Ok((fs, node)) => update(fs.as_ref(), node.ino, change, &cred),

@@ -125,35 +125,29 @@ pub(crate) fn mounted_object(object: &dyn mount::Pinned) -> Result<HeldFd, u64> 
 }
 
 /// The directory `/proc/<pid>/root` or `/proc/<pid>/cwd` names, with its
-/// process's mount namespace, when it is not in `own`, the caller's: no
-/// pathname names it there. In `own` the link's text does (`target`). The
-/// pathname of an executable of another mount namespace could name another
-/// file in `own`, so following it is ENOENT.
+/// process's mount namespace: a walk enters the directory itself, which a
+/// pathname from the caller's root need not name. An executable is followed by
+/// its pathname (`target`), so one that is in another mount namespace than
+/// `own`, the caller's, or outside the caller's root is ENOENT: there the text
+/// could name another file.
 pub(crate) fn follow_dir(path: &str, own: usize) -> Option<Result<(WorkingDir, usize), u64>> {
-    if !namespaces::any_created() {
-        return None;
-    }
     let (id, entry) = pid_path::parse(path)?;
     let root = match entry {
         pid_path::Entry::Holds(Hold::Root) => true,
         pid_path::Entry::Holds(Hold::Cwd) => false,
         pid_path::Entry::Exe => {
-            let theirs = inspect(number(id)?, |p| Ok(p.namespaces.space())).ok()?;
-            return (theirs != own).then_some(Err(2));
+            let id = number(id)?;
+            let theirs = inspect(id, |p| Ok(p.namespaces.space())).ok()?;
+            let (_, inside) = super::exe_target(id).ok()?;
+            return (theirs != own || !inside).then_some(Err(2));
         }
         _ => return None,
     };
     // A refusal is `target`'s to report.
-    let (dir, theirs) = inspect(number(id)?, |p| {
+    let held = inspect(number(id)?, |p| {
         Ok((if root { p.cwd.root_dir() } else { p.cwd.get() }, p.namespaces.space()))
-    })
-    .ok()?;
-    let at = match &dir {
-        WorkingDir::Fs { mount, .. } => mount::space_of(mount.0),
-        WorkingDir::User { mount, .. } => mount::space_of(*mount as usize),
-        WorkingDir::Root | WorkingDir::Virtual(_) => Some(theirs),
-    };
-    (at != Some(own)).then_some(Ok((dir, theirs)))
+    });
+    held.ok().map(Ok)
 }
 
 pub(crate) fn held_node(fd: &HeldFd) -> Option<(usize, alloc::sync::Arc<crate::fs::vfs::VNode>)> {

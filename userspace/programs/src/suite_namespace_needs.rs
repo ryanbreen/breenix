@@ -334,9 +334,6 @@ const IPC_RMID: u64 = 0;
 /// The kinds a process can have of its own, and the link of each.
 const OWN: [(&str, u64); 3] = [("mnt", NEWNS), ("uts", NEWUTS), ("ipc", NEWIPC)];
 
-/// Root as the runner has it, for a `Holder`.
-const ROOT: super::Account = super::Account { uid: 0, gid: 0, groups: &[] };
-
 fn unshare(flags: u64) -> i64 { sc(UNSHARE, &[flags]) }
 
 fn pivot_root(new_root: &str, put_old: &str) -> i64 {
@@ -375,7 +372,7 @@ fn inode_of(process: &str, name: &str) -> Result<u64, String> { Ok(stat(&format!
 /// A process of root's that has run `setup` and waits. It is in the namespaces
 /// `setup` left it in.
 fn hold(setup: impl FnOnce() -> Checked) -> Result<super::Holder, CaseError> {
-    super::Holder::start_with(ROOT, || setup().map(|()| String::new())).map(|(holder, _)| holder)
+    super::Holder::start_with(None, || setup().map(|()| String::new())).map(|(holder, _)| holder)
 }
 
 /// Try for five seconds: an ended namespace is taken apart soon after its last
@@ -572,9 +569,36 @@ pub(super) fn own_mounts() -> CaseResult {
         want(cwd()? == "/", "setns moves to the namespace's root")?;
         ok("the inner file", super::try_open(&format!("{private}/secret"), O_RDONLY))?;
         ok("umount inside", umount(&private, 0))?;
-        refused("the inner file, unmounted", super::try_open(&format!("{private}/secret"), O_RDONLY), ENOENT)
+        refused("the inner file, unmounted", super::try_open(&format!("{private}/secret"), O_RDONLY), ENOENT)?;
+        ok("binding from a copy whose original has gone", mount(&shared, &private, "", MS_BIND, ""))?;
+        ok("the bound file", super::try_open(&format!("{private}/file"), O_RDONLY))?;
+        ok("umount the bind", umount(&private, 0)).map(|_| ())
     })?;
     want(!mounts_of(&holder)?.contains(&private), "an unmount by one member is seen by the other")?;
+    // chroot(2): proc mounted in the new root does not lead out of it.
+    let proc = format!("{private}/proc");
+    ok("mkdir", mkdir(&proc, 0o755))?;
+    as_account(None, || {
+        ok("unshare", unshare(NEWNS))?;
+        ok("mounting proc in the new root", mount("proc", &proc, "proc", 0, ""))?;
+        ok("chdir", chdir(&format!("{proc}/self")))?;
+        want(cwd()? == format!("{proc}/{}", pid()), format!("the working directory is {:?}", cwd()?))?;
+        ok("chdir", chdir("../.."))?;
+        want(cwd()? == private, format!("above proc is {:?}", cwd()?))?;
+        let root = cpath(&private);
+        ok("chroot", sc(CHROOT, &[root.as_ptr() as u64]))?;
+        ok("chdir", chdir("/proc"))?;
+        let held = Owned(ok("open", open(".", O_RDONLY | O_CLOEXEC, 0))?);
+        for path in ["../etc/passwd", "/proc/self/root/../etc/passwd", "/proc/self/cwd/../etc/passwd"] {
+            refused(path, super::try_open(path, O_RDONLY), ENOENT)?;
+        }
+        let holder = format!("/proc/{holder}/root/etc/passwd");
+        refused("another namespace's root, from a new root", super::try_open(&holder, O_RDONLY), ENOENT)?;
+        ok("fchdir", sc(nr::FCHDIR, &[held.0 as u64]))?;
+        ok("chdir", chdir(".."))?;
+        want(cwd()? == "/", format!("above the held proc is {:?}", cwd()?))
+    })?;
+    soon("the new root's namespace ends", || super::rmdir(&proc) == 0)?;
     inside.finish()?;
     soon("the namespace's end uncovers the directory", || super::rmdir(&shared) == 0)?;
     Ok(())

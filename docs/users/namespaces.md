@@ -82,6 +82,14 @@ A call changes only the caller's own mount namespace. A mount of another one, re
 filesystem stops when no namespace shows it. rmdir(2) of a directory that is a mount point in any namespace is EBUSY,
 where Linux detaches the other namespace's mount.
 
+`/proc/<pid>/root` and `/proc/<pid>/cwd` lead to the directory itself. A caller that has called chroot(2) cannot use
+them, or a descriptor's link followed by more of a pathname, to leave its root: ENOENT, where Linux lets a caller that
+may inspect the process through. A program run through a mount of another namespace gets no identity from its set-ID
+bits, as on a `nosuid` mount.
+
+A mount of `proc`, or a bind of `/dev`, `/proc`, or `/sys`, is where it is mounted: getcwd(2) and `..` follow the names
+there, and `/dev/fd` and the like start from the caller's root, so a new root needs its own `proc` for them.
+
 pivot_root(2) follows its page. `/` is the namespace's root for each process that has not called chroot(2), so those
 processes move to the new root. `pivot_root . .` stacks the old root on the new one, where `umount2(".",
 MNT_DETACH)` takes it off.
@@ -124,8 +132,8 @@ returns EINVAL.
 
 **Other differences.** A bind with `MS_REC` is EINVAL. A second mount on a mount point is EBUSY, except a `proc` on a
 `proc`. `/dev/mqueue` lists the queues of the caller's IPC namespace, where Linux lists those of the namespace that
-mounted it. Following `/proc/<pid>/exe` of a process in another mount namespace is ENOENT. The per-user limit on
-message queue bytes counts a user's queues in every IPC namespace.
+mounted it. Following `/proc/<pid>/exe` is ENOENT for a process in another mount namespace, and for a program outside
+the caller's root. The per-user limit on message queue bytes counts a user's queues in every IPC namespace.
 
 ## Where it lives
 

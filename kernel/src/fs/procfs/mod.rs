@@ -2828,10 +2828,11 @@ pub(crate) fn current_pid() -> Option<u64> {
         .map(|(pid, process)| process.thread_group_id.unwrap_or(pid.as_u64()))
 }
 
-/// The pathname `/proc/<pid>/exe` names: ENOENT once the process has
+/// The pathname `/proc/<pid>/exe` names, from the caller's root, and whether it
+/// is below that root (`namei::shown_path`): ENOENT once the process has
 /// exited, and EACCES unless the caller may inspect the process
 /// (`process::privilege::may_inspect`).
-fn exe_target(pid: u64) -> Result<Vec<u8>, u64> {
+fn exe_target(pid: u64) -> Result<(Vec<u8>, bool), u64> {
     use crate::syscall::errno::{EACCES, ENOENT};
     let own = current_pid() == Some(pid);
     let inspector = crate::process::privilege::current_identity()?;
@@ -2855,7 +2856,7 @@ fn exe_target(pid: u64) -> Result<Vec<u8>, u64> {
         .try_reserve_exact(exe_path.len())
         .map_err(|_| crate::syscall::errno::ENOMEM as u64)?;
     target.extend_from_slice(&exe_path);
-    Ok(target)
+    Ok(crate::fs::namei::shown_path(target))
 }
 
 /// The caller's process directory, relative to /proc, as `/proc/self` names it.
@@ -2888,7 +2889,8 @@ pub fn link_target(path: &str) -> Option<Result<Vec<u8>, u64>> {
                 pid_path::Pid::Caller => current_pid(),
                 pid_path::Pid::Number(pid) => Some(pid),
             };
-            Some(pid.ok_or(crate::syscall::errno::ENOENT as u64).and_then(exe_target))
+            let target = pid.ok_or(crate::syscall::errno::ENOENT as u64).and_then(exe_target);
+            Some(target.map(|(text, _)| text))
         }
         _ => None,
     }

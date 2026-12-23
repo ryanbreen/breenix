@@ -98,7 +98,9 @@ pub fn bind(from: usize, node: Arc<VNode>, place: Place) -> Result<(), Errno> {
         return Err(Errno(ENOTDIR));
     }
     let root = node.ino;
-    let shown = registry::mounting(source.storage, root)?;
+    // By the mount it was found through: the one the filesystem was made as
+    // can have gone from every namespace while a copy shows it.
+    let shown = registry::mounting(from, root)?;
     let held = source.fs.hold_directory(node)?;
     let space = place.space()?;
     let id = registry::allocate_id()?;
@@ -254,7 +256,7 @@ pub fn info(space: usize, within: &[u8]) -> Result<Vec<u8>, Errno> {
                 read_only = fs.failure().is_some() || fs.read_only()?;
                 fs.super_options(&mut options).map_err(out_of_memory)?;
             }
-            None if row.user => device = 0x8000_0000_0000_0000 | row.id as u64,
+            None if row.user => device = 0x8000_0000_0000_0000 | row.device_id,
             None => {}
         }
         let mut super_options = Text(Vec::new());
@@ -463,7 +465,9 @@ mod entry {
             Operation::Move => {
                 // The walk's pin goes before the move.
                 let id = mounted_at(&named(source)?, cred)?;
-                Ok(move_mount(id, place(target, cred)?)?)
+                // A namespace file's mount goes on a file, as its bind did.
+                let to = if registry::object(id).is_some() { file_place(target, cred)? } else { place(target, cred)? };
+                Ok(move_mount(id, to)?)
             }
         }
     }
@@ -568,7 +572,13 @@ mod entry {
         }
         if registry::filesystem(id).is_err() {
             // A virtual filesystem, or a namespace file. The boot's own stay.
-            return if registry::stays(id) { Err(EINVAL as u64) } else { Ok(registry::unmount(id, flags != 0)?) };
+            if registry::stays(id) {
+                return Err(EINVAL as u64);
+            }
+            if flags == 0 && is_working_dir_on(id) {
+                return Err(EBUSY as u64);
+            }
+            return Ok(registry::unmount(id, flags != 0)?);
         }
         if let Some(done) = detach(id, ino, flags) {
             return done;

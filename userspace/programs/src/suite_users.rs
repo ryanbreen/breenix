@@ -677,18 +677,18 @@ struct Holder { pid: i32, hold: Option<Fd> }
 
 impl Holder {
     fn start(who: Account) -> Result<Holder, CaseError> {
-        Holder::start_with(who, || Ok(String::new())).map(|(holder, _)| holder)
+        Holder::start_with(Some(who), || Ok(String::new())).map(|(holder, _)| holder)
     }
 
-    /// `start`, with `setup` run as `who` before the holder waits; what it returns is
-    /// passed back, and its failure fails the case.
-    fn start_with(who: Account, setup: impl FnOnce() -> Result<String, String>) -> Result<(Holder, String), CaseError> {
+    /// `start`, with `setup` run as `who`, or as the caller for None, before the
+    /// holder waits; what it returns is passed back, and its failure fails the case.
+    fn start_with(who: Option<Account>, setup: impl FnOnce() -> Result<String, String>) -> Result<(Holder, String), CaseError> {
         Self::start_with_cleanup(who, setup, |_| Ok(()))
     }
 
     /// Run cleanup after the parent closes the hold pipe, before reporting exit.
     fn start_with_cleanup(
-        who: Account,
+        who: Option<Account>,
         setup: impl FnOnce() -> Result<String, String>,
         cleanup: impl FnOnce(&str) -> Checked,
     ) -> Result<(Holder, String), CaseError> {
@@ -698,7 +698,7 @@ impl Holder {
             ForkResult::Child => {
                 let _ = io::close(ready_r);
                 let _ = io::close(hold_w);
-                let result = become_account(who).and_then(|()| setup());
+                let result = who.map_or(Ok(()), become_account).and_then(|()| setup());
                 let report = match &result {
                     Ok(value) => format!("+{value}"),
                     Err(msg) => format!("-{msg}"),
@@ -719,7 +719,7 @@ impl Holder {
                     Some(value) => Ok((holder, value.to_string())),
                     None => Err(CaseError::Fail(format!(
                         "the holder as {}: {}",
-                        who.uid,
+                        who.map_or("the caller".to_string(), |who| who.uid.to_string()),
                         report.strip_prefix('-').unwrap_or("ended before reporting")
                     ))),
                 }
@@ -1213,7 +1213,7 @@ fn mmap_clears_setid() -> CaseResult {
     reset()?;
     // ua's stores wait for writeback while root sets the bits again: exec of the file
     // must confer no identity, as the stores' writeback will clear the bits.
-    let (writer, _) = Holder::start_with_cleanup(A, || {
+    let (writer, _) = Holder::start_with_cleanup(Some(A), || {
         let addr = map_shared(&program, O_RDWR, PROT_READ | PROT_WRITE)?;
         store_padding(addr);
         Ok(addr.to_string())
@@ -1231,7 +1231,7 @@ fn mmap_clears_setid() -> CaseResult {
     // that can gain PROT_WRITE by mprotect while exec holds that guard.
     for prot in [PROT_READ | PROT_WRITE, PROT_READ] {
         reset()?;
-        let (writer, _) = Holder::start_with_cleanup(A, || {
+        let (writer, _) = Holder::start_with_cleanup(Some(A), || {
             map_shared(&program, O_RDWR, prot).map(|addr| addr.to_string())
         }, unmap_report)?;
         ok("chmod 6777 over a clean mapping as root", chmod(&program, 0o6777))?;
@@ -1565,7 +1565,7 @@ fn proc_fd_other() -> CaseResult {
     let socket = ok("create socket", sc(nr::SOCKET, &[2, 1, 0]))?;
     refused("reopen socket", try_open(&format!("/proc/self/fd/{socket}"), O_RDONLY), 6)?;
     close(socket);
-    let (target, fd) = Holder::start_with(B, || {
+    let (target, fd) = Holder::start_with(Some(B), || {
         ok("hold a readable file", open("/etc/passwd", O_RDONLY, 0)).map(|n| n.to_string())
     })?;
     as_user(A, || {
@@ -1719,7 +1719,7 @@ fn window_call<T: libbreenix::window::abi::Plain>(op: u32, arg: &mut T) -> i64 {
 
 fn window_other() -> CaseResult {
     use libbreenix::window::{self, abi::{self, op, Plain}};
-    let (_owner, id) = Holder::start_with(B, || make_window("ub's").map(|id| id.to_string()))?;
+    let (_owner, id) = Holder::start_with(Some(B), || make_window("ub's").map(|id| id.to_string()))?;
     let id: u64 = id.parse().map_err(|_| format!("ub's window ID {id:?} is not a number"))?;
     check(listed_windows()?.iter().any(|w| w.id == id), "root's window list does not show ub's window")?;
     let mut claim = abi::Claim::ZERO;
@@ -1729,7 +1729,7 @@ fn window_other() -> CaseResult {
         fn drop(&mut self) { let _ = window::release_compositor(); }
     }
     let _claim = Claim;
-    let (mine, own_id) = Holder::start_with_cleanup(A, || {
+    let (mine, own_id) = Holder::start_with_cleanup(Some(A), || {
         refused("taking over the display as a non-root user", sc(libbreenix::syscall::nr::TAKE_OVER_DISPLAY, &[]), EPERM)?;
         let listed = listed_windows()?;
         want(!listed.iter().any(|w| w.id == id), "ua's window list shows ub's window")?;
