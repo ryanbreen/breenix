@@ -14,18 +14,32 @@ fn result(r: Result<u64, u64>) -> SyscallResult {
     }
 }
 
-/// Run `f` with the process manager, the caller's PID, and its thread ID.
+/// Run `f` with the process manager and the caller's row number.
 /// `f` must not copy to or from user memory, which may fault.
-fn with_caller<R>(f: impl FnOnce(&mut ProcessManager, ProcessId, u64) -> Result<R, u64>) -> Result<R, u64> {
+fn with_caller<R>(f: impl FnOnce(&mut ProcessManager, ProcessId) -> Result<R, u64>) -> Result<R, u64> {
     let tid = crate::task::scheduler::current_thread_id().ok_or(ESRCH as u64)?;
     let mut guard = crate::process::manager();
     let manager = guard.as_mut().ok_or(ESRCH as u64)?;
     let pid = manager.find_process_by_thread(tid).map(|(pid, _)| pid).ok_or(ESRCH as u64)?;
-    f(manager, pid, tid)
+    f(manager, pid)
 }
 
 fn sets(row: &Process) -> Sets {
     Sets::of([row.cred.uid, row.cred.euid, row.cred.suid])
+}
+
+/// The row that a header's nonzero `pid` names: the process with that ID, or
+/// else the thread. Breenix numbers the two apart, so the ID of a
+/// process means that process for each caller, also for one whose own thread ID
+/// is the same number. A thread's row number is no process ID (getpid gives
+/// its leader's).
+fn named(manager: &ProcessManager, id: u64) -> Option<(ProcessId, &Process)> {
+    let pid = ProcessId::new(id);
+    manager
+        .get_process(pid)
+        .filter(|row| !row.is_non_leader_thread())
+        .map(|row| (pid, row))
+        .or_else(|| manager.find_process_by_thread(id))
 }
 
 /// The call's header, and how many data elements its version passes if it is
@@ -41,12 +55,10 @@ fn header(at: u64) -> Result<(Header, Option<usize>), u64> {
     Ok((header, elements))
 }
 
-/// capget(hdrp, datap): the capability sets of thread `hdrp->pid` (0 for the
-/// caller). With a null `datap` it reports no sets, and succeeds for an unknown
-/// version, so that a program can ask for the preferred one. `pid` is the
-/// caller's thread ID, a process ID, or a thread ID that no process has:
-/// Breenix numbers the two apart, and a caller that names its own thread must
-/// not read another process's sets.
+/// capget(hdrp, datap): the capability sets of `hdrp->pid` (0 for the caller,
+/// and otherwise as `named` finds it). With a null `datap` it reports no sets,
+/// and succeeds for an unknown version, so that a program can ask for the
+/// preferred one.
 pub fn sys_capget(hdrp: u64, datap: u64) -> SyscallResult {
     result((|| {
         let (header, elements) = header(hdrp)?;
@@ -56,14 +68,12 @@ pub fn sys_capget(hdrp: u64, datap: u64) -> SyscallResult {
         if header.pid < 0 {
             return Err(EINVAL as u64);
         }
-        let named = header.pid as u64;
-        let sets = with_caller(|manager, caller, tid| {
-            let pid = if named == 0 || named == tid { caller } else { ProcessId::new(named) };
-            manager
-                .get_process(pid)
-                .or_else(|| manager.find_process_by_thread(named).map(|(_, row)| row))
-                .map(sets)
-                .ok_or(ESRCH as u64)
+        let sets = with_caller(|manager, caller| {
+            let row = match header.pid {
+                0 => manager.get_process(caller),
+                id => named(manager, id as u64).map(|(_, row)| row),
+            };
+            row.map(sets).ok_or(ESRCH as u64)
         })?;
         if datap != 0 {
             let data = sets.to_data();
@@ -74,18 +84,18 @@ pub fn sys_capget(hdrp: u64, datap: u64) -> SyscallResult {
 }
 
 /// capset(hdrp, datap): succeeds for the sets the caller already has, and
-/// does not change them (`capability::check_set`). It acts on the caller alone,
-/// named by 0, its thread ID, or its process ID (EPERM for another).
+/// does not change them (`capability::check_set`). It acts on the caller alone:
+/// `hdrp->pid` is 0 or names the caller as in capget (EPERM for another).
 pub fn sys_capset(hdrp: u64, datap: u64) -> SyscallResult {
     result((|| {
         let (header, elements) = header(hdrp)?;
         let elements = elements.ok_or(EINVAL as u64)?;
-        with_caller(|_, pid, tid| {
-            let named = header.pid as i64 as u64;
-            if named != 0 && named != tid && named != pid.as_u64() {
-                return Err(EPERM as u64);
-            }
-            Ok(())
+        with_caller(|manager, caller| {
+            let own = match header.pid {
+                0 => true,
+                id => named(manager, id as i64 as u64).is_some_and(|(pid, _)| pid == caller),
+            };
+            if own { Ok(()) } else { Err(EPERM as u64) }
         })?;
         if datap == 0 {
             return Err(EFAULT as u64);
@@ -95,7 +105,7 @@ pub fn sys_capset(hdrp: u64, datap: u64) -> SyscallResult {
         let new = capability::from_data(&data);
         // The sets as they are after the copy: another thread may have changed
         // the process's user IDs during it.
-        with_caller(|manager, pid, _| {
+        with_caller(|manager, pid| {
             let now = manager.get_process(pid).map(sets).ok_or(ESRCH as u64)?;
             capability::check_set(now, new).map(|()| 0).map_err(|errno| errno as u64)
         })
@@ -112,15 +122,15 @@ pub fn prctl(option: u32, args: [u64; 4]) -> Option<SyscallResult> {
     Some(result(match request {
         // The caller's own row, not its thread group's: the attribute is the
         // calling thread's (PR_SET_NO_NEW_PRIVS(2const)).
-        Request::SetNoNewPrivs => with_caller(|manager, pid, _| {
+        Request::SetNoNewPrivs => with_caller(|manager, pid| {
             manager.get_process_mut(pid).ok_or(ESRCH as u64)?.cred.no_new_privs = true;
             Ok(0)
         }),
-        Request::GetNoNewPrivs => with_caller(|manager, pid, _| {
+        Request::GetNoNewPrivs => with_caller(|manager, pid| {
             manager.get_process(pid).map(|row| u64::from(row.cred.no_new_privs)).ok_or(ESRCH as u64)
         }),
         Request::Answer(value) => Ok(value),
-        Request::Privileged(answer) => with_caller(|manager, pid, _| {
+        Request::Privileged(answer) => with_caller(|manager, pid| {
             let row = manager.get_process(pid).ok_or(ESRCH as u64)?;
             if !row.cred.privileged() {
                 return Err(EPERM as u64);

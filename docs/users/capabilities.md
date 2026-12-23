@@ -55,8 +55,9 @@ other set-ID programs run without their privilege and so refuse. <!-- claim-lint
 the kernel uses both for test requests. libbreenix has the same constants in `process`, and `CAPGET` and `CAPSET` in
 `syscall::nr`. There are no C wrappers for capget and capset, which capget(2) also says of glibc: use `syscall`.
 
-capget's `pid` is the caller's own thread ID or a process ID. Breenix numbers threads and processes apart, so
-another thread's ID works only where no process has that number.
+`pid` in capget and capset is 0 for the caller, or a process ID, or a thread ID that no process has. Breenix
+numbers threads and processes apart, so a number can be both; it then means the process, for each caller. A program
+that asks about itself passes 0, because its own `gettid` can also be another process's ID.
 
 ## Sources
 
@@ -70,7 +71,8 @@ another thread's ID works only where no process has that number.
 
 ## Tests
 
-- `tools/process-needs-host-tests` (`k50_*`): the sets, capset's refusals, the layouts, and each prctl request.
+- `tools/process-needs-host-tests` (`k50_*`): the sets, capset's refusals, the layouts, each prctl request, and the
+  production capget and capset where one number is both a thread ID and a process ID.
 - `kernel/src/process/credentials.rs`: exec under no_new_privs, and `adopt`. `tests/process_group_host.py` runs the
   production commit over two threads.
 - The users suite's `proc-dev/no-new-privs`, `proc-dev/nnp-set-id`, `proc-dev/capget`, and `proc-dev/cap-refusals`

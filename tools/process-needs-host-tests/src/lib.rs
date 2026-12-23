@@ -30,6 +30,45 @@ mod nice_quantum;
 
 #[path = "../../../kernel/src/process/capability.rs"]
 mod capability;
+#[allow(dead_code)] // The tests make only capget and capset calls.
+#[path = "../../../kernel/src/syscall/capability.rs"]
+mod capability_calls;
+mod capability_rows;
+
+/// What `capability_calls` uses of the kernel, over `capability_rows`' table.
+mod process {
+    pub(crate) use crate::capability;
+    pub use crate::capability_rows::{manager, Process, ProcessId, ProcessManager};
+}
+mod task {
+    pub mod scheduler {
+        pub use crate::capability_rows::current_thread_id;
+    }
+}
+pub enum SyscallResult {
+    Ok(u64),
+    Err(u64),
+}
+/// User copies: the tests pass addresses of their own.
+mod userptr {
+    pub fn copy_from_user<T: Copy>(ptr: *const T) -> Result<T, u64> {
+        // SAFETY: a test passes the address of a live value of this type.
+        Ok(unsafe { ptr.read_unaligned() })
+    }
+    pub fn copy_to_user<T: Copy>(ptr: *mut T, value: &T) -> Result<(), u64> {
+        // SAFETY: as for copy_from_user.
+        unsafe { ptr.write_unaligned(*value) };
+        Ok(())
+    }
+    pub fn read_user_bytes(dst: *mut u8, src: u64, len: usize) -> Result<(), u64> {
+        // SAFETY: a test passes a buffer of capget(2)'s two data elements.
+        unsafe { std::ptr::copy(src as *const u8, dst, len) };
+        Ok(())
+    }
+    pub fn write_user_bytes(dst: u64, src: *const u8, len: usize) -> Result<(), u64> {
+        read_user_bytes(dst as *mut u8, src as u64, len)
+    }
+}
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -656,8 +695,8 @@ fn k50_versions_and_data_words() {
 
 /// K50: the prctl(2) requests about capabilities and no_new_privs, with the
 /// arguments and refusals a Linux 7.0 kernel gave, but for the two stubs that
-/// would shrink what root holds: dropping from the bounding set and setting
-/// securebits, EINVAL for root and EPERM for a user.
+/// would shrink what root holds: dropping a capability from the bounding set
+/// is EPERM, and setting securebits is EINVAL for root and EPERM for a user.
 #[test]
 fn k50_prctl_requests() {
     use capability::{request, Request::*};
