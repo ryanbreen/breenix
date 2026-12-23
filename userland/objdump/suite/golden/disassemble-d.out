@@ -1,0 +1,34 @@
+
+demo:     file format elf64-littleaarch64
+
+
+Disassembly of section .text:
+
+0000000000010388 <.text>:
+   10388:	9400000e 	bl	103c0 <twice@plt>
+   1038c:	94000011 	bl	103d0 <nextval@plt>
+   10390:	d65f03c0 	ret
+
+Disassembly of section .plt:
+
+00000000000103a0 <twice@plt-0x20>:
+   103a0:	a9bf7bf0 	stp	x16, x30, [sp, #-16]!
+   103a4:	90000090 	adrp	x16, 20000 <nextval@plt+0xfc30>
+   103a8:	f942b211 	ldr	x17, [x16, #1376]
+   103ac:	91158210 	add	x16, x16, #0x560
+   103b0:	d61f0220 	br	x17
+   103b4:	d503201f 	nop
+   103b8:	d503201f 	nop
+   103bc:	d503201f 	nop
+
+00000000000103c0 <twice@plt>:
+   103c0:	90000090 	adrp	x16, 20000 <nextval@plt+0xfc30>
+   103c4:	f942b611 	ldr	x17, [x16, #1384]
+   103c8:	9115a210 	add	x16, x16, #0x568
+   103cc:	d61f0220 	br	x17
+
+00000000000103d0 <nextval@plt>:
+   103d0:	90000090 	adrp	x16, 20000 <nextval@plt+0xfc30>
+   103d4:	f942ba11 	ldr	x17, [x16, #1392]
+   103d8:	9115c210 	add	x16, x16, #0x570
+   103dc:	d61f0220 	br	x17

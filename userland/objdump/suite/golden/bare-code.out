@@ -1,0 +1,61 @@
+
+lines.so:     file format elf64-littleaarch64
+
+
+Disassembly of section .plt:
+
+<.plt>:
+	stp	x16, x30, [sp, #-16]!
+	adrp	x16, <__GNU_EH_FRAME_HDR+0xbe8>
+	ldr	x17, [x16, #4088]
+	add	x16, x16, #0xff8
+	br	x17
+	nop
+	nop
+	nop
+
+<call_out@plt>:
+	adrp	x16, <call_out>
+	ldr	x17, [x16]
+	add	x16, x16, #0x0
+	br	x17
+
+Disassembly of section .text:
+
+<helper>:
+	adrp	x2, <call_out>
+	ldr	w1, [x2, #12]
+	add	w1, w1, #0x1
+	str	w1, [x2, #12]
+	add	w0, w1, w0
+	ret
+
+<entry>:
+	stp	x29, x30, [sp, #-48]!
+	mov	x29, sp
+	stp	x19, x20, [sp, #16]
+	stp	x21, x22, [sp, #32]
+	mov	w22, w0
+	adrp	x0, <__GNU_EH_FRAME_HDR+0xbe8>
+	ldr	x0, [x0, #4064]
+	ldr	w20, [x0]
+	cmp	w22, #0x0
+	b.le	<entry+0x4c>
+	mov	w19, #0x0                   	// #0
+	mul	w21, w19, w19
+	mov	w0, w19
+	bl	<helper>
+	add	w0, w0, w21
+	add	w20, w20, w0
+	add	w19, w19, #0x1
+	cmp	w22, w19
+	b.ne	<entry+0x2c>  // b.any
+	adrp	x0, <__GNU_EH_FRAME_HDR+0xbe8>
+	ldr	x0, [x0, #4056]
+	ldr	w0, [x0]
+	bl	<call_out@plt>
+	add	w0, w0, w20
+	ldp	x19, x20, [sp, #16]
+	ldp	x21, x22, [sp, #32]
+	ldp	x29, x30, [sp], #48
+	ret

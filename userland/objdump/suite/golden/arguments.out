@@ -1,0 +1,8 @@
+
+kinds.o:     file format elf64-littleaarch64
+
+
+Disassembly of section .text.pair:
+
+0000000000000000 <pair>:
+   0:	d65f03c0 	ret

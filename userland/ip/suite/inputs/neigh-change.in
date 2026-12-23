@@ -1,0 +1,10 @@
+neigh add 127.5.0.2 lladdr 02:00:00:00:00:05 nud permanent dev test0 router protocol static
+neigh add 127.5.0.3 lladdr 02:00:00:00:00:06 nud noarp dev test0 extern_learn
+neigh replace 127.5.0.2 lladdr 02:00:00:00:00:07 nud permanent dev test0
+neigh change 127.5.0.3 lladdr 02:00:00:00:00:08 nud noarp dev test0
+neigh show dev test0 nud permanent
+neigh show dev test0 nud noarp
+neigh del 127.5.0.3 dev test0
+neigh add 127.7.0.4 dev test1 use managed lladdr 02:00:00:00:00:09 nud reachable
+neigh flush dev test0 nud permanent
+neigh show nud all

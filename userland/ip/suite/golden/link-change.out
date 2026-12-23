@@ -1,0 +1,13 @@
+42: test2: <BROADCAST,NOARP,ALLMULTI,PROMISC,DYNAMIC,UP,LOWER_UP> mtu 1400 qdisc noqueue state UNKNOWN mode DEFAULT group 7 qlen 500
+    link/ether 02:00:00:00:00:05 brd 02:00:00:00:00:ff promiscuity 1 allmulti 1 minmtu 0 maxmtu 0 
+    dummy addrgenmode none numtxqueues 2 numrxqueues 2 gso_max_size 60000 gso_max_segs 100 tso_max_size 65536 tso_max_segs 65535 gro_max_size 50000 gso_ipv4_max_size 40000 gro_ipv4_max_size 30000 
+    alias tested
+    altname test-alias
+42: test3: <BROADCAST,NOARP,ALLMULTI,PROMISC,DYNAMIC> mtu 1400 qdisc noqueue state DOWN mode DORMANT group 7 qlen 500
+    link/ether 02:00:00:00:00:05 brd 02:00:00:00:00:ff promiscuity 1 allmulti 1 minmtu 0 maxmtu 0 
+    dummy addrgenmode none numtxqueues 2 numrxqueues 2 gso_max_size 60000 gso_max_segs 100 tso_max_size 65536 tso_max_segs 65535 gro_max_size 50000 gso_ipv4_max_size 40000 gro_ipv4_max_size 30000 
+    alias tested
+    altname test-alias
+11: test4@test0: <BROADCAST> mtu 1500 qdisc noop state DOWN mode DEFAULT group default qlen 1000
+    link/ether 02:00:00:00:00:03 brd ff:ff:ff:ff:ff:ff promiscuity 0 allmulti 0 minmtu 0 maxmtu 65535 
+    vlan protocol 802.1Q id 7 <REORDER_HDR> addrgenmode eui64 numtxqueues 1 numrxqueues 1 gso_max_size 65536 gso_max_segs 65535 tso_max_size 65536 tso_max_segs 65535 gro_max_size 65536 gso_ipv4_max_size 65536 gro_ipv4_max_size 65536 

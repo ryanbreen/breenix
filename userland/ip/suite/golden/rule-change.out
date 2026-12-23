@@ -1,0 +1,10 @@
+0:	from all lookup local
+100:	from 127.5.0.0/16 to 127.6.0.0/16 tos 0x10 fwmark 0x3/0xff iif lo oif test0 uidrange 5-10 ipproto tcp sport 10-20 dport 30 lookup 100 suppress_prefixlength 8 suppress_ifgroup 7 realms 3/4 proto static
+200:	not from 127.5.0.1 prohibit
+210:	from all goto 32766
+32766:	from all lookup main
+32767:	from all lookup default
+0:	from all lookup local
+210:	from all goto 32766
+32766:	from all lookup main
+32767:	from all lookup default

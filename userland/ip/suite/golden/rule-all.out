@@ -1,0 +1,11 @@
+0:	from all lookup local
+201:	from 127.5.0.0/16 lookup 100
+202:	from all to 127.6.0.0/16 lookup 100 realms 5
+203:	from all lookup 100 dscp 5
+204:	from all lookup 100 dscp 0x5/0x7
+205:	from all sport 10 lookup 100
+206:	from all sport 0xa/0xff lookup 100
+207:	from all fwmark 0/0xff lookup 100
+208:	from all nop
+32766:	from all lookup main
+32767:	from all lookup default

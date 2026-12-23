@@ -1,5 +1,8 @@
 use super::*;
-use std::{net::Ipv6Addr, path::PathBuf};
+use std::{
+    net::{IpAddr, Ipv6Addr},
+    path::PathBuf,
+};
 
 pub struct Link {
     pub index: u32,
@@ -12,12 +15,13 @@ pub struct Link {
 }
 pub struct Net {
     pub root: PathBuf,
-    replay: Option<Replay>,
+    pub(crate) replay: Option<Replay>,
 }
-struct Replay {
+pub(crate) struct Replay {
     links: Vec<u8>,
     requests: Vec<u8>,
     netlink: Vec<u8>,
+    pub(crate) kernel: Option<kernel::Transcript>,
 }
 impl Net {
     pub fn open() -> Result<Self> {
@@ -31,6 +35,7 @@ impl Net {
                 links: optional(root.join("ioctl"))?,
                 requests: optional(root.join("requests"))?,
                 netlink: optional(root.join("netlink"))?,
+                kernel: kernel::Transcript::open(root.join("kernel"))?,
             })
         } else {
             None
@@ -40,12 +45,53 @@ impl Net {
     pub fn fixture(&self) -> bool {
         self.replay.is_some()
     }
+    /// The first name that the hosts(5) file gives an address.
+    pub fn host_name(&self, ip: IpAddr) -> Option<Vec<u8>> {
+        lines(&optional(self.root.join("etc/hosts")).ok()?).find_map(|line| {
+            let mut f = bu_inet::fields(line);
+            (bu_inet::parse_ip(f.next()?)? == ip)
+                .then(|| f.next().map(Into::into))
+                .flatten()
+        })
+    }
+    /// The addresses of a host name: the hosts(5) file's, or else the ones a
+    /// name server gives.
+    pub fn host_addresses(&self, name: &[u8]) -> Vec<IpAddr> {
+        let data = optional(self.root.join("etc/hosts")).unwrap_or_default();
+        let list: Vec<_> = lines(&data)
+            .filter_map(|line| {
+                let mut f = bu_inet::fields(line);
+                let ip = bu_inet::parse_ip(f.next()?)?;
+                f.any(|n| n.eq_ignore_ascii_case(name)).then_some(ip)
+            })
+            .collect();
+        if !list.is_empty() || self.fixture() {
+            return list;
+        }
+        let found = bu_inet::endpoints(name, 0).unwrap_or_default();
+        found.into_iter().map(|a| a.ip()).collect()
+    }
+    /// Empty the kernel's cache of IPv4 routes, as ip-sysctl's route/flush does.
+    pub fn flush_route_cache(&self) -> Result<()> {
+        const FLUSH: &str = "proc/sys/net/ipv4/route/flush";
+        if !self.fixture() {
+            live()?;
+        }
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(self.root.join(FLUSH))
+            .and_then(|mut f| f.write_all(b"1\n"))
+            .map_err(|e| {
+                let why = kernel::strerror(e.raw_os_error().unwrap_or(0));
+                refuse(format!("Cannot open \"/{FLUSH}\": {why}\n"), 1)
+            })
+    }
     pub fn finish(&self) -> Result<()> {
-        if self
-            .replay
-            .as_ref()
-            .is_some_and(|r| !r.requests.is_empty() || !r.netlink.is_empty())
-        {
+        if self.replay.as_ref().is_some_and(|r| {
+            !r.requests.is_empty()
+                || !r.netlink.is_empty()
+                || r.kernel.as_ref().is_some_and(|k| !k.complete())
+        }) {
             return Err(io::Error::other("missing network operation"));
         }
         Ok(())
@@ -264,7 +310,7 @@ impl Net {
 }
 /// Refuse live network work on a host whose kernel takes none of these
 /// requests and publishes no proc(5) network tables.
-fn live() -> Result<()> {
+pub(crate) fn live() -> Result<()> {
     if bu_sys::netcfg::supported() {
         Ok(())
     } else {

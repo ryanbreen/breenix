@@ -55,10 +55,74 @@ pub struct Versions<'a> {
     pub definitions: Vec<Definition<'a>>,
     pub needs: Vec<Need<'a>>,
     indices: HashMap<u16, (&'a [u8], bool)>,
-    symbols: Option<(usize, &'a [u8])>,
+    /// The file offset of the symbol table, if a section holds it, and an index for
+    /// each symbol.
+    symbols: Option<(Option<usize>, &'a [u8])>,
 }
 
 impl<'a> Versions<'a> {
+    /// Read a chain of `count` definitions, or of requirements.
+    fn read(&mut self, defined: bool, data: &'a [u8], count: u32, names: &'a [u8]) -> Result<()> {
+        let name = |row: &[u8], at| string(names, word(row, at) as u64);
+        let width = if defined { 20 } else { 16 };
+        // lld groups the headers before the auxiliary arrays. Bound total
+        // work even if malformed headers point at the same array.
+        let child_width = if defined { 8 } else { 16 };
+        let mut remaining = data.len();
+        records(data, count, width, |offset, row| {
+            let revision = half(row, 0);
+            let aux = word(row, width - 8) as usize;
+            if revision != 1 || aux < width {
+                return Err(BAD);
+            }
+            let count = half(row, if defined { 6 } else { 2 });
+            remaining = remaining
+                .checked_sub(width + usize::from(count) * child_width)
+                .ok_or(BAD)?;
+            let children = data.get(offset + aux..).ok_or(BAD)?;
+            if defined {
+                let mut parents = Vec::new();
+                records(children, count.into(), child_width, |i, item| {
+                    parents.push((offset + aux + i, name(item, 0)?));
+                    Ok(())
+                })?;
+                let index = half(row, 4);
+                let name = parents.first().ok_or(BAD)?.1;
+                self.indices.insert(index, (name, false));
+                self.definitions.push(Definition {
+                    offset,
+                    revision,
+                    flags: half(row, 2),
+                    index,
+                    hash: word(row, 8),
+                    name,
+                    parents: parents.into_iter().skip(1).collect(),
+                });
+            } else {
+                let mut requirements = Vec::new();
+                records(children, count.into(), child_width, |i, item| {
+                    let index = half(item, 6) & 0x7fff;
+                    let name = name(item, 8)?;
+                    self.indices.insert(index, (name, true));
+                    requirements.push(Requirement {
+                        offset: offset + aux + i,
+                        hash: word(item, 0),
+                        flags: half(item, 4),
+                        index,
+                        name,
+                    });
+                    Ok(())
+                })?;
+                self.needs.push(Need {
+                    offset,
+                    revision,
+                    file: name(row, 4)?,
+                    requirements,
+                });
+            }
+            Ok(())
+        })
+    }
     pub fn lookup(&self, raw: u16) -> Option<Version<'a>> {
         let index = raw & 0x7fff;
         if index < 2 {
@@ -77,11 +141,16 @@ impl<'a> Versions<'a> {
     }
     pub fn symbol_index(&self, table: &Section, i: usize) -> Option<u16> {
         let (offset, data) = self.symbols?;
-        if table.kind != 11 || offset != table.offset as usize {
+        if table.kind != 11 || offset != Some(table.offset as usize) {
             return None;
         }
         let row = data.chunks_exact(2).nth(i)?;
         Some(half(row, 0))
+    }
+    /// The version of a symbol that the dynamic segment leads to.
+    pub fn dynamic(&self, i: usize) -> Option<Version<'a>> {
+        let row = self.symbols?.1.chunks_exact(2).nth(i)?;
+        self.lookup(half(row, 0))
     }
 }
 
@@ -126,71 +195,32 @@ impl<'a> Elf<'a> {
                 {
                     return Err(BAD);
                 }
-                versions.symbols = Some((link.offset as usize, s.data));
+                versions.symbols = Some((Some(link.offset as usize), s.data));
                 continue;
             }
             if link.kind != 3 {
                 return Err(BAD);
             }
-            let name = |row: &[u8], at| string(link.data, word(row, at) as u64);
-            let width = if s.kind == VERDEF { 20 } else { 16 };
-            // lld groups the headers before the auxiliary arrays. Bound total
-            // work even if malformed headers point at the same array.
-            let child_width = if s.kind == VERDEF { 8 } else { 16 };
-            let mut remaining = s.data.len();
-            records(s.data, s.info, width, |offset, row| {
-                let revision = half(row, 0);
-                let aux = word(row, width - 8) as usize;
-                if revision != 1 || aux < width {
-                    return Err(BAD);
-                }
-                let count = half(row, if s.kind == VERDEF { 6 } else { 2 });
-                remaining = remaining
-                    .checked_sub(width + usize::from(count) * child_width)
-                    .ok_or(BAD)?;
-                let children = s.data.get(offset + aux..).ok_or(BAD)?;
-                if s.kind == VERDEF {
-                    let mut names = Vec::new();
-                    records(children, count.into(), child_width, |i, item| {
-                        names.push((offset + aux + i, name(item, 0)?));
-                        Ok(())
-                    })?;
-                    let index = half(row, 4);
-                    let name = names.first().ok_or(BAD)?.1;
-                    versions.indices.insert(index, (name, false));
-                    versions.definitions.push(Definition {
-                        offset,
-                        revision,
-                        flags: half(row, 2),
-                        index,
-                        hash: word(row, 8),
-                        name,
-                        parents: names.into_iter().skip(1).collect(),
-                    });
-                } else {
-                    let mut requirements = Vec::new();
-                    records(children, count.into(), child_width, |i, item| {
-                        let index = half(item, 6) & 0x7fff;
-                        let name = name(item, 8)?;
-                        versions.indices.insert(index, (name, true));
-                        requirements.push(Requirement {
-                            offset: offset + aux + i,
-                            hash: word(item, 0),
-                            flags: half(item, 4),
-                            index,
-                            name,
-                        });
-                        Ok(())
-                    })?;
-                    versions.needs.push(Need {
-                        offset,
-                        revision,
-                        file: name(row, 4)?,
-                        requirements,
-                    });
-                }
-                Ok(())
-            })?;
+            versions.read(s.kind == VERDEF, s.data, s.info, link.data)?;
+        }
+        Ok(versions)
+    }
+    /// The versions that the dynamic linker finds, which need no section headers.
+    pub fn dynamic_versions(&self) -> Result<Versions<'a>> {
+        let mut versions = Versions::default();
+        let entries = self.dynamic()?;
+        let get = |tag| entries.iter().find(|e| e.0 == tag).map(|e| e.1);
+        let table = |address| self.image(address).map(|(_, data)| data).ok_or(BAD);
+        // DT_VERSYM. Then DT_VERDEF and DT_VERNEED, each with its number of records.
+        let Some(symbols) = get(0x6fff_fff0) else {
+            return Ok(versions);
+        };
+        versions.symbols = Some((None, table(symbols)?));
+        for (defined, tag) in [(true, 0x6fff_fffc), (false, 0x6fff_fffe)] {
+            if let Some(address) = get(tag) {
+                let count = get(tag + 1).and_then(|n| n.try_into().ok()).ok_or(BAD)?;
+                versions.read(defined, table(address)?, count, self.dynstr(&entries)?)?;
+            }
         }
         Ok(versions)
     }

@@ -1,0 +1,21 @@
+0:	from all lookup local
+201:	from 127.5.0.0/16 lookup 100
+202:	from all to 127.6.0.0/16 lookup 100 realms 5
+204:	from all lookup 100 dscp 0x5/0x7
+206:	from all sport 0xa/0xff lookup 100
+207:	from all fwmark 0/0xff lookup 100
+208:	from all nop
+32766:	from all lookup main
+32767:	from all lookup default
+default 
+	nexthop via 127.5.0.2 dev test0 weight 1 
+	nexthop via 127.7.0.2 dev test1 weight 1 
+127.5.0.0/24 dev test0 proto kernel scope link src 127.5.0.1 
+127.7.0.0/24 dev test1 proto kernel scope link src 127.7.0.1 
+127.21.0.0/16 via 127.7.0.2 dev test1 
+0:	from all lookup local
+default 
+	nexthop via 127.5.0.2 dev test0 weight 1 
+	nexthop via 127.7.0.2 dev test1 weight 1 
+127.5.0.0/24 dev test0 proto kernel scope link src 127.5.0.1 
+127.7.0.0/24 dev test1 proto kernel scope link src 127.7.0.1 

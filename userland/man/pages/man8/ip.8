@@ -1,28 +1,200 @@
 .TH IP 8 "December 2026" "Wonderland" "System Administration"
 .SH NAME
-ip \- inspect addresses, links, neighbours, and routes
+ip \- show and change addresses, links, routes, neighbours, and rules
 .SH SYNOPSIS
-.B ip [\-4] [\-br] [\-j] [\-c[=WHEN]] OBJECT [COMMAND]
+.B ip
+[OPTION]... OBJECT [COMMAND [ARGUMENT]...]
+.br
+.B ip
+[\-force] \-batch FILE
 .SH DESCRIPTION
-Use addr show or link show with an optional dev IFACE and up filter.
-Use link set dev IFACE up or down to change the administrative state.
-Use route add or route del with a prefix or default, via ADDRESS,
-dev IFACE, and metric NUMBER as appropriate.
-Use neigh show to list the IPv4 neighbour cache.
+OBJECT is address, link, route, neigh, or rule. It and its command may be cut
+short, as in "ip a" and "ip r s". Without a command, ip shows the object.
+.SH OPTIONS
+Each option may start with one dash or two.
+.TP
+.BR \-4 ", " \-6 ", " \-0 ", " \-B
+Use IPv4, IPv6, link addresses, or bridges only.
+.TP
+.BI "\-f, \-family " FAMILY
+Use inet, inet6, link, or bridge.
+.TP
+.BR \-s ", " \-statistics
+Show counters. Give it twice for each kind of error. With flush, report the
+rounds.
+.TP
+.BR \-d ", " \-details
+Show the settings that are usually left out.
+.TP
+.BR \-h ", " \-human ", " \-human\-readable
+Print counters with units.
+.TP
+.B \-iec
+Print units as powers of 1024.
+.TP
+.BR \-br ", " \-brief
+Print a short row for each address or link.
+.TP
+.BR \-o ", " \-oneline
+Print each record on one line, with a backslash where a line would end.
+.TP
+.BR \-j ", " \-json
+Print JSON. It takes precedence over colour.
+.TP
+.BR \-p ", " \-pretty
+Indent the JSON.
+.TP
+.BR \-c [=WHEN] ", " \-color [=WHEN]
+Colour the output. WHEN is always (the default), auto, or never.
+.TP
+.BR \-r ", " \-resolve
+Print the names that hosts(5) gives to addresses.
+.TP
+.BR \-N ", " \-Numeric
+Print numbers in place of the names of protocols, scopes, and tables.
+.TP
+.B \-echo
+Print what the kernel recorded for a change.
+.TP
+.BI "\-l, \-loops " COUNT
+Flush in at most COUNT rounds. 0 sets no limit. The default is 10.
+.TP
+.BI "\-b, \-batch " FILE
+Run a command from each line of FILE, or of standard input for \-. A line may
+end in a backslash to continue, and # starts a comment. A command that fails
+ends the run.
+.TP
+.B \-force
+Go on after a command of a batch fails. The exit status is still 1.
+.TP
+.BR \-V ", " \-Version
+Print the version.
 .PP
-Use \-br for brief rows, \-4 for IPv4, and \-j for JSON. The \-c option
-selects colour. WHEN is always, auto, or never. JSON takes precedence.
-.PP
-The address view reports the primary IPv4 address and available IPv6
-rows. K16 supplies flags and counters. Queue discipline, address lifetimes,
-and neighbour reachability are inferred from the interface and ARP records.
-Route changes use IPv4.
+\-t, \-ts, and \-rc SIZE are accepted. They have nothing to change here, because
+this ip has no monitor and its buffers grow as needed.
+.SH ADDRESSES
+.TP
+.B address show \fR[[dev] IFACE] [scope SCOPE] [to PREFIX] [label PATTERN] [proto PROTO] [master DEVICE | nomaster] [type KIND] [up] [FLAG]
+FLAG is primary, secondary, temporary, permanent, dynamic, tentative,
+deprecated, dadfailed, mngtmpaddr, home, nodad, optimistic, noprefixroute, or
+autojoin. A dash before a flag selects the addresses without it.
+.TP
+.B address add\fR|\fBchange\fR|\fBreplace ADDRESS\fR[/LENGTH] \fBdev IFACE \fR[peer ADDRESS] [broadcast ADDRESS] [anycast ADDRESS] [label NAME] [scope SCOPE] [metric N] [proto PROTO] [valid_lft SECONDS] [preferred_lft SECONDS] [FLAG]
+broadcast + and broadcast \- set and clear the host bits of the prefix.
+The lifetimes are seconds or forever. FLAG is home, mngtmpaddr, nodad,
+optimistic, noprefixroute, or autojoin.
+.TP
+.B address del ADDRESS\fR[/LENGTH] \fBdev IFACE
+Delete an address.
+.TP
+.B address flush \fR[the words of show]
+Delete every address that show would list.
+.SH LINKS
+.TP
+.B link show \fR[[dev] IFACE | group GROUP] [up] [master DEVICE | nomaster] [type KIND]
+List links.
+.TP
+.B link set \fR[dev] IFACE [SETTING]...
+SETTING is up, down, name NAME, alias TEXT, address LLADDR,
+broadcast LLADDR, mtu N, txqueuelen N, group GROUP, master DEVICE, nomaster,
+netns PID, netns NAME, addrgenmode MODE, mode default or dormant, state STATE,
+or one of these with on or off: arp, dynamic, multicast, allmulticast, promisc,
+trailers, carrier, and protodown. The offload limits are gso_max_size,
+gso_max_segs, gro_max_size, gso_ipv4_max_size, and gro_ipv4_max_size.
+.TP
+.B link add \fR[link DEVICE] [name] NAME [SETTING]... [index N] [numtxqueues N] [numrxqueues N] \fBtype KIND \fR[ARGUMENT]...
+Add a virtual link. For vlan, the arguments are id N, protocol 802.1Q or
+802.1ad, and the flags of the link. For veth, peer takes the settings of the
+other end. Other kinds take no arguments.
+.TP
+.B link delete \fR{[dev] IFACE | group GROUP} [type KIND]
+Delete a link, or a group of links.
+.TP
+.B link property add\fR|\fBdel dev IFACE \fR[altname NAME]...
+Give a link other names, or take them away.
+.SH ROUTES
+.TP
+.B route show \fR[[to] [root | match | exact] PREFIX] [dev IFACE] [via [FAMILY] PREFIX] [src PREFIX] [from [root | match | exact] PREFIX] [table TABLE] [proto PROTO] [type TYPE] [scope SCOPE] [metric N] [tos TOS] [realms REALMS]
+List routes. root PREFIX selects the routes within PREFIX, match the ones that
+hold it, and exact only its own, which is the default. TABLE is a name, a
+number, all, or cache, which selects the routes that the kernel cached. via
+compares the gateway of the route itself, not the gateways of its next hops.
+FAMILY is inet or inet6. A PREFIX selects only routes of its own IP version, even
+::/0. For via, that is the version of the gateway when the route has one, and
+otherwise that of the route. \-6 limits the destinations to IPv6, and the IPv6
+routes of one table need it. REALMS is FROM/TO, FROM/ for any TO, or TO alone.
+.TP
+.B route get \fR[to] ADDRESS [from ADDRESS] [iif IFACE] [oif IFACE] [mark N] [tos TOS] [uid N] [ipproto PROTO] [sport N] [dport N] [fibmatch] [connected]
+Ask the kernel for the way to ADDRESS. fibmatch shows the route it came from,
+and connected asks again from the source address found.
+.TP
+.B route add\fR|\fBchange\fR|\fBappend\fR|\fBreplace\fR|\fBdel \fR[TYPE] PREFIX [via ADDRESS] [dev IFACE] [src ADDRESS] [from PREFIX] [table TABLE] [metric N] [proto PROTO] [scope SCOPE] [tos TOS] [realms REALMS] [pref low|medium|high] [expires SECONDS] [onlink] [METRIC]... [nexthop HOP]...
+PREFIX may be default. TYPE is unicast, local, broadcast, multicast, anycast,
+blackhole, unreachable, prohibit, or throw. METRIC is mtu, advmss, window, rtt,
+rttvar, reordering, cwnd, ssthresh, rto_min, initcwnd, initrwnd, quickack,
+fastopen_no_cookie, or hoplimit with a number, features ecn, or congctl NAME.
+lock before the number keeps the kernel from changing it. HOP is via ADDRESS,
+dev IFACE, weight N, onlink, and realms REALMS.
+.TP
+.B route flush \fR[the words of show]
+Delete every route that show would list. It needs at least one word. With table
+cache it empties the IPv4 routing cache, and deletes no other route.
+.SH NEIGHBOURS
+.TP
+.B neigh show \fR[[to] PREFIX] [dev IFACE] [nud STATE] [master DEVICE | nomaster] [proxy] [unused] [protocol PROTO]
+STATE is permanent, noarp, reachable, stale, delay, probe, incomplete, failed,
+none, or all.
+.TP
+.B neigh get \fR[proxy] \fBADDRESS dev IFACE
+Show one neighbour, or a proxy.
+.TP
+.B neigh add\fR|\fBchange\fR|\fBreplace\fR|\fBdel ADDRESS dev IFACE \fR[lladdr LLADDR] [nud STATE] [proxy] [router] [use] [managed] [extern_learn] [protocol PROTO]
+Change a neighbour.
+.TP
+.B neigh flush \fR[the words of show]
+Delete the neighbours that show would list, other than the permanent and noarp
+ones unless nud names them.
+.SH RULES
+.TP
+.B rule show \fR[SELECTOR]... [table TABLE]
+List the rules that choose a routing table. A PREFIX without a word before it
+stands for to PREFIX. from all, to all, and 0 for a table, a mark, a tunnel, or
+an ipproto select every rule. TOS is hexadecimal, here and for routes. An action, such as goto, or realms is an
+error here and in flush. protocol PROTO selects by who added the rule, and only
+in flush.
+.TP
+.B rule add\fR|\fBdel \fR[SELECTOR]... [priority N] [table TABLE | goto N | nop | blackhole | unreachable | prohibit] [realms REALMS] [protocol PROTO] [suppress_prefixlength N] [suppress_ifgroup GROUP]
+SELECTOR is not, from PREFIX, to PREFIX, iif IFACE, oif IFACE,
+fwmark N[/MASK], tos TOS, dscp N[/MASK], ipproto PROTO,
+sport and dport N[\-N] or N[/MASK],
+uidrange N\-N, tun_id N, or l3mdev.
+.TP
+.B rule flush \fR[SELECTOR]...
+Delete the rules that rule show would list, except the one of priority 0.
+.SH EXIT STATUS
+0 on success, 1 for a wrong value or a failed command, 2 when the kernel
+refuses, and 255 for a word that ip doesn't know.
+.SH FILES
+The names of tables, protocols, scopes, groups, and realms come from
+/etc/iproute2 or /usr/share/iproute2.
 .SH LIMITS
 Input files are limited to 1 MiB each and network tables to 4096 rows.
+.PP
+These parts of ip are left out: the other objects, such as netns, tunnel,
+monitor, and nexthop; \-n, \-M, \-D, and \-a; the vrf and novrf words;
+save, restore, and showdump; vf, xdp, encap, nhid, ttl\-propagate, and
+extern_valid. Of the settings that a kind of link has, \-d shows
+those of a vlan, and only the name of any other kind.
 .SH HOSTS
-On Linux the live tables come from procfs and changes go through the
-kernel's interface requests and rtnetlink. macOS has neither, so a
-live read or change there fails with "network configuration is not
-supported on this host".
+On Linux ip uses rtnetlink(7). Breenix has no netlink, so there ip reads proc(5)
+tables and interface requests. It shows addresses, links, neighbours, and IPv4
+routes of the main table, sets a link up or down or its MTU, adds and deletes
+IPv4 routes with via, dev, and metric, and deletes IPv4 neighbours. Any other
+change, route get, and rule fail with "RTNETLINK answers: Operation not
+supported" and status 2. Those tables don't hold queue disciplines, address
+lifetimes, or how sure the kernel is of a neighbour, so ip infers them.
+.PP
+macOS has neither, so a live read or change there fails with "network
+configuration is not supported on this host".
 .SH SEE ALSO
-ifconfig(8), route(8), arp(8), netdevice(7)
+ifconfig(8), route(8), arp(8), ss(8), netdevice(7), rtnetlink(7)

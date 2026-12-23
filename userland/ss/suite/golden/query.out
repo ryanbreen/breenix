@@ -1,0 +1,4 @@
+Netid State  Recv-Q Send-Q Local Address:Port    Peer Address:Port
+u_str LISTEN 1      3        /tmp/stream 6232710            * 0   
+u_seq LISTEN 0      1          @abstract 6232714            * 0   
+raw   UNCONN 0      0            {wildcard}:icmp         {wildcard}:*   

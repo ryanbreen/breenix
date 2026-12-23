@@ -1,0 +1,25 @@
+
+
+Symbols from kinds.o:
+
+Name                  Value           Class        Type         Size             Line  Section
+
+_Z5scaleid          |0000000000000018|   T  |              FUNC|0000000000000008|     |.text
+café               |0000000000000024|   D  |            OBJECT|0000000000000004|     |.data
+chosen              |0000000000000024|   i  | <OS specific>: 10|0000000000000004|     |.text
+chosen_local        |0000000000000028|   i  | <OS specific>: 10|0000000000000004|     |.text
+counter             |0000000000000000|   b  |            OBJECT|0000000000000004|     |.bss
+greeting            |0000000000000000|   r  |            NOTYPE|                |     |.rodata.str1.1
+helper              |0000000000000014|   t  |              FUNC|0000000000000004|     |.text
+limit               |0000000000001234|   A  |            NOTYPE|                |     |*ABS*
+main_task           |0000000000000000|   T  |              FUNC|0000000000000014|     |.text
+maybe               |0000000000000020|   W  |              FUNC|0000000000000004|     |.text
+only_one            |0000000000000020|   u  |            OBJECT|0000000000000004|     |.data
+outside             |                |   U  |            NOTYPE|                |     |*UND*
+pair                |0000000000000000|   W  |              FUNC|0000000000000004|     |.text.pair
+per_thread          |0000000000000000|   D  |               TLS|0000000000000004|     |.tdata
+private_word        |0000000000000018|   D  |            OBJECT|0000000000000004|     |.data
+shared              |0000000000000010|   C  |            OBJECT|0000000000000010|     |*COM*
+table               |0000000000000000|   D  |            OBJECT|0000000000000018|     |.data
+weak_missing        |                |   w  |            NOTYPE|                |     |*UND*
+weak_word           |000000000000001c|   V  |            OBJECT|0000000000000004|     |.data
