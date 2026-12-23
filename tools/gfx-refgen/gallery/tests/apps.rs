@@ -1,0 +1,171 @@
+//! The windows of System Check, Breenix Log, and the animated demos, drawn and reported on the
+//! host as the apps draw and report them on the desktop.
+use gallery_render::bcheck::{readback, view as check};
+use gallery_render::blog::screen::{self as log, Screen};
+use gallery_render::scene::{Area, Scene};
+use gallery_render::surface::Surface;
+use gallery_render::tree::{Role, Tree};
+use gallery_render::{bounce, confetti, demo, particles, rectangles, InputState, Key, KeyInput, Theme};
+
+const SIZES: [(i32, i32); 3] = [(400, 300), (300, 200), (69, 50)];
+
+/// The objects `scene` reports lie in its window, after each resize and some time after it.
+fn stays_inside<S: Scene>(mut scene: S, sizes: &[(i32, i32)], objects: Option<usize>) {
+    for &(w, h) in sizes {
+        let area = Area { w, h, scale: 2 };
+        scene.resize(area);
+        for elapsed in [0, 160, 1600] {
+            scene.advance(elapsed);
+            let tree = scene.tree();
+            let at = format!("{} in {area:?}", S::TITLE);
+            assert_eq!(tree.root.value["inBounds"], true, "{at}");
+            assert_eq!(tree.root.value["width"], area.w * area.scale, "{at}");
+            assert!(objects.is_none_or(|n| tree.children.len() == n), "{at}: {} objects", tree.children.len());
+            for n in &tree.children {
+                let [x, y, w, h] = n.bounds;
+                assert!(x >= 0 && y >= 0 && x + w <= area.w.into() && y + h <= area.h.into(), "{at}: {} {:?}", n.key, n.bounds);
+                assert_eq!((n.parent.as_deref(), n.role), (Some("status"), Role::Button), "{at}: {}", n.key);
+            }
+        }
+    }
+}
+
+#[test]
+fn every_object_stays_in_a_resized_scene() {
+    // Its largest sphere is wider than the smallest window.
+    stays_inside(bounce::balls::Bounce::new(0), &SIZES[..2], None);
+    stays_inside(particles::cloud::Particles::new(), &SIZES, None);
+    stays_inside(rectangles::Rectangles::new(), &SIZES, None);
+    // 12 lines, 5 squares, and 4 balls.
+    stays_inside(demo::Demo::new(), &SIZES, Some(21));
+    let mut pour = confetti::Confetti::new();
+    pour.pointer(&InputState::from_raw(200, 100, 0, 0, 0));
+    pour.advance(700);
+    assert!(pour.tree().children.len() > 100);
+    stays_inside(pour, &SIZES, None);
+}
+
+#[test]
+fn the_pointer_moves_only_the_confetti() {
+    fn still<S: Scene>(mut scene: S) {
+        let before = scene.tree();
+        assert!(!scene.pointer(&InputState::from_raw(132, 147, 0, 0, 0)), "{}", S::TITLE);
+        let after = scene.tree();
+        assert_eq!(before.root.value, after.root.value, "{}", S::TITLE);
+        for (a, b) in before.children.iter().zip(&after.children) {
+            assert_eq!(a.bounds, b.bounds, "{} {}", S::TITLE, a.key);
+        }
+    }
+    still(bounce::balls::Bounce::new(0));
+    still(particles::cloud::Particles::new());
+    still(demo::Demo::new());
+    still(rectangles::Rectangles::new());
+}
+
+/// System Check with `rows` checks waiting.
+fn system_check(rows: usize) -> check::View {
+    let catalog: String = (0..rows).map(|i| format!("c{i} core 1000 /bin/c{i}\n")).collect();
+    let checks = check::checks(&catalog);
+    assert!(checks.len() == rows && checks.iter().all(|c| c.status == check::Status::Waiting), "the catalog's form changed");
+    check::View::new(checks)
+}
+
+/// What the compositor would hand back for `view`'s window.
+fn capture(view: &check::View, scale: u32, pixels: &mut [u8]) -> Result<(), String> {
+    let mut fb = Surface::logical(check::WIDTH, check::HEIGHT, scale);
+    view.draw(&mut fb, Theme::active());
+    for (i, out) in pixels.chunks_exact_mut(4).enumerate() {
+        let c = fb.get_pixel(i % fb.width(), i / fb.width());
+        out.copy_from_slice(&[c.b, c.g, c.r, 0]);
+    }
+    Ok(())
+}
+
+#[test]
+fn system_check_reads_back_only_a_scroll_bar_it_drew() {
+    let size = (check::WIDTH, check::HEIGHT);
+    for scale in [1, 2] {
+        for rows in [1, 2, 5] {
+            let line = readback::scroll_bar(&system_check(rows), size, scale as i32, |_| -> Result<(), String> {
+                panic!("{rows} rows fit, and have no scroll bar to read back")
+            });
+            assert_eq!(line, None);
+        }
+        let long = system_check(100);
+        let good = readback::scroll_bar(&long, size, scale as i32, |p| capture(&long, scale, p)).unwrap();
+        assert!(good.ends_with("2 pixels exact"), "{good}");
+        let (track, _) = long.scrolled().unwrap();
+        let bad = readback::scroll_bar(&long, size, scale as i32, |p| {
+            capture(&long, scale, p)?;
+            let s = scale as i32;
+            p[((track.y * s * check::WIDTH * s + track.x * s) * 4) as usize] ^= 0x40;
+            Ok::<_, String>(())
+        }).unwrap();
+        assert!(bad.contains("scrollbar layout FAILED"), "{bad}");
+    }
+}
+
+fn node<'a>(tree: &'a Tree, key: &str) -> &'a gallery_render::tree::Node {
+    core::iter::once(&tree.root).chain(&tree.children).find(|n| n.key == key).unwrap_or_else(|| panic!("no {key}"))
+}
+
+#[test]
+fn the_log_follows_searches_and_reports_the_font_it_draws_with() {
+    let mut screen = Screen::new(vec!["/var/log/a.log".into(), "/var/log/b.log".into()]);
+    screen.tabs[0].open = true;
+    screen.tabs[0].tail.feed((1..=200).map(|i| format!("line {i}\n")).collect::<String>().as_bytes());
+    screen.refresh(0);
+    let rows = |s: &Screen| s.tree().root.value["rows"].as_array().unwrap().len();
+    // It opens at the end, and a line that comes is seen.
+    let small = rows(&screen);
+    assert_eq!(screen.tree().root.value["rows"][small - 1]["n"], 200);
+    screen.tabs[0].tail.feed(b"the last\n");
+    screen.refresh(0);
+    assert_eq!(screen.tree().root.value["rows"][small - 1]["text"], "the last");
+
+    // "q" and "n" typed into a search are letters, and Tab has the other log.
+    for key in [KeyInput::text("/"), KeyInput::text("q"), KeyInput::text("n"), KeyInput::new(Key::Backspace),
+        KeyInput::new(Key::Backspace), KeyInput::text("line 7"), KeyInput::new(Key::Enter)] {
+        screen.key(&key);
+    }
+    assert!(!screen.searching());
+    assert_eq!(node(&screen.tree(), "status").value["search"]["matches"], 11);
+    screen.key(&KeyInput::new(Key::Tab));
+    assert_eq!(node(&screen.tree(), "status").value["state"], "waiting");
+    screen.pointer(&InputState::from_raw(20, 10, 0, 0, 0));
+    screen.pointer(&InputState::from_raw(20, 10, 1, 0, 10));
+    screen.pointer(&InputState::from_raw(20, 10, 0, 1, 20));
+    assert_eq!(node(&screen.tree(), "status").value["path"], "/var/log/a.log");
+
+    // A larger font from the user: fewer lines fit, and the tree names it.
+    (screen.mono.size, screen.mono.path) = (28.0, "/fonts/other.ttf".into());
+    screen.mono.font = Some(font());
+    screen.layout((log::WIDTH, log::HEIGHT), 1);
+    assert!(rows(&screen) < small);
+    let font = node(&screen.tree(), "status").value["font"].clone();
+    assert_eq!((font["path"].as_str(), font["size"].as_f64()), (Some("/fonts/other.ttf"), Some(28.0)));
+}
+
+#[test]
+fn a_long_log_line_ends_inside_the_window() {
+    for scale in [1, 2] {
+        let mut screen = Screen::new(vec!["/var/log/a.log".into()]);
+        screen.mono.font = Some(font());
+        screen.tabs[0].open = true;
+        screen.tabs[0].tail.feed("M".repeat(500).as_bytes());
+        screen.layout((log::WIDTH, log::HEIGHT), scale);
+        let mut fb = Surface::logical(log::WIDTH, log::HEIGHT, scale);
+        screen.draw(&mut fb, Theme::active());
+        let (edge, row) = (fb.width() - 4 * scale as usize, 4 * scale as usize..40 * scale as usize);
+        for y in row {
+            for x in edge..fb.width() {
+                assert_eq!(fb.get_pixel(x, y), Theme::active().log.back, "scale {scale} at {x},{y}");
+            }
+        }
+    }
+}
+
+fn font() -> gallery_render::ttf_font::CachedFont {
+    let bytes = include_bytes!("../../../../fonts/DejaVuSansMono.ttf");
+    gallery_render::ttf_font::CachedFont::with_default_cache(gallery_render::ttf_font::Font::parse(bytes).unwrap())
+}

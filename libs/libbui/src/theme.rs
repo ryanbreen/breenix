@@ -41,21 +41,13 @@ macro_rules! palette {
 
 palette!(
     /// The log viewer.
-    LogColors { back, text, line_number, status_back, status_text, follow, missing, matched }
+    LogColors { back, text, line_number, matched }
 );
 palette!(
     /// The font picker.
     FontsColors {
         back, text, selected, active, header, section, section_line, size, status_back,
         preview_back, preview_border, preview_label, preview_text,
-    }
-);
-palette!(
-    /// The self-check.
-    CheckColors {
-        back, text, title, rule, header_rule, category,
-        bar_back, bar_pass, bar_fail, bar_run,
-        pass, fail, running, pending,
     }
 );
 palette!(
@@ -310,7 +302,6 @@ pub struct Theme {
     pub dialog: DialogLook,
     pub log: LogColors,
     pub fonts: FontsColors,
-    pub check: CheckColors,
     pub launcher: Launcher,
     pub paint: PaintColors,
     pub icons: IconsColors,
@@ -430,7 +421,6 @@ static CURRENT: Theme = Theme {
     },
     log: LOG,
     fonts: FONTS,
-    check: CHECK,
     launcher: Launcher {
         colors: LAUNCHER,
         border: [
@@ -454,10 +444,6 @@ const LOG: LogColors = LogColors {
     back: Color::rgb(30, 30, 40),
     text: Color::rgb(204, 204, 204),
     line_number: Color::rgb(100, 100, 120),
-    status_back: Color::rgb(50, 50, 60),
-    status_text: Color::rgb(180, 180, 200),
-    follow: Color::rgb(100, 200, 100),
-    missing: Color::rgb(200, 100, 100),
     matched: Color::rgb(80, 70, 35),
 };
 const FONTS: FontsColors = FontsColors {
@@ -474,22 +460,6 @@ const FONTS: FontsColors = FontsColors {
     preview_border: Color::rgb(60, 60, 80),
     preview_label: Color::rgb(120, 120, 160),
     preview_text: Color::rgb(220, 220, 230),
-};
-const CHECK: CheckColors = CheckColors {
-    back: Color::rgb(18, 20, 32),
-    text: Color::rgb(210, 215, 225),
-    title: Color::rgb(80, 180, 255),
-    rule: Color::rgb(50, 60, 85),
-    header_rule: Color::rgb(50, 60, 90),
-    category: Color::rgb(100, 110, 140),
-    bar_back: Color::rgb(40, 44, 60),
-    bar_pass: Color::rgb(40, 200, 80),
-    bar_fail: Color::rgb(220, 50, 50),
-    bar_run: Color::rgb(60, 140, 255),
-    pass: Color::rgb(80, 220, 100),
-    fail: Color::rgb(240, 60, 60),
-    running: Color::rgb(80, 160, 255),
-    pending: Color::rgb(90, 95, 110),
 };
 const LAUNCHER: LauncherColors = LauncherColors {
     back: Color::rgb(42, 45, 53),
@@ -630,7 +600,6 @@ static FIXTURE: Theme = Theme {
     },
     log: LOG.tinted(Tint::Vivid),
     fonts: FONTS.tinted(Tint::Vivid),
-    check: CHECK.tinted(Tint::Vivid),
     launcher: Launcher {
         colors: LAUNCHER.tinted(Tint::Vivid),
         border: [
@@ -760,7 +729,6 @@ static ALT: Theme = Theme {
     },
     log: LOG.tinted(Tint::Negative),
     fonts: FONTS.tinted(Tint::Negative),
-    check: CHECK.tinted(Tint::Negative),
     launcher: Launcher {
         colors: LAUNCHER.tinted(Tint::Negative),
         border: [

@@ -1,53 +1,68 @@
 # Writing a desktop app
 
-A short guide to a Breenix desktop app: a window from `breengel`, controls from `libbui`, and
-an entry in the launcher. The Widget Gallery (`userspace/programs/src/bgallery.rs` and
-`userspace/programs/src/bgallery/`) does each step below and is the example to copy.
+A short guide to a Breenix desktop app: a window from `breengel`'s app runner, controls from
+`libbui`, and an entry in the launcher. The Widget Gallery
+(`userspace/programs/src/bgallery.rs` and `userspace/programs/src/bgallery/`) does each step
+below and is the example to copy.
 
-## Opening a window
+## The app and its window
 
-Ask the display for its scale (1, or 2 on a high-density display), then open the window in
-device pixels: your logical size times the scale.
+An app is a value with four methods, and `breengel::app::run` does the rest. It opens the
+window at the display's scale, waits for events, draws when something changed, publishes the
+UI tree, and closes the window.
 
 ```rust
-let scale = libbreenix::gpu::current_mode().map(|m| m.scale).unwrap_or(1).clamp(1, 2);
-let mut win = breengel::Window::new(b"My App", 900 * scale, 640 * scale)?;
+use breengel::app::{run, App, AppError, Ui, UiEvent};
+use breengel::{tree::Tree, Handled, Surface, Theme};
+
+impl App for MyApp {
+    fn event(&mut self, event: &UiEvent<'_>, ui: &mut Ui) -> Handled { /* what changed? */ }
+    fn draw(&mut self, fb: &mut Surface, theme: &Theme) { /* the whole window */ }
+    fn tree(&self) -> Tree { /* what it shows */ }
+    fn close(&mut self) -> bool { true } // optional
+}
+
+fn main() -> Result<(), AppError> {
+    run("My App", (900, 640), &mut MyApp::new())
+}
 ```
 
-The window can be resized by the user, so read `win.width()` and `win.height()` rather than
-keeping your own copy of the size.
+## Events
 
-## The event loop
+Return `Handled::Redraw` when an event changed what the window shows, and `Handled::NoChange`
+when it did not, so an idle app does not draw. The events are:
 
-`win.wait_dispatch(timeout, |delivered| ...)` sleeps until something happens and then calls
-your closure once for each event. Return `Handled::Redraw` when the event changed what the
-window shows, and `Handled::NoChange` when it did not. After the call:
+- `Layout`: place everything for `ui.size()`. It comes before the first frame, after a resize,
+  and after the user chose another font or size, when the widths you measured are out of date;
+- `Pointer`, `SecondaryPress`, and `Wheel`: the pointer, in the units you lay out in;
+- `Key`: a key and the text it types. Typed text arrives here once;
+- `Focus`: Tab or a press moved the keyboard to another stop of `ui.focus`;
+- `Timer`, `Frame`, and `Poll`: what you asked for with `ui.timer`, `ui.set_animating`, and
+  `ui.poll_every`. Animate only while something moves, and poll only what cannot send an
+  event, such as a file or a child process.
 
-- if anything changed, draw: `win.acquire(..)`, draw into `win.surface()`, `win.set_tree(..)`,
-  and `win.present()`;
-- if events arrived but the window looks the same, call `win.commit_no_change()` so the
-  desktop knows you handled them;
-- on `ResizeRequested`, call `win.apply_resize(w, h)` and lay out again at the new size;
-- on `FontChanged`, lay out again: the user chose another font or size, and the widths you
-  measured are out of date;
-- on `CloseRequested`, exit, or ask first when work is unsaved. Either way, keep handling events: when a
-  request stays unanswered for 5 seconds, the next close offers to force the app to quit.
-
-Draw only after an event changed something, not on a timer.
+`Ui` also holds `ui.capture`, for the control that a press belongs to, and has `set_title` and
+`quit`. When the user asks to close the window, the runner calls `close`. Return false to keep
+it open, for example to ask about unsaved work, and call `ui.quit()` once you are done. Do not
+block in any of these methods: an app that leaves a close request unanswered for 5 seconds can
+be forced to quit.
 
 ## Laying out in logical units
 
-Work in logical units: positions, sizes, and the theme's spacing. Pointer events
-arrive in device pixels, so divide `x` and `y` by the scale before handing them to a control.
-The drawing surface knows its scale (`ui_scale()`), and libbui's controls and text calls
-multiply by it for you. Take sizes, colors, and type sizes from `libbui::Theme::active()`
+Everything the runner gives you and takes from you is in logical units: positions, sizes, and
+the tree's bounds. The drawing surface knows its scale (`ui_scale()`), and libbui's controls
+and text calls multiply by it for you. Take sizes, colors, and type sizes from the theme
 (for example `theme.control_height`, `theme.space.m`, and `theme.text.body`)
 instead of writing numbers of your own, so your app matches the others.
+
+Keep the part that lays out and draws in a file of its own that uses only `libbui` and
+`libgfx`, as System Check does with `bcheck/view.rs`. `tools/gfx-refgen/gallery` can then draw
+it on a host computer (`cargo run --bin apps-render`).
 
 ## Drawing text
 
 `libbui::text` draws in the display font and size the user chose, as the controls do, and
-`breengel` keeps that font current:
+the runner keeps that font current:
 
 - `draw_in(surface, text, &rect, Align::Left, size, color, theme)` draws one line in a box,
   centered from top to bottom, and shortens it with "…" when it is too long;
@@ -74,18 +89,16 @@ Most controls also have `set_enabled(false)`, which stops them from reacting.
 
 ## Menus and shortcuts
 
-Turn a key press into libbui's form with `delivered.event.key_input()`. Shortcuts are written
-by the letter, `Shortcut::cmd(b'q')` or `Shortcut::cmd_shift(b'g')`, and match Command or
+Shortcuts are written by the letter, `Shortcut::cmd(b'q')` or `Shortcut::cmd_shift(b'g')`, and match Command or
 Control with `shortcut.matches(&key)`. Give each `MenuItem` its shortcut, and let the bar find
-the item for a key with `menu_bar.match_key(&key)`. Typed text comes in the key press and
-again in a `Text` event: take it from one of them only. Check `shortcut::types_text(&key)`
-before typing a key's text, so Command or Control chords stay shortcuts.
+the item for a key with `menu_bar.match_key(&key)`. Check `shortcut::types_text(&key)` before
+typing a key's text, so Command or Control chords stay shortcuts. The runner answers Command
+W and Command Q itself, by asking `close`.
 
 ## The UI tree
 
-Each frame, publish a `libbui::tree::Tree` with `win.set_tree(..)`: a root node for the window
-and one node for each control, with its role, name, state, and bounds in device pixels. Tests
-read the window through it. Controls give their own nodes through the
+`tree` returns a root node for the window and one node for each control you can see, with its
+role, name, state, and bounds. Tests read the window through it. Controls give their own nodes through the
 `Widget` trait (`tree_node` and `tree_nodes`). Keep the tree small: it travels in one 64 KiB
 page.
 

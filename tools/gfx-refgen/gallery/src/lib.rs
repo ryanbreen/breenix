@@ -1,6 +1,7 @@
 //! The Widget Gallery's own page and layout code, and libbui's widgets, drawn on the CPU
 //! reference raster. libgfx's anti-aliased shapes, which the reference raster lacks, are
-//! drawn here by 8 by 8 supersampling of the same outlines.
+//! drawn here by 8 by 8 supersampling of the same outlines. The apps whose windows draw
+//! through libbui alone (System Check, Breenix Log, and the animated demos) are here too.
 extern crate alloc;
 extern crate self as libbui;
 extern crate self as libgfx;
@@ -91,6 +92,11 @@ pub mod smooth {
             cover(fb, cx, cy, r, r, color, |a, b| (a - ox).powi(2) + (b - oy).powi(2) <= f * f);
         }
     }
+    /// A disc `d` device pixels across.
+    pub fn disc(fb: &mut Surface, x: i32, y: i32, d: i32, color: Color) {
+        let r = d as f32 / 2.0;
+        cover(fb, x, y, d, d, color, |a, b| (a - r).powi(2) + (b - r).powi(2) <= r * r);
+    }
     /// Two strokes `weight` wide from corner to corner of the `side` square (menus' check marks
     /// and scroll arrows).
     pub fn cross(fb: &mut Surface, x: i32, y: i32, side: i32, weight: i32, color: Color) {
@@ -136,7 +142,7 @@ pub mod symbols;
 #[path = "../../../../libs/libbui/src/drag.rs"]
 pub mod drag;
 #[path = "../../../../libs/libbui/src/drawing.rs"]
-mod drawing;
+pub mod drawing;
 #[path = "../../../../libs/libbui/src/focus.rs"]
 pub mod focus;
 #[path = "../../../../libs/libbui/src/input.rs"]
@@ -165,6 +171,48 @@ pub mod app;
 pub mod page;
 #[path = "../../../../userspace/programs/src/bgallery/pages/mod.rs"]
 pub mod pages;
+
+/// System Check's window.
+#[path = "../../../../userspace/programs/src/bcheck"]
+pub mod bcheck {
+    pub mod catalog;
+    pub mod node;
+    pub mod readback;
+    pub mod view;
+}
+/// Breenix Log's window.
+#[path = "../../../../userspace/programs/src/blog"]
+pub mod blog {
+    pub mod layout;
+    pub mod node;
+    pub mod screen;
+    pub mod tail;
+    pub mod view;
+}
+/// The animated demos.
+#[path = "../../../../userspace/programs/src/demos/scene.rs"]
+pub mod scene;
+#[path = "../../../../userspace/programs/src/demos/status.rs"]
+pub mod status;
+#[path = "../../../../userspace/programs/src/bounce"]
+pub mod bounce {
+    #[path = "scene.rs"]
+    pub mod balls;
+    pub mod fps;
+    pub mod sim;
+}
+#[path = "../../../../userspace/programs/src/particles"]
+pub mod particles {
+    #[path = "scene.rs"]
+    pub mod cloud;
+    pub mod sim;
+}
+#[path = "../../../../userspace/programs/src/confetti/scene.rs"]
+pub mod confetti;
+#[path = "../../../../userspace/programs/src/demo/scene.rs"]
+pub mod demo;
+#[path = "../../../../userspace/programs/src/rectangles/scene.rs"]
+pub mod rectangles;
 
 /// The gallery's window at `scale`, drawn.
 pub fn draw(gallery: &app::Gallery, scale: u32) -> surface::Surface {
