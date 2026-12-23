@@ -545,7 +545,8 @@ impl super::Widget for TabBar {
             super::flag(&mut n, Flag::Enabled, self.enabled);
             super::flag(&mut n, Flag::Hovered, self.lit() == Some(part));
             super::flag(&mut n, Flag::Pressed, self.lit() == Some(part) && self.down);
-            n
+            // A tab the strip cuts off can hide its whole button.
+            n.flags.contains(&Flag::Visible).then_some(n)
         };
         let within = self.window().intersection(clip);
         for (i, label) in self.labels.iter().enumerate() {
@@ -560,11 +561,11 @@ impl super::Widget for TabBar {
             super::flag(&mut n, Flag::Hovered, self.lit_tab() == Some(i));
             nodes.push(n);
             if self.shows_close(i) {
-                nodes.push(button(&format!("{id}/close"), &id, &format!("Close {label}"), self.close_rect(tab), Part::Close(i), within));
+                nodes.extend(button(&format!("{id}/close"), &id, &format!("Close {label}"), self.close_rect(tab), Part::Close(i), within));
             }
         }
         if self.add {
-            nodes.push(button(&format!("{key}/add"), key, "New Tab", self.add_rect(), Part::Add, self.rect.intersection(clip)));
+            nodes.extend(button(&format!("{key}/add"), key, "New Tab", self.add_rect(), Part::Add, self.rect.intersection(clip)));
         }
         nodes
     }
