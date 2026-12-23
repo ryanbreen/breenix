@@ -690,7 +690,7 @@ metadata-only commit is presented by the composite that already holds its pixels
   3.1). There is no seqlock, because a committed tree is immutable.
 - A node is `{key, parent, role, name, value, bounds, clip, flags}`. `clip` is the node's visible rectangle
   after its ancestors' clips. Roles: window, button, checkbox, slider, textfield, label, text, tablist, tab,
-  menubar, menu, menuitem, list, listitem, scrollbar, canvas, image, terminal, dialog, status. Flags: focused,
+  menubar, menu, menuitem, list, listitem, scrollbar, canvas, image, terminal, dialog, status, radio, switch. Flags: focused,
   enabled, visible, selected, checked, pressed, hovered, expanded, editable.
 - A `terminal` node carries its grid: each row's text, each cell's attributes (foreground, background, bold,
   inverse, underline), the cursor row, column and visibility, the counters `pty-consumed` (bytes read from

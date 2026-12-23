@@ -46,7 +46,8 @@ use crate::shortcut::Shortcut;
 use crate::text;
 use crate::theme::Theme;
 use crate::tree::{Flag, Node, Role};
-use crate::widget::dialog::{replace, Dialog, DialogEvent, Kind as ButtonKind};
+use crate::widget::button::{draw_button, ButtonState, Kind as ButtonKind};
+use crate::widget::dialog::{replace, Dialog, DialogEvent};
 use crate::widget::file_browser::{path, Choose, Entry, Event, FileBrowser, FolderSource, Held, Place};
 use crate::widget::text_field::TextField;
 use crate::widget;
@@ -1034,41 +1035,21 @@ impl FilePicker {
     }
 
     fn draw_button(&self, fb: &mut FrameBuf, part: Part, t: &Theme) {
-        let d = t.dialog;
-        let r = self.part(part);
-        let hovered = self.hover == Some(part);
-        let pressed = self.pressed == Some(part) && hovered;
-        let label = match part {
-            Part::NewFolder => "New Folder",
-            Part::Cancel => "Cancel",
-            Part::Default => self.default_label(),
-            Part::Kind => "",
+        let (label, kind, enabled) = match part {
+            Part::NewFolder => ("New Folder", ButtonKind::Plain, true),
+            Part::Cancel => ("Cancel", ButtonKind::Cancel, true),
+            Part::Default => (self.default_label(), ButtonKind::Default, self.can_choose()),
+            Part::Kind => return,
         };
-        if part == Part::Default {
-            let enabled = self.can_choose();
-            let fill = if !enabled {
-                mix(t.accent, t.group.back, 60)
-            } else if pressed {
-                d.default_active
-            } else if hovered {
-                d.default_hover
-            } else {
-                t.accent
-            };
-            round(fb, r, t.radius.max(0), fill);
-            let ink = if enabled { t.text_active } else { mix(t.text_active, t.group.back, 45) };
-            text::draw_label(fb, label.as_bytes(), &r, t.text.body, ink, t);
-        } else {
-            let fill = if pressed { t.widget_bg_active } else if hovered { t.widget_bg_hover } else { t.widget_bg };
-            widget::draw_frame(fb, &r, t, fill, false);
-            text::draw_label(fb, label.as_bytes(), &r, t.text.body, t.text_primary, t);
-        }
+        let hovered = self.hover == Some(part);
+        let state = ButtonState { hovered, pressed: self.pressed == Some(part) && hovered, focused: false, enabled };
+        draw_button(fb, self.part(part), label, kind, state, t);
     }
 
     fn draw_kind_button(&self, fb: &mut FrameBuf, t: &Theme) {
         let r = self.part(Part::Kind);
         let hovered = self.hover == Some(Part::Kind) || self.kind_list.is_some();
-        let fill = if hovered { t.widget_bg_hover } else { t.widget_bg };
+        let fill = if hovered { t.controls.button_hover } else { t.controls.button };
         widget::draw_frame(fb, &r, t, fill, false);
         let label = self.kinds.get(self.kind).map_or("", |k| k.label.as_str());
         text::draw_label_at(fb, label.as_bytes(), r.x + t.space.l, &r, t.text.body, t.text_primary, t);
@@ -1192,12 +1173,6 @@ fn round(fb: &mut FrameBuf, r: Rect, radius: i32, c: Color) {
     } else {
         shapes::fill_rect(fb, r.x, r.y, r.w, r.h, c);
     }
-}
-
-/// `a` mixed toward `b` by `pct` percent.
-fn mix(a: Color, b: Color, pct: u32) -> Color {
-    let m = |x: u8, y: u8| ((x as u32 * (100 - pct) + y as u32 * pct) / 100) as u8;
-    Color::rgb(m(a.r, b.r), m(a.g, b.g), m(a.b, b.b))
 }
 
 fn lossy(bytes: &[u8]) -> String {

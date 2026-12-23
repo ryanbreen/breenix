@@ -2,7 +2,7 @@ use libbui::input::PointerCapture;
 use libbui::tree::{Flag, Role};
 use libbui::widget::{
     button::Button, checkbox::Checkbox, label::Label,
-    list::{List, ListItem}, menu_bar::{Menu, MenuBar, MenuItem}, panel::Panel,
+    list::{List, ListItem}, menu_bar::{Menu, MenuBar, MenuItem},
     scroll_bar::ScrollBar, slider::Slider, tab_bar::TabBar, text_field::TextField, Widget,
 };
 use libbui::{InputState, Rect, Theme, WidgetEvent};
@@ -22,22 +22,21 @@ fn widget_set_reports_roles_values_flags_and_children() {
     field.insert_str("Breenix λ");
     field.set_focused(true);
     let label = Label::new(r, b"Status");
-    let panel = Panel::with_title(r, b"Form");
     let bar = ScrollBar::new(r, 400, 100);
     let widgets: Vec<(&str, &dyn Widget<Event = WidgetEvent>)> = vec![
         ("submit", &button), ("accept", &check), ("amount", &slider),
-        ("entry", &field), ("status", &label), ("form", &panel),
+        ("entry", &field), ("status", &label),
     ];
     let nodes: Vec<_> = widgets.iter().map(|(key, w)| w.tree_node(key, Some("root"), clip)).collect();
     assert_eq!(nodes.iter().map(|n| (n.key.as_str(), n.role)).collect::<Vec<_>>(), vec![
         ("submit", Role::Button), ("accept", Role::Checkbox), ("amount", Role::Slider),
-        ("entry", Role::Textfield), ("status", Role::Label), ("form", Role::Canvas),
+        ("entry", Role::Textfield), ("status", Role::Label),
     ]);
     assert_eq!(nodes[0].name, "Submit");
     assert!(!nodes[0].flags.contains(&Flag::Enabled));
     assert!(nodes[1].flags.contains(&Flag::Checked));
     assert_eq!(nodes[1].value, true);
-    assert_eq!(nodes[2].value, 15.0);
+    assert_eq!(nodes[2].value["value"], 15.0);
     assert_eq!(nodes[3].value, "Breenix λ");
     assert!(nodes[3].flags.contains(&Flag::Focused));
     assert!(nodes[3].flags.contains(&Flag::Editable));

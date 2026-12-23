@@ -13,6 +13,8 @@ macro_rules! pages {
 pages! {
     buttons,
     check_boxes,
+    radio_buttons,
+    switches,
     labels,
     text,
     sliders,

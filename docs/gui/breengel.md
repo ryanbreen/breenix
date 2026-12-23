@@ -718,15 +718,18 @@ its label in `text_secondary`, its background unchanged, and reports no events.
   `text_primary` at `(x + (w − tw) / 2, y + (h − 16) / 2)`, `tw` its `text_width`, in Rust integer division.
   A press inside followed by a release inside reports exactly one `Clicked`, on the release; a press inside
   released outside reports none.
-- **Checkbox** `(x, y, w, h)`: a 14 × 14 box at `(x, y + (h − 14) / 2)`. A press inside the rectangle toggles
-  it and reports `Toggled(new state)`. Checked, the box is filled with `accent` and the mark is the two lines
+- **Checkbox** `(x, y, w, h)`: a 14 × 14 box at `(x, y + (h − 14) / 2)`. A press inside the rectangle followed
+  by a release inside toggles it and reports `Toggled(new state)`, on the release. Checked, the box is filled with `accent` and the mark is the two lines
   `(bx + 3, by + 7) → (bx + 5, by + 10)` and `(bx + 5, by + 10) → (bx + 11, by + 3)` in `text_primary`
   (section 5.3); then the box border in `border`; the label follows at `bx + 14 + spacing`. Space toggles a
   focused checkbox.
 - **Slider** `(x, y, w, h)`, range `[min, max]`: the track starts at `tx = x + 6` and is `tw = w − 12` wide.
-  A press inside starts a drag; while dragging, `value = clamp((pointer_x − tx) / tw, 0, 1)` in `f32` and
-  `ValueChanged(min + value × (max − min))` is reported whenever `value` changes. Left and Right step a
-  focused slider by its step size, clamped.
+  A press inside starts a drag; while dragging, `value = clamp((pointer_x − d − tx) / tw, 0, 1)` in `f32`, where
+  `d` is how far from the thumb's middle a press on the thumb was and 0 for a press elsewhere, stopped at
+  the nearest step when a step is set, and
+  `ValueChanged(min + value × (max − min))` is reported whenever `value` changes. Left and Right (and
+  Down and Up) step a focused slider by its step size, clamped; Page Down and Page Up move it by about a tenth
+  of the range, and Home and End to its ends. Its tree value is `{value, min, max}`.
 - **Label**: text wider than its bounds is drawn cut at the last whole glyph that fits with `...` (three <!-- claim-lint:ok: Normative requirement in docs/gui/gpu.md section 2 and docs/gui/breengel-gpu-rulings.md; not measured lane acceptance. -->
   dots, width from §8.3 advances), and nothing outside the bounds.
 - **Tab bar** `(x, y, w, h)` of `n` tabs: tabs are at least `text_width(label) + 16` wide; when they fit,
