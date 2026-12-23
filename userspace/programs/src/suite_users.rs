@@ -31,6 +31,7 @@ mod suite_proc_needs;
 mod suite_sched_needs;
 mod suite_report_needs;
 mod suite_devtime_needs;
+mod suite_namespace_needs;
 mod suite_cap_needs;
 mod suite_proc_devices;
 
@@ -144,6 +145,10 @@ static SUITE: Suite = suite(
             case("watchdog-status", "/dev/watchdog's GETSUPPORT, GETSTATUS, GETBOOTSTATUS, and GETTIMELEFT agree with /sys/class/watchdog/watchdog0, which reads inactive again after magic close", suite_devtime_needs::watchdog_status),
             case("rtc-set-time", "Root's RTC_SET_TIME moves the RTC and puts it back (EIO on a firmware clock Breenix does not drive yet), bad dates fail (EINVAL), and a user's fails (EPERM)", suite_devtime_needs::rtc_set_time),
             case("rtc-alarm", "RTC_ALM_SET, RTC_WKALM_SET, and RTC_AIE_ON/OFF set, read, enable, and disable the alarm for root only (EPERM), an alarm the clock cannot hold fails (EINVAL), and there is no /sys/power/state (ENOENT); a firmware clock Breenix does not drive yet refuses the six alarm requests (EINVAL)", suite_devtime_needs::rtc_alarm),
+            case("ns-links", "/proc/<pid>/ns has ten links whose text, st_dev, and st_ino agree between processes; each names a read-only nsfs file no one may open for writing (EPERM), and another user's are private (EACCES)", suite_namespace_needs::links),
+            case("ns-ioctls", "NS_GET_NSTYPE, NS_GET_USERNS, and NS_GET_OWNER_UID describe an initial namespace, which has no parent (EPERM for pid and user, EINVAL for the rest)", suite_namespace_needs::ioctls),
+            case("ns-setns", "setns joins each initial namespace by its file or by a pidfd, refuses the caller's own user namespace, a mismatched type (EINVAL), and a reaped process (ESRCH), and is root's alone (EPERM)", suite_namespace_needs::joins),
+            case("ns-setns-caller", "Joining the mount namespace returns a chrooted process to its root, and is refused while the root is shared (EINVAL); a threaded process may not join a time namespace (EUSERS)", suite_namespace_needs::caller_state),
             case("no-new-privs", "no_new_privs takes only its documented arguments (EINVAL), cannot be cleared, stays one thread's own when a sibling changes the user IDs, and passes to fork, spawn, new threads, and exec", suite_cap_needs::no_new_privs),
             case("nnp-set-id", "Under no_new_privs a set-user-ID and set-group-ID program runs with its caller's own IDs, by root or another user, from any thread", suite_cap_needs::nnp_set_id),
             case("capget", "capget and /proc/<pid>/status report a full set at effective user ID 0 and an empty one for a user, in the version 1 and 3 layouts", suite_cap_needs::capget_sets),
