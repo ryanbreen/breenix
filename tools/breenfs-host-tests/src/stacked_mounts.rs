@@ -496,7 +496,8 @@ fn a_loop_mount_that_is_only_slow_keeps_its_stores() {
 }
 
 /// Stores that do not fit are lost at an orderly shutdown, but they do not keep
-/// the machine up, however many files they are in or when their time ends.
+/// the machine up, however many files they are in. A try whose time ends before
+/// that is settled refuses only if it wrote pages that no try before it did.
 #[test]
 fn a_full_loop_mount_commits_the_rest_at_a_shutdown() {
     let names: Vec<_> = (0..40).map(|n| std::format!("hole{n}")).collect();
@@ -506,13 +507,20 @@ fn a_full_loop_mount_commits_the_rest_at_a_shutdown() {
         let kept = fs.lookup(ROOT_DIR, b"filler").unwrap();
         fs.setattr(kept, SetAttr { mode: Some(0o620), ..SetAttr::default() }).unwrap();
         let before = fs.inner.state.lock().durable.generation;
-        if late {
-            end_staging_after_a_commit(&fs);
-        }
-        assert_eq!(fs.requested_shutdown("stacked", u64::MAX), Err(Errno(ENOSPC)));
+        let mut refused = 0;
+        let answer = loop {
+            if late {
+                end_staging_after_a_commit(&fs);
+            }
+            match fs.requested_shutdown("stacked", u64::MAX) {
+                Err(Errno(EBUSY)) if refused < 20 => refused += 1,
+                answer => break answer,
+            }
+        };
+        assert_eq!((answer, refused > 0), (Err(Errno(ENOSPC)), late), "refused {refused} times");
         // A few waits for commits, not some for each file.
         let commits = fs.inner.state.lock().durable.generation - before;
-        assert!(commits <= 16, "{commits} commits for {} files", files.len());
+        assert!(late || commits <= 16, "{commits} commits for {} files", files.len());
         assert!(fs.inner.state.lock().closed && fs.failure().is_none());
         assert_eq!(fs.requested_shutdown("stacked", u64::MAX), Ok(()));
         drop((nodes, fs));

@@ -1331,9 +1331,11 @@ impl Deferred {
 /// What a stop of a loop mount found when it staged its mapped pages.
 #[derive(Default)]
 struct StopFound {
+    // It wrote stores that no call before it had written.
     staged: bool,
+    // The volume had no space for a page.
     refused: bool,
-    // The volume does not have the space that the refused pages need.
+    // Nor did the commits that were waited for give it any.
     full: bool,
 }
 /// The thread that stops a loop mount (`stop_mount`), and its deadline.
@@ -8762,15 +8764,22 @@ impl<W: Wait + 'static> BreenFs<W> {
         let mut buffer = crate::memory::file_map::writeback_buffer().map_err(|_| Errno(ENOMEM))?;
         let _sync = crate::memory::file_map::SyncMaps::new(&nodes);
         // Whether the pages have their space.
-        let mut stage = |node: &VNode, first, last| {
+        let mut stage = |found: &mut StopFound, node: &VNode, first, last| {
             self.stop_limit()?;
+            let unstaged = node.map.has_unstaged(first, last);
             match crate::memory::file_map::stage_range_with_buffer(node, first, last, &mut buffer) {
-                Err(Errno(ENOSPC)) => Ok(false),
-                staged => staged.map(|()| true),
+                Err(Errno(ENOSPC)) => {
+                    found.refused = true;
+                    Ok(false)
+                }
+                staged => staged.map(|()| {
+                    found.staged |= unstaged;
+                    true
+                }),
             }
         };
         for allocated in [true, false] {
-            let (mut fewest, mut stalled) = (u64::MAX, 0);
+            let (mut fewest, mut stalled) = (usize::MAX, 0);
             loop {
                 let (mut refused, mut wanted) = (0, None);
                 let mut looks = if allocated { LOOKS } else { 0 };
@@ -8778,21 +8787,14 @@ impl<W: Wait + 'static> BreenFs<W> {
                     let mut next = 0;
                     while let Some((first, last)) = self.dirty_run(node, next, &mut looks)? {
                         next = last;
-                        if stage(node, first, last)? {
-                            found.staged = true;
+                        if stage(found, node, first, last)? {
                             continue;
                         }
                         for index in node.map.dirty_indexes(first, last) {
-                            if stage(node, index, index + 1)? {
-                                found.staged = true;
-                                continue;
+                            if !stage(found, node, index, index + 1)? {
+                                refused += 1;
+                                wanted.get_or_insert((node, index));
                             }
-                            found.refused = true;
-                            refused += 1;
-                            wanted.get_or_insert((node, index));
-                            // Overwrites give blocks back. What is left in the
-                            // second pass is stores to holes, which do not.
-                            found.full |= !allocated && refused > self.unused_blocks();
                         }
                     }
                 }
@@ -8807,20 +8809,12 @@ impl<W: Wait + 'static> BreenFs<W> {
                     break;
                 }
                 self.inner.stopping.full.store(false, Ordering::Release);
-                let waited = stage(node, index, index + 1);
+                let waited = stage(found, node, index, index + 1);
                 self.inner.stopping.full.store(true, Ordering::Release);
-                found.staged |= waited?;
+                waited?;
             }
         }
         Ok(())
-    }
-    /// The blocks that data can have now or once commits have given them back. A
-    /// reservation can be refused while there are some: the open generation's
-    /// own hold more than they use until it is committed.
-    fn unused_blocks(&self) -> u64 {
-        let state = self.inner.state.lock();
-        let quarantined = state.durable_pending.and_then(PendingSummary::census).map_or(0, |(blocks, _)| blocks);
-        state.durable.free_blocks.saturating_sub(state.durable.global_reserve).saturating_add(quarantined)
     }
     /// The first dirty pages of `node` from page `next` on, at most 64: those
     /// that have blocks, as long as there are `looks` left, then any.

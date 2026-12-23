@@ -116,8 +116,8 @@ outer one. If the outer one ever waited for the inner one, both would stop, so t
    with its changes kept, and the filesystem with its file goes on. A loop mount that has failed does not refuse a
    shutdown. One without space for some mapped pages does not refuse it either: it commits its other changes, and
    the pages that fit, in the order of the files. If the time ends before that is settled, a try that has written
-   some of the pages refuses the shutdown, and the next one goes on from there. A try that has only had pages refused
-   goes on without them, because the next would end the same way. Ctrl-Alt-Del, when it restarts the machine itself,
+   pages for the first time refuses the shutdown, and the next one goes on from there. A try that has only had
+   pages refused goes on without them, because the next would end the same way. Ctrl-Alt-Del, when it restarts the machine itself,
    does so whatever the filesystems answer: reboot(2) gives it the action of LINUX_REBOOT_CMD_RESTART, which is
    immediate. If a loop mount has refused then, the changes since the last commit of the other filesystems are lost
    too.
