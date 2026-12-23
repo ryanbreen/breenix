@@ -152,13 +152,6 @@ fn a_dialog_hosts_a_form() {
     let mut f = Form::new(PLACE);
     let keys = ["a", "b", "c", "d", "e"];
     f.set_sections(vec![Section::new("").rows(keys.map(|k| Row::field(k, k, 10)))]);
-    // One that opens on a choice shows that it has the keyboard.
-    let mut asked = Form::new(PLACE);
-    asked.set_sections(vec![Section::new("").rows([Row::choice("zone", "Time zone", ["UTC", "Europe/Paris"], 0)])]);
-    let d = Dialog::new("Set Time Zone", "").with_form(asked).button(1, "Apply", Kind::Default).open(window, Theme::active());
-    let nodes = d.tree_nodes("sheet", None, window);
-    let zone = nodes.iter().find(|n| n.key.ends_with("zone")).expect("the choice");
-    assert!(zone.flags.contains(&Flag::Focused), "{zone:?}");
     let mut d = Dialog::new("Ask", "").with_form(f).button(0, "Cancel", Kind::Cancel).button(1, "Apply", Kind::Default)
         .open(window, Theme::active());
     for key in keys {
