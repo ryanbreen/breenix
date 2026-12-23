@@ -153,7 +153,7 @@ impl StatusLine {
 fn draw_mark(fb: &mut FrameBuf, at: &Rect, good: bool, back: Color, ink: Color) {
     let s = fb.ui_scale() as i32;
     let (x, y, side) = (at.x * s, at.y * s, at.w * s);
-    libgfx::smooth::disc(fb, x, y, side, back);
+    libgfx::smooth::rounded_rect(fb, x, y, side, side, side / 2, back);
     if good {
         return group::draw_check(fb, x, y, side, ink);
     }
@@ -162,7 +162,7 @@ fn draw_mark(fb: &mut FrameBuf, at: &Rect, good: bool, back: Color, ink: Color) 
     let stroke = stroke + (stroke + side) % 2;
     let left = x + (side - stroke) / 2;
     libgfx::smooth::rounded_rect(fb, left, y + side * 3 / 14, stroke, side * 5 / 14, stroke / 2, ink);
-    libgfx::smooth::disc(fb, left, y + side * 11 / 14 - stroke / 2, stroke, ink);
+    libgfx::smooth::rounded_rect(fb, left, y + side * 11 / 14 - stroke / 2, stroke, stroke, stroke / 2, ink);
 }
 
 impl super::Widget for StatusLine {

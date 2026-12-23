@@ -1,6 +1,7 @@
-//! The windows of System Check, Log Viewer, Terminal, and the animated demos, drawn and reported on the
+//! The windows of System Check, Font Picker, Log Viewer, Terminal, and the animated demos, drawn and reported on the
 //! host as the apps draw and report them on the desktop.
 use gallery_render::bcheck::{readback, view as check};
+use gallery_render::bfontpicker::view as fonts;
 use gallery_render::blog::screen::{self as log, Screen};
 use gallery_render::bterm::{grid::TermEmu, paint::Paint, readback as terminal_readback, screen as terminal, shortcuts::Action};
 use gallery_render::scene::{Area, Scene};
@@ -300,4 +301,28 @@ fn a_menu_does_not_outlive_the_tab_it_was_opened_on() {
         assert_eq!(release, chosen, "tab {ended} ended");
         assert_eq!(screen.bar.count(), 1);
     }
+}
+
+/// The list has headings between the fonts and an order of its own. The font chosen in it, and the
+/// kind of text a new size is for, are the ones it shows.
+#[test]
+fn font_picker_uses_the_font_chosen_in_its_list() {
+    let entry = |name: &str, mono| fonts::Entry { path: format!("/f/{name}.ttf"), name: name.into(), mono, font: Err("not read".into()) };
+    let setting = |name: &str, size| fonts::Setting { path: format!("/f/{name}.ttf"), size };
+    let mut view = fonts::View::new(setting("Hack", 14.0), setting("Sans", 17.0));
+    assert!(view.reading(1, 3));
+    view.set_fonts(vec![entry("Serif", false), entry("Hack", true), entry("Sans", false)], String::new());
+    let press = |view: &mut fonts::View, key, text| {
+        view.key(&KeyInput { text, ..KeyInput::new(key) }, 0);
+        view.take_action()
+    };
+    let chosen = |view: &fonts::View| view.tree(None, None).root.value["selected"].as_u64().map(|i| view.fonts[i as usize].name.clone());
+    assert_eq!(chosen(&view).as_deref(), Some("Hack"), "the font in use");
+    assert_eq!(press(&mut view, Key::Char, "+"), Some(fonts::Action::Resize { mono: true, size: 15.0 }));
+    press(&mut view, Key::Down, "");
+    press(&mut view, Key::Down, "");
+    assert_eq!(chosen(&view).as_deref(), Some("Serif"), "past the heading between the kinds");
+    let Some(fonts::Action::Use(i)) = press(&mut view, Key::Enter, "") else { panic!("Return uses the font") };
+    assert_eq!(view.fonts[i].name, "Serif");
+    assert_eq!(press(&mut view, Key::Char, "-"), Some(fonts::Action::Resize { mono: false, size: 16.0 }));
 }
