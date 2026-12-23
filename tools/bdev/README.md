@@ -135,7 +135,6 @@ It does not run suites.
 bdev --host arm64-dev sync-userland --dry-run
 bdev --host arm64-dev sync-userland
 bdev --host arm64-dev sync-userland --only id
-bdev --host arm64-dev sync-userland --rollback
 bdev --host arm64-dev sync-userland --status
 ```
 
@@ -164,14 +163,19 @@ Serialize these runs with other users of the box, as for `sync`.
    For a commit from before `build.sh -p`, it still builds the whole image.
 4. It compares `/bin`, `/sbin`, and `/usr` in that image with the box, and prints
    `ADD`, `REPLACE`, or `REMOVE` for each difference. `--dry-run` ends here.
-5. It creates the sync's own
-   directory, `/var/lib/btest/userland-sync-<time>`, readable by root alone. It sends
-   each new file there, checks its SHA-256, and makes a hard link there to each file it
-   will replace. Last, it puts the new files in place. Each change first checks that
-   the path still holds the file that the sync found there. The link for a new command
-   fails if the name exists, and a removed file is checked again before it is deleted. A
-   replacement is a separate check and rename, because the kernel has no rename that
-   names the file it expects. Running programs keep the file they started from.
+5. It creates the sync's own directory, `/usr/lib/.userland-sync-<time>`, readable by
+   root alone and on the same mount as the programs. To show that each directory it
+   changes can take files from there, it links a test file into it and removes the link.
+   Then it sends the new files in one compressed tar stream, and checks the SHA-256,
+   size, mode, and owner of each. Last, it puts the new files in place. Each change first
+   checks that the path still holds the file that the sync found there. The link for a new
+   command fails if the name exists, and a removed file is checked again before it is
+   deleted. A replacement is a separate check and rename, because the kernel has no rename
+   that names the file it expects. Running programs keep the file they started from. The
+   sync's directory goes when it ends.
+
+A sync that stops partway needs no repair. Run it again: it installs what still differs,
+and first removes the directory of the one that stopped.
 
 `--only COMMAND` installs the named commands from `/bin`, `/sbin`, `/usr/bin`, and
 `/usr/sbin` alone, and can be repeated. If the command is a link, the file it runs is
@@ -188,19 +192,16 @@ A userland sync sends no source. `test` sends its own, and `build` needs a `sync
 The record is `/var/lib/btest/userland-sync.json`. It is separate from btest's
 `installed.json`, whose readers expect one history per package. It holds the
 image's commit, the userland's commit, and each sync's changes with the name, path,
-and the old and new file's device, inode, SHA-256, mode, and owner. The directories of the
-last three syncs, with the files they replaced, stay on the box. Another system image starts
+and the old and new file's device, inode, SHA-256, mode, and owner. Only records are in
+`/var/lib/btest`, which can be on another mount than the programs. Another system image starts
 a new record, and a new kernel alone does not. In a name that is not UTF-8, the record writes each stray byte as the
 character U+E000 plus that byte.
 `--status` prints both commits and the last complete sync. A sync that stopped partway
-is under `interrupted`.
+is under `interrupted`, until the next one ends.
 
-`--rollback` undoes the last sync, and also one that stopped partway. It renames the
-replaced files themselves back, so each is again the same inode, with the hard links it had.
-It changes only the paths in the record. Then it deletes what the sync put in its
-directory, and the directory if it is then empty. It refuses, before any change, if
-the directory is not the one the sync made, or if a path was modified on the box since that
-sync. That includes a replaced file modified through another hard link. `btest rollback` likewise refuses a
+The replaced files are not kept, and there is no rollback: to go back, sync to the earlier
+commit. Syncs from before December 23, 2026 left theirs in
+`/var/lib/btest/userland-sync-<time>`, which nothing reads now. `btest rollback` refuses a
 package whose file a sync has replaced.
 
 A sync does not remove a command that the target commit no longer has. If the command
@@ -211,8 +212,7 @@ sync after an image does. An image from before BusyBox left Breenix still has it
 each applet is a hard link to it. A whole sync removes `/bin/busybox`, whatever file it is,
 and each name, hidden ones included, in that directory or in the four command directories
 that is the same file (device and inode) as BusyBox, so a link such as `/usr/bin/ash` goes
-too. A copy with the same bytes is another file and stays. The directories stay, and a
-rollback brings the names back. A sync with `--only` leaves them. A sync does not touch `/etc`, `/lib`,
+too. A copy with the same bytes is another file and stays. The directories stay. A sync with `--only` leaves them. A sync does not touch `/etc`, `/lib`,
 or the image's own records in `/usr/lib/breenix`. New services and configuration
 therefore arrive with the next image.
 
