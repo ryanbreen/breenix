@@ -201,6 +201,14 @@ pub extern "C" fn rust_syscall_handler(frame: &mut SyscallFrame) {
         emit_ring3_syscall_marker();
     }
 
+    // The one test of the entry hook (`EntryHook`): clear for a thread without
+    // filters, which goes on. The frame is read after it.
+    if let Some(thread) = crate::task::thread::entry_hooked() {
+        if refused_at_entry(thread, frame) {
+            return;
+        }
+    }
+
     let syscall_num = frame.syscall_number();
     let args = frame.args();
 
@@ -625,6 +633,46 @@ pub extern "C" fn rust_syscall_handler(frame: &mut SyscallFrame) {
 
     // Decrement preempt count on syscall exit
     crate::per_cpu::preempt_enable();
+}
+
+/// Ask the filters of `thread`, the calling thread, about the call in `frame`.
+/// True when they refused it: the call did not run, and its return path has.
+/// It runs braked in a kill-custody section of its own with interrupts
+/// enabled, as a system call does, because a filter may take thousands of
+/// steps and ending the thread takes locks.
+#[cold]
+#[inline(never)]
+fn refused_at_entry(thread: &crate::signal::ThreadSignals, frame: &mut SyscallFrame) -> bool {
+    use super::seccomp::Refusal;
+    const CLASS: super::class::SyscallClass = super::class::SyscallClass::Braked;
+    let custody = crate::task::thread::KillCustody::enter_syscall_as(CLASS);
+    x86_64::instructions::interrupts::enable();
+    let number = frame.syscall_number();
+    let refusal = super::seccomp::refusal(thread, number, frame.rip, frame.args().into());
+    if let Some(refusal) = refusal {
+        trace_entry(number);
+        let value = match refusal {
+            Refusal::Return(value) => value,
+            // As for exit: the reschedule check in entry.asm switches away.
+            Refusal::End(code) => {
+                super::handlers::end_thread(code);
+                0
+            }
+        };
+        trace_exit(value as i64);
+        frame.set_return_value(value);
+    }
+    crate::task::thread::syscall_return_braked(CLASS);
+    drop(custody);
+    if refusal.is_none() {
+        x86_64::instructions::interrupts::disable();
+        return false;
+    }
+    check_and_deliver_signals_on_syscall_return(frame);
+    crate::task::thread::resume_user_time();
+    crate::irq_log::flush_local_try();
+    crate::per_cpu::preempt_enable();
+    true
 }
 
 // Assembly functions defined in entry.s
