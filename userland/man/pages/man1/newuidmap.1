@@ -1,0 +1,68 @@
+.TH NEWUIDMAP 1 "December 2026" Wonderland "User Commands"
+.SH NAME
+newuidmap \- set the user ID map of a user namespace
+.SH SYNOPSIS
+.B newuidmap
+.I pid uid loweruid count
+[\fIuid loweruid count\fR]...
+.SH DESCRIPTION
+Write the user ID map of the user namespace that process
+.I pid
+is in. Each set of three numbers maps
+.I count
+IDs: those from
+.I uid
+on inside the namespace are those from
+.I loweruid
+on outside it. The numbers may be decimal, octal with a leading 0, or
+hexadecimal with a leading 0x.
+.PP
+The kernel lets an ordinary user map only that user's own ID. newuidmap is
+installed set\-user\-ID root to map more, and it checks each request
+itself:
+.IP \(bu 2
+The process must belong to the caller, by both user ID and group ID. The
+command opens /proc/\fIpid\fR once, and it checks the owner and writes the map
+through that one handle, so another process that takes the same number
+cannot get the map.
+.IP \(bu 2
+Each set must be the caller's own user ID with a
+.I count
+of 1, or lie within the ranges that /etc/subuid gives the caller. Ranges
+that meet count as one.
+.PP
+Anything it cannot check is refused, and then no map is written. The kernel
+takes a map once for each namespace.
+.SH OPTIONS
+.TP
+.B \-\-help
+Show the help and exit.
+.TP
+.B \-\-version
+Show the version and exit.
+.SH EXIT STATUS
+0 when the map is set, and 1 otherwise.
+.SH FILES
+.TP
+/etc/subuid
+The ranges of each user, one a line:
+.IR owner : start : count ,
+where the owner is a login name or a user ID. A login name made up of digits
+alone gives no one a range.
+.TP
+/proc/\fIpid\fR/uid_map
+The map.
+.SH NOTES
+On a kernel without user namespaces there is no such map, and newuidmap says
+that it cannot open the file.
+.SH EXAMPLE
+A user with the ID 1000 and the line
+.B alice:100000:65536
+in /etc/subuid can be root in a new namespace, with 65535 more IDs:
+.PP
+.EX
+unshare -U sleep 60 &
+newuidmap $! 0 1000 1 1 100000 65535
+.EE
+.SH SEE ALSO
+newgidmap(1), getsubids(1), unshare(1), subuid(5), user_namespaces(7)

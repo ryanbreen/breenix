@@ -1,0 +1,30 @@
+{
+  "format": 1,
+  "program": "swapon",
+  "binary": "swapon",
+  "provenance": "swapon(8) and fstab(5); the fixture's /proc/swaps and /etc/fstab stand in for the box's.",
+  "cases": [
+    {"id":"summary","argv":["-s"],"source":"gnu","fixture":"used","env":{"BTEST_ROOT":"1","BTEST_ACCOUNTS":"1"}},
+    {"id":"list","argv":[],"source":"gnu","fixture":"used","env":{"BTEST_ROOT":"1","BTEST_ACCOUNTS":"1"}},
+    {"id":"show","argv":["--show"],"source":"gnu","fixture":"used","env":{"BTEST_ROOT":"1","BTEST_ACCOUNTS":"1"}},
+    {"id":"show-columns","argv":["--show=PRIO,NAME,USED"],"source":"gnu","fixture":"used","env":{"BTEST_ROOT":"1","BTEST_ACCOUNTS":"1"}},
+    {"id":"show-raw","argv":["--show","--bytes","--noheadings","--raw"],"source":"gnu","fixture":"used","env":{"BTEST_ROOT":"1","BTEST_ACCOUNTS":"1"}},
+    {"id":"show-every","argv":["--output-all"],"source":"gnu","fixture":"used","env":{"BTEST_ROOT":"1","BTEST_ACCOUNTS":"1"}},
+    {"id":"summary-none","argv":["-s"],"source":"gnu","fixture":"none","env":{"BTEST_ROOT":"1","BTEST_ACCOUNTS":"1"}},
+    {"id":"show-none","argv":["--show"],"source":"gnu","fixture":"none","env":{"BTEST_ROOT":"1","BTEST_ACCOUNTS":"1"}},
+    {"id":"all-skipped","argv":["-a"],"source":"gnu","fixture":"none","env":{"BTEST_ROOT":"1","BTEST_ACCOUNTS":"1"}},
+    {"id":"all-verbose","argv":["-av"],"source":"gnu","fixture":"none","env":{"BTEST_ROOT":"1","BTEST_ACCOUNTS":"1"}},
+    {"id":"all-gone","argv":["-a","-T","gone.fstab"],"source":"gnu","fixture":"none","env":{"BTEST_ROOT":"1","BTEST_ACCOUNTS":"1"}},
+    {"id":"all-ifexists","argv":["-a","-e","-T","gone.fstab"],"source":"gnu","fixture":"none","env":{"BTEST_ROOT":"1","BTEST_ACCOUNTS":"1"}},
+    {"id":"gone","argv":["gone"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"gone-options","argv":["-v","-f","-p","3","-d","-o","pri=9,discard=once","gone"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"gone-two","argv":["gone","gone-too"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"label-gone","argv":["-L","gone"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"uuid-gone","argv":["-U","01234567-89ab-cdef-0123-456789abcdef"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"bad-priority","argv":["-p","high","gone"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"bad-discard","argv":["--discard=never","gone"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"bad-column","argv":["--show=NAME,NOPE"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"exclusive","argv":["-a","-s"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"bad-option","argv":["-Z"],"source":"gnu","env":{"BTEST_ROOT":"1"}}
+  ]
+}

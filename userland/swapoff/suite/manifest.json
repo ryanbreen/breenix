@@ -1,0 +1,16 @@
+{
+  "format": 1,
+  "program": "swapoff",
+  "binary": "swapoff",
+  "provenance": "swapoff(8) and fstab(5); the fixture's /proc/swaps and /etc/fstab stand in for the box's.",
+  "cases": [
+    {"id":"all-none","argv":["-a"],"source":"gnu","fixture":"none","env":{"BTEST_ROOT":"1","BTEST_ACCOUNTS":"1"}},
+    {"id":"all-verbose","argv":["--all","--verbose"],"source":"gnu","fixture":"none","env":{"BTEST_ROOT":"1","BTEST_ACCOUNTS":"1"}},
+    {"id":"label-gone","argv":["-L","gone"],"source":"gnu","fixture":"none","env":{"BTEST_ROOT":"1","BTEST_ACCOUNTS":"1"}},
+    {"id":"uuid-gone","argv":["-v","-U","01234567-89ab-cdef-0123-456789abcdef"],"source":"gnu","fixture":"none","env":{"BTEST_ROOT":"1","BTEST_ACCOUNTS":"1"}},
+    {"id":"tag-gone","argv":["LABEL=gone"],"source":"gnu","fixture":"none","env":{"BTEST_ROOT":"1","BTEST_ACCOUNTS":"1"}},
+    {"id":"user","argv":["gone"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"no-operand","argv":[],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"bad-option","argv":["-Z"],"source":"gnu","env":{"BTEST_ROOT":"1"}}
+  ]
+}
