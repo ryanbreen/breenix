@@ -477,6 +477,11 @@ pub fn is_mount_root(id: usize, ino: u64) -> bool {
     table.get(id).is_some_and(|m| m.root == ino) || table.enter((id, ino)).is_some()
 }
 
+/// Whether a mount covers directory `ino` of mount `id`, or is a bind of it.
+pub fn directory_in_use(id: usize, ino: u64) -> bool {
+    mount_table().in_use((id, ino))
+}
+
 pub fn path_is_mount(path: &[u8]) -> bool {
     mount_table().iter().any(|m| m.path == path)
 }

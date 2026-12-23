@@ -152,6 +152,28 @@ fn binds_show_a_subtree_and_unmount_alone() {
     assert_eq!(mount_ops::unmount(tree.root, tree.fs.root().unwrap(), false), None, "the root stays");
 }
 
+/// rmdir(2) of a mount point is EBUSY by whatever name reaches it. The table
+/// says so, since holding the directory no longer refuses its removal.
+#[test]
+fn a_mount_point_and_a_bind_source_are_in_use_through_every_name() {
+    let tree = Tree::new();
+    let id = tree.tmpfs(b"a", RW, b"");
+    let (fs, node) = root_of(id);
+    let [sub, other] = [&b"sub"[..], b"other"].map(|name| directory(fs.as_ref(), node.ino, name));
+    let shown = directory(fs.as_ref(), node.ino, b"shown");
+    mount_ops::bind(id, node, tree.at_root(b"b")).unwrap();
+    let alias = at(b"/b");
+    mount_ops::new_tmpfs(tree.place(id, fs.root().unwrap(), b"sub", b"/a/sub"), b"t".to_vec(), RW, b"").unwrap();
+    mount_ops::bind(id, fs.open(shown).unwrap(), tree.at_root(b"a b")).unwrap();
+    for mount in [id, alias] {
+        assert!(registry::directory_in_use(mount, sub), "a mount point");
+        assert!(registry::directory_in_use(mount, shown), "a bind's source");
+        assert!(!registry::directory_in_use(mount, other));
+    }
+    registry::unmount(at(b"/a/sub"), false).unwrap();
+    assert!(!registry::directory_in_use(alias, sub));
+}
+
 #[test]
 fn a_move_keeps_the_mount_and_the_mounts_below_it() {
     let tree = Tree::new();

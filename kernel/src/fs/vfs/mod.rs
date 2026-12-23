@@ -419,7 +419,7 @@ pub enum NewNode<'a> {
 /// A backend rechecks it under mutation exclusion, after any wait, and returns
 /// EAGAIN without mutation if it changed. The caller then repeats lookup and
 /// its credential checks. Only the parent is held: pinning the victim would
-/// itself make an otherwise empty directory busy.
+/// itself keep a removed directory's inode until the caller let go of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Remove {
     pub directory: bool,

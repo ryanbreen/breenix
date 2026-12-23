@@ -1,8 +1,8 @@
 //! #4184 and ruling DEV-675(1)(b)-(c): rmdir(2) of a directory someone holds.
 //! With entries it is ENOTEMPTY, held or not. Empty, it goes, and the holder
 //! keeps an unlinked directory with no entries that takes no new one (POSIX
-//! rmdir). On BreenFS the removal's records are those of a directory nobody
-//! holds, so a crash or a remount has nothing left to reclaim.
+//! rmdir). On BreenFS the removal's records are those of a directory that is
+//! not held, so a crash or a remount leaves no orphan of it to reclaim.
 use crate::{
     attrs::InodeAttrs,
     block::cache::BufferCache,
@@ -54,7 +54,7 @@ fn listed(fs: &Arc<dyn FileSystem>, node: &Arc<VNode>) -> Vec<Vec<u8>> {
     names
 }
 
-/// The contract every writable backend shares, on an empty root.
+/// The contract BreenFS, tmpfs, and ext2 share, on an empty root.
 fn removes_a_held_directory(fs: Arc<dyn FileSystem>) {
     let root = fs.root().unwrap();
     let links = fs.getattr(root).unwrap().nlink;
@@ -199,4 +199,18 @@ fn a_held_directory_leaks_no_space() {
         (live.free_blocks, live.free_inodes, again.free_blocks, again.free_inodes)
     };
     assert_eq!(settled(4_184_020, true), settled(4_184_030, false));
+}
+
+/// open(2): O_DIRECTORY on anything but a directory is ENOTDIR, a symbolic
+/// link that O_NOFOLLOW kept from being followed included (#4238).
+#[test]
+fn a_directory_open_of_a_symbolic_link_is_enotdir() {
+    use crate::open_directory::{check_kind, O_DIRECTORY, O_NOFOLLOW, O_RDONLY, O_WRONLY};
+    let link = |flags| check_kind(NodeKind::Symlink, flags);
+    assert_eq!(link(O_DIRECTORY | O_NOFOLLOW), Err(ENOTDIR as u64));
+    assert_eq!(link(O_NOFOLLOW), Err(ELOOP as u64));
+    assert_eq!(check_kind(NodeKind::Regular, O_DIRECTORY), Err(ENOTDIR as u64));
+    assert_eq!(check_kind(NodeKind::Regular, O_WRONLY), Ok(()));
+    assert_eq!(check_kind(NodeKind::Directory, O_DIRECTORY | O_NOFOLLOW | O_RDONLY), Ok(()));
+    assert_eq!(check_kind(NodeKind::Directory, O_WRONLY), Err(EISDIR as u64));
 }

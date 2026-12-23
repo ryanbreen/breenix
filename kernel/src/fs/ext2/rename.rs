@@ -170,7 +170,7 @@ impl Ext2Fs {
                     if !is_directory_empty(&data) {
                         return Err(RenameError::NotEmpty);
                     }
-                    // As rmdir: a held directory keeps its inode and blocks.
+                    // Unlike rmdir, rename does not replace a held directory.
                     if self
                         .live_inodes
                         .get(ino)

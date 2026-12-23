@@ -100,6 +100,11 @@ impl Mount {
                 },
             )
             .unwrap();
+        // A pin left on a removed directory, the cache's own included, would
+        // still answer for it.
+        if directory {
+            assert_eq!(self.fs.getattr(victim), Err(Errno(ENOENT)), "a pin outlived the directory's removal");
+        }
     }
 
     fn passes(&self) -> u64 {
@@ -713,10 +718,11 @@ fn unlink_and_rmdir_drop_positive_entries_and_allow_name_reuse() {
         owner: root.fs.getattr(dir).unwrap().attrs.uid,
         parent: root.fs.getattr(root.root).unwrap().attrs,
     };
-    assert_eq!(root.fs.remove(root.root, b"d", remove), Err(Errno(EBUSY)));
-    drop(open);
-    root.remove(root.root, b"d", dir, true);
+    assert_eq!(root.fs.remove(root.root, b"d", remove), Ok(()));
     assert_eq!(stat(b"/d", &cred), Err(ENOENT as u64));
+    assert_eq!(root.fs.getattr(dir).unwrap().nlink, 0);
+    drop(open);
+    assert_eq!(root.fs.getattr(dir), Err(Errno(ENOENT)));
     let replacement = root.file(root.root, b"d");
     assert_eq!(stat(b"/d", &cred).unwrap().ino, replacement);
 }
@@ -2132,8 +2138,8 @@ fn a_file_name_fill_keeps_a_colliding_file_name_in_a_free_way() {
 // directories D and E share one bucket; X is a directory elsewhere in the
 // set. After X, A, B, D and C fill, the bucket holds D in its first way and
 // C in its second, so E's fill must reuse C's way, or C's index entry is
-// lost and a later reuse of C's way unindexes E's pin: rmdir then counts
-// the cache's own pin and returns EBUSY.
+// lost and a later reuse of C's way unindexes E's pin: the cache's own pin
+// then outlives E's removal, which `Mount::remove` checks.
 #[test]
 fn a_directory_fill_reuses_a_file_in_its_bucket_second_way() {
     use crate::vfs::path_cache::cost_test;

@@ -285,6 +285,16 @@ impl<B> MountTable<B> {
             .map(|m| (m.id, m.root))
     }
 
+    /// Whether a mount covers directory `key` or shows it as its root, named
+    /// through any mount of the same storage.
+    pub fn in_use(&self, key: InodeKey) -> bool {
+        let stored = |(id, ino): InodeKey| {
+            (self.get(id).and_then(|m| m.bind).map_or(id, |(storage, _)| storage), ino)
+        };
+        let key = stored(key);
+        self.entries.iter().any(|m| m.cover.map(stored) == Some(key) || m.bind == Some(key))
+    }
+
     pub fn remove(&mut self, id: usize, force: bool) -> Result<Entry<B>, Errno> {
         let at = self
             .entries

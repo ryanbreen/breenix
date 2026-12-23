@@ -16,8 +16,9 @@
 //! held by a VNode, and its pathname is derived from the directory
 //! itself, by walking `..` entries, whenever it is needed. A rename of the
 //! directory or of an ancestor is therefore seen at once, and the handle keeps
-//! the directory from being removed (rmdir fails with EBUSY) or its inode
-//! reused while it is anyone's working directory.
+//! the directory's inode from being reused while it is anyone's working
+//! directory. rmdir can still remove it: looking up a name from a removed
+//! directory, `.` and `..` included, is ENOENT.
 //!
 //! A process's root directory is `/` unless it has called chroot: then an
 //! absolute pathname, and an absolute symlink target, start from that
