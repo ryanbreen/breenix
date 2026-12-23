@@ -144,7 +144,9 @@ fn groups(data: &[u8], out: &mut impl Write, mime: bool) -> io::Result<()> {
     Ok(())
 }
 
-fn encode(
+/// Write the header, the data, and the end line. shar(1) also stores its
+/// binary files so.
+pub fn encode(
     mut input: impl Read,
     out: &mut impl Write,
     mode: u32,

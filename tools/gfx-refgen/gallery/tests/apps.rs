@@ -94,11 +94,11 @@ fn system_check_reads_back_only_a_scroll_bar_it_drew() {
         let long = system_check(100);
         let good = readback::scroll_bar(&long, size, scale as i32, |p| capture(&long, scale, p)).unwrap();
         assert!(good.ends_with("2 pixels exact"), "{good}");
-        let (track, _) = long.scrolled().unwrap();
+        let (_, thumb, _) = long.scrolled().unwrap();
         let bad = readback::scroll_bar(&long, size, scale as i32, |p| {
             capture(&long, scale, p)?;
             let s = scale as i32;
-            p[((track.y * s * check::WIDTH * s + track.x * s) * 4) as usize] ^= 0x40;
+            p[((thumb.center_y() * s * check::WIDTH * s + thumb.center_x() * s) * 4) as usize] ^= 0x40;
             Ok::<_, String>(())
         }).unwrap();
         assert!(bad.contains("scrollbar layout FAILED"), "{bad}");

@@ -1,0 +1,206 @@
+{
+  "format": 1,
+  "program": "manpath",
+  "binary": "manpath",
+  "provenance": "man-db 2.13.1 manpath in the pinned Debian image",
+  "cases": [
+    {
+      "id": "variable",
+      "argv": [],
+      "source": "gnu",
+      "fixture": "tree",
+      "env": {
+        "MANPATH": "/x:/y"
+      }
+    },
+    {
+      "id": "variable-quiet",
+      "argv": [
+        "-q"
+      ],
+      "source": "gnu",
+      "fixture": "tree",
+      "env": {
+        "MANPATH": "/x:/y"
+      }
+    },
+    {
+      "id": "variable-long",
+      "argv": [
+        "--quiet"
+      ],
+      "source": "gnu",
+      "fixture": "tree",
+      "env": {
+        "MANPATH": "/x"
+      }
+    },
+    {
+      "id": "relative",
+      "argv": [
+        "-q"
+      ],
+      "source": "gnu",
+      "fixture": "tree",
+      "env": {
+        "MANPATH": "a/man:b/man"
+      }
+    },
+    {
+      "id": "duplicate",
+      "argv": [
+        "-q"
+      ],
+      "source": "gnu",
+      "fixture": "tree",
+      "env": {
+        "MANPATH": "a/man:b/man:a/man"
+      }
+    },
+    {
+      "id": "config",
+      "argv": [
+        "-q",
+        "-C",
+        "conf"
+      ],
+      "source": "gnu",
+      "fixture": "tree",
+      "env": {
+        "MANPATH": "/x"
+      }
+    },
+    {
+      "id": "config-long",
+      "argv": [
+        "-q",
+        "--config-file=conf"
+      ],
+      "source": "gnu",
+      "fixture": "tree",
+      "env": {
+        "MANPATH": "/x"
+      }
+    },
+    {
+      "id": "config-bad",
+      "argv": [
+        "-C",
+        "bad"
+      ],
+      "source": "gnu",
+      "fixture": "tree"
+    },
+    {
+      "id": "config-none",
+      "argv": [
+        "-q",
+        "-C",
+        "none"
+      ],
+      "source": "gnu",
+      "fixture": "tree",
+      "env": {
+        "MANPATH": "/x"
+      }
+    },
+    {
+      "id": "catpath",
+      "argv": [
+        "-q",
+        "-c",
+        "-C",
+        "conf"
+      ],
+      "source": "gnu",
+      "fixture": "tree",
+      "env": {
+        "MANPATH": "/x:/y:/z"
+      }
+    },
+    {
+      "id": "catpath-long",
+      "argv": [
+        "-q",
+        "--catpath",
+        "-C",
+        "conf"
+      ],
+      "source": "gnu",
+      "fixture": "tree",
+      "env": {
+        "MANPATH": "/x"
+      }
+    },
+    {
+      "id": "personal",
+      "argv": [
+        "-q",
+        "-c"
+      ],
+      "source": "gnu",
+      "fixture": "personal",
+      "env": {
+        "MANPATH": "/x"
+      }
+    },
+    {
+      "id": "systems",
+      "argv": [
+        "-q",
+        "-m",
+        "foo,bar"
+      ],
+      "source": "gnu",
+      "fixture": "tree",
+      "env": {
+        "MANPATH": "b/man"
+      }
+    },
+    {
+      "id": "systems-long",
+      "argv": [
+        "-q",
+        "--systems=foo:man"
+      ],
+      "source": "gnu",
+      "fixture": "tree",
+      "env": {
+        "MANPATH": "b/man"
+      }
+    },
+    {
+      "id": "systems-variable",
+      "argv": [
+        "-q"
+      ],
+      "source": "gnu",
+      "fixture": "tree",
+      "env": {
+        "MANPATH": "b/man",
+        "SYSTEM": "foo"
+      }
+    },
+    {
+      "id": "systems-none",
+      "argv": [
+        "-q",
+        "-m",
+        "none"
+      ],
+      "source": "gnu",
+      "fixture": "tree",
+      "env": {
+        "MANPATH": "b/man"
+      }
+    },
+    {
+      "id": "bad-option",
+      "argv": [
+        "--nosuch"
+      ],
+      "source": "gnu",
+      "fixture": "tree"
+    }
+  ]
+}

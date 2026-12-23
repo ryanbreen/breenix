@@ -1,0 +1,28 @@
+File: split.info,  Node: Top,  Next: One,  Up: (dir)
+
+Split
+*****
+
+See *note the spot::.
+
+* Menu:
+
+* One::
+* Two::
+
+File: split.info,  Node: One,  Next: Two,  Prev: Top,  Up: Top
+
+1 One
+*****
+
+The first.
+
+File: split.info,  Node: Two,  Prev: One,  Up: Top
+
+2 Two
+*****
+
+The second.
+
+The spot is here.
+

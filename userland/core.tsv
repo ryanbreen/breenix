@@ -1,5 +1,6 @@
 # Workspace member paths. Top-level members are commands.
 # Dispatcher and support packages
+accessdb
 accton
 addgroup
 addpart
@@ -8,6 +9,7 @@ adduser
 adjtimex
 agetty
 anacron
+apropos
 ar
 arch
 arp
@@ -41,6 +43,7 @@ bzmore
 cal
 captoinfo
 cat
+catman
 cfdisk
 chacl
 chage
@@ -155,6 +158,7 @@ getconf
 getent
 getfacl
 getfattr
+getkeycodes
 getopt
 getsubids
 gettext
@@ -189,6 +193,7 @@ ifconfig
 ifdown
 ifup
 inetd
+info
 infocmp
 infotocap
 install
@@ -204,6 +209,7 @@ irqtop
 isosize
 join
 kbd_mode
+kbdinfo
 kbdrate
 kill
 killall
@@ -217,9 +223,11 @@ ldd
 less
 lessecho
 lesskey
+lexgrog
 link
 ln
 loadkeys
+loadunimap
 locale
 localedef
 locate
@@ -258,6 +266,10 @@ lzmore
 lzop
 m4
 man
+man-recode
+manconv
+mandb
+manpath
 mapscrn
 mcookie
 md5sum
@@ -297,6 +309,7 @@ nm
 nohup
 nologin
 nproc
+nroff
 nslookup
 ntpd
 numfmt
@@ -326,6 +339,10 @@ printf
 prlimit
 prtstat
 ps
+psfaddtable
+psfgettable
+psfstriptable
+psfxtable
 psh
 pslog
 pstree
@@ -391,6 +408,8 @@ sha224sum
 sha256sum
 sha384sum
 sha512sum
+shar
+showconsolefont
 showkey
 shred
 shuf
@@ -457,10 +476,13 @@ umount
 uname
 uncompress
 unexpand
+unicode_start
+unicode_stop
 uniq
 unix2dos
 unlink
 unlzma
+unshar
 unxz
 unzip
 unzstd
@@ -491,6 +513,7 @@ watchdog
 wc
 wdctl
 wget
+whatis
 whereis
 which
 who
@@ -528,6 +551,7 @@ zipsplit
 zless
 zmore
 znew
+zsoelim
 zstd
 zstdcat
 zstdgrep
@@ -576,6 +600,7 @@ crates/bu-lzo
 crates/bu-lzw
 crates/bu-machine
 crates/bu-magic
+crates/bu-man
 crates/bu-minix
 crates/bu-mount
 crates/bu-netcfg
@@ -586,6 +611,7 @@ crates/bu-part
 crates/bu-pcre
 crates/bu-probe
 crates/bu-proc
+crates/bu-psf
 crates/bu-quote
 crates/bu-regex
 crates/bu-roff

@@ -1,0 +1,28 @@
+.pl 10
+.de HD
+'sp 1
+.tl 'left'center'right'
+'sp 1
+..
+.de FO
+'sp 1
+.tl 'page'%'end'
+'bp
+..
+.wh 0 HD
+.wh -3 FO
+.nf
+1
+2
+3
+4
+5
+6
+7
+8
+9
+.bp
+after
+.pn 7
+.bp
+seven

@@ -1,0 +1,68 @@
+.TH PSFADDTABLE 1 "December 2026" "Wonderland" "User Commands"
+.SH NAME
+psfaddtable \- add a Unicode table to a console font
+.SH SYNOPSIS
+.B psfaddtable
+.I infont intable outfont
+.SH DESCRIPTION
+psfaddtable writes the console font \fIinfont\fR to \fIoutfont\fR with the
+Unicode table that the text file \fIintable\fR describes, which says what
+characters each glyph of the font shows. A table that \fIinfont\fR already
+has is replaced.
+.PP
+\fIinfont\fR and \fIintable\fR may be \-, standard input, and \fIoutfont\fR
+may be \-, standard output.
+.SH OPTIONS
+.TP
+.BR \-h ", " \-\-help
+Show usage.
+.TP
+.BR \-V ", " \-\-version
+Show the release.
+.SH TABLE FILE FORMAT
+Each line starts with the number of a glyph, from 0, in decimal, octal with a
+leading 0, or hexadecimal with 0x. The characters the glyph shows follow it,
+each written U+ and four hexadecimal digits, separated by blanks. A sequence
+of characters that the glyph shows together is written with commas:
+.PP
+.nf
+    # An A, an A with an acute accent, and a B.
+    0x41  U+0041
+    0x42  U+00c1 U+0041,U+0301
+    0x43  U+0042
+.fi
+.PP
+A line may name a range of glyphs instead, followed by a range of as many
+characters, or by \fBidem\fR when each glyph shows the character of its own
+number:
+.PP
+.nf
+    0x20-0x7e  idem
+    0x80-0x83  U+2580-U+2583
+.fi
+.PP
+A # starts a comment, and empty lines are skipped. A glyph may have several
+lines, whose characters add up, and one that no line names has none. The rest
+of a line that psfaddtable does not understand is reported and ignored. The
+last line must end with a newline.
+.SH EXIT STATUS
+0 on success, 64 for a usage error, 65 when an input file is not a font or a
+line of the table cannot be used,
+66 when an input file cannot be opened, 73 when an output file cannot be
+opened, and 74 when it cannot be written.
+.SH NOTES
+Both forms of PC Screen Font are read, the first (256 or 512 glyphs, 8 pixels
+wide) and the second (any number, any width), and a font is written in the
+form it was read in. A font without either form's header is refused.
+.PP
+Every file is opened before any is read, so an output file is emptied even
+when the font turns out to be bad.
+An output file that is also an input file
+under any name is refused, with status 73, and nothing is changed.
+.PP
+A glyph's single characters are written before its sequences, whatever their
+order in \fIintable\fR, because the format cannot tell a character after a
+sequence from one more character of it. kbd's psfaddtable keeps their order,
+and such a character is then read back as part of the sequence.
+.SH SEE ALSO
+.BR psfgettable (1), " " psfstriptable (1), " " psfxtable (1), " " setfont (8)

@@ -1,0 +1,22 @@
+.TH X 1
+.SH A
+.B bold words here
+.I italic words
+.BR bold roman bold
+.BI bold italic
+.IB italic bold
+.IR italic roman
+.RB roman bold
+.RI roman italic
+.SM small
+.SB small bold
+.B
+next line bold
+plain
+.I
+next line italic
+plain
+.BR a b c d e f
+.B "quoted  spaces"
+.BR foo (1),
+.BR bar (2).

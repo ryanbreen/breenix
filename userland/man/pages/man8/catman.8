@@ -1,0 +1,59 @@
+.TH CATMAN 8 "December 2026" "Wonderland" "System Administration"
+.SH NAME
+catman \- format manual pages ahead of time
+.SH SYNOPSIS
+\fBcatman\fR [\fIOPTION\fR...] [\fISECTION\fR]...
+.SH DESCRIPTION
+Format each page in the given sections and keep the text, compressed, in a
+directory such as cat1. It is beside the hierarchy's index, which mandb(8) must
+have made. A page whose text is as new as the page itself is left alone.
+.PP
+Without SECTION, the sections are those in MANSECT, or else those of the
+SECTION line in the configuration, or else 1, n, l, 8, 3, 0, 2, 3type, 3posix,
+3pm, 3perl, 3am, 5, 4, 9, 6, and 7.
+.PP
+Pages are formatted as man(1) formats them for a terminal of 80 columns, in
+UTF-8 without fonts. Tables, equations, and pictures are kept as they are in the
+source when no preprocessor for them is installed.
+.PP
+man(1) does not need the result. It formats a page when it is read.
+.SH OPTIONS
+.TP
+\fB\-C\fR, \fB\-\-config\-file\fR=\fIFILE\fR
+Read FILE instead of ~/.manpath. The system's /etc/manpath.config is read
+after it (manpath(5)).
+.TP
+\fB\-d\fR, \fB\-\-debug\fR
+Show on standard error the configuration that was read.
+.TP
+\fB\-M\fR, \fB\-\-manpath\fR=\fIPATH\fR
+Format these colon-separated hierarchies. The default is MANPATH, or else every
+hierarchy that MANDB_MAP names in the configuration.
+.TP
+\fB\-?\fR, \fB\-\-help\fR
+Show the help and exit.
+.TP
+\fB\-\-usage\fR
+Show the synopsis and exit.
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Show the version and exit.
+.SH EXIT STATUS
+0 on success, 1 for a usage, configuration, or operational error, and 3 when a
+page could not be formatted. The others are still formatted then, and the page's
+last text is kept. An index that cannot be read, or a directory that cannot be
+written, is an operational error, and gives 1 even when a page failed too.
+.SH ENVIRONMENT
+.TP
+.B MANPATH
+The hierarchies to format without -M.
+.TP
+.B MANSECT
+The sections to format, separated by colons.
+.SH EXAMPLE
+.EX
+mandb ~/man
+catman -M ~/man 1 8
+.EE
+.SH SEE ALSO
+man(1), nroff(1), manpath(5), mandb(8)

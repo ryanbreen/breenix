@@ -1,0 +1,7 @@
+.nf
+a  b   c
+	tab	tab
+long line that is certainly longer than the sixty five column line length used by default here
+.fi
+filled text
+again

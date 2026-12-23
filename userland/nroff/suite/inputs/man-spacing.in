@@ -1,0 +1,15 @@
+.TH X 1
+.SH A
+.PD 0
+.TP
+a
+one
+.TP
+b
+two
+.PD
+.TP
+c
+three
+.PP
+x

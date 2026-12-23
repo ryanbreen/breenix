@@ -1,0 +1,36 @@
+.TH X 1
+.SH A
+intro
+.TP
+a
+short tag
+.TP 4
+ab
+four
+.TP
+abcdef
+still four
+.TP 20
+.BR \-x ", " \-\-xx
+twenty
+.TP
+.B tag
+.PP
+para resets
+.TP
+exact7
+six wide
+.TP
+exactl7
+seven wide
+.TP
+.B one
+.TQ
+.B two
+.TQ
+three
+text of the three
+.TP
+tag
+
+blank first

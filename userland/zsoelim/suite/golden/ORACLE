@@ -1,0 +1,15 @@
+a	sha256:f77c28b4e2b1a1cc73cca0f4685c2aa003a840184bec3e358c8f5369d6265b0f zsoelim	man-db 2.13.1-1
+gone	sha256:f77c28b4e2b1a1cc73cca0f4685c2aa003a840184bec3e358c8f5369d6265b0f zsoelim	man-db 2.13.1-1
+nested	sha256:f77c28b4e2b1a1cc73cca0f4685c2aa003a840184bec3e358c8f5369d6265b0f zsoelim	man-db 2.13.1-1
+text	sha256:f77c28b4e2b1a1cc73cca0f4685c2aa003a840184bec3e358c8f5369d6265b0f zsoelim	man-db 2.13.1-1
+short	sha256:f77c28b4e2b1a1cc73cca0f4685c2aa003a840184bec3e358c8f5369d6265b0f zsoelim	man-db 2.13.1-1
+short-inc	sha256:f77c28b4e2b1a1cc73cca0f4685c2aa003a840184bec3e358c8f5369d6265b0f zsoelim	man-db 2.13.1-1
+comment	sha256:f77c28b4e2b1a1cc73cca0f4685c2aa003a840184bec3e358c8f5369d6265b0f zsoelim	man-db 2.13.1-1
+blocks	sha256:f77c28b4e2b1a1cc73cca0f4685c2aa003a840184bec3e358c8f5369d6265b0f zsoelim	man-db 2.13.1-1
+hierarchy	sha256:f77c28b4e2b1a1cc73cca0f4685c2aa003a840184bec3e358c8f5369d6265b0f zsoelim	man-db 2.13.1-1
+compatible	sha256:f77c28b4e2b1a1cc73cca0f4685c2aa003a840184bec3e358c8f5369d6265b0f zsoelim	man-db 2.13.1-1
+compatible-long	sha256:f77c28b4e2b1a1cc73cca0f4685c2aa003a840184bec3e358c8f5369d6265b0f zsoelim	man-db 2.13.1-1
+missing	sha256:f77c28b4e2b1a1cc73cca0f4685c2aa003a840184bec3e358c8f5369d6265b0f zsoelim	man-db 2.13.1-1
+stdin	sha256:f77c28b4e2b1a1cc73cca0f4685c2aa003a840184bec3e358c8f5369d6265b0f zsoelim	man-db 2.13.1-1
+stdin-dash	sha256:f77c28b4e2b1a1cc73cca0f4685c2aa003a840184bec3e358c8f5369d6265b0f zsoelim	man-db 2.13.1-1
+bad-option	sha256:f77c28b4e2b1a1cc73cca0f4685c2aa003a840184bec3e358c8f5369d6265b0f zsoelim	man-db 2.13.1-1

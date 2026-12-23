@@ -1,0 +1,19 @@
+{
+  "format": 1,
+  "program": "psfstriptable",
+  "binary": "psfstriptable",
+  "provenance": "PC Screen Font (https://en.wikipedia.org/wiki/PC_Screen_Font) and psfstriptable(1).",
+  "cases": [
+    {"id": "strip", "argv": ["table.psf", "out"], "source": "gnu", "fixture": "fonts", "tree": ["out"]},
+    {"id": "sequences", "argv": ["sequences.psf", "-"], "source": "gnu", "fixture": "fonts"},
+    {"id": "no-table", "argv": ["plain.psf", "-"], "source": "gnu", "fixture": "fonts"},
+    {"id": "long-header", "argv": ["wide.psf", "-"], "source": "gnu", "fixture": "fonts"},
+    {"id": "first-form", "argv": ["one-table.psf", "out"], "source": "gnu", "fixture": "fonts", "tree": ["out"]},
+    {"id": "first-form-sequences", "argv": ["one-sequences.psf", "-"], "source": "gnu", "fixture": "fonts"},
+    {"id": "first-form-512", "argv": ["one-512.psf", "-"], "source": "gnu", "fixture": "fonts"},
+    {"id": "stdin", "argv": ["-", "-"], "source": "gnu", "fixture": "fonts"},
+    {"id": "missing", "argv": ["missing", "out"], "source": "gnu", "fixture": "fonts"},
+    {"id": "not-a-font", "argv": ["bare.fnt", "out"], "source": "gnu", "fixture": "fonts", "tree": ["out"]},
+    {"id": "no-directory", "argv": ["table.psf", "missing/out"], "source": "gnu", "fixture": "fonts"}
+  ]
+}

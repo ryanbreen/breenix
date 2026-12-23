@@ -1,10 +1,9 @@
-//! Formats from setfont(8), psfaddtable(1), and "PC Screen Font"
-//! (https://en.wikipedia.org/wiki/PC_Screen_Font, File format).
-//! Slot counts, row limits, and single u16 keys follow console contract §1.5.
+//! The console font in setfont(8)'s files. bu-psf reads and writes the PSF
+//! container. Slot counts, row limits, and single u16 keys follow console
+//! contract §1.5.
+use bu_psf::{Fault, Form};
 use bu_vt::font::Font;
 
-const PSF1: &[u8] = &[0x36, 4];
-const PSF2: &[u8] = &[0x72, 0xb5, 0x4a, 0x86];
 // Noto has no exportable bitmap. Our reset record carries little-endian
 // (Unicode, slot) pairs so a backup from the boot console is reloadable.
 const BUILTIN: &[u8] = b"Breenix-Noto-1\n";
@@ -70,51 +69,14 @@ pub fn text_map(data: &[u8], slots: usize) -> Result<Vec<[u16; 2]>> {
     validate(map, slots)
 }
 
-enum Table {
-    None,
-    Wide,
-    Utf8,
-}
-fn mappings(mut data: &[u8], slots: usize, table: Table) -> Result<Vec<[u16; 2]>> {
-    let mut map = Vec::new();
-    for pos in 0..slots as u16 {
-        match table {
-            Table::None => break,
-            Table::Wide => {
-                let mut sequence = false;
-                loop {
-                    let (pair, rest) = data.split_at_checked(2).ok_or(BAD_MAP)?;
-                    data = rest;
-                    match u16::from_le_bytes([pair[0], pair[1]]) {
-                        0xffff => break,
-                        0xfffe => sequence = true,
-                        u if !sequence => map.push([u, pos]),
-                        _ => {}
-                    }
-                }
-            }
-            Table::Utf8 => {
-                let end = data.iter().position(|&b| b == 0xff).ok_or(BAD_MAP)?;
-                // The console maps individual BMP keys, so skip
-                // sequence constituents when collecting aliases.
-                for (i, part) in data[..end].split(|&b| b == 0xfe).enumerate() {
-                    let text = std::str::from_utf8(part).map_err(|_| BAD_MAP)?;
-                    if i == 0 {
-                        map.extend(
-                            text.chars()
-                                .filter_map(|c| u16::try_from(c as u32).ok())
-                                .map(|u| [u, pos]),
-                        );
-                    }
-                }
-                data = &data[end + 1..];
-            }
-        }
-    }
-    if !data.is_empty() {
-        return Err(BAD_MAP);
-    }
-    validate(map, slots)
+/// The console maps individual BMP characters, so a font's sequences and
+/// anything past U+ffff are left out.
+fn mappings(table: &bu_psf::Table, slots: usize) -> Result<Vec<[u16; 2]>> {
+    let entries = table.iter().enumerate().flat_map(|(pos, entries)| {
+        let single = entries.iter().filter(|entry| entry.len() == 1);
+        single.filter_map(move |entry| Some([u16::try_from(entry[0]).ok()?, pos as u16]))
+    });
+    validate(entries.collect(), slots)
 }
 
 pub fn decode(data: &[u8]) -> Result<Font> {
@@ -136,59 +98,37 @@ pub fn decode(data: &[u8]) -> Result<Font> {
             ..Font::default()
         });
     }
-    let (offset, slots, height, table) = if data.starts_with(PSF1) {
-        if data.len() < 4 || data[2] > 5 {
-            return Err(INVALID);
-        }
-        (
-            4,
-            if data[2] & 1 == 0 { 256 } else { 512 },
-            data[3] as usize,
-            if data[2] & 6 != 0 {
-                Table::Wide
-            } else {
-                Table::None
-            },
-        )
-    } else if data.starts_with(PSF2) {
-        let header = data.get(..32).ok_or(INVALID)?;
-        let field = |i: usize| u32::from_le_bytes(header[i..i + 4].try_into().unwrap()) as usize;
-        if field(4) != 0
-            || field(8) < 32
-            || field(12) > 1
-            || field(20) != field(24)
-            || field(28) != 8
-        {
-            return Err(INVALID);
-        }
-        (
-            field(8),
-            field(16),
-            field(24),
-            if field(12) == 1 {
-                Table::Utf8
-            } else {
-                Table::None
-            },
-        )
-    } else {
-        (0, 256, data.len() / 256, Table::None)
+    let font = match bu_psf::decode(data) {
+        Ok(font) => font,
+        // No header: 256 bare glyphs.
+        Err(Fault::Magic) if !data.is_empty() && data.len() % 256 == 0 => bu_psf::Font {
+            form: Form::One,
+            width: 8,
+            height: (data.len() / 256) as u32,
+            size: data.len() / 256,
+            glyphs: data.to_vec(),
+            count: 256,
+            table: None,
+        },
+        Err(Fault::Short | Fault::Encoding | Fault::Trailing) => return Err(BAD_MAP),
+        Err(_) => return Err(INVALID),
     };
-    if !matches!(slots, 256 | 512) || !(1..=32).contains(&height) {
+    if font.width != 8
+        || font.size != font.height as usize
+        || !matches!(font.count, 256 | 512)
+        || !(1..=32).contains(&font.size)
+    {
         return Err(INVALID);
     }
-    let (bitmap, tail) = data
-        .get(offset..)
-        .and_then(|d| d.split_at_checked(slots * height))
-        .ok_or(INVALID)?;
-    let mut rows = vec![[0; 32]; slots];
-    for (slot, glyph) in rows.iter_mut().zip(bitmap.chunks_exact(height)) {
-        slot[..height].copy_from_slice(glyph);
+    let mut rows = vec![[0; 32]; font.count];
+    for (slot, glyph) in rows.iter_mut().zip(font.glyphs.chunks_exact(font.size)) {
+        slot[..font.size].copy_from_slice(glyph);
     }
+    let table = font.table.unwrap_or_default();
     Ok(Font {
         rows,
-        height: height as u16,
-        map: mappings(tail, slots, table)?,
+        height: font.height as u16,
+        map: mappings(&table, font.count)?,
     })
 }
 
@@ -203,32 +143,22 @@ pub fn encode(font: &Font, full: bool) -> Result<Vec<u8>> {
         }
         return Ok(out);
     }
-    let mut out = PSF2.to_vec();
-    let height = u32::from(font.height);
-    for word in [
-        0,
-        32,
-        u32::from(!pairs.is_empty()),
-        font.rows.len() as u32,
-        height,
-        height,
-        8,
-    ] {
-        out.extend(word.to_le_bytes());
+    let mut table = (!pairs.is_empty()).then(|| vec![Vec::new(); font.rows.len()]);
+    for &[u, pos] in pairs {
+        char::from_u32(u.into()).ok_or(BAD_MAP)?;
+        table
+            .iter_mut()
+            .for_each(|t| t[pos as usize].push(vec![u.into()]));
     }
-    for slot in &font.rows {
-        out.extend(&slot[..height as usize]);
-    }
-    if !pairs.is_empty() {
-        let mut aliases = vec![Vec::new(); font.rows.len()];
-        for &[u, pos] in pairs {
-            let c = char::from_u32(u.into()).ok_or(BAD_MAP)?;
-            aliases[pos as usize].extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
-        }
-        for entry in aliases {
-            out.extend(entry);
-            out.push(0xff);
-        }
-    }
-    Ok(out)
+    let size = usize::from(font.height);
+    let glyphs = font.rows.iter().flat_map(|row| &row[..size]).copied();
+    Ok(bu_psf::encode(&bu_psf::Font {
+        form: Form::Two,
+        width: 8,
+        height: font.height.into(),
+        size,
+        glyphs: glyphs.collect(),
+        count: font.rows.len(),
+        table,
+    }))
 }

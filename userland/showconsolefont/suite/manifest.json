@@ -1,0 +1,13 @@
+{
+  "format": 1,
+  "program": "showconsolefont",
+  "binary": "showconsolefont",
+  "provenance": "showconsolefont(8) and ioctl_console(2) (KDFONTOP, GIO_FONTX, and GIO_UNIMAP).",
+  "cases": [
+    {"id": "no-console", "argv": [], "source": "gnu", "env": {"BTEST_ROOT": "1", "BTEST_UNPRIVILEGED": "1"}},
+    {"id": "info", "argv": ["-i"], "source": "gnu", "env": {"BTEST_ROOT": "1", "BTEST_UNPRIVILEGED": "1"}},
+    {"id": "verbose", "argv": ["-v", "--info"], "source": "gnu", "env": {"BTEST_ROOT": "1", "BTEST_UNPRIVILEGED": "1"}},
+    {"id": "not-console", "argv": ["-C", "/dev/null"], "source": "gnu", "env": {"BTEST_ROOT": "1", "BTEST_UNPRIVILEGED": "1"}},
+    {"id": "missing-console", "argv": ["--info", "--console=/dev/nosuch"], "source": "gnu", "env": {"BTEST_ROOT": "1", "BTEST_UNPRIVILEGED": "1"}}
+  ]
+}

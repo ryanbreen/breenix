@@ -1,0 +1,50 @@
+.TH SHOWCONSOLEFONT 8 "December 2026" "Wonderland" "System Administration"
+.SH NAME
+showconsolefont \- show the glyphs of the console's font
+.SH SYNOPSIS
+.B showconsolefont
+.RB [ \-iv ]
+.RB [ \-C " device" ]
+.SH DESCRIPTION
+showconsolefont prints every glyph of the console's font, in the order of
+their positions down each column: 16 columns, or 32 for a font of more than
+256 glyphs.
+.SH OPTIONS
+.TP
+.BR \-i ", " \-\-info
+Print only the size of the font: the width and height of a glyph in pixels, and
+the number of glyphs, as in 8x16x256.
+.TP
+.BR \-v ", " \-\-verbose
+Print the number of glyphs before them. With \-i, print the three numbers on a
+line each.
+.TP
+.BR \-C ", " \-\-console= \fIdevice\fR
+Use this console device. Otherwise showconsolefont uses standard input, the
+controlling terminal, or the foreground console, whichever is a console
+first.
+.TP
+.BR \-h ", " \-\-help
+Show usage.
+.TP
+.BR \-V ", " \-\-version
+Show the release.
+.SH EXIT STATUS
+0 on success, 1 when there is no console or it refuses a request, and 64 for a
+usage error.
+.SH NOTES
+Run showconsolefont on the console whose font it reads. Its output shows the
+glyphs only there.
+.PP
+On Linux each glyph is printed as one of the characters from U+F000 to U+F1FF,
+which that console takes as positions in the font. Breenix has no such
+characters. There each glyph is printed as a character that the console's
+Unicode map gives its position, or, where the map does not name the character
+of the same number, as that one. A glyph that no printable character reaches
+is left blank. showconsolefont does not change the map to show it. Breenix's
+built-in typeface has no glyph table; showconsolefont says so and exits 1.
+.PP
+showconsolefont uses the KDFONTOP request of ioctl_console(2), or on Breenix
+GIO_FONTX and GIO_UNIMAP.
+.SH SEE ALSO
+.BR psfgettable (1), " " setfont (8)

@@ -1,0 +1,54 @@
+.TH MANCONV 1 "December 2026" "Wonderland" "User Commands"
+.SH NAME
+manconv \- convert a manual page to another character set
+.SH SYNOPSIS
+\fBmanconv\fR [\fIOPTION\fR...] [\fB\-f\fR \fICODE\fR[:\fICODE\fR...]] \fB\-t\fR \fICODE\fR [\fIFILE\fR]
+.SH DESCRIPTION
+Write the manual page in FILE, or standard input, to standard output in another
+character set. Unlike iconv(1), it can be given several possible sets for the
+input, and uses the first one that the whole page fits. FILE may be compressed.
+.PP
+A page may declare its set in the first line, after any preprocessor letters:
+.PP
+.EX
+\&'\e" -*- coding: ISO-8859-1 -*-
+.EE
+.PP
+That set is then used instead of the list, and the output's first line names the
+new one.
+.PP
+Character sets are those of iconv(1) that can stand in a manual page, such as
+UTF-8, ASCII, the ISO-8859 family, KOI8-R, and CP1252.
+.SH OPTIONS
+.TP
+\fB\-d\fR, \fB\-\-debug\fR
+Accepted for compatibility.
+.TP
+\fB\-f\fR, \fB\-\-from\-code\fR=\fICODE\fR
+The sets the page may be in, with colons between them, in the order to try. Put
+a set that accepts any bytes, such as ISO-8859-1, last. The default is UTF-8.
+.TP
+\fB\-q\fR, \fB\-\-quiet\fR
+Do not report text that fits no set.
+.TP
+\fB\-t\fR, \fB\-\-to\-code\fR=\fICODE\fR
+The set to write. With //TRANSLIT after it, a character that it lacks is written
+as similar ones, and with //IGNORE it is left out.
+.TP
+\fB\-?\fR, \fB\-\-help\fR
+Show the help and exit.
+.TP
+\fB\-\-usage\fR
+Show the synopsis and exit.
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Show the version and exit.
+.SH EXIT STATUS
+0 on success, 1 for a usage error or a file that cannot be read, and 2 when the
+text could not be converted. Nothing is written then.
+.SH EXAMPLE
+.EX
+manconv -f UTF-8:ISO-8859-1 -t UTF-8 old.1
+.EE
+.SH SEE ALSO
+iconv(1), man-recode(1)

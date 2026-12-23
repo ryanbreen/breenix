@@ -22,6 +22,7 @@ pages! {
     text_fields,
     lists,
     scroll_bars,
+    scroll_views,
     split_panes,
     tabs,
     menus,

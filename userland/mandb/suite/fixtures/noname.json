@@ -1,0 +1,26 @@
+{
+  "entries": [
+    {
+      "kind": "directory",
+      "path": "m",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "directory",
+      "path": "m/man1",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "file",
+      "path": "m/man1/alpha.1",
+      "text": ".TH ALPHA 1\n.SH NAME\nalpha \\- print the first letter\n",
+      "mtime": 1700000000
+    },
+    {
+      "kind": "file",
+      "path": "m/man1/noname.1",
+      "text": ".TH NONAME 1\n.SH DESCRIPTION\nno name section\n",
+      "mtime": 1700000000
+    }
+  ]
+}

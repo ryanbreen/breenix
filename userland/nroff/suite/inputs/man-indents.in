@@ -1,0 +1,28 @@
+.TH X 1
+.SH A
+level zero
+.RS
+level one
+.TP
+a
+tagged
+.RS
+level two
+.PP
+para two
+.RE
+back in tag
+.PP
+para one
+.RE
+zero
+.RS 4
+four
+.RS 4
+eight
+.RE 1
+zero again
+.RS 3
+x
+.SH B
+reset

@@ -1,0 +1,10 @@
+.TH X 1
+.SH A
+.B bold
+.I ital
+\f(BIboth\fP plain
+.BI a b
+\fBa b c\fP
+.TP
+.BI \-f " file"
+text

@@ -62,3 +62,16 @@ Except as contained in this notice, the name of a copyright holder shall
 not be used in advertising or otherwise to promote the sale, use or other
 dealings in these Data Files or Software without prior written
 authorization of the copyright holder.
+
+Hyphenation patterns
+--------------------
+
+crates/bu-roff/data/hyph-en-us.txt holds the hyphenation patterns and
+exceptions for American English that nroff(1) uses, without the comments of the
+file they come from. These terms apply to that data:
+
+Copyright (C) 1990, 2004, 2005 Gerard D.C. Kuiken
+
+Copying and distribution of this file, with or without modification, are
+permitted in any medium without royalty provided the copyright notice and this
+notice are preserved.
