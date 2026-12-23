@@ -1,0 +1,14 @@
+{
+  "entries": [
+    {
+      "kind": "file",
+      "path": "known",
+      "hex": "5d00008000140000000000000000309b0a67248e5c2696fbb251e2b0dc0cec3355267e7a972effff99390000"
+    },
+    {
+      "kind": "file",
+      "path": "odd",
+      "hex": "1200000100ffffffffffffffff00309be35b2aed25667a7ed79b8ee61db27a28ed5eeec6f25198ffea9fe000"
+    }
+  ]
+}

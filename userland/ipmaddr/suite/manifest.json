@@ -1,0 +1,23 @@
+{
+  "format": 1,
+  "program": "ipmaddr",
+  "binary": "ipmaddr",
+  "provenance": "ipmaddr(8), /proc/net/dev_mcast, /proc/net/igmp, and netdevice(7)'s SIOCADDMULTI and SIOCDELMULTI, run by an ordinary account, which the kernel refuses a change.",
+  "cases": [
+    {"id":"show-missing","argv":["show","dev","nosuch"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"show-missing-family","argv":["show","dev","nosuch","ipv4"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"show-missing-link","argv":["show","link","dev","nosuch"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"show-missing-inet6","argv":["show","ipv6","nosuch"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"show-word-device","argv":["show","dev","nosuch","inet"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"show-short","argv":["sh","dev","nosuch"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"show-list","argv":["ls","dev","nosuch"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"show-dash-device","argv":["show","-V"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"stats","argv":["-s","show","dev","nosuch"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"add-refused","argv":["add","33:33:00:00:00:01","dev","lo"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"add-short","argv":["a","33:33:00:00:00:01","dev","lo"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"add-bare-hex","argv":["add","01005e000001","dev","lo"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"add-odd-pair","argv":["add","3g","dev","lo"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"del-refused","argv":["del","33:33:00:00:00:01","dev","lo"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}},
+    {"id":"delete-refused","argv":["delete","33:33:00:00:00:01","dev","lo"],"source":"gnu","env":{"BTEST_ROOT":"1","BTEST_UNPRIVILEGED":"1"}}
+  ]
+}

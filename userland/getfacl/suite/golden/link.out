@@ -1,0 +1,4 @@
+user::rw-
+group::r--
+other::---
+

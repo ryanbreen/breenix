@@ -1,0 +1,29 @@
+{
+  "entries": [
+    {
+      "kind": "file",
+      "path": "a.gz",
+      "hex": "1f8b08000000000000ff4bcc29c848e44a2a4a2ccbe74ace482ccac94ce50200c8dcdfad14000000"
+    },
+    {
+      "kind": "file",
+      "path": "a.bz2",
+      "hex": "425a68393141592653590616b72a000002418000103a64d1002000220034d040d03425c5cb174074d0e8e84f1772453850900616b72a"
+    },
+    {
+      "kind": "file",
+      "path": "a.lzma",
+      "hex": "5d00008000ffffffffffffffff00309b0a67248e5c2696fbb251e2b0dc0cec3355267e7a972effff99390000"
+    },
+    {
+      "kind": "file",
+      "path": "a.zst",
+      "hex": "28b52ffd2414a10000616c7068610a627261766f0a636861726c69650ab1b648fd"
+    },
+    {
+      "kind": "file",
+      "path": "a.lzo",
+      "hex": "894c5a4f000d0a1a0a104020a00940010503000001000081a46b2b07b2000000000161385a043a00000014000000144cbd0717616c7068610a627261766f0a636861726c69650a00000000"
+    }
+  ]
+}

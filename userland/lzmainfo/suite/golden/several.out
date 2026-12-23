@@ -1,0 +1,29 @@
+
+a.lzma
+Uncompressed size:             Unknown
+Dictionary size:               8 MB (2^23 bytes)
+Literal context bits (lc):     3
+Literal pos bits (lp):         0
+Number of pos bits (pb):       2
+
+known.lzma
+Uncompressed size:             0 MB (20 bytes)
+Dictionary size:               8 MB (2^23 bytes)
+Literal context bits (lc):     3
+Literal pos bits (lp):         0
+Number of pos bits (pb):       2
+
+settings.lzma
+Uncompressed size:             5 MB (5000000 bytes)
+Dictionary size:               0 MB (2^16 bytes)
+Literal context bits (lc):     2
+Literal pos bits (lp):         1
+Number of pos bits (pb):       2
+
+large.lzma
+Uncompressed size:             3072 MB (3221225472 bytes)
+Dictionary size:               64 MB (2^26 bytes)
+Literal context bits (lc):     3
+Literal pos bits (lp):         0
+Number of pos bits (pb):       2
+

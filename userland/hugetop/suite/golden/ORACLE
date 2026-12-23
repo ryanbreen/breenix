@@ -1,0 +1,10 @@
+delay-zero	sha256:9a82c309e6c14e99234eafd394e29f16b862e8c532e0dece28efedeaf7a35cc3 hugetop	procps 4.0.7-2.1
+delay-negative	sha256:9a82c309e6c14e99234eafd394e29f16b862e8c532e0dece28efedeaf7a35cc3 hugetop	procps 4.0.7-2.1
+delay-word	sha256:9a82c309e6c14e99234eafd394e29f16b862e8c532e0dece28efedeaf7a35cc3 hugetop	procps 4.0.7-2.1
+delay-fraction	sha256:9a82c309e6c14e99234eafd394e29f16b862e8c532e0dece28efedeaf7a35cc3 hugetop	procps 4.0.7-2.1
+delay-suffix	sha256:9a82c309e6c14e99234eafd394e29f16b862e8c532e0dece28efedeaf7a35cc3 hugetop	procps 4.0.7-2.1
+delay-long-zero	sha256:9a82c309e6c14e99234eafd394e29f16b862e8c532e0dece28efedeaf7a35cc3 hugetop	procps 4.0.7-2.1
+delay-joined	sha256:9a82c309e6c14e99234eafd394e29f16b862e8c532e0dece28efedeaf7a35cc3 hugetop	procps 4.0.7-2.1
+delay-empty	sha256:9a82c309e6c14e99234eafd394e29f16b862e8c532e0dece28efedeaf7a35cc3 hugetop	procps 4.0.7-2.1
+delay-once-word	sha256:9a82c309e6c14e99234eafd394e29f16b862e8c532e0dece28efedeaf7a35cc3 hugetop	procps 4.0.7-2.1
+delay-numa-zero	sha256:9a82c309e6c14e99234eafd394e29f16b862e8c532e0dece28efedeaf7a35cc3 hugetop	procps 4.0.7-2.1

@@ -1,0 +1,26 @@
+refused	run	unprivileged
+refused	macos-unsupported	host lacks the facility
+refused	freebsd-unsupported	host lacks the facility
+refused-device	run	unprivileged
+refused-device	macos-unsupported	host lacks the facility
+refused-device	freebsd-unsupported	host lacks the facility
+refused-dad	run	unprivileged
+refused-dad	macos-unsupported	host lacks the facility
+refused-dad	freebsd-unsupported	host lacks the facility
+refused-unsolicited	run	unprivileged
+refused-unsolicited	macos-unsupported	host lacks the facility
+refused-unsolicited	freebsd-unsupported	host lacks the facility
+refused-answer	run	unprivileged
+refused-answer	macos-unsupported	host lacks the facility
+refused-answer	freebsd-unsupported	host lacks the facility
+refused-quiet	run	unprivileged
+refused-quiet	macos-unsupported	host lacks the facility
+refused-quiet	freebsd-unsupported	host lacks the facility
+refused-source	run	unprivileged
+refused-source	macos-unsupported	host lacks the facility
+refused-source	freebsd-unsupported	host lacks the facility
+bad-count	run	unprivileged
+zero-count	run	unprivileged
+negative-deadline	run	unprivileged
+fraction-interval	run	unprivileged
+large-interval	run	unprivileged

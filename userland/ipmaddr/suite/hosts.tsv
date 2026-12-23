@@ -1,0 +1,27 @@
+show-missing	run	unprivileged
+show-missing-family	run	unprivileged
+show-missing-link	run	unprivileged
+show-missing-inet6	run	unprivileged
+show-word-device	run	unprivileged
+show-short	run	unprivileged
+show-list	run	unprivileged
+show-dash-device	run	unprivileged
+stats	run	unprivileged
+add-refused	run	unprivileged
+add-refused	macos-unsupported	host lacks the facility
+add-refused	freebsd-unsupported	host lacks the facility
+add-short	run	unprivileged
+add-short	macos-unsupported	host lacks the facility
+add-short	freebsd-unsupported	host lacks the facility
+add-bare-hex	run	unprivileged
+add-bare-hex	macos-unsupported	host lacks the facility
+add-bare-hex	freebsd-unsupported	host lacks the facility
+add-odd-pair	run	unprivileged
+add-odd-pair	macos-unsupported	host lacks the facility
+add-odd-pair	freebsd-unsupported	host lacks the facility
+del-refused	run	unprivileged
+del-refused	macos-unsupported	host lacks the facility
+del-refused	freebsd-unsupported	host lacks the facility
+delete-refused	run	unprivileged
+delete-refused	macos-unsupported	host lacks the facility
+delete-refused	freebsd-unsupported	host lacks the facility

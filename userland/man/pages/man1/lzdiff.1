@@ -1,0 +1,45 @@
+.TH LZDIFF 1 "December 2026" "Wonderland" "User Commands"
+.SH NAME
+lzdiff \- show line differences between compressed files
+.SH SYNOPSIS
+.B lzdiff [OPTION]... FILE [FILE]
+.SH DESCRIPTION
+With one operand, which needs a compression suffix, compare the file and the
+plain file named without the suffix. A suffix such as .txz or .tgz stands
+for .tar.
+.PP
+With two operands, expand each one that has a compression suffix or holds xz
+or lzma data, and run
+.B diff
+on the results. Use a dash to read standard input.
+.PP
+The suffix of a name selects its format: .gz, .z, .Z, .tgz, and .taz for gzip,
+\&.bz2, .tbz, and .tbz2 for bzip2, .lzo and .tzo for lzop, .zst and .tzst for
+zstd, and .lz4 for lz4. The rest, .xz, .lzma, .lz, .txz, and .tlz, are read by xz. Only .lz4 files need another command, lz4, to be installed.
+.PP
+The comparison runs on pipes. Messages from diff can name a pipe
+or standard input instead of the original file. File names are data. No shell
+sees them, and no temporary file is written.
+.SH OPTIONS
+Options go to diff and may follow operands. Use \-\- to end option processing.
+.TP
+.B \-u, \-L LABEL
+Show a unified diff. Give \-L twice to label both sides.
+.TP
+.B \-i, \-w
+Ignore case or white space.
+.TP
+.B \-q
+Report whether the inputs differ without listing changes.
+.TP
+.B \-v, \-\-version, \-\-help
+Show the version or a summary, then exit.
+.SH EXIT STATUS
+Return 0 for equal inputs, 1 for differences, or 2 for trouble.
+A missing file, damaged data, or a wrong number of operands gives status 2.
+.SH EXAMPLE
+.EX
+lzdiff -u before.lzma after.lzma
+.EE
+.SH SEE ALSO
+diff(1), lzcmp(1), xz(1), zdiff(1)

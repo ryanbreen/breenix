@@ -1,0 +1,21 @@
+rename-refused	run	unprivileged
+rename-refused	macos-unsupported	host lacks the facility
+rename-refused	freebsd-unsupported	host lacks the facility
+not-found	run	unprivileged
+not-found-two	run	unprivileged
+mac-spellings	run	unprivileged
+mac-short	run	unprivileged
+name-long	run	unprivileged
+mac-bad	run	unprivileged
+mac-range	run	unprivileged
+mac-run-on	run	unprivileged
+mac-empty-group	run	unprivileged
+mac-later-argument	run	unprivileged
+config	run	unprivileged
+config-missing	run	unprivileged
+config-bad-mac	run	unprivileged
+config-bad-mac-later	run	unprivileged
+config-one-word	run	unprivileged
+config-long-name	run	unprivileged
+config-comments	run	unprivileged
+syslog	run	unprivileged
