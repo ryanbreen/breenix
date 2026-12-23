@@ -149,6 +149,8 @@ fn go_to_completes_with_tab_lists_choices_and_keeps_a_wrong_path() {
     assert_eq!(b.key(&key(Key::Enter)), Event::None, "the folder is read first");
     b.exchange(&mut d);
     assert!(!b.going_to());
+    // The shell hears of it once, as if the folder had been read already.
+    assert_eq!([b.take_event(), b.take_event()], [Event::Navigated(b"/home/gus/pictures".to_vec()), Event::None]);
     assert_eq!(b.folder(), b"/home/gus/pictures");
     assert_eq!(selected(&b), ["/home/gus/pictures/dog.png"]);
 }

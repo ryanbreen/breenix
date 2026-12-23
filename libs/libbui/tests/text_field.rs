@@ -122,6 +122,11 @@ fn a_secret_is_never_in_the_tree_or_on_the_clipboard() {
     f.key(&cmd("v"));
     f.key(&cmd("z"));
     assert_eq!(f.secret_bytes(), Some(&b"new"[..]));
+    // It drops tabs, so a tab alone is an empty paste, and leaves the selection.
+    f.key(&cmd("a"));
+    DESKTOP.set("\t");
+    assert_eq!(f.key(&cmd("v")), TextEvent::None);
+    assert_eq!(f.secret_bytes(), Some(&b"new"[..]));
     // A double-click does not show where its words are.
     f.clear();
     assert!(f.is_empty());

@@ -56,7 +56,9 @@ pub(super) fn motion_action(previous: (i32, i32), current: (i32, i32)) -> Action
 pub(super) struct Routed {
     pub focus: Option<(Option<u64>, Option<u64>)>,
     pub notices: Vec<Notice>,
-    pub press_edge: bool,
+    /// A press from a device no window held before it, so it starts something new. The window
+    /// under it can hold the device now.
+    pub fresh_press: bool,
     pub release_edge: bool,
 }
 #[derive(Default)]
@@ -134,7 +136,7 @@ impl Router {
         let mut out = Routed {
             focus: None,
             notices: self.reconcile(stack, contents),
-            press_edge: false,
+            fresh_press: false,
             release_edge: false,
         };
         if matches!(action, Action::Cancel) {
@@ -210,7 +212,7 @@ impl Router {
                     }
                 } else if value == 1 && d.held & bit == 0 {
                     d.held |= bit;
-                    out.press_edge = true;
+                    out.fresh_press = d.grab.is_none();
                     if let Some(target) = d.grab.or(hit) {
                         if d.grab.is_none() {
                             out.focus = Some(stack.raise(target.id));

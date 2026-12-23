@@ -332,8 +332,6 @@ fn canvas_redraw_keeps_primitive_and_copy_bounds() {
 fn picker_pixels_and_reuse_cover_every_bar_and_square_pixel() {
     let mut app = App::new(Canvas::new(WIDTH, HEIGHT));
     app.panel.open(&app.layout, Theme::active());
-    // With a swatch chosen, no knob lies over the bar and the square.
-    app.selected_color = Some(node::preset(0));
     let mut surface = window();
     assert!(app.palette.is_none());
 
@@ -359,11 +357,16 @@ fn picker_pixels_and_reuse_cover_every_bar_and_square_pixel() {
         render(&mut surface, &mut app);
         surface.wait().unwrap();
         let Layout { hue: bar, sv, .. } = app.layout;
+        // A knob covers its square of each.
+        let knobs = [app.layout.hue_knob(hue), app.layout.shade_knob(app.sat, app.val)];
+        assert!(knobs.iter().all(|k| k.w > 0 && k.w == k.h) && knobs[0].intersection(bar) == knobs[0] && knobs[1].intersection(sv) == knobs[1],
+            "the knobs stay inside: {knobs:?}");
+        let bare = |x: usize, y: usize| !knobs.iter().any(|k| k.contains(x as i32, y as i32));
         // The bar has a column for each of the 360 hues, and the square is square.
         assert!(bar.w >= 360 && bar.h > 0 && sv.w == sv.h && sv.w > 0);
         let (w, h, side) = (bar.w as usize, bar.h as usize, sv.w as usize);
         for y in 0..h {
-            for x in 0..w {
+            for x in (0..w).filter(|x| bare(bar.x as usize + x, bar.y as usize + y)) {
                 assert_eq!(
                     surface.pixels[(bar.y as usize + y) * surface.width + bar.x as usize + x],
                     rgb((x * 360 / w) as u16, 255, 255)
@@ -371,7 +374,7 @@ fn picker_pixels_and_reuse_cover_every_bar_and_square_pixel() {
             }
         }
         for y in 0..side {
-            for x in 0..side {
+            for x in (0..side).filter(|x| bare(sv.x as usize + x, sv.y as usize + y)) {
                 assert_eq!(
                     surface.pixels[(sv.y as usize + y) * surface.width + sv.x as usize + x],
                     rgb(hue, (x * 255 / side) as u32, ((side - 1 - y) * 255 / side) as u32)

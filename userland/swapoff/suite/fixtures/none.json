@@ -1,0 +1,38 @@
+{
+ "entries": [
+  {
+   "kind": "directory",
+   "path": "etc"
+  },
+  {
+   "kind": "directory",
+   "path": "proc"
+  },
+  {
+   "kind": "file",
+   "path": "etc/passwd",
+   "text": "root:x:0:0:root:/root:/bin/sh\n"
+  },
+  {
+   "kind": "file",
+   "path": "etc/group",
+   "text": "root:x:0:\n"
+  },
+  {
+   "kind": "file",
+   "path": "etc/shadow",
+   "text": "root:*:20000:0:99999:7:::\n",
+   "mode": "640"
+  },
+  {
+   "kind": "file",
+   "path": "etc/fstab",
+   "text": "/dev/root-disk / ext2 defaults 0 1\n"
+  },
+  {
+   "kind": "file",
+   "path": "proc/swaps",
+   "text": "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n"
+  }
+ ]
+}

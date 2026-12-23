@@ -403,6 +403,9 @@ impl TabBar {
             self.draw_fades(fb, theme);
         }
         fb.pop_clip();
+        if !square {
+            self.draw_ring(fb, theme);
+        }
         if self.add {
             let ink = self.draw_button(fb, Part::Add, self.add_rect(), theme);
             draw_plus(fb, self.add_rect(), ink);
@@ -417,9 +420,6 @@ impl TabBar {
         let (strip, body) = (&theme.strip, self.body(tab));
         let (selected, lit) = (i == self.selected, self.lit_tab());
         let plain = |i: usize| i != self.selected && lit != Some(i);
-        if self.focused && self.enabled && selected {
-            widget::draw_ring(fb, &body, body.h / 2, theme);
-        }
         if !plain(i) {
             let fill = if selected && self.enabled { strip.active } else { strip.hover };
             shapes::rounded_rect(fb, body.x, body.y, body.w, body.h, body.h / 2, fill);
@@ -429,8 +429,28 @@ impl TabBar {
             let inset = body.h / 5;
             shapes::fill_rect(fb, tab.x, body.y + inset, theme.border_width, body.h - 2 * inset, theme.separator);
         }
-        let ink = if selected && self.enabled { strip.text_active } else { strip.text };
+        let ink = if selected && self.enabled { strip.text_active } else { self.quiet(theme) };
         self.draw_label(fb, i, tab, strip.text_size, ink, theme);
+    }
+
+    /// The colour of marks and of labels that are not selected: dimmed in a disabled bar.
+    fn quiet(&self, theme: &Theme) -> Color {
+        let strip = &theme.strip;
+        if self.enabled { strip.text } else { strip.text.blend(strip.back, 120) }
+    }
+
+    /// The ring round the selected tab of a bar with the keyboard. It reaches past the tab, so
+    /// it is whole beside the add button too, unless the tab itself is cut off by the strip's end.
+    fn draw_ring(&self, fb: &mut FrameBuf, theme: &Theme) {
+        if !self.focused || !self.enabled || self.selected >= self.labels.len() {
+            return;
+        }
+        let (tab, window) = (self.tab_rect(self.selected), self.window());
+        let whole = tab.x >= self.area().x && tab.right() <= window.right();
+        push_clip(fb, if whole { self.rect } else { window });
+        let body = self.body(tab);
+        widget::draw_ring(fb, &body, body.h / 2, theme);
+        fb.pop_clip();
     }
 
     /// The square look's tab: its colours and lines are docs/gui/breengel.md, 14.3's.
@@ -467,10 +487,12 @@ impl TabBar {
         let width = text::text_width_at(self.labels[i].as_bytes(), size, theme);
         // The room to one side of the tab's middle, as far as it goes on both.
         let half = (body.x + body.w / 2 - left).min(right - body.x - body.w / 2);
+        // A pill's label is shortened in the middle: tabs' names often differ at the end alone.
+        let label = if self.square() { self.labels[i].as_str().into() } else { text::fit_middle(&self.labels[i], room.w, size, theme) };
         if width <= 2 * half {
-            text::draw_in(fb, &self.labels[i], &Rect::new(body.x + body.w / 2 - half, body.y, 2 * half, body.h), Align::Center, size, ink, theme);
+            text::draw_in(fb, &label, &Rect::new(body.x + body.w / 2 - half, body.y, 2 * half, body.h), Align::Center, size, ink, theme);
         } else {
-            text::draw_in(fb, &self.labels[i], &room, if width <= room.w { Align::Right } else { Align::Left }, size, ink, theme);
+            text::draw_in(fb, &label, &room, if width <= room.w { Align::Right } else { Align::Left }, size, ink, theme);
         }
         if self.shows_close(i) {
             let ink = self.draw_button(fb, Part::Close(i), close, theme);
@@ -485,7 +507,7 @@ impl TabBar {
     fn draw_button(&self, fb: &mut FrameBuf, part: Part, r: Rect, theme: &Theme) -> Color {
         let strip = &theme.strip;
         if self.lit() != Some(part) {
-            return strip.text;
+            return if self.square() { strip.text } else { self.quiet(theme) };
         }
         let fill = if self.down { strip.button_active } else { strip.button_hover };
         shapes::rounded_rect(fb, r.x, r.y, r.w, r.h, r.h / 2, fill);

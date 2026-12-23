@@ -29,6 +29,12 @@ impl TermEmu {
         self.selection.clear();
         self.invalidate();
     }
+    /// Show earlier rows of the history, or later ones for a negative count.
+    pub fn scroll(&mut self, rows: isize) {
+        self.selection.clear();
+        self.vt.scroll_view(rows);
+        self.dirty = true;
+    }
     /// Take in a program's output. `vt.replies` then holds what the terminal answers.
     pub fn feed(&mut self, bytes: &[u8]) {
         let generation = self.vt.scroll_generation();
@@ -66,11 +72,10 @@ impl TermEmu {
         let changed = self.paint.changes(&self.vt, &self.selection, geometry);
         if !changed.iter().any(|&cell| cell) { return; }
         let fg_of = |cell: &libvt::Cell, selected: bool| {
-            let c = if cell.inverse ^ selected { cell.bg } else { cell.fg };
-            if cell.bold { Color::rgb(c.r.saturating_add(40), c.g.saturating_add(40), c.b.saturating_add(40)) }
-            else { Color::rgb(c.r, c.g, c.b) }
+            let (c, _) = Paint::colors(cell, selected);
+            Color::rgb(c.r, c.g, c.b)
         };
-        let bg_of = |cell: &libvt::Cell, selected: bool| if cell.inverse ^ selected { cell.fg } else { cell.bg };
+        let bg_of = |cell: &libvt::Cell, selected: bool| Paint::colors(cell, selected).1;
         fb.batch(|fb| {
             for row in 0..rows {
                 let py = y_off + row * cell_h;

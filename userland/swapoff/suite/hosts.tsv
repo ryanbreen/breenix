@@ -1,0 +1,8 @@
+all-none	unsupported	privileged
+all-verbose	unsupported	privileged
+label-gone	unsupported	privileged
+uuid-gone	unsupported	privileged
+tag-gone	unsupported	privileged
+user	unsupported	privileged
+no-operand	run	unprivileged
+bad-option	run	unprivileged

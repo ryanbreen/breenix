@@ -84,10 +84,10 @@ pub fn hardware_rows(about: &About) -> Vec<(&'static str, String)> {
     rows
 }
 
-/// The About pane's software rows: the userland generation, and the kernel's toolchain when
-/// /proc/version names one.
+/// The About pane's software rows: the userland generation when the system records one, and the
+/// kernel's toolchain when /proc/version names one.
 pub fn software_rows(about: &About) -> Vec<(&'static str, String)> {
-    let mut rows = vec![("Userland", about.userland.clone().unwrap_or_else(|_| String::from("Unavailable")))];
+    let mut rows: Vec<_> = about.userland.iter().map(|generation| ("Userland", generation.clone())).collect();
     if let Some(toolchain) = kernel_release(&about.kernel).toolchain {
         rows.push(("Toolchain", toolchain));
     }
