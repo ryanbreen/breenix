@@ -45,7 +45,7 @@ def inputs():
     # Bind it to the actual source bytes, including btest's include_str! input.
     files = ['userland/Cargo.toml', 'userland/Cargo.lock', 'libs/libbreenix/src/layout.tsv',
              'scripts/devbox/dev_base.py', 'scripts/userland_programs.py',
-             'toolchain/Cargo.toml', 'toolchain/Cargo.lock']
+             'toolchain/Cargo.toml', 'toolchain/Cargo.lock', 'rust-fork.toml']
     files += ['userland/btest/bootstrap/bcargo', 'userland/btest/bootstrap/workspace.sh']
     files += [f'toolchain/rust-host/{stage}/x86_64.json' for stage in ('k5', 'k7', 'e6')]
     files.append('toolchain/rust-host/devbox-mac.json')
@@ -94,7 +94,17 @@ def mac_twins():
     return Path(rustc).resolve(), Path(cargo).resolve()
 
 
+def require_pinned_std():
+    built = json.loads((ROOT / 'toolchain/rust-host/e6/x86_64.json').read_text())['fork']['commit']
+    pinned = tomllib.loads((ROOT / 'rust-fork.toml').read_text())['commit']
+    if built != pinned:
+        raise ValueError(f'the x86-64 Rust library is commit {built[:8]}, but rust-fork.toml pins {pinned[:8]}. '
+                         'Run e6_toolchain.py capture and record, then toolchain.py stage, as '
+                         '"Move the x86-64 Rust library" in scripts/devbox/README.md shows')
+
+
 def build(version, manifest):
+    require_pinned_std()
     target = 'x86_64-breenix'
     out = ROOT / 'target/dev-base'
     out.mkdir(parents=True, exist_ok=True)
