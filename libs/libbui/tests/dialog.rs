@@ -94,3 +94,20 @@ fn a_card_is_as_tall_as_its_rows_and_centred() {
     }
     assert_eq!(place(Rect::new(0, 0, 640, 60)).0.y, 0, "a card taller than its screen starts at the top");
 }
+
+/// A Command chord that no button answers goes to the focused field (ruling DEV-649 (2)):
+/// Command Left moves to the line's start and Command Z undoes typing, neither typing a letter.
+#[test]
+fn fields_take_command_chords_no_button_answers() {
+    let mut d = Dialog::new("New Folder", "")
+        .field("Name", "", 64)
+        .button(1, "Cancel", libbui::widget::dialog::Kind::Cancel)
+        .button(2, "Create", libbui::widget::dialog::Kind::Default)
+        .open(Rect::new(0, 0, 800, 600), Theme::active());
+    d.key(&KeyInput::text("ab"));
+    assert_eq!(d.key(&KeyInput::new(Key::Left).with_modifiers(false, false, false, true)), DialogEvent::None);
+    d.key(&KeyInput::text("x"));
+    assert_eq!(d.text(0), "xab");
+    assert_eq!(d.key(&KeyInput::text("z").with_modifiers(false, false, false, true)), DialogEvent::None);
+    assert_eq!(d.text(0), "ab");
+}

@@ -397,6 +397,11 @@ impl Dialog {
         self.focus.checked_sub(self.fields.len()).and_then(|i| self.choices.get(i)).map(|c| c.id)
     }
 
+    /// The field with the keyboard focus, for an app's clipboard work (`breengel::dialog_key`).
+    pub fn focused_field_mut(&mut self) -> Option<&mut TextField> {
+        self.fields.get_mut(self.focus).map(|f| &mut f.field)
+    }
+
     /// Where button `id` is, for a pointer.
     pub fn button_rect(&self, id: u32) -> Option<Rect> {
         self.choices.iter().find(|c| c.id == id).map(|c| c.rect)
@@ -440,9 +445,15 @@ impl Dialog {
             }
             _ => {}
         }
-        // Command or Control with a letter is a shortcut, not typed text.
+        // Command or Control with a letter is a shortcut, not typed text: a button's, or else
+        // the focused field's (Command A, Z, and the line keys).
         if input.primary() {
-            return self.choices.iter().find(|c| c.key.matches(input)).map_or(DialogEvent::None, |c| DialogEvent::Chose(c.id));
+            if let Some(c) = self.choices.iter().find(|c| c.key.matches(input)) {
+                return DialogEvent::Chose(c.id);
+            }
+            if self.focus >= self.fields.len() {
+                return DialogEvent::None;
+            }
         }
         if let Some(field) = self.fields.get_mut(self.focus) {
             field.field.key(input);

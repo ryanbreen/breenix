@@ -25,6 +25,12 @@ pub trait Page {
     fn focus(&mut self, _stop: Option<usize>) -> Option<Rect> {
         None
     }
+    /// Whether a menu the page opened is showing. It then sees each pointer event and
+    /// right-press before the sidebar and scroll bars do, and a press that closes it goes no
+    /// further.
+    fn holds_pointer(&self) -> bool {
+        false
+    }
     /// A pointer event; the gallery passes each one on, and each widget hit-tests it.
     fn pointer(&mut self, _input: &InputState) -> Reply {
         Reply::default()

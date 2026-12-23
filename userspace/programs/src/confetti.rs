@@ -268,6 +268,7 @@ fn main() {
                         redraw = true;
                     }
                     Event::MouseMove { x, y } => { if x >= 0 && y >= 0 && x + 4 <= system.bounds_w && y + 4 <= system.bounds_h { mouse = Some((x,y)); system.spawn_burst(x,y,2); } else { mouse = None; } redraw = true; }
+                    ref e @ Event::KeyPress { .. } if e.window_action().is_some() => close = true,
                     Event::CloseRequested => close = true,
                     Event::ResizeRequested { width, height } => { resize = Some((width,height)); redraw = true; }
                     Event::Resized { width, height } => { system.resize(width as i32, height as i32); redraw = true; }

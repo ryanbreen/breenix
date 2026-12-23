@@ -27,6 +27,7 @@ pub mod event_queue;
 pub mod executor;
 pub mod exit_tally;
 pub mod fallible;
+pub mod nice_quantum;
 pub mod park;
 pub mod park_core;
 pub(crate) mod preempt_fault;
