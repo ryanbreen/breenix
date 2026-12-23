@@ -419,7 +419,7 @@ pub fn render(fb: &mut Surface, model: &Model, clock: &str, pointer: Pointer, ma
                 }
                 let sign = if model.expanded { "\u{25be}" } else { "\u{25b8}" };
                 let inside = Rect::new(r.x + 10, r.y, r.w - 20, r.h);
-                pen.label(sign, Rect::new(inside.x + 10, r.y, 12, r.h), Align::Center, theme.text.body, LABEL);
+                pen.label(sign, Rect::new(inside.x + 4, r.y, 24, r.h), Align::Center, theme.text.body, LABEL);
                 pen.label("Other accounts", Rect::new(inside.x + PERSON_AVATAR + 12, r.y, inside.w, r.h), Align::Left, theme.text.body, LABEL);
                 pen.label(&(model.accounts.len() - model.people).to_string(), inside, Align::Right, theme.text.small, LABEL);
                 hit(target, r);
