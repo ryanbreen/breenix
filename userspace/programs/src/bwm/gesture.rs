@@ -26,12 +26,19 @@ impl Drag {
     }
 }
 
-/// A title bar control held down. It acts when it is released over itself.
+/// A title bar control held down. It acts when it is released over itself, unless the pointer has
+/// left it since the press.
 #[derive(Clone, Copy)]
-pub(super) struct Press<C> { pub id: u64, pub control: C }
+pub(super) struct Press<C> { pub id: u64, pub control: C, dropped: bool }
 impl<C: Copy + PartialEq> Press<C> {
-    /// Whether the pointer, over control `at` of a window, is over this one.
-    pub(super) fn over(&self, at: Option<(u64, C)>) -> bool { at == Some((self.id, self.control)) }
+    pub(super) fn new(id: u64, control: C) -> Self { Self { id, control, dropped: false } }
+    /// The pointer moved, and is over control `at` of a window. Leaving this one drops the press
+    /// for good, and the button stays this gesture's until it is released.
+    pub(super) fn motion(&mut self, at: Option<(u64, C)>) { self.dropped |= !self.over(at); }
+    /// Whether a release over control `at` of a window acts.
+    pub(super) fn over(&self, at: Option<(u64, C)>) -> bool {
+        !self.dropped && at == Some((self.id, self.control))
+    }
 }
 
 pub(super) struct Resize { pub id: u64, edge: Edge, anchor: (i32, i32), pub origin: (i32, i32, usize, usize) }

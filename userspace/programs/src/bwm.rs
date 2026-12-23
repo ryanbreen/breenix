@@ -777,6 +777,9 @@ fn main() {
                     mouse_x = new_mx;
                     mouse_y = new_my;
 
+                    if let Some(press) = pressing.as_mut() {
+                        press.motion(control_over(&windows, &stack, mouse_x, mouse_y));
+                    }
                     if let Some((win_idx, (x, y))) = dragging.as_mut().filter(|_| chrome_active)
                         .and_then(|d| d.motion(&windows.iter().map(|w| w.window_id).collect::<Vec<_>>(), (mouse_x, mouse_y))) {
                         let new_x = x.clamp(px(32) as i32 - windows[win_idx].width as i32, screen_w as i32 - px(32) as i32);
@@ -926,7 +929,7 @@ fn main() {
                                 resizing = Some(gesture::Resize::new(id, edge, (mouse_x, mouse_y),
                                     (windows[top].x, windows[top].y, windows[top].width, windows[top].height)));
                             }
-                            Part::Control(control) => pressing = Some(gesture::Press { id, control }),
+                            Part::Control(control) => pressing = Some(gesture::Press::new(id, control)),
                             Part::Title => {
                                 // A title bar's clicks count apart from its content's.
                                 let (at, origin) = ((mouse_x, mouse_y), (windows[top].x, windows[top].y));

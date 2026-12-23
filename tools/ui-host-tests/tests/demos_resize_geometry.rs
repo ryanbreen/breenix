@@ -3,6 +3,7 @@
 use libbreenix::window::abi::{Plain, WinInfo};
 use libgfx::bitmap_font;
 use serde_json::json;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 #[path = "../../../userspace/programs/src/guiapps_suite/demo_setup.rs"]
 mod demo_setup;
@@ -64,6 +65,16 @@ mod input {
 
 const SCREEN: (usize, usize) = (2560, 1600);
 
+/// bwm has one scale for the whole process. A case holds this while it uses the scale it set.
+static SCALE: Mutex<()> = Mutex::new(());
+
+fn at_scale(scale: usize) -> MutexGuard<'static, ()> {
+    // A case that failed poisons the lock, and the next one sets its own scale.
+    let held = SCALE.lock().unwrap_or_else(PoisonError::into_inner);
+    replace_ui(Ui::for_scale(SCREEN.0, SCREEN.1, scale));
+    held
+}
+
 fn display_window(id: u64, title: &[u8], width: u32, height: u32) -> WindowInfo {
     let mut name = [0; 64];
     name[..title.len()].copy_from_slice(title);
@@ -84,7 +95,7 @@ fn display_window(id: u64, title: &[u8], width: u32, height: u32) -> WindowInfo 
 #[test]
 fn icon_kit_resize_edges_stay_reachable_at_both_scales() {
     for scale in [1, 2] {
-        replace_ui(Ui::for_scale(SCREEN.0, SCREEN.1, scale as usize));
+        let _scale = at_scale(scale as usize);
         let index = demo_setup::DEMOS
             .iter()
             .position(|(path, _)| *path == b"/usr/bin/biconkit")
@@ -216,7 +227,7 @@ impl Desktop {
 
 #[test]
 fn a_title_follows_the_app_and_its_window_is_still_known_by_the_first() {
-    replace_ui(Ui::for_scale(SCREEN.0, SCREEN.1, 2));
+    let _scale = at_scale(2);
     let mut desktop = Desktop::new(vec![display_window(1, b"Gus Kit", 600, 400)]);
     // The kernel's limit, 64 bytes, ending in a character of two.
     let long = format!("{}\u{e9}", "x".repeat(62));
@@ -235,9 +246,9 @@ fn a_title_follows_the_app_and_its_window_is_still_known_by_the_first() {
 }
 
 #[test]
-fn a_control_acts_only_when_it_is_released_over_itself() {
+fn a_control_acts_only_when_the_pointer_stays_on_it_until_the_release() {
     use desk::Control;
-    replace_ui(Ui::for_scale(SCREEN.0, SCREEN.1, 2));
+    let _scale = at_scale(2);
     let desktop = Desktop::new(vec![display_window(1, b"Below", 600, 400), display_window(2, b"Above", 600, 400)]);
     let (windows, mut stack) = (&desktop.windows, Stack::new());
     stack.add(1, false);
@@ -246,19 +257,27 @@ fn a_control_acts_only_when_it_is_released_over_itself() {
         let (x, y, w, h) = windows[i].control_rect(control);
         (x + w as i32 / 2, y + h as i32 / 2)
     };
-    let press = gesture::Press { id: 2, control: Control::Close };
-    let over = |(x, y): (i32, i32)| press.over(desk::control_over(windows, &stack, x, y));
+    // Press Close, move through `path`, and release where it ends.
+    let acts = |path: &[(i32, i32)]| {
+        let at = |&(x, y): &(i32, i32)| desk::control_over(windows, &stack, x, y);
+        let mut press = gesture::Press::new(2, Control::Close);
+        path.iter().for_each(|point| press.motion(at(point)));
+        press.over(path.last().and_then(at))
+    };
     let (x, y) = middle(1, Control::Close);
-    assert!(over((x, y)));
+    assert!(acts(&[(x, y)]) && acts(&[(x + 1, y), (x, y)]));
     // Off it onto the title bar, onto its neighbor, onto another window's Close, and onto the desktop.
     let size = px(look().control_size) as i32;
-    assert!(!over((x, y + size)) && !over(middle(1, Control::Maximize)) && !over(middle(0, Control::Close)) && !over((5, 900)));
+    for off in [(x, y + size), middle(1, Control::Maximize), middle(0, Control::Close), (5, 900)] {
+        assert!(!acts(&[off]), "released at {off:?}");
+        assert!(!acts(&[off, (x, y)]), "went to {off:?} and came back");
+    }
 }
 
 #[test]
 fn maximize_fills_the_room_between_the_bars_and_restore_goes_back() {
     for scale in [1, 2] {
-        replace_ui(Ui::for_scale(SCREEN.0, SCREEN.1, scale));
+        let _scale = at_scale(scale);
         let work = ui().layout.work;
         let mut desktop = Desktop::new(vec![display_window(1, b"Terminal", 600, 400)]);
         let start = desktop.windows[0].frame();

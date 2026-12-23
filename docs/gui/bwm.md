@@ -9,7 +9,7 @@ an ellipsis, only when it fills the bar. bwm remembers a closed window's place b
 window opened with, so a document's name in the title does not lose the place.
 
 Close, Maximize, and Minimize light under the pointer, darken while they are held, and act when
-they are released. A press dragged off a control is dropped.
+they are released. A press dragged off a control is dropped, even if the pointer comes back.
 
 Maximize, or a double-click on the title bar, asks the app for the size that fills the room
 between the bars. The window moves when the app takes a size toward it, so an app that refuses

@@ -21,6 +21,9 @@ fn raise_uses_ids_and_keeps_chromeless_above_frames() {
     s.raise(2);
     assert_eq!(s.order(), &[1, 2, 3]);
     assert_eq!(s.focus(), Some(2));
+    // A press on the desktop takes the focus away and leaves the windows in their order.
+    assert_eq!(s.clear_focus(), (Some(2), None));
+    assert_eq!((s.focus(), s.order()), (None, &[1, 2, 3][..]));
 }
 
 #[test]
