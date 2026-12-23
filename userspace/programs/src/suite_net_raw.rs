@@ -389,7 +389,7 @@ pub(super) fn icmp_raw() -> CaseResult {
 
 /// Run `f` with the groups `low` to `high` allowed to ping, and put back what
 /// was there before however `f` ends.
-fn with_ping_groups(low: u32, high: u32, f: impl FnOnce() -> CaseResult) -> CaseResult {
+pub(super) fn with_ping_groups(low: u32, high: u32, f: impl FnOnce() -> CaseResult) -> CaseResult {
     let read = || std::fs::read_to_string(PING_GROUPS).map_err(|e| format!("{PING_GROUPS}: {e}"));
     let write = |text: &str| std::fs::write(PING_GROUPS, text).map_err(|e| format!("write {PING_GROUPS}: {e}"));
     let before = read()?;

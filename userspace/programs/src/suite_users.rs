@@ -25,6 +25,7 @@ use std::os::unix::fs::MetadataExt;
 mod suite_disks;
 mod suite_mount;
 mod suite_net_config;
+mod suite_net_ipv6;
 mod suite_net_needs;
 mod suite_net_raw;
 mod suite_proc_needs;
@@ -115,6 +116,10 @@ static SUITE: Suite = suite(
             case("net-pmtu", "IP_MTU_DISCOVER DO and PROBE refuse a datagram over the MTU, reported with it, DONT and WANT send it as RFC 791 fragments, and IP_MTU reads the path MTU", suite_net_needs::path_mtu),
             case("net-packet", "A root-only AF_PACKET socket exchanges ARP with the gateway, reports sockaddr_ll addresses, and refuses what packet(7) does not do", suite_net_needs::packet_socket),
             case("net-tunnel", "The tunnel requests are a stub: no tunnel exists (ENODEV), adding one is EOPNOTSUPP, and a user's add is EPERM", suite_net_needs::tunnel_stub),
+            case("inet6-loopback", "A user in ping_group_range pings ::1 with ICMPv6 echo requests alone, under the kernel's identifier, and is told the reply's address, interface, and hop limit", suite_net_ipv6::loopback),
+            case("inet6-link", "/proc/net/if_inet6 lists ::1 and the link-local address made from eth0's hardware address, which joins its groups, answers this host, and needs its interface named (EINVAL)", suite_net_ipv6::link),
+            case("inet6-neighbor", "An echo request to a link-local address nobody has sends three neighbor solicitations (RFC 4861) and is reported unreachable (EHOSTUNREACH)", suite_net_ipv6::neighbor),
+            case("inet6-stubs", "TCP, UDP, and raw sockets over IPv6 are stubs (EAFNOSUPPORT), and so are its group, MTU, packet information, and traffic class options (ENOPROTOOPT)", suite_net_ipv6::stubs),
             case("mount-flags", "nosuid, nodev, noexec, and read-only mounts each refuse what mount(2) says and nothing else, and only root mounts", suite_mount::flags),
             case("mount-remount", "A remount makes a tmpfs read-only (EROFS) and back, is refused while a file is open for writing (EBUSY), and can change one mount alone", suite_mount::remount),
             case("mount-bind", "A bind mount shows a directory at a second place, and a move takes the mount and its open files along", suite_mount::bind_and_move),

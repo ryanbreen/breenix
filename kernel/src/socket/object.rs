@@ -16,8 +16,9 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 
 use super::addr::SockAddr;
-use super::control::{ControlList, PktInfo};
+use super::control::{ControlList, PktInfo, PktInfo6};
 use super::icmp::IcmpSock;
+use super::icmp6::Icmp6Sock;
 use super::packet::PacketSock;
 use super::opts::SockOpts;
 use super::tcp::TcpSock;
@@ -43,6 +44,7 @@ pub enum SocketProto {
     Tcp(TcpSock),
     Unix(UnixSock),
     Icmp(IcmpSock),
+    Icmp6(Icmp6Sock),
     Packet(PacketSock),
 }
 
@@ -55,6 +57,7 @@ impl SocketProto {
             SocketProto::Tcp(tcp) => SocketProto::Tcp(tcp.detach()),
             SocketProto::Unix(unix) => SocketProto::Unix(unix.detach()),
             SocketProto::Icmp(icmp) => SocketProto::Icmp(icmp.detach()),
+            SocketProto::Icmp6(icmp) => SocketProto::Icmp6(icmp.detach()),
             SocketProto::Packet(packet) => SocketProto::Packet(packet.detach()),
         }
     }
@@ -147,6 +150,7 @@ impl Socket {
             SocketProto::Tcp(tcp) => tcp,
             SocketProto::Unix(unix) => unix,
             SocketProto::Icmp(icmp) => icmp,
+            SocketProto::Icmp6(icmp) => icmp,
             SocketProto::Packet(packet) => packet,
         }
     }
@@ -392,7 +396,8 @@ pub trait ProtoOps: Send + Sync {
 
 /// One send: the bytes, the destination when the caller named one, MSG_*
 /// flags, the descriptors and credentials an AF_UNIX message carries, and the
-/// interface and source IP_PKTINFO names on an IPv4 datagram socket.
+/// interface and source IP_PKTINFO names on an IPv4 datagram socket or
+/// IPV6_PKTINFO on an IPv6 one.
 /// A protocol that queues `rights` takes them out of the vector; the syscall
 /// layer closes whatever is left.
 pub struct SendMsg<'a> {
@@ -403,6 +408,7 @@ pub struct SendMsg<'a> {
     pub rights: Vec<FileDescriptor>,
     pub cred: UCred,
     pub info: Option<PktInfo>,
+    pub info6: Option<PktInfo6>,
 }
 
 /// One receive: room for `cap` bytes, which the protocol puts in `data`.

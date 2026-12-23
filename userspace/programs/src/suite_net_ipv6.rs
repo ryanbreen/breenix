@@ -1,0 +1,273 @@
+//! IPv6 on `lo` and on `eth0`'s link, for the users suite: ICMPv6 echo through
+//! the datagram ICMP socket (icmp(7), ipv6(7)), the link-local address and its
+//! duplicate address detection (RFC 4862), neighbor discovery (RFC 4861), and
+//! what is a stub. Numbers and layouts are the libc crate's.
+//!
+//! What leaves the machine is neighbor discovery's: one address nobody has is
+//! asked for by its solicited-node group.
+use super::suite_net_needs::{link_addr, own_mac, read, Fd, AF_PACKET, ETHERNET, LOOPBACK, SOCK_DGRAM, SOCK_RAW, SOCK_STREAM};
+use super::suite_net_raw::with_ping_groups;
+use super::{as_user, ok, refused, sc, want, A, B, UA};
+use breenix_suite::suite::{fail, CaseError, CaseResult};
+use libbreenix::syscall::nr;
+use std::time::{Duration, Instant};
+
+const AF_INET: u64 = 2;
+const AF_INET6: u64 = 10;
+const ICMPV6: u64 = 58;
+const TCP: u64 = 6;
+const UDP: u64 = 17;
+const ETH_P_IPV6: u16 = 0x86dd;
+
+const EACCES: i64 = 13;
+const EINVAL: i64 = 22;
+const ENOPROTOOPT: i64 = 92;
+const EAFNOSUPPORT: i64 = 97;
+const EADDRNOTAVAIL: i64 = 99;
+const ENETUNREACH: i64 = 101;
+const EHOSTUNREACH: i32 = 113;
+
+const IPPROTO_IPV6: i32 = 41;
+const IPV6_UNICAST_HOPS: i32 = 16;
+const IPV6_JOIN_GROUP: i32 = 20;
+const IPV6_MTU_DISCOVER: i32 = 23;
+const IPV6_MTU: i32 = 24;
+const IPV6_RECVERR: i32 = 25;
+const IPV6_RECVPKTINFO: i32 = 49;
+const IPV6_PKTINFO: i32 = 50;
+const IPV6_RECVHOPLIMIT: i32 = 51;
+const IPV6_HOPLIMIT: i32 = 52;
+const IPV6_TCLASS: i32 = 67;
+const MSG_DONTWAIT: u64 = 0x40;
+const MSG_ERRQUEUE: u64 = 0x2000;
+const PACKET_OUTGOING: u8 = 4;
+
+const ECHO_REQUEST: u8 = 128;
+const ECHO_REPLY: u8 = 129;
+const NEIGHBOR_SOLICITATION: u8 = 135;
+/// sizeof(struct sockaddr_in6).
+const NAME: usize = 28;
+
+const LO: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+/// An interface identifier made from no hardware address, which nobody has.
+const NOBODY: [u8; 16] = [0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0x5a, 0x67, 0x11, 0x9b, 0x3c, 0x42, 0x77, 0xe1];
+/// A documentation address (RFC 3849).
+const GLOBAL: [u8; 16] = [0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+
+fn name(addr: [u8; 16], port: u16, scope: i32) -> [u8; NAME] {
+    let mut bytes = [0u8; NAME];
+    bytes[..2].copy_from_slice(&(AF_INET6 as u16).to_ne_bytes());
+    bytes[2..4].copy_from_slice(&port.to_be_bytes());
+    bytes[8..24].copy_from_slice(&addr);
+    bytes[24..].copy_from_slice(&scope.to_ne_bytes());
+    bytes
+}
+
+fn echo(payload: &[u8]) -> Vec<u8> {
+    // The identifier, 77, is the caller's; the kernel puts its own there.
+    let mut message = vec![ECHO_REQUEST, 0, 0, 0, 0, 77, 0, 1];
+    message.extend_from_slice(payload);
+    message
+}
+
+/// What one recvmsg(2) gave.
+struct Received {
+    data: Vec<u8>,
+    from: [u8; NAME],
+    /// The control messages: level, type, and data.
+    control: Vec<(i32, i32, Vec<u8>)>,
+}
+
+/// recvmsg(2) within `wait`.
+fn receive(sock: &Fd, what: &str, flags: u64, wait: Duration) -> Result<Received, String> {
+    let end = Instant::now() + wait;
+    loop {
+        let (mut data, mut from, mut control) = ([0u8; 2048], [0u8; NAME], [0u64; 32]);
+        let part = [data.as_mut_ptr() as u64, data.len() as u64];
+        // struct msghdr: name, namelen, iov, iovlen, control, controllen, flags.
+        let mut msg = [
+            from.as_mut_ptr() as u64, NAME as u64, part.as_ptr() as u64, 1,
+            control.as_mut_ptr() as u64, std::mem::size_of_val(&control) as u64, 0,
+        ];
+        let n = sc(nr::RECVMSG, &[sock.raw(), msg.as_mut_ptr() as u64, flags | MSG_DONTWAIT]);
+        if n == -11 && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(5));
+            continue;
+        }
+        let n = ok(&format!("receiving {what}"), n)? as usize;
+        want(msg[1] as u32 as usize == NAME, format!("{what} came with an address of {} bytes", msg[1] as u32))?;
+        let (mut rest, mut messages) = (&control[..msg[5] as usize / 8], Vec::new());
+        while let [len, kind, body @ ..] = rest {
+            let (len, words) = (*len as usize - 16, (*len as usize).div_ceil(8) - 2);
+            let bytes: Vec<u8> = body[..words].iter().flat_map(|word| word.to_ne_bytes()).collect();
+            messages.push((*kind as u32 as i32, (*kind >> 32) as i32, bytes[..len].to_vec()));
+            rest = &body[words..];
+        }
+        return Ok(Received { data: data[..n].to_vec(), from, control: messages });
+    }
+}
+
+fn open() -> Result<Fd, String> {
+    Fd::socket(AF_INET6, SOCK_DGRAM, ICMPV6)
+}
+
+fn turn_on(sock: &Fd, options: &[i32]) -> Result<(), String> {
+    for option in options {
+        ok(&format!("option {option}"), sock.set(IPPROTO_IPV6, *option, &1i32.to_ne_bytes()))?;
+    }
+    Ok(())
+}
+
+/// Send an echo request to `to` and check the reply: the kernel's identifier,
+/// the name it comes from, and what the control messages say of it.
+fn ping(sock: &Fd, to: [u8; 16], scope: i32, link: i32) -> Result<(), String> {
+    let request = echo(b"breenix");
+    let sent = ok("the echo request", sock.sendto(&request, Some(&name(to, 0, scope))))?;
+    want(sent as usize == request.len(), format!("sent {sent} bytes"))?;
+    let (mut own, mut len) = ([0u8; NAME], NAME as u32);
+    ok("getsockname", sc(nr::GETSOCKNAME, &[sock.raw(), own.as_mut_ptr() as u64, &mut len as *mut u32 as u64]))?;
+    let ident = [own[2], own[3]];
+    want(ident != [0, 0] && ident != [0, 77], format!("the identifier is {ident:?}"))?;
+    let got = receive(sock, "the echo reply", 0, Duration::from_secs(2))?;
+    want(
+        got.data[..2] == [ECHO_REPLY, 0] && got.data[4..6] == ident && got.data[6..] == request[6..],
+        format!("the reply is {:?}", got.data),
+    )?;
+    want(got.from == name(to, 0, scope), format!("the reply came from {:?}", got.from))?;
+    let mut info = to.to_vec();
+    info.extend_from_slice(&link.to_ne_bytes());
+    let told = [(IPPROTO_IPV6, IPV6_PKTINFO, info), (IPPROTO_IPV6, IPV6_HOPLIMIT, 64i32.to_ne_bytes().to_vec())];
+    want(got.control == told, format!("the control messages are {:?}", got.control))
+}
+
+pub(super) fn loopback() -> CaseResult {
+    // icmp(7)'s range decides here too: by default nobody may, root included.
+    refused("root's ICMPv6 socket", sc(nr::SOCKET, &[AF_INET6, SOCK_DGRAM, ICMPV6]), EACCES)?;
+    with_ping_groups(UA, UA, || {
+        as_user(B, || refused("a user of no such group", sc(nr::SOCKET, &[AF_INET6, SOCK_DGRAM, ICMPV6]), EACCES))?;
+        as_user(A, || {
+            let sock = open()?;
+            turn_on(&sock, &[IPV6_RECVPKTINFO, IPV6_RECVHOPLIMIT])?;
+            ping(&sock, LO, 0, LOOPBACK)?;
+            let to = name(LO, 0, 0);
+            for (what, data) in [("an echo reply", vec![ECHO_REPLY; 8]), ("a request cut short", vec![ECHO_REQUEST, 0, 0])] {
+                refused(what, sock.sendto(&data, Some(&to)), EINVAL)?;
+            }
+            refused("a short address", sock.sendto(&echo(b""), Some(&to[..24])), EINVAL)?;
+            let mut inet = [0u8; 28];
+            inet[..2].copy_from_slice(&(AF_INET as u16).to_ne_bytes());
+            refused("an IPv4 address", sock.sendto(&echo(b""), Some(&inet)), EAFNOSUPPORT)?;
+            refused("a global address", sock.sendto(&echo(b""), Some(&name(GLOBAL, 0, 0))), ENETUNREACH)?;
+            refused("another host's address", sock.named(nr::BIND, &name(GLOBAL, 0, 0)), EADDRNOTAVAIL)?;
+            ok("IPV6_UNICAST_HOPS", sock.set(IPPROTO_IPV6, IPV6_UNICAST_HOPS, &9i32.to_ne_bytes()))?;
+            want(sock.get_int(IPPROTO_IPV6, IPV6_UNICAST_HOPS) == Ok(9), "IPV6_UNICAST_HOPS reads back another value")?;
+            refused("256 hops", sock.set(IPPROTO_IPV6, IPV6_UNICAST_HOPS, &256i32.to_ne_bytes()), EINVAL)
+        })
+    })
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// `eth0`'s link-local address, once duplicate address detection has ended: a
+/// case can start before the link is up.
+fn link_local() -> Result<[u8; 16], CaseError> {
+    let [a, b, c, d, e, f] = own_mac(&Fd::socket(AF_INET, SOCK_DGRAM, 0)?)?;
+    // RFC 4291 appendix A.
+    let addr = [0xfe, 0x80, 0, 0, 0, 0, 0, 0, a ^ 2, b, c, 0xff, 0xfe, d, e, f];
+    let row = |flags| format!("{} 02 40 20 {flags}     eth0", hex(&addr));
+    let end = Instant::now() + Duration::from_secs(30);
+    loop {
+        let text = read("/proc/net/if_inet6")?;
+        if text.lines().any(|line| line == row("80")) {
+            return Ok(addr);
+        }
+        // IFA_F_PERMANENT and IFA_F_TENTATIVE until then.
+        let waiting = text.lines().any(|line| line == row("c0")) || !text.contains("eth0");
+        if !waiting || Instant::now() > end {
+            return Err(format!("no usable link-local address in /proc/net/if_inet6: {text:?}").into());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+pub(super) fn link() -> CaseResult {
+    let own = link_local()?;
+    let text = read("/proc/net/if_inet6")?;
+    want(text.lines().any(|line| line == format!("{} 01 80 10 80       lo", hex(&LO))), format!("no ::1 in {text:?}"))?;
+    // The all-nodes group and the address's solicited-node group (RFC 4291
+    // section 2.7.1), as RFC 2464 maps them.
+    let groups = read("/proc/net/dev_mcast")?;
+    for group in ["333300000001".to_string(), format!("3333ff{}", hex(&own[13..]))] {
+        let listed = groups.lines().any(|line| line.split_whitespace().collect::<Vec<_>>() == ["2", "eth0", "1", "0", &group]);
+        want(listed, format!("no {group} in {groups:?}"))?;
+    }
+    with_ping_groups(UA, UA, || {
+        as_user(A, || {
+            let sock = open()?;
+            turn_on(&sock, &[IPV6_RECVPKTINFO, IPV6_RECVHOPLIMIT])?;
+            ping(&sock, own, ETHERNET, ETHERNET)?;
+            refused("no interface", sock.sendto(&echo(b""), Some(&name(own, 0, 0))), EINVAL)?;
+            refused("lo's interface", sock.sendto(&echo(b""), Some(&name(own, 0, LOOPBACK))), ENETUNREACH)?;
+            let bound = open()?;
+            refused("a bind with no interface", bound.named(nr::BIND, &name(own, 0, 0)), EINVAL)?;
+            ok("bind", bound.named(nr::BIND, &name(own, 0, ETHERNET))).map(drop)
+        })
+    })
+}
+
+pub(super) fn neighbor() -> CaseResult {
+    let own = link_local()?;
+    let tap = Fd::socket(AF_PACKET, SOCK_DGRAM, u64::from(ETH_P_IPV6.to_be()))?;
+    ok("bind the tap", tap.named(nr::BIND, &link_addr(0, ETHERNET, None)))?;
+    with_ping_groups(0, 0, || {
+        let sock = open()?;
+        turn_on(&sock, &[IPV6_RECVERR])?;
+        ok("the echo request", sock.sendto(&echo(b"anyone"), Some(&name(NOBODY, 0, ETHERNET))))?;
+        // Three solicitations a second apart (RFC 4861 section 10), then the
+        // error.
+        let asked = tap.collect(Duration::from_secs(4), 3, |data, from| {
+            data.len() >= 72 && data[40] == NEIGHBOR_SOLICITATION && data[48..64] == NOBODY && from[10] == PACKET_OUTGOING
+        })?;
+        want(asked.len() == 3, format!("{} solicitations went out", asked.len()))?;
+        let mut group = [0xff, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0xff, 0, 0, 0];
+        group[13..].copy_from_slice(&NOBODY[13..]);
+        for (data, _) in &asked {
+            want(
+                data[7] == 255 && data[8..24] == own && data[24..40] == group && data[64..66] == [1, 1],
+                format!("a solicitation is {data:?}"),
+            )?;
+        }
+        let got = receive(&sock, "the error", MSG_ERRQUEUE, Duration::from_secs(4))?;
+        want(got.data[8..] == *b"anyone" && got.from == name(NOBODY, 0, ETHERNET), "the error is about another packet")?;
+        let Some((_, _, error)) = got.control.iter().find(|(level, kind, _)| (*level, *kind) == (IPPROTO_IPV6, IPV6_RECVERR)) else {
+            return fail("no IPV6_RECVERR message");
+        };
+        // struct sock_extended_err from ICMPv6: address unreachable, reported
+        // by this host.
+        want(
+            error.len() == 44 && error[..4] == EHOSTUNREACH.to_ne_bytes() && error[4..7] == [3, 1, 3] && error[24..40] == own,
+            format!("the error is {error:?}"),
+        )?;
+        Ok(())
+    })
+}
+
+pub(super) fn stubs() -> CaseResult {
+    for (what, kind, protocol) in [
+        ("a TCP socket", SOCK_STREAM, 0), ("a TCP socket by number", SOCK_STREAM, TCP),
+        ("a UDP socket", SOCK_DGRAM, 0), ("a UDP socket by number", SOCK_DGRAM, UDP),
+        ("a raw ICMPv6 socket", SOCK_RAW, ICMPV6),
+    ] {
+        refused(what, sc(nr::SOCKET, &[AF_INET6, kind, protocol]), EAFNOSUPPORT)?;
+    }
+    with_ping_groups(0, 0, || {
+        let sock = open()?;
+        for option in [IPV6_JOIN_GROUP, IPV6_MTU_DISCOVER, IPV6_MTU, IPV6_PKTINFO, IPV6_TCLASS] {
+            refused(&format!("setting option {option}"), sock.set(IPPROTO_IPV6, option, &[0; 20]), ENOPROTOOPT)?;
+            want(sock.get_int(IPPROTO_IPV6, option) == Err(-ENOPROTOOPT), format!("option {option} reads"))?;
+        }
+        Ok(())
+    })
+}

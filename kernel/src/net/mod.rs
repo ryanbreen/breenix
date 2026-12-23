@@ -5,6 +5,7 @@
 //! - ARP for IPv4 address resolution
 //! - IPv4 packet handling
 //! - ICMP echo (ping) request/reply
+//! - IPv6 for `::1` and a link-local address, with ICMPv6
 
 extern crate alloc;
 
@@ -21,13 +22,18 @@ pub mod ethernet;
 pub(crate) mod flow;
 mod fragment;
 pub mod icmp;
+pub(crate) mod icmpv6;
+pub mod inet6;
 pub mod interface;
 pub mod ipv4;
+pub(crate) mod ipv6;
 pub mod link_layer;
 pub(crate) mod loopback_pump;
 /// The judgment of the boot test `loopback_pump_does_not_busy_spin`.
 #[cfg(any(feature = "boot_tests", feature = "btrt"))]
 pub mod loopback_pump_window;
+mod nd_timer;
+mod ndisc;
 pub mod netdevice;
 pub(crate) mod packet;
 pub mod pmtu;
@@ -45,6 +51,7 @@ pub use loopback_pump::{
     init_loopback_pump, loopback_pump_passes, loopback_pump_rearms, loopback_pump_tid,
     loopback_pump_wake_already_awake, loopback_pump_wake_rejected, loopback_pump_wakes,
 };
+pub use nd_timer::init as init_neighbor_discovery;
 pub use rx_poll::init_rx_poll;
 
 use alloc::vec::Vec;
@@ -306,18 +313,18 @@ const PARALLELS_CONFIG: StaticConfig = StaticConfig {
 static INTERFACES: Mutex<interface::Table> = Mutex::new(interface::Table::new());
 
 /// Make `eth0`'s device receive multicast frames to any group while its
-/// multicast list (SIOCADDMULTI, netdevice(7)) has a group, and to no group
-/// otherwise. The
+/// multicast list (SIOCADDMULTI, netdevice(7)) has a group or IPv6 is on, and
+/// to no group otherwise; `passes_multicast` then picks. The
 /// BCM5720 and e1000 filter in hardware; the virtio device filters only with
 /// VIRTIO_NET_F_CTRL_RX, which this driver does not negotiate, and then on a
 /// best-effort basis (virtio 1.2 section 5.1.6.5.1), so it and the RTL8139
-/// pass what they pass and the list decides. Each caller applies the state
+/// pass what they pass. Each caller applies the state
 /// it read and reads again, so concurrent changes end at the list's state.
 pub(crate) fn apply_multicast_filter() {
     let wanted = || {
         let _guard = net_lock_guard();
         let table = INTERFACES.lock();
-        !table.multicast().is_empty()
+        !table.multicast().is_empty() || inet6::on()
     };
     let mut all = wanted();
     loop {
@@ -336,11 +343,15 @@ pub(crate) fn apply_multicast_filter() {
     }
 }
 
-/// The groups `eth0` receives (SIOCADDMULTI), for the packet sockets' filter.
-pub(crate) fn multicast_groups() -> interface::MulticastList {
+/// Whether `eth0` takes a frame to `mac`: one to a multicast group only while
+/// SIOCADDMULTI or IPv6 has it receive that group.
+pub(crate) fn passes_multicast(mac: &[u8; 6]) -> bool {
+    if link_layer::passes_multicast_list(mac, &[]) || inet6::listens(mac) {
+        return true;
+    }
     let _guard = net_lock_guard();
     let table = INTERFACES.lock();
-    table.multicast_list()
+    link_layer::passes_multicast_list(mac, table.multicast())
 }
 
 fn configure_static(config: &StaticConfig) {
@@ -717,7 +728,7 @@ pub(crate) fn drain_loopback_rounds(max_rounds: usize, source: LoopbackDrainSour
                     parsed_ip.link = packet.link;
                     ipv4::handle_loopback_ipv4(&parsed_ip)
                 }
-                None => ipv4::Handled::Done,
+                None => inet6::handle_local(&packet.data, packet.link),
             };
             if handled == ipv4::Handled::Retry {
                 break;
@@ -1483,6 +1494,10 @@ fn process_packet(data: &[u8]) {
     }
     crate::socket::packet::tap(data, false, None);
     if let Some(frame) = ethernet::EthernetFrame::parse(data) {
+        // The device does not filter by group: this does.
+        if !passes_multicast(&frame.dst_mac) {
+            return;
+        }
         begin_frame(&frame, data.len());
         match frame.ethertype {
             ethernet::ETHERTYPE_ARP => {
@@ -1508,6 +1523,7 @@ fn process_packet(data: &[u8]) {
                     counters::count(Mib::IpInHdrErrors);
                 }
             }
+            ethernet::ETHERTYPE_IPV6 => inet6::receive(&frame.dst_mac, frame.payload),
             _ => {
                 crate::tracing::providers::net_rx::count_ethertype_other();
                 // Unknown ethertype, ignore

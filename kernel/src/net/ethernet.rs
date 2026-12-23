@@ -24,7 +24,6 @@ pub const ETHERTYPE_IPV4: u16 = 0x0800;
 pub const ETHERTYPE_ARP: u16 = 0x0806;
 
 /// EtherType for IPv6
-#[allow(dead_code)]
 pub const ETHERTYPE_IPV6: u16 = 0x86DD;
 
 /// Parsed Ethernet frame

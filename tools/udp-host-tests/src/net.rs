@@ -95,9 +95,60 @@ pub mod tcp {
 /// No DHCP exchange runs here. The kernel's client claims a datagram only while
 /// it awaits a reply, so with none awaited it claims nothing.
 pub mod dhcp {
+    pub fn carrier() -> bool {
+        true
+    }
     pub fn receive(_: &super::ipv4::Ipv4Packet) -> bool {
         false
     }
+}
+#[path = "../../../kernel/src/net/config_rows.rs"]
+pub mod config_rows;
+#[path = "../../../kernel/src/net/icmpv6.rs"]
+pub mod icmpv6;
+#[path = "../../../kernel/src/net/inet6.rs"]
+pub mod inet6;
+#[path = "../../../kernel/src/net/ipv6.rs"]
+pub mod ipv6;
+#[path = "../../../kernel/src/net/ndisc.rs"]
+pub mod ndisc;
+/// The checks run what is due themselves (`inet6::pump`), as `kndiscd` would.
+pub mod nd_timer {
+    pub fn note(_: Option<u64>) {}
+}
+/// The frames IPv6 sent, as (destination, payload).
+pub static FRAMES: std::sync::Mutex<Vec<([u8; 6], Vec<u8>)>> = std::sync::Mutex::new(Vec::new());
+/// The monotonic clock, which only the checks move.
+pub static NOW_MS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+/// Set while `eth0` has no device.
+pub static OFFLINE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(true);
+/// Set while the device takes no frame.
+pub static REFUSE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+pub fn monotonic_ns() -> u64 {
+    NOW_MS.load(core::sync::atomic::Ordering::Relaxed) * 1_000_000
+}
+pub fn own_mac() -> Option<[u8; 6]> {
+    let offline = OFFLINE.load(core::sync::atomic::Ordering::Relaxed);
+    (!offline).then_some([0x52, 0x54, 0x00, 0x12, 0x34, 0x56])
+}
+pub fn apply_multicast_filter() {}
+pub fn send_ethernet(to: &[u8; 6], ethertype: u16, payload: &[u8]) -> Result<(), &'static str> {
+    assert_eq!(ethertype, ethernet::ETHERTYPE_IPV6, "IPv4 output here is `ip_output`");
+    if REFUSE.load(core::sync::atomic::Ordering::Relaxed) {
+        return Err("refused");
+    }
+    let mut copy = Vec::new();
+    copy.try_reserve_exact(payload.len()).map_err(|_| "no memory")?;
+    copy.extend_from_slice(payload);
+    let mut frames = FRAMES.lock().unwrap();
+    frames.try_reserve(1).map_err(|_| "no memory")?;
+    frames.push((*to, copy));
+    Ok(())
+}
+/// Delivered at once, where the kernel queues it for the caller's drain.
+pub fn enqueue_local_packet(packet: Vec<u8>, link: interface::Link) -> Result<(), TxError> {
+    assert_eq!(inet6::handle_local(&packet, link), ipv4::Handled::Done);
+    Ok(())
 }
 std::thread_local! {
     /// Run once inside the next output, after UDP has released its socket
