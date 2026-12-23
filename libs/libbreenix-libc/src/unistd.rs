@@ -575,15 +575,15 @@ pub unsafe extern "C" fn times(buf: *mut u8) -> i64 {
     r
 }
 
-/// The child-subreaper extensions, and prctl(2)'s requests about capabilities and
-/// no_new_privs. Each reads the arguments its page gives it, and an unsupported
+/// The child-subreaper extensions, and prctl(2)'s requests about capabilities,
+/// no_new_privs, and seccomp. Each reads the arguments its page gives it, and an unsupported
 /// request does not read any (C17 7.16.1.1).
 #[no_mangle]
 pub unsafe extern "C" fn prctl(option: i32, mut args: ...) -> i32 {
     use libbreenix::process as pr;
     let longs = match option {
-        pr::PR_SET_CHILD_SUBREAPER | pr::PR_GET_CHILD_SUBREAPER | pr::PR_GET_SECUREBITS => 0,
-        pr::PR_CAPBSET_READ | pr::PR_CAPBSET_DROP | pr::PR_SET_SECUREBITS => 1,
+        pr::PR_SET_CHILD_SUBREAPER | pr::PR_GET_CHILD_SUBREAPER | pr::PR_GET_SECUREBITS | pr::PR_GET_SECCOMP => 0,
+        pr::PR_CAPBSET_READ | pr::PR_CAPBSET_DROP | pr::PR_SET_SECUREBITS | pr::PR_SET_SECCOMP => 1,
         pr::PR_SET_NO_NEW_PRIVS | pr::PR_GET_NO_NEW_PRIVS | pr::PR_CAP_AMBIENT => 4,
         _ => { set_errno(ENOSYS); return -1; }
     };
@@ -593,9 +593,30 @@ pub unsafe extern "C" fn prctl(option: i32, mut args: ...) -> i32 {
         pr::PR_GET_CHILD_SUBREAPER => given[0] = args.arg::<*mut i32>() as u64,
         _ => for slot in &mut given[..longs] { *slot = args.arg::<i64>() as u64; }
     }
+    // PR_SET_SECCOMP(2const): the filter mode (2) has a struct sock_fprog
+    // pointer after it, and strict mode has nothing.
+    if option == pr::PR_SET_SECCOMP && given[0] == 2 {
+        given[1] = args.arg::<*const SockFprog>() as u64;
+    }
     let [a, b, c, d] = given;
     let result = libbreenix::raw::syscall5(libbreenix::syscall::nr::PRCTL, option as u64, a, b, c, d);
     crate::syscall_result_to_c_int(result as i64)
+}
+
+/// struct sock_filter of seccomp(2): one filter instruction.
+#[repr(C)]
+pub struct SockFilter {
+    pub code: u16,
+    pub jt: u8,
+    pub jf: u8,
+    pub k: u32,
+}
+
+/// struct sock_fprog of seccomp(2): how many instructions, and the first.
+#[repr(C)]
+pub struct SockFprog {
+    pub len: u16,
+    pub filter: *mut SockFilter,
 }
 
 extern "C" {

@@ -1,7 +1,7 @@
 //! Shared process-control extensions in the C library's reserved BR namespace,
 //! prctl(2)'s requests about capabilities and no_new_privs
-//! (`syscall::capability`), and its PR_SCHED_CORE, which Breenix does not
-//! support.
+//! (`syscall::capability`) and about seccomp filters (`syscall::seccomp`), and
+//! its PR_SCHED_CORE, which Breenix does not support.
 
 use super::errno::{EINVAL, ENOSYS, ESRCH};
 use super::{userptr::copy_to_user, SyscallResult};
@@ -34,6 +34,9 @@ pub fn sys_prctl(option: u64, arg: u64, arg2: u64, arg3: u64, arg4: u64) -> Sysc
     }
     // prctl(2) passes the option as an int: only its low 32 bits.
     if let Some(answer) = super::capability::prctl(option as u32, [arg, arg2, arg3, arg4]) {
+        return answer;
+    }
+    if let Some(answer) = super::seccomp::prctl(option as u32, arg, arg2) {
         return answer;
     }
     match option {

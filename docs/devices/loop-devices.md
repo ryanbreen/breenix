@@ -80,8 +80,9 @@ A filesystem believes that it alone writes its blocks. Three rules keep that so 
 - An attachment holds a copy of the caller's descriptor, so the file's own filesystem cannot be unmounted under it.
 - Each attachment, and each change of offset, limit, or block size, gives the device a new identity in the block
   cache, and what the cache keeps for the old one is dropped. A later file on the same number is not read through them.
-- Autoclear detaches the file when the last open or mount goes. A close can hold the process manager's lock, so it
-  only wakes the device's thread, which detaches shortly afterwards.
+- Autoclear detaches the file when the last open or mount goes, so an open right after that finds a device without a
+  file. A close can hold the process manager's lock, so it leaves the sync and the close of the file to the device's
+  thread. Until those are done, attaching another file is EBUSY.
 
 ## What may wait for what
 
@@ -91,7 +92,10 @@ outer one. If the outer one ever waited for the inner one, both would stop, so t
 
 1. **A thread of the device's own does the file's I/O** (`loop_channel.rs`). A caller hands it one request at a time
    and waits, so the thread that takes the outer filesystem's locks does not hold the inner one's. The
-   caller's buffer is lent, so the wait does not end early, for a kill either.
+   caller's buffer is lent, so the wait does not end early, for a kill either. A SIGKILL for a thread that waits
+   here in a page fault stays pending until its request is done, as one in a syscall does. If it ended the thread
+   there, no later request would get the device's turn. A thread that the kill claimed before its request gets
+   `BlockError::KillClaimed` without one. BreenFS answers that with EAGAIN, and does not fail the volume for it.
 2. **That thread's writes pass the dirty limit** (`breenfs/vfs_admission.rs`, `block/stacked.rs`). At the limit a
    writer waits in line for pages to be written out. Those pages can be the inner filesystem's, whose commit waits
    for this thread. In exchange the thread syncs the file itself after each 8 MiB of writes.

@@ -171,6 +171,8 @@ pub mod nr {
     // capget(2) and capset(2) (rust-lang libc crate numbers).
     pub const CAPGET: u64 = 125;
     pub const CAPSET: u64 = 126;
+    // seccomp(2) (rust-lang libc crate number).
+    pub const SECCOMP: u64 = 317;
     // personality(2), sched_setattr(2), and sched_getattr(2) (rust-lang libc crate numbers).
     pub const PERSONALITY: u64 = 135;
     pub const SCHED_SETATTR: u64 = 314;
@@ -382,6 +384,8 @@ pub mod nr {
     // capget(2) and capset(2) (rust-lang libc crate numbers).
     pub const CAPGET: u64 = 90;
     pub const CAPSET: u64 = 91;
+    // seccomp(2) (rust-lang libc crate number).
+    pub const SECCOMP: u64 = 277;
     // personality(2), sched_setattr(2), and sched_getattr(2) (rust-lang libc crate numbers).
     pub const PERSONALITY: u64 = 92;
     pub const SCHED_SETATTR: u64 = 274;

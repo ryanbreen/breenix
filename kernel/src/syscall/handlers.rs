@@ -116,7 +116,12 @@ pub fn copy_to_user(user_ptr: u64, kernel_ptr: u64, len: usize) -> Result<(), &'
 
 /// sys_exit - Terminate the current process
 pub fn sys_exit(exit_code: i32) -> SyscallResult {
-    let exit_code = exit_code & 0xff;
+    end_thread(exit_code & 0xff)
+}
+
+/// End the calling thread with `exit_code`: exit(2)'s low 8 bits, or the
+/// negative code of a death by a signal (`signal::delivery::fatal_exit_code`).
+pub fn end_thread(exit_code: i32) -> SyscallResult {
     log::debug!("USERSPACE: sys_exit called with code: {}", exit_code);
 
     // Get current thread ID from scheduler

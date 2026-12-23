@@ -282,6 +282,29 @@ fn virtio_context_refusal_returns_eagain_without_latching() {
     }
 }
 
+/// K40: a loop device refuses a caller that a kill has claimed, which only a
+/// page fault can be. It issued no request, so the cold leaf the fault wanted
+/// does not fail the volume for its other users.
+#[test]
+fn a_killed_fault_on_a_loop_device_does_not_latch_the_mount() {
+    let (fs, disk, _, _) = fixture_with_files(256);
+    let ino = 16 + 128;
+    *disk.read_error.lock().unwrap() = Some(BlockError::KillClaimed);
+    assert_eq!(fs.getattr(ino), Err(Errno(EAGAIN)));
+    assert_eq!(fs.failure(), None);
+    let mut report = String::new();
+    fs.report(Report::State, "/", &mut report).unwrap();
+    assert!(report.contains("metadata_cause=io-context"), "{report}");
+
+    *disk.read_error.lock().unwrap() = None;
+    assert_eq!(fs.getattr(ino).unwrap().kind, NodeKind::Regular);
+    fs.create(2, b"after-kill", NewNode::Regular {
+        attrs: InodeAttrs::new(0o600, 0, 0),
+    }).unwrap();
+    fs.sync().unwrap();
+    assert_eq!(fs.read_only(), Ok(false));
+}
+
 /// E2.4 (design §6): the block I/O caller rule refuses a context that may
 /// not sleep with EIO, not EAGAIN, and the refusal came before the request
 /// was issued, so it does not latch the volume read-only. So does a device

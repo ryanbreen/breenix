@@ -134,6 +134,14 @@ pub extern "C" fn rust_syscall_handler_aarch64(frame: &mut Aarch64ExceptionFrame
 /// test (`user_space_probe`) runs a syscall through here.
 #[inline]
 pub(crate) fn handle_el0_syscall(frame: &mut Aarch64ExceptionFrame) {
+    // The one test of the entry hook (`EntryHook`): clear for a thread without
+    // filters, which goes on. The frame is read after it.
+    if let Some(thread) = crate::task::thread::entry_hooked() {
+        if refused_at_entry(thread, frame) {
+            return;
+        }
+    }
+
     let syscall_num = frame.syscall_number();
     trace_entry(syscall_num);
     // The profiler's per-syscall count and time, both dispatch paths below.
@@ -305,6 +313,37 @@ pub(crate) fn handle_el0_syscall(frame: &mut Aarch64ExceptionFrame) {
 
     // Decrement preempt count on syscall exit
     Aarch64PerCpu::preempt_enable();
+}
+
+/// Ask the filters of `thread`, the calling thread, about the call in `frame`.
+/// True when they refused it: the call did not run, and its return path has.
+/// It runs braked in a kill-custody section of its own, as a system call does,
+/// because ending the thread takes locks.
+#[cold]
+#[inline(never)]
+fn refused_at_entry(thread: &crate::signal::ThreadSignals, frame: &mut Aarch64ExceptionFrame) -> bool {
+    use crate::syscall::seccomp::Refusal;
+    const CLASS: crate::syscall::class::SyscallClass = crate::syscall::class::SyscallClass::Braked;
+    let custody = crate::task::thread::KillCustody::enter_syscall_as(CLASS);
+    let number = frame.syscall_number();
+    let args = [frame.arg1(), frame.arg2(), frame.arg3(), frame.arg4(), frame.arg5(), frame.arg6()];
+    let value = match crate::syscall::seccomp::refusal(thread, number, frame.elr, args) {
+        // As for a death by a signal: no exit record is formatted.
+        Some(Refusal::End(code)) => sys_exit_aarch64(code, Some(custody), false),
+        Some(Refusal::Return(value)) => Some(value),
+        None => None,
+    };
+    crate::task::thread::syscall_return_braked(CLASS);
+    drop(custody);
+    let Some(value) = value else {
+        return false;
+    };
+    trace_entry(number);
+    trace_exit(value as i64);
+    frame.set_return_value(value);
+    check_and_deliver_signals_aarch64(frame);
+    Aarch64PerCpu::preempt_enable();
+    true
 }
 
 /// Trace function called before ERET to EL0 (for debugging).

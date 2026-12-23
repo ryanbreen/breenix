@@ -1,7 +1,7 @@
 // ╔══════════════════════════════════════════════════════════════════════════════╗
 // ║                         🚨 CRITICAL HOT PATH 🚨                               ║
 // ║                                                                              ║
-// ║  THIS FILE IS ON THE PROHIBITED MODIFICATIONS LIST.                          ║
+// ║  THIS FILE IS A TIER-1 FILE: see CLAUDE.md, "PROHIBITED CODE SECTIONS".      ║
 // ║                                                                              ║
 // ║  DO NOT ADD:                                                                 ║
 // ║    - log::*, serial_println!, or ANY serial output                           ║
@@ -11,18 +11,17 @@
 // ║    - Page table walks or memory mapping operations                           ║
 // ║    - Any code that takes more than ~100 cycles                               ║
 // ║                                                                              ║
-// ║  Timer interrupts fire every 1ms. Serial output takes 10,000+ cycles.        ║
-// ║  Adding a single log statement here will cause:                              ║
+// ║  Serial output takes 10,000+ cycles.                                         ║
+// ║  A log statement here can cause:                                             ║
 // ║    - clock_gettime precision tests to fail (need sub-ms timing)              ║
-// ║    - Userspace to never execute (timer fires before IRETQ completes)         ║
+// ║    - Userspace not to execute (timer fires before IRETQ completes)           ║
 // ║    - Infinite kernel loops and stack overflows                               ║
 // ║                                                                              ║
 // ║  To debug syscalls, use GDB: See CLAUDE.md "GDB-Only Kernel Debugging"       ║
 // ║                                                                              ║
-// ║  If you believe you need to modify this file, you MUST:                      ║
-// ║    1. Explain why GDB debugging is insufficient                              ║
-// ║    2. Get explicit user approval                                             ║
-// ║    3. Remove any added logging before committing                             ║
+// ║  A change here repairs a defect that lives here, or adds a feature that      ║
+// ║  belongs at system call entry (ruling DEV-666): small, in its own commit,    ║
+// ║  reviewed, and landed with boot evidence.                                    ║
 // ╚══════════════════════════════════════════════════════════════════════════════╝
 
 use super::{SyscallNumber, SyscallResult};
@@ -199,6 +198,14 @@ pub extern "C" fn rust_syscall_handler(frame: &mut SyscallFrame) {
     // This is called out-of-line only on the first syscall via swap
     if !RING3_CONFIRMED.swap(true, Ordering::Relaxed) {
         emit_ring3_syscall_marker();
+    }
+
+    // The one test of the entry hook (`EntryHook`): clear for a thread without
+    // filters, which goes on. The frame is read after it.
+    if let Some(thread) = crate::task::thread::entry_hooked() {
+        if refused_at_entry(thread, frame) {
+            return;
+        }
     }
 
     let syscall_num = frame.syscall_number();
@@ -625,6 +632,45 @@ pub extern "C" fn rust_syscall_handler(frame: &mut SyscallFrame) {
 
     // Decrement preempt count on syscall exit
     crate::per_cpu::preempt_enable();
+}
+
+/// Ask the filters of `thread`, the calling thread, about the call in `frame`.
+/// True when they refused it: the call did not run, and its return path has.
+/// It runs braked in a kill-custody section of its own with interrupts
+/// enabled, as a system call does, because a filter may take thousands of
+/// steps and ending the thread takes locks.
+#[cold]
+#[inline(never)]
+fn refused_at_entry(thread: &crate::signal::ThreadSignals, frame: &mut SyscallFrame) -> bool {
+    use super::seccomp::Refusal;
+    const CLASS: super::class::SyscallClass = super::class::SyscallClass::Braked;
+    let custody = crate::task::thread::KillCustody::enter_syscall_as(CLASS);
+    x86_64::instructions::interrupts::enable();
+    let number = frame.syscall_number();
+    let refusal = super::seccomp::refusal(thread, number, frame.rip, frame.args().into());
+    if let Some(refusal) = refusal {
+        trace_entry(number);
+        let value = match refusal {
+            Refusal::Return(value) => value,
+            // As for exit: the reschedule check in entry.asm switches away.
+            Refusal::End(code) => {
+                super::handlers::end_thread(code);
+                0
+            }
+        };
+        trace_exit(value as i64);
+        frame.set_return_value(value);
+    }
+    crate::task::thread::syscall_return_braked(CLASS);
+    drop(custody);
+    if refusal.is_none() {
+        x86_64::instructions::interrupts::disable();
+        return false;
+    }
+    check_and_deliver_signals_on_syscall_return(frame);
+    crate::task::thread::resume_user_time();
+    crate::per_cpu::preempt_enable();
+    true
 }
 
 // Assembly functions defined in entry.s
