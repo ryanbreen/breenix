@@ -27,6 +27,8 @@ pub struct Place {
     pub parent: InodeKey,
     /// Holds the directory for as long as it is covered.
     pub custody: Arc<dyn Send + Sync>,
+    /// Keeps rmdir(2) away until the mount is registered.
+    pub claim: registry::Claim,
 }
 
 fn out_of_memory<E>(_: E) -> Errno {
@@ -52,7 +54,9 @@ pub fn new_tmpfs(place: Place, source: Vec<u8>, flags: MountFlags, data: &[u8]) 
     );
     entry.source = source;
     entry.custody = Some(place.custody);
-    registry::register(entry)
+    registry::register(entry)?;
+    drop(place.claim);
+    Ok(())
 }
 
 /// Mount the directory `node` of mount `from` at `place` as well (mount(2),
@@ -63,6 +67,7 @@ pub fn bind(from: usize, node: Arc<VNode>, place: Place) -> Result<(), Errno> {
         return Err(Errno(ENOTDIR));
     }
     let root = node.ino;
+    let shown = registry::mounting(source.storage, root)?;
     let held = source.fs.hold_directory(node)?;
     let id = registry::allocate_id()?;
     let mut entry = registry::MountPoint::new(
@@ -80,7 +85,9 @@ pub fn bind(from: usize, node: Arc<VNode>, place: Place) -> Result<(), Errno> {
     entry.bind = Some((source.storage, root));
     entry.subtree = true;
     entry.custody = Some(Arc::try_new((place.custody, held)).map_err(out_of_memory)?);
-    registry::register(entry)
+    registry::register(entry)?;
+    drop((place.claim, shown));
+    Ok(())
 }
 
 /// Move mount `id` to `place` (mount(2), MS_MOVE).
@@ -90,6 +97,7 @@ pub fn move_mount(id: usize, place: Place) -> Result<(), Errno> {
     to.extend_from_slice(&place.path);
     let from = registry::mount_point(id)?;
     registry::relocate(id, place.path, place.cover, place.parent, Some(place.custody))?;
+    drop(place.claim);
     // The names proc_pid_fd(5) shows for files open below it.
     if let Some(from) = from {
         held_names::renamed(id, 0, true, &from, &to);
@@ -210,11 +218,12 @@ mod entry {
     use crate::syscall::{at_path::AT_FDCWD, metadata::resolve_at, userptr};
 
     /// Resolve a mount point that is a directory and not already a mount, and
-    /// its parent. The walk is retained as the mount's custody.
+    /// its parent. The walk is retained as the mount's custody, and the claim
+    /// until the mount is registered.
     pub fn cover(
         raw: Vec<u8>,
         cred: &Credentials,
-    ) -> Result<(namei::Resolved<Vec<u8>>, InodeKey, InodeKey), u64> {
+    ) -> Result<(namei::Resolved<Vec<u8>>, InodeKey, InodeKey, registry::Claim), u64> {
         let point = resolve_at(AT_FDCWD, &raw, true, cred)?;
         let Target::Inode { mount: covered_mount, ino: covered_ino, .. } = point.target else {
             return Err(EBUSY as u64);
@@ -224,6 +233,7 @@ mod entry {
         }
         // Verify a directory and retain the resolved walk until after publication.
         namei::working_dir(&point)?;
+        let claim = registry::mounting(covered_mount.0, covered_ino)?;
         let mut parent_path = raw;
         parent_path.try_reserve(3).map_err(|_| ENOMEM as u64)?;
         parent_path.extend_from_slice(b"/..");
@@ -231,16 +241,16 @@ mod entry {
         let Target::Inode { mount: parent_mount, ino: parent_ino, .. } = parent.target else {
             return Err(EBUSY as u64);
         };
-        Ok((point, (covered_mount.0, covered_ino), (parent_mount.0, parent_ino)))
+        Ok((point, (covered_mount.0, covered_ino), (parent_mount.0, parent_ino), claim))
     }
 
     fn place(target: u64, cred: &Credentials) -> Result<Place, u64> {
-        let (point, cover, parent) = cover(userptr::copy_path_bytes_from_user(target)?, cred)?;
+        let (point, cover, parent, claim) = cover(userptr::copy_path_bytes_from_user(target)?, cred)?;
         let mut path = Vec::new();
         path.try_reserve_exact(point.path.len()).map_err(|_| ENOMEM as u64)?;
         path.extend_from_slice(&point.path);
         let custody = Arc::try_new(point).map_err(|_| ENOMEM as u64)?;
-        Ok(Place { path, cover, parent, custody })
+        Ok(Place { path, cover, parent, custody, claim })
     }
 
     /// The mount whose root directory `target` is: EINVAL otherwise, as

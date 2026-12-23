@@ -447,13 +447,10 @@ fn mount(source: u64, target: u64, fstype: u64, flags: u64, data: u64) -> Result
     if point.is_mount_point() {
         return Err(EBUSY as u64);
     }
-    crate::fs::namei::working_dir(&point).map_err(|e| {
-        if e == ENOENT as u64 || e == ENOTDIR as u64 {
-            EBUSY as u64
-        } else {
-            e
-        }
-    })?;
+    // The claim keeps rmdir(2) away until the mount is registered.
+    let _covering = crate::fs::namei::working_dir(&point)
+        .and_then(|_| Ok(crate::fs::vfs::mount::mounting(covered_mount.0, covered_ino)?))
+        .map_err(|e| if e == ENOENT as u64 || e == ENOTDIR as u64 { EBUSY as u64 } else { e })?;
     let mut parent_path = raw;
     parent_path.try_reserve(3).map_err(|_| ENOMEM as u64)?;
     parent_path.extend_from_slice(b"/..");

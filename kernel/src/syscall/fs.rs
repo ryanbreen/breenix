@@ -1714,16 +1714,19 @@ fn remove_entry(
         super::fifo_policy::check_parent_edit(&attrs, cred, Some(victim.attrs.uid), acl.as_ref())
             .map_err(|errno| Errno(errno as i32))?;
         crate::fs::attrs::inode_flags::may_change(victim.flags).map_err(Errno)?;
-        // Each attempt checks the directory it is about to remove.
-        if directory && crate::fs::vfs::mount::directory_in_use(parent.mount, victim.ino) {
-            return Err(Errno(super::errno::EBUSY));
-        }
-        match fs.remove(parent.ino, resolved.final_name(), Remove {
+        let remove = || fs.remove(parent.ino, resolved.final_name(), Remove {
             directory,
             expected: victim.ino,
             owner: victim.attrs.uid,
             parent: attrs.attrs,
-        }) {
+        });
+        // Each attempt claims the directory it is about to remove.
+        let removed = if directory {
+            crate::fs::vfs::mount::removing(parent.mount, victim.ino, remove)
+        } else {
+            remove()
+        };
+        match removed {
             Err(Errno(super::errno::EAGAIN)) => continue,
             result => return result,
         }

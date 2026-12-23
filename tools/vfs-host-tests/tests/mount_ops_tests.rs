@@ -7,7 +7,7 @@ use crate::{
     statfs_support::{mount as registry, TEST_MOUNTS},
     syscall_errno::*,
     tmpfs::Tmpfs,
-    vfs::{mount_request::TmpfsOptions, FileSystem, NewNode, VNode},
+    vfs::{mount_request::TmpfsOptions, FileSystem, NewNode, Remove, VNode},
 };
 use std::sync::{Arc, MutexGuard};
 
@@ -41,7 +41,12 @@ impl Tree {
     fn place(&self, on: usize, parent: u64, name: &[u8], path: &[u8]) -> Place {
         let fs = registry::filesystem(on).unwrap();
         let node = fs.open(fs.lookup(parent, name).unwrap()).unwrap();
-        Place { path: path.to_vec(), cover: (on, node.ino), parent: (on, parent), custody: node }
+        self.try_place(on, parent, node, path).unwrap()
+    }
+
+    fn try_place(&self, on: usize, parent: u64, node: Arc<VNode>, path: &[u8]) -> Result<Place, Errno> {
+        let claim = registry::mounting(on, node.ino)?;
+        Ok(Place { path: path.to_vec(), cover: (on, node.ino), parent: (on, parent), custody: node, claim })
     }
 
     fn at_root(&self, name: &[u8]) -> Place {
@@ -165,13 +170,50 @@ fn a_mount_point_and_a_bind_source_are_in_use_through_every_name() {
     let alias = at(b"/b");
     mount_ops::new_tmpfs(tree.place(id, fs.root().unwrap(), b"sub", b"/a/sub"), b"t".to_vec(), RW, b"").unwrap();
     mount_ops::bind(id, fs.open(shown).unwrap(), tree.at_root(b"a b")).unwrap();
+    let removing = |mount, ino| registry::removing(mount, ino, || Ok(()));
     for mount in [id, alias] {
-        assert!(registry::directory_in_use(mount, sub), "a mount point");
-        assert!(registry::directory_in_use(mount, shown), "a bind's source");
-        assert!(!registry::directory_in_use(mount, other));
+        assert_eq!(removing(mount, sub), Err(Errno(EBUSY)), "a mount point");
+        assert_eq!(removing(mount, shown), Err(Errno(EBUSY)), "a bind's source");
+        assert_eq!(removing(mount, other), Ok(()));
     }
     registry::unmount(at(b"/a/sub"), false).unwrap();
-    assert!(!registry::directory_in_use(alias, sub));
+    assert_eq!(removing(alias, sub), Ok(()));
+}
+
+/// A mount or a bind that arrives while rmdir(2) is removing its directory, as
+/// when the removal waits for a frozen filesystem to thaw, and one that
+/// resolved the directory before the removal and is made after it.
+#[test]
+fn no_mount_is_made_on_a_directory_that_rmdir_removes() {
+    let tree = Tree::new();
+    let id = tree.tmpfs(b"a", RW, b"");
+    let (fs, node) = root_of(id);
+    mount_ops::bind(id, node.clone(), tree.at_root(b"b")).unwrap();
+    let alias = at(b"/b");
+    for name in [&b"covered"[..], b"shown"] {
+        let ino = directory(fs.as_ref(), node.ino, name);
+        let held = fs.open(ino).unwrap();
+        let mounts = registry::list_mounts().len();
+        let mount = || match name {
+            b"covered" => {
+                let place = tree.try_place(id, node.ino, held.clone(), b"/a/covered")?;
+                mount_ops::new_tmpfs(place, b"t".to_vec(), RW, b"")
+            }
+            _ => mount_ops::bind(id, held.clone(), tree.at_root(b"a b")),
+        };
+        let which = Remove {
+            directory: true, expected: ino, owner: 0, parent: fs.getattr(node.ino).unwrap().attrs,
+        };
+        let mut during = None;
+        // The rmdir names the directory through the filesystem's other mount.
+        let removed = registry::removing(alias, ino, || {
+            during = Some(mount());
+            fs.remove(node.ino, name, which)
+        });
+        assert_eq!((during, removed), (Some(Err(Errno(EBUSY))), Ok(())));
+        assert_eq!(mount(), Err(Errno(ENOENT)), "a mount on a removed directory");
+        assert_eq!(registry::list_mounts().len(), mounts);
+    }
 }
 
 #[test]
@@ -252,7 +294,7 @@ fn a_move_leaves_the_mount_hidden_below_it() {
 #[test]
 fn a_ufs_mount_takes_no_flags() {
     let tree = Tree::new();
-    let Place { path, cover, parent, custody } = tree.at_root(b"a");
+    let Place { path, cover, parent, custody, claim: _claim } = tree.at_root(b"a");
     let id = registry::allocate_id().unwrap();
     let user = registry::Backend::User(id as u64);
     let mut entry = registry::MountPoint::new(id, path, "ufs", RW, user, 1, Some(cover), Some(parent));
