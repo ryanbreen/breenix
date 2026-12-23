@@ -87,7 +87,15 @@ impl libbui::widget::Widget for MenuBar {
     fn tree_nodes(&self,_:&str,_:Option<&str>,_:Rect,_:&Theme)->Vec<libbui::tree::Node> {vec![]}
 }
 struct Picker { rect:Rect }
-impl Picker {fn draw(&self,f:&mut Surface,_:&Theme) {let s=f.scale as i32;let r=self.rect;shapes::fill_rect(f,r.x*s,r.y*s,r.w*s,r.h*s,Color::WHITE)}}
+impl Picker {
+    fn draw(&self,f:&mut Surface,_:&Theme) {let s=f.scale as i32;let r=self.rect;shapes::fill_rect(f,r.x*s,r.y*s,r.w*s,r.h*s,Color::WHITE)}
+    fn mode(&self)->libbui::widget::file_picker::Mode {libbui::widget::file_picker::Mode::Open}
+    fn tree_nodes(&self,key:&str,parent:Option<&str>,_:Rect)->Vec<libbui::tree::Node> {
+        let r=[self.rect.x as i64,self.rect.y as i64,self.rect.w as i64,self.rect.h as i64];
+        vec![libbui::tree::Node{key:key.into(),parent:parent.map(Into::into),role:libbui::tree::Role::Dialog,name:"Open".into(),
+            value:serde_json::Value::Null,bounds:r,clip:r,flags:vec![]}]
+    }
+}
 use libbui::widget::dialog::Dialog;
 // Gus Kit's dialogs are the toolkit's dialog, which draws into a real surface; here they
 // publish their nodes, the rects the dialog lays out and draws, at the window's scale.
@@ -115,9 +123,9 @@ struct App {
     width:usize,height:usize,tool:usize,size:usize,hue:u16,sat:u8,val:u8,recent:[[u8;3];8],
     stroke:Option<Vec<(i32,i32)>>, selected_color:Option<[u8;3]>, palette:Option<(u16,Surface)>,
     controls:Option<((usize,usize,[u8;3],Option<[u8;3]>,[[u8;3];8],bool),Surface)>, color_open:bool, window:(u32,u32),
-    canvas_surface:Option<(Canvas,Surface)>,picker:Option<Picker>,confirm:Option<unsaved::Question>,replace:Option<(PathBuf,Dialog)>,
+    canvas_surface:Option<(Canvas,Surface)>,picker:Option<Picker>,confirm:Option<unsaved::Question>,
     session:Option<Session>,session_dialog:Option<SessionDialog>,message:String,
-    file:Option<PathBuf>,directory:PathBuf,save_as:bool,
+    file:Option<PathBuf>,
     // APP_LAYOUT_FIELD
 }
 type Point=(i32,i32);
@@ -150,7 +158,7 @@ fn sample(scale:u32,ttf:bool)->(App,Surface,libbui::tree::Tree) {
     let mut app=App {width:200,height:120,tool:0,size:0,hue:120,sat:0,val:0,recent:[[0;3];8],stroke:None,selected_color:None,
         palette:None,controls:None,color_open:true,window:(800*scale,600*scale),canvas_surface:None,picker:None,confirm:Some(unsaved::Question{dialog:Dialog::unsaved_changes(Some("drawing.png"),"drawing").open(Rect::new(0,0,800,600),Theme::active())}),session:None,
         session_dialog:Some(SessionDialog{dialog:Dialog::new("Join a Session","Enter the address of the computer hosting the drawing.").field("Address","",64).field("Your name","Peer",64).button(0,"Cancel",libbui::widget::dialog::Kind::Cancel).button(1,"Join",libbui::widget::dialog::Kind::Default).open(Rect::new(0,0,800,600),Theme::active())}),
-        message:"Ready".into(),file:None,directory:PathBuf::from("."),save_as:false,replace:None,
+        message:"Ready".into(),file:None,
         // APP_LAYOUT_INIT
     };
     let mut fb=Surface::new((800*scale) as usize,(600*scale) as usize,libgfx::surface::Format::BGRX).unwrap();fb.scale=scale;

@@ -4,8 +4,8 @@
   "boardMilestone": "25.1",
   "title": "Window fronts and source ownership (plan PR 9.1)",
   "basis": "origin/main 37bea492 (2026-11-01), docs/suites/breengel.json manifest order; cumulative",
-  "added": 304,
-  "total": 304,
+  "added": 298,
+  "total": 298,
   "reasons": {
     "font-parser": {
       "added": 22,
@@ -40,7 +40,7 @@
       "why": "libbui drawing and event logic on the GPU core; pictures via the 25.1 front and alias path."
     },
     "text-entry": {
-      "added": 19,
+      "added": 13,
       "why": "Text field, focus and file-picker logic plus GPU drawing; pictures via the 25.1 path."
     },
     "icons": {
@@ -268,12 +268,6 @@
     "text-entry/focus-shift-tab",
     "text-entry/focus-skip-disabled",
     "text-entry/focus-click",
-    "text-entry/filepicker-list",
-    "text-entry/filepicker-keys",
-    "text-entry/filepicker-path",
-    "text-entry/filepicker-mouse",
-    "text-entry/filepicker-scroll",
-    "text-entry/filepicker-errors",
     "icons/states",
     "icons/spring-steps",
     "icons/step-invariance",
