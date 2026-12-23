@@ -438,11 +438,10 @@ fn a_full_cache_keeps_a_resolution_in_progress_and_drops_the_oldest() {
         let options = link_option(2, [2, 0, 0, 0, 3, n]);
         arrive_icmp(peer(n), OWN, 255, neighbor(136, 0x60, peer(n), &options));
     };
-    // 31 of the 32 entries, each sent to and answered a moment apart.
-    for n in 0..31 {
+    // Fill the 32 entries, each sent to and answered within one millisecond.
+    for n in 0..32 {
         send(&sk, &request(), Some(at(peer(n), ETH)), None).unwrap();
         answer(n);
-        after(1);
     }
     frames();
     for n in [100, 101] {
@@ -453,8 +452,8 @@ fn a_full_cache_keeps_a_resolution_in_progress_and_drops_the_oldest() {
         answer(n);
         assert_eq!(numbers(&frames(), [2, 0, 0, 0, 3, n]), [n]);
     }
-    // The first of the 31 made room; the second is still known.
-    send(&sk, &request(), Some(at(peer(1), ETH)), None).unwrap();
+    // The first two of the 32 made room; the third is still known.
+    send(&sk, &request(), Some(at(peer(2), ETH)), None).unwrap();
     assert_eq!(frames()[0].1[40], 128);
     send(&sk, &request(), Some(at(peer(0), ETH)), None).unwrap();
     assert_eq!(frames()[0].1[40], 135);

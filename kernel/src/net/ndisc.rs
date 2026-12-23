@@ -156,7 +156,7 @@ struct Neighbor {
     /// Whether a socket of this host sent to it, and not only this host's
     /// answers.
     asked: bool,
-    /// When a packet last went to it, or 0 before the first.
+    /// `Ndisc::sends` when a packet last went to it, or 0 before the first.
     used: u64,
     pending: [Option<Vec<u8>>; PENDING],
 }
@@ -190,6 +190,9 @@ impl Neighbor {
 pub struct Ndisc {
     interface: Option<Interface>,
     neighbors: [Option<Neighbor>; NEIGHBORS],
+    /// Packets sent so far, which orders the neighbors' uses: many can fall in
+    /// one millisecond.
+    sends: u64,
 }
 
 /// The options a message carried that matter here.
@@ -237,7 +240,7 @@ fn parse(ip: &Ipv6Packet, message: &[u8], wanted: u8) -> Option<(Addr, Options)>
 
 impl Ndisc {
     pub const fn new() -> Self {
-        Self { interface: None, neighbors: [const { None }; NEIGHBORS] }
+        Self { interface: None, neighbors: [const { None }; NEIGHBORS], sends: 0 }
     }
 
     /// Start with hardware address `mac`: its link-local address is tentative
@@ -315,13 +318,15 @@ impl Ndisc {
         if self.own() != Some(Own { addr: *src, status: Status::Valid }) {
             return Sent::Refused;
         }
+        self.sends += 1;
+        let sends = self.sends;
         let known = self.find(dst).is_some();
         let neighbor = self.entry(dst, [0; 6]);
         if !known {
             neighbor.state = State::Incomplete { sent: 0, due: now };
         }
         neighbor.asked |= asked;
-        neighbor.used = now.max(1);
+        neighbor.used = sends;
         match neighbor.state {
             State::Incomplete { .. } => {
                 neighbor.hold(packet);
