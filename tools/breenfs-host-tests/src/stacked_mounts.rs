@@ -208,7 +208,6 @@ fn a_starting_freeze_admits_the_worker_until_its_writers_are_gone() {
 #[test]
 fn a_file_that_backs_a_device_is_changed_only_by_its_worker() {
     let (_, _, outer) = mounted(0xa6, 3_640_006, false);
-    // One file still waits in the overlay for its first commit, and one does not.
     for (name, committed) in [(b"new", false), (b"old", true)] {
         let ino = outer.create(ROOT_DIR, name, NewNode::Regular { attrs: InodeAttrs::new(0o100600, 0, 0) }).unwrap();
         let node = outer.open(ino).unwrap();
@@ -245,4 +244,84 @@ fn a_file_that_backs_a_device_is_changed_only_by_its_worker() {
     let node = outer.open(ino).unwrap();
     node.map.shared_stores(&[7; 4096], true);
     assert_eq!(node.map.back_disk().map(drop), Err(Errno(EBUSY)));
+}
+
+/// The overlay's write of a file that waits there for its first commit has a
+/// path of its own. Mounts do not use it yet (`DEFERRED_ADMISSION`).
+#[test]
+fn a_file_in_the_overlay_that_backs_a_device_is_refused_too() {
+    let (_, _, outer) = mounted(0xa7, 3_640_007, false);
+    super::frozen_review::enable_deferred_metadata(&outer);
+    let node = create(&outer);
+    let req = WriteReq { at: WriteAt::Offset(0), limit: u64::MAX, clear_setid: false };
+    let disk = node.map.back_disk().unwrap();
+    assert_eq!(outer.write_deferred_birth(&node, req, &[1; 100]).map(|_| ()), Err(Errno(ETXTBSY)));
+    drop(disk);
+    let written = outer.write_deferred_birth(&node, req, &[1; 100]).unwrap();
+    assert_eq!(written.map(|written| written.bytes), Some(100), "the file was not in the overlay");
+}
+
+/// The freeze writes out the stores of mappings that are gone, and for that it
+/// waits at the dirty limit as a writer does. The inner mount can hold the
+/// whole limit, so the worker is let in until those pages are written too.
+#[test]
+fn a_freeze_that_waits_at_the_dirty_limit_admits_the_worker() {
+    let (_, _, inner) = mounted(0xa8, 3_640_008, true);
+    let (_, _, outer) = mounted(0xa9, 3_640_009, false);
+    let (inside, backing) = (create(&inner), create(&outer));
+    let stored = outer.create(ROOT_DIR, b"stored", NewNode::Regular { attrs: InodeAttrs::new(0o100600, 0, 0) }).unwrap();
+    let stored = outer.open(stored).unwrap();
+    write(&outer, &stored, 0, &[1; 4096]);
+    outer.fsync(&stored, false).unwrap();
+    stored.map.shared_stores(&[2; 4096], false);
+
+    measurement::share_dirty_pool(&inner, &outer);
+    measurement::fix_dirtyable(&inner, 5_120);
+    for fs in [&inner, &outer] {
+        measurement::host_worker(fs, true);
+    }
+    let writer = {
+        let (inner, inside) = (inner.clone(), inside.clone());
+        std::thread::spawn(move || {
+            for n in 0..6 {
+                write(&inner, &inside, n * MIB, &vec![1; MIB]);
+            }
+        })
+    };
+    let pool = inner.inner.state.lock().dirty_charge.clone();
+    let parked = |waits| {
+        while pool.pool().throttle_waits() < waits {
+            std::thread::yield_now();
+        }
+    };
+    parked(1);
+    let freezer = {
+        let outer = outer.clone();
+        std::thread::spawn(move || FileSystem::freeze(outer.as_ref()).unwrap())
+    };
+    parked(2);
+    assert!(!freezer.is_finished() && !outer.inner.freeze.is_frozen());
+    let (tx, rx) = channel();
+    let worker = {
+        let (outer, backing) = (outer.clone(), backing.clone());
+        std::thread::spawn(move || {
+            let _worker = Worker::enter(super::super::node_cache::thread_token()).unwrap();
+            write(&outer, &backing, 0, &[3; 4096]);
+            tx.send(()).unwrap();
+        })
+    };
+    let ended = rx.recv_timeout(Duration::from_secs(5));
+    // Let each thread end before the check can fail.
+    while !(writer.is_finished() && freezer.is_finished()) {
+        measurement::service(&inner).unwrap();
+        measurement::service(&outer).unwrap();
+    }
+    writer.join().unwrap();
+    freezer.join().unwrap();
+    FileSystem::thaw(outer.as_ref()).unwrap();
+    while !worker.is_finished() {
+        measurement::service(&outer).unwrap();
+    }
+    worker.join().unwrap();
+    assert!(ended.is_ok(), "the worker waited for the freeze, which waits for the mount it serves");
 }

@@ -7,11 +7,12 @@
 //! worker its buffer, so it does not return before the worker is done with
 //! it, not even for a kill.
 
+use super::loops::{now_ns, pause};
 use super::{stacked, BlockError};
 use crate::sync::{Progress, SleepLock, SpinLock};
 
 /// The file behind a loop device. Only the worker calls it, and the worker
-/// drops it.
+/// drops it. A call that finds no memory (`OutOfMemory`) is made again.
 pub trait Backing: Send {
     /// Fill `buf` from `offset`; an error if the file ends first.
     fn read(&self, offset: u64, buf: &mut [u8]) -> Result<(), BlockError>;
@@ -52,6 +53,27 @@ pub struct Channel {
 /// The most bytes written since the last sync. The worker's writes pass the
 /// dirty limit (`stacked`), so past this it syncs the file itself.
 const MOST_UNSYNCED: u64 = 8 << 20;
+
+/// How long a call to the file is made again while it finds no memory. The
+/// filesystem on the device fails for good on a write error, and a shortage
+/// passes. It is not waited for without end, as that filesystem's own dirty
+/// pages can be what holds the memory.
+const PATIENCE_NS: u64 = 30_000_000_000;
+
+fn patiently<T>(mut call: impl FnMut() -> Result<T, BlockError>) -> Result<T, BlockError> {
+    let mut until = None;
+    loop {
+        let result = call();
+        if !matches!(result, Err(BlockError::OutOfMemory)) {
+            return result;
+        }
+        let now = now_ns();
+        if now >= *until.get_or_insert(now.saturating_add(PATIENCE_NS)) {
+            return result;
+        }
+        pause();
+    }
+}
 
 impl Channel {
     pub fn new() -> Self {
@@ -147,7 +169,7 @@ impl Channel {
                 Request::Read { offset, data, len } => {
                     // SAFETY: the caller lent `len` bytes for writing and waits for the reply.
                     let buf = unsafe { core::slice::from_raw_parts_mut(data, len) };
-                    file.read(offset, buf).map(|()| 0)
+                    patiently(|| file.read(offset, buf)).map(|()| 0)
                 }
                 Request::Write { offset, data, len } => {
                     // SAFETY: the caller lent `len` bytes and waits for the reply.
@@ -155,7 +177,7 @@ impl Channel {
                     writes.write(&file, offset, data).map(|()| 0)
                 }
                 Request::Sync => writes.sync(&file).map(|()| 0),
-                Request::Size => file.size(),
+                Request::Size => patiently(|| file.size()),
                 Request::Stop => break true,
             };
             self.reply(reply);
@@ -182,13 +204,13 @@ struct Unsynced {
 
 impl Unsynced {
     fn write(&mut self, file: &impl Backing, offset: u64, data: &[u8]) -> Result<(), BlockError> {
-        let result = file.write(offset, data);
+        let result = patiently(|| file.write(offset, data));
         self.bytes += data.len() as u64;
         if let Err(error) = result {
             self.failed = Some(error);
         } else if self.bytes >= MOST_UNSYNCED {
             self.bytes = 0;
-            if let Err(error) = file.sync() {
+            if let Err(error) = patiently(|| file.sync()) {
                 self.failed = Some(error);
                 return Err(error);
             }
@@ -198,7 +220,7 @@ impl Unsynced {
 
     fn sync(&mut self, file: &impl Backing) -> Result<(), BlockError> {
         self.bytes = 0;
-        let result = file.sync();
+        let result = patiently(|| file.sync());
         self.failed.take().map_or(result, Err)
     }
 }

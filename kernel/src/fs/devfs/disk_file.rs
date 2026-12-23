@@ -216,9 +216,12 @@ impl DiskFile {
         Ok(read)
     }
 
-    fn write_to(&self, offset: u64, data: &[u8]) -> Result<u64, u64> {
+    /// Write where `at` says, given the device's size.
+    fn write_to(&self, data: &[u8], at: impl FnOnce(u64) -> u64) -> Result<u64, u64> {
         let _writing = WRITING.enter()?;
-        bytes::write(&*self.current(), offset, data).map(|count| count as u64).map_err(errno)
+        let device = self.current();
+        let offset = at(bytes::size(&*device));
+        bytes::write(&*device, offset, data).map(|count| count as u64).map_err(errno)
     }
 }
 
@@ -332,16 +335,18 @@ impl IpcFile for DiskFile {
     /// device has no room.
     fn write(&self, data: &[u8], append: bool) -> Result<u64, u64> {
         let mut position = self.position.enter()?;
-        if append {
-            *position = bytes::size(&*self.current());
-        }
-        let written = self.write_to(*position, data)?;
+        let written = self.write_to(data, |size| {
+            if append {
+                *position = size;
+            }
+            *position
+        })?;
         *position += written;
         Ok(written)
     }
 
     fn write_at(&self, offset: u64, data: &[u8]) -> Result<u64, u64> {
-        self.write_to(offset, data)
+        self.write_to(data, |_| offset)
     }
 
     /// lseek(2): EINVAL for an offset "beyond the end of a seekable device".

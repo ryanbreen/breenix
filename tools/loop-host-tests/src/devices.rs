@@ -20,6 +20,10 @@ struct Shared {
     fail: AtomicBool,
     /// The next sync fails.
     fail_sync: AtomicBool,
+    /// A sync waits, as on a frozen filesystem.
+    frozen: AtomicBool,
+    /// This many more calls find no memory.
+    no_memory: AtomicUsize,
     /// The threads that did I/O, and whether each was known as a worker.
     callers: Mutex<Vec<(ThreadId, bool)>>,
     closed: AtomicBool,
@@ -28,6 +32,11 @@ struct Shared {
 struct File(Arc<Shared>);
 
 impl File {
+    fn memory(&self) -> Result<(), BlockError> {
+        let left = self.0.no_memory.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| left.checked_sub(1));
+        if left.is_ok() { Err(BlockError::OutOfMemory) } else { Ok(()) }
+    }
+
     fn note(&self) {
         let caller = (std::thread::current().id(), stacked::is_worker(loops::thread_token()));
         self.0.callers.lock().unwrap().push(caller);
@@ -37,6 +46,7 @@ impl File {
 impl Backing for File {
     fn read(&self, offset: u64, buf: &mut [u8]) -> Result<(), BlockError> {
         self.note();
+        self.memory()?;
         let bytes = self.0.bytes.lock().unwrap();
         let at = offset as usize;
         buf.copy_from_slice(bytes.get(at..at + buf.len()).ok_or(BlockError::IoError)?);
@@ -44,6 +54,7 @@ impl Backing for File {
     }
     fn write(&self, offset: u64, data: &[u8]) -> Result<(), BlockError> {
         self.note();
+        self.memory()?;
         if self.0.fail.swap(false, Ordering::SeqCst) {
             return Err(BlockError::IoError);
         }
@@ -58,6 +69,10 @@ impl Backing for File {
     fn sync(&self) -> Result<(), BlockError> {
         self.note();
         self.0.syncs.fetch_add(1, Ordering::SeqCst);
+        while self.0.frozen.load(Ordering::SeqCst) {
+            std::thread::yield_now();
+        }
+        self.memory()?;
         if self.0.fail_sync.swap(false, Ordering::SeqCst) {
             return Err(BlockError::IoError);
         }
@@ -84,7 +99,7 @@ fn image(len: usize) -> Arc<Shared> {
     shared
 }
 
-const FILE: FileId = FileId { filesystem: 3, device: 1, inode: 2 };
+const FILE: FileId = FileId { mount: 3, device: 1, inode: 2 };
 
 fn attach(number: u8, shared: &Arc<Shared>, settings: Settings) -> Result<(), i32> {
     loops::attach(number, File(shared.clone()), FILE, settings)
@@ -355,7 +370,7 @@ fn k40_a_view_keeps_its_geometry() {
 /// Two filesystems on the same bytes of one file would each write them.
 #[test]
 fn k40_a_part_of_a_file_is_mounted_through_one_device() {
-    let file = FileId { filesystem: 0x51, device: 1, inode: 9 };
+    let file = FileId { mount: 0x51, device: 1, inode: 9 };
     let shared = image(16 * 512);
     let window = |offset, sectors: u64| Settings { offset, size_limit: sectors * 512, ..Settings::NEW };
     let attach = |number, id, settings| loops::attach(number, File(shared.clone()), id, settings);
@@ -363,9 +378,9 @@ fn k40_a_part_of_a_file_is_mounted_through_one_device() {
     attach(30, file, window(0, 8)).unwrap();
     attach(31, file, window(7 * 512, 8)).unwrap();
     attach(32, file, window(8 * 512, 8)).unwrap();
-    // The same inode number on another filesystem, and the same file by
-    // another mount of its filesystem.
-    attach(33, FileId { filesystem: 0x52, ..file }, window(0, 8)).unwrap();
+    // The same inode number on another filesystem, and the same file with
+    // another device number in its stat, as a bind can show.
+    attach(33, FileId { mount: 0x52, ..file }, window(0, 8)).unwrap();
     attach(34, FileId { device: 2, ..file }, window(0, 8)).unwrap();
 
     let mounted = Claim::mount(loops::extent(30)).unwrap();
@@ -388,7 +403,7 @@ fn k40_a_part_of_a_file_is_mounted_through_one_device() {
 
 #[test]
 fn k40_a_mounted_device_does_not_grow_into_another() {
-    let file = FileId { filesystem: 0x53, device: 1, inode: 9 };
+    let file = FileId { mount: 0x53, device: 1, inode: 9 };
     let shared = image(4 * 512);
     let nodes = [35, 36].map(opened);
     let attach = |number, settings| loops::attach(number, File(shared.clone()), file, settings);
@@ -406,7 +421,7 @@ fn k40_a_mounted_device_does_not_grow_into_another() {
 /// Two that cannot be written share a file: neither changes it.
 #[test]
 fn k40_read_only_devices_share_a_file() {
-    let file = FileId { filesystem: 0x54, device: 1, inode: 9 };
+    let file = FileId { mount: 0x54, device: 1, inode: 9 };
     let shared = image(4 * 512);
     let _nodes = [37, 38, 39].map(opened);
     for (number, read_only) in [(37, true), (38, true), (39, false)] {
@@ -423,7 +438,7 @@ fn k40_read_only_devices_share_a_file() {
 #[test]
 fn k40_an_unmount_of_the_files_filesystem_is_refused() {
     let (_node, shared) = (opened(27), image(512));
-    let file = FileId { filesystem: 0x55, ..FILE };
+    let file = FileId { mount: 0x55, ..FILE };
     loops::attach(27, File(shared.clone()), file, Settings::NEW).unwrap();
     assert_eq!(loops::keep_files(0x55).map(drop), Err(EBUSY));
     drop(loops::keep_files(0x56).unwrap());
@@ -459,4 +474,56 @@ fn k40_a_read_only_mark_goes_with_the_file() {
     assert!(!loops::marked_read_only(28));
     loops::detach(28).unwrap();
     assert_eq!((loops::number_of(loops::extent(28).disk), loops::number_of(28)), (Some(28), None));
+}
+
+/// The file's filesystem can be frozen as a detach syncs it. The other devices
+/// go on meanwhile, and the file's filesystem is still in use.
+#[test]
+fn k40_a_detach_that_waits_holds_up_no_other_device() {
+    let (_node, shared) = (opened(40), image(512));
+    let _other = opened(41);
+    let file = FileId { mount: 0x57, ..FILE };
+    loops::attach(40, File(shared.clone()), file, Settings::NEW).unwrap();
+    shared.frozen.store(true, Ordering::SeqCst);
+    let detached = std::thread::spawn(|| loops::detach(40));
+    wait_for("the detach did not sync the file", || shared.syncs.load(Ordering::SeqCst) == 1);
+
+    let elsewhere = std::thread::spawn(|| {
+        let shared = image(512);
+        attach(41, &shared, Settings::NEW).unwrap();
+        loops::status(41).unwrap();
+        loops::detach(41).unwrap();
+        (loops::status(40).unwrap_err(), attach(40, &shared, Settings::NEW), loops::keep_files(0x57).map(drop))
+    });
+    let start = std::time::Instant::now();
+    while !elsewhere.is_finished() && start.elapsed().as_secs() < 5 {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    let waited = !elsewhere.is_finished();
+    shared.frozen.store(false, Ordering::SeqCst);
+    detached.join().unwrap().unwrap();
+    let answers = elsewhere.join().unwrap();
+    assert!(!waited, "another device waited for the detach");
+    assert_eq!(answers, (ENXIO, Err(EBUSY), Err(EBUSY)));
+    drop(loops::keep_files(0x57).unwrap());
+    attach(40, &shared, Settings::NEW).unwrap();
+    loops::detach(40).unwrap();
+}
+
+/// The filesystem on the device fails for good on a write error, and memory
+/// comes back, so the worker outlasts a shortage.
+#[test]
+fn k40_a_memory_shortage_is_waited_out() {
+    let (node, shared) = (opened(42), image(8 * 512));
+    attach(42, &shared, Settings::NEW).unwrap();
+    for refusals in [1, 5000] {
+        shared.no_memory.store(refusals, Ordering::SeqCst);
+        assert_eq!(node.write_block(1, &[7; 512]), Ok(()), "a write after {refusals} refusals");
+        shared.no_memory.store(refusals, Ordering::SeqCst);
+        assert_eq!(node.flush(), Ok(()), "a flush after {refusals} refusals");
+        shared.no_memory.store(refusals, Ordering::SeqCst);
+        assert_eq!(node.read_block(1, &mut [0; 512]), Ok(()), "a read after {refusals} refusals");
+    }
+    loops::detach(42).unwrap();
+    assert_eq!(shared.bytes.lock().unwrap()[512..1024], [7; 512]);
 }

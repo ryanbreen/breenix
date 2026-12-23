@@ -22,6 +22,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::time::{Duration, Instant};
 
+const EIO: i64 = 5;
 const EBADF: i64 = 9;
 const EBUSY: i64 = 16;
 const EEXIST: i64 = 17;
@@ -151,26 +152,23 @@ fn has_file(number: i64) -> Result<bool, String> {
     }
 }
 
-/// A free device the case holds open for reading, since an open for writing
-/// would keep a mount away. The number goes away again if the case made it.
+/// A device the case made and holds open for reading, since an open for writing
+/// would keep a mount away. The number goes away again with it.
 struct Loop {
     number: i64,
     fd: i64,
-    made: bool,
-    /// The device has a file this case gave it. LOOP_CTL_GET_FREE does not
-    /// reserve the device, so without this the file could be another program's.
+    /// The device has a file this case gave it. Another program can attach to
+    /// a number it did not make, so without this the file could be that one's.
     attached: Cell<bool>,
 }
 
 impl Loop {
-    fn free() -> Result<Self, String> {
-        let there = |number: i64| stat(&node(number)).is_ok();
-        let before: Vec<i64> = (0..256).filter(|number| there(*number)).collect();
+    fn new() -> Result<Self, String> {
         let control = control()?;
-        let number = request(control, LOOP_CTL_GET_FREE, 0);
+        let added = (0..256).map(|number| request(control, LOOP_CTL_ADD, number)).find(|added| *added != -EEXIST);
         close(control);
-        let number = ok("LOOP_CTL_GET_FREE", number)?;
-        let mut device = Self { number, fd: -1, made: !before.contains(&number), attached: Cell::new(false) };
+        let number = ok("LOOP_CTL_ADD", added.ok_or("there are 256 loop devices already")?)?;
+        let mut device = Self { number, fd: -1, attached: Cell::new(false) };
         device.fd = ok("open a loop device", open(&node(number), O_RDONLY | O_CLOEXEC, 0))?;
         Ok(device)
     }
@@ -196,7 +194,8 @@ impl Loop {
     /// Detach the file, which is gone from the device when the request returns.
     fn detach(&self) -> Checked {
         let detached = request(self.fd, LOOP_CLR_FD, 0);
-        self.attached.set(self.attached.get() && detached != 0);
+        // EIO is a failed sync of a file that is detached even so.
+        self.attached.set(self.attached.get() && detached != 0 && detached != -EIO);
         ok("LOOP_CLR_FD", detached)?;
         refused("the status of a detached device", status(self.fd).map_or_else(|error| error, |_| 0), ENXIO)
     }
@@ -216,11 +215,9 @@ impl Drop for Loop {
             request(self.fd, LOOP_CLR_FD, 0);
         }
         close(self.fd);
-        if self.made {
-            if let Ok(control) = control() {
-                request(control, LOOP_CTL_REMOVE, self.number as u64);
-                close(control);
-            }
+        if let Ok(control) = control() {
+            request(control, LOOP_CTL_REMOVE, self.number as u64);
+            close(control);
         }
     }
 }
@@ -251,7 +248,7 @@ fn pattern(seed: u32, length: usize) -> Vec<u8> {
 pub(super) fn control_requests() -> CaseResult {
     let dir = Dir::new("loop-control", 0o755, 0, 0)?;
     let file = dir.file("f", 0, 0, 0o600, &[0; 8192])?;
-    let device = Loop::free()?;
+    let device = Loop::new()?;
     let number = device.number;
 
     let shown = stat(&node(number))?;
@@ -270,6 +267,10 @@ pub(super) fn control_requests() -> CaseResult {
         refused("LOOP_CTL_ADD of number 256", ask(LOOP_CTL_ADD, 256), EINVAL)?;
         refused("LOOP_CTL_REMOVE of an open device", ask(LOOP_CTL_REMOVE, number), EBUSY)?;
         refused("an unknown request on loop-control", ask(LOOP_CLR_FD, 0), ENOTTY)?;
+        // `device` is free, so the answer is a device that exists.
+        let free = ok("LOOP_CTL_GET_FREE", ask(LOOP_CTL_GET_FREE, 0))?;
+        want(free <= number, format!("LOOP_CTL_GET_FREE answered {free} with {number} free"))?;
+        stat(&node(free))?;
         let absent = (0..256).rev().find(|number| stat(&node(*number)).is_err());
         if let Some(absent) = absent {
             refused("LOOP_CTL_REMOVE of a device there is not", ask(LOOP_CTL_REMOVE, absent), ENODEV)?;
@@ -280,9 +281,9 @@ pub(super) fn control_requests() -> CaseResult {
             want(stat(&node(absent)).is_err(), "a removed device still has a node")?;
         }
 
-        // Without a file.
+        // Without a file. Not LOOP_CLR_FD, which would detach the file of a
+        // program that took the number; the host tests ask it.
         for (name, ask) in [
-            ("LOOP_CLR_FD", LOOP_CLR_FD),
             ("LOOP_SET_CAPACITY", LOOP_SET_CAPACITY),
             ("LOOP_SET_DIRECT_IO", LOOP_SET_DIRECT_IO),
         ] {
@@ -346,7 +347,7 @@ pub(super) fn file_window() -> CaseResult {
     let original = pattern(1, 16 * BLOCK as usize);
     let file = dir.path("f");
     text("create", std::fs::write(&file, &original))?;
-    let device = Loop::free()?;
+    let device = Loop::new()?;
 
     let mut name = [0; 64];
     name[..4].copy_from_slice(b"file");
@@ -426,11 +427,9 @@ pub(super) fn file_window() -> CaseResult {
     let device = std::mem::ManuallyDrop::new(device);
     close(device.fd);
     let gone = soon("the file is still attached after the last close", || has_file(number).map(|has| !has));
-    if device.made {
-        let control = control()?;
-        request(control, LOOP_CTL_REMOVE, number as u64);
-        close(control);
-    }
+    let control = control()?;
+    request(control, LOOP_CTL_REMOVE, number as u64);
+    close(control);
     gone.map_err(Into::into)
 }
 
@@ -481,7 +480,7 @@ fn others_may_not_write(image: &str) -> Checked {
 
 /// The same image through a second device is not mounted beside the first.
 fn not_mounted_twice(image: &str, at: &str) -> Checked {
-    let second = Loop::free()?;
+    let second = Loop::new()?;
     second.attach(image)?;
     let mounted = mount(&node(second.number), at, "breenfs", 0, "");
     if mounted == 0 {
@@ -501,7 +500,7 @@ pub(super) fn mounted_image() -> CaseResult {
     make_volume(&image)?;
     ok("mkdir a mount point", super::mkdir(&at, 0o755))?;
     let (large, small) = (pattern(3, LARGE), pattern(4, 5000));
-    let device = Loop::free()?;
+    let device = Loop::new()?;
     let source = node(device.number);
 
     device.attach(&image)?;
@@ -555,10 +554,8 @@ pub(super) fn mounted_image() -> CaseResult {
     })();
     let unmounted = volume.unmount();
     let gone = soon("the file is still attached after the unmount", || has_file(number).map(|has| !has));
-    if device.made {
-        let control = control()?;
-        request(control, LOOP_CTL_REMOVE, number as u64);
-        close(control);
-    }
+    let control = control()?;
+    request(control, LOOP_CTL_REMOVE, number as u64);
+    close(control);
     held.and(unmounted).and(gone).map_err(Into::into)
 }

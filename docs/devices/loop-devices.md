@@ -33,16 +33,19 @@ device and inode, and the name the caller stored.
 
 | Request | Answer |
 |---------|--------|
-| `LOOP_CTL_GET_FREE` | The lowest device without a file, or a new one. It is not reserved, so another caller can attach to it first. ENOSPC when 256 of 256 have files |
+| `LOOP_CTL_GET_FREE` | The lowest device without a file, or a new one. It is not reserved, so another caller can attach to it first; a program that must have one of its own adds it. ENOSPC when 256 of 256 have files |
 | `LOOP_CTL_ADD` | The number, whose node now exists. EEXIST if it did already, EINVAL outside 0 to 255 |
 | `LOOP_CTL_REMOVE` | The number, whose node is gone. EBUSY while the device is open or has a file, ENODEV if it does not exist |
-| `LOOP_SET_FD` | Attach a regular file, whole, with 512-byte blocks. EBUSY if the device has a file, EBADF for a descriptor that cannot be read, EINVAL for another kind of file. A descriptor that cannot be written makes the device read-only. For a device that can be written, EBUSY if a shared mapping can store into the file |
+| `LOOP_SET_FD` | Attach a regular file, whole, with 512-byte blocks. EBUSY if the device has a file or is still closing the last one, EBADF for a descriptor that cannot be read, EINVAL for another kind of file. A descriptor that cannot be written makes the device read-only. For a device that can be written, EBUSY if a shared mapping can store into the file |
 | `LOOP_CONFIGURE` | The same with the block size, offset, limit, name, `LO_FLAGS_READ_ONLY`, and `LO_FLAGS_AUTOCLEAR` in one step |
-| `LOOP_CLR_FD` | Detach. EBUSY while a filesystem is mounted from the device. If the node is open elsewhere, the file is detached at the last close and the status shows `LO_FLAGS_AUTOCLEAR`; otherwise it is synced and closed when the request returns. EIO if that sync, or an earlier write that no flush reported, failed; the file is detached even so |
+| `LOOP_CLR_FD` | Detach. EBUSY while a filesystem is mounted from the device. If the node is open elsewhere, the file is detached at the last close and the status shows `LO_FLAGS_AUTOCLEAR`; otherwise it is synced and closed when the request returns. EIO if that sync, or an earlier write that no flush reported, failed; the file is detached even so. It waits as long as that sync does, for the thaw of a frozen filesystem too, and other devices do not wait with it |
 | `LOOP_GET_STATUS64`, `LOOP_SET_STATUS64` | The offset, limit, name, and flags. Setting changes only the autoclear flag of the flags. A new offset or limit is EBUSY while mounted |
 | `LOOP_SET_CAPACITY` | Read the file's length again. A mounted device can grow, unless into bytes that are mounted through another device (EBUSY), and shrinking one is EBUSY |
 | `LOOP_SET_BLOCK_SIZE` | 512, 1024, 2048, or 4096, else EINVAL. A change is EBUSY while mounted |
 | `BLKROSET` | Later opens for writing are EROFS and later mounts find a read-only device, until it is cleared or the file is detached |
+
+The requests that need the file's length (`LOOP_SET_STATUS64`, `LOOP_SET_CAPACITY`, and `LOOP_SET_BLOCK_SIZE`) are
+ENXIO if the file is detached while they ask for it.
 
 Without a file, each loop(4) request on `/dev/loop<N>` other than the two that attach one is ENXIO, the node reads
 as an empty disk, and a mount of it is ENXIO.
@@ -98,13 +101,21 @@ outer one. If the outer one ever waited for the inner one, both would stop, so t
    a queued window holds its pages. The inner window at the front could wait for the device's thread, which could
    wait for a page held by an outer window behind it. Reads, mappings, and WILLNEED fill what they ask for directly.
 5. **A freeze that is starting still admits that thread** (`vfs/freeze.rs`). `fsfreeze` of the outer filesystem waits
-   for the writers under way, and one of those can be waiting at the dirty limit for the inner one's commit. Once
-   they have gone the freeze holds the thread like any writer.
+   for the writers under way, and one of those can be waiting at the dirty limit for the inner one's commit. So can
+   the freeze's own sync, which writes mapped pages out as a writer does. Once the writers have gone and that sync is
+   done, the freeze holds the thread like any writer, waits for the write it has under way, and syncs again.
 6. **No other writer of the file holds its I/O lock and waits** (`BreenFs::write`). A write holds the file's I/O lock
    while it waits at the dirty limit, and the thread needs that lock. So a file that a device can write refuses
-   other writers (above), after they take the lock and before they wait.
+   other writers (above), after they take the lock and before they wait. The deferred-metadata path that BreenFS keeps
+   switched off (`DEFERRED_ADMISSION` in `breenfs/vfs.rs`) has a wait of the same kind: a writer keeps the mount's
+   one exact-edit gate at the dirty limit, and the thread needs that gate. Turning the path on needs an answer to
+   that first.
 7. **Shutdown thaws each filesystem before it stops one** (`vfs/boot.rs`). An inner filesystem stops before the
    outer one it is on, and its last commit would wait on a frozen one.
+8. **No lock of the loop devices is held while a file's filesystem is waited for** (`loops.rs`). One lock covers each
+   device's changes, so a detach that waits for a frozen filesystem has let go of it. The device is closing until
+   then, and the filesystem with its file cannot be unmounted. An unmount does hold it, so that no device takes a
+   file there meanwhile, but only after the sync that waits for a thaw.
 
 The page daemon does not write pages, so it has no part in this. A loop device on a file in a loop mount is a longer
 chain in the same direction. There is no cycle: a device needs its file before it can be mounted, and refuses
@@ -114,6 +125,9 @@ another while it has one.
 inner one's dirty pages then stay, so a program that keeps writing to it can fill the dirty limit, and writers on
 other filesystems wait for the thaw too. Freeze the inner filesystem first to avoid that.
 
+An unmount of the inner filesystem waits for the thaw as well, since giving its last changes up at a deadline would
+lose them. It syncs first, while it can still be interrupted with the mount left as it was.
+
 ## Durability
 
 A flush of the device is an fsync of the file, and it returns after the file's data and length are durable. The inner
@@ -121,8 +135,12 @@ filesystem orders its commits by those flushes, as on a disk. A write the outer 
 I/O error) reaches the inner one as an I/O error, and the next flush reports it as well. The device keeps its own
 count of the errors it has seen, so an fsync(2) through the caller's descriptor does not take one from it, and each
 flush after the outer filesystem has failed is an error. BreenFS then fails the
-inner mount rather than publish a commit it could not write. A sparse image on a full disk is the usual way to
-meet this.
+inner mount rather than publish a commit it could not write. A full outer volume is the usual way to meet this, and
+allocating the image beforehand does not prevent it on BreenFS, which writes changed blocks to new places. Keep an
+image that matters on a volume that untrusted users cannot fill.
+
+A shortage of memory is not such an error at first: the device's thread makes a call that found no memory again for
+30 seconds (`loop_channel.rs`), and then reports it.
 
 A mount of an image reads whatever is in it, with the checks BreenFS makes of any disk. Attaching and mounting are
 both root's alone.
@@ -130,10 +148,10 @@ both root's alone.
 ## Tests
 
 - `tools/loop-host-tests`: the numbers and layouts, what each request accepts and refuses, offsets and limits, the
-  worker's order, its sync bound, sticky errors, autoclear, mounts, overlapping windows, a change during a
-  transfer, and data over a detach. Its file loses what was not synced when it closes, as in a power cut.
+  worker's order, its sync bound, sticky errors, a shortage of memory, autoclear, mounts, overlapping windows, a
+  change during a transfer, a detach that waits, and data over a detach. Its file loses what was not synced when it closes, as in a power cut.
 - `tools/breenfs-host-tests`, `stacked_mounts.rs`: rules 2 to 6 above, with an ordinary disk or an ordinary writer
-  that behaves the other way.
+  that behaves the other way. `w2_fs_needs.rs` there has a freeze among workers whose writes overlap.
 - `tools/block-host-tests`: what the block cache gives back when a device's identity ends.
 - `tests/devfs_disks.rs` and `tests/breenfs_mount_args.rs`: the nodes' names and inodes, and a mount's source.
 - Guest cases in the users suite, selected together as `--case loop-needs`: `proc-dev/loop-control`,

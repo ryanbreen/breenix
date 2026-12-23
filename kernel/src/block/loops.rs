@@ -14,6 +14,9 @@
 //! the only writer of its blocks, so a mount is refused when another device
 //! with a common part of the file is mounted (`sole_mount`).
 //!
+//! CONTROL is one lock for each device, so it is not held during I/O that the
+//! file's filesystem can hold back, as a frozen one does.
+//!
 //! Lock order: CONTROL, then a slot's state. A close can hold PROCESS_MANAGER,
 //! so it takes only the slot's state, and the worker detaches the device.
 //! tools/loop-host-tests compiles this file.
@@ -46,8 +49,8 @@ static NEXT_IDENTITY: AtomicUsize = AtomicUsize::new(NO_FILE + 1);
 /// The attached file.
 #[derive(Clone, Copy, Debug)]
 pub struct FileId {
-    /// Its filesystem, which more than one mount can show (`loop_file::filesystem`).
-    pub filesystem: usize,
+    /// The mount its node belongs to, whichever bind of it the file was opened through.
+    pub mount: usize,
     /// st_dev, and with `inode` what LOOP_GET_STATUS64 gives.
     pub device: u64,
     pub inode: u64,
@@ -89,10 +92,19 @@ struct State {
     /// Detach the file when the last user goes.
     autoclear: bool,
     attached: Option<Arc<Attachment>>,
+    /// The file taken off the device, until its worker has synced and closed it.
+    closing: Option<Arc<Attachment>>,
 }
 
 static SLOTS: [IrqSpinLock<State>; DEVICES] =
-    [const { IrqSpinLock::new(State { present: false, users: 0, autoclear: false, attached: None }) }; DEVICES];
+    [const { IrqSpinLock::new(State { present: false, users: 0, autoclear: false, attached: None, closing: None }) }; DEVICES];
+
+impl State {
+    fn close(&mut self) {
+        self.autoclear = false;
+        self.closing = self.attached.take();
+    }
+}
 
 /// Held across each change of a device's file, settings, or existence.
 fn control() -> &'static SleepLock<()> {
@@ -322,6 +334,8 @@ fn unmounted(number: u8) -> Result<Claim, i32> {
 fn errno(error: BlockError) -> i32 {
     match error {
         BlockError::OutOfMemory => ENOMEM,
+        // Its worker has stopped: it was detached meanwhile.
+        BlockError::DeviceNotReady => ENXIO,
         _ => EIO,
     }
 }
@@ -330,11 +344,28 @@ fn current(number: u8) -> Result<Arc<Attachment>, i32> {
     slot(number).lock().attached.clone().ok_or(ENXIO)
 }
 
-/// LOOP_SET_FD and LOOP_CONFIGURE: give device `number` the file.
+/// The attachment of device `number`, and the size of its file. Asked for
+/// before CONTROL, as the worker can be waiting on a frozen filesystem.
+fn measured(number: u8) -> Result<(Arc<Attachment>, u64), i32> {
+    let attachment = current(number)?;
+    let size = attachment.channel.size().map_err(errno)?;
+    Ok((attachment, size))
+}
+
+/// Under CONTROL: whether `measured` answered about the file there is now.
+fn unchanged(number: u8, measured: &Arc<Attachment>) -> Result<(), i32> {
+    if Arc::ptr_eq(&current(number)?, measured) { Ok(()) } else { Err(ENXIO) }
+}
+
+/// LOOP_SET_FD and LOOP_CONFIGURE: give device `number` the file. EBUSY while
+/// it has one, or the last one is still being closed.
 pub fn attach(number: u8, file: impl Backing + 'static, id: FileId, settings: Settings) -> Result<(), i32> {
     let _control = control().lock();
-    if slot(number).lock().attached.is_some() {
-        return Err(EBUSY);
+    {
+        let state = slot(number).lock();
+        if state.attached.is_some() || state.closing.is_some() {
+            return Err(EBUSY);
+        }
     }
     let geometry = Geometry {
         identity: NEXT_IDENTITY.fetch_add(1, Ordering::Relaxed),
@@ -355,6 +386,7 @@ pub fn attach(number: u8, file: impl Backing + 'static, id: FileId, settings: Se
     let worker = attachment.clone();
     start(move || {
         worker.channel.serve(file, thread_token(), || release_if_idle(&worker));
+        closed(&worker);
         forget(worker.geometry.lock().identity);
     })?;
     match attachment.channel.size() {
@@ -373,17 +405,21 @@ pub fn attach(number: u8, file: impl Backing + 'static, id: FileId, settings: Se
 
 /// The worker's question: take the device's file off it if autoclear is due.
 fn release_if_idle(worker: &Arc<Attachment>) -> bool {
-    let taken = {
-        let mut state = slot(worker.number).lock();
-        let ours = state.attached.as_ref().is_some_and(|attached| Arc::ptr_eq(attached, worker));
-        if ours && state.autoclear && state.users == 0 {
-            state.autoclear = false;
-            state.attached.take()
-        } else {
-            None
-        }
-    };
-    taken.is_some()
+    let mut state = slot(worker.number).lock();
+    let ours = state.attached.as_ref().is_some_and(|attached| Arc::ptr_eq(attached, worker));
+    let due = ours && state.autoclear && state.users == 0;
+    if due {
+        state.close();
+    }
+    due
+}
+
+/// The file of `attachment` is closed.
+fn closed(attachment: &Arc<Attachment>) {
+    let mut state = slot(attachment.number).lock();
+    let last = state.closing.take_if(|closing| Arc::ptr_eq(closing, attachment));
+    drop(state);
+    drop(last);
 }
 
 /// LOOP_CLR_FD, through an open of the device. EBUSY while a filesystem is
@@ -392,19 +428,21 @@ fn release_if_idle(worker: &Arc<Attachment>) -> bool {
 /// returns. EIO, as from close(2), says that data was lost: the file is
 /// detached even so.
 pub fn detach(number: u8) -> Result<(), i32> {
-    let _control = control().lock();
-    let attachment = current(number)?;
-    let _unmounted = unmounted(number)?;
-    {
+    let attachment = {
+        let _control = control().lock();
+        let attachment = current(number)?;
+        let _unmounted = unmounted(number)?;
         let mut state = slot(number).lock();
         if state.users > 1 {
             state.autoclear = true;
             return Ok(());
         }
-        state.autoclear = false;
-        state.attached = None;
-    }
-    attachment.channel.stop().map_err(errno)
+        state.close();
+        attachment
+    };
+    let synced = attachment.channel.stop();
+    closed(&attachment);
+    synced.map_err(|_| EIO)
 }
 
 /// LOOP_GET_STATUS64.
@@ -421,29 +459,31 @@ pub fn status(number: u8) -> Result<Info64, i32> {
 /// LOOP_SET_STATUS64. A new offset or limit moves the device's blocks, which
 /// is refused with EBUSY while it is mounted.
 pub fn set_status(number: u8, info: &Info64) -> Result<(), i32> {
+    let (attachment, size) = measured(number)?;
     let _control = control().lock();
-    let attachment = current(number)?;
+    unchanged(number, &attachment)?;
     let settings = attachment.settings.lock().changed(info)?;
-    attachment.apply(settings)?;
+    attachment.apply(settings, size)?;
     slot(number).lock().autoclear = settings.autoclear;
     Ok(())
 }
 
 /// LOOP_SET_BLOCK_SIZE. Another size than it has moves the device's blocks.
 pub fn set_block_size(number: u8, size: u64) -> Result<(), i32> {
-    let _control = control().lock();
-    let attachment = current(number)?;
+    let (attachment, file) = measured(number)?;
     let block_size = block_size(size)?;
+    let _control = control().lock();
+    unchanged(number, &attachment)?;
     let settings = Settings { block_size, ..*attachment.settings.lock() };
-    attachment.apply(settings)
+    attachment.apply(settings, file)
 }
 
 /// LOOP_SET_CAPACITY: read the file's length again. A mounted device can grow
 /// but not lose blocks, nor grow into another's (`sole_mount`).
 pub fn set_capacity(number: u8) -> Result<(), i32> {
+    let (attachment, size) = measured(number)?;
     let _control = control().lock();
-    let attachment = current(number)?;
-    let size = attachment.channel.size().map_err(errno)?;
+    unchanged(number, &attachment)?;
     let sectors = attachment.settings.lock().sectors(size);
     let was = *attachment.geometry.lock();
     if sectors < was.sectors {
@@ -462,7 +502,7 @@ pub fn set_capacity(number: u8) -> Result<(), i32> {
 /// file is mounted. Two that cannot be written do not matter to each other.
 /// Under CONTROL, so no window moves.
 fn mounted_elsewhere(attachment: &Attachment, geometry: &Geometry) -> bool {
-    let file = |id: &FileId| (id.filesystem, id.inode);
+    let file = |id: &FileId| (id.mount, id.inode);
     (0..=u8::MAX).filter(|number| *number != attachment.number).any(|number| {
         let Some((other, at)) = view(number).at else { return false };
         file(&other.file) == file(&attachment.file)
@@ -483,15 +523,16 @@ pub fn sole_mount(number: u8) -> Result<(), i32> {
     if mounted_elsewhere(&attachment, &geometry) { Err(EBUSY) } else { Ok(()) }
 }
 
-/// An unmount of `filesystem` (`FileId::filesystem`) asks before it stops the
+/// An unmount of `mount` (`FileId::mount`) asks before it stops the
 /// filesystem's writes: EBUSY while a device has a file on it. The mount's own
 /// count of open files refuses that unmount too, but only after the writes were
 /// stopped, and a mount on the device does not survive a failed write. No
 /// device gets a file until the guard drops.
-pub fn keep_files(filesystem: usize) -> Result<SleepGuard<'static, ()>, i32> {
+pub fn keep_files(mount: usize) -> Result<SleepGuard<'static, ()>, i32> {
     let control = control().lock();
     let used = (0..=u8::MAX).any(|number| {
-        slot(number).lock().attached.as_ref().is_some_and(|attached| attached.file.filesystem == filesystem)
+        let state = slot(number).lock();
+        state.attached.iter().chain(&state.closing).any(|attachment| attachment.file.mount == mount)
     });
     if used { Err(EBUSY) } else { Ok(control) }
 }
@@ -507,11 +548,11 @@ pub fn marked_read_only(number: u8) -> bool {
 }
 
 impl Attachment {
-    fn apply(&self, settings: Settings) -> Result<(), i32> {
+    /// `size` is the file's.
+    fn apply(&self, settings: Settings, size: u64) -> Result<(), i32> {
         let was = *self.settings.lock();
         let place = |settings: &Settings| (settings.offset, settings.size_limit, settings.block_size);
         if place(&settings) != place(&was) {
-            let size = self.channel.size().map_err(errno)?;
             self.relocate(settings, settings.sectors(size))?;
         }
         *self.settings.lock() = settings;
@@ -542,6 +583,7 @@ impl Attachment {
 /// LOOP_CTL_ADD.
 pub fn add(number: i64) -> Result<u8, i32> {
     let number = u8::try_from(number).map_err(|_| EINVAL)?;
+    let _control = control().lock();
     let mut state = slot(number).lock();
     if state.present {
         return Err(EEXIST);
@@ -553,6 +595,7 @@ pub fn add(number: i64) -> Result<u8, i32> {
 /// LOOP_CTL_REMOVE: EBUSY for a device that is open or has a file.
 pub fn remove(number: i64) -> Result<u8, i32> {
     let number = u8::try_from(number).map_err(|_| EINVAL)?;
+    let _control = control().lock();
     let mut state = slot(number).lock();
     if !state.present {
         return Err(ENODEV);
@@ -568,16 +611,16 @@ pub fn remove(number: i64) -> Result<u8, i32> {
 /// reserved: another caller can attach a file to it first (loop(4)'s example
 /// tries again).
 pub fn get_free() -> Result<u8, i32> {
+    let _control = control().lock();
     let free = |present: bool| {
         (0..=u8::MAX).find(|number| {
             let mut state = slot(*number).lock();
-            let free = state.present == present && state.attached.is_none();
+            let free = state.present == present && state.attached.is_none() && state.closing.is_none();
             state.present |= free;
             free
         })
     };
-    // The last look is for a device that another caller made after the first.
-    free(true).or_else(|| free(false)).or_else(|| free(true)).ok_or(ENOSPC)
+    free(true).or_else(|| free(false)).ok_or(ENOSPC)
 }
 
 /// The devices there are.
@@ -608,6 +651,18 @@ pub fn thread_token() -> usize {
 }
 
 #[cfg(not(test))]
+pub(super) fn now_ns() -> u64 {
+    let (seconds, nanos) = crate::time::get_monotonic_time_ns();
+    seconds.saturating_mul(1_000_000_000).saturating_add(nanos)
+}
+
+/// Let other threads run for a tick or so.
+#[cfg(not(test))]
+pub(super) fn pause() {
+    crate::task::park::retry_pause();
+}
+
+#[cfg(not(test))]
 fn start(worker: impl FnOnce() + Send + 'static) -> Result<(), i32> {
     crate::task::kthread::kthread_run(worker, "loop").map(drop).map_err(|_| ENOMEM)
 }
@@ -625,6 +680,17 @@ pub fn thread_token() -> usize {
         static TOKEN: usize = NEXT.fetch_add(1, Ordering::Relaxed);
     }
     TOKEN.with(|token| *token)
+}
+
+#[cfg(test)]
+pub(super) fn now_ns() -> u64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_nanos() as u64
+}
+
+#[cfg(test)]
+pub(super) fn pause() {
+    std::thread::yield_now();
 }
 
 #[cfg(test)]

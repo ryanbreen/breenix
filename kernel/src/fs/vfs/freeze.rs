@@ -24,11 +24,12 @@
 //! the passes already under way before FIFREEZE returns.
 //!
 //! A writer the freezer waits for can itself wait for a loop device's worker
-//! (`block::stacked`), which writes this filesystem. So a freeze starts in
-//! DRAINING, which still admits a worker (`enter_worker`), and goes on to
-//! FREEZING once the writers have gone. The worker pairs with the freezer as
-//! any writer does, so the freezer counts the writers again after it stores
-//! FREEZING.
+//! (`block::stacked`), which writes this filesystem, and so can the freeze's
+//! sync, which waits at the dirty limit as a writer does. So a freeze starts in
+//! DRAINING, which still admits a worker (`enter_worker`). Once the writers have
+//! gone and a first sync is done it goes on to FREEZING, waits for the workers
+//! under way, which pair with it through `workers` as writers do through
+//! `writers`, and syncs what they wrote.
 use crate::fs::errno::Errno;
 use crate::syscall::errno::{EBUSY, EINVAL};
 use core::sync::atomic::{AtomicU64, AtomicU8, AtomicUsize, Ordering::SeqCst};
@@ -47,6 +48,8 @@ const DRAINING: u8 = 3;
 pub struct FreezeGate {
     state: AtomicU8,
     writers: AtomicUsize,
+    /// Loop devices' workers that write (`enter_worker`).
+    workers: AtomicUsize,
     /// Background passes under way (`begin_pass`).
     passes: AtomicUsize,
     /// Writers held by a freeze wait here for the thaw, and write-outs
@@ -57,11 +60,15 @@ pub struct FreezeGate {
 }
 
 /// One admitted change. The freezer waits for the holds to drop.
-pub struct WriteHold<'a>(&'a FreezeGate);
+pub struct WriteHold<'a> {
+    gate: &'a FreezeGate,
+    /// Where it is counted: `writers` or `workers`.
+    count: &'a AtomicUsize,
+}
 
 impl Drop for WriteHold<'_> {
     fn drop(&mut self) {
-        self.0.leave();
+        self.gate.leave(self.count);
     }
 }
 
@@ -76,6 +83,7 @@ impl FreezeGate {
         Self {
             state: AtomicU8::new(THAWED),
             writers: AtomicUsize::new(0),
+            workers: AtomicUsize::new(0),
             passes: AtomicUsize::new(0),
             thawed: Signal::new(),
             drained: Signal::new(),
@@ -116,7 +124,7 @@ impl FreezeGate {
     /// Admit one change only if no freeze holds or is starting. Access-time
     /// updates use this: fsfreeze(8) says a freeze suspends them.
     pub fn try_enter(&self) -> Option<WriteHold<'_>> {
-        self.enter_in(|state| state == THAWED)
+        self.enter_in(&self.writers, |state| state == THAWED)
     }
 
     /// `enter` for a loop device's worker, which is admitted until the writers
@@ -124,7 +132,7 @@ impl FreezeGate {
     pub fn enter_worker(&self) -> Result<WriteHold<'_>, Errno> {
         let admits = |state| matches!(state, THAWED | DRAINING);
         loop {
-            if let Some(hold) = self.enter_in(admits) {
+            if let Some(hold) = self.enter_in(&self.workers, admits) {
                 return Ok(hold);
             }
             let observed = self.thawed.epoch();
@@ -135,12 +143,12 @@ impl FreezeGate {
         }
     }
 
-    fn enter_in(&self, admits: impl Fn(u8) -> bool) -> Option<WriteHold<'_>> {
-        self.writers.fetch_add(1, SeqCst);
+    fn enter_in<'a>(&'a self, count: &'a AtomicUsize, admits: impl Fn(u8) -> bool) -> Option<WriteHold<'a>> {
+        count.fetch_add(1, SeqCst);
         if admits(self.state.load(SeqCst)) {
-            return Some(WriteHold(self));
+            return Some(WriteHold { gate: self, count });
         }
-        self.leave();
+        self.leave(count);
         None
     }
 
@@ -165,8 +173,8 @@ impl FreezeGate {
         }
     }
 
-    fn leave(&self) {
-        if self.writers.fetch_sub(1, SeqCst) == 1 && self.state.load(SeqCst) != THAWED {
+    fn leave(&self, count: &AtomicUsize) {
+        if count.fetch_sub(1, SeqCst) == 1 && self.state.load(SeqCst) != THAWED {
             self.drained.wake();
         }
     }
@@ -190,8 +198,8 @@ impl FreezeGate {
 
     /// Freeze: refuse a second freeze with EBUSY, then let `prepare` refuse
     /// (a filesystem that cannot stop some writer returns its errno), wait
-    /// for the admitted changes to finish, `sync` the filesystem, and take
-    /// hold once the background passes under way have ended. A failure
+    /// for the admitted changes to finish, `sync` the filesystem (twice: with
+    /// loop devices' workers admitted, and then without), and take hold once the background passes under way have ended. A failure
     /// before the freeze holds leaves the filesystem thawed and wakes the
     /// writers it held. Once it holds, only a kill ends the wait for those
     /// passes: the freeze then stays, as a finished one does, until FITHAW
@@ -199,13 +207,12 @@ impl FreezeGate {
     pub fn freeze(
         &self,
         prepare: impl FnOnce() -> Result<(), Errno>,
-        sync: impl FnOnce() -> Result<(), Errno>,
+        sync: impl Fn() -> Result<(), Errno>,
     ) -> Result<(), Errno> {
         self.state.compare_exchange(THAWED, DRAINING, SeqCst, SeqCst).map_err(|_| Errno(EBUSY))?;
-        let drained = prepare().and_then(|()| self.drain()).and_then(|()| {
+        let drained = prepare().and_then(|()| self.drain(&self.writers)).and_then(|()| sync()).and_then(|()| {
             self.state.store(FREEZING, SeqCst);
-            // A worker let in meanwhile. It does not wait for a writer.
-            self.drain()
+            self.drain(&self.workers)
         });
         if let Err(error) = drained.and_then(|()| sync()) {
             self.state.store(THAWED, SeqCst);
@@ -241,13 +248,13 @@ impl FreezeGate {
         Ok(())
     }
 
-    fn drain(&self) -> Result<(), Errno> {
+    fn drain(&self, count: &AtomicUsize) -> Result<(), Errno> {
         loop {
             let observed = self.drained.epoch();
-            if self.writers.load(SeqCst) == 0 {
+            if count.load(SeqCst) == 0 {
                 return Ok(());
             }
-            self.drained.wait(observed, || self.writers.load(SeqCst) == 0)?;
+            self.drained.wait(observed, || count.load(SeqCst) == 0)?;
         }
     }
 }

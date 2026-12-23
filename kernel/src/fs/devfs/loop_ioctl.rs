@@ -68,6 +68,11 @@ fn attach(number: u8, fd: i32, settings: impl FnOnce(bool) -> Result<Settings, i
     let writable = entry.writable();
     let attached = File::new(entry).and_then(|(mut file, id)| {
         let settings = settings(writable)?;
+        // `loops::attach` decides. This keeps a request that will be refused
+        // from refusing the file's other writers meanwhile.
+        if loops::listing(number).is_some() {
+            return Err(EBUSY);
+        }
         if !settings.read_only {
             file.exclude_writers()?;
         }

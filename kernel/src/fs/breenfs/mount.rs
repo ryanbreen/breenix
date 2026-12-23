@@ -187,12 +187,22 @@ pub fn unmount(target: &Target, flags: u64) -> Option<Result<Option<StagingDetac
             return registry::unmount(mount.0, flags != 0).map(|()| None).map_err(|error| error.0 as u64);
         }
         let fs = registry::filesystem(mount.0).map_err(|e| e.0 as u64)?;
+        // The last commit of a filesystem on a loop device waits for the one
+        // its file is on, which can be frozen. That wait is here, where a kill
+        // ends it with the mount as it was. One that starts later is under no
+        // deadline, since at a deadline the changes are given up.
+        let deadline = if fs.stacked() {
+            if fs.sync() == Err(crate::fs::errno::Errno(EINTR)) {
+                return Err(EINTR as u64);
+            }
+            u64::MAX
+        } else {
+            native_deadline()
+        };
         // A refused unmount must not have stopped the writes of a filesystem
         // on a loop device whose file is here.
         #[cfg(not(test))]
-        let _files = crate::block::loops::keep_files(crate::block::loop_file::filesystem(&fs))
-            .map_err(|errno| errno as u64)?;
-        let deadline = native_deadline();
+        let _files = crate::block::loops::keep_files(mount.0).map_err(|errno| errno as u64)?;
         fs.shutdown("umount", deadline).map_err(|e| e.0 as u64)?;
         if let Err(error) = registry::unmount(mount.0, flags != 0) {
             // Custody can refuse removal; keep the registered mount usable.

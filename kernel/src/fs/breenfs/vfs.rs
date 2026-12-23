@@ -6365,6 +6365,9 @@ impl<W: Wait + 'static> BreenFs<W> {
         let report = |details: core::fmt::Arguments<'_>| Self::mount_receipt(device.as_ref(), boot, details);
         let ram = metadata_ram_bytes();
         // D8 activation follows overlay readers and the remaining producers.
+        // It also needs rule 6 of docs/devices/loop-devices.md kept: a write holds
+        // the mount's one exact-edit gate as it waits at the dirty limit, and a
+        // loop device's worker needs that gate.
         const DEFERRED_ADMISSION: bool = false;
         // The queue and exact producers share the live reservation ledger
         // (DEV-217(2)'s competing-allocation and durable-reopen check).
