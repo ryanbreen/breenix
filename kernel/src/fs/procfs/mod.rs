@@ -2400,6 +2400,7 @@ fn generate_pid_status(pid: u64, tid: Option<u64>) -> Result<String, i32> {
     let mut cpus = Text::default();
     crate::task::accounting::cpu_list(&mut cpus, mask).map_err(oom)?;
     let usage = crate::task::usage::thread(&signals.thread);
+    let filters = signals.thread.entry.count();
     let caps = crate::process::capability::Sets::of([process.cred.uid, process.cred.euid, process.cred.suid]);
     let name = tid
         .and_then(|_| process.main_thread.as_ref())
@@ -2414,7 +2415,7 @@ fn generate_pid_status(pid: u64, tid: Option<u64>) -> Result<String, i32> {
     fields.append_fmt(format_args!(
         "Tgid:\t{group}\nThreads:\t{threads}\nGroups:\t{}\nVmPeak:\t{} kB\nVmHWM:\t{} kB\n\
          SigPnd:\t{:016x}\nShdPnd:\t{:016x}\nSigBlk:\t{:016x}\nSigIgn:\t{ignored:016x}\nSigCgt:\t{caught:016x}\n\
-         CapInh:\t{:016x}\nCapPrm:\t{:016x}\nCapEff:\t{:016x}\nCapBnd:\t{:016x}\nCapAmb:\t{:016x}\nNoNewPrivs:\t{}\n\
+         CapInh:\t{:016x}\nCapPrm:\t{:016x}\nCapEff:\t{:016x}\nCapBnd:\t{:016x}\nCapAmb:\t{:016x}\nNoNewPrivs:\t{}\nSeccomp:\t{}\nSeccomp_filters:\t{filters}\n\
          Cpus_allowed:\t{}\nCpus_allowed_list:\t{}\nvoluntary_ctxt_switches:\t{}\nnonvoluntary_ctxt_switches:\t{}\n\
          LoginTag:\t{}\n",
         groups.as_str(), memory.peak_bytes.max(memory.mapped) / 1024, memory.peak_pages * 4,
@@ -2422,6 +2423,8 @@ fn generate_pid_status(pid: u64, tid: Option<u64>) -> Result<String, i32> {
         // The bounding set is full and the ambient set empty (`process::capability`).
         caps.inheritable, caps.permitted, caps.effective, crate::process::capability::ALL, 0,
         u8::from(process.cred.no_new_privs),
+        // 2 is SECCOMP_MODE_FILTER.
+        if filters == 0 { 0 } else { 2 },
         allowed.as_str(), cpus.as_str(), usage.voluntary, usage.forced,
         // Breenix's login-session tag (`process::login_tag`), 0 without one.
         process.login_tag,

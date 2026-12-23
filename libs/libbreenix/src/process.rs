@@ -21,6 +21,9 @@ pub const PR_SET_SECUREBITS: i32 = 28;
 pub const PR_SET_NO_NEW_PRIVS: i32 = 38;
 pub const PR_GET_NO_NEW_PRIVS: i32 = 39;
 pub const PR_CAP_AMBIENT: i32 = 47;
+/// prctl(2)'s seccomp requests (`docs/users/seccomp.md`), as above.
+pub const PR_GET_SECCOMP: i32 = 21;
+pub const PR_SET_SECCOMP: i32 = 22;
 
 /// Adopt orphaned descendants at this process instead of the next subreaper
 /// ancestor or init. Not inherited by fork; kept across exec.

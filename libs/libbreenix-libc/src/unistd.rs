@@ -575,15 +575,16 @@ pub unsafe extern "C" fn times(buf: *mut u8) -> i64 {
     r
 }
 
-/// The child-subreaper extensions, and prctl(2)'s requests about capabilities and
-/// no_new_privs. Each reads the arguments its page gives it, and an unsupported
+/// The child-subreaper extensions, and prctl(2)'s requests about capabilities,
+/// no_new_privs, and seccomp. Each reads the arguments its page gives it, and an unsupported
 /// request does not read any (C17 7.16.1.1).
 #[no_mangle]
 pub unsafe extern "C" fn prctl(option: i32, mut args: ...) -> i32 {
     use libbreenix::process as pr;
     let longs = match option {
-        pr::PR_SET_CHILD_SUBREAPER | pr::PR_GET_CHILD_SUBREAPER | pr::PR_GET_SECUREBITS => 0,
+        pr::PR_SET_CHILD_SUBREAPER | pr::PR_GET_CHILD_SUBREAPER | pr::PR_GET_SECUREBITS | pr::PR_GET_SECCOMP => 0,
         pr::PR_CAPBSET_READ | pr::PR_CAPBSET_DROP | pr::PR_SET_SECUREBITS => 1,
+        pr::PR_SET_SECCOMP => 2,
         pr::PR_SET_NO_NEW_PRIVS | pr::PR_GET_NO_NEW_PRIVS | pr::PR_CAP_AMBIENT => 4,
         _ => { set_errno(ENOSYS); return -1; }
     };

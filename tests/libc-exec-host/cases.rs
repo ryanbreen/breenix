@@ -13,6 +13,8 @@ pub mod process {
     pub const PR_SET_NO_NEW_PRIVS: i32 = 38;
     pub const PR_GET_NO_NEW_PRIVS: i32 = 39;
     pub const PR_CAP_AMBIENT: i32 = 47;
+    pub const PR_GET_SECCOMP: i32 = 21;
+    pub const PR_SET_SECCOMP: i32 = 22;
 }
 pub mod syscall {
     pub mod nr {
@@ -120,7 +122,7 @@ fn subreaper_prctl_routes_only_its_typed_argument_and_translates_errno() {
 }
 
 #[test]
-fn capability_prctls_pass_the_arguments_their_pages_give() {
+fn privilege_prctls_pass_the_arguments_their_pages_give() {
     PRCTL_RESULT.with(|result| result.set(1));
     for (option, given) in [
         (process::PR_SET_NO_NEW_PRIVS, [1, 0, 0, 4]),
@@ -131,6 +133,8 @@ fn capability_prctls_pass_the_arguments_their_pages_give() {
         (process::PR_CAPBSET_DROP, [40, 0, 0, 0]),
         (process::PR_SET_SECUREBITS, [3, 0, 0, 0]),
         (process::PR_GET_SECUREBITS, [0, 0, 0, 0]),
+        (process::PR_SET_SECCOMP, [2, 0x1000, 0, 0]),
+        (process::PR_GET_SECCOMP, [0, 0, 0, 0]),
     ] {
         let [a, b, c, d]: [i64; 4] = given;
         unsafe { assert_eq!(prctl(option, a, b, c, d), 1); }

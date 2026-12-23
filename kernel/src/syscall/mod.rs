@@ -38,6 +38,7 @@ pub mod capability;
 pub mod personality;
 pub mod sched;
 pub mod sched_attr;
+pub mod seccomp;
 pub mod audio;
 pub(crate) mod blocking_io;
 #[cfg(feature = "boot_tests")]
@@ -1002,6 +1003,12 @@ pub const CAPGET_SYSCALL_NUMBER: u64 = 90;
 #[cfg(target_arch = "aarch64")]
 pub const CAPSET_SYSCALL_NUMBER: u64 = 91;
 
+/// seccomp(2) (rust-lang libc crate, SYS_seccomp).
+#[cfg(target_arch = "x86_64")]
+pub const SECCOMP_SYSCALL_NUMBER: u64 = 317;
+#[cfg(target_arch = "aarch64")]
+pub const SECCOMP_SYSCALL_NUMBER: u64 = 277;
+
 /// personality(2) (rust-lang libc crate, SYS_personality).
 #[cfg(target_arch = "x86_64")]
 pub const PERSONALITY_SYSCALL_NUMBER: u64 = 135;
@@ -1133,6 +1140,7 @@ pub fn dispatch_numbered(number: u64, a: [u64; 6]) -> Option<SyscallResult> {
         PRCTL_SYSCALL_NUMBER => prctl::sys_prctl(a[0], a[1], a[2], a[3], a[4]),
         CAPGET_SYSCALL_NUMBER => capability::sys_capget(a[0], a[1]),
         CAPSET_SYSCALL_NUMBER => capability::sys_capset(a[0], a[1]),
+        SECCOMP_SYSCALL_NUMBER => seccomp::sys_seccomp(a[0], a[1], a[2]),
         PERSONALITY_SYSCALL_NUMBER => personality::sys_personality(a[0]),
         SCHED_SETATTR_SYSCALL_NUMBER => sched::sys_sched_setattr(a[0], a[1], a[2]),
         SCHED_GETATTR_SYSCALL_NUMBER => sched::sys_sched_getattr(a[0], a[1], a[2], a[3]),
