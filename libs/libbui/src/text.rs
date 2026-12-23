@@ -216,6 +216,31 @@ pub fn fit<'a>(text: &'a str, width: i32, size: f32, theme: &Theme) -> Cow<'a, s
     // The bitmap font has no ellipsis glyph.
     fit_with(text, width, size, theme, if theme.use_bitmap_font { "..." } else { "\u{2026}" })
 }
+/// `fit` with the ellipsis in the middle, so names that begin alike still show how they differ:
+/// "Sam… tab 12".
+pub fn fit_middle<'a>(text: &'a str, width: i32, size: f32, theme: &Theme) -> Cow<'a, str> {
+    let mark = if theme.use_bitmap_font { "..." } else { "\u{2026}" };
+    let measure = |s: &str| text_width_at(s.as_bytes(), size, theme);
+    if text.is_empty() || (width > 0 && measure(text) <= width) { return Cow::Borrowed(text); }
+    if width <= 0 || measure(mark) > width { return Cow::Borrowed(""); }
+    let mut starts: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
+    let count = starts.len();
+    starts.push(text.len());
+    // `n` characters kept: half from the start, and half, or one more, from the end.
+    let short = |n: usize| format!("{}{mark}{}", text[..starts[n / 2]].trim_end(), &text[starts[count - n.div_ceil(2)]..]);
+    let (mut lo, mut hi) = (0usize, count - 1);
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        if measure(&short(mid)) <= width { lo = mid; } else { hi = mid - 1; }
+    }
+    Cow::Owned(short(lo))
+}
+/// The largest logical em up to `size` whose line is at most `height` logical units tall.
+pub fn size_in(size: f32, height: i32, theme: &Theme) -> f32 {
+    let line = line_height_at(size, theme);
+    if theme.use_bitmap_font || line <= height || line <= 0 { return size; }
+    size * height.max(1) as f32 / line as f32
+}
 /// `fit` with `mark` in the ellipsis's place.
 pub(crate) fn fit_with<'a>(text: &'a str, width: i32, size: f32, theme: &Theme, mark: &str) -> Cow<'a, str> {
     let measure = |s: &str| text_width_at(s.as_bytes(), size, theme);

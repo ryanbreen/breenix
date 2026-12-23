@@ -319,6 +319,19 @@ impl Client {
         decode(&buf, id, name, ty)
     }
 }
+/// The name of an address: /etc/hosts's, or the one its PTR record gives. Each
+/// name server gets one question. A name that is not printable is none.
+pub fn name_of(ip: IpAddr, timeout: Duration) -> Option<Vec<u8>> {
+    let name = bu_inet::hosts_name(ip).or_else(|| {
+        let question = reverse(ip);
+        let answer = Resolver::load(53).servers.into_iter().find_map(|server| {
+            Client { server, timeout, tcp: false, edns: false }.ask(&question, 12, true).ok()
+        })?;
+        let record = answer.records.into_iter().find(|record| record.section == 0 && record.ty == 12)?;
+        Some(bare(&record.data).to_vec())
+    })?;
+    (!name.is_empty() && name.iter().all(u8::is_ascii_graphic)).then_some(name)
+}
 #[derive(Default)]
 pub struct Resolver {
     pub servers: Vec<SocketAddr>,

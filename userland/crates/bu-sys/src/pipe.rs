@@ -46,9 +46,6 @@ impl AsRef<OsStr> for PipeOperand {
 
 /// The name of an open descriptor, if the host provides one.
 pub fn descriptor_path(fd: i32) -> Option<String> {
-    #[cfg(target_os = "breenix")]
-    let path = format!("/proc/self/fd/{fd}");
-    #[cfg(not(target_os = "breenix"))]
     let path = format!("/dev/fd/{fd}");
     // FreeBSD fd(4): without fdescfs(4) mounted on /dev/fd, devfs(4)
     // provides only descriptors 0 to 2.

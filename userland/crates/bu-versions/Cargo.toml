@@ -323,7 +323,9 @@ nameif = { path = "../../nameif" }
 nano = { path = "../../nano" }
 nc = { path = "../../nc" }
 netstat = { path = "../../netstat" }
+newgidmap = { path = "../../newgidmap" }
 newgrp = { path = "../../newgrp" }
+newuidmap = { path = "../../newuidmap" }
 newusers = { path = "../../newusers" }
 ngettext = { path = "../../ngettext" }
 nice = { path = "../../nice" }
@@ -354,6 +356,7 @@ pidof = { path = "../../pidof" }
 pidstat = { path = "../../pidstat" }
 pidwait = { path = "../../pidwait" }
 ping = { path = "../../ping" }
+ping6 = { path = "../../ping6" }
 pinky = { path = "../../pinky" }
 pipesz = { path = "../../pipesz" }
 pkill = { path = "../../pkill" }
@@ -462,6 +465,8 @@ sudo = { path = "../../sudo" }
 sulogin = { path = "../../sulogin" }
 sum = { path = "../../sum" }
 swaplabel = { path = "../../swaplabel" }
+swapoff = { path = "../../swapoff" }
+swapon = { path = "../../swapon" }
 switch_root = { path = "../../switch_root" }
 sync = { path = "../../sync" }
 sysctl = { path = "../../sysctl" }

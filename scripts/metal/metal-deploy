@@ -68,8 +68,10 @@ sudo -n incus exec "$METAL_INSTANCE" -- sh -c "install -d -m 700 /etc/breenix-me
     systemctl daemon-reload && systemctl enable breenix-metal-machine.service >/dev/null 2>&1" </dev/null'
 if [ "$RESTART" = 1 ]; then
     remote '
-if sudo -n incus exec "$METAL_INSTANCE" -- test -e /var/lib/breenix-metal/lease.json </dev/null; then
-    echo "metal-deploy: a boot holds the lease; not restarting the machine service" >&2; exit 75
+# A boot that is still building has a driver unit and no lease; a restart would end it.
+if sudo -n incus exec "$METAL_INSTANCE" -- sh -c "test -e /var/lib/breenix-metal/lease.json || \
+    systemctl is-active --quiet \"metal-boot-*\"" </dev/null; then
+    echo "metal-deploy: a boot is running or building; not restarting the machine service" >&2; exit 75
 fi
 sudo -n incus exec "$METAL_INSTANCE" -- systemctl restart breenix-metal-machine.service </dev/null'
 else

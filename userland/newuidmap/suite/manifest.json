@@ -1,0 +1,13 @@
+{
+  "format": 1,
+  "program": "newuidmap",
+  "binary": "newuidmap",
+  "provenance": "newuidmap(1); process 1 is the target, and it stays as it was.",
+  "cases": [
+    {"id":"other-id","argv":["1","0","100000","1"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"more-than-own","argv":["1","0","0","2"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"range","argv":["1","0","100000","65536"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"second-range","argv":["1","0","0","1","1","100000","65536"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"base-0","argv":["1","010","0x186a0","1"],"source":"gnu","env":{"BTEST_ROOT":"1"}}
+  ]
+}
