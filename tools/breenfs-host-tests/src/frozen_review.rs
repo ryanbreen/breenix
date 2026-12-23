@@ -2538,6 +2538,10 @@ fn ks2_rmdir_distinguishes_walks_from_held_directories() {
     remove().unwrap();
     assert_eq!(fs.lookup(ROOT_DIR, b"dir"), Err(Errno(ENOENT)));
     assert_eq!(fs.getattr(dir).unwrap().nlink, 0);
+    publish_open(&fs);
+    // Its attributes still change once the removal is published.
+    fs.setattr(dir, SetAttr { mode: Some(0o700), ..SetAttr::default() }).unwrap();
+    assert_eq!(fs.getattr(dir).unwrap().attrs.mode & 0o777, 0o700);
     drop(held);
     publish_open(&fs);
     assert_eq!(fs.getattr(dir), Err(Errno(ENOENT)));

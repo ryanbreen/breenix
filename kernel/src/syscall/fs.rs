@@ -1674,6 +1674,10 @@ fn remove_entry(
         super::fifo_policy::check_parent_edit(&attrs, cred, Some(victim.attrs.uid), acl.as_ref())
             .map_err(|errno| Errno(errno as i32))?;
         crate::fs::attrs::inode_flags::may_change(victim.flags).map_err(Errno)?;
+        // Each attempt checks the directory it is about to remove.
+        if directory && crate::fs::vfs::mount::directory_in_use(parent.mount, victim.ino) {
+            return Err(Errno(super::errno::EBUSY));
+        }
         match fs.remove(parent.ino, resolved.final_name(), Remove {
             directory,
             expected: victim.ino,
@@ -1900,8 +1904,7 @@ fn sys_rmdir_from(dirfd: i32, pathname: u64) -> SyscallResult {
         }
         Target::Absent { .. } => return SyscallResult::Err(ENOENT as u64),
         Target::Virtual => return SyscallResult::Err(ENOTDIR as u64),
-        Target::Inode { mount, ino, .. } => {
-            if crate::fs::vfs::mount::directory_in_use(mount.0, ino) { return SyscallResult::Err(EBUSY as u64); }
+        Target::Inode { mount, .. } => {
             if let Err(errno) = crate::fs::vfs::mount::may_write(mount.0) { return SyscallResult::Err(errno.into()); }
         }
     }

@@ -637,7 +637,11 @@ impl Edit<'_> {
         }
         let at = now();
         if let Edit::Setattr(attrs) = self {
-            let mut inode = view.inode(store, dir)?;
+            let mut inode = match view.inode(store, dir) {
+                // The exact path knows a removed directory that is still held.
+                Err(Errno(ENOENT)) => return Ok(None),
+                inode => inode?,
+            };
             if attrs.expected.is_some_and(|expected| {
                 expected != InodeAttrs::new(inode.mode, inode.uid, inode.gid).with_acl(inode.acl as u8)
             }) {
