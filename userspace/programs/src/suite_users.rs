@@ -147,7 +147,7 @@ static SUITE: Suite = suite(
             case("no-new-privs", "no_new_privs takes only its documented arguments (EINVAL), cannot be cleared, stays one thread's own when a sibling changes the user IDs, and passes to fork, spawn, new threads, and exec", suite_cap_needs::no_new_privs),
             case("nnp-set-id", "Under no_new_privs a set-user-ID and set-group-ID program runs with its caller's own IDs, by root or another user, from any thread", suite_cap_needs::nnp_set_id),
             case("capget", "capget and /proc/<pid>/status report a full set at effective user ID 0 and an empty one for a user, in the version 1 and 3 layouts", suite_cap_needs::capget_sets),
-            case("cap-refusals", "Partial capability sets, bounding-set drops, and securebits are refused for root (EINVAL), additions are refused (EPERM), and a refusal changes nothing", suite_cap_needs::cap_refusals),
+            case("cap-refusals", "Partial capability sets and securebits are refused for root (EINVAL), bounding-set drops and additions are refused (EPERM), and a refusal changes nothing", suite_cap_needs::cap_refusals),
             case("proc-fd-other", "Refuse descriptor and private process access across users", proc_fd_other),
             case("proc-environ-other", "Refuse another user’s initial environment", proc_environ_other),
             case("proc-exe-other-eacces", "A user cannot read another user's /proc/<pid>/exe (EACCES) and may read their own", proc_exe_other),
