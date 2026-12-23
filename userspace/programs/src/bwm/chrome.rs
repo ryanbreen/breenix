@@ -319,6 +319,10 @@ fn clock_columns(w: i32, text: &[u8], ui_font: &mut Option<CachedFont>) -> (i32,
 }
 
 pub(super) fn draw_taskbar(fb: &mut Surface, clock_text: &[u8], ui_font: &mut Option<CachedFont>) {
+    // The login screen's look has no bar, and draws its own clock.
+    if look().taskbar_height == 0 {
+        return;
+    }
     let w = fb.width();
     let text_color = rgb(look().taskbar_text);
     let edge = px(look().taskbar_height - look().bar_line);
@@ -620,6 +624,7 @@ pub(super) fn frame_layers(windows: &[Window], stack: &Stack, layers: &mut Vec<L
 /// Each must be the colour the desktop's definition gives there (`bar_pixel`'s and
 /// `background_pixel`'s formulas). The read-back's record must name a scanout of the composed
 /// size, the one MODES reports bound, and the GPU core's current mode must have that size.
+/// A bar that the look leaves out has no pixels to sample.
 pub(super) fn check_desktop_fills(gpu: &mut Compositor, screen_w: usize, screen_h: usize, mode_index: u32) -> Result<Result<String, String>, FrameError> {
     measure_check(|| {
         // The whole frame, so no pointer the last frame drew remains in it.
@@ -631,14 +636,13 @@ pub(super) fn check_desktop_fills(gpu: &mut Compositor, screen_w: usize, screen_
         let background = |x: u32, y: u32| word(background_pixel(x as usize, y as usize, screen_h));
         let bar = |x: u32, y: u32, tint| word(bar_pixel(x as usize, y as usize, screen_h, tint));
         // (x, y, the desktop's colour there)
-        let samples = [
-            (0, 0, bar(0, 0, look().taskbar)),
-            (w - 1, tb - 1, bar(w - 1, tb - 1, look().taskbar_edge)),
-            (w - 1, tb, background(w - 1, tb)),
-            (w - 1, h - ab - 1, background(w - 1, h - ab - 1)),
-            (0, h - ab, bar(0, h - ab, look().appbar_edge)),
-            (w - 1, h - 1, bar(w - 1, h - 1, look().appbar)),
-        ];
+        let mut samples = vec![(w - 1, tb, background(w - 1, tb)), (w - 1, h - ab - 1, background(w - 1, h - ab - 1))];
+        if tb > 0 {
+            samples.extend([(0, 0, bar(0, 0, look().taskbar)), (w - 1, tb - 1, bar(w - 1, tb - 1, look().taskbar_edge))]);
+        }
+        if ab > 0 {
+            samples.extend([(0, h - ab, bar(0, h - ab, look().appbar_edge)), (w - 1, h - 1, bar(w - 1, h - 1, look().appbar))]);
+        }
         let shown = gpu.check_fills(&samples)?;
         let bound = compositor::scanout_resource()?;
         if bound != shown.resource {
@@ -651,7 +655,7 @@ pub(super) fn check_desktop_fills(gpu: &mut Compositor, screen_w: usize, screen_
         Ok(format!(
             "resource {} {}x{} bound (GPU core mode {}, {}x{}), composed {}x{}, UI scale {}; taskbar rows 0..{} at (0,0) and ({},{}), background at ({},{}); app bar rows {}..{} at (0,{}) and ({},{}), background at ({},{}); {} pixels exact",
             shown.resource, shown.width, shown.height, mode_index, mode.width, mode.height, w, h, ui().scale,
-            tb, w - 1, tb - 1, w - 1, tb, h - ab, h, h - ab, w - 1, h - 1, w - 1, h - ab - 1, samples.len()
+            tb, w - 1, tb.saturating_sub(1), w - 1, tb, h - ab, h, h - ab, w - 1, h - 1, w - 1, h - ab - 1, samples.len()
         ))
         })())
     })

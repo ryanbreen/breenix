@@ -340,6 +340,17 @@ impl Look {
         error: ErrorPanel { size: [680, 160], inset: 24, path_top: 80, back: [250, 224, 220], reason: [120, 16, 16], path: [20, 10, 10] },
     };
 
+    /// What `bwm --greeter` runs with, whatever look is set: no bars, and the splash's field
+    /// behind the login screen, so the two read as one (ruling DEV-657).
+    pub const LOGIN: Look = Look {
+        name: "login",
+        taskbar_height: 0,
+        appbar_height: 0,
+        bar_line: 0,
+        wallpaper: Wallpaper { top: [15, 20, 35], ramp: [255; 3], grid: 64, line: [0; 3] },
+        ..Look::CURRENT
+    };
+
     /// The look a setting names.
     pub fn named(name: &str) -> Option<&'static Look> {
         match name {
