@@ -319,6 +319,8 @@ pub(super) fn control_requests() -> CaseResult {
         refused("direct I/O", request(device.fd, LOOP_SET_STATUS64, at(&mut flagged)), EINVAL)?;
         flagged = Info { encrypt_type: 18, ..info };
         refused("encryption", request(device.fd, LOOP_SET_STATUS64, at(&mut flagged)), EINVAL)?;
+        flagged = Info { encrypt_key_size: 16, ..info };
+        refused("an encryption key", request(device.fd, LOOP_SET_STATUS64, at(&mut flagged)), EINVAL)?;
         refused("LOOP_SET_DIRECT_IO", request(device.fd, LOOP_SET_DIRECT_IO, 1), EINVAL)?;
         ok("LOOP_SET_DIRECT_IO off", request(device.fd, LOOP_SET_DIRECT_IO, 0))?;
         for (name, ask) in [

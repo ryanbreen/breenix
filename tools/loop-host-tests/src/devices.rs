@@ -300,8 +300,8 @@ fn k40_an_open_after_the_last_close_does_not_find_the_file() {
     loops::detach(45).unwrap();
 }
 
-/// A page fault is not in a syscall, so nothing else keeps a SIGKILL from
-/// taking its thread as it waits here, and the device's turn with it.
+/// A page fault is not in a syscall, so a SIGKILL could take its thread as it
+/// waits here, and the device's turn with it.
 #[test]
 fn k40_a_kill_waits_for_a_request_to_end() {
     let (node, shared) = (opened(46), image(4 * 512));
@@ -354,9 +354,10 @@ fn k40_control_requests_add_find_and_remove_devices() {
     assert_eq!(loops::remove(20), Ok(20));
     assert!(loops::open(20).is_none());
 
-    // GET_FREE gives an existing device without a file, or a new one.
-    let free = loops::get_free().unwrap();
-    assert!(loops::attached(free).is_none() && loops::open(free).is_some());
+    // GET_FREE gives the first device without a file. No other test has a
+    // number as low as this one.
+    assert_eq!(loops::add(5), Ok(5));
+    assert_eq!(loops::get_free(), Ok(5));
 }
 
 #[test]

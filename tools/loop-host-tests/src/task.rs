@@ -33,8 +33,8 @@ pub mod thread {
         WORD.with(Arc::clone)
     }
 
-    /// Whether a kill takes the thread where it is, never to run again. It
-    /// waits for a thread that is inside a section.
+    /// Whether a kill takes the thread where it is. It waits for a thread that
+    /// is inside a section.
     pub fn claim_for_kill(word: &AtomicUsize) -> bool {
         word.compare_exchange(0, CLAIMED, Ordering::SeqCst, Ordering::SeqCst).is_ok()
     }
