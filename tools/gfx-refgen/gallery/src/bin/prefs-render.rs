@@ -61,8 +61,8 @@ fn prefs(uid: u32, pane: Pane) -> Prefs {
         hostname: "reading-room".into(),
     }));
     app.replace_datetime(Loaded::Ready(datetime::DateTime {
-        clock: "2026-12-23 09:41:07 UTC +0000".into(),
-        zone: datetime::Zone::Utc,
+        clock: "2026-12-23 09:41:07 EST -0500".into(),
+        zone: datetime::zone_of(None, Some("EST5EDT,M3.2.0,M11.1.0")),
         network_time: uid == 1000,
         servers: vec!["time.example".into()],
         service: Some(datetime::Service { state: "running".into(), pid: 25, starts: 1 }),

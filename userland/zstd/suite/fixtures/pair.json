@@ -1,0 +1,6 @@
+{
+  "entries": [
+    {"kind": "file", "path": "text", "text": "Three\nfour\nTHREE\n", "mode": "0640", "mtime": 1600000000},
+    {"kind": "file", "path": "b", "text": "abc\n"}
+  ]
+}

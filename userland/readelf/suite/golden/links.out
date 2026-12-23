@@ -1,0 +1,61 @@
+part.o: Found separate debug object file: ./part.dwo
+
+Contents of the .debug_abbrev section (loaded from part.o):
+
+  Number TAG (0)
+   1      DW_TAG_skeleton_unit    [no children]
+    DW_AT_low_pc       DW_FORM_addr
+    DW_AT_high_pc      DW_FORM_data8
+    DW_AT_stmt_list    DW_FORM_sec_offset
+    DW_AT_dwo_name     DW_FORM_strp
+    DW_AT_comp_dir     DW_FORM_string
+    DW_AT_GNU_pubnames DW_FORM_flag_present
+    DW_AT_addr_base    DW_FORM_sec_offset
+    DW_AT value: 0     DW_FORM value: 0
+
+Contents of the .debug_abbrev.dwo section (loaded from ./part.dwo):
+
+  Number TAG (0)
+   1      DW_TAG_compile_unit    [has children]
+    DW_AT_producer     DW_FORM_strx
+    DW_AT_language     DW_FORM_data1
+    DW_AT_name         DW_FORM_strx
+    DW_AT_comp_dir     DW_FORM_string
+    DW_AT value: 0     DW_FORM value: 0
+   2      DW_TAG_variable    [no children]
+    DW_AT_name         DW_FORM_strx
+    DW_AT_decl_file    DW_FORM_data1
+    DW_AT_decl_line    DW_FORM_data1
+    DW_AT_decl_column  DW_FORM_data1
+    DW_AT_type         DW_FORM_ref4
+    DW_AT_external     DW_FORM_flag_present
+    DW_AT_location     DW_FORM_exprloc
+    DW_AT value: 0     DW_FORM value: 0
+   3      DW_TAG_base_type    [no children]
+    DW_AT_byte_size    DW_FORM_data1
+    DW_AT_encoding     DW_FORM_data1
+    DW_AT_name         DW_FORM_string
+    DW_AT value: 0     DW_FORM value: 0
+   4      DW_TAG_subprogram    [has children]
+    DW_AT_external     DW_FORM_flag_present
+    DW_AT_name         DW_FORM_string
+    DW_AT_decl_file    DW_FORM_data1
+    DW_AT_decl_line    DW_FORM_data1
+    DW_AT_decl_column  DW_FORM_data1
+    DW_AT_prototyped   DW_FORM_flag_present
+    DW_AT_type         DW_FORM_ref4
+    DW_AT_low_pc       DW_FORM_addrx
+    DW_AT_high_pc      DW_FORM_data8
+    DW_AT_frame_base   DW_FORM_exprloc
+    DW_AT_call_all_calls DW_FORM_flag_present
+    DW_AT value: 0     DW_FORM value: 0
+   5      DW_TAG_formal_parameter    [no children]
+    DW_AT_name         DW_FORM_strx
+    DW_AT_decl_file    DW_FORM_data1
+    DW_AT_decl_line    DW_FORM_data1
+    DW_AT_decl_column  DW_FORM_data1
+    DW_AT_type         DW_FORM_ref4
+    DW_AT_location     DW_FORM_loclistx
+    DW_AT_GNU_locviews DW_FORM_sec_offset
+    DW_AT value: 0     DW_FORM value: 0
+

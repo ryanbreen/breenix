@@ -1,0 +1,7 @@
+{
+  "entries": [
+    {"kind": "file", "path": "list", "text": "text\nold.gz\n"},
+    {"kind": "file", "path": "text", "text": "Three\nfour\nTHREE\n"},
+    {"kind": "file", "path": "old.gz", "text": "abc\n"}
+  ]
+}

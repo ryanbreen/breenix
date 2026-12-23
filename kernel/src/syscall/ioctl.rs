@@ -139,6 +139,12 @@ pub fn sys_ioctl(fd: u64, request: u64, arg: u64) -> SyscallResult {
                 Err(e) => SyscallResult::Err(e),
             };
         }
+        if let Some(file) = object.as_any().downcast_ref::<super::namespace::NamespaceFile>() {
+            return match file.ioctl(request, arg) {
+                Ok(n) => SyscallResult::Ok(n),
+                Err(e) => SyscallResult::Err(e),
+            };
+        }
         if let Some(input) = object.as_any().downcast_ref::<crate::input::stream::InputFile>() {
             return match input.ioctl(request, arg) {
                 Ok(n) => SyscallResult::Ok(n), Err(e) => SyscallResult::Err(e),
@@ -275,6 +281,21 @@ fn rtc_lock() -> crate::sync::SleepGuard<'static, ()> {
     SETTER.call_once(|| crate::sync::SleepLock::new(())).lock()
 }
 
+/// The clock's time, its alarm, and the alarm's time as struct rtc_time,
+/// read under the RTC lock so no setter's change is seen halfway. `pending`
+/// asks whether the alarm has matched (`rtc::read_alarm`).
+pub(crate) fn rtc_alarm_state(pending: bool) -> Result<(u64, crate::time::rtc::Alarm, crate::time::rtc_alarm::Tm), u64> {
+    use crate::time::{rtc::{self, AlarmAt}, rtc_alarm as alarm};
+    let _reader = rtc_lock();
+    let now = rtc::read_rtc_time().map_err(|_| EIO)?;
+    let state = rtc::read_alarm(pending).map_err(|_| EIO)?;
+    let time = match state.at {
+        AlarmAt::Daily { raw, status_b, qualified } => alarm::daily_tm(raw, status_b, qualified, now),
+        AlarmAt::Counter(at) => alarm::tm(u64::from(at)),
+    };
+    Ok((now, state, time))
+}
+
 /// rtc(4)'s alarm requests (need K62); `time::rtc_alarm` holds the rules.
 /// Only root changes the alarm (EPERM, as for RTC_SET_TIME); a clock with no
 /// alarm Breenix drives refuses the six alarm requests with EINVAL. The
@@ -284,7 +305,7 @@ fn rtc_lock() -> crate::sync::SleepGuard<'static, ()> {
 /// PC RTC's day was exceeded) is turned off and refused (EINVAL), and a clock
 /// that cannot be read then turns it off with EIO.
 fn rtc_alarm_ioctl(request: u64, arg: u64) -> Result<(), u64> {
-    use crate::time::rtc::{self, AlarmAt, AlarmTime};
+    use crate::time::rtc::{self, AlarmTime};
     use crate::time::rtc_alarm::{self as alarm, Kind, Tm, WkAlrm};
     let einval = super::errno::EINVAL as u64;
     let kind = rtc::alarm_kind().ok_or(einval)?;
@@ -342,17 +363,8 @@ fn rtc_alarm_ioctl(request: u64, arg: u64) -> Result<(), u64> {
             }
         }
         _ => {
-            // Under the lock, so no setter's change is seen halfway; it is
-            // released before the copy out.
-            let (now, state) = {
-                let _reader = rtc_lock();
-                let now = now()?;
-                (now, rtc::read_alarm(request == alarm::RTC_WKALM_RD).map_err(|_| EIO)?)
-            };
-            let time = match state.at {
-                AlarmAt::Daily { raw, status_b, qualified } => alarm::daily_tm(raw, status_b, qualified, now),
-                AlarmAt::Counter(at) => alarm::tm(u64::from(at)),
-            };
+            // The RTC lock is released before the copy out.
+            let (_, state, time) = rtc_alarm_state(request == alarm::RTC_WKALM_RD)?;
             if request == alarm::RTC_ALM_READ {
                 return super::userptr::copy_to_user(arg as *mut Tm, &time);
             }

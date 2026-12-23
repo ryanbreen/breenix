@@ -101,6 +101,56 @@ pub fn rtnetlink(request: &[u8]) -> Result<Vec<u8>> {
     backend::rtnetlink(request)
 }
 
+/// The netlink(7) protocols the network commands use.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Netlink {
+    /// NETLINK_ROUTE: links, addresses, routes, neighbours, and rules.
+    Route = 0,
+    /// NETLINK_SOCK_DIAG: sockets, sock_diag(7).
+    SockDiag = 4,
+}
+
+/// The most a kernel may answer one request with.
+const ANSWER: usize = 64 << 20;
+
+/// Send one netlink(7) request and return every message of the kernel's
+/// answer. A request asks for a dump or for an acknowledgement, so the
+/// answer ends with an NLMSG_DONE or NLMSG_ERROR message.
+pub fn netlink(protocol: Netlink, request: &[u8]) -> Result<Vec<u8>> {
+    const ACK_OR_DUMP: u16 = 0x4 | 0x300;
+    if request.len() < 16 || u16::from_ne_bytes([request[6], request[7]]) & ACK_OR_DUMP == 0 {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    let mut answer = Vec::new();
+    backend::netlink(protocol as i32, request, &mut |datagram| {
+        if answer.len() + datagram.len() > ANSWER {
+            return Err(ErrorKind::OutOfMemory.into());
+        }
+        answer.extend_from_slice(datagram);
+        ends(datagram)
+    })?;
+    Ok(answer)
+}
+
+/// Whether a datagram of netlink(7) messages holds the answer's last one.
+fn ends(mut datagram: &[u8]) -> Result<bool> {
+    const NLMSG_ERROR: u16 = 2;
+    const NLMSG_DONE: u16 = 3;
+    while !datagram.is_empty() {
+        let header = datagram.get(..16).ok_or(ErrorKind::InvalidData)?;
+        let length = u32::from_ne_bytes([header[0], header[1], header[2], header[3]]) as usize;
+        let kind = u16::from_ne_bytes([header[4], header[5]]);
+        if length < 16 || length > datagram.len() {
+            return Err(ErrorKind::InvalidData.into());
+        }
+        if matches!(kind, NLMSG_ERROR | NLMSG_DONE) {
+            return Ok(true);
+        }
+        datagram = &datagram[length.next_multiple_of(4).min(datagram.len())..];
+    }
+    Ok(false)
+}
+
 pub mod packet;
 
 /// Whether this host's kernel takes these requests and publishes the

@@ -455,7 +455,7 @@ pub struct Form {
     height: i32,
     /// The key of the stop with the keyboard.
     focus: Option<String>,
-    /// Whether a focus ring shows on it: once a key has moved the focus.
+    /// Whether a focus ring shows on it: once a key has moved the focus, or a dialog opened there.
     ring: bool,
     enabled: bool,
     redraw: bool,
@@ -605,6 +605,13 @@ impl Form {
         self.focus = key.filter(|key| self.stops().contains(key)).map(Into::into);
         self.apply_focus();
         self.reveal();
+    }
+    /// Give the keyboard to the first stop, and show that it has it: no press or key of the
+    /// person's put it there.
+    pub fn focus_first(&mut self) {
+        self.ring = true;
+        let first = self.stops().first().map(|key| String::from(*key));
+        self.focus(first.as_deref());
     }
     /// Move the keyboard to the next stop, or the one before; from no stop, to the first or
     /// the last. False past either end, where the form gives the keyboard up.

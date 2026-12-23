@@ -13,6 +13,12 @@ use alloc::vec::Vec;
 use crate::rect::Rect;
 use crate::theme::Theme;
 
+/// A window's `device` pixels in logical units of `scale` pixels. Part of a unit counts as a whole
+/// one, so what fills the logical size covers the last row and column of a window of an odd size.
+pub fn logical(device: usize, scale: u32) -> i32 {
+    device.div_ceil(scale.max(1) as usize) as i32
+}
+
 /// The part of `area` an app lays its content out in: `area` without the look's content inset
 /// on its four sides, at `scale` pixels to the logical unit (ruling DEV-545). An app's
 /// backgrounds still reach its window's edges.

@@ -75,8 +75,8 @@ impl DragDesk {
                 return Some(wire::reply(device.map(|_| &[][..])));
             }
             Request::Read => return Some(wire::reply(self.drags.read(window).filter(|_| owned))),
-            Request::Answer(answer) if owned => {
-                let notices = self.drags.answer(window, answer);
+            Request::Answer { answer, at } if owned => {
+                let notices = self.drags.answer(window, answer, at);
                 self.send(notices);
             }
             Request::Finish if owned => {
@@ -101,9 +101,9 @@ impl DragDesk {
                     kind[..offer.kind.len()].copy_from_slice(offer.kind.as_bytes());
                     Input::DragOver { x, y, modifiers, kind, len: offer.kind.len() as u32 }
                 }
-                Heard::Drop { x, y, modifiers } => {
+                Heard::Drop { x, y, modifiers, released } => {
                     self.landed = Some(window);
-                    Input::DragDrop { x, y, modifiers }
+                    Input::DragDrop { x, y, modifiers, released }
                 }
                 Heard::Leave => Input::DragLeave,
                 Heard::Ended => Input::DragEnded,
@@ -121,8 +121,9 @@ impl DragDesk {
         self.send(notices);
     }
 
-    pub(super) fn release(&mut self) {
-        let notices = self.drags.release(libbreenix::ui_clock::now_ns());
+    /// The button came up at `at`, its event's time. The event may have waited in the queue.
+    pub(super) fn release(&mut self, at: u64) {
+        let notices = self.drags.release(at, libbreenix::ui_clock::now_ns());
         self.send(notices);
     }
 

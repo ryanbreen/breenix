@@ -7,6 +7,7 @@ mod virtual_node;
 
 use alloc::string::String;
 use super::held_open::{self, PathOnly};
+use super::namespace::{NamespaceFile, NSFS_MAGIC};
 use super::open_directory::{self, check_node_open_access, check_open_access, check_open_access_acl, DirectoryOpen};
 use crate::ipc::fd_flags::{O_CLOEXEC, O_PATH};
 use crate::fs::vfs::{held_names::{self, HeldName}, mount_table::MountHold};
@@ -524,6 +525,21 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
         #[cfg(all(target_arch = "aarch64", feature = "profile"))]
         piece(crate::profile::WORK_OD_RESOLVE);
         if let Some(fd) = resolved.held {
+            if let Some(device) = held_device(&fd) {
+                if want_creat && want_excl {
+                    return SyscallResult::Err(EEXIST as u64);
+                }
+                if flags & O_DIRECTORY != 0 {
+                    return SyscallResult::Err(ENOTDIR as u64);
+                }
+                if flags & O_PATH != 0 {
+                    return match held_open::path_only(fd, flags) {
+                        Ok(entry) => sys_open_install(None, entry),
+                        Err(errno) => SyscallResult::Err(errno),
+                    };
+                }
+                return handle_devfs_open(device, flags, None, None);
+            }
             let slot = match ReservedSlot::take() {
                 Ok(slot) => slot,
                 Err(errno) => return SyscallResult::Err(errno),
@@ -808,6 +824,19 @@ fn install_path(file: PathFile, flags: u32, node: Option<crate::ipc::fd::Mounted
     }
 }
 
+/// The name in /dev of the character device an O_PATH descriptor made by
+/// that name holds, for an open through /proc/<pid>/fd (open(2), O_PATH). A
+/// device keeps its name (`virtual_node::SyntheticNode`), so opening the held
+/// device is an open of that name, with its permission check and effects.
+fn held_device(fd: &crate::ipc::fd::FileDescriptor) -> Option<&str> {
+    let FdKind::Ipc(object) = &PathOnly::held(&fd.kind).unwrap_or(fd).kind else { return None };
+    let file = object.as_any().downcast_ref::<PathFile>()?;
+    if file.kind != S_IFCHR || !matches!(file.node, virtual_node::SyntheticNode::Named) {
+        return None;
+    }
+    file.path.strip_prefix("/dev/")
+}
+
 /// A modifying open holds its descriptor slot before entering the filesystem.
 // proc_pid_fd(5), open(2). Inspect permission does not grant inode access.
 fn reopen_held(
@@ -882,6 +911,17 @@ fn reopen_held(
             let mut entry = disk_descriptor(disk.device_type(), flags)?.on_mount(mount);
             entry.namespace_node = fd.namespace_node.clone();
             Ok(entry)
+        }
+        // A namespace file is open to any reader and to no writer, root
+        // included (observed on Linux 7.0).
+        _ if NamespaceFile::of(&fd.kind).is_some() => {
+            if flags & O_PATH != 0 {
+                return held_open::path_only(fd, flags);
+            }
+            if flags & (3 | O_TRUNC) != O_RDONLY {
+                return Err(super::errno::EPERM as u64);
+            }
+            crate::ipc::fd::FileDescriptor::try_opened(fd.kind, flags)
         }
         _ => held_open::open(fd, flags, cred, &|device| {
             let tid = crate::task::scheduler::current_thread_id().ok_or(3u64)?; // ESRCH
@@ -2373,6 +2413,10 @@ fn access_resolved(
         Target::Absent { .. } => return SyscallResult::Err(ENOENT as u64),
         Target::Virtual => {
             if let Some(held) = &resolved.held {
+                // access(2), EPERM: the file is immutable, to root too.
+                if mode & 2 != 0 && NamespaceFile::of(&held.kind).is_some() {
+                    return SyscallResult::Err(super::errno::EPERM as u64);
+                }
                 let stat = match descriptor_stat(StatSource::Snapshot(held)) {
                     Ok(stat) => stat,
                     Err(errno) => return SyscallResult::Err(errno),
@@ -3546,7 +3590,7 @@ fn handle_procfs_getdents64(
             Ok(entries) => entries,
             Err(_) => return SyscallResult::Err(super::errno::ENOMEM as u64),
         }
-    } else if let Some(listed) = crate::fs::procfs::list_fds(dir_path) {
+    } else if let Some(listed) = crate::fs::procfs::list_held(dir_path) {
         match listed {
             Ok(v) => v,
             Err(e) => return SyscallResult::Err(e),
@@ -4837,7 +4881,10 @@ pub fn sys_statfs(pathname: u64, buf: u64) -> SyscallResult {
         Ok(r) => r,
         Err(e) => return e,
     };
-    let stat = match resolved_statfs(&resolved) {
+    // A link in /proc/<pid>/ns names an nsfs file, which is on no mount.
+    let namespace = resolved.held.as_ref().is_some_and(|held| NamespaceFile::of(&held.kind).is_some());
+    let stat = if namespace { Ok(virtual_statfs(NSFS_MAGIC)) } else { resolved_statfs(&resolved) };
+    let stat = match stat {
         Ok(s) => s,
         Err(e) => return SyscallResult::Err(e),
     };
@@ -4879,6 +4926,8 @@ pub fn sys_fstatfs(fd: i32, buf: u64) -> SyscallResult {
                     user_statfs(file.mount, file.node)
                 } else if let Some(file) = object.as_any().downcast_ref::<PathFile>() {
                     mounted_virtual_statfs(&file.path, virtual_magic(file.path.as_bytes()))
+                } else if object.statfs_magic() == NSFS_MAGIC {
+                    Ok(virtual_statfs(NSFS_MAGIC))
                 } else {
                     let kind = object.statfs_magic();
                     let path = match kind {

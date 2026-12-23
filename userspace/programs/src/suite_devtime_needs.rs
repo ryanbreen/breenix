@@ -1,10 +1,11 @@
 //! Device and time cases for the users suite (kernel wave 2 lane 4): the
 //! watchdog's status requests and sysfs files (K63), root setting the RTC
-//! (K79), and the RTC alarm (K62).
+//! (K79), and the RTC alarm and its sysfs folder, with rtcwake (K62).
 //!
 //! Sources: watchdog(4) and the kernel's watchdog API and
-//! sysfs-class-watchdog documents; rtc(4); ioctl(2) for the request
-//! encoding. The request numbers and WDIOF_* flags are interface facts from
+//! sysfs-class-watchdog documents; rtc(4), rtcwake(8), and the
+//! sysfs-class-rtc and sysfs-devices-power documents; open(2) for O_PATH;
+//! ioctl(2) for the request encoding. The request numbers and WDIOF_* flags are interface facts from
 //! the published ABI headers linux/watchdog.h and linux/rtc.h, which the
 //! rust-lang libc crate does not bind.
 //!
@@ -19,7 +20,7 @@
 //! instant and for a time ahead, and does not ask for suspend. A case the
 //! suite runner kills at its time limit (10 s) gets no cleanup, so each case
 //! makes its changes in a run of requests that do not block.
-use super::{as_account, close, cpath, open, refused, sc, want, write_fd, Checked, A, AT_FDCWD, EPERM, O_CLOEXEC, O_WRONLY};
+use super::{as_account, close, cpath, open, refused, sc, try_open, want, write_fd, Checked, A, AT_FDCWD, EACCES, EPERM, O_CLOEXEC, O_WRONLY};
 use super::nr;
 use breenix_suite::suite::{fail, CaseError, CaseResult};
 use libbreenix::syscall::nr::IOCTL;
@@ -27,7 +28,9 @@ use std::time::Instant;
 
 const ENOENT: i64 = 2;
 const EIO: i64 = 5;
+const ENOTDIR: i64 = 20;
 const EINVAL: i64 = 22;
+const EROFS: i64 = 30;
 const O_RDONLY: u64 = 0;
 
 /// Watchdog API requests: _IOR('W', n, int), and GETSUPPORT's struct
@@ -55,6 +58,7 @@ const RTC_WKALM_SET: u64 = 0x4028_700f;
 const RTC_WKALM_RD: u64 = 0x8028_7010;
 
 const DOG: &str = "/sys/class/watchdog/watchdog0";
+const CLOCK: &str = "/sys/class/rtc/rtc0";
 const DAY: i64 = 86_400;
 
 type Tm = [i32; 9];
@@ -451,6 +455,24 @@ fn alarm_checks(fd: i64, now: i64) -> Checked {
     }
 }
 
+/// The alarm as a case finds it, for `alarm_cleanup`. An error unless it is
+/// off and can be put back as it was. A date that reads -1 means a don't-care
+/// byte or a day-of-month qualifier, and the requests cannot tell them apart;
+/// a qualifier would not come back, so either stops the case. The PL031's
+/// match must be a date RTC_WKALM_SET takes (up to 2105) for the same reason.
+fn saved_alarm(fd: i64) -> Result<(WkAlrm, Tm), String> {
+    let mut saved = WkAlrm::default();
+    let mut clock = Tm::default();
+    ok("RTC_WKALM_RD", ioctl(fd, RTC_WKALM_RD, &mut saved))?;
+    ok("RTC_ALM_READ", ioctl(fd, RTC_ALM_READ, &mut clock))?;
+    want(saved.enabled == 0, "an alarm is enabled; the case does not change a live alarm")?;
+    want(saved.time[..6].iter().all(|&f| f >= 0) && saved.time[5] <= 205, format!(
+        "the alarm reads {:?}; the case changes only an alarm it can put back exactly",
+        saved.time
+    ))?;
+    Ok((saved, clock))
+}
+
 /// In the case process: the alarm off, at its saved time, whatever the child
 /// did, tried up to three times. The interrupt enable goes first; it does not
 /// read the clock. This checks the final state: the child's own test alarms
@@ -514,27 +536,10 @@ pub(super) fn rtc_alarm() -> CaseResult {
         }
         return Ok(());
     }
-    // Go on only when the alarm is off and can be put back as it was. A date
-    // that reads -1 means a don't-care byte or a day-of-month qualifier, and
-    // the requests cannot tell them apart; a qualifier would not come back, so
-    // either stops the case. The PL031's match must be a date RTC_WKALM_SET
-    // takes (up to 2105) for the same reason.
-    let mut saved = WkAlrm::default();
-    let mut clock = Tm::default();
-    let snapshot = (ioctl(fd, RTC_WKALM_RD, &mut saved), ioctl(fd, RTC_ALM_READ, &mut clock));
-    let usable = (|| -> Checked {
-        ok("RTC_WKALM_RD", snapshot.0)?;
-        ok("RTC_ALM_READ", snapshot.1)?;
-        want(saved.enabled == 0, "an alarm is enabled; the case does not change a live alarm")?;
-        want(saved.time[..6].iter().all(|&f| f >= 0) && saved.time[5] <= 205, format!(
-            "the alarm reads {:?}; the case changes only an alarm it can put back exactly",
-            saved.time
-        ))
-    })();
-    if let Err(e) = usable {
-        close(fd);
-        return fail(e);
-    }
+    let (saved, clock) = match saved_alarm(fd) {
+        Ok(saved) => saved,
+        Err(e) => { close(fd); return fail(e); }
+    };
     let checks = as_account(None, || {
         let fd = open_rtc()?;
         let result = rtc_now(fd).and_then(|now| alarm_checks(fd, now));
@@ -562,4 +567,151 @@ pub(super) fn rtc_alarm() -> CaseResult {
         refused("a user's RTC_AIE_ON", on, EPERM)?;
         refused("a user's RTC_AIE_OFF", off, EPERM)
     })
+}
+
+fn clock_file(name: &str) -> Result<String, String> {
+    read(&format!("{CLOCK}/{name}"))
+}
+
+/// The class folder against the device: its number, and a time between two
+/// RTC_RD_TIME reads. Its files are read-only, and with no sleep state to
+/// wake from there is no device/power/wakeup.
+fn class_folder(fd: i64) -> Checked {
+    use std::os::unix::fs::MetadataExt;
+    let rdev = std::fs::metadata("/dev/rtc0").map_err(|e| format!("stat /dev/rtc0: {e}"))?.rdev();
+    // major(3) and minor(3) of numbers below 256.
+    let number = format!("{}:{}\n", rdev >> 8 & 0xff, rdev & 0xff);
+    let dev = clock_file("dev")?;
+    want(dev == number, format!("dev {dev:?}, stat {number:?}"))?;
+    want(clock_file("name")?.trim().len() > 1, "the clock has a name")?;
+    let hctosys = clock_file("hctosys")?;
+    want(hctosys == "1\n", format!("hctosys {hctosys:?}; the system clock starts from the RTC"))?;
+    let before = rtc_now(fd)?;
+    let (epoch, date, time) = (clock_file("since_epoch")?, clock_file("date")?, clock_file("time")?);
+    let after = rtc_now(fd)?;
+    let epoch: i64 = epoch.trim().parse().map_err(|_| format!("since_epoch {epoch:?}"))?;
+    want((before..=after).contains(&epoch), format!("since_epoch {epoch}, not {before} to {after}"))?;
+    let shown = |at: i64| {
+        let [second, minute, hour, day, month, year, ..] = tm(at);
+        (format!("{:04}-{:02}-{day:02}\n", year + 1900, month + 1), format!("{hour:02}:{minute:02}:{second:02}\n"))
+    };
+    want((before..=after).any(|at| shown(at).0 == date), format!("date {date:?} at {before}"))?;
+    want((before..=after).any(|at| shown(at).1 == time), format!("time {time:?} at {before}"))?;
+    refused("open since_epoch for writing", try_open(&format!("{CLOCK}/since_epoch"), O_WRONLY), EROFS)?;
+    refused("stat the wakeup file", stat_ret(&format!("{CLOCK}/device/power/wakeup")), ENOENT)
+}
+
+/// open(2), O_PATH: a handle opened through a handle is still the device to
+/// fstat, and opens as it, however many opens deep.
+fn held_twice() -> Checked {
+    use std::os::{fd::AsRawFd, unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt}};
+    let pin = |path: &str| std::fs::OpenOptions::new().read(true).custom_flags(libbreenix::fs::O_PATH as i32)
+        .open(path).map_err(|e| format!("open {path} with O_PATH: {e}"));
+    let rdev = std::fs::metadata("/dev/rtc0").map_err(|e| format!("stat /dev/rtc0: {e}"))?.rdev();
+    let mut held = pin("/dev/rtc0")?;
+    for depth in 1..=2 {
+        held = pin(&format!("/proc/self/fd/{}", held.as_raw_fd()))?;
+        let stat = held.metadata().map_err(|e| format!("fstat handle {depth}: {e}"))?;
+        want(stat.file_type().is_char_device() && stat.rdev() == rdev, format!(
+            "handle {depth} is mode {:o}, device {:#x}, not the clock's {rdev:#x}", stat.mode(), stat.rdev()
+        ))?;
+    }
+    let fd = open(&format!("/proc/self/fd/{}", held.as_raw_fd()), O_RDONLY | O_CLOEXEC, 0);
+    want(fd >= 0, format!("open the clock held twice over returned {fd}"))?;
+    let now = rtc_now(fd);
+    close(fd);
+    now.map(|_| ())
+}
+
+/// open(2): a device held with O_PATH opens through /proc/self/fd, with the
+/// permission check of any open.
+fn held_device() -> Checked {
+    let through = |device: &str, flags: u64| -> Result<i64, String> {
+        let held = open(device, libbreenix::fs::O_PATH as u64 | O_CLOEXEC, 0);
+        want(held >= 0, format!("open {device} with O_PATH returned {held}"))?;
+        let fd = open(&format!("/proc/self/fd/{held}"), flags | O_CLOEXEC, 0);
+        close(held);
+        Ok(fd)
+    };
+    let fd = through("/dev/rtc0", O_RDONLY)?;
+    want(fd >= 0, format!("open the held clock returned {fd}"))?;
+    let now = rtc_now(fd);
+    close(fd);
+    now?;
+    held_twice()?;
+    refused("open the held clock as a directory", through("/dev/rtc0", libbreenix::fs::O_DIRECTORY as u64)?, ENOTDIR)?;
+    let as_user = as_account(Some(A), || {
+        refused("a user's open of the held /dev/uinput, root's alone", through("/dev/uinput", O_RDONLY)?, EACCES)
+    });
+    as_user.map_err(message)
+}
+
+/// `rtcwake ARGS -u`: its exit status and what it wrote.
+fn rtcwake(args: &[&str]) -> Result<(Option<i32>, String), String> {
+    let output = std::process::Command::new("/usr/bin/rtcwake").args(args).arg("-u").output()
+        .map_err(|e| format!("run rtcwake {args:?}: {e}"))?;
+    let text = [output.stdout, output.stderr].concat();
+    Ok((output.status.code(), String::from_utf8_lossy(&text).into_owned()))
+}
+
+/// rtcwake's show, set, and disable on a clock whose alarm is off.
+fn rtcwake_checks(fd: i64) -> Checked {
+    let off = || -> Checked {
+        let show = rtcwake(&["-m", "show"])?;
+        want(show == (Some(0), "alarm: off\n".into()), format!("show with no alarm: {show:?}"))?;
+        let wakealarm = clock_file("wakealarm")?;
+        want(wakealarm.is_empty(), format!("wakealarm {wakealarm:?} with no alarm"))
+    };
+    off()?;
+    refused("root's open of wakealarm for writing", try_open(&format!("{CLOCK}/wakealarm"), O_WRONLY), EROFS)?;
+    let before = rtc_now(fd)?;
+    let set = rtcwake(&["-m", "no", "-s", "3600"])?;
+    let after = rtc_now(fd)?;
+    want(set.0 == Some(0) && set.1.starts_with("rtcwake: wakeup using /dev/rtc0 at "), format!("set: {set:?}"))?;
+    let wake = wake_read(fd)?;
+    let at = seconds(&wake.time);
+    // rtcwake sets a relative alarm a second later than asked, from a clock
+    // read between the two here.
+    want(wake.enabled == 1 && (before + 3600..=after + 3602).contains(&at), format!(
+        "the alarm is {} at {at}; the clock read {before} to {after}", wake.enabled
+    ))?;
+    let wakealarm = clock_file("wakealarm")?;
+    want(wakealarm == format!("{at}\n"), format!("wakealarm {wakealarm:?}, RTC_WKALM_RD {at}"))?;
+    let show = rtcwake(&["-m", "show"])?;
+    want(show.0 == Some(0) && show.1.starts_with("alarm: on  "), format!("show with the alarm set: {show:?}"))?;
+    let disable = rtcwake(&["-m", "disable"])?;
+    want(disable == (Some(0), String::new()), format!("disable: {disable:?}"))?;
+    want(wake_read(fd)?.enabled == 0, "disable turns the alarm off")?;
+    off()
+}
+
+/// The clock's sysfs folder, and rtcwake over it. The alarm is an hour ahead,
+/// set only until the case turns it off, and the case process then puts the
+/// clock's own alarm back, off. The case does not ask for a sleep state or for
+/// power off.
+pub(super) fn rtcwake_class() -> CaseResult {
+    let fd = open_rtc()?;
+    let result = class_folder(fd).and_then(|()| held_device());
+    if result.is_err() || firmware_clock(fd) {
+        // A firmware clock has no alarm Breenix drives, so no wakealarm. Its
+        // name tells it from a PL031 that has lost its alarm.
+        let result = result.and_then(|()| clock_file("name"))
+            .and_then(|name| want(name == "uefi\n", format!("the clock {name:?} refuses RTC_WKALM_RD")))
+            .and_then(|()| refused("stat wakealarm", stat_ret(&format!("{CLOCK}/wakealarm")), ENOENT));
+        close(fd);
+        return result.map_err(CaseError::Fail);
+    }
+    let (saved, clock) = match saved_alarm(fd) {
+        Ok(saved) => saved,
+        Err(e) => { close(fd); return fail(e); }
+    };
+    let checks = as_account(None, || {
+        let fd = open_rtc()?;
+        let result = rtcwake_checks(fd);
+        close(fd);
+        result
+    });
+    let cleanup = alarm_cleanup(fd, &saved, &clock);
+    close(fd);
+    report(checks, cleanup)
 }

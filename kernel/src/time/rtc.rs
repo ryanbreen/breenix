@@ -453,6 +453,14 @@ pub fn write_rtc_time(dt: DateTime) -> Result<(), &'static str> {
 // masks each pin; no kernel source names PM1 enable or the PL031 SPI.
 // ---------------------------------------------------------------------------
 
+/// The clock's name in sysfs, a Breenix choice: what the time is read from.
+pub fn name() -> &'static str {
+    #[cfg(target_arch = "x86_64")]
+    return "pc-cmos";
+    #[cfg(target_arch = "aarch64")]
+    return if crate::platform_config::is_qemu() { "pl031" } else { "uefi" };
+}
+
 /// The alarm as the hardware holds it.
 pub struct Alarm {
     /// Whether the alarm interrupt is enabled.

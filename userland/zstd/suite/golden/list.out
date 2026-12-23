@@ -1,0 +1,7 @@
+Frames  Skips  Compressed  Uncompressed  Ratio  Check  Filename
+     1      0      30   B        17   B  0.567  XXH64  text.zst
+     2      1      41   B        17   B  0.415  XXH64  skip.zst
+     1      0      19   B                       XXH64  unsized.zst
+     1      0      13   B         4   B  0.308   None  b.zst
+----------------------------------------------------------------- 
+     5      1     103   B                              4 files

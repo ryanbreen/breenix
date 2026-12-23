@@ -2102,7 +2102,8 @@
    "rollback": "before the read consumes its source; a /proc/kmsg read keeps its position",
    "functions": [
     "HeldName::shown",
-    "list_fds"
+    "list_held",
+    "list_namespaces"
    ],
    "status": "converted",
    "reason": "Reports render through text::render; each append follows a try_reserve of its length."

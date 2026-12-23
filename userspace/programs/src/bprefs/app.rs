@@ -729,9 +729,11 @@ impl App {
         self.sheet = Some(Sheet::open(kind, &title, message, "Apply", fields, self.window).on(login, target));
     }
 
-    /// UTC and the system's compiled zones, with the present one among them.
+    /// UTC, then the system's other zones: the compiled ones, the ones it has rules for, and
+    /// the present one.
     fn zone_list(&self, now: &str) -> Vec<String> {
         let mut zones = (self.zones)();
+        zones.extend(timeconf::RULES.map(|(name, _)| name.to_string()));
         zones.push(now.to_string());
         zones.retain(|zone| zone != timeconf::UTC);
         zones.sort();
@@ -750,7 +752,7 @@ impl App {
             Button::SetZone => {
                 let now = datetime.zone.name().unwrap_or(timeconf::UTC);
                 let zones = self.zone_list(now);
-                let message = if zones.len() == 1 { "This system has no zones besides UTC. Compile more into /usr/share/zoneinfo with zic." } else { "" };
+                let message = if (self.zones)().is_empty() { "To add more zones, compile them into /usr/share/zoneinfo with zic." } else { "" };
                 fields.push(Entry::choice("zone", "Time zone", zones, now.to_string()));
                 (SheetKind::Zone, "Time Zone", message, "Apply")
             }

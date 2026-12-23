@@ -1,0 +1,7 @@
+State  Recv-Q Send-Q Local Address:Port     Peer Address:Port                                         
+LISTEN 0      128          {wildcard}:http-alt      {wildcard}:*   
+	inet-sockopt: ( is_icsk mc_loop mc_all)
+LISTEN 0      5          {loopback}:ssh           {wildcard}:*   
+	inet-sockopt: ( is_icsk mc_loop mc_all)
+LISTEN 0      7              [::1]:https            [::]:*   
+	inet-sockopt: ( is_icsk mc_loop)       

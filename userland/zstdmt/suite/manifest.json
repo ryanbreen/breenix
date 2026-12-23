@@ -1,0 +1,18 @@
+{
+  "format": 1,
+  "program": "zstdmt",
+  "binary": "zstdmt",
+  "cases": [
+    {"id": "pipe", "argv": ["-T2", "-c"], "source": "gnu", "cross_decode": true},
+    {"id": "jobs", "argv": ["-T2", "-3", "-B1MiB", "--zstd=ovlog=6", "-c"], "source": "gnu", "cross_decode": true},
+    {"id": "file", "argv": ["b"], "source": "gnu", "fixture": "files", "tree": ["b.zst"]},
+    {"id": "replace", "argv": ["-kf", "text"], "source": "gnu", "fixture": "files", "tree": ["text", "text.zst"]},
+    {"id": "exists", "argv": ["-q", "text"], "source": "gnu", "fixture": "files", "tree": ["text.zst"]},
+    {"id": "output", "argv": ["--rm", "-o", "out.zst", "text"], "source": "gnu", "fixture": "files", "tree": ["out.zst", "text"]},
+    {"id": "dictionary", "argv": ["-D", "dict", "-18", "--threads=3", "b"], "source": "gnu", "fixture": "files", "tree": ["b.zst"]},
+    {"id": "decode", "argv": ["-dc", "text.zst"], "source": "gnu", "fixture": "files"},
+    {"id": "test", "argv": ["-t", "text.zst"], "source": "gnu", "fixture": "files"},
+    {"id": "damaged", "argv": ["-t", "sum.zst"], "source": "gnu", "fixture": "files"},
+    {"id": "missing", "argv": ["absent"], "source": "gnu"}
+  ]
+}

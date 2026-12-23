@@ -1,0 +1,15 @@
+.TH ZSTDMT 1 "December 2026" "Wonderland" "User Commands"
+.SH NAME
+zstdmt \- compress with Zstandard on every core
+.SH SYNOPSIS
+.B zstdmt
+[ \-dtlcfkqrv ] [ \-LEVEL ] [ \-o output ] [ file ... ]
+.SH DESCRIPTION
+Compress each file to a file with .zst behind its name, as zstd does, in one thread for each core.
+Options are those of zstd(1). Use \-T to choose another number of threads,
+and \-B for the size of the piece that each one takes.
+Restoring with \-d takes one thread.
+.SH ENVIRONMENT
+ZSTD_CLEVEL supplies a default level.
+.SH SEE ALSO
+zstd(1), unzstd(1), zstdcat(1)

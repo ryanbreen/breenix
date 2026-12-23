@@ -1,0 +1,5 @@
+State      Recv-Q Send-Q Local Address:Port  Peer Address:Port 
+CLOSE-WAIT 1      0          localhost:ssh      localhost:40001
+ESTAB      5      0          localhost:ssh      localhost:40000
+ESTAB      2      0          localhost:40000    localhost:ssh  
+FIN-WAIT-2 0      0          localhost:40001    localhost:ssh  

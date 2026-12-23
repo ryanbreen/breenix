@@ -1,6 +1,6 @@
 .TH OBJDUMP 1 "December 2026" "Wonderland" "User Commands"
 .SH NAME
-objdump \- display ELF headers, tables, and bytes
+objdump \- display ELF headers, tables, instructions, and bytes
 .SH SYNOPSIS
 .B objdump [OPTIONS] [FILE ...]
 .SH DESCRIPTION
@@ -10,7 +10,8 @@ Private headers include version definitions and the requirements of each depende
 The GNU property segment appears under its numeric type, 0x6474e553.
 Use readelf \-n to inspect its AArch64 feature flags.
 Dynamic symbol rows put required and hidden versions in parentheses.
-.SH OPTIONS
+An operand @FILE is replaced with the words in FILE.
+.SH REPORTS
 .TP
 .B \-a, \-\-archive\-headers
 Include member permissions, ownership, size, and modification time.
@@ -19,15 +20,97 @@ Include member permissions, ownership, size, and modification time.
 Display the file summary, section list, private headers, or combined header reports.
 .TP
 .B \-t, \-T, \-C
-Show ordinary or dynamic symbols. Add \-C to decode Itanium C++ names.
+Show ordinary or dynamic symbols. Add \-C to decode Itanium C++ names, and
+\-\-special\-syms to include mapping symbols such as $x.
 .TP
 .B \-r, \-R
-List section or dynamic relocations.
+List section or dynamic relocations. With \-d, print each beside its instruction.
 .TP
 .B \-s, \-j NAME
 Print section bytes. Repeat \-j to restrict output to named sections.
+Add \-Z to expand compressed sections first.
+.TP
+.B \-d, \-\-disassemble[=SYMBOL], \-D
+Write the A64 instructions of the sections that hold code, of one symbol,
+or of every section.
+.TP
+.B \-S, \-\-source, \-\-source\-comment[=TEXT]
+Disassemble, with the source lines of each instruction where the debugging
+data and the source files are found. The second form puts TEXT before each line.
+.TP
+.B \-g, \-e, \-W[LETTERS], \-\-dwarf[=NAMES]
+Write DWARF debugging data. The help lists the letters and names of the parts.
+\-g and \-e write every part.
+.TP
+.B \-G, \-\-ctf[=SECTION], \-\-sframe[=SECTION]
+Write the entries of a .stab section, CTF type data, or SFrame unwind data.
+.TP
+.B \-i, \-\-info
+List the formats and machines that this command knows.
+.SH DEBUGGING DATA
+.TP
+.B \-WK, \-WN
+Read the files that debugging links name (the default), or only the named file.
+Source lines (\-l and \-S) come from a linked file either way.
+.TP
+.B \-L, \-\-process\-links
+Give the other reports on the linked files too.
+.TP
+.B \-\-dwarf\-depth=N, \-\-dwarf\-start=N
+Leave out entries at depth N or more, or start at the entry with offset N.
+.TP
+.B \-\-ctf\-parent=NAME
+Name the CTF archive member that holds shared types.
+.SH DISASSEMBLY
 .TP
 .B \-\-start-address=N, \-\-stop-address=N
 Limit dumps and relocations to addresses from the first bound up to, but excluding, the second.
+.TP
+.B \-\-adjust\-vma=N
+Add N to every address.
+.TP
+.B \-M WORDS
+Write the preferred aliases (aliases, the default) or the base instructions
+(no\-aliases), and turn notes on doubtful encodings on or off (notes, no\-notes).
+.TP
+.B \-l, \-\-inlines
+Print the function, source file, and line, and with \-\-inlines the calls
+that were inlined there.
+.TP
+.B \-I DIR, \-\-prefix=DIR, \-\-prefix\-strip=N, \-\-file\-start\-context
+Look for source files in DIR too, put DIR before absolute paths after dropping
+N leading directories, or show each source file from its first line on.
+.TP
+.B \-z, \-F, \-w
+Show runs of zeros in full, add file offsets to symbols, or keep long lines whole.
+.TP
+.B \-\-prefix\-addresses, \-\-no\-addresses, \-\-show\-raw\-insn, \-\-no\-show\-raw\-insn
+Choose what goes before each instruction.
+.TP
+.B \-\-insn\-width=N, \-\-show\-all\-symbols
+Set the bytes on each line, or show every symbol at an address.
+.TP
+.B \-\-visualize\-jumps[=color|extended\-color|off]
+Draw a line from each jump to its target.
+.TP
+.B \-\-disassembler\-color=off|terminal|on|extended
+Color the parts of each instruction.
+.TP
+.B \-b FORMAT, \-m NAME, \-EB, \-EL
+Name the object format or machine, which ELF files tell on their own, or the
+byte order of the data between instructions. A64 instructions are always
+little-endian.
+.TP
+.B \-U MODE, \-\-unicode=MODE
+Choose how to show characters outside ASCII, as nm(1) does.
 .SH LIMITS
-Disassembly is unavailable. Requests with \-d, \-D, or \-S print a diagnostic and fail.
+This command reads little-endian ELF64 files.
+Disassembly covers the base, floating-point, and Advanced SIMD instructions of
+AArch64, and two groups of SVE instructions: multiplication by an indexed
+element, and predicated multiply-accumulate. Other SVE and SME instructions
+appear as .inst with their encoding, and
+sections of other machines are not disassembled.
+Stabs are written as they are stored, without decoding their types.
+Private reports by name (\-P) have no form for ELF files.
+.SH SEE ALSO
+readelf(1), nm(1), objcopy(1), addr2line(1)

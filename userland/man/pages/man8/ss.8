@@ -1,25 +1,130 @@
 .TH SS 8 "December 2026" "Wonderland"
 .SH NAME
-ss \- inspect Internet sockets
+ss \- show sockets
 .SH SYNOPSIS
 .B ss
-[\-tulpnasH46] [state STATE]... [sport = :PORT]
+[OPTION]... [state STATE]... [exclude STATE]... [EXPRESSION]
 .SH DESCRIPTION
-Read TCP and UDP endpoints, queues, and states from procfs. Each row is limited to 8192 bytes. Select TCP with \-t, UDP with \-u, listening sockets with \-l, or all states with \-a. Use \-n for numeric ports, \-p for visible processes and descriptors (at most 65536), \-s for totals, and \-H to suppress headings.
-.PP
-Each state filter keeps the sockets in one state: established, syn-sent,
-syn-recv, fin-wait-1, fin-wait-2, time-wait, closed, close-wait, last-ack,
-listening, or closing. The groups all, connected (all but listening and
-closed), synchronized (connected, less syn-sent), bucket (syn-recv and
-time-wait), and big (all but bucket) name several states. Repeated filters
-add up. When the filters select a single state, the State column is left
-out. An unknown state name is an error with status 255.
-.PP
-PORT is a number, or a service name or alias from services(5) for a
-selected transport (\-t, \-u, or either when neither is given), with or
-without its leading colon. A port that is neither is an error with
+Show sockets with their queues and addresses. Without an option or a filter that
+says otherwise, ss shows the connected sockets of every kind.
+.SH OPTIONS
+.TP
+.BR \-a ", " \-\-all
+Show sockets in every state.
+.TP
+.BR \-l ", " \-\-listening
+Show listening and unconnected sockets.
+.TP
+.BR \-t ", " \-\-tcp ", " \-u ", " \-\-udp ", " \-w ", " \-\-raw
+Show TCP, UDP, or raw sockets. Options that choose sockets add up.
+.TP
+.BR \-x ", " \-\-unix ", " \-0 ", " \-\-packet
+Show Unix or packet sockets.
+.TP
+.BR \-4 ", " \-\-ipv4 ", " \-6 ", " \-\-ipv6
+Show the sockets of one IP version.
+.TP
+.BI "\-f, \-\-family=" FAMILY
+Show inet, inet6, unix, link, or netlink sockets.
+.TP
+.BI "\-A, \-\-query=" KIND ",..., \-\-socket=" KIND ,...
+Show these kinds, less those after an exclamation mark: all, inet, tcp, udp,
+raw, unix, unix_stream, unix_dgram, unix_seqpacket, packet, packet_raw, packet_dgram,
+and netlink.
+.TP
+.BI "\-F, \-\-filter=" FILE
+Read an expression from FILE. A socket must also pass the one on the command
+line.
+.TP
+.BR \-n ", " \-\-numeric
+Show numbers in place of the names of services, and exact rates.
+.TP
+.BR \-r ", " \-\-resolve
+Show the names that hosts(5) gives to addresses.
+.TP
+.BR \-o ", " \-\-options
+Show the timer of each socket: its name, the time left, and its retransmissions.
+.TP
+.BR \-e ", " \-\-extended
+Show the user, inode, cookie, mark, and control group, and the timer.
+.TP
+.BR \-m ", " \-\-memory
+Show the memory that each socket uses, and its limits.
+.TP
+.BR \-i ", " \-\-info
+Show the state of each TCP connection, such as its congestion control, round
+trip time, window, and rates.
+.TP
+.BR \-p ", " \-\-processes
+Show the processes that hold each socket, and their descriptors. Those of other
+users need privileges.
+.TP
+.B \-\-tos
+Show the type of service, the traffic class, and the class of each socket.
+.TP
+.B \-\-cgroup
+Show the control group.
+.TP
+.B \-\-inet\-sockopt
+Show the options that are set on each Internet socket.
+.TP
+.BR \-s ", " \-\-summary
+Count the sockets. With an option that chooses sockets, show those too.
+.TP
+.BR \-H ", " \-\-no\-header
+Leave the headings out.
+.TP
+.BR \-Q ", " \-\-no\-queues
+Leave the queues out.
+.TP
+.BR \-O ", " \-\-oneline
+Keep the details of a socket on its line.
+.TP
+.BR \-h ", " \-\-help ", " \-V ", " \-\-version
+Show the help or the version.
+.SH STATES
+The states are established, syn\-sent, syn\-recv, fin\-wait\-1,
+fin\-wait\-2, time\-wait, closed (or unconnected), close\-wait, last\-ack,
+listening, and closing.
+The groups all, connected (all but listening and closed), synchronized
+(connected, less syn\-sent), bucket (syn\-recv and time\-wait), and big (all but
+bucket) name several states. Repeated filters add up, and exclude takes states
+away. When a single state is left, the State column is left out. An unknown
+state name is an error with status 255.
+.SH EXPRESSIONS
+An expression joins tests with and, or, not (or !), and parentheses. A test
+beside another needs both. Quote the parentheses from the shell. The tests are
+.TP
+.BR src " HOST[:PORT], " dst " HOST[:PORT]"
+The address of this end or of the other. HOST is an address, a prefix such as
+127.0.0.0/8, a name, an IPv6 address in brackets, or * for any.
+A name stands for its first address of the version that inet: or inet6: gives, or
+else \-4 or \-6, or else for its first IPv4 address, or its first IPv6 address
+when it has no other.
+A prefix unix:, link:, netlink:, inet:, or inet6: names the family. For a Unix
+socket HOST is a path, which may hold the wildcards of glob(7).
+.TP
+.BR sport " OP :PORT, " dport " OP :PORT"
+The port of this end or of the other. OP is =, !=, <, >, <=, >=, or eq, ne, lt,
+gt, le, or ge. PORT is a number or a name from services(5) for a chosen
+protocol, with or without its colon. A port that is neither is an error with
 status 1.
+.TP
+.BR dev " OP DEVICE"
+The interface that a socket is bound to. OP is = or !=.
+.TP
+.BR fwmark " OP MARK[/MASK]"
+The mark of a socket. OP is = or !=.
+.SH LIMITS
+These options are left out: \-N, \-K, \-S, \-d, \-D, \-E, \-T, \-Z, \-z,
+\-B, \-M, \-\-vsock, \-\-tipc, \-\-xdp, and \-\-bpf, and the tests autobound and cgroup.
 .SH HOSTS
-On a host without procfs (macOS), ss has no socket tables to read.
+On Linux ss asks the kernel over sock_diag(7). Packet and netlink sockets come
+from proc(5) there too. Breenix has no netlink, so there ss reads the tables of
+proc(5) for every kind. They don't hold the details that \-m, \-i, \-\-tos,
+\-\-cgroup, and \-\-inet\-sockopt show, the queue of a listening socket, or
+the other end of a Unix socket, and ss leaves those out or shows 0.
+.PP
+macOS has neither, so ss has nothing to read there.
 .SH SEE ALSO
-netstat(8), services(5)
+ip(8), netstat(8), services(5)

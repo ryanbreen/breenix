@@ -6,8 +6,8 @@ license = "MIT OR Apache-2.0"
 publish.workspace = true
 
 [dependencies]
+bu-dwarf = { path = "../crates/bu-dwarf" }
 bu-elf = { path = "../crates/bu-elf" }
-bu-demangle = { path = "../crates/bu-demangle" }
 
 [lints]
 workspace = true

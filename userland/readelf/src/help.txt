@@ -1,0 +1,71 @@
+Usage: readelf OPTION... FILE...
+Show the parts of ELF files. An operand @FILE is replaced with the words in FILE.
+
+Reports:
+  -a, --all                all of: -h -l -S -g -s -r -d -u -V -I -n
+  -h, --file-header        the file header
+  -l, --program-headers, --segments
+                           the program headers and the sections in each segment
+  -S, --section-headers, --sections
+                           the section headers
+  -t, --section-details    the section headers, with flags by name
+  -e, --headers            all of: -h -l -S
+  -g, --section-groups     the section groups and their members
+  -s, --syms, --symbols    the symbol tables
+      --dyn-syms           the dynamic symbol table
+      --lto-syms           the symbols that GCC keeps for link-time optimization
+  -r, --relocs             the relocations
+  -d, --dynamic            the dynamic section
+  -n, --notes              the notes
+  -V, --version-info       the symbol versions
+  -I, --histogram          the chain lengths of the symbol hash tables
+  -A, --arch-specific      facts about the machine, if the file holds any
+  -u, --unwind             the unwind tables, if this machine has a decoder
+  -c, --archive-index      the symbol index of an archive
+  -L, --lint, --enable-checks
+                           warn about empty sections; alone, report everything too
+
+Section contents, by name or number:
+  -j, --display-section=SECTION   in the form that suits the type
+  -x, --hex-dump=SECTION          as bytes
+  -R, --relocated-dump=SECTION    as bytes, with relocations applied
+  -p, --string-dump=SECTION       as text
+  -z, --decompress                expand a compressed section first
+      --ctf=SECTION               as CTF type data
+      --ctf-symbols=SECTION, --ctf-strings=SECTION
+                                  the tables that CTF data refers to
+      --ctf-parent=NAME           the CTF archive member that holds shared types
+      --sframe[=SECTION]          as SFrame unwind data (.sframe)
+
+Debugging data:
+  -w[LETTERS], --debug-dump[=NAME,...]
+                           a=abbrev, A=addr, r=aranges, c=cu_index, L=decodedline,
+                           f=frames, F=frames-interp, g=gdb_index, i=info, o=loc,
+                           m=macro, p=pubnames, t=pubtypes, R=Ranges, l=rawline,
+                           s=str, O=str-offsets, u=trace_abbrev, T=trace_aranges,
+                           U=trace_info, k=links; all but L and F without a choice
+  -wK, --debug-dump=follow-links
+                           read the files that debugging links name (the default)
+  -wN, --debug-dump=no-follow-links
+                           read only the named file
+  -P, --process-links      give the other reports on the linked files too
+      --dwarf-depth=N      leave out entries at depth N or more
+      --dwarf-start=N      start at the entry with offset N
+
+Names and layout:
+  -D, --use-dynamic        find symbols and relocations through the dynamic segment
+  -X, --extra-sym-info     add the section name to each symbol
+      --no-extra-sym-info  leave it out (the default)
+      --sym-base=BASE      show symbol sizes in base 0 (mixed), 8, 10, or 16
+  -C, --demangle[=STYLE]   decode C++ names; STYLE is none, auto, or gnu-v3
+      --no-demangle        show names as they are stored (the default)
+      --recurse-limit, --recursion-limit
+                           limit the nesting of decoded names (the default)
+      --no-recurse-limit, --no-recursion-limit
+                           raise that limit
+  -U, --unicode=MODE       show other characters as default, locale, escape, hex,
+                           highlight, or invalid
+  -T, --silent-truncation  cut long names without adding [...]
+  -W, --wide               do not cut names or split lines
+  -H, --help               show this text
+  -v, --version            show the version

@@ -1,0 +1,3 @@
+Error: Attribute failed policy validation.
+Command failed -:1
+both "name" and "dev" cannot be used when creating devices.

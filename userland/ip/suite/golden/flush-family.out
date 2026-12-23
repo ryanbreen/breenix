@@ -1,0 +1,12 @@
+default via 127.7.0.2 dev test1 
+127.30.0.0/16 dev test0 scope link 
+127.31.0.0/16 tos 0x10 dev test0 scope link realms 1/5 
+127.32.0.0/16 dev test0 scope link realms 1/none 
+127.33.0.0/16 dev test0 proto static scope link realm 5 
+default via 127.7.0.2 dev test1 
+127.30.0.0/16 dev test0 scope link 
+127.31.0.0/16 tos 0x10 dev test0 scope link realms 1/5 
+127.33.0.0/16 dev test0 proto static scope link realm 5 
+127.34.0.0/16 dev test0 scope link realms 2/none 
+0:	from all lookup local
+201:	from all tos 0x10 lookup 100

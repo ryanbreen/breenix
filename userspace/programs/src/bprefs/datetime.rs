@@ -1,5 +1,5 @@
 //! The Date & Time pane's live state: the clock as `date` shows it in the
-//! system's zone, the zone /etc/localtime names, whether network time is on
+//! zone the desktop shows, that zone's name, whether network time is on
 //! (/etc/breenix/network-time), the time servers the site file lists, the
 //! time client's service as init publishes it (/run/breenix/services), and
 //! its last synchronization this boot (/run/breenix/ntp-state). Each read is
@@ -19,13 +19,17 @@ const NTP_SERVICE: &str = "ntp";
 /// its offset from UTC.
 const CLOCK_FORMAT: &str = "+%Y-%m-%d %H:%M:%S %Z %z";
 
-/// The system's time zone, as /etc/localtime gives it.
+/// The time zone the desktop shows: /etc/localtime's, or without that file
+/// the one in /etc/desktop-zone (`breengel::local_time`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Zone {
-    /// No /etc/localtime: UTC.
+    /// Neither file names another zone.
     Utc,
-    /// A link to a zone under /usr/share/zoneinfo, by its name there.
+    /// A link to a zone under /usr/share/zoneinfo, by its name there, or a
+    /// rule in /etc/desktop-zone that `timeconf::RULES` names.
     Named(String),
+    /// Another rule in /etc/desktop-zone, a `TZ` value.
+    Rule(String),
     /// A link to somewhere else.
     Link(String),
     /// A file in place of a link: a zone, but not one with a name.
@@ -38,12 +42,13 @@ impl Zone {
         match self {
             Zone::Utc => Some(timeconf::UTC),
             Zone::Named(name) => Some(name),
-            Zone::Link(_) | Zone::File => None,
+            Zone::Rule(_) | Zone::Link(_) | Zone::File => None,
         }
     }
     /// What the pane shows for it.
     pub fn shown(&self) -> String {
         match self {
+            Zone::Rule(rule) => rule.clone(),
             Zone::Link(target) => format!("Linked to {target}"),
             Zone::File => "Set by the file /etc/localtime".into(),
             named => named.name().unwrap_or_default().to_string(),
@@ -51,9 +56,13 @@ impl Zone {
     }
 }
 
-/// /etc/localtime's link target (absent when there is no file) as a zone.
-pub fn zone_of(link: Option<&str>) -> Zone {
-    let Some(target) = link else { return Zone::Utc };
+/// The zone /etc/localtime's link target gives. Without that file it is
+/// `desktop`, the `TZ` value of a desktop zone that is not UTC.
+pub fn zone_of(link: Option<&str>, desktop: Option<&str>) -> Zone {
+    let Some(target) = link else {
+        let named = |rule| timeconf::RULES.iter().find(|(_, tz)| *tz == rule);
+        return desktop.map_or(Zone::Utc, |rule| named(rule).map_or(Zone::Rule(rule.into()), |(name, _)| Zone::Named((*name).into())));
+    };
     let prefix = format!("{}/", timeconf::ZONEINFO);
     match target.strip_prefix(&prefix) {
         Some(name) if timeconf::zone_name(name.as_bytes()).is_ok() => Zone::Named(name.to_string()),
@@ -177,10 +186,11 @@ fn compiled(path: &std::path::Path) -> bool {
         && magic == *b"TZif"
 }
 
-/// The clock in the system's zone, as `date` shows it.
-fn clock() -> Result<String, String> {
-    // The system's zone, not one the session's environment names.
-    let out = Command::new(DATE).arg(CLOCK_FORMAT).env_remove("TZ").stdin(Stdio::null()).stderr(Stdio::piped()).output().map_err(|e| format!("{DATE}: {e}"))?;
+/// The clock as `date` shows it in the zone `desktop`, or without one in the
+/// system's.
+fn clock(desktop: Option<&str>) -> Result<String, String> {
+    // Not a zone the session's environment names: it may have changed since.
+    let out = Command::new(DATE).arg(CLOCK_FORMAT).env_remove("TZ").envs(desktop.map(|zone| ("TZ", zone))).stdin(Stdio::null()).stderr(Stdio::piped()).output().map_err(|e| format!("{DATE}: {e}"))?;
     if !out.status.success() {
         let text = String::from_utf8_lossy(&out.stderr);
         return Err(text.lines().map(str::trim).rfind(|l| !l.is_empty()).map_or_else(|| format!("{DATE}: {}", out.status), str::to_string));
@@ -188,12 +198,13 @@ fn clock() -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
-/// Read the live state; `now_ms` is the monotonic clock now.
-pub fn read(now_ms: u64) -> Result<DateTime, String> {
-    let clock = clock()?;
+/// Read the live state; `now_ms` is the monotonic clock now, and `desktop` is
+/// `breengel::local_time::session_zone`, read now.
+pub fn read(now_ms: u64, desktop: Option<&str>) -> Result<DateTime, String> {
+    let clock = clock(desktop)?;
     let zone = match std::fs::read_link(timeconf::LOCALTIME) {
-        Ok(target) => zone_of(Some(&target.to_string_lossy())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => zone_of(None),
+        Ok(target) => zone_of(Some(&target.to_string_lossy()), None),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => zone_of(None, desktop),
         // A file that is not a link.
         Err(e) if e.kind() == std::io::ErrorKind::InvalidInput => Zone::File,
         Err(e) => return Err(format!("{}: {e}", timeconf::LOCALTIME)),

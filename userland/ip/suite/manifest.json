@@ -146,6 +146,702 @@
       "env": {
         "BU_NETCFG_ROOT": "."
       }
+    },
+    {
+      "id": "links",
+      "argv": [
+        "-d",
+        "link",
+        "show",
+        "type",
+        "dummy",
+        "group",
+        "7",
+        "up"
+      ],
+      "source": "gnu",
+      "fixture": "network",
+      "env": {
+        "BU_NETCFG_ROOT": "."
+      }
+    },
+    {
+      "id": "link-json",
+      "argv": [
+        "-j",
+        "-p",
+        "link",
+        "show",
+        "dev",
+        "test2"
+      ],
+      "source": "gnu",
+      "fixture": "network",
+      "env": {
+        "BU_NETCFG_ROOT": "."
+      }
+    },
+    {
+      "id": "link-master",
+      "argv": [
+        "-B",
+        "-o",
+        "link",
+        "show",
+        "master",
+        "br0"
+      ],
+      "source": "gnu",
+      "fixture": "network",
+      "env": {
+        "BU_NETCFG_ROOT": "."
+      }
+    },
+    {
+      "id": "link-brief",
+      "argv": [
+        "-br",
+        "link",
+        "show",
+        "nomaster",
+        "type",
+        "dummy"
+      ],
+      "source": "gnu",
+      "fixture": "network",
+      "env": {
+        "BU_NETCFG_ROOT": "."
+      }
+    },
+    {
+      "id": "statistics",
+      "argv": [
+        "-s",
+        "-h",
+        "-iec",
+        "link",
+        "show",
+        "dev",
+        "lo"
+      ],
+      "source": "gnu",
+      "fixture": "traffic",
+      "env": {
+        "BU_NETCFG_ROOT": "."
+      }
+    },
+    {
+      "id": "addr-filter",
+      "argv": [
+        "addr",
+        "show",
+        "dev",
+        "test0",
+        "primary",
+        "permanent",
+        "scope",
+        "host",
+        "label",
+        "test0:a",
+        "to",
+        "127.5.0.0/16",
+        "up"
+      ],
+      "source": "gnu",
+      "fixture": "network",
+      "env": {
+        "BU_NETCFG_ROOT": "."
+      }
+    },
+    {
+      "id": "addr-secondary",
+      "argv": [
+        "-o",
+        "addr",
+        "show",
+        "secondary",
+        "nomaster",
+        "type",
+        "dummy"
+      ],
+      "source": "gnu",
+      "fixture": "network",
+      "env": {
+        "BU_NETCFG_ROOT": "."
+      }
+    },
+    {
+      "id": "addr-peer",
+      "argv": [
+        "-0",
+        "addr",
+        "show",
+        "master",
+        "br0"
+      ],
+      "source": "gnu",
+      "fixture": "network",
+      "env": {
+        "BU_NETCFG_ROOT": "."
+      }
+    },
+    {
+      "id": "addr-flags",
+      "argv": [
+        "-f",
+        "inet6",
+        "addr",
+        "show",
+        "dev",
+        "lo",
+        "home",
+        "nodad",
+        "mngtmpaddr",
+        "noprefixroute",
+        "-tentative",
+        "-dadfailed",
+        "-temporary",
+        "-autojoin"
+      ],
+      "source": "gnu",
+      "fixture": "network",
+      "env": {
+        "BU_NETCFG_ROOT": "."
+      }
+    },
+    {
+      "id": "route-tables",
+      "argv": [
+        "-4",
+        "-d",
+        "-N",
+        "route",
+        "show",
+        "table",
+        "all",
+        "type",
+        "local",
+        "proto",
+        "kernel",
+        "scope",
+        "host",
+        "dev",
+        "test0"
+      ],
+      "source": "gnu",
+      "fixture": "network",
+      "env": {
+        "BU_NETCFG_ROOT": "."
+      }
+    },
+    {
+      "id": "route-select",
+      "argv": [
+        "-d",
+        "route",
+        "show",
+        "root",
+        "127.0.0.0/8",
+        "match",
+        "127.9.1.1",
+        "via",
+        "127.7.0.2",
+        "src",
+        "127.7.0.1",
+        "metric",
+        "7",
+        "realm",
+        "3/4"
+      ],
+      "source": "gnu",
+      "fixture": "network",
+      "env": {
+        "BU_NETCFG_ROOT": "."
+      }
+    },
+    {
+      "id": "route-exact",
+      "argv": [
+        "-j",
+        "-p",
+        "route",
+        "show",
+        "exact",
+        "127.9.1.0/24",
+        "tos",
+        "0x10"
+      ],
+      "source": "gnu",
+      "fixture": "network",
+      "env": {
+        "BU_NETCFG_ROOT": "."
+      }
+    },
+    {
+      "id": "route-get",
+      "argv": [
+        "route",
+        "get",
+        "127.7.0.9",
+        "from",
+        "127.7.0.1",
+        "oif",
+        "test1",
+        "mark",
+        "3",
+        "tos",
+        "0x8",
+        "ipproto",
+        "tcp",
+        "sport",
+        "10",
+        "dport",
+        "20"
+      ],
+      "source": "gnu",
+      "fixture": "network",
+      "env": {
+        "BU_NETCFG_ROOT": "."
+      }
+    },
+    {
+      "id": "route-get-in",
+      "argv": [
+        "-r",
+        "route",
+        "get",
+        "127.7.0.9",
+        "from",
+        "127.7.0.5",
+        "iif",
+        "test1",
+        "connected"
+      ],
+      "source": "gnu",
+      "fixture": "network",
+      "env": {
+        "BU_NETCFG_ROOT": "."
+      }
+    },
+    {
+      "id": "route-get-match",
+      "argv": [
+        "route",
+        "get",
+        "127.9.7.1",
+        "fibmatch"
+      ],
+      "source": "gnu",
+      "fixture": "network",
+      "env": {
+        "BU_NETCFG_ROOT": "."
+      }
+    },
+    {
+      "id": "neigh-show",
+      "argv": [
+        "neigh",
+        "show",
+        "nud",
+        "permanent",
+        "to",
+        "127.5.0.0/29",
+        "dev",
+        "test0",
+        "nomaster"
+      ],
+      "source": "gnu",
+      "fixture": "network",
+      "env": {
+        "BU_NETCFG_ROOT": "."
+      }
+    },
+    {
+      "id": "neigh-get",
+      "argv": [
+        "neigh",
+        "get",
+        "127.5.0.9",
+        "dev",
+        "test0"
+      ],
+      "source": "gnu",
+      "fixture": "network",
+      "env": {
+        "BU_NETCFG_ROOT": "."
+      }
+    },
+    {
+      "id": "neigh-proxy",
+      "argv": [
+        "-j",
+        "neigh",
+        "show",
+        "proxy"
+      ],
+      "source": "gnu",
+      "fixture": "network",
+      "env": {
+        "BU_NETCFG_ROOT": "."
+      }
+    },
+    {
+      "id": "rules",
+      "argv": [
+        "-d",
+        "rule",
+        "show"
+      ],
+      "source": "gnu",
+      "fixture": "network",
+      "env": {
+        "BU_NETCFG_ROOT": "."
+      }
+    },
+    {
+      "id": "link-change",
+      "argv": [
+        "-d",
+        "-b",
+        "-"
+      ],
+      "source": "gnu",
+      "fixture": "link-change",
+      "env": {
+        "BU_NETCFG_ROOT": "."
+      }
+    },
+    {
+      "id": "addr-change",
+      "argv": [
+        "-l",
+        "3",
+        "-b",
+        "-"
+      ],
+      "source": "gnu",
+      "fixture": "addr-change",
+      "env": {
+        "BU_NETCFG_ROOT": "."
+      }
+    },
+    {
+      "id": "echo",
+      "argv": [
+        "-echo",
+        "route",
+        "add",
+        "127.9.0.0/16",
+        "dev",
+        "test0",
+        "scope",
+        "link",
+        "table",
+        "100"
+      ],
+      "source": "gnu",
+      "fixture": "echo",
+      "env": {
+        "BU_NETCFG_ROOT": "."
+      }
+    },
+    {
+      "id": "route-change",
+      "argv": [
+        "-d",
+        "-b",
+        "-"
+      ],
+      "source": "gnu",
+      "fixture": "route-change",
+      "env": {
+        "BU_NETCFG_ROOT": "."
+      }
+    },
+    {
+      "id": "route6-change",
+      "argv": [
+        "-6",
+        "-b",
+        "-"
+      ],
+      "source": "gnu",
+      "fixture": "route6-change",
+      "env": {
+        "BU_NETCFG_ROOT": ".",
+        "BTEST_TIME": "1"
+      }
+    },
+    {
+      "id": "neigh-change",
+      "argv": [
+        "-b",
+        "-"
+      ],
+      "source": "gnu",
+      "fixture": "neigh-change",
+      "env": {
+        "BU_NETCFG_ROOT": "."
+      }
+    },
+    {
+      "id": "rule-change",
+      "argv": [
+        "-b",
+        "-"
+      ],
+      "source": "gnu",
+      "fixture": "rule-change",
+      "env": {
+        "BU_NETCFG_ROOT": "."
+      }
+    },
+    {
+      "id": "force",
+      "argv": [
+        "-force",
+        "-b",
+        "-"
+      ],
+      "source": "gnu",
+      "fixture": "force",
+      "env": {
+        "BU_NETCFG_ROOT": "."
+      }
+    },
+    {
+      "id": "rule-all",
+      "argv": [
+        "rule",
+        "show",
+        "from",
+        "all",
+        "to",
+        "0/0",
+        "table",
+        "0"
+      ],
+      "source": "gnu",
+      "fixture": "filters",
+      "env": {
+        "BU_NETCFG_ROOT": "."
+      }
+    },
+    {
+      "id": "rule-port",
+      "argv": [
+        "-j",
+        "rule",
+        "show",
+        "sport",
+        "10"
+      ],
+      "source": "gnu",
+      "fixture": "filters",
+      "env": {
+        "BU_NETCFG_ROOT": "."
+      }
+    },
+    {
+      "id": "rule-code",
+      "argv": [
+        "rule",
+        "show",
+        "dscp",
+        "5/0x7"
+      ],
+      "source": "gnu",
+      "fixture": "filters",
+      "env": {
+        "BU_NETCFG_ROOT": "."
+      }
+    },
+    {
+      "id": "rule-action",
+      "argv": [
+        "rule",
+        "show",
+        "realms",
+        "5"
+      ],
+      "source": "gnu",
+      "fixture": "filters",
+      "env": {
+        "BU_NETCFG_ROOT": "."
+      }
+    },
+    {
+      "id": "route-gateway",
+      "argv": [
+        "route",
+        "show",
+        "via",
+        "127.0.0.0/8"
+      ],
+      "source": "gnu",
+      "fixture": "filters",
+      "env": {
+        "BU_NETCFG_ROOT": "."
+      }
+    },
+    {
+      "id": "route-cache",
+      "argv": [
+        "-4",
+        "-j",
+        "route",
+        "show",
+        "table",
+        "cache"
+      ],
+      "source": "gnu",
+      "fixture": "filters",
+      "env": {
+        "BU_NETCFG_ROOT": "."
+      }
+    },
+    {
+      "id": "route-main",
+      "argv": [
+        "-4",
+        "-d",
+        "route",
+        "show",
+        "table",
+        "all",
+        "type",
+        "unicast"
+      ],
+      "source": "gnu",
+      "fixture": "filters",
+      "env": {
+        "BU_NETCFG_ROOT": "."
+      }
+    },
+    {
+      "id": "route-get-six",
+      "argv": [
+        "-6",
+        "-d",
+        "route",
+        "get",
+        "::1"
+      ],
+      "source": "gnu",
+      "fixture": "filters",
+      "env": {
+        "BU_NETCFG_ROOT": "."
+      }
+    },
+    {
+      "id": "flush",
+      "argv": [
+        "-force",
+        "-b",
+        "-"
+      ],
+      "source": "gnu",
+      "fixture": "flush",
+      "env": {
+        "BU_NETCFG_ROOT": "."
+      }
+    },
+    {
+      "id": "flush-action",
+      "argv": [
+        "rule",
+        "flush",
+        "from",
+        "127.5.0.0/16",
+        "realms",
+        "5"
+      ],
+      "source": "gnu",
+      "fixture": "refuse",
+      "env": {
+        "BU_NETCFG_ROOT": "."
+      }
+    },
+    {
+      "id": "link-names",
+      "argv": [
+        "-force",
+        "-b",
+        "-"
+      ],
+      "source": "gnu",
+      "fixture": "names",
+      "env": {
+        "BU_NETCFG_ROOT": "."
+      }
+    },
+    {
+      "id": "selectors",
+      "argv": [
+        "-b",
+        "-"
+      ],
+      "source": "gnu",
+      "fixture": "selectors",
+      "env": {
+        "BU_NETCFG_ROOT": "."
+      }
+    },
+    {
+      "id": "flush-family",
+      "argv": [
+        "-b",
+        "-"
+      ],
+      "source": "gnu",
+      "fixture": "family",
+      "env": {
+        "BU_NETCFG_ROOT": "."
+      }
+    },
+    {
+      "id": "flush-tos",
+      "argv": [
+        "rule",
+        "flush",
+        "tos",
+        "0x100"
+      ],
+      "source": "gnu",
+      "fixture": "selectors",
+      "env": {
+        "BU_NETCFG_ROOT": "."
+      }
+    },
+    {
+      "id": "flush-protocol",
+      "argv": [
+        "rule",
+        "flush",
+        "protocol",
+        "260"
+      ],
+      "source": "gnu",
+      "fixture": "selectors",
+      "env": {
+        "BU_NETCFG_ROOT": "."
+      }
+    },
+    {
+      "id": "flush-realms",
+      "argv": [
+        "route",
+        "flush",
+        "table",
+        "101",
+        "realms",
+        "1/0/"
+      ],
+      "source": "gnu",
+      "fixture": "selectors",
+      "env": {
+        "BU_NETCFG_ROOT": "."
+      }
     }
   ]
 }

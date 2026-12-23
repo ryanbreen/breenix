@@ -26,6 +26,7 @@ Kernel wave 2 lane 3 (ruling DEV-640(3)): needs K69 and K70, and the decision no
 | `memoryN/removable` | `0`: the guide says a kernel reports 1 only when it can take memory offline |
 | `memoryN/valid_zones` | `DMA32` or `Normal`, or `none` when the block's RAM is in both zones <!-- claim-lint:ok: tools/sysfs-host-tests/src/lib.rs k69_a_block_in_two_zones_reports_none --> |
 | `kernel/mm/hugepages/hugepages-2048kB/` | See K70 |
+| `class/watchdog/watchdog0/`, `class/rtc/rtc0/` | See `docs/devices/watchdog-and-rtc.md` |
 
 Sources: statfs(2), cpuset(7), and the rust-lang libc crate. The kernel's CPU topology, memory-hotplug, and
 hugetlbpage administration guides were used as interface facts. Black-box reads of a Linux 6.8 x86-64 host's

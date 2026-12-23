@@ -1,0 +1,3 @@
+Netid State  Recv-Q Send-Q Local Address:Port Peer Address:Port
+p_raw UNCONN 0      0                arp:lo               *    
+p_dgr UNCONN 0      0                [0]:*                *    

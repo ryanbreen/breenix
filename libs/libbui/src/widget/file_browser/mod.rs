@@ -217,6 +217,8 @@ struct Rename {
 #[derive(Clone, Copy)]
 struct Layout {
     sidebar: Rect,
+    /// Whether the places have room for their names. Without it they are their icons alone.
+    place_names: bool,
     bar: Rect,
     header: Rect,
     list: Rect,
@@ -284,6 +286,7 @@ impl FileBrowser {
             rect,
             theme: *theme,
             layout: Layout {
+                place_names: false,
                 sidebar: rect,
                 bar: rect,
                 header: rect,
@@ -365,6 +368,7 @@ impl FileBrowser {
     pub fn set_places(&mut self, places: Vec<Place>) {
         if self.places != places {
             self.places = places;
+            self.lay_out();
             self.relayout();
         }
     }
@@ -1315,16 +1319,17 @@ impl FileBrowser {
     fn lay_out(&mut self) {
         let t = &self.theme;
         let r = self.rect;
-        let side = t.sidebar.width.min(r.w / 4).max(0);
+        let icon = 16;
+        let (side, place_names) = self.sidebar(icon);
         let (sidebar, main) = r.split_left(side);
         let bar_h = t.control_height + 2 * t.space.m;
         let (bar, rest) = main.split_top(bar_h);
         let (header, list) = rest.split_top(t.row_height);
-        let icon = 16;
         let size_w = 84;
         let date_w = 160;
         self.layout = Layout {
             sidebar,
+            place_names,
             bar,
             header,
             list,
@@ -1341,6 +1346,21 @@ impl FileBrowser {
                 g.field.rect = field;
                 g.field.set_theme(&self.theme);
             }
+        }
+    }
+
+    /// The sidebar's width, and whether the places' names show in it: whole names, in up to a
+    /// third of the browser, or only the icons. Just a name wider than the look's sidebar is cut.
+    fn sidebar(&self, icon: i32) -> (i32, bool) {
+        let t = &self.theme;
+        // The row's inset, the room each side of the icon, and the row's inset again.
+        let icons = icon + 4 * t.space.m;
+        let widest = self.places.iter().map(|p| crate::text::text_width_at(&p.name, t.text.body, t)).max().unwrap_or(0);
+        let names = (icons + widest + 1 + t.space.s).min(t.sidebar.width);
+        if names <= self.rect.w / 3 {
+            (names.max(t.sidebar.width.min(self.rect.w / 4)), true)
+        } else {
+            (icons.min(self.rect.w).max(0), false)
         }
     }
 
@@ -1440,7 +1460,8 @@ impl FileBrowser {
     fn place_rects(&self) -> Vec<Rect> {
         let t = &self.theme;
         let s = self.layout.sidebar;
-        let top = s.y + t.space.l + 16 + t.space.s;
+        let heading = if self.layout.place_names { 16 + t.space.s } else { 0 };
+        let top = s.y + t.space.l + heading;
         (0..self.places.len())
             .map(|i| Rect::new(s.x + t.space.m, top + i as i32 * t.sidebar.row_height, s.w - 2 * t.space.m, t.sidebar.row_height))
             .collect()

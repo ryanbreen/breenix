@@ -8,9 +8,12 @@ strip \- remove symbolic or debugging information from ELF files
 Without options, remove the static symbol table and debugging sections.
 The dynamic symbol table remains available to the loader.
 For a regular archive, edit each object in order and rebuild the symbol
-index from the retained definitions. A member error prevents publication.
+index from the retained definitions. A member that is not an object is
+reported and copied as it is. Any other member error prevents publication.
 The command stages each result beside its destination and installs it by
-rename. Other hard links still refer to the original contents.
+rename, so a failure leaves the input as it was. Other hard links still
+refer to the original contents.
+An operand @FILE is replaced with the words in FILE.
 .SH OPTIONS
 .TP
 .B \-s, \-\-strip\-all
@@ -23,26 +26,57 @@ Remove debugging sections and file symbols.
 Also remove symbols no longer needed for linking.
 .TP
 .B \-K NAME, \-N NAME
-Retain or delete a named symbol. Add \-w for wildcard matching.
+Retain or delete a named symbol. Add \-w for wildcard matching, where an
+initial exclamation mark excludes the names that match.
+It is an error to delete a symbol that a relocation uses.
 .TP
 .B \-x, \-X
 Discard local symbols with \-x or compiler temporaries with \-X.
+.TP
+.B \-\-keep\-file\-symbols, \-\-keep\-section\-symbols
+Retain the symbols that name source files or sections.
 .TP
 .B \-R PATTERN, \-\-keep\-section=PATTERN
 Remove or keep matching sections. Quote patterns to protect them
 from the shell. An initial exclamation mark cancels an earlier match.
 .TP
+.B \-\-remove\-relocations=PATTERN
+Remove the relocations of matching sections.
+.TP
+.B \-\-strip\-section\-headers
+Leave out the section headers. A linked file can still run.
+.TP
 .B \-\-only\-keep\-debug
 Produce a debugging companion with section addresses but no program text.
+.TP
+.B \-\-strip\-dwo
+Remove the sections whose names end in .dwo.
+.TP
+.B \-\-no\-merge\-notes
+Leave build notes alone, as this command always does.
 .TP
 .B \-o OUTPUT
 Use a separate destination for a single input.
 .TP
 .B \-p
 Copy access and modification times from the input.
+.TP
+.B \-D, \-U
+Write archives without dates, owners, and modes (the default), or keep them.
+.TP
+.B \-F FORMAT, \-I FORMAT, \-O FORMAT
+Name the format of both files, of the input, or of the output:
+elf64\-littleaarch64, elf64\-x86\-64, elf64\-little, or binary, which takes the
+file as bytes, even an archive. The last option that names a side decides.
+.TP
+.B \-v, \-\-verbose
+Name each file as it is written.
+.TP
+.B \-\-info
+List the formats, and exit.
 .SH LIMITS
 The editor handles little-endian ELF64 objects for AArch64 and x86-64.
 The result must fit in memory. Thin archive editing, plugin loading,
-and note coalescing are unavailable.
+and note coalescing (\-M) are unavailable.
 .SH SEE ALSO
 objcopy(1), readelf(1)
