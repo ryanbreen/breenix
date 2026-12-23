@@ -72,7 +72,18 @@ pub(super) fn press(name: look::Rect, at: (i32, i32)) -> Press {
     }
 }
 
-/// Close the menu for a press elsewhere, or Escape; whether it was open.
+/// Whether a press at a point is the menu's: on the taskbar or the open panel.
+pub(super) fn takes(at: (i32, i32)) -> bool {
+    at.1 < px(look().taskbar_height) as i32 || covers(at.0, at.1)
+}
+
+/// Close the open menu for a fresh press of any button elsewhere, also one a window took;
+/// whether it closed.
+pub(super) fn dismiss(routed: &pointer_route::Routed, at: (i32, i32)) -> bool {
+    routed.fresh_press && !takes(at) && close()
+}
+
+/// Close the menu; whether it was open.
 pub(super) fn close() -> bool {
     let open = open().is_some();
     if open { STATE.store(CLOSED, Relaxed); }

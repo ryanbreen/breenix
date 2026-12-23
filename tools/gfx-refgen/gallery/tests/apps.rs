@@ -239,9 +239,9 @@ fn the_terminal_repaints_what_its_menu_covered() {
 /// selected or not, can be read.
 #[test]
 fn coloured_and_selected_terminal_text_can_be_read() {
-    let mut emu = TermEmu::new(16, 16);
-    for bg in 0..16 {
-        for fg in 0..16 {
+    let mut emu = TermEmu::new(256, 256);
+    for bg in 0..256 {
+        for fg in 0..256 {
             emu.feed(format!("\x1b[38;5;{fg};48;5;{bg}mA").as_bytes());
         }
     }
@@ -249,14 +249,14 @@ fn coloured_and_selected_terminal_text_can_be_read() {
     let light = |c: libvt::Color| 0.2126 * channel(c.r) + 0.7152 * channel(c.g) + 0.0722 * channel(c.b) + 0.05;
     let ratio = |(a, b)| { let (a, b) = (light(a), light(b)); a.max(b) / a.min(b) };
     let mut behind = Vec::new();
-    for cell in (0..256).map(|i| emu.vt.cell(i % 16, i / 16)).filter(|cell| cell.fg != cell.bg) {
+    for cell in (0..256 * 256).map(|i| emu.vt.cell(i % 256, i / 256)).filter(|cell| cell.fg != cell.bg) {
         let selected = Paint::colors(cell, true);
         behind.push(selected.1);
         assert!(ratio(selected) >= 4.5, "selected {:?} on {:?}: {:.2}", cell.fg, cell.bg, ratio(selected));
         let plain = Paint::colors(cell, false);
         assert!(plain.1 == libvt::BG_COLOR || ratio(plain) >= 4.5, "{:?} on {:?}: {:.2}", cell.fg, cell.bg, ratio(plain));
     }
-    assert!(behind.len() > 200 && behind.iter().all(|c| *c == behind[0]));
+    assert!(behind.len() > 60_000 && behind.iter().all(|c| *c == behind[0]));
 }
 
 #[test]

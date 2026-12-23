@@ -24,6 +24,9 @@ mod desk;
 #[allow(dead_code)]
 #[path = "../../../userspace/programs/src/bwm/menu.rs"]
 mod menu;
+#[allow(dead_code)]
+#[path = "../../../userspace/programs/src/bwm/pointer_route.rs"]
+mod pointer_route;
 #[path = "../../../userspace/programs/src/bwm/geometry.rs"]
 mod geometry;
 #[allow(dead_code)]
@@ -330,6 +333,26 @@ fn the_session_menu_opens_under_its_name_and_keeps_the_windows_below_it_from_the
     assert_eq!(menu::press(name, (20, 10)), Press::Changed);
     assert_eq!(menu::press(name, middle), Press::LogOut);
     assert!(menu::open().is_none());
+
+    // A press in a window reaches it and closes the menu, unless the window held the pointer already.
+    use pointer_route::{Action, Content, Router};
+    let content = [Content { id: 1, x: 0, y: bar, width: 600, height: 400 }];
+    let (inside, outside) = ((500, bar + 300), (1000, bar + 300));
+    let mut router = Router::new();
+    let mut button = |code, value, at| router.route(&mut stack, &content, 1, at, !menu::takes(at), Action::Button { code, value });
+    for (code, at) in [(0x110, inside), (0x111, inside), (0x110, outside)] {
+        assert_eq!(menu::press(name, (20, 10)), Press::Changed);
+        assert!(!menu::dismiss(&button(code, 1, middle), middle), "a press on the panel is the menu's");
+        button(code, 0, middle);
+        let press = button(code, 1, at);
+        assert_eq!(press.notices.iter().any(|notice| notice.id == 1), at == inside);
+        assert!(menu::dismiss(&press, at) && menu::open().is_none(), "button {code:#x} at {at:?} left the menu open");
+        assert!(!menu::dismiss(&button(code, 0, at), at));
+    }
+    button(0x111, 1, inside);
+    assert_eq!(menu::press(name, (20, 10)), Press::Changed);
+    assert!(!menu::dismiss(&button(0x110, 1, outside), outside));
+    assert!(menu::close());
 }
 
 #[test]

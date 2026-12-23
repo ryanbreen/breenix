@@ -37,14 +37,18 @@ impl Paint {
     /// `fg`, or the nearest colour to it toward white or black that is 4.5:1 against `bg`:
     /// a lighter one for text that is lighter than `bg` already, when that is enough.
     fn readable(fg: libvt::Color, bg: libvt::Color) -> libvt::Color {
-        // Relative luminance, with a cubic close to the sRGB curve, and the ratio's 0.05.
-        let luminance = |c: libvt::Color| {
-            let linear = |v: u8| { let v = f32::from(v) / 255.0; v * (v * (v * 0.3053 + 0.6822) + 0.0125) };
-            0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b) + 0.05
-        };
+        /// The sRGB curve, from a channel's value to its light.
+        static LINEAR: std::sync::LazyLock<[f64; 256]> = std::sync::LazyLock::new(|| std::array::from_fn(|v| {
+            let v = v as f64 / 255.0;
+            if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+        }));
+        let linear = &*LINEAR;
+        // Relative luminance, with the ratio's 0.05.
+        let luminance = |c: libvt::Color| 0.2126 * linear[usize::from(c.r)] + 0.7152 * linear[usize::from(c.g)]
+            + 0.0722 * linear[usize::from(c.b)] + 0.05;
         let under = luminance(bg);
-        // The cubic can be a little over the curve, so a little more than 4.5 is asked for.
-        let legible = |c: libvt::Color| { let over = luminance(c); over.max(under) >= over.min(under) * 4.6 };
+        // White or black is at least 4.58:1 on any colour, so the search below finds one.
+        let legible = |c: libvt::Color| { let over = luminance(c); over.max(under) >= over.min(under) * 4.51 };
         let toward = |end: u8, step: i32| {
             let part = |v: u8| (i32::from(v) + (i32::from(end) - i32::from(v)) * step / 8) as u8;
             libvt::Color::rgb(part(fg.r), part(fg.g), part(fg.b))

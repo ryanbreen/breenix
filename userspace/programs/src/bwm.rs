@@ -768,7 +768,6 @@ fn main() {
                 let enabled = !chrome_active && pointer_content_enabled(
                     &windows, &stack, (new_mx, new_my), screen_h,
                 );
-                let was_grabbed = pointer_routes.grabbed(event.device);
                 let routed = pointer_routes.route(&mut stack, &pointer_contents(&windows),
                     event.device, (new_mx, new_my), enabled, action);
                 if let Some(transition) = routed.focus {
@@ -776,7 +775,13 @@ fn main() {
                     compose_full_redraw(&mut gpu, &windows, &stack, &clock_text, &mut ui_font);
                     full_redraw = true;
                 }
-                let new_click = routed.press_edge && event.code == key::BUTTON_LEFT
+                // A press elsewhere closes an open session menu, and still acts.
+                if menu::dismiss(&routed, (new_mx, new_my)) {
+                    compose_full_redraw(&mut gpu, &windows, &stack, &clock_text, &mut ui_font);
+                    full_redraw = true;
+                }
+                // A content grab owns further presses from its device, including over chrome.
+                let new_click = routed.fresh_press && event.code == key::BUTTON_LEFT
                     && !pointer_routes.grabbed(event.device);
                 let release_chrome = routed.release_edge && event.code == key::BUTTON_LEFT
                     && chrome_device == Some(event.device);
@@ -876,15 +881,8 @@ fn main() {
                     pressing = None;
                 }
 
-                // A content grab owns further presses from its device, including over chrome.
-                if new_click && !was_grabbed {
-                    let on_menu = mouse_y < px(look().taskbar_height) as i32 || menu::covers(mouse_x, mouse_y);
-                    // A press anywhere else closes an open session menu, and still acts.
-                    if !on_menu && menu::close() {
-                        compose_full_redraw(&mut gpu, &windows, &stack, &clock_text, &mut ui_font);
-                        full_redraw = true;
-                    }
-                    if on_menu {
+                if new_click {
+                    if menu::takes((mouse_x, mouse_y)) {
                         // The taskbar's one control is a desktop session's menu.
                         let press = menu::press(menu_name(&mut ui_font), (mouse_x, mouse_y));
                         if press != menu::Press::Nothing {
