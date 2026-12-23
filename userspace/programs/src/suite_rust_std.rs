@@ -54,6 +54,7 @@ static SUITE: Suite = suite("rust-std", "Rust std", &[
         case("set-len", "File::set_len extends a file with zeros and truncates it", set_len),
         case("try-clone-offset", "File::try_clone shares the file offset with the original", try_clone_offset),
         case("sync", "File::sync_all and File::sync_data succeed on a written file", sync),
+        case("file-lock", "Two opens of a file share lock_shared, refuse try_lock and try_lock_shared with WouldBlock against a lock, and lock waits for unlock", file_lock),
         case("metadata", "metadata reports a file's length, a regular file type and nlink 1, and a directory's type", metadata),
         case("metadata-missing", "metadata of a missing path fails with ErrorKind::NotFound", metadata_missing),
         case("permissions-mode", "set_permissions with mode 0o640 is the mode PermissionsExt::mode reports", permissions_mode),
@@ -559,6 +560,43 @@ fn sync() -> CaseResult {
     file.sync_all().ctx("sync_all")?;
     file.write_all(&pattern(4096)).ctx("write_all")?;
     file.sync_data().ctx("sync_data")
+}
+
+/// flock's locks belong to the open file description, so two opens in one process contend.
+fn file_lock() -> CaseResult {
+    fn refused(what: &str, result: Result<(), fs::TryLockError>) -> CaseResult {
+        match result {
+            Err(fs::TryLockError::WouldBlock) => Ok(()),
+            other => fail(format!("{what} returned {other:?}; expected WouldBlock")),
+        }
+    }
+    let dir = Scratch::new()?;
+    let path = dir.path("data");
+    write_file(&path, b"")?;
+    let holder = File::open(&path).ctx("File::open")?;
+    let other = File::open(&path).ctx("the second File::open")?;
+
+    holder.lock_shared().ctx("lock_shared")?;
+    other.try_lock_shared().map_err(io::Error::from).ctx("try_lock_shared beside a shared lock")?;
+    other.unlock().ctx("unlock of the second shared lock")?;
+    refused("try_lock against a shared lock", other.try_lock())?;
+    holder.unlock().ctx("unlock of the shared lock")?;
+
+    holder.try_lock().map_err(io::Error::from).ctx("try_lock of an unlocked file")?;
+    refused("try_lock against an exclusive lock", other.try_lock())?;
+    refused("try_lock_shared against an exclusive lock", other.try_lock_shared())?;
+
+    let (tx, rx) = mpsc::channel();
+    let waiter = thread::spawn(move || { let _ = tx.send(other.lock()); });
+    let early = rx.recv_timeout(Duration::from_millis(50));
+    check(matches!(early, Err(RecvTimeoutError::Timeout)),
+        &format!("lock returned {early:?} while another open held the lock"))?;
+    holder.unlock().ctx("unlock of the exclusive lock")?;
+    match rx.recv_timeout(Duration::from_millis(WAIT_MS)) {
+        Ok(result) => result.ctx("lock after the holder's unlock")?,
+        Err(e) => return fail(format!("lock did not return after the holder's unlock: {e}")),
+    }
+    finish(waiter, "the locking thread")
 }
 
 fn metadata() -> CaseResult {
