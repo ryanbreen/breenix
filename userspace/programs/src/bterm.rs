@@ -4,11 +4,12 @@
 //! active tab's PTY master; PTY output is fed through a VT100/ANSI parser
 //! and drawn into the Breengel window's GPU surface.
 //!
-//! Keyboard shortcuts:
-//!   Ctrl+T       — open a new tab
-//!   Ctrl+W       — close the active tab (exits if last tab)
-//!   Ctrl+Plus/=  — increase font size
-//!   Ctrl+Minus   — decrease font size
+//! Keyboard shortcuts (Command; Control chords go to the program):
+//!   Command C / V      — copy the selection / paste
+//!   Command K          — clear the history and the screen
+//!   Command T / N      — open a new tab / a new window
+//!   Command W / Q      — close the active tab (the window with its last) / quit
+//!   Command + / - / 0  — larger, smaller, and default font size
 //!   Shift+PgUp/PgDn — scroll history by a page; wheel scrolls three rows
 //!
 //! A shell tab also closes when its shell exits, and the last one closes the window.
@@ -39,6 +40,9 @@ mod cells;
 
 #[path = "bterm/tab_close.rs"]
 mod tab_close;
+
+#[path = "bterm/shortcuts.rs"]
+mod shortcuts;
 
 use libbreenix::window::abi::frame_stage;
 use std::process;
@@ -411,6 +415,9 @@ fn main() {
     win.set_font_poll_interval(100); // ~1s at 10ms sleep
 
     let mut font_size = if win.mono_size() >= 6.0 { win.mono_size() } else { 14.0 };
+    let default_font_size = font_size;
+    // Windows opened with Command N, reaped when they close.
+    let mut windows: Vec<i32> = Vec::new();
     print!("[bterm] config: mono_size={} font_size={}\n", win.mono_size(), font_size);
 
     // Take TrueType font for local use (needed alongside the window's surface)
@@ -484,7 +491,7 @@ fn main() {
                     close_requested = true;
                     return Handled::Redraw;
                 }
-                Event::KeyPress { ascii, keycode, modifiers, text, .. } => {
+                Event::KeyPress { keycode, modifiers, text, .. } => {
                     last_key_serial = delivered.serial;
                     if modifiers.shift && (*keycode == breengel::keys::PAGE_UP || *keycode == breengel::keys::PAGE_DOWN) {
                         if let Some(tab) = tabs.get_mut(tab_bar.selected()) {
@@ -495,87 +502,70 @@ fn main() {
                         }
                         return Handled::Redraw;
                     }
-                    // Debug: log key events for +/- and ctrl
-                    if *ascii == b'+' || *ascii == b'=' || *ascii == b'-'
-                       || *keycode == breengel::keys::MINUS || *keycode == breengel::keys::EQUAL
-                    {
-                        print!("[bterm] key: ascii={} keycode=0x{:02X} ctrl={}\n",
-                               *ascii, *keycode, modifiers.ctrl);
-                    }
-                    if modifiers.ctrl && modifiers.shift && *keycode == 46 {
-                        if let Some(tab) = tabs.get(tab_bar.selected()) {
-                            if let Some(text) = tab.emu.selection.text(&tab.emu.vt) { let _ = libclipboard::set(window_id, text.as_bytes()); }
-                        }
-                        return Handled::Redraw;
-                    }
-                    if modifiers.ctrl && modifiers.shift && *keycode == libbreenix::input::key::V as u32 {
-                        if let Some(tab) = tabs.get_mut(tab_bar.selected()) {
-                            if let Ok(data) = libclipboard::get(window_id) {
-                                let mut bytes = Vec::new();
-                                if tab.emu.vt.bracketed_paste() { bytes.extend_from_slice(b"\x1b[200~"); }
-                                bytes.extend_from_slice(&data);
-                                if tab.emu.vt.bracketed_paste() { bytes.extend_from_slice(b"\x1b[201~"); }
-                                tab.send_input(&bytes);
+                    // Command is the terminal's shortcut key (shortcuts::route); Control chords
+                    // go to the program, and Command chords stop here.
+                    let routed = delivered.event.key_input().and_then(|input| shortcuts::route(&input));
+                    if let Some(action) = routed {
+                        let sel = tab_bar.selected();
+                        match action {
+                            Some(shortcuts::Action::Copy) => {
+                                if let Some(tab) = tabs.get(sel) {
+                                    if let Some(text) = tab.emu.selection.text(&tab.emu.vt) { let _ = libclipboard::set(window_id, text.as_bytes()); }
+                                }
                             }
-                        }
-                        return Handled::Redraw;
-                    }
-                    if modifiers.ctrl {
-                        // Ctrl+T: new tab
-                        if *ascii == b't' - b'a' + 1 || *ascii == b'T' - b'A' + 1
-                           || *keycode == breengel::keys::T
-                        {
-                            let label = make_tab_label();
-                            let idx = tab_bar.add_tab(label);
-                            tabs.push(spawn_tab(cols, rows, grid.w as u32, grid.h as u32));
-                            tab_bar.set_selected(idx);
-                            if let Some(tab) = tabs.get_mut(idx) {
-                                tab.emu.dirty = true;
+                            Some(shortcuts::Action::Paste) => {
+                                if let Some(tab) = tabs.get_mut(sel) {
+                                    if let Ok(data) = libclipboard::get(window_id) {
+                                        let mut bytes = Vec::new();
+                                        if tab.emu.vt.bracketed_paste() { bytes.extend_from_slice(b"\x1b[200~"); }
+                                        bytes.extend_from_slice(&data);
+                                        if tab.emu.vt.bracketed_paste() { bytes.extend_from_slice(b"\x1b[201~"); }
+                                        tab.send_input(&bytes);
+                                    }
+                                }
                             }
-                            return Handled::Redraw;
-                        }
-                        // Ctrl+W: close tab
-                        if *ascii == b'w' - b'a' + 1 || *ascii == b'W' - b'A' + 1
-                           || *keycode == breengel::keys::W
-                        {
-                            let sel = tab_bar.selected();
-                            if !close_tab(&mut tabs, &mut tab_bar, sel) {
-                                close_requested = true;
+                            Some(shortcuts::Action::Clear) => {
+                                if let Some(tab) = tabs.get_mut(sel) {
+                                    tab.emu.vt.clear_history();
+                                    tab.emu.selection.clear();
+                                    tab.emu.invalidate();
+                                }
                             }
-                            return Handled::Redraw;
-                        }
-                        // Ctrl+C: send interrupt to PTY
-                        if text.as_bytes() == [3] {
-                            let sel = tab_bar.selected();
-                            if let Some(tab) = tabs.get_mut(sel) {
-                                tab.send_input(&[3]);
+                            Some(shortcuts::Action::NewTab) => {
+                                let label = make_tab_label();
+                                let idx = tab_bar.add_tab(label);
+                                tabs.push(spawn_tab(cols, rows, grid.w as u32, grid.h as u32));
+                                tab_bar.set_selected(idx);
+                                if let Some(tab) = tabs.get_mut(idx) {
+                                    tab.emu.dirty = true;
+                                }
                             }
-                            return Handled::Redraw;
-                        }
-                        // Ctrl+= or Ctrl++: increase font size
-                        if *ascii == b'+' || *ascii == b'=' || *keycode == breengel::keys::EQUAL {
-                            if ttf_font.is_some() {
-                                let new_size = (font_size + FONT_SIZE_STEP).min(MAX_FONT_SIZE);
-                                if new_size != font_size {
-                                    print!("[bterm] font size: {} -> {}\n", font_size, new_size);
+                            Some(shortcuts::Action::NewWindow) => {
+                                match libbreenix::process::spawnv(b"/usr/bin/bterm\0", [b"bterm\0".as_ptr(), core::ptr::null()].as_ptr()) {
+                                    Ok(pid) => windows.push(pid.raw() as i32),
+                                    Err(error) => eprintln!("[bterm] new window: {error}"),
+                                }
+                            }
+                            Some(shortcuts::Action::CloseTab) => {
+                                if !close_tab(&mut tabs, &mut tab_bar, sel) {
+                                    close_requested = true;
+                                }
+                            }
+                            Some(shortcuts::Action::Quit) => close_requested = true,
+                            Some(zoom @ (shortcuts::Action::ZoomIn | shortcuts::Action::ZoomOut | shortcuts::Action::ZoomReset)) => {
+                                let new_size = match zoom {
+                                    shortcuts::Action::ZoomIn => (font_size + FONT_SIZE_STEP).min(MAX_FONT_SIZE),
+                                    shortcuts::Action::ZoomOut => (font_size - FONT_SIZE_STEP).max(MIN_FONT_SIZE),
+                                    _ => default_font_size,
+                                };
+                                if ttf_font.is_some() && new_size != font_size {
                                     font_size = new_size;
                                     font_changed = true;
                                 }
                             }
-                            return Handled::Redraw;
+                            None => {}
                         }
-                        // Ctrl+-: decrease font size
-                        if *ascii == b'-' || *keycode == breengel::keys::MINUS {
-                            if ttf_font.is_some() {
-                                let new_size = (font_size - FONT_SIZE_STEP).max(MIN_FONT_SIZE);
-                                if new_size != font_size {
-                                    print!("[bterm] font size: {} -> {}\n", font_size, new_size);
-                                    font_size = new_size;
-                                    font_changed = true;
-                                }
-                            }
-                            return Handled::Redraw;
-                        }
+                        return Handled::Redraw;
                     }
 
                     let sel = tab_bar.selected();
@@ -726,7 +716,11 @@ fn main() {
                 }
             }
         }
-        // A shell tab whose shell exited closes as Ctrl+W closes it. Closing the highest
+        windows.retain(|&pid| {
+            let mut status = 0;
+            !matches!(libbreenix::process::waitpid(pid, &mut status, libbreenix::process::WNOHANG), Ok(done) if done.raw() != 0)
+        });
+        // A shell tab whose shell exited closes as Command W closes it. Closing the highest
         // index first keeps the lower ones valid; the last tab closes the window.
         let mut window_closed = false;
         for &index in exited.iter().rev() {

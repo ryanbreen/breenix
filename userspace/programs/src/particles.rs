@@ -18,6 +18,7 @@ fn main() {
                 match d.event {
                     Event::AnimationTick { time_ms } => { sim.advance(last.map_or(1, |t: u64| time_ms.saturating_sub(t))); last = Some(time_ms); redraw = true; }
                     Event::MouseMove { .. } => redraw = true,
+                    ref e @ Event::KeyPress { .. } if e.window_action().is_some() => close = true,
                     Event::CloseRequested => close = true,
                     Event::ResizeRequested { width, height } => { resize = Some((width, height)); redraw = true; }
                     Event::Resized { width, height } => { sim.resize(width as i32, height as i32); redraw = true; }

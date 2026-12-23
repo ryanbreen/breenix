@@ -22,6 +22,7 @@ pages! {
     split_panes,
     tabs,
     menus,
+    context_menus,
     file_picker,
     file_browser,
     drag_and_drop,

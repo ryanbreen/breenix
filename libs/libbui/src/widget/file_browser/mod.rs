@@ -53,6 +53,7 @@ pub mod icons;
 pub mod model;
 pub mod path;
 mod draw;
+pub(crate) use draw::fit;
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeSet;

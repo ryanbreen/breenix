@@ -149,6 +149,7 @@ fn main() {
                         redraw = true;
                     }
                     Event::MouseMove { .. } => redraw = true,
+                    ref e @ Event::KeyPress { .. } if e.window_action().is_some() => close = true,
                     Event::CloseRequested => close = true,
                     Event::ResizeRequested { width, height } => { resize = Some((width,height)); redraw = true; }
                     Event::Resized { .. } => redraw = true,

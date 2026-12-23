@@ -1,84 +1,191 @@
-//! File picker: libbui::widget::file_picker, over sample folders that exist only here.
+//! File picker: libbui::widget::file_picker, Open and Save over the shared file browser, over
+//! sample folders that exist only here. Each state is drawn as it appears over a window: the
+//! window dimmed, the picker's panel in the middle.
 use libbui::tree::Node;
-use libbui::widget::file_picker::{FileEntry, FilePicker, FilePickerResult};
+use libbui::widget::file_browser::{Answer, Entry, FolderSource, Held, Place, PlaceIcon};
+use libbui::widget::file_picker::{FileKind, FilePicker, PickerEvent, PickerSource};
+use libbui::widget::Widget;
 use libbui::{InputState, Key, KeyInput, Rect, Theme};
 use libgfx::surface::Surface;
 
 use crate::page::{self, Layout, Reply};
 
-const ROOT: &str = "/sample";
+const HOME: &[u8] = b"/sample/home";
+/// A fixed clock, so the Modified column reads the same from one picture to the next.
+const NOW: i64 = 1_797_000_000;
 
-/// The sample folder at `path`: two folders and three files at the top, files below.
-fn folder(path: &str) -> Vec<FileEntry> {
-    let dir = |name: &str| FileEntry { name: name.as_bytes().to_vec(), is_dir: true, size: 0 };
-    let file = |name: &str, size| FileEntry { name: name.as_bytes().to_vec(), is_dir: false, size };
-    let mut entries = if path == ROOT {
-        vec![
-            dir("Sample folder A"),
-            dir("Sample folder B"),
-            file("Sample notes.txt", 1_204),
-            file("Sample picture.png", 48_310),
-            file("Sample program", 912_400),
-        ]
-    } else {
-        (1..=12).map(|i| file(&format!("Sample file {i:02}.txt"), 100 * i)).collect()
-    };
-    // The picker's own order, so an index here is an index there.
-    entries.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| a.name.cmp(&b.name)));
-    entries
+/// The sample folders, answered at once, and any folders made here; any other folder cannot
+/// be read.
+#[derive(Default)]
+struct Samples {
+    asked: Vec<Vec<u8>>,
+    making: Vec<Vec<u8>>,
+    made: Vec<Vec<u8>>,
 }
 
-fn picker(r: Rect, path: &str, theme: &Theme) -> FilePicker {
-    FilePicker::new(r, path.as_bytes().to_vec(), folder(path), theme)
-}
-
-fn select(p: &mut FilePicker, index: usize) {
-    p.key(&KeyInput::new(Key::Home));
-    for _ in 0..index {
-        p.key(&KeyInput::new(Key::Down));
+impl Samples {
+    fn listing(&self, folder: &[u8]) -> Result<Vec<Entry>, Vec<u8>> {
+        let day = 86_400;
+        let mut entries = match folder {
+            b"/sample/home" => vec![
+                Entry::folder(b"Sample folder A").modified(NOW - 2 * day),
+                Entry::folder(b"Sample folder B").modified(NOW - 40 * day),
+                Entry::file(b"Sample notes.txt", 1_204).modified(NOW - 3600),
+                Entry::file(b"Sample picture.png", 48_310).modified(NOW - 5 * day),
+                Entry::file(b"Sample sketch.bmp", 192_054).modified(NOW - 9 * day),
+                Entry::file(b"Sample archive.tar", 3_400_000).modified(NOW - 400 * day),
+            ],
+            b"/sample/home/Sample folder A" => (1..=6).map(|i| Entry::file(format!("Sample drawing {i}.png").as_bytes(), 9_000 * i).modified(NOW - i as i64 * day)).collect(),
+            b"/sample/home/Sample folder B" => vec![Entry::file(b"Sample letter.txt", 2_048).modified(NOW - 7 * day)],
+            b"/" => vec![Entry::folder(b"sample")],
+            b"/sample" => vec![Entry::folder(b"home")],
+            _ if self.made.iter().any(|m| m == folder) => Vec::new(),
+            _ => return Err(b"Sample error: this folder cannot be read".to_vec()),
+        };
+        for m in &self.made {
+            let split = m.iter().rposition(|&b| b == b'/').unwrap_or(0);
+            if &m[..split] == folder {
+                entries.push(Entry::folder(&m[split + 1..]).modified(NOW));
+            }
+        }
+        Ok(entries)
     }
+}
+
+impl FolderSource for Samples {
+    fn request(&mut self, path: &[u8]) {
+        self.asked.push(path.to_vec());
+    }
+    fn poll(&mut self) -> Option<Answer> {
+        let folder = self.asked.pop()?;
+        let answer = self.listing(&folder);
+        Some((folder, answer))
+    }
+}
+
+impl PickerSource for Samples {
+    fn make_folder(&mut self, path: &[u8]) {
+        self.making.push(path.to_vec());
+    }
+    fn made(&mut self) -> Option<(Vec<u8>, Result<(), Vec<u8>>)> {
+        let path = self.making.pop()?;
+        self.made.push(path.clone());
+        Some((path, Ok(())))
+    }
+}
+
+/// A source that does not answer, so its folders stay loading.
+struct Never;
+impl FolderSource for Never {
+    fn request(&mut self, _: &[u8]) {}
+    fn poll(&mut self) -> Option<Answer> {
+        None
+    }
+}
+impl PickerSource for Never {
+    fn make_folder(&mut self, _: &[u8]) {}
+    fn made(&mut self) -> Option<(Vec<u8>, Result<(), Vec<u8>>)> {
+        None
+    }
+}
+
+fn places() -> Vec<Place> {
+    vec![Place::new(b"Home", HOME, PlaceIcon::Home), Place::new(b"Computer", b"/", PlaceIcon::Computer)]
+}
+
+fn images() -> Vec<FileKind> {
+    vec![FileKind::new("Images", &["png", "bmp"])]
+}
+
+fn image_kinds() -> Vec<FileKind> {
+    vec![FileKind::new("PNG image", &["png"]), FileKind::new("BMP image", &["bmp"])]
+}
+
+fn settle(p: &mut FilePicker) {
+    let mut s = Samples::default();
+    for _ in 0..3 {
+        p.exchange(&mut s);
+    }
+}
+
+fn open(r: Rect, start: &[u8], theme: &Theme) -> FilePicker {
+    let mut p = FilePicker::open(r, places(), HOME, start, images(), theme);
+    p.set_clock(NOW, 0);
+    settle(&mut p);
+    p
+}
+
+fn save(r: Rect, name: &str, theme: &Theme) -> FilePicker {
+    let mut p = FilePicker::save(r, "Save As", places(), HOME, HOME, image_kinds(), name.as_bytes(), theme);
+    p.set_clock(NOW, 0);
+    settle(&mut p);
+    p
+}
+
+fn type_in(p: &mut FilePicker, s: &str) {
+    for c in s.chars() {
+        let mut b = [0; 4];
+        p.key(&KeyInput::text(c.encode_utf8(&mut b)));
+    }
+}
+
+fn cmd(letter: &'static str, shift: bool) -> KeyInput<'static> {
+    KeyInput::text(letter).with_modifiers(shift, false, false, true)
+}
+
+/// Press and release the button the picker reports as `id`.
+fn click(p: &mut FilePicker, id: &str) {
+    let key = "p";
+    let found = p.tree_nodes(key, None, Rect::new(-10_000, -10_000, 20_000, 20_000)).into_iter().find(|n| n.key == format!("{key}/{id}"));
+    if let Some(n) = found {
+        let (x, y) = ((n.bounds[0] + n.bounds[2] / 2) as i32, (n.bounds[1] + n.bounds[3] / 2) as i32);
+        p.pointer(&InputState::from_raw(x, y, 1, 0, 0), Held::default());
+        p.pointer(&InputState::from_raw(x, y, 0, 1, 10), Held::default());
+    }
+}
+
+fn last_part(path: &[u8]) -> String {
+    String::from_utf8_lossy(path.rsplit(|b| *b == b'/').next().unwrap_or(path)).into_owned()
 }
 
 pub struct Page {
     states: Vec<(&'static str, FilePicker)>,
     live: Option<FilePicker>,
-    path: String,
+    source: Samples,
     report: String,
+    /// The live copy was just pressed, so it is in view under the pointer already.
+    pressed: bool,
 }
 
 impl Page {
     pub fn new() -> Self {
-        Self { states: Vec::new(), live: None, path: ROOT.into(), report: String::new() }
+        Self { states: Vec::new(), live: None, source: Samples::default(), report: String::new(), pressed: false }
     }
-    fn result(&mut self, result: FilePickerResult) -> bool {
+    /// Serve the live copy's folder reads and new folders, and say what it reported.
+    fn after(&mut self, event: PickerEvent) -> bool {
         let Some(p) = self.live.as_mut() else { return false };
-        match result {
-            FilePickerResult::Active => return false,
-            FilePickerResult::Cancelled => self.report = "Cancelled".into(),
-            FilePickerResult::Selected(i) => {
-                let name = folder(&self.path).get(i).map(|e| String::from_utf8_lossy(&e.name).into_owned()).unwrap_or_default();
-                self.report = format!("Chose \u{201c}{name}\u{201d} in {}", self.path);
+        let served = p.exchange(&mut self.source);
+        let mut said = |e: PickerEvent| match e {
+            PickerEvent::None => false,
+            PickerEvent::Open(path) => {
+                self.report = format!("Open \u{201c}{}\u{201d}", last_part(&path));
+                true
             }
-            FilePickerResult::NavigateDir(i) => {
-                let entries = folder(&self.path);
-                let name = entries.get(i).map(|e| String::from_utf8_lossy(&e.name).into_owned()).unwrap_or_default();
-                self.path = format!("{}/{name}", self.path);
-                p.navigate(self.path.as_bytes().to_vec(), folder(&self.path));
-                self.report = format!("Opened folder {}", self.path);
+            PickerEvent::Save(path) => {
+                self.report = format!("Save as {}", String::from_utf8_lossy(&path));
+                true
             }
-            FilePickerResult::NavigatePath(bytes) => {
-                let asked = String::from_utf8_lossy(&bytes).trim_end_matches('/').to_string();
-                if [ROOT, "/sample/Sample folder A", "/sample/Sample folder B"].contains(&asked.as_str()) {
-                    self.path = asked;
-                    p.navigate(self.path.as_bytes().to_vec(), folder(&self.path));
-                    self.report = format!("Went to {}", self.path);
-                } else {
-                    p.show_error(b"No such sample folder");
-                    self.report = format!("Went to {asked}: no such sample folder");
-                }
+            PickerEvent::Replace(path) => {
+                self.report = format!("Replace {}", String::from_utf8_lossy(&path));
+                true
             }
-        }
-        true
+            PickerEvent::Cancel => {
+                self.report = "Cancelled".into();
+                true
+            }
+        };
+        let reported = said(event) | said(served);
+        p.take_redraw() || reported
     }
 }
 
@@ -87,48 +194,49 @@ impl page::Page for Page {
         "File picker"
     }
     fn about(&self) -> &'static str {
-        "Chooses a file to open: a path, the folder's entries, and Open and Cancel."
+        "Open and Save over the file browser: the name, the kind, New Folder, and a question before replacing."
     }
     fn lay(&mut self, l: &mut Layout) {
         let t = l.theme;
-        let (w, h) = (280, 220);
+        let (w, h) = (l.inner_width(), 400);
         l.states();
-        let normal = picker(l.cell("Normal", w, h), ROOT, t);
-        let mut selected = picker(l.cell("A file selected", w, h), ROOT, t);
-        select(&mut selected, 3);
-        let mut path = picker(l.cell("Path field focused", w, h), ROOT, t);
-        path.key(&KeyInput::new(Key::Tab));
-        let mut error = picker(l.cell("Error", w, h), "/sample/missing", t);
-        error.show_error(b"Sample error: this folder cannot be read");
-        let empty = FilePicker::new(l.cell("Empty folder", w, h), b"/sample/empty".to_vec(), Vec::new(), t);
-        let mut scrolled = picker(l.cell("Many entries, scrolled", w, h), "/sample/Sample folder A", t);
-        scrolled.scroll(-1);
-        let long = FilePicker::new(
-            l.cell("Long names in 280", w, h),
-            b"/sample/a folder whose path is much longer than the field".to_vec(),
-            vec![FileEntry { name: b"A sample file whose name is much longer than the row.txt".to_vec(), is_dir: false, size: 7 }],
-            t,
-        );
-        let small = picker(l.cell("Very small", 180, 110), ROOT, t);
-        l.new_row();
-        let large = picker(l.cell("Large", l.inner_width(), 320), ROOT, t);
+        let mut opening = open(l.cell("Open, a picture chosen and other kinds dimmed", w, h), HOME, t);
+        type_in(&mut opening, "Sample p");
+        let saving = save(l.cell("Save, the name selected without its ending", w, h), "Sample drawing.png", t);
+        let mut kinds = save(l.cell("Save, the kind list open", w, h), "Sample drawing.png", t);
+        click(&mut kinds, "kind");
+        let mut replace = save(l.cell("Save over a file: the question first", w, h), "Sample picture.png", t);
+        replace.key(&KeyInput::new(Key::Enter));
+        let mut folder = save(l.cell("New Folder (Command Shift N)", w, h), "Sample drawing.png", t);
+        folder.key(&cmd("N", true));
+        type_in(&mut folder, "Sample folder C");
+        let mut refused = save(l.cell("A name of another kind, refused", w, h), "Sample drawing.png", t);
+        refused.key(&cmd("a", false));
+        type_in(&mut refused, "notes.txt");
+        refused.key(&KeyInput::new(Key::Enter));
+        // Go to (Command K) is the file browser's, shown on its page.
+        let half = (w - page::GAP) / 2;
+        let mut loading = FilePicker::open(l.cell("Loading", half, h), places(), HOME, HOME, images(), t);
+        loading.exchange(&mut Never);
+        let error = open(l.cell("A folder that cannot be read", half, h), b"/sample/missing", t);
+        let small = save(l.cell("Very small", 420, 300), "Sample drawing.png", t);
         self.states = vec![
-            ("Normal", normal),
-            ("A file selected", selected),
-            ("Path field focused", path),
-            ("Error", error),
-            ("Empty folder", empty),
-            ("Many entries, scrolled", scrolled),
-            ("Long names in 280", long),
+            ("Open, a picture chosen and other kinds dimmed", opening),
+            ("Save, the name selected without its ending", saving),
+            ("Save, the kind list open", kinds),
+            ("Save over a file: the question first", replace),
+            ("New Folder (Command Shift N)", folder),
+            ("A name of another kind, refused", refused),
+            ("Loading", loading),
+            ("A folder that cannot be read", error),
             ("Very small", small),
-            ("Large", large),
         ];
-        // The live copy moves with the page, keeping its folder, selection, and path field.
-        let area = l.try_it(260);
-        let r = Rect::new(area.x, area.y, 480.min(area.w), 260);
+        // The live copy moves with the page, keeping its folder, name, and selection.
+        let area = l.try_it(h);
+        let r = Rect::new(area.x, area.y, area.w, h);
         match &mut self.live {
-            Some(live) => live.set_rect(r, t),
-            None => self.live = Some(picker(r, &self.path, t)),
+            Some(live) => live.set_window(r, t),
+            None => self.live = Some(save(r, "Sample drawing.png", t)),
         }
     }
     fn draw(&self, fb: &mut Surface, theme: &Theme) {
@@ -136,7 +244,6 @@ impl page::Page for Page {
             p.draw(fb, theme);
         }
         if let Some(p) = &self.live {
-            // FilePicker has no focus state, so it does not show that it has the keyboard.
             p.draw(fb, theme);
         }
     }
@@ -144,35 +251,50 @@ impl page::Page for Page {
         1
     }
     fn focus(&mut self, stop: Option<usize>) -> Option<Rect> {
-        stop.and_then(|_| self.live.as_ref().map(libbui::widget::Widget::rect))
+        // Scrolling the panel into view on the press that focused it would move the button
+        // under the pointer before its release.
+        if core::mem::take(&mut self.pressed) {
+            return None;
+        }
+        stop.and_then(|_| self.live.as_ref().map(Widget::rect))
     }
     fn pointer(&mut self, input: &InputState) -> Reply {
         let Some(p) = self.live.as_mut() else { return Reply::default() };
-        let inside = libbui::widget::Widget::rect(p).contains(input.mouse_x, input.mouse_y);
-        let result = p.update(input);
-        let mut redraw = p.last_update_redraw();
-        redraw |= self.result(result);
-        Reply { redraw, pressed: (input.mouse_pressed && inside).then_some(0) }
+        let inside = Widget::rect(p).contains(input.mouse_x, input.mouse_y);
+        p.set_time(input.time_ms);
+        let event = p.pointer(input, Held::default());
+        let redraw = self.after(event);
+        self.pressed = input.mouse_pressed && inside;
+        Reply { redraw, pressed: self.pressed.then_some(0) }
     }
     fn key(&mut self, key: &KeyInput<'_>) -> bool {
         let Some(p) = self.live.as_mut() else { return false };
-        let result = p.key(key);
-        let redraw = p.last_update_redraw();
-        self.result(result) || redraw
+        let event = p.key(key);
+        self.after(event)
+    }
+    fn takes_tab(&self) -> bool {
+        // Tab completes in the Go to field; otherwise it leaves the picker for the next control.
+        self.live.as_ref().is_some_and(|p| p.browser().going_to())
+    }
+    fn set_time(&mut self, time_ms: u64) {
+        if let Some(p) = self.live.as_mut() {
+            p.set_time(time_ms);
+        }
     }
     fn wheel(&mut self, x: i32, y: i32, steps: i32) -> bool {
         let Some(p) = self.live.as_mut() else { return false };
-        if !libbui::widget::Widget::rect(p).contains(x, y) {
+        if !Widget::rect(p).contains(x, y) {
             return false;
         }
-        p.scroll(steps);
+        let event = p.wheel(steps);
+        self.after(event);
         true
     }
     fn report(&self) -> &str {
         &self.report
     }
     fn nodes(&self, parent: &str, clip: Rect, theme: &Theme) -> Vec<Node> {
-        let mut out = page::nodes_of(self.states.iter().map(|(c, b)| (*c, b)), parent, clip, theme);
+        let mut out = page::nodes_of(self.states.iter().map(|(c, p)| (*c, p)), parent, clip, theme);
         if let Some(p) = &self.live {
             out.extend(page::nodes_of([("Try it", p)], parent, clip, theme));
         }
