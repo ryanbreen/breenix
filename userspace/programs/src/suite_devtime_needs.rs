@@ -12,8 +12,8 @@
 //! case process, runs its checks in a child, and then, when the child has
 //! ended, puts that state back from the case process and checks it: the
 //! watchdog stopped with its timeout, the RTC within 2 s of its own time, and
-//! the alarm off at its saved time. The watchdog child writes the magic V
-//! before its other requests, feeding the timer between failed writes. The
+//! the alarm off at its saved time. The case process holds the open watchdog
+//! itself and writes the magic V before the child runs. The
 //! clock is stepped only with no alarm enabled. The alarm case changes only an
 //! alarm that is off and that it can put back exactly, enables one only for an
 //! instant and for a time ahead, and does not ask for suspend. A case the
@@ -106,9 +106,9 @@ fn message(error: CaseError) -> String {
 fn report(checks: CaseResult, cleanup: Checked) -> CaseResult {
     match (checks, cleanup) {
         (Ok(()), Ok(())) => Ok(()),
-        (Ok(()), Err(c)) => fail(format!("cleanup: {c}")),
+        (Ok(()), Err(c)) => fail(format!("after the child: {c}")),
         (Err(e), Ok(())) => Err(e),
-        (Err(e), Err(c)) => fail(format!("{}; cleanup: {c}", message(e))),
+        (Err(e), Err(c)) => fail(format!("{}; after the child: {c}", message(e))),
     }
 }
 
@@ -131,67 +131,37 @@ fn watchdog_timeout() -> Result<i32, String> {
 }
 
 /// The watchdog's state through sysfs, with the values its requests give.
+/// The case process owns the open watchdog: it opens it, writes the magic V,
+/// lets a child run the checks on the inherited descriptor (the device is
+/// released when the last holder closes it, so the child's exit does not stop
+/// it), and then puts the timeout back, writes V again, and closes it itself,
+/// whatever the child did.
 pub(super) fn watchdog_status() -> CaseResult {
     let state = read(&format!("{DOG}/state"))?;
     if state != "inactive\n" {
         return fail(format!("the watchdog is {state:?} before the case; it is someone else's"));
     }
     let timeout = watchdog_timeout()?;
-    let checks = as_account(None, || {
-        let fd = open("/dev/watchdog", O_WRONLY | O_CLOEXEC, 0);
-        if fd < 0 {
-            return Err(format!("open /dev/watchdog returned {fd}"));
-        }
-        // The magic character first: from here a close stops the timer.
-        let wrote = magic(fd);
-        let result = if wrote == 1 { watchdog_requests(fd) } else { Err(String::from("writing V failed")) };
-        let mut back = timeout;
-        let restored = ioctl_int(fd, WDIOC_SETTIMEOUT, &mut back);
-        let last = magic(fd);
-        close(fd);
-        result?;
+    let fd = open("/dev/watchdog", O_WRONLY | O_CLOEXEC, 0);
+    if fd < 0 {
+        return fail(format!("open /dev/watchdog returned {fd}"));
+    }
+    // The magic character first: from here a close stops the timer.
+    let wrote = magic(fd);
+    let checks = if wrote == 1 { as_account(None, || watchdog_requests(fd)) } else { fail("writing V failed") };
+    let mut back = timeout;
+    let restored = ioctl_int(fd, WDIOC_SETTIMEOUT, &mut back);
+    let last = magic(fd);
+    close(fd);
+    let after = (|| -> Checked {
         want(last == 1, "writing V before the close failed")?;
         ok("SETTIMEOUT back", restored)?;
         want(back == timeout, format!("SETTIMEOUT back gave {back} of {timeout}"))?;
         want(read(&format!("{DOG}/state"))? == "inactive\n", "magic close stops it")?;
-        want(read(&format!("{DOG}/timeleft"))? == "0\n", "time left reads 0 after magic close")
-    });
-    report(checks, watchdog_cleanup(timeout))
-}
-
-/// In the case process: the watchdog stopped, at its old timeout. Putting it
-/// back here means the child left it otherwise, which fails the case. The
-/// state is read up to three times; a stopped watchdog is not reopened, since
-/// an open arms it, so a wrong timeout on one is reported, not mended. A
-/// state that cannot be read counts as running and is stopped.
-fn watchdog_cleanup(timeout: i32) -> Checked {
-    let mut state = read(&format!("{DOG}/state"));
-    for _ in 0..2 {
-        if state.is_ok() {
-            break;
-        }
-        state = read(&format!("{DOG}/state"));
-    }
-    let now = watchdog_timeout();
-    if state.as_deref() == Ok("inactive\n") {
-        return match now {
-            Ok(now) if now == timeout => Ok(()),
-            other => Err(format!("the watchdog is stopped, but its timeout reads {other:?}, not {timeout}")),
-        };
-    }
-    let fd = open("/dev/watchdog", O_WRONLY | O_CLOEXEC, 0);
-    if fd < 0 {
-        return Err(format!("the watchdog was left {state:?} at {now:?} s, and reopening it returned {fd}"));
-    }
-    let mut back = timeout;
-    let set = ioctl_int(fd, WDIOC_SETTIMEOUT, &mut back);
-    let wrote = magic(fd);
-    close(fd);
-    Err(format!(
-        "the watchdog was left {state:?} at {now:?} s; put back: SETTIMEOUT {set}, V {wrote}, now {:?} at {:?} s",
-        read(&format!("{DOG}/state")),
-        watchdog_timeout()
-    ))
+        want(read(&format!("{DOG}/timeleft"))? == "0\n", "time left reads 0 after magic close")?;
+        want(watchdog_timeout()? == timeout, "the timeout is back")
+    })();
+    report(checks, after)
 }
 
 fn watchdog_requests(fd: i64) -> Checked {
@@ -509,10 +479,14 @@ pub(super) fn rtc_alarm() -> CaseResult {
     refused("stat /sys/power/state", stat_ret("/sys/power/state"), ENOENT)?;
     let fd = open_rtc()?;
     // A firmware clock refuses each of the six alarm requests (EINVAL) before
-    // looking at who asks.
+    // looking at who asks. That it is one is confirmed apart from the alarm:
+    // its RTC_SET_TIME is EIO, where the driven PL031 would take the time it
+    // already reads.
     if firmware_clock(fd) {
         let mut wake = WkAlrm::default();
         let mut clock = Tm::default();
+        let now = rtc_now(fd);
+        let firmware = now.map(|now| rtc_set(fd, now));
         let answers = [
             ("RTC_WKALM_RD", ioctl(fd, RTC_WKALM_RD, &mut wake)),
             ("RTC_ALM_READ", ioctl(fd, RTC_ALM_READ, &mut clock)),
@@ -522,6 +496,7 @@ pub(super) fn rtc_alarm() -> CaseResult {
             ("RTC_AIE_OFF", ioctl_none(fd, RTC_AIE_OFF)),
         ];
         close(fd);
+        refused("RTC_SET_TIME where the alarm requests are EINVAL", firmware?, EIO)?;
         for (what, ret) in answers {
             refused(&format!("{what} on a firmware clock"), ret, EINVAL)?;
         }

@@ -84,9 +84,9 @@ written. The persistent ARM64 VMs return EIO until their firmware clocks are cau
   is timed with the TSC, and one that took the window's 244 us or more is repeated; each transfer here is safe to
   repeat. A new time is written in one window: the alarm interrupt is turned off, a day-of-month qualifier in
   register D that firmware may have left is cleared, and the bytes are written. They are read back in a later
-  window and written again on a mismatch or when the read-back finds no window. If no window comes within 3 ms
-  for the first write, the alarm is unchanged; a later
-  failure, or bytes that do not hold after three writes, leaves the interrupt off. Each is EIO. A read takes two
+  window. A write or read-back that finds no window within 3 ms, or bytes that differ, starts the next of three
+  attempts. After three failed attempts the request is EIO: the alarm is unchanged when no attempt began writing,
+  and otherwise its interrupt is left off. A read takes two
   windows and reports the bytes only when both agree. The alarm code writes a bare register number to the index
   port 0x70, as the calendar reads do, and does not read the port.
 - `RTC_ALM_READ` and `RTC_WKALM_RD` report the alarm's time. On the PC RTC that is the first moment at or after
@@ -112,9 +112,10 @@ written. The persistent ARM64 VMs return EIO until their firmware clocks are cau
 - Guest cases in the users suite, selected together as `--case devtime-needs`: `proc-dev/watchdog-status`,
   `proc-dev/rtc-set-time`, and `proc-dev/rtc-alarm`. Each case reads what it will change in the case process,
   runs its checks in a forked child, and then puts that state back from the case process and checks the final
-  state. The watchdog and clock cases fail if the child left anything changed; the alarm case's child leaves its
-  last test alarm, disabled, for the case process to replace. The watchdog case runs only when the watchdog is
-  inactive, and its child writes the magic `V` straight after opening, feeding the timer between failed writes.
+  state. The clock case fails if the child left the clock moved; the watchdog and alarm cases' children leave
+  their last test setting for the case process to replace. The watchdog case runs only when the watchdog is
+  inactive; the case process opens it, writes the magic `V` (feeding the timer between failed writes), lets the
+  child run its requests on the inherited descriptor, and puts the timeout back and closes it itself.
   The clock case steps the clock only inside 2000-2099 and with no alarm enabled, and puts it back within 2
   seconds of its own time. The alarm case changes only an alarm that is off and whose date reads in full (a
   don't-care byte and a register D qualifier both read as date -1, and a qualifier could not be put back),

@@ -612,10 +612,10 @@ pub fn read_alarm(pending: bool) -> Result<Alarm, &'static str> {
 /// does not touch, so there is no wait. A new time is written in one quiet
 /// window: the enable is turned off, register D's day-of-month qualifier is
 /// cleared (so the alarm matches daily), and the bytes are written; they are
-/// read back in a later window and written again on a mismatch or a read-back
-/// that found no window. If no window comes for the first write, the alarm is
-/// unchanged; a later failure, or bytes that do not hold after three writes,
-/// leaves the enable off. Each is an error.
+/// read back in a later window. A write or read-back that finds no window, or
+/// bytes that differ, starts the next of three attempts. After three failed
+/// attempts this is an error: the alarm is unchanged when no attempt began
+/// writing, and otherwise the enable is left off.
 #[cfg(target_arch = "x86_64")]
 pub fn write_alarm(time: Option<AlarmTime>, enable: Option<bool>) -> Result<(), &'static str> {
     use core::sync::atomic::Ordering;
@@ -640,8 +640,10 @@ pub fn write_alarm(time: Option<AlarmTime>, enable: Option<bool>) -> Result<(), 
         return Ok(());
     };
     let bytes = super::rtc_alarm::daily_bytes(fields, status);
+    let mut began = false;
     for _ in 0..3 {
-        in_quiet_window(|cmos| {
+        let written = in_quiet_window(|cmos| {
+            began = true;
             cmos(STATUS_B, Some(status));
             if cmos(STATUS_D, None) & DATE_ALARM != 0 {
                 // Intel 300641-004US: bits 7 and 6 are written as 0.
@@ -650,13 +652,15 @@ pub fn write_alarm(time: Option<AlarmTime>, enable: Option<bool>) -> Result<(), 
             for (register, byte) in ALARM_REGISTERS.into_iter().zip(bytes) {
                 cmos(register, Some(byte));
             }
-        })?;
-        if in_quiet_window(|cmos| ALARM_REGISTERS.map(|register| cmos(register, None))) == Ok(bytes) {
+        });
+        if written.is_ok()
+            && in_quiet_window(|cmos| ALARM_REGISTERS.map(|register| cmos(register, None))) == Ok(bytes)
+        {
             finish(status, enable);
             return Ok(());
         }
     }
-    Err("RTC alarm bytes did not hold")
+    Err(if began { "RTC alarm bytes did not hold" } else { "RTC update did not end" })
 }
 
 /// PL031 TRM: the match register, the interrupt mask (bit 0 enables the
