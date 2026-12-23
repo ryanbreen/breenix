@@ -240,6 +240,34 @@ fn a_path_part_left_after_clipping_opens_its_own_folder() {
     assert_eq!(b.pointer(&click, Held::default()), Event::Navigated(folder));
 }
 
+#[test]
+fn inside_the_trash_the_path_bar_starts_at_the_trash_place() {
+    use libbui::widget::Widget;
+    let trash = "/home/gus/.local/share/Trash/files";
+    let places = vec![
+        Place::new(b"Home", b"/home/gus", PlaceIcon::Home),
+        Place::new(b"Trash", b"/home/gus/.local/share/Trash/files/", PlaceIcon::Trash),
+    ];
+    let rect = Rect::new(0, 0, 900, 560);
+    let start = format!("{trash}/Old");
+    let mut b = FileBrowser::new(rect, places, b"/home/gus", start.as_bytes(), Choose::One, Theme::active());
+    let mut d = disk().with(&start, vec![]);
+    b.exchange(&mut d);
+    let parts = |b: &FileBrowser| -> Vec<(String, String)> {
+        b.tree_nodes("browser", None, rect, Theme::active())
+            .into_iter()
+            .filter(|n| n.key.starts_with("browser/path/"))
+            .map(|n| (n.name, n.value.as_str().unwrap_or("").to_string()))
+            .collect()
+    };
+    assert_eq!(parts(&b), [("Trash".to_string(), trash.to_string()), ("Old".to_string(), start.clone())]);
+    // Outside it, the bar starts at Computer again.
+    b.show(b"/home/gus");
+    b.exchange(&mut d);
+    let names: Vec<String> = parts(&b).into_iter().map(|(n, _)| n).collect();
+    assert_eq!(names, ["Computer", "home", "gus"]);
+}
+
 /// The semantic tree as "role name" lines.
 fn b_nodes(b: &FileBrowser) -> Vec<String> {
     use libbui::widget::Widget;

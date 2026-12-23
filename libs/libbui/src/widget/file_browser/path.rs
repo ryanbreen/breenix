@@ -38,7 +38,7 @@ pub fn parent(path: &[u8]) -> Option<&[u8]> {
 }
 
 /// `path` without a trailing slash, except the root itself.
-fn trim(path: &[u8]) -> &[u8] {
+pub(crate) fn trim(path: &[u8]) -> &[u8] {
     let mut end = path.len();
     while end > 1 && path[end - 1] == b'/' {
         end -= 1;
