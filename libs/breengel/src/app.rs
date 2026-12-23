@@ -51,8 +51,8 @@ use crate::window::{Handled, Window};
 /// What the runner tells an app. Positions are logical and window-local.
 #[derive(Clone, Copy, Debug)]
 pub enum UiEvent<'a> {
-    /// Lay out at `ui.size()`: before the first frame, after a resize, and after the user
-    /// chose another font or size.
+    /// Lay out at `ui.size()`: before the first frame, after a resize, after the user chose
+    /// another font or size, and after a frame was lost.
     Layout,
     /// The pointer moved, or its left button changed. Outside the window it is at (-1, -1),
     /// where a press the desktop took away also ends, so no control acts on it.
@@ -79,13 +79,19 @@ pub enum UiEvent<'a> {
 pub trait App {
     /// Take an event, and say whether the window looks different after it.
     fn event(&mut self, event: &UiEvent<'_>, ui: &mut Ui) -> Handled;
-    /// Draw the whole window.
+    /// Draw the whole window. The surface still shows the frame before, for an app that draws
+    /// only what changed; it draws everything after a `UiEvent::Layout`.
     fn draw(&mut self, fb: &mut Surface, theme: &Theme);
     /// What the window shows now, in logical units.
     fn tree(&self) -> Tree;
     /// The user asked to close the window: false keeps it open, for an app that asks first or
     /// has work to finish. It calls `Ui::quit` when it is ready.
     fn close(&mut self) -> bool {
+        true
+    }
+    /// Whether Command (or Control) W and Q close the window. An app that gives them a meaning
+    /// of its own says false, and gets them as keys.
+    fn close_keys(&self) -> bool {
         true
     }
 }
@@ -318,7 +324,7 @@ impl<'a, A: App> Runner<'a, A> {
     }
 
     fn key(&mut self, key: &KeyInput<'_>) -> Handled {
-        if libbui::shortcut::window_action(key).is_some() {
+        if self.app.close_keys() && libbui::shortcut::window_action(key).is_some() {
             return self.close();
         }
         if key.key == Key::Tab && types_text(key) && !key.alt {
@@ -574,6 +580,8 @@ fn frame<A: App>(runner: &mut Runner<'_, A>, win: &mut Window) -> Result<(), App
             Err(e) => {
                 eprintln!("{}: frame, trying again: {e}", program());
                 std::thread::sleep(Duration::from_millis(20));
+                // What the lost frame drew is not in the surface the next one starts from.
+                runner.layout();
             }
         }
     }

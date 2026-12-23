@@ -1,11 +1,32 @@
 //! The Widget Gallery's own page and layout code, the launcher's, and libbui's widgets, drawn on the CPU
 //! reference raster. libgfx's anti-aliased shapes, which the reference raster lacks, are
 //! drawn here by 8 by 8 supersampling of the same outlines. The apps whose windows draw
-//! through libbui alone (System Check, Breenix Log, and the animated demos) are here too.
+//! through libbui alone (System Check, Breenix Log, Terminal, and the animated demos) are here
+//! too.
 extern crate alloc;
 extern crate self as libbui;
 extern crate self as libgfx;
-pub use libgfx_ref::{bitmap_font, color, font, shapes, ttf_font};
+pub use libgfx_ref::{bitmap_font, color, font, shapes};
+
+pub mod ttf_font {
+    pub use libgfx_ref::ttf_font::*;
+    use crate::{color::Color, surface::Surface};
+    /// A character of a terminal's grid, at its cell's corner.
+    pub struct CellGlyph {
+        pub ch: char,
+        pub x: i32,
+        pub y: i32,
+        pub fg: Color,
+    }
+    /// Draw each character inside its cell, as libgfx does in one batch.
+    pub fn draw_cells(fb: &mut Surface, font: &mut CachedFont, cells: &[CellGlyph], size: f32, cell_w: usize, cell_h: usize) {
+        for cell in cells {
+            fb.push_clip(crate::surface::Rect::new(cell.x, cell.y, cell_w as i32, cell_h as i32));
+            draw_char(fb, font, cell.ch, cell.x, cell.y, size, cell.fg);
+            fb.pop_clip();
+        }
+    }
+}
 
 pub mod surface {
     pub use libgfx_ref::framebuf::Rect;
@@ -192,6 +213,19 @@ pub mod blog {
     pub mod screen;
     pub mod tail;
     pub mod view;
+}
+/// Terminal's window.
+#[path = "../../../../userspace/programs/src/bterm"]
+pub mod bterm {
+    pub mod cells;
+    pub mod grid;
+    pub mod keys;
+    pub mod paint;
+    pub mod readback;
+    pub mod screen;
+    pub mod selection;
+    pub mod shortcuts;
+    pub mod terminal_node;
 }
 /// The animated demos.
 #[path = "../../../../userspace/programs/src/demos/scene.rs"]
