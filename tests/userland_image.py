@@ -63,8 +63,10 @@ def recipe(work, arch):
     driver = work / 'recipe.sh'
     driver.write_text('set -e\n' +
                       source[source.index('# Ordinary seeds'):source.index('# Step 2: Build all')] +
-                      'build_userland_package() { touch "$TESTS_DIR/$2.built"; }\n' +
-                      source[source.index('        for entry in "${USERLAND_BINS'):source.index('        # Build the evidence')] +
+                      'build_programs() { :; }\n'
+                      'build_userland_packages() { shift; for name; do touch "$TESTS_DIR/$name.built"; done; }\n' +
+                      source[source.index('# Make each call that'):source.index('build_rust_programs() (')] +
+                      'build_plan\n' +
                       source[source.index('# Each -p build'):source.index('# Check producer names')] +
                       'printf "%s\\n" "${STD_BINARIES[@]}"\n')
     entries = subprocess.check_output(['bash', driver], cwd=work, text=True, env=dict(

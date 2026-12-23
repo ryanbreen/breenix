@@ -248,12 +248,11 @@ def cached_manifest(entry, name, cache_key):
 
 
 def resolve_key(repo, logs):
-    # These workspaces historically ignore their lockfiles. Resolve as a clean
-    # checkout would, then include exact package versions/checksums in the key.
+    # The root workspace ignores its lockfile. Resolve as a clean checkout would,
+    # then include exact package versions/checksums in the key.
     with tree_cache.timing('dependency-resolution'):
-        for manifest in ('Cargo.toml', 'userspace/programs/Cargo.toml'):
-            checked(['cargo', 'generate-lockfile', '--manifest-path', str(repo / manifest)],
-                    repo, logs / (Path(manifest).parent.name + '-resolve.log'))
+        checked(['cargo', 'generate-lockfile', '--manifest-path', str(repo / 'Cargo.toml')],
+                repo, logs / 'resolve.log')
     with tree_cache.timing('userspace-input-key'):
         return key(repo)
 
