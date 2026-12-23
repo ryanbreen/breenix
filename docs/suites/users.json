@@ -437,6 +437,26 @@
           "title": "Partial capability sets, bounding-set drops, and securebits are refused for root (EINVAL), additions are refused (EPERM), and a refusal changes nothing"
         },
         {
+          "id": "seccomp-errno",
+          "title": "A seccomp filter matches a call's number, architecture, address, and arguments, a refused call returns the filter's errno without running, the strictest of several filters decides, and PR_GET_SECCOMP and /proc/<pid>/status report them"
+        },
+        {
+          "id": "seccomp-kill",
+          "title": "SECCOMP_RET_KILL_PROCESS ends the process by SIGSYS from any thread, SECCOMP_RET_KILL_THREAD ends one thread, or the process with its last, and an action the kernel lacks ends the process"
+        },
+        {
+          "id": "seccomp-inherit",
+          "title": "Fork, a new thread, spawn, and exec carry a thread's seccomp filters, and they do not reach its sibling threads"
+        },
+        {
+          "id": "seccomp-privilege",
+          "title": "Installing a seccomp filter needs the calling thread's own no_new_privs or root (EACCES)"
+        },
+        {
+          "id": "seccomp-refusals",
+          "title": "Invalid seccomp programs are refused (EINVAL, EFAULT), a thread's filters are bounded (ENOMEM), and strict mode, notification sizes, and five filter flags (EINVAL) and four actions (EOPNOTSUPP) are stubs"
+        },
+        {
           "id": "proc-fd-other",
           "title": "Refuse descriptor and private process access across users"
         },

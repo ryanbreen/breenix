@@ -32,6 +32,7 @@ mod suite_sched_needs;
 mod suite_report_needs;
 mod suite_devtime_needs;
 mod suite_cap_needs;
+mod suite_seccomp;
 mod suite_proc_devices;
 
 static SUITE: Suite = suite(
@@ -148,6 +149,11 @@ static SUITE: Suite = suite(
             case("nnp-set-id", "Under no_new_privs a set-user-ID and set-group-ID program runs with its caller's own IDs, by root or another user, from any thread", suite_cap_needs::nnp_set_id),
             case("capget", "capget and /proc/<pid>/status report a full set at effective user ID 0 and an empty one for a user, in the version 1 and 3 layouts", suite_cap_needs::capget_sets),
             case("cap-refusals", "Partial capability sets, bounding-set drops, and securebits are refused for root (EINVAL), additions are refused (EPERM), and a refusal changes nothing", suite_cap_needs::cap_refusals),
+            case("seccomp-errno", "A seccomp filter matches a call's number, architecture, address, and arguments, a refused call returns the filter's errno without running, the strictest of several filters decides, and PR_GET_SECCOMP and /proc/<pid>/status report them", suite_seccomp::errno),
+            case("seccomp-kill", "SECCOMP_RET_KILL_PROCESS ends the process by SIGSYS from any thread, SECCOMP_RET_KILL_THREAD ends one thread, or the process with its last, and an action the kernel lacks ends the process", suite_seccomp::kill),
+            case("seccomp-inherit", "Fork, a new thread, spawn, and exec carry a thread's seccomp filters, and they do not reach its sibling threads", suite_seccomp::inherit),
+            case("seccomp-privilege", "Installing a seccomp filter needs the calling thread's own no_new_privs or root (EACCES)", suite_seccomp::privilege),
+            case("seccomp-refusals", "Invalid seccomp programs are refused (EINVAL, EFAULT), a thread's filters are bounded (ENOMEM), and strict mode, notification sizes, and five filter flags (EINVAL) and four actions (EOPNOTSUPP) are stubs", suite_seccomp::refusals),
             case("proc-fd-other", "Refuse descriptor and private process access across users", proc_fd_other),
             case("proc-environ-other", "Refuse another user’s initial environment", proc_environ_other),
             case("proc-exe-other-eacces", "A user cannot read another user's /proc/<pid>/exe (EACCES) and may read their own", proc_exe_other),
