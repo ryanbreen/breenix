@@ -18,6 +18,13 @@ Separate every operand, operator and bracket with spaces.
   STRING = STRING              Compare text with =, !=, < or >
   N -eq M                      Compare integers with -eq -ne -lt -le -gt -ge
   -e FILE, -d FILE, -f FILE    Check existence, directory or regular file
+  -L FILE, -h FILE             Check for a symbolic link
+  -b, -c, -p, -S FILE          Check for a block or character device, pipe, or socket
+  -s FILE, -N FILE             Check for a size above zero, or a change since the last read
+  -r FILE, -w FILE, -x FILE    Check for read, write, or execute permission
+  -O FILE, -G FILE             Check that you, or your group, own a file
+  -u FILE, -g FILE, -k FILE    Check for the set-user-ID, set-group-ID, or sticky bit
+  -t FD                        Check that a descriptor is open on a terminal
   A -ef B, A -nt B, A -ot B    Compare identity or modification times
   ! EXPR, ( EXPR )             Negate or group a condition
   EXPR -a EXPR, EXPR -o EXPR   Combine conditions with AND or OR

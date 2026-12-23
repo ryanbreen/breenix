@@ -1,0 +1,6 @@
+{"entries": [
+  {"path": "log.gz", "kind": "file", "hex": "1f8b08000000000002ff4bcc29c84854484e2ce172760c51c84b2ce04acecf03710b721233f3b8b83c5d6ccdcdadb980220a26465c15ba40866e051700cabbea3336000000"},
+  {"path": "b", "kind": "file", "text": "no match\nID=5;\n"},
+  {"path": "bin.gz", "kind": "file", "hex": "1f8b08000000000002ffcbc82c61c8cf4be5cac82ce102008e2869530c000000"},
+  {"path": "pat", "kind": "file", "text": "nap\n"}
+]}

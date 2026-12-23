@@ -174,7 +174,7 @@ impl Row {
         Self::new(key, "", Control::Custom(height))
     }
 
-    /// Show `value` left of the row's control.
+    /// Show `value` left of the row's control, and in place of a stepper's number.
     pub fn showing(mut self, value: &str) -> Self {
         self.value = value.into();
         self
@@ -215,6 +215,7 @@ impl Row {
             Control::Switch(_) => Switch::size(theme),
             Control::Check(_) => (room, h),
             Control::Field(_) => (theme.field_width.max(room * 2 / 5).min(most), h),
+            Control::Stepper(_) if !self.value.is_empty() => Stepper::size(theme),
             Control::Stepper(s) => {
                 let (w, h) = Stepper::size(theme);
                 (w + theme.space.m + s.number_width(theme), h)
@@ -1132,6 +1133,9 @@ impl Form {
                 if let Some(n) = control.first_mut() {
                     // The focus is reported before a key has made it show.
                     super::flag(n, Flag::Focused, self.focus.as_ref() == Some(&row.key));
+                    if matches!(row.control, Control::Stepper(_)) && !row.value.is_empty() {
+                        n.value = row.value.as_str().into();
+                    }
                 }
                 parts.append(&mut control);
                 if let Control::Choice(choice) = &row.control {

@@ -2,7 +2,8 @@
 """One x86-metal boot, end to end (docs/metal/README.md, "One boot").
 
   metal-boot launch [run options]   start the driver as its own transient unit; prints {"id", "status"} once the
-                                    unit holds or waits for the lease (exit 75 if the queue wait expires, or quarantined)
+                                    unit waits for its build, or holds or waits for the lease (exit 75 if the queue
+                                    wait expires, or quarantined)
   metal-boot run --id ID [options]  the driver itself (what the unit runs)
   metal-boot stop ID                ask a running boot to stop (exit 130 before power-on, 143 after)
   metal-boot inputs-ready ID        the image build for ID has delivered its inputs
@@ -247,7 +248,9 @@ def mode_deadline_seconds(args, suite=None):
 # The testing kernel's last report line (kernel/src/syscall/handlers.rs), where a testing boot ends. x86-64 prints it
 # through the logger, after a level and module prefix.
 TESTS_DONE = 'USERSPACE TEST REPORT DONE'
-INPUT_DEADLINE_SECONDS = 2 * 3600
+# Builds that share a target pool take turns, and a building boot holds no lease.
+INPUT_DEADLINE_SECONDS = 4 * 3600
+SMB_READY_SECONDS = 120
 CONSOLE_BANNER = b'[SOL Session operational'
 CONSOLE_WAIT_SECONDS = 20
 DOWNLOAD_IDLE_SECONDS = 15
@@ -547,6 +550,7 @@ class Driver:
         m.write_json(self.dir / 'claim.json', dict(status=status, text=text, t=m.now(), **fields))
 
     def claim(self):
+        self.wait_for_inputs()
         holder = self.holder()
         def waiting(state):
             text = f"Waiting for holder={state['holder']} queue position={state['position']}"
@@ -571,6 +575,7 @@ class Driver:
         self.claim_status('claimed')
         self.event('lease-claimed')
         threading.Thread(target=self.heartbeat, daemon=True).start()
+        self.wait_smb_ready()
 
     def heartbeat(self):
         while not self.stopping.wait(m.HEARTBEAT_SECONDS):
@@ -597,6 +602,38 @@ class Driver:
 
     # claim-lint:ok: #1680 Python None or CLI none is a source token, not an empirical quantifier.
     # Inputs and the image.
+    def wait_for_inputs(self):
+        """The machine is free for other boots until this one's build has delivered (README, "Running a boot")."""
+        if (self.args.payload == 'none' or self.args.payload.startswith('hang') or persistent(self.args)
+                or getattr(self.args, 'cut_recovery_from', None)):
+            return
+        self.claim_status('building')
+        self.phase('Building the image')
+        inputs = self.stage / 'inputs'
+        deadline = m.now() + INPUT_DEADLINE_SECONDS
+        while not (inputs / 'ready').exists():
+            self.checkpoint()
+            if (inputs / 'failed').exists():
+                why = (inputs / 'failed').read_text().strip()[:300]
+                self.event('build-failed', why=why)
+                raise Finish(m.EXIT_CANCELLED, 'the image build failed')
+            if m.now() > deadline:
+                raise Finish(m.EXIT_CANCELLED, 'the image build did not deliver its inputs in time')
+            time.sleep(2)
+
+    def wait_smb_ready(self):
+        """Under the lease, before staging: the host's smb-restart helper removes stale acknowledgments."""
+        suite, case = getattr(self.args, 'suite', None), getattr(self.args, 'case', None)
+        if self.args.payload != 'image' or not ('network-shares' in suites(self.args)
+                                                or metal_root.smb_gui_selection(self.args.mode, suite, case)):
+            return
+        deadline = m.now() + SMB_READY_SECONDS
+        while not (self.dir / 'smb-restart.ready').exists():
+            self.checkpoint()
+            if (self.dir / 'smb-restart.failed').exists() or m.now() > deadline:
+                raise Finish(m.EXIT_CANCELLED, 'the SMB helper did not prepare this boot')
+            time.sleep(0.5)
+
     def prepare_payload(self):
         self.stage.mkdir(parents=True, exist_ok=True)
         if getattr(self.args, 'cut_recovery_from', None):
@@ -633,19 +670,7 @@ class Driver:
             self.event('payload-ready', name=path.name, size=self.payload_facts['size'],
                        sha256=self.payload_facts['sha256'])
             return
-        self.phase_name = 'building'
-        self.phase('Building the image')
         inputs = self.stage / 'inputs'
-        deadline = m.now() + INPUT_DEADLINE_SECONDS
-        while not (inputs / 'ready').exists():
-            self.checkpoint()
-            if (inputs / 'failed').exists():
-                why = (inputs / 'failed').read_text().strip()[:300]
-                self.event('build-failed', why=why)
-                raise Finish(m.EXIT_CANCELLED, 'the image build failed')
-            if m.now() > deadline:
-                raise Finish(m.EXIT_CANCELLED, 'the image build did not deliver its inputs in time')
-            time.sleep(2)
         if self.args.payload == 'manager':
             # The boot manager in probe mode, served bare: it asks the lab, reports and halts (README, "Probe mode").
             build = m.read_json(inputs / 'build.json', {})
@@ -3551,7 +3576,7 @@ def launch(args, extra):
             break
         time.sleep(0.25)
     print(json.dumps(dict(state or {}, id=boot_id, unit=unit, status=status)))
-    return {'claimed': 0, 'waiting': 0, 'busy': 75, 'quarantined': 75, 'not-ready': 75}.get(status, 1)
+    return {'building': 0, 'claimed': 0, 'waiting': 0, 'busy': 75, 'quarantined': 75, 'not-ready': 75}.get(status, 1)
 
 
 # claim-lint:ok: #1680 Python None or CLI none is a source token, not an empirical quantifier.

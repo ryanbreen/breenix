@@ -1,8 +1,9 @@
 use crate::{json::Json, Fields};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fs::{self, File, FileTimes, OpenOptions, Permissions};
 use std::io::{self, Write};
-use std::os::unix::fs::{symlink, PermissionsExt};
+use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -12,8 +13,15 @@ pub struct Fixture(BTreeMap<PathBuf, Entry>);
 
 enum Entry {
     Directory(Attributes),
-    File(Attributes, Vec<u8>, usize),
+    File(Attributes, Contents, usize),
     Symlink(std::ffi::OsString),
+}
+
+enum Contents {
+    Bytes(Vec<u8>),
+    // Text with "owner_ids": true. The account that runs a case varies by
+    // host, so {uid} and {gid} stand for the IDs of the file's owner.
+    OwnerIds(String),
 }
 
 struct Attributes {
@@ -50,6 +58,31 @@ impl Attributes {
     }
 }
 
+impl Contents {
+    /// The length with each ID at its widest, ten digits.
+    fn longest(&self) -> usize {
+        match self {
+            Self::Bytes(bytes) => bytes.len(),
+            Self::OwnerIds(text) => expand(text, u32::MAX, u32::MAX).len(),
+        }
+    }
+
+    fn bytes(&self, file: &File) -> io::Result<Cow<'_, [u8]>> {
+        Ok(match self {
+            Self::Bytes(bytes) => bytes.into(),
+            Self::OwnerIds(text) => {
+                let owner = file.metadata()?;
+                expand(text, owner.uid(), owner.gid()).into_bytes().into()
+            }
+        })
+    }
+}
+
+fn expand(text: &str, uid: u32, gid: u32) -> String {
+    text.replace("{uid}", &uid.to_string())
+        .replace("{gid}", &gid.to_string())
+}
+
 impl Fixture {
     pub fn parse(text: &str) -> Result<Self, String> {
         let mut root = Fields::new(Json::parse(text)?)?;
@@ -70,22 +103,25 @@ impl Fixture {
                 "directory" => Entry::Directory(Attributes::parse(&mut fields, 0o755)?),
                 "symlink" => Entry::Symlink(fields.native("target")?),
                 "file" => {
-                    let bytes = match (fields.0.remove("text"), fields.string("hex")?) {
-                        (Some(Json::String(text)), None) => text.into_bytes(),
-                        (None, Some(hex)) => decode_hex(&hex)?,
-                        (None, None) => Vec::new(),
+                    let ids = fields.boolean("owner_ids")?;
+                    let contents = match (fields.0.remove("text"), fields.string("hex")?) {
+                        (Some(Json::String(text)), None) if ids => Contents::OwnerIds(text),
+                        _ if ids => return Err(format!("{name:?}: owner_ids needs text")),
+                        (Some(Json::String(text)), None) => Contents::Bytes(text.into_bytes()),
+                        (None, Some(hex)) => Contents::Bytes(decode_hex(&hex)?),
+                        (None, None) => Contents::Bytes(Vec::new()),
                         _ => return Err(format!("{name:?}: expected one of text or hex")),
                     };
                     let repeat = usize::try_from(fields.integer("repeat")?.unwrap_or(1))
                         .map_err(|_| "fixture repeat out of range")?;
-                    let size = bytes
-                        .len()
+                    let size = contents
+                        .longest()
                         .checked_mul(repeat)
                         .ok_or("fixture file too large")?;
                     bytes_left = bytes_left
                         .checked_sub(size)
                         .ok_or("fixture exceeds 16 MiB")?;
-                    Entry::File(Attributes::parse(&mut fields, 0o644)?, bytes, repeat)
+                    Entry::File(Attributes::parse(&mut fields, 0o644)?, contents, repeat)
                 }
                 kind => return Err(format!("{name:?}: unknown fixture kind {kind:?}")),
             };
@@ -124,8 +160,9 @@ impl Fixture {
             match entry {
                 Entry::Directory(_) => fs::create_dir(&path)?,
                 Entry::Symlink(target) => symlink(target, path)?,
-                Entry::File(attrs, bytes, repeat) => {
+                Entry::File(attrs, contents, repeat) => {
                     let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
+                    let bytes = contents.bytes(&file)?;
                     if !bytes.is_empty() {
                         // Make one write for common generators such as a repeated byte.
                         file.write_all(&bytes.repeat(*repeat))?;

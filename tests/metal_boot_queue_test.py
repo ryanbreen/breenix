@@ -81,6 +81,37 @@ class BootQueueTest(existing.StateTest):
         self.assertEqual(m.read_queue(), [])
         self.assertIsNone(m.read_lease())
 
+    def test_building_boot_leaves_the_machine_to_others_until_its_inputs_arrive(self):
+        self.ready()
+        args = SimpleNamespace(id='20261223T000001Z-metal', mode='suite', suite='network-shares', payload='image',
+                               session=False, wait=1, input=None, disk='root', target='main', task='',
+                               commit='a' * 40, inject=None, nmi=False)
+        with patch.object(m, 'load_site', return_value={}):
+            driver = boot.Driver(args)
+        seen = []
+
+        def observe(_=None):
+            """The state at each wait, and at staging. The driver catches exceptions, so assert after it returns."""
+            seen.append((m.read_json(driver.dir / 'claim.json')['status'], (m.read_lease() or {}).get('id'), m.read_queue()))
+            if len(seen) == 1:
+                m.claim_lease({'id': 'other', 'pid': os.getpid()}, wait=False)
+            elif len(seen) == 2:
+                m.release_lease('other')
+                inputs = driver.stage / 'inputs'
+                inputs.mkdir(parents=True)
+                (inputs / 'ready').touch()
+            elif len(seen) == 3:
+                (driver.dir / 'smb-restart.ready').touch()
+            else:
+                raise boot.Finish(m.EXIT_CANCELLED, 'fixture reached staging')
+
+        with patch.object(boot.time, 'sleep', side_effect=observe), patch.object(m, 'holder_alive', return_value=True), \
+             patch.object(driver, 'heartbeat'), patch.object(driver, 'prepare_payload', side_effect=observe), \
+             patch.object(driver, 'cleanup'):
+            driver.run()
+        self.assertEqual(seen, [('building', None, []), ('building', 'other', []),
+                                ('claimed', args.id, []), ('claimed', args.id, [])])
+
     def test_fifo_no_barging_dead_waiters_and_handoff_preserve_position(self):
         self.ready()
         m.claim_lease({'id': 'holder', 'pid': os.getpid()}, wait=False)

@@ -212,7 +212,6 @@ struct App {
     controls: Option<(panel::Controls, Surface)>,
     canvas_surface: Option<(Canvas, Surface)>,
     picker: Option<Picker>,
-    message: String,
     panel: Panel,
     file: Option<std::path::PathBuf>,
 }
@@ -237,7 +236,6 @@ impl App {
             controls: None,
             canvas_surface: None,
             picker: None,
-            message: String::new(),
             panel: Panel::new(&Layout::new(1, dimensions::MIN_WIDTH, dimensions::MIN_HEIGHT)),
             file: None,
         }
@@ -246,14 +244,15 @@ impl App {
     fn canvas(&self) -> &Canvas {
         &self.image
     }
-    fn status(&self) -> &str {
-        &self.message
-    }
     /// The open dialog draws itself through the toolkit, outside these pixel checks.
     fn draw_modal(&self, _: &mut Surface, _: &Theme) {}
     /// The bars, which no image here needs, draw through the toolkit too.
     fn draw_bars(&self, _: &mut Surface, _: &Theme) {}
-    /// So do the buttons, the popover's panel, and the tooltip.
+    /// So do the status line, the buttons, the popover's panel, and the tooltip.
+    fn fit_name(&self, _: Option<&mut CachedFont>, _: f32, name: &str, _: &Theme) -> String {
+        name.into()
+    }
+    fn draw_status(&self, _: &mut Surface, _: i32, _: &Theme) {}
     fn draw_controls(&self, _: &mut Surface, _: &Theme) {}
     fn draw_popover(&self, _: &mut Surface, _: &Theme) {}
     fn draw_tooltip(&self, _: &mut Surface, _: &Theme) {}

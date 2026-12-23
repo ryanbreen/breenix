@@ -1,0 +1,14 @@
+{"entries": [
+  {"path": "l", "kind": "directory"},
+  {"path": "r", "kind": "directory"},
+  {"path": "l/File", "kind": "file", "text": "1\n"},
+  {"path": "r/file", "kind": "file", "text": "2\n"},
+  {"path": "l/gone", "kind": "file", "text": "left\n"},
+  {"path": "r/more", "kind": "file", "text": "right\n"},
+  {"path": "l/skip.o", "kind": "file", "text": "1\n"},
+  {"path": "r/skip.o", "kind": "file", "text": "2\n"},
+  {"path": "l/zlink", "kind": "symlink", "target": "File"},
+  {"path": "r/zlink", "kind": "symlink", "target": "file"},
+  {"path": "list", "kind": "file", "text": "*.o\nzlink\n[Ff]ile\n"},
+  {"path": "one", "kind": "file", "text": "1\n"}
+]}

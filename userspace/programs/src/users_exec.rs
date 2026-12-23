@@ -2,7 +2,8 @@
 //! back to the case through a descriptor named on the command line, or the exit status.
 //!
 //! - `ids FD`: write `key=value` lines to FD: `resuid=` and `resgid=` (real, effective
-//!   and saved IDs), `secure=` (getauxval(AT_SECURE)), and for descriptors 0 to 2 `fdN=`
+//!   and saved IDs), `secure=` (getauxval(AT_SECURE)), `nnp=` (prctl(2)
+//!   PR_GET_NO_NEW_PRIVS), and for descriptors 0 to 2 `fdN=`
 //!   `null` (open on /dev/null), `open` (open on anything else) or `closed`.
 //! - `saved FD`: write the `ids` report, then switch the effective user ID to the real
 //!   one and back to the saved one with setuid; exit 0 if both take, else the step that
@@ -15,6 +16,7 @@
 //! the standard library's start-up, which reopens closed descriptors 0 to 2 on
 //! `/dev/null` itself, does not run, and the descriptors are as the kernel left them.
 #![no_main]
+use libbreenix::process::PR_GET_NO_NEW_PRIVS;
 use libbreenix::syscall::raw;
 use std::ffi::CStr;
 use std::fmt::Write as _;
@@ -60,12 +62,18 @@ fn ids(n: u64) -> String {
     if r < 0 { format!("E{}", -r) } else { format!("{},{},{}", v[0], v[1], v[2]) }
 }
 
+fn nnp() -> i64 {
+    // SAFETY: the request passes no pointer.
+    unsafe { raw::syscall5(libbreenix::syscall::nr::PRCTL, PR_GET_NO_NEW_PRIVS as u64, 0, 0, 0, 0) as i64 }
+}
+
 fn report() -> String {
     let mut out = String::new();
     let _ = writeln!(out, "resuid={}", ids(nr::GETRESUID));
     let _ = writeln!(out, "resgid={}", ids(nr::GETRESGID));
     // SAFETY: getauxval reads the auxiliary vector the kernel placed on the stack.
     let _ = writeln!(out, "secure={}", unsafe { getauxval(AT_SECURE) });
+    let _ = writeln!(out, "nnp={}", nnp());
     // The architecture's own `struct stat`: 144 bytes on x86-64, 128 on AArch64.
     let mut null = libbreenix::fs::Stat::default();
     let null_rdev = if sys(nr::NEWFSTATAT, [AT_FDCWD, c"/dev/null".as_ptr() as u64, &mut null as *mut _ as u64, 0]) == 0 {
