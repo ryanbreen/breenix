@@ -32,13 +32,21 @@ struct Target {
     answer: Option<(Answer, (i32, i32))>,
 }
 
+#[derive(Clone, Copy)]
+struct Released {
+    /// When the button came up.
+    at: u64,
+    /// When the wait for the answer ends.
+    until: u64,
+}
+
 struct Active {
     source: u64,
     device: u32,
     offer: Offer,
     target: Option<Target>,
-    /// Released over a window that has not answered: when.
-    released: Option<u64>,
+    /// Released over a window that has not answered.
+    released: Option<Released>,
 }
 
 /// A drop its window has not finished with.
@@ -72,7 +80,7 @@ impl Drags {
     }
 
     pub(super) fn deadline(&self) -> Option<u64> {
-        self.active.as_ref().and_then(|a| a.released).map(|at| at.saturating_add(ANSWER_NS))
+        self.active.as_ref().and_then(|a| a.released).map(|r| r.until)
     }
 
     /// `source` drags `offer` with the button of `device`, which it held until now.
@@ -102,15 +110,16 @@ impl Drags {
         notices
     }
 
-    /// The button came up. A window that has not answered yet may still do so until
-    /// `ANSWER_NS` from `now`, and so may one whose `No` was for a point the pointer has left:
+    /// The button came up at `at`, and the caller got to it `now`, which can be later: the drop
+    /// tells the first. A window that has not answered yet may still do so until `ANSWER_NS`
+    /// from `now`, and so may one whose `No` was for a point the pointer has left:
     /// it may take the drag here. A yes stands, since the window looks for the target itself as it drops.
-    pub(super) fn release(&mut self, now: u64) -> Vec<Notice> {
+    pub(super) fn release(&mut self, at: u64, now: u64) -> Vec<Notice> {
         let Some(active) = self.active.as_mut() else { return Vec::new() };
         match active.target {
-            Some(Target { answer: Some((Answer::Move | Answer::Copy, _)), .. }) => self.land(now),
+            Some(Target { answer: Some((Answer::Move | Answer::Copy, _)), .. }) => self.land(at),
             Some(t) if t.answer != Some((Answer::No, (t.x, t.y))) => {
-                active.released = Some(now);
+                active.released = Some(Released { at, until: now.saturating_add(ANSWER_NS) });
                 Vec::new()
             }
             _ => self.cancel(),
@@ -133,7 +142,7 @@ impl Drags {
             (None, _) => Vec::new(),
             (Some(_), Answer::No) if at != (target.x, target.y) => Vec::new(),
             (Some(_), Answer::No) => self.cancel(),
-            (Some(released), _) => self.land(released),
+            (Some(released), _) => self.land(released.at),
         }
     }
 

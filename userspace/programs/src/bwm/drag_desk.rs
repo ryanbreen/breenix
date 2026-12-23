@@ -121,8 +121,9 @@ impl DragDesk {
         self.send(notices);
     }
 
-    pub(super) fn release(&mut self) {
-        let notices = self.drags.release(libbreenix::ui_clock::now_ns());
+    /// The button came up at `at`, its event's time. The event may have waited in the queue.
+    pub(super) fn release(&mut self, at: u64) {
+        let notices = self.drags.release(at, libbreenix::ui_clock::now_ns());
         self.send(notices);
     }
 

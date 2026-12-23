@@ -134,7 +134,7 @@ struct Incoming {
     option: bool,
     /// What the desktop last heard a release would do.
     told: Option<Takes>,
-    /// The targets at `at` as the rows scrolled, each with the UI clock's time it became one:
+    /// The targets at `at` as the rows moved, each with the UI clock's time it became one:
     /// a drop goes into the one there at the release, which this window hears of later.
     aims: Vec<(u64, Option<Target>)>,
 }
@@ -777,7 +777,7 @@ impl App {
     }
 
     /// Tell the desktop what a release would do: for each point the drag comes to, and when the
-    /// rows scroll under it.
+    /// rows move under it.
     fn tell(&mut self) {
         let Some(i) = &mut self.incoming else { return };
         let takes = match &self.target {
@@ -805,7 +805,7 @@ impl App {
             i => (i.map(|i| i.paths).unwrap_or_default(), Vec::new()),
         };
         self.aim(at, &paths);
-        // The rows may have scrolled since. The first target stands for a release this window
+        // The rows may have moved since. The first target stands for a release this window
         // had not caught up with.
         if let Some((_, then)) = aims.iter().rfind(|(since, _)| *since <= released).or(aims.first()) {
             self.target = then.clone().filter(|_| self.dialog.is_none());
@@ -852,6 +852,11 @@ impl App {
         }
         self.scroll_at = Some(now + SCROLL_EVERY);
         self.browser.scroll_by(step);
+    }
+
+    /// Aim a drag under way again: a key, the wheel, an edge, or a new listing may have moved the
+    /// rows under a still pointer, and the desktop does not tell of that.
+    fn aim_again(&mut self) {
         if let Some(mut i) = self.incoming.take() {
             self.aim(i.at, &i.paths);
             if i.aims.last().is_none_or(|(_, last)| *last != self.target) {
@@ -1172,6 +1177,8 @@ impl App {
                 self.pending_rename = None;
             }
         }
+        // Last, so that it sees the rows as the window is about to draw them.
+        self.aim_again();
     }
 
     fn poll_job(&mut self) {

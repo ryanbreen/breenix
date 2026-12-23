@@ -1,5 +1,5 @@
 //! Files' window without a compositor: a drop goes into the folder that was under the pointer at
-//! the release, however the rows have scrolled since; the pointer leaves no row highlighted; and
+//! the release, however the rows have scrolled before or since; the pointer leaves no row highlighted; and
 //! a resize draws again even when it gives the layout no new unit.
 
 use std::fs;
@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use breengel::folders::Reader;
 use libbreenix::ui_clock;
 use libbui::tree::{Flag, Node, Role};
-use libbui::InputState;
+use libbui::{InputState, Key, KeyInput};
 
 #[allow(dead_code)]
 #[path = "../userspace/programs/src/bfiles/history.rs"]
@@ -101,6 +101,28 @@ fn a_drop_goes_into_the_folder_that_was_under_the_release() {
     files.app.drag_drop(at, false, released);
     files.until("the move ends", |f| f.app.take_effects().iter().any(|e| matches!(e, ui::Effect::Finish)));
     assert!(files.home.join("many").join(&aimed).join("note").exists(), "it went elsewhere than {aimed}");
+}
+
+#[test]
+fn a_drop_follows_rows_that_a_key_scrolled_under_a_still_pointer() {
+    let mut files = Files::open("key");
+    let data = [files.home.join("note").to_str().unwrap().as_bytes(), b"\0"].concat();
+    // The middle of the window: only the key scrolls the rows here.
+    let at = (SIZE.0 / 2, SIZE.1 / 2);
+    files.app.drag_over(at, false, || Some(data));
+    let before = files.marked().expect("a folder is under the pointer");
+    files.app.key(&KeyInput::new(Key::End));
+    files.app.exchange(&mut files.reader);
+    let (x, y) = (i64::from(at.0), i64::from(at.1));
+    let under = files.rows().into_iter().find(|n| {
+        let [left, top, w, h] = n.bounds;
+        (left..left + w).contains(&x) && (top..top + h).contains(&y)
+    }).expect("a folder is under the pointer still").name;
+    assert_ne!(under, before, "End scrolls the rows");
+    assert_eq!(files.marked().as_ref(), Some(&under), "the outline follows");
+    files.app.drag_drop(at, false, ui_clock::now_ns());
+    files.until("the move ends", |f| f.app.take_effects().iter().any(|e| matches!(e, ui::Effect::Finish)));
+    assert!(files.home.join("many").join(&under).join("note").exists(), "it went elsewhere than {under}");
 }
 
 #[test]
