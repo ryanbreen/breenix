@@ -277,7 +277,7 @@
         },
         {
           "id": "close-unresponsive",
-          "title": "A second close sends SIGTERM to an owner that ignored the first request"
+          "title": "Closing a stuck owner again asks about it, and only Force Quit kills it"
         },
         {
           "id": "compositor-steal",
