@@ -32,7 +32,8 @@ handle the mappings.
 unmapped, recorded, and flushed from the TLBs. The locks are then dropped and
 the pages written. A slot names its page's frame until the write has reached the
 device, so a page wanted back early comes from memory. After a failed write the
-page stays in its frame and the area takes no more pages.
+page stays in its frame and the area takes no more pages. A device that had no
+memory for the write, as a loop device on a file can, is asked again 200 ms later.
 
 **In.** A fault on a swapped page takes a reference to the slot, drops the
 locks, reads the page into a new frame, and maps it if the entry is still the
@@ -44,7 +45,8 @@ absent page of a file; `futex(2)` brings the page back and tries again.
 asks it for frames when clean file pages were not enough, and a fault that finds
 no frame waits for one of its passes, at most four times. It goes round the
 address spaces in turn. On x86-64 a page used since the last pass gets another
-turn. ARM64 entries carry no such record here, so there the order alone decides.
+turn, unless the pass has already looked at 16384 pages. ARM64 entries carry no
+such record here, so there the order alone decides.
 `MADV_PAGEOUT` writes the caller's own range out at once.
 
 **Off.** `swapoff` closes the area to new pages, brings each address space's
@@ -70,7 +72,10 @@ the area is on as before.
 |---|---|
 | not root | EPERM |
 | unknown flag, not a block device, a file on any filesystem, no valid header | EINVAL |
+| a name that does not exist | ENOENT |
 | mounted, open for writing, already swap, or on the installed system's disk | EBUSY |
+| a loop device whose bytes are mounted or swap through another | EBUSY |
+| `LOOP_CLR_FD`, or a new offset, limit, or block size, of a loop device that is swap | EBUSY |
 | read-only device | EROFS |
 | the header cannot be read | EIO |
 | 32 areas are on | EPERM |
@@ -88,4 +93,6 @@ the area is on as before.
 - A header that lists bad pages is refused with EINVAL.
 - `SWAP_FLAG_DISCARD` discards the whole area once, at `swapon`, if the device
   can. Freed pages are not discarded one by one.
-- A swap file is refused with EINVAL. Use a partition or a loop device.
+- A swap file is refused with EINVAL. Use a partition or a loop device. While the
+  filesystem that holds a loop device's file is frozen, pages in that area cannot
+  be written or read, and their processes wait for the thaw.

@@ -11,8 +11,9 @@
 //! number, so it survives a detach and sees the next attachment.
 //!
 //! Two devices can have one file. Each mounted filesystem believes that it is
-//! the only writer of its blocks, so a mount is refused when another device
-//! with a common part of the file is mounted (`sole_mount`).
+//! the only writer of its blocks, and a swap area is one too, so either is
+//! refused when another device with a common part of the file is mounted or
+//! swap (`sole_mount`).
 //!
 //! CONTROL is one lock for each device, so it is not held during I/O that the
 //! file's filesystem can hold back, as a frozen one does.
@@ -21,7 +22,7 @@
 //! so it takes only the slot's state, and the worker detaches the device.
 //! tools/loop-host-tests compiles this file.
 
-use super::claims::{mounted, Claim, Extent, Refused};
+use super::claims::{self, Claim, Extent, Refused};
 use super::loop_abi::{block_size, Info64, Settings};
 use super::loop_channel::{Backing, Channel};
 use super::stats::{self, Kind, Request, Stats};
@@ -504,15 +505,20 @@ pub fn set_capacity(number: u8) -> Result<(), i32> {
         return attachment.relocate(settings, sectors);
     }
     let grown = Geometry { sectors, ..was };
-    if mounted(extent(number)) && mounted_elsewhere(&attachment, &grown) {
+    if mounted(number) && mounted_elsewhere(&attachment, &grown) {
         return Err(EBUSY);
     }
     *attachment.geometry.lock() = grown;
     Ok(())
 }
 
+/// Whether a filesystem or a swap area has device `number`.
+fn mounted(number: u8) -> bool {
+    claims::mounted(extent(number)) || claims::swap_on(extent(number))
+}
+
 /// Whether another device that has some of the same bytes of `attachment`'s
-/// file is mounted. Two that cannot be written do not matter to each other.
+/// file is `mounted`. Two that cannot be written do not matter to each other.
 /// Under CONTROL, so no window moves.
 fn mounted_elsewhere(attachment: &Attachment, geometry: &Geometry) -> bool {
     let file = |id: &FileId| (id.mount, id.inode);
@@ -522,12 +528,12 @@ fn mounted_elsewhere(attachment: &Attachment, geometry: &Geometry) -> bool {
             && !(at.read_only && geometry.read_only)
             && at.bytes().start < geometry.bytes().end
             && geometry.bytes().start < at.bytes().end
-            && mounted(extent(number))
+            && mounted(number)
     })
 }
 
-/// A mount of device `number` asks, once it holds its claim: EBUSY while a
-/// filesystem is mounted from the same bytes through another device. Of two
+/// A mount of device `number`, or a swapon of it, asks once it holds its claim:
+/// EBUSY while the same bytes are mounted or swap through another device. Of two
 /// mounts that ask at once, both can be refused, but one at most goes on.
 pub fn sole_mount(number: u8) -> Result<(), i32> {
     let _control = control().lock();

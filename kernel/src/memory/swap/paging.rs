@@ -104,9 +104,15 @@ impl Batch {
                 break;
             };
             let address = page.start_address().as_u64();
-            at = address + PAGE;
+            // A range none of whose pages can go is passed in one step.
+            let stays = match mapping.vmas.find(address) {
+                Some(vma) if swappable(vma) => memory_locks.end_of(address),
+                Some(vma) => Some(vma.end.as_u64()),
+                None => Some(address + PAGE),
+            };
+            at = stays.unwrap_or(address + PAGE);
             self.looked += 1;
-            if !mapping.vmas.find(address).is_some_and(swappable) || memory_locks.overlaps(address, at) {
+            if stays.is_some() {
                 continue;
             }
             let Some((frame, flags)) = table.leaf_under_mapping_lock(page) else { continue };

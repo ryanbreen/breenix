@@ -32,6 +32,7 @@ mod suite_sched_needs;
 mod suite_report_needs;
 mod suite_devtime_needs;
 mod suite_loop_needs;
+mod suite_swap_needs;
 mod suite_proc_devices;
 
 static SUITE: Suite = suite(
@@ -147,6 +148,11 @@ static SUITE: Suite = suite(
             case("loop-control", "/dev/loop-control finds, adds (EEXIST, EINVAL), and removes (ENODEV, EBUSY) loop devices, and a loop device's requests are root's alone (EACCES to open, EPERM to ask); LOOP_CHANGE_FD and the older status requests fail (ENOTTY), as do partition scans, encryption, and direct I/O (EINVAL)", suite_loop_needs::control_requests),
             case("loop-file", "A loop device reads and writes its file's bytes within the offset and limit it was given, keeps them over a detach, grows with LOOP_SET_CAPACITY, refuses writers when read-only (EROFS), and detaches at the last close", suite_loop_needs::file_window),
             case("loop-mount", "Files written through a BreenFS image mounted from a loop device are intact after an unmount, a detach, a new attach, and a mount; detaching, moving, or writing the mounted device fails (EBUSY)", suite_loop_needs::mounted_image),
+            case("swap-requests", "swapon and swapoff are root's (EPERM), take only a block device with a swap header (EINVAL, ENOENT, EROFS), and refuse one that is mounted, open for writing, or swap already (EBUSY); a device that is swap is not mounted, written, moved, or detached (EBUSY)", suite_swap_needs::requests),
+            case("swap-pages", "Pages that MADV_PAGEOUT writes to swap come back with their data for the program and for read and write, are counted in /proc/swaps, meminfo, sysinfo, status, and vmstat, and give their slots back when discarded or unmapped", suite_swap_needs::pages_out_and_in),
+            case("swap-fork", "After a fork with pages in swap, parent and child each see the data from before it and their own changes, through more trips to swap", suite_swap_needs::across_fork),
+            case("swap-off", "swapoff while two processes read and write swapped pages brings each page back unchanged and ends the area", suite_swap_needs::off_brings_pages_back),
+            case("swap-pressure", "When locked memory fills the machine, pages go to swap without being asked, their data is intact, and swapoff brings the rest back once memory is free", suite_swap_needs::under_pressure),
             case("proc-fd-other", "Refuse descriptor and private process access across users", proc_fd_other),
             case("proc-environ-other", "Refuse another user’s initial environment", proc_environ_other),
             case("proc-exe-other-eacces", "A user cannot read another user's /proc/<pid>/exe (EACCES) and may read their own", proc_exe_other),

@@ -433,6 +433,26 @@
           "title": "Files written through a BreenFS image mounted from a loop device are intact after an unmount, a detach, a new attach, and a mount; detaching, moving, or writing the mounted device fails (EBUSY)"
         },
         {
+          "id": "swap-requests",
+          "title": "swapon and swapoff are root's (EPERM), take only a block device with a swap header (EINVAL, ENOENT, EROFS), and refuse one that is mounted, open for writing, or swap already (EBUSY); a device that is swap is not mounted, written, moved, or detached (EBUSY)"
+        },
+        {
+          "id": "swap-pages",
+          "title": "Pages that MADV_PAGEOUT writes to swap come back with their data for the program and for read and write, are counted in /proc/swaps, meminfo, sysinfo, status, and vmstat, and give their slots back when discarded or unmapped"
+        },
+        {
+          "id": "swap-fork",
+          "title": "After a fork with pages in swap, parent and child each see the data from before it and their own changes, through more trips to swap"
+        },
+        {
+          "id": "swap-off",
+          "title": "swapoff while two processes read and write swapped pages brings each page back unchanged and ends the area"
+        },
+        {
+          "id": "swap-pressure",
+          "title": "When locked memory fills the machine, pages go to swap without being asked, their data is intact, and swapoff brings the rest back once memory is free"
+        },
+        {
           "id": "proc-fd-other",
           "title": "Refuse descriptor and private process access across users"
         },

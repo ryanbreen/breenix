@@ -4,7 +4,7 @@ use super::errno::{EBUSY, EINVAL, EIO, ENOENT, ENOMEM, ENXIO, EROFS};
 use super::userptr::copy_path_bytes_from_user;
 use super::SyscallResult;
 use crate::block::claims::Claim;
-use crate::block::BlockDevice;
+use crate::block::{loops, BlockDevice};
 use crate::fs::devfs::{self, disks};
 use crate::fs::namei::{self, Target};
 use crate::memory::swap::header::{self, PAGE};
@@ -43,6 +43,9 @@ pub fn sys_swapon(path: u64, flags: u32) -> SyscallResult {
         let request = header::request(flags).ok_or(EINVAL as u64)?;
         let node = node(path)?;
         let (device, claim) = disks::claimed(node, Claim::swap)?;
+        if let disks::Node::Loop(number) = node {
+            loops::sole_mount(number).map_err(|errno| errno as u64)?;
+        }
         if disks::holds_install(device.extent()).map_err(disks::table_errno)? {
             return Err(EBUSY as u64);
         }

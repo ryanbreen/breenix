@@ -395,6 +395,11 @@ fn k40_a_part_of_a_file_is_mounted_through_one_device() {
     assert_eq!(loops::sole_mount(30), Err(EBUSY));
     drop(second);
     assert_eq!(loops::sole_mount(30), Ok(()));
+
+    // A swap area writes its bytes as a mount does.
+    let swap = Claim::swap(loops::extent(32)).unwrap();
+    assert_eq!([30, 32].map(loops::sole_mount), [Err(EBUSY), Ok(())]);
+    drop(swap);
     for number in 30..=34 {
         loops::detach(number).unwrap();
     }
