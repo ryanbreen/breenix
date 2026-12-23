@@ -3,85 +3,86 @@
 //! have a 64 KiB budget. Entity bytes go directly to the caller's writer.
 #![forbid(unsafe_code)]
 pub mod auth;
+pub mod cookies;
+pub mod date;
+mod pace;
 #[cfg(test)]
 mod tests;
 pub mod url;
-use std::io::{self, BufRead, Read, Write};
+pub use pace::Paced;
+use std::io::{self, BufRead, BufReader, Read, Write};
 
 fn bad() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "malformed HTTP message")
 }
 
-pub fn request(
-    mut stream: impl Write,
-    authority: &[u8],
-    target: &[u8],
-    head: bool,
-    offset: u64,
-    since: Option<&str>,
-    authorization: Option<&[u8]>,
-) -> io::Result<()> {
-    if since.is_some_and(|s| s.bytes().any(|b| b.is_ascii_control())) {
-        return Err(bad());
-    }
-    let mut buf = fields(
-        if head { b"HEAD" } else { b"GET" },
-        authority,
-        target,
-        authorization,
-    )?;
-    if offset != 0 {
-        write!(buf, "Range: bytes={offset}-\r\n")?
-    } else if let Some(date) = since {
-        write!(buf, "If-Modified-Since: {date}\r\n")?
-    }
-    buf.write_all(b"\r\n")?;
-    stream.write_all(&buf)?;
-    stream.flush()
+/// A request under construction, with the fields wget always sends.
+pub struct Request {
+    line: Vec<u8>,
+    fields: Vec<(Vec<u8>, Vec<u8>)>,
 }
-/// The request line and the fields every request carries.
-fn fields(
-    method: &[u8],
-    authority: &[u8],
-    target: &[u8],
-    authorization: Option<&[u8]>,
-) -> io::Result<Vec<u8>> {
-    if authority.is_empty()
-        || !target.starts_with(b"/")
-        || authority
+impl Request {
+    pub fn new(method: &[u8], authority: &[u8], target: &[u8]) -> io::Result<Self> {
+        if !token(method)
+            || authority.is_empty()
+            || !target.starts_with(b"/")
+            || authority
+                .iter()
+                .chain(target)
+                .any(|b| !b.is_ascii_graphic())
+        {
+            return Err(bad());
+        }
+        let mut request = Self {
+            line: [method, b" ", target, b" HTTP/1.1\r\n"].concat(),
+            fields: Vec::new(),
+        };
+        request.set(b"Host", authority)?;
+        request.set(b"User-Agent", b"Wget")?;
+        request.set(b"Accept", b"*/*")?;
+        request.set(b"Accept-Encoding", b"identity")?;
+        request.set(b"Connection", b"close")?;
+        Ok(request)
+    }
+    /// Set a field. A later value replaces an earlier one.
+    pub fn set(&mut self, name: &[u8], value: &[u8]) -> io::Result<()> {
+        if !token(name) || value.iter().any(|b| b.is_ascii_control() && *b != 9) {
+            return Err(bad());
+        }
+        let new = (name.to_vec(), value.to_vec());
+        match self.position(name) {
+            Some(at) => self.fields[at] = new,
+            None => self.fields.push(new),
+        }
+        Ok(())
+    }
+    pub fn remove(&mut self, name: &[u8]) {
+        if let Some(at) = self.position(name) {
+            self.fields.remove(at);
+        }
+    }
+    fn position(&self, name: &[u8]) -> Option<usize> {
+        self.fields
             .iter()
-            .chain(target)
-            .any(|b| !b.is_ascii_graphic())
-        || authorization.is_some_and(|s| s.iter().any(u8::is_ascii_control))
-    {
-        return Err(bad());
+            .position(|(key, _)| key.eq_ignore_ascii_case(name))
     }
-    let mut buf = [method, b" ", target, b" HTTP/1.1\r\nHost: ", authority].concat();
-    buf.write_all(b"\r\nUser-Agent: Wget\r\nAccept: */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n")?;
-    if let Some(credentials) = authorization {
-        buf.write_all(b"Authorization: ")?;
-        buf.write_all(credentials)?;
-        buf.write_all(b"\r\n")?;
+    /// Send the request. A body is form data unless a field says otherwise.
+    pub fn send(mut self, mut stream: impl Write, body: Option<&[u8]>) -> io::Result<()> {
+        if let Some(body) = body {
+            if self.position(b"Content-Type").is_none() {
+                self.set(b"Content-Type", b"application/x-www-form-urlencoded")?;
+            }
+            self.set(b"Content-Length", body.len().to_string().as_bytes())?;
+        }
+        let mut wire = self.line;
+        for (name, value) in &self.fields {
+            wire.extend([name, &b": "[..], value, b"\r\n"].concat());
+        }
+        wire.extend(b"\r\n");
+        wire.extend(body.unwrap_or_default());
+        stream.write_all(&wire)?;
+        stream.flush()
     }
-    Ok(buf)
-}
-/// A POST of BODY, sent as form data the way wget's --post-data sends it.
-pub fn post(
-    mut stream: impl Write,
-    authority: &[u8],
-    target: &[u8],
-    authorization: Option<&[u8]>,
-    body: &[u8],
-) -> io::Result<()> {
-    let mut buf = fields(b"POST", authority, target, authorization)?;
-    write!(
-        buf,
-        "Content-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n",
-        body.len()
-    )?;
-    buf.write_all(body)?;
-    stream.write_all(&buf)?;
-    stream.flush()
 }
 
 enum Framing {
@@ -91,6 +92,7 @@ enum Framing {
 }
 pub struct Response {
     pub status: u16,
+    pub reason: Vec<u8>,
     fields: Vec<(Vec<u8>, Vec<u8>)>,
     framing: Framing,
 }
@@ -106,14 +108,17 @@ fn line(input: &mut impl BufRead, budget: &mut u64) -> io::Result<Vec<u8>> {
     }
     Ok(row)
 }
+/// A token of RFC 9110 section 5.6.2, such as a method or a field name.
+pub fn token(word: &[u8]) -> bool {
+    !word.is_empty()
+        && word
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_|~\x60".contains(b))
+}
 fn field(row: &[u8]) -> io::Result<(&[u8], &[u8])> {
     let i = row.iter().position(|&b| b == b':').ok_or_else(bad)?;
     let key = &row[..i];
-    if key.is_empty()
-        || key
-            .iter()
-            .any(|b| !(b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_|~\x60".contains(b)))
-    {
+    if !token(key) {
         return Err(bad());
     }
     Ok((key, row[i + 1..].trim_ascii()))
@@ -234,44 +239,169 @@ impl Response {
             };
             return Ok(Self {
                 status,
+                reason: first.get(13..).unwrap_or_default().to_vec(),
                 fields,
                 framing,
             });
         }
     }
     pub fn copy_body(self, input: &mut impl BufRead, mut out: impl Write) -> io::Result<u64> {
-        match self.framing {
-            Framing::Close => io::copy(input, &mut out),
-            Framing::Length(n) => exact(input, &mut out, n),
-            Framing::Chunked => {
-                let mut total = 0u64;
+        let mut body = self.body(input);
+        io::copy(&mut body, &mut out)
+    }
+    /// Like copy_body, undoing the gzip or deflate coding of the reply. The
+    /// result is the length of the body as it arrived.
+    pub fn copy_decoded(self, input: &mut impl BufRead, mut out: impl Write) -> io::Result<u64> {
+        let coding = self.header(b"Content-Encoding").unwrap_or_default();
+        let coding = coding.to_ascii_lowercase();
+        let zipped = match coding.as_slice() {
+            b"" | b"identity" => return self.copy_body(input, out),
+            b"gzip" | b"x-gzip" => true,
+            b"deflate" => false,
+            _ => return Err(io::Error::other(UnknownCoding)),
+        };
+        let mut body = BufReader::new(self.body(input));
+        // A reply to HEAD, and an empty one, has nothing to decode.
+        let Some(&first) = body.fill_buf()?.first() else {
+            return Ok(0);
+        };
+        // The coding is a zlib stream (RFC 9110 section 8.4.1.2), but some
+        // servers send bare DEFLATE data. A zlib stream starts with method 8.
+        let format = match first {
+            _ if zipped => bu_flate::Format::Gzip,
+            first if first & 15 == 8 => bu_flate::Format::Zlib,
+            _ => bu_flate::Format::Raw,
+        };
+        bu_flate::decode(&mut body, &mut out, format, &mut Default::default())?;
+        // Check the framing of the rest too.
+        io::copy(&mut body, &mut io::sink())?;
+        Ok(body.get_ref().count)
+    }
+    fn body<R: BufRead>(self, input: R) -> Body<R> {
+        Body {
+            input,
+            state: match self.framing {
+                Framing::Close => State::Close,
+                Framing::Length(n) => State::Counted(n),
+                Framing::Chunked => State::Size,
+            },
+            chunked: matches!(self.framing, Framing::Chunked),
+            count: 0,
+        }
+    }
+    /// The file name of a Content-Disposition field (RFC 6266), without any
+    /// directory. Names that no file can have give None.
+    pub fn disposition(&self) -> Option<Vec<u8>> {
+        let mut rest = url::split(self.header(b"Content-Disposition")?, b';').1;
+        while !rest.is_empty() {
+            let (key, tail) = url::split(rest, b'=');
+            let tail = tail.trim_ascii_start();
+            let mut value = Vec::new();
+            if let Some(mut quoted) = tail.strip_prefix(b"\"") {
                 loop {
-                    let row = line(input, &mut 8192)?;
-                    let n = number(row.split(|b| *b == b';').next().unwrap().trim_ascii(), 16)?;
-                    if n == 0 {
-                        break;
-                    }
-                    total = total.checked_add(n).ok_or_else(bad)?;
-                    exact(input, &mut out, n)?;
-                    if !line(input, &mut 2)?.is_empty() {
-                        return Err(bad());
+                    let (&byte, after) = quoted.split_first()?;
+                    quoted = after;
+                    match byte {
+                        b'"' => break,
+                        // Some servers send a path with plain backslashes.
+                        b'\\' if matches!(after, [b'"' | b'\\', ..]) => {
+                            value.push(after[0]);
+                            quoted = &after[1..];
+                        }
+                        _ => value.push(byte),
                     }
                 }
-                let mut remaining = 65536;
-                loop {
-                    let row = line(input, &mut remaining)?;
-                    if row.is_empty() {
-                        return Ok(total);
+                rest = url::split(quoted, b';').1;
+            } else {
+                let (word, after) = url::split(tail, b';');
+                value.extend(word.trim_ascii());
+                rest = after;
+            }
+            if key.trim_ascii().eq_ignore_ascii_case(b"filename") {
+                let name = value.rsplit(|b| matches!(b, b'/' | b'\\')).next()?;
+                let usable = !matches!(name, b"" | b"." | b"..")
+                    && !name.iter().any(|b| b.is_ascii_control());
+                return usable.then(|| name.to_vec());
+            }
+        }
+        None
+    }
+}
+
+/// The reply has a Content-Encoding that copy_decoded cannot undo.
+#[derive(Debug)]
+pub struct UnknownCoding;
+impl std::fmt::Display for UnknownCoding {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("unrecognized content encoding")
+    }
+}
+impl std::error::Error for UnknownCoding {}
+
+enum State {
+    /// The end of the connection ends the body.
+    Close,
+    /// This many bytes are left, of the body or of a chunk.
+    Counted(u64),
+    /// A chunk's size line comes next.
+    Size,
+    Done,
+}
+/// The bytes of a body, without its framing.
+struct Body<R> {
+    input: R,
+    state: State,
+    chunked: bool,
+    count: u64,
+}
+impl<R: BufRead> Read for Body<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        loop {
+            match self.state {
+                State::Close => {
+                    let n = self.input.read(buf)?;
+                    self.count += n as u64;
+                    return Ok(n);
+                }
+                State::Done => return Ok(0),
+                State::Counted(0) if !self.chunked => self.state = State::Done,
+                State::Counted(0) => {
+                    if !line(&mut self.input, &mut 2)?.is_empty() {
+                        return Err(bad());
                     }
-                    field(&row)?;
+                    self.state = State::Size;
+                }
+                State::Counted(left) => {
+                    let n = self.input.by_ref().take(left).read(buf)?;
+                    if n == 0 {
+                        return Err(io::ErrorKind::UnexpectedEof.into());
+                    }
+                    self.state = State::Counted(left - n as u64);
+                    self.count += n as u64;
+                    return Ok(n);
+                }
+                State::Size => {
+                    let row = line(&mut self.input, &mut 8192)?;
+                    let size = url::split(&row, b';').0.trim_ascii();
+                    self.state = match number(size, 16)? {
+                        0 => {
+                            let mut budget = 65536;
+                            loop {
+                                let row = line(&mut self.input, &mut budget)?;
+                                if row.is_empty() {
+                                    break;
+                                }
+                                field(&row)?;
+                            }
+                            State::Done
+                        }
+                        n => State::Counted(n),
+                    }
                 }
             }
         }
     }
-}
-fn exact(input: &mut impl BufRead, out: &mut impl Write, n: u64) -> io::Result<u64> {
-    if io::copy(&mut input.take(n), out)? != n {
-        return Err(io::ErrorKind::UnexpectedEof.into());
-    }
-    Ok(n)
 }

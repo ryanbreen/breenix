@@ -68,7 +68,7 @@ pub(super) fn serve(mut stream: TcpStream, listener: TcpListener, port: u16) -> 
             )?;
             stream.write_all(b"HTTP/1.1 304 Not Modified\r\nConnection: close\r\n\r\n")
         }
-        49407 => binary(stream),
+        49407 | 49418 => binary(stream),
         49409 => digest(stream, listener),
         49401 => {
             request(&stream, b"GET", b"/bytes")?;
@@ -162,10 +162,11 @@ fn binary(stream: TcpStream) -> io::Result<()> {
             }
             b"SYST\r\n" => out.write_all(b"215 UNIX Type: L8\r\n")?,
             b"PWD\r\n" => out.write_all(b"257 \"/\"\r\n")?,
-            b"TYPE I\r\n" => {
-                binary = true;
+            b"TYPE I\r\n" | b"TYPE A\r\n" => {
+                binary = line.ends_with(b"I\r\n");
                 out.write_all(b"200 OK\r\n")?
             }
+            b"CWD pub\r\n" => out.write_all(b"250 OK\r\n")?,
             b"SIZE raw\r\n" => out.write_all(b"213 4\r\n")?,
             b"MDTM raw\r\n" => out.write_all(b"500 Unsupported\r\n")?,
             b"PASV\r\n" | b"EPSV\r\n" => {
@@ -178,12 +179,17 @@ fn binary(stream: TcpStream) -> io::Result<()> {
                     write!(out, "227 Passive ({ip},{},{})\r\n", p / 256, p % 256)?
                 }
             }
-            b"RETR raw\r\n" if logged_in && binary => {
+            // The reference asks for a list of names in ASCII mode.
+            b"RETR raw\r\n" | b"NLST\r\n" if logged_in && binary == line.starts_with(b"R") => {
                 let listener = data.ok_or_else(|| io::Error::other("missing data connection"))?;
                 listener.set_nonblocking(true)?;
                 let (mut payload, _) = listener.accept()?;
                 out.write_all(b"150 Opening\r\n")?;
-                payload.write_all(b"\xff\r\n\0")?;
+                payload.write_all(if binary {
+                    b"\xff\r\n\0"
+                } else {
+                    b"one\r\ntwo\r\n"
+                })?;
                 drop(payload);
                 return out.write_all(b"226 Sent\r\n");
             }

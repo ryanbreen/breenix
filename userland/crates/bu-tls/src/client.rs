@@ -1,5 +1,16 @@
 use super::*;
 
+/// Certificate authorities that the user names.
+pub struct Authorities(Vec<Vec<u8>>);
+impl Authorities {
+    /// Read PEM or DER certificates. None when the text holds no authority.
+    pub fn read(text: &[u8]) -> Option<Self> {
+        let mut roots = Vec::new();
+        cert::import(text, &mut roots);
+        (!roots.is_empty()).then_some(Self(roots))
+    }
+}
+
 /// Blocking HTTP transport. A truncated stream is an error, including EOF
 /// without an authenticated close_notify. Each direction has its own keys.
 pub struct Client<S> {
@@ -14,8 +25,15 @@ pub struct Client<S> {
 impl<S: Read + Write> Client<S> {
     /// Disabling path and name validation leaves CertificateVerify, Finished,
     /// and record authentication mandatory.
-    pub fn connect(mut stream: S, host: &[u8], check_certificate: bool) -> io::Result<Self> {
+    pub fn connect(stream: S, host: &[u8], check_certificate: bool) -> io::Result<Self> {
         let roots = check_certificate.then(cert::anchors).transpose()?;
+        Self::handshake(stream, host, roots)
+    }
+    /// Trust only these authorities, in place of the system's.
+    pub fn connect_trusting(stream: S, host: &[u8], roots: &Authorities) -> io::Result<Self> {
+        Self::handshake(stream, host, Some(roots.0.clone()))
+    }
+    fn handshake(mut stream: S, host: &[u8], roots: Option<Vec<Vec<u8>>>) -> io::Result<Self> {
         let private = random()?;
         let p256 = ec::Secret::new(random()?);
         let mut hs = Handshake {

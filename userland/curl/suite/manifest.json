@@ -171,6 +171,432 @@
       "env": {
         "LOOPBACK_PEER": "1"
       }
+    },
+    {
+      "id": "form",
+      "argv": [
+        "-s",
+        "-F",
+        "name=a value",
+        "-F",
+        "file=@up.txt;type=text/x-note",
+        "-F",
+        "text=<up.txt",
+        "--form-string",
+        "raw=@up.txt",
+        "http://127.0.0.1:49416/echo"
+      ],
+      "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      },
+      "fixture": "inputs"
+    },
+    {
+      "id": "query",
+      "argv": [
+        "-s",
+        "-G",
+        "--data-urlencode",
+        "q=a b&c",
+        "--data-urlencode",
+        "n@up.txt",
+        "-d",
+        "x=1",
+        "--url",
+        "http://127.0.0.1:49416/echo"
+      ],
+      "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      },
+      "fixture": "inputs"
+    },
+    {
+      "id": "data",
+      "argv": [
+        "-s",
+        "--data-ascii",
+        "@lines",
+        "--data-binary",
+        "@lines",
+        "--data-raw",
+        "@lines",
+        "http://127.0.0.1:49416/echo"
+      ],
+      "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      },
+      "fixture": "inputs"
+    },
+    {
+      "id": "json",
+      "argv": [
+        "-s",
+        "--json",
+        "{\"a\":1}",
+        "-A",
+        "agent/1",
+        "-e",
+        "http://from/",
+        "-b",
+        "k=v",
+        "--http1.1",
+        "http://127.0.0.1:49416/echo"
+      ],
+      "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      }
+    },
+    {
+      "id": "upload",
+      "argv": [
+        "-s",
+        "-T",
+        "up.txt",
+        "http://127.0.0.1:49416/echo/"
+      ],
+      "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      },
+      "fixture": "inputs"
+    },
+    {
+      "id": "logins",
+      "argv": [
+        "-s",
+        "--basic",
+        "--netrc-file",
+        "logins",
+        "http://127.0.0.1:49416/echo"
+      ],
+      "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      },
+      "fixture": "inputs"
+    },
+    {
+      "id": "limits",
+      "argv": [
+        "-s",
+        "--netrc-optional",
+        "--connect-timeout",
+        "5",
+        "-m",
+        "9",
+        "--limit-rate",
+        "100k",
+        "-N",
+        "http://127.0.0.1:49416/echo"
+      ],
+      "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      }
+    },
+    {
+      "id": "any-login",
+      "argv": [
+        "-s",
+        "--anyauth",
+        "-u",
+        "u:p",
+        "http://127.0.0.1:49416/auth"
+      ],
+      "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      }
+    },
+    {
+      "id": "bearer",
+      "argv": [
+        "-s",
+        "--oauth2-bearer",
+        "token",
+        "--compressed",
+        "http://127.0.0.1:49416/echo",
+        "http://127.0.0.1:49416/packed"
+      ],
+      "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      }
+    },
+    {
+      "id": "error-body",
+      "argv": [
+        "-s",
+        "--fail-with-body",
+        "http://127.0.0.1:49416/gone",
+        "http://127.0.0.1:49416/echo"
+      ],
+      "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      }
+    },
+    {
+      "id": "headers",
+      "argv": [
+        "-sL",
+        "--max-redirs",
+        "1",
+        "-D",
+        "heads",
+        "--create-dirs",
+        "-o",
+        "new/dir/body",
+        "http://127.0.0.1:49416/hop"
+      ],
+      "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      },
+      "tree": [
+        "heads",
+        "new"
+      ]
+    },
+    {
+      "id": "part",
+      "argv": [
+        "-s",
+        "-r",
+        "2-4",
+        "http://127.0.0.1:49416/digits"
+      ],
+      "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      }
+    },
+    {
+      "id": "rest",
+      "argv": [
+        "-s",
+        "-C",
+        "-",
+        "-o",
+        "part",
+        "http://127.0.0.1:49416/digits"
+      ],
+      "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      },
+      "fixture": "inputs",
+      "tree": [
+        "part"
+      ]
+    },
+    {
+      "id": "config",
+      "argv": [
+        "-q",
+        "-K",
+        "settings"
+      ],
+      "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      },
+      "fixture": "startup"
+    },
+    {
+      "id": "startup",
+      "argv": [
+        "-s",
+        "http://127.0.0.1:49416/echo"
+      ],
+      "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      },
+      "fixture": "startup"
+    },
+    {
+      "id": "jar",
+      "argv": [
+        "-sL",
+        "-b",
+        "",
+        "-c",
+        "jar",
+        "http://127.0.0.1:49416/login"
+      ],
+      "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      },
+      "tree": [
+        "jar"
+      ]
+    },
+    {
+      "id": "jar-sent",
+      "argv": [
+        "-s",
+        "-b",
+        "jar",
+        "http://127.0.0.1:49416/echo"
+      ],
+      "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      },
+      "fixture": "inputs"
+    },
+    {
+      "id": "proxy",
+      "argv": [
+        "-s",
+        "-x",
+        "127.0.0.1:49416",
+        "--noproxy",
+        "127.0.0.1",
+        "http://example.test/page",
+        "http://127.0.0.1:49416/echo"
+      ],
+      "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      }
+    },
+    {
+      "id": "connect-to",
+      "argv": [
+        "-s",
+        "--connect-to",
+        "example.test:80:127.0.0.1:49416",
+        "http://example.test/echo"
+      ],
+      "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      }
+    },
+    {
+      "id": "trusted",
+      "argv": [
+        "-s",
+        "--location-trusted",
+        "-u",
+        "u:p",
+        "--resolve",
+        "localhost:49416:127.0.0.1",
+        "http://127.0.0.1:49416/far"
+      ],
+      "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      }
+    },
+    {
+      "id": "since",
+      "argv": [
+        "-s",
+        "-z",
+        "old.txt",
+        "-R",
+        "-o",
+        "out",
+        "http://127.0.0.1:49416/dated"
+      ],
+      "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      },
+      "fixture": "inputs",
+      "tree": [
+        {
+          "path": "out",
+          "mtime": true
+        }
+      ]
+    },
+    {
+      "id": "retry",
+      "argv": [
+        "--no-progress-meter",
+        "--retry",
+        "3",
+        "--retry-delay",
+        "1",
+        "--retry-max-time",
+        "9",
+        "--retry-all-errors",
+        "http://127.0.0.1:49416/flaky"
+      ],
+      "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      }
+    },
+    {
+      "id": "into",
+      "argv": [
+        "-s",
+        "--remote-name-all",
+        "-J",
+        "--create-dirs",
+        "--output-dir",
+        "got",
+        "http://127.0.0.1:49416/named",
+        "http://127.0.0.1:49416/files/b.txt"
+      ],
+      "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      },
+      "tree": [
+        "got"
+      ]
+    },
+    {
+      "id": "literal",
+      "argv": [
+        "-s",
+        "-g",
+        "http://127.0.0.1:49416/echo/[1-2]{a}"
+      ],
+      "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      }
+    },
+    {
+      "id": "authority",
+      "argv": [
+        "-sSf",
+        "--proto",
+        "=https",
+        "--tlsv1.2",
+        "--cacert",
+        "ca.pem",
+        "https://127.0.0.1:49405/secure"
+      ],
+      "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      },
+      "fixture": "authority"
+    },
+    {
+      "id": "names",
+      "argv": [
+        "-s",
+        "-l",
+        "ftp://127.0.0.1:49418/pub/"
+      ],
+      "source": "gnu",
+      "env": {
+        "LOOPBACK_PEER": "1"
+      }
     }
   ]
 }

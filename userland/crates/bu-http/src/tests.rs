@@ -5,14 +5,9 @@ use super::Response;
 #[test]
 fn post_carries_the_body() {
     let mut wire = Vec::new();
-    super::post(
-        &mut wire,
-        b"h:80",
-        b"/notes",
-        Some(b"Basic eA=="),
-        b"title=\xffbeans",
-    )
-    .unwrap();
+    let mut post = super::Request::new(b"POST", b"h:80", b"/notes").unwrap();
+    post.set(b"Authorization", b"Basic eA==").unwrap();
+    post.send(&mut wire, Some(b"title=\xffbeans")).unwrap();
     assert_eq!(
         wire,
         &b"POST /notes HTTP/1.1\r\nHost: h:80\r\nUser-Agent: Wget\r\nAccept: */*\r\n\
@@ -21,7 +16,9 @@ fn post_carries_the_body() {
            title=\xffbeans"[..]
     );
     let mut get = Vec::new();
-    super::request(&mut get, b"h", b"/", false, 3, None, None).unwrap();
+    let mut request = super::Request::new(b"GET", b"h", b"/").unwrap();
+    request.set(b"Range", b"bytes=3-").unwrap();
+    request.send(&mut get, None).unwrap();
     assert_eq!(
         get,
         &b"GET / HTTP/1.1\r\nHost: h\r\nUser-Agent: Wget\r\nAccept: */*\r\n\
@@ -53,5 +50,69 @@ fn incomplete_or_conflicting_framing() {
         assert!(Response::read(&mut stream, false, io::sink())
             .and_then(|r| r.copy_body(&mut stream, io::sink()))
             .is_err());
+    }
+}
+
+#[test]
+fn requests_reject_added_lines() {
+    use super::Request;
+    assert!(Request::new(b"GET", b"h", b"/a b").is_err());
+    assert!(Request::new(b"GET /x", b"h", b"/").is_err());
+    let mut request = Request::new(b"GET", b"h", b"/").unwrap();
+    assert!(request.set(b"X", b"1\r\nY: 2").is_err());
+    assert!(request.set(b"X: 1\r\nY", b"2").is_err());
+}
+
+#[test]
+fn content_codings() {
+    let mut packed = Vec::new();
+    let plain = b"plain text, plain text, plain text\n";
+    for (name, format) in [
+        ("gzip", bu_flate::Format::Gzip),
+        ("deflate", bu_flate::Format::Zlib),
+        ("Deflate", bu_flate::Format::Raw),
+    ] {
+        packed.clear();
+        bu_flate::encode(&mut &plain[..], &mut packed, format, 6, None, 0).unwrap();
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Encoding: {name}\r\nContent-Length: {}\r\n\r\n",
+            packed.len()
+        );
+        let wire = [head.as_bytes(), &packed].concat();
+        let decode = |mut wire: &[u8]| {
+            let mut out = Vec::new();
+            let reply = Response::read(&mut wire, false, io::sink())?;
+            reply.copy_decoded(&mut wire, &mut out).map(|n| (n, out))
+        };
+        assert_eq!(
+            decode(&wire).unwrap(),
+            (packed.len() as u64, plain.to_vec()),
+            "{name}"
+        );
+        assert!(decode(&wire[..wire.len() - 1]).is_err(), "{name}");
+    }
+}
+
+#[test]
+fn disposition_names_one_file() {
+    for (field, name) in [
+        ("attachment; filename=\"a b.txt\"", Some("a b.txt")),
+        (
+            "attachment; name=\"x;filename=y\"; FileName=c.txt ; z=1",
+            Some("c.txt"),
+        ),
+        ("inline; filename=\"../../etc/passwd\"", Some("passwd")),
+        ("attachment; filename=\"C:\\dir\\q\\\"t\"", Some("q\"t")),
+        ("attachment; filename=\"..\"", None),
+        ("attachment; filename=\"open", None),
+        ("attachment", None),
+    ] {
+        let wire = format!("HTTP/1.1 200 OK\r\nContent-Disposition: {field}\r\n\r\n");
+        let reply = Response::read(&mut wire.as_bytes(), false, io::sink()).unwrap();
+        assert_eq!(
+            reply.disposition().as_deref(),
+            name.map(str::as_bytes),
+            "{field}"
+        );
     }
 }
