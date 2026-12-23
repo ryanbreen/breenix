@@ -6,6 +6,7 @@ use crate::block::loop_channel::Backing;
 use crate::block::loops::{self, FileId, Handle};
 use crate::block::{stacked, BlockDevice, BlockError};
 use crate::syscall::errno::{EACCES, EBUSY, EEXIST, EINVAL, EIO, ENODEV, ENXIO};
+use crate::task::thread::{claim_for_kill, custody_word};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::ThreadId;
@@ -280,6 +281,68 @@ fn k40_autoclear_waits_for_a_mount_too() {
     wait_for("the unmount did not detach the device", || shared.closed.load(Ordering::SeqCst));
 }
 
+/// loop(4) ties autoclear to the last close, so an open right after it does not
+/// keep the file, whatever the worker is doing meanwhile.
+#[test]
+fn k40_an_open_after_the_last_close_does_not_find_the_file() {
+    let (node, shared) = (opened(45), image(4 * 512));
+    attach(45, &shared, Settings { autoclear: true, ..Settings::NEW }).unwrap();
+    // The worker is held in a sync, so it cannot see the last close before the
+    // next open.
+    shared.frozen.store(true, Ordering::SeqCst);
+    let view = loops::view(45);
+    let busy = std::thread::spawn(move || view.flush());
+    wait_for("the worker did not get the flush", || shared.syncs.load(Ordering::SeqCst) == 1);
+    drop(node);
+    let node = loops::open(45).unwrap();
+    let found = (loops::status(45).err(), node.num_blocks());
+    let next = image(8 * 512);
+    let early = attach(45, &next, Settings::NEW);
+    shared.frozen.store(false, Ordering::SeqCst);
+    assert_eq!(found, (Some(ENXIO), 0));
+    assert_eq!(node.read_block(0, &mut [0; 512]), Err(BlockError::OutOfBounds));
+    assert_eq!(early, Err(EBUSY), "the last file is still being closed");
+    assert_eq!(busy.join().unwrap(), Ok(()), "a request from before the close");
+
+    wait_for("the worker did not close the file", || attach(45, &next, Settings::NEW).is_ok());
+    assert!(shared.closed.load(Ordering::SeqCst));
+    assert_eq!((node.num_blocks(), loops::status(45).unwrap().flags), (8, 0));
+    loops::detach(45).unwrap();
+}
+
+/// A page fault is not in a syscall, so a SIGKILL could take its thread as it
+/// waits here, and the device's turn with it.
+#[test]
+fn k40_a_kill_waits_for_a_request_to_end() {
+    let (node, shared) = (opened(46), image(4 * 512));
+    attach(46, &shared, Settings::NEW).unwrap();
+    shared.frozen.store(true, Ordering::SeqCst);
+    let (send, word) = std::sync::mpsc::channel();
+    let view = loops::view(46);
+    let caller = std::thread::spawn(move || {
+        send.send(custody_word()).unwrap();
+        view.flush()
+    });
+    let word = word.recv().unwrap();
+    wait_for("the worker did not get the flush", || shared.syncs.load(Ordering::SeqCst) == 1);
+    let taken = claim_for_kill(&word);
+    shared.frozen.store(false, Ordering::SeqCst);
+    assert_eq!(caller.join().unwrap(), Ok(()));
+    assert!(!taken, "a kill took the thread that has the device's turn");
+    assert!(claim_for_kill(&word), "the request ended and the kill still waits");
+
+    // A thread that a kill took first does not begin a request, and its error
+    // is not the device's: BreenFS fails a mount for one of those.
+    let view = loops::view(46);
+    let refused = std::thread::spawn(move || {
+        assert!(claim_for_kill(&custody_word()));
+        view.read_block(0, &mut [0; 512])
+    });
+    assert_eq!(refused.join().unwrap(), Err(BlockError::KillClaimed));
+    assert_eq!(node.read_block(0, &mut [0; 512]), Ok(()));
+    loops::detach(46).unwrap();
+}
+
 #[test]
 fn k40_control_requests_add_find_and_remove_devices() {
     assert_eq!(loops::add(20), Ok(20));
@@ -302,9 +365,12 @@ fn k40_control_requests_add_find_and_remove_devices() {
     assert_eq!(loops::remove(20), Ok(20));
     assert!(loops::open(20).is_none());
 
-    // GET_FREE gives an existing device without a file, or a new one.
-    let free = loops::get_free().unwrap();
-    assert!(loops::attached(free).is_none() && loops::open(free).is_some());
+    // GET_FREE gives the first device without a file. No other test has a
+    // number as low as this one.
+    assert_eq!(loops::add(5), Ok(5));
+    assert_eq!(loops::get_free(), Ok(5));
+    assert!(loops::open(5).is_some());
+    assert_eq!(loops::status(5).err(), Some(ENXIO));
 }
 
 #[test]

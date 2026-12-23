@@ -21,6 +21,7 @@ fn block_error(error: breenfs_host_tests::block::BlockError) -> BlockError {
     use breenfs_host_tests::block::BlockError as E;
     match error {
         E::IoError => BlockError::IoError,
+        E::KillClaimed => BlockError::KillClaimed,
         E::VirtioRead(f) => BlockError::VirtioRead(crate::block::read_failure::VirtioReadFailure {
             reason: f.reason,
             stage: f.stage,

@@ -148,6 +148,8 @@ pub enum BlockError {
     OutOfMemory,
     /// I/O error occurred during operation
     IoError,
+    /// A kill has claimed the calling thread, and no request was issued.
+    KillClaimed,
     VirtioRead(VirtioReadFailure),
     AhciRead(read_failure::AhciReadError),
     /// Block number is out of bounds
@@ -168,6 +170,7 @@ impl fmt::Display for BlockError {
             BlockError::NoSpace => write!(f, "no space left"),
             BlockError::OutOfMemory => write!(f, "out of memory"),
             BlockError::IoError => write!(f, "I/O error"),
+            BlockError::KillClaimed => write!(f, "no request issued for a killed thread"),
             BlockError::VirtioRead(failure) => failure.fmt(f),
             BlockError::AhciRead(error) => error.fmt(f),
             BlockError::OutOfBounds => write!(f, "block number out of bounds"),
