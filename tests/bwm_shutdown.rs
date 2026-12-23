@@ -86,7 +86,7 @@ fn direct_spawn_starts_with_fresh_signal_state() {
 // Execute the hotkey, libbreenix wrapper and both kernel spawn bodies. Only
 // allocation/loading and unrelated process attributes are replaced by the fake.
 #[test]
-fn hotkey_spawn_delivers_term_with_default_action_on_both_spawn_paths() {
+fn a_spawned_app_gets_the_session_and_default_signals_on_both_spawn_paths() {
     use std::{fs, process::Command};
     let root = std::path::Path::new(file!()).canonicalize().unwrap()
         .parent().unwrap().parent().unwrap().to_path_buf();
@@ -117,7 +117,8 @@ fn hotkey_spawn_delivers_term_with_default_action_on_both_spawn_paths() {
         .replace("@RESERVE_CHILD@", &item(&process, "pub fn reserve_child("))
         .replace("@SPAWN_X86@", &item(&manager[first..], spawn_method))
         .replace("@SPAWN_ARM@", &item(&manager[second..], spawn_method).replace("fn spawn_process<", "fn spawn_arm<"))
-        .replace("@WRAPPER@", &item(&wrapper, "pub fn spawn(path:"))
+        .replace("@WRAPPER@", &["pub fn spawn(path:", "pub fn spawnv(path:", "fn inherited_environment("]
+            .map(|marker| item(&wrapper, marker)).join("\n"))
         .replace("@HOTKEY@", &item(&launch, "pub(super) fn execute_hotkey_action").replace("pub(super)", ""));
     let dir = std::env::temp_dir().join(format!("bwm-spawn-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
@@ -125,9 +126,12 @@ fn hotkey_spawn_delivers_term_with_default_action_on_both_spawn_paths() {
     let binary = dir.join("spawn-check");
     fs::write(&source, fixture).unwrap();
     let build = Command::new("rustc").args(["--edition=2021", "--test", "-Dwarnings"])
+        .args(["--cfg", "feature=\"std\"", "--check-cfg", "cfg(test)", "--check-cfg", "cfg(feature, values(\"std\"))"])
         .arg(&source).arg("-o").arg(&binary).output().unwrap();
     assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
-    let run = Command::new(&binary).output().unwrap();
+    let session = ["HOME=/home/ud", "USER=ud", "LOGNAME=ud", "SHELL=/bin/bsh", "PATH=/usr/bin:/bin:/usr/local/bin"];
+    let run = Command::new(&binary).envs(session.map(|v| v.split_once('=').unwrap()))
+        .env("SESSION", session.join(" ")).output().unwrap();
     assert!(run.status.success(), "{}{}", String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
     fs::remove_dir_all(dir).unwrap();
 }

@@ -101,9 +101,9 @@ mod fs {
         }
     }
     pub mod namei {
-        pub struct SharedWorkingDir;
+        pub struct SharedWorkingDir(pub &'static str);
         impl SharedWorkingDir {
-            pub fn try_copy(&self) -> Result<Self, std::alloc::AllocError> { Ok(Self) }
+            pub fn try_copy(&self) -> Result<Self, std::alloc::AllocError> { Ok(Self(self.0)) }
         }
     }
 }
@@ -114,14 +114,14 @@ struct Thread;
 struct Process {
     signals: SignalState, pgid: ProcessId, cwd: SharedWorkingDir, cred: (), nice: i8, ioprio: u16,
     oom_score_adj: fs::procfs::oom_score_adj::Adj, persona: u32, login_tag: u64, group_exit_code: Option<i32>,
-    limits: Arc<process::limits::Limits>, children: ChildList,
+    limits: Arc<process::limits::Limits>, children: ChildList, environment: Vec<Vec<u8>>,
 }
 impl Process {
     fn loaded() -> Result<Self, std::alloc::AllocError> {
         Ok(Self {
-            signals: @SIGNALS@, pgid: ProcessId(1), cwd: SharedWorkingDir, cred: (), nice: 0, ioprio: 0,
+            signals: @SIGNALS@, pgid: ProcessId(1), cwd: SharedWorkingDir("/"), cred: (), nice: 0, ioprio: 0,
             oom_score_adj: fs::procfs::oom_score_adj::Adj::default(), persona: 0, login_tag: 0, group_exit_code: None,
-            limits: Arc::new(process::limits::Limits), children: ChildList::new(),
+            limits: Arc::new(process::limits::Limits), children: ChildList::new(), environment: Vec::new(),
         })
     }
     @ADD_CHILD@
@@ -171,7 +171,7 @@ impl Manager {
     // uses the production Process initializer and SignalState implementation.
     fn build_process_with_argv_at(
         &mut self, pid: ProcessId, _: String, _: exec_elf::ProcessImage<'_>, _: &[&[u8]],
-        _: &(), _: Option<ProcessId>, inherit: Option<SpawnInherit>,
+        environment: &[&[u8]], _: &(), _: Option<ProcessId>, inherit: Option<SpawnInherit>,
         _: task::process_task::ReclaimRoom,
     ) -> Result<Option<Thread>, &'static str> {
         self.events.push("load-child");
@@ -185,6 +185,7 @@ impl Manager {
         assert_eq!(process.oom_score_adj, fs::procfs::oom_score_adj::Adj { value: 250, floor: 100 });
         assert_eq!((process.persona, process.login_tag), (0x20000, 77));
         child.limits = inherit.limits;
+        child.environment = environment.iter().map(|v| v.to_vec()).collect();
         self.processes.0.insert(pid, child);
         Ok(Some(Thread))
     }
@@ -203,10 +204,15 @@ mod libbreenix {
         impl Pid { fn from_raw(value: u64) -> Self { Self(value) } pub fn raw(self) -> u64 { self.0 } }
         mod nr { pub const SPAWN: u64 = 0x1234; }
         mod raw {
-            pub unsafe fn syscall2(nr: u64, path: u64, argv: u64) -> u64 {
+            pub unsafe fn syscall3(nr: u64, path: u64, _: u64, envp: u64) -> u64 {
                 assert_eq!(nr, super::nr::SPAWN);
                 assert_eq!(std::ffi::CStr::from_ptr(path as *const i8).to_bytes(), b"/usr/bin/bterm");
-                assert_eq!(argv, 0);
+                let mut environment = Vec::new();
+                let mut next = envp as *const *const i8;
+                while !(*next).is_null() {
+                    environment.push(std::ffi::CStr::from_ptr(*next).to_bytes());
+                    next = next.add(1);
+                }
                 crate::KERNEL.with(|kernel| {
                     let mut kernel = kernel.borrow_mut();
                     let m = kernel.as_mut().unwrap();
@@ -219,9 +225,9 @@ mod libbreenix {
                     let name = "bterm".into();
                     let parent = crate::ProcessId(1);
                     let (pid, _) = if m.arm {
-                        m.spawn_arm(parent, name, &[][..], &[], None, room)
+                        m.spawn_arm(parent, name, &[][..], &[], &environment, None, room)
                     } else {
-                        m.spawn_process(parent, name, &[][..], &[], None, room)
+                        m.spawn_process(parent, name, &[][..], &[], &environment, None, room)
                     }.unwrap();
                     pid.as_u64()
                 })
@@ -275,5 +281,39 @@ fn child_term_is_deliverable_and_default_while_parent_remains_blocked() {
             assert!(parent.signals.get_handler(SIGTERM).is_handler());
             assert_eq!(parent.signals.next_deliverable_signal(), None);
         });
+    }
+}
+
+// #4461: bwm starts a program with `spawn`; the launcher and Files use `spawnv`.
+#[test]
+fn an_app_starts_with_the_sessions_environment_in_the_users_home() {
+    let session = std::env::var("SESSION").unwrap();
+    for arm in [false, true] {
+        for with_arguments in [false, true] {
+            let mut parent = Process::loaded().unwrap();
+            parent.ioprio = 16391;
+            parent.oom_score_adj = fs::procfs::oom_score_adj::Adj { value: 250, floor: 100 };
+            parent.persona = 0x20000;
+            parent.login_tag = 77;
+            parent.cwd = SharedWorkingDir("/home/ud");
+            parent.signals.block_signals(sig_mask(SIGTERM));
+            parent.signals.set_handler(SIGTERM, SignalAction { handler: 0x1000, ..SignalAction::default() });
+            let rows = BTreeMap::from([(ProcessId(1), parent)]);
+            KERNEL.with(|k| *k.borrow_mut() = Some(Manager { processes: Rows(rows), ready_queue: Vec::new(), arm, events: Vec::new() }));
+            if with_arguments {
+                let argv = [c"bterm".as_ptr().cast(), std::ptr::null()];
+                libbreenix::process::spawnv(b"/usr/bin/bterm\0", argv.as_ptr()).unwrap();
+            } else {
+                execute_hotkey_action(&HotkeyAction::Exec(b"/usr/bin/bterm".to_vec()), &[], &mut children::Children::default());
+            }
+            KERNEL.with(|k| {
+                let k = k.borrow();
+                let child = k.as_ref().unwrap().processes.live_row(&ProcessId(2)).unwrap();
+                assert_eq!(child.cwd.0, "/home/ud");
+                for variable in session.split(' ') {
+                    assert!(child.environment.iter().any(|v| v == variable.as_bytes()), "{variable} is missing");
+                }
+            });
+        }
     }
 }

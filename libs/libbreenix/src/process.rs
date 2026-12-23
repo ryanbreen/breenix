@@ -11,6 +11,17 @@ use crate::types::{Fd, Pid, Tid};
 pub const PR_SET_CHILD_SUBREAPER: i32 = 0x42520007;
 pub const PR_GET_CHILD_SUBREAPER: i32 = 0x42520008;
 
+/// prctl(2)'s requests about capabilities and no_new_privs
+/// (`docs/users/capabilities.md`), with their published numbers (rust-lang
+/// libc crate), also in sys/prctl.h.
+pub const PR_CAPBSET_READ: i32 = 23;
+pub const PR_CAPBSET_DROP: i32 = 24;
+pub const PR_GET_SECUREBITS: i32 = 27;
+pub const PR_SET_SECUREBITS: i32 = 28;
+pub const PR_SET_NO_NEW_PRIVS: i32 = 38;
+pub const PR_GET_NO_NEW_PRIVS: i32 = 39;
+pub const PR_CAP_AMBIENT: i32 = 47;
+
 /// Adopt orphaned descendants at this process instead of the next subreaper
 /// ancestor or init. Not inherited by fork; kept across exec.
 pub fn set_child_subreaper(enabled: bool) -> Result<(), Error> {
@@ -227,7 +238,7 @@ fn inherited_environment() -> *const *const u8 {
 ///
 /// Creates a child process directly without fork+exec, avoiding
 /// MAP_SHARED page table duplication issues. The child inherits the
-/// parent's process group, session, and cwd.
+/// parent's process group, session, cwd, and environment.
 ///
 /// # Arguments
 /// * `path` - Null-terminated path to the ELF binary (e.g., b"/bin/blauncher\0")
@@ -238,7 +249,7 @@ fn inherited_environment() -> *const *const u8 {
 pub fn spawn(path: &[u8]) -> Result<Pid, Error> {
     debug_assert!(path.last() == Some(&0), "spawn path must be null-terminated");
     let ret = unsafe {
-        raw::syscall2(nr::SPAWN, path.as_ptr() as u64, 0)
+        raw::syscall3(nr::SPAWN, path.as_ptr() as u64, 0, inherited_environment() as u64)
     };
     Error::from_syscall(ret as i64).map(Pid::from_raw)
 }
@@ -254,7 +265,7 @@ pub fn spawn(path: &[u8]) -> Result<Pid, Error> {
 pub fn spawnv(path: &[u8], argv: *const *const u8) -> Result<Pid, Error> {
     debug_assert!(path.last() == Some(&0), "spawnv path must be null-terminated");
     let ret = unsafe {
-        raw::syscall2(nr::SPAWN, path.as_ptr() as u64, argv as u64)
+        raw::syscall3(nr::SPAWN, path.as_ptr() as u64, argv as u64, inherited_environment() as u64)
     };
     Error::from_syscall(ret as i64).map(Pid::from_raw)
 }

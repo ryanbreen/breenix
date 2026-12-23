@@ -225,14 +225,14 @@ impl Arguments {
         Ok(args)
     }
 
-    /// The argument list of spawn(path, argv), under exec's ARG_MAX. A NULL or
-    /// empty list gives the child its pathname as argv[0]; the child's
-    /// environment is the kernel's default one.
-    pub fn for_spawn(path: impl AsRef<[u8]>, argv: u64) -> Result<Self, u64> {
+    /// The lists of spawn(path, argv, envp), under exec's ARG_MAX. A NULL or
+    /// empty argument list gives the child its pathname as argv[0]; a NULL
+    /// environment is an empty one, as exec's is.
+    pub fn for_spawn(path: impl AsRef<[u8]>, argv: u64, envp: u64) -> Result<Self, u64> {
         let path = path.as_ref();
-        let args = Self::copy_from_user(path, argv, 0)?;
+        let args = Self::copy_from_user(path, argv, envp)?;
         if args.argv.is_empty() {
-            return Self::copy_from_user(path, 0, 0);
+            return Self::copy_from_user(path, 0, envp);
         }
         Ok(args)
     }

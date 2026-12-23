@@ -41,6 +41,7 @@ pub(super) fn read(node: Sys) -> Result<Vec<u8>, i32> {
         Sys::Shmall => line!(state::SHMALL),
         Sys::Shmmni => line!(state::SHMMNI),
         Sys::Ngroups => line!(crate::process::credentials::NGROUPS_MAX),
+        Sys::CapLastCap => line!(crate::process::capability::LAST_CAP),
         // sched_rr_get_interval(2), nanoseconds to milliseconds.
         Sys::Timeslice => line!(crate::syscall::sched::RR_INTERVAL_NS / 1_000_000),
         Sys::Printk => {

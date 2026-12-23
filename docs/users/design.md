@@ -85,6 +85,7 @@ each upgrade and strict host-key checking fails.
 
 **Credentials.**
 - Credentials stay per process. Privilege is euid 0, with no capability split (POSIX.1e was withdrawn).
+  capget, capset, and the prctl requests about capabilities report that model ([capabilities](capabilities.md)).
 - setgroups and umask go through the same thread-group commit as setuid (K2). umask lives in the shared
   filesystem context, so it follows CLONE_FS like the working directory.
 - Add setresuid, setresgid, getresuid and getresgid on the existing ABI numbers (K5); unprivileged, each new ID
@@ -94,7 +95,7 @@ each upgrade and strict host-key checking fails.
 - NGROUPS_MAX is 65536.
 
 **exec** keeps today's permission and set-ID rules and adds two: set-ID bits are ignored on a nosuid mount (and
-later under ptrace), and a set-ID exec with fd 0, 1 or 2 closed gets `/dev/null` there. AT_SECURE needs no loader
+later under ptrace) and under [no_new_privs](capabilities.md), and a set-ID exec with fd 0, 1 or 2 closed gets `/dev/null` there. AT_SECURE needs no loader
 scrubbing because binaries are static.
 
 **One check on neutral attributes.** `may(cred, attrs, want)` works on `{mode, uid, gid}` (K12), and the
