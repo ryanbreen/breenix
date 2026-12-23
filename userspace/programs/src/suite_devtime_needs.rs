@@ -663,6 +663,7 @@ fn rtcwake_checks(fd: i64) -> Checked {
         want(wakealarm.is_empty(), format!("wakealarm {wakealarm:?} with no alarm"))
     };
     off()?;
+    refused("root's open of wakealarm for writing", try_open(&format!("{CLOCK}/wakealarm"), O_WRONLY), EROFS)?;
     let before = rtc_now(fd)?;
     let set = rtcwake(&["-m", "no", "-s", "3600"])?;
     let after = rtc_now(fd)?;
@@ -692,8 +693,11 @@ pub(super) fn rtcwake_class() -> CaseResult {
     let fd = open_rtc()?;
     let result = class_folder(fd).and_then(|()| held_device());
     if result.is_err() || firmware_clock(fd) {
-        // A firmware clock has no alarm Breenix drives, so no wakealarm.
-        let result = result.and_then(|()| refused("stat wakealarm", stat_ret(&format!("{CLOCK}/wakealarm")), ENOENT));
+        // A firmware clock has no alarm Breenix drives, so no wakealarm. Its
+        // name tells it from a PL031 that has lost its alarm.
+        let result = result.and_then(|()| clock_file("name"))
+            .and_then(|name| want(name == "uefi\n", format!("the clock {name:?} refuses RTC_WKALM_RD")))
+            .and_then(|()| refused("stat wakealarm", stat_ret(&format!("{CLOCK}/wakealarm")), ENOENT));
         close(fd);
         return result.map_err(CaseError::Fail);
     }

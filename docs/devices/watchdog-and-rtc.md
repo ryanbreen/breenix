@@ -121,8 +121,9 @@ The folder describes `/dev/rtc0`, and is there when the device is. Each file is 
 - A clock that cannot be read fails the read with EIO. So does `wakealarm` when the alarm is on but a don't-care
   byte or a day-of-month qualifier leaves it without one date.
 - Reading `wakealarm` does not read register C, so it does not clear a match.
-- `wakealarm` is read-only here, where the ABI document has it writable: opening it for writing is EROFS. The
-  alarm is set through the requests above, as rtcwake does.
+- `wakealarm` is read-only here, where the ABI document has it writable: opening it for writing is EROFS
+  for root, and EACCES for a user, whom the file's mode refuses first. The alarm is set through the requests
+  above, as rtcwake does.
 - There is no `device/power/wakeup`. By the sysfs-devices-power document that file is not present for a device that
   cannot wake the system from a sleep state, and Breenix has no sleep states. rtcwake reads it only for the modes
   that sleep or power off, and stops there. Its `no`, `show`, and `disable` modes work.
