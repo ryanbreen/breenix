@@ -1166,7 +1166,11 @@ pub(super) fn lay_out(source: &Path, root: &str, programs: &str, owners: &str) -
 
 /// Build the userland as the image does, without the kernel or network. With named commands,
 /// build and lay out only their programs.
-fn build(source: &Path, arch: &str, only: &[String]) -> Result<(tempfile::TempDir, Tree)> {
+pub(super) fn build(
+    source: &Path,
+    arch: &str,
+    only: &[String],
+) -> Result<(tempfile::TempDir, Tree)> {
     let path = search_path();
     fs::create_dir_all(source.join("target"))?;
     let files = tempfile::tempdir_in(source.join("target"))?;
@@ -1192,7 +1196,7 @@ fn build(source: &Path, arch: &str, only: &[String]) -> Result<(tempfile::TempDi
         .then(|| lay_out(source, &root, &programs, &owners))
         .transpose()?;
     // Cargo rewrites a stale lock file, so a clean tree also shows that the locks held.
-    if git_state(source)? != state {
+    if !git_state(source)?.same_checkout(&state) {
         return Err("the build changed its sources".into());
     }
     if let Some(tree) = laid_out {
