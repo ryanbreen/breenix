@@ -1,0 +1,178 @@
+.TH INFO 1 "December 2026" "Wonderland" "User Commands"
+.SH NAME
+info \- read manuals in the Info format
+.SH SYNOPSIS
+.B info
+[\fIoption\fR]... [\fIword\fR]...
+.SH DESCRIPTION
+.B info
+shows a manual in the Info format, in which a manual is a tree of nodes with
+menus and cross references.
+.PP
+The first
+.I word
+names a manual: an entry in the menu of manuals, the name of a manual's file
+without its suffix, or a path that has a slash. It can also be
+\fB(\fImanual\fB)\fInode\fR. Each other
+.I word
+is an entry in the menu of the node before it. Capital and small letters are the
+same, and the start of an entry is enough. Without
+.IR word ,
+.B info
+shows the menu of manuals.
+.PP
+On a terminal,
+.B info
+lets you read the manual with the keys below. Otherwise, it prints the node and
+all of the nodes in its menus.
+.SH OPTIONS
+.SS Choosing a manual and a node
+.TP
+\fB\-f\fR, \fB\-\-file=\fImanual\fR
+Read
+.IR manual ,
+a name or a path, without looking in the menu of manuals. Each
+.I word
+is then a menu entry.
+.TP
+\fB\-n\fR, \fB\-\-node=\fInode\fR
+Go to
+.IR node .
+With more than one of these options, each node is printed, or a menu of them is
+shown.
+.TP
+.BR \-O ", " \-\-show\-options ", " \-\-usage
+Go to the node on how to run the program that the manual is for, or to the
+manual's first node when it has none. With \fB\-\-all\fR, only the manuals that
+have one are used, when any does.
+.TP
+\fB\-\-index\-search=\fItext\fR
+Go to the place that the first index entry with
+.I text
+names.
+.TP
+.BR \-a ", " \-\-all
+Use every manual with the name, and not only the first. The words, and the
+options that choose a node, are followed in each, and the manuals that do not
+have the node are left out.
+.TP
+\fB\-d\fR, \fB\-\-directory=\fIdir\fR
+Look for manuals in
+.I dir
+before the directories in
+.BR INFOPATH .
+.SS Output
+.TP
+\fB\-o\fR, \fB\-\-output=\fIfile\fR
+Write the node to
+.IR file ,
+or to standard output when it is \-. The nodes in its menus are not written.
+.TP
+.B \-\-subnodes
+With
+.BR \-o ,
+write the nodes in the menus too.
+.TP
+.BR \-w ", " \-\-where ", " \-\-location
+Print the name of the manual's file. Nothing is printed when there is none.
+.TP
+\fB\-k\fR, \fB\-\-apropos=\fItext\fR
+Print the entries that have
+.I text
+in the indices of all of the manuals.
+.SS Other options
+.TP
+.B \-\-vi\-keys
+Use keys like those of
+.BR vi (1)
+and
+.BR less (1).
+.TP
+.B \-\-strict\-node\-location
+Accepted. Nodes are always taken from where the manual's table says.
+.TP
+.BR \-h ", " \-\-help
+Show usage.
+.TP
+.B \-\-version
+Show the version.
+.SH KEYS
+.B H
+shows all of the keys, and
+.B l
+goes back from there. The ones for each day are:
+.TP
+.BR SPC ", " DEL
+Forward or back one screen, and on to the next node or the one before.
+.TP
+.BR n ", " p ", " u
+The next and previous nodes, and the one above.
+.TP
+.BR ] ", " [
+The next and previous nodes in the order of the manual.
+.TP
+.BR t ", " d ", " l
+The top node, the menu of manuals, and back to the node before.
+.TP
+.BR TAB ", " RET
+Go to the next menu entry or cross reference, and follow it.
+.TP
+.BR m ", " f ", " g
+Follow a menu entry or a cross reference, or go to a node, by name. TAB
+completes the name.
+.TP
+.BR 1 " to " 9 ", " 0
+Follow that entry in the menu, or the last one.
+.TP
+.BR / ", " ? ", " } ", " {
+Search the manual for a regular expression, forward or back, and go to the next
+or previous match. Capital and small letters are the same unless the expression
+has a capital.
+.TP
+.BR i ", " ,
+Find an entry in the index, and the next one.
+.TP
+.B q
+Quit.
+.SH ENVIRONMENT
+.TP
+.B INFOPATH
+A list of directories with manuals, with colons between them. An empty name in
+the list, or no
+.BR INFOPATH ,
+stands for the usual directories.
+.SH FILES
+.TP
+.I dir
+The menu of manuals in each directory. On a terminal, they are shown as one.
+.TP
+.IR name .info ", " name .info\-1
+A manual, and its parts. Each can be compressed by
+.BR gzip (1),
+.BR bzip2 (1),
+.BR xz (1),
+or
+.BR zstd (1).
+.SH EXIT STATUS
+.TP
+0
+The manual was shown or printed. A node in parentheses that the manual lacks,
+and an output file that cannot be written, are reported with this status too.
+.TP
+1
+The manual, the node, or the menu entry was not found, or an option is wrong.
+.SH EXAMPLE
+.EX
+info tar
+info \-n Invoking\e sed sed | less
+info \-\-subnodes \-o tar.txt tar
+info \-k "exit status"
+.EE
+.SH NOTES
+Files that set keys and variables, sessions that are saved and restored, and
+more than one window are not provided. A manual page is not shown in place of a
+missing manual; use
+.BR man (1).
+.SH SEE ALSO
+.BR man (1),
+.BR less (1)

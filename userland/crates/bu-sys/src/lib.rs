@@ -92,6 +92,20 @@ pub fn terminal_columns(fd: std::os::fd::BorrowedFd<'_>) -> Option<u16> {
     terminal::window_size(fd).ok().map(|ws| ws.ws_col)
 }
 
+/// stty(1)'s iutf8, the same bit on Breenix, Linux, macOS, and FreeBSD.
+const IUTF8: u32 = 0x4000;
+
+/// Set whether the terminal's line editing erases whole UTF-8 characters.
+pub fn set_utf8_input(fd: std::os::fd::BorrowedFd<'_>, on: bool) -> io::Result<()> {
+    let mut attributes = terminal_attributes(fd)?;
+    if on {
+        attributes.c_iflag |= IUTF8;
+    } else {
+        attributes.c_iflag &= !IUTF8;
+    }
+    set_terminal_attributes(fd, terminal::TCSADRAIN, &attributes)
+}
+
 /// Replace one signal's action, restarting interrupted calls as signal(3)
 /// does, and return the previous one. This is async-signal-safe, for use in
 /// handlers and between fork and exec.

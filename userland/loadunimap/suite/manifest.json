@@ -1,0 +1,14 @@
+{
+  "format": 1,
+  "program": "loadunimap",
+  "binary": "loadunimap",
+  "provenance": "loadunimap(8) and ioctl_console(2) (GIO_UNIMAP and PIO_UNIMAP).",
+  "cases": [
+    {"id": "map", "argv": ["t.uni"], "source": "gnu", "env": {"BTEST_ROOT": "1", "BTEST_UNPRIVILEGED": "1"}, "fixture": "maps"},
+    {"id": "missing", "argv": ["nosuch"], "source": "gnu", "env": {"BTEST_ROOT": "1", "BTEST_UNPRIVILEGED": "1"}, "fixture": "maps"},
+    {"id": "save", "argv": ["-o", "old.uni"], "source": "gnu", "env": {"BTEST_ROOT": "1", "BTEST_UNPRIVILEGED": "1"}, "fixture": "maps", "tree": ["t.uni"]},
+    {"id": "save-and-load", "argv": ["--output=old.uni", "t.uni"], "source": "gnu", "env": {"BTEST_ROOT": "1", "BTEST_UNPRIVILEGED": "1"}, "fixture": "maps", "tree": ["t.uni"]},
+    {"id": "not-console", "argv": ["-C", "/dev/null", "t.uni"], "source": "gnu", "env": {"BTEST_ROOT": "1", "BTEST_UNPRIVILEGED": "1"}, "fixture": "maps"},
+    {"id": "missing-console", "argv": ["--console=/dev/nosuch", "t.uni"], "source": "gnu", "env": {"BTEST_ROOT": "1", "BTEST_UNPRIVILEGED": "1"}, "fixture": "maps"}
+  ]
+}

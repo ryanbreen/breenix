@@ -1,0 +1,21 @@
+{
+  "format": 1,
+  "program": "psfaddtable",
+  "binary": "psfaddtable",
+  "provenance": "PC Screen Font (https://en.wikipedia.org/wiki/PC_Screen_Font) and psfaddtable(1).",
+  "cases": [
+    {"id": "add", "argv": ["plain.psf", "bmp.tab", "out"], "source": "gnu", "fixture": "fonts", "tree": ["out"]},
+    {"id": "replace", "argv": ["table.psf", "range.tab", "out"], "source": "gnu", "fixture": "fonts", "tree": ["out"]},
+    {"id": "first-form", "argv": ["one.psf", "bmp.tab", "out"], "source": "gnu", "fixture": "fonts", "tree": ["out"]},
+    {"id": "first-form-sequences", "argv": ["one-table.psf", "accents.tab", "out"], "source": "gnu", "fixture": "fonts", "tree": ["out"]},
+    {"id": "first-form-512", "argv": ["one-512.psf", "idem.tab", "out"], "source": "gnu", "fixture": "fonts", "tree": ["out"]},
+    {"id": "sequences", "argv": ["plain.psf", "mixed.tab", "out"], "source": "gnu", "fixture": "fonts", "tree": ["out"]},
+    {"id": "empty-table", "argv": ["table.psf", "empty", "out"], "source": "gnu", "fixture": "fonts", "tree": ["out"]},
+    {"id": "wide", "argv": ["wide.psf", "mixed.tab", "out"], "source": "gnu", "fixture": "fonts", "tree": ["out"]},
+    {"id": "table-stdin", "argv": ["plain.psf", "-", "-"], "source": "gnu", "fixture": "fonts"},
+    {"id": "missing-font", "argv": ["missing", "bmp.tab", "out"], "source": "gnu", "fixture": "fonts"},
+    {"id": "missing-table", "argv": ["plain.psf", "missing", "out"], "source": "gnu", "fixture": "fonts"},
+    {"id": "not-a-font", "argv": ["bare.fnt", "bmp.tab", "out"], "source": "gnu", "fixture": "fonts", "tree": ["out"]},
+    {"id": "no-directory", "argv": ["plain.psf", "bmp.tab", "missing/out"], "source": "gnu", "fixture": "fonts"}
+  ]
+}

@@ -319,6 +319,19 @@ bin xzfgrep usr/bin 0755 0
 bin xzgrep usr/bin 0755 0
 bin xzless usr/bin 0755 0
 bin xzmore usr/bin 0755 0
+bin kbdinfo usr/bin 0755 0
+bin showconsolefont usr/bin 0755 0
+bin unicode_start usr/bin 0755 0
+bin unicode_stop usr/bin 0755 0
+bin getkeycodes usr/bin 0755 0
+bin loadunimap usr/bin 0755 0
+bin psfaddtable usr/bin 0755 0
+bin psfgettable usr/bin 0755 0
+bin psfstriptable usr/bin 0755 0
+bin psfxtable usr/bin 0755 0
+bin shar usr/bin 0755 0
+bin unshar usr/bin 0755 0
+bin info usr/bin 0755 0
 bin resize usr/bin 0755 0
 bin script usr/bin 0755 0
 bin scriptreplay usr/bin 0755 0
@@ -655,3 +668,4 @@ links usr/libexec/breenix/bu bu mkswap swaplabel getsubids readprofile chcon run
 links usr/libexec/breenix/bu bu setarch linux32 linux64 uname26 i386 x86_64 fsfreeze getfacl setfacl chacl lsmem hugetop
 links usr/libexec/breenix/bu bu arping ipmaddr nameif rtcwake wdctl
 links usr/libexec/breenix/bu bu bzcmp bzdiff bzegrep bzfgrep bzgrep bzless bzmore bzip2recover lzcmp lzdiff lzegrep lzfgrep lzgrep lzless lzmore lzmadec lzmainfo xzcmp xzdec xzdiff xzegrep xzfgrep xzgrep xzless xzmore
+links usr/libexec/breenix/bu bu kbdinfo showconsolefont unicode_start unicode_stop getkeycodes loadunimap psfaddtable psfgettable psfstriptable psfxtable shar unshar info

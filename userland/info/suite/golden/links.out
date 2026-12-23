@@ -1,0 +1,77 @@
+before 14x60 500:5:bf:8a3b:0:3:1c:7f:15:4:0:1:0:11:13:1a:0:12:f:17:16:0:0:0
+during 14x60 0:1:bf:8a31:0:3:1c:7f:15:4:0:1:0:11:13:1a:0:12:f:17:ff:0:0:0
+during 14x60 0:1:bf:8a31:0:3:1c:7f:15:4:0:1:0:11:13:1a:0:12:f:17:ff:0:0:0
+screen 14x60 cursor 1 1 visible true
+1|Next: Water,  Prev: Top,  Up: Top
+3|1 Leaves
+4|********
+6|Loose leaves, not dust.
+8|* Menu:
+10|* Green::    Unoxidized.
+11|* Black::    Oxidized.
+13|-----Info: (tea)Leaves, 12 lines --All----------------------
+during 14x60 0:1:bf:8a31:0:3:1c:7f:15:4:0:1:0:11:13:1a:0:12:f:17:ff:0:0:0
+screen 14x60 cursor 1 1 visible true
+1|Prev: Green,  Up: Leaves
+3|1.2 Black
+4|=========
+6|Use boiling water.(1)
+8|   ---------- Footnotes ----------
+10|   (1) At sea level.
+13|-----Info: (tea)Black, 11 lines --All-----------------------
+during 14x60 0:1:bf:8a31:0:3:1c:7f:15:4:0:1:0:11:13:1a:0:12:f:17:ff:0:0:0
+screen 14x60 cursor 1 1 visible true
+1|Next: Water,  Prev: Top,  Up: Top
+3|1 Leaves
+4|********
+6|Loose leaves, not dust.
+8|* Menu:
+10|* Green::    Unoxidized.
+11|* Black::    Oxidized.
+13|-----Info: (tea)Leaves, 12 lines --All----------------------
+during 14x60 0:1:bf:8a31:0:3:1c:7f:15:4:0:1:0:11:13:1a:0:12:f:17:ff:0:0:0
+screen 14x60 cursor 1 1 visible true
+1|Next: Leaves,  Up: (dir)
+3|Tea
+4|***
+6|How to make tea.  *Note Water::, for heat, and *note the po\
+7|t: Pot.
+9|* Menu:
+11|* Leaves::        What to buy.
+12|* Water::         How hot.
+13|-----Info: (tea)Top, 16 lines --Top-------------------------
+during 14x60 0:1:bf:8a31:0:3:1c:7f:15:4:0:1:0:11:13:1a:0:12:f:17:ff:0:0:0
+screen 14x60 cursor 1 1 visible true
+1|Prev: Pot,  Up: Top
+3|Index
+4|*****
+7|* Menu:
+9|* boiling:                               Water.            \
+10|     (line 6)
+11|* green tea:                             Green.            \
+12|     (line 6)
+13|-----Info: (tea)Index, 17 lines --Top-----------------------
+during 14x60 0:1:bf:8a31:0:3:1c:7f:15:4:0:1:0:11:13:1a:0:12:f:17:ff:0:0:0
+screen 14x60 cursor 1 1 visible true
+1|Next: Leaves,  Up: (dir)
+3|Tea
+4|***
+6|How to make tea.  *Note Water::, for heat, and *note the po\
+7|t: Pot.
+9|* Menu:
+11|* Leaves::        What to buy.
+12|* Water::         How hot.
+13|-----Info: (tea)Top, 16 lines --Top-------------------------
+during 14x60 0:1:bf:8a31:0:3:1c:7f:15:4:0:1:0:11:13:1a:0:12:f:17:ff:0:0:0
+screen 14x60 cursor 1 1 visible true
+1|Next: Leaves,  Up: (dir)
+3|Tea
+4|***
+6|How to make tea.  *Note Water::, for heat, and *note the po\
+7|t: Pot.
+9|* Menu:
+11|* Leaves::        What to buy.
+12|* Water::         How hot.
+13|-----Info: (tea)Top, 16 lines --Top-------------------------
+14|There aren't 9 items in this menu
+after 14x60 500:5:bf:8a3b:0:3:1c:7f:15:4:0:1:0:11:13:1a:0:12:f:17:16:0:0:0

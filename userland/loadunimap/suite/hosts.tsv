@@ -1,0 +1,6 @@
+map	run	unprivileged
+missing	run	unprivileged
+save	run	unprivileged
+save-and-load	run	unprivileged
+not-console	run	unprivileged
+missing-console	run	unprivileged
