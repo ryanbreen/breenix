@@ -579,7 +579,19 @@ bsh /&gt; [1,2,3].map(x =&gt; x * 2)
 
 <pre><code>bsh script.js         <span class="hl-comment"># Run a file</span>
 bsh -e <span class="hl-string">&#x27;print(1+1)&#x27;</span>   <span class="hl-comment"># Evaluate a string</span>
+bsh -c <span class="hl-string">&#x27;ls /bin&#x27;</span>      <span class="hl-comment"># Run one command line</span>
 source(<span class="hl-string">&quot;helpers.js&quot;</span>)   <span class="hl-comment"># Load a file in the REPL</span></code></pre>
+
+<p><code>bsh -c</code> is how sshd runs <code>ssh host 'command'</code> for an account whose shell is
+bsh. A bare command or JavaScript runs in bsh. A command line that uses POSIX
+shell syntax bsh lacks (an unquoted <code>;</code>, <code>&amp;</code>, <code>|</code>, <code>&lt;</code>, <code>&gt;</code>, parenthesis,
+<code>$</code>, backquote, <code>*</code>, <code>?</code>, <code>[</code>, newline, leading <code>#</code> or <code>~</code>, or a leading
+<code>NAME=value</code>, or <code>$</code> or a backquote inside double quotes) runs as
+<code>/bin/sh -c</code> with the string unchanged, so <code>bsh -c 'echo a; echo b'</code> prints
+<code>a</code> and <code>b</code>. A line that starts with <code>exit</code> or <code>logout</code> stays with bsh, whose
+argument is JavaScript: <code>bsh -c 'exit (0 || 37)'</code> exits 37. A <code>;</code>, <code>&amp;</code>, <code>|</code>,
+newline, or comment outside parentheses, or a <code>$(</code>, still sends it to <code>/bin/sh</code>,
+so <code>bsh -c 'exit 0;'</code> exits 0.</p>
 
 <hr>
 
