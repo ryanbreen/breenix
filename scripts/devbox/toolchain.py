@@ -195,6 +195,16 @@ def verify_version(version):
     return toolchain_id
 
 
+def e6_manifest(version):
+    """Return a staged version's manifest if it matches its ID and is this commit's E6 pins."""
+    toolchain_id = version.name
+    manifest = read_json(version / 'MANIFEST.json')
+    if manifest.pop('id') != toolchain_id or manifest_id(toolchain_arch(toolchain_id), manifest) != toolchain_id:
+        raise ValueError(f'manifest does not match {toolchain_id}')
+    require_e6_version(toolchain_id, manifest['files'], manifest['runtime'])
+    return manifest
+
+
 def release(version, image, target='x86_64', *, dev_base=False):
     """Write a staged version's selection and runtime into a paired root image.
 
@@ -208,11 +218,8 @@ def release(version, image, target='x86_64', *, dev_base=False):
         raise ValueError(f'{toolchain_id} cannot go into an {target} root')
     if dev_base and arch != 'x86_64':
         raise ValueError('the development commands are built for x86_64 roots only')
-    manifest = read_json(version / 'MANIFEST.json')
-    if manifest.pop('id') != toolchain_id or manifest_id(arch, manifest) != toolchain_id:
-        raise ValueError(f'manifest does not match {toolchain_id}')
+    manifest = e6_manifest(version)
     runtime = manifest['runtime']
-    require_e6_version(toolchain_id, manifest['files'], runtime)
     directory = runtime_path(version.parent, toolchain_id)
     verify_retained_runtime(directory, runtime)
     with tempfile.TemporaryDirectory() as scratch:
@@ -304,6 +311,8 @@ def main():
     publish.add_argument('--image', type=Path, required=True)
     publish.add_argument('--arch', choices=ARCHES, default='x86_64', help="the root's architecture")
     publish.add_argument('--dev-base', action='store_true', help='include the development commands')
+    programs = commands.add_parser('programs', help='build the x86-64 development commands and print their directory')
+    programs.add_argument('--version', type=Path, required=True, help='the staged <out>/<id> directory')
     args = parser.parse_args()
     try:
         if args.command == 'stage':
@@ -314,6 +323,10 @@ def main():
             result = stage(args.arch, args.out, RECORDS, targets=ROOT, **paths)
         elif args.command == 'release':
             result = release(args.version, args.image, args.arch, dev_base=args.dev_base)
+        elif args.command == 'programs':
+            import dev_base as builder
+            version = args.version.resolve()
+            result = builder.build(version, e6_manifest(version))
         else:
             result = current_line(args.out, args.id, sys.stdin)
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
