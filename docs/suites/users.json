@@ -309,6 +309,22 @@
           "title": "The tunnel requests are a stub: no tunnel exists (ENODEV), adding one is EOPNOTSUPP, and a user's add is EPERM"
         },
         {
+          "id": "inet6-loopback",
+          "title": "A user in ping_group_range pings ::1 with ICMPv6 echo requests alone, under the kernel's identifier, and is told the reply's address, interface, and hop limit"
+        },
+        {
+          "id": "inet6-link",
+          "title": "/proc/net/if_inet6 lists ::1 and the link-local address made from eth0's hardware address, which joins its groups, answers this host, and needs its interface named (EINVAL)"
+        },
+        {
+          "id": "inet6-neighbor",
+          "title": "An echo request to a link-local address nobody has sends three neighbor solicitations (RFC 4861) and is reported unreachable (EHOSTUNREACH)"
+        },
+        {
+          "id": "inet6-stubs",
+          "title": "TCP, UDP, and raw sockets over IPv6 are stubs (EAFNOSUPPORT), and so are its group, MTU, packet information, and traffic class options (ENOPROTOOPT)"
+        },
+        {
           "id": "mount-flags",
           "title": "nosuid, nodev, noexec, and read-only mounts each refuse what mount(2) says and nothing else, and only root mounts"
         },
