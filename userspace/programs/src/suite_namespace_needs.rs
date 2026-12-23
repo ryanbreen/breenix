@@ -1,12 +1,13 @@
-//! Namespace cases for the users suite (K48 phase a): the links in
-//! /proc/<pid>/ns (namespaces(7)), ioctl_ns(2), and setns(2) into the
-//! initial namespaces. Numbers and constants are the rust-lang libc crate's;
+//! Namespace cases for the users suite (K48 phases a and b): the links in
+//! /proc/<pid>/ns (namespaces(7)), ioctl_ns(2), setns(2), unshare(2), clone(2)'s
+//! flags, and pivot_root(2). Numbers and constants are the rust-lang libc crate's;
 //! NSFS_MAGIC is statfs(2)'s.
+use super::suite_mount::{mount, umount, Mounted};
 use super::{
-    as_account, as_user, chdir, close, cpath, mkdir, ok, open, pid, refused, sc, stat, wait, want, Dir,
+    as_account, as_user, chdir, close, cpath, mkdir, ok, open, pid, refused, sc, stat, wait, want, Checked, Dir,
     A, CLONE_FS, EACCES, EPERM, ESRCH, O_CLOEXEC, O_RDONLY, O_RDWR, O_WRONLY, SIGCHLD,
 };
-use breenix_suite::suite::CaseResult;
+use breenix_suite::suite::{CaseError, CaseResult};
 use libbreenix::process::{self, ForkResult};
 use libbreenix::syscall::nr;
 use std::os::unix::ffi::OsStrExt;
@@ -306,4 +307,407 @@ fn cwd() -> Result<String, String> {
     let mut buf = [0u8; 256];
     let n = ok("getcwd", sc(nr::GETCWD, &[buf.as_mut_ptr() as u64, buf.len() as u64]))? as usize;
     Ok(String::from_utf8_lossy(&buf[..n.saturating_sub(1)]).into_owned())
+}
+
+// ---------------------------------------------------------------------------
+// Namespaces of a process's own (phase b): unshare(2), clone(2)'s flags,
+// setns(2) between namespaces, and pivot_root(2).
+
+#[cfg(target_arch = "x86_64")]
+const UNSHARE: u64 = 272;
+#[cfg(target_arch = "aarch64")]
+const UNSHARE: u64 = 97;
+#[cfg(target_arch = "x86_64")]
+const PIVOT_ROOT: u64 = 155;
+#[cfg(target_arch = "aarch64")]
+const PIVOT_ROOT: u64 = 41;
+
+const EBUSY: i64 = 16;
+const CLONE_SYSVSEM: u64 = 0x0004_0000;
+const MS_BIND: u64 = 0x1000;
+const MS_REC: u64 = 0x4000;
+const MS_PRIVATE: u64 = 1 << 18;
+const MNT_DETACH: u32 = 2;
+const IPC_CREAT: u64 = 0o1000;
+const IPC_RMID: u64 = 0;
+
+/// The kinds a process can have of its own, and the link of each.
+const OWN: [(&str, u64); 3] = [("mnt", NEWNS), ("uts", NEWUTS), ("ipc", NEWIPC)];
+
+/// Root as the runner has it, for a `Holder`.
+const ROOT: super::Account = super::Account { uid: 0, gid: 0, groups: &[] };
+
+fn unshare(flags: u64) -> i64 { sc(UNSHARE, &[flags]) }
+
+fn pivot_root(new_root: &str, put_old: &str) -> i64 {
+    let (new_root, put_old) = (cpath(new_root), cpath(put_old));
+    sc(PIVOT_ROOT, &[new_root.as_ptr() as u64, put_old.as_ptr() as u64])
+}
+
+/// clone(2) with `flags` is refused with `errno`. A child it makes all the
+/// same ends at once.
+fn clone_refused(what: &str, flags: u64, errno: i64) -> Checked {
+    let child = sc(nr::CLONE, &[flags | SIGCHLD, 0, 0, 0, 0]);
+    if child == 0 {
+        process::exit(0);
+    }
+    refused(&format!("clone: {what}"), child, errno)
+}
+
+fn node_name() -> Result<String, String> {
+    let mut names = [0u8; 65 * 6];
+    ok("uname", sc(nr::UNAME, &[names.as_mut_ptr() as u64]))?;
+    let node = &names[65..130];
+    Ok(String::from_utf8_lossy(node.split(|byte| *byte == 0).next().unwrap_or_default()).into_owned())
+}
+
+fn set_node_name(name: &str) -> i64 { sc(nr::SETHOSTNAME, &[name.as_ptr() as u64, name.len() as u64]) }
+
+/// The mounts of `process` as proc_pid_mounts(5) lists them.
+fn mounts_of(process: &str) -> Result<String, String> {
+    let path = format!("/proc/{process}/mounts");
+    std::fs::read_to_string(&path).map_err(|e| format!("reading {path}: {e}"))
+}
+
+/// The inode number of `process`'s namespace `name`.
+fn inode_of(process: &str, name: &str) -> Result<u64, String> { Ok(stat(&format!("/proc/{process}/ns/{name}"))?.st_ino) }
+
+/// A process of root's that has run `setup` and waits. It is in the namespaces
+/// `setup` left it in.
+fn hold(setup: impl FnOnce() -> Checked) -> Result<super::Holder, CaseError> {
+    super::Holder::start_with(ROOT, || setup().map(|()| String::new())).map(|(holder, _)| holder)
+}
+
+/// Try for five seconds: an ended namespace is taken apart soon after its last
+/// holder goes, and not before that holder's own call returns.
+fn soon(what: &str, mut done: impl FnMut() -> bool) -> Checked {
+    for _ in 0..500 {
+        if done() {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    Err(format!("{what}: not after five seconds"))
+}
+
+/// unshare(2) and clone(2)'s flags: a new namespace has a number of its own,
+/// is inherited, and is described as the initial ones are. The other five
+/// kinds, a flag that is none, and the pairs clone(2) rules out are EINVAL, and
+/// a user gets EPERM.
+pub(super) fn own_namespaces() -> CaseResult {
+    let mut before = Vec::new();
+    for (name, _) in OWN {
+        before.push(inode_of("self", name)?);
+    }
+    as_account(None, || {
+        ok("unshare(0)", unshare(0))?;
+        ok("unshare(CLONE_FS)", unshare(CLONE_FS))?;
+        for (name, _, flag) in LINKS.iter().filter(|link| OWN.iter().all(|own| own.1 != link.2)) {
+            refused(&format!("unshare: {name}"), unshare(*flag), EINVAL)?;
+            refused(&format!("unshare: {name} with uts"), unshare(*flag | NEWUTS), EINVAL)?;
+            if *flag != NEWTIME {
+                clone_refused(name, *flag, EINVAL)?;
+            }
+        }
+        refused("unshare: an exit signal", unshare(SIGCHLD), EINVAL)?;
+        clone_refused("CLONE_NEWNS | CLONE_FS", NEWNS | CLONE_FS, EINVAL)?;
+        clone_refused("CLONE_NEWIPC | CLONE_SYSVSEM", NEWIPC | CLONE_SYSVSEM, EINVAL)?;
+
+        let mut seen = Vec::new();
+        for ((name, flag), initial) in OWN.into_iter().zip(before.iter().copied()) {
+            want(inode_of("self", name)? == initial, format!("{name}: a refused call made a namespace"))?;
+            ok(&format!("unshare {name}"), unshare(flag))?;
+            let own = inode_of("self", name)?;
+            want(own != initial && !seen.contains(&own), format!("{name}: inode {own}, initial {initial}"))?;
+            want(inode_of("1", name)? == initial, format!("{name}: init's namespace changed"))?;
+            want(readlink(&link(name)) == Ok(format!("{name}:[{own}]")), format!("{name}: its link's text"))?;
+            let fd = open_link(name)?;
+            want(ioctl(fd.0, NS_GET_NSTYPE, 0) == flag as i64, format!("{name}: NS_GET_NSTYPE"))?;
+            refused(&format!("{name}: NS_GET_PARENT"), ioctl(fd.0, NS_GET_PARENT, 0), EINVAL)?;
+            let user = Owned(ok("NS_GET_USERNS", ioctl(fd.0, NS_GET_USERNS, 0))?);
+            want(stat(&format!("/proc/self/fd/{}", user.0))?.st_ino == inode_of("1", "user")?, "its owner")?;
+            seen.push(own);
+        }
+        let parent = pid();
+        let same = |child: &str| -> Result<Vec<bool>, String> {
+            OWN.iter().map(|(name, _)| Ok(inode_of(child, name)? == inode_of(&parent.to_string(), name)?)).collect()
+        };
+        as_account(None, || want(same("self")? == [true; 3], "fork keeps the namespaces")).map_err(text)?;
+        let child = sc(nr::CLONE, &[NEWNS | NEWIPC | SIGCHLD, 0, 0, 0, 0]);
+        if child == 0 {
+            let right = same("self").is_ok_and(|same| same == [false, true, false]);
+            process::exit(if right { 0 } else { 1 });
+        }
+        ok("clone(CLONE_NEWNS | CLONE_NEWIPC)", child)?;
+        want(wait(child as i32)? == 0, "clone gives the child new mount and ipc namespaces and the parent's uts one")
+    })?;
+    as_user(A, || {
+        for (name, flag) in OWN {
+            refused(&format!("{name}: a user's unshare"), unshare(flag), EPERM)?;
+            clone_refused(&format!("a user's {name}"), flag, EPERM)?;
+        }
+        refused("a user's pivot_root", pivot_root("/", "/"), EPERM)?;
+        ok("a user's unshare(CLONE_FS)", unshare(CLONE_FS)).map(|_| ())
+    })
+}
+
+fn text(error: CaseError) -> String {
+    match error {
+        CaseError::Fail(message) | CaseError::Skip(message) => message,
+    }
+}
+
+/// uts_namespaces(7): the host name starts as a copy, and each side then sets
+/// its own; setns moves a process between them.
+pub(super) fn own_uts() -> CaseResult {
+    let outer = node_name()?;
+    let inside = {
+        let outer = outer.clone();
+        hold(move || {
+            ok("unshare", unshare(NEWUTS))?;
+            want(node_name()? == outer, "the new namespace starts with the same name")?;
+            ok("sethostname", set_node_name("inside")).map(|_| ())
+        })?
+    };
+    want(node_name()? == outer, "the name outside did not change")?;
+    as_account(None, || {
+        let own = open_link("uts")?;
+        ok("joining by pidfd", setns(pidfd(inside.pid)?.0, NEWUTS))?;
+        want(node_name()? == "inside", format!("the name inside is {:?}", node_name()?))?;
+        let proc = std::fs::read_to_string("/proc/sys/kernel/hostname").map_err(|e| format!("hostname: {e}"))?;
+        want(proc == "inside\n", format!("/proc/sys/kernel/hostname inside is {proc:?}"))?;
+        ok("going back", setns(own.0, NEWUTS))?;
+        want(node_name()? == outer, format!("the name outside is {:?}", node_name()?))
+    })?;
+    inside.finish()
+}
+
+/// ipc_namespaces(7): System V objects and POSIX message queues are found only
+/// in the namespace they were made in, and end with it.
+pub(super) fn own_ipc() -> CaseResult {
+    as_account(None, || {
+        ok("unshare", unshare(NEWIPC))?;
+        let key = 0x4b48_0000 + pid() as u64;
+        let queue = cpath("ns-own-ipc");
+        let get = |flags: u64| {
+            let create = if flags == 0 { 0 } else { super::O_CREAT };
+            let mq = sc(nr::MQ_OPEN, &[queue.as_ptr() as u64, O_RDWR | create, 0o600, 0]);
+            [
+                ("msgget", sc(nr::MSGGET, &[key, flags | 0o600])),
+                ("semget", sc(nr::SEMGET, &[key, 1, flags | 0o600])),
+                ("shmget", sc(nr::SHMGET, &[key, 4096, flags | 0o600])),
+                ("mq_open", mq),
+            ]
+        };
+        let made = get(IPC_CREAT);
+        for (call, id) in made {
+            ok(&format!("{call}, to create"), id)?;
+        }
+        close(made[3].1);
+        let absent = |place: &str| -> Checked {
+            get(0).into_iter().try_for_each(|(call, id)| refused(&format!("{call} {place}"), id, ENOENT))
+        };
+        let own = open_link("ipc")?;
+        ok("unshare again", unshare(NEWIPC))?;
+        absent("in a second namespace")?;
+        ok("init's namespace", setns(pidfd(1)?.0, NEWIPC))?;
+        absent("in the initial namespace")?;
+        ok("going back", setns(own.0, 0))?;
+        let found = get(0);
+        close(found[3].1);
+        want(found[..3] == made[..3], format!("found {found:?}, made {made:?}"))?;
+        ok("mq_open", found[3].1)?;
+        ok("semctl", sc(nr::SEMCTL, &[made[1].1 as u64, 0, IPC_RMID, 0]))?;
+        refused("semget after IPC_RMID", get(0)[1].1, ENOENT)
+    })
+}
+
+/// mount_namespaces(7): the mounts start as a copy, and a mount or an unmount
+/// on one side is not seen on the other, nor in the lists of /proc/<pid>.
+pub(super) fn own_mounts() -> CaseResult {
+    let dir = Dir::new("ns-mounts", 0o755, 0, 0)?;
+    let (shared, private) = (dir.path("shared"), dir.path("private"));
+    for path in [&shared, &private] {
+        ok("mkdir", mkdir(path, 0o755))?;
+    }
+    let outside = Mounted::tmpfs(shared.clone(), 0, "")?;
+    super::make_file(&outside.path("file"), b"both")?;
+    let inside = {
+        let (shared, private) = (shared.clone(), private.clone());
+        hold(move || {
+            ok("chdir", chdir(&shared))?;
+            ok("unshare", unshare(NEWNS))?;
+            want(cwd()? == shared, format!("the working directory is {:?}", cwd()?))?;
+            // What unshare(1) does, and `unshare --mount-proc`.
+            ok("making the mounts private", mount("none", "/", "", MS_REC | MS_PRIVATE, ""))?;
+            ok("mounting proc", mount("proc", "/proc", "proc", 0, ""))?;
+            ok("mount", mount("inner", &private, "tmpfs", 0, ""))?;
+            super::make_file(&format!("{private}/secret"), b"inside")?;
+            want(mounts_of("self")?.contains(&private), "its list has the mount")
+        })?
+    };
+    let holder = inside.pid.to_string();
+    refused("the inner mount's file, outside", super::try_open(&format!("{private}/secret"), O_RDONLY), ENOENT)?;
+    want(!mounts_of("self")?.contains(&private), "the outer list has the inner mount")?;
+    want(mounts_of(&holder)?.contains(&private), "the holder's list lacks its mount")?;
+    let info = |process: &str| std::fs::read_to_string(format!("/proc/{process}/mountinfo")).map_err(|e| format!("mountinfo: {e}"));
+    let point = format!(" {private} ");
+    want(info(&holder)?.contains(&point) && !info("self")?.contains(&point), "mountinfo follows the process")?;
+    want(info(&holder)?.contains(&format!(" {shared} ")), "the copy has the mount made before it")?;
+    // The two namespaces show one filesystem.
+    super::make_file(&outside.path("later"), b"seen")?;
+    let through = std::fs::read(format!("/proc/{holder}/root{shared}/later")).map_err(|e| format!("through root: {e}"))?;
+    want(through == b"seen", "a file made outside is read inside")?;
+    let through = std::fs::read(format!("/proc/{holder}/root{private}/secret")).map_err(|e| format!("through root: {e}"))?;
+    want(through == b"inside", "/proc/<pid>/root leads into the process's namespace")?;
+    // A mount of another namespace is not changed from here, and a directory
+    // covered there is not removed.
+    refused("umount through /proc/<pid>/root", umount(&format!("/proc/{holder}/root{private}"), 0), EINVAL)?;
+    refused("rmdir of a directory mounted on inside", super::rmdir(&private), EBUSY)?;
+    outside.unmount()?;
+    let kept = std::fs::read(format!("/proc/{holder}/root{shared}/file")).map_err(|e| format!("after umount: {e}"))?;
+    want(kept == b"both", "the inner copy keeps the filesystem after the outer unmount")?;
+    as_account(None, || {
+        ok("joining by pidfd", setns(pidfd(inside.pid)?.0, NEWNS))?;
+        want(cwd()? == "/", "setns moves to the namespace's root")?;
+        ok("the inner file", super::try_open(&format!("{private}/secret"), O_RDONLY))?;
+        ok("umount inside", umount(&private, 0))?;
+        refused("the inner file, unmounted", super::try_open(&format!("{private}/secret"), O_RDONLY), ENOENT)
+    })?;
+    want(!mounts_of(&holder)?.contains(&private), "an unmount by one member is seen by the other")?;
+    inside.finish()?;
+    soon("the namespace's end uncovers the directory", || super::rmdir(&shared) == 0)?;
+    Ok(())
+}
+
+/// pivot_root(2): the new root, the old one below it, and its detachment, with
+/// the restrictions the page lists. The rest of the system keeps its root.
+pub(super) fn pivots() -> CaseResult {
+    let dir = Dir::new("ns-pivot", 0o755, 0, 0)?;
+    let new = dir.path("new");
+    ok("mkdir", mkdir(&new, 0o755))?;
+    refused("pivot_root in the initial namespace", pivot_root("/tmp", "/tmp"), EINVAL)?;
+    as_account(None, || {
+        ok("unshare", unshare(NEWNS))?;
+        refused("a new root that is not a mount", pivot_root(&new, &new), EINVAL)?;
+        ok("mount", mount("root", &new, "tmpfs", 0, ""))?;
+        for name in ["old", "proc", "other"] {
+            ok("mkdir", mkdir(&format!("{new}/{name}"), 0o755))?;
+        }
+        super::make_file(&format!("{new}/marker"), b"new root")?;
+        // EBUSY on the current root's own mount.
+        let outside = pivot_root(&new, "/tmp");
+        want([-EBUSY, -EINVAL].contains(&outside), format!("an old place outside the new root gave {outside}"))?;
+        refused("an old place that is a file", pivot_root(&new, &format!("{new}/marker")), ENOTDIR)?;
+        refused("an old place that is absent", pivot_root(&new, &format!("{new}/none")), ENOENT)?;
+        ok("mounting proc", mount("proc", &format!("{new}/proc"), "proc", 0, ""))?;
+        ok("pivot_root", pivot_root(&new, &format!("{new}/old")))?;
+        ok("chdir", chdir("/"))?;
+        ok("the marker", super::try_open("/marker", O_RDONLY))?;
+        ok("the old root's file", super::try_open("/old/etc/passwd", O_RDONLY))?;
+        refused("the old root's name", super::try_open("/etc/passwd", O_RDONLY), ENOENT)?;
+        let list = mounts_of("self")?;
+        want(list.lines().any(|line| line.split(' ').nth(1) == Some("/old")), format!("the mounts are {list:?}"))?;
+        want(readlink("/proc/self/root") == Ok("/".into()), "the root is /")?;
+        refused("a busy old root", umount("/old", 0), EBUSY)?;
+        ok("detaching the old root", umount("/old", MNT_DETACH))?;
+        refused("the old root's file, detached", super::try_open("/old/etc/passwd", O_RDONLY), ENOENT)?;
+        // `pivot_root . .`, as container runtimes do it.
+        ok("mounting another root", mount("again", "/other", "tmpfs", 0, ""))?;
+        super::make_file("/other/second", b"second root")?;
+        ok("chdir", chdir("/other"))?;
+        ok("pivot_root . .", pivot_root(".", "."))?;
+        ok("detaching the root stacked there", umount(".", MNT_DETACH))?;
+        ok("chdir", chdir("/"))?;
+        ok("the second root's file", super::try_open("/second", O_RDONLY))?;
+        refused("the first root's file", super::try_open("/marker", O_RDONLY), ENOENT)
+    })?;
+    // The other processes' root is as it was.
+    ok("the system's /etc/passwd", super::try_open("/etc/passwd", O_RDONLY))?;
+    want(super::try_open(&format!("/proc/1/root{}", dir.path("new")), O_RDONLY) == 0, "init's root")?;
+    soon("the namespace's end uncovers the directory", || super::rmdir(&new) == 0)?;
+    Ok(())
+}
+
+/// What keeps a namespace: a process, an open namespace file, and a bind mount
+/// of one. Its mounts go after the last of them, also when a process in the
+/// middle of making some is killed.
+pub(super) fn lifetimes() -> CaseResult {
+    let dir = Dir::new("ns-life", 0o755, 0, 0)?;
+    let (covered, pin) = (dir.path("covered"), dir.path("pin"));
+    ok("mkdir", mkdir(&covered, 0o755))?;
+    super::make_file(&pin, b"")?;
+    let inside = {
+        let covered = covered.clone();
+        hold(move || {
+            ok("unshare", unshare(NEWNS | NEWUTS))?;
+            ok("sethostname", set_node_name("pinned"))?;
+            ok("mount", mount("inner", &covered, "tmpfs", 0, ""))?;
+            super::make_file(&format!("{covered}/file"), b"kept")
+        })?
+    };
+    let enter = |fd: &Owned, kind: &str| {
+        as_account(None, || {
+            ok(&format!("joining the {kind}"), setns(fd.0, 0))?;
+            match kind {
+                "uts" => want(node_name()? == "pinned", "the pinned name"),
+                _ => ok("the pinned mount's file", super::try_open(&format!("{covered}/file"), O_RDONLY)).map(|_| ()),
+            }
+        })
+    };
+    let held = |name: &str| ok("open", open(&format!("/proc/{}/ns/{name}", inside.pid), O_RDONLY | O_CLOEXEC, 0)).map(Owned);
+    let (mnt, uts) = (held("mnt")?, held("uts")?);
+    let node = stat(&format!("/proc/{}/ns/mnt", inside.pid))?.st_ino;
+    // `unshare --mount=FILE` binds the namespace file onto a regular file.
+    let source = format!("/proc/{}/ns/mnt", inside.pid);
+    refused("binding a namespace file onto a directory", mount(&source, &dir.path(""), "", MS_BIND, ""), ENOTDIR)?;
+    refused("binding the caller's own mount namespace", mount("/proc/self/ns/mnt", &pin, "", MS_BIND, ""), EINVAL)?;
+    ok("binding the namespace file", mount(&source, &pin, "", MS_BIND, ""))?;
+    let pinned = Pinned(&pin);
+    inside.finish()?;
+    enter(&mnt, "mnt")?;
+    enter(&uts, "uts")?;
+    drop((mnt, uts));
+    // Only the bind holds it now.
+    want(stat(&pin)?.st_ino == node, "the bind is the namespace file")?;
+    let info = std::fs::read_to_string("/proc/self/mountinfo").map_err(|e| format!("mountinfo: {e}"))?;
+    let shown = info.lines().find(|line| line.split(' ').nth(4) == Some(pin.as_str())).unwrap_or_default();
+    want(shown.contains(&format!(" mnt:[{node}] ")) && shown.contains(" - nsfs "), format!("mountinfo shows {shown:?}"))?;
+    let by_bind = Owned(ok("open the bind", open(&pin, O_RDONLY | O_CLOEXEC, 0))?);
+    enter(&by_bind, "mnt")?;
+    ok("unmounting the bind", umount(&pin, 0))?;
+    drop(pinned);
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    refused("rmdir while a descriptor holds the namespace", super::rmdir(&covered), EBUSY)?;
+    enter(&by_bind, "mnt")?;
+    drop(by_bind);
+    soon("the last descriptor's close ends the namespace", || super::rmdir(&covered) == 0)?;
+
+    // Killed at different points of making namespaces and mounts, each leaves
+    // nothing covered, and the next one is made as ever.
+    ok("mkdir", mkdir(&covered, 0o755))?;
+    for round in 0..16u64 {
+        let ForkResult::Parent(child) = process::fork().map_err(|e| format!("fork: {e:?}"))? else {
+            loop {
+                unshare(NEWNS | NEWIPC);
+                mount("busy", &covered, "tmpfs", 0, "");
+                umount(&covered, 0);
+            }
+        };
+        std::thread::sleep(std::time::Duration::from_micros(500 + 700 * round));
+        super::kill(child.raw() as i32, super::SIGKILL);
+        wait(child.raw() as i32)?;
+    }
+    as_account(None, || ok("unshare after the kills", unshare(NEWNS | NEWUTS | NEWIPC)).map(|_| ()))?;
+    soon("the killed processes' namespaces end", || super::rmdir(&covered) == 0)?;
+    Ok(())
+}
+
+/// A bound namespace file, unmounted when the case ends however it ends.
+struct Pinned<'a>(&'a str);
+
+impl Drop for Pinned<'_> {
+    fn drop(&mut self) {
+        umount(self.0, 0);
+    }
 }

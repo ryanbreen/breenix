@@ -1,3 +1,4 @@
+#![feature(allocator_api)]
 #![allow(dead_code)] // The bindings supply only the VFS surface the walk can reach.
 extern crate alloc;
 
@@ -53,9 +54,6 @@ struct VNode {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Mount(usize);
 impl Mount {
-    fn root() -> Self {
-        Self(ROOT)
-    }
     fn root_inode(self) -> u64 {
         mounts::table().get(self.0).unwrap().root
     }
@@ -63,7 +61,7 @@ impl Mount {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Node {
-    Virtual,
+    Virtual(Option<(usize, &'static str)>),
     Fs(Mount, u64),
 }
 #[derive(Clone, Copy)]
@@ -76,14 +74,16 @@ enum Target {
 
 #[path = "../../kernel/src/fs/path_bytes.rs"]
 mod path_bytes;
+use path_bytes::join;
 type Frame<'a> = path_bytes::Frame<'a, Node, Option<Arc<VNode>>>;
 
 mod mounts {
     use super::*;
     use mount_table::{Entry, MountTable};
 
-    pub struct NamespaceView;
-    impl NamespaceView {
+    /// The initial namespace.
+    pub struct Here<'v>(pub &'v ());
+    impl Here<'_> {
         pub fn root(&self) -> (usize, u64) {
             (ROOT, table().get(ROOT).unwrap().root)
         }
@@ -142,9 +142,16 @@ mod mounts {
             table
         })
     }
-    pub fn attachment(id: usize) -> Option<((usize, u64), Vec<u8>)> {
+    pub enum Attachment {
+        Root(usize),
+        On((usize, u64), Vec<u8>),
+    }
+    pub fn attachment(id: usize) -> Option<Attachment> {
         let entry = table().get(id)?;
-        Some((entry.parent?, entry.path.strip_prefix(b"/")?.to_vec()))
+        if entry.is_space_root() {
+            return Some(Attachment::Root(entry.space));
+        }
+        Some(Attachment::On(entry.parent?, entry.name().to_vec()))
     }
     pub fn is_mount_root(id: usize, ino: u64) -> bool {
         table().get(id).is_some_and(|entry| entry.root == ino) || table().enter((id, ino)).is_some()
@@ -170,17 +177,18 @@ mod ufs_abi {
 
 #[path = "../../kernel/src/fs/namespace_walk.rs"]
 mod namespace_walk;
-use namespace_walk::{ancestry, is_mount_point, top};
+use namespace_walk::{ancestry, is_mount_point, own_name, top, virtual_text};
 
 fn assert_path(mount: usize, ino: u64, path: &[u8]) {
-    let frames = ancestry(Mount(mount), Arc::new(VNode { ino })).unwrap();
-    assert_eq!(path_bytes::join(&frames).unwrap(), path);
+    let (frames, space) = ancestry(Mount(mount), Arc::new(VNode { ino })).unwrap();
+    assert_eq!(space, mount_table::INITIAL);
+    assert_eq!(join(&frames).unwrap(), path);
     assert!(frames.iter().all(|frame| frame.pin.is_some()));
 }
 
 #[test]
 fn generation_and_shared_directory_ancestry_stay_in_the_selected_namespace() {
-    assert_eq!(top(&[], &mounts::NamespaceView), Node::Fs(Mount(ROOT), GENERATION));
+    assert_eq!(top(&[], &mounts::Here(&())), Node::Fs(Mount(ROOT), GENERATION));
     for (mount, ino, path) in [
         (ROOT, GENERATION, b"/".as_slice()),
         (ROOT, 201, b"/bin/deep"),
@@ -192,6 +200,25 @@ fn generation_and_shared_directory_ancestry_stay_in_the_selected_namespace() {
     ] {
         assert_path(mount, ino, path);
     }
+}
+
+/// procfs mounted on /tmp/p looks its entries up as /proc's, and its own
+/// absolute links stay in it.
+#[test]
+fn a_virtual_filesystem_names_its_entries_wherever_it_is_mounted() {
+    let frame = |name: &'static [u8], node| Frame { name: Cow::Borrowed(name), node, pin: None };
+    let stack = [
+        frame(b"tmp", Node::Fs(Mount(ROOT), 7)),
+        frame(b"p", Node::Virtual(Some((9, "/proc")))),
+        frame(b"1", Node::Virtual(None)),
+        frame(b"ns", Node::Virtual(None)),
+    ];
+    assert_eq!(virtual_text(&stack).unwrap(), b"/proc/1/ns");
+    assert_eq!(virtual_text(&stack[..2]).unwrap(), b"/proc");
+    assert_eq!(join(&stack).unwrap(), b"/tmp/p/1/ns");
+    assert_eq!(own_name(&stack, b"/proc/1"), Some((2, b"/1".as_slice())));
+    assert_eq!(own_name(&stack, b"/processes"), None);
+    assert_eq!(own_name(&stack[..1], b"/proc/1"), None);
 }
 
 #[test]

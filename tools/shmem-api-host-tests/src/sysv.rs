@@ -24,6 +24,16 @@ pub(crate) struct Caller {
     pub row: u64,
 }
 
+/// Every call is in the initial IPC namespace.
+impl Caller {
+    pub fn sem(&self) -> &crate::irq_safe_mutex::IrqSafeMutex<sem::SemTable> {
+        &sem::SYSV_SEM
+    }
+    pub fn shm(&self) -> &crate::irq_safe_mutex::IrqSafeMutex<shm::Segments> {
+        &shm::SYSV_SHM
+    }
+}
+
 /// The fixture's current row, as root.
 pub(crate) fn caller() -> Result<Caller, u64> {
     let row = crate::CURRENT.with(|c| c.get());
@@ -37,7 +47,7 @@ pub(crate) fn now() -> i64 {
 
 pub(crate) fn wake_deferred() {}
 
-pub(crate) fn semop_finished(_row: u64, _pid: i32) {}
+pub(crate) fn semop_finished(_: &Caller) {}
 
 thread_local! {
     /// Whether growing a set's queue of sleepers is refused.

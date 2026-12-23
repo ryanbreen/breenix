@@ -247,6 +247,10 @@ pub mod ipc {
     pub mod sleep_mutex {
         pub type SleepMutex<T> = spin::Mutex<T>;
     }
+    /// The initial IPC namespace, the one each of the host's processes is in.
+    pub mod namespace {
+        pub use crate::mq_allocation::initial as current;
+    }
     /// The message queue calls as `mqueue::dispatch` reaches them. Each records
     /// its name and arguments, so a test sees which call a number routes to and
     /// how its registers were narrowed to Linux's argument types.
@@ -451,6 +455,14 @@ pub mod process {
         pub cwd: Dirs,
         pub limits: limits::Limits,
         pub fd_table: crate::fd::FdTable,
+        pub namespaces: Namespaces,
+    }
+    /// The host has the initial mount namespace alone.
+    pub struct Namespaces;
+    impl Namespaces {
+        pub fn space(&self) -> usize {
+            0
+        }
     }
     pub mod limits {
         pub const MSGQUEUE: u32 = 0;
@@ -488,6 +500,7 @@ pub mod process {
                 cwd: Dirs { umask: m.0.cwd.umask },
                 limits: limits::Limits,
                 fd_table: m.0.fd_table.share(),
+                namespaces: Namespaces,
             })
         }))
     }

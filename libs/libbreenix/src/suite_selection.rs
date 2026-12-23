@@ -86,7 +86,11 @@ pub(crate) fn named(suite: &str, only: Option<&str>) -> Option<&'static [&'stati
         return Some(&["proc-dev/watchdog-status", "proc-dev/rtc-set-time", "proc-dev/rtc-alarm"]);
     }
     if suite == "users" && only == Some("namespace-needs") {
-        return Some(&["proc-dev/ns-links", "proc-dev/ns-ioctls", "proc-dev/ns-setns", "proc-dev/ns-setns-caller"]);
+        return Some(&[
+            "proc-dev/ns-links", "proc-dev/ns-ioctls", "proc-dev/ns-setns", "proc-dev/ns-setns-caller",
+            "proc-dev/ns-unshare", "proc-dev/ns-uts", "proc-dev/ns-ipc", "proc-dev/ns-mounts",
+            "proc-dev/ns-pivot-root", "proc-dev/ns-lifetime",
+        ]);
     }
     if suite == "users" && only == Some("loop-needs") {
         return Some(&["proc-dev/loop-control", "proc-dev/loop-file", "proc-dev/loop-mount"]);

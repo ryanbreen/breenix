@@ -1,3 +1,4 @@
+#![feature(allocator_api)]
 extern crate alloc;
 #[path = "../kernel/src/fs/attrs.rs"]
 pub mod attrs;

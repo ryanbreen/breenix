@@ -3,7 +3,9 @@
 use crate::{
     attrs::{InodeAttrs, MountFlags},
     errno::Errno,
+    fs::native_namei::{resolve_from, Target},
     mount_ops::{self, Place},
+    permissions::Credentials,
     statfs_support::{mount as registry, TEST_MOUNTS},
     syscall_errno::*,
     tmpfs::Tmpfs,
@@ -46,7 +48,7 @@ impl Tree {
 
     fn try_place(&self, on: usize, parent: u64, node: Arc<VNode>, path: &[u8]) -> Result<Place, Errno> {
         let claim = registry::mounting(on, node.ino)?;
-        Ok(Place { path: path.to_vec(), cover: (on, node.ino), parent: (on, parent), custody: node, claim })
+        Ok(Place { path: path.to_vec(), cover: (on, node.ino), parent: (on, parent), custody: node, claim: Some(claim) })
     }
 
     fn at_root(&self, name: &[u8]) -> Place {
@@ -242,7 +244,7 @@ fn a_move_keeps_the_mount_and_the_mounts_below_it() {
 /// Each mount's ID and its mount point in mountinfo (proc_pid_mountinfo(5),
 /// fields 1 and 5).
 fn points() -> Vec<(usize, String)> {
-    let text = String::from_utf8(mount_ops::info(b"/").unwrap()).unwrap();
+    let text = String::from_utf8(mount_ops::info(0, b"/").unwrap()).unwrap();
     let words = text.lines().map(|line| line.split(' ').collect::<Vec<_>>());
     words.map(|word| (word[0].parse().unwrap(), word[4].to_string())).collect()
 }
@@ -264,7 +266,7 @@ fn mount_points_follow_a_rename_above_them() {
     let inner = at(b"/z/media/sub");
     let named = |id, path: &str| (id, path.to_string());
     assert_eq!(points(), [named(tree.root, "/"), named(media, "/z/media"), named(inner, "/z/media/sub")]);
-    let mounts = String::from_utf8(registry::mounts_text()).unwrap();
+    let mounts = String::from_utf8(registry::mounts_text(0, b"/")).unwrap();
     assert!(mounts.contains(" /z/media tmpfs "), "{mounts}");
 
     // The name it was mounted with is free for another mount.
@@ -318,7 +320,7 @@ fn mountinfo_has_the_manual_pages_fields() {
     let root = tree.root;
     let device = |id: usize| format!("{}:{}", (id + 1) >> 8, (id + 1) & 0xff);
     let dev = device(id);
-    let text = String::from_utf8(mount_ops::info(b"/").unwrap()).unwrap();
+    let text = String::from_utf8(mount_ops::info(0, b"/").unwrap()).unwrap();
     let lines: Vec<_> = text.lines().collect();
     assert!(lines[0].starts_with(&format!("{root} {root} {} / / rw - tmpfs none rw,size=", device(root))), "{text}");
     assert_eq!(
@@ -329,6 +331,170 @@ fn mountinfo_has_the_manual_pages_fields() {
         ]
     );
     // Seen from a process whose root is `/b`, only what is there appears.
-    let inside = String::from_utf8(mount_ops::info(b"/b").unwrap()).unwrap();
+    let inside = String::from_utf8(mount_ops::info(0, b"/b").unwrap()).unwrap();
     assert_eq!(inside, format!("{bound} {root} {dev} /sub / ro - tmpfs scratch rw,size=20k,nr_inodes=8,mode=700\n"));
+}
+
+/// A copy of the initial mount namespace, unmounted when it is dropped, as
+/// `mount_ops::teardown` does when the last holder of one goes.
+struct Copy {
+    space: usize,
+    ids: Vec<(usize, usize)>,
+}
+
+impl Copy {
+    fn new() -> Self {
+        let (space, ids) = registry::copy_space(registry::INITIAL).unwrap();
+        Copy { space, ids }
+    }
+
+    fn of(&self, id: usize) -> usize {
+        self.ids.iter().find(|(from, _)| *from == id).unwrap().1
+    }
+
+    /// The mount a pathname walk in this namespace ends on.
+    fn walk(&self, path: &[u8]) -> Result<(usize, Vec<u8>), u64> {
+        walk(self.space, path)
+    }
+}
+
+impl Drop for Copy {
+    fn drop(&mut self) {
+        while let Some((id, _)) = registry::leaf(self.space) {
+            registry::unmount(id, true).unwrap();
+        }
+    }
+}
+
+fn walk(space: usize, path: &[u8]) -> Result<(usize, Vec<u8>), u64> {
+    let mut cred = Credentials::kernel();
+    cred.space = space;
+    let found = resolve_from(path, true, None, &cred)?;
+    match found.target {
+        Target::Inode { mount, .. } => Ok((mount.0, found.path)),
+        Target::Absent { .. } => Err(ENOENT as u64),
+        _ => panic!("{path:?} is on no filesystem"),
+    }
+}
+
+// mount_namespaces(7): "Mounts and unmounts ... in one mount namespace are not
+// visible in the others", for private mounts.
+#[test]
+fn a_walk_sees_the_mounts_of_its_own_namespace() {
+    let tree = Tree::new();
+    let id = tree.tmpfs(b"a", RW, b"");
+    let (fs, node) = root_of(id);
+    directory(fs.as_ref(), node.ino, b"sub");
+    let copy = Copy::new();
+    // One filesystem, by the mount each namespace has of it.
+    assert_eq!(walk(0, b"/a/sub").unwrap().0, id);
+    assert_eq!(copy.walk(b"/a/sub").unwrap(), (copy.of(id), b"/a/sub".to_vec()));
+    assert_eq!(copy.walk(b"/a/sub/../..").unwrap(), (copy.of(tree.root), b"/".to_vec()));
+    // A mount made in the copy is not seen here, and one made here not there.
+    let place = tree.place(copy.of(tree.root), tree.fs.root().unwrap(), b"b", b"/b");
+    mount_ops::new_tmpfs(place, b"private".to_vec(), RW, b"").unwrap();
+    tree.tmpfs(b"a b", RW, b"");
+    let (inside, outside) = (copy.walk(b"/b").unwrap().0, walk(0, b"/a b").unwrap().0);
+    assert_eq!(registry::space_of(inside), Some(copy.space));
+    assert_eq!(walk(0, b"/b").unwrap().0, tree.root);
+    assert_eq!(copy.walk(b"/a b").unwrap().0, copy.of(tree.root));
+    assert_eq!(registry::space_of(outside), Some(registry::INITIAL));
+    // Each has its own list, and flags of its own.
+    let list = |space| String::from_utf8(mount_ops::info(space, b"/").unwrap()).unwrap();
+    assert!(list(copy.space).contains(" - tmpfs private ") && !list(0).contains("private"));
+    assert_eq!(list(copy.space).lines().count(), 3);
+    mount_ops::remount(copy.of(id), true, RO, b"").unwrap();
+    assert_eq!((registry::may_write(copy.of(id)), registry::may_write(id)), (Err(Errno(EROFS)), Ok(())));
+    // The filesystem lasts while one namespace shows it.
+    assert_eq!(mount_ops::unmount(id, node.ino, false), Some(Ok(())));
+    assert_eq!(walk(0, b"/a/sub"), Err(ENOENT as u64));
+    assert_eq!(copy.walk(b"/a/sub").unwrap().0, copy.of(id));
+    let shown = registry::storage_of(copy.of(id)).unwrap();
+    assert!(registry::shown(shown));
+    drop(copy);
+    assert!(!registry::shown(shown));
+}
+
+// pivot_root(2), and proc_pid_cwd(5): a directory of another mount namespace
+// is reached by its magic link alone, and `..` from it stays in that namespace.
+#[test]
+fn a_walk_can_enter_another_namespace_by_a_magic_link() {
+    use crate::namei_support::procfs::HELD_DIR;
+    let tree = Tree::new();
+    let id = tree.tmpfs(b"a", RW, b"");
+    let (fs, node) = root_of(id);
+    for name in [&b"old"[..], b"proc"] {
+        directory(fs.as_ref(), node.ino, name);
+    }
+    directory(tree.fs.as_ref(), tree.fs.root().unwrap(), b"proc");
+    let proc = registry::mount("/proc", "procfs");
+    let copy = Copy::new();
+    let new = copy.of(id);
+    let put_old = tree.place(new, node.ino, b"old", b"/a/old");
+    mount_ops::pivot(new, put_old).unwrap();
+    assert_eq!(copy.walk(b"/").unwrap().0, new);
+    assert_eq!(copy.walk(b"/old/b").unwrap(), (copy.of(tree.root), b"/old/b".to_vec()));
+    assert_eq!(walk(0, b"/").unwrap().0, tree.root);
+    let points: Vec<_> = String::from_utf8(mount_ops::info(copy.space, b"/").unwrap()).unwrap()
+        .lines().map(|line| line.split(' ').nth(4).unwrap().to_string()).collect();
+    assert_eq!(points, ["/old", "/", "/old/proc"]);
+
+    *HELD_DIR.lock().unwrap() = Some((new, copy.space));
+    let entered = [walk(0, b"/proc/1/cwd/old"), walk(0, b"/proc/1/cwd/../old/a")];
+    let above = walk(0, b"/proc/1/cwd/../../b");
+    *HELD_DIR.lock().unwrap() = None;
+    let [old, a] = entered.map(|found| found.unwrap().0);
+    assert_eq!((old, a), (copy.of(tree.root), copy.of(tree.root)));
+    assert_eq!(above, Err(ENOENT as u64), "`..` at its root stays there, and it has no /b");
+    drop(copy);
+    registry::unmount(proc, true).unwrap();
+}
+
+/// A namespace file, by its number.
+struct File(u64, Option<usize>);
+
+impl registry::Pinned for File {
+    fn label(&self) -> Result<Vec<u8>, u64> {
+        Ok(format!("mnt:[{}]", self.0).into_bytes())
+    }
+    fn space(&self) -> Option<usize> {
+        self.1
+    }
+    fn as_any(&self) -> &dyn core::any::Any {
+        &self.0
+    }
+}
+
+// namespaces(7): a bind of a namespace file keeps the namespace. The mount is
+// on a file, and is found and named there.
+#[test]
+fn a_namespace_file_is_bound_onto_a_file() {
+    let tree = Tree::new();
+    let top = tree.fs.root().unwrap();
+    tree.fs.create(top, b"pin", NewNode::Regular { attrs: InodeAttrs::new(0o644, 0, 0) }).unwrap();
+    let copy = Copy::new();
+    let pin = |space| {
+        let object: Arc<dyn registry::Pinned> = Arc::new(File(4_026_532_001, space));
+        (mount_ops::bind_object(object.clone(), 4, tree.at_root(b"pin")), object)
+    };
+    // A namespace cannot hold itself: only one made later is bound here.
+    assert_eq!(pin(Some(registry::INITIAL)).0, Err(Errno(EINVAL)));
+    let (bound, object) = pin(Some(copy.space));
+    bound.unwrap();
+    let id = at(b"/pin");
+    assert_eq!(Arc::strong_count(&object), 2);
+    let list = |space| String::from_utf8(mount_ops::info(space, b"/").unwrap()).unwrap();
+    let line = format!("{id} {} 0:4 mnt:[4026532001] /pin rw - nsfs nsfs rw\n", tree.root);
+    assert!(list(0).ends_with(&line), "{}", list(0));
+    let cred = Credentials::kernel();
+    let found = resolve_from(b"/pin", true, None, &cred).unwrap();
+    assert_eq!(found.entered, Some(id));
+    assert_eq!(found.held.unwrap().0, 4_026_532_001);
+    // A copy made now leaves it out: it could come to hold itself.
+    let later = Copy::new();
+    assert!(!list(later.space).contains("nsfs"));
+    drop(later);
+    registry::unmount(id, false).unwrap();
+    assert_eq!(Arc::strong_count(&object), 1);
+    assert_eq!(resolve_from(b"/pin", true, None, &cred).unwrap().entered, None);
 }

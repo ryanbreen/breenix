@@ -708,6 +708,63 @@ fn k48_setns_reads_its_type_argument() {
     assert_eq!(several(0x0001_0000), Err(EINVAL)); // CLONE_THREAD
 }
 
+/// unshare(2): the flags it takes, those only a process with one thread may
+/// give, what each implies, and the kinds of namespace that are not made.
+#[test]
+fn k48_unshare_reads_its_flags() {
+    use namespace::Kind;
+    use namespace_rules::{unshare, Unshared, KINDS};
+    use syscall::errno::EINVAL;
+    const FS: u64 = 0x200;
+    const FILES: u64 = 0x400;
+    const SYSVSEM: u64 = 0x4_0000;
+    let none = Unshared::default();
+    assert_eq!(unshare(0, true), Ok(none));
+    assert_eq!(unshare(FILES, true), Ok(Unshared { files: true, ..none }));
+    assert_eq!(unshare(FS | SYSVSEM, true), Ok(Unshared { fs: true, undo: true, ..none }));
+    // CLONE_VM, CLONE_SIGHAND, and CLONE_THREAD.
+    for single in [0x100, 0x800, 0x1_0000] {
+        assert_eq!(unshare(single, false), Ok(none), "{single:#x}");
+        assert_eq!(unshare(single, true), Err(EINVAL), "{single:#x}");
+    }
+    let (mnt, uts, ipc) = (Kind::Mnt.flag(), Kind::Uts.flag(), Kind::Ipc.flag());
+    assert_eq!(unshare(mnt.into(), false), Ok(Unshared { fs: true, kinds: mnt, ..none }));
+    assert_eq!(unshare(uts.into(), true), Ok(Unshared { kinds: uts, ..none }));
+    assert_eq!(unshare(ipc.into(), false), Ok(Unshared { undo: true, kinds: ipc, ..none }));
+    assert_eq!(KINDS, mnt | uts | ipc);
+    for kind in [Kind::Cgroup, Kind::Net, Kind::Pid, Kind::Time, Kind::User] {
+        assert_eq!(unshare(kind.flag().into(), false), Err(EINVAL), "{kind:?}");
+        assert_eq!(unshare((kind.flag() | uts).into(), false), Err(EINVAL), "{kind:?}");
+    }
+    // CSIGNAL, CLONE_VFORK, and a bit past the flag word.
+    for unknown in [17, 0x4000, 1 << 32] {
+        assert_eq!(unshare(unknown, false), Err(EINVAL), "{unknown:#x}");
+    }
+}
+
+/// clone(2): what a new namespace cannot be combined with. The other flags and
+/// the exit signal are not this rule's to judge.
+#[test]
+fn k48_clone_reads_its_namespace_flags() {
+    use namespace::Kind;
+    use namespace_rules::clone;
+    use syscall::errno::EINVAL;
+    const FS: u64 = 0x200;
+    const SYSVSEM: u64 = 0x4_0000;
+    let [mnt, uts, ipc] = [Kind::Mnt, Kind::Uts, Kind::Ipc].map(|kind| u64::from(kind.flag()));
+    assert_eq!(clone(17), Ok(0)); // fork(2)
+    assert_eq!(clone(0x003d_0f00), Ok(0)); // a thread
+    assert_eq!(clone(mnt | uts | ipc | 17), Ok((mnt | uts | ipc) as u32));
+    assert_eq!(clone(mnt | FS | 17), Err(EINVAL));
+    assert_eq!(clone(ipc | SYSVSEM | 17), Err(EINVAL));
+    assert_eq!(clone(uts | FS | SYSVSEM | 17), Ok(uts as u32));
+    for kind in [Kind::Cgroup, Kind::Net, Kind::Pid, Kind::User] {
+        assert_eq!(clone(u64::from(kind.flag()) | uts | 17), Err(EINVAL), "{kind:?}");
+    }
+    // CLONE_NEWTIME's bit is part of the exit signal here.
+    assert_eq!(clone(Kind::Time.flag().into()), Ok(0));
+}
+
 /// setns(2)'s refusals, in the order Linux gave them: the caller's own user
 /// namespace before privilege, a threaded time join before it too, and a
 /// shared root and working directory after it.

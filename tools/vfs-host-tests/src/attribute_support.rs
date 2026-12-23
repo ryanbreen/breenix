@@ -6,6 +6,11 @@ pub mod process {
     pub struct Process {
         pub cred: credentials::ProcessCredentials,
         pub cwd: Cwd,
+        pub namespaces: Namespaces,
+    }
+    pub struct Namespaces;
+    impl Namespaces {
+        pub fn space(&self) -> usize { 0 }
     }
     pub struct Manager;
     impl Manager {

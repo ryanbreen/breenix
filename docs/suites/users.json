@@ -457,6 +457,30 @@
           "title": "Joining the mount namespace returns a chrooted process to its root, and is refused while the root is shared (EINVAL); a threaded process may not join a time namespace (EUSERS)"
         },
         {
+          "id": "ns-unshare",
+          "title": "unshare and clone give a process mount, UTS, and IPC namespaces with inode numbers of their own, which fork keeps; the other five kinds and the pairs clone rules out fail (EINVAL), and a user is refused (EPERM)"
+        },
+        {
+          "id": "ns-uts",
+          "title": "A host name set in a new UTS namespace is seen there, by uname and by /proc/sys/kernel/hostname, and nowhere else, and setns moves a process between the two"
+        },
+        {
+          "id": "ns-ipc",
+          "title": "A System V queue, semaphore set, and segment and a POSIX queue are found only in the IPC namespace they were made in (ENOENT)"
+        },
+        {
+          "id": "ns-mounts",
+          "title": "A new mount namespace starts as a copy; a mount or an unmount on one side is not seen on the other, nor in the other's /proc/<pid>/mounts and mountinfo, and /proc/<pid>/root leads into it"
+        },
+        {
+          "id": "ns-pivot-root",
+          "title": "pivot_root puts a mount at / and the old root below it or, given `. .`, on top of it, for the one namespace; the old root can be detached, and the restrictions of the page are EINVAL, EBUSY, ENOTDIR, and ENOENT"
+        },
+        {
+          "id": "ns-lifetime",
+          "title": "An open namespace file or a bind mount of one keeps a namespace after its processes; its mounts go with the last holder, and killing processes that are making namespaces leaves none behind"
+        },
+        {
           "id": "loop-control",
           "title": "/dev/loop-control finds, adds (EEXIST, EINVAL), and removes (ENODEV, EBUSY) loop devices, and a loop device's requests are root's alone (EACCES to open, EPERM to ask); LOOP_CHANGE_FD and the older status requests fail (ENOTTY), as do partition scans, encryption, and direct I/O (EINVAL)"
         },

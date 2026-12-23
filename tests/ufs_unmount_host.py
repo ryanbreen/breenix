@@ -7,6 +7,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 harness = r'''
+#![feature(allocator_api)]
 extern crate alloc;
 #[path = "@ROOT@/kernel/src/fs/attrs.rs"]
 pub mod attrs;
@@ -32,7 +33,15 @@ mod crate_fs {
     pub mod vfs { pub mod mount {
         use crate::{mount_table::MountTable, errno::Errno, Mutex, StdMutex};
         pub static TABLE: Mutex<MountTable<()>> = Mutex(StdMutex::new(MountTable::new()));
-        pub fn unmount(id: usize, force: bool) -> Result<(), Errno> {
+        pub fn bridge(id: u64) -> Option<u64> {
+            let storage = TABLE.lock().get(id as usize)?.storage();
+            Some(storage as u64)
+        }
+        pub fn unmount_shared(id: usize, tree: bool, force: bool) -> Option<Result<(), Errno>> {
+            let shared = TABLE.lock().shared(id, tree);
+            shared.then(|| unmount_last(id, force))
+        }
+        pub fn unmount_last(id: usize, force: bool) -> Result<(), Errno> {
             let removed = TABLE.lock().remove(id, force)?;
             drop(removed);
             Ok(())
@@ -95,6 +104,31 @@ fn daemon_exits_cleanly_if_detach_races_a_reply() {
         }
     }
 }
+/// A copy of the mount in another namespace leaves alone: the daemon goes on
+/// for the first one.
+#[test]
+fn a_copy_in_another_namespace_leaves_the_daemon_running() {
+    let mount = Arc::new(Mount {
+        id: 30, state: Mutex(StdMutex::new(State {
+            dead: false, detached: false, open_files: 0,
+        })), woken: AtomicBool::new(false),
+    });
+    MOUNTS.lock().push(mount.clone());
+    let copy = {
+        let mut table = fs::vfs::mount::TABLE.lock();
+        let entry = |id, path: &[u8], root, cover| mount_table::Entry::new(id, path.to_vec(), "ufs",
+            attrs::MountFlags::default(), (), root, cover, cover);
+        table.insert(entry(29, b"/", 2, None)).unwrap();
+        table.insert(entry(30, b"/u", 1, Some((29, 42)))).unwrap();
+        let (_, copies) = table.copy_space(mount_table::INITIAL, |_| Some(())).unwrap();
+        copies.into_iter().find(|(from, _)| *from == 30).unwrap().1
+    };
+    let point = |id| fs::namei::Target::User { mount: id, node: 1 };
+    assert_eq!(unmount(point(copy as u64), 0), Ok(()));
+    assert!(!mount.state.lock().detached);
+    assert_eq!(unmount(point(30), 0), Ok(()));
+    assert!(mount.state.lock().detached);
+}
 #[test]
 fn detach_succeeds_with_a_live_open_file_and_wakes_the_daemon() {
     for flags in [1, 2] {
@@ -144,4 +178,5 @@ with tempfile.TemporaryDirectory(prefix="breenix-ufs-unmount-") as temporary:
                     str(ROOT / "libs/ufs-abi/src/lib.rs"), "-o", str(library)], check=True)
     subprocess.run(rustc + ["--test", str(test), "--extern", f"ufs_abi={library}",
                     "-o", str(path / "check")], check=True)
-    subprocess.run([str(path / "check")], check=True)
+    # The tests share the tables of daemons and mounts.
+    subprocess.run([str(path / "check"), "--test-threads=1"], check=True)
