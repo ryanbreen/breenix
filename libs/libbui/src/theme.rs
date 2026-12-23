@@ -64,7 +64,8 @@ palette!(
 pub struct Launcher {
     /// The edge's gradient, from the panel's top left corner to its bottom right one.
     pub border: [Color; 5],
-    /// The panel's outer radius, the edge's width, and a small control's radius.
+    /// The panel's outer radius (the window manager's for a window, less its border line), the
+    /// edge's width, and a small control's radius.
     pub radius: i32,
     pub border_width: i32,
     pub inner_radius: i32,
@@ -493,7 +494,7 @@ static CURRENT: Theme = Theme {
             Color::rgb(0x40, 0x70, 0xC0),
             Color::rgb(0x30, 0x60, 0xB0),
         ],
-        radius: 12,
+        radius: 9,
         border_width: 3,
         inner_radius: 4,
         row_radius: 6,
@@ -839,7 +840,7 @@ static ALT: Theme = Theme {
             Color::rgb(230, 160, 100),
             Color::rgb(250, 210, 170),
         ],
-        radius: 16,
+        radius: 12,
         border_width: 10,
         inner_radius: 6,
         row_radius: 6,

@@ -4,6 +4,7 @@
 //! the helper must make on its own.
 use breenix_suite::suite::CaseResult;
 use libbreenix::accounts as ac;
+use libuitest::input::Modifier;
 use libuitest::tree::Tree;
 use libuitest::App;
 use serde_json::Value;
@@ -19,7 +20,9 @@ const TAB: u16 = 15;
 const ENTER: u16 = 28;
 const SPACE: u16 = 57;
 const DOWN: u16 = 108;
+const UP: u16 = 103;
 const ESCAPE: u16 = 1;
+const A: u16 = 30;
 /// The users suite's wheel fixture, the image's only administrator.
 const UW: &str = "uw";
 /// The uid the UI harness runs a user's app as (root's 0 aside): the
@@ -72,8 +75,8 @@ fn select(t: &mut App, login: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Type `entries` into the open sheet's fields in order, optionally tick
-/// Administrator, then apply the sheet and wait for the helper's answer: the
+/// Type `entries` into the open sheet's fields in order, each in place of
+/// what the field opened with, optionally tick Administrator, then apply the sheet and wait for the helper's answer: the
 /// sheet shows the change running, then closes or shows why it failed.
 fn apply(t: &mut App, entries: &[&str], tick: bool) -> Result<Tree, String> {
     let tree = t.wait_tree(|tree| node(tree, "sheet").is_some_and(|v| v["pending"] == false))?;
@@ -87,6 +90,7 @@ fn apply(t: &mut App, entries: &[&str], tick: bool) -> Result<Tree, String> {
         }
         // An empty field is one left untyped; the harness types no empty text.
         if !entry.is_empty() {
+            t.key(A, &[Modifier::Super])?;
             t.type_text(entry)?;
         }
     }
@@ -1096,6 +1100,22 @@ pub fn datetime_pane() -> CaseResult {
     Ok(t.finish()?)
 }
 
+/// Pick `zone` from the open sheet's list of zones.
+fn pick_zone(t: &mut App, zone: &str) -> Result<(), String> {
+    tab_to(t, "zone")?;
+    let tree = t.wait_tree(|tree| node(tree, "sheet").is_some_and(|v| v["pending"] == false))?;
+    let field = node(&tree, "sheet").map(|v| v["fields"][0].clone()).unwrap_or(Value::Null);
+    let options = field["options"].as_array().ok_or_else(|| format!("the zone is not a list: {field}"))?;
+    let place = |name: &Value| options.iter().position(|o| o == name).ok_or_else(|| format!("{name} is not listed: {field}"));
+    let (from, to) = (place(&field["text"])?, place(&Value::from(zone))?);
+    t.key(SPACE, &[])?;
+    for _ in 0..from.abs_diff(to) {
+        t.key(if to > from { DOWN } else { UP }, &[])?;
+    }
+    t.key(ENTER, &[])?;
+    t.wait_tree(|tree| node(tree, "sheet").is_some_and(|v| v["fields"][0]["text"] == zone)).map(drop)
+}
+
 pub fn datetime_zone() -> CaseResult {
     let mut back = TimeBack::save()?;
     // No image ships compiled zones: the case compiles one with zic.
@@ -1119,7 +1139,8 @@ pub fn datetime_zone() -> CaseResult {
     let mut t = launch("datetime", admin.uid()?)?;
     t.wait_tree(|tree| datetime(tree).is_some() && button(tree, "set-zone")["enabled"] == true)?;
     open(&mut t, "set-zone")?;
-    change(&mut t, &[TEST_ZONE, TIME_PASS], false, &format!("Time zone set to {TEST_ZONE}"))?;
+    pick_zone(&mut t, TEST_ZONE)?;
+    change(&mut t, &["", TIME_PASS], false, &format!("Time zone set to {TEST_ZONE}"))?;
     t.wait_tree(|tree| datetime(tree).is_some_and(|v| v["zone"]["name"] == TEST_ZONE && v["clock"].as_str().is_some_and(|c| c.ends_with(" PRF +0530"))))?;
     let link = std::fs::read_link(LOCALTIME).map_err(|e| format!("{LOCALTIME}: {e}"))?;
     if link != Path::new(ZONEINFO).join(TEST_ZONE) {
@@ -1131,7 +1152,8 @@ pub fn datetime_zone() -> CaseResult {
     }
 
     open(&mut t, "set-zone")?;
-    change(&mut t, &["UTC", TIME_PASS], false, "Time zone set to UTC")?;
+    pick_zone(&mut t, "UTC")?;
+    change(&mut t, &["", TIME_PASS], false, "Time zone set to UTC")?;
     t.wait_tree(|tree| datetime(tree).is_some_and(|v| v["zone"]["name"] == "UTC"))?;
     if Path::new(LOCALTIME).symlink_metadata().is_ok() || date(&["+%Z%z"])? != "UTC+0000" {
         return Err(format!("UTC left {LOCALTIME} or date in another zone").into());
@@ -1206,7 +1228,7 @@ pub fn network_time() -> CaseResult {
     if prefilled != back.servers.join(" ").as_str() {
         return Err(format!("the servers field holds {prefilled}, not {:?}", back.servers).into());
     }
-    change(&mut t, &[&format!(" {extra}"), TIME_PASS], false, "Network time is on")?;
+    change(&mut t, &[&wanted.join(" "), TIME_PASS], false, "Network time is on")?;
     let tree = t.wait_tree(|tree| {
         datetime(tree).is_some_and(|v| v["network_time"] == true && v["servers"] == serde_json::json!(wanted) && v["service"]["starts"].as_u64().is_some_and(|n| n > starts))
     })?;

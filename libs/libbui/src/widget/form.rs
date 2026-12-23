@@ -35,6 +35,7 @@
 use alloc::{format, string::String, vec::Vec};
 use core::ops::RangeInclusive;
 
+use libgfx::color::Color;
 use libgfx::surface::Surface as FrameBuf;
 
 use super::button::Button;
@@ -433,6 +434,14 @@ pub struct Part<'a> {
     pub key: &'a str,
     pub item: Option<usize>,
     pub rect: Rect,
+    /// The row is the list's selected one, drawn on its highlight.
+    pub selected: bool,
+}
+
+/// The quiet ink on a selected row, where the look's secondary text would fade into the
+/// highlight.
+pub fn selected_quiet(theme: &Theme) -> Color {
+    mix(theme.text_primary, theme.selected_focus, 40)
 }
 
 pub struct Form {
@@ -449,6 +458,8 @@ pub struct Form {
     ring: bool,
     enabled: bool,
     redraw: bool,
+    /// The last pointer input, for rows that scroll under a still pointer.
+    pointer: Option<InputState>,
     theme: Theme,
 }
 
@@ -456,7 +467,7 @@ impl Form {
     pub fn new(rect: Rect) -> Self {
         Self {
             rect, window: None, view: ScrollView::new(rect), sections: Vec::new(), plain: false, height: 0, focus: None,
-            ring: false, enabled: true, redraw: false, theme: *Theme::active(),
+            ring: false, enabled: true, redraw: false, pointer: None, theme: *Theme::active(),
         }
     }
     /// Draw no cards, and line the controls up in a column right of the labels, as in a dialog.
@@ -537,9 +548,14 @@ impl Form {
     pub fn text(&self, key: &str) -> &str {
         self.field(key).map_or("", TextField::text)
     }
-    /// The bytes in field `key`, borrowed; a secret's are in its wiped buffer.
+    /// The bytes in field `key`, borrowed; a secret's are in its wiped buffer. A choice's are
+    /// the option it shows.
     pub fn bytes(&self, key: &str) -> &[u8] {
-        self.field(key).map_or(&[], |f| f.secret_bytes().unwrap_or(f.text().as_bytes()))
+        self.rows().find(|row| row.key == key).map_or(&[], |row| match &row.control {
+            Control::Field(f) => f.secret_bytes().unwrap_or(f.text().as_bytes()),
+            Control::Choice(c) => c.text().as_bytes(),
+            _ => &[],
+        })
     }
     /// How many characters are in field `key`.
     pub fn chars(&self, key: &str) -> usize {
@@ -684,6 +700,8 @@ impl Form {
         let x = left + (room - w) / 2;
         let small_h = text::line_height_at(theme.text.small, &theme);
         let row_h = g.row_height.max(text::line_height_at(theme.text.body, &theme) + 2 * sp.s);
+        // A row whose control has an edge of its own keeps it clear of the next row's.
+        let boxed_h = row_h.max(theme.control_height + 2 * (sp.s + sp.xs));
         let plain = self.plain;
         let inset = if plain { 0 } else { g.pad };
         let mut y = top;
@@ -703,7 +721,8 @@ impl Form {
             let rows = section.rows.len();
             for (n, row) in section.rows.iter_mut().enumerate() {
                 row.set_theme(&theme);
-                let h = match row.control { Control::Custom(h) => h, _ if plain => theme.control_height, _ => row_h };
+                let h = match row.control { Control::Custom(h) => h, _ if plain => theme.control_height,
+                    Control::Button(_) | Control::Field(_) | Control::Stepper(_) | Control::Choice(_) => boxed_h, _ => row_h };
                 row.rect = Rect::new(x, y, w, h);
                 let pad = if plain || section.bare { 0 } else { g.pad };
                 let inner = Rect::new(x + pad, y, (w - 2 * pad).max(0), h);
@@ -791,6 +810,14 @@ impl Form {
     pub fn holds_pointer(&self) -> bool {
         self.rows().any(|row| matches!(&row.control, Control::Choice(c) if c.is_open()))
     }
+    /// The rows moved under a still pointer: mark what is under it now. With the button held, the
+    /// next move does.
+    fn follow_pointer(&mut self) {
+        if let Some(at) = self.pointer.filter(|at| !at.mouse_down) {
+            self.update(&InputState { mouse_pressed: false, mouse_released: false, ..at });
+            self.redraw = true;
+        }
+    }
     /// The key of the list row the pointer is on.
     fn item_at(&self, x: i32, y: i32) -> Option<(&str, usize)> {
         if !self.view.view().contains(x, y) {
@@ -806,6 +833,7 @@ impl Form {
     /// The pointer. A press on a control or a list gives it the keyboard.
     pub fn update(&mut self, input: &InputState) -> FormEvent {
         self.redraw = false;
+        self.pointer = Some(*input);
         if !self.enabled {
             return FormEvent::None;
         }
@@ -945,6 +973,7 @@ impl Form {
         let moved = self.view.wheel(dx, dy);
         if moved {
             self.place();
+            self.follow_pointer();
         }
         moved
     }
@@ -958,6 +987,7 @@ impl Form {
         let moved = self.view.tick(now_ms);
         if moved {
             self.place();
+            self.follow_pointer();
         }
         moved
     }
@@ -1000,11 +1030,11 @@ impl Form {
                         continue;
                     }
                     if let Control::Custom(_) = row.control {
-                        content(fb, Part { key: &row.key, item: None, rect: r });
+                        content(fb, Part { key: &row.key, item: None, rect: r, selected: false });
                         continue;
                     }
                     let (label, value) = self.text_boxes(section, row);
-                    let ink = if self.enabled && (row.enabled || matches!(row.control, Control::Button(_))) { theme.text_primary } else { theme.text_secondary };
+                    let ink = if self.enabled && row.enabled { theme.text_primary } else { theme.text_secondary };
                     if row.has_label() {
                         text::draw_in(fb, &row.label, &label, Align::Left, theme.text.body, ink, theme);
                     }
@@ -1047,14 +1077,15 @@ impl Form {
             } else if list.hover == Some(i) {
                 super::rows::fill_round(fb, band, theme.radius, mix(g.back, theme.text_primary, 14));
             }
-            if content(fb, Part { key: &list.key, item: Some(i), rect: r }) {
+            if content(fb, Part { key: &list.key, item: Some(i), rect: r, selected: list.selected == Some(i) }) {
                 continue;
             }
             let r = inner(r);
             let name_w = text::text_width(item.name.as_bytes(), theme).min(r.w);
+            let quiet = if list.selected == Some(i) { selected_quiet(theme) } else { theme.text_secondary };
             text::draw_in(fb, &item.name, &r, Align::Left, theme.text.body, theme.text_primary, theme);
             let detail = Rect::new(r.x + name_w + sp.xl, r.y, (r.w - name_w - sp.xl).max(0), r.h);
-            text::draw_in(fb, &item.detail, &detail, Align::Right, theme.text.body, theme.text_secondary, theme);
+            text::draw_in(fb, &item.detail, &detail, Align::Right, theme.text.body, quiet, theme);
         }
     }
 

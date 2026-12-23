@@ -1,4 +1,5 @@
-//! IPv4 echo requests with separate send and final-reply deadlines.
+//! IPv4 echo requests with separate send and final-reply deadlines, and the
+//! IPv6 form of ping -6 and ping6.
 #![forbid(unsafe_code)]
 use bu_inet::echo::{destination, Probe};
 use bu_opt::{
@@ -12,27 +13,32 @@ use bu_sys::{
 use std::{
     ffi::{OsStr, OsString},
     io::{self, Write},
-    net::SocketAddrV4,
+    net::{Ipv4Addr, SocketAddrV4},
+    path::Path,
     process::ExitCode,
     time::{Duration, Instant},
 };
+mod six;
 #[cfg(test)]
 mod tests;
 
 const HELP: &str = "Usage: ping [OPTION]... HOST
 Measure IPv4 echo delivery and round-trip times.
-  -4                    use IPv4
+  -4                    use IPv4 only
+  -6                    use IPv6 only, with the options of 'ping -6 --help'
   -c, --count=N         send N requests
   -i, --interval=SEC    seconds between requests (default 1)
   -W, --linger=SEC      wait this long after the last send (default 10)
   -s, --size=N          data bytes per request (default 56)
   -q, --quiet           omit individual replies
+A host with an IPv6 address and no IPv4 address gets the IPv6 form.
 Interrupt to print the totals and stop.";
 
 const MISSING: &str =
     "missing host operand\nTry 'ping --help' or 'ping --usage' for more information.";
 
 struct Options<'a> {
+    ipv4: bool,
     host: &'a OsStr,
     count: Option<u64>,
     interval: Duration,
@@ -62,6 +68,7 @@ impl<'a> Options<'a> {
             .into());
         };
         let mut o = Self {
+            ipv4: false,
             host,
             count: None,
             interval: Duration::from_secs(1),
@@ -79,7 +86,7 @@ impl<'a> Options<'a> {
             let v = value.to_str().ok_or_else(invalid)?;
             match opt.name {
                 "quiet" => o.quiet = true,
-                "ipv4" => {}
+                "ipv4" => o.ipv4 = true,
                 "count" => o.count = Some(v.parse().ok().filter(|n| *n > 0).ok_or_else(invalid)?),
                 "interval" => {
                     let sec = v
@@ -151,8 +158,7 @@ impl Stats {
     }
 }
 
-fn run(o: Options) -> io::Result<ExitCode> {
-    let ip = destination(o.host)?;
+fn run(o: Options, ip: Ipv4Addr) -> io::Result<ExitCode> {
     let mut probe = Probe::new(SocketAddrV4::new(ip, 0), o.size)?;
     let mut out = io::stdout().lock();
     let start = caught(SIGINT);
@@ -242,20 +248,57 @@ fn run(o: Options) -> io::Result<ExitCode> {
     })
 }
 
+/// The form of a command line that does not ask for IPv6.
+enum Form<'a> {
+    Four(Options<'a>, Ipv4Addr),
+    Six,
+}
+impl<'a> Form<'a> {
+    /// A destination with only an IPv6 address takes the options of that form,
+    /// so arguments that are wrong for IPv4 are an error only for another one.
+    fn choose(args: &'a [OsString]) -> Result<Self, OsString> {
+        let o = match Options::parse(args) {
+            Ok(o) => o,
+            Err(e) => {
+                let only_six = |host: &&OsStr| destination(host).is_err() && six::has_address(host);
+                return six::operand(args).filter(only_six).map(|_| Self::Six).ok_or(e);
+            }
+        };
+        match destination(o.host) {
+            Ok(ip) => Ok(Self::Four(o, ip)),
+            Err(_) if !o.ipv4 && six::has_address(o.host) => Ok(Self::Six),
+            Err(e) => Err(e.to_string().into()),
+        }
+    }
+}
+
 /// A lone --help or -? prints the help text.
 fn help(args: &[OsString]) -> bool {
     matches!(args, [arg] if arg == "--help" || arg == "-?")
 }
 
-pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
-    let args: Vec<_> = argv.skip(1).collect();
+/// ping6, which is ping with IPv6 as its default.
+pub fn main6(argv: impl Iterator<Item = OsString>, version: &str) -> ExitCode {
+    six::main("ping6", version, &argv.skip(1).collect::<Vec<_>>())
+}
+
+pub fn main(mut argv: impl Iterator<Item = OsString>) -> ExitCode {
+    let program = argv.next().unwrap_or_default();
+    let args: Vec<_> = argv.collect();
+    let version = env!("CARGO_PKG_VERSION");
+    if Path::new(&program).file_name().is_some_and(|name| name == "ping6") {
+        return six::main("ping6", version, &args);
+    }
+    if six::selected(&args) {
+        return six::main("ping", version, &args);
+    }
     if matches!(args.as_slice(), [arg] if arg == "--version") {
         return bu_sys::finish(
             "ping",
             writeln!(
                 io::stdout(),
                 "{}",
-                bu_diag::version_line("ping", env!("CARGO_PKG_VERSION"))
+                bu_diag::version_line("ping", version)
             ),
         );
     }
@@ -263,7 +306,11 @@ pub fn main(argv: impl Iterator<Item = OsString>) -> ExitCode {
         println!("{HELP}");
         return ExitCode::SUCCESS;
     }
-    match Options::parse(&args).and_then(|o| run(o).map_err(|e| e.to_string().into())) {
+    let result = Form::choose(&args).and_then(|form| match form {
+        Form::Four(o, ip) => run(o, ip).map_err(|e| e.to_string().into()),
+        Form::Six => Ok(six::main("ping", version, &args)),
+    });
+    match result {
         Ok(status) => status,
         Err(e) => {
             let mut err = io::stderr().lock();

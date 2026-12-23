@@ -277,8 +277,11 @@ impl TextField {
 
     // ---- Measuring ----
 
+    /// The em of the text: the look's body text or the field's own size, or as much smaller as
+    /// makes a line of it fit a field too short for one.
     fn em(&self, theme: &Theme) -> f32 {
-        self.size.unwrap_or(theme.text.body)
+        let size = self.size.unwrap_or(theme.text.body);
+        if theme.radius <= 0 { size } else { text::size_in(size, self.rect.h - 2 * theme.border_width, theme) }
     }
     /// The space between a side and the text in a field `h` tall.
     pub(crate) fn pad(theme: &Theme, h: i32) -> i32 {
@@ -382,9 +385,11 @@ impl TextField {
     pub fn paste(&mut self, value: &str) -> bool {
         self.put(Edit::Other, value)
     }
-    /// `value` over the selection, on one line. An empty line leaves the selection.
+    /// `value` over the selection, on one line. An empty line leaves the selection. A secret
+    /// drops a tab too, so a tab alone is an empty line there.
     fn put(&mut self, edit: Edit, value: &str) -> bool {
-        if value.chars().all(|c| c != '\t' && c.is_control()) {
+        let keeps_tabs = matches!(self.content, Content::Plain(_));
+        if value.chars().all(|c| c.is_control() && !(keeps_tabs && c == '\t')) {
             return false;
         }
         match self.content {
@@ -646,8 +651,9 @@ impl TextField {
             text::draw_label_at(fb, text.part(self.scroll, last).as_bytes(), r.x + pad, &r, size, ink, theme);
         }
         if focused && self.selection().is_none() {
-            // Before the first character, after the last, or centred between two, clear of both.
-            let back = if self.cursor == 0 { s } else if self.cursor == text.len { 0 } else { s / 2 };
+            // Before the first character with a gap, after the last, or centred between two, clear
+            // of both.
+            let back = if self.cursor == 0 { 2 * s } else if self.cursor == text.len { 0 } else { s / 2 };
             libgfx::shapes::fill_rect(fb, to(self.cursor) - back, top, s, high * s, theme.text_primary);
         }
         fb.pop_clip();

@@ -36,16 +36,6 @@ fn a_missing_file_has_no_ranges() {
 }
 
 #[test]
-fn numbers_read_like_strtoul() {
-    for (field, value) in [("0x10", Some(16)), ("010", Some(8)), (" 7", Some(7)), ("+11", Some(11)), ("0", Some(0))] {
-        assert_eq!(number(field.as_bytes()), value, "{field}");
-    }
-    for field in ["", "5x", "-1", "9 ", "08", "18446744073709551616"] {
-        assert_eq!(number(field.as_bytes()), None, "{field}");
-    }
-}
-
-#[test]
 fn passwd_lines_give_user_ids() {
     // Breenix looks accounts up in /etc/passwd this way.
     let passwd = b"root:x:0:0:root:/root:/bin/sh\nbob:x:1001:1001::/home/bob:/bin/sh\nbad:x:many:1::/:/bin/sh\n";

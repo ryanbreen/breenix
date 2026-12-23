@@ -66,9 +66,10 @@ fn prefs(uid: u32, pane: Pane) -> Prefs {
         network_time: uid == 1000,
         servers: vec!["time.example".into()],
         service: Some(datetime::Service { state: "running".into(), pid: 25, starts: 1 }),
-        sync: Some(datetime::Sync { syncs: 3, last_ms: 60_000, source: "4".into() }),
-        now_ms: 113_000,
+        sync: Some(datetime::Sync { syncs: 3, last_ms: 60_000, source: "site".into() }),
+        now_ms: 2_268_000,
     }));
+    app.zones = || ["Asia/Kolkata", "Europe/Paris", "America/New_York"].map(String::from).to_vec();
     Prefs::new(app)
 }
 
@@ -82,13 +83,16 @@ fn main() {
     };
     font(14.0);
     std::fs::create_dir_all(dir).expect("output directory");
-    let save = |name: &str, prefs: &mut Prefs, size: (i32, i32)| {
-        prefs.layout(size);
+    let draw = |name: &str, prefs: &mut Prefs, size: (i32, i32)| {
         let mut fb = Surface::logical(size.0, size.1, scale);
         prefs.draw(&mut fb, Theme::active());
         let path = format!("{dir}/{name}-x{scale}.png");
         std::fs::write(&path, png(&fb)).expect("write PNG");
         println!("{path}");
+    };
+    let save = |name: &str, prefs: &mut Prefs, size: (i32, i32)| {
+        prefs.layout(size);
+        draw(name, prefs, size);
     };
     let sheet = |uid, pane, button: Button, row: usize, typed: &[&str]| {
         let mut p = prefs(uid, pane);
@@ -144,9 +148,13 @@ fn main() {
     save("change-password", &mut sheet(1000, Pane::Users, Button::ChangePassword, 0, &[]), WINDOW);
     save("remove", &mut sheet(1000, Pane::Users, Button::Remove, 1, &[]), WINDOW);
     save("remove-root", &mut sheet(0, Pane::Users, Button::Remove, 2, &[]), WINDOW);
-    save("static", &mut sheet(1000, Pane::Network, Button::SetStatic, 0, &["192.0.2.20", "24"]), WINDOW);
-    save("zone", &mut sheet(0, Pane::DateTime, Button::SetZone, 0, &[]), WINDOW);
-    let mut time = sheet(0, Pane::DateTime, Button::SetTime, 0, &["2026-12-23"]);
+    save("static", &mut sheet(1000, Pane::Network, Button::SetStatic, 0, &[]), WINDOW);
+    let mut zone = sheet(0, Pane::DateTime, Button::SetZone, 0, &[]);
+    save("zone", &mut zone, WINDOW);
+    zone.key(&KeyInput::new(Key::Down));
+    draw("zone-open", &mut zone, WINDOW);
+    let mut time = sheet(0, Pane::DateTime, Button::SetTime, 0, &[]);
+    time.key(&KeyInput::new(Key::Backspace));
     time.key(&KeyInput::new(Key::Enter));
     save("time-error", &mut time, WINDOW);
 

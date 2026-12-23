@@ -646,7 +646,9 @@ dependencies = [
  "nano",
  "nc",
  "netstat",
+ "newgidmap",
  "newgrp",
+ "newuidmap",
  "newusers",
  "ngettext",
  "nice",
@@ -677,6 +679,7 @@ dependencies = [
  "pidstat",
  "pidwait",
  "ping",
+ "ping6",
  "pinky",
  "pipesz",
  "pkill",
@@ -785,6 +788,8 @@ dependencies = [
  "sulogin",
  "sum",
  "swaplabel",
+ "swapoff",
+ "swapon",
  "switch_root",
  "sync",
  "sysctl",
@@ -1463,6 +1468,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "bu-subid"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-privilege",
+ "bu-sys",
+]
+
+[[package]]
 name = "bu-sudoers"
 version = "0.1.0"
 dependencies = [
@@ -1473,6 +1487,12 @@ dependencies = [
 [[package]]
 name = "bu-swap"
 version = "0.1.0"
+dependencies = [
+ "bu-mount",
+ "bu-probe",
+ "bu-sys",
+ "bu-uuid",
+]
 
 [[package]]
 name = "bu-sys"
@@ -1869,7 +1889,9 @@ dependencies = [
  "nano",
  "nc",
  "netstat",
+ "newgidmap",
  "newgrp",
+ "newuidmap",
  "newusers",
  "ngettext",
  "nice",
@@ -1900,6 +1922,7 @@ dependencies = [
  "pidstat",
  "pidwait",
  "ping",
+ "ping6",
  "pinky",
  "pipesz",
  "pkill",
@@ -2008,6 +2031,8 @@ dependencies = [
  "sulogin",
  "sum",
  "swaplabel",
+ "swapoff",
+ "swapon",
  "switch_root",
  "sync",
  "sysctl",
@@ -3505,6 +3530,7 @@ name = "getsubids"
 version = "0.1.0"
 dependencies = [
  "bu-diag",
+ "bu-subid",
  "bu-sys",
 ]
 
@@ -4859,10 +4885,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "newgidmap"
+version = "0.1.0"
+dependencies = [
+ "bu-subid",
+ "bu-sys",
+]
+
+[[package]]
 name = "newgrp"
 version = "0.1.1"
 dependencies = [
  "bu-shadow",
+]
+
+[[package]]
+name = "newuidmap"
+version = "0.1.0"
+dependencies = [
+ "bu-subid",
+ "bu-sys",
 ]
 
 [[package]]
@@ -5149,10 +5191,18 @@ name = "ping"
 version = "0.1.1"
 dependencies = [
  "bu-diag",
+ "bu-dns",
  "bu-inet",
  "bu-opt",
  "bu-sys",
  "libbreenix",
+]
+
+[[package]]
+name = "ping6"
+version = "0.1.0"
+dependencies = [
+ "ping",
 ]
 
 [[package]]
@@ -6177,6 +6227,30 @@ dependencies = [
  "bu-swap",
  "bu-sys",
  "bu-uuid",
+]
+
+[[package]]
+name = "swapoff"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-swap",
+ "bu-sys",
+]
+
+[[package]]
+name = "swapon"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-intarg",
+ "bu-opt",
+ "bu-swap",
+ "bu-sys",
+ "bu-table",
+ "bu-uuid",
+ "lsmem",
 ]
 
 [[package]]
