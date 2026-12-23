@@ -317,7 +317,7 @@ fn main() {
     let mut consumed_keys = std::collections::BTreeSet::new();
     let (mut mouse_x, mut mouse_y) = (0, 0);
     let mut active_cursor_shape = cursor_shape::ARROW;
-    let mut pointer_routes = pointer_route::Router::new();
+    let mut pointer_routes = if greeter { pointer_route::Router::for_login() } else { pointer_route::Router::new() };
     let mut chrome_device = None;
     let mut dragging: Option<gesture::Drag> = None;
     let mut resizing: Option<gesture::Resize> = None;
