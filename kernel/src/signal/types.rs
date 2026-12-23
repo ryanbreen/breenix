@@ -431,6 +431,9 @@ pub struct ThreadSignals {
     /// without PROCESS_MANAGER.
     pub row_ended: AtomicBool,
     pub row_reaped: AtomicBool,
+    /// What system call entry does for this thread before the call runs: its
+    /// seccomp filters. They are the thread's own, and only it adds one.
+    pub entry: crate::process::seccomp::EntryHook,
 }
 
 /// Lock-free copies, which the row's `SignalState` keeps current under
@@ -1599,7 +1602,12 @@ impl SignalState {
         let state = SignalState {
             pending: 0,
             process_pending: 0, // Child starts with no pending signals
-            thread: Arc::try_new(ThreadSignals::with_mask(self.blocked()))?,
+            // Fork and clone both start a thread here, so neither can make
+            // one without its creator's filters.
+            thread: Arc::try_new(ThreadSignals {
+                entry: self.thread.entry.for_child(),
+                ..ThreadSignals::with_mask(self.blocked())
+            })?,
             handlers: self.handlers.try_clone()?,
             ignored: self.ignored,
             alt_stack: self.alt_stack, // Alt stack is inherited per POSIX

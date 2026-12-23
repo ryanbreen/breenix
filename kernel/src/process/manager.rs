@@ -155,6 +155,7 @@ pub(crate) struct SpawnInherit {
     persona: u32,
     login_tag: u64,
     ioprio: u16,
+    seccomp: super::seccomp::EntryHook,
     limits: alloc::sync::Arc<super::limits::Limits>,
 }
 
@@ -1358,6 +1359,7 @@ impl ProcessManager {
                 process.login_tag = inherit.login_tag;
                 process.ioprio = inherit.ioprio;
                 process.signals.thread.usage.set_nice(process.nice);
+                process.signals.thread.entry.start_with(inherit.seccomp);
                 process
                     .fd_table
                     .set_limit(process.limits.get(crate::process::limits::NOFILE).soft);
@@ -1420,6 +1422,7 @@ impl ProcessManager {
                 persona: parent.persona,
                 login_tag: parent.login_tag,
                 ioprio: parent.ioprio,
+                seccomp: parent.signals.thread.entry.for_child(),
                 limits: parent.limits.try_inherit().map_err(|_| "spawn allocation failed")?,
             };
             (inherit, parent.cred.clone())
@@ -1993,6 +1996,7 @@ impl ProcessManager {
                 persona: parent.persona,
                 login_tag: parent.login_tag,
                 ioprio: parent.ioprio,
+                seccomp: parent.signals.thread.entry.for_child(),
                 limits: parent.limits.try_inherit().map_err(|_| "spawn allocation failed")?,
             };
             (inherit, parent.cred.clone())

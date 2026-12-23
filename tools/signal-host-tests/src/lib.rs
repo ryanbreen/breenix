@@ -15,5 +15,19 @@ mod stubs;
 
 pub use stubs::{ipc, memory, task, time};
 
+#[path = "../../../kernel/src/syscall/errno.rs"]
+pub mod errno;
+pub mod syscall {
+    pub use crate::errno;
+}
+// The signal state carries the thread's entry hook. The filters' own tests are
+// in tools/process-needs-host-tests.
+#[allow(dead_code)]
+#[path = "../../../kernel/src/process/seccomp.rs"]
+pub mod seccomp;
+pub mod process {
+    pub use crate::seccomp;
+}
+
 #[cfg(test)]
 mod tests;

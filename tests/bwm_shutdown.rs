@@ -104,12 +104,14 @@ fn hotkey_spawn_delivers_term_with_default_action_on_both_spawn_paths() {
         .replace("@SIGNALS@", initializer)
         .replace(
             "@SPAWN_INHERIT@",
-            &item(&manager, "struct SpawnInherit {").replace("super::limits::", "crate::process::limits::"),
+            &item(&manager, "struct SpawnInherit {")
+                .replace("super::limits::", "crate::process::limits::")
+                .replace("super::seccomp::", "crate::process::seccomp::"),
         )
         .replace("@PRIORITIES@", &item(&manager, "fn finish_build(").lines()
             .filter(|line| line.contains(" = inherit.nice;") || line.contains(" = inherit.ioprio;")
                 || line.contains(" = inherit.oom_score_adj;") || line.contains(" = inherit.persona;")
-                || line.contains(" = inherit.login_tag;"))
+                || line.contains(" = inherit.login_tag;") || line.contains("(inherit.seccomp);"))
             .collect::<Vec<_>>().join("\n"))
         .replace("@ADD_CHILD@", &item(&process, "pub fn add_child("))
         .replace("@RESERVE_CHILD@", &item(&process, "pub fn reserve_child("))

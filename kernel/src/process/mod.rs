@@ -19,6 +19,7 @@ pub mod manager;
 pub mod persona;
 pub mod privilege;
 pub mod process;
+pub mod seccomp;
 #[cfg(target_arch = "aarch64")]
 pub(crate) mod stage;
 pub(crate) mod unpublished;

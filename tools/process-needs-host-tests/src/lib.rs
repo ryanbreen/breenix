@@ -1,8 +1,12 @@
 //! Host tests for the process interfaces of ruling DEV-618 lane (a): the
 //! pidfd rules (K47), the acct(5) record (K55), and oom_score_adj (K44);
 //! and of kernel wave 2 lane 1 (DEV-640(3)(h)): the execution domain (K49)
-//! and sched_attr with the nice quantum (K53).
+//! and sched_attr with the nice quantum (K53). The seccomp filters (K51,
+//! ruling DEV-666) keep their tests in their own module.
 #![cfg(test)]
+#![feature(allocator_api)]
+
+extern crate alloc;
 
 #[path = "../../../kernel/src/syscall/errno.rs"]
 pub mod errno;
@@ -26,6 +30,8 @@ mod persona;
 mod sched_attr;
 #[path = "../../../kernel/src/task/nice_quantum.rs"]
 mod nice_quantum;
+#[path = "../../../kernel/src/process/seccomp.rs"]
+mod seccomp;
 
 use std::cell::RefCell;
 use std::rc::Rc;

@@ -68,4 +68,25 @@ fn a_blocked_default_ignored_signal_stays_pending() {
     assert!(!hint_after_quiet_return(&s));
 }
 
+/// A forked process and a new thread start with their creator's seccomp
+/// filters, and one either installs later is its own (seccomp(2)).
+#[test]
+fn a_new_thread_starts_with_its_creators_filters() {
+    // BPF_RET of SECCOMP_RET_ALLOW.
+    let install = |s: &SignalState| {
+        let mut program = Compiler::new(1).unwrap();
+        program.push(Insn { code: 6, jt: 0, jf: 0, k: 0x7fff_0000 }).unwrap();
+        s.thread.entry.add(program.finish().unwrap()).unwrap();
+    };
+    let parent = state();
+    assert!(!parent.try_fork().unwrap().thread.entry.armed());
+    install(&parent);
+    for child in [parent.try_fork().unwrap(), parent.try_new_thread().unwrap()] {
+        assert!(child.thread.entry.armed(), "the child runs without its creator's filter");
+        install(&child);
+        assert_eq!((child.thread.entry.count(), parent.thread.entry.count()), (2, 1));
+    }
+}
+
+use crate::seccomp::{Compiler, Insn};
 use crate::signal::types::SignalAction;

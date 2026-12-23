@@ -69,13 +69,20 @@ pub enum Operation {
     /// Setting a login-session tag, or signalling the processes that hold
     /// one (`docs/users/login.md`).
     LoginTag,
+    /// Installing a seccomp filter without no_new_privs (seccomp(2)).
+    SeccompFilter,
 }
 
 impl Operation {
-    /// The refusal: EACCES for a port or a file under `/proc`, EPERM otherwise.
+    /// The refusal: EACCES for a port, a file under `/proc`, or a filter
+    /// (seccomp(2)), EPERM otherwise.
     pub fn errno(self) -> u64 {
         match self {
-            Operation::LowPort | Operation::KernelLog | Operation::Trace | Operation::OomScoreFloor => EACCES as u64,
+            Operation::LowPort
+            | Operation::KernelLog
+            | Operation::Trace
+            | Operation::OomScoreFloor
+            | Operation::SeccompFilter => EACCES as u64,
             _ => EPERM as u64,
         }
     }
