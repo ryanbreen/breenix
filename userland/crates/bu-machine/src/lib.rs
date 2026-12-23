@@ -1,4 +1,5 @@
 //! Breenix integration commands also used on Linux.
+#![forbid(unsafe_code)]
 
 mod ipc;
 pub mod klog;

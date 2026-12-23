@@ -546,7 +546,6 @@ xzfgrep = { path = "../../xzfgrep" }
 xzgrep = { path = "../../xzgrep" }
 xzless = { path = "../../xzless" }
 xzmore = { path = "../../xzmore" }
-[target.'cfg(target_os = "breenix")'.dependencies]
 fadvise = { path = "../../fadvise" }
 ipcmk = { path = "../../ipcmk" }
 lsclocks = { path = "../../lsclocks" }
