@@ -67,6 +67,17 @@ if [ -f "$binaries/psh.elf" ]; then
         ln -s ../usr/bin/psh "$root/bin/$name"
     done
 fi
+# setarch takes the architecture from the name it is run as. Link the names it
+# accepts: i386 and x86_64 only on x86-64, which is machine 62 in the ELF header.
+if [ -f "$binaries/setarch.elf" ]; then
+    names='linux32 linux64 uname26'
+    case $(od -An -tx1 -N20 "$binaries/setarch.elf" | tr -d ' \n') in
+        *3e00) names="$names i386 x86_64" ;;
+    esac
+    for name in $names; do
+        ln -s setarch "$root/usr/bin/$name"
+    done
+fi
 # Cargo package stems use hyphens. Keep the public dotted spellings
 # attached to the individual binaries across atomic btest replacements.
 for name in mkfs-minix fsck-minix mkfs-fat mkfs-vfat mkfs-ext2 fsck-ext2 mkfs-msdos fsck-fat fsck-vfat fsck-msdos; do
