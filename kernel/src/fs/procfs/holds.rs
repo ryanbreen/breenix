@@ -257,7 +257,10 @@ fn info(fd: HeldFd) -> Result<Vec<u8>, u64> {
         ProcfsDirectory {
             position, inode, ..
         } => (position, 0, inode),
-        _ => fd.namespace_node.map_or((0, 0, 0), |n| (0, n.mount, n.ino)),
+        _ => match NamespaceFile::of(&fd.kind) {
+            Some(kind) => (0, 0, kind.inode()),
+            None => fd.namespace_node.map_or((0, 0, 0), |n| (0, n.mount, n.ino)),
+        },
     };
     rendered(format_args!("pos:\t{pos}\nflags:\t0{flags:o}\nmnt_id:\t{mount}\nino:\t{ino}\n"))
 }
