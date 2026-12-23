@@ -288,9 +288,13 @@ pub(super) fn rtc_set_time() -> CaseResult {
         now?;
         refused("a user's RTC_SET_TIME", set, EPERM)
     });
-    // A firmware clock checks the date before refusing the write.
+    // A firmware clock checks the date before refusing the write, so the time
+    // offered must be one RTC_SET_TIME takes (2000-2099).
     if firmware_clock(fd) {
-        let result = refused("RTC_SET_TIME on a firmware clock", rtc_set(fd, start), EIO)
+        let result = want((100..=199).contains(&tm(start)[5]), format!(
+            "the clock reads {:?}; a firmware clock is checked only inside 2000-2099", tm(start)
+        ))
+            .and_then(|()| refused("RTC_SET_TIME on a firmware clock", rtc_set(fd, start), EIO))
             .and_then(|()| bad_dates(fd, start));
         close(fd);
         result?;
@@ -479,14 +483,23 @@ pub(super) fn rtc_alarm() -> CaseResult {
     refused("stat /sys/power/state", stat_ret("/sys/power/state"), ENOENT)?;
     let fd = open_rtc()?;
     // A firmware clock refuses each of the six alarm requests (EINVAL) before
-    // looking at who asks. That it is one is confirmed apart from the alarm:
-    // its RTC_SET_TIME is EIO, where the driven PL031 would take the time it
-    // already reads.
+    // looking at who asks. That it is one is confirmed apart from the alarm,
+    // before any alarm request: its RTC_SET_TIME is EIO, where the driven
+    // PL031 would take the time it already reads. RTC_SET_TIME takes only
+    // 2000-2099, so a clock outside those years cannot be confirmed and fails.
     if firmware_clock(fd) {
+        let confirmed = rtc_now(fd).and_then(|now| {
+            want((100..=199).contains(&tm(now)[5]), format!(
+                "the clock reads {:?}; a firmware clock is confirmed only inside 2000-2099", tm(now)
+            ))?;
+            refused("RTC_SET_TIME where the alarm requests are EINVAL", rtc_set(fd, now), EIO)
+        });
+        if let Err(e) = confirmed {
+            close(fd);
+            return fail(e);
+        }
         let mut wake = WkAlrm::default();
         let mut clock = Tm::default();
-        let now = rtc_now(fd);
-        let firmware = now.map(|now| rtc_set(fd, now));
         let answers = [
             ("RTC_WKALM_RD", ioctl(fd, RTC_WKALM_RD, &mut wake)),
             ("RTC_ALM_READ", ioctl(fd, RTC_ALM_READ, &mut clock)),
@@ -496,7 +509,6 @@ pub(super) fn rtc_alarm() -> CaseResult {
             ("RTC_AIE_OFF", ioctl_none(fd, RTC_AIE_OFF)),
         ];
         close(fd);
-        refused("RTC_SET_TIME where the alarm requests are EINVAL", firmware?, EIO)?;
         for (what, ret) in answers {
             refused(&format!("{what} on a firmware clock"), ret, EINVAL)?;
         }
