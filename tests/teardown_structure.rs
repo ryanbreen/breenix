@@ -4663,7 +4663,7 @@ const DESIGNATED_INIT_READS: &[(&str, &str, usize)] = &[
 #[rustfmt::skip]
 const CLEAR_CHILD_TID_EXIT_SITES: &[(&str, &str, usize)] = &[
     ("kernel/src/arch_impl/aarch64/syscall_entry.rs", "fn sys_exit_aarch64", 1),
-    ("kernel/src/syscall/handlers.rs", "fn sys_exit", 1),
+    ("kernel/src/syscall/handlers.rs", "fn end_thread", 1),
 ];
 #[rustfmt::skip]
 const BTRT_PROCESS_EXIT_REPORTS: &[(&str, &str, usize)] = &[
@@ -19436,7 +19436,8 @@ fn x86_own_retirement_leaves_the_root_and_refuses_a_shared_space() {
     let kernel_root = exit.find("load_kernel_root(").expect("x86 exit leaves its root");
     assert!(kernel_root < exit.find("retire_own_space(thread_id)").unwrap(), "the root is left before the proof");
     let handlers = repo_text("kernel/src/syscall/handlers.rs");
-    assert!(function_body(&handlers, "sys_exit").contains("ProcessScheduler::handle_own_exit("));
+    assert!(function_body(&handlers, "sys_exit").contains("end_thread(exit_code & 0xff)"));
+    assert!(function_body(&handlers, "end_thread").contains("ProcessScheduler::handle_own_exit("));
     let exec = function_body(&handlers, "sys_execv_with_frame");
     assert_eq!(exec.matches("install_exec_root(new_cr3)").count(), 2, "both exec arms load the new root");
     assert_eq!(exec.matches("set_next_cr3(new_cr3)").count(), 0, "no arm leaves the old root in CR3");
