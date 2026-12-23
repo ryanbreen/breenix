@@ -4,7 +4,9 @@
 
 - Never attach gdb, a gdbstub or any other debugger to an HVF-accelerated QEMU (the macOS `--gpu-gl` and HVF boots). Removing a breakpoint aborts QEMU in `hvf_arch_update_guest_debug` and leaves a crash dialog on the operator's screen (2026-10-22 and 10-24). Diagnose those boots with serial output, trace counters and proc files. The GDB guidance below applies only to TCG QEMU.
 - The R240 is reached only through beast's boot loop (`metal-run`). Never contact its iDRAC or management controller (no Redfish, no IPMI) and never change its fans. Never write the BCM5720 NIC's APE.
-- The R240 is build-and-test only (ruling S27). Never run `install-persistent`, and never leave a persistent or resting session running. If one appears, stop it and find out what started it.
+- The R240 is a development machine that stays on and is updated in place (operator, Dec 23 2026; this replaces ruling S27). Update only what changed. Programs: sync them, no reboot. Kernel: `metal-run install-persistent --kernel-only`, which sends the kernel over SSH and reboots. An unmerged branch's kernel may run there for a test. A paired install or network recovery is only for a disk format change, a boot manager change, or a repair.
+- One change has the R240 at a time, for minutes. Before its turn, merge current main and build. Bring one kernel and the changed programs from that same commit, run only the cases the change can affect, and hand over. The coordinating session gives out the turns.
+- Do not compile or test what a change cannot affect.
 - No GPL or other copyleft code, and nothing from NVIDIA's proprietary driver. Permissive sources (nouveau's MIT files, envytools, Mesa) may be cited. Never commit VBIOS contents or other card firmware dumps.
 - The C library is clean-room, written from ISO C, POSIX and the Linux man pages. Never port, vendor or read musl, glibc, newlib or bionic.
 - Follow the [clean-room OS research rule](.claude/skills/os-research/SKILL.md), which prohibits reading other OS implementations, copyleft emulator source, or other libc implementations.
