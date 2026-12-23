@@ -361,7 +361,7 @@ impl Dialog {
         self.focus.checked_sub(self.fields.len()).and_then(|i| self.choices.get(i)).map(|c| c.id)
     }
 
-    /// The field with the keyboard focus, for an app's clipboard work (`breengel::dialog_key`).
+    /// The field with the keyboard focus.
     pub fn focused_field_mut(&mut self) -> Option<&mut TextField> {
         self.fields.get_mut(self.focus).map(|f| &mut f.field)
     }
@@ -414,7 +414,7 @@ impl Dialog {
             _ => {}
         }
         // Command or Control with a letter is a shortcut, not typed text: a button's, or else
-        // the focused field's (Command A, Z, and the line keys).
+        // the focused field's (Command A, X, C, V, Z, and the line keys).
         if input.primary() {
             if let Some(c) = self.choices.iter().find(|c| c.key.matches(input)) {
                 return DialogEvent::Chose(c.id);
@@ -437,7 +437,7 @@ impl Dialog {
     }
 
     /// Handle the pointer: buttons hover, press, and answer on release over themselves; a
-    /// press in a field focuses it. Presses elsewhere are dropped.
+    /// press in a field focuses it, and a drag from there selects. Presses elsewhere are dropped.
     pub fn update(&mut self, input: &InputState) -> DialogEvent {
         self.redraw = false;
         let mut answer = DialogEvent::None;
@@ -451,12 +451,16 @@ impl Dialog {
             }
             self.redraw |= c.button.last_update_redraw();
         }
-        if input.mouse_pressed {
-            if let Some(i) = self.fields.iter().position(|f| f.field.rect.contains(input.mouse_x, input.mouse_y)) {
+        for (i, f) in self.fields.iter_mut().enumerate() {
+            if input.mouse_pressed {
+                if !f.field.rect.contains(input.mouse_x, input.mouse_y) { continue; }
                 self.focus = i;
-                self.fields[i].field.update(input);
                 self.redraw = true;
             }
+            f.field.update(input);
+            self.redraw |= f.field.last_update_redraw();
+        }
+        if input.mouse_pressed {
             self.apply_focus();
         }
         answer
@@ -493,9 +497,9 @@ impl Dialog {
         message.value = self.error.clone().map_or(serde_json::Value::Null, Into::into);
         out.push(message);
         for (i, f) in self.fields.iter().enumerate() {
-            let mut n = Widget::tree_node(&f.field, &format!("{key}.field{i}"), Some(key), clip);
-            n.name = f.label.clone();
-            out.push(n);
+            let mut nodes = Widget::tree_nodes(&f.field, &format!("{key}.field{i}"), Some(key), clip, &self.theme);
+            nodes[0].name = f.label.clone();
+            out.append(&mut nodes);
         }
         let focused = self.focused_button();
         for c in &self.choices {

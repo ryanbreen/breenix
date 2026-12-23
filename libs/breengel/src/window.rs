@@ -491,6 +491,7 @@ impl Window {
     }
 
     fn deliver(&mut self, raw: &[abi::WindowEvent], handler: &mut dyn FnMut(&Delivered) -> Handled) -> usize {
+        crate::clipboard::speak_for(self.id);
         let mut count = self.deliver_clock(handler);
         for r in raw {
             let d = Delivered::from_raw(r);

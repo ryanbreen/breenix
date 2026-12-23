@@ -7,7 +7,7 @@
 //! until it is sent, and the fields that held it are wiped as the frame is made.
 use crate::greeter_side::encode_request;
 use crate::protocol::{Listed, Mode, Refusal, Reply, Request};
-use crate::secret_field::SecretField;
+use libbui::secret_field::SecretField;
 
 /// The fewest characters of a new password (bdm checks again).
 pub const MIN_CHARS: usize = 8;

@@ -767,7 +767,14 @@ its label in `text_secondary`, its background unchanged, and reports no events.
   before and after it; Left, Right, Home and End move it by one character or to either end; Shift with an
   arrow extends a selection, and typing or pasting replaces it and leaves the cursor after the inserted
   text. Characters are Unicode scalar values: a multi-byte character inserts and deletes as one. Input past
-  `max_chars` is refused whole. Text wider than the field scrolls so the cursor stays visible.
+  `max_chars` is refused whole. Text wider than the field scrolls so the cursor stays visible. A press
+  puts the cursor under the pointer, a drag selects, and a second and a third press select a word and
+  the whole text. `key` returns a `TextEvent`: `Changed`, or `Submitted` for Return. Command or Control with X, C, and V goes
+  through `libbui::clipboard`, which Breengel connects to bwm's; pasted newlines are dropped, and a tab
+  becomes a space. Command Z takes back up to 100 edits, a run of typing as one. `secret()` keeps the text in
+  one 1,024-byte buffer that is wiped (`libbui::secret_field`), draws dots, keeps no undo, refuses Copy and Cut,
+  and gives the tree `{"secret": true, "length": n}`. In the tree the field's value is its text; while it is
+  focused, its `<key>/caret` child has the value `{"at": n, "selection": [start, end] or null}`.
 - **Focus traversal** (`libbui::focus::FocusChain`): Tab moves focus to the next focusable widget in
   insertion order, Shift+Tab to the previous, both wrapping and skipping disabled widgets; a press on a
   focusable widget focuses it.
