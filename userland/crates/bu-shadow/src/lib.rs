@@ -9,7 +9,7 @@ mod edit;
 mod options;
 mod store;
 use bu_accounts::{self as ac, parse, Result};
-pub use commands::renew;
+pub use commands::{first_password, renew};
 use std::{
     ffi::{OsStr, OsString},
     fs,
