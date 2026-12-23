@@ -1206,7 +1206,7 @@ fn main() {
                     // The layout follows the client's size; keep the focus in sight in it.
                     let logical = |n: usize| n as i32 / scale.max(1) as i32;
                     layout::settle_scroll(Theme::active(), [logical(fb.width()), logical(fb.height())], &mut app);
-                    hits = Hits::new(render(fb, &app, scale, &mut font), &app);
+                    hits.redrawn(render(fb, &app, scale, &mut font), &app);
                 }
                 Err(e) => {
                     eprintln!("bprefs: surface: {e}");
@@ -1246,7 +1246,11 @@ fn main() {
                         None => app.scroll = (app.scroll - step).max(0),
                     }
                 }
-                Event::MouseButton { button: breengel::buttons::LEFT, pressed: true, x, y } => hits.click(&mut app, x, y),
+                Event::MouseButton { button: breengel::buttons::LEFT, pressed, x, y } => hits.button(&mut app, pressed, x, y),
+                Event::PointerCancel | Event::FocusLost => {
+                    hits.cancel();
+                    return Handled::NoChange;
+                }
                 Event::CloseRequested => close = true,
                 // After a resize or a new font, the last frame's areas are out of date.
                 Event::ResizeRequested { width, height } => {

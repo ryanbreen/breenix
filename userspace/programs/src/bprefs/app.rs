@@ -682,8 +682,12 @@ impl App {
 
     /// Press a control: from Enter on the focus, or a click. A button acts only when the pane
     /// shows it for the current selection, so a press meant for another account's card is
-    /// ignored (DEV-635(2)(b)).
+    /// ignored (DEV-635(2)(b)). While the helper runs, its sheet takes no press, so one change
+    /// is not started twice.
     pub fn activate(&mut self, focus: Focus) {
+        if self.sheet.as_ref().is_some_and(|s| s.pending) {
+            return;
+        }
         match (focus, self.sheet.is_some()) {
             (Focus::Cancel, true) => self.key(Key::Escape),
             (Focus::Field(_) | Focus::Check | Focus::Ok, true) => self.validate(),

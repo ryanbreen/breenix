@@ -379,13 +379,84 @@ fn a_queued_click_never_acts_on_a_frame_drawn_for_another_selection() {
     assert_eq!(app.selected_row().map(|r| r.login.as_str()), Some("sam"));
     app.focus = Focus::Users;
     let drawn = vec![Hit { target: Target::Control(Focus::Button(Button::ChangePassword)), rect: [400, 300, 120, 24] }];
-    let hits = Hits::new(drawn, &app);
+    let mut hits = Hits::default();
+    hits.redrawn(drawn, &app);
     app.key(Key::Down);
     assert_eq!(app.selected_row().map(|r| r.login.as_str()), Some("ua"));
-    hits.click(&mut app, 410, 310);
+    hits.button(&mut app, true, 410, 310);
+    hits.button(&mut app, false, 410, 310);
     assert!(app.sheet.is_none(), "the click on the earlier frame opened {:?}", app.sheet.as_ref().map(|s| s.kind));
     app.activate(Focus::Button(Button::ChangePassword));
     assert!(app.sheet.is_none(), "Change Password is not on ua's card");
+}
+
+/// A sheet's confirm button and its Administrator box act once, on a release over them after a
+/// press on them, and not on the press: removing an account deletes its home folder.
+#[test]
+fn a_sheet_control_acts_only_on_a_release_over_it_after_a_press_on_it() {
+    const ON: (i32, i32) = (410, 310);
+    const OFF: (i32, i32) = (10, 10);
+    for (opens, control) in [(Button::Remove, Focus::Ok), (Button::AddUser, Focus::Check)] {
+        let open = || {
+            let mut app = app(0, GROUP_TWO_ADMINS);
+            select(&mut app, "ua");
+            app.activate(Focus::Button(opens));
+            assert!(app.sheet.is_some(), "{opens:?} opens its sheet");
+            app
+        };
+        let drawn = || vec![Hit { target: Target::Control(control), rect: [400, 300, 120, 24] }];
+        let acted = |app: &App| app.submit || app.sheet.as_ref().is_some_and(|s| s.admin == Some(true));
+        let send = |hits: &mut Hits, app: &mut App, pressed, (x, y): (i32, i32)| hits.button(app, pressed, x, y);
+
+        // Released outside, with a frame drawn while the button is down.
+        let mut app = open();
+        let mut hits = Hits::default();
+        hits.redrawn(drawn(), &app);
+        send(&mut hits, &mut app, true, ON);
+        assert!(!acted(&app), "{control:?} acted on the press");
+        hits.redrawn(drawn(), &app);
+        send(&mut hits, &mut app, false, OFF);
+        assert!(!acted(&app), "{control:?} acted though the button was released outside");
+        // Pressed elsewhere and released on it.
+        send(&mut hits, &mut app, true, OFF);
+        send(&mut hits, &mut app, false, ON);
+        assert!(!acted(&app), "{control:?} acted on a press from elsewhere");
+        // The pointer was taken away while the button was down.
+        send(&mut hits, &mut app, true, ON);
+        hits.cancel();
+        send(&mut hits, &mut app, false, ON);
+        assert!(!acted(&app), "{control:?} acted after the press was cancelled");
+        // Another view was drawn while the button was down, then the same sheet again.
+        send(&mut hits, &mut app, true, ON);
+        app.key(Key::Escape);
+        hits.redrawn(Vec::new(), &app);
+        let mut app = open();
+        hits.redrawn(drawn(), &app);
+        send(&mut hits, &mut app, false, ON);
+        assert!(!acted(&app), "{control:?} acted on a press meant for an earlier sheet");
+
+        // A press and a release on it, with a frame drawn between them, act once.
+        send(&mut hits, &mut app, true, ON);
+        hits.redrawn(drawn(), &app);
+        send(&mut hits, &mut app, false, ON);
+        assert!(acted(&app), "{control:?} did not act on a click");
+        send(&mut hits, &mut app, false, ON);
+        assert!(acted(&app), "{control:?} acted twice on one click");
+    }
+}
+
+/// While the helper runs, its sheet's confirm button is drawn disabled: a second click must not
+/// start the helper again.
+#[test]
+fn a_click_while_the_helper_runs_does_not_submit_again() {
+    let mut app = app(0, GROUP_TWO_ADMINS);
+    select(&mut app, "ua");
+    app.activate(Focus::Button(Button::Remove));
+    app.activate(Focus::Ok);
+    assert!(std::mem::take(&mut app.submit), "the first click submits");
+    app.started();
+    app.activate(Focus::Ok);
+    assert!(!app.submit, "the second click submitted again");
 }
 
 /// DEV-635(2)(d): root is outside the listed range. With accounts listed it keeps its own
